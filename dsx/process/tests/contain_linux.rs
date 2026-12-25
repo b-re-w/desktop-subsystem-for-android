@@ -4,18 +4,22 @@
 //! administrator, as DSA's service starts it, it reaches the network through the host's own
 //! sockets, and still none of the host's services: its connections and datagrams to the host's
 //! loopback or own addresses are refused at once, but for the host's resolver, while the host's
-//! programs reach its listeners there.
+//! programs reach its listeners there. The program is known by its own process number, and has
+//! the session of the user it runs as, also the one they begin after signing out.
 #![cfg(target_os = "linux")]
 
 use dsx_process::contain::Container;
+use dsx_transport::socket_path;
 use std::ffi::CString;
 use std::fs::File;
-use std::io::{BufRead, BufReader, ErrorKind, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::{
     IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream, ToSocketAddrs, UdpSocket,
 };
-use std::os::fd::FromRawFd;
-use std::path::PathBuf;
+use std::os::fd::{AsRawFd, FromRawFd};
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Barrier, Mutex};
 use std::time::{Duration, Instant};
@@ -634,9 +638,74 @@ fn inside_network() {
     }
 }
 
+const NUMBER_TEST: &str = "fr49_a_contained_programs_number_is_the_one_its_connections_come_from";
+
 /// Whether this is the run inside a container: the first process of its PID namespace.
 fn is_inside() -> bool {
     std::process::id() == 1
+}
+
+/// The number of the process at the other end of `stream`, as this process sees it.
+fn peer(stream: &UnixStream) -> u32 {
+    let mut who = libc::ucred {
+        pid: 0,
+        uid: 0,
+        gid: 0,
+    };
+    let mut length = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+    // SAFETY: room of the size given.
+    let asked = unsafe {
+        libc::getsockopt(
+            stream.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            std::ptr::from_mut(&mut who).cast(),
+            &mut length,
+        )
+    };
+    assert_eq!(asked, 0);
+    who.pid as u32
+}
+
+/// CI runs this as the runner's user, and as the host's administrator, whose container has a
+/// first process of its own beside the program.
+#[test]
+fn fr49_a_contained_programs_number_is_the_one_its_connections_come_from() {
+    // Deeper than a socket's address holds, wherever the checkout is.
+    let folder = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join("contain-number")
+        .join("deep".repeat(30));
+    let place = folder.join("place");
+    if is_inside() {
+        let mut stream = socket_path::connect(&place).expect("the host's program was not reached");
+        // Kept until the run outside looked.
+        let _ = stream.read(&mut [0]);
+        return;
+    }
+    let _bound = bound(LOCAL_LIMIT);
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    let listener = socket_path::bind(&place).unwrap();
+    let all = std::fs::Permissions::from_mode(0o777);
+    std::fs::set_permissions(&place, all).unwrap();
+    let container = match std::env::var("SUDO_USER") {
+        Ok(user) => Container::open_for("dsx-test-number", &user).unwrap(),
+        Err(_) => Container::open("dsx-test-number").unwrap(),
+    };
+    container.admit(&folder).unwrap();
+    waiting("the container to start");
+    let run = container
+        .start(
+            &std::env::current_exe().unwrap(),
+            &[NUMBER_TEST, "--exact", "--nocapture", "--test-threads=1"],
+        )
+        .unwrap_or_else(|why| panic!("the container did not start: {why}"));
+    waiting("the run inside to connect");
+    let (stream, _) = listener.accept().unwrap();
+    assert_eq!(peer(&stream), run.id());
+    drop(stream);
+    waiting("the run inside to end");
+    assert_eq!(run.wait().unwrap(), 0, "the run inside failed");
 }
 
 /// A container is a copy of the program that starts it until it runs a program of its own, and
@@ -734,4 +803,399 @@ impl Drop for Ends<'_> {
     fn drop(&mut self) {
         self.0.store(false, Ordering::Relaxed);
     }
+}
+
+const HUNG_TEST: &str = "fr49_a_program_that_does_not_end_by_itself_is_ended_by_the_service";
+/// What the hung program writes once it runs.
+const HANGS: &str = "dsx-test-hangs";
+
+/// What DSA's service may do on a Linux host: the capabilities its unit leaves it, by the host's
+/// numbers. Neither another user's programs (`CAP_KILL`, 5) nor their memory (`CAP_SYS_PTRACE`,
+/// 19) is among them.
+const SERVICES_CAPABILITIES: [u32; 10] = [
+    0,  // CAP_CHOWN
+    1,  // CAP_DAC_OVERRIDE
+    2,  // CAP_DAC_READ_SEARCH
+    3,  // CAP_FOWNER
+    6,  // CAP_SETGID
+    7,  // CAP_SETUID
+    12, // CAP_NET_ADMIN
+    23, // CAP_SYS_NICE
+    24, // CAP_SYS_RESOURCE
+    39, // CAP_BPF
+];
+
+/// Leaves this thread, and those it starts, the service's capabilities alone.
+fn become_the_service() {
+    let mut words = [[0u32; 3]; 2];
+    for capability in SERVICES_CAPABILITIES {
+        let word = &mut words[capability as usize / 32];
+        // The effective and the permitted ones; it hands none on to a program.
+        word[0] |= 1 << (capability % 32);
+        word[1] |= 1 << (capability % 32);
+    }
+    // The version with two words for each set, and this thread.
+    let header = [0x2008_0522u32, 0];
+    // SAFETY: a whole header and both words of each set.
+    let done = unsafe { libc::syscall(libc::SYS_capset, header.as_ptr(), words.as_ptr()) };
+    assert_eq!(done, 0, "{}", std::io::Error::last_os_error());
+}
+
+/// The service runs as the host's administrator without the right to end another user's programs,
+/// and the program inside is the user's. One that hangs is still ended, and the next one starts.
+#[test]
+fn fr49_a_program_that_does_not_end_by_itself_is_ended_by_the_service() {
+    if is_inside() {
+        println!("{HANGS}");
+        loop {
+            std::thread::park();
+        }
+    }
+    // SAFETY: a plain call.
+    if unsafe { libc::geteuid() } != 0 {
+        eprintln!("{HUNG_TEST} needs the host's administrator (sudo): not run");
+        return;
+    }
+    let _bound = bound(LOCAL_LIMIT);
+    let user = std::env::var("SUDO_USER")
+        .expect("run by sudo, which says whose container this is (SUDO_USER)");
+    become_the_service();
+    let container = Container::open_for("dsx-test-hung", &user).unwrap();
+    let start = || {
+        let (input, to_inside) = pipe();
+        let (from_inside, output) = pipe();
+        waiting("the container to start");
+        let run = container
+            .start_into(
+                &std::env::current_exe().unwrap(),
+                &[HUNG_TEST, "--exact", "--nocapture", "--test-threads=1"],
+                &input,
+                &output,
+            )
+            .unwrap_or_else(|why| panic!("the container did not start: {why}"));
+        drop((input, output));
+        waiting("the program to run");
+        let mut lines = BufReader::new(from_inside).lines();
+        assert!(lines.any(|line| line.unwrap().contains(HANGS)));
+        // As itself, the service may not even ask whether it could.
+        // SAFETY: a plain call that sends nothing.
+        let refused = unsafe { libc::kill(run.id() as libc::pid_t, 0) } != 0;
+        let why = std::io::Error::last_os_error();
+        assert!(
+            refused && why.raw_os_error() == Some(libc::EPERM),
+            "the service may signal the user's program by itself, so this shows nothing"
+        );
+        (run, lines, to_inside)
+    };
+
+    let (run, mut lines, _input) = start();
+    run.end().unwrap();
+    waiting("the ended program to be gone");
+    run.wait().unwrap();
+    // Its output ends once nothing of it runs any more.
+    assert!(lines.all(|line| line.is_ok()));
+    // One that has ended already is ended.
+    run.end().unwrap();
+
+    // The next one starts, and letting go of it ends it too.
+    let (run, mut lines, _input) = start();
+    waiting("the program that was let go of to be gone");
+    drop(run);
+    assert!(lines.all(|line| line.is_ok()));
+    // The thread is the service's again, and not the user's.
+    // SAFETY: plain calls.
+    assert_eq!(unsafe { (libc::geteuid(), libc::getegid()) }, (0, 0));
+}
+
+const FELL_TEST: &str = "fr49_fr21_a_program_that_fell_is_written_down_and_ended_by_the_service";
+/// What the program of that test writes, with the number of the one it started, by its own numbers.
+const FELL: &str = "dsx-test-fell";
+/// Set for the program that one starts.
+const STARTED: &str = "DSX_TEST_STARTED_INSIDE";
+
+/// A guest's program that cannot go on, and the kernel's, are written down and ended by a service
+/// that may do neither to the programs of another user as itself.
+#[test]
+fn fr49_fr21_a_program_that_fell_is_written_down_and_ended_by_the_service() {
+    use dsx_process::crash::Fallen;
+    let was_started = std::env::var_os(STARTED).is_some();
+    if is_inside() || was_started {
+        if !was_started {
+            let mut started = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([FELL_TEST, "--exact", "--nocapture", "--test-threads=1"])
+                .env(STARTED, "1")
+                .spawn()
+                .unwrap();
+            println!("{FELL} {}", started.id());
+            started.wait().unwrap();
+            println!("{FELL} 0");
+        }
+        loop {
+            std::thread::park();
+        }
+    }
+    // SAFETY: a plain call.
+    if unsafe { libc::geteuid() } != 0 {
+        eprintln!("{FELL_TEST} needs the host's administrator (sudo): not run");
+        return;
+    }
+    let _bound = bound(LOCAL_LIMIT);
+    let user = std::env::var("SUDO_USER")
+        .expect("run by sudo, which says whose container this is (SUDO_USER)");
+    become_the_service();
+    let container = Container::open_for("dsx-test-fell", &user).unwrap();
+    let program = std::env::current_exe().unwrap();
+    // The one inside starts it again.
+    container.admit(program.parent().unwrap()).unwrap();
+    let (input, _to_inside) = pipe();
+    let (from_inside, output) = pipe();
+    waiting("the container to start");
+    let run = container
+        .start_into(
+            &program,
+            &[FELL_TEST, "--exact", "--nocapture", "--test-threads=1"],
+            &input,
+            &output,
+        )
+        .unwrap_or_else(|why| panic!("the container did not start: {why}"));
+    drop((input, output));
+    let mut lines = BufReader::new(from_inside).lines();
+    let mut said = || {
+        lines
+            .by_ref()
+            .find_map(|line| {
+                let line = line.unwrap();
+                let (_, number) = line.split_once(FELL)?;
+                number.trim().parse::<u32>().ok()
+            })
+            .expect("the program says a number")
+    };
+    waiting("the program to start another");
+    let started = said();
+    assert!(
+        File::open(format!("/proc/{}/mem", run.id())).is_err(),
+        "the service may look into the user's program by itself, so this shows nothing"
+    );
+
+    let place = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("contain-linux-fell");
+    let written_down = |fallen: &Fallen| {
+        let file = File::create(&place).unwrap();
+        fallen.dump(&run, &file).unwrap();
+        drop(file);
+        let core = std::fs::read(&place).unwrap();
+        std::fs::remove_file(&place).unwrap();
+        assert!(core.starts_with(b"\x7fELF"));
+        // Its notes, and a piece of memory for the stack of a thread at least.
+        let parts = u16::from_le_bytes([core[56], core[57]]);
+        assert!(parts >= 2, "{parts} parts, {} bytes", core.len());
+    };
+    let guest = Fallen {
+        kernel: false,
+        process: started,
+        thread: started,
+        code: 1,
+        exception: 0,
+        stack: 0,
+    };
+    written_down(&guest);
+    guest.end(&run).unwrap();
+    waiting("the program that was started inside to be gone");
+    assert_eq!(said(), 0, "the first one goes on");
+
+    // Its own number is the one it has inside, which its dump does not need.
+    let kernel = Fallen {
+        kernel: true,
+        ..guest
+    };
+    written_down(&kernel);
+    kernel.end(&run).unwrap();
+    waiting("the ended program to be gone");
+    run.wait().unwrap();
+    // The thread is the service's again, and not the user's.
+    // SAFETY: plain calls.
+    assert_eq!(unsafe { (libc::geteuid(), libc::getegid()) }, (0, 0));
+}
+
+const SESSION_TEST: &str = "fr49_a_user_who_signs_in_again_has_their_new_session_in_the_container";
+/// Set for the run that has a mount namespace of its own, where it signs the user in and out.
+const SIGNING: &str = "DSX_TEST_SIGNING_IN";
+const SESSION_CONTAINER: &str = "dsx-test-session";
+/// What the run inside says before each word of what it saw.
+const SAW: &str = "dsx-test-saw ";
+const SETTINGS: &str = "what the user's program keeps";
+
+/// Makes `/run/user/<uid>` as the host does when a user signs in: a file system of its own. Its
+/// bus greets each connection with `greeting`. A socket the container has no use for is there
+/// too, and the proxy settings a program of the user's keeps.
+fn sign_in(uid: u32, gid: u32, greeting: &'static str) {
+    let folder = PathBuf::from(format!("/run/user/{uid}"));
+    std::fs::create_dir_all(&folder).unwrap();
+    let at = CString::new(folder.to_str().unwrap()).unwrap();
+    let options = CString::new(format!("mode=0700,uid={uid},gid={gid}")).unwrap();
+    // SAFETY: strings that end in a zero byte.
+    let mounted = unsafe {
+        libc::mount(
+            c"tmpfs".as_ptr(),
+            at.as_ptr(),
+            c"tmpfs".as_ptr(),
+            libc::MS_NOSUID | libc::MS_NODEV,
+            options.as_ptr().cast(),
+        )
+    };
+    assert_eq!(mounted, 0, "{}", std::io::Error::last_os_error());
+    let theirs = |path: &Path| std::os::unix::fs::chown(path, Some(uid), Some(gid)).unwrap();
+    let kept = folder.join(format!("dsx-proxy-{SESSION_CONTAINER}"));
+    std::fs::create_dir(&kept).unwrap();
+    std::fs::write(kept.join("settings"), SETTINGS).unwrap();
+    theirs(&kept);
+    theirs(&kept.join("settings"));
+    for name in ["other", "bus"] {
+        let listener = UnixListener::bind(folder.join(name)).unwrap();
+        theirs(&folder.join(name));
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let _ = stream.unwrap().write_all(greeting.as_bytes());
+            }
+        });
+    }
+}
+
+/// Takes the file system at `/run/user/<uid>` away, as the host does once the user signed out. The
+/// folder it was at stays, empty, so that the mounts alone say that the session ended and that the
+/// next one began: a folder made anew would say so too, but it may be looked at before the new
+/// session's file system is there.
+fn sign_out(uid: u32) {
+    let at = CString::new(format!("/run/user/{uid}")).unwrap();
+    // SAFETY: a string that ends in a zero byte.
+    assert_eq!(unsafe { libc::umount2(at.as_ptr(), libc::MNT_DETACH) }, 0);
+}
+
+/// The container of a user that the host's administrator starts has that user's session, also
+/// the one they begin after signing out, and nothing of it but its parts.
+#[test]
+fn fr49_a_user_who_signs_in_again_has_their_new_session_in_the_container() {
+    if is_inside() {
+        return inside_session();
+    }
+    // SAFETY: a plain call.
+    if unsafe { libc::geteuid() } != 0 {
+        eprintln!("{SESSION_TEST} needs the host's administrator (sudo): not run");
+        return;
+    }
+    let arguments = [SESSION_TEST, "--exact", "--nocapture", "--test-threads=1"];
+    let program = std::env::current_exe().unwrap();
+    if std::env::var_os(SIGNING).is_none() {
+        // A process of its own: the thread that follows the session has to be in the mount
+        // namespace the user is signed in in, which is never the host's.
+        let run = std::process::Command::new(&program)
+            .args(arguments)
+            .env(SIGNING, "1")
+            .status()
+            .unwrap();
+        assert!(run.success());
+        return;
+    }
+    let _bound = bound(OUTSIDE_LIMIT);
+    let user = std::env::var("SUDO_USER")
+        .expect("run by sudo, which says whose container this is (SUDO_USER)");
+    let id = |name: &str| std::env::var(name).unwrap().parse::<u32>().unwrap();
+    let (uid, gid) = (id("SUDO_UID"), id("SUDO_GID"));
+    std::fs::create_dir_all("/run/user").unwrap();
+    let none = std::ptr::null::<libc::c_char>();
+    // SAFETY: plain calls about this thread's namespace, with strings that end in a zero byte.
+    // What it mounts reaches no mount of the host's, and does reach the container's.
+    unsafe {
+        assert_eq!(libc::unshare(libc::CLONE_NEWNS), 0);
+        for how in [libc::MS_SLAVE, libc::MS_SHARED] {
+            let how = libc::MS_REC | how;
+            let done = libc::mount(none, c"/".as_ptr(), none, how, std::ptr::null());
+            assert_eq!(done, 0);
+        }
+        let done = libc::mount(
+            c"tmpfs".as_ptr(),
+            c"/run/user".as_ptr(),
+            c"tmpfs".as_ptr(),
+            0,
+            c"mode=0755".as_ptr().cast(),
+        );
+        assert_eq!(done, 0);
+    }
+    sign_in(uid, gid, "first");
+    let (input, _to_inside) = pipe();
+    let (from_inside, output) = pipe();
+    let container = Container::open_for(SESSION_CONTAINER, &user).unwrap();
+    waiting("the container to start");
+    let run = container
+        .start_into(&program, &arguments, &input, &output)
+        .unwrap_or_else(|why| panic!("the container did not start: {why}"));
+    drop((input, output));
+    waiting("the run inside to see the user's session");
+    for line in BufReader::new(from_inside).lines() {
+        let line = line.unwrap();
+        eprintln!("inside: {line}");
+        match line.split_once(SAW).map(|(_, saw)| saw) {
+            Some("first") => {
+                waiting("the run inside to see that the user signed out");
+                sign_out(uid);
+            }
+            Some("nothing") => {
+                waiting("the run inside to see the user's next session");
+                sign_in(uid, gid, "second");
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(run.wait().unwrap(), 0, "the run inside failed");
+}
+
+fn inside_session() {
+    let _bound = bound(INSIDE_LIMIT);
+    // SAFETY: a plain call.
+    let uid = unsafe { libc::geteuid() };
+    let folder = PathBuf::from(format!("/run/user/{uid}"));
+    assert_eq!(std::env::var_os("XDG_RUNTIME_DIR").unwrap(), folder);
+    let bus = format!("unix:path=/run/user/{uid}/bus");
+    assert_eq!(std::env::var("DBUS_SESSION_BUS_ADDRESS").unwrap(), bus);
+    assert_ne!(std::env::var("USER").unwrap(), "root");
+    // The host shows each change in a moment of its own. The bound ends a run that never sees it.
+    let until = |what: &'static str, seen: &dyn Fn() -> bool| {
+        waiting(what);
+        while !seen() {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    let greets = |greeting: &str| {
+        let Ok(mut stream) = UnixStream::connect(folder.join("bus")) else {
+            return false;
+        };
+        let mut said = String::new();
+        stream.read_to_string(&mut said).is_ok() && said == greeting
+    };
+    let settings = PathBuf::from(std::env::var_os("DSX_PROXY_SETTINGS").unwrap());
+    let kept = || std::fs::read_to_string(&settings).is_ok_and(|text| text == SETTINGS);
+    let alone = || {
+        assert!(
+            UnixStream::connect(folder.join("other")).is_err(),
+            "a socket of the session was reached that is no part of the container's"
+        );
+        let held = PathBuf::from(format!("/.host-sessions/users/{uid}/other"));
+        assert_eq!(
+            UnixStream::connect(held).unwrap_err().kind(),
+            ErrorKind::PermissionDenied
+        );
+        assert!(
+            std::fs::write(&settings, "from inside").is_err(),
+            "the settings were written"
+        );
+    };
+    until("the first session", &|| greets("first") && kept());
+    alone();
+    println!("{SAW}first");
+    until("the end of the session", &|| {
+        !folder.join("bus").exists() && !settings.exists()
+    });
+    println!("{SAW}nothing");
+    until("the next session", &|| greets("second") && kept());
+    alone();
+    println!("{SAW}second");
 }

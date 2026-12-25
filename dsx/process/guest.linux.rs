@@ -38,7 +38,6 @@ use crate::layout::{self, Layout, CLOCK, HEAP, NO_SEQUENCES, PAGE, STACK};
 use crate::Start;
 use dsx_kernel::spaces::WORD_LOAD;
 use dsx_memory::{AddressSpace, Changes, PoolFile, Room};
-use dsx_syscall::channel::Names;
 use dsx_syscall::pass::{List, DESCRIPTORS_LEN};
 use dsx_syscall::trap::{self, After, Memory, Setup};
 use dsx_syscall::{Channel, Reply, Request};
@@ -159,37 +158,6 @@ fn messages(ops: &[Op], at: u64, host: (u64, u64)) -> Vec<u8> {
     let mut bytes = bytes_of(&entries).to_vec();
     bytes.extend_from_slice(&lines);
     bytes
-}
-
-/// Lets go of the area the C library registered for this thread's restartable sequences. It is
-/// in memory the move takes away, and the host's kernel writes the thread's processor there each
-/// time the thread is scheduled: once it cannot, it ends the process with SIGSEGV. The placed
-/// copy registers an area of its own, inside the host's pages.
-fn let_go_of_restartable_sequences() -> std::result::Result<(), Failure> {
-    extern "C" {
-        static __rseq_offset: isize;
-        static __rseq_size: u32;
-    }
-    const UNREGISTER: u32 = 1;
-    // SAFETY: values the C library set at its start and does not change.
-    let (offset, size) = unsafe { (__rseq_offset, __rseq_size) };
-    if size == 0 {
-        return Ok(());
-    }
-    let area = hop::thread_pointer().wrapping_add_signed(offset as i64);
-    // The C library registers at least the area's first 32 bytes.
-    let len = size.max(32);
-    // SAFETY: plain values; the call only drops the registration of this thread's own area.
-    let done = unsafe { libc::syscall(libc::SYS_rseq, area, len, UNREGISTER, hop::SIGNATURE) };
-    if done != 0 {
-        return Err(format!(
-            "the C library's restartable sequences area at {area:#x} ({len} bytes) cannot be let \
-             go of before the move: {}",
-            Error::last_os_error()
-        )
-        .into());
-    }
-    Ok(())
 }
 
 fn call(number: libc::c_long, arguments: [u64; 6]) -> Op {
@@ -522,7 +490,7 @@ fn place(start: Start) -> std::result::Result<i32, Failure> {
         report,
     };
     let mut tail = bytes_of(&[second]).to_vec();
-    tail.extend_from_slice(bytes_of(last.as_slice()));
+    tail.extend_from_slice(bytes_of(&last));
     tail.extend_from_slice(&messages(&last, second_messages, (host_at, host_end)));
     if tail.len() as u64 > STACK {
         return Err("the move's last steps do not fit in the copy's stack".into());
@@ -537,12 +505,15 @@ fn place(start: Start) -> std::result::Result<i32, Failure> {
     );
     let code_len = hop_end - hop;
     let planned = PAGE;
-    let tail_len = layout::up(tail.len() as u64);
     // The first plan's lines: each step's is at most this long.
     let told = (MOST_OPS as u64) * 16 + (MOST_OPS as u64) * 320;
-    let told_len = layout::up(told);
-    let bounce_len =
-        PAGE + layout::up(planned) + layout::up(first.len() as u64) + tail_len + told_len + CLOCK;
+    let tail_len = layout::up(tail.len() as u64);
+    let bounce_len = PAGE
+        + layout::up(planned)
+        + layout::up(first.len() as u64)
+        + tail_len
+        + layout::up(told)
+        + CLOCK;
     let bounce = free_outside(bounce_len, (host_at, host_end))?;
     let (plan_at, first_at) = (bounce + PAGE, bounce + PAGE + layout::up(planned));
     let tail_at = first_at + layout::up(first.len() as u64);
@@ -559,7 +530,7 @@ fn place(start: Start) -> std::result::Result<i32, Failure> {
     let clock_start = clock.first().map_or(0, |data| data.start);
     // Where the host had put them among the pages it now takes, they go out of the way first.
     if clock_start < host_end && clock_end > host_at {
-        let aside = told_at + told_len;
+        let aside = told_at + layout::up(told);
         for pages in &mut clock {
             let to = aside + (pages.start - clock_start);
             ops.push(moved(pages, to));
@@ -647,7 +618,6 @@ fn place(start: Start) -> std::result::Result<i32, Failure> {
     if lines.len() as u64 > told {
         return Err("the move's steps take more words to report than it has room for".into());
     }
-    let_go_of_restartable_sequences()?;
 
     // SAFETY: new private memory at addresses this process does not use.
     let made = unsafe {
@@ -719,45 +689,45 @@ impl Process {
 
     /// Takes the files the kernel's process sent for the queued changes: each message names the
     /// number the kernel gave a file, with its descriptor to keep or with none to let go of.
-    /// Whether every file it gave has a place.
-    fn take_files(&self, space: &mut AddressSpace) -> bool {
+    /// An error, which is told, when a file it gave has no place.
+    fn take_files(&self, space: &mut AddressSpace) -> std::result::Result<(), ()> {
         // SAFETY: the socket is this process's own, and nothing else reads it.
         while let Some((number, file)) = unsafe { receive(self.files, self.own_from, true) } {
             let number = u32::from_ne_bytes(number);
             match file {
                 Some(file) => {
                     if space.give_file(number, file).is_err() {
-                        return false;
+                        tell(format_args!("a file the kernel gave it has no place"));
+                        return Err(());
                     }
                 }
                 None => space.take_file(number),
             }
         }
-        true
+        Ok(())
     }
 
     fn apply_held(&self, held: &mut Held) -> bool {
-        if !self.take_files(&mut held.space) {
-            tell(format_args!("a file the kernel gave it has no place"));
-            return false;
-        }
         let Held { space, changes } = held;
         let Some(changes) = changes else {
-            return true;
+            return self.take_files(space).is_ok();
         };
-        changes.apply(|mut taken| {
-            taken.all(|change| match space.apply([change]) {
-                Ok(()) => true,
-                Err(error) => {
-                    tell(format_args!(
-                        "the host refused {change:?}: {:?}, error {}",
-                        error.kind(),
-                        error.raw_os_error().unwrap_or(0)
-                    ));
-                    false
-                }
-            })
-        })
+        let applied = changes.apply_with_files(
+            space,
+            |space| self.take_files(space),
+            |space, mut taken| {
+                taken.try_for_each(|change| {
+                    space.apply([change]).map_err(|error| {
+                        tell(format_args!(
+                            "the host refused {change:?}: {:?}, error {}",
+                            error.kind(),
+                            error.raw_os_error().unwrap_or(0)
+                        ));
+                    })
+                })
+            },
+        );
+        applied.is_ok()
     }
 }
 
@@ -919,6 +889,7 @@ fn run(start: Start) -> std::result::Result<Infallible, Failure> {
     let bell = own(start.stops[1] as RawFd, own_from)?;
     crate::crash::host::rings(bell);
     crate::crash::follow_kernel();
+    crate::crash::end_with_panics();
     // SAFETY: plain values; nothing of this process uses them any more.
     unsafe { libc::syscall(libc::SYS_close_range, 0u32, own_from as u32 - 1, 0u32) };
 
@@ -1004,12 +975,22 @@ fn run(start: Start) -> std::result::Result<Infallible, Failure> {
             }
             // The pipe came over the control's socket just before.
             Some(Reply::Names(asked)) => threads.handed().map(|pipe| {
-                crate::names::answer(Names {
-                    pipe,
-                    datagrams: asked.datagrams,
-                })
+                // SAFETY: the kernel's process gave this process the descriptor, for this alone.
+                crate::names::answer(unsafe { crate::names::open(pipe) }, asked.datagrams)
             }),
-            Some(Reply::Proxy(_)) => threads.handed().map(crate::proxy::answer),
+            Some(Reply::Proxy(_)) => threads.handed().map(|pipe| {
+                // SAFETY: as above.
+                crate::proxy::answer(unsafe { crate::names::open(pipe) }, crate::proxy::Hand)
+            }),
+            Some(Reply::Socket(kind)) => {
+                let made = trap::host_socket(kind, own_from);
+                control.request(Request::Socket(made.map(|socket| socket as usize)));
+                if let Ok(socket) = made {
+                    // SAFETY: this process's own, and the kernel's process has taken its own.
+                    unsafe { libc::close(socket) };
+                }
+                Ok(())
+            }
             Some(Reply::Release(at)) => {
                 threads.release(at);
                 control.request(Request::Applied);
@@ -1077,7 +1058,7 @@ impl Threads {
         if mapped == libc::MAP_FAILED {
             return Err(Error::last_os_error().into());
         }
-        // SAFETY: the file is this thread's channel's, and its page is the thread's own.
+        // SAFETY: the file is this thread's channel's, and its place is the thread's own.
         let channel = unsafe {
             Channel::open_at(
                 [file.into_raw_fd() as usize, NONE, NONE],
@@ -1149,23 +1130,29 @@ extern "C" fn enter_thread(entered: *mut libc::c_void) -> *mut libc::c_void {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::fd::AsRawFd;
 
-    /// Runs a plan in a process of its own and returns the status it ends with, and what it
-    /// reported.
+    /// Runs a plan in a process of its own: the status it ends with, and what it reported.
     fn ends_with(ops: &[Op]) -> (i32, String) {
-        let mut stack = vec![0u64; 512];
+        let mut ends = [0; 2];
+        // SAFETY: room for both ends, which this function owns from then on.
+        let (mut said, report) = unsafe {
+            assert_eq!(libc::pipe2(ends.as_mut_ptr(), libc::O_CLOEXEC), 0);
+            (File::from_raw_fd(ends[0]), File::from_raw_fd(ends[1]))
+        };
+        // The lines say where they are themselves, and are as long wherever they are.
         let mut lines = messages(ops, 0, (0, 0));
-        let lines_at = lines.as_ptr() as u64;
-        lines.copy_from_slice(&messages(ops, lines_at, (0, 0)));
-        let (mut told, report) = std::io::pipe().unwrap();
+        let at = lines.as_ptr() as u64;
+        lines.copy_from_slice(&messages(ops, at, (0, 0)));
+        let mut stack = vec![0u64; 512];
         let plan = Plan {
             ops: bytes_of(ops).as_ptr() as u64,
             count: ops.len() as u64,
             rsp: (&raw mut stack[508]) as u64 & !15,
             jump: ended as *const () as u64,
             next: 7,
-            messages: lines_at,
-            report: std::os::fd::AsRawFd::as_raw_fd(&report) as u64,
+            messages: at,
+            report: report.as_raw_fd() as u64,
         };
         // SAFETY: the child only runs the plan, which ends it.
         unsafe {
@@ -1179,9 +1166,9 @@ mod tests {
             assert_eq!(libc::waitpid(child, &mut status, 0), child);
             assert!(libc::WIFEXITED(status), "the plan ended by {status:#x}");
             drop(report);
-            let mut said = String::new();
-            std::io::Read::read_to_string(&mut told, &mut said).unwrap();
-            (libc::WEXITSTATUS(status), said)
+            let mut line = String::new();
+            std::io::Read::read_to_string(&mut said, &mut line).unwrap();
+            (libc::WEXITSTATUS(status), line)
         }
     }
 
@@ -1215,23 +1202,17 @@ mod tests {
         let copy = step(COPY, [at, from.as_ptr() as u64, 5, 0, 0, 0]);
         let zero = step(ZERO, [at + 1, 2, 0, 0, 0, 0]);
         let fine = call(libc::SYS_getpid, [0; 6]);
-        let went_on = (7, String::new());
-        assert_eq!(
-            ends_with(&[copy, fine, zero]),
-            went_on,
-            "goes on with its value"
-        );
+        let goes_on = ends_with(&[copy, fine, zero]);
+        assert_eq!(goes_on, (7, String::new()), "goes on with its value");
         // SAFETY: the memory was made above.
         let wrote = unsafe { std::slice::from_raw_parts(at as *const u8, 5) };
         assert_eq!(wrote, b"m\0\0ed");
         let refused = call(libc::SYS_close, [u64::from(u32::MAX), 0, 0, 0, 0, 0]);
-        let (status, said) = ends_with(&[refused, copy]);
+        let (status, said) = ends_with(&[fine, refused, copy]);
         assert_eq!(status, 125);
-        let error = format!("error {:#05x}\n", libc::EBADF);
-        assert!(
-            said.contains("step 0, ") && said.ends_with(&error),
-            "{said:?}"
-        );
+        let what = format!("step 1, system call {}, failed", libc::SYS_close);
+        assert!(said.contains(&what), "{said}");
+        assert!(said.ends_with("with error 0x009\n"), "EBADF: {said}");
     }
 
     #[test]

@@ -2,31 +2,35 @@
 //! runs the guest's code in a compartment, and is handed handles of its own to the pieces of
 //! the pool it maps, to its threads' channels and to its line of stops.
 
-use super::{ask_socket, locked, Control};
+use super::{locked, socket_in, Asked, Controls};
 use crate::child::{self, Child};
+use crate::guests::Handing;
 use crate::held;
 use crate::names;
 use crate::pieces::Pieces;
 use crate::priority::Level;
 use crate::tie::Tie;
 use crate::Start;
+use dsx_kernel::apart::Done;
+use dsx_kernel::links::{Fetch, Fetched, PipeEnd};
 use dsx_memory::file::Held;
 use dsx_memory::{Changes, Peer, Pool, PAGE, VIEW};
 use dsx_syscall::channel::{Names, Socket};
-use dsx_syscall::{Channel, Compartment, Reply, Stops};
+use dsx_syscall::{Channel, Compartment, Reply, Request, Stops};
 use std::ffi::c_void;
 use std::fs::File;
 use std::io::{Read, Result, Write};
-use std::os::windows::io::{AsHandle, AsRawHandle, IntoRawHandle, OwnedHandle};
+use std::os::windows::io::{AsHandle, AsRawHandle, FromRawHandle, IntoRawHandle, OwnedHandle};
 use std::path::Path;
 use std::process::ExitStatus;
 use std::ptr::null;
-use std::sync::atomic::{AtomicI64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU8, Ordering};
 use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::time::Instant;
 use windows_sys::Win32::Foundation::HANDLE;
 use windows_sys::Win32::System::Threading::{
-    CloseThreadpoolWait, CreateThreadpoolWait, SetThreadpoolWait, PTP_CALLBACK_INSTANCE, PTP_WAIT,
+    CloseThreadpoolWait, CreateEventW, CreateThreadpoolWait, SetEvent, SetThreadpoolWait,
+    PTP_CALLBACK_INSTANCE, PTP_WAIT,
 };
 
 /// A guest process, from the kernel's side.
@@ -36,7 +40,7 @@ pub struct Guest {
     /// The process's queue of address space changes. The kernel pushes a change here and
     /// then answers the thread; the thread applies what is queued before its code runs.
     pub changes: Changes,
-    peer: Peer,
+    peer: Arc<Peer>,
     /// The host's number of the process.
     pid: u32,
     /// Where the process's own pages are: the page at byte `at` of the pool is at `own_at + at`.
@@ -49,9 +53,10 @@ pub struct Guest {
     /// the kernel's process ends, however that happens.
     _tie: Tie,
     /// The process's control channel.
-    control: Control,
+    control: Controls,
     /// The process's line of stops.
     stops: Stops,
+    _bell: Bell,
     /// The process's end, and the channels of its threads that it closes.
     watch: Watch,
     /// How long each step of its start took ([`crate::guests::Process::start_steps`]).
@@ -147,6 +152,92 @@ impl Steps {
     }
 }
 
+/// The bell of a guest process: an event that it sets when a thread asks that the kernel's side let
+/// go ([`Channel::let_go`]). The host's thread pool waits for it, as for the process's end, and calls
+/// what the kernel's side gave for all processes ([`Asked`]). Dropped, nothing more is heard of it.
+struct Bell(Arc<Rung>);
+
+struct Rung {
+    event: OwnedHandle,
+    asked: Asked,
+    /// The kernel's side is done with the bell.
+    over: AtomicBool,
+}
+
+impl Rung {
+    fn event(&self) -> HANDLE {
+        self.event.as_raw_handle() as HANDLE
+    }
+}
+
+impl Bell {
+    fn new(asked: &Asked) -> Result<Self> {
+        // SAFETY: an event without a name that wakes one wait each time it is set, this
+        // function's own.
+        let event = unsafe {
+            let event = CreateEventW(null(), 0, 0, null());
+            if event.is_null() {
+                return Err(std::io::Error::last_os_error());
+            }
+            OwnedHandle::from_raw_handle(event as _)
+        };
+        let rung = Arc::new(Rung {
+            event,
+            asked: asked.clone(),
+            over: AtomicBool::new(false),
+        });
+        let theirs = Arc::into_raw(rung.clone()).cast_mut().cast();
+        // SAFETY: the callback takes back the reference given here, once.
+        let wait = unsafe { CreateThreadpoolWait(Some(rang), theirs, null()) };
+        if wait == 0 {
+            let error = std::io::Error::last_os_error();
+            // SAFETY: the reference was not given to anybody.
+            drop(unsafe { Arc::from_raw(theirs.cast::<Rung>()) });
+            return Err(error);
+        }
+        // SAFETY: the event stays open while the callback's reference is there.
+        unsafe { SetThreadpoolWait(wait, rung.event(), null()) };
+        Ok(Self(rung))
+    }
+}
+
+impl Drop for Bell {
+    fn drop(&mut self) {
+        // The callback runs once more, and lets go of its own.
+        self.0.over.store(true, Ordering::Release);
+        // SAFETY: the event is open.
+        unsafe { SetEvent(self.0.event()) };
+    }
+}
+
+/// The host's thread pool calls this each time a process rang, and one last time for a [`Bell`] that
+/// was dropped.
+unsafe extern "system" fn rang(
+    _instance: PTP_CALLBACK_INSTANCE,
+    context: *mut c_void,
+    wait: PTP_WAIT,
+    _result: u32,
+) {
+    let context = context.cast_const().cast::<Rung>();
+    // SAFETY: the reference [`Bell::new`] gave, which only the last call takes back.
+    let rung = unsafe { &*context };
+    if rung.over.load(Ordering::Acquire) {
+        // SAFETY: the wait is not set again, and the host frees it once this callback returns. The
+        // reference is taken back once.
+        unsafe {
+            CloseThreadpoolWait(wait);
+            drop(Arc::from_raw(context));
+        }
+        return;
+    }
+    if let Some(asked) = rung.asked.get() {
+        asked();
+    }
+    // One that was set meanwhile is heard now.
+    // SAFETY: the event stays open while this callback's reference is there.
+    unsafe { SetThreadpoolWait(wait, rung.event(), null()) };
+}
+
 /// The end of a guest process's host process, watched. When the process ends, for whatever
 /// reason, every channel of its threads that the kernel's side still holds is closed: no
 /// thread of the kernel that waits for a request of one of them waits for ever.
@@ -163,11 +254,19 @@ struct Watched {
     ended: Mutex<Option<Result<ExitStatus>>>,
     told: Condvar,
     ending: Mutex<Option<Arc<Ending>>>,
+    /// What is let go of once the process ended ([`Watch::keep`]).
+    kept: Mutex<Vec<Box<dyn Send + Sync>>>,
+    asked: Asked,
 }
 
 impl Watch {
-    /// Watches `child`, whose channels so far are `channels`.
-    pub fn start(child: impl Into<Child>, channels: &[&Arc<Channel>]) -> Result<Self> {
+    /// Watches `child`, whose channels so far are `channels`. Once they are closed, `asked` is
+    /// called: whoever waits for a word of its threads hears that none comes.
+    pub fn start(
+        child: impl Into<Child>,
+        channels: &[&Arc<Channel>],
+        asked: &Asked,
+    ) -> Result<Self> {
         let child = child.into();
         let process = child.as_raw_handle() as HANDLE;
         let watched = Arc::new(Watched {
@@ -181,6 +280,8 @@ impl Watch {
             ended: Mutex::new(None),
             told: Condvar::new(),
             ending: Mutex::new(None),
+            kept: Mutex::default(),
+            asked: asked.clone(),
         });
         let theirs = Arc::into_raw(watched.clone()).cast_mut().cast();
         // SAFETY: the callback takes back the reference given here, once.
@@ -216,6 +317,18 @@ impl Watch {
         let mut channels = locked(&self.0.channels);
         channels.retain(|known| known.strong_count() > 0);
         channels.push(Arc::downgrade(channel));
+    }
+
+    /// Keeps `held` until the process has ended, and lets go of it at once when it has.
+    pub fn keep(&self, held: Box<dyn Send + Sync>) {
+        // As in [`Guest::counted`]: either this finds the process ended, or its end finds this.
+        let ended = locked(&self.0.ended);
+        if ended.is_none() {
+            locked(&self.0.kept).push(held);
+        } else {
+            drop(ended);
+            drop(held);
+        }
     }
 
     /// Waits for the process to end and returns how it ended.
@@ -254,13 +367,18 @@ unsafe extern "system" fn ended(
             channel.close();
         }
     }
-    // With the lock that [`Guest::counted`] looks with: either it finds the process ended, or this
-    // finds what counts it.
-    let ending = {
+    if let Some(asked) = watched.asked.get() {
+        asked();
+    }
+    // With the lock that [`Guest::counted`] and [`Watch::keep`] look with: either they find the
+    // process ended, or this finds what they left.
+    let (ending, kept) = {
         let mut ended = locked(&watched.ended);
         *ended = Some(status);
-        locked(&watched.ending).take()
+        let kept = std::mem::take(&mut *locked(&watched.kept));
+        (locked(&watched.ending).take(), kept)
     };
+    drop(kept);
     if let Some(ending) = ending {
         ending.ended();
     }
@@ -279,21 +397,26 @@ impl Guest {
     /// to its first thread's channel and to its line of stops, and inherits none but its input and
     /// outputs. It maps no other piece of the pool until it is given one through its queue. Its
     /// first thread then sends [`dsx_syscall::Request::Start`] and waits for its registers.
+    ///
+    /// `asked` is called whenever a thread asks that was let go ([`Channel::let_go`]), and when
+    /// the process ended.
     pub fn start(
         program: &Path,
         pool: &Arc<Pool>,
         changes_at: u64,
         changes_pages: u64,
+        asked: &Asked,
     ) -> Result<Self> {
         let mut steps = Steps::new();
         let channel = Arc::new(Channel::create(Channel::SPIN)?);
         let control = Arc::new(Channel::create(Channel::SPIN)?);
         let stops = Stops::create()?;
+        let bell = Bell::new(asked)?;
         steps.done("channels");
         let (mut child, input) = child::start(program, crate::crash::for_guests())?;
         steps.done("host process");
         let pid = child.id();
-        let line = (&*channel, &*control, &stops);
+        let line = (&*channel, &*control, &stops, &bell);
         // The tie comes before the process is told what it is: it runs nothing of a guest
         // that it could go on with alone.
         let handed = Tie::of(&child).and_then(|tie| {
@@ -312,7 +435,7 @@ impl Guest {
         // When the process ends, for whatever reason, no thread of the kernel that waits for
         // a request of one of its threads must wait for ever.
         steps.done("handles");
-        let watch = Watch::start(child, &[&channel, &control])?;
+        let watch = Watch::start(child, &[&channel, &control], asked)?;
         steps.done("watch");
         let mut pieces = Pieces::default();
         pieces.give(queue_piece.0, queue_piece.1);
@@ -320,14 +443,15 @@ impl Guest {
             steps: steps.text,
             channel,
             changes: Changes::new(pool.clone(), changes_at, changes_pages),
-            peer,
+            peer: Arc::new(peer),
             pid,
             own_at,
             pieces: Mutex::new(pieces),
             _left: None,
             _tie: tie,
-            control: Control::new(control, watch.child().clone()),
+            control: Controls::new(control, watch.child().clone()),
             stops,
+            _bell: bell,
             watch,
         })
     }
@@ -452,12 +576,6 @@ impl Guest {
         self.peer.take(file as usize);
     }
 
-    /// Asks for a socket of the process's on `channel`, whose thread waits for the kernel's
-    /// answer, and returns a handle of this process's own to it. The thread waits again then.
-    pub fn socket(&self, channel: &Channel, kind: Socket) -> Result<usize> {
-        (self.peer).fetch(ask_socket(channel, kind, self.watch.child())?)
-    }
-
     /// Has the process answer names that a program asks for, in datagrams or in a stream, and
     /// returns the kernel's end of the pipe they go over: each question and each answer behind
     /// its length in two bytes. The end comes when the process cannot answer.
@@ -548,12 +666,16 @@ impl crate::guests::Process for Guest {
         self.control.settle_noting(long, note)
     }
 
+    fn keep(&self, held: Box<dyn Send + Sync>) {
+        self.watch.keep(held)
+    }
+
     fn host_id(&self) -> u32 {
         self.pid
     }
 
-    fn end(&self) {
-        super::end(self.watch.child())
+    fn end(&self, why: &str) {
+        super::end(self.watch.child(), why)
     }
 
     fn over(&self) {
@@ -655,20 +777,31 @@ impl crate::guests::Process for Guest {
         Guest::given(self)
     }
 
-    fn socket(&self, channel: &Channel, kind: Socket) -> Result<usize> {
-        Guest::socket(self, channel, kind)
+    fn socket_said(&self, _place: u32, said: Option<Request>) -> Result<Handing> {
+        let theirs = socket_in(said, self.watch.child())?;
+        self.peer.fetch(theirs).map(Handing::Made)
     }
 
-    fn names(&self, datagrams: bool) -> Result<usize> {
-        Ok(Guest::names(self, datagrams)?.into_raw_handle() as usize)
+    fn make_socket(&self, kind: Socket, done: Done) {
+        // The process is let go of meanwhile when the kernel has no use for it.
+        let peer = self.peer.clone();
+        self.control.later(move |control| {
+            done(control.and_then(|it| it.make(kind, |socket| peer.fetch(socket))));
+        });
     }
 
-    fn proxy(&self) -> Result<usize> {
-        Ok(Guest::proxy(self)?.into_raw_handle() as usize)
+    fn is_there(&self) -> bool {
+        self.control.is_there()
     }
 
-    fn fetch(&self, handle: usize) -> Result<usize> {
-        Guest::fetch(self, handle)
+    fn names(&self, datagrams: bool) -> Result<PipeEnd> {
+        Ok((Guest::names(self, datagrams)?.into_raw_handle() as usize).into())
+    }
+
+    fn proxy(self: Arc<Self>) -> Result<(PipeEnd, Fetch)> {
+        let pipe = Guest::proxy(&self)?.into_raw_handle() as usize;
+        let fetch = Box::new(move |socket| Guest::fetch(&self, socket).map(Fetched::Own));
+        Ok((pipe.into(), fetch))
     }
 }
 
@@ -683,7 +816,7 @@ fn hand_over(
     child: &Child,
     mut input: File,
     pool: &Pool,
-    (channel, control, stops): (&Channel, &Channel, &Stops),
+    (channel, control, stops, bell): (&Channel, &Channel, &Stops, &Bell),
     changes_at: u64,
     changes_pages: u64,
 ) -> Result<(Peer, u64, (u64, u64))> {
@@ -708,6 +841,7 @@ fn hand_over(
             let [marks, asked] = stops.handles();
             [peer.give(marks)?, peer.give(asked)?]
         },
+        bell: peer.give(bell.0.event() as usize)?,
         changes_at,
         changes_pages,
         own_at,

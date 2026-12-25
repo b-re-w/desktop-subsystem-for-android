@@ -25,6 +25,7 @@
 //! - [`host_virtualization`]: what keeps the computer's hypervisor from running, as the host
 //!   read it, and the words that name only those causes.
 //! - [`tasks`]: the guest's app tasks, which the session keeps and hands on.
+//! - [`localhost_ports`]: the ports of Android's apps the user opened at the host's localhost.
 //! - [`input`]: pointer input in a task's window, as the guest task receives it.
 //! - [`keys`]: key input in a task's window.
 //! - [`power`]: the host computer's power, which each guest's battery state follows.
@@ -97,6 +98,7 @@
 //! - [`ui_language`]: the fourteen languages DSA's own user interface is shown in, and how the
 //!   system's display language picks one (the shared core's).
 //! - [`ui_text`]: the words the host shows itself, kept with the policy they belong to.
+//! - [`vm_leftovers`]: removing what only Android's VM of earlier releases used.
 //! - [`vsock_ports`]: every vsock port of the guest's VM, and whether the service, the user's
 //!   session or the guest listens on it and dials it.
 //! - [`accept_wait`]: what an accept loop waits for after its listener failed for itself: what
@@ -311,6 +313,7 @@ pub mod links;
 pub mod location;
 pub mod lz4;
 pub use dsx_base::log_file;
+pub mod localhost_ports;
 pub mod memory;
 pub mod native_abi;
 pub mod notifications;
@@ -341,6 +344,7 @@ pub mod update;
 pub mod verified_boot;
 pub mod vhdx;
 pub mod virtualization_fix;
+pub mod vm_leftovers;
 pub mod vsock_ports;
 pub mod widevine;
 pub mod widget_stacks;

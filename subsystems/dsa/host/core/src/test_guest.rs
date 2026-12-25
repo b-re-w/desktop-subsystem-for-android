@@ -27,6 +27,10 @@ pub trait TestGuest: Send + 'static {
         Err("this kind of guest cannot be asked to power off".into())
     }
 
+    fn ask_kernel_to_end(&mut self) -> Result<(), String> {
+        Err("this kind of guest has no kernel to ask".into())
+    }
+
     fn awake_time(&self) -> Duration {
         crate::awake::now()
     }
@@ -156,6 +160,10 @@ impl<T: TestGuest> GuestLauncher for T {
 
     fn ask_power_off(&mut self, within: Duration) -> Result<(), String> {
         TestGuest::ask_power_off(self, within)
+    }
+
+    fn ask_kernel_to_end(&mut self) -> Result<(), String> {
+        TestGuest::ask_kernel_to_end(self)
     }
 
     fn awake_time(&self) -> Duration {

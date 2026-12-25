@@ -206,14 +206,15 @@ static int take_port(struct sock *sk, unsigned long link)
 }
 
 /*
- * Has a socket of the host's beside this one, and this one a port. Socket locked. Others are told
+ * Has a socket of the host's beside this one, and this one a port. Socket locked, but not all the
+ * time (hosted_socket_get): another thread may have done this first. Others are told
  * the port a socket is bound to, so the host is to have that very one. Only one that is bound
  * within the guest may have another outside, which nobody is told.
  */
 static int reach_out(struct sock *sk)
 {
 	struct hosted_address at;
-	unsigned long wanted = 0;
+	unsigned long wanted;
 	void *pages;
 	long link;
 	int error;
@@ -227,6 +228,8 @@ static int reach_out(struct sock *sk)
 		if (cmpxchg(&room, NULL, pages))
 			free_pages((unsigned long)pages, get_order(LONGEST));
 	}
+again:
+	wanted = 0;
 	if (hosted_is_for_others(sk, &at)) {
 		wanted = HOSTED_DATAGRAM_EXACT;
 		/* At the address of a group, it hears what comes to the group at any of the host's. */
@@ -242,6 +245,14 @@ static int reach_out(struct sock *sk)
 	if (ipv6_only_sock(sk))
 		wanted |= HOSTED_DATAGRAM_V6ONLY;
 	link = hosted_host->datagram_open(current->thread.guest, &at, wanted);
+	if (hosted_socket_wanted(link)) {
+		error = hosted_socket_get(sk, link);
+		if (error)
+			return error;
+		if (link_of(sk))
+			return take_port(sk, link_of(sk));
+		goto again;
+	}
 	if (link < 0)
 		return link;
 	error = take_port(sk, link) ?: hosted_link_join(sk, link);
@@ -250,7 +261,7 @@ static int reach_out(struct sock *sk)
 		return error;
 	}
 	WRITE_ONCE(beside(sk)->link, link);
-	hosted_groups_join(&beside(sk)->groups, link);
+	hosted_groups_join(sk, &beside(sk)->groups, link);
 	/* The host tells of what comes once it was asked in vain. */
 	list_again(sk);
 	return 0;
@@ -273,16 +284,20 @@ static void pass_whole(struct sock *sk)
 static int send_one(struct sock *sk, const struct hosted_address *to, const void *bytes,
 		    size_t length, long *timeo)
 {
-	unsigned long link = link_of(sk);
+	unsigned long link = link_of(sk), thread = current->thread.guest;
 	int error = hosted_packet_sends(sk, to, length);
 
 	if (error)
 		return error;
 	for (;;) {
-		error = hosted_host->datagram_send(link, to, bytes, length);
-		if (error != -EAGAIN)
+		error = hosted_host->datagram_send(thread, link, to, bytes, length);
+		if (hosted_socket_wanted(error))
+			error = hosted_socket_try(sk, error, &thread);
+		else if (error == -EAGAIN)
+			error = hosted_link_wait(sk, link, timeo,
+						 HOSTED_LINK_SPACE | HOSTED_LINK_BROKEN, 0);
+		else
 			return error;
-		error = hosted_link_wait(sk, link, timeo, HOSTED_LINK_SPACE | HOSTED_LINK_BROKEN, 0);
 		if (error)
 			return error;
 	}
@@ -398,13 +413,23 @@ static int datagram_sendmsg(struct socket *sock, struct msghdr *msg, size_t size
 	return send_out(sk, msg, size, name ? &to : NULL, piece);
 }
 
-/* The socket is for one other side that is outside, or not any more. Socket locked. */
+/*
+ * The socket is for one other side that is outside, or not any more. Socket locked, but not all the
+ * time (hosted_socket_get).
+ */
 static int set_peer(struct sock *sk, const struct hosted_address *to)
 {
+	unsigned long thread = current->thread.guest;
 	int error = 0;
 
-	if (link_of(sk) && (to || beside(sk)->connected))
-		error = hosted_host->datagram_peer(link_of(sk), to);
+	while (link_of(sk) && (to || beside(sk)->connected)) {
+		error = hosted_host->datagram_peer(thread, link_of(sk), to);
+		if (!hosted_socket_wanted(error))
+			break;
+		error = hosted_socket_try(sk, error, &thread);
+		if (error)
+			break;
+	}
 	if (error && to)
 		return error;
 	/* This side's address was the host's for that one other side. */
@@ -476,7 +501,7 @@ static int datagram_bind(struct socket *sock, struct sockaddr *uaddr, int length
 		lock_sock(sk);
 		if (!link_of(sk) && hosted_is_for_others(sk, &at)) {
 			error = reach_out(sk);
-			if (error) {
+			if (error && !link_of(sk)) {
 				sk->sk_prot->unhash(sk);
 				hosted_unbind(sk);
 			}

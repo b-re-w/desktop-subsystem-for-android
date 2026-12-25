@@ -14,16 +14,20 @@
  *   (asm/uaccess.h), and to those a host's kernel carries out itself (pass_tagged).
  *   abi.tagged_addr_disabled turns that off for programs that ask afterwards.
  *   Memory tagging (MTE) is not given, so no tag check mode is taken.
+ *
+ * And personality(), which refuses to make a program one of 32 bits: none runs here.
  */
 
 #include <linux/bits.h>
 #include <linux/errno.h>
 #include <linux/init.h>
+#include <linux/personality.h>
 #include <linux/prctl.h>
 #include <linux/printk.h>
 #include <linux/random.h>
 #include <linux/sched.h>
 #include <linux/string.h>
+#include <linux/syscalls.h>
 #include <linux/sysctl.h>
 #include <linux/uaccess.h>
 
@@ -203,6 +207,18 @@ void hosted_tagged_prepare(struct task_struct *task)
 long hosted_get_tagged_addr_ctrl(struct task_struct *task)
 {
 	return test_tsk_thread_flag(task, TIF_TAGGED_ADDR) ? PR_TAGGED_ADDR_ENABLE : 0;
+}
+
+long hosted_sys_personality(unsigned long wanted, unsigned long unused1, unsigned long unused2,
+			    unsigned long unused3, unsigned long unused4, unsigned long unused5);
+
+/* personality, the table's entry in place of sys_personality. */
+long hosted_sys_personality(unsigned long wanted, unsigned long unused1, unsigned long unused2,
+			    unsigned long unused3, unsigned long unused4, unsigned long unused5)
+{
+	if (personality((unsigned int)wanted) == PER_LINUX32)
+		return -EINVAL;
+	return ksys_personality((unsigned int)wanted);
 }
 
 #ifdef CONFIG_SYSCTL

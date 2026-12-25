@@ -62,11 +62,10 @@ pub struct AndroidApi {
     /// needs done for them), so a boot's upkeep never takes an image another change just put on
     /// the add-on disk for one it must remove.
     addon_change: AddonChanges,
-    /// The VM of each user's Android that was running when their Google apps image was last
-    /// replaced (an install, or a boot's upkeep making it again), so the status says that VM must
-    /// start again before the new image applies, even when it has Google's apps laid over
-    /// already.
-    gapps_replaced: Mutex<HashMap<String, String>>,
+    /// The boot of each user's Android that ran when their Google apps image was last replaced (an
+    /// install, or a boot's upkeep making it again), so the status says that Android must start
+    /// again before the new image applies, even when it has Google's apps laid over already.
+    gapps_replaced: Mutex<HashMap<String, u64>>,
     /// The users whose Google apps image this service tried to make again at a boot
     /// ([`gapps::Upkeep::Rebuild`], [`gapps::Upkeep::ReplaceServices`]) and could not, and how
     /// that went: their status then says so, and a refused one is not tried again (downloading
@@ -413,6 +412,7 @@ impl GuestApi<dyn UserAndroid> for AndroidApi {
             }
             Some(request::Body::SetRunAsArm(set)) => self.set_run_as_arm(service, peer, set),
             Some(request::Body::SetAppRoot(set)) => self.set_app_root(service, peer, set),
+            Some(request::Body::SetGuestPort(set)) => self.set_guest_port(service, peer, set),
             Some(request::Body::SetRootApproval(set)) => self.set_root_approval(service, peer, set),
             Some(request::Body::SetInstallPolicy(set)) => {
                 self.set_install_policy(service, peer, set)
@@ -639,6 +639,34 @@ impl AndroidApi {
             Ok(outcome) => response::Body::RunAsArmResult(outcome.to_wire()),
             Err(TaskRequestError::NotRunning(why)) => error(ErrorCode::NotRunning, why),
             Err(TaskRequestError::Failed(why)) => error(ErrorCode::Unavailable, why),
+        }
+    }
+
+    /// Opens or closes one port of an app at the host's localhost, from now on. The settings
+    /// report it with the network, whose watchers hear of it.
+    fn set_guest_port(
+        &self,
+        service: &HostApiService,
+        peer: &Peer,
+        set: types::SetGuestPort,
+    ) -> response::Body {
+        let Some((store, _facts)) = service.settings_store() else {
+            return HostApiService::no_settings();
+        };
+        let android = match service.guests().guest(&peer.user) {
+            Ok(android) => android,
+            Err(why) => return error(ErrorCode::Unavailable, why),
+        };
+        let listed = android.network().map(|it| it.ports).unwrap_or_default();
+        match crate::localhost_ports::change(
+            self.android_parts.of(android.as_ref()),
+            store.as_ref(),
+            &peer.user,
+            &listed,
+            &set,
+        ) {
+            Ok(()) => response::Body::Done(types::Done {}),
+            Err((code, why)) => error(code, why),
         }
     }
 
@@ -1607,7 +1635,7 @@ impl AndroidApi {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .contains_key(&peer.user);
-        // An image replaced while this VM runs applies only once it starts again, even when
+        // An image replaced while this boot runs applies only once it starts again, even when
         // this boot has Google's apps laid over already.
         let replaced = guest.is_some()
             && self.gapps_replaced_in_this_boot(service, &peer.user)
@@ -1628,26 +1656,25 @@ impl AndroidApi {
         })
     }
 
-    /// The VM `user`'s Android runs in now, if it runs and says.
-    fn running_vm(&self, service: &HostApiService, user: &str) -> Option<String> {
+    /// The boot of `user`'s Android that runs now, if one does.
+    fn running_boot(&self, service: &HostApiService, user: &str) -> Option<u64> {
         service
             .guests()
             .guest(user)
             .ok()
-            .and_then(|android| android.vm_id())
-            .filter(|id| !id.is_empty())
+            .and_then(|android| self.android_parts.of(&*android).running_boot())
     }
 
-    /// Takes note that `user`'s Google apps image was just replaced, while the VM their Android
-    /// runs in now (if any) goes on with the one it started with.
+    /// Takes note that `user`'s Google apps image was just replaced, while the boot of their
+    /// Android that runs now (if any) goes on with the one it started with.
     fn note_gapps_replaced(&self, service: &HostApiService, user: &str) {
         let mut replaced = self
             .gapps_replaced
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        match self.running_vm(service, user) {
-            Some(vm) => {
-                replaced.insert(user.to_string(), vm);
+        match self.running_boot(service, user) {
+            Some(boot) => {
+                replaced.insert(user.to_string(), boot);
             }
             None => {
                 replaced.remove(user);
@@ -1655,8 +1682,8 @@ impl AndroidApi {
         }
     }
 
-    /// Whether `user`'s Google apps image was replaced while the VM their Android runs in now
-    /// was running.
+    /// Whether `user`'s Google apps image was replaced while the boot of their Android that
+    /// runs now was running.
     fn gapps_replaced_in_this_boot(&self, service: &HostApiService, user: &str) -> bool {
         let replaced = self
             .gapps_replaced
@@ -1664,7 +1691,7 @@ impl AndroidApi {
             .unwrap_or_else(|e| e.into_inner());
         replaced
             .get(user)
-            .is_some_and(|vm| self.running_vm(service, user).as_deref() == Some(vm.as_str()))
+            .is_some_and(|boot| self.running_boot(service, user) == Some(*boot))
     }
 
     /// Does what `user`'s Android, which has just reached its desktop, needs done for its

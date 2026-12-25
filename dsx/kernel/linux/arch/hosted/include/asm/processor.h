@@ -27,7 +27,17 @@ extern unsigned long hosted_user_end;
 #define TASK_SIZE_MAX		TASK_SIZE
 #define STACK_TOP		TASK_SIZE
 #define STACK_TOP_MAX		TASK_SIZE
+/*
+ * Where the mappings of a program begin when they grow up: at a third of the addresses, as on
+ * x86-64, or at a quarter, as on ARM64. x86-64 also has a rule of its own for which way they grow
+ * (mm/places_x86_64.c).
+ */
+#ifdef CONFIG_HOSTED_ARM64
+#define TASK_UNMAPPED_BASE	PAGE_ALIGN(TASK_SIZE / 4)
+#else
 #define TASK_UNMAPPED_BASE	PAGE_ALIGN(TASK_SIZE / 3)
+#define HAVE_ARCH_PICK_MMAP_LAYOUT 1
+#endif
 
 #ifndef __ASSEMBLY__
 
@@ -36,6 +46,11 @@ struct perf_event;
 
 /* The words of a set of calls, a bit for each by its number up to 512. */
 #define HOSTED_NARROWED_WORDS	8
+
+/* From where to where a task mapped pages, and nothing while `start` is not before `end`. */
+struct hosted_mapped {
+	unsigned long start, end;
+};
 
 struct thread_struct {
 	/* Where the task's kernel stack stood when the task was switched away from. */
@@ -64,8 +79,23 @@ struct thread_struct {
 	 * of movable pages it allocates meanwhile is that process's memory (mm/own.c).
 	 */
 	bool leaves_large;
+	/*
+	 * The task handles a fault that may map several pages of a file, and the host is told of all
+	 * of them after the last (hosted_space_mapped()). NULL while it does not.
+	 */
+	struct hosted_mapped *mapped;
+	/*
+	 * The page that the task handles a fault of, 0 when it handles none, and whether the host was told
+	 * of it as the kernel entered it in the tables (hosted_space_around()).
+	 */
+	unsigned long touched;
+	bool touched_told;
+	/* What the task handles a fault in, its own process's or another's, NULL when it handles none. */
+	struct vm_area_struct *faulted;
 	/* The thread left for a system call and has not run on since. */
 	bool in_syscall;
+	/* The task mounts an ext4 from a device that nobody can write (fs/queue.c). */
+	bool fills_read_only;
 	/* An interrupt broke the thread's own code off, and is being handled. */
 	bool broken_off;
 	/* The trap flag in the registers is a debugger's doing, not the program's. */
@@ -119,6 +149,8 @@ struct thread_struct {
 	 * thread is gone from them (mm/host.c); NULL for none.
 	 */
 	struct mm_struct *host_mm;
+	/* The address space that the task's host thread was made in (mm/space.c); NULL without one. */
+	struct mm_struct *guest_mm;
 	/*
 	 * Limits on processor time (kernel/limits.c): whether the host's thread runs the program by
 	 * itself (HOSTED_AWAY), and what is kept for a process that has a limit, with its first
@@ -167,8 +199,10 @@ struct hosted_left;
 bool hosted_syscall_needs_registers(long number);
 /* The thread left for a system call, whose number and arguments the host wrote. */
 void hosted_syscall_enter(struct pt_regs *regs);
-/* Has the thread make its system call again, or restart_syscall in its place. */
+/* Writes to `regs` that the system call is made again, or restart_syscall in its place. */
 void hosted_syscall_again(struct pt_regs *regs, bool restart_block);
+/* Has the current thread do so, with every other register as it has it. */
+void hosted_call_again(bool restart_block);
 /* The thread did not leave for a system call. */
 void hosted_no_syscall(struct pt_regs *regs);
 /*
@@ -181,6 +215,13 @@ void hosted_note_memory_fault(struct thread_struct *thread, unsigned long addres
 			      unsigned int access, bool present);
 /* An exception of the processor in the thread's code, which becomes a signal or a probe's. */
 void hosted_guest_fault(struct pt_regs *regs, const struct hosted_left *left);
+/*
+ * Says what the thread was at, and the code there, as it gets `signal` for an exception that code
+ * gives only when something is wrong with it, its registers or its memory: `exception` and `about`
+ * are the processor's words of it.
+ */
+void hosted_say_exception(struct pt_regs *regs, int signal, unsigned long exception,
+			  unsigned long about);
 
 #define INIT_THREAD	{ }
 

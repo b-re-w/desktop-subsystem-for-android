@@ -31,7 +31,7 @@ use dsa_host_core::host_config::{
     default_connect_timeout_secs, default_control_port, default_data_disk_size_gb,
     default_doze_delay_secs, default_log_port, default_processors, default_ready_timeout_secs,
     default_stop_timeout_secs, default_true, updates_config, HostConfigError, HostConfigFile,
-    UpdateSettings,
+    UpdateSettings, NO_KERNEL_PROCESS,
 };
 use dsa_host_core::image_files::{GuestArch, ImageRulesOwned};
 use dsa_host_core::update::policy::InstalledImage;
@@ -39,10 +39,6 @@ use dsa_host_core::update::service::UpdatesConfig;
 
 /// The name of the configuration file.
 pub const FILE_NAME: &str = "dsa-hostd.json";
-
-/// Why Android cannot start under a configuration without a kernel process.
-pub const NO_KERNEL_PROCESS: &str = "the configuration names no kernel process \
-     (kernel_process), so Android cannot start: install DSA again, which writes it";
 
 /// The machine's DSA folder on macOS.
 pub const MACHINE_ROOT: &str = "/Library/Application Support/DSA";
@@ -290,14 +286,7 @@ impl HostConfigFile for MacHostConfig {
 }
 
 /// The programs of an Android whose kernel is a program of this Mac.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct KernelProcess {
-    /// `dsa-kernel`, with `dsa-process`, the program of each of Android's processes, beside it.
-    pub program: PathBuf,
-    /// The kernel it runs, which is this host's own build, never the image's.
-    pub kernel: PathBuf,
-}
+pub use dsa_host_core::host_config::InstalledKernel as KernelProcess;
 
 /// The ports of the guest the window manager (`dsa-wm`) serves: its graphics streams.
 pub const GRAPHICS_PORTS: [u32; 2] = [

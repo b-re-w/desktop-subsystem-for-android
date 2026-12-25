@@ -35,6 +35,9 @@
       "upstream": "LineageOS Glimpse",
       "url": "https://github.com/LineageOS/android_packages_apps_Glimpse",
       "commit": "882ceef7e8caba7cbc2a23eace4b2a05e610c7a4",
+      "gradle_repositories": [
+        {"folder": ".dsa/gradle-generatebp", "url": "https://github.com/lineage-next/gradle-generatebp", "commit": "65d60d1b943cd80fb07a000815282ea5430c6b75"}
+      ],
       "build": {
         "kind": "gradle",
         "module": "app",
@@ -60,6 +63,10 @@
       "upstream": "LineageOS Aperture",
       "url": "https://github.com/LineageOS/android_packages_apps_Aperture",
       "commit": "479b2f3edff71b4a279fcfd9d5319b772276ce87",
+      "gradle_repositories": [
+        {"folder": ".dsa/gradle-generatebp", "url": "https://github.com/lineage-next/gradle-generatebp", "commit": "1e4404ddbdff066a2a95de77c1e7515f77c394cc"},
+        {"folder": ".dsa/camerax-aperture", "url": "https://github.com/lineage-next/camerax-aperture", "commit": "55b687c1232294e908ef6f46e004a58e57a0e63d"}
+      ],
       "build": {
         "kind": "gradle",
         "module": "app",
@@ -82,6 +89,9 @@
       "upstream": "LineageOS Twelve",
       "url": "https://github.com/LineageOS/android_packages_apps_Twelve",
       "commit": "bc89c9e51509ac25e5c11e3ff6dfc5e47809b5ac",
+      "gradle_repositories": [
+        {"folder": ".dsa/gradle-generatebp", "url": "https://github.com/lineage-next/gradle-generatebp", "commit": "f58bcf996fe7565636f43cb7bf926a38b532dd94"}
+      ],
       "build": {
         "kind": "gradle",
         "module": "app",
@@ -105,6 +115,10 @@
       "upstream": "LineageOS ExactCalculator",
       "url": "https://github.com/LineageOS/android_packages_apps_ExactCalculator",
       "commit": "f76cfbe2428de5744c0e0c4b74fb77708fb15b95",
+      "gradle_repositories": [
+        {"folder": ".dsa/gradle-generatebp", "url": "https://github.com/lineage-next/gradle-generatebp", "commit": "f58bcf996fe7565636f43cb7bf926a38b532dd94"},
+        {"folder": ".dsa/crcalc", "url": "https://github.com/lineage-next/crcalc", "commit": "e9cee84e0af151843ea62d94acc892f21b394c1a"}
+      ],
       "build": {
         "kind": "gradle",
         "module": "",
@@ -127,6 +141,9 @@
       "upstream": "LineageOS Recorder",
       "url": "https://github.com/LineageOS/android_packages_apps_Recorder",
       "commit": "04edbaa8fa1ead58687daaa423269de2649bfe2b",
+      "gradle_repositories": [
+        {"folder": ".dsa/gradle-generatebp", "url": "https://github.com/lineage-next/gradle-generatebp", "commit": "81246f720f6c75b5d9306fc18030c9b77ce4420f"}
+      ],
       "build": {
         "kind": "gradle",
         "module": "app",

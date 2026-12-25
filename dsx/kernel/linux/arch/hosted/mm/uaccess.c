@@ -10,6 +10,7 @@
 #include <linux/printk.h>
 #include <linux/sched/mm.h>
 #include <linux/sched/signal.h>
+#include <linux/secretmem.h>
 #include <linux/spinlock.h>
 #include <linux/string.h>
 #include <linux/uaccess.h>
@@ -28,6 +29,8 @@ struct held {
 	bool elsewhere;
 	/* It is to be in the kernel's, and the host has no memory for it: see no_room(). */
 	bool refused;
+	/* It went with the process that had it: see hosted_page_lost(). */
+	bool lost;
 	spinlock_t *lock;
 	unsigned long interrupts;
 };
@@ -60,6 +63,7 @@ static bool hold_page_of(struct mm_struct *mm, struct held *held, unsigned long 
 
 	held->lock = NULL;
 	held->refused = false;
+	held->lost = false;
 	if (!mm)
 		return false;
 	local_irq_save(held->interrupts);
@@ -208,6 +212,28 @@ bool hosted_page_readable(unsigned long address)
 	return readable;
 }
 
+int hosted_user_page_again(unsigned long address)
+{
+	struct held page;
+	struct folio *folio;
+	int error;
+
+	if (!hold_page(&page, address, false, false))
+		return 0;
+	if (!page.elsewhere || !hosted_page_lost(page.at)) {
+		let_go(&page);
+		return 0;
+	}
+	/* It is read with the table unlocked, and stays this page for as long. */
+	folio = virt_to_folio(page.at);
+	folio_get(folio);
+	let_go(&page);
+	hosted_page_here(page.at);
+	error = hosted_page_again(page.at);
+	folio_put(folio);
+	return error ?: 1;
+}
+
 void hosted_copy_for_other(void *to, const void *from, unsigned long count, bool read)
 {
 	if (copied(to, from, count))
@@ -217,6 +243,35 @@ void hosted_copy_for_other(void *to, const void *from, unsigned long count, bool
 		memset(to, 0, count);
 }
 
+/* Copies in the kernel's memory, and says how many of the bytes could not be read. */
+static unsigned long copied_here(void *to, const void *from, size_t count)
+{
+	hosted_page_here(from);
+	if (hosted_page_lost(from)) {
+		/* A page is copied whole. */
+		if (count != PAGE_SIZE)
+			return count;
+		if (PageAnon(virt_to_page(from)))
+			return hosted_page_lost_too(to) ? 0 : count;
+		/* The caller may hold its lock, so it is not filled again here. */
+		return hosted_data_copy(to, from) ? count : 0;
+	}
+	return hosted_try_copy(to, from, count) ? count : 0;
+}
+
+/* What copy_mc_to_kernel() says: how many of the bytes, which are of one page, could not be read. */
+unsigned long hosted_copy_mc(void *to, const void *from, size_t count)
+{
+	bool whole = count == PAGE_SIZE;
+	unsigned long left = 0;
+
+	if (!whole || !hosted_page_copied(to, from))
+		left = copied_here(to, from, count);
+	if (whole)
+		hosted_page_copied_from(from);
+	return left;
+}
+
 /*
  * A page of its own for the calling process, which writes to one it shares. When the host
  * cannot read that one, nobody asks whether this worked: the process is told, as it is when it
@@ -224,8 +279,7 @@ void hosted_copy_for_other(void *to, const void *from, unsigned long count, bool
  */
 void hosted_copy_user_page(void *to, const void *from)
 {
-	hosted_page_here(from);
-	if (copied(to, from, PAGE_SIZE))
+	if (!hosted_copy_mc(to, from, PAGE_SIZE))
 		return;
 	clear_page(to);
 	force_sig(SIGBUS);
@@ -245,6 +299,10 @@ static bool reached(struct held *page, unsigned long offset, void *kernel, unsig
 		return true;
 	if (!hosted_page_bring(page->at)) {
 		page->refused = true;
+		return false;
+	}
+	if (hosted_page_lost(page->at)) {
+		page->lost = true;
 		return false;
 	}
 	if (what == FROM_USER)
@@ -326,6 +384,10 @@ static unsigned long user_bytes(unsigned long address, void *kernel, unsigned lo
 			hosted_page_rest(page.at);
 		if (page.refused && no_room(&refusal))
 			continue;
+		/* It is read from its file again where that may wait, as a page that is not there. */
+		if (page.lost && !hosted_user_fault(address, write ? HOSTED_ACCESS_WRITE :
+								     HOSTED_ACCESS_READ, false))
+			continue;
 		if (!done)
 			break;
 		address += now;
@@ -360,7 +422,8 @@ unsigned long __clear_user(void __user *to, unsigned long count)
  * Has the waiting guest thread do the operation on a word of its process's own page, in its
  * process's memory: the page stays where it is, the process's alone. False when the page is the
  * kernel's, or the thread did not; the page is then brought, and the kernel does it, unless the
- * host has no memory for that (`refused`).
+ * host has no memory for that (`refused`) or the bytes went with the process (`lost`). The caller
+ * hears of either as of a page that is not there, and has it brought (fixup_user_fault()).
  */
 static bool word_there(struct held *page, unsigned long address, unsigned long op, u32 operand,
 		       u32 expected, u32 *old)
@@ -372,10 +435,12 @@ static bool word_there(struct held *page, unsigned long address, unsigned long o
 		return false;
 	done = thread ? hosted_host->user_word(thread, address, op, operand, expected) : 0;
 	if (!(done >> 32)) {
-		if (hosted_page_bring(page->at))
-			page->elsewhere = false;
-		else
+		if (!hosted_page_bring(page->at))
 			page->refused = true;
+		else if (hosted_page_lost(page->at))
+			page->lost = true;
+		else
+			page->elsewhere = false;
 		return false;
 	}
 	*old = (u32)done;
@@ -398,16 +463,45 @@ int futex_atomic_cmpxchg_inatomic(u32 *uval, u32 __user *uaddr, u32 oldval, u32 
 	}
 	if (page.refused)
 		goto refused;
+	if (page.lost)
+		goto lost;
 	if (hosted_try_cmpxchg(page.at + offset_in_page(address), &oldval, newval))
 		error = -EIO;
 	let_go(&page);
 	*uval = oldval;
 	return error;
+lost:
+	let_go(&page);
+	return -EFAULT;
 refused:
 	let_go(&page);
 	/* The caller has the page brought in and tries again. */
 	no_room(&(struct hosted_refusal){});
 	return -EFAULT;
+}
+
+/*
+ * The kernel could not reach a word of the calling process's where it may not wait, and has its page
+ * brought to try again, until it is told that this did not work. The page may be there and its bytes
+ * lost, which the kernel's own way does not see. The caller has the lock of the address space. The
+ * linker sends every caller here (--wrap in the Makefile).
+ */
+int __real_fixup_user_fault(struct mm_struct *mm, unsigned long address, unsigned int flags,
+			    bool *unlocked);
+int __wrap_fixup_user_fault(struct mm_struct *mm, unsigned long address, unsigned int flags,
+			    bool *unlocked);
+
+int __wrap_fixup_user_fault(struct mm_struct *mm, unsigned long address, unsigned int flags,
+			    bool *unlocked)
+{
+	int error = __real_fixup_user_fault(mm, address, flags, unlocked);
+
+	if (error || mm != current->mm)
+		return error;
+	error = hosted_user_page_again(untagged_addr(address));
+	if (error >= 0)
+		return 0;
+	return error == -ENOMEM ? error : -EFAULT;
 }
 
 static int futex_result(int op, u32 old, u32 oparg, u32 *new)
@@ -450,6 +544,8 @@ int arch_futex_atomic_op_inuser(int op, u32 oparg, int *oval, u32 __user *uaddr)
 	}
 	if (page.refused)
 		goto refused;
+	if (page.lost)
+		goto lost;
 	/* The first try is right only for a word of 0, and says what the word holds. */
 	do {
 		expected = held;
@@ -460,6 +556,9 @@ int arch_futex_atomic_op_inuser(int op, u32 oparg, int *oval, u32 __user *uaddr)
 	let_go(&page);
 	*oval = held;
 	return error;
+lost:
+	let_go(&page);
+	return -EFAULT;
 refused:
 	let_go(&page);
 	no_room(&(struct hosted_refusal){});
@@ -473,9 +572,12 @@ unknown:
  * Another process's memory, as a debugger, /proc/<pid>/cmdline and environ, and BPF read and
  * write it. Where a page is that process's own, the host reads or writes the bytes there, and
  * the page stays the process's: the kernel's own way (get_user_pages) would bring it into the
- * kernel's memory for good. A device's memory has no page the kernel's way could take, so it is
- * copied as for the process itself. Anything else goes the kernel's way, a page at a time. The linker
- * sends every caller here (--wrap in the Makefile).
+ * kernel's memory for good. Where the page is in the kernel's memory already (a file's, or one that
+ * processes share), the kernel copies there, with the page held by the lock of its table as for
+ * the process itself: to take hold of it and let go again would cost many times the copy. A
+ * device's memory has no page the kernel's way could take, so it is copied as for the process
+ * itself. Anything else, such as a page that is not there yet, goes the kernel's way, a page at a
+ * time. The linker sends every caller here (--wrap in the Makefile).
  */
 int __real_access_remote_vm(struct mm_struct *mm, unsigned long addr, void *buf, int len,
 			    unsigned int gup_flags);
@@ -484,20 +586,68 @@ int __wrap_access_remote_vm(struct mm_struct *mm, unsigned long addr, void *buf,
 int __wrap_access_process_vm(struct task_struct *tsk, unsigned long addr, void *buf, int len,
 			     unsigned int gup_flags);
 
+/*
+ * Whether the process has memory at `address` that it may be read or written in, as the kernel's
+ * own way asks: the page tables alone do not say. An address no program can have leads to an entry
+ * of them as well, that of another address, and a page that is only to be written can be read. What
+ * a debugger may write all the same (FOLL_FORCE) is left to the kernel's way, and so is code, which
+ * a processor may have to be told of (hosted_code_copied()).
+ */
+static bool may_reach(struct mm_struct *mm, unsigned long address, unsigned int gup_flags)
+{
+	struct vm_area_struct *vma = vma_lookup(mm, address);
+
+	if (!vma || (vma->vm_flags & (VM_IO | VM_PFNMAP)) || vma_is_secretmem(vma) ||
+	    ((gup_flags & FOLL_ANON) && !vma_is_anonymous(vma)))
+		return false;
+	if (gup_flags & FOLL_WRITE)
+		return (vma->vm_flags & (VM_WRITE | VM_EXEC)) == VM_WRITE;
+	return vma->vm_flags & (gup_flags & FOLL_FORCE ? VM_READ | VM_MAYREAD : VM_READ);
+}
+
 /* The bytes done in place in the page at `address`, or 0 when the kernel's way is to do them. */
 static int remote_bytes(struct mm_struct *mm, unsigned long address, void *buf, int len,
-			bool write)
+			unsigned int gup_flags)
 {
 	int now = min_t(int, len, PAGE_SIZE - offset_in_page(address));
+	bool write = gup_flags & FOLL_WRITE;
 	struct held page;
-	bool done;
+	bool done, rest;
+	void *at;
 
+	/* A tag in the address (ARM64's top byte) is no part of where the memory is. */
+	address = untagged_addr_remote(mm, address);
+	if (!may_reach(mm, address, gup_flags))
+		return 0;
 	if (!hold_page_of(mm, &page, address, write, false, false))
 		return 0;
-	done = page.elsewhere &&
-	       hosted_host->page_reach(__pa(page.at) + offset_in_page(address), buf, now, write);
+	at = page.at + offset_in_page(address);
+	if (page.elsewhere) {
+		done = hosted_host->page_reach(__pa(at), buf, now, write);
+	} else if (write) {
+		done = copied(at, buf, now);
+		/* Another program may have the page as code. */
+		flush_dcache_page(virt_to_page(at));
+	} else {
+		done = copied(buf, at, now);
+	}
+	/* As in user_bytes(). */
+	rest = !page.elsewhere && hosted_data_page(page.at);
 	let_go(&page);
+	if (rest)
+		hosted_page_rest(page.at);
 	return done ? now : 0;
+}
+
+int hosted_remote_bytes(struct mm_struct *mm, unsigned long address, void *buf, int len,
+			unsigned int gup_flags)
+{
+	int done;
+
+	mmap_read_lock(mm);
+	done = remote_bytes(mm, address, buf, len, gup_flags);
+	mmap_read_unlock(mm);
+	return done;
 }
 
 /* The same where the process has a device's memory, as a driver's own access to it does. */
@@ -517,7 +667,6 @@ static int remote_device_bytes(struct mm_struct *mm, unsigned long address, void
 int __wrap_access_remote_vm(struct mm_struct *mm, unsigned long addr, void *buf, int len,
 			    unsigned int gup_flags)
 {
-	bool write = gup_flags & FOLL_WRITE;
 	int done = 0;
 
 	if (!hosted_host->page_owners && !hosted_host->passes)
@@ -526,7 +675,7 @@ int __wrap_access_remote_vm(struct mm_struct *mm, unsigned long addr, void *buf,
 		int now = 0;
 
 		if (!mmap_read_lock_killable(mm)) {
-			now = remote_bytes(mm, addr + done, buf + done, len - done, write);
+			now = remote_bytes(mm, addr + done, buf + done, len - done, gup_flags);
 			if (!now)
 				now = remote_device_bytes(mm, addr + done, buf + done, len - done,
 							  gup_flags);

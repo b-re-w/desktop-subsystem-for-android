@@ -6,7 +6,7 @@
 //! Linux's.
 
 use std::ffi::{CStr, CString, OsString};
-use std::fs::{File, OpenOptions};
+use std::fs::{File, Metadata, OpenOptions};
 use std::io::{Error, ErrorKind, Result};
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
@@ -17,9 +17,12 @@ use std::sync::atomic::AtomicBool;
 use super::{About, Errno, FILE, FOLDER};
 use crate::file_share::ninep::errno;
 
+#[path = "folder_holes.posix.rs"]
+mod holes;
 /// The names in a folder.
 #[path = "folder_names.posix.rs"]
 mod names;
+pub(super) use holes::hole;
 pub(super) use names::{names, Found};
 
 /// What a file is opened for.
@@ -173,53 +176,49 @@ pub(super) fn reserve(file: &File, at: u64, length: u64) -> Result<()> {
 pub(super) fn fill(file: &File, at: u64, length: u64) -> Result<()> {
     let end = at
         .checked_add(length)
-        .and_then(|end| libc::off_t::try_from(end).ok())
         .ok_or_else(|| Error::from_raw_os_error(libc::EFBIG))?;
-    let find = |from: libc::off_t, what| {
-        // SAFETY: an open file, which is read and written at places given with each call.
-        let found = unsafe { libc::lseek(file.as_raw_fd(), from, what) };
-        if found >= 0 {
-            return Ok(found.min(end));
-        }
-        match Error::last_os_error() {
-            // Nothing of the kind from there on.
-            why if why.raw_os_error() == Some(libc::ENXIO) => Ok(end),
-            why => Err(why),
-        }
-    };
-    let mut from = at as libc::off_t;
-    while from < end {
-        let hole = find(from, libc::SEEK_HOLE)?;
-        let data = find(hole, libc::SEEK_DATA)?;
-        super::write_zeros(hole as u64..data as u64, |at, zeros| {
-            file.write_all_at(zeros, at)
-        })?;
-        from = data;
-    }
-    Ok(())
+    super::fill_holes(file, at..end, |at, zeros| file.write_all_at(zeros, at))
 }
+
+/// Each block's room comes back on its own.
+pub(super) const CLEARED_AS_ONE: u64 = 0;
 
 pub(super) fn clear(file: &File, _holes: &AtomicBool, at: u64, length: u64) -> Result<()> {
     let [Ok(_), Ok(_)] = [at, length].map(libc::off_t::try_from) else {
         return Err(Error::from_raw_os_error(libc::EFBIG));
     };
     // The host frees whole blocks; the bytes around them are written as zeros.
-    // SAFETY: the structure is plain data, and zero is a valid value of it.
-    let mut volume: libc::statfs = unsafe { std::mem::zeroed() };
-    // SAFETY: an open file and a structure the call fills.
-    said(unsafe { libc::fstatfs(file.as_raw_fd(), &mut volume) })?;
-    let block = u64::from(volume.f_bsize).max(1);
-    let end = at + length;
+    let block = block_of(file)?;
+    // The file stays as long as it is: nothing is written past its end.
+    let size = file.metadata()?.len();
+    let end = (at + length).min(size);
+    if at >= end {
+        return Ok(());
+    }
     let (first, last) = (at.next_multiple_of(block), end / block * block);
     let zeros = |from: u64, to: u64| -> Result<()> {
         let zeros = vec![0u8; (to - from) as usize];
         file.write_all_at(&zeros, from)
     };
+    if first < end && end == size {
+        zeros(at, first)?;
+        // The last block stays, for what is before it to be holes later too.
+        return match hold_end(file, first, end, block) {
+            // A full volume has no room for it, and giving room back needs none.
+            Err(why) if is_full(&why) && last == end => punch(file, first, end),
+            held => held,
+        };
+    }
     if first >= last {
         return zeros(at, end);
     }
     zeros(at, first)?;
     zeros(last, end)?;
+    punch(file, first, last)
+}
+
+/// Gives the disk back what it has for the bytes from `first` to `last`, whole blocks.
+fn punch(file: &File, first: u64, last: u64) -> Result<()> {
     let hole = libc::fpunchhole_t {
         fp_flags: 0,
         reserved: 0,
@@ -228,6 +227,76 @@ pub(super) fn clear(file: &File, _holes: &AtomicBool, at: u64, length: u64) -> R
     };
     // SAFETY: an open file and a structure the call reads.
     said(unsafe { libc::fcntl(file.as_raw_fd(), libc::F_PUNCHHOLE, &hole) })
+}
+
+/// The size of the blocks of the volume that has the file.
+fn block_of(file: &File) -> Result<u64> {
+    // SAFETY: the structure is plain data, and zero is a valid value of it.
+    let mut volume: libc::statfs = unsafe { std::mem::zeroed() };
+    // SAFETY: an open file and a structure the call fills.
+    said(unsafe { libc::fstatfs(file.as_raw_fd(), &mut volume) })?;
+    Ok(u64::from(volume.f_bsize).max(1))
+}
+
+pub(super) fn keep_holes(file: &File, from: u64) -> Result<()> {
+    let end = file.metadata()?.len();
+    if end <= from {
+        return Ok(());
+    }
+    let block = block_of(file)?;
+    match hold_end(file, from.next_multiple_of(block), end, block) {
+        // The file is as long as was asked. A volume without holes has no use for this, and one
+        // that is full has no room for it: what is written later asks for its own.
+        Err(why) if is_full(&why) || why.raw_os_error() == Some(libc::ENOTSUP) => Ok(()),
+        held => held,
+    }
+}
+
+/// The file has the last block of what is about to be written first, so that the write fills nothing
+/// before it ([`hold_end`]).
+pub(super) fn skip(file: &File, _: &AtomicBool, from: u64, at: u64, length: u64) -> Result<()> {
+    let end = at
+        .checked_add(length)
+        .filter(|&end| libc::off_t::try_from(end).is_ok())
+        .ok_or_else(|| Error::from_raw_os_error(libc::EFBIG))?;
+    if file.metadata()?.len() >= end {
+        return Ok(());
+    }
+    file.set_len(end)?;
+    keep_holes(file, from)
+}
+
+/// The disk has the room of what was cut off already.
+pub(super) fn cut(_file: &File, _size: u64) {}
+
+pub(super) fn emptied(_file: &File, _holes: &AtomicBool, _before: &Metadata) {}
+
+/// Whether there was no room on the disk, or none left for the user.
+fn is_full(why: &Error) -> bool {
+    matches!(why.raw_os_error(), Some(libc::ENOSPC | libc::EDQUOT))
+}
+
+/// Makes the bytes from `first`, where a block begins, to the file's `end` zeros that take no room
+/// but for the last block.
+///
+/// APFS leaves a hole on either side of a write only where the file has a block after it.
+/// Otherwise the write has all from the last block before it written as zeros when that is within
+/// 16 MiB, and all to the end of the file when that is. So the file has its last block from the
+/// start, and whatever is written before it takes its own room only.
+fn hold_end(file: &File, first: u64, end: u64, block: u64) -> Result<()> {
+    let last = (end - 1) / block * block;
+    if first < last {
+        // A volume without holes says so here, before it has the whole file written.
+        punch(file, first, last)?;
+    }
+    super::write_zeros(last.max(first)..end, |at, zeros| {
+        file.write_all_at(zeros, at)
+    })?;
+    if first < last {
+        // What the last block had written before it.
+        punch(file, first, last)?;
+    }
+    Ok(())
 }
 
 fn said(answer: libc::c_int) -> Result<()> {

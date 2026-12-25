@@ -12,7 +12,11 @@ use dsx_transport::memory::connection_pair;
 const BUILD: &str = "test";
 
 fn at(port: u32, uid: u32) -> ListeningPort {
-    ListeningPort { port, uid }
+    ListeningPort {
+        port,
+        uid,
+        ..ListeningPort::default()
+    }
 }
 
 #[test]

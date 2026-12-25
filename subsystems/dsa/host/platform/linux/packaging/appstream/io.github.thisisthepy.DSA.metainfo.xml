@@ -3,7 +3,7 @@
      package once it comes from DSA's package repository. -->
 <component type="desktop-application">
   <id>io.github.thisisthepy.DSA</id>
-  <name>Desktop Subsystem for Android</name>
+  <name>Desktop Subsystem for Android™</name>
   <summary>Runs Android apps in windows of their own on the desktop</summary>
   <summary xml:lang="ko">Android 앱을 바탕 화면에서 저마다의 창으로 실행합니다</summary>
   <summary xml:lang="ja">Android アプリをデスクトップ上でそれぞれのウィンドウで実行します</summary>
@@ -25,75 +25,75 @@
   </developer>
   <description>
     <p>
-      Desktop Subsystem for Android™ (DSA) runs Android in a dedicated lightweight VM and
-      shows each Android task as a desktop window, with the computer's sound, cameras,
+      Desktop Subsystem for Android™ (DSA) runs Android's kernel as a program of this
+      computer and shows each Android task as a desktop window, with the computer's sound, cameras,
       location, sensors, printers and folders lent to its apps.
     </p>
     <p xml:lang="ko">
-      Desktop Subsystem for Android™(DSA)는 Android를 전용 경량 VM에서 실행하고, Android
+      Desktop Subsystem for Android™(DSA)는 Android의 커널을 이 컴퓨터의 프로그램으로 실행하고, Android
       작업 하나하나를 바탕 화면의 창으로 보여 줍니다. 앱은 컴퓨터의 소리, 카메라, 위치,
       센서, 프린터와 폴더를 함께 씁니다.
     </p>
     <p xml:lang="ja">
-      Desktop Subsystem for Android™ (DSA) は、専用の軽量 VM で Android を実行し、Android の
+      Desktop Subsystem for Android™ (DSA) は、Android のカーネルをこのコンピューターのプログラムとして実行し、Android の
       タスクをそれぞれデスクトップのウィンドウとして表示します。アプリはコンピューターの
       サウンド、カメラ、位置情報、センサー、プリンター、フォルダーを利用できます。
     </p>
     <p xml:lang="zh_CN">
-      Desktop Subsystem for Android™ (DSA) 在专用的轻量级虚拟机中运行 Android，并将每个
+      Desktop Subsystem for Android™ (DSA) 将 Android 的内核作为这台电脑的程序运行，并将每个
       Android 任务显示为一个桌面窗口，应用可以使用电脑的声音、摄像头、位置、传感器、
       打印机和文件夹。
     </p>
     <p xml:lang="zh_TW">
-      Desktop Subsystem for Android™ (DSA) 在專用的輕量虛擬機器中執行 Android，並將每個
+      Desktop Subsystem for Android™ (DSA) 將 Android 的核心作為這部電腦的程式執行，並將每個
       Android 工作顯示為一個桌面視窗，應用程式可以使用電腦的音訊、相機、位置、感應器、
       印表機和資料夾。
     </p>
     <p xml:lang="es">
-      Desktop Subsystem for Android™ (DSA) ejecuta Android en una máquina virtual ligera
-      dedicada y muestra cada tarea de Android como una ventana del escritorio, con el sonido,
+      Desktop Subsystem for Android™ (DSA) ejecuta el kernel de Android como un programa
+      de este equipo y muestra cada tarea de Android como una ventana del escritorio, con el sonido,
       las cámaras, la ubicación, los sensores, las impresoras y las carpetas del equipo a
       disposición de sus aplicaciones.
     </p>
     <p xml:lang="fr">
-      Desktop Subsystem for Android™ (DSA) exécute Android dans une machine virtuelle légère
-      dédiée et affiche chaque tâche Android dans une fenêtre du bureau, en prêtant à ses
+      Desktop Subsystem for Android™ (DSA) exécute le noyau d'Android comme un programme de
+      cet ordinateur et affiche chaque tâche Android dans une fenêtre du bureau, en prêtant à ses
       applications le son, les caméras, la position, les capteurs, les imprimantes et les
       dossiers de l'ordinateur.
     </p>
     <p xml:lang="de">
-      Desktop Subsystem for Android™ (DSA) führt Android in einer eigenen schlanken VM aus und
+      Desktop Subsystem for Android™ (DSA) führt den Kernel von Android als Programm dieses Computers aus und
       zeigt jede Android-Aufgabe als Fenster auf dem Desktop. Ton, Kameras, Standort, Sensoren,
       Drucker und Ordner des Computers stehen den Apps zur Verfügung.
     </p>
     <p xml:lang="pt_BR">
-      O Desktop Subsystem for Android™ (DSA) executa o Android em uma VM leve dedicada e mostra
+      O Desktop Subsystem for Android™ (DSA) executa o kernel do Android como um programa deste computador e mostra
       cada tarefa do Android como uma janela da área de trabalho, emprestando aos apps o som,
       as câmeras, a localização, os sensores, as impressoras e as pastas do computador.
     </p>
     <p xml:lang="ru">
-      Desktop Subsystem for Android™ (DSA) запускает Android в отдельной лёгкой виртуальной
-      машине и показывает каждую задачу Android как окно на рабочем столе. Приложениям
+      Desktop Subsystem for Android™ (DSA) запускает ядро Android как программу этого
+      компьютера и показывает каждую задачу Android как окно на рабочем столе. Приложениям
       доступны звук, камеры, местоположение, датчики, принтеры и папки компьютера.
     </p>
     <p xml:lang="it">
-      Desktop Subsystem for Android™ (DSA) esegue Android in una VM leggera dedicata e mostra
+      Desktop Subsystem for Android™ (DSA) esegue il kernel di Android come programma di questo computer e mostra
       ogni attività Android come una finestra del desktop, mettendo a disposizione delle app
       l'audio, le fotocamere, la posizione, i sensori, le stampanti e le cartelle del computer.
     </p>
     <p xml:lang="vi">
-      Desktop Subsystem for Android™ (DSA) chạy Android trong một máy ảo nhẹ riêng và hiển thị
+      Desktop Subsystem for Android™ (DSA) chạy nhân Android như một chương trình của máy tính này và hiển thị
       mỗi tác vụ Android thành một cửa sổ trên màn hình nền, cho các ứng dụng dùng âm thanh,
       camera, vị trí, cảm biến, máy in và thư mục của máy tính.
     </p>
     <p xml:lang="id">
-      Desktop Subsystem for Android™ (DSA) menjalankan Android di VM ringan khusus dan
+      Desktop Subsystem for Android™ (DSA) menjalankan kernel Android sebagai program di komputer ini dan
       menampilkan setiap tugas Android sebagai jendela desktop, dengan suara, kamera, lokasi,
       sensor, printer, dan folder komputer dipinjamkan ke aplikasinya.
     </p>
     <p xml:lang="tr">
-      Desktop Subsystem for Android™ (DSA), Android'i ayrı ve hafif bir sanal makinede
-      çalıştırır ve her Android görevini masaüstünde bir pencere olarak gösterir. Bilgisayarın
+      Desktop Subsystem for Android™ (DSA), Android'in çekirdeğini bu bilgisayarın bir programı
+      olarak çalıştırır ve her Android görevini masaüstünde bir pencere olarak gösterir. Bilgisayarın
       sesi, kameraları, konumu, sensörleri, yazıcıları ve klasörleri uygulamaların kullanımına
       sunulur.
     </p>

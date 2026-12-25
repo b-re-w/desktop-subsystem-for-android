@@ -56,7 +56,7 @@ pub const LARGEST_DATA_DISK: u64 = (16 << 40) - GIB;
 
 /// The bootconfig key that carries the host volume's size, the room, [`GROW_BELOW`] and the
 /// grow step to the guest, in that order, separated by spaces.
-pub const DATA_SPACE_BOOTCONFIG_KEY: &str = "androidboot.dsa.data_space";
+pub use dsa_host_core::bootconfig::DATA_SPACE_KEY as DATA_SPACE_BOOTCONFIG_KEY;
 
 /// How much more than the guest uses the disk file may hold before it is compacted after the
 /// VM stops.
@@ -126,9 +126,11 @@ pub fn data_space_bootconfig(volume: &HostVolume) -> String {
 
 /// The bootconfig line that carries `room` ([`DATA_SPACE_BOOTCONFIG_KEY`]).
 pub fn data_space_line(room: &DiskRoom) -> String {
-    format!(
-        "{DATA_SPACE_BOOTCONFIG_KEY} = \"{} {} {} {}\"\n",
-        room.volume_bytes, room.room_bytes, room.grow_below_bytes, room.grow_step_bytes,
+    dsa_host_core::bootconfig::data_space(
+        room.volume_bytes,
+        room.room_bytes,
+        room.grow_below_bytes,
+        room.grow_step_bytes,
     )
 }
 

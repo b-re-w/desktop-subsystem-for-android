@@ -163,12 +163,14 @@ pub(super) fn wait(_code: u32) {
 }
 
 pub(super) fn end(fallen: &Fallen, kernel: &Contained) -> Result<()> {
-    let process = found(fallen, kernel)?;
-    // SAFETY: plain values. The process waits, so the number is still its own.
-    match unsafe { libc::kill(process as libc::pid_t, libc::SIGKILL) } {
-        0 => Ok(()),
-        _ => Err(Error::last_os_error()),
-    }
+    kernel.0.as_its_user(|| {
+        let process = found(fallen, kernel)?;
+        // SAFETY: plain values. The process waits, so the number is still its own.
+        match unsafe { libc::kill(process as libc::pid_t, libc::SIGKILL) } {
+            0 => Ok(()),
+            _ => Err(Error::last_os_error()),
+        }
+    })
 }
 
 /// The number this program knows the process by that said its own: only one in the kernel's
@@ -340,7 +342,13 @@ fn region(line: &str) -> Option<Region> {
     })
 }
 
+/// The program is the user's and may be another's than this one's, so it is that user who looks into
+/// it. `into` is open already, whoever may open it.
 pub(super) fn dump(fallen: &Fallen, kernel: &Contained, into: &File) -> Result<()> {
+    kernel.0.as_its_user(|| write_down(fallen, kernel, into))
+}
+
+fn write_down(fallen: &Fallen, kernel: &Contained, into: &File) -> Result<()> {
     let process = found(fallen, kernel)?;
     let mut stopped = Stopped::all(process)?;
     // The thread that fell comes first, as a reader of core files takes the first for it.

@@ -44,6 +44,12 @@
 #endif
 #define FIRST_USER_ADDRESS	0UL
 
+/* x86-64 has flags of mmap that say where a mapping goes (mm/places_x86_64.c). */
+#ifndef CONFIG_HOSTED_ARM64
+#define HAVE_ARCH_UNMAPPED_AREA
+#define HAVE_ARCH_UNMAPPED_AREA_TOPDOWN
+#endif
+
 /* A page's entry: the page frame number above the low twelve bits, which are these. */
 #define _PAGE_PRESENT		(_AC(1, UL) << 0)
 #define _PAGE_WRITE		(_AC(1, UL) << 1)

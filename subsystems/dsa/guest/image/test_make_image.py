@@ -711,6 +711,8 @@ class ImageLayoutTests(unittest.TestCase):
         "/data/vendor/dsa/disk": ["system_data_root_file", "vendor_data_file"],
         # The package manager's list, where root elevation finds each named app's uid.
         "/data/system/packages.list": ["system_data_root_file", "system_data_file"],
+        # The user's adb key as init put it in place, which the daemon reads back.
+        "/data/misc/adb/dsa_adb_keys": ["system_data_root_file", "system_data_file", "adb_keys_file"],
         # The vendor's folder of /data's ext4, which the growth of /data reaches the ext4 through:
         # /data's own, or the ext4's under the kernel's hosted_data (fstab.dsa_hosted).
         "/data/vendor": ["system_data_root_file", "vendor_data_file"],
@@ -3976,6 +3978,34 @@ class GuestMemoryTests(unittest.TestCase):
         commands = [line.strip() for line in rc.splitlines() if line.strip() and not line.lstrip().startswith("#")]
         self.assertFalse([c for c in commands if "zram0" in c or c.startswith("swapon_all")], commands)
 
+    def test_fr51_the_kernels_data_is_told_when_androids_checkpoint_is_committed(self):
+        # After an update Android can go back to the /data of before (checkpoint=block): the kernel
+        # keeps what the host's files were until vold says that the update stays. Only a boot whose
+        # /data is hosted_data has it to tell, and the remount keeps /data's place and flags.
+        fstab = (Path(make_image.__file__).with_name("fstab.dsa")).read_text()
+        entries = [line.split() for line in make_image.hosted_fstab(fstab).splitlines()
+                   if line and not line.startswith("#")]
+        lower = next(e for e in entries if e[1] == make_image.HOSTED_DATA_LOWER)
+        data = next(e for e in entries if e[1] == "/data")
+        self.assertIn("checkpoint=block", lower[4].split(","))
+        flags = [f for f in data[3].split(",") if f in ("nosuid", "nodev", "noatime")]
+        self.assertEqual(sorted(flags), ["noatime", "nodev", "nosuid"])
+        config = {"META/filesystem_config.txt": "system/bin/sh 0 2000 755 capabilities=0x0\n"}
+        with tempfile.TemporaryDirectory() as tmp, self._modify(Path(tmp), extra=config) as archive:
+            rc = archive.read(make_image.DATA_RC).decode()
+            self.assertIn("system/etc/init/dsa-data.rc 0 0 644 capabilities=0x0",
+                          archive.read("META/filesystem_config.txt").decode())
+        # vold's property is no vendor script's to act on.
+        self.assertTrue(make_image.DATA_RC.startswith("SYSTEM/"))
+        lines = [line.strip() for line in rc.splitlines() if line.strip() and not line.startswith("#")]
+        self.assertEqual(len(lines), 2)
+        self.assertEqual(lines[0], "on property:vold.checkpoint_committed=1 && "
+                                   f"property:ro.boot.fstab_suffix={make_image.HOSTED_FSTAB_SUFFIX}")
+        command = lines[1].split()
+        self.assertEqual(command[:5], ["mount", "hosted_data", data[0], "/data", "remount"])
+        self.assertEqual(sorted(command[5:-1]), sorted(flags))
+        self.assertEqual(command[-1], "checkpoint=commit")
+
     def test_fr51_data_on_the_kernel_process_is_hosted_data_over_userdatas_ext4(self):
         # The kernel's /data keeps names and attributes in userdata's ext4 and what each file
         # holds in a host file of its own (the user's disk folder's contents), so a file's bytes
@@ -4008,6 +4038,13 @@ class GuestMemoryTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             make_image.hosted_fstab(fstab.replace("nodev,noatime,nosuid,errors=panic",
                                                   "nodev,noatime,nosuid,inlinecrypt,errors=panic"))
+        # Android's daily trim goes to the ext4s on the user's disk: by vold's rules, those that are
+        # written, have a device, and are neither vold's to mount nor marked not to be trimmed.
+        trimmed = [e[1] for e in entries
+                   if e[2] == "ext4" and e[0].startswith("/") and "ro" not in e[3].split(",")
+                   and not {"notrim"} & set(e[4].split(","))
+                   and not any(f.startswith("voldmanaged=") for f in e[4].split(","))]
+        self.assertEqual(trimmed, ["/metadata", "/mnt/vendor/dsa-data"])
         # Every image labels hosted_data as ext4 and lets init make the ext4's folder, in the
         # platform's policy, whose types every Android release declares.
         policy = make_image.HOSTED_DATA_POLICY.read_text()
@@ -4379,6 +4416,7 @@ class GuestMemoryTests(unittest.TestCase):
             + make_image.PRINT_DOCUMENTS_PROPERTY_CONTEXT + "\n"
             + "".join(context + "\n" for context in make_image.GAPPS_COMPILE_PROPERTY_CONTEXTS.values())
             + "".join(context + "\n" for context in make_image.APP_MEMORY_PROPERTY_CONTEXTS.values())
+            + "".join(context + "\n" for context in make_image.ADB_KEY_PROPERTY_CONTEXTS.values())
         )
         self.assertEqual(make_image.update_vendor_property_contexts(all_of_them), all_of_them)
 
@@ -5890,20 +5928,99 @@ class DeveloperModeTests(unittest.TestCase):
         self.assertNotIn("ro.adb.secure=0", props)
         self.assertIn("ro.build.type=user", props)
 
-    def test_fr36_init_writes_the_users_adb_key_the_host_passes_whenever_developer_mode_is_on(self):
+    def test_fr36_the_users_adb_key_is_there_before_adbd_can_start_and_the_framework_never_rewrites_it(self):
+        # A client that connects without the key stays unauthorized. So the key is written at
+        # post-fs-data, before any service that could start adbd, on no condition but that the
+        # host passed one.
         rc = (Path(__file__).with_name("dsa-adb.rc")).read_text()
-        for trigger in ("on property:vendor.dsa.adb=1\n", "on post-fs-data && property:vendor.dsa.adb=1\n"):
-            block = rc[rc.index(trigger):]
-            self.assertTrue(block.startswith(trigger + "    write /data/misc/adb/adb_keys ${ro.boot.dsa.adb_key}\n"
-                                             "    chown system shell /data/misc/adb/adb_keys\n"
-                                             "    chmod 0640 /data/misc/adb/adb_keys\n"), block)
+        commands = [line for line in rc.splitlines() if line and not line.startswith("#")]
+        self.assertEqual(commands[:6], ["on post-fs-data",
+                                        "    rm /data/misc/adb/dsa_adb_keys",
+                                        "on post-fs-data && property:ro.boot.dsa.adb_key=*",
+                                        "    write /data/misc/adb/dsa_adb_keys ${ro.boot.dsa.adb_key}",
+                                        "    chown system shell /data/misc/adb/dsa_adb_keys",
+                                        "    chmod 0640 /data/misc/adb/dsa_adb_keys"])
+        self.assertEqual(rc.count("${ro.boot.dsa.adb_key}"), 1)
+        # The framework rewrites adb_keys from its own records and drops keys unused for a week.
+        self.assertFalse([line for line in commands if line.split()[-1] == "/data/misc/adb/adb_keys"
+                          or "/data/misc/adb/adb_keys " in line])
         # A system script: only init itself may write /data/misc/adb.
         self.assertTrue(make_image.ADB_RC.startswith("SYSTEM/etc/init/"))
         self.assertIn("system/etc/init/dsa-adb.rc 0 0 644 capabilities=0x0", make_image.TRACE_FS_CONFIG)
         adb = (Path(__file__).parent / "sepolicy/adb.cil").read_text()
-        self.assertIn("(allow init adb_keys_file (file (create open write setattr getattr)))", adb)
+        self.assertIn("(allow init adb_keys_file (dir (search write add_name remove_name)))", adb)
+        self.assertIn("(allow init adb_keys_file (file (create open write setattr getattr unlink)))", adb)
         source = Path(make_image.__file__).read_text()
         self.assertIn('zout.writestr(ADB_RC, (HERE / "dsa-adb.rc").read_bytes())', source)
+        self.assertIn("zout.writestr(link_entry(ADB_KEYS_LINK), ADB_KEYS_FILE)", source)
+
+    def test_fr36_a_key_adb_made_after_the_start_is_put_in_place_by_init_which_then_says_so(self):
+        rc = (Path(__file__).with_name("dsa-adb.rc")).read_text()
+        self.assertIn("on property:vendor.dsa.adb_key=*\n"
+                      "    copy /dev/dsa_adb/key /data/misc/adb/dsa_adb_keys\n"
+                      "    chown system shell /data/misc/adb/dsa_adb_keys\n"
+                      "    chmod 0640 /data/misc/adb/dsa_adb_keys\n"
+                      "    setprop vendor.dsa.adb_key_in_place ${vendor.dsa.adb_key}\n", rc)
+        self.assertIn(f"    mkdir {make_image.ADB_KEY_DIR} 0755 system system\n", rc)
+        contexts = make_image.update_vendor_property_contexts("").splitlines()
+        for name in ("vendor.dsa.adb_key", "vendor.dsa.adb_key_in_place"):
+            self.assertIn(f"{name} u:object_r:dsa_adb_key_prop:s0 exact string", contexts)
+        self.assertIn(make_image.ADB_KEY_CONTEXT,
+                      make_image.update_vendor_file_contexts("", channeld=True).splitlines())
+        # Only init writes adbd's file, and only the daemon what init copies there.
+        policy = "\n".join(path.read_text() for path in (Path(__file__).parent / "sepolicy").glob("*.cil"))
+        def who(kind, perm):
+            rules = re.findall(rf"\(allow (\S+) {kind} \((?:file|property_service) \(([^)]*)\)", policy)
+            return {name for name, perms in rules if perm in perms.split()}
+        self.assertEqual(who("adb_keys_file", "write"), {"init"})
+        self.assertEqual(who("dsa_adb_key_file", "write"), {"dsa_channeld"})
+        self.assertEqual(who("dsa_adb_key_prop", "set"), {"dsa_channeld", "init"})
+        # What each step asks: the daemon creates, truncates and chmods the key's file and reads
+        # init's file back; init makes the folder, reads the key and writes its own file.
+        asked = {
+            ("dsa_channeld", "device"): {"dir": "search"},
+            ("dsa_channeld", "dsa_adb_key_file"): {"dir": "search write add_name",
+                                                   "file": "create open write setattr getattr"},
+            ("dsa_channeld", "dsa_adb_key_prop"): {"property_service": "set", "file": "read open getattr map"},
+            ("dsa_channeld", "adb_keys_file"): {"dir": "search", "file": "open read getattr"},
+            ("init", "dsa_adb_key_file"): {"dir": "create search getattr setattr", "file": "open read getattr"},
+            ("init", "dsa_adb_key_prop"): {"property_service": "set", "file": "read open getattr map"},
+            ("init", "adb_keys_file"): {"dir": "search write add_name",
+                                        "file": "create open write setattr getattr"},
+        }
+        for (domain, target), classes in asked.items():
+            granted = ImageLayoutTests._granted(policy, domain, target)
+            for cls, perms in classes.items():
+                self.assertLessEqual(set(perms.split()), granted.get(cls, set()), (domain, target, cls))
+        # An image without the daemon gets init's rules and the types, which its property
+        # contexts name, and nothing that names the daemon.
+        adb = (Path(__file__).parent / "sepolicy/adb.cil").read_text()
+        self.assertNotIn("dsa_channeld", adb)
+        for declared in ("dsa_adb_key_file", "dsa_adb_key_prop"):
+            self.assertIn(f"(type {declared})", adb)
+        self.assertNotIn("dsa_adb_key", make_image.update_vendor_file_contexts("", channeld=False))
+
+    def test_fr36_adbd_is_led_to_the_users_key_by_a_link_in_the_root_folder(self):
+        def problems(link, config):
+            data = io.BytesIO()
+            with zipfile.ZipFile(data, "w") as archive:
+                archive.writestr(make_image.ADB_RC, Path(__file__).with_name("dsa-adb.rc").read_bytes())
+                if link is not None:
+                    archive.writestr(*link)
+                archive.writestr(make_image.ROOT_FS_CONFIG, config)
+            with zipfile.ZipFile(data) as archive:
+                return make_image.adb_key_problems(set(archive.namelist()), archive.read, archive.getinfo)
+
+        build = "init 0 0 644 capabilities=0x0\n"
+        config = make_image.add_filesystem_config(build, make_image.ADB_KEYS_FS_CONFIG)
+        self.assertEqual(config, build + "adb_keys 0 0 644 capabilities=0x0\n")
+        link = make_image.link_entry(make_image.ADB_KEYS_LINK)
+        self.assertEqual(problems((link, make_image.ADB_KEYS_FILE), config), [])
+        self.assertEqual(len(problems((link, make_image.ADB_KEYS_FILE), build)), 1)
+        self.assertEqual(len(problems(None, config)), 1)
+        # A build's own keys, and a file in the link's place, are not the user's key.
+        self.assertEqual(len(problems((link, "/product/etc/security/adb_keys"), config)), 1)
+        self.assertEqual(len(problems((make_image.ADB_KEYS_LINK, make_image.ADB_KEYS_FILE), config)), 1)
 
     def test_fr30_the_first_process_starts_in_the_first_language_the_host_passes(self):
         rc = (Path(__file__).with_name("dsa-language.rc")).read_text()
@@ -5938,6 +6055,25 @@ class DeveloperModeTests(unittest.TestCase):
         self.assertIn("(allow dsa_channeld dsa_adb_prop (property_service (set)))", channeld)
         adb = (Path(__file__).parent / "sepolicy/adb.cil").read_text()
         self.assertNotRegex(adb, r"\(allow (?!vendor_init)\S+ dsa_adb_prop \(property_service")
+
+    def test_fr20_nothing_in_the_image_turns_adb_on_by_itself(self):
+        # The published build's own script turns Android's adb setting on at each boot, and the
+        # framework starts adbd for it.
+        script = "SYSTEM_EXT/etc/init/set_adb.rc"
+        program = "SYSTEM_EXT/bin/set_adb.sh"
+        self.assertTrue(make_image.removed(script))
+        self.assertTrue(make_image.removed(program))
+        files = {
+            script: b"on property:sys.boot_completed=1\n    start set_adb\n",
+            program: b"settings put global adb_enabled 1\n",
+            "SYSTEM/etc/init/other.rc": b"on boot\n    start other\n",
+            "SYSTEM/framework/services.jar": b"adb_enabled",
+        }
+        self.assertEqual(len(make_image.adb_switch_problems(set(files), files.get)), 2)
+        kept = {name for name in files if not make_image.removed(name)}
+        self.assertEqual(make_image.adb_switch_problems(kept, files.get), [])
+        for name in Path(__file__).parent.glob("*.rc"):
+            self.assertNotIn("adb_enabled", name.read_text(), name)
 
     def test_fr20_without_vsock_adbd_listens_inside_the_guest_and_only_the_daemon_is_let_in(self):
         rc = (Path(__file__).with_name("dsa-adb.rc")).read_text()
@@ -10192,7 +10328,8 @@ class ServicesJarImageTests(unittest.TestCase):
         folder = FrameworkImageTests()._framework(root, build_id, arch, machine)
         description = json.loads((folder / "framework.json").read_text())
         payloads = {make_image.SERVICES_JAR: self._jar() if jar is None else jar,
-                    make_image.FRAMEWORK_JAR: self._jar(hidden_api_dex()) if framework_jar is None else framework_jar}
+                    make_image.FRAMEWORK_JAR: self._jar(hidden_api_dex()) if framework_jar is None else framework_jar,
+                    make_image.WIFI_JAR: self._jar(b"dex\n035\0" + b"follows the host's Wi-Fi")}
         for name in make_image.FRAMEWORK_JAVA_FILES if names is None else names:
             data = payloads[name]
             (folder / name).parent.mkdir(parents=True, exist_ok=True)
@@ -10206,7 +10343,81 @@ class ServicesJarImageTests(unittest.TestCase):
         with zipfile.ZipFile(source, "a") as archive:
             archive.writestr(make_image.SERVICES_JAR, self._jar(b"dex\n035\0published"))
             archive.writestr(make_image.FRAMEWORK_JAR, self._jar(hidden_api_dex(b"published")))
+            archive.writestr("SYSTEM/apex/com.android.wifi.apex", self._wifi_apex())
         return source
+
+    def _wifi_apex(self, files=None):
+        payload = io.BytesIO()
+        with zipfile.ZipFile(payload, "w") as image:
+            for name, data in (files or {
+                "apex_manifest.pb": b"manifest",
+                "javalib/framework-wifi.jar": b"the boot jar",
+                "javalib/service-wifi.jar": self._jar(b"dex\n035\0published"),
+                "javalib/service-wifi.jar.prof": b"a profile of the published jar",
+            }).items():
+                image.writestr(name, data)
+        apex = io.BytesIO()
+        with zipfile.ZipFile(apex, "w") as outer:
+            outer.writestr("apex_manifest.pb", b"manifest")
+            outer.writestr("apex_build_info.pb", b"build info")
+            outer.writestr("apex_payload.img", payload.getvalue())
+        return apex.getvalue()
+
+    def test_fr28_the_wifi_apex_carries_the_service_that_follows_the_hosts_wifi(self):
+        jar = make_image.image_services_jar(self._jar(b"dex\n035\0ours"))
+        for name in ("SYSTEM/apex/com.android.wifi.apex", "SYSTEM/apex/com.android.wifi.capex"):
+            self.assertEqual(make_image.framework_apex_jars(name, {make_image.WIFI_JAR: jar}),
+                             {"javalib/service-wifi.jar": (make_image.WIFI_JAR, jar)})
+        name = "SYSTEM/apex/com.android.wifi.apex"
+        self.assertEqual(make_image.framework_apex_jars(name, None), {})
+        self.assertEqual(make_image.framework_apex_jars(name, {}), {})
+        self.assertEqual(make_image.framework_apex_jars("SYSTEM/apex/com.android.permission.apex",
+                                                        {make_image.WIFI_JAR: jar}), {})
+        tools = ListBottomRoomTests.fake_apex_tools([])
+        with tempfile.TemporaryDirectory() as tmp, patch.object(make_image, "run", tools):
+            tmp = Path(tmp)
+            edited = make_image.edit_apex_jars(self._wifi_apex(), name, {"javalib/service-wifi.jar": jar},
+                                               tmp / "otatools", tmp)
+            _, payload = make_image.apex_payload(edited, name, tmp / "otatools", tmp / "look", {})
+            self.assertEqual((payload / "javalib/service-wifi.jar").read_bytes(), jar)
+            # The rest of the module is the published build's, but for a profile of the old dex.
+            self.assertEqual((payload / "javalib/framework-wifi.jar").read_bytes(), b"the boot jar")
+            self.assertFalse((payload / "javalib/service-wifi.jar.prof").exists())
+            with self.assertRaisesRegex(ValueError, "has no javalib/service-wifi.jar to replace"):
+                make_image.edit_apex_jars(self._wifi_apex({"apex_manifest.pb": b"m"}), name,
+                                          {"javalib/service-wifi.jar": jar}, tmp / "otatools", tmp)
+            # What was signed and compiled carries the jar image.json names, and an odex of it.
+            entry = {"files": {make_image.WIFI_JAR: hashlib.sha256(jar).hexdigest()}}
+            vdex = f"SYSTEM/framework/oat/{make_image.COMPILED_ISA}/apex@com.android.wifi@javalib@service-wifi.jar@classes.vdex"
+            made_for = fake_vdex(make_image.apk_dex_checksums(jar))
+            for apex, compiled, found in [
+                (edited, made_for, None),
+                (self._wifi_apex(), made_for, "WifiManager does not know the host's Wi-Fi"),
+                (edited, fake_vdex([1]), "ART throws its odex away"),
+            ]:
+                signed = tmp / "signed.zip"
+                with zipfile.ZipFile(signed, "w") as z:
+                    z.writestr(name, apex)
+                    z.writestr(vdex, compiled)
+                problems = make_image.framework_apex_jar_problems(signed, entry, tmp / "otatools", tmp, {})
+                self.assertEqual(len(problems), 0 if found is None else 1, problems)
+                if found is not None:
+                    self.assertIn(found, problems[0])
+            with zipfile.ZipFile(signed, "w") as z:
+                z.writestr("SYSTEM/build.prop", b"")
+            problems = make_image.framework_apex_jar_problems(signed, entry, tmp / "otatools", tmp, {})
+            self.assertIn("no com.android.wifi APEX is in the image", problems[0])
+
+    def test_fr28_an_image_whose_build_lacks_the_wifi_apex_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            payloads, _ = make_image.checked_framework(self._framework(root), "16373615", 17, "x86_64")
+            source = FrameworkImageTests()._source(root)
+            with zipfile.ZipFile(source, "a") as archive:
+                archive.writestr(make_image.SERVICES_JAR, self._jar(b"dex\n035\0published"))
+                archive.writestr(make_image.FRAMEWORK_JAR, self._jar(hidden_api_dex(b"published")))
+            with self.assertRaisesRegex(ValueError, "does not contain .*service-wifi.jar"):
+                make_image.modify(source, root / "modified.zip", framework=payloads)
 
     def test_fr22_a_dialog_gets_no_caption_inset_from_the_framework_services_jar(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -10253,7 +10464,8 @@ class ServicesJarImageTests(unittest.TestCase):
 
     def test_fr22_the_framework_services_jar_is_compiled_like_an_edited_one(self):
         self.assertIn(make_image.SERVICES_JAR, make_image.EDITED_JARS)
-        self.assertEqual(make_image.FRAMEWORK_JAVA_FILES, [make_image.SERVICES_JAR, make_image.FRAMEWORK_JAR])
+        self.assertEqual(make_image.FRAMEWORK_JAVA_FILES, [make_image.SERVICES_JAR, make_image.FRAMEWORK_JAR,
+                                                           make_image.WIFI_JAR])
 
     def test_fr4_the_image_takes_framework_jar_with_services_jar(self):
         with tempfile.TemporaryDirectory() as tmp:

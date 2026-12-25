@@ -10,6 +10,7 @@
 
 #include <linux/types.h>
 
+struct hosted_mapped;
 struct mm_struct;
 struct page;
 struct vm_area_struct;
@@ -31,9 +32,18 @@ bool hosted_page_attached(struct mm_struct *mm, unsigned long address, unsigned 
 
 /*
  * The process used the page at `address`, which the tables hold now: attach it, and with it the
- * pages around it that they hold and the process has not.
+ * pages around it that they hold and the process has not. With `told`, the host was told of the page
+ * itself already, and hears of it again only with others.
  */
-void hosted_space_around(struct vm_area_struct *vma, unsigned long address);
+void hosted_space_around(struct vm_area_struct *vma, unsigned long address, bool told);
+
+/*
+ * The task entered pages of a file in the tables of `mm` that the host was not told of yet
+ * (thread.mapped): it is told now, in one call for pages that lie together. The caller holds the lock
+ * of the address space.
+ */
+void hosted_space_mapped(struct mm_struct *mm, const struct hosted_mapped *mapped);
+
 /*
  * The same for a fault in memory a driver gave the program whole when it was mapped: with the
  * page, attaches every page of its table that the driver put there. False for other memory.
@@ -44,16 +54,6 @@ bool hosted_space_given(struct vm_area_struct *vma, unsigned long address);
  * and attaches the pages of the file around it. False for other memory.
  */
 bool hosted_space_shown(struct vm_area_struct *vma, unsigned long address);
-
-#ifdef CONFIG_HOSTED_TEST_MAPPED_APK
-/* Compares what the process reads at the page of `address` with the kernel's page (a test). */
-void hosted_space_check_back(struct vm_area_struct *vma, unsigned long address);
-/* Says a page freed while the host was last told that a space shows it (a test). */
-void hosted_views_freed(struct page *page, int order);
-#else
-static inline void hosted_space_check_back(struct vm_area_struct *vma, unsigned long address) {}
-static inline void hosted_views_freed(struct page *page, int order) {}
-#endif
 
 void flush_tlb_all(void);
 void flush_tlb_mm(struct mm_struct *mm);

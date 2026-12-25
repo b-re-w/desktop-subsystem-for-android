@@ -11,16 +11,15 @@ grep -Fq -- '--graphics-library' "$workflow"
 # task windows, with the renderer on Lavapipe, and keeps each case's result.
 grep -Fq 'name: Build the graphics test apps' "$workflow"
 grep -Fq 'subsystems/dsa/graphics/verify/build-test-apps.sh' "$workflow"
-# The boot checks, the graphics one among them, wait for the booted image, the checks'
-# build and the test apps; the list may name more jobs (the kernel they boot with).
-boot_check_needs="$(awk '/^  boot-check:$/ { job = 1; next } job && /^  [a-z-]+:$/ { exit }
+# The job that runs the checks waits for the booted image and the test apps.
+boot_needs="$(awk '/^  kernel-boot-linux:$/ { job = 1; next } job && /^  [a-z0-9-]+:$/ { exit }
   job && /^    needs: \[/ { print; exit }' "$workflow")"
-for need in boot-image boot-checks graphics-test-apps; do
-  grep -Eq "[[ ]$need[],]" <<<"$boot_check_needs"
+for need in boot-image graphics-test-apps; do
+  grep -Eq "[[ ]$need[],]" <<<"$boot_needs"
 done
 grep -Fq 'verify.py fetch-cts' "$workflow"
-grep -Fq 'test: graphics' "$workflow"
+checks="$(cd "$(dirname "$0")/../.." && pwd)/.github/scripts/kernel-boot/check-android.sh"
+grep -Fq 'check graphics pr3_the_cts_subset_and_a_gles_and_a_vulkan_app_render_in_task_windows_on_the_real_image' "$checks"
 grep -Eq -- '--test graphics( --test [a-z_]+)* --no-run' "$workflow"
 grep -Fq 'DSA_GRAPHICS_TEST_APPS=' "$workflow"
-grep -Fq 'artifact: graphics-check-results' "$workflow"
-grep -Fq '/tmp/graphics-test-*/cts/' "$workflow"
+grep -Fq 'path: .scratch/kernel-boot/check-logs/' "$workflow"

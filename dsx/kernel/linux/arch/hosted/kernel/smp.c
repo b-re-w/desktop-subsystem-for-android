@@ -11,8 +11,10 @@
 #include <linux/cpumask.h>
 #include <linux/init.h>
 #include <linux/jiffies.h>
+#include <linux/nmi.h>
 #include <linux/printk.h>
 #include <linux/sched.h>
+#include <linux/sched/debug.h>
 #include <linux/sched/mm.h>
 #include <linux/sched/task_stack.h>
 #include <linux/slab.h>
@@ -90,7 +92,48 @@ void __init smp_prepare_cpus(unsigned int max_cpus)
 	find_groups();
 }
 
+/* Asked for the processors of `mask` when some of them stand still. It waits for none of them. */
+void arch_trigger_cpumask_backtrace(const struct cpumask *mask, int exclude_cpu)
+{
+	unsigned int cpu;
+
+	for_each_cpu(cpu, mask) {
+		char text[384];
+		unsigned long length;
+
+		if (cpu == exclude_cpu)
+			continue;
+		length = hosted_host->processor_doing(cpu, text, sizeof(text));
+		pr_info("CPU%u on the host: %.*s\n", cpu, (int)length, text);
+		sched_show_task(cpu_curr_snapshot(cpu));
+	}
+}
+
 #ifdef CONFIG_HOSTED_TEST_MEMORY
+/*
+ * nfr5_the_host_says_what_a_processor_is_with
+ *
+ * A report of a processor that stands still has nothing else to tell why.
+ */
+static int __init doing_test(void)
+{
+	static const char says[] = "interrupts ";
+	unsigned int cpu, wrong = 0;
+	char text[384];
+
+	for_each_online_cpu(cpu)
+		if (hosted_host->processor_doing(cpu, text, sizeof(text)) < sizeof(says) ||
+		    memcmp(text, says, sizeof(says) - 1))
+			wrong++;
+	/* No more than there is room for. */
+	if (hosted_host->processor_doing(0, text, 4) != 4)
+		wrong++;
+	pr_info("hosted_doing: %s: %u processors, %u wrong\n", wrong ? "FAILED" : "PASSED",
+		num_online_cpus(), wrong);
+	return 0;
+}
+late_initcall(doing_test);
+
 /*
  * nfr1_the_processors_of_one_group_of_the_host_share_one_cache
  *

@@ -561,6 +561,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use dsa_host_core::alt_stores;
+use dsa_host_core::android_api::SetGuestPort;
 use dsa_host_core::android_api::{
     AndroidClient, AppRootStatus, ArmTranslationStatus, GappsStatus, SettingsReport,
 };
@@ -936,6 +937,8 @@ pub enum Change {
     /// Which Vulkan implementation the renderer uses: auto, native or dozen.
     VulkanDriver(String),
     Freeze(bool),
+    /// A port of an app, opened or closed at this computer's localhost.
+    LocalhostPort(SetGuestPort),
     LinksInAndroid(bool),
     Clipboard(bool),
     ProgramUpdates(bool),
@@ -1068,6 +1071,8 @@ impl Change {
                     "adb-port is a TCP port from 1 to 65535, not {value:?}"
                 )),
             },
+            // How the settings app opens and closes a port; its page is where a user does.
+            "localhost-port" => parse_localhost_port(value).map(Change::LocalhostPort),
             _ => Err(format!(
                 "there is no setting {name:?}; the settings are render-gpu, freeze, \
                  clipboard, links-in-android, program-updates, prerelease-updates, \
@@ -1082,6 +1087,37 @@ impl Change {
             )),
         }
     }
+}
+
+/// What the settings app gives `dsa settings set localhost-port`: the app's package, the port it
+/// listens on, on or off, and the host's port where that is another, such as
+/// `com.example.notes:8080=on:9090`.
+fn parse_localhost_port(value: &str) -> Result<SetGuestPort, String> {
+    let wrong = || {
+        format!("localhost-port is <package>:<port>=on or off, and then :<port> for another port of this computer, not {value:?}")
+    };
+    let number = |text: &str| {
+        (text.parse::<u16>().ok())
+            .filter(|port| *port > 0)
+            .map(u32::from)
+            .ok_or_else(|| format!("a port is a number from 1 to 65535, not {text:?}"))
+    };
+    let (whose, wanted) = value.split_once('=').ok_or_else(wrong)?;
+    let (owner, port) = whose.rsplit_once(':').ok_or_else(wrong)?;
+    let (open, host_port) = match wanted.split_once(':') {
+        Some((open, host_port)) => (open, number(host_port)?),
+        None => (wanted, 0),
+    };
+    Ok(SetGuestPort {
+        owner: owner.into(),
+        port: number(port)?,
+        open: match open {
+            "on" => true,
+            "off" => false,
+            _ => return Err(wrong()),
+        },
+        host_port,
+    })
 }
 
 /// The allowlist `dsa settings set install-allowlist` takes: `none`, or entries separated by
@@ -1193,7 +1229,7 @@ pub struct LaunchAgentStarter {
 impl ServiceStarter for LaunchAgentStarter {
     fn start_service(&self) -> Result<(), String> {
         let socket = default_socket()?;
-        if std::os::unix::net::UnixStream::connect(&socket).is_ok() {
+        if dsa_transport::socket_path::connect(&socket).is_ok() {
             return Ok(());
         }
         let uid = dsa_host_unix::socket::current_uid();
@@ -1212,7 +1248,7 @@ impl ServiceStarter for LaunchAgentStarter {
         // bounds that wait.
         let deadline = Instant::now() + self.wait;
         let reached = dsa_host_core::follower::reach_until(&mut starts, deadline, || {
-            std::os::unix::net::UnixStream::connect(&socket).ok()
+            dsa_transport::socket_path::connect(&socket).ok()
         });
         if reached.is_some() {
             return Ok(());
@@ -3833,7 +3869,8 @@ fn connection_words(kind: HostConnectionKind) -> (&'static str, &'static str) {
 }
 
 /// The network as one JSON object (`mode`, `connection`, `addresses`, `dns_servers`, `gateway`,
-/// `problem`, `dns_resolver`, `listening_ports`), or null from a service that does not report it.
+/// `problem`, `dns_resolver`, `listening_ports`, and `ports`: those that can be opened at the
+/// host's localhost, by app), or null from a service that does not report it.
 pub fn network_json(network: Option<&NetworkStatus>) -> Value {
     match network {
         Some(network) => json!({
@@ -3845,6 +3882,17 @@ pub fn network_json(network: Option<&NetworkStatus>) -> Value {
             "problem": network.problem,
             "dns_resolver": network.dns_resolver,
             "listening_ports": network.listening_ports,
+            "ports": network.ports.iter().map(|it| json!({
+                "port": it.port,
+                "owner": it.owner,
+                "name": it.name,
+                "listening": it.listening,
+                "open": it.open,
+                "host_port": it.host_port,
+                "taken": it.taken,
+                "shared": it.shared,
+                "changeable": it.changeable,
+            })).collect::<Vec<_>>(),
         }),
         None => Value::Null,
     }
@@ -5146,6 +5194,11 @@ fn settings(invocation: &Invocation, client: &mut HostApiClient) -> Result<Strin
             .set_install_policy(&policy)
             .map_err(|e| e.to_string())?;
         report = client.android_settings().map_err(|e| e.to_string())?;
+    } else if let Some(Change::LocalhostPort(set)) = &invocation.change {
+        client
+            .set_guest_port(set.clone())
+            .map_err(|e| e.to_string())?;
+        report = client.android_settings().map_err(|e| e.to_string())?;
     } else if let Some(change) = &invocation.change {
         let mut wanted = report.settings.clone();
         match change {
@@ -5199,7 +5252,8 @@ fn settings(invocation: &Invocation, client: &mut HostApiClient) -> Result<Strin
                 ..wanted.android()
             }),
             Change::RootApproval(_) => {}
-            Change::InstallPolicy(_)
+            Change::LocalhostPort(_)
+            | Change::InstallPolicy(_)
             | Change::InstallAllowlist(_)
             | Change::InstallAllowlistAdd(_)
             | Change::InstallAllowlistRemove(_) => unreachable!("answered above"),

@@ -32,7 +32,9 @@
 //!   port.
 //!
 //! Where none can be done ([`SERVER_LOOK_INTERVAL`] names each case), the host looks again
-//! after a pause, and says why once.
+//! after a pause, and says why once. Where the system refuses to let the platform hear at all,
+//! the host does not look on the clock: it says why, and that `adb connect` attaches DSA
+//! ([`NotHeard`]).
 //!
 //! A user who runs `adb disconnect` means it. When DSA was attached as a ready device, the
 //! same server instance still runs, and DSA is gone from its list, the host leaves it alone
@@ -74,8 +76,6 @@ pub const ADB_SERVER_PORT_VARIABLE: &str = "ANDROID_ADB_SERVER_PORT";
 ///   opened before the server listens, nothing need follow in it, and a server run with
 ///   `nodaemon` keeps none.
 /// - **Windows, with all sixteen ports of the scan taken**, so there is none to listen on.
-/// - **Linux, when the kernel gives no more file watches** (the inotify limits), or the user's
-///   home cannot be opened with the user's own rights.
 /// - **macOS, when the kernel does not tell of ports** (before macOS 14, or kept from users)
 ///   **and adb's log cannot be followed** either.
 pub const SERVER_LOOK_INTERVAL: Duration = Duration::from_secs(2);
@@ -236,8 +236,19 @@ pub type AdbServerLink = Arc<dyn Fn() -> io::Result<Box<dyn AdbServerStream>> + 
 /// listen, or it follows a file each server writes as it starts, or it listens on
 /// one of [`server_start_probe_ports`] and turns each connection away as a closed port would, so the
 /// starting server sees nothing there.
-/// `Err` says why it cannot, and the watch then looks on [`SERVER_LOOK_INTERVAL`].
-pub type AdbServerStarts = Arc<dyn Fn(Bell) -> Result<Box<dyn Send>, String> + Send + Sync>;
+/// `Err` says why it cannot, and what the watch does instead.
+pub type AdbServerStarts = Arc<dyn Fn(Bell) -> Result<Box<dyn Send>, NotHeard> + Send + Sync>;
+
+/// Why a platform cannot hear an adb server start.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NotHeard {
+    /// Another program may have what the platform hears with, in everyday use. The watch looks
+    /// for a server on [`SERVER_LOOK_INTERVAL`] meanwhile.
+    Meanwhile(String),
+    /// The system refuses it. The watch does not look on the clock: it says so once, with the
+    /// command that attaches DSA by hand, and tries again when something else rings it.
+    Refused(String),
+}
 
 /// Advertises developer mode's port over mDNS as an `_adb._tcp` service on `127.0.0.1` only.
 /// The advertisement lasts until the value it returns is dropped. `None` when the platform
@@ -791,7 +802,7 @@ fn watch(
     // What hears an adb server start, held only while none runs, and why it could not be had
     // when it could not (said once for each reason).
     let mut hearing: Option<Box<dyn Send>> = None;
-    let mut not_heard: Option<String> = None;
+    let mut not_heard: Option<NotHeard> = None;
     loop {
         let (wanted, stop) = {
             let mut inputs = shared.inputs.lock().unwrap_or_else(|e| e.into_inner());
@@ -819,6 +830,7 @@ fn watch(
                 ..wanted
             }
         };
+        let port = wanted.developer_mode_port;
         let state = auto.look(wanted);
         let changed = {
             let mut known = shared.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -853,27 +865,37 @@ fn watch(
                     Ok(heard) => {
                         hearing = Some(heard);
                         not_heard = None;
-                        eprintln!("adb auto-connect: listening for an adb server to start");
-                        // A server that started before the port listened rang nothing: one
+                        eprintln!("adb auto-connect: waiting to hear an adb server start");
+                        // A server that started before it was listened for rang nothing: one
                         // more look finds it.
                         continue;
                     }
                     Err(why) => {
-                        if not_heard.as_deref() != Some(why.as_str()) {
-                            eprintln!(
-                                "adb auto-connect: cannot hear an adb server start ({why}); \
-                                 looking for one every {} s",
-                                server_look.as_secs()
-                            );
+                        if not_heard.as_ref() != Some(&why) {
+                            match &why {
+                                NotHeard::Meanwhile(why) => eprintln!(
+                                    "adb auto-connect: cannot hear an adb server start ({why}); \
+                                     looking for one every {} s",
+                                    server_look.as_secs()
+                                ),
+                                NotHeard::Refused(why) => eprintln!(
+                                    "adb auto-connect: cannot hear an adb server start ({why}); \
+                                     attach DSA with `adb connect 127.0.0.1:{}` once adb runs",
+                                    port.unwrap_or_default()
+                                ),
+                            }
                         }
                         not_heard = Some(why);
                     }
                 }
             }
         }
-        // Only while no server runs and none can be heard starting is there a pause.
-        let deadline = (state == AutoConnectState::WaitingForServer && hearing.is_none())
-            .then(|| Instant::now() + server_look);
+        // Only while no server runs and none can be heard starting is there a pause, and none
+        // where the system refuses to let one be heard.
+        let deadline = (state == AutoConnectState::WaitingForServer
+            && hearing.is_none()
+            && !matches!(not_heard, Some(NotHeard::Refused(_))))
+        .then(|| Instant::now() + server_look);
         if !shared.wake.wait_until(&mut seen, deadline) {
             return;
         }

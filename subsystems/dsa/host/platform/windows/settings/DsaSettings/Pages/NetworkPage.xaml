@@ -38,15 +38,45 @@
                         </StackPanel>
                     </ui:CardControl.Header>
                 </ui:CardControl>
-                <ui:CardControl Icon="{ui:SymbolIcon Open24}"
-                                Visibility="{Binding HasNetworkDetails, Converter={StaticResource Visible}}">
-                    <ui:CardControl.Header>
-                        <StackPanel>
-                            <TextBlock Text="{l:Text NetworkPortsCard.Header}" Style="{StaticResource CardTitle}" />
-                            <TextBlock l:Words.Text="{Binding NetworkPortsText, Mode=OneWay}" Style="{StaticResource CardDescription}" />
-                        </StackPanel>
-                    </ui:CardControl.Header>
-                </ui:CardControl>
+
+                <!-- The ports Android's apps listen on, each with a switch that opens it at this
+                     PC's localhost. The change applies at once. -->
+                <StackPanel Visibility="{Binding ShowsNetworkPorts, Converter={StaticResource Visible}}">
+                    <TextBlock Text="{l:Text NetworkPortsCard.Header}" Style="{StaticResource SectionHeader}" />
+                    <TextBlock Text="{l:Text NetworkPortsNote.Text}" Style="{StaticResource CardDescription}" Margin="0,0,0,8" />
+                    <ui:CardControl AutomationProperties.Name="{l:Text NetworkPortsEmpty.Text}"
+                                    Visibility="{Binding HasNoNetworkPorts, Converter={StaticResource Visible}}">
+                        <ui:CardControl.Header>
+                            <TextBlock Text="{l:Text NetworkPortsEmpty.Text}" Style="{StaticResource CardDescription}" />
+                        </ui:CardControl.Header>
+                    </ui:CardControl>
+                    <l:RowList ItemsSource="{Binding NetworkPorts, Mode=OneWay}">
+                        <l:RowList.ItemTemplate>
+                            <DataTemplate>
+                                <ui:CardControl Icon="{ui:SymbolIcon Open24}">
+                                    <ui:CardControl.Header>
+                                        <StackPanel>
+                                            <TextBlock l:Words.Text="{Binding Title, Mode=OneWay}" Style="{StaticResource CardTitle}" />
+                                            <TextBlock l:Words.Text="{Binding StateText, Mode=OneWay}" Style="{StaticResource CardDescription}" />
+                                        </StackPanel>
+                                    </ui:CardControl.Header>
+                                    <StackPanel Style="{StaticResource CardControls}">
+                                        <StackPanel Orientation="Horizontal" Visibility="{Binding Open, Converter={StaticResource Visible}}">
+                                            <TextBlock Text="{l:Text NetworkPortField.Text}" Style="{StaticResource CardValue}" Margin="0,0,8,0" />
+                                            <ui:TextBox Width="90" Margin="0,0,12,0" ClearButtonEnabled="False" Text="{Binding HostPort, Mode=OneWay}"
+                                                        LostFocus="OnHostPortChanged" KeyDown="OnHostPortKeyDown"
+                                                        AutomationProperties.Name="{l:Text NetworkPortField.Text}"
+                                                        AutomationProperties.HelpText="{Binding Title, Mode=OneWay}" />
+                                        </StackPanel>
+                                        <l:SettingSwitch IsChecked="{Binding Open, Mode=OneWay}" IsEnabled="{Binding Changeable, Mode=OneWay}"
+                                                         Click="OnPortToggled" AutomationProperties.Name="{Binding Title, Mode=OneWay}"
+                                                         AutomationProperties.HelpText="{Binding StateText, Mode=OneWay}" />
+                                    </StackPanel>
+                                </ui:CardControl>
+                            </DataTemplate>
+                        </l:RowList.ItemTemplate>
+                    </l:RowList>
+                </StackPanel>
 
                 <!-- The root certificates a user or an administrator added to this PC, which
                      Android trusts while the switch is on. The change applies at once. -->

@@ -32,12 +32,21 @@ path = "bin/kernel.rs"
 # went. Asked for its memory, the kernel's process also says where the time of every guest thread
 # went since it was asked before (spent_since.rs). Never in a build that ships: the lines of one boot fill its console's log.
 settle-dump = ["dsx-kernel/counts", "dsx-syscall/counts"]
+# Linux only, for a kernel made to be tested on a computer without a hardware video decoder: the
+# guest is offered one whose every picture is colour bars, so the way of a decoded picture
+# from the host to the screen can be looked at. Never in a build that ships.
+pattern-video = ["dsx-hal/pattern-video"]
 
 # Linux only: what keeps a user's container from the host's own services, the one program that its
 # installation gives a privilege.
 [[bin]]
 name = "dsx-process-guard"
 path = "guard_main.rs"
+
+# What it gives the guest's first program has tests of its own.
+[[example]]
+name = "echo"
+test = true
 
 [dependencies]
 # The folders whose files a program beside the container opens.
@@ -109,10 +118,12 @@ libc = "0.2"
 # The test of a guest's connections asks the host whose they are (IpHelper).
 windows-sys = { version = "0.61", features = [
     "Win32_NetworkManagement_IpHelper",
+    "Win32_Security",
     "Win32_Storage_CloudFilters",
     "Win32_System_CorrelationVector",
     "Win32_System_Diagnostics_Debug",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_IO",
     "Win32_System_Registry",
+    "Win32_System_Threading",
 ] }

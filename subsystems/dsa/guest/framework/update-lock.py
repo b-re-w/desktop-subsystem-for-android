@@ -52,7 +52,7 @@ def main():
             raise SystemExit(f"{path} is already in the lock")
         version["projects"].append({"path": path})
     missing = []
-    for project in version["projects"]:
+    for project in version["projects"] + version.get("services_projects", []):
         found = commits.get(project["path"])
         if found is None:
             missing.append(project["path"])

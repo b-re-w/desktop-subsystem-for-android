@@ -1,6 +1,8 @@
 {
-  "vm_name": "dsa-android",
-  "kernel": "/usr/lib/dsa/vm/@KERNEL_NAME@",
+  "kernel_process": {
+    "program": "/usr/lib/dsa/bin/dsa-kernel",
+    "kernel": "/usr/lib/dsa/kernel/vmlinux"
+  },
   "images_dir": "/var/lib/dsa",
   "first_image": { "version": "@IMAGE_VERSION@", "android_major": @ANDROID_MAJOR@, "build": @BUILD@ },
   "update": {
@@ -11,9 +13,6 @@
   "socket": "/run/dsa/host.sock",
   "data_disk_size_gb": 64,
   "kernel_cmdline": "",
-  "processors": 4,
-  "control_port": 5000,
-  "log_port": 5001,
   "connect_timeout_secs": 120,
   "stop_timeout_secs": 45,
   "doze_delay_secs": 30

@@ -17,6 +17,13 @@
 //! slices, its sleeps and every timer of its apps are this one timer. How the timer's thread
 //! sleeps until a time is the host's (`host::Alarm`), since a host's ordinary timed wait may
 //! end only on its clock's tick.
+//!
+//! The timer's thread also sees a processor that a host process of the guest holds up. A processor
+//! that runs anything asks for its next time as it takes its timer's interrupt. One that does not,
+//! for [`LONG`], and waits for a process's word ([`crate::waits`]), is told of in a line, and after as
+//! long again that process is ended: one process that says nothing would stop all of Android. No
+//! clock ticks for this. While processors work, their own times wake the thread long before; when
+//! they all go idle it wakes once more, finds that none of them waits, and sleeps for good.
 
 use std::cell::Cell;
 use std::io;
@@ -31,6 +38,15 @@ mod host;
 
 /// The timer the kernel asked for ran out.
 const INTERRUPT_TIMER: u64 = 1;
+
+/// How long a processor may leave a timer without following it up before it is told of, of the time
+/// that the computer is awake. The kernel's own report of such a processor waits as long.
+///
+/// Two things follow. A process that answers each word only after nearly twice this keeps its
+/// processor busy with little else and is never ended, as the processor goes on in between. And one
+/// that the user suspended, or holds in a debugger, is ended when a processor waits for it, and only
+/// then: all of Android stands still until it answers.
+const LONG: Duration = Duration::from_secs(21);
 
 thread_local! {
     /// The processor of the kernel this host thread is. 0 until it is told otherwise.
@@ -47,12 +63,41 @@ pub(crate) fn set_processor(processor: usize) {
     PROCESSOR.with(|own| own.set(processor));
 }
 
+/// A timer that went off for a processor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WentOff {
+    /// The processor asked for a time since, or is known to wait for no process.
+    Followed,
+    /// It did not. The time is the host's awake one.
+    At(Duration),
+    /// It did not, and was told of then, as it waited for what the word says.
+    Told(Duration, u64),
+}
+
+/// What the timer's thread does next.
+#[derive(Debug, PartialEq)]
+enum Next {
+    /// It sleeps until then, or until it is rung.
+    Sleep(Option<Instant>),
+    /// It says that the processor waits for what the word says.
+    Tell(usize, u64),
+    /// It ends the process that the word says the processor waits for.
+    End(usize, u64),
+}
+
+/// A processor's own word of whom it waits for, which it writes each time it runs a guest's code: on a
+/// cache line that no other processor writes.
+#[repr(align(64))]
+struct Noted(AtomicU64);
+
 struct Asked {
     /// When each processor's timer runs out, if it asked for one.
     due: Box<[Option<Instant>]>,
     /// When the timer's thread looks at `due` again by itself. `None` when it does not, until it is
     /// rung.
     looks: Option<Instant>,
+    /// Each processor's last timer that went off.
+    went_off: Box<[WentOff]>,
     /// The kernel is gone and the timer's thread ends.
     over: bool,
 }
@@ -61,6 +106,7 @@ impl Asked {
     /// `processor` asks for `due`. Whether the timer's thread has to be rung for it.
     fn ask(&mut self, processor: usize, due: Option<Instant>) -> bool {
         self.due[processor] = due;
+        self.went_off[processor] = WentOff::Followed;
         due.is_some_and(|due| self.looks.is_none_or(|looks| due < looks))
     }
 }
@@ -76,9 +122,25 @@ pub(crate) struct Shared {
     changed: host::Alarm,
     /// An interrupt waits for the processor of the same number.
     raised: Box<[Condvar]>,
+    noted: Box<[Noted]>,
 }
 
 impl Shared {
+    fn new(processors: usize) -> io::Result<Shared> {
+        Ok(Shared {
+            pending: (0..processors).map(|_| AtomicU64::new(0)).collect(),
+            asked: Mutex::new(Asked {
+                due: vec![None; processors].into(),
+                looks: None,
+                went_off: vec![WentOff::Followed; processors].into(),
+                over: false,
+            }),
+            changed: host::Alarm::new()?,
+            raised: (0..processors).map(|_| Condvar::new()).collect(),
+            noted: (0..processors).map(|_| Noted(AtomicU64::new(0))).collect(),
+        })
+    }
+
     fn asked(&self) -> MutexGuard<'_, Asked> {
         self.asked.lock().unwrap_or_else(|held| held.into_inner())
     }
@@ -92,6 +154,11 @@ impl Shared {
     /// The word of waiting interrupts of the calling thread's processor.
     pub(crate) fn waiting(&self) -> &AtomicU64 {
         &self.pending[processor()]
+    }
+
+    /// The word in which `processor` notes whom it waits for ([`crate::waits::noting_in`]).
+    pub(crate) fn noted(&self, processor: usize) -> &AtomicU64 {
+        &self.noted[processor].0
     }
 
     /// How many processors the kernel may have.
@@ -147,36 +214,76 @@ impl Shared {
         }
     }
 
+    /// Raises the timer's interrupt for each processor whose time came, and says what is next. `now` is
+    /// what the processors' times are in, and `awake` how long the computer was awake, as the host
+    /// counts it: a sleep of the computer holds no process up.
+    fn look(&self, asked: &mut Asked, now: Instant, awake: Duration) -> Next {
+        for processor in 0..asked.due.len() {
+            if asked.due[processor].is_none_or(|due| now < due) {
+                continue;
+            }
+            asked.due[processor] = None;
+            asked.went_off[processor] = WentOff::At(awake);
+            self.pending[processor].fetch_or(INTERRUPT_TIMER, Ordering::AcqRel);
+            self.raised[processor].notify_all();
+            // The processor may be waiting for a thread of a guest process whose code runs.
+            crate::start::interrupted(processor);
+        }
+        let mut until = asked.due.iter().flatten().min().copied();
+        for processor in 0..asked.due.len() {
+            let waits = self.noted(processor).load(Ordering::Relaxed);
+            let (since, told) = match asked.went_off[processor] {
+                // An idle processor that has no timer left waits while it takes another interrupt.
+                WentOff::Followed if waits != 0 && asked.due[processor].is_none() => (awake, None),
+                WentOff::Followed => continue,
+                WentOff::At(since) => (since, None),
+                WentOff::Told(since, told) => (since, Some(told)),
+            };
+            let left = LONG.saturating_sub(awake.saturating_sub(since));
+            let took = self.pending[processor].load(Ordering::Acquire) & INTERRUPT_TIMER == 0;
+            asked.went_off[processor] = if waits == 0 && (took || left.is_zero()) {
+                WentOff::Followed
+            } else if !left.is_zero() {
+                let looks = now + left;
+                until = Some(until.map_or(looks, |until| until.min(looks)));
+                told.map_or(WentOff::At(since), |told| WentOff::Told(since, told))
+            } else if told == Some(waits) {
+                asked.went_off[processor] = WentOff::At(awake);
+                return Next::End(processor, waits);
+            } else {
+                asked.went_off[processor] = WentOff::Told(awake, waits);
+                return Next::Tell(processor, waits);
+            };
+        }
+        Next::Sleep(until)
+    }
+
     /// The timer's thread: sleeps until the first time a processor asked for, raises that
     /// processor's interrupt, and sleeps until the next.
     fn keep_time(&self) {
         let mut asked = self.asked();
         while !asked.over {
-            let first = asked
-                .due
-                .iter()
-                .enumerate()
-                .filter_map(|(processor, due)| due.map(|due| (due, processor)))
-                .min();
-            let Some((due, processor)) = first else {
-                asked.looks = None;
-                asked = self.changed.wait(asked, &self.asked, None);
-                continue;
-            };
-            if Instant::now() >= due {
-                asked.due[processor] = None;
-                self.pending[processor].fetch_or(INTERRUPT_TIMER, Ordering::AcqRel);
-                self.raised[processor].notify_all();
-                // The processor may be waiting for a thread of a guest process whose code
-                // runs.
-                crate::start::interrupted(processor);
-                continue;
+            match self.look(&mut asked, Instant::now(), host::awake()) {
+                // Said under the lock that every ask is made under: one made before was seen above,
+                // and one made after, while this thread is on its way to sleep, rings, which the
+                // alarm keeps for the sleep.
+                Next::Sleep(until) => {
+                    asked.looks = until;
+                    asked = self.changed.wait(asked, &self.asked, until);
+                }
+                // Not under the lock, which every interrupt of the kernel's is raised under.
+                Next::Tell(processor, waits) => {
+                    drop(asked);
+                    let interrupts = self.pending[processor].load(Ordering::Acquire);
+                    crate::start::stands_still(processor, waits, interrupts, LONG);
+                    asked = self.asked();
+                }
+                Next::End(_, waits) => {
+                    drop(asked);
+                    crate::start::end_silent(waits, 2 * LONG);
+                    asked = self.asked();
+                }
             }
-            // Said under the lock that every ask is made under: one made before was seen above, and
-            // one made after, while this thread is on its way to sleep, rings, which the alarm
-            // keeps for the sleep.
-            asked.looks = Some(due);
-            asked = self.changed.wait(asked, &self.asked, Some(due));
         }
     }
 }
@@ -190,16 +297,7 @@ pub(crate) struct Time {
 impl Time {
     /// The time of a kernel with that many processors.
     pub(crate) fn new(processors: usize) -> io::Result<Time> {
-        let shared = Arc::new(Shared {
-            pending: (0..processors).map(|_| AtomicU64::new(0)).collect(),
-            asked: Mutex::new(Asked {
-                due: vec![None; processors].into(),
-                looks: None,
-                over: false,
-            }),
-            changed: host::Alarm::new()?,
-            raised: (0..processors).map(|_| Condvar::new()).collect(),
-        });
+        let shared = Arc::new(Shared::new(processors)?);
         let keeper = std::thread::Builder::new()
             .name("kernel timer".into())
             .spawn({
@@ -243,6 +341,7 @@ mod tests {
         let mut asked = Asked {
             due: vec![None; 2].into(),
             looks: None,
+            went_off: vec![WentOff::Followed; 2].into(),
             over: false,
         };
         // It sleeps for good: any time is news, and none is not.
@@ -256,6 +355,154 @@ mod tests {
         assert!(!asked.ask(0, None));
         assert!(!asked.ask(0, at(30)));
         assert_eq!(asked.due[..], [at(30), at(5)]);
+    }
+
+    /// What the timer's thread looks at, without the thread: the test looks, by a clock that it moves.
+    struct Moved {
+        shared: Shared,
+        now: Instant,
+        awake: Duration,
+    }
+
+    impl Moved {
+        fn new() -> Self {
+            Self {
+                shared: Shared::new(3).unwrap(),
+                now: Instant::now(),
+                awake: Duration::from_secs(1000),
+            }
+        }
+
+        /// `processor` asks for a time that far from now.
+        fn ask(&self, processor: usize, after: Duration) {
+            let _ = (self.shared.asked()).ask(processor, Some(self.now + after));
+        }
+
+        /// It takes its interrupts.
+        fn takes(&self, processor: usize) {
+            self.shared.pending[processor].store(0, Ordering::Release);
+        }
+
+        fn waits(&self, processor: usize, word: u64) {
+            self.shared.noted(processor).store(word, Ordering::Relaxed);
+        }
+
+        fn passes(&mut self, time: Duration) {
+            self.now += time;
+            self.awake += time;
+        }
+
+        /// What the thread does next, and how long it sleeps if it does.
+        fn looks(&self) -> Result<Option<Duration>, Next> {
+            let shared = &self.shared;
+            match shared.look(&mut shared.asked(), self.now, self.awake) {
+                Next::Sleep(until) => Ok(until.map(|until| until - self.now)),
+                next => Err(next),
+            }
+        }
+    }
+
+    const TICK: Duration = Duration::from_millis(4);
+    const ONE: u64 = 7 << 8 | crate::waits::Wait::Changes as u64;
+    const OTHER: u64 = 8 << 8 | crate::waits::Wait::Code as u64;
+
+    #[test]
+    fn nfr5_a_process_that_holds_a_processor_up_is_told_of_and_then_ended() {
+        let mut it = Moved::new();
+        it.ask(1, TICK);
+        it.passes(TICK);
+        it.waits(1, ONE);
+        assert_eq!(it.looks(), Ok(Some(LONG)));
+        // The others go on, and wake the thread as they did.
+        it.ask(0, TICK);
+        assert_eq!(it.looks(), Ok(Some(TICK)));
+        it.passes(LONG - TICK);
+        it.ask(0, 2 * LONG);
+        assert_eq!(it.looks(), Ok(Some(TICK)));
+        it.passes(TICK);
+        assert_eq!(it.looks(), Err(Next::Tell(1, ONE)));
+        assert_eq!(it.looks(), Ok(Some(LONG)));
+        it.passes(LONG);
+        assert_eq!(it.looks(), Err(Next::End(1, ONE)));
+    }
+
+    #[test]
+    fn nfr5_a_processor_that_goes_on_has_nobody_ended() {
+        let mut it = Moved::new();
+        it.ask(1, TICK);
+        it.passes(TICK);
+        it.waits(1, ONE);
+        assert_eq!(it.looks(), Ok(Some(LONG)));
+        it.passes(LONG);
+        assert_eq!(it.looks(), Err(Next::Tell(1, ONE)));
+        // It has its answer after all, asks for its next time, and waits for the same again.
+        it.ask(1, TICK);
+        assert_eq!(it.looks(), Ok(Some(TICK)));
+        it.passes(TICK);
+        assert_eq!(it.looks(), Ok(Some(LONG)));
+        it.passes(LONG);
+        assert_eq!(it.looks(), Err(Next::Tell(1, ONE)));
+        // Another process, which it waits for only now, has as long.
+        it.waits(1, OTHER);
+        it.passes(LONG);
+        assert_eq!(it.looks(), Err(Next::Tell(1, OTHER)));
+        it.waits(1, 0);
+        it.passes(LONG);
+        assert_eq!(it.looks(), Ok(None));
+    }
+
+    #[test]
+    fn nfr5_a_sleep_of_the_computer_holds_nobody_up() {
+        let mut it = Moved::new();
+        it.ask(1, TICK);
+        it.passes(TICK);
+        it.waits(1, ONE);
+        assert_eq!(it.looks(), Ok(Some(LONG)));
+        it.passes(Duration::from_secs(1));
+        it.now += Duration::from_secs(10 * 3600);
+        assert_eq!(it.looks(), Ok(Some(LONG - Duration::from_secs(1))));
+    }
+
+    #[test]
+    fn nfr4_the_timers_thread_wakes_once_when_all_go_idle_and_never_while_they_work() {
+        let mut it = Moved::new();
+        for _ in 0..20_000 {
+            for processor in 0..3 {
+                it.ask(processor, TICK);
+            }
+            // It never sleeps for anything but the times they asked for.
+            assert_eq!(it.looks(), Ok(Some(TICK)));
+            it.passes(TICK);
+            assert_eq!(it.looks(), Ok(Some(LONG)));
+            (0..3).for_each(|processor| it.takes(processor));
+        }
+        // Their last times, one after the other, that nobody follows up.
+        for processor in 0..3 {
+            it.ask(processor, (processor as u32 + 1) * Duration::from_secs(5));
+        }
+        let mut wakes = 0;
+        let mut sleeps = it.looks().unwrap();
+        while let Some(sleep) = sleeps {
+            it.passes(sleep);
+            wakes += 1;
+            assert!(wakes < 10, "it goes on waking");
+            sleeps = it.looks().unwrap();
+            // Each takes its interrupt soon after it was raised.
+            (0..3).for_each(|processor| it.takes(processor));
+        }
+        assert_eq!(wakes, 3 + 1, "the three times, and once for all of them");
+    }
+
+    #[test]
+    fn nfr5_an_idle_processor_that_waits_in_an_interrupt_is_seen_when_anybody_works() {
+        let mut it = Moved::new();
+        assert_eq!(it.looks(), Ok(None));
+        it.waits(2, ONE);
+        it.ask(0, TICK);
+        it.passes(TICK);
+        assert_eq!(it.looks(), Ok(Some(LONG)));
+        it.passes(LONG);
+        assert_eq!(it.looks(), Err(Next::Tell(2, ONE)));
     }
 
     /// Waits until the calling thread's processor has its interrupt, and takes it.

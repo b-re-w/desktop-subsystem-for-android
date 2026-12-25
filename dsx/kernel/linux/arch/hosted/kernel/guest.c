@@ -8,17 +8,23 @@
 #include <linux/gfp.h>
 #include <linux/mm.h>
 #include <linux/nospec.h>
+#include <linux/percpu.h>
 #include <linux/printk.h>
 #include <linux/ptrace.h>
+#include <linux/ratelimit.h>
 #include <linux/resume_user_mode.h>
 #include <linux/sched.h>
+#include <linux/sched/debug.h>
 #include <linux/sched/signal.h>
+#include <linux/sched/stat.h>
 #include <linux/sched/task.h>
 #include <linux/seccomp.h>
 #include <linux/signal.h>
 #include <linux/sizes.h>
+#include <linux/smp.h>
 #include <linux/stddef.h>
 #include <linux/uaccess.h>
+#include <trace/events/sched.h>
 
 #include <asm/host.h>
 #include <asm/host_pages.h>
@@ -32,6 +38,7 @@
 #include <asm/unistd.h>
 
 #include "../../../kernel/futex/futex.h"
+#include "../net/link.h"
 
 typedef long (*hosted_syscall_t)(unsigned long, unsigned long, unsigned long,
 				 unsigned long, unsigned long, unsigned long);
@@ -60,6 +67,9 @@ void hosted_regs_whole(struct task_struct *task)
 	/* A thread that is gone has no registers to give: the next run ends the task. */
 	if (told == HOSTED_REGISTERS_ALL)
 		thread->whole = true;
+	else
+		pr_err_ratelimited("hosted: %s[%d] gave no registers (%lu)\n", task->comm,
+				   task_pid_nr(task), told);
 	/*
 	 * The thread still holds the call's number or argument where the result goes; what the
 	 * kernel has there is the result so far.
@@ -72,6 +82,56 @@ void hosted_regs_change(struct task_struct *task)
 {
 	hosted_regs_whole(task);
 	task->thread.changed = true;
+}
+
+/*
+ * The thread runs on with exactly the registers the kernel has then, so every one is taken from the
+ * host first: those the run did not hand over would go back as they were before it.
+ */
+void hosted_call_again(bool restart_block)
+{
+	hosted_regs_change(current);
+	hosted_syscall_again(&current->thread.regs, restart_block);
+}
+
+/*
+ * A signal for the thread's touch of `address` that no handler takes ends the process, and nothing
+ * else may be left to say what the thread was at. A handler that wrote its report has the thread
+ * touch the address again, without a handler.
+ */
+static void say_unhandled(struct pt_regs *regs, int signal, unsigned long address)
+{
+	static DEFINE_RATELIMIT_STATE(often, DEFAULT_RATELIMIT_INTERVAL, DEFAULT_RATELIMIT_BURST);
+
+	if (current->sighand->action[signal - 1].sa.sa_handler != SIG_DFL &&
+	    !sigismember(&current->blocked, signal))
+		return;
+	if (!__ratelimit(&often))
+		return;
+	pr_info("hosted: %s[%d] of %d touched %lx%s, and no handler takes signal %d\n",
+		current->comm, task_pid_nr(current), task_tgid_nr(current), address,
+		current->ptrace ? " while it is traced" : "", signal);
+	show_regs(regs);
+}
+
+/*
+ * Said whether or not a handler takes the signal: what a handler finds may be gone when it has the
+ * thread do the same again, and then this is all there is of it.
+ */
+void hosted_say_exception(struct pt_regs *regs, int signal, unsigned long exception,
+			  unsigned long about)
+{
+	static DEFINE_RATELIMIT_STATE(often, DEFAULT_RATELIMIT_INTERVAL, DEFAULT_RATELIMIT_BURST);
+	u8 code[16];
+
+	if (!__ratelimit(&often))
+		return;
+	pr_info("hosted: %s[%d] of %d gets signal %d for the processor's exception %lx about %lx%s\n",
+		current->comm, task_pid_nr(current), task_tgid_nr(current), signal, exception,
+		about, current->ptrace ? " while it is traced" : "");
+	show_regs(regs);
+	if (!copy_from_user(code, (void __user *)instruction_pointer(regs), sizeof(code)))
+		pr_info("hosted: the code it was at is %16ph\n", code);
 }
 
 static long carry_out(long number, const unsigned long *arguments)
@@ -150,7 +210,7 @@ static void guest_signals(struct pt_regs *regs)
 				}
 				fallthrough;
 			case -ERESTARTNOINTR:
-				hosted_syscall_again(regs, false);
+				hosted_call_again(false);
 				break;
 			}
 			thread->in_syscall = false;
@@ -168,12 +228,10 @@ static void guest_signals(struct pt_regs *regs)
 		case -ERESTARTNOHAND:
 		case -ERESTARTSYS:
 		case -ERESTARTNOINTR:
-			hosted_syscall_again(regs, false);
-			thread->changed = true;
+			hosted_call_again(false);
 			break;
 		case -ERESTART_RESTARTBLOCK:
-			hosted_syscall_again(regs, true);
-			thread->changed = true;
+			hosted_call_again(true);
 			break;
 		}
 		thread->in_syscall = false;
@@ -213,14 +271,17 @@ static void guest_memory(struct pt_regs *regs, const struct hosted_left *left)
 		return;
 	case -EACCES:
 		hosted_regs_whole(current);
+		say_unhandled(regs, SIGSEGV, left->address);
 		force_sig_fault(SIGSEGV, SEGV_ACCERR, address);
 		return;
 	case -EIO:
 		hosted_regs_whole(current);
+		say_unhandled(regs, SIGBUS, left->address);
 		force_sig_fault(SIGBUS, BUS_ADRERR, address);
 		return;
 	default:
 		hosted_regs_whole(current);
+		say_unhandled(regs, SIGSEGV, left->address);
 		force_sig_fault(SIGSEGV, SEGV_MAPERR, address);
 	}
 }
@@ -271,6 +332,57 @@ static void guest_away(struct thread_struct *thread, unsigned long wanted,
 	__set_current_state(TASK_RUNNING);
 	hosted_host->guest_ran(thread->guest, ran);
 	hosted_ran_away(ran[0], ran[1]);
+}
+
+/*
+ * The host let the thread go to do something for the kernel, which holds no processor meanwhile.
+ * False when the task is killed before the thread says that it did: its process may never say so.
+ */
+static bool guest_says(struct thread_struct *thread)
+{
+	unsigned long ran[2], waited;
+	bool said = true;
+
+	hosted_going_away();
+	for (;;) {
+		set_current_state(TASK_KILLABLE | TASK_FREEZABLE);
+		/* As in guest_away(). */
+		get_task_struct(current);
+		waited = hosted_host->guest_wait(thread->guest, (unsigned long)current);
+		if (waited != HOSTED_WAIT_KEPT)
+			put_task_struct(current);
+		if (waited == HOSTED_WAIT_ASKED)
+			break;
+		if (fatal_signal_pending(current)) {
+			/* Otherwise the interrupt has the hold already. */
+			if (hosted_host->guest_unwait(thread->guest, (unsigned long)current))
+				put_task_struct(current);
+			said = false;
+			break;
+		}
+		schedule();
+	}
+	__set_current_state(TASK_RUNNING);
+	hosted_host->guest_ran(thread->guest, ran);
+	hosted_ran_away(ran[0], ran[1]);
+	return said;
+}
+
+int hosted_socket_get(struct sock *sk, long wanted)
+{
+	struct thread_struct *thread = &current->thread;
+	long got;
+
+	if (sk)
+		release_sock(sk);
+	do {
+		got = hosted_host->socket_get(thread->guest, -wanted - HOSTED_SOCKET_WANTED);
+		if (got > 0 && !guest_says(thread))
+			got = -EINTR;
+	} while (got > 0);
+	if (sk)
+		lock_sock(sk);
+	return got;
 }
 
 #define AWAY_SIGNALS	(_TIF_SIGPENDING | _TIF_NOTIFY_SIGNAL)
@@ -337,8 +449,11 @@ static bool open_thread(struct thread_struct *thread)
 
 	for (;;) {
 		thread->guest = hosted_host->guest_open(current->mm->context.space);
-		if (thread->guest)
+		if (thread->guest) {
+			thread->guest_mm = current->mm;
+			hosted_space_need(thread->guest_mm);
 			return hosted_host_thread_pages() && take_extended(thread);
+		}
 		while (hosted_room(length) != HOSTED_ROOM_THERE) {
 			again = false;
 			if (!hosted_refusal_step(GFP_KERNEL, 0, &refusal) ||
@@ -352,15 +467,75 @@ static bool open_thread(struct thread_struct *thread)
 	}
 }
 
+/*
+ * A processor that stays near a guest thread (HOSTED_RUN_NEAR) does nothing for it while its code
+ * runs. A task that is woken to run there would wait all the same, until the thread asks for
+ * something or the scheduler finds at a tick that the thread's task had its share. So a wake has the
+ * processor let the thread go, whose code runs on without it. The processor says first that it is
+ * near and then looks for a wake, and who wakes does it the other way round: one of the two sees the
+ * other.
+ */
+struct nearness {
+	/* The processor is near a thread, or about to be. */
+	bool near;
+	/* A task was woken here since the processor was last asked for it. */
+	bool woken;
+};
+static DEFINE_PER_CPU(struct nearness, nearness);
+
+/* Called with the lock of the runqueue the task was put on, which it stays on until then. */
+static void woken_here(void *unused, struct task_struct *task)
+{
+	int cpu = task_cpu(task);
+	struct nearness *there = per_cpu_ptr(&nearness, cpu);
+
+	WRITE_ONCE(there->woken, true);
+	smp_mb();
+	if (READ_ONCE(there->near))
+		arch_smp_send_reschedule(cpu);
+}
+
+static int __init watch_wakes(void)
+{
+	int error;
+
+	/* Elsewhere a thread's code runs on the kernel's processor itself, as on any computer. */
+	if (!hosted_host->passes)
+		return 0;
+	error = register_trace_sched_wakeup(woken_here, NULL);
+	return error ?: register_trace_sched_wakeup_new(woken_here, NULL);
+}
+core_initcall(watch_wakes);
+
+/*
+ * Whether the processor may be near the current thread: not when a task was woken here meanwhile and
+ * still waits. Interrupts are off from here until not_near().
+ */
+static bool may_be_near(void)
+{
+	struct nearness *here = this_cpu_ptr(&nearness);
+
+	WRITE_ONCE(here->near, true);
+	smp_mb();
+	/* What is woken after this finds that the processor is near. */
+	return !xchg(&here->woken, false) || single_task_running();
+}
+
+static void not_near(void)
+{
+	__this_cpu_write(nearness.near, false);
+}
+
 void hosted_guest(void)
 {
 	struct thread_struct *thread = &current->thread;
 	struct pt_regs *regs = &thread->regs;
 	struct hosted_left left;
-	bool asked = false;
+	bool asked = false, runs_on = false;
+	unsigned long answered = 0;
 
 	for (;;) {
-		unsigned long work;
+		unsigned long how = 0, work;
 
 		/*
 		 * The host's thread exists before anything is asked of it: a signal that waits
@@ -384,6 +559,19 @@ void hosted_guest(void)
 		if (asked) {
 			asked = false;
 			local_irq_disable();
+			goto run;
+		}
+		/*
+		 * The thread ran on while an interrupt was handled. The processor goes back to it, unless
+		 * something else wants the one or the other (a task that was woken, too), or the thread
+		 * computes: it ran on for a whole tick, and needs no processor of the kernel's for that.
+		 */
+		if (runs_on) {
+			runs_on = false;
+			local_irq_disable();
+			if (!(read_thread_flags() & (_TIF_NEED_RESCHED | AWAY_ALL)) &&
+			    jiffies - answered < 2 && may_be_near())
+				how = HOSTED_RUN_NEAR;
 			goto run;
 		}
 		hosted_limits_prepare();
@@ -428,18 +616,36 @@ void hosted_guest(void)
 			local_irq_enable();
 			continue;
 		}
-		if (hosted_host->passes)
+		/*
+		 * The processor stays near the thread, whose next request then finds it: a task that slept
+		 * for each would wait to be woken and run again every time. What a thread with a limit runs
+		 * is counted only while it is away.
+		 */
+		if (hosted_host->passes) {
 			WRITE_ONCE(thread->away, HOSTED_AWAY);
+			if (!hosted_limited() && may_be_near())
+				how = HOSTED_RUN_NEAR;
+		}
+		answered = jiffies;
 run:
+		if (thread->changed)
+			how |= HOSTED_RUN_SET;
+		/* The thread would run on with registers of an earlier time. */
+		if (unlikely(thread->changed && !thread->whole))
+			pr_err_ratelimited("hosted: %s[%d] is given registers that are not whole\n",
+					   current->comm, task_pid_nr(current));
 		thread->in_syscall = false;
-		hosted_host->guest_run(thread->guest, (unsigned long *)regs, thread->changed,
-				       &left);
+		hosted_host->guest_run(thread->guest, (unsigned long *)regs, how, &left);
+		not_near();
 		thread->whole = false;
 		thread->changed = false;
 		/* What waits is handled as interrupts come on again: it finds the process's code. */
-		thread->broken_off = left.reason == HOSTED_LEFT_INTERRUPT;
+		runs_on = left.reason == HOSTED_LEFT_RUNS_ON;
+		thread->broken_off = left.reason == HOSTED_LEFT_INTERRUPT || runs_on;
 		local_irq_enable();
 		thread->broken_off = false;
+		if (runs_on)
+			continue;
 		/* It did not go away after all. */
 		if (left.reason != HOSTED_LEFT_AWAY && thread->away)
 			hosted_limits_back();
@@ -481,16 +687,12 @@ run:
 			if (!signal_pending(current)) {
 				/*
 				 * Nothing for the thread: the host's kernel makes the call again.
-				 * The thread is given all its registers back, so every one is
-				 * taken from the host first: those the run did not hand over
-				 * would otherwise go back as they were before the run. The host
-				 * writes neither the call's number nor its first argument, which
-				 * hosted_syscall_broken() kept, and the result stays. A wait that
-				 * goes on to its end does so by way of restart_syscall.
+				 * The host writes neither the call's number nor its first
+				 * argument, which hosted_syscall_broken() kept, and the result
+				 * stays. A wait that goes on to its end does so by way of
+				 * restart_syscall.
 				 */
-				hosted_regs_whole(current);
-				hosted_syscall_again(regs, left.until != 0);
-				thread->changed = true;
+				hosted_call_again(left.until != 0);
 				thread->in_syscall = false;
 			}
 			break;

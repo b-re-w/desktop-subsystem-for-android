@@ -175,7 +175,7 @@ jobs:
       - name: Make a signing key and a folder for the lists
         run: |
           Push-Location subsystems\dsa
-          cargo build -q --release -p dsa-host-vm --bin dsa-release
+          cargo build -q --release -p dsa-host-core --bin dsa-release
           if ($LASTEXITCODE -ne 0) { throw "building dsa-release failed" }
           Pop-Location
           $mirror = (New-Item -ItemType Directory -Force .scratch\update-mirror).FullName
@@ -2370,7 +2370,7 @@ jobs:
           gh release download images --repo $env:PUBLISHED_REPO --pattern 'images.json*' --dir $published
           if ($LASTEXITCODE -ne 0) { throw "downloading the published image list failed" }
           Push-Location subsystems\dsa
-          cargo build -q --release -p dsa-host-vm --bin dsa-release
+          cargo build -q --release -p dsa-host-core --bin dsa-release
           if ($LASTEXITCODE -ne 0) { throw "building dsa-release failed" }
           Pop-Location
           $tool = "subsystems\dsa\target\release\dsa-release.exe"

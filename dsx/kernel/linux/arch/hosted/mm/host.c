@@ -281,15 +281,18 @@ void hosted_deactivate_mm(struct task_struct *task, struct mm_struct *mm)
 	take_thread_pages(mm, address);
 }
 
-void hosted_host_thread_pages_gone(struct task_struct *task)
+void hosted_host_thread_pages_gone(struct task_struct *task, bool gone)
 {
 	struct mm_struct *mm = task->thread.host_mm;
 
 	if (!mm)
 		return;
 	task->thread.host_mm = NULL;
-	/* An address space that nobody uses any more has taken everything away already. */
-	if (mmget_not_zero(mm)) {
+	/*
+	 * An address space that nobody uses any more has taken everything away already. Pages that
+	 * the host thread may be on still are nobody else's for as long as the address space is there.
+	 */
+	if (gone && mmget_not_zero(mm)) {
 		take_thread_pages(mm, task->thread.host_pages);
 		mmput(mm);
 	}

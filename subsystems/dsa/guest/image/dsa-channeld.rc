@@ -138,7 +138,9 @@ on property:sys.boot_completed=1
 
 # Developer mode. dsa-channeld sets vendor.dsa.adb as the host says: 1 while the user's
 # developer mode is on, 0 when it is off. adbd then listens on vsock only
-# (service.adb.listen_addrs), which the host bridges to its loopback address. The USB
+# (service.adb.listen_addrs), which the host bridges to its loopback address. The framework
+# starts and stops adbd too, as its adb setting says; the agent sets that to the same word of the
+# host, after this, so the framework's start finds adbd running and its stop finds it stopped. The USB
 # configuration is "none", and init.usb.rc stops adbd each time that is set, so adbd is
 # started again after that while developer mode is on.
 on property:vendor.dsa.adb=1

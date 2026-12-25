@@ -238,18 +238,20 @@ fn run(name: &str, programs: &[(&str, &[u8])]) {
         .arg(image)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::inherit())
+        .stderr(Stdio::piped())
         .spawn()
         .expect("the kernel's process did not start");
     let pid = run.id() as libc::pid_t;
-    let mut out = run.stdout.take().unwrap();
+    let (mut out, mut errors) = (run.stdout.take().unwrap(), run.stderr.take().unwrap());
     let (send, ended) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let mut said = Vec::new();
         let _ = out.read_to_end(&mut said);
-        let _ = send.send((said, run.wait()));
+        let mut told = Vec::new();
+        let _ = errors.read_to_end(&mut told);
+        let _ = send.send((said, told, run.wait()));
     });
-    let (said, status) = ended
+    let (said, told, status) = ended
         .recv_timeout(Duration::from_secs(120))
         .unwrap_or_else(|_| {
             // SAFETY: plain values; the process is this test's child, not waited for yet.
@@ -257,7 +259,12 @@ fn run(name: &str, programs: &[(&str, &[u8])]) {
             ended.recv().unwrap()
         });
     let said = String::from_utf8_lossy(&said);
-    println!("{said}\nthe kernel's process ended: {status:?}");
+    let told = String::from_utf8_lossy(&told);
+    println!("{said}\n{told}\nthe kernel's process ended: {status:?}");
+    assert!(
+        !told.contains("hosted: a processor stands still:"),
+        "a processor of the kernel stood still"
+    );
     assert!(
         said.contains(std::str::from_utf8(SAID).unwrap().trim_end()),
         "the second program did not run"

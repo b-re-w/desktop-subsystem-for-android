@@ -134,6 +134,11 @@ pub mod layout;
     target_os = "macos"
 ))]
 pub mod link_listener;
+#[cfg(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")))]
+#[path = "localhost.mingw.rs"]
+pub mod localhost;
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+pub mod localhost_ports;
 #[cfg(any(
     all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
     all(
@@ -159,6 +164,10 @@ pub mod programs;
     all(target_os = "macos", target_arch = "aarch64")
 ))]
 mod proxy;
+/// What a guest process does with a request to a proxy, for tests that have no compartment.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[doc(hidden)]
+pub use proxy::answer_handed;
 #[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
 #[path = "registers_x86_64.rs"]
 mod registers;

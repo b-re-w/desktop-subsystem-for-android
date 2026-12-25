@@ -21,9 +21,9 @@ if grep -Fq 'arm-translation.zip -D' "$workflow"; then
 fi
 grep -Fq 'args+=(${{ steps.translator.outputs.args }})' "$workflow"
 grep -Fq -- '--test overlays --no-run' "$workflow"
-grep -Fq 'check: Lay the ARM translator and Google Play over the booted system' "$workflow"
-grep -Fq 'test: overlays' "$workflow"
-grep -Fq 'artifact: overlay-check-logs' "$workflow"
+checks="$(cd "$(dirname "$0")/../.." && pwd)/.github/scripts/kernel-boot/check-android.sh"
+grep -Fq 'check overlays fr25_the_translation_package_is_laid_over_the_first_start' "$checks"
+grep -Fq 'check overlays fr25_fr32_the_google_apps_are_laid_over_the_next_start' "$checks"
 grep -Fq '"subsystems/dsa/host/platform/linux/tests/overlays.rs"' "$workflow"
 # The check starts an ARM app through the translator: a translator whose files were all in
 # place aborted every ARM app as it started, and only an app's start showed it.
@@ -45,34 +45,18 @@ make=$(grep -n 'name: Make the image' "$workflow" | head -1 | cut -d: -f1)
 test "$download" -lt "$inputs"
 test "$inputs" -lt "$make"
 grep -Fq '[[ -d .scratch/arm-translation ]] && programs+=(.scratch/arm-translation)' "$workflow"
-# The idle reclaim with Google apps installed is measured on a runner of its own, and the
-# overlay check leaves it out; its report goes to the job summary and its artifact.
-grep -Fq 'filter: --skip nfr3_the_idle_reclaim_with_google_apps_is_measured' "$workflow"
-grep -Fq 'filter: nfr3_the_idle_reclaim_with_google_apps_is_measured' "$workflow"
-grep -Fq 'summary: /tmp/overlays-test-*/idle-reclaim.md' "$workflow"
-grep -Fq 'if: always() && matrix.summary' "$workflow"
-grep -Fq 'cat "$report" >> "$GITHUB_STEP_SUMMARY"' "$workflow"
-grep -Fq '/tmp/overlays-test-*/idle-reclaim*' "$workflow"
+# The idle time and the memory with LiteGapps' own build are measured in the start that has it,
+# and their reports go to the job's page with the resize check's.
+grep -Fq 'check overlays nfr1_litegapps_own_build_is_installed_for_the_measurements' "$checks"
+grep -Fq 'check overlays nfr3_the_idle_time_with_google_apps_is_measured_on_the_booted_image' "$checks"
+grep -Fq 'check overlays nfr1_the_memory_with_google_play_and_one_app_window_is_measured_on_the_booted_image' "$checks"
+grep -Fq '{resize/resize,idle/idle-reclaim,memory/memory}.md' "$checks"
+grep -Fq 'cat "$report" >> "${GITHUB_STEP_SUMMARY' "$checks"
 grep -Fq '"subsystems/dsa/host/platform/linux/tests/idle_reclaim/**"' "$workflow"
-# The memory with Google Play and one app window is measured on a runner of its own too, so
-# every release shows it; the overlay check leaves it out.
-grep -Fq -- '--skip nfr1_the_memory_with_google_play_and_one_app_window_is_measured' "$workflow"
-grep -Fq 'filter: nfr1_the_memory_with_google_play_and_one_app_window_is_measured' "$workflow"
-grep -Fq 'summary: /tmp/overlays-test-*/memory.md' "$workflow"
-grep -Fq '/tmp/overlays-test-*/memory*' "$workflow"
 grep -Fq '"subsystems/dsa/host/platform/linux/tests/memory_check/**"' "$workflow"
-# The host's direct-mapped mode is measured against the cached disks on a runner of its own,
-# on the published image, whose uncompressed system disk the host makes itself; the overlay
-# check leaves it out. The image job records the hash of that disk in image.json and checks the
-# host's copies of the file systems against erofs-utils, without holding up the other checks.
-grep -Fq -- '--skip nfr1_nfr2_the_direct_mapped_disks_are_measured_against_the_cached_ones' "$workflow"
-grep -Fq 'filter: nfr1_nfr2_the_direct_mapped_disks_are_measured_against_the_cached_ones' "$workflow"
-grep -Fq 'summary: /tmp/overlays-test-*/direct-mapped.md' "$workflow"
+# The image job records the hash of the uncompressed system disk in image.json, which the host
+# makes itself, and checks the host's copies of the file systems against erofs-utils.
 grep -Fq 'dsa-release direct-mapped "$dir"' "$workflow"
 grep -Fq 'dsa-release direct-mapped-partitions' "$workflow"
-if grep -Fq 'direct-mapped-image:' "$workflow"; then
-  echo "the direct-mapped measurement boots the published image, not one of its own" >&2
-  exit 1
-fi
 grep -Fq 'dsa-release direct-mapped "$dir"' "$(dirname "$workflow")/release-image.yml"
 echo "image boot overlays workflow: ok"

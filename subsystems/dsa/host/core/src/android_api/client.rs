@@ -108,6 +108,9 @@ pub trait AndroidClient {
         level: &str,
     ) -> Result<types::AppRootResult, ClientError>;
 
+    /// Opens or closes a port of an app at the host's localhost, as `set` says.
+    fn set_guest_port(&mut self, set: types::SetGuestPort) -> Result<(), ClientError>;
+
     /// Sets the computer's install policy: `mode` and the whole `allowlist`. Loosening it waits
     /// for one administrator approval when the caller is not an administrator, so the answer is
     /// awaited as long as su would wait. The error says why it was refused.
@@ -383,6 +386,15 @@ impl AndroidClient for HostApiClient {
             response::Body::AppRootResult(result) => Ok(result),
             _ => Err(ClientError::Malformed(
                 "expected how setting the app's root level went".into(),
+            )),
+        }
+    }
+
+    fn set_guest_port(&mut self, set: types::SetGuestPort) -> Result<(), ClientError> {
+        match self.exchange(request::Body::SetGuestPort(set), self.timeout())? {
+            response::Body::Done(_) => Ok(()),
+            _ => Err(ClientError::Malformed(
+                "expected the port to be opened or closed".into(),
             )),
         }
     }

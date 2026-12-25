@@ -375,6 +375,7 @@ mod tests {
 
     #[test]
     fn nfr4_processes_that_start_at_once_inherit_none_of_each_others_handles() {
+        let _starts = (crate::crash::tests::STARTS.lock()).unwrap_or_else(|held| held.into_inner());
         let (kept, _write) = pipe().unwrap();
         let other = inheritable(kept.as_raw_handle().cast()).unwrap().unwrap();
         let mut started: Vec<_> = std::thread::scope(|scope| {

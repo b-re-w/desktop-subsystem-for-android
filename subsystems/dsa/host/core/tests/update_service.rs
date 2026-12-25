@@ -2069,6 +2069,25 @@ fn trial_over(android: &UpdatingAndroid) -> String {
 }
 
 #[test]
+fn fr14_a_computer_that_is_slow_to_say_what_is_off_does_not_fail_the_new_image() {
+    let store = store_without_an_image();
+    check(&store, &both_majors(), "mem://list.json", &trusted()).unwrap();
+    let (mut android, starts) = android_without_virtualization_reading(
+        &store,
+        FailureSide::Host,
+        dsa_host_core::host_virtualization::HostVirtualization::unknown(),
+        Duration::from_secs(2),
+    );
+    // Android's time to boot is over long before the computer has answered.
+    android.boot_timeout = Duration::from_millis(200);
+    let notice = trial_over(&android);
+    assert!(notice.contains("17.0.0-1 is kept on trial"), "{notice}");
+    assert_eq!(starts.load(Ordering::SeqCst), 1, "no other image was tried");
+    let state = store.state().unwrap();
+    assert!(state.failed.is_empty() && state.on_trial);
+}
+
+#[test]
 fn fr14_a_computer_with_virtualization_off_keeps_the_new_image_on_trial() {
     use dsa_host_core::start_failure::{localized_host_problem, virtualization_off};
     // #1065 on 1.0.0: an installation without a bundled image downloads Android 17, and its

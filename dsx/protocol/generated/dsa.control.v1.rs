@@ -678,6 +678,23 @@ pub struct InstalledApp {
     /// games.
     #[prost(bool, tag = "15")]
     pub game: bool,
+    /// The Linux user ID the app runs as (ApplicationInfo.uid), the user's part included. The
+    /// host tells by it which app a port of the guest is, as an app may name its processes as it
+    /// likes. 0 when the agent cannot read it.
+    #[prost(uint32, tag = "16")]
+    pub uid: u32,
+}
+/// An installed app that no launcher lists.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct UnlistedApp {
+    #[prost(string, tag = "1")]
+    pub package_name: ::prost::alloc::string::String,
+    /// The app's own name; its package name when it has none.
+    #[prost(string, tag = "2")]
+    pub label: ::prost::alloc::string::String,
+    /// As InstalledApp's.
+    #[prost(uint32, tag = "3")]
+    pub uid: u32,
 }
 /// The native libraries of one ABI: the file names under `lib/<abi>/` of an APK, or of an APK
 /// and its splits together.
@@ -785,10 +802,20 @@ pub struct UninstallResult {
 /// this connection. The agent sends it on each connection and whenever an app is installed,
 /// updated or removed; an app it no longer names has been removed. Each app goes in a message
 /// of its own, so no message has to carry every icon at once.
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+#[derive(Clone, PartialEq, ::prost::Message)]
 pub struct InstalledApps {
     #[prost(string, repeated, tag = "1")]
     pub package_names: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
+    /// The installed apps that no launcher lists and that may use the network, by package name: a
+    /// turned off app, a keyboard, a part of the system that runs as an app does. The host shows
+    /// them only where it names whose a port of the guest is.
+    #[prost(message, repeated, tag = "2")]
+    pub unlisted_apps: ::prost::alloc::vec::Vec<UnlistedApp>,
+    /// Whether that is every app: false while the user's storage is locked, when only the apps
+    /// that run that early can be read. An app that a complete list lacks is not installed any
+    /// more, and the host forgets what the user chose for it.
+    #[prost(bool, tag = "3")]
+    pub complete: bool,
 }
 /// One of an app's launcher shortcuts, as Android's ShortcutManager keeps them: a static one
 /// from the app's manifest, a dynamic one the app published, or one pinned at the app's
@@ -1201,6 +1228,21 @@ pub struct HostConnection {
     /// each destination as the host's settings have it.
     #[prost(bool, tag = "9")]
     pub proxied: bool,
+    /// The address of the Wi-Fi's access point, six bytes in lower case hexadecimal with colons
+    /// between them; empty when there is none or the host does not tell it.
+    #[prost(string, tag = "10")]
+    pub bssid: ::prost::alloc::string::String,
+    /// How strong the Wi-Fi's signal is, in dBm; 0 when the host does not tell it.
+    #[prost(sint32, tag = "11")]
+    pub rssi_dbm: i32,
+    /// The middle of the Wi-Fi's channel, in MHz; 0 when the host does not tell it.
+    #[prost(uint32, tag = "12")]
+    pub frequency_mhz: u32,
+    /// How fast the Wi-Fi's link sends and receives, in Mbit/s; 0 when the host does not tell it.
+    #[prost(uint32, tag = "13")]
+    pub tx_mbps: u32,
+    #[prost(uint32, tag = "14")]
+    pub rx_mbps: u32,
 }
 /// Host to guest: the refresh rate the guest's display runs at, in hertz. It is the user's
 /// fastest monitor, lowered to one of the rates the guest's display offers, and at most 60
@@ -1640,12 +1682,34 @@ pub struct ClipboardSharing {
 /// Host to guest: whether the user turned developer mode on. While it is on, the guest's adbd
 /// listens on vsock port 5555, which the host bridges to a port on its loopback address;
 /// while it is off, adbd is stopped. A guest boots with it off; the host says so when it is on,
-/// each time the agent connects, and on every change after that. The control daemon handles it,
-/// not the agent.
+/// or was, each time the agent connects, and on every change after that. The control daemon has
+/// init start or stop adbd; the agent then sets Android's own adb setting to the same.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct DeveloperMode {
     #[prost(bool, tag = "1")]
     pub on: bool,
+}
+/// Host to guest, to the control daemon: the user's adb public key, for adbd to accept. The host
+/// reads it from the user's own folder and sends it each time a program connects to developer
+/// mode's port, before it lets that connection through to adbd: adb makes the key the first time it
+/// runs, which may be after Android started. The daemon has init write it, in place of the one
+/// before, and answers with AdbKeyInPlace once adbd finds it.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct AdbKey {
+    /// The base64 of adbkey.pub, without the user and host after it.
+    #[prost(string, tag = "1")]
+    pub public_key: ::prost::alloc::string::String,
+}
+/// Guest to host, from the control daemon: adbd accepts the key of an AdbKey from now on, or why
+/// it does not.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct AdbKeyInPlace {
+    /// The key it answers.
+    #[prost(string, tag = "1")]
+    pub public_key: ::prost::alloc::string::String,
+    /// Why the key is not in place. Empty when it is.
+    #[prost(string, tag = "2")]
+    pub error: ::prost::alloc::string::String,
 }
 /// Host to guest, to the control daemon: remove the ARM translation package's image that a DSA
 /// from before the add-on disk left on the user's disk (/data/vendor/dsa/arm-translation). The
@@ -5028,7 +5092,7 @@ pub struct SpellingResult {
 pub struct Envelope {
     #[prost(
         oneof = "envelope::Body",
-        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 377, 19, 408, 409, 410, 417, 418, 20, 21, 22, 23, 24, 25, 26, 27, 31, 28, 29, 40, 46, 41, 48, 407, 416, 419, 110, 140, 152, 153, 154, 402, 403, 404, 405, 406, 411, 412, 413, 450, 451, 452, 414, 415, 42, 47, 43, 44, 45, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 30, 50, 51, 52, 53, 54, 70, 71, 72, 73, 730, 731, 74, 75, 76, 77, 78, 79, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 80, 81, 82, 83, 84, 85, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 220, 221, 222, 223, 224, 225, 226, 141, 200, 201, 202, 240, 241, 242, 260, 261, 262, 263, 264, 265, 266, 267, 155, 156, 834, 835, 340, 383, 341, 342, 343, 344, 290, 350, 351, 352, 353, 354, 380, 381, 382, 620, 621, 622, 623, 624, 625, 626, 627, 628, 629, 630, 631, 470, 471, 472, 473, 640, 641, 642, 643, 644, 645, 646, 647, 648, 649, 650, 651, 652, 653, 654, 655, 656, 657, 658, 680, 681, 682, 683, 684, 690, 691, 710, 715, 716, 717, 740, 741, 800, 801, 802, 803, 804, 805, 806, 807, 808, 809, 810, 811, 812, 813, 814, 815, 816, 817, 818, 819, 820, 821, 822, 823, 824, 825, 826, 827, 828, 829, 830, 831, 832, 833, 836, 900, 901, 902, 903, 904, 920, 921, 922, 923, 924, 925"
+        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 377, 19, 408, 409, 410, 417, 418, 20, 21, 22, 23, 24, 25, 26, 27, 31, 28, 29, 40, 46, 41, 48, 407, 416, 419, 110, 140, 142, 143, 152, 153, 154, 402, 403, 404, 405, 406, 411, 412, 413, 450, 451, 452, 414, 415, 42, 47, 43, 44, 45, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 30, 50, 51, 52, 53, 54, 70, 71, 72, 73, 730, 731, 74, 75, 76, 77, 78, 79, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 80, 81, 82, 83, 84, 85, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 220, 221, 222, 223, 224, 225, 226, 141, 200, 201, 202, 240, 241, 242, 260, 261, 262, 263, 264, 265, 266, 267, 155, 156, 834, 835, 340, 383, 341, 342, 343, 344, 290, 350, 351, 352, 353, 354, 380, 381, 382, 620, 621, 622, 623, 624, 625, 626, 627, 628, 629, 630, 631, 470, 471, 472, 473, 640, 641, 642, 643, 644, 645, 646, 647, 648, 649, 650, 651, 652, 653, 654, 655, 656, 657, 658, 680, 681, 682, 683, 684, 690, 691, 710, 715, 716, 717, 740, 741, 800, 801, 802, 803, 804, 805, 806, 807, 808, 809, 810, 811, 812, 813, 814, 815, 816, 817, 818, 819, 820, 821, 822, 823, 824, 825, 826, 827, 828, 829, 830, 831, 832, 833, 836, 900, 901, 902, 903, 904, 920, 921, 922, 923, 924, 925"
     )]
     pub body: ::core::option::Option<envelope::Body>,
 }
@@ -5126,6 +5190,10 @@ pub mod envelope {
         PowerHint(super::PowerHint),
         #[prost(message, tag = "140")]
         DeveloperMode(super::DeveloperMode),
+        #[prost(message, tag = "142")]
+        AdbKey(super::AdbKey),
+        #[prost(message, tag = "143")]
+        AdbKeyInPlace(super::AdbKeyInPlace),
         #[prost(message, tag = "152")]
         ArmTranslationRemove(super::ArmTranslationRemove),
         #[prost(message, tag = "153")]

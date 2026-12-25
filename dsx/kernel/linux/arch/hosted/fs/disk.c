@@ -24,8 +24,9 @@
  * Its file has holes, and the host's volume may have no room for them when they are written, so the
  * file systems on such a disk are kept whole on a volume that is full (room.c).
  * What the guest says it has no use for any more (a discard) is zeros then, and takes no room on
- * the host's disk. Its file is read and written past the host's cache, in whole pages, so what
- * the kernel's cache has of it is in memory once.
+ * the host's disk, also when it says so of a few blocks at a time (room_rest()). Its file is read and
+ * written past the host's cache, in whole pages, so what the kernel's cache has of it is in memory
+ * once.
  *
  * When the host has a key for such a disk (disk_key), every page of it is encrypted on the
  * host's disk (AES-256-XTS, the page's number the tweak, with a key made for the disk from the
@@ -56,6 +57,7 @@
 
 #include <../block/blk.h>
 
+#include "bow.h"
 #include "dax-offsets.h"
 #include "grow.h"
 #include "loop.h"
@@ -375,16 +377,17 @@ static struct crypto_aes_ctx * __init disk_cipher(const char *name)
 static int disk_change(struct disk *disk, struct bio *bio)
 {
 	u64 at = bio->bi_iter.bi_sector << SECTOR_SHIFT;
-	int error;
+	long as_one;
 
 	if (bio_op(bio) == REQ_OP_WRITE)
 		return disk_transfer(disk, bio, true);
 	if (!bio->bi_iter.bi_size)
 		return 0;
-	error = hosted_host->file_clear(disk->open, at, bio->bi_iter.bi_size);
-	if (!error && disk->room)
-		error = room_clear(disk->room, at, bio->bi_iter.bi_size);
-	return error;
+	as_one = hosted_host->file_clear(disk->open, at, bio->bi_iter.bi_size);
+	if (as_one < 0 || !disk->room)
+		return min(as_one, 0L);
+	room_cleared(disk->room, as_one);
+	return room_clear(disk->room, at, bio->bi_iter.bi_size);
 }
 
 /*
@@ -401,6 +404,8 @@ static int disk_change_kept(struct disk *disk, struct bio *bio)
 	room_use_end(disk->room);
 	if (bio_op(bio) != REQ_OP_WRITE) {
 		room_gone(disk->room, at, length);
+		if (!error && length)
+			room_rest(disk->room, bio->bi_bdev, at, length);
 		return error;
 	}
 	if (error != -ENOSPC)
@@ -470,9 +475,11 @@ static const struct block_device_operations disk_operations = {
 
 struct room *hosted_disk_room(struct block_device *bdev)
 {
-	struct disk *disk = bdev->bd_disk->private_data;
+	struct gendisk *gendisk = bdev->bd_disk;
 
-	return bdev->bd_disk->fops == &disk_operations ? disk->room : NULL;
+	if (gendisk->fops != &disk_operations)
+		gendisk = hosted_bow_under(bdev)->bd_disk;
+	return gendisk->fops == &disk_operations ? ((struct disk *)gendisk->private_data)->room : NULL;
 }
 
 int hosted_disk_grow(struct block_device *bdev, u64 bytes)
@@ -484,7 +491,11 @@ int hosted_disk_grow(struct block_device *bdev, u64 bytes)
 	bool grew = false;
 	int error = 0;
 
-	if (!hosted_disk_room(bdev))
+	/*
+	 * Not one with dm-bow on it, whose ext4 may go back to what it was: dm-bow is as long as the disk
+	 * was when it was laid there.
+	 */
+	if (gendisk->fops != &disk_operations || !disk->room)
 		return -ENODEV;
 	mutex_lock(&growing);
 	now = get_capacity(gendisk);

@@ -123,6 +123,8 @@ void hosted_limits_prepare(void);
  * to do first, a signal or what hosted_limits_prepare() does.
  */
 bool hosted_limits_enter(void);
+/* Whether the current thread, or its process, has a limit on what it runs. */
+bool hosted_limited(void);
 /* `task` ran for `ran` while it was let go, which was counted. Under its runqueue's lock. */
 void hosted_limits_ran(struct task_struct *task, u64 ran);
 /* The same was counted of the current thread, and a limit may be reached. */

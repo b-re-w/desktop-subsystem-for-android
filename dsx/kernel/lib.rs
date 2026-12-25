@@ -78,6 +78,7 @@ macro_rules! kernel_abi_with {
     };
 }
 
+pub mod apart;
 pub mod census;
 pub mod datagrams;
 pub mod echoes;
@@ -86,6 +87,7 @@ pub mod guard;
 pub mod image;
 pub mod links;
 pub mod listens;
+pub mod localhost;
 pub mod networks;
 pub mod nvidia;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
@@ -102,6 +104,7 @@ pub mod shown;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod spaces;
 pub mod tally;
+pub mod waits;
 
 #[cfg(all(
     target_arch = "aarch64",

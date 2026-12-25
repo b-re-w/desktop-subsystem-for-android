@@ -22,6 +22,14 @@
 # without large and small letters told apart, and quotas of owners and projects. Its file takes
 # room only for what ext4 writes. It is encrypted with the key (32 bytes) as the kernel encrypts
 # its writable disk "data" when the host gives that key, which needs uv.
+#
+# It is as a crash leaves it: a file of 100 bytes is on the ext4's list of what is not done, as one that
+# was being cut is. <the data's disk without its ending>.cut has the path of its host file, and
+# <the data's disk without its ending>.longer that of a file that was not being cut, and .broken that
+# of one whose place of fs-verity's tree is no such place.
+# The ext4 was also growing, from one group to two: what grew is in its journal, and its superblock
+# and descriptors are as before. <the same>.super is the first block of the disk with the superblock of
+# after, encrypted too. With it in its place, the crash came as the journal was written out.
 set -euo pipefail
 
 files="$(mktemp -d)"
@@ -29,6 +37,12 @@ trap 'rm -rf "$files"' EXIT
 cp "$1" "$files/init"
 # The program that times the kernel's answers, which build.sh puts beside the test program.
 cp "$(dirname "$1")/cost" "$files/cost"
+# And the one that says whether its memory is where it asked for it (places.c).
+cp "$(dirname "$1")/places" "$files/places"
+# And the one that checks a checkpoint of /data (checkpoint.c).
+cp "$(dirname "$1")/checkpoint" "$files/checkpoint"
+# And the one whose threads another process stops, reads and lets go of (traced.c).
+cp "$(dirname "$1")/traced" "$files/traced"
 # Lines of eight bytes, each its own number: 80 pages of them.
 seq -f '%07g' 0 40959 > "$files/numbers.txt"
 mkdir "$files/inner"
@@ -67,11 +81,56 @@ mkfs.erofs -b4096 -Enoinline_data --chunksize=4096 -T0 --all-root "$2" "$files"
 
 rm "$files"/*
 printf 'from the host\n' > "$files/first.txt"
-(cd "$files" && printf 'first.txt\n' | cpio --quiet -o -H newc -R 0:0) > "$3"
+# The first programs of clean-end.sh and mounts.sh, which build.sh puts beside the test program too.
+cp "$(dirname "$1")/end" "$(dirname "$1")/mounts" "$files/"
+(cd "$files" && printf 'first.txt\nend\nmounts\n' | cpio --quiet -o -H newc -R 0:0) > "$3"
 
 if [ $# -ge 4 ]; then
   rm -f "$4"
   truncate -s 128M "$4"
-  mkfs.ext4 -q -F -b 4096 -O encrypt,verity,casefold,project,quota -E encoding=utf8 "$4"
+  # Android's have no file for that list (mke2fs.conf): it begins in the superblock.
+  mkfs.ext4 -q -F -b 4096 -O encrypt,verity,casefold,project,quota,^orphan_file -E encoding=utf8 "$4"
+  head -c 100 /dev/zero > "$files/cut"
+  printf 'write %s cut\nwrite %s longer\nwrite %s broken\nea_set /broken trusted.dsx.verity x\nea_set / trusted.dsx.contents shared/contents\n' "$files/cut" "$files/cut" "$files/cut" | debugfs -w -f /dev/stdin "$4" > /dev/null
+  # The quotas count the file. e2fsck ends with 1 when it corrected something.
+  e2fsck -fy "$4" > /dev/null || [ $? -eq 1 ]
+  number="$(debugfs -R 'stat /cut' "$4" 2>/dev/null | sed -n 's/^Inode: *\([0-9]*\).*/\1/p')"
+  [ "$number" -gt 0 ]
+  longer="$(debugfs -R 'stat /longer' "$4" 2>/dev/null | sed -n 's/^Inode: *\([0-9]*\).*/\1/p')"
+  [ "$longer" -gt 0 ]
+  broken="$(debugfs -R 'stat /broken' "$4" 2>/dev/null | sed -n 's/^Inode: *\([0-9]*\).*/\1/p')"
+  [ "$broken" -gt 0 ]
+  debugfs -R 'ea_get /broken trusted.dsx.verity' "$4" 2>/dev/null | grep -q x
+  grown="$files/grown"
+  cp --sparse=always "$4" "$grown"
+  truncate -s 256M "$grown" "$4"
+  resize2fs "$grown" > /dev/null 2>&1
+  debugfs -w -R "ssv last_orphan $number" "$grown" > /dev/null
+  debugfs -R 'stats' "$grown" 2>/dev/null | grep -q "First orphan inode: *$number\$"
+  debugfs -w -R 'feature needs_recovery' "$grown" > /dev/null
+  # What the two have different goes into the journal. Past the first group it is in its place already,
+  # as nothing has to be written there through the journal, and debugfs writes no such block.
+  blocks=
+  : > "$files/journal"
+  for block in $({ cmp -l "$4" "$grown" || true; } | awk '{ print int(($1 - 1) / 4096) }' | uniq); do
+    if [ "$block" -lt 32768 ]; then
+      dd if="$grown" bs=4096 skip="$block" count=1 status=none >> "$files/journal"
+      blocks="$blocks${blocks:+,}$block"
+    else
+      dd if="$grown" of="$4" bs=4096 skip="$block" seek="$block" count=1 conv=notrunc status=none
+    fi
+  done
+  printf 'jo\njw -b %s %s\njc\n' "$blocks" "$files/journal" | debugfs -w -f /dev/stdin "$4" > /dev/null
+  super="${4%.img}.super"
+  dd if="$grown" of="$super" bs=4096 count=1 status=none
+  # One group on the disk, and two once the journal is replayed.
+  [ "$(debugfs -R stats "$4" 2>/dev/null | sed -n 's/^Block count: *//p')" = 32768 ]
+  cp --sparse=always "$4" "$grown"
+  e2fsck -y -E journal_only "$grown" > /dev/null || [ $? -eq 1 ]
+  [ "$(debugfs -R stats "$grown" 2>/dev/null | sed -n 's/^Block count: *//p')" = 65536 ]
+  printf '%x/%x' "$((number >> 12))" "$number" > "${4%.img}.cut"
+  printf '%x/%x' "$((longer >> 12))" "$longer" > "${4%.img}.longer"
+  printf '%x/%x' "$((broken >> 12))" "$broken" > "${4%.img}.broken"
   uv run "$(dirname "$0")/encrypt-disk.py" "$4" data "$5"
+  uv run "$(dirname "$0")/encrypt-disk.py" "$super" data "$5"
 fi

@@ -134,7 +134,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::io::Read;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
@@ -541,6 +541,12 @@ pub trait GuestLauncher: Send + 'static {
     /// written and unmounted, with no word to its apps. It may take up to `within` to ask.
     fn ask_power_off(&mut self, within: Duration) -> Result<(), String>;
 
+    /// Has the guest's kernel write what it holds to its disks, make them read-only and power off,
+    /// with nothing of the guest's programs, and does not wait until it has. It is for a guest
+    /// that did not power itself off after [`GuestLauncher::ask_power_off`], just before it is
+    /// ended by force: what no program synced would be lost then.
+    fn ask_kernel_to_end(&mut self) -> Result<(), String>;
+
     /// The time on a clock that stands still while the computer sleeps, as the guest does
     /// ([`crate::awake`]).
     fn awake_time(&self) -> Duration {
@@ -591,7 +597,8 @@ pub trait GuestLauncher: Send + 'static {
     /// ran, and reads the crash from it; without it, from [`GuestLauncher::diagnostics`].
     fn crash_console(&mut self) -> Option<String>;
 
-    /// The runtime ID of the guest, if running (such as the VM GUID on Windows).
+    /// The runtime ID of the guest, if it runs and its host's programs reach it by one (such as
+    /// the VM GUID on Windows). `None` does not say that no guest runs.
     fn vm_id(&self) -> Option<String>;
 
     /// The regions of host memory the running guest sees as physical memory of its own, where
@@ -1005,9 +1012,18 @@ struct RunningGraphicsMemory {
     fixed: Option<crate::graphics_memory::DataWindow>,
 }
 
+/// The boot that runs, from its launcher's word that it started until the guest is ended.
+#[derive(Debug, Clone)]
+struct RunningBoot {
+    /// Which one it is: no two boots of this process have the same.
+    number: u64,
+    /// The guest's runtime ID, where it has one ([`GuestLauncher::vm_id`]).
+    vm_id: Option<String>,
+}
+
 struct Shared {
     status: Mutex<(SessionState, Option<StopReason>)>,
-    vm_id: Mutex<Option<String>>,
+    boot: Mutex<Option<RunningBoot>>,
     /// The running VM's graphics memory window, through which its renderer backs and drops
     /// the pieces it grants, set while the VM runs with one; and, while it runs without one
     /// that something refused, why.
@@ -1018,6 +1034,9 @@ struct Shared {
     state_bells: crate::queue::Bells,
     /// The host's network as the guest is on it ([`Session::network`]).
     network_now: Mutex<network_now::NetworkNow>,
+    /// The way to the kernel's process that opens the guest's ports at the host's localhost.
+    /// Taken before `network_now` where both are.
+    ports_link: Mutex<network_now::PortsLink>,
     /// Rung at each change the memory report shows besides the state: a new report of the
     /// guest's memory, the VM's memory set anew, a task opening or ending
     /// ([`Session::ring_on_memory_change`]).
@@ -1156,6 +1175,13 @@ struct Shared {
     bluetooth: Mutex<bluetooth::relay::Relay>,
     /// Whether the user's developer mode is on, which each agent that connects is told.
     developer_mode: AtomicBool,
+    /// Whether an agent may have been told that it is on. An agent that connects is then told
+    /// where it stands even when it is off, so a turn it did not hear of leaves nothing on.
+    developer_mode_told: AtomicBool,
+    /// Who waits for the control daemon's word that the user's adb key is in place.
+    adb_key: Mutex<Option<Sender<control::AdbKeyInPlace>>>,
+    /// Held while a key is given, so they go one at a time.
+    adb_key_turn: Mutex<()>,
     /// Who reads the guest's log, its recent records, and the dumps and diagnostics under way.
     logs: Mutex<LogHub>,
     /// The running boot's secret, which a connection on the log port must prove it knows.
@@ -1259,9 +1285,17 @@ impl RootElevationNow {
     }
 }
 
-/// Opens a stream to the guest's adbd in the VM with the given runtime ID: the platform's
-/// part of developer mode's bridge.
-pub type AdbConnect = Arc<dyn Fn(&str) -> std::io::Result<Box<dyn BridgeStream>> + Send + Sync>;
+/// Opens a stream to the running guest's adbd: the platform's part of developer mode's bridge. It
+/// is given the guest's runtime ID, on a host whose guests have one
+/// ([`GuestLauncher::vm_id`]), and is only called while a guest runs.
+pub type AdbConnect =
+    Arc<dyn Fn(Option<&str>) -> std::io::Result<Box<dyn BridgeStream>> + Send + Sync>;
+
+/// Reads the user's adb public key, in the user's own folder. `None` while there is none.
+pub type AdbKeySource = Arc<dyn Fn() -> Option<String> + Send + Sync>;
+
+/// How long the guest may take to put the user's adb key in place: init writes one small file.
+const ADB_KEY_WAIT: Duration = Duration::from_secs(5);
 
 /// What the guest's power HAL asks of the host's processors.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1447,7 +1481,7 @@ impl Shared {
                 status.1 = reason.clone();
             }
             if state == SessionState::Stopped {
-                *self.vm_id.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                *self.boot.lock().unwrap_or_else(|e| e.into_inner()) = None;
             }
         }
         self.changed.notify_all();
@@ -1474,23 +1508,40 @@ impl Shared {
         }
     }
 
-    /// Records the guest VM's runtime ID. A change rings the bells that follow the state: a
-    /// window manager binds its ports to the VM and hears of a new one at once.
-    fn set_vm_id(&self, vm_id: Option<String>) {
-        if vm_id.is_none() {
-            // The window goes with the VM; a renderer that asks now is refused.
-            *self
-                .graphics_memory
-                .lock()
-                .unwrap_or_else(|e| e.into_inner()) = RunningGraphicsMemory::default();
-        }
-        let mut known = self.vm_id.lock().unwrap_or_else(|e| e.into_inner());
-        if *known == vm_id {
-            return;
-        }
-        *known = vm_id;
-        drop(known);
+    /// Records that a guest runs from now on, with its runtime ID where it has one, and rings the
+    /// bells that follow the state: a window manager binds its ports to a VM and hears of a new
+    /// one at once.
+    fn boot_runs(&self, vm_id: Option<String>) {
+        static BOOTS: AtomicU64 = AtomicU64::new(0);
+        let number = BOOTS.fetch_add(1, Ordering::Relaxed) + 1;
+        *self.boot.lock().unwrap_or_else(|e| e.into_inner()) = Some(RunningBoot { number, vm_id });
         self.state_bells.ring();
+    }
+
+    /// The runtime ID of the running guest, asked for again now that it connected.
+    fn boot_has_id(&self, vm_id: Option<String>) {
+        match &mut *self.boot.lock().unwrap_or_else(|e| e.into_inner()) {
+            Some(boot) if boot.vm_id != vm_id => boot.vm_id = vm_id,
+            _ => return,
+        }
+        self.state_bells.ring();
+    }
+
+    /// Records that no guest runs any more.
+    fn boot_ended(&self) {
+        // The window goes with the VM; a renderer that asks now is refused.
+        *self
+            .graphics_memory
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = RunningGraphicsMemory::default();
+        let ended = self.boot.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if ended.is_some() {
+            self.state_bells.ring();
+        }
+    }
+
+    fn running_boot(&self) -> Option<RunningBoot> {
+        self.boot.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     /// Forgets why an earlier boot stopped, once a newer one is up and well. Shown beside a
@@ -2090,6 +2141,7 @@ pub struct Session {
     freeze_delay: Duration,
     /// How the platform reaches the guest's adbd, when it can.
     adb_connect: Mutex<Option<AdbConnect>>,
+    adb_key_source: Mutex<Option<AdbKeySource>>,
     /// Developer mode's loopback port and the bridge on it, while developer mode is on.
     adb_bridge: Mutex<Option<(u16, AdbBridge)>>,
     /// Where the host's programs open the guest's whole file tree, when the host shows it.
@@ -2119,12 +2171,13 @@ impl Session {
     ) -> Session {
         let shared = Arc::new(Shared {
             status: Mutex::new((SessionState::Stopped, None)),
-            vm_id: Mutex::new(None),
+            boot: Mutex::new(None),
             graphics_memory: Mutex::new(RunningGraphicsMemory::default()),
             changed: Condvar::new(),
             subscribers: Mutex::new(Vec::new()),
             state_bells: crate::queue::Bells::default(),
             network_now: Mutex::default(),
+            ports_link: Mutex::default(),
             memory_bells: crate::queue::Bells::default(),
             tasks: Mutex::new(TaskHub::default()),
             installed_keeper: Mutex::new(None),
@@ -2186,6 +2239,9 @@ impl Session {
             language: Mutex::new(language::relay::Relay::new()),
             bluetooth: Mutex::new(bluetooth::relay::Relay::new()),
             developer_mode: AtomicBool::new(false),
+            developer_mode_told: AtomicBool::new(false),
+            adb_key: Mutex::new(None),
+            adb_key_turn: Mutex::new(()),
             logs: Mutex::new(LogHub::default()),
             boot_secret: Mutex::new(None),
             log_port_stop: Stop::new(),
@@ -2301,6 +2357,7 @@ impl Session {
             worker: Some(worker),
             freeze_delay,
             adb_connect: Mutex::new(None),
+            adb_key_source: Mutex::new(None),
             adb_bridge: Mutex::new(None),
             android_files_location: Mutex::new(None),
             adb_auto_connect: AtomicBool::new(true),
@@ -2311,10 +2368,19 @@ impl Session {
         }
     }
 
-    /// Lets developer mode reach the guest's adbd through `connect`, which opens a stream to
-    /// it in the VM with the runtime ID it is given.
+    /// Lets developer mode reach the guest's adbd through `connect`, which opens a stream to it.
     pub fn set_adb_connect(&self, connect: AdbConnect) {
         *self.adb_connect.lock().unwrap_or_else(|e| e.into_inner()) = Some(connect);
+    }
+
+    /// Has the guest accept the user's adb key as `source` reads it, at each connection to
+    /// developer mode's port and before that connection reaches adbd. Called before
+    /// [`Session::developer_mode`].
+    pub fn set_adb_key(&self, source: AdbKeySource) {
+        *self
+            .adb_key_source
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(source);
     }
 
     /// Turns developer mode on or off, as the user's setting says. On, the guest starts adbd
@@ -2335,20 +2401,32 @@ impl Session {
             if bridge.as_ref().map(|(open, _)| *open) != Some(port) {
                 // A new port: the old one closes first, so the same port can be chosen again.
                 *bridge = None;
-                let shared = Arc::clone(&self.shared);
+                let (shared, commands) = (Arc::clone(&self.shared), self.commands.clone());
+                let key = self
+                    .adb_key_source
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone();
                 let guest: GuestAdb = Arc::new(move || {
-                    let vm_id = shared
-                        .vm_id
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .clone()
-                        .ok_or_else(|| {
-                            std::io::Error::new(
-                                std::io::ErrorKind::NotConnected,
-                                "Android is not running",
-                            )
+                    // Refused at once while no guest runs, rather than after `connect` waited for
+                    // one. Whether one runs the session knows, also of a guest without an ID.
+                    let boot = shared.running_boot().ok_or_else(|| {
+                        std::io::Error::new(
+                            std::io::ErrorKind::NotConnected,
+                            "Android is not running",
+                        )
+                    })?;
+                    // adb has its key by the time it connects. One adbd does not know yet would
+                    // leave adb with a connection it keeps as unauthorized, so the key goes
+                    // first, and without it the connection goes no further.
+                    if let Some(key) = key.as_ref().and_then(|key| key()) {
+                        give_adb_key(&shared, &commands, key).map_err(|why| {
+                            std::io::Error::other(format!(
+                                "Android did not take the user's adb key: {why}"
+                            ))
                         })?;
-                    connect(&vm_id)
+                    }
+                    connect(boot.vm_id.as_deref())
                 });
                 let opened = AdbBridge::start(port, guest).map_err(|error| {
                     format!(
@@ -2369,6 +2447,9 @@ impl Session {
         let open = bridge.as_ref().map(|(_, bridge)| bridge.address().port());
         drop(bridge);
         self.follow_adb_port(open);
+        self.shared
+            .developer_mode_told
+            .fetch_or(on, Ordering::SeqCst);
         if self.shared.developer_mode.swap(on, Ordering::SeqCst) != on {
             send_quietly(
                 &self.shared,
@@ -2806,13 +2887,14 @@ impl Session {
         }
     }
 
-    /// The runtime ID of the guest, if running.
+    /// The runtime ID of the guest, if it runs and has one ([`GuestLauncher::vm_id`]).
     pub fn vm_id(&self) -> Option<String> {
-        self.shared
-            .vm_id
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
+        self.shared.running_boot()?.vm_id
+    }
+
+    /// The boot that runs, if one does: a number that no other boot of this process has.
+    pub fn running_boot(&self) -> Option<u64> {
+        self.shared.running_boot().map(|boot| boot.number)
     }
 
     /// Waits until the session is in `state`, for at most `timeout`. Returns whether it got
@@ -3294,14 +3376,7 @@ impl Session {
 
     /// Sends a frame to the agent. Needs an active session.
     pub fn send(&self, frame: Vec<u8>) -> Result<(), SessionError> {
-        if let Some(result) = self.shared.send_direct(&frame) {
-            return result;
-        }
-        let (reply_tx, reply_rx) = mpsc::channel();
-        self.commands
-            .send(Command::Send(frame, reply_tx))
-            .map_err(|_| SessionError::Gone)?;
-        reply_rx.recv().map_err(|_| SessionError::Gone)?
+        send_frame(&self.shared, &self.commands, frame)
     }
 
     /// A window manager of the user began (`true`) or stopped (`false`) watching the tasks.
@@ -5466,10 +5541,12 @@ impl Session {
 impl Session {
     /// Takes the kernel's process's connection on `listener`, over which it says what the
     /// guest's memory is, and keeps it once it passed the handshake: whoever counts the memory
-    /// of `user`'s Android asks over it then ([`crate::memory::KERNELS`]). The kernel connects
+    /// of `user`'s Android asks over it then ([`crate::memory::KERNELS`]), and it is told which
+    /// ports of the apps to open ([`Session::set_localhost_ports`]). The kernel connects
     /// again when it starts again.
     pub fn serve_kernel_memory(&self, mut listener: Box<dyn Listener>, build: &str, user: &str) {
-        let stop = self.shared.log_port_stop.clone();
+        let shared = Arc::clone(&self.shared);
+        let stop = shared.log_port_stop.clone();
         let user = user.to_owned();
         let build = build.to_owned();
         let spawned = thread::Builder::new()
@@ -5484,6 +5561,7 @@ impl Session {
                         &build,
                     ) {
                         Ok(()) => {
+                            shared.ports_link_is(&*connection);
                             let connection = Box::new(HeldConnection {
                                 connection,
                                 _hold: hold,
@@ -5806,6 +5884,55 @@ impl Drop for Session {
         // weakly, wakes to find that out.
         self.shared.state_bells.ring();
     }
+}
+
+/// Sends one frame to the guest, by the session's own thread when it cannot go at once.
+fn send_frame(
+    shared: &Shared,
+    commands: &Sender<Command>,
+    frame: Vec<u8>,
+) -> Result<(), SessionError> {
+    if let Some(result) = shared.send_direct(&frame) {
+        return result;
+    }
+    let (reply_tx, reply_rx) = mpsc::channel();
+    commands
+        .send(Command::Send(frame, reply_tx))
+        .map_err(|_| SessionError::Gone)?;
+    reply_rx.recv().map_err(|_| SessionError::Gone)?
+}
+
+/// Has the guest's adbd accept `key`, and returns once it does.
+fn give_adb_key(shared: &Shared, commands: &Sender<Command>, key: String) -> Result<(), String> {
+    let _turn = shared
+        .adb_key_turn
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let (tx, answers) = mpsc::channel();
+    let waiting = |who| *shared.adb_key.lock().unwrap_or_else(|e| e.into_inner()) = who;
+    waiting(Some(tx));
+    let sent = send_frame(
+        shared,
+        commands,
+        dsa_protocol::encode(&control::Envelope {
+            body: Some(Body::AdbKey(control::AdbKey {
+                public_key: key.clone(),
+            })),
+        }),
+    );
+    let deadline = Instant::now() + ADB_KEY_WAIT;
+    let answer = sent.map_err(|why| why.to_string()).and_then(|()| loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        match answers.recv_timeout(left) {
+            // The word on a key nobody waits for any more came late.
+            Ok(answer) if answer.public_key != key => {}
+            Ok(answer) if answer.error.is_empty() => return Ok(()),
+            Ok(answer) => return Err(answer.error),
+            Err(_) => return Err("it did not say that the key is in place".into()),
+        }
+    });
+    waiting(None);
+    answer
 }
 
 /// Sends `body` to the guest without waiting for it to go out, from any thread: through the
@@ -8378,8 +8505,9 @@ impl Worker {
                 self.send_body(Body::LinkHandling(control::LinkHandling { in_guest: true }));
             }
             // A guest boots with adbd stopped.
-            if self.shared.developer_mode.load(Ordering::SeqCst) {
-                self.send_body(Body::DeveloperMode(control::DeveloperMode { on: true }));
+            if self.shared.developer_mode_told.load(Ordering::SeqCst) {
+                let on = self.shared.developer_mode.load(Ordering::SeqCst);
+                self.send_body(Body::DeveloperMode(control::DeveloperMode { on }));
             }
             // A guest boots with no host folder mounted.
             if let Some(body @ Body::FileSharing(control::FileSharing { on: true, .. })) =
@@ -8700,7 +8828,7 @@ impl Worker {
             unavailable: self.launcher.graphics_memory_unavailable(),
             fixed: self.launcher.fixed_graphics_memory(),
         };
-        self.shared.set_vm_id(self.launcher.vm_id());
+        self.shared.boot_runs(self.launcher.vm_id());
         self.memory_generation = self.memory_generation.wrapping_add(1);
         self.memory_growth = self.launcher.memory_growth().inspect(|growth| {
             eprintln!(
@@ -8877,7 +9005,7 @@ impl Worker {
         self.shared.set_sender(Some(sender));
         self.shared.set_channel_closer(Some(closer.clone()));
         self.channel = Some(Channel { closer, took });
-        self.shared.set_vm_id(self.launcher.vm_id());
+        self.shared.boot_has_id(self.launcher.vm_id());
         // A new boot's daemon reads no log until it is asked; with readers waiting, it starts
         // with the newest records the boot has logged.
         let read = self
@@ -9355,6 +9483,7 @@ impl Worker {
                 }));
             }
             Some(Body::InstalledApp(app)) => {
+                self.shared.app_runs_as(&app);
                 self.shared.describe_installed(AppInfo {
                     package_name: app.package_name,
                     label: app.label,
@@ -9376,6 +9505,7 @@ impl Worker {
             }
             Some(Body::InstalledApps(apps)) => {
                 self.shared.publish_installed(&apps.package_names);
+                self.shared.apps_with_ports_are(&apps);
                 self.shared.apps_refreshed();
             }
             Some(Body::AppShortcuts(shortcuts)) => {
@@ -9519,6 +9649,16 @@ impl Worker {
                 InstallEvent::Progress(progress.received),
             ),
             Some(Body::ArmTranslationState(state)) => self.shared.arm_translation_event(state),
+            Some(Body::AdbKeyInPlace(answer)) => {
+                let waiting = self
+                    .shared
+                    .adb_key
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                if let Some(waiting) = waiting.as_ref() {
+                    let _ = waiting.send(answer);
+                }
+            }
             Some(Body::GappsState(state)) => self.shared.gapps_event(state),
             Some(Body::AddonImagePart(part)) => self.shared.addon_image_event(part),
             Some(Body::GoogleDeviceId(id)) => self.shared.device_id_event(id.id),
@@ -9765,6 +9905,7 @@ impl Worker {
             | Some(Body::FileChunk(_))
             | Some(Body::ClipboardSharing(_))
             | Some(Body::DeveloperMode(_))
+            | Some(Body::AdbKey(_))
             | Some(Body::FileSharing(_))
             | Some(Body::DragOut(_))
             | Some(Body::DragRead(_))
@@ -10073,7 +10214,7 @@ impl Worker {
         // The VM stays known to the programs that draw and play for it until it has ended: an
         // Android whose screen went away while it shuts down would start again instead.
         self.power_off(runs, limit);
-        self.shared.set_vm_id(None);
+        self.shared.boot_ended();
         // The guest writes no slot any more: the session lets the print documents' memory go,
         // so the launcher's section closes with the VM and its commit goes back.
         self.prints().set_region(None, crate::IDENTITY.guest);

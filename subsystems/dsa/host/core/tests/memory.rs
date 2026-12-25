@@ -43,7 +43,7 @@ use dsa_host_core::test_guest::TestGuest;
 use dsa_protocol::auth::BootSecret;
 use dsa_protocol::control::{self, envelope::Body, Envelope, Role};
 use dsa_protocol::handshake::{guest_connect, local_hello};
-use dsa_protocol::host_api::types::{KernelMemory, KernelMemoryUse};
+use dsa_protocol::host_api::types::{GuestProcess, KernelMemory, KernelMemoryUse};
 use dsa_transport::local;
 use dsa_transport::memory;
 use dsa_transport::{Connection, Connector};
@@ -88,6 +88,9 @@ impl HostMemory for FakeHost {
         ];
         (processes, None)
     }
+
+    /// The numbers this host's guests are given with are its own.
+    fn number_as_host(&self, _: &[HostProcessMemory], _: &mut Vec<GuestProcess>) {}
 }
 
 fn host(role: HostRole, pid: u32, mib: u64) -> HostProcessMemory {
@@ -1637,8 +1640,15 @@ fn nfr1_the_service_asks_the_kernel_of_each_users_android() {
     let start = |in_use_kb: u64| {
         let (process, mut service) = connection_pair();
         let memory = of(in_use_kb);
-        let thread =
-            thread::spawn(move || answer(Box::new(process), BUILD, &|| memory.clone(), &|_| {}));
+        let thread = thread::spawn(move || {
+            answer(
+                Box::new(process),
+                BUILD,
+                &|| memory.clone(),
+                &|_| {},
+                &|_| {},
+            )
+        });
         accept(&mut service, BUILD).unwrap();
         kernels.set(USER, Box::new(service));
         thread

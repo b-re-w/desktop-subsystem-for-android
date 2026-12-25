@@ -85,5 +85,7 @@ pub mod video;
 pub mod video_keyframe;
 pub mod video_layout;
 pub mod video_nal;
+#[cfg(any(test, feature = "pattern-video"))]
+pub mod video_pattern;
 pub mod video_restore;
 pub mod video_slots;

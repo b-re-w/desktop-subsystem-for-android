@@ -37,7 +37,9 @@ use dsa_transport::Connector;
 
 use super::frames::LatestFrames;
 use super::gfxstream::{self, FrameSink};
-use super::wayland::{Desktop, DesktopNames, DesktopSetup, Event, Events, OutputRecords, Wake};
+use super::wayland::{
+    Desktop, DesktopNames, DesktopSetup, Event, Events, Output, OutputRecords, Wake,
+};
 use crate::accessibility::objects::{widget_facts, window_facts, TitleCommand, WindowFacts};
 use crate::accessibility::watch::{ApiConnect, Shared as Accessibility};
 use crate::input::evdev::{Gamepads, Motors};
@@ -1311,11 +1313,12 @@ const NAMES: ProgramNames = ProgramNames {
 };
 
 /// What the outputs say, recorded for the service: the fastest output's refresh rate, which
-/// sets the guest display's, and the main output's DPI, which Android starts at the density
-/// of.
+/// sets the guest display's, the main output's DPI, which Android starts at the density of, and
+/// every output's size, which Android's display is large enough for.
 struct ServiceOutputs {
     refresh: crate::monitor_refresh::RefreshRecorder,
     density: crate::monitor_density::DensityRecorder,
+    monitors: crate::monitors::MonitorsRecorder,
 }
 
 impl OutputRecords for ServiceOutputs {
@@ -1323,8 +1326,10 @@ impl OutputRecords for ServiceOutputs {
         self.refresh.record(rates_mhz)
     }
 
-    fn density(&mut self, outputs: Vec<(u32, i32)>) -> Result<(), String> {
-        self.density.record(outputs)
+    fn outputs(&mut self, outputs: Vec<Output>) -> Result<(), String> {
+        let sizes = self.monitors.record(&outputs);
+        let scales = outputs.iter().map(|output| (output.name, output.scale));
+        self.density.record(scales).and(sizes)
     }
 }
 
@@ -1347,6 +1352,7 @@ fn desktop_setup() -> DesktopSetup {
         outputs: Box::new(ServiceOutputs {
             refresh: crate::monitor_refresh::RefreshRecorder::new(tmp()),
             density: crate::monitor_density::DensityRecorder::new(tmp()),
+            monitors: crate::monitors::MonitorsRecorder::new(tmp()),
         }),
     }
 }

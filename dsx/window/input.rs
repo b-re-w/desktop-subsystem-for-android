@@ -614,6 +614,48 @@ pub enum WindowInput {
     },
 }
 
+impl WindowInput {
+    /// The input with its position, if it has one, put at `at(position)`.
+    pub fn moved(self, at: impl Fn((f64, f64)) -> (f64, f64)) -> WindowInput {
+        match self {
+            WindowInput::MouseMove { position } => WindowInput::MouseMove {
+                position: at(position),
+            },
+            WindowInput::MouseButton {
+                button,
+                down,
+                position,
+            } => WindowInput::MouseButton {
+                button,
+                down,
+                position: at(position),
+            },
+            WindowInput::Wheel { position, notches } => WindowInput::Wheel {
+                position: at(position),
+                notches,
+            },
+            WindowInput::Contact {
+                tool,
+                pointer_id,
+                phase,
+                position,
+                pressure,
+                buttons,
+                tilt,
+            } => WindowInput::Contact {
+                tool,
+                pointer_id,
+                phase,
+                position: at(position),
+                pressure,
+                buttons,
+                tilt,
+            },
+            WindowInput::MouseLeave | WindowInput::CaptureLost => self,
+        }
+    }
+}
+
 /// Whether the window must take or give up hold of the mouse, so that a drag that leaves
 /// the window still reaches the task and ends there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -926,6 +926,11 @@ impl GuestLauncher for LinuxVmLauncher {
         vm.ask_kernel_to_power_off(&self.tail, within)
     }
 
+    /// Its SysRqs did it as the VM was asked to power off.
+    fn ask_kernel_to_end(&mut self) -> Result<(), String> {
+        Err("this VM's kernel was asked to write its disks already".into())
+    }
+
     fn stop(&mut self, _timeout: Duration) -> Result<(), String> {
         let Some(mut vm) = self.vm.take() else {
             if let Some(networking) = &mut self.networking {

@@ -35,10 +35,12 @@ struct pt_regs hosted_kernel_regs = HOSTED_KERNEL_REGS_INIT;
  * is not on the disks yet. Where there is none, the kernel writes what it can and powers off.
  *
  * That takes devices away, which the kernel can do only once it has all of its own, so a press
- * before then counts then.
+ * before then counts then. So does what the host asks for when the guest's program does not end it: that
+ * the kernel writes and powers off at once (end.c).
  */
 #define HOSTED_POWER_PRESSED	1
 #define HOSTED_POWER_READY	2
+#define HOSTED_POWER_END	4
 static atomic_t hosted_power;
 
 static void hosted_power_button(void)
@@ -47,9 +49,19 @@ static void hosted_power_button(void)
 		orderly_poweroff(true);
 }
 
+static void hosted_power_end(void)
+{
+	if (atomic_fetch_or(HOSTED_POWER_END, &hosted_power) & HOSTED_POWER_READY)
+		hosted_end_now();
+}
+
 static int __init hosted_power_ready(void)
 {
-	if (atomic_fetch_or(HOSTED_POWER_READY, &hosted_power) & HOSTED_POWER_PRESSED)
+	int asked = atomic_fetch_or(HOSTED_POWER_READY, &hosted_power);
+
+	if (asked & HOSTED_POWER_END)
+		hosted_end_now();
+	else if (asked & HOSTED_POWER_PRESSED)
 		orderly_poweroff(true);
 	return 0;
 }
@@ -81,6 +93,8 @@ static void hosted_irq_handle(unsigned long waiting, struct pt_regs *regs)
 		hosted_network_interrupt();
 	if (waiting & HOSTED_IRQ_POWER)
 		hosted_power_button();
+	if (waiting & HOSTED_IRQ_END)
+		hosted_power_end();
 	if (waiting & HOSTED_IRQ_PRESSURE)
 		hosted_pressure_interrupt();
 	if (waiting & HOSTED_IRQ_DEVICE)
@@ -97,6 +111,8 @@ static void hosted_irq_handle(unsigned long waiting, struct pt_regs *regs)
 		hosted_room_came();
 	if (waiting & HOSTED_IRQ_LET_GO)
 		hosted_let_go_interrupt();
+	if (waiting & HOSTED_IRQ_QUEUE)
+		hosted_queue_interrupt();
 
 	set_irq_regs(before);
 	irq_exit();

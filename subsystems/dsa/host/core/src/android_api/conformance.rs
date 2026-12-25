@@ -69,12 +69,18 @@ pub struct FakeAndroidPart {
     pub arm_image: Mutex<Option<Vec<u8>>>,
     /// The Google apps' image a DSA from before the add-on disk left on its disk, if any.
     pub gapps_image: Mutex<Option<Vec<u8>>>,
+    /// Whether it runs with the Google apps laid over.
+    pub gapps_active: Mutex<bool>,
     /// Whether it runs with an ARM translator, so its ABI list holds arm64-v8a.
     pub translating: Mutex<bool>,
     /// The ABI each install was given, in order; `None` for one left to Android.
     pub install_abis: Mutex<Vec<Option<String>>>,
     /// Each "Run as ARM" change it was asked for: the package, on, and whether its data may go.
     pub run_as_arm: Mutex<Vec<(String, bool, bool)>>,
+    /// What it was told last of the ports at the host's localhost.
+    pub localhost_ports: Mutex<dsx_api::guest_ports::Choices>,
+    /// Who forgets the choices of the apps it says are uninstalled.
+    pub forget_localhost_ports: Mutex<Option<crate::localhost_ports::ForgetPorts>>,
 }
 
 impl Default for FakeAndroidPart {
@@ -93,9 +99,12 @@ impl Default for FakeAndroidPart {
             install_turn: Mutex::new(()),
             arm_image: Mutex::new(None),
             gapps_image: Mutex::new(None),
+            gapps_active: Mutex::new(false),
             translating: Mutex::new(false),
             install_abis: Mutex::new(Vec::new()),
             run_as_arm: Mutex::new(Vec::new()),
+            localhost_ports: Mutex::default(),
+            forget_localhost_ports: Mutex::new(None),
         }
     }
 }
@@ -189,12 +198,21 @@ impl AndroidUser for FakeAndroid {
         (self.state() == SessionState::Active).then(|| GuestGapps {
             installed: false,
             left_on_data: self.gapps_image.lock().unwrap().is_some(),
-            active: false,
+            active: *self.gapps_active.lock().unwrap(),
             sdk: 36,
             abi: "x86_64".into(),
             abilist: "x86_64,arm64-v8a".into(),
             device_id: String::new(),
         })
+    }
+    fn set_localhost_ports(&self, choices: dsx_api::guest_ports::Choices) {
+        *self.localhost_ports.lock().unwrap() = choices;
+    }
+    fn forget_localhost_ports_by(&self, forget: crate::localhost_ports::ForgetPorts) {
+        *self.forget_localhost_ports.lock().unwrap() = Some(forget);
+    }
+    fn running_boot(&self) -> Option<u64> {
+        self.boot()
     }
     fn arm_translation(&self) -> Option<GuestArmTranslation> {
         let translating = *self.translating.lock().unwrap();
@@ -1575,6 +1593,8 @@ pub fn gapps_reach_the_caller(make: MakeLocal<'_>, scratch: &std::path::Path) {
     assert!(!none.restart_needed);
 
     client.start().unwrap();
+    // No host has to run Android in a VM with an ID.
+    *androids.of(&user).unwrap().runtime_id.lock().unwrap() = None;
     let mut stages = Vec::new();
     let installed = connect(&mut *connector)
         .install_gapps(&mut |news| stages.push(news.stage))
@@ -1637,6 +1657,15 @@ pub fn gapps_reach_the_caller(make: MakeLocal<'_>, scratch: &std::path::Path) {
     let status = client.gapps().unwrap();
     assert!(status.package.is_some());
     assert!(status.restart_needed);
+
+    // An Android that has Google's apps laid over already goes on with the image it started with
+    // until it starts again.
+    *android.gapps_active.lock().unwrap() = true;
+    assert!(client.gapps().unwrap().restart_needed);
+    client.stop().unwrap();
+    client.start().unwrap();
+    assert!(!client.gapps().unwrap().restart_needed, "it started again");
+    *android.gapps_active.lock().unwrap() = false;
 
     let removed = client.remove_gapps().expect("removing Google Play");
     assert_eq!(removed.package, None);

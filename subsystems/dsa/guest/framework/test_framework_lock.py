@@ -378,6 +378,33 @@ class LockTests(unittest.TestCase):
         self.assertNotEqual(framework_lock.build_version(moved), before)
 
 
+    def test_fr28_a_project_only_the_services_build_changes_is_pinned_and_not_fetched_natively(self):
+        for version in self.lock["versions"]:
+            wifi, = version["services_projects"]
+            self.assertEqual(wifi["path"], "packages/modules/Wifi")
+            self.assertNotIn(wifi["path"], [p["path"] for p in version["projects"]])
+            # The pin is part of what names the build.
+            moved = copy.deepcopy(version)
+            moved["services_projects"][0]["commit"] = OTHER
+            self.assertNotEqual(framework_lock.build_version(moved), framework_lock.build_version(version))
+        lock = copy.deepcopy(self.lock)
+        lock["versions"][0]["services_projects"].append(dict(lock["versions"][0]["projects"][0]))
+        with self.assertRaisesRegex(framework_lock.LockError, "twice"):
+            framework_lock.check(lock, self.images)
+        del lock["versions"][0]["services_projects"]
+        with self.assertRaisesRegex(framework_lock.LockError, "patches for packages/modules/Wifi, which it does not"):
+            framework_lock.check(lock, self.images)
+        # A patch to native code there would never be built.
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp, "packages/modules/Wifi/android16")
+            folder.mkdir(parents=True)
+            (folder / "0001-native.patch").write_text("--- a/service/a.cpp\n+++ b/service/a.cpp\n")
+            with self.assertRaisesRegex(framework_lock.LockError, "changes more than Java"):
+                framework_lock.check(self.lock, self.images, Path(tmp))
+        script = (REPO / ".github/scripts/framework/check-patches.sh").read_text()
+        self.assertEqual(script.count("(.projects + (.services_projects // []))[]"), 2)
+
+
 class ManifestTests(unittest.TestCase):
     def _version(self, manifest):
         return {
@@ -766,9 +793,9 @@ def removed_lines(patch):
 
 
 def write_java_outputs(folder):
-    """Leaves in `folder` every jar the services build makes (framework_lock.JAVA_OUTPUTS), each a
-    jar with a dex file of its own, under its target_files name."""
-    for i, name in enumerate(framework_lock.JAVA_OUTPUTS):
+    """Leaves in `folder` every jar the services build makes (framework_lock.JAVA_FILES), each a
+    jar with a dex file of its own, under its name in the build's files."""
+    for i, name in enumerate(framework_lock.JAVA_FILES):
         jar = Path(folder) / name
         jar.parent.mkdir(parents=True, exist_ok=True)
         with zipfile.ZipFile(jar, "w", zipfile.ZIP_DEFLATED) as z:
@@ -835,7 +862,7 @@ class ServicesTests(unittest.TestCase):
         java_names = {}
         for android in ("android16", "android17"):
             java = [p for _, p in framework_lock.patch_files(android) if framework_lock.java_only(p)]
-            self.assertEqual(len(java), 28, android)
+            self.assertEqual(len(java), 29, android)
             java_names[android] = [p.name for p in java]
             native = [p for _, p in framework_lock.patch_files(android) if not framework_lock.java_only(p)]
             self.assertTrue(native, android)
@@ -991,6 +1018,52 @@ class ServicesTests(unittest.TestCase):
         # The analysis swap goes back to the disk before the Java build.
         self.assertLess(script.index('build "the analysis of the tree"'), script.index('sudo swapoff "$DSA_ANALYSIS_SWAP"'))
         self.assertLess(script.index('sudo rm -f "$DSA_ANALYSIS_SWAP"'), script.index('build "the services.jar build"'))
+
+    def test_fr28_the_wifi_service_built_is_the_one_its_apex_is_packed_with(self):
+        # A jar inside an APEX has no install path, and its module has a variant for each user.
+        folder = "out/soong/.intermediates/packages/modules/Wifi"
+        packed = f"{folder}/apex/com.android.wifi/android_common_com.android.wifi/com.android.wifi.apex.unsigned"
+        jar = f"{folder}/service/service-wifi/android_common_apex30/dex/service-wifi.jar"
+        targets = [f"{packed}: g.android.apexRule\n", f"{packed[:-len('.unsigned')]}: g.android.signapk\n",
+                   f"{folder}/tests/test_com.android.wifi/android_common/test_com.android.wifi.apex.unsigned: g.x\n"]
+        self.assertEqual(framework_lock.apex_target(targets, "com.android.wifi"), packed)
+        with self.assertRaisesRegex(framework_lock.LockError, "found none"):
+            framework_lock.apex_target(targets[1:], "com.android.wifi")
+        query = (f"{packed}:\n  input: g.android.apexRule\n"
+                 f"    {folder}/apex/com.android.wifi/manifest.pb\n"
+                 f"    | {jar}\n    | {folder}/framework/framework-wifi.jar\n"
+                 f"    || out/order/only\n  outputs:\n    out/elsewhere/service-wifi.jar\n")
+        self.assertEqual(framework_lock.apex_source(query, "service-wifi.jar"), jar)
+        with self.assertRaisesRegex(framework_lock.LockError, "no service-wifi.jar"):
+            framework_lock.apex_source(query.replace(jar, "a.jar"), "service-wifi.jar")
+        with self.assertRaisesRegex(framework_lock.LockError, "not with one"):
+            framework_lock.apex_source(query.replace(f"    | {jar}\n", f"    | {jar}\n    | b/service-wifi.jar\n"),
+                                       "service-wifi.jar")
+        script = (REPO / ".github/scripts/framework/build-services.sh").read_text()
+        for command in ("apex-java-outputs", "apex-target", "apex-source"):
+            self.assertIn(f'framework_lock.py" {command}', script)
+        self.assertLess(script.index("apex-source"), script.index('build "the services.jar build" "${jars[@]}"'))
+
+    def test_fr28_the_services_tree_takes_the_wifi_module_at_the_pinned_commit(self):
+        manifest = (f'<manifest><project path="packages/modules/Wifi" name="platform/packages/modules/Wifi" '
+                    f'revision="{COMMIT}"/></manifest>').encode()
+        version = {
+            "android": "android17", "android_major": 17, "build_id": "1", "release": "cp2a",
+            "manifest": {"url": "", "sha256": hashlib.sha256(manifest).hexdigest()}, "projects": [],
+            "services_projects": [{"path": "packages/modules/Wifi", "commit": COMMIT,
+                                   "url": "https://android.googlesource.com/platform/packages/modules/Wifi"}],
+        }
+        (entry,) = framework_lock.services_lock(version, manifest)["versions"]
+        self.assertEqual([p["path"] for p in entry["projects"]], ["packages/modules/Wifi"])
+        self.assertNotIn("services_projects", entry)
+        self.assertEqual(framework_lock.manifest_problems(version, manifest), [])
+        version["services_projects"][0]["commit"] = OTHER
+        with self.assertRaisesRegex(framework_lock.LockError, "another commit"):
+            framework_lock.services_lock(version, manifest)
+        self.assertTrue(framework_lock.manifest_problems(version, manifest))
+        version["services_projects"][0]["path"] = "packages/modules/Gone"
+        with self.assertRaisesRegex(framework_lock.LockError, "does not sync packages/modules/Gone"):
+            framework_lock.services_lock(version, manifest)
 
     def test_fr42_the_services_tree_builds_the_patched_documentsui_apk(self):
         # DocumentsUI builds only in an Android tree; the services build's tree is the published
@@ -1279,9 +1352,9 @@ class ServicesTests(unittest.TestCase):
             collect.collect(version, "x86_64", product, root / "once", sources, patches, top, services)
             collect.collect(version, "x86_64", product, root / "later", sources, patches, top)
             description = collect.add_services(root / "later", services)
-            for name in framework_lock.JAVA_OUTPUTS:
+            for name in framework_lock.JAVA_FILES:
                 self.assertIn(name, description["files"])
-            for name in [collect.MANIFEST, *framework_lock.OUTPUTS, *framework_lock.JAVA_OUTPUTS]:
+            for name in [collect.MANIFEST, *framework_lock.OUTPUTS, *framework_lock.JAVA_FILES]:
                 self.assertEqual((root / "later" / name).read_bytes(), (root / "once" / name).read_bytes(), name)
             with self.assertRaisesRegex(SystemExit, "already holds"):
                 collect.add_services(root / "later", services)
@@ -1298,7 +1371,7 @@ class ServicesTests(unittest.TestCase):
             jar = services / framework_lock.SERVICES_JAR
             description = collect.collect(version, "x86_64", collect_tests._product(root, 62), root / "out",
                                           top=collect_tests._tree(root), services=services)
-            for name in framework_lock.JAVA_OUTPUTS:
+            for name in framework_lock.JAVA_FILES:
                 self.assertIn(name, description["files"])
                 self.assertEqual((root / "out" / name).read_bytes(), (services / name).read_bytes(), name)
             # Without the services build's folder there is no services.jar, as before.

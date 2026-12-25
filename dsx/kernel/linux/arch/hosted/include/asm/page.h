@@ -43,12 +43,6 @@ void clear_user_highpage(struct page *page, unsigned long address);
 /* The page that is copied may be one of a host file: see mm/uaccess.c. */
 void hosted_copy_user_page(void *to, const void *from);
 #define copy_user_page(to, from, address, pg)	hosted_copy_user_page(to, from)
-/* A copy for one process alone goes into that process's memory: see mm/own.c. */
-#define __HAVE_ARCH_COPY_USER_HIGHPAGE
-struct page;
-struct vm_area_struct;
-void copy_user_highpage(struct page *to, struct page *from, unsigned long address,
-			struct vm_area_struct *vma);
 
 typedef struct { unsigned long pte; } pte_t;
 typedef struct { unsigned long pmd; } pmd_t;

@@ -179,13 +179,6 @@
     <uses-permission android:name="android.permission.MODIFY_DAY_NIGHT_MODE" />
     <uses-permission android:name="android.permission.CHANGE_OVERLAY_PACKAGES" />
     <!--
-      Joining the host's network: Wi-Fi turned on and the host's network saved for every app,
-      as Settings does, because the guest has no setup wizard to do it.
-    -->
-    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
-    <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
-    <uses-permission android:name="android.permission.NETWORK_SETTINGS" />
-    <!--
       Showing apps the host's connection as the device's, where the guest has no network of its
       own: the framework takes a network only from who holds this, as its Wi-Fi service does.
     -->

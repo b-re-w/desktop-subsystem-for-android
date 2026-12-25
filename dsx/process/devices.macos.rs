@@ -91,7 +91,7 @@ pub(super) fn serve(
                 volumes,
                 build.clone(),
                 Arc::clone(&log),
-                connect_service,
+                Arc::new(connect_service),
             )
             .telling(Arc::new(move |changed: &[AppStream]| {
                 let set = (one.lock())
@@ -120,7 +120,7 @@ pub(super) fn serve(
 
 /// A connection to the host's service over its Unix socket at `place`, in the protocol's frames.
 pub(crate) fn connect_service(place: &str) -> io::Result<Box<dyn Connection>> {
-    let stream = UnixStream::connect(place)?;
+    let stream = dsx_transport::socket_path::connect(place)?;
     Ok(Box::new(FramedConnection::new(UnixSocket(stream))))
 }
 

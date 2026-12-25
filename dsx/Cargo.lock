@@ -430,6 +430,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "dsx-exe-resources"
+version = "0.1.0"
+
+[[package]]
 name = "dsx-files"
 version = "0.1.0"
 dependencies = [

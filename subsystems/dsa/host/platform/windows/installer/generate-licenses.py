@@ -879,9 +879,9 @@ def components_notice(workspace_dir: Path) -> str:
 # publishes it beside every kernel it publishes (dsa/kernel/source-bundle.sh makes it).
 KERNEL_SOURCE_ASSET = "kernel-source.tar.gz"
 # The source of the kernel the Windows installers carry (the shared core's kernel with
-# Android's options, which dsa-kernel.exe runs), by the processor it is built for. Its own
-# names, since the macOS and Linux packages still carry the VM's kernel and its source
-# (kernel-source.tar.gz, kernel-source-arm64.tar.gz) in the same release.
+# Android's options, which dsa-kernel.exe runs) and the Linux packages, by the processor it is
+# built for. Its own names, since the macOS and Linux packages also carry the VM's kernel, whose
+# source (kernel-source.tar.gz, kernel-source-arm64.tar.gz) is in the same release.
 HOSTED_KERNEL_SOURCE_ASSETS = {
     "x86_64": "hosted-kernel-source.tar.gz",
     "arm64": "hosted-kernel-source-arm64.tar.gz",
@@ -891,11 +891,14 @@ HOSTED_KERNEL_SOURCE_ASSETS = {
 MACOS_KERNEL_SOURCE_ASSETS = {"arm64-macos": "hosted-kernel-source-arm64-macos.tar.gz"}
 
 
-def hosted_kernel_source_notice(workspace_dir: Path, arch: str, release_tag: str | None = None) -> str:
-    """Where the source of the kernel dsa-kernel.exe runs is: an asset of the release."""
+def hosted_kernel_source_notice(workspace_dir: Path, arch: str, release_tag: str | None = None,
+                                linux: bool = False) -> str:
+    """Where the source of the kernel dsa-kernel.exe runs is: an asset of the release. The Linux
+    packages (linux) carry the same kernel as the Windows installers, elsewhere."""
     macos = arch in MACOS_KERNEL_SOURCE_ASSETS
     asset = (MACOS_KERNEL_SOURCE_ASSETS if macos else HOSTED_KERNEL_SOURCE_ASSETS)[arch]
     kernel, program = (("Contents/Resources/kernel/vmlinux in DSA.app", "dsa-kernel") if macos
+                       else ("/usr/lib/dsa/kernel/vmlinux", "dsa-kernel") if linux
                        else ("kernel\\vmlinux", "dsa-kernel.exe"))
     patches = ", the patches it takes for macOS" if macos else ""
     # The kernel's revision is the shared core's, two folders above the workspace.
@@ -974,7 +977,8 @@ def generate_bundle(workspace_dir: Path, out_dir: Path, master_notice: Path | No
                     release_tag: str | None = None, crosvm_crates: Path | None = None,
                     hosted_kernel: str | None = None):
     """hosted_kernel names the processor of the kernel dsa-kernel.exe runs, for a package that
-    carries that kernel rather than the VM's."""
+    carries that kernel. The Linux packages, which name crosvm_crates, carry the VM's beside it."""
+    linux = crosvm_crates is not None
     allow_list = load_deny_allow_list(workspace_dir)
     lock_path = workspace_dir / "Cargo.lock"
     if not lock_path.exists():
@@ -1038,9 +1042,12 @@ def generate_bundle(workspace_dir: Path, out_dir: Path, master_notice: Path | No
     (out_dir / "apache-2.0.txt").write_text(APACHE_2_0_TEXT, encoding="utf-8")
     (out_dir / "mit.txt").write_text(MIT_TEXT, encoding="utf-8")
     (out_dir / "third-party-components.txt").write_text(components_notice(workspace_dir), encoding="utf-8")
-    offer = (hosted_kernel_source_notice(workspace_dir, hosted_kernel, release_tag) if hosted_kernel
-             else kernel_source_notice(workspace_dir, release_tag))
-    (out_dir / "kernel-source-offer.txt").write_text(offer, encoding="utf-8")
+    offers = []
+    if hosted_kernel:
+        offers.append(hosted_kernel_source_notice(workspace_dir, hosted_kernel, release_tag, linux))
+    if linux or not hosted_kernel:
+        offers.append(kernel_source_notice(workspace_dir, release_tag))
+    (out_dir / "kernel-source-offer.txt").write_text("\n".join(offers), encoding="utf-8")
     if crosvm_crates:
         # The Linux packages' crosvm: every crate and library it links, from its own build.
         (out_dir / "crosvm-crates.txt").write_text(crosvm_crates.read_text(encoding="utf-8"), encoding="utf-8")
@@ -1079,9 +1086,15 @@ def generate_bundle(workspace_dir: Path, out_dir: Path, master_notice: Path | No
     ]
     if hosted_kernel:
         master_lines.extend([
-            f"1. Kernel (kernel\\vmlinux, run by dsa-kernel.exe, {hosted_kernel})",
+            (f"1. Kernel (/usr/lib/dsa/kernel/vmlinux, run by dsa-kernel, {hosted_kernel})" if linux
+             else f"1. Kernel (kernel\\vmlinux, run by dsa-kernel.exe, {hosted_kernel})"),
             "   - Source: Android's common kernel with the shared core's architecture and Android's options",
         ])
+        if linux:
+            master_lines.extend([
+                "   and the VM's kernel (in /usr/lib/dsa/vm)",
+                "   - Source: Microsoft WSL2 Linux Kernel with DSA binder and partition patches",
+            ])
     else:
         master_lines.extend([
             "1. Guest Kernel (bzImage)",
@@ -1153,7 +1166,7 @@ def main():
     parser.add_argument("--release-tag", default=None,
                         help="the GitHub release this build is published as; the kernel source notice names its asset")
     parser.add_argument("--hosted-kernel", choices=sorted(HOSTED_KERNEL_SOURCE_ASSETS), default=None,
-                        help="the processor of the kernel dsa-kernel.exe runs, for a package that carries it rather than the VM's kernel")
+                        help="the processor of the kernel dsa-kernel.exe runs, for a package that carries it")
     parser.add_argument("--kernel-notice", choices=sorted(MACOS_KERNEL_SOURCE_ASSETS), default=None,
                         help="write only this kernel's licence and where its source is into --out-dir")
     args = parser.parse_args()

@@ -6,9 +6,10 @@
 
 use super::host::{checked, waits_in_no_call, Busy, Watch, ABORTED};
 use super::{Carrier, Link, Setting};
+use crate::apart::{Every, How, IN_USE};
 use crate::poll::{self, errno};
 use std::io;
-use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::sync::Arc;
 
@@ -158,7 +159,7 @@ pub(crate) fn set<T>(socket: RawFd, level: i32, which: i32, value: &T) -> bool {
 }
 
 /// Has `socket` have the address `at`.
-pub(crate) fn have(socket: RawFd, at: SocketAddr) -> Result<(), i32> {
+fn have(socket: RawFd, at: SocketAddr) -> Result<(), i32> {
     let address = Address::of(at);
     let (at, length) = address.at();
     // SAFETY: an address as long as is said.
@@ -166,6 +167,199 @@ pub(crate) fn have(socket: RawFd, at: SocketAddr) -> Result<(), i32> {
         0 => Ok(()),
         _ => Err(last()),
     }
+}
+
+/// Has `socket` take an address that others have too when they want it so, or that connections of
+/// who had it before still have.
+fn beside(socket: RawFd) {
+    let on: libc::c_int = 1;
+    set(socket, libc::SOL_SOCKET, libc::SO_REUSEADDR, &on);
+}
+
+/// Has `socket`, one for IPv6 alone or for both kinds as it was told, have the address `at` with no
+/// other program there, unless it is one to share. Whether that shows that no other program has
+/// every address.
+///
+/// A port for connections is had again while connections of who had it before still end. Linux still
+/// refuses it when somebody else has it.
+#[cfg(target_os = "linux")]
+pub(crate) fn own(socket: RawFd, at: SocketAddr, how: How) -> Result<bool, i32> {
+    if how.shared || !how.datagrams {
+        beside(socket);
+    }
+    have(socket, at).map(|()| false)
+}
+
+/// Has `socket`, one for IPv6 alone or for both kinds as it was told, have the address `at` with no
+/// other program there, unless it is one to share. Whether that shows that no other program has
+/// every address.
+///
+/// macOS refuses a port also for connections of who had it before that still end, unless the socket
+/// takes it beside others. One for every address is then given it beside a program that has it at
+/// one, and who comes there reaches that program: so that is never asked for so. One for a single
+/// address is still refused where another waits at that very address, but not beside one that has
+/// every address, which [`nobody_has_all`] says.
+#[cfg(target_os = "macos")]
+pub(crate) fn own(socket: RawFd, at: SocketAddr, how: How) -> Result<bool, i32> {
+    if how.shared {
+        beside(socket);
+    }
+    if at.is_ipv6() && at.ip().is_unspecified() && !is_for_ipv6_alone(socket) {
+        return own_of_both(socket, at.port(), how).map(|()| true);
+    }
+    if how.shared {
+        // Nothing but another for every address refuses that one.
+        return have(socket, at).map(|()| at.ip().is_unspecified());
+    }
+    match have(socket, at) {
+        Err(IN_USE) if !how.datagrams && how.one_of_all => {
+            beside(socket);
+            have(socket, at).map(|()| false)
+        }
+        had => had.map(|()| true),
+    }
+}
+
+/// Has `socket`, one for both kinds, have `port` at every address with no other program there.
+///
+/// macOS gives it one that another program has at every address of IPv4, and who comes over IPv4
+/// then reaches that program. A socket for IPv4 is refused there, so one has the port first. The
+/// other is given it beside that one by the same rule, so nobody comes between the two.
+#[cfg(target_os = "macos")]
+fn own_of_both(socket: RawFd, port: u16, how: How) -> Result<(), i32> {
+    // Each of these is another port while the ones before are held.
+    let mut passed = Vec::new();
+    loop {
+        let ipv4 = question(false, how).map_err(number_of)?;
+        if how.shared {
+            beside(ipv4.as_raw_fd());
+        }
+        have(ipv4.as_raw_fd(), (Ipv4Addr::UNSPECIFIED, port).into())?;
+        let chosen = here(ipv4.as_raw_fd()).ok_or_else(last)?.port();
+        match have(socket, (Ipv6Addr::UNSPECIFIED, chosen).into()) {
+            // Any port will do, and this one is another's for IPv6.
+            Err(IN_USE) if port == 0 => passed.push(ipv4),
+            had => return had,
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn is_for_ipv6_alone(socket: RawFd) -> bool {
+    let mut alone: libc::c_int = 0;
+    let mut length = size_of::<libc::c_int>() as libc::socklen_t;
+    // SAFETY: room of the size given.
+    let asked = unsafe {
+        libc::getsockopt(
+            socket,
+            libc::IPPROTO_IPV6,
+            libc::IPV6_V6ONLY,
+            std::ptr::from_mut(&mut alone).cast(),
+            &mut length,
+        )
+    };
+    asked == 0 && alone != 0
+}
+
+/// A socket of this process's own to ask the host with. No program this process starts gets it,
+/// which would keep the address.
+pub(crate) fn question(ipv6: bool, how: How) -> io::Result<OwnedFd> {
+    let family = if ipv6 { libc::AF_INET6 } else { libc::AF_INET };
+    let kind = match how.datagrams {
+        true => libc::SOCK_DGRAM,
+        false => libc::SOCK_STREAM,
+    };
+    #[cfg(target_os = "linux")]
+    let kind = kind | libc::SOCK_CLOEXEC;
+    // SAFETY: plain values.
+    let socket = unsafe { libc::socket(family, kind, 0) };
+    if socket < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: made just now, and the caller's to close.
+    let socket = unsafe { OwnedFd::from_raw_fd(socket) };
+    #[cfg(target_os = "macos")]
+    // SAFETY: plain values; the socket is open.
+    unsafe {
+        libc::fcntl(socket.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC)
+    };
+    Ok(socket)
+}
+
+/// Whether another program has `at`, asked for with a socket of this process's own, which is let go
+/// of at once. A host that gives none has no answer.
+pub(crate) fn is_taken(at: SocketAddr, how: How) -> bool {
+    let Ok(socket) = question(at.is_ipv6(), how) else {
+        return false;
+    };
+    let socket = socket.as_raw_fd();
+    if at.is_ipv6() {
+        let alone: libc::c_int = 1;
+        set(socket, libc::IPPROTO_IPV6, libc::IPV6_V6ONLY, &alone);
+    }
+    refused_there(socket, at, how) == Err(IN_USE)
+}
+
+#[cfg(target_os = "linux")]
+fn refused_there(socket: RawFd, at: SocketAddr, how: How) -> Result<(), i32> {
+    own(socket, at, how).map(drop)
+}
+
+/// Beside others only one that has just that address refuses it: not a socket of the guest's own
+/// that has every address to hear what is sent to many, and is let go of first when one is had there.
+#[cfg(target_os = "macos")]
+fn refused_there(socket: RawFd, at: SocketAddr, _: How) -> Result<(), i32> {
+    beside(socket);
+    have(socket, at)
+}
+
+/// Whether connections of who had a port before keep others from it while they end, unless whoever
+/// asks looks for others itself.
+pub(crate) const ENDING_KEEPS: bool = cfg!(target_os = "macos");
+
+/// Whether every address of both kinds is one more thing to have, beside every address of IPv4 and
+/// every one of IPv6. Here a program that has both has each, and who asks for one of them is told.
+pub(crate) const BOTH_APART: bool = false;
+
+/// Whether no other program has `port` at `every` address of that kind, with `socket`, which was made
+/// for the question.
+pub(crate) fn nobody_has(socket: usize, port: u16, every: Every, how: How) -> Result<(), i32> {
+    // SAFETY: the caller gives the socket away.
+    let socket = unsafe { OwnedFd::from_raw_fd(socket as RawFd) };
+    let socket = socket.as_raw_fd();
+    let ipv6 = every.ipv6();
+    if ipv6 {
+        let alone: libc::c_int = 1;
+        set(socket, libc::IPPROTO_IPV6, libc::IPV6_V6ONLY, &alone);
+    }
+    ask_for_all(socket, port, ipv6, how)
+}
+
+/// Linux says so at any address that nobody has by itself, such as one of those that are kept for
+/// examples. It has to be asked for as one that the computer does not have.
+#[cfg(target_os = "linux")]
+fn ask_for_all(socket: RawFd, port: u16, ipv6: bool, how: How) -> Result<(), i32> {
+    let away: libc::c_int = 1;
+    set(socket, libc::IPPROTO_IP, libc::IP_FREEBIND, &away);
+    let example: IpAddr = match ipv6 {
+        true => Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1).into(),
+        false => Ipv4Addr::new(192, 0, 2, 1).into(),
+    };
+    own(socket, SocketAddr::new(example, port), how).map(drop)
+}
+
+/// macOS says so when every address is asked for beside others, which it refuses only where another
+/// has just that. It refuses it as well where another user's program has the port at one address,
+/// which looks the same: the guest is then refused a port that connections of who had it before
+/// still have.
+#[cfg(target_os = "macos")]
+fn ask_for_all(socket: RawFd, port: u16, ipv6: bool, _: How) -> Result<(), i32> {
+    beside(socket);
+    let every: IpAddr = match ipv6 {
+        true => Ipv6Addr::UNSPECIFIED.into(),
+        false => Ipv4Addr::UNSPECIFIED.into(),
+    };
+    have(socket, SocketAddr::new(every, port))
 }
 
 /// Linux's number for an error a socket has, and clears it.
@@ -342,7 +536,7 @@ fn reached_when(watch: &Arc<Watch>, link: Arc<Link>) -> io::Result<()> {
 }
 
 /// Closes `socket`, which the caller gives away and nothing is done with.
-pub(super) fn close(socket: usize) {
+pub(crate) fn close(socket: usize) {
     // SAFETY: the caller gives the socket away.
     drop(unsafe { OwnedFd::from_raw_fd(socket as RawFd) });
 }

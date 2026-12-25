@@ -3,6 +3,8 @@
 //! without the others the guest's programs would reach nobody. Who of the guest may use the
 //! network is for the guest's kernel to say.
 
+#[path = "contain/open.mingw.rs"]
+mod open;
 #[path = "contain/reach.mingw.rs"]
 mod reach;
 
@@ -352,7 +354,67 @@ impl Container {
         }
     }
 
+    /// The capabilities programs inside have, as the host is told them.
+    fn capabilities(&self) -> Vec<SID_AND_ATTRIBUTES> {
+        (self.granted.iter())
+            .map(|capability| SID_AND_ATTRIBUTES {
+                Sid: capability.0,
+                Attributes: ENABLED,
+            })
+            .collect()
+    }
+
+    /// The token programs inside run with, to ask the host what it lets them do.
+    fn token(&self) -> Result<OwnedHandle> {
+        let user = match &self.user {
+            Some(user) => user.0 .0,
+            None => null_mut(),
+        };
+        let mut granted = self.capabilities();
+        let inside = SECURITY_CAPABILITIES {
+            AppContainerSid: self.this,
+            Capabilities: granted.as_mut_ptr(),
+            CapabilityCount: granted.len() as u32,
+            Reserved: 0,
+        };
+        open::token(user, &inside)
+    }
+
     pub(crate) fn admit(&self, folder: &Path, right: Right) -> Result<()> {
+        // Programs installed for every user are where only an administrator changes who may read,
+        // and the host lets containers read there from the start: such a folder is left alone. A
+        // question that finds no answer is no reason to stop, since the entry below then decides.
+        let refused = match right {
+            Right::Read => match self.token().and_then(|token| open::reads(&token, folder)) {
+                Ok(None) => return Ok(()),
+                Ok(Some(refused)) => format!("{} is closed to them", refused.display()),
+                Err(why) => format!("what they may read there is not known ({why})"),
+            },
+            Right::Write => "they may not write there yet".to_owned(),
+            Right::None => {
+                if !open::names(folder, self.this)? {
+                    return Ok(());
+                }
+                "they are still let in there".to_owned()
+            }
+        };
+        self.change(folder, right).map_err(|why| {
+            if why.kind() != ErrorKind::PermissionDenied {
+                return why;
+            }
+            Error::new(
+                why.kind(),
+                format!(
+                    "this user may not change what programs in a container may do in {}, and \
+                     {refused}: {why}",
+                    folder.display()
+                ),
+            )
+        })
+    }
+
+    /// Writes the access list of `folder` with `right` for the container.
+    fn change(&self, folder: &Path, right: Right) -> Result<()> {
         let folder = wide(folder.as_os_str());
         let _turn = Turn::take()?;
         let mut list: *mut ACL = null_mut();
@@ -448,6 +510,11 @@ impl Container {
         }
     }
 
+    /// The kernel's process gives a guest's threads their breakpoints itself here.
+    pub(crate) fn guests_run(&self, _program: &Path) -> Result<()> {
+        Ok(())
+    }
+
     pub(crate) fn start(
         &self,
         program: &Path,
@@ -464,12 +531,7 @@ impl Container {
             line.push_str(&quoted(argument)?);
         }
         let mut line = wide(line.as_ref());
-        let mut granted: Vec<_> = (self.granted.iter())
-            .map(|capability| SID_AND_ATTRIBUTES {
-                Sid: capability.0,
-                Attributes: ENABLED,
-            })
-            .collect();
+        let mut granted = self.capabilities();
         let container = SECURITY_CAPABILITIES {
             AppContainerSid: self.this,
             Capabilities: granted.as_mut_ptr(),

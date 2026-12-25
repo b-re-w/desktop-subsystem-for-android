@@ -17,15 +17,12 @@
 #include <linux/pagemap.h>
 #include <linux/pgtable.h>
 #include <linux/sched.h>
+#include <linux/sched/mm.h>
+#include <linux/slab.h>
 #include <linux/spinlock.h>
 #include <linux/string.h>
-#include <linux/init.h>
-#include <linux/overflow.h>
-#include <linux/slab.h>
-#include <linux/vmalloc.h>
 #include <linux/vmstat.h>
 #include <linux/workqueue.h>
-#include <linux/xarray.h>
 
 #include <asm/host.h>
 #include <asm/mmu_context.h>
@@ -37,12 +34,10 @@
 #include <asm/state.h>
 #include <asm/tlbflush.h>
 
-static void views_open(struct mm_struct *mm);
-static void views_end(struct mm_struct *mm);
-
 int init_new_context(struct task_struct *task, struct mm_struct *mm)
 {
 	spin_lock_init(&mm->context.lock);
+	atomic_set(&mm->context.needed, 1);
 	mm->context.forked = false;
 	mm->context.forking = NULL;
 	mm->context.devices_due = false;
@@ -53,7 +48,6 @@ int init_new_context(struct task_struct *task, struct mm_struct *mm)
 	mm->context.host_at = 0;
 	mm->context.vdso = 0;
 	mm->context.state = HOSTED_STATE_FRONT;
-	views_open(mm);
 	mm->context.queue = __get_free_pages(GFP_KERNEL | __GFP_ZERO, HOSTED_QUEUE_ORDER);
 	if (!mm->context.queue)
 		return -ENOMEM;
@@ -87,9 +81,24 @@ struct ending {
 
 static void space_end(unsigned long space, unsigned long queue, bool shared)
 {
-	/* The host lets go of the pages before the kernel has them back. */
-	hosted_host->space_close(space, shared);
-	free_pages(queue, HOSTED_QUEUE_ORDER);
+	/*
+	 * The host's process has the pages of its queue until it ended, and may still be at the
+	 * changes in them. Nobody waits for that here: the host names them then.
+	 */
+	if (hosted_host->space_close(space, shared))
+		free_pages(queue, HOSTED_QUEUE_ORDER);
+}
+
+void hosted_queue_interrupt(void)
+{
+	unsigned long queues[16];
+	unsigned long count, at;
+
+	do {
+		count = hosted_host->queues_free(queues, ARRAY_SIZE(queues));
+		for (at = 0; at < count && at < ARRAY_SIZE(queues); at++)
+			free_pages((unsigned long)__va(queues[at]), HOSTED_QUEUE_ORDER);
+	} while (count == ARRAY_SIZE(queues));
 }
 
 static LIST_HEAD(endings);
@@ -144,15 +153,15 @@ bool hosted_spaces_ending(void)
 }
 
 /*
- * The last hold on the address space of a process that ended is its task's own, and goes in the
- * switch to the task that runs next on the processor. That is often the maker, which the end just
- * woke. The host takes long to end a process, up to many milliseconds, and nobody waits for it: so
- * a kernel thread asks for it, and the next task runs at once.
+ * Nobody uses the address space any more, and no task has a host thread in it: nothing is attached
+ * there, and nobody asks the host of the space again. The host takes long to end a process, up to
+ * many milliseconds, and nobody waits for it: a kernel thread asks for it, and the task that ends
+ * goes on at once.
  *
  * Until then the host's process is there, and the pages of its own that others share stay readable
  * in it: whoever wants one before has it brought, as from any process that lives.
  */
-void destroy_context(struct mm_struct *mm)
+static void space_over(struct mm_struct *mm)
 {
 	struct ending *ending;
 	unsigned long flags;
@@ -162,7 +171,6 @@ void destroy_context(struct mm_struct *mm)
 	hosted_held_end(mm);
 	hosted_own_pieces_end(mm);
 	hosted_pass_end(mm);
-	views_end(mm);
 	ending = kmalloc(sizeof(*ending), GFP_NOWAIT | __GFP_NOWARN);
 	if (ending) {
 		INIT_WORK(&ending->work, space_ends);
@@ -182,6 +190,46 @@ void destroy_context(struct mm_struct *mm)
 	mm->context.space = 0;
 	mm->context.queue = 0;
 	hosted_small_ended(mm);
+}
+
+void hosted_space_need(struct mm_struct *mm)
+{
+	mmgrab(mm);
+	atomic_inc(&mm->context.needed);
+}
+
+void hosted_space_let_go(struct mm_struct *mm)
+{
+	if (atomic_dec_and_test(&mm->context.needed))
+		space_over(mm);
+	mmdrop(mm);
+}
+
+/*
+ * The last user of the address space is gone, and with this all that was mapped. A task that ends is
+ * that user before its host thread is told (exit_thread()), and lets go of files between the two,
+ * whose drivers may still ask the host of its process: so that thread needs the space for as long.
+ *
+ * The address space itself is held for longer, and by nobody who wants the host's process: the
+ * processor that ran the program last has it until it runs another program, which on one with
+ * nothing to do may be never.
+ *
+ * The linker sends every caller here (--wrap in the Makefile).
+ */
+void __real_exit_mmap(struct mm_struct *mm);
+void __wrap_exit_mmap(struct mm_struct *mm);
+
+void __wrap_exit_mmap(struct mm_struct *mm)
+{
+	__real_exit_mmap(mm);
+	if (atomic_dec_and_test(&mm->context.needed))
+		space_over(mm);
+}
+
+/* What the kernel keeps goes. The space went before, but for one that never had a user. */
+void destroy_context(struct mm_struct *mm)
+{
+	space_over(mm);
 }
 
 /*
@@ -218,135 +266,46 @@ struct run {
 	unsigned int access;
 };
 
-#ifdef CONFIG_HOSTED_TEST_MAPPED_APK
 /*
- * A test: how many spaces the host was last told show each page of the kernel's memory. A page
- * the kernel frees while one still does may be read through that space after it holds other
- * bytes, with no fault the kernel would see. NULL until the counts are made, before the first
- * program runs: a space made before keeps no record.
+ * A page of a file's cache is the kernel's and every process's that maps it. The host has just mapped
+ * these for one process: should the bytes of one still be in another's memory, this one maps other
+ * bytes than the cache holds. Said here, where it shows, with what names the page.
  */
-static atomic_t *view_counts;
-
-static int __init views_start(void)
+static void check_where(const struct run *run)
 {
-	view_counts = vzalloc(array_size(hosted_host->memory_size >> PAGE_SHIFT,
-					 sizeof(*view_counts)));
-	if (!view_counts)
-		pr_err("hosted views: no memory to count which pages the spaces show\n");
-	return 0;
-}
-arch_initcall(views_start);
+	unsigned long page;
 
-static void view_drop(void *entry)
-{
-	if (xa_is_value(entry))
-		atomic_dec(&view_counts[xa_to_value(entry)]);
-}
+	for (page = 0; page < run->pages; page++) {
+		unsigned long at = run->at + (page << PAGE_SHIFT);
+		struct folio *folio;
 
-/* The space shows nothing from `guest` for `pages` pages any more. */
-static void views_unmap(struct mm_struct *mm, unsigned long guest, unsigned long pages)
-{
-	unsigned long first = guest >> PAGE_SHIFT;
-	unsigned long index;
-	void *entry;
-
-	if (!view_counts || !mm->context.views)
-		return;
-	xa_for_each_range(mm->context.views, index, entry, first, first + pages - 1) {
-		xa_erase(mm->context.views, index);
-		view_drop(entry);
-	}
-}
-
-static void views_map(struct mm_struct *mm, unsigned long guest, unsigned long pages,
-		      unsigned long at)
-{
-	unsigned long i;
-
-	if (!view_counts || !mm->context.views)
-		return;
-	for (i = 0; i < pages; i++) {
-		unsigned long pfn = (at >> PAGE_SHIFT) + i;
-		void *old;
-
-		/* Pages past the kernel's memory are the room's views of host files. */
-		if (pfn >= hosted_host->memory_size >> PAGE_SHIFT) {
-			views_unmap(mm, guest + (i << PAGE_SHIFT), 1);
+		/* One whose bytes are lost was not mapped (hosted_user_page_again()). */
+		if (at >= hosted_host->memory_size ||
+		    !hosted_page_elsewhere_for(__va(at), run->mm) || hosted_page_lost(__va(at)))
 			continue;
-		}
-		old = xa_store(mm->context.views, (guest >> PAGE_SHIFT) + i, xa_mk_value(pfn),
-			       GFP_ATOMIC);
-		if (xa_is_err(old)) {
-			pr_err_ratelimited("hosted views: no memory to record a page of pid %d's space\n",
-					   task_tgid_nr(current));
-			continue;
-		}
-		atomic_inc(&view_counts[pfn]);
-		view_drop(old);
+		folio = page_folio(pfn_to_page(at >> PAGE_SHIFT));
+		if (!folio_test_anon(folio) && folio->mapping && folio->mapping->host)
+			pr_err_ratelimited("hosted: page %lu of file %lu of device %u:%u is mapped at %#lx, but its bytes are in another process's memory\n",
+					   folio->index +
+						   folio_page_idx(folio, pfn_to_page(at >> PAGE_SHIFT)),
+					   folio->mapping->host->i_ino,
+					   MAJOR(folio->mapping->host->i_sb->s_dev),
+					   MINOR(folio->mapping->host->i_sb->s_dev),
+					   run->guest + (page << PAGE_SHIFT));
 	}
 }
-
-static void views_open(struct mm_struct *mm)
-{
-	mm->context.views = NULL;
-	if (!view_counts)
-		return;
-	mm->context.views = kmalloc(sizeof(*mm->context.views), GFP_KERNEL);
-	if (mm->context.views)
-		xa_init(mm->context.views);
-}
-
-static void views_end(struct mm_struct *mm)
-{
-	unsigned long index;
-	void *entry;
-
-	if (!mm->context.views)
-		return;
-	xa_for_each(mm->context.views, index, entry)
-		view_drop(entry);
-	xa_destroy(mm->context.views);
-	kfree(mm->context.views);
-	mm->context.views = NULL;
-}
-
-void hosted_views_freed(struct page *page, int order)
-{
-	unsigned long pfn = page_to_pfn(page);
-	unsigned long i;
-
-	if (!view_counts)
-		return;
-	for (i = 0; i < 1UL << order; i++) {
-		int shown = atomic_read(&view_counts[pfn + i]);
-
-		if (shown)
-			pr_err_ratelimited("hosted views: page %#lx is freed while %d space(s) still show it (freed by pid %d (%s))\n",
-					   (pfn + i) << PAGE_SHIFT, shown, task_tgid_nr(current),
-					   current->comm);
-	}
-}
-#else
-static inline void views_unmap(struct mm_struct *mm, unsigned long guest, unsigned long pages) {}
-static inline void views_map(struct mm_struct *mm, unsigned long guest, unsigned long pages,
-			     unsigned long at) {}
-static inline void views_open(struct mm_struct *mm) {}
-static inline void views_end(struct mm_struct *mm) {}
-#endif
 
 static void run_end(struct run *run)
 {
 	if (!run->pages)
 		return;
 	if (run->access)
-		views_map(run->mm, run->guest, run->pages, run->at);
-	else
-		views_unmap(run->mm, run->guest, run->pages);
-	if (run->access)
 		hosted_host->space_map(run->space, run->guest, run->pages, run->at,
 				       run->access);
 	else
 		hosted_host->space_unmap(run->space, run->guest, run->pages);
+	if (run->access)
+		check_where(run);
 	run->pages = 0;
 }
 
@@ -385,22 +344,6 @@ static void run_page(struct run *run, unsigned long address, pte_t pte)
 	if (!access) {
 		run_absent(run, address, 1);
 		return;
-	}
-	/*
-	 * A page of a file's cache is the kernel's and every process's that maps it. Should its
-	 * bytes be in one process's memory, another process would map other bytes than the
-	 * kernel's cache holds: said here, where it shows, with what names the page.
-	 */
-	if (at < hosted_host->memory_size && hosted_page_elsewhere(__va(at))) {
-		struct folio *folio = page_folio(pfn_to_page(pte_pfn(pte)));
-
-		if (!folio_test_anon(folio) && folio->mapping && folio->mapping->host)
-			pr_err_ratelimited("hosted: page %lu of file %lu of device %u:%u is mapped at %#lx, but its bytes are in a process's memory\n",
-					   folio->index +
-						   folio_page_idx(folio, pfn_to_page(pte_pfn(pte))),
-					   folio->mapping->host->i_ino,
-					   MAJOR(folio->mapping->host->i_sb->s_dev),
-					   MINOR(folio->mapping->host->i_sb->s_dev), address);
 	}
 	/*
 	 * A file's page is mapped only once it holds the file's bytes: one mapped before shows
@@ -598,9 +541,10 @@ bool hosted_page_attached(struct mm_struct *mm, unsigned long address, unsigned 
  * therefore take such a page for one in use once, until it looks again.
  *
  * Only pages that are in the tables are attached, so no page comes to be by it. The host hears of
- * those from the first to the last that was not attached, and of the page itself.
+ * those from the first to the last that was not attached, and of the page itself, unless it heard of
+ * that one alone as the kernel entered it in the tables (update_mmu_cache_range()).
  */
-void hosted_space_around(struct vm_area_struct *vma, unsigned long address)
+void hosted_space_around(struct vm_area_struct *vma, unsigned long address, bool told)
 {
 	unsigned long start = max(ALIGN_DOWN(address, AROUND), vma->vm_start);
 	unsigned long end = min(ALIGN_DOWN(address, AROUND) + AROUND, vma->vm_end);
@@ -628,6 +572,8 @@ void hosted_space_around(struct vm_area_struct *vma, unsigned long address)
 		from = start;
 		to = end;
 	}
+	if (told && to - from == PAGE_SIZE)
+		return;
 	hosted_space_sync(mm, from, to);
 }
 
@@ -771,12 +717,42 @@ static void check_file_pages(struct vm_area_struct *vma, unsigned long address, 
 	}
 }
 
+/* The host is told of what the kernel entered in the tables from `start` to `end`. */
+static void entered(struct mm_struct *mm, unsigned long start, unsigned long end)
+{
+	struct thread_struct *thread = &current->thread;
+
+	hosted_space_sync(mm, start, end);
+	if (thread->touched && thread->touched >= start && thread->touched < end && mm == current->mm)
+		thread->touched_told = true;
+}
+
 void update_mmu_cache_range(struct vm_fault *fault, struct vm_area_struct *vma,
 			    unsigned long address, pte_t *ptep, unsigned int count)
 {
+	struct hosted_mapped *mapped = current->thread.mapped;
+	unsigned long end = address + ((unsigned long)count << PAGE_SHIFT);
+
 	check_file_pages(vma, address, ptep, count);
 	hosted_code_mapped(vma, ptep, count);
-	hosted_space_sync(vma->vm_mm, address, address + ((unsigned long)count << PAGE_SHIFT));
+	if (mapped) {
+		mapped->start = min(mapped->start, address);
+		mapped->end = max(mapped->end, end);
+		return;
+	}
+	entered(vma->vm_mm, address, end);
+}
+
+/*
+ * The kernel maps the pages around a fault one by one, as each is a folio of its own, and would tell
+ * the host of each. The host is told once they are all in the tables. By then the lock of the table is
+ * gone, so somebody may have taken one away again: who does tells of that after changing the entry, and
+ * the entries are read here under the lock that both hold as they tell (hosted_space_sync()).
+ */
+void hosted_space_mapped(struct mm_struct *mm, const struct hosted_mapped *mapped)
+{
+	if (mapped->start < mapped->end)
+		entered(mm, mapped->start, mapped->end);
 }
 
 /*
@@ -863,57 +839,3 @@ void flush_tlb_range(struct vm_area_struct *vma, unsigned long start, unsigned l
 {
 	take_away(vma->vm_mm, start, end);
 }
-
-#ifdef CONFIG_HOSTED_TEST_MAPPED_APK
-/*
- * A test: does the process read the bytes of the kernel's page at a page of
- * PermissionController.apk it just faulted on? The faulting thread reads four words of it back
- * through its own memory, as the program's code would, and each is compared with the kernel's
- * page that the tables name. A word that differs is said with both values.
- */
-void hosted_space_check_back(struct vm_area_struct *vma, unsigned long address)
-{
-	static const unsigned int offsets[] = { 0, 1024, 2048, PAGE_SIZE - 4 };
-	static atomic_t checked = ATOMIC_INIT(0);
-	unsigned long thread = current->thread.guest;
-	unsigned long page_at = address & PAGE_MASK;
-	pmd_t *pmd;
-	pte_t pte;
-	unsigned int i;
-	u32 *kernel;
-
-	if (!thread || !vma->vm_file ||
-	    strncmp(vma->vm_file->f_path.dentry->d_name.name, "PermissionController", 20))
-		return;
-	pmd = table_of(vma->vm_mm, page_at);
-	if (!pmd)
-		return;
-	pte = entry_of(pmd, page_at);
-	if (!(pte_val(pte) & _PAGE_PRESENT) ||
-	    (pte_pfn(pte) << PAGE_SHIFT) >= hosted_host->memory_size)
-		return;
-	kernel = __va(pte_pfn(pte) << PAGE_SHIFT);
-	if (atomic_inc_return(&checked) == 1)
-		pr_err("hosted mapped apk: pid %d (%s) reads back the APK's pages through its own memory\n",
-		       task_tgid_nr(current), current->comm);
-	for (i = 0; i < ARRAY_SIZE(offsets); i++) {
-		unsigned long done = hosted_host->user_word(thread, page_at + offsets[i],
-							    HOSTED_WORD_LOAD, 0, 0);
-		u32 want = READ_ONCE(kernel[offsets[i] / 4]);
-
-		if (!(done >> 32)) {
-			pr_err_ratelimited("hosted mapped apk: pid %d (%s) could not read back %#lx of file %lu (page %lu)\n",
-					   task_tgid_nr(current), current->comm,
-					   page_at + offsets[i], file_inode(vma->vm_file)->i_ino,
-					   vma->vm_pgoff + ((page_at - vma->vm_start) >> PAGE_SHIFT));
-			return;
-		}
-		if ((u32)done != want)
-			pr_err_ratelimited("hosted mapped apk: pid %d (%s) reads %#x at %#lx of file %lu (page %lu, byte %u), the kernel's page holds %#x\n",
-					   task_tgid_nr(current), current->comm, (u32)done,
-					   page_at + offsets[i], file_inode(vma->vm_file)->i_ino,
-					   vma->vm_pgoff + ((page_at - vma->vm_start) >> PAGE_SHIFT),
-					   offsets[i], want);
-	}
-}
-#endif

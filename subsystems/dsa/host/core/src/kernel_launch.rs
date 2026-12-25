@@ -200,6 +200,17 @@ impl KernelOrders {
             .map_err(|why| format!("Android's kernel does not take orders: {why}"))
     }
 
+    /// Has the image shut Android down, as a VM's shutdown driver does. The input stays there for
+    /// [`KernelOrders::write_and_end`].
+    pub fn power_off(&self) -> Result<(), String> {
+        self.give(Order::PowerOff)
+    }
+
+    /// Has the kernel write what it holds to Android's disks and power off by itself.
+    pub fn write_and_end(&self) -> Result<(), String> {
+        self.give(Order::End)
+    }
+
     /// Has every program of Android's rest where it is.
     pub fn freeze(&self) -> Result<(), String> {
         self.give(Order::Rest)
@@ -452,6 +463,22 @@ mod tests {
         assert!(orders.thaw().is_err());
         // The kernel saw the end of its input: nothing holds it any longer.
         assert_eq!(Arc::strong_count(&input.0), 1);
+    }
+
+    /// A kernel that was asked to power off can still be told to write and end, as its input is
+    /// there until it has ended.
+    #[test]
+    fn fr2_powering_off_and_ending_are_two_orders() {
+        let (orders, input) = (KernelOrders::default(), Input::default());
+        assert!(orders.power_off().is_err(), "no kernel runs");
+        assert!(orders.write_and_end().is_err(), "no kernel runs");
+        orders.begin(input.clone());
+        orders.power_off().unwrap();
+        orders.write_and_end().unwrap();
+        let written = String::from_utf8(input.0.lock().unwrap().clone()).unwrap();
+        let read: Vec<_> = written.lines().map(Order::parse).collect();
+        assert_eq!(read, [Some(Order::PowerOff), Some(Order::End)]);
+        assert!(orders.end(), "the input was still there");
     }
 
     #[test]

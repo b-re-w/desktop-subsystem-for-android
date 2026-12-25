@@ -41,6 +41,10 @@
 //!   KeyMint root key each user's session serves, and [`host_certificates`], the root
 //!   certificates an administrator added to the system's store, which Android trusts too.
 //!
+//! An Android whose kernel is a program of this host (`kernel_process` in the configuration)
+//! needs no VM: `kernel_android` starts it and serves it, and says where the user's own
+//! programs (the renderer, the print dialog) serve its kernel.
+//!
 //! The rules are plain functions and types, tested on every host. The parts that talk to
 //! the window system, the buses, the devices and the VM build on Linux only, so the workspace
 //! builds everywhere.
@@ -67,11 +71,15 @@ pub use dsx_hal::iio_scan;
 pub mod input;
 pub mod interface_language;
 #[cfg(target_os = "linux")]
+pub mod kernel_android;
+#[cfg(target_os = "linux")]
 pub use dsa_host_vm_linux::launcher;
 #[cfg(target_os = "linux")]
 pub mod memory;
 pub mod monitor_density;
 pub mod monitor_refresh;
+#[cfg(target_os = "linux")]
+pub mod monitors;
 pub use dsa_host_vm_linux::network;
 #[cfg(target_os = "linux")]
 pub mod org_policy;
@@ -89,10 +97,14 @@ pub mod secret_service;
 pub mod sensor_buffers;
 #[cfg(target_os = "linux")]
 pub mod service;
+#[cfg(target_os = "linux")]
+mod service_ready;
 pub mod shell;
 pub mod tpm2;
 #[cfg(target_os = "linux")]
 pub use dsa_host_unix::users;
+#[cfg(target_os = "linux")]
+pub mod vm_leftovers;
 pub use dsa_host_vm_linux::vm_working_set;
 #[cfg(target_os = "linux")]
 pub use dsa_host_vm_linux::vsock;

@@ -17,6 +17,7 @@ said="${RUNNER_TEMP:-.}/kernel.txt"
 status=0
 $timed "$enter" "$kernel" "rdinit=/none" > "$said" 2>&1 || status=$?
 cat "$said"
+bash "$(dirname "$0")/stands-still.sh" "$said" || exit 1
 echo "the host process ended with $status (124: it was still running after two minutes)"
 if [ "$(head -n 1 "$said" | tr -d '\r')" != "hosted: the kernel is in the host process" ]; then
   echo "the kernel did not print its first line" >&2
@@ -39,6 +40,7 @@ fi
 bash "$(dirname "$0")/owner-parts.sh" "$said"
 
 $timed "$enter" "$kernel" "rdinit=/none nr_cpus=2" > "$said" 2>&1 || true
+bash "$(dirname "$0")/stands-still.sh" "$said" || exit 1
 if ! grep -q "smp: Brought up 1 node, 2 CPU" "$said"; then
   tail -n 20 "$said"
   echo "the kernel did not start with the two processors it was told to have" >&2
@@ -48,6 +50,7 @@ fi
 status=0
 $timed "$enter" "$kernel" > "$said" 2>&1 || status=$?
 tail -n 12 "$said"
+bash "$(dirname "$0")/stands-still.sh" "$said" || exit 1
 echo "the host process ended with $status (124: it was still running after two minutes)"
 if ! grep -q "Run /init as init process" "$said"; then
   echo "the kernel did not get to starting its first program" >&2

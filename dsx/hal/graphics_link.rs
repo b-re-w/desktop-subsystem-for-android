@@ -208,15 +208,18 @@ impl<M: Send> GraphicsLink<M> {
     /// unit and written the header into: answers [`READY`] with the window's bytes and the most
     /// units of the table on `requests`, which carries the renderer's requests from then on.
     /// Its number, for [`GraphicsLink::ended`].
+    ///
+    /// The kernel may have a guest use the memory as soon as it has the answer, and the renderer asks
+    /// for a piece then: it does so on this connection, not before the state has it.
     pub fn open(
         &self,
         mut requests: Box<dyn Write + Send>,
         window_bytes: u64,
         units_most: u64,
     ) -> io::Result<u64> {
+        let mut state = self.lock();
         requests.write_all(&Record::new(READY, window_bytes, units_most, 0).encode())?;
         requests.flush()?;
-        let mut state = self.lock();
         state.generation += 1;
         state.requests = Some(requests);
         state.came.clear();
@@ -426,6 +429,7 @@ mod tests {
     use super::*;
     use std::sync::mpsc;
     use std::thread;
+    use std::time::Duration;
 
     /// One way of an in-memory connection.
     struct Sink(mpsc::Sender<Vec<u8>>);
@@ -545,6 +549,61 @@ mod tests {
         let (mut kernel, _follower) = connected(&link);
         assert!(link.is_open());
         assert_eq!(kernel.next(), Some(Record::new(READY, 32 << 30, 65, 0)));
+    }
+
+    /// The kernel's first connection, where the renderer asks for a piece as soon as the kernel has the
+    /// answer that the table is ready, before whoever wrote the answer goes on.
+    struct AsksAtOnce {
+        to_kernel: Sink,
+        link: Arc<GraphicsLink<&'static str>>,
+        told: Option<mpsc::Sender<Result<usize, Unbacked>>>,
+        /// What the request came to while the answer was written.
+        early: Arc<Mutex<Option<Result<usize, Unbacked>>>>,
+        came: Arc<Mutex<mpsc::Receiver<Result<usize, Unbacked>>>>,
+    }
+
+    impl Write for AsksAtOnce {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            let wrote = self.to_kernel.write(bytes)?;
+            if let Some(told) = self.told.take() {
+                let link = Arc::clone(&self.link);
+                thread::spawn(move || {
+                    let parts = link.grow_piece(0x10_0000, 0x4_0000);
+                    let _ = told.send(parts.map(|parts| parts.len()));
+                });
+                // One that finds no kernel connected comes back at once.
+                let early = (self.came.lock().unwrap()).recv_timeout(Duration::from_millis(100));
+                *self.early.lock().unwrap() = early.ok();
+            }
+            Ok(wrote)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn pr7_a_piece_asked_for_as_the_kernel_hears_it_is_ready_is_asked_of_it() {
+        let link = GraphicsLink::<&'static str>::new();
+        let (to_kernel, mut requests) = pipe();
+        let (told, came) = mpsc::channel();
+        let (early, came) = (Arc::default(), Arc::new(Mutex::new(came)));
+        let asks = AsksAtOnce {
+            to_kernel,
+            link: Arc::clone(&link),
+            told: Some(told),
+            early: Arc::clone(&early),
+            came: Arc::clone(&came),
+        };
+        link.open(Box::new(asks), 32 << 30, 65).unwrap();
+        assert_eq!(*early.lock().unwrap(), None, "no kernel was connected");
+        let ready = Record::read(&mut requests).unwrap().unwrap();
+        assert_eq!(ready.what, READY);
+        let asked = Record::read(&mut requests).unwrap().unwrap();
+        assert_eq!((asked.what, asked.a), (GROW_PIECE, 0x10_0000));
+        link.came(piece(0x10_0000, 0x4_0000, asked.c), "lent");
+        assert_eq!(came.lock().unwrap().recv().unwrap(), Ok(1));
     }
 
     #[test]

@@ -5,6 +5,7 @@
 #![cfg(target_os = "macos")]
 
 use dsx_process::contain::Container;
+use dsx_transport::socket_path;
 use std::fs::File;
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -27,17 +28,21 @@ fn fr28_a_program_in_the_macos_sandbox_reaches_none_of_the_hosts_services() {
     }
     let service = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = service.local_addr().unwrap().port();
-    // Short: a Unix socket's path holds 103 bytes.
     let folder = PathBuf::from(format!("/tmp/dsx-guard-{}", std::process::id()));
-    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::create_dir_all(folder.join(deep())).unwrap();
     let _open = UnixListener::bind(folder.join("open")).unwrap();
     let _shut = UnixListener::bind(folder.join("shut")).unwrap();
+    let _deep = socket_path::bind(folder.join(deep()).join("open")).unwrap();
+    let _shut_deep = socket_path::bind(folder.join(deep()).join("shut")).unwrap();
 
     let own = std::env::current_exe().unwrap();
     let container = Container::open("dsx-test-guard").unwrap();
     container.admit(own.parent().unwrap()).unwrap();
     container.admit_writing(&folder).unwrap();
     container.admit_connecting(&folder.join("open")).unwrap();
+    container
+        .admit_connecting(&folder.join(deep()).join("open"))
+        .unwrap();
     // The only test of this program, so nothing else reads the environment meanwhile.
     std::env::set_var(SERVICE, port.to_string());
     std::env::set_var(FOLDER, &folder);
@@ -72,6 +77,11 @@ fn fr28_a_program_in_the_macos_sandbox_reaches_none_of_the_hosts_services() {
     assert_eq!(heard.unwrap().unwrap(), "hello");
 }
 
+/// A folder in [`FOLDER`] that is deeper than a socket's address holds.
+fn deep() -> String {
+    "deep".repeat(30)
+}
+
 fn inside(port: u16) {
     let folder = PathBuf::from(std::env::var_os(FOLDER).unwrap());
     // Whoever the host reaches inside, it answers.
@@ -85,5 +95,9 @@ fn inside(port: u16) {
     assert_eq!(refused.kind(), ErrorKind::PermissionDenied);
     UnixStream::connect(folder.join("open")).expect("the socket it was let connect to");
     let refused = UnixStream::connect(folder.join("shut")).unwrap_err();
+    assert_eq!(refused.kind(), ErrorKind::PermissionDenied);
+    let deep = folder.join(deep());
+    socket_path::connect(deep.join("open")).expect("the deep socket it was let connect to");
+    let refused = socket_path::connect(deep.join("shut")).unwrap_err();
     assert_eq!(refused.kind(), ErrorKind::PermissionDenied);
 }

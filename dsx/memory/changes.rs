@@ -375,6 +375,22 @@ impl Changes {
         self.word(1).load(Ordering::Acquire)
     }
 
+    /// The changes the process may not have applied yet, oldest first, for the side that queues,
+    /// which queues none meanwhile and knows that the first `known` are applied. The process can
+    /// write anything into the records and its count, so this is a full queue at most, and may
+    /// say something wrong of the process's own changes.
+    pub fn waiting(&self, known: Option<u64>) -> impl Iterator<Item = Change> + '_ {
+        let (written, applied) = (self.written(), self.applied());
+        let count = (written.wrapping_sub(applied))
+            .min(known.map_or(u64::MAX, |known| written.wrapping_sub(known)))
+            .min(self.capacity);
+        Taken {
+            queue: self,
+            next: written.wrapping_sub(count),
+            end: written,
+        }
+    }
+
     /// Has `apply` apply every queued change, oldest first, then says they are applied. One
     /// caller at a time. Until `apply` returns, the kernel's side still counts them as queued:
     /// it reads or writes a page of the process's own only once the change that gave back the
@@ -389,6 +405,27 @@ impl Changes {
         let applied = apply(taken);
         self.word(1).store(read, Ordering::Release);
         applied
+    }
+
+    /// As [`Changes::apply`], for a process that is sent the files its changes name beside the
+    /// queue: `files` puts those that were sent where `state` finds them, and `apply` goes
+    /// through the changes with it.
+    ///
+    /// The kernel's side sends a file before it queues the first change that names it, and it
+    /// may do both at any moment. So which changes are applied is settled first, and the files
+    /// are taken after: those of every one of these changes are there by then. A file and a
+    /// change that come later wait for the next time. The other way round, a change that came
+    /// between the two would name a file that is not there.
+    pub fn apply_with_files<S, R, E>(
+        &self,
+        state: &mut S,
+        files: impl FnOnce(&mut S) -> Result<(), E>,
+        apply: impl FnOnce(&mut S, Taken<'_>) -> Result<R, E>,
+    ) -> Result<R, E> {
+        self.apply(|taken| {
+            files(state)?;
+            apply(state, taken)
+        })
     }
 
     /// Takes every queued change, oldest first.

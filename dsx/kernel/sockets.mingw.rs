@@ -2,19 +2,21 @@
 
 use super::host::Busy;
 use super::{Carrier, Link, Setting};
+use crate::apart::{Every, How, IN_USE};
 use std::io;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
+use std::os::windows::io::{AsRawSocket, FromRawSocket, OwnedSocket};
 use std::sync::{Arc, OnceLock};
 use windows_sys::core::GUID;
 use windows_sys::Win32::Foundation::{self as win32, HANDLE};
 use windows_sys::Win32::Networking::WinSock::{
     self as winsock, bind, closesocket, getpeername, getsockname, ioctlsocket, recv, setsockopt,
     shutdown, WSAGetLastError, WSAIoctl, WSARecv, WSAStartup, AF_INET, AF_INET6, FIONBIO, IN6_ADDR,
-    IN6_ADDR_0, IN_ADDR, IN_ADDR_0, IPPROTO_TCP, LINGER, LPFN_CONNECTEX, SD_SEND,
-    SIO_GET_EXTENSION_FUNCTION_POINTER, SOCKADDR, SOCKADDR_IN, SOCKADDR_IN6, SOCKADDR_IN6_0,
-    SOCKADDR_STORAGE, SOCKET, SOCKET_ERROR, SOL_SOCKET, SO_KEEPALIVE, SO_LINGER,
-    SO_UPDATE_CONNECT_CONTEXT, TCP_KEEPCNT, TCP_KEEPIDLE, TCP_KEEPINTVL, TCP_NODELAY, WSABUF,
-    WSADATA, WSAEACCES, WSAID_CONNECTEX,
+    IN6_ADDR_0, IN_ADDR, IN_ADDR_0, IPPROTO_IPV6, IPPROTO_TCP, IPV6_V6ONLY, LINGER, LPFN_CONNECTEX,
+    SD_SEND, SIO_GET_EXTENSION_FUNCTION_POINTER, SOCKADDR, SOCKADDR_IN, SOCKADDR_IN6,
+    SOCKADDR_IN6_0, SOCKADDR_STORAGE, SOCKET, SOCKET_ERROR, SOL_SOCKET, SO_EXCLUSIVEADDRUSE,
+    SO_KEEPALIVE, SO_LINGER, SO_REUSEADDR, SO_UPDATE_CONNECT_CONTEXT, TCP_KEEPCNT, TCP_KEEPIDLE,
+    TCP_KEEPINTVL, TCP_NODELAY, WSABUF, WSADATA, WSAEACCES, WSAID_CONNECTEX,
 };
 
 /// The version of the host's sockets this asks for: 2.2.
@@ -342,11 +344,8 @@ impl Carrier for Stream {
     }
 }
 
-/// The kernel's error number for an address another has (`EADDRINUSE`).
-const IN_USE: i32 = 98;
-
 /// Has `socket` have the address `at`.
-pub(crate) fn have(socket: usize, at: SocketAddr) -> Result<(), i32> {
+fn have(socket: usize, at: SocketAddr) -> Result<(), i32> {
     let address = Address::of(at);
     let (at, length) = address.at();
     // SAFETY: an address as long as is said.
@@ -359,6 +358,74 @@ pub(crate) fn have(socket: usize, at: SocketAddr) -> Result<(), i32> {
         WSAEACCES => Err(IN_USE),
         error => Err(error_number(error as u32)),
     }
+}
+
+/// Has `socket`, one for IPv6 alone or for both kinds as it was told, have the address `at` with no
+/// other program there, unless it is one to share. Whether that shows that no other program has
+/// every address: it never does here.
+///
+/// Windows gives a program every address of a port that another has at one of them, and whoever
+/// comes to that one reaches the other. Only a socket that is to be alone is refused then. It is
+/// refused as well when the other has the port at localhost only ([`crate::apart`]). None is refused
+/// what another has in the ways of [`BOTH_APART`].
+pub(crate) fn own(socket: usize, at: SocketAddr, how: How) -> Result<bool, i32> {
+    let which = if how.shared {
+        SO_REUSEADDR
+    } else {
+        SO_EXCLUSIVEADDRUSE
+    };
+    set(socket, SOL_SOCKET, which, &1u32);
+    have(socket, at).map(|()| false)
+}
+
+/// Whether another program has `at`, asked for with a socket of this process's own, which is let go
+/// of at once. A host that gives none has no answer.
+pub(crate) fn is_taken(at: SocketAddr, how: How) -> bool {
+    ready();
+    let family = if at.is_ipv6() { AF_INET6 } else { AF_INET };
+    let kind = match how.datagrams {
+        true => winsock::SOCK_DGRAM,
+        false => winsock::SOCK_STREAM,
+    };
+    let alone = winsock::WSA_FLAG_NO_HANDLE_INHERIT;
+    // SAFETY: a socket of this process's, without a protocol of its own to describe.
+    let socket = unsafe { winsock::WSASocketW(family.into(), kind, 0, std::ptr::null(), 0, alone) };
+    if socket == winsock::INVALID_SOCKET {
+        return false;
+    }
+    // SAFETY: made just now, and this function's to close.
+    let socket = unsafe { OwnedSocket::from_raw_socket(socket as _) };
+    let number = socket.as_raw_socket() as SOCKET;
+    if at.is_ipv6() {
+        set(number, IPPROTO_IPV6, IPV6_V6ONLY, &1u32);
+    }
+    own(number, at, how) == Err(IN_USE)
+}
+
+/// Whether connections of who had a port before keep others from it while they end.
+pub(crate) const ENDING_KEEPS: bool = false;
+
+/// Whether every address of both kinds is one more thing to have, beside every address of IPv4 and
+/// every one of IPv6. Windows refuses the second that asks for the same one of the three, and gives a
+/// port to a socket for one kind beside a program that has it for both. One for both is given it
+/// beside a program that has it for one kind, unless it is to be alone.
+pub(crate) const BOTH_APART: bool = true;
+
+/// Whether no other program has `port` at `every` address of that kind, with `socket`, which was made
+/// for the question. A program that has it at one address is not in the way, nor is a socket of the
+/// guest's own that has another of the three.
+pub(crate) fn nobody_has(socket: usize, port: u16, every: Every, how: How) -> Result<(), i32> {
+    // SAFETY: the caller gives the socket away.
+    let socket = unsafe { OwnedSocket::from_raw_socket(socket as _) };
+    let number = socket.as_raw_socket() as SOCKET;
+    if every.ipv6() {
+        let alone = u32::from(every != Every::Both);
+        set(number, IPPROTO_IPV6, IPV6_V6ONLY, &alone);
+    }
+    if how.shared {
+        set(number, SOL_SOCKET, SO_REUSEADDR, &1u32);
+    }
+    have(number, every.at(port))
 }
 
 /// Has `link` be the connection that `socket` is already, and returns whose it is.
@@ -385,7 +452,7 @@ pub(super) fn accepted(link: &Arc<Link>, socket: usize) -> Result<SocketAddr, i3
 }
 
 /// Closes `socket`, which the caller gives away and nothing is done with.
-pub(super) fn close(socket: usize) {
+pub(crate) fn close(socket: usize) {
     // SAFETY: the caller gives the socket away.
     unsafe { close_socket(socket as HANDLE) };
 }

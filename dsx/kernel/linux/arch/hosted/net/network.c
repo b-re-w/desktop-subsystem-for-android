@@ -43,6 +43,7 @@
 #include <asm/host.h>
 
 #include "../../../fs/sysfs/sysfs.h"
+#include "link.h"
 #include "network.h"
 
 /* What each network is like as a link, as rtnetlink tells it, and as its folder does. */
@@ -628,6 +629,8 @@ static void look(struct work_struct *work)
 	const struct hosted_network *known, *it;
 	unsigned int i;
 
+	/* Before anybody hears of an address, the processes are asked for sockets there. */
+	hosted_links_seek();
 	if (!now)
 		return;
 	before = rcu_dereference_protected(networks, true);

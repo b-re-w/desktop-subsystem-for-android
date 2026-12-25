@@ -7,7 +7,11 @@
 #   linux-guest.sh first <kernel out>: a whole run
 #   linux-guest.sh ended <kernel out>: the host ends the kernel at once after a sync, and starts it
 #     again
+#   linux-guest.sh end <kernel out>: the host has the kernel write what it holds and end (clean-end.sh)
+#   linux-guest.sh mounts <kernel out>: what mounts of an ext4 take (mounts.sh)
 #   linux-guest.sh inside <kernel out>: a run in the host's container, after `first`
+#   linux-guest.sh full <kernel out>: the guest's data on a volume of the host that is full
+#   linux-guest.sh near <kernel out>: the last of the host's volume is left to the host
 #
 # Run from dsx/, with the package's programs in target/release: the host process of a guest process
 # is static there. DATA_KEY is the key of the data's disk, and RUNNER_TEMP where the runs' folders
@@ -22,6 +26,8 @@ disks="hosted_disk=system=shared/disk.erofs hosted_disk_writable=spare=shared/sp
 # A folder of its own, so that it is not among what the guest finds in the one it mounts.
 link=$RUNNER_TEMP/link
 mkdir -p "$link"
+# The folders of the host the kernel is given beside the shared one.
+beside=()
 
 # `timeout`, but what is still running after two minutes says where its threads are first.
 timed() {
@@ -42,6 +48,9 @@ timed() {
       echo "$(basename "$thread") $(sudo cat "$thread/comm" "$thread/wchan" "$thread/syscall" 2> /dev/null | tr '\n' ' ')"
     done
   done
+  # What they ask each other, and their registers. The rest is told without it.
+  # shellcheck disable=SC2046
+  sudo timeout 60 python3 -I -u "$here/threads.py" $(pgrep dsx-process) 2>&1 || true
   sudo pkill -KILL -x "$(basename "$kernel" | cut -c1-15)" || true
   kill "$child" 2> /dev/null || true
   wait "$child" 2> /dev/null || true
@@ -86,6 +95,8 @@ folder() {
   printf 'from the host\n' > "$1/word.txt"
   cp "$out/disk.erofs" "$out/data.img" "$1/"
   head -c 4194304 /dev/zero > "$1/spare.img"
+  cp "$out/data.cut" "$out/data.longer" "$out/data.broken" "$1/"
+  bash "$here/first-program.sh" cut "$out" "$1"
 }
 
 # The program reads a line from its console, after the key of the data's disk.
@@ -101,8 +112,70 @@ with_programs() {
   sudo sysctl -q -w net.ipv4.ping_group_range="0 2147483647"
   export PEER_ADDRESS="$1/peer.addr"
   typed | timed "$here/lose.sh" "$1" "$echo_program" "$link/echo" "$kernel" --disk-key data \
-    --link "echo=$link/echo" --folder "shared=$1" --memory 96 --first-files "$out/first.cpio" \
+    --link "echo=$link/echo" --folder "shared=$1" "${beside[@]}" --memory 96 --first-files "$out/first.cpio" \
     "$out/vmlinux" "$disks"
+}
+
+# killed_after_sync <folder> <output>: the run, whose kernel the host ends at once after a sync.
+killed_after_sync() {
+  killed_at "$1" "$2" "init: a file of /data was written and synced"
+}
+
+# killed_at <folder> <output> <line>: the run, whose kernel the host ends as soon as it says the line.
+killed_at() {
+  # What the kernel prints is read as it comes. At the line, its process is killed: nothing of it
+  # runs after.
+  with_programs "$1" 2>&1 | tee "$2" | {
+    grep -q -m 1 -F "$3" && pkill -KILL -x "$(basename "$kernel" | cut -c1-15)"
+    cat > /dev/null
+  } || true
+  cat "$2"
+  if ! grep -q -F "$3" "$2"; then
+    echo "the guest did not get to where it was to be ended: $3" >&2
+    exit 1
+  fi
+  if grep -q "Attempted to kill init" "$2"; then
+    echo "the kernel ended by itself before the host ended it" >&2
+    exit 1
+  fi
+}
+
+# volume <name> <size>: a volume of the host of that size, in a file, which this user can write.
+volume() {
+  mkdir "$RUNNER_TEMP/$1"
+  truncate -s "$2" "$RUNNER_TEMP/$1.img"
+  mkfs.ext4 -q -m 0 "$RUNNER_TEMP/$1.img"
+  sudo mount -o loop "$RUNNER_TEMP/$1.img" "$RUNNER_TEMP/$1"
+  sudo chown "$(id -u):$(id -g)" "$RUNNER_TEMP/$1"
+}
+
+# plain_folder <folder>: what the program needs of the host when nothing was cut before.
+plain_folder() {
+  mkdir -p "$1/inner" "$1/contents"
+  printf 'from the host\n' > "$1/word.txt"
+  cp "$out/disk.erofs" "$1/"
+  head -c 4194304 /dev/zero > "$1/spare.img"
+}
+
+# says <what is wrong without it> <output> <line>...: every line is in the output.
+says() {
+  local wrong=$1 said=$2 line
+  shift 2
+  for line in "$@"; do
+    if ! grep -q -F "$line" "$said"; then
+      echo "$wrong: $line" >&2
+      exit 1
+    fi
+  done
+}
+
+# no_errors <output>...: no ext4 of the guest had a write that failed, and no processor stood still.
+no_errors() {
+  bash "$here/stands-still.sh" "$@"
+  if grep -E 'Aborting journal|EXT4-fs error|EXT4-fs warning.*error|JBD2: .*(error|Error)|I/O error|Remounting filesystem read-only' "$@"; then
+    echo "an ext4 of the guest had an error" >&2
+    exit 1
+  fi
 }
 
 case $run in
@@ -111,6 +184,7 @@ off)
   status=0
   timed "$kernel" --power-button "$out/vmlinux" "rdinit=/none rootwait root=/dev/none" < /dev/null > "$said" 2>&1 || status=$?
   tail -n 12 "$said"
+  bash "$here/stands-still.sh" "$said"
   if [ "$status" != 0 ] || ! grep -q "reboot: Power down" "$said"; then
     echo "the kernel did not power off when it was asked to (it ended with $status)" >&2
     exit 1
@@ -125,29 +199,24 @@ first)
   ;;
 ended)
   said=$RUNNER_TEMP/ended.txt shared=$RUNNER_TEMP/ended
-  synced="init: a file of /data was written and synced"
   folder "$shared"
-  # What the kernel prints is read as it comes. At the line, its process is killed: nothing of it
-  # runs after.
-  with_programs "$shared" 2>&1 | tee "$said" | {
-    grep -q -m 1 -F "$synced" && pkill -KILL -x "$(basename "$kernel" | cut -c1-15)"
-    cat > /dev/null
-  } || true
-  cat "$said"
-  if ! grep -q -F "$synced" "$said"; then
-    echo "the guest did not get to syncing its file before it was ended" >&2
-    exit 1
-  fi
-  if grep -q "Attempted to kill init" "$said"; then
-    echo "the kernel ended by itself before the host ended it" >&2
-    exit 1
-  fi
+  bash "$here/first-program.sh" torn "$out" "$shared"
+  plain=$disks
+  disks="$disks left"
+  killed_after_sync "$shared" "$said"
+  bash "$here/first-program.sh" left "$said" "$shared"
   said=$RUNNER_TEMP/again.txt status=0
   # This one has the data's disk and its ext4 grow to the host's disk as they are used.
-  disks="$disks hosted_disk_grows=data"
+  disks="$plain hosted_disk_grows=data"
   with_programs "$shared" > "$said" 2>&1 || status=$?
   shown "$said" "$status"
   bash "$here/first-program.sh" again "$said" "$shared"
+  ;;
+end)
+  bash "$here/clean-end.sh" "$out" "$RUNNER_TEMP/end" timeout 120 "$kernel"
+  ;;
+mounts)
+  bash "$here/mounts.sh" "$out" "$RUNNER_TEMP/mounts" timeout 120 "$kernel"
   ;;
 inside)
   said=$RUNNER_TEMP/inside.txt shared=$RUNNER_TEMP/shared status=0
@@ -165,8 +234,106 @@ inside)
   shown "$said" "$status"
   bash "$here/first-program.sh" inside "$said"
   ;;
+full)
+  # The first kernel is ended with its ext4's journal not written out yet, and then other files take
+  # the rest of the volume. The next one finds the journal, is told that there is no room for more,
+  # and can take things away, reads what is there and unmounts it all, as a system that powers off
+  # does. When there is room again all is as before.
+  full=$RUNNER_TEMP/full said=$RUNNER_TEMP/full-
+  volume full 600M
+  # The other files the program uses are on another volume: it is the ext4's that is full.
+  shared=$RUNNER_TEMP/roomy
+  plain_folder "$shared"
+  mkdir "$full/full"
+  # The disk's file has holes where nothing was written, as a user's has.
+  cp --sparse=always "$out/data.img" "$full/full/data.img"
+  beside=(--folder "full=$full/full")
+  plain="hosted_disk=system=shared/disk.erofs hosted_disk_writable=spare=shared/spare.img hosted_disk_writable=data=full/data.img hosted_disk_grows=data"
+  disks="$plain ended"
+  killed_after_sync "$shared" "${said}1.txt"
+  if [ "$(stat -c %s "$full/full/data.img.spare")" -ne 16842752 ]; then
+    echo "the kernel set no room aside on the host's volume" >&2
+    exit 1
+  fi
+  sync -f "$full"
+  filled=0
+  for size in 67108864 4194304 262144 65536 4096; do
+    while fallocate -l "$size" "$full/filler-$filled" 2> /dev/null; do
+      filled=$((filled + 1))
+    done
+    rm -f "$full/filler-$filled"
+  done
+  df -k "$full"
+  disks="$plain full"
+  status=0
+  with_programs "$shared" > "${said}2.txt" 2>&1 || status=$?
+  shown "${said}2.txt" "$status"
+  says "the guest's data is not as it should be on a full volume" "${said}2.txt" \
+    "init: what /data synced was there after the kernel ended" \
+    "the host's volume is full: what is under way is kept beside it" \
+    "init: folders made on a full volume were removed and written" \
+    "init: /data was unmounted on a full volume" \
+    "Attempted to kill init! exitcode=0x00000800"
+  rm "$full"/filler-*
+  sync -f "$full"
+  disks=$plain
+  status=0
+  with_programs "$shared" > "${said}3.txt" 2>&1 || status=$?
+  shown "${said}3.txt" "$status"
+  says "the guest's data is not whole after its volume was full" "${said}3.txt" \
+    "init: what /data synced was there after the kernel ended" \
+    "Attempted to kill init! exitcode=0x00000700"
+  no_errors "$said"[123].txt
+  sudo umount "$full"
+  ;;
+near)
+  # The volume has 32 MiB more than the host's 512 MiB when the second kernel starts: a file of the
+  # guest's takes them, and is then told that there is no room. That kernel is ended just after
+  # files were given room, which its guest changes until then, and the third one finds it theirs.
+  near=$RUNNER_TEMP/near said=$RUNNER_TEMP/near- keeps=$((512 << 20))
+  volume near 1400M
+  shared=$near/near
+  plain_folder "$shared"
+  cp --sparse=always "$out/data.img" "$shared/data.img"
+  free() {
+    sync -f "$near"
+    df --output=avail -B1 "$near" | tail -1 | tr -d ' '
+  }
+  plain="$disks hosted_disk_grows=data"
+  disks="$plain ended"
+  killed_after_sync "$shared" "${said}1.txt"
+  fallocate -l $(($(free) - keeps - (32 << 20))) "$near/filler"
+  echo "the volume has $(free) bytes free"
+  disks="$plain near"
+  killed_at "$shared" "${said}2.txt" \
+    "init: files of /data were given room, and the host ends the kernel"
+  status=0
+  with_programs "$shared" > "${said}3.txt" 2>&1 || status=$?
+  shown "${said}3.txt" "$status"
+  says "the guest did not stop before the host's part of the volume" "${said}3.txt" \
+    "init: what a file on the disk of /data let go of in small parts is the host's again" \
+    "init: what a file of /data let go of in small parts is the host's again" \
+    "init: what files of /data let go of before and after a cut is the host's again" \
+    "init: what files of /data were given was theirs after the host ended the kernel" \
+    "init: what a file of /data was cut off before it was synced counts for it no more" \
+    "init: what files of /data let go of was written again at once on a full volume" \
+    "init: what a file of /data was given room for was its own, and what is kept was the system's" \
+    "init: what a file of /data was given was its own after a mount and a checkpoint" \
+    "init: what /data was before a checkpoint is there after one on a full volume" \
+    "init: a file took what the host's volume had for the guest, and was refused the rest" \
+    "Attempted to kill init! exitcode=0x00000900"
+  left=$(free)
+  echo "the volume has $left bytes free, of which $keeps are the host's"
+  # The ext4's own blocks and the host's records of its files are a few MiB either way.
+  if [ "$left" -lt $((keeps - (8 << 20))) ] || [ "$left" -gt $((keeps + (8 << 20))) ]; then
+    echo "the guest left the host another part of the volume than it says" >&2
+    exit 1
+  fi
+  no_errors "$said"[123].txt
+  sudo umount "$near"
+  ;;
 *)
-  echo "usage: linux-guest.sh off|first|ended|inside <kernel out>" >&2
+  echo "usage: linux-guest.sh off|first|ended|end|mounts|inside|full|near <kernel out>" >&2
   exit 2
   ;;
 esac

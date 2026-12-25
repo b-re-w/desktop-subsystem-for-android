@@ -49,6 +49,22 @@ class AndroidKernelConfigTests(unittest.TestCase):
         for option in ["CONFIG_BLK_DEV_DM=y", "CONFIG_DM_BOW=y"]:
             self.assertIn(option, options)
 
+    def test_nfr5_the_kernel_that_is_a_host_process_has_no_option_of_the_kernels_made_to_be_tested(self):
+        # Such an option adds files that a program can write to, or work as the kernel starts. The
+        # test kernels name them in options of their own.
+        linux = HOSTED_ARCH.parents[1]
+        for path in [HOSTED_CONFIG, linux / "macos" / "macos.config", *sorted((HOSTED_ARCH / "configs").iterdir())]:
+            found = [line for line in fragment_lines(path) if re.match(r"^CONFIG_HOSTED_TEST_\w+=", line)]
+            self.assertEqual(found, [], path.name)
+        # None comes on by itself, or with another option.
+        options = re.split(r"^config ", (HOSTED_ARCH / "Kconfig").read_text(), flags=re.M)[1:]
+        tests = [option for option in options if option.startswith("HOSTED_TEST_")]
+        self.assertTrue(any(option.startswith("HOSTED_TEST_DATA_CALLS\n") for option in tests))
+        for option in tests:
+            self.assertNotRegex(option, r"(?m)^\s+(default|def_bool)\b", option.split("\n")[0])
+        for option in options:
+            self.assertNotRegex(option, r"(?m)^\s+(select|imply) HOSTED_TEST_", option.split("\n")[0])
+
     def test_fr35_the_kernel_that_is_a_host_process_checks_the_verified_partitions(self):
         # odm keeps dm-verity in the table this kernel boots with, so first stage init checks the
         # verified boot data the host passed (vbmeta and its chain) and sets up its hashtree.

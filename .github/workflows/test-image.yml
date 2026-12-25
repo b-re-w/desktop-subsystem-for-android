@@ -4,12 +4,12 @@
 # disk template and ramdisk match image.json. Each run signs with a throwaway key set; a
 # release signs with the project's keys.
 #
-# The Android 17 x86_64 image is then booted by eight boot checks at once, each on a runner of
-# its own, with the guest kernel built from the same commit. That image is kept in the Actions
-# cache, keyed on everything that decides it, so a run whose inputs did not change takes it
-# from there instead of making it again; the checks run on it all the same. A ninth check boots
-# it with the uncompressed system disk the host makes of it, to measure the host's direct-mapped
-# mode.
+# Each image is then booted on the kernel that is a program of the host, built from the same commit:
+# on Linux both processors' images, on Windows the x86_64 ones. On Linux the Android 17 x86_64 one is
+# started three times more, and the checks of what an app and a user see of it run against those
+# starts one after another. That image is kept in the Actions cache, keyed on everything that
+# decides it, so a run whose inputs did not change takes it from there instead of making it again;
+# the checks run on it all the same.
 #
 # It runs by hand (on its own or as a job of Checks), and on the release pull request into
 # main once the owner approves the run on the pull request page.
@@ -29,6 +29,8 @@ on:
   #     - "subsystems/dsa/graphics/**"
   #     - "patches/**"
   #     - "dsa/kernel/**"
+  #     - "dsx/kernel/**"
+  #     - "dsx/process/**"
   #     - "subsystems/dsa/guest/channeld/**"
   #     - "subsystems/dsa/guest/hwcomposer/**"
   #     - "subsystems/dsa/guest/codec2/**"
@@ -64,7 +66,8 @@ on:
   #     - "subsystems/dsa/host/platform/linux/tests/boot_check/**"
   #     - "subsystems/dsa/host/platform/linux/tests/idle_reclaim/**"
   #     - "subsystems/dsa/host/platform/linux/tests/memory_check/**"
-  #     - ".github/scripts/linux-vm/**"
+  #     - ".github/scripts/graphics/build-linux-renderer.sh"
+  #     - ".github/scripts/kernel-boot/**"
   #     - ".github/scripts/cache/prune.sh"
   #     - ".github/workflows/test-image.yml"
   #     - "scripts/tests/image-graphics-workflow.test.sh"
@@ -73,10 +76,9 @@ on:
   #     - "scripts/tests/image-boot-overlays-workflow.test.sh"
   #     - "scripts/tests/image-boot-check-image-dir.test.sh"
   #     - "scripts/tests/image-cache-workflow.test.sh"
-  #     - "scripts/tests/image-boot-parallel-workflow.test.sh"
+  #     - "scripts/tests/image-checks-workflow.test.sh"
   #     - "subsystems/dsa/host/platform/linux/src/config.rs"
-  #     - "dsa/host/vm/linux/src/crosvm.rs"
-  #     - "dsa/host/vm/linux/src/launcher.rs"
+  #     - "subsystems/dsa/host/platform/linux/src/kernel_android.rs"
   #     - "subsystems/dsa/host/core/src/addon_disk.rs"
   #     - "subsystems/dsa/host/core/src/direct_mapped.rs"
   # On the release pull request into main, each update starts a run that waits for the
@@ -367,6 +369,25 @@ jobs:
             .scratch/build-power/dsa-fingerprint
           if-no-files-found: error
 
+      # A test's program, in no image: the boot checks have it crash and read its tombstone.
+      - name: Build the program that crashes with many threads
+        id: crash-probe
+        if: ${{ !cancelled() }}
+        env:
+          ANDROID_NDK_HOME: ${{ steps.ndk26.outputs.ndk-path }}
+        run: |
+          bash subsystems/dsa/guest/crash-probe/build.sh .scratch/build-crash-probe
+          readelf -h .scratch/build-crash-probe/dsa-crash-probe | grep -Fq "$GUEST_MACHINE"
+
+      - name: Keep the program that crashes with many threads
+        if: ${{ !cancelled() && steps.crash-probe.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: guest-crash-probe${{ matrix.arch == 'arm64' && '-arm64' || '' }}
+          path: .scratch/build-crash-probe/
+          include-hidden-files: true
+          if-no-files-found: error
+
       # aidl comes from the runner's Android SDK build-tools.
       - name: Build dsa-audio for the guest
         id: audio
@@ -551,7 +572,7 @@ jobs:
         run: .github/scripts/cache/prune.sh superseded "ccache-guest-programs-${{ matrix.arch }}-" "$COMPILER_CACHE_KEY"
 
   # The agent, and an ordinary app that plays sound and runs codecs in its own process, which
-  # the boot check below runs on the booted image with SELinux enforcing. Both are Java
+  # the checks run on the booted image with SELinux enforcing. Both are Java
   # builds on the same JDK, so they share one runner.
   agent:
     needs: approval
@@ -601,7 +622,7 @@ jobs:
           path: .scratch/media-probe/dsa-media-probe.apk
           if-no-files-found: error
 
-      # An app whose widgets need a setup, which the widget boot check places.
+      # An app whose widgets need a setup, which the widget check places.
       - name: Build the widget probe
         id: widget-probe
         if: ${{ !cancelled() }}
@@ -683,96 +704,8 @@ jobs:
           if-no-files-found: error
 
 
-  # What the boot checks below run, built once on a runner of its own while the guest programs
-  # and the images are made: the VM programs (crosvm and passt), and the Linux host's programs,
-  # dsa-gfx with gfxstream's renderer linked in, with the five boot check binaries. The boot checks take them as
-  # artifacts and need no Rust build of their own.
-  boot-checks:
-    needs: approval
-    name: Build the boot checks
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Keep the VM programs between runs
-        uses: actions/cache@v4
-        with:
-          path: .scratch/vm-programs
-          key: linux-vm-programs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('subsystems/dsa/host/platform/linux/crosvm/**', 'dsx/hal/graphics/renderer/**', 'patches/**', '.github/scripts/linux-vm/**') }}
-
-      # crosvm's build script runs a uv script; a cache miss is the only time it runs here.
-      - name: Set up uv
-        uses: astral-sh/setup-uv@v5
-
-      - name: Build crosvm, passt and gfxstream's renderer
-        run: bash .github/scripts/linux-vm/build-vm-programs.sh .scratch/vm-programs
-
-      - name: Keep the VM programs
-        uses: actions/upload-artifact@v4
-        with:
-          name: boot-check-vm-programs
-          path: |
-            .scratch/vm-programs/crosvm
-            .scratch/vm-programs/passt
-          retention-days: 1
-          if-no-files-found: error
-
-      # No image is anywhere near this job: when the cache restored is not an exact match (a
-      # changed Cargo.toml), rust-cache cleans Cargo's target folder and deletes every file in
-      # it that is not Cargo's.
-      - name: Keep the Rust build between runs
-        uses: Swatinem/rust-cache@v2.9.3
-        with:
-          workspaces: subsystems/dsa -> target
-          key: image-boot-check
-          save-if: ${{ github.ref == 'refs/heads/develop' }}
-
-      # The checks start the host's programs by the paths Cargo built them at
-      # (CARGO_BIN_EXE_<name>), so each program is listed with that path and put back there on
-      # the runner that boots.
-      # gfxstream is linked into dsa-gfx from the static library build-vm-programs.sh made; the
-      # folder is in the environment of each cargo command only.
-      - name: Build the widget boot check
-        working-directory: subsystems/dsa
-        run: |
-          renderer="$GITHUB_WORKSPACE/.scratch/vm-programs/gfxstream"
-          DSX_GFX_BACKEND_DIR="$renderer" cargo test -p dsa-host-linux --features gfxstream \
-            --test widgets --test system_screens --test media --test graphics --test resize --test dns --test disk --test overlays --no-run \
-            --message-format=json-render-diagnostics > "$RUNNER_TEMP/boot-checks.json"
-          DSX_GFX_BACKEND_DIR="$renderer" cargo build -p dsa-host-linux --features gfxstream --bin dsa-compositor \
-            --message-format=json-render-diagnostics >> "$RUNNER_TEMP/boot-checks.json"
-          out="$GITHUB_WORKSPACE/.scratch/boot-checks"
-          mkdir -p "$out/tests" "$out/bin"
-          jq -r 'select(.reason == "compiler-artifact" and .executable != null and (.target.kind | index("test")) and .profile.test)
-                 | "\(.target.name)\t\(.executable)"' "$RUNNER_TEMP/boot-checks.json" | sort -u |
-            while IFS=$'\t' read -r name executable; do
-              cp "$executable" "$out/tests/$name"
-            done
-          jq -r 'select(.reason == "compiler-artifact" and .executable != null and (.target.kind | index("bin")))
-                 | "\(.target.name)\t\(.executable)"' "$RUNNER_TEMP/boot-checks.json" | sort -u > "$out/bin/programs.tsv"
-          while IFS=$'\t' read -r name executable; do
-            cp "$executable" "$out/bin/$name"
-          done < "$out/bin/programs.tsv"
-          for check in widgets system_screens media graphics resize overlays dns disk; do
-            test -x "$out/tests/$check" || { echo "cargo built no $check boot check"; exit 1; }
-          done
-          for program in dsa-linux-hostd dsa-compositor dsa-devices dsa-gfx; do
-            grep -q "^$program"$'\t' "$out/bin/programs.tsv" || { echo "cargo built no $program"; exit 1; }
-          done
-          ls -l "$out/tests" "$out/bin"
-          cat "$out/bin/programs.tsv"
-
-      - name: Keep the boot checks
-        uses: actions/upload-artifact@v4
-        with:
-          name: boot-check-programs
-          path: .scratch/boot-checks
-          retention-days: 1
-          if-no-files-found: error
-
   # Android's NDK samples hello-gl2 (OpenGL ES) and hello-vulkan, at a pinned commit, which
-  # the graphics check below installs on the booted image and opens in task windows.
+  # the graphics check installs on the booted image and opens in task windows.
   graphics-test-apps:
     needs: approval
     name: Build the graphics test apps
@@ -807,7 +740,7 @@ jobs:
           if-no-files-found: error
 
   # The images. Android 17 on x86_64 is made by the boot-image job below with the same steps,
-  # because the boot checks wait for that one image only, not for the whole matrix.
+  # because its image is kept in the cache and theirs are not.
   image:
     name: Make and check the guest image (ubuntu-latest, Android ${{ matrix.android }}, ${{ matrix.arch }})
     needs: [guest-programs, agent, default-apps]
@@ -827,13 +760,14 @@ jobs:
     env:
       # Whether a checked image is kept in the Actions cache for the next run with the same
       # inputs. One image is about 3 GB there; the four would not fit in the repository's
-      # 10 GB with the other caches, so only the one the boot checks wait for is kept.
+      # 10 GB with the other caches, so only the one the checks run on is kept.
       CACHE_IMAGE: "false"
-      # Whether the image is handed to the boot checks. Each x86_64 image is: the boot on the
-      # kernel process (kernel-boot) boots every Android release dispatched. Android 17 x86_64
-      # is made by the boot-image job below, which keeps the artifact's old name.
-      BOOT_IMAGE: ${{ matrix.arch == 'x86_64' && 'true' || 'false' }}
-      BOOT_IMAGE_ARTIFACT: boot-image-android-${{ matrix.android }}
+      # Whether the image is handed to the boots. Each one is: the boots on the kernel
+      # process (kernel-boot, kernel-boot-linux) boot every Android release dispatched, on x86_64
+      # and, on Linux, on arm64. Android 17 x86_64 is made by the boot-image job below, which
+      # keeps the artifact's old name.
+      BOOT_IMAGE: "true"
+      BOOT_IMAGE_ARTIFACT: boot-image-android-${{ matrix.android }}${{ matrix.arch == 'arm64' && '-arm64' || '' }}
     steps: &image-steps
       - uses: actions/checkout@v4
 
@@ -1119,7 +1053,7 @@ jobs:
         if: env.BOOT_IMAGE == 'true'
         working-directory: subsystems/dsa
         run: |
-          cargo build -q --release -p dsa-host-vm --bin dsa-release
+          cargo build -q --release -p dsa-host-core --bin dsa-release
           dir="$(echo target/image/*/)"
           if ! jq -e 'has("direct_mapped")' "$dir/image.json" > /dev/null; then
             echo "::notice::the image declares no direct-mapped mode, so it has no system disk for it"
@@ -1212,9 +1146,8 @@ jobs:
           [[ "$modulus" =~ ^[0-9A-F]{512,}$ ]] || { echo "::error::the throwaway avb.pem is not an RSA key of 2048 bits or more"; exit 1; }
           echo "$modulus" > subsystems/dsa/target/image/avb-modulus.txt
 
-      # What the boot checks boot: the image as a host installs it (no signed build inputs),
-      # with the kernel the boot-kernel job builds from the same commit.
-      - name: Keep the image for the boot checks
+      # What the boots take: the image as a host installs it (no signed build inputs).
+      - name: Keep the image for the boots
         if: env.BOOT_IMAGE == 'true'
         uses: actions/upload-artifact@v4
         with:
@@ -1222,7 +1155,7 @@ jobs:
           path: |
             subsystems/dsa/target/image/
             !subsystems/dsa/target/image/*/signed-target_files.zip
-          # The disks are compressed already; the time goes to the boot checks instead.
+          # The disks are compressed already; the time goes to the boots instead.
           compression-level: 1
           retention-days: 1
           if-no-files-found: error
@@ -1258,7 +1191,7 @@ jobs:
         run: .github/scripts/cache/prune.sh superseded "${{ steps.image-key.outputs.prefix }}" "${{ steps.image-key.outputs.key }}"
 
   # Android 17 on x86_64: made and checked with the image job's steps, kept in the cache, and
-  # handed to the boot checks. One combination is enough to boot, and the runner's KVM is x86_64.
+  # handed to the boots and the checks of what an app and a user see.
   boot-image:
     name: Make and check the guest image (ubuntu-latest, Android ${{ matrix.android }}, ${{ matrix.arch }})
     needs: [guest-programs, agent, default-apps]
@@ -1278,45 +1211,6 @@ jobs:
       BOOT_IMAGE: "true"
     steps: *image-steps
 
-  # The kernel the boot checks boot, built from this commit's dsa/kernel/ rather than taken
-  # from the newest release, so the checks run on the kernel this change ships (the su guard
-  # included). The build runs beside the image's and is cached on its inputs, so a run whose
-  # kernel inputs did not change takes it from the cache in about a minute.
-  boot-kernel:
-    name: Build the guest kernel for the boot checks (x86_64)
-    needs: approval
-    if: github.event_name != 'workflow_dispatch' || inputs.android == '17' || inputs.android == 'all'
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    permissions:
-      contents: read
-      # Deletes the cached kernel a new one replaces.
-      actions: write
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Build the guest kernel
-        uses: ./.github/actions/guest-kernel
-        with:
-          arch: x86_64
-          out: ${{ github.workspace }}/.scratch/kernel-boot
-          save: ${{ github.ref == 'refs/heads/develop' }}
-          token: ${{ github.token }}
-
-      # build.sh names the kernel bzImage-<release>; the boot checks take it as bzImage.
-      - name: Name the kernel bzImage
-        run: |
-          kernel="$(ls .scratch/kernel-boot/bzImage-*)"
-          cp "$kernel" .scratch/kernel-boot/bzImage
-
-      - name: Keep the kernel for the boot checks
-        uses: actions/upload-artifact@v4
-        with:
-          name: boot-kernel
-          path: .scratch/kernel-boot/bzImage
-          retention-days: 1
-          if-no-files-found: error
-
   # The kernel that is a program of the host, with Android's options (dsa/kernel/hosted.config),
   # built from this commit as the Kernel core test builds it, for the boot on the kernel process.
   # The compiler cache is that test's, read only.
@@ -1326,9 +1220,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
+      KERNEL_ARTIFACT: hosted-kernel
+      KERNEL_CCACHE: core-kernel-ccache-build-android
       DSX_KERNEL_OUT: ${{ github.workspace }}/.scratch/kernel-core/out-android
-      # Android's options, and a check this test kernel alone carries (see the step below).
-      DSX_KERNEL_CONFIG: ${{ github.workspace }}/.scratch/kernel-core/hosted-test.config
+      # Android's options as they ship, with no test's work: the boot is timed on this kernel.
+      DSX_KERNEL_CONFIG: ${{ github.workspace }}/dsa/kernel/hosted.config
       CCACHE_DIR: ${{ github.workspace }}/.scratch/kernel-core/ccache
       CCACHE_BASEDIR: ${{ github.workspace }}
       CCACHE_NOHASHDIR: "1"
@@ -1339,7 +1235,7 @@ jobs:
       KBUILD_BUILD_TIMESTAMP: "2000-01-01 00:00:00 UTC"
       KBUILD_BUILD_USER: dsx
       KBUILD_BUILD_HOST: ci
-    steps:
+    steps: &hosted-kernel-steps
       - uses: actions/checkout@v4
 
       - name: Install the build tools
@@ -1357,21 +1253,13 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: .scratch/kernel-core/ccache
-          key: core-kernel-ccache-build-android-${{ hashFiles('dsx/kernel/linux/revision') }}-${{ hashFiles('dsx/kernel/linux/arch/**', 'dsx/kernel/linux/tests/**', 'dsx/kernel/linux/build.sh', 'dsa/kernel/**') }}
+          key: ${{ env.KERNEL_CCACHE }}-${{ hashFiles('dsx/kernel/linux/revision') }}-${{ hashFiles('dsx/kernel/linux/arch/**', 'dsx/kernel/linux/tests/**', 'dsx/kernel/linux/build.sh', 'dsa/kernel/**') }}
           restore-keys: |
-            core-kernel-ccache-build-android-${{ hashFiles('dsx/kernel/linux/revision') }}-
-            core-kernel-ccache-build-android-
+            ${{ env.KERNEL_CCACHE }}-${{ hashFiles('dsx/kernel/linux/revision') }}-
+            ${{ env.KERNEL_CCACHE }}-
 
       - name: Fetch the source if it is not there, and put the compiler cache to use
         run: bash .github/scripts/kernel/core-build.sh setup
-
-      # The test kernel walks PermissionController.apk read and mapped in two programs once the
-      # permission APEX is mounted, and says on the console which pages differ ("hosted mapped
-      # apk:"): system_server cannot load that APK's resources table on the kernel process.
-      - name: Add the test kernel's checks to Android's options
-        run: |
-          mkdir -p .scratch/kernel-core
-          { cat dsa/kernel/hosted.config; echo; echo CONFIG_HOSTED_TEST_MAPPED_APK=y; } > "$DSX_KERNEL_CONFIG"
 
       - name: Configure the kernel
         run: dsx/kernel/linux/build.sh config
@@ -1401,10 +1289,35 @@ jobs:
       - name: Keep the kernel for the boot on the kernel process
         uses: actions/upload-artifact@v4
         with:
-          name: hosted-kernel
+          name: ${{ env.KERNEL_ARTIFACT }}
           path: .scratch/kernel-core/out-android/vmlinux
           if-no-files-found: error
           retention-days: 1
+
+  # The same for an ARM64 host, built on one: the kernel is the host processor's own code. Its
+  # compiler cache is the one the Kernel core test keeps for its arm64 kernel, read only.
+  hosted-kernel-arm64:
+    name: Build the kernel that is a program of the host (arm64)
+    needs: approval
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    env:
+      KERNEL_ARTIFACT: hosted-kernel-arm64
+      KERNEL_CCACHE: core-kernel-ccache-build-arm64
+      DSX_KERNEL_ARCH: arm64
+      DSX_KERNEL_OUT: ${{ github.workspace }}/.scratch/kernel-core/out-android
+      DSX_KERNEL_CONFIG: ${{ github.workspace }}/dsa/kernel/hosted.config
+      CCACHE_DIR: ${{ github.workspace }}/.scratch/kernel-core/ccache
+      CCACHE_BASEDIR: ${{ github.workspace }}
+      CCACHE_NOHASHDIR: "1"
+      CCACHE_COMPILERCHECK: content
+      CCACHE_SLOPPINESS: time_macros,include_file_mtime,include_file_ctime
+      CCACHE_COMPRESS: "1"
+      CCACHE_MAXSIZE: 400M
+      KBUILD_BUILD_TIMESTAMP: "2000-01-01 00:00:00 UTC"
+      KBUILD_BUILD_USER: dsx
+      KBUILD_BUILD_HOST: ci
+    steps: *hosted-kernel-steps
 
   # Each Android release dispatched, booted on the kernel process through the service, as an
   # installed DSA boots it: the service makes its uncompressed copy of the image's system disk,
@@ -1418,8 +1331,8 @@ jobs:
   # checks that the kernel mounted the user's add-on disk and the add-on's image from it.
   #
   # x86_64 only. The arm64 image cannot be booted this way in CI: the only ARM64 Windows runner,
-  # windows-11-arm, has no hypervisor, so no isolation compartment can be made there, and no
-  # arm64 kernel that is a program of the host is built yet.
+  # windows-11-arm, has no hypervisor, so no isolation compartment can be made there. The boot
+  # on Linux below, which needs none, boots the arm64 image.
   kernel-boot:
     name: Boot the image on the kernel process (windows-latest, Android ${{ matrix.android }}, x86_64)
     needs: [image, boot-image, hosted-kernel]
@@ -1459,7 +1372,13 @@ jobs:
           name: hosted-kernel
           path: .scratch/kernel-boot/kernel
 
-      # Android 17's image is the boot-image job's, under the name the crosvm boot checks use.
+      - name: Download the program that crashes with many threads
+        uses: actions/download-artifact@v4
+        with:
+          name: guest-crash-probe
+          path: .scratch/kernel-boot/crash-probe
+
+      # Android 17's image is the boot-image job's, under a name of its own.
       - name: Download the image
         uses: actions/download-artifact@v4
         with:
@@ -1483,7 +1402,7 @@ jobs:
           read -r run artifact <<< "$found"
           echo "the renderer comes from Graphics test run $run (artifact $artifact)"
           mkdir -p .scratch/host-gfxstream
-          curl -sSfL -H "Authorization: Bearer $GH_TOKEN" -o .scratch/host-gfxstream.zip \
+          curl -sSfL --retry 5 --retry-all-errors -H "Authorization: Bearer $GH_TOKEN" -o .scratch/host-gfxstream.zip \
             "https://api.github.com/repos/${{ github.repository }}/actions/artifacts/$artifact/zip"
           # Git Bash on windows-latest has no unzip; PowerShell's Expand-Archive is always there.
           pwsh -NoProfile -Command "\$ErrorActionPreference = 'Stop'; Expand-Archive -Force -LiteralPath .scratch/host-gfxstream.zip -DestinationPath .scratch/host-gfxstream"
@@ -1542,6 +1461,9 @@ jobs:
       - name: Download an add-on to install
         run: .github/scripts/translator/download-package.sh "android${{ matrix.android }}" .scratch/kernel-boot/addon
 
+      - name: Make an app to install
+        run: .github/scripts/apk/make-test-apks.sh .scratch/kernel-boot/apps
+
       - name: Boot Android ${{ matrix.android }} on the kernel process, open an app's window and boot with an add-on
         shell: pwsh
         timeout-minutes: 60
@@ -1556,6 +1478,8 @@ jobs:
             -Programs "$scratch\programs" `
             -Image $env:KERNEL_BOOT_IMAGE `
             -Addon "$scratch\addon" `
+            -App "$scratch\apps\notes.apk" `
+            -CrashProbe "$scratch\crash-probe" `
             -Work "$scratch\work"
           exit $LASTEXITCODE
 
@@ -1586,345 +1510,212 @@ jobs:
             .scratch/kernel-boot/kernel/vmlinux
           if-no-files-found: ignore
 
-  # The image booted under crosvm by the service, once per check, each on a runner of its own
-  # and all at once. Each check runs even when another failed, so one failure does not hide
-  # the others; the workflow still fails.
+  # The same on Linux: the service as the package installs it (root with its unit's capabilities, in
+  # its AppArmor profile), and the kernel in a container as the runner's user. No hypervisor is
+  # needed, so each processor's image boots on a runner of that processor.
   #
-  # widgets: the digital clock widget placed through the local API. Its pictures must reach the
-  # client, show something and change as the clock ticks, and the guest log must not say a
-  # widget failed to draw. Then the widget probe's widgets, which need a setup: each setup must
-  # open as the probe's own focused task window, a finished one places its widget, a canceled
-  # one does not, one that finishes at once places it, and an optional one is skipped.
+  # The Android 17 x86_64 runner goes on with the checks of what an app and a user see, which share
+  # three more starts of it (check-android.sh says which start serves which check), and need no
+  # runner of their own:
   #
-  # system_screens: Settings opened in a window 800 dp tall and one 520 dp tall and read
-  # through adb in developer mode: its view hierarchy and the screen. The home page's large
-  # title must open expanded in the tall window and fold when the list scrolls, and open folded
-  # in the short one, and the rows of a Settings list must be grouped in rounded cards on the
-  # screen.
+  # system screens: Settings opened in a window 800 dp tall and one 520 dp tall and read through adb:
+  # its view hierarchy and the screen. The home page's large title must open expanded in the tall
+  # window and fold when the list scrolls, and open folded in the short one, and the rows of a
+  # Settings list must be grouped in rounded cards. adbd runs only while developer mode is on.
   #
-  # media: SELinux enforcing, and an ordinary app (the media probe) installed through adb. In
-  # its own process it must play sound through a streaming and a static track, which share
-  # memory with the audio server, and encode a second of H.264 and AAC and decode each with
-  # every decoder the guest lists, and the guest log must show no denial of a media service's
-  # shared memory.
+  # widgets: the digital clock widget placed through the local API must draw and tick, and the widget
+  # probe's widgets, which need a setup, are placed as each setup's answer says.
   #
-  # root: the same probe, SELinux enforcing, three boots. With root elevation on and the probe
-  # set to ask, su is visible to it; a refused call fails once and the approval request names
-  # the app, its icon and the command; an unanswered call times out after about a minute; an
-  # approved one runs as uid 0, and the next call within the grace runs without asking again.
-  # With root elevation off, su is absent at every path for every way of looking and the
-  # helper is not running. The kernel's su guard is in the kernel the boot-kernel job built.
+  # media: an ordinary app (the media probe) plays sound and encodes and decodes with every decoder
+  # the guest lists, with SELinux enforcing. The kernel's program has a decoder of its own for it
+  # (dsx-process/pattern-video), as the runner has no GPU. The app trusts a root certificate the
+  # host added, sees Widevine only while it is installed, and gets root only as the user answers.
   #
-  # overlays: SELinux enforcing, two boots. First with the image's default ARM translator: the
-  # package must be mounted, each part of it bound onto its own empty place (nothing on
-  # /system/bin, /system/lib64 or /system/etc), binfmt_misc mounted, a small ARM64 program for
-  # each of the package's rules running through the translator (the shell may not read
-  # binfmt_misc, so a program that runs is what proves its rule registered), the bridge where
-  # the zygote loads it, and arm64-v8a offered. Then with a small
-  # Google apps build, installed through the local API from a mirror in the check's folder:
-  # after Android starts again the image must be mounted and laid over each folder of /product
-  # and /system_ext it fills, never a partition's root. Both images must be mounted straight
-  # from their files with directio, with no loop device behind them. Google Play services must
-  # be the framework's device configurator, the compile of the Google apps without an app image
-  # must end with the app image format restored, and no alarm may fire as a storm. In neither
-  # boot may init log a failed command of the scripts, a denial of a mount or of the
-  # translator, or overlayfs a failure.
+  # names: a name only the host's resolver knows resolves in Android, and an app that asks a DNS
+  # server of its own choosing gets the host's answer.
   #
-  # idle reclaim: a measurement, which fails when it cannot measure and when an alarm fired as
-  # a storm (Play services' flag sync retried every second while it could not write
-  # DeviceConfig). LiteGapps' own build
-  # is downloaded into the mirror (the small one stands in, with a warning, when LiteGapps
-  # cannot be reached) and installed, Android starts again with no app window, and a sampler in
-  # the guest looks once a second for five minutes: how often the idle reclaim and the trim
-  # run, the kernel time init spends in each, the guest's processor time, the refaults and
-  # reads around each run, and which processes faulted file pages in between. The report goes
-  # to the job summary and the artifact, with the raw samples and the guest log.
+  # /data: it shows the host volume, and writes stop at the host's room without a kernel error.
   #
-  # graphics: the host renderer on Mesa's software Vulkan driver. hello-gl2 (OpenGL ES through
-  # ANGLE) and hello-vulkan are installed through the local API and opened in task windows,
-  # whose pictures must show each app's triangle on its fading grey background, neither app may
-  # be relaunched after it opens (Android starts at the density its window asks for), and the fixed
-  # Vulkan CTS subset runs, each case with its own result. The two share one boot; the CTS
-  # takes most of the step.
-  boot-check:
-    name: ${{ matrix.check }} (ubuntu-latest, Android 17, x86_64)
-    needs: [boot-image, boot-checks, graphics-test-apps, boot-kernel]
-    runs-on: ubuntu-latest
-    timeout-minutes: 50
+  # overlays: the default ARM translator is laid over the system and runs an ARM app, and so are the
+  # Google apps, installed through the local API from a mirror; init logs no failed command, denial
+  # or overlayfs failure, and no alarm fires as a storm.
+  #
+  # graphics: with the renderer on Mesa's software Vulkan driver, hello-gl2 (OpenGL ES through ANGLE)
+  # and hello-vulkan draw in task windows without a relaunch, and the fixed Vulkan CTS subset runs.
+  #
+  # resize: Settings resized across Android's size classes while a host accessibility client watches
+  # it: each new size must reach the agent at once and its frame come within the runner's budget.
+  #
+  # The measurements, with LiteGapps' own build: what Android does in five idle minutes, and the
+  # memory with one app window open and once it closed. Their reports go on the job's page.
+  kernel-boot-linux:
+    name: Boot the image on the kernel process (${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}, Android ${{ matrix.android }}, ${{ matrix.arch }})
+    needs: [image, boot-image, hosted-kernel, hosted-kernel-arm64, graphics-test-apps]
+    if: ${{ !cancelled() && (needs.hosted-kernel.result == 'success' || needs.hosted-kernel-arm64.result == 'success') }}
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
+    # The checks take the longest of it.
+    timeout-minutes: ${{ matrix.android == '17' && matrix.arch == 'x86_64' && 330 || 120 }}
+    permissions:
+      contents: read
+      # Finds the Translator build run that has the add-on.
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      # Whether the checks run on this image.
+      CHECKED: ${{ matrix.android == '17' && matrix.arch == 'x86_64' }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - check: Place a widget on the booted image
-            test: widgets
-            timeout: 15
-            keep: Keep the widget boot check's logs
-            artifact: widget-boot-logs
-            logs: |
-              /tmp/widget-test-*/hostd.log
-              /tmp/widget-test-*/compositor.log
-              /tmp/widget-test-*/devices.log
-              /tmp/widget-test-*/guest.log
-              /tmp/widget-test-*/first.png
-              ~/.local/share/dsa/**/*.log
-          - check: Check Android's system screens on the booted image
-            test: system_screens
-            timeout: 14
-            keep: Keep the system screens' captures
-            artifact: system-screens-captures
-            logs: |
-              /tmp/screens-test-*/*.png
-              /tmp/screens-test-*/*.xml
-              /tmp/screens-test-*/*.log
-          - check: Play sound and run codecs in an app on the booted image
-            test: media
-            timeout: 18
-            keep: Keep the media check's logs
-            artifact: media-check-logs
-            # The root check, the root certificate check and the Widevine check boot on runners
-            # of their own, below.
-            filter: --skip fr35_an_app_needs_approval_and_su_is_hidden_when_disabled --skip fr28_ --skip fr37_widevine_is_offered_only_when_installed
-            logs: |
-              .scratch/media-*/*.log
-              .scratch/media-*/*.txt
-          - check: Approve and refuse root for an app on the booted image
-            test: media
-            timeout: 23
-            keep: Keep the root check's logs
-            artifact: root-check-logs
-            filter: fr35_
-            logs: |
-              .scratch/root-*/*.log
-              .scratch/root-*/*.txt
-              ~/.local/share/dsa/logs/android-console.log*
-          - check: Trust a root certificate the host added in an app on the booted image
-            test: media
-            timeout: 18
-            keep: Keep the root certificate check's logs
-            artifact: root-certificate-check-logs
-            filter: fr28_
-            logs: |
-              .scratch/certs-*/*.log
-              .scratch/certs-*/*.txt
-              ~/.local/share/dsa/logs/android-console.log*
-          - check: Offer Widevine to an app only while it is installed on the booted image
-            test: media
-            timeout: 27
-            keep: Keep the Widevine check's logs
-            artifact: widevine-check-logs
-            filter: fr37_widevine_is_offered_only_when_installed
-            logs: |
-              .scratch/drm-*/*.log
-              .scratch/drm-*/*.txt
-              ~/.local/share/dsa/logs/android-console.log*
-          - check: Resolve a name only the host knows on the booted image
-            test: dns
-            timeout: 14
-            keep: Keep the DNS check's logs
-            artifact: dns-check-logs
-            logs: |
-              /tmp/dns-test-*/*.log
-              ~/.local/share/dsa/logs/android-console.log*
-          # /data in the host's room: with a Windows host's numbers, the small file system laid
-          # on a new disk shows the host volume, grows as writes and small files fill it and as
-          # an allocation outgrows it, keeps its reserved blocks, and stops every write at the
-          # room without a kernel error; a second boot without the numbers shows Android's own
-          # /data.
-          - check: Grow /data within the host's room on the booted image
-            test: disk
-            timeout: 35
-            keep: Keep the /data check's logs
-            artifact: data-check-logs
-            logs: |
-              /tmp/disk-test-*/*.log
-              ~/.local/share/dsa/logs/android-console.log*
-          - check: Run the Vulkan CTS subset and the graphics test apps on the booted image
-            test: graphics
-            timeout: 28
-            keep: Keep the graphics check's results
-            artifact: graphics-check-results
-            logs: |
-              /tmp/graphics-test-*/cts/
-              /tmp/graphics-test-*/*.png
-              /tmp/graphics-test-*/*.log
-              /tmp/graphics-test-*/vkjson.json
-          # Settings resized at sizes across Android's size classes while a host accessibility
-          # client watches it, as on a desktop: each new size must reach the agent at once and
-          # its frame must come within the runner's budget.
-          - check: Resize a real app's window on the booted image
-            test: resize
-            timeout: 18
-            keep: Keep the resize check's measurement
-            artifact: resize-check-measurement
-            summary: /tmp/resize-test-*/resize.md
-            logs: |
-              /tmp/resize-test-*/*.log
-              /tmp/resize-test-*/resize.md
-          - check: Lay the ARM translator and Google Play over the booted system
-            test: overlays
-            timeout: 18
-            keep: Keep the overlay check's logs
-            artifact: overlay-check-logs
-            # The idle reclaim and memory measurements boot on runners of their own, below.
-            filter: --skip nfr3_the_idle_reclaim_with_google_apps_is_measured --skip nfr1_the_memory_with_google_play_and_one_app_window_is_measured --skip nfr1_nfr2_the_direct_mapped_disks_are_measured_against_the_cached_ones
-            logs: |
-              /tmp/overlays-test-*/*.log
-              /tmp/overlays-test-*/*.txt
-          - check: Measure the idle reclaim with Google Play on the booted image
-            test: overlays
-            timeout: 25
-            keep: Keep the idle reclaim measurement
-            artifact: idle-reclaim-measurement
-            filter: nfr3_the_idle_reclaim_with_google_apps_is_measured
-            summary: /tmp/overlays-test-*/idle-reclaim.md
-            logs: |
-              /tmp/overlays-test-*/*.log
-              /tmp/overlays-test-*/idle-reclaim*
-              /tmp/overlays-test-*/google-play-mounts.txt
-          # Every release shows its memory with Google Play and one app window; the check fails
-          # only on a large regression against the recorded baseline.
-          - check: Measure the memory with Google Play and one app window on the booted image
-            test: overlays
-            timeout: 34
-            keep: Keep the memory measurement
-            artifact: memory-measurement
-            filter: nfr1_the_memory_with_google_play_and_one_app_window_is_measured
-            summary: /tmp/overlays-test-*/memory.md
-            logs: |
-              /tmp/overlays-test-*/*.log
-              /tmp/overlays-test-*/memory*
-              /tmp/overlays-test-*/google-play-mounts.txt
-          # The host's direct-mapped mode (off by default) against the cached disks: the image
-          # as it is published, whose uncompressed system disk the service makes, checks and
-          # maps on virtio-pmem with DAX, and then the image's disks on virtio-blk, with Google
-          # Play and one app window each time. The guest's page cache and the VM's memory of both
-          # go on the job's page.
-          - check: Measure the direct-mapped read-only disks against the cached ones on the booted image
-            test: overlays
-            timeout: 55
-            keep: Keep the direct-mapped measurement
-            artifact: direct-mapped-measurement
-            filter: nfr1_nfr2_the_direct_mapped_disks_are_measured_against_the_cached_ones
-            summary: /tmp/overlays-test-*/direct-mapped.md
-            logs: |
-              /tmp/overlays-test-*/*.log
-              /tmp/overlays-test-*/direct-mapped*
-              /tmp/overlays-test-*/cached*
-              /tmp/overlays-test-*/google-play-mounts.txt
+        android: ${{ fromJSON(github.event_name == 'workflow_dispatch' && (inputs.android == 'all' && '["17", "16"]' || format('["{0}"]', inputs.android)) || '["17", "16"]') }}
+        arch: [x86_64, arm64]
     steps:
       - uses: actions/checkout@v4
 
-      - name: Download the VM programs
+      - name: Keep gfxstream's renderer between runs
+        uses: actions/cache@v4
+        with:
+          path: .scratch/renderer
+          key: linux-renderer-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('dsx/hal/graphics/renderer/**', 'patches/**', '.github/scripts/graphics/build-linux-renderer.sh') }}
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+
+      - name: Build gfxstream's renderer
+        run: bash .github/scripts/graphics/build-linux-renderer.sh .scratch/renderer
+
+      - name: Keep the Rust build between runs
+        uses: Swatinem/rust-cache@v2.9.3
+        with:
+          workspaces: subsystems/dsa -> target
+          key: kernel-boot-linux
+          save-if: ${{ github.ref == 'refs/heads/develop' }}
+
+      - name: Download the kernel
         uses: actions/download-artifact@v4
         with:
-          name: boot-check-vm-programs
-          path: .scratch/vm-programs
+          name: ${{ matrix.arch == 'arm64' && 'hosted-kernel-arm64' || 'hosted-kernel' }}
+          path: .scratch/kernel-boot/kernel
 
-      # Where the package puts them, so the package's AppArmor profile lets crosvm and passt
-      # make their sandboxes' user namespaces, as on an installed system.
-      - name: Install the VM programs as the package does
-        run: |
-          sudo install -d /usr/lib/dsa/bin
-          sudo install -m 0755 .scratch/vm-programs/crosvm .scratch/vm-programs/passt /usr/lib/dsa/bin/
-          sudo install -m 0644 subsystems/dsa/host/platform/linux/packaging/apparmor/dsa-vm /etc/apparmor.d/dsa-vm
-          sudo apparmor_parser -r -W /etc/apparmor.d/dsa-vm
-          echo "DSA_CROSVM=/usr/lib/dsa/bin/crosvm" >> "$GITHUB_ENV"
+      - name: Download the program that crashes with many threads
+        uses: actions/download-artifact@v4
+        with:
+          name: guest-crash-probe${{ matrix.arch == 'arm64' && '-arm64' || '' }}
+          path: .scratch/kernel-boot/crash-probe
 
-      - name: Load KVM and vhost-vsock
-        run: |
-          sudo modprobe vhost_vsock
-          sudo chmod 666 /dev/kvm /dev/vhost-vsock
-          ls -l /dev/kvm /dev/vhost-vsock
-
-      # Out of Cargo's target folder: the image is never kept where rust-cache cleans.
       - name: Download the image
         uses: actions/download-artifact@v4
         with:
-          name: boot-image
-          path: .scratch/boot-image
+          name: ${{ matrix.arch == 'arm64' && format('boot-image-android-{0}-arm64', matrix.android) || matrix.android == '17' && 'boot-image' || format('boot-image-android-{0}', matrix.android) }}
+          path: .scratch/kernel-boot/image
 
-      - name: Download the kernel built from this commit
-        uses: actions/download-artifact@v4
-        with:
-          name: boot-kernel
-          path: .scratch/boot-kernel
-
-      - name: Select the boot check image and kernel
+      - name: Read the image's verified boot key
         run: |
-          test -f .scratch/boot-kernel/bzImage || { echo "the boot-kernel job left no bzImage"; exit 1; }
-          echo "DSA_WIDGET_TEST_KERNEL=$PWD/.scratch/boot-kernel/bzImage" >> "$GITHUB_ENV"
-          image="$(ls -d "$PWD"/.scratch/boot-image/*/ | head -1)"
-          test -f "$image/system.vhdx" || { echo "the downloaded image has no system.vhdx"; exit 1; }
-          ls -l "$image"
-          echo "DSA_WIDGET_TEST_IMAGE=$image" >> "$GITHUB_ENV"
+          image="$(ls -d "$PWD"/.scratch/kernel-boot/image/*/ | head -1)"
+          test -f "$image/system.vhdx" || { echo "::error::the downloaded image has no system.vhdx"; exit 1; }
+          jq -e '.direct_mapped.hosted_fstab_suffix and .direct_mapped.system_disk' "$image/image.json" \
+            || { echo "::error::image.json does not describe the kernel process's table and the host's copy of the system disk"; exit 1; }
+          echo "DSA_AVB_PUBLIC_KEY=$(cat .scratch/kernel-boot/image/avb-modulus.txt)" >> "$GITHUB_ENV"
+          echo "KERNEL_BOOT_IMAGE=$image" >> "$GITHUB_ENV"
 
-      # The host's programs go back to the paths the check was built to start them from.
-      - name: Download the boot checks
-        uses: actions/download-artifact@v4
-        with:
-          name: boot-check-programs
-          path: .scratch/boot-checks
-
-      - name: Install the boot checks
+      # The host is built with the image's key, so it verifies the image before the boot. The program
+      # of Android's processes is static: nothing of the host's C library is in one.
+      - name: Build the host's programs
+        working-directory: subsystems/dsa
         run: |
-          chmod +x .scratch/boot-checks/tests/* .scratch/boot-checks/bin/*
-          while IFS=$'\t' read -r name executable; do
-            mkdir -p "$(dirname "$executable")"
-            cp .scratch/boot-checks/bin/"$name" "$executable"
-            echo "$name: $executable"
-          done < .scratch/boot-checks/bin/programs.tsv
+          DSX_GFX_BACKEND_DIR="$GITHUB_WORKSPACE/.scratch/renderer" \
+            cargo build --release -p dsa-cli -p dsa-host-linux --features dsa-host-linux/gfxstream
+          # The media check needs a host decoder, which the runner has none of.
+          features=dsx-process/settle-dump
+          if [[ "$CHECKED" == true ]]; then features+=,dsx-process/pattern-video; fi
+          cargo build --release -p dsa-host-kernel --bin dsa-kernel --features "$features"
+          cargo rustc --release -p dsa-host-kernel --bin dsa-process --features "$features" -- -C target-feature=+crt-static
+          out="$GITHUB_WORKSPACE/.scratch/kernel-boot/programs"
+          mkdir -p "$out"
+          cp target/release/{dsa,dsa-linux-hostd,dsa-compositor,dsa-gfx,dsa-devices,dsa-kernel,dsa-process} "$out/"
 
-      # adb reads the booted image's screens and installs the media probe.
-      - name: Find adb
+      - name: Build the checks
+        if: env.CHECKED == 'true'
+        working-directory: subsystems/dsa
         run: |
-          mkdir -p .scratch
-          cp -r "${ANDROID_HOME:-/usr/local/lib/android/sdk}/platform-tools" .scratch/platform-tools
-          .scratch/platform-tools/adb version
+          DSX_GFX_BACKEND_DIR="$GITHUB_WORKSPACE/.scratch/renderer" \
+            cargo test --release -p dsa-host-linux --features gfxstream \
+            --test widgets --test system_screens --test media --test graphics --test resize --test dns --test disk --test overlays --no-run \
+            --message-format=json-render-diagnostics > "$RUNNER_TEMP/checks.json"
+          out="$GITHUB_WORKSPACE/.scratch/kernel-boot/checks"
+          mkdir -p "$out"
+          jq -r 'select(.reason == "compiler-artifact" and .executable != null and (.target.kind | index("test")) and .profile.test)
+                 | "\(.target.name)\t\(.executable)"' "$RUNNER_TEMP/checks.json" | sort -u |
+            while IFS=$'\t' read -r name executable; do
+              cp "$executable" "$out/$name"
+            done
+
+      - name: Install a headless Wayland compositor, a keyring and a software Vulkan driver
+        timeout-minutes: 20
+        run: |
+          echo 'man-db man-db/auto-update boolean false' | sudo debconf-set-selections
+          bash "$GITHUB_WORKSPACE/.github/scripts/ci/apt-update.sh"
+          for try in 1 2 3; do
+            timeout 300 sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+              weston libxkbcommon0 mesa-vulkan-drivers libvulkan1 dbus-user-session gnome-keyring \
+              libglib2.0-bin && break
+            test "$try" -lt 3 || exit 1
+            # A runner's nearest mirror can be too slow to finish in time; the next one is asked.
+            sudo sed -i '/azure\.archive\.ubuntu\.com/d' /etc/apt/apt-mirrors.txt 2>/dev/null || true
+          done
+
+      # GitHub's ARM64 runner has no Android SDK, and Google makes no adb for ARM64 Linux, so the
+      # distribution's is used there. The x86_64 runner has the SDK's.
+      - name: Install the distribution's adb
+        if: matrix.arch == 'arm64'
+        timeout-minutes: 10
+        run: |
+          timeout 300 sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends adb
+          echo "DSA_ADB=/usr/bin/adb" >> "$GITHUB_ENV"
+
+      # Only an x86_64 Android has one to install: an arm64 one runs arm64 apps itself.
+      - name: Download an add-on to install
+        if: matrix.arch == 'x86_64'
+        run: .github/scripts/translator/download-package.sh "android${{ matrix.android }}" .scratch/kernel-boot/addon
 
       - name: Download the media probe
-        if: matrix.test == 'media'
+        if: env.CHECKED == 'true'
         uses: actions/download-artifact@v4
         with:
           name: guest-media-probe
           path: .scratch/media-probe
 
       - name: Download the widget probe
-        if: matrix.test == 'widgets'
+        if: env.CHECKED == 'true'
         uses: actions/download-artifact@v4
         with:
           name: guest-widget-probe
           path: .scratch/widget-probe
 
       - name: Download the ARM probe
-        if: matrix.test == 'overlays'
+        if: env.CHECKED == 'true'
         uses: actions/download-artifact@v4
         with:
           name: guest-arm-probe
           path: .scratch/arm-probe
 
       - name: Download the Play services probe
-        if: matrix.test == 'overlays'
+        if: env.CHECKED == 'true'
         uses: actions/download-artifact@v4
         with:
           name: guest-gms-probe
           path: .scratch/gms-probe
 
       - name: Download the graphics test apps
-        if: matrix.test == 'graphics'
+        if: env.CHECKED == 'true'
         uses: actions/download-artifact@v4
         with:
           name: image-graphics-test-apps
           path: .scratch/graphics-test-apps
 
-      # verify.py fetches and runs the Vulkan CTS through uv.
-      - name: Set up uv
-        if: matrix.test == 'graphics'
-        uses: astral-sh/setup-uv@v5
-
       # Only the CTS APK, which verify.py pins by size and checksum; the mustpass lists it
       # reads are small and fetched again, so a new pin never meets an old list.
       - name: Keep the Vulkan CTS between runs
-        if: matrix.test == 'graphics'
+        if: env.CHECKED == 'true'
         uses: actions/cache@v4
         with:
           path: .scratch/graphics-verify/com.drawelements.deqp.apk
@@ -1932,88 +1723,57 @@ jobs:
           restore-keys: vk-cts-apk-
 
       - name: Fetch the Vulkan CTS and expand the subset
-        if: matrix.test == 'graphics'
+        if: env.CHECKED == 'true'
         run: uv run subsystems/dsa/graphics/verify/verify.py fetch-cts
 
-      # Android's renderer runs in the window manager (dsa-compositor), which needs a desktop
-      # session: a headless Wayland compositor stands in for it, with Mesa's software Vulkan
-      # driver in place of a GPU.
-      - name: Install a headless Wayland compositor and a software Vulkan driver
-        timeout-minutes: 20
+      - name: Boot Android ${{ matrix.android }} on the kernel process, open an app's window and boot again
+        id: boot
+        timeout-minutes: 60
         run: |
-          echo 'man-db man-db/auto-update boolean false' | sudo debconf-set-selections
-          bash "$GITHUB_WORKSPACE/.github/scripts/ci/apt-update.sh"
-          for try in 1 2 3; do
-            timeout 300 sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-              weston libxkbcommon0 mesa-vulkan-drivers libvulkan1 dbus-daemon && break
-            test "$try" -lt 3 || exit 1
-            # A runner's nearest mirror can be too slow to finish in time; the next one is asked.
-            sudo sed -i '/azure\.archive\.ubuntu\.com/d' /etc/apt/apt-mirrors.txt 2>/dev/null || true
-          done
+          # Lavapipe is the only Vulkan driver on the runner; naming it keeps it so.
+          icd="$(ls /usr/share/vulkan/icd.d/lvp_icd*.json | head -n 1)"
+          export VK_ICD_FILENAMES="$icd" VK_DRIVER_FILES="$icd"
+          # adb runs for the first time once Android does, and makes its key then.
+          "${DSA_ADB:-${ANDROID_HOME:-/usr/local/lib/android/sdk}/platform-tools/adb}" kill-server || true
+          rm -f ~/.android/adbkey ~/.android/adbkey.pub
+          bash .github/scripts/kernel-boot/boot-android.sh \
+            --kernel .scratch/kernel-boot/kernel/vmlinux --programs .scratch/kernel-boot/programs \
+            --image "$KERNEL_BOOT_IMAGE" --crash-probe .scratch/kernel-boot/crash-probe ${{ matrix.arch == 'x86_64' && '--addon .scratch/kernel-boot/addon' || '' }} --logs .scratch/kernel-boot/logs
 
-      # Cargo runs a check from its package's folder, so the check runs from there too. A check
-      # that finds no crosvm or image says it was skipped and passes; here that is a failure.
-      - name: ${{ matrix.check }}
-        timeout-minutes: ${{ matrix.timeout }}
-        working-directory: subsystems/dsa/host/platform/linux
+      # Also when the boot above failed, so that one failure does not hide the others.
+      - name: Check what apps and the user see of Android ${{ matrix.android }}
+        if: ${{ !cancelled() && env.CHECKED == 'true' && steps.boot.outcome != 'skipped' }}
+        timeout-minutes: 220
         run: |
-          # The service finds the user's session in /run/user/<uid>, as on a desktop.
-          export XDG_RUNTIME_DIR="/run/user/$(id -u)"
-          sudo mkdir -p "$XDG_RUNTIME_DIR"
-          sudo chown "$(id -u):$(id -g)" "$XDG_RUNTIME_DIR"
-          chmod 0700 "$XDG_RUNTIME_DIR"
-          # A session bus at the place a desktop has it.
-          dbus-daemon --session --address="unix:path=$XDG_RUNTIME_DIR/bus" --fork
-          export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
-          weston --backend=headless --socket=wayland-dsa --idle-time=0 --width=1920 --height=1080 &
-          for _ in $(seq 50); do
-            [[ -S "$XDG_RUNTIME_DIR/wayland-dsa" ]] && break
-            sleep 0.2
-          done
-          export WAYLAND_DISPLAY=wayland-dsa
-          export DSA_ADB="$GITHUB_WORKSPACE/.scratch/platform-tools/adb"
-          # adb makes its key the first time it runs. The service gives Android the key it finds
-          # when Android starts, and adbd accepts no other, so the key is made before that.
-          "$DSA_ADB" start-server
-          if [[ "${{ matrix.test }}" == media ]]; then
-            export DSA_MEDIA_PROBE="$GITHUB_WORKSPACE/.scratch/media-probe/dsa-media-probe.apk"
-          fi
-          if [[ "${{ matrix.test }}" == widgets ]]; then
-            export DSA_WIDGET_PROBE="$GITHUB_WORKSPACE/.scratch/widget-probe/dsa-widget-probe.apk"
-          fi
-          if [[ "${{ matrix.test }}" == overlays ]]; then
-            export DSA_ARM_PROBE="$GITHUB_WORKSPACE/.scratch/arm-probe/dsa-arm-probe.apk"
-            export DSA_GMS_PROBE="$GITHUB_WORKSPACE/.scratch/gms-probe/dsa-gms-probe.apk"
-          fi
-          if [[ "${{ matrix.test }}" == graphics || "${{ matrix.test }}" == resize ]]; then
-            # Lavapipe is the only Vulkan driver on the runner; naming it keeps it so.
-            icd="$(ls /usr/share/vulkan/icd.d/lvp_icd*.json | head -n 1)"
-            export VK_ICD_FILENAMES="$icd" VK_DRIVER_FILES="$icd"
-            export DSA_GRAPHICS_TEST_APPS="$GITHUB_WORKSPACE/.scratch/graphics-test-apps"
-          fi
-          set -o pipefail
-          "$GITHUB_WORKSPACE/.scratch/boot-checks/tests/${{ matrix.test }}" --nocapture --test-threads 1 ${{ matrix.filter }} 2>&1 |
-            tee "$RUNNER_TEMP/check.log"
-          if grep -q 'skipped: DSA_' "$RUNNER_TEMP/check.log"; then
-            echo "::error::the ${{ matrix.test }} boot check found nothing to boot and skipped"
-            exit 1
-          fi
+          icd="$(ls /usr/share/vulkan/icd.d/lvp_icd*.json | head -n 1)"
+          export VK_ICD_FILENAMES="$icd" VK_DRIVER_FILES="$icd"
+          export DSA_ADB="${ANDROID_HOME:-/usr/local/lib/android/sdk}/platform-tools/adb"
+          export DSA_MEDIA_PROBE="$GITHUB_WORKSPACE/.scratch/media-probe/dsa-media-probe.apk"
+          export DSA_WIDGET_PROBE="$GITHUB_WORKSPACE/.scratch/widget-probe/dsa-widget-probe.apk"
+          export DSA_ARM_PROBE="$GITHUB_WORKSPACE/.scratch/arm-probe/dsa-arm-probe.apk"
+          export DSA_GMS_PROBE="$GITHUB_WORKSPACE/.scratch/gms-probe/dsa-gms-probe.apk"
+          export DSA_GRAPHICS_TEST_APPS="$GITHUB_WORKSPACE/.scratch/graphics-test-apps"
+          bash .github/scripts/kernel-boot/check-android.sh \
+            --kernel .scratch/kernel-boot/kernel/vmlinux --programs .scratch/kernel-boot/programs \
+            --image "$KERNEL_BOOT_IMAGE" --tests .scratch/kernel-boot/checks \
+            --work .scratch/kernel-boot/checks-work --logs .scratch/kernel-boot/check-logs
 
-      # A measurement's report goes on the job's page as well as into its artifact.
-      - name: Write the measurement to the job summary
-        if: always() && matrix.summary
-        run: |
-          for report in ${{ matrix.summary }}; do
-            if [[ -f "$report" ]]; then
-              cat "$report" >> "$GITHUB_STEP_SUMMARY"
-            fi
-          done
+      - name: Keep the checks' logs, pictures and measurements
+        if: ${{ always() && env.CHECKED == 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-check-logs
+          path: .scratch/kernel-boot/check-logs/
+          include-hidden-files: true
+          if-no-files-found: ignore
 
-      - name: ${{ matrix.keep }}
+      # Also of a boot that passed: the picture of the desktop is among them.
+      - name: Keep the kernel's console log, Android's log and the desktop's picture
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.artifact }}
-          path: ${{ matrix.logs }}
+          name: kernel-boot-linux-logs-android-${{ matrix.android }}-${{ matrix.arch }}
+          path: |
+            .scratch/kernel-boot/logs/
           include-hidden-files: true
           if-no-files-found: ignore

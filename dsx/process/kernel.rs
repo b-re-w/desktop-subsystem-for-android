@@ -1,7 +1,7 @@
 //! How the kernel's process starts a guest process and reaches it.
 //!
 //! What is the same on every host is here: the process's control channel ([`Control`]), and how
-//! a thread is asked for a socket ([`ask_socket`]). How a host starts the
+//! what a thread says that was asked for a socket is taken ([`socket_in`]). How a host starts the
 //! process and hands it what it shares with the kernel's process is in that host's file: on
 //! Windows, `kernel.mingw.rs`, with `Guest`; on Linux, `kernel.linux.rs`.
 //!
@@ -33,25 +33,57 @@ pub use host::*;
 
 #[cfg(windows)]
 use crate::child::Child;
+use dsx_kernel::waits::{noted, Wait};
 use dsx_syscall::channel::Socket;
 use dsx_syscall::{Channel, Reply, Request};
-use std::io::Result;
+use std::collections::VecDeque;
+use std::io::{Error, ErrorKind, Result};
 #[cfg(not(windows))]
 use std::process::Child;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+
+/// What is called whenever a guest process rings its bell or ends ([`crate::guests::Host::on_asked`]).
+pub type Asked = Arc<OnceLock<Box<dyn Fn() + Send + Sync>>>;
 
 fn locked<T>(it: &Mutex<T>) -> MutexGuard<'_, T> {
     it.lock().unwrap_or_else(|held| held.into_inner())
 }
 
-/// Ends the guest process `child`, which did what no host process of a guest does, and says so.
-/// Its channels close then, as they do when it ends by itself. This waits for nothing.
-pub(crate) fn end(child: &Mutex<Child>) {
+/// What a process that is told `reply` has to do before it says something again.
+pub(crate) fn wait_of(reply: &Reply) -> Wait {
+    match reply {
+        Reply::Return(_) | Reply::Resume | Reply::SetFrame(_) | Reply::Pass(_) => Wait::Code,
+        Reply::End | Reply::Exit(_) => Wait::Code,
+        Reply::Apply => Wait::Changes,
+        Reply::Renew { .. } => Wait::Program,
+        Reply::WantFrame => Wait::Registers,
+        Reply::WantExtended { .. } | Reply::SetExtended { .. } => Wait::State,
+        Reply::WantState | Reply::SetState { .. } => Wait::State,
+        Reply::SetDebug(_) | Reply::SetDebugPairs(_) => Wait::Breakpoints,
+        Reply::SetKeys { .. } => Wait::Keys,
+        Reply::Word { .. } => Wait::Word,
+        Reply::Host(_) | Reply::Wait { .. } => Wait::Call,
+        Reply::TakeDescriptor { .. } | Reply::Narrow { .. } => Wait::Call,
+        Reply::Spawn(_) => Wait::Thread,
+        Reply::Release(_) => Wait::Pages,
+        Reply::Socket(_) => Wait::Socket,
+        Reply::Names(_) => Wait::Names,
+        Reply::Proxy(_) => Wait::Proxy,
+        Reply::Files(_) | Reply::LetGo(_) => Wait::Files,
+    }
+}
+
+/// Ends the guest process `child`, which did what no host process of a guest does, or gave no word for
+/// long, and says so with `why`: what it was asked, and what came. Its channels close then, as they do
+/// when it ends by itself. This waits for nothing.
+pub(crate) fn end(child: &Mutex<Child>, why: &str) {
     let mut child = locked(child);
     let number = child.id();
     // It fails, or does nothing, for a process that has ended.
     let _ = child.kill();
-    eprintln!("the host process {number} of a guest process did what it was not asked, and ends");
+    eprintln!(
+        "the host process {number} of a guest process did not do as it was asked, and is ended: {why}"
+    );
 }
 
 /// Ends the guest process `child`, which the kernel is done with. The host returns from it once
@@ -62,8 +94,8 @@ pub(crate) fn over(child: &Mutex<Child>) {
 }
 
 /// A guest process's control channel: one thread of the process waits on it, apart from the
-/// guest's threads. It starts a thread, applies the queued changes, or starts what answers
-/// names, when the kernel's side asks. One caller at a time.
+/// guest's threads. It starts a thread, applies the queued changes, makes a socket, or starts what
+/// answers names, when the kernel's side asks. One caller at a time.
 ///
 /// The process is asked here and not on a channel of one of its threads: those belong to
 /// whoever runs that thread, and with more than one processor another one may be running it
@@ -73,14 +105,97 @@ pub(crate) fn over(child: &Mutex<Child>) {
 pub struct Control {
     channel: Mutex<Arc<Channel>>,
     child: Arc<Mutex<Child>>,
+    /// The process's number on the host.
+    process: u32,
+}
+
+/// What is asked on a control by nobody who waits. It gets an error when nobody can ask.
+type Job = Box<dyn FnOnce(Result<&Control>) + Send>;
+
+#[derive(Default)]
+struct Jobs {
+    waiting: VecDeque<Job>,
+    /// A thread asks for them, one after the other.
+    going: bool,
+}
+
+/// The control of a process that the kernel's side has. When it lets go of the process, the channel
+/// is closed, so whoever waits for an answer there goes on.
+pub struct Controls {
+    channel: Arc<Channel>,
+    control: Arc<Control>,
+    jobs: Arc<Mutex<Jobs>>,
+}
+
+impl std::ops::Deref for Controls {
+    type Target = Control;
+
+    fn deref(&self) -> &Control {
+        &self.control
+    }
+}
+
+impl Drop for Controls {
+    fn drop(&mut self) {
+        self.channel.close();
+    }
+}
+
+impl Controls {
+    /// As [`Control::new`].
+    pub fn new(channel: Arc<Channel>, child: Arc<Mutex<Child>>) -> Self {
+        Self {
+            channel: channel.clone(),
+            control: Arc::new(Control::new(channel, child)),
+            jobs: Arc::default(),
+        }
+    }
+
+    /// Whether the process may still be asked.
+    pub fn is_there(&self) -> bool {
+        !self.channel.closed()
+    }
+
+    /// Has `job` ask once those before it did, and does not wait for it. It is called once, also when
+    /// the process is gone. A thread waits for the process as long as there is something to ask,
+    /// and is not there otherwise.
+    pub fn later(&self, job: impl FnOnce(Result<&Control>) + Send + 'static) {
+        {
+            let mut jobs = locked(&self.jobs);
+            jobs.waiting.push_back(Box::new(job));
+            if std::mem::replace(&mut jobs.going, true) {
+                return;
+            }
+        }
+        let (control, jobs) = (self.control.clone(), self.jobs.clone());
+        let next = |jobs: &Mutex<Jobs>| {
+            let mut jobs = locked(jobs);
+            let next = jobs.waiting.pop_front();
+            jobs.going = next.is_some();
+            next
+        };
+        let asks = move || {
+            while let Some(job) = next(&jobs) {
+                job(Ok(&control));
+            }
+        };
+        let thread = std::thread::Builder::new().name("dsx-asks".into());
+        if thread.spawn(asks).is_err() {
+            while let Some(job) = next(&self.jobs) {
+                job(Err(ErrorKind::OutOfMemory.into()));
+            }
+        }
+    }
 }
 
 impl Control {
     /// The control on `channel` of the process `child`.
     pub fn new(channel: Arc<Channel>, child: Arc<Mutex<Child>>) -> Self {
+        let process = locked(&child).id();
         Self {
             channel: Mutex::new(channel),
             child,
+            process,
         }
     }
 
@@ -93,8 +208,12 @@ impl Control {
     fn said(&self, said: Option<Request>, wanted: Request) -> bool {
         match said {
             Some(said) if said == wanted => true,
-            Some(_) => {
-                end(&self.child);
+            Some(said) => {
+                let (wanted, said) = (wanted.told(), said.told());
+                end(
+                    &self.child,
+                    &format!("its control was to say {wanted}, and said {said}"),
+                );
                 false
             }
             None => false,
@@ -104,6 +223,8 @@ impl Control {
     /// Waits for the control's thread to say it waits, and gives it `reply`. `false` when the
     /// process is gone.
     pub fn ask(&self, reply: Reply) -> bool {
+        // Before the lock: a thread that is no processor may have it, and wait.
+        let _waits = noted(self.process, wait_of(&reply));
         let control = locked(&self.channel);
         if !self.says(&control, Request::Spawned) {
             return false;
@@ -114,6 +235,7 @@ impl Control {
 
     /// As [`Control::ask`], and returns once the control says it did what `reply` asks.
     fn done(&self, reply: Reply) -> bool {
+        let _waits = noted(self.process, wait_of(&reply));
         let control = locked(&self.channel);
         if !self.says(&control, Request::Spawned) {
             return false;
@@ -126,10 +248,32 @@ impl Control {
         true
     }
 
+    /// Has the control's thread make a socket, and returns what `take` makes of the process's own
+    /// handle of it, which the process closes after that. No thread of the guest has to wait for it.
+    ///
+    /// When the process is gone, or did something else, that is [`ErrorKind::BrokenPipe`], and it is
+    /// asked for nothing more.
+    pub fn make<T>(&self, kind: Socket, take: impl FnOnce(usize) -> Result<T>) -> Result<T> {
+        let _waits = noted(self.process, Wait::Socket);
+        let control = locked(&self.channel);
+        let made = (self.says(&control, Request::Spawned))
+            .then(|| control.reply(Reply::Socket(kind)))
+            .and_then(|()| made_socket(control.next(), &self.child));
+        // Without an answer there is nobody to go on.
+        let Some(made) = made else {
+            control.close();
+            return Err(ErrorKind::BrokenPipe.into());
+        };
+        let taken = made.and_then(take);
+        control.reply(Reply::Resume);
+        taken
+    }
+
     /// [`Control::settle`] that calls `note` with where the control's thread is, each time a
     /// step of it waits longer than `long`.
     #[cfg(feature = "settle-dump")]
     pub fn settle_noting(&self, long: std::time::Duration, note: &dyn Fn(&str)) -> bool {
+        let _waits = noted(self.process, Wait::Changes);
         let control = locked(&self.channel);
         let late = |step: &'static str| {
             let control = &control;
@@ -168,19 +312,24 @@ impl Control {
     }
 }
 
-/// Asks for a socket of the process's on `channel`, whose thread waits for the kernel's answer,
-/// and returns the process's own handle of it, which it closes when it has its next reply. The
-/// thread waits again then. `child`, the process, is ended when it answers anything else.
-pub fn ask_socket(channel: &Channel, kind: Socket, child: &Mutex<Child>) -> Result<usize> {
-    channel.reply(Reply::Socket(kind));
-    match channel.next() {
-        Some(Request::Socket(Ok(socket))) => Ok(socket),
-        Some(Request::Socket(Err(error))) => Err(std::io::Error::from_raw_os_error(error)),
+/// The socket of the process's that `said` names, which is what a thread said that was asked for one
+/// ([`Reply::Socket`]), or `None` when it is gone: the process's own handle of it, which it closes
+/// when it has its next reply. `child`, the process, is ended when it said anything else.
+pub fn socket_in(said: Option<Request>, child: &Mutex<Child>) -> Result<usize> {
+    made_socket(said, child).unwrap_or_else(|| Err(ErrorKind::BrokenPipe.into()))
+}
+
+/// [`socket_in`], and `None` when the process said nothing about a socket or is gone.
+fn made_socket(said: Option<Request>, child: &Mutex<Child>) -> Option<Result<usize>> {
+    match said? {
+        Request::Socket(made) => Some(made.map_err(Error::from_raw_os_error)),
         said => {
-            if said.is_some() {
-                end(child);
-            }
-            Err(std::io::ErrorKind::BrokenPipe.into())
+            let said = said.told();
+            end(
+                child,
+                &format!("it was asked for a socket, and said {said}"),
+            );
+            None
         }
     }
 }

@@ -559,6 +559,11 @@ fn serve_android(
     )))
     .map_err(|why| format!("adb's connections cannot be taken: {why}"))?;
     session.set_adb_connect(Arc::new(move |_| links.take(Duration::from_secs(5))));
+    // The user's adb key as it is when adb connects: adb may have made it since Android started.
+    session.set_adb_key({
+        let owner = sid.to_owned();
+        Arc::new(move || dsa_host_core::adb_keys::current(&crate::profile::adb_key_files(&owner)))
+    });
     // Its whole file tree, which the file view at \\dsx\Android shows.
     if let Some(files) = guest_files {
         session.set_android_files_location(dsx_files::guest_view::host::LOCATION);
@@ -805,18 +810,9 @@ fn remove_vm_leftovers(config: &HostConfig, build: &str) {
         if user.disk_in_profile {
             continue;
         }
-        for file in crate::vm_leftovers::leftovers_beside(&user.android_disk) {
-            match std::fs::remove_file(&file) {
-                Ok(()) => eprintln!(
-                    "{build}: removed {}, which only Android's VM used",
-                    file.display()
-                ),
-                Err(why) if why.kind() == std::io::ErrorKind::NotFound => {}
-                Err(why) => eprintln!(
-                    "{build}: {}, which only Android's VM used, stays: {why}",
-                    file.display()
-                ),
-            }
+        let beside = crate::vm_leftovers::leftovers_beside(&user.android_disk);
+        for note in dsa_host_core::vm_leftovers::remove(beside) {
+            eprintln!("{build}: {note}");
         }
     }
 }
@@ -1287,6 +1283,12 @@ fn serve_local_api(config: HostConfig, build: &str, stop_signal: Stop) -> Result
                 dsa_host_core::root_elevation::apply(
                     dsa_host_core::android_api::session_part(android.as_ref()),
                     factory_store.as_ref(),
+                    sid,
+                );
+                // The ports of their apps they opened at this computer's localhost.
+                dsa_host_core::localhost_ports::follow(
+                    dsa_host_core::android_api::session_part(android.as_ref()),
+                    &factory_store,
                     sid,
                 );
                 // The install policy the guest's verifier is answered by.

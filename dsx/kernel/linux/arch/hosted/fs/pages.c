@@ -207,7 +207,7 @@ static vm_fault_t give_copy(struct vm_fault *vmf, struct page *page)
 	vm_fault_t fault;
 
 	/* The host reads the page from the disk here, which can fail. */
-	if (hosted_try_copy(page_address(vmf->cow_page), page_address(page), PAGE_SIZE))
+	if (hosted_copy_mc(page_address(vmf->cow_page), page_address(page), PAGE_SIZE))
 		return VM_FAULT_SIGBUS;
 	__SetPageUptodate(vmf->cow_page);
 	fault = finish_fault(vmf);

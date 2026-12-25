@@ -779,6 +779,30 @@ static void waits_beside_a_loop(void)
 	leave(took_all < SECOND / 8 ? 2 : ANSWER);
 }
 
+/*
+ * A process that runs for a fifth of a millisecond finds that its own time went on, however short
+ * that is beside the kernel's tick.
+ */
+static void check_short_runs(void)
+{
+	word round, still = 0;
+
+	for (round = 0; round < 64; round++) {
+		word had = own_time(), from = clock_now();
+
+		while (clock_now() - from < 200000)
+			call(GETPPID, 0, 0, 0, 0, 0, 0);
+		still += own_time() == had;
+	}
+	if (still > 8) {
+		put("cost: the process's own time stood still in ");
+		put_number(still, 0);
+		put(" of 64 runs of 200 microseconds");
+		say();
+		must(-1, "the time of a short run was not counted");
+	}
+}
+
 static void loops_without_a_limit(void)
 {
 	while (own_time() < SECOND / 10)
@@ -832,6 +856,44 @@ static word rings_asked(void)
 }
 
 /*
+ * A process that computes and now and then asks the kernel for something, and one that sleeps for a
+ * moment over and over, on the same processor. Where the host runs a guest's code by itself, the
+ * processor does nothing for the first while that computes, and the other finds it at once. One late
+ * by a tick waited for the scheduler to end the first one's turn.
+ */
+static void woken_beside_a_loop(void)
+{
+	word one[2] = { 1, 0 }, wait[2] = { 0, 300000 }, at, from;
+	long loop;
+
+	must(call(SETAFFINITY, 0, sizeof(one), (long)one, 0, 0, 0), "setaffinity");
+	loop = must(call(CLONE, SIGCHLD, 0, 0, 0, 0, 0), "fork");
+	if (!loop) {
+		timer(ITIMER_REAL, 30000000, 0);
+		for (;;) {
+			from = clock_now();
+			while (clock_now() - from < 200000)
+				steps(1000);
+			call(GETPPID, 0, 0, 0, 0, 0, 0);
+		}
+	}
+	rest(20);
+	for (at = 0; at < 200; at++) {
+		from = clock_now();
+		call(NANOSLEEP, (long)wait, 0, 0, 0, 0, 0);
+		took[at] = clock_now() - from - wait[1];
+	}
+	call(KILL, loop, SIGKILL, 0, 0, 0, 0);
+	must(call(WAIT4, loop, 0, 0, 0, 0, 0), "wait4");
+	sort(took, 200);
+	put("cost: a sleeper beside a loop on its processor woke too late by (ns, median and 90th of 100)");
+	put_number(took[100], 9);
+	put_number(took[180], 9);
+	say();
+	leave(took[100] > 1000000 ? 2 : ANSWER);
+}
+
+/*
  * Limits on the time on a processor hold for a program that makes no calls, which a host may run
  * by itself. Where only the kernel's first program runs beside this, a process without a limit is
  * seen to ask nothing of the host; among an Android's processes others may have limits.
@@ -858,6 +920,10 @@ static void check_limits(int alone)
 		ends_with(child_that(loops_without_a_limit), ANSWER << 8, "a loop without a limit");
 		if (rings_asked() != before)
 			must(-1, "the host was asked to ring for a process without a limit");
+		/* Only a host that runs a guest's code by itself is ever asked. */
+		if (before)
+			ends_with(child_that(woken_beside_a_loop), ANSWER << 8,
+				  "a sleeper beside a loop on its processor");
 		must(call(UMOUNT, (long)"/sys", 0, 0, 0, 0, 0), "umount");
 	}
 }
@@ -1643,6 +1709,7 @@ void begin(word *start)
 	time_pages(2000 / part);
 	check_shared();
 	check_neighbours();
+	check_short_runs();
 	/* The kernel's first program made this one, or a shell did. */
 	alone = call(GETPPID, 0, 0, 0, 0, 0, 0) == 1;
 	check_limits(alone);

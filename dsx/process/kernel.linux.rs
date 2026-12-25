@@ -17,13 +17,16 @@
 //! rings when it asks, and its end are heard by the loop that carries the guest's connections
 //! ([`dsx_kernel::links::hear`]).
 
-use super::{ask_socket, Control};
+use super::{socket_in, wait_of, Asked, Controls};
 use crate::alarms::{self, Alarm};
 use crate::debug::{self, Ask, Words};
+use crate::guests::Handing;
 use crate::layout::{Layout, NO_SEQUENCES, PAGE};
 use crate::priority::Level;
 use crate::Start;
-use dsx_kernel::links::{hear, Hearing};
+use dsx_kernel::apart::Done;
+use dsx_kernel::links::{hear, Fetch, Fetched, Hearing, PipeEnd};
+use dsx_kernel::waits::{noted, Wait};
 use dsx_memory::{Peer, Pool, Room, FILE_NUMBERS};
 use dsx_syscall::channel::{Frame, Names, Socket, OWN_DESCRIPTOR};
 use dsx_syscall::pass::{Descriptors, DESCRIPTORS_LEN};
@@ -36,7 +39,7 @@ use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
 /// The descriptors the host process starts with, past its input, output and error.
 ///
@@ -76,6 +79,7 @@ pub fn start_line(
         ],
         control: [CONTROL as usize, NONE, NONE],
         stops: [DESCRIPTORS as usize, BELL as usize],
+        bell: 0,
         changes_at,
         changes_pages,
         own_at: host_at,
@@ -94,9 +98,6 @@ fn checked(value: libc::c_long) -> Result<libc::c_long> {
     }
     Ok(value)
 }
-
-/// What is called whenever a guest process rings its bell or ends ([`crate::guests::Host::on_asked`]).
-pub type Asked = Arc<OnceLock<Box<dyn Fn() + Send + Sync>>>;
 
 /// The table of passed descriptors of one process, mapped in the kernel's process.
 struct Table {
@@ -210,12 +211,12 @@ pub struct Guest {
     pub channel: Arc<Channel>,
     pid: libc::pid_t,
     child: Arc<Mutex<Child>>,
-    peer: Peer,
+    peer: Arc<Peer>,
     /// Where the process keeps the pages of its own that are at no guest address.
     room: Room,
     /// Where the host's pages of the process are.
     host_at: u64,
-    control: Control,
+    control: Controls,
     trap_socket: OwnedFd,
     control_socket: OwnedFd,
     files_socket: OwnedFd,
@@ -235,6 +236,16 @@ pub struct Guest {
     alarms: Mutex<BTreeMap<u64, Alarm>>,
     _bell: Hearing,
     _end: Hearing,
+    /// What is let go of once the process ended ([`Guest::keep`]). `None` from then on.
+    kept: Kept,
+}
+
+type Kept = Arc<Mutex<Option<Vec<Box<dyn Send + Sync>>>>>;
+
+/// Lets go of what was kept until the process ended, which it did.
+fn let_go_of(kept: &Kept) {
+    let gone = locked(kept).take();
+    drop(gone);
 }
 
 /// The numbers a process has the files it was given by.
@@ -356,6 +367,8 @@ impl Guest {
         })?;
         let let_go = Arc::new(AtomicBool::new(false));
         let (ended, watched, expected) = (child.clone(), channels.clone(), let_go.clone());
+        let kept: Kept = Arc::new(Mutex::new(Some(Vec::new())));
+        let left = kept.clone();
         let end = hear(process, move |_| {
             // Whatever the process held is gone: nobody waits for its threads any more.
             for channel in locked(&watched).iter() {
@@ -363,6 +376,7 @@ impl Guest {
                     channel.close();
                 }
             }
+            let_go_of(&left);
             // A process that ends by itself takes the guest's with it, and the guest's kernel can
             // only say that it was killed: how the host's ended is said here.
             if let Ok(Some(status)) = locked(&ended).try_wait() {
@@ -381,10 +395,10 @@ impl Guest {
             channel,
             pid,
             child: child.clone(),
-            peer,
+            peer: Arc::new(peer),
             room: Room::new(start.own_at + layout.room, pool.len()),
             host_at: start.own_at,
-            control: Control::new(control, child),
+            control: Controls::new(control, child),
             trap_socket,
             control_socket,
             files_socket,
@@ -397,6 +411,7 @@ impl Guest {
             alarms: Mutex::default(),
             _bell: bell,
             _end: end,
+            kept,
         })
     }
 
@@ -412,14 +427,13 @@ impl Guest {
 
     /// Reads the bytes of the process's own memory that stand for those from byte `at` of the
     /// pool into `into`: from the page's place on the shelf, which cannot be read when the page
-    /// is not there, or else from where the guest has it. A page that is on its way between the
-    /// two is where the process left it once it applied what is queued.
+    /// is not there, or else from where the guest has it. The caller sees to it that the process
+    /// has no change to apply that moves the page or what is at `guest`, and gets none meanwhile
+    /// (`Host::OWN_MOVES`): between two of the process's calls to its host either address may
+    /// show zeros, and `guest` another page.
     pub fn own_read(&self, at: u64, guest: u64, into: &mut [u8]) -> Result<()> {
-        let read = |into: &mut [u8]| {
-            (self.own_places(at, guest).into_iter().flatten())
-                .any(|place| self.peer.read(place, into).is_ok())
-        };
-        if read(into) || (self.settle() && read(into)) {
+        let mut places = self.own_places(at, guest).into_iter().flatten();
+        if places.any(|place| self.peer.read(place, into).is_ok()) {
             return Ok(());
         }
         Err(Error::other("the process has no such page of its own"))
@@ -427,11 +441,8 @@ impl Guest {
 
     /// As [`Guest::own_read`], writing `bytes` there.
     pub fn own_write(&self, at: u64, guest: u64, bytes: &[u8]) -> Result<()> {
-        let write = || {
-            (self.own_places(at, guest).into_iter().flatten())
-                .any(|place| self.peer.write(place, bytes).is_ok())
-        };
-        if write() || (self.settle() && write()) {
+        let mut places = self.own_places(at, guest).into_iter().flatten();
+        if places.any(|place| self.peer.write(place, bytes).is_ok()) {
             return Ok(());
         }
         Err(Error::other(
@@ -477,6 +488,8 @@ impl Guest {
     /// Gives the process `file` over the control's socket and asks the control for `reply`,
     /// which takes it.
     fn hand(&self, file: RawFd, reply: Reply) -> bool {
+        // As the control does, before the lock that others hold while they wait.
+        let _waits = noted(self.pid as u32, wait_of(&reply));
         let _handing = locked(&self.handing);
         self.send(&self.control_socket, file).is_ok() && self.control.ask(reply)
     }
@@ -568,12 +581,12 @@ impl Guest {
     /// Puts `file` into the process at the guest's descriptor `fd`, or among its own with
     /// [`OWN_DESCRIPTOR`], on the thread on `thread`. Its number, or an error's number negated.
     fn take(&self, thread: &Channel, fd: u64, file: RawFd) -> i64 {
+        let _waits = noted(self.pid as u32, Wait::Call);
         let _passing = locked(&self.passing);
         if let Err(error) = self.send(&self.trap_socket, file) {
             return -i64::from(error.raw_os_error().unwrap_or(libc::EIO));
         }
-        thread.reply(Reply::TakeDescriptor { number: fd });
-        self.done(thread)
+        self.done(thread, Reply::TakeDescriptor { number: fd })
     }
 
     /// Sends `file` over `socket`, over which one goes at a time. The process took the one before
@@ -581,27 +594,39 @@ impl Guest {
     fn send(&self, socket: &OwnedFd, file: RawFd) -> Result<()> {
         let sent = send(socket, &[0], Some(file));
         if matches!(&sent, Err(error) if error.kind() == std::io::ErrorKind::WouldBlock) {
-            super::end(&self.child);
+            super::end(
+                &self.child,
+                "it was handed a descriptor, and did not take the one before",
+            );
         }
         sent
     }
 
     /// Has the thread on `thread` make `call` on the host and returns what it returned.
     fn host(&self, thread: &Channel, number: libc::c_long, arguments: [u64; 6]) -> i64 {
-        thread.reply(Reply::Host(Call {
+        let call = Call {
             number: number as u64,
             arguments,
             next: 0,
-        }));
-        self.done(thread)
+        };
+        self.done(thread, Reply::Host(call))
     }
 
-    /// What the thread on `thread` says it did, as the host's kernel returns it. A process whose
-    /// thread says anything else is ended.
-    fn done(&self, thread: &Channel) -> i64 {
+    /// What the thread on `thread` says it did when it is told `reply`, as the host's kernel returns
+    /// it. A process whose thread says anything else is ended.
+    fn done(&self, thread: &Channel, reply: Reply) -> i64 {
+        let _waits = noted(self.pid as u32, wait_of(&reply));
+        let asked = reply.name();
+        thread.reply(reply);
         match thread.next() {
             Some(Request::Done(result)) => return result as i64,
-            Some(_) => super::end(&self.child),
+            Some(said) => {
+                let said = said.told();
+                super::end(
+                    &self.child,
+                    &format!("a thread was told {asked}, and said {said}"),
+                );
+            }
             None => {}
         }
         -i64::from(libc::ESRCH)
@@ -635,6 +660,16 @@ impl Guest {
         Ok(())
     }
 
+    /// Keeps `held` until the process has ended, and lets go of it at once when it has: the host
+    /// says so ([`hear`]), whoever has this value still.
+    pub fn keep(&self, held: Box<dyn Send + Sync>) {
+        let mut held = Some(held);
+        if let Some(kept) = &mut *locked(&self.kept) {
+            kept.extend(held.take());
+        }
+        drop(held);
+    }
+
     /// Waits for the process to end and returns how it ended.
     pub fn wait(&self) -> Result<std::process::ExitStatus> {
         locked(&self.child).wait()
@@ -645,9 +680,13 @@ impl Drop for Guest {
     fn drop(&mut self) {
         // The kernel lets go of the process: it ends here, whatever its threads are doing.
         self.let_go.store(true, Ordering::Release);
-        let mut child = locked(&self.child);
-        let _ = child.kill();
-        let _ = child.wait();
+        {
+            let mut child = locked(&self.child);
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        // The host's word of the end goes unheard once this value is gone.
+        let_go_of(&self.kept);
     }
 }
 
@@ -693,12 +732,16 @@ impl crate::guests::Process for Guest {
         self.control.settle_noting(long, note)
     }
 
+    fn keep(&self, held: Box<dyn Send + Sync>) {
+        Guest::keep(self, held)
+    }
+
     fn host_id(&self) -> u32 {
         self.pid as u32
     }
 
-    fn end(&self) {
-        super::end(&self.child)
+    fn end(&self, why: &str) {
+        super::end(&self.child, why)
     }
 
     fn over(&self) {
@@ -760,20 +803,31 @@ impl crate::guests::Process for Guest {
         Guest::take_file(self, file)
     }
 
-    fn socket(&self, channel: &Channel, kind: Socket) -> Result<usize> {
-        (self.peer).fetch(ask_socket(channel, kind, &self.child)?)
+    fn socket_said(&self, _place: u32, said: Option<Request>) -> Result<Handing> {
+        let theirs = socket_in(said, &self.child)?;
+        self.peer.fetch(theirs).map(Handing::Made)
     }
 
-    fn names(&self, datagrams: bool) -> Result<usize> {
-        Ok(Guest::names(self, datagrams)?.into_raw_fd() as usize)
+    fn make_socket(&self, kind: Socket, done: Done) {
+        // The process is let go of meanwhile when the kernel has no use for it.
+        let peer = self.peer.clone();
+        self.control.later(move |control| {
+            done(control.and_then(|it| it.make(kind, |socket| peer.fetch(socket))));
+        });
     }
 
-    fn proxy(&self) -> Result<usize> {
-        Ok(Guest::proxy(self)?.into_raw_fd() as usize)
+    fn is_there(&self) -> bool {
+        self.control.is_there()
     }
 
-    fn fetch(&self, handle: usize) -> Result<usize> {
-        self.peer.fetch(handle)
+    fn names(&self, datagrams: bool) -> Result<PipeEnd> {
+        Ok((Guest::names(self, datagrams)?.into_raw_fd() as usize).into())
+    }
+
+    fn proxy(self: Arc<Self>) -> Result<(PipeEnd, Fetch)> {
+        let pipe = Guest::proxy(&self)?.into_raw_fd() as usize;
+        let fetch = Box::new(move |socket| self.peer.fetch(socket).map(Fetched::Own));
+        Ok((pipe.into(), fetch))
     }
 
     fn place_host(&self, address: u64) {
@@ -886,13 +940,13 @@ impl crate::guests::Process for Guest {
         monotonic: bool,
         all_threads: bool,
     ) {
-        thread.reply(Reply::Narrow {
+        let narrow = Reply::Narrow {
             calls: *narrowed,
             all,
             monotonic,
             all_threads,
-        });
-        self.done(thread);
+        };
+        self.done(thread, narrow);
     }
 
     fn thread_ended(&self, _thread: &Channel, host_at: Option<u64>) {
@@ -903,5 +957,61 @@ impl crate::guests::Process for Guest {
 
     fn renewed(&self) {
         self.table.descriptors().clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc::{channel, Sender};
+    use std::time::Duration;
+
+    /// Says when it is let go of.
+    struct Told(Sender<()>);
+
+    impl Drop for Told {
+        fn drop(&mut self) {
+            let _ = self.0.send(());
+        }
+    }
+
+    /// A process that ends by itself once it has read what it is started with. It is no host
+    /// process of a guest, and its end is all that is asked of it.
+    fn process() -> Guest {
+        let pool = Arc::new(Pool::create(4 * dsx_memory::VIEW).unwrap());
+        let start = start_line(pool.len(), 0, 1, 0x7000_0000_0000, 0);
+        let layout = Layout::new(PAGE, Room::len_for(pool.len()));
+        Guest::start(
+            Path::new("/bin/cat"),
+            &pool,
+            start,
+            layout,
+            Asked::default(),
+        )
+        .unwrap()
+    }
+
+    /// The queue of a process that ended by itself is the kernel's again by its end, whoever still
+    /// has the process, such as a thread that waits for it.
+    #[test]
+    fn nfr5_what_a_process_keeps_goes_with_its_end_and_not_with_its_last_user() {
+        let guest = process();
+        let (tell, told) = channel();
+        guest.keep(Box::new(Told(tell.clone())));
+        told.recv_timeout(Duration::from_secs(20))
+            .expect("kept past the end of the process");
+        guest.keep(Box::new(Told(tell)));
+        told.try_recv().expect("kept for a process that had ended");
+        drop(guest);
+    }
+
+    #[test]
+    fn nfr5_what_a_process_keeps_is_gone_once_the_kernel_let_go_of_it() {
+        let guest = process();
+        let (tell, told) = channel();
+        guest.keep(Box::new(Told(tell)));
+        drop(guest);
+        told.recv_timeout(Duration::from_secs(20))
+            .expect("kept past the end of the process");
     }
 }

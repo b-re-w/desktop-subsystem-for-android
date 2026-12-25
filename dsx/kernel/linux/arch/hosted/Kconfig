@@ -21,12 +21,14 @@ config HOSTED
 	# here does it under RCU, or with interrupts off, and has none that is NULL.
 	select ARCH_SUPPORTS_PT_RECLAIM
 	select ARCH_SUPPORTS_SCHED_MC
+	# Where a program's memory goes is x86-64's own rule there (mm/places_x86_64.c).
+	select ARCH_HAS_ELF_RANDOMIZE
 	select ARCH_HAS_PTE_SPECIAL
 	select ARCH_HAS_VDSO_TIME_DATA
 	select ARCH_STACKWALK
 	select ARCH_USES_PG_ARCH_2 if HOSTED_ARM64
 	select ARCH_WANT_DEFAULT_BPF_JIT
-	select ARCH_WANT_DEFAULT_TOPDOWN_MMAP_LAYOUT
+	select ARCH_WANT_DEFAULT_TOPDOWN_MMAP_LAYOUT if HOSTED_ARM64
 	select ARCH_WANT_FRAME_POINTERS
 	select GENERIC_CPU_DEVICES
 	select GENERIC_GETTIMEOFDAY
@@ -56,6 +58,7 @@ config HOSTED
 	select MODULES_USE_ELF_RELA
 	select NO_IOPORT_MAP
 	select THREAD_INFO_IN_TASK
+	select TRACEPOINTS
 	select TRACE_IRQFLAGS_SUPPORT
 
 # Whether the compiler makes ARM64 code: then the kernel is ARM64's, and otherwise x86-64's.
@@ -245,6 +248,16 @@ config HOSTED_TEST_PRESSURE
 	  test program can check what the kernel says of its pressure. For a kernel that is made to
 	  be tested.
 
+config HOSTED_TEST_DATA_CALLS
+	bool "Count what files of /data cost the host"
+	depends on HOSTED_DATA && PROC_FS && TRACEPOINTS
+	help
+	  /proc/hosted_data_calls says how often the host was asked for each kind of thing
+	  for ext4's disk and for the files of /data, how long that took, and what ext4's journal
+	  wrote. A program can also have a file that was cut and grows again wait for the journal,
+	  as it once did, to compare the two on one computer. For a kernel that is made to be
+	  tested.
+
 config HOSTED_TEST_SU_GUARD
 	bool "Test that su is there only for the users the host allows"
 	depends on HOSTED_SU_GUARD
@@ -252,18 +265,6 @@ config HOSTED_TEST_SU_GUARD
 	  Checks, once as the kernel starts, that a user who is not allowed finds no su in any way
 	  a program looks for a file, and that one who found it has it no more when the guard is
 	  turned off. For a kernel that is made to be tested.
-
-config HOSTED_TEST_MAPPED_APK
-	bool "Compare an APK of Android's permission APEX read and mapped"
-	depends on TRACEPOINTS
-	help
-	  Once Android's permission APEX is mounted, the next program that starts maps
-	  PermissionController.apk (MAP_SHARED) and walks it in order, its pages coming in through
-	  faults, and the program after that one walks it mapped as well. Each page whose mapped bytes differ from
-	  what a read gives is said on the console. For a kernel that is made to be tested:
-	  system_server cannot load that APK's resources table on this kernel, and this says
-	  which bytes a program sees there. It also says each page the kernel frees while the
-	  host was last told that a process still shows it.
 
 source "kernel/Kconfig.hz"
 

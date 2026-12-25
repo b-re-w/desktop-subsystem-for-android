@@ -158,6 +158,10 @@ jobs:
             .scratch/kernel-core/out/disk.erofs
             .scratch/kernel-core/out/first.cpio
             .scratch/kernel-core/out/data.img
+            .scratch/kernel-core/out/data.cut
+            .scratch/kernel-core/out/data.longer
+            .scratch/kernel-core/out/data.broken
+            .scratch/kernel-core/out/data.super
           if-no-files-found: error
           retention-days: 3
 
@@ -240,6 +244,7 @@ jobs:
           status=0
           timeout 120 target/debug/examples/enter "$DSX_KERNEL_OUT/vmlinux" "rdinit=/none" > "$RUNNER_TEMP/kernel.txt" 2>&1 || status=$?
           cat "$RUNNER_TEMP/kernel.txt"
+          bash ../.github/scripts/kernel/stands-still.sh "$RUNNER_TEMP/kernel.txt"
           echo "the host process ended with $status (124: it was still running after two minutes)"
           # A fault is reported by where it is in the image, which the image's symbols name.
           at=$(grep -o 'image offset 0x[0-9a-f]*' "$RUNNER_TEMP/kernel.txt" | head -n 1 | cut -d' ' -f3)
@@ -274,6 +279,7 @@ jobs:
           bash ../.github/scripts/kernel/owner-parts.sh "$RUNNER_TEMP/kernel.txt"
           # Told to have fewer processors than the host gives, the kernel has that many.
           timeout 120 target/debug/examples/enter "$DSX_KERNEL_OUT/vmlinux" "rdinit=/none nr_cpus=2" > "$RUNNER_TEMP/kernel.txt" 2>&1 || true
+          bash ../.github/scripts/kernel/stands-still.sh "$RUNNER_TEMP/kernel.txt"
           if ! grep -q "smp: Brought up 1 node, 2 CPU" "$RUNNER_TEMP/kernel.txt"; then
             tail -n 20 "$RUNNER_TEMP/kernel.txt"
             echo "the kernel did not start with the two processors it was told to have" >&2
@@ -290,6 +296,7 @@ jobs:
           status=0
           timeout 120 target/debug/examples/enter "$DSX_KERNEL_OUT/vmlinux" > "$RUNNER_TEMP/init.txt" 2>&1 || status=$?
           tail -n 12 "$RUNNER_TEMP/init.txt"
+          bash ../.github/scripts/kernel/stands-still.sh "$RUNNER_TEMP/init.txt"
           echo "the host process ended with $status (124: it was still running after two minutes)"
           at=$(grep -o 'image offset 0x[0-9a-f]*' "$RUNNER_TEMP/init.txt" | head -n 1 | cut -d' ' -f3)
           if [ -n "$at" ]; then
@@ -323,6 +330,7 @@ jobs:
             cargo test -q -p dsx-process --test guest_linux -- --ignored --exact --nocapture \
             fr49_a_guest_program_runs_in_its_own_host_process_on_linux \
             fr21_what_guest_programs_wrote_last_outlives_the_kernel_and_the_next_boot_has_it \
+            fr28_a_guest_program_listens_at_a_port_the_host_has_at_localhost \
             fr49_a_passed_call_finds_the_programs_memory_and_a_wake_its_thread_wherever_the_page_is \
             fr49_a_guest_program_on_linux_reads_the_hosts_time_without_a_call
           # The memory of a device, which only the host's kernel maps, for a process and its child.
@@ -365,10 +373,42 @@ jobs:
         working-directory: dsx
         run: bash ../.github/scripts/kernel/linux-guest.sh ended "$DSX_KERNEL_OUT"
 
+      - name: Have the kernel write what no program synced and end
+        if: ${{ !cancelled() && steps.off.outcome == 'success' }}
+        working-directory: dsx
+        run: bash ../.github/scripts/kernel/linux-guest.sh end "$DSX_KERNEL_OUT"
+
+      - name: Count the threads that mounts of an ext4 take
+        if: ${{ !cancelled() && steps.off.outcome == 'success' }}
+        working-directory: dsx
+        run: bash ../.github/scripts/kernel/linux-guest.sh mounts "$DSX_KERNEL_OUT"
+
       - name: Run the kernel's first program in the host's container
         if: ${{ !cancelled() && steps.first.outcome == 'success' }}
         working-directory: dsx
         run: bash ../.github/scripts/kernel/linux-guest.sh inside "$DSX_KERNEL_OUT"
+
+      # As on Windows: the guest's data is whole on a volume that is full, and the last 512 MiB of
+      # a volume are the host's.
+      - name: Keep the guest's data whole on a host's volume that is full
+        if: ${{ !cancelled() && steps.first.outcome == 'success' }}
+        working-directory: dsx
+        run: bash ../.github/scripts/kernel/linux-guest.sh full "$DSX_KERNEL_OUT"
+
+      - name: Keep the last of the host's volume for the host
+        if: ${{ !cancelled() && steps.first.outcome == 'success' }}
+        working-directory: dsx
+        run: bash ../.github/scripts/kernel/linux-guest.sh near "$DSX_KERNEL_OUT"
+
+      # The Image test boots Android with programs that say where a guest thread's time went, whose
+      # channels are longer. Last, as they take the place of the ones above.
+      - name: Run the kernel's first program with the programs the Image test boots
+        if: ${{ !cancelled() && steps.first.outcome == 'success' }}
+        working-directory: dsx
+        run: |
+          cargo build -q --release -p dsx-process --bin dsx-process-kernel --features settle-dump
+          cargo rustc -q --release -p dsx-process --bin dsx-process-host --features settle-dump -- -C target-feature=+crt-static
+          bash ../.github/scripts/kernel/linux-guest.sh first "$DSX_KERNEL_OUT"
 
       # The programs and test executables that the build linked are made again by the next run
       # in seconds and are the large part of the folder; the compiled dependencies stay.
@@ -490,6 +530,10 @@ jobs:
             .scratch/kernel-core/out-arm64/disk.erofs
             .scratch/kernel-core/out-arm64/first.cpio
             .scratch/kernel-core/out-arm64/data.img
+            .scratch/kernel-core/out-arm64/data.cut
+            .scratch/kernel-core/out-arm64/data.longer
+            .scratch/kernel-core/out-arm64/data.broken
+            .scratch/kernel-core/out-arm64/data.super
           if-no-files-found: error
           retention-days: 3
 
@@ -614,6 +658,10 @@ jobs:
             .scratch/kernel-core/out-arm64-macos/disk.erofs
             .scratch/kernel-core/out-arm64-macos/first.cpio
             .scratch/kernel-core/out-arm64-macos/data.img
+            .scratch/kernel-core/out-arm64-macos/data.cut
+            .scratch/kernel-core/out-arm64-macos/data.longer
+            .scratch/kernel-core/out-arm64-macos/data.broken
+            .scratch/kernel-core/out-arm64-macos/data.super
           if-no-files-found: error
           retention-days: 3
 
@@ -709,6 +757,7 @@ jobs:
             cargo test -q -p dsx-process --test guest_linux -- --ignored --exact --nocapture \
             fr49_a_guest_program_runs_in_its_own_host_process_on_linux \
             fr21_what_guest_programs_wrote_last_outlives_the_kernel_and_the_next_boot_has_it \
+            fr28_a_guest_program_listens_at_a_port_the_host_has_at_localhost \
             fr49_a_passed_call_finds_the_programs_memory_and_a_wake_its_thread_wherever_the_page_is
           # The memory of a device, which only the host's kernel maps, for a process and its child.
           DSX_TEST_KERNEL_IMAGE="$DSX_KERNEL_OUT/vmlinux" \
@@ -750,10 +799,42 @@ jobs:
         working-directory: dsx
         run: bash ../.github/scripts/kernel/linux-guest.sh ended "$DSX_KERNEL_OUT"
 
+      - name: Have the kernel write what no program synced and end
+        if: ${{ !cancelled() && steps.off.outcome == 'success' }}
+        working-directory: dsx
+        run: bash ../.github/scripts/kernel/linux-guest.sh end "$DSX_KERNEL_OUT"
+
+      - name: Count the threads that mounts of an ext4 take
+        if: ${{ !cancelled() && steps.off.outcome == 'success' }}
+        working-directory: dsx
+        run: bash ../.github/scripts/kernel/linux-guest.sh mounts "$DSX_KERNEL_OUT"
+
       - name: Run the kernel's first program in the host's container
         if: ${{ !cancelled() && steps.first.outcome == 'success' }}
         working-directory: dsx
         run: bash ../.github/scripts/kernel/linux-guest.sh inside "$DSX_KERNEL_OUT"
+
+      # As on Windows: the guest's data is whole on a volume that is full, and the last 512 MiB of
+      # a volume are the host's.
+      - name: Keep the guest's data whole on a host's volume that is full
+        if: ${{ !cancelled() && steps.first.outcome == 'success' }}
+        working-directory: dsx
+        run: bash ../.github/scripts/kernel/linux-guest.sh full "$DSX_KERNEL_OUT"
+
+      - name: Keep the last of the host's volume for the host
+        if: ${{ !cancelled() && steps.first.outcome == 'success' }}
+        working-directory: dsx
+        run: bash ../.github/scripts/kernel/linux-guest.sh near "$DSX_KERNEL_OUT"
+
+      # The Image test boots Android with programs that say where a guest thread's time went, whose
+      # channels are longer. Last, as they take the place of the ones above.
+      - name: Run the kernel's first program with the programs the Image test boots
+        if: ${{ !cancelled() && steps.first.outcome == 'success' }}
+        working-directory: dsx
+        run: |
+          cargo build -q --release -p dsx-process --bin dsx-process-kernel --features settle-dump
+          cargo rustc -q --release -p dsx-process --bin dsx-process-host --features settle-dump -- -C target-feature=+crt-static
+          bash ../.github/scripts/kernel/linux-guest.sh first "$DSX_KERNEL_OUT"
 
       - name: Drop what the cache does not need
         if: ${{ !cancelled() && steps.cargo.outputs.cache-hit != 'true' }}
@@ -848,6 +929,9 @@ jobs:
           # "contents". The run in the container below finds what this one synced there.
           cp ../.scratch/kernel-core/out-arm64/data.img "$RUNNER_TEMP/shared/"
           mkdir -p "$RUNNER_TEMP/shared/contents"
+          # One of its files was being cut when an earlier kernel ended: its host file is longer.
+          cp ../.scratch/kernel-core/out-arm64/data.cut ../.scratch/kernel-core/out-arm64/data.longer ../.scratch/kernel-core/out-arm64/data.broken "$RUNNER_TEMP/shared/"
+          bash ../.github/scripts/kernel/first-program.sh cut ../.scratch/kernel-core/out-arm64 "$RUNNER_TEMP/shared"
           # The same once more, for the run the host ends at once below.
           cp -r "$RUNNER_TEMP/shared" "$RUNNER_TEMP/ended"
           status=0
@@ -861,6 +945,10 @@ jobs:
           cat "$RUNNER_TEMP/guest.txt"
           echo "the host process ended with $status (124: it was still running after two minutes)"
           bash ../.github/scripts/kernel/first-program.sh first "$RUNNER_TEMP/guest.txt" "$RUNNER_TEMP/shared"
+          # What the host does with a guest that does not shut itself down in its time.
+          bash ../.github/scripts/kernel/clean-end.sh ../.scratch/kernel-core/out-arm64 "$RUNNER_TEMP/end" ../.github/scripts/kernel/timed.sh 120 target/debug/dsx-process-kernel.exe
+          # And what mounts of an ext4 take, as Android has some sixty.
+          bash ../.github/scripts/kernel/mounts.sh ../.scratch/kernel-core/out-arm64 "$RUNNER_TEMP/mounts" ../.github/scripts/kernel/timed.sh 120 target/debug/dsx-process-kernel.exe
 
       - name: Drop what the cache does not need
         if: ${{ !cancelled() && steps.cargo.outputs.cache-hit != 'true' }}
@@ -1136,6 +1224,7 @@ jobs:
           status=0
           ../.github/scripts/kernel/timed.sh 120 target/debug/examples/enter.exe ../.scratch/kernel-core/out/vmlinux "rdinit=/none" > "$RUNNER_TEMP/kernel.txt" 2>&1 || status=$?
           cat "$RUNNER_TEMP/kernel.txt"
+          bash ../.github/scripts/kernel/stands-still.sh "$RUNNER_TEMP/kernel.txt"
           echo "the host process ended with $status (124: it was still running after two minutes)"
           if [ "$(head -n 1 "$RUNNER_TEMP/kernel.txt" | tr -d '\r')" != "hosted: the kernel is in the host process" ]; then
             echo "the kernel did not print its first line" >&2
@@ -1160,6 +1249,7 @@ jobs:
           bash ../.github/scripts/kernel/owner-parts.sh "$RUNNER_TEMP/kernel.txt"
           # Told to have fewer processors than the host gives, the kernel has that many.
           ../.github/scripts/kernel/timed.sh 120 target/debug/examples/enter.exe ../.scratch/kernel-core/out/vmlinux "rdinit=/none nr_cpus=2" > "$RUNNER_TEMP/kernel.txt" 2>&1 || true
+          bash ../.github/scripts/kernel/stands-still.sh "$RUNNER_TEMP/kernel.txt"
           if ! grep -q "smp: Brought up 1 node, 2 CPU" "$RUNNER_TEMP/kernel.txt"; then
             tail -n 20 "$RUNNER_TEMP/kernel.txt"
             echo "the kernel did not start with the two processors it was told to have" >&2
@@ -1196,6 +1286,13 @@ jobs:
         working-directory: dsx
         run: cargo test -q -p dsx-process --test reach -- --ignored --exact --nocapture fr28_programs_of_the_host_reach_a_listener_in_the_container_over_loopback
 
+      # The kernel's process has a port at the computer's addresses while a program of the host has it
+      # at localhost, also from inside the container.
+      - name: Listen in the container beside a program at localhost
+        if: ${{ !cancelled() }}
+        working-directory: dsx
+        run: cargo test -q -p dsx-process --test reach -- --ignored --exact --nocapture fr28_a_port_the_host_has_at_localhost_is_the_containers_at_the_computers_address
+
       # A rule for one guest process's program holds for that program alone. The runner's firewall may
       # be off, so it is on for this step.
       - name: Block one guest program in the host's firewall
@@ -1219,6 +1316,7 @@ jobs:
           status=0
           ../.github/scripts/kernel/timed.sh 120 target/debug/dsx-process-kernel.exe --power-button ../.scratch/kernel-core/out/vmlinux "rdinit=/none rootwait root=/dev/none" < /dev/null > "$RUNNER_TEMP/off.txt" 2>&1 || status=$?
           tail -n 12 "$RUNNER_TEMP/off.txt"
+          bash ../.github/scripts/kernel/stands-still.sh "$RUNNER_TEMP/off.txt"
           if [ "$status" != 0 ] || ! grep -q "reboot: Power down" "$RUNNER_TEMP/off.txt"; then
             echo "the kernel did not power off when it was asked to (it ended with $status)" >&2
             exit 1
@@ -1230,6 +1328,7 @@ jobs:
           status=0
           ../.github/scripts/kernel/timed.sh 120 target/debug/examples/enter.exe ../.scratch/kernel-core/out/vmlinux > "$RUNNER_TEMP/init.txt" 2>&1 || status=$?
           tail -n 12 "$RUNNER_TEMP/init.txt"
+          bash ../.github/scripts/kernel/stands-still.sh "$RUNNER_TEMP/init.txt"
           echo "the host process ended with $status (124: it was still running after two minutes)"
           if ! grep -q "Run /init as init process" "$RUNNER_TEMP/init.txt"; then
             echo "the kernel did not get to starting its first program" >&2
@@ -1256,6 +1355,9 @@ jobs:
           # "contents". The run in the container below finds what this one synced there.
           cp ../.scratch/kernel-core/out/data.img "$RUNNER_TEMP/shared/"
           mkdir -p "$RUNNER_TEMP/shared/contents"
+          # One of its files was being cut when an earlier kernel ended: its host file is longer.
+          cp ../.scratch/kernel-core/out/data.cut ../.scratch/kernel-core/out/data.longer ../.scratch/kernel-core/out/data.broken "$RUNNER_TEMP/shared/"
+          bash ../.github/scripts/kernel/first-program.sh cut ../.scratch/kernel-core/out "$RUNNER_TEMP/shared"
           # The same once more, for the run the host ends at once below.
           cp -r "$RUNNER_TEMP/shared" "$RUNNER_TEMP/ended"
           # When the step fails, what used the host's processors since the kernel started.
@@ -1295,12 +1397,15 @@ jobs:
       # The host ends the kernel's process at once, as a crash or a power cut of the host's
       # own would, right after the guest said its fsync returned. The kernel started next
       # finds the file with what was synced: ext4 says it is there, and its host file holds it.
+      # Files that were removed and still open then hold nothing on the host's disk after.
       - name: End the kernel at once after a sync, and start it again
         working-directory: dsx
         env:
           ECHO_PIPE: '\\.\pipe\dsx.test.echo'
         run: |
           export PEER_ADDRESS="$RUNNER_TEMP/ended/peer.addr"
+          # Its ext4 was growing when an earlier kernel ended, as the journal was written out.
+          bash ../.github/scripts/kernel/first-program.sh torn ../.scratch/kernel-core/out "$RUNNER_TEMP/ended"
           # When the step fails, what used the host's processors since the last kernel started.
           used="$RUNNER_TEMP/processor-time.txt"
           trap '[ $? -eq 0 ] || powershell.exe -NoProfile -NonInteractive -File ../.github/scripts/kernel/cpu-use.ps1 report "$(cygpath -w "$used")" < /dev/null' EXIT
@@ -1311,7 +1416,7 @@ jobs:
           synced="init: a file of /data was written and synced"
           # What the kernel prints is read as it comes. At the line, its process is ended with
           # TerminateProcess: nothing of it runs after.
-          run 2>&1 | tee "$RUNNER_TEMP/ended.txt" | { grep -q -m 1 -F "$synced" && taskkill //F //IM dsx-process-kernel.exe; cat > /dev/null; } || true
+          run " left" 2>&1 | tee "$RUNNER_TEMP/ended.txt" | { grep -q -m 1 -F "$synced" && taskkill //F //IM dsx-process-kernel.exe; cat > /dev/null; } || true
           cat "$RUNNER_TEMP/ended.txt"
           if ! grep -q -F "$synced" "$RUNNER_TEMP/ended.txt"; then
             echo "the guest did not get to syncing its file before it was ended" >&2
@@ -1321,6 +1426,7 @@ jobs:
             echo "the kernel ended by itself before the host ended it" >&2
             exit 1
           fi
+          bash ../.github/scripts/kernel/first-program.sh left "$RUNNER_TEMP/ended.txt" "$RUNNER_TEMP/ended"
           status=0
           # This one has the data's disk and its ext4 grow to the host's disk as they are used. A
           # file with holes takes no room for what is added.
@@ -1329,6 +1435,15 @@ jobs:
           cat "$RUNNER_TEMP/again.txt"
           echo "the host process ended with $status (124: it was still running after two minutes)"
           bash ../.github/scripts/kernel/first-program.sh again "$RUNNER_TEMP/again.txt" "$RUNNER_TEMP/ended"
+
+      # What the host does with a guest that does not shut itself down in its time.
+      - name: Have the kernel write what no program synced and end
+        working-directory: dsx
+        run: bash ../.github/scripts/kernel/clean-end.sh ../.scratch/kernel-core/out "$RUNNER_TEMP/end" ../.github/scripts/kernel/timed.sh 120 target/debug/dsx-process-kernel.exe
+
+      - name: Count the threads that mounts of an ext4 take
+        working-directory: dsx
+        run: bash ../.github/scripts/kernel/mounts.sh ../.scratch/kernel-core/out "$RUNNER_TEMP/mounts" ../.github/scripts/kernel/timed.sh 120 target/debug/dsx-process-kernel.exe
 
       # The guest's data on a volume of the host that is full. The first kernel is ended at once
       # with its ext4's journal not written out yet, and then other files take the rest of the
@@ -1360,7 +1475,7 @@ jobs:
           # What an ext4 whose write failed says.
           broken='Aborting journal|EXT4-fs error|EXT4-fs warning.*error|JBD2: .*(error|Error)|I/O error|Remounting filesystem read-only'
           synced="init: a file of /data was written and synced"
-          run 2>&1 | tee "$RUNNER_TEMP/full-1.txt" | { grep -q -m 1 -F "$synced" && taskkill //F //IM dsx-process-kernel.exe; cat > /dev/null; } || true
+          run " ended" 2>&1 | tee "$RUNNER_TEMP/full-1.txt" | { grep -q -m 1 -F "$synced" && taskkill //F //IM dsx-process-kernel.exe; cat > /dev/null; } || true
           cat "$RUNNER_TEMP/full-1.txt"
           grep -q -F "$synced" "$RUNNER_TEMP/full-1.txt"
           if [ "$(stat -c %s V:/full/data.img.spare)" -ne 16842752 ]; then
@@ -1395,6 +1510,7 @@ jobs:
               exit 1
             fi
           done
+          bash ../.github/scripts/kernel/stands-still.sh "$RUNNER_TEMP"/full-[123].txt
           if grep -E "$broken" "$RUNNER_TEMP"/full-[123].txt; then
             echo "an ext4 of the guest had an error on a full volume" >&2
             exit 1
@@ -1403,6 +1519,7 @@ jobs:
       # The guest leaves the last 512 MiB of the host's volume to the host. This volume has 32 MiB
       # more than that when the second kernel starts: a file of the guest's takes them, and is then
       # told that there is no room. What the volume has free afterwards is the host's 512 MiB.
+      # That kernel ends just after files were given room, and the third one finds it theirs.
       - name: Keep the last of the host's volume for the host
         working-directory: dsx
         env:
@@ -1427,18 +1544,22 @@ jobs:
             df --output=avail -B1 W:/ | tail -1 | tr -d ' '
           }
           synced="init: a file of /data was written and synced"
-          run 2>&1 | tee "$RUNNER_TEMP/near-1.txt" | { grep -q -m 1 -F "$synced" && taskkill //F //IM dsx-process-kernel.exe; cat > /dev/null; } || true
+          run " ended" 2>&1 | tee "$RUNNER_TEMP/near-1.txt" | { grep -q -m 1 -F "$synced" && taskkill //F //IM dsx-process-kernel.exe; cat > /dev/null; } || true
           cat "$RUNNER_TEMP/near-1.txt"
           grep -q -F "$synced" "$RUNNER_TEMP/near-1.txt"
           keeps=$((512 * 1048576))
           fsutil.exe file createnew 'W:\filler' $(($(free) - keeps - 32 * 1048576))
           echo "the volume has $(free) bytes free"
-          status=0
-          run " near" > "$RUNNER_TEMP/near-2.txt" 2>&1 || status=$?
+          given="init: files of /data were given room, and the host ends the kernel"
+          run " near" 2>&1 | tee "$RUNNER_TEMP/near-2.txt" | { grep -q -m 1 -F "$given" && taskkill //F //IM dsx-process-kernel.exe; cat > /dev/null; } || true
           cat "$RUNNER_TEMP/near-2.txt"
+          grep -q -F "$given" "$RUNNER_TEMP/near-2.txt"
+          status=0
+          run " near" > "$RUNNER_TEMP/near-3.txt" 2>&1 || status=$?
+          cat "$RUNNER_TEMP/near-3.txt"
           echo "the host process ended with $status (124: it was still running after two minutes)"
-          for line in "init: a file took what the host's volume had for the guest, and was refused the rest" "Attempted to kill init! exitcode=0x00000900"; do
-            if ! grep -q "$line" "$RUNNER_TEMP/near-2.txt"; then
+          for line in "init: what a file on the disk of /data let go of in small parts is the host's again" "init: what a file of /data let go of in small parts is the host's again" "init: what files of /data let go of before and after a cut is the host's again" "init: what files of /data were given was theirs after the host ended the kernel" "init: what files of /data let go of was free at once, and the host's a while later" "init: processes that found a full volume had the room of a removed file" "init: what a file of /data was cut off before it was synced counts for it no more" "init: what files of /data let go of was written again at once on a full volume" "init: what a file of /data was given room for was its own, and what is kept was the system's" "init: what a file of /data was given was its own after a mount and a checkpoint" "init: what /data was before a checkpoint is there after one on a full volume" "init: a file took what the host's volume had for the guest, and was refused the rest" "Attempted to kill init! exitcode=0x00000900"; do
+            if ! grep -q "$line" "$RUNNER_TEMP/near-3.txt"; then
               echo "the guest did not stop before the host's part of the volume: $line" >&2
               exit 1
             fi
@@ -1450,10 +1571,29 @@ jobs:
             echo "the guest left the host another part of the volume than it says" >&2
             exit 1
           fi
-          if grep -E 'Aborting journal|EXT4-fs error|I/O error|Remounting filesystem read-only' "$RUNNER_TEMP"/near-[12].txt; then
+          bash ../.github/scripts/kernel/stands-still.sh "$RUNNER_TEMP"/near-[123].txt
+          if grep -E 'Aborting journal|EXT4-fs error|I/O error|Remounting filesystem read-only' "$RUNNER_TEMP"/near-[123].txt; then
             echo "an ext4 of the guest had an error" >&2
             exit 1
           fi
+
+      # Two files of one volume written at once by two threads, with the calls the kernel's process makes
+      # and no kernel: whether the host alone has them wait for a tick of its clock, and in which ways.
+      # The volumes are the one the runs above are on, the system's, and the fresh one of the step before.
+      - name: Say what the host takes for two files written at once
+        if: ${{ !cancelled() }}
+        working-directory: dsx
+        run: |
+          fltmc.exe instances || true
+          cargo build -q -p dsx-files --example overlap
+          places=()
+          for place in "$RUNNER_TEMP" C:/ W:/; do
+            if [ -d "$place" ]; then
+              mkdir -p "$place/overlap"
+              places+=("$place/overlap")
+            fi
+          done
+          ../.github/scripts/kernel/timed.sh 600 target/debug/examples/overlap.exe "${places[@]}"
 
       # The same, with the kernel's process and the guest processes in the host's container,
       # which refuses them the user's files. What goes in and comes out is as before.
@@ -1537,6 +1677,7 @@ jobs:
           ../.github/scripts/kernel/timed.sh 240 target/debug/dsx-process-kernel.exe --memory 4096 ../.scratch/kernel-core/out-tests/vmlinux "rdinit=/none test_vmalloc.nr_threads=4 test_vmalloc.test_loop_count=1000 test_vmalloc.run_test_mask=1977" < /dev/null > "$RUNNER_TEMP/tests.txt" 2>&1 || status=$?
           grep -a "FAIL\|jited:0\|bpf_test:.*Summary\|Summary:.*failed: [^0]" "$RUNNER_TEMP/tests.txt" | head -n 60 || true
           echo "the host process ended with $status (124: it was still running after four minutes)"
+          bash ../.github/scripts/kernel/stands-still.sh "$RUNNER_TEMP/tests.txt"
           for tests in "bpf_test: Summary" "test_tail_calls: Summary"; do
             if ! grep -aE "$tests: [0-9]+ PASSED, 0 FAILED, \[([0-9]+)/\1 JIT'ed\]" "$RUNNER_TEMP/tests.txt"; then
               echo "not every program passed as the processor's own code ($tests)" >&2
@@ -1595,10 +1736,24 @@ jobs:
             tail -n 24 "$RUNNER_TEMP/tests.txt"
             exit 1
           fi
+          # Files take no more of the host's volume than it has for them, whenever it was asked last.
+          if ! grep -a "hosted_taken: PASSED" "$RUNNER_TEMP/tests.txt"; then
+            echo "files took of the part of the volume that is the host's" >&2
+            grep -a "hosted_taken" "$RUNNER_TEMP/tests.txt" || true
+            tail -n 24 "$RUNNER_TEMP/tests.txt"
+            exit 1
+          fi
           # The processors of one group of the host share a cache, which worker threads are kept by.
           if ! grep -a "hosted_groups: PASSED" "$RUNNER_TEMP/tests.txt"; then
             echo "the processors do not share caches as the host groups them" >&2
             grep -a "hosted_groups" "$RUNNER_TEMP/tests.txt" || true
+            tail -n 24 "$RUNNER_TEMP/tests.txt"
+            exit 1
+          fi
+          # A report of a processor that stands still says what its thread on the host is with.
+          if ! grep -a "hosted_doing: PASSED" "$RUNNER_TEMP/tests.txt"; then
+            echo "the host does not say what a processor's thread is with" >&2
+            grep -a "hosted_doing" "$RUNNER_TEMP/tests.txt" || true
             tail -n 24 "$RUNNER_TEMP/tests.txt"
             exit 1
           fi
@@ -1708,6 +1863,7 @@ jobs:
           status=0
           ../.github/scripts/kernel/timed.sh 120 target/release/dsx-process-kernel.exe ../.scratch/kernel-core/out-android/vmlinux < /dev/null > "$RUNNER_TEMP/binder.txt" 2>&1 || status=$?
           tail -n 24 "$RUNNER_TEMP/binder.txt"
+          bash ../.github/scripts/kernel/stands-still.sh "$RUNNER_TEMP/binder.txt"
           echo "the host process ended with $status (124: it was still running after two minutes)"
           if ! grep -q "Attempted to kill init! exitcode=0x00000700" "$RUNNER_TEMP/binder.txt"; then
             echo "the program's calls through binder did not all come back as they should" >&2

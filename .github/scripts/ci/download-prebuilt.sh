@@ -18,6 +18,7 @@
 # other jobs failed or still run counts too, as the artifact exists only when its own job passed.
 # Needs GH_TOKEN and GITHUB_REPOSITORY.
 set -euo pipefail
+source "$(dirname "${BASH_SOURCE[0]}")/gh-again.sh"
 
 workflow="$1"
 name="$2"

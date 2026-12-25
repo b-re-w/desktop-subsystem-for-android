@@ -70,7 +70,6 @@ import io.github.thisisthepy.dsa.agent.memory.MemoryReporter
 import io.github.thisisthepy.dsa.agent.memory.MemorySource
 import io.github.thisisthepy.dsa.agent.network.NetworkSetup
 import io.github.thisisthepy.dsa.agent.network.PrivateDnsPort
-import io.github.thisisthepy.dsa.agent.network.WifiPort
 import io.github.thisisthepy.dsa.agent.background.AppStopper
 import io.github.thisisthepy.dsa.agent.background.BackgroundApps
 import io.github.thisisthepy.dsa.agent.background.MediaSource
@@ -81,17 +80,19 @@ import io.github.thisisthepy.dsa.agent.print.AppPrintDocument
 import io.github.thisisthepy.dsa.agent.requests.HostRequests
 import io.github.thisisthepy.dsa.agent.requests.RequestResult
 import io.github.thisisthepy.dsa.agent.requests.TaskActions
+import io.github.thisisthepy.dsa.agent.settings.AdbSettingPort
+import io.github.thisisthepy.dsa.agent.settings.DeveloperModeSync
 import io.github.thisisthepy.dsa.agent.settings.DeviceNamePort
 import io.github.thisisthepy.dsa.agent.settings.DeviceNameSync
 import io.github.thisisthepy.dsa.agent.settings.SystemSettingsPort
 import io.github.thisisthepy.dsa.agent.settings.SystemSettingsSync
 import io.github.thisisthepy.dsa.agent.tasks.AppInfoSource
+import io.github.thisisthepy.dsa.agent.tasks.AppList
 import io.github.thisisthepy.dsa.agent.tasks.BackStacks
 import io.github.thisisthepy.dsa.agent.tasks.FullScreenHolds
 import io.github.thisisthepy.dsa.agent.tasks.ReturnSizes
 import io.github.thisisthepy.dsa.agent.tasks.WindowingChange
 import io.github.thisisthepy.dsa.agent.tasks.InstalledAppReporter
-import io.github.thisisthepy.dsa.agent.tasks.LauncherApp
 import io.github.thisisthepy.dsa.agent.tasks.LauncherApps
 import io.github.thisisthepy.dsa.agent.tasks.LauncherShortcut
 import io.github.thisisthepy.dsa.agent.tasks.PinRequest
@@ -251,7 +252,7 @@ class Agent(
     diagnosticsRunner: (Runnable) -> Unit = { Thread(it, "dsa-diagnostics").start() },
     systemSettings: SystemSettingsPort = SystemSettingsPort.NONE,
     deviceName: DeviceNamePort = DeviceNamePort.NONE,
-    wifi: WifiPort = WifiPort.NONE,
+    adbSetting: AdbSettingPort = AdbSettingPort.NONE,
     /** Where the host's connection becomes the device's, for a guest without a network of its own. */
     deviceNetwork: io.github.thisisthepy.dsa.agent.network.DeviceNetworkPort =
         io.github.thisisthepy.dsa.agent.network.DeviceNetworkPort.NONE,
@@ -297,7 +298,7 @@ class Agent(
     lockSettings: io.github.thisisthepy.dsa.agent.lock.LockCalls =
         io.github.thisisthepy.dsa.agent.lock.LockCalls.NONE,
 ) {
-    private val network = NetworkSetup(wifi, log, privateDns)
+    private val network = NetworkSetup(privateDns, log)
     private val hostConnection = io.github.thisisthepy.dsa.agent.network.HostConnection(deviceNetwork, log)
     private val channel = ChannelClient(
         locator = locator,
@@ -516,6 +517,7 @@ class Agent(
     private val clipboardSync = ClipboardSync(clipboard, { frame -> channel.send(frame) }, log, isConnected = { channel.connected })
     private val settingsSync = SystemSettingsSync(systemSettings, log)
     private val deviceNameSync = DeviceNameSync(deviceName, log)
+    private val developerModeSync = DeveloperModeSync(adbSetting, log)
     private val focusTrace = io.github.thisisthepy.dsa.agent.accessibility.FocusTraceLog()
     private val diagnosticsCollector = DiagnosticsCollector(
         diagnostics, { frame -> channel.send(frame) }, log, diagnosticsRunner, focusTrace::text,
@@ -818,11 +820,7 @@ class Agent(
             } catch (e: Exception) {
                 log.warn("could not make the agent's input method the guest's; typed text may not reach editors", e)
             }
-            try {
-                network.joinHostNetwork()
-            } catch (e: Exception) {
-                log.warn("could not join the host's network; apps have no network until Wi-Fi joins it", e)
-            }
+            network.useHostResolver()
             try {
                 languageSetup.useHostServices()
             } catch (e: Exception) {
@@ -1056,10 +1054,10 @@ class Agent(
         appsReading = true
         val started = try {
             reads {
-                val read: Pair<List<LauncherApp>?, Map<String, List<LauncherShortcut>?>> =
+                val read: Pair<AppList?, Map<String, List<LauncherShortcut>?>> =
                     try {
                         val apps = launcherApps.list()
-                        val shortcutsOf = apps.orEmpty()
+                        val shortcutsOf = apps?.apps.orEmpty()
                             .map { it.packageName }
                             .filter { it.isNotEmpty() && it != ownPackage }
                             .distinct()
@@ -1081,14 +1079,14 @@ class Agent(
 
     /** The apps and shortcuts [refreshApps] read, on the scheduler's thread. */
     private fun appsRead(
-        apps: List<LauncherApp>?,
+        apps: AppList?,
         shortcutsOf: Map<String, List<LauncherShortcut>?>,
         force: Boolean,
     ) {
         appsReading = false
         if (apps != null && channel.connected) {
             installed.update(apps, force)
-            listedPackages = apps.map { it.packageName }
+            listedPackages = apps.apps.map { it.packageName }
             shortcutReporter.update(listedPackages) { packageName -> shortcutsOf[packageName] }
         }
         if (appsAgain) {
@@ -1475,6 +1473,7 @@ class Agent(
         }
         if (sharedFolders.handle(envelope)) return true
         if (hostCertificates.handle(envelope)) return true
+        if (developerModeSync.handle(envelope)) return true
         if (clipboardSync.handle(envelope)) return true
         if (notificationForwarder.handle(envelope)) return true
         if (backgroundApps.handle(envelope)) return true

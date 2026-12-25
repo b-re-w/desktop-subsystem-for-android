@@ -91,6 +91,12 @@ echo "added ${#files[@]} macOS and Linux files to $tag"
 if [[ -f "$dir/kernel-source-arm64.tar.gz" ]]; then
     bash "$here/publish-kernel-source.sh" --version "$version" --arch arm64 "$dir/kernel-source-arm64.tar.gz"
 fi
+# The source of the kernel the ARM64 Linux packages run Android with, which is the ARM64 Windows
+# installer's too.
+if [[ -f "$dir/hosted-kernel-source-arm64.tar.gz" ]]; then
+    bash "$here/publish-kernel-source.sh" --hosted --version "$version" --arch arm64 \
+        "$dir/hosted-kernel-source-arm64.tar.gz"
+fi
 # And the source of the kernel the macOS packages run Android with.
 if [[ -f "$dir/hosted-kernel-source-arm64-macos.tar.gz" ]]; then
     bash "$here/publish-kernel-source.sh" --hosted-macos --version "$version" --arch arm64 \

@@ -26,6 +26,8 @@ use std::io::Result;
 #[cfg_attr(target_os = "linux", path = "own.linux.rs")]
 #[cfg_attr(target_os = "macos", path = "own.macos.rs")]
 mod host;
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) use host::MOVED;
 #[cfg(target_os = "linux")]
 pub(crate) use host::{map_fixed, move_pages, protect, small_pages, unmap};
 
@@ -167,7 +169,8 @@ impl Own {
     ///
     /// # Safety
     ///
-    /// The `len` bytes from `from` are private memory of this process that nothing else uses.
+    /// The `len` bytes from `from` are private memory of this process that nothing else uses: a
+    /// touch of them that is allowed while this runs finds zeros, and what it writes is lost.
     pub(crate) unsafe fn put(&self, from: u64, at: u64, len: u64) -> Result<()> {
         self.check(at, len);
         // SAFETY: the caller's contract; the places are this value's.
@@ -175,15 +178,22 @@ impl Own {
     }
 
     /// Moves the pages on the places from `at` for `len` bytes to `to`, in place of what is
-    /// there, without copying them. The places are empty after.
+    /// there, without copying them, for the guest to use as `protection` says from the moment
+    /// they are there. The places are empty after.
     ///
     /// # Safety
     ///
     /// Every place holds a page ([`Own::put`]), and the `len` bytes from `to` may be replaced.
-    pub(crate) unsafe fn move_to(&self, at: u64, len: u64, to: u64) -> Result<()> {
+    pub(crate) unsafe fn move_to(
+        &self,
+        at: u64,
+        len: u64,
+        to: u64,
+        protection: libc::c_int,
+    ) -> Result<()> {
         self.check(at, len);
         // SAFETY: the caller's contract.
-        unsafe { self.host.take(at as usize, len as usize, to) }
+        unsafe { self.host.take(at as usize, len as usize, to, protection) }
     }
 
     /// Shows the pool's pages from `at` for `len` bytes on their places, through the pool's

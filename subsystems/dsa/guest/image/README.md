@@ -423,11 +423,18 @@ aapt2 from the Android SDK's build-tools for the system screen overlays.
 - The build becomes a user build (`ro.debuggable=0`). adbd is in it but stopped, and starts
   only while the user's developer mode is on (`dsa settings set developer-mode on`, or the
   settings app). dsa-channeld then sets `vendor.dsa.adb`, and `dsa-channeld.rc` starts or stops
-  adbd to match. adbd listens on vsock port 5555 alone, never on TCP, and authenticates every
+  adbd to match. The agent sets Android's own adb setting (`adb_enabled`) to the same, so the
+  framework agrees. The published build's `set_adb`, which turned that setting on at every boot
+  and so had the framework start adbd with developer mode off, is taken out. adbd listens on vsock port 5555 alone, never on TCP, and authenticates every
   client (`ro.adb.secure=1`): a user build's adbd ignores 0 on a verified, locked boot. The
   guest has no SystemUI to show the approval prompt, so the host passes the user's adb public key
   (`adbkey.pub` in their `.android` folder) in each boot's bootconfig, and `dsa-adb.rc` has init
-  write it into `/data/misc/adb/adb_keys` whenever developer mode turns adbd on.
+  write it into `/data/misc/adb/dsa_adb_keys` at each boot, before anything can start adbd.
+  `/adb_keys`, which adbd reads first, is a link to that file. adb makes the key the first time
+  it runs, which may be later, so the host sends the key again before each connection it lets
+  through to adbd: dsa-channeld leaves it in `/dev/dsa_adb` and init copies it into that file. The framework's own list
+  (`/data/misc/adb/adb_keys`) is left to the framework, which drops keys that were not used for a
+  week.
   The host bridges that port to `127.0.0.1:58526` (the `adb-port` setting), so
   `adb connect 127.0.0.1:58526` reaches it. `sepolicy/adb.cil` lets adbd listen on vsock.
 - The control channel daemon (`/vendor/bin/dsa-channeld`) is added and runs in its own

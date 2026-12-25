@@ -1,10 +1,11 @@
 //! The host's file calls behind [`super::Folders`], on Windows.
 
 use std::ffi::OsString;
-use std::fs::{File, OpenOptions};
+use std::fs::{File, Metadata, OpenOptions};
 use std::io::{Error, Result};
+use std::ops::Range;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
-use std::os::windows::fs::{FileExt, OpenOptionsExt};
+use std::os::windows::fs::{FileExt, MetadataExt, OpenOptionsExt};
 use std::os::windows::io::{AsRawHandle, FromRawHandle};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -31,16 +32,16 @@ use windows_sys::Win32::Storage::FileSystem::{
     GetFileInformationByHandleEx, GetFinalPathNameByHandleW, GetLogicalDrives,
     SetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, DELETE, FILE_ALLOCATION_INFO,
     FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_READONLY,
-    FILE_ATTRIBUTE_REPARSE_POINT, FILE_BASIC_INFO, FILE_DISPOSITION_FLAG_DELETE,
-    FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE, FILE_DISPOSITION_FLAG_POSIX_SEMANTICS,
-    FILE_DISPOSITION_INFO_EX, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_NO_BUFFERING,
-    FILE_ID_BOTH_DIR_INFO, FILE_NAME_OPENED, FILE_READ_ATTRIBUTES, FILE_RENAME_INFO,
-    FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_STANDARD_INFO,
+    FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_SPARSE_FILE, FILE_BASIC_INFO,
+    FILE_DISPOSITION_FLAG_DELETE, FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE,
+    FILE_DISPOSITION_FLAG_POSIX_SEMANTICS, FILE_DISPOSITION_INFO_EX, FILE_FLAG_BACKUP_SEMANTICS,
+    FILE_FLAG_NO_BUFFERING, FILE_ID_BOTH_DIR_INFO, FILE_NAME_OPENED, FILE_READ_ATTRIBUTES,
+    FILE_RENAME_INFO, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_STANDARD_INFO,
     FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA, SYNCHRONIZE, VOLUME_NAME_NT, WIN32_FIND_DATAW,
 };
 use windows_sys::Win32::System::Ioctl::{
-    FILE_ALLOCATED_RANGE_BUFFER, FILE_ZERO_DATA_INFORMATION, FSCTL_QUERY_ALLOCATED_RANGES,
-    FSCTL_SET_SPARSE, FSCTL_SET_ZERO_DATA,
+    FILE_ALLOCATED_RANGE_BUFFER, FILE_SET_SPARSE_BUFFER, FILE_ZERO_DATA_INFORMATION,
+    FSCTL_QUERY_ALLOCATED_RANGES, FSCTL_SET_SPARSE, FSCTL_SET_ZERO_DATA,
 };
 use windows_sys::Win32::System::IO::{DeviceIoControl, IO_STATUS_BLOCK};
 
@@ -192,21 +193,7 @@ pub(super) fn reserve(file: &File, at: u64, length: u64) -> Result<()> {
     }
     // Less room than the file has would cut it.
     if end > now.AllocationSize {
-        let room = FILE_ALLOCATION_INFO {
-            AllocationSize: end,
-        };
-        // SAFETY: an open handle and a structure of the size given.
-        let done = unsafe {
-            SetFileInformationByHandle(
-                file.as_raw_handle(),
-                FileAllocationInfo,
-                (&raw const room).cast(),
-                size_of::<FILE_ALLOCATION_INFO>() as u32,
-            )
-        };
-        if done == 0 {
-            return Err(Error::last_os_error());
-        }
+        allocate(file, end)?;
     }
     if end > now.EndOfFile {
         file.set_len(end as u64)?;
@@ -214,9 +201,91 @@ pub(super) fn reserve(file: &File, at: u64, length: u64) -> Result<()> {
     Ok(())
 }
 
+/// Gives the file room for `size` bytes and no more, which also cuts one that is longer.
+fn allocate(file: &File, size: i64) -> Result<()> {
+    let room = FILE_ALLOCATION_INFO {
+        AllocationSize: size,
+    };
+    // SAFETY: an open handle and a structure of the size given.
+    let done = unsafe {
+        SetFileInformationByHandle(
+            file.as_raw_handle(),
+            FileAllocationInfo,
+            (&raw const room).cast(),
+            size_of::<FILE_ALLOCATION_INFO>() as u32,
+        )
+    };
+    if done == 0 {
+        return Err(Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// NTFS lets a file that is cut keep all the room it had for as long as anyone has it open, so
+/// that room is taken from it here. The file is as long as asked either way: when the host refuses
+/// this, the room comes back as the file is closed.
+pub(super) fn cut(file: &File, size: u64) {
+    if let Ok(size) = i64::try_from(size) {
+        let _ = allocate(file, size);
+    }
+}
+
+/// A file that may have holes has one there, and one stays on either side of what is written in it.
+pub(super) fn keep_holes(_file: &File, _from: u64) -> Result<()> {
+    Ok(())
+}
+
+/// The host leaves out whole pieces of this size, at multiples of it, of a file that may have holes.
+const PIECE: u64 = 64 << 10;
+
+/// The host gives room to all that is before a write, but in a file that may have holes. A file
+/// becomes one only when there is a piece to leave out: the host finds room for such a file a piece
+/// at a time, so it may lie in more places on the disk than others do.
+pub(super) fn skip(file: &File, holes: &AtomicBool, from: u64, at: u64, _: u64) -> Result<()> {
+    let left_out = (from.checked_next_multiple_of(PIECE))
+        .and_then(|first| first.checked_add(PIECE))
+        .is_some_and(|past| past <= at);
+    if !left_out || holes.load(Ordering::Relaxed) {
+        return Ok(());
+    }
+    match control(file, FSCTL_SET_SPARSE, None::<&()>) {
+        Ok(()) => holes.store(true, Ordering::Relaxed),
+        // A volume whose files have no holes.
+        Err(why) if is(&why, ERROR_INVALID_FUNCTION) || is(&why, ERROR_NOT_SUPPORTED) => {}
+        Err(why) => return Err(why),
+    }
+    Ok(())
+}
+
+/// An empty file has no holes, and what is written to it next may have none either: it is a file
+/// like any other again. One that the host leaves as it is only stays what it was.
+pub(super) fn emptied(file: &File, holes: &AtomicBool, before: &Metadata) {
+    if before.file_attributes() & FILE_ATTRIBUTE_SPARSE_FILE != 0 {
+        holes.store(false, Ordering::Relaxed);
+        let _ = control(
+            file,
+            FSCTL_SET_SPARSE,
+            Some(&FILE_SET_SPARSE_BUFFER { SetSparse: false }),
+        );
+    }
+}
+
 pub(super) fn fill(file: &File, at: u64, length: u64) -> Result<()> {
-    let end = at.checked_add(length);
-    let (Ok(first), Some(Ok(end))) = (i64::try_from(at), end.map(i64::try_from)) else {
+    let end = at
+        .checked_add(length)
+        .ok_or_else(|| Error::from_raw_os_error(ERROR_INVALID_PARAMETER as i32))?;
+    super::fill_holes(file, at..end, |at, zeros| {
+        match file.seek_write(zeros, at)? {
+            written if written == zeros.len() => Ok(()),
+            // The disk was full after some of them.
+            _ => Err(Error::from_raw_os_error(ERROR_DISK_FULL as i32)),
+        }
+    })
+}
+
+/// The first hole in `range`, which is within the file.
+pub(super) fn hole(file: &File, range: Range<u64>) -> Result<Option<Range<u64>>> {
+    let (Ok(first), Ok(end)) = (i64::try_from(range.start), i64::try_from(range.end)) else {
         return Err(Error::from_raw_os_error(ERROR_INVALID_PARAMETER as i32));
     };
     let mut from = first;
@@ -246,27 +315,25 @@ pub(super) fn fill(file: &File, at: u64, length: u64) -> Result<()> {
                 // There are more after the first, which are asked for next.
                 why if is(&why, ERROR_MORE_DATA) => {}
                 // A volume whose files have no holes.
-                why if is(&why, ERROR_INVALID_FUNCTION) => return Ok(()),
+                why if is(&why, ERROR_INVALID_FUNCTION) => return Ok(None),
                 why => return Err(why),
             }
         }
-        let (start, past) = if told == 0 {
-            (end, end)
-        } else {
-            let past = next.FileOffset.saturating_add(next.Length);
-            (next.FileOffset.clamp(from, end), past.clamp(from, end))
-        };
-        super::write_zeros(from as u64..start as u64, |at, zeros| {
-            match file.seek_write(zeros, at)? {
-                written if written == zeros.len() => Ok(()),
-                // The disk was full after some of them.
-                _ => Err(Error::from_raw_os_error(ERROR_DISK_FULL as i32)),
-            }
-        })?;
-        from = past;
+        if told == 0 {
+            return Ok(Some(from as u64..range.end));
+        }
+        let start = next.FileOffset.clamp(from, end);
+        if start > from {
+            return Ok(Some(from as u64..start as u64));
+        }
+        from = next.FileOffset.saturating_add(next.Length).clamp(from, end);
     }
-    Ok(())
+    Ok(None)
 }
+
+/// NTFS gives the room of a file back in pieces of 64 KiB, and only for a call that covers the
+/// whole piece: many calls that clear it bit by bit leave it its room.
+pub(super) const CLEARED_AS_ONE: u64 = 64 << 10;
 
 pub(super) fn clear(file: &File, holes: &AtomicBool, at: u64, length: u64) -> Result<()> {
     let end = at.checked_add(length);
@@ -275,7 +342,7 @@ pub(super) fn clear(file: &File, holes: &AtomicBool, at: u64, length: u64) -> Re
     };
     // Zeros are written to a file that may have no holes, and then take as long as any bytes.
     if !holes.load(Ordering::Relaxed) {
-        control(file, FSCTL_SET_SPARSE, None)?;
+        control(file, FSCTL_SET_SPARSE, None::<&()>)?;
         holes.store(true, Ordering::Relaxed);
     }
     let range = FILE_ZERO_DATA_INFORMATION {
@@ -285,8 +352,8 @@ pub(super) fn clear(file: &File, holes: &AtomicBool, at: u64, length: u64) -> Re
     control(file, FSCTL_SET_ZERO_DATA, Some(&range))
 }
 
-fn control(file: &File, code: u32, range: Option<&FILE_ZERO_DATA_INFORMATION>) -> Result<()> {
-    let size = range.map_or(0, |_| size_of::<FILE_ZERO_DATA_INFORMATION>());
+fn control<T>(file: &File, code: u32, what: Option<&T>) -> Result<()> {
+    let size = what.map_or(0, size_of_val);
     let mut told = 0;
     // SAFETY: an open handle that waits for what it is asked, and a structure of the size given
     // or none, which the call only reads.
@@ -294,7 +361,7 @@ fn control(file: &File, code: u32, range: Option<&FILE_ZERO_DATA_INFORMATION>) -
         DeviceIoControl(
             file.as_raw_handle(),
             code,
-            range.map_or(std::ptr::null(), |range| std::ptr::from_ref(range).cast()),
+            what.map_or(std::ptr::null(), |what| std::ptr::from_ref(what).cast()),
             size as u32,
             std::ptr::null_mut(),
             0,

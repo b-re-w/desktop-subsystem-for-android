@@ -27,6 +27,23 @@ fn fr44_a_page_is_the_kernels_until_a_process_has_it_and_again_after() {
     assert_eq!(owners.held_by(7), [1999 * PAGE]);
 }
 
+/// The kernel's number for a page whose bytes nobody has is beside the one for a new page.
+#[test]
+fn fr51_a_page_whose_bytes_are_lost_is_in_no_process_and_not_the_kernels_until_it_is_filled() {
+    let owners = Owners::new(2000 * PAGE);
+    assert!(owners.ready(5 * PAGE));
+    owners.set(5 * PAGE, Owner::Space { space: 7, guest: 0 });
+    owners.set(5 * PAGE, Owner::Lost);
+    assert_eq!(owners.of(5 * PAGE), Owner::Lost);
+    assert!(owners.held_by(7).is_empty());
+    assert_eq!(owners.away_from(0, &mut [0; 2]), 0);
+    // SAFETY: the entry's part of the table is there, and nobody writes it meanwhile.
+    let entry = unsafe { *(owners.address() as *const u64).add(5 * 2) };
+    assert_eq!(entry, !1, "HOSTED_PAGE_LOST of asm/host.h");
+    owners.set(5 * PAGE, Owner::Kernel);
+    assert_eq!(owners.of(5 * PAGE), Owner::Kernel);
+}
+
 #[test]
 fn fr44_the_kernel_reads_and_writes_the_same_entries() {
     let owners = Owners::new(8 * PAGE);

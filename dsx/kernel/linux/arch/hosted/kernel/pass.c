@@ -423,8 +423,7 @@ static bool pass_device_again(struct pt_regs *regs, unsigned long number)
 		return false;
 	}
 	fput(file);
-	hosted_syscall_again(regs, false);
-	thread->changed = true;
+	hosted_call_again(false);
 	return true;
 }
 

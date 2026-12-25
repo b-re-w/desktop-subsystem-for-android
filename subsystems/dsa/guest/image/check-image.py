@@ -145,9 +145,8 @@ with zipfile.ZipFile(image / "signed-target_files.zip") as z:
         problems.append("SYSTEM/build.prop does not say ro.debuggable=0")
     if "ro.adb.secure=1" not in lines:
         problems.append("adbd would let any adb client in (ro.adb.secure is not 1)")
-    if make_image.ADB_RC not in names:
-        problems.append(f"the image has no {make_image.ADB_RC}, so adbd never learns the user's adb key "
-                        "and asks for an authorisation no screen can give")
+    problems += make_image.adb_key_problems(names, z.read, z.getinfo)
+    problems += make_image.adb_switch_problems(names, z.read)
     if make_image.LANGUAGE_RC not in names:
         problems.append(f"the image has no {make_image.LANGUAGE_RC}, so a new Android's first boot starts in "
                         "English whatever the host's language is")

@@ -76,6 +76,16 @@ pub fn languages(languages: &[String]) -> String {
     }
 }
 
+/// The key of the line that [`data_space`] makes.
+pub const DATA_SPACE_KEY: &str = "androidboot.dsa.data_space";
+
+/// The bootconfig line that tells the guest what it may use of the volume its `/data` is on, in
+/// bytes: the volume's size, the room there is for `/data`, how little may be free in `/data`
+/// before its file system grows, and by how much it grows.
+pub fn data_space(volume: u64, room: u64, grow_below: u64, grow_step: u64) -> String {
+    format!("{DATA_SPACE_KEY} = \"{volume} {room} {grow_below} {grow_step}\"\n")
+}
+
 /// `initrd` followed by `text` as bootconfig: the text, NUL-terminated and padded with NULs
 /// to a multiple of four bytes, its size and checksum (little-endian 32-bit), and the magic.
 pub fn append(initrd: &[u8], text: &str) -> Vec<u8> {

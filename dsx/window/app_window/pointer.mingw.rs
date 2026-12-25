@@ -927,7 +927,7 @@ impl PointerWindow {
         let client = client_size(hwnd);
         let (geometry, placement) = self.geometry(client);
         let input = match self.remap.get() {
-            Some(remap) => moved(input, |position| remap.apply(position)),
+            Some(remap) => input.moved(|position| remap.apply(position)),
             None => input,
         };
         let input = match placement {
@@ -964,47 +964,7 @@ impl PointerWindow {
 /// `input` with its position made a point of the frame `placement` shows in a client area of
 /// `client`.
 fn on_frame(input: WindowInput, placement: FramePlacement, client: (u32, u32)) -> WindowInput {
-    moved(input, |position| placement.to_frame(position, client))
-}
-
-/// `input` with its position, if it has one, put at `at(position)`.
-fn moved(input: WindowInput, at: impl Fn((f64, f64)) -> (f64, f64)) -> WindowInput {
-    match input {
-        WindowInput::MouseMove { position } => WindowInput::MouseMove {
-            position: at(position),
-        },
-        WindowInput::MouseButton {
-            button,
-            down,
-            position,
-        } => WindowInput::MouseButton {
-            button,
-            down,
-            position: at(position),
-        },
-        WindowInput::Wheel { position, notches } => WindowInput::Wheel {
-            position: at(position),
-            notches,
-        },
-        WindowInput::Contact {
-            tool,
-            pointer_id,
-            phase,
-            position,
-            pressure,
-            buttons,
-            tilt,
-        } => WindowInput::Contact {
-            tool,
-            pointer_id,
-            phase,
-            position: at(position),
-            pressure,
-            buttons,
-            tilt,
-        },
-        WindowInput::MouseLeave | WindowInput::CaptureLost => input,
-    }
+    input.moved(|position| placement.to_frame(position, client))
 }
 
 /// Where the window's client area begins on the screen.

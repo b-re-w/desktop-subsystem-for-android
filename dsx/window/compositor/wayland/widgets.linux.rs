@@ -251,6 +251,7 @@ impl State {
 
     /// The desktop's dark theme and accent are `dark` and `accent` now.
     pub fn widget_look(&mut self, dark: bool, accent: u32) {
+        self.dark = dark;
         self.widgets.desk.look = crate::compositor::widget_windows::look(dark, accent);
         let ids = self.widgets.desk.ids();
         self.widgets.dirty.extend(ids);

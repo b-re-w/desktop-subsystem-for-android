@@ -65,8 +65,7 @@
 #include "loop-offsets.h"
 #include "pieces.h"
 #include "places.h"
-
-typedef int (*fill_super_t)(struct super_block *sb, struct fs_context *fc);
+#include "replay.h"
 
 /* A file whose pages a mount uses, as those of a disk. */
 struct shown {
@@ -469,8 +468,11 @@ static int fill_ext4(struct super_block *sb, struct fs_context *fc)
 	made = shown;
 	if (made)
 		error = vfs_parse_fs_string(fc, "dax", "always");
-	if (!error)
+	if (!error) {
+		current->thread.fills_read_only = bdev_read_only(sb->s_bdev);
 		error = READ_ONCE(ext4_fill)(sb, fc);
+		current->thread.fills_read_only = false;
+	}
 	/* Who mounted it gave it back already if it had taken it. */
 	if (made && error) {
 		shown = shown_take(NULL, sb->s_bdev);
@@ -529,10 +531,12 @@ static int fill_erofs(struct super_block *sb, struct fs_context *fc)
 /* Every file system on one disk is mounted through one of these (--wrap in the Makefile). */
 int __wrap_get_tree_bdev(struct fs_context *fc, fill_super_t fill_super)
 {
-	if (!(fc->sb_flags & SB_RDONLY) || strcmp(fc->fs_type->name, "ext4"))
+	if (strcmp(fc->fs_type->name, "ext4"))
 		return __real_get_tree_bdev(fc, fill_super);
+	if (!(fc->sb_flags & SB_RDONLY))
+		return hosted_ext4_tree(fc, fill_super, __real_get_tree_bdev);
 	WRITE_ONCE(ext4_fill, fill_super);
-	return __real_get_tree_bdev(fc, fill_ext4);
+	return hosted_ext4_tree(fc, fill_ext4, __real_get_tree_bdev);
 }
 
 int __wrap_get_tree_bdev_flags(struct fs_context *fc, fill_super_t fill_super, unsigned int flags)

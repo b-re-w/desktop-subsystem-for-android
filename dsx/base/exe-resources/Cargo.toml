@@ -1,0 +1,13 @@
+[package]
+name = "dsx-exe-resources"
+version = "0.1.0"
+description = "The names, version information and icon a program carries, as resources of Windows"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+path = "lib.rs"
+
+[dependencies]

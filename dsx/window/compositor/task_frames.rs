@@ -79,6 +79,34 @@ impl Frame {
         }
     }
 
+    /// The frame in a window of `view` pixels: `drawn` pixels large with its top left at
+    /// `origin`, cut where it reaches past the window, over a window of `fill` (`0xAARRGGBB`).
+    pub fn in_window(
+        &self,
+        view: (u32, u32),
+        origin: (u32, u32),
+        drawn: (u32, u32),
+        fill: u32,
+    ) -> Frame {
+        let scaled;
+        let from = if drawn == (self.width, self.height) {
+            self
+        } else {
+            scaled = self.scaled(drawn);
+            &scaled
+        };
+        let mut window = Frame::solid(view.0, view.1, fill);
+        let columns = from.width.min(window.width.saturating_sub(origin.0)) as usize * 4;
+        let rows = from.height.min(window.height.saturating_sub(origin.1)) as usize;
+        let (row, to_row) = (from.width as usize * 4, window.width as usize * 4);
+        for y in 0..rows {
+            let to = (y + origin.1 as usize) * to_row + origin.0 as usize * 4;
+            window.pixels[to..to + columns]
+                .copy_from_slice(&from.pixels[y * row..y * row + columns]);
+        }
+        window
+    }
+
     /// Draws `overlay` (premultiplied BGRA rows, `size` pixels) over the frame with its top
     /// left corner at `at`, clipped to the frame: the title bar's buttons over the app.
     pub fn blend(&mut self, overlay: &[u8], size: (u32, u32), at: (i32, i32)) {
@@ -254,6 +282,26 @@ mod tests {
         assert_eq!(twice.pixels, [row, row].concat());
         assert_eq!(frame.scaled((2, 1)), frame);
         assert_eq!(twice.scaled((2, 1)), frame);
+    }
+
+    #[test]
+    fn fr4_a_frame_is_cut_to_its_window_and_the_rest_of_the_window_is_filled() {
+        // Three by three pixels, each its number, in windows filled with 9.
+        let pixels: Vec<u8> = (0..9).flat_map(|n| [n, n, n, 0xff]).collect();
+        let frame = Frame::from_rgba(3, 3, &pixels).unwrap();
+        let shown = |view, origin| {
+            let window = frame.in_window(view, origin, (3, 3), 0xFF09_0909);
+            assert_eq!((window.width, window.height), view);
+            let numbers: Vec<u8> = window.pixels.chunks_exact(4).map(|p| p[0]).collect();
+            numbers
+        };
+        assert_eq!(shown((2, 2), (0, 0)), [0, 1, 3, 4]);
+        assert_eq!(shown((4, 2), (0, 0)), [0, 1, 2, 9, 3, 4, 5, 9]);
+        assert_eq!(
+            shown((5, 3), (1, 0)),
+            [9, 0, 1, 2, 9, 9, 3, 4, 5, 9, 9, 6, 7, 8, 9]
+        );
+        assert_eq!(shown((3, 4), (0, 0)), [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 9, 9]);
     }
 
     #[test]

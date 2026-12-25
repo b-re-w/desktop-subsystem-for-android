@@ -15,10 +15,11 @@ int hosted_user_fault(unsigned long address, unsigned int access, bool own)
 	struct mm_struct *mm = current->mm;
 	unsigned int flags = FAULT_FLAG_ALLOW_RETRY | FAULT_FLAG_KILLABLE;
 	vm_flags_t needs = VM_READ | VM_WRITE | VM_EXEC;
+	struct hosted_mapped mapped = { .start = ULONG_MAX };
 	struct vm_area_struct *vma;
-	bool unused, attached;
+	bool unused, attached, told;
 	vm_fault_t fault;
-	int error = -EFAULT;
+	int error = -EFAULT, again;
 
 	if (!mm || faulthandler_disabled())
 		return -EFAULT;
@@ -53,7 +54,21 @@ int hosted_user_fault(unsigned long address, unsigned int access, bool own)
 		attached = hosted_page_attached(mm, address, access);
 		current->thread.leaves_large = own && vma_is_anonymous(vma) &&
 					      hosted_host->page_owners;
+		current->thread.touched = address & PAGE_MASK;
+		current->thread.touched_told = false;
+		/* A fault that reads a page of a file has the kernel map those around it as well. */
+		if (!(access & HOSTED_ACCESS_WRITE) && vma->vm_ops && vma->vm_ops->map_pages)
+			current->thread.mapped = &mapped;
 		fault = handle_mm_fault(vma, address, flags, NULL);
+		current->thread.mapped = NULL;
+		/*
+		 * Without the lock nobody is told. A page that the host does not know of comes here as
+		 * the process touches it, which it does with the page of this fault next.
+		 */
+		if (!(fault & (VM_FAULT_COMPLETED | VM_FAULT_RETRY)))
+			hosted_space_mapped(mm, &mapped);
+		current->thread.touched = 0;
+		told = current->thread.touched_told;
 		current->thread.leaves_large = false;
 		if (fault & VM_FAULT_COMPLETED)
 			return 0;
@@ -85,9 +100,18 @@ int hosted_user_fault(unsigned long address, unsigned int access, bool own)
 		if (unused || ((attached || (access & HOSTED_ACCESS_WRITE) ||
 				!hosted_space_shown(vma, address)) &&
 			       !hosted_space_given(vma, address)))
-			hosted_space_around(vma, address);
-		hosted_space_check_back(vma, address);
+			hosted_space_around(vma, address,
+					    told && hosted_page_attached(mm, address, access));
+		/*
+		 * A page that the tables held may be one whose bytes went with another process, as with
+		 * the one this was forked from. The host shows it to nobody before it is read again.
+		 */
+		again = unused || attached ? hosted_user_page_again(address) : 0;
+		if (again > 0)
+			hosted_space_sync(mm, address & PAGE_MASK, (address & PAGE_MASK) + PAGE_SIZE);
 		mmap_read_unlock(mm);
+		if (again < 0)
+			return again == -ENOMEM ? again : -EIO;
 		/*
 		 * A page that was attached already is touched in vain when another thread had
 		 * it attached just now, and also when the host cannot read it: it is a file's,

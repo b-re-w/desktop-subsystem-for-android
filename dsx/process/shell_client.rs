@@ -36,6 +36,9 @@ pub fn open(spec: &ShellSpec) -> request::Body {
         rows: rows.into(),
         cols: cols.into(),
         pty: spec.pty,
+        // The guest user's home. A command line that starts it elsewhere says so itself.
+        folder: String::new(),
+        folder_or_home: false,
     })
 }
 

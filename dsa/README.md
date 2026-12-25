@@ -9,7 +9,7 @@ shares is in `dsx/`.
 | Folder | Language | What it holds |
 |---|---|---|
 | `kernel/` | config, shell | The guest kernel of the VM: its configuration, with binder built in, the patches it takes and its build |
-| `host/vm/` | Rust | `dsa-host-vm`: what the host does only for the VM, on every host: the boot plan, the boot files, the bootconfig, the idle VM trim, the VM's memory sizing and growth, the user's disk and its VHDX, verified boot, the raw copies of the image's disks and the user's raw disk that crosvm and Apple's Virtualization framework attach, and the release tool (`dsa-release`) |
+| `host/vm/` | Rust | `dsa-host-vm`: what the host does only for the VM, on every host: the boot plan, the boot files, the bootconfig, the idle VM trim, the VM's memory sizing and growth, the user's disk and its VHDX, verified boot, and the raw copies of the image's disks and the user's raw disk that crosvm and Apple's Virtualization framework attach |
 | `host/vm/linux/` | Rust | `dsa-host-vm-linux`: the VM on Linux: crosvm under KVM and its control socket, the launcher, the VM's network (passt, macvtap), its console, what it boots from an image folder and each user's disk, its vsock ports, and its processors' pace and working set. The Linux host (`subsystems/dsa/host/platform/linux/`) re-exports each module under its old name |
 | `host/vm/macos/` | Rust | `dsa-host-vm-macos`: the VM on macOS: the VM on Apple's Virtualization framework and its launcher, what it is made of and its kernel command line, the user's disk, the region it shares for printing, its vsock connections and its working set. The macOS host (`subsystems/dsa/host/platform/macos/`) re-exports each module under its old name |
 

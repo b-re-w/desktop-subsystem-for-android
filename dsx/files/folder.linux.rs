@@ -1,7 +1,7 @@
 //! The host's file calls behind [`super::Folders`], on Linux.
 
 use std::ffi::CString;
-use std::fs::{File, OpenOptions};
+use std::fs::{File, Metadata, OpenOptions};
 use std::io::{Error, ErrorKind, Result};
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::OsStrExt;
@@ -11,9 +11,12 @@ use std::sync::atomic::AtomicBool;
 
 use super::{About, Errno, FILE, FOLDER};
 
+#[path = "folder_holes.posix.rs"]
+mod holes;
 /// The names in a folder.
 #[path = "folder_names.posix.rs"]
 mod names;
+pub(super) use holes::hole;
 pub(super) use names::{names, Found};
 
 /// What a file is opened for.
@@ -139,6 +142,21 @@ pub(super) fn reserve(file: &File, at: u64, length: u64) -> Result<()> {
     fallocate(0)
 }
 
+/// A file that grew has a hole there, and one stays on either side of what is written in it.
+pub(super) fn keep_holes(_file: &File, _from: u64) -> Result<()> {
+    Ok(())
+}
+
+/// A write past a file's end leaves a hole before it.
+pub(super) fn skip(_: &File, _: &AtomicBool, _from: u64, _at: u64, _length: u64) -> Result<()> {
+    Ok(())
+}
+
+/// The disk has the room of what was cut off already.
+pub(super) fn cut(_file: &File, _size: u64) {}
+
+pub(super) fn emptied(_file: &File, _holes: &AtomicBool, _before: &Metadata) {}
+
 pub(super) fn fill(file: &File, at: u64, length: u64) -> Result<()> {
     let [Ok(at), Ok(length)] = [at, length].map(libc::off_t::try_from) else {
         return Err(Error::from_raw_os_error(libc::EFBIG));
@@ -146,6 +164,9 @@ pub(super) fn fill(file: &File, at: u64, length: u64) -> Result<()> {
     // SAFETY: an open file.
     said(unsafe { libc::fallocate(file.as_raw_fd(), libc::FALLOC_FL_KEEP_SIZE, at, length) })
 }
+
+/// Each block's room comes back on its own.
+pub(super) const CLEARED_AS_ONE: u64 = 0;
 
 pub(super) fn clear(file: &File, _holes: &AtomicBool, at: u64, length: u64) -> Result<()> {
     let [Ok(at), Ok(length)] = [at, length].map(libc::off_t::try_from) else {

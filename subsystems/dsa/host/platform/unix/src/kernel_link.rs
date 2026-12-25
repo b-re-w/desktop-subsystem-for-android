@@ -208,7 +208,7 @@ impl KernelLinkListener {
             fs::create_dir_all(folder)?;
             fs::set_permissions(folder, fs::Permissions::from_mode(0o700))?;
         }
-        let listener = UnixListener::bind(path)?;
+        let listener = dsa_transport::socket_path::bind(path)?;
         fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
         listener.set_nonblocking(true)?;
         Ok(KernelLinkListener {

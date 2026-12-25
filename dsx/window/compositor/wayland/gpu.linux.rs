@@ -5,7 +5,9 @@
 //! The renderer keeps each task's images at the largest size the task can have, and a frame
 //! fills their top-left region, so a window crops the image to the frame and shows it one to
 //! one. Nothing of the frame passes through the CPU to be shown. Where the desktop lacks one
-//! of the three protocols, every frame is read back instead.
+//! of the three protocols, every frame is read back instead. A frame that does not cover a
+//! window whose size the desktop gave is on a subsurface of its own ([`FrameLayer`]), over the
+//! window's surface, which is all of one color then.
 //!
 //! Two things read a GPU frame back, in whatever layout the GPU keeps it
 //! ([`crate::compositor::dmabuf_read`]): the title bar's band, which samples two rows at most
@@ -232,6 +234,78 @@ impl CaptionLayer {
     }
 }
 
+/// A GPU frame that does not cover its window: a subsurface where the frame is, under the
+/// title bar's band. The window's own surface is one pixel of the window's fill, which the
+/// desktop scales to the window's size.
+pub struct FrameLayer {
+    surface: WlSurface,
+    subsurface: WlSubsurface,
+    viewport: WpViewport,
+    /// The pixel, and its color.
+    fill: Option<(ShmBuffer, u32)>,
+    shown: bool,
+}
+
+impl FrameLayer {
+    fn new(
+        compositor: &wayland_client::protocol::wl_compositor::WlCompositor,
+        subcompositor: &WlSubcompositor,
+        viewporter: &WpViewporter,
+        parent: &WlSurface,
+        task_id: i32,
+        qh: &QueueHandle<State>,
+    ) -> FrameLayer {
+        let surface = compositor.create_surface(qh, task_id);
+        // Input goes to the window under it, whose points are the window's.
+        let none = compositor.create_region(qh, ());
+        surface.set_input_region(Some(&none));
+        none.destroy();
+        let subsurface = subcompositor.get_subsurface(&surface, parent, qh, ());
+        subsurface.set_sync();
+        // Under the title bar's band and the key map's overlay, which may be there already.
+        subsurface.place_above(parent);
+        let viewport = viewporter.get_viewport(&surface, qh, ());
+        FrameLayer {
+            surface,
+            subsurface,
+            viewport,
+            fill: None,
+            shown: false,
+        }
+    }
+
+    /// Takes the frame away with the window's next commit. Returns whether it was there.
+    pub fn hide(&mut self) -> bool {
+        if !std::mem::replace(&mut self.shown, false) {
+            return false;
+        }
+        self.surface.attach(None, 0, 0);
+        self.surface.commit();
+        true
+    }
+
+    pub fn destroy(self) {
+        self.viewport.destroy();
+        self.subsurface.destroy();
+        self.surface.destroy();
+    }
+
+    /// The buffer of the one pixel in `color` (`0xAARRGGBB`).
+    fn fill(
+        &mut self,
+        shm: &wayland_client::protocol::wl_shm::WlShm,
+        qh: &QueueHandle<State>,
+        color: u32,
+    ) -> Option<&WlBuffer> {
+        if self.fill.as_ref().is_none_or(|(_, drawn)| *drawn != color) {
+            let mut buffer = ShmBuffer::new(shm, qh, (1, 1)).ok()?;
+            buffer.write(&color.to_le_bytes());
+            self.fill = Some((buffer, color));
+        }
+        self.fill.as_ref().map(|(buffer, _)| &buffer.buffer)
+    }
+}
+
 impl State {
     /// Where `surface` sits in its task's window, in logical units: the title bar's layer
     /// where it was placed, the window's own surface at the origin.
@@ -314,15 +388,44 @@ impl State {
             }
             return;
         }
-        // The band's fill and lightness, from two rows of the frame read back, now and then.
+        let Some(size) = (self.gpu_buffers.get(&(display_id, frame.slot))).map(|gpu| gpu.size)
+        else {
+            return;
+        };
+        let width = frame.width.min(size.0).max(1);
+        let height = frame.height.min(size.1).max(1);
+        if self.viewporter.is_none() || self.subcompositor.is_none() {
+            return;
+        }
+        let Some(window) = self.windows.get_mut(&task_id) else {
+            return;
+        };
+        // Counted even when this frame is not shown: the next one carries its change.
+        window.damage.add(frame.damage);
+        if !window.is_configured() {
+            return;
+        }
+        window.last_gpu = Some((display_id, frame));
+        let in_pip = window.pip.is_some();
+        // A task that keeps its density on a monitor of another scale fills the window at the
+        // window's scale; the viewport scales it there.
+        let layout = if in_pip {
+            window
+                .model
+                .frame_shown(window.model.frame_in_window((width, height)));
+            None
+        } else {
+            Some(window.model.show_frame((width, height)))
+        };
+        let filled = layout.filter(|layout| !layout.covers());
+        // The band's fill and lightness, and the color beside a frame that does not cover its
+        // window, from two rows of the frame read back, now and then.
         let now = Instant::now();
-        let probe = self.windows.get(&task_id).and_then(|window| {
-            (window.model.has_caption()
-                && window.pip.is_none()
-                && band_probe_due(window.band_probed, now))
-            // The band is the window's; the frame is read in its own pixels.
-            .then(|| window.model.caption_rows_in_frame())
-        });
+        let probe = ((window.model.has_caption() || filled.is_some())
+            && !in_pip
+            && band_probe_due(window.band_probed, now))
+        // The band is the window's; the frame is read in its own pixels.
+        .then(|| window.model.band_rows_in_frame());
         if let Some(band) = probe {
             let sample = self.gpu_band_sample(display_id, frame, band);
             if let Some(window) = self.windows.get_mut(&task_id) {
@@ -333,8 +436,6 @@ impl State {
         let Some(gpu) = self.gpu_buffers.get(&(display_id, frame.slot)) else {
             return;
         };
-        let width = frame.width.min(gpu.size.0).max(1);
-        let height = frame.height.min(gpu.size.1).max(1);
         let (Some(viewporter), Some(subcompositor)) = (&self.viewporter, &self.subcompositor)
         else {
             return;
@@ -342,27 +443,77 @@ impl State {
         let Some(window) = self.windows.get_mut(&task_id) else {
             return;
         };
-        // Counted even when this frame is not shown: the next one carries its change.
-        window.damage.add(frame.damage);
-        if !window.is_configured() {
-            return;
-        }
-        window.last_gpu = Some((display_id, frame));
-        // A task that keeps its density on a monitor of another scale fills the window at the
-        // window's scale; the viewport scales it there.
-        let in_window = window.model.frame_in_window((width, height));
-        window.model.frame_shown(in_window);
-        let (logical_width, logical_height) = window.model.to_logical(in_window);
-        let in_pip = window.pip.is_some();
-        let target = window.target().clone();
-        let viewport = match window.pip.as_mut().and_then(|pip| pip.viewport()) {
+        let view = layout.map_or(window.model.shown, |layout| layout.view);
+        let (logical_width, logical_height) = window.model.to_logical(view);
+
+        // Where the frame goes: the window's surface, or a layer over its fill.
+        let own = window.target().clone();
+        let target = if let Some(layout) = filled {
+            let fill = window.fill(layout, window.gpu_band, self.dark);
+            let layer = window.frame_layer.get_or_insert_with(|| {
+                FrameLayer::new(
+                    &self.compositor,
+                    subcompositor,
+                    viewporter,
+                    &own,
+                    task_id,
+                    &self.qh,
+                )
+            });
+            if !std::mem::replace(&mut layer.shown, true) {
+                // This surface has none of the frames before.
+                window.damage.forget();
+            }
+            let (x, y) = window.model.to_logical(layout.visible.origin);
+            layer.subsurface.set_position(x, y);
+            if let Some(pixel) = layer.fill(&self.shm, &self.qh, fill) {
+                own.set_buffer_scale(1);
+                own.attach(Some(pixel), 0, 0);
+                own.damage_buffer(0, 0, 1, 1);
+            }
+            layer.surface.clone()
+        } else {
+            if window.frame_layer.as_mut().is_some_and(FrameLayer::hide) {
+                window.damage.forget();
+            }
+            own.clone()
+        };
+        // Only the part of the frame inside the window is shown, in the frame's own pixels.
+        let (source, shown) = match layout {
+            Some(layout) => {
+                let part = |frame: u32, visible: u32, whole: u32| {
+                    f64::from(frame) * f64::from(visible) / f64::from(whole.max(1))
+                };
+                let (visible, whole) = (layout.visible.size, layout.placement.size);
+                (
+                    (
+                        part(width, visible.0, whole.0),
+                        part(height, visible.1, whole.1),
+                    ),
+                    window.model.to_logical(visible),
+                )
+            }
+            None => (
+                (f64::from(width), f64::from(height)),
+                (logical_width, logical_height),
+            ),
+        };
+        let own_viewport = match window.pip.as_mut().and_then(|pip| pip.viewport()) {
             Some(viewport) => viewport,
             None => &mut window.viewport,
         };
-        let viewport =
-            viewport.get_or_insert_with(|| viewporter.get_viewport(&target, &self.qh, ()));
-        viewport.set_source(0.0, 0.0, f64::from(width), f64::from(height));
-        viewport.set_destination(logical_width, logical_height);
+        let own_viewport =
+            own_viewport.get_or_insert_with(|| viewporter.get_viewport(&own, &self.qh, ()));
+        let viewport = match &window.frame_layer {
+            Some(layer) if filled.is_some() => {
+                own_viewport.set_source(0.0, 0.0, 1.0, 1.0);
+                own_viewport.set_destination(logical_width, logical_height);
+                &layer.viewport
+            }
+            _ => &*own_viewport,
+        };
+        viewport.set_source(0.0, 0.0, source.0, source.1);
+        viewport.set_destination(shown.0.max(1), shown.1.max(1));
 
         // The title bar's band, on its own surface over the frame, filled with the app's top
         // color as sampled last when the app leaves the band empty, its glyphs in the tone
@@ -421,7 +572,11 @@ impl State {
                 .xdg_surface()
                 .set_window_geometry(0, 0, logical_width, logical_height);
         }
-        target.commit();
+        if filled.is_some() {
+            // The layer's state is applied with the window's commit below.
+            target.commit();
+        }
+        own.commit();
         // The key map's overlay follows the window's size and scale.
         self.key_map_follow_window(task_id);
     }
