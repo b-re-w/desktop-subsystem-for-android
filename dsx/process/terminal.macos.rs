@@ -97,11 +97,12 @@ pub fn remove_in(folder: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::terminal::profile;
+    use crate::terminal::{profile, NameBegins};
 
     #[test]
     fn fr46_a_terminal_profile_runs_the_shell_command() {
         let p = profile(
+            NameBegins::Product,
             "DSL",
             "Ubuntu",
             vec![
