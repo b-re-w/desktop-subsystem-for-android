@@ -8,7 +8,7 @@ use dsx_kernel::apart::{Done, Make};
 use dsx_kernel::datagrams::Wanted;
 use dsx_kernel::links::Links;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 /// The kernel's error number for a port that another has (`EADDRINUSE`).
 const IN_USE: i32 = 98;
@@ -182,6 +182,13 @@ fn opens(links: &Links, kind: Kind, port: u16, exact: bool, shared: bool) -> Res
     links.datagrams_with(first, kind.at(port), wanted, || make(true))
 }
 
+/// One test at a time: each lets go of a port and asks for it again, and another that has the host
+/// choose ports could be given that one in between.
+fn alone() -> MutexGuard<'static, ()> {
+    static ONE: Mutex<()> = Mutex::new(());
+    ONE.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 fn port_of(program: &UdpSocket) -> u16 {
     program.local_addr().unwrap().port()
 }
@@ -192,6 +199,7 @@ fn as_on_linux(
     shared: bool,
     asks: impl Fn(&Links, Kind, u16) -> Result<u64, i32>,
 ) {
+    let _alone = alone();
     let links = Links::new(&[], || {});
     let mut wrong = Vec::new();
     for other in KINDS {
@@ -235,6 +243,47 @@ fn fr28_datagrams_to_a_port_another_has_at_every_address_are_not_the_guests() {
     });
 }
 
+/// A server often has one socket for IPv4 and one for IPv6 alone at the same port. What the guest has
+/// itself is no other program's, and it gets the second. Each other pair is refused as on Linux,
+/// where the first of two for connections has to listen for that.
+#[test]
+fn fr28_the_guest_has_a_port_for_ipv4_and_for_ipv6_alone() {
+    let _alone = alone();
+    let links = Links::new(&[], || {});
+    let mut wrong = Vec::new();
+    for datagrams in [false, true] {
+        let asks = |kind, port| match datagrams {
+            true => opens(&links, kind, port, true, false),
+            false => binds(&links, kind, port),
+        };
+        for first in KINDS {
+            for second in KINDS {
+                // One that nobody has for either kind.
+                let port = port_of(&host::program(Kind::Both, datagrams, false));
+                let own = asks(first, port).unwrap();
+                if !datagrams {
+                    let given = links.takes_sockets_for_listens() && !links.is_apart(own, || None);
+                    let next = given.then(|| host::socket(first != Kind::Ipv4, false));
+                    links.listen(own, next, 8).unwrap();
+                }
+                let had = asks(second, port);
+                let well = match second.beside(first) {
+                    true => had.is_ok(),
+                    false => had == Err(IN_USE),
+                };
+                if !well {
+                    wrong.push(format!(
+                        "{second:?} beside the guest's own {first:?}, datagrams: {datagrams}: {had:?}"
+                    ));
+                }
+                had.into_iter().for_each(|number| links.close(number));
+                links.close(own);
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// Both have to say so for a port to be shared, and the program of the host does not.
 #[test]
 fn fr28_a_port_another_keeps_for_itself_is_not_shared_with_the_guest() {
@@ -247,6 +296,7 @@ fn fr28_a_port_another_keeps_for_itself_is_not_shared_with_the_guest() {
 #[cfg(not(target_os = "macos"))]
 #[test]
 fn fr28_a_port_that_both_share_is_the_guests_whatever_kind_the_other_has() {
+    let _alone = alone();
     let links = Links::new(&[], || {});
     for other in KINDS {
         for kind in KINDS {
@@ -261,6 +311,7 @@ fn fr28_a_port_that_both_share_is_the_guests_whatever_kind_the_other_has() {
 /// As the first datagram of a program that asked for no port: it has another one.
 #[test]
 fn fr28_who_only_sends_has_a_port_that_nobody_has() {
+    let _alone = alone();
     let links = Links::new(&[], || {});
     let mut wrong = Vec::new();
     for other in KINDS {
@@ -283,6 +334,7 @@ fn fr28_who_only_sends_has_a_port_that_nobody_has() {
 #[cfg(windows)]
 #[test]
 fn fr28_windows_chooses_no_port_that_another_kind_has() {
+    let _alone = alone();
     let links = Links::new(&[], || {});
     for datagrams in [false, true] {
         for (other, kinds) in [
