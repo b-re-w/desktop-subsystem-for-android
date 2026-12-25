@@ -808,8 +808,9 @@ message UninstallResult {
 // of its own, so no message has to carry every icon at once.
 message InstalledApps {
   repeated string package_names = 1;
-  // The apps the user installed that no launcher lists and that may use the network, by
-  // package name. The host shows them only where it names whose a port of the guest is.
+  // The installed apps that no launcher lists and that may use the network, by package name: a
+  // turned off app, a keyboard, a part of the system that runs as an app does. The host shows
+  // them only where it names whose a port of the guest is.
   repeated UnlistedApp unlisted_apps = 2;
   // Whether that is every app: false while the user's storage is locked, when only the apps
   // that run that early can be read. An app that a complete list lacks is not installed any
