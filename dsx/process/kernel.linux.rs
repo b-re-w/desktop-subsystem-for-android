@@ -828,6 +828,8 @@ impl Guest {
     }
 
     fn start_thread(&self, thread: &Arc<Channel>, address: u64) -> Result<()> {
+        // Who makes it wakes meanwhile.
+        self.leader.rouse();
         {
             let mut held = self.memory.hold(Wait::Changes);
             let space = &mut held.space;

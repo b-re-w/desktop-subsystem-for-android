@@ -482,6 +482,11 @@ impl Leader {
         }
     }
 
+    /// As [`Mapper::rouse`].
+    pub(crate) fn rouse(&self) {
+        self.hand.errands.rouse();
+    }
+
     /// Waits for what became of a thread that is being made.
     pub(crate) fn made(&self) {
         drop(self.table());
@@ -532,7 +537,10 @@ impl Leader {
 
     /// Has the process have a descriptor of `file` as `place`, in place of what is there.
     fn put(&self, file: &File, place: u64) -> Result<()> {
+        // The thread wakes while the file is sent, and again while what it said is looked at.
+        self.rouse();
         let told = self.hand.take(file.as_raw_fd())?;
+        self.rouse();
         // The guest's code may have written there since: what the number names is looked at.
         let mut number = [0; 4];
         self.peer.read(told, &mut number)?;
