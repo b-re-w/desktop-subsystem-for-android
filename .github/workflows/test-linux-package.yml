@@ -196,6 +196,9 @@ jobs:
               /usr/share/doc/desktop-subsystem-for-android/crosvm-crates.txt \
               /usr/share/doc/desktop-subsystem-for-android/passt-source.tar.gz \
               /usr/share/doc/desktop-subsystem-for-android/licenses/crosvm-crates.txt \
+              /usr/share/doc/desktop-subsystem-for-android/licenses/glibc.txt \
+              /usr/share/doc/desktop-subsystem-for-android/licenses/lgpl-2.1.txt \
+              /usr/share/doc/desktop-subsystem-for-android/licenses/glibc-source.tar \
               /usr/share/metainfo/io.github.thisisthepy.DSA.metainfo.xml \
               /usr/lib/dsa/bin/dsa-settings \
               /usr/share/applications/io.github.thisisthepy.DSA.Settings.desktop \

@@ -16,6 +16,7 @@ import argparse
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tomllib
@@ -708,6 +709,7 @@ PART_TITLES = {
     "graphics": "Graphics path (gfxstream, linked into dsa-gfx; the guest's graphics libraries)",
     "guest": "Guest image (vm\\bzImage and the Android image)",
     "linux": "Linux host's VM (/usr/lib/dsa/bin/crosvm and passt)",
+    "linux-process": "Program of each of Android's processes on Linux (/usr/lib/dsa/bin/dsa-process)",
     "data": "Address data (geodata\\address-boundaries.bin, /usr/lib/dsa/geodata, "
             "DSA.app/Contents/Resources/geodata)",
     "art": "Artwork the window shown while Android starts carries (drawn by dsa-app-window and "
@@ -734,7 +736,9 @@ def component_problems(component: dict, policy: dict) -> list:
 
     A licence from the allow list is always fine. A weak copyleft licence is fine for a
     component shipped unmodified. A GPL licence is fine only for a separate program with a
-    source shipped beside it in the same release. A data licence (policy.data: attribution
+    source shipped beside it in the same release. An LGPL licence (policy.relinkable) is fine
+    for a library shipped unmodified inside a program, with its source beside it and how to
+    link the program with a changed one (`relink`). A data licence (policy.data: attribution
     licences for map data) is fine only for data that no program links (distribution =
     "data"), and only with the attribution it asks for (`notice`).
     """
@@ -751,6 +755,7 @@ def component_problems(component: dict, policy: dict) -> list:
     allow = set(policy.get("allow", []))
     weak = set(policy.get("weak_copyleft", []))
     separate = set(policy.get("separate_program", []))
+    relinkable = set(policy.get("relinkable", []))
     data = set(policy.get("data", []))
 
     def ok(token: str) -> bool:
@@ -760,6 +765,9 @@ def component_problems(component: dict, policy: dict) -> list:
             return component.get("modified") is False
         if token in separate:
             return component["distribution"] == "separate-program" and bool(component.get("shipped_source"))
+        if token in relinkable:
+            return (component.get("modified") is False and bool(component.get("shipped_source"))
+                    and bool(component.get("relink")))
         if token in data:
             return component["distribution"] == "data" and bool(component.get("notice"))
         return False
@@ -777,6 +785,11 @@ def component_problems(component: dict, policy: dict) -> list:
             problems.append(
                 f"{name}: '{expr}' is allowed only for a separate program whose source is shipped beside it "
                 "(distribution = \"separate-program\" and shipped_source)")
+        elif any(t in relinkable for t in ids):
+            problems.append(
+                f"{name}: '{expr}' is allowed only for a library shipped unmodified (modified = false), with "
+                "its source shipped beside it (shipped_source) and how to link the program with a changed "
+                "one (relink)")
         elif any(t in data for t in ids):
             problems.append(f"{name}: '{expr}' is allowed only for data (distribution = \"data\") "
                             "with its attribution (notice)")
@@ -871,6 +884,8 @@ def components_notice(workspace_dir: Path) -> str:
                 lines.append(f"  {c['notice']}")
             if c.get("shipped_source"):
                 lines.append(f"  Its source is shipped beside it: see {c['shipped_source']}")
+            if c.get("relink"):
+                lines.append(f"  To link the program with a changed library: {c['relink']}")
         lines.append("")
     return "\n".join(lines) + "\n"
 
@@ -975,9 +990,12 @@ def parse_cargo_lock(lock_path: Path):
 
 def generate_bundle(workspace_dir: Path, out_dir: Path, master_notice: Path | None = None,
                     release_tag: str | None = None, crosvm_crates: Path | None = None,
-                    hosted_kernel: str | None = None):
+                    hosted_kernel: str | None = None, glibc: Path | None = None):
     """hosted_kernel names the processor of the kernel dsa-kernel.exe runs, for a package that
-    carries that kernel. The Linux packages, which name crosvm_crates, carry the VM's beside it."""
+    carries that kernel. The Linux packages, which name crosvm_crates, carry the VM's beside it,
+    and dsa-process with the C library inside it, which the folder glibc tells of: "source" (its
+    source package and version), "copyright" (its own notices), "LGPL-2.1" and
+    "glibc-source.tar"."""
     linux = crosvm_crates is not None
     allow_list = load_deny_allow_list(workspace_dir)
     lock_path = workspace_dir / "Cargo.lock"
@@ -1051,6 +1069,15 @@ def generate_bundle(workspace_dir: Path, out_dir: Path, master_notice: Path | No
     if crosvm_crates:
         # The Linux packages' crosvm: every crate and library it links, from its own build.
         (out_dir / "crosvm-crates.txt").write_text(crosvm_crates.read_text(encoding="utf-8"), encoding="utf-8")
+
+    if glibc:
+        name, version = (glibc / "source").read_text(encoding="utf-8").split()
+        (out_dir / "glibc.txt").write_text(
+            "The GNU C Library inside /usr/lib/dsa/bin/dsa-process is Ubuntu's, unchanged, made from the\n"
+            f"source package {name} {version}, which is glibc-source.tar beside this file.\n"
+            "Its own notices:\n\n" + (glibc / "copyright").read_text(encoding="utf-8"), encoding="utf-8")
+        (out_dir / "lgpl-2.1.txt").write_text((glibc / "LGPL-2.1").read_text(encoding="utf-8"), encoding="utf-8")
+        shutil.copyfile(glibc / "glibc-source.tar", out_dir / "glibc-source.tar")
 
     # 3. Master NOTICE.txt
     master_lines = [
@@ -1137,6 +1164,19 @@ def generate_bundle(workspace_dir: Path, out_dir: Path, master_notice: Path | No
             item += f" ({c['repository']})"
         master_lines.append(item)
 
+    if glibc:
+        master_lines.extend([
+            "",
+            "7. The GNU C Library (glibc), inside /usr/lib/dsa/bin/dsa-process",
+            "   - dsa-process uses the library, which is covered by the GNU Lesser General Public",
+            "     License, version 2.1 or later",
+            "   - Full license text: see licenses/lgpl-2.1.txt",
+            "   - Its version, own notices and source: see licenses/glibc.txt and",
+            "     licenses/glibc-source.tar",
+            "   - How to link dsa-process with a changed library: see",
+            "     licenses/third-party-components.txt",
+        ])
+
     master_lines.extend([
         "",
         "Every component that is not a Rust crate, with its licence and source, is listed in",
@@ -1163,6 +1203,8 @@ def main():
     parser.add_argument("--check-only", action="store_true")
     parser.add_argument("--crosvm-crates", type=Path, default=None,
                         help="the crate list subsystems/dsa/host/platform/linux/crosvm/check-licenses.py wrote for the shipped crosvm")
+    parser.add_argument("--glibc", type=Path, default=None,
+                        help="with --crosvm-crates: the folder that tells of the C library inside dsa-process")
     parser.add_argument("--release-tag", default=None,
                         help="the GitHub release this build is published as; the kernel source notice names its asset")
     parser.add_argument("--hosted-kernel", choices=sorted(HOSTED_KERNEL_SOURCE_ASSETS), default=None,
@@ -1170,6 +1212,8 @@ def main():
     parser.add_argument("--kernel-notice", choices=sorted(MACOS_KERNEL_SOURCE_ASSETS), default=None,
                         help="write only this kernel's licence and where its source is into --out-dir")
     args = parser.parse_args()
+    if (args.crosvm_crates is None) != (args.glibc is None):
+        parser.error("the Linux packages need both --crosvm-crates and --glibc, and no other package has either")
 
     if args.kernel_notice:
         args.out_dir.mkdir(parents=True, exist_ok=True)
@@ -1208,7 +1252,7 @@ def main():
         return
 
     generate_bundle(args.workspace, args.out_dir, args.master_notice, args.release_tag, args.crosvm_crates,
-                    args.hosted_kernel)
+                    args.hosted_kernel, args.glibc)
 
 
 if __name__ == "__main__":
