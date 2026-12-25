@@ -5522,8 +5522,11 @@ WIDEVINE_IMAGES = {
     "dax": "/dev/block/by-name/dsa_widevine",
 }
 WIDEVINE_OFF_TRIGGER = "on post-fs-data && property:ro.boot.dsa.widevine=off"
-WIDEVINE_RESET = ("exec u:r:dsa_widevine_reset:s0 root root -- /vendor/bin/toybox_vendor rm -rf "
-                  "/data/vendor/mediadrm")
+# Started, not waited for: the host says "off" at every boot without the module.
+WIDEVINE_RESET = "service dsa_widevine_reset /vendor/bin/toybox_vendor rm -rf /data/vendor/mediadrm"
+WIDEVINE_RESET_OPTIONS = ["user root", "group root", "seclabel u:r:dsa_widevine_reset:s0", "disabled", "oneshot"]
+WIDEVINE_RESET_START = "start dsa_widevine_reset"
+WIDEVINE_RESET_DONE = "on property:init.svc.dsa_widevine_reset=stopped"
 # What the vendor policy must label for the module's service, and the lines that label them
 # where it has none.
 WIDEVINE_HAL_TYPES = ["hal_drm_widevine", "hal_drm_widevine_exec", "mediadrm_vendor_data_file"]
@@ -5669,7 +5672,8 @@ def widevine_problems(names, read):
     if any(c.startswith("mount ") for _, commands in sections for c in commands):
         problems.append("dsa-widevine.rc mounts something after apexd-bootstrap, where apexd no longer "
                         "activates what appears in /vendor/apex")
-    if WIDEVINE_RESET not in dict(sections).get(WIDEVINE_OFF_TRIGGER, []):
+    if (WIDEVINE_RESET_START not in dict(sections).get(WIDEVINE_OFF_TRIGGER, [])
+            or dict(sections).get(WIDEVINE_RESET) != WIDEVINE_RESET_OPTIONS):
         problems.append("dsa-widevine.rc does not remove the certificates a removed module kept")
     if VENDOR_SERVICE_CONTEXTS in names:
         services = read(VENDOR_SERVICE_CONTEXTS).decode(errors="replace").splitlines()

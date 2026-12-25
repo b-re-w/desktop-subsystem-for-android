@@ -9527,7 +9527,16 @@ on post-fs-data
         # /vendor/apex. A boot after removal removes the certificates.
         late = self._sections((Path(make_image.__file__).with_name("dsa-widevine.rc")).read_text())
         self.assertFalse([c for _, commands in late for c in commands if c.startswith("mount ")])
-        self.assertIn(make_image.WIDEVINE_RESET, dict(late)[make_image.WIDEVINE_OFF_TRIGGER])
+        # The host says "off" at every boot without the module, so init does not wait for the
+        # removal; the folder is made again, labelled, once it has ended.
+        self.assertEqual(dict(late)[make_image.WIDEVINE_OFF_TRIGGER][0], make_image.WIDEVINE_RESET_START)
+        script = make_image.rc_sections((Path(make_image.__file__).with_name("dsa-widevine.rc")).read_text())
+        self.assertEqual(dict(script)[make_image.WIDEVINE_OFF_TRIGGER], [make_image.WIDEVINE_RESET_START])
+        self.assertEqual(dict(script)[make_image.WIDEVINE_RESET], make_image.WIDEVINE_RESET_OPTIONS)
+        self.assertEqual(dict(script)[make_image.WIDEVINE_RESET_DONE],
+                         ["mkdir /data/vendor/mediadrm 0770 media mediadrm",
+                          "restorecon_recursive /data/vendor/mediadrm"])
+        self.assertFalse([c for _, commands in script for c in commands if c.startswith("exec")])
 
     def test_fr37_vold_leaves_widevines_mounts_alone_when_it_starts(self):
         # Image test run 47263986256 (develop 1ffe2179d, Android 17, x86_64): with the module at
