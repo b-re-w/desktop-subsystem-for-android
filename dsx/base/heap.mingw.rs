@@ -1,5 +1,5 @@
-//! What the heap of a guest process's host process, or of the kernel's, keeps of the computer's
-//! memory.
+//! What this process's heap keeps of the computer's memory: that of a guest process's host
+//! process, of the kernel's, or of a program that has windows.
 //!
 //! Windows keeps what a heap's blocks gave up for the next ones: some of each size it has seen,
 //! and up to about 4 MiB of whole pages. A process that rests has no next ones for a long time.
@@ -23,6 +23,17 @@ use windows_sys::Win32::System::SystemServices::{
 pub fn give_back() {
     // SAFETY: the call takes nothing, and the heap is there for as long as the process.
     unsafe { give_back_of(GetProcessHeap()) };
+}
+
+/// Gives the host back the whole pages of this process's heap that no block is in, and leaves the
+/// heap what it keeps of each size for the next blocks.
+///
+/// Only the process's own heap: a library may have made its heap without a lock, which another
+/// thread that compacts it breaks.
+pub fn compact() {
+    // SAFETY: the process's own heap has one thread at a time in it, so this waits for its lock as
+    // an allocation does.
+    unsafe { HeapCompact(GetProcessHeap(), 0) };
 }
 
 /// How many bytes this process's heap has of the host, those that no block is in among them.
@@ -72,6 +83,19 @@ mod tests {
     use super::*;
     use std::time::{Duration, Instant};
     use windows_sys::Win32::System::Memory::{HeapAlloc, HeapCreate, HeapDestroy, HeapFree};
+
+    #[test]
+    fn nfr1_a_heap_that_is_compacted_serves_as_before() {
+        let kept = vec![7u8; 100];
+        drop(vec![1u8; 300 << 10]);
+        compact();
+        assert_eq!(kept, [7; 100]);
+        let (blocks, committed) = takes();
+        assert!(
+            blocks >= 100 && committed >= blocks,
+            "{blocks} of {committed}"
+        );
+    }
 
     #[test]
     fn nfr1_a_heap_gives_back_what_no_block_is_in() {

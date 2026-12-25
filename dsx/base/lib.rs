@@ -15,6 +15,7 @@
 //! - `com_apartment` (Windows): COM for as long as the process runs.
 //! - `dbus` (Linux): D-Bus proxies, the desktop portal's requests, and what a failed call means.
 //! - [`desktop_entry`]: the text of a freedesktop.org desktop entry.
+//! - `heap` (Windows, Linux, macOS): giving the host back what this process's heap keeps.
 //! - [`hex`]: bytes as lower-case hexadecimal text.
 //! - [`hour_format`]: whether the host's time format shows a 24-hour clock.
 //! - [`icon_files`]: Windows' and macOS' icon files, made from PNG images.
@@ -54,6 +55,11 @@ pub mod crc32;
 #[path = "dbus.linux.rs"]
 pub mod dbus;
 pub mod desktop_entry;
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+#[cfg_attr(windows, path = "heap.mingw.rs")]
+#[cfg_attr(target_os = "linux", path = "heap.linux.rs")]
+#[cfg_attr(target_os = "macos", path = "heap.macos.rs")]
+pub mod heap;
 pub mod hex;
 pub mod hour_format;
 pub mod icon_files;

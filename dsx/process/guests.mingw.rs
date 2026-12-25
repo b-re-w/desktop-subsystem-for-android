@@ -4,9 +4,9 @@
 
 use super::{Begins, Guests, Host, Ready};
 use crate::above::Above;
-use crate::heap;
 use crate::kernel::{Asked, Ends, Guest, Waiting};
 use crate::named::{Program, Running};
+use dsx_base::heap;
 use dsx_memory::file::Held;
 use dsx_memory::Pool;
 use std::path::{Path, PathBuf};

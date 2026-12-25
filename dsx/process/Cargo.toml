@@ -112,6 +112,8 @@ zbus = { version = "5", default-features = false, features = ["blocking-api", "a
 [target.'cfg(target_os = "macos")'.dependencies]
 # Descriptors handed over Unix sockets, the watch of the kernel's process, and the sandbox.
 libc = "0.2"
+# What the process's heap keeps.
+dsx-base.workspace = true
 # The guest's devices that the kernel's process uses itself: sound, video, cameras, sensors.
 dsx-hal.workspace = true
 

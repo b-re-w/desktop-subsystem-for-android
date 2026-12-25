@@ -1,4 +1,4 @@
-//! What the heap of the kernel's process keeps of the computer's memory.
+//! What this process's heap keeps of the computer's memory.
 
 /// Gives the host back what this process's heap keeps and has no block in: the C library keeps
 /// the free pages between blocks until it is asked.

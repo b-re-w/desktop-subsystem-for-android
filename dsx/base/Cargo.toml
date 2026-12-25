@@ -22,19 +22,25 @@ windows-sys = { version = "0.61", features = [
     "Win32_Storage_FileSystem",
     "Win32_System_Com",
     "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
     "Win32_System_Pipes",
     "Win32_System_ProcessStatus",
     "Win32_System_RemoteDesktop",
     "Win32_System_Registry",
+    "Win32_System_SystemServices",
     "Win32_System_Threading",
 ] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+# Asking the C library for the free memory its heap keeps.
+libc = "0.2"
 # The session bus and the system bus, for the desktop portals and the device services.
 # Pure Rust, so the host links no D-Bus C library.
 zbus = { version = "5", default-features = false, features = ["blocking-api", "async-io"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+# Asking the C library for the free memory its heap keeps.
+libc = "0.2"
 # Objective-C messages and blocks, for Foundation and AVFoundation.
 objc2 = "0.6"
 block2 = "0.6"
