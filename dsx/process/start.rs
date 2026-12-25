@@ -76,7 +76,7 @@ impl Start {
             .map(|value| value.parse().ok())
             .collect::<Option<_>>()?;
         let (fixed, platform) = values.split_at_checked(21)?;
-        let (fixed, kernel) = fixed.split_at(15);
+        let (fixed, kernel_is) = fixed.split_at(15);
         let [pool, pool_len, call, kernel, caller, control_call, control_kernel, control_caller, marks, asked, bell, changes_at, changes_pages, own_at, barriers] =
             *fixed
         else {
@@ -97,7 +97,7 @@ impl Start {
             changes_pages,
             own_at,
             barriers,
-            kernel: kernel.try_into().ok()?,
+            kernel: kernel_is.try_into().ok()?,
             platform: platform.to_vec(),
         })
     }

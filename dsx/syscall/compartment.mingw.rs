@@ -969,13 +969,26 @@ mod tests {
         let thread = compartment.thread(0x40_0000, 0x60_0000).unwrap();
         let held = thread.host().sit().unwrap();
         let hypervisor = &held.partition().hypervisor;
+        // The x87 part as it is at a processor's start may be left out: its bit in the header is not
+        // set then, and what stands in its place says nothing.
+        let told = |area: &[u8]| {
+            const START: &[u8] = &[0x7F, 0x03];
+            let mut area = area.to_vec();
+            let starts = area[..2] == *START && area[2..24].iter().all(|&byte| byte == 0);
+            if area[512] & 1 == 0 || starts {
+                area[..24].fill(0);
+                area[512] &= !1;
+            }
+            area
+        };
         // The first may find how long an area is.
         for _ in 0..2 {
             let saved = hypervisor.save(held.index).unwrap();
             assert!(saved.area.len() >= 576);
             assert_eq!(saved.area.capacity(), saved.area.len());
             hypervisor.put(held.index, &saved).unwrap();
-            assert_eq!(hypervisor.area(held.index).unwrap(), saved.area);
+            let again = hypervisor.area(held.index).unwrap();
+            assert_eq!(told(&again), told(&saved.area));
         }
     }
 
