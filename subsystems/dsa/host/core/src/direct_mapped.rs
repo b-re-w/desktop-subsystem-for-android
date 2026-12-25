@@ -416,8 +416,7 @@ mod tests {
         });
         assert_eq!(ImageSupport::from_manifest(&manifest), Some(support()));
         // An image from before the mode, one whose table cannot be named, and one without a
-        // copy of its system disk this host makes all boot normally: the image's own disk is
-        // compressed, and mapping it would give up dm-verity for nothing.
+        // copy of its system disk this host makes all have none to boot from.
         assert_eq!(
             ImageSupport::from_manifest(&serde_json::json!({"version": "1"})),
             None

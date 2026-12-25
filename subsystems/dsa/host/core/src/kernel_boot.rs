@@ -19,7 +19,7 @@ use crate::hosted_boot::{
     DATA_SPARE_FILE, IMAGE_FOLDER, USER_FOLDER,
 };
 use crate::kernel_launch::KernelFolder;
-use crate::verified_boot::{BootImage, CheckedBoot, MappedCopy, VerifiedBoot, Verifier};
+use crate::verified_boot::{BootImage, MappedCopy, VerifiedBoot, Verifier};
 use dsx_files::folder::set_length;
 
 /// Makes the file at the path a sparse one, before it has a size: the host's own call.
@@ -102,14 +102,7 @@ impl HostedBoot {
             }),
         };
         let remake = || self.images.remake(&version, &current.dir);
-        let verified = match self.verifier.verify_remaking(&image, &remake)? {
-            CheckedBoot::AsGiven(verified) => verified,
-            // The kernel reads nothing but the copy, so a copy that does not pass stops the start.
-            CheckedBoot::OwnDisk { copy_problem, .. } => {
-                self.images.give_up(&version, &copy_problem);
-                return Err(copy_problem);
-            }
-        };
+        let verified = self.verifier.verify_remaking(&image, &remake)?;
         eprintln!("{}: {}", self.id, verified.describe());
         let mut prepared = None;
         let mut prepare =

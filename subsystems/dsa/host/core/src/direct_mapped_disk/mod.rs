@@ -294,7 +294,7 @@ impl Store {
     }
 
     /// The copy of `version` when it was checked against `expected` and has not changed
-    /// since: what a boot uses. Anything else boots the image's own disk.
+    /// since: what a boot uses, and nothing else.
     pub fn ready(&self, version: &str, expected: &SystemDisk) -> Option<Ready> {
         let record: Record = read_json(&self.record_path(version))?;
         let meta = fs::metadata(self.path(version)).ok()?;

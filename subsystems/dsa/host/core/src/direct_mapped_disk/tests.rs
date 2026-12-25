@@ -1054,7 +1054,7 @@ fn image_folder(root: &Path, version: &str) -> PathBuf {
 }
 
 #[test]
-fn nfr1_a_boot_uses_the_image_disk_until_the_copy_is_made_and_checked() {
+fn nfr1_no_boot_uses_the_copy_before_it_is_made_and_checked() {
     let root = scratch("worker");
     let first = image_folder(&root.join("images"), "17.0.0-1-1");
     let current = Arc::new(Mutex::new((String::from("17.0.0-1-1"), first.clone())));
@@ -1067,7 +1067,7 @@ fn nfr1_a_boot_uses_the_image_disk_until_the_copy_is_made_and_checked() {
         DirectMappedImages::start(
             Store::new(root.join("direct-mapped")),
             Box::new(move || Some(current.lock().unwrap().clone())),
-            // The thread waits until the test has seen a boot fall back.
+            // The thread waits until the test has seen that a boot gets no copy.
             Box::new(move || {
                 let mut open = gate.lock().unwrap();
                 while !*open {
@@ -1078,7 +1078,7 @@ fn nfr1_a_boot_uses_the_image_disk_until_the_copy_is_made_and_checked() {
             Arc::new(move |line: &str| lines.lock().unwrap().push(line.to_string())),
         )
     };
-    // While the copy is being made, a boot starts with the image's own disk.
+    // While the copy is being made, a boot is told so and gets none.
     let why = images.boot_disk("17.0.0-1-1", &first).unwrap_err();
     assert!(why.contains("not made and checked yet"), "{why}");
     *gate.lock().unwrap() = true;
@@ -1230,6 +1230,31 @@ fn fr14_a_boot_waiting_for_the_background_copy_neither_makes_nor_reads_it_again(
         .count();
     assert_eq!(checks, 1, "{lines:#?}");
     drop(lines);
+    images.stop();
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// A copy that could not be made for a cause on this computer (here a file where the copies'
+/// folder should be) stops the start with that cause, and is made by the first start after the
+/// cause is gone, without the service having to restart.
+#[test]
+fn fr14_a_copy_that_could_not_be_made_is_made_by_the_next_start() {
+    let root = scratch("made-later");
+    let dir = image_folder(&root.join("images"), "17.0.0-1-1");
+    let folder = root.join("direct-mapped");
+    fs::write(&folder, b"in the way").unwrap();
+    let images = DirectMappedImages::start(
+        Store::new(&folder),
+        Box::new(|| None),
+        Box::new(|| Ok(())),
+        Arc::new(|_: &str| {}),
+    );
+    let why = images.boot_disk_made("17.0.0-1-1", &dir).unwrap_err();
+    assert!(why.contains(&folder.display().to_string()), "{why}");
+    assert!(!crate::start_failure::is_image_problem(&why), "{why}");
+    fs::remove_file(&folder).unwrap();
+    let (ready, _) = images.boot_disk_made("17.0.0-1-1", &dir).unwrap();
+    assert!(ready.path.exists());
     images.stop();
     let _ = fs::remove_dir_all(&root);
 }
