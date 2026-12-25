@@ -74,10 +74,25 @@ impl Process {
     /// compartment that rests goes on resting: the changes hold for it when it is made again.
     fn apply_as_it_is(&self) -> Result<(), Failure> {
         let mut memory = self.memory.lock().unwrap_or_else(|held| held.into_inner());
-        take_files();
         let (space, changes) = &mut *memory;
-        Ok(changes.apply(|taken| space.apply(&self.compartment, taken))?)
+        follow(space, changes, &self.compartment)
     }
+}
+
+/// Applies the changes in the queue `changes` to `space`, with the files they name.
+fn follow(
+    space: &mut AddressSpace,
+    changes: &Changes,
+    compartment: &Compartment,
+) -> Result<(), Failure> {
+    changes.apply_with_files(
+        space,
+        |_| {
+            take_files();
+            Ok(())
+        },
+        |space, taken| Ok(space.apply(compartment, taken)?),
+    )
 }
 
 /// Puts the files the kernel's process sent for its queued changes at the descriptors they are
@@ -327,7 +342,7 @@ fn thread(process: &Process, channel: Channel) -> Result<Option<i32>, Failure> {
                     .lock()
                     .unwrap_or_else(|held| held.into_inner());
                 let (space, changes) = &mut *memory;
-                changes.apply(|taken| space.apply(compartment, taken))?;
+                follow(space, changes, compartment)?;
                 let held = space.word(address, op != WORD_LOAD).and_then(|word| {
                     // SAFETY: the word is aligned, in a page attached for it, which stays
                     // while the address space is held; the process's code reaches it at once,
