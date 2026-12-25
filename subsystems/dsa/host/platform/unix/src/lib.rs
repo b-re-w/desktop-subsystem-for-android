@@ -11,8 +11,7 @@
 //! `users` (on Linux) is the users the service acts for: their accounts, and running programs
 //! and making files as them. The Linux host and its VM crate both use it.
 //!
-//! [`paths`] says where a Unix host keeps its files, and [`device_socket`] is where the service
-//! hands the guest's device connections to the user's device lender.
+//! [`paths`] says where a Unix host keeps its files.
 //!
 //! [`fd_frames`] is the connection between the window manager and its graphics renderer
 //! process, whose frames can carry file descriptors, and [`renderer_launch`] starts that
@@ -48,7 +47,6 @@
 
 pub mod backup_folder;
 #[cfg(unix)]
-pub mod device_socket;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub use dsx_hal::dns::host as dns_resolver;
 #[cfg(unix)]

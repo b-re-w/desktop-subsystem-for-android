@@ -1,5 +1,5 @@
-//! A user's Android whose kernel is a program of this host (`kernel_process` in the
-//! configuration), in place of a VM: what each start boots, and what the service serves it.
+//! A user's Android, whose kernel is a program of this host (`kernel_process` in the
+//! configuration): what each start boots, and what the service serves it.
 //!
 //! The service runs as root and the kernel as the user whose Android it is, so what is the
 //! user's (their disk, the files of a start, the folders their own programs listen in) is made
@@ -114,13 +114,13 @@ pub(crate) fn folders_of(uid: u32) -> Result<Arc<UserFolders>, String> {
 /// serves it.
 pub(crate) fn create(
     config: &HostConfig,
-    process: &KernelProcess,
     build: &str,
     user: &str,
     updates: Option<&Updates>,
     power: Option<&PowerHub>,
-    images: Option<&Arc<DirectMappedImages>>,
+    images: &Arc<DirectMappedImages>,
 ) -> Result<Arc<dyn UserAndroid>, String> {
+    let process = config.kernel_process()?;
     let uid = uid_of(user)?;
     let account = Account::of_uid(uid)?;
     let files = configured_files(config, user)?;
@@ -138,7 +138,6 @@ pub(crate) fn create(
     // The kernel runs as the user: only a service that runs as another account names it, and
     // only such a one is known to the kernel as the host's service.
     let by_service = is_root() && uid != 0;
-    let images = images.ok_or("the copies of the image's system disk are not kept")?;
 
     let next_boot = HostedBoot {
         id: user.to_owned(),
@@ -318,8 +317,6 @@ pub(crate) fn create(
         &session,
         &account,
         take(device::KEYMINT),
-        // The guest's programs ask the host's resolver themselves.
-        None,
         build,
         user,
         &config.settings_dir(),

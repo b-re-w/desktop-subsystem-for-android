@@ -30,7 +30,7 @@ use dsa_transport::{Connection, TransportError};
 
 use super::gpu_choice;
 use crate::compositor::frames::{GpuFrame, GpuImage};
-use crate::compositor::gfxstream::{self, FramePath, Listen, Renderer, RendererFrames};
+use crate::compositor::gfxstream::{FramePath, Renderer, RendererFrames};
 use dsx_gfx_sys::EntryPoints;
 
 /// What the renderer calls itself in its handshake.
@@ -116,8 +116,7 @@ fn memory(renderer: Option<&Renderer>) -> RendererProcessMemory {
     )
 }
 
-/// Serves the graphics streams of the guest whose kernel is a program of this host, at their
-/// places in `folder`, for as long as the process runs. `log` hears what was not served.
+/// Serves the guest's graphics streams, at their places in `folder`, for as long as the process runs. `log` hears what was not served.
 pub fn serve_streams(
     renderer: &Arc<Renderer>,
     folder: &Path,
@@ -262,12 +261,8 @@ pub fn run_in(
                  learn of a GPU reset: {why}"
             ));
         }
-        let listen = Listen::from_env();
         let note = Arc::clone(&link);
         let log: Arc<dyn Fn(&str) + Send + Sync> = Arc::new(move |line: &str| note.note(line));
-        for port in [start.command_port, start.process_pipe_port] {
-            gfxstream::serve_port(Arc::clone(renderer), listen.clone(), port, log.clone());
-        }
         if let Some(set) = set_shared_memory {
             match &links {
                 Ok(folder) => serve_kernel(renderer, folder, set, &log),

@@ -567,8 +567,6 @@ version = "0.1.0"
 dependencies = [
  "dsa-host-core",
  "dsa-host-unix",
- "dsa-host-vm",
- "dsa-host-vm-linux",
  "dsx-base",
  "dsx-files",
  "dsx-gfx-sys",

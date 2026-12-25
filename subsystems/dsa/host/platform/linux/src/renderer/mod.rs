@@ -3,8 +3,8 @@
 //! The compositor (`dsa-compositor`) used to load gfxstream itself, so a crash in the renderer
 //! or in the GPU driver under it ended every task window. Now the compositor starts `dsa-gfx`
 //! from beside itself ([`client`]), and the renderer process ([`process`]), which has
-//! gfxstream linked into it, takes the guest's graphics streams on vsock (or the Unix sockets
-//! a virtual machine monitor proxies them to), and puts each task's frames into dmabufs it
+//! gfxstream linked into it, takes the graphics streams the guest's kernel opens to its
+//! Unix sockets, and puts each task's frames into dmabufs it
 //! exports. Each dmabuf crosses to the compositor once, over the Unix socket between the two
 //! (`SCM_RIGHTS`), and every later frame names it by its slot; nothing crosses the CPU. Where
 //! the driver or the desktop cannot take dmabufs, a frame is read back into a memfd that

@@ -18,9 +18,10 @@ use crate::service::UserFiles;
 /// Looks into the user's folder of temporary files, so it runs with the user's rights.
 pub(crate) fn of_user(files: &UserFiles) -> Vec<PathBuf> {
     let log = files.console_log.with_file_name("crosvm.log");
+    let root = files.kernel_disk.with_file_name("");
     let mut paths = vec![
-        files.pstore_disk.clone(),
-        files.zram_disk.clone(),
+        root.join("pstore.img"),
+        root.join("zram-backing.img"),
         dsa_host_core::console_log::old_copy_path(&log),
         log,
         files.run_dir.join("crosvm.sock"),
@@ -54,7 +55,6 @@ pub fn of_machine(images_dir: &Path) -> Vec<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::service::user_disk;
     use dsa_host_core::vm_leftovers::remove;
     use dsa_host_unix::paths::{Layout, UnixHostPaths};
     use std::fs;
@@ -75,7 +75,7 @@ mod tests {
         };
         let paths = UnixHostPaths::new(Layout::Linux, home.join("machine"), find_home);
         let files = UserFiles::of(&paths, "uid:1000").unwrap();
-        let root = files.pstore_disk.parent().unwrap().to_owned();
+        let root = files.kernel_disk.parent().unwrap().to_owned();
         for folder in [
             &files.run_dir.join("boot"),
             &files.run_dir.join("sandbox"),
@@ -121,7 +121,6 @@ mod tests {
             let kept = fs::read_to_string(path).unwrap();
             assert_eq!(kept, path.display().to_string());
         }
-        assert_eq!(user_disk(&root), root.join("data.qcow2"));
         assert!(remove(of_user(&files)).is_empty(), "a second start");
         fs::remove_dir_all(&home).unwrap();
     }

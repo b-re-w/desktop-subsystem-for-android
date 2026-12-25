@@ -4,17 +4,15 @@
 //! ```text
 //! dsa-devices [--socket <path>] [--no-location] [--no-print] [--no-links]
 //!             [--no-settings] [--no-gamepads] [--no-passkeys] [--no-language] [--no-geocoding]
-//!             [--no-share] [--no-device-ports]
+//!             [--no-share]
 //! dsa-devices version
 //! ```
 //!
-//! Sound, video decoding, the cameras, the sensors, the location, printing, web links, the
-//! game controllers and the Mac's settings all need the user's session: its sound devices,
-//! its privacy prompts, its print panel, its browser. So this program runs as the user,
-//! started at login by its launchd agent (installed by `dsa-hostd install-agent`). It serves
-//! the guest's device ports on sockets in the user's DSA folder (`vsock/<port>.sock`), which Android's kernel
-//! connects to, and follows the local API at the user's socket (or
-//! `--socket <path>`).
+//! The location, printing, web links, speech, the game controllers and the Mac's settings all
+//! need the user's session: its privacy prompts, its print panel, its browser. So this program
+//! runs as the user, started at login by its launchd agent (installed by `dsa-hostd
+//! install-agent`), and follows the local API at the user's socket (or `--socket <path>`). The
+//! guest's sound, cameras, sensors and video are the kernel's process's own.
 //!
 //! The passkey prompts of the user's Android apps come here too: the Mac's passkeys are used
 //! through AuthenticationServices, whose prompt needs a window of the user's session.
@@ -24,7 +22,7 @@
 //! which launchd sends at logout, or SIGINT), and logs to standard error, which its agent
 //! sends to `dsa-devices.log` in the user's DSA logs.
 //!
-//! macOS reads the reasons it shows when it asks for the camera, the microphone and the
+//! macOS reads the reasons it shows when it asks for the microphone and the
 //! location from the Info.plist of the helper bundle it runs from (`DSA Devices.app`), or
 //! from the copy embedded in this program when it runs outside the bundle.
 
@@ -61,12 +59,11 @@ fn main() -> std::process::ExitCode {
 
     const HELP: &str = "usage: dsa-devices [--socket <path>] [--no-location] [--no-print] \
                         [--no-links] [--no-settings] [--no-gamepads] [--no-passkeys] [--no-language] \
-                        [--no-geocoding] [--no-share] [--no-device-ports] \
+                        [--no-geocoding] [--no-share] \
                         | version";
 
     let mut socket: Option<PathBuf> = None;
     let mut which = Followers::default();
-    let mut ports = true;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -86,7 +83,6 @@ fn main() -> std::process::ExitCode {
             "--no-language" => which.language = false,
             "--no-geocoding" => which.geocoding = false,
             "--no-share" => which.share = false,
-            "--no-device-ports" => ports = false,
             "version" | "--version" => {
                 println!("dsa-devices {}", dsa_host_macos::VERSION);
                 return std::process::ExitCode::SUCCESS;
@@ -157,19 +153,7 @@ fn main() -> std::process::ExitCode {
             path: socket.clone(),
         }) as Box<dyn dsa_transport::Connector>
     });
-    let mut threads = Vec::new();
-    if ports {
-        threads.extend(devices::start_guest_ports(
-            &connect,
-            &api_socket,
-            &user,
-            &stop,
-            &log,
-        ));
-    }
-    threads.extend(devices::start_followers(
-        connect, api_socket, &user, which, &stop, &log,
-    ));
+    let threads = devices::start_followers(connect, api_socket, &user, which, &stop, &log);
     eprintln!(
         "dsa-devices {}: running for {}",
         dsa_host_macos::VERSION,

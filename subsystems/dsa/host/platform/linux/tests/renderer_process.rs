@@ -161,11 +161,6 @@ impl Compositor {
         launcher
             .env
             .push((LINKS.into(), sockets.display().to_string()));
-        // Keeps the renderer off the vsock ports of a VM on the computer that runs this test.
-        launcher.env.push((
-            "DSA_GRAPHICS_SOCKET_DIR".into(),
-            sockets.display().to_string(),
-        ));
         let stop = dsa_transport::Stop::new();
         let supervisor = spawn_supervisor(
             Box::new(launcher),

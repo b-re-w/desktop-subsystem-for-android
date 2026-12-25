@@ -5,11 +5,6 @@
 //! `dsx_hal` too (each device's `host`), re-exported here under its name, the rest here:
 //!
 //! ```text
-//! sound out and in   Audio Queue Services             [`audio`]
-//! sound volume       the Mac's volume                 [`system_volume`]
-//! video decoding     VideoToolbox                     [`video`]
-//! cameras            AVFoundation                     [`camera`]
-//! sensors            none a program may read          [`sensors`]
 //! location           CoreLocation                     [`location`]
 //! printing           PDFKit and NSPrintOperation      [`print`], [`print_jobs`]
 //! passkeys           AuthenticationServices           `passkeys`, [`passkey_ceremonies`]
@@ -29,16 +24,13 @@
 //!
 //! The devices run in the user's device lender (`dsa-devices`), a launchd agent of its own in
 //! the user's login session, where macOS asks the user for the camera, the microphone and the
-//! location. [`start_guest_ports`] serves the guest's device ports on sockets in the user's
-//! DSA folder, which Android's kernel connects to; [`start_followers`] follows the local API
-//! for the rest. The folders belong to `dsa-hostd`, which runs as the user and serves them
+//! location. [`start_followers`] follows the local API for them. The guest's sound, cameras,
+//! sensors and video are the kernel's process's own (`dsx_process::devices`). The folders belong to `dsa-hostd`, which runs as the user and serves them
 //! with the user's own rights.
 //!
 //! Nothing here takes the host down. A device the Mac does not have, or one the user did not
 //! allow, is logged; the guest sees no such device, and everything else goes on.
 
-#[cfg(target_os = "macos")]
-pub use dsx_hal::camera::host as camera;
 pub mod front;
 #[cfg(target_os = "macos")]
 pub mod gamepads;
@@ -51,18 +43,10 @@ pub mod passkey_ceremonies;
 pub use dsx_base::permissions;
 #[cfg(target_os = "macos")]
 pub mod print_jobs;
-pub use dsx_hal::sensors::host as sensors;
 pub mod settings;
 pub mod share;
 #[cfg(target_os = "macos")]
 pub use dsx_files::file_share::host as shared_folders;
-#[cfg(target_os = "macos")]
-pub use dsx_hal::app_audio::host as system_volume;
-#[cfg(target_os = "macos")]
-pub use dsx_hal::video::host as video;
-
-#[cfg(target_os = "macos")]
-pub use dsx_hal::audio::host as audio;
 #[cfg(target_os = "macos")]
 pub mod passkeys;
 #[cfg(target_os = "macos")]
@@ -127,170 +111,17 @@ impl Default for Followers {
 }
 
 #[cfg(target_os = "macos")]
-pub use lender::{start_followers, start_guest_ports};
+pub use lender::start_followers;
 
 #[cfg(target_os = "macos")]
 mod lender {
     use std::sync::Arc;
     use std::thread::JoinHandle;
 
-    use dsa_host_unix::device_socket::DeviceSocketListener;
-    use dsa_transport::{Listener, Stop};
+    use dsa_transport::Stop;
 
     use super::{build, spawn, starts, ConnectorFactory, Followers, Log};
-    use crate::host_config::{relay_socket, UserFolders};
-
-    /// Listens on the socket `dsa-hostd` relays the guest's `port` to, or logs why it cannot.
-    /// Once it listens it tells the service through `connect`, so the guest's HAL for the port,
-    /// which waits for that word rather than trying the port on a timer, connects now.
-    fn listen(
-        connect: &ConnectorFactory,
-        user: &UserFolders,
-        port: u32,
-        what: &str,
-        log: &Log,
-    ) -> Option<Box<dyn Listener>> {
-        let path = relay_socket(user, port);
-        match DeviceSocketListener::bind(&path) {
-            Ok(listener) => {
-                let reported = dsa_host_core::host_api::report_device_port(
-                    &mut *connect(),
-                    &build("ports"),
-                    port,
-                );
-                if let Err(why) = reported {
-                    log(&why);
-                }
-                Some(Box::new(listener))
-            }
-            Err(error) => {
-                log(&format!(
-                    "{what} is not lent to Android: {} cannot be opened ({error})",
-                    path.display()
-                ));
-                None
-            }
-        }
-    }
-
-    /// Serves the guest's device ports (sound, video, cameras, sensors) on the sockets in
-    /// `user`'s folder until `stop`, each on a thread of its own. A port that cannot be
-    /// opened is logged and left out. The guest's sound has the Mac's volume and nothing
-    /// else: a thread follows the apps' volumes over the local API through `connect`, and
-    /// another the Mac's volume ([`super::system_volume`]).
-    pub fn start_guest_ports(
-        connect: &ConnectorFactory,
-        socket: &std::path::Path,
-        user: &UserFolders,
-        stop: &Stop,
-        log: &Log,
-    ) -> Vec<JoinHandle<()>> {
-        let mut threads = Vec::new();
-
-        if let Some(mut listener) = listen(
-            connect,
-            user,
-            dsa_host_core::audio::AUDIO_PORT,
-            "sound",
-            log,
-        ) {
-            let volumes = dsa_host_core::app_audio::AppVolumes::new();
-            let one = Arc::new(std::sync::Mutex::new(
-                dsa_host_core::app_audio::OneVolume::default(),
-            ));
-            {
-                let (mut connector, stop, log) = (connect(), stop.clone(), Arc::clone(log));
-                let (volumes, one) = (Arc::clone(&volumes), Arc::clone(&one));
-                let mut starts = starts(socket);
-                threads.extend(spawn("dsa-app-audio", &Arc::clone(&log), move || {
-                    dsa_host_core::app_audio::follow(
-                        &mut *connector,
-                        &mut *starts,
-                        &build("app audio"),
-                        &volumes,
-                        &stop,
-                        &*log,
-                        &|changed: &[dsa_host_core::app_audio::AppStream]| {
-                            let set = one
-                                .lock()
-                                .unwrap_or_else(|e| e.into_inner())
-                                .guest_changed(changed);
-                            if let Some((volume, muted)) = set {
-                                super::system_volume::set(volume, muted);
-                            }
-                        },
-                    )
-                }));
-            }
-            {
-                let stop = stop.clone();
-                let (volumes, one) = (Arc::clone(&volumes), Arc::clone(&one));
-                threads.extend(spawn("dsa-mac-volume", &Arc::clone(log), move || {
-                    super::system_volume::follow(&volumes, &one, &stop)
-                }));
-            }
-            let (stop, log) = (stop.clone(), Arc::clone(log));
-            let device: Arc<dyn dsa_host_core::audio::AudioDevice> =
-                Arc::new(super::audio::CoreAudio::new(dsa_host_core::IDENTITY.short));
-            threads.extend(spawn("dsa-audio", &Arc::clone(&log), move || {
-                dsa_host_core::audio::serve_port(
-                    &mut *listener,
-                    device,
-                    &build("audio"),
-                    &stop,
-                    log,
-                )
-            }));
-        }
-
-        if let Some(listener) = listen(
-            connect,
-            user,
-            dsa_host_core::video::VIDEO_PORT,
-            "video",
-            log,
-        ) {
-            let (stop, log) = (stop.clone(), Arc::clone(log));
-            let decoders = Arc::new(super::video::VideoToolboxDecoders::new(
-                dsa_host_core::IDENTITY.guest,
-            ));
-            threads.extend(spawn("dsa-video", &Arc::clone(&log), move || {
-                dsa_host_core::video::serve(listener, decoders, build("video"), stop, log)
-            }));
-        }
-
-        if let Some(listener) = listen(
-            connect,
-            user,
-            dsa_host_core::camera::CAMERA_PORT,
-            "the cameras",
-            log,
-        ) {
-            let (stop, log) = (stop.clone(), Arc::clone(log));
-            let cameras = Arc::new(super::camera::MacCameras::new(
-                dsa_host_core::IDENTITY.short,
-            ));
-            threads.extend(spawn("dsa-camera", &Arc::clone(&log), move || {
-                dsa_host_core::camera::serve(listener, cameras, build("camera"), stop, log)
-            }));
-        }
-
-        if let Some(listener) = listen(
-            connect,
-            user,
-            dsa_host_core::sensors::SENSOR_PORT,
-            "the sensors",
-            log,
-        ) {
-            let (stop, log) = (stop.clone(), Arc::clone(log));
-            let sensors = Arc::new(super::sensors::MacSensors);
-            threads.extend(spawn("dsa-sensors", &Arc::clone(&log), move || {
-                dsa_host_core::sensors::serve(listener, sensors, build("sensors"), stop, log)
-            }));
-        }
-
-        threads
-    }
+    use crate::host_config::UserFolders;
 
     /// Follows the local API for the devices it carries (the location, print jobs, passkey
     /// ceremonies, web links, the user's settings and the game controllers) until `stop`,
