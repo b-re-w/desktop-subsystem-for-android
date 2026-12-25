@@ -41,9 +41,12 @@
 #include <linux/workqueue.h>
 #include <vdso/datapage.h>
 
+#include <asm/door.h>
 #include <asm/host.h>
+#include <asm/inside.h>
 #include <asm/pass.h>
 #include <asm/processor.h>
+#include <asm/vdso/gettimeofday.h>
 
 /* What the host's clock said as the kernel began. */
 static u64 hosted_began;
@@ -98,6 +101,17 @@ static u64 hosted_counter_read(struct clocksource *clock)
 #else
 	u32 low, high;
 
+	/*
+	 * In a program's compartment it is the counter that the program reads. Where its processor does
+	 * not say how that one stands to the host's, the kernel's process reads the host's.
+	 */
+	if (hosted_is_inside()) {
+		u64 cycles = hosted_vdso_counter(vdso_k_time_data);
+
+		if (likely(cycles != HOSTED_NO_CYCLES))
+			return cycles;
+		hosted_go_outside();
+	}
 	/* Not before what comes before it: a time that was read earlier is never later. */
 	asm volatile("lfence\n\trdtsc" : "=a" (low), "=d" (high) : : "memory");
 	return (u64)high << 32 | low;

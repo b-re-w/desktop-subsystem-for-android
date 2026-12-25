@@ -24,6 +24,7 @@
 #include <linux/string.h>
 #include <linux/thread_info.h>
 #include <linux/unaligned.h>
+#include <linux/vmalloc.h>
 
 #include <asm/door.h>
 #include <asm/host.h>
@@ -96,21 +97,60 @@ void hosted_door_open(void)
 				  (unsigned long)hosted_inside);
 }
 
-/* The calls that are begun in the compartment. Every other one leaves it first. */
-static bool begins_inside(long number)
+/*
+ * The calls that leave the compartment first, since each does most of its work outside of it: it
+ * changes the program's memory or its threads, waits for a time or for another process, or makes code.
+ */
+static bool begins_outside(long number)
 {
 	switch (number) {
-	case __NR_getpid:
-	case __NR_gettid:
-	case __NR_getppid:
-	case __NR_getpgid:
-	case __NR_getpgrp:
-	case __NR_getsid:
-	case __NR_getuid:
-	case __NR_geteuid:
-	case __NR_getgid:
-	case __NR_getegid:
-	case __NR_umask:
+	case __NR_mmap:
+	case __NR_munmap:
+	case __NR_mremap:
+	case __NR_mprotect:
+	case __NR_pkey_mprotect:
+	case __NR_brk:
+	case __NR_madvise:
+	case __NR_process_madvise:
+	case __NR_mlock:
+	case __NR_mlock2:
+	case __NR_munlock:
+	case __NR_mlockall:
+	case __NR_munlockall:
+	case __NR_shmat:
+	case __NR_shmdt:
+	case __NR_membarrier:
+	case __NR_clone:
+	case __NR_clone3:
+	case __NR_fork:
+	case __NR_vfork:
+	case __NR_execve:
+	case __NR_execveat:
+	case __NR_exit:
+	case __NR_exit_group:
+	case __NR_unshare:
+	case __NR_rt_sigreturn:
+	case __NR_rt_sigsuspend:
+	case __NR_rt_sigtimedwait:
+	case __NR_pause:
+	case __NR_nanosleep:
+	case __NR_clock_nanosleep:
+	case __NR_sched_yield:
+	case __NR_wait4:
+	case __NR_waitid:
+	case __NR_ptrace:
+	case __NR_process_vm_readv:
+	case __NR_process_vm_writev:
+	case __NR_mount:
+	case __NR_umount2:
+	case __NR_pivot_root:
+	case __NR_reboot:
+	case __NR_bpf:
+	case __NR_seccomp:
+	case __NR_sync:
+	case __NR_syncfs:
+	case __NR_fsync:
+	case __NR_fdatasync:
 		return true;
 	}
 	return false;
@@ -134,7 +174,7 @@ asmlinkage __visible struct hosted_door *hosted_inside_work(struct pt_regs *at)
 
 	*regs = *at;
 	local_irq_enable();
-	if (!begins_inside(regs->orig_ax) || (read_thread_flags() & WATCHED))
+	if (begins_outside(regs->orig_ax) || (read_thread_flags() & WATCHED))
 		hosted_go_outside();
 	hosted_guest_syscall(regs);
 	local_irq_disable();
@@ -159,6 +199,21 @@ static bool host_call(unsigned long ip)
 	return false;
 }
 
+/*
+ * Whether `ip` is the kernel's code: its own, or what was made of a program of BPF's. The kernel does
+ * not know the latter by its address when it was a classic one, as the filters of system calls are, so
+ * its memory says it, which is the only kind that is made to be run.
+ */
+static bool is_code(unsigned long ip)
+{
+	const struct vm_struct *area;
+
+	if (core_kernel_text(ip) || kernel_text_address(ip))
+		return true;
+	area = is_vmalloc_addr((void *)ip) ? find_vm_area((void *)ip) : NULL;
+	return area && (area->flags & VM_FLUSH_RESET_PERMS);
+}
+
 /* The flags the kernel's code computes with, and the one that is always set. */
 #define FLAGS_KEPT	0xcd5UL
 #define FLAGS_FIXED	0x202UL
@@ -179,7 +234,7 @@ bool hosted_went_outside(unsigned long irqs_on)
 		ip = mended;
 	/* It stands on this stack, with room for its registers below, and in the kernel's code. */
 	if (sp > door_stack() || sp < bottom + 1024 ||
-	    (!core_kernel_text(ip) && !host_call(ip) && !kernel_text_address(ip))) {
+	    (!host_call(ip) && !is_code(ip))) {
 		pr_err("hosted: %s[%d] left the kernel at %lx, with its stack at %lx\n",
 		       current->comm, task_pid_nr(current), ip, sp);
 		return false;
