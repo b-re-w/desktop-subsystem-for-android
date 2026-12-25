@@ -2,7 +2,7 @@
 #![cfg(any(windows, target_os = "macos", target_os = "linux"))]
 
 use dsx_syscall::channel::{FRAME, STATE};
-use dsx_syscall::{Call, Channel, Reply, Request, DEBUG_PAIRS, KEYS};
+use dsx_syscall::{Call, Channel, Frame, Reply, Request, DEBUG_PAIRS, KEYS};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -630,6 +630,27 @@ fn fr48_a_threads_extended_state_goes_through_its_channel_whole() {
     for more in [STATE as u64 + 1, u64::MAX] {
         assert_eq!(channel.state_left(more), None);
     }
+}
+
+#[test]
+fn nfr4_registers_left_beside_a_request_are_there_until_it_is_answered() {
+    let channel = Arc::new(Channel::create(Channel::SPIN).unwrap());
+    let there = channel.clone();
+    let frame: Frame = std::array::from_fn(|index| index as u64 * 3 + 1);
+    let thread = std::thread::spawn(move || {
+        there.leave_frame(&frame);
+        assert_eq!(there.call(call(1)), Some(0));
+        // The next one leaves none.
+        assert_eq!(there.call(call(2)), Some(0));
+    });
+    for left in [Some(frame), None] {
+        assert!(matches!(channel.next(), Some(Request::Syscall(_))));
+        assert_eq!(channel.frame_left(), left);
+        // As often as it is asked.
+        assert_eq!(channel.frame_left(), left);
+        channel.answer(0);
+    }
+    thread.join().unwrap();
 }
 
 #[test]

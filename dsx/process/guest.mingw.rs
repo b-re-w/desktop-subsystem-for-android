@@ -880,5 +880,8 @@ fn thread(
         spent.ran(running);
         spent::ran(&channel, thread, running);
         request = process.told(registers::request(thread, exit)?);
+        if registers::wanted_whole(&request) {
+            channel.leave_frame(&registers::frame(thread)?);
+        }
     }
 }

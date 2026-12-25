@@ -4040,9 +4040,12 @@ impl<H: Host> Spaces for Guests<H> {
             from_frame(frame, registers);
             return Told::All;
         }
-        let frame = known.ask(Reply::WantFrame, |it| match it {
-            Request::Frame(frame) => Some(*frame),
-            _ => None,
+        // Of a call that needs them all, they came with it.
+        let frame = known.channel.frame_left().or_else(|| {
+            known.ask(Reply::WantFrame, |it| match it {
+                Request::Frame(frame) => Some(*frame),
+                _ => None,
+            })
         });
         let Some(frame) = frame else {
             return Told::Nothing;

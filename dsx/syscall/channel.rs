@@ -442,6 +442,9 @@ pub(crate) struct Slot {
     words: [AtomicU64; WORDS],
     // The thread's extended state on its way to the kernel or back, touched only then.
     state_of: [AtomicU64; STATE / 8],
+    // The thread's registers beside its request, and whether they are there ([`Channel::leave_frame`]).
+    frame_there: AtomicU32,
+    frame_of: [AtomicU64; FRAME],
     // The call the thread has the host's kernel make, and how often it began or ended one: odd
     // while it is in one ([`Channel::waits_in`]).
     waits: AtomicU32,
@@ -616,6 +619,25 @@ impl Channel {
             .collect();
         area.truncate(len);
         Some(area)
+    }
+
+    /// Leaves the thread's registers beside the request it makes next, for one that the kernel reads
+    /// all of them for in any case: it does not have to ask for them then ([`Reply::WantFrame`]).
+    pub fn leave_frame(&self, frame: &Frame) {
+        let slot = self.slot();
+        for (to, from) in slot.frame_of.iter().zip(frame) {
+            to.store(*from, Ordering::Relaxed);
+        }
+        // Seen with the request, which is stored after it.
+        slot.frame_there.store(1, Ordering::Relaxed);
+    }
+
+    /// The registers the thread left beside the request that waits for its answer, if it did: what
+    /// it would say to [`Reply::WantFrame`].
+    pub fn frame_left(&self) -> Option<Frame> {
+        let slot = self.slot();
+        (slot.frame_there.load(Ordering::Relaxed) == 1)
+            .then(|| std::array::from_fn(|index| slot.frame_of[index].load(Ordering::Relaxed)))
     }
 
     fn frame(&self) -> Frame {
@@ -937,6 +959,8 @@ impl Channel {
 
     /// Answers the request [`Channel::next`] returned.
     pub fn reply(&self, reply: Reply) {
+        // What it left was for this request alone.
+        self.slot().frame_there.store(0, Ordering::Relaxed);
         match &reply {
             Reply::Return(result) => self.put(RETURN, &[*result]),
             Reply::Resume => self.put(RESUME, &[]),

@@ -372,5 +372,8 @@ fn thread(process: &Process, channel: Channel) -> Result<Option<i32>, Failure> {
         }
         let exit = thread.run()?;
         request = registers::request(&thread, exit)?;
+        if registers::wanted_whole(&request) {
+            channel.leave_frame(&registers::frame(&thread)?);
+        }
     }
 }

@@ -50,6 +50,13 @@ pub(crate) fn set_keys(_thread: &Thread, _keys: &[u64; 10], _enabled: u64) -> bo
     false
 }
 
+/// Whether the kernel reads all of the thread's registers for `request`, and not a call's alone:
+/// `clone`, `fork`, `vfork`, `clone3`, `rt_sigreturn`, `sigaltstack` and `arch_prctl`.
+pub(crate) fn wanted_whole(request: &Request) -> bool {
+    const CALLS: [u64; 7] = [56, 57, 58, 435, 15, 131, 158];
+    matches!(request, Request::Syscall(call) if CALLS.contains(&call.number))
+}
+
 /// What the thread tells the kernel for why it left its compartment. An error when the
 /// hypervisor cannot run the thread any more.
 pub(crate) fn request(thread: &Thread, exit: Exit) -> Result<Request, Box<dyn std::error::Error>> {
