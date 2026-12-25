@@ -7,6 +7,7 @@
 #   linux-guest.sh first <kernel out>: a whole run
 #   linux-guest.sh ended <kernel out>: the host ends the kernel at once after a sync, and starts it
 #     again
+#   linux-guest.sh end <kernel out>: the host has the kernel write what it holds and end (clean-end.sh)
 #   linux-guest.sh inside <kernel out>: a run in the host's container, after `first`
 #
 # Run from dsx/, with the package's programs in target/release: the host process of a guest process
@@ -158,6 +159,9 @@ ended)
   shown "$said" "$status"
   bash "$here/first-program.sh" again "$said" "$shared"
   ;;
+end)
+  bash "$here/clean-end.sh" "$out" "$RUNNER_TEMP/end" timeout 120 "$kernel"
+  ;;
 inside)
   said=$RUNNER_TEMP/inside.txt shared=$RUNNER_TEMP/shared status=0
   # The container keeps its programs from the host's own addresses, so the one to reach is
@@ -175,7 +179,7 @@ inside)
   bash "$here/first-program.sh" inside "$said"
   ;;
 *)
-  echo "usage: linux-guest.sh off|first|ended|inside <kernel out>" >&2
+  echo "usage: linux-guest.sh off|first|ended|end|inside <kernel out>" >&2
   exit 2
   ;;
 esac

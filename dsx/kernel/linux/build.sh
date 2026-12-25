@@ -130,6 +130,9 @@ if [[ -n "${DSX_KERNEL_TEST_INIT:-}" ]]; then
     # And the one that has /data go back to what it was before Android's checkpoint.
     clang --target=$target -O2 -ffreestanding -fno-stack-protector -nostdlib -static \
         -fuse-ld=lld -o "$out/test-init/checkpoint" "$here/tests/checkpoint.c"
+    # And the first program of a kernel that the host has write what it holds and end.
+    clang --target=$target -O2 -ffreestanding -fno-stack-protector -nostdlib -static \
+        -fuse-ld=lld -o "$out/test-init/end" "$here/tests/end.c"
     # With the console's node, as a guest's own first files have it: the kernel opens it for
     # the program before running it.
     printf 'dir /dev 0755 0 0\ndir /proc 0755 0 0\ndir /dev/pts 0755 0 0\ndir /host 0755 0 0\nnod /dev/console 0600 0 0 c 5 1\nfile /init %s 0755 0 0\n' \

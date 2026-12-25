@@ -36,6 +36,11 @@ pub enum Order {
     GoOn,
     /// The guest works this fast from now on.
     Work(Speed),
+    /// The guest shuts itself down, as at the end of the input with `--power-button`, but with the
+    /// input there for [`Order::End`].
+    PowerOff,
+    /// The kernel writes what it holds to its disks and powers off by itself, as the guest did not.
+    End,
 }
 
 impl Order {
@@ -45,6 +50,8 @@ impl Order {
             Order::Rest => "rest\n".to_owned(),
             Order::GoOn => "go on\n".to_owned(),
             Order::Work(speed) => format!("work {}\n", speed.name()),
+            Order::PowerOff => "power off\n".to_owned(),
+            Order::End => "end\n".to_owned(),
         }
     }
 
@@ -53,6 +60,8 @@ impl Order {
         match line.trim_end_matches(['\r', '\n']) {
             "rest" => Some(Order::Rest),
             "go on" => Some(Order::GoOn),
+            "power off" => Some(Order::PowerOff),
+            "end" => Some(Order::End),
             line => Speed::parse(line.strip_prefix("work ")?).map(Order::Work),
         }
     }
@@ -70,6 +79,8 @@ mod tests {
             Order::Work(Speed::Full),
             Order::Work(Speed::Usual),
             Order::Work(Speed::Frugal),
+            Order::PowerOff,
+            Order::End,
         ] {
             assert_eq!(Order::parse(&order.line()), Some(order));
             assert!(order.line().ends_with('\n'));
