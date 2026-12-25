@@ -1206,8 +1206,11 @@ struct hosted_host {
 	 * Where a processor asks for its timer's interrupt with a word, or NULL: processor n's is the eighth and
 	 * n further. It writes when, by the processor's counter (counter_frequency), or 1 for no interrupt, and
 	 * then reads the first word: with a time there that is no later it is done, and otherwise it calls
-	 * timer. The last thing it asked for, in either way, counts. The words are pages of the kernel's memory
-	 * that hold nothing else.
+	 * timer. The last thing it asked for, in either way, counts. Behind the processors' words are as many
+	 * again, where a processor writes before it asks, in either way, when the tick after that time is, or 0:
+	 * the host sleeps no longer than until then once the time found the processor's thread in a program. The
+	 * second word is how many counts a tick is. The words are pages of the kernel's memory that hold nothing
+	 * else.
 	 */
 	unsigned long *timer_asks;
 };
