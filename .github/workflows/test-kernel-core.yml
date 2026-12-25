@@ -1817,6 +1817,13 @@ jobs:
             tail -n 24 "$RUNNER_TEMP/tests.txt"
             exit 1
           fi
+          # What the kernel keeps of the memory the host has ready, for its code in a compartment.
+          if ! grep -a "hosted_ready: PASSED" "$RUNNER_TEMP/tests.txt"; then
+            echo "the kernel is wrong about which of its memory the host has ready" >&2
+            grep -a "hosted_ready" "$RUNNER_TEMP/tests.txt" || true
+            tail -n 24 "$RUNNER_TEMP/tests.txt"
+            exit 1
+          fi
           # A page the host refused memory for never leaves the allocator, and what may not fail
           # ends the program that is needed least.
           if ! grep -a "hosted_refused: PASSED" "$RUNNER_TEMP/tests.txt"; then

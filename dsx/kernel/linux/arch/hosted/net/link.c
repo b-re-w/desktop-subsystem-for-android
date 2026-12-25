@@ -47,6 +47,7 @@
 #include <asm/host.h>
 #include <asm/hosted_link.h>
 #include <asm/pass.h>
+#include <asm/ready.h>
 #include <asm/refused.h>
 
 #include "link.h"
@@ -97,7 +98,7 @@ static void shared_free(struct work_struct *work)
 	unsigned long piece, page;
 
 	for (piece = 0; piece < shared->count; piece++) {
-		hosted_host->memory_retire(page_to_phys(shared->pieces[piece]), HOSTED_SHARE_PIECE);
+		hosted_memory_retire(page_to_phys(shared->pieces[piece]), HOSTED_SHARE_PIECE);
 		for (page = 0; page < SHARE_PAGES; page++)
 			put_page(shared->pieces[piece] + page);
 	}
@@ -173,7 +174,7 @@ static const struct vm_operations_struct link_vm_ops = {
  */
 static void shared_fresh(struct page *first)
 {
-	hosted_host->memory_retire(page_to_phys(first), HOSTED_SHARE_PIECE);
+	hosted_memory_retire(page_to_phys(first), HOSTED_SHARE_PIECE);
 }
 
 /*

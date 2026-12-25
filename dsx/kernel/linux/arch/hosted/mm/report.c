@@ -39,6 +39,7 @@
 
 #include <asm/host.h>
 #include <asm/own.h>
+#include <asm/ready.h>
 #include <asm/records.h>
 #include <asm/refused.h>
 #include <asm/report.h>
@@ -139,7 +140,7 @@ static int give_back(struct page_reporting_dev_info *info, struct scatterlist *l
 	hold_first(list, count);
 	/* Pages the host kept are offered again when more are freed. */
 	for_each_sg(list, one, count, at) {
-		if (!hosted_host->memory_free(sg_phys(one), one->length))
+		if (!hosted_memory_free(sg_phys(one), one->length))
 			break;
 		hosted_records_give_back(sg_page(one), get_order(one->length));
 		atomic_long_inc(&calls);

@@ -59,6 +59,7 @@
 
 #include <asm/host.h>
 #include <asm/own.h>
+#include <asm/ready.h>
 #include <asm/records.h>
 #include <asm/refused.h>
 #include <asm/tlbflush.h>
@@ -248,7 +249,7 @@ void hosted_clear_page(void *page)
 {
 	unsigned long at = __pa(page);
 
-	if (at >= hosted_host->memory_size || part_ready(at))
+	if (at >= hosted_host->memory_size || hosted_parts_ready(at, PAGE_SIZE))
 		memset(page, 0, PAGE_SIZE);
 }
 EXPORT_SYMBOL(hosted_clear_page);
@@ -422,13 +423,11 @@ static bool entries_ready(unsigned long at, unsigned long length)
  */
 void arch_alloc_page(struct page *page, int order)
 {
-	const unsigned long *ready = hosted_host->memory_ready;
 	unsigned long at = page_to_pfn(page) << PAGE_SHIFT;
 	unsigned long length = PAGE_SIZE << order;
-	unsigned long part;
 
 	hosted_records_ready(page, order);
-	if (!ready)
+	if (!hosted_host->memory_ready)
 		return;
 	/* What the allocation itself allocates, as it finds memory to free, is the kernel's. */
 	if (in_task() && current->thread.leaves_page && !(current->flags & PF_MEMALLOC) &&
@@ -443,14 +442,8 @@ void arch_alloc_page(struct page *page, int order)
 	    !(current->flags & PF_MEMALLOC) &&
 	    is_migrate_movable(get_pageblock_migratetype(page)) && entries_ready(at, length))
 		return;
-	for (part = at >> HOSTED_READY_SHIFT; part <= (at + length - 1) >> HOSTED_READY_SHIFT;
-	     part++) {
-		if (!test_bit(part, ready) || hosted_test_refuses()) {
-			if (!hosted_commit(at, length))
-				set_page_private(page, HOSTED_REFUSED);
-			return;
-		}
-	}
+	if ((!hosted_parts_ready(at, length) || hosted_test_refuses()) && !hosted_commit(at, length))
+		set_page_private(page, HOSTED_REFUSED);
 }
 
 /*
@@ -1317,7 +1310,7 @@ void hosted_own_pieces_end(struct mm_struct *mm)
  */
 static void untouched(unsigned long pfn, unsigned long pages)
 {
-	hosted_host->memory_free(pfn << PAGE_SHIFT, pages << PAGE_SHIFT);
+	hosted_memory_free(pfn << PAGE_SHIFT, pages << PAGE_SHIFT);
 }
 
 /*
