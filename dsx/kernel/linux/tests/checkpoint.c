@@ -2757,7 +2757,7 @@ static const char *map_both(long file, long access)
 static void run_both(int code)
 {
 	long file = MUST(open_file(BOTH_FILE, READ_WRITE | MADE | EMPTIED)), other;
-	const char *alone;
+	const char *alone, *run = 0;
 	int status = 0;
 	char *pages;
 	word at;
@@ -2770,8 +2770,10 @@ static void run_both(int code)
 	CHECK(is_both(pages, 0, 0));
 	alone = map_both(file, 1);
 	CHECK(is_both(alone, 0, 0));
-	if (code)
-		CHECK(is_both(map_both(file, 5), 0, 0));
+	if (code) {
+		run = map_both(file, 5);
+		CHECK(is_both(run, 0, 0));
+	}
 	other = MUST(call(CLONE, SIGCHLD, 0, 0, 0, 0, 0));
 	if (!other) {
 		CHECK(is_both(pages, 0, 0) && is_both(alone, 0, 0));
@@ -2783,11 +2785,16 @@ static void run_both(int code)
 	CHECK(is_both(pages, 1, 0) && is_both(alone, 1, 0));
 	write_changed(file, BOTH_BY_CALL, PAGE);
 	CHECK(is_both(pages, 1, 1) && is_both(alone, 1, 1));
-	CHECK(is_both(map_both(file, 5), 1, 1));
+	if (!code)
+		run = map_both(file, 5);
+	CHECK(is_both(run, 1, 1));
 	MUST(call(FSYNC, file, 0, 0, 0, 0, 0));
 	CHECK(call(PREAD, file, (long)bytes, BOTH_PAGES * PAGE, 0, 0, 0) == (long)(BOTH_PAGES * PAGE));
 	CHECK(is_both(bytes, 1, 1));
+	/* A mapping that stays would keep /data from being unmounted. */
 	MUST(call(MUNMAP, (long)pages, BOTH_PAGES * PAGE, 0, 0, 0, 0));
+	MUST(call(MUNMAP, (long)alone, BOTH_PAGES * PAGE, 0, 0, 0, 0));
+	MUST(call(MUNMAP, (long)run, BOTH_PAGES * PAGE, 0, 0, 0, 0));
 	close_file(file);
 	MUST(remove(BOTH_FILE));
 }
