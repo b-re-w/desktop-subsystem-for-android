@@ -9,6 +9,7 @@
 #![cfg(all(target_os = "macos", target_arch = "aarch64"))]
 
 use dsx_kernel::links::{Links, PipeEnd, BROKEN, BYTES, ENDED, SPACE};
+use dsx_kernel::networks::own_addresses;
 use dsx_kernel::spaces::{SocketKind, Spaces, Waited};
 use dsx_memory::{Pool, PAGE};
 use dsx_process::contain::Container;
@@ -18,7 +19,7 @@ use dsx_syscall::channel::Socket;
 use dsx_syscall::{Channel, Reply, Request};
 use std::fs::File;
 use std::io::{Error, ErrorKind, Read, Write};
-use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::net::UnixStream;
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -588,17 +589,23 @@ fn takes_none() {
 /// finds the way, and the kernel's process has its socket once that let go of it.
 fn goes_through() {
     const MADE: &[u8] = b"HTTP/1.1 200 Connection established\r\n\r\n";
-    let other = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    const REFUSED: &[u8] = b"HTTP/1.1 403 ";
+    // The way is found to no address of the loopback, so the other side has one of the Mac's own.
+    let own = (own_addresses().unwrap().into_iter())
+        .find(|it| matches!(it, IpAddr::V4(it) if !it.is_loopback() && !it.is_link_local()))
+        .expect("this Mac is on no network");
+    let other = TcpListener::bind((own, 0)).unwrap();
     let to = other.local_addr().unwrap();
     std::env::set_var(TO, to.to_string());
     let program = Program::new();
-    let asks = |guest: &Guest| {
+    let asks_for = |guest: &Guest, to: SocketAddr| {
         let (pipe, fetch) = guest.proxy().unwrap();
         let link = program.links.through(pipe, fetch).unwrap();
         let head = format!("CONNECT {to} HTTP/1.1\r\nHost: {to}\r\n\r\nhello");
         program.send(link, head.as_bytes());
         link
     };
+    let asks = |guest: &Guest| asks_for(guest, to);
     // What goes over a connection whose way the guest process finds as it is written to.
     let goes = |guest: &Guest, says_end: Duration| {
         let link = asks(guest);
@@ -630,6 +637,11 @@ fn goes_through() {
 
     let finds = guest(Manner::Finds);
     goes(&finds, soon);
+    // A request whose way is refused has no socket, and the next one goes on.
+    let refused = asks_for(&finds, (Ipv4Addr::LOCALHOST, to.port()).into());
+    let told = program.receive(refused, REFUSED.len());
+    assert!(told.starts_with(REFUSED), "{told:?}");
+    program.links.close(refused);
     // What nobody wants any more ends, whether the process has its socket already or not.
     for _ in 0..20 {
         program.links.close(asks(&finds));
