@@ -698,6 +698,8 @@ impl Channel {
         // taken before the request can be seen: once it is, the kernel's side may answer and let
         // the thread go again before this returns, and that mark is for the next request.
         let away = slot.kernel_asleep.load(Ordering::SeqCst) == AWAY;
+        #[cfg(test)]
+        tests::looked();
         if away {
             slot.kernel_asleep.store(0, Ordering::SeqCst);
             slot.count();
@@ -708,7 +710,8 @@ impl Channel {
             .compare_exchange(IDLE, CALLED, Ordering::SeqCst, Ordering::SeqCst)
             .ok()?;
         // The kernel's side may have let the thread go since the look above ([`Channel::go`]). The
-        // mark stays then: it may be there for the next request already.
+        // mark stays then: it may be there for the next request already. If it is not, the kernel's
+        // side takes it away with the request ([`Channel::next`]).
         if away || self.wake(Side::Kernel) == Err(AWAY) {
             self.shared.ring();
         }
@@ -841,6 +844,10 @@ impl Channel {
         slot.state
             .compare_exchange(CALLED, TAKEN, Ordering::SeqCst, Ordering::SeqCst)
             .ok()?;
+        // A mark that the request found too late to take away ([`Channel::go`]). It is not for the
+        // next one: this side may wait for that here, and a thread that found the mark would ring
+        // and wake nobody. The thread sees this no later than the answer.
+        slot.kernel_asleep.store(0, Ordering::Relaxed);
         Some(match slot.kind.load(Ordering::Relaxed) {
             START => Request::Start {
                 place: self.word(0) as u32,
@@ -1001,8 +1008,6 @@ impl Channel {
     /// [`Channel::reply`], after which the kernel's side stays near while the thread runs on: it
     /// waits in [`Channel::stay`], and may let the thread go meanwhile ([`Channel::go`]).
     pub fn reply_near(&self, reply: Reply) {
-        // A mark that a request found too late to take away ([`Channel::go`]).
-        self.asleep(Side::Kernel).store(0, Ordering::SeqCst);
         self.reply(reply);
     }
 
@@ -1265,5 +1270,85 @@ impl Channel {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Call, Channel, Reply, Request, Side, Stayed, ARGUMENTS};
+    use std::cell::RefCell;
+    use std::sync::atomic::Ordering;
+    use std::sync::{mpsc, Arc};
+    use std::time::Duration;
+
+    type Hold = Box<dyn FnMut()>;
+
+    thread_local! {
+        /// What the calling thread does once its request has looked for [`super::AWAY`].
+        static HOLD: RefCell<Option<Hold>> = const { RefCell::new(None) };
+    }
+
+    pub(super) fn looked() {
+        HOLD.with_borrow_mut(|hold| hold.as_mut().map(|hold| hold()));
+    }
+
+    /// The kernel's side lets a thread go just after its request looked whether it did. The request
+    /// is found, and the kernel's side then asks the thread for something, and sleeps just after the
+    /// thread looked again: the answer wakes it.
+    #[test]
+    fn nfr5_an_answer_wakes_the_kernels_side_that_let_the_thread_go_too_late_for_its_request() {
+        let channel = Arc::new(Channel::create(Duration::ZERO).unwrap());
+        let (at_look, looks) = mpsc::channel();
+        let (go_on, goes_on) = mpsc::channel::<()>();
+        let caller = std::thread::spawn({
+            let channel = channel.clone();
+            move || {
+                let call = |number| {
+                    Request::Syscall(Call {
+                        number,
+                        arguments: [0; ARGUMENTS],
+                        next: 0,
+                    })
+                };
+                assert_eq!(channel.request(call(1)), Some(Reply::Resume));
+                HOLD.set(Some(Box::new(move || {
+                    let _ = at_look.send(());
+                    let _ = goes_on.recv();
+                })));
+                assert_eq!(channel.request(call(2)), Some(Reply::Apply));
+                channel.request(Request::Applied)
+            }
+        });
+        assert!(matches!(channel.next(), Some(Request::Syscall(_))));
+        channel.reply_near(Reply::Resume);
+        looks.recv().unwrap();
+        assert_eq!(channel.stay(|| true), Stayed::Broken);
+        assert!(channel.go(), "the thread has not asked yet");
+        go_on.send(()).unwrap();
+        while !channel.asked() {
+            std::thread::yield_now();
+        }
+        assert!(matches!(channel.next(), Some(Request::Syscall(_))));
+
+        let (said, says) = mpsc::channel();
+        let kernel = std::thread::spawn({
+            let channel = channel.clone();
+            move || {
+                channel.reply(Reply::Apply);
+                let _ = said.send(channel.next());
+            }
+        });
+        looks.recv().unwrap();
+        // The kernel's side says that it sleeps, and only then does the thread go on.
+        while channel.asleep(Side::Kernel).load(Ordering::SeqCst) != 1 {
+            std::thread::yield_now();
+        }
+        go_on.send(()).unwrap();
+        // Long enough for any computer: without the wake it never comes.
+        let answer = says.recv_timeout(Duration::from_secs(10));
+        channel.close();
+        kernel.join().unwrap();
+        assert_eq!(caller.join().unwrap(), None);
+        assert_eq!(answer, Ok(Some(Request::Applied)));
     }
 }
