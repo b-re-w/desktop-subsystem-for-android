@@ -670,8 +670,9 @@ pub struct OpenedAppProgram {
     /// window program.
     #[prost(string, tag = "1")]
     pub program: ::prost::alloc::string::String,
-    /// The process the window is to be a child of, as a handle of the caller's own process, which
-    /// closes it. 0 for none.
+    /// The process the window is to be a child of, by the host's number. It is there while the
+    /// connection is, and from then on while the app has a window or a process, unless somebody ends
+    /// it. 0 for none.
     #[prost(uint64, tag = "2")]
     pub parent: u64,
     /// Why there is no program or no parent, for the log.
@@ -689,16 +690,16 @@ pub struct OpenedAppProgram {
 pub struct JoinApp {
     #[prost(string, tag = "1")]
     pub package_name: ::prost::alloc::string::String,
-    /// The window program's process. 0 for the caller's own.
+    /// The window program's process: the caller's own, or the one it started.
     #[prost(uint32, tag = "2")]
     pub process_id: u32,
 }
 /// The answer to JoinApp.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct JoinedApp {
-    /// Whether the app's other processes are shown with the caller's. False when they run under
-    /// another process already: the caller has the window manager open the app, whose window is shown
-    /// with them, and ends.
+    /// Whether the app's other processes are shown with that one. False when they run under another
+    /// process already: the caller starts itself again under that one (OpenAppProgram, for_window),
+    /// says so on the same connection, and ends.
     #[prost(bool, tag = "1")]
     pub together: bool,
 }
@@ -2644,8 +2645,8 @@ pub struct GuestProgram {
     /// every other process of the guest runs from.
     #[prost(string, tag = "2")]
     pub program: ::prost::alloc::string::String,
-    /// The process the others are to be children of, as a handle of the kernel's own process, which
-    /// closes it. 0 for none.
+    /// The process the others are to be children of, by the host's number. It is there until the last
+    /// of them ended, unless somebody ends it. 0 for none.
     #[prost(uint64, tag = "3")]
     pub parent: u64,
     /// Names this answer in GuestProgramEnded.
