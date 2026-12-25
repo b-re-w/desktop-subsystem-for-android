@@ -1258,6 +1258,8 @@ static void leave_given(void)
 		MUST(call(FALLOCATE, file, PUNCH_HOLE, (long)at, PAGE, 0, 0));
 	CHECK(free_pages() * PAGE < had + SPOTS_SIZE / 16 + SLACK);
 	file = MUST(open_file(REWRITE, READ_WRITE | MADE | EMPTIED));
+	/* The host may end the kernel before the first sync below, and the file is looked for after that. */
+	MUST(call(FSYNC, file, 0, 0, 0, 0, 0));
 	say("init: files of /data were given room, and the host ends the kernel\n");
 	for (;;) {
 		write_all(file, 0, REWRITE_SIZE);
