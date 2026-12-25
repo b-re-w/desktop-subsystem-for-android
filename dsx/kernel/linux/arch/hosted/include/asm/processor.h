@@ -137,6 +137,8 @@ struct thread_struct {
 	 * thread is gone from them (mm/host.c); NULL for none.
 	 */
 	struct mm_struct *host_mm;
+	/* The address space that the task's host thread was made in (mm/space.c); NULL without one. */
+	struct mm_struct *guest_mm;
 	/*
 	 * Limits on processor time (kernel/limits.c): whether the host's thread runs the program by
 	 * itself (HOSTED_AWAY), and what is kept for a process that has a limit, with its first

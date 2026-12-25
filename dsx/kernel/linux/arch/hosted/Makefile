@@ -123,6 +123,10 @@ LDFLAGS_vmlinux += --wrap=iov_iter_get_pages2 --wrap=iov_iter_get_pages_alloc2
 # memory: its copy of a page of a file, or one userfaultfd brings it. In mm/own.c.
 LDFLAGS_vmlinux += --wrap=folio_add_new_anon_rmap
 
+# The host's process ends as nobody uses its address space any more, not as the last hold on what the
+# kernel keeps of it goes, in mm/space.c.
+LDFLAGS_vmlinux += --wrap=exit_mmap
+
 # Who a fault is for, for the copy of a page that it makes, in mm/own.c.
 LDFLAGS_vmlinux += --wrap=handle_mm_fault
 

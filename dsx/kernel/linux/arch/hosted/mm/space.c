@@ -17,6 +17,7 @@
 #include <linux/pagemap.h>
 #include <linux/pgtable.h>
 #include <linux/sched.h>
+#include <linux/sched/mm.h>
 #include <linux/spinlock.h>
 #include <linux/string.h>
 #include <linux/init.h>
@@ -43,6 +44,7 @@ static void views_end(struct mm_struct *mm);
 int init_new_context(struct task_struct *task, struct mm_struct *mm)
 {
 	spin_lock_init(&mm->context.lock);
+	atomic_set(&mm->context.needed, 1);
 	mm->context.forked = false;
 	mm->context.forking = NULL;
 	mm->context.devices_due = false;
@@ -159,15 +161,15 @@ bool hosted_spaces_ending(void)
 }
 
 /*
- * The last hold on the address space of a process that ended is its task's own, and goes in the
- * switch to the task that runs next on the processor. That is often the maker, which the end just
- * woke. The host takes long to end a process, up to many milliseconds, and nobody waits for it: so
- * a kernel thread asks for it, and the next task runs at once.
+ * Nobody uses the address space any more, and no task has a host thread in it: nothing is attached
+ * there, and nobody asks the host of the space again. The host takes long to end a process, up to
+ * many milliseconds, and nobody waits for it: a kernel thread asks for it, and the task that ends
+ * goes on at once.
  *
  * Until then the host's process is there, and the pages of its own that others share stay readable
  * in it: whoever wants one before has it brought, as from any process that lives.
  */
-void destroy_context(struct mm_struct *mm)
+static void space_over(struct mm_struct *mm)
 {
 	struct ending *ending;
 	unsigned long flags;
@@ -197,6 +199,46 @@ void destroy_context(struct mm_struct *mm)
 	mm->context.space = 0;
 	mm->context.queue = 0;
 	hosted_small_ended(mm);
+}
+
+void hosted_space_need(struct mm_struct *mm)
+{
+	mmgrab(mm);
+	atomic_inc(&mm->context.needed);
+}
+
+void hosted_space_let_go(struct mm_struct *mm)
+{
+	if (atomic_dec_and_test(&mm->context.needed))
+		space_over(mm);
+	mmdrop(mm);
+}
+
+/*
+ * The last user of the address space is gone, and with this all that was mapped. A task that ends is
+ * that user before its host thread is told (exit_thread()), and lets go of files between the two,
+ * whose drivers may still ask the host of its process: so that thread needs the space for as long.
+ *
+ * The address space itself is held for longer, and by nobody who wants the host's process: the
+ * processor that ran the program last has it until it runs another program, which on one with
+ * nothing to do may be never.
+ *
+ * The linker sends every caller here (--wrap in the Makefile).
+ */
+void __real_exit_mmap(struct mm_struct *mm);
+void __wrap_exit_mmap(struct mm_struct *mm);
+
+void __wrap_exit_mmap(struct mm_struct *mm)
+{
+	__real_exit_mmap(mm);
+	if (atomic_dec_and_test(&mm->context.needed))
+		space_over(mm);
+}
+
+/* What the kernel keeps goes. The space went before, but for one that never had a user. */
+void destroy_context(struct mm_struct *mm)
+{
+	space_over(mm);
 }
 
 /*
