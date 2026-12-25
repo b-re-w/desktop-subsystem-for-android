@@ -14,6 +14,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::paths::{MachineRoot, UserDataLocation, UserRoot};
+use dsx_files::file_write::{replace_on_disk, sync_folder};
 
 /// The shared location's `users` folder: SYSTEM and Administrators write it; every user may
 /// pass through it to their own folder but not list it; nothing inherited from above, and
@@ -109,9 +110,9 @@ pub fn apply_change(
     }
     if complete {
         let file = applied_file(machine);
-        let written = std::fs::create_dir_all(machine.settings())
-            .and_then(|()| std::fs::write(&file, current.text()));
-        if let Err(why) = written {
+        // A broken record would read as the default location, and a later move back to that one
+        // would leave everything where it is.
+        if let Err(why) = replace_on_disk(&file, current.text().as_bytes(), "txt.part") {
             notes.push(format!("recording where the users' folders are: {why}"));
         }
     }
@@ -163,6 +164,11 @@ fn move_dir(old: &Path, new: &Path, left: &mut Vec<String>) {
             left.push(why);
         }
     }
+    // The files moved by a rename have their new names on the disk before the location is recorded:
+    // a start that finds no disk at the recorded place makes a new one.
+    if let Err(why) = sync_folder(new) {
+        left.push(format!("flushing {}: {why}", new.display()));
+    }
     // Only an empty folder goes.
     let _ = std::fs::remove_dir(old);
 }
@@ -174,7 +180,8 @@ fn is_link(meta: &std::fs::Metadata) -> bool {
 }
 
 /// Moves one plain file: renamed on the same volume, otherwise copied under a partial name,
-/// renamed into place, and only then removed through the handle it was checked by.
+/// renamed into place, and removed through the handle it was checked by only once the copy and its
+/// name are on the other drive: the two drives keep no order between them.
 fn move_file(old: &Path, new: &Path) -> Result<(), String> {
     crate::scm::report_start_progress();
     if std::fs::symlink_metadata(new).is_ok() {
@@ -207,7 +214,8 @@ fn move_file(old: &Path, new: &Path) -> Result<(), String> {
         copy_reporting(&mut file, &mut out)?;
         out.sync_all()?;
         drop(out);
-        std::fs::rename(&partial, new)
+        std::fs::rename(&partial, new)?;
+        sync_folder(new.parent().unwrap_or(Path::new("")))
     })();
     if let Err(why) = copied {
         let _ = std::fs::remove_file(&partial);

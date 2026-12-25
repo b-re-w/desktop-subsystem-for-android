@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 
 use super::worker::image_system_disk;
 use super::{read_json, write_json, Ready, Record, Store, RUNS};
+use crate::file_write::sync_folder;
 
 /// The file in an image's folder that says where its system disk is.
 pub const PLACE_FILE: &str = "system.place.json";
@@ -117,6 +118,11 @@ impl Store {
                 place_path.display(),
                 ready.path.display()
             ));
+        }
+        // The disk and its record have their names in the one folder, the note in the other.
+        for folder in [self.folder(), dir] {
+            sync_folder(folder)
+                .map_err(|why| format!("flushing the folder {}: {why}", folder.display()))?;
         }
         let freed = fs::metadata(&source).map_or(0, |meta| meta.len());
         match fs::remove_file(&source) {

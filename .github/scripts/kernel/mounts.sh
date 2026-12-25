@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # nfr1_an_ext4_nobody_can_write_has_no_thread_of_its_own: runs a kernel whose first program mounts ext4s on
-# read-only loop devices and counts the kernel's threads for them (dsx/kernel/linux/tests/mounts.c).
+# read-only loop devices and counts the kernel's threads for them (dsx/kernel/linux/tests/mounts.c). The same
+# program adds disks to the running kernel and removes them (x_fr6_disks_come_and_go_while_the_kernel_runs).
 #
 #   mounts.sh <kernel out> <folder to make> <the kernel's program, after what limits its time>...
 #
@@ -16,12 +17,17 @@ rm -rf "$shared"
 mkdir -p "$shared"
 cp "$out/disk.erofs" "$out/data.img" "$shared/"
 head -c 4194304 /dev/zero > "$shared/spare.img"
+head -c 4194304 /dev/zero > "$shared/later.img"
 status=0
-printf '%s' "$DATA_KEY" | "$@" --orders --disk-key data --folder "shared=$shared" --memory 96 --first-files "$out/first.cpio" "$out/vmlinux" "rdinit=/mounts hosted_disk=system=shared/disk.erofs hosted_disk_writable=spare=shared/spare.img hosted_disk_writable=data=shared/data.img" > "$shared.txt" 2>&1 || status=$?
+printf '%s' "$DATA_KEY" | "$@" --orders --disk-key data --folder "shared=$shared" --memory 96 --first-files "$out/first.cpio" "$out/vmlinux" "rdinit=/mounts hosted_disk_later hosted_disk=system=shared/disk.erofs hosted_disk_writable=spare=shared/spare.img hosted_disk_writable=data=shared/data.img" > "$shared.txt" 2>&1 || status=$?
 cat "$shared.txt"
 bash "$(dirname "$0")/stands-still.sh" "$shared.txt"
 echo "the kernel's program ended with $status (124: it was still running when its time was up)"
 if [ "$status" -ne 0 ] || ! grep -qaF "mounts: an ext4 that nobody can write has no thread of its own" "$shared.txt"; then
   echo "an ext4 that nobody can write has a thread of its own, or could not be used" >&2
+  exit 1
+fi
+if ! grep -qaF "mounts: disks come and go while the kernel runs" "$shared.txt"; then
+  echo "a disk could not be added to the running kernel, or not removed from it" >&2
   exit 1
 fi
