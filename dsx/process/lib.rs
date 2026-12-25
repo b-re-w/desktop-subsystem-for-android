@@ -128,6 +128,9 @@ pub mod keys;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod last_lines;
 pub mod layout;
+#[cfg(windows)]
+#[path = "limits.mingw.rs"]
+mod limits;
 #[cfg(any(
     all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
     target_os = "linux",

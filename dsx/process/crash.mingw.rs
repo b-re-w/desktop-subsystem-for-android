@@ -9,7 +9,7 @@ use std::os::windows::io::AsRawHandle;
 use std::ptr::{null, null_mut};
 use std::sync::Mutex;
 
-use windows_sys::Win32::Foundation::{CloseHandle, FreeLibrary, HANDLE};
+use windows_sys::Win32::Foundation::{CloseHandle, FreeLibrary, HANDLE, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::Storage::FileSystem::WriteFile;
 use windows_sys::Win32::System::Console::{GetStdHandle, STD_OUTPUT_HANDLE};
 use windows_sys::Win32::System::Diagnostics::Debug::{
@@ -74,11 +74,17 @@ pub(super) fn thread() -> u32 {
 }
 
 pub(super) fn print(line: &[u8]) {
+    // SAFETY: the call only answers which handle that is.
+    let output = unsafe { GetStdHandle(STD_OUTPUT_HANDLE) };
+    // In a guest process a call with a handle that is none ends it before it says anything.
+    if output.is_null() || output == INVALID_HANDLE_VALUE {
+        return;
+    }
     let mut written = 0;
-    // SAFETY: the bytes live for the call, which the handle, if there is one, waits for.
+    // SAFETY: the bytes live for the call, which the handle waits for.
     unsafe {
         WriteFile(
-            GetStdHandle(STD_OUTPUT_HANDLE),
+            output,
             line.as_ptr(),
             line.len() as u32,
             &mut written,

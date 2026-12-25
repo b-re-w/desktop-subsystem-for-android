@@ -7,6 +7,7 @@
 //! something at the same time. Windows then need not go through all of this process's handles
 //! either, and a kernel's process has many.
 
+use crate::limits;
 use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{Error, ErrorKind, Result};
@@ -286,7 +287,8 @@ fn inheritable(own: HANDLE) -> Result<Option<OwnedHandle>> {
     Ok(Some(unsafe { OwnedHandle::from_raw_handle(copy.cast()) }))
 }
 
-/// What says to a start which handles its process inherits, of words, so that it is aligned.
+/// What says to a start which handles its process inherits and what it is refused ([`limits`]), of
+/// words, so that it is aligned.
 struct Inherited<'a> {
     list: Vec<usize>,
     _handles: &'a [HANDLE],
@@ -295,12 +297,14 @@ struct Inherited<'a> {
 impl<'a> Inherited<'a> {
     fn new(handles: &'a [HANDLE]) -> Result<Self> {
         let mut size = 0;
-        // SAFETY: with no list the call only says how large one for a single entry is.
-        unsafe { InitializeProcThreadAttributeList(null_mut(), 1, 0, &mut size) };
+        let entries = 1 + limits::ENTRIES;
+        // SAFETY: with no list the call only says how large one for that many entries is.
+        unsafe { InitializeProcThreadAttributeList(null_mut(), entries, 0, &mut size) };
         let mut list = vec![0usize; size.div_ceil(size_of::<usize>())];
         // SAFETY: the list is at least `size` bytes.
-        let begun =
-            unsafe { InitializeProcThreadAttributeList(list.as_mut_ptr().cast(), 1, 0, &mut size) };
+        let begun = unsafe {
+            InitializeProcThreadAttributeList(list.as_mut_ptr().cast(), entries, 0, &mut size)
+        };
         if begun == 0 {
             return Err(Error::last_os_error());
         }
@@ -324,6 +328,8 @@ impl<'a> Inherited<'a> {
         if named == 0 {
             return Err(Error::last_os_error());
         }
+        // SAFETY: the list has room for these beside the handles.
+        unsafe { limits::add(made.at()) }?;
         Ok(made)
     }
 
@@ -344,6 +350,11 @@ mod tests {
     use super::*;
     use std::io::Write;
     use windows_sys::Win32::Foundation::CompareObjectHandles;
+    use windows_sys::Win32::System::Threading::{
+        GetProcessMitigationPolicy, ProcessChildProcessPolicy, ProcessDynamicCodePolicy,
+        ProcessExtensionPointDisablePolicy, ProcessImageLoadPolicy, ProcessStrictHandleCheckPolicy,
+        ProcessSystemCallDisablePolicy, PROCESS_MITIGATION_POLICY,
+    };
 
     /// A program of the system's that reads its input to the end, and says nothing of an empty one.
     fn reader() -> PathBuf {
@@ -371,6 +382,47 @@ mod tests {
         drop(input);
         assert_eq!(child.wait().unwrap().code(), Some(40));
         assert!(std::env::var_os("DSX_CHILD_TEST").is_none());
+    }
+
+    #[test]
+    fn x_fr2_a_process_starts_no_program() {
+        let shell = std::env::var_os("ComSpec").unwrap();
+        let (mut child, mut input) = start(Path::new(&shell), None).unwrap();
+        // A command of the shell's own runs, and a program does not.
+        input
+            .write_all(b"ver >nul || exit 1\r\nsort.exe <nul >nul 2>nul && exit 2\r\nexit 40\r\n")
+            .unwrap();
+        drop(input);
+        assert_eq!(child.wait().unwrap().code(), Some(40));
+    }
+
+    /// The word that says what `child` keeps to of `policy`.
+    fn policy(child: &Child, policy: PROCESS_MITIGATION_POLICY) -> u32 {
+        let mut word = 0u32;
+        // SAFETY: each policy asked for is one word of flags, and the process is open.
+        let told =
+            unsafe { GetProcessMitigationPolicy(child.raw(), policy, (&raw mut word).cast(), 4) };
+        assert_ne!(told, 0, "{policy}: {}", Error::last_os_error());
+        word
+    }
+
+    #[test]
+    fn x_fr2_a_process_is_refused_from_its_start_what_it_has_no_use_for() {
+        let (mut child, input) = start(&reader(), None).unwrap();
+        for (name, which, flags) in [
+            ("programs of its own", ProcessChildProcessPolicy, 1),
+            // Raised at once, and for good.
+            ("wrong handles", ProcessStrictHandleCheckPolicy, 3),
+            ("win32k", ProcessSystemCallDisablePolicy, 1),
+            ("extension points", ProcessExtensionPointDisablePolicy, 1),
+            ("code made while it runs", ProcessDynamicCodePolicy, 1),
+            ("libraries from elsewhere", ProcessImageLoadPolicy, 3),
+        ] {
+            let set = policy(&child, which);
+            assert_eq!(set & flags, flags, "{name}: {set:#x}");
+        }
+        drop(input);
+        assert!(child.wait().unwrap().success());
     }
 
     #[test]
