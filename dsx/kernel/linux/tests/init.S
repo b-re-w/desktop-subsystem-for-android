@@ -426,6 +426,8 @@
  */
 #define STOPPED		30000
 #define STOPPED_LONG	3000000
+/* The short stops may take one part in this many of the processors' time: 5 in a hundred. */
+#define SHORT_STOPS_PART 20
 /*
  * What each thread of the sixth check keeps of its turns: what getrusage says of the thread, then
  * its turns, its longest wait for one in time stamp counts, the processor it ended on, how often it
@@ -6731,6 +6733,11 @@ fences_done:
 	testq	%rax, %rax
 	js	check_failed
 
+	/* The sixth check found that the kernel's stops cost a busy program too much. */
+	movl	$73, %ebx
+	cmpb	$0, stops_too_long(%rip)
+	jne	failed
+
 	movl	$1, %eax		/* write */
 	movl	$1, %edi
 	leaq	line(%rip), %rsi
@@ -7563,6 +7570,12 @@ fence_status:
  * Waits for the end of the sixth check's other threads, and says how long the token took and what
  * the threads themselves saw of their processors: how long their own code ran, and how often and how
  * long it was stopped, all threads together. The sums are in turn_sums from then on.
+ *
+ * It also says which share of the processors' time the stops took. The short ones are mostly the
+ * kernel's own tick, which every busy program pays. More than one part in SHORT_STOPS_PART is a
+ * fault: the checks behind this one go on, so that they are seen too, and the end fails with 73. A tick
+ * that lasted for a millisecond or more is among the long stops, with what the host's other programs
+ * took, so on a host with other work the short ones alone may be less than the tick took.
  */
 threads_ran:
 	pushq	%r12
@@ -7627,7 +7640,25 @@ threads_ran:
 	PUT(all_stopped)
 	movq	%r13, %r12
 	call	put_stops
-	call	say_turns
+	PUT(share_short)
+	movq	threads(%rip), %r12
+	imulq	%r14, %r12		/* all processors' time in counts */
+	imulq	$1000, RECORD_SHORT_TIME - RECORD_SHORT(%r13), %rax
+	xorl	%edx, %edx
+	divq	%r12
+	call	put_number
+	PUT(share_long)
+	imulq	$1000, RECORD_LONG_TIME - RECORD_SHORT(%r13), %rax
+	xorl	%edx, %edx
+	divq	%r12
+	call	put_number
+	PUT(share_end)
+	imulq	$SHORT_STOPS_PART, RECORD_SHORT_TIME - RECORD_SHORT(%r13), %rax
+	cmpq	%r12, %rax
+	jbe	8f
+	movb	$1, stops_too_long(%rip)
+	PUT(share_fault)
+8:	call	say_turns
 	popq	%r15
 	popq	%r14
 	popq	%r13
@@ -12880,6 +12911,18 @@ stops_long_end:
 stops_end:
 	.ascii	" ns\n"
 stops_end_end:
+share_short:
+	.ascii	"init: check 6: of a thousand parts of the processors' time, the short stops took "
+share_short_end:
+share_long:
+	.ascii	" and the long ones "
+share_long_end:
+share_end:
+	.ascii	"\n"
+share_end_end:
+share_fault:
+	.ascii	"init: check 6: a fault: the short stops, as the kernel's tick, took more than 50\n"
+share_fault_end:
 slow_at_once:
 	.ascii	"init: check 6: all threads ran at once, on a host with other work\n"
 slow_at_once_end:
@@ -13753,6 +13796,8 @@ turn_room:
 	.balign	8
 turn_sums:
 	.skip	56
+stops_too_long:
+	.skip	1
 	.balign	64
 token:
 	.skip	64
