@@ -1284,18 +1284,8 @@ impl UserGuest for UpdatingAndroid {
         UserGuest::freeze_when_idle(&*self.session, on)
     }
 
-    fn graphics_memory(
-        &self,
-    ) -> Option<std::sync::Arc<dyn crate::graphics_memory::GraphicsMemoryHost>> {
-        UserGuest::graphics_memory(&*self.session)
-    }
-
-    fn graphics_memory_unavailable(&self) -> Option<String> {
-        UserGuest::graphics_memory_unavailable(&*self.session)
-    }
-
-    fn fixed_graphics_memory(&self) -> Option<crate::graphics_memory::DataWindow> {
-        UserGuest::fixed_graphics_memory(&*self.session)
+    fn graphics_window(&self) -> Option<crate::graphics_memory::DataWindow> {
+        UserGuest::graphics_window(&*self.session)
     }
 
     fn network(&self) -> Option<crate::host_api::NetworkStatus> {
@@ -1508,10 +1498,6 @@ impl UserGuest for UpdatingAndroid {
         layout: &crate::print::PrintLayout,
     ) -> Result<(), TaskRequestError> {
         UserGuest::lay_out_print_job(&*self.session, job_id, layout_id, layout)
-    }
-
-    fn release_print_document(&self, job_id: u32, layout_id: u32) {
-        UserGuest::release_print_document(&*self.session, job_id, layout_id)
     }
 
     fn device_port_listening(&self, port: u32) {

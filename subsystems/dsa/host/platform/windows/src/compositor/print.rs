@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use dsa_host_core::print_follower::{
-    follow_print_jobs, PrintConnect, PrintFollowing, PrintLog, PrintRegions, PrintRun,
+    follow_print_jobs, PrintConnect, PrintFollowing, PrintLog, PrintRun,
 };
 use dsa_host_core::print_link::PrintLinks;
 use dsa_transport::{Connector, Stop};
@@ -56,7 +56,7 @@ pub fn serve(
         &run,
         &stop,
         &log,
-        PrintRegions::none().with_links(links),
+        &links,
     );
 }
 

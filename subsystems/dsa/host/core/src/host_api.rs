@@ -58,9 +58,7 @@ use dsa_transport::local::Peer;
 use dsa_transport::{Closer, Connection, Connector, Stop, TransportError};
 pub(crate) use dsx_api::client::wait_limit;
 use dsx_api::client::{Client, IntoClient, Subsystem};
-pub use dsx_api::client::{
-    GraphicsMemoryList, GraphicsPiece, GraphicsRefusal, ProgramUpdate, UNTIL_CLOSED,
-};
+pub use dsx_api::client::{ProgramUpdate, UNTIL_CLOSED};
 pub(crate) use dsx_api::service::error;
 use dsx_api::service::Outbox;
 pub use dsx_api::service::{
@@ -410,12 +408,9 @@ impl UserGuest for Session {
         Session::last_reason(self).map(|reason| reason.to_string())
     }
 
-    /// What keeps the guest from being ready; while nothing does, what the last start left out
-    /// (a device that ended the VM's host process), so the status says Android runs without it.
+    /// What keeps the guest from being ready.
     fn problem(&self) -> Option<String> {
-        Session::problem(self)
-            .map(|problem| problem.to_string())
-            .or_else(|| Session::left_out(self))
+        Session::problem(self).map(|problem| problem.to_string())
     }
 
     /// On a stopped session, returns once it has moved on, so that what the caller reads
@@ -535,16 +530,8 @@ impl UserGuest for Session {
         Session::device_port_listening(self, port)
     }
 
-    fn graphics_memory(&self) -> Option<Arc<dyn crate::graphics_memory::GraphicsMemoryHost>> {
-        Session::graphics_memory(self)
-    }
-
-    fn graphics_memory_unavailable(&self) -> Option<String> {
-        Session::graphics_memory_unavailable(self)
-    }
-
-    fn fixed_graphics_memory(&self) -> Option<crate::graphics_memory::DataWindow> {
-        Session::fixed_graphics_memory(self)
+    fn graphics_window(&self) -> Option<crate::graphics_memory::DataWindow> {
+        Session::graphics_window(self)
     }
 
     fn network(&self) -> Option<NetworkStatus> {
@@ -586,10 +573,6 @@ impl UserGuest for Session {
 
     fn print_result(&self, job_id: u32, outcome: &PrintOutcome) -> Result<(), TaskRequestError> {
         Session::print_result(self, job_id, outcome).map_err(request_error)
-    }
-
-    fn release_print_document(&self, job_id: u32, layout_id: u32) {
-        Session::release_print_document(self, job_id, layout_id)
     }
 
     fn watch_widgets(&self) -> Option<crate::session::WidgetWatch> {

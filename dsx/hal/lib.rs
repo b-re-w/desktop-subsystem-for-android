@@ -37,7 +37,7 @@
 //! - [`power`]: the host's power, sleep and memory pressure, which every guest follows, and
 //!   the hub that hands them to every guest's session.
 //! - [`print`]: the documents apps in the guest print, which the host prints, and
-//!   [`print_region`], the memory the host shares with the guest for them.
+//!   [`print_region`], what the memory of one looks like.
 //!   [`print_job`] is one job's line between the host's print dialog and the guest, and
 //!   [`print_link`] the memory of each document where the guest's kernel is a program of the host.
 //! - [`render_gpu`]: which GPU the user wants the host renderer on, and the request for it.

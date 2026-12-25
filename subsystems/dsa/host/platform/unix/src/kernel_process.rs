@@ -839,37 +839,8 @@ impl GuestLauncher for KernelLauncher {
         None
     }
 
-    /// Its programs' memory is that of this computer's processes, so nothing of it is a region of
-    /// a computer of its own: decoded video stays with the kernel's process, which shows it.
-    fn shared_memory(&self) -> Vec<dsa_protocol::control::GuestSharedMemory> {
-        Vec::new()
-    }
-
-    /// Each document has memory of its own on its link ([`Self::prints_through_links`]).
-    fn print_region(&self) -> Option<Arc<dyn dsa_host_core::video_slots::SharedRegion>> {
-        None
-    }
-
-    /// The renderer lends each piece of graphics memory on a link, and no window is set aside for
-    /// them, of whatever size: so none is unavailable either.
-    fn graphics_memory(
-        &self,
-    ) -> Option<Arc<dyn dsa_host_core::graphics_memory::GraphicsMemoryHost>> {
-        None
-    }
-
-    fn graphics_memory_unavailable(&self) -> Option<String> {
-        None
-    }
-
-    fn fixed_graphics_memory(&self) -> Option<dsa_host_core::graphics_memory::DataWindow> {
-        None
-    }
-
-    /// A start gives the kernel everything it was to have, or fails: no device of a virtual
-    /// machine can end a process that all the others would need, and the disks are the image's own
-    /// files.
-    fn left_out(&self) -> Option<String> {
+    /// The renderer is told no cap here: it takes what the guest lends it.
+    fn graphics_window(&self) -> Option<dsa_host_core::graphics_memory::DataWindow> {
         None
     }
 }

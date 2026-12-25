@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use dsa_host_core::print::{PrintDocument, PrintLayout, PrintOutcome, PrintRequest};
 use dsa_host_core::print_follower::{
-    follow_print_jobs, PrintConnect, PrintFollowing, PrintJobLink, PrintRegions, PrintRun,
+    follow_print_jobs, PrintConnect, PrintFollowing, PrintJobLink, PrintRun,
 };
 use dsa_host_core::print_link::PrintLinks;
 use dsa_host_core::vsock_ports::device;
@@ -96,6 +96,6 @@ pub fn serve(
         &run,
         &stop,
         &log,
-        PrintRegions::none().with_links(documents),
+        &documents,
     );
 }

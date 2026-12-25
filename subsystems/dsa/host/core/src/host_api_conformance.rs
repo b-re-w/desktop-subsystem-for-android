@@ -155,7 +155,6 @@ pub struct FakeGuest<P> {
     pub print_layouts: Mutex<Vec<(u32, u32, PrintLayout)>>,
     /// The documents in its shared memory that a client said it reads no more: the job and the
     /// layout's number, in order.
-    pub print_releases: Mutex<Vec<(u32, u32)>>,
     /// The apps that run in the background in it, and who watches them.
     background: Mutex<BackgroundHub>,
     /// What the user did with its apps that run in the background, in order.
@@ -527,7 +526,6 @@ impl<P: Default> FakeGuest<P> {
             print_results: Mutex::new(Vec::new()),
             print_watchers: Mutex::new(Vec::new()),
             print_layouts: Mutex::new(Vec::new()),
-            print_releases: Mutex::new(Vec::new()),
             background: Mutex::new(BackgroundHub::default()),
             background_requests: Mutex::new(Vec::new()),
             app_audio: Mutex::new(AppAudioHub::default()),
@@ -862,14 +860,6 @@ impl<P: Send + Sync + 'static> UserGuest for FakeGuest<P> {
             .push((job_id, layout_id, layout.clone()));
         self.told();
         Ok(())
-    }
-
-    fn release_print_document(&self, job_id: u32, layout_id: u32) {
-        self.print_releases
-            .lock()
-            .unwrap()
-            .push((job_id, layout_id));
-        self.told();
     }
 
     fn print_result(&self, job_id: u32, outcome: &PrintOutcome) -> Result<(), TaskRequestError> {
@@ -4744,9 +4734,8 @@ pub fn print_job_reaches_one_watcher(make: MakeLocal<'_>) {
     );
 }
 
-/// A document that lies in the memory Android shares for print documents reaches the watcher as
-/// its place there, with no piece: nothing of it crosses the local API. The client's release
-/// reaches the caller's Android, and a watch that ends releases every such document it gave.
+/// A document that lies in the memory of its own link reaches the watcher as its place there,
+/// with no piece: nothing of it crosses the local API.
 pub fn print_document_in_shared_memory_crosses_without_pieces(make: MakeLocal<'_>) {
     use crate::print::PrintPdf;
     let (listener, mut connector, user) = make();
@@ -4777,19 +4766,6 @@ pub fn print_document_in_shared_memory_crosses_without_pieces(make: MakeLocal<'_
     assert_eq!(
         watch.next(WAIT).unwrap(),
         Some(PrintEvent::Withdrawn { job_id: 5 })
-    );
-    connect(&mut *connector)
-        .release_print_job_document(5, 2)
-        .expect("released");
-    assert_eq!(*android.print_releases.lock().unwrap(), vec![(5, 2)]);
-    // The watch ends: the service releases what it gave, a second time changing nothing.
-    drop(watch);
-    android.wait_until(WAIT, |android| {
-        (android.print_releases.lock().unwrap().len() >= 2).then_some(())
-    });
-    assert_eq!(
-        *android.print_releases.lock().unwrap(),
-        vec![(5, 2), (5, 2)]
     );
 }
 

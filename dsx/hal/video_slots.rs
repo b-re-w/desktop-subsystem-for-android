@@ -2,9 +2,8 @@
 //!
 //! A decoded 4K picture is about 11 MiB of NV12. Sent in a [`VideoFrame`] it is copied into
 //! the message, through the socket and out of it again, and a 4K stream spent longer sending
-//! and waiting than decoding. When the guest sees a region of host memory as physical memory
-//! of its own (on Windows an HCS shared memory region backed by a named section that the
-//! window manager maps too), the host writes each picture into a slot of that region and the
+//! and waiting than decoding. When the guest's codec HAL lends a stream's connection memory both
+//! see, the host writes each picture into a slot of that region and the
 //! message carries only the slot's number and place ([`VideoFrame::slot`],
 //! [`VideoFrame::slot_offset`]). The guest's codec HAL copies the picture from there into the
 //! app's buffer and hands the slot back ([`VideoSlotReturned`]).
@@ -47,9 +46,6 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
-/// The name the region goes by in [`GuestSharedMemory`](dsx_protocol::control::GuestSharedMemory).
-pub const REGION_NAME: &str = "video_pictures";
-
 /// The first eight bytes of the region's header.
 pub const MAGIC: [u8; 8] = *b"DSAVPIC1";
 
@@ -60,14 +56,9 @@ pub const SLOTS_START: usize = 64 * 1024;
 /// maps such memory in.
 pub const SLOT_ALIGNMENT: usize = 64 * 1024;
 
-/// The most slots one stream holds at once (written, or lent to the guest). Four 4K pictures
-/// fit a region of the default size; the guest takes a picture as soon as its app has a buffer
+/// The most slots one stream holds at once (written, or lent to the guest). The guest takes a picture as soon as its app has a buffer
 /// for it, so a stream seldom has more than two lent.
 pub const SLOTS_PER_STREAM: usize = 4;
-
-/// The region's size unless the user's settings give another: room for [`SLOTS_PER_STREAM`]
-/// 4K pictures (4096 by 2304 NV12, 13.5 MiB each) after the header.
-pub const DEFAULT_REGION_BYTES: u64 = 64 * 1024 * 1024;
 
 /// The smallest region worth making: the header and one 1080p picture.
 pub const MIN_REGION_BYTES: u64 = (SLOTS_START + 4 * 1024 * 1024) as u64;

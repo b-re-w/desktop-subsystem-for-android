@@ -1334,18 +1334,8 @@ impl UserGuest for WithProgramStatus {
         self.android.freeze_when_idle(on)
     }
 
-    fn graphics_memory(
-        &self,
-    ) -> Option<std::sync::Arc<dyn crate::graphics_memory::GraphicsMemoryHost>> {
-        self.android.graphics_memory()
-    }
-
-    fn graphics_memory_unavailable(&self) -> Option<String> {
-        self.android.graphics_memory_unavailable()
-    }
-
-    fn fixed_graphics_memory(&self) -> Option<crate::graphics_memory::DataWindow> {
-        self.android.fixed_graphics_memory()
+    fn graphics_window(&self) -> Option<crate::graphics_memory::DataWindow> {
+        self.android.graphics_window()
     }
 
     fn network(&self) -> Option<crate::host_api::NetworkStatus> {
@@ -1415,10 +1405,6 @@ impl UserGuest for WithProgramStatus {
         layout: &crate::print::PrintLayout,
     ) -> Result<(), TaskRequestError> {
         UserGuest::lay_out_print_job(&*self.android, job_id, layout_id, layout)
-    }
-
-    fn release_print_document(&self, job_id: u32, layout_id: u32) {
-        UserGuest::release_print_document(&*self.android, job_id, layout_id)
     }
 
     fn device_port_listening(&self, port: u32) {

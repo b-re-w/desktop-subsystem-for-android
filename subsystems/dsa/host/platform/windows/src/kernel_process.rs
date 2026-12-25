@@ -816,40 +816,10 @@ impl GuestLauncher for KernelLauncher {
         self.slot.get().map(|address| address.to_string())
     }
 
-    /// Its programs' memory is that of this computer's processes, so nothing of it is a region of
-    /// a computer of its own: decoded video stays with the kernel's process, which shows it.
-    fn shared_memory(&self) -> Vec<dsa_protocol::control::GuestSharedMemory> {
-        Vec::new()
-    }
-
-    /// Each document has memory of its own on its link ([`Self::prints_through_links`]).
-    fn print_region(&self) -> Option<Arc<dyn dsa_host_core::video_slots::SharedRegion>> {
-        None
-    }
-
-    /// The renderer lends each piece of graphics memory on a link, and no window is set aside for
-    /// them, of whatever size: so none is unavailable either.
-    fn graphics_memory(
-        &self,
-    ) -> Option<Arc<dyn dsa_host_core::graphics_memory::GraphicsMemoryHost>> {
-        None
-    }
-
-    fn graphics_memory_unavailable(&self) -> Option<String> {
-        None
-    }
-
     /// What the renderer is told the settings' cap from: it hands out what the guest lends, and
     /// keeps to the cap itself.
-    fn fixed_graphics_memory(&self) -> Option<DataWindow> {
+    fn graphics_window(&self) -> Option<DataWindow> {
         self.graphics
-    }
-
-    /// A start gives the kernel everything it was to have, or fails: no device of a virtual
-    /// machine can end a process that all the others would need, and the disks are the image's own
-    /// files.
-    fn left_out(&self) -> Option<String> {
-        None
     }
 }
 
@@ -899,7 +869,7 @@ mod tests {
     /// guest without the link its graphics memory goes over.
     #[test]
     fn pr7_the_configured_cap_on_graphics_memory_reaches_the_renderer() {
-        let cap = |mb| launcher(mb).fixed_graphics_memory().map(|it| it.cap_bytes);
+        let cap = |mb| launcher(mb).graphics_window().map(|it| it.cap_bytes);
         assert_eq!(cap(Some(512)), Some(Some(512 << 20)));
         assert_eq!(cap(None), Some(None), "no cap but the computer's memory");
         assert_eq!(cap(Some(0)), None);

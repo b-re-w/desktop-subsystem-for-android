@@ -552,51 +552,16 @@ pub trait GuestLauncher: Send + 'static {
     /// the VM GUID on Windows). `None` does not say that no guest runs.
     fn vm_id(&self) -> Option<String>;
 
-    /// The regions of host memory the running guest sees as physical memory of its own, where
-    /// it is: each boot's control daemon is told them after its handshake, so its kernel can
-    /// map them (see `crate::video_slots` for the one that carries decoded video pictures).
-    /// None for a launcher whose guest has none.
-    fn shared_memory(&self) -> Vec<control::GuestSharedMemory>;
-
-    /// The service's own view of the region of [`GuestLauncher::shared_memory`] that carries the
-    /// PDFs apps print (`crate::print_region`), through which the session lends each print
-    /// layout a slot. None for a launcher whose guest has no such region: the
-    /// documents then come in pieces.
-    fn print_region(&self) -> Option<Arc<dyn crate::video_slots::SharedRegion>>;
-
     /// Whether each PDF an app prints goes through a link of its own (`crate::print_link`): the
     /// guest's agent makes the document's memory on the `print` link, the window manager takes
-    /// it, and nothing is shared beforehand. True for a launcher whose guest's kernel is a program
+    /// it. Otherwise it comes in pieces. True for a launcher whose guest's kernel is a program
     /// of the host and lends a link's memory to the window manager.
     fn prints_through_links(&self) -> bool;
 
-    /// The running guest's graphics memory window (`crate::graphics_memory`), whose pieces the
-    /// renderer backs and drops through the local API while the guest runs. None
-    /// for a launcher whose guest has no such window: host-visible memory is then copied
-    /// through the graphics stream.
-    fn graphics_memory(&self) -> Option<Arc<dyn crate::graphics_memory::GraphicsMemoryHost>>;
-
-    /// Why the running guest has no graphics memory window although one was configured: what
-    /// refused it this boot (the host would not take the device it comes through, say), in
-    /// which case the guest started without it and host-visible memory is copied through the
-    /// graphics stream. None while the window is there, and when the settings turn
-    /// it off.
-    fn graphics_memory_unavailable(&self) -> Option<String>;
-
-    /// The data window the running guest's graphics memory was configured with, when the renderer
-    /// hands it out itself, without asking the service: the guest lends each piece on a link of
-    /// its own, or it goes through fixed regions (`crate::graphics_memory::fixed_regions`). The
-    /// renderer is told the cap the settings set from this. None while the guest has a window
-    /// the service backs, and while its graphics memory goes through neither.
-    fn fixed_graphics_memory(&self) -> Option<crate::graphics_memory::DataWindow>;
-
-    /// What the launcher left out of the last start while Android still started, and why, as a
-    /// sentence the status shows until a start no longer leaves it out: a device a crash record
-    /// holds out of every boot (see `crate::device_crash`), or a direct-mapped copy of the system
-    /// disk that could not be made sound again, so the boot attached the image's own disk (the VM
-    /// structure's verified boot). The session asks after each start. None
-    /// while nothing is left out.
-    fn left_out(&self) -> Option<String>;
+    /// The window the running guest has its graphics memory in, which its kernel lends the
+    /// renderer piece by piece: the renderer is told the cap the settings set from this. None
+    /// when the settings turn the memory off, and for a launcher that tells the renderer no cap.
+    fn graphics_window(&self) -> Option<crate::graphics_memory::DataWindow>;
 
     /// What the guest cannot run without and is missing now, as a sentence saying so and what
     /// to do; `None` when nothing is. The launcher tries to provide it each time it is asked.
@@ -901,16 +866,6 @@ pub type KeptApps = dsx_window::tasks::KeptApps<AppInfo>;
 /// Says the device name a guest is given: the computer's name, as its last boot found it.
 pub type DeviceNameSource = Arc<dyn Fn() -> Option<String> + Send + Sync>;
 
-/// The running VM's graphics memory: its window when it has one, and why not when something
-/// refused it this boot; and, when it goes through fixed regions instead, the data window those
-/// were made for, whose cap the renderer keeps to.
-#[derive(Default)]
-struct RunningGraphicsMemory {
-    window: Option<Arc<dyn crate::graphics_memory::GraphicsMemoryHost>>,
-    unavailable: Option<String>,
-    fixed: Option<crate::graphics_memory::DataWindow>,
-}
-
 /// The boot that runs, from its launcher's word that it started until the guest is ended.
 #[derive(Debug, Clone)]
 struct RunningBoot {
@@ -923,10 +878,8 @@ struct RunningBoot {
 struct Shared {
     status: Mutex<(SessionState, Option<StopReason>)>,
     boot: Mutex<Option<RunningBoot>>,
-    /// The running VM's graphics memory window, through which its renderer backs and drops
-    /// the pieces it grants, set while the VM runs with one; and, while it runs without one
-    /// that something refused, why.
-    graphics_memory: Mutex<RunningGraphicsMemory>,
+    /// The window the running guest has its graphics memory in, set while it runs with one.
+    graphics_window: Mutex<Option<crate::graphics_memory::DataWindow>>,
     changed: Condvar,
     subscribers: Mutex<Vec<Sender<SessionEvent>>>,
     /// Rung at every change of state ([`Session::ring_on_change`]).
@@ -959,8 +912,6 @@ struct Shared {
     /// counts runs: the time is worked out when it is read, so the session need not wake to
     /// keep it current.
     problem: Mutex<Option<(BootProblem, Instant)>>,
-    /// What the launcher left out of the last start, and why ([`GuestLauncher::left_out`]).
-    left_out: Mutex<Option<String>>,
     /// Whether the launcher has failed the start and its reason is still being found out
     /// ([`Session::start_failed`]).
     start_failed: AtomicBool,
@@ -1420,11 +1371,11 @@ impl Shared {
 
     /// Records that no guest runs any more.
     fn boot_ended(&self) {
-        // The window goes with the VM; a renderer that asks now is refused.
+        // The window goes with the guest.
         *self
-            .graphics_memory
+            .graphics_window
             .lock()
-            .unwrap_or_else(|e| e.into_inner()) = RunningGraphicsMemory::default();
+            .unwrap_or_else(|e| e.into_inner()) = None;
         let ended = self.boot.lock().unwrap_or_else(|e| e.into_inner()).take();
         if ended.is_some() {
             self.state_bells.ring();
@@ -1463,17 +1414,6 @@ impl Shared {
         });
         // The problem is part of what a watch of the state is told.
         self.state_bells.ring();
-    }
-
-    /// Keeps what the launcher left out of the start just made; a watch of the state hears of a
-    /// change.
-    fn set_left_out(&self, left_out: Option<String>) {
-        let mut kept = self.left_out.lock().unwrap_or_else(|e| e.into_inner());
-        if *kept != left_out {
-            *kept = left_out;
-            drop(kept);
-            self.state_bells.ring();
-        }
     }
 
     fn problem(&self) -> Option<BootProblem> {
@@ -2043,7 +1983,7 @@ impl Session {
         let shared = Arc::new(Shared {
             status: Mutex::new((SessionState::Stopped, None)),
             boot: Mutex::new(None),
-            graphics_memory: Mutex::new(RunningGraphicsMemory::default()),
+            graphics_window: Mutex::new(None),
             changed: Condvar::new(),
             subscribers: Mutex::new(Vec::new()),
             state_bells: crate::queue::Bells::default(),
@@ -2057,7 +1997,6 @@ impl Session {
             memory_moments: Mutex::new(None),
             guest_memory: Mutex::new(None),
             problem: Mutex::new(None),
-            left_out: Mutex::new(None),
             start_failed: AtomicBool::new(false),
             turns: AtomicUsize::new(0),
             link_watchers: Mutex::new(Vec::new()),
@@ -2719,15 +2658,6 @@ impl Session {
     /// sent before this says `false` again.
     pub fn start_failed(&self) -> bool {
         self.shared.start_failed.load(Ordering::SeqCst)
-    }
-
-    /// What the launcher left out of the last start, and why ([`GuestLauncher::left_out`]).
-    pub fn left_out(&self) -> Option<String> {
-        self.shared
-            .left_out
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
     }
 
     /// How many times the session's thread has woken while the guest ran: once for each
@@ -3446,39 +3376,14 @@ impl Session {
         let _ = self.commands.send(Command::DevicePortListening(port));
     }
 
-    /// The running VM's graphics memory window, when it has one: the renderer's requests to
-    /// back and drop pieces go straight to it, without waiting on the session's worker.
-    pub fn graphics_memory(&self) -> Option<Arc<dyn crate::graphics_memory::GraphicsMemoryHost>> {
-        self.shared
-            .graphics_memory
+    /// The window the running guest has its graphics memory in, whose cap the renderer keeps to.
+    /// None while the guest has none and while it is not running.
+    pub fn graphics_window(&self) -> Option<crate::graphics_memory::DataWindow> {
+        *self
+            .shared
+            .graphics_window
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .window
-            .clone()
-    }
-
-    /// Why the running VM has no graphics memory window although one was configured: what
-    /// refused it this boot. Android started without it, and host-visible memory is copied
-    /// through the graphics stream. None while the window is there, while the VM is not
-    /// running, and when the settings turn it off.
-    pub fn graphics_memory_unavailable(&self) -> Option<String> {
-        self.shared
-            .graphics_memory
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .unavailable
-            .clone()
-    }
-
-    /// The data window the running VM's graphics memory was configured with, when it goes
-    /// through fixed regions instead of a window: the renderer keeps to its cap there itself.
-    /// None while the VM has a window, while it has neither, and while it is not running.
-    pub fn fixed_graphics_memory(&self) -> Option<crate::graphics_memory::DataWindow> {
-        self.shared
-            .graphics_memory
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .fixed
     }
 
     /// Records the host's system settings (time zone, languages, regional format, theme and
@@ -3723,17 +3628,6 @@ impl Session {
         self.send(dsa_protocol::encode(&control::Envelope {
             body: Some(Body::PrintLayout(message)),
         }))
-    }
-
-    /// The watcher reads the job's document for the layout no more, where it lies in the memory
-    /// the guest shares for print documents: its slot may be lent again. A document it no longer
-    /// holds changes nothing.
-    pub fn release_print_document(&self, job_id: u32, layout_id: u32) {
-        self.shared
-            .prints
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .release(job_id, layout_id);
     }
 
     /// Tells the guest what became of a print job a watcher was given, so it ends the job with
@@ -6710,7 +6604,7 @@ impl Worker {
             print::Step::Document(document) => {
                 let job_id = document.job_id;
                 let bytes = document.pdf.size();
-                let place = if document.pdf.is_shared() {
+                let place = if matches!(document.pdf, print::PrintPdf::InRegion { .. }) {
                     "in the memory it shares with the host"
                 } else {
                     "in pieces"
@@ -8441,8 +8335,6 @@ impl Worker {
         // The boot takes the root elevation switch as it stands now.
         self.shared.root_elevation_boot(true);
         let started = self.launcher.start(&secret);
-        // What the launcher left out of this start shows in the status until the next one.
-        self.shared.set_left_out(self.launcher.left_out());
         *self
             .shared
             .boot_secret
@@ -8498,17 +8390,13 @@ impl Worker {
             return;
         }
         // The guest renders while it boots, before the agent connects, and the compositor
-        // binds its sockets to this ID, so it is known from the moment the guest runs. Its
-        // graphics memory window is there from then on too, for the renderer's first grant.
+        // binds its sockets to this ID, so it is known from the moment the guest runs. The
+        // graphics memory's window is known from then on too, for the renderer's first grant.
         *self
             .shared
-            .graphics_memory
+            .graphics_window
             .lock()
-            .unwrap_or_else(|e| e.into_inner()) = RunningGraphicsMemory {
-            window: self.launcher.graphics_memory(),
-            unavailable: self.launcher.graphics_memory_unavailable(),
-            fixed: self.launcher.fixed_graphics_memory(),
-        };
+            .unwrap_or_else(|e| e.into_inner()) = self.launcher.graphics_window();
         self.shared.boot_runs(self.launcher.vm_id());
         let started = Instant::now();
         self.lifecycle.launched(started);
@@ -8717,11 +8605,6 @@ impl Worker {
         // told them, before any app reaches the network.
         let body = self.shared.host_certificates_body();
         self.send_body(body);
-        // The memory this VM shares with the host, which its kernel maps only once the daemon
-        // has been told where it is.
-        for region in self.launcher.shared_memory() {
-            self.send_body(Body::GuestSharedMemory(region));
-        }
         // A HAL that found no host on a device port before the daemon connected tries again
         // when the daemon hears the host listens there.
         self.device_ports_pending.clear();
@@ -8730,12 +8613,8 @@ impl Worker {
                 port,
             }));
         }
-        // The slots of the memory this boot shares for print documents, which each print layout
-        // is lent one of.
-        let region = self.launcher.print_region();
         let links = self.launcher.prints_through_links();
         self.prints().set_links(links);
-        self.prints().set_region(region, crate::IDENTITY.guest);
         Taken::Connected
     }
 
@@ -9865,9 +9744,6 @@ impl Worker {
         // Android whose screen went away while it shuts down would start again instead.
         self.power_off(runs, limit);
         self.shared.boot_ended();
-        // The guest writes no slot any more: the session lets the print documents' memory go,
-        // so the launcher's section closes with the VM and its commit goes back.
-        self.prints().set_region(None, crate::IDENTITY.guest);
         match self.launcher.stop(self.config.stop_timeout) {
             Ok(()) => {
                 let reason = reason(self.launcher.as_mut());
