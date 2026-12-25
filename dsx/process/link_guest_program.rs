@@ -9,10 +9,12 @@
 /// Gives the program of a guest process `program` (its binary's name) its link arguments.
 fn link_guest_program(program: &str) {
     /// What only some guest processes need: those that reach the network, ask for a name, send an
-    /// echo request or go through a proxy, or that check who answers. Each library a process has loaded costs it pages of its own, and
-    /// there is a process for every one of the guest's, most of which never call these.
+    /// echo request or go through a proxy, or that check who answers. The last one has the random
+    /// numbers that the standard library's hash maps begin with. Each library a process has loaded
+    /// costs it pages of its own, and there is a process for every one of the guest's, most of
+    /// which never call these.
     /// tests/at_start holds what may be loaded at the start instead.
-    const LATER: [&str; 8] = [
+    const LATER: [&str; 9] = [
         "ws2_32.dll",
         "mswsock.dll",
         "advapi32.dll",
@@ -21,6 +23,7 @@ fn link_guest_program(program: &str) {
         "winhttp.dll",
         "secur32.dll",
         "bcrypt.dll",
+        "bcryptprimitives.dll",
     ];
 
     if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() != Ok("msvc") {

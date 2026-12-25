@@ -6,7 +6,7 @@
 //! hypervisor does for each stays cheap. The code reaches no more of a block than the pages the
 //! tables lead to.
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 /// The most a block holds.
 pub const BLOCK: u64 = 2 << 20;
@@ -16,8 +16,10 @@ const SMALL: u64 = 64 << 10;
 
 /// The blocks of one compartment.
 pub struct Blocks {
-    /// Where each is and its length, by the memory it is of and its number in that.
-    places: HashMap<(usize, u64), (u64, u64)>,
+    /// Where each is and its length, by the memory it is of and its number in that. An
+    /// ordered map: one that hashes would have every guest process load the host's library of
+    /// random numbers.
+    places: BTreeMap<(usize, u64), (u64, u64)>,
     /// The places with no block that no processor remembers, the small ones apart.
     free: Vec<u64>,
     free_small: Vec<u64>,
@@ -33,7 +35,7 @@ impl Blocks {
     pub fn new(from: u64, end: u64) -> Self {
         debug_assert!(from % BLOCK == 0);
         Self {
-            places: HashMap::new(),
+            places: BTreeMap::new(),
             free: Vec::new(),
             free_small: Vec::new(),
             left: Vec::new(),
