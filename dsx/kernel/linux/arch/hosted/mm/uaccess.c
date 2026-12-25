@@ -10,6 +10,7 @@
 #include <linux/printk.h>
 #include <linux/sched/mm.h>
 #include <linux/sched/signal.h>
+#include <linux/secretmem.h>
 #include <linux/spinlock.h>
 #include <linux/string.h>
 #include <linux/uaccess.h>
@@ -473,9 +474,12 @@ unknown:
  * Another process's memory, as a debugger, /proc/<pid>/cmdline and environ, and BPF read and
  * write it. Where a page is that process's own, the host reads or writes the bytes there, and
  * the page stays the process's: the kernel's own way (get_user_pages) would bring it into the
- * kernel's memory for good. A device's memory has no page the kernel's way could take, so it is
- * copied as for the process itself. Anything else goes the kernel's way, a page at a time. The linker
- * sends every caller here (--wrap in the Makefile).
+ * kernel's memory for good. Where the page is in the kernel's memory already (a file's, or one that
+ * processes share), the kernel copies there, with the page held by the lock of its table as for
+ * the process itself: to take hold of it and let go again would cost many times the copy. A
+ * device's memory has no page the kernel's way could take, so it is copied as for the process
+ * itself. Anything else, such as a page that is not there yet, goes the kernel's way, a page at a
+ * time. The linker sends every caller here (--wrap in the Makefile).
  */
 int __real_access_remote_vm(struct mm_struct *mm, unsigned long addr, void *buf, int len,
 			    unsigned int gup_flags);
@@ -488,17 +492,18 @@ int __wrap_access_process_vm(struct task_struct *tsk, unsigned long addr, void *
  * Whether the process has memory at `address` that it may be read or written in, as the kernel's
  * own way asks: the page tables alone do not say. An address no program can have leads to an entry
  * of them as well, that of another address, and a page that is only to be written can be read. What
- * a debugger may write all the same (FOLL_FORCE) is left to the kernel's way.
+ * a debugger may write all the same (FOLL_FORCE) is left to the kernel's way, and so is code, which
+ * a processor may have to be told of (hosted_code_copied()).
  */
 static bool may_reach(struct mm_struct *mm, unsigned long address, unsigned int gup_flags)
 {
 	struct vm_area_struct *vma = vma_lookup(mm, address);
 
-	if (!vma || (vma->vm_flags & (VM_IO | VM_PFNMAP)) ||
+	if (!vma || (vma->vm_flags & (VM_IO | VM_PFNMAP)) || vma_is_secretmem(vma) ||
 	    ((gup_flags & FOLL_ANON) && !vma_is_anonymous(vma)))
 		return false;
 	if (gup_flags & FOLL_WRITE)
-		return vma->vm_flags & VM_WRITE;
+		return (vma->vm_flags & (VM_WRITE | VM_EXEC)) == VM_WRITE;
 	return vma->vm_flags & (gup_flags & FOLL_FORCE ? VM_READ | VM_MAYREAD : VM_READ);
 }
 
@@ -509,7 +514,8 @@ static int remote_bytes(struct mm_struct *mm, unsigned long address, void *buf, 
 	int now = min_t(int, len, PAGE_SIZE - offset_in_page(address));
 	bool write = gup_flags & FOLL_WRITE;
 	struct held page;
-	bool done;
+	bool done, rest;
+	void *at;
 
 	/* A tag in the address (ARM64's top byte) is no part of where the memory is. */
 	address = untagged_addr_remote(mm, address);
@@ -517,9 +523,21 @@ static int remote_bytes(struct mm_struct *mm, unsigned long address, void *buf, 
 		return 0;
 	if (!hold_page_of(mm, &page, address, write, false, false))
 		return 0;
-	done = page.elsewhere &&
-	       hosted_host->page_reach(__pa(page.at) + offset_in_page(address), buf, now, write);
+	at = page.at + offset_in_page(address);
+	if (page.elsewhere) {
+		done = hosted_host->page_reach(__pa(at), buf, now, write);
+	} else if (write) {
+		done = copied(at, buf, now);
+		/* Another program may have the page as code. */
+		flush_dcache_page(virt_to_page(at));
+	} else {
+		done = copied(buf, at, now);
+	}
+	/* As in user_bytes(). */
+	rest = !page.elsewhere && hosted_data_page(page.at);
 	let_go(&page);
+	if (rest)
+		hosted_page_rest(page.at);
 	return done ? now : 0;
 }
 

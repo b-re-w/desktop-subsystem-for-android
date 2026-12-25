@@ -104,6 +104,76 @@ function Stop-Android {
         $script:logcatProcess = $null
     }
 }
+
+# Writes down where the time went until now, as say_times in boot-android.sh does. This computer counts
+# how long a process ran and not how long it was ready and had no processor.
+Add-Type -Namespace Dsa -Name KernelTimes -MemberDefinition @'
+[StructLayout(LayoutKind.Sequential)] public struct Text { public ushort Length; public ushort Room; public IntPtr At; }
+[StructLayout(LayoutKind.Sequential)] public struct Named {
+    public int Length; public IntPtr Root; public IntPtr Name; public uint Attributes; public IntPtr Security; public IntPtr Quality;
+}
+[DllImport("ntdll.dll")] static extern int NtOpenEvent(out IntPtr handle, uint access, ref Named named);
+[DllImport("kernel32.dll", SetLastError = true)] static extern bool SetEvent(IntPtr handle);
+[DllImport("kernel32.dll", SetLastError = true)] static extern bool CloseHandle(IntPtr handle);
+[DllImport("kernel32.dll", SetLastError = true)] static extern IntPtr OpenProcess(uint access, bool inherit, int id);
+[DllImport("advapi32.dll", SetLastError = true)] static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);
+[DllImport("kernelbase.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+static extern bool GetAppContainerNamedObjectPath(IntPtr token, IntPtr sid, uint room, System.Text.StringBuilder path, out uint length);
+
+// Has the kernel's process say what it counted: sets the event it waits for, whose name is among those
+// of its container. What did not work, or nothing.
+public static string Ask(int id, int session) {
+    const uint queryLimited = 0x1000, query = 8, modify = 2;
+    IntPtr process = OpenProcess(queryLimited, false, id), token, handle;
+    if (process == IntPtr.Zero) return "OpenProcess: " + Marshal.GetLastWin32Error();
+    bool opened = OpenProcessToken(process, query, out token);
+    int why = Marshal.GetLastWin32Error();
+    CloseHandle(process);
+    if (!opened) return "OpenProcessToken: " + why;
+    var path = new System.Text.StringBuilder(512);
+    uint length;
+    bool said = GetAppContainerNamedObjectPath(token, IntPtr.Zero, (uint)path.Capacity, path, out length);
+    why = Marshal.GetLastWin32Error();
+    CloseHandle(token);
+    if (!said) return "GetAppContainerNamedObjectPath: " + why;
+    string name = "\\Sessions\\" + session + "\\" + path + "\\dsx-kernel-memory-" + id;
+    var text = new Text { Length = (ushort)(name.Length * 2), Room = (ushort)(name.Length * 2), At = Marshal.StringToHGlobalUni(name) };
+    var place = Marshal.AllocHGlobal(Marshal.SizeOf(text));
+    Marshal.StructureToPtr(text, place, false);
+    var named = new Named { Length = Marshal.SizeOf(typeof(Named)), Name = place };
+    int status = NtOpenEvent(out handle, modify, ref named);
+    Marshal.FreeHGlobal(place);
+    Marshal.FreeHGlobal(text.At);
+    if (status != 0) return "NtOpenEvent of " + name + ": " + status.ToString("x8");
+    said = SetEvent(handle);
+    why = Marshal.GetLastWin32Error();
+    CloseHandle(handle);
+    return said ? "" : "SetEvent: " + why;
+}
+'@
+function Write-Times([string]$When, [switch]$Android) {
+    try {
+        $said = @("== $When")
+        foreach ($name in 'dsa-kernel', 'dsa-process') {
+            $all = @(Get-Process -Name $name -ErrorAction SilentlyContinue)
+            $user = ($all | ForEach-Object { $_.UserProcessorTime.TotalMilliseconds } | Measure-Object -Sum).Sum
+            $kernel = ($all | ForEach-Object { $_.PrivilegedProcessorTime.TotalMilliseconds } | Measure-Object -Sum).Sum
+            $said += "$($all.Count) $name used $user ms of user time and $kernel ms of kernel time"
+        }
+        if ($Android) {
+            $said += "Android's own count, in its /proc/stat and /proc/pressure/cpu:"
+            $said += & $adb -s $address shell 'head -1 /proc/stat; cat /proc/pressure/cpu'
+        }
+        foreach ($one in @(Get-Process -Name 'dsa-kernel' -ErrorAction SilentlyContinue)) {
+            $why = [Dsa.KernelTimes]::Ask($one.Id, $one.SessionId)
+            if ($why) { $said += "the kernel's process $($one.Id) was not asked: $why" }
+        }
+        $said | Add-Content -LiteralPath (Join-Path $logs 'host-times.txt') -Encoding utf8NoBOM
+    } catch {
+        Write-Host "the times ($When) were not written down: $_"
+    }
+}
+
 try {
     New-Service -Name DsaHost -BinaryPathName "`"$hostd`" service `"$configPath`"" -StartupType Manual | Out-Null
     # The service reports Running once its local API listens.
@@ -121,6 +191,7 @@ try {
     $started = Get-Date
     Invoke-Dsa start --wait --timeout $StartTimeout
     Write-Host "Android was Active $([int]((Get-Date) - $started).TotalSeconds) s after the start"
+    Write-Times 'Android is Active'
     Invoke-Dsa status
     Invoke-Dsa launch $Package --wait-first-frame
     # nfr9_androids_own_trim_reaches_both_disks: `sm fstrim` ends once vold has trimmed them all.
@@ -138,6 +209,7 @@ try {
     if ($LASTEXITCODE -ne 0) {
         $problems.Add("the program that crashes was not copied to Android: adb push ended with $LASTEXITCODE")
     } else {
+        Write-Times 'before the crash' -Android
         $dump = Join-Path $logs 'crash-dump.txt'
         $crash = Start-Process -FilePath $adb -ArgumentList '-s', $address, 'shell', 'sh', '/data/local/tmp/tombstone.sh' `
             -PassThru -NoNewWindow -RedirectStandardOutput $dump
@@ -149,6 +221,7 @@ try {
         } elseif ($crash.ExitCode -ne 0) {
             $problems.Add("Android wrote no whole tombstone of a process with 161 threads in tombstoned's 10 seconds, or the look at it broke off (adb shell ended with $($crash.ExitCode))")
         }
+        Write-Times 'after the crash' -Android
     }
     & $dsa logcat -d -b all > (Join-Path $logs 'logcat.txt')
     if ($LASTEXITCODE -ne 0) { $problems.Add("dsa logcat ended with $LASTEXITCODE") }

@@ -8,6 +8,7 @@
 #include <linux/gfp.h>
 #include <linux/mm.h>
 #include <linux/nospec.h>
+#include <linux/percpu.h>
 #include <linux/printk.h>
 #include <linux/ptrace.h>
 #include <linux/ratelimit.h>
@@ -15,12 +16,15 @@
 #include <linux/sched.h>
 #include <linux/sched/debug.h>
 #include <linux/sched/signal.h>
+#include <linux/sched/stat.h>
 #include <linux/sched/task.h>
 #include <linux/seccomp.h>
 #include <linux/signal.h>
 #include <linux/sizes.h>
+#include <linux/smp.h>
 #include <linux/stddef.h>
 #include <linux/uaccess.h>
+#include <trace/events/sched.h>
 
 #include <asm/host.h>
 #include <asm/host_pages.h>
@@ -408,6 +412,65 @@ static bool open_thread(struct thread_struct *thread)
 	}
 }
 
+/*
+ * A processor that stays near a guest thread (HOSTED_RUN_NEAR) does nothing for it while its code
+ * runs. A task that is woken to run there would wait all the same, until the thread asks for
+ * something or the scheduler finds at a tick that the thread's task had its share. So a wake has the
+ * processor let the thread go, whose code runs on without it. The processor says first that it is
+ * near and then looks for a wake, and who wakes does it the other way round: one of the two sees the
+ * other.
+ */
+struct nearness {
+	/* The processor is near a thread, or about to be. */
+	bool near;
+	/* A task was woken here since the processor was last asked for it. */
+	bool woken;
+};
+static DEFINE_PER_CPU(struct nearness, nearness);
+
+/* Called with the lock of the runqueue the task was put on, which it stays on until then. */
+static void woken_here(void *unused, struct task_struct *task)
+{
+	int cpu = task_cpu(task);
+	struct nearness *there = per_cpu_ptr(&nearness, cpu);
+
+	WRITE_ONCE(there->woken, true);
+	smp_mb();
+	if (READ_ONCE(there->near))
+		arch_smp_send_reschedule(cpu);
+}
+
+static int __init watch_wakes(void)
+{
+	int error;
+
+	/* Elsewhere a thread's code runs on the kernel's processor itself, as on any computer. */
+	if (!hosted_host->passes)
+		return 0;
+	error = register_trace_sched_wakeup(woken_here, NULL);
+	return error ?: register_trace_sched_wakeup_new(woken_here, NULL);
+}
+core_initcall(watch_wakes);
+
+/*
+ * Whether the processor may be near the current thread: not when a task was woken here meanwhile and
+ * still waits. Interrupts are off from here until not_near().
+ */
+static bool may_be_near(void)
+{
+	struct nearness *here = this_cpu_ptr(&nearness);
+
+	WRITE_ONCE(here->near, true);
+	smp_mb();
+	/* What is woken after this finds that the processor is near. */
+	return !xchg(&here->woken, false) || single_task_running();
+}
+
+static void not_near(void)
+{
+	__this_cpu_write(nearness.near, false);
+}
+
 void hosted_guest(void)
 {
 	struct thread_struct *thread = &current->thread;
@@ -445,14 +508,14 @@ void hosted_guest(void)
 		}
 		/*
 		 * The thread ran on while an interrupt was handled. The processor goes back to it, unless
-		 * something else wants the one or the other, or the thread computes: it ran on for a whole
-		 * tick, and needs no processor of the kernel's for that.
+		 * something else wants the one or the other (a task that was woken, too), or the thread
+		 * computes: it ran on for a whole tick, and needs no processor of the kernel's for that.
 		 */
 		if (runs_on) {
 			runs_on = false;
 			local_irq_disable();
 			if (!(read_thread_flags() & (_TIF_NEED_RESCHED | AWAY_ALL)) &&
-			    jiffies - answered < 2)
+			    jiffies - answered < 2 && may_be_near())
 				how = HOSTED_RUN_NEAR;
 			goto run;
 		}
@@ -505,7 +568,7 @@ void hosted_guest(void)
 		 */
 		if (hosted_host->passes) {
 			WRITE_ONCE(thread->away, HOSTED_AWAY);
-			if (!hosted_limited())
+			if (!hosted_limited() && may_be_near())
 				how = HOSTED_RUN_NEAR;
 		}
 		answered = jiffies;
@@ -518,6 +581,7 @@ run:
 					   current->comm, task_pid_nr(current));
 		thread->in_syscall = false;
 		hosted_host->guest_run(thread->guest, (unsigned long *)regs, how, &left);
+		not_near();
 		thread->whole = false;
 		thread->changed = false;
 		/* What waits is handled as interrupts come on again: it finds the process's code. */
