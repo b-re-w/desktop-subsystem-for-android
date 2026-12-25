@@ -12,7 +12,8 @@
 //! offered. A camera Windows refuses to open (access denied) is marked blocked as well.
 //!
 //! The cameras are listed again only when Windows reports a change: a `DeviceWatcher` of the
-//! video capture devices, and a write to the camera privacy switches. Nothing lists them on
+//! video capture devices, and a write to the camera privacy switches, or in an app container,
+//! which may not read the user's, Windows' word that the program's access changed. Nothing lists them on
 //! a timer.
 //!
 //! What Windows' own values mean ([`consent_blocks`], [`panel_from_windows`], [`device_key`])
@@ -27,11 +28,12 @@ use crate::camera::{
     CameraWatch, Cameras, Frame, Mode, Panel,
 };
 use windows::core::IInspectable;
-use windows::core::{GUID, PWSTR};
+use windows::core::{h, GUID, PWSTR};
 use windows::Devices::Enumeration::{
     DeviceClass, DeviceInformation, DeviceInformationUpdate, DeviceWatcher,
 };
 use windows::Foundation::TypedEventHandler;
+use windows::Security::Authorization::AppCapabilityAccess::AppCapability;
 use windows::Win32::Foundation::E_ACCESSDENIED;
 use windows::Win32::Graphics::Imaging::{
     CLSID_WICImagingFactory, GUID_ContainerFormatJpeg, GUID_WICPixelFormat24bppBGR,
@@ -392,11 +394,10 @@ fn native_types(reader: &IMFSourceReader) -> Vec<(IMFMediaType, Mode)> {
     out
 }
 
-/// The modes a camera delivers, found by opening it once; `Err(true)` when Windows denies
-/// the camera.
-fn modes_of(activate: IMFActivate) -> Result<Vec<Mode>, bool> {
-    let denied = |e: windows::core::Error| e.code() == E_ACCESSDENIED;
-    let opened = open_reader(activate, None).map_err(denied)?;
+/// The modes a camera delivers, found by opening it once, or the error
+/// Windows gave; `E_ACCESSDENIED` when it denies the camera.
+fn modes_of(activate: IMFActivate) -> Result<Vec<Mode>, windows::core::Error> {
+    let opened = open_reader(activate, None)?;
     let modes = opened
         .reader()
         .map(|reader| native_types(&reader))
@@ -544,6 +545,32 @@ struct CameraChanges {
     watcher: DeviceWatcher,
     tokens: [i64; 3],
     _consent: crate::capability_access::ConsentWatch,
+    _access: Option<AccessChanges>,
+}
+
+/// Windows' own word that this program may use the cameras now, or no longer. A program in an app
+/// container hears of the user's switch only this way, since it may not read where Windows keeps
+/// it ([`ConsentWatch::hears_user`](crate::capability_access::ConsentWatch::hears_user)).
+struct AccessChanges {
+    capability: AppCapability,
+    token: i64,
+}
+
+impl AccessChanges {
+    fn start(changed: Arc<dyn Fn() + Send + Sync>) -> windows::core::Result<Self> {
+        let capability = AppCapability::Create(h!("webcam"))?;
+        let token = capability.AccessChanged(&TypedEventHandler::new(move |_, _| {
+            changed();
+            Ok(())
+        }))?;
+        Ok(Self { capability, token })
+    }
+}
+
+impl Drop for AccessChanges {
+    fn drop(&mut self) {
+        let _ = self.capability.RemoveAccessChanged(self.token);
+    }
 }
 
 // SAFETY: a WinRT device watcher is agile, and may be stopped and have its handlers
@@ -551,7 +578,7 @@ struct CameraChanges {
 unsafe impl Send for CameraChanges {}
 
 impl CameraChanges {
-    fn start(changed: Arc<dyn Fn() + Send + Sync>) -> Result<CameraChanges, String> {
+    fn start(changed: Arc<dyn Fn() + Send + Sync>, log: &Log) -> Result<CameraChanges, String> {
         // SAFETY: COM for this thread, in the multithreaded apartment, kept for its life.
         let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
         let failed =
@@ -559,6 +586,17 @@ impl CameraChanges {
         let consent = {
             let changed = Arc::clone(&changed);
             crate::capability_access::ConsentWatch::start("webcam", move || changed())?
+        };
+        let access = if consent.hears_user() {
+            None
+        } else {
+            AccessChanges::start(Arc::clone(&changed))
+                .map_err(|e| {
+                    log(&format!(
+                        "camera: a change of the camera's privacy setting is not heard: {e}"
+                    ))
+                })
+                .ok()
         };
         let watcher = DeviceInformation::CreateWatcherDeviceClass(DeviceClass::VideoCapture)
             .map_err(failed)?;
@@ -611,6 +649,7 @@ impl CameraChanges {
             watcher,
             tokens: [added, removed, updated],
             _consent: consent,
+            _access: access,
         };
         changes.watcher.Start().map_err(failed)?;
         Ok(changes)
@@ -678,6 +717,13 @@ impl MediaFoundationCameras {
             }
         };
         let blocked = consent_blocked();
+        if devices.is_empty() {
+            (self.log)("camera: no camera is offered: Windows lists none");
+        } else if blocked {
+            (self.log)(
+                "camera: no camera is offered: camera access is off in Windows' privacy settings",
+            );
+        }
         let places = enclosures();
         let mut known = self.modes.lock().unwrap_or_else(|e| e.into_inner());
         known.retain(|link, _| devices.iter().any(|d| &d.link == link));
@@ -703,15 +749,15 @@ impl MediaFoundationCameras {
                             known.insert(device.link.clone(), modes.clone());
                             camera.modes = modes;
                         }
-                        Err(denied) => {
-                            camera.blocked = denied;
-                            let why = if denied {
+                        Err(error) => {
+                            camera.blocked = error.code() == E_ACCESSDENIED;
+                            let why = if camera.blocked {
                                 "Windows denies access to it"
                             } else {
                                 "it did not open"
                             };
                             let name = &device.name;
-                            (self.log)(&format!("camera: {name} is not offered: {why}"));
+                            (self.log)(&format!("camera: {name} is not offered: {why}: {error}"));
                         }
                     },
                 }
@@ -761,7 +807,10 @@ impl Cameras for MediaFoundationCameras {
     }
 
     fn watch(&self, changed: Box<dyn Fn() + Send + Sync>) -> Result<CameraWatch, String> {
-        Ok(Box::new(CameraChanges::start(Arc::from(changed))?))
+        Ok(Box::new(CameraChanges::start(
+            Arc::from(changed),
+            &self.log,
+        )?))
     }
 
     fn open(&self, id: &str, mode: Mode, fps: u32) -> Result<Box<dyn CameraStream>, String> {
