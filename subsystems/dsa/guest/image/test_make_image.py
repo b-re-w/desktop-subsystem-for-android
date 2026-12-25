@@ -10328,7 +10328,8 @@ class ServicesJarImageTests(unittest.TestCase):
         folder = FrameworkImageTests()._framework(root, build_id, arch, machine)
         description = json.loads((folder / "framework.json").read_text())
         payloads = {make_image.SERVICES_JAR: self._jar() if jar is None else jar,
-                    make_image.FRAMEWORK_JAR: self._jar(hidden_api_dex()) if framework_jar is None else framework_jar}
+                    make_image.FRAMEWORK_JAR: self._jar(hidden_api_dex()) if framework_jar is None else framework_jar,
+                    make_image.WIFI_JAR: self._jar(b"dex\n035\0" + b"follows the host's Wi-Fi")}
         for name in make_image.FRAMEWORK_JAVA_FILES if names is None else names:
             data = payloads[name]
             (folder / name).parent.mkdir(parents=True, exist_ok=True)
@@ -10342,7 +10343,81 @@ class ServicesJarImageTests(unittest.TestCase):
         with zipfile.ZipFile(source, "a") as archive:
             archive.writestr(make_image.SERVICES_JAR, self._jar(b"dex\n035\0published"))
             archive.writestr(make_image.FRAMEWORK_JAR, self._jar(hidden_api_dex(b"published")))
+            archive.writestr("SYSTEM/apex/com.android.wifi.apex", self._wifi_apex())
         return source
+
+    def _wifi_apex(self, files=None):
+        payload = io.BytesIO()
+        with zipfile.ZipFile(payload, "w") as image:
+            for name, data in (files or {
+                "apex_manifest.pb": b"manifest",
+                "javalib/framework-wifi.jar": b"the boot jar",
+                "javalib/service-wifi.jar": self._jar(b"dex\n035\0published"),
+                "javalib/service-wifi.jar.prof": b"a profile of the published jar",
+            }).items():
+                image.writestr(name, data)
+        apex = io.BytesIO()
+        with zipfile.ZipFile(apex, "w") as outer:
+            outer.writestr("apex_manifest.pb", b"manifest")
+            outer.writestr("apex_build_info.pb", b"build info")
+            outer.writestr("apex_payload.img", payload.getvalue())
+        return apex.getvalue()
+
+    def test_fr28_the_wifi_apex_carries_the_service_that_follows_the_hosts_wifi(self):
+        jar = make_image.image_services_jar(self._jar(b"dex\n035\0ours"))
+        for name in ("SYSTEM/apex/com.android.wifi.apex", "SYSTEM/apex/com.android.wifi.capex"):
+            self.assertEqual(make_image.framework_apex_jars(name, {make_image.WIFI_JAR: jar}),
+                             {"javalib/service-wifi.jar": (make_image.WIFI_JAR, jar)})
+        name = "SYSTEM/apex/com.android.wifi.apex"
+        self.assertEqual(make_image.framework_apex_jars(name, None), {})
+        self.assertEqual(make_image.framework_apex_jars(name, {}), {})
+        self.assertEqual(make_image.framework_apex_jars("SYSTEM/apex/com.android.permission.apex",
+                                                        {make_image.WIFI_JAR: jar}), {})
+        tools = ListBottomRoomTests.fake_apex_tools([])
+        with tempfile.TemporaryDirectory() as tmp, patch.object(make_image, "run", tools):
+            tmp = Path(tmp)
+            edited = make_image.edit_apex_jars(self._wifi_apex(), name, {"javalib/service-wifi.jar": jar},
+                                               tmp / "otatools", tmp)
+            _, payload = make_image.apex_payload(edited, name, tmp / "otatools", tmp / "look", {})
+            self.assertEqual((payload / "javalib/service-wifi.jar").read_bytes(), jar)
+            # The rest of the module is the published build's, but for a profile of the old dex.
+            self.assertEqual((payload / "javalib/framework-wifi.jar").read_bytes(), b"the boot jar")
+            self.assertFalse((payload / "javalib/service-wifi.jar.prof").exists())
+            with self.assertRaisesRegex(ValueError, "has no javalib/service-wifi.jar to replace"):
+                make_image.edit_apex_jars(self._wifi_apex({"apex_manifest.pb": b"m"}), name,
+                                          {"javalib/service-wifi.jar": jar}, tmp / "otatools", tmp)
+            # What was signed and compiled carries the jar image.json names, and an odex of it.
+            entry = {"files": {make_image.WIFI_JAR: hashlib.sha256(jar).hexdigest()}}
+            vdex = f"SYSTEM/framework/oat/{make_image.COMPILED_ISA}/apex@com.android.wifi@javalib@service-wifi.jar@classes.vdex"
+            made_for = fake_vdex(make_image.apk_dex_checksums(jar))
+            for apex, compiled, found in [
+                (edited, made_for, None),
+                (self._wifi_apex(), made_for, "WifiManager does not know the host's Wi-Fi"),
+                (edited, fake_vdex([1]), "ART throws its odex away"),
+            ]:
+                signed = tmp / "signed.zip"
+                with zipfile.ZipFile(signed, "w") as z:
+                    z.writestr(name, apex)
+                    z.writestr(vdex, compiled)
+                problems = make_image.framework_apex_jar_problems(signed, entry, tmp / "otatools", tmp, {})
+                self.assertEqual(len(problems), 0 if found is None else 1, problems)
+                if found is not None:
+                    self.assertIn(found, problems[0])
+            with zipfile.ZipFile(signed, "w") as z:
+                z.writestr("SYSTEM/build.prop", b"")
+            problems = make_image.framework_apex_jar_problems(signed, entry, tmp / "otatools", tmp, {})
+            self.assertIn("no com.android.wifi APEX is in the image", problems[0])
+
+    def test_fr28_an_image_whose_build_lacks_the_wifi_apex_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            payloads, _ = make_image.checked_framework(self._framework(root), "16373615", 17, "x86_64")
+            source = FrameworkImageTests()._source(root)
+            with zipfile.ZipFile(source, "a") as archive:
+                archive.writestr(make_image.SERVICES_JAR, self._jar(b"dex\n035\0published"))
+                archive.writestr(make_image.FRAMEWORK_JAR, self._jar(hidden_api_dex(b"published")))
+            with self.assertRaisesRegex(ValueError, "does not contain .*service-wifi.jar"):
+                make_image.modify(source, root / "modified.zip", framework=payloads)
 
     def test_fr22_a_dialog_gets_no_caption_inset_from_the_framework_services_jar(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -10389,7 +10464,8 @@ class ServicesJarImageTests(unittest.TestCase):
 
     def test_fr22_the_framework_services_jar_is_compiled_like_an_edited_one(self):
         self.assertIn(make_image.SERVICES_JAR, make_image.EDITED_JARS)
-        self.assertEqual(make_image.FRAMEWORK_JAVA_FILES, [make_image.SERVICES_JAR, make_image.FRAMEWORK_JAR])
+        self.assertEqual(make_image.FRAMEWORK_JAVA_FILES, [make_image.SERVICES_JAR, make_image.FRAMEWORK_JAR,
+                                                           make_image.WIFI_JAR])
 
     def test_fr4_the_image_takes_framework_jar_with_services_jar(self):
         with tempfile.TemporaryDirectory() as tmp:
