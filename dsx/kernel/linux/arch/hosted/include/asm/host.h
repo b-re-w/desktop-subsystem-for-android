@@ -272,7 +272,7 @@ struct hosted_network {
 /* The host asks the kernel to power off. Only the first processor gets it. */
 #define HOSTED_IRQ_POWER	128UL
 /* The kernel is to write what it holds and end by itself. Only the first processor gets it. */
-#define HOSTED_IRQ_END		65536UL
+#define HOSTED_IRQ_END		262144UL
 /* The host has other addresses (networks). Only the first processor gets it. */
 #define HOSTED_IRQ_NETWORK	256UL
 /* A watch of the host's memory pressure fired (pressure_news). Only the first processor gets it. */

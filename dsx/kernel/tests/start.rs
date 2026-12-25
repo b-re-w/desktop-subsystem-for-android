@@ -1666,7 +1666,7 @@ fn fr2_a_kernel_hears_that_it_is_to_power_off() {
 /// So does the order to write what it holds and end, which is another one.
 #[test]
 fn fr2_a_kernel_hears_that_it_is_to_write_what_it_holds_and_end() {
-    a_kernel_hears(ask_end, 65536);
+    a_kernel_hears(ask_end, 262144);
 }
 
 /// A kernel that waits for the interrupt `bit` ends once `ask` was called, before it started or

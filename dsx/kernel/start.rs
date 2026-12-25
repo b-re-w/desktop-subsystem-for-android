@@ -370,7 +370,7 @@ pub fn ask_power_off() {
 }
 
 /// The interrupt that has the kernel write what it holds and end. Its first processor takes it.
-const IRQ_END: u64 = 65536;
+const IRQ_END: u64 = 262144;
 
 /// Whether the kernel of this process is to end at once, for one that has not started yet.
 static END: AtomicBool = AtomicBool::new(false);
