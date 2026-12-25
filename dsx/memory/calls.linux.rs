@@ -105,6 +105,13 @@ pub trait Calls: Send {
         Ok(())
     }
 
+    /// Has the `len` bytes from `at` read as zeros and be no page of the process's own, with nothing
+    /// asked of the process. `false` when that is not possible here: nothing changed then. None of the
+    /// process's code runs until [`Calls::finish`] returns.
+    fn show_zeros(&mut self, _at: u64, _len: u64) -> Result<bool> {
+        Ok(false)
+    }
+
     /// Something is mapped at the `len` bytes from `at` next that these calls do not map.
     fn leave_alone(&mut self, _at: u64, _len: u64) -> Result<()> {
         Ok(())

@@ -847,3 +847,10 @@ void flush_tlb_range(struct vm_area_struct *vma, unsigned long start, unsigned l
 {
 	take_away(vma->vm_mm, start, end);
 }
+
+static int __init say_zeros(void)
+{
+	hosted_host->page_of_zeros(__pa(empty_zero_page));
+	return 0;
+}
+core_initcall(say_zeros);

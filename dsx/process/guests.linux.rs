@@ -36,6 +36,8 @@ pub struct ThisHost {
     /// How far the host's own function for the time is before the end of the host's pages of a
     /// process, or 0.
     clock: u64,
+    /// The kernel's page of zeros.
+    zeros: OnceLock<u64>,
 }
 
 impl ThisHost {
@@ -84,7 +86,15 @@ impl Host for ThisHost {
             layout,
             filters,
         };
-        Guest::start(&self.program, begin, self.asked.clone())
+        let guest = Guest::start(&self.program, begin, self.asked.clone())?;
+        if let Some(&at) = self.zeros.get() {
+            guest.zeros_at(at);
+        }
+        Ok(guest)
+    }
+
+    fn zeros_at(&self, at: u64) {
+        let _ = self.zeros.set(at);
     }
 
     fn file_at(pool: &Pool, at: u64) -> Option<(u32, u64)> {
@@ -159,6 +169,7 @@ impl Guests<ThisHost> {
             filters,
             asked: Arc::new(OnceLock::new()),
             clock: HostClock::find().map_or(0, |clock| clock.before_end()),
+            zeros: OnceLock::new(),
         })
     }
 }

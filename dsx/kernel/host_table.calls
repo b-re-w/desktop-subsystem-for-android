@@ -932,3 +932,7 @@ call space_stop(space: u64)
 /// for.
 call space_wait(space: u64, until: u64, task: u64) -> u64
 call space_wait_over(task: u64) -> u64
+/// The page of the kernel's memory at `at` holds zeros for good, and is what the kernel shows a guest
+/// process, to be read, where it reads memory that it never wrote. A host may show it a page of zeros of
+/// its own there. Said once, before any guest process runs.
+call page_of_zeros(at: u64)

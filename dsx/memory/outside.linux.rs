@@ -104,7 +104,9 @@ impl Outside {
         tell(&self.memory, REGISTER, &mut [at, len, how, 0])
     }
 
-    /// Puts pages of zeros at `at`, where none are.
+    /// Puts pages of zeros at `at`, where none are. They take no memory until they are written, which
+    /// they may be at once: for pages that may only be read, [`Outside::writable`] says so next, and
+    /// none of the process's code may run in between.
     pub fn zeros(&self, at: u64, len: u64) -> Result<()> {
         in_parts(len, |done| {
             let mut asked = [at + done, len - done, 0, 0];

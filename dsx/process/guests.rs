@@ -144,6 +144,9 @@ pub trait Host: Send + Sync + 'static {
         begins: Begins,
     ) -> std::io::Result<Self::Process>;
 
+    /// As [`Spaces::zeros_at`].
+    fn zeros_at(&self, _at: u64) {}
+
     /// The file whose page the byte `at` of `pool` is, by the handle the kernel's process has
     /// of it, and where in the file. `None` when that byte is no file's.
     fn file_at(_pool: &Pool, _at: u64) -> Option<(u32, u64)> {
@@ -266,6 +269,12 @@ pub trait Process: Send + Sync + 'static {
     /// thread does it.
     fn apply(&self) -> Option<bool> {
         None
+    }
+
+    /// As [`Process::apply`]. `still` says whether no thread of the process runs its code, and none does
+    /// before this returns if so.
+    fn apply_where(&self, _still: &dyn Fn() -> bool) -> Option<bool> {
+        self.apply()
     }
 
     /// Has the process go on with another program, whose queue of changes is in `queue_pages` pages
@@ -963,7 +972,13 @@ impl<P: Process> Thread<P> {
 
     /// Has the thread, which waits in the kernel, have its process apply what is queued.
     fn apply(&self) -> bool {
-        if let Some(applied) = self.guest.apply() {
+        self.apply_where(&|| false)
+    }
+
+    /// As [`Thread::apply`], with whether no other thread of the process runs
+    /// ([`Process::apply_where`]).
+    fn apply_where(&self, still: &dyn Fn() -> bool) -> bool {
+        if let Some(applied) = self.guest.apply_where(still) {
             return applied;
         }
         self.ask(Reply::Apply, |it| (*it == Request::Applied).then_some(()))
@@ -1975,8 +1990,11 @@ impl<H: Host> Guests<H> {
             processor,
             (known.guest.clone(), place, known.channel.clone()),
         );
+        // One that starts to run while the changes are made waits for them, as it finds that some are
+        // not applied: so who runs is seen here, or runs after.
+        let still = || !self.runs_beside(&known.guest, processor);
         let caught_up = (self.space(space))
-            .is_some_and(|space| follow(&space, false, |_| true, |_| known.apply()));
+            .is_some_and(|space| follow(&space, false, |_| true, |_| known.apply_where(&still)));
         if !caught_up {
             self.running().remove(&processor);
             return Left::Gone;
@@ -2061,6 +2079,13 @@ impl<H: Host> Guests<H> {
 
     fn running(&self) -> MutexGuard<'_, Running<H::Process>> {
         locked(&self.running)
+    }
+
+    /// Whether the code of a thread of `guest` runs, or is about to, but for the one on `processor`.
+    fn runs_beside(&self, guest: &Arc<H::Process>, processor: usize) -> bool {
+        // In this order: a thread is let go before its processor is another's.
+        (self.running().iter()).any(|(&at, (its, ..))| at != processor && Arc::ptr_eq(its, guest))
+            || self.aways.has(guest)
     }
 
     /// Has the process of `space` apply every change queued for it. `false` when it is gone.
@@ -4419,6 +4444,10 @@ impl<H: Host> Spaces for Guests<H> {
         kept.map(|kept| held.waiters.swap_remove(kept)).is_some()
     }
 
+    fn zeros_at(&self, at: u64) {
+        self.host.zeros_at(at);
+    }
+
     fn stop(&self, space: u64) {
         self.applied(space);
         if let Some(guest) = self.process_of(space) {
@@ -5156,6 +5185,42 @@ mod tests {
         guest.begun.store(true, Ordering::Relaxed);
         guests.aways.rung();
         assert_eq!(locked(&guests.aways.held).woken, [30]);
+    }
+
+    /// Memory that a process is changed in while none of its code runs: a thread on another processor
+    /// counts, and one that was let go, and not the one that the changes are for.
+    #[test]
+    fn nfr1_a_process_stands_still_while_none_of_its_other_threads_runs() {
+        let guests = Guests::with_host(NoHost);
+        let channel = Arc::new(Channel::create(std::time::Duration::ZERO).unwrap());
+        let (guest, other) = (Arc::new(NoProcess::default()), Arc::default());
+        let on = |processor, guest: &Arc<NoProcess>| {
+            (guests.running()).insert(processor, (guest.clone(), 70, channel.clone()));
+        };
+        on(1, &guest);
+        on(2, &other);
+        assert!(!guests.runs_beside(&guest, 1));
+        on(3, &guest);
+        assert!(guests.runs_beside(&guest, 1));
+        guests.running().remove(&3);
+        assert!(!guests.runs_beside(&guest, 1));
+        let known = Thread {
+            guest: guest.clone(),
+            channel: channel.clone(),
+            begins: false,
+            place: Some(70),
+            host_at: None,
+            owed: Owed::Nothing,
+            debug: None,
+            narrow: None,
+            tagged: None,
+            telling: None,
+            copies: Vec::new(),
+            making: None,
+            made: Vec::new(),
+        };
+        (guests.aways).keep(5, &known, 70, (Doing::Code, true));
+        assert!(guests.runs_beside(&guest, 1) && !guests.runs_beside(&other, 2));
     }
 
     /// A processor that stands still is told of by another, whatever it holds.

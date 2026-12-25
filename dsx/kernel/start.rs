@@ -3410,6 +3410,14 @@ fn space_wait_over(task: u64) -> u64 {
 }
 
 kernel_abi! {
+fn page_of_zeros(at: u64) {
+    if let Some(spaces) = spaces() {
+        spaces.zeros_at(at);
+    }
+}
+}
+
+kernel_abi! {
 fn guest_wait(thread: u64, task: u64) -> u64 {
     let waited = match (spaces(), thread.checked_sub(1)) {
         (Some(spaces), Some(thread)) => spaces.wait(thread, task),

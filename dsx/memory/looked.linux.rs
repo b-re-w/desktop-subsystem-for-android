@@ -7,7 +7,9 @@
 //! are looked after ahead ([`Calls::look_after`]): they are one private mapping that may be read and
 //! written, and holds no page. A touch of it is a fault, as a touch of nothing is. In there a page of the
 //! process's own comes, and loses and gets the right to be written, with no thread of the process. A page
-//! goes with a call that leaves the mapping, so the next one there comes the same way.
+//! goes with a call that leaves the mapping, so the next one there comes the same way. What a program
+//! reads where it wrote nothing yet is the host's own page of zeros, which is no memory of anybody's
+//! ([`Calls::show_zeros`]), and its first write there only needs the right to.
 //!
 //! The rest is as it is without this: pages of the pool and of files, a page that the guest may run, one
 //! that is kept with no access, and pages that move. Their addresses are not looked after any more, or
@@ -46,6 +48,8 @@ enum How {
     Open,
     /// They may be read, and a write is a fault.
     Closed,
+    /// As `Closed`, and none is the process's own: they read as zeros.
+    Zeros,
     /// Their part of the mapping has other rights, which only the process changes. `closed` as above, for
     /// when it has the usual ones again.
     Aside { closed: bool },
@@ -62,6 +66,8 @@ impl Along for How {
 enum Due {
     /// Pages of zeros come, to be written or not.
     Zeros { write: bool },
+    /// The host's page of zeros comes, to be read.
+    Shown,
     /// The pages may be written, or not any more. Others in between are not there or are so already.
     Rights { write: bool },
 }
@@ -146,6 +152,9 @@ impl Looked {
                 }
                 Due::Zeros { write: false } => (0..len / PAGE)
                     .try_for_each(|page| outside.put(at + page * PAGE, &ZEROS, false)),
+                // By the host's mapping no write is refused before the second request.
+                Due::Shown => whole_or_by_page(at, len, |at, len| outside.zeros(at, len))
+                    .and_then(|()| self.change_rights(outside, at, len, false)),
                 Due::Rights { write } => self.change_rights(outside, at, len, write),
             };
             done.map_err(|error| failed(error, &format!("{what:?}"), at, len))?;
@@ -204,13 +213,16 @@ impl Looked {
     /// Whether all that is between two addresses is looked after, and is not there or has the right to
     /// write already as `write` says.
     fn are_so(&self, from: u64, to: u64, write: bool) -> bool {
-        let so = if write { How::Open } else { How::Closed };
+        let is_so = |how| match how {
+            How::Missing => true,
+            How::Open => write,
+            How::Closed | How::Zeros => !write,
+            How::Aside { .. } => false,
+        };
         let mut next = from;
         while next < to {
             match self.part(from, to - from, next) {
-                Some((start, part, Some(how))) if how == so || how == How::Missing => {
-                    next = start + part;
-                }
+                Some((start, part, Some(how))) if is_so(how) => next = start + part,
                 _ => return false,
             }
         }
@@ -287,6 +299,12 @@ impl Looked {
                 self.inner.map(start, part, access, Shows::Fresh)?;
                 continue;
             };
+            if how == How::Zeros && access == Access::READ_WRITE {
+                // A write has the host put a page there, and it is zeros like what was read.
+                self.due_rights(start, part, true);
+                self.mark(start, part, How::Open);
+                continue;
+            }
             self.vacate(start, part, how)?;
             if self.usual(access) {
                 let write = access.write;
@@ -303,7 +321,16 @@ impl Looked {
     }
 
     fn protect_part(&mut self, at: u64, len: u64, access: Access, how: How) -> Result<()> {
-        let closed = matches!(how, How::Closed | How::Aside { closed: true });
+        if how == How::Zeros {
+            // They are not the process's own, and the kernel lets nobody write them.
+            if access.write {
+                return Err(ErrorKind::InvalidInput.into());
+            }
+            if access == Access::READ {
+                return Ok(());
+            }
+        }
+        let closed = matches!(how, How::Closed | How::Zeros | How::Aside { closed: true });
         let wanted = if access.write { How::Open } else { How::Closed };
         let usual = self.usual(access);
         match how {
@@ -467,6 +494,28 @@ impl Calls for Looked {
             }
             Err(error) => Err(error),
         }
+    }
+
+    fn show_zeros(&mut self, at: u64, len: u64) -> Result<bool> {
+        if !self.usual(Access::READ) {
+            return Ok(false);
+        }
+        let mut next = at;
+        while let Some((start, part, how)) = self.part(at, len, next) {
+            next = start + part;
+            if how.is_none() {
+                return Ok(false);
+            }
+        }
+        self.settle_for(at, len)?;
+        let mut next = at;
+        while let Some((start, part, Some(how))) = self.part(at, len, next) {
+            next = start + part;
+            self.vacate(start, part, how)?;
+        }
+        self.due(at, len, Due::Shown);
+        self.mark(at, len, How::Zeros);
+        Ok(true)
     }
 
     fn leave_alone(&mut self, at: u64, len: u64) -> Result<()> {

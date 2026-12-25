@@ -278,6 +278,8 @@ pub struct AddressSpace {
     kept: BTreeMap<u64, u64>,
     // By guest address, what the process may have mapped itself (`AddressSpace::make_way`).
     apart: Ranges<()>,
+    // The pool's page that the kernel shows a process where it reads what it never wrote.
+    zeros: Option<u64>,
 }
 
 impl AddressSpace {
@@ -296,11 +298,18 @@ impl AddressSpace {
             parked: Ranges::default(),
             kept: BTreeMap::new(),
             apart: Ranges::default(),
+            zeros: None,
         };
         // The scratch area takes no memory until it is filled.
         space.unmap(room.scratch(), SCRATCH)?;
         space.clear_shelf(0, room.pool_len)?;
         Ok(space)
+    }
+
+    /// The pool's page at `at` holds zeros for good, and is what the kernel maps, to be read, where a
+    /// process reads memory that it never wrote.
+    pub fn zeros_at(&mut self, at: u64) {
+        self.zeros = Some(at);
     }
 
     /// The `len` bytes from `at` hold pages of the host's own from now on: a change that names one
@@ -417,6 +426,16 @@ impl AddressSpace {
     /// Nor can it after any other error, as nobody knows which calls after the one that failed
     /// were made.
     pub fn apply(&mut self, changes: impl IntoIterator<Item = impl Borrow<Change>>) -> Result<()> {
+        self.apply_where(changes, || false)
+    }
+
+    /// As [`AddressSpace::apply`]. `still` says whether none of the process's code runs, which stays so
+    /// until this returns: more can be done without the process then.
+    pub fn apply_where(
+        &mut self,
+        changes: impl IntoIterator<Item = impl Borrow<Change>>,
+        still: impl Fn() -> bool,
+    ) -> Result<()> {
         let mut changes = (changes.into_iter())
             .map(|change| *change.borrow())
             .peekable();
@@ -431,21 +450,21 @@ impl AddressSpace {
                     pages,
                     at,
                     access,
-                } => self.put(guest, run(pages, Source::Pool, at, access))?,
+                } => self.put(guest, run(pages, Source::Pool, at, access), &still)?,
                 Change::MapFile {
                     guest,
                     pages,
                     file,
                     at,
                     access,
-                } => self.put(guest, run(pages, Source::File(file), at, access))?,
+                } => self.put(guest, run(pages, Source::File(file), at, access), &still)?,
                 Change::MapOwn {
                     guest,
                     pages,
                     at,
                     access,
                     ..
-                } => self.put(guest, run(pages, Source::Own, at, access))?,
+                } => self.put(guest, run(pages, Source::Own, at, access), &still)?,
                 Change::Unmap { guest, pages } => match changes.peek() {
                     // The next change does it on its own, in one call to the host.
                     Some(next) if self.unmaps(next, guest, pages) => self.apart.cut(guest, pages),
@@ -498,7 +517,7 @@ impl AddressSpace {
     }
 
     /// Maps what of `wanted` is not at `guest` yet.
-    fn put(&mut self, guest: u64, wanted: Run) -> Result<()> {
+    fn put(&mut self, guest: u64, wanted: Run, still: &impl Fn() -> bool) -> Result<()> {
         let mut next = guest;
         while let Some((start, run)) = self.runs.differing_from(guest, wanted, next) {
             next = start + run.pages * PAGE;
@@ -525,6 +544,7 @@ impl AddressSpace {
                 Source::Pool | Source::File(_) if same => {
                     self.calls.protect(start, len, run.access)?
                 }
+                Source::Pool if self.shows_zeros(start, run, still)? => {}
                 Source::Pool => self.show_pool(start, len, run.access, run.at)?,
                 Source::File(number) => {
                     let shows = Shows::File { number, at: run.at };
@@ -535,6 +555,17 @@ impl AddressSpace {
             self.runs.add(start, run);
         }
         Ok(())
+    }
+
+    /// Has the host's page of zeros be at `start` in place of the pool's that `run` shows there, if that
+    /// is one of zeros too and the process has no part in it. Whether it is there.
+    fn shows_zeros(&mut self, start: u64, run: Run, still: &impl Fn() -> bool) -> Result<bool> {
+        let zeros = self.zeros == Some(run.at) && run.pages == 1 && run.access == Access::READ;
+        if !zeros || !still() {
+            return Ok(false);
+        }
+        self.look_after(start, PAGE, start, PAGE)?;
+        self.calls.show_zeros(start, PAGE)
     }
 
     /// Has the process write nothing of what is mapped in `pages` pages from `guest`. Pages side by

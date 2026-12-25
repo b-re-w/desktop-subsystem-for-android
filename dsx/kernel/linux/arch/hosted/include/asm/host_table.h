@@ -1165,6 +1165,12 @@ struct hosted_host {
 	 */
 	unsigned long (*space_wait)(unsigned long space, unsigned long until, unsigned long task);
 	unsigned long (*space_wait_over)(unsigned long task);
+	/*
+	 * The page of the kernel's memory at `at` holds zeros for good, and is what the kernel shows a guest
+	 * process, to be read, where it reads memory that it never wrote. A host may show it a page of zeros of
+	 * its own there. Said once, before any guest process runs.
+	 */
+	void (*page_of_zeros)(unsigned long at);
 };
 
 #endif

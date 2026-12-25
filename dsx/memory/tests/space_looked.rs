@@ -70,6 +70,9 @@ impl Calls for Counted {
     }
 }
 
+/// The page of the pool that holds zeros for good.
+const ZEROS: u64 = POOL - PAGE;
+
 struct Guest {
     pool: Arc<Pool>,
     space: AddressSpace,
@@ -101,9 +104,11 @@ fn guest(looked: bool) -> Guest {
         )),
         false => calls,
     };
+    let mut space = AddressSpace::new(calls, room).unwrap();
+    space.zeros_at(ZEROS);
     Guest {
         pool,
-        space: AddressSpace::new(calls, room).unwrap(),
+        space,
         count,
         at,
     }
@@ -125,6 +130,13 @@ impl Guest {
     fn asks(&mut self, changes: &[Change]) -> u32 {
         let before = self.count.load(Ordering::Relaxed);
         self.space.apply(changes).unwrap();
+        self.count.load(Ordering::Relaxed) - before
+    }
+
+    /// As [`Guest::asks`], while none of the guest's code runs.
+    fn asks_still(&mut self, changes: &[Change]) -> u32 {
+        let before = self.count.load(Ordering::Relaxed);
+        self.space.apply_where(changes, || true).unwrap();
         self.count.load(Ordering::Relaxed) - before
     }
 
@@ -246,6 +258,72 @@ fn nfr1_a_process_that_is_shared_is_asked_only_for_what_is_the_pools() {
     assert_eq!(g.asks(&[own(g.page(38), 1, 38 * PAGE, BOTH)]), 0);
     assert_eq!(g.read(g.page(38)), Some([2; 8]));
     assert!(g.write(g.page(38), [4; 8]) && !g.write(g.page(36), [4; 8]));
+}
+
+/// Memory that a program reads before it writes it reads as zeros and is not written, and the first
+/// write there finds a page of the program's own, all with nothing asked of the process.
+#[test]
+fn nfr1_memory_that_is_read_before_it_is_written_asks_nothing_of_the_process() {
+    if host_lets() != Some(true) {
+        return;
+    }
+    let mut g = guest(true);
+    // The addresses are looked after from here on.
+    g.asks(&[own(g.page(3), 1, 0, BOTH)]);
+    let zeros = |guest| Change::Map {
+        guest,
+        pages: 1,
+        at: ZEROS,
+        access: Access::READ,
+    };
+    let unmap = |guest, pages| Change::Unmap { guest, pages };
+    let (first, second) = (g.page(4), g.page(5));
+    assert_eq!(g.asks_still(&[zeros(first), zeros(second)]), 0);
+    assert_eq!([g.read(first), g.read(second)], [Some([0; 8]); 2]);
+    assert!(!g.write(first, [1; 8]) && !g.write(second, [1; 8]));
+    assert_eq!(g.space.lookup(first), Some((ZEROS, Access::READ)));
+
+    // The first write to one of them.
+    let write = [unmap(first, 1), own(first, 1, PAGE, BOTH)];
+    assert_eq!(g.asks(&write), 0);
+    assert_eq!(g.read(first), Some([0; 8]));
+    assert!(g.write(first, [7; 8]) && !g.write(second, [7; 8]));
+    assert_eq!(g.read(first), Some([7; 8]));
+    // Both go, and nothing is left of either.
+    let drop = Change::Drop {
+        pages: 1,
+        at: PAGE,
+        own: PAGE,
+    };
+    assert_eq!(g.asks(&[unmap(first, 1), drop]), 1);
+    assert_eq!(g.asks(&[unmap(second, 1)]), 1);
+    assert_eq!([g.read(first), g.read(second)], [None; 2]);
+    assert_eq!(g.asks_still(&[zeros(first)]), 0);
+    assert_eq!(g.read(first), Some([0; 8]));
+
+    // While other code of the process may run, the page is the pool's.
+    assert_ne!(g.asks(&[zeros(second)]), 0);
+    assert_eq!(g.read(second), Some([0; 8]));
+    assert!(!g.write(second, [1; 8]));
+    // With another right than to be read it is as any other page.
+    let runs = Access {
+        execute: true,
+        ..Access::READ
+    };
+    let run = Change::Map {
+        guest: first,
+        pages: 1,
+        at: ZEROS,
+        access: runs,
+    };
+    g.asks_still(&[run]);
+    assert_eq!(g.read(first), Some([0; 8]));
+    assert!(!g.write(first, [1; 8]));
+    g.asks_still(&[unmap(first, 1)]);
+    assert_eq!(g.read(first), None);
+    let mut pool = [1; 8];
+    g.pool.read(ZEROS, &mut pool).unwrap();
+    assert_eq!(pool, [0; 8]);
 }
 
 /// A page that something else takes the place of, and one that goes for good, take one call to the host.
@@ -371,16 +449,17 @@ fn fr49_a_guest_finds_the_same_however_its_memory_is_changed() {
         let pages = GUEST / PAGE;
         let mut known = vec![Known::default(); (POOL / PAGE) as usize];
         for step in 0..600u64 {
-            let page = random.below(POOL / PAGE);
+            let page = random.below(ZEROS / PAGE);
             let to = random.below(pages);
             let access = accesses[random.below(accesses.len() as u64) as usize];
-            let what = random.below(11);
+            let what = random.below(12);
             // Several pages side by side, each as the first.
             let count = match random.below(4) {
                 0 => 1 + random.below(6),
                 _ => 1,
             };
-            let count = count.min(POOL / PAGE - page).min(pages - to);
+            let count = count.min(ZEROS / PAGE - page).min(pages - to);
+            let count = if what == 11 { 1 } else { count };
             let run = page as usize..(page + count) as usize;
             let mut unmaps = Vec::new();
             let is_own = known[page as usize].own;
@@ -429,6 +508,13 @@ fn fr49_a_guest_finds_the_same_however_its_memory_is_changed() {
                     guest,
                     pages: (pages - to).min(count * 8),
                 }),
+                // What is read and was never written.
+                11 => Some(Change::Map {
+                    guest,
+                    pages: 1,
+                    at: ZEROS,
+                    access: Access::READ,
+                }),
                 _ => None,
             };
             if change(0).is_none() {
@@ -449,7 +535,7 @@ fn fr49_a_guest_finds_the_same_however_its_memory_is_changed() {
                         it.at.push(to + index as u64);
                     }
                 }
-                5 | 6 => mapped_over(&mut known),
+                5 | 6 | 11 => mapped_over(&mut known),
                 10 => {}
                 7 => known[run].iter_mut().for_each(|it| it.own = false),
                 8 => {
@@ -477,7 +563,8 @@ fn fr49_a_guest_finds_the_same_however_its_memory_is_changed() {
                     })
                     .collect();
                 changes.extend(change(g.page(to)));
-                g.space.apply(&changes).unwrap();
+                // No code of the guest's runs here.
+                g.space.apply_where(&changes, || true).unwrap();
                 let pages = (0..pages).map(|index| {
                     let at = g.page(index);
                     let had = g.read(at);

@@ -888,15 +888,21 @@ impl Guest {
     /// then hold for all its threads, also for those whose code runs, which go on running. `false` when
     /// the process is gone, and with it whatever its threads had.
     pub fn settle(&self) -> bool {
-        self.apply(&mut self.memory.hold(Wait::Changes))
+        self.apply(&mut self.memory.hold(Wait::Changes), &|| false)
     }
 
-    fn apply(&self, held: &mut Held) -> bool {
+    /// The pool's page at `at` holds zeros for good ([`AddressSpace::zeros_at`]).
+    pub fn zeros_at(&self, at: u64) {
+        self.memory.hold(Wait::Changes).space.zeros_at(at);
+    }
+
+    /// `still` as in [`AddressSpace::apply_where`].
+    fn apply(&self, held: &mut Held, still: &dyn Fn() -> bool) -> bool {
         if held.over || held.ended {
             return false;
         }
         let Held { space, changes, .. } = held;
-        match changes.apply(|taken| space.apply(taken)) {
+        match changes.apply(|taken| space.apply_where(taken, still)) {
             Ok(()) => true,
             Err(error) => {
                 self.cannot("follow the kernel's changes of its memory", &error);
@@ -960,7 +966,7 @@ impl Guest {
         if held.over {
             return;
         }
-        self.apply(&mut held);
+        self.apply(&mut held, &|| false);
         held.over = true;
         self.memory.mapper.end();
         self.parting.stands.store(STOPS, Ordering::Release);
@@ -1073,6 +1079,10 @@ impl crate::guests::Process for Guest {
 
     fn apply(&self) -> Option<bool> {
         Some(Guest::settle(self))
+    }
+
+    fn apply_where(&self, still: &dyn Fn() -> bool) -> Option<bool> {
+        Some(self.apply(&mut self.memory.hold(Wait::Changes), still))
     }
 
     fn renew(&self, queue_at: u64, queue_pages: u64) -> Option<bool> {

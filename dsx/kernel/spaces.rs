@@ -368,6 +368,10 @@ pub trait Spaces: Sync {
         false
     }
 
+    /// The kernel's page at `at` holds zeros for good, and is what a process is shown, to be read, where
+    /// it reads memory that it never wrote. Said once, before any process runs.
+    fn zeros_at(&self, _at: u64) {}
+
     /// None of the kernel's tasks runs the code of `space` any more, and some of them wait for threads of
     /// it that are away: the host stops its process for good and those tasks are woken as if the threads
     /// had asked, once none of its code runs. The process's memory stays until the space is closed.
