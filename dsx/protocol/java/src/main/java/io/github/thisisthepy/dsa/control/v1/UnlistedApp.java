@@ -5,7 +5,8 @@ package io.github.thisisthepy.dsa.control.v1;
 
 /**
  * <pre>
- * An installed app that no launcher lists.
+ * An installed app that no launcher lists. Its icon comes in a message of its own
+ * (UnlistedAppIcon), as those of the others do.
  * </pre>
  *
  * Protobuf type {@code dsa.control.v1.UnlistedApp}
@@ -254,7 +255,8 @@ public  final class UnlistedApp extends
 
   /**
    * <pre>
-   * An installed app that no launcher lists.
+   * An installed app that no launcher lists. Its icon comes in a message of its own
+   * (UnlistedAppIcon), as those of the others do.
    * </pre>
    *
    * Protobuf type {@code dsa.control.v1.UnlistedApp}

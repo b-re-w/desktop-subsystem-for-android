@@ -472,6 +472,21 @@ struct UnlistedAppDefaultTypeInternal {
   };
 };
 PROTOBUF_ATTRIBUTE_NO_DESTROY PROTOBUF_CONSTINIT PROTOBUF_ATTRIBUTE_INIT_PRIORITY1 UnlistedAppDefaultTypeInternal _UnlistedApp_default_instance_;
+PROTOBUF_CONSTEXPR UnlistedAppIcon::UnlistedAppIcon(
+    ::_pbi::ConstantInitialized): _impl_{
+    /*decltype(_impl_.package_name_)*/{&::_pbi::fixed_address_empty_string, ::_pbi::ConstantInitialized{}}
+  , /*decltype(_impl_.icon_png_)*/{&::_pbi::fixed_address_empty_string, ::_pbi::ConstantInitialized{}}
+  , /*decltype(_impl_.last_update_time_ms_)*/uint64_t{0u}
+  , /*decltype(_impl_._cached_size_)*/{}} {}
+struct UnlistedAppIconDefaultTypeInternal {
+  PROTOBUF_CONSTEXPR UnlistedAppIconDefaultTypeInternal()
+      : _instance(::_pbi::ConstantInitialized{}) {}
+  ~UnlistedAppIconDefaultTypeInternal() {}
+  union {
+    UnlistedAppIcon _instance;
+  };
+};
+PROTOBUF_ATTRIBUTE_NO_DESTROY PROTOBUF_CONSTINIT PROTOBUF_ATTRIBUTE_INIT_PRIORITY1 UnlistedAppIconDefaultTypeInternal _UnlistedAppIcon_default_instance_;
 PROTOBUF_CONSTEXPR NativeLibraries::NativeLibraries(
     ::_pbi::ConstantInitialized): _impl_{
     /*decltype(_impl_.names_)*/{}
@@ -16275,6 +16290,283 @@ void UnlistedApp::InternalSwap(UnlistedApp* other) {
 
 std::string UnlistedApp::GetTypeName() const {
   return "dsa.control.v1.UnlistedApp";
+}
+
+
+// ===================================================================
+
+class UnlistedAppIcon::_Internal {
+ public:
+};
+
+UnlistedAppIcon::UnlistedAppIcon(::PROTOBUF_NAMESPACE_ID::Arena* arena,
+                         bool is_message_owned)
+  : ::PROTOBUF_NAMESPACE_ID::MessageLite(arena, is_message_owned) {
+  SharedCtor(arena, is_message_owned);
+  // @@protoc_insertion_point(arena_constructor:dsa.control.v1.UnlistedAppIcon)
+}
+UnlistedAppIcon::UnlistedAppIcon(const UnlistedAppIcon& from)
+  : ::PROTOBUF_NAMESPACE_ID::MessageLite() {
+  UnlistedAppIcon* const _this = this; (void)_this;
+  new (&_impl_) Impl_{
+      decltype(_impl_.package_name_){}
+    , decltype(_impl_.icon_png_){}
+    , decltype(_impl_.last_update_time_ms_){}
+    , /*decltype(_impl_._cached_size_)*/{}};
+
+  _internal_metadata_.MergeFrom<std::string>(from._internal_metadata_);
+  _impl_.package_name_.InitDefault();
+  #ifdef PROTOBUF_FORCE_COPY_DEFAULT_STRING
+    _impl_.package_name_.Set("", GetArenaForAllocation());
+  #endif // PROTOBUF_FORCE_COPY_DEFAULT_STRING
+  if (!from._internal_package_name().empty()) {
+    _this->_impl_.package_name_.Set(from._internal_package_name(), 
+      _this->GetArenaForAllocation());
+  }
+  _impl_.icon_png_.InitDefault();
+  #ifdef PROTOBUF_FORCE_COPY_DEFAULT_STRING
+    _impl_.icon_png_.Set("", GetArenaForAllocation());
+  #endif // PROTOBUF_FORCE_COPY_DEFAULT_STRING
+  if (!from._internal_icon_png().empty()) {
+    _this->_impl_.icon_png_.Set(from._internal_icon_png(), 
+      _this->GetArenaForAllocation());
+  }
+  _this->_impl_.last_update_time_ms_ = from._impl_.last_update_time_ms_;
+  // @@protoc_insertion_point(copy_constructor:dsa.control.v1.UnlistedAppIcon)
+}
+
+inline void UnlistedAppIcon::SharedCtor(
+    ::_pb::Arena* arena, bool is_message_owned) {
+  (void)arena;
+  (void)is_message_owned;
+  new (&_impl_) Impl_{
+      decltype(_impl_.package_name_){}
+    , decltype(_impl_.icon_png_){}
+    , decltype(_impl_.last_update_time_ms_){uint64_t{0u}}
+    , /*decltype(_impl_._cached_size_)*/{}
+  };
+  _impl_.package_name_.InitDefault();
+  #ifdef PROTOBUF_FORCE_COPY_DEFAULT_STRING
+    _impl_.package_name_.Set("", GetArenaForAllocation());
+  #endif // PROTOBUF_FORCE_COPY_DEFAULT_STRING
+  _impl_.icon_png_.InitDefault();
+  #ifdef PROTOBUF_FORCE_COPY_DEFAULT_STRING
+    _impl_.icon_png_.Set("", GetArenaForAllocation());
+  #endif // PROTOBUF_FORCE_COPY_DEFAULT_STRING
+}
+
+UnlistedAppIcon::~UnlistedAppIcon() {
+  // @@protoc_insertion_point(destructor:dsa.control.v1.UnlistedAppIcon)
+  if (auto *arena = _internal_metadata_.DeleteReturnArena<std::string>()) {
+  (void)arena;
+    return;
+  }
+  SharedDtor();
+}
+
+inline void UnlistedAppIcon::SharedDtor() {
+  GOOGLE_DCHECK(GetArenaForAllocation() == nullptr);
+  _impl_.package_name_.Destroy();
+  _impl_.icon_png_.Destroy();
+}
+
+void UnlistedAppIcon::SetCachedSize(int size) const {
+  _impl_._cached_size_.Set(size);
+}
+
+void UnlistedAppIcon::Clear() {
+// @@protoc_insertion_point(message_clear_start:dsa.control.v1.UnlistedAppIcon)
+  uint32_t cached_has_bits = 0;
+  // Prevent compiler warnings about cached_has_bits being unused
+  (void) cached_has_bits;
+
+  _impl_.package_name_.ClearToEmpty();
+  _impl_.icon_png_.ClearToEmpty();
+  _impl_.last_update_time_ms_ = uint64_t{0u};
+  _internal_metadata_.Clear<std::string>();
+}
+
+const char* UnlistedAppIcon::_InternalParse(const char* ptr, ::_pbi::ParseContext* ctx) {
+#define CHK_(x) if (PROTOBUF_PREDICT_FALSE(!(x))) goto failure
+  while (!ctx->Done(&ptr)) {
+    uint32_t tag;
+    ptr = ::_pbi::ReadTag(ptr, &tag);
+    switch (tag >> 3) {
+      // string package_name = 1;
+      case 1:
+        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 10)) {
+          auto str = _internal_mutable_package_name();
+          ptr = ::_pbi::InlineGreedyStringParser(str, ptr, ctx);
+          CHK_(ptr);
+          CHK_(::_pbi::VerifyUTF8(str, nullptr));
+        } else
+          goto handle_unusual;
+        continue;
+      // bytes icon_png = 2;
+      case 2:
+        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 18)) {
+          auto str = _internal_mutable_icon_png();
+          ptr = ::_pbi::InlineGreedyStringParser(str, ptr, ctx);
+          CHK_(ptr);
+        } else
+          goto handle_unusual;
+        continue;
+      // uint64 last_update_time_ms = 3;
+      case 3:
+        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 24)) {
+          _impl_.last_update_time_ms_ = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint64(&ptr);
+          CHK_(ptr);
+        } else
+          goto handle_unusual;
+        continue;
+      default:
+        goto handle_unusual;
+    }  // switch
+  handle_unusual:
+    if ((tag == 0) || ((tag & 7) == 4)) {
+      CHK_(ptr);
+      ctx->SetLastTag(tag);
+      goto message_done;
+    }
+    ptr = UnknownFieldParse(
+        tag,
+        _internal_metadata_.mutable_unknown_fields<std::string>(),
+        ptr, ctx);
+    CHK_(ptr != nullptr);
+  }  // while
+message_done:
+  return ptr;
+failure:
+  ptr = nullptr;
+  goto message_done;
+#undef CHK_
+}
+
+uint8_t* UnlistedAppIcon::_InternalSerialize(
+    uint8_t* target, ::PROTOBUF_NAMESPACE_ID::io::EpsCopyOutputStream* stream) const {
+  // @@protoc_insertion_point(serialize_to_array_start:dsa.control.v1.UnlistedAppIcon)
+  uint32_t cached_has_bits = 0;
+  (void) cached_has_bits;
+
+  // string package_name = 1;
+  if (!this->_internal_package_name().empty()) {
+    ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::VerifyUtf8String(
+      this->_internal_package_name().data(), static_cast<int>(this->_internal_package_name().length()),
+      ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::SERIALIZE,
+      "dsa.control.v1.UnlistedAppIcon.package_name");
+    target = stream->WriteStringMaybeAliased(
+        1, this->_internal_package_name(), target);
+  }
+
+  // bytes icon_png = 2;
+  if (!this->_internal_icon_png().empty()) {
+    target = stream->WriteBytesMaybeAliased(
+        2, this->_internal_icon_png(), target);
+  }
+
+  // uint64 last_update_time_ms = 3;
+  if (this->_internal_last_update_time_ms() != 0) {
+    target = stream->EnsureSpace(target);
+    target = ::_pbi::WireFormatLite::WriteUInt64ToArray(3, this->_internal_last_update_time_ms(), target);
+  }
+
+  if (PROTOBUF_PREDICT_FALSE(_internal_metadata_.have_unknown_fields())) {
+    target = stream->WriteRaw(_internal_metadata_.unknown_fields<std::string>(::PROTOBUF_NAMESPACE_ID::internal::GetEmptyString).data(),
+        static_cast<int>(_internal_metadata_.unknown_fields<std::string>(::PROTOBUF_NAMESPACE_ID::internal::GetEmptyString).size()), target);
+  }
+  // @@protoc_insertion_point(serialize_to_array_end:dsa.control.v1.UnlistedAppIcon)
+  return target;
+}
+
+size_t UnlistedAppIcon::ByteSizeLong() const {
+// @@protoc_insertion_point(message_byte_size_start:dsa.control.v1.UnlistedAppIcon)
+  size_t total_size = 0;
+
+  uint32_t cached_has_bits = 0;
+  // Prevent compiler warnings about cached_has_bits being unused
+  (void) cached_has_bits;
+
+  // string package_name = 1;
+  if (!this->_internal_package_name().empty()) {
+    total_size += 1 +
+      ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::StringSize(
+        this->_internal_package_name());
+  }
+
+  // bytes icon_png = 2;
+  if (!this->_internal_icon_png().empty()) {
+    total_size += 1 +
+      ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::BytesSize(
+        this->_internal_icon_png());
+  }
+
+  // uint64 last_update_time_ms = 3;
+  if (this->_internal_last_update_time_ms() != 0) {
+    total_size += ::_pbi::WireFormatLite::UInt64SizePlusOne(this->_internal_last_update_time_ms());
+  }
+
+  if (PROTOBUF_PREDICT_FALSE(_internal_metadata_.have_unknown_fields())) {
+    total_size += _internal_metadata_.unknown_fields<std::string>(::PROTOBUF_NAMESPACE_ID::internal::GetEmptyString).size();
+  }
+  int cached_size = ::_pbi::ToCachedSize(total_size);
+  SetCachedSize(cached_size);
+  return total_size;
+}
+
+void UnlistedAppIcon::CheckTypeAndMergeFrom(
+    const ::PROTOBUF_NAMESPACE_ID::MessageLite& from) {
+  MergeFrom(*::_pbi::DownCast<const UnlistedAppIcon*>(
+      &from));
+}
+
+void UnlistedAppIcon::MergeFrom(const UnlistedAppIcon& from) {
+  UnlistedAppIcon* const _this = this;
+  // @@protoc_insertion_point(class_specific_merge_from_start:dsa.control.v1.UnlistedAppIcon)
+  GOOGLE_DCHECK_NE(&from, _this);
+  uint32_t cached_has_bits = 0;
+  (void) cached_has_bits;
+
+  if (!from._internal_package_name().empty()) {
+    _this->_internal_set_package_name(from._internal_package_name());
+  }
+  if (!from._internal_icon_png().empty()) {
+    _this->_internal_set_icon_png(from._internal_icon_png());
+  }
+  if (from._internal_last_update_time_ms() != 0) {
+    _this->_internal_set_last_update_time_ms(from._internal_last_update_time_ms());
+  }
+  _this->_internal_metadata_.MergeFrom<std::string>(from._internal_metadata_);
+}
+
+void UnlistedAppIcon::CopyFrom(const UnlistedAppIcon& from) {
+// @@protoc_insertion_point(class_specific_copy_from_start:dsa.control.v1.UnlistedAppIcon)
+  if (&from == this) return;
+  Clear();
+  MergeFrom(from);
+}
+
+bool UnlistedAppIcon::IsInitialized() const {
+  return true;
+}
+
+void UnlistedAppIcon::InternalSwap(UnlistedAppIcon* other) {
+  using std::swap;
+  auto* lhs_arena = GetArenaForAllocation();
+  auto* rhs_arena = other->GetArenaForAllocation();
+  _internal_metadata_.InternalSwap(&other->_internal_metadata_);
+  ::PROTOBUF_NAMESPACE_ID::internal::ArenaStringPtr::InternalSwap(
+      &_impl_.package_name_, lhs_arena,
+      &other->_impl_.package_name_, rhs_arena
+  );
+  ::PROTOBUF_NAMESPACE_ID::internal::ArenaStringPtr::InternalSwap(
+      &_impl_.icon_png_, lhs_arena,
+      &other->_impl_.icon_png_, rhs_arena
+  );
+  swap(_impl_.last_update_time_ms_, other->_impl_.last_update_time_ms_);
+}
+
+std::string UnlistedAppIcon::GetTypeName() const {
+  return "dsa.control.v1.UnlistedAppIcon";
 }
 
 
@@ -95191,6 +95483,7 @@ class Envelope::_Internal {
   static const ::dsa::control::v1::GuestMemory& guest_memory(const Envelope* msg);
   static const ::dsa::control::v1::InstalledApp& installed_app(const Envelope* msg);
   static const ::dsa::control::v1::InstalledApps& installed_apps(const Envelope* msg);
+  static const ::dsa::control::v1::UnlistedAppIcon& unlisted_app_icon(const Envelope* msg);
   static const ::dsa::control::v1::AgentConnected& agent_connected(const Envelope* msg);
   static const ::dsa::control::v1::GuestBoot& guest_boot(const Envelope* msg);
   static const ::dsa::control::v1::ClipboardText& clipboard_text(const Envelope* msg);
@@ -95553,6 +95846,10 @@ Envelope::_Internal::installed_app(const Envelope* msg) {
 const ::dsa::control::v1::InstalledApps&
 Envelope::_Internal::installed_apps(const Envelope* msg) {
   return *msg->_impl_.body_.installed_apps_;
+}
+const ::dsa::control::v1::UnlistedAppIcon&
+Envelope::_Internal::unlisted_app_icon(const Envelope* msg) {
+  return *msg->_impl_.body_.unlisted_app_icon_;
 }
 const ::dsa::control::v1::AgentConnected&
 Envelope::_Internal::agent_connected(const Envelope* msg) {
@@ -96968,6 +97265,21 @@ void Envelope::set_allocated_installed_apps(::dsa::control::v1::InstalledApps* i
     _impl_.body_.installed_apps_ = installed_apps;
   }
   // @@protoc_insertion_point(field_set_allocated:dsa.control.v1.Envelope.installed_apps)
+}
+void Envelope::set_allocated_unlisted_app_icon(::dsa::control::v1::UnlistedAppIcon* unlisted_app_icon) {
+  ::PROTOBUF_NAMESPACE_ID::Arena* message_arena = GetArenaForAllocation();
+  clear_body();
+  if (unlisted_app_icon) {
+    ::PROTOBUF_NAMESPACE_ID::Arena* submessage_arena =
+      ::PROTOBUF_NAMESPACE_ID::Arena::InternalGetOwningArena(unlisted_app_icon);
+    if (message_arena != submessage_arena) {
+      unlisted_app_icon = ::PROTOBUF_NAMESPACE_ID::internal::GetOwnedMessage(
+          message_arena, unlisted_app_icon, submessage_arena);
+    }
+    set_has_unlisted_app_icon();
+    _impl_.body_.unlisted_app_icon_ = unlisted_app_icon;
+  }
+  // @@protoc_insertion_point(field_set_allocated:dsa.control.v1.Envelope.unlisted_app_icon)
 }
 void Envelope::set_allocated_agent_connected(::dsa::control::v1::AgentConnected* agent_connected) {
   ::PROTOBUF_NAMESPACE_ID::Arena* message_arena = GetArenaForAllocation();
@@ -100806,6 +101118,11 @@ Envelope::Envelope(const Envelope& from)
           from._internal_installed_apps());
       break;
     }
+    case kUnlistedAppIcon: {
+      _this->_internal_mutable_unlisted_app_icon()->::dsa::control::v1::UnlistedAppIcon::MergeFrom(
+          from._internal_unlisted_app_icon());
+      break;
+    }
     case kAgentConnected: {
       _this->_internal_mutable_agent_connected()->::dsa::control::v1::AgentConnected::MergeFrom(
           from._internal_agent_connected());
@@ -102244,6 +102561,12 @@ void Envelope::clear_body() {
     case kInstalledApps: {
       if (GetArenaForAllocation() == nullptr) {
         delete _impl_.body_.installed_apps_;
+      }
+      break;
+    }
+    case kUnlistedAppIcon: {
+      if (GetArenaForAllocation() == nullptr) {
+        delete _impl_.body_.unlisted_app_icon_;
       }
       break;
     }
@@ -105933,6 +106256,14 @@ const char* Envelope::_InternalParse(const char* ptr, ::_pbi::ParseContext* ctx)
         } else
           goto handle_unusual;
         continue;
+      // .dsa.control.v1.UnlistedAppIcon unlisted_app_icon = 930;
+      case 930:
+        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 18)) {
+          ptr = ctx->ParseMessage(_internal_mutable_unlisted_app_icon(), ptr);
+          CHK_(ptr);
+        } else
+          goto handle_unusual;
+        continue;
       default:
         goto handle_unusual;
     }  // switch
@@ -107880,6 +108211,13 @@ uint8_t* Envelope::_InternalSerialize(
         _Internal::shell_exited(this).GetCachedSize(), target, stream);
   }
 
+  // .dsa.control.v1.UnlistedAppIcon unlisted_app_icon = 930;
+  if (_internal_has_unlisted_app_icon()) {
+    target = ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::
+      InternalWriteMessage(930, _Internal::unlisted_app_icon(this),
+        _Internal::unlisted_app_icon(this).GetCachedSize(), target, stream);
+  }
+
   if (PROTOBUF_PREDICT_FALSE(_internal_metadata_.have_unknown_fields())) {
     target = stream->WriteRaw(_internal_metadata_.unknown_fields<std::string>(::PROTOBUF_NAMESPACE_ID::internal::GetEmptyString).data(),
         static_cast<int>(_internal_metadata_.unknown_fields<std::string>(::PROTOBUF_NAMESPACE_ID::internal::GetEmptyString).size()), target);
@@ -108098,6 +108436,13 @@ size_t Envelope::ByteSizeLong() const {
       total_size += 2 +
         ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::MessageSize(
           *_impl_.body_.installed_apps_);
+      break;
+    }
+    // .dsa.control.v1.UnlistedAppIcon unlisted_app_icon = 930;
+    case kUnlistedAppIcon: {
+      total_size += 2 +
+        ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::MessageSize(
+          *_impl_.body_.unlisted_app_icon_);
       break;
     }
     // .dsa.control.v1.AgentConnected agent_connected = 24;
@@ -109986,6 +110331,11 @@ void Envelope::MergeFrom(const Envelope& from) {
           from._internal_installed_apps());
       break;
     }
+    case kUnlistedAppIcon: {
+      _this->_internal_mutable_unlisted_app_icon()->::dsa::control::v1::UnlistedAppIcon::MergeFrom(
+          from._internal_unlisted_app_icon());
+      break;
+    }
     case kAgentConnected: {
       _this->_internal_mutable_agent_connected()->::dsa::control::v1::AgentConnected::MergeFrom(
           from._internal_agent_connected());
@@ -111357,6 +111707,10 @@ Arena::CreateMaybeMessage< ::dsa::control::v1::InstalledApp >(Arena* arena) {
 template<> PROTOBUF_NOINLINE ::dsa::control::v1::UnlistedApp*
 Arena::CreateMaybeMessage< ::dsa::control::v1::UnlistedApp >(Arena* arena) {
   return Arena::CreateMessageInternal< ::dsa::control::v1::UnlistedApp >(arena);
+}
+template<> PROTOBUF_NOINLINE ::dsa::control::v1::UnlistedAppIcon*
+Arena::CreateMaybeMessage< ::dsa::control::v1::UnlistedAppIcon >(Arena* arena) {
+  return Arena::CreateMessageInternal< ::dsa::control::v1::UnlistedAppIcon >(arena);
 }
 template<> PROTOBUF_NOINLINE ::dsa::control::v1::NativeLibraries*
 Arena::CreateMaybeMessage< ::dsa::control::v1::NativeLibraries >(Arena* arena) {
