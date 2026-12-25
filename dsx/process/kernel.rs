@@ -146,7 +146,7 @@ impl Controls {
 
     /// Whether the process may still be asked.
     pub fn is_there(&self) -> bool {
-        !self.channel.is_closed()
+        !self.channel.closed()
     }
 
     /// Has `job` ask once those before it did, and does not wait for it. It is called once, also when

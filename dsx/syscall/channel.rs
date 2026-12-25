@@ -1215,11 +1215,6 @@ impl Channel {
         self.shared.wake(Side::Caller);
     }
 
-    /// Whether an end closed the channel.
-    pub fn is_closed(&self) -> bool {
-        self.slot().state.load(Ordering::SeqCst) == CLOSED
-    }
-
     fn asleep(&self, side: Side) -> &AtomicU32 {
         match side {
             Side::Kernel => &self.slot().kernel_asleep,
