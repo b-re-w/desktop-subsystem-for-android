@@ -302,6 +302,7 @@ pub(crate) fn token() -> Option<HANDLE> {
 mod tests {
     use super::super::open;
     use super::*;
+    use crate::link_listener::{Carries, LinkListener};
     use std::io::Write;
     use std::os::windows::io::{AsRawHandle, FromRawHandle};
     use std::path::{Path, PathBuf};
@@ -309,7 +310,9 @@ mod tests {
         EqualSid, TokenAppContainerSid, TokenCapabilities, GENERIC_MAPPING, PSECURITY_DESCRIPTOR,
         SID_AND_ATTRIBUTES, TOKEN_APPCONTAINER_INFORMATION, TOKEN_GROUPS,
     };
-    use windows_sys::Win32::Storage::FileSystem::{FILE_GENERIC_READ, FILE_GENERIC_WRITE};
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_READ_DATA, FILE_WRITE_DATA,
+    };
     use windows_sys::Win32::System::Pipes::CreatePipe;
     use windows_sys::Win32::System::Threading::{
         CreateProcessAsUserW, TerminateProcess, CREATE_SUSPENDED, DETACHED_PROCESS,
@@ -483,6 +486,24 @@ mod tests {
         let _ = kept.write_all(b"a\r\n");
         drop((input, kept));
         assert_eq!(started.wait().unwrap(), 0);
+    }
+
+    #[test]
+    fn x_fr2_a_pipe_for_the_kernels_process_is_closed_to_its_guest_processes() {
+        let made = Made::new("pipe");
+        let place = format!(r"\\.\pipe\{}", made.0);
+        let inside = made.1.sid().unwrap();
+        let _listener = LinkListener::bind(&place, Carries::Frames, Some(&inside)).unwrap();
+        let pipe = std::fs::File::options()
+            .read(true)
+            .write(true)
+            .open(&place)
+            .unwrap();
+        let may = made.may(
+            pipe.as_raw_handle().cast(),
+            [FILE_READ_DATA, FILE_WRITE_DATA],
+        );
+        assert_eq!(may, [[true, false]; 2]);
     }
 
     /// The capabilities in the token `token`.
