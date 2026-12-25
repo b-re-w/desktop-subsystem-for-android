@@ -229,7 +229,7 @@ const KICK_FROM_RTMIN: i32 = 4;
 /// filter it may make. Pages it does not touch take no memory.
 pub const SIGNAL_STACK: usize = crate::pass::HOST_THREAD_PAGES as usize * 4096;
 
-/// What a guest thread keeps, at the start of its signal stack, where the handler finds it.
+/// What a guest thread keeps, at the start of its handler's stack, where the handler finds it.
 struct State {
     channel: Channel,
     /// The calls narrowed on this thread.
@@ -256,13 +256,14 @@ struct State {
 ///
 /// # Safety
 ///
-/// The [`SIGNAL_STACK`] bytes from `stack_at` are mapped for reading and writing, with the two pages
-/// of [`CODE_AT`] as it says, and are this thread's own for as long as it runs.
+/// The [`SIGNAL_STACK`] bytes from `stack_at` are mapped for reading and writing, but for the pages
+/// that are as [`CODE_AT`] says, and are this thread's own for as long as it runs.
 pub unsafe fn enter(channel: Channel, stack_at: u64) -> After {
     let Some(process) = Process::get() else {
         return After::Lost("the process has no trap");
     };
-    let state = stack_at as *mut State;
+    let state_at = stack_at + cpu::STATE_AT;
+    let state = state_at as *mut State;
     // SAFETY: the caller's contract; the stack is page aligned and far larger than a State.
     unsafe {
         state.write(State {
@@ -276,7 +277,7 @@ pub unsafe fn enter(channel: Channel, stack_at: u64) -> After {
         });
     }
     let alternate = libc::stack_t {
-        ss_sp: stack_at as *mut libc::c_void,
+        ss_sp: state_at as *mut libc::c_void,
         ss_flags: 0,
         ss_size: cpu::HANDLER_STACK,
     };

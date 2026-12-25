@@ -13,6 +13,9 @@ pub(super) const THIS: Processor = Processor::X86_64;
 /// How many bytes of a guest thread's signal stack the host's kernel may put a frame in: all.
 pub(super) const HANDLER_STACK: usize = super::SIGNAL_STACK;
 
+/// Where in a thread's signal stack its [`super::State`] is: at the start.
+pub(super) const STATE_AT: u64 = 0;
+
 /// The host's pages of a thread hold no code: the processor steps the guest's where it is.
 pub const CODE_AT: Option<u64> = None;
 

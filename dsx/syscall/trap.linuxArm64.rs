@@ -25,21 +25,25 @@ pub(super) const OTHER_KIND: Request = Request::Exception {
 /// How many bytes of a guest thread's signal stack the host's kernel may put a frame in. Above
 /// them is the room a frame grows into when the guest's kernel gives the thread SVE registers and
 /// the host's kernel, which leaves them out where a thread has none in use, made it none.
-pub(super) const HANDLER_STACK: usize = SIGNAL_STACK - FRAME_GROWTH;
+pub(super) const HANDLER_STACK: usize = SIGNAL_STACK - STATE_AT as usize - FRAME_GROWTH;
 const FRAME_GROWTH: usize = 3 * 4096;
 const _: () = assert!(
     FPSIMD_RECORD + OTHERS_MOST + EXTRA_LEN + END_LEN + RECORDS_MOST - FPSIMD_RECORD + END_LEN
         <= RESERVED_LEN + FRAME_GROWTH
 );
 
-/// Where in a thread's signal stack two pages are that show one page of its channel's file, the
-/// second one: the first page may be run and not written, the one behind it may be written and not
-/// run. The guest's instructions that run out of their place are there, a thread's slot.
+/// Where in a thread's signal stack its [`super::State`] is, and the handler's stack from there on: the
+/// page before it is the one of [`CODE_AT`] that may be written.
+pub(super) const STATE_AT: u64 = 4096;
+
+/// Where in a thread's signal stack a page is that shows the second page of its channel's file and may
+/// be run and not written. The first page of the signal stack shows it too and may be written and not
+/// run: it is right behind the channel's, as in the file, so the two are one mapping. The guest's instructions that run out of their place are there, a thread's slot.
 ///
 /// Whoever writes there writes code that runs, the guest's own code too. The guest's kernel may have
 /// refused the program code that it wrote itself (SELinux' `execmem`); it is no boundary against
 /// one that does this.
-pub const CODE_AT: Option<u64> = Some(SLOT_AT);
+pub const CODE_AT: Option<u64> = Some(STATE_AT + SLOT_AT);
 
 /// What the trap has to know of the processor: nothing.
 pub(super) struct Host;
@@ -205,11 +209,11 @@ impl Kept {
 /// is far longer.
 const SLOT_AT: u64 = (std::mem::size_of::<super::State>() as u64).next_multiple_of(4096);
 
-/// Where the slot's page is mapped to be written, from where it runs.
-const WRITTEN_AT: u64 = 4096;
+/// How far before the place it runs at the slot is mapped to be written.
+const WRITTEN_BEFORE: u64 = STATE_AT + SLOT_AT;
 
 // The handler's stack is what is left, and has far more than it needs.
-const _: () = assert!((SLOT_AT + 2 * WRITTEN_AT) as usize + (128 << 10) <= HANDLER_STACK);
+const _: () = assert!(SLOT_AT as usize + 4096 + (128 << 10) <= HANDLER_STACK);
 
 /// Whether a thread at `at` runs an instruction of the guest's code in its slot, which is among
 /// the host's pages: what it raises is the guest's.
@@ -695,7 +699,7 @@ fn exception(
 
 /// Puts `instructions` into the slot at `slot` of the calling thread's own pages, ready to run.
 fn fill_slot(slot: u64, instructions: [u32; SLOT]) {
-    let written = slot + WRITTEN_AT;
+    let written = slot - WRITTEN_BEFORE;
     // SAFETY: the page at `written` is the thread's own, may be written and shows the slot's
     // ([`CODE_AT`]). The slot starts at a line of the caches, which is at least 16 bytes long, so one
     // line holds it: it is written back to where instructions are read from, and what was read from

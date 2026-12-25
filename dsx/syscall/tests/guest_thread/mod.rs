@@ -41,7 +41,7 @@ fn map(at: u64, len: usize, protection: libc::c_int, file: libc::c_int, from: u6
 /// Takes the thread's pages away.
 #[allow(dead_code)] // Only a test of a thread's end does.
 pub fn unmap() {
-    let code = CODE_AT.map_or(0, |code| code as usize + 2 * 4096);
+    let code = CODE_AT.map_or(0, |code| code as usize + 4096);
     let stack = SIGNAL_STACK.max(code);
     // SAFETY: the pages that `ringing` mapped, which nothing else of the test uses.
     assert_eq!(
@@ -61,12 +61,13 @@ impl GuestThread {
     pub fn ringing(channel: &Channel, bell: Option<libc::c_int>) -> Self {
         let file = channel.handles()[0] as libc::c_int;
         let both = libc::PROT_READ | libc::PROT_WRITE;
-        map(CHANNEL_AT, LEN, both, file, 0);
         map(SIGNAL_STACK_AT, SIGNAL_STACK, both, -1, 0);
+        // Where a thread has code of its own, the page to write it is behind the channel's.
+        let shown = LEN + if CODE_AT.is_some() { 4096 } else { 0 };
+        map(CHANNEL_AT, shown, both, file, 0);
         if let Some(code) = CODE_AT {
             let run = libc::PROT_READ | libc::PROT_EXEC;
             map(SIGNAL_STACK_AT + code, 4096, run, file, LEN as u64);
-            map(SIGNAL_STACK_AT + code + 4096, 4096, both, file, LEN as u64);
         }
         let own_from = trap::own_descriptors().unwrap();
         let program = pass::filter(&List::first(), Processor::this().unwrap(), own_from).unwrap();

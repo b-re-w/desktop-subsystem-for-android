@@ -444,6 +444,11 @@ pub(crate) struct Leader {
     rang: AtomicBool,
 }
 
+/// How much of a thread's part of the channels' file is behind its channel: the page of its own code,
+/// where it has one ([`CODE_AT`]).
+const CODE: u64 = if CODE_AT.is_some() { PAGE } else { 0 };
+const _: () = assert!(THREAD_SIGNAL_STACK == THREAD_CHANNEL + CHANNEL);
+
 /// What is told of a guest thread that was being made: its id, or why there is none.
 pub(crate) type Made = Box<dyn FnOnce(Result<u32>) + Send>;
 
@@ -689,11 +694,10 @@ impl Leader {
             let file = Some((self.own_from + CHANNELS, channel + from));
             show(at, len, protection, libc::MAP_SHARED, file)
         };
-        map(part(at + THREAD_CHANNEL, CHANNEL, BOTH, 0))?;
+        // With the page of the thread's code to write, which is behind it here as in the file.
+        map(part(at + THREAD_CHANNEL, CHANNEL + CODE, BOTH, 0))?;
         if let Some(code) = CODE_AT {
-            // The same page of the file twice: to run, and to write.
             map(part(stacks + code, PAGE, RUN, CHANNEL))?;
-            map(part(stacks + code + PAGE, PAGE, BOTH, CHANNEL))?;
         }
         let flags = libc::CLONE_VM
             | libc::CLONE_FS
@@ -1069,7 +1073,11 @@ mod tests {
             let made = told.try_recv().expect("it is told of by then");
             // The page of the channel, which is the second it maps.
             let why = made.unwrap_err().to_string();
-            let page = format!("mmap({:#x}, 0x1000, 0x3, ", at + THREAD_CHANNEL);
+            let page = format!(
+                "mmap({:#x}, {:#x}, 0x3, ",
+                at + THREAD_CHANNEL,
+                CHANNEL + CODE
+            );
             assert!(why.contains(&page), "{why}");
         };
         fails(&|| {

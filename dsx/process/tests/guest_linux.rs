@@ -1780,25 +1780,24 @@ fn threads_program() -> Vec<u8> {
 fn nfr5_what_the_host_has_for_a_thread_goes_after_its_end() {
     use dsx_process::layout::THREAD_PAGES;
     while_runs("guest-threads", &threads_program(), &[], |guest| {
-        // Every guest thread has its channel's page, and on ARM64 the page of its code to write.
-        let each = 1 + usize::from(dsx_syscall::trap::CODE_AT.is_some());
+        // Every guest thread has one: its channel's page, on ARM64 with the page to write its code.
         let channels = || {
             let mut found = maps(guest);
             found.retain(|it| it.shared && it.writable && it.name.contains("memfd:channel"));
             found
         };
         let since = std::time::Instant::now();
-        while channels().len() > 2 * each && since.elapsed() < Duration::from_secs(20) {
+        while channels().len() > 2 && since.elapsed() < Duration::from_secs(20) {
             std::thread::sleep(Duration::from_millis(10));
         }
         let channels = channels();
         println!("the channels of the two threads: {channels:#x?}");
         assert_eq!(
             channels.len(),
-            2 * each,
+            2,
             "what threads had that ended is there still"
         );
-        let apart = channels[each].from - channels[0].from;
+        let apart = channels[1].from - channels[0].from;
         let every = u64::from(THREADS) * THREAD_PAGES * 4096;
         assert!(
             apart < every / 2,
