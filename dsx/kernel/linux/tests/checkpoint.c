@@ -18,6 +18,10 @@
  *  5. The same, as the kernel ended before it was told: what was kept is there, and the ext4 has the
  *     checkpoint's mark.
  *
+ * First a file's pages are made zeros while the ext4 takes no change, so that has to wait. Who reads the
+ * file, or changes what the ext4 has no part in, does not wait with it. The same of the first change after a
+ * checkpoint began, which waits until the ext4 has the checkpoint's mark.
+ *
  * Given a word after its own name, it is on a volume of the host that has little left for the guest, and
  * first checks that what a file lets go of can be written again at once, though the host has it back only
  * once the ext4's disk has that: a large file is removed and another one written, again and again, and
@@ -25,8 +29,15 @@
  * waits for ever, and what was written is there. Before that, a file that was never synced is cut: it
  * counts for no more than what is left of it, and what it is given later is counted anew.
  *
+ * What a file was given is still its own after the file system is mounted again, and after it went back to
+ * what it was before a checkpoint. The first time it runs there it says that files were given room, and waits
+ * for the host to end the kernel. The next time it finds these files, and that their room is theirs.
+ *
  * Then it takes all of it while the checkpoint lasts. A change of what a file holds is told that there is
  * no room then, and is not made; a file is removed all the same, and everything goes back.
+ *
+ * Without such a word, it first has a FUSE file system pass on a file of /data, as Android's media
+ * provider does with each file of the shared storage.
  *
  * It uses no library (cost.c says how it is built). It ends with status 7, or says the line of this file
  * that failed and ends with 1. A kernel without dm-bow has nothing to check: it says nothing then.
@@ -39,6 +50,7 @@ typedef unsigned int half;
 #define ANSWER 7
 #define AT_CWD (-100)
 #define READ_WRITE 2
+#define ONLY_WHERE 0x200000	/* O_PATH */
 #define MADE 0100
 #define EMPTIED 01000
 #define ENOENT 2
@@ -50,15 +62,20 @@ typedef unsigned int half;
 #define DEVICE 0020600
 #define DATA_DISK 0x10302	/* 259:2 */
 #define DM_CONTROL 0xaec	/* 10:236 */
+#define FUSE_DEVICE 0xae5	/* 10:229 */
 #define PUNCH_HOLE 3		/* and FALLOC_FL_KEEP_SIZE */
 #define ZERO_RANGE 17		/* the same */
 #define REMOUNT 32
 #define BLKGETSIZE64 0x80081272
 #define FITRIM 0xc0185879
+#define FIFREEZE 0xc0045877
+#define FITHAW 0xc0045878
 #define DM_DEV_CREATE 0xc138fd03
 #define DM_DEV_REMOVE 0xc138fd04
 #define DM_DEV_RESUME 0xc138fd06	/* DM_DEV_SUSPEND, without the flag to suspend */
 #define DM_TABLE_LOAD 0xc138fd09
+#define FUSE_DEV_IOC_BACKING_OPEN 0x4010e501
+#define FUSE_DEV_IOC_BACKING_CLOSE 0x4004e502
 #define BOW_MAGIC 0x00574f42
 #define SIGKILL 9
 #define SIGCHLD 17
@@ -68,7 +85,8 @@ typedef unsigned int half;
 enum { READ = 0, WRITE = 1, CLOSE = 3, LSEEK = 8, MMAP = 9, MUNMAP = 11, IOCTL = 16, PREAD = 17,
        PWRITE = 18, MSYNC = 26, FSYNC = 74, FTRUNCATE = 77, FSTAT = 5, SYNC = 162, MOUNT = 165, UMOUNT = 166,
        EXIT_ALL = 231, OPENAT = 257, MKDIRAT = 258, MKNODAT = 259, UNLINKAT = 263, FALLOCATE = 285,
-       RENAMEAT = 316, STATFS = 137, CLONE = 56, WAIT = 61, KILL = 62 };
+       RENAMEAT = 316, STATFS = 137, CLONE = 56, WAIT = 61, KILL = 62, SETRESUID = 117, CLOCK_GETTIME = 228,
+       YIELD = 24 };
 
 static long call(long number, long a, long b, long c, long d, long e, long f)
 {
@@ -97,7 +115,8 @@ __asm__(
 enum { MKNODAT = 33, MKDIRAT = 34, UNLINKAT = 35, IOCTL = 29, UMOUNT = 39, MOUNT = 40, FTRUNCATE = 46,
        FALLOCATE = 47, OPENAT = 56, CLOSE = 57, LSEEK = 62, READ = 63, WRITE = 64, PREAD = 67,
        PWRITE = 68, SYNC = 81, FSYNC = 82, FSTAT = 80, EXIT_ALL = 94, MUNMAP = 215, MMAP = 222, MSYNC = 227,
-       RENAMEAT = 276, STATFS = 43, CLONE = 220, WAIT = 260, KILL = 129 };
+       RENAMEAT = 276, STATFS = 43, CLONE = 220, WAIT = 260, KILL = 129,
+       SETRESUID = 147, CLOCK_GETTIME = 113, YIELD = 124 };
 
 static long call(long number, long a, long b, long c, long d, long e, long f)
 {
@@ -231,9 +250,10 @@ static long remove(const char *path)
 	return call(UNLINKAT, AT_CWD, (long)path, 0, 0, 0, 0);
 }
 
+/* It is not opened: to open a name of the kind that .dsx-given has waits for another who does. */
 static int there(const char *path)
 {
-	long file = open_file(path, 0);
+	long file = open_file(path, ONLY_WHERE);
 
 	if (file == -ENOENT)
 		return 0;
@@ -455,9 +475,15 @@ static long mount_data(void)
 		    (long)"contents=shared/contents", 0);
 }
 
+/*
+ * As Android mounts it. Without noinit_itable the ext4 makes the inode tables of its groups zeros at a time of
+ * its own, up to seconds after the mount. dm-bow has no call for zeros, so they would be written, and
+ * what was there kept: 16 MiB of the host's volume for each group, which no file of /data has.
+ */
 static void mount_both(const char *disk)
 {
-	MUST(call(MOUNT, (long)disk, (long)"/meta_root", (long)"ext4", 0, (long)"discard", 0));
+	MUST(call(MOUNT, (long)disk, (long)"/meta_root", (long)"ext4", 0,
+		  (long)"discard,noinit_itable", 0));
 	MUST(mount_data());
 }
 
@@ -630,15 +656,123 @@ static void put_kept(void)
 
 /* -------- the runs -------- */
 
+static void write_all(long file, word at, word end)
+{
+	memset(bytes, CHANGED, sizeof(bytes));
+	while (at < end) {
+		word one = end - at < sizeof(bytes) ? end - at : sizeof(bytes);
+
+		write_at(file, at, one);
+		at += one;
+	}
+}
+
+/* Whether what `file` holds from `at` on is all as it was written. */
+static int all_changed(long file, word at)
+{
+	long got;
+
+	while ((got = MUST(call(PREAD, file, (long)bytes, sizeof(bytes), (long)at, 0, 0))) > 0) {
+		word i;
+
+		for (i = 0; i < (word)got; i++)
+			if (bytes[i] != CHANGED)
+				return 0;
+		at += (word)got;
+	}
+	return 1;
+}
+
+/* -------- what waits for the ext4 -------- */
+
+#define HELD "/data/cp-held"
+#define HELD_SIZE (16 * PAGE)
+
+/* Whether the process `process` waits in the kernel for something that no signal ends. */
+static int waits(long process)
+{
+	char path[32] = "/proc/", *end = path + 6;
+	char stat[128];
+	long file, length;
+
+	put_number(end, (word)process);
+	while (*end)
+		end++;
+	memcpy(end, "/stat", 6);
+	file = MUST(open_file(path, 0));
+	length = MUST(call(READ, file, (long)stat, sizeof(stat), 0, 0, 0));
+	close_file(file);
+	/* Its number, its name in brackets, and then this. */
+	while (length > 0 && stat[length - 1] != ')')
+		length--;
+	/* It did not end: then it waited for nothing. */
+	CHECK(length > 0 && stat[length + 1] != 'Z');
+	return stat[length + 1] == 'D';
+}
+
+/*
+ * The ext4 is frozen, and another process changes `file` in the way `mode` says. That has to wait for the
+ * ext4 before anything of the file is changed. What the file holds is read meanwhile. If it were locked for as
+ * long, this process would wait for it, and never let the ext4 go on.
+ */
+static long change_frozen(long ext4, long file, long mode, word at, word length)
+{
+	long other;
+
+	MUST(call(IOCTL, ext4, FIFREEZE, 0, 0, 0, 0));
+	other = MUST(call(CLONE, SIGCHLD, 0, 0, 0, 0, 0));
+	if (!other) {
+		MUST(call(FALLOCATE, file, mode, (long)at, (long)length, 0, 0));
+		leave(0);
+	}
+	while (!waits(other))
+		call(YIELD, 0, 0, 0, 0, 0, 0);
+	CHECK(all_changed(file, 0));
+	return other;
+}
+
+/* The ext4 goes on, and so does the process `other`, to its end. */
+static void thaw(long ext4, long other)
+{
+	int status = 0;
+
+	MUST(call(IOCTL, ext4, FITHAW, 0, 0, 0, 0));
+	CHECK(call(WAIT, other, (long)&status, 0, 0, 0, 0) == other && status == 0);
+}
+
+/* Whether the page at `at` has zeros in its first `zeros` bytes, and then what was written. */
+static int starts_zero(long file, word at, word zeros)
+{
+	word i;
+
+	CHECK(call(PREAD, file, (long)bytes, PAGE, (long)at, 0, 0) == (long)PAGE);
+	for (i = 0; i < PAGE; i++)
+		if (bytes[i] != (i < zeros ? 0 : CHANGED))
+			return 0;
+	return 1;
+}
+
 static void run(void)
 {
-	long file;
+	long file, ext4, other;
 
 	make_files();
+	file = MUST(open_file(HELD, READ_WRITE | MADE | EMPTIED));
+	write_all(file, 0, HELD_SIZE);
+	done_with(file);
 
 	/* 1. */
 	begin_checkpoint();
 	CHECK(!there(KEPT));
+	/* The first change has the ext4 marked before it. */
+	file = MUST(open_file(HELD, READ_WRITE));
+	ext4 = MUST(open_file("/meta_root", 0));
+	other = change_frozen(ext4, file, PUNCH_HOLE, PAGE, 100);
+	thaw(ext4, other);
+	CHECK(starts_zero(file, PAGE, 100));
+	close_file(ext4);
+	done_with(file);
+	CHECK(there(KEPT));
 	change_files();
 	check_changed();
 	CHECK(there(KEPT));
@@ -652,6 +786,10 @@ static void run(void)
 	mount_both("/cp-disk");
 	check_before();
 	CHECK(!there(KEPT));
+	file = MUST(open_file(HELD, READ_WRITE));
+	CHECK(all_changed(file, 0));
+	done_with(file);
+	MUST(remove(HELD));
 
 	/* 2. */
 	begin_checkpoint();
@@ -711,6 +849,82 @@ static void run(void)
 	CHECK(!there(KEPT));
 }
 
+/* -------- a file of /data that FUSE passes on -------- */
+
+#define PASSED "/data/cp-passed"
+
+/* What the kernel asks a file system's program first, and the start of any answer. */
+struct fuse_in {
+	half length, opcode;
+	word unique, node;
+	half uid, gid, pid, more;
+	half major, minor;
+};
+struct fuse_init {
+	half length;
+	int error;
+	word unique;
+	half major, minor, readahead, flags;
+	unsigned short background, congested;
+	half write_most, time_step;
+	unsigned short pages_most, map_alignment;
+	half flags2, stack_depth, unused[6];
+};
+
+/*
+ * The media provider tells the kernel that its file system lies on no more than one other, and then has
+ * it take each file that an app opens under /sdcard: its reads and writes go to the file of /data
+ * without the media provider. A file system that lies on others itself may not be what is passed on.
+ */
+static void run_under_fuse(void)
+{
+	static char options[64] = "rootmode=40000,user_id=0,group_id=0,fd=";
+	struct { int file; half flags; word padding; } passed = { 0, 0, 0 };
+	struct fuse_in *asked = (void *)bytes;
+	struct fuse_init answer;
+	word end = 0;
+	long device, file, id;
+	half number;
+
+	MUST(call(MKNODAT, AT_CWD, (long)"/cp-fuse", DEVICE, FUSE_DEVICE, 0, 0));
+	MUST(call(MKDIRAT, AT_CWD, (long)"/cp-sdcard", 0755, 0, 0, 0));
+	device = MUST(open_file("/cp-fuse", READ_WRITE));
+	while (options[end])
+		end++;
+	put_number(options + end, (word)device);
+	MUST(call(MOUNT, (long)"cp-fuse", (long)"/cp-sdcard", (long)"fuse", 0, (long)options, 0));
+
+	/* FUSE_INIT is the first thing it is asked. */
+	CHECK(call(READ, device, (long)bytes, sizeof(bytes), 0, 0, 0) >= (long)sizeof(*asked));
+	CHECK(asked->opcode == 26 && asked->major == 7);
+	memset(&answer, 0, sizeof(answer));
+	answer.length = sizeof(answer);
+	answer.unique = asked->unique;
+	answer.major = 7;
+	answer.minor = asked->minor;
+	answer.flags = 1U << 30;	/* FUSE_INIT_EXT: there is more in flags2 */
+	answer.write_most = PAGE;
+	answer.time_step = 1;
+	answer.flags2 = 1U << 5;	/* FUSE_PASSTHROUGH */
+	answer.stack_depth = 1;
+	CHECK(call(WRITE, device, (long)&answer, sizeof(answer), 0, 0, 0) == (long)sizeof(answer));
+
+	file = MUST(open_file(PASSED, READ_WRITE | MADE | EMPTIED));
+	passed.file = (int)file;
+	id = MUST(call(IOCTL, device, FUSE_DEV_IOC_BACKING_OPEN, (long)&passed, 0, 0, 0));
+	CHECK(id > 0);
+	number = (half)id;
+	MUST(call(IOCTL, device, FUSE_DEV_IOC_BACKING_CLOSE, (long)&number, 0, 0, 0));
+	close_file(file);
+	MUST(remove(PASSED));
+
+	close_file(device);
+	MUST(call(UMOUNT, (long)"/cp-sdcard", 0, 0, 0, 0, 0));
+	MUST(call(UNLINKAT, AT_CWD, (long)"/cp-sdcard", 0x200, 0, 0, 0));	/* AT_REMOVEDIR */
+	MUST(remove("/cp-fuse"));
+	say("init: a file of /data can be passed on by FUSE, as those of the shared storage are\n");
+}
+
 /* How many pages are free where `path` is: of /data what the guest may take, of /host all there is. */
 static word free_at(const char *path)
 {
@@ -734,35 +948,10 @@ static word free_pages(void)
 /* What the ext4 and the host write beside the files meanwhile, and what the other process has. */
 #define SLACK (3UL << 20)
 #define OTHERS (16 * PAGE)
+/* What a host may give and take back at once. */
+#define PIECE (16 * PAGE)
 
 /* Writes the bytes from `at` up to `end` of `file`, each write of which has to do all it is asked. */
-static void write_all(long file, word at, word end)
-{
-	memset(bytes, CHANGED, sizeof(bytes));
-	while (at < end) {
-		word one = end - at < sizeof(bytes) ? end - at : sizeof(bytes);
-
-		write_at(file, at, one);
-		at += one;
-	}
-}
-
-/* Whether what `file` holds from `at` on is all as it was written. */
-static int all_changed(long file, word at)
-{
-	long got;
-
-	while ((got = MUST(call(PREAD, file, (long)bytes, sizeof(bytes), (long)at, 0, 0))) > 0) {
-		word i;
-
-		for (i = 0; i < (word)got; i++)
-			if (bytes[i] != CHANGED)
-				return 0;
-		at += (word)got;
-	}
-	return 1;
-}
-
 /* The other process: it writes the start of the file that is cut, until it is ended. */
 static void write_shared(void)
 {
@@ -916,10 +1105,400 @@ static void run_again(void)
 	say("init: what files of /data let go of was written again at once on a full volume\n");
 }
 
+/* A user that is not the system. */
+#define USER 2000
+
+/*
+ * What the ext4 keeps for the system is not a user's, who is told of so much less. And what a file was
+ * given and has not written yet is no other file's: the host's volume has it free all the while.
+ */
+static void run_given(void)
+{
+	word about[32], had, user, length, host;
+	int status = 0;
+	long file, other, child;
+
+	call(SYNC, 0, 0, 0, 0, 0, 0);
+	MUST(call(STATFS, (long)"/data", (long)about, 0, 0, 0, 0));
+	had = about[3] * PAGE;
+	user = about[4] * PAGE;
+	CHECK(user < had && had / 2 > 4 * SLACK && had < FILL_MOST);
+	file = MUST(open_file(AGAIN, READ_WRITE | MADE | EMPTIED));
+	other = MUST(open_file(SHARED, READ_WRITE | MADE | EMPTIED));
+
+	child = MUST(call(CLONE, SIGCHLD, 0, 0, 0, 0, 0));
+	if (!child) {
+		MUST(call(SETRESUID, USER, USER, USER, 0, 0, 0));
+		/* Into what is kept, and not past what is free. */
+		length = (user + (had - user) / 2) & ~(PAGE - 1);
+		CHECK(call(FALLOCATE, file, 0, 0, (long)length, 0, 0) == -ENOSPC);
+		CHECK(write_most(file, length) < user + SLACK);
+		if (user > 2 * SLACK) {
+			MUST(call(FTRUNCATE, file, 0, 0, 0, 0, 0));
+			MUST(call(FALLOCATE, file, 0, 0, (long)(user - SLACK), 0, 0));
+		}
+		leave(ANSWER);
+	}
+	CHECK(call(WAIT, child, (long)&status, 0, 0, 0, 0) == child && status == ANSWER << 8);
+	MUST(call(FTRUNCATE, file, 0, 0, 0, 0, 0));
+	call(SYNC, 0, 0, 0, 0, 0, 0);
+
+	/* The system is given nearly all there is, which the host's volume still has. */
+	host = free_at("/host") * PAGE;
+	length = (had - SLACK) & ~(PAGE - 1);
+	MUST(call(FALLOCATE, file, 0, 0, (long)length, 0, 0));
+	CHECK(free_at("/host") * PAGE + SLACK > host);
+	CHECK(free_pages() * PAGE < 2 * SLACK);
+	/* So nobody is given it again, and the file is refused none of it. */
+	CHECK(call(FALLOCATE, other, 0, 0, (long)(had / 2), 0, 0) == -ENOSPC);
+	CHECK(write_most(other, had / 2) < 2 * SLACK);
+	write_all(file, 0, length);
+	CHECK(all_changed(file, 0));
+	CHECK(free_at("/host") * PAGE + 2 * SLACK > KEEPS);
+	MUST(call(FTRUNCATE, other, 0, 0, 0, 0, 0));
+	call(SYNC, 0, 0, 0, 0, 0, 0);
+
+	/* What is made zeros is still the file's. The part that is let go of is not. */
+	MUST(call(FALLOCATE, file, ZERO_RANGE, 0, (long)length, 0, 0));
+	CHECK(call(FALLOCATE, other, 0, 0, (long)(had / 2), 0, 0) == -ENOSPC);
+	MUST(call(FALLOCATE, file, PUNCH_HOLE, 0, (long)(had / 2 & ~(PAGE - 1)), 0, 0));
+	MUST(call(FALLOCATE, other, 0, 0, (long)(had / 2 - 2 * SLACK), 0, 0));
+	/* So is what was given past the end of a file, once it is cut there. */
+	MUST(call(FTRUNCATE, file, 0, 0, 0, 0, 0));
+	MUST(call(FTRUNCATE, other, 0, 0, 0, 0, 0));
+	MUST(call(FALLOCATE, file, 1, 0, (long)length, 0, 0));
+	CHECK(call(FALLOCATE, other, 0, 0, (long)(had / 2), 0, 0) == -ENOSPC);
+	MUST(call(FTRUNCATE, file, 0, 0, 0, 0, 0));
+	MUST(call(FALLOCATE, other, 0, 0, (long)length, 0, 0));
+	/* A file that is removed takes what it was given along. */
+	close_file(other);
+	close_file(file);
+	CHECK(free_pages() * PAGE < 2 * SLACK);
+	MUST(remove(SHARED));
+	MUST(remove(AGAIN));
+	call(SYNC, 0, 0, 0, 0, 0, 0);
+	length = free_pages() * PAGE;
+	CHECK(length < had + SLACK && had < length + SLACK);
+	say("init: what a file of /data was given room for was its own, and what is kept was the system's\n");
+}
+
+/* -------- a file that is cut and written again -------- */
+
+/* What programs do with their settings and logs, so often and with so many bytes here. */
+#define REWRITES 300
+#define REWRITTEN PIECE
+
+static word microseconds(void)
+{
+	word now[2];
+
+	MUST(call(CLOCK_GETTIME, 1, (long)now, 0, 0, 0, 0));
+	return now[0] * 1000000 + now[1] / 1000;
+}
+
+#define CALLS "/proc/hosted_data_calls"
+
+/* Whether a line of `text` has `what` after `after`. */
+static int has_word(const char *text, const char *after, const char *what)
+{
+	const char *next = after;
+
+	for (; *text; text++) {
+		word i;
+
+		if (*text == '\n')
+			next = after;
+		for (i = 0; next[i] && text[i] == next[i]; i++)
+			;
+		if (!next[i] && next == what)
+			return 1;
+		if (!next[i])
+			next = what;
+	}
+	return 0;
+}
+
+/* Does it for the part `part` of what the kernel counts, if it does, and says how long it took. */
+static word rewrite(long calls, word part, word most)
+{
+	char digit = (char)('0' + part);
+	word began, times, took;
+	long file;
+
+	if (calls >= 0)
+		MUST(call(WRITE, calls, (long)&digit, 1, 0, 0, 0));
+	began = microseconds();
+	for (times = 0; times < most; times++) {
+		file = MUST(open_file(AGAIN, READ_WRITE | MADE | EMPTIED));
+		write_all(file, 0, REWRITTEN);
+		if (part % 2)
+			MUST(call(FSYNC, file, 0, 0, 0, 0, 0));
+		close_file(file);
+	}
+	took = microseconds() - began;
+	/* What is still under way is this part's. */
+	call(SYNC, 0, 0, 0, 0, 0, 0);
+	if (calls >= 0)
+		MUST(call(WRITE, calls, (long)"-", 1, 0, 0, 0));
+	return took;
+}
+
+/*
+ * Says how long it takes, and how long when each is on the disk before the next. The first is to wait for
+ * no disk, so on one that takes long to have things it is much the shorter.
+ *
+ * A kernel that counts what it costs the host can also have each wait for ext4's journal after the cut, as
+ * all once did. It is done in both ways in turn then, on the same disk, and what each cost is said.
+ */
+static void run_rewrites(void)
+{
+	/* Whichever way comes first in one turn is the second in the next. */
+	static const word ways[] = { 0, 1, 1, 0, 0, 1 };
+	word took[4] = {}, turn, turns = sizeof(ways) / sizeof(*ways), synced;
+	long calls = open_file(CALLS, READ_WRITE), file, length;
+
+	if (calls != -ENOENT)
+		MUST(calls);
+	/* What earlier files let go of is done with. */
+	call(SYNC, 0, 0, 0, 0, 0, 0);
+	for (turn = 0; turn < turns; turn++) {
+		word way = ways[turn] * 2;
+
+		if (way && calls < 0)
+			continue;
+		for (synced = 0; synced < 2; synced++)
+			took[way + synced] += rewrite(calls, way + synced, REWRITES * 2 / turns);
+	}
+	file = MUST(open_file(AGAIN, READ_WRITE));
+	CHECK(all_changed(file, 0));
+	close_file(file);
+	MUST(remove(AGAIN));
+	call(SYNC, 0, 0, 0, 0, 0, 0);
+	say_number("init: a file of /data was cut and written again, times: ", REWRITES);
+	say_number(", microseconds: ", took[0]);
+	say_number(", and with each on the disk: ", took[1]);
+	say("\n");
+	if (calls < 0)
+		return;
+	say_number("init: the same with a wait for the journal after each cut, microseconds: ", took[2]);
+	say_number(", and with each on the disk: ", took[3]);
+	say("\ninit: what that cost the host, 0 and 1 without that wait, 2 and 3 with it, 1 and 3 on the disk:\n");
+	while ((length = MUST(call(READ, calls, (long)bytes, sizeof(bytes) - 1, 0, 0, 0))) > 0) {
+		MUST(call(WRITE, 1, (long)bytes, length, 0, 0, 0));
+		bytes[length] = 0;
+		/* The host's files are cut with these: a write to what was cleared waits on some computers. */
+		CHECK(!has_word((char *)bytes, "files:", " clear "));
+	}
+	close_file(calls);
+}
+
+/* -------- what was given, when the kernel starts again -------- */
+
+/*
+ * A file that was given room. One of which each host's piece has a page of data, and zeros after it, which
+ * were written. One whose pages were written in memory, and never got to the host. And one that is cut and
+ * grows again, over and over, so the end comes at times while the ext4's disk has its blocks from before
+ * the cut, and the host has let go of what they held.
+ */
+#define LEFT "/data/cp-left"
+#define SPOTS "/data/cp-spots"
+#define BEHIND "/data/cp-behind"
+#define REWRITE "/data/cp-rewrite"
+#define LEFT_SIZE (6UL << 20)
+#define SPOTS_SIZE (5UL << 20)
+#define BEHIND_SIZE (4UL << 20)
+#define REWRITE_SIZE (4UL << 20)
+static void leave_given(void)
+{
+	word had, at;
+	char *pages;
+	long file;
+
+	call(SYNC, 0, 0, 0, 0, 0, 0);
+	CHECK(free_pages() * PAGE > LEFT_SIZE + SPOTS_SIZE + BEHIND_SIZE + REWRITE_SIZE + SLACK);
+	file = MUST(open_file(SPOTS, READ_WRITE | MADE | EMPTIED));
+	memset(bytes, 0, PIECE);
+	memset(bytes, CHANGED, PAGE);
+	for (at = 0; at < SPOTS_SIZE; at += PIECE)
+		write_at(file, at, PIECE);
+	done_with(file);
+	file = MUST(open_file(LEFT, READ_WRITE | MADE | EMPTIED));
+	MUST(call(FALLOCATE, file, 0, 0, LEFT_SIZE, 0, 0));
+	done_with(file);
+	call(SYNC, 0, 0, 0, 0, 0, 0);
+
+	file = MUST(open_file(BEHIND, READ_WRITE | MADE | EMPTIED));
+	MUST(call(FTRUNCATE, file, BEHIND_SIZE, 0, 0, 0, 0));
+	pages = (char *)MUST(call(MMAP, 0, BEHIND_SIZE, 3, 1, file, 0));
+	for (at = 0; at < BEHIND_SIZE; at += PAGE)
+		*(volatile char *)(pages + at) = CHANGED;
+
+	/* The host may let go of the zeros beside each page that goes. They are the file's still. */
+	had = free_pages() * PAGE;
+	file = MUST(open_file(SPOTS, READ_WRITE));
+	for (at = 0; at < SPOTS_SIZE; at += PIECE)
+		MUST(call(FALLOCATE, file, PUNCH_HOLE, (long)at, PAGE, 0, 0));
+	CHECK(free_pages() * PAGE < had + SPOTS_SIZE / 16 + SLACK);
+	file = MUST(open_file(REWRITE, READ_WRITE | MADE | EMPTIED));
+	/* The host may end the kernel before the first sync below, and the file is looked for after that. */
+	MUST(call(FSYNC, file, 0, 0, 0, 0, 0));
+	say("init: files of /data were given room, and the host ends the kernel\n");
+	for (;;) {
+		write_all(file, 0, REWRITE_SIZE);
+		MUST(call(FSYNC, file, 0, 0, 0, 0, 0));
+		MUST(call(FTRUNCATE, file, 0, 0, 0, 0, 0));
+		write_all(file, REWRITE_SIZE - PAGE, REWRITE_SIZE);
+	}
+}
+
+/* The files are there since a kernel that was ended. */
+static void run_left(void)
+{
+	long left, spots, behind, rewrite, other, put;
+	char *pages;
+	word at, had;
+
+	had = free_pages() * PAGE;
+	other = MUST(open_file(SHARED, READ_WRITE | MADE | EMPTIED));
+	CHECK(call(FALLOCATE, other, 0, 0, (long)(had + LEFT_SIZE / 2), 0, 0) == -ENOSPC);
+	/* Another file takes all it is let have. Those that were given room before are refused none of it. */
+	CHECK(write_most(other, FILL_MOST) < had + SLACK);
+	left = MUST(open_file(LEFT, READ_WRITE));
+	write_all(left, 0, LEFT_SIZE);
+	CHECK(all_changed(left, 0));
+	spots = MUST(open_file(SPOTS, READ_WRITE));
+	for (at = 0; at < SPOTS_SIZE; at += PIECE)
+		write_all(spots, at + PAGE, at + PIECE);
+	/*
+	 * Nobody was given room for the last file. A page of it is written, or whoever writes it is told that
+	 * there is no room, which a call that writes there says.
+	 */
+	behind = MUST(open_file(BEHIND, READ_WRITE));
+	pages = (char *)MUST(call(MMAP, 0, BEHIND_SIZE, 3, 1, behind, 0));
+	for (at = 0; at < BEHIND_SIZE; at += PAGE) {
+		put = call(PREAD, left, (long)pages + (long)at, 1, 0, 0, 0);
+		CHECK(put == 1 || put == -EFAULT);
+	}
+	MUST(call(MSYNC, (long)pages, BEHIND_SIZE, 4, 0, 0, 0));
+	MUST(call(MUNMAP, (long)pages, BEHIND_SIZE, 0, 0, 0, 0));
+	/*
+	 * So it is for the one that was cut: it is written where it has room, and is told where it has none. It
+	 * holds what was written or zeros, and nothing else.
+	 */
+	rewrite = MUST(open_file(REWRITE, READ_WRITE));
+	for (at = 0; (put = MUST(call(PREAD, rewrite, (long)bytes, PAGE, (long)at, 0, 0))) > 0; at += PAGE) {
+		word i;
+
+		for (i = 0; i < (word)put; i++)
+			CHECK(bytes[i] == CHANGED || !bytes[i]);
+	}
+	memset(bytes, CHANGED, PAGE);
+	for (at = 0; at < REWRITE_SIZE; at += PAGE) {
+		put = call(PWRITE, rewrite, (long)bytes, PAGE, (long)at, 0, 0);
+		CHECK(put == (long)PAGE || put == -ENOSPC);
+	}
+	call(SYNC, 0, 0, 0, 0, 0, 0);
+	/* All of it is on the host's volume now, and the host has its part. */
+	CHECK(free_at("/host") * PAGE + SLACK > KEEPS);
+	close_file(left);
+	close_file(spots);
+	close_file(behind);
+	close_file(rewrite);
+	close_file(other);
+	MUST(remove(LEFT));
+	MUST(remove(SPOTS));
+	MUST(remove(BEHIND));
+	MUST(remove(REWRITE));
+	MUST(remove(SHARED));
+	call(SYNC, 0, 0, 0, 0, 0, 0);
+	say("init: what files of /data were given was theirs after the host ended the kernel\n");
+}
+
+/* The name that the ext4 has for `file` while it has room it did not write to. */
+static void name_of(long file, char *name)
+{
+	static const char folder[] = "/meta_root/.dsx-given/";
+	word about[32], number, digits = 1;
+
+	MUST(call(FSTAT, file, (long)about, 0, 0, 0, 0));
+	number = about[1];
+	memcpy(name, folder, sizeof(folder) - 1);
+	name += sizeof(folder) - 1;
+	while (digits < 16 && number >> 4 * digits)
+		digits++;
+	name[digits] = 0;
+	while (digits--) {
+		name[digits] = "0123456789abcdef"[number & 15];
+		number >>= 4;
+	}
+}
+
+/* No other file is given the half that `AGAIN` was. */
+static void check_given(word had)
+{
+	long other = MUST(open_file(SHARED, READ_WRITE | MADE | EMPTIED));
+
+	CHECK(call(FALLOCATE, other, 0, 0, (long)(had / 4 * 3 & ~(PAGE - 1)), 0, 0) == -ENOSPC);
+	close_file(other);
+}
+
+static void run_given_after(void)
+{
+	word had, length;
+	long file, other;
+	char name[64];
+
+	call(SYNC, 0, 0, 0, 0, 0, 0);
+	had = free_pages() * PAGE;
+	length = had / 2 & ~(PAGE - 1);
+	CHECK(length / 2 > SLACK && had < FILL_MOST);
+	file = MUST(open_file(AGAIN, READ_WRITE | MADE | EMPTIED));
+	name_of(file, name);
+	CHECK(!there(name));
+	MUST(call(FALLOCATE, file, 0, 0, (long)length, 0, 0));
+	CHECK(there(name));
+	/* No program sees that folder in /data, or makes one. */
+	CHECK(!there("/data/.dsx-given"));
+	CHECK(call(MKDIRAT, AT_CWD, (long)"/data/.dsx-given", 0700, 0, 0, 0) < 0);
+	close_file(file);
+	unmount_both();
+	mount_both("/cp-disk");
+	CHECK(there(name));
+	check_given(had);
+
+	/* A checkpoint in which the file is written, and removed, and which is gone back from. */
+	begin_checkpoint();
+	file = MUST(open_file(AGAIN, READ_WRITE));
+	write_all(file, 0, length / 2);
+	done_with(file);
+	MUST(remove(AGAIN));
+	call(SYNC, 0, 0, 0, 0, 0, 0);
+	lift_bow();
+	give_back();
+	mount_both("/cp-disk");
+	check_given(had);
+	other = MUST(open_file(SHARED, READ_WRITE));
+	write_most(other, FILL_MOST);
+	file = MUST(open_file(AGAIN, READ_WRITE));
+	write_all(file, 0, length);
+	CHECK(all_changed(file, 0));
+	CHECK(free_at("/host") * PAGE + 2 * SLACK > KEEPS);
+	close_file(other);
+	done_with(file);
+	/* Once all of it is written there is nothing to remember. */
+	unmount_both();
+	mount_both("/cp-disk");
+	CHECK(!there(name));
+	MUST(remove(SHARED));
+	MUST(remove(AGAIN));
+	call(SYNC, 0, 0, 0, 0, 0, 0);
+	say("init: what a file of /data was given was its own after a mount and a checkpoint\n");
+}
+
 static void run_full(void)
 {
 	long file, filled = 0;
-	word length, at, had, taken;
+	word length, at, had, taken, left;
 	char *page;
 
 	make_files();
@@ -971,7 +1550,49 @@ static void run_full(void)
 	check_before();
 	CHECK(!there(FILL) && !there(KEPT));
 	/* The file that took the room is gone, and its room with it. */
-	CHECK(free_pages() + taken / 2 >= had);
+	left = free_pages();
+	if (left + taken / 2 < had) {
+		say_number("checkpoint: pages that were free: ", had);
+		say_number(", that a file took: ", taken);
+		say_number(", that are free without it: ", left);
+		say("\n");
+	}
+	CHECK(left + taken / 2 >= had);
+}
+
+/* -------- a hole that waits for the ext4 -------- */
+
+/* Before the host lets go of pages, the ext4 has to have the file's name on its disk. */
+static void run_held(void)
+{
+	long file, ext4 = MUST(open_file("/meta_root", 0)), other, olds[8];
+	word count = 0, at;
+	char name[64];
+
+	/* A file with a number that an earlier one had may find that one's name still there: then another. */
+	for (;;) {
+		call(UNLINKAT, AT_CWD, (long)HELD, 0, 0, 0, 0);
+		file = MUST(open_file(HELD, READ_WRITE | MADE));
+		name_of(file, name);
+		if (!there(name))
+			break;
+		CHECK(count < 8);
+		olds[count++] = file;
+	}
+	while (count)
+		close_file(olds[--count]);
+	write_all(file, 0, HELD_SIZE);
+	MUST(call(FSYNC, file, 0, 0, 0, 0, 0));
+	other = change_frozen(ext4, file, ZERO_RANGE, 0, HELD_SIZE);
+	/* A part of a page: the ext4 keeps its block, and is told nothing. */
+	MUST(call(FALLOCATE, file, PUNCH_HOLE, PAGE, 100, 0, 0));
+	CHECK(starts_zero(file, PAGE, 100));
+	thaw(ext4, other);
+	for (at = 0; at < HELD_SIZE; at += PAGE)
+		CHECK(starts_zero(file, at, PAGE));
+	close_file(ext4);
+	close_file(file);
+	MUST(remove(HELD));
 }
 
 void begin(word *start);
@@ -980,11 +1601,19 @@ void begin(word *start)
 	word of;
 	int has;
 
+	run_held();
 	/* How many words it was given. */
 	if (start[0] > 1) {
+		if (!there(LEFT))
+			leave_given();
+		run_left();
 		run_unsynced();
 		run_again();
+		run_given();
+	} else {
+		run_under_fuse();
 	}
+	run_rewrites();
 	MUST(call(MKNODAT, AT_CWD, (long)"/cp-disk", DISK, DATA_DISK, 0, 0));
 	MUST(call(MKNODAT, AT_CWD, (long)"/cp-control", DEVICE, DM_CONTROL, 0, 0));
 	MUST(call(MKDIRAT, AT_CWD, (long)"/cp-sys", 0755, 0, 0, 0));
@@ -1000,6 +1629,7 @@ void begin(word *start)
 	if (!has)
 		leave(ANSWER);
 	if (start[0] > 1) {
+		run_given_after();
 		run_full();
 		say("init: what /data was before a checkpoint is there after one on a full volume\n");
 	} else {

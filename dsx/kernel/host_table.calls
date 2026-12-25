@@ -96,7 +96,8 @@ call space_unmap(space: u64, guest: u64, pages: u64)
 ///
 /// guest_run runs the thread's code until it needs the kernel, and says why in `left`.
 /// `registers` are the thread's, as struct pt_regs and the FS and GS bases after it
-/// (HOSTED_REGISTERS words). With `set` the thread runs on with exactly these; without,
+/// (HOSTED_REGISTERS words). With HOSTED_RUN_SET in `how` the thread runs on with exactly
+/// these; without,
 /// it runs on as it stands, with the word at ax as its system call's result if it left
 /// for a system call. When it leaves for a system call, the host writes the number at
 /// orig_ax, the six arguments and ip, and nothing else: guest_registers writes all the
@@ -111,6 +112,10 @@ call space_unmap(space: u64, guest: u64, pages: u64)
 /// guest_run also returns, with HOSTED_LEFT_INTERRUPT, when an interrupt waits: before
 /// the code runs if one waits already, and out of the running code when one arrives.
 ///
+/// A host that lets threads go keeps the processor near the thread with HOSTED_RUN_NEAR, and
+/// without it lets the thread go. An interrupt then leaves the thread to its code
+/// (HOSTED_LEFT_RUNS_ON), and the next guest_run comes back to it or lets it go.
+///
 /// With HOSTED_LEFT_FAULT, `left` says which exception: on x86-64 its vector in detail, and
 /// for the debug exception (1) DR6's bits in address; on ARM64 its syndrome (ESR) in detail
 /// and the address it was about (FAR) in address, 0 where the exception has none.
@@ -121,7 +126,7 @@ call space_unmap(space: u64, guest: u64, pages: u64)
 /// nothing else: it never writes orig_x0 or syscallno, which are the kernel's to keep.
 call guest_open(space: u64) -> u64
 call guest_close(thread: u64)
-call guest_run(thread: u64, registers: registers_out, set: u64, left: left_out)
+call guest_run(thread: u64, registers: registers_out, how: u64, left: left_out)
 call guest_registers(thread: u64, registers: registers_out) -> u64
 /// The addresses a guest process has, from the first to the one after the last: what
 /// the host's compartments give. The kernel hands out nothing outside them.
@@ -849,3 +854,12 @@ call file_skip(open: u64, from: u64, at: u64, length: u64) -> i64
 /// at `queues`. How many; those left over come with the next call. The host sets HOSTED_IRQ_QUEUE in
 /// the first processor's word when there are any.
 call queues_free(queues: words_out, capacity: u64) -> u64
+/// Finds the first part of the `length` bytes from byte `at` of an open file that the host's disk has no
+/// room for: a hole, or what is past the file's end. Returns where it begins, and writes where it
+/// ends to `past`: the end of what was asked about, both, when there is none. The host may count what
+/// is beside a hole in pieces of its own size as not in it.
+call file_hole(open: u64, at: u64, length: u64, past: words_out) -> i64
+/// Writes at `text` what the host's thread of `processor` is with and which interrupts wait for it, in
+/// words, for a report of a processor that does not take them. How many bytes, `capacity` at most. It
+/// waits for nothing that processor may hold.
+call processor_doing(processor: u64, text: text_out, capacity: u64) -> u64

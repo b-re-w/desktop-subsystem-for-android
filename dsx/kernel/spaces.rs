@@ -262,10 +262,32 @@ pub trait Spaces: Sync {
         waiting: &AtomicU64,
     ) -> Left;
 
+    /// As [`Spaces::run`], on a host that lets threads go: the processor stays near the thread while
+    /// its code runs, so that the thread's next request finds it there and no task waits for it. It
+    /// leaves when an interrupt waits, and the thread runs on ([`Left::RunsOn`]): the kernel calls
+    /// this again to come back to it, or [`Spaces::run`] to let it go. A thread that waits in a call
+    /// of the host's is let go at once.
+    fn run_near(
+        &self,
+        processor: usize,
+        thread: u64,
+        registers: &mut Registers,
+        set: bool,
+        waiting: &AtomicU64,
+    ) -> Left {
+        self.run(processor, thread, registers, set, waiting)
+    }
+
     /// An interrupt waits for the kernel's `processor` now. If a thread's code runs on it,
     /// the host takes the thread out of it, and its `run` returns [`Left::Interrupt`]. Called
     /// from a thread of the host that is not that processor's.
     fn interrupt(&self, processor: usize);
+
+    /// What the thread of the kernel's `processor` is with, in words, for a report of a processor
+    /// that takes no interrupts. Called from another processor's thread. It waits for nothing.
+    fn doing(&self, _processor: usize) -> String {
+        String::new()
+    }
 
     /// The kernel's task `task` is about to wait for `thread`, whose `run` said [`Left::Away`].
     /// [`Waited::Asked`] when the thread has asked for something already (or is gone): the task
@@ -754,6 +776,9 @@ pub enum Left {
     /// so do the calls the host's kernel makes for it. The kernel's task waits until the thread
     /// asks for something ([`Spaces::wait`]) and runs it again then, which brings what it asked.
     Away,
+    /// An interrupt waits for the kernel, and the thread runs on meanwhile ([`Spaces::run_near`]). It
+    /// has had its answer: the kernel runs it again before anything else is asked of it.
+    RunsOn,
     /// The host's kernel broke off the call `number`, which it carried out for the thread
     /// itself, when the kernel asked to have the thread. The call returned `result` (one of
     /// Linux's codes for a call to make again, negated), and the registers stand after its

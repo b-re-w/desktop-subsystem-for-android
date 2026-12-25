@@ -27,7 +27,17 @@ extern unsigned long hosted_user_end;
 #define TASK_SIZE_MAX		TASK_SIZE
 #define STACK_TOP		TASK_SIZE
 #define STACK_TOP_MAX		TASK_SIZE
+/*
+ * Where the mappings of a program begin when they grow up: at a third of the addresses, as on
+ * x86-64, or at a quarter, as on ARM64. x86-64 also has a rule of its own for which way they grow
+ * (mm/places_x86_64.c).
+ */
+#ifdef CONFIG_HOSTED_ARM64
+#define TASK_UNMAPPED_BASE	PAGE_ALIGN(TASK_SIZE / 4)
+#else
 #define TASK_UNMAPPED_BASE	PAGE_ALIGN(TASK_SIZE / 3)
+#define HAVE_ARCH_PICK_MMAP_LAYOUT 1
+#endif
 
 #ifndef __ASSEMBLY__
 
@@ -169,8 +179,10 @@ struct hosted_left;
 bool hosted_syscall_needs_registers(long number);
 /* The thread left for a system call, whose number and arguments the host wrote. */
 void hosted_syscall_enter(struct pt_regs *regs);
-/* Has the thread make its system call again, or restart_syscall in its place. */
+/* Writes to `regs` that the system call is made again, or restart_syscall in its place. */
 void hosted_syscall_again(struct pt_regs *regs, bool restart_block);
+/* Has the current thread do so, with every other register as it has it. */
+void hosted_call_again(bool restart_block);
 /* The thread did not leave for a system call. */
 void hosted_no_syscall(struct pt_regs *regs);
 /*
@@ -183,6 +195,13 @@ void hosted_note_memory_fault(struct thread_struct *thread, unsigned long addres
 			      unsigned int access, bool present);
 /* An exception of the processor in the thread's code, which becomes a signal or a probe's. */
 void hosted_guest_fault(struct pt_regs *regs, const struct hosted_left *left);
+/*
+ * Says what the thread was at, and the code there, as it gets `signal` for an exception that code
+ * gives only when something is wrong with it, its registers or its memory: `exception` and `about`
+ * are the processor's words of it.
+ */
+void hosted_say_exception(struct pt_regs *regs, int signal, unsigned long exception,
+			  unsigned long about);
 
 #define INIT_THREAD	{ }
 

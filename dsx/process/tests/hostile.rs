@@ -180,6 +180,8 @@ struct Manner {
     lies: AtomicBool,
     /// The number of a process that was ended, or 0.
     ended: AtomicU64,
+    /// What it was ended for.
+    why: Mutex<String>,
     made: AtomicU64,
     /// The process whose number this is takes its time to be made: its host begins once `begin` is
     /// open, and its first thread says that it starts once `speak` is.
@@ -332,7 +334,8 @@ impl Process for FakeProcess {
         self.number as u32
     }
 
-    fn end(&self) {
+    fn end(&self, why: &str) {
+        *self.manner.why.lock().unwrap() = why.to_string();
         self.manner.ended.store(self.number, Ordering::SeqCst);
         self.channel.close();
     }
@@ -632,6 +635,11 @@ fn nfr5_a_process_that_says_it_applied_what_it_did_not_is_ended() {
     manner.lies.store(true, Ordering::SeqCst);
     guests.bring(PAGE_AT, None);
     assert_eq!(manner.ended.load(Ordering::SeqCst), 1);
+    // It is said what the process was asked and what came.
+    let why = manner.why.lock().unwrap().clone();
+    let counts: Vec<u64> = why.split(' ').filter_map(|it| it.parse().ok()).collect();
+    assert_eq!(counts.len(), 2, "{why}");
+    assert!(counts[0] > counts[1], "{why}");
     assert_eq!(guests.owners().unwrap().of(PAGE_AT), Owner::Kernel);
 }
 
@@ -645,6 +653,8 @@ fn nfr5_a_thread_that_leaves_its_code_for_what_no_code_asks_ends_its_process() {
     let left = guests.run(0, made[0].1, &mut registers, true, &AtomicU64::new(0));
     assert_eq!(left, Left::Gone);
     assert_eq!(manner.ended.load(Ordering::SeqCst), 1);
+    let why = manner.why.lock().unwrap().clone();
+    assert_eq!(why, "a thread left its code, and said Renewed");
 }
 
 /// A signal's frame needs the thread's extended state twice, going in and coming back. A process

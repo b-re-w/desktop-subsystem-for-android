@@ -7,8 +7,7 @@ use std::io::Result;
 use std::sync::atomic::AtomicU32;
 use std::time::Duration;
 
-/// A page, and one more for the counts of a build that has them.
-const LEN: usize = if cfg!(feature = "counts") { 8192 } else { 4096 };
+const LEN: usize = crate::pass::CHANNEL_LEN;
 /// Where the two sides' wake-ups are, behind the slot.
 const KERNEL: usize = LEN - 8;
 const CALLER: usize = LEN - 4;
@@ -43,6 +42,9 @@ pub(crate) fn processor() -> usize {
     unsafe { libc::pthread_cpu_number_np(&mut processor) };
     processor
 }
+
+/// Whether the kernel lets a thread go while its code runs ([`super::Channel::let_go`]).
+pub(crate) const LETS_GO: bool = false;
 
 /// What the host counted as the calling thread's time, which only a thread that is let go is asked
 /// for ([`super::Channel::let_go`]). None is on this host: a processor of the kernel's stays with

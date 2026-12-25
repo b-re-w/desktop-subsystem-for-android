@@ -535,6 +535,30 @@ fn nfr9_the_holes_of_a_file_are_given_room_and_the_rest_stays() {
     assert!(bytes.iter().enumerate().all(is_as_it_was));
 }
 
+/// The kernel asks after a crash which parts of a file have no room yet.
+#[test]
+fn nfr9_the_holes_of_a_file_are_told() {
+    const MIB: u64 = 1 << 20;
+    let scratch = Scratch::new("holes");
+    let folders = scratch.folders();
+    let (open, _) = folders.open(0, b"/word.txt", READ | WRITE).unwrap();
+    folders.resize(open, 4 * MIB).unwrap();
+    folders.clear(open, 0, 4 * MIB).unwrap();
+    folders.write(open, MIB, &vec![7; MIB as usize]).unwrap();
+    folders.sync(open).unwrap();
+    // Not up to the end of the file, where APFS keeps a block.
+    assert_eq!(folders.hole(open, 0, 3 * MIB), Ok(0..MIB));
+    assert_eq!(folders.hole(open, MIB, 2 * MIB), Ok(2 * MIB..3 * MIB));
+    // Where all has room there is none: it is empty, at the end of what was asked about.
+    assert_eq!(folders.hole(open, MIB, MIB), Ok(2 * MIB..2 * MIB));
+    folders.write(open, 0, &vec![7; 4 * MIB as usize]).unwrap();
+    folders.sync(open).unwrap();
+    assert_eq!(folders.hole(open, 0, 4 * MIB), Ok(4 * MIB..4 * MIB));
+    // What is past the end of the file has none either.
+    assert_eq!(folders.hole(open, 0, 5 * MIB), Ok(4 * MIB..5 * MIB));
+    assert_eq!(folders.hole(open, 5 * MIB, MIB), Ok(5 * MIB..6 * MIB));
+}
+
 /// A page that begins where a direct write asks for it.
 #[repr(align(4096))]
 struct Page([u8; 4096]);

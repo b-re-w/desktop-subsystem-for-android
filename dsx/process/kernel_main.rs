@@ -104,8 +104,8 @@ use std::path::{Path, PathBuf};
 pub struct Command {
     /// The host's container to run in, with `--inside`.
     pub inside: Option<OsString>,
-    /// The user of the host whose container it is, with `--as`; without it, whoever started this
-    /// program.
+    /// The user of the host whose container that is, with `--as`; whoever started this program
+    /// without it.
     pub user: Option<String>,
     /// The program of a guest process, with `--guest-program`, as an absolute path.
     pub guest_program: Option<PathBuf>,
@@ -415,7 +415,6 @@ fn inside(
         Some(user) => Container::open_for(name, user)?,
         None => Container::open(name)?,
     };
-    host::guests_run(guest_program);
     // The run inside starts the same guest program, wherever it is.
     let mut arguments = vec![
         "--guest-program".to_owned(),
@@ -468,6 +467,7 @@ fn inside(
                 .try_for_each(|folder| container.admit_writing(folder))
         })
         .and_then(|()| host::let_connect(&container, &places))
+        .and_then(|()| container.guests_run(guest_program))
         .and_then(|()| {
             host::while_inside(&container, || container.start(&own, &arguments)?.wait())
         });
@@ -792,7 +792,7 @@ pub fn run(program: &Kernel<'_>) -> u32 {
             eprintln!("{fault}");
             let ended = fault_code(&fault).into();
             crate::crash::fall(ended, 0, fault.stack);
-            std::process::exit(ended as i32)
+            crate::ended::end(ended)
         }),
         // A kernel that panicked said why on its console; its memory goes when this returns.
         on_halt: Some(|halted, stack| {

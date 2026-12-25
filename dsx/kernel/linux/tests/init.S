@@ -97,8 +97,10 @@
  * long file there, reads the file, writes to its own mapping of it without changing it, has the
  * copies that makes in its own memory and none in the kernel's, runs a program from it, and says
  * what a page and such a program cost. A second program there (tests/cost.c) times the kernel's
- * answers one by one and ends well when none takes far too long. tests/disk.sh makes the disk.
- * A kernel that was given none passes over the check.
+ * answers one by one and ends well when none takes far too long, a third (tests/places.c) says
+ * whether its memory is where it asked for it, and a fourth (tests/traced.c) has its threads stopped,
+ * read and let go of by another process, and keeps their registers and memory. tests/disk.sh makes the
+ * disk. A kernel that was given none passes over the check.
  *
  * Then it checks the Internet's protocols: 27. it turns the guest's own network device on, and
  * reads from a connection what it wrote to the other end, once at 127.0.0.1 and once at ::1.
@@ -279,8 +281,10 @@
  * brings the pages around it, so a file takes a quarter as many faults as pages at most.
  * A third file has a page of zeros, which the disk leaves out: it reads as zeros, mapped and by a
  * read, a program that writes to its own copy of it changes nobody else's, and the file cannot be
- * opened to be written. The same ext4 in a file with holes from the start does all of it too, and
- * so does an EROFS there. That EROFS is also mounted from its file itself, without a loop device,
+ * opened to be written. The numbers read whole are, byte for byte, what a mapping of them shows,
+ * in this program and in another process that opens and maps the file itself. The same ext4 in a
+ * file with holes from the start does all of it too, and so does an EROFS there. That EROFS is also
+ * mounted from its file itself, without a loop device,
  * told where in it it begins, as Android mounts one in an APEX: it has the host's pages too.
  * Copies of the ext4 and the EROFS in files of /data are mounted with the host's pages too, and a
  * copy in a folder of /data that is encrypted without them. One behind dm-verity, as an updated
@@ -474,6 +478,7 @@
 #define FUTEX_WAIT	0
 #define FUTEX_WAKE	1
 #define FUTEX_WAIT_BITSET 9
+#define FUTEX_REQUEUE	3
 #define FUTEX_WAKE_OP	5
 #define FUTEX_PRIVATE	128
 /* For FUTEX_WAKE_OP: add 1 to the word. */
@@ -715,7 +720,7 @@
 #define HOLES_WRITTEN	500
 /*
  * Files of TEXT_SIZE whose first half is a hole and whose second is cut off then, and the pages the
- * host's volume has more after that: half of them all is not enough.
+ * host's volume has more after both: half of them all is not enough.
  */
 #define CUT_FILES	64
 #define CUT_BACK	768
@@ -1237,7 +1242,8 @@ fault_after:
 	 * processor, two at least, this one included. The first one started sleeps on the gate,
 	 * which holds 0 throughout, so only a wake that finds it asleep lets it on. All of them
 	 * add to the sum at once. The kernel clears a thread's id and wakes whoever waits for
-	 * that when the thread ends.
+	 * that when the thread ends. The first one started ends only once this one sleeps on its
+	 * id, so nothing but that wake lets this one on.
 	 */
 	movl	$202, %eax		/* futex */
 	leaq	gate(%rip), %rdi
@@ -2713,10 +2719,22 @@ broken_wait:
 	movl	$(ran_cost_end - ran_cost), %edx
 	leaq	ran_digits_end(%rip), %rdi
 	call	say_cost
+	/* It says itself what is not in its place. */
+	leaq	places_from_disk(%rip), %rbx
+	call	forked
+	movl	$55, %ebx
+	cmpl	$0x700, %eax
+	jne	failed
 	/* It says itself what took too long. */
 	leaq	cost_from_disk(%rip), %rbx
 	call	forked
 	movl	$55, %ebx
+	cmpl	$0x700, %eax
+	jne	failed
+	/* So does this one say what a thread that was stopped did not keep. */
+	leaq	traced_from_disk(%rip), %rbx
+	call	forked
+	movl	$119, %ebx
 	cmpl	$0x700, %eax
 	jne	failed
 5:
@@ -4686,7 +4704,11 @@ pieces_again:
 	movq	%r12, %rdi
 	DATA_STEP
 	syscall
-	/* The first half of each of these files is a hole, and then the second is cut off. */
+	/*
+	 * The first half of each of these files is a hole, and then the second is cut off. The host's volume
+	 * has the room of them all then. It is asked before the holes: a host has their room back at once
+	 * or, where it keeps 64 KiB together, with the cuts.
+	 */
 	xorl	%r13d, %r13d
 1:	leal	48(%r13), %eax	/* '0' and on */
 	movb	%al, parts_number(%rip)
@@ -4704,15 +4726,6 @@ pieces_again:
 	jne	data_failed
 	movl	$74, %eax		/* fsync */
 	movq	%r12, %rdi
-	DATA_STEP
-	syscall
-	testq	%rax, %rax
-	jnz	data_failed
-	movl	$285, %eax		/* fallocate */
-	movq	%r12, %rdi
-	movl	$3, %esi		/* PUNCH_HOLE | KEEP_SIZE */
-	xorl	%edx, %edx
-	movl	$(TEXT_SIZE / 2), %r10d
 	DATA_STEP
 	syscall
 	testq	%rax, %rax
@@ -4735,6 +4748,35 @@ pieces_again:
 	jnz	data_failed
 	movq	text + 24(%rip), %r15	/* f_bfree */
 	addq	$CUT_BACK, %r15
+	xorl	%r13d, %r13d
+1:	leal	48(%r13), %eax	/* '0' and on */
+	movb	%al, parts_number(%rip)
+	movl	$2, %eax		/* open */
+	leaq	parts_path(%rip), %rdi
+	movl	$O_RDWR, %esi
+	DATA_STEP
+	syscall
+	testq	%rax, %rax
+	js	data_failed
+	movq	%rax, %r12
+	movl	$285, %eax		/* fallocate */
+	movq	%r12, %rdi
+	movl	$3, %esi		/* PUNCH_HOLE | KEEP_SIZE */
+	xorl	%edx, %edx
+	movl	$(TEXT_SIZE / 2), %r10d
+	DATA_STEP
+	syscall
+	testq	%rax, %rax
+	jnz	data_failed
+	movl	$3, %eax		/* close */
+	movq	%r12, %rdi
+	DATA_STEP
+	syscall
+	incl	%r13d
+	cmpl	$CUT_FILES, %r13d
+	jb	1b
+	movl	$162, %eax		/* sync */
+	syscall
 2:	decl	%r13d
 	leal	48(%r13), %eax	/* '0' and on */
 	movb	%al, parts_number(%rip)
@@ -6941,6 +6983,24 @@ inner_checked:
 	movq	%r15, %rdi
 	movl	$NUMBERS, %esi
 	syscall
+	call	read_right
+	movl	$57, %eax		/* fork */
+	syscall
+	movl	$147, %ebx
+	testq	%rax, %rax
+	js	check_failed
+	jnz	1f
+	call	read_right
+	movl	$7, %ebx
+	jmp	failed
+1:	pushq	%r14
+	movq	%rax, %r14
+	movl	$0, child_status(%rip)
+	call	await
+	popq	%r14
+	movl	$148, %ebx
+	cmpl	$0x700, %eax
+	jne	check_failed
 	call	gap_right
 inner_unmount:
 	movl	$166, %eax		/* umount2 */
@@ -6950,6 +7010,56 @@ inner_unmount:
 	movl	$133, %ebx
 	testq	%rax, %rax
 	jnz	check_failed
+	ret
+
+/* Ends the program when a read of the inner numbers and a mapping made here differ in a byte. */
+read_right:
+	leaq	inner_numbers(%rip), %rdi
+	call	map_numbers
+	movq	%rax, %r13
+	movl	$9, %eax		/* mmap, for what is read */
+	xorl	%edi, %edi
+	movl	$NUMBERS, %esi
+	movl	$READ_WRITE, %edx
+	movl	$MAP_OWN, %r10d
+	movq	$-1, %r8
+	xorl	%r9d, %r9d
+	syscall
+	movl	$149, %ebx
+	cmpq	$-4095, %rax
+	jae	check_failed
+	movq	%rax, %r15
+	movl	$2, %eax		/* open, to read */
+	leaq	inner_numbers(%rip), %rdi
+	xorl	%esi, %esi
+	syscall
+	testq	%rax, %rax
+	js	check_failed
+	movq	%rax, %r12
+	xorl	%eax, %eax		/* read */
+	movq	%r12, %rdi
+	movq	%r15, %rsi
+	movl	$NUMBERS, %edx
+	syscall
+	cmpq	$NUMBERS, %rax
+	jne	check_failed
+	movl	$3, %eax		/* close */
+	movq	%r12, %rdi
+	syscall
+	movl	$163, %ebx
+	movq	%r15, %rsi
+	movq	%r13, %rdi
+	movl	$(NUMBERS / 8), %ecx
+	repe cmpsq
+	jne	check_failed
+	movl	$11, %eax		/* munmap */
+	movq	%r15, %rdi
+	movl	$NUMBERS, %esi
+	syscall
+	movl	$11, %eax		/* munmap */
+	movq	%r13, %rdi
+	movl	$NUMBERS, %esi
+	syscall
 	ret
 
 /* Ends the program when the file whose second page is zeros is not as it was made. */
@@ -7805,11 +7915,31 @@ from_disk:
 	movl	$56, %ebx
 	jmp	failed
 
+/* Another runs the program that asks for memory in certain places. */
+places_from_disk:
+	movl	$59, %eax		/* execve */
+	leaq	places_path(%rip), %rdi
+	leaq	places_arguments(%rip), %rsi
+	xorl	%edx, %edx
+	syscall
+	movl	$56, %ebx
+	jmp	failed
+
 /* Its last child runs the program that times the kernel's answers, for a tenth of the rounds. */
 cost_from_disk:
 	movl	$59, %eax		/* execve */
 	leaq	cost_path(%rip), %rdi
 	leaq	cost_arguments(%rip), %rsi
+	xorl	%edx, %edx
+	syscall
+	movl	$56, %ebx
+	jmp	failed
+
+/* And one the program whose threads another process stops. */
+traced_from_disk:
+	movl	$59, %eax		/* execve */
+	leaq	traced_path(%rip), %rdi
+	leaq	traced_arguments(%rip), %rsi
 	xorl	%edx, %edx
 	syscall
 	movl	$56, %ebx
@@ -11039,7 +11169,11 @@ child:
 	movl	$CHILD_STATUS, %ebx
 	jmp	failed
 
-/* A thread the tenth check started. The first one sleeps until it is woken. */
+/*
+ * A thread the tenth check started. The first one sleeps until it is woken, and ends once the
+ * program sleeps on its id: moving who waits there to the same word moves nobody, and says how
+ * many they are.
+ */
 adder:
 	cmpq	$1, %r13
 	jne	1f
@@ -11053,7 +11187,23 @@ adder:
 	testq	%rax, %rax
 	jnz	failed
 1:	call	adds
-	movl	$60, %eax		/* exit */
+	cmpq	$1, %r13
+	jne	3f
+2:	movl	$202, %eax		/* futex */
+	leaq	ids + 4(%rip), %rdi
+	movl	$FUTEX_REQUEUE, %esi	/* not private, as the wait is */
+	xorl	%edx, %edx		/* wake nobody */
+	movl	$1, %r10d
+	movq	%rdi, %r8
+	syscall
+	movl	$118, %ebx
+	testq	%rax, %rax
+	js	failed
+	jnz	3f
+	movl	$24, %eax		/* sched_yield: it does not sleep yet */
+	syscall
+	jmp	2b
+3:	movl	$60, %eax		/* exit */
 	xorl	%edi, %edi
 	syscall
 	ud2
@@ -12221,8 +12371,12 @@ numbers_path:
 	.asciz	"/image/numbers.txt"
 image_program:
 	.asciz	"/image/init"
+places_path:
+	.asciz	"/image/places"
 cost_path:
 	.asciz	"/image/cost"
+traced_path:
+	.asciz	"/image/traced"
 checkpoint_path:
 	.asciz	"/image/checkpoint"
 full_word:
@@ -13170,8 +13324,12 @@ link_wait:
 	.balign	8
 own_arguments:
 	.quad	0, 0, 0
+places_arguments:
+	.quad	places_path, 0
 cost_arguments:
 	.quad	cost_path, cost_check, 0
+traced_arguments:
+	.quad	traced_path, 0
 checkpoint_arguments:
 	.quad	checkpoint_path, 0
 full_checkpoint_arguments:

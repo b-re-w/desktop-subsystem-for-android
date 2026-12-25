@@ -3,6 +3,7 @@
 use std::ffi::OsString;
 use std::fs::{File, Metadata, OpenOptions};
 use std::io::{Error, Result};
+use std::ops::Range;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::fs::{FileExt, MetadataExt, OpenOptionsExt};
 use std::os::windows::io::{AsRawHandle, FromRawHandle};
@@ -270,8 +271,21 @@ pub(super) fn emptied(file: &File, holes: &AtomicBool, before: &Metadata) {
 }
 
 pub(super) fn fill(file: &File, at: u64, length: u64) -> Result<()> {
-    let end = at.checked_add(length);
-    let (Ok(first), Some(Ok(end))) = (i64::try_from(at), end.map(i64::try_from)) else {
+    let end = at
+        .checked_add(length)
+        .ok_or_else(|| Error::from_raw_os_error(ERROR_INVALID_PARAMETER as i32))?;
+    super::fill_holes(file, at..end, |at, zeros| {
+        match file.seek_write(zeros, at)? {
+            written if written == zeros.len() => Ok(()),
+            // The disk was full after some of them.
+            _ => Err(Error::from_raw_os_error(ERROR_DISK_FULL as i32)),
+        }
+    })
+}
+
+/// The first hole in `range`, which is within the file.
+pub(super) fn hole(file: &File, range: Range<u64>) -> Result<Option<Range<u64>>> {
+    let (Ok(first), Ok(end)) = (i64::try_from(range.start), i64::try_from(range.end)) else {
         return Err(Error::from_raw_os_error(ERROR_INVALID_PARAMETER as i32));
     };
     let mut from = first;
@@ -301,26 +315,20 @@ pub(super) fn fill(file: &File, at: u64, length: u64) -> Result<()> {
                 // There are more after the first, which are asked for next.
                 why if is(&why, ERROR_MORE_DATA) => {}
                 // A volume whose files have no holes.
-                why if is(&why, ERROR_INVALID_FUNCTION) => return Ok(()),
+                why if is(&why, ERROR_INVALID_FUNCTION) => return Ok(None),
                 why => return Err(why),
             }
         }
-        let (start, past) = if told == 0 {
-            (end, end)
-        } else {
-            let past = next.FileOffset.saturating_add(next.Length);
-            (next.FileOffset.clamp(from, end), past.clamp(from, end))
-        };
-        super::write_zeros(from as u64..start as u64, |at, zeros| {
-            match file.seek_write(zeros, at)? {
-                written if written == zeros.len() => Ok(()),
-                // The disk was full after some of them.
-                _ => Err(Error::from_raw_os_error(ERROR_DISK_FULL as i32)),
-            }
-        })?;
-        from = past;
+        if told == 0 {
+            return Ok(Some(from as u64..range.end));
+        }
+        let start = next.FileOffset.clamp(from, end);
+        if start > from {
+            return Ok(Some(from as u64..start as u64));
+        }
+        from = next.FileOffset.saturating_add(next.Length).clamp(from, end);
     }
-    Ok(())
+    Ok(None)
 }
 
 /// NTFS gives the room of a file back in pieces of 64 KiB, and only for a call that covers the

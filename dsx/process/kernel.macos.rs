@@ -429,7 +429,10 @@ impl Guest {
         if let Err(error) = send(socket.as_raw_fd(), &[0], Some(fd)) {
             // The process took the one before when it answered for it.
             if error.kind() == std::io::ErrorKind::WouldBlock {
-                super::end(self.watch.child());
+                super::end(
+                    self.watch.child(),
+                    "it was handed a descriptor, and did not take the one before",
+                );
             }
             return false;
         }
@@ -511,7 +514,10 @@ impl Guest {
         // The process sent it before it answered.
         let sent = receive::<1>(socket.as_raw_fd(), true).and_then(|(_, fd)| fd);
         let Some(fd) = sent else {
-            super::end(self.watch.child());
+            super::end(
+                self.watch.child(),
+                "a thread was asked for a socket, and sent none",
+            );
             return Err(Error::other("the guest process sent no socket"));
         };
         Ok(std::os::fd::IntoRawFd::into_raw_fd(fd) as usize)
@@ -570,8 +576,8 @@ impl crate::guests::Process for Guest {
         self.pid
     }
 
-    fn end(&self) {
-        super::end(self.watch.child())
+    fn end(&self, why: &str) {
+        super::end(self.watch.child(), why)
     }
 
     fn files_sent(&self) -> u64 {

@@ -49,6 +49,18 @@ struct hosted_left {
  * something (guest_wait), and runs it again then, which brings what it asked.
  */
 #define HOSTED_LEFT_AWAY	7UL
+/*
+ * An interrupt waits, and the thread runs on meanwhile: the kernel comes back to it with the next
+ * guest_run, or lets it go with that, before it asks anything of the thread.
+ */
+#define HOSTED_LEFT_RUNS_ON	8UL
+
+/*
+ * How guest_run runs the thread: with the registers given, and with the processor near it until it
+ * asks for something, on a host that would let it go otherwise.
+ */
+#define HOSTED_RUN_SET		1UL
+#define HOSTED_RUN_NEAR		2UL
 
 /*
  * What guest_registers says: every register is there, or the call of a thread that was let go, or
@@ -330,6 +342,8 @@ extern const struct hosted_host *hosted_host;
  */
 /* The timer ran out: called with interrupts off, inside irq_enter(). */
 void hosted_timer_interrupt(void);
+/* Before the first use of the scheduler's clock. */
+void hosted_clock_begins(void);
 
 /* Looks whether the processor's counter may be used (HOSTED_IRQ_CLOCK). */
 void hosted_clock_interrupt(void);

@@ -13,8 +13,8 @@
  * copy for a process that does not run (the child of a fork), which the host keeps for the
  * process until it starts when it has none yet. An atomic operation on a word of a process
  * (futexes) is done by the process's waiting thread, where the word is (uaccess.c), and so is
- * reading or writing another process's memory. A page the kernel pinned to use for longer
- * (process_vm_readv, a disk's transfer straight to a program, io_uring's buffers) goes back into
+ * reading or writing another process's memory (uaccess.c, process_vm.c). A page the kernel pinned
+ * to use for longer (a disk's transfer straight to a program, io_uring's buffers) goes back into
  * the process's memory once the last pin goes (see unpinned()), and so does one a plain
  * get_user_pages() took (see after_get()). A new page the kernel filled where it could not be
  * reached (a copy of a page of a host file, one that userfaultfd brings) goes there as it is
@@ -367,7 +367,6 @@ void arch_free_page(struct page *page, int order)
 	unsigned long part = 1UL << hosted_host->page_owners_shift;
 	unsigned long page_at;
 
-	hosted_views_freed(page, order);
 	/* A page given from a piece of a process's is freed alone, as it was given. */
 	if (!order)
 		own_page_freed(page_to_pfn(page));

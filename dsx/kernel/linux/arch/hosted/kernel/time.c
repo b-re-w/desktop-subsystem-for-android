@@ -22,6 +22,9 @@
  *   code itself (host_clock).
  *
  * Elsewhere they make the system call for the clocks that count between the kernel's ticks.
+ *
+ * The scheduler's clock is the host's as well (sched_clock). It tells how long a task ran and waited,
+ * and how long a writer goes on trying for a lock that readers hold.
  */
 
 #include <linux/clockchips.h>
@@ -32,6 +35,7 @@
 #include <linux/jiffies.h>
 #include <linux/math64.h>
 #include <linux/percpu.h>
+#include <linux/sched/clock.h>
 #include <linux/time.h>
 #include <linux/timekeeping.h>
 #include <linux/workqueue.h>
@@ -40,6 +44,24 @@
 #include <asm/host.h>
 #include <asm/pass.h>
 #include <asm/processor.h>
+
+/* What the host's clock said as the kernel began. */
+static u64 hosted_began;
+
+void __init hosted_clock_begins(void)
+{
+	hosted_began = hosted_host->clock();
+}
+
+/*
+ * Nanoseconds since the kernel began. The kernel's own (kernel/sched/clock.c) counts the ticks of
+ * jiffies instead: it stands still for 4 milliseconds, in which no task seems to run, and then gives
+ * all of them to the one that runs just then.
+ */
+notrace unsigned long long sched_clock(void)
+{
+	return hosted_host->clock() - hosted_began;
+}
 
 /*
  * The reading the time of day was taken with, until timekeeping starts from it: the first read

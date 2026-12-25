@@ -37,8 +37,12 @@ trap 'rm -rf "$files"' EXIT
 cp "$1" "$files/init"
 # The program that times the kernel's answers, which build.sh puts beside the test program.
 cp "$(dirname "$1")/cost" "$files/cost"
+# And the one that says whether its memory is where it asked for it (places.c).
+cp "$(dirname "$1")/places" "$files/places"
 # And the one that checks a checkpoint of /data (checkpoint.c).
 cp "$(dirname "$1")/checkpoint" "$files/checkpoint"
+# And the one whose threads another process stops, reads and lets go of (traced.c).
+cp "$(dirname "$1")/traced" "$files/traced"
 # Lines of eight bytes, each its own number: 80 pages of them.
 seq -f '%07g' 0 40959 > "$files/numbers.txt"
 mkdir "$files/inner"

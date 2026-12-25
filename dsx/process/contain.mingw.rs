@@ -448,6 +448,11 @@ impl Container {
         }
     }
 
+    /// The kernel's process gives a guest's threads their breakpoints itself here.
+    pub(crate) fn guests_run(&self, _program: &Path) -> Result<()> {
+        Ok(())
+    }
+
     pub(crate) fn start(
         &self,
         program: &Path,

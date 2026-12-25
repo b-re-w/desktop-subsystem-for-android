@@ -1,0 +1,255 @@
+// SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
+/*
+ * What files of /data cost the host, counted for a test program: how often the host was asked for each
+ * kind of thing, how long it took, and what ext4's journal wrote. How long a program waits for a
+ * disk is another number on each computer. How often it is asked is not.
+ *
+ * A program writes one digit to /proc/hosted_data_calls. What is asked from then on is counted for
+ * that part, and anything else that it writes ends that. In the parts 2 and 3 a file that was cut and grows
+ * again waits for ext4's journal first (data_test_waits()). Read, the file has a line for each part:
+ *
+ *   0: commits 12 of 60 blocks 9000 us, disk: write 70 of 300 KiB 4000 us (300), files: open 3 60 us (30)
+ *
+ * The longest call of a kind is in brackets. The disk is ext4's, and the files are the host's that hold
+ * what is in the files of /data. The disks are opened before any program runs, and the host counts what
+ * it opens, so a number says which of the two a file is.
+ */
+
+#include <linux/atomic.h>
+#include <linux/fs.h>
+#include <linux/init.h>
+#include <linux/jbd2.h>
+#include <linux/ktime.h>
+#include <linux/proc_fs.h>
+#include <linux/seq_file.h>
+#include <linux/uaccess.h>
+#include <trace/events/jbd2.h>
+
+#include <asm/host.h>
+
+#include "calls_test.h"
+
+enum { OPEN, MAKE, CLOSE, ABOUT, READ_IT, WRITE_IT, RESIZE, CLEAR, SKIP, HOLE, SYNC_IT, KINDS };
+
+static const char *const kinds[KINDS] = {
+	"open", "make", "close", "about", "read", "write", "resize", "clear", "skip", "hole", "sync",
+};
+
+struct counted {
+	atomic64_t times;
+	atomic64_t bytes;
+	atomic64_t took;
+	atomic64_t longest;
+};
+
+#define PARTS 4
+#define WAITS 2
+
+static struct part {
+	/* Of the disks, and of the other files. */
+	struct counted calls[2][KINDS];
+	struct counted commits;
+	atomic64_t blocks;
+} parts[PARTS];
+
+/* The part that is counted, or a negative number. */
+static int counting = -1;
+static const struct hosted_host *real;
+static struct hosted_host counter;
+/* The first number that the host gave a file since programs run. */
+static unsigned long first_file = ULONG_MAX;
+/* When the commit that is under way began. One thread makes them, one after the other. */
+static u64 commit_began;
+
+bool data_test_waits(void)
+{
+	return READ_ONCE(counting) >= WAITS;
+}
+
+static void count(struct counted *of, u64 began, unsigned long bytes)
+{
+	s64 took = ktime_get_ns() - began, longest = atomic64_read(&of->longest);
+
+	atomic64_inc(&of->times);
+	atomic64_add(bytes, &of->bytes);
+	atomic64_add(took, &of->took);
+	while (took > longest && !atomic64_try_cmpxchg(&of->longest, &longest, took))
+		;
+}
+
+static void count_call(int part, unsigned int kind, unsigned long open, u64 began, unsigned long bytes)
+{
+	if (part >= 0)
+		count(&parts[part].calls[open >= READ_ONCE(first_file)][kind], began, bytes);
+}
+
+/* A call that began in one part counts for that one. */
+#define COUNTED(kind, open, bytes, call) ({				\
+	int part = READ_ONCE(counting);					\
+	u64 began = part < 0 ? 0 : ktime_get_ns();			\
+	long answer = real->call;					\
+									\
+	count_call(part, kind, open, began, bytes);			\
+	answer;								\
+})
+
+static long count_open(unsigned long folder, const char *path, unsigned long length, unsigned long how,
+		       struct hosted_about *about, unsigned long *open)
+{
+	long answer = COUNTED(OPEN, ULONG_MAX, 0, file_open(folder, path, length, how, about, open));
+
+	if (!answer && READ_ONCE(first_file) == ULONG_MAX)
+		cmpxchg(&first_file, ULONG_MAX, *open);
+	return answer;
+}
+
+static long count_make(unsigned long folder, const char *path, unsigned long length, unsigned long kind,
+		       struct hosted_about *about)
+{
+	return COUNTED(MAKE, ULONG_MAX, 0, file_make(folder, path, length, kind, about));
+}
+
+static void count_close(unsigned long open)
+{
+	int part = READ_ONCE(counting);
+	u64 began = part < 0 ? 0 : ktime_get_ns();
+
+	real->file_close(open);
+	count_call(part, CLOSE, open, began, 0);
+}
+
+static long count_about(unsigned long open, struct hosted_about *about)
+{
+	return COUNTED(ABOUT, open, 0, file_about(open, about));
+}
+
+static long count_read(unsigned long open, unsigned long at, char *bytes, unsigned long length)
+{
+	return COUNTED(READ_IT, open, length, file_read(open, at, bytes, length));
+}
+
+static long count_write(unsigned long open, unsigned long at, const char *bytes, unsigned long length)
+{
+	return COUNTED(WRITE_IT, open, length, file_write(open, at, bytes, length));
+}
+
+static long count_resize(unsigned long open, unsigned long size)
+{
+	return COUNTED(RESIZE, open, 0, file_resize(open, size));
+}
+
+static long count_clear(unsigned long open, unsigned long at, unsigned long length)
+{
+	return COUNTED(CLEAR, open, length, file_clear(open, at, length));
+}
+
+static long count_skip(unsigned long open, unsigned long from, unsigned long at, unsigned long length)
+{
+	return COUNTED(SKIP, open, 0, file_skip(open, from, at, length));
+}
+
+static long count_hole(unsigned long open, unsigned long at, unsigned long length, unsigned long *past)
+{
+	return COUNTED(HOLE, open, 0, file_hole(open, at, length, past));
+}
+
+static long count_sync(unsigned long open)
+{
+	return COUNTED(SYNC_IT, open, 0, file_sync(open));
+}
+
+static void commit_begins(void *data, journal_t *journal, transaction_t *commit)
+{
+	WRITE_ONCE(commit_began, ktime_get_ns());
+}
+
+static void commit_done(void *data, dev_t dev, tid_t tid, struct transaction_run_stats_s *stats)
+{
+	int part = READ_ONCE(counting);
+
+	if (part < 0)
+		return;
+	count(&parts[part].commits, READ_ONCE(commit_began), 0);
+	atomic64_add(stats->rs_blocks_logged, &parts[part].blocks);
+}
+
+static void show_one(struct seq_file *to, const char *name, struct counted *of)
+{
+	if (!atomic64_read(&of->times))
+		return;
+	seq_printf(to, " %s %lld", name, atomic64_read(&of->times));
+	if (atomic64_read(&of->bytes))
+		seq_printf(to, " of %lld KiB", atomic64_read(&of->bytes) >> 10);
+	seq_printf(to, " %lld us (%lld)", atomic64_read(&of->took) / NSEC_PER_USEC,
+		   atomic64_read(&of->longest) / NSEC_PER_USEC);
+}
+
+static int calls_show(struct seq_file *to, void *data)
+{
+	unsigned int i, files, kind;
+
+	for (i = 0; i < PARTS; i++) {
+		struct part *part = &parts[i];
+
+		seq_printf(to, "%u: commits %lld of %lld blocks %lld us (%lld)", i,
+			   atomic64_read(&part->commits.times), atomic64_read(&part->blocks),
+			   atomic64_read(&part->commits.took) / NSEC_PER_USEC,
+			   atomic64_read(&part->commits.longest) / NSEC_PER_USEC);
+		for (files = 0; files < 2; files++) {
+			seq_puts(to, files ? ", files:" : ", disk:");
+			for (kind = 0; kind < KINDS; kind++)
+				show_one(to, kinds[kind], &part->calls[files][kind]);
+		}
+		seq_putc(to, '\n');
+	}
+	return 0;
+}
+
+static int calls_open(struct inode *inode, struct file *file)
+{
+	return single_open(file, calls_show, NULL);
+}
+
+static ssize_t calls_write(struct file *file, const char __user *from, size_t length, loff_t *at)
+{
+	char digit;
+
+	if (!length || get_user(digit, from))
+		return -EFAULT;
+	WRITE_ONCE(counting, digit >= '0' && digit < '0' + PARTS ? digit - '0' : -1);
+	return length;
+}
+
+static const struct proc_ops calls_ops = {
+	.proc_open	= calls_open,
+	.proc_read	= seq_read,
+	.proc_write	= calls_write,
+	.proc_lseek	= seq_lseek,
+	.proc_release	= single_release,
+};
+
+static int __init calls_init(void)
+{
+	int error = register_trace_jbd2_start_commit(commit_begins, NULL) ?:
+		    register_trace_jbd2_run_stats(commit_done, NULL);
+
+	if (error)
+		return error;
+	real = hosted_host;
+	counter = *real;
+	counter.file_open = count_open;
+	counter.file_make = count_make;
+	counter.file_close = count_close;
+	counter.file_about = count_about;
+	counter.file_read = count_read;
+	counter.file_write = count_write;
+	counter.file_resize = count_resize;
+	counter.file_clear = count_clear;
+	counter.file_skip = count_skip;
+	counter.file_hole = count_hole;
+	counter.file_sync = count_sync;
+	/* Another processor may read it from here on. */
+	smp_store_release(&hosted_host, &counter);
+	return proc_create("hosted_data_calls", 0600, NULL, &calls_ops) ? 0 : -ENOMEM;
+}
+late_initcall(calls_init);

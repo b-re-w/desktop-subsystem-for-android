@@ -45,16 +45,6 @@ bool hosted_space_given(struct vm_area_struct *vma, unsigned long address);
  */
 bool hosted_space_shown(struct vm_area_struct *vma, unsigned long address);
 
-#ifdef CONFIG_HOSTED_TEST_MAPPED_APK
-/* Compares what the process reads at the page of `address` with the kernel's page (a test). */
-void hosted_space_check_back(struct vm_area_struct *vma, unsigned long address);
-/* Says a page freed while the host was last told that a space shows it (a test). */
-void hosted_views_freed(struct page *page, int order);
-#else
-static inline void hosted_space_check_back(struct vm_area_struct *vma, unsigned long address) {}
-static inline void hosted_views_freed(struct page *page, int order) {}
-#endif
-
 void flush_tlb_all(void);
 void flush_tlb_mm(struct mm_struct *mm);
 void flush_tlb_page(struct vm_area_struct *vma, unsigned long address);

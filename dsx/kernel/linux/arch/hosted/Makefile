@@ -68,6 +68,10 @@ LDFLAGS_vmlinux += --wrap=__netlink_dump_start --wrap=netlink_rcv_skb
 # Reading and writing another process's memory reaches a page that is that process's own where it
 # is, in mm/uaccess.c, rather than bringing it into the kernel's memory for good.
 LDFLAGS_vmlinux += --wrap=access_remote_vm --wrap=access_process_vm
+# So do the two calls that programs have for it, in mm/process_vm.c.
+ifdef CONFIG_CROSS_MEMORY_ATTACH
+LDFLAGS_vmlinux += --wrap=sys_process_vm_readv --wrap=sys_process_vm_writev
+endif
 
 # A page that the kernel pinned goes back to the process that maps it when the pin ends, in
 # mm/own.c, and vmsplice puts copies of a program's pages into a pipe, not the pages.

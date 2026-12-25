@@ -67,20 +67,6 @@ typedef struct {
 	unsigned long vdso;
 	/* What the host was last told the process is (mm/state.c), HOSTED_STATE_FRONT at first. */
 	unsigned long state;
-#ifdef CONFIG_HOSTED_TEST_MAPPED_APK
-	/*
-	 * A test: the kernel's page that each page of the space shows, as the host was last told
-	 * (mm/space.c), so that a page freed while a space still shows it is said.
-	 */
-	struct xarray *views;
-#endif
-#ifdef CONFIG_HOSTED_ARM64
-	/*
-	 * Where the page is that a signal's handler returns through when its program named no
-	 * way back (kernel/signal_arm64.c).
-	 */
-	unsigned long sigpage;
-#endif
 } mm_context_t;
 
 /* The pages of memory a space is given for the host's use: 2 to this power. */
