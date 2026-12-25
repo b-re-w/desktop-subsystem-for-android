@@ -21,7 +21,7 @@ use windows_sys::Win32::System::Registry::{
 };
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
-use crate::user::{current_user_sid, OwnedHandle};
+use crate::user::{token_user_sid, OwnedHandle};
 
 /// A folder that each user has one of.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,8 +68,20 @@ impl UserFolder {
 
 /// `folder` of the user this process runs as.
 pub fn own_folder(folder: UserFolder) -> Result<PathBuf, String> {
-    let sid = current_user_sid().map_err(|why| format!("reading this user's SID: {why}"))?;
-    find(&sid, folder, &expanded_for_this_user)
+    let mut token: HANDLE = std::ptr::null_mut();
+    let rights = TOKEN_QUERY | TOKEN_IMPERSONATE | TOKEN_DUPLICATE;
+    // SAFETY: this process's own token, closed when it is dropped.
+    if unsafe { OpenProcessToken(GetCurrentProcess(), rights, &mut token) } == 0 {
+        let why = io::Error::last_os_error();
+        return Err(format!("opening this user's token: {why}"));
+    }
+    folder_by(&OwnedHandle(token), folder)
+}
+
+/// `folder` of the user whose token this is, which may be asked, impersonated and duplicated.
+pub fn folder_by(token: &OwnedHandle, folder: UserFolder) -> Result<PathBuf, String> {
+    let sid = token_user_sid(token).map_err(|why| format!("reading the user's SID: {why}"))?;
+    find(&sid, folder, &|text| expanded(token, text))
 }
 
 /// `folder` of the user with SID `sid`. Their own registry says where they moved it, which is
@@ -125,8 +137,8 @@ fn resolve(
     moved.unwrap_or_else(|| resolve(profile, parent, setting, expand).join(usual))
 }
 
-/// `text` with the variables of the user this process runs as, whatever its own are.
-fn expanded_for_this_user(text: &str) -> Option<String> {
+/// `text` with the variables of the user of `token`, whatever this process has.
+fn expanded(token: &OwnedHandle, text: &str) -> Option<String> {
     type Expand = unsafe extern "system" fn(HANDLE, *const u16, *mut u16, u32) -> i32;
     // Loaded only for this: hardly anybody's settings name other variables.
     let library = wide("userenv.dll");
@@ -145,13 +157,6 @@ fn expanded_for_this_user(text: &str) -> Option<String> {
             c"ExpandEnvironmentStringsForUserW".as_ptr().cast(),
         )?)
     };
-    let mut token: HANDLE = std::ptr::null_mut();
-    let rights = TOKEN_QUERY | TOKEN_IMPERSONATE | TOKEN_DUPLICATE;
-    // SAFETY: this process's own token, closed when it is dropped.
-    if unsafe { OpenProcessToken(GetCurrentProcess(), rights, &mut token) } == 0 {
-        return None;
-    }
-    let token = OwnedHandle(token);
     let text = wide(text);
     // The most characters a path can have.
     let mut room = vec![0u16; 32768];
@@ -285,8 +290,13 @@ mod tests {
         ] {
             println!("folder: {}", own_folder(folder).unwrap().display());
         }
-        let expanded = expanded_for_this_user("%USERPROFILE%").unwrap();
-        println!("folder: {expanded}");
+        let mut token: HANDLE = std::ptr::null_mut();
+        let rights = TOKEN_QUERY | TOKEN_IMPERSONATE | TOKEN_DUPLICATE;
+        // SAFETY: this process's own token, closed when it is dropped.
+        let opened = unsafe { OpenProcessToken(GetCurrentProcess(), rights, &mut token) };
+        assert_ne!(opened, 0);
+        let profile = expanded(&OwnedHandle(token), "%USERPROFILE%").unwrap();
+        println!("folder: {profile}");
     }
 
     #[test]
