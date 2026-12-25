@@ -50,6 +50,8 @@
 
 /* What the host's clock said as the kernel began. */
 static u64 hosted_began;
+/* Whether the scheduler's clock is the kernel's monotonic one: see sched_clock(). */
+static bool reads_monotonic __ro_after_init;
 
 void __init hosted_clock_begins(void)
 {
@@ -60,9 +62,16 @@ void __init hosted_clock_begins(void)
  * Nanoseconds since the kernel began. The kernel's own (kernel/sched/clock.c) counts the ticks of
  * jiffies instead: it stands still for 4 milliseconds, in which no task seems to run, and then gives
  * all of them to the one that runs just then.
+ *
+ * Every wake of a task reads it. Where the kernel's code also runs in the compartments, which it would
+ * leave for the host's clock each time, it is the monotonic clock instead, which began at a reading of
+ * the host's and takes no lock here. It is the same one in both places, as a processor's readings
+ * follow one another.
  */
 notrace unsigned long long sched_clock(void)
 {
+	if (reads_monotonic)
+		return ktime_get_mono_fast_ns() - hosted_began;
 	return hosted_host->clock() - hosted_began;
 }
 
@@ -271,6 +280,7 @@ void __init time_init(void)
 		if (!(state & HOSTED_COUNTER_RESTS))
 			counter_use(state);
 	}
+	reads_monotonic = hosted_inside_window;
 
 	hosted_timer_start(0);
 }
