@@ -82,7 +82,9 @@ unsafe fn give_back_of(heap: HANDLE) {
 mod tests {
     use super::*;
     use std::time::{Duration, Instant};
-    use windows_sys::Win32::System::Memory::{HeapAlloc, HeapCreate, HeapDestroy, HeapFree};
+    use windows_sys::Win32::System::Memory::{
+        HeapAlloc, HeapCreate, HeapDestroy, HeapFree, HEAP_NO_SERIALIZE,
+    };
 
     #[test]
     fn nfr1_a_heap_that_is_compacted_serves_as_before() {
@@ -95,6 +97,32 @@ mod tests {
             blocks >= 100 && committed >= blocks,
             "{blocks} of {committed}"
         );
+    }
+
+    #[test]
+    fn nfr1_compacting_leaves_a_librarys_heap_alone() {
+        // SAFETY: the heap is this test's own, only this thread is in it, and every block of it
+        // is freed once.
+        unsafe {
+            let heap = HeapCreate(HEAP_NO_SERIALIZE, 0, 0);
+            assert!(!heap.is_null());
+            let blocks: Vec<_> = (0..300).map(|_| HeapAlloc(heap, 0, 64 << 10)).collect();
+            for block in blocks {
+                assert!(!block.is_null());
+                HeapFree(heap, 0, block);
+            }
+            let committed = || {
+                let mut told: HEAP_SUMMARY = std::mem::zeroed();
+                told.cb = size_of::<HEAP_SUMMARY>() as u32;
+                assert_ne!(HeapSummary(heap, 0, &mut told), 0);
+                told.cbCommitted
+            };
+            let before = committed();
+            assert!(before > 1 << 20, "the heap keeps {before} bytes");
+            compact();
+            assert_eq!(committed(), before);
+            HeapDestroy(heap);
+        }
     }
 
     #[test]

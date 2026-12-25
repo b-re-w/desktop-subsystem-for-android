@@ -97,7 +97,7 @@ pub(super) fn serve(
             let decoders = MediaFoundationDecoders::lazy(
                 Box::new(move |line: &str| probe_log(line)),
                 // What the decoders let go of goes back to Windows at once.
-                Box::new(compact_heaps),
+                Box::new(dsx_base::heap::compact),
                 // Each stream's pictures go in the memory its own connection maps.
                 Box::new(|| Err("the guest's pictures go in each connection's memory".into())),
             );
@@ -113,19 +113,6 @@ pub(super) fn serve(
             let sensors = WindowsSensors::hearing_display_changes("Host");
             dsx_hal::sensors::serve(Box::new(listener), Arc::new(sensors), build, stop, log);
         }
-    }
-}
-
-/// Has the process's heaps give Windows back the free memory they hold: what a video's decoder
-/// and Media Foundation took is freed into them, and a heap keeps it until it is asked.
-fn compact_heaps() {
-    use windows_sys::Win32::System::Memory::{GetProcessHeaps, HeapCompact};
-    let mut heaps = [std::ptr::null_mut(); 64];
-    // SAFETY: room for so many handles.
-    let count = unsafe { GetProcessHeaps(heaps.len() as u32, heaps.as_mut_ptr()) } as usize;
-    for &heap in &heaps[..count.min(heaps.len())] {
-        // SAFETY: a heap of this process; compacting it changes no block in use.
-        unsafe { HeapCompact(heap, 0) };
     }
 }
 
