@@ -11,6 +11,7 @@ use crate::input::{ContactPhase, PointerTool, WindowInput};
 use crate::key_map::MapEnd;
 use crate::keys::{keycode, KeyInput};
 use crate::pointer_lock::RawMouse;
+use crate::window_words::PointerLook;
 use wayland_client::protocol::{
     wl_keyboard::{self, WlKeyboard},
     wl_pointer::{self, WlPointer},
@@ -87,7 +88,10 @@ pub struct SeatState {
     menu_position: (f64, f64),
     /// Whether the window's app has the pointer's buttons, so the title bar keeps out.
     pub(crate) pointer_in_app: bool,
-    shape: Option<Shape>,
+    /// Whether the pointer is over what the window's app drew, and not its frame.
+    on_content: bool,
+    /// How the pointer looks now, as the desktop was last told.
+    look: Option<PointerLook>,
     pub(crate) enter_serial: u32,
     touches: HashMap<i32, (i32, (f64, f64))>,
     /// A touch on a caption button of a full screen window's revealed title bar: its id, its
@@ -110,7 +114,25 @@ pub struct SeatState {
 impl SeatState {
     /// Forgets the cursor shape set last, so the next motion sets one again.
     pub(crate) fn reset_shape(&mut self) {
-        self.shape = None;
+        self.look = None;
+    }
+
+    pub(crate) fn look(&self) -> Option<&PointerLook> {
+        self.look.as_ref()
+    }
+
+    pub(crate) fn look_given(&mut self, look: PointerLook) {
+        self.look = Some(look);
+    }
+
+    /// Whether the pointer looks as the app of the task's window has it now.
+    pub(crate) fn shows_app_look(&self, task_id: i32) -> bool {
+        self.pointer_focus == Some(task_id) && self.on_content
+    }
+
+    /// The task whose window the pen is over.
+    pub(crate) fn pen_in_app(&self) -> Option<i32> {
+        self.pen.task
     }
 }
 
@@ -127,7 +149,8 @@ impl Default for SeatState {
             on_menu: false,
             menu_position: (0.0, 0.0),
             pointer_in_app: false,
-            shape: None,
+            on_content: false,
+            look: None,
             enter_serial: 0,
             touches: HashMap::new(),
             band_touch: None,
@@ -175,16 +198,8 @@ impl State {
         }
     }
 
-    pub(crate) fn set_shape(&mut self, shape: Shape) {
-        if self.seat_state.shape == Some(shape) {
-            return;
-        }
-        self.seat_state.shape = Some(shape);
-        if let Some(device) = &self.cursor_device {
-            device.set_shape(self.seat_state.enter_serial, shape);
-            return;
-        }
-        // No cursor shapes: an arrow of our own, the same over the whole window.
+    /// On a desktop that has no cursor shapes to name: an arrow of our own, for every shape.
+    pub(crate) fn show_arrow(&mut self) {
         if self.seat_state.arrow.is_none() {
             let surface = self.compositor.create_surface(&self.qh, -1);
             match ShmBuffer::with_format(&self.shm, &self.qh, ARROW_SIZE, Format::Argb8888) {
@@ -231,24 +246,32 @@ impl State {
         };
         let mut changed = window.hover(hovered) | revealed;
         changed |= window.title_bar.hover_back(hit == WindowHit::Back);
+        let content = hit == WindowHit::Caption(CaptionHit::Client);
         let shape = match (window.armed, hit) {
             // Move or Size from the window menu waits for a press: the cursor says which.
-            (Some(MoveSize::Move), _) => Shape::Move,
+            (Some(MoveSize::Move), _) => Some(Shape::Move),
             (Some(MoveSize::Size), _) => {
                 let (width, height) = window.model.to_logical(window.model.shown);
-                edge_shape(size_edge(
+                Some(edge_shape(size_edge(
                     self.seat_state.position,
                     (f64::from(width), f64::from(height)),
-                ))
+                )))
             }
-            (None, WindowHit::Resize(edge)) => edge_shape(edge as u32),
-            (None, _) => Shape::Default,
+            (None, WindowHit::Resize(edge)) => Some(edge_shape(edge as u32)),
+            // What the app has it look like.
+            (None, _) if content => None,
+            (None, _) => Some(Shape::Default),
         };
-        self.set_shape(shape);
+        let look = window.look.clone();
+        self.seat_state.on_content = content;
+        match shape {
+            Some(shape) => self.set_shape(shape),
+            None => self.set_look(look, Some(task_id)),
+        }
         if changed {
             self.redraw(task_id);
         }
-        if hit == WindowHit::Caption(CaptionHit::Client) {
+        if content {
             self.pointer_input(task_id, WindowInput::MouseMove { position: (x, y) });
             self.watch_drag_out(task_id, (x, y));
         } else if !self.seat_state.pointer_in_app {
@@ -756,6 +779,89 @@ impl State {
         }
     }
 
+    /// Lets go of what the seat no longer has: the user took a mouse, a keyboard or a touch
+    /// screen away, which ends what it was doing in the windows.
+    fn capabilities_lost(&mut self, has: wl_seat::Capability) {
+        if !has.contains(wl_seat::Capability::Pointer) {
+            if let Some(pointer) = self.pointer.take() {
+                self.pointer_left();
+                if let Some(device) = self.cursor_device.take() {
+                    device.destroy();
+                }
+                self.drop_held_pointer();
+                if pointer.version() >= 3 {
+                    pointer.release();
+                }
+            }
+        }
+        if !has.contains(wl_seat::Capability::Keyboard) {
+            if let Some(keyboard) = self.keyboard.take() {
+                self.widget_keyboard_leave();
+                self.keyboard_left();
+                if keyboard.version() >= 3 {
+                    keyboard.release();
+                }
+            }
+        }
+        if !has.contains(wl_seat::Capability::Touch) {
+            if let Some(touch) = self.touch.take() {
+                self.touches_cancelled();
+                if touch.version() >= 3 {
+                    touch.release();
+                }
+            }
+        }
+    }
+
+    /// The pointer left the surface it was on.
+    fn pointer_left(&mut self) {
+        if std::mem::take(&mut self.seat_state.on_menu) {
+            self.menu_pointer_left();
+            return;
+        }
+        if self.widget_pointer_leave() {
+            return;
+        }
+        if self.key_map_has_pointer() {
+            self.key_map_pointer_left();
+            return;
+        }
+        if let Some(task_id) = self.seat_state.pointer_focus.take() {
+            // A mapped button held as the pointer leaves will not be heard coming up here: the
+            // touches it holds lift.
+            if self.key_map_holds_mouse(task_id) {
+                self.key_map_ended(task_id, MapEnd::MouseLost);
+            }
+            self.key_map_pointer_at(task_id, None);
+            if let Some(window) = self.windows.get_mut(&task_id) {
+                let caption = window.hover(None);
+                let back = window.title_bar.hover_back(false);
+                // A full screen window's title bar goes with the pointer.
+                let hidden = window.model.pointer_at(None);
+                if caption || back || hidden {
+                    self.redraw(task_id);
+                }
+            }
+            self.pointer_input(task_id, WindowInput::MouseLeave);
+        }
+    }
+
+    /// The desktop took the user's fingers for itself, or the touch screen is gone.
+    fn touches_cancelled(&mut self) {
+        self.widget_touch_cancel();
+        if let Some((_, task_id, _, _)) = self.seat_state.band_touch.take() {
+            if let Some(window) = self.windows.get_mut(&task_id) {
+                window.caption.pressed = None;
+            }
+            self.redraw(task_id);
+        }
+        let touches: Vec<_> = self.seat_state.touches.drain().collect();
+        for (id, (task_id, position)) in touches {
+            // A cancel ends the contact whatever the time.
+            self.task_touch(task_id, touch(id, ContactPhase::Cancel, position), 0);
+        }
+    }
+
     fn keyboard_left(&mut self) {
         self.seat_state.repeat = None;
         let Some(task_id) = self.seat_state.keyboard_focus.take() else {
@@ -991,12 +1097,17 @@ impl Dispatch<WlSeat, ()> for State {
         else {
             return;
         };
+        state.capabilities_lost(capabilities);
         if capabilities.contains(wl_seat::Capability::Pointer) && state.pointer.is_none() {
             let pointer = seat.get_pointer(qh, ());
             if let Some(manager) = &state.cursor_shapes {
                 state.cursor_device = Some(manager.get_pointer(&pointer, qh, ()));
             }
             state.pointer = Some(pointer);
+            // A window that holds the pointer holds the new mouse's.
+            if let Some(task_id) = state.locked_task() {
+                state.hold_pointer(task_id);
+            }
         }
         if capabilities.contains(wl_seat::Capability::Keyboard) && state.keyboard.is_none() {
             state.keyboard = Some(seat.get_keyboard(qh, ()));
@@ -1010,7 +1121,7 @@ impl Dispatch<WlSeat, ()> for State {
 impl Dispatch<WlPointer, ()> for State {
     fn event(
         state: &mut Self,
-        _: &WlPointer,
+        pointer: &WlPointer,
         event: wl_pointer::Event,
         _: &(),
         _: &Connection,
@@ -1024,7 +1135,7 @@ impl Dispatch<WlPointer, ()> for State {
                 surface_y,
             } => {
                 state.seat_state.enter_serial = serial;
-                state.seat_state.shape = None;
+                state.seat_state.reset_shape();
                 if surface.data::<MenuSurface>().is_some() {
                     state.seat_state.pointer_focus = None;
                     state.seat_state.on_menu = true;
@@ -1064,37 +1175,7 @@ impl Dispatch<WlPointer, ()> for State {
                     state.pointer_moved(task_id);
                 }
             }
-            wl_pointer::Event::Leave { .. } => {
-                if std::mem::take(&mut state.seat_state.on_menu) {
-                    state.menu_pointer_left();
-                    return;
-                }
-                if state.widget_pointer_leave() {
-                    return;
-                }
-                if state.key_map_has_pointer() {
-                    state.key_map_pointer_left();
-                    return;
-                }
-                if let Some(task_id) = state.seat_state.pointer_focus.take() {
-                    // A mapped button held as the pointer leaves will not be heard coming up
-                    // here: the touches it holds lift.
-                    if state.key_map_holds_mouse(task_id) {
-                        state.key_map_ended(task_id, MapEnd::MouseLost);
-                    }
-                    state.key_map_pointer_at(task_id, None);
-                    if let Some(window) = state.windows.get_mut(&task_id) {
-                        let caption = window.hover(None);
-                        let back = window.title_bar.hover_back(false);
-                        // A full screen window's title bar goes with the pointer.
-                        let hidden = window.model.pointer_at(None);
-                        if caption || back || hidden {
-                            state.redraw(task_id);
-                        }
-                    }
-                    state.pointer_input(task_id, WindowInput::MouseLeave);
-                }
-            }
+            wl_pointer::Event::Leave { .. } => state.pointer_left(),
             wl_pointer::Event::Motion {
                 surface_x,
                 surface_y,
@@ -1177,7 +1258,8 @@ impl Dispatch<WlPointer, ()> for State {
             wl_pointer::Event::AxisDiscrete {
                 axis: WEnum::Value(axis),
                 discrete,
-            } => state
+                // From version 8 on the wheel says its parts of a notch instead.
+            } if pointer.version() < 8 => state
                 .seat_state
                 .scroll
                 .value120(axis_index(axis), discrete * 120),
@@ -1222,6 +1304,19 @@ impl Dispatch<WlPointer, ()> for State {
             }
             _ => {}
         }
+    }
+}
+
+/// A finger of the user's as the window's input.
+fn touch(id: i32, phase: ContactPhase, position: (f64, f64)) -> WindowInput {
+    WindowInput::Contact {
+        tool: PointerTool::Touch,
+        pointer_id: id as u32,
+        phase,
+        position,
+        pressure: None,
+        buttons: 0,
+        tilt: (0.0, 0.0),
     }
 }
 
@@ -1302,15 +1397,6 @@ impl Dispatch<WlTouch, ()> for State {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        let touch = |id: i32, phase: ContactPhase, position: (f64, f64)| WindowInput::Contact {
-            tool: PointerTool::Touch,
-            pointer_id: id as u32,
-            phase,
-            position,
-            pressure: None,
-            buttons: 0,
-            tilt: (0.0, 0.0),
-        };
         match event {
             wl_touch::Event::Down {
                 serial,
@@ -1394,20 +1480,7 @@ impl Dispatch<WlTouch, ()> for State {
                     state.task_touch(task_id, touch(id, ContactPhase::Up, position), time);
                 }
             }
-            wl_touch::Event::Cancel => {
-                state.widget_touch_cancel();
-                if let Some((_, task_id, _, _)) = state.seat_state.band_touch.take() {
-                    if let Some(window) = state.windows.get_mut(&task_id) {
-                        window.caption.pressed = None;
-                    }
-                    state.redraw(task_id);
-                }
-                let touches: Vec<_> = state.seat_state.touches.drain().collect();
-                for (id, (task_id, position)) in touches {
-                    // A cancel ends the contact whatever the time.
-                    state.task_touch(task_id, touch(id, ContactPhase::Cancel, position), 0);
-                }
-            }
+            wl_touch::Event::Cancel => state.touches_cancelled(),
             _ => {}
         }
     }
@@ -1560,22 +1633,26 @@ wayland_client::delegate_noop!(State: ignore ZwpTabletPadStripV2);
 impl Dispatch<ZwpTabletToolV2, PenTool> for State {
     fn event(
         state: &mut Self,
-        _: &ZwpTabletToolV2,
+        tool: &ZwpTabletToolV2,
         event: zwp_tablet_tool_v2::Event,
         kind: &PenTool,
         _: &Connection,
-        _: &QueueHandle<Self>,
+        qh: &QueueHandle<Self>,
     ) {
         let pen = &mut state.seat_state.pen;
         match event {
             zwp_tablet_tool_v2::Event::Type {
                 tool_type: WEnum::Value(tool_type),
             } => kind.is_eraser(tool_type == zwp_tablet_tool_v2::Type::Eraser),
-            zwp_tablet_tool_v2::Event::ProximityIn { surface, .. } => {
+            zwp_tablet_tool_v2::Event::ProximityIn {
+                serial, surface, ..
+            } => {
                 pen.task = task_of(&surface);
                 pen.widget = surface.data::<WidgetSurface>().map(|widget| widget.0);
                 pen.tool.comes_with(kind);
+                state.pen_came(tool, serial, qh);
             }
+            zwp_tablet_tool_v2::Event::Removed => state.pen_removed(tool),
             zwp_tablet_tool_v2::Event::ProximityOut => pen.tool.left = true,
             zwp_tablet_tool_v2::Event::Down { serial } => {
                 pen.tool.down = true;

@@ -24,6 +24,8 @@ pub mod dropped_files;
 mod gpu;
 #[path = "wayland/key_map.linux.rs"]
 mod key_map;
+#[path = "wayland/looks.linux.rs"]
+mod looks;
 #[path = "wayland/menu.linux.rs"]
 mod menu;
 #[path = "wayland/outputs.linux.rs"]
@@ -304,6 +306,7 @@ pub struct State {
     pub(crate) dark: bool,
     pub(crate) windows: BTreeMap<i32, Window>,
     pub(crate) seat_state: seat::SeatState,
+    pub(crate) looks: looks::Looks,
     pub(crate) data_state: data::DataState,
     pub(crate) xkb: Option<Keyboard>,
     pub(crate) events: Events,
@@ -440,6 +443,7 @@ impl Desktop {
             dark: false,
             windows: BTreeMap::new(),
             seat_state: seat::SeatState::default(),
+            looks: looks::Looks::default(),
             data_state: data::DataState::default(),
             xkb,
             events,

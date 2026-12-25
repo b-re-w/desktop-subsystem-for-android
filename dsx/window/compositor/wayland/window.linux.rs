@@ -115,6 +115,8 @@ pub struct Window {
     /// The task whose window this one is a dialog of, as its app said, open or not, and the one
     /// whose toplevel is this one's parent for it ([`State::follow_owners`]).
     pub(crate) owned_by: Option<i32>,
+    /// How the app has the pointer look over what it draws.
+    pub(crate) look: crate::window_words::PointerLook,
     pub(crate) parent: Option<i32>,
     /// How a guest that follows its windows was last told the window is shown.
     pub(crate) place_told: Option<crate::window_words::WindowPlace>,
@@ -264,6 +266,7 @@ impl State {
                 pip: None,
                 dialog_owner: None,
                 owned_by: None,
+                look: crate::window_words::PointerLook::default(),
                 parent: None,
                 place_told: None,
                 overlay: None,
@@ -530,6 +533,10 @@ impl State {
                 task_id,
                 word: WindowWord::Call(call),
             } => self.window_call(*task_id, *call),
+            WindowChange::Word {
+                task_id,
+                word: WindowWord::Pointer(look),
+            } => self.window_look(*task_id, look.clone()),
             // The guests that say these show their windows by a desktop of their own here.
             WindowChange::Word { task_id, word } => crate::program_names::names().log(&format!(
                 "task {task_id}'s window does not carry out {word:?} on this host"
@@ -1125,6 +1132,9 @@ impl State {
             if window.dpi_told {
                 self.report(FromHost::Dpi { task_id, dpi });
             }
+            // An app's picture of the pointer has another size at another scale.
+            self.seat_state.reset_shape();
+            self.show_pen_look();
             self.after_mode(task_id);
         }
     }

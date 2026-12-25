@@ -138,7 +138,18 @@ impl State {
         }
     }
 
-    fn hold_pointer(&mut self, task_id: i32) {
+    /// Lets go of a mouse that is gone. A window that holds the pointer goes on holding it, for
+    /// the next one.
+    pub(crate) fn drop_held_pointer(&mut self) {
+        for window in self.windows.values_mut() {
+            if let Some(held) = window.held.take() {
+                held.locked.destroy();
+                held.relative.destroy();
+            }
+        }
+    }
+
+    pub(crate) fn hold_pointer(&mut self, task_id: i32) {
         let (Some(constraints), Some(relatives), Some(pointer)) = (
             &self.pointer_constraints,
             &self.relative_pointers,
