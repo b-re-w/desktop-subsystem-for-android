@@ -767,11 +767,19 @@ unsafe fn leave_topmost(hwnd: HWND) {
     reorder(hwnd, HWND_NOTOPMOST);
 }
 
+/// Puts the window in front of every ordinary window. Asking for the top is not enough: Windows
+/// leaves the window under the one in front when that is another program's, and each app's windows
+/// are a program of their own.
+unsafe fn come_forward(hwnd: HWND) {
+    reorder(hwnd, HWND_TOPMOST);
+    leave_topmost(hwnd);
+}
+
 /// The user pressed the window. Activating a window brings it forward; the window of a dialog
 /// of the system that may not take the focus is brought forward without it.
 unsafe fn pressed(hwnd: HWND, data: &OverlayData) {
     if data.system_dialog.get() && !click_activates(data.focusable.get()) {
-        reorder(hwnd, HWND_TOP);
+        come_forward(hwnd);
     }
 }
 
@@ -1058,7 +1066,7 @@ unsafe extern "system" fn overlay_proc(
         // Chosen in the taskbar or Alt+Tab, or clicked: a dialog of the system comes forward,
         // also one that a click does not activate.
         WM_ACTIVATE if wparam & 0xffff != 0 && data.system_dialog.get() => {
-            reorder(hwnd, HWND_TOP);
+            come_forward(hwnd);
         }
         // It has no minimize box and is never minimized: an overlay's place is its app's.
         WM_SYSCOMMAND if wparam & 0xfff0 == SC_MINIMIZE as usize => return 0,
