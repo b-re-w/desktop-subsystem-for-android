@@ -825,7 +825,9 @@ impl Thread<'_> {
             (&raw mut (*slot).sp).write_volatile(was[2]);
             (&raw mut (*slot).address).write_volatile(address);
             (&raw mut (*slot).code).write_volatile(code);
-            (&raw mut (*slot).asked).write_volatile(door::ASKED_TOUCH);
+            // A stop may be owed from work that the kernel's process took over, and stays owed.
+            let asked = &raw mut (*slot).asked;
+            asked.write_volatile(asked.read_volatile() | door::ASKED_TOUCH);
         }
         self.set(&[
             (Reg::Rip, Value::Word(Doorway::get().touch)),

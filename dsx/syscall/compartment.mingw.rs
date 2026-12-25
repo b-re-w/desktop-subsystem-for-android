@@ -1506,6 +1506,39 @@ mod tests {
         );
     }
 
+    /// The kernel's code is stopped and then needs the kernel's process, which goes on with it. The
+    /// thread hears of the stop on its next way back, also when that is one of a touch.
+    #[test]
+    fn x_fr33_a_stop_that_is_owed_is_told_after_the_next_touch() {
+        // mov rax, there; inc qword [rax]; cmp dword [rax], 1; jne over; ud2; over: ret
+        let mut fails_once = vec![0x48, 0xB8];
+        fails_once.extend((0x12_3456_0000u64 + DATA + LEFT).to_le_bytes());
+        fails_once.extend([
+            0x48, 0xFF, 0x00, 0x83, 0x38, 0x01, 0x75, 0x02, 0x0F, 0x0B, 0xC3,
+        ]);
+        with_door(&fails_once, TOUCHES, |compartment, thread, _, data| {
+            let frame = touching(thread);
+            assert!(thread.touches(TOUCHED_AT + 8, true, false).unwrap());
+            compartment.stop(thread.place()).unwrap();
+            let exit = loop {
+                match thread.run().unwrap() {
+                    Exit::KernelStopped => {}
+                    exit => break exit,
+                }
+            };
+            assert!(
+                matches!(exit, Exit::KernelFault { vector: 6, .. }),
+                "{exit:?}"
+            );
+            assert!(thread.left_words(0, 0).unwrap().is_some());
+            thread.set_frame(&frame).unwrap();
+            assert_eq!(thread.run().unwrap(), TOUCH);
+            assert!(thread.touches(TOUCHED_AT + 8, true, false).unwrap());
+            assert_eq!(thread.run().unwrap(), Exit::Stopped);
+            assert_eq!(word(data, LEFT as usize), 2);
+        });
+    }
+
     /// What is left of a touch when the kernel's process goes on with it is nothing of the thread's
     /// next call.
     #[test]
