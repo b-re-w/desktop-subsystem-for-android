@@ -9396,7 +9396,6 @@ impl Worker {
             // What a guest told a host that gave it memory of a fixed size: Android's memory is
             // that of its processes, which the host's system gives and takes itself.
             | Some(Body::GuestMemoryPressure(_))
-            | Some(Body::DozeWakeEnded(_))
             // What a guest answers whose kernel does not ask the host itself.
             | Some(Body::GuestDiskSpace(_))
             | Some(Body::GuestDiskRoom(_))
