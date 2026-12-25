@@ -9,6 +9,12 @@
  *
  * Whoever the host refuses memory meanwhile may ask for the end itself, and hears that memory is on
  * its way until the host was asked. Else another program would end for it.
+ *
+ * nfr2_a_program_that_ended_leaves_no_process_to_an_idle_processor
+ *
+ * The processor that ran a program last holds its address space until it runs another, which it may
+ * never do. The host is asked to end the process all the same: once the last user is gone and no task
+ * has a thread there, not before, and not when that hold goes.
  */
 
 #include <linux/completion.h>
@@ -19,6 +25,7 @@
 #include <linux/sched/mm.h>
 
 #include <asm/host.h>
+#include <asm/mmu_context.h>
 #include <asm/refused.h>
 
 /* The host's calls, with the end of a space watched. It stays: another processor may read it. */
@@ -83,9 +90,28 @@ static const char *__init end_queue(void)
 	return wrong;
 }
 
-/* With `asks`, the caller is refused memory as well. */
-static const char *__init end_one(bool asks)
+/* The host is asked to end it, once and by another task. With `asks`, the caller is refused memory. */
+static const char *__init end_held(bool asks)
 {
+	if (asks) {
+		hosted_spaces_end();
+		/* In this order: one that is not to be asked for any more was asked for. */
+		if (!hosted_spaces_ending() && !completion_done(&ended))
+			return "its memory was not on its way, and the host not asked to end it";
+	}
+	if (!wait_for_completion_timeout(&ended, 60 * HZ))
+		return "the host was never asked to end it while a processor held it";
+	if (by == current && !asks)
+		return "who let go of it ended it itself";
+	if (!queue_there)
+		return "the pages of its queue were free before the host let go of them";
+	return NULL;
+}
+
+/* With `thread`, a task has a thread there for longer than anybody uses the address space. */
+static const char *__init end_one(bool asks, bool thread)
+{
+	const char *wrong = NULL;
 	struct mm_struct *mm = mm_alloc();
 
 	if (!mm || !mm->context.space) {
@@ -97,22 +123,25 @@ static const char *__init end_one(bool asks)
 	reinit_completion(&ended);
 	atomic_set(&times, 0);
 	WRITE_ONCE(watched, mm->context.space);
+	if (thread)
+		hosted_space_need(mm);
+	/* As a processor does that has nothing to run after the program. */
+	mmgrab_lazy_tlb(mm);
 	mmput(mm);
-	if (asks) {
-		hosted_spaces_end();
-		/* In this order: one that is not to be asked for any more was asked for. */
-		if (!hosted_spaces_ending() && !completion_done(&ended))
-			return "its memory was not on its way, and the host not asked to end it";
+	if (thread) {
+		if (!mm->context.space)
+			wrong = "it ended while a task had a thread there";
+		hosted_space_let_go(mm);
 	}
-	if (!wait_for_completion_timeout(&ended, 60 * HZ))
-		return "the host was never asked to end it";
-	if (by == current && !asks)
-		return "who let go of it ended it itself";
-	if (!queue_there)
-		return "the pages of its queue were free before the host let go of them";
-	if (atomic_read(&times) != 1)
-		return "the host was asked to end it more than once";
-	return end_queue();
+	if (!wrong)
+		wrong = end_held(asks);
+	mmdrop_lazy_tlb(mm);
+	if (wrong)
+		return wrong;
+	wrong = end_queue();
+	if (!wrong && atomic_read(&times) != 1)
+		wrong = "the host was asked to end it more than once";
+	return wrong;
 }
 
 static int __init end_test(void)
@@ -124,12 +153,14 @@ static int __init end_test(void)
 	watching.space_close = watch_close;
 	watching.queues_free = watch_queues;
 	WRITE_ONCE(hosted_host, &watching);
-	wrong = end_one(false);
+	wrong = end_one(false, false);
 	if (!wrong)
-		wrong = end_one(true);
+		wrong = end_one(true, false);
+	if (!wrong)
+		wrong = end_one(false, true);
 	WRITE_ONCE(hosted_host, real);
 	pr_info("hosted_end: %s: %s\n", wrong ? "FAILED" : "PASSED",
-		wrong ?: "a process's end on the host held nobody up");
+		wrong ?: "a process ended on the host as its last user went, and held nobody up");
 	return 0;
 }
 late_initcall_sync(end_test);

@@ -47,6 +47,11 @@ struct perf_event;
 /* The words of a set of calls, a bit for each by its number up to 512. */
 #define HOSTED_NARROWED_WORDS	8
 
+/* From where to where a task mapped pages, and nothing while `start` is not before `end`. */
+struct hosted_mapped {
+	unsigned long start, end;
+};
+
 struct thread_struct {
 	/* Where the task's kernel stack stood when the task was switched away from. */
 	unsigned long sp;
@@ -74,6 +79,19 @@ struct thread_struct {
 	 * of movable pages it allocates meanwhile is that process's memory (mm/own.c).
 	 */
 	bool leaves_large;
+	/*
+	 * The task handles a fault that may map several pages of a file, and the host is told of all
+	 * of them after the last (hosted_space_mapped()). NULL while it does not.
+	 */
+	struct hosted_mapped *mapped;
+	/*
+	 * The page that the task handles a fault of, 0 when it handles none, and whether the host was told
+	 * of it as the kernel entered it in the tables (hosted_space_around()).
+	 */
+	unsigned long touched;
+	bool touched_told;
+	/* What the task handles a fault in, its own process's or another's, NULL when it handles none. */
+	struct vm_area_struct *faulted;
 	/* The thread left for a system call and has not run on since. */
 	bool in_syscall;
 	/* The task mounts an ext4 from a device that nobody can write (fs/queue.c). */
@@ -131,6 +149,8 @@ struct thread_struct {
 	 * thread is gone from them (mm/host.c); NULL for none.
 	 */
 	struct mm_struct *host_mm;
+	/* The address space that the task's host thread was made in (mm/space.c); NULL without one. */
+	struct mm_struct *guest_mm;
 	/*
 	 * Limits on processor time (kernel/limits.c): whether the host's thread runs the program by
 	 * itself (HOSTED_AWAY), and what is kept for a process that has a limit, with its first

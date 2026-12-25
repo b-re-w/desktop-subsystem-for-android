@@ -12248,6 +12248,7 @@ class HostConnection final :
   enum : int {
     kAddressesFieldNumber = 7,
     kSsidFieldNumber = 2,
+    kBssidFieldNumber = 10,
     kCarrierFieldNumber = 1,
     kBarsFieldNumber = 3,
     kMeteredFieldNumber = 4,
@@ -12255,6 +12256,10 @@ class HostConnection final :
     kSignalKnownFieldNumber = 6,
     kProxiedFieldNumber = 9,
     kMtuFieldNumber = 8,
+    kRssiDbmFieldNumber = 11,
+    kFrequencyMhzFieldNumber = 12,
+    kTxMbpsFieldNumber = 13,
+    kRxMbpsFieldNumber = 14,
   };
   // repeated .dsa.control.v1.ConnectionAddress addresses = 7;
   int addresses_size() const;
@@ -12286,6 +12291,20 @@ class HostConnection final :
   const std::string& _internal_ssid() const;
   inline PROTOBUF_ALWAYS_INLINE void _internal_set_ssid(const std::string& value);
   std::string* _internal_mutable_ssid();
+  public:
+
+  // string bssid = 10;
+  void clear_bssid();
+  const std::string& bssid() const;
+  template <typename ArgT0 = const std::string&, typename... ArgT>
+  void set_bssid(ArgT0&& arg0, ArgT... args);
+  std::string* mutable_bssid();
+  PROTOBUF_NODISCARD std::string* release_bssid();
+  void set_allocated_bssid(std::string* bssid);
+  private:
+  const std::string& _internal_bssid() const;
+  inline PROTOBUF_ALWAYS_INLINE void _internal_set_bssid(const std::string& value);
+  std::string* _internal_mutable_bssid();
   public:
 
   // .dsa.control.v1.ConnectionCarrier carrier = 1;
@@ -12351,6 +12370,42 @@ class HostConnection final :
   void _internal_set_mtu(uint32_t value);
   public:
 
+  // sint32 rssi_dbm = 11;
+  void clear_rssi_dbm();
+  int32_t rssi_dbm() const;
+  void set_rssi_dbm(int32_t value);
+  private:
+  int32_t _internal_rssi_dbm() const;
+  void _internal_set_rssi_dbm(int32_t value);
+  public:
+
+  // uint32 frequency_mhz = 12;
+  void clear_frequency_mhz();
+  uint32_t frequency_mhz() const;
+  void set_frequency_mhz(uint32_t value);
+  private:
+  uint32_t _internal_frequency_mhz() const;
+  void _internal_set_frequency_mhz(uint32_t value);
+  public:
+
+  // uint32 tx_mbps = 13;
+  void clear_tx_mbps();
+  uint32_t tx_mbps() const;
+  void set_tx_mbps(uint32_t value);
+  private:
+  uint32_t _internal_tx_mbps() const;
+  void _internal_set_tx_mbps(uint32_t value);
+  public:
+
+  // uint32 rx_mbps = 14;
+  void clear_rx_mbps();
+  uint32_t rx_mbps() const;
+  void set_rx_mbps(uint32_t value);
+  private:
+  uint32_t _internal_rx_mbps() const;
+  void _internal_set_rx_mbps(uint32_t value);
+  public:
+
   // @@protoc_insertion_point(class_scope:dsa.control.v1.HostConnection)
  private:
   class _Internal;
@@ -12361,6 +12416,7 @@ class HostConnection final :
   struct Impl_ {
     ::PROTOBUF_NAMESPACE_ID::RepeatedPtrField< ::dsa::control::v1::ConnectionAddress > addresses_;
     ::PROTOBUF_NAMESPACE_ID::internal::ArenaStringPtr ssid_;
+    ::PROTOBUF_NAMESPACE_ID::internal::ArenaStringPtr bssid_;
     int carrier_;
     uint32_t bars_;
     bool metered_;
@@ -12368,6 +12424,10 @@ class HostConnection final :
     bool signal_known_;
     bool proxied_;
     uint32_t mtu_;
+    int32_t rssi_dbm_;
+    uint32_t frequency_mhz_;
+    uint32_t tx_mbps_;
+    uint32_t rx_mbps_;
     mutable ::PROTOBUF_NAMESPACE_ID::internal::CachedSize _cached_size_;
   };
   union { Impl_ _impl_; };
@@ -67440,6 +67500,136 @@ inline void HostConnection::_internal_set_proxied(bool value) {
 inline void HostConnection::set_proxied(bool value) {
   _internal_set_proxied(value);
   // @@protoc_insertion_point(field_set:dsa.control.v1.HostConnection.proxied)
+}
+
+// string bssid = 10;
+inline void HostConnection::clear_bssid() {
+  _impl_.bssid_.ClearToEmpty();
+}
+inline const std::string& HostConnection::bssid() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.HostConnection.bssid)
+  return _internal_bssid();
+}
+template <typename ArgT0, typename... ArgT>
+inline PROTOBUF_ALWAYS_INLINE
+void HostConnection::set_bssid(ArgT0&& arg0, ArgT... args) {
+ 
+ _impl_.bssid_.Set(static_cast<ArgT0 &&>(arg0), args..., GetArenaForAllocation());
+  // @@protoc_insertion_point(field_set:dsa.control.v1.HostConnection.bssid)
+}
+inline std::string* HostConnection::mutable_bssid() {
+  std::string* _s = _internal_mutable_bssid();
+  // @@protoc_insertion_point(field_mutable:dsa.control.v1.HostConnection.bssid)
+  return _s;
+}
+inline const std::string& HostConnection::_internal_bssid() const {
+  return _impl_.bssid_.Get();
+}
+inline void HostConnection::_internal_set_bssid(const std::string& value) {
+  
+  _impl_.bssid_.Set(value, GetArenaForAllocation());
+}
+inline std::string* HostConnection::_internal_mutable_bssid() {
+  
+  return _impl_.bssid_.Mutable(GetArenaForAllocation());
+}
+inline std::string* HostConnection::release_bssid() {
+  // @@protoc_insertion_point(field_release:dsa.control.v1.HostConnection.bssid)
+  return _impl_.bssid_.Release();
+}
+inline void HostConnection::set_allocated_bssid(std::string* bssid) {
+  if (bssid != nullptr) {
+    
+  } else {
+    
+  }
+  _impl_.bssid_.SetAllocated(bssid, GetArenaForAllocation());
+#ifdef PROTOBUF_FORCE_COPY_DEFAULT_STRING
+  if (_impl_.bssid_.IsDefault()) {
+    _impl_.bssid_.Set("", GetArenaForAllocation());
+  }
+#endif // PROTOBUF_FORCE_COPY_DEFAULT_STRING
+  // @@protoc_insertion_point(field_set_allocated:dsa.control.v1.HostConnection.bssid)
+}
+
+// sint32 rssi_dbm = 11;
+inline void HostConnection::clear_rssi_dbm() {
+  _impl_.rssi_dbm_ = 0;
+}
+inline int32_t HostConnection::_internal_rssi_dbm() const {
+  return _impl_.rssi_dbm_;
+}
+inline int32_t HostConnection::rssi_dbm() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.HostConnection.rssi_dbm)
+  return _internal_rssi_dbm();
+}
+inline void HostConnection::_internal_set_rssi_dbm(int32_t value) {
+  
+  _impl_.rssi_dbm_ = value;
+}
+inline void HostConnection::set_rssi_dbm(int32_t value) {
+  _internal_set_rssi_dbm(value);
+  // @@protoc_insertion_point(field_set:dsa.control.v1.HostConnection.rssi_dbm)
+}
+
+// uint32 frequency_mhz = 12;
+inline void HostConnection::clear_frequency_mhz() {
+  _impl_.frequency_mhz_ = 0u;
+}
+inline uint32_t HostConnection::_internal_frequency_mhz() const {
+  return _impl_.frequency_mhz_;
+}
+inline uint32_t HostConnection::frequency_mhz() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.HostConnection.frequency_mhz)
+  return _internal_frequency_mhz();
+}
+inline void HostConnection::_internal_set_frequency_mhz(uint32_t value) {
+  
+  _impl_.frequency_mhz_ = value;
+}
+inline void HostConnection::set_frequency_mhz(uint32_t value) {
+  _internal_set_frequency_mhz(value);
+  // @@protoc_insertion_point(field_set:dsa.control.v1.HostConnection.frequency_mhz)
+}
+
+// uint32 tx_mbps = 13;
+inline void HostConnection::clear_tx_mbps() {
+  _impl_.tx_mbps_ = 0u;
+}
+inline uint32_t HostConnection::_internal_tx_mbps() const {
+  return _impl_.tx_mbps_;
+}
+inline uint32_t HostConnection::tx_mbps() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.HostConnection.tx_mbps)
+  return _internal_tx_mbps();
+}
+inline void HostConnection::_internal_set_tx_mbps(uint32_t value) {
+  
+  _impl_.tx_mbps_ = value;
+}
+inline void HostConnection::set_tx_mbps(uint32_t value) {
+  _internal_set_tx_mbps(value);
+  // @@protoc_insertion_point(field_set:dsa.control.v1.HostConnection.tx_mbps)
+}
+
+// uint32 rx_mbps = 14;
+inline void HostConnection::clear_rx_mbps() {
+  _impl_.rx_mbps_ = 0u;
+}
+inline uint32_t HostConnection::_internal_rx_mbps() const {
+  return _impl_.rx_mbps_;
+}
+inline uint32_t HostConnection::rx_mbps() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.HostConnection.rx_mbps)
+  return _internal_rx_mbps();
+}
+inline void HostConnection::_internal_set_rx_mbps(uint32_t value) {
+  
+  _impl_.rx_mbps_ = value;
+}
+inline void HostConnection::set_rx_mbps(uint32_t value) {
+  _internal_set_rx_mbps(value);
+  // @@protoc_insertion_point(field_set:dsa.control.v1.HostConnection.rx_mbps)
 }
 
 // -------------------------------------------------------------------

@@ -585,6 +585,57 @@ fn fr44_what_a_process_wrote_outlives_it_when_another_has_the_page() {
     assert_eq!(guest.word(), 1);
 }
 
+/// The host ends a guest process, as its user can, and the kernel hears nothing of it. What was in
+/// its page is lost, and is not taken for zeros: another process that has the page too comes back to
+/// the kernel for it, and has it once the kernel filled it again.
+#[test]
+fn fr51_a_page_whose_process_the_host_ended_is_the_kernels_to_fill_again() {
+    use windows_sys::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, TerminateProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
+    };
+    let Some(guest) = Adders::new() else { return };
+    let ((space, thread), (other, second)) = (guest.process(0), guest.process(1));
+    guest.hand_out(space);
+    assert_eq!(guest.add(thread), Left::Syscall);
+    // The other one runs already, with nothing at the page's address.
+    assert!(matches!(guest.add(second), Left::Memory { .. }));
+    // SAFETY: plain calls on a process of this test's own, whose handle is closed after them.
+    unsafe {
+        let access = PROCESS_TERMINATE | PROCESS_SYNCHRONIZE;
+        let process = OpenProcess(access, 0, guest.guests.host_ids()[&space]);
+        assert_ne!(TerminateProcess(process, 1), 0);
+        assert_eq!(WaitForSingleObject(process, 5000), WAIT_OBJECT_0);
+        CloseHandle(process);
+    }
+
+    let show = || {
+        (guest.guests).map(other, DATA_AT, 1, PAGE_AT, Access::READ_WRITE);
+        guest.add(second)
+    };
+    let left = show();
+    assert_eq!(guest.owner(), Owner::Lost);
+    assert!(
+        matches!(
+            left,
+            Left::Memory {
+                address: DATA_AT,
+                ..
+            }
+        ),
+        "the other process had a page of zeros: {left:?}"
+    );
+    guest.guests.bring(PAGE_AT, Some(second));
+    assert_eq!(guest.owner(), Owner::Lost);
+    // As the kernel reads a page of a file anew.
+    guest.pool.write(PAGE_AT, &41u64.to_le_bytes()).unwrap();
+    guest.guests.owners().unwrap().set(PAGE_AT, Owner::Kernel);
+    assert_eq!(show(), Left::Syscall);
+    assert_eq!(guest.word(), 42);
+    guest.guests.close(space, false);
+    guest.guests.close(other, false);
+}
+
 #[test]
 fn fr44_a_freed_page_holds_nothing_of_the_process_that_had_it() {
     let Some(guest) = Adders::new() else { return };

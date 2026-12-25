@@ -1724,8 +1724,9 @@ impl<H: Host> Guests<H> {
     }
 
     /// The pages from `at` for `pages` pages as `space` is to have them at `guest`: each run
-    /// with where it begins, how many pages it has, and whether they are the process's own. The
-    /// caller has claimed the pages.
+    /// with where it begins, how many pages it has, and whether they are the process's own. A page
+    /// whose bytes are lost is in none: the kernel has yet to fill it. The caller has claimed the
+    /// pages.
     fn placed(&self, space: u64, guest: u64, pages: u64, at: u64) -> Placed {
         let Some(owners) = self.owners.get() else {
             return (vec![(at, pages, false)], Vec::new());
@@ -1741,6 +1742,7 @@ impl<H: Host> Guests<H> {
             .filter(|&at| match owners.of(at) {
                 Owner::Kernel => false,
                 Owner::New => !has_process,
+                Owner::Lost => false,
                 Owner::Space { space: whose, .. } => whose != space,
             })
             .collect();
@@ -1767,6 +1769,9 @@ impl<H: Host> Guests<H> {
         for page in 0..pages {
             let at = at + page * PAGE;
             let owner = owners.of(at);
+            if owner == Owner::Lost {
+                continue;
+            }
             if owner == Owner::New {
                 self.shut(at, 1, true);
             }
@@ -1784,7 +1789,9 @@ impl<H: Host> Guests<H> {
                 owners.hold(at);
             }
             match runs.last_mut() {
-                Some((_, pages, last)) if *last == own => *pages += 1,
+                Some((first, pages, last)) if *last == own && *first + *pages * PAGE == at => {
+                    *pages += 1
+                }
                 _ => runs.push((at, 1, own)),
             }
         }
@@ -1931,8 +1938,9 @@ impl<H: Host> Guests<H> {
         }
     }
 
-    /// Has the bytes of the pages at `pages` be in the kernel's memory. The caller has claimed
-    /// them. `thread` waits in the kernel, if any, and is asked first.
+    /// Has the bytes of the pages at `pages` be in the kernel's memory. Those that went with their
+    /// process are [`Owner::Lost`] after it. The caller has claimed the pages. `thread` waits in the
+    /// kernel, if any, and is asked first.
     fn bring_pages(&self, owners: &Owners, pages: &[u64], thread: Option<u64>) {
         let mut coming: Vec<(u64, u64)> = Vec::new();
         // Pages that lie together for both sides, with the space that has them: they come in one
@@ -1940,7 +1948,7 @@ impl<H: Host> Guests<H> {
         let mut runs: Vec<(u64, u64, u64, u64)> = Vec::new();
         for &at in pages {
             match owners.of(at) {
-                Owner::Kernel => {}
+                Owner::Kernel | Owner::Lost => {}
                 Owner::New => {
                     self.zero(at);
                     owners.set(at, Owner::Kernel);
@@ -1984,11 +1992,13 @@ impl<H: Host> Guests<H> {
             })
             .collect();
         for (at, space) in coming {
-            // What was in the memory of a process that ended by itself went with it.
-            if gone.contains(&space) {
+            // What was in the memory of a process that ended by itself went with it. The kernel
+            // fills the page before anybody has it again.
+            let lost = gone.contains(&space);
+            if lost {
                 self.zero(at);
             }
-            owners.set(at, Owner::Kernel);
+            owners.set(at, if lost { Owner::Lost } else { Owner::Kernel });
         }
     }
 
@@ -2126,6 +2136,7 @@ impl<H: Host> Guests<H> {
         let mut page = vec![0u8; PAGE as usize];
         let read = match owners.of(from) {
             Owner::New => true,
+            Owner::Lost => false,
             Owner::Kernel => {
                 self.ready(from, PAGE);
                 // SAFETY: the page is the kernel's, committed, and held by the kernel for the
@@ -3253,7 +3264,7 @@ impl<H: Host> Spaces for Guests<H> {
                 Owner::Kernel => owners.hold(at),
                 // In its own memory, which goes back to the host alone.
                 Owner::Space { .. } if owners.is_double(at) => owners.hold(at),
-                Owner::Space { .. } | Owner::New => {}
+                Owner::Space { .. } | Owner::New | Owner::Lost => {}
             }
         }
     }
@@ -3382,7 +3393,14 @@ impl<H: Host> Spaces for Guests<H> {
                     .collect(),
                 false => Vec::new(),
             };
+            // A page that is in no run is lost. What the process had there before goes: it comes
+            // back to the kernel for the page as it touches it, and the kernel fills it.
+            let (all, mut next) = (pages, at);
             for (from, pages, own) in runs {
+                if next < from {
+                    space.unmap(guest + (next - at), (from - next) / PAGE);
+                }
+                next = from + pages * PAGE;
                 let guest = guest + (from - at);
                 space.change(if own {
                     Change::MapOwn {
@@ -3400,6 +3418,10 @@ impl<H: Host> Spaces for Guests<H> {
                         access,
                     }
                 });
+            }
+            let end = at + all * PAGE;
+            if next < end {
+                space.unmap(guest + (next - at), (end - next) / PAGE);
             }
             // After the changes, which forget what they replace.
             space.early.extend(early);

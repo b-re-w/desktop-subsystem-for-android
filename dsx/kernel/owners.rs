@@ -6,9 +6,13 @@
 //! thing of it: before it touches what is in the page itself, or lets another process have it,
 //! the page has to be brought back.
 //!
-//! So there is an entry for each page, which the kernel reads without a call. It writes one
-//! thing there: that a page is new and is to read as zeros, instead of writing the zeros. Only
-//! then can the page go to a process without ever taking memory here.
+//! So there is an entry for each page, which the kernel reads without a call. It writes there that
+//! a page is new and is to read as zeros, instead of writing the zeros. Only then can the page go
+//! to a process without ever taking memory here.
+//!
+//! A process can end without the kernel having asked for that, and takes the bytes of its pages
+//! with it. An entry says so of a page that somebody wants then ([`Owner::Lost`]), until the kernel
+//! has filled the page again, as it can with a page of a file, and written that into the entry.
 //!
 //! The table has an entry for every page the kernel could have, and holds memory only for the
 //! parts with a page of a process in them. A byte beside it says of each part whether it is
@@ -26,6 +30,8 @@ use std::sync::{Mutex, MutexGuard};
 /// The entry of a page the kernel handed out as zeros and wrote nothing to, in the kernel's
 /// `asm/host.h` as `HOSTED_PAGE_NEW`.
 const NEW: u64 = u64::MAX;
+/// The entry of a page whose bytes went with the process that had them, as `HOSTED_PAGE_LOST`.
+const LOST: u64 = u64::MAX - 1;
 // An entry is the number of the space, 0 for none, and the address the process has the page at.
 const ENTRY: usize = 2;
 const ENTRY_BYTES: usize = ENTRY * size_of::<u64>();
@@ -55,6 +61,8 @@ pub enum Owner {
     New,
     /// In the memory of the process of `space`, which has or had the page at `guest`.
     Space { space: u64, guest: u64 },
+    /// Nowhere any more: they were in the memory of a process that is gone.
+    Lost,
 }
 
 /// The entries of all pages of a kernel's memory.
@@ -215,6 +223,7 @@ impl Owners {
         match self.word(at, 0).load(Ordering::Acquire) {
             0 => Owner::Kernel,
             NEW => Owner::New,
+            LOST => Owner::Lost,
             space => Owner::Space {
                 space,
                 guest: self.word(at, 1).load(Ordering::Relaxed) & !MARKS,
@@ -232,8 +241,9 @@ impl Owners {
         let space = match owner {
             Owner::Kernel => 0,
             Owner::New => NEW,
+            Owner::Lost => LOST,
             Owner::Space { space, guest } => {
-                assert!(space != 0 && space != NEW);
+                assert!(space != 0 && space < LOST);
                 let marks = self.word(at, 1).load(Ordering::Relaxed) & MARKS;
                 self.word(at, 1).store(guest | marks, Ordering::Relaxed);
                 space

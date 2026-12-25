@@ -432,7 +432,12 @@ public final class VectorsTest {
                                 .setPrefix(24)
                                 .setGateway(ByteString.copyFrom(new byte[] {10, 0, 0, 1})))
                         .setMtu(1500)
-                        .setProxied(true))
+                        .setProxied(true)
+                        .setBssid("02:1a:2b:3c:4d:5e")
+                        .setRssiDbm(-57)
+                        .setFrequencyMhz(5180)
+                        .setTxMbps(866)
+                        .setRxMbps(780))
                 .build());
         cases.put("host_connection_none", Envelope.newBuilder()
                 .setHostConnection(HostConnection.getDefaultInstance())
