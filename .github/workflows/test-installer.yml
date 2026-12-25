@@ -1300,8 +1300,13 @@ jobs:
             Open-AppEntry $window 'Notes' 'Apps'
             $box = Find-RowControl $window 'Notes' 'Window size when it opens'
             $box.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
-            Start-Sleep -Seconds 1
-            $items = $box.FindAll($Scope::Descendants, (New-Object System.Windows.Automation.PropertyCondition($Auto::ControlTypeProperty, $types::ListItem)))
+            # The list opens when the page has time for it, which on a slow computer takes a while.
+            $listed = New-Object System.Windows.Automation.PropertyCondition($Auto::ControlTypeProperty, $types::ListItem)
+            $until = (Get-Date).AddSeconds(20)
+            do {
+              Start-Sleep -Milliseconds 200
+              $items = $box.FindAll($Scope::Descendants, $listed)
+            } while ($items.Count -lt 2 -and (Get-Date) -lt $until)
             if ($items.Count -lt 2) { throw "the start size list offers $($items.Count) sizes" }
             $items[1].GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
             Wait-Call 'app-window com.example.notes*--start-size 412x915*'
