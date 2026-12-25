@@ -39,6 +39,25 @@ impl Window {
         })
     }
 
+    /// The window in the placeholder at `base`, which lies right behind a pool that knows the
+    /// window's own memory by `behind`.
+    ///
+    /// # Safety
+    ///
+    /// `base` is a placeholder of `behind`'s length that nothing else uses or frees.
+    #[cfg(windows)]
+    pub(crate) unsafe fn behind(
+        base: *mut u8,
+        behind: std::sync::Arc<crate::pool::Behind>,
+    ) -> Self {
+        let len = behind.len();
+        Self {
+            host: host::Range::over(base, len, Some(behind)),
+            len,
+            own: std::sync::OnceLock::new(),
+        }
+    }
+
     /// Where the window begins in this process.
     pub fn address(&self) -> *mut u8 {
         self.host.base()
@@ -140,6 +159,9 @@ impl Window {
     /// own that is in no pool: for what the kernel uses at these addresses alone. It takes no
     /// memory, and nothing the host counts as promised, until a page is committed. Once in a
     /// window, for whole blocks of 64 KiB.
+    ///
+    /// In a window that lies behind its pool ([`Pool::for_kernel_with_window`]) each block is a
+    /// section of its own, which another process can be given ([`Pool::piece`]).
     pub fn own(&self, at: u64, len: u64) -> Result<()> {
         self.check(at, len)?;
         if len == 0 || at % crate::VIEW != 0 || len % crate::VIEW != 0 {
@@ -178,7 +200,8 @@ impl Window {
     }
 
     /// Has the `len` bytes from `at` of the window's own memory ([`Window::own`]) be there to be
-    /// used: zeros, or what is in them already. Linux has them there at once.
+    /// used: zeros, or what is in them already. Linux has them there at once. What is around them in
+    /// their blocks of 64 KiB may be there afterwards too.
     pub fn commit(&self, at: u64, len: u64) -> Result<()> {
         self.check_own(at, len)?;
         #[cfg(any(windows, target_os = "macos"))]
@@ -207,7 +230,22 @@ impl Window {
     /// taking that back would have a thread that reads them at that moment fail.
     pub fn discard(&self, at: u64, len: u64) -> Result<()> {
         self.check_own(at, len)?;
-        self.host.discard(at, len)
+        self.host.discard(at, len)?;
+        Ok(())
+    }
+
+    /// As [`Window::discard`], and says which pieces that other processes may have been given are to
+    /// be let go of ([`Pool::take`]), by their places in the pool and with their numbers, as
+    /// [`Pool::give_back`] does. A block that is given back whole goes, with what the host promised
+    /// for it: nobody may look at it any more. One of which a part stays has another number after it.
+    /// None in a window whose own memory is this process's alone.
+    #[cfg(windows)]
+    pub fn give_back(&self, pool: &Pool, at: u64, len: u64) -> Result<Vec<(u64, u64)>> {
+        self.check_own(at, len)?;
+        let mut gone = self.host.discard(at, len)?;
+        let from = pool.window_at();
+        gone.iter_mut().for_each(|(place, _)| *place += from);
+        Ok(gone)
     }
 
     /// Makes the `len` bytes of addresses from `at` show nothing again. Addresses that showed

@@ -15,6 +15,8 @@
 
 use crate::aarch64::{self, Left, Reg};
 pub use crate::pages::Pages;
+#[cfg(feature = "counts")]
+pub use crate::partition::Settling;
 pub use crate::partition::{Error, Takes};
 use crate::partition::{Hypervisor, Ways};
 pub use dsx_memory::{Access, Memory};
@@ -196,6 +198,12 @@ impl Compartment {
     /// Whether the compartment rests ([`Compartment::rest`]).
     pub fn rests(&self) -> bool {
         self.host.rests()
+    }
+
+    /// What settling was made of since this was asked before.
+    #[cfg(feature = "counts")]
+    pub fn settling(&self) -> Settling {
+        self.host.settling()
     }
 
     /// How many of the host's virtual processors the compartment has. Each holds memory of the
@@ -637,6 +645,10 @@ impl dsx_memory::Attach for Compartment {
 
     fn settle(&self) -> Result<(), Error> {
         self.host.settle()
+    }
+
+    fn settle_after(&self, asked: &dyn Fn()) -> Result<(), Error> {
+        self.host.settle_after(asked)
     }
 
     fn release(&self, memory: Memory) -> Result<(), Error> {

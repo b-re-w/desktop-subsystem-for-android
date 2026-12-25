@@ -260,6 +260,17 @@ fn set_word(at: u64, value: u64) {
     }
 }
 
+/// Turns off the interrupts of the task whose kernel stack `sp` is on, and says whether they were
+/// on. The task's code ran in its program's compartment, and its processor waits in the host.
+pub(crate) fn turn_off(sp: u64) -> bool {
+    let Some(at) = stack_end(sp).map(|end| end - IRQS_ON_AT) else {
+        return false;
+    };
+    let on = word(at).is_some_and(|word| word != 0);
+    set_word(at, 0);
+    on
+}
+
 /// What a thread had before it was sent to the kernel's entry for interrupts, when the host
 /// reports a fault of the thread at the entry itself, with its stack pointer at `sp`: the
 /// record there, and its processor takes interrupts again as it did. `None` for a fault

@@ -46,6 +46,9 @@ pub struct Guest {
     pid: u32,
     /// Where the process's own pages are: the page at byte `at` of the pool is at `own_at + at`.
     own_at: u64,
+    /// Where the process's view of the pool is ([`Start::pool_at`]), or 0 when this process does not
+    /// know.
+    pool_at: u64,
     /// The pieces of the pool the process was given ([`Guest::give_piece`]), by where each is.
     pieces: Mutex<Pieces>,
     /// Counts the process among those the kernel let go of from when this goes until it ended.
@@ -409,12 +412,14 @@ pub struct Waiting {
 
 impl Waiting {
     /// Starts one as [`Guest::start_under`] does. With `ahead` it is told so: it makes its compartment
-    /// and waits for whatever comes next, which may take any time.
+    /// and waits for whatever comes next, which may take any time. `kernel` is
+    /// [`Start::kernel`].
     pub fn start(
         above: Option<&Above>,
         program: &Path,
         pool: &Arc<Pool>,
         asked: &Asked,
+        kernel: [u64; crate::start::KERNEL],
         ahead: bool,
     ) -> Result<Self> {
         let mut steps = Steps::new();
@@ -431,7 +436,7 @@ impl Waiting {
         steps.done("host process");
         let platform = Compartment::platform().map_err(std::io::Error::other)?;
         if ahead {
-            input.write_all(crate::start::ahead_line(&platform).as_bytes())?;
+            input.write_all(crate::start::ahead_line(&kernel, &platform).as_bytes())?;
         }
         let pid = child.id();
         let peer = Peer::of(&child)?;
@@ -449,7 +454,13 @@ impl Waiting {
             changes_pages: 0,
             // The addresses take no memory: the process commits a page there when it is its own.
             own_at: peer.reserve(pool.len())?,
+            pool_at: match kernel[1] {
+                0 => 0,
+                // As much as it opens (`inside::pool`).
+                len => peer.reserve_pool(len.max(pool.len()))?,
+            },
             barriers: 0,
+            kernel,
             platform,
         };
         steps.done("handles");
@@ -512,6 +523,7 @@ impl Waiting {
             peer: Arc::new(self.peer),
             pid: self.pid,
             own_at: self.start.own_at,
+            pool_at: self.start.pool_at,
             pieces: Mutex::new(pieces),
             _left: None,
             _tie: self.tie,
@@ -533,6 +545,8 @@ impl Guest {
     /// outputs. It maps no other piece of the pool until it is given one through its queue. Its
     /// first thread then sends [`dsx_syscall::Request::Start`] and waits for its registers.
     ///
+    /// `kernel` is [`Start::kernel`].
+    ///
     /// `asked` is called whenever a thread asks that was let go ([`Channel::let_go`]), and when
     /// the process ended.
     pub fn start(
@@ -540,9 +554,11 @@ impl Guest {
         pool: &Arc<Pool>,
         changes_at: u64,
         changes_pages: u64,
+        kernel: [u64; crate::start::KERNEL],
         asked: &Asked,
     ) -> Result<Self> {
-        Self::start_under(None, program, pool, changes_at, changes_pages, asked)
+        let changes = (changes_at, changes_pages);
+        Self::start_under(None, program, pool, changes, kernel, asked)
     }
 
     /// [`Guest::start`], where the process is a child of `above`, if there is one, and not of this
@@ -551,11 +567,11 @@ impl Guest {
         above: Option<&Above>,
         program: &Path,
         pool: &Arc<Pool>,
-        changes_at: u64,
-        changes_pages: u64,
+        (changes_at, changes_pages): (u64, u64),
+        kernel: [u64; crate::start::KERNEL],
         asked: &Asked,
     ) -> Result<Self> {
-        Waiting::start(above, program, pool, asked, false)?.begin(changes_at, changes_pages)
+        Waiting::start(above, program, pool, asked, kernel, false)?.begin(changes_at, changes_pages)
     }
 
     /// The process, counted in `ends` from when the kernel lets go of it until it ended.
@@ -837,7 +853,7 @@ impl crate::guests::Process for Guest {
     }
 
     fn piece_to_give(&self, pool: &Pool, piece: u64) -> Option<(usize, u64)> {
-        if pool.piece(piece).is_none() {
+        if piece < pool.len() && pool.piece(piece).is_none() {
             // The kernel committed the pages before it named them; a piece that went since
             // is made again, as the kernel's own touch would.
             let _ = pool.commit(piece, VIEW.min(pool.len() - piece));
@@ -879,6 +895,10 @@ impl crate::guests::Process for Guest {
 
     fn piece_gone(&self, piece: u64, made: u64) -> bool {
         self.pieces().gone(piece, made)
+    }
+
+    fn piece_shut(&self, piece: u64) -> Option<bool> {
+        (self.pool_at != 0).then(|| self.peer.take_piece(self.pool_at + piece))
     }
 
     fn let_go(&self) -> bool {
