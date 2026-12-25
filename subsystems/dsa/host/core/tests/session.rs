@@ -3513,11 +3513,16 @@ fn fr28_the_listening_ports_shown_follow_the_kernel_and_end_with_it() {
     let news = latest.clone();
     let telling =
         thread::spawn(move || tell(connection, "dsa-host test", &news, &|line| panic!("{line}")));
-    let app = |port| ListeningPort { port, uid: 10_123 };
+    let app = |port| ListeningPort {
+        port,
+        uid: 10_123,
+        ..Default::default()
+    };
     // adbd's own port is Android's, not an app's.
     let system = ListeningPort {
         port: 5555,
         uid: 2000,
+        ..Default::default()
     };
     latest.set(vec![app(9090), system, app(8080)]);
     wait_for_network(&session, |it| it.listening_ports == [8080, 9090]);
@@ -6145,6 +6150,7 @@ fn fr11_an_installed_app_reaches_the_start_menu_through_the_installed_apps_repor
         &mut agent,
         Body::InstalledApps(dsa_protocol::control::InstalledApps {
             package_names: vec!["com.example.notes".into()],
+            ..Default::default()
         }),
     );
     loop {
@@ -6193,6 +6199,7 @@ fn fr7_app_shortcuts_are_jump_list_tasks_and_desktop_shortcuts() {
         &mut agent,
         Body::InstalledApps(dsa_protocol::control::InstalledApps {
             package_names: vec!["com.example.chat".into()],
+            ..Default::default()
         }),
     );
     assert!(next_installed(&watch)[0].shortcuts.is_empty());
@@ -6284,6 +6291,7 @@ fn fr7_app_shortcuts_are_jump_list_tasks_and_desktop_shortcuts() {
         &mut agent,
         Body::InstalledApps(dsa_protocol::control::InstalledApps {
             package_names: vec![],
+            ..Default::default()
         }),
     );
     assert!(next_installed(&watch).is_empty());
@@ -6368,6 +6376,7 @@ fn list_game(agent: &mut Box<dyn Connection>, watch: &dsa_host_core::tasks::Task
         agent,
         Body::InstalledApps(dsa_protocol::control::InstalledApps {
             package_names: vec!["com.example.game".into()],
+            ..Default::default()
         }),
     );
     loop {
@@ -6472,6 +6481,7 @@ fn fr25_an_app_that_runs_as_arm_or_has_no_arm_code_is_offered_nothing() {
         &mut agent,
         Body::InstalledApps(dsa_protocol::control::InstalledApps {
             package_names: vec!["com.example.game".into()],
+            ..Default::default()
         }),
     );
     loop {
@@ -6511,6 +6521,7 @@ fn fr25_a_32_bit_build_that_ends_at_start_is_told_to_get_its_64_bit_build() {
         &mut agent,
         Body::InstalledApps(dsa_protocol::control::InstalledApps {
             package_names: vec!["com.android.chrome".into()],
+            ..Default::default()
         }),
     );
     loop {
@@ -6573,6 +6584,7 @@ fn install_chrome_32_bit(session: &Session, agent: &mut Box<dyn Connection>) {
         agent,
         Body::InstalledApps(dsa_protocol::control::InstalledApps {
             package_names: vec!["com.android.chrome".into()],
+            ..Default::default()
         }),
     );
     loop {
@@ -6674,6 +6686,7 @@ fn fr23_installed_apps_carry_their_version_dates_sizes_and_kind() {
         &mut agent,
         Body::InstalledApps(dsa_protocol::control::InstalledApps {
             package_names: vec!["com.example.notes".into()],
+            ..Default::default()
         }),
     );
     loop {
@@ -6707,6 +6720,7 @@ fn fr23_a_refresh_waits_for_the_agents_fresh_list() {
         &mut agent,
         Body::InstalledApps(dsa_protocol::control::InstalledApps {
             package_names: vec![],
+            ..Default::default()
         }),
     );
     refreshing.join().unwrap().expect("the fresh list");
@@ -9224,6 +9238,7 @@ fn fr35_an_app_the_list_does_not_name_yet_is_shown_by_its_name_and_icon() {
         &mut agent,
         Body::InstalledApps(dsa_protocol::control::InstalledApps {
             package_names: vec!["com.early.app".into()],
+            ..Default::default()
         }),
     );
     assert_eq!(next_installed(&watch).len(), 1);
@@ -9252,6 +9267,7 @@ fn fr35_an_app_the_list_does_not_name_yet_is_shown_by_its_name_and_icon() {
         &mut agent,
         Body::InstalledApps(dsa_protocol::control::InstalledApps {
             package_names: vec!["com.early.app".into(), "com.late.app".into()],
+            ..Default::default()
         }),
     );
     let refused = next_su_decision(&mut agent);
@@ -9311,6 +9327,7 @@ fn fr36_an_app_the_list_does_not_name_yet_is_shown_by_its_name_in_the_owner_chec
         &mut agent,
         Body::InstalledApps(dsa_protocol::control::InstalledApps {
             package_names: Vec::new(),
+            ..Default::default()
         }),
     );
     next_installed(&watch);
@@ -9348,6 +9365,7 @@ fn fr36_an_app_the_list_does_not_name_yet_is_shown_by_its_name_in_the_owner_chec
         &mut agent,
         Body::InstalledApps(dsa_protocol::control::InstalledApps {
             package_names: vec!["com.late.bank".into()],
+            ..Default::default()
         }),
     );
     let result = loop {
@@ -9629,6 +9647,7 @@ fn fr35_apps_sharing_a_user_id_are_approved_as_one_group() {
         &mut agent,
         Body::InstalledApps(dsa_protocol::control::InstalledApps {
             package_names: vec!["com.shared.one".into(), "com.shared.two".into()],
+            ..Default::default()
         }),
     );
     let installed = next_installed(&watch);

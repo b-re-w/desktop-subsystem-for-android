@@ -595,6 +595,7 @@ fn tell_listening_ports(place: String, build: String) -> Option<dsx_kernel::list
                 .map(|one| ListeningPort {
                     port: one.port.into(),
                     uid: one.user,
+                    ..ListeningPort::default()
                 })
                 .collect(),
         )

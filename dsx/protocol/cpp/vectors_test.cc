@@ -702,6 +702,21 @@ std::map<std::string, v1::Envelope> Cases() {
     result->set_message("system");
   }
   {
+    v1::InstalledApp* app = cases["installed_app"].mutable_installed_app();
+    app->set_package_name("com.example.notes");
+    app->set_label("Notes");
+    app->set_uid(10123);
+  }
+  {
+    v1::InstalledApps* apps = cases["installed_apps"].mutable_installed_apps();
+    apps->add_package_names("com.example.notes");
+    v1::UnlistedApp* app = apps->add_unlisted_apps();
+    app->set_package_name("com.example.server");
+    app->set_label("Server");
+    app->set_uid(10124);
+    apps->set_complete(true);
+  }
+  {
     v1::PackageState* state = cases["package_state_installed"].mutable_package_state();
     state->set_request_id(7);
     state->set_installed(true);

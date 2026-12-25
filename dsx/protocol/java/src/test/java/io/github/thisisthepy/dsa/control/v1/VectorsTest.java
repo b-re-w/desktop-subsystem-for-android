@@ -709,6 +709,16 @@ public final class VectorsTest {
                 .setUninstallResult(UninstallResult.newBuilder().setRequestId(7).setPackageName("com.example.notes")
                         .setStatus(UninstallStatus.UNINSTALL_STATUS_SYSTEM_APP).setMessage("system"))
                 .build());
+        cases.put("installed_app", Envelope.newBuilder()
+                .setInstalledApp(InstalledApp.newBuilder().setPackageName("com.example.notes").setLabel("Notes")
+                        .setUid(10123))
+                .build());
+        cases.put("installed_apps", Envelope.newBuilder()
+                .setInstalledApps(InstalledApps.newBuilder().addPackageNames("com.example.notes")
+                        .addUnlistedApps(UnlistedApp.newBuilder().setPackageName("com.example.server")
+                                .setLabel("Server").setUid(10124))
+                        .setComplete(true))
+                .build());
         cases.put("package_state_installed", Envelope.newBuilder()
                 .setPackageState(PackageState.newBuilder().setRequestId(7).setInstalled(true)
                         .setVersionCode(42).setVersionName("1.2")

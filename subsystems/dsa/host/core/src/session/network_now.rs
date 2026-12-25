@@ -143,7 +143,11 @@ mod tests {
 
     #[test]
     fn fr28_only_the_ports_apps_listen_on_are_shown_each_once_in_order() {
-        let at = |port, uid| ListeningPort { port, uid };
+        let at = |port, uid| ListeningPort {
+            port,
+            uid,
+            ..Default::default()
+        };
         let listening = [
             at(9090, 10_123),
             // adbd, system_server and netd.
