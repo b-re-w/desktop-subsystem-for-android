@@ -28,7 +28,7 @@ pub use worker::DirectMappedImages;
 use std::fs;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -156,10 +156,15 @@ static RUNS: Mutex<()> = Mutex::new(());
 /// The folder that keeps the copies, one per image version: `<version>.img` and its record
 /// `<version>.img.json` once checked, `<version>.part.img` and `<version>.part.json` while
 /// it is being made.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone)]
 pub struct Store {
     folder: PathBuf,
+    /// The bytes free for this program on the disk that holds a folder.
+    free: FreeBytes,
 }
+
+/// Says how many bytes are free for this program on the disk that holds the folder it is given.
+type FreeBytes = Arc<dyn Fn(&Path) -> io::Result<u64> + Send + Sync>;
 
 fn modified_ns(meta: &fs::Metadata) -> u128 {
     meta.modified()
@@ -191,14 +196,33 @@ pub enum Failure {
     Stopped,
     /// What it made does not have the hash the image names; it was removed.
     Mismatch(String),
+    /// The disk has too little room for it. What was written of it was removed, so that it keeps
+    /// no room either.
+    NoRoom(MissingRoom),
     /// The copy cannot be made: the image, the disk, or this host's format.
     Failed(String),
+}
+
+/// How much more room a copy needs, and where.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MissingRoom {
+    pub bytes: u64,
+    pub folder: PathBuf,
+}
+
+/// "812 MiB more room in <folder>".
+impl std::fmt::Display for MissingRoom {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mebibytes = self.bytes.div_ceil(1 << 20).max(1);
+        write!(f, "{mebibytes} MiB more room in {}", self.folder.display())
+    }
 }
 
 impl std::fmt::Display for Failure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Failure::Stopped => write!(f, "stopped before it was done"),
+            Failure::NoRoom(room) => write!(f, "it needs {room}"),
             Failure::Mismatch(why) | Failure::Failed(why) => write!(f, "{why}"),
         }
     }
@@ -209,7 +233,18 @@ impl Store {
     pub fn new(folder: impl Into<PathBuf>) -> Store {
         Store {
             folder: folder.into(),
+            free: Arc::new(|folder| Ok(dsx_files::folder::disk_space(folder)?.1)),
         }
+    }
+
+    /// The store on a disk whose free room `free` says, for tests.
+    #[cfg(test)]
+    fn with_free_room(
+        mut self,
+        free: impl Fn(&Path) -> io::Result<u64> + Send + Sync + 'static,
+    ) -> Store {
+        self.free = Arc::new(free);
+        self
     }
 
     pub fn folder(&self) -> &Path {
@@ -249,24 +284,25 @@ impl Store {
         })
     }
 
-    /// Removes every copy, finished or not, of an image other than `version`: an image that
+    /// Removes every copy, finished or not, of an image other than those `kept`: an image that
     /// was replaced takes its copy with it.
-    pub fn remove_others(&self, version: &str) -> Vec<PathBuf> {
+    pub fn remove_others(&self, kept: &[&str]) -> Vec<PathBuf> {
         let _run = RUNS.lock().unwrap_or_else(|e| e.into_inner());
-        self.remove_others_locked(version)
-    }
-
-    fn remove_others_locked(&self, version: &str) -> Vec<PathBuf> {
         let Ok(entries) = fs::read_dir(&self.folder) else {
             return Vec::new();
         };
-        let mine = [
-            self.path(version),
-            self.record_path(version),
-            self.part_path(version),
-            self.resume_path(version),
-        ]
-        .map(|path| path.file_name().map(|n| n.to_string_lossy().into_owned()));
+        let mine: Vec<_> = kept
+            .iter()
+            .flat_map(|version| {
+                [
+                    self.path(version),
+                    self.record_path(version),
+                    self.part_path(version),
+                    self.resume_path(version),
+                ]
+            })
+            .map(|path| path.file_name().map(|n| n.to_string_lossy().into_owned()))
+            .collect();
         let mut removed = Vec::new();
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
@@ -397,7 +433,7 @@ impl Store {
     /// already checked against the signed list), leaving the partitions in `keep` as they
     /// are, unless a checked one is there; resumes a run that stopped. The copy is synced and
     /// then checked against `expected` before it takes its name; one that does not match is
-    /// removed and made once more from the start. Copies of other images are removed first.
+    /// removed and made once more from the start. Copies of other images are left as they are.
     pub fn produce(
         &self,
         version: &str,
@@ -425,7 +461,6 @@ impl Store {
     ) -> Result<Ready, Failure> {
         let _run = RUNS.lock().unwrap_or_else(|e| e.into_inner());
         self.prepare(expected)?;
-        self.remove_others_locked(version);
         if let Some(ready) = self.ready(version, expected) {
             mark();
             return Ok(ready);
@@ -533,6 +568,36 @@ impl Store {
             .map_err(|e| Failure::Failed(format!("creating {}: {e}", self.folder.display())))
     }
 
+    /// Whether the disk has room for what is left of the copy of `version`, which is written to
+    /// `file` and whose `units` are written up to `done`. When it has not, what is written goes: a
+    /// copy that cannot be finished would only keep that room from everything else.
+    fn need_room(
+        &self,
+        file: &fs::File,
+        units: &[disk::Unit],
+        done: usize,
+        version: &str,
+    ) -> Result<(), Failure> {
+        let bytes = |units: &[disk::Unit]| units.iter().map(|unit| unit.len).sum::<u64>();
+        // A disk that does not say what it has free says so when it is written to.
+        let Ok(free) = (self.free)(&self.folder) else {
+            return Ok(());
+        };
+        if free >= bytes(&units[done..]) {
+            return Ok(());
+        }
+        // The room is free as soon as the file is empty, on a host that keeps an open file too.
+        let _ = file.set_len(0);
+        for path in [self.part_path(version), self.resume_path(version)] {
+            let _ = fs::remove_file(path);
+        }
+        let free = (self.free)(&self.folder).unwrap_or(free);
+        Err(Failure::NoRoom(MissingRoom {
+            bytes: bytes(units).saturating_sub(free),
+            folder: self.folder.clone(),
+        }))
+    }
+
     fn attempt(
         &self,
         version: &str,
@@ -573,44 +638,53 @@ impl Store {
             .open(&part)
             .map_err(|e| Failure::Failed(format!("opening {}: {e}", part.display())))?;
         let total = plan.disk_bytes;
+        self.need_room(&file, &units, done, version)?;
         while done < units.len() {
             if stop() {
                 return Err(Failure::Stopped);
             }
             let unit = &units[done];
-            file.seek(SeekFrom::Start(unit.offset))
-                .map_err(|e| Failure::Failed(format!("writing {}: {e}", part.display())))?;
-            {
-                let mut out = io::BufWriter::with_capacity(4 << 20, &mut file);
-                let mut reporting = Reporting {
-                    inner: &mut out,
-                    at: unit.offset,
-                    total,
-                    progress: &mut *progress,
-                    last: 0,
-                };
-                plan.write_unit(dev.as_mut(), done, &mut reporting, stop)
-                    .map_err(|e| {
-                        if e == "stopped" || e.ends_with(": stopped") {
-                            Failure::Stopped
-                        } else {
-                            Failure::Failed(e)
-                        }
-                    })?;
-                out.flush()
+            let written = (|| {
+                file.seek(SeekFrom::Start(unit.offset))
                     .map_err(|e| Failure::Failed(format!("writing {}: {e}", part.display())))?;
+                {
+                    let mut out = io::BufWriter::with_capacity(4 << 20, &mut file);
+                    let mut reporting = Reporting {
+                        inner: &mut out,
+                        at: unit.offset,
+                        total,
+                        progress: &mut *progress,
+                        last: 0,
+                    };
+                    plan.write_unit(dev.as_mut(), done, &mut reporting, stop)
+                        .map_err(|e| {
+                            if e == "stopped" || e.ends_with(": stopped") {
+                                Failure::Stopped
+                            } else {
+                                Failure::Failed(e)
+                            }
+                        })?;
+                    out.flush()
+                        .map_err(|e| Failure::Failed(format!("writing {}: {e}", part.display())))?;
+                }
+                file.sync_data()
+                    .map_err(|e| Failure::Failed(format!("writing {}: {e}", part.display())))?;
+                write_json(
+                    &resume_path,
+                    &Resume {
+                        disk: expected.clone(),
+                        units_done: done + 1,
+                    },
+                )
+                .map_err(Failure::Failed)
+            })();
+            if let Err(why @ Failure::Failed(_)) = written {
+                // Something else may have filled the disk meanwhile.
+                self.need_room(&file, &units, done, version)?;
+                return Err(why);
             }
-            file.sync_data()
-                .map_err(|e| Failure::Failed(format!("writing {}: {e}", part.display())))?;
+            written?;
             done += 1;
-            write_json(
-                &resume_path,
-                &Resume {
-                    disk: expected.clone(),
-                    units_done: done,
-                },
-            )
-            .map_err(Failure::Failed)?;
         }
         file.set_len(plan.disk_bytes)
             .and_then(|()| file.sync_all())

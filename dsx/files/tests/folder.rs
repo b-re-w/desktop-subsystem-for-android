@@ -462,6 +462,15 @@ fn nfr9_the_free_space_told_is_what_the_hosts_disk_has_at_each_question() {
 }
 
 #[test]
+fn nfr9_a_folders_disk_says_its_size_and_what_is_free() {
+    let scratch = Scratch::new("disk");
+    let (total, free) = dsx_files::folder::disk_space(&scratch.0).unwrap();
+    assert_eq!(total, host_space(&scratch.0).0);
+    assert!(free > 0 && free <= total, "{free} of {total}");
+    assert!(dsx_files::folder::disk_space(&scratch.0.join("no such folder")).is_err());
+}
+
+#[test]
 fn nfr9_bytes_that_are_cleared_take_no_room_on_the_disk() {
     const LONG: u64 = 8 << 20;
     let scratch = Scratch::new("clear");

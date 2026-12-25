@@ -36,6 +36,7 @@ use dsa_host_core::root_approval::RootApproval;
 use dsa_host_core::session::Session;
 use dsa_host_core::settings::SettingsStore;
 use dsa_host_core::update::current::{current_image, CurrentImage};
+use dsa_host_core::update::restart::ImageRestart;
 use dsa_host_core::update::service::{
     follow_waiting_image, open_updates_or_disable, run_update_checks, StoreVersions, UpdateCheck,
     Updates, UpdatingAndroid,
@@ -245,19 +246,13 @@ fn start_direct_mapped(
         use std::os::unix::fs::PermissionsExt;
         let _ = std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755));
     }
-    let (config, updates, log_build) = (config.clone(), updates.cloned(), build.to_string());
+    let log_build = build.to_string();
     DirectMappedImages::start(
         Store::new(folder),
-        Box::new(move || {
-            let CurrentImage { dir, version, .. } = current_image(
-                updates.as_ref().map(|u| u.store.as_ref()),
-                config.image_dir.as_deref(),
-            )
-            .ok()?;
-            let version = version
-                .or_else(|| dsa_host_core::direct_mapped_disk::worker::image_version(&dir))?;
-            Some((version, dir))
-        }),
+        dsa_host_core::direct_mapped_disk::worker::current_image(
+            updates.map(|u| Arc::clone(&u.store)),
+            config.image_dir.clone(),
+        ),
         Box::new(lower_this_thread),
         Arc::new(move |line: &str| eprintln!("{log_build}: {line}")),
     )
@@ -371,9 +366,11 @@ pub(crate) fn follow_monitors(session: &Arc<Session>, user: &str) {
 }
 
 /// `session` as the user's Android, which follows the image updates where the service has them.
+/// `image_restart` is the one its boots say their image to.
 pub(crate) fn as_user_android(
     session: Arc<Session>,
     updates: Option<&Updates>,
+    image_restart: Arc<ImageRestart>,
 ) -> Arc<dyn UserAndroid> {
     match updates {
         None => session as Arc<dyn UserAndroid>,
@@ -385,7 +382,7 @@ pub(crate) fn as_user_android(
                 boot_timeout: updates.boot_timeout,
                 trial_running: Arc::clone(&updates.trial_running),
                 rollback: Default::default(),
-                image_restart: Default::default(),
+                image_restart,
                 check_now: Arc::clone(&updates.check_now),
             });
             // An image downloaded while the user's Android runs is applied by restarting it.

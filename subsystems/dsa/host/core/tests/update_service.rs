@@ -1,6 +1,6 @@
 //! Updates as the service runs them: the check, and the trial boot through a real session.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -228,7 +228,7 @@ fn wait_on_changes(what: &str, limit: Duration, mut done: impl FnMut() -> bool) 
     }
 }
 
-/// Starts whatever image the store calls current; images in `broken` do not start.
+/// Starts whatever image the store says a start boots; images in `broken` do not start.
 struct StoreLauncher {
     store: Arc<ImageStore>,
     broken: Vec<String>,
@@ -250,19 +250,19 @@ impl TestGuest for StoreLauncher {
         let silent_boot = self.silent
             && self
                 .store
-                .state()
-                .is_ok_and(|state| self.broken.contains(&state.current.version));
+                .start_image()
+                .is_ok_and(|start| self.broken.contains(&start.image.version));
         // No agent runs in a silent guest, so none is given the secret to answer with.
         *self.secret.lock().unwrap() = if silent_boot {
             None
         } else {
             Some(secret.clone())
         };
-        if let Ok(state) = self.store.state() {
-            self.boots.lock().unwrap().push(state.current.version);
+        if let Ok(start) = self.store.start_image() {
+            self.boots.lock().unwrap().push(start.image.version);
         }
         changed().ring();
-        let current = self.store.state().map_err(|e| e.to_string())?.current;
+        let current = (self.store.start_image().map_err(|e| e.to_string())?).image;
         if !self.store.image_dir(&current.version).is_dir() {
             return Err(format!(
                 "booted {}, which has no image files",
@@ -3117,4 +3117,101 @@ fn fr14_a_newer_downloaded_image_replaces_a_stalled_trial_image_and_android_rest
     let state = store.state().unwrap();
     assert!(!state.on_trial);
     assert_eq!(state.previous, Some(first()));
+}
+
+/// Which images have the copy a start needs, as a test says.
+#[derive(Default)]
+struct Copies {
+    there: Mutex<HashSet<String>>,
+    missing: Mutex<Option<dsa_host_core::direct_mapped_disk::MissingRoom>>,
+    /// The images whose copy was asked for again.
+    again: Mutex<Vec<String>>,
+}
+
+impl dsa_host_core::update::store::StartCopies for Copies {
+    fn is_there(&self, version: &str, _: &std::path::Path) -> bool {
+        self.there.lock().unwrap().contains(version)
+    }
+    fn missing_room(
+        &self,
+        version: &str,
+    ) -> Option<dsa_host_core::direct_mapped_disk::MissingRoom> {
+        let there = self.there.lock().unwrap().contains(version);
+        self.missing.lock().unwrap().clone().filter(|_| !there)
+    }
+    fn try_again(&self, version: &str) {
+        self.again.lock().unwrap().push(version.to_string());
+    }
+}
+
+#[test]
+fn fr14_a_new_image_without_room_waits_while_android_runs_from_the_one_before() {
+    use dsa_host_core::update::alerts::{AlertKind, Subject};
+    use dsa_host_core::update::store::StartCopies;
+    let store = fresh_store();
+    let copies = Arc::new(Copies::default());
+    copies.there.lock().unwrap().insert("16.0.1".into());
+    let bells = store.start_with(Arc::downgrade(&copies) as std::sync::Weak<dyn StartCopies>);
+    check(
+        &store,
+        &server(&[16], &[("16.0.2", 16, 2)], &key()),
+        "mem://list.json",
+        &trusted(),
+    )
+    .unwrap();
+    *copies.missing.lock().unwrap() = Some(dsa_host_core::direct_mapped_disk::MissingRoom {
+        bytes: 812 << 20,
+        folder: PathBuf::from("copies"),
+    });
+    let boots = Arc::new(Mutex::new(Vec::new()));
+    let (android, done) = updating_android_with(&store, &[], false, false, Arc::clone(&boots));
+    let android = Arc::new(android);
+    dsa_host_core::update::service::follow_waiting_image(&android);
+    android.start();
+    wait_on_changes("Android did not start", Duration::from_secs(30), || {
+        android.state() == SessionState::Active
+    });
+    // Android runs from the image before, and that start had the copy tried again.
+    assert_eq!(*boots.lock().unwrap(), ["16.0.1"]);
+    assert_eq!(*copies.again.lock().unwrap(), ["16.0.2"]);
+    let state = store.state().unwrap();
+    assert_eq!(state.current.version, "16.0.2");
+    assert!(state.on_trial && state.failed.is_empty(), "{state:?}");
+    // The user is told what the update waits for, in the status and once on the desktop.
+    let notice = android.update_notice().unwrap();
+    assert!(
+        notice.contains("16.0.2 is downloaded and waits for 812 MiB more room in copies")
+            && notice.contains("16.0.1 is used until then"),
+        "{notice}"
+    );
+    let waiting = || {
+        let raised = android.notices.alerts().raised();
+        raised
+            .iter()
+            .filter(|a| (a.subject, a.kind) == (Subject::Android, AlertKind::Waiting))
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    wait_on_changes("no alert", Duration::from_secs(30), || {
+        !waiting().is_empty()
+    });
+    assert_eq!(waiting().len(), 1);
+    assert!(waiting()[0].detail.contains("812 MiB"));
+    assert_eq!(android.restart_pending(), None, "nothing to restart into");
+
+    // Its copy is there: Android restarts into it, on trial, as into any downloaded image.
+    copies.there.lock().unwrap().insert("16.0.2".into());
+    bells.ring();
+    assert_eq!(android.restart_pending().as_deref(), Some("16.0.2"));
+    assert_eq!(
+        android.restart_for_update().unwrap().as_deref(),
+        Some("16.0.2")
+    );
+    wait_on_changes("it was not kept", Duration::from_secs(30), || {
+        !store.state().unwrap().on_trial
+    });
+    assert_eq!(*boots.lock().unwrap(), ["16.0.1", "16.0.2"]);
+    let notice = wait_for_notice_that(&android, |notice| notice.contains("updated to 16.0.2"));
+    assert!(!notice.contains("room"), "{notice}");
+    done.store(true, Ordering::Relaxed);
 }

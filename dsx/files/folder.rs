@@ -987,6 +987,12 @@ fn write_zeros(
     Ok(())
 }
 
+/// The size in bytes of the host's disk that the folder at `path` is on, and what is free of it for
+/// this program.
+pub fn disk_space(path: &Path) -> io::Result<(u64, u64)> {
+    host::space(path)
+}
+
 fn number_of(why: io::Error) -> Errno {
     host::number_of(&why).unwrap_or_else(|| errno_of(why))
 }

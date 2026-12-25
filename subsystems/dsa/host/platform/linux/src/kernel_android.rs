@@ -31,6 +31,7 @@ use dsa_host_core::input_trace::guest_traces_input;
 use dsa_host_core::kernel_boot::{prepare_data_disk, sparse_already, HostedBoot};
 use dsa_host_core::power::PowerHub;
 use dsa_host_core::session::Session;
+use dsa_host_core::update::restart::ImageRestart;
 use dsa_host_core::update::service::Updates;
 use dsa_host_core::verified_boot::Verifier;
 use dsa_host_core::window_manager::WindowManagerKeeper;
@@ -139,9 +140,11 @@ pub(crate) fn create(
     // only such a one is known to the kernel as the host's service.
     let by_service = is_root() && uid != 0;
 
+    let image_restart = Arc::<ImageRestart>::default();
     let next_boot = HostedBoot {
         id: user.to_owned(),
         store: updates.map(|updates| Arc::clone(&updates.store)),
+        image_restart: Arc::clone(&image_restart),
         configured: config.image_dir.clone(),
         rules: image_rules(config, process),
         images: Arc::clone(images),
@@ -381,7 +384,7 @@ pub(crate) fn create(
         power.attach(&session);
     }
     follow_monitors(&session, user);
-    Ok(as_user_android(session, updates))
+    Ok(as_user_android(session, updates, image_restart))
 }
 
 /// What a start reads from an image folder: the kernel is this host's own, and the system disk is

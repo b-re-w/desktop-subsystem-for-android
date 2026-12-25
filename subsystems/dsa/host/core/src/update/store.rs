@@ -16,7 +16,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, Weak};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -25,6 +25,7 @@ use super::manifest::{is_plain_name, ImageEntry, Manifest};
 use super::policy::{check_for, InstalledImage};
 use super::versions::{self, Channel, ChooseError, VersionReport};
 use super::{from_hex, to_hex, UpdateError};
+use crate::direct_mapped_disk::MissingRoom;
 
 /// Downloads a URL.
 pub trait Fetch {
@@ -342,6 +343,28 @@ pub struct ImageStore {
     changed: Arc<crate::queue::Bells>,
     /// Hears what other programs write there ([`ImageStore::hearing_other_programs`]).
     others: Option<dsx_files::folder_watch::FolderWatch>,
+    /// What knows which images have the copy a start needs ([`ImageStore::start_with`]).
+    copies: Mutex<Option<Weak<dyn StartCopies>>>,
+}
+
+/// Knows which images have the copy of their system disk that a start boots, and makes them.
+pub trait StartCopies: Send + Sync {
+    /// Whether the copy of the image `version` in `dir` is made.
+    fn is_there(&self, version: &str, dir: &Path) -> bool;
+    /// The room the copy of `version` lacked when it was last to be made, if that is why it is
+    /// not there.
+    fn missing_room(&self, version: &str) -> Option<MissingRoom>;
+    /// Makes the current image's copy, `version`'s, in the background when it could not be made
+    /// before.
+    fn try_again(&self, version: &str);
+}
+
+/// The image a start of Android boots ([`ImageStore::start_image`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StartImage {
+    pub image: InstalledImage,
+    /// The current image, when that is not the one booted: a new one that waits for its copy.
+    pub waiting: Option<InstalledImage>,
 }
 
 fn store_error(what: &str, path: &Path, error: impl std::fmt::Display) -> UpdateError {
@@ -385,6 +408,7 @@ impl ImageStore {
             package_image: None,
             changed: Arc::default(),
             others: None,
+            copies: Mutex::new(None),
         };
         if !store.state_path().exists() {
             if !is_plain_name(&installed.version) {
@@ -579,10 +603,99 @@ impl ImageStore {
     /// the current image is only a name (`none`, from an installer without an image), whose
     /// files are not here.
     pub fn installed_version(&self) -> Option<String> {
-        self.state()
+        self.start_image()
             .ok()
-            .map(|state| state.current.version)
+            .map(|start| start.image.version)
             .filter(|version| self.has_image(version))
+    }
+
+    /// Asks `copies` from now on which images have the copy a start needs. Returns the bells that
+    /// it rings when that changed. Without this every image counts as having it.
+    pub fn start_with(&self, copies: Weak<dyn StartCopies>) -> Arc<crate::queue::Bells> {
+        *self.copies.lock().unwrap_or_else(|e| e.into_inner()) = Some(copies);
+        Arc::clone(&self.changed)
+    }
+
+    fn copies(&self) -> Option<Arc<dyn StartCopies>> {
+        let copies = self.copies.lock().unwrap_or_else(|e| e.into_inner());
+        copies.as_ref()?.upgrade()
+    }
+
+    /// Whether the image `version` has the copy a start needs.
+    pub fn has_copy(&self, version: &str) -> bool {
+        self.copies()
+            .is_none_or(|copies| copies.is_there(version, &self.image_dir(version)))
+    }
+
+    /// The image before the current one, while the current one is on trial and this DSA can start
+    /// Android from the one before: it is here, and talks to this DSA.
+    pub fn image_before(&self, state: &State) -> Result<Option<InstalledImage>, UpdateError> {
+        let before = state.previous.as_ref().filter(|before| {
+            state.on_trial
+                && before.version != state.current.version
+                && self.has_image(&before.version)
+        });
+        let Some(before) = before else {
+            return Ok(None);
+        };
+        let problem = self.way_back_problem(dsa_protocol::SCHEMA_HASH_HEX)?;
+        Ok(problem.is_none().then(|| before.clone()))
+    }
+
+    /// The image a start boots now: the current one, or, while a new one on trial has no copy to
+    /// start from yet, the one before it, whose copy is there. With no such image it is the
+    /// current one, whose copy the start then makes, or says why it cannot.
+    pub fn start_image(&self) -> Result<StartImage, UpdateError> {
+        let state = self.state()?;
+        let before = if self.has_copy(&state.current.version) {
+            None
+        } else {
+            (self.image_before(&state)?).filter(|before| self.has_copy(&before.version))
+        };
+        Ok(match before {
+            Some(image) => StartImage {
+                image,
+                waiting: Some(state.current),
+            },
+            None => StartImage {
+                image: state.current,
+                waiting: None,
+            },
+        })
+    }
+
+    /// [`start_image`](Self::start_image) for a start that was already decided to boot `version`:
+    /// that image, while it is one of the two a start may boot. A copy made in between does not
+    /// change what a start boots.
+    pub fn start_image_as(&self, version: &str) -> Result<StartImage, UpdateError> {
+        let state = self.state()?;
+        if state.current.version == version {
+            return Ok(StartImage {
+                image: state.current,
+                waiting: None,
+            });
+        }
+        match self.image_before(&state)? {
+            Some(image) if image.version == version => Ok(StartImage {
+                image,
+                waiting: Some(state.current),
+            }),
+            _ => self.start_image(),
+        }
+    }
+
+    /// The room the copy of `version` lacks, when that is what keeps Android from starting from
+    /// it.
+    pub fn missing_room(&self, version: &str) -> Option<MissingRoom> {
+        self.copies()?.missing_room(version)
+    }
+
+    /// Has the copy of `version`, the current image, made in the background if it is not there,
+    /// also when it could not be made before.
+    pub fn make_copy_again(&self, version: &str) {
+        if let Some(copies) = self.copies() {
+            copies.try_again(version);
+        }
     }
 
     pub fn state(&self) -> Result<State, UpdateError> {

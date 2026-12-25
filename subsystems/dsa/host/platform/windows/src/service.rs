@@ -48,6 +48,7 @@ use dsa_host_core::update::current::current_image;
 use dsa_host_core::update::program_service::{
     ProgramStatus, ProgramUpdates, Timing, WithProgramStatus,
 };
+use dsa_host_core::update::restart::ImageRestart;
 pub use dsa_host_core::update::service::Updates;
 use dsa_host_core::update::service::{
     follow_waiting_image, open_updates_or_disable, run_update_checks, StoreVersions, UpdateCheck,
@@ -339,9 +340,11 @@ pub fn create_user_android(
     // Set each time a start's command line is made, which says whether the guest traces input.
     let trace_on = Arc::new(AtomicBool::new(false));
     let traced = Arc::clone(&trace_on);
+    let image_restart = Arc::<ImageRestart>::default();
     let boot = dsa_host_core::kernel_boot::HostedBoot {
         id: user.name.clone(),
         store: host.updates.map(|updates| Arc::clone(&updates.store)),
+        image_restart: Arc::clone(&image_restart),
         configured: config.configured_image_dir(),
         rules: config.image_rules(),
         images,
@@ -427,6 +430,7 @@ pub fn create_user_android(
         guest: launcher.vm_id_slot(),
         orders: launcher.orders(),
         log_signs: launcher.log_signs(),
+        image_restart,
     };
     serve_android(host, launcher, running, shares, identity, trace_on)
 }
@@ -504,6 +508,8 @@ struct Running {
     orders: dsa_host_core::kernel_launch::KernelOrders,
     /// Where what its log shows of a late boot is counted.
     log_signs: Arc<std::sync::Mutex<dsa_host_core::boot_signs::BootSigns>>,
+    /// Which image each boot ran, and its restarts into new ones.
+    image_restart: Arc<ImageRestart>,
 }
 
 /// Runs a user's Android, which `launcher` starts, with everything the service does for it.
@@ -527,6 +533,7 @@ fn serve_android(
         guest,
         orders,
         log_signs,
+        image_restart,
     } = running;
     // What the guest asks the service itself for, each as a device of its kernel: in the
     // protocol's messages, or as plain bytes.
@@ -746,7 +753,7 @@ fn serve_android(
                 boot_timeout: updates.boot_timeout,
                 trial_running: Arc::clone(&updates.trial_running),
                 rollback: Default::default(),
-                image_restart: Default::default(),
+                image_restart,
                 check_now: Arc::clone(&updates.check_now),
             });
             // An image downloaded while the user's Android runs is applied by restarting it.
@@ -769,7 +776,7 @@ fn start_kernel_disks(
         &config.machine_root().kernel_disks(),
         dsa_host_core::direct_mapped_disk::worker::current_image(
             updates.map(|u| Arc::clone(&u.store)),
-            config.system_image.clone(),
+            config.configured_image_dir(),
         ),
         Arc::new(move |line: &str| eprintln!("{log_build}: {line}")),
     )

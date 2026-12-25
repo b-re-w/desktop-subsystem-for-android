@@ -96,6 +96,31 @@ impl CheckNow {
     }
 }
 
+/// What the user is told about the image now: that an image waits for room, as long as it does,
+/// else the latest of `notices`.
+fn news(store: &ImageStore, notices: &UpdateNotices) -> Option<String> {
+    room_notice(store).or_else(|| notices.get())
+}
+
+/// The news while the current image has no copy to start from for want of room, and what starts
+/// until then.
+fn room_notice(store: &ImageStore) -> Option<String> {
+    let start = store.start_image().ok()?;
+    let Some(waiting) = start.waiting else {
+        let version = start.image.version;
+        let room = store.missing_room(&version)?;
+        return Some(format!(
+            "Android {version} cannot start yet: it needs {room}. Make room and start Android again"
+        ));
+    };
+    let room = store.missing_room(&waiting.version)?;
+    Some(format!(
+        "Android {} is downloaded and waits for {room}. Android {} is used until then; once there \
+         is room, the next start of Android puts the new one in place",
+        waiting.version, start.image.version
+    ))
+}
+
 /// The Android version of a service that keeps its images in `store`.
 pub struct StoreVersions {
     pub store: Arc<ImageStore>,
@@ -113,7 +138,7 @@ impl AndroidVersions for StoreVersions {
 
     fn report(&self) -> Result<VersionReport, String> {
         self.store
-            .report(self.notices.get())
+            .report(news(&self.store, &self.notices))
             .map_err(|e| e.to_string())
     }
 
@@ -996,28 +1021,28 @@ impl UpdatingAndroid {
     }
 
     /// Follows which image the running Android booted from: forgotten once it has stopped,
-    /// and, for a start that did not say, the current one.
+    /// and, for a boot that did not say, the one a start boots now.
     fn follow_booted(&self) {
         match self.session.state() {
             SessionState::Stopped => self.image_restart.set_booted(None),
             SessionState::Stopping => {}
             _ => {
-                if let Ok(state) = self.store.state() {
-                    self.image_restart.learn_booted(&state.current.version);
+                if let Ok(start) = self.store.start_image() {
+                    self.image_restart.learn_booted(&start.image.version);
                 }
             }
         }
     }
 
     /// Follows a change of the session as it happens: a guest that stopped runs no image, and
-    /// a guest launched after that runs the image current at its launch. A stalled guest
+    /// a guest launched after that runs the image its launch boots. A stalled guest
     /// that starts again (`Stalled` to `Starting`) is the same boot, so it keeps its image.
     fn follow_boot(&self, state: SessionState) {
         match state {
             SessionState::Stopped => self.image_restart.set_booted(None),
             SessionState::Starting => {
-                if let Ok(store) = self.store.state() {
-                    self.image_restart.learn_booted(&store.current.version);
+                if let Ok(start) = self.store.start_image() {
+                    self.image_restart.learn_booted(&start.image.version);
                 }
             }
             _ => {}
@@ -1076,7 +1101,7 @@ impl UpdatingAndroid {
     }
 
     /// The image the running Android waits to restart into: the current one, when it booted
-    /// from another. A guest stalled on an image that has been given up since (an image on
+    /// from another and the current one has the copy a start needs. A guest stalled on an image that has been given up since (an image on
     /// trial that failed and that a newer image replaced) waits for it too: it cannot finish
     /// starting, so restarting it loses nothing.
     fn waiting_image(&self) -> Option<String> {
@@ -1094,6 +1119,10 @@ impl UpdatingAndroid {
         if booted == current || (stalled && !state.failed.contains(&booted)) {
             return None;
         }
+        // Its copy is being made, or waits for room: the Android that runs goes on until then.
+        if !self.store.has_copy(&current) {
+            return None;
+        }
         Some(current)
     }
 
@@ -1107,6 +1136,7 @@ impl UpdatingAndroid {
         if self.image_restart.restarting() || self.trying_image() {
             return;
         }
+        self.tell_missing_room();
         self.follow_booted();
         self.confirm_completed_boot();
         let waiting = self.waiting_image();
@@ -1131,6 +1161,23 @@ impl UpdatingAndroid {
                  the user to restart Android now"
             ),
             _ => {}
+        }
+    }
+
+    /// Tells every user's desktop, once for each image, that a new image waits for room while
+    /// Android runs from the one before it.
+    fn tell_missing_room(&self) {
+        let Ok(start) = self.store.start_image() else {
+            return;
+        };
+        let Some(waiting) = start.waiting else {
+            return;
+        };
+        if let Some(room) = self.store.missing_room(&waiting.version) {
+            self.notices.raise(UpdateAlert {
+                detail: format!("it needs {room}"),
+                ..UpdateAlert::new(Subject::Android, AlertKind::Waiting, waiting.version)
+            });
         }
     }
 
@@ -1252,7 +1299,7 @@ impl UserGuest for UpdatingAndroid {
                  restart), or it is used once every Android app window is closed"
             ));
         }
-        self.notices.get()
+        news(&self.store, &self.notices)
     }
 
     fn image_auto_restart(&self, on: bool) {
@@ -1281,6 +1328,8 @@ impl UserGuest for UpdatingAndroid {
         self.rollback.ring_on(bell);
         self.image_restart.ring_on(bell);
         self.notices.alerts().ring_on(bell);
+        // An image that waits for room, and one that has it now.
+        self.store.ring_on_change(bell);
     }
 
     fn watch_tasks(&self) -> Option<TaskWatch> {
@@ -1391,13 +1440,24 @@ impl UserGuest for UpdatingAndroid {
             return;
         }
         let state = self.store.state().ok();
-        let on_trial = state.as_ref().is_some_and(|s| s.on_trial);
+        let start = self.store.start_image().ok();
+        // Only a boot of the new image tries it: while its copy is not there, this start boots the
+        // image before it.
+        let on_trial = state.as_ref().is_some_and(|s| s.on_trial)
+            && start.as_ref().is_some_and(|s| s.waiting.is_none());
         // The first image since an installation without a bundled one has nothing before it.
         let first = state.as_ref().is_some_and(|s| self.first_image(s));
-        // A stopped Android boots the current image, which it runs from now on.
+        // What a stopped Android boots now is what it runs from now on.
         if self.session.state() == SessionState::Stopped {
             self.image_restart
-                .set_booted(state.as_ref().map(|s| s.current.version.clone()));
+                .set_booted(start.as_ref().map(|s| s.image.version.clone()));
+            if let Some(start) = &start {
+                self.image_restart.decide(&start.image.version);
+                if let Some(waiting) = &start.waiting {
+                    // What kept its copy from being made may be gone by now.
+                    self.store.make_copy_again(&waiting.version);
+                }
+            }
         }
         if self.session.state() != SessionState::Stopped
             || !on_trial

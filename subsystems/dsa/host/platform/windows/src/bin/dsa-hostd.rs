@@ -610,7 +610,7 @@ mod windows_host {
             &config.machine_root().kernel_disks(),
             dsa_host_core::direct_mapped_disk::worker::current_image(
                 None,
-                config.system_image.clone(),
+                config.configured_image_dir(),
             ),
             Arc::new(|line: &str| eprintln!("{line}")),
         );
