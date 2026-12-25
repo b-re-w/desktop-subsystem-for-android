@@ -6,10 +6,13 @@
 //! then waits: it says nothing until it is asked. The service asks only when a memory report is
 //! asked for, and the process answers what is so at that moment. Nothing waits on a timer
 //! meanwhile: the process sleeps in a read until a question comes or the connection ends.
+//!
+//! Over the same connection the service says which of the guest's ports are open at the host's
+//! localhost ([`tell_localhost_ports`]), so that needs no thread and no connection of its own.
 
 use std::time::Duration;
 
-use dsx_transport::{Connection, TransportError};
+use dsx_transport::{Connection, FrameSender, TransportError};
 
 use crate::host_api::{client_connect, decode, encode, local_hello, service_accept, types};
 use types::envelope::Body;
@@ -20,11 +23,13 @@ use types::Role;
 pub const WAIT: Duration = Duration::from_secs(10);
 
 /// The process's side: says the handshake on `connection`, then answers each question with what
-/// `memory` says, until the connection ends. Frames it cannot read are logged and dropped.
+/// `memory` says and gives `ports` each rule for the guest's ports, until the connection ends.
+/// Frames it cannot read are logged and dropped.
 pub fn answer(
     mut connection: Box<dyn Connection>,
     build: &str,
     memory: &dyn Fn() -> types::KernelMemory,
+    ports: &dyn Fn(types::LocalhostPorts),
     log: &dyn Fn(&str),
 ) {
     let local = local_hello(Role::Client, build);
@@ -49,6 +54,7 @@ pub fn answer(
                     break;
                 }
             }
+            Ok(Some(Body::LocalhostPorts(rule))) => ports(rule),
             Ok(_) => log("kernel memory: the service sent something other than a question"),
             Err(why) => log(&format!(
                 "kernel memory: the service sent an unreadable frame: {why}"
@@ -64,6 +70,18 @@ pub fn accept(connection: &mut dyn Connection, build: &str) -> Result<(), String
     service_accept(connection, &local, WAIT)
         .map(drop)
         .map_err(|why| why.to_string())
+}
+
+/// Tells the process at the other end of `connection` which of the guest's ports are open at the
+/// host's localhost, from now on. It answers nothing: what became of each port comes with where
+/// the guest's programs listen ([`crate::listening_ports`]).
+pub fn tell_localhost_ports(
+    connection: &mut dyn FrameSender,
+    rule: types::LocalhostPorts,
+) -> Result<(), TransportError> {
+    connection.send(&encode(&types::Envelope {
+        body: Some(Body::LocalhostPorts(rule)),
+    }))
 }
 
 /// Asks the process at the other end of `connection` what the guest's memory is now, and waits
