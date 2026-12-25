@@ -8,6 +8,10 @@
 //! The kernel's process reaches the queue through its view of the pool ([`Changes::new`]). A
 //! guest process that has no view of the whole pool (Linux) maps only the queue's pages, from the
 //! pool's file, among the host's own pages ([`Changes::map`]).
+//!
+//! Where a process is given pieces of the pool (Windows), the last words of the queue's pages go
+//! the other way: the process names the pieces it has no page of any more ([`Changes::tell_idle`]),
+//! and the kernel's process, which alone knows what it queued since, takes them back.
 
 use crate::{Access, Change, Pool, PAGE};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -17,6 +21,13 @@ use std::sync::Arc;
 const HEADER: u64 = 2;
 const RECORD: u64 = 4;
 const WORD: u64 = 8;
+
+/// How many pieces the process can name before the kernel's process heard of them. One that finds
+/// no room is named when there is some again.
+const NOTES: u64 = if cfg!(windows) { 32 } else { 0 };
+/// Two counters, then where each piece is and how many changes the process had applied.
+const NOTE: u64 = 2;
+const NOTE_WORDS: u64 = if NOTES == 0 { 0 } else { HEADER + NOTES * NOTE };
 
 const READ: u64 = 1;
 const WRITE: u64 = 1 << 1;
@@ -33,6 +44,8 @@ const GIVE: u64 = 1 << 13;
 const TAKE: u64 = 1 << 14;
 /// The pages go into the process's own memory ([`Change::Home`]).
 const HOME: u64 = 1 << 15;
+/// What is there is not written any more ([`Change::ReadOnly`]).
+const READ_ONLY: u64 = 1 << 16;
 
 /// Where in the process's own memory pages are, in the upper half of the flags, in pages.
 fn slot(own: u64) -> u64 {
@@ -65,6 +78,9 @@ pub struct Changes {
     /// How many changes this side queued. The count in the queue is for the process, which can
     /// write there too, so the side that queues goes by this one.
     queued: AtomicU64,
+    /// How many of the pieces that the process named this side heard of, for the same reason.
+    #[cfg(windows)]
+    heard: AtomicU64,
     keep: Keep,
 }
 
@@ -115,6 +131,8 @@ impl Changes {
             pages,
             capacity: Self::capacity_of(pages),
             queued: AtomicU64::new(0),
+            #[cfg(windows)]
+            heard: AtomicU64::new(0),
             keep: Keep::Pool(pool, at),
         }
         .counted()
@@ -134,6 +152,8 @@ impl Changes {
             pages,
             capacity: Self::capacity_of(pages),
             queued: AtomicU64::new(0),
+            #[cfg(windows)]
+            heard: AtomicU64::new(0),
             keep: Keep::Given,
         }
         .counted()
@@ -177,6 +197,8 @@ impl Changes {
             pages,
             capacity: Self::capacity_of(pages),
             queued: AtomicU64::new(0),
+            #[cfg(windows)]
+            heard: AtomicU64::new(0),
             keep: Keep::Mapped,
         }
         .counted())
@@ -186,11 +208,13 @@ impl Changes {
     fn counted(self) -> Self {
         let queued = self.word(0).load(Ordering::Acquire);
         self.queued.store(queued, Ordering::Release);
+        #[cfg(windows)]
+        (self.heard).store(self.note(1).load(Ordering::Acquire), Ordering::Release);
         self
     }
 
     fn capacity_of(pages: u64) -> u64 {
-        (pages * PAGE / WORD - HEADER) / RECORD
+        (pages * PAGE / WORD - HEADER - NOTE_WORDS) / RECORD
     }
 
     /// How many changes the queue holds when nothing is read.
@@ -246,6 +270,7 @@ impl Changes {
                 access,
             } => (guest, pages, at, MAP | OWN | bits(access) | slot(own)),
             Change::Unmap { guest, pages } => (guest, pages, 0, 0),
+            Change::ReadOnly { guest, pages } => (guest, pages, 0, READ_ONLY),
             Change::Bring {
                 guest,
                 pages,
@@ -271,6 +296,53 @@ impl Changes {
         self.word(0)
             .store(written.wrapping_add(1), Ordering::Release);
         true
+    }
+
+    /// Word `index` of those that go from the process to the kernel's process.
+    #[cfg(windows)]
+    fn note(&self, index: u64) -> &AtomicU64 {
+        self.word(self.pages * PAGE / WORD - NOTE_WORDS + index)
+    }
+
+    /// Names the piece of the pool at `piece`, which the process was given and has no page of
+    /// after the changes it applied so far. `false` when there is no room for it. For the process,
+    /// between two [`Changes::apply`].
+    #[cfg(windows)]
+    pub fn tell_idle(&self, piece: u64) -> bool {
+        let told = self.note(0).load(Ordering::Relaxed);
+        if told.wrapping_sub(self.note(1).load(Ordering::Acquire)) >= NOTES {
+            return false;
+        }
+        let at = HEADER + (told % NOTES) * NOTE;
+        self.note(at).store(piece, Ordering::Relaxed);
+        self.note(at + 1).store(self.applied(), Ordering::Relaxed);
+        self.note(0).store(told.wrapping_add(1), Ordering::Release);
+        true
+    }
+
+    /// The next piece that the process named, and how many changes it had applied by then: one that
+    /// was queued after those may have it use the piece again. For the side that queues, which
+    /// believes neither value: the process can write anything there.
+    #[cfg(windows)]
+    pub fn idle(&self) -> Option<(u64, u64)> {
+        let heard = self.heard.load(Ordering::Relaxed);
+        if self.note(0).load(Ordering::Acquire) == heard {
+            return None;
+        }
+        let at = HEADER + (heard % NOTES) * NOTE;
+        let told = (
+            self.note(at).load(Ordering::Relaxed),
+            self.note(at + 1).load(Ordering::Relaxed),
+        );
+        self.heard.store(heard.wrapping_add(1), Ordering::Relaxed);
+        self.note(1).store(heard.wrapping_add(1), Ordering::Release);
+        Some(told)
+    }
+
+    /// No process names a piece where none is given any.
+    #[cfg(not(windows))]
+    pub fn idle(&self) -> Option<(u64, u64)> {
+        None
     }
 
     /// How many more changes the queue takes now.
@@ -395,6 +467,8 @@ impl Changes {
             Change::Give { at, handle: guest }
         } else if flags & TAKE != 0 {
             Change::Take { at }
+        } else if flags & READ_ONLY != 0 {
+            Change::ReadOnly { guest, pages }
         } else {
             Change::Unmap { guest, pages }
         }

@@ -17,6 +17,7 @@ use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
+use crate::census::{self, Census};
 use crate::counter::Kept;
 use crate::datagrams::Wanted;
 use crate::echoes::{Request, What, OPTIONS};
@@ -29,7 +30,7 @@ use crate::networks::{Network, Networks};
 use crate::pressure::{Pressure, Stall};
 use crate::shown::Shown;
 use crate::spaces::{
-    Left, NoSpaces, Registers, Spaces, Told, Waited, DEBUG_WORDS, KEY_WORDS, NARROWED_WORDS,
+    Left, NoSpaces, Registers, Spaces, State, Told, Waited, DEBUG_WORDS, KEY_WORDS, NARROWED_WORDS,
 };
 use crate::time::{processor, set_processor, Shared, Time};
 use dsx_files::folder::{About, Errno, Folders};
@@ -57,6 +58,8 @@ const LEFT_AWAY: u64 = 7;
 const ACCESS_READ: u32 = 1;
 const ACCESS_WRITE: u32 = 2;
 const ACCESS_EXECUTE: u32 = 4;
+/// With them in why a thread left its code: the host had no memory for a page of its process.
+const ACCESS_REFUSED: u32 = 8;
 
 /// How the kernel is started.
 #[derive(Debug, Clone)]
@@ -96,6 +99,9 @@ pub struct Options {
     /// from the host's own services ([`crate::guard`]). `None` where the host itself does, or
     /// nothing is to.
     pub own_addresses: Option<crate::guard::Ask>,
+    /// Told where the guest's programs listen for connections, each time that changes
+    /// ([`Links::with_listening`]). `None` when nobody asks.
+    pub listening: Option<crate::listens::Told>,
     /// The guest's first files, as the archive the kernel unpacks (cpio, or several one after
     /// another, each compressed or not). They are put at the end of its memory, which it has
     /// back once they are unpacked. Empty when the kernel carries what it needs inside itself.
@@ -105,7 +111,19 @@ pub struct Options {
     /// held, so [`run_with`] may never return: a process that is there only for the kernel
     /// says what happened and ends itself here.
     pub on_fault: Option<fn(Fault)>,
+    /// Called once when the kernel halts, with its code and the stack pointer it halted with, on
+    /// the thread of the processor that did, while all of the kernel's memory is still there: a
+    /// program that wants a record of a panic says so here, before [`run_with`] returns.
+    pub on_halt: Option<OnHalt>,
+    /// Where memory is in this process, for as long as the kernel runs, that the guest's
+    /// programs' last lines go in and that outlives the process, laid out as the kernel's
+    /// `struct hosted_last_lines`. 0 for none.
+    pub last_lines: u64,
 }
+
+/// What hears of the kernel's halt: its code, and the stack pointer it halted with
+/// ([`Options::on_halt`]).
+pub type OnHalt = fn(i32, u64);
 
 /// How a kernel that was entered came to an end.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -254,6 +272,13 @@ fn tell_image_pages(memory: &Pool, span: u64, from_file: &[Option<u64>]) {
     print(line.as_ptr(), line.len() as u64);
 }
 
+/// Writes `line` where the kernel's console goes, for what the host itself has to say. Only
+/// Windows' fault handler and the check of a fault's way back use it.
+#[cfg(any(windows, target_arch = "x86_64"))]
+pub(crate) fn say(line: &str) {
+    print(line.as_ptr(), line.len() as u64);
+}
+
 /// The time of the kernel in this process, found the same way as its output.
 static TIME: AtomicPtr<Shared> = AtomicPtr::new(std::ptr::null_mut());
 
@@ -335,11 +360,114 @@ static POWER: AtomicBool = AtomicBool::new(false);
 /// programs and writes what is not on its disks yet, and [`run`] returns once it has. One that
 /// has not started yet is asked when it starts. Any thread may call it.
 pub fn ask_power_off() {
+    // Programs that rest would end at no signal: they go on first.
+    ask_freeze(false);
     let time = INPUT_TIME.lock().unwrap_or_else(|held| held.into_inner());
     POWER.store(true, Ordering::Release);
     if let Some(time) = time.as_ref() {
         time.raise(0, IRQ_POWER);
     }
+}
+
+/// The interrupt that asks the kernel what the guest's memory is. Its first processor takes it.
+const IRQ_CENSUS: u64 = 16384;
+
+/// What the kernel of this process says of the guest's memory.
+static CENSUS: Census = Census::new();
+
+/// Asks the kernel of this process which processes the guest has and what the kernel uses its
+/// memory for, and waits at most `wait` for it. `None` when no kernel runs or it said nothing.
+/// Any thread may call it but one of the kernel's own.
+pub fn census(wait: std::time::Duration) -> Option<census::Told> {
+    CENSUS.ask(wait, || {
+        let time = INPUT_TIME.lock().unwrap_or_else(|held| held.into_inner());
+        time.as_ref()
+            .map(|time| time.raise(0, IRQ_CENSUS))
+            .is_some()
+    })
+}
+
+kernel_abi! {
+fn census_begin() {
+    CENSUS.begin();
+}
+}
+
+kernel_abi! {
+fn census_process(
+    space: u64,
+    pid: u64,
+    user: u64,
+    adjustment: i64,
+    name: *const u8,
+    length: u64,
+) {
+    // A space is never 0 to the kernel (space_open).
+    let Some(space) = space.checked_sub(1) else {
+        return;
+    };
+    // SAFETY: the kernel passes a name of `length` bytes that it keeps until this returns.
+    let name = unsafe { std::slice::from_raw_parts(name, length as usize) };
+    CENSUS.process(crate::census::Process {
+        space,
+        pid: pid as u32,
+        user: user as u32,
+        adjustment: adjustment as i32,
+        name: String::from_utf8_lossy(name).into_owned(),
+    });
+}
+}
+
+kernel_abi! {
+fn census_owned(from: u64, pages: *mut u64, room: u64) -> u64 {
+    // SAFETY: the kernel passes room of its own that nothing else uses meanwhile.
+    let pages = unsafe { std::slice::from_raw_parts_mut(pages, room as usize) };
+    let owners = spaces().and_then(|spaces| spaces.owners());
+    owners.map_or(0, |owners| owners.away_from(from, pages) as u64)
+}
+}
+
+kernel_abi! {
+fn census_done(figures: *const u64, count: u64) {
+    if figures.is_null() {
+        return CENSUS.end(&[]);
+    }
+    // SAFETY: the kernel passes `count` words that it keeps until this returns.
+    CENSUS.end(unsafe { std::slice::from_raw_parts(figures, count as usize) });
+}
+}
+
+/// The interrupt that tells the kernel that the guest's programs are to rest, or to go on
+/// ([`frozen`]). Its first processor takes it.
+const IRQ_FREEZE: u64 = 8192;
+
+/// Whether the guest's programs are to rest.
+static FROZEN: AtomicBool = AtomicBool::new(false);
+
+/// Has the guest's programs rest, each where it is, until this is called again with `false`: the
+/// kernel's own freezer stops them, and keeps what the guest froze itself as it is. They use no
+/// processor meanwhile and their memory stays. Any thread may call it. A kernel that has no
+/// programs yet has none to stop.
+pub fn ask_freeze(freeze: bool) {
+    let time = INPUT_TIME.lock().unwrap_or_else(|held| held.into_inner());
+    if FROZEN.swap(freeze, Ordering::AcqRel) == freeze {
+        return;
+    }
+    if let Some(time) = time.as_ref() {
+        time.raise(0, IRQ_FREEZE);
+    }
+}
+
+kernel_abi! {
+fn processor_group(processor: u32) -> u32 {
+    crate::processors::group_of(&crate::processors::groups(), processor as usize)
+}
+}
+
+kernel_abi! {
+fn frozen() -> u64 {
+    u64::from(FROZEN.load(Ordering::Acquire))
+}
 }
 
 kernel_abi! {
@@ -544,8 +672,50 @@ fn gather(memory: &Arc<Pool>) -> Option<crate::links::Gather> {
     }
     let memory = Arc::clone(memory);
     Some(Box::new(move |pieces| {
+        // The pieces have no memory yet: their pages are committed as they are first touched.
+        #[cfg(windows)]
+        for &piece in pieces {
+            memory.reserve(piece, dsx_memory::VIEW)?;
+        }
         let shown = dsx_memory::Gathered::new(&memory, pieces)?;
         Ok(Box::new(Gathered(shown)) as Box<dyn dsx_transport::SharedMemory>)
+    }))
+}
+
+/// Gives the pieces of the kernel's memory that the guest makes for a connection to a program of
+/// the host in another process: a handle of each piece's own memory, with only the access the
+/// program takes, which the program takes from this process. Nothing else of the kernel's memory
+/// is in those handles. The pieces have no memory yet: their pages are committed as they are first
+/// touched, wherever that is.
+#[cfg(windows)]
+fn lend(memory: &Arc<Pool>) -> Option<crate::links::lent::Lend> {
+    let memory = Arc::clone(memory);
+    Some(Box::new(move |pieces, access| {
+        let sections = pieces
+            .iter()
+            .map(|&piece| {
+                memory.reserve(piece, dsx_memory::VIEW)?;
+                memory
+                    .piece(piece)
+                    .map(|(section, _)| section)
+                    .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound))
+            })
+            .collect::<std::io::Result<Vec<usize>>>()?;
+        crate::links::lent::lend_sections(&sections, access)
+    }))
+}
+
+/// Gives the pieces of the kernel's memory that the guest makes for a connection to a program of
+/// the host in another process: they move into a file of their own, which the kernel's process
+/// maps where they were, and the program is given a descriptor of that file with only the access
+/// it takes. Nothing else of the kernel's memory is in that file.
+#[cfg(unix)]
+fn lend(memory: &Arc<Pool>) -> Option<crate::links::lent::Lend> {
+    use crate::links::lent::{lend_file, Access};
+    let memory = Arc::clone(memory);
+    Some(Box::new(move |pieces, access| {
+        let file = memory.lend(pieces, access == Access::Write)?;
+        Ok(lend_file(file, pieces.len()))
     }))
 }
 
@@ -1325,6 +1495,14 @@ fn socket_listen(thread: u64, place: u64, backlog: u64) -> i64 {
 }
 
 kernel_abi! {
+fn socket_user(place: u64, user: u64) {
+    if let (Some(links), Ok(user)) = (links(), user.try_into()) {
+        links.listens_for(place, user);
+    }
+}
+}
+
+kernel_abi! {
 fn proxy_open(thread: u64) -> i64 {
     let (Some(links), Some(spaces), Some(thread)) = (links(), spaces(), thread.checked_sub(1))
     else {
@@ -1645,11 +1823,61 @@ fn ready(at: *const u8, length: u64) {
 /// and in a debug build a touch from one of its stacks that comes first is the fault it would
 /// be if the stack had no room.
 #[cfg(windows)]
-pub(crate) fn touched(address: u64, stack: u64) -> bool {
-    mapped().is_some_and(|mapped| {
-        let own = mapped.memory.holds(stack);
-        !(own && cfg!(debug_assertions)) && mapped.memory.touched(address)
-    })
+pub(crate) fn touched(address: u64, stack: u64) -> io::Result<bool> {
+    match mapped() {
+        Some(mapped) if !(mapped.memory.holds(stack) && cfg!(debug_assertions)) => {
+            Ok(mapped.memory.touched(address)? || mapped.window.touched(address)?)
+        }
+        _ => Ok(false),
+    }
+}
+
+/// Whether the byte at `address` is one of the kernel's memory.
+#[cfg(target_os = "linux")]
+pub(crate) fn own_memory_holds(address: u64) -> bool {
+    mapped().is_some_and(|mapped| mapped.memory.holds(address))
+}
+
+// Whether the host refused something the kernel panics without.
+static REFUSED: AtomicBool = AtomicBool::new(false);
+
+// Whether the host has no more memory to promise: set as it refuses some, and cleared once it
+// promises some again. The kernel goes on meanwhile, and the end of a guest process is news to it.
+static NO_ROOM: AtomicBool = AtomicBool::new(false);
+
+/// The interrupt that tells the kernel, after a refusal, that a guest process is gone and the host
+/// may have memory again. Its first processor takes it.
+const IRQ_ROOM: u64 = 32768;
+
+/// Keeps in mind whether the host has more memory to promise, and says so.
+fn note_room(room: bool) -> bool {
+    // Nearly every call finds it as it was: the word is shared by all processors.
+    if NO_ROOM.load(Ordering::Acquire) == room {
+        NO_ROOM.store(!room, Ordering::Release);
+    }
+    room
+}
+
+/// Whether `done` is no refusal of the host's for want of memory. What else fails is not one, and a
+/// touch of the memory says so.
+fn promised(done: &io::Result<()>) -> bool {
+    note_room(!matches!(done, Err(why) if dsx_memory::refusal::is_refusal(why)))
+}
+
+/// Whether the kernel that ran last panicked as the host refused it what it cannot go on
+/// without: the host's failure, not the kernel's.
+pub fn host_refused() -> bool {
+    REFUSED.load(Ordering::Acquire) || NO_ROOM.load(Ordering::Acquire)
+}
+
+/// Notes a refusal of the host's own, which carries the host's number for it. What the kernel
+/// asked for wrongly carries none, and is the kernel's failure. For the calls whose failure the
+/// kernel answers with a panic alone.
+fn note_refusal(done: io::Result<()>) -> io::Result<()> {
+    if matches!(&done, Err(why) if why.raw_os_error().is_some()) {
+        REFUSED.store(true, Ordering::Release);
+    }
+    done
 }
 
 /// Whether what the host wrote on the thread's stack when its code was at `stack`, down to `here`,
@@ -1814,9 +2042,16 @@ fn file_resize(open: u64, size: u64) -> i64 {
 
 kernel_abi! {
 fn file_sync(open: u64) -> i64 {
-    with_folders(|folders| folders.sync(open).map(|()| 0))
+    let started = std::time::Instant::now();
+    let synced = with_folders(|folders| folders.sync(open).map(|()| 0));
+    FILE_SYNCS.add(started.elapsed());
+    synced
 }
 }
+
+/// How long the host takes to put a file of a folder or a disk on its disk: an fsync of the
+/// guest, or a flush of its disks.
+static FILE_SYNCS: crate::tally::Tally = crate::tally::Tally::new("host file sync us");
 
 kernel_abi! {
 fn file_make(
@@ -1925,7 +2160,19 @@ fn file_reserve(open: u64, at: u64, length: u64) -> i64 {
 
 kernel_abi! {
 fn file_clear(open: u64, at: u64, length: u64) -> i64 {
-    with_folders(|folders| folders.clear(open, at, length).map(|()| 0))
+    with_folders(|folders| folders.clear(open, at, length))
+}
+}
+
+kernel_abi! {
+fn file_fill(open: u64, at: u64, length: u64) -> i64 {
+    with_folders(|folders| folders.fill(open, at, length).map(|()| 0))
+}
+}
+
+kernel_abi! {
+fn file_skip(open: u64, from: u64, at: u64, length: u64) -> i64 {
+    with_folders(|folders| folders.skip(open, from, at, length).map(|()| 0))
 }
 }
 
@@ -1982,6 +2229,20 @@ struct Mapped {
 
 static MAPPED: AtomicPtr<Mapped> = AtomicPtr::new(std::ptr::null_mut());
 
+/// 1 when `act` was done to the `length` bytes from `address` of the kernel's own mappings.
+fn own_memory(
+    address: u64,
+    length: u64,
+    act: impl FnOnce(&dsx_memory::Window, u64, u64) -> std::io::Result<()>,
+) -> u64 {
+    let done = mapped().is_some_and(|mapped| {
+        address
+            .checked_sub(mapped.window.address() as u64)
+            .is_some_and(|at| act(&mapped.window, at, length).is_ok())
+    });
+    u64::from(done)
+}
+
 fn mapped() -> Option<&'static Mapped> {
     // SAFETY: `MAPPED` points at the value that the `run_with` the calling thread is inside
     // keeps until the kernel has halted.
@@ -2014,12 +2275,26 @@ fn kernel_map(address: u64, pages: u64, at: u64, access: u32) -> u64 {
                 execute: access & ACCESS_EXECUTE != 0,
             };
             // A touch through the window is not one the pool hears of.
-            mapped.memory.commit(at, len).is_ok()
-                && (mapped.window)
-                    .show(place, &mapped.memory, at, len, access)
-                    .is_ok()
+            note_refusal(mapped.memory.commit(at, len).and_then(|()| {
+                (mapped.window).show(place, &mapped.memory, at, len, access)
+            }))
+            .is_ok()
         });
     u64::from(shown)
+}
+}
+
+kernel_abi! {
+/// # Safety
+///
+/// `held` is room for `pages` bytes of the kernel's own, valid until this returns.
+unsafe fn memory_held(at: u64, pages: u64, held: *mut u8) {
+    // SAFETY: the caller's contract.
+    let held = unsafe { std::slice::from_raw_parts_mut(held, pages as usize) };
+    match mapped() {
+        Some(mapped) => mapped.memory.pages_held(at, held),
+        None => held.fill(0),
+    }
 }
 }
 
@@ -2034,8 +2309,9 @@ fn memory_free(at: u64, len: u64) -> u64 {
         let Ok(gone) = mapped.memory.give_back(at, len) else {
             return 0;
         };
-        // The processes that have one of those pieces let go of it too.
-        if let (Some(spaces), false) = (spaces(), gone.is_empty()) {
+        // The processes that have one of those pieces let go of it too, and each of its own pages
+        // that went: no piece is behind those.
+        if let Some(spaces) = spaces() {
             spaces.pieces_gone(&gone);
         }
         1
@@ -2046,12 +2322,81 @@ fn memory_free(at: u64, len: u64) -> u64 {
 }
 
 kernel_abi! {
-/// Has `length` bytes of the kernel's memory from byte `at` be there before it touches them.
-fn memory_commit(at: u64, length: u64) {
-    if let Some(mapped) = mapped() {
-        // A host that has no more to give refuses the kernel's touch, which ends it.
-        let _ = mapped.memory.commit(at, length);
+/// The kernel's `length` bytes from byte `at`, whole pieces, are not the kernel's memory any
+/// more: who holds those pieces still keeps what is in them, and the kernel gets new pieces there
+/// when it touches them again.
+fn memory_retire(at: u64, length: u64) {
+    let Some(mapped) = mapped() else {
+        return;
+    };
+    #[cfg(windows)]
+    {
+        let Ok(gone) = mapped.memory.retire(at, length) else {
+            return;
+        };
+        // The processes that have one of those pieces let go of it too.
+        if let (Some(spaces), false) = (spaces(), gone.is_empty()) {
+            spaces.pieces_gone(&gone);
+        }
     }
+    // A piece that was lent is the pool's again, and the file it was in goes once every guest
+    // process has let go of it: its descriptor's number is how they know it. Any other piece's
+    // pages go back to the host, and read as zeros.
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsRawFd;
+        let Ok(gone) = mapped.memory.retire(at, length) else {
+            return;
+        };
+        if let (Some(spaces), false) = (spaces(), gone.is_empty()) {
+            for file in &gone {
+                spaces.forget_file(file.as_raw_fd() as u32);
+            }
+        }
+        drop(gone);
+    }
+}
+}
+
+kernel_abi! {
+/// Has `length` bytes of the kernel's memory from byte `at` be there before it touches them. 0 when
+/// the host has no more memory to give.
+fn memory_commit(at: u64, length: u64) -> u64 {
+    mapped().map_or(1, |mapped| {
+        u64::from(promised(&mapped.memory.commit(at, length)))
+    })
+}
+}
+
+/// What `memory_room` says.
+const ROOM_NONE: u64 = 0;
+const ROOM_THERE: u64 = 1;
+const ROOM_COMING: u64 = 2;
+
+kernel_abi! {
+fn memory_room(length: u64) -> u64 {
+    // Said first: a process that ends from here on is news to the kernel.
+    NO_ROOM.store(true, Ordering::Release);
+    if note_room(dsx_memory::refusal::has_room(length)) {
+        ROOM_THERE
+    } else if spaces().is_some_and(|spaces| spaces.leaving()) {
+        ROOM_COMING
+    } else {
+        ROOM_NONE
+    }
+}
+}
+
+kernel_abi! {
+fn memory_ended(pid: u64, adj: i64, name: *const u8, length: u64) {
+    ready(name, length);
+    // SAFETY: the kernel gives `length` bytes of its own, which nothing changes during the call.
+    let name = unsafe { std::slice::from_raw_parts(name, length as usize) };
+    eprintln!(
+        "the host has no more memory: the guest ended {} (process {pid}, oom_score_adj {adj}) to \
+         make room",
+        String::from_utf8_lossy(name)
+    );
 }
 }
 
@@ -2087,6 +2432,62 @@ fn kernel_unmap(address: u64, pages: u64) {
 }
 
 kernel_abi! {
+fn kernel_own(address: u64, length: u64) -> u64 {
+    own_memory(address, length, |window, at, len| {
+        note_refusal(window.own(at, len))
+    })
+}
+}
+
+kernel_abi! {
+fn kernel_commit(address: u64, length: u64) -> u64 {
+    if cfg!(feature = "counts") {
+        use std::sync::atomic::AtomicU64;
+        static CALLS: AtomicU64 = AtomicU64::new(0);
+        static PAGES: AtomicU64 = AtomicU64::new(0);
+        let calls = CALLS.fetch_add(1, Ordering::Relaxed) + 1;
+        let pages = length / dsx_memory::PAGE;
+        let pages = PAGES.fetch_add(pages, Ordering::Relaxed) + pages;
+        // Nearly every call is for the records of 4 MiB of memory used for the first time.
+        if calls % 64 == 0 {
+            eprintln!("host pages committed for the kernel's records: {pages} in {calls} calls");
+        }
+    }
+    own_memory(address, length, |window, at, len| {
+        let done = window.commit(at, len);
+        promised(&done);
+        done
+    })
+}
+}
+
+kernel_abi! {
+fn kernel_free(address: u64, length: u64) -> u64 {
+    own_memory(address, length, dsx_memory::Window::discard)
+}
+}
+
+kernel_abi! {
+fn file_rest(at: u64, length: u64) {
+    if cfg!(feature = "counts") {
+        use std::sync::atomic::AtomicU64;
+        static CALLS: AtomicU64 = AtomicU64::new(0);
+        static PAGES: AtomicU64 = AtomicU64::new(0);
+        let calls = CALLS.fetch_add(1, Ordering::Relaxed) + 1;
+        let pages = length / dsx_memory::PAGE;
+        let pages = PAGES.fetch_add(pages, Ordering::Relaxed) + pages;
+        if calls % 4096 == 0 {
+            eprintln!("host file pages let go after a read: {pages} in {calls} calls");
+        }
+    }
+    if let Some(mapped) = mapped() {
+        // Pages the host keeps for this process are as good to the kernel as those it does not.
+        let _ = mapped.memory.rest_file(at, length);
+    }
+}
+}
+
+kernel_abi! {
 fn space_open(queue_at: u64, queue_pages: u64) -> u64 {
     // A space is never 0 to the kernel, so a host's own numbering goes up by one.
     spaces()
@@ -2097,9 +2498,35 @@ fn space_open(queue_at: u64, queue_pages: u64) -> u64 {
 }
 
 kernel_abi! {
-fn space_close(space: u64, shared: u64) {
+fn space_close(space: u64, shared: u64) -> u64 {
+    match (spaces(), space.checked_sub(1)) {
+        (Some(spaces), Some(space)) => u64::from(spaces.close(space, shared != 0)),
+        // No process has anything of it.
+        _ => 1,
+    }
+}
+}
+
+/// The interrupt that tells the kernel that queues of closed spaces are its own again
+/// ([`queues_free`]). Its first processor takes it.
+const IRQ_QUEUE: u64 = 131072;
+
+kernel_abi! {
+fn queues_free(queues: *mut u64, capacity: u64) -> u64 {
+    let Some(spaces) = spaces() else {
+        return 0;
+    };
+    // SAFETY: the kernel passes room of its own for `capacity` words, which nothing else uses
+    // meanwhile.
+    let queues = unsafe { std::slice::from_raw_parts_mut(queues, capacity as usize) };
+    spaces.free_queues(queues) as u64
+}
+}
+
+kernel_abi! {
+fn space_state(space: u64, state: u64) {
     if let (Some(spaces), Some(space)) = (spaces(), space.checked_sub(1)) {
-        spaces.close(space, shared != 0);
+        spaces.state(space, State::of(state));
     }
 }
 }
@@ -2192,6 +2619,43 @@ fn page_drop(at: u64, pages: u64) {
 }
 
 kernel_abi! {
+fn page_rest(at: u64, length: u64) {
+    if let Some(mapped) = mapped() {
+        // Pages the host keeps for this process are as good to the kernel as those it does not.
+        let _ = mapped.memory.rest(at, length);
+    }
+}
+}
+
+kernel_abi! {
+/// 1 when the entry of the page at `at` can be written.
+fn page_owners_ready(at: u64) -> u64 {
+    u64::from(
+        spaces()
+            .and_then(|spaces| spaces.owners())
+            .is_some_and(|owners| owners.ready(at)),
+    )
+}
+}
+
+kernel_abi! {
+/// How many parts of the entries are to go.
+fn page_owners_leave(at: u64, length: u64) -> u64 {
+    spaces()
+        .and_then(|spaces| spaces.owners())
+        .map_or(0, |owners| owners.leave(at, length))
+}
+}
+
+kernel_abi! {
+fn page_owners_free(at: u64, length: u64) {
+    if let Some(spaces) = spaces() {
+        spaces.free_owners(at, length);
+    }
+}
+}
+
+kernel_abi! {
 fn space_map(space: u64, guest: u64, pages: u64, at: u64, access: u32) {
     if let (Some(spaces), Some(space)) = (spaces(), space.checked_sub(1)) {
         let access = Access {
@@ -2208,6 +2672,14 @@ kernel_abi! {
 fn space_unmap(space: u64, guest: u64, pages: u64) {
     if let (Some(spaces), Some(space)) = (spaces(), space.checked_sub(1)) {
         spaces.unmap(space, guest, pages);
+    }
+}
+}
+
+kernel_abi! {
+fn space_read_only(space: u64, guest: u64, pages: u64) {
+    if let (Some(spaces), Some(space)) = (spaces(), space.checked_sub(1)) {
+        spaces.read_only(space, guest, pages);
     }
 }
 }
@@ -2269,6 +2741,7 @@ unsafe fn guest_run(
         }
         _ => Left::Gone,
     };
+    let refused = matches!(why, Left::Refused { .. });
     let words = match why {
         Left::Syscall => LeftWords {
             reason: LEFT_SYSCALL,
@@ -2276,10 +2749,11 @@ unsafe fn guest_run(
             detail: 0,
             until: 0,
         },
-        Left::Memory { address, access } => LeftWords {
+        Left::Memory { address, access } | Left::Refused { address, access } => LeftWords {
             reason: LEFT_MEMORY,
             address,
             detail: u64::from(
+                (if refused { ACCESS_REFUSED } else { 0 }) |
                 (if access.read { ACCESS_READ } else { 0 })
                     | (if access.write { ACCESS_WRITE } else { 0 })
                     | (if access.execute { ACCESS_EXECUTE } else { 0 }),
@@ -2597,6 +3071,20 @@ unsafe fn guest_ran(thread: u64, times: *mut u64) {
 }
 
 kernel_abi! {
+/// # Safety
+///
+/// `times` are two words of the kernel's own, valid until this returns.
+unsafe fn guest_runs(thread: u64, times: *mut u64) {
+    let runs = match (spaces(), thread.checked_sub(1)) {
+        (Some(spaces), Some(thread)) => spaces.runs(thread),
+        _ => [0; 2],
+    };
+    // SAFETY: the caller's contract.
+    unsafe { times.cast::<[u64; 2]>().write(runs) };
+}
+}
+
+kernel_abi! {
 fn guest_take(thread: u64) {
     if let (Some(spaces), Some(thread)) = (spaces(), thread.checked_sub(1)) {
         spaces.take(thread);
@@ -2613,6 +3101,36 @@ fn guests_woken(tasks: *mut u64, capacity: u64) -> u64 {
     // meanwhile.
     let tasks = unsafe { std::slice::from_raw_parts_mut(tasks, capacity as usize) };
     spaces.woken(tasks) as u64
+}
+}
+
+kernel_abi! {
+fn guest_clock(thread: u64) -> u64 {
+    match (spaces(), thread.checked_sub(1)) {
+        (Some(spaces), Some(thread)) => spaces.clock(thread),
+        _ => 0,
+    }
+}
+}
+
+kernel_abi! {
+fn guest_alarm(thread: u64, owner: u64, at: u64) -> i64 {
+    match (spaces(), thread.checked_sub(1)) {
+        (Some(spaces), Some(thread)) => spaces.alarm(thread, owner, at),
+        _ => crate::spaces::NOT_SUPPORTED,
+    }
+}
+}
+
+kernel_abi! {
+fn guests_rung(owners: *mut u64, capacity: u64) -> u64 {
+    let Some(spaces) = spaces() else {
+        return 0;
+    };
+    // SAFETY: the kernel passes room of its own for `capacity` words, which nothing else uses
+    // meanwhile.
+    let owners = unsafe { std::slice::from_raw_parts_mut(owners, capacity as usize) };
+    spaces.rung(owners) as u64
 }
 }
 
@@ -2677,6 +3195,8 @@ pub(crate) fn interrupted(processor: usize) {
 /// The code the kernel halted with, from whichever processor halted it, with
 /// [`HALT_SAID`] set. 0 until a processor halts.
 static HALTED: AtomicU64 = AtomicU64::new(0);
+/// The stack pointer the kernel halted with, until it is told.
+static HALT_STACK: AtomicU64 = AtomicU64::new(0);
 const HALT_SAID: u64 = 1 << 32;
 
 /// What the thread of a processor that stopped leaves the kernel with. The kernel's halt
@@ -2698,12 +3218,16 @@ kernel_abi! {
 /// Called on a task's stack of the kernel: it takes no lock and calls nothing that could
 /// need more of it.
 fn halt(code: i32) -> ! {
-    let _ = HALTED.compare_exchange(
+    let said = HALTED.compare_exchange(
         0,
         HALT_SAID | u64::from(code as u32),
         Ordering::AcqRel,
         Ordering::Acquire,
     );
+    if said.is_ok() {
+        // This frame is on the stack of the kernel's task that halts.
+        HALT_STACK.store(std::ptr::from_ref(&code) as u64, Ordering::Release);
+    }
     // SAFETY: only the kernel calls this, on a thread that `kernel_enter` took into it, and
     // the stack pointer is the one that call left for this thread.
     unsafe { kernel_leave(code, entered_from()) }
@@ -2720,9 +3244,19 @@ fn processor_stop() -> ! {
 /// Who hears of a fault in the kernel's code ([`Options::on_fault`]), until it is told.
 static ON_FAULT: Mutex<Option<fn(Fault)>> = Mutex::new(None);
 
-/// Tells of the kernel's fault, if that is why the calling thread left the kernel.
-fn tell_fault() {
-    if let Some(fault) = crate::fault::taken() {
+/// Who hears of the kernel's halt.
+static ON_HALT: Mutex<Option<OnHalt>> = Mutex::new(None);
+
+/// Tells of the kernel's fault or its halt, if that is why the calling thread left the kernel.
+fn tell_end() {
+    let stack = HALT_STACK.swap(0, Ordering::AcqRel);
+    if stack != 0 {
+        let told = (ON_HALT.lock().unwrap_or_else(|held| held.into_inner())).take();
+        if let Some(told) = told {
+            told(HALTED.load(Ordering::Acquire) as u32 as i32, stack);
+        }
+    }
+    if let Some(fault) = crate::fault::taken_here() {
         let told = (ON_FAULT.lock().unwrap_or_else(|held| held.into_inner())).take();
         if let Some(told) = told {
             told(fault);
@@ -2747,7 +3281,7 @@ fn processor_start(processor: u64, entry: u64) -> u64 {
             // `run` has waited for this thread.
             unsafe { kernel_enter(entry, table as *const HostTable) };
             drop(begun);
-            tell_fault();
+            tell_end();
         });
     match spawned {
         Ok(thread) => {
@@ -3243,6 +3777,8 @@ fn run_from(
         processors: options.processors.max(1) as u64,
         file_room: memory.room(),
         page_owners: spaces.owners().map_or(0, |owners| owners.address()),
+        page_owners_shift: u64::from(crate::owners::Owners::part().ilog2()),
+        page_owners_there: spaces.owners().map_or(0, |owners| owners.there()),
         first_files: first_files_at,
         first_files_size: first_files as u64,
         memory_ready: memory.parts() as u64,
@@ -3252,6 +3788,7 @@ fn run_from(
         counter_frequency: counted.as_ref().map_or(0, |kept| kept.counter().frequency),
         counter_slack: counted.as_ref().map_or(0, |kept| kept.counter().slack),
         host_clock: spaces.host_clock(),
+        last_lines: options.last_lines,
     };
     let pages_of_files = Shown::new(memory.clone());
     SHOWN.store(
@@ -3265,10 +3802,15 @@ fn run_from(
         move || time.raise(0, IRQ_LINK)
     })
     .with_served(&options.served, gather(&memory))
+    .with_lending(lend(&memory))
     .with_loans(locate(&memory));
     let own = (options.own_addresses).map(|ask| Arc::new(crate::guard::Own::new(ask)));
     let links = match &own {
         Some(own) => links.with_guard(crate::guard::Guard::new(own.clone())),
+        None => links,
+    };
+    let links = match options.listening {
+        Some(told) => links.with_listening(told),
         None => links,
     };
     LINKS.store(std::ptr::from_ref(&links).cast_mut(), Ordering::Release);
@@ -3294,12 +3836,27 @@ fn run_from(
         let time = time.share();
         move || time.raise(0, IRQ_GUEST)
     }));
+    spaces.on_free_queue(Box::new({
+        let time = time.share();
+        move || time.raise(0, IRQ_QUEUE)
+    }));
+    spaces.on_ended(Box::new({
+        let time = time.share();
+        move || {
+            if NO_ROOM.load(Ordering::Acquire) {
+                time.raise(0, IRQ_ROOM);
+            }
+        }
+    }));
     // SAFETY: `placed.entry` is the entry point of an image that was checked and relocated
     // for the executable memory it sits in, and `table`, the memory, `time` and `output` live
     // until
     // the kernel has halted and this returns.
     HALTED.store(0, Ordering::Release);
+    REFUSED.store(false, Ordering::Release);
+    NO_ROOM.store(false, Ordering::Release);
     *ON_FAULT.lock().unwrap_or_else(|held| held.into_inner()) = options.on_fault;
+    *ON_HALT.lock().unwrap_or_else(|held| held.into_inner()) = options.on_halt;
     TABLE.store(std::ptr::from_ref(&table).cast_mut(), Ordering::Release);
     // Bytes given before the kernel started are waiting already: it hears of them at once.
     {
@@ -3315,6 +3872,9 @@ fn run_from(
         if POWER.load(Ordering::Acquire) {
             time.shared().raise(0, IRQ_POWER);
         }
+        if FROZEN.load(Ordering::Acquire) {
+            time.shared().raise(0, IRQ_FREEZE);
+        }
     }
     // The calling thread is the first processor while it is in the kernel, and runs where it
     // ran before once the kernel ends.
@@ -3325,7 +3885,7 @@ fn run_from(
         drop(begun);
         first
     };
-    tell_fault();
+    tell_end();
     // The kernel ends on every processor before anything it uses goes: a processor that
     // halts the kernel has stopped the others, and their threads leave it.
     loop {
@@ -3341,6 +3901,7 @@ fn run_from(
     *INPUT_TIME.lock().unwrap_or_else(|held| held.into_inner()) = None;
     // What was typed for this kernel, or asked of it, is not for one that starts later.
     POWER.store(false, Ordering::Release);
+    FROZEN.store(false, Ordering::Release);
     INPUT
         .lock()
         .unwrap_or_else(|held| held.into_inner())

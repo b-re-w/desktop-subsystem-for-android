@@ -38,6 +38,7 @@
 #include <vdso/datapage.h>
 
 #include <asm/host.h>
+#include <asm/pass.h>
 #include <asm/processor.h>
 
 /*
@@ -167,6 +168,7 @@ void hosted_timer_interrupt(void)
 	struct clock_event_device *timer = this_cpu_ptr(&hosted_timer);
 
 	timer->event_handler(timer);
+	hosted_limits_tick();
 }
 
 /* Called on processor `cpu` itself: the host's timer is the calling processor's. */

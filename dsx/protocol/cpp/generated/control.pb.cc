@@ -134,6 +134,7 @@ PROTOBUF_CONSTEXPR TaskUpdated::TaskUpdated(
   , /*decltype(_impl_.below_title_bar_)*/false
   , /*decltype(_impl_.title_bar_contract_forced_)*/false
   , /*decltype(_impl_.non_resizeable_)*/false
+  , /*decltype(_impl_.uid_)*/0u
   , /*decltype(_impl_._cached_size_)*/{}} {}
 struct TaskUpdatedDefaultTypeInternal {
   PROTOBUF_CONSTEXPR TaskUpdatedDefaultTypeInternal()
@@ -874,6 +875,20 @@ struct TasksShownDefaultTypeInternal {
   };
 };
 PROTOBUF_ATTRIBUTE_NO_DESTROY PROTOBUF_CONSTINIT PROTOBUF_ATTRIBUTE_INIT_PRIORITY1 TasksShownDefaultTypeInternal _TasksShown_default_instance_;
+PROTOBUF_CONSTEXPR GraphicsWaits::GraphicsWaits(
+    ::_pbi::ConstantInitialized): _impl_{
+    /*decltype(_impl_.process_ids_)*/{}
+  , /*decltype(_impl_._process_ids_cached_byte_size_)*/{0}
+  , /*decltype(_impl_._cached_size_)*/{}} {}
+struct GraphicsWaitsDefaultTypeInternal {
+  PROTOBUF_CONSTEXPR GraphicsWaitsDefaultTypeInternal()
+      : _instance(::_pbi::ConstantInitialized{}) {}
+  ~GraphicsWaitsDefaultTypeInternal() {}
+  union {
+    GraphicsWaits _instance;
+  };
+};
+PROTOBUF_ATTRIBUTE_NO_DESTROY PROTOBUF_CONSTINIT PROTOBUF_ATTRIBUTE_INIT_PRIORITY1 GraphicsWaitsDefaultTypeInternal _GraphicsWaits_default_instance_;
 PROTOBUF_CONSTEXPR PowerState::PowerState(
     ::_pbi::ConstantInitialized): _impl_{
     /*decltype(_impl_.battery_percent_)*/0u
@@ -1342,6 +1357,33 @@ struct DeveloperModeDefaultTypeInternal {
   };
 };
 PROTOBUF_ATTRIBUTE_NO_DESTROY PROTOBUF_CONSTINIT PROTOBUF_ATTRIBUTE_INIT_PRIORITY1 DeveloperModeDefaultTypeInternal _DeveloperMode_default_instance_;
+PROTOBUF_CONSTEXPR AdbKey::AdbKey(
+    ::_pbi::ConstantInitialized): _impl_{
+    /*decltype(_impl_.public_key_)*/{&::_pbi::fixed_address_empty_string, ::_pbi::ConstantInitialized{}}
+  , /*decltype(_impl_._cached_size_)*/{}} {}
+struct AdbKeyDefaultTypeInternal {
+  PROTOBUF_CONSTEXPR AdbKeyDefaultTypeInternal()
+      : _instance(::_pbi::ConstantInitialized{}) {}
+  ~AdbKeyDefaultTypeInternal() {}
+  union {
+    AdbKey _instance;
+  };
+};
+PROTOBUF_ATTRIBUTE_NO_DESTROY PROTOBUF_CONSTINIT PROTOBUF_ATTRIBUTE_INIT_PRIORITY1 AdbKeyDefaultTypeInternal _AdbKey_default_instance_;
+PROTOBUF_CONSTEXPR AdbKeyInPlace::AdbKeyInPlace(
+    ::_pbi::ConstantInitialized): _impl_{
+    /*decltype(_impl_.public_key_)*/{&::_pbi::fixed_address_empty_string, ::_pbi::ConstantInitialized{}}
+  , /*decltype(_impl_.error_)*/{&::_pbi::fixed_address_empty_string, ::_pbi::ConstantInitialized{}}
+  , /*decltype(_impl_._cached_size_)*/{}} {}
+struct AdbKeyInPlaceDefaultTypeInternal {
+  PROTOBUF_CONSTEXPR AdbKeyInPlaceDefaultTypeInternal()
+      : _instance(::_pbi::ConstantInitialized{}) {}
+  ~AdbKeyInPlaceDefaultTypeInternal() {}
+  union {
+    AdbKeyInPlace _instance;
+  };
+};
+PROTOBUF_ATTRIBUTE_NO_DESTROY PROTOBUF_CONSTINIT PROTOBUF_ATTRIBUTE_INIT_PRIORITY1 AdbKeyInPlaceDefaultTypeInternal _AdbKeyInPlace_default_instance_;
 PROTOBUF_CONSTEXPR ArmTranslationRemove::ArmTranslationRemove(
     ::_pbi::ConstantInitialized): _impl_{
     /*decltype(_impl_._cached_size_)*/{}} {}
@@ -5772,48 +5814,36 @@ bool MemoryReportReason_IsValid(int value) {
     case 1:
     case 2:
     case 3:
-    case 4:
     case 5:
-    case 6:
-    case 7:
       return true;
     default:
       return false;
   }
 }
 
-static ::PROTOBUF_NAMESPACE_ID::internal::ExplicitlyConstructed<std::string> MemoryReportReason_strings[8] = {};
+static ::PROTOBUF_NAMESPACE_ID::internal::ExplicitlyConstructed<std::string> MemoryReportReason_strings[5] = {};
 
 static const char MemoryReportReason_names[] =
   "MEMORY_REPORT_REASON_APP_EXIT"
-  "MEMORY_REPORT_REASON_PAGEOUT"
-  "MEMORY_REPORT_REASON_RECLAIM"
   "MEMORY_REPORT_REASON_STALL"
   "MEMORY_REPORT_REASON_STALL_ENDED"
   "MEMORY_REPORT_REASON_STARTED"
-  "MEMORY_REPORT_REASON_UNSPECIFIED"
-  "MEMORY_REPORT_REASON_WRITEBACK";
+  "MEMORY_REPORT_REASON_UNSPECIFIED";
 
 static const ::PROTOBUF_NAMESPACE_ID::internal::EnumEntry MemoryReportReason_entries[] = {
   { {MemoryReportReason_names + 0, 29}, 5 },
-  { {MemoryReportReason_names + 29, 28}, 6 },
-  { {MemoryReportReason_names + 57, 28}, 4 },
-  { {MemoryReportReason_names + 85, 26}, 2 },
-  { {MemoryReportReason_names + 111, 32}, 3 },
-  { {MemoryReportReason_names + 143, 28}, 1 },
-  { {MemoryReportReason_names + 171, 32}, 0 },
-  { {MemoryReportReason_names + 203, 30}, 7 },
+  { {MemoryReportReason_names + 29, 26}, 2 },
+  { {MemoryReportReason_names + 55, 32}, 3 },
+  { {MemoryReportReason_names + 87, 28}, 1 },
+  { {MemoryReportReason_names + 115, 32}, 0 },
 };
 
 static const int MemoryReportReason_entries_by_number[] = {
-  6, // 0 -> MEMORY_REPORT_REASON_UNSPECIFIED
-  5, // 1 -> MEMORY_REPORT_REASON_STARTED
-  3, // 2 -> MEMORY_REPORT_REASON_STALL
-  4, // 3 -> MEMORY_REPORT_REASON_STALL_ENDED
-  2, // 4 -> MEMORY_REPORT_REASON_RECLAIM
+  4, // 0 -> MEMORY_REPORT_REASON_UNSPECIFIED
+  3, // 1 -> MEMORY_REPORT_REASON_STARTED
+  1, // 2 -> MEMORY_REPORT_REASON_STALL
+  2, // 3 -> MEMORY_REPORT_REASON_STALL_ENDED
   0, // 5 -> MEMORY_REPORT_REASON_APP_EXIT
-  1, // 6 -> MEMORY_REPORT_REASON_PAGEOUT
-  7, // 7 -> MEMORY_REPORT_REASON_WRITEBACK
 };
 
 const std::string& MemoryReportReason_Name(
@@ -5822,12 +5852,12 @@ const std::string& MemoryReportReason_Name(
       ::PROTOBUF_NAMESPACE_ID::internal::InitializeEnumStrings(
           MemoryReportReason_entries,
           MemoryReportReason_entries_by_number,
-          8, MemoryReportReason_strings);
+          5, MemoryReportReason_strings);
   (void) dummy;
   int idx = ::PROTOBUF_NAMESPACE_ID::internal::LookUpEnumName(
       MemoryReportReason_entries,
       MemoryReportReason_entries_by_number,
-      8, value);
+      5, value);
   return idx == -1 ? ::PROTOBUF_NAMESPACE_ID::internal::GetEmptyString() :
                      MemoryReportReason_strings[idx].get();
 }
@@ -5835,7 +5865,7 @@ bool MemoryReportReason_Parse(
     ::PROTOBUF_NAMESPACE_ID::ConstStringParam name, MemoryReportReason* value) {
   int int_value;
   bool success = ::PROTOBUF_NAMESPACE_ID::internal::LookUpEnumValue(
-      MemoryReportReason_entries, 8, name, &int_value);
+      MemoryReportReason_entries, 5, name, &int_value);
   if (success) {
     *value = static_cast<MemoryReportReason>(int_value);
   }
@@ -9739,6 +9769,7 @@ TaskUpdated::TaskUpdated(const TaskUpdated& from)
     , decltype(_impl_.below_title_bar_){}
     , decltype(_impl_.title_bar_contract_forced_){}
     , decltype(_impl_.non_resizeable_){}
+    , decltype(_impl_.uid_){}
     , /*decltype(_impl_._cached_size_)*/{}};
 
   _internal_metadata_.MergeFrom<std::string>(from._internal_metadata_);
@@ -9765,8 +9796,8 @@ TaskUpdated::TaskUpdated(const TaskUpdated& from)
     _this->_impl_.overlay_ = new ::dsa::control::v1::OverlayWindow(*from._impl_.overlay_);
   }
   ::memcpy(&_impl_.task_id_, &from._impl_.task_id_,
-    static_cast<size_t>(reinterpret_cast<char*>(&_impl_.non_resizeable_) -
-    reinterpret_cast<char*>(&_impl_.task_id_)) + sizeof(_impl_.non_resizeable_));
+    static_cast<size_t>(reinterpret_cast<char*>(&_impl_.uid_) -
+    reinterpret_cast<char*>(&_impl_.task_id_)) + sizeof(_impl_.uid_));
   // @@protoc_insertion_point(copy_constructor:dsa.control.v1.TaskUpdated)
 }
 
@@ -9801,6 +9832,7 @@ inline void TaskUpdated::SharedCtor(
     , decltype(_impl_.below_title_bar_){false}
     , decltype(_impl_.title_bar_contract_forced_){false}
     , decltype(_impl_.non_resizeable_){false}
+    , decltype(_impl_.uid_){0u}
     , /*decltype(_impl_._cached_size_)*/{}
   };
   _impl_.package_name_.InitDefault();
@@ -9853,8 +9885,8 @@ void TaskUpdated::Clear() {
   }
   _impl_.overlay_ = nullptr;
   ::memset(&_impl_.task_id_, 0, static_cast<size_t>(
-      reinterpret_cast<char*>(&_impl_.non_resizeable_) -
-      reinterpret_cast<char*>(&_impl_.task_id_)) + sizeof(_impl_.non_resizeable_));
+      reinterpret_cast<char*>(&_impl_.uid_) -
+      reinterpret_cast<char*>(&_impl_.task_id_)) + sizeof(_impl_.uid_));
   _internal_metadata_.Clear<std::string>();
 }
 
@@ -10084,6 +10116,14 @@ const char* TaskUpdated::_InternalParse(const char* ptr, ::_pbi::ParseContext* c
         } else
           goto handle_unusual;
         continue;
+      // uint32 uid = 43;
+      case 43:
+        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 88)) {
+          _impl_.uid_ = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint32(&ptr);
+          CHK_(ptr);
+        } else
+          goto handle_unusual;
+        continue;
       default:
         goto handle_unusual;
     }  // switch
@@ -10284,6 +10324,12 @@ uint8_t* TaskUpdated::_InternalSerialize(
     target = ::_pbi::WireFormatLite::WriteBoolToArray(42, this->_internal_non_resizeable(), target);
   }
 
+  // uint32 uid = 43;
+  if (this->_internal_uid() != 0) {
+    target = stream->EnsureSpace(target);
+    target = ::_pbi::WireFormatLite::WriteUInt32ToArray(43, this->_internal_uid(), target);
+  }
+
   if (PROTOBUF_PREDICT_FALSE(_internal_metadata_.have_unknown_fields())) {
     target = stream->WriteRaw(_internal_metadata_.unknown_fields<std::string>(::PROTOBUF_NAMESPACE_ID::internal::GetEmptyString).data(),
         static_cast<int>(_internal_metadata_.unknown_fields<std::string>(::PROTOBUF_NAMESPACE_ID::internal::GetEmptyString).size()), target);
@@ -10443,6 +10489,13 @@ size_t TaskUpdated::ByteSizeLong() const {
     total_size += 2 + 1;
   }
 
+  // uint32 uid = 43;
+  if (this->_internal_uid() != 0) {
+    total_size += 2 +
+      ::_pbi::WireFormatLite::UInt32Size(
+        this->_internal_uid());
+  }
+
   if (PROTOBUF_PREDICT_FALSE(_internal_metadata_.have_unknown_fields())) {
     total_size += _internal_metadata_.unknown_fields<std::string>(::PROTOBUF_NAMESPACE_ID::internal::GetEmptyString).size();
   }
@@ -10542,6 +10595,9 @@ void TaskUpdated::MergeFrom(const TaskUpdated& from) {
   if (from._internal_non_resizeable() != 0) {
     _this->_internal_set_non_resizeable(from._internal_non_resizeable());
   }
+  if (from._internal_uid() != 0) {
+    _this->_internal_set_uid(from._internal_uid());
+  }
   _this->_internal_metadata_.MergeFrom<std::string>(from._internal_metadata_);
 }
 
@@ -10571,8 +10627,8 @@ void TaskUpdated::InternalSwap(TaskUpdated* other) {
       &other->_impl_.label_, rhs_arena
   );
   ::PROTOBUF_NAMESPACE_ID::internal::memswap<
-      PROTOBUF_FIELD_OFFSET(TaskUpdated, _impl_.non_resizeable_)
-      + sizeof(TaskUpdated::_impl_.non_resizeable_)
+      PROTOBUF_FIELD_OFFSET(TaskUpdated, _impl_.uid_)
+      + sizeof(TaskUpdated::_impl_.uid_)
       - PROTOBUF_FIELD_OFFSET(TaskUpdated, _impl_.bounds_)>(
           reinterpret_cast<char*>(&_impl_.bounds_),
           reinterpret_cast<char*>(&other->_impl_.bounds_));
@@ -23366,6 +23422,201 @@ std::string TasksShown::GetTypeName() const {
 
 // ===================================================================
 
+class GraphicsWaits::_Internal {
+ public:
+};
+
+GraphicsWaits::GraphicsWaits(::PROTOBUF_NAMESPACE_ID::Arena* arena,
+                         bool is_message_owned)
+  : ::PROTOBUF_NAMESPACE_ID::MessageLite(arena, is_message_owned) {
+  SharedCtor(arena, is_message_owned);
+  // @@protoc_insertion_point(arena_constructor:dsa.control.v1.GraphicsWaits)
+}
+GraphicsWaits::GraphicsWaits(const GraphicsWaits& from)
+  : ::PROTOBUF_NAMESPACE_ID::MessageLite() {
+  GraphicsWaits* const _this = this; (void)_this;
+  new (&_impl_) Impl_{
+      decltype(_impl_.process_ids_){from._impl_.process_ids_}
+    , /*decltype(_impl_._process_ids_cached_byte_size_)*/{0}
+    , /*decltype(_impl_._cached_size_)*/{}};
+
+  _internal_metadata_.MergeFrom<std::string>(from._internal_metadata_);
+  // @@protoc_insertion_point(copy_constructor:dsa.control.v1.GraphicsWaits)
+}
+
+inline void GraphicsWaits::SharedCtor(
+    ::_pb::Arena* arena, bool is_message_owned) {
+  (void)arena;
+  (void)is_message_owned;
+  new (&_impl_) Impl_{
+      decltype(_impl_.process_ids_){arena}
+    , /*decltype(_impl_._process_ids_cached_byte_size_)*/{0}
+    , /*decltype(_impl_._cached_size_)*/{}
+  };
+}
+
+GraphicsWaits::~GraphicsWaits() {
+  // @@protoc_insertion_point(destructor:dsa.control.v1.GraphicsWaits)
+  if (auto *arena = _internal_metadata_.DeleteReturnArena<std::string>()) {
+  (void)arena;
+    return;
+  }
+  SharedDtor();
+}
+
+inline void GraphicsWaits::SharedDtor() {
+  GOOGLE_DCHECK(GetArenaForAllocation() == nullptr);
+  _impl_.process_ids_.~RepeatedField();
+}
+
+void GraphicsWaits::SetCachedSize(int size) const {
+  _impl_._cached_size_.Set(size);
+}
+
+void GraphicsWaits::Clear() {
+// @@protoc_insertion_point(message_clear_start:dsa.control.v1.GraphicsWaits)
+  uint32_t cached_has_bits = 0;
+  // Prevent compiler warnings about cached_has_bits being unused
+  (void) cached_has_bits;
+
+  _impl_.process_ids_.Clear();
+  _internal_metadata_.Clear<std::string>();
+}
+
+const char* GraphicsWaits::_InternalParse(const char* ptr, ::_pbi::ParseContext* ctx) {
+#define CHK_(x) if (PROTOBUF_PREDICT_FALSE(!(x))) goto failure
+  while (!ctx->Done(&ptr)) {
+    uint32_t tag;
+    ptr = ::_pbi::ReadTag(ptr, &tag);
+    switch (tag >> 3) {
+      // repeated uint32 process_ids = 1;
+      case 1:
+        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 10)) {
+          ptr = ::PROTOBUF_NAMESPACE_ID::internal::PackedUInt32Parser(_internal_mutable_process_ids(), ptr, ctx);
+          CHK_(ptr);
+        } else if (static_cast<uint8_t>(tag) == 8) {
+          _internal_add_process_ids(::PROTOBUF_NAMESPACE_ID::internal::ReadVarint32(&ptr));
+          CHK_(ptr);
+        } else
+          goto handle_unusual;
+        continue;
+      default:
+        goto handle_unusual;
+    }  // switch
+  handle_unusual:
+    if ((tag == 0) || ((tag & 7) == 4)) {
+      CHK_(ptr);
+      ctx->SetLastTag(tag);
+      goto message_done;
+    }
+    ptr = UnknownFieldParse(
+        tag,
+        _internal_metadata_.mutable_unknown_fields<std::string>(),
+        ptr, ctx);
+    CHK_(ptr != nullptr);
+  }  // while
+message_done:
+  return ptr;
+failure:
+  ptr = nullptr;
+  goto message_done;
+#undef CHK_
+}
+
+uint8_t* GraphicsWaits::_InternalSerialize(
+    uint8_t* target, ::PROTOBUF_NAMESPACE_ID::io::EpsCopyOutputStream* stream) const {
+  // @@protoc_insertion_point(serialize_to_array_start:dsa.control.v1.GraphicsWaits)
+  uint32_t cached_has_bits = 0;
+  (void) cached_has_bits;
+
+  // repeated uint32 process_ids = 1;
+  {
+    int byte_size = _impl_._process_ids_cached_byte_size_.load(std::memory_order_relaxed);
+    if (byte_size > 0) {
+      target = stream->WriteUInt32Packed(
+          1, _internal_process_ids(), byte_size, target);
+    }
+  }
+
+  if (PROTOBUF_PREDICT_FALSE(_internal_metadata_.have_unknown_fields())) {
+    target = stream->WriteRaw(_internal_metadata_.unknown_fields<std::string>(::PROTOBUF_NAMESPACE_ID::internal::GetEmptyString).data(),
+        static_cast<int>(_internal_metadata_.unknown_fields<std::string>(::PROTOBUF_NAMESPACE_ID::internal::GetEmptyString).size()), target);
+  }
+  // @@protoc_insertion_point(serialize_to_array_end:dsa.control.v1.GraphicsWaits)
+  return target;
+}
+
+size_t GraphicsWaits::ByteSizeLong() const {
+// @@protoc_insertion_point(message_byte_size_start:dsa.control.v1.GraphicsWaits)
+  size_t total_size = 0;
+
+  uint32_t cached_has_bits = 0;
+  // Prevent compiler warnings about cached_has_bits being unused
+  (void) cached_has_bits;
+
+  // repeated uint32 process_ids = 1;
+  {
+    size_t data_size = ::_pbi::WireFormatLite::
+      UInt32Size(this->_impl_.process_ids_);
+    if (data_size > 0) {
+      total_size += 1 +
+        ::_pbi::WireFormatLite::Int32Size(static_cast<int32_t>(data_size));
+    }
+    int cached_size = ::_pbi::ToCachedSize(data_size);
+    _impl_._process_ids_cached_byte_size_.store(cached_size,
+                                    std::memory_order_relaxed);
+    total_size += data_size;
+  }
+
+  if (PROTOBUF_PREDICT_FALSE(_internal_metadata_.have_unknown_fields())) {
+    total_size += _internal_metadata_.unknown_fields<std::string>(::PROTOBUF_NAMESPACE_ID::internal::GetEmptyString).size();
+  }
+  int cached_size = ::_pbi::ToCachedSize(total_size);
+  SetCachedSize(cached_size);
+  return total_size;
+}
+
+void GraphicsWaits::CheckTypeAndMergeFrom(
+    const ::PROTOBUF_NAMESPACE_ID::MessageLite& from) {
+  MergeFrom(*::_pbi::DownCast<const GraphicsWaits*>(
+      &from));
+}
+
+void GraphicsWaits::MergeFrom(const GraphicsWaits& from) {
+  GraphicsWaits* const _this = this;
+  // @@protoc_insertion_point(class_specific_merge_from_start:dsa.control.v1.GraphicsWaits)
+  GOOGLE_DCHECK_NE(&from, _this);
+  uint32_t cached_has_bits = 0;
+  (void) cached_has_bits;
+
+  _this->_impl_.process_ids_.MergeFrom(from._impl_.process_ids_);
+  _this->_internal_metadata_.MergeFrom<std::string>(from._internal_metadata_);
+}
+
+void GraphicsWaits::CopyFrom(const GraphicsWaits& from) {
+// @@protoc_insertion_point(class_specific_copy_from_start:dsa.control.v1.GraphicsWaits)
+  if (&from == this) return;
+  Clear();
+  MergeFrom(from);
+}
+
+bool GraphicsWaits::IsInitialized() const {
+  return true;
+}
+
+void GraphicsWaits::InternalSwap(GraphicsWaits* other) {
+  using std::swap;
+  _internal_metadata_.InternalSwap(&other->_internal_metadata_);
+  _impl_.process_ids_.InternalSwap(&other->_impl_.process_ids_);
+}
+
+std::string GraphicsWaits::GetTypeName() const {
+  return "dsa.control.v1.GraphicsWaits";
+}
+
+
+// ===================================================================
+
 class PowerState::_Internal {
  public:
 };
@@ -31650,6 +31901,466 @@ void DeveloperMode::InternalSwap(DeveloperMode* other) {
 
 std::string DeveloperMode::GetTypeName() const {
   return "dsa.control.v1.DeveloperMode";
+}
+
+
+// ===================================================================
+
+class AdbKey::_Internal {
+ public:
+};
+
+AdbKey::AdbKey(::PROTOBUF_NAMESPACE_ID::Arena* arena,
+                         bool is_message_owned)
+  : ::PROTOBUF_NAMESPACE_ID::MessageLite(arena, is_message_owned) {
+  SharedCtor(arena, is_message_owned);
+  // @@protoc_insertion_point(arena_constructor:dsa.control.v1.AdbKey)
+}
+AdbKey::AdbKey(const AdbKey& from)
+  : ::PROTOBUF_NAMESPACE_ID::MessageLite() {
+  AdbKey* const _this = this; (void)_this;
+  new (&_impl_) Impl_{
+      decltype(_impl_.public_key_){}
+    , /*decltype(_impl_._cached_size_)*/{}};
+
+  _internal_metadata_.MergeFrom<std::string>(from._internal_metadata_);
+  _impl_.public_key_.InitDefault();
+  #ifdef PROTOBUF_FORCE_COPY_DEFAULT_STRING
+    _impl_.public_key_.Set("", GetArenaForAllocation());
+  #endif // PROTOBUF_FORCE_COPY_DEFAULT_STRING
+  if (!from._internal_public_key().empty()) {
+    _this->_impl_.public_key_.Set(from._internal_public_key(), 
+      _this->GetArenaForAllocation());
+  }
+  // @@protoc_insertion_point(copy_constructor:dsa.control.v1.AdbKey)
+}
+
+inline void AdbKey::SharedCtor(
+    ::_pb::Arena* arena, bool is_message_owned) {
+  (void)arena;
+  (void)is_message_owned;
+  new (&_impl_) Impl_{
+      decltype(_impl_.public_key_){}
+    , /*decltype(_impl_._cached_size_)*/{}
+  };
+  _impl_.public_key_.InitDefault();
+  #ifdef PROTOBUF_FORCE_COPY_DEFAULT_STRING
+    _impl_.public_key_.Set("", GetArenaForAllocation());
+  #endif // PROTOBUF_FORCE_COPY_DEFAULT_STRING
+}
+
+AdbKey::~AdbKey() {
+  // @@protoc_insertion_point(destructor:dsa.control.v1.AdbKey)
+  if (auto *arena = _internal_metadata_.DeleteReturnArena<std::string>()) {
+  (void)arena;
+    return;
+  }
+  SharedDtor();
+}
+
+inline void AdbKey::SharedDtor() {
+  GOOGLE_DCHECK(GetArenaForAllocation() == nullptr);
+  _impl_.public_key_.Destroy();
+}
+
+void AdbKey::SetCachedSize(int size) const {
+  _impl_._cached_size_.Set(size);
+}
+
+void AdbKey::Clear() {
+// @@protoc_insertion_point(message_clear_start:dsa.control.v1.AdbKey)
+  uint32_t cached_has_bits = 0;
+  // Prevent compiler warnings about cached_has_bits being unused
+  (void) cached_has_bits;
+
+  _impl_.public_key_.ClearToEmpty();
+  _internal_metadata_.Clear<std::string>();
+}
+
+const char* AdbKey::_InternalParse(const char* ptr, ::_pbi::ParseContext* ctx) {
+#define CHK_(x) if (PROTOBUF_PREDICT_FALSE(!(x))) goto failure
+  while (!ctx->Done(&ptr)) {
+    uint32_t tag;
+    ptr = ::_pbi::ReadTag(ptr, &tag);
+    switch (tag >> 3) {
+      // string public_key = 1;
+      case 1:
+        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 10)) {
+          auto str = _internal_mutable_public_key();
+          ptr = ::_pbi::InlineGreedyStringParser(str, ptr, ctx);
+          CHK_(ptr);
+          CHK_(::_pbi::VerifyUTF8(str, nullptr));
+        } else
+          goto handle_unusual;
+        continue;
+      default:
+        goto handle_unusual;
+    }  // switch
+  handle_unusual:
+    if ((tag == 0) || ((tag & 7) == 4)) {
+      CHK_(ptr);
+      ctx->SetLastTag(tag);
+      goto message_done;
+    }
+    ptr = UnknownFieldParse(
+        tag,
+        _internal_metadata_.mutable_unknown_fields<std::string>(),
+        ptr, ctx);
+    CHK_(ptr != nullptr);
+  }  // while
+message_done:
+  return ptr;
+failure:
+  ptr = nullptr;
+  goto message_done;
+#undef CHK_
+}
+
+uint8_t* AdbKey::_InternalSerialize(
+    uint8_t* target, ::PROTOBUF_NAMESPACE_ID::io::EpsCopyOutputStream* stream) const {
+  // @@protoc_insertion_point(serialize_to_array_start:dsa.control.v1.AdbKey)
+  uint32_t cached_has_bits = 0;
+  (void) cached_has_bits;
+
+  // string public_key = 1;
+  if (!this->_internal_public_key().empty()) {
+    ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::VerifyUtf8String(
+      this->_internal_public_key().data(), static_cast<int>(this->_internal_public_key().length()),
+      ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::SERIALIZE,
+      "dsa.control.v1.AdbKey.public_key");
+    target = stream->WriteStringMaybeAliased(
+        1, this->_internal_public_key(), target);
+  }
+
+  if (PROTOBUF_PREDICT_FALSE(_internal_metadata_.have_unknown_fields())) {
+    target = stream->WriteRaw(_internal_metadata_.unknown_fields<std::string>(::PROTOBUF_NAMESPACE_ID::internal::GetEmptyString).data(),
+        static_cast<int>(_internal_metadata_.unknown_fields<std::string>(::PROTOBUF_NAMESPACE_ID::internal::GetEmptyString).size()), target);
+  }
+  // @@protoc_insertion_point(serialize_to_array_end:dsa.control.v1.AdbKey)
+  return target;
+}
+
+size_t AdbKey::ByteSizeLong() const {
+// @@protoc_insertion_point(message_byte_size_start:dsa.control.v1.AdbKey)
+  size_t total_size = 0;
+
+  uint32_t cached_has_bits = 0;
+  // Prevent compiler warnings about cached_has_bits being unused
+  (void) cached_has_bits;
+
+  // string public_key = 1;
+  if (!this->_internal_public_key().empty()) {
+    total_size += 1 +
+      ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::StringSize(
+        this->_internal_public_key());
+  }
+
+  if (PROTOBUF_PREDICT_FALSE(_internal_metadata_.have_unknown_fields())) {
+    total_size += _internal_metadata_.unknown_fields<std::string>(::PROTOBUF_NAMESPACE_ID::internal::GetEmptyString).size();
+  }
+  int cached_size = ::_pbi::ToCachedSize(total_size);
+  SetCachedSize(cached_size);
+  return total_size;
+}
+
+void AdbKey::CheckTypeAndMergeFrom(
+    const ::PROTOBUF_NAMESPACE_ID::MessageLite& from) {
+  MergeFrom(*::_pbi::DownCast<const AdbKey*>(
+      &from));
+}
+
+void AdbKey::MergeFrom(const AdbKey& from) {
+  AdbKey* const _this = this;
+  // @@protoc_insertion_point(class_specific_merge_from_start:dsa.control.v1.AdbKey)
+  GOOGLE_DCHECK_NE(&from, _this);
+  uint32_t cached_has_bits = 0;
+  (void) cached_has_bits;
+
+  if (!from._internal_public_key().empty()) {
+    _this->_internal_set_public_key(from._internal_public_key());
+  }
+  _this->_internal_metadata_.MergeFrom<std::string>(from._internal_metadata_);
+}
+
+void AdbKey::CopyFrom(const AdbKey& from) {
+// @@protoc_insertion_point(class_specific_copy_from_start:dsa.control.v1.AdbKey)
+  if (&from == this) return;
+  Clear();
+  MergeFrom(from);
+}
+
+bool AdbKey::IsInitialized() const {
+  return true;
+}
+
+void AdbKey::InternalSwap(AdbKey* other) {
+  using std::swap;
+  auto* lhs_arena = GetArenaForAllocation();
+  auto* rhs_arena = other->GetArenaForAllocation();
+  _internal_metadata_.InternalSwap(&other->_internal_metadata_);
+  ::PROTOBUF_NAMESPACE_ID::internal::ArenaStringPtr::InternalSwap(
+      &_impl_.public_key_, lhs_arena,
+      &other->_impl_.public_key_, rhs_arena
+  );
+}
+
+std::string AdbKey::GetTypeName() const {
+  return "dsa.control.v1.AdbKey";
+}
+
+
+// ===================================================================
+
+class AdbKeyInPlace::_Internal {
+ public:
+};
+
+AdbKeyInPlace::AdbKeyInPlace(::PROTOBUF_NAMESPACE_ID::Arena* arena,
+                         bool is_message_owned)
+  : ::PROTOBUF_NAMESPACE_ID::MessageLite(arena, is_message_owned) {
+  SharedCtor(arena, is_message_owned);
+  // @@protoc_insertion_point(arena_constructor:dsa.control.v1.AdbKeyInPlace)
+}
+AdbKeyInPlace::AdbKeyInPlace(const AdbKeyInPlace& from)
+  : ::PROTOBUF_NAMESPACE_ID::MessageLite() {
+  AdbKeyInPlace* const _this = this; (void)_this;
+  new (&_impl_) Impl_{
+      decltype(_impl_.public_key_){}
+    , decltype(_impl_.error_){}
+    , /*decltype(_impl_._cached_size_)*/{}};
+
+  _internal_metadata_.MergeFrom<std::string>(from._internal_metadata_);
+  _impl_.public_key_.InitDefault();
+  #ifdef PROTOBUF_FORCE_COPY_DEFAULT_STRING
+    _impl_.public_key_.Set("", GetArenaForAllocation());
+  #endif // PROTOBUF_FORCE_COPY_DEFAULT_STRING
+  if (!from._internal_public_key().empty()) {
+    _this->_impl_.public_key_.Set(from._internal_public_key(), 
+      _this->GetArenaForAllocation());
+  }
+  _impl_.error_.InitDefault();
+  #ifdef PROTOBUF_FORCE_COPY_DEFAULT_STRING
+    _impl_.error_.Set("", GetArenaForAllocation());
+  #endif // PROTOBUF_FORCE_COPY_DEFAULT_STRING
+  if (!from._internal_error().empty()) {
+    _this->_impl_.error_.Set(from._internal_error(), 
+      _this->GetArenaForAllocation());
+  }
+  // @@protoc_insertion_point(copy_constructor:dsa.control.v1.AdbKeyInPlace)
+}
+
+inline void AdbKeyInPlace::SharedCtor(
+    ::_pb::Arena* arena, bool is_message_owned) {
+  (void)arena;
+  (void)is_message_owned;
+  new (&_impl_) Impl_{
+      decltype(_impl_.public_key_){}
+    , decltype(_impl_.error_){}
+    , /*decltype(_impl_._cached_size_)*/{}
+  };
+  _impl_.public_key_.InitDefault();
+  #ifdef PROTOBUF_FORCE_COPY_DEFAULT_STRING
+    _impl_.public_key_.Set("", GetArenaForAllocation());
+  #endif // PROTOBUF_FORCE_COPY_DEFAULT_STRING
+  _impl_.error_.InitDefault();
+  #ifdef PROTOBUF_FORCE_COPY_DEFAULT_STRING
+    _impl_.error_.Set("", GetArenaForAllocation());
+  #endif // PROTOBUF_FORCE_COPY_DEFAULT_STRING
+}
+
+AdbKeyInPlace::~AdbKeyInPlace() {
+  // @@protoc_insertion_point(destructor:dsa.control.v1.AdbKeyInPlace)
+  if (auto *arena = _internal_metadata_.DeleteReturnArena<std::string>()) {
+  (void)arena;
+    return;
+  }
+  SharedDtor();
+}
+
+inline void AdbKeyInPlace::SharedDtor() {
+  GOOGLE_DCHECK(GetArenaForAllocation() == nullptr);
+  _impl_.public_key_.Destroy();
+  _impl_.error_.Destroy();
+}
+
+void AdbKeyInPlace::SetCachedSize(int size) const {
+  _impl_._cached_size_.Set(size);
+}
+
+void AdbKeyInPlace::Clear() {
+// @@protoc_insertion_point(message_clear_start:dsa.control.v1.AdbKeyInPlace)
+  uint32_t cached_has_bits = 0;
+  // Prevent compiler warnings about cached_has_bits being unused
+  (void) cached_has_bits;
+
+  _impl_.public_key_.ClearToEmpty();
+  _impl_.error_.ClearToEmpty();
+  _internal_metadata_.Clear<std::string>();
+}
+
+const char* AdbKeyInPlace::_InternalParse(const char* ptr, ::_pbi::ParseContext* ctx) {
+#define CHK_(x) if (PROTOBUF_PREDICT_FALSE(!(x))) goto failure
+  while (!ctx->Done(&ptr)) {
+    uint32_t tag;
+    ptr = ::_pbi::ReadTag(ptr, &tag);
+    switch (tag >> 3) {
+      // string public_key = 1;
+      case 1:
+        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 10)) {
+          auto str = _internal_mutable_public_key();
+          ptr = ::_pbi::InlineGreedyStringParser(str, ptr, ctx);
+          CHK_(ptr);
+          CHK_(::_pbi::VerifyUTF8(str, nullptr));
+        } else
+          goto handle_unusual;
+        continue;
+      // string error = 2;
+      case 2:
+        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 18)) {
+          auto str = _internal_mutable_error();
+          ptr = ::_pbi::InlineGreedyStringParser(str, ptr, ctx);
+          CHK_(ptr);
+          CHK_(::_pbi::VerifyUTF8(str, nullptr));
+        } else
+          goto handle_unusual;
+        continue;
+      default:
+        goto handle_unusual;
+    }  // switch
+  handle_unusual:
+    if ((tag == 0) || ((tag & 7) == 4)) {
+      CHK_(ptr);
+      ctx->SetLastTag(tag);
+      goto message_done;
+    }
+    ptr = UnknownFieldParse(
+        tag,
+        _internal_metadata_.mutable_unknown_fields<std::string>(),
+        ptr, ctx);
+    CHK_(ptr != nullptr);
+  }  // while
+message_done:
+  return ptr;
+failure:
+  ptr = nullptr;
+  goto message_done;
+#undef CHK_
+}
+
+uint8_t* AdbKeyInPlace::_InternalSerialize(
+    uint8_t* target, ::PROTOBUF_NAMESPACE_ID::io::EpsCopyOutputStream* stream) const {
+  // @@protoc_insertion_point(serialize_to_array_start:dsa.control.v1.AdbKeyInPlace)
+  uint32_t cached_has_bits = 0;
+  (void) cached_has_bits;
+
+  // string public_key = 1;
+  if (!this->_internal_public_key().empty()) {
+    ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::VerifyUtf8String(
+      this->_internal_public_key().data(), static_cast<int>(this->_internal_public_key().length()),
+      ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::SERIALIZE,
+      "dsa.control.v1.AdbKeyInPlace.public_key");
+    target = stream->WriteStringMaybeAliased(
+        1, this->_internal_public_key(), target);
+  }
+
+  // string error = 2;
+  if (!this->_internal_error().empty()) {
+    ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::VerifyUtf8String(
+      this->_internal_error().data(), static_cast<int>(this->_internal_error().length()),
+      ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::SERIALIZE,
+      "dsa.control.v1.AdbKeyInPlace.error");
+    target = stream->WriteStringMaybeAliased(
+        2, this->_internal_error(), target);
+  }
+
+  if (PROTOBUF_PREDICT_FALSE(_internal_metadata_.have_unknown_fields())) {
+    target = stream->WriteRaw(_internal_metadata_.unknown_fields<std::string>(::PROTOBUF_NAMESPACE_ID::internal::GetEmptyString).data(),
+        static_cast<int>(_internal_metadata_.unknown_fields<std::string>(::PROTOBUF_NAMESPACE_ID::internal::GetEmptyString).size()), target);
+  }
+  // @@protoc_insertion_point(serialize_to_array_end:dsa.control.v1.AdbKeyInPlace)
+  return target;
+}
+
+size_t AdbKeyInPlace::ByteSizeLong() const {
+// @@protoc_insertion_point(message_byte_size_start:dsa.control.v1.AdbKeyInPlace)
+  size_t total_size = 0;
+
+  uint32_t cached_has_bits = 0;
+  // Prevent compiler warnings about cached_has_bits being unused
+  (void) cached_has_bits;
+
+  // string public_key = 1;
+  if (!this->_internal_public_key().empty()) {
+    total_size += 1 +
+      ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::StringSize(
+        this->_internal_public_key());
+  }
+
+  // string error = 2;
+  if (!this->_internal_error().empty()) {
+    total_size += 1 +
+      ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::StringSize(
+        this->_internal_error());
+  }
+
+  if (PROTOBUF_PREDICT_FALSE(_internal_metadata_.have_unknown_fields())) {
+    total_size += _internal_metadata_.unknown_fields<std::string>(::PROTOBUF_NAMESPACE_ID::internal::GetEmptyString).size();
+  }
+  int cached_size = ::_pbi::ToCachedSize(total_size);
+  SetCachedSize(cached_size);
+  return total_size;
+}
+
+void AdbKeyInPlace::CheckTypeAndMergeFrom(
+    const ::PROTOBUF_NAMESPACE_ID::MessageLite& from) {
+  MergeFrom(*::_pbi::DownCast<const AdbKeyInPlace*>(
+      &from));
+}
+
+void AdbKeyInPlace::MergeFrom(const AdbKeyInPlace& from) {
+  AdbKeyInPlace* const _this = this;
+  // @@protoc_insertion_point(class_specific_merge_from_start:dsa.control.v1.AdbKeyInPlace)
+  GOOGLE_DCHECK_NE(&from, _this);
+  uint32_t cached_has_bits = 0;
+  (void) cached_has_bits;
+
+  if (!from._internal_public_key().empty()) {
+    _this->_internal_set_public_key(from._internal_public_key());
+  }
+  if (!from._internal_error().empty()) {
+    _this->_internal_set_error(from._internal_error());
+  }
+  _this->_internal_metadata_.MergeFrom<std::string>(from._internal_metadata_);
+}
+
+void AdbKeyInPlace::CopyFrom(const AdbKeyInPlace& from) {
+// @@protoc_insertion_point(class_specific_copy_from_start:dsa.control.v1.AdbKeyInPlace)
+  if (&from == this) return;
+  Clear();
+  MergeFrom(from);
+}
+
+bool AdbKeyInPlace::IsInitialized() const {
+  return true;
+}
+
+void AdbKeyInPlace::InternalSwap(AdbKeyInPlace* other) {
+  using std::swap;
+  auto* lhs_arena = GetArenaForAllocation();
+  auto* rhs_arena = other->GetArenaForAllocation();
+  _internal_metadata_.InternalSwap(&other->_internal_metadata_);
+  ::PROTOBUF_NAMESPACE_ID::internal::ArenaStringPtr::InternalSwap(
+      &_impl_.public_key_, lhs_arena,
+      &other->_impl_.public_key_, rhs_arena
+  );
+  ::PROTOBUF_NAMESPACE_ID::internal::ArenaStringPtr::InternalSwap(
+      &_impl_.error_, lhs_arena,
+      &other->_impl_.error_, rhs_arena
+  );
+}
+
+std::string AdbKeyInPlace::GetTypeName() const {
+  return "dsa.control.v1.AdbKeyInPlace";
 }
 
 
@@ -93958,6 +94669,8 @@ class Envelope::_Internal {
   static const ::dsa::control::v1::DisplayVsync& display_vsync(const Envelope* msg);
   static const ::dsa::control::v1::PowerHint& power_hint(const Envelope* msg);
   static const ::dsa::control::v1::DeveloperMode& developer_mode(const Envelope* msg);
+  static const ::dsa::control::v1::AdbKey& adb_key(const Envelope* msg);
+  static const ::dsa::control::v1::AdbKeyInPlace& adb_key_in_place(const Envelope* msg);
   static const ::dsa::control::v1::ArmTranslationRemove& arm_translation_remove(const Envelope* msg);
   static const ::dsa::control::v1::ArmTranslationQuery& arm_translation_query(const Envelope* msg);
   static const ::dsa::control::v1::ArmTranslationState& arm_translation_state(const Envelope* msg);
@@ -94136,6 +94849,7 @@ class Envelope::_Internal {
   static const ::dsa::control::v1::LaunchPlacement& launch_placement(const Envelope* msg);
   static const ::dsa::control::v1::CaptionCompat& caption_compat(const Envelope* msg);
   static const ::dsa::control::v1::CaptionGeometry& caption_geometry(const Envelope* msg);
+  static const ::dsa::control::v1::GraphicsWaits& graphics_waits(const Envelope* msg);
   static const ::dsa::control::v1::GetWidgetPreviews& get_widget_previews(const Envelope* msg);
   static const ::dsa::control::v1::WidgetPreviews& widget_previews(const Envelope* msg);
   static const ::dsa::control::v1::BluetoothUse& bluetooth_use(const Envelope* msg);
@@ -94365,6 +95079,14 @@ Envelope::_Internal::power_hint(const Envelope* msg) {
 const ::dsa::control::v1::DeveloperMode&
 Envelope::_Internal::developer_mode(const Envelope* msg) {
   return *msg->_impl_.body_.developer_mode_;
+}
+const ::dsa::control::v1::AdbKey&
+Envelope::_Internal::adb_key(const Envelope* msg) {
+  return *msg->_impl_.body_.adb_key_;
+}
+const ::dsa::control::v1::AdbKeyInPlace&
+Envelope::_Internal::adb_key_in_place(const Envelope* msg) {
+  return *msg->_impl_.body_.adb_key_in_place_;
 }
 const ::dsa::control::v1::ArmTranslationRemove&
 Envelope::_Internal::arm_translation_remove(const Envelope* msg) {
@@ -95077,6 +95799,10 @@ Envelope::_Internal::caption_compat(const Envelope* msg) {
 const ::dsa::control::v1::CaptionGeometry&
 Envelope::_Internal::caption_geometry(const Envelope* msg) {
   return *msg->_impl_.body_.caption_geometry_;
+}
+const ::dsa::control::v1::GraphicsWaits&
+Envelope::_Internal::graphics_waits(const Envelope* msg) {
+  return *msg->_impl_.body_.graphics_waits_;
 }
 const ::dsa::control::v1::GetWidgetPreviews&
 Envelope::_Internal::get_widget_previews(const Envelope* msg) {
@@ -95944,6 +96670,36 @@ void Envelope::set_allocated_developer_mode(::dsa::control::v1::DeveloperMode* d
     _impl_.body_.developer_mode_ = developer_mode;
   }
   // @@protoc_insertion_point(field_set_allocated:dsa.control.v1.Envelope.developer_mode)
+}
+void Envelope::set_allocated_adb_key(::dsa::control::v1::AdbKey* adb_key) {
+  ::PROTOBUF_NAMESPACE_ID::Arena* message_arena = GetArenaForAllocation();
+  clear_body();
+  if (adb_key) {
+    ::PROTOBUF_NAMESPACE_ID::Arena* submessage_arena =
+      ::PROTOBUF_NAMESPACE_ID::Arena::InternalGetOwningArena(adb_key);
+    if (message_arena != submessage_arena) {
+      adb_key = ::PROTOBUF_NAMESPACE_ID::internal::GetOwnedMessage(
+          message_arena, adb_key, submessage_arena);
+    }
+    set_has_adb_key();
+    _impl_.body_.adb_key_ = adb_key;
+  }
+  // @@protoc_insertion_point(field_set_allocated:dsa.control.v1.Envelope.adb_key)
+}
+void Envelope::set_allocated_adb_key_in_place(::dsa::control::v1::AdbKeyInPlace* adb_key_in_place) {
+  ::PROTOBUF_NAMESPACE_ID::Arena* message_arena = GetArenaForAllocation();
+  clear_body();
+  if (adb_key_in_place) {
+    ::PROTOBUF_NAMESPACE_ID::Arena* submessage_arena =
+      ::PROTOBUF_NAMESPACE_ID::Arena::InternalGetOwningArena(adb_key_in_place);
+    if (message_arena != submessage_arena) {
+      adb_key_in_place = ::PROTOBUF_NAMESPACE_ID::internal::GetOwnedMessage(
+          message_arena, adb_key_in_place, submessage_arena);
+    }
+    set_has_adb_key_in_place();
+    _impl_.body_.adb_key_in_place_ = adb_key_in_place;
+  }
+  // @@protoc_insertion_point(field_set_allocated:dsa.control.v1.Envelope.adb_key_in_place)
 }
 void Envelope::set_allocated_arm_translation_remove(::dsa::control::v1::ArmTranslationRemove* arm_translation_remove) {
   ::PROTOBUF_NAMESPACE_ID::Arena* message_arena = GetArenaForAllocation();
@@ -98615,6 +99371,21 @@ void Envelope::set_allocated_caption_geometry(::dsa::control::v1::CaptionGeometr
   }
   // @@protoc_insertion_point(field_set_allocated:dsa.control.v1.Envelope.caption_geometry)
 }
+void Envelope::set_allocated_graphics_waits(::dsa::control::v1::GraphicsWaits* graphics_waits) {
+  ::PROTOBUF_NAMESPACE_ID::Arena* message_arena = GetArenaForAllocation();
+  clear_body();
+  if (graphics_waits) {
+    ::PROTOBUF_NAMESPACE_ID::Arena* submessage_arena =
+      ::PROTOBUF_NAMESPACE_ID::Arena::InternalGetOwningArena(graphics_waits);
+    if (message_arena != submessage_arena) {
+      graphics_waits = ::PROTOBUF_NAMESPACE_ID::internal::GetOwnedMessage(
+          message_arena, graphics_waits, submessage_arena);
+    }
+    set_has_graphics_waits();
+    _impl_.body_.graphics_waits_ = graphics_waits;
+  }
+  // @@protoc_insertion_point(field_set_allocated:dsa.control.v1.Envelope.graphics_waits)
+}
 void Envelope::set_allocated_get_widget_previews(::dsa::control::v1::GetWidgetPreviews* get_widget_previews) {
   ::PROTOBUF_NAMESPACE_ID::Arena* message_arena = GetArenaForAllocation();
   clear_body();
@@ -99577,6 +100348,16 @@ Envelope::Envelope(const Envelope& from)
           from._internal_developer_mode());
       break;
     }
+    case kAdbKey: {
+      _this->_internal_mutable_adb_key()->::dsa::control::v1::AdbKey::MergeFrom(
+          from._internal_adb_key());
+      break;
+    }
+    case kAdbKeyInPlace: {
+      _this->_internal_mutable_adb_key_in_place()->::dsa::control::v1::AdbKeyInPlace::MergeFrom(
+          from._internal_adb_key_in_place());
+      break;
+    }
     case kArmTranslationRemove: {
       _this->_internal_mutable_arm_translation_remove()->::dsa::control::v1::ArmTranslationRemove::MergeFrom(
           from._internal_arm_translation_remove());
@@ -100467,6 +101248,11 @@ Envelope::Envelope(const Envelope& from)
           from._internal_caption_geometry());
       break;
     }
+    case kGraphicsWaits: {
+      _this->_internal_mutable_graphics_waits()->::dsa::control::v1::GraphicsWaits::MergeFrom(
+          from._internal_graphics_waits());
+      break;
+    }
     case kGetWidgetPreviews: {
       _this->_internal_mutable_get_widget_previews()->::dsa::control::v1::GetWidgetPreviews::MergeFrom(
           from._internal_get_widget_previews());
@@ -101016,6 +101802,18 @@ void Envelope::clear_body() {
     case kDeveloperMode: {
       if (GetArenaForAllocation() == nullptr) {
         delete _impl_.body_.developer_mode_;
+      }
+      break;
+    }
+    case kAdbKey: {
+      if (GetArenaForAllocation() == nullptr) {
+        delete _impl_.body_.adb_key_;
+      }
+      break;
+    }
+    case kAdbKeyInPlace: {
+      if (GetArenaForAllocation() == nullptr) {
+        delete _impl_.body_.adb_key_in_place_;
       }
       break;
     }
@@ -102084,6 +102882,12 @@ void Envelope::clear_body() {
     case kCaptionGeometry: {
       if (GetArenaForAllocation() == nullptr) {
         delete _impl_.body_.caption_geometry_;
+      }
+      break;
+    }
+    case kGraphicsWaits: {
+      if (GetArenaForAllocation() == nullptr) {
+        delete _impl_.body_.graphics_waits_;
       }
       break;
     }
@@ -103287,6 +104091,22 @@ const char* Envelope::_InternalParse(const char* ptr, ::_pbi::ParseContext* ctx)
         } else
           goto handle_unusual;
         continue;
+      // .dsa.control.v1.AdbKey adb_key = 142;
+      case 142:
+        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 114)) {
+          ptr = ctx->ParseMessage(_internal_mutable_adb_key(), ptr);
+          CHK_(ptr);
+        } else
+          goto handle_unusual;
+        continue;
+      // .dsa.control.v1.AdbKeyInPlace adb_key_in_place = 143;
+      case 143:
+        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 122)) {
+          ptr = ctx->ParseMessage(_internal_mutable_adb_key_in_place(), ptr);
+          CHK_(ptr);
+        } else
+          goto handle_unusual;
+        continue;
       // .dsa.control.v1.ArmTranslationRemove arm_translation_remove = 152;
       case 152:
         if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 194)) {
@@ -104147,6 +104967,14 @@ const char* Envelope::_InternalParse(const char* ptr, ::_pbi::ParseContext* ctx)
       case 716:
         if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 98)) {
           ptr = ctx->ParseMessage(_internal_mutable_caption_geometry(), ptr);
+          CHK_(ptr);
+        } else
+          goto handle_unusual;
+        continue;
+      // .dsa.control.v1.GraphicsWaits graphics_waits = 717;
+      case 717:
+        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 106)) {
+          ptr = ctx->ParseMessage(_internal_mutable_graphics_waits(), ptr);
           CHK_(ptr);
         } else
           goto handle_unusual;
@@ -105373,6 +106201,20 @@ uint8_t* Envelope::_InternalSerialize(
         _Internal::guest_memory_pressure(this).GetCachedSize(), target, stream);
   }
 
+  // .dsa.control.v1.AdbKey adb_key = 142;
+  if (_internal_has_adb_key()) {
+    target = ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::
+      InternalWriteMessage(142, _Internal::adb_key(this),
+        _Internal::adb_key(this).GetCachedSize(), target, stream);
+  }
+
+  // .dsa.control.v1.AdbKeyInPlace adb_key_in_place = 143;
+  if (_internal_has_adb_key_in_place()) {
+    target = ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::
+      InternalWriteMessage(143, _Internal::adb_key_in_place(this),
+        _Internal::adb_key_in_place(this).GetCachedSize(), target, stream);
+  }
+
   // .dsa.control.v1.ArmTranslationRemove arm_translation_remove = 152;
   if (_internal_has_arm_translation_remove()) {
     target = ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::
@@ -106129,6 +106971,13 @@ uint8_t* Envelope::_InternalSerialize(
         _Internal::caption_geometry(this).GetCachedSize(), target, stream);
   }
 
+  // .dsa.control.v1.GraphicsWaits graphics_waits = 717;
+  if (_internal_has_graphics_waits()) {
+    target = ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::
+      InternalWriteMessage(717, _Internal::graphics_waits(this),
+        _Internal::graphics_waits(this).GetCachedSize(), target, stream);
+  }
+
   // .dsa.control.v1.NotificationButtonClicked notification_button_clicked = 730;
   if (_internal_has_notification_button_clicked()) {
     target = ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::
@@ -106823,6 +107672,20 @@ size_t Envelope::ByteSizeLong() const {
       total_size += 2 +
         ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::MessageSize(
           *_impl_.body_.developer_mode_);
+      break;
+    }
+    // .dsa.control.v1.AdbKey adb_key = 142;
+    case kAdbKey: {
+      total_size += 2 +
+        ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::MessageSize(
+          *_impl_.body_.adb_key_);
+      break;
+    }
+    // .dsa.control.v1.AdbKeyInPlace adb_key_in_place = 143;
+    case kAdbKeyInPlace: {
+      total_size += 2 +
+        ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::MessageSize(
+          *_impl_.body_.adb_key_in_place_);
       break;
     }
     // .dsa.control.v1.ArmTranslationRemove arm_translation_remove = 152;
@@ -108071,6 +108934,13 @@ size_t Envelope::ByteSizeLong() const {
           *_impl_.body_.caption_geometry_);
       break;
     }
+    // .dsa.control.v1.GraphicsWaits graphics_waits = 717;
+    case kGraphicsWaits: {
+      total_size += 2 +
+        ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::MessageSize(
+          *_impl_.body_.graphics_waits_);
+      break;
+    }
     // .dsa.control.v1.GetWidgetPreviews get_widget_previews = 740;
     case kGetWidgetPreviews: {
       total_size += 2 +
@@ -108656,6 +109526,16 @@ void Envelope::MergeFrom(const Envelope& from) {
     case kDeveloperMode: {
       _this->_internal_mutable_developer_mode()->::dsa::control::v1::DeveloperMode::MergeFrom(
           from._internal_developer_mode());
+      break;
+    }
+    case kAdbKey: {
+      _this->_internal_mutable_adb_key()->::dsa::control::v1::AdbKey::MergeFrom(
+          from._internal_adb_key());
+      break;
+    }
+    case kAdbKeyInPlace: {
+      _this->_internal_mutable_adb_key_in_place()->::dsa::control::v1::AdbKeyInPlace::MergeFrom(
+          from._internal_adb_key_in_place());
       break;
     }
     case kArmTranslationRemove: {
@@ -109548,6 +110428,11 @@ void Envelope::MergeFrom(const Envelope& from) {
           from._internal_caption_geometry());
       break;
     }
+    case kGraphicsWaits: {
+      _this->_internal_mutable_graphics_waits()->::dsa::control::v1::GraphicsWaits::MergeFrom(
+          from._internal_graphics_waits());
+      break;
+    }
     case kGetWidgetPreviews: {
       _this->_internal_mutable_get_widget_previews()->::dsa::control::v1::GetWidgetPreviews::MergeFrom(
           from._internal_get_widget_previews());
@@ -110039,6 +110924,10 @@ template<> PROTOBUF_NOINLINE ::dsa::control::v1::TasksShown*
 Arena::CreateMaybeMessage< ::dsa::control::v1::TasksShown >(Arena* arena) {
   return Arena::CreateMessageInternal< ::dsa::control::v1::TasksShown >(arena);
 }
+template<> PROTOBUF_NOINLINE ::dsa::control::v1::GraphicsWaits*
+Arena::CreateMaybeMessage< ::dsa::control::v1::GraphicsWaits >(Arena* arena) {
+  return Arena::CreateMessageInternal< ::dsa::control::v1::GraphicsWaits >(arena);
+}
 template<> PROTOBUF_NOINLINE ::dsa::control::v1::PowerState*
 Arena::CreateMaybeMessage< ::dsa::control::v1::PowerState >(Arena* arena) {
   return Arena::CreateMessageInternal< ::dsa::control::v1::PowerState >(arena);
@@ -110158,6 +111047,14 @@ Arena::CreateMaybeMessage< ::dsa::control::v1::ClipboardSharing >(Arena* arena) 
 template<> PROTOBUF_NOINLINE ::dsa::control::v1::DeveloperMode*
 Arena::CreateMaybeMessage< ::dsa::control::v1::DeveloperMode >(Arena* arena) {
   return Arena::CreateMessageInternal< ::dsa::control::v1::DeveloperMode >(arena);
+}
+template<> PROTOBUF_NOINLINE ::dsa::control::v1::AdbKey*
+Arena::CreateMaybeMessage< ::dsa::control::v1::AdbKey >(Arena* arena) {
+  return Arena::CreateMessageInternal< ::dsa::control::v1::AdbKey >(arena);
+}
+template<> PROTOBUF_NOINLINE ::dsa::control::v1::AdbKeyInPlace*
+Arena::CreateMaybeMessage< ::dsa::control::v1::AdbKeyInPlace >(Arena* arena) {
+  return Arena::CreateMessageInternal< ::dsa::control::v1::AdbKeyInPlace >(arena);
 }
 template<> PROTOBUF_NOINLINE ::dsa::control::v1::ArmTranslationRemove*
 Arena::CreateMaybeMessage< ::dsa::control::v1::ArmTranslationRemove >(Arena* arena) {

@@ -503,6 +503,28 @@ public interface EnvelopeOrBuilder extends
   io.github.thisisthepy.dsa.control.v1.DeveloperMode getDeveloperMode();
 
   /**
+   * <code>.dsa.control.v1.AdbKey adb_key = 142;</code>
+   * @return Whether the adbKey field is set.
+   */
+  boolean hasAdbKey();
+  /**
+   * <code>.dsa.control.v1.AdbKey adb_key = 142;</code>
+   * @return The adbKey.
+   */
+  io.github.thisisthepy.dsa.control.v1.AdbKey getAdbKey();
+
+  /**
+   * <code>.dsa.control.v1.AdbKeyInPlace adb_key_in_place = 143;</code>
+   * @return Whether the adbKeyInPlace field is set.
+   */
+  boolean hasAdbKeyInPlace();
+  /**
+   * <code>.dsa.control.v1.AdbKeyInPlace adb_key_in_place = 143;</code>
+   * @return The adbKeyInPlace.
+   */
+  io.github.thisisthepy.dsa.control.v1.AdbKeyInPlace getAdbKeyInPlace();
+
+  /**
    * <code>.dsa.control.v1.ArmTranslationRemove arm_translation_remove = 152;</code>
    * @return Whether the armTranslationRemove field is set.
    */
@@ -2459,6 +2481,17 @@ public interface EnvelopeOrBuilder extends
    * @return The captionGeometry.
    */
   io.github.thisisthepy.dsa.control.v1.CaptionGeometry getCaptionGeometry();
+
+  /**
+   * <code>.dsa.control.v1.GraphicsWaits graphics_waits = 717;</code>
+   * @return Whether the graphicsWaits field is set.
+   */
+  boolean hasGraphicsWaits();
+  /**
+   * <code>.dsa.control.v1.GraphicsWaits graphics_waits = 717;</code>
+   * @return The graphicsWaits.
+   */
+  io.github.thisisthepy.dsa.control.v1.GraphicsWaits getGraphicsWaits();
 
   /**
    * <code>.dsa.control.v1.GetWidgetPreviews get_widget_previews = 740;</code>

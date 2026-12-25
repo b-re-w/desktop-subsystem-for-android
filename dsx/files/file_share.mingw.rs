@@ -6,7 +6,7 @@
 //! anything; the file server therefore runs each connection impersonating the signed-in user,
 //! so Windows checks every open against that user's rights, exactly as for a program the user
 //! runs. When the user is not signed in to any session there is no token, and nothing is
-//! served.
+//! served, unless one was kept from before ([`UserFolders::signed_in`]).
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -19,7 +19,7 @@ use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
 use windows_sys::Win32::System::Com::CoTaskMemFree;
 use windows_sys::Win32::UI::Shell::{
     FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Music, FOLDERID_Pictures,
-    FOLDERID_Videos, SHGetKnownFolderPath,
+    FOLDERID_Videos, SHGetKnownFolderPath, KF_FLAG_DONT_VERIFY,
 };
 
 use dsx_base::user::{current_user_sid, OwnedHandle};
@@ -43,13 +43,33 @@ fn known_folder(name: &str) -> Option<GUID> {
 /// The user with SID `sid`, whose folders are shared.
 pub struct UserFolders {
     sid: String,
+    /// The user's token, where it is kept.
+    kept: Option<OwnedHandle>,
 }
 
 impl UserFolders {
     pub fn new(sid: &str) -> UserFolders {
         UserFolders {
             sid: sid.to_string(),
+            kept: None,
         }
+    }
+
+    /// The same for a user who is signed in now, whose rights are kept as long as this is: for
+    /// what started with them and goes on after the user signed out.
+    pub fn signed_in(sid: &str) -> io::Result<UserFolders> {
+        let mut folders = UserFolders::new(sid);
+        folders.kept = folders.token()?;
+        Ok(folders)
+    }
+
+    /// Does `work` with the user's token, or with `None` when this process is the user's own.
+    fn with_token<T>(&self, work: impl FnOnce(Option<HANDLE>) -> T) -> io::Result<T> {
+        if let Some(kept) = &self.kept {
+            return Ok(work(Some(kept.0)));
+        }
+        let token = self.token()?;
+        Ok(work(token.as_ref().map(|token| token.0)))
     }
 
     /// The user's token, or `None` when this process is the user's own (`dsa-hostd serve`
@@ -65,12 +85,17 @@ impl UserFolders {
 impl ShareHost for UserFolders {
     fn folder(&self, name: &str) -> Option<PathBuf> {
         let id = known_folder(name)?;
-        let token = self.token().ok()?;
-        let handle: HANDLE = token.as_ref().map_or(std::ptr::null_mut(), |token| token.0);
         let mut path = std::ptr::null_mut();
-        // SAFETY: a known folder ID, the user's token (or none for this process's user), and
-        // an out pointer the shell fills and the caller frees.
-        let result = unsafe { SHGetKnownFolderPath(&id, 0, handle, &mut path) };
+        // Where the folder is, whether or not it is there now: looking for one on another
+        // computer that is off would take long, and whoever opens it finds out.
+        let result = self
+            .with_token(|token| {
+                let token = token.unwrap_or(std::ptr::null_mut());
+                // SAFETY: a known folder ID, the user's token (or none for this process's
+                // user), and an out pointer the shell fills and the caller frees.
+                unsafe { SHGetKnownFolderPath(&id, KF_FLAG_DONT_VERIFY as u32, token, &mut path) }
+            })
+            .ok()?;
         if result < 0 || path.is_null() {
             if !path.is_null() {
                 // SAFETY: the shell's allocation, freed once.
@@ -92,31 +117,31 @@ impl ShareHost for UserFolders {
     }
 
     fn as_user(&self, serve: &mut dyn FnMut()) -> Result<(), String> {
-        let token = self.token().map_err(|e| {
-            format!("the user is not signed in, so their folders are not served ({e})")
-        })?;
-        let Some(token) = token else {
-            serve();
-            return Ok(());
-        };
-        // SAFETY: the user's token; this thread acts as the user until it reverts below.
-        if unsafe { ImpersonateLoggedOnUser(token.0) } == 0 {
-            return Err(format!(
-                "cannot act as the user: {}",
-                io::Error::last_os_error()
-            ));
-        }
-        // Reverting must happen even if serving panics, or the thread would stay the user's.
-        struct Revert;
-        impl Drop for Revert {
-            fn drop(&mut self) {
-                // SAFETY: ends this thread's impersonation.
-                unsafe { RevertToSelf() };
+        self.with_token(|token| {
+            let Some(token) = token else {
+                serve();
+                return Ok(());
+            };
+            // SAFETY: the user's token; this thread acts as the user until it reverts below.
+            if unsafe { ImpersonateLoggedOnUser(token) } == 0 {
+                return Err(format!(
+                    "cannot act as the user: {}",
+                    io::Error::last_os_error()
+                ));
             }
-        }
-        let _revert = Revert;
-        serve();
-        Ok(())
+            // Reverting must happen even if serving panics, or the thread would stay the user's.
+            struct Revert;
+            impl Drop for Revert {
+                fn drop(&mut self) {
+                    // SAFETY: ends this thread's impersonation.
+                    unsafe { RevertToSelf() };
+                }
+            }
+            let _revert = Revert;
+            serve();
+            Ok(())
+        })
+        .map_err(|e| format!("the user is not signed in, so their folders are not served ({e})"))?
     }
 
     fn space(&self, path: &Path) -> Option<(u64, u64)> {

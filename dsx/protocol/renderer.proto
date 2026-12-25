@@ -369,6 +369,29 @@ message DeviceState {
   uint64 generation = 2;
 }
 
+// One guest process that has something in the renderer.
+message GraphicsHolder {
+  // Its process ID in the guest.
+  uint32 process_id = 1;
+  // Its name, as its command line starts: an app's process is named after its package, or as
+  // the app chose. Cut at 51 bytes.
+  string process_name = 2;
+  // The user ID it runs as, as it said; 0 when it did not say.
+  uint32 uid = 3;
+  // Whether it has a Vulkan device: it is drawing, or may draw again without making one.
+  bool device = 4;
+  // Whether it has a color buffer open: the frames of its windows, and pictures (hardware
+  // bitmaps, video frames) whose content exists nowhere else.
+  bool color_buffers = 5;
+}
+
+// Renderer to window manager: every guest process that has something in the renderer now. Sent
+// on each change with the whole list, and to a window manager that takes the renderer over. A
+// process goes from the list when it lets go of everything or ends.
+message GraphicsHolders {
+  repeated GraphicsHolder holders = 1;
+}
+
 // The one message type on the wire. Each frame carries exactly one.
 message Envelope {
   oneof body {
@@ -393,5 +416,6 @@ message Envelope {
     DeviceState device_state = 19;
     GuestStream guest_stream = 20;
     GuestStreamTaken guest_stream_taken = 21;
+    GraphicsHolders graphics_holders = 22;
   }
 }

@@ -21,15 +21,13 @@ use dsa_host_core::ui_language::UiLanguage;
 use crate::scm;
 
 /// The folders' access list for `configs` and `images`: SYSTEM and Administrators change them,
-/// the VMs read and run, and nothing is inherited from the drive, whose root lets any user
-/// change files. The same list the installer gives its own data folder.
-pub const MACHINE_FOLDER_SDDL: &str =
-    "D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;GRGX;;;S-1-5-83-0)";
+/// and nothing is inherited from the drive, whose root lets any user change files. The same
+/// list the installer gives its own data folder.
+pub const MACHINE_FOLDER_SDDL: &str = "D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)";
 
-/// One account's folder in `datas`: that account, SYSTEM and Administrators, and the VMs read
-/// the disk in it.
+/// One account's folder in `datas`: that account, SYSTEM and Administrators.
 pub fn account_dir_sddl(sid: &str) -> String {
-    format!("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;{sid})(A;OICI;GR;;;S-1-5-83-0)")
+    format!("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;{sid})")
 }
 
 /// `apps`: the account that last ran `dsa-portable.exe` writes its shortcuts there.
@@ -37,8 +35,8 @@ pub fn apps_dir_sddl(sid: &str) -> String {
     format!("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;{sid})")
 }
 
-/// Refuses a folder that is not on NTFS: Hyper-V's virtual disks, which hold Android's data,
-/// work only there, so a FAT or exFAT drive would let DSA install and then fail at Android's
+/// Refuses a folder that is not on NTFS: Android's data disk is a sparse file, which works
+/// only there, so a FAT or exFAT drive would let DSA install and then fail at Android's
 /// first start. Returns the file system's name.
 pub fn check_ntfs(path: &Path) -> Result<String, String> {
     use windows_sys::Win32::Storage::FileSystem::{GetVolumeInformationW, GetVolumePathNameW};
@@ -211,7 +209,7 @@ pub fn prepare(layout: &PortableLayout, old_sid: Option<&str>, sid: &str) -> Res
 /// command line, which names the settings file in `configs`. The service restarts on them
 /// when it was running.
 fn repoint(layout: &PortableLayout) -> Result<(), String> {
-    let set = |name: &str, value: String| set_dsa_value(name, &value);
+    let set = |name: &str, value: String| crate::paths::write_dsa_value(name, &value);
     set("DataFolder", format!("{}\\", folder_text(&layout.configs)))?;
     set(
         "UserDataFolder",
@@ -244,32 +242,6 @@ fn repoint(layout: &PortableLayout) -> Result<(), String> {
     )?;
     if was_running {
         scm::WindowsServiceStarter::new(scm::SERVICE_NAME, Duration::from_secs(60)).start()?;
-    }
-    Ok(())
-}
-
-fn set_dsa_value(name: &str, value: &str) -> Result<(), String> {
-    use windows_sys::Win32::System::Registry::{RegSetKeyValueW, HKEY_LOCAL_MACHINE, REG_SZ};
-    let wide = |text: &str| text.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
-    let key = wide(r"SOFTWARE\thisisthepy\DSA");
-    let value_name = wide(name);
-    let data = wide(value);
-    // SAFETY: NUL-terminated names, and string data of the byte length given.
-    let status = unsafe {
-        RegSetKeyValueW(
-            HKEY_LOCAL_MACHINE,
-            key.as_ptr(),
-            value_name.as_ptr(),
-            REG_SZ,
-            data.as_ptr().cast(),
-            (data.len() * 2) as u32,
-        )
-    };
-    if status != 0 {
-        return Err(format!(
-            "the installation's {name} cannot be recorded: {}",
-            std::io::Error::from_raw_os_error(status as i32)
-        ));
     }
     Ok(())
 }
@@ -662,14 +634,14 @@ mod tests {
     }
 
     #[test]
-    fn fr46_portable_access_lists_name_the_account_and_let_vms_read_its_disk() {
+    fn fr53_portable_access_lists_name_the_account_and_no_one_else() {
         let sid = "S-1-5-21-1-2-3-1001";
         let account = account_dir_sddl(sid);
         assert!(account.starts_with("D:P"));
         assert!(account.contains(&format!("(A;OICI;FA;;;{sid})")));
-        assert!(account.contains("(A;OICI;GR;;;S-1-5-83-0)"));
+        assert!(!account.contains("S-1-5-83-0"));
         assert!(!account.contains(";BU)"));
-        assert!(MACHINE_FOLDER_SDDL.contains("S-1-5-83-0"));
+        assert!(!MACHINE_FOLDER_SDDL.contains("S-1-5-83-0"));
         assert!(!MACHINE_FOLDER_SDDL.contains(";BU)"));
         assert!(apps_dir_sddl(sid).contains(sid));
     }

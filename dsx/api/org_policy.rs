@@ -546,6 +546,13 @@ impl SettingsStore for ManagedSettings {
         self.managed_set_machine(machine)
     }
 
+    fn ring_on_machine_change(&self, bell: &dsx_protocol::queue::Bell) {
+        self.inner.ring_on_machine_change(bell);
+        // What the policy decides reads as the machine's settings too.
+        let bell = bell.clone();
+        self.policy.on_change(Box::new(move |_, _| bell.ring()));
+    }
+
     fn app_windows(&self, user: &str) -> Result<Vec<AppWindowSettings>, String> {
         self.inner.app_windows(user)
     }

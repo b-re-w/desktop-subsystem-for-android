@@ -13,6 +13,7 @@
 #include <linux/random.h>
 #include <linux/sched.h>
 #include <linux/sched/debug.h>
+#include <linux/sched/signal.h>
 #include <linux/sched/task.h>
 #include <linux/sched/task_stack.h>
 #include <linux/string.h>
@@ -21,6 +22,7 @@
 #include <asm/host_pages.h>
 #include <asm/current.h>
 #include <asm/exec.h>
+#include <asm/own.h>
 #include <asm/pass.h>
 #include <asm/processor.h>
 #include <asm/switch_to.h>
@@ -89,6 +91,7 @@ int copy_thread(struct task_struct *task, const struct kernel_clone_args *args)
 		thread->guest = 0;
 		/* The parent's work to send pages home is its own (mm/own.c). */
 		thread->home_armed = false;
+		thread->home_left = false;
 		thread->whole = true;
 		thread->changed = true;
 		thread->in_syscall = false;
@@ -134,6 +137,11 @@ void flush_thread(void)
 /* The host's thread goes with the program it ran: with the task, or with what it ran before. */
 void exit_thread(struct task_struct *task)
 {
+	if (task == current && (task->flags & PF_EXITING))
+		hosted_look_home_end();
+	/* With a new program, or with the last thread. */
+	if (task == current && (!(task->flags & PF_EXITING) || !atomic_read(&task->signal->live)))
+		hosted_limits_end();
 	if (task->thread.guest)
 		hosted_host->guest_close(task->thread.guest);
 	task->thread.guest = 0;

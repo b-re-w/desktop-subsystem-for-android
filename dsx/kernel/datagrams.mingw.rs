@@ -29,6 +29,13 @@ struct Late {
     to: Option<Address>,
 }
 
+/// Whether the host's error is its report that a datagram's time to live ended on the way.
+fn expired(error: i32) -> bool {
+    #[cfg(test)]
+    let error = super::tests::reported(error);
+    error == winsock::WSAENETRESET
+}
+
 /// A network by its number, where the host wants an IPv4 address of it: one that begins with 0.
 fn by_number(network: u32) -> u32 {
     network.to_be()
@@ -178,8 +185,8 @@ impl Socket {
     pub(super) fn receive(&self, to: &mut [u8]) -> Result<Option<(usize, SocketAddr)>, i32> {
         // SAFETY: zeros are no address.
         let mut from: SOCKADDR_STORAGE = unsafe { std::mem::zeroed() };
-        let mut length = size_of_val(&from) as i32;
-        let came = self.with(|socket| {
+        let came = self.with(|socket| loop {
+            let mut length = size_of_val(&from) as i32;
             // SAFETY: both are as large as is said.
             let count = unsafe {
                 recvfrom(
@@ -194,21 +201,32 @@ impl Socket {
             if count != SOCKET_ERROR {
                 return Ok(Some(count));
             }
-            match last_error() {
+            return match last_error() {
                 winsock::WSAEWOULDBLOCK => Ok(None),
-                // That is how it says that nobody was there.
+                // Linux keeps this from a program, which may ask for it with IP_RECVERR only. The
+                // report is taken with this, and what comes after it is looked at.
+                error if expired(error) => continue,
+                // That is how it says that nobody was there, once for each datagram nobody took.
+                // In a burst it leaves some out, where Linux would tell of each: of 3000 datagrams
+                // sent without a pause to the computer's own address it told nothing of 68 to 71,
+                // the first of them after 112 to 158, and of 5100 sent at least 2 ms apart it told
+                // of all. The guest does not hear of those, as nothing here can know of them.
                 winsock::WSAECONNRESET => Err(error_number(winsock::WSAECONNREFUSED as u32)),
                 error => Err(error_number(error as u32)),
-            }
+            };
         })?;
         let Some(count) = came else { return Ok(None) };
         let from = sockets::address(&from).ok_or(super::GONE)?;
         Ok(Some((count as usize, from)))
     }
 
-    /// Has [`Place::stirred`] called once something is there, which stays there.
-    pub(super) fn watch(&self, place: &Arc<Place>) -> Result<(), i32> {
-        self.busy
+    /// Has [`Place::stirred`] called once something is there, which stays there. False when the
+    /// host does not begin to wait, because it has a report to give first: that nobody was there,
+    /// or that a datagram's time to live ended. It gives that to whoever takes the next datagram
+    /// too, so it is not told here.
+    pub(super) fn watch(&self, place: &Arc<Place>) -> Result<bool, i32> {
+        let begun = self
+            .busy
             .start(
                 place,
                 |place, _, _| place.stirred(),
@@ -234,7 +252,11 @@ impl Socket {
                     i32::from(error == 0)
                 },
             )
-            .map_err(number_of)
+            .map(|()| true);
+        begun.or_else(|error| match error.raw_os_error() {
+            Some(error) if expired(error) || error == winsock::WSAECONNRESET => Ok(false),
+            _ => Err(number_of(error)),
+        })
     }
 
     pub(super) fn set(&self, setting: Setting) {

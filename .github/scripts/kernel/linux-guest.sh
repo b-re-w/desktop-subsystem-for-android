@@ -42,6 +42,9 @@ timed() {
       echo "$(basename "$thread") $(sudo cat "$thread/comm" "$thread/wchan" "$thread/syscall" 2> /dev/null | tr '\n' ' ')"
     done
   done
+  # What they ask each other, and their registers. The rest is told without it.
+  # shellcheck disable=SC2046
+  sudo timeout 60 python3 -I -u "$here/threads.py" $(pgrep dsx-process) 2>&1 || true
   sudo pkill -KILL -x "$(basename "$kernel" | cut -c1-15)" || true
   kill "$child" 2> /dev/null || true
   wait "$child" 2> /dev/null || true
@@ -59,6 +62,22 @@ trap say_why EXIT
 shown() {
   cat "$1"
   echo "the host process ended with $2 (124: it was still running after two minutes)"
+  named "$1"
+}
+
+# A fault in the kernel is told by where it is in the image, which the image's symbols name. The
+# kernel's stacks are 16 KiB and begin at a multiple of that: a stack pointer just below one is that
+# of a stack that ran over, mostly of a function that calls itself without an end.
+named() {
+  local at stack
+  at=$(grep -a -o 'image offset 0x[0-9a-f]*' "$1" | head -n 1 | cut -d' ' -f3 || true)
+  [ -n "$at" ] || return 0
+  echo "the fault is in:"
+  llvm-symbolizer --obj="$out/vmlinux" --functions --inlines "$at" || true
+  stack=$(grep -a -o 'stack pointer 0x[0-9a-f]*' "$1" | head -n 1 | cut -d' ' -f3 || true)
+  if [ -n "$stack" ] && [ $((stack & 0x3fff)) -ge $((0x3e00)) ]; then
+    echo "its stack pointer is at the end of a block of 16 KiB: the stack may have run over"
+  fi
 }
 
 # A folder of the host with a file and a folder, which the program mounts, the disk it mounts,
@@ -70,6 +89,8 @@ folder() {
   printf 'from the host\n' > "$1/word.txt"
   cp "$out/disk.erofs" "$out/data.img" "$1/"
   head -c 4194304 /dev/zero > "$1/spare.img"
+  cp "$out/data.cut" "$out/data.longer" "$out/data.broken" "$1/"
+  bash "$here/first-program.sh" cut "$out" "$1"
 }
 
 # The program reads a line from its console, after the key of the data's disk.
@@ -111,8 +132,11 @@ ended)
   said=$RUNNER_TEMP/ended.txt shared=$RUNNER_TEMP/ended
   synced="init: a file of /data was written and synced"
   folder "$shared"
+  bash "$here/first-program.sh" torn "$out" "$shared"
   # What the kernel prints is read as it comes. At the line, its process is killed: nothing of it
   # runs after.
+  plain=$disks
+  disks="$disks left"
   with_programs "$shared" 2>&1 | tee "$said" | {
     grep -q -m 1 -F "$synced" && pkill -KILL -x "$(basename "$kernel" | cut -c1-15)"
     cat > /dev/null
@@ -126,10 +150,13 @@ ended)
     echo "the kernel ended by itself before the host ended it" >&2
     exit 1
   fi
+  bash "$here/first-program.sh" left "$said" "$shared"
   said=$RUNNER_TEMP/again.txt status=0
+  # This one has the data's disk and its ext4 grow to the host's disk as they are used.
+  disks="$plain hosted_disk_grows=data"
   with_programs "$shared" > "$said" 2>&1 || status=$?
   shown "$said" "$status"
-  bash "$here/first-program.sh" again "$said"
+  bash "$here/first-program.sh" again "$said" "$shared"
   ;;
 inside)
   said=$RUNNER_TEMP/inside.txt shared=$RUNNER_TEMP/shared status=0

@@ -10,8 +10,9 @@ use std::time::{Duration, Instant};
 use dsa_host_core::android_api::conformance::RunningService;
 use dsa_host_core::handshake::ControlHandshake;
 use dsa_host_core::host_api::{ClientError, HostApiClient, PerUser, UserAndroid};
-use dsa_host_core::session::{GuestLauncher, Session, SessionConfig, SessionState};
+use dsa_host_core::session::{Session, SessionConfig, SessionState};
 use dsa_host_core::tasks::{AppInfo, Bounds, Task, TaskEvent};
+use dsa_host_core::test_guest::TestGuest;
 use dsa_protocol::auth::BootSecret;
 use dsa_protocol::control::{self, envelope::Body, Envelope, Role};
 use dsa_protocol::handshake::{guest_connect, local_hello};
@@ -26,7 +27,7 @@ const WAIT: Duration = Duration::from_secs(10);
 #[derive(Clone, Default)]
 struct Guest(Arc<dsa_host_core::android_api::conformance::Waited<Option<BootSecret>>>);
 
-impl GuestLauncher for Guest {
+impl TestGuest for Guest {
     fn start(&mut self, secret: &BootSecret) -> Result<(), String> {
         self.0.set(Some(secret.clone()));
         Ok(())

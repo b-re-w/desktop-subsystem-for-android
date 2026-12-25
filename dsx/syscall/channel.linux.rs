@@ -8,11 +8,42 @@ use std::os::fd::IntoRawFd;
 use std::sync::atomic::{AtomicI32, AtomicU32, Ordering};
 use std::time::Duration;
 
-const LEN: usize = 4096;
+/// A page, and one more for the counts of a build that has them.
+const LEN: usize = if cfg!(feature = "counts") { 8192 } else { 4096 };
 const _: () = assert!(std::mem::size_of::<Slot>() <= LEN);
 
 /// The descriptor a channel has no use for in its handles: one file is all it needs.
 const NONE: usize = usize::MAX;
+
+/// The host's clock, which both processes of a channel read alike, in nanoseconds.
+#[cfg(feature = "counts")]
+pub(crate) fn now() -> u64 {
+    let mut now = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: the call writes one time.
+    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut now) };
+    now.tv_sec as u64 * 1_000_000_000 + now.tv_nsec as u64
+}
+
+/// The host's number of the calling thread.
+#[cfg(feature = "counts")]
+pub(crate) fn thread() -> u64 {
+    // SAFETY: a plain question.
+    unsafe { libc::syscall(libc::SYS_gettid) as u64 }
+}
+
+/// The host's processor that the calling thread is on. It is asked with a call and not from the
+/// C library's memory of the thread, which a guest's thread does not have.
+#[cfg(feature = "counts")]
+pub(crate) fn processor() -> usize {
+    let mut processor: libc::c_uint = 0;
+    let none = std::ptr::null_mut::<libc::c_uint>();
+    // SAFETY: the call writes one number, and nothing where it is given no place.
+    unsafe { libc::syscall(libc::SYS_getcpu, &mut processor, none, none) };
+    processor as usize
+}
 
 /// The nanoseconds the calling thread has run until now, to the moment. It is asked with a call that
 /// needs nothing of the C library's.

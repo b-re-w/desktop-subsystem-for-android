@@ -34,6 +34,7 @@ struct Guest {
     pool: Arc<Pool>,
     file: Arc<PoolFile>,
     space: AddressSpace,
+    room: u64,
     at: u64,
 }
 
@@ -45,6 +46,7 @@ fn guest() -> Guest {
     // SAFETY: the descriptor was made above and nothing else uses it.
     let file = Arc::new(unsafe { PoolFile::open(copy as usize, POOL) });
     let room = Room::new(reserve(Room::len_for(POOL)), POOL);
+    let room_at = room.at();
     let at = reserve(GUEST);
     // SAFETY: the room and the guest's addresses were set aside above for this alone.
     let space = unsafe { AddressSpace::new(file.clone(), room) }.unwrap();
@@ -52,6 +54,7 @@ fn guest() -> Guest {
         pool,
         file,
         space,
+        room: room_at,
         at,
     }
 }
@@ -133,6 +136,29 @@ fn fr49_a_page_of_the_pool_is_the_pools_file_at_the_guest_address() {
     assert_eq!(access_at(g.at).as_deref(), Some("rw-s"));
 }
 
+/// A guest process has addresses for books of every page of the pool, and writes few of them. On a
+/// host that uses huge pages everywhere each book would take one with its first entry.
+#[test]
+fn nfr1_the_books_of_a_guest_process_never_take_huge_pages() {
+    let g = guest();
+    let room = g.room..g.room + Room::len_for(POOL);
+    let maps = std::fs::read_to_string("/proc/self/smaps").unwrap();
+    let (mut writable, mut within) = (0, false);
+    for line in maps.lines() {
+        let mut words = line.split(' ');
+        let range = words.next().and_then(|range| range.split_once('-'));
+        let range = range.map(|(a, b)| (u64::from_str_radix(a, 16), u64::from_str_radix(b, 16)));
+        if let Some((Ok(from), Ok(to))) = range {
+            within = room.start < to && from < room.end && words.next() == Some("rw-p");
+            writable += u32::from(within);
+        }
+        if let Some(flags) = line.strip_prefix("VmFlags:").filter(|_| within) {
+            assert!(flags.split(' ').any(|flag| flag == "nh"), "{flags}");
+        }
+    }
+    assert_ne!(writable, 0, "the books are not in the room");
+}
+
 #[test]
 fn fr49_another_access_changes_only_the_access() {
     let mut g = guest();
@@ -143,8 +169,50 @@ fn fr49_another_access_changes_only_the_access() {
     g.space.apply([map(g.at, 2, 0, Access::READ)]).unwrap();
     assert_eq!(access_at(g.at).as_deref(), Some("r--s"));
     assert_eq!(read(g.at), page(4));
-    assert_eq!(g.space.word(g.at), None);
+    assert_eq!(g.space.word(g.at, true), None);
+    // Read, it is there: what the process sees of a page it may only read.
+    assert_eq!(g.space.word(g.at, false), Some(g.at as *mut u32));
     assert_eq!(g.space.lookup(g.at + PAGE), Some((PAGE, Access::READ)));
+}
+
+/// A process that forks may write none of its pages until the kernel says so again: those of the
+/// pool and its own, which stay where they are with what is in them. What it could only read, and
+/// what is beside the range, is as it was.
+#[test]
+fn nfr4_a_range_is_read_only_at_once_however_its_pages_lie() {
+    let mut g = guest();
+    let at = |page: u64| g.at + page * PAGE;
+    let (first, second, third, code, hole, beside) = (at(0), at(1), at(2), at(3), at(4), at(5));
+    g.space
+        .apply([
+            map(first, 1, 6 * PAGE, Access::READ_WRITE),
+            own(second, 1, 2 * PAGE),
+            map(third, 1, PAGE, Access::READ_WRITE),
+            map(code, 1, 7 * PAGE, Access::READ_EXECUTE),
+            map(beside, 1, 5 * PAGE, Access::READ_WRITE),
+        ])
+        .unwrap();
+    for (byte, page) in (1..).zip([first, second, third]) {
+        fill(page, byte);
+    }
+    g.space
+        .apply([Change::ReadOnly {
+            guest: first,
+            pages: 5,
+        }])
+        .unwrap();
+    for (byte, address, access) in [(1, first, "r--s"), (2, second, "r--p"), (3, third, "r--s")] {
+        assert_eq!(access_at(address).as_deref(), Some(access));
+        assert_eq!(read(address), page(byte));
+        assert_eq!(g.space.word(address, true), None);
+    }
+    assert_eq!(access_at(code).as_deref(), Some("r-xs"));
+    assert_eq!(g.space.lookup(hole), None);
+    assert_eq!(access_at(beside).as_deref(), Some("rw-s"));
+    // The page is its own again to write, as it was.
+    g.space.apply([own(second, 1, 2 * PAGE)]).unwrap();
+    assert_eq!(read(second), page(2));
+    fill(second, 9);
 }
 
 #[test]
@@ -158,7 +226,7 @@ fn fr49_a_page_of_its_own_is_private_memory_at_the_guest_address() {
     let mut pooled = page(1);
     g.pool.read(5 * PAGE, &mut pooled).unwrap();
     assert_eq!(pooled, page(0));
-    assert_eq!(g.space.word(g.at), Some(g.at as *mut u32));
+    assert_eq!(g.space.word(g.at, true), Some(g.at as *mut u32));
 }
 
 #[test]

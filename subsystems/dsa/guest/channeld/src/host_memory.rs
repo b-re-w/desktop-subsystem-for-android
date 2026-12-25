@@ -45,10 +45,6 @@ pub const REAL_SIZE_PROPERTY: &str = "vendor.dsa.host_memory.real_uids";
 /// The value that names no app: an empty property cannot be set.
 pub const NONE: &str = "none";
 
-/// How often the daemon reads the package list again, so an install or removal is followed
-/// while Android runs, when the list cannot be watched ([`ListWatch`]).
-pub const POLL: std::time::Duration = std::time::Duration::from_secs(30);
-
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub use watch::ListWatch;
 

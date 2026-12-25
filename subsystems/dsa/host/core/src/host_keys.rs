@@ -173,18 +173,10 @@ pub trait HostKeyStore: Send + Sync {
     fn store(&self, purpose: KeyPurpose, secret: &Secret) -> Result<(), KeyError>;
     /// Removes the secret kept for `purpose`, if any: the backup key when the user deletes
     /// their backups, the KeyMint root key when their Android's data is reset.
-    fn remove(&self, purpose: KeyPurpose) -> Result<(), KeyError> {
-        Err(KeyError::Failed(format!(
-            "this computer's credential store cannot remove the {}",
-            purpose.description()
-        )))
-    }
+    fn remove(&self, purpose: KeyPurpose) -> Result<(), KeyError>;
     /// How the secret kept for `purpose` is protected; `Ok(None)` when none is kept, or the
     /// store cannot tell without opening it. It never opens the secret, so it never prompts.
-    fn protection(&self, purpose: KeyPurpose) -> Result<Option<KeyProtection>, KeyError> {
-        let _ = purpose;
-        Ok(None)
-    }
+    fn protection(&self, purpose: KeyPurpose) -> Result<Option<KeyProtection>, KeyError>;
 }
 
 /// The secret kept for `purpose`, made and kept first when there is none yet. A secret that is
@@ -434,6 +426,10 @@ impl HostKeyStore for NoKeyStore {
     }
     fn remove(&self, _: KeyPurpose) -> Result<(), KeyError> {
         Ok(())
+    }
+    /// Nothing is kept, so nothing protects it.
+    fn protection(&self, _: KeyPurpose) -> Result<Option<KeyProtection>, KeyError> {
+        Ok(None)
     }
 }
 
@@ -1003,6 +999,13 @@ mod tests {
         fn remove(&self, purpose: KeyPurpose) -> Result<(), KeyError> {
             self.0.lock().unwrap().remove(purpose.name());
             Ok(())
+        }
+
+        fn protection(
+            &self,
+            _: crate::host_keys::KeyPurpose,
+        ) -> Result<Option<crate::host_keys::KeyProtection>, crate::host_keys::KeyError> {
+            Ok(None)
         }
     }
 

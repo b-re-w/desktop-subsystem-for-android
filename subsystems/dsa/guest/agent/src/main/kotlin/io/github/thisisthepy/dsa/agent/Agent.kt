@@ -81,6 +81,8 @@ import io.github.thisisthepy.dsa.agent.print.AppPrintDocument
 import io.github.thisisthepy.dsa.agent.requests.HostRequests
 import io.github.thisisthepy.dsa.agent.requests.RequestResult
 import io.github.thisisthepy.dsa.agent.requests.TaskActions
+import io.github.thisisthepy.dsa.agent.settings.AdbSettingPort
+import io.github.thisisthepy.dsa.agent.settings.DeveloperModeSync
 import io.github.thisisthepy.dsa.agent.settings.DeviceNamePort
 import io.github.thisisthepy.dsa.agent.settings.DeviceNameSync
 import io.github.thisisthepy.dsa.agent.settings.SystemSettingsPort
@@ -251,6 +253,7 @@ class Agent(
     diagnosticsRunner: (Runnable) -> Unit = { Thread(it, "dsa-diagnostics").start() },
     systemSettings: SystemSettingsPort = SystemSettingsPort.NONE,
     deviceName: DeviceNamePort = DeviceNamePort.NONE,
+    adbSetting: AdbSettingPort = AdbSettingPort.NONE,
     wifi: WifiPort = WifiPort.NONE,
     /** Where the host's connection becomes the device's, for a guest without a network of its own. */
     deviceNetwork: io.github.thisisthepy.dsa.agent.network.DeviceNetworkPort =
@@ -268,7 +271,7 @@ class Agent(
     shareNotice: (String) -> Unit = {},
     appAudio: AppAudioPort = AppAudioPort.NONE,
     appVolumes: AppVolumeStore = AppVolumeStore.memory(),
-    /** Trims the apps the user cannot see. */
+    /** Trims the apps the user cannot see, and lets go of the agent's own graphics. */
     private val appMemory: AppMemoryPort = AppMemoryPort.NONE,
     /** Takes the apps an earlier agent compiled with speed back, once. */
     speedUndoPort: SpeedUndoPort = SpeedUndoPort.NONE,
@@ -307,7 +310,6 @@ class Agent(
         onConnected = ::onConnected,
         intercept = ::interceptFrame,
         onLost = ::onLost,
-        onProperty = ::onProperty,
     )
     private val reporter = TaskReporter(ownPackage, apps) { frame -> channel.send(frame) }
     private val requests = HostRequests(
@@ -517,6 +519,7 @@ class Agent(
     private val clipboardSync = ClipboardSync(clipboard, { frame -> channel.send(frame) }, log, isConnected = { channel.connected })
     private val settingsSync = SystemSettingsSync(systemSettings, log)
     private val deviceNameSync = DeviceNameSync(deviceName, log)
+    private val developerModeSync = DeveloperModeSync(adbSetting, log)
     private val focusTrace = io.github.thisisthepy.dsa.agent.accessibility.FocusTraceLog()
     private val diagnosticsCollector = DiagnosticsCollector(
         diagnostics, { frame -> channel.send(frame) }, log, diagnosticsRunner, focusTrace::text,
@@ -584,7 +587,6 @@ class Agent(
         { frame -> channel.send(frame) },
         log,
         post = { work -> scheduler.post(work) },
-        later = { delay, work -> scheduler.postDelayed(delay, work) },
     )
     private val printer = HostPrinter(
         { frame -> channel.send(frame) },
@@ -750,11 +752,9 @@ class Agent(
         playing = { appAudio.playing() },
         hasForegroundService = appProcesses::hasForegroundService,
         ownPackage = ownPackage,
-        // Both must tell, or a busy app is looked at on the clock.
         followBusy = { changed ->
-            val players = appAudio.followPlaying(changed)
-            val services = appProcesses.followForegroundServices(changed)
-            players && services
+            appAudio.followPlaying(changed)
+            appProcesses.followForegroundServices(changed)
         },
     )
     private val speedUndo = SpeedUndo(speedUndoPort, scheduler, log, clock)
@@ -817,11 +817,6 @@ class Agent(
             closedApps.configure()
             cachedProcesses?.start()
             playServices.start()
-            try {
-                appMemory.start()
-            } catch (e: Exception) {
-                log.warn("could not make sure the apps the user cannot see are compacted", e)
-            }
             try {
                 inputMethods.useHostInputMethod()
             } catch (e: Exception) {
@@ -950,8 +945,7 @@ class Agent(
         try {
             launcherApps.listen { scheduler.post(::requestAppsRefresh) }
         } catch (e: Exception) {
-            log.warn("listening to installed apps failed; trying again", e)
-            scheduler.postDelayed(RETRY_MILLIS, ::listenToApps)
+            log.warn("listening to installed apps failed; the host's list stays as it is until it connects again", e)
         }
     }
 
@@ -995,8 +989,7 @@ class Agent(
         try {
             shortcuts.listen { packageName -> scheduler.post { shortcutsChanged(packageName) } }
         } catch (e: Exception) {
-            log.warn("listening to the apps' shortcuts failed; trying again", e)
-            scheduler.postDelayed(RETRY_MILLIS, ::listenToShortcuts)
+            log.warn("listening to the apps' shortcuts failed; they are read with the list of apps alone", e)
         }
     }
 
@@ -1112,8 +1105,7 @@ class Agent(
         try {
             tasks.listen { scheduler.post(::requestRefresh) }
         } catch (e: Exception) {
-            log.warn("listening to task changes failed; trying again", e)
-            scheduler.postDelayed(RETRY_MILLIS, ::listen)
+            log.warn("listening to task changes failed; the host hears of the windows only when it connects", e)
         }
     }
 
@@ -1199,11 +1191,6 @@ class Agent(
     private fun onLost() {
         // What Android's Bluetooth stack holds is heard only from the daemon.
         bluetoothUse.disconnected()
-    }
-
-    /** A property the control daemon watches for the agent holds [value] now. */
-    private fun onProperty(name: String, value: String) {
-        if (name == TRIM_ANSWER) hiddenApps.trimAnswered(value)
     }
 
     private fun onFrame(frame: ByteArray) {
@@ -1447,8 +1434,9 @@ class Agent(
 
     /**
      * What the trims of the apps the user cannot see and the way back from speed follow: which
-     * task windows the user can see, whether any window is shown, and the host's power. Each
-     * frame goes on to whatever else acts on it.
+     * task windows the user can see, whether any window is shown, and the host's power. And
+     * the processes the host's renderer waits for before it ends. Each frame goes on to
+     * whatever else acts on it.
      */
     private fun appMemoryFrame(envelope: Envelope) {
         try {
@@ -1458,6 +1446,10 @@ class Agent(
                     speedUndo.screen(envelope.screenState.on)
                 }
                 Envelope.BodyCase.TASKS_SHOWN -> hiddenApps.shown(envelope.tasksShown.taskIdsList.toSet())
+                Envelope.BodyCase.GRAPHICS_WAITS -> envelope.graphicsWaits.processIdsList.toSet().let {
+                    cachedProcesses?.waitedFor(it)
+                    appMemory.releaseOwnGraphics(it)
+                }
                 Envelope.BodyCase.POWER_STATE -> envelope.powerState.let {
                     speedUndo.power(it.acOnline, it.batteryPresent, it.powerSaver)
                 }
@@ -1487,6 +1479,7 @@ class Agent(
         }
         if (sharedFolders.handle(envelope)) return true
         if (hostCertificates.handle(envelope)) return true
+        if (developerModeSync.handle(envelope)) return true
         if (clipboardSync.handle(envelope)) return true
         if (notificationForwarder.handle(envelope)) return true
         if (backgroundApps.handle(envelope)) return true
@@ -1872,9 +1865,6 @@ class Agent(
 
     private companion object {
         const val RETRY_MILLIS = 1000L
-
-        /** The trim script's answer, which the daemon tells as it changes. */
-        const val TRIM_ANSWER = "vendor.dsa.app.trim.done"
 
         /** How long the thread that draws widget previews waits for more before it ends. */
         const val PREVIEW_THREAD_IDLE_SECONDS = 30L

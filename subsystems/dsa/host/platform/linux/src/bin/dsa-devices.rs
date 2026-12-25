@@ -72,11 +72,10 @@ fn main() {
             &log,
         ));
     }
-    let flag = stop.shared_flag();
     threads.extend(devices::start_followers(
         connect, api_socket, which, &stop, &log,
     ));
-    threads.extend(devices::start_monitor_refresh(&flag, &log));
+    threads.extend(devices::start_monitor_refresh(&stop, &log));
     eprintln!("dsa-devices {}: running", dsa_host_linux::VERSION);
     stop.wait();
     eprintln!("dsa-devices: stopping");

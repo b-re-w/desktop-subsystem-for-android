@@ -20,6 +20,9 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 #[cfg_attr(unix, path = "fault.posix.rs")]
 mod host;
 
+#[cfg(target_os = "linux")]
+pub use host::others_go_to;
+
 /// What the kernel's code did that the processor or the host refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FaultKind {
@@ -31,6 +34,8 @@ pub enum FaultKind {
     Arithmetic,
     /// It touched something when its stack had no room for what the host writes there then.
     Stack,
+    /// It touched memory of its own that the host had none left for: not the kernel's failure.
+    HostMemory,
     /// Something else the host reports as a fault.
     Other,
 }
@@ -46,6 +51,10 @@ pub struct Fault {
     pub made: bool,
     /// The address it touched, when the host says.
     pub address: Option<u64>,
+    /// Its stack pointer, and the word there when the stack is the kernel's memory: for a
+    /// return that faults, the address it was to return to.
+    pub stack: u64,
+    pub top: Option<u64>,
     /// The processor's flags as the instruction had them.
     pub flags: u64,
 }
@@ -57,6 +66,7 @@ impl fmt::Display for Fault {
             FaultKind::Instruction => "ran an instruction that cannot run",
             FaultKind::Arithmetic => "made an error of arithmetic",
             FaultKind::Stack => "had no room on its stack for the host's report of a touch",
+            FaultKind::HostMemory => "touched its own memory, and the host had none left for it",
             FaultKind::Other => "faulted",
         };
         match self.made {
@@ -65,6 +75,10 @@ impl fmt::Display for Fault {
         }
         if let Some(address) = self.address {
             write!(f, " (address {address:#x})")?;
+        }
+        write!(f, ", stack pointer {:#x}", self.stack)?;
+        if let Some(top) = self.top {
+            write!(f, " holding {top:#x}")?;
         }
         write!(f, ", flags {:#x}", self.flags)
     }
@@ -82,12 +96,18 @@ static LEAVE: AtomicU64 = AtomicU64::new(0);
 // The first fault has the words from here on, which its thread claims with this. `KIND` comes
 // last and says that they are whole.
 static CLAIMED: AtomicBool = AtomicBool::new(false);
+static CLAIMED_FROM: AtomicU64 = AtomicU64::new(0);
 static FOLLOWED: AtomicBool = AtomicBool::new(false);
 static KIND: AtomicU32 = AtomicU32::new(0);
 static AT: AtomicU64 = AtomicU64::new(0);
 static ADDRESS: AtomicU64 = AtomicU64::new(0);
+// Kept apart from the address: a general protection fault reports `u64::MAX`, which is an
+// address like any other.
+static HAS_ADDRESS: AtomicBool = AtomicBool::new(false);
+static STACK: AtomicU64 = AtomicU64::new(0);
+static TOP: AtomicU64 = AtomicU64::new(0);
+static HAS_TOP: AtomicBool = AtomicBool::new(false);
 static FLAGS: AtomicU64 = AtomicU64::new(0);
-const NO_ADDRESS: u64 = u64::MAX;
 // The code that may touch memory that is not there, and where it goes on when it did.
 static MAY_START: AtomicU64 = AtomicU64::new(0);
 static MAY_END: AtomicU64 = AtomicU64::new(0);
@@ -130,6 +150,12 @@ impl Watch {
     }
 }
 
+/// The first fault, on the thread whose it is: who hears of it finds the thread and its stack
+/// together. The thread of a fault that followed has nothing to tell.
+pub(crate) fn taken_here() -> Option<Fault> {
+    taken().filter(|_| CLAIMED_FROM.load(Ordering::Acquire) == crate::start::entered_from())
+}
+
 /// The first fault that was taken since the last [`Watch`] began, if one was.
 pub(crate) fn taken() -> Option<Fault> {
     let kind = match KIND.load(Ordering::Acquire) {
@@ -138,14 +164,20 @@ pub(crate) fn taken() -> Option<Fault> {
         2 => FaultKind::Instruction,
         3 => FaultKind::Arithmetic,
         5 => FaultKind::Stack,
+        6 => FaultKind::HostMemory,
         _ => FaultKind::Other,
     };
-    let address = ADDRESS.load(Ordering::Acquire);
     Some(Fault {
         kind,
         at: AT.load(Ordering::Acquire),
         made: MADE.load(Ordering::Acquire),
-        address: (address != NO_ADDRESS).then_some(address),
+        address: HAS_ADDRESS
+            .load(Ordering::Acquire)
+            .then(|| ADDRESS.load(Ordering::Acquire)),
+        stack: STACK.load(Ordering::Acquire),
+        top: HAS_TOP
+            .load(Ordering::Acquire)
+            .then(|| TOP.load(Ordering::Acquire)),
         flags: FLAGS.load(Ordering::Acquire),
     })
 }
@@ -365,7 +397,9 @@ impl fmt::Write for Short {
     }
 }
 
-/// Says that another fault followed the first, and where. It takes no lock and allocates nothing:
+/// Says that another fault followed the first, and where. The words are others than those of
+/// [`Fault`], as this line may be out before that one and who looks for the fault's place is to
+/// find the first. It takes no lock and allocates nothing:
 /// the thread is in the host's handler of the fault.
 fn tell_followed(at: u64, made: bool) {
     let mut line = Short {
@@ -375,7 +409,7 @@ fn tell_followed(at: u64, made: bool) {
     let _ = match made {
         false => writeln!(
             line,
-            "another fault of the kernel followed at image offset {at:#x}"
+            "another fault of the kernel followed, at offset {at:#x} of its image"
         ),
         true => writeln!(
             line,
@@ -394,6 +428,7 @@ fn tell_followed(at: u64, made: bool) {
 /// nearly always the cause. That one followed is said at once, once, and its thread leaves too.
 fn note(
     instruction: u64,
+    stack: u64,
     mut kind: FaultKind,
     address: Option<u64>,
     flags: u64,
@@ -424,9 +459,15 @@ fn note(
         }
         return Some(LEAVE.load(Ordering::Acquire));
     }
+    CLAIMED_FROM.store(crate::start::entered_from(), Ordering::Release);
     AT.store(at, Ordering::Release);
     MADE.store(made, Ordering::Release);
-    ADDRESS.store(address.unwrap_or(NO_ADDRESS), Ordering::Release);
+    ADDRESS.store(address.unwrap_or(0), Ordering::Release);
+    HAS_ADDRESS.store(address.is_some(), Ordering::Release);
+    let top = crate::interrupt::word(stack);
+    STACK.store(stack, Ordering::Release);
+    TOP.store(top.unwrap_or(0), Ordering::Release);
+    HAS_TOP.store(top.is_some(), Ordering::Release);
     FLAGS.store(flags, Ordering::Release);
     KIND.store(
         match kind {
@@ -435,8 +476,29 @@ fn note(
             FaultKind::Arithmetic => 3,
             FaultKind::Other => 4,
             FaultKind::Stack => 5,
+            FaultKind::HostMemory => 6,
         },
         Ordering::Release,
     );
     Some(LEAVE.load(Ordering::Acquire))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nfr5_a_fault_at_the_highest_address_keeps_its_address() {
+        for (kind, address) in [
+            (FaultKind::Access, Some(u64::MAX)),
+            (FaultKind::Access, None),
+            (FaultKind::HostMemory, Some(8)),
+        ] {
+            let _watch = Watch::new(0x1000..0x2000, 0..0, 0).unwrap();
+            note(0x1010, 0, kind, address, 0x246, true);
+            let fault = taken().unwrap();
+            assert_eq!((fault.kind, fault.address), (kind, address));
+            assert_eq!(fault.flags, 0x246);
+        }
+    }
 }

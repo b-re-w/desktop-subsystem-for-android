@@ -8,17 +8,16 @@
 //! package name: `--app-audio` is the Unix socket of the host's service that says which app each
 //! output plays and takes the volumes the user sets, and `--app-programs` the icon theme folder
 //! the apps' icons are in. `--sensor-buffers` is the Unix socket of the host's service that lends
-//! the sensors' IIO buffers.
+//! the sensors' IIO buffers. `--listening-ports` is the Unix socket of the host's service that is
+//! told where the guest's programs listen for connections.
 //!
 //! Whoever measures the guest's memory sends this process `SIGUSR1`.
 
-use dsx_process::contain::Container;
-use dsx_process::devices::Names;
+use crate::contain::Container;
+use crate::devices::Names;
 use std::ffi::OsString;
 use std::os::fd::{FromRawFd, OwnedFd, RawFd};
 use std::path::Path;
-
-pub use dsx_process::kernel::GUEST_PROGRAM;
 
 /// The options that name what the devices show.
 pub const NAME_OPTIONS: &[&str] = &[
@@ -28,6 +27,8 @@ pub const NAME_OPTIONS: &[&str] = &[
     "--sound-identity",
     "--app-prefix",
     "--app-audio",
+    "--listening-ports",
+    "--kernel-memory",
     "--app-programs",
     "--sensor-buffers",
 ];
@@ -36,6 +37,7 @@ pub const NAME_OPTIONS: &[&str] = &[
 pub const NAME_USAGE: &str = "[--guest-name <name>] [--product-name <name>] \
                               [--sound-name <name>] [--sound-identity <id>] \
                               [--app-prefix <id>] [--app-audio <socket>] \
+                              [--listening-ports <socket>] [--kernel-memory <socket>] \
                               [--app-programs <folder>] [--sensor-buffers <socket>]";
 
 /// The signal that asks for the guest's memory.
@@ -106,7 +108,7 @@ fn keys_off() -> bool {
     true
 }
 #[cfg(target_arch = "aarch64")]
-use dsx_process::keys::can_be_off as keys_off;
+use crate::keys::can_be_off as keys_off;
 
 /// Ends the process here, with the reason, on a host that cannot run a guest's processes, and
 /// keeps the signal that asks for the memory from every thread: it is read from a descriptor
@@ -117,7 +119,7 @@ pub fn prepare() {
     let maps = std::fs::read_to_string("/proc/self/smaps").unwrap_or_default();
     if let Some(why) = refused(page, keys_off(), sealed(&maps)) {
         eprintln!("{why}");
-        std::process::exit(2);
+        std::process::exit(crate::orders::code::NOT_RUN.into());
     }
     // SAFETY: the set is this frame's, and only this thread's mask changes.
     unsafe {
@@ -126,6 +128,16 @@ pub fn prepare() {
         libc::sigaddset(&mut set, ASKED);
         libc::pthread_sigmask(libc::SIG_BLOCK, &set, std::ptr::null_mut());
     }
+}
+
+/// A connection to the host's service at `place`, in the protocol's frames.
+pub fn connect_service(place: &str) -> std::io::Result<Box<dyn dsx_transport::Connection>> {
+    crate::devices::connect_service(place)
+}
+
+/// The program of a guest process, whose threads alone are traced from outside the container.
+pub fn guests_run(program: &Path) {
+    crate::debug::guests_run(program);
 }
 
 /// The names before any option.
@@ -153,6 +165,8 @@ pub fn name_option(names: &mut Names, option: &str, value: OsString) -> Option<(
         "--sound-name" => names.sound = value,
         "--sound-identity" => names.sound_identity = value,
         "--app-prefix" => names.app_prefix = value,
+        "--listening-ports" => names.listening_ports = Some(value),
+        "--kernel-memory" => names.kernel_memory = Some(value),
         _ => names.app_audio = Some(value),
     }
     Some(())
@@ -173,6 +187,12 @@ pub fn name_arguments(names: &Names) -> Vec<String> {
     if let Some(place) = &names.app_audio {
         given.extend(["--app-audio".to_owned(), place.clone()]);
     }
+    if let Some(place) = &names.listening_ports {
+        given.extend(["--listening-ports".to_owned(), place.clone()]);
+    }
+    if let Some(place) = &names.kernel_memory {
+        given.extend(["--kernel-memory".to_owned(), place.clone()]);
+    }
     for (option, path) in [
         ("--app-programs", &names.app_programs),
         ("--sensor-buffers", &names.sensor_buffers),
@@ -189,7 +209,7 @@ pub fn name_arguments(names: &Names) -> Vec<String> {
 pub const OWN_FILES: bool = true;
 
 /// The folder of the container for the kernel's memory, where a device's driver uses it.
-pub const KERNEL_MEMORY: Option<&str> = Some(dsx_process::contain::KERNEL_MEMORY);
+pub const KERNEL_MEMORY: Option<&str> = Some(crate::contain::KERNEL_MEMORY);
 
 /// The folder the devices read in the container: the apps' icons. The services' sockets are
 /// the container's own to show ([`Container`]).

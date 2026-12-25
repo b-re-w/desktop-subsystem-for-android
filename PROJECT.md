@@ -246,6 +246,7 @@ INTENT D1의 구조(커널 프로세스와 앱별 격리 칸)를 이 순서로 �
 | Linux와 macOS 호스트의 디스크 따라가기 | Windows의 대안 C가 PC에서 확인된 뒤. core의 볼륨 값과 bootconfig를 두 호스트가 넘기기만 하면 된다 | INTENT_legacy D31, D9, SPEC_legacy NFR-9 |
 | 16 KiB와 64 KiB 쪽을 쓰는 Linux arm64 호스트 | 그런 호스트를 쓰는 사용자가 있을 때. 지금은 시작할 때 이유와 4 KiB 커널(`kernel8.img`)을 안내하고 거절한다 | PR 1976 |
 | 자기 쪽을 잠그는 Linux 호스트(`CONFIG_MSEAL_SYSTEM_MAPPINGS`) | 그 설정으로 나오는 데스크톱 배포판이 확인될 때. 지금은 게스트 프로세스가 시작하지 못한다. 잠긴 쪽의 자리를 모든 게스트 프로세스에서 같게 하고 게스트가 그 자리를 쓰지 않게 해야 한다 | RESEARCH R153 |
+| 바깥으로 나가는 UDP의 `IP_RECVERR` | DSL에서 네트워크 진단이나 VPN 프로그램에 필요하다고 확인될 때. 옵션은 받지만 오류 큐가 비어 있다. 그래서 `tracepath`와 `mtr`의 UDP 방식은 중간 경로를, UDP로 쓰는 OpenVPN은 경로 MTU를 알 수 없을 것으로 본다(소스를 읽은 것이고 돌려 보지 않았다). 이어진 소켓의 연결 거부와 `ping`은 따로 처리되어 관계없다. Linux 호스트는 같은 옵션으로 채울 수 있고, Windows는 라우터의 주소를 얻을 수 있는지, macOS는 길이 있는지 확인해야 한다 | SPEC FR-28 |
 
 ## 정해 주셔야 할 것
 

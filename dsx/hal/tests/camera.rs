@@ -177,6 +177,10 @@ impl CameraStream for FakeStream {
             u64::from(self.count) * 33_333_333,
         ))
     }
+
+    fn releaser(&self) -> Option<Box<dyn Fn() + Send>> {
+        None
+    }
 }
 
 impl Drop for FakeStream {

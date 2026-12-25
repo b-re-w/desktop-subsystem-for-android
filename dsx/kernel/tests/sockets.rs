@@ -212,7 +212,7 @@ fn fr28_a_connection_given_up_before_it_is_made_goes() {
 mod listens {
     use super::{socket, Guest, SOON};
     use dsx_kernel::links::{BROKEN, BYTES, ENDED, MADE};
-    use dsx_kernel::listens::{AGAIN, WENT};
+    use dsx_kernel::listens::{Listening, Told, AGAIN, WENT};
     use std::io::{Read, Write};
     use std::net::{SocketAddr, TcpListener, TcpStream};
 
@@ -251,6 +251,73 @@ mod listens {
         assert_eq!(guest.links.state(place), 0);
         guest.links.close(place);
         assert_eq!(guest.links.state(place), ENDED | BROKEN);
+    }
+
+    /// Android has no address of its own to be reached at: whoever listens on every address is
+    /// reached at the computer's, as other devices of its network do.
+    #[test]
+    fn fr28_who_listens_on_every_address_is_reached_at_the_computers_own_on_its_network() {
+        // The address the computer reaches others from; choosing it sends nothing.
+        let from = std::net::UdpSocket::bind("0.0.0.0:0").unwrap();
+        (from.connect("192.0.2.1:9")).expect("the computer has a network");
+        let own = from.local_addr().unwrap().ip();
+        assert!(!own.is_loopback() && !own.is_unspecified());
+        let guest = Guest::new();
+        let anywhere = "0.0.0.0:0".parse().unwrap();
+        let place = guest.links.bind(socket(), anywhere, false).unwrap();
+        guest.links.listen(place, Some(socket()), 8).unwrap();
+        let port = guest.links.here(place).unwrap().port();
+        let mut other = TcpStream::connect((own, port)).unwrap();
+        guest.wait(place, BYTES);
+        let (link, whose) = guest.links.accept(place, Some(socket())).unwrap();
+        // The program sees who connected and at which address, with no address of a middle man.
+        assert_eq!(whose, other.local_addr().unwrap());
+        assert_eq!(guest.links.here(link), Some((own, port).into()));
+        other.write_all(b"hello").unwrap();
+        assert_eq!(guest.receive(link, 5), b"hello");
+        guest.send(link, b"you too");
+        other.set_read_timeout(Some(SOON)).unwrap();
+        let mut back = [0; 7];
+        other.read_exact(&mut back).unwrap();
+        assert_eq!(&back, b"you too");
+    }
+
+    #[test]
+    fn fr28_the_ports_the_guests_programs_listen_on_are_told_as_they_change() {
+        let mut guest = Guest::new();
+        let (tell, told) = std::sync::mpsc::channel();
+        guest.links = guest.links.with_listening(Told::new(move |ports| {
+            tell.send(ports).unwrap();
+        }));
+        let anywhere = "127.0.0.1:0".parse().unwrap();
+        let bind = || guest.links.bind(socket(), anywhere, false).unwrap();
+        let listen = |place, backlog| {
+            let next = Some(socket());
+            guest.links.listen(place, next, backlog).unwrap();
+        };
+        let at = |place, user| Listening {
+            port: guest.links.here(place).unwrap().port(),
+            user,
+        };
+        let (first, second) = (bind(), bind());
+        guest.links.listens_for(first, 10_123);
+        guest.links.listens_for(second, 1000);
+        assert!(told.try_recv().is_err(), "a taken port is not listened on");
+        listen(first, 8);
+        let one = at(first, 10_123);
+        assert_eq!(told.try_recv().unwrap(), [one]);
+        listen(first, 16);
+        assert!(told.try_recv().is_err(), "nothing changed");
+        listen(second, 8);
+        let two = at(second, 1000);
+        assert_eq!(told.try_recv().unwrap(), [one, two]);
+        guest.links.close(first);
+        assert_eq!(told.try_recv().unwrap(), [two]);
+        // A place given up before anyone could connect to it is no news.
+        guest.links.close(bind());
+        assert!(told.try_recv().is_err());
+        guest.links.close(second);
+        assert_eq!(told.try_recv().unwrap(), []);
     }
 
     #[test]

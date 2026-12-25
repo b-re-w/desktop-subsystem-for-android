@@ -48,20 +48,11 @@ impl Reserved {
         self.base
     }
 
-    /// Marks the pages used; a host page among them that went back counts in the footprint
-    /// again before anything is written to it.
+    /// Marks the pages used. One whose host page went back takes memory again once it is written.
     pub(crate) fn commit(&self, at: usize, len: usize) -> Result<()> {
         let mut groups = self.groups.lock().unwrap_or_else(|held| held.into_inner());
-        let host_page = groups.host_page();
-        let mut failed = None;
-        groups.take(at as u64, len as u64, |turn| {
-            if let Turn::Reuse(group) = turn {
-                // SAFETY: a whole host page of the addresses.
-                let reused = unsafe { mach::reuse(self.base.add(group as usize), host_page) };
-                failed = failed.take().or(reused.err());
-            }
-        });
-        failed.map_or(Ok(()), Err)
+        groups.take(at as u64, len as u64, |_| {});
+        Ok(())
     }
 
     /// Gives the pages back: whole host pages to the host, the others as zeros in place.

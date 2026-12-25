@@ -187,9 +187,6 @@ class TaskComposer {
     void reconnectLoop();
     // Says the connection to the host broke, for the reconnecting thread.
     void hostLost();
-    // Waits until the host's renderer listens again, as the guest kernel's devices for it say,
-    // or the composer stops. False, at once, where there are no such devices.
-    bool waitForRendererDevices();
     // Asks SurfaceFlinger for a new frame.
     void refreshNow();
     void send(const std::vector<std::vector<uint8_t>>& outbox);
@@ -230,8 +227,9 @@ class TaskComposer {
     int64_t mRefreshAtMs = 0;
     // Starts true: the first connection is made in the background too.
     std::atomic<bool> mDisconnected{true};
-    // An eventfd written once when the composer stops, for a thread that waits in poll.
-    UniqueFd mStopWake;
+    // An eventfd written when a frame finds no host, and when the composer stops, for the
+    // reconnecting thread while it waits for the renderer's devices.
+    UniqueFd mAsked;
     std::thread mReconnector;
     // Last, so it is stopped, and its frame finished, before anything it uses goes.
     FramePipeline mPipeline;

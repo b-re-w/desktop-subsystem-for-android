@@ -78,6 +78,10 @@ impl ApprovalPrompt for FakePlatform {
     fn owner(&self) -> Option<Account> {
         Some(Account::new(USER, "PC\\ann"))
     }
+
+    fn withdraw(&self, _: &dsa_host_core::root_approval::ApprovalRequest) {}
+
+    fn withdraw_owner_check(&self, _: &dsa_host_core::root_approval::ApprovalRequest) {}
 }
 
 /// The administrator approval as the platform reports it: given by `approver`, for Android of
@@ -469,6 +473,14 @@ mod proof {
         ) -> OwnerProof {
             self.challenges.lock().unwrap().push(challenge.clone());
             (self.answer.lock().unwrap())(challenge, gate)
+        }
+
+        fn withdraw(&self, _: &dsa_host_core::root_approval::ApprovalRequest) {}
+
+        fn withdraw_owner_check(&self, _: &dsa_host_core::root_approval::ApprovalRequest) {}
+
+        fn owner(&self) -> Option<dsa_host_core::root_approval::Account> {
+            None
         }
     }
 

@@ -24,7 +24,7 @@ service='/usr/lib/dsa/bin/dsa-linux-hostd'
 # Every test program of the container's tests (contain_linux and those it begins the name of)
 # and of the package's own, whatever folder and hash
 # cargo gives it, and the kernel's process, which the job of the kernel runs in the container.
-tests="$target/**/{contain_linux*-*,dsx_process-*,dsx-process-kernel}"
+tests="$target/**/{contain_linux*-*,crash-*,dsx_process-*,dsx-process-kernel}"
 profile="$(sed -e "s|^profile dsa-linux-hostd $service |profile dsa-container-tests $tests |" \
     -e 's|<local/dsa-linux-hostd>|<local/dsa-container-tests>|' "$package_profile")"
 if ! grep -Fq "profile dsa-container-tests $tests flags=(unconfined)" <<<"$profile"; then

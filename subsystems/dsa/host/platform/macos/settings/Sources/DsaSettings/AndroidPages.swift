@@ -577,7 +577,7 @@ struct ImportedCertificateRow: View {
     }
 }
 
-/// Network: how Android reaches the network now, the advanced networking switch, the root
+/// Network: what connects this Mac, its DNS servers and the ports apps listen on, the root
 /// certificates Android trusts from this Mac, and developer mode, through which adb on this
 /// Mac reaches Android.
 struct NetworkPage: View {
@@ -588,26 +588,11 @@ struct NetworkPage: View {
     var body: some View {
         Form {
             BannerSection(shown: vm.error != nil, kind: .error, title: T("SettingsErrorBar.Title"), message: vm.error ?? "")
-            Section {
-                HStack {
-                    RowLabel(title: T("NetworkStatusCard.Header"), detail: vm.networkModeText)
-                    Spacer()
-                    Button(T("NetworkRefreshButton.Content")) { Task { await vm.refreshNetwork() } }
-                }
-                if vm.hasNetworkProblem {
-                    Banner(kind: .warning, title: T("NetworkProblemBar.Title"), message: vm.networkProblem)
-                }
+            Section(heading: T("NetworkStatusHeader.Text")) {
+                LabeledContent(T("NetworkConnectionLabel.Text")) { Text(vm.networkConnectionText) }
                 if vm.hasNetworkDetails {
-                    LabeledContent(T("NetworkAddressLabel.Text")) { Text(vm.networkAddresses).textSelection(.enabled) }
                     LabeledContent(T("NetworkDnsLabel.Text")) { Text(vm.networkDns).textSelection(.enabled) }
-                    LabeledContent(T("NetworkGatewayLabel.Text")) { Text(vm.networkGateway).textSelection(.enabled) }
-                }
-            }
-            Section(heading: T("NetworkAdvancedHeader.Text")) {
-                SwitchRow(title: T("AdvancedNetworkingCard.Header"), detail: T("AdvancedNetworkingCard.Description"),
-                          isOn: vm.advancedNetworking, enabled: vm.canChange, set: { await vm.setAdvancedNetworking($0) })
-                if vm.networkRestartNeeded {
-                    Banner(kind: .info, title: T("NetworkRestartBar.Title"), message: T("NetworkRestartBar.Message"))
+                    LabeledContent(T("NetworkPortsLabel.Text")) { Text(vm.networkPorts).textSelection(.enabled) }
                 }
             }
             Section(heading: T("HostCertificatesHeader.Text")) {
@@ -656,9 +641,8 @@ struct NetworkPage: View {
         .task {
             await vm.load()
             adbPort = String(vm.adbPort)
-            await vm.refreshNetwork()
-            // The settings are read again when the watch says they changed, which a move of
-            // auto-connect and a change of the organization's policy are; the task ends when the
+            // The settings are read again when the watch says they changed, which a change of
+            // the network, a move of auto-connect and a change of the organization's policy are; the task ends when the
             // page goes away.
             for await news in status.news() {
                 if case .settings = news {

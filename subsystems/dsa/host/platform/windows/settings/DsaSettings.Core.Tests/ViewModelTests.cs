@@ -34,14 +34,10 @@ internal sealed class KeyText : ITextSource
 {
     public string Get(string key) => key switch
     {
-        "Network_DnsFallback" => "dns fallback: {0}",
-        "Memory_ReportAge" => "{0} s",
-        "Memory_ProcessDetail" => "pid {0}, {1} private",
-        "Memory_ZramDetail" => "{0} stored",
-        "Memory_GuestProcessDetail" => "pid {0}",
-        "Memory_GuestProcessGooglePlay" => "pid {0}, play",
-        "Memory_AppsDetail" => "{0} in memory, {1} compressed",
-        "Memory_GooglePlayDetail" => "{0} processes: {1}",
+        "Memory_Split" => "{0} private + {1} shared",
+        "Memory_SplitUnknown" => "{0} private, shared unknown",
+        "Memory_Processes" => "{0} processes",
+        "Memory_More" => "{0} more",
         "Install_Installed" => "installed {0} as {1}",
         "Install_Refused" => "refused {0}: {1} [{2}]",
         "Install_NotSent" => "not sent {0}: {1}",
@@ -596,151 +592,10 @@ public class ViewModelTests
     }
 
     [Fact]
-    public async Task Nfr5_memory_page_shows_the_graphics_renderer_as_a_process_of_its_own()
-    {
-        const string report =
-            "{\"host\":[{\"role\":\"vm\",\"pid\":10,\"working_set_kb\":921600,\"private_kb\":900000,\"on_memory_page\":true}," +
-            "{\"role\":\"window manager\",\"pid\":20,\"working_set_kb\":40960,\"private_kb\":30000,\"on_memory_page\":true}," +
-            "{\"role\":\"graphics renderer\",\"pid\":21,\"working_set_kb\":307200,\"private_kb\":290000,\"on_memory_page\":true}]," +
-            "\"host_total_kb\":1269760,\"memory_page_total_kb\":1269760}";
-        var cli = new FakeCli().Answer("memory --json", report);
-        var vm = new MemoryViewModel(new DsaService(cli), new KeyText());
-        await vm.RefreshAsync();
-        Assert.Equal(new[] { "Role_Vm", "Role_WindowManager", "Role_Renderer" }, vm.HostRows.Select(r => r.Label));
-        Assert.Equal("300.0 MB", vm.HostRows[2].Size);
-    }
-
-    [Fact]
-    public async Task Fr17_memory_page_shows_the_host_processes_and_the_guest_breakdown()
-    {
-        const string report =
-            "{\"guest\":{\"mem_total_kb\":4194304,\"mem_free_kb\":1048576,\"mem_available_kb\":3145728," +
-            "\"buffers_kb\":1024,\"cached_kb\":203776,\"anon_pages_kb\":0,\"shmem_kb\":0,\"slab_reclaimable_kb\":51200," +
-            "\"swap_total_kb\":0,\"swap_free_kb\":0,\"zram_original_kb\":0,\"zram_used_kb\":0,\"total_pss_kb\":512000," +
-            "\"age_seconds\":12,\"top_processes\":[{\"pid\":42,\"name\":\"system_server\",\"pss_kb\":153600,\"swap_pss_kb\":0}]}," +
-            "\"host\":[{\"role\":\"vm\",\"pid\":10,\"working_set_kb\":921600,\"private_kb\":900000,\"on_memory_page\":true}," +
-            "{\"role\":\"window manager\",\"pid\":20,\"working_set_kb\":40960,\"private_kb\":30000,\"on_memory_page\":true}]," +
-            "\"host_total_kb\":962560,\"memory_page_total_kb\":962560}";
-        var cli = new FakeCli().Answer("memory --json", report);
-        var vm = new MemoryViewModel(new DsaService(cli), new KeyText());
-        await vm.RefreshAsync();
-        Assert.True(vm.HostRunning);
-        Assert.Equal("940.0 MB", vm.HostTotal);
-        Assert.Equal(new[] { "Role_Vm", "Role_WindowManager" }, vm.HostRows.Select(r => r.Label));
-        Assert.Equal("900.0 MB", vm.HostRows[0].Size);
-        Assert.True(vm.GuestReported);
-        Assert.Equal("4.00 GB", vm.GuestTotal);
-        Assert.Equal(25.0, vm.GuestUsedPercent, 3);
-        Assert.Equal("12 s", vm.GuestAge);
-        Assert.Equal("500.0 MB", vm.GuestRows.Single(r => r.Label == "Memory_Apps").Size);
-        Assert.Equal("200.0 MB", vm.GuestRows.Single(r => r.Label == "Memory_Cache").Size);
-        Assert.Equal("system_server", vm.GuestProcessRows.Single().Label);
-    }
-
-    /// <summary>The report dsa memory --json gives with the settings app open, from the owner's
-    /// PC: 313.9 MB VM, 28.3 MB window manager, 28.1 MB renderer, the settings app and the
-    /// service, and a role this app does not know yet.</summary>
-    private const string ReportWithEveryKindOfProcess =
-        "{\"host\":[{\"role\":\"vm\",\"pid\":10,\"working_set_kb\":423014,\"private_kb\":400000,\"mapped_kb\":101580," +
-        "\"on_memory_page\":true}," +
-        "{\"role\":\"window manager\",\"pid\":20,\"working_set_kb\":28979,\"private_kb\":20000,\"on_memory_page\":true}," +
-        "{\"role\":\"graphics renderer\",\"pid\":21,\"working_set_kb\":28774,\"private_kb\":20000,\"on_memory_page\":true}," +
-        "{\"role\":\"settings app\",\"pid\":40,\"working_set_kb\":214016,\"private_kb\":200000,\"on_memory_page\":false}," +
-        "{\"role\":\"service\",\"pid\":2,\"working_set_kb\":31744,\"private_kb\":30000,\"on_memory_page\":true}," +
-        "{\"role\":\"a role added later\",\"pid\":50,\"working_set_kb\":10240,\"private_kb\":5000,\"on_memory_page\":true}]," +
-        "\"host_total_kb\":736767,\"host_mapped_kb\":101580,\"memory_page_total_kb\":421171}";
-
-    [Fact]
-    public async Task Fr17_memory_page_rows_add_up_to_its_total_without_the_settings_app()
-    {
-        var cli = new FakeCli().Answer("memory --json", ReportWithEveryKindOfProcess);
-        var vm = new MemoryViewModel(new DsaService(cli), new KeyText());
-        await vm.RefreshAsync();
-        // The settings app has no row; the service has one, and so does the role this app does
-        // not know, because dsa counts it in the total.
-        Assert.Equal(new[] { "Role_Vm", "Role_WindowManager", "Role_Renderer", "Role_Service", "Role_Other" },
-            vm.HostRows.Select(r => r.Label));
-        Assert.Equal("Memory_ServiceDetail", vm.HostRows[3].Detail);
-        var rows = vm.Report!.Host.Aggregate(0UL, (sum, p) => sum + p.OwnKb);
-        Assert.Equal(vm.Report.PageTotalKb, rows);
-        Assert.Equal(Format.Size(rows), vm.HostTotal);
-        Assert.Equal("411.3 MB", vm.HostTotal);
-        Assert.True(vm.HostRunning);
-    }
-
-    [Fact]
-    public async Task Fr17_memory_page_shows_the_service_alone_while_android_is_not_running()
-    {
-        var cli = new FakeCli().Answer("memory --json",
-            "{\"host\":[{\"role\":\"service\",\"pid\":2,\"working_set_kb\":31744,\"private_kb\":30000,\"on_memory_page\":true}," +
-            "{\"role\":\"settings app\",\"pid\":40,\"working_set_kb\":214016,\"private_kb\":200000,\"on_memory_page\":false}]," +
-            "\"host_total_kb\":245760,\"memory_page_total_kb\":31744}");
-        var vm = new MemoryViewModel(new DsaService(cli), new KeyText());
-        await vm.RefreshAsync();
-        Assert.Equal(new[] { "Role_Service" }, vm.HostRows.Select(r => r.Label));
-        Assert.Equal("31.0 MB", vm.HostTotal);
-        Assert.True(vm.HostNotRunning, "the service runs for the whole PC; Android does not run");
-    }
-
-    [Fact]
-    public async Task Nfr2_memory_page_counts_zram_compressed_and_google_play_services_apart()
-    {
-        const string report =
-            "{\"guest\":{\"mem_total_kb\":4194304,\"mem_free_kb\":1048576,\"mem_available_kb\":3145728," +
-            "\"zram_original_kb\":307200,\"zram_used_kb\":102400,\"total_pss_kb\":512000,\"swap_pss_kb\":307200," +
-            "\"apps\":{\"resident_kb\":204800,\"compressed_kb\":102400,\"swapped_out_kb\":307200,\"total_kb\":307200}," +
-            "\"google_play\":{\"processes\":2,\"pss_kb\":138240,\"swap_pss_kb\":125952,\"resident_kb\":12288," +
-            "\"compressed_kb\":41984,\"swapped_out_kb\":125952,\"total_kb\":54272}," +
-            "\"age_seconds\":12,\"top_processes\":[{\"pid\":700,\"name\":\"com.google.android.gms\",\"pss_kb\":82944," +
-            "\"swap_pss_kb\":76800,\"google_play\":true,\"resident_kb\":6144,\"compressed_kb\":25600}," +
-            "{\"pid\":42,\"name\":\"system_server\",\"pss_kb\":153600,\"swap_pss_kb\":0,\"google_play\":false," +
-            "\"resident_kb\":153600,\"compressed_kb\":0}]},\"host\":[],\"host_total_kb\":0}";
-        var cli = new FakeCli().Answer("memory --json", report);
-        var vm = new MemoryViewModel(new DsaService(cli), new KeyText());
-        await vm.RefreshAsync();
-        var apps = vm.GuestRows.Single(r => r.Label == "Memory_Apps");
-        Assert.Equal("300.0 MB", apps.Size);
-        Assert.Equal("200.0 MB in memory, 100.0 MB compressed", apps.Detail);
-        Assert.Equal("Memory_GooglePlay", vm.GuestRows[1].Label);
-        Assert.Equal("53.0 MB", vm.GuestRows[1].Size);
-        Assert.Equal("2 processes: 12.0 MB in memory, 41.0 MB compressed", vm.GuestRows[1].Detail);
-        Assert.Equal("31.0 MB", vm.GuestProcessRows[0].Size);
-        Assert.Equal("pid 700, play", vm.GuestProcessRows[0].Detail);
-        Assert.Equal("pid 42", vm.GuestProcessRows[1].Detail);
-    }
-
-    [Fact]
-    public async Task Nfr2_memory_page_says_when_zram_compression_is_unknown_and_google_play_does_not_run()
-    {
-        const string report =
-            "{\"guest\":{\"mem_total_kb\":4194304,\"total_pss_kb\":204800,\"swap_pss_kb\":102400," +
-            "\"apps\":{\"resident_kb\":102400,\"compressed_kb\":null,\"swapped_out_kb\":102400,\"total_kb\":102400}," +
-            "\"google_play\":null,\"age_seconds\":1,\"top_processes\":[]},\"host\":[],\"host_total_kb\":0}";
-        var cli = new FakeCli().Answer("memory --json", report);
-        var vm = new MemoryViewModel(new DsaService(cli), new KeyText());
-        await vm.RefreshAsync();
-        var apps = vm.GuestRows.Single(r => r.Label == "Memory_Apps");
-        Assert.Equal("100.0 MB", apps.Size);
-        Assert.Equal("100.0 MB in memory, Memory_Unknown compressed", apps.Detail);
-        Assert.DoesNotContain(vm.GuestRows, r => r.Label == "Memory_GooglePlay");
-    }
-
-    [Fact]
-    public async Task Fr17_memory_page_says_when_android_has_not_reported()
-    {
-        var cli = new FakeCli().Answer("memory --json", "{\"guest\":null,\"host\":[],\"host_total_kb\":0}");
-        var vm = new MemoryViewModel(new DsaService(cli), new KeyText());
-        await vm.RefreshAsync();
-        Assert.False(vm.HostRunning);
-        Assert.True(vm.GuestNotReported);
-        Assert.Empty(vm.GuestRows);
-    }
-
-    [Fact]
     public async Task Fr17_text_that_is_not_json_is_reported()
     {
         var cli = new FakeCli().Answer("memory --json", "Host: 1 MB");
-        var vm = new MemoryViewModel(new DsaService(cli), new KeyText());
+        var vm = new MemoryViewModel(new DsaService(cli), new AppsService(cli), new KeyText());
         await vm.RefreshAsync();
         Assert.StartsWith("Problem_Unreadable", vm.Error);
     }

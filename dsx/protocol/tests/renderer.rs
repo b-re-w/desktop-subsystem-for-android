@@ -6,7 +6,8 @@ use std::thread;
 use std::time::Duration;
 
 use dsx_protocol::renderer::types::{
-    envelope::Body, DeviceState, Envelope, FrameDone, RejectReason, Role, Target, TargetRequest,
+    envelope::Body, DeviceState, Envelope, FrameDone, GraphicsHolder, GraphicsHolders,
+    RejectReason, Role, Target, TargetRequest,
 };
 use dsx_protocol::renderer::{
     decode, decode_body, encode_body, local_hello, renderer_connect, window_manager_accept,
@@ -177,4 +178,21 @@ fn nfr5_the_renderers_device_state_survives_the_wire() {
         generation: 1,
     });
     assert_eq!(decode_body(&encode_body(state.clone())).unwrap(), state);
+}
+
+#[test]
+fn nfr5_who_has_something_in_the_renderer_survives_the_wire() {
+    let holders = Body::GraphicsHolders(GraphicsHolders {
+        holders: vec![GraphicsHolder {
+            process_id: 40,
+            process_name: "com.example.app".into(),
+            uid: 10_101,
+            device: true,
+            color_buffers: true,
+        }],
+    });
+    assert_eq!(decode_body(&encode_body(holders.clone())).unwrap(), holders);
+    // None at all is a message of its own: the last one let go.
+    let none = Body::GraphicsHolders(GraphicsHolders::default());
+    assert_eq!(decode_body(&encode_body(none.clone())).unwrap(), none);
 }

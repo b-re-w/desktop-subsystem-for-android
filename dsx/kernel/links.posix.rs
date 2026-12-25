@@ -554,7 +554,7 @@ pub(super) fn carry(link: &Arc<Link>, program: &Program, returns: Option<&Return
     // To wait for the program counts as writing: the socket is not closed meanwhile, and ending
     // the connection gives the wait up (`Pipe::cancel`).
     link.state().writing = true;
-    let _ = link.carrier.set(Box::new(Pipe(busy)));
+    let _ = link.carrier.set(Box::new(Pipe(busy, Arc::default())));
     attempt(Asking {
         link: link.clone(),
         watch,
@@ -653,7 +653,7 @@ fn attempt(asking: Asking) {
 pub(super) fn over(pipe: usize) -> io::Result<Box<dyn Carrier>> {
     // SAFETY: the caller gives the descriptor away.
     let busy = unsafe { Busy::of(pipe) }?;
-    Ok(Box::new(Pipe(busy)))
+    Ok(Box::new(Pipe(busy, Arc::default())))
 }
 
 /// Opens a connection to the program at `place` for this process's own use, as a connection of
@@ -678,8 +678,55 @@ pub fn open_own(place: &str, keeper: Keeper) -> io::Result<OwnedFd> {
     Ok(fd)
 }
 
-/// A connection over a Unix socket, or another descriptor that reads and writes bytes.
-struct Pipe(Busy);
+/// A connection over a Unix socket, or another descriptor that reads and writes bytes, and the
+/// file that goes with the next byte it writes, if any ([`Carrier::attach`]).
+struct Pipe(Busy, Arc<Mutex<Option<OwnedFd>>>);
+
+/// As [`put`], with `file` going along with the first byte when there is one: the file is sent
+/// once some bytes went, and kept for the next try when none did.
+fn put_carrying(
+    fd: RawFd,
+    from: *const u8,
+    length: usize,
+    file: &Mutex<Option<OwnedFd>>,
+) -> Result<usize, i32> {
+    let mut file = locked(file);
+    let Some(carried) = file.as_ref() else {
+        drop(file);
+        return put(fd, from, length);
+    };
+    let mut part = libc::iovec {
+        iov_base: from.cast_mut().cast(),
+        iov_len: length,
+    };
+    // Room for the control message of one descriptor, aligned as the call wants it.
+    let mut control = [0u64; 8];
+    // SAFETY: plain arithmetic of the header's own size.
+    let room = unsafe { libc::CMSG_SPACE(std::mem::size_of::<libc::c_int>() as u32) } as usize;
+    // SAFETY: the structure is plain data, and zero is a valid value of it.
+    let mut message: libc::msghdr = unsafe { std::mem::zeroed() };
+    message.msg_iov = &mut part;
+    message.msg_iovlen = 1;
+    message.msg_control = control.as_mut_ptr().cast();
+    message.msg_controllen = room as _;
+    // SAFETY: the message names the control memory above, which has room for one header.
+    unsafe {
+        let header = libc::CMSG_FIRSTHDR(&message);
+        (*header).cmsg_level = libc::SOL_SOCKET;
+        (*header).cmsg_type = libc::SCM_RIGHTS;
+        (*header).cmsg_len = libc::CMSG_LEN(std::mem::size_of::<libc::c_int>() as u32) as _;
+        libc::CMSG_DATA(header)
+            .cast::<libc::c_int>()
+            .write_unaligned(carried.as_raw_fd());
+    }
+    // SAFETY: the bytes are the caller's, as many as said, and the message is built above.
+    let sent = checked(unsafe { libc::sendmsg(fd, &message, poll::SEND) });
+    if matches!(sent, Ok(count) if count > 0) {
+        // The other side has its own descriptor now, with the first byte that went.
+        *file = None;
+    }
+    sent
+}
 
 fn read_when(watch: &Arc<Watch>, link: Arc<Link>, to: usize, room: usize) -> io::Result<()> {
     let again = watch.clone();
@@ -706,17 +753,23 @@ fn read_when(watch: &Arc<Watch>, link: Arc<Link>, to: usize, room: usize) -> io:
     )
 }
 
-fn write_when(watch: &Arc<Watch>, link: Arc<Link>, from: usize, length: usize) -> io::Result<()> {
+fn write_when(
+    watch: &Arc<Watch>,
+    link: Arc<Link>,
+    from: usize,
+    length: usize,
+    file: Arc<Mutex<Option<OwnedFd>>>,
+) -> io::Result<()> {
     let again = watch.clone();
     watch.when(
         true,
         Box::new(move |ready| {
             let put = ready
-                .then(|| again.with(|fd| put(fd, from as *const u8, length)))
+                .then(|| again.with(|fd| put_carrying(fd, from as *const u8, length, &file)))
                 .flatten();
             match put {
                 Some(Err(poll::errno::EAGAIN | poll::errno::EINTR)) => {
-                    if write_when(&again, link.clone(), from, length).is_err() {
+                    if write_when(&again, link.clone(), from, length, file.clone()).is_err() {
                         link.went(0);
                     }
                 }
@@ -785,7 +838,33 @@ impl Carrier for Pipe {
     }
 
     fn write(&self, link: &Arc<Link>, from: *const u8, length: usize) -> Result<(), i32> {
-        write_when(&self.0.watch(), link.clone(), from as usize, length).map_err(|_| 0)
+        write_when(
+            &self.0.watch(),
+            link.clone(),
+            from as usize,
+            length,
+            self.1.clone(),
+        )
+        .map_err(|_| 0)
+    }
+
+    fn attach(&self, file: OwnedFd) -> bool {
+        // Only a Unix socket carries a descriptor.
+        let socket = self.0.with(|fd| {
+            // SAFETY: the structure is plain data, and zero is a valid value of it.
+            let mut address: libc::sockaddr_storage = unsafe { std::mem::zeroed() };
+            let mut size = std::mem::size_of_val(&address) as libc::socklen_t;
+            // SAFETY: room for any address, as said.
+            let asked = unsafe {
+                libc::getsockname(fd, std::ptr::from_mut(&mut address).cast(), &mut size)
+            };
+            asked == 0 && i32::from(address.ss_family) == libc::AF_UNIX
+        });
+        if socket != Some(true) {
+            return false;
+        }
+        *locked(&self.1) = Some(file);
+        true
     }
 
     fn cancel(&self) {

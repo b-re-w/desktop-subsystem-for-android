@@ -1,0 +1,225 @@
+//! A network with two computers on it: this one, with the guest's sockets, and another device,
+//! which has its own address and is reached by nothing but the cable between them.
+//!
+//! Each is a network namespace of Linux, so what one sends to a group really leaves it: no
+//! program on the same computer stands in for the device. Making them takes the computer's
+//! administrator, so CI runs this test with sudo and a user's run of the tests leaves it.
+#![cfg(target_os = "linux")]
+
+use dsx_kernel::datagrams::{Wanted, AGAIN as NO_DATAGRAM};
+use dsx_kernel::guard::{Guard, Own};
+use dsx_kernel::links::{Group, Links, Setting, BROKEN, BYTES, ENDED, SPACE};
+use std::io::{Read, Write};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream, UdpSocket};
+use std::process::Command;
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+const SOON: Duration = Duration::from_secs(10);
+const COMPUTER: Ipv4Addr = Ipv4Addr::new(10, 77, 0, 1);
+const DEVICE: Ipv4Addr = Ipv4Addr::new(10, 77, 0, 2);
+/// Where devices ask and answer for each other's names and services (mDNS).
+const MDNS: Ipv4Addr = Ipv4Addr::new(224, 0, 0, 251);
+const MDNS_PORT: u16 = 5353;
+
+/// Who offers `_googlecast._tcp.local`: a query for its PTR records.
+const QUERY: &[u8] = b"\0\0\0\0\0\x01\0\0\0\0\0\0\x0b_googlecast\x04_tcp\x05local\0\0\x0c\0\x01";
+/// The device's answer: `tv` offers it.
+const ANSWER: &[u8] = b"\0\0\x84\0\0\0\0\x01\0\0\0\0\x0b_googlecast\x04_tcp\x05local\0\0\x0c\0\x01\
+    \0\0\0\x78\0\x05\x02tv\xc0\x0c";
+
+fn ip(arguments: &str) {
+    let ran = Command::new("ip")
+        .args(arguments.split(' '))
+        .output()
+        .unwrap();
+    assert!(ran.status.success(), "ip {arguments}: {ran:?}");
+}
+
+/// This thread, and the programs it starts, are on a network of their own from here on.
+fn own_network() {
+    // SAFETY: changes what this thread's new sockets belong to, and nothing else.
+    let made = unsafe { libc::unshare(libc::CLONE_NEWNET) };
+    assert_eq!(made, 0, "{}", std::io::Error::last_os_error());
+}
+
+fn up(address: Ipv4Addr) {
+    ip(&format!("address add {address}/24 dev lan"));
+    ip("link set lan up");
+    ip("link set lo up");
+}
+
+/// A socket as a guest process makes one.
+fn socket(kind: libc::c_int) -> usize {
+    // SAFETY: plain values.
+    let socket = unsafe { libc::socket(libc::AF_INET, kind | libc::SOCK_CLOEXEC, 0) };
+    assert!(socket >= 0);
+    socket as usize
+}
+
+/// The other device: connects to what the guest listens on, then answers what it asks the group.
+fn device(tell: Sender<i32>, listens: Receiver<Option<u16>>) {
+    own_network();
+    // SAFETY: a plain call.
+    tell.send(unsafe { libc::gettid() }).unwrap();
+    assert_eq!(listens.recv_timeout(SOON).unwrap(), None, "the cable is in");
+    up(DEVICE);
+    ip("route add 224.0.0.0/4 dev lan");
+    let responder = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, MDNS_PORT)).unwrap();
+    responder.join_multicast_v4(&MDNS, &DEVICE).unwrap();
+    responder.set_multicast_loop_v4(false).unwrap();
+    responder.set_read_timeout(Some(SOON)).unwrap();
+    tell.send(0).unwrap();
+
+    let port = listens.recv_timeout(SOON).unwrap().unwrap();
+    let mut guest = TcpStream::connect_timeout(&(COMPUTER, port).into(), SOON).unwrap();
+    guest.set_read_timeout(Some(SOON)).unwrap();
+    guest.write_all(b"a file for you").unwrap();
+    let mut back = [0; 6];
+    guest.read_exact(&mut back).unwrap();
+    assert_eq!(&back, b"thanks");
+
+    let mut asked = [0; 512];
+    let (length, asker) = responder.recv_from(&mut asked).unwrap();
+    assert_eq!(&asked[..length], QUERY);
+    // It is the computer's own address, with no router's or bridge's between them.
+    assert_eq!(asker, SocketAddr::from((COMPUTER, MDNS_PORT)));
+    // To everybody, as mDNS answers, and to the one that asked, as it may.
+    responder.send_to(ANSWER, (MDNS, MDNS_PORT)).unwrap();
+    responder.send_to(ANSWER, asker).unwrap();
+}
+
+struct Guest {
+    links: Links,
+    raised: Receiver<()>,
+}
+
+impl Guest {
+    fn new() -> Self {
+        let (raise, raised) = channel();
+        let raise = Mutex::new(raise);
+        let own = || Ok(vec![IpAddr::from(COMPUTER)]);
+        let links = Links::new(&[], move || {
+            let _ = raise.lock().unwrap().send(());
+        })
+        .with_guard(Guard::new(Arc::new(Own::new(own))));
+        Self { links, raised }
+    }
+
+    fn told(&self) {
+        self.raised.recv_timeout(SOON).expect("nobody was told");
+        while self.links.news(&mut [0; 4]) > 0 {}
+    }
+
+    fn wait(&self, link: u64, states: u64) -> u64 {
+        loop {
+            let state = self.links.state(link);
+            if state & states != 0 {
+                return state;
+            }
+            self.told();
+        }
+    }
+
+    fn next_socket(&self) -> Option<usize> {
+        (self.links.takes_sockets_for_listens()).then(|| socket(libc::SOCK_STREAM))
+    }
+
+    /// An app that receives files, as LocalSend does.
+    fn serves(&self, listens: &Sender<Option<u16>>) {
+        let anywhere = SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0));
+        let place = (self.links)
+            .bind(socket(libc::SOCK_STREAM), anywhere, false)
+            .unwrap();
+        self.links.listen(place, self.next_socket(), 8).unwrap();
+        let port = self.links.here(place).unwrap().port();
+        listens.send(Some(port)).unwrap();
+        self.wait(place, BYTES);
+        let (link, whose) = self.links.accept(place, self.next_socket()).unwrap();
+        assert_eq!(whose.ip(), IpAddr::from(DEVICE));
+        assert_eq!(self.links.here(link), Some((COMPUTER, port).into()));
+        let mut came = Vec::new();
+        while came.len() < 14 {
+            assert_ne!(self.wait(link, BYTES | ENDED) & BYTES, 0, "{came:?}");
+            let (from, count) = self.links.waiting(link);
+            // SAFETY: the bytes stay until this side says `taken`.
+            came.extend_from_slice(unsafe { std::slice::from_raw_parts(from, count) });
+            self.links.taken(link, count);
+        }
+        assert_eq!(came, b"a file for you");
+        assert_eq!(self.wait(link, SPACE | BROKEN) & BROKEN, 0);
+        let (to, room) = self.links.space(link);
+        assert!(room >= 6);
+        // SAFETY: the room is this side's until it says `sent`.
+        unsafe { std::ptr::copy_nonoverlapping(b"thanks".as_ptr(), to, 6) };
+        self.links.sent(link, 6);
+    }
+
+    /// An app that looks for devices, as one that casts to a television does.
+    fn finds(&self) {
+        // SAFETY: a name that ends in zero.
+        let network = unsafe { libc::if_nametoindex(c"lan".as_ptr()) };
+        assert_ne!(network, 0);
+        let at = SocketAddr::from((Ipv4Addr::UNSPECIFIED, MDNS_PORT));
+        let wanted = Wanted {
+            exact: true,
+            shared: true,
+            ipv6_alone: false,
+        };
+        let link = (self.links)
+            .datagrams(socket(libc::SOCK_DGRAM), at, wanted)
+            .unwrap();
+        self.links.group(link, MDNS.into(), network, true).unwrap();
+        self.links.set(
+            link,
+            Setting::Group(Group {
+                ipv6: false,
+                network,
+                hops: 255,
+                here: true,
+            }),
+        );
+        let to = SocketAddr::from((MDNS, MDNS_PORT));
+        self.links.send(link, Some(to), QUERY).unwrap();
+        for way in ["to the group", "to the one that asked"] {
+            let mut room = [0; 512];
+            let (length, from) = loop {
+                match self.links.receive(link, &mut room) {
+                    Ok(came) => break came,
+                    Err(why) => assert_eq!(why, NO_DATAGRAM, "the answer {way}"),
+                }
+                self.told();
+            };
+            assert_eq!(&room[..length], ANSWER, "the answer {way}");
+            assert_eq!(from, SocketAddr::from((DEVICE, MDNS_PORT)));
+        }
+        self.links.close(link);
+    }
+}
+
+#[test]
+fn fr28_android_apps_find_and_serve_lan_devices_through_the_host() {
+    // SAFETY: a plain call.
+    if unsafe { libc::geteuid() } != 0 {
+        eprintln!("this test needs the computer's administrator (sudo): not run");
+        return;
+    }
+    let (tell, told) = channel();
+    let (listens, port) = channel();
+    let other = std::thread::spawn(move || device(tell, port));
+    let its_network = told.recv_timeout(SOON).unwrap();
+    own_network();
+    ip(&format!(
+        "link add lan type veth peer name lan netns {its_network}"
+    ));
+    up(COMPUTER);
+    listens.send(None).unwrap();
+    told.recv_timeout(SOON).expect("the device is up");
+
+    let guest = Guest::new();
+    // First, as a connection waits for the cable to be ready and a datagram does not.
+    guest.serves(&listens);
+    guest.finds();
+    other.join().unwrap();
+}

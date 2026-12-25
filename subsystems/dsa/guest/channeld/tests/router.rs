@@ -10,24 +10,20 @@ use dsa_guest_channeld::router::{
 use dsa_protocol::control::envelope::Body;
 use dsa_protocol::control::{
     AgentConnected, ApkChunk, AppInfo, AuthProof, BluetoothGattValue, BluetoothUse, CaptionCompat,
-    CloseTask, DisplaySize, Envelope, GuestBoot, Hello, LaunchApp, LocationRequest, PowerHint,
-    PowerHintKind, PowerState, Rect, TaskFrames, TaskRemoved, TaskUpdated, TasksShown,
+    CloseTask, DisplaySize, Envelope, GraphicsWaits, GuestBoot, Hello, LaunchApp, LocationRequest,
+    PowerHint, PowerHintKind, PowerState, Rect, TaskFrames, TaskRemoved, TaskUpdated, TasksShown,
 };
 
 /// A client's callback that keeps what it is given, and can be made to die.
 #[derive(Default)]
 struct Recorder {
     frames: Mutex<Vec<Vec<u8>>>,
-    properties: Mutex<Vec<(String, String)>>,
     dead: AtomicBool,
 }
 
 impl Recorder {
     fn frames(&self) -> Vec<Vec<u8>> {
         self.frames.lock().unwrap().clone()
-    }
-    fn properties(&self) -> Vec<(String, String)> {
-        self.properties.lock().unwrap().clone()
     }
     fn die(&self) {
         self.dead.store(true, Ordering::Relaxed);
@@ -40,17 +36,6 @@ impl Listener for Recorder {
             return Delivery::Gone;
         }
         self.frames.lock().unwrap().push(frame.to_vec());
-        Delivery::Delivered
-    }
-
-    fn property(&self, name: &str, value: &str) -> Delivery {
-        if self.dead.load(Ordering::Relaxed) {
-            return Delivery::Gone;
-        }
-        self.properties
-            .lock()
-            .unwrap()
-            .push((name.to_string(), value.to_string()));
         Delivery::Delivered
     }
 }
@@ -111,6 +96,16 @@ fn fr3_frames_from_the_host_reach_every_listener() {
 }
 
 #[test]
+fn nfr9_the_agent_hears_that_the_host_volume_changed_where_the_kernel_asks_the_host_itself() {
+    let (router, _host) = router();
+    let agent = Arc::new(Recorder::default());
+    router.subscribe(AGENT, agent.clone());
+    let changed = frame(Body::GuestDiskSpaceQuery(Default::default()));
+    router.from_host(&changed);
+    assert_eq!(agent.frames(), vec![changed]);
+}
+
+#[test]
 fn nfr1_the_agent_hears_which_task_windows_the_user_can_see() {
     let (router, _host) = router();
     let agent = Arc::new(Recorder::default());
@@ -128,6 +123,25 @@ fn nfr1_the_agent_hears_which_task_windows_the_user_can_see() {
     router.subscribe(COMPOSER, again.clone());
     assert_eq!(again.frames().last(), Some(&shown));
     assert_eq!(again.frames().len(), 3);
+}
+
+#[test]
+fn nfr1_an_agent_that_starts_late_hears_which_processes_the_renderer_waits_for() {
+    let (router, _host) = router();
+    let waits = frame(Body::GraphicsWaits(GraphicsWaits {
+        process_ids: vec![40],
+    }));
+    router.from_host(&waits);
+    let agent = Arc::new(Recorder::default());
+    router.subscribe(AGENT, agent.clone());
+    assert_eq!(agent.frames(), vec![waits.clone()]);
+    // A host that connects again has a renderer of its own: the last one's waits are over.
+    router.host_connected();
+    let none = frame(Body::GraphicsWaits(GraphicsWaits::default()));
+    assert_eq!(agent.frames(), vec![waits, none]);
+    let later = Arc::new(Recorder::default());
+    router.subscribe(COMPOSER, later.clone());
+    assert!(later.frames().is_empty());
 }
 
 #[test]
@@ -350,31 +364,6 @@ fn fr11_every_piece_of_an_apk_reaches_an_agent_whose_queue_is_full_and_no_one_el
     router.from_host(&pieces[0]);
     assert!(!router.agent_connected());
     assert!(host.try_recv().is_ok());
-}
-
-#[test]
-fn nfr2_the_last_task_of_an_app_ending_wakes_the_reclaim() {
-    let (router, _host) = router();
-    router.from_guest(AGENT, task_updated(7)).unwrap();
-    router.from_guest(AGENT, task_updated(8)).unwrap();
-    let seen = router.apps_closed();
-    router
-        .from_guest(AGENT, frame(Body::TaskRemoved(TaskRemoved { task_id: 8 })))
-        .unwrap();
-    // The app still has a task: nothing to give back yet.
-    assert_eq!(router.apps_closed(), seen);
-    router
-        .from_guest(AGENT, frame(Body::TaskRemoved(TaskRemoved { task_id: 7 })))
-        .unwrap();
-    assert_eq!(
-        router.wait_for_closed_app(seen, std::time::Duration::from_secs(5)),
-        seen + 1
-    );
-    // Without a new close, the wait times out with the count unchanged.
-    assert_eq!(
-        router.wait_for_closed_app(seen + 1, std::time::Duration::from_millis(10)),
-        seen + 1
-    );
 }
 
 #[test]
@@ -801,68 +790,6 @@ fn fr2_a_client_cannot_report_how_far_the_guest_has_got() {
     assert!(reports(&host).is_empty());
 }
 
-/// A property the router holds like any other: it keeps each by its name.
-const OTHER: &str = "vendor.dsa.another.done";
-
-fn told(name: &str, value: &str) -> (String, String) {
-    (name.to_string(), value.to_string())
-}
-
-#[test]
-fn nfr3_the_agent_hears_each_answer_of_its_scripts_once_and_nothing_while_none_changes() {
-    let [trim] = dsa_guest_channeld::agent_properties::WATCHED;
-    let (router, _host) = router();
-    let agent = Arc::new(Recorder::default());
-    let composer = Arc::new(Recorder::default());
-    router.subscribe(AGENT, agent.clone());
-    router.subscribe(COMPOSER, composer.clone());
-    // What there is before the agent says it is there, it hears when it does.
-    router.agent_property(trim, "0");
-    assert!(agent.properties().is_empty());
-    router.from_guest(AGENT, agent_connected()).unwrap();
-    assert_eq!(agent.properties(), vec![told(trim, "0")]);
-
-    // The watch reporting a value that did not change tells the agent nothing.
-    router.agent_property(trim, "0");
-    assert_eq!(agent.properties().len(), 1);
-
-    // Each answer is told once, to the agent alone.
-    router.agent_property(trim, "7 sent");
-    router.agent_property(OTHER, "9 done");
-    router.agent_property(trim, "8 refused it is not running");
-    assert_eq!(
-        agent.properties(),
-        vec![
-            told(trim, "0"),
-            told(trim, "7 sent"),
-            told(OTHER, "9 done"),
-            told(trim, "8 refused it is not running"),
-        ]
-    );
-    assert!(composer.properties().is_empty());
-    assert!(composer.frames().is_empty());
-}
-
-#[test]
-fn nfr3_an_agent_that_starts_again_hears_the_answers_that_came_while_it_was_away() {
-    let [trim] = dsa_guest_channeld::agent_properties::WATCHED;
-    let (router, _host) = router();
-    let agent = Arc::new(Recorder::default());
-    let id = router.subscribe(AGENT, agent.clone());
-    router.from_guest(AGENT, agent_connected()).unwrap();
-    router.agent_property(trim, "7 sent");
-    assert!(router.remove(id));
-    router.agent_property(OTHER, "9 done");
-    assert_eq!(agent.properties(), vec![told(trim, "7 sent")]);
-
-    let again = Arc::new(Recorder::default());
-    router.subscribe(AGENT, again.clone());
-    router.from_guest(AGENT, agent_connected()).unwrap();
-    let mut heard = again.properties();
-    heard.sort();
-    assert_eq!(heard, vec![told(OTHER, "9 done"), told(trim, "7 sent")]);
-}
-
 #[test]
 fn fr2_the_host_hears_when_the_agent_dies() {
     let (router, host) = router();
@@ -885,12 +812,16 @@ fn fr2_the_host_hears_when_the_agent_dies() {
 }
 
 #[test]
-fn fr20_developer_mode_reaches_the_switch_and_no_client() {
+fn fr20_developer_mode_reaches_the_switch_and_then_the_agent() {
     let (router, _host) = router();
     let switched = Arc::new(Mutex::new(Vec::new()));
     let seen = Arc::clone(&switched);
-    let router = router.on_developer_mode(move |on| seen.lock().unwrap().push(on));
     let agent = Arc::new(Recorder::default());
+    let told = Arc::clone(&agent);
+    let router = router.on_developer_mode(move |on| {
+        // How many of the host's words the agent had when init was asked.
+        seen.lock().unwrap().push((on, told.frames().len()));
+    });
     router.subscribe(AGENT, agent.clone());
 
     router.host_connected();
@@ -903,8 +834,45 @@ fn fr20_developer_mode_reaches_the_switch_and_no_client() {
     router.from_host(&mode(false));
     router.from_host(&mode(true));
 
-    assert_eq!(*switched.lock().unwrap(), vec![true, false, true]);
-    assert!(agent.frames().is_empty(), "the agent is not told");
+    assert_eq!(
+        *switched.lock().unwrap(),
+        vec![(true, 0), (false, 1), (true, 2)],
+        "init is asked before the agent is told"
+    );
+    assert_eq!(agent.frames(), vec![mode(true), mode(false), mode(true)]);
+}
+
+#[test]
+fn fr36_the_users_adb_key_goes_to_init_and_only_the_daemon_says_it_is_there() {
+    use dsa_guest_channeld::adb_key::AdbKeys;
+    use dsa_protocol::control::{AdbKey, AdbKeyInPlace};
+    let (router, host) = router();
+    let put = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&put);
+    let router = router.on_adb_key(Arc::new(AdbKeys::new(move |key| {
+        seen.lock().unwrap().push(key.to_string());
+        Ok(())
+    })));
+    let agent = Arc::new(Recorder::default());
+    router.subscribe(AGENT, agent.clone());
+    host.try_iter().count();
+
+    let key = "a".repeat(700);
+    router.from_host(&frame(Body::AdbKey(AdbKey {
+        public_key: key.clone(),
+    })));
+    let there = frame(Body::AdbKeyInPlace(AdbKeyInPlace {
+        public_key: key.clone(),
+        error: String::new(),
+    }));
+    assert_eq!(
+        host.recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap(),
+        there
+    );
+    assert_eq!(*put.lock().unwrap(), vec![key]);
+    assert!(agent.frames().is_empty(), "no client hears of the key");
+    assert!(router.from_guest(AGENT, there).is_err());
 }
 
 #[test]

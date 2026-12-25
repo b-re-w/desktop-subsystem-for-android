@@ -218,6 +218,10 @@ message TaskUpdated {
   // the window change size only from its corners, keeping its shape, and turn between portrait
   // and landscape. False when the agent cannot read it.
   bool non_resizeable = 42;
+  // The Linux user ID the task's app runs as (ApplicationInfo.uid), the user's part included.
+  // An app may name its processes as it likes, so the host tells an app's process by it where
+  // the name does not start with the package. 0 when the agent cannot read it.
+  uint32 uid = 43;
 }
 
 // An app overlay window: a window an app adds over other apps with the "display over other
@@ -1112,6 +1116,19 @@ message TasksShown {
   repeated int32 task_ids = 1;
 }
 
+// Host to guest, to the agent: the guest's processes the host's graphics renderer waits for.
+// While the guest rests with no window shown the host ends its renderer to give its memory
+// back, but never while an app holds pictures that exist only there. These processes hold some
+// and have no window of a task: once each is gone, or let go of what it holds, the renderer
+// ends. The agent ends those that Android keeps only as a cache, by Android's own means, and
+// leaves the others (one that plays, or runs a foreground service); for its own process it
+// lets go of what it drew with. Sent on each change, with the whole list; an empty one takes
+// the last back. The agent takes nothing to be waited for until it is told.
+message GraphicsWaits {
+  // The processes' IDs in the guest.
+  repeated uint32 process_ids = 1;
+}
+
 // Host to guest: the host computer's power. The guest's health HAL reports it as the battery,
 // and the agent follows its battery saver. Sent once after the connection opens, when the host
 // knows it, and on each change.
@@ -1241,14 +1258,11 @@ enum MemoryReportReason {
   MEMORY_REPORT_REASON_STALL = 2;
   // Tasks no longer wait on memory.
   MEMORY_REPORT_REASON_STALL_ENDED = 3;
-  // The guest reclaimed or trimmed its memory.
-  MEMORY_REPORT_REASON_RECLAIM = 4;
   // An app's processes ended.
   MEMORY_REPORT_REASON_APP_EXIT = 5;
-  // Apps that woke in the background were paged back out to zram.
-  MEMORY_REPORT_REASON_PAGEOUT = 6;
-  // Cold pages in zram were written to its backing disk.
-  MEMORY_REPORT_REASON_WRITEBACK = 7;
+  // The guest's own reclaim, pageout and zram writeback, which it no longer runs.
+  reserved 4, 6, 7;
+  reserved "MEMORY_REPORT_REASON_RECLAIM", "MEMORY_REPORT_REASON_PAGEOUT", "MEMORY_REPORT_REASON_WRITEBACK";
 }
 
 // Host to guest: whether the host computer is short of memory. While it is, the guest gives
@@ -1593,10 +1607,29 @@ message ClipboardSharing {
 // Host to guest: whether the user turned developer mode on. While it is on, the guest's adbd
 // listens on vsock port 5555, which the host bridges to a port on its loopback address;
 // while it is off, adbd is stopped. A guest boots with it off; the host says so when it is on,
-// each time the agent connects, and on every change after that. The control daemon handles it,
-// not the agent.
+// or was, each time the agent connects, and on every change after that. The control daemon has
+// init start or stop adbd; the agent then sets Android's own adb setting to the same.
 message DeveloperMode {
   bool on = 1;
+}
+
+// Host to guest, to the control daemon: the user's adb public key, for adbd to accept. The host
+// reads it from the user's own folder and sends it each time a program connects to developer
+// mode's port, before it lets that connection through to adbd: adb makes the key the first time it
+// runs, which may be after Android started. The daemon has init write it, in place of the one
+// before, and answers with AdbKeyInPlace once adbd finds it.
+message AdbKey {
+  // The base64 of adbkey.pub, without the user and host after it.
+  string public_key = 1;
+}
+
+// Guest to host, from the control daemon: adbd accepts the key of an AdbKey from now on, or why
+// it does not.
+message AdbKeyInPlace {
+  // The key it answers.
+  string public_key = 1;
+  // Why the key is not in place. Empty when it is.
+  string error = 2;
 }
 
 // Host to guest, to the control daemon: remove the ARM translation package's image that a DSA
@@ -4698,6 +4731,8 @@ message Envelope {
     DisplayVsync display_vsync = 419;
     PowerHint power_hint = 110;
     DeveloperMode developer_mode = 140;
+    AdbKey adb_key = 142;
+    AdbKeyInPlace adb_key_in_place = 143;
     ArmTranslationRemove arm_translation_remove = 152;
     ArmTranslationQuery arm_translation_query = 153;
     ArmTranslationState arm_translation_state = 154;
@@ -4876,6 +4911,7 @@ message Envelope {
     LaunchPlacement launch_placement = 710;
     CaptionCompat caption_compat = 715;
     CaptionGeometry caption_geometry = 716;
+    GraphicsWaits graphics_waits = 717;
     GetWidgetPreviews get_widget_previews = 740;
     WidgetPreviews widget_previews = 741;
     BluetoothUse bluetooth_use = 800;

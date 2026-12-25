@@ -5,6 +5,9 @@
 #include <linux/spinlock_types.h>
 #include <linux/types.h>
 
+struct task_struct;
+struct xarray;
+
 /*
  * What the host keeps for one address space of guest processes: the memory attached to
  * their compartments. The kernel only holds it and hands it back to the host's calls.
@@ -23,6 +26,11 @@ typedef struct {
 	/* Whether a process was made by fork from this one, and may share pages with it. */
 	bool forked;
 	/*
+	 * The task that makes a process by fork from this one, once the host was told that nothing the
+	 * two share is written any more (mm/space.c), until that holds. NULL otherwise.
+	 */
+	struct task_struct *forking;
+	/*
 	 * Whether the process is a child made by fork whose maker had a device's memory mapped, and
 	 * has yet to have it mapped too (kernel/device.c).
 	 */
@@ -31,9 +39,11 @@ typedef struct {
 	 * Whether a driver of the host's may hold pages it has, more than this kernel knows of
 	 * (mm/own.c).
 	 */
-	bool held;
+	bool device_holds;
 	/* The pieces of memory that hold its pages alone (mm/own.c), under their own lock. */
 	struct list_head pieces;
+	/* Its pages that a plain get_user_pages() took and that are held (mm/own.c), or NULL. */
+	struct xarray *held;
 	/*
 	 * The descriptors whose calls the host's kernel carries out for the process, where it
 	 * does (kernel/pass.c). NULL until the first is passed.
@@ -51,8 +61,26 @@ typedef struct {
 	 * program, which the new one has them at too: the host's code runs there.
 	 */
 	unsigned long host_at;
+	/* The pages of its own it had when it ended (mm/small.c), 0 until then. */
+	unsigned long had;
 	/* Where [vdso] is (vdso/vma.c). */
 	unsigned long vdso;
+	/* What the host was last told the process is (mm/state.c), HOSTED_STATE_FRONT at first. */
+	unsigned long state;
+#ifdef CONFIG_HOSTED_TEST_MAPPED_APK
+	/*
+	 * A test: the kernel's page that each page of the space shows, as the host was last told
+	 * (mm/space.c), so that a page freed while a space still shows it is said.
+	 */
+	struct xarray *views;
+#endif
+#ifdef CONFIG_HOSTED_ARM64
+	/*
+	 * Where the page is that a signal's handler returns through when its program named no
+	 * way back (kernel/signal_arm64.c).
+	 */
+	unsigned long sigpage;
+#endif
 } mm_context_t;
 
 /* The pages of memory a space is given for the host's use: 2 to this power. */

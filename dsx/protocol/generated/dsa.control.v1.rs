@@ -201,6 +201,11 @@ pub struct TaskUpdated {
     /// and landscape. False when the agent cannot read it.
     #[prost(bool, tag = "42")]
     pub non_resizeable: bool,
+    /// The Linux user ID the task's app runs as (ApplicationInfo.uid), the user's part included.
+    /// An app may name its processes as it likes, so the host tells an app's process by it where
+    /// the name does not start with the package. 0 when the agent cannot read it.
+    #[prost(uint32, tag = "43")]
+    pub uid: u32,
 }
 /// An app overlay window: a window an app adds over other apps with the "display over other
 /// apps" permission (SYSTEM_ALERT_WINDOW), such as floating lyrics, a chat head or a screen
@@ -1110,6 +1115,20 @@ pub struct TasksShown {
     #[prost(int32, repeated, tag = "1")]
     pub task_ids: ::prost::alloc::vec::Vec<i32>,
 }
+/// Host to guest, to the agent: the guest's processes the host's graphics renderer waits for.
+/// While the guest rests with no window shown the host ends its renderer to give its memory
+/// back, but never while an app holds pictures that exist only there. These processes hold some
+/// and have no window of a task: once each is gone, or let go of what it holds, the renderer
+/// ends. The agent ends those that Android keeps only as a cache, by Android's own means, and
+/// leaves the others (one that plays, or runs a foreground service); for its own process it
+/// lets go of what it drew with. Sent on each change, with the whole list; an empty one takes
+/// the last back. The agent takes nothing to be waited for until it is told.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct GraphicsWaits {
+    /// The processes' IDs in the guest.
+    #[prost(uint32, repeated, tag = "1")]
+    pub process_ids: ::prost::alloc::vec::Vec<u32>,
+}
 /// Host to guest: the host computer's power. The guest's health HAL reports it as the battery,
 /// and the agent follows its battery saver. Sent once after the connection opens, when the host
 /// knows it, and on each change.
@@ -1621,12 +1640,34 @@ pub struct ClipboardSharing {
 /// Host to guest: whether the user turned developer mode on. While it is on, the guest's adbd
 /// listens on vsock port 5555, which the host bridges to a port on its loopback address;
 /// while it is off, adbd is stopped. A guest boots with it off; the host says so when it is on,
-/// each time the agent connects, and on every change after that. The control daemon handles it,
-/// not the agent.
+/// or was, each time the agent connects, and on every change after that. The control daemon has
+/// init start or stop adbd; the agent then sets Android's own adb setting to the same.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct DeveloperMode {
     #[prost(bool, tag = "1")]
     pub on: bool,
+}
+/// Host to guest, to the control daemon: the user's adb public key, for adbd to accept. The host
+/// reads it from the user's own folder and sends it each time a program connects to developer
+/// mode's port, before it lets that connection through to adbd: adb makes the key the first time it
+/// runs, which may be after Android started. The daemon has init write it, in place of the one
+/// before, and answers with AdbKeyInPlace once adbd finds it.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct AdbKey {
+    /// The base64 of adbkey.pub, without the user and host after it.
+    #[prost(string, tag = "1")]
+    pub public_key: ::prost::alloc::string::String,
+}
+/// Guest to host, from the control daemon: adbd accepts the key of an AdbKey from now on, or why
+/// it does not.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct AdbKeyInPlace {
+    /// The key it answers.
+    #[prost(string, tag = "1")]
+    pub public_key: ::prost::alloc::string::String,
+    /// Why the key is not in place. Empty when it is.
+    #[prost(string, tag = "2")]
+    pub error: ::prost::alloc::string::String,
 }
 /// Host to guest, to the control daemon: remove the ARM translation package's image that a DSA
 /// from before the add-on disk left on the user's disk (/data/vendor/dsa/arm-translation). The
@@ -5009,7 +5050,7 @@ pub struct SpellingResult {
 pub struct Envelope {
     #[prost(
         oneof = "envelope::Body",
-        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 377, 19, 408, 409, 410, 417, 418, 20, 21, 22, 23, 24, 25, 26, 27, 31, 28, 29, 40, 46, 41, 48, 407, 416, 419, 110, 140, 152, 153, 154, 402, 403, 404, 405, 406, 411, 412, 413, 450, 451, 452, 414, 415, 42, 47, 43, 44, 45, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 30, 50, 51, 52, 53, 54, 70, 71, 72, 73, 730, 731, 74, 75, 76, 77, 78, 79, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 80, 81, 82, 83, 84, 85, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 220, 221, 222, 223, 224, 225, 226, 141, 200, 201, 202, 240, 241, 242, 260, 261, 262, 263, 264, 265, 266, 267, 155, 156, 834, 835, 340, 383, 341, 342, 343, 344, 290, 350, 351, 352, 353, 354, 380, 381, 382, 620, 621, 622, 623, 624, 625, 626, 627, 628, 629, 630, 631, 470, 471, 472, 473, 640, 641, 642, 643, 644, 645, 646, 647, 648, 649, 650, 651, 652, 653, 654, 655, 656, 657, 658, 680, 681, 682, 683, 684, 690, 691, 710, 715, 716, 740, 741, 800, 801, 802, 803, 804, 805, 806, 807, 808, 809, 810, 811, 812, 813, 814, 815, 816, 817, 818, 819, 820, 821, 822, 823, 824, 825, 826, 827, 828, 829, 830, 831, 832, 833, 836, 900, 901, 902, 903, 904, 920, 921, 922, 923, 924, 925"
+        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 377, 19, 408, 409, 410, 417, 418, 20, 21, 22, 23, 24, 25, 26, 27, 31, 28, 29, 40, 46, 41, 48, 407, 416, 419, 110, 140, 142, 143, 152, 153, 154, 402, 403, 404, 405, 406, 411, 412, 413, 450, 451, 452, 414, 415, 42, 47, 43, 44, 45, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 30, 50, 51, 52, 53, 54, 70, 71, 72, 73, 730, 731, 74, 75, 76, 77, 78, 79, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 80, 81, 82, 83, 84, 85, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 220, 221, 222, 223, 224, 225, 226, 141, 200, 201, 202, 240, 241, 242, 260, 261, 262, 263, 264, 265, 266, 267, 155, 156, 834, 835, 340, 383, 341, 342, 343, 344, 290, 350, 351, 352, 353, 354, 380, 381, 382, 620, 621, 622, 623, 624, 625, 626, 627, 628, 629, 630, 631, 470, 471, 472, 473, 640, 641, 642, 643, 644, 645, 646, 647, 648, 649, 650, 651, 652, 653, 654, 655, 656, 657, 658, 680, 681, 682, 683, 684, 690, 691, 710, 715, 716, 717, 740, 741, 800, 801, 802, 803, 804, 805, 806, 807, 808, 809, 810, 811, 812, 813, 814, 815, 816, 817, 818, 819, 820, 821, 822, 823, 824, 825, 826, 827, 828, 829, 830, 831, 832, 833, 836, 900, 901, 902, 903, 904, 920, 921, 922, 923, 924, 925"
     )]
     pub body: ::core::option::Option<envelope::Body>,
 }
@@ -5107,6 +5148,10 @@ pub mod envelope {
         PowerHint(super::PowerHint),
         #[prost(message, tag = "140")]
         DeveloperMode(super::DeveloperMode),
+        #[prost(message, tag = "142")]
+        AdbKey(super::AdbKey),
+        #[prost(message, tag = "143")]
+        AdbKeyInPlace(super::AdbKeyInPlace),
         #[prost(message, tag = "152")]
         ArmTranslationRemove(super::ArmTranslationRemove),
         #[prost(message, tag = "153")]
@@ -5463,6 +5508,8 @@ pub mod envelope {
         CaptionCompat(super::CaptionCompat),
         #[prost(message, tag = "716")]
         CaptionGeometry(super::CaptionGeometry),
+        #[prost(message, tag = "717")]
+        GraphicsWaits(super::GraphicsWaits),
         #[prost(message, tag = "740")]
         GetWidgetPreviews(super::GetWidgetPreviews),
         #[prost(message, tag = "741")]
@@ -6155,14 +6202,8 @@ pub enum MemoryReportReason {
     Stall = 2,
     /// Tasks no longer wait on memory.
     StallEnded = 3,
-    /// The guest reclaimed or trimmed its memory.
-    Reclaim = 4,
     /// An app's processes ended.
     AppExit = 5,
-    /// Apps that woke in the background were paged back out to zram.
-    Pageout = 6,
-    /// Cold pages in zram were written to its backing disk.
-    Writeback = 7,
 }
 impl MemoryReportReason {
     /// String value of the enum field names used in the ProtoBuf definition.
@@ -6175,10 +6216,7 @@ impl MemoryReportReason {
             Self::Started => "MEMORY_REPORT_REASON_STARTED",
             Self::Stall => "MEMORY_REPORT_REASON_STALL",
             Self::StallEnded => "MEMORY_REPORT_REASON_STALL_ENDED",
-            Self::Reclaim => "MEMORY_REPORT_REASON_RECLAIM",
             Self::AppExit => "MEMORY_REPORT_REASON_APP_EXIT",
-            Self::Pageout => "MEMORY_REPORT_REASON_PAGEOUT",
-            Self::Writeback => "MEMORY_REPORT_REASON_WRITEBACK",
         }
     }
     /// Creates an enum from field names used in the ProtoBuf definition.
@@ -6188,10 +6226,7 @@ impl MemoryReportReason {
             "MEMORY_REPORT_REASON_STARTED" => Some(Self::Started),
             "MEMORY_REPORT_REASON_STALL" => Some(Self::Stall),
             "MEMORY_REPORT_REASON_STALL_ENDED" => Some(Self::StallEnded),
-            "MEMORY_REPORT_REASON_RECLAIM" => Some(Self::Reclaim),
             "MEMORY_REPORT_REASON_APP_EXIT" => Some(Self::AppExit),
-            "MEMORY_REPORT_REASON_PAGEOUT" => Some(Self::Pageout),
-            "MEMORY_REPORT_REASON_WRITEBACK" => Some(Self::Writeback),
             _ => None,
         }
     }

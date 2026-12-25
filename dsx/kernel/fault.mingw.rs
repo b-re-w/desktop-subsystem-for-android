@@ -7,6 +7,7 @@ use std::ffi::c_void;
 use std::fmt::Write as _;
 use std::io;
 use std::os::windows::io::AsRawHandle;
+use std::sync::atomic::{AtomicPtr, Ordering};
 
 use windows_sys::Win32::Foundation::{
     EXCEPTION_ACCESS_VIOLATION, EXCEPTION_BREAKPOINT, EXCEPTION_ILLEGAL_INSTRUCTION,
@@ -27,6 +28,10 @@ use super::{going_on, hosts_flags, kernel_code, leaves, note, FaultKind, Last};
 const CONTINUE_EXECUTION: i32 = -1;
 const CONTINUE_SEARCH: i32 = 0;
 
+/// Who had the exceptions that nobody takes before [`unhandled`]: it hears of them after it.
+/// Null for nobody.
+static BEFORE: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+
 pub struct Installed {
     handler: *mut c_void,
     before: LPTOP_LEVEL_EXCEPTION_FILTER,
@@ -42,6 +47,8 @@ impl Installed {
         }
         // SAFETY: as above.
         let before = unsafe { SetUnhandledExceptionFilter(Some(unhandled)) };
+        let hears = before.map_or(std::ptr::null_mut(), |before| before as *mut c_void);
+        BEFORE.store(hears, Ordering::Release);
         Ok(Installed { handler, before })
     }
 }
@@ -74,11 +81,14 @@ unsafe extern "system" fn taken(exception: *mut EXCEPTION_POINTERS) -> i32 {
     let here = std::ptr::from_ref(&touched) as u64;
     let whole = !crate::start::passed_the_stack(sp(context), here);
     // The processor says whether it was a read (0), a write (1) or code (8).
-    if record.ExceptionCode == EXCEPTION_ACCESS_VIOLATION
+    let there = match record.ExceptionCode == EXCEPTION_ACCESS_VIOLATION
         && record.NumberParameters >= 2
         && record.ExceptionInformation[0] <= 1
-        && crate::start::touched(record.ExceptionInformation[1] as u64, sp(context))
     {
+        true => crate::start::touched(record.ExceptionInformation[1] as u64, sp(context)),
+        false => Ok(false),
+    };
+    if matches!(there, Ok(true)) {
         if whole {
             // The instruction is done again. One of the kernel's gets there as from any call
             // into the host, looking at its interrupts on the way.
@@ -90,6 +100,7 @@ unsafe extern "system" fn taken(exception: *mut EXCEPTION_POINTERS) -> i32 {
         return leave(
             note(
                 pc(context),
+                sp(context),
                 FaultKind::Stack,
                 touched(),
                 flags(context),
@@ -99,7 +110,13 @@ unsafe extern "system" fn taken(exception: *mut EXCEPTION_POINTERS) -> i32 {
             context,
         );
     }
+    // Nothing in this process steps through code, so the trap flag was set by a flags word that
+    // should not have had it (a popf of a wrong word), and the words at the stack say which.
+    if record.ExceptionCode == EXCEPTION_SINGLE_STEP {
+        say_step(context);
+    }
     let (kind, address) = match record.ExceptionCode {
+        _ if there.is_err() => (FaultKind::HostMemory, touched()),
         EXCEPTION_ACCESS_VIOLATION | EXCEPTION_IN_PAGE_ERROR => (FaultKind::Access, touched()),
         EXCEPTION_STACK_OVERFLOW => (FaultKind::Access, None),
         EXCEPTION_ILLEGAL_INSTRUCTION | EXCEPTION_PRIV_INSTRUCTION => {
@@ -116,22 +133,76 @@ unsafe extern "system" fn taken(exception: *mut EXCEPTION_POINTERS) -> i32 {
         _ => return leave(None, record, context),
     };
     leave(
-        note(pc(context), kind, address, flags(context), whole),
+        note(
+            pc(context),
+            sp(context),
+            kind,
+            address,
+            flags(context),
+            whole,
+        ),
         record,
         context,
     )
 }
 
-/// An exception that nobody took on a thread of the host's own: the process ends by it.
+/// Says where a thread of this process stopped on a single step, which nothing here asks for:
+/// the address (also from this function, for the program's map), the stack pointer, the
+/// flags and the two words at the stack pointer.
+fn say_step(context: &CONTEXT) {
+    // A function of this program, for placing the address in its map.
+    let base = say_step as *const () as u64;
+    let at = pc(context);
+    let word = |offset| crate::interrupt::word(sp(context) + offset);
+    let line = format!(
+        "hosted: a processor stopped on a single step at {at:#x} (say_step + {:#x}), \
+         stack {:#x}, flags {:#x}, words at the stack {:x?} {:x?}\n",
+        at.wrapping_sub(base),
+        sp(context),
+        flags(context),
+        word(0),
+        word(8),
+    );
+    crate::start::say(&line);
+}
+
+/// An exception that nobody took on a thread of the host's own: the process ends by it, unless
+/// who had it before says otherwise.
 unsafe extern "system" fn unhandled(exception: *const EXCEPTION_POINTERS) -> i32 {
     // SAFETY: as in `taken`.
     let (record, context) =
         unsafe { (&*(*exception).ExceptionRecord, &*(*exception).ContextRecord) };
-    // On a thread that is in the kernel it was told already (`leave`).
-    if crate::start::entered_from() == 0 {
-        tell(record, context);
+    // On a thread that is in the kernel it was told already, and heard of (`leave`).
+    if ends_at_once(record) {
+        return CONTINUE_SEARCH;
     }
-    CONTINUE_SEARCH
+    tell(record, context);
+    // SAFETY: the exception is the one this was given.
+    unsafe { pass_on(exception) }
+}
+
+/// Whether an error of the host's code ends the process without the system asking [`unhandled`]:
+/// one on a thread that is in the kernel.
+fn ends_at_once(record: &EXCEPTION_RECORD) -> bool {
+    is_error(record) && crate::start::entered_from() != 0
+}
+
+/// Has who had the unhandled exceptions before hear of this one, and gives its answer. It may
+/// wait there until somebody ends the process, so it hears after the last words.
+///
+/// # Safety
+///
+/// `exception` is as the system gives it to a filter.
+unsafe fn pass_on(exception: *const EXCEPTION_POINTERS) -> i32 {
+    let before = BEFORE.load(Ordering::Acquire);
+    // SAFETY: the word is null, which is `None`, or what the system gave as the filter it had.
+    let before =
+        unsafe { std::mem::transmute::<*mut c_void, LPTOP_LEVEL_EXCEPTION_FILTER>(before) };
+    match before {
+        // SAFETY: the caller's promise is passed on.
+        Some(before) => unsafe { before(exception) },
+        None => CONTINUE_SEARCH,
+    }
 }
 
 /// Whether an exception is an error of the host's own kind, and not a language's or a message.
@@ -250,8 +321,14 @@ fn leave(to: Option<u64>, record: &EXCEPTION_RECORD, context: &mut CONTEXT) -> i
             CONTINUE_EXECUTION
         }
         None => {
-            if is_error(record) && crate::start::entered_from() != 0 {
+            if ends_at_once(record) {
                 tell(record, context);
+                let exception = EXCEPTION_POINTERS {
+                    ExceptionRecord: std::ptr::from_ref(record).cast_mut(),
+                    ContextRecord: context,
+                };
+                // SAFETY: both live until this returns. The process ends whatever the answer is.
+                unsafe { pass_on(&exception) };
             }
             CONTINUE_SEARCH
         }

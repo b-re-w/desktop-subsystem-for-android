@@ -1,0 +1,26 @@
+[package]
+name = "dsa-host-kernel"
+version = "0.1.0"
+description = "Android's kernel as a program of the host, and the host process of each of Android's processes"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# The kernel's process: it runs Android's kernel and starts `dsa-process` for each of Android's
+# processes, which the service names with `--guest-program`.
+[[bin]]
+name = "dsa-kernel"
+path = "src/bin/dsa-kernel.rs"
+
+# The host process of one of Android's processes. On Linux it is built static
+# (`cargo rustc --bin dsa-process -- -C target-feature=+crt-static`).
+[[bin]]
+name = "dsa-process"
+path = "src/bin/dsa-process.rs"
+
+[dependencies]
+dsx-process.workspace = true
+
+[build-dependencies]
+dsa-exe-resources = { path = "../platform/windows/resources" }

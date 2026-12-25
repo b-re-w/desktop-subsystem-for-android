@@ -72,6 +72,7 @@ object Messages {
         update.setNonResizeable(task.nonResizeable)
         update.setForcedDensityAvailable(task.forcedDensityAvailable)
         update.setBelowTitleBar(task.belowTitleBar)
+        update.setUid(maxOf(0, task.uid))
         return Envelope.newBuilder().setTaskUpdated(update).build().toByteArray()
     }
 

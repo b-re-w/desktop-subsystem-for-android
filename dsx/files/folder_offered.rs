@@ -306,9 +306,10 @@ impl Offered {
     }
 
     /// Offers the folder at `path`, or every drive ([`super::EVERY_DRIVE`]), under the name the
-    /// guest mounts it by. A kernel that runs has it when this returns.
+    /// guest mounts it by. A kernel that runs has it when this returns. The folder itself is
+    /// looked at first when a file of it is asked for.
     pub fn add(&self, name: &str, path: &Path) -> Result<()> {
-        let own = Own::new(path)?;
+        let own = Own::unseen(path)?;
         let told = {
             let mut state = lock(&self.0);
             if state.shares.iter().any(|share| share.name == name) {
@@ -495,11 +496,8 @@ fn answer(own: &Own, request: &Request<'_>, file: Option<File>) -> Answer {
 impl Own {
     /// Fails when `file`, which was opened by `path`, is not in this folder.
     fn has(&self, file: &File, path: &str) -> std::result::Result<(), Errno> {
-        let place = match self {
-            Own::Folder(place) => place.clone(),
-            Own::Drives => self.below(path)?.ok_or(errno::EACCES)?.place,
-        };
-        place.check(file)
+        // The path stands at this folder, or at the drive it names.
+        self.below(path)?.ok_or(errno::EACCES)?.place.check(file)
     }
 }
 

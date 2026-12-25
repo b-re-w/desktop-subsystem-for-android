@@ -13,8 +13,9 @@ use dsa_host_core::android_api::conformance::RunningService;
 use dsa_host_core::compositor::FakeRenderer;
 use dsa_host_core::handshake::ControlHandshake;
 use dsa_host_core::host_api::{PerUser, UserAndroid};
-use dsa_host_core::session::{GuestLauncher, Session, SessionConfig, SessionState};
+use dsa_host_core::session::{Session, SessionConfig, SessionState};
 use dsa_host_core::tasks::AppInfo;
+use dsa_host_core::test_guest::TestGuest;
 use dsa_host_windows::compositor::hosts::HostLauncher;
 use dsa_host_windows::compositor::{Compositor, CompositorConfig};
 use dsa_host_windows::pipe::{NamedPipeConnector, NamedPipeListener};
@@ -49,7 +50,7 @@ fn changed() -> &'static dsa_host_core::queue::Bell {
 #[derive(Clone, Default)]
 struct Guest(Arc<Mutex<Option<BootSecret>>>);
 
-impl GuestLauncher for Guest {
+impl TestGuest for Guest {
     fn start(&mut self, secret: &BootSecret) -> Result<(), String> {
         *self.0.lock().unwrap() = Some(secret.clone());
         changed().ring();

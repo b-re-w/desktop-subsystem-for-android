@@ -46,7 +46,7 @@
 use super::{Change, Run, Runs, Source};
 use crate::book::{Book, Ordered};
 use crate::file::{map_at, protection};
-use crate::own::{map_fixed, move_pages, protect, unmap, Own};
+use crate::own::{map_fixed, move_pages, protect, small_pages, unmap, Own};
 use crate::{Access, PoolFile, PAGE};
 use std::borrow::Borrow;
 use std::io::{Error, ErrorKind, Result};
@@ -361,6 +361,8 @@ impl AddressSpace {
                 -1,
                 0,
             )?;
+            // The table and each book have addresses for the most they could hold.
+            small_pages(room.at + parts.files, parts.end - parts.files);
         }
         let part = |part: u64| (room.at + part) as *mut u8;
         let (owns, runs) = (own_capacity(room.pool_len), runs_capacity(room.pool_len));
@@ -432,12 +434,12 @@ impl AddressSpace {
 
     /// Where in this process the 4 bytes at `guest` are, when a page the process may write is
     /// mapped there and they are aligned: at `guest` itself.
-    pub fn word(&self, guest: u64) -> Option<*mut u32> {
+    pub fn word(&self, guest: u64, write: bool) -> Option<*mut u32> {
         if guest % 4 != 0 {
             return None;
         }
         let (_, run) = self.runs.holding(guest)?;
-        run.access.write.then_some(guest as *mut u32)
+        (!write || run.access.write).then_some(guest as *mut u32)
     }
 
     /// Where the page at `guest` is in what it comes from (the pool, or a file), and the access,
@@ -491,6 +493,7 @@ impl AddressSpace {
                     ..
                 } => self.put(guest, run(pages, Source::Own, at, access))?,
                 Change::Unmap { guest, pages } => self.take(guest, pages)?,
+                Change::ReadOnly { guest, pages } => self.read_only(guest, pages)?,
                 // The shelf has a place for each page of the pool, at the page's own byte: the
                 // kernel's process of this host says `own` is `at`.
                 Change::Bring { pages, at, .. } => self.bring(pages, at)?,
@@ -596,6 +599,35 @@ impl AddressSpace {
             self.runs.insert(start, run)?;
         }
         Ok(())
+    }
+
+    /// Has the process write nothing of what is mapped in `pages` pages from `guest`. Pages side by
+    /// side that may be used alike then take one call to the host, wherever they come from.
+    fn read_only(&mut self, guest: u64, pages: u64) -> Result<()> {
+        // SAFETY (both calls): the guest's addresses, where the pages are mapped, as the runs say.
+        let change = |(from, to, access): (u64, u64, Access)| unsafe {
+            protect(from, to - from, protection(access))
+        };
+        let mut together: Option<(u64, u64, Access)> = None;
+        let mut next = guest;
+        while let Some((start, run)) = self.runs.attached_from(guest, pages, next) {
+            next = start + run.pages * PAGE;
+            if !run.access.write {
+                continue;
+            }
+            let access = run.access.unwritten();
+            self.runs.forget_from(start, run.pages, start)?;
+            self.runs.insert(start, Run { access, ..run })?;
+            match &mut together {
+                Some((_, to, same)) if *to == start && *same == access => *to = next,
+                last => {
+                    if let Some(done) = last.replace((start, next, access)) {
+                        change(done)?;
+                    }
+                }
+            }
+        }
+        together.map_or(Ok(()), change)
     }
 
     /// Moves the process's own pages that were mapped at `from` (`was`), where `run` goes at

@@ -33,6 +33,10 @@ class AndroidSystemSettings(private val context: Context) : SystemSettingsPort {
 
     override fun setLocales(tags: List<String>) {
         val locales = LocaleList.forLanguageTags(tags.joinToString(","))
+        // The host gives the languages with the boot too, so most boots have them already.
+        // Settings.System.SYSTEM_LOCALES: not in the SDK, but any app may read it.
+        val now = Settings.System.getString(context.contentResolver, "system_locales")
+        if (now == locales.toLanguageTags()) return
         // com.android.internal.app.LocalePicker: not in the SDK; platform apps may call it.
         Class.forName("com.android.internal.app.LocalePicker")
             .getMethod("updateLocales", LocaleList::class.java)
@@ -60,6 +64,9 @@ class AndroidSystemSettings(private val context: Context) : SystemSettingsPort {
     }
 
     override fun setAccentColor(argb: Int, palette: Map<String, Int>) {
+        // Android keeps the overlay across restarts, and a change of it has every app load its
+        // resources again, so the colors that are there already are left alone.
+        if (showsColors(palette)) return
         val seed = "%06X".format(argb and 0xffffff)
         val theme = JSONObject()
             .put("android.theme.customization.system_palette", seed)
@@ -73,14 +80,18 @@ class AndroidSystemSettings(private val context: Context) : SystemSettingsPort {
         for ((name, color) in palette) {
             overlay.setResourceValue("android:color/$name", TypedValue.TYPE_INT_COLOR_ARGB8, color, null)
         }
-        val overlays = context.getSystemService(OverlayManager::class.java)
-        val register = OverlayManagerTransaction.newInstance()
-        register.registerFabricatedOverlay(overlay)
-        overlays.commit(register)
-        // Enabling an overlay of another package is not in the SDK; platform apps may call
-        // OverlayManagerTransaction.Builder for it. A UserHandle's hash is its user ID.
+        // The overlay manager service keeps an overlay for every app under the package that made
+        // it. The SDK's own transaction (OverlayManagerTransaction.newInstance) never reaches the
+        // service: it changes the resources of the calling app alone. So the transaction is made
+        // by OverlayManagerTransaction.Builder, which is not in the SDK; platform apps may call
+        // it. Registering and enabling are one transaction, so one never holds without the other.
+        FabricatedOverlay::class.java.getMethod("setOwningPackage", String::class.java)
+            .invoke(overlay, context.packageName)
         val builderClass = Class.forName("android.content.om.OverlayManagerTransaction\$Builder")
         val builder = builderClass.getConstructor().newInstance()
+        builderClass.getMethod("registerFabricatedOverlay", FabricatedOverlay::class.java)
+            .invoke(builder, overlay)
+        // A UserHandle's hash is its user ID.
         builderClass
             .getMethod(
                 "setEnabled",
@@ -89,8 +100,18 @@ class AndroidSystemSettings(private val context: Context) : SystemSettingsPort {
                 Int::class.javaPrimitiveType,
             )
             .invoke(builder, overlay.identifier, true, Process.myUserHandle().hashCode())
-        val enable = builderClass.getMethod("build").invoke(builder) as OverlayManagerTransaction
-        overlays.commit(enable)
+        val transaction = builderClass.getMethod("build").invoke(builder) as OverlayManagerTransaction
+        context.getSystemService(OverlayManager::class.java).commit(transaction)
+    }
+
+    /** Whether the framework's colors are the ones of [palette] now. */
+    private fun showsColors(palette: Map<String, Int>): Boolean {
+        val resources = context.resources
+        return palette.all { (name, color) ->
+            val id = resources.getIdentifier(name, "color", "android")
+            // A color this Android does not have cannot be overlaid either.
+            id == 0 || resources.getColor(id, null) == color
+        }
     }
 
     private companion object {

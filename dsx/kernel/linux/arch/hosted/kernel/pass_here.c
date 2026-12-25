@@ -46,6 +46,17 @@
 #define NO_TIME		6
 
 /*
+ * Whether the host's kernel takes `at` for an address of the program's. It fails with EFAULT for any
+ * other before it looks for memory, so nothing that is brought makes the call go on: a call that
+ * names one is over. ARM64's kernel refuses an address with a tag too, where the thread did not ask
+ * for those, although there is memory behind it.
+ */
+static bool of_program(unsigned long at, unsigned long length)
+{
+	return access_ok((const void __user *)at, length);
+}
+
+/*
  * Brings the memory of the process from `at` on, `length` bytes, so that the host's kernel can use
  * it in the way `access` says for the thread. False when the process has none to use so.
  */
@@ -53,6 +64,8 @@ bool hosted_pass_bring(unsigned long at, unsigned long length, unsigned int acce
 {
 	unsigned long page = at & PAGE_MASK;
 
+	if (!of_program(at, length))
+		return false;
 	for (;;) {
 		if (!length || hosted_user_fault(max(at, page), access, false))
 			return !length;
@@ -63,18 +76,40 @@ bool hosted_pass_bring(unsigned long at, unsigned long length, unsigned int acce
 	}
 }
 
-/* Brings the words of `count` entries at `list`, as futex_waitv has them, and the entries. */
-static bool bring_list(const struct futex_waitv __user *list, unsigned int count)
+/*
+ * Brings what the host's kernel uses of a word of the newer calls, whose flags are `flags`: the word
+ * where the call reads it (`read`), for otherwise its address is all that counts, and the number of
+ * its node behind it, which the host writes where the program left that to it.
+ */
+static bool bring_word(unsigned long word, unsigned int flags, bool read)
+{
+	unsigned long node = word + sizeof(u32);
+	u32 number;
+
+	if (!(flags & FUTEX2_NUMA))
+		return read ? hosted_pass_bring(word, sizeof(u32), HOSTED_ACCESS_READ) :
+			      of_program(word, sizeof(u32));
+	return hosted_pass_bring(word, 2 * sizeof(u32), HOSTED_ACCESS_READ) &&
+	       !get_user(number, (const u32 __user *)node) &&
+	       (number != (u32)FUTEX_NO_NODE ||
+		hosted_pass_bring(node, sizeof(u32), HOSTED_ACCESS_WRITE));
+}
+
+/*
+ * Brings the `count` entries at `list`, as futex_waitv has them, and their words, of which the call
+ * reads the first `read`.
+ */
+static bool bring_list(const struct futex_waitv __user *list, unsigned int count, unsigned int read)
 {
 	unsigned int at;
 
 	if (!hosted_pass_bring((unsigned long)list, count * sizeof(*list), HOSTED_ACCESS_READ))
 		return false;
 	for (at = 0; at < count; at++) {
-		u64 word;
+		struct futex_waitv entry;
 
-		if (get_user(word, &list[at].uaddr) ||
-		    !hosted_pass_bring(word, sizeof(u32), HOSTED_ACCESS_READ))
+		if (copy_from_user(&entry, &list[at], sizeof(entry)) ||
+		    !bring_word(entry.uaddr, entry.flags, at < read))
 			return false;
 	}
 	return true;
@@ -82,7 +117,10 @@ static bool bring_list(const struct futex_waitv __user *list, unsigned int count
 
 /*
  * Brings the memory the thread's call `number` with `arg` uses, which the host's kernel did not
- * find. False when the process does not have it: the call fails with EFAULT then.
+ * find. False when the process does not have it, or when an address the call names is none of the
+ * program's: the call fails with EFAULT then. So it says true only when the call can go on, but for
+ * what another thread takes away meanwhile. That the memory is there already says nothing: another
+ * thread may have brought it since the host looked.
  */
 static bool bring(unsigned long number, const unsigned long *arg)
 {
@@ -92,19 +130,24 @@ static bool bring(unsigned long number, const unsigned long *arg)
 	case __NR_futex:
 		switch (arg[1] & FUTEX_CMD_MASK) {
 		case FUTEX_WAKE_OP:
-			return hosted_pass_bring(arg[4], word, HOSTED_ACCESS_WRITE);
+			return of_program(arg[0], word) &&
+			       hosted_pass_bring(arg[4], word, HOSTED_ACCESS_WRITE);
+		case FUTEX_CMP_REQUEUE:
+			return of_program(arg[4], word) &&
+			       hosted_pass_bring(arg[0], word, HOSTED_ACCESS_READ);
 		case FUTEX_WAIT:
 		case FUTEX_WAIT_BITSET:
-		case FUTEX_CMP_REQUEUE:
 			return hosted_pass_bring(arg[0], word, HOSTED_ACCESS_READ);
 		}
 		return false;
 	case __NR_futex_wait:
-		return hosted_pass_bring(arg[0], word, HOSTED_ACCESS_READ);
+		return bring_word(arg[0], arg[3], true);
+	case __NR_futex_wake:
+		return (arg[3] & FUTEX2_NUMA) && bring_word(arg[0], arg[3], false);
 	case __NR_futex_waitv:
-		return bring_list((const struct futex_waitv __user *)arg[0], arg[1]);
+		return bring_list((const struct futex_waitv __user *)arg[0], arg[1], arg[1]);
 	case __NR_futex_requeue:
-		return bring_list((const struct futex_waitv __user *)arg[0], 2);
+		return bring_list((const struct futex_waitv __user *)arg[0], 2, 1);
 	case __NR_getcpu:
 		return (!arg[0] || hosted_pass_bring(arg[0], word, HOSTED_ACCESS_WRITE)) &&
 		       (!arg[1] || hosted_pass_bring(arg[1], word, HOSTED_ACCESS_WRITE));

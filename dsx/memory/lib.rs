@@ -22,6 +22,8 @@
 //! - [`pool`]: the pool, and a process's view of it.
 //! - `attach`: what a compartment must be able to do to take an address space's changes, on
 //!   every host.
+//! - [`refusal`]: whether the host has more memory to give.
+//! - [`table`]: a table of the kernel's process that holds memory only where it is in use.
 //! - [`space`]: an address space, the changes the kernel sends for it, and what a compartment
 //!   must be able to do to take them.
 
@@ -43,6 +45,9 @@ mod fixed;
 pub mod gather;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod groups;
+#[cfg_attr(windows, path = "held.mingw.rs")]
+#[cfg_attr(unix, path = "held.posix.rs")]
+mod held;
 pub mod host_facts;
 #[cfg(windows)]
 #[path = "lent.mingw.rs"]
@@ -56,14 +61,17 @@ mod own;
 pub mod peer;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod pool;
+pub mod refusal;
 pub mod slots;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod space;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+pub mod table;
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod window;
 
 pub use access::Access;
-pub use attach::{Attach, Memory};
+pub use attach::{Attach, Memory, Step};
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub use changes::{Changes, Taken};
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]

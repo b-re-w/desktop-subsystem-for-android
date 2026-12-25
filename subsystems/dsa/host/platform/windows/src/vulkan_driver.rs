@@ -505,6 +505,16 @@ fn choose(setting: VulkanDriverSetting, found: &Found, request: &GpuRequest) -> 
 /// before).
 pub const DRIVERS_SELECT: &str = "VK_LOADER_DRIVERS_SELECT";
 
+/// The Vulkan loader's filter that leaves out the layers it names (the same loaders as
+/// [`DRIVERS_SELECT`]).
+pub const LAYERS_DISABLE: &str = "VK_LOADER_LAYERS_DISABLE";
+
+/// The [`LAYERS_DISABLE`] value for the layers no program asked for. A display driver may
+/// register such layers beside its Vulkan driver, for every Vulkan program and every GPU, and
+/// [`DRIVERS_SELECT`] does not cover them: NVIDIA's are in its OpenGL driver, which they
+/// brought into a renderer that draws on another GPU.
+pub const IMPLICIT_LAYERS: &str = "~implicit~";
+
 /// The [`DRIVERS_SELECT`] value that keeps only the driver manifests `manifests` (paths or file
 /// names): their file names, each once, comma-separated. `None` when there is none.
 pub fn drivers_select(manifests: &[String]) -> Option<String> {
@@ -540,11 +550,46 @@ pub fn narrowed_look_serves(found: &Found, luid: Luid) -> bool {
             .any(|device| device.is_native() && device.luid == Some(luid))
 }
 
+/// What a look with the loader kept to `select` says in the log. An elevated process's loader
+/// and one older than the filter list every driver all the same; the devices they list from
+/// another driver than that of the GPU `luid` tell.
+pub fn narrowed_note(found: &Found, select: &str, luid: Luid) -> String {
+    let own = (found.devices.iter())
+        .find(|device| device.is_native() && device.luid == Some(luid))
+        .and_then(|device| device.driver_id);
+    // Another GPU of the same maker comes with the same driver.
+    let others: Vec<String> = (found.devices.iter())
+        .filter(|device| !device.is_native() || device.driver_id != own)
+        .map(VulkanDevice::describe)
+        .collect();
+    if others.is_empty() && !found.elevated {
+        return format!(
+            "the renderer loads only the Vulkan driver of the GPU it renders on ({select}); \
+             no other GPU's driver is loaded"
+        );
+    }
+    let why = if found.elevated {
+        "this process runs elevated (as an administrator), so the Vulkan loader ignores the \
+         filter; run DSA without administrator rights"
+    } else {
+        "the Vulkan loader does not follow the filter"
+    };
+    let others = if others.is_empty() {
+        String::new()
+    } else {
+        format!(", and it lists {} besides", others.join(", "))
+    };
+    format!(
+        "the renderer asks for only the Vulkan driver of the GPU it renders on ({select}), but \
+         other drivers may be loaded: {why}{others}"
+    )
+}
+
 /// Keeps gfxstream's loader to the drivers `select` names (the GPU's own, as a narrowed look
-/// found it), so no other GPU's driver is loaded into the renderer: on a computer with two
-/// GPUs, the one it does not render on kept its driver's data in the renderer's memory and
-/// could be woken. Only a native plan is kept so, and never one whose environment already
-/// names the drivers. Returns whether it was.
+/// found it) and to no layer that nothing asked for, so no other GPU's driver is loaded into
+/// the renderer: on a computer with two GPUs, the one it does not render on kept its driver's
+/// data in the renderer's memory and could be woken. Only a native plan is kept so, and never
+/// one whose environment already names the drivers. Returns whether it was.
 pub fn keep_only(plan: &mut DriverPlan, select: &str) -> bool {
     if plan.outcome != DriverOutcome::Native
         || select.is_empty()
@@ -557,6 +602,8 @@ pub fn keep_only(plan: &mut DriverPlan, select: &str) -> bool {
     }
     plan.env
         .push((DRIVERS_SELECT.to_string(), select.to_string()));
+    plan.env
+        .push((LAYERS_DISABLE.to_string(), IMPLICIT_LAYERS.to_string()));
     true
 }
 
@@ -673,7 +720,8 @@ mod probe {
 
     use super::{
         drivers_select, find_pack_manifest, narrowed_look_serves, pack_loader, Found, PackIcd,
-        VulkanDevice, VulkanDriverSetting, DRIVERS_SELECT, PACK_FAMILY,
+        VulkanDevice, VulkanDriverSetting, DRIVERS_SELECT, IMPLICIT_LAYERS, LAYERS_DISABLE,
+        PACK_FAMILY,
     };
     use crate::render_gpu::{GpuRequest, Luid};
 
@@ -1242,11 +1290,17 @@ mod probe {
 
     /// [`look`] with the pack as found (`None` when it is not installed).
     pub fn look_with(pack: Option<(PathBuf, Option<PackIcd>)>) -> Found {
-        look_and_keep(pack).0
+        look_and_keep(pack, true).0
     }
 
-    /// [`look_with`], and the drivers the loader found itself, still loaded.
-    fn look_and_keep(pack: Option<(PathBuf, Option<PackIcd>)>) -> (Found, Option<KeptDrivers>) {
+    /// [`look_with`], and the drivers the loader found itself, still loaded. Without
+    /// `add_dozen` the pack's Dozen is not added when the loader did not find it: it would
+    /// make a Direct3D 12 device on every adapter, each with that adapter's own driver, and
+    /// on Windows' software one.
+    fn look_and_keep(
+        pack: Option<(PathBuf, Option<PackIcd>)>,
+        add_dozen: bool,
+    ) -> (Found, Option<KeptDrivers>) {
         let (root, manifest) = match pack {
             Some((root, manifest)) => (Some(root), manifest),
             None => (None, None),
@@ -1266,7 +1320,7 @@ mod probe {
         // Drivers the environment names already are all the loader lists; nothing is added.
         // An elevated process's loader ignores VK_ADD_DRIVER_FILES too, so the pack's Dozen
         // cannot be added for the look either: the loader lists only what it finds itself.
-        let manifest = if found.driver_override.is_some() || found.elevated {
+        let manifest = if !add_dozen || found.driver_override.is_some() || found.elevated {
             None
         } else {
             manifest
@@ -1475,8 +1529,10 @@ mod probe {
     /// that GPU's display driver registers are found ([`adapter_driver_manifests`]), and when a
     /// look with only those finds a native device on that GPU, the look stands, and the filter
     /// that made it is returned for gfxstream's loader too ([`super::keep_only`]). Then no
-    /// other GPU's driver is ever loaded into the renderer, not even for the look. Otherwise,
-    /// and for the `dozen` setting, every driver is looked at, as before.
+    /// other GPU's driver is ever loaded into the renderer, not even for the look, and neither
+    /// is Dozen, which nothing would use. Otherwise, and for the `dozen` setting, every driver
+    /// is looked at. An elevated process's loader ignores the filter and loads them all the
+    /// same ([`super::narrowed_note`] says so).
     ///
     /// The drivers come back still loaded. Whoever makes an instance next keeps them until it
     /// has, so that they do not start a second time.
@@ -1488,15 +1544,18 @@ mod probe {
         if setting != VulkanDriverSetting::Dozen {
             if let GpuRequest::Luid(luid) = request {
                 if let Some(select) = drivers_select(&adapter_driver_manifests(*luid)) {
-                    let (narrowed, kept) =
-                        with_variable(DRIVERS_SELECT, &select, || look_and_keep(pack.clone()));
+                    let (narrowed, kept) = with_variable(DRIVERS_SELECT, &select, || {
+                        with_variable(LAYERS_DISABLE, IMPLICIT_LAYERS, || {
+                            look_and_keep(pack.clone(), false)
+                        })
+                    });
                     if narrowed_look_serves(&narrowed, *luid) {
                         return (narrowed, Some(select), kept);
                     }
                 }
             }
         }
-        let (found, kept) = look_and_keep(pack);
+        let (found, kept) = look_and_keep(pack, true);
         (found, None, kept)
     }
 }
@@ -1644,6 +1703,8 @@ mod tests {
         let reason = native_plan.reason.clone();
         assert!(keep_only(&mut native_plan, "igvk64.json"));
         assert_eq!(env_of(&native_plan, DRIVERS_SELECT), Some("igvk64.json"));
+        // Nor the layers another GPU's driver registers for every Vulkan program.
+        assert_eq!(env_of(&native_plan, LAYERS_DISABLE), Some("~implicit~"));
         // The reason the user is shown stays as it was.
         assert_eq!(native_plan.reason, reason);
         assert_eq!(native_plan.outcome, DriverOutcome::Native);
@@ -1660,6 +1721,70 @@ mod tests {
         named.env = vec![("VK_DRIVER_FILES".into(), r"C:\Pack\dzn_icd.json".into())];
         assert!(!keep_only(&mut named, "igvk64.json"));
         assert_eq!(env_of(&named, DRIVERS_SELECT), None);
+    }
+
+    #[test]
+    fn nfr1_the_log_says_no_other_driver_is_loaded_only_when_none_is() {
+        let arc = native("Intel(R) Arc(TM) Graphics", ARC, DEVICE_TYPE_INTEGRATED);
+        let kept = Found {
+            devices: vec![arc.clone()],
+            ..Found::default()
+        };
+        let note = narrowed_note(&kept, "igvk64.json", ARC);
+        assert!(note.contains("no other GPU's driver is loaded"), "{note}");
+
+        // An elevated process: the loader ignores the filter, even when nothing else shows.
+        let elevated = Found {
+            elevated: true,
+            ..kept.clone()
+        };
+        let note = narrowed_note(&elevated, "igvk64.json", ARC);
+        assert!(!note.contains("no other GPU's driver"), "{note}");
+        assert!(note.contains("administrator"), "{note}");
+
+        // What a loader that ignores the filter lists besides is named.
+        let nvidia = VulkanDevice {
+            driver_id: Some(4),
+            ..native("NVIDIA GeForce RTX 5070", RTX, 2)
+        };
+        for other in [
+            nvidia,
+            dozen("Intel(R) Arc(TM) Graphics", ARC, DEVICE_TYPE_INTEGRATED),
+        ] {
+            let name = other.name.clone();
+            let ignored = Found {
+                devices: vec![arc.clone(), other],
+                ..Found::default()
+            };
+            let note = narrowed_note(&ignored, "igvk64.json", ARC);
+            assert!(!note.contains("no other GPU's driver"), "{note}");
+            assert!(note.contains(&name), "{note}");
+        }
+    }
+
+    /// On a computer whose GPU has a native driver, the look the renderer makes lists the
+    /// devices of that driver and nothing else.
+    #[cfg(windows)]
+    #[test]
+    fn nfr1_the_renderers_look_lists_only_its_gpu() {
+        if runs_elevated() {
+            return;
+        }
+        let gpus = look().devices;
+        for gpu in gpus.iter().filter(|device| device.is_native()) {
+            let Some(luid) = gpu.luid else { continue };
+            let (found, select, _kept) =
+                look_for(VulkanDriverSetting::Auto, &GpuRequest::Luid(luid));
+            if select.is_none() {
+                continue;
+            }
+            assert!(
+                (found.devices.iter())
+                    .all(|device| device.is_native() && device.driver_id == gpu.driver_id),
+                "{:?}",
+                found.devices
+            );
+        }
     }
 
     #[test]

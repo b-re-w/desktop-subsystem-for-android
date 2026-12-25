@@ -1,0 +1,1021 @@
+// SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
+/*
+ * Android's checkpoint of /data after an update, as the first program's thirty-ninth check has it: the
+ * ext4 of /data on dm-bow, and hosted_data over it, whose files hold their bytes in files of the host.
+ *
+ * init.S runs it with /data mounted, and finds it mounted again after. It makes files, lays dm-bow under
+ * the ext4 as Android's fs_mgr does, and has it begin as vold does. Then it changes what files hold in
+ * each way there is: pages written whole and in part, also at the end of a file; a page written in memory;
+ * a hole and a range of zeros; a file cut and longer again; room asked for; a file removed; one another
+ * file is renamed onto; and files made since. Each is as it is written while the checkpoint lasts.
+ *
+ *  1. The start fails: the ext4 gets back what dm-bow kept, as vold gives it back, and every file holds
+ *     what it held before.
+ *  2. The same, as the kernel ended while it kept something: a part of an entry is at the end.
+ *  3. The same, as the kernel ended while things went back: what was kept is there, and what the files
+ *     hold is something else. A second time gives the same files.
+ *  4. The update is committed: the files hold what was written, and nothing is kept any more.
+ *  5. The same, as the kernel ended before it was told: what was kept is there, and the ext4 has the
+ *     checkpoint's mark.
+ *
+ * Given a word after its own name, it is on a volume of the host that has little left for the guest, and
+ * first checks that what a file lets go of can be written again at once, though the host has it back only
+ * once the ext4's disk has that: a large file is removed and another one written, again and again, and
+ * the same with files that are cut while another process writes to one of them. No write is refused, none
+ * waits for ever, and what was written is there. Before that, a file that was never synced is cut: it
+ * counts for no more than what is left of it, and what it is given later is counted anew.
+ *
+ * Then it takes all of it while the checkpoint lasts. A change of what a file holds is told that there is
+ * no room then, and is not made; a file is removed all the same, and everything goes back.
+ *
+ * It uses no library (cost.c says how it is built). It ends with status 7, or says the line of this file
+ * that failed and ends with 1. A kernel without dm-bow has nothing to check: it says nothing then.
+ */
+
+typedef unsigned long word;
+typedef unsigned int half;
+
+#define PAGE 4096UL
+#define ANSWER 7
+#define AT_CWD (-100)
+#define READ_WRITE 2
+#define MADE 0100
+#define EMPTIED 01000
+#define ENOENT 2
+#define EFAULT 14
+#define EBUSY 16
+#define EINVAL 22
+#define ENOSPC 28
+#define DISK 0060600
+#define DEVICE 0020600
+#define DATA_DISK 0x10302	/* 259:2 */
+#define DM_CONTROL 0xaec	/* 10:236 */
+#define PUNCH_HOLE 3		/* and FALLOC_FL_KEEP_SIZE */
+#define ZERO_RANGE 17		/* the same */
+#define REMOUNT 32
+#define BLKGETSIZE64 0x80081272
+#define FITRIM 0xc0185879
+#define DM_DEV_CREATE 0xc138fd03
+#define DM_DEV_REMOVE 0xc138fd04
+#define DM_DEV_RESUME 0xc138fd06	/* DM_DEV_SUSPEND, without the flag to suspend */
+#define DM_TABLE_LOAD 0xc138fd09
+#define BOW_MAGIC 0x00574f42
+#define SIGKILL 9
+#define SIGCHLD 17
+
+#if defined(__x86_64__)
+
+enum { READ = 0, WRITE = 1, CLOSE = 3, LSEEK = 8, MMAP = 9, MUNMAP = 11, IOCTL = 16, PREAD = 17,
+       PWRITE = 18, MSYNC = 26, FSYNC = 74, FTRUNCATE = 77, FSTAT = 5, SYNC = 162, MOUNT = 165, UMOUNT = 166,
+       EXIT_ALL = 231, OPENAT = 257, MKDIRAT = 258, MKNODAT = 259, UNLINKAT = 263, FALLOCATE = 285,
+       RENAMEAT = 316, STATFS = 137, CLONE = 56, WAIT = 61, KILL = 62 };
+
+static long call(long number, long a, long b, long c, long d, long e, long f)
+{
+	register long r10 __asm__("r10") = d;
+	register long r8 __asm__("r8") = e;
+	register long r9 __asm__("r9") = f;
+	long result;
+
+	__asm__ volatile("syscall" : "=a" (result)
+			 : "a" (number), "D" (a), "S" (b), "d" (c), "r" (r10), "r" (r8), "r" (r9)
+			 : "rcx", "r11", "memory");
+	return result;
+}
+
+__asm__(
+"	.text\n"
+"	.globl _start\n"
+"_start:	xorl %ebp, %ebp\n"
+"	movq %rsp, %rdi\n"
+"	andq $-16, %rsp\n"
+"	call begin\n"
+"	ud2\n");
+
+#elif defined(__aarch64__)
+
+enum { MKNODAT = 33, MKDIRAT = 34, UNLINKAT = 35, IOCTL = 29, UMOUNT = 39, MOUNT = 40, FTRUNCATE = 46,
+       FALLOCATE = 47, OPENAT = 56, CLOSE = 57, LSEEK = 62, READ = 63, WRITE = 64, PREAD = 67,
+       PWRITE = 68, SYNC = 81, FSYNC = 82, FSTAT = 80, EXIT_ALL = 94, MUNMAP = 215, MMAP = 222, MSYNC = 227,
+       RENAMEAT = 276, STATFS = 43, CLONE = 220, WAIT = 260, KILL = 129 };
+
+static long call(long number, long a, long b, long c, long d, long e, long f)
+{
+	register long x8 __asm__("x8") = number;
+	register long x0 __asm__("x0") = a;
+	register long x1 __asm__("x1") = b;
+	register long x2 __asm__("x2") = c;
+	register long x3 __asm__("x3") = d;
+	register long x4 __asm__("x4") = e;
+	register long x5 __asm__("x5") = f;
+
+	__asm__ volatile("svc #0" : "+r" (x0)
+			 : "r" (x8), "r" (x1), "r" (x2), "r" (x3), "r" (x4), "r" (x5) : "memory");
+	return x0;
+}
+
+__asm__(
+"	.text\n"
+"	.globl _start\n"
+"_start:	mov x29, #0\n"
+"	mov x0, sp\n"
+"	bl begin\n"
+"	brk #1\n");
+
+#else
+#error "this processor has no calls here"
+#endif
+
+/* The compiler may make calls of these for loops and copies, library or not. */
+void *memset(void *to, int value, word length);
+void *memcpy(void *to, const void *from, word length);
+void *memset(void *to, int value, word length)
+{
+	volatile char *at = to;
+
+	while (length--)
+		*at++ = (char)value;
+	return to;
+}
+void *memcpy(void *to, const void *from, word length)
+{
+	volatile char *at = to;
+	const char *of = from;
+
+	while (length--)
+		*at++ = *of++;
+	return to;
+}
+
+/* -------- what is said -------- */
+
+static void leave(long status)
+{
+	for (;;)
+		call(EXIT_ALL, status, 0, 0, 0, 0, 0);
+}
+
+static void say(const char *text)
+{
+	word length = 0;
+
+	while (text[length])
+		length++;
+	call(WRITE, 1, (long)text, (long)length, 0, 0, 0);
+}
+
+static void put_number(char *to, word number)
+{
+	char digits[20];
+	word count = 0;
+
+	do
+		digits[count++] = (char)('0' + number % 10);
+	while (number /= 10);
+	while (count)
+		*to++ = digits[--count];
+	*to = 0;
+}
+
+static void say_number(const char *before, word number)
+{
+	char digits[24];
+
+	put_number(digits, number);
+	say(before);
+	say(digits);
+}
+
+static long must(long result, long line)
+{
+	char number[24];
+
+	if (result >= 0 || result < -4095)
+		return result;
+	say("checkpoint: failed at line ");
+	put_number(number, (word)line);
+	say(number);
+	say(", error ");
+	put_number(number, (word)-result);
+	say(number);
+	say("\n");
+	leave(1);
+	return result;
+}
+
+#define MUST(result) must((long)(result), __LINE__)
+#define CHECK(right) must((right) ? 0 : -1, __LINE__)
+
+/* -------- files -------- */
+
+/* The name each file that is open was opened by, for what is said of it. */
+#define OPENED 32
+static const char *opened[OPENED];
+
+static long open_file(const char *path, long flags)
+{
+	long file = call(OPENAT, AT_CWD, (long)path, flags, 0600, 0, 0);
+
+	if (file >= 0 && file < OPENED)
+		opened[file] = path;
+	return file;
+}
+
+static void close_file(long file)
+{
+	call(CLOSE, file, 0, 0, 0, 0, 0);
+}
+
+static long remove(const char *path)
+{
+	return call(UNLINKAT, AT_CWD, (long)path, 0, 0, 0, 0);
+}
+
+static int there(const char *path)
+{
+	long file = open_file(path, 0);
+
+	if (file == -ENOENT)
+		return 0;
+	close_file(MUST(file));
+	return 1;
+}
+
+/* The files that are there before the checkpoint, and how long each is then. */
+enum { WHOLE, PART, MAPPED, HOLE, CUT, ADDED, ROOM, SPARSE, GONE, UNDER, FILES };
+
+static const char *const names[FILES] = {
+	"/data/cp-whole", "/data/cp-part", "/data/cp-mapped", "/data/cp-hole", "/data/cp-cut",
+	"/data/cp-added", "/data/cp-room", "/data/cp-sparse", "/data/cp-gone", "/data/cp-under",
+};
+static const word lengths[FILES] = {
+	40 * PAGE, 3 * PAGE, 4 * PAGE, 20 * PAGE, 10 * PAGE, PAGE + 904, 2 * PAGE, 10 * PAGE, 8 * PAGE,
+	9 * PAGE,
+};
+
+/* Files that are made during it: one stays, one is removed again, one takes a name another file has. */
+#define NEW "/data/cp-new"
+#define SHORT "/data/cp-short"
+#define FILL "/data/cp-fill"
+#define KEPT "/host/contents/checkpoint"
+/* More than the host's volume has left for the guest, where there is little. */
+#define FILL_MOST (256UL << 20)
+
+static char bytes[40 * PAGE] __attribute__((aligned(4096)));
+/* What was kept, to have it there again. */
+static char kept[1024 * PAGE] __attribute__((aligned(4096)));
+static word kept_length;
+
+/* What byte `at` of the file `of` is before the checkpoint, never 0, and what a change makes of one. */
+static char before(word of, word at)
+{
+	return of == SPARSE ? 0 : (char)(1 + (of * 31 + at * 7 + at / PAGE * 13) % 120);
+}
+#define CHANGED ((char)0xc5)
+
+/* Writes all of it, or says what was done of it, where, and in which file. */
+static void write_at(long file, word at, word length)
+{
+	long put = call(PWRITE, file, (long)bytes, (long)length, (long)at, 0, 0);
+
+	if (put == (long)length)
+		return;
+	say("checkpoint: a write to ");
+	say(file >= 0 && file < OPENED && opened[file] ? opened[file] : "a file that is not open");
+	say_number(" at byte ", at);
+	say_number(" of bytes ", length);
+	say_number(put < 0 ? " had the error " : " did only ", (word)(put < 0 ? -put : put));
+	say("\n");
+	CHECK(0);
+}
+
+static void write_changed(long file, word at, word length)
+{
+	memset(bytes, CHANGED, length);
+	write_at(file, at, length);
+}
+
+/* Closes `file` once it is on the disk. */
+static void done_with(long file)
+{
+	MUST(call(FSYNC, file, 0, 0, 0, 0, 0));
+	close_file(file);
+}
+
+static void make_files(void)
+{
+	word of, at;
+
+	for (of = 0; of < FILES; of++) {
+		long file = MUST(open_file(names[of], READ_WRITE | MADE | EMPTIED));
+
+		if (of == SPARSE) {
+			MUST(call(FTRUNCATE, file, (long)lengths[of], 0, 0, 0, 0));
+		} else {
+			for (at = 0; at < lengths[of]; at++)
+				bytes[at] = before(of, at);
+			write_at(file, 0, lengths[of]);
+		}
+		done_with(file);
+	}
+}
+
+/* Whether the file `of` holds what it held before the checkpoint, and nothing else. */
+static int as_before(word of)
+{
+	long file = MUST(open_file(names[of], 0));
+	word at, length = (word)MUST(call(PREAD, file, (long)bytes, sizeof(bytes), 0, 0, 0));
+	int right = length == lengths[of] &&
+		    call(LSEEK, file, 0, 2, 0, 0, 0) == (long)lengths[of];
+
+	for (at = 0; right && at < length; at++)
+		right = bytes[at] == before(of, at);
+	close_file(file);
+	return right;
+}
+
+/* Whether the bytes from `from` up to `to` of the file `of` are changed, zeros, or as before. */
+enum { TO_CHANGED, TO_ZEROS, TO_BEFORE };
+static int are(word of, word from, word to, int what)
+{
+	long file = MUST(open_file(names[of], 0));
+	int right = call(PREAD, file, (long)bytes, (long)(to - from), (long)from, 0, 0) ==
+		    (long)(to - from);
+	word at;
+
+	for (at = from; right && at < to; at++)
+		right = bytes[at - from] == (what == TO_CHANGED ? CHANGED :
+					     what == TO_ZEROS ? 0 : before(of, at));
+	close_file(file);
+	return right;
+}
+
+/* Every way in which what a file holds changes. */
+static void change_files(void)
+{
+	char *page;
+	long file;
+
+	file = MUST(open_file(names[WHOLE], READ_WRITE));
+	write_changed(file, 3 * PAGE, 18 * PAGE);
+	/* Once more, and beside it: what was is not what it is now. */
+	write_changed(file, 2 * PAGE, 4 * PAGE);
+	done_with(file);
+	file = MUST(open_file(names[PART], READ_WRITE));
+	write_changed(file, PAGE + 904, 10);
+	done_with(file);
+	file = MUST(open_file(names[MAPPED], READ_WRITE));
+	page = (char *)MUST(call(MMAP, 0, PAGE, 3, 1, file, 2 * PAGE));
+	memset(page, CHANGED, 100);
+	MUST(call(MSYNC, (long)page, PAGE, 4, 0, 0, 0));
+	MUST(call(MUNMAP, (long)page, PAGE, 0, 0, 0, 0));
+	done_with(file);
+	file = MUST(open_file(names[HOLE], READ_WRITE));
+	MUST(call(FALLOCATE, file, PUNCH_HOLE, PAGE + 100, 9 * PAGE, 0, 0));
+	MUST(call(FALLOCATE, file, ZERO_RANGE, 14 * PAGE, 2 * PAGE, 0, 0));
+	done_with(file);
+	file = MUST(open_file(names[CUT], READ_WRITE));
+	MUST(call(FTRUNCATE, file, PAGE + 200, 0, 0, 0, 0));
+	MUST(call(FSYNC, file, 0, 0, 0, 0, 0));
+	/* The host's file is let go of in the background, once the ext4's disk has the length. */
+	call(SYNC, 0, 0, 0, 0, 0, 0);
+	write_changed(file, 8 * PAGE, PAGE);
+	done_with(file);
+	file = MUST(open_file(names[ADDED], READ_WRITE));
+	write_changed(file, lengths[ADDED], 3 * PAGE);
+	done_with(file);
+	file = MUST(open_file(names[ROOM], READ_WRITE));
+	MUST(call(FALLOCATE, file, 0, 0, 10 * PAGE, 0, 0));
+	write_changed(file, 5 * PAGE, PAGE);
+	done_with(file);
+	file = MUST(open_file(names[SPARSE], READ_WRITE));
+	write_changed(file, 5 * PAGE, PAGE);
+	done_with(file);
+
+	MUST(remove(names[GONE]));
+	call(SYNC, 0, 0, 0, 0, 0, 0);
+	file = MUST(open_file(SHORT, READ_WRITE | MADE | EMPTIED));
+	write_changed(file, 0, 6 * PAGE);
+	done_with(file);
+	MUST(remove(SHORT));
+	call(SYNC, 0, 0, 0, 0, 0, 0);
+	/* It may have the number of the one before, whose number that of a file before it. */
+	file = MUST(open_file(NEW, READ_WRITE | MADE | EMPTIED));
+	write_changed(file, 0, 10 * PAGE);
+	done_with(file);
+	file = MUST(open_file("/data/cp-over", READ_WRITE | MADE | EMPTIED));
+	write_changed(file, 0, 2 * PAGE);
+	done_with(file);
+	MUST(call(RENAMEAT, AT_CWD, (long)"/data/cp-over", AT_CWD, (long)names[UNDER], 0, 0));
+	call(SYNC, 0, 0, 0, 0, 0, 0);
+}
+
+static void check_changed(void)
+{
+	CHECK(are(WHOLE, 0, 2 * PAGE, TO_BEFORE));
+	CHECK(are(WHOLE, 2 * PAGE, 21 * PAGE, TO_CHANGED));
+	CHECK(are(WHOLE, 21 * PAGE, 40 * PAGE, TO_BEFORE));
+	CHECK(are(PART, 0, PAGE + 904, TO_BEFORE));
+	CHECK(are(PART, PAGE + 904, PAGE + 914, TO_CHANGED));
+	CHECK(are(PART, PAGE + 914, 3 * PAGE, TO_BEFORE));
+	CHECK(are(MAPPED, 2 * PAGE, 2 * PAGE + 100, TO_CHANGED));
+	CHECK(are(MAPPED, 2 * PAGE + 100, 4 * PAGE, TO_BEFORE));
+	CHECK(are(HOLE, 0, PAGE + 100, TO_BEFORE));
+	CHECK(are(HOLE, PAGE + 100, 10 * PAGE + 100, TO_ZEROS));
+	CHECK(are(HOLE, 10 * PAGE + 100, 14 * PAGE, TO_BEFORE));
+	CHECK(are(HOLE, 14 * PAGE, 16 * PAGE, TO_ZEROS));
+	CHECK(are(CUT, 0, PAGE + 200, TO_BEFORE));
+	CHECK(are(CUT, PAGE + 200, 8 * PAGE, TO_ZEROS));
+	CHECK(are(CUT, 8 * PAGE, 9 * PAGE, TO_CHANGED));
+	CHECK(are(ADDED, 0, lengths[ADDED], TO_BEFORE));
+	CHECK(are(ADDED, lengths[ADDED], lengths[ADDED] + 3 * PAGE, TO_CHANGED));
+	CHECK(are(ROOM, 0, 2 * PAGE, TO_BEFORE));
+	CHECK(are(ROOM, 2 * PAGE, 5 * PAGE, TO_ZEROS));
+	CHECK(are(ROOM, 5 * PAGE, 6 * PAGE, TO_CHANGED));
+	CHECK(are(SPARSE, 0, 5 * PAGE, TO_ZEROS));
+	CHECK(are(SPARSE, 5 * PAGE, 6 * PAGE, TO_CHANGED));
+	CHECK(are(UNDER, 0, 2 * PAGE, TO_CHANGED));
+	CHECK(!there(names[GONE]) && !there(SHORT) && there(NEW));
+}
+
+static void check_before(void)
+{
+	word of;
+
+	for (of = 0; of < FILES; of++)
+		CHECK(as_before(of));
+	CHECK(!there(NEW) && !there(SHORT) && !there("/data/cp-over"));
+}
+
+/* -------- mounts and disks -------- */
+
+static long mount_data(void)
+{
+	return call(MOUNT, (long)"/meta_root", (long)"/data", (long)"hosted_data", 0,
+		    (long)"contents=shared/contents", 0);
+}
+
+static void mount_both(const char *disk)
+{
+	MUST(call(MOUNT, (long)disk, (long)"/meta_root", (long)"ext4", 0, (long)"discard", 0));
+	MUST(mount_data());
+}
+
+static void unmount_both(void)
+{
+	MUST(call(UMOUNT, (long)"/data", 0, 0, 0, 0, 0));
+	MUST(call(UMOUNT, (long)"/meta_root", 0, 0, 0, 0, 0));
+}
+
+static long commit(void)
+{
+	return call(MOUNT, (long)"/meta_root", (long)"/data", (long)"hosted_data", REMOUNT,
+		    (long)"checkpoint=commit", 0);
+}
+
+/* struct dm_ioctl, and struct dm_target_spec with what the target is told after it. */
+static struct {
+	half version[3], size, start, targets, opens, flags, event, unused;
+	word device;
+	char name[128];
+	char rest[136];
+	struct {
+		word start, length;
+		half status, next;
+		char type[16];
+		char told[32];
+	} target;
+} mapper;
+
+static long control;
+
+static long map(word what, half targets)
+{
+	mapper.version[0] = 4;
+	mapper.version[1] = mapper.version[2] = 0;
+	mapper.size = sizeof(mapper);
+	mapper.start = 312;
+	mapper.targets = targets;
+	mapper.flags = mapper.event = 0;
+	/* It is named, and by nothing else. */
+	mapper.device = 0;
+	memset(mapper.rest, 0, sizeof(mapper.rest));
+	memcpy(mapper.name, "dsx-bow", 8);
+	return call(IOCTL, control, (long)what, (long)&mapper, 0, 0, 0);
+}
+
+static char state_path[48];
+
+/* Lays dm-bow over the disk of /data, as fs_mgr does: 0 in a kernel that has none. */
+static int lay_bow(void)
+{
+	long disk = MUST(open_file("/cp-disk", 0));
+	word bytes_long, minor;
+	char *to = state_path;
+	const char *from;
+
+	MUST(call(IOCTL, disk, BLKGETSIZE64, (long)&bytes_long, 0, 0, 0));
+	close_file(disk);
+	MUST(map(DM_DEV_CREATE, 0));
+	mapper.target.start = 0;
+	mapper.target.length = bytes_long / 512;
+	memcpy(mapper.target.type, "bow", 4);
+	memcpy(mapper.target.told, "259:2 1 block_size:4096", 24);
+	if (map(DM_TABLE_LOAD, 1) == -EINVAL) {
+		MUST(map(DM_DEV_REMOVE, 0));
+		return 0;
+	}
+	MUST(map(DM_DEV_RESUME, 0));
+	minor = (mapper.device & 0xff) | (mapper.device >> 12 & 0xfff00);
+	remove("/cp-bow");
+	MUST(call(MKNODAT, AT_CWD, (long)"/cp-bow", DISK, (long)mapper.device, 0, 0));
+	for (from = "/cp-sys/block/dm-"; *from;)
+		*to++ = *from++;
+	put_number(to, minor);
+	while (*to)
+		to++;
+	memcpy(to, "/bow/state", 11);
+	return 1;
+}
+
+static void tell_bow(const char *state)
+{
+	long file = MUST(open_file(state_path, 1));
+
+	CHECK(call(WRITE, file, (long)state, 1, 0, 0, 0) == 1);
+	close_file(file);
+}
+
+/* As vold does before anything of /data is used after an update: dm-bow learns what is free, and begins. */
+static void begin_checkpoint(void)
+{
+	word range[3] = { 0, ~0UL, 0 };
+	long root;
+
+	unmount_both();
+	CHECK(lay_bow());
+	mount_both("/cp-bow");
+	root = MUST(open_file("/meta_root", 0));
+	MUST(call(IOCTL, root, FITRIM, (long)range, 0, 0, 0));
+	close_file(root);
+	tell_bow("1");
+}
+
+static void lift_bow(void)
+{
+	unmount_both();
+	MUST(map(DM_DEV_REMOVE, 0));
+}
+
+/*
+ * The disk of /data gets back what dm-bow kept, as vold does it: the entries of the log at the start of
+ * the disk from the last to the first. The first of each log has the log before it, and at last what the
+ * disk began with.
+ */
+static void give_back(void)
+{
+	struct { half magic; unsigned short version, header; half block, count, sequence; }
+		__attribute__((packed)) *log = (void *)kept;
+	struct entry { word source, dest; half size, sum; } __attribute__((packed)) *entries;
+	long disk = MUST(open_file("/cp-disk", READ_WRITE));
+	word logs = 0;
+
+	for (;; logs++) {
+		word at;
+
+		CHECK(call(PREAD, disk, (long)kept, PAGE, 0, 0, 0) == (long)PAGE);
+		if (log->magic != BOW_MAGIC)
+			break;
+		CHECK(log->block == PAGE && log->count);
+		entries = (void *)(kept + log->header);
+		for (at = log->count; at--;) {
+			word done, one;
+
+			for (done = 0; done < entries[at].size; done += one) {
+				one = entries[at].size - done;
+				if (one > sizeof(bytes))
+					one = sizeof(bytes);
+				CHECK(call(PREAD, disk, (long)bytes, (long)one,
+					   (long)(entries[at].dest * 512 + done), 0, 0) == (long)one);
+				write_at(disk, entries[at].source * 512 + done, one);
+			}
+		}
+	}
+	CHECK(logs);
+	done_with(disk);
+}
+
+/* What was kept so far, to put it there again. */
+static void take_kept(void)
+{
+	long file = MUST(open_file(KEPT, 0)), got;
+
+	kept_length = 0;
+	while ((got = MUST(call(READ, file, (long)kept + (long)kept_length,
+				(long)(sizeof(kept) - kept_length), 0, 0, 0))) > 0)
+		kept_length += (word)got;
+	CHECK(kept_length > PAGE && kept_length < sizeof(kept));
+	close_file(file);
+}
+
+static void put_kept(void)
+{
+	long file = MUST(open_file(KEPT, READ_WRITE | MADE | EMPTIED));
+	word at = 0;
+
+	while (at < kept_length)
+		at += (word)MUST(call(WRITE, file, (long)kept + (long)at, (long)(kept_length - at), 0, 0, 0));
+	done_with(file);
+}
+
+/* -------- the runs -------- */
+
+static void run(void)
+{
+	long file;
+
+	make_files();
+
+	/* 1. */
+	begin_checkpoint();
+	CHECK(!there(KEPT));
+	change_files();
+	check_changed();
+	CHECK(there(KEPT));
+	/* What the ext4 may still go back from is not committed, and not mounted a second time. */
+	CHECK(commit() == -EBUSY);
+	MUST(call(UMOUNT, (long)"/data", 0, 0, 0, 0, 0));
+	CHECK(mount_data() == -EBUSY);
+	MUST(call(UMOUNT, (long)"/meta_root", 0, 0, 0, 0, 0));
+	MUST(map(DM_DEV_REMOVE, 0));
+	give_back();
+	mount_both("/cp-disk");
+	check_before();
+	CHECK(!there(KEPT));
+
+	/* 2. */
+	begin_checkpoint();
+	change_files();
+	take_kept();
+	lift_bow();
+	file = MUST(open_file(KEPT, READ_WRITE));
+	MUST(call(LSEEK, file, 0, 2, 0, 0, 0));
+	/* An entry for this place that is not what its sum says. */
+	*(word *)(kept + PAGE + 16) = kept_length;
+	CHECK(call(WRITE, file, (long)kept + PAGE, PAGE, 0, 0, 0) == (long)PAGE);
+	done_with(file);
+	give_back();
+	mount_both("/cp-disk");
+	check_before();
+	CHECK(!there(KEPT));
+
+	/* 3. */
+	begin_checkpoint();
+	change_files();
+	lift_bow();
+	give_back();
+	take_kept();
+	mount_both("/cp-disk");
+	check_before();
+	file = MUST(open_file(names[WHOLE], READ_WRITE));
+	write_changed(file, 4 * PAGE, 3 * PAGE);
+	done_with(file);
+	file = MUST(open_file(names[HOLE], READ_WRITE));
+	MUST(call(FALLOCATE, file, PUNCH_HOLE, 2 * PAGE, 4 * PAGE, 0, 0));
+	done_with(file);
+	unmount_both();
+	put_kept();
+	mount_both("/cp-disk");
+	check_before();
+	CHECK(!there(KEPT));
+
+	/* 4. */
+	begin_checkpoint();
+	change_files();
+	take_kept();
+	tell_bow("2");
+	MUST(commit());
+	CHECK(!there(KEPT));
+	check_changed();
+	/* After it, a change is only a change. */
+	file = MUST(open_file(names[WHOLE], READ_WRITE));
+	write_changed(file, 2 * PAGE, PAGE);
+	done_with(file);
+	CHECK(!there(KEPT));
+	lift_bow();
+
+	/* 5. */
+	put_kept();
+	mount_both("/cp-disk");
+	check_changed();
+	CHECK(!there(KEPT));
+}
+
+/* How many pages are free where `path` is: of /data what the guest may take, of /host all there is. */
+static word free_at(const char *path)
+{
+	word about[32];
+
+	MUST(call(STATFS, (long)path, (long)about, 0, 0, 0, 0));
+	return about[3];
+}
+
+/* How many pages the host's volume has for /data. */
+static word free_pages(void)
+{
+	return free_at("/data");
+}
+
+/* -------- room that is let go of and asked for at once -------- */
+
+#define AGAIN "/data/cp-again"
+#define SHARED "/data/cp-shared"
+#define AGAIN_RUNS 8
+/* What the ext4 and the host write beside the files meanwhile, and what the other process has. */
+#define SLACK (3UL << 20)
+#define OTHERS (16 * PAGE)
+
+/* Writes the bytes from `at` up to `end` of `file`, each write of which has to do all it is asked. */
+static void write_all(long file, word at, word end)
+{
+	memset(bytes, CHANGED, sizeof(bytes));
+	while (at < end) {
+		word one = end - at < sizeof(bytes) ? end - at : sizeof(bytes);
+
+		write_at(file, at, one);
+		at += one;
+	}
+}
+
+/* Whether what `file` holds from `at` on is all as it was written. */
+static int all_changed(long file, word at)
+{
+	long got;
+
+	while ((got = MUST(call(PREAD, file, (long)bytes, sizeof(bytes), (long)at, 0, 0))) > 0) {
+		word i;
+
+		for (i = 0; i < (word)got; i++)
+			if (bytes[i] != CHANGED)
+				return 0;
+		at += (word)got;
+	}
+	return 1;
+}
+
+/* The other process: it writes the start of the file that is cut, until it is ended. */
+static void write_shared(void)
+{
+	long file = MUST(open_file(SHARED, READ_WRITE)), put;
+
+	memset(bytes, CHANGED, OTHERS);
+	for (;;) {
+		put = call(PWRITE, file, (long)bytes, OTHERS, 0, 0, 0);
+		CHECK(put > 0 || put == -ENOSPC);
+	}
+}
+
+/* The part of the host's volume that no file of the guest takes. */
+#define KEEPS (512UL << 20)
+
+/* How many bytes the ext4 has blocks for that are the file's. */
+static word blocks_of(long file)
+{
+	word about[32];
+
+	MUST(call(FSTAT, file, (long)about, 0, 0, 0, 0));
+	return about[8] * 512;
+}
+
+/* Writes `file` from its start until there is no room for a page more, or `most` bytes are there. */
+static word write_most(long file, word most)
+{
+	word at = 0, length = sizeof(bytes);
+
+	memset(bytes, CHANGED, sizeof(bytes));
+	while (at < most) {
+		word one = most - at < length ? most - at : length;
+		long put = call(PWRITE, file, (long)bytes, (long)one, (long)at, 0, 0);
+
+		if (put == -ENOSPC && one > PAGE) {
+			length = PAGE;
+			continue;
+		}
+		if (put == -ENOSPC)
+			break;
+		at += (word)MUST(put);
+	}
+	return at;
+}
+
+/*
+ * A file that was written and never synced has blocks, and no length in the ext4 yet. When it is cut it
+ * lets go of all that it was cut off, each once.
+ */
+static void run_unsynced(void)
+{
+	word had, none, length, left;
+	long file, other;
+
+	call(SYNC, 0, 0, 0, 0, 0, 0);
+	had = free_pages() * PAGE;
+	length = had / 2 & ~(PAGE - 1);
+	CHECK(length > 2 * SLACK && length < FILL_MOST);
+
+	/* Cut where the ext4 has no length at all, within a page and at its start, and to the same length. */
+	file = MUST(open_file(AGAIN, READ_WRITE | MADE | EMPTIED));
+	none = blocks_of(file);
+	write_all(file, 0, 40 * PAGE);
+	CHECK(blocks_of(file) >= none + 40 * PAGE);
+	MUST(call(FTRUNCATE, file, 20 * PAGE + 5, 0, 0, 0, 0));
+	CHECK(blocks_of(file) == none + 21 * PAGE);
+	CHECK(all_changed(file, 0));
+	MUST(call(FALLOCATE, file, 1, 0, 40 * PAGE, 0, 0));
+	CHECK(blocks_of(file) == none + 40 * PAGE);
+	MUST(call(FTRUNCATE, file, 20 * PAGE + 5, 0, 0, 0, 0));
+	CHECK(blocks_of(file) == none + 21 * PAGE);
+	CHECK(all_changed(file, 0));
+	MUST(call(FTRUNCATE, file, 0, 0, 0, 0, 0));
+	CHECK(blocks_of(file) == none);
+
+	write_all(file, 0, length);
+	MUST(call(FTRUNCATE, file, 0, 0, 0, 0, 0));
+	CHECK(blocks_of(file) == none);
+
+	/* Another file takes all there is, with what the first one let go of. */
+	other = MUST(open_file(SHARED, READ_WRITE | MADE | EMPTIED));
+	CHECK(write_most(other, FILL_MOST) + SLACK > had);
+	CHECK(free_pages() * PAGE < SLACK);
+	left = free_at("/host") * PAGE;
+	CHECK(left + 2 * SLACK > KEEPS);
+	/* So the first is refused what it had once, and the host keeps its part. */
+	CHECK(write_most(file, length) < SLACK);
+	CHECK(free_at("/host") * PAGE + SLACK > left);
+
+	/* What the other lets go of is the first one's to take. */
+	MUST(call(FTRUNCATE, other, 0, 0, 0, 0, 0));
+	write_all(file, 0, length);
+	CHECK(all_changed(file, 0));
+	close_file(other);
+	close_file(file);
+	MUST(remove(SHARED));
+	MUST(remove(AGAIN));
+	call(SYNC, 0, 0, 0, 0, 0, 0);
+	/* No more is free than there was, and no less. */
+	left = free_pages() * PAGE;
+	CHECK(left < had + SLACK && had < left + SLACK);
+	say("init: what a file of /data was cut off before it was synced counts for it no more\n");
+}
+
+static void run_again(void)
+{
+	long file, shared, other, put = 0;
+	word length, runs;
+	int status = 0;
+
+	/* All that there is, less what is written beside it. */
+	file = MUST(open_file(AGAIN, READ_WRITE | MADE | EMPTIED));
+	memset(bytes, CHANGED, sizeof(bytes));
+	for (length = 0; length < FILL_MOST; length += (word)put) {
+		put = call(PWRITE, file, (long)bytes, sizeof(bytes), (long)length, 0, 0);
+		if (put < 0)
+			break;
+	}
+	CHECK(put == -ENOSPC && length > 2 * SLACK);
+	length = (length - SLACK) & ~(PAGE - 1);
+
+	for (runs = 0; runs < AGAIN_RUNS; runs++) {
+		close_file(file);
+		MUST(remove(AGAIN));
+		file = MUST(open_file(AGAIN, READ_WRITE | MADE | EMPTIED));
+		write_all(file, 0, length);
+		CHECK(all_changed(file, 0));
+	}
+
+	shared = MUST(open_file(SHARED, READ_WRITE | MADE | EMPTIED));
+	other = MUST(call(CLONE, SIGCHLD, 0, 0, 0, 0, 0));
+	if (!other)
+		write_shared();
+	for (runs = 0; runs < AGAIN_RUNS; runs++) {
+		MUST(call(FTRUNCATE, file, 0, 0, 0, 0, 0));
+		write_all(shared, OTHERS, length);
+		CHECK(all_changed(shared, OTHERS));
+		/* From here on the file has what the other process writes, and nothing else. */
+		MUST(call(FTRUNCATE, shared, 0, 0, 0, 0, 0));
+		write_all(file, 0, length);
+		CHECK(all_changed(file, 0));
+		CHECK(all_changed(shared, 0));
+	}
+	/* It did not end by itself, which it does when a write fails otherwise. */
+	MUST(call(KILL, other, SIGKILL, 0, 0, 0, 0));
+	CHECK(call(WAIT, other, (long)&status, 0, 0, 0, 0) == other && status == SIGKILL);
+	close_file(shared);
+	close_file(file);
+	MUST(remove(SHARED));
+	MUST(remove(AGAIN));
+	say("init: what files of /data let go of was written again at once on a full volume\n");
+}
+
+static void run_full(void)
+{
+	long file, filled = 0;
+	word length, at, had, taken;
+	char *page;
+
+	make_files();
+	call(SYNC, 0, 0, 0, 0, 0, 0);
+	had = free_pages();
+	begin_checkpoint();
+	/* All that is left, at last a page at a time. */
+	file = MUST(open_file(FILL, READ_WRITE | MADE | EMPTIED));
+	memset(bytes, CHANGED, sizeof(bytes));
+	for (length = sizeof(bytes), at = 0; at < FILL_MOST; at += (word)filled) {
+		filled = call(PWRITE, file, (long)bytes, (long)length, (long)at, 0, 0);
+		if (filled == -ENOSPC && length > PAGE) {
+			length = PAGE;
+			filled = 0;
+		} else if (filled < 0) {
+			break;
+		}
+	}
+	CHECK(filled == -ENOSPC && at);
+	taken = at / PAGE;
+
+	/* What was has to be kept, for which there is no room soon: that page is what it was. */
+	file = MUST(open_file(names[WHOLE], READ_WRITE));
+	for (at = 0; at < lengths[WHOLE]; at += PAGE) {
+		filled = call(PWRITE, file, (long)bytes, PAGE, (long)at, 0, 0);
+		if (filled < 0)
+			break;
+		CHECK(filled == (long)PAGE);
+	}
+	CHECK(filled == -ENOSPC && at < lengths[WHOLE]);
+	CHECK(are(WHOLE, at, lengths[WHOLE], TO_BEFORE));
+	/* So it is for a page in memory, which the kernel says to a call that writes there. */
+	file = MUST(open_file(names[MAPPED], READ_WRITE));
+	page = (char *)MUST(call(MMAP, 0, PAGE, 3, 1, file, PAGE));
+	file = MUST(open_file(names[PART], 0));
+	CHECK(call(PREAD, file, (long)page, 1, 0, 0, 0) == -EFAULT);
+	MUST(call(MUNMAP, (long)page, PAGE, 0, 0, 0, 0));
+	/* What only lets go of something needs none, and nothing waits for the end. */
+	MUST(remove(names[GONE]));
+	call(SYNC, 0, 0, 0, 0, 0, 0);
+	/* The files that are open here are closed as this ends, and are to be before /data is unmounted. */
+	for (file = 3; file < 32; file++)
+		if (file != control)
+			close_file(file);
+
+	lift_bow();
+	give_back();
+	mount_both("/cp-disk");
+	check_before();
+	CHECK(!there(FILL) && !there(KEPT));
+	/* The file that took the room is gone, and its room with it. */
+	CHECK(free_pages() + taken / 2 >= had);
+}
+
+void begin(word *start);
+void begin(word *start)
+{
+	word of;
+	int has;
+
+	/* How many words it was given. */
+	if (start[0] > 1) {
+		run_unsynced();
+		run_again();
+	}
+	MUST(call(MKNODAT, AT_CWD, (long)"/cp-disk", DISK, DATA_DISK, 0, 0));
+	MUST(call(MKNODAT, AT_CWD, (long)"/cp-control", DEVICE, DM_CONTROL, 0, 0));
+	MUST(call(MKDIRAT, AT_CWD, (long)"/cp-sys", 0755, 0, 0, 0));
+	MUST(call(MOUNT, (long)"sysfs", (long)"/cp-sys", (long)"sysfs", 0, 0, 0));
+	control = open_file("/cp-control", READ_WRITE);
+	if (control < 0)
+		leave(ANSWER);
+	unmount_both();
+	has = lay_bow();
+	if (has)
+		MUST(map(DM_DEV_REMOVE, 0));
+	mount_both("/cp-disk");
+	if (!has)
+		leave(ANSWER);
+	if (start[0] > 1) {
+		run_full();
+		say("init: what /data was before a checkpoint is there after one on a full volume\n");
+	} else {
+		run();
+		say("init: what /data was before a checkpoint is there after it went back\n"
+		    "init: what a committed checkpoint changed in /data stays\n");
+		MUST(remove(NEW));
+	}
+	for (of = 0; of < FILES; of++)
+		if (there(names[of]))
+			MUST(remove(names[of]));
+	call(SYNC, 0, 0, 0, 0, 0, 0);
+	close_file(control);
+	MUST(call(UMOUNT, (long)"/cp-sys", 0, 0, 0, 0, 0));
+	remove("/cp-disk");
+	remove("/cp-bow");
+	remove("/cp-control");
+	leave(ANSWER);
+}

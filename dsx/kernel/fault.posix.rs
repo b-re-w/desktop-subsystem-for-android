@@ -21,6 +21,18 @@ const SIGNALS: [c_int; 6] = [
 ];
 const STACK_SIZE: usize = 64 * 1024;
 
+/// What hears of a signal that is not the kernel's fault, before it does what it does to any
+/// process.
+#[cfg(target_os = "linux")]
+static OTHERS: std::sync::OnceLock<fn(c_int)> = std::sync::OnceLock::new();
+
+/// Has `hear` called with a signal of a fault that is not in the kernel's code, in the signal's
+/// handler. Only the first `hear` counts.
+#[cfg(target_os = "linux")]
+pub fn others_go_to(hear: fn(c_int)) {
+    let _ = OTHERS.set(hear);
+}
+
 pub struct Installed {
     before: [libc::sigaction; SIGNALS.len()],
     stack_before: libc::stack_t,
@@ -102,6 +114,12 @@ extern "C" fn taken(signal: c_int, info: *mut libc::siginfo_t, context: *mut c_v
         return;
     }
     let (kind, address) = match signal {
+        // The kernel's memory is a file of the host's memory, as long as all of it from the start:
+        // a page the host has none for is refused as one past a file's end is.
+        #[cfg(target_os = "linux")]
+        libc::SIGBUS if cut && touched().is_some_and(crate::start::own_memory_holds) => {
+            (FaultKind::HostMemory, touched())
+        }
         libc::SIGSEGV | libc::SIGBUS => (FaultKind::Access, touched()),
         libc::SIGILL | libc::SIGTRAP => (FaultKind::Instruction, None),
         libc::SIGFPE => (FaultKind::Arithmetic, None),
@@ -110,7 +128,16 @@ extern "C" fn taken(signal: c_int, info: *mut libc::siginfo_t, context: *mut c_v
     // One that a program sent is no fault of the code it met.
     let own = signal != libc::SIGABRT && !(signal == libc::SIGTRAP && code <= 0);
     match own
-        .then(|| note(instruction, kind, address, flags(context), true))
+        .then(|| {
+            note(
+                instruction,
+                sp(context),
+                kind,
+                address,
+                flags(context),
+                true,
+            )
+        })
         .flatten()
     {
         Some(leave) => {
@@ -128,6 +155,11 @@ extern "C" fn taken(signal: c_int, info: *mut libc::siginfo_t, context: *mut c_v
             // it, without a word of its own.
             let address = matches!(kind, FaultKind::Access).then(touched).flatten();
             tell(signal, code, instruction, address, context);
+            // After those words: who hears may wait there until somebody ends the process.
+            #[cfg(target_os = "linux")]
+            if let Some(hear) = OTHERS.get() {
+                hear(signal);
+            }
             // SAFETY: setting a signal's action back to the default.
             unsafe { libc::signal(signal, libc::SIG_DFL) };
             if matches!(signal, libc::SIGTRAP | libc::SIGABRT) {
@@ -242,14 +274,39 @@ fn code_at(last: &mut Last, at: u64) {
 
 const PAGE: u64 = 4096;
 
-/// Whether the host has something at the page `page`.
+/// Whether the page `page` can be read. That something is there does not say so: right above a
+/// thread's stack may be the page that keeps the next one apart, which nobody can read. The host's
+/// kernel reads it here, for which such a page is an error and no signal.
+#[cfg(target_os = "linux")]
 fn is_there(page: u64) -> bool {
-    let mut there = 0u8;
-    // SAFETY: a page is asked of, with room for the one answer.
-    unsafe { libc::mincore(page as *mut c_void, 1, (&raw mut there).cast()) == 0 }
+    let mut byte = 0u8;
+    let to = libc::iovec {
+        iov_base: (&raw mut byte).cast(),
+        iov_len: 1,
+    };
+    let from = libc::iovec {
+        iov_base: page as *mut c_void,
+        iov_len: 1,
+    };
+    // SAFETY: the host writes at most the one byte there is room for.
+    unsafe { libc::process_vm_readv(libc::getpid(), &to, 1, &from, 1, 0) == 1 }
 }
 
-/// The word of the thread's stack at `at`, if the host has a page there.
+#[cfg(target_os = "macos")]
+fn is_there(page: u64) -> bool {
+    extern "C" {
+        static mach_task_self_: u32;
+        fn mach_vm_read_overwrite(task: u32, from: u64, size: u64, to: u64, read: *mut u64) -> i32;
+    }
+    let (mut byte, mut read) = (0u8, 0u64);
+    // SAFETY: the host writes at most the one byte there is room for, and how many it did.
+    let error = unsafe {
+        mach_vm_read_overwrite(mach_task_self_, page, 1, &raw mut byte as u64, &mut read)
+    };
+    error == 0 && read == 1
+}
+
+/// The word of the thread's stack at `at`, if the page there can be read.
 fn word(at: u64) -> Option<u64> {
     if at % PAGE == 0 && !is_there(at) {
         return None;

@@ -115,6 +115,7 @@ class Lifecycle(
             Envelope.BodyCase.HOST_MEMORY -> hostMemory(envelope.hostMemory)
             Envelope.BodyCase.HOST_SLEEP -> hostSleep(envelope.hostSleep)
             Envelope.BodyCase.POWER_OFF -> powerOff()
+            Envelope.BodyCase.GUEST_DISK_SPACE_QUERY -> hostVolumeChanged()
             else -> return false
         }
         return true
@@ -149,6 +150,11 @@ class Lifecycle(
         log.info("the host is short of memory: ending cached apps")
         attempt("ending cached apps") { power.killCachedApps() }
         attempt("reporting the guest's memory") { memoryChanged() }
+    }
+
+    /** /data is as large as the host's volume and has free what that has, and that changed. */
+    private fun hostVolumeChanged() {
+        attempt("having Android look at its storage") { power.checkStorage() }
     }
 
     /**

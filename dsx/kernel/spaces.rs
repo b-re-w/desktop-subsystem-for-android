@@ -7,11 +7,11 @@
 //! run a thread of a space and hears why the thread left its code. [`Spaces`] is what a host
 //! answers those calls with.
 
-use crate::owners::Owners;
+use crate::owners::{Owner, Owners};
 use dsx_memory::{Access, Pool};
 use std::collections::BTreeMap;
 use std::sync::atomic::AtomicU64;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 /// The processor's own counter, which the kernel and the programs of a guest process both read.
 #[derive(Debug, Clone, Copy)]
@@ -59,7 +59,8 @@ pub trait Spaces: Sync {
     /// kernel reports to whoever asked for the process as being out of memory.
     ///
     /// The kernel gives the space `queue_pages` zeroed pages of its memory from `queue_at`,
-    /// which are the host's to use until the space is closed.
+    /// which are the host's to use until the space is closed and its process gone
+    /// ([`Spaces::close`]).
     fn open(&self, queue_at: u64, queue_pages: u64) -> Option<u64>;
 
     /// Where the bytes of each page of the kernel's memory are, on a host that puts some into
@@ -67,6 +68,11 @@ pub trait Spaces: Sync {
     fn owners(&self) -> Option<&Owners> {
         None
     }
+
+    /// The `len` bytes of the kernel's memory from `at` are free and stay so during the call:
+    /// what [`Spaces::owners`] keeps of nothing but them, and was told of before
+    /// ([`Owners::leave`]), goes back to the host ([`Owners::let_go`]), while nobody looks at it.
+    fn free_owners(&self, at: u64, len: u64);
 
     /// The kernel is about to touch what is in the page at `at` of its memory. When this
     /// returns, the bytes are there, and they stay there. `thread` waits for the kernel just now
@@ -88,7 +94,7 @@ pub trait Spaces: Sync {
     /// Puts a copy of the page at `from` of the kernel's memory into the page at `to`, which the
     /// kernel just took for the process of `thread` alone: in that process's memory, so `to`
     /// is its own from here on. `false` when the host did not, and the kernel copies the page
-    /// itself.
+    /// itself. `from` may be `to`: the kernel filled the page itself, and it moves there.
     fn own_copy(&self, _to: u64, _from: u64, _thread: u64) -> bool {
         false
     }
@@ -174,13 +180,27 @@ pub trait Spaces: Sync {
 
     /// The pieces of the kernel's memory at these places, each with its number
     /// ([`dsx_memory::Pool::piece`]), are gone: every page of them was free. A process that was
-    /// given one lets go of it.
+    /// given one lets go of it, also when all its threads wait, and so does one of the pages of
+    /// its own that are free. Without a piece it is about those alone.
     fn pieces_gone(&self, _gone: &[(u64, u64)]) {}
 
     /// The kernel has no use for the space any more. Nothing of it is named again. With
     /// `shared`, another space may have pages that this one had, and the bytes of those are
     /// brought into the kernel's memory first.
-    fn close(&self, space: u64, shared: bool);
+    ///
+    /// `true` when the pages of the space's queue are the kernel's again. `false` when its process
+    /// has yet to end, which this does not wait for: the process may read and write them until
+    /// then, and [`Spaces::free_queues`] names them once it is gone.
+    fn close(&self, space: u64, shared: bool) -> bool;
+
+    /// The queues of closed spaces whose processes are gone since the kernel last called, by where
+    /// each begins, as many as fit in `queues`. How many; those left over come with the next call.
+    fn free_queues(&self, _queues: &mut [u64]) -> usize {
+        0
+    }
+
+    /// What the host calls once there is one more of them. Called once, before any space is closed.
+    fn on_free_queue(&self, _told: Box<dyn Fn() + Send + Sync>) {}
 
     /// `pages` pages of the kernel's physical memory from byte `at` appear at the address
     /// `guest`, replacing whatever was there, for the process to use as `access` says.
@@ -188,6 +208,10 @@ pub trait Spaces: Sync {
 
     /// Nothing is at `guest` for `pages` pages any more.
     fn unmap(&self, space: u64, guest: u64, pages: u64);
+
+    /// The process may not write what it has in the `pages` pages from `guest` any more. Every
+    /// page stays where it is, and none comes.
+    fn read_only(&self, space: u64, guest: u64, pages: u64);
 
     /// The kernel took pages away from the space, or some of what a process may do with them,
     /// and needs it to be so now: it uses the pages for something else next. When this
@@ -257,6 +281,13 @@ pub trait Spaces: Sync {
     /// was with it, so the kernel saw nothing of them. 0 on a host that lets no thread go.
     fn ran(&self, thread: u64) -> [u64; 2];
 
+    /// What [`Spaces::ran`] would give by now for `thread`, which is away, also while it runs on. It
+    /// takes nothing, and is never more than what [`Spaces::ran`] gives later. 0 for a thread that is
+    /// not away.
+    fn runs(&self, _thread: u64) -> [u64; 2] {
+        [0; 2]
+    }
+
     /// The kernel wants `thread`, which is away, back before it asks by itself: the host takes
     /// it out of its code, or out of a call the host's kernel makes for it, and it asks then.
     fn take(&self, _thread: u64) {}
@@ -267,9 +298,39 @@ pub trait Spaces: Sync {
         0
     }
 
+    /// The nanoseconds the host process of `thread` ran until now, all its threads together, as the
+    /// host counts them. 0 when it is gone, and on a host that lets no thread go.
+    fn clock(&self, _thread: u64) -> u64 {
+        0
+    }
+
+    /// Has [`Spaces::rung`] give `owner` once the host process of `thread` ran for `at` nanoseconds
+    /// ([`Spaces::clock`]), after what [`Spaces::on_wake`] gave was called. It does so once, and in
+    /// place of what was asked for `owner` and that process before; with 0 for `at`, never. 0, or a
+    /// negative error number.
+    fn alarm(&self, _thread: u64, _owner: u64, _at: u64) -> i64 {
+        NOT_SUPPORTED
+    }
+
+    /// The owners whose time came since the kernel last called, as many as fit in `owners`. How
+    /// many; those left over come with the next call.
+    fn rung(&self, _owners: &mut [u64]) -> usize {
+        0
+    }
+
     /// What the host calls once a task waits no more ([`Spaces::wait`]): it has the kernel ask
-    /// [`Spaces::woken`] which. Called once, before any thread runs.
+    /// [`Spaces::woken`] and [`Spaces::rung`] which. Called once, before any thread runs.
     fn on_wake(&self, _wake: Box<dyn Fn() + Send + Sync>) {}
+
+    /// Whether a process that the kernel let go of has not ended yet: its memory is still to come
+    /// back. Always `false` on a host that refuses no memory.
+    fn leaving(&self) -> bool {
+        false
+    }
+
+    /// What the host calls each time a guest process is gone, and its memory with it. The last one
+    /// given holds. Never called on a host that refuses no memory.
+    fn on_ended(&self, _ended: Box<dyn Fn() + Send + Sync>) {}
 
     /// Writes all the thread's registers: every one but [`ORIG_AX`], [`CS`] and [`SS`], which
     /// are the kernel's to say. Of a thread that was let go ([`Left::Away`]), which nobody can
@@ -511,6 +572,11 @@ pub trait Spaces: Sync {
         0
     }
 
+    /// The process of `space` is now this to the user of the guest, also before it has a thread:
+    /// the host gives it the priority that goes with it. Called once for each change, with the
+    /// kernel's locks held: the host only sets it.
+    fn state(&self, space: u64, state: State);
+
     /// The host's pages of the process of `space` are at `address` from now on. The kernel
     /// never maps a page there, and the host keeps its own there whatever [`Spaces::unmap`]
     /// names.
@@ -521,11 +587,34 @@ pub trait Spaces: Sync {
     fn place_thread_host(&self, _thread: u64, _address: u64) {}
 }
 
+/// What a process is to the user of the guest, as the guest's own manager of its programs says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum State {
+    /// The user notices it: it shows a window, or plays what they hear. Each process begins so.
+    #[default]
+    Front,
+    /// It works where the user does not notice it.
+    Background,
+    /// It does nothing, and is kept to start fast.
+    Cached,
+}
+
+impl State {
+    /// The state the kernel says by its number (`HOSTED_STATE_*`).
+    pub fn of(number: u64) -> State {
+        match number {
+            0 => State::Front,
+            1 => State::Background,
+            _ => State::Cached,
+        }
+    }
+}
+
 /// How many words a set of calls takes, a bit for each by its number (`HOSTED_NARROWED_WORDS`).
 pub const NARROWED_WORDS: usize = 8;
 
 /// EOPNOTSUPP negated, for a host that passes no call.
-const NOT_SUPPORTED: i64 = -95;
+pub(crate) const NOT_SUPPORTED: i64 = -95;
 
 /// A thread's registers as the kernel keeps them: its `struct pt_regs`, in the order the
 /// processor's programs and debuggers know, then its thread pointers. On x86-64 those are the
@@ -556,6 +645,9 @@ pub const WORD_OR: u32 = 2;
 pub const WORD_ANDN: u32 = 3;
 pub const WORD_XOR: u32 = 4;
 pub const WORD_CMPXCHG: u32 = 16;
+/// Reads the word as the process sees it, writing nothing: a check of what the process has
+/// mapped against the kernel's page.
+pub const WORD_LOAD: u32 = 17;
 
 #[cfg(target_arch = "x86_64")]
 pub const R15: usize = 0;
@@ -641,6 +733,9 @@ pub enum Left {
     Syscall,
     /// It touched `address` in a way nothing attached there allows.
     Memory { address: u64, access: Access },
+    /// As `Memory`, in a process that the host had no memory for: a page of its own that the
+    /// kernel mapped is not attached for that. The kernel makes room, and maps it again.
+    Refused { address: u64, access: Access },
     /// The processor raised the exception `vector`.
     #[cfg(target_arch = "x86_64")]
     Fault { vector: u64 },
@@ -662,7 +757,8 @@ pub enum Left {
     /// The host's kernel broke off the call `number`, which it carried out for the thread
     /// itself, when the kernel asked to have the thread. The call returned `result` (one of
     /// Linux's codes for a call to make again, negated), and the registers stand after its
-    /// instruction. Where that code is of a wait on a futex that goes on to its end, `until` is
+    /// instruction with every argument of the call, for the kernel to keep the one whose register
+    /// the result takes. Where that code is of a wait on a futex that goes on to its end, `until` is
     /// that moment in nanoseconds on the host's clock the call names, and 0 otherwise.
     Broken {
         number: u64,
@@ -698,6 +794,8 @@ pub const WHOLE: (u64, u64) = (0, 1 << 48);
 impl Spaces for NoSpaces {
     fn begin(&self, _memory: &Arc<Pool>) {}
 
+    fn free_owners(&self, _at: u64, _len: u64) {}
+
     fn addresses(&self) -> (u64, u64) {
         WHOLE
     }
@@ -706,15 +804,22 @@ impl Spaces for NoSpaces {
         None
     }
 
-    fn close(&self, _space: u64, _shared: bool) {}
+    fn close(&self, _space: u64, _shared: bool) -> bool {
+        true
+    }
 
     fn map(&self, _space: u64, _guest: u64, _pages: u64, _at: u64, _access: Access) {}
 
     fn unmap(&self, _space: u64, _guest: u64, _pages: u64) {}
 
+    fn read_only(&self, _space: u64, _guest: u64, _pages: u64) {}
+
     fn settle(&self, _space: u64) {}
 
     fn forget_file(&self, _file: u32) {}
+
+    /// There is no process to give a priority.
+    fn state(&self, _space: u64, _state: State) {}
 
     fn thread_open(&self, _space: u64) -> Option<u64> {
         None
@@ -767,6 +872,8 @@ pub struct Page {
 #[derive(Default)]
 pub struct Recorded {
     spaces: Mutex<Record>,
+    keeps_owners: bool,
+    owners: OnceLock<(Arc<Pool>, Owners)>,
 }
 
 #[derive(Default)]
@@ -778,6 +885,15 @@ struct Record {
 impl Recorded {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Spaces of a host whose processes have pages in memory of their own, so that the kernel
+    /// reads and writes the entries of who has a page ([`Spaces::owners`]).
+    pub fn with_owners() -> Self {
+        Self {
+            keeps_owners: true,
+            ..Self::default()
+        }
     }
 
     /// How many spaces were ever opened.
@@ -805,7 +921,47 @@ impl Recorded {
 const PAGE: u64 = dsx_memory::PAGE;
 
 impl Spaces for Recorded {
-    fn begin(&self, _memory: &Arc<Pool>) {}
+    fn begin(&self, memory: &Arc<Pool>) {
+        if self.keeps_owners {
+            let _ = (self.owners).set((memory.clone(), Owners::new(memory.len())));
+        }
+    }
+
+    fn owners(&self) -> Option<&Owners> {
+        self.owners.get().map(|(_, owners)| owners)
+    }
+
+    fn free_owners(&self, at: u64, len: u64) {
+        // As in the calls below, nobody else of this process looks at an entry meanwhile.
+        let _record = self.record();
+        if let Some((_, owners)) = self.owners.get() {
+            owners.let_go(at, len);
+        }
+    }
+
+    // With no process there is nowhere else for a page's bytes: it is new or here.
+    fn bring(&self, at: u64, _thread: Option<u64>) {
+        let _record = self.record();
+        if let Some((memory, owners)) = self.owners.get() {
+            if owners.of(at) == Owner::New {
+                let zeros = [0; PAGE as usize];
+                (memory
+                    .commit(at, PAGE)
+                    .and_then(|()| memory.write(at, &zeros)))
+                .expect("the page is in the kernel's memory");
+                owners.set(at, Owner::Kernel);
+            }
+        }
+    }
+
+    fn drop_pages(&self, at: u64, pages: u64) {
+        let _record = self.record();
+        if let Some((_, owners)) = self.owners.get() {
+            for page in 0..pages {
+                owners.set(at + page * PAGE, Owner::Kernel);
+            }
+        }
+    }
 
     fn addresses(&self) -> (u64, u64) {
         WHOLE
@@ -819,8 +975,9 @@ impl Spaces for Recorded {
         Some(space)
     }
 
-    fn close(&self, space: u64, _shared: bool) {
+    fn close(&self, space: u64, _shared: bool) -> bool {
         self.record().open.remove(&space);
+        true
     }
 
     fn map(&self, space: u64, guest: u64, pages: u64, at: u64, access: Access) {
@@ -845,10 +1002,21 @@ impl Spaces for Recorded {
         }
     }
 
+    fn read_only(&self, space: u64, guest: u64, pages: u64) {
+        if let Some(held) = self.record().open.get_mut(&space) {
+            for (_, page) in held.range_mut(guest..guest + pages * PAGE) {
+                page.access = page.access.unwritten();
+            }
+        }
+    }
+
     // A record runs no code.
     fn settle(&self, _space: u64) {}
 
     fn forget_file(&self, _file: u32) {}
+
+    /// There is no process to give a priority.
+    fn state(&self, _space: u64, _state: State) {}
 
     fn thread_open(&self, _space: u64) -> Option<u64> {
         None

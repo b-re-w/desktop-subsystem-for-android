@@ -1041,6 +1041,7 @@ fn image_folder(root: &Path, version: &str) -> PathBuf {
     fs::rename(&source, dir.join("system.img")).unwrap();
     let manifest = serde_json::json!({
         "version": version,
+        "files": { "system.img": {} },
         "direct_mapped": {
             "fstab_suffix": "dsa_dax",
             "uncompressed_erofs": false,
@@ -1107,5 +1108,149 @@ fn nfr1_a_boot_uses_the_image_disk_until_the_copy_is_made_and_checked() {
     );
     assert!(again.wait_checked("17.0.0-1-2", Duration::from_secs(60)));
     again.stop();
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// The copy of an image that became the current one is made without a boot asking for it,
+/// whoever made it current: here a store of its own over the same folder, as
+/// `dsa android install-image` opens one beside the service.
+#[test]
+fn nfr1_nfr3_the_copy_follows_the_image_store_and_not_a_clock() {
+    use crate::update::policy::InstalledImage;
+    use crate::update::store::ImageStore;
+    let root = scratch("follows");
+    let images_of = |build: u64| {
+        let version = format!("17.0.0-1-{build}");
+        image_folder(&root.join("images"), &version);
+        InstalledImage {
+            version,
+            android_major: 17,
+            build,
+        }
+    };
+    let first = images_of(1);
+    let store = Arc::new(
+        ImageStore::open(&root, &first)
+            .unwrap()
+            .hearing_other_programs(),
+    );
+    let images = DirectMappedImages::start(
+        Store::new(root.join("direct-mapped")),
+        super::worker::current_image(Some(Arc::clone(&store)), None),
+        Box::new(|| Ok(())),
+        Arc::new(|_: &str| {}),
+    );
+    images.follow(&store);
+    assert!(images.wait_checked(&first.version, Duration::from_secs(60)));
+    let second = images_of(2);
+    assert!(store.adopt_bundled(&second).unwrap());
+    assert!(images.wait_checked(&second.version, Duration::from_secs(60)));
+    let third = images_of(3);
+    let other = ImageStore::open(&root, &first).unwrap();
+    assert!(other.adopt_bundled(&third).unwrap());
+    assert!(images.wait_checked(&third.version, Duration::from_secs(60)));
+    images.stop();
+    drop(store);
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// A boot that needs the copy while the background thread is making it waits for that copy and
+/// neither makes it a second time nor reads all of it to check it again once the store is free,
+/// however long the thread takes until it goes on.
+#[test]
+fn fr14_a_boot_waiting_for_the_background_copy_neither_makes_nor_reads_it_again() {
+    let root = scratch("made-once");
+    let dir = image_folder(&root.join("images"), "17.0.0-1-1");
+    let lines = Arc::new(Mutex::new(Vec::<String>::new()));
+    // (the background thread is inside the store, the boot is waiting for it, the boot is done)
+    let release = Arc::new((Mutex::new((false, false, false)), Condvar::new()));
+    let images = {
+        let dir = dir.clone();
+        let lines = Arc::clone(&lines);
+        let release = Arc::clone(&release);
+        DirectMappedImages::start(
+            Store::new(root.join("direct-mapped")),
+            Box::new(move || Some((String::from("17.0.0-1-1"), dir.clone()))),
+            Box::new(|| Ok(())),
+            Arc::new(move |line: &str| {
+                lines.lock().unwrap().push(line.to_string());
+                let (open, opened) = &*release;
+                if line.contains("this start makes it") {
+                    open.lock().unwrap().1 = true;
+                    opened.notify_all();
+                } else if line.starts_with("direct-mapped: making the system disk") {
+                    // The background thread holds the store here until the boot waits for it.
+                    let mut open = open.lock().unwrap();
+                    open.0 = true;
+                    opened.notify_all();
+                    while !open.1 {
+                        open = opened.wait(open).unwrap();
+                    }
+                } else if line.contains("the next start of Android maps it") {
+                    // It has left the store, and does nothing more until the boot has its disk.
+                    let mut open = open.lock().unwrap();
+                    while !open.2 {
+                        open = opened.wait(open).unwrap();
+                    }
+                }
+            }),
+        )
+    };
+    // Let the background thread reach its first progress line, inside the store.
+    {
+        let (open, opened) = &*release;
+        let mut open = open.lock().unwrap();
+        while !open.0 {
+            open = opened.wait(open).unwrap();
+        }
+    }
+    let made = images.boot_disk_made("17.0.0-1-1", &dir);
+    {
+        let (open, opened) = &*release;
+        open.lock().unwrap().2 = true;
+        opened.notify_all();
+    }
+    let (ready, _) = made.unwrap();
+    assert!(ready.path.exists());
+    let lines = lines.lock().unwrap();
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.contains("was already there and checked")),
+        "{lines:#?}"
+    );
+    assert!(
+        !lines.iter().any(|l| l.contains("made for this start")),
+        "{lines:#?}"
+    );
+    // The thread that made it checked it. Nobody else does.
+    let checks = lines
+        .iter()
+        .filter(|l| l.starts_with("direct-mapped: checking the system disk"))
+        .count();
+    assert_eq!(checks, 1, "{lines:#?}");
+    drop(lines);
+    images.stop();
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// A kernel that is a program of the host boots nothing but the copy, so an image that brings
+/// no direct-mapped system disk cannot boot on any host: the start blames the image, and an
+/// update on trial is undone.
+#[test]
+fn fr14_an_image_without_a_direct_mapped_disk_is_the_images_problem() {
+    let root = scratch("no-support");
+    let dir = root.join("images").join("16.0.2");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("system.vhdx"), b"not an image").unwrap();
+    let images = DirectMappedImages::start(
+        Store::new(root.join("direct-mapped")),
+        Box::new(|| None),
+        Box::new(|| Ok(())),
+        Arc::new(|_: &str| {}),
+    );
+    let why = images.boot_disk_made("16.0.2", &dir).unwrap_err();
+    assert!(crate::start_failure::is_image_problem(&why), "{why}");
+    images.stop();
     let _ = fs::remove_dir_all(&root);
 }

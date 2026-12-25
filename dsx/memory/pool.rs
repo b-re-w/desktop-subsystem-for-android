@@ -7,6 +7,8 @@
 //! host little.
 
 use crate::PAGE;
+#[cfg(windows)]
+use crate::VIEW;
 use std::collections::BTreeMap;
 use std::io::{Error, ErrorKind, Result};
 use std::sync::{Mutex, MutexGuard};
@@ -32,6 +34,13 @@ pub struct Pool {
     code: Mutex<BTreeMap<u64, (u32, u64)>>,
     // Where the last of those pieces ends: a page past it is none of them, without the lock.
     code_end: std::sync::atomic::AtomicU64,
+    // By its place in the pool, each piece that is lent ([`Pool::lend`]): the file it is now, and
+    // where in it the piece is.
+    #[cfg(unix)]
+    lent: Mutex<BTreeMap<u64, (std::sync::Arc<std::os::fd::OwnedFd>, u64)>>,
+    // Whether any piece is lent: a page is none of them without the lock while none is.
+    #[cfg(unix)]
+    lending: std::sync::atomic::AtomicUsize,
 }
 
 impl Pool {
@@ -125,6 +134,10 @@ impl Pool {
             files: Mutex::default(),
             code: Mutex::default(),
             code_end: Default::default(),
+            #[cfg(unix)]
+            lent: Mutex::default(),
+            #[cfg(unix)]
+            lending: Default::default(),
         }
     }
 
@@ -153,6 +166,8 @@ impl Pool {
             files: Mutex::default(),
             code: Mutex::default(),
             code_end: Default::default(),
+            lent: Mutex::default(),
+            lending: Default::default(),
         })
     }
 
@@ -172,6 +187,10 @@ impl Pool {
             files: Mutex::default(),
             code: Mutex::default(),
             code_end: Default::default(),
+            #[cfg(unix)]
+            lent: Mutex::default(),
+            #[cfg(unix)]
+            lending: Default::default(),
         })
     }
 
@@ -186,6 +205,10 @@ impl Pool {
             files: Mutex::default(),
             code: Mutex::default(),
             code_end: Default::default(),
+            #[cfg(unix)]
+            lent: Mutex::default(),
+            #[cfg(unix)]
+            lending: Default::default(),
         })
     }
 
@@ -201,7 +224,7 @@ impl Pool {
     }
 
     /// Maps the piece whose handle is `handle` where the piece that holds `at` goes, in place of
-    /// what this process had there.
+    /// what this process had there, and closes the handle: the view alone keeps the piece.
     ///
     /// # Safety
     ///
@@ -214,28 +237,31 @@ impl Pool {
         unsafe { self.host.give(at, handle) }
     }
 
-    /// Has the views of the pieces this process was given in the `len` bytes from `at` be there,
-    /// after they went because nothing was attached from them ([`Pool::hide`]).
+    /// Whether this process was given the piece that holds `at`, and has it. Never in the maker.
     #[cfg(windows)]
-    pub fn show(&self, at: u64, len: u64) -> Result<()> {
-        self.check(at, len)?;
-        self.host.show(at, len)
+    pub(crate) fn has_given(&self, at: u64) -> bool {
+        self.host.has_given(at)
     }
 
-    /// Takes away this process's view of the piece that holds `at`, which it keeps: nothing is
-    /// attached from it any more. The maker's views stay, and so do pinned ones.
+    /// Where each piece is that this process was given and has. None in the maker.
     #[cfg(windows)]
-    pub fn hide(&self, at: u64) -> Result<()> {
-        self.check(at, 1)?;
-        self.host.hide(at)
+    pub(crate) fn given(&self) -> Vec<u64> {
+        self.host.given()
     }
 
-    /// Keeps the views of the pieces in the `len` bytes from `at` there, attached or not, until
+    /// Whether a queue of changes is read in the piece that holds `at` ([`Pool::pin`]).
+    #[cfg(windows)]
+    pub(crate) fn is_pinned(&self, at: u64) -> bool {
+        self.host.is_pinned(at)
+    }
+
+    /// Says that the pieces in the `len` bytes from `at` are used, attached or not, until
     /// [`Pool::unpin`] says so as often.
     #[cfg(windows)]
     pub fn pin(&self, at: u64, len: u64) -> Result<()> {
         self.check(at, len)?;
-        self.host.pin(at, len)
+        self.host.pin(at, len);
+        Ok(())
     }
 
     /// Undoes one [`Pool::pin`] of the same bytes.
@@ -265,6 +291,159 @@ impl Pool {
             ));
         }
         self.host.discard(at, len)
+    }
+
+    /// For the process that made the pool: has each piece in the `len` bytes from `at`, whole
+    /// pieces, be there to lend, and commits none of them. A piece that has none of its pages
+    /// committed gets a section of its own that the host sets nothing aside for; its pages are
+    /// committed when they are first touched, a whole piece at a time: by the kernel
+    /// ([`Pool::commit`], [`Pool::touched`]), or by a program of the host that has a view of it
+    /// ([`crate::gather::CommittedOnTouch`]). Every view has them then.
+    #[cfg(windows)]
+    pub fn reserve(&self, at: u64, len: u64) -> Result<()> {
+        self.check(at, len)?;
+        if at % VIEW != 0 || len % VIEW != 0 {
+            return Err(Error::new(
+                ErrorKind::InvalidInput,
+                "only whole pieces are lent",
+            ));
+        }
+        for piece in (at..at + len).step_by(VIEW as usize) {
+            self.host.reserve(piece)?;
+        }
+        Ok(())
+    }
+
+    /// For the process that made the pool: the pieces in the `len` bytes from `at`, whole
+    /// pieces, are not the pool's any more, and their contents stay as they are for whoever
+    /// still holds them (another process given a duplicate, a view of them elsewhere). The pool
+    /// makes new pieces there, of zeros, when they are committed again. Returns where each piece
+    /// is that went, with its number ([`Pool::piece`]), for the processes that have one too.
+    #[cfg(windows)]
+    pub fn retire(&self, at: u64, len: u64) -> Result<Vec<(u64, u64)>> {
+        self.check(at, len)?;
+        if at % VIEW != 0 || len % VIEW != 0 {
+            return Err(Error::new(
+                ErrorKind::InvalidInput,
+                "only whole pieces are retired",
+            ));
+        }
+        let mut gone = Vec::new();
+        for piece in (at..at + len).step_by(VIEW as usize) {
+            if let Some(made) = self.host.take(piece)? {
+                gone.push((piece, made));
+            }
+        }
+        Ok(gone)
+    }
+
+    /// For the process that made the pool: moves the pieces that begin at `pieces` (each a whole
+    /// piece of [`crate::VIEW`] bytes) into a new file of the host's own, one after another from
+    /// its start, and maps that file where they were, in this view. The pool's pages there go back
+    /// to the host, so the pages are in memory once: the file's. Each piece reads as zeros then.
+    /// Returns a descriptor of the file, which may be given to another process, and which only
+    /// reads unless `write` says so: what it and this view write is the same memory.
+    ///
+    /// A guest process that maps one of those pages maps it from the file ([`Pool::file_at`]).
+    /// The pieces stay lent until [`Pool::retire`] takes them back.
+    #[cfg(unix)]
+    pub fn lend(&self, pieces: &[u64], write: bool) -> Result<std::os::fd::OwnedFd> {
+        use std::os::fd::AsRawFd;
+        if pieces.is_empty() {
+            return Err(Error::new(ErrorKind::InvalidInput, "no pieces to lend"));
+        }
+        for &piece in pieces {
+            self.check(piece, crate::VIEW)?;
+            if piece % crate::VIEW != 0 {
+                return Err(Error::new(
+                    ErrorKind::InvalidInput,
+                    "only whole pieces are lent",
+                ));
+            }
+        }
+        let (file, given) = host::lent_file(pieces.len() as u64 * crate::VIEW, write)?;
+        let file = std::sync::Arc::new(file);
+        let mut lent = self.lent.lock().unwrap_or_else(|held| held.into_inner());
+        for (index, &piece) in pieces.iter().enumerate() {
+            let from = index as u64 * crate::VIEW;
+            if let Err(error) = self.host.lend_piece(piece, file.as_raw_fd(), from) {
+                // What was moved already is the pool's again.
+                for &back in &pieces[..index] {
+                    let _ = self.host.take_back_piece(back);
+                    lent.remove(&back);
+                }
+                self.lending
+                    .store(lent.len(), std::sync::atomic::Ordering::Release);
+                return Err(error);
+            }
+            lent.insert(piece, (std::sync::Arc::clone(&file), from));
+        }
+        self.lending
+            .store(lent.len(), std::sync::atomic::Ordering::Release);
+        Ok(given)
+    }
+
+    /// For the process that made the pool: the pieces in the `len` bytes from `at`, whole
+    /// pieces, are not the kernel's any more. A piece that was lent ([`Pool::lend`]) is the
+    /// pool's again, and its file keeps what was in it for whoever still holds the file; any other
+    /// piece's pages go back to the host. Each reads as zeros then. Returns the files no piece of
+    /// the pool is in any more: the caller has every process let go of them before they close.
+    #[cfg(unix)]
+    pub fn retire(&self, at: u64, len: u64) -> Result<Vec<std::os::fd::OwnedFd>> {
+        self.check(at, len)?;
+        if at % crate::VIEW != 0 || len % crate::VIEW != 0 {
+            return Err(Error::new(
+                ErrorKind::InvalidInput,
+                "only whole pieces are retired",
+            ));
+        }
+        let mut gone = Vec::new();
+        let mut lent = self.lent.lock().unwrap_or_else(|held| held.into_inner());
+        for piece in (at..at + len).step_by(crate::VIEW as usize) {
+            match lent.remove(&piece) {
+                Some((file, _)) => {
+                    self.host.take_back_piece(piece)?;
+                    if let Ok(file) = std::sync::Arc::try_unwrap(file) {
+                        gone.push(file);
+                    }
+                }
+                None => self.host.discard(piece, crate::VIEW, false)?,
+            }
+        }
+        self.lending
+            .store(lent.len(), std::sync::atomic::Ordering::Release);
+        Ok(gone)
+    }
+
+    /// Where the `len` bytes of the pool from `at` are, run by run: how many bytes, the
+    /// descriptor of the file that holds them, and where in it they begin. The descriptor is
+    /// `None` for the pool's own memory, where the run begins at its place in the pool: that is
+    /// all of it but for the pieces that are lent ([`Pool::lend`]).
+    #[cfg(unix)]
+    pub(crate) fn sources(&self, at: u64, len: u64) -> Vec<(u64, Option<u32>, u64)> {
+        use std::os::fd::AsRawFd;
+        if self.lending.load(std::sync::atomic::Ordering::Acquire) == 0 {
+            return vec![(len, None, at)];
+        }
+        let lent = self.lent.lock().unwrap_or_else(|held| held.into_inner());
+        let mut runs: Vec<(u64, Option<u32>, u64)> = Vec::new();
+        let mut from = at;
+        while from < at + len {
+            let inside = from % crate::VIEW;
+            let to = (from - inside + crate::VIEW).min(at + len);
+            let (file, place) = match lent.get(&(from - inside)) {
+                Some((file, start)) => (Some(file.as_raw_fd() as u32), start + inside),
+                None => (None, from),
+            };
+            match runs.last_mut() {
+                Some((count, last, start)) if *last == file && *start + *count == place => {
+                    *count += to - from;
+                }
+                _ => runs.push((to - from, file, place)),
+            }
+            from = to;
+        }
+        runs
     }
 
     /// The pool's length in bytes.
@@ -333,6 +512,14 @@ impl Pool {
     pub fn file_at(&self, at: u64) -> Option<(u32, u64)> {
         let inside = at % crate::VIEW;
         if at < self.len {
+            #[cfg(unix)]
+            if self.lending.load(std::sync::atomic::Ordering::Acquire) != 0 {
+                use std::os::fd::AsRawFd;
+                let lent = self.lent.lock().unwrap_or_else(|held| held.into_inner());
+                if let Some((file, from)) = lent.get(&(at - inside)) {
+                    return Some((file.as_raw_fd() as u32, from + inside));
+                }
+            }
             if at >= self.code_end.load(std::sync::atomic::Ordering::Acquire) {
                 return None;
             }
@@ -341,6 +528,62 @@ impl Pool {
         }
         (self.files().get(&self.room_piece(at - inside).ok()?))
             .map(|(file, from)| (*file, from + inside))
+    }
+
+    /// The pages of the files shown in the room that this process holds.
+    #[cfg(windows)]
+    pub fn held_files(&self) -> Vec<crate::file::Held> {
+        let shown: Vec<(u64, (u32, u64))> = (self.files().iter())
+            .map(|(&piece, &file)| (piece, file))
+            .collect();
+        let mut held = Vec::new();
+        for few in shown.chunks(crate::held::FEW) {
+            let bases: Vec<*const u8> = (few.iter())
+                .map(|(piece, _)| self.address(self.len + piece).cast_const())
+                .collect();
+            for (&(_, (file, at)), pages) in few.iter().zip(crate::held::held(&bases)) {
+                if pages != 0 {
+                    held.push(crate::file::Held { file, at, pages });
+                }
+            }
+        }
+        held
+    }
+
+    /// The pages of the pool that this process holds in the host's memory. One that no process
+    /// touched is not among them, nor one whose memory the host has back, though the piece it is in
+    /// is there.
+    #[cfg(windows)]
+    pub fn held_pieces(&self) -> Vec<crate::file::Held> {
+        let shown = self.host.shown();
+        let mut held = Vec::new();
+        for few in shown.chunks(crate::held::FEW) {
+            let bases: Vec<*const u8> = (few.iter())
+                .map(|&(at, _)| self.address(at).cast_const())
+                .collect();
+            for (&(at, lent), pages) in few.iter().zip(crate::held::held(&bases)) {
+                let pages = match lent {
+                    // What the program that it is lent to touched, no process of the guest holds.
+                    true => pages | self.host.committed_pages(at),
+                    false => pages,
+                };
+                if pages != 0 {
+                    let file = crate::file::POOL;
+                    held.push(crate::file::Held { file, at, pages });
+                }
+            }
+        }
+        held
+    }
+
+    /// Says for each page of the pool from `at` on whether this process holds it in the host's
+    /// memory: 1 in `held` when it does. It touches none of them.
+    pub fn pages_held(&self, at: u64, held: &mut [u8]) {
+        held.fill(0);
+        let pages = held
+            .len()
+            .min((self.len.saturating_sub(at) / PAGE) as usize);
+        crate::held::pages(self.address(at).cast_const(), &mut held[..pages]);
     }
 
     /// Puts a page of zeros in place of the page of the room that holds the byte at `address`,
@@ -443,6 +686,21 @@ impl Pool {
         self.host.committed()
     }
 
+    /// How many bytes of the host's memory the pool takes, each once however many processes show
+    /// them: what the pool's file has on Linux. Only the process that made the pool knows. `None`
+    /// where the host says of each process which memory it holds, and nothing of the pool: on macOS,
+    /// where whoever counts asks the host, and on Windows, where each process says it
+    /// ([`Pool::held_pieces`]).
+    pub fn taken(&self) -> Option<u64> {
+        self.host.taken()
+    }
+
+    /// How many pieces of the pool this process shows.
+    #[cfg(windows)]
+    pub fn shown_pieces(&self) -> usize {
+        self.host.shown_pieces()
+    }
+
     /// Where each piece of [`crate::VIEW`] bytes is that is committed now, in order. The process
     /// that made the pool knows.
     ///
@@ -468,12 +726,14 @@ impl Pool {
 
     /// Has the page that holds the byte at `address` be there after the host refused a read or
     /// a write of it. `true` when it is there now and the same read or write is to be done
-    /// again; `false` when it was refused for another reason, or the address is not the pool's.
+    /// again; `false` when it was refused for another reason, or the address is not the pool's. An
+    /// error when the host has no memory to give for it.
     #[cfg(windows)]
-    pub fn touched(&self, address: u64) -> bool {
-        address
-            .checked_sub(self.host.base() as u64)
-            .is_some_and(|at| at < self.len && self.host.touched(at))
+    pub fn touched(&self, address: u64) -> Result<bool> {
+        match address.checked_sub(self.host.base() as u64) {
+            Some(at) if at < self.len => self.host.touched(at),
+            _ => Ok(false),
+        }
     }
 
     /// Lets code in the committed pages that hold `len` bytes from `at` run in this process.
@@ -546,6 +806,68 @@ impl Pool {
         self.host.discard(at, len, at + len < self.len)
     }
 
+    /// As [`Pool::discard`], and a piece of [`crate::VIEW`] bytes that the pages cover whole stays
+    /// committed: for pages whose place in the pool is in use while their bytes are elsewhere. A
+    /// piece that went would have to be told to the processes that show it.
+    ///
+    /// On Windows it asks the host once for each piece there is, and not at all where there is none.
+    pub fn empty(&self, at: u64, len: u64) -> Result<()> {
+        #[cfg(windows)]
+        {
+            self.check(at, len)?;
+            if at % PAGE != 0 || len % PAGE != 0 {
+                return Err(Error::new(
+                    ErrorKind::InvalidInput,
+                    "pages are emptied whole",
+                ));
+            }
+            self.host.empty(at, len)
+        }
+        #[cfg(not(windows))]
+        self.discard(at, len)
+    }
+
+    /// Has this process no longer hold the whole pages of a file shown in the `len` bytes from
+    /// `at`, in the pool's room ([`Pool::show_file`]). They stay shown and stay in the host's
+    /// cache, which is where this process finds them when it next touches them. A page this
+    /// process holds is in use to the host for as long, however long ago it was read.
+    ///
+    /// Only Windows counts a page as in use because a process touched it once. Linux and macOS
+    /// take a file's page that nobody touches back from every process by themselves, and count
+    /// it as memory there is.
+    pub fn rest_file(&self, at: u64, len: u64) -> Result<()> {
+        let inside = at >= self.len
+            && at
+                .checked_add(len)
+                .is_some_and(|end| end <= self.len + self.room);
+        if !inside || at % PAGE != 0 || len % PAGE != 0 {
+            return Err(Error::new(
+                ErrorKind::InvalidInput,
+                "the range is not whole pages inside the room",
+            ));
+        }
+        #[cfg(windows)]
+        self.host.rest_file(at, len);
+        Ok(())
+    }
+
+    /// Has the process that made the pool no longer hold the whole pages from `at` for `len`
+    /// bytes, which other processes have: what the kernel put there for them is in their memory
+    /// alone then. The pages keep what is in them, and the kernel's process has them again when
+    /// it next touches them.
+    ///
+    /// macOS counts the pool's pages in the footprint of the kernel's process whichever process
+    /// touches them, so nothing changes there.
+    pub fn rest(&self, at: u64, len: u64) -> Result<()> {
+        self.check(at, len)?;
+        if at % PAGE != 0 || len % PAGE != 0 {
+            return Err(Error::new(ErrorKind::InvalidInput, "pages rest whole"));
+        }
+        #[cfg(any(windows, target_os = "linux"))]
+        self.host.let_go(at, len);
+        Ok(())
+    }
+
     /// Has this process no longer hold the whole pages from `at` for `len` bytes. They keep
     /// what is in them, and this process has them again when it next touches them. A process
     /// that attached a page holds it from then on, and so would keep its memory from the host
@@ -593,8 +915,6 @@ impl Pool {
     /// Copies the committed bytes at `at` out of the pool.
     pub fn read(&self, at: u64, into: &mut [u8]) -> Result<()> {
         self.check(at, into.len() as u64)?;
-        #[cfg(windows)]
-        self.host.show(at, into.len() as u64)?;
         // SAFETY: the range is inside the view; the caller names committed pages. Guest code
         // may change them meanwhile, and a copy of raw bytes takes whatever is there.
         unsafe { std::ptr::copy(self.address(at), into.as_mut_ptr(), into.len()) };
@@ -604,8 +924,6 @@ impl Pool {
     /// Copies `from` into the committed bytes at `at`.
     pub fn write(&self, at: u64, from: &[u8]) -> Result<()> {
         self.check(at, from.len() as u64)?;
-        #[cfg(windows)]
-        self.host.show(at, from.len() as u64)?;
         // SAFETY: as in `read`.
         unsafe { std::ptr::copy(from.as_ptr(), self.address(at), from.len()) };
         Ok(())

@@ -106,6 +106,25 @@ fn fr29_a_file_is_read_as_the_host_has_it() {
     assert_eq!(folders.read(open, 0, &mut bytes), Err(errno::EIO));
 }
 
+/// The kernel is given every folder the user may share when it starts, and the host lets it into
+/// one only while the user shares it: until then the folder is the guest's by name, and nothing
+/// of it can be had.
+#[test]
+fn fr29_a_folder_the_host_lets_in_after_the_start_is_reached_from_then_on() {
+    let scratch = Scratch::new("later");
+    let later = scratch.0.join("later");
+    let folders = Folders::new(&[("later".into(), later.clone())]).unwrap();
+    let folder = folders.find("later").unwrap();
+    assert_eq!(folders.look(folder, b"/"), Err(errno::ENOENT));
+
+    std::fs::create_dir(&later).unwrap();
+    std::fs::write(later.join("now.txt"), b"here").unwrap();
+    assert_eq!(folders.look(folder, b"/").unwrap().kind, FOLDER);
+    assert_eq!(folders.look(folder, b"/now.txt").unwrap().size, 4);
+    // It stays one folder: a path still does not leave it.
+    assert_ne!(folders.look(folder, b"/../secret.txt").map(|_| ()), Ok(()));
+}
+
 #[test]
 fn fr29_a_folder_lists_its_names_with_what_they_are() {
     let scratch = Scratch::new("list");
@@ -417,6 +436,32 @@ fn fr29_room_is_kept_for_a_file() {
 }
 
 #[test]
+fn nfr9_the_free_space_told_is_what_the_hosts_disk_has_at_each_question() {
+    const STEP: u64 = 32 << 20;
+    let scratch = Scratch::alone("free");
+    let folders = scratch.folders();
+    let shared = scratch.0.join("shared");
+    let (total, first) = folders.space(0, b"/").unwrap();
+    assert_eq!(total, host_space(&shared).0);
+    // Something else on the host takes room, with nobody told of it, until the host's own answer
+    // is another one than at first. How much of it a host counts as taken is its own to say, and
+    // other programs use the disk meanwhile, so the answer is held against the host's just before
+    // and just after it. One that was kept is never between two that both lie past it.
+    let (open, _) = folders.open(0, b"/word.txt", READ | WRITE).unwrap();
+    let mut seen = Vec::new();
+    let followed = (1..=32).any(|step| {
+        folders.reserve(open, 0, step * STEP).unwrap();
+        let before = host_space(&shared).1;
+        let told = folders.space(0, b"/").unwrap().1;
+        let after = host_space(&shared).1;
+        seen.push((before, told, after));
+        let moved = before.max(after) < first || before.min(after) > first;
+        moved && (before.min(after)..=before.max(after)).contains(&told)
+    });
+    assert!(followed, "{first} bytes were free, then {seen:?}");
+}
+
+#[test]
 fn nfr9_bytes_that_are_cleared_take_no_room_on_the_disk() {
     const LONG: u64 = 8 << 20;
     let scratch = Scratch::new("clear");
@@ -444,6 +489,290 @@ fn nfr9_bytes_that_are_cleared_take_no_room_on_the_disk() {
     assert!(after <= 256 << 10, "{after} bytes of the disk");
     let (reader, _) = folders.open(0, b"/word.txt", READ).unwrap();
     assert!(folders.clear(reader, 0, 1).is_err(), "only to be read");
+}
+
+#[test]
+fn nfr9_the_holes_of_a_file_are_given_room_and_the_rest_stays() {
+    const LONG: u64 = 4 << 20;
+    const PAGE: usize = 4096;
+    let scratch = Scratch::new("fill");
+    let folders = scratch.folders();
+    let (open, _) = folders.open(0, b"/word.txt", READ | WRITE).unwrap();
+    folders.resize(open, LONG).unwrap();
+    // The file may have holes from here on, and is one but for a page in its middle.
+    folders.clear(open, 0, LONG).unwrap();
+    assert_eq!(folders.write(open, LONG / 2, &[7; PAGE]), Ok(PAGE));
+    folders.sync(open).unwrap();
+    let path = scratch.0.join("shared/word.txt");
+    assert!(on_disk(&path) <= 256 << 10, "{}", on_disk(&path));
+    folders.close(open);
+    // As the kernel has the file of a disk open: past the host's cache.
+    let (open, _) = folders
+        .open(0, b"/word.txt", READ | WRITE | DIRECT)
+        .unwrap();
+    folders.fill(open, 1 << 20, 2 << 20).unwrap();
+    folders.sync(open).unwrap();
+    let kept = on_disk(&path);
+    assert!((2 << 20..3 << 20).contains(&kept), "{kept} bytes");
+    folders.fill(open, 0, LONG).unwrap();
+    folders.fill(open, 0, LONG).unwrap();
+    folders.sync(open).unwrap();
+    assert!(on_disk(&path) >= LONG, "{}", on_disk(&path));
+    folders.close(open);
+    let (open, about) = folders.open(0, b"/word.txt", READ).unwrap();
+    assert_eq!(about.size, LONG);
+    let mut bytes = vec![1; LONG as usize];
+    assert_eq!(folders.read(open, 0, &mut bytes), Ok(LONG as usize));
+    let middle = LONG as usize / 2;
+    let is_as_it_was = |(at, byte): (usize, &u8)| {
+        *byte
+            == if (middle..middle + PAGE).contains(&at) {
+                7
+            } else {
+                0
+            }
+    };
+    assert!(bytes.iter().enumerate().all(is_as_it_was));
+}
+
+/// A page that begins where a direct write asks for it.
+#[repr(align(4096))]
+struct Page([u8; 4096]);
+
+/// APFS has all that is near a write written as zeros when the file has no block after it.
+#[test]
+fn nfr9_what_is_written_in_a_hole_takes_its_own_room_only() {
+    const MIB: u64 = 1 << 20;
+    let scratch = Scratch::new("hole");
+    let folders = scratch.folders();
+    let (open, _) = folders
+        .open(0, b"/word.txt", READ | WRITE | DIRECT)
+        .unwrap();
+    let path = scratch.0.join("shared/word.txt");
+    let few = |what: &str| {
+        folders.sync(open).unwrap();
+        let taken = on_disk(&path);
+        assert!(taken <= 512 << 10, "{what}: {taken} bytes of the disk");
+    };
+    let put = |at: u64| {
+        let page = Page([(at / MIB) as u8; 4096]);
+        assert_eq!(folders.write(open, at, &page.0), Ok(4096));
+    };
+    folders.resize(open, 4 * MIB).unwrap();
+    // On Windows a file may have holes once a part of it is cleared.
+    folders.clear(open, 0, 4 * MIB).unwrap();
+    put(2 * MIB);
+    few("a page in a file of 4 MiB");
+    put(MIB);
+    put(3 * MIB);
+    few("one on either side of it");
+    folders.resize(open, 12 * MIB).unwrap();
+    put(8 * MIB);
+    few("one where the file grew");
+    folders.clear(open, 6 * MIB, 6 * MIB).unwrap();
+    put(9 * MIB);
+    few("one where the file was cleared to its end");
+    assert_eq!(folders.about(open).unwrap().size, 12 * MIB);
+    let mut page = Page([1; 4096]);
+    for (at, value) in [
+        (0, 0),
+        (1, 1),
+        (2, 2),
+        (3, 3),
+        (4, 0),
+        (8, 0),
+        (9, 9),
+        (11, 0),
+    ] {
+        assert_eq!(folders.read(open, at * MIB, &mut page.0), Ok(4096));
+        assert!(page.0.iter().all(|&byte| byte == value), "at {at} MiB");
+    }
+}
+
+/// What a program writes past the end of its file, as the kernel has the host write it.
+#[test]
+fn nfr9_what_is_left_out_before_a_write_past_the_end_takes_no_room() {
+    const MIB: u64 = 1 << 20;
+    let scratch = Scratch::new("gap");
+    let folders = scratch.folders();
+    let (open, _) = folders
+        .open(0, b"/word.txt", READ | WRITE | DIRECT)
+        .unwrap();
+    let path = scratch.0.join("shared/word.txt");
+    folders.resize(open, 0).unwrap();
+    let put = |from: u64, at: u64| {
+        folders.skip(open, from, at, 4096).unwrap();
+        let page = Page([(at / MIB) as u8 + 1; 4096]);
+        assert_eq!(folders.write(open, at, &page.0), Ok(4096));
+    };
+    let few = |what: &str| {
+        folders.sync(open).unwrap();
+        let taken = on_disk(&path);
+        assert!(taken <= 512 << 10, "{what}: {taken} bytes of the disk");
+    };
+    put(0, 0);
+    put(4096, 4 * MIB);
+    few("a page after 4 MiB of nothing");
+    put(4 * MIB + 4096, 40 * MIB);
+    few("one after 36 MiB more");
+    // What was left out is written later, as a file that comes in parts is.
+    let page = Page([99; 4096]);
+    assert_eq!(folders.write(open, 20 * MIB, &page.0), Ok(4096));
+    few("one in what was left out");
+    assert_eq!(folders.about(open).unwrap().size, 40 * MIB + 4096);
+    let mut read = Page([1; 4096]);
+    for (at, value) in [(0, 1), (2, 0), (4, 5), (12, 0), (20, 99), (30, 0), (40, 41)] {
+        assert_eq!(folders.read(open, at * MIB, &mut read.0), Ok(4096));
+        assert!(read.0.iter().all(|&byte| byte == value), "at {at} MiB");
+    }
+}
+
+/// The host finds room for a file that may have holes in another way than for others, so only one that
+/// has some is one, and a file that is emptied for another use is none.
+#[cfg(windows)]
+#[test]
+fn nfr9_only_a_file_with_something_left_out_is_one_with_holes() {
+    use std::os::windows::fs::MetadataExt;
+    const SPARSE: u32 = 0x200;
+    let scratch = Scratch::new("plain");
+    let folders = scratch.folders();
+    let (open, _) = folders
+        .open(0, b"/word.txt", READ | WRITE | DIRECT)
+        .unwrap();
+    let path = scratch.0.join("shared/word.txt");
+    let has_holes = || path.metadata().unwrap().file_attributes() & SPARSE != 0;
+    folders.resize(open, 0).unwrap();
+    let put = |from: u64, at: u64| {
+        folders.skip(open, from, at, 4096).unwrap();
+        assert_eq!(folders.write(open, at, &Page([7; 4096]).0), Ok(4096));
+    };
+    put(0, 0);
+    // Less than the host would leave out, as before the hashes of an app's file.
+    put(4096, 64 << 10);
+    assert!(!has_holes());
+    put(68 << 10, 1 << 20);
+    assert!(has_holes());
+    folders.resize(open, 0).unwrap();
+    assert!(!has_holes());
+    put(0, 1 << 20);
+    assert!(has_holes());
+    folders.sync(open).unwrap();
+    assert!(on_disk(&path) <= 128 << 10);
+}
+
+/// The room on the disk that is the file's, also after its end.
+#[cfg(windows)]
+fn room_of(path: &Path) -> u64 {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FileStandardInfo, GetFileInformationByHandleEx, FILE_STANDARD_INFO,
+    };
+    let file = std::fs::File::open(path).unwrap();
+    let mut about = FILE_STANDARD_INFO::default();
+    // SAFETY: an open handle and a structure of the size given, which the call fills.
+    let known = unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FileStandardInfo,
+            (&raw mut about).cast(),
+            size_of::<FILE_STANDARD_INFO>() as u32,
+        )
+    };
+    assert_ne!(known, 0, "{}", std::io::Error::last_os_error());
+    about.AllocationSize as u64
+}
+
+#[cfg(not(windows))]
+fn room_of(path: &Path) -> u64 {
+    on_disk(path)
+}
+
+/// A program may keep a file open that it cut, and another write into the room meanwhile.
+#[test]
+fn nfr9_the_room_of_what_is_cut_off_comes_back_while_the_file_is_open() {
+    const LONG: u64 = 4 << 20;
+    let scratch = Scratch::new("cut");
+    let folders = scratch.folders();
+    let (open, _) = folders
+        .open(0, b"/word.txt", READ | WRITE | DIRECT)
+        .unwrap();
+    let path = scratch.0.join("shared/word.txt");
+    // Nothing is left of it, a page, and more than a piece.
+    for size in [0, 4096, 100 << 10] {
+        folders.resize(open, 0).unwrap();
+        for at in (0..LONG).step_by(4096) {
+            assert_eq!(folders.write(open, at, &Page([7; 4096]).0), Ok(4096));
+        }
+        folders.sync(open).unwrap();
+        assert!(room_of(&path) >= LONG);
+        folders.resize(open, size).unwrap();
+        folders.sync(open).unwrap();
+        let room = room_of(&path);
+        assert!(room <= size + (64 << 10), "{room} bytes for {size}");
+        let left = std::fs::read(&path).unwrap();
+        assert_eq!(left.len() as u64, size);
+        assert!(left.iter().all(|&byte| byte == 7));
+    }
+}
+
+#[test]
+fn nfr9_what_small_clears_leave_of_a_piece_comes_back_once_the_whole_of_it_is_cleared() {
+    const PAGE: u64 = 4096;
+    const LONG: u64 = 1 << 20;
+    let scratch = Scratch::new("pieces");
+    let folders = scratch.folders();
+    let (open, _) = folders.open(0, b"/word.txt", READ | WRITE).unwrap();
+    let written = folders.write(open, 0, &vec![7; LONG as usize]);
+    assert_eq!(written, Ok(LONG as usize));
+    // The end of the file is not among them: a host may keep its last block.
+    let mut piece = 0;
+    for at in (0..LONG / 2).step_by(PAGE as usize) {
+        piece = folders.clear(open, at, PAGE).unwrap();
+    }
+    if piece > 0 {
+        assert!(piece.is_power_of_two() && piece <= 64 << 10, "{piece}");
+        for at in (0..LONG / 2).step_by(piece as usize) {
+            assert_eq!(folders.clear(open, at, piece), Ok(piece));
+        }
+    }
+    folders.sync(open).unwrap();
+    let after = on_disk(&scratch.0.join("shared/word.txt"));
+    assert!(after <= LONG / 2 + (64 << 10), "{after} bytes of the disk");
+}
+
+#[test]
+fn nfr9_a_clear_past_the_end_leaves_the_file_as_long_as_it_was() {
+    const PAGE: usize = 4096;
+    let scratch = Scratch::new("past");
+    let folders = scratch.folders();
+    let (open, _) = folders
+        .open(0, b"/word.txt", READ | WRITE | DIRECT)
+        .unwrap();
+    // An end that is a page's, one within a page, and one in the page the clear begins in.
+    for (size, at) in [
+        (4 * PAGE, PAGE),
+        (3 * PAGE + 512, PAGE),
+        (PAGE + 512, PAGE),
+        (4 * PAGE, 3 * PAGE),
+    ] {
+        folders.resize(open, 0).unwrap();
+        for place in 0..size.div_ceil(PAGE) {
+            let at = (place * PAGE) as u64;
+            assert_eq!(folders.write(open, at, &Page([7; PAGE]).0), Ok(PAGE));
+        }
+        folders.resize(open, size as u64).unwrap();
+        folders.clear(open, at as u64, 64 * PAGE as u64).unwrap();
+        // Ones that begin where the file ends, and after it.
+        for from in [size.next_multiple_of(PAGE), 8 * PAGE] {
+            folders.clear(open, from as u64, 2 * PAGE as u64).unwrap();
+        }
+        folders.sync(open).unwrap();
+        assert_eq!(folders.about(open).unwrap().size, size as u64);
+        let bytes = std::fs::read(scratch.0.join("shared/word.txt")).unwrap();
+        assert_eq!(bytes.len(), size);
+        assert!(bytes[..at].iter().all(|&byte| byte == 7), "{size} {at}");
+        assert!(bytes[at..].iter().all(|&byte| byte == 0), "{size} {at}");
+    }
 }
 
 #[test]
@@ -482,6 +811,44 @@ fn fr51_a_file_opened_direct_goes_past_the_host_cache() {
         folders.write(open, 0, &page[..100]).is_err(),
         "a write of 100 bytes"
     );
+}
+
+/// The guest's data is written through the host's cache where a write is of a part of a page, and
+/// read past it: a read has what was just written, without a sync, and the other way round.
+#[test]
+fn fr51_a_file_open_both_ways_holds_the_same_bytes() {
+    const PAGE: usize = 4096;
+    let scratch = Scratch::new("both-ways");
+    let folders = scratch.folders();
+    folders.make(0, b"/contents", FILE).unwrap();
+    let (direct, _) = folders
+        .open(0, b"/contents", READ | WRITE | DIRECT)
+        .unwrap();
+    let (cached, _) = folders.open(0, b"/contents", READ | WRITE).unwrap();
+    let mut room = vec![0u8; 3 * PAGE];
+    let skip = room.as_ptr().align_offset(PAGE);
+    let page = &mut room[skip..skip + PAGE];
+    for turn in 0..32u8 {
+        let at = u64::from(turn % 3) * PAGE as u64;
+        for (from, to, value) in [
+            (cached, direct, 2 * turn + 1),
+            (direct, cached, 2 * turn + 2),
+        ] {
+            page.fill(value);
+            assert_eq!(folders.write(from, at, page), Ok(PAGE));
+            page.fill(0);
+            assert_eq!(folders.read(to, at, page), Ok(PAGE));
+            assert!(page.iter().all(|&byte| byte == value), "turn {turn}");
+        }
+    }
+    // A sync of the one through the cache has everything on the disk, and closing it keeps it.
+    page.fill(0x77);
+    assert_eq!(folders.write(cached, 0, page), Ok(PAGE));
+    folders.sync(cached).unwrap();
+    folders.close(cached);
+    page.fill(0);
+    assert_eq!(folders.read(direct, 0, page), Ok(PAGE));
+    assert!(page.iter().all(|&byte| byte == 0x77));
 }
 
 /// How many bytes of the disk the file has.
@@ -563,4 +930,32 @@ fn x_fr21_a_file_is_reached_through_its_drive() {
     folders.close(open);
     let whole = std::fs::read(&file).unwrap();
     assert!(whole.ends_with(b"and the guest\n"));
+}
+
+/// What the host itself says at this moment of the volume `folder` is on: its size and what of
+/// it is free.
+#[cfg(windows)]
+fn host_space(folder: &Path) -> (u64, u64) {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    let wide: Vec<u16> = folder.as_os_str().encode_wide().chain([0]).collect();
+    let (mut free, mut total) = (0, 0);
+    // SAFETY: a path with its zero, and two numbers the call fills.
+    let done =
+        unsafe { GetDiskFreeSpaceExW(wide.as_ptr(), &mut free, &mut total, std::ptr::null_mut()) };
+    assert_ne!(done, 0, "{}", std::io::Error::last_os_error());
+    (total, free)
+}
+
+#[cfg(unix)]
+#[allow(clippy::unnecessary_cast)]
+fn host_space(folder: &Path) -> (u64, u64) {
+    use std::os::unix::ffi::OsStrExt;
+    let path = std::ffi::CString::new(folder.as_os_str().as_bytes()).unwrap();
+    // SAFETY: the structure is plain data, and zero is a valid value of it.
+    let mut space: libc::statvfs = unsafe { std::mem::zeroed() };
+    // SAFETY: a path with its zero, and a structure the call fills.
+    assert_eq!(unsafe { libc::statvfs(path.as_ptr(), &mut space) }, 0);
+    let unit = space.f_frsize as u64;
+    (space.f_blocks as u64 * unit, space.f_bavail as u64 * unit)
 }

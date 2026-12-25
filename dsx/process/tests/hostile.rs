@@ -15,10 +15,13 @@
 
 use dsx_kernel::owners::Owner;
 use dsx_kernel::spaces::{Left, Registers, Spaces, REGISTERS};
-use dsx_memory::{Access, Changes, Pool, PAGE, VIEW};
+use dsx_memory::{Access, Change, Changes, Pool, PAGE, VIEW};
 use dsx_process::guests::{Begins, Guests, Host, Process};
-use dsx_process::kernel::{ask_socket, Control, Watch};
-use dsx_syscall::channel::Socket;
+#[cfg(not(target_os = "linux"))]
+use dsx_process::kernel::Watch;
+use dsx_process::kernel::{ask_socket, Control};
+use dsx_process::priority::Level;
+use dsx_syscall::channel::{Call, Socket};
 use dsx_syscall::{Channel, Reply, Request};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -26,6 +29,49 @@ use std::sync::{mpsc, Arc, Condvar, Mutex};
 use std::time::Duration;
 
 const SOON: Duration = Duration::from_secs(20);
+
+/// The end of a process, watched: its channel is closed then. On this host the kernel's side
+/// hears of it with everything else it waits for, and only together with a whole guest process.
+#[cfg(target_os = "linux")]
+struct Watch {
+    child: Arc<Mutex<Child>>,
+    ended: std::thread::JoinHandle<std::io::Result<std::process::ExitStatus>>,
+}
+
+#[cfg(target_os = "linux")]
+impl Watch {
+    fn start(child: Child, channels: &[&Arc<Channel>]) -> std::io::Result<Self> {
+        let channels: Vec<Arc<Channel>> = channels.iter().map(|&it| it.clone()).collect();
+        let pid = child.id() as libc::id_t;
+        let child = Arc::new(Mutex::new(child));
+        let watched = child.clone();
+        let ended = std::thread::spawn(move || {
+            // Not locked while it runs: whoever ends it needs it then.
+            // SAFETY: zeros are a valid record, which the call fills.
+            let mut about: libc::siginfo_t = unsafe { std::mem::zeroed() };
+            let how = libc::WEXITED | libc::WNOWAIT;
+            // SAFETY: as above.
+            while unsafe { libc::waitid(libc::P_PID, pid, &mut about, how) } != 0 {
+                let why = std::io::Error::last_os_error();
+                assert_eq!(why.kind(), std::io::ErrorKind::Interrupted);
+            }
+            let status = watched.lock().unwrap().wait();
+            for channel in channels {
+                channel.close();
+            }
+            status
+        });
+        Ok(Self { child, ended })
+    }
+
+    fn child(&self) -> &Arc<Mutex<Child>> {
+        &self.child
+    }
+
+    fn wait(self) -> std::io::Result<std::process::ExitStatus> {
+        self.ended.join().unwrap()
+    }
+}
 
 /// What the started program runs: it does nothing until its input ends, with the test.
 #[test]
@@ -135,6 +181,25 @@ struct Manner {
     /// The number of a process that was ended, or 0.
     ended: AtomicU64,
     made: AtomicU64,
+    /// The process whose number this is takes its time to be made: its host begins once `begin` is
+    /// open, and its first thread says that it starts once `speak` is.
+    slow: AtomicU64,
+    begin: Gate,
+    speak: Gate,
+    /// The host was asked for the slow one, and has given it.
+    wanted: Gate,
+    given: Gate,
+    /// Whether a thread that is let into its code makes a system call there.
+    calls: AtomicBool,
+    /// Whether the silent process is at the first change of its queue while it does not answer.
+    applies: AtomicBool,
+    /// What the silent process took from its queue then.
+    took: Mutex<Vec<Change>>,
+    /// Whether the processes have every piece of the kernel's memory.
+    pieces: AtomicBool,
+    /// The extended state of every thread, and how much longer than it is a thread says it is.
+    state: Mutex<Vec<u8>>,
+    longer: AtomicU64,
 }
 
 /// A host whose processes are only their answers: each applies its queue, or acts as [`Manner`]
@@ -147,6 +212,8 @@ struct FakeProcess {
     channel: Arc<Channel>,
     queue: Changes,
     own: Mutex<Vec<u8>>,
+    /// Goes with this value, which is as long as the process is there.
+    kept: Mutex<Vec<Box<dyn Send + Sync>>>,
 }
 
 impl Host for Fake {
@@ -159,31 +226,68 @@ impl Host for Fake {
         queue_pages: u64,
         _begins: Begins,
     ) -> std::io::Result<FakeProcess> {
+        let number = self.0.made.fetch_add(1, Ordering::SeqCst) + 1;
+        let slow = self.0.slow.load(Ordering::SeqCst) == number;
+        if slow {
+            self.0.wanted.open();
+            self.0.begin.pass();
+        }
         let channel = Arc::new(Channel::create(Channel::SPIN)?);
         let theirs = channel.clone();
-        // The thread says it starts, and then that it did whatever it is told.
+        let manner = self.0.clone();
+        // The thread says it starts, gives and takes its extended state, and says that it did
+        // whatever else it is told.
         std::thread::spawn(move || {
+            if slow {
+                manner.speak.pass();
+            }
             let mut request = Request::Start { place: 0 };
             while let Some(reply) = theirs.request(request) {
                 request = match reply {
                     Reply::End => return,
+                    Reply::WantState => {
+                        let state = manner.state.lock().unwrap();
+                        assert!(theirs.leave_state(&state));
+                        let len = state.len() as u64 + manner.longer.load(Ordering::SeqCst);
+                        Request::Extended { len, features: 3 }
+                    }
+                    Reply::SetState { len } => {
+                        *manner.state.lock().unwrap() = theirs.state_left(len).unwrap();
+                        Request::ExtendedSet { taken: true }
+                    }
+                    Reply::SetFrame(_) if manner.calls.load(Ordering::SeqCst) => {
+                        Request::Syscall(Call {
+                            number: 0,
+                            arguments: [0; 6],
+                            next: AT,
+                        })
+                    }
                     _ => Request::Renewed,
                 };
             }
         });
         Ok(FakeProcess {
-            number: self.0.made.fetch_add(1, Ordering::SeqCst) + 1,
+            number,
             manner: self.0.clone(),
             channel,
             queue: Changes::new(pool.clone(), queue_at, queue_pages),
             own: Mutex::new(vec![0; pool.len() as usize]),
+            kept: Mutex::default(),
         })
     }
 }
 
 impl Process for FakeProcess {
     fn channel(&self) -> Arc<Channel> {
+        if self.manner.slow.load(Ordering::SeqCst) == self.number {
+            self.manner.given.open();
+        }
         self.channel.clone()
+    }
+
+    #[cfg(feature = "settle-dump")]
+    fn channels(&self) -> Vec<Arc<Channel>> {
+        vec![self.channel.clone()]
     }
 
     fn thread(&self) -> std::io::Result<Arc<Channel>> {
@@ -191,7 +295,18 @@ impl Process for FakeProcess {
     }
 
     fn settle(&self) -> bool {
-        if self.manner.silent.load(Ordering::SeqCst) == self.number {
+        let silent = self.manner.silent.load(Ordering::SeqCst) == self.number;
+        if silent && self.manner.applies.load(Ordering::SeqCst) {
+            // As a guest process does it: a record is read when its turn comes.
+            let took = self.queue.apply(|changes| {
+                self.manner.asked.open();
+                self.manner.answers.pass();
+                changes.collect::<Vec<_>>()
+            });
+            self.manner.took.lock().unwrap().extend(took);
+            return true;
+        }
+        if silent {
             self.manner.asked.open();
             self.manner.answers.pass();
         }
@@ -201,12 +316,32 @@ impl Process for FakeProcess {
         true
     }
 
+    fn keep(&self, held: Box<dyn Send + Sync>) {
+        self.kept.lock().unwrap().push(held);
+    }
+
+    fn piece_gone(&self, _at: u64, _made: u64) -> bool {
+        self.manner.pieces.load(Ordering::SeqCst)
+    }
+
+    fn let_go(&self) -> bool {
+        self.manner.pieces.load(Ordering::SeqCst)
+    }
+
+    fn host_id(&self) -> u32 {
+        self.number as u32
+    }
+
     fn end(&self) {
         self.manner.ended.store(self.number, Ordering::SeqCst);
         self.channel.close();
     }
 
     fn stop(&self, _place: u32) {}
+
+    fn give_level(&self, _level: Level) -> std::io::Result<()> {
+        Ok(())
+    }
 
     fn own_read(&self, at: u64, _guest: u64, into: &mut [u8]) -> std::io::Result<()> {
         let at = at as usize;
@@ -231,14 +366,24 @@ const AT: u64 = 0x40_0000;
 /// A guest with one process for each of `pages`, which that process has as its own.
 fn guest(manner: &Arc<Manner>, pages: &[u64]) -> (Guests<Fake>, Vec<(u64, u64)>) {
     let pool = Arc::new(Pool::create(4 * VIEW).unwrap());
+    guest_in(&pool, manner, pages)
+}
+
+/// The same, whose memory is `pool`.
+fn guest_in(
+    pool: &Arc<Pool>,
+    manner: &Arc<Manner>,
+    pages: &[u64],
+) -> (Guests<Fake>, Vec<(u64, u64)>) {
     pool.commit(0, VIEW).unwrap();
     let guests = Guests::with_host(Fake(manner.clone()));
-    guests.begin(&pool);
+    guests.begin(pool);
     let made = (0..)
         .zip(pages)
         .map(|(queue, &page)| {
             let space = guests.open(queue * PAGE, 1).unwrap();
             let thread = guests.thread_open(space).unwrap();
+            assert!(guests.owners().unwrap().ready(page));
             guests.owners().unwrap().set(page, Owner::New);
             guests.map(space, AT, 1, page, Access::READ_WRITE);
             assert_eq!(
@@ -271,6 +416,7 @@ fn nfr5_a_process_that_does_not_answer_holds_up_no_other() {
             assert!(unsafe { guests.own_bytes(SECOND, word.as_mut_ptr(), 8, true) });
             assert!(guests.own_copy_for(18 * PAGE, SECOND, other));
             assert!(guests.own_copy_beside(19 * PAGE, SECOND));
+            assert!(guests.owners().unwrap().ready(20 * PAGE));
             guests.owners().unwrap().set(20 * PAGE, Owner::New);
             guests.map(other, AT + PAGE, 1, 20 * PAGE, Access::READ_WRITE);
             guests.unmap(other, AT + PAGE, 1);
@@ -294,6 +440,118 @@ fn nfr5_a_process_that_does_not_answer_holds_up_no_other() {
     let owners = guests.owners().unwrap();
     assert_eq!(owners.of(FIRST), Owner::Kernel);
     assert_eq!(owners.of(SECOND), Owner::Kernel);
+    assert_eq!(manner.ended.load(Ordering::SeqCst), 0);
+}
+
+/// The kernel gives memory back to the host, and a process whose queue is full is asked to apply what
+/// is there. While it is at that, the last user of its address space goes, and the kernel zeroes the
+/// queues that are its own again for the next process, as a fork does.
+#[test]
+fn nfr5_a_queue_is_the_kernels_again_only_once_its_process_ended() {
+    let manner = Arc::new(Manner::default());
+    let pool = Arc::new(Pool::create(4 * VIEW).unwrap());
+    let (guests, made) = guest_in(&pool, &manner, &[16 * PAGE, 17 * PAGE]);
+    let (busy, other) = (made[0].0, made[1].0);
+    let told = Arc::new(AtomicU64::new(0));
+    guests.on_free_queue(Box::new({
+        let told = told.clone();
+        move || {
+            told.fetch_add(1, Ordering::SeqCst);
+        }
+    }));
+    let free = || {
+        let mut queues = [u64::MAX; 4];
+        let count = guests.free_queues(&mut queues);
+        queues[..count].to_vec()
+    };
+    // More than a queue of one page has room for.
+    for page in 0..PAGE / 32 {
+        guests.unmap(busy, AT + (16 + 2 * page) * PAGE, 1);
+    }
+    manner.pieces.store(true, Ordering::SeqCst);
+    manner.applies.store(true, Ordering::SeqCst);
+    manner.silent.store(1, Ordering::SeqCst);
+    let zeros = [0; PAGE as usize];
+    std::thread::scope(|scope| {
+        let guests = &guests;
+        let gives = scope.spawn(move || guests.pieces_gone(&[(VIEW, 1)]));
+        manner.asked.pass();
+        let early = guests.close(busy, false);
+        let mut queues = free();
+        if early {
+            queues.push(0);
+        }
+        for &at in &queues {
+            pool.write(at, &zeros).unwrap();
+        }
+        manner.answers.open();
+        gives.join().unwrap();
+        assert!(
+            queues.is_empty(),
+            "the queue was the kernel's again while its process read it"
+        );
+    });
+    let took = std::mem::take(&mut *manner.took.lock().unwrap());
+    assert!(!took.is_empty());
+    let nothing = Change::Unmap { guest: 0, pages: 0 };
+    assert!(
+        !took.contains(&nothing),
+        "the process read a change that the kernel never made"
+    );
+    // Nobody holds the process any more, so it is gone, and the kernel hears of it.
+    assert_eq!(told.load(Ordering::SeqCst), 1);
+    assert_eq!(free(), [0]);
+    assert_eq!(free(), []);
+    // One that nobody else holds is gone with its space, and nothing goes into its queue after.
+    assert!(guests.close(other, false));
+    pool.write(PAGE, &zeros).unwrap();
+    guests.pieces_gone(&[(VIEW, 1)]);
+    guests.unmap(other, AT, 1);
+    let mut left = [1; PAGE as usize];
+    pool.read(PAGE, &mut left).unwrap();
+    assert_eq!(left, zeros);
+    assert_eq!(told.load(Ordering::SeqCst), 1);
+}
+
+/// A call of one process begins and ends while the host makes another process, and again while that
+/// one has not said its first word. Neither goes on before the call was answered, so a call that
+/// waits for either is never answered, however long it is given.
+#[test]
+fn nfr1_a_process_is_not_held_up_while_another_is_made() {
+    let manner = Arc::new(Manner::default());
+    let (guests, made) = guest(&manner, &[16 * PAGE]);
+    // Nothing waits in the queue, so the thread is let into its code at once.
+    guests.bring(16 * PAGE, None);
+    let thread = made[0].1;
+    manner.calls.store(true, Ordering::SeqCst);
+    manner.slow.store(2, Ordering::SeqCst);
+    let next = guests.open(8 * PAGE, 1).unwrap();
+    let call = || {
+        let mut registers: Registers = [0; REGISTERS];
+        guests.run(0, thread, &mut registers, true, &AtomicU64::new(0))
+    };
+    std::thread::scope(|scope| {
+        let making = scope.spawn(|| guests.thread_open(next));
+        let steps = [
+            (&manner.wanted, &manner.begin),
+            (&manner.given, &manner.speak),
+        ];
+        let answers = steps.map(|(reached, go_on)| {
+            reached.pass();
+            let (tell, told) = mpsc::channel();
+            scope.spawn(move || tell.send(call()));
+            let answer = told.recv_timeout(SOON);
+            // Also when there was none, for the test to end.
+            go_on.open();
+            answer
+        });
+        assert!(making.join().unwrap().is_some());
+        assert_eq!(
+            answers,
+            [Ok(Left::Syscall), Ok(Left::Syscall)],
+            "a call waited while the host made another process, or for its first word"
+        );
+    });
     assert_eq!(manner.ended.load(Ordering::SeqCst), 0);
 }
 
@@ -387,4 +645,37 @@ fn nfr5_a_thread_that_leaves_its_code_for_what_no_code_asks_ends_its_process() {
     let left = guests.run(0, made[0].1, &mut registers, true, &AtomicU64::new(0));
     assert_eq!(left, Left::Gone);
     assert_eq!(manner.ended.load(Ordering::SeqCst), 1);
+}
+
+/// A signal's frame needs the thread's extended state twice, going in and coming back. A process
+/// that was given a piece of the kernel's memory for it would have to apply that change, which the
+/// thread here answers wrongly, and would see what else the piece holds.
+#[cfg(not(target_os = "linux"))]
+#[test]
+fn nfr4_a_threads_extended_state_changes_nothing_of_its_processs_memory() {
+    const AREA: u64 = 32 * PAGE;
+    const ROOM: u64 = 4 * PAGE;
+    let manner = Arc::new(Manner::default());
+    let state: Vec<u8> = (0..1099u32).map(|at| at as u8).collect();
+    *manner.state.lock().unwrap() = state.clone();
+    let (guests, made) = guest(&manner, &[16 * PAGE]);
+    let (_, thread) = made[0];
+
+    let told = guests.extended(thread, AREA, ROOM);
+    assert_eq!(told, Some((state.len() as u64, 3)));
+    let there = guests.set_extended(thread, AREA + 9, 900);
+    assert!(there);
+    assert_eq!(*manner.state.lock().unwrap(), state[9..909]);
+
+    assert_eq!(guests.extended(thread, AREA, 899), None, "no room for it");
+    assert!(!guests.set_extended(thread, AREA, ROOM), "longer than any");
+    manner.longer.store(ROOM, Ordering::SeqCst);
+    assert_eq!(
+        guests.extended(thread, AREA, ROOM),
+        None,
+        "it says too much"
+    );
+    manner.longer.store(u64::MAX - 900, Ordering::SeqCst);
+    assert_eq!(guests.extended(thread, AREA, u64::MAX), None);
+    assert_eq!(manner.ended.load(Ordering::SeqCst), 0);
 }

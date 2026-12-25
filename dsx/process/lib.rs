@@ -10,6 +10,8 @@
 //! - `console`: the terminal a command line runs in: its size, raw input, and its keys and
 //!   size changes carried to a shell in the guest.
 //! - [`contain`]: the host's container that the kernel's process and the guest processes run in.
+//! - [`crash`]: how a program of the guest's that ends wrongly waits until its starter wrote down
+//!   what it was doing.
 //! - `debug`: a guest thread's breakpoints and watchpoints, on Linux.
 //! - [`devices`]: the guest's sound, video codecs, cameras and sensors, which the kernel's
 //!   process serves through the host's own interfaces.
@@ -20,10 +22,18 @@
 //! - `guests`: the guest's processes as the host of the guest's kernel runs them: what
 //!   answers the kernel's calls with host processes, over what each host does to start and
 //!   reach one.
+//! - [`hypervisor`]: whether this computer lets a program run a guest's code, asked before a start.
 //! - [`kernel`]: how the kernel's process starts such a process and reaches it.
+//! - [`last_lines`]: the last lines the guest's programs wrote, which outlive the kernel's
+//!   process.
 //! - `keys`: pointer authentication as Linux gives it to a program on ARM64.
 //! - [`layout`]: where everything of a guest process's host process is among the host's own
 //!   pages of the process, on a host whose guest processes run with no compartment.
+//! - [`orders`]: what the service that started the kernel has it do while it runs.
+//! - [`priority`]: how the host treats the kernel's process and each guest process beside its other
+//!   programs, by what the process is to the user.
+//! - [`programs`]: the kernel's program and the program of a guest process, as a subsystem
+//!   ships them under its own names.
 //! - [`link_listener`]: the place where a program of the host answers the guest.
 //! - `registers`: a guest thread's registers on the processor this is built for, as the kernel
 //!   keeps them and as its compartment, or its own host process, does.
@@ -36,10 +46,19 @@
 //! - [`Start`]: what the kernel's process hands a guest process when it starts it.
 //! - [`tie`]: a guest process's life, tied to the kernel's process.
 
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+#[path = "alarms.linux.rs"]
+mod alarms;
 pub mod awake;
 #[cfg(windows)]
 #[path = "beside.mingw.rs"]
 mod beside;
+#[cfg(windows)]
+#[path = "child.mingw.rs"]
+pub mod child;
 #[cfg(all(
     target_os = "linux",
     any(target_arch = "x86_64", target_arch = "aarch64")
@@ -50,6 +69,8 @@ mod clock;
 pub mod console;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod contain;
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+pub mod crash;
 #[cfg(all(
     target_os = "linux",
     any(target_arch = "x86_64", target_arch = "aarch64")
@@ -80,11 +101,25 @@ pub mod guest;
     all(target_os = "macos", target_arch = "aarch64")
 ))]
 pub mod guests;
+#[cfg(any(windows, test))]
+mod held;
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+pub mod hypervisor;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod kernel;
+#[cfg(any(
+    all(
+        any(windows, target_os = "linux"),
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
+mod kernel_main;
 #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
 #[path = "keys.linuxArm64.rs"]
 pub mod keys;
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+pub mod last_lines;
 pub mod layout;
 #[cfg(any(
     all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
@@ -101,6 +136,13 @@ pub mod link_listener;
     all(target_os = "macos", target_arch = "aarch64")
 ))]
 mod names;
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+pub mod orders;
+#[cfg(any(windows, test))]
+mod pieces;
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+pub mod priority;
+pub mod programs;
 #[cfg(any(
     all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
     all(
@@ -132,6 +174,16 @@ pub mod sign;
     all(target_os = "macos", target_arch = "aarch64")
 ))]
 mod socket;
+#[cfg(feature = "settle-dump")]
+#[cfg(any(
+    all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
+    all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
+mod spent_since;
 mod start;
 pub mod terminal;
 #[cfg(any(windows, target_os = "macos"))]

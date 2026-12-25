@@ -9,14 +9,17 @@
 //! Two more host threads wait for the kernel's word while every guest thread may be busy
 //! with its code: one sleeps on the process's line of stops, since only this process can take
 //! a thread out of its compartment, and one on the process's control channel, to start the
-//! threads the kernel asks for, and those that answer names.
+//! threads the kernel asks for, and those that answer names. The first also lets go of memory the
+//! kernel is done with while every guest thread waits: the host has a piece of the pool back
+//! only when no process maps it any more.
 
-use super::{end_with, live, word_op, Failure, EXTENDED_MOST, FAILED};
+use super::{end_with, live, word_op, Failure, FAILED};
 use crate::kernel::{receive, send, FILES_SOCKET, HAND_SOCKET};
 use crate::registers;
 use crate::socket::HostSocket;
 use crate::Start;
 use crate::{names, proxy};
+use dsx_kernel::spaces::WORD_LOAD;
 use dsx_memory::{AddressSpace, Changes, OwnPages, Pool};
 use dsx_syscall::{Channel, Compartment, Reply, Request, Stops, SyscallTrap};
 use std::io::BufRead;
@@ -43,6 +46,8 @@ const LONG: Duration = Duration::from_secs(30);
 /// The whole life of a guest process's host process, from the line the kernel's process
 /// started it with to the status it ends with.
 pub fn main(input: impl BufRead) -> i32 {
+    crate::crash::follow_kernel();
+    crate::crash::end_with_panics();
     live(input, run)
 }
 
@@ -58,9 +63,15 @@ struct Process {
 }
 
 impl Process {
-    /// Applies the changes the kernel queued.
+    /// Applies the changes the kernel queued, for code that runs or is about to.
     fn apply(&self) -> Result<(), Failure> {
         let _awake = self.compartment.awake()?;
+        self.apply_as_it_is()
+    }
+
+    /// Applies the changes the kernel queued, whether the process's code is to run or not. A
+    /// compartment that rests goes on resting: the changes hold for it when it is made again.
+    fn apply_as_it_is(&self) -> Result<(), Failure> {
         let mut memory = self.memory.lock().unwrap_or_else(|held| held.into_inner());
         take_files();
         let (space, changes) = &mut *memory;
@@ -122,9 +133,18 @@ fn run(start: Start) -> Result<i32, Failure> {
         .name("stops".into())
         .stack_size(HOST_STACK)
         .spawn(move || loop {
-            for place in stops.next() {
+            let (places, apply) = stops.next();
+            for place in places {
                 if let Err(error) = asked.compartment.stop(place) {
                     // The kernel waits to hear from a thread that this process cannot stop.
+                    eprintln!("the guest process cannot run: {error}");
+                    crate::crash::leave(FAILED)
+                }
+            }
+            if apply {
+                let applied = asked.apply_as_it_is();
+                asked.compartment.fold();
+                if let Err(error) = applied {
                     eprintln!("the guest process cannot run: {error}");
                     std::process::exit(FAILED)
                 }
@@ -157,7 +177,7 @@ fn run(start: Start) -> Result<i32, Failure> {
             };
             if let Err(error) = started {
                 eprintln!("the guest process cannot run: {error}");
-                std::process::exit(FAILED)
+                crate::crash::leave(FAILED)
             }
         })?;
     // The process ends when the kernel says so, on whichever thread it says it, or lets go of
@@ -221,23 +241,22 @@ fn thread(process: &Process, channel: Channel) -> Result<Option<i32>, Failure> {
                 continue;
             }
             Reply::SetFrame(frame) => registers::set_frame(&mut thread, &frame)?,
-            Reply::WantExtended { at, len } => {
+            Reply::WantState => {
                 let area = thread.extended()?;
-                let _awake = compartment.awake()?;
-                // A place too small, or not in the pool, holds nothing: the kernel hears 0.
-                let fits = area.len() as u64 <= len && process.pool.write(at, &area).is_ok();
+                // One longer than the channel has room for is not told: the kernel hears 0.
+                let fits = channel.leave_state(&area);
                 request = Request::Extended {
                     len: if fits { area.len() as u64 } else { 0 },
                     features: registers::features(&thread),
                 };
                 continue;
             }
-            Reply::SetExtended { at, len } => {
-                let mut area = vec![0; len.min(EXTENDED_MOST) as usize];
+            Reply::SetState { len } => {
                 let _awake = compartment.awake()?;
-                let taken = len <= EXTENDED_MOST
-                    && process.pool.read(at, &mut area).is_ok()
-                    && thread.set_extended(&area)?;
+                let taken = match channel.state_left(len) {
+                    Some(area) => thread.set_extended(&area)?,
+                    None => false,
+                };
                 request = Request::ExtendedSet { taken };
                 continue;
             }
@@ -289,8 +308,8 @@ fn thread(process: &Process, channel: Channel) -> Result<Option<i32>, Failure> {
                     .unwrap_or_else(|held| held.into_inner());
                 let (space, changes) = &mut *memory;
                 changes.apply(|taken| space.apply(compartment, taken))?;
-                let held = space.word(address).and_then(|word| {
-                    // SAFETY: the word is aligned, in a page attached for writing, which stays
+                let held = space.word(address, op != WORD_LOAD).and_then(|word| {
+                    // SAFETY: the word is aligned, in a page attached for it, which stays
                     // while the address space is held; the process's code reaches it at once,
                     // and an atomic is valid for any bytes.
                     let word = unsafe { &*word.cast::<AtomicU32>() };
@@ -319,7 +338,12 @@ fn thread(process: &Process, channel: Channel) -> Result<Option<i32>, Failure> {
             Reply::Spawn(_) => return Err("the kernel asked a thread to start another".into()),
             Reply::Names(_) => return Err("the kernel asked a thread for names".into()),
             Reply::Proxy(_) => return Err("the kernel asked a thread for a way".into()),
+            Reply::Files(_) => return Err("the kernel asked a thread what it holds".into()),
             Reply::Release(_) => return Err("the kernel asked a thread to let go of pages".into()),
+            // The state goes through the channel: the process may not have that part of the pool.
+            Reply::WantExtended { .. } | Reply::SetExtended { .. } => {
+                return Err("the kernel asked for the thread's state in the pool".into())
+            }
             // Only a host whose kernel is Linux runs a guest's code with no compartment, where the
             // host's kernel carries out calls and holds descriptors of the guest's.
             Reply::Pass(_)

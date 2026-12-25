@@ -860,6 +860,8 @@ mod tests {
     );
     /// Set for the program that stands for a guest process.
     const WATCHED: &str = "DSX_TEST_WATCHED";
+    /// The name of the program that stands for a guest process, which a subsystem chooses.
+    const GUEST: &str = "a-subsystems-guest";
 
     /// The arguments that run [`REGISTERS`] alone in this program.
     fn registers_alone() -> [&'static str; 4] {
@@ -884,7 +886,9 @@ mod tests {
         // The kernel's program, and the one of its guest processes beside it.
         let kernel = folder.join("kernel");
         std::fs::copy(&own, &kernel).unwrap();
-        std::fs::copy(&own, folder.join(crate::kernel::GUEST_PROGRAM)).unwrap();
+        let guest = folder.join(GUEST);
+        std::fs::copy(&own, &guest).unwrap();
+        crate::debug::guests_run(&guest);
         let container = match std::env::var("SUDO_USER") {
             Ok(user) => crate::contain::Container::open_for("dsx-test-registers", &user),
             Err(_) => crate::contain::Container::open("dsx-test-registers"),
@@ -923,7 +927,7 @@ mod tests {
             return;
         }
         let program = std::env::current_exe().unwrap();
-        let program = program.with_file_name(crate::kernel::GUEST_PROGRAM);
+        let program = program.with_file_name(GUEST);
         for kept in [true, false] {
             let mut guest = Command::new(&program)
                 .args(registers_alone())

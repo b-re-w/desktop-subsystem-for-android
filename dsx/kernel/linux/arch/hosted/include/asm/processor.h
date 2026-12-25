@@ -76,6 +76,8 @@ struct thread_struct {
 	 */
 	struct callback_head home_work;
 	bool home_armed;
+	/* A page was held still then: the task looks again after its program ran. */
+	bool home_left;
 	/*
 	 * The pages that hold the extended state a new thread starts with, its maker's, and its
 	 * length there. 0 once the thread has it.
@@ -117,7 +119,28 @@ struct thread_struct {
 	 * thread is gone from them (mm/host.c); NULL for none.
 	 */
 	struct mm_struct *host_mm;
+	/*
+	 * Limits on processor time (kernel/limits.c): whether the host's thread runs the program by
+	 * itself (HOSTED_AWAY), and what is kept for a process that has a limit, with its first
+	 * thread, NULL until then.
+	 */
+	int away;
+	struct hosted_limits *limits;
+	/*
+	 * The time of the host's thread while the task waits for it (kernel/ran.c): `absence` is odd
+	 * meanwhile, and another number each time. `counted` is what was counted of the time already, in
+	 * the program's own code and in the host's kernel, because somebody looked. `looked` is with the
+	 * process's first thread: what the host's clock of the process said when all of it was counted.
+	 */
+	unsigned long absence;
+	u64 counted[2];
+	u64 looked;
 };
+
+/* What `away` is: also when the thread's time is waited for as it runs. */
+#define HOSTED_HERE		0
+#define HOSTED_AWAY		1
+#define HOSTED_AWAY_OWED	2
 
 /*
  * The pages the host writes a thread's extended state into: more than any area takes. The

@@ -263,6 +263,15 @@ fn fr7_a_renamed_app_gets_a_program_of_its_new_name_and_every_shortcut_follows_i
         }]
     );
     assert_eq!(program_path(&dir, "com.example.clock", "Store"), store);
+    // What the volume mixer reads the app's icon from: that program, and its icon's resource.
+    assert_eq!(
+        dsa_host_windows::app_exe::mixer_icon(&dir, "com.example.clock", "Store"),
+        Some(format!("{},-1", store.display()))
+    );
+    assert_eq!(
+        dsa_host_windows::app_exe::mixer_icon(&dir, "com.example.none", "None"),
+        None
+    );
     assert_eq!(
         dsa_host_windows::app_exe::program_label(&store).as_deref(),
         Some("Store")

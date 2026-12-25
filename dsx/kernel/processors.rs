@@ -77,6 +77,12 @@ pub fn place_of(groups: &[Mask], processor: usize) -> Option<Place> {
     None
 }
 
+/// The number of the host's group that the kernel's processor `processor` runs in, 0 on a host with
+/// no groups.
+pub fn group_of(groups: &[Mask], processor: usize) -> u32 {
+    place_of(groups, processor).map_or(0, |place| u32::from(place.group))
+}
+
 /// Where the calling thread ran before [`place`] moved it. It goes back there when this goes.
 pub struct Placed(#[allow(dead_code)] Option<host::Before>);
 

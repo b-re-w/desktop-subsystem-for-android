@@ -981,6 +981,22 @@ mod os {
             proof.unwrap_or_else(OwnerProof::Failed)
         }
 
+        /// Windows gives the owner check as proof alone ([`Self::prove_owner`]): a bare word that
+        /// it passed could come from any program of the session.
+        fn check_owner(&self, _request: &ApprovalRequest, _timeout: Duration) -> PromptAnswer {
+            PromptAnswer::Unavailable(
+                "on Windows who is at the computer is checked with proof only".to_string(),
+            )
+        }
+
+        /// The wait for the answer has the same time as the request, and ends the program that
+        /// asks when it is up ([`wait_for_delivery`]), so there is nothing left to take down.
+        /// Windows' own dialog is on its secure desktop, which no program reaches.
+        fn withdraw(&self, _request: &ApprovalRequest) {}
+
+        /// As [`Self::withdraw`]: [`wait_for_owner_proof`] ends the program with its windows.
+        fn withdraw_owner_check(&self, _request: &ApprovalRequest) {}
+
         fn owner(&self) -> Option<Account> {
             Some(Account::new(&self.sid, &account_name(&self.sid)))
         }

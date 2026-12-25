@@ -511,6 +511,9 @@ impl MacVmLauncher {
 }
 
 impl GuestLauncher for MacVmLauncher {
+    /// The VM's kernel was given the volume's numbers at its start and asks the host nothing.
+    fn watch_disk_volume(&mut self, _changed: dsa_host_core::host_volume::VolumeChanged) {}
+
     fn start(&mut self, secret: &BootSecret) -> Result<(), String> {
         if self.slot.get().is_some() {
             return Err("Android's VM is already running".into());
@@ -774,5 +777,40 @@ impl GuestLauncher for MacVmLauncher {
             "{}",
             growth_failed_line(why, self.memory.map(|(start, _)| start))
         );
+    }
+    /// This virtual machine has no window for graphics memory, fixed or not, and none was asked
+    /// for: host-visible memory is copied through the graphics stream.
+    fn graphics_memory(
+        &self,
+    ) -> Option<Arc<dyn dsa_host_core::graphics_memory::GraphicsMemoryHost>> {
+        None
+    }
+
+    fn graphics_memory_unavailable(&self) -> Option<String> {
+        None
+    }
+
+    fn fixed_graphics_memory(&self) -> Option<dsa_host_core::graphics_memory::DataWindow> {
+        None
+    }
+
+    /// Its kernel lends no memory on a link: the documents come in the region above.
+    fn prints_through_links(&self) -> bool {
+        false
+    }
+
+    /// The memory is set with one short request, on the session's own thread.
+    fn memory_resizer(&mut self) -> Option<Box<dyn dsa_host_core::session::MemoryResizer>> {
+        None
+    }
+
+    /// The guest finds its regions on its own PCI bus, so the control channel names none.
+    fn shared_memory(&self) -> Vec<dsa_protocol::control::GuestSharedMemory> {
+        Vec::new()
+    }
+
+    /// Every device of the machine is there at each start, or the start fails.
+    fn left_out(&self) -> Option<String> {
+        None
     }
 }

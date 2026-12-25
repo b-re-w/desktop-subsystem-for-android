@@ -6,6 +6,7 @@
 //! space has room, applies its relocations, and calls its entry point with a table of what the
 //! host gives it.
 //!
+//! - [`census`]: what the kernel says of the guest's processes and of its own memory.
 //! - [`image`]: reading the kernel's image and placing it in memory.
 //! - [`fault`]: a fault in the kernel's code, taken and reported instead of ending the process.
 //! - `interrupt`: interrupts that reach a processor while it runs the kernel's own code.
@@ -77,6 +78,7 @@ macro_rules! kernel_abi_with {
     };
 }
 
+pub mod census;
 pub mod datagrams;
 pub mod echoes;
 pub mod gpu;
@@ -99,6 +101,7 @@ pub mod processors;
 pub mod shown;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod spaces;
+pub mod tally;
 
 #[cfg(all(
     target_arch = "aarch64",

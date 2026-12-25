@@ -37,8 +37,17 @@ mkdir -p "$out"
 "$out/refresh_rates_test"
 
 "$cxx" "${flags[@]}" -I"$here/tests" \
+    "$here/src/renderer_watch.cpp" "$here/tests/renderer_watch_test.cpp" -pthread \
+    -o "$out/renderer_watch_test"
+"$out/renderer_watch_test"
+
+"$cxx" "${flags[@]}" -I"$here/tests" \
     "$here/src/vsync_thread.cpp" "$here/tests/vsync_thread_test.cpp" -pthread -o "$out/vsync_thread_test"
 "$out/vsync_thread_test"
+
+"$cxx" "${flags[@]}" -I"$here/tests" \
+    "$here/src/vsync_thread.cpp" "$here/tests/vsync_still_test.cpp" -pthread -o "$out/vsync_still_test"
+"$out/vsync_still_test"
 
 "$cxx" "${flags[@]}" -I"$here/tests" \
     "$here/src/frame_pipeline.cpp" "$here/tests/frame_pipeline_test.cpp" -pthread -o "$out/frame_pipeline_test"
@@ -57,6 +66,7 @@ mkdir -p "$out"
 "$cxx" "${flags[@]}" -I"$here/tests" -I"$here/tests/fakes" -I"$here/../../../../dsx/hal/graphics/include" \
     "$here/src/task_composer.cpp" "$here/src/task_layout.cpp" "$here/src/compose_request.cpp" \
     "$here/src/frame_pipeline.cpp" "$here/src/resize_trace.cpp" "$here/src/cpu_upload_policy.cpp" \
+    "$here/src/renderer_watch.cpp" \
     "$here/tests/task_composer_test.cpp" -pthread -o "$out/task_composer_test"
 "$out/task_composer_test"
 

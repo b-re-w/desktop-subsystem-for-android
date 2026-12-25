@@ -17,6 +17,9 @@ use dsx_kernel::spaces::DEBUG_WORDS;
 use std::ffi::CStr;
 use std::io::{Error, Result, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::unix::ffi::OsStrExt;
+use std::path::Path;
+use std::sync::OnceLock;
 
 #[cfg(target_arch = "aarch64")]
 #[path = "debug.linuxArm64.rs"]
@@ -183,6 +186,15 @@ fn stopped(thread: u32, ask: &Ask, is_it: impl FnOnce() -> Result<()>) -> Result
     }
 }
 
+/// The program of a guest process, as the program that starts the container has it.
+static GUEST_PROGRAM: OnceLock<Box<[u8]>> = OnceLock::new();
+
+/// Has [`inside`] answer for the threads of processes that run `program`. The program that starts
+/// the container says it before it does; until then nobody's thread is traced.
+pub(crate) fn guests_run(program: &Path) {
+    let _ = GUEST_PROGRAM.set(program.as_os_str().as_bytes().into());
+}
+
 /// Asks `ask` of the thread `thread` of a guest process of this container, in a process of the
 /// program that started it which joined the container's namespaces: numbers are the container's.
 ///
@@ -194,7 +206,8 @@ pub(crate) fn inside(thread: u32, ask: &Ask) -> Result<u64> {
     /// The kernel's process: the first of the container's PID namespace.
     const KERNEL: u32 = 1;
     let folder = Folder::of(thread)?;
-    let is_it = || folder.is_a_guests(KERNEL, crate::kernel::GUEST_PROGRAM.as_bytes());
+    let program = GUEST_PROGRAM.get().map_or(&[][..], |program| program);
+    let is_it = || folder.is_a_guests(KERNEL, program);
     is_it()?;
     stopped(thread, ask, is_it)
 }
@@ -218,9 +231,9 @@ impl Folder {
     }
 
     /// Whether the thread is one of a guest process of the kernel whose process is `kernel`: of a
-    /// process that one started, never of its own, and one that runs the program `name` beside the
-    /// kernel's. Anything else is refused.
-    fn is_a_guests(&self, kernel: u32, name: &[u8]) -> Result<()> {
+    /// process that one started, never of its own, and one that runs `program` ([`runs_program`]).
+    /// Anything else is refused.
+    fn is_a_guests(&self, kernel: u32, program: &[u8]) -> Result<()> {
         let mut text = [0u8; 4096];
         let status = read_at(self.0.as_raw_fd(), c"status", &mut text)?;
         let process = number(status, b"Tgid:");
@@ -231,7 +244,7 @@ impl Folder {
         let kernels = link_at(Self::of(kernel)?.0.as_raw_fd(), c"exe", &mut kernels)?;
         if process.is_none_or(|it| it == kernel)
             || parent != Some(kernel)
-            || !runs_beside(runs, kernels, name)
+            || !runs_program(runs, kernels, program)
         {
             return Err(Error::from_raw_os_error(libc::EPERM));
         }
@@ -239,15 +252,22 @@ impl Folder {
     }
 }
 
-/// Whether `runs`, a process's program as its `exe` names it, is the program `name` in the folder
-/// of the program `other`. One replaced while it runs, as an update does, has a word after its name.
-fn runs_beside(runs: &[u8], other: &[u8], name: &[u8]) -> bool {
-    let Some(folder) = other.iter().rposition(|&byte| byte == b'/') else {
+/// Whether `runs`, a process's program as its `exe` names it, is the guest processes' `program`:
+/// that very file, or the one of its name in the folder of the kernel's program `kernels`, which is
+/// how a folder that a link leads to is told from the way that was given. One replaced while it
+/// runs, as an update does, has a word after its name.
+fn runs_program(runs: &[u8], kernels: &[u8], program: &[u8]) -> bool {
+    let runs = runs.strip_suffix(b" (deleted)").unwrap_or(runs);
+    let folder = |path: &[u8]| path.iter().rposition(|&byte| byte == b'/').map(|at| at + 1);
+    let name = &program[folder(program).unwrap_or(0)..];
+    let Some(beside) = folder(kernels) else {
         return false;
     };
-    runs.strip_prefix(&other[..=folder])
-        .and_then(|rest| rest.strip_prefix(name))
-        .is_some_and(|rest| rest.is_empty() || rest == b" (deleted)")
+    !name.is_empty()
+        && (runs == program
+            || runs
+                .strip_prefix(&kernels[..beside])
+                .is_some_and(|it| it == name))
 }
 
 /// The number of the line `name` of a thread's `status`.
@@ -382,15 +402,25 @@ mod tests {
     }
 
     #[test]
-    fn fr49_a_guest_process_runs_the_program_beside_the_kernels() {
-        let kernel = b"/opt/dsa/dsx-process-kernel";
-        let beside = |runs: &[u8]| runs_beside(runs, kernel, b"dsx-process-host");
-        assert!(beside(b"/opt/dsa/dsx-process-host"));
-        assert!(beside(b"/opt/dsa/dsx-process-host (deleted)"));
-        assert!(!beside(b"/opt/dsa/dsx-process-kernel"));
-        assert!(!beside(b"/opt/dsa/dsx-process-hosts"));
-        assert!(!beside(b"/tmp/dsx-process-host"));
-        assert!(!beside(b"dsx-process-host"));
+    fn fr49_a_guest_process_runs_the_program_the_subsystem_named() {
+        let kernel = b"/opt/dsa/dsa-kernel";
+        let given = |program: &'static [u8]| move |runs: &[u8]| runs_program(runs, kernel, program);
+        // Also where the way that was given goes through a link.
+        for program in [&b"/opt/dsa/dsa-process"[..], b"/link/dsa/dsa-process"] {
+            let is_it = given(program);
+            assert!(is_it(b"/opt/dsa/dsa-process"));
+            assert!(is_it(b"/opt/dsa/dsa-process (deleted)"));
+            assert!(!is_it(b"/opt/dsa/dsa-kernel"));
+            assert!(!is_it(b"/opt/dsa/dsa-processes"));
+            assert!(!is_it(b"/tmp/dsa-process"));
+            assert!(!is_it(b"dsa-process"));
+        }
+        // One the service named elsewhere is that file, or its name beside the kernel's program.
+        assert!(given(b"/usr/libexec/guest")(b"/usr/libexec/guest"));
+        // Nobody said which it is yet.
+        assert!(!given(b"")(b"/opt/dsa/dsa-process"));
+        assert!(!given(b"")(b"/opt/dsa/"));
+        assert!(!given(b"")(b""));
     }
 
     /// What the watched child writes, and where its handler counts and says what it met.

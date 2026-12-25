@@ -18,15 +18,17 @@
 //! ([`dsx_kernel::links::hear`]).
 
 use super::{ask_socket, Control};
+use crate::alarms::{self, Alarm};
 use crate::debug::{self, Ask, Words};
 use crate::layout::{Layout, NO_SEQUENCES, PAGE};
+use crate::priority::Level;
 use crate::Start;
 use dsx_kernel::links::{hear, Hearing};
 use dsx_memory::{Peer, Pool, Room, FILE_NUMBERS};
 use dsx_syscall::channel::{Frame, Names, Socket, OWN_DESCRIPTOR};
 use dsx_syscall::pass::{Descriptors, DESCRIPTORS_LEN};
 use dsx_syscall::{Call, Channel, Reply, Request};
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::fs::File;
 use std::io::{Error, Result, Write};
 use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd, RawFd};
@@ -35,9 +37,6 @@ use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
-
-/// The program of a guest process, beside the kernel's own.
-pub const GUEST_PROGRAM: &str = "dsx-process-host";
 
 /// The descriptors the host process starts with, past its input, output and error.
 ///
@@ -81,6 +80,7 @@ pub fn start_line(
         changes_pages,
         own_at: host_at,
         barriers,
+        platform: Vec::new(),
     }
 }
 
@@ -231,8 +231,13 @@ pub struct Guest {
     channels: Arc<Mutex<Vec<Weak<Channel>>>>,
     /// The kernel lets go of the process: its end is no news.
     let_go: Arc<AtomicBool>,
+    /// Those the kernel has set on what the process runs, by whose they are ([`Guest::alarm`]).
+    alarms: Mutex<BTreeMap<u64, Alarm>>,
     _bell: Hearing,
     _end: Hearing,
+    /// What is let go of once the process ended: this value ends it and waits for that before its
+    /// fields go.
+    kept: Mutex<Vec<Box<dyn Send + Sync>>>,
 }
 
 /// The numbers a process has the files it was given by.
@@ -287,6 +292,7 @@ impl Guest {
         command.stdin(Stdio::piped());
         let (name, value) = NO_SEQUENCES;
         command.env(name, value);
+        command.envs(crate::crash::for_guests());
         // SAFETY: only calls the host's C library allows between fork and exec.
         unsafe {
             command.pre_exec(move || {
@@ -345,6 +351,7 @@ impl Guest {
             let mut count = 0u64;
             // SAFETY: eight bytes of this frame's, which an eventfd writes; it waits for nothing.
             unsafe { libc::read(fd, std::ptr::from_mut(&mut count).cast(), 8) };
+            crate::crash::host::rung(pid as u32, count);
             if let Some(asked) = rung.get() {
                 asked();
             }
@@ -390,8 +397,10 @@ impl Guest {
             handing: Mutex::new(()),
             channels,
             let_go,
+            alarms: Mutex::default(),
             _bell: bell,
             _end: end,
+            kept: Mutex::default(),
         })
     }
 
@@ -602,6 +611,34 @@ impl Guest {
         -i64::from(libc::ESRCH)
     }
 
+    /// What `what` says of the process, as the host names it: its number is no other process's as
+    /// long as nobody waited for its end.
+    fn while_it_is<T>(&self, what: impl FnOnce(libc::pid_t) -> Result<T>) -> Result<T> {
+        let mut child = locked(&self.child);
+        match child.try_wait()? {
+            Some(_) => Err(Error::from_raw_os_error(libc::ESRCH)),
+            None => what(self.pid),
+        }
+    }
+
+    /// Has `rings` run once the process ran for `at` nanoseconds, for `owner`, whose alarm goes
+    /// with 0 for `at`.
+    fn alarm(&self, owner: u64, at: u64, rings: Arc<dyn Fn() + Send + Sync>) -> Result<()> {
+        let mut alarms = locked(&self.alarms);
+        if at == 0 {
+            alarms.remove(&owner);
+            return Ok(());
+        }
+        if let Some(alarm) = alarms.get(&owner) {
+            return alarm.set(at);
+        }
+        alarms::ready()?;
+        let alarm = self.while_it_is(|pid| Alarm::new(pid, rings))?;
+        alarm.set(at)?;
+        alarms.insert(owner, alarm);
+        Ok(())
+    }
+
     /// Waits for the process to end and returns how it ended.
     pub fn wait(&self) -> Result<std::process::ExitStatus> {
         locked(&self.child).wait()
@@ -622,6 +659,13 @@ impl Drop for Guest {
 impl crate::guests::Process for Guest {
     fn channel(&self) -> Arc<Channel> {
         self.channel.clone()
+    }
+
+    #[cfg(feature = "settle-dump")]
+    fn channels(&self) -> Vec<Arc<Channel>> {
+        (locked(&self.channels).iter())
+            .filter_map(Weak::upgrade)
+            .collect()
     }
 
     fn thread(&self) -> Result<Arc<Channel>> {
@@ -648,6 +692,19 @@ impl crate::guests::Process for Guest {
         Guest::settle(self)
     }
 
+    #[cfg(feature = "settle-dump")]
+    fn settle_noting(&self, long: std::time::Duration, note: &dyn Fn(&str)) -> bool {
+        self.control.settle_noting(long, note)
+    }
+
+    fn keep(&self, held: Box<dyn Send + Sync>) {
+        locked(&self.kept).push(held);
+    }
+
+    fn host_id(&self) -> u32 {
+        self.pid as u32
+    }
+
     fn end(&self) {
         super::end(&self.child)
     }
@@ -658,6 +715,27 @@ impl crate::guests::Process for Guest {
 
     fn stop(&self, place: u32) {
         Guest::stop(self, place)
+    }
+
+    fn clock(&self) -> u64 {
+        self.while_it_is(alarms::ran).unwrap_or(0)
+    }
+
+    fn thread_clock(&self, place: u32) -> Option<u64> {
+        self.while_it_is(|pid| alarms::thread_ran(pid, place)).ok()
+    }
+
+    fn alarm(&self, owner: u64, at: u64, rings: Arc<dyn Fn() + Send + Sync>) -> Result<()> {
+        Guest::alarm(self, owner, at, rings)
+    }
+
+    fn give_level(&self, level: Level) -> Result<()> {
+        // Its number is no other process's as long as nobody waited for its end.
+        let mut child = locked(&self.child);
+        match child.try_wait()? {
+            Some(_) => Ok(()),
+            None => crate::priority::give(self.pid, level),
+        }
     }
 
     fn own_read(&self, at: u64, guest: u64, into: &mut [u8]) -> Result<()> {

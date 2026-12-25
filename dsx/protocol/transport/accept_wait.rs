@@ -37,15 +37,33 @@ use crate::{AcceptAgain, Closer, Connection, Listener, Stop, TransportError};
 pub fn accept_until_stopped(
     listener: &mut dyn Listener,
     stop: &Stop,
+    failed: impl FnMut(&TransportError),
+    serve: impl FnMut(Box<dyn Connection>, Hold),
+) -> Result<(), TransportError> {
+    accept_each(
+        listener,
+        |listener| listener.accept(None),
+        stop,
+        failed,
+        serve,
+    )
+}
+
+/// [`accept_until_stopped`], for a listener whose connections are of a kind of their own, which
+/// `accept` waits for one of. The listener's closer has to end that wait.
+pub fn accept_each<L: Listener + ?Sized, C>(
+    listener: &mut L,
+    mut accept: impl FnMut(&mut L) -> Result<C, TransportError>,
+    stop: &Stop,
     mut failed: impl FnMut(&TransportError),
-    mut serve: impl FnMut(Box<dyn Connection>, Hold),
+    mut serve: impl FnMut(C, Hold),
 ) -> Result<(), TransportError> {
     let held = Held::new();
     let _closing = stop.close_on_stop(listener.closer());
     let _waking = stop.close_on_stop(held.closer());
     while !stop.is_stopped() {
         let since = held.mark();
-        match listener.accept(None) {
+        match accept(listener) {
             Ok(connection) => serve(connection, held.hold()),
             Err(_) if stop.is_stopped() => break,
             Err(error) => {
@@ -72,7 +90,11 @@ pub fn accept_until_stopped(
 /// stopping; [`Release::NothingHeld`] that the listener knows of nothing and no connection is
 /// open, so nothing the loop can hear of could end the failure, and it reports the failure and
 /// stops accepting.
-pub fn after_failure(listener: &mut dyn Listener, held: &Arc<Held>, since: Mark) -> Release {
+pub fn after_failure<L: Listener + ?Sized>(
+    listener: &mut L,
+    held: &Arc<Held>,
+    since: Mark,
+) -> Release {
     let rings = held.ring_mark();
     match listener.watch_accept_again(held.ringer()) {
         AcceptAgain::Watching(watch) => {

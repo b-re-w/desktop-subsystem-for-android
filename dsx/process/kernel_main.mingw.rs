@@ -4,19 +4,19 @@
 //! `--guest-name` is what the log calls the guest, `--sound-name` the name the guest's sound has
 //! in the host's volume mixer, and `--sound-identity` what that line's identity is made from.
 //! Each app's sound plays as that app there: `--app-audio` is the pipe of the host's service that
-//! says which app each output plays and takes the volumes the user sets, `--app-programs` the
-//! folder of the apps' window programs whose icons their lines show, and `--icon-group` the
-//! icon's resource in those programs.
+//! says which app each output plays and the icon its line shows, and takes the volumes the user
+//! sets.
 //!
-//! Whoever measures the guest's memory sets the event `Local\dsx-kernel-memory-<process id>`.
+//! Whoever measures the guest's memory sets the event `dsx-kernel-memory-<process id>`, which is
+//! among the container's own names ([`tell_memory_when_asked`]).
+//! `--kernel-memory` is the pipe of the host's service that asks what the guest's memory is, when
+//! the user's memory is counted. `--listening-ports` is the pipe of the host's service that is told
+//! where the guest's programs listen for connections.
 
-use dsx_process::contain::Container;
-use dsx_process::devices::{self, Names};
+use crate::contain::Container;
+use crate::devices::{self, Names};
 use std::ffi::OsString;
 use std::path::Path;
-
-/// The program of a guest process, beside this one.
-pub const GUEST_PROGRAM: &str = "dsx-process-host.exe";
 
 /// The options that name what the devices show.
 pub const NAME_OPTIONS: &[&str] = &[
@@ -24,14 +24,15 @@ pub const NAME_OPTIONS: &[&str] = &[
     "--sound-name",
     "--sound-identity",
     "--app-audio",
-    "--app-programs",
-    "--icon-group",
+    "--listening-ports",
+    "--kernel-memory",
 ];
 
 /// How the usage line writes them.
 pub const NAME_USAGE: &str = "[--guest-name <name>] [--sound-name <name>] \
                               [--sound-identity <text>] [--app-audio <place>] \
-                              [--app-programs <folder>] [--icon-group <id>]";
+                              [--listening-ports <place>] \
+                              [--kernel-memory <place>]";
 
 /// The video decoders and the cameras ask a child of this program what this computer has.
 pub fn child_answer(given: &[OsString]) -> Option<String> {
@@ -41,6 +42,14 @@ pub fn child_answer(given: &[OsString]) -> Option<String> {
 /// Nothing to set before the process's threads.
 pub fn prepare() {}
 
+/// A connection to the host's service at `place`, in the protocol's frames.
+pub fn connect_service(place: &str) -> std::io::Result<Box<dyn dsx_transport::Connection>> {
+    crate::service_pipe::connect(place)
+}
+
+/// The program of a guest process: nobody outside the container asks for it on this host.
+pub fn guests_run(_program: &Path) {}
+
 /// The names before any option.
 pub fn names() -> Names {
     Names {
@@ -48,29 +57,20 @@ pub fn names() -> Names {
         sound: "Guest".to_owned(),
         sound_identity: "dsx".to_owned(),
         app_audio: None,
-        app_programs: None,
-        icon_group: 0,
+        listening_ports: None,
+        kernel_memory: None,
     }
 }
 
 /// Takes `value` for the name `option` sets. `None` when it is no such value.
 pub fn name_option(names: &mut Names, option: &str, value: OsString) -> Option<()> {
-    match option {
-        "--app-programs" => {
-            names.app_programs = Some(std::path::absolute(value).ok()?);
-            return Some(());
-        }
-        "--icon-group" => {
-            names.icon_group = value.to_str()?.parse().ok()?;
-            return Some(());
-        }
-        _ => {}
-    }
     let value = value.into_string().ok().filter(|value| !value.is_empty())?;
     match option {
         "--guest-name" => names.guest = value,
         "--sound-name" => names.sound = value,
         "--sound-identity" => names.sound_identity = value,
+        "--listening-ports" => names.listening_ports = Some(value),
+        "--kernel-memory" => names.kernel_memory = Some(value),
         _ => names.app_audio = Some(value),
     }
     Some(())
@@ -89,13 +89,12 @@ pub fn name_arguments(names: &Names) -> Vec<String> {
     if let Some(place) = &names.app_audio {
         given.extend(["--app-audio".to_owned(), place.clone()]);
     }
-    if let Some(folder) = &names.app_programs {
-        given.extend([
-            "--app-programs".to_owned(),
-            folder.to_string_lossy().into_owned(),
-        ]);
+    if let Some(place) = &names.listening_ports {
+        given.extend(["--listening-ports".to_owned(), place.clone()]);
     }
-    given.extend(["--icon-group".to_owned(), names.icon_group.to_string()]);
+    if let Some(place) = &names.kernel_memory {
+        given.extend(["--kernel-memory".to_owned(), place.clone()]);
+    }
     given
 }
 
@@ -106,9 +105,9 @@ pub const OWN_FILES: bool = false;
 /// The container has no folder of its own for the kernel's memory.
 pub const KERNEL_MEMORY: Option<&str> = None;
 
-/// The folder the devices read in the container: the apps' window programs, for their icons.
-pub fn read_by_devices(names: &Names) -> Option<&Path> {
-    names.app_programs.as_deref()
+/// The devices read no folder of the host in the container: the service names the apps' icons.
+pub fn read_by_devices(_names: &Names) -> Option<&Path> {
+    None
 }
 
 /// Runs `run` while a proxy that asks who the user is hears it from here, with the user's
@@ -117,7 +116,7 @@ pub fn while_inside(
     container: &Container,
     run: impl FnOnce() -> std::io::Result<u32>,
 ) -> std::io::Result<u32> {
-    let _signing = dsx_process::sign::Signing::start(container)?;
+    let _signing = crate::sign::Signing::start(container)?;
     run()
 }
 
@@ -131,8 +130,13 @@ pub fn own_addresses() -> Option<dsx_kernel::guard::Ask> {
     None
 }
 
-/// Calls `tell` whenever the event `Local\dsx-kernel-memory-<process id>` is set. The thread
-/// only waits for the event.
+/// Calls `tell` whenever the event `dsx-kernel-memory-<process id>` is set. The thread only waits
+/// for the event.
+///
+/// This process runs in its container, whose names are apart from the session's: what it calls
+/// `Local\` is `\Sessions\<session>\AppContainerNamedObjects\<the container's SID>\`, with session
+/// 0 when the host's service started it. A program outside does not find the event as `Local\` of
+/// any session: it opens the whole name with `NtOpenEvent`.
 pub fn tell_memory_when_asked(tell: Box<dyn Fn() + Send>) {
     use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
     use windows_sys::Win32::System::Threading::{CreateEventW, WaitForSingleObject, INFINITE};

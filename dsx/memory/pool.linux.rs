@@ -19,6 +19,36 @@ fn shown_word(file: u32, from: u64) -> u64 {
     ((u64::from(file) + 1) << 32) | (from / VIEW)
 }
 
+/// A new file of `len` bytes of zeros that exists only in memory and has no name, for pieces the
+/// pool lends (`Pool::lend`): this process's own descriptor of it, and one to give away, which
+/// only reads unless `write` says so. It takes memory only for the pages that are touched.
+pub(crate) fn lent_file(len: u64, write: bool) -> Result<(OwnedFd, OwnedFd)> {
+    // SAFETY: a name that ends in a zero byte, and plain flags.
+    let file = unsafe { libc::memfd_create(c"lent".as_ptr(), libc::MFD_CLOEXEC) };
+    if file < 0 {
+        return Err(Error::last_os_error());
+    }
+    // SAFETY: a descriptor made above that nothing else owns.
+    let file = unsafe { OwnedFd::from_raw_fd(file) };
+    // SAFETY: the file made above.
+    if unsafe { libc::ftruncate(file.as_raw_fd(), len as libc::off_t) } != 0 {
+        return Err(Error::last_os_error());
+    }
+    if write {
+        let given = file.try_clone()?;
+        return Ok((file, given));
+    }
+    // A descriptor of the same file that may not write: opened anew, for reading.
+    let path = format!("/proc/self/fd/{}\0", file.as_raw_fd());
+    // SAFETY: a path that ends in a zero byte, and plain flags.
+    let reads = unsafe { libc::open(path.as_ptr().cast(), libc::O_RDONLY | libc::O_CLOEXEC) };
+    if reads < 0 {
+        return Err(Error::last_os_error());
+    }
+    // SAFETY: a descriptor made above that nothing else owns.
+    Ok((file, unsafe { OwnedFd::from_raw_fd(reads) }))
+}
+
 pub(crate) struct Section {
     file: libc::c_int,
     view: *mut u8,
@@ -43,7 +73,7 @@ fn large_pages_forced() -> bool {
 }
 
 /// `len` bytes anywhere the host chooses that read as zeros and may be written, and take memory
-/// only for the pages that are written.
+/// only for the pages that are written, which are few.
 fn zeros(len: usize) -> Result<*mut u8> {
     // SAFETY: a new range anywhere the host chooses; nothing of this process is touched.
     let words = unsafe {
@@ -59,6 +89,8 @@ fn zeros(len: usize) -> Result<*mut u8> {
     if words == libc::MAP_FAILED {
         return Err(Error::last_os_error());
     }
+    // SAFETY: the range was made above.
+    unsafe { crate::own::small_pages(words as u64, len as u64) };
     Ok(words.cast())
 }
 
@@ -490,6 +522,16 @@ impl Section {
         None
     }
 
+    /// The file is memory alone, so its blocks are the pages it has: those written or read and
+    /// not given back since.
+    pub(crate) fn taken(&self) -> Option<u64> {
+        // SAFETY: the structure is plain data, and zero is a valid value of it.
+        let mut about: libc::stat = unsafe { std::mem::zeroed() };
+        // SAFETY: the descriptor is the pool's own, and `about` is room for the answer.
+        (unsafe { libc::fstat(self.file.as_raw_fd(), &mut about) } == 0)
+            .then_some(about.st_blocks as u64 * 512)
+    }
+
     pub(crate) fn committed_pieces(&self) -> Vec<u64> {
         Vec::new()
     }
@@ -505,6 +547,68 @@ impl Section {
             return Err(Error::last_os_error());
         }
         Ok(())
+    }
+
+    /// Maps `file` from byte `from` in place of the piece at `at` of the view, shared, and gives
+    /// the pool's own pages there back: the piece's pages are that file's from now on, in this
+    /// view. They read as zeros, as the file's new pages do.
+    pub(crate) fn lend_piece(&self, at: u64, file: libc::c_int, from: u64) -> Result<()> {
+        // SAFETY: the piece is inside the view, as `Pool` checked, and the mapping takes its
+        // place; a value that is no descriptor of a file makes the call fail.
+        let view = unsafe {
+            libc::mmap(
+                self.view.add(at as usize).cast(),
+                VIEW as usize,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_SHARED | libc::MAP_FIXED,
+                file,
+                from as libc::off_t,
+            )
+        };
+        if view == libc::MAP_FAILED {
+            let error = Error::last_os_error();
+            // A mapping in place of another that fails may have taken the old one away.
+            let _ = self.take_back_piece(at);
+            return Err(error);
+        }
+        self.discard(at, VIEW, false)
+    }
+
+    /// The piece at `at` of the view is the pool's file's again, of zeros, in place of whatever
+    /// file [`Section::lend_piece`] mapped there.
+    pub(crate) fn take_back_piece(&self, at: u64) -> Result<()> {
+        self.discard(at, VIEW, false)?;
+        // SAFETY: the piece is inside the view, as `Pool` checked, and the mapping takes its
+        // place.
+        let view = unsafe {
+            libc::mmap(
+                self.view.add(at as usize).cast(),
+                VIEW as usize,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_SHARED | libc::MAP_FIXED,
+                self.file,
+                at as libc::off_t,
+            )
+        };
+        if view == libc::MAP_FAILED {
+            return Err(Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    /// Has this process map none of the pages in the `len` bytes from `at`: they stay in the
+    /// pool's file, and in the other processes that map them.
+    pub(crate) fn let_go(&self, at: u64, len: u64) {
+        // SAFETY: the range is inside the view, as `Pool` checked. The view shares its file, so
+        // the call drops this process's entries for the pages and nothing that is in them. It
+        // fails on no whole page of a mapping that is there.
+        unsafe {
+            libc::madvise(
+                self.view.add(at as usize).cast(),
+                len as usize,
+                libc::MADV_DONTNEED,
+            )
+        };
     }
 
     pub(crate) fn discard(&self, at: u64, len: u64, _behind: bool) -> Result<()> {

@@ -115,7 +115,13 @@ impl Socket {
         bytes: &[u8],
     ) -> Result<bool, i32> {
         let to = to.map(|to| Address::of(reaching(self.ipv6, to)));
-        match self.with(|socket| send_to(socket, bytes, to.as_ref())) {
+        match self.with(|socket| {
+            #[cfg(test)]
+            if super::tests::no_room() {
+                return Err(errno::EAGAIN);
+            }
+            send_to(socket, bytes, to.as_ref())
+        }) {
             Ok(()) => Ok(true),
             Err(errno::EAGAIN) => {
                 let late = Late {
@@ -157,11 +163,13 @@ impl Socket {
         })
     }
 
-    /// Has [`Place::stirred`] called once something is there, which stays there.
-    pub(super) fn watch(&self, place: &Arc<Place>) -> Result<(), i32> {
+    /// Has [`Place::stirred`] called once something is there, which stays there. Always true: the
+    /// host tells the same way of what is there already.
+    pub(super) fn watch(&self, place: &Arc<Place>) -> Result<bool, i32> {
         let place = place.clone();
         self.busy
             .when(false, Box::new(move |_| place.stirred()))
+            .map(|()| true)
             .map_err(number_of)
     }
 
@@ -268,6 +276,9 @@ fn send_to_groups(socket: RawFd, to: Group) {
     }
 }
 
+/// The kernel's error number for a datagram that nobody was there to take (`ECONNREFUSED`).
+const REFUSED: i32 = 111;
+
 /// A datagram the host had no room for when it was sent. It goes once the socket has room.
 struct Late {
     place: Arc<Place>,
@@ -281,18 +292,33 @@ impl Late {
         watch.when(
             true,
             Box::new(move |ready| {
-                let sent = ready
-                    .then(|| again.with(|socket| send_to(socket, &self.bytes, self.to.as_ref())))
-                    .flatten();
-                if let Some(Err(errno::EAGAIN | errno::EINTR)) = sent {
-                    let place = self.place.clone();
-                    if self.when(&again).is_ok() {
-                        return;
-                    }
-                    return place.went();
+                if !ready {
+                    return self.place.went();
                 }
-                // Gone, or what the host said of it: the guest's program hears of its socket's
-                // errors as the host keeps them, with the next datagram it takes.
+                let mut before = None;
+                loop {
+                    match again.with(|socket| send_to(socket, &self.bytes, self.to.as_ref())) {
+                        // It went, or the socket is closed.
+                        Some(Ok(())) | None => break,
+                        Some(Err(errno::EAGAIN | errno::EINTR)) => {
+                            let place = self.place.clone();
+                            if self.when(&again).is_ok() {
+                                return;
+                            }
+                            return place.went();
+                        }
+                        // The host says it again when nothing was reported: it does not send this
+                        // datagram. A refusal is always the report of an earlier one.
+                        Some(Err(error)) if error != REFUSED && before == Some(error) => break,
+                        // The host tells what became of an earlier datagram to whoever calls next,
+                        // once, and sends nothing then. The guest's program was told that this one
+                        // went, so it hears the report by itself and the datagram is sent again.
+                        Some(Err(error)) => {
+                            self.place.said(error);
+                            before = Some(error);
+                        }
+                    }
+                }
                 self.place.went();
             }),
         )

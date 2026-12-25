@@ -10,7 +10,8 @@
 //! - Memory entries are Mach ports, which the process is answered with when it meets the kernel's
 //!   process ([`dsx_memory::Peer::meet`]): the pool's entries, and the one for its own pages.
 
-use super::{ask_socket, Control, Watch};
+use super::{ask_socket, Control};
+use crate::priority::Level;
 use crate::tie::Tie;
 use crate::Start;
 use dsx_memory::{Changes, Peer, Pool};
@@ -21,8 +22,9 @@ use std::io::{Error, Result, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
-use std::process::{Command, ExitStatus, Stdio};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::mpsc::{self, Receiver};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
 /// The fixed numbers of what a guest process starts with.
 pub const CHANNEL: RawFd = 3;
@@ -54,11 +56,141 @@ pub fn start_line(pool_len: u64, changes_at: u64, changes_pages: u64) -> Start {
         changes_pages,
         own_at: 0,
         barriers: 0,
+        platform: Vec::new(),
     }
 }
 
 fn locked<T>(it: &Mutex<T>) -> MutexGuard<'_, T> {
     it.lock().unwrap_or_else(|held| held.into_inner())
+}
+
+/// The end of a guest process's host process, watched. When the process ends, for whatever
+/// reason, every channel of its threads that the kernel's side still holds is closed: no
+/// thread of the kernel that waits for a request of one of them waits for ever.
+pub struct Watch {
+    /// The channels of the process's threads, for as long as the kernel's side holds them.
+    channels: Arc<Mutex<Vec<Weak<Channel>>>>,
+    /// The process's number, until its end is taken in: the host may give it to another then.
+    there: Arc<Mutex<Option<libc::pid_t>>>,
+    child: Arc<Mutex<Child>>,
+    ended: Mutex<Receiver<Result<ExitStatus>>>,
+    /// What is let go of once the process ended ([`Watch::keep`]). `None` from then on.
+    kept: Kept,
+}
+
+type Kept = Arc<Mutex<Option<Vec<Box<dyn Send + Sync>>>>>;
+
+impl Watch {
+    /// Watches `child`, whose channels so far are `channels`, from a thread of its own.
+    pub fn start(child: Child, channels: &[&Arc<Channel>]) -> Result<Self> {
+        let channels = Arc::new(Mutex::new(
+            (channels.iter())
+                .map(|channel| Arc::downgrade(channel))
+                .collect::<Vec<_>>(),
+        ));
+        let (send, ended) = mpsc::channel();
+        let watched = channels.clone();
+        let pid = child.id() as libc::pid_t;
+        let there = Arc::new(Mutex::new(Some(pid)));
+        let number = pid;
+        let known = there.clone();
+        let child = Arc::new(Mutex::new(child));
+        let waited = child.clone();
+        let kept: Kept = Arc::new(Mutex::new(Some(Vec::new())));
+        let left = kept.clone();
+        std::thread::Builder::new()
+            .name("guest process watch".into())
+            .spawn(move || {
+                // Not locked while it runs: whoever ends it needs it then.
+                wait_for_end(pid);
+                let status = {
+                    let mut there = locked(&known);
+                    *there = None;
+                    locked(&waited).wait()
+                };
+                // The guest's process is killed with it, which is all that the guest's kernel can
+                // say: what the host ended it for is said here.
+                let code = status.as_ref().ok().and_then(ExitStatus::code);
+                if let Some(why) = code.and_then(|code| crate::ended::by_the_host(code as u32)) {
+                    eprintln!(
+                        "the host process {number} of a guest process was ended by the host: {why}"
+                    );
+                }
+                for channel in locked(&watched).iter() {
+                    if let Some(channel) = channel.upgrade() {
+                        channel.close();
+                    }
+                }
+                let gone = locked(&left).take();
+                drop(gone);
+                let _ = send.send(status);
+            })?;
+        Ok(Self {
+            channels,
+            there,
+            child,
+            ended: Mutex::new(ended),
+            kept,
+        })
+    }
+
+    /// Does `work` with the process's number, unless it has ended.
+    fn while_there(&self, work: impl FnOnce(libc::pid_t) -> Result<()>) -> Result<()> {
+        locked(&self.there).map_or(Ok(()), work)
+    }
+
+    /// Keeps `held` until the process has ended, and lets go of it at once when it has.
+    pub fn keep(&self, held: Box<dyn Send + Sync>) {
+        let mut held = Some(held);
+        if let Some(kept) = &mut *locked(&self.kept) {
+            kept.extend(held.take());
+        }
+        drop(held);
+    }
+
+    /// The process that is watched.
+    pub fn child(&self) -> &Arc<Mutex<Child>> {
+        &self.child
+    }
+
+    /// The channels that the kernel's side still holds.
+    #[cfg(feature = "settle-dump")]
+    pub fn channels(&self) -> Vec<Arc<Channel>> {
+        (locked(&self.channels).iter())
+            .filter_map(Weak::upgrade)
+            .collect()
+    }
+
+    /// Closes `channel` too when the process ends. Those the kernel's side let go of are
+    /// forgotten here.
+    pub fn add(&self, channel: &Arc<Channel>) {
+        let mut channels = locked(&self.channels);
+        channels.retain(|known| known.strong_count() > 0);
+        channels.push(Arc::downgrade(channel));
+    }
+
+    /// Waits for the process to end and returns how it ended.
+    pub fn wait(self) -> Result<ExitStatus> {
+        self.ended
+            .into_inner()
+            .unwrap_or_else(|held| held.into_inner())
+            .recv()
+            .unwrap_or_else(|_| Err(Error::other("the watch of the process is gone")))
+    }
+}
+
+/// Waits until the child `pid` has ended, and leaves its end to be taken in.
+fn wait_for_end(pid: libc::pid_t) {
+    loop {
+        // SAFETY: zeros are a valid record, which the call fills.
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        let how = libc::WEXITED | libc::WNOWAIT;
+        // SAFETY: as above.
+        let done = unsafe { libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, how) };
+        if done == 0 || Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
+            return;
+        }
+    }
 }
 
 /// Two connected Unix sockets, kept from the programs this process starts, whose writes to an
@@ -177,6 +309,7 @@ struct FileNumbers {
 
 /// A guest process, from the kernel's side.
 pub struct Guest {
+    pid: u32,
     /// The channel of the process's first thread.
     pub channel: Arc<Channel>,
     /// The process's queue of address space changes.
@@ -217,6 +350,7 @@ impl Guest {
         ];
         let mut command = Command::new(program);
         command.stdin(Stdio::piped());
+        command.envs(crate::crash::for_guests());
         // SAFETY: only calls a child may make between fork and exec: each descriptor goes to its
         // fixed number, there open to the program, and nothing else is.
         unsafe {
@@ -256,8 +390,10 @@ impl Guest {
                 return Err(error);
             }
         };
+        let pid = child.id();
         let watch = Watch::start(child, &[&channel, &control])?;
         Ok(Self {
+            pid,
             channel,
             changes: Changes::new(pool.clone(), changes_at, changes_pages),
             peer,
@@ -413,12 +549,25 @@ impl crate::guests::Process for Guest {
         self.channel.clone()
     }
 
+    #[cfg(feature = "settle-dump")]
+    fn channels(&self) -> Vec<Arc<Channel>> {
+        self.watch.channels()
+    }
+
     fn thread(&self) -> Result<Arc<Channel>> {
         Guest::thread(self)
     }
 
     fn settle(&self) -> bool {
         Guest::settle(self)
+    }
+
+    fn keep(&self, held: Box<dyn Send + Sync>) {
+        self.watch.keep(held)
+    }
+
+    fn host_id(&self) -> u32 {
+        self.pid
     }
 
     fn end(&self) {
@@ -431,6 +580,11 @@ impl crate::guests::Process for Guest {
 
     fn stop(&self, place: u32) {
         Guest::stop(self, place)
+    }
+
+    fn give_level(&self, level: Level) -> Result<()> {
+        self.watch
+            .while_there(|pid| crate::priority::give(pid, level))
     }
 
     fn own_read(&self, at: u64, _guest: u64, into: &mut [u8]) -> Result<()> {

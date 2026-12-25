@@ -95,6 +95,14 @@ pub trait ProgramInstaller: Send + Sync {
         None
     }
 
+    /// Calls `changed` each time the program files may have been replaced, and once more when an
+    /// installation that ran then has ended, while the returned value is kept. `None` when this
+    /// platform cannot tell; the service then finds out at its next start.
+    fn follow_files(&self, changed: Arc<dyn Fn() + Send + Sync>) -> Option<Box<dyn Send>> {
+        let _ = changed;
+        None
+    }
+
     /// Whether some installation is running on this computer now, so the program files may
     /// be half replaced.
     fn installation_running(&self) -> bool {
@@ -357,6 +365,8 @@ pub struct ProgramUpdates {
     channel: OnceLock<Box<dyn Fn() -> ReleaseChannel + Send + Sync>>,
     /// Set once this service has asked to be restarted into newer program files.
     restarting: AtomicBool,
+    /// Wakes the loop of [`run`](Self::run).
+    wake: crate::queue::Bell,
 }
 
 /// When the service checks and installs.
@@ -365,7 +375,7 @@ pub struct Timing {
     /// The first check after the service starts.
     pub first_check: Duration,
     pub check_interval: Duration,
-    /// How often a downloaded update looks again for a moment when no Android is running.
+    /// How long after an installation that could not be made the service tries again.
     pub retry: Duration,
 }
 
@@ -392,6 +402,7 @@ impl ProgramUpdates {
             switch: OnceLock::new(),
             channel: OnceLock::new(),
             restarting: AtomicBool::new(false),
+            wake: crate::queue::Bell::new(),
         });
         if let Err(error) = updates.report_last_install() {
             updates.log(&error.to_string());
@@ -405,6 +416,8 @@ impl ProgramUpdates {
 
     /// Follows a setting the user changes while the service runs: when `switch` answers
     /// false, nothing is checked or installed, as when the configuration turns updates off.
+    ///
+    /// Whoever changes what it answers rings [`ProgramUpdates::bell`].
     pub fn follow_switch(&self, switch: Box<dyn Fn() -> bool + Send + Sync>) {
         let _ = self.switch.set(switch);
     }
@@ -417,6 +430,11 @@ impl ProgramUpdates {
     /// check reads the lists of the channel `channel` answers.
     pub fn follow_channel(&self, channel: Box<dyn Fn() -> ReleaseChannel + Send + Sync>) {
         let _ = self.channel.set(channel);
+    }
+
+    /// Wakes the service's loop ([`ProgramUpdates::run`]) to look at the settings again.
+    pub fn bell(&self) -> &crate::queue::Bell {
+        &self.wake
     }
 
     /// The release channel followed now.
@@ -535,6 +553,25 @@ impl ProgramUpdates {
         }
     }
 
+    /// Removes every downloaded setup file once `setup` has ended.
+    fn remove_downloads_after(&self, setup: Box<dyn RunningSetup>) {
+        let me = self.me.clone();
+        let spawned = thread::Builder::new()
+            .name("dsa-setup-leftover".into())
+            .spawn(move || {
+                if setup.wait().is_ok() {
+                    if let Some(updates) = me.upgrade() {
+                        updates.remove_leftovers();
+                    }
+                }
+            });
+        if let Err(error) = spawned {
+            self.log(&format!(
+                "the setup file stays until the next start: {error}"
+            ));
+        }
+    }
+
     fn failure_notice(&self, version: &str, detail: &str) -> String {
         format!(
             "updating DSA to {version} failed ({detail}); DSA {} is still installed",
@@ -567,6 +604,11 @@ impl ProgramUpdates {
         let arrived = matches!((&running, &wanted), (Some(r), Some(w)) if r >= w);
         if pending.installing {
             if arrived {
+                // The setup that started this service may still be ending, and its file cannot
+                // go before it has.
+                if let Some(setup) = self.running_setup(&pending.version) {
+                    self.remove_downloads_after(setup);
+                }
                 self.forget_setup();
                 self.tell_applied();
                 state = ProgramState::default();
@@ -1116,9 +1158,7 @@ impl ProgramUpdates {
         self.status.set_installing(None);
     }
 
-    /// Removes setup files no longer needed. The one setup ran from cannot be removed by
-    /// the service that setup started while setup is still ending, so it goes on a later
-    /// round.
+    /// Removes setup files no longer needed.
     fn remove_leftovers(&self) {
         let _busy = self.busy.lock().unwrap_or_else(|e| e.into_inner());
         if let Ok(state) = self.state() {
@@ -1127,28 +1167,34 @@ impl ProgramUpdates {
     }
 
     /// Checks at `timing` and installs a downloaded update whenever no Android is
-    /// running, until `stop` is set.
-    pub fn run(&self, stop: &AtomicBool, timing: Timing) {
+    /// running, until `stop` is set. It sleeps until the next check is due, or until an
+    /// Android stops, the settings change ([`ProgramUpdates::bell`]) or setup replaces the
+    /// program files.
+    pub fn run(&self, stop: &dsa_transport::Stop, timing: Timing) {
         // The configuration cannot change while the service runs; the settings can, so a
         // loop that the settings turned off keeps waiting for them to turn it on again.
         // Without updates the loop still looks for program files that setup replaced under
         // this service, which a setup run by hand does too.
         let updates_on = self.settings.enabled
             && (self.settings.list_url.is_some() || self.settings.prerelease_list_url.is_some());
+        self.androids.ring_on_change(&self.wake);
+        let files = self.wake.clone();
+        let _files = self.installer.follow_files(Arc::new(move || files.ring()));
+        let stopping = self.wake.clone();
+        let _stopping = stop.close_on_stop(dsa_transport::Closer::new(move || stopping.ring()));
         let mut next_check = Instant::now() + timing.first_check;
-        let mut next_install = Instant::now();
-        while !stop.load(Ordering::Relaxed) {
-            let now = Instant::now();
-            if now >= next_install {
-                self.restart_if_replaced();
-            }
+        // Whether the check that was due waits for the settings to turn updates on.
+        let mut turned_off = false;
+        let mut seen = 0;
+        while !stop.is_stopped() {
+            self.restart_if_replaced();
             // A service that asked to restart stops on its own soon and installs nothing
             // meanwhile.
             let active = updates_on && !self.restarting.load(Ordering::Relaxed);
-            if active && now >= next_check {
-                if self.switched_off() {
-                    next_check = Instant::now() + timing.retry;
-                } else {
+            let mut wake_at = None;
+            if active {
+                if (turned_off || Instant::now() >= next_check) && !self.switched_off() {
+                    turned_off = false;
                     match self.check() {
                         Ok(CheckOutcome::Downloaded(_)) => {}
                         Ok(CheckOutcome::NotNewer(why) | CheckOutcome::FailedBefore(why)) => {
@@ -1160,19 +1206,20 @@ impl ProgramUpdates {
                         Err(error) => self.log(&format!("checking for a new version: {error}")),
                     }
                     next_check = Instant::now() + timing.check_interval;
+                } else if Instant::now() >= next_check {
+                    turned_off = true;
+                }
+                if !turned_off {
+                    wake_at = Some(next_check);
+                }
+                self.remove_leftovers();
+                if let Err(error) = self.install_when_idle() {
+                    self.log(&error.to_string());
+                    let retry = Instant::now() + timing.retry;
+                    wake_at = Some(wake_at.map_or(retry, |at| at.min(retry)));
                 }
             }
-            if now >= next_install {
-                if active {
-                    self.remove_leftovers();
-                    if let Err(error) = self.install_when_idle() {
-                        self.log(&error.to_string());
-                    }
-                }
-                next_install = Instant::now() + timing.retry;
-            }
-            // Wakes once a second at most, to notice `stop` without keeping the CPU busy.
-            thread::sleep(Duration::from_secs(1).min(timing.retry));
+            self.wake.wait_until(&mut seen, wake_at);
         }
     }
 }
@@ -1299,6 +1346,10 @@ impl UserGuest for WithProgramStatus {
 
     fn fixed_graphics_memory(&self) -> Option<crate::graphics_memory::DataWindow> {
         self.android.fixed_graphics_memory()
+    }
+
+    fn network(&self) -> Option<crate::host_api::NetworkStatus> {
+        self.android.network()
     }
 
     fn dns_answered_by_host(&self) -> Option<bool> {
@@ -1585,6 +1636,10 @@ impl UserAndroid for WithProgramStatus {
 
     fn guest_memory(&self) -> Option<GuestMemoryReport> {
         self.android.guest_memory()
+    }
+
+    fn app_names(&self) -> Vec<crate::memory::breakdown::AppName> {
+        self.android.app_names()
     }
 
     fn request_guest_memory(&self) -> Result<(), TaskRequestError> {

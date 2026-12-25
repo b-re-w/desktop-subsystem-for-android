@@ -3,24 +3,30 @@
 //!
 //! `--guest-name` is what the log calls the guest, `--product-name` the name the camera's and the
 //! microphone's prompts show, and `--app-audio` the Unix socket of the host's service that says
-//! which app each output of the guest's sound plays.
+//! which app each output of the guest's sound plays. `--listening-ports` is the Unix socket of the
+//! service that is told where the guest's programs listen for connections.
 //!
 //! Whoever measures the guest's memory sends this process `SIGUSR1`.
 
-use dsx_process::contain::Container;
-use dsx_process::devices::Names;
+use crate::contain::Container;
+use crate::devices::Names;
 use std::ffi::OsString;
 use std::os::fd::{FromRawFd, OwnedFd, RawFd};
 use std::path::Path;
 
-/// The program of a guest process, beside this one.
-pub const GUEST_PROGRAM: &str = "dsx-process-host";
-
 /// The options that name what the devices show.
-pub const NAME_OPTIONS: &[&str] = &["--guest-name", "--product-name", "--app-audio"];
+pub const NAME_OPTIONS: &[&str] = &[
+    "--guest-name",
+    "--product-name",
+    "--app-audio",
+    "--listening-ports",
+    "--kernel-memory",
+];
 
 /// How the usage line writes them.
-pub const NAME_USAGE: &str = "[--guest-name <name>] [--product-name <name>] [--app-audio <socket>]";
+pub const NAME_USAGE: &str = "[--guest-name <name>] [--product-name <name>] \
+                              [--app-audio <socket>] [--listening-ports <socket>] \
+                              [--kernel-memory <socket>]";
 
 /// The signal that asks for the guest's memory.
 const ASKED: libc::c_int = libc::SIGUSR1;
@@ -35,11 +41,19 @@ pub fn child_answer(_given: &[OsString]) -> Option<String> {
 pub fn prepare() {
     // SAFETY: a plain change of what the signal does, before any thread.
     unsafe { libc::signal(ASKED, libc::SIG_IGN) };
-    if let Err(why) = dsx_process::contain::follow_starter() {
+    if let Err(why) = crate::contain::follow_starter() {
         eprintln!("this run does not end with the one that started it: {why}");
         std::process::exit(2);
     }
 }
+
+/// A connection to the host's service at `place`, in the protocol's frames.
+pub fn connect_service(place: &str) -> std::io::Result<Box<dyn dsx_transport::Connection>> {
+    crate::devices::connect_service(place)
+}
+
+/// The program of a guest process: nobody outside the container asks for it on this host.
+pub fn guests_run(_program: &Path) {}
 
 /// The names before any option.
 pub fn names() -> Names {
@@ -52,6 +66,8 @@ pub fn name_option(names: &mut Names, option: &str, value: OsString) -> Option<(
     match option {
         "--guest-name" => names.guest = value,
         "--product-name" => names.product = value,
+        "--listening-ports" => names.listening_ports = Some(value),
+        "--kernel-memory" => names.kernel_memory = Some(value),
         _ => names.app_audio = Some(value),
     }
     Some(())
@@ -67,6 +83,12 @@ pub fn name_arguments(names: &Names) -> Vec<String> {
     ];
     if let Some(place) = &names.app_audio {
         given.extend(["--app-audio".to_owned(), place.clone()]);
+    }
+    if let Some(place) = &names.listening_ports {
+        given.extend(["--listening-ports".to_owned(), place.clone()]);
+    }
+    if let Some(place) = &names.kernel_memory {
+        given.extend(["--kernel-memory".to_owned(), place.clone()]);
     }
     given
 }
@@ -99,7 +121,7 @@ pub fn let_connect(container: &Container, places: &[&str]) -> std::io::Result<()
 /// How the host is asked for its own addresses, whose services this process keeps the guest from
 /// while it runs in a container: the host's sandbox cannot name them.
 pub fn own_addresses() -> Option<dsx_kernel::guard::Ask> {
-    dsx_process::contain::contained().then_some(dsx_kernel::networks::own_addresses)
+    crate::contain::contained().then_some(dsx_kernel::networks::own_addresses)
 }
 
 /// Calls `tell` whenever this process is sent `SIGUSR1`. The signal is heard on a queue of its

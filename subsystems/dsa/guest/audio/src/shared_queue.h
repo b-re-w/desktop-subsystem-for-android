@@ -67,9 +67,10 @@ class SharedQueue {
     // Copies `size` bytes in, or nothing when they do not fit. Returns whether it did.
     bool write(const void* in, size_t size);
 
-    // Waits at most `timeoutNs` for any of `bits` to be set on the event word, clears them
-    // and returns those that were set (0 on a timeout). Only for blocking queues.
-    uint32_t wait(uint32_t bits, int64_t timeoutNs);
+    // Waits until `size` bytes can be read, and returns whether they can: false once `stop` is
+    // set, which whoever sets it says with a wake of kQueueNotEmpty. The writer wakes the same
+    // bit, so the thread sleeps until one of the two happens. Only for blocking queues.
+    bool waitToRead(size_t size, const std::atomic<bool>& stop);
     // Sets `bits` on the event word and wakes whoever waits for them.
     void wake(uint32_t bits);
 

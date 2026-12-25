@@ -25,7 +25,9 @@ pub struct Signing {
 }
 
 impl Signing {
-    /// Begins for the programs of `container`, as whom they run as.
+    /// Begins for the programs of `container`, as whom they run as. Two kernels of one user may
+    /// run in one container: each serves the same pipe, and any of them answers for both, as the
+    /// tokens are the same user's.
     pub fn start(container: &Container) -> Result<Self> {
         let serve: beside::Serve = Arc::new(|pipe| {
             let _ = dsx_proxy::sign::serve(pipe, &dsx_proxy::sign::User);

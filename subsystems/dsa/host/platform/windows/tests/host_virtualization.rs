@@ -4,22 +4,87 @@ use dsa_host_core::host_virtualization::{
     HostVirtualization, HypervisorLaunch, Reading, VirtualizationCause,
 };
 use dsa_host_windows::host_virtualization::{
-    interpret, log_line, RawReadings, FEATURE_ABSENT, FEATURE_DISABLED, FEATURE_ENABLED,
-    READ_PRIVILEGES,
+    interpret, log_line, options_keep_hypervisor_off, RawReadings, FEATURE_ABSENT,
+    FEATURE_DISABLED, FEATURE_ENABLED, READ_PRIVILEGES,
 };
 
-/// #1065: no hypervisor ran; the firmware's virtualization and both features were on, and the
+/// #1065: no hypervisor ran; the firmware's virtualization and the feature were on, and the
 /// boot entry said `hypervisorlaunchtype Off`.
 fn issue_1065() -> RawReadings {
     RawReadings {
         hypervisor_present: Some(false),
         firmware_enabled: Some(true),
-        features: Ok(vec![
-            ("VirtualMachinePlatform".into(), FEATURE_ENABLED),
-            ("Microsoft-Hyper-V-Hypervisor".into(), FEATURE_ENABLED),
-        ]),
+        features: Ok(vec![("HypervisorPlatform".into(), FEATURE_ENABLED)]),
         launch_type: Ok(Some(0)),
+        feature_waits: Ok(false),
+        started_without: Some(true),
     }
+}
+
+#[test]
+fn fr1_fr14_what_waits_for_a_restart_is_told_as_a_restart_and_no_setting() {
+    let only_restart = |raw: RawReadings| {
+        let reading = interpret(&raw);
+        assert_eq!(reading.causes(), vec![VirtualizationCause::RestartPending]);
+        let line = log_line(&raw, &reading);
+        assert!(
+            line.contains("the user is told only: restart_pending"),
+            "{line}"
+        );
+    };
+    // The feature was turned on and the computer has not restarted since: WMI says it is on.
+    let feature = RawReadings {
+        hypervisor_present: Some(true),
+        firmware_enabled: None,
+        launch_type: Ok(Some(1)),
+        feature_waits: Ok(true),
+        started_without: Some(false),
+        ..issue_1065()
+    };
+    only_restart(feature.clone());
+    // A Windows whose WMI still says it is off: it is on from the next start all the same.
+    only_restart(RawReadings {
+        features: Ok(vec![("HypervisorPlatform".into(), FEATURE_DISABLED)]),
+        ..feature.clone()
+    });
+    // The boot configuration was changed, and the running system was started with the old one.
+    for launch_type in [Ok(Some(1)), Ok(None)] {
+        only_restart(RawReadings {
+            launch_type,
+            ..issue_1065()
+        });
+    }
+    // A setting that is off is named: a restart alone would not help.
+    let off = RawReadings {
+        launch_type: Ok(Some(0)),
+        ..feature.clone()
+    };
+    assert_eq!(
+        interpret(&off).causes(),
+        vec![VirtualizationCause::HypervisorLaunchOff]
+    );
+    // Nothing waits, or nothing says so: no restart is asked for.
+    for (feature_waits, launch_type, started_without) in [
+        (Ok(false), Ok(Some(1)), Some(false)),
+        (Err("access denied".to_string()), Ok(Some(1)), None),
+        (Ok(false), Err("access denied".to_string()), Some(true)),
+    ] {
+        let raw = RawReadings {
+            feature_waits,
+            launch_type,
+            started_without,
+            ..issue_1065()
+        };
+        assert!(!interpret(&raw).restart_pending, "{raw:?}");
+    }
+}
+
+#[test]
+fn fr1_windows_says_whether_it_was_started_with_the_hypervisor_off() {
+    let options = " NOEXECUTE=OPTIN  HYPERVISORLAUNCHTYPE=AUTO  NOVGA";
+    assert!(!options_keep_hypervisor_off(options));
+    assert!(options_keep_hypervisor_off(&options.replace("AUTO", "OFF")));
+    assert!(!options_keep_hypervisor_off(" NOEXECUTE=OPTIN  NOVGA"));
 }
 
 #[test]
@@ -33,6 +98,7 @@ fn fr14_windows_reads_the_boot_configuration_turning_the_hypervisor_off() {
             vm_platform_feature: Reading::Known(true),
             hypervisor_launch: Reading::Known(HypervisorLaunch::Off),
             hypervisor_running: false,
+            restart_pending: false,
         }
     );
     assert_eq!(
@@ -43,8 +109,7 @@ fn fr14_windows_reads_the_boot_configuration_turning_the_hypervisor_off() {
     for words in [
         "hypervisor running (CPUID): no",
         "(PF_VIRT_FIRMWARE_ENABLED): on",
-        "VirtualMachinePlatform enabled",
-        "Microsoft-Hyper-V-Hypervisor enabled",
+        "HypervisorPlatform enabled",
         "(BCD {current}): off (0)",
         "the user is told only: hypervisor_launch_off",
         "hypervisor_launch=off",
@@ -86,7 +151,7 @@ fn fr14_windows_reads_the_firmware_only_while_no_hypervisor_runs() {
 }
 
 #[test]
-fn fr14_windows_reads_the_feature_as_on_when_either_hypervisor_feature_is_on() {
+fn fr1_windows_reads_the_feature_as_windows_hypervisor_platform_alone() {
     let features = |found: Vec<(&str, u32)>| RawReadings {
         features: Ok(found
             .into_iter()
@@ -97,30 +162,34 @@ fn fr14_windows_reads_the_feature_as_on_when_either_hypervisor_feature_is_on() {
     };
     let feature = |raw: RawReadings| interpret(&raw).vm_platform_feature;
     assert_eq!(
-        feature(features(vec![
-            ("VirtualMachinePlatform", FEATURE_DISABLED),
-            ("Microsoft-Hyper-V-Hypervisor", FEATURE_ENABLED),
-        ])),
+        feature(features(vec![("HypervisorPlatform", FEATURE_ENABLED)])),
         Reading::Known(true)
     );
+    // Hyper-V's own hypervisor, or Virtual Machine Platform, starts the hypervisor but does not
+    // let dsa-kernel.exe use it: neither stands in for Windows Hypervisor Platform.
     assert_eq!(
-        feature(features(vec![("VirtualMachinePlatform", FEATURE_DISABLED)])),
+        feature(features(vec![
+            ("HypervisorPlatform", FEATURE_DISABLED),
+            ("VirtualMachinePlatform", FEATURE_ENABLED),
+            ("Microsoft-Hyper-V-Hypervisor", FEATURE_ENABLED),
+        ])),
         Reading::Known(false)
     );
     assert_eq!(
-        feature(features(vec![
-            ("VirtualMachinePlatform", FEATURE_ABSENT),
-            ("Microsoft-Hyper-V-Hypervisor", FEATURE_DISABLED),
-        ])),
+        feature(features(vec![("HypervisorPlatform", FEATURE_ABSENT)])),
         Reading::Known(false)
     );
     // Not listed, or in a state Windows does not know: not a cause.
     assert_eq!(feature(features(vec![])), Reading::Unknown);
     assert_eq!(
-        feature(features(vec![("VirtualMachinePlatform", 4)])),
+        feature(features(vec![("VirtualMachinePlatform", FEATURE_DISABLED)])),
         Reading::Unknown
     );
-    let off = features(vec![("VirtualMachinePlatform", FEATURE_DISABLED)]);
+    assert_eq!(
+        feature(features(vec![("HypervisorPlatform", 4)])),
+        Reading::Unknown
+    );
+    let off = features(vec![("HypervisorPlatform", FEATURE_DISABLED)]);
     assert_eq!(
         interpret(&off).causes(),
         vec![VirtualizationCause::PlatformFeatureOff]
@@ -134,6 +203,8 @@ fn fr14_windows_names_nothing_it_could_not_read() {
         firmware_enabled: None,
         features: Err("WMI did not answer within 20 s".into()),
         launch_type: Err("BcdStore.OpenStore: access denied".into()),
+        feature_waits: Err("DismOpenSession on the running Windows failed (0x80070005)".into()),
+        started_without: None,
     };
     let reading = interpret(&raw);
     assert_eq!(reading, HostVirtualization::unknown());
@@ -151,6 +222,7 @@ fn fr14_windows_names_nothing_it_could_not_read() {
     for launch_type in [Ok(None), Ok(Some(3))] {
         let raw = RawReadings {
             launch_type,
+            started_without: Some(false),
             ..issue_1065()
         };
         assert_eq!(

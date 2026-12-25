@@ -207,6 +207,54 @@ class CachedProcessesTest {
     private fun names() = processes.processes.map { it.name }.toSet()
 
     @Test
+    fun nfr1_a_cached_process_the_hosts_renderer_waits_for_is_ended_at_once() {
+        processes.processes += cachedEmpty(800, 10200, "org.example.photos", "org.example.photos")
+        processes.processes += cachedEmpty(801, 10201, "org.example.other", "org.example.other")
+        policy.start(firstDelayMillis = 0)
+        scheduler.advance(0)
+        assertTrue(processes.ended.isEmpty())
+        policy.waitedFor(setOf(800))
+        scheduler.runDue()
+        assertEquals(listOf("org.example.photos"), processes.ended)
+        // The other one waits its own time.
+        assertEquals(setOf("org.example.other"), names())
+    }
+
+    @Test
+    fun nfr1_a_process_waited_for_that_android_must_not_end_stays_until_it_is_cached() {
+        val player = AppProcess(810, 10210, "org.example.player", listOf("org.example.player"), state = 4)
+        processes.processes += player
+        processes.processes += cachedEmpty(811, 10211, "org.example.open", "org.example.open")
+        processes.foreground += "org.example.player"
+        policy.start(firstDelayMillis = 0)
+        policy.tasks(setOf("org.example.open"))
+        policy.waitedFor(setOf(810, 811))
+        scheduler.advance(CachedProcesses.IDLE_MILLIS)
+        assertTrue(processes.ended.isEmpty())
+        // The music stops: the change itself has it looked at, and nothing waits any longer.
+        processes.foreground.clear()
+        processes.processes[0] = player.copy(state = CACHED_EMPTY)
+        processes.changed(10210)
+        scheduler.runDue()
+        assertEquals(listOf("org.example.player"), processes.ended)
+        // The one opened again keeps its task, and its process.
+        assertEquals(setOf("org.example.open"), names())
+    }
+
+    @Test
+    fun nfr1_a_process_no_longer_waited_for_has_its_own_time_again() {
+        policy.start(firstDelayMillis = 0)
+        policy.waitedFor(setOf(820))
+        policy.waitedFor(emptySet())
+        processes.processes += cachedEmpty(820, 10220, "org.example.photos", "org.example.photos")
+        processes.changed(10220)
+        scheduler.runDue()
+        assertTrue(processes.ended.isEmpty())
+        scheduler.advance(CachedProcesses.IDLE_MILLIS)
+        assertEquals(listOf("org.example.photos"), processes.ended)
+    }
+
+    @Test
     fun nfr2_cached_play_processes_end_after_their_work_and_the_core_stays() {
         // What the owner's guest held: FLO shown, APKPure in the background, Play's one-off
         // processes and Settings cached, Google Play services' core bound by the system.
@@ -283,7 +331,7 @@ class CachedProcessesTest {
         assertEquals(setOf("com.apkpure.aegon", "com.android.webview:webview_service"), names())
         // Kept processes are looked at again later, not on every look.
         val kept = log.lines.count { it.startsWith("info: kept cached com.android.webview:webview_service") }
-        scheduler.advance(CachedProcesses.FALLBACK_INTERVAL_MILLIS)
+        scheduler.advance(15_000)
         policy.check()
         assertEquals(kept, log.lines.count { it.startsWith("info: kept cached com.android.webview:webview_service") })
     }
@@ -357,14 +405,24 @@ class CachedProcessesTest {
     }
 
     @Test
-    fun nfr2_without_the_activity_managers_changes_the_policy_looks_on_the_clock_once_boot_settled() {
+    fun nfr3_without_the_activity_managers_changes_the_policy_says_so_and_never_looks_on_the_clock() {
         processes.followable = false
         processes.processes += cachedEmpty(7529, 10110, "com.google.android.gms.unstable", GMS)
         policy.start()
         scheduler.advance(CachedProcesses.FIRST_DELAY_MILLIS)
         assertTrue(processes.ended.isEmpty())
-        scheduler.advance(CachedProcesses.IDLE_MILLIS + CachedProcesses.FALLBACK_INTERVAL_MILLIS)
+        assertEquals(1, log.lines.count { it.startsWith("warn: the activity manager does not tell") })
+        // The process the first look found is ended as it falls due.
+        scheduler.advance(CachedProcesses.IDLE_MILLIS)
         assertEquals(listOf(GMS), processes.ended)
+        val lists = processes.lists
+        scheduler.advance(day)
+        assertEquals("the policy looked on the clock", lists, processes.lists)
+        assertEquals(0, scheduler.waiting)
+        // What still says that something changed has it look.
+        policy.tasks(setOf("org.example.notes"))
+        scheduler.advance(0)
+        assertEquals(lists + 1, processes.lists)
     }
 
     private val day = 24 * 60 * 60 * 1000L

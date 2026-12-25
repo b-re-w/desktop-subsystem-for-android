@@ -21,8 +21,10 @@ extern unsigned long hosted_memory_base;
 #define __pa_symbol(symbol)	__pa(symbol)
 #define __va(physical)		((void *)((unsigned long)(physical) + PAGE_OFFSET))
 
-#define clear_page(page)	memset((page), 0, PAGE_SIZE)
-/* A page of a process may be in that process's own memory: see mm/own.c. */
+/* A page the host has no memory behind yet reads as zeros once it has: see mm/own.c. */
+void hosted_clear_page(void *page);
+#define clear_page(page)	hosted_clear_page(page)
+/* A page of a process may be in that process's own memory: see mm/own.c. May sleep. */
 void hosted_page_here(const void *page);
 
 /* A copy of a process's own page stays in that process's memory: see mm/own.c. */

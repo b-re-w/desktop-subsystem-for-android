@@ -58,7 +58,34 @@ std::arch::global_asm!(
     "mov x29, xzr",
     "mov x30, xzr",
     "br x10",
+    // A call failed: its step's line (the plan's messages, 16 bytes a step) gets the error's
+    // number in its last three digits before the newline, and goes to the plan's report.
     "9:",
+    "neg x9, x0",
+    "ldr x10, [x19]",
+    "sub x10, x20, x10",
+    "ldr x11, [x19, #40]",
+    "add x10, x11, x10, lsr #2",
+    "ldp x1, x2, [x10]",
+    "cbz x2, 15f",
+    "add x11, x1, x2",
+    "sub x11, x11, #2",
+    "mov x12, #3",
+    "13:",
+    "and x13, x9, #15",
+    "add x13, x13, #48",
+    "cmp x13, #58",
+    "b.lo 14f",
+    "add x13, x13, #39",
+    "14:",
+    "strb w13, [x11], #-1",
+    "lsr x9, x9, #4",
+    "subs x12, x12, #1",
+    "b.ne 13b",
+    "ldr x0, [x19, #48]",
+    "mov x8, #64",
+    "svc #0",
+    "15:",
     "mov x0, #125",
     "mov x8, #94",
     "svc #0",
@@ -66,6 +93,19 @@ std::arch::global_asm!(
     "dsx_hop_end:",
     ".popsection",
 );
+
+/// The signature the C library registers a thread's restartable sequences with.
+pub(super) const SIGNATURE: u32 = 0xd428_bc00;
+
+/// The thread pointer: where the C library's block for this thread is.
+pub(super) fn thread_pointer() -> u64 {
+    let thread: u64;
+    // SAFETY: reads a register that a program may read.
+    unsafe {
+        std::arch::asm!("mrs {}, tpidr_el0", out(reg) thread, options(nomem, nostack, preserves_flags))
+    };
+    thread
+}
 
 /// Turns the process's keys for signing pointers off before any code of the C library or of the
 /// guest signs one. The keys are the host process's own and the host lets nobody set them, while

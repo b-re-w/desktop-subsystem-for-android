@@ -59,7 +59,37 @@ std::arch::global_asm!(
     "mov rdi, [r12 + 32]",
     "xor edx, edx",
     "jmp rax",
+    // A call failed: its step's line (the plan's messages, 16 bytes a step) gets the error's
+    // number in its last three digits before the newline, and goes to the plan's report.
     "9:",
+    "neg rax",
+    "mov rbx, r13",
+    "sub rbx, [r12]",
+    "shr rbx, 2",
+    "add rbx, [r12 + 40]",
+    "mov rsi, [rbx]",
+    "mov rdx, [rbx + 8]",
+    "test rdx, rdx",
+    "jz 8f",
+    "lea rdi, [rsi + rdx - 2]",
+    "mov ecx, 3",
+    "7:",
+    "mov r8, rax",
+    "and r8d, 15",
+    "add r8d, 48",
+    "cmp r8d, 58",
+    "jb 11f",
+    "add r8d, 39",
+    "11:",
+    "mov byte ptr [rdi], r8b",
+    "shr rax, 4",
+    "dec rdi",
+    "dec ecx",
+    "jnz 7b",
+    "mov rdi, [r12 + 48]",
+    "mov eax, 1",
+    "syscall",
+    "8:",
     "mov edi, 125",
     "mov eax, 231",
     "syscall",
@@ -67,6 +97,19 @@ std::arch::global_asm!(
     "dsx_hop_end:",
     ".popsection",
 );
+
+/// The signature the C library registers a thread's restartable sequences with.
+pub(super) const SIGNATURE: u32 = 0x5305_3053;
+
+/// The thread pointer: where the C library's block for this thread is.
+pub(super) fn thread_pointer() -> u64 {
+    let thread: u64;
+    // SAFETY: reads the first word of the thread's control block, which is its own address.
+    unsafe {
+        std::arch::asm!("mov {}, fs:0", out(reg) thread, options(nostack, readonly, preserves_flags))
+    };
+    thread
+}
 
 /// What the program's copy needs done before its C library starts: nothing here.
 pub(super) fn before_start() -> Option<Op> {

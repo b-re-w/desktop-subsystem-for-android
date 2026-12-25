@@ -10,6 +10,10 @@ publish.workspace = true
 [lib]
 path = "lib.rs"
 
+[features]
+# Says how often the kernel asks for what a boot is measured by. For builds made to be tested.
+counts = []
+
 [dependencies]
 # The connections the host's programs in this process take from the guest, and the memory both
 # sides of one map.

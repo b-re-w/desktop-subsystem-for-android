@@ -408,6 +408,14 @@ message SetTasksShown {
   repeated int32 task_ids = 1;
 }
 
+// Says which processes of the caller's guest the window manager's graphics renderer waits for
+// before it ends while Android rests (see the control protocol's GraphicsWaits). The window
+// manager sends it on each change, with the whole list. The service passes it to a guest that
+// is up, and to one that connects again.
+message SetGraphicsWaits {
+  repeated uint32 process_ids = 1;
+}
+
 // Says whether the caller's window manager can turn the host's three- and four-finger touch
 // gestures off (Settings.touch_gestures_off): `state` is "unsupported", "available" or
 // "failed", and `problem` says why while it is "failed". The window manager sends it when
@@ -1296,6 +1304,10 @@ message AppAudioStream {
   // From 0 (silent) to 1 (full).
   float volume = 4;
   bool muted = 5;
+  // The icon of the app's line in the host's volume mixer, as the host names an icon (on
+  // Windows a program and its resource, "path,-id"). Only the service says it, and only to the
+  // process that plays the guest's sound; empty when the app has none of its own.
+  string icon = 6;
 }
 
 // The outputs of the caller's Android's sound, the whole list.
@@ -1899,6 +1911,9 @@ message Task {
   // TaskUpdated.non_resizeable): its window changes size only from its corners, keeping its
   // shape, and turns between portrait and landscape.
   bool non_resizeable = 42;
+  // The user ID the task's app runs as in Android (see the control protocol's
+  // TaskUpdated.uid); 0 when not known.
+  uint32 uid = 43;
 }
 
 // An app overlay window: a window an app adds over other apps with Android's "display over
@@ -2310,38 +2325,159 @@ message GuestMemory {
   uint64 memmap_boot_kb = 36;
 }
 
-// One host process that runs the caller's Android: its VM's memory process, the window
-// manager, the graphics renderer, an app window, the settings app, the service.
+// One host process that runs the caller's Android: its kernel, one of Android's processes, the
+// window manager, the graphics renderer, an app window, the settings app, the service.
 message HostProcessMemory {
-  // What it is: "vm", "window manager", "graphics renderer", "app window", "settings app" or
-  // "service".
+  // What it is: "kernel", "android process", "window manager", "graphics renderer",
+  // "app window", "settings app" or "service".
   string role = 1;
   uint32 pid = 2;
-  // The memory of it resident in RAM now, in KiB.
+  // The memory of it resident in RAM now, in KiB, with the pages it shares: they are in the
+  // working set of every process that has them, so these do not add up.
   uint64 working_set_kb = 3;
   // The memory committed to it alone, in KiB.
   uint64 private_kb = 4;
-  // Of working_set_kb, the pages of the disk files the VM maps directly (the host's
-  // direct-mapped mode), in KiB: clean file pages the host drops without writing anything.
-  // 0 for every other process, and from a service that does not count them.
-  uint64 mapped_kb = 5;
   // Of working_set_kb, the pages no other process shares, in KiB, when
   // private_working_set_known is set: the figure Task Manager's Memory column shows.
   uint64 private_working_set_kb = 6;
   bool private_working_set_known = 7;
-  // Of working_set_kb, the VM's pages of the graphics and video sections it shares with the
-  // renderer and the window manager, in KiB. Those processes count the same pages, so a total
-  // leaves them out here. 0 for every other process.
-  uint64 section_kb = 8;
+  // Were pages counted by walking each working set.
+  reserved 5, 8;
+  reserved "mapped_kb", "section_kb";
+}
+
+// Asks the guest's kernel's process what the guest's memory is (KernelMemory). The process
+// connects to a channel of its own of the service and waits there; the service asks only when
+// a memory report is asked for.
+message KernelMemoryQuery {}
+
+// What a host process that runs a process of the guest runs, as the guest's kernel knows it when
+// it is asked.
+message GuestProcess {
+  // The host process.
+  uint32 pid = 1;
+  // The process's number and user in the guest.
+  uint32 guest_pid = 2;
+  uint32 uid = 3;
+  // The guest's name for it: the first word of its command line, as the program last set it.
+  string name = 4;
+  // How readily the guest ends it for its memory (oom_score_adj).
+  sint32 oom_score_adj = 5;
+}
+
+// What the guest's kernel uses its memory for, by its own counters, in KiB. A page that lives in
+// the memory of the one process that uses it is in none of them.
+message KernelMemoryUse {
+  // Memory that programs of the guest made to share.
+  uint64 shared_memory_kb = 1;
+  // Contents of files.
+  uint64 files_kb = 2;
+  // Names of files and folders, and what it knows of them, which it can drop.
+  uint64 names_kb = 3;
+  // Records of processes, connections, open files and the like.
+  uint64 records_kb = 4;
+  // Where each process's memory is.
+  uint64 page_tables_kb = 5;
+  // What each thread uses while the kernel works for it.
+  uint64 stacks_kb = 6;
+  // What it keeps once for each processor.
+  uint64 per_processor_kb = 7;
+  // What programs of the host are lent, such as the graphics renderer.
+  uint64 lent_kb = 8;
+  // Free pieces too small for the host to take back.
+  uint64 free_kb = 9;
+}
+
+// The guest's memory as its kernel's process counts it, each page once however many processes
+// show it.
+message KernelMemory {
+  // The kernel's memory that takes room of the host's. All of it is memory the host shares
+  // between processes, also what the kernel alone uses, so no process's private memory has it.
+  // Unset where the host itself counts what processes share, and when a process did not say in
+  // time which pages of files it holds: what is shared is then not known.
+  optional uint64 in_use_kb = 1;
+  // Unset when the kernel did not say in time.
+  KernelMemoryUse used_for = 2;
+  // The pages of files of the host that processes of the guest hold in its RAM, each once. They
+  // are the host's file cache, which it drops without writing them. 0 where the host itself
+  // counts them.
+  uint64 files_in_place_kb = 3;
+  repeated GuestProcess processes = 4;
+}
+
+// The parts a MemoryBreakdown has.
+enum MemoryPart {
+  MEMORY_PART_UNSPECIFIED = 0;
+  // Apps, a row for each with all its processes.
+  MEMORY_PART_APPS = 1;
+  // Android's own processes.
+  MEMORY_PART_SYSTEM = 2;
+  // Android's kernel: its process, and the memory it shares with the others by what it is for.
+  MEMORY_PART_KERNEL = 3;
+  // DSA's programs on the host.
+  MEMORY_PART_PROGRAMS = 4;
+}
+
+// How an app is in use.
+enum AppPresence {
+  APP_PRESENCE_UNSPECIFIED = 0;
+  // The user sees it.
+  APP_PRESENCE_FRONT = 1;
+  // It works without a window the user sees.
+  APP_PRESENCE_BACKGROUND = 2;
+  // It does nothing and is kept to open again sooner.
+  APP_PRESENCE_CACHED = 3;
+}
+
+// One thing that holds memory.
+message MemoryRow {
+  // Which description it has: a word a client has a text for ("system_server", "renderer").
+  // Empty when nobody described it: `name` is then all there is to say.
+  string about = 1;
+  // An app's own name, or a process's name in Android. Empty where `about` says all.
+  string name = 2;
+  // The app's package, whose icon the list of installed apps has. Empty for no app.
+  string package_name = 3;
+  AppPresence presence = 4;
+  // Its processes on the host. None for memory that processes share.
+  repeated uint32 pids = 5;
+  uint64 size_kb = 6;
+}
+
+// A part of the memory, its rows largest first.
+message MemoryPartUse {
+  MemoryPart part = 1;
+  // Its rows together.
+  uint64 size_kb = 2;
+  repeated MemoryRow rows = 3;
+}
+
+// The memory of the caller's Android and all of DSA's programs on the host, each page once.
+message MemoryBreakdown {
+  // private_kb and shared_kb together, and the parts together.
+  uint64 total_kb = 1;
+  // What each process has alone, over all the parts: what the host's own task list shows.
+  uint64 private_kb = 2;
+  // What processes share, each page once, which the host's task list leaves out. Unset when
+  // nobody could count it: the total is then without it.
+  optional uint64 shared_kb = 3;
+  // Of shared_kb, the pages of Android's files that its processes hold: the host drops them when
+  // something else needs the room, and reads them again.
+  uint64 files_kb = 4;
+  // Of shared_kb, what the kernel holds and does not use.
+  uint64 free_kb = 5;
+  repeated MemoryPartUse parts = 6;
 }
 
 // The answer to GetMemory.
 message Memory {
   // Absent until Android has sent its first report since it started.
   GuestMemory guest = 1;
-  // In the order: the VM, the window manager, the graphics renderer, the app windows, the
-  // settings app, the service.
+  // In the order: the kernel, Android's processes, the window manager, the graphics renderer,
+  // the app windows, the settings app, the service.
   repeated HostProcessMemory host = 2;
+  // The same processes by what they are, as a page shows them.
+  MemoryBreakdown breakdown = 3;
 }
 
 // The answer to a request that has nothing to report but that it was carried out.
@@ -2555,11 +2691,10 @@ message Settings {
   // "Pictures", "Music", "Videos" and "Desktop". All of them unless the user chose fewer; a
   // client sends back the list it read. A name the service does not know is refused.
   repeated string shared_folders = 31;
-  // Whether the caller's Android joins the host's LAN as a device of its own (advanced
-  // networking), so other devices on the LAN reach it and it reaches them directly. Off by
-  // default: Android is behind a NAT network the service makes for its VM. It applies from the
-  // next start of Android.
-  bool advanced_networking = 19;
+  // Was whether Android joined the host's LAN as a device of its own, behind a virtual network
+  // card. Android uses the host's own network, so there is nothing to choose.
+  reserved 19;
+  reserved "advanced_networking";
   // The caller's network as it stands now. Absent when the service cannot say. A client cannot
   // change it.
   NetworkStatus network = 20;
@@ -2698,26 +2833,56 @@ message ImportedCertificate {
   int64 not_after = 6;
 }
 
+// What connects the host to its network.
+enum HostConnectionKind {
+  // The service cannot say.
+  HOST_CONNECTION_KIND_UNSPECIFIED = 0;
+  // The host has no connection.
+  HOST_CONNECTION_KIND_NONE = 1;
+  HOST_CONNECTION_KIND_WIRED = 2;
+  HOST_CONNECTION_KIND_WIFI = 3;
+  HOST_CONNECTION_KIND_CELLULAR = 4;
+}
+
 // How the caller's Android reaches the network.
 message NetworkStatus {
-  // "nat" (behind the NAT network the service makes for the VM), "advanced" (on the host's
-  // LAN) or "off" (Android is not running, so there is no network yet).
+  // "host" (Android uses the host's own network, as any program of the host does), "nat"
+  // (behind the NAT network the service makes for the VM) or "off" (Android is not running, so
+  // there is no network yet).
   string mode = 1;
   // The guest's addresses, IPv4 and IPv6, as the host's network service gave them out. A host
   // program reaches a server in Android at any of them.
   repeated string addresses = 2;
-  // The DNS servers the guest is given.
+  // The DNS servers the guest is given. With mode "host", those the host's own resolver asks,
+  // the first one it asks first.
   repeated string dns_servers = 3;
   // The guest's default gateway.
   string gateway = 4;
-  // Why advanced networking is not in use although it is on, or another problem with the
-  // network. Empty when there is none.
+  // What is wrong with the network. Empty when nothing is.
   string problem = 5;
   // Who answers the guest's DNS queries: "host" while this host's resolver answers them (so
   // the host's hosts file, VPN and DNS filters apply to Android's apps), "network" while the
   // host's resolver does not answer and Android asks `dns_servers` itself. Empty while Android
   // is not running or still booting, and from a service that cannot say.
   string dns_resolver = 6;
+  // What connects the host, with mode "host".
+  HostConnectionKind connection = 7;
+  // The TCP ports Android's apps listen on, with mode "host": the same ports of the host, each
+  // once and in order.
+  repeated uint32 listening_ports = 8;
+}
+
+// A TCP port of the host that a program of the guest listens on.
+message ListeningPort {
+  uint32 port = 1;
+  // The guest's number for the user the program is one of.
+  uint32 uid = 2;
+}
+
+// Where the guest's programs listen for connections from outside the guest: all of them. The
+// kernel's process sends it on a channel of its own when it connects and each time it changed.
+message ListeningPorts {
+  repeated ListeningPort ports = 1;
 }
 
 // Erases the caller's Android data: the apps they installed, their accounts and every app's
@@ -4068,6 +4233,7 @@ message Request {
     SetWindowsShown set_windows_shown = 20;
     SetTasksShown set_tasks_shown = 47;
     SetDisplayVsync set_display_vsync = 845;
+    SetGraphicsWaits set_graphics_waits = 846;
     FreezeSession freeze_session = 21;
     WatchLinks watch_links = 25;
     OpenFile open_file = 26;
@@ -4287,6 +4453,9 @@ message Envelope {
     SettingsChanged settings_changed = 831;
     AndroidVersionsChanged android_versions_changed = 832;
     MemoryChanged memory_changed = 833;
+    KernelMemoryQuery kernel_memory_query = 850;
+    KernelMemory kernel_memory = 851;
+    ListeningPorts listening_ports = 852;
     ShellInput shell_input = 870;
     ShellResize shell_resize = 871;
     ShellInputEnd shell_input_end = 872;

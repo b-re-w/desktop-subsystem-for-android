@@ -11,6 +11,12 @@
 //! has no navigation bar inset, so no band is left below it), and scrolled to its end it keeps
 //! the home page's 16 dp between its last row and that edge, as padding inside the list.
 //!
+//! It also checks that adbd runs only while the user's developer mode is on: not before it is
+//! turned on, stopped when it is turned off, and started again with it.
+//!
+//! adb gets in whether it had its key before Android started or makes it when the test connects,
+//! as the job has it.
+//!
 //! It also checks that `screencap` shows what the GPU drew: the guest driver copies a
 //! capture's drawing back from the host for the CPU that reads it, so no capture may come back
 //! blank. When one does, the screen is still read from screenrecord so the checks above run,
@@ -88,6 +94,112 @@ fn fail(why: String, service: &Service, log: &Mutex<Vec<String>>) -> ! {
 
 fn client(socket: &Path, wait: Duration) -> HostApiClient {
     boot_check::client(socket, "screens-test", wait)
+}
+
+/// How often adbd has started, as the guest log says it.
+fn adbd_starts(log: &Mutex<Vec<String>>) -> usize {
+    lock(log)
+        .iter()
+        .filter(|line| line.contains("adbd started"))
+        .count()
+}
+
+/// Waits until what the guest log holds is what `held` looks for. False when `within` passes
+/// first. The log comes on another connection than adb's answers, so it may be a moment behind.
+fn log_shows(
+    log: &Mutex<Vec<String>>,
+    within: Duration,
+    held: impl Fn(&Mutex<Vec<String>>) -> bool,
+) -> bool {
+    let deadline = Instant::now() + within;
+    while !held(log) {
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    true
+}
+
+/// Turns developer mode on or off, and nothing else of the user's settings but auto-connect,
+/// which stays off so that only the test connects. Returns adb's port.
+fn switch_developer_mode(api: &mut HostApiClient, on: bool) -> Result<u16, String> {
+    let mut wanted = api
+        .settings(&dsa_host_core::android_api::SETTINGS_WIRE)
+        .map_err(|why| format!("reading the settings: {why}"))?
+        .settings;
+    wanted.set_android(AndroidOptions {
+        developer_mode: on,
+        adb_auto_connect: false,
+        ..wanted.android()
+    });
+    let port = wanted.android().adb_port;
+    api.set_settings(&wanted, &dsa_host_core::android_api::SETTINGS_WIRE)
+        .map_err(|why| {
+            let to = if on { "on" } else { "off" };
+            format!("turning developer mode {to}: {why}")
+        })?;
+    Ok(port)
+}
+
+/// adbd runs only while developer mode is on, and Android's own adb setting follows it. Called
+/// with developer mode on and `adb` connected; leaves it so.
+fn developer_mode_switches_adbd(
+    api: &mut HostApiClient,
+    adb: &Adb,
+    log: &Mutex<Vec<String>>,
+) -> Result<(), String> {
+    let wait = Duration::from_secs(30);
+    let setting_went = |on: bool| {
+        // The framework's word as it takes the setting's change.
+        let said = format!("setAdbEnabled({on}), mIsAdbUsbEnabled={}", !on);
+        log_shows(log, wait, |log| {
+            lock(log).iter().any(|line| line.contains(&said))
+        })
+    };
+    if !setting_went(true) {
+        return Err("developer mode is on, and Android's adb setting stayed off".into());
+    }
+    let setting = adb.shell("settings get global adb_enabled")?;
+    if setting.trim() != "1" {
+        return Err(format!(
+            "with developer mode on, Android's adb setting is {:?}",
+            setting.trim()
+        ));
+    }
+    log_shows(log, wait, |log| adbd_starts(log) >= 1);
+    let starts = adbd_starts(log);
+    if starts != 1 {
+        return Err(format!(
+            "adbd started {starts} times by the time adb was connected, not once"
+        ));
+    }
+    if let Some(line) = lock(log)
+        .iter()
+        .find(|line| line.contains("SettingsShellCmd") && line.contains("adb_enabled"))
+    {
+        return Err(format!("a command turned Android's adb setting on: {line}"));
+    }
+    let port = switch_developer_mode(api, false)?;
+    if !setting_went(false) {
+        return Err("developer mode went off, and Android's adb setting stayed on".into());
+    }
+    if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
+        return Err("developer mode is off, and its port still answers".into());
+    }
+    switch_developer_mode(api, true)?;
+    adb.connect(Duration::from_secs(60)).map_err(|why| {
+        format!("adb did not reach the guest once developer mode was on again: {why}")
+    })?;
+    // A second start is the proof that adbd had stopped.
+    log_shows(log, wait, |log| adbd_starts(log) >= 2);
+    match adbd_starts(log) {
+        2 => Ok(()),
+        starts => Err(format!(
+            "adbd started {starts} times over developer mode off and on, not twice, so it was \
+             not stopped with developer mode"
+        )),
+    }
 }
 
 /// A rectangle in display pixels, as uiautomator writes one: `[left,top][right,bottom]`.
@@ -885,6 +997,9 @@ fn fr34_settings_opens_with_a_large_title_that_folds_and_lists_its_rows_in_round
         "data_disk_size_gb": 8,
     });
     std::fs::write(&config, settings.to_string()).unwrap();
+    let key_before_start = std::env::var_os("HOME")
+        .is_some_and(|home| Path::new(&home).join(".android/adbkey.pub").exists());
+    eprintln!("adb has a key before Android starts: {key_before_start}");
     let service = Service::spawn(
         Command::new(env!("CARGO_BIN_EXE_dsa-linux-hostd"))
             .arg("--config")
@@ -945,20 +1060,15 @@ fn fr34_settings_opens_with_a_large_title_that_folds_and_lists_its_rows_in_round
         started.elapsed().as_secs()
     );
 
-    // Developer mode, so adb reaches the guest through the service's loopback port.
-    let mut wanted = match api.settings(&dsa_host_core::android_api::SETTINGS_WIRE) {
-        Ok(report) => report.settings,
-        Err(why) => fail(format!("reading the settings: {why}"), &service, &log),
-    };
-    wanted.set_android(AndroidOptions {
-        developer_mode: true,
-        adb_auto_connect: false,
-        ..wanted.android()
-    });
-    let port = wanted.android().adb_port;
-    if let Err(why) = api.set_settings(&wanted, &dsa_host_core::android_api::SETTINGS_WIRE) {
-        fail(format!("turning developer mode on: {why}"), &service, &log);
+    // Developer mode is off on a new install, and adbd does not run.
+    if adbd_starts(&log) != 0 {
+        fail("adbd runs with developer mode off".into(), &service, &log);
     }
+    // Developer mode, so adb reaches the guest through the service's loopback port.
+    let port = match switch_developer_mode(&mut api, true) {
+        Ok(port) => port,
+        Err(why) => fail(why, &service, &log),
+    };
     let adb = Adb {
         program: adb_program,
         serial: format!("127.0.0.1:{port}"),
@@ -976,8 +1086,19 @@ fn fr34_settings_opens_with_a_large_title_that_folds_and_lists_its_rows_in_round
     // the next; the test fails at the end with all of them.
     let mut failures: Vec<String> = Vec::new();
 
+    if let Err(why) = developer_mode_switches_adbd(&mut api, &adb, &log) {
+        failures.push(why);
+        // The checks below need adb.
+        let again = switch_developer_mode(&mut api, true)
+            .and_then(|_| adb.connect(Duration::from_secs(60)));
+        if let Err(why) = again {
+            failures.push(why);
+            fail(failures.join("\n\n"), &service, &log);
+        }
+    }
+
     // Verified boot: adbd authenticates every client and the guest has no prompt to approve one,
-    // so adb got in above with the key the service gave the boot. The boot's state and its vbmeta
+    // so adb got in above with the key the service gave Android. The boot's state and its vbmeta
     // digest are the service's: green and locked from a service built with DSA's key, orange and
     // unlocked from one built without it, as here unless the build was given the key.
     let state = if dsa_host_vm::verified_boot::BUILT_IN_KEY.is_some() {
@@ -987,7 +1108,8 @@ fn fr34_settings_opens_with_a_large_title_that_folds_and_lists_its_rows_in_round
     };
     match adb.shell(
         "echo $(getprop ro.boot.verifiedbootstate) $(getprop ro.boot.vbmeta.device_state); \
-         getprop ro.boot.vbmeta.digest; getprop ro.adb.secure; getprop ro.boot.dsa.adb_key",
+         getprop ro.boot.vbmeta.digest; getprop ro.adb.secure; getprop ro.boot.dsa.adb_key; \
+         readlink /adb_keys",
     ) {
         Ok(out) => {
             let lines: Vec<&str> = out.lines().map(str::trim).collect();
@@ -1006,8 +1128,21 @@ fn fr34_settings_opens_with_a_large_title_that_folds_and_lists_its_rows_in_round
             if lines.get(2) != Some(&"1") {
                 failures.push(format!("ro.adb.secure is {:?}, not 1", lines.get(2)));
             }
-            if lines.get(3).is_none_or(|key| key.is_empty()) {
-                failures.push("the boot carries no adb key from the service".into());
+            // With a key before Android's start, the boot carries it. Without one, adb made it
+            // since, and got in above all the same.
+            let carried = lines.get(3).is_some_and(|key| !key.is_empty());
+            if carried != key_before_start {
+                failures.push(format!(
+                    "adb had a key before Android started: {key_before_start}, and the boot \
+                     carries one from the service: {carried}"
+                ));
+            }
+            // The link that has the key in front of adbd whenever it starts.
+            if lines.get(4) != Some(&"/data/misc/adb/dsa_adb_keys") {
+                failures.push(format!(
+                    "/adb_keys leads to {:?}, not to the file init writes the key into",
+                    lines.get(4)
+                ));
             }
         }
         Err(why) => failures.push(format!("reading the boot's verified boot state: {why}")),

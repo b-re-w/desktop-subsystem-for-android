@@ -25,15 +25,16 @@ use windows_sys::Win32::Security::{
     SECURITY_ATTRIBUTES, TOKEN_APPCONTAINER_INFORMATION, TOKEN_OWNER, TOKEN_QUERY, TOKEN_USER,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    CreateFileW, ReadFile, WriteFile, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED,
-    OPEN_EXISTING, PIPE_ACCESS_DUPLEX, SECURITY_ANONYMOUS, SECURITY_SQOS_PRESENT,
+    CreateFileW, ReadFile, WriteFile, FILE_FLAG_OVERLAPPED, OPEN_EXISTING, PIPE_ACCESS_DUPLEX,
+    SECURITY_ANONYMOUS, SECURITY_SQOS_PRESENT,
 };
 use windows_sys::Win32::System::Pipes::{
     ConnectNamedPipe, CreateNamedPipeW, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE,
     PIPE_UNLIMITED_INSTANCES,
 };
 use windows_sys::Win32::System::Threading::{
-    CreateEventW, GetCurrentProcess, OpenProcessToken, SetEvent, WaitForMultipleObjects, INFINITE,
+    CreateEventW, GetCurrentProcess, GetCurrentThread, OpenProcessToken, OpenThreadToken, SetEvent,
+    WaitForMultipleObjects, INFINITE,
 };
 use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 
@@ -61,7 +62,8 @@ pub(crate) struct Beside {
 impl Beside {
     /// Begins `service` for the programs of `container`, with the rights of whom they run as.
     /// Each program that opens the pipe is answered on a thread of its own with `stack` bytes
-    /// of stack.
+    /// of stack. Two processes of one user may begin the same service for one container: each serves
+    /// the same pipe, and any of them answers for both.
     pub(crate) fn start(
         container: &Container,
         service: &'static str,
@@ -108,7 +110,7 @@ impl Beside {
         // The first one is made here, so that a pipe of that name that is somebody else's is
         // known at once.
         let mut first = Err(Error::from(ErrorKind::Other));
-        act(&mut || first = instance(&name, &described, true))?;
+        act(&mut || first = instance(&name, &described))?;
         let first = first?;
         let waiting = Waiting {
             stop: raw(&stop),
@@ -156,23 +158,19 @@ impl Drop for Described {
     }
 }
 
-/// A new end of the pipe for the next program that opens it.
-fn instance(name: &[u16], described: &Described, first: bool) -> Result<Pipe> {
+/// A new end of the pipe for the next program that opens it. A pipe of that name that somebody
+/// else made is refused: who made it first says who else may listen and who may open it.
+fn instance(name: &[u16], described: &Described) -> Result<Pipe> {
     let attributes = SECURITY_ATTRIBUTES {
         nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
         lpSecurityDescriptor: described.0,
         bInheritHandle: 0,
     };
-    let only = if first {
-        FILE_FLAG_FIRST_PIPE_INSTANCE
-    } else {
-        0
-    };
     // SAFETY: the name ends with a zero, and the description outlives the call.
     let pipe = unsafe {
         CreateNamedPipeW(
             name.as_ptr(),
-            PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | only,
+            PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED,
             PIPE_TYPE_BYTE | PIPE_REJECT_REMOTE_CLIENTS,
             PIPE_UNLIMITED_INSTANCES,
             KEPT,
@@ -184,7 +182,11 @@ fn instance(name: &[u16], described: &Described, first: bool) -> Result<Pipe> {
     if pipe == INVALID_HANDLE_VALUE {
         return Err(Error::last_os_error());
     }
-    Pipe::new(pipe)
+    let pipe = Pipe::new(pipe)?;
+    if !kept_by_user(raw(&pipe.handle)) {
+        return Err(ErrorKind::PermissionDenied.into());
+    }
+    Ok(pipe)
 }
 
 /// Does work with the rights of whom the container's programs run as.
@@ -223,7 +225,7 @@ impl Waiting {
                 it => it,
             };
             let mut made = Err(Error::from(ErrorKind::Other));
-            if act(&mut || made = instance(&name, &described, false)).is_err() {
+            if act(&mut || made = instance(&name, &described)).is_err() {
                 return;
             }
             let Ok(made) = made else {
@@ -370,7 +372,7 @@ impl Write for Pipe {
     }
 }
 
-/// An open token of this process, closed when dropped.
+/// An open token, closed when dropped.
 struct Token(HANDLE);
 
 impl Drop for Token {
@@ -380,8 +382,13 @@ impl Drop for Token {
     }
 }
 
+/// Whom this thread acts as, which is the process's own user unless it took another's rights.
 fn token() -> Option<Token> {
     let mut token = null_mut();
+    // SAFETY: this thread's own token, if it has one, closed when dropped.
+    if unsafe { OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, 1, &mut token) } != 0 {
+        return Some(Token(token));
+    }
     // SAFETY: this process's own token, closed when dropped.
     (unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } != 0)
         .then_some(Token(token))
@@ -449,8 +456,8 @@ pub(crate) fn open(service: &str, container: &str) -> Result<File> {
     Ok(file)
 }
 
-/// Whether the pipe's owner is whom this process runs as, or whom the host makes the owner of
-/// what this process makes. A program in a container cannot make such a pipe.
+/// Whether the pipe's owner is whom this thread acts as, or whom the host makes the owner of
+/// what that user makes. A program in a container cannot make such a pipe.
 fn kept_by_user(pipe: HANDLE) -> bool {
     let mut told: Told = [0; 64];
     let mut owner: PSID = null_mut();

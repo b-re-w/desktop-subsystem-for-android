@@ -1,6 +1,7 @@
 //! A system call's way to the kernel's side of a channel and back.
 #![cfg(any(windows, target_os = "macos", target_os = "linux"))]
 
+use dsx_syscall::channel::STATE;
 use dsx_syscall::{Call, Channel, Reply, Request, DEBUG_PAIRS, KEYS};
 use std::sync::Arc;
 use std::time::Duration;
@@ -131,7 +132,7 @@ fn nfr1_a_long_wait_is_told_of_once_and_goes_on() {
     let there = channel.clone();
     let (told, hears) = std::sync::mpsc::channel();
     let caller = std::thread::spawn(move || {
-        let told = || told.send(()).unwrap();
+        let told = || told.send(there.answered()).unwrap();
         let quick = Duration::from_secs(60);
         let first = there.request_or_after(Request::Syscall(call(1)), quick, &told);
         assert!(matches!(first, Some(Reply::Return(2))));
@@ -141,8 +142,10 @@ fn nfr1_a_long_wait_is_told_of_once_and_goes_on() {
     channel.next().expect("a call");
     channel.answer(2);
     channel.next().expect("another call");
-    hears.recv().expect("told of the long wait");
+    let answered = hears.recv().expect("told of the long wait");
+    assert!(!answered, "it is told while it waits");
     std::thread::sleep(Duration::from_millis(50));
+    assert!(!channel.answered());
     channel.answer(3);
     assert!(matches!(caller.join().unwrap(), Some(Reply::Return(3))));
     assert!(hears.recv().is_err(), "told of more than one long wait");
@@ -171,6 +174,25 @@ fn fr48_an_arm64_exception_and_its_debug_registers_pass_whole() {
     channel.reply(Reply::SetDebugPairs(pairs));
     assert_eq!(thread.join().unwrap(), Some(Reply::SetDebugPairs(pairs)));
     channel.close();
+}
+
+#[test]
+fn nfr2_a_touch_in_a_process_the_host_refused_memory_passes_whole() {
+    for (write, execute) in [(false, false), (true, false), (false, true)] {
+        let channel = Arc::new(Channel::create(Channel::SPIN).unwrap());
+        let touch = Request::Refused {
+            address: 0x7fff_dead_b000,
+            write,
+            execute,
+        };
+        let thread = {
+            let (channel, touch) = (channel.clone(), touch.clone());
+            std::thread::spawn(move || channel.request(touch))
+        };
+        assert_eq!(channel.next(), Some(touch));
+        channel.reply(Reply::Resume);
+        assert_eq!(thread.join().unwrap(), Some(Reply::Resume));
+    }
 }
 
 #[test]
@@ -330,4 +352,139 @@ fn fr48_a_thread_let_go_says_how_long_it_ran() {
     // The host shares it out by its ticks, of which there are some in each stretch.
     assert!(ran[1][0] > ran[1][1], "{ran:?}");
     assert!(ran[3][1] > ran[3][0], "{ran:?}");
+}
+
+/// What a thread that was let go ran can be asked while it runs on and asks for nothing. Asking
+/// takes nothing: the whole of it comes once the thread asks.
+#[cfg(target_os = "linux")]
+#[test]
+fn fr48_a_thread_let_go_shows_what_it_ran_while_it_runs_on() {
+    use std::os::unix::thread::JoinHandleExt;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    const RUN: Duration = Duration::from_millis(40);
+    let channel = Arc::new(Channel::create(Channel::SPIN).unwrap());
+    let stop = Arc::new(AtomicBool::new(false));
+    let caller = {
+        let (channel, stop) = (channel.clone(), stop.clone());
+        std::thread::spawn(move || {
+            assert!(channel.call(call(1)).is_some());
+            while !stop.load(Ordering::Relaxed) {
+                std::hint::spin_loop();
+            }
+            assert!(channel.call(call(2)).is_some());
+        })
+    };
+    let mut clock = 0;
+    // SAFETY: the thread is not joined before this test's end, and the call writes one number.
+    let told = unsafe { libc::pthread_getcpuclockid(caller.as_pthread_t(), &mut clock) };
+    assert_eq!(told, 0);
+    let ran_there = || {
+        let mut now = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // SAFETY: the call writes one time.
+        assert_eq!(unsafe { libc::clock_gettime(clock, &mut now) }, 0);
+        Some(now.tv_sec as u64 * 1_000_000_000 + now.tv_nsec as u64)
+    };
+    let whole = |[own, host]: [u64; 2]| Duration::from_nanos(own + host);
+    assert!(matches!(channel.next(), Some(Request::Syscall(_))));
+    // One that waits for its answer runs nothing, and its clock is not asked.
+    let runs = channel.runs(|| unreachable!("the thread waits for its answer"));
+    assert_eq!(whole(runs), Duration::ZERO);
+    channel.let_go(Reply::Return(0));
+    let (began, mut shown) = (std::time::Instant::now(), Duration::ZERO);
+    while shown < RUN {
+        assert!(began.elapsed() < Duration::from_secs(30), "{shown:?}");
+        std::thread::sleep(Duration::from_millis(5));
+        let now = whole(channel.runs(ran_there));
+        assert!(now >= shown, "{now:?} after {shown:?}");
+        shown = now;
+    }
+    // A host that cannot say how long the thread ran has nothing to add.
+    assert_eq!(whole(channel.runs(|| None)), Duration::ZERO);
+    stop.store(true, Ordering::Relaxed);
+    while !channel.asked() {
+        std::thread::yield_now();
+    }
+    let asked = whole(channel.runs(|| unreachable!("the thread asked")));
+    assert!(asked >= shown, "{asked:?} after {shown:?}");
+    assert_eq!(whole(channel.ran()), asked);
+    assert!(matches!(channel.next(), Some(Request::Syscall(_))));
+    channel.reply(Reply::Return(0));
+    caller.join().unwrap();
+}
+
+/// Each stretch of a request is counted where it belongs, whichever side slept.
+#[cfg(feature = "counts")]
+#[test]
+fn nfr4_a_thread_counts_where_the_time_of_its_requests_went() {
+    use dsx_syscall::channel::counts::{Sum, Work};
+    let gettid = if cfg!(target_arch = "aarch64") {
+        178
+    } else {
+        186
+    };
+    let channel = Arc::new(Channel::create(Duration::ZERO).unwrap());
+    let end = channel.clone();
+    let kernel = std::thread::spawn(move || {
+        while let Some(request) = end.next() {
+            match request {
+                // It waits for something.
+                Request::Syscall(call) if call.number == 1 => {
+                    std::thread::sleep(Duration::from_millis(30));
+                    end.answer(0);
+                }
+                Request::Syscall(_) => end.answer(4321),
+                _ => end.reply(Reply::Resume),
+            }
+        }
+    });
+    assert_eq!(channel.counts().began, 0);
+    // The kernel's side is asleep by now, and this one sleeps for each answer.
+    std::thread::sleep(Duration::from_millis(30));
+    assert_eq!(channel.call(call(gettid)), Some(4321));
+    assert_eq!(channel.call(call(1)), Some(0));
+    let touch = Request::Memory {
+        address: 0,
+        write: true,
+        execute: false,
+    };
+    assert_eq!(channel.request(touch), Some(Reply::Resume));
+    channel.did(Work::Ran, 5);
+    channel.close();
+    kernel.join().unwrap();
+
+    let counts = channel.counts();
+    let [calls, touches] = [0, 1].map(|kind| move |which| (kind, which));
+    let sum = |(kind, which)| counts.sum(kind, which);
+    assert_eq!(sum(calls(Sum::Asked)), 2);
+    assert_eq!(sum(touches(Sum::Asked)), 1);
+    assert!(sum(calls(Sum::TakerWoken)) >= 1);
+    assert_eq!(sum(calls(Sum::Waits)), 1);
+    assert!(sum(calls(Sum::Waited)) >= 29_000_000);
+    assert!(sum(calls(Sum::ThreadWoken)) >= 1);
+    assert_eq!(counts.work(Work::Ran), 5);
+    assert_eq!(counts.guest_thread, 4321);
+    assert_eq!(counts.numbers[&gettid].0, 1);
+    // What waited is no work, neither in a call's sum nor in the thread's.
+    assert!(counts.numbers[&1].1 < 25_000_000);
+    assert!(counts.busy() < 25_000_000);
+    assert_eq!(counts.asked_on.iter().sum::<u64>(), 3);
+    assert_eq!(counts.taken_on.iter().sum::<u64>(), 3);
+    assert_eq!(counts.since(&counts).busy(), 0);
+}
+
+#[test]
+fn fr48_a_threads_extended_state_goes_through_its_channel_whole() {
+    let channel = Channel::create(Channel::SPIN).unwrap();
+    for len in [STATE, 2696, 1099, 528, 0] {
+        let area: Vec<u8> = (0..len).map(|at| (at * 7 + len) as u8).collect();
+        assert!(channel.leave_state(&area));
+        assert_eq!(channel.state_left(len as u64), Some(area));
+    }
+    assert!(!channel.leave_state(&[0; STATE + 1]));
+    for more in [STATE as u64 + 1, u64::MAX] {
+        assert_eq!(channel.state_left(more), None);
+    }
 }

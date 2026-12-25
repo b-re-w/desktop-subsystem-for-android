@@ -158,6 +158,10 @@ jobs:
             .scratch/kernel-core/out/disk.erofs
             .scratch/kernel-core/out/first.cpio
             .scratch/kernel-core/out/data.img
+            .scratch/kernel-core/out/data.cut
+            .scratch/kernel-core/out/data.longer
+            .scratch/kernel-core/out/data.broken
+            .scratch/kernel-core/out/data.super
           if-no-files-found: error
           retention-days: 3
 
@@ -271,6 +275,7 @@ jobs:
             echo "the kernel did not end after its panic" >&2
             exit 1
           fi
+          bash ../.github/scripts/kernel/owner-parts.sh "$RUNNER_TEMP/kernel.txt"
           # Told to have fewer processors than the host gives, the kernel has that many.
           timeout 120 target/debug/examples/enter "$DSX_KERNEL_OUT/vmlinux" "rdinit=/none nr_cpus=2" > "$RUNNER_TEMP/kernel.txt" 2>&1 || true
           if ! grep -q "smp: Brought up 1 node, 2 CPU" "$RUNNER_TEMP/kernel.txt"; then
@@ -321,6 +326,7 @@ jobs:
             DSX_TEST_PROCESS_KERNEL="$PWD/target/release/dsx-process-kernel" \
             cargo test -q -p dsx-process --test guest_linux -- --ignored --exact --nocapture \
             fr49_a_guest_program_runs_in_its_own_host_process_on_linux \
+            fr21_what_guest_programs_wrote_last_outlives_the_kernel_and_the_next_boot_has_it \
             fr49_a_passed_call_finds_the_programs_memory_and_a_wake_its_thread_wherever_the_page_is \
             fr49_a_guest_program_on_linux_reads_the_hosts_time_without_a_call
           # The memory of a device, which only the host's kernel maps, for a process and its child.
@@ -488,6 +494,10 @@ jobs:
             .scratch/kernel-core/out-arm64/disk.erofs
             .scratch/kernel-core/out-arm64/first.cpio
             .scratch/kernel-core/out-arm64/data.img
+            .scratch/kernel-core/out-arm64/data.cut
+            .scratch/kernel-core/out-arm64/data.longer
+            .scratch/kernel-core/out-arm64/data.broken
+            .scratch/kernel-core/out-arm64/data.super
           if-no-files-found: error
           retention-days: 3
 
@@ -612,6 +622,10 @@ jobs:
             .scratch/kernel-core/out-arm64-macos/disk.erofs
             .scratch/kernel-core/out-arm64-macos/first.cpio
             .scratch/kernel-core/out-arm64-macos/data.img
+            .scratch/kernel-core/out-arm64-macos/data.cut
+            .scratch/kernel-core/out-arm64-macos/data.longer
+            .scratch/kernel-core/out-arm64-macos/data.broken
+            .scratch/kernel-core/out-arm64-macos/data.super
           if-no-files-found: error
           retention-days: 3
 
@@ -706,6 +720,7 @@ jobs:
             DSX_TEST_PROCESS_KERNEL="$PWD/target/release/dsx-process-kernel" \
             cargo test -q -p dsx-process --test guest_linux -- --ignored --exact --nocapture \
             fr49_a_guest_program_runs_in_its_own_host_process_on_linux \
+            fr21_what_guest_programs_wrote_last_outlives_the_kernel_and_the_next_boot_has_it \
             fr49_a_passed_call_finds_the_programs_memory_and_a_wake_its_thread_wherever_the_page_is
           # The memory of a device, which only the host's kernel maps, for a process and its child.
           DSX_TEST_KERNEL_IMAGE="$DSX_KERNEL_OUT/vmlinux" \
@@ -845,6 +860,9 @@ jobs:
           # "contents". The run in the container below finds what this one synced there.
           cp ../.scratch/kernel-core/out-arm64/data.img "$RUNNER_TEMP/shared/"
           mkdir -p "$RUNNER_TEMP/shared/contents"
+          # One of its files was being cut when an earlier kernel ended: its host file is longer.
+          cp ../.scratch/kernel-core/out-arm64/data.cut ../.scratch/kernel-core/out-arm64/data.longer ../.scratch/kernel-core/out-arm64/data.broken "$RUNNER_TEMP/shared/"
+          bash ../.github/scripts/kernel/first-program.sh cut ../.scratch/kernel-core/out-arm64 "$RUNNER_TEMP/shared"
           # The same once more, for the run the host ends at once below.
           cp -r "$RUNNER_TEMP/shared" "$RUNNER_TEMP/ended"
           status=0
@@ -1154,6 +1172,7 @@ jobs:
             echo "the kernel did not end after its panic" >&2
             exit 1
           fi
+          bash ../.github/scripts/kernel/owner-parts.sh "$RUNNER_TEMP/kernel.txt"
           # Told to have fewer processors than the host gives, the kernel has that many.
           ../.github/scripts/kernel/timed.sh 120 target/debug/examples/enter.exe ../.scratch/kernel-core/out/vmlinux "rdinit=/none nr_cpus=2" > "$RUNNER_TEMP/kernel.txt" 2>&1 || true
           if ! grep -q "smp: Brought up 1 node, 2 CPU" "$RUNNER_TEMP/kernel.txt"; then
@@ -1191,6 +1210,20 @@ jobs:
       - name: Reach a listener in the container from the host
         working-directory: dsx
         run: cargo test -q -p dsx-process --test reach -- --ignored --exact --nocapture fr28_programs_of_the_host_reach_a_listener_in_the_container_over_loopback
+
+      # A rule for one guest process's program holds for that program alone. The runner's firewall may
+      # be off, so it is on for this step.
+      - name: Block one guest program in the host's firewall
+        if: ${{ !cancelled() }}
+        working-directory: dsx
+        shell: pwsh
+        run: |
+          $old = Get-NetFirewallProfile
+          Set-NetFirewallProfile -All -Enabled True
+          cargo test -q -p dsx-process --test guest -- --ignored --exact --nocapture fr28_a_program_the_hosts_firewall_blocks_is_cut_off_and_no_other_is
+          $ended = $LASTEXITCODE
+          foreach ($one in $old) { Set-NetFirewallProfile -Name $one.Name -Enabled $one.Enabled }
+          exit $ended
 
       # Its input is over as it starts, so the kernel is asked to power off before it looks for a
       # program, where it would panic. Nothing of the guest's shuts down for it.
@@ -1238,6 +1271,9 @@ jobs:
           # "contents". The run in the container below finds what this one synced there.
           cp ../.scratch/kernel-core/out/data.img "$RUNNER_TEMP/shared/"
           mkdir -p "$RUNNER_TEMP/shared/contents"
+          # One of its files was being cut when an earlier kernel ended: its host file is longer.
+          cp ../.scratch/kernel-core/out/data.cut ../.scratch/kernel-core/out/data.longer ../.scratch/kernel-core/out/data.broken "$RUNNER_TEMP/shared/"
+          bash ../.github/scripts/kernel/first-program.sh cut ../.scratch/kernel-core/out "$RUNNER_TEMP/shared"
           # The same once more, for the run the host ends at once below.
           cp -r "$RUNNER_TEMP/shared" "$RUNNER_TEMP/ended"
           # When the step fails, what used the host's processors since the kernel started.
@@ -1277,23 +1313,26 @@ jobs:
       # The host ends the kernel's process at once, as a crash or a power cut of the host's
       # own would, right after the guest said its fsync returned. The kernel started next
       # finds the file with what was synced: ext4 says it is there, and its host file holds it.
+      # Files that were removed and still open then hold nothing on the host's disk after.
       - name: End the kernel at once after a sync, and start it again
         working-directory: dsx
         env:
           ECHO_PIPE: '\\.\pipe\dsx.test.echo'
         run: |
           export PEER_ADDRESS="$RUNNER_TEMP/ended/peer.addr"
+          # Its ext4 was growing when an earlier kernel ended, as the journal was written out.
+          bash ../.github/scripts/kernel/first-program.sh torn ../.scratch/kernel-core/out "$RUNNER_TEMP/ended"
           # When the step fails, what used the host's processors since the last kernel started.
           used="$RUNNER_TEMP/processor-time.txt"
           trap '[ $? -eq 0 ] || powershell.exe -NoProfile -NonInteractive -File ../.github/scripts/kernel/cpu-use.ps1 report "$(cygpath -w "$used")" < /dev/null' EXIT
           run() {
             powershell.exe -NoProfile -NonInteractive -File ../.github/scripts/kernel/cpu-use.ps1 mark "$(cygpath -w "$used")" < /dev/null
-            printf '%sdsx\n' "$DATA_KEY" | ../.github/scripts/kernel/timed.sh 120 target/debug/examples/lose.exe "$RUNNER_TEMP/ended" target/debug/examples/echo.exe dsx.test.echo target/debug/dsx-process-kernel.exe --disk-key data --link "echo=$ECHO_PIPE" --folder "shared=$RUNNER_TEMP/ended" --memory 96 --first-files ../.scratch/kernel-core/out/first.cpio ../.scratch/kernel-core/out/vmlinux "hosted_disk=system=shared/disk.erofs hosted_disk_writable=spare=shared/spare.img hosted_disk_writable=data=shared/data.img"
+            printf '%sdsx\n' "$DATA_KEY" | ../.github/scripts/kernel/timed.sh 120 target/debug/examples/lose.exe "$RUNNER_TEMP/ended" target/debug/examples/echo.exe dsx.test.echo target/debug/dsx-process-kernel.exe --disk-key data --link "echo=$ECHO_PIPE" --folder "shared=$RUNNER_TEMP/ended" --memory 96 --first-files ../.scratch/kernel-core/out/first.cpio ../.scratch/kernel-core/out/vmlinux "hosted_disk=system=shared/disk.erofs hosted_disk_writable=spare=shared/spare.img hosted_disk_writable=data=shared/data.img${1:-}"
           }
           synced="init: a file of /data was written and synced"
           # What the kernel prints is read as it comes. At the line, its process is ended with
           # TerminateProcess: nothing of it runs after.
-          run 2>&1 | tee "$RUNNER_TEMP/ended.txt" | { grep -q -m 1 -F "$synced" && taskkill //F //IM dsx-process-kernel.exe; cat > /dev/null; } || true
+          run " left" 2>&1 | tee "$RUNNER_TEMP/ended.txt" | { grep -q -m 1 -F "$synced" && taskkill //F //IM dsx-process-kernel.exe; cat > /dev/null; } || true
           cat "$RUNNER_TEMP/ended.txt"
           if ! grep -q -F "$synced" "$RUNNER_TEMP/ended.txt"; then
             echo "the guest did not get to syncing its file before it was ended" >&2
@@ -1303,11 +1342,140 @@ jobs:
             echo "the kernel ended by itself before the host ended it" >&2
             exit 1
           fi
+          bash ../.github/scripts/kernel/first-program.sh left "$RUNNER_TEMP/ended.txt" "$RUNNER_TEMP/ended"
           status=0
-          run > "$RUNNER_TEMP/again.txt" 2>&1 || status=$?
+          # This one has the data's disk and its ext4 grow to the host's disk as they are used. A
+          # file with holes takes no room for what is added.
+          fsutil.exe sparse setflag "$(cygpath -w "$RUNNER_TEMP/ended/data.img")"
+          run " hosted_disk_grows=data" > "$RUNNER_TEMP/again.txt" 2>&1 || status=$?
           cat "$RUNNER_TEMP/again.txt"
           echo "the host process ended with $status (124: it was still running after two minutes)"
-          bash ../.github/scripts/kernel/first-program.sh again "$RUNNER_TEMP/again.txt"
+          bash ../.github/scripts/kernel/first-program.sh again "$RUNNER_TEMP/again.txt" "$RUNNER_TEMP/ended"
+
+      # The guest's data on a volume of the host that is full. The first kernel is ended at once
+      # with its ext4's journal not written out yet, and then other files take the rest of the
+      # volume. The next one finds the journal, is told that there is no room for more, and can take
+      # things away, reads what is there and unmounts it all, as a system that powers off does,
+      # with no wait for room. Its ext4 has no error. When there is room again all is as before.
+      - name: Keep the guest's data whole on a host's volume that is full
+        working-directory: dsx
+        env:
+          ECHO_PIPE: '\\.\pipe\dsx.test.echo'
+        run: |
+          printf 'create vdisk file="%s" maximum=600 type=expandable\r\nattach vdisk\r\ncreate partition primary\r\nformat fs=ntfs quick label=dsxfull\r\nassign letter=V\r\n' "$(cygpath -w "$RUNNER_TEMP/full.vhdx")" > "$RUNNER_TEMP/volume.txt"
+          diskpart.exe //s "$(cygpath -w "$RUNNER_TEMP/volume.txt")"
+          # The other files the program uses are on another volume: it is the ext4's that is full.
+          shared="$RUNNER_TEMP/roomy"
+          mkdir -p V:/full "$shared/inner" "$shared/contents"
+          printf 'from the host\n' > "$shared/word.txt"
+          cp ../.scratch/kernel-core/out/disk.erofs "$shared/"
+          head -c 4194304 /dev/zero > "$shared/spare.img"
+          # The disk's file has holes where nothing was written, as a user's has.
+          : > V:/full/data.img
+          fsutil.exe sparse setflag 'V:\full\data.img'
+          dd if=../.scratch/kernel-core/out/data.img of=V:/full/data.img bs=64K conv=sparse,notrunc status=none
+          truncate -s "$(stat -c %s ../.scratch/kernel-core/out/data.img)" V:/full/data.img
+          export PEER_ADDRESS="$shared/peer.addr"
+          run() {
+            printf '%sdsx\n' "$DATA_KEY" | ../.github/scripts/kernel/timed.sh 120 target/debug/examples/lose.exe "$shared" target/debug/examples/echo.exe dsx.test.echo target/debug/dsx-process-kernel.exe --disk-key data --link "echo=$ECHO_PIPE" --folder "shared=$shared" --folder full=V:/full --memory 96 --first-files ../.scratch/kernel-core/out/first.cpio ../.scratch/kernel-core/out/vmlinux "hosted_disk=system=shared/disk.erofs hosted_disk_writable=spare=shared/spare.img hosted_disk_writable=data=full/data.img hosted_disk_grows=data${1:-}"
+          }
+          # What an ext4 whose write failed says.
+          broken='Aborting journal|EXT4-fs error|EXT4-fs warning.*error|JBD2: .*(error|Error)|I/O error|Remounting filesystem read-only'
+          synced="init: a file of /data was written and synced"
+          run " ended" 2>&1 | tee "$RUNNER_TEMP/full-1.txt" | { grep -q -m 1 -F "$synced" && taskkill //F //IM dsx-process-kernel.exe; cat > /dev/null; } || true
+          cat "$RUNNER_TEMP/full-1.txt"
+          grep -q -F "$synced" "$RUNNER_TEMP/full-1.txt"
+          if [ "$(stat -c %s V:/full/data.img.spare)" -ne 16842752 ]; then
+            echo "the kernel set no room aside on the host's volume" >&2
+            exit 1
+          fi
+          filled=0
+          for size in 67108864 4194304 262144 65536 4096; do
+            while fsutil.exe file createnew "V:\\filler-$filled" "$size" > /dev/null 2>&1; do
+              filled=$((filled + 1))
+            done
+          done
+          df -k V:/
+          status=0
+          run " full" > "$RUNNER_TEMP/full-2.txt" 2>&1 || status=$?
+          cat "$RUNNER_TEMP/full-2.txt"
+          echo "the host process ended with $status (124: it was still running after two minutes)"
+          for line in "init: what /data synced was there after the kernel ended" "the host's volume is full: what is under way is kept beside it" "init: folders made on a full volume were removed and written" "init: /data was unmounted on a full volume" "Attempted to kill init! exitcode=0x00000800"; do
+            if ! grep -q "$line" "$RUNNER_TEMP/full-2.txt"; then
+              echo "the guest's data is not as it should be on a full volume: $line" >&2
+              exit 1
+            fi
+          done
+          rm V:/filler-*
+          status=0
+          run > "$RUNNER_TEMP/full-3.txt" 2>&1 || status=$?
+          cat "$RUNNER_TEMP/full-3.txt"
+          echo "the host process ended with $status (124: it was still running after two minutes)"
+          for line in "init: what /data synced was there after the kernel ended" "Attempted to kill init! exitcode=0x00000700"; do
+            if ! grep -q "$line" "$RUNNER_TEMP/full-3.txt"; then
+              echo "the guest's data is not whole after its volume was full: $line" >&2
+              exit 1
+            fi
+          done
+          if grep -E "$broken" "$RUNNER_TEMP"/full-[123].txt; then
+            echo "an ext4 of the guest had an error on a full volume" >&2
+            exit 1
+          fi
+
+      # The guest leaves the last 512 MiB of the host's volume to the host. This volume has 32 MiB
+      # more than that when the second kernel starts: a file of the guest's takes them, and is then
+      # told that there is no room. What the volume has free afterwards is the host's 512 MiB.
+      - name: Keep the last of the host's volume for the host
+        working-directory: dsx
+        env:
+          ECHO_PIPE: '\\.\pipe\dsx.test.echo'
+        run: |
+          printf 'create vdisk file="%s" maximum=1400 type=expandable\r\nattach vdisk\r\ncreate partition primary\r\nformat fs=ntfs quick label=dsxnear\r\nassign letter=W\r\n' "$(cygpath -w "$RUNNER_TEMP/near.vhdx")" > "$RUNNER_TEMP/near-volume.txt"
+          diskpart.exe //s "$(cygpath -w "$RUNNER_TEMP/near-volume.txt")"
+          shared=W:/near
+          mkdir -p "$shared/inner" "$shared/contents"
+          printf 'from the host\n' > "$shared/word.txt"
+          cp ../.scratch/kernel-core/out/disk.erofs "$shared/"
+          head -c 4194304 /dev/zero > "$shared/spare.img"
+          : > "$shared/data.img"
+          fsutil.exe sparse setflag 'W:\near\data.img'
+          dd if=../.scratch/kernel-core/out/data.img of="$shared/data.img" bs=64K conv=sparse,notrunc status=none
+          truncate -s "$(stat -c %s ../.scratch/kernel-core/out/data.img)" "$shared/data.img"
+          export PEER_ADDRESS="$shared/peer.addr"
+          run() {
+            printf '%sdsx\n' "$DATA_KEY" | ../.github/scripts/kernel/timed.sh 120 target/debug/examples/lose.exe "$shared" target/debug/examples/echo.exe dsx.test.echo target/debug/dsx-process-kernel.exe --disk-key data --link "echo=$ECHO_PIPE" --folder "shared=$shared" --memory 96 --first-files ../.scratch/kernel-core/out/first.cpio ../.scratch/kernel-core/out/vmlinux "hosted_disk=system=shared/disk.erofs hosted_disk_writable=spare=shared/spare.img hosted_disk_writable=data=shared/data.img hosted_disk_grows=data${1:-}"
+          }
+          free() {
+            df --output=avail -B1 W:/ | tail -1 | tr -d ' '
+          }
+          synced="init: a file of /data was written and synced"
+          run " ended" 2>&1 | tee "$RUNNER_TEMP/near-1.txt" | { grep -q -m 1 -F "$synced" && taskkill //F //IM dsx-process-kernel.exe; cat > /dev/null; } || true
+          cat "$RUNNER_TEMP/near-1.txt"
+          grep -q -F "$synced" "$RUNNER_TEMP/near-1.txt"
+          keeps=$((512 * 1048576))
+          fsutil.exe file createnew 'W:\filler' $(($(free) - keeps - 32 * 1048576))
+          echo "the volume has $(free) bytes free"
+          status=0
+          run " near" > "$RUNNER_TEMP/near-2.txt" 2>&1 || status=$?
+          cat "$RUNNER_TEMP/near-2.txt"
+          echo "the host process ended with $status (124: it was still running after two minutes)"
+          for line in "init: what a file on the disk of /data let go of in small parts is the host's again" "init: what a file of /data let go of in small parts is the host's again" "init: what files of /data let go of before and after a cut is the host's again" "init: what a file of /data was cut off before it was synced counts for it no more" "init: what files of /data let go of was written again at once on a full volume" "init: what /data was before a checkpoint is there after one on a full volume" "init: a file took what the host's volume had for the guest, and was refused the rest" "Attempted to kill init! exitcode=0x00000900"; do
+            if ! grep -q "$line" "$RUNNER_TEMP/near-2.txt"; then
+              echo "the guest did not stop before the host's part of the volume: $line" >&2
+              exit 1
+            fi
+          done
+          left=$(free)
+          echo "the volume has $left bytes free, of which $keeps are the host's"
+          # The ext4's own blocks and the host's records of its files are a few MiB either way.
+          if [ "$left" -lt $((keeps - 8 * 1048576)) ] || [ "$left" -gt $((keeps + 8 * 1048576)) ]; then
+            echo "the guest left the host another part of the volume than it says" >&2
+            exit 1
+          fi
+          if grep -E 'Aborting journal|EXT4-fs error|I/O error|Remounting filesystem read-only' "$RUNNER_TEMP"/near-[12].txt; then
+            echo "an ext4 of the guest had an error" >&2
+            exit 1
+          fi
 
       # The same, with the kernel's process and the guest processes in the host's container,
       # which refuses them the user's files. What goes in and comes out is as before.
@@ -1405,11 +1573,85 @@ jobs:
             tail -n 24 "$RUNNER_TEMP/tests.txt"
             exit 1
           fi
+          bash ../.github/scripts/kernel/owner-parts.sh "$RUNNER_TEMP/tests.txt"
+          # The free pages that each processor keeps for itself join the rest.
+          if ! grep -a "hosted_lists: PASSED" "$RUNNER_TEMP/tests.txt"; then
+            echo "the free pages that the processors keep did not go back" >&2
+            grep -a "hosted_lists" "$RUNNER_TEMP/tests.txt" || true
+            tail -n 24 "$RUNNER_TEMP/tests.txt"
+            exit 1
+          fi
+          # A page the host refused memory for never leaves the allocator, and what may not fail
+          # ends the program that is needed least.
+          if ! grep -a "hosted_refused: PASSED" "$RUNNER_TEMP/tests.txt"; then
+            echo "the kernel used memory the host had refused, or did not make room for it" >&2
+            grep -a "hosted_refused" "$RUNNER_TEMP/tests.txt" || true
+            tail -n 24 "$RUNNER_TEMP/tests.txt"
+            exit 1
+          fi
+          # No trace has buffers before somebody turns it on.
+          if ! grep -a "hosted_drm_trace: PASSED" "$RUNNER_TEMP/tests.txt"; then
+            echo "a trace had buffers before it was turned on, or the graphics devices' had none after" >&2
+            grep -a "hosted_drm_trace" "$RUNNER_TEMP/tests.txt" || true
+            tail -n 24 "$RUNNER_TEMP/tests.txt"
+            exit 1
+          fi
+          # A map of BPF's with a value for each processor takes memory for what is in it.
+          if ! grep -a "hosted_bpf_maps: PASSED" "$RUNNER_TEMP/tests.txt"; then
+            echo "a map took memory for elements it does not have, or did not hold all it was made for" >&2
+            grep -a "hosted_bpf_maps" "$RUNNER_TEMP/tests.txt" || true
+            tail -n 24 "$RUNNER_TEMP/tests.txt"
+            exit 1
+          fi
+          # Free pages between pages in use go back once much of the memory of processes ended.
+          if ! grep -a "hosted_small: PASSED" "$RUNNER_TEMP/tests.txt"; then
+            echo "small free blocks did not go back to the host" >&2
+            grep -a "hosted_small" "$RUNNER_TEMP/tests.txt" || true
+            tail -n 24 "$RUNNER_TEMP/tests.txt"
+            exit 1
+          fi
+          # Files take no more of the host's volume than it has for them, whenever it was asked last.
+          if ! grep -a "hosted_taken: PASSED" "$RUNNER_TEMP/tests.txt"; then
+            echo "files took of the part of the volume that is the host's" >&2
+            grep -a "hosted_taken" "$RUNNER_TEMP/tests.txt" || true
+            tail -n 24 "$RUNNER_TEMP/tests.txt"
+            exit 1
+          fi
+          # The processors of one group of the host share a cache, which worker threads are kept by.
+          if ! grep -a "hosted_groups: PASSED" "$RUNNER_TEMP/tests.txt"; then
+            echo "the processors do not share caches as the host groups them" >&2
+            grep -a "hosted_groups" "$RUNNER_TEMP/tests.txt" || true
+            tail -n 24 "$RUNNER_TEMP/tests.txt"
+            exit 1
+          fi
+          # A page table that became empty goes back while its process runs.
+          if ! grep -a "hosted_table: PASSED" "$RUNNER_TEMP/tests.txt"; then
+            echo "an empty page table stayed, or its memory did not go back" >&2
+            grep -a "hosted_table" "$RUNNER_TEMP/tests.txt" || true
+            tail -n 24 "$RUNNER_TEMP/tests.txt"
+            exit 1
+          fi
+          # Who lets go of an ended process goes on, and a kernel thread has the host end it.
+          if ! grep -a "hosted_end: PASSED" "$RUNNER_TEMP/tests.txt"; then
+            echo "a process's end on the host held somebody up, or never came" >&2
+            grep -a "hosted_end" "$RUNNER_TEMP/tests.txt" || true
+            tail -n 24 "$RUNNER_TEMP/tests.txt"
+            exit 1
+          fi
           # An allocation that needs the free blocks the host is being told of waits for them and
           # gets them, instead of the kernel being out of memory with most of it free.
-          if ! grep -a "hosted_report: PASSED" "$RUNNER_TEMP/tests.txt"; then
+          grep -a "hosted_report: " "$RUNNER_TEMP/tests.txt" || true
+          if [ "$(grep -a -c "hosted_report: PASSED" "$RUNNER_TEMP/tests.txt")" -ne 2 ]; then
             echo "an allocation did not get the free memory that a report held" >&2
             grep -a "hosted_report\|oom\|deadlocked on memory" "$RUNNER_TEMP/tests.txt" || true
+            tail -n 24 "$RUNNER_TEMP/tests.txt"
+            exit 1
+          fi
+          # An app that is not allowed finds no su, and one that had found it has it no more once
+          # root is turned off.
+          if [ "$(grep -ac "hosted_su_guard: PASSED" "$RUNNER_TEMP/tests.txt" || true)" != 2 ]; then
+            echo "su was there for an app that may not see it" >&2
+            grep -a "hosted_su_guard\|dsa_su" "$RUNNER_TEMP/tests.txt" || true
             tail -n 24 "$RUNNER_TEMP/tests.txt"
             exit 1
           fi

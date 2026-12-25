@@ -1,8 +1,7 @@
 //! How the kernel's process starts a guest process and reaches it.
 //!
-//! What is the same on every host is here: the watch that closes the channels of a guest
-//! process's threads when its host process ends ([`Watch`]), the process's control channel
-//! ([`Control`]), and how a thread is asked for a socket ([`ask_socket`]). How a host starts the
+//! What is the same on every host is here: the process's control channel ([`Control`]), and how
+//! a thread is asked for a socket ([`ask_socket`]). How a host starts the
 //! process and hands it what it shares with the kernel's process is in that host's file: on
 //! Windows, `kernel.mingw.rs`, with `Guest`; on Linux, `kernel.linux.rs`.
 //!
@@ -32,16 +31,14 @@ mod host;
 ))]
 pub use host::*;
 
-#[cfg_attr(windows, path = "wait.mingw.rs")]
-#[cfg_attr(unix, path = "wait.posix.rs")]
-mod wait;
-
+#[cfg(windows)]
+use crate::child::Child;
 use dsx_syscall::channel::Socket;
 use dsx_syscall::{Channel, Reply, Request};
 use std::io::Result;
-use std::process::{Child, ExitStatus};
-use std::sync::mpsc::{self, Receiver};
-use std::sync::{Arc, Mutex, MutexGuard, Weak};
+#[cfg(not(windows))]
+use std::process::Child;
+use std::sync::{Arc, Mutex, MutexGuard};
 
 fn locked<T>(it: &Mutex<T>) -> MutexGuard<'_, T> {
     it.lock().unwrap_or_else(|held| held.into_inner())
@@ -55,81 +52,6 @@ pub(crate) fn end(child: &Mutex<Child>) {
     // It fails, or does nothing, for a process that has ended.
     let _ = child.kill();
     eprintln!("the host process {number} of a guest process did what it was not asked, and ends");
-}
-
-/// The end of a guest process's host process, watched. When the process ends, for whatever
-/// reason, every channel of its threads that the kernel's side still holds is closed: no
-/// thread of the kernel that waits for a request of one of them waits for ever.
-pub struct Watch {
-    /// The channels of the process's threads, for as long as the kernel's side holds them.
-    channels: Arc<Mutex<Vec<Weak<Channel>>>>,
-    child: Arc<Mutex<Child>>,
-    ended: Mutex<Receiver<Result<ExitStatus>>>,
-}
-
-impl Watch {
-    /// Watches `child`, whose channels so far are `channels`, from a thread of its own.
-    pub fn start(child: Child, channels: &[&Arc<Channel>]) -> Result<Self> {
-        let channels = Arc::new(Mutex::new(
-            (channels.iter())
-                .map(|channel| Arc::downgrade(channel))
-                .collect::<Vec<_>>(),
-        ));
-        let (send, ended) = mpsc::channel();
-        let watched = channels.clone();
-        let number = child.id();
-        let running = wait::running(&child);
-        let child = Arc::new(Mutex::new(child));
-        let waited = child.clone();
-        std::thread::Builder::new()
-            .name("guest process watch".into())
-            .spawn(move || {
-                // Not locked while it runs: whoever ends it needs it then.
-                wait::until_ended(running);
-                let status = locked(&waited).wait();
-                // The guest's process is killed with it, which is all that the guest's kernel can
-                // say: what the host ended it for is said here.
-                let code = status.as_ref().ok().and_then(ExitStatus::code);
-                if let Some(why) = code.and_then(|code| crate::ended::by_the_host(code as u32)) {
-                    eprintln!(
-                        "the host process {number} of a guest process was ended by the host: {why}"
-                    );
-                }
-                for channel in locked(&watched).iter() {
-                    if let Some(channel) = channel.upgrade() {
-                        channel.close();
-                    }
-                }
-                let _ = send.send(status);
-            })?;
-        Ok(Self {
-            channels,
-            child,
-            ended: Mutex::new(ended),
-        })
-    }
-
-    /// The process that is watched.
-    pub fn child(&self) -> &Arc<Mutex<Child>> {
-        &self.child
-    }
-
-    /// Closes `channel` too when the process ends. Those the kernel's side let go of are
-    /// forgotten here.
-    pub fn add(&self, channel: &Arc<Channel>) {
-        let mut channels = locked(&self.channels);
-        channels.retain(|known| known.strong_count() > 0);
-        channels.push(Arc::downgrade(channel));
-    }
-
-    /// Waits for the process to end and returns how it ended.
-    pub fn wait(self) -> Result<ExitStatus> {
-        self.ended
-            .into_inner()
-            .unwrap_or_else(|held| held.into_inner())
-            .recv()
-            .unwrap_or_else(|_| Err(std::io::Error::other("the watch of the process is gone")))
-    }
 }
 
 /// A guest process's control channel: one thread of the process waits on it, apart from the
@@ -157,7 +79,12 @@ impl Control {
 
     /// Whether the control's thread says `wanted`, once it says something.
     fn says(&self, control: &Channel, wanted: Request) -> bool {
-        match control.next() {
+        self.said(control.next(), wanted)
+    }
+
+    /// Whether `said`, what the control's thread said, is `wanted`.
+    fn said(&self, said: Option<Request>, wanted: Request) -> bool {
+        match said {
             Some(said) if said == wanted => true,
             Some(_) => {
                 end(&self.child);
@@ -186,6 +113,33 @@ impl Control {
         }
         control.reply(reply);
         if !self.says(&control, Request::Applied) {
+            return false;
+        }
+        control.reply(Reply::Resume);
+        true
+    }
+
+    /// [`Control::settle`] that calls `note` with where the control's thread is, each time a
+    /// step of it waits longer than `long`.
+    #[cfg(feature = "settle-dump")]
+    pub fn settle_noting(&self, long: std::time::Duration, note: &dyn Fn(&str)) -> bool {
+        let control = locked(&self.channel);
+        let late = |step: &'static str| {
+            let control = &control;
+            move || {
+                note(&format!(
+                    "{step}; the control channel is {}",
+                    control.stage()
+                ))
+            }
+        };
+        let waits = late("waiting for the control thread to wait");
+        if !self.said(control.next_or_after(long, &waits), Request::Spawned) {
+            return false;
+        }
+        control.reply(Reply::Apply);
+        let applies = late("asked it to apply");
+        if !self.said(control.next_or_after(long, &applies), Request::Applied) {
             return false;
         }
         control.reply(Reply::Resume);

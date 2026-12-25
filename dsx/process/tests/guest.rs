@@ -6,10 +6,13 @@
 //! running.
 #![cfg(all(windows, target_arch = "x86_64"))]
 
-use dsx_memory::{Access, Change, Pool, PAGE};
-use dsx_process::kernel::Guest;
+use dsx_memory::file::POOL;
+use dsx_memory::{Access, Change, FileMemory, Pool, PAGE};
+use dsx_process::kernel::{Ends, Guest};
+use dsx_syscall::channel::STATE;
 use dsx_syscall::x86_64::{FRAME_FS_BASE, FRAME_RFLAGS, FRAME_RIP};
 use dsx_syscall::{Call, Compartment, Frame, Reply, Request};
+use std::net::{Ipv4Addr, SocketAddrV4, TcpListener, TcpStream};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -29,6 +32,11 @@ const MARK: u64 = 0x0BAD_CAFE_F00D_D00D;
 /// read the mark through its thread pointer and asked `gettid` with it. Returns the process,
 /// the second thread's channel and the pool.
 fn two_threads() -> (Guest, Arc<dsx_syscall::Channel>, Arc<Pool>) {
+    two_threads_of(Path::new(HOST))
+}
+
+/// The same, with `program` as the program of the guest process.
+fn two_threads_of(program: &Path) -> (Guest, Arc<dsx_syscall::Channel>, Arc<Pool>) {
     // mov eax, 56; syscall; mov edi, eax; mov eax, 39; syscall; mov eax, 231; syscall
     let first = [
         0xB8, 0x38, 0x00, 0x00, 0x00, 0x0F, 0x05, 0x89, 0xC7, 0xB8, 0x27, 0x00, 0x00, 0x00, 0x0F,
@@ -45,7 +53,7 @@ fn two_threads() -> (Guest, Arc<dsx_syscall::Channel>, Arc<Pool>) {
     pool.write(text, &first).unwrap();
     pool.write(text + (SECOND_AT - CODE_AT), &second).unwrap();
     pool.write(data, &MARK.to_le_bytes()).unwrap();
-    let guest = Guest::start(Path::new(HOST), &pool, queue, 2).unwrap();
+    let guest = Guest::start(program, &pool, queue, 2).unwrap();
     let channel = guest.channel.clone();
 
     started(channel.next());
@@ -375,6 +383,54 @@ fn libraries_of_guests() -> Vec<String> {
     libraries
 }
 
+/// The processes this process started.
+fn guests_started() -> Vec<u32> {
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+        TH32CS_SNAPPROCESS,
+    };
+    let mut started = Vec::new();
+    // SAFETY: each entry says its own size, and the list is closed once it was read.
+    unsafe {
+        let list = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        assert_ne!(list, INVALID_HANDLE_VALUE);
+        let mut entry: PROCESSENTRY32W = std::mem::zeroed();
+        entry.dwSize = size_of::<PROCESSENTRY32W>() as u32;
+        let mut more = Process32FirstW(list, &mut entry);
+        while more != 0 {
+            if entry.th32ParentProcessID == std::process::id() {
+                started.push(entry.th32ProcessID);
+            }
+            more = Process32NextW(list, &mut entry);
+        }
+        CloseHandle(list);
+    }
+    started
+}
+
+#[test]
+fn fr48_a_guest_process_starts_without_connecting_to_a_console() {
+    use windows_sys::Win32::System::Console::GetConsoleProcessList;
+    if !hypervisor() {
+        return;
+    }
+    let (guest, _second, _pool) = two_threads();
+    let mut attached = vec![0u32; 4096];
+    // SAFETY: the list holds as many entries as its length says.
+    let count = unsafe { GetConsoleProcessList(attached.as_mut_ptr(), attached.len() as u32) };
+    attached.truncate(count.min(attached.len() as u32) as usize);
+    let started = guests_started();
+    assert!(!started.is_empty(), "a guest process runs");
+    for process in started {
+        assert!(
+            !attached.contains(&process),
+            "guest process {process} is attached to this process's console"
+        );
+    }
+    drop(guest);
+}
+
 #[test]
 fn nfr1_a_guest_process_loads_what_reaches_the_network_when_it_first_does() {
     if !hypervisor() {
@@ -393,6 +449,155 @@ fn nfr1_a_guest_process_loads_what_reaches_the_network_when_it_first_does() {
     assert_ne!(socket, 0);
     assert!(has("ws2_32.dll"));
     assert!(!has("dnsapi.dll"), "it has asked for no name");
+}
+
+/// Connects a socket that `guest` made on `channel` to `to`, in this process, as the kernel's
+/// process does.
+fn connected(
+    guest: &Guest,
+    channel: &dsx_syscall::Channel,
+    to: SocketAddrV4,
+) -> std::io::Result<TcpStream> {
+    use std::os::windows::io::{FromRawSocket, RawSocket};
+    use windows_sys::Win32::Networking::WinSock::{connect, AF_INET, SOCKADDR_IN};
+    let kind = dsx_syscall::channel::Socket {
+        ipv6: false,
+        datagrams: false,
+        echoes: false,
+    };
+    let socket = guest.socket(channel, kind)?;
+    // SAFETY: the handle is this process's own, and the stream closes it.
+    let stream = unsafe { TcpStream::from_raw_socket(socket as RawSocket) };
+    // SAFETY: zeros are an address of no kind, which is filled in.
+    let mut address: SOCKADDR_IN = unsafe { std::mem::zeroed() };
+    address.sin_family = AF_INET;
+    address.sin_port = to.port().to_be();
+    address.sin_addr.S_un.S_addr = u32::from_ne_bytes(to.ip().octets());
+    // SAFETY: an open socket, and an address of the size given.
+    let error = unsafe {
+        connect(
+            socket,
+            (&raw const address).cast(),
+            size_of_val(&address) as i32,
+        )
+    };
+    match error {
+        0 => Ok(stream),
+        _ => Err(std::io::Error::last_os_error()),
+    }
+}
+
+/// The process that the host says has the connection from port `from` of this computer.
+fn owner_of(from: u16) -> Option<u32> {
+    use windows_sys::Win32::NetworkManagement::IpHelper::{
+        GetExtendedTcpTable, MIB_TCPROW_OWNER_PID, TCP_TABLE_OWNER_PID_CONNECTIONS,
+    };
+    use windows_sys::Win32::Networking::WinSock::AF_INET;
+    // A count, and as many rows.
+    let mut table = vec![0_u32; 1 << 18];
+    let mut size = size_of_val(&table[..]) as u32;
+    // SAFETY: the table has room for `size` bytes, at the start of a word.
+    let error = unsafe {
+        GetExtendedTcpTable(
+            table.as_mut_ptr().cast(),
+            &mut size,
+            0,
+            u32::from(AF_INET),
+            TCP_TABLE_OWNER_PID_CONNECTIONS,
+            0,
+        )
+    };
+    assert_eq!(error, 0);
+    let (count, rows) = table.split_first().unwrap();
+    rows.chunks_exact(size_of::<MIB_TCPROW_OWNER_PID>() / 4)
+        .take(*count as usize)
+        // SAFETY: a row is six words, whatever they hold.
+        .map(|row| unsafe { row.as_ptr().cast::<MIB_TCPROW_OWNER_PID>().read_unaligned() })
+        .find(|row| (row.dwLocalPort as u16).to_be() == from)
+        .map(|row| row.dwOwningPid)
+}
+
+/// The host knows each app's connection as one of the app's own process, though the kernel's
+/// process connects it and carries its bytes. That the guest has no network device to go out by
+/// instead is a test of the kernel's options.
+#[test]
+fn fr28_each_app_reaches_the_network_through_its_own_host_program() {
+    if !hypervisor() {
+        return;
+    }
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let to = SocketAddrV4::new(Ipv4Addr::LOCALHOST, listener.local_addr().unwrap().port());
+    let apps = [two_threads(), two_threads()];
+    let owners = apps.each_ref().map(|(guest, thread, _)| {
+        let stream = connected(guest, thread, to).unwrap();
+        owner_of(stream.local_addr().unwrap().port()).expect("the host lists the connection")
+    });
+    let guests = guests_started();
+    for owner in owners {
+        assert_ne!(owner, std::process::id(), "the kernel's process has it");
+        assert!(guests.contains(&owner), "{owner} is no guest process");
+    }
+    assert_ne!(owners[0], owners[1], "each app has its own");
+}
+
+/// The program that the host's firewall blocks has no way out, and another program of another guest
+/// process has: the firewall knows them by their files.
+///
+/// Only an administrator may add the rule, and the rule changes the computer, so the kernel's
+/// Windows job runs this one. Windows' firewall passes over what stays on the computer, so what is
+/// reached is elsewhere.
+#[test]
+#[ignore = "adds a rule to the computer's firewall; the kernel's Windows job runs it"]
+fn fr28_a_program_the_hosts_firewall_blocks_is_cut_off_and_no_other_is() {
+    use std::net::{SocketAddr, ToSocketAddrs};
+    use std::process::Command;
+    assert!(hypervisor());
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("blocked-program");
+    std::fs::create_dir_all(&folder).unwrap();
+    let programs = ["blocked.exe", "other.exe"].map(|name| folder.join(name));
+    for program in &programs {
+        std::fs::copy(HOST, program).unwrap();
+    }
+    let far = ("github.com", 443)
+        .to_socket_addrs()
+        .unwrap()
+        .find_map(|address| match address {
+            SocketAddr::V4(address) => Some(address),
+            SocketAddr::V6(_) => None,
+        })
+        .unwrap();
+    let apps = programs.each_ref().map(|program| two_threads_of(program));
+    let reached = || {
+        apps.each_ref()
+            .map(|(guest, thread, _)| connected(guest, thread, far).map(drop))
+    };
+    for reached in reached() {
+        reached.expect("the network is there with no rule");
+    }
+
+    let rule = format!("name=dsx.test.blocked.{}", std::process::id());
+    let netsh = |arguments: &[&str]| {
+        let ran = Command::new("netsh")
+            .args(["advfirewall", "firewall"])
+            .args(arguments)
+            .output()
+            .unwrap();
+        assert!(ran.status.success(), "{arguments:?}: {ran:?}");
+    };
+    let program = format!("program={}", programs[0].display());
+    netsh(&[
+        "add",
+        "rule",
+        &rule,
+        "dir=out",
+        "action=block",
+        &program,
+        "enable=yes",
+    ]);
+    let [blocked, other] = reached();
+    netsh(&["delete", "rule", &rule]);
+    assert!(blocked.is_err(), "the blocked program reached {far}");
+    other.expect("the other program is not blocked");
 }
 
 #[test]
@@ -426,6 +631,46 @@ fn fr28_a_guest_process_answers_names_with_the_resolver_of_the_host() {
     // The process runs on as ever.
     guest.channel.reply(Reply::Exit(3));
     assert_eq!(guest.wait().unwrap().code(), Some(3));
+}
+
+/// The process says which pages of a file it holds, by its own name for the file, and holds none of
+/// one it was only given.
+#[test]
+fn nfr1_a_guest_process_says_which_pages_of_files_it_holds() {
+    if !hypervisor() {
+        return;
+    }
+    let path = std::env::temp_dir().join(format!("dsx-guest-held-{}", std::process::id()));
+    std::fs::write(&path, vec![5; 32 * PAGE as usize]).unwrap();
+    let on_disk = std::fs::File::open(&path).unwrap();
+    let files = [0, 1].map(|_| FileMemory::of(&on_disk, false).unwrap());
+    let (guest, _second, _pool) = two_threads();
+    let held = || {
+        let (pool, files): (Vec<_>, Vec<_>) =
+            (guest.held().unwrap().into_iter()).partition(|one| one.file == POOL);
+        // The queue of changes, which it reads, is in the kernel's memory.
+        assert!(!pool.is_empty());
+        files
+    };
+    assert_eq!(held(), []);
+    let theirs = (files.each_ref()).map(|file| guest.give_file(file.handle()).unwrap());
+    assert!(guest.changes.push(Change::MapFile {
+        guest: 0x80_0000,
+        pages: 16,
+        file: theirs[0],
+        at: 16 * PAGE,
+        access: Access::READ,
+    }));
+    assert!(guest.settle());
+    let held = held();
+    assert_eq!(held.len(), 1, "{held:?}");
+    assert_eq!((held[0].file, held[0].at), (theirs[0], 16 * PAGE));
+    assert_ne!(held[0].pages, 0);
+    // The process runs on as ever.
+    guest.channel.reply(Reply::Exit(3));
+    assert_eq!(guest.wait().unwrap().code(), Some(3));
+    drop((files, on_disk));
+    let _ = std::fs::remove_file(path);
 }
 
 #[test]
@@ -552,6 +797,31 @@ fn fr48_the_kernel_side_stops_waiting_when_a_guest_process_ends() {
     assert_eq!(guest.wait().unwrap().code(), Some(3));
 }
 
+/// The process's control thread panics at a change that the kernel never made, and the kernel's side
+/// waits for that thread's word. Only the end of the whole process can tell it that none comes.
+#[test]
+fn nfr5_whoever_waits_for_a_guest_process_that_panics_is_told_by_its_end() {
+    if !hypervisor() {
+        return;
+    }
+    let pool = Arc::new(Pool::create(16 * PAGE).unwrap());
+    pool.commit(0, 2 * PAGE).unwrap();
+    let guest = Arc::new(Guest::start(Path::new(HOST), &pool, 0, 2).unwrap());
+    started(guest.channel.next());
+    // The count of a change whose record is all zeros.
+    pool.write(0, &1u64.to_le_bytes()).unwrap();
+    let (tell, told) = std::sync::mpsc::channel();
+    let asked = guest.clone();
+    // Not joined: without the process's end it never comes back.
+    std::thread::spawn(move || tell.send(asked.settle()));
+    let settled = told.recv_timeout(std::time::Duration::from_secs(20));
+    assert_eq!(
+        settled,
+        Ok(false),
+        "the process lived on without the thread that answers the kernel"
+    );
+}
+
 #[test]
 fn fr48_a_guest_process_ends_when_the_kernel_side_lets_go_of_it() {
     if !hypervisor() {
@@ -580,6 +850,48 @@ fn fr48_a_guest_process_ends_when_the_kernel_side_lets_go_of_it() {
         Ok(None),
         "the guest process outlived the kernel's side"
     );
+}
+
+/// The host has a process's memory back only when the process is gone, which is after the kernel let
+/// go of it. The kernel that waits for memory hears of it then, and knows until then that some is
+/// on its way.
+#[test]
+fn nfr2_the_kernel_hears_when_a_process_it_let_go_of_has_ended() {
+    if !hypervisor() {
+        return;
+    }
+    let ends = Arc::new(Ends::default());
+    let (send, told) = std::sync::mpsc::channel();
+    let seen = Arc::downgrade(&ends);
+    ends.tell(Box::new(move || {
+        let _ = send.send(seen.upgrade().map(|ends| ends.leaving()));
+    }));
+    let start = || {
+        let pool = Arc::new(Pool::create(4 * PAGE).unwrap());
+        pool.commit(0, 2 * PAGE).unwrap();
+        let guest = Guest::start(Path::new(HOST), &pool, 0, 2).unwrap();
+        let guest = guest.counted(&ends);
+        started(guest.channel.next());
+        guest
+    };
+    let soon = std::time::Duration::from_secs(10);
+
+    // The kernel lets go of one that runs.
+    let guest = start();
+    assert!(!ends.leaving(), "a process that runs is on no way out");
+    drop(guest);
+    assert_eq!(told.recv_timeout(soon), Ok(Some(false)));
+
+    // One ends by itself, and is let go of when it is gone.
+    let guest = start();
+    guest.channel.reply(Reply::Exit(0));
+    assert_eq!(told.recv_timeout(soon), Ok(Some(false)));
+    drop(guest);
+    assert!(
+        !ends.leaving(),
+        "a process that had ended is still waited for"
+    );
+    assert!(told.try_recv().is_err(), "one end was told twice");
 }
 
 #[test]
@@ -659,9 +971,9 @@ fn fr48_the_kernel_reads_and_replaces_a_threads_vector_registers() {
     ];
     // XMM0 in the area's first part, as `fxsave` lays it out.
     const XMM0: usize = 160;
-    let (queue, text, area_at) = (0, 2 * PAGE, 4 * PAGE);
+    let (queue, text) = (0, 2 * PAGE);
     let pool = Arc::new(Pool::create(16 * PAGE).unwrap());
-    pool.commit(0, 6 * PAGE).unwrap();
+    pool.commit(0, 3 * PAGE).unwrap();
     pool.write(text, &code).unwrap();
     let guest = Guest::start(Path::new(HOST), &pool, queue, 2).unwrap();
     let channel = guest.channel.clone();
@@ -671,44 +983,33 @@ fn fr48_the_kernel_reads_and_replaces_a_threads_vector_registers() {
     channel.reply(Reply::SetFrame(entry()));
     assert_eq!(number_and_first(channel.next()).0, GETPID);
 
-    // The thread waits in the kernel with its value in XMM0. The kernel has the state
-    // written into its memory, as for a signal's frame.
-    channel.reply(Reply::WantExtended {
-        at: area_at,
-        len: 2 * PAGE,
-    });
+    // The thread waits in the kernel with its value in XMM0. The kernel has the state left in the
+    // channel, as for a signal's frame.
+    let applied = guest.changes.applied();
+    channel.reply(Reply::WantState);
     let Some(Request::Extended { len, features }) = channel.next() else {
         panic!("the thread's extended state was expected");
     };
     // The legacy part and the header at least, with x87 and SSE among the parts.
-    assert!((576..=2 * PAGE).contains(&len), "{len} bytes");
+    assert!((576..=STATE as u64).contains(&len), "{len} bytes");
     assert_eq!(features & 3, 3);
-    let mut area = vec![0; len as usize];
-    pool.read(area_at, &mut area).unwrap();
+    let mut area = channel.state_left(len).unwrap();
     assert_eq!(area[XMM0..XMM0 + 8], 0x1122_3344_5566_7788u64.to_le_bytes());
 
-    // A place too small for the area gets nothing.
-    channel.reply(Reply::WantExtended {
-        at: area_at,
-        len: 64,
-    });
-    assert!(matches!(
-        channel.next(),
-        Some(Request::Extended { len: 0, .. })
-    ));
-
     // An area that is none is not taken, and the thread is as it was.
-    channel.reply(Reply::SetExtended {
-        at: area_at,
-        len: 64,
-    });
+    assert!(channel.leave_state(&area[..64]));
+    channel.reply(Reply::SetState { len: 64 });
+    assert_eq!(channel.next(), Some(Request::ExtendedSet { taken: false }));
+    channel.reply(Reply::SetState { len: u64::MAX });
     assert_eq!(channel.next(), Some(Request::ExtendedSet { taken: false }));
 
     // The kernel gives the state back with another value, as a handler's return does.
     area[XMM0..XMM0 + 8].copy_from_slice(&MARK.to_le_bytes());
-    pool.write(area_at, &area).unwrap();
-    channel.reply(Reply::SetExtended { at: area_at, len });
+    assert!(channel.leave_state(&area));
+    channel.reply(Reply::SetState { len });
     assert_eq!(channel.next(), Some(Request::ExtendedSet { taken: true }));
+    // Nothing of it was a change to the process's memory.
+    assert_eq!(guest.changes.applied(), applied);
     channel.reply(Reply::Return(0));
     assert_eq!(number_and_first(channel.next()), (EXIT, MARK));
     channel.reply(Reply::Exit(0));
