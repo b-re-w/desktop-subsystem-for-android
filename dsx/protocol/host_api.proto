@@ -679,8 +679,9 @@ message OpenedAppProgram {
   // The program's file. Empty when the app has none of its own: its window runs from the installed
   // window program.
   string program = 1;
-  // The process the window is to be a child of, as a handle of the caller's own process, which
-  // closes it. 0 for none.
+  // The process the window is to be a child of, by the host's number. It is there while the
+  // connection is, and from then on while the app has a window or a process, unless somebody ends
+  // it. 0 for none.
   uint64 parent = 2;
   // Why there is no program or no parent, for the log.
   string why = 3;
@@ -694,15 +695,15 @@ message OpenedAppProgram {
 // the app's program (OpenAppProgram).
 message JoinApp {
   string package_name = 1;
-  // The window program's process. 0 for the caller's own.
+  // The window program's process: the caller's own, or the one it started.
   uint32 process_id = 2;
 }
 
 // The answer to JoinApp.
 message JoinedApp {
-  // Whether the app's other processes are shown with the caller's. False when they run under
-  // another process already: the caller has the window manager open the app, whose window is shown
-  // with them, and ends.
+  // Whether the app's other processes are shown with that one. False when they run under another
+  // process already: the caller starts itself again under that one (OpenAppProgram, for_window),
+  // says so on the same connection, and ends.
   bool together = 1;
 }
 
@@ -2407,8 +2408,8 @@ message GuestProgram {
   // The program's file. Empty when there is none of that name: the process runs from the program
   // every other process of the guest runs from.
   string program = 2;
-  // The process the others are to be children of, as a handle of the kernel's own process, which
-  // closes it. 0 for none.
+  // The process the others are to be children of, by the host's number. It is there until the last
+  // of them ended, unless somebody ends it. 0 for none.
   uint64 parent = 3;
   // Names this answer in GuestProgramEnded.
   uint64 number = 4;
