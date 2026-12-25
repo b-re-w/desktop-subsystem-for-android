@@ -1,7 +1,7 @@
 # Compile-only check for background agents on the owner's Windows machine.
 #
 # Runs `cargo check`, `cargo clippy` or `dotnet build` on four cores at the Idle priority class,
-# and only one at a time across every worktree, so the owner's own work keeps the rest of the
+# and at most two at a time across every worktree, so the owner's own work keeps the rest of the
 # machine. The script exits with the tool's own exit code, so it is 0 only when the check passed.
 # Nothing else that builds or tests may run on this machine (AGENTS.md, Background agents).
 #
@@ -38,27 +38,38 @@ if (-not $Path) { throw "$Kind needs the manifest or project to check" }
 if (-not (Test-Path -LiteralPath $Path)) { throw "no such manifest, project or worktree: $Path" }
 $target = (Resolve-Path -LiteralPath $Path).Path
 
-# One lock for all worktrees: it lives in the main checkout's .scratch, found through git's
-# common directory, which every worktree shares.
+# Two places for all worktrees: their locks live in the main checkout's .scratch, found through
+# git's common directory, which every worktree shares. The kernel's kind has only the first place:
+# it stops its WSL distribution when it ends, which would end another one that runs there. The other
+# kinds take the second place first, so the first stays free for the kernel's.
 $at = if (Test-Path -LiteralPath $target -PathType Container) { $target } else { Split-Path $target }
 $common = (git -C $at rev-parse --path-format=absolute --git-common-dir).Trim()
 $scratch = Join-Path (Split-Path $common) '.scratch'
 New-Item -ItemType Directory -Force -Path $scratch | Out-Null
-$lockPath = Join-Path $scratch 'compile-check.lock'
+$locks = @(Join-Path $scratch 'compile-check.lock')
+if ($Kind -ne 'kernel-c') { $locks = @(Join-Path $scratch 'compile-check-2.lock') + $locks }
 
 # Those that wait take turns in the order they came: Windows hands a mutex to the one that has
 # waited longest, at once. The file below alone gave it to whoever looked first after it was let
 # go, so a check could wait an hour while later ones went by. It stays for checks started from a
 # checkout that has no turns yet. A check that was stopped leaves its turn to the next one.
-$turn = [System.Threading.Mutex]::new($false, 'Local\dsa-compile-check-' + ($lockPath.ToLowerInvariant() -replace '[^a-z0-9]', '-'))
+$turns = [System.Threading.WaitHandle[]]@($locks | ForEach-Object {
+        [System.Threading.Mutex]::new($false, 'Local\dsa-compile-check-' + ($_.ToLowerInvariant() -replace '[^a-z0-9]', '-'))
+    })
 try {
-    if (-not $turn.WaitOne(0)) {
-        Write-Host 'Another compile check is running; waiting for its turn.'
-        [void]$turn.WaitOne()
+    $place = [System.Threading.WaitHandle]::WaitAny($turns, 0)
+    if ($place -eq [System.Threading.WaitHandle]::WaitTimeout) {
+        Write-Host 'Other compile checks are running; waiting for a turn.'
+        $place = [System.Threading.WaitHandle]::WaitAny($turns)
     }
-} catch [System.Threading.AbandonedMutexException] {
+} catch {
     # The one before was stopped: the turn is this check's now.
+    $stopped = $_.Exception
+    while ($stopped -and $stopped -isnot [System.Threading.AbandonedMutexException]) { $stopped = $stopped.InnerException }
+    if (-not $stopped) { throw }
+    $place = $stopped.MutexIndex
 }
+$lockPath = $locks[$place]
 
 $lock = $null
 $waited = $false
