@@ -11,6 +11,7 @@
 //! turns is the same on every processor ([`crate::partition`]).
 
 use crate::extended::{self, Layout};
+pub use crate::pages::Pages;
 pub use crate::partition::Error;
 use crate::partition::{Hypervisor, Ways};
 use crate::x86_64::{self, Left, Reg, Value, X64};
@@ -666,57 +667,6 @@ impl Thread<'_> {
         Ok(())
     }
 }
-
-/// Page aligned host memory, zeroed, for attaching to a compartment.
-pub struct Pages {
-    start: *mut u8,
-    layout: std::alloc::Layout,
-}
-
-impl Pages {
-    /// `len` bytes, rounded up to whole pages.
-    pub fn new(len: usize) -> Self {
-        let page = x86_64::PAGE as usize;
-        let len = len.div_ceil(page).max(1) * page;
-        let layout = std::alloc::Layout::from_size_align(len, page).expect("a page aligned layout");
-        // SAFETY: the layout has a size above zero.
-        let start = unsafe { std::alloc::alloc_zeroed(layout) };
-        if start.is_null() {
-            std::alloc::handle_alloc_error(layout);
-        }
-        Pages { start, layout }
-    }
-
-    pub fn len(&self) -> usize {
-        self.layout.size()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        false
-    }
-
-    pub fn bytes(&self) -> &[u8] {
-        // SAFETY: the allocation is `len` bytes and initialised (zeroed).
-        unsafe { std::slice::from_raw_parts(self.start, self.layout.size()) }
-    }
-
-    pub fn bytes_mut(&mut self) -> &mut [u8] {
-        // SAFETY: as above, and `self` is borrowed for writing.
-        unsafe { std::slice::from_raw_parts_mut(self.start, self.layout.size()) }
-    }
-}
-
-impl Drop for Pages {
-    fn drop(&mut self) {
-        // SAFETY: `start` came from `alloc_zeroed` with this layout.
-        unsafe { std::alloc::dealloc(self.start, self.layout) }
-    }
-}
-
-// SAFETY: the memory is owned and has no thread affinity.
-unsafe impl Send for Pages {}
-// SAFETY: a shared reference only reads the memory, as a shared slice does.
-unsafe impl Sync for Pages {}
 
 impl dsx_memory::Attach for Compartment {
     type Error = Error;
