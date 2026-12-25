@@ -1609,10 +1609,71 @@ mod tests {
             assert_eq!(guest.wanted(), [link]);
         }
 
-        /// The sockets that a guest process made for a call, which asks for none at once.
+        /// Windows refuses a port at every address of IPv4 only to the second that asks for just that. A
+        /// program that has it for both kinds, as many servers do, shows only to one that asks for both,
+        /// so a guest's socket for IPv4 takes one of IPv6 for that question.
+        #[cfg(windows)]
+        #[test]
+        fn fr28_windows_shows_a_program_of_both_kinds_only_to_who_asks_for_both() {
+            use windows_sys::Win32::Networking::WinSock as winsock;
+            host_is_at(&[HERE, THERE]);
+            let guest = Guest::new();
+            for datagrams in [false, true] {
+                // As a program of the host has it that says nothing of being alone.
+                let host = socket(true, datagrams);
+                // SAFETY: made just now, and nobody else's. Either kind says where it is.
+                let host = unsafe {
+                    use std::os::windows::io::FromRawSocket;
+                    UdpSocket::from_raw_socket(host as _)
+                };
+                // SAFETY: zeros are any address of IPv6 and any port, once the family is said.
+                let mut any: winsock::SOCKADDR_IN6 = unsafe { std::mem::zeroed() };
+                any.sin6_family = winsock::AF_INET6;
+                let both = 0u32;
+                // SAFETY: a socket of this function's, and values as long as is said.
+                let had = unsafe {
+                    use std::os::windows::io::AsRawSocket;
+                    let number = host.as_raw_socket() as winsock::SOCKET;
+                    winsock::setsockopt(
+                        number,
+                        winsock::IPPROTO_IPV6,
+                        winsock::IPV6_V6ONLY,
+                        (&raw const both).cast(),
+                        size_of_val(&both) as i32,
+                    ) == 0
+                        && winsock::bind(number, (&raw const any).cast(), size_of_val(&any) as i32)
+                            == 0
+                };
+                assert!(had, "{}", io::Error::last_os_error());
+                let every = SocketAddr::from(([0; 4], host.local_addr().unwrap().port()));
+                match datagrams {
+                    true => drop(UdpSocket::bind(every).expect("it shows to IPv4 as well")),
+                    false => drop(TcpListener::bind(every).expect("it shows to IPv4 as well")),
+                }
+                let how = How {
+                    datagrams,
+                    shared: false,
+                    one_of_all: false,
+                };
+                let make = |ipv6| Ok(socket(ipv6, datagrams));
+                let port = every.port();
+                assert_eq!(
+                    sockets::nobody_has_all(&make, port, false, how),
+                    Err(IN_USE)
+                );
+                let guests = match datagrams {
+                    true => guest.datagrams(every),
+                    false => guest.bind(every),
+                };
+                assert_eq!(guests, Err(IN_USE), "for datagrams: {datagrams}");
+            }
+        }
+
+        /// The sockets that a guest process made for a call, which asks for none at once: those for
+        /// IPv4, and those for IPv6.
         struct Stock {
             datagrams: bool,
-            made: RefCell<Vec<usize>>,
+            made: RefCell<[Vec<usize>; 2]>,
             asked: RefCell<Vec<bool>>,
         }
 
@@ -1626,14 +1687,13 @@ mod tests {
             }
 
             fn one(&self, ipv6: bool) -> io::Result<usize> {
-                assert!(!ipv6);
                 self.asked.borrow_mut().push(ipv6);
-                let next = self.made.borrow_mut().pop();
+                let next = self.made.borrow_mut()[usize::from(ipv6)].pop();
                 next.ok_or(io::ErrorKind::WouldBlock.into())
             }
 
-            /// Makes `call` until it has what it takes, as the kernel does: each time the process has
-            /// made as many as the call asked for, and `between` is what is so meanwhile.
+            /// Makes `call`, one for IPv4, until it has what it takes, as the kernel does: each time the
+            /// process has made as many as the call asked for, and `between` is what is so meanwhile.
             fn until_there<T>(
                 &self,
                 call: impl Fn(&Now) -> Result<T, i32>,
@@ -1641,14 +1701,20 @@ mod tests {
             ) -> Result<T, i32> {
                 for _ in 0..6 {
                     let done = call(&|ipv6| self.one(ipv6));
+                    // Only Windows is asked with one of IPv6, and once, whether another has the port.
+                    let ipv6 = self.asked.borrow().iter().filter(|&&ipv6| ipv6).count();
+                    assert!(ipv6 <= usize::from(cfg!(windows)), "{ipv6} of IPv6");
                     if !matches!(done, Err(WANTED)) {
                         return done;
                     }
                     between();
                     let asked = std::mem::take(&mut *self.asked.borrow_mut());
                     let mut made = self.made.borrow_mut();
-                    for ipv6 in asked.into_iter().skip(made.len()) {
-                        made.push(socket(ipv6, self.datagrams));
+                    for ipv6 in [false, true] {
+                        let made = &mut made[usize::from(ipv6)];
+                        for _ in made.len()..asked.iter().filter(|&&it| it == ipv6).count() {
+                            made.push(socket(ipv6, self.datagrams));
+                        }
                     }
                 }
                 panic!("it asks for more each time");
@@ -1681,8 +1747,10 @@ mod tests {
             let free = || drop(other(HERE, every.port()));
             let link = stock.until_there(open, free).unwrap();
             assert!(UdpSocket::bind((HERE, every.port())).is_err());
-            // One that sends has the address that came first, and sends once.
-            host_is_at(&[THERE, "127.0.0.4"]);
+            // One that sends has the address that came first, and sends once. That is the only address
+            // here: a host sends to any of its own localhost from the one of them it is at, so another
+            // that stands for a network's would do as well.
+            host_is_at(&["127.0.0.4"]);
             assert_eq!(guest.networks_changed(), [link]);
             let asks = other("127.0.0.4", 0);
             let to = asks.local_addr().ok();
@@ -1695,6 +1763,7 @@ mod tests {
             assert!(asks.recv_from(&mut [0; 100]).is_err());
             // And so has one that is for one other side no more.
             guest.links.peer(link, to).unwrap();
+            host_is_at(&[THERE, "127.0.0.4"]);
             let not = |now: &Now| guest.links.peer_with(link, None, Some(now));
             stock.until_there(not, || ()).unwrap();
             asks.send_to(b"there", (THERE, every.port())).unwrap();
