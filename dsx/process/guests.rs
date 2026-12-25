@@ -454,6 +454,14 @@ pub trait Process: Send + Sync + 'static {
         false
     }
 
+    /// Takes the piece at `piece` out of the process from outside, whatever its threads do, and says
+    /// whether it was there. Once this returned `true` nothing of the process reaches it, the kernel's
+    /// code in its compartment neither. The process still has to be told ([`Change::Take`]), and need
+    /// not be soon. `None` where only the process itself can let go of a piece.
+    fn piece_shut(&self, _piece: u64) -> Option<bool> {
+        None
+    }
+
     /// Has the process apply what is queued for it as soon as it can, also when all its threads
     /// wait, and returns at once. `false` on a host where a process does so only as a thread of it
     /// goes on or the kernel waits for it ([`Process::settle`]).
@@ -867,7 +875,7 @@ impl<P: Process> Thread<P> {
         processor: usize,
         mut reply: Reply,
         registers: &mut Registers,
-        piece: impl Fn(&Self, u64) -> bool,
+        mut piece: impl FnMut(&Self, u64) -> bool,
     ) -> Left {
         loop {
             let waits = noted(self.guest.host_id(), Wait::Code);
@@ -1408,6 +1416,8 @@ pub struct Guests<H: Host = ThisHost> {
     letting_go: Mutex<()>,
     /// The spaces whose process was told so and is not through yet.
     not_through: Mutex<BTreeSet<u64>>,
+    /// [`Guests::pieces_not_found`].
+    not_found: AtomicU64,
     /// Where the time of the guest's threads went since it was said before. Nothing else is
     /// locked under it.
     #[cfg(feature = "settle-dump")]
@@ -1458,6 +1468,7 @@ impl<H: Host> Guests<H> {
             asking: Mutex::default(),
             letting_go: Mutex::default(),
             not_through: Mutex::default(),
+            not_found: AtomicU64::new(0),
             #[cfg(feature = "settle-dump")]
             spent: Mutex::default(),
             #[cfg(feature = "settle-dump")]
@@ -1934,25 +1945,72 @@ impl<H: Host> Guests<H> {
             self.running().remove(&processor);
             return Left::Away;
         }
+        let mut given = BTreeMap::new();
         let why = known.runs(processor, reply, registers, |known, from| {
-            self.gives_piece(space, known, from)
+            self.gives_piece(space, from, &mut given, || known.apply())
         });
         self.running().remove(&processor);
         why
     }
 
     /// Has the process of `space` be given the 64 KiB of the kernel's memory from byte `from`, for the
-    /// kernel's code in its compartment, and keep them. `known` is the thread that waits for them.
-    /// `false` when there is no such piece, or its process cannot have it.
-    fn gives_piece(&self, space: u64, known: &Thread<H::Process>, from: u64) -> bool {
-        let there = (self.memory.get()).is_some_and(|it| {
-            from % VIEW == 0 && from < it.inside_len() && it.piece(from).is_some()
-        });
-        let Some(space) = self.space(space).filter(|_| there) else {
+    /// kernel's code in its compartment, and keep them. `apply` has the thread that waits for them
+    /// apply what is queued. `given` is what that thread was given since its code ran on: the number
+    /// of each piece ([`Pool::piece`]), by where it is.
+    ///
+    /// `false` when there is no such piece, or its process cannot have it. So it is when the thread
+    /// had the very piece and asks again: it would reach for it without end.
+    fn gives_piece(
+        &self,
+        space: u64,
+        from: u64,
+        given: &mut BTreeMap<u64, u64>,
+        apply: impl Fn() -> bool,
+    ) -> bool {
+        let Some(memory) = self.memory.get() else {
             return false;
         };
+        let made = || {
+            (from % VIEW == 0 && from < memory.inside_len())
+                .then(|| memory.piece(from))
+                .flatten()
+                .map(|(_, made)| made)
+        };
+        let (Some(space), Some(piece)) = (self.space(space), made()) else {
+            return false;
+        };
+        if given.insert(from, piece) == Some(piece) {
+            self.not_found(from);
+            return false;
+        }
         locked(&space).wants(from);
-        follow(&space, false, |_| true, |_| known.apply())
+        if !follow(&space, false, |_| true, |_| apply()) {
+            return false;
+        }
+        let has = (locked(&space).guest.as_ref()).is_some_and(|it| it.holds_piece(memory, from));
+        // One that went meanwhile is no fault of anybody's.
+        if !has && made() == Some(piece) {
+            self.not_found(from);
+        }
+        has
+    }
+
+    /// The kernel's code in a compartment did not find the piece from byte `from`, which is there.
+    /// The kernel's process goes on with that work each time, which is right and slow.
+    fn not_found(&self, from: u64) {
+        let times = self.not_found.fetch_add(1, Ordering::Relaxed) + 1;
+        if times.is_power_of_two() {
+            eprintln!(
+                "the kernel's code in a program's compartment did not find the kernel's memory at \
+                 {from:#x}: {times} times so far"
+            );
+        }
+    }
+
+    /// How often the kernel's code in a compartment did not find a piece of the kernel's memory that
+    /// is there.
+    pub fn pieces_not_found(&self) -> u64 {
+        self.not_found.load(Ordering::Relaxed)
     }
 
     /// Stays near `thread`, which runs on after its answer and is `whose`, until it asks. It is kept
@@ -3105,7 +3163,11 @@ impl<H: Host> Space<H> {
         let (Some(guest), Some(queue)) = (self.guest.clone(), &self.queue) else {
             return false;
         };
-        let end = (at + pages * PAGE).min(self.memory.len());
+        let end = match change {
+            // It may be one of the window behind the pool ([`Pool::inside_len`]).
+            Change::Give { .. } => at + PAGE,
+            _ => (at + pages * PAGE).min(self.memory.len()),
+        };
         let mut wanted = Vec::new();
         let mut piece = at - at % VIEW;
         while piece < end {
@@ -3687,13 +3749,20 @@ impl<H: Host> Spaces for Guests<H> {
             let Some(guest) = space.guest.clone() else {
                 continue;
             };
-            let mut had = false;
+            let (mut had, mut waits) = (false, false);
             for &(at, made) in gone {
                 // The process lets go of it once it has detached what it had of it: the host
                 // has the memory back then.
                 if guest.piece_gone(at, made) {
                     space.change(Change::Take { at });
-                    had = true;
+                    // The kernel's code may run in the process now, and is not to find there what the
+                    // memory was before. A process that sleeps goes on sleeping.
+                    match guest.piece_shut(at) {
+                        Some(true) => {}
+                        // It was not there: the process has yet to take it up, or lets go of it now.
+                        Some(false) => waits = true,
+                        None => had = true,
+                    }
                 }
             }
             // Pages of its own that were freed for it, not by it, stay with it the same way.
@@ -3701,8 +3770,9 @@ impl<H: Host> Spaces for Guests<H> {
             // A process whose threads all wait would keep the memory for as long as they do.
             let queued = !owes || space.queue_late();
             drop(space);
-            if owes && guest.let_go() && !queued {
-                // The queue is full. The process applies what is in it, and there is room.
+            let full = owes && guest.let_go() && !queued;
+            if full || waits {
+                // The process applies what is in its queue. There is room in it then.
                 self.applied(number);
             }
         }
@@ -5450,6 +5520,9 @@ mod tests {
         full: Mutex<bool>,
         told: Mutex<u32>,
         over: Mutex<u32>,
+        /// What it says when a piece is taken out of it.
+        shut: Mutex<Option<bool>>,
+        asked: Mutex<u32>,
     }
 
     impl Host for PieceHost {
@@ -5482,7 +5555,12 @@ mod tests {
         }
 
         fn settle(&self) -> bool {
+            *locked(&self.asked) += 1;
             false
+        }
+
+        fn piece_shut(&self, _piece: u64) -> Option<bool> {
+            *locked(&self.shut)
         }
 
         fn keep(&self, _held: Box<dyn Send + Sync>) {}
@@ -5939,6 +6017,37 @@ mod tests {
         );
     }
 
+    /// What the kernel has in its window, the records of its pages among it, is behind the pool.
+    #[test]
+    fn x_fr33_a_piece_behind_the_pool_is_given_as_one_of_the_pool_is() {
+        let (mut space, guest) = space_with_pieces();
+        for piece in [VIEW, 3 * VIEW, 9 * VIEW] {
+            space.wants(piece);
+            assert!(guest.has_any_piece(piece), "{piece:#x}");
+        }
+        assert_eq!(space.queue.as_ref().unwrap().written(), 3);
+        // It is kept, whatever the process says of it.
+        assert!(!guest.piece_idle(9 * VIEW, 3));
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn x_fr33_a_thread_that_asks_again_for_a_piece_it_was_given_is_refused_and_counted() {
+        let guests = Guests::with_host(PieceHost);
+        let (space, _) = space_with_pieces();
+        let _ = guests.memory.set(space.memory.clone());
+        (guests.held().spaces).insert(1, Arc::new(Mutex::new(space)));
+        let mut given = BTreeMap::new();
+        let mut asks = |from| guests.gives_piece(1, from, &mut given, || true);
+        assert!(asks(0));
+        assert!(!asks(VIEW), "nothing is there");
+        assert_eq!(guests.pieces_not_found(), 0);
+        assert!(!asks(0));
+        assert_eq!(guests.pieces_not_found(), 1);
+        // Its code left the compartment since, and the process has the piece.
+        assert!(guests.gives_piece(1, 0, &mut BTreeMap::new(), || true));
+    }
+
     #[test]
     fn nfr1_a_process_that_waits_is_told_at_once_of_a_piece_that_went() {
         let guests = Guests::with_host(PieceHost);
@@ -5956,6 +6065,29 @@ mod tests {
         let one = guests.space(1).unwrap();
         let written = locked(&one).queue.as_ref().unwrap().written();
         assert_eq!(written, 3, "the piece, the page, and that the piece goes");
+    }
+
+    #[test]
+    fn x_nfr2_a_process_a_piece_is_taken_out_of_sleeps_on_and_is_waited_for_only_if_it_lacked_it() {
+        let guests = Guests::with_host(PieceHost);
+        let (mut one, has) = space_with_pieces();
+        for piece in [VIEW, 2 * VIEW] {
+            one.change(pools(piece));
+        }
+        (guests.held().spaces).insert(1, Arc::new(Mutex::new(one)));
+        let written = || {
+            let one = guests.space(1).unwrap();
+            let one = locked(&one);
+            one.queue.as_ref().unwrap().written()
+        };
+        let before = written();
+        *locked(&has.shut) = Some(true);
+        guests.pieces_gone(&[(VIEW, 7)]);
+        assert_eq!((*locked(&has.told), *locked(&has.asked)), (0, 0));
+        assert_eq!(written(), before + 1, "it hears of it when it runs again");
+        *locked(&has.shut) = Some(false);
+        guests.pieces_gone(&[(2 * VIEW, 7)]);
+        assert_eq!((*locked(&has.told), *locked(&has.asked)), (0, 1));
     }
 
     /// The kernel uses the queue's pages for something else once a space is closed. Somebody may

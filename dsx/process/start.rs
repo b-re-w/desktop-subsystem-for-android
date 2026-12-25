@@ -34,6 +34,10 @@ pub struct Start {
     /// else, as its maker did: bit n is command 1 << n. None but on Linux, where the host's
     /// kernel makes the guest's barriers.
     pub barriers: u64,
+    /// Where the kernel's process reserved the addresses for the process's view of the pool
+    /// ([`dsx_memory::Peer::reserve_pool`]), when the kernel's code is to run in its compartment
+    /// too. 0 when the process finds addresses by itself.
+    pub pool_at: u64,
     /// Where the kernel's memory is in its own process, when its code is to run in this one's
     /// compartment too: the address of the first byte, the length, and from where to where its code and
     /// its read-only data are. All 0 when it is not.
@@ -90,6 +94,7 @@ impl Start {
             self.changes_pages,
             self.own_at,
             self.barriers,
+            self.pool_at,
         ];
         let values = values.iter().chain(&self.kernel).chain(&self.platform);
         let values: Vec<String> = values.map(u64::to_string).collect();
@@ -104,9 +109,9 @@ impl Start {
             .split_ascii_whitespace()
             .map(|value| value.parse().ok())
             .collect::<Option<_>>()?;
-        let (fixed, platform) = values.split_at_checked(21)?;
-        let (fixed, kernel_is) = fixed.split_at(15);
-        let [pool, pool_len, call, kernel, caller, control_call, control_kernel, control_caller, marks, asked, bell, changes_at, changes_pages, own_at, barriers] =
+        let (fixed, platform) = values.split_at_checked(22)?;
+        let (fixed, kernel_is) = fixed.split_at(16);
+        let [pool, pool_len, call, kernel, caller, control_call, control_kernel, control_caller, marks, asked, bell, changes_at, changes_pages, own_at, barriers, pool_at] =
             *fixed
         else {
             return None;
@@ -126,6 +131,7 @@ impl Start {
             changes_pages,
             own_at,
             barriers,
+            pool_at,
             kernel: kernel_is.try_into().ok()?,
             platform: platform.to_vec(),
         })
@@ -169,6 +175,7 @@ mod tests {
             changes_pages: 2,
             own_at: 0x7FF0_0000_0000,
             barriers: 1 << 4,
+            pool_at: 0x7FE0_0000_0000,
             kernel: [
                 0x7F00_0000_0000,
                 1 << 36,
@@ -192,8 +199,8 @@ mod tests {
         assert_eq!(Start::from_line("1 2 3 4 5 6 7 8 9 10 11 12\n"), None);
         assert_eq!(Start::from_line("1 2 3 4 5 6 7 8 9 10 11 12 13\n"), None);
         assert_eq!(Start::from_line("1 2 3 4 5 6 7 8 9 10 11 12 13 14\n"), None);
-        assert_eq!(Start::from_line(&"1 ".repeat(20)), None);
-        assert_eq!(Start::from_line(&"x ".repeat(21)), None);
+        assert_eq!(Start::from_line(&"1 ".repeat(21)), None);
+        assert_eq!(Start::from_line(&"x ".repeat(22)), None);
         assert_eq!(Start::from_line(""), None);
     }
 }

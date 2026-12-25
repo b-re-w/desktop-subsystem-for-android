@@ -46,6 +46,9 @@ pub struct Guest {
     pid: u32,
     /// Where the process's own pages are: the page at byte `at` of the pool is at `own_at + at`.
     own_at: u64,
+    /// Where the process's view of the pool is ([`Start::pool_at`]), or 0 when this process does not
+    /// know.
+    pool_at: u64,
     /// The pieces of the pool the process was given ([`Guest::give_piece`]), by where each is.
     pieces: Mutex<Pieces>,
     /// Counts the process among those the kernel let go of from when this goes until it ended.
@@ -451,6 +454,11 @@ impl Waiting {
             changes_pages: 0,
             // The addresses take no memory: the process commits a page there when it is its own.
             own_at: peer.reserve(pool.len())?,
+            pool_at: match kernel[1] {
+                0 => 0,
+                // As much as it opens (`inside::pool`).
+                len => peer.reserve_pool(len.max(pool.len()))?,
+            },
             barriers: 0,
             kernel,
             platform,
@@ -515,6 +523,7 @@ impl Waiting {
             peer: Arc::new(self.peer),
             pid: self.pid,
             own_at: self.start.own_at,
+            pool_at: self.start.pool_at,
             pieces: Mutex::new(pieces),
             _left: None,
             _tie: self.tie,
@@ -886,6 +895,10 @@ impl crate::guests::Process for Guest {
 
     fn piece_gone(&self, piece: u64, made: u64) -> bool {
         self.pieces().gone(piece, made)
+    }
+
+    fn piece_shut(&self, piece: u64) -> Option<bool> {
+        (self.pool_at != 0).then(|| self.peer.take_piece(self.pool_at + piece))
     }
 
     fn let_go(&self) -> bool {

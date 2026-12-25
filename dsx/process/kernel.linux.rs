@@ -84,6 +84,7 @@ pub fn start_line(
         changes_pages,
         own_at: host_at,
         barriers,
+        pool_at: 0,
         kernel: [0; 6],
         platform: Vec::new(),
     }

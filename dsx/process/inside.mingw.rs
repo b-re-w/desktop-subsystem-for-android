@@ -14,8 +14,12 @@ pub(super) fn compartment(_kernel: &[u64; 6]) -> Result<Compartment, Failure> {
     Ok(Compartment::resting(SyscallTrap::Target)?)
 }
 
-/// The process's part of the kernel's memory.
-pub(super) fn pool(len: u64, _kernel: &[u64; 6]) -> std::io::Result<Pool> {
+/// The process's part of the kernel's memory. No place is reserved for it here: `_at` is 0.
+///
+/// # Safety
+///
+/// None: another host's needs one.
+pub(super) unsafe fn pool(_at: u64, len: u64, _kernel: &[u64; 6]) -> std::io::Result<Pool> {
     Pool::open(len)
 }
 

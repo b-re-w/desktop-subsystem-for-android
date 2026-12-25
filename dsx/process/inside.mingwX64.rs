@@ -36,9 +36,18 @@ pub(super) fn compartment(kernel: &[u64; 6]) -> Result<Compartment, Failure> {
     Ok(Compartment::resting(SyscallTrap::Target)?)
 }
 
-/// The process's part of the kernel's memory.
-pub(super) fn pool(len: u64, kernel: &[u64; 6]) -> std::io::Result<Pool> {
-    Pool::open_with_window(len, kernel[1].max(len))
+/// The process's part of the kernel's memory, at `at` where that is not 0.
+///
+/// # Safety
+///
+/// `at` is [`crate::Start::pool_at`], which nothing else uses.
+pub(super) unsafe fn pool(at: u64, len: u64, kernel: &[u64; 6]) -> std::io::Result<Pool> {
+    let reach = kernel[1].max(len);
+    match at {
+        0 => Pool::open_with_window(len, reach),
+        // SAFETY: the kernel's process reserved that much there for this pool.
+        at => unsafe { Pool::open_at(at, len, reach) },
+    }
 }
 
 /// Why a thread that left its compartment asks the kernel for something, or does not.
@@ -62,8 +71,6 @@ pub(super) struct Inside {
     /// The piece it asked for, and with it the fault that it leaves for once it has it, where that
     /// piece is the one its registers go to.
     wanted: Option<(u64, Option<(u64, u32)>)>,
-    /// The piece it reached for last and has.
-    reached: Option<u64>,
 }
 
 impl Inside {
@@ -97,23 +104,14 @@ impl Inside {
     ) -> Result<Next, Failure> {
         match exit {
             Exit::KernelMemory { from } => {
-                // Another thread may have got it meanwhile. One that is there and does not help has
-                // no memory at that place.
-                if !process.compartment.has_kernel(from) {
-                    self.wanted = Some((from, None));
-                    return Ok(Next::Piece(from));
-                }
-                if self.reached.replace(from) != Some(from) {
-                    return Ok(Next::RunsOn);
-                }
-                self.leave(process, thread, 0, 0)
+                // Also when it is attached: another thread may have got it meanwhile. The kernel says
+                // no to a thread that asks for the same again, which goes nowhere with it.
+                self.wanted = Some((from, None));
+                Ok(Next::Piece(from))
             }
             Exit::KernelFault { code, address, .. } => self.leave(process, thread, address, code),
             Exit::KernelStopped => self.leave(process, thread, 0, 0),
-            exit => {
-                self.reached = None;
-                Ok(Next::Left(exit))
-            }
+            exit => Ok(Next::Left(exit)),
         }
     }
 
@@ -156,7 +154,6 @@ impl Inside {
         address: u64,
         code: u32,
     ) -> Result<Next, Failure> {
-        self.reached = None;
         let (base, state) = self
             .door
             .ok_or("a thread is in the kernel's code with no way in")?;

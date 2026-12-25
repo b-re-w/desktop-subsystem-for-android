@@ -2,7 +2,7 @@
 //! and another process is given the window's own memory in pieces, as it is the pool's.
 #![cfg(windows)]
 
-use dsx_memory::{Access, AddressSpace, Attach, Change, Memory, Pool, Window, PAGE, VIEW};
+use dsx_memory::{Access, AddressSpace, Attach, Change, Memory, Peer, Pool, Window, PAGE, VIEW};
 use std::sync::Arc;
 use windows_sys::Win32::Foundation::{DuplicateHandle, DUPLICATE_SAME_ACCESS, HANDLE};
 use windows_sys::Win32::System::Threading::GetCurrentProcess;
@@ -126,6 +126,45 @@ fn x_fr33_another_process_is_given_the_windows_own_memory_in_pieces() {
     // A process that was opened without the window has no place for it.
     let without = Pool::open(pool.len()).unwrap();
     assert!(without.take(at).is_err());
+}
+
+/// The maker takes a piece out of a process that has it, and the process goes on with its own books:
+/// it lets go of a piece that is not there any more, or is given another in its place.
+#[test]
+fn x_fr33_a_piece_is_taken_out_of_a_process_from_outside() {
+    use std::os::windows::io::{BorrowedHandle, RawHandle};
+    let (pool, window) = both(16 * VIEW);
+    window.own(0, 2 * VIEW).unwrap();
+    window.commit(0, 2 * VIEW).unwrap();
+    pool.commit(0, VIEW).unwrap();
+    // This process is its own peer here.
+    // SAFETY: the pseudo handle of this process is always there.
+    let own = unsafe { BorrowedHandle::borrow_raw(GetCurrentProcess() as RawHandle) };
+    let peer = Peer::of(&own).unwrap();
+    let base = peer.reserve_pool(pool.inside_len()).unwrap();
+    // SAFETY: the addresses were just reserved for this.
+    let there = unsafe { Pool::open_at(base, pool.len(), pool.inside_len()) }.unwrap();
+    assert_eq!(there.address(0) as u64, base);
+    let places = [0, BEHIND, BEHIND + VIEW];
+    for at in places {
+        assert!(!peer.take_piece(base + at), "nothing is there yet");
+        give(&pool, &there, at);
+    }
+    for at in places {
+        assert!(peer.take_piece(base + at));
+        assert!(!peer.take_piece(base + at), "it went");
+    }
+    // SAFETY: the pages are committed, and this process alone uses them.
+    unsafe { pool.address(BEHIND).write_volatile(5) };
+    // Another in its place, before the process heard that the first went.
+    give(&pool, &there, BEHIND);
+    // SAFETY: the piece was just given, and is committed.
+    assert_eq!(unsafe { there.address(BEHIND).read_volatile() }, 5);
+    for at in places {
+        there.take(at).unwrap();
+        assert!(!there.has_given(at));
+    }
+    give(&pool, &there, 0);
 }
 
 /// What a compartment is asked to let go of.
