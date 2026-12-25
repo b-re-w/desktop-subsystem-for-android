@@ -3197,6 +3197,10 @@ pub struct GuestPort {
     /// listens at an address that localhost is not among.
     #[prost(bool, tag = "8")]
     pub changeable: bool,
+    /// Whether several owners have it together, as Android apps that share one user do: `name`
+    /// names them all, and what is chosen for `owner` holds for each.
+    #[prost(bool, tag = "9")]
+    pub shared: bool,
 }
 /// Opens or closes a port of the guest at the host's localhost, at once and from then on. The
 /// choice is kept for `owner` and `port`. The answer is Done, or ERROR_CODE_INVALID_SETTING for
