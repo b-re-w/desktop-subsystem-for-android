@@ -140,6 +140,11 @@ ifdef CONFIG_BPF_SYSCALL
 LDFLAGS_vmlinux += --wrap=htab_percpu_map_ops --wrap=htab_map_ops --wrap=sys_bpf
 endif
 
+# The counters of a firewall's rules take memory for the rules there are, in net/counters.c.
+ifdef CONFIG_NETFILTER_XTABLES
+LDFLAGS_vmlinux += --wrap=xt_percpu_counter_alloc --wrap=xt_percpu_counter_free
+endif
+
 # The trace of the graphics devices is made when its parameter is set, in kernel/drm_trace.c.
 ifeq ($(CONFIG_DRM)$(CONFIG_TRACING),yy)
 LDFLAGS_vmlinux += --wrap=drm_trace_init --wrap=param_ops_ulong

@@ -1736,6 +1736,13 @@ jobs:
             tail -n 24 "$RUNNER_TEMP/tests.txt"
             exit 1
           fi
+          # A firewall's rules take memory for the counters they have.
+          if ! grep -a "hosted_counters: PASSED" "$RUNNER_TEMP/tests.txt"; then
+            echo "the counters of a table took memory for rules it does not have, or were mixed up" >&2
+            grep -a "hosted_counters" "$RUNNER_TEMP/tests.txt" || true
+            tail -n 24 "$RUNNER_TEMP/tests.txt"
+            exit 1
+          fi
           # Free pages between pages in use go back once much of the memory of processes ended.
           if ! grep -a "hosted_small: PASSED" "$RUNNER_TEMP/tests.txt"; then
             echo "small free blocks did not go back to the host" >&2
