@@ -10780,7 +10780,8 @@ class FrameworkImageTests(unittest.TestCase):
             root = Path(tmp)
             payloads, description = make_image.checked_framework(self._framework(root), "16373615", 17, "x86_64")
             self.assertEqual(sorted(payloads), sorted(["SYSTEM/bin/surfaceflinger", "SYSTEM/lib64/libhwui.so",
-                                                       "SYSTEM/lib64/libEGL.so",
+                                                       "SYSTEM/lib64/libEGL.so", "SYSTEM/bin/servicemanager",
+                                                       "SYSTEM/lib64/libcamera2ndk.so",
                                                        "SYSTEM/lib64/libandroid_runtime.so",
                                                        "SYSTEM/lib64/libinputflinger.so"]))
             modified = root / "modified.zip"
@@ -10790,6 +10791,8 @@ class FrameworkImageTests(unittest.TestCase):
                     self.assertEqual(archive.read(name), data)
                 policy = archive.read("SYSTEM/etc/selinux/plat_sepolicy.cil").decode()
                 self.assertIn(make_image.GPU_RESET_RULE, policy)
+                for rule in make_image.ON_CALL_RULES:
+                    self.assertIn(rule, policy)
             entry = make_image.framework_entry(description)
             self.assertEqual(entry["build_id"], "16373615")
             self.assertEqual(entry["files"], {n: hashlib.sha256(d).hexdigest() for n, d in payloads.items()})
@@ -10803,13 +10806,17 @@ class FrameworkImageTests(unittest.TestCase):
                 self.assertIn(b"published", archive.read("SYSTEM/lib64/libhwui.so"))
                 policy = archive.read("SYSTEM/etc/selinux/plat_sepolicy.cil").decode()
                 self.assertNotIn(make_image.GPU_RESET_RULE, policy)
+                for rule in make_image.ON_CALL_RULES:
+                    self.assertNotIn(rule, policy)
 
     def test_nfr5_the_framework_must_replace_files_the_build_has(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             payloads, _ = make_image.checked_framework(self._framework(root), "16373615", 17, "x86_64")
             source = self._source(root, names=["SYSTEM/bin/surfaceflinger"])
-            with self.assertRaisesRegex(ValueError, "libEGL.so, SYSTEM/lib64/libandroid_runtime.so, "
+            with self.assertRaisesRegex(ValueError, "SYSTEM/bin/servicemanager, SYSTEM/lib64/"
+                                                    "libEGL.so, SYSTEM/lib64/libandroid_runtime.so, "
+                                                    "SYSTEM/lib64/libcamera2ndk.so, "
                                                     "SYSTEM/lib64/libhwui.so, SYSTEM/lib64/libinputflinger.so, "
                                                     "which the patched"):
                 make_image.modify(source, root / "modified.zip", framework=payloads)
@@ -10844,6 +10851,8 @@ class FrameworkImageTests(unittest.TestCase):
             # The build's own files, or a policy without the rule, are found.
             with zipfile.ZipFile(self._source(root)) as archive:
                 problems = make_image.check_framework(manifest, archive.namelist(), archive.read)
+            self.assertEqual(len([p for p in problems if "servicemanager cannot end and start" in p]),
+                             len(make_image.ON_CALL_RULES))
             self.assertEqual(len([p for p in problems if "not the framework build's file" in p]),
                              len(make_image.FRAMEWORK_FILES))
             self.assertTrue(any("never hear of a GPU reset" in p for p in problems), problems)

@@ -1,0 +1,122 @@
+Subject: servicemanager: run cameraserver and the camera HAL while the screen is on
+
+They join the services that run only while they are used, and start with the screen. cameraserver
+looks for its HAL once as it starts, and an app that asks before the HAL is there sees no camera,
+so what a service holds starts first and the service when that has registered. One whose HAL does
+not come within two seconds starts without it when it is asked for again (waitForService asks each
+second), so nobody waits for good.
+
+cameraserver may keep the HAL without a reference of its own, and tells every app that the cameras
+went when it dies. So a service that another holds does not end before that one does.
+
+Applies to frameworks/native at fcbde2bcff56ca1d7bec9cabf8bdca5e288bf103 (Android 16), after 0040.
+---
+--- a/cmds/servicemanager/ServiceManager.cpp
++++ b/cmds/servicemanager/ServiceManager.cpp
+@@ -373,6 +373,10 @@ static constexpr OnCallService kOnCallServices[] = {
+          "android.security.identity", false},
+         {"android.hardware.boot.IBootControl/default", "vendor.boot-default", nullptr, false},
+         {"android.service.gatekeeper.IGateKeeperService", "gatekeeperd", nullptr, true},
++        // The HAL starts with cameraserver, which has it start.
++        {"media.camera", "cameraserver", nullptr, true},
++        {"android.hardware.camera.provider.ICameraProvider/internal/0", "vendor.dsa-camera",
++         "media.camera", false},
+ };
+ 
+ static const OnCallService* findOnCallService(const std::string& name) {
+@@ -613,13 +617,24 @@ Status ServiceManager::addService(const std::string& name, const sp<IBinder>& bi
+               name.c_str(), existing.ctx.debugPid, ctx.debugPid);
+     }
+ 
++    std::string startHolder;
+     if (findOnCallService(name) != nullptr) {
+         // Clients keep the binder of any other service for good (BackendUnifiedServiceManager),
+         // and it would look used for ever.
+         dumpPriority |= FLAG_IS_LAZY_SERVICE;
+         mStartOnceEnded.erase(name);
++        // The one that was to start once this one, which it holds, answers.
++        if (const char* holder = findOnCallService(name)->heldBy;
++            holder != nullptr && mStartOnceHeldAnswers.erase(holder) > 0) {
++            startHolder = holder;
++        }
+     }
+ 
++    // Its registration is what the holder asks for, so it starts once that is done.
++    const auto startIt = base::make_scope_guard([&] {
++        if (!startHolder.empty()) startOnCallService(startHolder);
++    });
++
+     // Overwrite the old service if it exists
+     mNameToService[name] = Service{
+             .binder = binder,
+@@ -956,6 +971,14 @@ void ServiceManager::restOnCallServices() {
+         auto it = mNameToService.find(onCall.name);
+         if (it == mNameToService.end() || it->second.isEnding()) continue;
+ 
++        // The holder may keep it without a count of its own, and loses what it has when it ends.
++        if (onCall.heldBy != nullptr && mNameToService.count(onCall.heldBy) > 0 &&
++            std::none_of(ended.begin(), ended.end(), [&](const Ended& one) {
++                return std::string_view(one.onCall->name) == onCall.heldBy;
++            })) {
++            continue;
++        }
++
+         // It may register more than one name, and ends with all of them.
+         std::vector<std::shared_ptr<std::atomic<bool>>> marks;
+         bool used = false;
+@@ -1004,6 +1027,27 @@ void ServiceManager::startOnCallService(const std::string& name) {
+         if (it->second.isEnding()) mStartOnceEnded.insert(name);
+         return;
+     }
++
++    // What it holds comes first: cameraserver finds the cameras there are as it starts, and the
++    // first app would see none if it started before the HAL.
++    const OnCallService* held = nullptr;
++    for (const OnCallService& other : kOnCallServices) {
++        if (other.heldBy == nullptr || other.heldBy != name) continue;
++        auto it = mNameToService.find(other.name);
++        if (it == mNameToService.end() || it->second.isEnding()) held = &other;
++    }
++    if (held != nullptr) {
++        const auto now = std::chrono::steady_clock::now();
++        const auto [asked, first] = mStartOnceHeldAnswers.try_emplace(name, now);
++        // Whoever waits for a service asks again each second. One whose HAL does not come starts
++        // without it then.
++        if (first || now - asked->second < kHeldAnswersWithin) {
++            startOnCallService(held->name);
++            return;
++        }
++        mStartOnceHeldAnswers.erase(asked);
++    }
++
+     // init cannot answer on this thread: it may ask servicemanager for something itself.
+     std::thread([initName = onCall->initName] {
+         if (!base::SetProperty("ctl.start", initName)) {
+@@ -1392,6 +1436,7 @@ void ServiceManager::clear() {
+     mNameToRegistrationCallback.clear();
+     mNameToClientCallback.clear();
+     mStartOnceEnded.clear();
++    mStartOnceHeldAnswers.clear();
+ }
+ 
+ }  // namespace android
+--- a/cmds/servicemanager/ServiceManager.h
++++ b/cmds/servicemanager/ServiceManager.h
+@@ -17,6 +17,7 @@
+ #pragma once
+ 
+ #include <atomic>
++#include <chrono>
+ #include <map>
+ #include <memory>
+ #include <set>
+@@ -157,6 +158,9 @@ private:
+     void startOnCallService(const std::string& name);
+     // Those of kOnCallServices that somebody asked for while they were ending.
+     std::set<std::string> mStartOnceEnded;
++    // Those that start once the one they hold answers, and since when.
++    std::map<std::string, std::chrono::steady_clock::time_point> mStartOnceHeldAnswers;
++    static constexpr std::chrono::seconds kHeldAnswersWithin{2};
+ 
+     std::unique_ptr<Access> mAccess;
+ };
