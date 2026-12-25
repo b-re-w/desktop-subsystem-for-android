@@ -686,7 +686,7 @@ fn fr28_a_guest_process_answers_names_with_the_resolver_of_the_host() {
 /// The process says which pages of a file it holds, by its own name for the file, and holds none of
 /// one it was only given.
 #[test]
-fn nfr1_a_guest_process_says_which_pages_of_files_it_holds() {
+fn nfr1_a_guest_process_says_which_pages_of_files_it_holds_and_lets_go_of_them() {
     if !hypervisor() {
         return;
     }
@@ -712,10 +712,13 @@ fn nfr1_a_guest_process_says_which_pages_of_files_it_holds() {
         access: Access::READ,
     }));
     assert!(guest.settle());
-    let held = held();
-    assert_eq!(held.len(), 1, "{held:?}");
-    assert_eq!((held[0].file, held[0].at), (theirs[0], 16 * PAGE));
-    assert_ne!(held[0].pages, 0);
+    let now = held();
+    assert_eq!(now.len(), 1, "{now:?}");
+    assert_eq!((now[0].file, now[0].at), (theirs[0], 16 * PAGE));
+    assert_ne!(now[0].pages, 0);
+    // Told so, it holds none once it says that it is through, with its compartment as it was.
+    guest.rest_files().unwrap();
+    assert_eq!(held(), []);
     // The process runs on as ever.
     guest.channel.reply(Reply::Exit(3));
     assert_eq!(guest.wait().unwrap().code(), Some(3));
@@ -1010,6 +1013,44 @@ fn fr48_the_kernel_stops_a_thread_whose_code_asks_for_nothing_and_sends_it_elsew
     frame[FRAME_RIP] = SECOND_AT;
     channel.reply(Reply::SetFrame(frame));
     assert_eq!(number_and_first(channel.next()).0, EXIT);
+    channel.reply(Reply::Exit(0));
+    assert_eq!(guest.wait().unwrap().code(), Some(0));
+}
+
+#[test]
+fn nfr4_a_call_that_needs_every_register_brings_them() {
+    if !hypervisor() {
+        return;
+    }
+    // mov ebx, 77; mov eax, 39; syscall; mov eax, 15; syscall; jmp to itself
+    let code = [
+        0xBB, 0x4D, 0x00, 0x00, 0x00, 0xB8, 0x27, 0x00, 0x00, 0x00, 0x0F, 0x05, 0xB8, 0x0F, 0x00,
+        0x00, 0x00, 0x0F, 0x05, 0xEB, 0xFE,
+    ];
+    let (queue, text) = (0, 2 * PAGE);
+    let pool = Arc::new(Pool::create(16 * PAGE).unwrap());
+    pool.commit(0, 3 * PAGE).unwrap();
+    pool.write(text, &code).unwrap();
+    let guest = Guest::start(Path::new(HOST), &pool, queue, 2, &Asked::default()).unwrap();
+    let channel = guest.channel.clone();
+
+    started(channel.next());
+    assert!(guest.changes.push(map(CODE_AT, text, Access::READ_EXECUTE)));
+    channel.reply(Reply::SetFrame(entry()));
+    // An ordinary call costs no more than it has to.
+    assert_eq!(number_and_first(channel.next()).0, GETPID);
+    assert_eq!(channel.frame_left(), None);
+    channel.reply(Reply::Return(0));
+
+    // The return from a signal's handler: what came with it is what the thread says when asked.
+    assert_eq!(number_and_first(channel.next()).0, 15);
+    let left = channel.frame_left().expect("the thread's registers");
+    assert_eq!(left[FRAME_RIP], CODE_AT + 19);
+    assert!(left.contains(&77));
+    channel.reply(Reply::WantFrame);
+    assert_eq!(channel.next(), Some(Request::Frame(left)));
+    // They were for that request alone.
+    assert_eq!(channel.frame_left(), None);
     channel.reply(Reply::Exit(0));
     assert_eq!(guest.wait().unwrap().code(), Some(0));
 }

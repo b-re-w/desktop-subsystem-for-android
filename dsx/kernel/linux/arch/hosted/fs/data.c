@@ -2580,10 +2580,26 @@ static void data_vma_close(struct vm_area_struct *vma)
 }
 
 /*
+ * Whether a page that another program has in its memory may be mapped for this one before it is
+ * brought. The fault tells the host of the pages it mapped after the last (hosted_space_mapped()), with
+ * no folio locked, and the host brings those that are elsewhere before it shows them: all of them with
+ * one wait for the program that has them, and with no more memory than before, as they leave that one's.
+ * What faults in another way tells of each page at once, and the page of a program that ended has to be
+ * read again: those come one by one, as does code that has to be in the kernel's memory before it is
+ * mapped (data_is_code()).
+ */
+static bool data_brought_later(struct folio *folio, const struct vm_area_struct *vma)
+{
+	return current->thread.mapped && vma->vm_mm == current->mm && !data_is_code(vma) &&
+	       !hosted_page_lost(folio_address(folio));
+}
+
+/*
  * Maps the pages of the cache around a fault, as filemap_map_pages() does, unless one of them is
- * in another program's memory: this program would map other bytes than the cache holds. The
- * kernel calls this under rcu_read_lock(), where nothing may be brought, so the fault maps its
- * own page alone then (data_fault(), which brings it), and each other page as it is touched.
+ * in another program's memory and cannot be brought once it is mapped: this program would map other
+ * bytes than the cache holds. The kernel calls this under rcu_read_lock(), where nothing may be brought,
+ * so the fault maps its own page alone then (data_fault(), which brings it), and each other page as it is
+ * touched.
  */
 static vm_fault_t data_map_pages(struct vm_fault *vmf, pgoff_t start, pgoff_t end)
 {
@@ -2595,7 +2611,7 @@ static vm_fault_t data_map_pages(struct vm_fault *vmf, pgoff_t start, pgoff_t en
 		xas_for_each(&xas, folio, end) {
 			if (xas_retry(&xas, folio) || xa_is_value(folio))
 				continue;
-			if (data_elsewhere(folio, vmf->vma)) {
+			if (data_elsewhere(folio, vmf->vma) && !data_brought_later(folio, vmf->vma)) {
 				data_test_way(WAY_ELSEWHERE);
 				return 0;
 			}

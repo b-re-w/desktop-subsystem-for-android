@@ -48,7 +48,8 @@
  *
  * Then it says what four things cost: 16. a system call that does next to nothing, a page of
  * memory that is mapped, written once and taken away again, a process that is made, ends and
- * is waited for, and one that runs this program from its file before it ends.
+ * is waited for, and one that runs this program from its file before it ends. A program that is
+ * run with an argument longer than the pages the kernel attaches together finds the one behind it.
  *
  * Then it checks that a process finds its maker's memory without asking for each page: 17. a
  * child reads many pages the program wrote, finds what was written in each, takes far fewer
@@ -572,6 +573,13 @@
 #define PROCESSES	50
 /* The one letter that tells this program it was run again. */
 #define AGAIN		'='
+/*
+ * The sixteenth check's long argument, of one sign, with which no word that the kernel hands on
+ * begins (given_word). It is longer than the 64 KiB of pages that
+ * the kernel attaches together, and shorter than the longest a program may be given (128 KiB).
+ */
+#define LONG_ARGUMENT	(72 << 10)
+#define LONG_LETTER	'+'
 /* And for saying where its memory is, to an open file of this number. */
 #define PLACES		'?'
 #define PLACES_FILE	100
@@ -804,6 +812,17 @@ _start:
 	jne	1f
 	movl	$231, %eax		/* exit_group */
 	movl	$7, %edi
+	syscall
+	ud2
+1:
+	/* The same, but its argument is a part of the long one before it. */
+	cmpq	$2, (%rsp)
+	jne	1f
+	movq	16(%rsp), %rax
+	cmpb	$LONG_LETTER, (%rax)
+	jne	1f
+	movl	$231, %eax		/* exit_group */
+	movl	$8, %edi
 	syscall
 	ud2
 1:
@@ -1746,6 +1765,35 @@ broken_wait:
 	movl	$(exec_cost_end - exec_cost), %edx
 	leaq	exec_digits_end(%rip), %rdi
 	call	say_cost
+	/*
+	 * The kernel moves the arguments to their place on the new program's stack, and reads each
+	 * there to find where the next begins. One that it reads as zeros ends early, and the next
+	 * begins among the long one's letters.
+	 */
+	movl	$57, %eax		/* fork */
+	syscall
+	movl	$216, %ebx
+	testq	%rax, %rax
+	js	failed
+	jnz	7f
+	leaq	long_argument(%rip), %rdi
+	movq	%rdi, own_arguments(%rip)
+	movb	$LONG_LETTER, %al
+	movl	$LONG_ARGUMENT, %ecx
+	rep stosb
+	movl	$59, %eax		/* execve */
+	leaq	own_path(%rip), %rdi
+	leaq	own_arguments(%rip), %rsi
+	xorl	%edx, %edx
+	syscall
+	movl	$217, %ebx
+	jmp	failed
+7:	movq	%rax, %r14
+	movl	$0, child_status(%rip)
+	call	await
+	movl	$218, %ebx
+	cmpl	$0x700, %eax
+	jne	failed
 
 	/* 17. Each page holds its number, counted down to 1. */
 	movl	$9, %eax		/* mmap */
@@ -10385,7 +10433,7 @@ bringer:
 	jnz	failed
 	movl	$9, %eax		/* mmap */
 	xorl	%edi, %edi
-	movl	$(5 * PAGE), %esi
+	movl	$(6 * PAGE), %esi
 	movl	$READ_WRITE, %edx
 	movl	$MAP_OWN, %r10d
 	movq	$-1, %r8
@@ -10396,7 +10444,7 @@ bringer:
 	js	failed
 	movq	%rax, %r13
 	movq	%r13, %rdi
-	movl	$(5 * PAGE), %edx
+	movl	$(6 * PAGE), %edx
 	movl	$(MODE_MISSING | MODE_WP), %ecx
 	movl	$UFFDIO_REGISTER, %esi
 	call	ask_uffd
@@ -10447,6 +10495,25 @@ bringer:
 	jne	check_failed
 	movl	$3, %ebx
 	cmpl	$BROUGHT, (4 * PAGE)(%r13)
+	jne	check_failed
+	/* So is a copy of a whole page of the program's own, which the kernel never has. */
+	movl	$BROUGHT, (5 * PAGE - 4)(%r13)
+	call	count_anon
+	leaq	(5 * PAGE)(%r13), %rdi
+	leaq	(4 * PAGE)(%r13), %rdx
+	movl	$PAGE, %ecx
+	movl	$UFFDIO_COPY, %esi
+	call	ask_uffd
+	movl	$4, %ebx
+	jnz	check_failed
+	movl	$1, %esi
+	call	came_to_it
+	movl	$5, %ebx
+	jne	check_failed
+	movl	$6, %ebx
+	cmpl	$BROUGHT, (5 * PAGE)(%r13)
+	jne	check_failed
+	cmpl	$BROUGHT, (6 * PAGE - 4)(%r13)
 	jne	check_failed
 
 	/* The three between are brought as zeros. Two are written before anybody asks. */
@@ -10510,7 +10577,11 @@ bringer:
 	cmpq	%rax, regions(%rip)
 	jne	failed
 
-	/* Shared memory: the file is r15. Its first page is not there, and its second is. */
+	/*
+	 * Shared memory: the file is r15. Its first and its third page are not there, and its second
+	 * is. Where the pages were stays on the stack.
+	 */
+	pushq	%r13
 	movl	$319, %eax		/* memfd_create */
 	leaq	pagemap_name(%rip), %rdi	/* any name */
 	xorl	%esi, %esi
@@ -10521,7 +10592,7 @@ bringer:
 	movq	%rax, %r15
 	movl	$77, %eax		/* ftruncate */
 	movq	%r15, %rdi
-	movl	$(2 * PAGE), %esi
+	movl	$(3 * PAGE), %esi
 	syscall
 	testq	%rax, %rax
 	jnz	failed
@@ -10535,7 +10606,7 @@ bringer:
 	jne	failed
 	movl	$9, %eax		/* mmap */
 	xorl	%edi, %edi
-	movl	$(2 * PAGE), %esi
+	movl	$(3 * PAGE), %esi
 	movl	$READ_WRITE, %edx
 	movl	$MAP_SHARED, %r10d
 	movq	%r15, %r8
@@ -10545,7 +10616,7 @@ bringer:
 	js	failed
 	movq	%rax, %r13
 	movq	%r13, %rdi
-	movl	$(2 * PAGE), %edx
+	movl	$(3 * PAGE), %edx
 	movl	$(MODE_MISSING | MODE_MINOR), %ecx
 	movl	$UFFDIO_REGISTER, %esi
 	call	ask_uffd
@@ -10579,6 +10650,25 @@ bringer:
 	movl	$140, %ebx
 	jnz	failed
 	cmpl	$BROUGHT, PAGE(%r13)
+	jne	failed
+	/* A page of the program's own that is copied to shared memory is read from the file. */
+	leaq	(2 * PAGE)(%r13), %rdi
+	movq	(%rsp), %rdx
+	addq	$(4 * PAGE), %rdx
+	movl	$PAGE, %ecx
+	movl	$UFFDIO_COPY, %esi
+	call	ask_uffd
+	jnz	failed
+	movl	$0, text + 64(%rip)
+	movl	$17, %eax		/* pread64 */
+	movq	%r15, %rdi
+	leaq	text + 64(%rip), %rsi
+	movl	$4, %edx
+	movl	$(3 * PAGE - 4), %r10d
+	syscall
+	cmpq	$4, %rax
+	jne	failed
+	cmpl	$BROUGHT, text + 64(%rip)
 	jne	failed
 	movl	$7, %ebx
 	jmp	failed
@@ -13511,6 +13601,10 @@ token:
 	.balign	16
 stacks:
 	.skip	MOST_THREADS * THREAD_STACK
+/* The sixteenth check's long argument. The byte behind its letters stays zero. */
+long_argument:
+	.skip	LONG_ARGUMENT + 1
+	.balign	16		/* its end is odd, and code is put at text */
 /* What the seventh check read, and the name cpuid gives with a zero after it. */
 text:
 	.skip	TEXT_SIZE

@@ -23,6 +23,10 @@ pub const PROCESSORS: usize = 64;
 /// An answer that took longer waited for something that happened, and is no work of the kernel's.
 pub const LONG: u64 = 1_000_000;
 
+/// A side that slept though the other was done within this would have met it awake, had it waited
+/// twice as long before it slept as it does.
+pub const SOON: u64 = 2 * super::Channel::SPIN.as_nanos() as u64;
+
 /// The sums of one kind of request, in this order. Times are in nanoseconds.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[repr(usize)]
@@ -45,8 +49,12 @@ pub enum Sum {
     /// Those whose thread slept, and the time from the answer until it went on.
     ThreadWoken,
     BackWoken,
+    /// Of those whose taker slept, the ones asked within [`SOON`] of the thread's last answer.
+    TakerSoon,
+    /// Of those whose thread slept, the ones answered within [`SOON`].
+    ThreadSoon,
 }
-const SUMS: usize = 10;
+const SUMS: usize = 12;
 
 /// What a thread does between requests, and what it did for its process. Times are in
 /// nanoseconds.
@@ -99,8 +107,17 @@ pub enum Work {
     /// and their time, which is in that of their kind too.
     Slow,
     Slowly,
+    /// Those of them that made a view of a file or let go of one, their time, and the cycles the
+    /// thread was on a processor for in them: with few, it waited.
+    SlowViews,
+    SlowViewing,
+    SlowViewCycles,
+    /// Their time while the process had no partition yet, which another thread of it makes as the
+    /// first pages are attached, and their time in a process that the host serves behind others.
+    SlowViewingUnmade,
+    SlowViewingLow,
 }
-const WORKS: usize = 33;
+const WORKS: usize = 38;
 
 #[repr(C)]
 struct Number {
@@ -117,6 +134,8 @@ pub(super) struct Kept {
     asked_at: AtomicU64,
     taken_at: AtomicU64,
     answered_at: AtomicU64,
+    /// How long the thread had its last answer when it asked.
+    away_for: AtomicU64,
     /// The kernel's side slept before it took the request.
     taker_slept: AtomicU64,
     /// When the thread first asked, its number on the host, and the guest's number of it, where a
@@ -175,6 +194,8 @@ impl Kept {
             self.host_thread.store(host::thread(), Ordering::Relaxed);
             self.began.store(now, Ordering::Relaxed);
         }
+        let away_for = now.saturating_sub(self.answered_at.load(Ordering::Relaxed));
+        self.away_for.store(away_for, Ordering::Relaxed);
         self.asked_on[host::processor() % PROCESSORS].fetch_add(1, Ordering::Relaxed);
         self.asked_at.store(now, Ordering::Relaxed);
     }
@@ -209,6 +230,8 @@ impl Kept {
         } else {
             sum(Sum::TakerWoken, 1);
             sum(Sum::TakenWoken, there);
+            let soon = self.away_for.load(Ordering::Relaxed) < SOON;
+            sum(Sum::TakerSoon, soon.into());
         }
         let worked = answered.saturating_sub(taken);
         let long = worked > LONG;
@@ -222,6 +245,7 @@ impl Kept {
         if slept {
             sum(Sum::ThreadWoken, 1);
             sum(Sum::BackWoken, back);
+            sum(Sum::ThreadSoon, (there + worked < SOON).into());
         } else {
             sum(Sum::Back, back);
         }
@@ -243,6 +267,10 @@ impl Kept {
 
     pub(super) fn did(&self, work: Work, more: u64) {
         add(&self.works[work as usize], more);
+    }
+
+    pub(super) fn work(&self, work: Work) -> u64 {
+        self.works[work as usize].load(Ordering::Relaxed)
     }
 
     pub(super) fn read(&self) -> Counts {

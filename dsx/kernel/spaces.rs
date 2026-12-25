@@ -92,6 +92,17 @@ pub trait Spaces: Sync {
         false
     }
 
+    /// As [`Spaces::own_bytes`] for bytes of any number of pages, as far as they lie side by side in
+    /// the memory of one process. How many of the bytes were done, from the first on: all, or those up
+    /// to the end of a page.
+    ///
+    /// # Safety
+    ///
+    /// As [`Spaces::own_bytes`].
+    unsafe fn own_run(&self, _at: u64, _bytes: *mut u8, _len: u64, _write: bool) -> u64 {
+        0
+    }
+
     /// Puts a copy of the page at `from` of the kernel's memory into the page at `to`, which the
     /// kernel just took for the process of `thread` alone: in that process's memory, so `to`
     /// is its own from here on. `false` when the host did not, and the kernel copies the page

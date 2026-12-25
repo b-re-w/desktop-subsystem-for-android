@@ -46,6 +46,8 @@ const TAKE: u64 = 1 << 14;
 const HOME: u64 = 1 << 15;
 /// What is there is not written any more ([`Change::ReadOnly`]).
 const READ_ONLY: u64 = 1 << 16;
+/// A page is a copy of the one in the first field ([`Change::Copy`]).
+const COPY: u64 = 1 << 17;
 
 /// Where in the process's own memory pages are, in the upper half of the flags, in pages.
 fn slot(own: u64) -> u64 {
@@ -286,6 +288,7 @@ impl Changes {
                 at,
                 own,
             } => (guest, pages, at, HOME | slot(own)),
+            Change::Copy { at, from } => (from, 1, at, COPY),
         };
         for (field, value) in [guest, pages, at, flags].into_iter().enumerate() {
             self.record(written, field as u64)
@@ -504,6 +507,8 @@ impl Changes {
             Change::Give { at, handle: guest }
         } else if flags & TAKE != 0 {
             Change::Take { at }
+        } else if flags & COPY != 0 {
+            Change::Copy { at, from: guest }
         } else if flags & READ_ONLY != 0 {
             Change::ReadOnly { guest, pages }
         } else {

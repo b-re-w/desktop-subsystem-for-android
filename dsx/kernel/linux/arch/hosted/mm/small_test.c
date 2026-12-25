@@ -6,11 +6,16 @@
  * pass, which the end of an address space asks for that had a real share of the pages of processes,
  * and not one that had a few. Then what was written to them is gone, and the count of free pages the
  * host still holds memory for has them no more.
+ *
+ * nfr2_free_pages_go_back_when_the_host_says_that_nobody_looks
+ *
+ * Of the pages left, every other goes back after a pass that the host's interrupt asks for.
  */
 
 #include <linux/gfp.h>
 #include <linux/highmem.h>
 #include <linux/init.h>
+#include <linux/irqflags.h>
 #include <linux/list.h>
 #include <linux/mm.h>
 #include <linux/sched/mm.h>
@@ -45,7 +50,8 @@ static int __init small_test(void)
 {
 	struct page **pages = kvcalloc(PAGES, sizeof(*pages), GFP_KERNEL);
 	unsigned long share = global_node_page_state(NR_ANON_MAPPED) / 16 + PAGES;
-	unsigned long before, few, much, dropped = 0, marked = 0, freed = 0;
+	unsigned long before, few, much, told, dropped = 0, marked = 0, freed = 0;
+	unsigned long later = 0, gone = 0;
 	struct hosted_free first, then;
 	unsigned int at;
 	bool counted;
@@ -71,23 +77,39 @@ static int __init small_test(void)
 	hosted_free_count(&then);
 	counted = then.held + freed / 4 * 3 <= first.held &&
 		  then.told >= first.told + freed / 4 * 3;
+	/* Counted before more is freed: a block that one of these joins then is marked by its first page. */
+	for (at = 0; at < PAGES; at++)
+		if (pages[at] && page_to_pfn(pages[at]) % 2) {
+			marked += PageReported(pages[at]);
+			dropped += *(unsigned long *)page_address(pages[at]) != WRITTEN;
+		}
+	for (at = 0; at < PAGES; at++)
+		if (pages[at] && page_to_pfn(pages[at]) % 4 == 2) {
+			__free_page(pages[at]);
+			later++;
+		}
+	/* As when the host sets HOSTED_IRQ_LET_GO: with interrupts off. */
+	local_irq_disable();
+	hosted_let_go_interrupt();
+	local_irq_enable();
+	hosted_report_round_now();
+	told = hosted_small_passes();
 	for (at = 0; at < PAGES; at++) {
 		if (!pages[at])
 			continue;
-		if (page_to_pfn(pages[at]) % 2) {
-			marked += PageReported(pages[at]);
-			dropped += *(unsigned long *)page_address(pages[at]) != WRITTEN;
-		} else {
+		if (page_to_pfn(pages[at]) % 4 == 2)
+			gone += *(unsigned long *)page_address(pages[at]) != WRITTEN;
+		else if (page_to_pfn(pages[at]) % 4 == 0)
 			__free_page(pages[at]);
-		}
 	}
 	/* Something else may have some of them by now. */
-	pr_info("hosted_small: %s: of %lu pages freed one by one the host has %lu back, %lu of them marked (passes %lu, %lu, %lu; counted as held %lu, then %lu, as told of %lu, then %lu)\n",
+	pr_info("hosted_small: %s: of %lu pages freed one by one the host has %lu back, %lu of them marked (passes %lu, %lu, %lu; counted as held %lu, then %lu, as told of %lu, then %lu); of %lu more it has %lu once it said that nobody looks (pass %lu)\n",
 		freed && few == before && much > before && dropped >= freed / 4 * 3 &&
-				marked >= freed / 4 * 3 && counted ?
+				marked >= freed / 4 * 3 && counted &&
+				later && gone >= later / 4 * 3 && told > much ?
 			"PASSED" : "FAILED",
 		freed, dropped, marked, before, few, much, first.held, then.held, first.told,
-		then.told);
+		then.told, later, gone, told);
 	kvfree(pages);
 	return 0;
 }

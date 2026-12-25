@@ -4,6 +4,7 @@
 
 use super::{Begins, Guests, Host};
 use crate::above::Above;
+use crate::heap;
 use crate::kernel::{Asked, Ends, Guest};
 use crate::named::Program;
 use dsx_memory::file::Held;
@@ -83,6 +84,19 @@ impl Host for ThisHost {
         let mut held = pool.held_files();
         held.extend(pool.held_pieces());
         held
+    }
+
+    fn rest(pool: &Pool) {
+        if let Err(why) = pool.rest_code() {
+            eprintln!("the kernel's process keeps the pages of its image: {why}");
+        }
+        let before = heap::committed();
+        heap::give_back();
+        eprintln!(
+            "the kernel's process gave back what it did not use: its heap has {} KiB, and had {} KiB",
+            heap::committed() >> 10,
+            before >> 10
+        );
     }
 
     fn pieces(pool: &Pool) -> Vec<u64> {

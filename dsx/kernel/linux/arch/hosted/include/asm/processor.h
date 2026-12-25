@@ -41,6 +41,7 @@ extern unsigned long hosted_user_end;
 
 #ifndef __ASSEMBLY__
 
+struct page;
 struct task_struct;
 struct perf_event;
 
@@ -50,6 +51,20 @@ struct perf_event;
 /* From where to where a task mapped pages, and nothing while `start` is not before `end`. */
 struct hosted_mapped {
 	unsigned long start, end;
+};
+
+/*
+ * Pages in a row that the kernel brings to a process in one go, as it is about to write all of them
+ * (mm/uaccess.c). The host is told of them once, after the last.
+ */
+struct hosted_run {
+	/* What the host was not told of yet. */
+	struct hosted_mapped mapped;
+	/* How many pages the run has from the one that is being brought on. */
+	unsigned long wanted;
+	/* New pages that lie side by side, for the next ones of the run, and how many are left of them. */
+	struct page *pages;
+	unsigned long left;
 };
 
 struct thread_struct {
@@ -74,6 +89,8 @@ struct thread_struct {
 	bool changed;
 	/* The page the task allocates is for the process alone, and stays out of the kernel's. */
 	bool leaves_page;
+	/* The task fills new pages of its process's with others of its (UFFDIO_COPY, mm/own.c). */
+	bool fills_pages;
 	/*
 	 * The task handles a fault of the process's own on an anonymous mapping: a large folio
 	 * of movable pages it allocates meanwhile is that process's memory (mm/own.c).
@@ -84,6 +101,8 @@ struct thread_struct {
 	 * of them after the last (hosted_space_mapped()). NULL while it does not.
 	 */
 	struct hosted_mapped *mapped;
+	/* The run of pages that the task is bringing, NULL while it brings none. */
+	struct hosted_run *run;
 	/*
 	 * The page that the task handles a fault of, 0 when it handles none, and whether the host was told
 	 * of it as the kernel entered it in the tables (hosted_space_around()).

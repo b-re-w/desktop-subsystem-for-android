@@ -222,6 +222,10 @@ pub enum Reply {
     /// says [`Request::Spawned`] again at once, and only where the kernel's process cannot learn it
     /// from the host.
     Files(usize),
+    /// Hold no page of a file that the process only reads, until its code touches it again, and
+    /// close this pipe, one end of it as a handle of the process, when that is done. Sent on the
+    /// process's control channel only, which then says [`Request::Spawned`] again at once.
+    LetGo(usize),
     /// Do an atomic operation on the 4 bytes at `address` of the process, in its memory, and say
     /// [`Request::Word`]: a futex's operation (`op` 0 to 4: set, add, or, and not, exclusive or,
     /// with `operand`), or with `op` 16 a compare and exchange that writes `operand` where the
@@ -302,6 +306,7 @@ impl Reply {
             Self::Names(..) => "Names",
             Self::Proxy(..) => "Proxy",
             Self::Files(..) => "Files",
+            Self::LetGo(..) => "LetGo",
             Self::Word { .. } => "Word",
             Self::End => "End",
             Self::Pass(..) => "Pass",
@@ -412,6 +417,7 @@ const SET_DEBUG_PAIRS: u32 = 22;
 const SET_KEYS: u32 = 23;
 const WAIT: u32 = 24;
 const FILES: u32 = 27;
+const LET_GO: u32 = 28;
 
 const IDLE: u32 = 0;
 const CALLED: u32 = 1;
@@ -442,6 +448,9 @@ pub(crate) struct Slot {
     words: [AtomicU64; WORDS],
     // The thread's extended state on its way to the kernel or back, touched only then.
     state_of: [AtomicU64; STATE / 8],
+    // The thread's registers beside its request, and whether they are there ([`Channel::leave_frame`]).
+    frame_there: AtomicU32,
+    frame_of: [AtomicU64; FRAME],
     // The call the thread has the host's kernel make, and how often it began or ended one: odd
     // while it is in one ([`Channel::waits_in`]).
     waits: AtomicU32,
@@ -618,6 +627,25 @@ impl Channel {
         Some(area)
     }
 
+    /// Leaves the thread's registers beside the request it makes next, for one that the kernel reads
+    /// all of them for in any case: it does not have to ask for them then ([`Reply::WantFrame`]).
+    pub fn leave_frame(&self, frame: &Frame) {
+        let slot = self.slot();
+        for (to, from) in slot.frame_of.iter().zip(frame) {
+            to.store(*from, Ordering::Relaxed);
+        }
+        // Seen with the request, which is stored after it.
+        slot.frame_there.store(1, Ordering::Relaxed);
+    }
+
+    /// The registers the thread left beside the request that waits for its answer, if it did: what
+    /// it would say to [`Reply::WantFrame`].
+    pub fn frame_left(&self) -> Option<Frame> {
+        let slot = self.slot();
+        (slot.frame_there.load(Ordering::Relaxed) == 1)
+            .then(|| std::array::from_fn(|index| slot.frame_of[index].load(Ordering::Relaxed)))
+    }
+
     fn frame(&self) -> Frame {
         std::array::from_fn(|index| self.word(index))
     }
@@ -761,6 +789,7 @@ impl Channel {
             }),
             PROXY => Reply::Proxy(self.word(0) as usize),
             FILES => Reply::Files(self.word(0) as usize),
+            LET_GO => Reply::LetGo(self.word(0) as usize),
             RELEASE => Reply::Release(self.word(0)),
             SET_DEBUG => Reply::SetDebug(std::array::from_fn(|index| self.word(index))),
             SET_DEBUG_PAIRS => Reply::SetDebugPairs(std::array::from_fn(|index| self.word(index))),
@@ -937,6 +966,8 @@ impl Channel {
 
     /// Answers the request [`Channel::next`] returned.
     pub fn reply(&self, reply: Reply) {
+        // What it left was for this request alone.
+        self.slot().frame_there.store(0, Ordering::Relaxed);
         match &reply {
             Reply::Return(result) => self.put(RETURN, &[*result]),
             Reply::Resume => self.put(RESUME, &[]),
@@ -956,6 +987,7 @@ impl Channel {
             }
             Reply::Proxy(pipe) => self.put(PROXY, &[*pipe as u64]),
             Reply::Files(pipe) => self.put(FILES, &[*pipe as u64]),
+            Reply::LetGo(pipe) => self.put(LET_GO, &[*pipe as u64]),
             Reply::SetDebug(registers) => self.put(SET_DEBUG, &registers[..]),
             Reply::SetDebugPairs(registers) => self.put(SET_DEBUG_PAIRS, &registers[..]),
             Reply::SetKeys { keys, enabled } => {
@@ -1244,6 +1276,12 @@ impl Channel {
     #[cfg(feature = "counts")]
     pub fn did(&self, work: counts::Work, more: u64) {
         self.slot().counts.did(work, more);
+    }
+
+    /// How much of `work` the thread did until now, from either end.
+    #[cfg(feature = "counts")]
+    pub fn work(&self, work: counts::Work) -> u64 {
+        self.slot().counts.work(work)
     }
 
     /// Where the thread's time went until now, from either end.

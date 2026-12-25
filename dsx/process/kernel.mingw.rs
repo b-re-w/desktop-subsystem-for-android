@@ -20,7 +20,7 @@ use dsx_syscall::channel::{Names, Socket};
 use dsx_syscall::{Channel, Compartment, Reply, Request, Stops};
 use std::ffi::c_void;
 use std::fs::File;
-use std::io::{Result, Write};
+use std::io::{Read, Result, Write};
 use std::os::windows::io::{AsHandle, AsRawHandle, FromRawHandle, IntoRawHandle, OwnedHandle};
 use std::path::Path;
 use std::process::ExitStatus;
@@ -489,12 +489,12 @@ impl Guest {
     }
 
     /// Reads the bytes of the process's own memory that stand for those from byte `at` of the
-    /// pool into `into`, inside one page. A page the process has not taken yet is there as zeros
-    /// first, as it would be when the process takes it.
+    /// pool into `into`. A page the process has not taken yet is there as zeros first, as it would be
+    /// when the process takes it.
     pub fn own_read(&self, at: u64, into: &mut [u8]) -> Result<()> {
         let address = self.own_at + at;
         if self.peer.read(address, into).is_err() {
-            self.own_have(at)?;
+            self.own_pages(at, into.len())?;
             self.peer.read(address, into)?;
         }
         Ok(())
@@ -504,7 +504,7 @@ impl Guest {
     pub fn own_write(&self, at: u64, bytes: &[u8]) -> Result<()> {
         let address = self.own_at + at;
         if self.peer.write(address, bytes).is_err() {
-            self.own_have(at)?;
+            self.own_pages(at, bytes.len())?;
             self.peer.write(address, bytes)?;
         }
         Ok(())
@@ -538,7 +538,14 @@ impl Guest {
     /// Has the process's own page for byte `at` of the pool be there. One that is keeps what is
     /// in it, so this is the same as the process taking it itself.
     fn own_have(&self, at: u64) -> Result<()> {
-        self.peer.commit(self.own_at + at / PAGE * PAGE, PAGE)
+        self.own_pages(at, 1)
+    }
+
+    /// As [`Guest::own_have`] for every page that has one of the `len` bytes from `at`.
+    fn own_pages(&self, at: u64, len: usize) -> Result<()> {
+        let first = at / PAGE * PAGE;
+        let end = (at + len as u64).div_ceil(PAGE) * PAGE;
+        self.peer.commit(self.own_at + first, end - first)
     }
 
     /// Asks the thread that said `place` in its [`dsx_syscall::Request::Start`] to stop. If
@@ -625,6 +632,20 @@ impl Guest {
         held::hear(&mut std::fs::File::from(ours))
     }
 
+    /// Has the process hold no page of the files it only reads, until it touches it again. Returns
+    /// once it is through with them, or gone.
+    pub fn rest_files(&self) -> Result<()> {
+        let (ours, theirs) = names::pair()?;
+        let pipe = self.peer.give(names::value(&theirs))?;
+        // The end comes when the process's own handle is closed, so there is no other.
+        drop(theirs);
+        if !self.control.ask(Reply::LetGo(pipe)) {
+            return Err(std::io::ErrorKind::BrokenPipe.into());
+        }
+        // It writes nothing: this returns at the end.
+        File::from(ours).read(&mut [0]).map(drop)
+    }
+
     /// A handle of this process's own to what the process has as `handle`.
     pub fn fetch(&self, handle: usize) -> Result<usize> {
         self.peer.fetch(handle)
@@ -676,6 +697,10 @@ impl crate::guests::Process for Guest {
         super::end(self.watch.child(), why)
     }
 
+    fn over(&self) {
+        super::over(self.watch.child())
+    }
+
     fn stop(&self, place: u32) {
         Guest::stop(self, place)
     }
@@ -703,6 +728,10 @@ impl crate::guests::Process for Guest {
 
     fn held(&self) -> Result<Vec<Held>> {
         Guest::held(self)
+    }
+
+    fn rest_files(&self) -> std::io::Result<()> {
+        Guest::rest_files(self)
     }
 
     fn take_file(&self, file: u32) {

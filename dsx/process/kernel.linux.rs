@@ -728,6 +728,11 @@ impl crate::guests::Process for Guest {
     }
 
     #[cfg(feature = "settle-dump")]
+    fn passes(&self) -> [u64; 3] {
+        self.control.passes()
+    }
+
+    #[cfg(feature = "settle-dump")]
     fn settle_noting(&self, long: std::time::Duration, note: &dyn Fn(&str)) -> bool {
         self.control.settle_noting(long, note)
     }
@@ -742,6 +747,12 @@ impl crate::guests::Process for Guest {
 
     fn end(&self, why: &str) {
         super::end(&self.child, why)
+    }
+
+    fn over(&self) {
+        // The kernel ends it: nothing is said of it as of one that ended by itself.
+        self.let_go.store(true, Ordering::Release);
+        super::over(&self.child)
     }
 
     fn files_sent(&self) -> u64 {

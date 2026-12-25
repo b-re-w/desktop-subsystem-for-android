@@ -451,7 +451,7 @@ unsafe impl partition::Hypervisor for Partition {
     /// about 12 us a page; here it takes less than 1 us (measured on Windows 11 build 26300).
     ///
     /// Pages the host wrote to its disk are left for the code's touch: it may never come.
-    fn populate(&self, at: u64, len: u64, write: bool) {
+    fn populate(&self, ranges: &[(u64, u64)], write: bool) {
         const AVOID_HARD_FAULTS: u32 = 1 << 1;
         static ADVISE: OnceLock<Option<Advise>> = OnceLock::new();
         let advise = ADVISE.get_or_init(|| {
@@ -462,10 +462,12 @@ unsafe impl partition::Hypervisor for Partition {
             })
         });
         let Some(advise) = advise else { return };
-        let range = WHV_MEMORY_RANGE_ENTRY {
-            GuestAddress: at,
-            SizeInBytes: len,
-        };
+        let ranges: Vec<WHV_MEMORY_RANGE_ENTRY> = (ranges.iter())
+            .map(|&(at, len)| WHV_MEMORY_RANGE_ENTRY {
+                GuestAddress: at,
+                SizeInBytes: len,
+            })
+            .collect();
         let how = WHV_ADVISE_GPA_RANGE_POPULATE {
             Flags: WHV_ADVISE_GPA_RANGE_POPULATE_FLAGS {
                 AsUINT32: AVOID_HARD_FAULTS,
@@ -476,17 +478,25 @@ unsafe impl partition::Hypervisor for Partition {
                 WHvMemoryAccessRead
             },
         };
-        // SAFETY: the range and the buffer live across the call, which takes their sizes.
-        self.steps.time("WHvAdviseGpaRange", || unsafe {
-            advise(
-                self.handle,
-                &range,
-                1,
-                WHvAdviseGpaRangeCodePopulate,
-                (&how as *const WHV_ADVISE_GPA_RANGE_POPULATE).cast(),
-                size_of::<WHV_ADVISE_GPA_RANGE_POPULATE>() as u32,
-            );
-        });
+        let ask = |ranges: &[WHV_MEMORY_RANGE_ENTRY]| {
+            // SAFETY: the ranges and the buffer live across the call, which takes their sizes.
+            self.steps.time("WHvAdviseGpaRange", || unsafe {
+                advise(
+                    self.handle,
+                    ranges.as_ptr(),
+                    ranges.len() as u32,
+                    WHvAdviseGpaRangeCodePopulate,
+                    (&how as *const WHV_ADVISE_GPA_RANGE_POPULATE).cast(),
+                    size_of::<WHV_ADVISE_GPA_RANGE_POPULATE>() as u32,
+                )
+            })
+        };
+        // One page that is on the disk alone fails the call, and the ranges behind it are left.
+        if ask(&ranges) < 0 && ranges.len() > 1 {
+            for one in ranges.chunks(1) {
+                ask(one);
+            }
+        }
     }
 
     fn make(&self, index: u32) -> Result<(), Error> {

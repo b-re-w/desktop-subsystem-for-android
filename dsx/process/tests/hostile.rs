@@ -299,6 +299,8 @@ struct Manner {
     /// The process whose number this is hears what it is told next and says nothing any more.
     /// `asked` is open once it heard it.
     dumb: AtomicU64,
+    /// Whether the host takes its time to end a process that the kernel is done with.
+    lingers: AtomicBool,
     /// Open once the mute one was told that it ends.
     over: Gate,
     /// The extended state of every thread, and how much longer than it is a thread says it is.
@@ -538,6 +540,12 @@ impl Process for FakeProcess {
         self.channel.close();
     }
 
+    fn over(&self) {
+        if !self.manner.lingers.load(Ordering::SeqCst) {
+            self.channel.close();
+        }
+    }
+
     fn socket_said(&self, _place: u32, said: Option<Request>) -> std::io::Result<Handing> {
         match said {
             Some(Request::Socket(Ok(socket))) => Ok(Handing::Made(socket)),
@@ -605,6 +613,33 @@ fn guest_in(
         })
         .collect();
     (guests, made)
+}
+
+/// Bytes of several pages that the kernel copies at once end where another process's page begins, and
+/// the kernel hears how many were done.
+#[test]
+fn nfr4_a_copy_of_many_pages_ends_before_another_processs_page() {
+    const FIRST: u64 = 16 * PAGE;
+    let manner = Arc::new(Manner::default());
+    let (guests, made) = guest(&manner, &[FIRST, FIRST + PAGE, FIRST + 3 * PAGE]);
+    let copy = |at: u64, bytes: &mut [u8], write| {
+        // SAFETY: the bytes are the caller's own.
+        unsafe { guests.own_run(at, bytes.as_mut_ptr(), bytes.len() as u64, write) }
+    };
+    let whole = PAGE as usize;
+    assert_eq!(copy(FIRST + 8, &mut vec![1; 2 * whole], true), PAGE - 8);
+    let mut second = vec![9; whole];
+    assert_eq!(copy(FIRST + PAGE, &mut second, false), PAGE);
+    assert_eq!(second, vec![0; whole], "another process's page was written");
+    let mut first = vec![9; whole];
+    assert_eq!(copy(FIRST, &mut first, false), PAGE);
+    assert_eq!((first[7], first[8], first[whole - 1]), (0, 1, 1));
+    // The page after the second's is the kernel's, and nothing is done where one is the first.
+    assert_eq!(copy(FIRST + PAGE, &mut vec![2; 3 * whole], true), PAGE);
+    assert_eq!(copy(FIRST + 2 * PAGE, &mut vec![2; 2 * whole], true), 0);
+    for (space, _) in made {
+        guests.close(space, false);
+    }
 }
 
 #[test]
@@ -690,7 +725,9 @@ fn nfr5_a_processor_goes_on_when_the_process_it_notes_is_ended() {
             let (process, _) = told(word.load(Ordering::Relaxed)).expect("it notes nobody");
             assert_eq!(process, 1);
             if closes {
-                // The kernel has no use for the process any more, and the processor waits all the same.
+                // The kernel has no use for the process any more, and the processor waits for as long
+                // as the host has not ended it.
+                manner.lingers.store(true, Ordering::SeqCst);
                 guests.close(space, true);
             }
             assert!(!guests.end_silent(3));
@@ -701,6 +738,42 @@ fn nfr5_a_processor_goes_on_when_the_process_it_notes_is_ended() {
         assert_eq!(manner.ended.load(Ordering::SeqCst), 1);
         assert_eq!(told(word.load(Ordering::Relaxed)), None);
     }
+}
+
+/// A processor that waits for a process goes on as the kernel closes the process's space: nobody has
+/// to find out first that it waits too long.
+#[test]
+fn nfr5_a_processor_goes_on_when_the_space_of_the_process_it_notes_is_closed() {
+    let manner = Arc::new(Manner::default());
+    let (guests, made) = guest(&manner, &[16 * PAGE, 17 * PAGE]);
+    let (space, thread) = made[0];
+    manner.dumb.store(1, Ordering::SeqCst);
+    let word = AtomicU64::new(0);
+    std::thread::scope(|scope| {
+        let (guests, word) = (&guests, &word);
+        let (tell, went) = mpsc::channel();
+        scope.spawn(move || {
+            let mut registers: Registers = [0; REGISTERS];
+            noting_in(word, || {
+                assert!(matches!(
+                    guests.registers(thread, &mut registers),
+                    Told::Nothing
+                ));
+            });
+            let _ = tell.send(());
+        });
+        manner.asked.pass();
+        while word.load(Ordering::Relaxed) == 0 {
+            std::thread::yield_now();
+        }
+        guests.close(space, true);
+        let went = went.recv_timeout(SOON);
+        // Nobody holds it any more. One that is still waited for ends here, and so does the test.
+        assert!(!guests.end_silent(1), "it is waited for still");
+        went.expect("the processor waited for a process that the kernel is done with");
+    });
+    assert_eq!(manner.ended.load(Ordering::SeqCst), 0);
+    assert_eq!(told(word.load(Ordering::Relaxed)), None);
 }
 
 /// A processor waits for a process's control that a thread has which is no processor, and says so.

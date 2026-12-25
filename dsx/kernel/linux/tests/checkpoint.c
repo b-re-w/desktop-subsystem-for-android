@@ -2728,8 +2728,8 @@ static word faults(void)
  * nfr4_a_mapped_file_is_there_with_a_fault_for_many_pages: `pages` pages in memory, of `file` or of nothing, each
  * touched once in order, as a program reads the files it maps when it starts. Says what each asks of the
  * kernel and of the host, which is to show the program each page once, and with `together` many at once. With
- * BY_ANOTHER another program has the pages in its own memory: each is brought from there as it is touched, with a fault
- * for it alone. That is once for a page, whoever maps it after that. With WRITTEN the program reads a word
+ * BY_ANOTHER another program has the pages in its own memory: those around a page that is touched are brought from
+ * there with it. That is once for a page, whoever maps it after that. With WRITTEN the program reads a word
  * of each page and writes it, as the linker does with what a library has relocations in: it gets a page of its own
  * for each, and the file's page is copied where it is. The kernel has none of them in its memory for that.
  */
@@ -2780,8 +2780,10 @@ static void touch(long calls, const char *what, long file, word pages, int toget
 	if (file < 0)
 		return;
 	CHECK(sum);
-	if (together == BY_ANOTHER)
+	if (together == BY_ANOTHER) {
+		CHECK(after[FAULTS] - before[FAULTS] <= pages / 8 + 4);
 		return;
+	}
 	if (together >= WRITTEN) {
 		CHECK(after[BRINGS] == before[BRINGS]);
 		CHECK(after[COPIES] - before[COPIES] >= pages);
