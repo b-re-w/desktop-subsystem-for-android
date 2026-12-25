@@ -4,11 +4,12 @@
 # The architecture is being written. Its configuration must pass; the steps after it show how
 # far the build gets and do not fail the job until the kernel links.
 #
-# Four kernels are built, each in a job of its own with its own compiler cache, and each
+# Five kernels are built, each in a job of its own with its own compiler cache, and each
 # Windows job starts when the kernel it runs is built, not when all three are:
 #
 #   build (the kernel) -> linux, windows
 #   build-tests (the kernel that tests itself) -> windows-tests
+#   build-locks (the kernel whose waiters for a lock sleep, for both processors) -> windows-locks
 #   build-android (the kernel with Android's options) -> windows-binder
 #   build-arm64 (the kernel for ARM64 hosts) -> linux-arm64, windows-arm64-kernel
 #   build-macos (the ARM64 kernel for macOS, 16 KiB blocks for its own mappings): its image is
@@ -1044,6 +1045,122 @@ jobs:
         with:
           path: .scratch/kernel-core/ccache
           key: ${{ steps.ccache.outputs.cache-primary-key }}
+
+  build-locks:
+    name: Build the kernel whose waiters for a lock sleep (${{ matrix.arch }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x86_64, arm64]
+    env:
+      DSX_KERNEL_ARCH: ${{ matrix.arch }}
+      DSX_KERNEL_OUT: ${{ github.workspace }}/.scratch/kernel-core/out-locks
+      DSX_KERNEL_KEEP_GOING: ${{ inputs.keep_going && '1' || '' }}
+      DSX_KERNEL_CONFIG: ${{ github.workspace }}/dsx/kernel/linux/tests/lock-tests.config
+      CCACHE_DIR: ${{ github.workspace }}/.scratch/kernel-core/ccache
+      CCACHE_BASEDIR: ${{ github.workspace }}
+      CCACHE_NOHASHDIR: "1"
+      CCACHE_COMPILERCHECK: content
+      CCACHE_SLOPPINESS: time_macros,include_file_mtime,include_file_ctime
+      CCACHE_COMPRESS: "1"
+      CCACHE_MAXSIZE: 400M
+      KBUILD_BUILD_TIMESTAMP: "2000-01-01 00:00:00 UTC"
+      KBUILD_BUILD_USER: dsx
+      KBUILD_BUILD_HOST: ci
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install the build tools
+        run: |
+          bash "$GITHUB_WORKSPACE/.github/scripts/ci/apt-update.sh" -q
+          sudo apt-get install -y -q clang lld llvm flex bison bc libelf-dev pahole ccache
+
+      - name: Take the kernel's source from the cache
+        uses: actions/cache@v4
+        with:
+          path: .scratch/kernel-core/src
+          key: core-kernel-source-${{ hashFiles('dsx/kernel/linux/revision') }}
+
+      # The objects of an earlier build of this kernel. The key changes with what is written for
+      # the kernel, and then the newest cache of the same kernel is the start: only the files
+      # that the change reaches are compiled again. A cache made on develop is read by
+      # develop and by the branches that GitHub lets read it, and by no other.
+      - name: Take the compiler's cache
+        id: ccache
+        uses: actions/cache/restore@v4
+        with:
+          path: .scratch/kernel-core/ccache
+          key: core-kernel-ccache-build-locks-${{ matrix.arch }}-${{ hashFiles('dsx/kernel/linux/revision') }}-${{ hashFiles('dsx/kernel/linux/arch/**', 'dsx/kernel/linux/tests/**', 'dsx/kernel/linux/build.sh', 'dsa/kernel/**') }}
+          restore-keys: |
+            core-kernel-ccache-build-locks-${{ matrix.arch }}-${{ hashFiles('dsx/kernel/linux/revision') }}-
+            core-kernel-ccache-build-locks-${{ matrix.arch }}-
+
+      - name: Fetch the source if it is not there, and put the compiler cache to use
+        run: bash .github/scripts/kernel/core-build.sh setup
+
+      - name: Configure the kernel
+        run: dsx/kernel/linux/build.sh config
+
+      - name: Compile and link the kernel
+        run: bash .github/scripts/kernel/core-build.sh build
+
+      - name: Upload the kernel whose waiters for a lock sleep
+        uses: actions/upload-artifact@v4
+        with:
+          name: core-kernel-locks-${{ matrix.arch }}-image
+          path: .scratch/kernel-core/out-locks/vmlinux
+          if-no-files-found: error
+          retention-days: 3
+
+      - name: Keep the compiler's cache
+        if: ${{ !cancelled() && steps.ccache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v4
+        with:
+          path: .scratch/kernel-core/ccache
+          key: ${{ steps.ccache.outputs.cache-primary-key }}
+
+  # The order of memory that a lock gives is the processor's, so both processors run them.
+  windows-locks:
+    name: Test the locks whose waiters sleep (windows, ${{ matrix.name }})
+    needs: build-locks
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: x64, arch: x86_64, runner: windows-latest }
+          - { name: arm64, arch: arm64, runner: windows-11-arm }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      # The runner image has no Rust for Windows on ARM64 of its own.
+      - name: Install Rust
+        if: ${{ matrix.name == 'arm64' }}
+        shell: pwsh
+        run: |
+          if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
+            Invoke-WebRequest https://win.rustup.rs/aarch64 -OutFile "$env:RUNNER_TEMP\rustup-init.exe"
+            & "$env:RUNNER_TEMP\rustup-init.exe" -y --profile minimal
+            "$env:USERPROFILE\.cargo\bin" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+          }
+
+      - name: Download the kernel
+        uses: actions/download-artifact@v4
+        with:
+          name: core-kernel-locks-${{ matrix.arch }}-image
+          path: .scratch/kernel-core/out-locks
+
+      - name: Run the tests of the kernel's locks
+        working-directory: dsx
+        run: |
+          cargo build -q -p dsx-process
+          bash ../.github/scripts/kernel/locks.sh ../.github/scripts/kernel/timed.sh target/debug/dsx-process-kernel.exe ../.scratch/kernel-core/out-locks/vmlinux "$RUNNER_TEMP"
 
   build-android:
     name: Build the kernel with Android's options (x86_64)

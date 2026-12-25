@@ -806,7 +806,7 @@ fn thread(
             }
             #[cfg(not(target_arch = "x86_64"))]
             Reply::Enter { .. } => {
-                request = Request::Done(1);
+                request = Request::Done(0);
                 continue;
             }
             Reply::Apply => {

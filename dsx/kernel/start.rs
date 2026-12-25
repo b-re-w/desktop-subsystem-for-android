@@ -14,7 +14,7 @@ use std::fmt;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV6};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -30,6 +30,7 @@ use crate::image::{Image, ImageError};
 use crate::links::served::Served;
 use crate::links::{Group, KeepAlive, Links, Program, Setting, BYTES};
 use crate::localhost::Localhost;
+use crate::lock_wait::Seats;
 use crate::networks::{Network, Networks};
 use crate::pressure::{Pressure, Stall};
 use crate::shown::Shown;
@@ -3587,6 +3588,47 @@ pub(crate) fn end_silent(word: u64, time: Duration) {
             false => ", but it is not known any more",
         }
     );
+}
+
+/// Where the processors of the kernel that runs sleep for each other's locks.
+pub(crate) fn locks() -> Option<&'static Seats> {
+    time().map(Shared::locks)
+}
+
+/// Ends the host process `process`, whose thread holds a lock of the kernel's and does not come out of
+/// the kernel's code, though the host was asked to run it for twice [`crate::time::LONG`].
+pub(crate) fn end_holder(process: u32) {
+    let word = u64::from(process) << 8 | crate::waits::Wait::Lock as u64;
+    end_silent(word, 2 * crate::time::LONG);
+}
+
+kernel_abi! {
+fn lock_wait(word: *const AtomicU32, value: u32, holder: u64, interrupts: u64) {
+    let Some(time) = time() else {
+        return;
+    };
+    let pending = (interrupts != 0).then(|| time.waiting());
+    // SAFETY: the kernel passes the word of a lock of its own, which is there while it waits for it.
+    let word = unsafe { &*word };
+    (time.locks()).wait(processor(), (word, value), holder, pending);
+}
+}
+
+kernel_abi! {
+/// The word is only compared: its lock may be gone.
+fn lock_kick(word: *const AtomicU32, who: u64) {
+    if let Some(locks) = locks() {
+        locks.kick(word, who);
+    }
+}
+}
+
+kernel_abi! {
+fn lock_spun() {
+    if let Some(locks) = locks() {
+        locks.spun(processor());
+    }
+}
 }
 
 /// The code the kernel halted with, from whichever processor halted it, with

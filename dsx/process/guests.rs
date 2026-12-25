@@ -52,6 +52,7 @@ use crate::priority::{Level, Speed};
 use crate::registers::{self, from_frame, to_frame};
 use dsx_kernel::apart::{Done, Later};
 use dsx_kernel::links::{Fetch, PipeEnd};
+use dsx_kernel::lock_wait;
 use dsx_kernel::owners::{Owner, Owners};
 use dsx_kernel::spaces::{
     self, Left, Registers, Spaces, State, Told, DEBUG_WORDS, KEY_WORDS, NARROWED_WORDS,
@@ -771,6 +772,9 @@ struct Thread<P> {
     made: Vec<Made>,
     /// It is as a new thread since its process went on with another program, and ran nothing yet.
     renewed: bool,
+    /// The host's number of the thread, as it says it, once its calls enter the kernel's code in its
+    /// compartment ([`Spaces::enters`]).
+    inside: Option<u32>,
 }
 
 /// A socket, for the kernel to take. One that it does not take is closed.
@@ -815,15 +819,24 @@ impl<P: Process> Thread<P> {
     ///
     /// When the kernel's code runs for it in its compartment and reaches for a piece of the kernel's
     /// memory, `piece` has the process be given it, or says that it is not to go on there.
+    ///
+    /// Until it asks, it may hold what the kernel's other processors wait for, as `processor`.
     fn runs(
         &mut self,
+        processor: usize,
         mut reply: Reply,
         registers: &mut Registers,
         piece: impl Fn(&Self, u64) -> bool,
     ) -> Left {
         loop {
             let waits = noted(self.guest.host_id(), Wait::Code);
+            if let Some(thread) = self.inside {
+                lock_wait::inside(processor, self.guest.host_id(), thread);
+            }
             let request = self.channel.reply_and_next(reply);
+            if self.inside.is_some() {
+                lock_wait::outside(processor);
+            }
             drop(waits);
             reply = match request {
                 Some(Request::Piece { from }) if piece(self, from) => Reply::Resume,
@@ -1813,7 +1826,7 @@ impl<H: Host> Guests<H> {
             self.running().remove(&processor);
             return Left::Away;
         }
-        let why = known.runs(reply, registers, |known, from| {
+        let why = known.runs(processor, reply, registers, |known, from| {
             self.gives_piece(space, known, from)
         });
         self.running().remove(&processor);
@@ -3061,8 +3074,12 @@ impl<H: Host> Spaces for Guests<H> {
     fn enters(&self, thread: u64, door: spaces::Entrance) -> bool {
         let spaces::Entrance { stack, door, enter } = door;
         self.thread(thread).is_some_and(|(_, known)| {
-            let known = locked(&known);
-            known.ask(Reply::Enter { stack, door, enter }, done) == Some(0)
+            let mut known = locked(&known);
+            let said = known.ask(Reply::Enter { stack, door, enter }, done);
+            known.inside = said
+                .and_then(|it| u32::try_from(it).ok())
+                .filter(|&it| it != 0);
+            known.inside.is_some()
         })
     }
 
@@ -3985,6 +4002,7 @@ impl<H: Host> Spaces for Guests<H> {
             making: None,
             made: Vec::new(),
             renewed: false,
+            inside: None,
         };
         if self.host.host_thread_pages() == 0 {
             let asked = std::time::Instant::now();
@@ -4901,6 +4919,7 @@ mod tests {
             making: None,
             made: Vec::new(),
             renewed: false,
+            inside: None,
         }));
         guests.held().threads.insert(5, (9, known.clone()));
         assert_eq!(guests.doing(1), "it runs no guest thread");

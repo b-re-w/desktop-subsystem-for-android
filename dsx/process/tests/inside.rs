@@ -77,8 +77,9 @@ fn x_fr1_a_call_is_answered_in_the_compartment_and_one_that_needs_the_host_is_ha
         enter: base + code,
     });
     match channel.next() {
-        Some(Request::Done(0)) => {}
-        Some(Request::Done(1)) => {
+        // The host's number of the thread.
+        Some(Request::Done(1..)) => {}
+        Some(Request::Done(0)) => {
             eprintln!("skipped: this processor has too few addresses");
             channel.reply(Reply::Exit(0));
             return;
@@ -144,7 +145,7 @@ fn x_nfr7_the_kernels_code_leaves_when_it_reaches_for_memory_that_is_not_there()
         door: base + 3 * VIEW + 0x3000,
         enter: base + VIEW,
     });
-    if channel.next() != Some(Request::Done(0)) {
+    if !matches!(channel.next(), Some(Request::Done(1..))) {
         eprintln!("skipped: this processor has too few addresses");
         channel.reply(Reply::Exit(0));
         return;

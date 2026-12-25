@@ -7,6 +7,11 @@ obj-$(CONFIG_PSI) += pressure.o
 obj-$(CONFIG_HOSTED_TEST_PRESSURE) += pressure_test.o
 obj-$(CONFIG_TTY) += console.o
 obj-$(CONFIG_SMP) += smp.o
+obj-$(CONFIG_HOSTED_LOCK_WAIT) += lock_wait.o
+obj-$(CONFIG_HOSTED_TEST_LOCK_WAIT) += lock_wait_test.o
+# The compile check builds these files in a kernel without the option too.
+CFLAGS_lock_wait.o := -DCONFIG_HOSTED_LOCK_WAIT=1
+CFLAGS_lock_wait_test.o := -DCONFIG_HOSTED_LOCK_WAIT=1
 obj-$(CONFIG_CGROUPS) += freeze.o
 obj-$(CONFIG_HW_RANDOM) += hwrng.o
 obj-$(CONFIG_HOSTED_MEMFD_ASHMEM) += memfd_ashmem.o

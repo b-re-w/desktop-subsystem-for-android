@@ -37,10 +37,11 @@ pub enum Wait {
     Names,
     Proxy,
     Files,
+    Lock,
 }
 
 impl Wait {
-    const ALL: [Wait; 15] = [
+    const ALL: [Wait; 16] = [
         Wait::Code,
         Wait::Changes,
         Wait::Program,
@@ -56,6 +57,7 @@ impl Wait {
         Wait::Names,
         Wait::Proxy,
         Wait::Files,
+        Wait::Lock,
     ];
 
     /// What the process has to do, in words.
@@ -76,6 +78,7 @@ impl Wait {
             Wait::Names => "answer names",
             Wait::Proxy => "find a way for a proxy's request",
             Wait::Files => "say which pages it holds",
+            Wait::Lock => "let go of a lock of the kernel's",
         }
     }
 }

@@ -65,7 +65,8 @@ pub(super) struct Inside {
 }
 
 impl Inside {
-    /// [`dsx_syscall::Reply::Enter`]: what the kernel hears of it, 0 when it is done.
+    /// [`dsx_syscall::Reply::Enter`]: what the kernel hears of it, which is the host's number of
+    /// this thread, and 0 when its calls go on leaving the compartment.
     pub(super) fn enter(
         &mut self,
         thread: &mut Thread,
@@ -74,14 +75,15 @@ impl Inside {
         compartment: &Compartment,
     ) -> Result<u64, Failure> {
         if !compartment.has_place_for_kernel() {
-            return Ok(1);
+            return Ok(0);
         }
         thread.open(door)?;
         *self = Self {
             door: Some((kernel[0], door.state)),
             ..Self::default()
         };
-        Ok(0)
+        // SAFETY: the function only reads what this thread's number is.
+        Ok(unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() }.into())
     }
 
     /// What comes of `exit`.

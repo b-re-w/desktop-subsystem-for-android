@@ -299,7 +299,8 @@ pub enum Reply {
     /// [`Reply::Resume`].
     Release(u64),
     /// From here on the thread's system calls enter the kernel's own code in the compartment. Say
-    /// [`Request::Done`], with 0 when they do. The addresses are of the kernel's memory.
+    /// [`Request::Done`], with the host's number of the thread, or 0 when they go on leaving it.
+    /// The addresses are of the kernel's memory.
     ///
     /// `enter` is the function they enter, with the thread's registers on the stack that ends at
     /// `stack`. At `door` is the word that says where the thread is (`door::USER` and those after
