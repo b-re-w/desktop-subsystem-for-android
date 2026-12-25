@@ -596,17 +596,11 @@ impl ImageStore {
     }
 
     fn write_state(&self, state: &State) -> Result<(), UpdateError> {
-        fs::create_dir_all(&self.root).map_err(|e| store_error("creating", &self.root, e))?;
         let path = self.state_path();
-        let temporary = self.root.join("state.json.new");
         let text = serde_json::to_vec_pretty(state).expect("the state serialises");
-        let mut file =
-            fs::File::create(&temporary).map_err(|e| store_error("writing", &temporary, e))?;
-        file.write_all(&text)
-            .and_then(|()| file.sync_all())
-            .map_err(|e| store_error("writing", &temporary, e))?;
-        drop(file);
-        fs::rename(&temporary, &path).map_err(|e| store_error("replacing", &path, e))?;
+        // On the disk before the files of an image it no longer names go.
+        dsx_files::file_write::replace_on_disk(&path, &text, "json.new")
+            .map_err(|e| store_error("replacing", &path, e))?;
         self.changed.ring();
         Ok(())
     }

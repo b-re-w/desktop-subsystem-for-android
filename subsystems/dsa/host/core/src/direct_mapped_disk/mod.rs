@@ -250,6 +250,8 @@ fn modified_ns(meta: &fs::Metadata) -> u128 {
         .map_or(0, |d| d.as_nanos())
 }
 
+/// Writes `value` to `path`, whole or not at all. Its name may come to the disk later: this runs
+/// after each stretch of a copy, which is only made again from the stretch before.
 fn write_json(path: &Path, value: &impl Serialize) -> Result<(), String> {
     let temporary = path.with_extension("json.new");
     let text = serde_json::to_vec_pretty(value).expect("serialises");
