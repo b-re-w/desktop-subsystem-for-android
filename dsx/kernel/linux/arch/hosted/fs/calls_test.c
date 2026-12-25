@@ -10,7 +10,8 @@
  * room on the host's volume, until the program writes anything else. After an "m" no more than 40 pages of
  * all files wait for the rest of what is written there. After a "k" no host file of a file that was removed or cut
  * lets go of anything, though ext4's disk has it. With a "c" the cipher that encrypts the files is timed
- * alone, page by page, which the last line says. Read, the file has a line for each part:
+ * alone, page by page, which the last line says. With an "e" and a process's number the host ends that process,
+ * as the host's user may, and nothing in the kernel is told. Read, the file has a line for each part:
  *
  *   0: commits 12 of 60 blocks 9000 us, disk: write 70 of 300 KiB 4000 us (300), files: open 3 60 us (30)
  *
@@ -38,7 +39,10 @@
 #include <linux/init.h>
 #include <linux/jbd2.h>
 #include <linux/ktime.h>
+#include <linux/kstrtox.h>
 #include <linux/proc_fs.h>
+#include <linux/sched/mm.h>
+#include <linux/sched/task.h>
 #include <linux/scatterlist.h>
 #include <linux/seq_file.h>
 #include <linux/uaccess.h>
@@ -65,7 +69,7 @@ static const char *const memory[MEMORY] = {
 
 static const char *const ways[WAYS] = {
 	[WAY_READ] = "wanted", [WAY_BROUGHT] = "fetched", [WAY_ELSEWHERE] = "elsewhere", [WAY_ABSENT] = "absent",
-	[WAY_AROUND] = "around",
+	[WAY_AROUND] = "around", [WAY_AGAIN] = "again",
 };
 
 enum { LEFT, HANDLED, ASKED, PROGRAM };
@@ -123,6 +127,10 @@ static u64 faulted_since;
 /* It runs, since then, though the kernel had the processor in between. */
 static bool runs;
 static u64 runs_since;
+
+/* The space whose process the host ended for a test, or 0, and what the host said of its queue then. */
+static unsigned long ended;
+static unsigned long ended_free;
 
 bool data_test_keeps(void)
 {
@@ -282,6 +290,40 @@ static void count_rested(unsigned long at, unsigned long length)
 static void count_settled(unsigned long space)
 {
 	COUNTED_MEMORY(SETTLED, 0, real->space_settle(space));
+}
+
+/* The kernel lets go of one that the host has ended already as well. The host said then what becomes of its queue. */
+static unsigned long count_ends(unsigned long space, unsigned long shared)
+{
+	unsigned long was = READ_ONCE(ended_free), free = real->space_close(space, shared);
+
+	return space && cmpxchg(&ended, space, 0) == space ? was : free;
+}
+
+/*
+ * The host ends the process of the task `number`. What is in that process's memory is not brought first, and no
+ * file system or anything else is told: that is all the kernel knows of one that the host's user ended.
+ */
+static int end_process(pid_t number)
+{
+	struct task_struct *task = find_get_task_by_vpid(number);
+	struct mm_struct *mm = task ? get_task_mm(task) : NULL;
+	unsigned long space;
+	int error = -ESRCH;
+
+	if (task)
+		put_task_struct(task);
+	if (!mm)
+		return error;
+	space = mm->context.space;
+	error = -EBUSY;
+	/* One at a time. The kernel cannot let go of it itself for as long as this has its memory. */
+	if (space && !cmpxchg(&ended, 0, space)) {
+		WRITE_ONCE(ended_free, real->space_close(space, 0));
+		error = 0;
+	}
+	mmput(mm);
+	return error;
 }
 
 static void commit_begins(void *data, journal_t *journal, transaction_t *commit)
@@ -467,6 +509,11 @@ static ssize_t calls_write(struct file *file, const char __user *from, size_t le
 		return -EFAULT;
 	if (digit == 'c')
 		return cipher_measure() ?: length;
+	if (digit == 'e') {
+		int number, error = kstrtoint_from_user(from + 1, length - 1, 10, &number);
+
+		return error ?: end_process(number) ?: length;
+	}
 	WRITE_ONCE(full, digit == 'n');
 	WRITE_ONCE(few, digit == 'm');
 	WRITE_ONCE(keeps, digit == 'k');
@@ -514,6 +561,7 @@ static int __init calls_init(void)
 	counter.page_bring = count_brought;
 	counter.page_rest = count_rested;
 	counter.space_settle = count_settled;
+	counter.space_close = count_ends;
 	counter.guest_run = count_run;
 	/* Another processor may read it from here on. */
 	smp_store_release(&hosted_host, &counter);

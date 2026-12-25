@@ -1204,33 +1204,131 @@ static struct page *data_bounce(unsigned int *order, size_t length)
 	return alloc_page(GFP_KERNEL);
 }
 
-/* The bytes of a page of the file's cache, wherever they are, without moving them. */
-static void data_folio_bytes(struct folio *folio, void *to)
+/*
+ * The bytes of a page of the file's cache, wherever they are, without moving them. False when they are lost
+ * (hosted_page_lost()): the page is in the cache as it was, but nobody has what it holds.
+ */
+static bool data_folio_bytes(struct folio *folio, void *to)
 {
 	void *at = folio_address(folio);
 
 	if (hosted_host->page_owners && hosted_page_elsewhere(at) &&
 	    hosted_host->page_reach(__pa(at), to, PAGE_SIZE, 0))
-		return;
+		return true;
 	hosted_page_here(at);
+	if (hosted_page_lost(at))
+		return false;
 	memcpy(to, at, PAGE_SIZE);
 	/* One that waits for more is the kernel's alone, which is not done with it. */
 	if (!folio_test_private(folio))
 		hosted_page_rest(at);
+	return true;
 }
 
-/* Writes bytes to a page of the file's cache, wherever it is, without moving it. */
+/* Writes bytes to a page of the file's cache, which is locked and in the kernel's memory (data_here()). */
 static void data_folio_put(struct folio *folio, size_t offset, const void *from, size_t length)
 {
 	void *at = folio_address(folio);
 
-	if (hosted_host->page_owners && hosted_page_elsewhere(at) &&
-	    hosted_host->page_reach(__pa(at) + offset, (void *)from, length, 1))
-		return;
-	hosted_page_here(at);
 	memcpy(at + offset, from, length);
 	if (!folio_test_private(folio))
 		hosted_page_rest(at);
+}
+
+/* -------- pages that went with the program that had them -------- */
+
+/*
+ * The first program that maps a page has it in its own memory (data_place()), and the host or its user can end
+ * that program at any time, before the kernel hears of it. The page is still in the cache then, and whoever
+ * wants it next, another program that maps it or the kernel, finds that nobody has its bytes. The host's file
+ * has them, so they are read from there again.
+ *
+ * That holds for a page that was not written since it was read. What is written there is nowhere else until it
+ * is in the host's file, so a page is in the kernel's memory from before it is written: as a program is about
+ * to write it in memory (data_page_mkwrite()), and as somebody writes a part of it (data_write_range()). It
+ * stays there until it leaves the cache.
+ */
+
+/* Reads the page of the host's file that `folio`, whose bytes are lost, is to hold into `to`. */
+static int data_lost_read(struct folio *folio, struct address_space *mapping, struct page *to)
+{
+	struct inode *inode = mapping->host;
+	struct data_inode *di = DI(inode);
+	long host;
+
+	/* It would be older than what was written. There is no such page: whoever wants it is told rather. */
+	if (folio_test_dirty(folio) || folio_test_writeback(folio))
+		return -EIO;
+	mutex_lock(&di->host_lock);
+	host = data_host(inode, false);
+	mutex_unlock(&di->host_lock);
+	return host < 0 ? host : data_read_pages(inode, host, folio->index, to, 1, true);
+}
+
+/* Has `folio`, which is locked, hold its bytes again if they are lost. One that left the file is nobody's. */
+static int data_refill(struct folio *folio)
+{
+	void *at = folio_address(folio);
+	int err;
+
+	if (!folio->mapping || !hosted_page_lost(at))
+		return 0;
+	/* The page has memory of the kernel's behind it after this. */
+	hosted_page_here(at);
+	err = data_lost_read(folio, folio->mapping, folio_page(folio, 0));
+	if (err)
+		return err;
+	data_test_way(WAY_AGAIN);
+	hosted_page_found(at);
+	hosted_page_rest(at);
+	return 0;
+}
+
+/* The same for one that the caller holds and has not locked. */
+static int data_found(struct folio *folio)
+{
+	int err;
+
+	if (!hosted_page_lost(folio_address(folio)))
+		return 0;
+	folio_lock(folio);
+	err = data_refill(folio);
+	folio_unlock(folio);
+	return err;
+}
+
+/* Has `folio`, which is locked, be in the kernel's memory for good, with its bytes. */
+static int data_here(struct folio *folio)
+{
+	hosted_page_here(folio_address(folio));
+	return data_refill(folio);
+}
+
+int hosted_data_again(const void *page)
+{
+	return hosted_page_lost(page) ? data_found(virt_to_folio(page)) : 0;
+}
+
+/*
+ * The caller may have the page locked, so it stays as it is. Somebody may fill it again meanwhile, and write
+ * to it then: the file is no older than the page for as long as the page is lost.
+ */
+int hosted_data_copy(void *to, const void *page)
+{
+	struct folio *folio = virt_to_folio(page);
+	struct address_space *mapping = folio_mapping(folio);
+	int err;
+
+	/* It left the file, and every program's memory before. Who copies it finds that, and has no use for it. */
+	if (!mapping) {
+		clear_page(to);
+		return 0;
+	}
+	err = data_lost_read(folio, mapping, virt_to_page(to));
+	if (hosted_page_lost(page))
+		return err;
+	memcpy(to, page, PAGE_SIZE);
+	return 0;
 }
 
 /* -------- pages that wait for the rest of what is written there -------- */
@@ -1385,14 +1483,21 @@ static ssize_t data_read_iter(struct kiocb *iocb, struct iov_iter *to)
 			if (IS_ERR(folio))
 				continue;
 			if (folio_test_uptodate(folio)) {
-				data_folio_bytes(folio, page_address(pages + i));
-				cached[i] = true;
+				cached[i] = data_folio_bytes(folio, page_address(pages + i));
+				if (!cached[i]) {
+					err = data_found(folio);
+					cached[i] = !err && data_folio_bytes(folio, page_address(pages + i));
+					if (!cached[i] && !err)
+						err = -EIO;
+				}
 			} else {
 				/* Read from the host's file while the cache still fills it. */
 				pr_info_ratelimited("hosted data: read of page %lu of file %lu (%pD) from the host's file while its cached page is not filled yet\n",
 						    first + i, inode->i_ino, file);
 			}
 			folio_put(folio);
+			if (err)
+				break;
 		}
 		for (i = 0; !err && i < count; i = run) {
 			for (run = i; run < count && !cached[run]; run++)
@@ -1855,6 +1960,12 @@ static int data_write_range(struct inode *inode, struct page *pages, loff_t pos,
 			way[i] = HERE;
 		else if (!folio && !filled)
 			way[i] = data && how & DATA_WAITS ? HERE : THROUGH;
+		if (folio && way[i] == HERE) {
+			/* What is written there is nowhere else until it goes to the host's file. */
+			err = data_here(folio);
+			if (err)
+				break;
+		}
 		if (way[i] == HERE && !(folio && folio_test_dirty(folio))) {
 			/* It goes to the host's file later, when nobody can be told that there is no room. */
 			err = checkpoint_take(FS(inode->i_sb)->checkpoint, inode->i_ino, at);
@@ -1874,7 +1985,7 @@ static int data_write_range(struct inode *inode, struct page *pages, loff_t pos,
 		if (way[i] == THROUGH && !through)
 			through = data_through(inode, host);
 		if (folio)
-			data_folio_bytes(folio, page_address(old));
+			err = data_folio_bytes(folio, page_address(old)) ? 0 : -EIO;
 		else if (!data || (at < size && (start || at + stop < size)))
 			err = data_read_pages(inode, way[i] == THROUGH ? through : host, first + i, old, 1,
 					      data);
@@ -2298,8 +2409,12 @@ again:
 			folio_unlock(folio);
 			hosted_page_here(folio_address(folio));
 			hosted_page_rest(folio_address(folio));
+			err = data_found(folio);
 			folio_put(folio);
-			goto again;
+			if (!err)
+				goto again;
+			ret = vmf_error(err);
+			goto out;
 		}
 		/* It goes to the host as any page that a program maps from here on, and is the program's. */
 		if (folio_test_private(folio)) {
@@ -2361,8 +2476,6 @@ static vm_fault_t data_page_mkwrite(struct vm_fault *vmf)
 		ret = VM_FAULT_NOPAGE;
 		goto out;
 	}
-	err = DATA_ASK(inode->i_sb, data_page_room(inode, file->private_data, pos, size));
-	data_copy_attr(inode);
 	/*
 	 * What is written to the page is nowhere else until it goes to the host's file, and the
 	 * host may end the program's process before: it is written in memory the kernel has too.
@@ -2371,7 +2484,14 @@ static vm_fault_t data_page_mkwrite(struct vm_fault *vmf)
 	if (hosted_page_elsewhere(folio_address(folio))) {
 		hosted_page_here(folio_address(folio));
 		hosted_page_rest(folio_address(folio));
+		err = data_found(folio);
+		if (err) {
+			ret = vmf_error(err);
+			goto out;
+		}
 	}
+	err = DATA_ASK(inode->i_sb, data_page_room(inode, file->private_data, pos, size));
+	data_copy_attr(inode);
 	folio_lock(folio);
 	if (folio->mapping != inode->i_mapping || folio_pos(folio) >= i_size_read(inode)) {
 		folio_unlock(folio);
@@ -2428,7 +2548,8 @@ static bool data_left(struct address_space *mapping, pgoff_t first, pgoff_t last
  * them, which may end next. The processors' lists of new pages hold a page that was read lately,
  * which would keep it in the cache with no program to be in the memory of: this processor's list
  * goes first, and the others' when a page is still there. One that somebody else holds, as a
- * transfer that is under way does, has to stay, and is brought out of the program's memory.
+ * transfer that is under way does, has to stay, and is brought out of the program's memory. When
+ * the program's process is gone by then, whoever wants the page next has it read again.
  */
 static void data_vma_close(struct vm_area_struct *vma)
 {
@@ -2574,11 +2695,13 @@ static int data_writepages_once(struct address_space *mapping, struct writeback_
 		}
 		folio_start_writeback(folio);
 		folio_unlock(folio);
-		data_folio_bytes(folio, page_address(bytes));
+		/* A page that was written is in the kernel's memory. Zeros are not written for one that is not. */
+		error = data_folio_bytes(folio, page_address(bytes)) ? 0 : -EIO;
 		if (size - pos < PAGE_SIZE)
 			memset(page_address(bytes) + (size - pos), 0, PAGE_SIZE - (size - pos));
 		/* One that was written to since is kept now, in the room it took then. */
-		error = checkpoint_gather(FS(inode->i_sb)->checkpoint, inode->i_ino, host, pos,
+		error = error ?:
+			checkpoint_gather(FS(inode->i_sb)->checkpoint, inode->i_ino, host, pos,
 					  PAGE_SIZE, true) ?:
 			data_write_pages(inode, into, pos, bytes, 1);
 		/*

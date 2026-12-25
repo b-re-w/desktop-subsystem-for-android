@@ -205,6 +205,23 @@ bool hosted_page_elsewhere_for(const void *page, struct mm_struct *mm)
 	return space && (!mm->context.space || space != mm->context.space - 1);
 }
 
+bool hosted_page_lost(const void *page)
+{
+	return space_of(__pa(page)) == HOSTED_PAGE_LOST;
+}
+
+void hosted_page_found(const void *page)
+{
+	struct hosted_owner *owner;
+
+	rcu_read_lock();
+	owner = owner_of(__pa(page));
+	/* Whoever sees it finds the bytes in the page. */
+	if (owner)
+		cmpxchg_release(&owner->space, HOSTED_PAGE_LOST, 0);
+	rcu_read_unlock();
+}
+
 /* Whether the host has memory behind the part of the kernel's that the page at `at` is in. */
 static bool part_ready(unsigned long at)
 {
@@ -237,6 +254,9 @@ bool hosted_page_bring(const void *page)
 	if (!part_ready(at) && !hosted_commit(at, PAGE_SIZE))
 		return false;
 	hosted_host->page_bring(at, current->thread.guest);
+	/* What a program had for itself is nowhere else, and is zeros from here on. */
+	if (hosted_page_lost(page) && !hosted_data_page(page))
+		hosted_page_found(page);
 	return true;
 }
 
@@ -259,9 +279,13 @@ void hosted_page_rest(const void *page)
 		hosted_host->page_rest(__pa(page) & PAGE_MASK, PAGE_SIZE);
 }
 
+/* The kernel takes hold of a page of a program's, to read or write it by its own address. */
 void flush_anon_page(struct vm_area_struct *vma, struct page *page, unsigned long address)
 {
 	hosted_page_here(page_to_virt(page));
+	/* Nobody asks whether this worked: the caller is told as when it touches such a page. */
+	if (hosted_data_again(page_to_virt(page)))
+		force_sig(SIGBUS);
 }
 
 /*
@@ -590,7 +614,10 @@ void hosted_copy_page(void *to, const void *from)
 	    hosted_host->page_copy(__pa(to), __pa(from), 0))
 		return;
 	hosted_page_here(from);
-	memcpy(to, from, PAGE_SIZE);
+	if (hosted_page_lost(from))
+		hosted_copy_user_page(to, from);
+	else
+		memcpy(to, from, PAGE_SIZE);
 }
 
 /*

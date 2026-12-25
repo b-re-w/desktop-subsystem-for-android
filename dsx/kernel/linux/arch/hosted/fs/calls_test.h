@@ -19,9 +19,10 @@ bool data_test_keeps(void);
 /*
  * What came of a fault in a file of /data that a program mapped: its page was read, or was in the cache and
  * had to be brought first; and before that of the look at the pages around it: one was in another's memory, so
- * that none was mapped, or the page of the fault was not there, or it was mapped with those around it.
+ * that none was mapped, or the page of the fault was not there, or it was mapped with those around it. And with no
+ * fault as well: a page whose bytes went with the program that had them was read again.
  */
-enum data_way { WAY_READ, WAY_BROUGHT, WAY_ELSEWHERE, WAY_ABSENT, WAY_AROUND, WAYS };
+enum data_way { WAY_READ, WAY_BROUGHT, WAY_ELSEWHERE, WAY_ABSENT, WAY_AROUND, WAY_AGAIN, WAYS };
 void data_test_ways(enum data_way way);
 
 static inline void data_test_way(enum data_way way)

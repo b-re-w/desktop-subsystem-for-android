@@ -75,8 +75,9 @@ pub trait Spaces: Sync {
     fn free_owners(&self, at: u64, len: u64);
 
     /// The kernel is about to touch what is in the page at `at` of its memory. When this
-    /// returns, the bytes are there, and they stay there. `thread` waits for the kernel just now
-    /// and no other processor runs it, so the host may have it do what is to be done.
+    /// returns, the bytes are there, and they stay there, or the page's entry says that they are
+    /// lost ([`Owner::Lost`]) and the page holds zeros. `thread` waits for the kernel just now and
+    /// no other processor runs it, so the host may have it do what is to be done.
     fn bring(&self, _at: u64, _thread: Option<u64>) {}
 
     /// Reads (`write` false) or writes `len` bytes at `bytes` from byte `at` of the kernel's

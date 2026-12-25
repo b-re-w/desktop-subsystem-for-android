@@ -2622,8 +2622,11 @@ static word faults(void)
 /*
  * nfr4_a_mapped_file_is_there_with_a_fault_for_many_pages: `pages` pages in memory, of `file` or of nothing, each
  * touched once in order, as a program reads the files it maps when it starts. Says what each asks of the
- * kernel and of the host, which is to show the program each page once, and with `together` many at once.
+ * kernel and of the host, which is to show the program each page once, and with `together` many at once. With
+ * BY_ANOTHER another program has the pages in its own memory: each is brought from there as it is touched, with a fault
+ * for it alone. That is once for a page, whoever maps it after that.
  */
+#define BY_ANOTHER 2
 static void touch(long calls, const char *what, long file, word pages, int together)
 {
 	static const char *const said[TOUCHES] = {
@@ -2666,6 +2669,8 @@ static void touch(long calls, const char *what, long file, word pages, int toget
 	if (file < 0)
 		return;
 	CHECK(sum);
+	if (together == BY_ANOTHER)
+		return;
 	/* One for the first page of 32 and one for each 16, which may lie across the 16 that are read together. */
 	CHECK(after[FAULTS] - before[FAULTS] <= pages / 8 + 4);
 	CHECK(after[BRINGS] == before[BRINGS]);
@@ -2703,9 +2708,25 @@ static void say_asked(long calls)
  */
 static void run_touched(long calls, long locked)
 {
-	long file;
+	long file, second;
+	char *first;
+	word at;
+	int status = 0;
 
 	touch(calls, "an encrypted file of /data", locked, CIPHER_PAGES, 1);
+	/* As a library or a dex file of /data is, that several programs map. */
+	first = (char *)MUST(call(MMAP, 0, CIPHER_PAGES * PAGE, 1, 2, locked, 0));
+	for (at = 0; at < CIPHER_PAGES * PAGE; at += PAGE)
+		(void)*(volatile char *)(first + at);
+	second = MUST(call(CLONE, SIGCHLD, 0, 0, 0, 0, 0));
+	if (!second) {
+		touch(calls, "a file of /data that another program has in its memory", locked, CIPHER_PAGES,
+		      BY_ANOTHER);
+		touch(calls, "the same file once more", locked, CIPHER_PAGES, 1);
+		leave(ANSWER);
+	}
+	CHECK(call(WAIT, second, (long)&status, 0, 0, 0, 0) == second && status == ANSWER << 8);
+	MUST(call(MUNMAP, (long)first, CIPHER_PAGES * PAGE, 0, 0, 0, 0));
 	file = MUST(open_file(PLAIN_FILE, READ_WRITE | MADE | EMPTIED));
 	write_all(file, 0, CIPHER_PAGES * PAGE);
 	MUST(call(FSYNC, file, 0, 0, 0, 0, 0));
@@ -2797,6 +2818,188 @@ static void run_both(int code)
 	MUST(call(MUNMAP, (long)run, BOTH_PAGES * PAGE, 0, 0, 0, 0));
 	close_file(file);
 	MUST(remove(BOTH_FILE));
+}
+
+/* A file with what is_both() looks for, on the host's disk and in nobody's memory. */
+static long make_both(void)
+{
+	long file = MUST(open_file(BOTH_FILE, READ_WRITE | MADE | EMPTIED));
+	word at;
+
+	for (at = 0; at < BOTH_PAGES * PAGE; at++)
+		bytes[at] = before(MAPPED, at);
+	write_at(file, 0, BOTH_PAGES * PAGE);
+	MUST(call(FSYNC, file, 0, 0, 0, 0, 0));
+	return file;
+}
+
+/* A program's own page of what it maps privately. */
+#define OWN_PAGE 20UL
+
+/* Whether `pages` holds what the file was written with, but for the page OWN_PAGE, which is not looked at. */
+static int is_inherited(const char *pages)
+{
+	word at;
+
+	for (at = 0; at < BOTH_PAGES * PAGE; at++)
+		if (at / PAGE != OWN_PAGE && ((const volatile char *)pages)[at] != before(MAPPED, at))
+			return 0;
+	return 1;
+}
+
+/* How a program comes to pages of a file that went with another one. */
+enum { BY_READ, BY_SEND, BY_MAP, BY_PART, BY_PRIVATE_WRITE, BY_SHARED_WRITE, INHERITED, INHERITED_CALL, COMES };
+
+/* Where the first program's stack begins. */
+static word *stack_top;
+
+/*
+ * The child of the program that is ended, which has that one's pages of the file `file` in its tables, at
+ * `pages`. It touches them once `go` says that the other one is gone, and says so to `ready`.
+ */
+static void inherit(long file, char *pages, int go, int ready, int by_call)
+{
+	char word_of = 0;
+	volatile char *at = (char *)(((word)&word_of & ~(PAGE - 1)) - PAGE);
+	long copy;
+
+	/* Its stack is its own from here on. What it shares with the other one goes too, and is in no file. */
+	for (; at <= (volatile char *)stack_top; at += PAGE)
+		*at = *at;
+	CHECK(call(WRITE, ready, (long)&word_of, 1, 0, 0, 0) == 1);
+	CHECK(call(READ, go, (long)&word_of, 1, 0, 0, 0) == 1);
+	if (by_call) {
+		/* The kernel is the first that comes to them. */
+		copy = MUST(call(MEMFD, (long)"copy", 0, 0, 0, 0, 0));
+		CHECK(call(PWRITE, copy, (long)pages, OWN_PAGE * PAGE, 0, 0, 0) == (long)(OWN_PAGE * PAGE));
+		CHECK(call(PWRITE, copy, (long)(pages + (OWN_PAGE + 1) * PAGE), (BOTH_PAGES - OWN_PAGE - 1) * PAGE,
+			   (OWN_PAGE + 1) * PAGE, 0, 0) == (long)((BOTH_PAGES - OWN_PAGE - 1) * PAGE));
+		CHECK(is_inherited(map_both(copy, 1)));
+	}
+	CHECK(is_inherited(pages));
+	/* Nothing of /data is this one's when it says that it is done. */
+	MUST(call(MUNMAP, (long)pages, BOTH_PAGES * PAGE, 0, 0, 0, 0));
+	close_file(file);
+	CHECK(call(WRITE, ready, (long)&word_of, 1, 0, 0, 0) == 1);
+	leave(0);
+}
+
+/* Maps `file` and touches all of it, so that it is in this program's memory, and never comes back. */
+static void have_all(long file, int go, int ready, int how)
+{
+	char *pages = (char *)MUST(call(MMAP, 0, BOTH_PAGES * PAGE, 3, 2, file, 0));
+	int never[2];
+	char done = 0;
+
+	CHECK(is_both(pages, 0, 0));
+	if (how >= INHERITED) {
+		/* With a page of its own there, a child has what is in the tables. */
+		pages[OWN_PAGE * PAGE] = CHANGED;
+		if (!MUST(call(CLONE, SIGCHLD, 0, 0, 0, 0, 0)))
+			inherit(file, pages, go, ready, how == INHERITED_CALL);
+	}
+	MUST(call(PIPE, (long)never, 0, 0, 0, 0, 0));
+	CHECK(call(WRITE, ready, (long)&done, 1, 0, 0, 0) == 1);
+	for (;;)
+		call(READ, never[0], (long)&done, 1, 0, 0, 0);
+}
+
+/* Has the host end `process`. Nothing in the kernel is told: see calls_test.c. */
+static void end_on_host(long calls, long process)
+{
+	char what[24] = "e";
+	word length = 1;
+
+	put_number(what + 1, (word)process);
+	while (what[length])
+		length++;
+	CHECK(call(WRITE, calls, (long)what, (long)length, 0, 0, 0) == (long)length);
+}
+
+/*
+ * fr51_a_file_has_its_bytes_after_a_program_that_mapped_it_was_killed: a program has all pages of a file in its
+ * own memory, and the host ends its process before the kernel hears of it. Whoever comes to the file next, in
+ * whatever way, has its bytes, and not zeros.
+ */
+static void run_ended(void)
+{
+	static const char *const again[] = { "0: ", "faults:", " again ", 0 };
+	long calls = open_calls(), file, first, copy, sent;
+	word how, count, all;
+	int ready[2], go[2], status;
+	char *pages, done;
+
+	for (how = 0; how < COMES; how++) {
+		file = make_both();
+		MUST(call(PIPE, (long)ready, 0, 0, 0, 0, 0));
+		MUST(call(PIPE, (long)go, 0, 0, 0, 0, 0));
+		first = MUST(call(CLONE, SIGCHLD, 0, 0, 0, 0, 0));
+		if (!first)
+			have_all(file, go[0], ready[1], (int)how);
+		close_file(ready[1]);
+		CHECK(call(READ, ready[0], (long)&done, 1, 0, 0, 0) == 1);
+		if (how >= INHERITED)
+			CHECK(call(READ, ready[0], (long)&done, 1, 0, 0, 0) == 1);
+		tell_calls(calls, "0");
+		count = counted(calls, again);
+		end_on_host(calls, first);
+		switch (how) {
+		case BY_READ:
+			CHECK(call(PREAD, file, (long)bytes, BOTH_PAGES * PAGE, 0, 0, 0) ==
+			      (long)(BOTH_PAGES * PAGE));
+			CHECK(is_both(bytes, 0, 0));
+			break;
+		case BY_SEND:
+			copy = MUST(call(MEMFD, (long)"copy", 0, 0, 0, 0, 0));
+			CHECK(call(LSEEK, file, 0, 0, 0, 0, 0) == 0);
+			for (all = 0; all < BOTH_PAGES * PAGE; all += (word)sent) {
+				sent = call(SENDFILE, copy, file, 0, (long)(BOTH_PAGES * PAGE - all), 0, 0);
+				CHECK(sent > 0);
+			}
+			pages = (char *)map_both(copy, 1);
+			CHECK(is_both(pages, 0, 0));
+			MUST(call(MUNMAP, (long)pages, BOTH_PAGES * PAGE, 0, 0, 0, 0));
+			close_file(copy);
+			break;
+		case BY_PART:
+			bytes[0] = CHANGED;
+			write_at(file, BOTH_BY_OTHER, 1);
+			break;
+		case BY_MAP:
+		case BY_PRIVATE_WRITE:
+		case BY_SHARED_WRITE:
+			pages = (char *)MUST(call(MMAP, 0, BOTH_PAGES * PAGE, 3, how == BY_SHARED_WRITE ? 1 : 2,
+						  file, 0));
+			if (how != BY_MAP)
+				pages[BOTH_BY_OTHER] = CHANGED;
+			CHECK(is_both(pages, how != BY_MAP, 0));
+			MUST(call(MUNMAP, (long)pages, BOTH_PAGES * PAGE, 0, 0, 0, 0));
+			break;
+		default:
+			CHECK(call(WRITE, go[1], (long)&done, 1, 0, 0, 0) == 1);
+			CHECK(call(READ, ready[0], (long)&done, 1, 0, 0, 0) == 1);
+		}
+		/* What was written is there, with what was beside it. */
+		MUST(call(FSYNC, file, 0, 0, 0, 0, 0));
+		CHECK(call(PREAD, file, (long)bytes, BOTH_PAGES * PAGE, 0, 0, 0) == (long)(BOTH_PAGES * PAGE));
+		CHECK(is_both(bytes, how == BY_PART || how == BY_SHARED_WRITE, 0));
+		tell_calls(calls, "-");
+		count = counted(calls, again) - count;
+		say_number("init: a program that mapped a file of /data was ended by the host, way ", how);
+		say_number(" to its pages, read again: ", count);
+		say("\n");
+		/* It had them, and nobody else did. */
+		CHECK(count >= BOTH_PAGES - 1);
+		MUST(call(KILL, first, SIGKILL, 0, 0, 0, 0));
+		CHECK(call(WAIT, first, (long)&status, 0, 0, 0, 0) == first);
+		close_file(ready[0]);
+		close_file(go[0]);
+		close_file(go[1]);
+		close_file(file);
+		MUST(remove(BOTH_FILE));
+	}
+	close_file(calls);
+	say("init: a file of /data has its bytes after the host ended a program that mapped it\n");
 }
 
 /*
@@ -3106,6 +3309,7 @@ void begin(word *start)
 	word of;
 	int has;
 
+	stack_top = start;
 	/* How many words it was given, and the second of them. */
 	if (start[0] > 1 && *(const char *)start[2] == 'k')
 		leave_unwritten();
@@ -3129,6 +3333,7 @@ void begin(word *start)
 	run_parts();
 	run_both(0);
 	run_both(1);
+	run_ended();
 	say("init: two programs that map a file of /data have the same bytes\n");
 	run_cipher();
 	MUST(call(MKNODAT, AT_CWD, (long)"/cp-disk", DISK, DATA_DISK, 0, 0));

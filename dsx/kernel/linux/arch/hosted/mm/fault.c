@@ -18,7 +18,7 @@ int hosted_user_fault(unsigned long address, unsigned int access, bool own)
 	struct vm_area_struct *vma;
 	bool unused, attached, told;
 	vm_fault_t fault;
-	int error = -EFAULT;
+	int error = -EFAULT, again;
 
 	if (!mm || faulthandler_disabled())
 		return -EFAULT;
@@ -91,8 +91,17 @@ int hosted_user_fault(unsigned long address, unsigned int access, bool own)
 			       !hosted_space_given(vma, address)))
 			hosted_space_around(vma, address,
 					    told && hosted_page_attached(mm, address, access));
+		/*
+		 * A page that the tables held may be one whose bytes went with another process, as with
+		 * the one this was forked from. The host shows it to nobody before it is read again.
+		 */
+		again = unused || attached ? hosted_page_again(address) : 0;
+		if (again > 0)
+			hosted_space_sync(mm, address & PAGE_MASK, (address & PAGE_MASK) + PAGE_SIZE);
 		hosted_space_check_back(vma, address);
 		mmap_read_unlock(mm);
+		if (again < 0)
+			return again == -ENOMEM ? again : -EIO;
 		/*
 		 * A page that was attached already is touched in vain when another thread had
 		 * it attached just now, and also when the host cannot read it: it is a file's,

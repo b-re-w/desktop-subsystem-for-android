@@ -2,6 +2,7 @@
 #ifndef _ASM_HOSTED_OWN_H
 #define _ASM_HOSTED_OWN_H
 
+#include <linux/errno.h>
 #include <linux/types.h>
 
 /* Whether the bytes of the page at `page` are in a process's memory: see mm/own.c. */
@@ -9,6 +10,17 @@ bool hosted_page_elsewhere(const void *page);
 
 /* hosted_page_here() from where nothing may sleep: false when the host has no memory for it. */
 bool hosted_page_bring(const void *page);
+
+/*
+ * Whether the bytes of the page at `page` went with the process that had them, which the host or its
+ * user can end at any time, and nobody has filled the page again. That is only so of a page of a file
+ * of hosted_data, whose bytes are in the host's file as well: hosted_data_again() has them back.
+ * Until then hosted_page_elsewhere() says that the page is not the kernel's, and what is in it is
+ * nothing the file holds, also after hosted_page_here().
+ */
+bool hosted_page_lost(const void *page);
+/* The page at `page` holds what it is to hold again. */
+void hosted_page_found(const void *page);
 
 struct mm_struct;
 struct page;
@@ -29,10 +41,25 @@ unsigned long hosted_owners_there(void);
  * file of hosted_data (fs/data.c): what is in it is for the processes that map it alone.
  */
 bool hosted_data_page(const void *page);
+/*
+ * Reads the page at `page`, which the caller holds and has not locked, from the host's file when
+ * its bytes are lost. May sleep. 0 when they are there, or when the page left the file.
+ */
+int hosted_data_again(const void *page);
+/* Puts them into the page at `to` instead. The caller may have the page at `page` locked. */
+int hosted_data_copy(void *to, const void *page);
 #else
 static inline bool hosted_data_page(const void *page)
 {
 	return false;
+}
+static inline int hosted_data_again(const void *page)
+{
+	return 0;
+}
+static inline int hosted_data_copy(void *to, const void *page)
+{
+	return -EIO;
 }
 #endif
 
