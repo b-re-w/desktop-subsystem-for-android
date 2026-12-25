@@ -65,7 +65,7 @@ use dsx_syscall::{Channel, Frame, Reply, Request};
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{mpsc, Arc, Mutex, MutexGuard, OnceLock, TryLockError, Weak};
+use std::sync::{mpsc, Arc, Condvar, Mutex, MutexGuard, OnceLock, TryLockError, Weak};
 use std::time::Duration;
 
 /// EOPNOTSUPP negated: what a call the host does not make returns.
@@ -147,6 +147,10 @@ pub trait Host: Send + Sync + 'static {
     /// Whether the guest's processes say which pages of files and of the pool they hold
     /// ([`Process::held`]): so on a host that does not count such pages by itself.
     const TELLS_HELD: bool = false;
+
+    /// Whether the host changes no length of a file for as long as a process is there that has it
+    /// mapped. One that is told to end is there until the host has taken its memory apart.
+    const HOLDS_FILES_TO_ITS_END: bool = false;
 
     /// The pages of `pool`, and of the files shown in it, that this process itself holds, where the
     /// guest's processes say theirs.
@@ -1069,6 +1073,43 @@ struct Queues {
     told: OnceLock<Box<dyn Fn() + Send + Sync>>,
 }
 
+/// Whether a process has ended, for whoever waits for that.
+#[derive(Default)]
+struct End {
+    over: Mutex<bool>,
+    told: Condvar,
+}
+
+/// What a process keeps until it has ended ([`Process::keep`]).
+struct UntilTheEnd(Arc<End>);
+
+impl Drop for UntilTheEnd {
+    fn drop(&mut self) {
+        *locked(&self.0.over) = true;
+        self.0.told.notify_all();
+    }
+}
+
+impl End {
+    /// The end of `guest`, which the host says.
+    fn of(guest: &impl Process) -> Arc<Self> {
+        let end = Arc::<Self>::default();
+        guest.keep(Box::new(UntilTheEnd(end.clone())));
+        end
+    }
+
+    fn is_over(&self) -> bool {
+        *locked(&self.over)
+    }
+
+    fn wait(&self) {
+        let mut over = locked(&self.over);
+        while !*over {
+            over = (self.told.wait(over)).unwrap_or_else(|held| held.into_inner());
+        }
+    }
+}
+
 /// The queue at `at`, for as long as its space is there or a process may read and write it.
 struct QueueHeld {
     at: u64,
@@ -1139,6 +1180,9 @@ struct Held<H: Host> {
     made: u64,
     /// The processes whose space is closed and that somebody waited for then.
     closed: Vec<Weak<H::Process>>,
+    /// The processes whose space is closed and that may not have ended, with the files they were
+    /// given, by the handles here ([`Host::HOLDS_FILES_TO_ITS_END`]).
+    ending: Vec<(Arc<End>, BTreeSet<u32>)>,
 }
 
 impl<H: Host> Default for Held<H> {
@@ -1148,6 +1192,7 @@ impl<H: Host> Default for Held<H> {
             threads: BTreeMap::new(),
             made: 0,
             closed: Vec::new(),
+            ending: Vec::new(),
         }
     }
 }
@@ -2123,6 +2168,23 @@ impl<H: Host> Guests<H> {
                 self.zero(at);
             }
             owners.set(at, if lost { Owner::Lost } else { Owner::Kernel });
+        }
+    }
+
+    /// Returns once `guest` does not hold the file it calls `theirs`, whose pages the kernel took
+    /// from it: it did not apply that in the space it was found in. It went on with another program
+    /// since, and applies it there, or it ends.
+    fn let_go_or_end(&self, guest: &Arc<H::Process>, theirs: u32) {
+        let spaces: Vec<(u64, Arc<Mutex<Space<H>>>)> = (self.held().spaces.iter())
+            .map(|(&number, space)| (number, space.clone()))
+            .collect();
+        let now = spaces.into_iter().find(|(_, space)| {
+            (locked(space).guest.as_ref()).is_some_and(|its| Arc::ptr_eq(its, guest))
+        });
+        if now.is_some_and(|(space, _)| self.applied(space)) {
+            guest.take_file(theirs);
+        } else {
+            End::of(&**guest).wait();
         }
     }
 
@@ -3434,10 +3496,19 @@ impl<H: Host> Spaces for Guests<H> {
             );
             self.bring_pages(owners, &pages, None);
         }
+        let ending = (self.space(space)).and_then(|its| {
+            let its = locked(&its);
+            let guest = (its.guest.as_ref())
+                .filter(|_| H::HOLDS_FILES_TO_ITS_END && !its.files.is_empty())?;
+            Some((End::of(&**guest), its.files.keys().copied().collect()))
+        });
         // The process ends when the last hold on it goes: its threads' and this one. That is
         // after the others can go on.
         let gone = {
             let mut held = self.held();
+            // Together with the space's going: whoever lets go of a file finds one or the other.
+            held.ending.retain(|(end, _)| !end.is_over());
+            held.ending.extend(ending);
             let (gone, left) = (std::mem::take(&mut held.threads).into_iter())
                 .partition::<BTreeMap<_, _>, _>(|(_, (whose, _))| *whose == space);
             held.threads = left;
@@ -3645,9 +3716,16 @@ impl<H: Host> Spaces for Guests<H> {
     }
 
     fn forget_file(&self, file: u32) {
-        let spaces: Vec<(u64, Arc<Mutex<Space<H>>>)> = (self.held().spaces.iter())
-            .map(|(&number, space)| (number, space.clone()))
-            .collect();
+        let (spaces, ending) = {
+            let mut held = self.held();
+            let ending: Vec<Arc<End>> = (held.ending.iter_mut())
+                .filter_map(|(end, files)| files.remove(&file).then(|| end.clone()))
+                .collect();
+            let spaces: Vec<(u64, Arc<Mutex<Space<H>>>)> = (held.spaces.iter())
+                .map(|(&number, space)| (number, space.clone()))
+                .collect();
+            (spaces, ending)
+        };
         let had: Vec<(u64, Arc<H::Process>, u32)> = (spaces.into_iter())
             .filter_map(|(number, space)| {
                 let mut space = locked(&space);
@@ -3658,9 +3736,14 @@ impl<H: Host> Spaces for Guests<H> {
         for (space, guest, theirs) in had {
             // Also a process none of whose threads runs holds the file until it has applied the
             // changes that took the pages away.
-            self.applied(space);
-            guest.take_file(theirs);
+            if self.applied(space) {
+                guest.take_file(theirs);
+            } else if H::HOLDS_FILES_TO_ITS_END {
+                self.let_go_or_end(&guest, theirs);
+            }
         }
+        // They were told to end before, and have the file mapped until the host is through with that.
+        ending.iter().for_each(|end| end.wait());
     }
 
     fn pass(&self, from: u64, to: u64, thread: u64) {
@@ -4575,6 +4658,8 @@ mod tests {
         at_once: Arc<Mutex<(u64, u64)>>,
         /// How long each of its threads ran.
         ran: AtomicU64,
+        /// What it keeps until it has ended. `None` for one that has.
+        keeps: Mutex<Option<Vec<Box<dyn Send + Sync>>>>,
     }
 
     impl Host for NoHost {
@@ -4591,6 +4676,8 @@ mod tests {
         }
 
         const TELLS_HELD: bool = true;
+
+        const HOLDS_FILES_TO_ITS_END: bool = true;
 
         fn held(_pool: &Pool) -> Vec<file::Held> {
             vec![part(1, 0, 0b1001), part(file::POOL, VIEW, 0b0110)]
@@ -4644,7 +4731,11 @@ mod tests {
             false
         }
 
-        fn keep(&self, _held: Box<dyn Send + Sync>) {}
+        fn keep(&self, held: Box<dyn Send + Sync>) {
+            if let Some(keeps) = &mut *locked(&self.keeps) {
+                keeps.push(held);
+            }
+        }
 
         fn host_id(&self) -> u32 {
             0
@@ -4807,6 +4898,42 @@ mod tests {
         assert_eq!(given(), [Level::Low]);
         guests.work(Speed::Usual);
         assert_eq!(given(), [Level::Usual]);
+    }
+
+    /// The host shortens no file that a process has mapped, and one that was told to end has its
+    /// files mapped until it has ended. Whoever is to shorten one hears of that end.
+    #[test]
+    fn fr51_a_file_is_let_go_of_once_a_process_that_was_told_to_end_has_ended() {
+        let guests: &'static _ = Box::leak(Box::new(Guests::with_host(NoHost)));
+        guests.begin(&Arc::new(Pool::create(4 * VIEW).unwrap()));
+        let guest = Arc::new(NoProcess {
+            keeps: Mutex::new(Some(Vec::new())),
+            ..NoProcess::default()
+        });
+        let number = guests.open(0, 1).unwrap();
+        {
+            let space = guests.space(number).unwrap();
+            let mut space = locked(&space);
+            space.files = [(1, 70), (2, 71)].into();
+            space.guest = Some(guest.clone());
+        }
+        guests.close(number, false);
+        // One that it never had is let go of at once.
+        guests.forget_file(3);
+
+        let (tell, told) = mpsc::channel();
+        std::thread::spawn(move || {
+            guests.forget_file(1);
+            tell.send(()).unwrap();
+        });
+        assert!(
+            told.recv_timeout(Duration::from_millis(50)).is_err(),
+            "the process has the file still"
+        );
+        drop(locked(&guest.keeps).take());
+        told.recv_timeout(Duration::from_secs(20)).unwrap();
+        // It has ended, so nobody waits for it again.
+        guests.forget_file(2);
     }
 
     /// Each process calls a file by a name of its own, and this process by another.
