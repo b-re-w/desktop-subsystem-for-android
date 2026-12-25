@@ -2318,6 +2318,7 @@ impl Session {
             host_memory_pending: false,
             device_ports: BTreeSet::new(),
             device_ports_pending: BTreeSet::new(),
+            file_server_pending: false,
             tasks_shown: None,
             tasks_shown_pending: false,
             graphics_waits: Vec::new(),
@@ -6296,6 +6297,9 @@ struct Worker {
     device_ports: BTreeSet<u32>,
     /// The device ports that started listening while the guest was frozen, told after the thaw.
     device_ports_pending: BTreeSet<u32>,
+    /// The host's file view waits for the server of the guest's files, and the guest could not be
+    /// told yet.
+    file_server_pending: bool,
     /// The tasks whose window is shown, as last recorded, once the window manager has said.
     tasks_shown: Option<Vec<i32>>,
     /// Set when they changed while the guest was frozen, so it is told after the thaw.
@@ -7927,6 +7931,7 @@ impl Worker {
                 port,
             }));
         }
+        self.ask_for_file_server();
         if std::mem::take(&mut self.tasks_shown_pending) {
             if let Some(task_ids) = self.tasks_shown.clone() {
                 self.send_body(Body::TasksShown(control::TasksShown { task_ids }));
@@ -8150,6 +8155,12 @@ impl Worker {
     /// Records a device port the host started listening on, and tells the guest's control
     /// daemon when it is connected. A frozen guest is told after the thaw.
     fn device_port_listening(&mut self, port: u32) {
+        if port == dsx_files::guest_view::SERVER_PORT {
+            // Said once for each time the server is waited for, so it is not recorded.
+            self.file_server_pending = true;
+            self.ask_for_file_server();
+            return;
+        }
         self.device_ports.insert(port);
         if self.state() == SessionState::Frozen {
             self.device_ports_pending.insert(port);
@@ -8159,6 +8170,21 @@ impl Worker {
         self.send_body(Body::DevicePortListening(control::DevicePortListening {
             port,
         }));
+    }
+
+    /// Has the guest start the server of its files if the host's file view waits for it. A frozen
+    /// guest is asked after the thaw, and one whose daemon is not connected when it is.
+    fn ask_for_file_server(&mut self) {
+        if !self.file_server_pending || self.state() == SessionState::Frozen {
+            return;
+        }
+        let body = Body::DevicePortListening(control::DevicePortListening {
+            port: dsx_files::guest_view::SERVER_PORT,
+        });
+        let frame = dsa_protocol::encode(&control::Envelope { body: Some(body) });
+        if let Some(Ok(())) = self.send_on_channel(&frame) {
+            self.file_server_pending = false;
+        }
     }
 
     /// Records whether the host is short of memory and tells a guest that can hear it.
@@ -9075,6 +9101,7 @@ impl Worker {
                 port,
             }));
         }
+        self.ask_for_file_server();
         // The slots of the memory this boot shares for print documents, which each print layout
         // is lent one of.
         let region = self.launcher.print_region();
