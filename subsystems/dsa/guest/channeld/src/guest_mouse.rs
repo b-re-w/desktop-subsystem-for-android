@@ -801,6 +801,9 @@ mod tests {
         let mut reports = Reports::default();
         android.take(reports.events(at(10, 10), 1, 0, 0));
         overrun(&mut android, &mut reports, 1);
+        // The reader finds it held: it asks the kernel for the state as it catches up. One that
+        // was released by then is lost with its press, as below.
+        android.read();
         android.take(reports.events(at(50, 60), 1, 0, 0));
         android.take(reports.events(at(50, 60), 0, 0, 0));
         android.read();
