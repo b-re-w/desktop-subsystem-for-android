@@ -2812,7 +2812,7 @@ fn page_reach(at: u64, bytes: *mut u8, length: u64, write: u64) -> u64 {
     ready(bytes, length);
     // SAFETY: the kernel passes `length` bytes of its own at `bytes`, for reading or writing as
     // `write` says.
-    u64::from(unsafe { spaces.own_bytes(at, bytes, length, write != 0) })
+    unsafe { spaces.own_run(at, bytes, length, write != 0) }
 }
 }
 

@@ -60,7 +60,7 @@ typedef unsigned int half;
 
 enum { READ = 0, WRITE = 1, MMAP = 9, MPROTECT = 10, MUNMAP = 11, GETPPID = 110, CLONE = 56,
        EXECVE = 59, EXIT = 60, WAIT4 = 61, FUTEX = 202, SETAFFINITY = 203, GETAFFINITY = 204,
-       CLOCK = 228, EXIT_ALL = 231, OPENAT = 257, GETPID = 39, KILL = 62, SIGACTION = 13,
+       SOCKETPAIR = 53, CLOCK = 228, EXIT_ALL = 231, OPENAT = 257, GETPID = 39, KILL = 62, SIGACTION = 13,
        PIPE = 293, GETRUSAGE = 98, MKNODAT = 259, UNLINKAT = 263, MKDIRAT = 258,
        PRLIMIT = 302, SETITIMER = 38, NANOSLEEP = 35, MOUNT = 165, UMOUNT = 166, CLOSE = 3,
        GETITIMER = 36, TIMES = 100, TIMER_CREATE = 222, TIMER_SETTIME = 223, TIMER_GETTIME = 224,
@@ -156,7 +156,7 @@ __asm__(
 
 enum { READ = 63, WRITE = 64, MMAP = 222, MPROTECT = 226, MUNMAP = 215, GETPPID = 173, CLONE = 220,
        EXECVE = 221, EXIT = 93, WAIT4 = 260, FUTEX = 98, SETAFFINITY = 122, GETAFFINITY = 123,
-       CLOCK = 113, EXIT_ALL = 94, OPENAT = 56, GETPID = 172, KILL = 129, SIGACTION = 134,
+       SOCKETPAIR = 199, CLOCK = 113, EXIT_ALL = 94, OPENAT = 56, GETPID = 172, KILL = 129, SIGACTION = 134,
        PIPE = 59, GETRUSAGE = 165, MKNODAT = 33, UNLINKAT = 35, MKDIRAT = 34,
        PRLIMIT = 261, SETITIMER = 103, NANOSLEEP = 101, MOUNT = 40, UMOUNT = 39, CLOSE = 57,
        GETITIMER = 102, TIMES = 153, TIMER_CREATE = 107, TIMER_SETTIME = 110, TIMER_GETTIME = 108,
@@ -970,6 +970,76 @@ static void check_neighbours(void)
 		say();
 		must(-1, "a page did not bring the ones around it");
 	}
+}
+
+/*
+ * A message of some pages, which the kernel copies in one go, is the same at the other end, whether
+ * its pages were there or not, and one that a child has too keeps for the child what it held. With a
+ * page gone in the middle the call fails, and the bytes before that page are there.
+ */
+#define MESSAGE 14000
+#define EFAULT 14
+static void check_copies(void)
+{
+	char *from = map(5, READ_WRITE), *to = map(5, READ_WRITE);
+	half pair[2], pipe[2], status = 0;
+	word at, turn_of;
+	char byte = 0;
+	long child;
+
+	/* AF_UNIX, SOCK_DGRAM */
+	must(call(SOCKETPAIR, 1, 2, 0, (long)pair, 0, 0), "socketpair");
+	from += 100;
+	to += 300;
+	for (turn_of = 0; turn_of < 3; turn_of++) {
+		for (at = 0; at < MESSAGE; at++)
+			from[at] = (char)(at / 7 + turn_of);
+		if (must(call(WRITE, pair[0], (long)from, MESSAGE, 0, 0, 0), "a message") != MESSAGE ||
+		    must(call(READ, pair[1], (long)to, MESSAGE, 0, 0, 0), "a message") != MESSAGE)
+			must(-1, "a message was cut short");
+		for (at = 0; at < MESSAGE; at++)
+			if (to[at] != (char)(at / 7 + turn_of))
+				must(-1, "a message of some pages came with other bytes");
+	}
+
+	must(call(PIPE, (long)pipe, 0, 0, 0, 0, 0), "pipe2");
+	child = must(call(CLONE, SIGCHLD, 0, 0, 0, 0, 0), "fork");
+	if (!child) {
+		must(call(READ, pipe[0], (long)&byte, 1, 0, 0, 0), "a byte of the maker's");
+		for (at = 0; at < MESSAGE; at++)
+			if (to[at] != (char)(at / 7 + 2))
+				leave(1);
+		leave(ANSWER);
+	}
+	for (at = 0; at < MESSAGE; at++)
+		from[at] = (char)(at / 5);
+	must(call(WRITE, pair[0], (long)from, MESSAGE, 0, 0, 0), "a message");
+	must(call(READ, pair[1], (long)to, MESSAGE, 0, 0, 0), "a message");
+	must(call(WRITE, pipe[1], (long)&byte, 1, 0, 0, 0), "a byte for the child");
+	must(call(WAIT4, child, (long)&status, 0, 0, 0, 0), "wait4");
+	ends_with(status, ANSWER << 8, "a child whose maker was sent a message into pages of both");
+	for (at = 0; at < MESSAGE; at++)
+		if (to[at] != (char)(at / 5))
+			must(-1, "a message into pages that a child had came with other bytes");
+
+	must(call(WRITE, pair[0], (long)from, MESSAGE, 0, 0, 0), "a message");
+	for (at = 0; at < 2 * PAGE - 300; at++)
+		to[at] = 0;
+	must(call(MUNMAP, (long)(to - 300 + 2 * PAGE), PAGE, 0, 0, 0, 0), "munmap");
+	if (call(READ, pair[1], (long)to, MESSAGE, 0, 0, 0) != -EFAULT)
+		must(-1, "a message went into a page that is not there");
+	for (at = 0; at < 2 * PAGE - 300; at++)
+		if (to[at] != (char)(at / 5))
+			must(-1, "the bytes before a page that is not there did not come");
+	must(call(MUNMAP, (long)(from - 100 + 2 * PAGE), PAGE, 0, 0, 0, 0), "munmap");
+	if (call(WRITE, pair[0], (long)from, MESSAGE, 0, 0, 0) != -EFAULT)
+		must(-1, "a message was sent out of a page that is not there");
+	for (at = 0; at < 2; at++) {
+		call(CLOSE, pair[at], 0, 0, 0, 0, 0);
+		call(CLOSE, pipe[at], 0, 0, 0, 0, 0);
+	}
+	must(call(MUNMAP, (long)(from - 100), 5 * PAGE, 0, 0, 0, 0), "munmap");
+	must(call(MUNMAP, (long)(to - 300), 5 * PAGE, 0, 0, 0, 0), "munmap");
 }
 
 /* The process's own time on a processor. */
@@ -1997,6 +2067,7 @@ void begin(word *start)
 	time_after_fork(512 / part);
 	check_shared();
 	check_neighbours();
+	check_copies();
 	check_short_runs();
 	/* The kernel's first program made this one, or a shell did. */
 	alone = call(GETPPID, 0, 0, 0, 0, 0, 0) == 1;

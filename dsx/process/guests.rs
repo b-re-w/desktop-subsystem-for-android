@@ -3037,6 +3037,59 @@ impl<H: Host> Spaces for Guests<H> {
         }
     }
 
+    unsafe fn own_run(&self, at: u64, bytes: *mut u8, len: u64, write: bool) -> u64 {
+        // SAFETY: the caller's contract, for a part of the bytes.
+        let part = |done: u64, len| unsafe {
+            self.own_bytes(at + done, bytes.add(done as usize), len, write)
+        };
+        let first = PAGE - at % PAGE;
+        // Where pages move, whoever has a change for the process waits while one is copied, and is
+        // not to wait for many.
+        if H::OWN_MOVES || len <= first {
+            let mut done = 0;
+            while done < len {
+                let now = (PAGE - (at + done) % PAGE).min(len - done);
+                if !part(done, now) {
+                    break;
+                }
+                done += now;
+            }
+            return done;
+        }
+        let Some(owners) = self.owners.get() else {
+            return 0;
+        };
+        let page = at - at % PAGE;
+        let _claim = self
+            .moves
+            .claim(page, (at + len).div_ceil(PAGE) * PAGE - page);
+        let Owner::Space { space, guest } = owners.of(page) else {
+            return 0;
+        };
+        let (Some(process), Some(place)) = (self.reachable(space), self.own_place(space, at))
+        else {
+            return 0;
+        };
+        let mut together = first;
+        while together < len
+            && matches!(owners.of(at + together), Owner::Space { space: whose, .. } if whose == space)
+            && self.own_place(space, at + together) == Some(place + together)
+        {
+            together += PAGE;
+        }
+        let together = together.min(len);
+        let done = if write {
+            // SAFETY: the caller's contract.
+            let bytes = unsafe { std::slice::from_raw_parts(bytes, together as usize) };
+            process.own_write(place, guest, bytes)
+        } else {
+            // SAFETY: the caller's contract.
+            let bytes = unsafe { std::slice::from_raw_parts_mut(bytes, together as usize) };
+            process.own_read(place, guest, bytes)
+        };
+        done.map_or(0, |()| together)
+    }
+
     fn own_copy(&self, to: u64, from: u64, thread: u64) -> bool {
         let Some((space, _)) = self.thread(thread) else {
             return false;
@@ -5036,6 +5089,30 @@ mod tests {
         }));
         assert_eq!(read_own(&guests, 5), 5);
         assert!(locked(&guest.meanwhile).is_none(), "the look between");
+    }
+
+    /// Many pages are asked for at once, and a change for the process comes between two of them: it
+    /// waits for one page at most, and each page is read as it is then.
+    #[test]
+    fn nfr4_a_change_comes_between_two_pages_that_are_read_at_once() {
+        let (guests, space, guest) = with_mover();
+        let (its, came) = (space.clone(), Arc::new(AtomicU64::new(0)));
+        let told = came.clone();
+        *locked(&guest.meanwhile) = Some(Box::new(move || {
+            told.store(1 + u64::from(its.try_lock().is_ok()), Ordering::SeqCst);
+        }));
+        let mut bytes = vec![0xEE; 3 * PAGE as usize];
+        // SAFETY: the bytes are this test's own.
+        let done = unsafe { guests.own_run(5 * PAGE, bytes.as_mut_ptr(), 3 * PAGE, false) };
+        assert_eq!(done, 2 * PAGE, "page 7 is not the process's");
+        assert_eq!(
+            came.load(Ordering::SeqCst),
+            1,
+            "nothing is queued as a page is read"
+        );
+        assert!(space.try_lock().is_ok());
+        let of = |page: usize| bytes[page * PAGE as usize];
+        assert_eq!([of(0), of(1), of(2)], [5, 6, 0xEE]);
     }
 
     /// Its count of what it applied is in memory it can write.

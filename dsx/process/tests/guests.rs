@@ -736,6 +736,57 @@ fn fr44_the_kernel_reads_and_writes_a_processs_own_page_where_it_is() {
     guest.guests.close(space, false);
 }
 
+/// Much that the kernel copies at once goes to pages that lie side by side in the process's memory. It
+/// ends with the last byte before a page that is not the process's, however many come after it, and the
+/// kernel is told how many bytes that were: the count a program's read returns is made of it.
+#[test]
+fn nfr4_the_kernel_copies_side_by_side_pages_of_a_process_up_to_one_that_is_not_its() {
+    const PAGES: u64 = 6;
+    const INTO: u64 = 100;
+    let Some(guest) = Adders::new() else { return };
+    let (space, _) = guest.process(0);
+    let owners = guest.guests.owners().unwrap();
+    // The page before the last stays the kernel's.
+    for page in (0..PAGES).filter(|page| *page != PAGES - 2) {
+        let at = PAGE_AT + page * PAGE;
+        assert!(owners.ready(at));
+        owners.set(at, Owner::New);
+        let access = Access::READ_WRITE;
+        (guest.guests).map(space, DATA_AT + page * PAGE, 1, at, access);
+    }
+    let len = PAGES * PAGE - 2 * INTO;
+    let there = (PAGES - 2) * PAGE - INTO;
+    let copy = |bytes: &mut [u8], write| {
+        let len = bytes.len() as u64;
+        // SAFETY: the bytes are the caller's own.
+        unsafe { (guest.guests).own_run(PAGE_AT + INTO, bytes.as_mut_ptr(), len, write) }
+    };
+    let written: Vec<u8> = (0..len).map(|at| (at / 7 % 251) as u8 + 1).collect();
+    assert_eq!(copy(&mut written.clone(), true), there);
+    let mut read = vec![0xEE; len as usize];
+    assert_eq!(copy(&mut read, false), there);
+    let there = there as usize;
+    assert!(read[..there] == written[..there], "other bytes came back");
+    assert!(read[there..].iter().all(|&byte| byte == 0xEE), "it went on");
+    // What ends inside a page is done to its last byte.
+    assert_eq!(copy(&mut read[..there - 9], false), there as u64 - 9);
+    let mut kernels = [0; 8];
+    (guest.pool.read(PAGE_AT + (PAGES - 2) * PAGE, &mut kernels)).unwrap();
+    assert_eq!(kernels, [0; 8], "a page of the kernel's was written");
+
+    // A page goes away: what is copied next ends before it.
+    guest.guests.unmap(space, DATA_AT + PAGE, 1);
+    guest.guests.drop_pages(PAGE_AT + PAGE, 1);
+    guest.guests.settle(space);
+    let done = copy(&mut read, false);
+    assert!(
+        done == PAGE - INTO || done == 0,
+        "{done} bytes of a page that is gone"
+    );
+    guest.guests.close(space, false);
+    assert_eq!(copy(&mut read, false), 0, "the process is gone");
+}
+
 /// A page the process has not touched yet is zeros where it will be, also for the kernel.
 #[test]
 fn fr44_the_kernel_reads_a_new_page_of_a_process_as_zeros() {
