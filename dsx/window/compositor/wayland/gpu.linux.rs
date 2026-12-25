@@ -14,32 +14,33 @@
 //! every [`BAND_PROBE_EVERY`] to take the app's top color when the app leaves the band empty,
 //! and a screenshot, which reads every row under the band once.
 
-use std::os::fd::{AsFd, OwnedFd};
+use std::os::fd::{AsFd, AsRawFd, OwnedFd};
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::compositor::caption::BandSample;
-use wayland_client::protocol::wl_buffer::WlBuffer;
+use wayland_client::protocol::wl_buffer::{self, WlBuffer};
 use wayland_client::protocol::wl_shm::Format;
 use wayland_client::protocol::wl_subcompositor::WlSubcompositor;
 use wayland_client::protocol::wl_subsurface::WlSubsurface;
 use wayland_client::protocol::wl_surface::WlSurface;
-use wayland_client::{delegate_noop, QueueHandle};
+use wayland_client::{delegate_noop, Connection, Dispatch, QueueHandle};
 use wayland_protocols::wp::linux_dmabuf::zv1::client::{
     zwp_linux_buffer_params_v1::{self, ZwpLinuxBufferParamsV1},
-    zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1,
+    zwp_linux_dmabuf_v1::{self, ZwpLinuxDmabufV1},
 };
 use wayland_protocols::wp::viewporter::client::{
     wp_viewport::WpViewport, wp_viewporter::WpViewporter,
 };
 
 use super::shm::{set_scale, ShmBuffer};
-use super::State;
+use super::{Event, State};
 use crate::compositor::dmabuf_read::{read_linear, DmabufReader, Imported, Rows};
 use crate::compositor::drawn_title_bar::rows_band_sample;
 use crate::compositor::task_frames::{
-    app_rows, band_probe_rows, Frame, GpuFrame, GpuImage, DRM_FORMAT_MOD_LINEAR,
+    app_rows, band_probe_rows, check_app_image, Frame, GpuFrame, GpuImage, GpuPlane,
+    DRM_FORMAT_MOD_LINEAR,
 };
 use crate::program_names::names;
 
@@ -58,7 +59,22 @@ pub struct GpuBuffer {
     imported: Option<Imported>,
     /// Whether the band could not be read from this image, which is logged once.
     band_unread: bool,
+    /// Whose it is.
+    held: Held,
 }
+
+/// Whose a GPU image is, and who has it now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Held {
+    /// The product's own renderer's, which knows itself when it may draw in it again.
+    Renderer,
+    /// An app's. `shown` while the desktop may read it, `gone` once its app is done with it.
+    App { shown: bool, gone: bool },
+}
+
+/// The image of an app's a buffer is, by its display and its slot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AppBuffer(u32, u32);
 
 impl Drop for GpuBuffer {
     fn drop(&mut self) {
@@ -340,26 +356,78 @@ impl State {
         let Some(dmabuf) = &self.dmabuf else {
             return;
         };
-        let params = dmabuf.create_params(&self.qh, ());
-        params.add(
-            fd.as_fd(),
-            0,
-            image.offset,
-            image.stride,
-            (image.modifier >> 32) as u32,
-            image.modifier as u32,
-        );
-        let buffer = params.create_immed(
-            image.width as i32,
-            image.height as i32,
-            image.fourcc,
-            zwp_linux_buffer_params_v1::Flags::empty(),
-            &self.qh,
-            Arc::new(AtomicBool::new(false)),
-        );
-        params.destroy();
-        let replaced = self.gpu_buffers.insert(
-            (image.display_id, image.slot),
+        let busy = Arc::new(AtomicBool::new(false));
+        let buffer = buffer_of(dmabuf, &self.qh, &image, &[], &fd, busy);
+        self.keep_image(image, fd, buffer, Held::Renderer);
+    }
+
+    /// An app gives an image it draws its window's frames in, with its planes after the first:
+    /// it becomes a buffer of the desktop, unless the desktop cannot show it. `display_id` is
+    /// that of a window of the app's. Each time the desktop is done with it,
+    /// [`Event::BufferReleased`] says so.
+    pub fn add_app_image(
+        &mut self,
+        image: GpuImage,
+        others: &[GpuPlane],
+        fd: OwnedFd,
+    ) -> Result<(), String> {
+        let Some(dmabuf) = &self.dmabuf else {
+            return Err("the desktop shows nothing a GPU drew".into());
+        };
+        // SAFETY: a plain call on a descriptor of this process's.
+        let length = unsafe { libc::lseek(fd.as_raw_fd(), 0, libc::SEEK_END) };
+        check_app_image(
+            &image,
+            others,
+            u64::try_from(length).ok(),
+            |format, layout| self.gpu_formats.contains(&(format, layout)),
+        )?;
+        let its = AppBuffer(image.display_id, image.slot);
+        let buffer = buffer_of(dmabuf, &self.qh, &image, others, &fd, its);
+        let held = Held::App {
+            shown: false,
+            gone: false,
+        };
+        self.keep_image(image, fd, buffer, held);
+        Ok(())
+    }
+
+    /// The app is done with its image `slot`: no frame will be in it again. What the desktop
+    /// shows of it stays until another frame takes its place.
+    pub fn drop_app_image(&mut self, display_id: u32, slot: u32) {
+        let key = (display_id, slot);
+        if let Some(Held::App { shown, gone }) =
+            (self.gpu_buffers.get_mut(&key)).map(|b| &mut b.held)
+        {
+            *gone = true;
+            if !*shown {
+                self.forget_image(key);
+            }
+        }
+    }
+
+    /// The window of `display_id` is gone, and every image of its app's with it.
+    pub fn drop_app_images(&mut self, display_id: u32) {
+        let its: Vec<(u32, u32)> = (self.gpu_buffers.keys())
+            .filter(|(display, _)| *display == display_id)
+            .copied()
+            .collect();
+        for key in its {
+            self.forget_image(key);
+        }
+    }
+
+    /// The formats and modifiers of the GPU buffers the desktop shows, for the apps that draw in
+    /// buffers of their own.
+    pub fn gpu_formats(&self) -> &std::collections::BTreeSet<(u32, u64)> {
+        &self.gpu_formats
+    }
+
+    fn keep_image(&mut self, image: GpuImage, fd: OwnedFd, buffer: WlBuffer, held: Held) {
+        let key = (image.display_id, image.slot);
+        self.forget_image(key);
+        self.gpu_buffers.insert(
+            key,
             GpuBuffer {
                 buffer,
                 size: (image.width, image.height),
@@ -367,19 +435,54 @@ impl State {
                 fd,
                 imported: None,
                 band_unread: false,
+                held,
             },
         );
-        // The image it replaces leaves the compositor's GPU context too.
+    }
+
+    /// Lets an image go, out of the compositor's GPU context too.
+    fn forget_image(&mut self, key: (u32, u32)) {
+        let gone = self.gpu_buffers.remove(&key);
         if let (Some(imported), Reader::Ready(reader)) = (
-            replaced.and_then(|mut old| old.imported.take()),
+            gone.and_then(|mut old| old.imported.take()),
             &self.dmabuf_reader,
         ) {
             reader.release(imported);
         }
     }
 
+    /// The app may draw in the image again.
+    fn tell_released(&self, display_id: u32, slot: u32) {
+        self.events.send(Event::BufferReleased { display_id, slot });
+    }
+
+    /// The frame has no window to be shown in: an app's image goes back to it at once.
+    pub fn pass_over(&self, display_id: u32, frame: GpuFrame) {
+        let image = self.gpu_buffers.get(&(display_id, frame.slot));
+        if image.is_some_and(|image| image.held != Held::Renderer) {
+            self.tell_released(display_id, frame.slot);
+        }
+    }
+
+    /// Keeps an app's frame that came before the desktop has the window: the app does not draw
+    /// it again.
+    fn keep_for_later(&mut self, task_id: i32, display_id: u32, frame: GpuFrame) {
+        let Some(window) = self.windows.get_mut(&task_id) else {
+            return;
+        };
+        let before = window.last_gpu.replace((display_id, frame));
+        if let Some((_, over)) = before.filter(|(_, over)| over.slot != frame.slot) {
+            self.tell_released(display_id, over.slot);
+        }
+    }
+
     /// Shows a frame that is in one of the display's GPU images.
     pub fn present_gpu(&mut self, task_id: i32, display_id: u32, frame: GpuFrame) {
+        self.show_gpu(task_id, display_id, frame, false);
+    }
+
+    /// Shows a frame of the window, or (`again`) the one it shows with what changed around it.
+    pub(crate) fn show_gpu(&mut self, task_id: i32, display_id: u32, frame: GpuFrame, again: bool) {
         let in_x11 = self
             .windows
             .get(&task_id)
@@ -392,12 +495,16 @@ impl State {
                 window.last_gpu = Some((display_id, frame));
                 window.model.frame_shown((frame.width, frame.height));
             }
+            // The X server has only the renderer's images.
+            self.pass_over(display_id, frame);
             return;
         }
-        let Some(size) = (self.gpu_buffers.get(&(display_id, frame.slot))).map(|gpu| gpu.size)
+        let Some((size, held)) =
+            (self.gpu_buffers.get(&(display_id, frame.slot))).map(|gpu| (gpu.size, gpu.held))
         else {
             return;
         };
+        let its_apps = held != Held::Renderer;
         let width = frame.width.min(size.0).max(1);
         let height = frame.height.min(size.1).max(1);
         if self.viewporter.is_none() || self.subcompositor.is_none() {
@@ -409,6 +516,9 @@ impl State {
         // Counted even when this frame is not shown: the next one carries its change.
         window.damage.add(frame.damage);
         if !window.is_configured() {
+            if its_apps {
+                self.keep_for_later(task_id, display_id, frame);
+            }
             return;
         }
         window.last_gpu = Some((display_id, frame));
@@ -568,16 +678,22 @@ impl State {
         if let Some(presentation) = &self.presentation {
             let _ = presentation.feedback(&target, &self.qh, task_id);
         }
-        target.set_buffer_scale(1);
-        target.attach(Some(&gpu.buffer), 0, 0);
-        // Only where the frame changed is composed again; the whole buffer when that is not
-        // known (a first frame, a new size, a frame shown again).
-        match window.damage.take((width, height)) {
-            None => target.damage_buffer(0, 0, gpu.size.0 as i32, gpu.size.1 as i32),
-            Some([left, top, right, bottom]) if right > left && bottom > top => {
-                target.damage_buffer(left, top, right - left, bottom - top)
+        // An app may have its image back by now and draw in it, so its frame is given to a
+        // surface once, and stays on it.
+        let there = again && its_apps && window.gpu_target.as_ref() == Some(&target);
+        if !there {
+            target.set_buffer_scale(1);
+            target.attach(Some(&gpu.buffer), 0, 0);
+            // Only where the frame changed is composed again; the whole buffer when that is not
+            // known (a first frame, a new size, a frame shown again).
+            match window.damage.take((width, height)) {
+                None => target.damage_buffer(0, 0, gpu.size.0 as i32, gpu.size.1 as i32),
+                Some([left, top, right, bottom]) if right > left && bottom > top => {
+                    target.damage_buffer(left, top, right - left, bottom - top)
+                }
+                Some(_) => {}
             }
-            Some(_) => {}
+            window.gpu_target = Some(target.clone());
         }
         if !in_pip {
             window
@@ -589,12 +705,108 @@ impl State {
             target.commit();
         }
         own.commit();
+        if let Some(Held::App { shown, .. }) =
+            (self.gpu_buffers.get_mut(&(display_id, frame.slot))).map(|gpu| &mut gpu.held)
+        {
+            *shown = true;
+        }
         // The key map's overlay follows the window's size and scale.
         self.key_map_follow_window(task_id);
     }
 }
 
-delegate_noop!(State: ignore ZwpLinuxDmabufV1);
+/// The desktop's buffer of `image`, whose planes after the first are `others`.
+fn buffer_of<U: Send + Sync + 'static>(
+    dmabuf: &ZwpLinuxDmabufV1,
+    qh: &QueueHandle<State>,
+    image: &GpuImage,
+    others: &[GpuPlane],
+    fd: &OwnedFd,
+    data: U,
+) -> WlBuffer
+where
+    State: Dispatch<WlBuffer, U>,
+{
+    let params = dmabuf.create_params(qh, ());
+    let first = GpuPlane {
+        offset: image.offset,
+        stride: image.stride,
+    };
+    for (at, plane) in std::iter::once(&first).chain(others).enumerate() {
+        params.add(
+            fd.as_fd(),
+            at as u32,
+            plane.offset,
+            plane.stride,
+            (image.modifier >> 32) as u32,
+            image.modifier as u32,
+        );
+    }
+    let buffer = params.create_immed(
+        image.width as i32,
+        image.height as i32,
+        image.fourcc,
+        zwp_linux_buffer_params_v1::Flags::empty(),
+        qh,
+        data,
+    );
+    params.destroy();
+    buffer
+}
+
+impl Dispatch<WlBuffer, AppBuffer> for State {
+    fn event(
+        state: &mut Self,
+        buffer: &WlBuffer,
+        event: wl_buffer::Event,
+        AppBuffer(display_id, slot): &AppBuffer,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        let wl_buffer::Event::Release = event else {
+            return;
+        };
+        let key = (*display_id, *slot);
+        // One that took its place has nothing to do with it.
+        let Some(known) = (state.gpu_buffers.get_mut(&key)).filter(|known| known.buffer == *buffer)
+        else {
+            return;
+        };
+        let Held::App { shown, gone } = &mut known.held else {
+            return;
+        };
+        *shown = false;
+        if *gone {
+            state.forget_image(key);
+        }
+        state.tell_released(*display_id, *slot);
+    }
+}
+
+impl Dispatch<ZwpLinuxDmabufV1, ()> for State {
+    fn event(
+        state: &mut Self,
+        _: &ZwpLinuxDmabufV1,
+        event: zwp_linux_dmabuf_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        let zwp_linux_dmabuf_v1::Event::Modifier {
+            format,
+            modifier_hi,
+            modifier_lo,
+        } = event
+        else {
+            return;
+        };
+        if super::desktop_names().guest_model.apps_own_buffers {
+            let modifier = (u64::from(modifier_hi) << 32) | u64::from(modifier_lo);
+            state.gpu_formats.insert((format, modifier));
+        }
+    }
+}
+
 delegate_noop!(State: ignore ZwpLinuxBufferParamsV1);
 delegate_noop!(State: ignore WpViewporter);
 delegate_noop!(State: ignore WpViewport);

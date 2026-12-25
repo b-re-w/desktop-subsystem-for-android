@@ -11,7 +11,7 @@ use std::path::PathBuf;
 
 use crate::compositor::caption::CaptionBand;
 use crate::compositor::resize_queue::DrawnFrames;
-use crate::compositor::task_frames::{GpuImage, Shown};
+use crate::compositor::task_frames::{GpuFrame, GpuImage, Shown};
 use crate::compositor::task_windows::WindowChange;
 use crate::compositor::wayland::{Desktop, Event};
 use crate::compositor::window_hosts::HostedApp;
@@ -77,6 +77,8 @@ pub enum ForSide {
     HostClipboard(dsx_hal::clipboard::Clip),
     /// Where the monitors are, for a guest whose apps are told.
     Screens(Vec<MonitorScreen>),
+    /// An app may draw in its image again.
+    BufferReleased { display_id: u32, slot: u32 },
     /// Files were dropped on a task's window.
     Dropped {
         task_id: i32,
@@ -130,6 +132,9 @@ pub fn desktop_event<A: HostedApp, P>(
             None
         }
         Event::Screens(screens) => Some(ForSide::Screens(screens)),
+        Event::BufferReleased { display_id, slot } => {
+            Some(ForSide::BufferReleased { display_id, slot })
+        }
         Event::HostClipboard(clip) => Some(ForSide::HostClipboard(clip)),
         Event::Dropped {
             task_id,
@@ -171,6 +176,24 @@ pub fn present<A: HostedApp, P>(
         }
     }
     desktop(manager).state.draw_waiting();
+}
+
+/// Shows a frame an app drew in an image of its own
+/// ([`State::add_app_image`](crate::compositor::wayland::State::add_app_image)), as it comes:
+/// the app sends each one once, and waits for the image.
+pub fn present_app<A: HostedApp, P>(
+    manager: &mut WaylandManager<A, P>,
+    display_id: u32,
+    frame: GpuFrame,
+    drawn: &DrawnFrames,
+) {
+    let Some((window, task_id)) = frame_target(manager, display_id) else {
+        desktop(manager).state.pass_over(display_id, frame);
+        return;
+    };
+    drawn.frame_drawn(task_id, (frame.width, frame.height));
+    let state = &mut desktop(manager).state;
+    state.present_gpu(window, display_id, frame);
 }
 
 /// The desktop the manager's windows are on.

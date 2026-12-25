@@ -43,7 +43,7 @@ pub mod widgets;
 #[path = "wayland/window.linux.rs"]
 mod window;
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::os::fd::{AsFd, AsRawFd};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -138,6 +138,9 @@ pub enum Event {
     /// The outputs as a guest whose apps are told of the monitors hears of them
     /// ([`GuestModel::follows_windows`]): each one's name, place, size, scale and refresh rate.
     Screens(Vec<MonitorScreen>),
+    /// The desktop is done with this image of an app's ([`State::add_app_image`]), which the app
+    /// may draw in again.
+    BufferReleased { display_id: u32, slot: u32 },
 }
 
 /// Wakes the session's loop when another thread has something for it.
@@ -261,6 +264,9 @@ pub struct State {
         wayland_protocols::wp::presentation_time::client::wp_presentation::WpPresentation,
     >,
     pub(crate) presentation_clock: Option<u32>,
+    /// The formats and modifiers of the GPU buffers the desktop shows, for a guest whose apps
+    /// draw in buffers of their own ([`GuestModel::apps_own_buffers`]).
+    pub(crate) gpu_formats: BTreeSet<(u32, u64)>,
     /// Each display's GPU images, as the desktop's buffers, by display and slot.
     pub(crate) gpu_buffers: HashMap<(u32, u32), gpu::GpuBuffer>,
     /// What reads GPU frames back in a layout the CPU cannot read, made the first time one
@@ -327,7 +333,7 @@ impl Desktop {
         let _ = NAMES.set(setup.names);
         let connection = Connection::connect_to_env()
             .map_err(|error| format!("cannot reach the Wayland display: {error}"))?;
-        let (globals, queue) = registry_queue_init::<State>(&connection)
+        let (globals, mut queue) = registry_queue_init::<State>(&connection)
             .map_err(|error| format!("the Wayland display did not list its globals: {error}"))?;
         let qh = queue.handle();
         let missing = |what: &str| format!("the Wayland display has no {what}");
@@ -348,7 +354,11 @@ impl Desktop {
         let pointer_constraints = globals.bind(&qh, 1..=1, ()).ok();
         let relative_pointers = globals.bind(&qh, 1..=1, ()).ok();
         let tablet_manager = globals.bind(&qh, 1..=1, ()).ok();
-        let dmabuf = globals.bind(&qh, 3..=4, ()).ok();
+        // Version 3 says its formats one by one, for apps that are told of them, and later ones
+        // in a table.
+        let apps_own_buffers = setup.names.guest_model.apps_own_buffers;
+        let versions = 3..=if apps_own_buffers { 3 } else { 4 };
+        let dmabuf = globals.bind(&qh, versions, ()).ok();
         let viewporter: Option<WpViewporter> = globals.bind(&qh, 1..=1, ()).ok();
         // Shown through the viewporter.
         let fractional_scales = (setup.names.guest_model.fractional_scales && viewporter.is_some())
@@ -396,6 +406,7 @@ impl Desktop {
             subcompositor,
             presentation,
             presentation_clock: None,
+            gpu_formats: BTreeSet::new(),
             gpu_buffers: HashMap::new(),
             dmabuf_reader: gpu::Reader::default(),
             layer_shell,
@@ -434,6 +445,11 @@ impl Desktop {
         }
         if let Some(seat) = seat {
             state.seat_ready(seat);
+        }
+        if apps_own_buffers {
+            // The first app is told the formats before it draws.
+            (queue.roundtrip(&mut state))
+                .map_err(|error| format!("the Wayland display does not answer: {error}"))?;
         }
         Ok(Desktop { queue, state })
     }

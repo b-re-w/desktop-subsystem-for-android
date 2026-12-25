@@ -91,6 +91,8 @@ pub struct Window {
     pub(crate) frame_layer: Option<super::gpu::FrameLayer>,
     /// The GPU frame shown last, drawn again when the title bar changes.
     pub(crate) last_gpu: Option<(u32, crate::compositor::task_frames::GpuFrame)>,
+    /// The surface it was given to.
+    pub(crate) gpu_target: Option<WlSurface>,
     /// Where the GPU frames changed since the window last committed one (`frame_damage`).
     pub(crate) damage: crate::compositor::frame_damage::FrameDamage,
     /// The phase of the display's refresh under the window, last reported (`presented`).
@@ -250,6 +252,7 @@ impl State {
                 caption_layer: None,
                 frame_layer: None,
                 last_gpu: None,
+                gpu_target: None,
                 damage: crate::compositor::frame_damage::FrameDamage::new(),
                 vsync: crate::compositor::host_vsync::PhaseWatch::new(),
                 shown_tone: None,
@@ -676,7 +679,7 @@ impl State {
                 damage: None,
                 ..frame
             };
-            self.present_gpu(task_id, display_id, frame);
+            self.show_gpu(task_id, display_id, frame, true);
             return;
         }
         if let Some(window) = self.windows.get_mut(&task_id) {
@@ -788,6 +791,7 @@ impl Window {
         self.surface.attach(None, 0, 0);
         self.surface.commit();
         self.configured = false;
+        self.gpu_target = None;
         // A toplevel that leaves the screen forgets its parent.
         self.parent = None;
         self.buffers.clear();
@@ -933,6 +937,7 @@ impl Window {
             return;
         }
         self.last_gpu = None;
+        self.gpu_target = None;
         if let Some(layer) = &mut self.caption_layer {
             layer.hide();
         }

@@ -58,6 +58,10 @@ pub struct GuestModel {
     /// Whether its apps draw at any scale the desktop has, as desktop apps do. Otherwise a
     /// desktop with a scale between two whole ones shows its windows at a whole one, scaled.
     pub fractional_scales: bool,
+    /// Whether a frame on the GPU is in a buffer of the app that drew it: the app draws in it
+    /// again only once the desktop is done with it, sends each frame once, and is not trusted to
+    /// say what its buffer is. Otherwise frames are in images of the product's own renderer.
+    pub apps_own_buffers: bool,
     /// Whether the guest types with the keyboard itself: it is told which key is down by its
     /// place and what the user's layout types, and only an input method's text comes as text.
     /// Its apps have every key then, F11 among them, which a desktop app takes for full screen
@@ -98,6 +102,7 @@ pub(crate) const TEST_GUEST: GuestModel = GuestModel {
     },
     follows_windows: false,
     fractional_scales: false,
+    apps_own_buffers: false,
     types_itself: false,
     apps_decide_to_close: false,
     menu: GuestMenu::WHOLE,
