@@ -102,6 +102,9 @@ pub enum WindowChange {
     /// motion ([`crate::pointer_lock`]). Comes with every change, and after the window's
     /// [`WindowChange::Open`] for a task that holds it already.
     PointerCapture { task_id: i32, captured: bool },
+    /// What the task's app says of its window, or asks of it, beyond what a task says
+    /// ([`TaskWindows::word`]).
+    Word { task_id: i32, word: WindowWord },
     /// Keys the subsystem's command line presses in the window (`down`), or releases: the
     /// window runs them through its app's key map as the keyboard's keys, without activating
     /// itself. The window answers a press (`down`) with how it took them
@@ -505,6 +508,7 @@ fn open_at(task: &Task, (width, height): (u32, u32)) -> WindowChange {
 
 /// A task's size in the guest, and the largest client area its window may have.
 use super::window_sizing::TaskSize;
+use crate::window_words::WindowWord;
 
 /// What a window that opened on a monitor does: the client size it takes, the requests for
 /// its task, and what else it must hear.
@@ -1902,6 +1906,15 @@ impl<A: HostedApp, P> TaskWindows<A, P> {
         }
         let changes = self.open_window(task_id);
         self.track_frames(&changes)
+    }
+
+    /// The task's app said `word` of its window: it goes to the window, if the task has one.
+    pub fn word(&mut self, task_id: i32, word: WindowWord) -> Vec<WindowChange> {
+        if self.has_window(task_id) {
+            vec![WindowChange::Word { task_id, word }]
+        } else {
+            Vec::new()
+        }
     }
 
     /// The request to end a task the user closed did not reach the guest, so the task is

@@ -780,6 +780,37 @@ message WindowPlaced {
   bool resizing = 9;
 }
 
+// What an app asks of its window, as its own title bar, menu or edges let the user.
+enum WindowCall {
+  WINDOW_CALL_UNSPECIFIED = 0;
+  // The user drags the window from where the pointer or the finger is down.
+  WINDOW_CALL_MOVE = 1;
+  // The user drags the edges the message names with the button that is down.
+  WINDOW_CALL_RESIZE = 2;
+  WINDOW_CALL_MAXIMIZE = 3;
+  WINDOW_CALL_RESTORE = 4;
+  WINDOW_CALL_MINIMIZE = 5;
+  // The window's menu opens at the point the message names.
+  WINDOW_CALL_MENU = 6;
+  // The window comes to the front and takes the keyboard.
+  WINDOW_CALL_ACTIVATE = 7;
+}
+
+// Window manager to window host: the app asks this of the task's window now. Only a guest whose
+// apps know windows as a desktop has them sends it.
+message CallWindow {
+  int32 task_id = 1;
+  WindowCall call = 2;
+  // For WINDOW_CALL_RESIZE: the edges, one or two that meet in a corner.
+  bool left = 3;
+  bool top = 4;
+  bool right = 5;
+  bool bottom = 6;
+  // For WINDOW_CALL_MENU: the point of the client area, in its pixels.
+  int32 x = 7;
+  int32 y = 8;
+}
+
 // The one message type on the wire. Each frame carries exactly one.
 message Envelope {
   oneof body {
@@ -829,5 +860,6 @@ message Envelope {
     SetAppColor set_app_color = 77;
     WindowPresented window_presented = 78;
     WindowPlaced window_placed = 79;
+    CallWindow call_window = 80;
   }
 }

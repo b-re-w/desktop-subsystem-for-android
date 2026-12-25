@@ -881,12 +881,35 @@ pub struct WindowPlaced {
     #[prost(bool, tag = "9")]
     pub resizing: bool,
 }
+/// Window manager to window host: the app asks this of the task's window now. Only a guest whose
+/// apps know windows as a desktop has them sends it.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct CallWindow {
+    #[prost(int32, tag = "1")]
+    pub task_id: i32,
+    #[prost(enumeration = "WindowCall", tag = "2")]
+    pub call: i32,
+    /// For WINDOW_CALL_RESIZE: the edges, one or two that meet in a corner.
+    #[prost(bool, tag = "3")]
+    pub left: bool,
+    #[prost(bool, tag = "4")]
+    pub top: bool,
+    #[prost(bool, tag = "5")]
+    pub right: bool,
+    #[prost(bool, tag = "6")]
+    pub bottom: bool,
+    /// For WINDOW_CALL_MENU: the point of the client area, in its pixels.
+    #[prost(int32, tag = "7")]
+    pub x: i32,
+    #[prost(int32, tag = "8")]
+    pub y: i32,
+}
 /// The one message type on the wire. Each frame carries exactly one.
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct Envelope {
     #[prost(
         oneof = "envelope::Body",
-        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 30, 31, 32, 33, 34, 35, 36, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79"
+        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 30, 31, 32, 33, 34, 35, 36, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80"
     )]
     pub body: ::core::option::Option<envelope::Body>,
 }
@@ -986,6 +1009,8 @@ pub mod envelope {
         WindowPresented(super::WindowPresented),
         #[prost(message, tag = "79")]
         WindowPlaced(super::WindowPlaced),
+        #[prost(message, tag = "80")]
+        CallWindow(super::CallWindow),
     }
 }
 /// The protocol version. CURRENT goes up when the meaning of existing messages changes.
@@ -1332,6 +1357,55 @@ impl WindowMode {
             "WINDOW_MODE_FULLSCREEN" => Some(Self::Fullscreen),
             "WINDOW_MODE_PICTURE_IN_PICTURE" => Some(Self::PictureInPicture),
             "WINDOW_MODE_OVERLAY" => Some(Self::Overlay),
+            _ => None,
+        }
+    }
+}
+/// What an app asks of its window, as its own title bar, menu or edges let the user.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum WindowCall {
+    Unspecified = 0,
+    /// The user drags the window from where the pointer or the finger is down.
+    Move = 1,
+    /// The user drags the edges the message names with the button that is down.
+    Resize = 2,
+    Maximize = 3,
+    Restore = 4,
+    Minimize = 5,
+    /// The window's menu opens at the point the message names.
+    Menu = 6,
+    /// The window comes to the front and takes the keyboard.
+    Activate = 7,
+}
+impl WindowCall {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "WINDOW_CALL_UNSPECIFIED",
+            Self::Move => "WINDOW_CALL_MOVE",
+            Self::Resize => "WINDOW_CALL_RESIZE",
+            Self::Maximize => "WINDOW_CALL_MAXIMIZE",
+            Self::Restore => "WINDOW_CALL_RESTORE",
+            Self::Minimize => "WINDOW_CALL_MINIMIZE",
+            Self::Menu => "WINDOW_CALL_MENU",
+            Self::Activate => "WINDOW_CALL_ACTIVATE",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "WINDOW_CALL_UNSPECIFIED" => Some(Self::Unspecified),
+            "WINDOW_CALL_MOVE" => Some(Self::Move),
+            "WINDOW_CALL_RESIZE" => Some(Self::Resize),
+            "WINDOW_CALL_MAXIMIZE" => Some(Self::Maximize),
+            "WINDOW_CALL_RESTORE" => Some(Self::Restore),
+            "WINDOW_CALL_MINIMIZE" => Some(Self::Minimize),
+            "WINDOW_CALL_MENU" => Some(Self::Menu),
+            "WINDOW_CALL_ACTIVATE" => Some(Self::Activate),
             _ => None,
         }
     }

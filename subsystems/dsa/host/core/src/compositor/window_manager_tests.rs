@@ -741,6 +741,33 @@ fn fr4_the_room_a_window_has_is_kept_for_later_and_asks_nothing_now() {
 }
 
 #[test]
+fn l_fr4_what_an_app_asks_of_its_window_goes_to_the_window_once() {
+    use dsx_window::window_words::{WindowCall, WindowWord};
+    let word = WindowWord::Call(WindowCall::Move);
+    let mut manager = with_window();
+    manager.handle(ManagerEvent::Word {
+        task_id: 7,
+        word: word.clone(),
+    });
+    let of = |task_id| ToHost::Word {
+        task_id,
+        word: word.clone(),
+    };
+    let sent = |manager: &Manager<Fake>, task_id| {
+        let message = of(task_id);
+        let sent = &manager.platform().sent;
+        sent.iter().filter(|(_, sent)| *sent == message).count()
+    };
+    assert_eq!(sent(&manager, 7), 1);
+    // A task without a window has nobody to ask.
+    manager.handle(ManagerEvent::Word {
+        task_id: 99,
+        word: word.clone(),
+    });
+    assert_eq!(sent(&manager, 99), 0);
+}
+
+#[test]
 fn l_fr4_the_place_of_a_window_that_says_it_reaches_the_guest() {
     let mut manager = with_window();
     let place = dsx_window::window_words::WindowPlace {

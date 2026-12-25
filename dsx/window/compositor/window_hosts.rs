@@ -31,7 +31,7 @@ use crate::guest_model::{AppModel, GuestModel};
 use crate::keys::{KeysOutcome, PressedKeys};
 use crate::media::{MediaCommand, MediaLook, Playback};
 use crate::tasks::{is_valid_shortcut_id, AppLook, AppSettingsPage, Bounds, TaskRequest};
-use crate::window_words::WindowPlace;
+use crate::window_words::{self, WindowPlace, WindowWord};
 
 /// The argument that names the package a window host shows, for a program started by hand or by
 /// a test; the host's own launch passes it too.
@@ -128,6 +128,11 @@ pub enum ToHost {
     PointerCapture {
         task_id: i32,
         captured: bool,
+    },
+    /// What the task's app says of its window, or asks of it, beyond what a task says.
+    Word {
+        task_id: i32,
+        word: WindowWord,
     },
     /// Keys the subsystem's command line presses in the window (`down`), or releases, which the
     /// window runs through its app's key map as the keyboard's keys, without activating itself.
@@ -310,6 +315,7 @@ impl ToHost {
             | ToHost::ImeCursor { task_id, .. }
             | ToHost::ImeEditor { task_id, .. }
             | ToHost::PointerCapture { task_id, .. }
+            | ToHost::Word { task_id, .. }
             | ToHost::Keys { task_id, .. }
             | ToHost::Pad { task_id, .. }
             | ToHost::CaptionTone { task_id, .. }
@@ -900,6 +906,10 @@ impl<A: HostedApp> WindowHosts<A> {
                 task_id: *task_id,
                 editor: editor.clone(),
             }),
+            WindowChange::Word { task_id, word } => self.forward(ToHost::Word {
+                task_id: *task_id,
+                word: word.clone(),
+            }),
             WindowChange::PointerCapture { task_id, captured } => {
                 self.forward(ToHost::PointerCapture {
                     task_id: *task_id,
@@ -1475,6 +1485,7 @@ pub fn window_change(message: &ToHost, package: &str) -> Option<WindowChange> {
         },
         ToHost::ImeCursor { task_id, cursor } => WindowChange::ImeCursor { task_id, cursor },
         ToHost::ImeEditor { task_id, editor } => WindowChange::ImeEditor { task_id, editor },
+        ToHost::Word { task_id, word } => WindowChange::Word { task_id, word },
         ToHost::PointerCapture { task_id, captured } => {
             WindowChange::PointerCapture { task_id, captured }
         }
@@ -1705,6 +1716,7 @@ pub fn to_wire(message: &ToHost) -> Body {
         ToHost::AppColor { task_id, color } => {
             Body::SetAppColor(dsx_protocol::window_host::types::SetAppColor { task_id, color })
         }
+        ToHost::Word { task_id, word } => window_words::to_wire(task_id, word),
         ToHost::PointerCapture { task_id, captured } => {
             Body::SetPointerCapture(dsx_protocol::window_host::types::SetPointerCapture {
                 task_id,
@@ -1914,6 +1926,10 @@ pub fn to_host_from_wire(body: &Body) -> Option<ToHost> {
         Body::SetAppColor(set) => ToHost::AppColor {
             task_id: set.task_id,
             color: set.color,
+        },
+        Body::CallWindow(call) => ToHost::Word {
+            task_id: call.task_id,
+            word: window_words::call_from_wire(&call)?,
         },
         Body::SetPointerCapture(set) => ToHost::PointerCapture {
             task_id: set.task_id,

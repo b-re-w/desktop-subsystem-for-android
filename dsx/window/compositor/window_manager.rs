@@ -43,6 +43,7 @@ use crate::compositor::window_hosts::{
 use crate::compositor::window_monitor::{opening_monitor, ClosedSize, DesktopMonitor};
 use crate::media::MediaCommand;
 use crate::tasks::TaskRequest;
+use crate::window_words::{WindowCall, WindowWord};
 
 /// The tasks of the platform's guest and their windows.
 type TaskWindows<P> =
@@ -70,6 +71,8 @@ pub enum ManagerEvent<L, A, R> {
     Sync(Vec<crate::tasks::TaskEvent<A, R>>),
     /// A change to the guest's tasks. Boxed, as an app's event carries its icons.
     Task(Box<crate::tasks::TaskEvent<A, R>>),
+    /// An app said this of its task's window, or asks it of the window.
+    Word { task_id: i32, word: WindowWord },
     /// The service cannot be reached, so the guest's tasks are unknown.
     Lost,
     /// The request to end a task whose window the user closed did not reach the guest.
@@ -589,6 +592,10 @@ impl<P: Platform> Manager<P> {
                 // maximise, a snap) is reconfigured for it now, at a size it has.
                 let requests = self.windows.reconfigures(now);
                 self.request(requests);
+            }
+            ManagerEvent::Word { task_id, word } => {
+                let changes = self.windows.word(task_id, word);
+                self.change(changes, now);
             }
             ManagerEvent::Lost => {
                 let changes = self.windows.reset();
@@ -1277,9 +1284,16 @@ impl<P: Platform> Manager<P> {
                     if !self.platform.connected(host) {
                         continue;
                     }
-                    // A window that opens focused may come to the front: the window host that
-                    // opens it gets the right to, once, now.
-                    if let ToHost::Show { focused: true, .. } = &message {
+                    // A window that opens focused, or whose app asks for it, may come to the
+                    // front: the window host that shows it gets the right to, once, now.
+                    if matches!(
+                        &message,
+                        ToHost::Show { focused: true, .. }
+                            | ToHost::Word {
+                                word: WindowWord::Call(WindowCall::Activate),
+                                ..
+                            }
+                    ) {
                         self.platform.give_foreground(host);
                     }
                     match &message {
@@ -1299,6 +1313,7 @@ impl<P: Platform> Manager<P> {
                         | ToHost::ImeCursor { .. }
                         | ToHost::ImeEditor { .. }
                         | ToHost::PointerCapture { .. }
+                        | ToHost::Word { .. }
                         | ToHost::Keys { .. }
                         | ToHost::Pad { .. }
                         | ToHost::CaptionTone { .. }

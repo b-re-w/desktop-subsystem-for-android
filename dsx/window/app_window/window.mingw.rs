@@ -86,7 +86,9 @@ use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::HiDpi::{
     GetDpiForWindow, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_ESCAPE, VK_F11};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    GetAsyncKeyState, ReleaseCapture, VK_ESCAPE, VK_F11, VK_LBUTTON, VK_RBUTTON,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
     GetWindowLongPtrW, GetWindowRect, IsIconic, IsZoomed, KillTimer, LoadCursorW, LoadIconW,
@@ -123,7 +125,7 @@ use crate::compositor::log::{
 use crate::compositor::log::{note, CompositorLogger};
 use crate::compositor::present::{self, SurfaceLink, WindowPresenter};
 use crate::compositor::window_marks;
-use crate::window_words::WindowPlace;
+use crate::window_words::{WindowCall, WindowEdges, WindowPlace, WindowWord};
 use std::fmt::Write as _;
 use windows_sys::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
 use windows_sys::Win32::UI::WindowsAndMessaging::IsWindowArranged;
@@ -146,7 +148,8 @@ use crate::key_map_follow::KeyMapFeed;
 use crate::records::AppPlaces;
 use crate::ui_automation::AppTrees;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetForegroundWindow, SendMessageW, SetForegroundWindow, SC_CLOSE,
+    GetForegroundWindow, GetSystemMetrics, SendMessageW, SetForegroundWindow, SC_CLOSE,
+    SC_MINIMIZE, SM_SWAPBUTTON, SW_SHOWMAXIMIZED, WMSZ_BOTTOM, WMSZ_BOTTOMRIGHT, WMSZ_RIGHT,
 };
 
 /// A task window that is open, as tests and logs see it.
@@ -2861,6 +2864,109 @@ unsafe fn note_full_screen_off_monitor(hwnd: HWND, pos: &WINDOWPOS) {
     );
 }
 
+/// Does what the task's app asks of its window. The moves, sizes and states are the desktop's
+/// own, asked for as the window's title bar and edges do, so a window behaves the same whichever
+/// of them the user took.
+///
+/// # Safety
+///
+/// `hwnd` is a live task window of the calling thread, and `data` its data.
+unsafe fn call_window(hwnd: HWND, data: &WindowData, call: WindowCall) {
+    let full_screen = data.shown_mode.get() == WindowMode::Fullscreen;
+    match call {
+        // A drag the user has let go of meanwhile would follow the pointer until a click.
+        WindowCall::Move if !full_screen && data.pointer.touched() => {
+            data.pointer.carry(hwnd, || {
+                if IsZoomed(hwnd) == 0 {
+                    return None;
+                }
+                ShowWindow(hwnd, SW_RESTORE);
+                let (_, (width, height)) = window_rect(hwnd);
+                Some((width as i32, height as i32))
+            });
+        }
+        WindowCall::Move if !full_screen && main_button_down() => {
+            // The app's press ends here: the button's release is the desktop's.
+            ReleaseCapture();
+            PostMessageW(hwnd, WM_SYSCOMMAND, (SC_MOVE | HTCAPTION) as WPARAM, 0);
+        }
+        WindowCall::Resize(edges) if !full_screen && data.resizable.get() && main_button_down() => {
+            if let Some(edge) = size_edge(edges) {
+                ReleaseCapture();
+                PostMessageW(hwnd, WM_SYSCOMMAND, (SC_SIZE | edge) as WPARAM, 0);
+            }
+        }
+        WindowCall::Move | WindowCall::Resize(_) => {}
+        // A window that fills its monitor takes the state once it leaves full screen.
+        WindowCall::Maximize(on) if full_screen => {
+            if let Some(mut placement) = data.restore.take() {
+                placement.showCmd = if on { SW_SHOWMAXIMIZED } else { SW_SHOWNORMAL } as u32;
+                data.restore.set(Some(placement));
+            }
+        }
+        WindowCall::Maximize(on) => {
+            if on != (IsZoomed(hwnd) != 0) && (!on || data.resizable.get()) {
+                let command = if on { SC_MAXIMIZE } else { SC_RESTORE };
+                PostMessageW(hwnd, WM_SYSCOMMAND, command as WPARAM, 0);
+            }
+        }
+        WindowCall::Minimize => {
+            PostMessageW(hwnd, WM_SYSCOMMAND, SC_MINIMIZE as WPARAM, 0);
+        }
+        WindowCall::Menu { x, y } => {
+            let mut point = POINT { x, y };
+            ClientToScreen(hwnd, &mut point);
+            open_window_menu(
+                hwnd,
+                data,
+                window_menu::Opening::Pointer {
+                    x: point.x,
+                    y: point.y,
+                },
+            );
+        }
+        WindowCall::Activate => {
+            if IsIconic(hwnd) != 0 {
+                ShowWindow(hwnd, SW_RESTORE);
+            }
+            SetForegroundWindow(hwnd);
+        }
+    }
+}
+
+/// Whether the button the user drags with is down now, the right one of a mouse whose buttons
+/// are swapped.
+unsafe fn main_button_down() -> bool {
+    let button = if GetSystemMetrics(SM_SWAPBUTTON) != 0 {
+        VK_RBUTTON
+    } else {
+        VK_LBUTTON
+    };
+    GetAsyncKeyState(i32::from(button)) < 0
+}
+
+/// Which edge a size command (`SC_SIZE`) drags, in its low bits; `None` for edges that are not
+/// one or two that meet.
+fn size_edge(edges: WindowEdges) -> Option<u32> {
+    let WindowEdges {
+        left,
+        top,
+        right,
+        bottom,
+    } = edges;
+    Some(match (left, top, right, bottom) {
+        (true, false, false, false) => WMSZ_LEFT,
+        (false, false, true, false) => WMSZ_RIGHT,
+        (false, true, false, false) => WMSZ_TOP,
+        (true, true, false, false) => WMSZ_TOPLEFT,
+        (false, true, true, false) => WMSZ_TOPRIGHT,
+        (false, false, false, true) => WMSZ_BOTTOM,
+        (true, false, false, true) => WMSZ_BOTTOMLEFT,
+        (false, false, true, true) => WMSZ_BOTTOMRIGHT,
+        _ => return None,
+    })
+}
+
 /// Which edges a hit test's resize code grabs; `None` for a code that does not resize.
 fn hit_grab(code: LRESULT) -> Option<Grab> {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -3418,6 +3524,15 @@ impl Ui {
                             }
                         }
                     }
+                    ToHost::Word { task_id, word } => {
+                        if let Some(hwnd) = self.open.get(&task_id) {
+                            if let Some(data) = window_data(*hwnd) {
+                                match word {
+                                    WindowWord::Call(call) => call_window(*hwnd, data, call),
+                                }
+                            }
+                        }
+                    }
                     // a key tool: the window's key map takes the keys as the keyboard's, and the
                     // window is neither activated nor focused for them.
                     ToHost::Keys {
@@ -3955,6 +4070,28 @@ fn report_drag_started(data: &WindowData) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn l_fr4_an_app_sizes_its_window_by_one_edge_or_a_corner_and_nothing_else() {
+        let edges = |left, top, right, bottom| WindowEdges {
+            left,
+            top,
+            right,
+            bottom,
+        };
+        assert_eq!(size_edge(edges(true, false, false, false)), Some(WMSZ_LEFT));
+        assert_eq!(
+            size_edge(edges(false, true, true, false)),
+            Some(WMSZ_TOPRIGHT)
+        );
+        assert_eq!(
+            size_edge(edges(false, false, true, true)),
+            Some(WMSZ_BOTTOMRIGHT)
+        );
+        assert_eq!(size_edge(edges(false, false, false, false)), None);
+        assert_eq!(size_edge(edges(true, false, true, false)), None);
+        assert_eq!(size_edge(edges(true, true, true, false)), None);
+    }
 
     /// How long a test lets a thread that should stay asleep go on waiting, to see it does.
     const STAYS_ASLEEP: Duration = Duration::from_millis(300);

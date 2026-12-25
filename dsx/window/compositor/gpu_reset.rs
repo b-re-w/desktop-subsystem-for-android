@@ -374,6 +374,10 @@ impl GpuResetWindows {
                 task_id: window(task_id),
                 editor,
             },
+            WindowChange::Word { task_id, word } => WindowChange::Word {
+                task_id: window(task_id),
+                word,
+            },
             WindowChange::PointerCapture { task_id, captured } => WindowChange::PointerCapture {
                 task_id: window(task_id),
                 captured,

@@ -490,6 +490,10 @@ impl State {
             WindowChange::PointerCapture { task_id, captured } => {
                 self.pointer_capture(*task_id, *captured)
             }
+            // The guests that say these show their windows by a desktop of their own here.
+            WindowChange::Word { task_id, word } => crate::program_names::names().log(&format!(
+                "task {task_id}'s window does not carry out {word:?} on this host"
+            )),
             // The subsystem's key command: the window's key map takes the keys as the keyboard's;
             // the window is not activated for them.
             WindowChange::Keys {
