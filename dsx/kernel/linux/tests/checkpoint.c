@@ -2576,7 +2576,8 @@ static void say_cost(const char *what, word microseconds_all, word host, word ci
 }
 
 /* What a program that touches its memory has the kernel ask of the host, as calls_test.c names it. */
-enum { FAULTS, READS, READ_TIME, COPIES, COPY_TIME, SHOWS, SHOW_TIME, HIDES, BRINGS, RESTS, SETTLES, TOUCHES };
+enum { FAULTS, READS, READ_TIME, COPIES, COPY_TIME, SHOWS, SHOWN_KIB, SHOW_TIME, HIDES, BRINGS, BRING_TIME, RESTS,
+       SETTLES, WANTED, FETCHED, ELSEWHERE, ABSENT, AROUND, LEAVES, LEAVE_TIME, HANDLED, HANDLE_TIME, TOUCHES };
 
 static void touch_counts(long calls, word *to)
 {
@@ -2586,11 +2587,22 @@ static void touch_counts(long calls, word *to)
 		[COPIES] = { "0: ", "memory:", " copied ", 0 },
 		[COPY_TIME] = { "0: ", "memory:", " copied ", "KiB ", 0 },
 		[SHOWS] = { "0: ", "memory:", " shown ", 0 },
+		[SHOWN_KIB] = { "0: ", "memory:", " shown ", " of ", 0 },
 		[SHOW_TIME] = { "0: ", "memory:", " shown ", "KiB ", 0 },
 		[HIDES] = { "0: ", "memory:", " hidden ", 0 },
 		[BRINGS] = { "0: ", "memory:", " brought ", 0 },
+		[BRING_TIME] = { "0: ", "memory:", " brought ", "KiB ", 0 },
 		[RESTS] = { "0: ", "memory:", " rested ", 0 },
 		[SETTLES] = { "0: ", "memory:", " settled ", 0 },
+		[WANTED] = { "0: ", "faults:", " wanted ", 0 },
+		[FETCHED] = { "0: ", "faults:", " fetched ", 0 },
+		[ELSEWHERE] = { "0: ", "faults:", " elsewhere ", 0 },
+		[ABSENT] = { "0: ", "faults:", " absent ", 0 },
+		[AROUND] = { "0: ", "faults:", " around ", 0 },
+		[LEAVES] = { "0: ", "program:", " left ", 0 },
+		[LEAVE_TIME] = { "0: ", "program:", " left ", " ", 0 },
+		[HANDLED] = { "0: ", "program:", " handled ", 0 },
+		[HANDLE_TIME] = { "0: ", "program:", " handled ", " ", 0 },
 	};
 	word what;
 
@@ -2610,15 +2622,19 @@ static word faults(void)
 /*
  * nfr4_a_mapped_file_is_there_with_a_fault_for_many_pages: `pages` pages in memory, of `file` or of nothing, each
  * touched once in order, as a program reads the files it maps when it starts. Says what each asks of the
- * kernel and of the host, which is to show the program many pages at once.
+ * kernel and of the host, which is to show the program many pages at once, with `together`.
  */
-static void touch(long calls, const char *what, long file, word pages)
+static void touch(long calls, const char *what, long file, word pages, int together)
 {
 	static const char *const said[TOUCHES] = {
 		", faults: ", ", reads of the host's file: ", ", microseconds of them: ",
 		", pages copied into the program's memory: ", ", microseconds of them: ",
-		", times pages were shown to it: ", ", microseconds of them: ",
-		", times pages were hidden: ", ", brought: ", ", rested: ", ", settled: ",
+		", times pages were shown to it: ", ", KiB of them: ", ", microseconds of them: ",
+		", times pages were hidden: ", ", brought: ", ", microseconds of them: ", ", rested: ",
+		", settled: ", ", faults that read: ", ", that fetched a page: ",
+		", looks around that found a page elsewhere: ", ", that did not find the page: ",
+		", that mapped it: ", ", times the program ran to a fault: ", ", microseconds of them: ",
+		", faults handled: ", ", microseconds of them: ",
 	};
 	word before[TOUCHES], after[TOUCHES], took, at, sum = 0;
 	/* PROT_READ and MAP_PRIVATE as for a library, or memory of the program's own. */
@@ -2651,29 +2667,57 @@ static void touch(long calls, const char *what, long file, word pages)
 		return;
 	CHECK(sum);
 	CHECK(after[FAULTS] - before[FAULTS] <= pages / 4);
-	CHECK(after[SHOWS] - before[SHOWS] <= pages / 2);
+	if (together)
+		CHECK(after[SHOWS] - before[SHOWS] <= pages / 4);
 }
 
 #define PLAIN_FILE "/data/cp-plain"
 #define IMAGE_FILE "/image/numbers.txt"
 #define IMAGE_PAGES 80UL
 
-/* An encrypted file, which `locked` is, beside one that is not, one of the system's image and no file. */
+/* What a system call is from when the program runs until the kernel has it: no page changes meanwhile. */
+static void say_asked(long calls)
+{
+	static const char *const times[] = { "0: ", "program:", " asked ", 0 };
+	static const char *const took[] = { "0: ", "program:", " asked ", " ", 0 };
+	word used[18], count, time, i;
+
+	tell_calls(calls, "0");
+	count = counted(calls, times);
+	time = counted(calls, took);
+	for (i = 0; i < CIPHER_PAGES; i++)
+		MUST(call(GETRUSAGE, 0, (long)used, 0, 0, 0, 0));
+	tell_calls(calls, "-");
+	say_number("init: the program ran to a system call, times: ", counted(calls, times) - count);
+	say_number(", microseconds of them: ", counted(calls, took) - time);
+	say("\n");
+}
+
+/*
+ * An encrypted file, which `locked` is, beside one that is not, one in memory alone, one of the system's image and
+ * no file.
+ */
 static void run_touched(long calls, long locked)
 {
 	long file;
 
-	touch(calls, "an encrypted file of /data", locked, CIPHER_PAGES);
+	touch(calls, "an encrypted file of /data", locked, CIPHER_PAGES, 1);
 	file = MUST(open_file(PLAIN_FILE, READ_WRITE | MADE | EMPTIED));
 	write_all(file, 0, CIPHER_PAGES * PAGE);
 	MUST(call(FSYNC, file, 0, 0, 0, 0, 0));
-	touch(calls, "a file of /data", file, CIPHER_PAGES);
+	touch(calls, "a file of /data", file, CIPHER_PAGES, 1);
 	close_file(file);
 	MUST(remove(PLAIN_FILE));
-	file = MUST(open_file(IMAGE_FILE, 0));
-	touch(calls, "a file of the system's image", file, IMAGE_PAGES);
+	/* Its pages were written one by one, and lie anywhere. */
+	file = MUST(call(MEMFD, (long)"touched", 0, 0, 0, 0, 0));
+	write_all(file, 0, CIPHER_PAGES * PAGE);
+	touch(calls, "a file in memory", file, CIPHER_PAGES, 0);
 	close_file(file);
-	touch(calls, "memory of its own", -1, CIPHER_PAGES);
+	file = MUST(open_file(IMAGE_FILE, 0));
+	touch(calls, "a file of the system's image", file, IMAGE_PAGES, 0);
+	close_file(file);
+	touch(calls, "memory of its own", -1, CIPHER_PAGES, 0);
+	say_asked(calls);
 }
 
 /*

@@ -19,6 +19,12 @@
  * of one that programs have, and wait until a process has what was changed for it. After "ext4:" it says how often
  * ext4 was asked to keep room for a file.
  *
+ * After "faults:" it says what came of the faults in mapped files of /data (enum data_way). After "program:" are the
+ * parts of a fault of the program that has the calls counted, from when its thread runs to when it runs on: "left"
+ * is from when the kernel has the thread run until the kernel has its fault, "handled" from then until the kernel
+ * has it run on. "asked" is as "left" is for the system calls of the program, which change nothing in its memory:
+ * what "left" is longer is the wait for the changes.
+ *
  * The longest call of a kind is in brackets. A write is "cached" when the file goes through the host's cache,
  * so that it waits for no disk. The disk is ext4's, and the files are the host's that hold
  * what is in the files of /data. The disks are opened before any program runs, and the host counts what
@@ -57,6 +63,15 @@ static const char *const memory[MEMORY] = {
 	"copied", "shown", "hidden", "brought", "rested", "settled",
 };
 
+static const char *const ways[WAYS] = {
+	[WAY_READ] = "wanted", [WAY_BROUGHT] = "fetched", [WAY_ELSEWHERE] = "elsewhere", [WAY_ABSENT] = "absent",
+	[WAY_AROUND] = "around",
+};
+
+enum { LEFT, HANDLED, ASKED, PROGRAM };
+
+static const char *const program[PROGRAM] = { "left", "handled", "asked" };
+
 struct counted {
 	atomic64_t times;
 	atomic64_t bytes;
@@ -74,6 +89,8 @@ static struct part {
 	struct counted calls[2][KINDS];
 	struct counted memory[MEMORY];
 	struct counted kept;
+	struct counted ways[WAYS];
+	struct counted program[PROGRAM];
 	struct counted commits;
 	atomic64_t blocks;
 } parts[PARTS];
@@ -97,6 +114,15 @@ static u64 commit_began;
 /* Who asks ext4 for room now, of those that are counted one at a time, and since when. */
 static struct task_struct *keeps_room;
 static u64 keep_began;
+
+/* The task that has the calls counted. The rest is of its last run, and nobody else's to touch. */
+static struct task_struct *watched;
+/* It is at a fault, since then. */
+static bool faulted;
+static u64 faulted_since;
+/* It runs, since then, though the kernel had the processor in between. */
+static bool runs;
+static u64 runs_since;
 
 bool data_test_keeps(void)
 {
@@ -293,6 +319,39 @@ static void keep_done(void *data, struct inode *inode, loff_t at, unsigned int b
 		count(&parts[part].kept, began, 0);
 }
 
+void data_test_ways(enum data_way way)
+{
+	int part = READ_ONCE(counting);
+
+	if (part >= 0)
+		count(&parts[part].ways[way], ktime_get_ns(), 0);
+}
+
+static void count_run(unsigned long thread, unsigned long *registers, unsigned long set, struct hosted_left *left)
+{
+	int part = READ_ONCE(counting);
+
+	if (part < 0 || READ_ONCE(watched) != current) {
+		real->guest_run(thread, registers, set, left);
+		return;
+	}
+	if (faulted)
+		count(&parts[part].program[HANDLED], faulted_since, 0);
+	faulted = false;
+	if (!runs)
+		runs_since = ktime_get_ns();
+	real->guest_run(thread, registers, set, left);
+	/* It was let go to run by itself, or an interrupt came: the run is not over. */
+	runs = left->reason == HOSTED_LEFT_AWAY || left->reason == HOSTED_LEFT_INTERRUPT;
+	if (left->reason == HOSTED_LEFT_SYSCALL)
+		count(&parts[part].program[ASKED], runs_since, 0);
+	if (left->reason != HOSTED_LEFT_MEMORY)
+		return;
+	count(&parts[part].program[LEFT], runs_since, 0);
+	faulted = true;
+	faulted_since = ktime_get_ns();
+}
+
 /* What a page of a file costs that is encrypted and decrypted, with nothing else done to it. */
 #define CIPHERED 2000
 static struct {
@@ -381,6 +440,12 @@ static int calls_show(struct seq_file *to, void *data)
 			show_one(to, memory[kind], &part->memory[kind]);
 		seq_puts(to, ", ext4:");
 		show_one(to, "kept", &part->kept);
+		seq_puts(to, ", faults:");
+		for (kind = 0; kind < WAYS; kind++)
+			show_one(to, ways[kind], &part->ways[kind]);
+		seq_puts(to, ", program:");
+		for (kind = 0; kind < PROGRAM; kind++)
+			show_one(to, program[kind], &part->program[kind]);
 		seq_putc(to, '\n');
 	}
 	if (cipher.name[0])
@@ -405,6 +470,10 @@ static ssize_t calls_write(struct file *file, const char __user *from, size_t le
 	WRITE_ONCE(full, digit == 'n');
 	WRITE_ONCE(few, digit == 'm');
 	WRITE_ONCE(keeps, digit == 'k');
+	/* This is a system call of whoever is watched from here on: its next run is a new one. */
+	faulted = false;
+	runs = false;
+	WRITE_ONCE(watched, current);
 	WRITE_ONCE(counting, digit >= '0' && digit < '0' + PARTS ? digit - '0' : -1);
 	return length;
 }
@@ -445,6 +514,7 @@ static int __init calls_init(void)
 	counter.page_bring = count_brought;
 	counter.page_rest = count_rested;
 	counter.space_settle = count_settled;
+	counter.guest_run = count_run;
 	/* Another processor may read it from here on. */
 	smp_store_release(&hosted_host, &counter);
 	return proc_create("hosted_data_calls", 0600, NULL, &calls_ops) ? 0 : -ENOMEM;

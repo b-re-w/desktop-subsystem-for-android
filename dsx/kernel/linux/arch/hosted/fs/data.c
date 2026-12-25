@@ -2275,6 +2275,7 @@ again:
 		 * the folio unlocked, as the program that has it may be waiting for the folio.
 		 */
 		if (hosted_page_elsewhere_for(folio_address(folio), vmf->vma->vm_mm)) {
+			data_test_way(WAY_BROUGHT);
 			folio_unlock(folio);
 			hosted_page_here(folio_address(folio));
 			hosted_page_rest(folio_address(folio));
@@ -2295,6 +2296,7 @@ again:
 	}
 	if (READ_ONCE(ra->mmap_miss) < DATA_LOTSAMISS * 10)
 		WRITE_ONCE(ra->mmap_miss, ra->mmap_miss + 1);
+	data_test_way(WAY_READ);
 	count = data_window(vmf, pages, &start);
 	err = data_read_window(vmf, start, count);
 	if (err) {
@@ -2428,16 +2430,21 @@ static vm_fault_t data_map_pages(struct vm_fault *vmf, pgoff_t start, pgoff_t en
 {
 	XA_STATE(xas, &vmf->vma->vm_file->f_mapping->i_pages, start);
 	struct folio *folio;
+	vm_fault_t answer;
 
 	if (hosted_host->page_owners) {
 		xas_for_each(&xas, folio, end) {
 			if (xas_retry(&xas, folio) || xa_is_value(folio))
 				continue;
-			if (hosted_page_elsewhere_for(folio_address(folio), vmf->vma->vm_mm))
+			if (hosted_page_elsewhere_for(folio_address(folio), vmf->vma->vm_mm)) {
+				data_test_way(WAY_ELSEWHERE);
 				return 0;
+			}
 		}
 	}
-	return hosted_map_pages(vmf, start, end);
+	answer = hosted_map_pages(vmf, start, end);
+	data_test_way(answer ? WAY_AROUND : WAY_ABSENT);
+	return answer;
 }
 
 static const struct vm_operations_struct data_vm_ops = {
