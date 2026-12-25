@@ -93,7 +93,7 @@ pub struct Wanted {
 }
 
 impl Wanted {
-    fn how(self) -> How {
+    pub(crate) fn how(self) -> How {
         How {
             datagrams: true,
             shared: self.shared,

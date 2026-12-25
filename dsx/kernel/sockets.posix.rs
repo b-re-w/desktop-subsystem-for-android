@@ -6,7 +6,7 @@
 
 use super::host::{checked, waits_in_no_call, Busy, Watch, ABORTED};
 use super::{Carrier, Link, Setting};
-use crate::apart::{How, IN_USE};
+use crate::apart::{Every, How, IN_USE};
 use crate::poll::{self, errno};
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
@@ -203,11 +203,13 @@ pub(crate) fn own(socket: RawFd, at: SocketAddr, how: How) -> Result<bool, i32> 
 pub(crate) fn own(socket: RawFd, at: SocketAddr, how: How) -> Result<bool, i32> {
     if how.shared {
         beside(socket);
-        // Nothing but another for every address refuses that one.
-        return have(socket, at).map(|()| at.ip().is_unspecified());
     }
     if at.is_ipv6() && at.ip().is_unspecified() && !is_for_ipv6_alone(socket) {
         return own_of_both(socket, at.port(), how).map(|()| true);
+    }
+    if how.shared {
+        // Nothing but another for every address refuses that one.
+        return have(socket, at).map(|()| at.ip().is_unspecified());
     }
     match have(socket, at) {
         Err(IN_USE) if !how.datagrams && how.one_of_all => {
@@ -229,6 +231,9 @@ fn own_of_both(socket: RawFd, port: u16, how: How) -> Result<(), i32> {
     let mut passed = Vec::new();
     loop {
         let ipv4 = question(false, how).map_err(number_of)?;
+        if how.shared {
+            beside(ipv4.as_raw_fd());
+        }
         have(ipv4.as_raw_fd(), (Ipv4Addr::UNSPECIFIED, port).into())?;
         let chosen = here(ipv4.as_raw_fd()).ok_or_else(last)?.port();
         match have(socket, (Ipv6Addr::UNSPECIFIED, chosen).into()) {
@@ -312,17 +317,17 @@ fn refused_there(socket: RawFd, at: SocketAddr, _: How) -> Result<(), i32> {
 /// asks looks for others itself.
 pub(crate) const ENDING_KEEPS: bool = cfg!(target_os = "macos");
 
-/// Whether no other program has `port` at every address of IPv6 or of IPv4 (`ipv6`), with a socket
-/// that `make` makes for the question.
-pub(crate) fn nobody_has_all(
-    make: &dyn Fn(bool) -> Result<usize, i32>,
-    port: u16,
-    ipv6: bool,
-    how: How,
-) -> Result<(), i32> {
-    // SAFETY: made just now, and this function's to close.
-    let socket = unsafe { OwnedFd::from_raw_fd(make(ipv6)? as RawFd) };
+/// Whether every address of both kinds is one more thing to have, beside every address of IPv4 and
+/// every one of IPv6. Here a program that has both has each, and who asks for one of them is told.
+pub(crate) const BOTH_APART: bool = false;
+
+/// Whether no other program has `port` at `every` address of that kind, with `socket`, which was made
+/// for the question.
+pub(crate) fn nobody_has(socket: usize, port: u16, every: Every, how: How) -> Result<(), i32> {
+    // SAFETY: the caller gives the socket away.
+    let socket = unsafe { OwnedFd::from_raw_fd(socket as RawFd) };
     let socket = socket.as_raw_fd();
+    let ipv6 = every.ipv6();
     if ipv6 {
         let alone: libc::c_int = 1;
         set(socket, libc::IPPROTO_IPV6, libc::IPV6_V6ONLY, &alone);

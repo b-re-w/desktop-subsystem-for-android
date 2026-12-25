@@ -14,7 +14,7 @@
 //! `sockets.mingw.rs`; `links.posix.rs`: a Unix socket, and `sockets.posix.rs`). A program of
 //! the host that runs in this process is reached without either ([`served`]).
 
-use crate::apart::{self, Follower, Later, Make, Now};
+use crate::apart::{self, Follower, How, Later, Make, Now};
 use crate::datagrams::{Datagrams, Wanted};
 use crate::echoes::{Asker, Came, Echoes, Request};
 use crate::guard::{Guard, Peers};
@@ -89,10 +89,12 @@ pub(crate) mod sockets {
         false
     }
 
-    pub(crate) fn nobody_has_all(
-        _: &dyn Fn(bool) -> Result<usize, i32>,
+    pub(crate) const BOTH_APART: bool = false;
+
+    pub(crate) fn nobody_has(
+        _: usize,
         _: u16,
-        _: bool,
+        _: crate::apart::Every,
         _: crate::apart::How,
     ) -> Result<(), i32> {
         Err(UNREACHABLE)
@@ -1560,7 +1562,8 @@ impl Links {
 
     /// As [`Links::bind`]. When a program of the host has the port at one of the addresses that `at`
     /// stands for, the guest gets it at each of the others by itself where that may be
-    /// ([`crate::apart`]), with sockets of what `make` gives, which is asked for then only.
+    /// ([`crate::apart`]), with sockets of what `make` gives. That is asked for then only, and where
+    /// the host has to be asked who else has every address.
     pub fn bind_with<'a>(
         &self,
         socket: usize,
@@ -1568,13 +1571,24 @@ impl Links {
         ipv6_alone: bool,
         make: impl FnOnce() -> Option<Make<'a>>,
     ) -> Result<u64, i32> {
-        self.bind(socket, at, ipv6_alone).or_else(|error| {
-            let make = Some(error)
-                .filter(|it| apart::may_be(at, *it, false))
-                .and_then(|_| make());
-            let Make { now, later } = make.ok_or(error)?;
-            (self.listens).bind_apart(&self.shared, at, ipv6_alone, &*now, later)
-        })
+        let place = match self.bind(socket, at, ipv6_alone) {
+            Ok(place) => place,
+            Err(error) => {
+                let make = Some(error)
+                    .filter(|it| apart::may_be(at, *it, false))
+                    .and_then(|_| make());
+                let Make { now, later } = make.ok_or(error)?;
+                return (self.listens).bind_apart(&self.shared, at, ipv6_alone, &*now, later);
+            }
+        };
+        let unseen = apart::unseen(at, ipv6_alone, false);
+        if unseen.is_empty() {
+            return Ok(place);
+        }
+        (make().ok_or(apart::NO_SOCKET))
+            .and_then(|it| apart::nobody_has(&*it.now, at.port(), unseen, How::default()))
+            .inspect_err(|_| self.close(place))?;
+        Ok(place)
     }
 
     /// Whether the place has a socket for each address. What `later` gives makes the next ones then,
@@ -1707,12 +1721,35 @@ impl Links {
         wanted: Wanted,
         make: impl FnOnce() -> Option<Make<'a>>,
     ) -> Result<u64, i32> {
-        self.datagrams(socket, at, wanted).or_else(|error| {
-            let make = (Some(error).filter(|it| wanted.exact && apart::may_be(at, *it, true)))
-                .and_then(|_| make());
-            let Make { now, later } = make.ok_or(error)?;
-            (self.datagrams).open_apart(&self.shared, at, wanted, &*now, later)
-        })
+        let link = match self.datagrams(socket, at, wanted) {
+            Ok(link) => link,
+            Err(error) => {
+                let make = (Some(error).filter(|it| wanted.exact && apart::may_be(at, *it, true)))
+                    .and_then(|_| make());
+                let Make { now, later } = make.ok_or(error)?;
+                return (self.datagrams).open_apart(&self.shared, at, wanted, &*now, later);
+            }
+        };
+        let unseen = apart::unseen(at, wanted.ipv6_alone, wanted.shared);
+        // The host may have chosen another port by now, which is nobody's.
+        let chosen = self.here(link).is_none_or(|here| here.port() != at.port());
+        if unseen.is_empty() || chosen {
+            return Ok(link);
+        }
+        let Some(Make { now, .. }) = make() else {
+            self.close(link);
+            return Err(apart::NO_SOCKET);
+        };
+        let Err(error) = apart::nobody_has(&*now, at.port(), unseen, wanted.how()) else {
+            return Ok(link);
+        };
+        self.close(link);
+        if wanted.exact || error != apart::IN_USE {
+            return Err(error);
+        }
+        // Any port will do, so the host chooses.
+        let socket = apart::next_of(&*now, at.is_ipv6())?.give();
+        self.datagrams(socket, SocketAddr::new(at.ip(), 0), wanted)
     }
 
     /// Datagrams come from `to` alone and go there when no one else is named. `None`: from

@@ -2,9 +2,9 @@
 
 use super::host::Busy;
 use super::{Carrier, Link, Setting};
-use crate::apart::{How, IN_USE};
+use crate::apart::{Every, How, IN_USE};
 use std::io;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
 use std::os::windows::io::{AsRawSocket, FromRawSocket, OwnedSocket};
 use std::sync::{Arc, OnceLock};
 use windows_sys::core::GUID;
@@ -366,7 +366,8 @@ fn have(socket: usize, at: SocketAddr) -> Result<(), i32> {
 ///
 /// Windows gives a program every address of a port that another has at one of them, and whoever
 /// comes to that one reaches the other. Only a socket that is to be alone is refused then. It is
-/// refused as well when the other has the port at localhost only ([`crate::apart`]).
+/// refused as well when the other has the port at localhost only ([`crate::apart`]). None is refused
+/// what another has in the ways of [`BOTH_APART`].
 pub(crate) fn own(socket: usize, at: SocketAddr, how: How) -> Result<bool, i32> {
     let which = if how.shared {
         SO_REUSEADDR
@@ -404,34 +405,27 @@ pub(crate) fn is_taken(at: SocketAddr, how: How) -> bool {
 /// Whether connections of who had a port before keep others from it while they end.
 pub(crate) const ENDING_KEEPS: bool = false;
 
-/// Whether no other program has `port` at every address of IPv6 or of IPv4 (`ipv6`), with sockets
-/// that `make` makes for the question. Windows lets a socket be at one address beside such a program
-/// unless that one is to be alone. It refuses the second that asks for every address of one kind,
-/// and of both kinds, each by itself.
-pub(crate) fn nobody_has_all(
-    make: &dyn Fn(bool) -> Result<usize, i32>,
-    port: u16,
-    ipv6: bool,
-    how: How,
-) -> Result<(), i32> {
-    for (ipv6, alone) in [(ipv6, true), (true, false)] {
-        // SAFETY: made just now, and this function's to close.
-        let socket = unsafe { OwnedSocket::from_raw_socket(make(ipv6)? as _) };
-        let number = socket.as_raw_socket() as SOCKET;
-        if ipv6 {
-            set(number, IPPROTO_IPV6, IPV6_V6ONLY, &u32::from(alone));
-        }
-        if how.shared {
-            set(number, SOL_SOCKET, SO_REUSEADDR, &1u32);
-        }
-        let every: IpAddr = if ipv6 {
-            Ipv6Addr::UNSPECIFIED.into()
-        } else {
-            Ipv4Addr::UNSPECIFIED.into()
-        };
-        have(number, SocketAddr::new(every, port))?;
+/// Whether every address of both kinds is one more thing to have, beside every address of IPv4 and
+/// every one of IPv6. Windows refuses the second that asks for the same one of the three, and gives a
+/// port to a socket for one kind beside a program that has it for both. One for both is given it
+/// beside a program that has it for one kind, unless it is to be alone.
+pub(crate) const BOTH_APART: bool = true;
+
+/// Whether no other program has `port` at `every` address of that kind, with `socket`, which was made
+/// for the question. A program that has it at one address is not in the way, nor is a socket of the
+/// guest's own that has another of the three.
+pub(crate) fn nobody_has(socket: usize, port: u16, every: Every, how: How) -> Result<(), i32> {
+    // SAFETY: the caller gives the socket away.
+    let socket = unsafe { OwnedSocket::from_raw_socket(socket as _) };
+    let number = socket.as_raw_socket() as SOCKET;
+    if every.ipv6() {
+        let alone = u32::from(every != Every::Both);
+        set(number, IPPROTO_IPV6, IPV6_V6ONLY, &alone);
     }
-    Ok(())
+    if how.shared {
+        set(number, SOL_SOCKET, SO_REUSEADDR, &1u32);
+    }
+    have(number, every.at(port))
 }
 
 /// Has `link` be the connection that `socket` is already, and returns whose it is.

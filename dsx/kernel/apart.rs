@@ -3,7 +3,9 @@
 //! The guest's network is not the host's localhost, so the guest gets the port all the same, and
 //! every host answers alike:
 //!
-//! - One socket for every address is asked for first, and is all there is when the host gives it.
+//! - One socket for every address is asked for first, and is all there is when the host gives it and
+//!   no other program has the port there. Windows gives it beside some that do, so they are asked for
+//!   by themselves ([`unseen`]).
 //! - After a refusal the port is asked for at each address of the computer's by itself. One that is
 //!   refused at an address of a network is a refusal for the guest (`EADDRINUSE`), and so is
 //!   another program that has every address, whether or not the host lets the two be side by side.
@@ -23,7 +25,7 @@
 //! - It stays so until the guest closes its socket.
 //!
 //! What a socket is asked for with, and how it shows that another has every address, is each
-//! host's (`own` and `nobody_has_all` of `sockets.mingw.rs` and `sockets.posix.rs`).
+//! host's (`own` and `nobody_has` of `sockets.mingw.rs` and `sockets.posix.rs`).
 
 use crate::links::{sockets, Shared};
 use crate::networks::Network;
@@ -130,12 +132,63 @@ pub(crate) struct How {
     pub(crate) datagrams: bool,
     /// Others may have the same address when they want it so too.
     pub(crate) shared: bool,
-    /// Whoever asks looks itself whether another has every address ([`sockets::nobody_has_all`]).
+    /// Whoever asks looks itself whether another has every address ([`sockets::nobody_has`]).
     #[cfg_attr(
         not(target_os = "macos"),
         allow(dead_code, reason = "the others say so without being asked")
     )]
     pub(crate) one_of_all: bool,
+}
+
+/// All the addresses that a program may have a port at with one socket.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Every {
+    Ipv4,
+    Ipv6,
+    /// With a socket for IPv6 that is for IPv4 as well.
+    Both,
+}
+
+impl Every {
+    /// Whether it takes a socket for IPv6.
+    pub(crate) fn ipv6(self) -> bool {
+        self != Self::Ipv4
+    }
+
+    #[cfg_attr(
+        not(windows),
+        allow(dead_code, reason = "the others ask in another way")
+    )]
+    pub(crate) fn at(self, port: u16) -> SocketAddr {
+        match self.ipv6() {
+            true => (Ipv6Addr::UNSPECIFIED, port).into(),
+            false => (Ipv4Addr::UNSPECIFIED, port).into(),
+        }
+    }
+}
+
+/// Who may have the port of `at` at every address although the host has just given a socket of the
+/// guest's that, and `at` stands for all. On Linux the guest's own network would refuse the port
+/// beside each of them. A port that the host is to choose is none that another has.
+pub(crate) fn unseen(at: SocketAddr, ipv6_alone: bool, shared: bool) -> &'static [Every] {
+    if !sockets::BOTH_APART || !at.ip().is_unspecified() || at.port() == 0 {
+        return &[];
+    }
+    match (at.is_ipv6() && !ipv6_alone, shared) {
+        (false, _) => &[Every::Both],
+        // One that is to be alone was refused beside any.
+        (true, false) => &[],
+        (true, true) => &[Every::Ipv4, Every::Ipv6],
+    }
+}
+
+/// Whether no other program has `port` at any of `every`, with a socket of `now` for each.
+pub(crate) fn nobody_has(now: &Now, port: u16, every: &[Every], how: How) -> Result<(), i32> {
+    let made = all_of(now, every.iter().map(|it| it.ipv6()))?;
+    for (every, socket) in every.iter().zip(made) {
+        sockets::nobody_has(socket?.give(), port, *every, how).map_err(refusal)?;
+    }
+    Ok(())
 }
 
 /// Whether a refusal of `at` leaves the addresses to be asked for one by one. Where the host refuses
@@ -574,10 +627,14 @@ pub(crate) fn fill<T: Several>(it: &T, now: &Now, first: bool) -> Result<(), i32
     // What a process was asked for before is there now.
     (locked(&asks.left).at).retain(|at| !wanted.contains(at));
     if first {
-        let make = |ipv6| next_of(now, ipv6).map(Owned::give);
-        for ipv6 in asks.kinds().filter(|&ipv6| !shown[usize::from(ipv6)]) {
-            sockets::nobody_has_all(&make, asks.at.port(), ipv6, asks.how).map_err(refusal)?;
+        let mut every: Vec<Every> = (asks.kinds())
+            .filter(|&ipv6| !shown[usize::from(ipv6)])
+            .map(|ipv6| if ipv6 { Every::Ipv6 } else { Every::Ipv4 })
+            .collect();
+        if sockets::BOTH_APART && !every.is_empty() {
+            every.push(Every::Both);
         }
+        nobody_has(now, asks.at.port(), &every, asks.how)?;
     }
     Ok(())
 }
@@ -1655,12 +1712,9 @@ mod tests {
                     shared: false,
                     one_of_all: false,
                 };
-                let make = |ipv6| Ok(socket(ipv6, datagrams));
-                let port = every.port();
-                assert_eq!(
-                    sockets::nobody_has_all(&make, port, false, how),
-                    Err(IN_USE)
-                );
+                let asks = socket(true, datagrams);
+                let asked = sockets::nobody_has(asks, every.port(), Every::Both, how);
+                assert_eq!(asked, Err(IN_USE));
                 let guests = match datagrams {
                     true => guest.datagrams(every),
                     false => guest.bind(every),
@@ -1768,6 +1822,44 @@ mod tests {
             stock.until_there(not, || ()).unwrap();
             asks.send_to(b"there", (THERE, every.port())).unwrap();
             assert_eq!(guest.next(link).0, b"there");
+        }
+
+        /// A socket for every address of IPv4 takes one more on Windows, to ask who has both kinds.
+        #[test]
+        fn nfr5_a_port_that_nobody_has_takes_no_socket_more_than_the_question() {
+            host_is_at(&[HERE, THERE]);
+            let guest = Guest::new();
+            let free = other(HERE, 0).local_addr().unwrap().port();
+            let exact = Wanted {
+                exact: true,
+                ..Wanted::default()
+            };
+            let question: &[bool] = if cfg!(windows) { &[true] } else { &[] };
+            for (ip, port, more) in [
+                ("0.0.0.0", free, question),
+                // One that the host chooses is nobody's, and one address is asked for as it is.
+                ("0.0.0.0", 0, &[]),
+                (HERE, free, &[]),
+            ] {
+                let at = SocketAddr::new(ip.parse().unwrap(), port);
+                let asked = [&[false], more].concat();
+                let stock = Stock::new(true);
+                let open = |now: &Now| {
+                    let first = next_of(now, false)?.give();
+                    (guest.links).datagrams_with(first, at, exact, || stock.make(now))
+                };
+                let link = stock.until_there(open, || ()).unwrap();
+                assert_eq!(*stock.asked.borrow(), asked, "for datagrams at {at}");
+                guest.links.close(link);
+                let stock = Stock::new(false);
+                let bind = |now: &Now| {
+                    let first = next_of(now, false)?.give();
+                    (guest.links).bind_with(first, at, false, || stock.make(now))
+                };
+                let place = stock.until_there(bind, || ()).unwrap();
+                assert_eq!(*stock.asked.borrow(), asked, "for connections at {at}");
+                guest.links.close(place);
+            }
         }
 
         #[test]
