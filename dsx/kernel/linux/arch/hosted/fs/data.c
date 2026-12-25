@@ -681,9 +681,10 @@ static long data_clear(struct inode *inode, unsigned long host, loff_t pos, loff
  * may be what a part that was cut away or a write that ext4 never had the length of left
  * there. The caller holds host_lock.
  *
- * It is cut there, and not cleared. On Windows what is written into a hole beside a write to any other file
- * of the volume takes some 12 ms, and so does that other one, which is mostly the journal's. What makes a
- * file longer does not. When a checkpoint lasts, all that goes is kept, and the file's length with it.
+ * It is cut there, and not cleared. On some computers with Windows a write to what was just cleared takes some
+ * 15 ms when another file of the volume is written meanwhile, and so does that other write, which is mostly the
+ * journal's. What makes a file longer does not. When a checkpoint lasts, all that goes is kept, and the
+ * file's length with it.
  */
 static int data_clear_tail(struct inode *inode, unsigned long host, loff_t size)
 {

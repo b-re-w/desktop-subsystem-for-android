@@ -10,7 +10,6 @@
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::RwLock;
 use std::time::{Duration, Instant};
 
 use dsx_files::folder::{Errno, Folders, DIRECT, FILE, READ, WRITE};
@@ -47,9 +46,6 @@ enum File {
     TailCut,
     /// Nothing was there ever: each time they go into the next piece of a long hole.
     New,
-    /// They are a hole, which is looked for, and a write that finds one waits until no other is
-    /// under way and has none begin beside it.
-    ClearedInTurn,
 }
 
 impl File {
@@ -92,7 +88,6 @@ impl Way {
             File::ClearedByTheOther => "a file is written, and the other thread clears it",
             File::TailCut => "a file with a hole is cut and written where it ends",
             File::New => "a file is written in a hole that never held anything",
-            File::ClearedInTurn => "a file is cleared, and written with no other write beside it,",
         };
         let other = match self.other {
             Other::Nothing => "alone",
@@ -114,7 +109,6 @@ fn ways() -> Vec<Way> {
         File::Cut,
         File::TailCut,
         File::New,
-        File::ClearedInTurn,
     ] {
         for (other, sparse) in [
             (Other::Nothing, false),
@@ -219,8 +213,6 @@ fn overlap(folders: &Folders, way: Way) -> Result<bool, Errno> {
         folders.resize(file, way.file.at(ROUNDS))?;
     }
     let over = AtomicBool::new(false);
-    let in_turn = way.file == File::ClearedInTurn;
-    let turns = RwLock::new(());
     let mut calls = std::thread::scope(|scope| {
         let other = scope.spawn(|| -> Result<Vec<Calls>, Errno> {
             let mut writes = Calls::new("the other's writes");
@@ -229,10 +221,7 @@ fn overlap(folders: &Folders, way: Way) -> Result<bool, Errno> {
             let mut at = 0;
             while way.other != Other::Nothing && !over.load(Ordering::Relaxed) {
                 for _ in 0..WRITES {
-                    writes.time(|| {
-                        let _turn = in_turn.then(|| turns.read());
-                        folders.write(disk, at, &BYTES.0[..PAGE])
-                    })?;
+                    writes.time(|| folders.write(disk, at, &BYTES.0[..PAGE]))?;
                     at = (at + PAGE as u64) % JOURNAL;
                 }
                 if way.other != Other::Writes {
@@ -249,29 +238,17 @@ fn overlap(folders: &Folders, way: Way) -> Result<bool, Errno> {
         });
         let mut writes = Calls::new("the file's writes");
         let mut lets_go = Calls::new("what is before them");
-        let mut looks = Calls::new("the looks for its hole");
         let mut done = Ok(());
         for round in 0..ROUNDS {
             let at = way.file.at(round);
             done = match way.file {
-                File::Cleared | File::ClearedInTurn => lets_go
+                File::Cleared => lets_go
                     .time(|| folders.clear(file, 0, PIECE as u64))
                     .map(drop),
                 File::Cut | File::TailCut => lets_go.time(|| folders.resize(file, at)),
                 File::WrittenOver | File::ClearedByTheOther | File::New => Ok(()),
             }
-            .and_then(|()| {
-                let hole = in_turn
-                    && !looks
-                        .time(|| folders.hole(file, at, PIECE as u64))?
-                        .is_empty();
-                writes
-                    .time(|| {
-                        let _turn = hole.then(|| turns.write());
-                        folders.write(file, at, &BYTES.0)
-                    })
-                    .map(drop)
-            });
+            .and_then(|()| writes.time(|| folders.write(file, at, &BYTES.0)).map(drop));
             if done.is_err() {
                 break;
             }
@@ -279,7 +256,7 @@ fn overlap(folders: &Folders, way: Way) -> Result<bool, Errno> {
         over.store(true, Ordering::Relaxed);
         let others = other.join().expect("the other thread ends");
         done?;
-        let mut calls = vec![writes, lets_go, looks];
+        let mut calls = vec![writes, lets_go];
         calls.extend(others?);
         Ok::<_, Errno>(calls)
     })?;

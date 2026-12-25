@@ -1204,7 +1204,7 @@ static void run_rewrites(void)
 	while ((length = MUST(call(READ, calls, (long)bytes, sizeof(bytes) - 1, 0, 0, 0))) > 0) {
 		MUST(call(WRITE, 1, (long)bytes, length, 0, 0, 0));
 		bytes[length] = 0;
-		/* The host's files are cut with these: a hole would have each write beside another wait on Windows. */
+		/* The host's files are cut with these: a write to what was cleared waits on some computers. */
 		CHECK(!has_word((char *)bytes, "files:", " clear "));
 	}
 	close_file(calls);
