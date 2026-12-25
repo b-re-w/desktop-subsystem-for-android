@@ -3596,6 +3596,11 @@ pub(crate) fn stands_still(processor: usize, word: u64, interrupts: u64, time: D
             time.as_secs(),
             wait.says()
         );
+        // After the line, which is there whatever comes of this.
+        let known = spaces().map_or_else(String::new, |spaces| spaces.silent(process));
+        if !known.is_empty() {
+            eprintln!("hosted: of the host process {process}: {known}");
+        }
     }
 }
 

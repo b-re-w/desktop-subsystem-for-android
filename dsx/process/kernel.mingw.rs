@@ -791,6 +791,10 @@ impl crate::guests::Process for Guest {
         super::over(self.watch.child())
     }
 
+    fn doing(&self) -> String {
+        self.control.doing()
+    }
+
     fn stop(&self, place: u32) {
         Guest::stop(self, place)
     }

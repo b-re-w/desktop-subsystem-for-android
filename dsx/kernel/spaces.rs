@@ -334,6 +334,13 @@ pub trait Spaces: Sync {
         String::new()
     }
 
+    /// What is known of the process of number `process` on the host, which a processor waits for too
+    /// long, in words: what it was asked, and where its threads are. Called from a thread that is no
+    /// processor. It waits for nothing.
+    fn silent(&self, _process: u32) -> String {
+        String::new()
+    }
+
     /// The kernel's task `task` is about to wait for `thread`, whose `run` said [`Left::Away`].
     /// [`Waited::Asked`] when the thread has asked for something already (or is gone): the task
     /// runs it again at once. Otherwise the host keeps `task` in mind, and once the thread asks
