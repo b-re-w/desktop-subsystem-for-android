@@ -381,6 +381,10 @@ pub enum InputEvent {
     Ime(crate::ime::ImeEvent),
     /// The mouse of a task that holds pointer capture, or the end of the capture.
     Capture(CaptureInput),
+    /// A key by its place, or the keyboard's layout, for a guest that types with the keyboard
+    /// itself ([`GuestModel::types_itself`](crate::guest_model::GuestModel::types_itself)),
+    /// instead of [`InputEvent::Key`].
+    Seat(seat_keys::SeatInput),
 }
 
 impl InputEvent {
@@ -391,6 +395,7 @@ impl InputEvent {
             InputEvent::Key(event) => event.task_id,
             InputEvent::Ime(event) => event.task_id(),
             InputEvent::Capture(event) => event.task_id(),
+            InputEvent::Seat(event) => event.task_id(),
         }
     }
 
@@ -402,6 +407,7 @@ impl InputEvent {
             InputEvent::Pointer(event) => InputEvent::Pointer(PointerEvent { task_id, ..event }),
             InputEvent::Key(event) => InputEvent::Key(crate::keys::KeyEvent { task_id, ..event }),
             InputEvent::Capture(event) => InputEvent::Capture(event.for_task(task_id)),
+            InputEvent::Seat(event) => InputEvent::Seat(event.for_task(task_id)),
             InputEvent::Ime(event) => InputEvent::Ime(match event {
                 ImeEvent::Composition { text, cursor, .. } => ImeEvent::Composition {
                     task_id,

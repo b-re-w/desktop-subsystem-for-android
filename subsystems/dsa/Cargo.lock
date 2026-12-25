@@ -550,7 +550,6 @@ dependencies = [
  "dsx-window",
  "ed25519-dalek",
  "getrandom 0.2.17",
- "png",
  "prost",
  "serde",
  "serde_json",
@@ -769,6 +768,7 @@ name = "dsx-base"
 version = "0.1.0"
 dependencies = [
  "block2",
+ "libc",
  "objc2",
  "windows-sys 0.61.2",
  "zbus",

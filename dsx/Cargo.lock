@@ -425,6 +425,7 @@ name = "dsx-base"
 version = "0.1.0"
 dependencies = [
  "block2",
+ "libc",
  "objc2",
  "windows-sys 0.61.2",
  "zbus",

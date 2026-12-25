@@ -4,10 +4,10 @@
 
 use super::{Begins, Guests, Host, Ready};
 use crate::above::Above;
-use crate::heap;
 use crate::kernel::{Asked, Ends, Guest, Waiting};
 use crate::named::{Program, Running};
 use crate::start::KERNEL;
+use dsx_base::heap;
 use dsx_kernel::spaces::{KernelMaps, KernelPlace};
 use dsx_memory::file::Held;
 use dsx_memory::Pool;

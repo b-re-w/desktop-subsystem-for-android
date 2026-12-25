@@ -915,6 +915,9 @@ fn handle(message: ToHost) {
                 crate::input::view::pointer_capture(view, captured);
             }
         }
+        ToHost::Word { task_id, word } => names().log(&format!(
+            "task {task_id}'s window does not carry out {word:?} on this host"
+        )),
         // `dsa key`: the window's key map takes the keys as the keyboard's; the window is not
         // made the key window or brought forward for them.
         ToHost::Keys {

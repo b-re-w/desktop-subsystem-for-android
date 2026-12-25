@@ -43,6 +43,7 @@ use crate::compositor::window_hosts::{
 use crate::compositor::window_monitor::{opening_monitor, ClosedSize, DesktopMonitor};
 use crate::media::MediaCommand;
 use crate::tasks::TaskRequest;
+use crate::window_words::{WindowCall, WindowWord};
 
 /// The tasks of the platform's guest and their windows.
 type TaskWindows<P> =
@@ -70,6 +71,8 @@ pub enum ManagerEvent<L, A, R> {
     Sync(Vec<crate::tasks::TaskEvent<A, R>>),
     /// A change to the guest's tasks. Boxed, as an app's event carries its icons.
     Task(Box<crate::tasks::TaskEvent<A, R>>),
+    /// An app said this of its task's window, or asks it of the window.
+    Word { task_id: i32, word: WindowWord },
     /// The service cannot be reached, so the guest's tasks are unknown.
     Lost,
     /// The request to end a task whose window the user closed did not reach the guest.
@@ -352,6 +355,8 @@ pub struct Manager<P: Platform> {
     focused: BTreeSet<i32>,
     /// The task window that was the active window last, while it is known.
     last_focused: Option<i32>,
+    /// The active window a guest that follows its windows was last told.
+    told_active: Option<i32>,
     /// The windows' refreshes, and the phase the guest's vsync was told.
     vsync: HostVsync,
     /// Whether a task window was the active window, as the platform was last told.
@@ -389,6 +394,7 @@ impl<P: Platform> Manager<P> {
             focused: BTreeSet::new(),
             vsync: HostVsync::new(),
             last_focused: None,
+            told_active: None,
             front: false,
             platform,
         }
@@ -590,6 +596,10 @@ impl<P: Platform> Manager<P> {
                 let requests = self.windows.reconfigures(now);
                 self.request(requests);
             }
+            ManagerEvent::Word { task_id, word } => {
+                let changes = self.windows.word(task_id, word);
+                self.change(changes, now);
+            }
             ManagerEvent::Lost => {
                 let changes = self.windows.reset();
                 self.change(changes, now);
@@ -753,6 +763,11 @@ impl<P: Platform> Manager<P> {
             Report::Dropped => return,
         };
         match report {
+            // A guest whose apps decide is asked, and its window closes when its task ends.
+            FromHost::Closed { task_id } if P::App::guest().apps_decide_to_close => {
+                let asked = self.windows.close_asked(task_id);
+                self.request(asked.into_iter().collect());
+            }
             FromHost::Closed { task_id } => self.user_closed(task_id, now),
             // The task takes its window's client size, and draws at its monitor's density.
             // The requests go to the platform, which may send only the latest size of a task
@@ -823,6 +838,10 @@ impl<P: Platform> Manager<P> {
                 width,
                 height,
             } => self.windows.window_room(task_id, (width, height)),
+            // Only the windows of a guest that follows them say this.
+            FromHost::Placed { task_id, place } => {
+                self.request(vec![TaskRequest::WindowPlaced { task_id, place }])
+            }
             // The user turned a window that keeps its shape between portrait and landscape.
             FromHost::MenuChosen {
                 task_id,
@@ -870,6 +889,12 @@ impl<P: Platform> Manager<P> {
             .filter(|task_id| self.focused.contains(task_id))
             .and_then(|task_id| Some((task_id, self.hosts.host_of(task_id)?)));
         let keyboard_task = keyboard.as_ref().map(|(task_id, _)| *task_id);
+        if P::App::guest().follows_windows && self.told_active != keyboard_task {
+            self.told_active = keyboard_task;
+            self.request(vec![TaskRequest::ActiveWindow {
+                task_id: keyboard_task,
+            }]);
+        }
         let kept = self.focused.is_empty()
             && self
                 .last_focused
@@ -1273,9 +1298,16 @@ impl<P: Platform> Manager<P> {
                     if !self.platform.connected(host) {
                         continue;
                     }
-                    // A window that opens focused may come to the front: the window host that
-                    // opens it gets the right to, once, now.
-                    if let ToHost::Show { focused: true, .. } = &message {
+                    // A window that opens focused, or whose app asks for it, may come to the
+                    // front: the window host that shows it gets the right to, once, now.
+                    if matches!(
+                        &message,
+                        ToHost::Show { focused: true, .. }
+                            | ToHost::Word {
+                                word: WindowWord::Call(WindowCall::Activate),
+                                ..
+                            }
+                    ) {
                         self.platform.give_foreground(host);
                     }
                     match &message {
@@ -1295,6 +1327,7 @@ impl<P: Platform> Manager<P> {
                         | ToHost::ImeCursor { .. }
                         | ToHost::ImeEditor { .. }
                         | ToHost::PointerCapture { .. }
+                        | ToHost::Word { .. }
                         | ToHost::Keys { .. }
                         | ToHost::Pad { .. }
                         | ToHost::CaptionTone { .. }

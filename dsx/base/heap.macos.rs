@@ -1,4 +1,4 @@
-//! What the heap of the kernel's process keeps of the computer's memory.
+//! What this process's heap keeps of the computer's memory.
 
 extern "C" {
     fn malloc_zone_pressure_relief(zone: *mut libc::c_void, goal: usize) -> usize;

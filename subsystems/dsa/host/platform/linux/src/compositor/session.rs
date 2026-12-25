@@ -1233,7 +1233,9 @@ impl Main {
                     }
                 }
             }
-            None => {}
+            // Android has one display of its own, and is told nothing of the monitors. Its frames
+            // are in the renderer's images.
+            Some(ForSide::Screens(_) | ForSide::BufferReleased { .. }) | None => {}
         }
     }
 

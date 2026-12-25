@@ -13,6 +13,7 @@
 
 use wayland_client::protocol::wl_surface::WlSurface;
 use wayland_client::{Connection, Dispatch, QueueHandle};
+use wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_v1::WpFractionalScaleV1;
 use wayland_protocols::wp::viewporter::client::wp_viewport::WpViewport;
 use wayland_protocols_wlr::layer_shell::v1::client::{
     zwlr_layer_shell_v1::{Layer, ZwlrLayerShellV1},
@@ -27,6 +28,7 @@ use crate::compositor::overlay_windows::{
 };
 use crate::compositor::window_hosts::FromHost;
 use crate::compositor::window_mode::WindowMode;
+use crate::window_words::owner_of;
 
 /// The margin from the screen's corner, in logical units.
 pub const MARGIN: i32 = 16;
@@ -38,6 +40,7 @@ pub enum Pip {
         surface: WlSurface,
         layer: ZwlrLayerSurfaceV1,
         viewport: Option<WpViewport>,
+        fractional: Option<WpFractionalScaleV1>,
         configured: bool,
     },
     /// An X11 window, through XWayland.
@@ -72,9 +75,13 @@ impl Pip {
             surface,
             layer,
             viewport,
+            fractional,
             ..
         } = self
         {
+            if let Some(fractional) = fractional {
+                fractional.destroy();
+            }
             if let Some(viewport) = viewport {
                 viewport.destroy();
             }
@@ -149,6 +156,7 @@ impl State {
             layer.set_keyboard_interactivity(KeyboardInteractivity::None);
             surface.commit();
             Pip::Layer {
+                fractional: self.watch_scale(&surface, task_id),
                 surface,
                 layer,
                 viewport: None,
@@ -167,6 +175,8 @@ impl State {
             window.unmap();
             window.pip = Some(pip);
         }
+        // Its dialogs have no window on the screen to be over.
+        self.follow_owners();
         true
     }
 
@@ -222,6 +232,7 @@ impl State {
             layer.set_keyboard_interactivity(KeyboardInteractivity::None);
             surface.commit();
             Pip::Layer {
+                fractional: self.watch_scale(&surface, task_id),
                 surface,
                 layer,
                 viewport: None,
@@ -240,6 +251,8 @@ impl State {
             window.unmap();
             window.pip = Some(pip);
         }
+        // Its dialogs have no window on the screen to be over.
+        self.follow_owners();
         true
     }
 
@@ -257,8 +270,8 @@ impl State {
             return;
         };
         // In the output's pixels, which the window's size and scale are in.
-        let output = window.model.scale.max(1) as i32;
-        let area = (0, 0, work.0 * output, work.1 * output);
+        let whole = window.model.to_pixels(work);
+        let area = (0, 0, whole.0 as i32, whole.1 as i32);
         let size = shown_size(window.model.shown, area);
         let scale = window.model.frame_scale;
         let task = window.model.task;
@@ -275,7 +288,8 @@ impl State {
         }
         let (width, height) = window.model.to_logical(size);
         layer.set_size(width.max(1) as u32, height.max(1) as u32);
-        layer.set_margin(at.1 / output, 0, 0, at.0 / output);
+        let (left, top) = window.model.place_to_logical(at);
+        layer.set_margin(top, 0, 0, left);
         surface.commit();
     }
 
@@ -352,6 +366,42 @@ impl State {
         if let Some(window) = self.windows.get_mut(&task_id) {
             window.toplevel.set_parent(Some(&parent));
             window.dialog_owner = Some(owner);
+        }
+    }
+
+    /// Makes each window its app said is a dialog of another a transient window of that one while
+    /// that one is on the screen, so the desktop keeps it above. Neither is blocked. The desktop
+    /// ends a program whose windows are each other's parents, so an app that says so is not
+    /// followed ([`owner_of`]).
+    pub(crate) fn follow_owners(&mut self) {
+        let windows = &self.windows;
+        let said = |task_id: i32| {
+            let owner = windows.get(&task_id)?.owned_by?;
+            windows.get(&owner)?.configured.then_some(owner)
+        };
+        let news: Vec<_> = (windows.iter())
+            .filter(|(_, window)| window.overlay.is_none() && window.pip.is_none())
+            .map(|(task_id, window)| (*task_id, window.parent, owner_of(*task_id, said)))
+            .filter(|(_, before, now)| before != now)
+            .collect();
+        // Every old parent goes before a new one comes, so no two are each other's in between.
+        for (task_id, before, _) in &news {
+            if let Some(window) = self.windows.get_mut(task_id) {
+                window.parent = None;
+                if before.is_some() {
+                    window.toplevel.set_parent(None);
+                }
+            }
+        }
+        for (task_id, _, now) in news {
+            let Some(owner) = now else {
+                continue;
+            };
+            let toplevel = self.windows.get(&owner).map(|w| w.toplevel.clone());
+            if let Some(window) = self.windows.get_mut(&task_id) {
+                window.toplevel.set_parent(toplevel.as_ref());
+                window.parent = Some(owner);
+            }
         }
     }
 

@@ -267,9 +267,40 @@ impl ResizeQueue {
     }
 }
 
+/// Waits for the next requests: one, and whatever else is queued by then. With sizes held for
+/// a frame, `patience` is how long they still wait for it
+/// ([`ResizeQueue::patience_left`]): the frame wakes the thread, and the batch may be empty then
+/// or once that time is over. Without, it waits until a request comes. `None` when the senders are gone.
+pub fn next_batch<T>(requests: &Receiver<T>, patience: Option<Duration>) -> Option<Vec<T>> {
+    let mut batch = Vec::new();
+    match patience {
+        Some(patience) => batch.extend(requests.recv_or_woken(patience).ok()?),
+        None => batch.push(requests.recv().ok()?),
+    }
+    batch.extend(requests.try_iter());
+    Some(batch)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fr7_requests_are_waited_for_together_and_a_closed_queue_ends_the_wait() {
+        let (sender, receiver) = dsx_protocol::queue::channel();
+        sender.send(1).unwrap();
+        sender.send(2).unwrap();
+        assert_eq!(next_batch(&receiver, None), Some(vec![1, 2]));
+        // With sizes held, the frame they wait for ends the wait with an empty batch, and so
+        // does the end of their patience.
+        let long = Some(Duration::from_secs(60));
+        receiver.waker()();
+        assert_eq!(next_batch(&receiver, long), Some(vec![]));
+        assert_eq!(next_batch(&receiver, Some(Duration::ZERO)), Some(vec![]));
+        drop(sender);
+        assert_eq!(next_batch(&receiver, long), None);
+        assert_eq!(next_batch(&receiver, None), None);
+    }
 
     fn live_of(task_id: i32, width: u32) -> TaskRequest {
         TaskRequest::Resize {

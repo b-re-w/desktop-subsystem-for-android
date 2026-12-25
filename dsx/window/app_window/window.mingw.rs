@@ -86,7 +86,9 @@ use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::HiDpi::{
     GetDpiForWindow, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_ESCAPE, VK_F11};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    GetAsyncKeyState, ReleaseCapture, VK_ESCAPE, VK_F11, VK_LBUTTON, VK_RBUTTON,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
     GetWindowLongPtrW, GetWindowRect, IsIconic, IsZoomed, KillTimer, LoadCursorW, LoadIconW,
@@ -108,8 +110,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WM_KEYUP, WM_NCHITTEST, WM_SYSCOMMAND, WM_SYSKEYDOWN, WM_SYSKEYUP, WS_POPUP,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetCursorPos, HTCAPTION, HTNOWHERE, SC_RESTORE, WM_MOUSEMOVE, WM_NCCALCSIZE, WM_NCMOUSELEAVE,
-    WM_NCMOUSEMOVE, WS_SYSMENU,
+    GetCursorPos, HTCAPTION, HTMAXBUTTON, HTNOWHERE, SC_RESTORE, WM_MOUSEMOVE, WM_NCCALCSIZE,
+    WM_NCMOUSELEAVE, WM_NCMOUSEMOVE, WM_SETCURSOR, WS_SYSMENU,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     WM_CAPTURECHANGED, WM_ENTERMENULOOP, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_MBUTTONDOWN,
@@ -123,6 +125,7 @@ use crate::compositor::log::{
 use crate::compositor::log::{note, CompositorLogger};
 use crate::compositor::present::{self, SurfaceLink, WindowPresenter};
 use crate::compositor::window_marks;
+use crate::window_words::{WindowCall, WindowEdges, WindowPlace, WindowWord};
 use std::fmt::Write as _;
 use windows_sys::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
 use windows_sys::Win32::UI::WindowsAndMessaging::IsWindowArranged;
@@ -145,7 +148,8 @@ use crate::key_map_follow::KeyMapFeed;
 use crate::records::AppPlaces;
 use crate::ui_automation::AppTrees;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetForegroundWindow, SendMessageW, SetForegroundWindow, SC_CLOSE,
+    GetForegroundWindow, GetSystemMetrics, SendMessageW, SetForegroundWindow, SC_CLOSE,
+    SC_MINIMIZE, SM_SWAPBUTTON, SW_SHOWMAXIMIZED, WMSZ_BOTTOM, WMSZ_BOTTOMRIGHT, WMSZ_RIGHT,
 };
 
 /// A task window that is open, as tests and logs see it.
@@ -554,6 +558,8 @@ struct WindowData {
     /// as the window manager last said: 1:1 unless the task keeps its density on a monitor of
     /// another scale.
     scale: Cell<(u32, u32)>,
+    /// The task whose window this one is a dialog of, as its app said, open or not.
+    owned_by: Cell<Option<i32>>,
     /// Whether the window reports its size: not until it has been given the task's.
     reporting: Cell<bool>,
     /// The largest client area the window can have within its monitor's work area, as the
@@ -587,6 +593,9 @@ struct WindowData {
     held: Cell<bool>,
     /// Whether the window manager was last told the window keeps its size ([`report_held`]).
     reported_held: Cell<bool>,
+    /// Where the window is and how it is shown, as the window manager was last told, for a
+    /// guest that follows it ([`report_place`]).
+    reported_place: Cell<Option<WindowPlace>>,
     /// The cursor of the editor focused in the task, as the window manager last said, in the
     /// window's pixels at its scale; the input method gets it where the window shows it.
     ime_cursor: Cell<Option<ImeCursor>>,
@@ -1108,6 +1117,26 @@ unsafe extern "system" fn task_window_proc(
             }
             return 0;
         }
+        // The maximise button an app draws itself is the app's, and the desktop's too.
+        if data.caption.is_the_apps()
+            && (wparam as u32 == HTMAXBUTTON || message == WM_NCMOUSELEAVE)
+            && data.pointer.over_app_button(hwnd, message, lparam)
+        {
+            data.caption.follow_leave(hwnd, message);
+            // The desktop opens its layouts from the hover, and would act on a press itself.
+            return if matches!(message, WM_NCMOUSEMOVE | WM_NCMOUSELEAVE) {
+                DefWindowProcW(hwnd, message, wparam, lparam)
+            } else {
+                0
+            };
+        }
+        if data.caption.is_the_apps()
+            && message == WM_SETCURSOR
+            && lparam as u32 & 0xffff == HTMAXBUTTON
+            && data.pointer.show_look()
+        {
+            return 1;
+        }
         // The title bar first: what lies in it is the window's, never the app's. A window that
         // fills its monitor has one only while it is revealed, and lays out no frame for it.
         let revealed = !titled(data) && data.revealed.get() && message != WM_NCCALCSIZE;
@@ -1280,6 +1309,7 @@ unsafe extern "system" fn task_window_proc(
                 // the frame it still shows.
                 if !entered {
                     take_kept_frame(hwnd, data);
+                    report_place(hwnd, data, None);
                 }
             }
             0
@@ -1526,6 +1556,8 @@ unsafe extern "system" fn task_window_proc(
             note_full_screen_off_monitor(hwnd, &*(lparam as *const WINDOWPOS));
             // The key map's hints and editor follow the window.
             super::key_mapping::window_moved(hwnd as isize);
+            // So do the menus the app has open over it.
+            super::overlay::owner_moved(hwnd);
             // A pointer held for a pointer capture stays inside the client area where it is now.
             if let Some(data) = window_data(hwnd) {
                 data.pointer.placed(hwnd);
@@ -1557,6 +1589,7 @@ unsafe extern "system" fn task_window_proc(
                     let (_, size) = rect_parts(&client);
                     data.client_on_screen
                         .set(Some(client_on_screen(hwnd, size)));
+                    report_place(hwnd, data, None);
                 }
             }
             result
@@ -1896,6 +1929,8 @@ unsafe fn keep_to_frame(hwnd: HWND, data: &WindowData, pos: &mut WINDOWPOS) {
                 presenter.held_size_asked(proposed);
             }
         }
+        // How the window is shown goes first, so the app draws this size as what it is.
+        report_place(hwnd, data, Some(proposed));
         (data.report)(FromHost::Resized {
             task_id: data.task_id,
             width: proposed.0,
@@ -2000,6 +2035,44 @@ unsafe fn report_held(hwnd: HWND, data: &WindowData) {
         (data.report)(FromHost::Held {
             task_id: data.task_id,
             held,
+        });
+    }
+}
+
+/// Tells the window manager where the window is and how it is shown, when that changed since it
+/// was last told and its guest follows it. `size` is the client area a change under way gives
+/// the window, whose place is not known yet; `None` once the desktop has placed the window. A
+/// window the user moves or sizes keeps its last place until the user lets go.
+unsafe fn report_place(hwnd: HWND, data: &WindowData, size: Option<(u32, u32)>) {
+    if !looks().guest.follows_windows || !data.reporting.get() || IsIconic(hwnd) != 0 {
+        return;
+    }
+    let told = data.reported_place.get();
+    let mut client: RECT = std::mem::zeroed();
+    GetClientRect(hwnd, &mut client);
+    let now = client_on_screen(hwnd, rect_parts(&client).1);
+    let (left, top) = match told {
+        Some(told) if size.is_some() || data.in_move_loop.get() => (told.left, told.top),
+        _ => now.origin,
+    };
+    let (width, height) = size.unwrap_or(now.size);
+    let maximized = IsZoomed(hwnd) != 0;
+    let full_screen = data.shown_mode.get() == WindowMode::Fullscreen;
+    let place = WindowPlace {
+        left,
+        top,
+        width,
+        height,
+        maximized,
+        snapped: data.held.get() && !maximized && !full_screen,
+        full_screen,
+        resizing: data.sizing.get(),
+    };
+    if place.is_news(told.as_ref()) {
+        data.reported_place.set(Some(place));
+        (data.report)(FromHost::Placed {
+            task_id: data.task_id,
+            place,
         });
     }
 }
@@ -2193,7 +2266,8 @@ unsafe fn follow_reveal(
     presenter: Option<&WindowPresenter>,
 ) {
     // A title bar the keyboard brought out stays until the keyboard or a press takes it away.
-    if data.revealed_by_keys.get() {
+    // A window whose app draws its own has none to bring out.
+    if data.revealed_by_keys.get() || data.caption.is_the_apps() {
         return;
     }
     let pointer_y = match message {
@@ -2327,7 +2401,7 @@ unsafe fn reveal_message(
     };
     data.alt_tap.set(tap);
     let input = input?;
-    if titled(data) {
+    if titled(data) || data.caption.is_the_apps() {
         return None;
     }
     let (revealed, by_keys) =
@@ -2345,7 +2419,7 @@ unsafe fn reveal_message(
 ///
 /// `hwnd` is a live task window of the calling thread, and `data` its data.
 unsafe fn edge_swipe_reveal(hwnd: HWND, data: &WindowData) {
-    if titled(data) {
+    if titled(data) || data.caption.is_the_apps() {
         return;
     }
     let Some((revealed, by_keys)) = keyboard_reveal(
@@ -2364,8 +2438,11 @@ unsafe fn edge_swipe_reveal(hwnd: HWND, data: &WindowData) {
 /// window fills its monitor with the bar hidden, and nowhere else: in an ordinary window, or
 /// with the bar out, a drag from the top is the app's or the bar's.
 fn arm_edge_swipe(data: &WindowData) {
-    data.pointer
-        .set_edge_swipe(data.shown_mode.get() == WindowMode::Fullscreen && !data.revealed.get());
+    data.pointer.set_edge_swipe(
+        data.shown_mode.get() == WindowMode::Fullscreen
+            && !data.revealed.get()
+            && !data.caption.is_the_apps(),
+    );
 }
 
 /// Readies a new task window for touch and pen: contacts come at once, and while the window
@@ -2433,6 +2510,12 @@ unsafe fn sync_caption_buttons(hwnd: HWND, data: &WindowData) {
         full_screen && !data.revealed.get(),
     )
     .with_key_map(&key_map);
+    // The app's own title bar is in the app's own tree.
+    let cells = if data.caption.is_the_apps() {
+        CaptionCells::default()
+    } else {
+        cells
+    };
     if let Ok(mut tree) = data.accessibility.try_borrow_mut() {
         tree.set_caption(hwnd as isize, cells);
     }
@@ -2458,7 +2541,11 @@ unsafe fn window_work_area(hwnd: HWND) -> Option<RECT> {
 /// in WM_WINDOWPOSCHANGING and WM_WINDOWPOSCHANGED; windows-sys leaves it out.
 const SWP_STATECHANGED: u32 = 0x8000;
 
-/// `hwnd`'s window rectangle as position and size.
+/// How large the task window `hwnd` shows each of its task's pixels.
+pub(super) unsafe fn shown_scale(hwnd: HWND) -> crate::compositor::window_sizing::Scale {
+    window_data(hwnd).map_or((1, 1), |data| data.pointer.scale())
+}
+
 /// The client area of `hwnd`, `size` pixels, on the screen.
 unsafe fn client_on_screen(hwnd: HWND, size: (u32, u32)) -> ScreenRect {
     let mut origin = POINT { x: 0, y: 0 };
@@ -2469,6 +2556,7 @@ unsafe fn client_on_screen(hwnd: HWND, size: (u32, u32)) -> ScreenRect {
     }
 }
 
+/// `hwnd`'s window rectangle as position and size.
 unsafe fn window_rect(hwnd: HWND) -> ((i32, i32), (u32, u32)) {
     let mut rect: RECT = std::mem::zeroed();
     GetWindowRect(hwnd, &mut rect);
@@ -2712,7 +2800,7 @@ unsafe fn mode_message(
     lparam: LPARAM,
 ) -> Option<LRESULT> {
     match message {
-        WM_KEYDOWN | WM_SYSKEYDOWN if wparam as u16 == VK_F11 => {
+        WM_KEYDOWN | WM_SYSKEYDOWN if wparam as u16 == VK_F11 && !looks().guest.types_itself => {
             // Held down, the key repeats; only the press counts.
             let repeat = (lparam >> 30) & 1 != 0;
             if !repeat {
@@ -2729,7 +2817,7 @@ unsafe fn mode_message(
             toggle_full_screen(hwnd, data, "SC_MAXIMIZE or SC_RESTORE (the revealed title bar's middle button, or Restore or Maximize from its menu)");
             Some(0)
         }
-        WM_KEYUP | WM_SYSKEYUP if wparam as u16 == VK_F11 => Some(0),
+        WM_KEYUP | WM_SYSKEYUP if wparam as u16 == VK_F11 && !looks().guest.types_itself => Some(0),
         WM_SYSCOMMAND if !data.resizable.get() => {
             let command = (wparam & 0xfff0) as u32;
             (command == SC_MAXIMIZE || command == SC_SIZE).then_some(0)
@@ -2816,6 +2904,109 @@ unsafe fn note_full_screen_off_monitor(hwnd: HWND, pos: &WINDOWPOS) {
             IsWindowArranged(hwnd) != 0,
         ),
     );
+}
+
+/// Does what the task's app asks of its window. The moves, sizes and states are the desktop's
+/// own, asked for as the window's title bar and edges do, so a window behaves the same whichever
+/// of them the user took.
+///
+/// # Safety
+///
+/// `hwnd` is a live task window of the calling thread, and `data` its data.
+unsafe fn call_window(hwnd: HWND, data: &WindowData, call: WindowCall) {
+    let full_screen = data.shown_mode.get() == WindowMode::Fullscreen;
+    match call {
+        // A drag the user has let go of meanwhile would follow the pointer until a click.
+        WindowCall::Move if !full_screen && data.pointer.touched() => {
+            data.pointer.carry(hwnd, || {
+                if IsZoomed(hwnd) == 0 {
+                    return None;
+                }
+                ShowWindow(hwnd, SW_RESTORE);
+                let (_, (width, height)) = window_rect(hwnd);
+                Some((width as i32, height as i32))
+            });
+        }
+        WindowCall::Move if !full_screen && main_button_down() => {
+            // The app's press ends here: the button's release is the desktop's.
+            ReleaseCapture();
+            PostMessageW(hwnd, WM_SYSCOMMAND, (SC_MOVE | HTCAPTION) as WPARAM, 0);
+        }
+        WindowCall::Resize(edges) if !full_screen && data.resizable.get() && main_button_down() => {
+            if let Some(edge) = size_edge(edges) {
+                ReleaseCapture();
+                PostMessageW(hwnd, WM_SYSCOMMAND, (SC_SIZE | edge) as WPARAM, 0);
+            }
+        }
+        WindowCall::Move | WindowCall::Resize(_) => {}
+        // A window that fills its monitor takes the state once it leaves full screen.
+        WindowCall::Maximize(on) if full_screen => {
+            if let Some(mut placement) = data.restore.take() {
+                placement.showCmd = if on { SW_SHOWMAXIMIZED } else { SW_SHOWNORMAL } as u32;
+                data.restore.set(Some(placement));
+            }
+        }
+        WindowCall::Maximize(on) => {
+            if on != (IsZoomed(hwnd) != 0) && (!on || data.resizable.get()) {
+                let command = if on { SC_MAXIMIZE } else { SC_RESTORE };
+                PostMessageW(hwnd, WM_SYSCOMMAND, command as WPARAM, 0);
+            }
+        }
+        WindowCall::Minimize => {
+            PostMessageW(hwnd, WM_SYSCOMMAND, SC_MINIMIZE as WPARAM, 0);
+        }
+        WindowCall::Menu { x, y } => {
+            let mut point = POINT { x, y };
+            ClientToScreen(hwnd, &mut point);
+            open_window_menu(
+                hwnd,
+                data,
+                window_menu::Opening::Pointer {
+                    x: point.x,
+                    y: point.y,
+                },
+            );
+        }
+        WindowCall::Activate => {
+            if IsIconic(hwnd) != 0 {
+                ShowWindow(hwnd, SW_RESTORE);
+            }
+            SetForegroundWindow(hwnd);
+        }
+    }
+}
+
+/// Whether the button the user drags with is down now, the right one of a mouse whose buttons
+/// are swapped.
+unsafe fn main_button_down() -> bool {
+    let button = if GetSystemMetrics(SM_SWAPBUTTON) != 0 {
+        VK_RBUTTON
+    } else {
+        VK_LBUTTON
+    };
+    GetAsyncKeyState(i32::from(button)) < 0
+}
+
+/// Which edge a size command (`SC_SIZE`) drags, in its low bits; `None` for edges that are not
+/// one or two that meet.
+fn size_edge(edges: WindowEdges) -> Option<u32> {
+    let WindowEdges {
+        left,
+        top,
+        right,
+        bottom,
+    } = edges;
+    Some(match (left, top, right, bottom) {
+        (true, false, false, false) => WMSZ_LEFT,
+        (false, false, true, false) => WMSZ_RIGHT,
+        (false, true, false, false) => WMSZ_TOP,
+        (true, true, false, false) => WMSZ_TOPLEFT,
+        (false, true, true, false) => WMSZ_TOPRIGHT,
+        (false, false, false, true) => WMSZ_BOTTOM,
+        (true, false, false, true) => WMSZ_BOTTOMLEFT,
+        (false, false, true, true) => WMSZ_BOTTOMRIGHT,
+        _ => return None,
+    })
 }
 
 /// Which edges a hit test's resize code grabs; `None` for a code that does not resize.
@@ -3375,6 +3566,48 @@ impl Ui {
                             }
                         }
                     }
+                    ToHost::Word {
+                        task_id,
+                        word: WindowWord::OwnedBy(owner),
+                    } => {
+                        if let Some(hwnd) = self.open.get(&task_id) {
+                            if let Some(data) = window_data(*hwnd) {
+                                data.owned_by.set(owner);
+                            }
+                        }
+                        self.follow_owners();
+                    }
+                    ToHost::Word { task_id, word } => {
+                        if let Some(hwnd) = self.open.get(&task_id) {
+                            if let Some(data) = window_data(*hwnd) {
+                                match word {
+                                    WindowWord::Call(call) => call_window(*hwnd, data, call),
+                                    // Only an overlay is a popup.
+                                    WindowWord::PopupOf(_) => {}
+                                    // Answered above, for all the app's windows.
+                                    WindowWord::OwnedBy(_) => {}
+                                    WindowWord::Pointer(look) => {
+                                        data.pointer.set_look(*hwnd, &look)
+                                    }
+                                    WindowWord::OwnFrame(own) => {
+                                        let presenter = data.presenter.borrow().clone();
+                                        if own.is_some() {
+                                            data.revealed.set(false);
+                                            data.revealed_by_keys.set(false);
+                                        }
+                                        data.caption.set_own_frame(
+                                            *hwnd,
+                                            own,
+                                            presenter.as_deref(),
+                                            &*data.report,
+                                        );
+                                        arm_edge_swipe(data);
+                                        sync_caption_buttons(*hwnd, data);
+                                    }
+                                }
+                            }
+                        }
+                    }
                     // a key tool: the window's key map takes the keys as the keyboard's, and the
                     // window is neither activated nor focused for them.
                     ToHost::Keys {
@@ -3561,7 +3794,10 @@ impl Ui {
             super::key_mapping::window_closed(hwnd as isize);
             // A dialog of the system about the task outlives its window.
             // SAFETY: on the windows' thread, before the window goes.
-            unsafe { super::overlay::follow_tasks(&self.open) };
+            unsafe {
+                super::overlay::follow_tasks(&self.open);
+                self.follow_owners();
+            }
         }
         close_whole(&mut ClosingTask { presenter, hwnd });
     }
@@ -3600,6 +3836,7 @@ impl Ui {
             max_client: Cell::new(None),
             min_client: Cell::new(None),
             scale: Cell::new((1, 1)),
+            owned_by: Cell::new(None),
             reporting: Cell::new(false),
             reported_room: Cell::new((0, 0)),
             minimized: Cell::new(false),
@@ -3621,6 +3858,7 @@ impl Ui {
             sizing: Cell::new(false),
             held: Cell::new(false),
             reported_held: Cell::new(false),
+            reported_place: Cell::new(None),
             ime_cursor: Cell::new(None),
             following: Cell::new(false),
             mode: Cell::new(ModeState::new()),
@@ -3756,8 +3994,9 @@ impl Ui {
         });
         // Then the title bar's height, which becomes the task's top inset.
         if let Some(data) = window_data(hwnd) {
-            // And how large the window can turn on its monitor.
+            // And how large the window can turn on its monitor, and where it is.
             report_room(hwnd, data);
+            report_place(hwnd, data, None);
             data.caption.extend_frame(hwnd);
             data.caption.report_height(hwnd, &*self.setup.report);
             data.caption
@@ -3800,6 +4039,19 @@ impl Ui {
         self.open.insert(task_id, hwnd);
         // A dialog of the system about the task that was there first is this window's now.
         super::overlay::follow_tasks(&self.open);
+        // So is a dialog of its app's that was.
+        self.follow_owners();
+    }
+
+    /// Each window its app said is a dialog of another is owned by that one while it is open.
+    unsafe fn follow_owners(&self) {
+        let said = |task_id: i32| {
+            let hwnd = self.open.get(&task_id)?;
+            window_data(*hwnd)?.owned_by.get()
+        };
+        if let Err(why) = super::window_owner::follow(&self.open, said) {
+            self.log(&why);
+        }
     }
 }
 
@@ -3910,6 +4162,28 @@ fn report_drag_started(data: &WindowData) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn l_fr4_an_app_sizes_its_window_by_one_edge_or_a_corner_and_nothing_else() {
+        let edges = |left, top, right, bottom| WindowEdges {
+            left,
+            top,
+            right,
+            bottom,
+        };
+        assert_eq!(size_edge(edges(true, false, false, false)), Some(WMSZ_LEFT));
+        assert_eq!(
+            size_edge(edges(false, true, true, false)),
+            Some(WMSZ_TOPRIGHT)
+        );
+        assert_eq!(
+            size_edge(edges(false, false, true, true)),
+            Some(WMSZ_BOTTOMRIGHT)
+        );
+        assert_eq!(size_edge(edges(false, false, false, false)), None);
+        assert_eq!(size_edge(edges(true, false, true, false)), None);
+        assert_eq!(size_edge(edges(true, true, true, false)), None);
+    }
 
     /// How long a test lets a thread that should stay asleep go on waiting, to see it does.
     const STAYS_ASLEEP: Duration = Duration::from_millis(300);

@@ -11,13 +11,12 @@ use std::path::PathBuf;
 
 use crate::compositor::caption::CaptionBand;
 use crate::compositor::resize_queue::DrawnFrames;
-use crate::compositor::task_frames::{GpuImage, Shown};
+use crate::compositor::task_frames::{GpuFrame, GpuImage, Shown};
 use crate::compositor::task_windows::WindowChange;
 use crate::compositor::wayland::{Desktop, Event};
 use crate::compositor::window_hosts::HostedApp;
 use crate::compositor::window_manager::ManagerEvent;
-use crate::compositor::window_monitor::DesktopMonitor;
-use crate::compositor::window_sizing::BASE_DPI;
+use crate::compositor::window_monitor::{DesktopMonitor, MonitorScreen};
 use crate::input::InputEvent;
 use crate::tasks::AppLook;
 
@@ -52,16 +51,7 @@ impl<A: AppLook> OwnWindows<A> for Desktop {
     /// Each output, at the DPI of its scale. Which one is the main output a Wayland client is
     /// not told, and none is needed: a window's monitor is not known before it opens.
     fn monitors(&self) -> Vec<DesktopMonitor> {
-        self.state
-            .outputs
-            .iter()
-            .map(|(name, (scale, (width, height)))| DesktopMonitor {
-                id: name.to_string(),
-                dpi: BASE_DPI * (*scale).max(1) as u32,
-                main: false,
-                work: (0, 0, *width, *height),
-            })
-            .collect()
+        self.state.output_monitors()
     }
 
     fn caption_band_at(&self, dpi: u32) -> CaptionBand {
@@ -85,6 +75,10 @@ pub enum ForSide {
     Input(InputEvent),
     /// The desktop's clipboard has this text or image.
     HostClipboard(dsx_hal::clipboard::Clip),
+    /// Where the monitors are, for a guest whose apps are told.
+    Screens(Vec<MonitorScreen>),
+    /// An app may draw in its image again.
+    BufferReleased { display_id: u32, slot: u32 },
     /// Files were dropped on a task's window.
     Dropped {
         task_id: i32,
@@ -137,6 +131,10 @@ pub fn desktop_event<A: HostedApp, P>(
             desktop(manager).state.x11_widget_input(widget_id, input);
             None
         }
+        Event::Screens(screens) => Some(ForSide::Screens(screens)),
+        Event::BufferReleased { display_id, slot } => {
+            Some(ForSide::BufferReleased { display_id, slot })
+        }
         Event::HostClipboard(clip) => Some(ForSide::HostClipboard(clip)),
         Event::Dropped {
             task_id,
@@ -178,6 +176,24 @@ pub fn present<A: HostedApp, P>(
         }
     }
     desktop(manager).state.draw_waiting();
+}
+
+/// Shows a frame an app drew in an image of its own
+/// ([`State::add_app_image`](crate::compositor::wayland::State::add_app_image)), as it comes:
+/// the app sends each one once, and waits for the image.
+pub fn present_app<A: HostedApp, P>(
+    manager: &mut WaylandManager<A, P>,
+    display_id: u32,
+    frame: GpuFrame,
+    drawn: &DrawnFrames,
+) {
+    let Some((window, task_id)) = frame_target(manager, display_id) else {
+        desktop(manager).state.pass_over(display_id, frame);
+        return;
+    };
+    drawn.frame_drawn(task_id, (frame.width, frame.height));
+    let state = &mut desktop(manager).state;
+    state.present_gpu(window, display_id, frame);
 }
 
 /// The desktop the manager's windows are on.

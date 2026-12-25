@@ -215,11 +215,7 @@ impl Widgets {
 impl State {
     /// The scale of the main output, which a new widget window opens at.
     fn main_scale(&self) -> u32 {
-        self.outputs
-            .values()
-            .next()
-            .map(|(scale, _)| (*scale).max(1) as u32)
-            .unwrap_or(1)
+        self.first_output().map_or(1, |(scale, _)| scale)
     }
 
     /// Carries out what the widgets' watch asks, and what it leads to.
@@ -237,11 +233,8 @@ impl State {
                 let (width, height) = x11.screen_size();
                 vec![(0, 0, width, height)]
             }
-            _ => self
-                .outputs
-                .values()
-                .next()
-                .map(|(_, (width, height))| vec![(0, 0, *width, *height)])
+            _ => (self.first_output())
+                .map(|(_, (width, height))| vec![(0, 0, width, height)])
                 .unwrap_or_default(),
         };
         self.widgets.desk.set_areas(areas);

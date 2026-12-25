@@ -37,6 +37,9 @@ pub const CAPTION_AT_100: u32 = 32;
 /// How deep the resize edges a window draws itself are, at 100%.
 pub const RESIZE_BORDER_AT_100: u32 = 6;
 
+/// A scale of 1, in the 120ths a scale is counted in.
+const WHOLE: u32 = 120;
+
 /// The states `xdg_toplevel.configure` carries that the window rules use.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct States {
@@ -138,8 +141,9 @@ pub struct Toplevel {
     pub task_id: i32,
     pub package: String,
     pub title: String,
-    /// The output scale the window is on: one logical unit is this many pixels.
-    pub scale: u32,
+    /// The scale the window has on its output, in 120ths, as the desktop counts it: 120 when
+    /// one logical unit is one pixel.
+    scale_120: u32,
     /// The window's size now, in pixels: its frame's, or the one the desktop gave it.
     pub shown: (u32, u32),
     /// The task's size in the guest, which pointer input is measured in.
@@ -201,7 +205,7 @@ impl Toplevel {
             task_id,
             package: package.into(),
             title: title.into(),
-            scale: 1,
+            scale_120: WHOLE,
             shown: size,
             task: size,
             frame_scale: (1, 1),
@@ -229,24 +233,64 @@ impl Toplevel {
 
     /// The window's DPI: 96 at a scale of 1.
     pub fn dpi(&self) -> u32 {
-        BASE_DPI * self.scale.max(1)
+        (BASE_DPI * self.scale_120 + WHOLE / 2) / WHOLE
+    }
+
+    /// The scale in 120ths.
+    pub fn scale_120(&self) -> u32 {
+        self.scale_120
+    }
+
+    /// How many pixels a logical unit is.
+    pub fn scale_factor(&self) -> f64 {
+        f64::from(self.scale_120) / f64::from(WHOLE)
+    }
+
+    /// Whether a logical unit is a whole number of pixels, so a buffer says its scale itself.
+    pub fn has_whole_scale(&self) -> bool {
+        self.scale_120 % WHOLE == 0
+    }
+
+    /// The whole scale that is at least the window's: what a menu of it is drawn at, which the
+    /// desktop scales down.
+    pub fn whole_scale(&self) -> u32 {
+        self.scale_120.div_ceil(WHOLE)
     }
 
     /// A size in logical units as pixels.
     pub fn to_pixels(&self, (width, height): (i32, i32)) -> (u32, u32) {
-        let scale = self.scale.max(1);
-        (width.max(0) as u32 * scale, height.max(0) as u32 * scale)
+        let pixels = |units: i32| {
+            let parts = units.max(0) as u64 * u64::from(self.scale_120);
+            ((parts + u64::from(WHOLE / 2)) / u64::from(WHOLE)) as u32
+        };
+        (pixels(width), pixels(height))
     }
 
-    /// A size in pixels as logical units, rounded up so no pixel is lost.
+    /// A size in pixels as logical units: rounded up at a whole scale, so no pixel is lost, and
+    /// to the nearest between two, where a size the desktop gave comes back as it was.
     pub fn to_logical(&self, (width, height): (u32, u32)) -> (i32, i32) {
-        let scale = self.scale.max(1);
-        (width.div_ceil(scale) as i32, height.div_ceil(scale) as i32)
+        let over = if self.has_whole_scale() {
+            self.scale_120 - 1
+        } else {
+            self.scale_120 / 2
+        };
+        let units = |pixels: u32| {
+            let parts = u64::from(pixels) * u64::from(WHOLE) + u64::from(over);
+            (parts / u64::from(self.scale_120)) as i32
+        };
+        (units(width), units(height))
+    }
+
+    /// A place in the window in pixels as logical units, the unit it is in.
+    pub fn place_to_logical(&self, (x, y): (i32, i32)) -> (i32, i32) {
+        let units =
+            |pixels: i32| (i64::from(pixels) * i64::from(WHOLE) / i64::from(self.scale_120)) as i32;
+        (units(x), units(y))
     }
 
     /// A point in logical units as pixels of the window.
     pub fn point_to_pixels(&self, (x, y): (f64, f64)) -> (f64, f64) {
-        let scale = f64::from(self.scale.max(1));
+        let scale = self.scale_factor();
         (x * scale, y * scale)
     }
 
@@ -658,11 +702,19 @@ impl Toplevel {
     /// The output scale changed (`wl_surface.preferred_buffer_scale`, or the output the
     /// window entered). Returns the new DPI when it changed.
     pub fn rescale(&mut self, scale: u32) -> Option<u32> {
-        let scale = scale.max(1);
-        if scale == self.scale {
+        self.rescale_120(scale.max(1).saturating_mul(WHOLE))
+    }
+
+    /// The scale changed to this many 120ths (`wp_fractional_scale_v1.preferred_scale`), as
+    /// [`Self::rescale`] says it. A desktop that shows a pixel smaller than its own scales the
+    /// window down itself: a window of fewer pixels than units could not be exactly as large as
+    /// the desktop wants it.
+    pub fn rescale_120(&mut self, scale: u32) -> Option<u32> {
+        let scale = scale.clamp(WHOLE, 16 * WHOLE);
+        if scale == self.scale_120 {
             return None;
         }
-        self.scale = scale;
+        self.scale_120 = scale;
         self.proposed = None;
         // The size the desktop gave is in its units: it is another number of pixels now.
         if let Some(given) = self.kept {
@@ -718,6 +770,51 @@ mod tests {
             "Example",
             (400, 600),
         )
+    }
+
+    #[test]
+    fn lfr4_a_size_goes_to_pixels_and_back_unchanged() {
+        let mut window = window();
+        for (scale, dpi) in [(150, 120), (160, 128), (180, 144), (210, 168), (300, 240)] {
+            assert_eq!(window.rescale_120(scale), Some(dpi));
+            assert!(!window.has_whole_scale());
+            for side in 1..2_000 {
+                let pixels = window.to_pixels((side, side));
+                assert_eq!(window.to_logical(pixels), (side, side), "at {scale}");
+            }
+        }
+        // A maximised window is exactly as large as the desktop gave it.
+        window.rescale_120(150);
+        let states = States {
+            maximized: true,
+            ..States::default()
+        };
+        window.configure((1537, 863), states);
+        window.acknowledged();
+        assert_eq!(window.shown, (1921, 1079));
+        assert_eq!(window.to_logical(window.shown), (1537, 863));
+    }
+
+    #[test]
+    fn lfr4_a_whole_scale_has_the_numbers_it_had_before_there_were_others() {
+        let mut window = window();
+        assert_eq!(window.rescale_120(120), None);
+        for scale in 1..=4u32 {
+            window.rescale(scale);
+            assert!(window.has_whole_scale());
+            assert_eq!((window.dpi(), window.whole_scale()), (96 * scale, scale));
+            for side in 0..1_000 {
+                let pixels = side * scale;
+                assert_eq!(window.to_pixels((side as i32, 0)), (pixels, 0));
+                assert_eq!(window.to_logical((side, 0)).0, side.div_ceil(scale) as i32);
+                let place = side as i32 / scale as i32;
+                assert_eq!(window.place_to_logical((side as i32, 0)).0, place);
+            }
+            assert_eq!(window.point_to_pixels((1.5, 0.0)).0, 1.5 * f64::from(scale));
+        }
+        // Nothing smaller than the desktop's own pixel, and nothing absurd.
+        assert_eq!(window.rescale_120(60), Some(96));
+        assert_eq!(window.rescale_120(u32::MAX), Some(96 * 16));
     }
 
     #[test]

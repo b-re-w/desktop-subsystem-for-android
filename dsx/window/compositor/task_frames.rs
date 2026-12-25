@@ -165,6 +165,58 @@ pub struct GpuImage {
     pub modifier: u64,
 }
 
+/// One plane of a GPU image.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct GpuPlane {
+    pub offset: u32,
+    pub stride: u32,
+}
+
+/// The most planes an image has.
+pub const MOST_PLANES: usize = 4;
+
+/// Whether the desktop makes a buffer of the image an app says it has, with `others` as its
+/// planes after the first. The desktop ends the whole connection over one it cannot show, and
+/// with it every other app's windows. `length` is how long the image's memory is, where its
+/// driver says so, and `shown` whether the desktop shows a format with a modifier.
+pub fn check_app_image(
+    image: &GpuImage,
+    others: &[GpuPlane],
+    length: Option<u64>,
+    shown: impl Fn(u32, u64) -> bool,
+) -> Result<(), String> {
+    if !shown(image.fourcc, image.modifier) {
+        return Err(format!(
+            "the desktop does not show the format {:#x} with the modifier {:#x}",
+            image.fourcc, image.modifier
+        ));
+    }
+    let sides = [image.width, image.height];
+    if !(sides.iter()).all(|side| (1..=i32::MAX as u32).contains(side)) {
+        return Err(format!("{sides:?} is no size"));
+    }
+    if others.len() >= MOST_PLANES {
+        return Err(format!("it has {} planes", others.len() + 1));
+    }
+    let Some(length) = length else {
+        // The desktop asks the same way.
+        return Ok(());
+    };
+    let first = GpuPlane {
+        offset: image.offset,
+        stride: image.stride,
+    };
+    for (at, plane) in std::iter::once(&first).chain(others).enumerate() {
+        // Only the first plane surely has a row for each of the image's.
+        let rows = if at == 0 { image.height } else { 1 };
+        let end = u64::from(plane.offset) + u64::from(plane.stride) * u64::from(rows);
+        if plane.stride == 0 || end > length {
+            return Err(format!("its plane {at} is not within its memory"));
+        }
+    }
+    Ok(())
+}
+
 /// The linear layout's modifier, the only one the CPU can read as rows.
 pub const DRM_FORMAT_MOD_LINEAR: u64 = 0;
 /// The modifier of an image whose layout the driver chose without naming it.
@@ -257,6 +309,50 @@ impl LatestFrames {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn xfr16_only_a_buffer_the_desktop_shows_reaches_it() {
+        let good = GpuImage {
+            display_id: 1,
+            slot: 1,
+            width: 64,
+            height: 32,
+            stride: 4 * 64,
+            offset: 0,
+            fourcc: 1,
+            modifier: 7,
+        };
+        let length = 4 * 64 * 32;
+        let check = |image: &GpuImage, others: &[GpuPlane]| {
+            check_app_image(image, others, Some(length), |format, modifier| {
+                (format, modifier) == (1, 7)
+            })
+        };
+        assert_eq!(check(&good, &[]), Ok(()));
+        let refused = |change: &dyn Fn(&mut GpuImage)| {
+            let mut image = good;
+            change(&mut image);
+            check(&image, &[]).is_err()
+        };
+        assert!(refused(&|image| image.modifier = 8), "another modifier");
+        assert!(refused(&|image| image.fourcc = 2), "another format");
+        assert!(refused(&|image| image.width = 0), "no size");
+        assert!(refused(&|image| image.height = 33), "more rows than it has");
+        assert!(refused(&|image| image.stride = u32::MAX), "too long a row");
+        let plane = GpuPlane {
+            offset: 0,
+            stride: 4 * 64,
+        };
+        assert_eq!(check(&good, &[plane; 3]), Ok(()));
+        assert!(check(&good, &[plane; 4]).is_err(), "five planes");
+        let after = GpuPlane {
+            offset: length as u32,
+            stride: 1,
+        };
+        assert!(check(&good, &[after]).is_err(), "a plane after the end");
+        // A driver that does not say how long its memory is leaves that to the desktop.
+        assert_eq!(check_app_image(&good, &[after], None, |_, _| true), Ok(()));
+    }
 
     #[test]
     fn fr3_a_frame_reaches_the_window_in_the_window_systems_pixel_order() {

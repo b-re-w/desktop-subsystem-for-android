@@ -327,7 +327,7 @@ pub fn run(setup: HostSetup) -> Result<(), String> {
         })));
     });
     let records = setup.records.clone().map(|dir| {
-        Arc::new(dsa_host_core::compositor::window_monitor::PlacesIn(dir)) as Arc<dyn AppPlaces>
+        Arc::new(dsa_host_core::compositor::window_monitor::places_in(dir)) as Arc<dyn AppPlaces>
     });
     run_window_host(MacHostRun {
         connector: Box::new(UnixLocalConnector {

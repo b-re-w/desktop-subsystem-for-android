@@ -15,15 +15,20 @@ use crate::ime::ImeCursor;
 use crate::input::PointerMapper;
 use crate::keys::KeyMapper;
 use crate::tasks::AppLook as App;
+use crate::window_words::WindowWord;
 use wayland_client::protocol::wl_surface::{self, WlSurface};
 use wayland_client::{Connection, Dispatch, QueueHandle};
+use wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_v1::{
+    self, WpFractionalScaleV1,
+};
+use wayland_protocols::wp::viewporter::client::wp_viewporter::WpViewporter;
 use wayland_protocols::xdg::decoration::zv1::client::zxdg_toplevel_decoration_v1::{
     self, ZxdgToplevelDecorationV1,
 };
 use wayland_protocols::xdg::shell::client::xdg_surface::{self, XdgSurface};
 use wayland_protocols::xdg::shell::client::xdg_toplevel::{self, XdgToplevel};
 
-use super::shm::ShmBuffer;
+use super::shm::{set_scale, ShmBuffer};
 use super::State;
 use crate::compositor::drawn_title_bar::{
     frame_band_sample, place_text, BandArt, CaptionIcon, TitleBar,
@@ -74,12 +79,20 @@ pub struct Window {
     pub dpi_told: bool,
     /// Crops a GPU image to the frame in it, when frames come as dmabufs.
     pub(crate) viewport: Option<wayland_protocols::wp::viewporter::client::wp_viewport::WpViewport>,
+    /// Says the window's scale where the desktop has scales between the whole ones, for a guest
+    /// that draws at them ([`GuestModel::fractional_scales`]). The desktop's whole scales are
+    /// not listened to then.
+    ///
+    /// [`GuestModel::fractional_scales`]: crate::guest_model::GuestModel::fractional_scales
+    pub(crate) fractional: Option<WpFractionalScaleV1>,
     /// The title bar's buttons over a GPU frame, which the CPU cannot draw into.
     pub(crate) caption_layer: Option<super::gpu::CaptionLayer>,
     /// The frame over the window's fill, while a GPU frame does not cover the window.
     pub(crate) frame_layer: Option<super::gpu::FrameLayer>,
     /// The GPU frame shown last, drawn again when the title bar changes.
     pub(crate) last_gpu: Option<(u32, crate::compositor::task_frames::GpuFrame)>,
+    /// The surface it was given to.
+    pub(crate) gpu_target: Option<WlSurface>,
     /// Where the GPU frames changed since the window last committed one (`frame_damage`).
     pub(crate) damage: crate::compositor::frame_damage::FrameDamage,
     /// The phase of the display's refresh under the window, last reported (`presented`).
@@ -99,6 +112,12 @@ pub struct Window {
     /// For the window of a dialog of the system about one task (an app not responding): that
     /// task, whose toplevel is this one's parent ([`State::own_dialog`]).
     pub(crate) dialog_owner: Option<i32>,
+    /// The task whose window this one is a dialog of, as its app said, open or not, and the one
+    /// whose toplevel is this one's parent for it ([`State::follow_owners`]).
+    pub(crate) owned_by: Option<i32>,
+    pub(crate) parent: Option<i32>,
+    /// How a guest that follows its windows was last told the window is shown.
+    pub(crate) place_told: Option<crate::window_words::WindowPlace>,
     /// For an overlay's window: what the window rules last said of it.
     pub(crate) overlay: Option<super::pip::OverlayAt>,
     /// Whether the app draws its own title bar, and whether the icon's cell shows the back
@@ -200,6 +219,7 @@ impl State {
             decoration.set_mode(zxdg_toplevel_decoration_v1::Mode::ClientSide);
             decoration
         });
+        let fractional = self.watch_scale(&surface, task_id);
         let look = self.app_looks.get(package).cloned().unwrap_or_default();
         let model = Toplevel::new(super::desktop_names().model, task_id, package, title, size);
         let (width, height) = model.to_logical(size);
@@ -230,9 +250,11 @@ impl State {
                 last_caption_click: None,
                 dpi_told: false,
                 viewport: None,
+                fractional,
                 caption_layer: None,
                 frame_layer: None,
                 last_gpu: None,
+                gpu_target: None,
                 damage: crate::compositor::frame_damage::FrameDamage::new(),
                 vsync: crate::compositor::host_vsync::PhaseWatch::new(),
                 shown_tone: None,
@@ -241,6 +263,9 @@ impl State {
                 armed: None,
                 pip: None,
                 dialog_owner: None,
+                owned_by: None,
+                parent: None,
+                place_told: None,
                 overlay: None,
                 title_bar: TitleBar::default(),
                 key_map_caption: None,
@@ -250,6 +275,7 @@ impl State {
                 band: None,
             },
         );
+        self.show_icon(task_id);
         self.key_map_opened(task_id, package);
     }
 
@@ -278,6 +304,7 @@ impl State {
             .collect();
         self.app_looks.insert(app.package_name().to_string(), look);
         for task_id in shown {
+            self.show_icon(task_id);
             self.redraw(task_id);
         }
     }
@@ -490,6 +517,23 @@ impl State {
             WindowChange::PointerCapture { task_id, captured } => {
                 self.pointer_capture(*task_id, *captured)
             }
+            WindowChange::Word {
+                task_id,
+                word: WindowWord::OwnedBy(owner),
+            } => {
+                if let Some(window) = self.windows.get_mut(task_id) {
+                    window.owned_by = *owner;
+                }
+                self.follow_owners();
+            }
+            WindowChange::Word {
+                task_id,
+                word: WindowWord::Call(call),
+            } => self.window_call(*task_id, *call),
+            // The guests that say these show their windows by a desktop of their own here.
+            WindowChange::Word { task_id, word } => crate::program_names::names().log(&format!(
+                "task {task_id}'s window does not carry out {word:?} on this host"
+            )),
             // The subsystem's key command: the window's key map takes the keys as the keyboard's;
             // the window is not activated for them.
             WindowChange::Keys {
@@ -560,9 +604,13 @@ impl State {
         let closed = self.windows.remove(&task_id);
         // A dialog of the system about the task stands alone before its parent goes.
         self.follow_dialogs(task_id);
+        self.follow_owners();
         if let Some(window) = closed {
             if let Some(viewport) = &window.viewport {
                 viewport.destroy();
+            }
+            if let Some(fractional) = &window.fractional {
+                fractional.destroy();
             }
             if let Some(layer) = window.caption_layer {
                 layer.destroy();
@@ -606,9 +654,16 @@ impl State {
         self.ask_presented(task_id);
         let shm = self.shm.clone();
         let qh = self.qh.clone();
+        let viewporter = self.viewporter.clone();
         if let Some(window) = self.windows.get_mut(&task_id) {
             window.waiting = Some(frame);
-            window.draw(&shm, &qh, self.text.as_ref(), self.dark);
+            window.draw(
+                &shm,
+                &qh,
+                viewporter.as_ref(),
+                self.text.as_ref(),
+                self.dark,
+            );
         }
         // The key map's overlay follows the window's size and scale.
         self.key_map_follow_window(task_id);
@@ -618,6 +673,7 @@ impl State {
     pub(crate) fn redraw(&mut self, task_id: i32) {
         let shm = self.shm.clone();
         let qh = self.qh.clone();
+        let viewporter = self.viewporter.clone();
         if self
             .windows
             .get(&task_id)
@@ -632,14 +688,20 @@ impl State {
                 damage: None,
                 ..frame
             };
-            self.present_gpu(task_id, display_id, frame);
+            self.show_gpu(task_id, display_id, frame, true);
             return;
         }
         if let Some(window) = self.windows.get_mut(&task_id) {
             if window.waiting.is_none() {
                 window.waiting = window.last.clone();
             }
-            window.draw(&shm, &qh, self.text.as_ref(), self.dark);
+            window.draw(
+                &shm,
+                &qh,
+                viewporter.as_ref(),
+                self.text.as_ref(),
+                self.dark,
+            );
         }
     }
 
@@ -647,9 +709,16 @@ impl State {
     pub fn draw_waiting(&mut self) {
         let shm = self.shm.clone();
         let qh = self.qh.clone();
+        let viewporter = self.viewporter.clone();
         for window in self.windows.values_mut() {
             if window.waiting.is_some() {
-                window.draw(&shm, &qh, self.text.as_ref(), self.dark);
+                window.draw(
+                    &shm,
+                    &qh,
+                    viewporter.as_ref(),
+                    self.text.as_ref(),
+                    self.dark,
+                );
             }
         }
     }
@@ -697,11 +766,12 @@ impl Window {
                 // Wayland lets no window place itself or stay above the others; the window
                 // takes the small size, and the desktop places it.
                 self.toplevel.unset_fullscreen();
-                let scale = self.model.scale.max(1) as i32;
+                let (work_width, work_height) = self.model.to_pixels(work);
+                let margin = (f64::from(PIP_MARGIN) * self.model.scale_factor()).round() as i32;
                 let (_, _, width, height) = picture_in_picture_place(
                     self.model.task,
-                    (0, 0, work.0 * scale, work.1 * scale),
-                    PIP_MARGIN * scale,
+                    (0, 0, work_width as i32, work_height as i32),
+                    margin,
                 );
                 Some((width, height))
             }
@@ -730,6 +800,9 @@ impl Window {
         self.surface.attach(None, 0, 0);
         self.surface.commit();
         self.configured = false;
+        self.gpu_target = None;
+        // A toplevel that leaves the screen forgets its parent.
+        self.parent = None;
         self.buffers.clear();
         self.model.unmapped();
         // Its toplevel shows nothing of the frames until it comes back.
@@ -862,6 +935,7 @@ impl Window {
         &mut self,
         shm: &wayland_client::protocol::wl_shm::WlShm,
         qh: &QueueHandle<State>,
+        viewporter: Option<&WpViewporter>,
         text: Option<&Text>,
         dark: bool,
     ) {
@@ -872,15 +946,12 @@ impl Window {
             return;
         }
         self.last_gpu = None;
+        self.gpu_target = None;
         if let Some(layer) = &mut self.caption_layer {
             layer.hide();
         }
         if let Some(layer) = &mut self.frame_layer {
             layer.hide();
-        }
-        if let Some(viewport) = &self.viewport {
-            viewport.set_source(-1.0, -1.0, -1.0, -1.0);
-            viewport.set_destination(-1, -1);
         }
         let (frame, blank) = match self.waiting.take() {
             Some(frame) => (frame, false),
@@ -953,12 +1024,15 @@ impl Window {
         buffer.write(&shown.pixels);
         buffer.set_busy();
         let (width, height) = self.model.to_logical(size);
-        let target = self
-            .pip
-            .as_ref()
+        let target = (self.pip.as_ref())
             .and_then(|pip| pip.surface())
-            .unwrap_or(&self.surface);
-        target.set_buffer_scale(self.model.scale.max(1) as i32);
+            .unwrap_or(&self.surface)
+            .clone();
+        let viewport = match self.pip.as_mut().and_then(|pip| pip.viewport()) {
+            Some(viewport) => viewport,
+            None => &mut self.viewport,
+        };
+        set_scale(&target, viewport, viewporter, qh, &self.model, size);
         target.attach(Some(&buffer.buffer), 0, 0);
         target.damage_buffer(0, 0, size.0 as i32, size.1 as i32);
         if self.pip.is_none() {
@@ -1008,15 +1082,50 @@ impl Dispatch<WlSurface, i32> for State {
         let Some(scale) = scale else {
             return;
         };
-        let task_id = *task_id;
-        let Some(window) = state.windows.get_mut(&task_id) else {
+        let window = state.windows.get(task_id);
+        if window.is_some_and(|window| window.fractional.is_none()) {
+            state.rescaled(*task_id, |model| model.rescale(scale));
+        }
+    }
+}
+
+impl Dispatch<WpFractionalScaleV1, i32> for State {
+    fn event(
+        state: &mut Self,
+        _: &WpFractionalScaleV1,
+        event: wp_fractional_scale_v1::Event,
+        task_id: &i32,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wp_fractional_scale_v1::Event::PreferredScale { scale } = event {
+            state.rescaled(*task_id, |model| model.rescale_120(scale));
+        }
+    }
+}
+
+impl State {
+    /// Has the desktop say the scale of `surface`, which shows the window of `task_id`, where it
+    /// has scales between the whole ones and the guest draws at them.
+    pub(crate) fn watch_scale(
+        &self,
+        surface: &WlSurface,
+        task_id: i32,
+    ) -> Option<WpFractionalScaleV1> {
+        let manager = self.fractional_scales.as_ref()?;
+        Some(manager.get_fractional_scale(surface, &self.qh, task_id))
+    }
+
+    /// The desktop gave the window of `task_id` a scale, which `take` has its model take.
+    fn rescaled(&mut self, task_id: i32, take: impl FnOnce(&mut Toplevel) -> Option<u32>) {
+        let Some(window) = self.windows.get_mut(&task_id) else {
             return;
         };
-        if let Some(dpi) = window.model.rescale(scale) {
+        if let Some(dpi) = take(&mut window.model) {
             if window.dpi_told {
-                state.report(FromHost::Dpi { task_id, dpi });
+                self.report(FromHost::Dpi { task_id, dpi });
             }
-            state.after_mode(task_id);
+            self.after_mode(task_id);
         }
     }
 }
@@ -1061,6 +1170,7 @@ impl Dispatch<XdgSurface, i32> for State {
         if first {
             // The window is on the screen, so it can be the parent of a dialog that was first.
             state.follow_dialogs(task_id);
+            state.follow_owners();
         }
     }
 }
@@ -1112,6 +1222,7 @@ impl Dispatch<XdgToplevel, i32> for State {
                 let reported = window.model.configure((width, height), states(&raw));
                 let maximized_changed = window.model.states.maximized != maximized;
                 let activated_changed = window.model.states.activated != activated;
+                state.tell_place(task_id, &reported);
                 for report in &reported {
                     // Losing the activation or being minimized takes the pointer back from a
                     // pointer capture.
@@ -1220,4 +1331,20 @@ fn key_map_cells(
         },
     );
     cells_onto_band(pixels, layout.width, 0, layout.height, cover, &drawn);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lfr4_the_desktops_states_are_read_from_their_numbers() {
+        let raw: Vec<u8> = [1u32, 4, 5, 99]
+            .iter()
+            .flat_map(|state| state.to_ne_bytes())
+            .collect();
+        let read = states(&raw);
+        assert!(read.maximized && read.activated && read.tiled);
+        assert!(!read.fullscreen && !read.resizing && !read.suspended);
+    }
 }

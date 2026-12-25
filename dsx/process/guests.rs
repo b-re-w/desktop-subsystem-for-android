@@ -201,7 +201,7 @@ pub trait Host: Send + Sync + 'static {
     /// the guest's processes that ended and, where the host counts them as this process's, the
     /// pages of the kernel's image file, each until it is touched again.
     fn rest(_pool: &Pool) {
-        crate::heap::give_back();
+        dsx_base::heap::give_back();
     }
 
     /// Where each piece of `pool` is that holds memory now: the parts a guest process is given

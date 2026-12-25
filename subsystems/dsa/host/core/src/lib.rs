@@ -220,6 +220,14 @@ pub const GUEST_MODEL: dsx_window::guest_model::GuestModel = dsx_window::guest_m
     system_app: compositor::window_hosts::SYSTEM_PACKAGE,
     display: DISPLAY_MODEL,
     apps: APP_MODEL,
+    // Android knows a task's size and nothing of where its window is.
+    follows_windows: false,
+    fractional_scales: false,
+    apps_own_buffers: false,
+    gives_icons: false,
+    types_itself: false,
+    apps_decide_to_close: false,
+    menu: compositor::window_menu::GuestMenu::WHOLE,
 };
 
 pub use dsx_process::awake;
