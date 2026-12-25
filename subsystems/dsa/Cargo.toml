@@ -12,6 +12,7 @@ members = [
     "host/platform/windows",
     "host/platform/windows/resources",
     "host/platform/windows/base",
+    "host/platform/windows/group",
     "host/platform/unix",
     "host/platform/linux",
     "host/platform/linux/settings",

@@ -129,6 +129,9 @@ pub mod names {
     /// The app window host as installed (`dsa-app-window.exe`). Each app's copy carries the
     /// app's own name instead.
     pub const APP_WINDOW: &str = "DSA app window";
+    /// What an app's window and processes are children of, as installed (`dsa-app.exe`). Each app's
+    /// carries the app's own name instead.
+    pub const APP_GROUP: &str = "DSA app group";
 }
 
 pub mod shell {
@@ -393,7 +396,8 @@ pub const FILES_ICON_GROUP_ID: u16 = 3;
 pub const FILES_ICON_FIRST_IMAGE_ID: u16 = 101;
 
 /// The types of the resources an app has of its own beside its name for the program of its
-/// processes, `dsa-process.exe`: its icon and its name ([`mui`]).
+/// processes, `dsa-process.exe`, and the one that groups them, `dsa-app.exe`: its icon and its name
+/// ([`mui`]).
 pub const PROCESS_BY_APP: [u16; 3] = [3, 14, 16];
 /// Those the program shows itself where there are none.
 pub const PROCESS_KEPT: [u16; 3] = [3, 14, 16];

@@ -557,6 +557,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "dsa-host-group"
+version = "0.1.0"
+dependencies = [
+ "dsa-exe-resources",
+]
+
+[[package]]
 name = "dsa-host-kernel"
 version = "0.1.0"
 dependencies = [
