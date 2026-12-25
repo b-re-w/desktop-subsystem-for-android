@@ -12730,6 +12730,12 @@ class SlimSystemServerTests(unittest.TestCase):
         agent = (Path(__file__).parent.parent / "agent/src/main/AndroidManifest.xml").read_text()
         self.assertIn("android.intent.category.HOME", agent)
 
+    def test_nfr4_no_boot_animation_is_drawn_on_a_screen_no_window_shows(self):
+        for vendor in (False, True):
+            props = make_image.edit_props("debug.sf.nobootanimation=0\n", vendor=vendor).splitlines()
+            self.assertEqual([p for p in props if p.startswith("debug.sf.nobootanimation=")],
+                             ["debug.sf.nobootanimation=1"])
+
     def test_nfr1_foreground_heaps_keep_less_free_space_without_lowering_their_limits(self):
         # ART multiplies a foreground heap's free space by this plus one: 3 by default, 2 here.
         for vendor in (False, True):

@@ -787,6 +787,15 @@ FIRST_BOOT_PROPS = {
     "pm.dexopt.first-boot": "skip",
 }
 
+# Android's start-up animation, which is drawn on the guest's whole screen. No host window shows
+# that screen, only the tasks on it, and the host has its own sign that Android is starting. The
+# program drew frame after frame beside the whole start for nobody (29 s on a PC), and at the end
+# the window manager waited 0.28 s for it to leave before it called the start finished. The
+# program knows this property itself, and ends as soon as it is started.
+BOOT_ANIMATION_PROPS = {
+    "debug.sf.nobootanimation": "1",
+}
+
 # The density of the freeform display every task window lives on, by default: a 100% monitor's.
 # The host replaces it on the kernel command line at each boot with the density of the user's
 # main monitor (196 at 150%: Android's desktop dp is 1/117.23 inch and a host pixel at 100%
@@ -3582,8 +3591,8 @@ def edit_props(text, codec2=False, vendor=False, build_tag=None, product=False, 
     with the imports of the identity the user chose. With `network`, it is the vendor build.prop
     that chooses how the VM's network adapter reaches Android (NETWORK_PROPS)."""
     props_to_apply = {**USER_PROPS, **ADB_PROPS, **GRAPHICS_PROPS, **MEMORY_PROPS, **SERVICE_PROPS,
-                      **FIRST_BOOT_PROPS, **LOADER_PROPS, **FRP_PROPS, **KEY_ATTESTATION_PROPS,
-                      **LOG_PROPS, **(CODEC2_PROPS if codec2 else {}), **(NETWORK_PROPS if network else {})}
+                      **FIRST_BOOT_PROPS, **BOOT_ANIMATION_PROPS, **LOADER_PROPS, **FRP_PROPS,
+                      **KEY_ATTESTATION_PROPS, **LOG_PROPS, **(CODEC2_PROPS if codec2 else {}), **(NETWORK_PROPS if network else {})}
     if vendor:
         props_to_apply = {k: v for k, v in props_to_apply.items() if k not in VENDOR_FORBIDDEN_PROPS}
     out = []
