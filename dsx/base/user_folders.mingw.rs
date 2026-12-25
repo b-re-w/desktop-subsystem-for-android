@@ -112,6 +112,9 @@ pub fn folder_by(token: &OwnedHandle, folder: UserFolder) -> Result<PathBuf, Str
 /// loaded while they are signed in. A setting with variables of theirs other than
 /// `%USERPROFILE%` cannot be read for another user, so the usual place stands for it.
 pub fn folder_of(sid: &str, folder: UserFolder) -> Result<PathBuf, String> {
+    if let Some(at) = test_folder(folder) {
+        return Ok(at);
+    }
     find(sid, folder, &|_| None)
 }
 
