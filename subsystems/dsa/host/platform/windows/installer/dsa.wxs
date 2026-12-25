@@ -322,6 +322,10 @@
                 <File Id="DsaExe" Source="$(SourceDir)\dsa.exe" KeyPath="yes" />
                 <Environment Id="Path" Name="PATH" Value="[INSTALLFOLDER]" Part="last" Action="set" System="yes" Permanent="no" />
             </Component>
+            <!-- The picture of DSA's profiles in Windows Terminal, which takes a picture file. -->
+            <Component Id="DsaIcon" Guid="*">
+                <File Id="DsaIcon" Source="$(SourceDir)\dsa.ico" KeyPath="yes" />
+            </Component>
             <!-- DSA's own notification area icon, with [Stop all] and [Start]. It is a program
                  of its own because [Stop all] ends the window manager. -->
             <Component Id="TrayExe" Guid="*">
@@ -743,6 +747,14 @@
                       Execute="deferred"
                       Impersonate="no"
                       Return="ignore" />
+        <!-- The terminal's profiles (a JSON fragment in %ProgramData%\Microsoft\Windows Terminal\Fragments\DSA),
+             which the service writes at each start. Not a file of this package either. -->
+        <CustomAction Id="RemoveTerminalProfiles"
+                      FileRef="HostdExe"
+                      ExeCommand="remove-terminal-profiles"
+                      Execute="deferred"
+                      Impersonate="no"
+                      Return="ignore" />
         <!-- An image comes with its system disk compressed, and Android runs from the uncompressed
              one: it is made here, before the service starts, so no start of Android waits for it, and
              the compressed one goes. After a repair, which brings the compressed one back, the disk
@@ -1024,6 +1036,7 @@
             <Custom Action="RemoveMachineData" Before="RemoveFiles" Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE AND NOT REINSTALL AND ?HostdExe=3 AND $HostdExe=2" />
             <Custom Action="RemoveImages" Before="RemoveFiles" Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE AND NOT REINSTALL AND ?HostdExe=3 AND $HostdExe=2" />
             <Custom Action="RemoveUpdates" Before="RemoveFiles" Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE AND NOT REINSTALL AND ?HostdExe=3 AND $HostdExe=2" />
+            <Custom Action="RemoveTerminalProfiles" Before="RemoveFiles" Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE AND NOT REINSTALL AND ?HostdExe=3 AND $HostdExe=2" />
             <!-- Native images: made once the executables are in place (installation, upgrade,
                  repair), removed before the files on a real uninstall. An upgrade removing the
                  version before it leaves them, as the new version has just made its own. -->

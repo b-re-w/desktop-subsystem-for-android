@@ -1349,6 +1349,12 @@ impl UserAndroid for RootRecorder {
 }
 
 impl dsa_host_core::android_api::AndroidUser for RootRecorder {
+    fn open_shell(
+        &self,
+        _: &dsa_host_core::terminal::ShellSpec,
+    ) -> Result<dsa_host_core::terminal::ShellLink, String> {
+        Err("no shell here".into())
+    }
     fn running_boot(&self) -> Option<u64> {
         Some(1)
     }

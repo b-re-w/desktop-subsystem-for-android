@@ -10,7 +10,7 @@ use std::os::unix::net::UnixStream;
 use dsx_transport::stream::shut_down_both_ways;
 use dsx_transport::Closer;
 
-use super::offered::LONGEST;
+use super::LONGEST;
 
 /// One end of such a connection.
 pub struct Passing {
@@ -32,7 +32,7 @@ impl Passing {
     }
 
     /// What ends the connection from another thread, whatever waits on it.
-    pub(super) fn closer(&self) -> Result<Closer> {
+    pub fn closer(&self) -> Result<Closer> {
         let stream = self.stream.try_clone()?;
         Ok(Closer::new(move || {
             shut_down_both_ways(|how| stream.shutdown(how));
@@ -99,9 +99,9 @@ impl Passing {
         message.msg_control = beside.as_mut_ptr().cast();
         message.msg_controllen = one() as _;
         // A program this process starts is given no file of these.
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "android"))]
         let how = libc::MSG_CMSG_CLOEXEC;
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
         let how = 0;
         let read = loop {
             // SAFETY: the message's room is this frame's, of the sizes it says.
@@ -128,7 +128,7 @@ impl Passing {
                 let number = libc::CMSG_DATA(header)
                     .cast::<libc::c_int>()
                     .read_unaligned();
-                #[cfg(not(target_os = "linux"))]
+                #[cfg(not(any(target_os = "linux", target_os = "android")))]
                 libc::fcntl(number, libc::F_SETFD, libc::FD_CLOEXEC);
                 File::from(OwnedFd::from_raw_fd(number))
             })

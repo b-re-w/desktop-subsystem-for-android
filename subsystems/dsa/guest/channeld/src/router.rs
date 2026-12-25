@@ -481,6 +481,8 @@ pub struct Router {
     root_elevation: Option<RootElevationSwitch>,
     /// The su relay, which the host's su decisions answer.
     su_relay: Option<Arc<crate::su_relay::SuRelay>>,
+    /// Takes the host's requests for a shell of its terminal.
+    shells: Option<ShellRequests>,
     /// Where the agent's diagnostics go instead of the host's control channel.
     diagnostics: Mutex<Option<Sender<Vec<u8>>>>,
 }
@@ -490,6 +492,9 @@ type DeveloperModeSwitch = Box<dyn Fn(bool) + Send + Sync>;
 
 /// Counts a device port the host has just started listening on.
 type DevicePortSwitch = Box<dyn Fn(u32) + Send + Sync>;
+
+/// Takes a request for a shell of the host's terminal, and says whether it was one.
+type ShellRequests = Box<dyn Fn(&Body) -> bool + Send + Sync>;
 
 /// Has init start the server of Android's files.
 type FileViewSwitch = Box<dyn Fn() + Send + Sync>;
@@ -552,6 +557,7 @@ impl Router {
             guest_mouse: None,
             root_elevation: None,
             su_relay: None,
+            shells: None,
             diagnostics: Mutex::new(None),
         }
     }
@@ -668,6 +674,12 @@ impl Router {
     ) -> Router {
         self.su_relay = Some(relay);
         self.root_elevation = Some(Box::new(switch));
+        self
+    }
+
+    /// Hands the host's requests for a shell to `shells`, which says whether it took one.
+    pub fn on_shells(mut self, shells: impl Fn(&Body) -> bool + Send + Sync + 'static) -> Router {
+        self.shells = Some(Box::new(shells));
         self
     }
 
@@ -1139,6 +1151,12 @@ impl Router {
                 switch(config);
             }
             return;
+        }
+        if let (Some(shells), Some(body)) = (&self.shells, &body) {
+            // For the daemon alone: it has the shell host run them.
+            if shells(body) {
+                return;
+            }
         }
         if let Some(Body::SuDecision(decision)) = &body {
             // For the daemon alone: it answers a waiting su call.

@@ -986,6 +986,17 @@ mod daemon {
                 }
             };
         }
+        if std::env::args().nth(1).as_deref() == Some("--shell-host") {
+            let socket = std::env::args_os().nth(2);
+            let socket = socket.unwrap_or(dsa_guest_channeld::shell_host::SOCKET.into());
+            return match dsa_guest_channeld::shell_host::run(socket.as_ref()) {
+                Ok(()) => 0,
+                Err(error) => {
+                    say!("shell host failed: {error}");
+                    1
+                }
+            };
+        }
         if std::env::args().nth(1).as_deref() == Some("--share-mount") {
             return dsa_guest_channeld::share_mount::run(&read_property, &say_line);
         }
@@ -1115,6 +1126,42 @@ mod daemon {
         );
         // Until the host says otherwise, su exists for no app, whatever the image holds.
         su_config.hide_all();
+        // The host's terminal: its shells run in the shell host, which init starts while one
+        // is open, each on a connection of its own past the control channel's handshake.
+        let terminals = dsa_guest_channeld::shell_host::Terminals::new(
+            to_host.clone(),
+            Box::new(|on| {
+                set_property(
+                    dsa_guest_channeld::shell_host::PROPERTY,
+                    if on { "1" } else { "0" },
+                )
+            }),
+            {
+                let (credentials, cid) = (credentials.clone(), options.cid);
+                Box::new(move || {
+                    let limit = std::time::Duration::from_secs(10);
+                    let socket = HostConnector {
+                        name: "shell",
+                        cid,
+                        port: dsa_guest_channeld::shell_host::SHELL_PORT,
+                    }
+                    .open(limit)
+                    .map_err(|e| e.to_string())?;
+                    let mut connection =
+                        dsa_guest_transport::host::borrowed(&socket).map_err(|e| e.to_string())?;
+                    guest_connect(
+                        &mut *connection,
+                        &credentials.hello,
+                        &credentials.secret,
+                        limit,
+                    )
+                    .map_err(|e| e.to_string())?;
+                    Ok(socket)
+                })
+            },
+            dsa_guest_channeld::shell_host::listener(),
+            dsa_guest_channeld::shell_host::SHELL_UID,
+        );
         // The host's key map touches on a touchscreen of their own, made now, before Android's
         // framework starts: one that came later would change every app's configuration.
         let key_map_touches = match dsa_guest_channeld::key_map_touch::uinput::make() {
@@ -1181,6 +1228,7 @@ mod daemon {
                 .on_gamepads(gamepads)
                 .on_key_map_touches(key_map_touches)
                 .on_guest_mouse(guest_mouse)
+                .on_shells(move |body| terminals.from_host(body))
                 .on_root_elevation(Arc::clone(&su_relay), move |config| {
                     su_config.apply(config);
                 }),

@@ -24,6 +24,8 @@ dsa-ext4.workspace = true
 dsa-transport.workspace = true
 dsa-protocol.workspace = true
 dsx-files.workspace = true
+# A shell of the host's terminal: its terminal, its size, its end and its bytes.
+dsx-shell.workspace = true
 
 [target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
 dsa-guest-transport = { path = "../transport" }
@@ -33,3 +35,5 @@ libc = "0.2"
 dsa-protocol-schema.workspace = true
 # The host's DNS service, which the guest's DNS stub is tested against.
 dsa-host-core.workspace = true
+# The host's command line at the other end of a shell.
+dsx-process.workspace = true

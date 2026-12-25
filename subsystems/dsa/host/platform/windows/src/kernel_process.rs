@@ -69,9 +69,10 @@ use crate::pipe::LinkListener;
 use dsa_host_core::boot_initrd::{write_boot_initrd, TransientFile};
 
 /// What the service itself serves, each as a device of the guest.
-const SERVICE_DEVICES: [&str; 5] = [
+const SERVICE_DEVICES: [&str; 6] = [
     device::CONTROL,
     device::LOG,
+    device::SHELL,
     device::KEYMINT,
     device::ADB,
     device::FILES,

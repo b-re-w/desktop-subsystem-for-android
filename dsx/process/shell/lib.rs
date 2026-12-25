@@ -21,6 +21,9 @@ pub const NOT_STARTED: i32 = 127;
 pub enum Said {
     /// It wrote these bytes: on pipes `stderr` keeps its two outputs apart, and a terminal has one.
     Output { data: Vec<u8>, stderr: bool },
+    /// It took this many more bytes of its input. Half of the window is said at once, so a byte
+    /// that is typed costs no message back.
+    Taken(usize),
     /// It ended with this code, and all it wrote was said before.
     Exited(i32),
 }

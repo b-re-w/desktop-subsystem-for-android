@@ -1715,6 +1715,20 @@ struct ShellExitedDefaultTypeInternal {
   };
 };
 PROTOBUF_ATTRIBUTE_NO_DESTROY PROTOBUF_CONSTINIT PROTOBUF_ATTRIBUTE_INIT_PRIORITY1 ShellExitedDefaultTypeInternal _ShellExited_default_instance_;
+PROTOBUF_CONSTEXPR ShellInputTaken::ShellInputTaken(
+    ::_pbi::ConstantInitialized): _impl_{
+    /*decltype(_impl_.shell_id_)*/uint64_t{0u}
+  , /*decltype(_impl_.count_)*/0u
+  , /*decltype(_impl_._cached_size_)*/{}} {}
+struct ShellInputTakenDefaultTypeInternal {
+  PROTOBUF_CONSTEXPR ShellInputTakenDefaultTypeInternal()
+      : _instance(::_pbi::ConstantInitialized{}) {}
+  ~ShellInputTakenDefaultTypeInternal() {}
+  union {
+    ShellInputTaken _instance;
+  };
+};
+PROTOBUF_ATTRIBUTE_NO_DESTROY PROTOBUF_CONSTINIT PROTOBUF_ATTRIBUTE_INIT_PRIORITY1 ShellInputTakenDefaultTypeInternal _ShellInputTaken_default_instance_;
 PROTOBUF_CONSTEXPR InstallCheck::InstallCheck(
     ::_pbi::ConstantInitialized): _impl_{
     /*decltype(_impl_.signers_)*/{}
@@ -38067,6 +38081,219 @@ void ShellExited::InternalSwap(ShellExited* other) {
 
 std::string ShellExited::GetTypeName() const {
   return "dsa.control.v1.ShellExited";
+}
+
+
+// ===================================================================
+
+class ShellInputTaken::_Internal {
+ public:
+};
+
+ShellInputTaken::ShellInputTaken(::PROTOBUF_NAMESPACE_ID::Arena* arena,
+                         bool is_message_owned)
+  : ::PROTOBUF_NAMESPACE_ID::MessageLite(arena, is_message_owned) {
+  SharedCtor(arena, is_message_owned);
+  // @@protoc_insertion_point(arena_constructor:dsa.control.v1.ShellInputTaken)
+}
+ShellInputTaken::ShellInputTaken(const ShellInputTaken& from)
+  : ::PROTOBUF_NAMESPACE_ID::MessageLite() {
+  ShellInputTaken* const _this = this; (void)_this;
+  new (&_impl_) Impl_{
+      decltype(_impl_.shell_id_){}
+    , decltype(_impl_.count_){}
+    , /*decltype(_impl_._cached_size_)*/{}};
+
+  _internal_metadata_.MergeFrom<std::string>(from._internal_metadata_);
+  ::memcpy(&_impl_.shell_id_, &from._impl_.shell_id_,
+    static_cast<size_t>(reinterpret_cast<char*>(&_impl_.count_) -
+    reinterpret_cast<char*>(&_impl_.shell_id_)) + sizeof(_impl_.count_));
+  // @@protoc_insertion_point(copy_constructor:dsa.control.v1.ShellInputTaken)
+}
+
+inline void ShellInputTaken::SharedCtor(
+    ::_pb::Arena* arena, bool is_message_owned) {
+  (void)arena;
+  (void)is_message_owned;
+  new (&_impl_) Impl_{
+      decltype(_impl_.shell_id_){uint64_t{0u}}
+    , decltype(_impl_.count_){0u}
+    , /*decltype(_impl_._cached_size_)*/{}
+  };
+}
+
+ShellInputTaken::~ShellInputTaken() {
+  // @@protoc_insertion_point(destructor:dsa.control.v1.ShellInputTaken)
+  if (auto *arena = _internal_metadata_.DeleteReturnArena<std::string>()) {
+  (void)arena;
+    return;
+  }
+  SharedDtor();
+}
+
+inline void ShellInputTaken::SharedDtor() {
+  GOOGLE_DCHECK(GetArenaForAllocation() == nullptr);
+}
+
+void ShellInputTaken::SetCachedSize(int size) const {
+  _impl_._cached_size_.Set(size);
+}
+
+void ShellInputTaken::Clear() {
+// @@protoc_insertion_point(message_clear_start:dsa.control.v1.ShellInputTaken)
+  uint32_t cached_has_bits = 0;
+  // Prevent compiler warnings about cached_has_bits being unused
+  (void) cached_has_bits;
+
+  ::memset(&_impl_.shell_id_, 0, static_cast<size_t>(
+      reinterpret_cast<char*>(&_impl_.count_) -
+      reinterpret_cast<char*>(&_impl_.shell_id_)) + sizeof(_impl_.count_));
+  _internal_metadata_.Clear<std::string>();
+}
+
+const char* ShellInputTaken::_InternalParse(const char* ptr, ::_pbi::ParseContext* ctx) {
+#define CHK_(x) if (PROTOBUF_PREDICT_FALSE(!(x))) goto failure
+  while (!ctx->Done(&ptr)) {
+    uint32_t tag;
+    ptr = ::_pbi::ReadTag(ptr, &tag);
+    switch (tag >> 3) {
+      // uint64 shell_id = 1;
+      case 1:
+        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 8)) {
+          _impl_.shell_id_ = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint64(&ptr);
+          CHK_(ptr);
+        } else
+          goto handle_unusual;
+        continue;
+      // uint32 count = 2;
+      case 2:
+        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 16)) {
+          _impl_.count_ = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint32(&ptr);
+          CHK_(ptr);
+        } else
+          goto handle_unusual;
+        continue;
+      default:
+        goto handle_unusual;
+    }  // switch
+  handle_unusual:
+    if ((tag == 0) || ((tag & 7) == 4)) {
+      CHK_(ptr);
+      ctx->SetLastTag(tag);
+      goto message_done;
+    }
+    ptr = UnknownFieldParse(
+        tag,
+        _internal_metadata_.mutable_unknown_fields<std::string>(),
+        ptr, ctx);
+    CHK_(ptr != nullptr);
+  }  // while
+message_done:
+  return ptr;
+failure:
+  ptr = nullptr;
+  goto message_done;
+#undef CHK_
+}
+
+uint8_t* ShellInputTaken::_InternalSerialize(
+    uint8_t* target, ::PROTOBUF_NAMESPACE_ID::io::EpsCopyOutputStream* stream) const {
+  // @@protoc_insertion_point(serialize_to_array_start:dsa.control.v1.ShellInputTaken)
+  uint32_t cached_has_bits = 0;
+  (void) cached_has_bits;
+
+  // uint64 shell_id = 1;
+  if (this->_internal_shell_id() != 0) {
+    target = stream->EnsureSpace(target);
+    target = ::_pbi::WireFormatLite::WriteUInt64ToArray(1, this->_internal_shell_id(), target);
+  }
+
+  // uint32 count = 2;
+  if (this->_internal_count() != 0) {
+    target = stream->EnsureSpace(target);
+    target = ::_pbi::WireFormatLite::WriteUInt32ToArray(2, this->_internal_count(), target);
+  }
+
+  if (PROTOBUF_PREDICT_FALSE(_internal_metadata_.have_unknown_fields())) {
+    target = stream->WriteRaw(_internal_metadata_.unknown_fields<std::string>(::PROTOBUF_NAMESPACE_ID::internal::GetEmptyString).data(),
+        static_cast<int>(_internal_metadata_.unknown_fields<std::string>(::PROTOBUF_NAMESPACE_ID::internal::GetEmptyString).size()), target);
+  }
+  // @@protoc_insertion_point(serialize_to_array_end:dsa.control.v1.ShellInputTaken)
+  return target;
+}
+
+size_t ShellInputTaken::ByteSizeLong() const {
+// @@protoc_insertion_point(message_byte_size_start:dsa.control.v1.ShellInputTaken)
+  size_t total_size = 0;
+
+  uint32_t cached_has_bits = 0;
+  // Prevent compiler warnings about cached_has_bits being unused
+  (void) cached_has_bits;
+
+  // uint64 shell_id = 1;
+  if (this->_internal_shell_id() != 0) {
+    total_size += ::_pbi::WireFormatLite::UInt64SizePlusOne(this->_internal_shell_id());
+  }
+
+  // uint32 count = 2;
+  if (this->_internal_count() != 0) {
+    total_size += ::_pbi::WireFormatLite::UInt32SizePlusOne(this->_internal_count());
+  }
+
+  if (PROTOBUF_PREDICT_FALSE(_internal_metadata_.have_unknown_fields())) {
+    total_size += _internal_metadata_.unknown_fields<std::string>(::PROTOBUF_NAMESPACE_ID::internal::GetEmptyString).size();
+  }
+  int cached_size = ::_pbi::ToCachedSize(total_size);
+  SetCachedSize(cached_size);
+  return total_size;
+}
+
+void ShellInputTaken::CheckTypeAndMergeFrom(
+    const ::PROTOBUF_NAMESPACE_ID::MessageLite& from) {
+  MergeFrom(*::_pbi::DownCast<const ShellInputTaken*>(
+      &from));
+}
+
+void ShellInputTaken::MergeFrom(const ShellInputTaken& from) {
+  ShellInputTaken* const _this = this;
+  // @@protoc_insertion_point(class_specific_merge_from_start:dsa.control.v1.ShellInputTaken)
+  GOOGLE_DCHECK_NE(&from, _this);
+  uint32_t cached_has_bits = 0;
+  (void) cached_has_bits;
+
+  if (from._internal_shell_id() != 0) {
+    _this->_internal_set_shell_id(from._internal_shell_id());
+  }
+  if (from._internal_count() != 0) {
+    _this->_internal_set_count(from._internal_count());
+  }
+  _this->_internal_metadata_.MergeFrom<std::string>(from._internal_metadata_);
+}
+
+void ShellInputTaken::CopyFrom(const ShellInputTaken& from) {
+// @@protoc_insertion_point(class_specific_copy_from_start:dsa.control.v1.ShellInputTaken)
+  if (&from == this) return;
+  Clear();
+  MergeFrom(from);
+}
+
+bool ShellInputTaken::IsInitialized() const {
+  return true;
+}
+
+void ShellInputTaken::InternalSwap(ShellInputTaken* other) {
+  using std::swap;
+  _internal_metadata_.InternalSwap(&other->_internal_metadata_);
+  ::PROTOBUF_NAMESPACE_ID::internal::memswap<
+      PROTOBUF_FIELD_OFFSET(ShellInputTaken, _impl_.count_)
+      + sizeof(ShellInputTaken::_impl_.count_)
+      - PROTOBUF_FIELD_OFFSET(ShellInputTaken, _impl_.shell_id_)>(
+          reinterpret_cast<char*>(&_impl_.shell_id_),
+          reinterpret_cast<char*>(&other->_impl_.shell_id_));
+}
+
+std::string ShellInputTaken::GetTypeName() const {
+  return "dsa.control.v1.ShellInputTaken";
 }
 
 
@@ -95754,6 +95981,7 @@ class Envelope::_Internal {
   static const ::dsa::control::v1::ShellClose& shell_close(const Envelope* msg);
   static const ::dsa::control::v1::ShellOutput& shell_output(const Envelope* msg);
   static const ::dsa::control::v1::ShellExited& shell_exited(const Envelope* msg);
+  static const ::dsa::control::v1::ShellInputTaken& shell_input_taken(const Envelope* msg);
 };
 
 const ::dsa::control::v1::Hello&
@@ -96855,6 +97083,10 @@ Envelope::_Internal::shell_output(const Envelope* msg) {
 const ::dsa::control::v1::ShellExited&
 Envelope::_Internal::shell_exited(const Envelope* msg) {
   return *msg->_impl_.body_.shell_exited_;
+}
+const ::dsa::control::v1::ShellInputTaken&
+Envelope::_Internal::shell_input_taken(const Envelope* msg) {
+  return *msg->_impl_.body_.shell_input_taken_;
 }
 void Envelope::set_allocated_hello(::dsa::control::v1::Hello* hello) {
   ::PROTOBUF_NAMESPACE_ID::Arena* message_arena = GetArenaForAllocation();
@@ -100981,6 +101213,21 @@ void Envelope::set_allocated_shell_exited(::dsa::control::v1::ShellExited* shell
   }
   // @@protoc_insertion_point(field_set_allocated:dsa.control.v1.Envelope.shell_exited)
 }
+void Envelope::set_allocated_shell_input_taken(::dsa::control::v1::ShellInputTaken* shell_input_taken) {
+  ::PROTOBUF_NAMESPACE_ID::Arena* message_arena = GetArenaForAllocation();
+  clear_body();
+  if (shell_input_taken) {
+    ::PROTOBUF_NAMESPACE_ID::Arena* submessage_arena =
+      ::PROTOBUF_NAMESPACE_ID::Arena::InternalGetOwningArena(shell_input_taken);
+    if (message_arena != submessage_arena) {
+      shell_input_taken = ::PROTOBUF_NAMESPACE_ID::internal::GetOwnedMessage(
+          message_arena, shell_input_taken, submessage_arena);
+    }
+    set_has_shell_input_taken();
+    _impl_.body_.shell_input_taken_ = shell_input_taken;
+  }
+  // @@protoc_insertion_point(field_set_allocated:dsa.control.v1.Envelope.shell_input_taken)
+}
 Envelope::Envelope(::PROTOBUF_NAMESPACE_ID::Arena* arena,
                          bool is_message_owned)
   : ::PROTOBUF_NAMESPACE_ID::MessageLite(arena, is_message_owned) {
@@ -102371,6 +102618,11 @@ Envelope::Envelope(const Envelope& from)
     case kShellExited: {
       _this->_internal_mutable_shell_exited()->::dsa::control::v1::ShellExited::MergeFrom(
           from._internal_shell_exited());
+      break;
+    }
+    case kShellInputTaken: {
+      _this->_internal_mutable_shell_input_taken()->::dsa::control::v1::ShellInputTaken::MergeFrom(
+          from._internal_shell_input_taken());
       break;
     }
     case BODY_NOT_SET: {
@@ -104062,6 +104314,12 @@ void Envelope::clear_body() {
     case kShellExited: {
       if (GetArenaForAllocation() == nullptr) {
         delete _impl_.body_.shell_exited_;
+      }
+      break;
+    }
+    case kShellInputTaken: {
+      if (GetArenaForAllocation() == nullptr) {
+        delete _impl_.body_.shell_input_taken_;
       }
       break;
     }
@@ -106281,6 +106539,14 @@ const char* Envelope::_InternalParse(const char* ptr, ::_pbi::ParseContext* ctx)
         } else
           goto handle_unusual;
         continue;
+      // .dsa.control.v1.ShellInputTaken shell_input_taken = 926;
+      case 926:
+        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 242)) {
+          ptr = ctx->ParseMessage(_internal_mutable_shell_input_taken(), ptr);
+          CHK_(ptr);
+        } else
+          goto handle_unusual;
+        continue;
       // .dsa.control.v1.UnlistedAppIcon unlisted_app_icon = 930;
       case 930:
         if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 18)) {
@@ -108236,6 +108502,13 @@ uint8_t* Envelope::_InternalSerialize(
         _Internal::shell_exited(this).GetCachedSize(), target, stream);
   }
 
+  // .dsa.control.v1.ShellInputTaken shell_input_taken = 926;
+  if (_internal_has_shell_input_taken()) {
+    target = ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::
+      InternalWriteMessage(926, _Internal::shell_input_taken(this),
+        _Internal::shell_input_taken(this).GetCachedSize(), target, stream);
+  }
+
   // .dsa.control.v1.UnlistedAppIcon unlisted_app_icon = 930;
   if (_internal_has_unlisted_app_icon()) {
     target = ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::
@@ -110185,6 +110458,13 @@ size_t Envelope::ByteSizeLong() const {
           *_impl_.body_.shell_exited_);
       break;
     }
+    // .dsa.control.v1.ShellInputTaken shell_input_taken = 926;
+    case kShellInputTaken: {
+      total_size += 2 +
+        ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::MessageSize(
+          *_impl_.body_.shell_input_taken_);
+      break;
+    }
     case BODY_NOT_SET: {
       break;
     }
@@ -111586,6 +111866,11 @@ void Envelope::MergeFrom(const Envelope& from) {
           from._internal_shell_exited());
       break;
     }
+    case kShellInputTaken: {
+      _this->_internal_mutable_shell_input_taken()->::dsa::control::v1::ShellInputTaken::MergeFrom(
+          from._internal_shell_input_taken());
+      break;
+    }
     case BODY_NOT_SET: {
       break;
     }
@@ -112056,6 +112341,10 @@ Arena::CreateMaybeMessage< ::dsa::control::v1::ShellOutput >(Arena* arena) {
 template<> PROTOBUF_NOINLINE ::dsa::control::v1::ShellExited*
 Arena::CreateMaybeMessage< ::dsa::control::v1::ShellExited >(Arena* arena) {
   return Arena::CreateMessageInternal< ::dsa::control::v1::ShellExited >(arena);
+}
+template<> PROTOBUF_NOINLINE ::dsa::control::v1::ShellInputTaken*
+Arena::CreateMaybeMessage< ::dsa::control::v1::ShellInputTaken >(Arena* arena) {
+  return Arena::CreateMessageInternal< ::dsa::control::v1::ShellInputTaken >(arena);
 }
 template<> PROTOBUF_NOINLINE ::dsa::control::v1::InstallCheck*
 Arena::CreateMaybeMessage< ::dsa::control::v1::InstallCheck >(Arena* arena) {

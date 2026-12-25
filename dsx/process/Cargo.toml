@@ -86,6 +86,10 @@ windows-sys = { version = "0.61", features = [
     "Win32_Security",
     "Win32_Security_Authorization",
     "Win32_Security_Isolation",
+    # These two for the example `lose`. A subsystem's workspace, which this package is no member
+    # of, does not turn the features of its dev-dependencies on.
+    "Win32_Storage_CloudFilters",
+    "Win32_System_CorrelationVector",
     "Win32_Storage_FileSystem",
     "Win32_System_Console",
     "Win32_System_Diagnostics_Debug",
@@ -129,14 +133,11 @@ dsx-hal.workspace = true
 libc = "0.2"
 
 [target.'cfg(windows)'.dev-dependencies]
-# The test of what a guest process loads lists its libraries. The test of the container tries the user's settings from inside it. The example `lose` has the
-# host ask for a file's contents and gives none, and the example `echo` is a program behind a pipe.
+# The test of what a guest process loads lists its libraries. The test of the container tries the user's settings from inside it. The example `echo` is a program behind a pipe.
 # The test of a guest's connections asks the host whose they are (IpHelper).
 windows-sys = { version = "0.61", features = [
     "Win32_NetworkManagement_IpHelper",
     "Win32_Security",
-    "Win32_Storage_CloudFilters",
-    "Win32_System_CorrelationVector",
     "Win32_System_Diagnostics_Debug",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_IO",

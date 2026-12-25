@@ -774,6 +774,14 @@ pub struct ShellExited {
     #[prost(string, tag = "2")]
     pub error: ::prost::alloc::string::String,
 }
+/// On a shell connection, service to client: the shell took this many more bytes of what the
+/// client sent it. The client has at most SHELL_INPUT_WINDOW bytes on the way that no such
+/// message has answered yet.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ShellInputTaken {
+    #[prost(uint32, tag = "1")]
+    pub count: u32,
+}
 /// Text on a clipboard, on a connection that carries the clipboard (WatchClipboard).
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct ClipboardText {
@@ -5273,7 +5281,7 @@ pub mod response {
 pub struct Envelope {
     #[prost(
         oneof = "envelope::Body",
-        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 333, 334, 335, 336, 337, 12, 13, 11, 24, 15, 16, 14, 17, 18, 19, 22, 23, 20, 50, 51, 120, 121, 122, 123, 124, 200, 201, 202, 21, 300, 301, 302, 620, 470, 471, 640, 641, 660, 800, 820, 821, 822, 823, 830, 831, 832, 833, 850, 851, 852, 853, 854, 855, 856, 857, 870, 871, 872, 873, 874"
+        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 333, 334, 335, 336, 337, 12, 13, 11, 24, 15, 16, 14, 17, 18, 19, 22, 23, 20, 50, 51, 120, 121, 122, 123, 124, 200, 201, 202, 21, 300, 301, 302, 620, 470, 471, 640, 641, 660, 800, 820, 821, 822, 823, 830, 831, 832, 833, 850, 851, 852, 853, 854, 855, 856, 857, 870, 871, 872, 873, 874, 875"
     )]
     pub body: ::core::option::Option<envelope::Body>,
 }
@@ -5421,6 +5429,8 @@ pub mod envelope {
         ShellOutput(super::ShellOutput),
         #[prost(message, tag = "874")]
         ShellExited(super::ShellExited),
+        #[prost(message, tag = "875")]
+        ShellInputTaken(super::ShellInputTaken),
     }
 }
 /// The protocol version. CURRENT goes up when the meaning of existing messages changes.

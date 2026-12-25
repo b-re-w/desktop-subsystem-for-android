@@ -1547,6 +1547,24 @@ impl HostApiClient {
         }
     }
 
+    /// Opens a shell in the caller's Android, starting it first when it is stopped, which can
+    /// take as long as a boot. Gives the connection, which carries the shell from here on
+    /// ([`dsx_process::shell_client::run`]), so the client is used up.
+    pub fn open_shell(
+        mut self,
+        spec: &crate::terminal::ShellSpec,
+    ) -> Result<Box<dyn Connection>, ClientError> {
+        match self.exchange(
+            dsx_process::shell_client::open(spec),
+            self.timeout() + Duration::from_secs(6 * 60),
+        )? {
+            response::Body::Done(_) => Ok(self.0.into_connection()),
+            _ => Err(ClientError::Malformed(
+                "expected the answer that the shell is open".into(),
+            )),
+        }
+    }
+
     /// Carries the clipboard between the host and the caller's Android. The connection carries
     /// nothing else from here on, so the client is used up.
     pub fn watch_clipboard(mut self) -> Result<ClipboardStream, ClientError> {

@@ -167,6 +167,10 @@ mod windows_host {
                 use dsa_host_windows::uninstall::{installer_folder, remove_downloaded_images};
                 remove_downloaded_images(&installer_folder(path))
             }
+            // The terminal's profiles, which the service wrote for every user.
+            [mode] if mode == "remove-terminal-profiles" => {
+                dsa_host_windows::terminal_profiles::remove()
+            }
             [mode, path] if mode == "remove-updates" => {
                 use dsa_host_windows::uninstall::{installer_folder, remove_downloaded_updates};
                 remove_downloaded_updates(&installer_folder(path))
@@ -354,6 +358,9 @@ mod windows_host {
         };
         let first = config.bundled_image.as_ref().unwrap_or(configured);
         let store = ImageStore::open_as(root, first, &build()).map_err(|e| e.to_string())?;
+        // This process records the image, not the service, so it updates the terminal's
+        // profiles when the image brings another Android version.
+        dsa_host_windows::terminal_profiles::follow(&store);
         let folder = std::path::Path::new(folder);
         let mut shown = None;
         let image = install_from_folder(&store, folder, &keys, &mut |copy| {

@@ -655,6 +655,8 @@ fn serve_android(
     session.set_adb_server_starts(crate::adb_discovery::adb_server_starts_of(sid));
     session.set_adb_advertise(crate::adb_discovery::advertiser());
     session.serve_log_port(Box::new(log_listener), build);
+    // The shells of the user's terminal, each on a connection of its own.
+    session.serve_shells(Box::new(served(device::SHELL)), build);
     // The clock lines go to the service's log, beside the guest's console log.
     let user_name = sid.to_string();
     session.set_clock_trace(Some(ClockTrace::new(
@@ -1095,6 +1097,13 @@ fn serve_local_api(config: HostConfig, build: &str, stop_signal: Stop) -> Result
         Ok(updates) => (updates, None),
         Err(disabled) => (None, Some(disabled)),
     };
+    // The terminal's profiles, one for each Android version this computer offers: written now,
+    // so the installation (which starts the service) adds them, and again when the image store
+    // records other versions. Without a store, one profile opens the Android there is.
+    match &updates {
+        Some(updates) => crate::terminal_profiles::follow(&updates.store),
+        None => crate::terminal_profiles::write_or_log(&[]),
+    }
     // Whether this computer can run Android's processes at all, asked here and before each start.
     let hypervisor = dsx_process::hypervisor::usable();
     if let Err(why) = hypervisor {

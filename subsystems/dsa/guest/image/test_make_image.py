@@ -4712,6 +4712,7 @@ class GuestMemoryTests(unittest.TestCase):
             + make_image.VIDEO_PICTURES_PROPERTY_CONTEXT + "\n"
             + make_image.GRAPHICS_MEMORY_PROPERTY_CONTEXT + "\n"
             + make_image.PRINT_DOCUMENTS_PROPERTY_CONTEXT + "\n"
+            + make_image.SHELL_PROPERTY_CONTEXT + "\n"
             + make_image.NETWORK_PROGRAMS_PROPERTY_CONTEXT + "\n"
             + "".join(context + "\n" for context in make_image.GAPPS_COMPILE_PROPERTY_CONTEXTS.values())
             + "".join(context + "\n" for context in make_image.APP_MEMORY_PROPERTY_CONTEXTS.values())
@@ -12140,6 +12141,161 @@ class RootElevationImageTests(unittest.TestCase):
                 or self._rules(line),
                 line,
             )
+
+
+class TerminalImageTests(unittest.TestCase):
+    """The guest image's side of the host's terminal: the shell host init starts while the host
+    has a shell open, and the policy it runs under."""
+
+    HERE = Path(__file__).parent
+    POLICY = (Path(__file__).parent / "sepolicy" / "terminal.cil").read_text()
+
+    @staticmethod
+    def _allowed(policy, source, target, kind):
+        """What the policy's allow rules let `source` do with `target` as a `kind`."""
+        rules = re.findall(rf"\(allow\s+{source}\s+{target}\s+\({kind}\s+\(([^()]*)\)\)\)", policy)
+        return {word for rule in rules for word in rule.split()}
+
+    def test_fr46_the_shell_host_is_the_shell_user_from_its_start(self):
+        rc = (self.HERE / "dsa-channeld.rc").read_text()
+        start = rc.index("service dsa_shell ")
+        service = [line.strip() for line in rc[start:rc.index("\n\n", start)].splitlines()]
+        # Through /system/bin/sh, the one program init may enter the shell domain by.
+        self.assertEqual(service[0],
+                         'service dsa_shell /system/bin/sh -c "exec /vendor/bin/dsa-channeld --shell-host"')
+        self.assertIn("user shell", service)
+        self.assertIn("seclabel u:r:shell:s0", service)
+        self.assertIn("disabled", service)
+        self.assertIn(f"on property:{make_image.SHELL_PROPERTY}=1\n    start dsa_shell\n", rc)
+        self.assertIn(f"on property:{make_image.SHELL_PROPERTY}=0\n    stop dsa_shell\n", rc)
+        self.assertEqual(rc.count("start dsa_shell\n"), 1)
+
+    def test_fr46_the_shell_stays_in_androids_own_enforcing_domain(self):
+        rules = [line for line in self.POLICY.splitlines() if line and not line.startswith(";")]
+        self.assertFalse([line for line in rules if "typepermissive" in line or "typetransition" in line])
+        self.assertEqual(re.findall(r"\(type\s+(\S+)\)", "\n".join(rules)),
+                         ["dsa_shell_prop", "dsa_shell_socket"])
+
+    # What each release's own sources say of what the shell host rests on, read at the commits
+    # framework-lock.json pins: the names of the groups (system/core's
+    # android_filesystem_config.h), the policy's types and attributes (system/sepolicy's public
+    # folder), and the one program init enters the shell domain by (private/init.te's
+    # domain_trans(init, shell_exec, shell)). None of it differs between the processors.
+    PLATFORM_BY_ANDROID = {
+        release: {
+            "groups": {"shell", "adb", "log", "input", "inet", "net_bt", "net_bt_admin", "sdcard_r",
+                       "sdcard_rw", "net_bw_stats", "readproc", "uhid", "ext_data_rw", "ext_obb_rw",
+                       "readtracefs"},
+            # adb shell's groups, from the adb daemon's main.cpp.
+            "adb_shell": ["adb", "log", "input", "inet", "net_bt", "net_bt_admin", "sdcard_r", "sdcard_rw",
+                          "net_bw_stats", "readproc", "uhid", "ext_data_rw", "ext_obb_rw", "readtracefs"],
+            "policy": {"shell", "vendor_init", "property_type", "vendor_property_type", "file_type"},
+            "shell_entry": "/system/bin/sh",
+        }
+        for release in ("16", "17")
+    }
+
+    def test_fr46_the_shell_host_fits_every_android_release_and_processor(self):
+        # init refuses a service that names a group the release does not have, and a rule naming
+        # a type it does not declare stops its whole policy compiling.
+        supported = json.loads((self.HERE.parents[1] / "android-versions.json").read_text())
+        self.assertEqual(sorted(self.PLATFORM_BY_ANDROID),
+                         sorted(str(m) for m in supported["supported_majors"]),
+                         "give every supported Android release its names here")
+        rc = (self.HERE / "dsa-channeld.rc").read_text()
+        start = rc.index("service dsa_shell ")
+        service = [line.split() for line in rc[start:rc.index("\n\n", start)].splitlines()]
+        groups = next(words[1:] for words in service if words[0] == "group")
+        rules = "\n".join(line for line in self.POLICY.splitlines() if not line.startswith(";"))
+        own = "\n".join(path.read_text() for path in (self.HERE / "sepolicy").glob("*.cil"))
+        declared = set(re.findall(r"\(type\s+(\S+)\)", own))
+        named = {name for rule in re.findall(r"\(allow\s+(\S+)\s+(\S+)", rules) for name in rule}
+        named |= set(re.findall(r"\(typeattributeset\s+(\S+)", rules))
+        for release, platform in self.PLATFORM_BY_ANDROID.items():
+            for arch in make_image.ARCHES:
+                with self.subTest(android=release, arch=arch):
+                    self.assertLessEqual(set(groups), platform["groups"])
+                    self.assertEqual(groups, ["shell"] + platform["adb_shell"])
+                    self.assertLessEqual(named - declared, platform["policy"])
+                    self.assertEqual(service[0][2], platform["shell_entry"])
+                    # The service and its policy name no processor: both images carry the same.
+                    for name in make_image.ARCHES:
+                        self.assertNotIn(name, " ".join(sum(service, [])) + rules)
+
+    def test_fr46_every_release_and_processors_image_carries_the_shell_host(self):
+        for release in self.PLATFORM_BY_ANDROID:
+            for arch in make_image.ARCHES:
+                with self.subTest(android=release, arch=arch), tempfile.TemporaryDirectory() as tmp:
+                    source = Path(tmp) / "target-files.zip"
+                    with zipfile.ZipFile(source, "w") as archive:
+                        archive.writestr("SYSTEM/build.prop", f"ro.build.version.release={release}\n")
+                        archive.writestr("SYSTEM/etc/selinux/plat_sepolicy.cil",
+                                         "(type init)\n(type shell)\n(type vendor_init)\n")
+                        archive.writestr("SYSTEM/etc/selinux/plat_file_contexts",
+                                         "/system/bin/sh u:object_r:shell_exec:s0\n")
+                        archive.writestr("VENDOR/etc/selinux/vendor_file_contexts",
+                                         "/vendor/bin/sh u:object_r:vendor_shell_exec:s0\n")
+                        archive.writestr("META/file_contexts.bin", b"\x8a\xff\x7c\xf9 compiled")
+                        archive.writestr("META/filesystem_config.txt", "system/bin/sh 0 0 755 capabilities=0x0\n")
+                        archive.writestr("META/vendor_filesystem_config.txt",
+                                         "vendor/bin/sh 0 2000 755 capabilities=0x0\n")
+                    daemon = Path(tmp) / "dsa-channeld"
+                    daemon.write_bytes(b"\x7fELF\x02\x01" + bytes(12)
+                                       + struct.pack("<H", make_image.ARCHES[arch]["elf_machine"]) + bytes(44))
+                    modified = Path(tmp) / "modified.zip"
+                    make_image.modify(source, modified, channeld=daemon, arch=arch)
+                    with zipfile.ZipFile(modified) as image:
+                        policy = image.read("SYSTEM/etc/selinux/plat_sepolicy.cil").decode()
+                        scripts = "".join(image.read(name).decode() for name in image.namelist()
+                                          if name.endswith("dsa-channeld.rc"))
+                        self.assertEqual(image.read("VENDOR/bin/dsa-channeld"), daemon.read_bytes())
+                        contexts = image.read("VENDOR/etc/selinux/vendor_file_contexts")
+                    self.assertIn("service dsa_shell /system/bin/sh ", scripts)
+                    self.assertEqual(policy.count("(type dsa_shell_prop)"), 1)
+                    self.assertIn("accept", self._allowed(policy, "dsa_channeld", "shell",
+                                                          "unix_stream_socket"))
+                    self.assertIn(b"/dev/socket/dsa_shell u:object_r:dsa_shell_socket:s0", contexts.splitlines())
+
+    def test_fr46_the_shell_is_handed_its_connection_and_opens_none(self):
+        # What the platform's neverallows of both releases keep to a few domains is to connect a
+        # vsock socket, not to use one that was handed over.
+        for kind in ("unix_stream_socket", "vsock_socket"):
+            allowed = self._allowed(self.POLICY, "shell", "dsa_channeld", kind)
+            self.assertLessEqual({"read", "write", "shutdown"}, allowed, kind)
+            self.assertFalse({"create", "connect", "accept", "bind"} & allowed, kind)
+        self.assertIn("use", self._allowed(self.POLICY, "shell", "dsa_channeld", "fd"))
+        self.assertNotIn("(allow shell dsa_host", self.POLICY)
+        self.assertEqual(make_image.HOST_PROGRAM_DEVICES["shell"],
+                         ("dsa_host_control_device", "0600 system system"))
+
+    def test_fr46_neither_side_connects_to_a_socket_of_the_others_domain(self):
+        # system/sepolicy's private/domain.te of Android 16 (android-16.0.0_r2) and 17
+        # (android-17.0.0_r1) refuses both ways (neverallow_establish_socket_comms between
+        # coredomain, which shell is, and every domain that is not, as the daemon's), and lets
+        # a domain use a socket that is connected already.
+        for source, target in (("shell", "dsa_channeld"), ("dsa_channeld", "shell")):
+            for kind in ("unix_stream_socket", "vsock_socket"):
+                allowed = self._allowed(self.POLICY, source, target, kind)
+                self.assertFalse({"connectto", "connect", "sendto"} & allowed, (source, kind))
+        # The shell host connects within its own domain, which every domain may: the socket init
+        # makes for the daemon has that label. Its file is no type of the platform's.
+        rc = (self.HERE / "dsa-channeld.rc").read_text()
+        start = rc.index("service dsa_channeld ")
+        daemon = [line.strip() for line in rc[start:rc.index("\n\n", start)].splitlines()]
+        self.assertIn("socket dsa_shell stream 0660 root shell u:r:shell:s0", daemon)
+        self.assertEqual(self._allowed(self.POLICY, "shell", "dsa_shell_socket", "sock_file"), {"write"})
+        self.assertEqual(re.findall(r"\(typeattributeset\s+(\S+)\s+\(dsa_shell_socket\)\)", self.POLICY),
+                         ["file_type"])
+        contexts = make_image.update_vendor_file_contexts("", channeld=True).splitlines()
+        self.assertIn("/dev/socket/dsa_shell u:object_r:dsa_shell_socket:s0", contexts)
+        source = (self.HERE.parent / "channeld" / "src" / "shell_host.rs").read_text()
+        self.assertIn(f'pub const SOCKET: &str = "{make_image.SHELL_SOCKET}";', source)
+
+    def test_fr46_only_the_daemon_starts_the_shell_host(self):
+        setters = re.findall(r"\(allow\s+(\S+)\s+dsa_shell_prop\s+\(property_service", self.POLICY)
+        self.assertEqual(setters, ["dsa_channeld"])
+        self.assertIn(make_image.SHELL_PROPERTY_CONTEXT,
+                      make_image.update_vendor_property_contexts("").splitlines())
 
 
 class KeyMintKeyImageTests(unittest.TestCase):

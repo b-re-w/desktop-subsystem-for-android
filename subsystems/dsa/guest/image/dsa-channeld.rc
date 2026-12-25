@@ -15,6 +15,9 @@ service dsa_channeld /vendor/bin/dsa-channeld
     # each of those watches. The user is system, not root, so init raises these in the ambient
     # set for the exec.
     capabilities SYS_PTRACE SYS_RESOURCE DAC_OVERRIDE
+    # Where the shell host connects (dsa_shell below). The socket has the label of the shell
+    # domain, so the shell host stays within its own domain when it connects (terminal.cil).
+    socket dsa_shell stream 0660 root shell u:r:shell:s0
     stdio_to_kmsg
     # Every pointer event passes through here on its way to the agent; it must not wait
     # behind apps. Only the framework's display and input threads go ahead of it.
@@ -230,6 +233,24 @@ on property:vendor.dsa.root_elevation=1
 
 on property:vendor.dsa.root_elevation=0
     stop dsa_su
+
+# The shell host, while the host's terminal has a shell open: dsa-channeld sets
+# vendor.dsa.shell to 1 when the first shell opens and to 0 once the last one has ended. It
+# is what adb shell is from its first instruction: the shell user, adb shell's groups and
+# Android's own shell domain, which init may enter only through /system/bin/sh. It connects
+# back to the daemon, which hands it a connection to the host for each shell, and opens none
+# itself.
+service dsa_shell /system/bin/sh -c "exec /vendor/bin/dsa-channeld --shell-host"
+    user shell
+    group shell adb log input inet net_bt net_bt_admin sdcard_r sdcard_rw net_bw_stats readproc uhid ext_data_rw ext_obb_rw readtracefs
+    seclabel u:r:shell:s0
+    disabled
+
+on property:vendor.dsa.shell=1
+    start dsa_shell
+
+on property:vendor.dsa.shell=0
+    stop dsa_shell
 
 # The guest's DNS, answered by the host's resolver. dsa-channeld listens on the loopback
 # addresses (port 5553, UDP and TCP) and hands each query to the host on the DNS port; it sets

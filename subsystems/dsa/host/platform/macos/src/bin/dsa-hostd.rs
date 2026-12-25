@@ -94,6 +94,9 @@ mod macos {
             Some("uninstall-agent") => {
                 let uid = dsa_host_unix::socket::current_uid();
                 dsa_host_macos::app_service::uninstall(&home, uid)?;
+                dsa_host_core::terminal::host::remove_in(
+                    &dsa_host_macos::service::terminal_profiles_folder(&home),
+                )?;
                 println!("removed the agents");
                 Ok(())
             }

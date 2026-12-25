@@ -349,6 +349,7 @@ pub mod start_button;
 pub mod start_failure;
 pub mod system_settings;
 pub mod tasks;
+pub mod terminal;
 pub use dsx_base::ui_language;
 pub mod ui_text;
 pub mod unverified_boot;

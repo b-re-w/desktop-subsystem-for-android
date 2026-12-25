@@ -34,6 +34,8 @@
 //!     design <package> <design>|default | hints on|off | effects on|off]
 //! dsa key <package> <key>... [--hold <ms>]
 //! dsa logcat [-d] [-b <buffers>] [<tag>[:<priority>] ...]
+//! dsa shell [--android <version>] [-- <command> [<arg>...]]
+//! dsa path [-u | -w] <path>
 //! dsa logs collect -o <file.zip>
 //! dsa arm-translation [status | install <folder> | fetch google [--yes] | remove | use-default]
 //! dsa gapps [status | install [--progress] | remove]
@@ -629,13 +631,15 @@ pub const USAGE: &str =
      key import <recovery key> | key export <file> | \
      key restore <file> <recovery key>] | \
      android [version | use <major>|latest [--erase-data] | restart | install-image <folder>] | \
-     virtualization [plan <cause>... [--lang <tag>] | fix <cause>...|all]> \
+     virtualization [plan <cause>... [--lang <tag>] | fix <cause>...|all] | \
+     shell [--android <major>] [-- <command>...] | path [-u|-w] <path>> \
      [--wait] [--timeout <seconds>] [--json] [--pipe <name> | --socket <path>]";
 
 pub mod desktop;
 pub mod device;
 pub mod game_controls;
 pub mod logs;
+pub mod shell;
 
 /// What to ask the service.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

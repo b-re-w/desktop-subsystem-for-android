@@ -26,16 +26,14 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use dsx_transport::Closer;
 
+use crate::passing::LONGEST;
+
 use super::host::{self, For};
 use super::{
     errno, About, Change, Entry, Errno, Opened, Opener, Own, Passing, Shared, Shelf, FILE,
 };
 
-/// The longest message, which has room for two of the guest's longest paths. A longer answer
-/// goes in several.
-pub(super) const LONGEST: usize = 256 << 10;
-
-/// How much of an answer one message has.
+/// How much of an answer one message has. A longer answer goes in several.
 const PART: usize = LONGEST - size_of::<u32>();
 
 /// What an answer begins with in place of why it is none, when more of it follows.

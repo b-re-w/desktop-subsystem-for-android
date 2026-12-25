@@ -935,6 +935,9 @@ enum Command {
     FreezeAfter(Option<Duration>),
     /// Freeze the guest now.
     Freeze(Sender<Result<(), SessionError>>),
+    /// A shell of the guest was sent something on its own connection, which wakes a frozen guest
+    /// as a frame on the control channel does.
+    Wake,
     /// Whether web links open in the guest rather than on the host.
     LinksInAndroid(bool),
     /// The host's clipboard got new text or a new image.
@@ -1092,6 +1095,8 @@ struct Shared {
     /// The task windows being resized live, which hold the guest's refresh rate down until
     /// they end. The caller that sends a resize marks it, and the worker reads it for the rate.
     live_resizes: Mutex<crate::guest_refresh::LiveResizes>,
+    /// The shells the guest was asked for, until each one's connection comes.
+    shells: crate::terminal::Shells,
     /// Who hears of the text the guest copies.
     clipboard_watchers: Mutex<Vec<crate::queue::Sender<String>>>,
     /// Who hears of the text and the images the guest copies.
@@ -2209,6 +2214,7 @@ impl Session {
             last_transfer: AtomicU32::new(0),
             clock_trace: Mutex::new(None),
             live_resizes: Mutex::new(Default::default()),
+            shells: Default::default(),
             clipboard_watchers: Mutex::new(Vec::new()),
             clip_watchers: Mutex::new(Vec::new()),
             rumble_watchers: Mutex::new(Vec::new()),
@@ -3840,6 +3846,64 @@ impl Session {
     /// says. While they are not shared, nothing crosses in either direction.
     pub fn share_clipboard(&self, on: bool) {
         let _ = self.commands.send(Command::ShareClipboard(on));
+    }
+
+    /// Opens a shell in the guest for the host's terminal, and gives the connection that carries
+    /// it, which the guest opens on the port [`Session::serve_shells`] serves. Needs a running
+    /// guest; a frozen one is thawed by the frame that asks for the shell.
+    pub fn open_shell(
+        &self,
+        spec: &crate::terminal::ShellSpec,
+    ) -> Result<crate::terminal::ShellLink, String> {
+        let shells = &self.shared.shells;
+        let (id, opened) = shells.expect();
+        if let Err(error) = self.send(crate::terminal::open_frame(id, spec)) {
+            shells.forget(id);
+            return Err(error.to_string());
+        }
+        // The guest answers for each, and its stop answers for the rest.
+        opened
+            .recv()
+            .map_err(|_| "Android stopped before the shell opened".to_owned())?
+    }
+
+    /// Serves the port of the shells' connections on `listener` for the life of the session.
+    /// Each connection that proves it knows the running boot's secret is for the shell its first
+    /// message names, and is handed to whoever asked for that one ([`Session::open_shell`]).
+    pub fn serve_shells(&self, mut listener: Box<dyn Listener>, build: &str) {
+        let (shared, commands) = (Arc::clone(&self.shared), self.commands.clone());
+        let hello = dsa_protocol::handshake::local_hello(control::Role::Host, build);
+        let spawned = thread::Builder::new()
+            .name("dsa-shells".into())
+            .spawn(move || {
+                let ended = crate::accept_wait::accept_until_stopped(
+                    &mut *listener,
+                    &shared.log_port_stop.clone(),
+                    |error| eprintln!("terminal: a shell cannot connect: {error}"),
+                    |connection, hold| {
+                        let (shared, commands) = (Arc::clone(&shared), commands.clone());
+                        let hello = hello.clone();
+                        let spawned = thread::Builder::new()
+                            .name("dsa-shell-connects".into())
+                            .spawn(move || {
+                                if let Err(why) =
+                                    take_shell(connection, hold, &shared, commands, &hello)
+                                {
+                                    eprintln!("terminal: refused a shell's connection: {why}");
+                                }
+                            });
+                        if let Err(error) = spawned {
+                            eprintln!("terminal: a shell's connection cannot be served: {error}");
+                        }
+                    },
+                );
+                if let Err(error) = ended {
+                    eprintln!("terminal: shells can connect no more: {error}");
+                }
+            });
+        if let Err(error) = spawned {
+            eprintln!("terminal: the shells' port cannot be served: {error}");
+        }
     }
 
     /// The text the guest copies from now on, while sharing is on. The watch lasts across
@@ -5797,6 +5861,49 @@ fn serve_log_port_connection(
     }
 }
 
+/// Takes the guest's connection for one shell: past the handshake, its first message says which.
+fn take_shell(
+    mut connection: Box<dyn Connection>,
+    hold: crate::accept_wait::Hold,
+    shared: &Arc<Shared>,
+    commands: Sender<Command>,
+    hello: &control::Hello,
+) -> Result<(), String> {
+    let secret = shared
+        .boot_secret
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+        .ok_or("no Android runs")?;
+    dsa_protocol::handshake::host_accept(
+        connection.as_mut(),
+        hello,
+        &secret,
+        LOG_HANDSHAKE_TIMEOUT,
+    )
+    .map_err(|error| error.to_string())?;
+    let first = connection
+        .recv(Some(LOG_HANDSHAKE_TIMEOUT))
+        .map_err(|error| error.to_string())?;
+    let first = dsa_protocol::decode(&first).map_err(|error| error.to_string())?;
+    let Some(Body::ShellOpen(open)) = first.body else {
+        return Err("it does not say which shell it is for".into());
+    };
+    let closer = connection.closer().map_err(|error| error.to_string())?;
+    let stopping = shared.log_port_stop.close_on_stop(closer);
+    let of = Arc::clone(shared);
+    let link = crate::terminal::ShellLink::new(open.shell_id, connection)
+        .keeping((stopping, hold))
+        .telling(move || {
+            let state = of.status.lock().unwrap_or_else(|e| e.into_inner()).0;
+            if state == SessionState::Frozen {
+                let _ = commands.send(Command::Wake);
+            }
+        });
+    shared.shells.opened(open.shell_id, Ok(link));
+    Ok(())
+}
+
 /// Takes the reader `id` off the guest's log, and tells the guest what it still has to send.
 fn end_log_reader(shared: &Shared, commands: &Sender<Command>, id: u64) {
     let read = {
@@ -6723,6 +6830,12 @@ impl Worker {
             Command::LinksInAndroid(on) => {
                 self.set_links_in_android(on);
                 true
+            }
+            Command::Wake => {
+                if self.state() == SessionState::Frozen {
+                    self.wake();
+                }
+                self.running()
             }
             Command::Freeze(reply) => {
                 let _ = reply.send(self.freeze_now());
@@ -9888,6 +10001,16 @@ impl Worker {
                 self.shared.set_location(Wanted::from_control(&request))
             }
             Some(Body::SuRequest(request)) => self.su_request(request),
+            // One that has no connection is refused here; the others say their end on theirs.
+            Some(Body::ShellExited(refused)) => self
+                .shared
+                .shells
+                .opened(refused.shell_id, Err(refused.error)),
+            Some(Body::ShellOutput(_)) | Some(Body::ShellInputTaken(_)) => {
+                eprintln!(
+                    "control channel: dropping a shell's word, which has a connection of its own"
+                );
+            }
             Some(Body::UserAuthRequest(request)) => self.user_auth_request(request),
             Some(Body::InstallCheck(check)) => self.install_check(check),
             Some(
@@ -10110,6 +10233,12 @@ impl Worker {
             | Some(Body::BluetoothServerNotified(_)) => {
                 eprintln!("control channel: dropping a Bluetooth message only the host sends");
             }
+            Some(Body::ShellOpen(_))
+            | Some(Body::ShellInput(_))
+            | Some(Body::ShellResize(_))
+            | Some(Body::ShellClose(_)) => {
+                eprintln!("control channel: dropping a shell message only the host sends");
+            }
             Some(Body::SensorList(_))
             | Some(Body::SensorActivate(_))
             | Some(Body::SensorReadings(_)) => {
@@ -10128,14 +10257,6 @@ impl Worker {
                 eprintln!(
                     "control channel: dropping a camera message, which belongs on the camera port"
                 );
-            }
-            Some(Body::ShellOpen(_))
-            | Some(Body::ShellInput(_))
-            | Some(Body::ShellResize(_))
-            | Some(Body::ShellClose(_))
-            | Some(Body::ShellOutput(_))
-            | Some(Body::ShellExited(_)) => {
-                eprintln!("control channel: dropping a shell message, as no shell was opened");
             }
             Some(Body::LogRecords(_))
             | Some(Body::DiagnosticsFile(_))
@@ -10243,6 +10364,8 @@ impl Worker {
         self.shared.clear_tasks();
         // So do its print jobs.
         self.end_print_jobs();
+        // And the shells it was asked for; those that were open hear it from their connections.
+        self.shared.shells.guest_stopped();
         // And its shares: an outcome that comes later is for no share the next guest has.
         self.shared
             .open_shares

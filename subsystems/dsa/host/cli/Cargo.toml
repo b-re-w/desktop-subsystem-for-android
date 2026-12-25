@@ -15,9 +15,15 @@ path = "src/main.rs"
 dsa-transport.workspace = true
 dsa-host-core.workspace = true
 serde_json = "1"
+# The guest's file tree and the user's shared folders, for `dsa path`.
+dsx-files.workspace = true
+# The terminal's size, raw input and keys, for `dsa shell`.
+dsx-process.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 dsa-host-windows = { path = "../platform/windows" }
+# The user's SID, whose folders `dsa path` names.
+dsx-base.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 dsa-host-unix = { path = "../platform/unix" }
@@ -25,6 +31,8 @@ dsa-host-unix = { path = "../platform/unix" }
 [target.'cfg(target_os = "linux")'.dependencies]
 # The launcher entries, which dsa apps desktop-shortcut puts on the desktop.
 dsa-host-linux = { path = "../platform/linux" }
+# The user's ID, whose folders `dsa path` names.
+libc = "0.2"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 dsa-host-macos = { path = "../platform/macos" }

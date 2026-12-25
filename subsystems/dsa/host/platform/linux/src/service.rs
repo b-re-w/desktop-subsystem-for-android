@@ -562,6 +562,7 @@ pub fn create_user_android(
     let hub = |port: u32| VsockHub::shared(port).map_err(|e| format!("vsock port {port}: {e}"));
     let listener = hub(config.control_port)?.listener(cid, false);
     let log_listener = hub(config.log_port)?.listener(cid, false);
+    let shell_listener = hub(dsa_host_core::terminal::SHELL_PORT)?.listener(cid, false);
     let share_listener = hub(dsa_host_core::file_share::SHARE_PORT)?.listener(cid, true);
 
     let session_config = config.session_config();
@@ -592,6 +593,8 @@ pub fn create_user_android(
     ));
     session.set_adb_advertise(crate::adb_discovery::advertiser());
     session.serve_log_port(Box::new(log_listener), build);
+    // The shells of the user's terminal, each on a connection of its own.
+    session.serve_shells(Box::new(shell_listener), build);
     // The user's folders, served with the user's own rights.
     let folders = crate::devices::file_share::UserFolders::for_uid(uid)
         .map_err(|e| format!("the folders of {user}: {e}"))?;

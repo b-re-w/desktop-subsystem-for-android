@@ -764,6 +764,13 @@ message ShellExited {
   string error = 2;
 }
 
+// On a shell connection, service to client: the shell took this many more bytes of what the
+// client sent it. The client has at most SHELL_INPUT_WINDOW bytes on the way that no such
+// message has answered yet.
+message ShellInputTaken {
+  uint32 count = 1;
+}
+
 // Text on a clipboard, on a connection that carries the clipboard (WatchClipboard).
 message ClipboardText {
   string text = 1;
@@ -4649,5 +4656,6 @@ message Envelope {
     ShellInputEnd shell_input_end = 872;
     ShellOutput shell_output = 873;
     ShellExited shell_exited = 874;
+    ShellInputTaken shell_input_taken = 875;
   }
 }
