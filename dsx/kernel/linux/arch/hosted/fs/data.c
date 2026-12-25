@@ -675,6 +675,7 @@ static void data_host_idle(struct inode *inode)
 	mutex_unlock(&di->host_lock);
 }
 
+static int data_flush(struct address_space *mapping, loff_t start, loff_t end);
 static int data_read_pages(struct inode *inode, unsigned long host, pgoff_t index,
 			   struct page *page, unsigned int count, bool data);
 static int data_put_pages(struct inode *inode, unsigned long host, loff_t pos,
@@ -1561,6 +1562,17 @@ static int data_allocate(struct inode *inode, struct file *lower, loff_t pos, lo
 }
 
 /*
+ * The page of the end of a file that grows is made clean in the host's file (data_clear_tail()), once after the
+ * file was opened or cut. What the cache has of it goes first: written meanwhile, it would be lost.
+ */
+static int data_flush_tail(struct inode *inode, loff_t size)
+{
+	if (DI(inode)->tail_clean || !(size & ~PAGE_MASK))
+		return 0;
+	return data_flush(inode->i_mapping, size - 1, size - 1);
+}
+
+/*
  * Writes the `length` bytes at `from` of the pages from `pages`, which are to go to file
  * position `pos`, where `from` is that position within its page. A page a program maps has
  * them written into it; the others go to the host's file, with what the file held around them.
@@ -1581,9 +1593,13 @@ static int data_write_range(struct inode *inode, struct page *pages, loff_t pos,
 	struct page *old = NULL;
 	unsigned long through = 0;
 	long host;
-	int err;
+	int err = 0;
 
 	filemap_invalidate_lock(mapping);
+	if (data && end > size)
+		err = data_flush_tail(inode, size);
+	if (err)
+		goto unlock;
 	mutex_lock(&di->host_lock);
 	host = data_host(inode, true);
 	err = host < 0 ? host : 0;
@@ -2678,9 +2694,11 @@ again:
 	}
 	if (!(mode & FALLOC_FL_KEEP_SIZE) && end > i_size_read(inode)) {
 		filemap_invalidate_lock(mapping);
+		err = data_flush_tail(inode, i_size_read(inode));
 		mutex_lock(&di->host_lock);
-		host = data_host(inode, true);
-		err = host < 0 ? host : data_clear_tail(inode, host, i_size_read(inode));
+		host = err ? 0 : data_host(inode, true);
+		if (!err)
+			err = host < 0 ? host : data_clear_tail(inode, host, i_size_read(inode));
 		mutex_unlock(&di->host_lock);
 		filemap_invalidate_unlock(mapping);
 		if (err)
