@@ -45,6 +45,8 @@ pub enum Pip {
     },
     /// An X11 window, through XWayland.
     X11,
+    /// A popup of the window its app opened it from.
+    Popup(super::popup::AppPopup),
 }
 
 impl Pip {
@@ -52,6 +54,7 @@ impl Pip {
     pub fn surface(&self) -> Option<&WlSurface> {
         match self {
             Pip::Layer { surface, .. } => Some(surface),
+            Pip::Popup(popup) => Some(&popup.surface),
             Pip::X11 => None,
         }
     }
@@ -59,6 +62,7 @@ impl Pip {
     pub fn is_configured(&self) -> bool {
         match self {
             Pip::Layer { configured, .. } => *configured,
+            Pip::Popup(popup) => popup.configured,
             Pip::X11 => true,
         }
     }
@@ -66,27 +70,31 @@ impl Pip {
     pub fn viewport(&mut self) -> Option<&mut Option<WpViewport>> {
         match self {
             Pip::Layer { viewport, .. } => Some(viewport),
+            Pip::Popup(popup) => Some(&mut popup.viewport),
             Pip::X11 => None,
         }
     }
 
     fn destroy(self) {
-        if let Pip::Layer {
-            surface,
-            layer,
-            viewport,
-            fractional,
-            ..
-        } = self
-        {
-            if let Some(fractional) = fractional {
-                fractional.destroy();
+        match self {
+            Pip::Layer {
+                surface,
+                layer,
+                viewport,
+                fractional,
+                ..
+            } => {
+                if let Some(fractional) = fractional {
+                    fractional.destroy();
+                }
+                if let Some(viewport) = viewport {
+                    viewport.destroy();
+                }
+                layer.destroy();
+                surface.destroy();
             }
-            if let Some(viewport) = viewport {
-                viewport.destroy();
-            }
-            layer.destroy();
-            surface.destroy();
+            Pip::Popup(popup) => popup.destroy(),
+            Pip::X11 => {}
         }
     }
 }
@@ -100,6 +108,8 @@ pub(crate) struct OverlayAt {
     /// The task a dialog of the system is about, whether or not it has a window; 0 for none.
     pub about: i32,
     pub system_dialog: bool,
+    /// Whether it takes pointer input, which only a popup of a window follows here.
+    pub touchable: bool,
 }
 
 /// What an overlay's window is shown in.
@@ -303,7 +313,13 @@ impl State {
         let Some(overlay) = window.overlay else {
             return;
         };
-        let shows_overlay = window.model.mode.effective() == WindowMode::Overlay;
+        if window.popup_of.is_some() {
+            self.follow_popup(task_id);
+            return;
+        }
+        // A menu of no window of its app is a window the desktop places, never one above all.
+        let shows_overlay =
+            window.model.mode.effective() == WindowMode::Overlay && !window.model.desktop_app;
         // A toplevel is a parent only once it is on the screen ([`Self::follow_dialogs`]).
         let owned = overlay.about != 0
             && self
@@ -428,8 +444,12 @@ impl State {
                 x11.close(task_id);
             }
         }
+        let goes = matches!(pip, Pip::Popup(_));
         pip.destroy();
-        window.remap();
+        // A popup never had a toplevel on the screen: its window is closing.
+        if !goes {
+            window.remap();
+        }
     }
 }
 

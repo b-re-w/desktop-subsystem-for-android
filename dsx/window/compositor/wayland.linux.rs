@@ -36,6 +36,8 @@ mod outputs;
 pub mod pip;
 #[path = "wayland/pointer_lock.linux.rs"]
 mod pointer_lock;
+#[path = "wayland/popup.linux.rs"]
+mod popup;
 #[path = "wayland/presented.linux.rs"]
 mod presented;
 #[path = "wayland/screenshot_folder.linux.rs"]
@@ -322,6 +324,8 @@ pub struct State {
     pub(crate) widgets: widgets::Widgets,
     /// The session's interface language, for the window menu's words.
     pub(crate) language: UiLanguage,
+    /// How the apps want their popups placed, by the popup's task.
+    pub(crate) popup_places: BTreeMap<i32, crate::compositor::popup_place::PopupPlace>,
     /// Where each app's overlay windows lie on the desktop, by package.
     pub(crate) overlay_planes:
         HashMap<String, crate::compositor::overlay_windows::OverlayPlane>,
@@ -452,6 +456,7 @@ impl Desktop {
             menu: None,
             widgets,
             language,
+            popup_places: BTreeMap::new(),
             overlay_planes: HashMap::new(),
             key_maps: key_map::KeyMaps::new(language),
             blocked: HashSet::new(),

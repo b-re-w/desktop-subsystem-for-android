@@ -116,6 +116,8 @@ pub struct Window {
     /// The task whose window this one is a dialog of, as its app said, open or not, and the one
     /// whose toplevel is this one's parent for it ([`State::follow_owners`]).
     pub(crate) owned_by: Option<i32>,
+    /// For a popup of an app's window: the window it is one of.
+    pub(crate) popup_of: Option<i32>,
     /// What the app draws of its window's frame, and what the desktop does.
     pub(crate) own_frame: Option<crate::window_words::OwnFrame>,
     pub(crate) desktop_frame: DesktopFrame,
@@ -286,6 +288,7 @@ impl State {
                 dialog_owner: None,
                 owned_by: None,
                 own_frame: None,
+                popup_of: None,
                 desktop_frame,
                 content_top: 0,
                 look: crate::window_words::PointerLook::default(),
@@ -420,6 +423,7 @@ impl State {
                 if rescaled {
                     self.redraw(*task_id);
                 }
+                self.follow_popup(*task_id);
             }
             WindowChange::ImeEditor { task_id, editor } => {
                 if let Some(window) = self.windows.get_mut(task_id) {
@@ -480,6 +484,7 @@ impl State {
                 display,
                 owner_task_id,
                 system_dialog,
+                touchable,
                 ..
             } => {
                 if let Some(window) = self.windows.get_mut(task_id) {
@@ -488,6 +493,7 @@ impl State {
                         display: *display,
                         about: *owner_task_id,
                         system_dialog: *system_dialog,
+                        touchable: *touchable,
                     };
                     let first = window.overlay.replace(overlay).is_none();
                     let names = super::desktop_names();
@@ -563,10 +569,10 @@ impl State {
                 task_id,
                 word: WindowWord::OwnFrame(own),
             } => self.own_frame(*task_id, *own),
-            // The guests that say these show their windows by a desktop of their own here.
-            WindowChange::Word { task_id, word } => crate::program_names::names().log(&format!(
-                "task {task_id}'s window does not carry out {word:?} on this host"
-            )),
+            WindowChange::Word {
+                task_id,
+                word: WindowWord::PopupOf(parent),
+            } => self.popup_of(*task_id, *parent),
             // The subsystem's key command: the window's key map takes the keys as the keyboard's;
             // the window is not activated for them.
             WindowChange::Keys {
@@ -630,6 +636,8 @@ impl State {
         {
             self.close_menu();
         }
+        self.drop_popups(task_id);
+        self.popup_places.remove(&task_id);
         self.leave_pip(task_id);
         self.key_map_closed(task_id);
         // A pointer held for a pointer capture is let go with the window.
@@ -811,7 +819,8 @@ impl Window {
     pub(crate) fn is_configured(&self) -> bool {
         match &self.pip {
             Some(pip) => pip.is_configured(),
-            None => self.configured,
+            // A popup shows nothing without the popup.
+            None => self.configured && self.popup_of.is_none(),
         }
     }
 
@@ -1147,7 +1156,11 @@ impl State {
     }
 
     /// The desktop gave the window of `task_id` a scale, which `take` has its model take.
-    fn rescaled(&mut self, task_id: i32, take: impl FnOnce(&mut Toplevel) -> Option<u32>) {
+    pub(crate) fn rescaled(
+        &mut self,
+        task_id: i32,
+        take: impl FnOnce(&mut Toplevel) -> Option<u32>,
+    ) {
         let Some(window) = self.windows.get_mut(&task_id) else {
             return;
         };
@@ -1204,6 +1217,7 @@ impl Dispatch<XdgSurface, i32> for State {
             // The window is on the screen, so it can be the parent of a dialog that was first.
             state.follow_dialogs(task_id);
             state.follow_owners();
+            state.follow_popups(task_id);
         }
     }
 }
@@ -1247,7 +1261,11 @@ impl Dispatch<XdgToplevel, i32> for State {
                 height,
                 states: raw,
             } => {
-                let Some(window) = state.windows.get_mut(&task_id) else {
+                // What the desktop says of the toplevel is not about a popup, which has another
+                // surface.
+                let Some(window) =
+                    (state.windows.get_mut(&task_id)).filter(|w| w.popup_of.is_none())
+                else {
                     return;
                 };
                 let maximized = window.model.states.maximized;
