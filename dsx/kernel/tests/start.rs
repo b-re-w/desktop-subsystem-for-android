@@ -1079,9 +1079,11 @@ fn nfr5_a_touch_that_no_entry_is_for_ends_the_kernel_as_before() {
             panic!("the kernel went on: {ended:?}");
         };
         assert_eq!(fault.kind, FaultKind::Access);
+        // The memory begins at a multiple of what the host maps in: 64 KiB on Windows, a page on Linux.
+        let unit = if cfg!(windows) { 0x1_0000 } else { 0x1000 };
         assert_eq!(
-            fault.address.map(|address| address % 0x1_0000),
-            Some(0x1000)
+            fault.address.map(|address| address % unit),
+            Some(0x1000 % unit)
         );
     }
 }
