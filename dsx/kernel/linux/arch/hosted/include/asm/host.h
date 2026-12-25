@@ -122,6 +122,8 @@ struct hosted_about {
 #define HOSTED_WRITE	2UL
 /* With both: read and written past the host's cache, in whole sectors at their places. */
 #define HOSTED_DIRECT	4UL
+/* With both: the file is this kernel's alone, as every one that is HOSTED_DIRECT is. */
+#define HOSTED_OWN	8UL
 #define HOSTED_END	(~0UL)
 /* A time that is to stay as it is (file_set_times). */
 #define HOSTED_STAYS	LONG_MIN

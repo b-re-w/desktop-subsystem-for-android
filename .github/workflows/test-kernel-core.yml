@@ -383,6 +383,11 @@ jobs:
         working-directory: dsx
         run: bash ../.github/scripts/kernel/linux-guest.sh mounts "$DSX_KERNEL_OUT"
 
+      - name: Use files that are the host's files as they are
+        if: ${{ !cancelled() && steps.off.outcome == 'success' }}
+        working-directory: dsx
+        run: bash ../.github/scripts/kernel/linux-guest.sh plain "$DSX_KERNEL_OUT"
+
       - name: Run the kernel's first program in the host's container
         if: ${{ !cancelled() && steps.first.outcome == 'success' }}
         working-directory: dsx
@@ -809,6 +814,11 @@ jobs:
         working-directory: dsx
         run: bash ../.github/scripts/kernel/linux-guest.sh mounts "$DSX_KERNEL_OUT"
 
+      - name: Use files that are the host's files as they are
+        if: ${{ !cancelled() && steps.off.outcome == 'success' }}
+        working-directory: dsx
+        run: bash ../.github/scripts/kernel/linux-guest.sh plain "$DSX_KERNEL_OUT"
+
       - name: Run the kernel's first program in the host's container
         if: ${{ !cancelled() && steps.first.outcome == 'success' }}
         working-directory: dsx
@@ -949,6 +959,8 @@ jobs:
           bash ../.github/scripts/kernel/clean-end.sh ../.scratch/kernel-core/out-arm64 "$RUNNER_TEMP/end" ../.github/scripts/kernel/timed.sh 120 target/debug/dsx-process-kernel.exe
           # And what mounts of an ext4 take, as Android has some sixty.
           bash ../.github/scripts/kernel/mounts.sh ../.scratch/kernel-core/out-arm64 "$RUNNER_TEMP/mounts" ../.github/scripts/kernel/timed.sh 120 target/debug/dsx-process-kernel.exe
+          # And files that are the host's files as they are.
+          bash ../.github/scripts/kernel/plain.sh ../.scratch/kernel-core/out-arm64 "$RUNNER_TEMP/plain" ../.github/scripts/kernel/timed.sh 120 target/debug/dsx-process-kernel.exe
           # Again, with the kernel's process and the guest processes in the host's container, as
           # on x86-64 below. The program of the host tells the kernel in this container that it
           # listens again.
@@ -1463,6 +1475,10 @@ jobs:
       - name: Count the threads that mounts of an ext4 take
         working-directory: dsx
         run: bash ../.github/scripts/kernel/mounts.sh ../.scratch/kernel-core/out "$RUNNER_TEMP/mounts" ../.github/scripts/kernel/timed.sh 120 target/debug/dsx-process-kernel.exe
+
+      - name: Use files that are the host's files as they are
+        working-directory: dsx
+        run: bash ../.github/scripts/kernel/plain.sh ../.scratch/kernel-core/out "$RUNNER_TEMP/plain" ../.github/scripts/kernel/timed.sh 120 target/debug/dsx-process-kernel.exe
 
       # The guest's data on a volume of the host that is full. The first kernel is ended at once
       # with its ext4's journal not written out yet, and then other files take the rest of the
