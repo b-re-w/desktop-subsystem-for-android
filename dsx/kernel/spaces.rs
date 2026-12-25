@@ -147,7 +147,27 @@ pub trait Spaces: Sync {
     /// `thread` was let go to do it, as [`Left::Away`] says: this is to be asked again once the
     /// thread said something ([`Spaces::wait`]), as often as it takes. This waits for nothing, so a
     /// process that never answers holds the task that waits for it, and no processor.
-    fn make_socket(&self, _thread: u64, _kind: SocketKind) -> std::io::Result<bool> {
+    fn make_socket(&self, thread: u64, kind: SocketKind) -> std::io::Result<bool> {
+        self.make_several(thread, kind, 1)
+    }
+
+    /// As [`Spaces::make_socket`], for a call that takes `count` of them. They are made one after the
+    /// other.
+    fn make_several(
+        &self,
+        _thread: u64,
+        _kind: SocketKind,
+        _count: usize,
+    ) -> std::io::Result<bool> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
+    /// What has the process of `thread` make sockets as [`Spaces::make_socket`] does, and waits for none.
+    /// `thread` may be any thread, also one that runs, and the process makes them whatever its threads
+    /// do, on any thread's behalf. What is to be done with a socket is told once: with
+    /// [`std::io::ErrorKind::BrokenPipe`] or [`std::io::ErrorKind::NotFound`] when the process is
+    /// gone, which is also what this fails with then.
+    fn sockets(&self, _thread: u64, _datagrams: bool) -> std::io::Result<crate::apart::Later> {
         Err(std::io::ErrorKind::Unsupported.into())
     }
 

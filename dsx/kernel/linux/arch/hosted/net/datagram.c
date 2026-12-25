@@ -261,7 +261,7 @@ again:
 		return error;
 	}
 	WRITE_ONCE(beside(sk)->link, link);
-	hosted_groups_join(&beside(sk)->groups, link);
+	hosted_groups_join(sk, &beside(sk)->groups, link);
 	/* The host tells of what comes once it was asked in vain. */
 	list_again(sk);
 	return 0;
@@ -284,16 +284,20 @@ static void pass_whole(struct sock *sk)
 static int send_one(struct sock *sk, const struct hosted_address *to, const void *bytes,
 		    size_t length, long *timeo)
 {
-	unsigned long link = link_of(sk);
+	unsigned long link = link_of(sk), thread = current->thread.guest;
 	int error = hosted_packet_sends(sk, to, length);
 
 	if (error)
 		return error;
 	for (;;) {
-		error = hosted_host->datagram_send(link, to, bytes, length);
-		if (error != -EAGAIN)
+		error = hosted_host->datagram_send(thread, link, to, bytes, length);
+		if (hosted_socket_wanted(error))
+			error = hosted_socket_try(sk, error, &thread);
+		else if (error == -EAGAIN)
+			error = hosted_link_wait(sk, link, timeo,
+						 HOSTED_LINK_SPACE | HOSTED_LINK_BROKEN, 0);
+		else
 			return error;
-		error = hosted_link_wait(sk, link, timeo, HOSTED_LINK_SPACE | HOSTED_LINK_BROKEN, 0);
 		if (error)
 			return error;
 	}
@@ -409,13 +413,23 @@ static int datagram_sendmsg(struct socket *sock, struct msghdr *msg, size_t size
 	return send_out(sk, msg, size, name ? &to : NULL, piece);
 }
 
-/* The socket is for one other side that is outside, or not any more. Socket locked. */
+/*
+ * The socket is for one other side that is outside, or not any more. Socket locked, but not all the
+ * time (hosted_socket_get).
+ */
 static int set_peer(struct sock *sk, const struct hosted_address *to)
 {
+	unsigned long thread = current->thread.guest;
 	int error = 0;
 
-	if (link_of(sk) && (to || beside(sk)->connected))
-		error = hosted_host->datagram_peer(link_of(sk), to);
+	while (link_of(sk) && (to || beside(sk)->connected)) {
+		error = hosted_host->datagram_peer(thread, link_of(sk), to);
+		if (!hosted_socket_wanted(error))
+			break;
+		error = hosted_socket_try(sk, error, &thread);
+		if (error)
+			break;
+	}
 	if (error && to)
 		return error;
 	/* This side's address was the host's for that one other side. */

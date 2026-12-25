@@ -439,7 +439,13 @@ fn nfr5_a_process_that_stands_still_when_asked_for_a_socket_holds_its_own_task_a
             assert!(!guests.make_socket(silent.1, KIND).unwrap());
             assert_eq!(guests.wait(silent.1, 7), Waited::Kept);
 
-            while !guests.make_socket(other.1, KIND).unwrap() {
+            // As many as a call takes, of both kinds, and no more.
+            let ipv6 = SocketKind { ipv6: true, ..KIND };
+            let both = || {
+                guests.make_several(other.1, KIND, 2).unwrap()
+                    && guests.make_several(other.1, ipv6, 1).unwrap()
+            };
+            while !both() {
                 while guests.wait(other.1, 8) != Waited::Asked {
                     wakes.recv().unwrap();
                     let mut woken = [0; 4];
@@ -447,7 +453,13 @@ fn nfr5_a_process_that_stands_still_when_asked_for_a_socket_holds_its_own_task_a
                     assert!(woken[..count].iter().all(|&it| it == 8));
                 }
             }
-            dsx_kernel::links::give_up(guests.socket(other.1, KIND).unwrap(), false);
+            for kind in [KIND, ipv6, KIND] {
+                dsx_kernel::links::give_up(guests.socket(other.1, kind).unwrap(), false);
+            }
+            for kind in [KIND, ipv6] {
+                let none = guests.socket(other.1, kind).unwrap_err();
+                assert_eq!(none.kind(), std::io::ErrorKind::WouldBlock);
+            }
             assert_eq!(guest.add(other.1), Left::Syscall);
 
             assert!(guests.unwait(silent.1, 7));

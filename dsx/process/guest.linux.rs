@@ -1011,6 +1011,15 @@ fn run(start: Start) -> std::result::Result<Infallible, Failure> {
                 // SAFETY: as above.
                 crate::proxy::answer(unsafe { crate::names::open(pipe) }, crate::proxy::Hand)
             }),
+            Some(Reply::Socket(kind)) => {
+                let made = trap::host_socket(kind, own_from);
+                control.request(Request::Socket(made.map(|socket| socket as usize)));
+                if let Ok(socket) = made {
+                    // SAFETY: this process's own, and the kernel's process has taken its own.
+                    unsafe { libc::close(socket) };
+                }
+                Ok(())
+            }
             Some(Reply::Release(at)) => {
                 threads.release(at);
                 control.request(Request::Applied);

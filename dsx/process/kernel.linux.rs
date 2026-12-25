@@ -17,16 +17,17 @@
 //! rings when it asks, and its end are heard by the loop that carries the guest's connections
 //! ([`dsx_kernel::links::hear`]).
 
-use super::{socket_in, Asked, Control};
+use super::{socket_in, Asked, Controls};
 use crate::alarms::{self, Alarm};
 use crate::debug::{self, Ask, Words};
 use crate::guests::Handing;
 use crate::layout::{Layout, NO_SEQUENCES, PAGE};
 use crate::priority::Level;
 use crate::Start;
+use dsx_kernel::apart::Done;
 use dsx_kernel::links::{hear, Fetch, Fetched, Hearing, PipeEnd};
 use dsx_memory::{Peer, Pool, Room, FILE_NUMBERS};
-use dsx_syscall::channel::{Frame, Names, OWN_DESCRIPTOR};
+use dsx_syscall::channel::{Frame, Names, Socket, OWN_DESCRIPTOR};
 use dsx_syscall::pass::{Descriptors, DESCRIPTORS_LEN};
 use dsx_syscall::{Call, Channel, Reply, Request};
 use std::collections::{BTreeMap, VecDeque};
@@ -209,12 +210,12 @@ pub struct Guest {
     pub channel: Arc<Channel>,
     pid: libc::pid_t,
     child: Arc<Mutex<Child>>,
-    peer: Peer,
+    peer: Arc<Peer>,
     /// Where the process keeps the pages of its own that are at no guest address.
     room: Room,
     /// Where the host's pages of the process are.
     host_at: u64,
-    control: Control,
+    control: Controls,
     trap_socket: OwnedFd,
     control_socket: OwnedFd,
     files_socket: OwnedFd,
@@ -383,10 +384,10 @@ impl Guest {
             channel,
             pid,
             child: child.clone(),
-            peer,
+            peer: Arc::new(peer),
             room: Room::new(start.own_at + layout.room, pool.len()),
             host_at: start.own_at,
-            control: Control::new(control, child),
+            control: Controls::new(control, child),
             trap_socket,
             control_socket,
             files_socket,
@@ -764,6 +765,18 @@ impl crate::guests::Process for Guest {
     fn socket_said(&self, _place: u32, said: Option<Request>) -> Result<Handing> {
         let theirs = socket_in(said, &self.child)?;
         self.peer.fetch(theirs).map(Handing::Made)
+    }
+
+    fn make_socket(&self, kind: Socket, done: Done) {
+        // The process is let go of meanwhile when the kernel has no use for it.
+        let peer = self.peer.clone();
+        self.control.later(move |control| {
+            done(control.and_then(|it| it.make(kind, |socket| peer.fetch(socket))));
+        });
+    }
+
+    fn is_there(&self) -> bool {
+        self.control.is_there()
     }
 
     fn names(&self, datagrams: bool) -> Result<PipeEnd> {

@@ -615,6 +615,41 @@ fn fr28_a_program_the_hosts_firewall_blocks_is_cut_off_and_no_other_is() {
     other.expect("the other program is not blocked");
 }
 
+/// As the kernel needs one when the computer has a new address.
+#[test]
+fn fr28_a_guest_process_makes_sockets_while_its_threads_do_something_else() {
+    use dsx_process::guests::Process;
+    use std::os::windows::io::{FromRawSocket, RawSocket};
+    if !hypervisor() {
+        return;
+    }
+    let (guest, _second, _pool) = two_threads();
+    // It has this process ready for sockets.
+    let other = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let to = other.local_addr().unwrap();
+    for datagrams in [true, false, true] {
+        let kind = dsx_syscall::channel::Socket {
+            ipv6: false,
+            datagrams,
+            echoes: false,
+        };
+        let (tell, told) = std::sync::mpsc::channel();
+        let done = move |made| tell.send(made).unwrap();
+        guest.make_socket(kind, Box::new(done));
+        let socket = told.recv().unwrap().unwrap();
+        // SAFETY: the handle is this process's own, and closed with what has it.
+        let socket = unsafe { std::net::UdpSocket::from_raw_socket(socket as RawSocket) };
+        if datagrams {
+            // Sending gives it an address.
+            assert_eq!(socket.send_to(b"here", to).unwrap(), 4);
+            assert_eq!(other.recv(&mut [0; 9]).unwrap(), 4);
+        }
+    }
+    // The process runs on as ever.
+    guest.channel.reply(Reply::Exit(3));
+    assert_eq!(guest.wait().unwrap().code(), Some(3));
+}
+
 #[test]
 fn fr28_a_guest_process_answers_names_with_the_resolver_of_the_host() {
     use dsx_names::wire::{self, Name, Rcode, Rdata, TYPE_A};

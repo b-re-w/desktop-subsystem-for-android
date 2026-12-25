@@ -25,6 +25,12 @@ void hosted_link_leave(unsigned long link);
  */
 struct sock *hosted_link_after(unsigned long *link);
 
+/*
+ * Has the host ask the processes of each socket that lacks one of the host's (sockets_wanted). It waits
+ * for none of them.
+ */
+void hosted_links_seek(void);
+
 /* What state TCP would have a connection of the host's in, or 0 for a socket that has none. */
 int hosted_connection_state(struct sock *sk);
 
@@ -123,6 +129,21 @@ static inline bool hosted_socket_wanted(long said)
  * this returns.
  */
 int hosted_socket_get(struct sock *sk, long wanted);
+
+/*
+ * As hosted_socket_get(), for a call that goes on without what its process does not give: `thread`,
+ * the guest thread the call is made for, is none then, and a process makes the sockets once it can.
+ */
+static inline int hosted_socket_try(struct sock *sk, long wanted, unsigned long *thread)
+{
+	int error = hosted_socket_get(sk, wanted);
+
+	if (error == -EINTR)
+		return error;
+	if (error)
+		*thread = 0;
+	return 0;
+}
 
 /* The program of the host that backs the guest's graphics memory: the renderer. */
 #define HOSTED_GRAPHICS_MEMORY_LINK	"graphics-memory"

@@ -15,15 +15,16 @@
 mod theirs;
 
 use self::theirs::{Line, Theirs};
-use super::{socket_in, Asked, Control};
+use super::{socket_in, Asked, Control, Controls};
 use crate::guests::Handing;
 pub use crate::names::Ends;
 use crate::priority::Level;
 use crate::tie::Tie;
 use crate::Start;
+use dsx_kernel::apart::Done;
 use dsx_kernel::links::{hear, Fetch, Fetched, Hearing, PipeEnd};
 use dsx_memory::{Changes, Peer, Pool};
-use dsx_syscall::channel::Names;
+use dsx_syscall::channel::{Names, Socket};
 use dsx_syscall::{Channel, Reply, Request, Stops};
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, VecDeque};
@@ -399,6 +400,12 @@ struct Asks {
 /// The bit that the numbers of requests have and no thread's place does.
 const REQUEST: u32 = 1 << 31;
 
+/// Where the process's control says it is when it hands one over ([`Guest::make_socket`]): the place
+/// of no thread.
+///
+/// [`Guest::make_socket`]: crate::guests::Process::make_socket
+pub(crate) const CONTROL_PLACE: u32 = REQUEST - 1;
+
 /// How many sockets that nobody wants a process may still have ([`Hands::left`]). One that does as it
 /// is asked has them for moments, for a request or a thread that ended meanwhile. Each is a
 /// descriptor of this process's.
@@ -485,6 +492,48 @@ impl Hands {
         }
     }
 
+    /// The thread at `place` says that it handed one over, which stays here: macOS takes a socket that
+    /// only a message holds for one that nobody can reach, and shuts it, so the thread closes its own
+    /// only after this.
+    fn sent(&self, place: u32) -> Result<()> {
+        let mut asked = locked(&self.asked);
+        self.take_in(&mut asked);
+        if matches!(asked.threads.get(&place), Some(Some(_))) {
+            return Ok(());
+        }
+        let kept = asked.threads.remove(&place).flatten();
+        self.refuse(kept);
+        Err(no_socket_alone())
+    }
+
+    /// The one of the thread at `place`, which says that it closed its own: a descriptor that no other
+    /// process has ([`Theirs`]).
+    fn alone(&self, place: u32) -> Result<usize> {
+        let mut asked = locked(&self.asked);
+        self.take_in(&mut asked);
+        let shared = match (asked.threads.remove(&place).flatten()).map(Theirs::alone) {
+            Some(Ok(socket)) => return Ok(socket.into_raw_fd() as usize),
+            shared => shared.and_then(std::result::Result::err),
+        };
+        self.refuse(shared);
+        Err(no_socket_alone())
+    }
+
+    /// Has the process make one on its `control`, and returns it once it is the kernel's alone.
+    fn made_by(&self, control: &Control, kind: Socket) -> Result<usize> {
+        self.expect(CONTROL_PLACE);
+        if let Err(error) = control.make(kind, |_| self.sent(CONTROL_PLACE)) {
+            self.forget(CONTROL_PLACE);
+            return Err(error);
+        }
+        // The control closes its own before it does what it is asked next.
+        if !control.settle() {
+            self.forget(CONTROL_PLACE);
+            return Err(std::io::ErrorKind::BrokenPipe.into());
+        }
+        self.alone(CONTROL_PLACE)
+    }
+
     /// Nobody wants what the thread at `place` was asked for, which now said something or is gone.
     fn forget(&self, place: u32) {
         let mut asked = locked(&self.asked);
@@ -492,6 +541,14 @@ impl Hands {
         // The thread still has its own, until it hears the answer.
         self.leave(asked.threads.remove(&place).flatten());
     }
+}
+
+/// Why a process that did not do what it was asked gives no socket: it is ended.
+fn no_socket_alone() -> Error {
+    Error::new(
+        std::io::ErrorKind::BrokenPipe,
+        "the guest process did not hand over a socket that is the kernel's alone",
+    )
 }
 
 /// The socket of a request to a proxy. Dropped, it is not wanted, whether it came yet or not.
@@ -588,7 +645,7 @@ pub struct Guest {
     hands: Arc<Hands>,
     _bell: Hearing,
     _tie: Tie,
-    control: Control,
+    control: Controls,
     stops: Stops,
     watch: Watch,
 }
@@ -695,7 +752,7 @@ impl Guest {
             hands,
             _bell: bell,
             _tie: tie,
-            control: Control::new(control, watch.child().clone()),
+            control: Controls::new(control, watch.child().clone()),
             stops,
             watch,
         })
@@ -904,32 +961,29 @@ impl crate::guests::Process for Guest {
         self.hands.expect(place);
     }
 
-    /// First that the thread sent it, then that it closed its own. Not at once: macOS takes a socket
-    /// that only a message holds for one that nobody can reach, and shuts it. What is made is a
-    /// descriptor that no other process has ([`Theirs`]).
+    /// First that the thread sent it, then that it closed its own.
     fn socket_said(&self, place: u32, said: Option<Request>) -> Result<Handing> {
         let hands = &self.hands;
-        let closed = said == Some(Request::Applied);
-        if !closed {
-            let made = socket_in(said, self.watch.child());
-            if let Err(error) = made {
-                hands.forget(place);
-                return Err(error);
-            }
+        if said == Some(Request::Applied) {
+            return hands.alone(place).map(Handing::Made);
         }
-        let mut asked = locked(&hands.asked);
-        hands.take_in(&mut asked);
-        if !closed && matches!(asked.threads.get(&place), Some(Some(_))) {
-            return Ok(Handing::Shared);
+        if let Err(error) = socket_in(said, self.watch.child()) {
+            hands.forget(place);
+            return Err(error);
         }
-        let shared = match (asked.threads.remove(&place).flatten()).map(Theirs::alone) {
-            Some(Ok(socket)) => return Ok(Handing::Made(socket.into_raw_fd() as usize)),
-            shared => shared.and_then(std::result::Result::err),
-        };
-        hands.refuse(shared);
-        Err(Error::other(
-            "the guest process did not hand over a socket that is the kernel's alone",
-        ))
+        hands.sent(place).map(|()| Handing::Shared)
+    }
+
+    fn make_socket(&self, kind: Socket, done: Done) {
+        // The process is let go of meanwhile when the kernel has no use for it.
+        let hands = self.hands.clone();
+        self.control.later(move |control| {
+            done(control.and_then(|it| hands.made_by(it, kind)));
+        });
+    }
+
+    fn is_there(&self) -> bool {
+        self.control.is_there()
     }
 
     fn forgets_socket(&self, place: u32) -> Box<dyn FnOnce() + Send> {

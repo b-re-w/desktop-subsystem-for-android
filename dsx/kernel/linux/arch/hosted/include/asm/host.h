@@ -235,6 +235,12 @@ struct hosted_network {
 #define HOSTED_SOCKET_IPV6	1UL
 #define HOSTED_SOCKET_DATAGRAMS	2UL
 #define HOSTED_SOCKET_ECHOES	4UL	/* for echo requests, and neither UDP nor TCP */
+/*
+ * Where a call takes several, from these bits on: how many for IPv4 and how many for IPv6, 12 bits
+ * each. HOSTED_SOCKET_IPV6 says nothing then. The kernel hands them back as they are.
+ */
+#define HOSTED_SOCKET_COUNT4	4
+#define HOSTED_SOCKET_COUNT6	16
 
 /* What can be set of a connection that leaves the computer. */
 #define HOSTED_SOCKET_NODELAY	1UL	/* 1 sends small pieces at once */
@@ -280,7 +286,10 @@ struct hosted_network {
 #define HOSTED_IRQ_LINK		64UL
 /* The host asks the kernel to power off. Only the first processor gets it. */
 #define HOSTED_IRQ_POWER	128UL
-/* The host has other addresses (networks). Only the first processor gets it. */
+/*
+ * The host has other addresses (networks), or sockets wait for a process to be found
+ * (sockets_wanted). Only the first processor gets it.
+ */
 #define HOSTED_IRQ_NETWORK	256UL
 /* A watch of the host's memory pressure fired (pressure_news). Only the first processor gets it. */
 #define HOSTED_IRQ_PRESSURE	512UL
@@ -367,7 +376,7 @@ static inline void hosted_link_interrupt(void)
 }
 #endif
 
-/* Has the host asked for its addresses again (HOSTED_IRQ_NETWORK). */
+/* Has the host asked again for its addresses and for sockets that lack one (HOSTED_IRQ_NETWORK). */
 #ifdef CONFIG_INET
 void hosted_network_interrupt(void);
 #else

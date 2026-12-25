@@ -49,6 +49,7 @@ mod moves;
 use self::moves::{Claim, Moves};
 use crate::priority::{Level, Speed};
 use crate::registers::{self, from_frame, to_frame};
+use dsx_kernel::apart::{Done, Later};
 use dsx_kernel::links::{Fetch, PipeEnd};
 use dsx_kernel::owners::{Owner, Owners};
 use dsx_kernel::spaces::{
@@ -406,6 +407,18 @@ pub trait Process: Send + Sync + 'static {
         Box::new(|| {})
     }
 
+    /// Has the process make a socket on its control channel, whatever its threads do, and gives
+    /// `done` a handle of the kernel's process to it once it did ([`Spaces::sockets`]). This waits
+    /// for neither, and what waits does not keep the process.
+    fn make_socket(&self, _kind: Socket, done: Done) {
+        done(Err(std::io::ErrorKind::Unsupported.into()));
+    }
+
+    /// Whether the process may still be asked for something. `false` once it is known to be gone.
+    fn is_there(&self) -> bool {
+        true
+    }
+
     /// Has the process answer names, and returns the kernel's end of the pipe they go over
     /// ([`Spaces::names`]).
     fn names(&self, _datagrams: bool) -> std::io::Result<PipeEnd> {
@@ -700,16 +713,10 @@ struct Thread<P> {
     owed: Owed,
     /// The debug registers the thread has, when any is on.
     debug: Option<Box<[u64; DEBUG_WORDS]>>,
-    /// The socket that the kernel wants of its process ([`Spaces::make_socket`]).
-    making: Making,
-}
-
-/// A socket of a process's that one of its threads is asked for.
-enum Making {
-    Nothing,
-    /// The thread was let go with the question.
-    Asked(Socket),
-    Made(Made),
+    /// The socket that the thread was let go to make ([`Spaces::make_several`]).
+    making: Option<Socket>,
+    /// Those it made for the call it is in, in that order.
+    made: Vec<Made>,
 }
 
 /// A socket, for the kernel to take. One that it does not take is closed.
@@ -904,7 +911,7 @@ impl<P: Process> Aways<P> {
         let mut held = locked(&self.held);
         let away = held.threads.remove(&thread);
         let first = (known.place)
-            .filter(|_| matches!(known.making, Making::Asked(_)))
+            .filter(|_| known.making.is_some())
             .map(|place| known.guest.forgets_socket(place));
         // It may say it just now: its bell finds it here then, once this is let go of.
         if away.is_some_and(|it| !it.asked) && !known.channel.asked() {
@@ -2589,7 +2596,12 @@ impl<H: Host> Spaces for Guests<H> {
         }
     }
 
-    fn make_socket(&self, thread: u64, kind: spaces::SocketKind) -> std::io::Result<bool> {
+    fn make_several(
+        &self,
+        thread: u64,
+        kind: spaces::SocketKind,
+        count: usize,
+    ) -> std::io::Result<bool> {
         let gone = std::io::ErrorKind::NotFound;
         let kind = socket_of(kind);
         let (_, known) = (self.thread(thread)).ok_or(gone)?;
@@ -2603,53 +2615,61 @@ impl<H: Host> Spaces for Guests<H> {
             }
             asked
         };
-        let (kind, handing) = match (asked, std::mem::replace(&mut known.making, Making::Nothing)) {
+        let mut next = (kind, Reply::Socket(kind));
+        match asked {
             // It has said nothing yet.
-            (Some(false), making) => {
-                known.making = making;
-                return Ok(false);
-            }
-            (Some(true), Making::Asked(asked)) => {
+            Some(false) => return Ok(false),
+            Some(true) => {
+                // Without one it was let go for something else, which nobody asked about.
+                let kind = known.making.take().ok_or(gone)?;
                 let said = known.said();
-                (asked, Some(known.guest.socket_said(place, said)?))
+                match known.guest.socket_said(place, said)? {
+                    Handing::Made(handle) => known.made.push(Made { kind, handle }),
+                    Handing::Shared => next = (kind, Reply::Apply),
+                }
             }
-            // It was let go for something else, which nobody asked about.
-            (Some(true), _) => return Err(gone.into()),
-            (None, Making::Made(made)) if made.kind == kind => {
-                known.making = Making::Made(made);
+            None => {}
+        }
+        let (kind, reply) = next;
+        if let Reply::Socket(_) = reply {
+            if known.made.iter().filter(|it| it.kind == kind).count() >= count {
                 return Ok(true);
             }
-            (None, _) => {
-                known.guest.asks_socket(place);
-                (kind, None)
-            }
-        };
-        match handing {
-            Some(Handing::Made(handle)) => {
-                known.making = Making::Made(Made { kind, handle });
-                Ok(true)
-            }
-            next => {
-                let reply = next.map_or(Reply::Socket(kind), |_| Reply::Apply);
-                known.making = Making::Asked(kind);
-                (self.aways).let_it_go(thread, &known, place, reply, false);
-                Ok(false)
-            }
+            known.guest.asks_socket(place);
         }
+        known.making = Some(kind);
+        (self.aways).let_it_go(thread, &known, place, reply, false);
+        Ok(false)
+    }
+
+    fn sockets(&self, thread: u64, datagrams: bool) -> std::io::Result<Later> {
+        let gone = std::io::ErrorKind::NotFound;
+        let space = self.held().threads.get(&thread).map(|(space, _)| *space);
+        let space = space.and_then(|space| self.space(space)).ok_or(gone)?;
+        let guest = locked(&space).guest.clone();
+        let guest = guest.filter(|it| it.is_there()).ok_or(gone)?;
+        // What makes them outlives the process where another has the socket too.
+        let guest = Arc::downgrade(&guest);
+        Ok(Arc::new(move |ipv6, done| {
+            let kind = Socket {
+                ipv6,
+                datagrams,
+                echoes: false,
+            };
+            match guest.upgrade() {
+                Some(guest) => guest.make_socket(kind, done),
+                None => done(Err(gone.into())),
+            }
+        }))
     }
 
     fn socket(&self, thread: u64, kind: spaces::SocketKind) -> std::io::Result<usize> {
         let (_, known) = (self.thread(thread)).ok_or(std::io::ErrorKind::NotFound)?;
         let mut known = locked(&known);
-        match std::mem::replace(&mut known.making, Making::Nothing) {
-            Making::Made(made) if made.kind == socket_of(kind) => Ok(made.take()),
-            // One of another kind is wanted no more, and closed.
-            Making::Made(_) | Making::Nothing => Err(std::io::ErrorKind::WouldBlock.into()),
-            asked => {
-                known.making = asked;
-                Err(std::io::ErrorKind::WouldBlock.into())
-            }
-        }
+        let kind = socket_of(kind);
+        let next = known.made.iter().position(|it| it.kind == kind);
+        let next = next.ok_or(std::io::ErrorKind::WouldBlock)?;
+        Ok(known.made.remove(next).take())
     }
 
     fn names(&self, thread: u64, datagrams: bool) -> std::io::Result<PipeEnd> {
@@ -3341,7 +3361,8 @@ impl<H: Host> Spaces for Guests<H> {
             host_at: None,
             owed: Owed::Nothing,
             debug: None,
-            making: Making::Nothing,
+            making: None,
+            made: Vec::new(),
         };
         if self.host.host_thread_pages() == 0 {
             let asked = std::time::Instant::now();
@@ -3421,8 +3442,9 @@ impl<H: Host> Spaces for Guests<H> {
         if away.is_some() {
             return known.came_back_away(registers);
         }
-        // A socket that the kernel wanted for its last call and did not take is closed.
-        known.making = Making::Nothing;
+        // The sockets that the kernel wanted for its last call and did not take are closed.
+        known.making = None;
+        known.made = Vec::new();
         // Before it looks for changes, for `settle`. From here an interrupt takes the
         // thread out of its code, too.
         self.running()

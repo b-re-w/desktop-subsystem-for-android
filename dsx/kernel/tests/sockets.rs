@@ -1,6 +1,7 @@
 //! A connection that leaves the computer, over a socket of the host's.
 #![cfg(windows)]
 
+use dsx_kernel::apart::{Done, Make};
 use dsx_kernel::links::{
     Fetch, Fetched, KeepAlive, Links, Setting, BROKEN, BYTES, ENDED, MADE, SPACE,
 };
@@ -9,8 +10,8 @@ use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::sync::mpsc::{channel, Receiver};
 use std::time::Duration;
 use windows_sys::Win32::Networking::WinSock::{
-    getsockopt, WSASocketW, AF_INET, INVALID_SOCKET, IPPROTO_TCP, SOCK_STREAM, SOL_SOCKET,
-    SO_KEEPALIVE, TCP_KEEPCNT, TCP_KEEPIDLE, TCP_KEEPINTVL, WSA_FLAG_NO_HANDLE_INHERIT,
+    getsockopt, WSASocketW, AF_INET, AF_INET6, INVALID_SOCKET, IPPROTO_TCP, SOCK_STREAM,
+    SOL_SOCKET, SO_KEEPALIVE, TCP_KEEPCNT, TCP_KEEPIDLE, TCP_KEEPINTVL, WSA_FLAG_NO_HANDLE_INHERIT,
     WSA_FLAG_OVERLAPPED,
 };
 
@@ -21,12 +22,25 @@ struct Guest {
     raised: Receiver<()>,
 }
 
+/// The address the computer reaches others from; choosing it sends nothing.
+fn own_address() -> std::net::IpAddr {
+    let from = std::net::UdpSocket::bind("0.0.0.0:0").unwrap();
+    (from.connect("192.0.2.1:9")).expect("the computer has a network");
+    let own = from.local_addr().unwrap().ip();
+    assert!(!own.is_loopback() && !own.is_unspecified());
+    own
+}
+
 /// A socket as a guest process makes one.
 fn socket() -> usize {
+    socket_of(AF_INET)
+}
+
+fn socket_of(family: u16) -> usize {
     // SAFETY: the call takes values only.
     let socket = unsafe {
         WSASocketW(
-            AF_INET.into(),
+            family.into(),
             SOCK_STREAM,
             IPPROTO_TCP,
             std::ptr::null(),
@@ -212,7 +226,7 @@ fn fr28_a_connection_given_up_before_it_is_made_goes() {
 }
 
 mod listens {
-    use super::{socket, Guest, SOON};
+    use super::{own_address, socket, socket_of, Done, Guest, Make, AF_INET, AF_INET6, SOON};
     use dsx_kernel::links::{BROKEN, BYTES, ENDED, MADE};
     use dsx_kernel::listens::{Listening, Told, AGAIN, WENT};
     use std::io::{Read, Write};
@@ -259,11 +273,7 @@ mod listens {
     /// reached at the computer's, as other devices of its network do.
     #[test]
     fn fr28_who_listens_on_every_address_is_reached_at_the_computers_own_on_its_network() {
-        // The address the computer reaches others from; choosing it sends nothing.
-        let from = std::net::UdpSocket::bind("0.0.0.0:0").unwrap();
-        (from.connect("192.0.2.1:9")).expect("the computer has a network");
-        let own = from.local_addr().unwrap().ip();
-        assert!(!own.is_loopback() && !own.is_unspecified());
+        let own = own_address();
         let guest = Guest::new();
         let anywhere = "0.0.0.0:0".parse().unwrap();
         let place = guest.links.bind(socket(), anywhere, false).unwrap();
@@ -320,6 +330,70 @@ mod listens {
         assert!(told.try_recv().is_err());
         guest.links.close(second);
         assert_eq!(told.try_recv().unwrap(), []);
+    }
+
+    /// Every address of `port`, with a socket for it: of IPv4, and of both kinds.
+    fn everywhere(port: u16) -> [(usize, SocketAddr); 2] {
+        [
+            (socket(), (std::net::Ipv4Addr::UNSPECIFIED, port).into()),
+            (
+                socket_of(AF_INET6),
+                (std::net::Ipv6Addr::UNSPECIFIED, port).into(),
+            ),
+        ]
+    }
+
+    fn make() -> Option<Make<'static>> {
+        let made = move |ipv6| Ok(socket_of(if ipv6 { AF_INET6 } else { AF_INET }));
+        Some(Make {
+            now: Box::new(made),
+            later: std::sync::Arc::new(move |ipv6, done: Done| done(made(ipv6))),
+        })
+    }
+
+    /// Who connects to that address would reach the host's program.
+    #[test]
+    fn fr28_a_port_the_host_has_at_an_address_of_its_network_is_not_given_to_the_guest() {
+        let guest = Guest::new();
+        for ip in [own_address(), std::net::Ipv4Addr::UNSPECIFIED.into()] {
+            let host = TcpListener::bind((ip, 0)).unwrap();
+            for (socket, at) in everywhere(host.local_addr().unwrap().port()) {
+                let bound = guest.links.bind_with(socket, at, false, make);
+                assert_eq!(bound, Err(98), "{at} beside a program at {ip}");
+            }
+        }
+    }
+
+    #[test]
+    fn fr28_a_port_the_host_has_at_localhost_alone_is_the_guests_everywhere_else() {
+        let own = own_address();
+        for ipv6 in [false, true] {
+            let guest = Guest::new();
+            let host = TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = host.local_addr().unwrap().port();
+            let (socket, at) = everywhere(port)[usize::from(ipv6)];
+            let place = guest.links.bind_with(socket, at, false, make).unwrap();
+            assert!(guest.links.is_apart(place, || Some(make()?.later)));
+            guest.links.listen(place, None, 8).unwrap();
+            assert_eq!(guest.links.here(place), Some(at));
+            // The host's program keeps what it has.
+            let local = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            assert_eq!(host.accept().unwrap().1, local.local_addr().unwrap());
+            let other = TcpStream::connect((own, port)).unwrap();
+            guest.wait(place, BYTES);
+            let (link, whose) = guest.links.accept(place, None).unwrap();
+            assert_eq!(whose.port(), other.local_addr().unwrap().port());
+            assert_eq!(whose.ip().to_canonical(), own);
+            // Nobody takes the guest's connections from it later.
+            assert!(TcpListener::bind((own, port)).is_err());
+            guest.links.close(place);
+            drop(TcpListener::bind((own, port)).expect("the guest gave the port up"));
+            // As when the server is started again while a connection of it lasts.
+            let (again, _) = everywhere(port)[usize::from(ipv6)];
+            let place = guest.links.bind_with(again, at, false, make).unwrap();
+            guest.links.close(place);
+            guest.links.close(link);
+        }
     }
 
     #[test]
@@ -383,7 +457,7 @@ mod listens {
 }
 
 mod datagrams {
-    use super::{Guest, SOON};
+    use super::{own_address, Done, Guest, Make, SOON};
     use dsx_kernel::datagrams::{Wanted, AGAIN};
     use dsx_kernel::links::{Setting, MADE, SPACE};
     use std::net::{SocketAddr, UdpSocket};
@@ -571,6 +645,118 @@ mod datagrams {
             assert_eq!(guest.links.here(link).unwrap().port(), here.port());
             guest.links.close(link);
         }
+    }
+
+    fn make() -> Option<Make<'static>> {
+        let made = move |ipv6| Ok(socket(ipv6));
+        Some(Make {
+            now: Box::new(made),
+            later: std::sync::Arc::new(move |ipv6, done: Done| done(made(ipv6))),
+        })
+    }
+
+    /// What is sent to that address would reach the host's program.
+    #[test]
+    fn fr28_datagrams_to_a_port_the_host_has_at_an_address_of_its_network_are_not_the_guests() {
+        const EADDRINUSE: i32 = 98;
+        let guest = Guest::new();
+        let exact = Wanted {
+            exact: true,
+            ..Default::default()
+        };
+        for ip in [own_address(), std::net::Ipv4Addr::UNSPECIFIED.into()] {
+            let host = UdpSocket::bind((ip, 0)).unwrap();
+            let port = host.local_addr().unwrap().port();
+            for ipv6 in [false, true] {
+                let at = any(ipv6, port);
+                let taken = (guest.links).datagrams_with(socket(ipv6), at, exact, make);
+                assert_eq!(taken, Err(EADDRINUSE), "{at} beside a program at {ip}");
+                // One that only sends has another port, where its answers reach it.
+                let link = (guest.links)
+                    .datagrams(socket(ipv6), at, Wanted::default())
+                    .unwrap();
+                assert_ne!(guest.links.here(link).unwrap().port(), port);
+                guest.links.close(link);
+            }
+        }
+    }
+
+    #[test]
+    fn fr28_datagrams_to_a_port_the_host_has_at_localhost_alone_are_the_guests_everywhere_else() {
+        let own = own_address();
+        let guest = Guest::new();
+        let exact = Wanted {
+            exact: true,
+            ..Default::default()
+        };
+        for ipv6 in [false, true] {
+            let host = other();
+            let port = host.local_addr().unwrap().port();
+            let link = (guest.links)
+                .datagrams_with(socket(ipv6), any(ipv6, port), exact, make)
+                .unwrap();
+            let mut room = [0; 100];
+            assert_eq!(guest.links.receive(link, &mut room), Err(AGAIN));
+            let sender = UdpSocket::bind((own, 0)).unwrap();
+            let local = other();
+            local.send_to(b"host", ("127.0.0.1", port)).unwrap();
+            assert_eq!(host.recv_from(&mut room).unwrap().0, 4);
+            sender.send_to(b"guest", (own, port)).unwrap();
+            let (count, from) = guest.next(link, &mut room).unwrap();
+            assert_eq!(&room[..count], b"guest");
+            assert_eq!(from.port(), sender.local_addr().unwrap().port());
+            // Nobody takes what is the guest's from it later.
+            assert!(UdpSocket::bind((own, port)).is_err());
+            // What is sent to everybody on the network is heard once.
+            sender.set_broadcast(true).unwrap();
+            let all = std::net::Ipv4Addr::BROADCAST;
+            sender.send_to(b"all", (all, port)).unwrap();
+            sender.send_to(b"one", (own, port)).unwrap();
+            let mut heard = [(); 2].map(|()| {
+                let (count, _) = guest.next(link, &mut room).unwrap();
+                room[..count].to_vec()
+            });
+            heard.sort();
+            assert_eq!(heard, [b"all".to_vec(), b"one".to_vec()]);
+            guest.links.close(link);
+        }
+    }
+
+    /// As discovery on the local network has it, where every program hears what is sent to all.
+    #[test]
+    fn fr28_a_port_that_is_shared_on_purpose_is_the_guests_beside_the_hosts() {
+        use windows_sys::Win32::Networking::WinSock as winsock;
+        let guest = Guest::new();
+        let host = socket(false);
+        let shares = 1u32;
+        // SAFETY: a word of this function's, and a socket that is given away once.
+        let host = unsafe {
+            let level = winsock::SOL_SOCKET;
+            let set = winsock::setsockopt(
+                host,
+                level,
+                winsock::SO_REUSEADDR,
+                (&raw const shares).cast(),
+                4,
+            );
+            assert_eq!(set, 0);
+            let mut at: winsock::SOCKADDR_IN = std::mem::zeroed();
+            at.sin_family = winsock::AF_INET;
+            let length = size_of_val(&at) as i32;
+            assert_eq!(winsock::bind(host, (&raw const at).cast(), length), 0);
+            <UdpSocket as std::os::windows::io::FromRawSocket>::from_raw_socket(host as _)
+        };
+        let port = host.local_addr().unwrap().port();
+        let shared = Wanted {
+            exact: true,
+            shared: true,
+            ..Default::default()
+        };
+        let link = (guest.links)
+            .datagrams(socket(false), any(false, port), shared)
+            .unwrap();
+        assert_eq!(guest.links.here(link).unwrap().port(), port);
+        guest.links.close(link);
     }
 }
 
