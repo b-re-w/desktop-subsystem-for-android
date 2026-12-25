@@ -510,7 +510,8 @@ impl Process for FakeProcess {
         if !self.manner.lies.load(Ordering::SeqCst) {
             self.queue.take();
         }
-        true
+        // It may have been ended while it was waited for.
+        !self.dead()
     }
 
     fn keep(&self, held: Box<dyn Send + Sync>) {
@@ -925,6 +926,35 @@ fn nfr5_a_process_that_says_it_applied_what_it_did_not_is_ended() {
     assert_eq!(counts.len(), 2, "{why}");
     assert!(counts[0] > counts[1], "{why}");
     assert_eq!(guests.owners().unwrap().of(PAGE_AT), Owner::Lost);
+}
+
+/// A process that does not answer is ended for the processor that waits for it to give up a page. The
+/// page's bytes went with it, so what the processor is given is no page of zeros.
+#[test]
+fn nfr5_a_page_of_a_process_that_was_ended_as_it_did_not_answer_is_lost() {
+    const PAGE_AT: u64 = 16 * PAGE;
+    let manner = Arc::new(Manner::default());
+    let (guests, made) = guest(&manner, &[PAGE_AT, 17 * PAGE]);
+    let other = made[1].0;
+    manner.silent.store(1, Ordering::SeqCst);
+    std::thread::scope(|scope| {
+        let guests = &guests;
+        let waits = scope.spawn(move || guests.bring(PAGE_AT, None));
+        manner.asked.pass();
+        assert!(guests.end_silent(1));
+        assert_eq!(manner.ended.load(Ordering::SeqCst), 1);
+        manner.dead.store(1, Ordering::SeqCst);
+        manner.answers.open();
+        waits.join().unwrap();
+    });
+    let owners = guests.owners().unwrap();
+    assert_eq!(owners.of(PAGE_AT), Owner::Lost);
+    assert!(!guests.own_copy_for(18 * PAGE, PAGE_AT, other));
+    // The kernel has no use for the process any more, and the page is any page once it is free.
+    guests.close(made[0].0, true);
+    assert_eq!(owners.of(PAGE_AT), Owner::Lost);
+    guests.drop_pages(PAGE_AT, 1);
+    assert_eq!(owners.of(PAGE_AT), Owner::Kernel);
 }
 
 /// Somebody ends a process of the guest, and the kernel hears nothing of it. The bytes of the page
