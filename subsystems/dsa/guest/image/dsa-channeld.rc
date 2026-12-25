@@ -157,8 +157,10 @@ on property:sys.usb.config=none && property:vendor.dsa.adb=1
 # dsa-channeld --share-mount mounts each folder at /data/media/0/<location>/<folder> (with 9p in
 # a VM, as one of the kernel's own folders where the kernel is a program of the host) and takes
 # away the ones no longer shared. It runs as root, which mounting needs, in a domain
-# of its own (files.cil), and only once Android has finished booting, when the storage is
-# there.
+# of its own (files.cil), and only once Android has finished booting and user 0's storage is
+# open: while a screen lock keeps it encrypted, no folder can be made in it. The framework sets
+# sys.user.0.ce_available when it opens, which a boot without a lock does by itself, and
+# vendor_init may read that property on Android 16 and 17.
 service dsa_sharemount /vendor/bin/dsa-channeld --share-mount
     user root
     group root media_rw
@@ -167,7 +169,7 @@ service dsa_sharemount /vendor/bin/dsa-channeld --share-mount
     disabled
     stdio_to_kmsg
 
-on property:vendor.dsa.shares=* && property:sys.boot_completed=1
+on property:vendor.dsa.shares=* && property:sys.boot_completed=1 && property:sys.user.0.ce_available=true
     start dsa_sharemount
 
 # As Android shuts down, the shared folders go before init unmounts /data: they are mounted inside

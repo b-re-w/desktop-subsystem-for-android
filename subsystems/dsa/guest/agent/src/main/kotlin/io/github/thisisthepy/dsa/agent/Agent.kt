@@ -719,7 +719,7 @@ class Agent(
     private val changedShortcuts = HashSet<String>()
     private val links = Links(browserRole, guestBrowser, { frame -> channel.send(frame) }, log)
     private val files = FileReceiver(fileStore, fileOpener, { frame -> channel.send(frame) }, log)
-    private val sharedFolders = SharedFolders(sharedStorage, mediaScan, scheduler, log)
+    private val sharedFolders = SharedFolders(sharedStorage, mediaScan, scheduler, log, whenStorageOpen = ::whenStorageOpen)
     private val hostCertificates = io.github.thisisthepy.dsa.agent.network.HostCertificates(trustStoreNotice, log)
     private val dragThread by lazy {
         java.util.concurrent.Executors.newSingleThreadExecutor { work -> Thread(work, "dsa-drag-out") }
@@ -1628,6 +1628,13 @@ class Agent(
      */
     fun share(drag: GuestDrag, title: String, packageName: String, appLabel: String) {
         dragOut.share(drag, title, packageName, appLabel) { channel.connected }
+    }
+
+    /** Runs [work] on the agent's thread once the user's storage is open, at once when it is. */
+    private fun whenStorageOpen(work: () -> Unit) {
+        // Open already: it runs as part of this call, which is on the agent's thread.
+        val calling = Thread.currentThread()
+        userStorage.whenOpen { if (Thread.currentThread() === calling) work() else scheduler.post(work) }
     }
 
     /** Reports the guest's memory if the frame asks for it. False for any other frame. */
