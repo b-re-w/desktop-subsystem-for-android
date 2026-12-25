@@ -418,15 +418,34 @@
 /* The seconds the token may take. On a host with nothing else to do it is far less than one. */
 #define AT_ONCE_SECONDS	10
 /*
- * What each thread of the sixth check keeps of its turns, for the failure to say: what
- * getrusage says of the thread, then its turns, its longest wait for one in time stamp counts,
- * and the processor it ended on.
+ * A thread of the sixth check reads the time stamp counter over and over. Between two looks lie some
+ * tens of counts, unless something had its processor meanwhile: it was stopped then. A stop of a
+ * millisecond or more is told from a shorter one, both by the counts of a processor of about 3 GHz:
+ * a tick of the kernel's takes some microseconds, and a turn of another program of the host's more
+ * than a millisecond.
+ */
+#define STOPPED		30000
+#define STOPPED_LONG	3000000
+/*
+ * What each thread of the sixth check keeps of its turns: what getrusage says of the thread, then
+ * its turns, its longest wait for one in time stamp counts, the processor it ended on, how often it
+ * was stopped shortly and for long with the counts that took, and the counts its own code ran.
  */
 #define RUSAGE_THREAD	1
 #define RECORD		256
 #define RECORD_TURNS	144
 #define RECORD_LONGEST	152
 #define RECORD_CPU	160
+#define RECORD_SHORT	168
+#define RECORD_SHORT_TIME 176
+#define RECORD_LONG	184
+#define RECORD_LONG_TIME 192
+#define RECORD_RAN	200
+/* The sums of those five over all threads, then the whole time in nanoseconds and in counts. */
+#define SUMS		5
+#define SUM_RAN		32
+#define WHOLE_NS	40
+#define WHOLE_COUNTS	48
 /* Where struct rusage has the time of user code and of the kernel, and both counts of switches. */
 #define USAGE_USER	0
 #define USAGE_KERNEL	16
@@ -1025,7 +1044,8 @@ fault_after:
 	 * round them ROUNDS times, and each waits for its turn in a loop that asks the kernel for
 	 * nothing. Threads that run at the same time pass it on at once. Threads that took turns
 	 * on fewer processors would pass it only when the kernel's timer moved them, once per
-	 * time slice, and would take far longer.
+	 * time slice, and would take far longer. A host with other work takes a processor from one
+	 * of them at a time, which makes the token slow too: slow_token tells the two apart.
 	 */
 	movl	$204, %eax		/* sched_getaffinity */
 	xorl	%edi, %edi
@@ -1079,10 +1099,12 @@ fault_after:
 	orq	%rdx, %rax
 	movq	%rax, ended_count(%rip)
 	call	keep_turns
+	call	threads_ran
 	movq	ended(%rip), %rax
 	subq	began(%rip), %rax
 	cmpq	$AT_ONCE_SECONDS, %rax
-	jge	not_at_once
+	jge	slow_token
+ran_at_once:
 
 	/*
 	 * 7. /proc/cpuinfo, read whole: one processor line for each thread of the sixth check, and
@@ -7538,18 +7560,16 @@ fence_status:
 #define PUT(s)	leaq s(%rip), %rsi; movl $(s##_end - s), %ecx; rep movsb
 
 /*
- * The sixth check's token took AT_ONCE_SECONDS or more. This says how long, and for each thread
- * its turns, its longest wait for one, the time the kernel counted it on a processor and its
- * switches, then what each processor did (/proc/stat), and fails with 73.
- *
- * Threads the kernel ran at once each have about the whole time on a processor, each on its own
- * one, and few switches they did not ask for: then the host did not run them at once. Threads
- * the kernel put on fewer processors share one, with a part of the time each and a switch they
- * did not ask for at about every turn, and a processor of /proc/stat stayed idle or busy with
- * something else meanwhile.
+ * Waits for the end of the sixth check's other threads, and says how long the token took and what
+ * the threads themselves saw of their processors: how long their own code ran, and how often and how
+ * long it was stopped, all threads together. The sums are in turn_sums from then on.
  */
-not_at_once:
-	/* The other threads keep their records before they end: each one's end is waited for. */
+threads_ran:
+	pushq	%r12
+	pushq	%r13
+	pushq	%r14
+	pushq	%r15
+	/* They keep their records before they end. */
 	movl	$1, %r12d
 1:	cmpq	threads(%rip), %r12
 	jae	3f
@@ -7575,7 +7595,21 @@ not_at_once:
 	subq	began_count(%rip), %r14
 	jnz	5f
 	incq	%r14			/* never a division by 0 */
-5:	movl	$10, %r9d
+5:	leaq	turn_sums(%rip), %r13
+	movq	%r15, WHOLE_NS(%r13)
+	movq	%r14, WHOLE_COUNTS(%r13)
+	leaq	turn_records(%rip), %rsi
+	movq	threads(%rip), %rcx
+6:	xorl	%edx, %edx
+7:	movq	RECORD_SHORT(%rsi, %rdx, 8), %rax
+	addq	%rax, (%r13, %rdx, 8)
+	incl	%edx
+	cmpl	$SUMS, %edx
+	jb	7b
+	addq	$RECORD, %rsi
+	decq	%rcx
+	jnz	6b
+	movl	$10, %r9d
 	leaq	turn_room(%rip), %rdi
 	PUT(went_round)
 	movq	%r15, %rax
@@ -7584,7 +7618,65 @@ not_at_once:
 	movq	%r14, %rax
 	call	put_number
 	PUT(went_round_counts)
+	movq	SUM_RAN(%r13), %rax
+	call	put_time
+	PUT(all_ran_of)
+	movq	threads(%rip), %rax
+	imulq	%r15, %rax
+	call	put_number
+	PUT(all_stopped)
+	movq	%r13, %r12
+	call	put_stops
 	call	say_turns
+	popq	%r15
+	popq	%r14
+	popq	%r13
+	popq	%r12
+	ret
+
+/* Writes the rax time stamp counts at rdi in nanoseconds, by the whole time in r15 and in r14. */
+put_time:
+	mulq	%r15
+	divq	%r14
+	jmp	put_number
+
+/* Writes the stops at r12 at rdi: how many short ones, how long, how many long ones, how long. */
+put_stops:
+	movq	(%r12), %rax
+	call	put_number
+	PUT(stops_short)
+	movq	8(%r12), %rax
+	call	put_time
+	PUT(stops_and)
+	movq	16(%r12), %rax
+	call	put_number
+	PUT(stops_long)
+	movq	24(%r12), %rax
+	call	put_time
+	PUT(stops_end)
+	ret
+
+/*
+ * The sixth check's token took AT_ONCE_SECONDS or more. This says for each thread its turns, its
+ * longest wait for one, the time the kernel counted it on a processor, its switches and its stops.
+ *
+ * The threads ran at once all the same when two counts that do not know of each other say so:
+ * - The kernel's: each was on a processor for the whole time. A processor too few, or two threads on
+ *   one, leaves a whole time missing in the sum. Less than half of one may be missing.
+ * - The threads' own: their code ran for at least half of the time, all together. The kernel does
+ *   not see it when its processors take turns on fewer of the host's; the time stamps show it.
+ * The host's other programs made the token slow then, and the next check goes on. Otherwise this
+ * says what each processor did (/proc/stat), and fails with 73.
+ */
+slow_token:
+	pushq	%r12
+	pushq	%r13
+	pushq	%r14
+	pushq	%r15
+	movl	$10, %r9d
+	movq	turn_sums + WHOLE_NS(%rip), %r15
+	movq	turn_sums + WHOLE_COUNTS(%rip), %r14
+	xorl	%ebx, %ebx		/* the time the kernel counted, of all threads */
 	xorl	%r12d, %r12d
 6:	cmpq	threads(%rip), %r12
 	jae	7f
@@ -7620,6 +7712,16 @@ not_at_once:
 	imulq	$1000000, %rax, %rax
 	addq	USAGE_KERNEL + 8(%r13), %rax
 	call	put_number
+	movq	USAGE_USER(%r13), %rax
+	addq	USAGE_KERNEL(%r13), %rax
+	imulq	$1000000, %rax, %rax
+	addq	USAGE_USER + 8(%r13), %rax
+	addq	USAGE_KERNEL + 8(%r13), %rax
+	imulq	$1000, %rax, %rax
+	/* It ran on for a moment after the token was through: that makes up for no other thread. */
+	cmpq	%r15, %rax
+	cmovaq	%r15, %rax
+	addq	%rax, %rbx
 	PUT(turn_kernel)
 	movq	USAGE_ASKED(%r13), %rax
 	call	put_number
@@ -7627,14 +7729,38 @@ not_at_once:
 	movq	USAGE_FORCED(%r13), %rax
 	call	put_number
 	PUT(turn_forced)
+	pushq	%r12
+	leaq	RECORD_SHORT(%r13), %r12
+	call	put_stops
+	popq	%r12
 	call	say_turns
 	incq	%r12
 	jmp	6b
+7:	movq	threads(%rip), %rax
+	imulq	%r15, %rax
+	movq	%r15, %rcx
+	shrq	%rcx
+	subq	%rcx, %rax
+	cmpq	%rax, %rbx
+	jb	9f
+	movq	threads(%rip), %rax
+	imulq	%r14, %rax
+	shrq	%rax
+	cmpq	%rax, turn_sums + SUM_RAN(%rip)
+	jb	9f
+	leaq	turn_room(%rip), %rdi
+	PUT(slow_at_once)
+	call	say_turns
+	popq	%r15
+	popq	%r14
+	popq	%r13
+	popq	%r12
+	jmp	ran_at_once
 	/*
 	 * What each processor did since the kernel started, which is mostly this check: the
 	 * seventh check mounts /proc only after it.
 	 */
-7:	movl	$165, %eax		/* mount */
+9:	movl	$165, %eax		/* mount */
 	leaq	proc_name(%rip), %rdi
 	leaq	proc_dir(%rip), %rsi
 	leaq	proc_name(%rip), %rdx
@@ -11293,27 +11419,58 @@ adds:
  * adding one. Only the thread whose turn it is writes the token. Returns when the token has
  * gone round ROUNDS times, whoever had the last turn, with the turns it had in r9 and its
  * longest wait for one in r10, in time stamp counts. The counter is read, never the kernel
- * asked: rdtsc runs in the thread's own code.
+ * asked: rdtsc runs in the thread's own code. What the thread saw of its stops goes to its record.
  */
+	.macro	LOOK
+	rdtsc
+	shlq	$32, %rdx
+	orq	%rdx, %rax
+	movq	%rax, %rdx
+	subq	%rdi, %rdx		/* since the last look */
+	movq	%rax, %rdi
+	cmpq	$STOPPED, %rdx
+	jb	.Llooked\@
+	cmpq	$STOPPED_LONG, %rdx
+	jae	.Llong\@
+	incq	%r15
+	addq	%rdx, %r12
+	jmp	.Llooked\@
+.Llong\@:
+	incq	%rbp
+	addq	%rdx, %r14
+.Llooked\@:
+	.endm
 turns:
+	pushq	%rbx
+	pushq	%rbp
+	pushq	%r12
+	pushq	%r14
+	pushq	%r15
 	movq	threads(%rip), %r11
 	imulq	$ROUNDS, %r11, %r8
 	movq	%r13, %rcx
 	xorl	%r9d, %r9d
 	xorl	%r10d, %r10d
-1:	cmpq	%r8, %rcx
-	jae	3f
+	xorl	%r15d, %r15d		/* the short stops, */
+	xorl	%r12d, %r12d		/* the counts they took, */
+	xorl	%ebp, %ebp		/* the long ones, */
+	xorl	%r14d, %r14d		/* and theirs */
 	rdtsc
 	shlq	$32, %rdx
 	orq	%rdx, %rax
-	movq	%rax, %rsi		/* when the wait for this turn began */
+	movq	%rax, %rdi		/* the last look at the counter */
+	movq	%rax, %rbx		/* the first */
+1:	cmpq	%r8, %rcx
+	jae	3f
+	LOOK
+	movq	%rdi, %rsi		/* when the wait for this turn began */
 2:	cmpq	%rcx, token(%rip)
 	je	4f
 	pause
+	LOOK
 	jmp	2b
-4:	rdtsc
-	shlq	$32, %rdx
-	orq	%rdx, %rax
+4:	LOOK
+	movq	%rdi, %rax
 	subq	%rsi, %rax
 	cmpq	%r10, %rax
 	cmovaq	%rax, %r10
@@ -11325,8 +11482,27 @@ turns:
 3:	cmpq	%r8, token(%rip)
 	je	5f
 	pause
+	LOOK
 	jmp	3b
-5:	ret
+5:	LOOK
+	movq	%r13, %rdx
+	shlq	$8, %rdx		/* RECORD bytes each */
+	leaq	turn_records(%rip), %rax
+	addq	%rax, %rdx
+	movq	%r15, RECORD_SHORT(%rdx)
+	movq	%r12, RECORD_SHORT_TIME(%rdx)
+	movq	%rbp, RECORD_LONG(%rdx)
+	movq	%r14, RECORD_LONG_TIME(%rdx)
+	subq	%rbx, %rdi
+	subq	%r12, %rdi
+	subq	%r14, %rdi
+	movq	%rdi, RECORD_RAN(%rdx)
+	popq	%r15
+	popq	%r14
+	popq	%r12
+	popq	%rbp
+	popq	%rbx
+	ret
 
 /*
  * Keeps what thread r13 had of its turns (r9 and r10, as `turns` left them) in its record, with
@@ -12684,8 +12860,29 @@ went_round_ns:
 	.ascii	" ns, "
 went_round_ns_end:
 went_round_counts:
-	.ascii	" time stamp counts\n"
+	.ascii	" time stamp counts\ninit: check 6: the threads ran "
 went_round_counts_end:
+all_ran_of:
+	.ascii	" ns in their own code, of "
+all_ran_of_end:
+all_stopped:
+	.ascii	" ns, with "
+all_stopped_end:
+stops_short:
+	.ascii	" short stops, "
+stops_short_end:
+stops_and:
+	.ascii	" ns, and "
+stops_and_end:
+stops_long:
+	.ascii	" of a millisecond or more, "
+stops_long_end:
+stops_end:
+	.ascii	" ns\n"
+stops_end_end:
+slow_at_once:
+	.ascii	"init: check 6: all threads ran at once, on a host with other work\n"
+slow_at_once_end:
 turn_thread:
 	.ascii	"init: thread "
 turn_thread_end:
@@ -12711,7 +12908,7 @@ turn_asked:
 	.ascii	" switches it asked for, "
 turn_asked_end:
 turn_forced:
-	.ascii	" it did not\n"
+	.ascii	" it did not, "
 turn_forced_end:
 stat_path:
 	.asciz	"/proc/stat"
@@ -13552,7 +13749,10 @@ turn_records:
 turn_ids:
 	.skip	MOST_THREADS * 4
 turn_room:
-	.skip	256
+	.skip	512
+	.balign	8
+turn_sums:
+	.skip	56
 	.balign	64
 token:
 	.skip	64
