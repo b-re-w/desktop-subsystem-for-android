@@ -6,6 +6,10 @@
  * It says of a process where the time from its making to its end goes, what its maker's pages cost
  * both of them after a fork, and what the kernel takes to copy much at once to a program.
  *
+ * Where the kernel counts what it has the host do (/proc/hosted_data_calls, in a kernel that is
+ * made to be tested), it says that too for what costs more than a call: how often the program was
+ * answered, how long the kernel and the way to it took, and each thing that the host was asked for.
+ *
  * It uses no library, so the same file runs as a check of the kernel's first program and in a
  * guest that is up, as an ordinary user:
  *
@@ -64,7 +68,8 @@ enum { READ = 0, WRITE = 1, MMAP = 9, MPROTECT = 10, MUNMAP = 11, GETPPID = 110,
        PIPE = 293, GETRUSAGE = 98, MKNODAT = 259, UNLINKAT = 263, MKDIRAT = 258,
        PRLIMIT = 302, SETITIMER = 38, NANOSLEEP = 35, MOUNT = 165, UMOUNT = 166, CLOSE = 3,
        GETITIMER = 36, TIMES = 100, TIMER_CREATE = 222, TIMER_SETTIME = 223, TIMER_GETTIME = 224,
-       SOCKET = 41, SENDTO = 44, RECVFROM = 45, GETUID = 102, PPOLL = 271 };
+       SOCKET = 41, SENDTO = 44, RECVFROM = 45, GETUID = 102, PPOLL = 271,
+       PREAD = 17, MEMFD = 319 };
 
 static long call(long number, long a, long b, long c, long d, long e, long f)
 {
@@ -160,7 +165,8 @@ enum { READ = 63, WRITE = 64, MMAP = 222, MPROTECT = 226, MUNMAP = 215, GETPPID 
        PIPE = 59, GETRUSAGE = 165, MKNODAT = 33, UNLINKAT = 35, MKDIRAT = 34,
        PRLIMIT = 261, SETITIMER = 103, NANOSLEEP = 101, MOUNT = 40, UMOUNT = 39, CLOSE = 57,
        GETITIMER = 102, TIMES = 153, TIMER_CREATE = 107, TIMER_SETTIME = 110, TIMER_GETTIME = 108,
-       SOCKET = 198, SENDTO = 206, RECVFROM = 207, GETUID = 174, PPOLL = 73 };
+       SOCKET = 198, SENDTO = 206, RECVFROM = 207, GETUID = 174, PPOLL = 73,
+       PREAD = 67, MEMFD = 279 };
 
 static long call(long number, long a, long b, long c, long d, long e, long f)
 {
@@ -278,7 +284,7 @@ void *memcpy(void *to, const void *from, word length)
 
 static word took[ROUNDS];
 static char stack[16384] __attribute__((aligned(16)));
-static char line[256];
+static char line[512];
 static word filled;
 
 /* Counts in 2^20 ns: a slow counter has few in one. */
@@ -362,6 +368,57 @@ static void sort(word *of, word count)
 /* Whether something took so long that it is no longer a question of a slow or busy computer. */
 static int far_too_long;
 
+/* What the kernel counts its calls to the host with, once it was opened: a negative number for none. */
+static long calls;
+
+/* Has the kernel count from here on. The answer to this is the first that is counted. */
+static void count_calls(void)
+{
+	if (!calls)
+		calls = call(OPENAT, AT_CWD, (long)"/proc/hosted_data_calls", 2, 0, 0, 0);
+	if (calls > 0)
+		must(call(WRITE, calls, (long)"7", 1, 0, 0, 0), "the count of the calls");
+}
+
+/* Whether `text` begins with `words`. */
+static int begins(const char *text, const char *words)
+{
+	while (*words && *text == *words)
+		text++, words++;
+	return !*words;
+}
+
+/* Ends the count, and says what was counted, `times` times what the line before is about. */
+static void say_calls(word times)
+{
+	static char text[16384];
+	static const char *const said[] = { ", memory:", ", program:" };
+	word at, which;
+	long length;
+
+	if (calls <= 0)
+		return;
+	must(call(WRITE, calls, (long)"x", 1, 0, 0, 0), "the count of the calls");
+	length = must(call(PREAD, calls, (long)text, sizeof(text) - 1, 0, 0, 0), "the calls");
+	text[length] = 0;
+	for (at = 0; text[at] && !begins(text + at, "\n7: "); at++)
+		;
+	for (which = 0; which < 2; which++) {
+		for (; text[at] && !begins(text + at, said[which]); at++)
+			;
+		if (!text[at])
+			return;
+		put("cost: ... for ");
+		put_number(times, 0);
+		for (at++; text[at] && text[at] != ',' && text[at] != '\n'; at++) {
+			char one[2] = { text[at], 0 };
+
+			put(one);
+		}
+		say();
+	}
+}
+
 /*
  * One line of the table for the first `count` of `took`. `far` is the median, in microseconds, past
  * which the check fails. Returns the median in nanoseconds.
@@ -425,6 +482,7 @@ static void time_signals(word rounds)
 	word at, from;
 
 	must(call(SIGACTION, SIGUSR1, (long)&action, 0, sizeof(action.held), 0, 0), "rt_sigaction");
+	count_calls();
 	for (at = 0; at < rounds; at++) {
 		from = counter();
 		must(call(KILL, self, SIGUSR1, 0, 0, 0, 0), "kill");
@@ -433,6 +491,7 @@ static void time_signals(word rounds)
 	if (signals != rounds)
 		must(-1, "a signal was not handled");
 	tell("a signal of its own, handled", rounds, 2000);
+	say_calls(rounds);
 }
 
 /*
@@ -755,6 +814,7 @@ static void time_touches(const char *what, char *pages, word count, int write)
 {
 	word at, from, asked = faults();
 
+	count_calls();
 	for (at = 0; at < count; at++) {
 		volatile word *there = (volatile word *)(pages + at * PAGE);
 
@@ -772,6 +832,7 @@ static void time_touches(const char *what, char *pages, word count, int write)
 	put(" touches:");
 	put_number(asked, 6);
 	say();
+	say_calls(count);
 }
 
 /*
@@ -828,9 +889,11 @@ static void time_copies(char *own, word rounds)
 	char *pages = map(MUCH, READ_WRITE);
 	half pipe[2];
 	word at, from, page;
+	long file;
 
 	for (page = 0; page < MUCH; page++)
 		*(volatile char *)(pages + page * PAGE) = 1;
+	count_calls();
 	for (at = 0; at < rounds; at++) {
 		from = counter();
 		if (must(call(READ, zero, (long)pages, MUCH * PAGE, 0, 0, 0), "read") != MUCH * PAGE)
@@ -838,7 +901,27 @@ static void time_copies(char *own, word rounds)
 		took[at] = counter() - from;
 	}
 	tell("1 MiB read (/dev/zero), to pages that are there", rounds, 200000);
+	say_calls(rounds);
+	/* As a file that the kernel has in its cache: its pages are the kernel's. */
+	file = must(call(MEMFD, (long)"cost", 0, 0, 0, 0, 0), "memfd_create");
+	*(volatile word *)(pages + (MUCH - 1) * PAGE) = ANSWER;
+	if (must(call(WRITE, file, (long)pages, MUCH * PAGE, 0, 0, 0), "write") != MUCH * PAGE)
+		must(-1, "a file took less than was written");
+	count_calls();
+	for (at = 0; at < rounds; at++) {
+		*(volatile word *)(pages + (MUCH - 1) * PAGE) = 0;
+		from = counter();
+		if (must(call(PREAD, file, (long)pages, MUCH * PAGE, 0, 0, 0), "pread") != MUCH * PAGE)
+			must(-1, "a read gave less than was asked for");
+		took[at] = counter() - from;
+		if (*(volatile word *)(pages + (MUCH - 1) * PAGE) != ANSWER)
+			must(-1, "a file gave other bytes than it took");
+	}
+	tell("1 MiB read (a file that is cached)", rounds, 200000);
+	say_calls(rounds);
+	call(CLOSE, file, 0, 0, 0, 0, 0);
 	must(call(PIPE, (long)pipe, 0, 0, 0, 0, 0), "pipe2");
+	count_calls();
 	for (at = 0; at < rounds; at++) {
 		*(volatile word *)pages = at;
 		*(volatile word *)(pages + (PIPED - 1) * PAGE) = at + 1;
@@ -855,6 +938,7 @@ static void time_copies(char *own, word rounds)
 			must(-1, "a pipe gave other bytes than it took");
 	}
 	tell("64 KiB into a pipe and out of it", rounds, 100000);
+	say_calls(rounds);
 	call(CLOSE, pipe[0], 0, 0, 0, 0, 0);
 	call(CLOSE, pipe[1], 0, 0, 0, 0, 0);
 	must(call(MUNMAP, (long)pages, (long)(MUCH * PAGE), 0, 0, 0, 0), "munmap");
