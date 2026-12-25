@@ -50,7 +50,7 @@ impl Child {
     }
 
     /// Starts `program` with `arguments`, for a window of its own, without the busy pointer. It
-    /// inherits no handle.
+    /// inherits no handle and has no console.
     pub fn in_background(program: &Path, arguments: &[&str]) -> Result<Self> {
         let (program, mut line) = command(program, arguments);
         let start = dsx_base::background_process::startup_info();
@@ -63,7 +63,7 @@ impl Child {
                 null(),
                 null(),
                 0,
-                0,
+                DETACHED_PROCESS,
                 null(),
                 null(),
                 &start,
@@ -488,6 +488,10 @@ mod tests {
             assert!(above.is_above(child.id()).unwrap());
         }
         assert!(!above.is_above(parent.id()).unwrap());
+        // One with this process's own rights begins there too, though it is made for a console.
+        let shell = reader().with_file_name("cmd.exe");
+        let mut own = above.start(&shell, &["/c", "exit", "7"]).unwrap();
+        assert_eq!(own.wait().unwrap().code(), Some(7));
         // It is tied to whoever started it, from its start.
         drop(other);
         second.wait().unwrap();

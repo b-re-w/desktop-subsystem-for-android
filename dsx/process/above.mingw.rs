@@ -17,7 +17,7 @@ use windows_sys::Win32::Foundation::{
 use windows_sys::Win32::Security::{TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE, TOKEN_QUERY};
 use windows_sys::Win32::System::Threading::{
     CreateProcessAsUserW, GetCurrentProcess, GetProcessId, OpenProcess, OpenProcessToken,
-    WaitForSingleObject, EXTENDED_STARTUPINFO_PRESENT, PROCESS_BASIC_INFORMATION,
+    WaitForSingleObject, DETACHED_PROCESS, EXTENDED_STARTUPINFO_PRESENT, PROCESS_BASIC_INFORMATION,
     PROCESS_CREATE_PROCESS, PROCESS_DUP_HANDLE, PROCESS_INFORMATION,
     PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROC_THREAD_ATTRIBUTE_PARENT_PROCESS,
     STARTUPINFOEXW,
@@ -92,6 +92,8 @@ impl Above {
         start.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
         start.StartupInfo.lpDesktop = desktop.as_mut_ptr();
         let mut made = PROCESS_INFORMATION::default();
+        // A program that is made for a console would ask for the one of the process above, which has
+        // none to share, and end before it begins. One that is made for windows never asks.
         // SAFETY: every text ends with a zero, the line may be written to, the start information is
         // the extended one that the flag announces, and no handle is inherited.
         let started = unsafe {
@@ -102,7 +104,7 @@ impl Above {
                 null(),
                 null(),
                 0,
-                EXTENDED_STARTUPINFO_PRESENT,
+                DETACHED_PROCESS | EXTENDED_STARTUPINFO_PRESENT,
                 null(),
                 null(),
                 &start.StartupInfo,
