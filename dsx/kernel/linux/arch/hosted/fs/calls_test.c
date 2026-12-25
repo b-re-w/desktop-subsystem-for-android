@@ -5,7 +5,7 @@
  * disk is another number on each computer. How often it is asked is not.
  *
  * A program writes one digit to /proc/hosted_data_calls. What is asked from then on is counted for
- * that part, and anything else that it writes ends that. In the parts 2 and 3 a file that was cut and grows
+ * that part, and anything else that it writes ends that. In the parts 2 and 3, and not in 4, a file that was cut and grows
  * again waits for ext4's journal first (data_test_waits()). After an "n" no write to a file of /data finds
  * room on the host's volume, until the program writes anything else. After an "m" no more than 40 pages of
  * all files wait for the rest of what is written there. With a "c" the cipher that encrypts the files is timed
@@ -48,8 +48,10 @@ struct counted {
 	atomic64_t longest;
 };
 
-#define PARTS 4
+#define PARTS 5
+/* The parts from the first to the second are those that wait. */
 #define WAITS 2
+#define WAITS_END 4
 
 static struct part {
 	/* Of the disks, and of the other files. */
@@ -73,7 +75,9 @@ static u64 commit_began;
 
 bool data_test_waits(void)
 {
-	return READ_ONCE(counting) >= WAITS;
+	int part = READ_ONCE(counting);
+
+	return part >= WAITS && part < WAITS_END;
 }
 
 long data_test_parts(long most)

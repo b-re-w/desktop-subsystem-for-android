@@ -257,6 +257,23 @@ static long remove(const char *path)
 	return call(UNLINKAT, AT_CWD, (long)path, 0, 0, 0, 0);
 }
 
+/* What a kernel that carries this program has to count its calls to the host with, open. */
+#define CALLS "/proc/hosted_data_calls"
+static long open_calls(void)
+{
+	long calls = open_file(CALLS, READ_WRITE);
+
+	if (calls == -ENOENT)
+		say("init: the kernel has no " CALLS ": it was built without CONFIG_HOSTED_TEST_DATA_CALLS\n");
+	return MUST(calls);
+}
+
+/* One letter or digit that says what they do from here on. */
+static void tell_calls(long calls, const char *what)
+{
+	CHECK(call(WRITE, calls, (long)what, 1, 0, 0, 0) == 1);
+}
+
 /* It is not opened: to open a name of the kind that .dsx-given has waits for another who does. */
 static int there(const char *path)
 {
@@ -1132,7 +1149,6 @@ static word microseconds(void)
 	return now[0] * 1000000 + now[1] / 1000;
 }
 
-#define CALLS "/proc/hosted_data_calls"
 
 /* Whether a line of `text` has `what` after `after`. */
 static int has_word(const char *text, const char *after, const char *what)
@@ -1161,8 +1177,7 @@ static word rewrite(long calls, word part, word most)
 	word began, times, took;
 	long file;
 
-	if (calls >= 0)
-		MUST(call(WRITE, calls, (long)&digit, 1, 0, 0, 0));
+	MUST(call(WRITE, calls, (long)&digit, 1, 0, 0, 0));
 	began = microseconds();
 	for (times = 0; times < most; times++) {
 		file = MUST(open_file(AGAIN, READ_WRITE | MADE | EMPTIED));
@@ -1174,8 +1189,7 @@ static word rewrite(long calls, word part, word most)
 	took = microseconds() - began;
 	/* What is still under way is this part's. */
 	call(SYNC, 0, 0, 0, 0, 0, 0);
-	if (calls >= 0)
-		MUST(call(WRITE, calls, (long)"-", 1, 0, 0, 0));
+	MUST(call(WRITE, calls, (long)"-", 1, 0, 0, 0));
 	return took;
 }
 
@@ -1191,17 +1205,13 @@ static void run_rewrites(void)
 	/* Whichever way comes first in one turn is the second in the next. */
 	static const word ways[] = { 0, 1, 1, 0, 0, 1 };
 	word took[4] = {}, turn, turns = sizeof(ways) / sizeof(*ways), synced;
-	long calls = open_file(CALLS, READ_WRITE), file, length;
+	long calls = open_calls(), file, length;
 
-	if (calls != -ENOENT)
-		MUST(calls);
 	/* What earlier files let go of is done with. */
 	call(SYNC, 0, 0, 0, 0, 0, 0);
 	for (turn = 0; turn < turns; turn++) {
 		word way = ways[turn] * 2;
 
-		if (way && calls < 0)
-			continue;
 		for (synced = 0; synced < 2; synced++)
 			took[way + synced] += rewrite(calls, way + synced, REWRITES * 2 / turns);
 	}
@@ -1214,8 +1224,6 @@ static void run_rewrites(void)
 	say_number(", microseconds: ", took[0]);
 	say_number(", and with each on the disk: ", took[1]);
 	say("\n");
-	if (calls < 0)
-		return;
 	say_number("init: the same with a wait for the journal after each cut, microseconds: ", took[2]);
 	say_number(", and with each on the disk: ", took[3]);
 	say("\ninit: what that cost the host, 0 and 1 without that wait, 2 and 3 with it, 1 and 3 on the disk:\n");
@@ -1592,6 +1600,24 @@ static word said_of_data(const char *after)
 	return 0;
 }
 
+/* The line of the counted calls that begins with `part`. */
+static void say_counted(long calls, const char *part)
+{
+	long length = MUST(call(PREAD, calls, (long)bytes, sizeof(bytes) - 1, 0, 0, 0)), at, end;
+
+	bytes[length] = 0;
+	for (at = 0; at < length; at = end + 1) {
+		for (end = at; end < length && bytes[end] != '\n'; end++)
+			;
+		bytes[end] = 0;
+		if (bytes[at] != part[0] || bytes[at + 1] != part[1])
+			continue;
+		say("init: what that cost the host, ");
+		say((char *)bytes + at);
+		say("\n");
+	}
+}
+
 /* Files that ext4's journal waited for. */
 static word ordered(void)
 {
@@ -1612,25 +1638,61 @@ static word waiting(void)
 #define RENAMES 100
 static void run_renames(void)
 {
-	word began, took, times, waited;
+	enum { MAKES, WRITES, CLOSES, TAKES, STEPS };
+	static const char *const steps[STEPS] = {
+		", microseconds to make it: ", ", to write it: ", ", to close it: ", ", for the rename: ",
+	};
+	word took[STEPS], longest[STEPS], at[STEPS + 1], over, times, waited, step;
+	long calls = open_calls(), file;
 
-	make_old(RENAMED);
-	call(SYNC, 0, 0, 0, 0, 0, 0);
-	waited = ordered();
-	began = microseconds();
-	for (times = 0; times < RENAMES; times++)
-		rename_over();
-	took = microseconds() - began;
-	call(SYNC, 0, 0, 0, 0, 0, 0);
-	waited = ordered() - waited;
-	CHECK(is_changed(RENAMED, NEW_SIZE));
-	CHECK(waited <= RENAMES);
-	MUST(remove(RENAMED));
-	call(SYNC, 0, 0, 0, 0, 0, 0);
-	say_number("init: a file of /data took the name of another, times: ", RENAMES);
-	say_number(", microseconds: ", took);
-	say_number(", files the journal waited for: ", waited);
-	say("\n");
+	/* Over a file, and over nothing, where no order is asked for. */
+	for (over = 2; over-- > 0;) {
+		memset(took, 0, sizeof(took));
+		memset(longest, 0, sizeof(longest));
+		if (over)
+			make_old(RENAMED);
+		call(SYNC, 0, 0, 0, 0, 0, 0);
+		waited = ordered();
+		if (over)
+			tell_calls(calls, "4");
+		for (times = 0; times < RENAMES; times++) {
+			if (!over && times)
+				MUST(remove(RENAMED));
+			at[MAKES] = microseconds();
+			file = MUST(open_file(RENAMING, READ_WRITE | MADE | EMPTIED));
+			at[WRITES] = microseconds();
+			write_changed(file, 0, NEW_SIZE);
+			at[CLOSES] = microseconds();
+			close_file(file);
+			at[TAKES] = microseconds();
+			MUST(call(RENAMEAT, AT_CWD, (long)RENAMING, AT_CWD, (long)RENAMED, 0, 0));
+			at[STEPS] = microseconds();
+			for (step = 0; step < STEPS; step++) {
+				word one = at[step + 1] - at[step];
+
+				took[step] += one;
+				longest[step] = one > longest[step] ? one : longest[step];
+			}
+		}
+		tell_calls(calls, "-");
+		call(SYNC, 0, 0, 0, 0, 0, 0);
+		waited = ordered() - waited;
+		CHECK(is_changed(RENAMED, NEW_SIZE));
+		CHECK(waited <= RENAMES);
+		MUST(remove(RENAMED));
+		call(SYNC, 0, 0, 0, 0, 0, 0);
+		say_number(over ? "init: a file of /data took the name of another, times: " :
+				  "init: a file of /data took a name that no other had, times: ", RENAMES);
+		for (step = 0; step < STEPS; step++) {
+			say_number(steps[step], took[step]);
+			say_number(" (longest ", longest[step]);
+			say(")");
+		}
+		say_number(", files the journal waited for: ", waited);
+		say("\n");
+	}
+	say_counted(calls, "4: ");
+	close_file(calls);
 }
 
 /* `length` bytes of `file` in memory, the first of which was read there. */
@@ -1644,10 +1706,6 @@ static char *map_file(long file, word length)
 
 /* -------- a page that finds no room on the host's volume -------- */
 
-static void tell_calls(long calls, const char *what)
-{
-	CHECK(call(WRITE, calls, (long)what, 1, 0, 0, 0) == 1);
-}
 
 /*
  * nfr9_a_page_that_found_no_room_is_written_when_there_is: what a program wrote in memory while the host's
@@ -1656,13 +1714,10 @@ static void tell_calls(long calls, const char *what)
  */
 static void run_no_room(void)
 {
-	long calls = open_file(CALLS, READ_WRITE), file;
+	long calls = open_calls(), file;
 	word unmapped;
 	char *pages;
 
-	if (calls == -ENOENT)
-		return;
-	MUST(calls);
 	for (unmapped = 0; unmapped < 2; unmapped++) {
 		make_old(AGAIN);
 		file = MUST(open_file(AGAIN, READ_WRITE));
@@ -1802,35 +1857,29 @@ static word asked(long calls, const char *kind)
  */
 static void run_lines(long calls)
 {
-	word reads = 0, writes = 0, times, took, pages = (LINE * LINES + PAGE - 1) / PAGE;
+	word reads, writes, times, took, pages = (LINE * LINES + PAGE - 1) / PAGE;
 	long file;
 
 	call(SYNC, 0, 0, 0, 0, 0, 0);
 	CHECK(waiting() == 0);
 	file = MUST(open_file(PARTS, READ_WRITE | MADE | EMPTIED));
-	if (calls >= 0) {
-		tell_calls(calls, "0");
-		reads = asked(calls, " read ");
-		writes = asked(calls, " write ");
-	}
+	tell_calls(calls, "0");
+	reads = asked(calls, " read ");
+	writes = asked(calls, " write ");
 	took = microseconds();
 	for (times = 0; times < LINES; times++)
 		write_lines(file, times * LINE, LINE);
 	took = microseconds() - took;
 	CHECK(waiting() <= 1);
 	MUST(call(FSYNC, file, 0, 0, 0, 0, 0));
-	if (calls >= 0) {
-		reads = asked(calls, " read ") - reads;
-		writes = asked(calls, " write ") - writes;
-		tell_calls(calls, "-");
-	}
+	reads = asked(calls, " read ") - reads;
+	writes = asked(calls, " write ") - writes;
+	tell_calls(calls, "-");
 	say_number("init: a line was added to a file of /data, times: ", LINES);
 	say_number(", microseconds: ", took);
 	say_number(", pages: ", pages);
-	if (calls >= 0) {
-		say_number(", reads of the host's file: ", reads);
-		say_number(", writes: ", writes);
-	}
+	say_number(", reads of the host's file: ", reads);
+	say_number(", writes: ", writes);
 	say("\n");
 	CHECK(reads == 0 && writes <= pages + 1);
 	CHECK(waiting() == 0 && cached(file) == 0);
@@ -1915,8 +1964,6 @@ static void run_bounds(long calls)
 		CHECK(waiting() == 0 && cached(file) == 0);
 	}
 	close_file(file);
-	if (calls < 0)
-		return;
 	/* The kernel lets no more than 40 wait for this. */
 	tell_calls(calls, "m");
 	for (of = 0; of < 5; of++) {
@@ -1978,19 +2025,17 @@ static void run_over_parts(long calls)
 	close_file(file);
 
 	/* The host's volume is full: a cut lets go of what cannot be written, and needs no room. */
-	if (calls >= 0) {
-		file = make_lines(PARTS, 2 * PAGE);
-		write_lines(file, 2 * PAGE, 100);
-		tell_calls(calls, "n");
-		CHECK(call(FSYNC, file, 0, 0, 0, 0, 0) == -ENOSPC);
-		CHECK(is_long(file, 2 * PAGE + 100) && is_there(file, 0, 2 * PAGE + 100, LINES_THERE));
-		MUST(call(FTRUNCATE, file, 2 * PAGE, 0, 0, 0, 0));
-		CHECK(waiting() == 0);
-		MUST(call(FSYNC, file, 0, 0, 0, 0, 0));
-		tell_calls(calls, "-");
-		CHECK(is_long(file, 2 * PAGE) && is_there(file, 0, 2 * PAGE, LINES_THERE));
-		close_file(file);
-	}
+	file = make_lines(PARTS, 2 * PAGE);
+	write_lines(file, 2 * PAGE, 100);
+	tell_calls(calls, "n");
+	CHECK(call(FSYNC, file, 0, 0, 0, 0, 0) == -ENOSPC);
+	CHECK(is_long(file, 2 * PAGE + 100) && is_there(file, 0, 2 * PAGE + 100, LINES_THERE));
+	MUST(call(FTRUNCATE, file, 2 * PAGE, 0, 0, 0, 0));
+	CHECK(waiting() == 0);
+	MUST(call(FSYNC, file, 0, 0, 0, 0, 0));
+	tell_calls(calls, "-");
+	CHECK(is_long(file, 2 * PAGE) && is_there(file, 0, 2 * PAGE, LINES_THERE));
+	close_file(file);
 
 	/* fs-verity reads the whole file, just after it was added to. */
 	file = make_lines(PARTS_TOO, PAGE);
@@ -2006,17 +2051,14 @@ static void run_over_parts(long calls)
 
 static void run_parts(void)
 {
-	long calls = open_file(CALLS, READ_WRITE);
+	long calls = open_calls();
 
-	if (calls != -ENOENT)
-		MUST(calls);
 	run_lines(calls);
 	run_readers();
 	run_bounds(calls);
 	run_over_parts(calls);
 	MUST(remove(PARTS));
-	if (calls >= 0)
-		close_file(calls);
+	close_file(calls);
 	say("init: parts of pages of /data were read, bounded and written as they should be\n");
 }
 
@@ -2241,15 +2283,12 @@ static void run_cipher(void)
 {
 	static const char *const alone[] = { "cipher ", ", decrypted ", 0 };
 	static const char *const reading[] = { "0: ", "files:", " read ", "KiB ", 0 };
-	long calls = open_file(CALLS, READ_WRITE), file;
+	long calls = open_calls(), file;
 	word cipher, at, way, took, host;
 	struct key_name name;
 	half status;
 	char *pages;
 
-	if (calls == -ENOENT)
-		return;
-	MUST(calls);
 	tell_calls(calls, "c");
 	cipher = counted(calls, alone);
 	CHECK(cipher);
