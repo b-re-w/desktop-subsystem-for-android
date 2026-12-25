@@ -777,6 +777,27 @@ fn nfr5_a_processor_that_waits_for_another_threads_answer_notes_the_process() {
     assert!(watch.wait().is_ok());
 }
 
+/// A report of a process that does not answer says what it is with, while somebody waits for it.
+#[test]
+fn nfr5_what_a_process_is_with_is_told_without_waiting_for_it() {
+    let channel = Arc::new(Channel::create(Channel::SPIN).unwrap());
+    let mut child = other_process();
+    let input = child.stdin.take();
+    let watch = Watch::start(child, &[&channel], &Asked::default()).unwrap();
+    let controls = Controls::new(channel.clone(), watch.child().clone());
+    let says = controls.doing();
+    assert!(says.contains("is with nothing, nobody has it"), "{says}");
+    std::thread::scope(|scope| {
+        let settles = scope.spawn(|| controls.settle());
+        assert_eq!(channel.request(Request::Spawned), Some(Reply::Apply));
+        let says = controls.doing();
+        assert!(says.contains("is with Apply, somebody has it"), "{says}");
+        drop(input);
+        assert!(!settles.join().unwrap());
+    });
+    assert!(watch.wait().is_ok());
+}
+
 /// The kernel gives memory back to the host, and a process whose queue is full is asked to apply what
 /// is there. While it is at that, the last user of its address space goes, and the kernel zeroes the
 /// queues that are its own again for the next process, as a fork does.
