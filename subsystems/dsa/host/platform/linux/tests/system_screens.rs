@@ -421,17 +421,45 @@ fn rounded_cards(nodes: &[Node], pixels: &[u8], width: usize) -> Result<(), Stri
 impl Adb {
     /// The view hierarchy of the focused window, kept in `dir` as `name.xml`. The dump waits
     /// by itself until Android's windows have said nothing new for a second, so a page that
-    /// is still being laid out, or a list that still scrolls, is dumped once it is done.
+    /// is still being laid out, or a list that still scrolls, is dumped once it is done. A
+    /// dump that fails is an error: `uiautomator` ends with 0 all the same, so the file of the
+    /// dump before goes first.
     fn dump(&self, dir: &Path, name: &str) -> Result<Vec<Node>, String> {
-        self.shell("uiautomator dump /data/local/tmp/dsa-screens.xml")?;
+        let said = self.shell(
+            "rm -f /data/local/tmp/dsa-screens.xml; \
+             uiautomator dump /data/local/tmp/dsa-screens.xml 2>&1; \
+             test -f /data/local/tmp/dsa-screens.xml || echo no dump",
+        )?;
+        if said.trim_end().ends_with("no dump") {
+            return Err(format!(
+                "{name}: no window could be dumped: {}",
+                said.trim()
+            ));
+        }
         let xml = self.run(&["exec-out", "cat", "/data/local/tmp/dsa-screens.xml"])?;
         let _ = std::fs::write(dir.join(format!("{name}.xml")), &xml);
         Ok(nodes(&String::from_utf8_lossy(&xml)))
     }
 
-    /// Scrolls the list of the Settings page on screen, dumped as `page`, to its end: swipes up
-    /// until a swipe moves no row (five at most). Returns the last dump, kept in `dir` as
-    /// `name.xml`, and whether any swipe moved the rows.
+    /// Drags a finger from the bottom of `area` to its top. Every event is sent on its own:
+    /// `input swipe` sends the moves that its time leaves room for, which is none when the
+    /// first touch takes the app that long, and the drag is then a press on a row.
+    fn drag_up(&self, area: Rect) -> Result<(), String> {
+        let x = (area.left + area.right) / 2;
+        let (from, to) = (area.bottom - 20, area.top + 20);
+        let event = |kind: &str, y: i32| format!("input motionevent {kind} {x} {y}");
+        let events = [
+            event("DOWN", from),
+            event("MOVE", (from + to) / 2),
+            event("MOVE", to),
+            event("UP", to),
+        ];
+        self.shell(&events.join(" && ")).map(|_| ())
+    }
+
+    /// Scrolls the list of the Settings page on screen, dumped as `page`, to its end: drags up
+    /// until a drag moves no row (five at most). Returns the last dump, kept in `dir` as
+    /// `name.xml`, and whether any drag moved the rows.
     fn scroll_list_to_end(
         &self,
         dir: &Path,
@@ -443,12 +471,7 @@ impl Adb {
         for _ in 0..5 {
             let (_, list) = by_id(&nodes, "recycler_view")
                 .ok_or_else(|| "the dump has no list (recycler_view)".to_string())?;
-            let x = (list.bounds.left + list.bounds.right) / 2;
-            self.shell(&format!(
-                "input swipe {x} {} {x} {} 600",
-                list.bounds.bottom - 20,
-                list.bounds.top + 20
-            ))?;
+            self.drag_up(list.bounds)?;
             let next = self.dump(dir, name)?;
             if list_rows(&next)? == list_rows(&nodes)? {
                 return Ok((next, scrolled));
@@ -1010,29 +1033,22 @@ fn fr34_settings_opens_with_a_large_title_that_folds_and_lists_its_rows_in_round
         Err(why) => failures.push(why),
     }
     match by_id(&tall, "main_content_scrollable_container").map(|(_, node)| node.bounds) {
-        Some(scroll) => {
-            let x = (scroll.left + scroll.right) / 2;
-            match adb.shell(&format!(
-                "input swipe {x} {} {x} {} 600",
-                scroll.bottom - 20,
-                scroll.top + 20
-            )) {
-                Ok(_) => {
-                    let scrolled = adb
-                        .dump(&dir, "home-tall-scrolled")
-                        .unwrap_or_else(|why| booted.fail(why));
-                    let _ = adb.screen(&dir, "home-tall-scrolled");
-                    match large_title(&scrolled) {
-                        Ok(None) => {}
-                        Ok(Some(still)) => failures.push(format!(
-                            "the large title stayed at {still:?} when the list scrolled"
-                        )),
-                        Err(why) => failures.push(why),
-                    }
+        Some(scroll) => match adb.drag_up(scroll) {
+            Ok(()) => {
+                let scrolled = adb
+                    .dump(&dir, "home-tall-scrolled")
+                    .unwrap_or_else(|why| booted.fail(why));
+                let _ = adb.screen(&dir, "home-tall-scrolled");
+                match large_title(&scrolled) {
+                    Ok(None) => {}
+                    Ok(Some(still)) => failures.push(format!(
+                        "the large title stayed at {still:?} when the list scrolled"
+                    )),
+                    Err(why) => failures.push(why),
                 }
-                Err(why) => failures.push(format!("scrolling the home page: {why}")),
             }
-        }
+            Err(why) => failures.push(format!("scrolling the home page: {why}")),
+        },
         None => failures
             .push("the dump has no home page list (main_content_scrollable_container)".into()),
     }
