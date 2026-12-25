@@ -269,6 +269,13 @@ pub trait Process: Send + Sync + 'static {
     /// `false` when the process is gone.
     fn settle(&self) -> bool;
 
+    /// How often the process went through its queue of changes, how many there were, and how long
+    /// it took in nanoseconds, where it counts that ([`Bursts`](crate::spent_since::Bursts)).
+    #[cfg(feature = "settle-dump")]
+    fn passes(&self) -> [u64; 3] {
+        [0; 3]
+    }
+
     /// [`Process::settle`] that calls `note` with where the process's control thread is, each
     /// time a step of it waits longer than `long`.
     #[cfg(feature = "settle-dump")]
@@ -1313,6 +1320,10 @@ pub struct Guests<H: Host = ThisHost> {
     /// memory since that was said before.
     #[cfg(feature = "settle-dump")]
     reached: crate::spent_since::Reached,
+    /// The pages that each process copies in its memory at the moment, as in a collection of
+    /// garbage.
+    #[cfg(feature = "settle-dump")]
+    bursts: crate::spent_since::Bursts,
 }
 
 impl<H: Host> Guests<H> {
@@ -1337,6 +1348,8 @@ impl<H: Host> Guests<H> {
             spent: Mutex::default(),
             #[cfg(feature = "settle-dump")]
             reached: Default::default(),
+            #[cfg(feature = "settle-dump")]
+            bursts: Default::default(),
         }
     }
 
@@ -1358,7 +1371,7 @@ impl<H: Host> Guests<H> {
         }
         let said = locked(&self.spent).say(threads, names);
         // In one write: guest processes write to the same console.
-        eprint!("{said}{}", self.reached.say());
+        eprint!("{said}{}{}", self.reached.say(), self.bursts.say());
     }
 
     /// Keeps what the thread of `known`, which ends, spent since it was last said.
@@ -2102,6 +2115,10 @@ impl<H: Host> Guests<H> {
         }
         #[cfg(feature = "settle-dump")]
         let _reached = (!coming.is_empty()).then(|| self.reached.brought());
+        #[cfg(feature = "settle-dump")]
+        for (_, space) in &coming {
+            self.bursts.brought(*space);
+        }
         let asked: BTreeSet<u64> = coming.iter().map(|&(_, space)| space).collect();
         let gone: BTreeSet<u64> = (asked.into_iter())
             .filter(|&space| {
@@ -2323,6 +2340,51 @@ impl<H: Host> Guests<H> {
         self.leave(to, 1);
         self.shut(to, 1, true);
         true
+    }
+
+    /// Copies a page for the thread `_known` of `space` ([`Spaces::own_copy`]).
+    #[cfg(not(feature = "settle-dump"))]
+    fn copy_for_thread(
+        &self,
+        to: u64,
+        from: u64,
+        space: u64,
+        _known: &Mutex<Thread<H::Process>>,
+    ) -> bool {
+        self.own_copy_for(to, from, space)
+    }
+
+    /// Copies a page for the thread `known` of `space` ([`Spaces::own_copy`]), and counts it.
+    #[cfg(feature = "settle-dump")]
+    fn copy_for_thread(
+        &self,
+        to: u64,
+        from: u64,
+        space: u64,
+        known: &Mutex<Thread<H::Process>>,
+    ) -> bool {
+        use crate::spent_since::Copied;
+        let whose = self.owners.get().map(|owners| owners.of(from));
+        let began = std::time::Instant::now();
+        let done = self.own_copy_for(to, from, space);
+        let took = began.elapsed();
+        let how = match whose {
+            _ if !done => Copied::Not,
+            Some(Owner::Space { space: whose, .. }) if whose == space => Copied::Own,
+            _ if from == to => Copied::MovedIn,
+            _ => Copied::Other,
+        };
+        let (guest, channel) = {
+            let known = locked(known);
+            (known.guest.clone(), known.channel.clone())
+        };
+        let said = (self.bursts).copied(space, how, took, guest.passes(), || {
+            (guest.host_id(), channel.counts().guest_thread)
+        });
+        if !said.is_empty() {
+            eprint!("{said}");
+        }
+        done
     }
 
     /// Gives the host back what the `pages` pages from `at` hold in the kernel's memory, as their
@@ -3173,10 +3235,10 @@ impl<H: Host> Spaces for Guests<H> {
     }
 
     fn own_copy(&self, to: u64, from: u64, thread: u64) -> bool {
-        let Some((space, _)) = self.thread(thread) else {
+        let Some((space, known)) = self.thread(thread) else {
             return false;
         };
-        self.own_copy_for(to, from, space)
+        self.copy_for_thread(to, from, space, &known)
     }
 
     fn own_copy_for(&self, to: u64, from: u64, space: u64) -> bool {
@@ -3420,6 +3482,8 @@ impl<H: Host> Spaces for Guests<H> {
             );
             self.bring_pages(owners, &pages, None);
         }
+        #[cfg(feature = "settle-dump")]
+        eprint!("{}", self.bursts.over(space));
         // The process ends when the last hold on it goes: its threads' and this one. That is
         // after the others can go on.
         let gone = {

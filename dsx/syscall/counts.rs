@@ -254,6 +254,10 @@ impl Kept {
         add(&self.works[work as usize], more);
     }
 
+    pub(super) fn work(&self, work: Work) -> u64 {
+        self.works[work as usize].load(Ordering::Relaxed)
+    }
+
     pub(super) fn read(&self) -> Counts {
         let word = |of: &AtomicU64| of.load(Ordering::Relaxed);
         let half = |of: &AtomicU32| u64::from(of.load(Ordering::Relaxed));

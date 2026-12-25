@@ -151,6 +151,14 @@ impl Controls {
         }
     }
 
+    /// How often the process, by any of its threads, went through its queue of changes, how many
+    /// there were, and how long it took in nanoseconds.
+    #[cfg(feature = "settle-dump")]
+    pub fn passes(&self) -> [u64; 3] {
+        use dsx_syscall::channel::counts::Work;
+        [Work::Passes, Work::Changes, Work::Applied].map(|work| self.channel.work(work))
+    }
+
     /// Whether the process may still be asked.
     pub fn is_there(&self) -> bool {
         !self.channel.closed()

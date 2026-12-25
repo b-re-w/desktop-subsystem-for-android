@@ -9,7 +9,8 @@ use dsx_syscall::channel::counts::{Counts, Sum, Work, KINDS};
 use std::collections::BTreeMap;
 use std::fmt::Write;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
-use std::time::Instant;
+use std::sync::{Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 /// A thread of which less is to be said than this is only counted.
 const LITTLE: u64 = 1_000_000;
@@ -236,6 +237,139 @@ impl Drop for Reaching<'_> {
     }
 }
 
+/// How a page came to be a copy of another in a process's own memory, for [`Bursts`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Copied {
+    /// Of a page of the same process: what a collector of garbage does.
+    Own,
+    /// Of a page of the kernel's or of another process.
+    Other,
+    /// The kernel had filled the page itself, and it moved there.
+    MovedIn,
+    /// The host did not, and the kernel copied.
+    Not,
+}
+
+/// Copies of a process that come with less than this between them are one burst.
+const QUIET: Duration = Duration::from_millis(200);
+/// A burst with fewer pages than this is no collection, and is not said.
+const FEW: u64 = 64;
+
+/// The pages copied for one process, one after another.
+struct Burst {
+    host: u32,
+    /// The guest's thread that began, 0 where it never asked for its number.
+    thread: u64,
+    began: Instant,
+    last: Instant,
+    /// By [`Copied`].
+    pages: [u64; 4],
+    took: Duration,
+    /// Pages that came out of the process's memory into the kernel's meanwhile.
+    brought: u64,
+    /// What the process had gone through of its changes at the first copy, and at the last.
+    passes: [[u64; 3]; 2],
+}
+
+/// What each process copies at the moment, by its space. A collection of garbage moves what it keeps
+/// page after page, so a burst is one, and a line says what it cost once it is over: when a copy
+/// comes after a pause, when the process ends, or when somebody asks.
+#[derive(Default)]
+pub struct Bursts(Mutex<BTreeMap<u64, Burst>>);
+
+impl Bursts {
+    fn held(&self) -> MutexGuard<'_, BTreeMap<u64, Burst>> {
+        self.0.lock().unwrap_or_else(|held| held.into_inner())
+    }
+
+    /// A page was copied for `space`, `how` and in `took` of the kernel's time. `passes` is what
+    /// its process had gone through of its changes by now, and `who` the host's number of it and
+    /// the guest's of the thread. Returns the lines about the bursts that are over.
+    pub fn copied(
+        &self,
+        space: u64,
+        how: Copied,
+        took: Duration,
+        passes: [u64; 3],
+        who: impl FnOnce() -> (u32, u64),
+    ) -> String {
+        let now = Instant::now();
+        let mut held = self.held();
+        let mut said = String::new();
+        let goes_on = |burst: &Burst| now.saturating_duration_since(burst.last) < QUIET;
+        if !held.get(&space).is_some_and(goes_on) {
+            held.retain(|_, burst| {
+                let stays = goes_on(burst);
+                if !stays {
+                    said += &burst.say(now);
+                }
+                stays
+            });
+        }
+        let burst = held.entry(space).or_insert_with(|| {
+            let (host, thread) = who();
+            Burst {
+                host,
+                thread,
+                began: now,
+                last: now,
+                pages: [0; 4],
+                took: Duration::ZERO,
+                brought: 0,
+                passes: [passes; 2],
+            }
+        });
+        burst.last = now;
+        burst.pages[how as usize] += 1;
+        burst.took += took;
+        burst.passes[1] = passes;
+        said
+    }
+
+    /// A page comes out of the memory of the process of `space`.
+    pub fn brought(&self, space: u64) {
+        if let Some(burst) = self.held().get_mut(&space) {
+            burst.brought += 1;
+        }
+    }
+
+    /// The process of `space` ends.
+    pub fn over(&self, space: u64) -> String {
+        let gone = self.held().remove(&space);
+        gone.map_or_else(String::new, |burst| burst.say(Instant::now()))
+    }
+
+    /// Every burst until now.
+    pub fn say(&self) -> String {
+        let now = Instant::now();
+        let all = std::mem::take(&mut *self.held());
+        all.values().map(|burst| burst.say(now)).collect()
+    }
+}
+
+impl Burst {
+    fn say(&self, now: Instant) -> String {
+        if self.pages.iter().sum::<u64>() < FEW {
+            return String::new();
+        }
+        let [own, other, moved, not] = self.pages;
+        let [passes, changes, applied] =
+            [0, 1, 2].map(|at| self.passes[1][at].wrapping_sub(self.passes[0][at]));
+        format!(
+            "spent: pages copied for thread {} (host {}): {own} of its own, {other} of others, \
+             {moved} moved in, {not} by the kernel, in {} us, and {} brought out, over {} ms until \
+             {} ms ago; the process applied {changes} changes in {passes} passes in {} us\n",
+            self.thread,
+            self.host,
+            self.took.as_micros(),
+            self.brought,
+            (self.last - self.began).as_millis(),
+            now.saturating_duration_since(self.last).as_millis(),
+            applied / 1000,
+        )
+    }
+}
+
 /// Sums as a line of text. Times are in microseconds.
 struct Told<'a>(&'a Counts);
 
@@ -336,7 +470,6 @@ mod tests {
     use super::*;
     use dsx_syscall::{Call, Channel, Request};
     use std::sync::Arc;
-    use std::time::Duration;
 
     fn call(number: u64) -> Call {
         Call {
@@ -383,6 +516,36 @@ mod tests {
         );
         assert!(!said.contains("copied"), "{said}");
         assert_eq!(reached.say(), "");
+    }
+
+    #[test]
+    fn nfr4_what_one_collection_copied_is_said_once_it_is_over() {
+        let bursts = Bursts::default();
+        let copied = |space, how, passes| {
+            let took = Duration::from_micros(3);
+            bursts.copied(space, how, took, passes, || (1234, 650))
+        };
+        for page in 0..FEW {
+            assert_eq!(copied(5, Copied::Own, [page, 2 * page, page * 1000]), "");
+        }
+        copied(5, Copied::Not, [FEW, 2 * FEW, FEW * 1000]);
+        copied(6, Copied::Other, [0; 3]);
+        bursts.brought(5);
+        bursts.brought(7);
+        std::thread::sleep(QUIET);
+        let said = copied(7, Copied::Own, [0; 3]);
+        assert!(
+            said.contains("for thread 650 (host 1234): 64 of its own, 0 of others,"),
+            "{said}"
+        );
+        assert!(said.contains(" 1 by the kernel, in 195 us, and 1 brought out"));
+        assert!(
+            said.contains("applied 128 changes in 64 passes in 64 us"),
+            "{said}"
+        );
+        assert_eq!(said.lines().count(), 1, "a few pages are no collection");
+        assert_eq!(bursts.say(), "");
+        assert_eq!(bursts.over(5), "");
     }
 
     fn names() -> BTreeMap<u64, (u32, String)> {

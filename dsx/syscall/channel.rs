@@ -1254,6 +1254,12 @@ impl Channel {
         self.slot().counts.did(work, more);
     }
 
+    /// How much of `work` the thread did until now, from either end.
+    #[cfg(feature = "counts")]
+    pub fn work(&self, work: counts::Work) -> u64 {
+        self.slot().counts.work(work)
+    }
+
     /// Where the thread's time went until now, from either end.
     #[cfg(feature = "counts")]
     pub fn counts(&self) -> counts::Counts {
