@@ -55,7 +55,7 @@ service dsa_data_itable /vendor/bin/dsa-channeld --data-itable
 
 # post-fs comes before late-fs, where /data (latemount) is mounted; init waits for each step.
 # The helper changes only a file system that was unmounted cleanly. A stop of Android leaves one
-# (init unmounts /data before the VM powers off), but a VM that crashed, or that the host ended
+# (init unmounts /data before the kernel powers off), but a kernel that crashed, or that the host ended
 # because it would not stop, or lost with the host's power, does not: /data's superblock keeps
 # the journal's needs_recovery flag. So the journal is replayed first, by Android's own e2fsck
 # in the platform's fsck domain: -E journal_only replays it, clears the flag and exits without a

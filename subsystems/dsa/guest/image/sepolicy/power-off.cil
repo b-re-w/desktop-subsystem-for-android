@@ -1,5 +1,5 @@
 ; Desktop Subsystem for Android (DSA)
-; The program the kernel runs when it is asked to power the VM off (dsa-power-off.rc): Android's
+; The program the kernel runs when it is asked to power off (dsa-power-off.rc): Android's
 ; own toolbox, as "setprop sys.powerctl shutdown". The kernel starts it from a thread of its own,
 ; and it moves into this domain, which can do that and nothing else.
 

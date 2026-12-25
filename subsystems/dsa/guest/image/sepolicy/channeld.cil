@@ -92,7 +92,7 @@
 (allow dsa_channeld dsa_boot_prop (file (read open getattr map)))
 
 ; Stopping Android: when the host stops it and the agent cannot have Android shut down, the daemon
-; has init power the VM off, by setting sys.powerctl. Android lets a vendor domain set this one of
+; has init power Android off, by setting sys.powerctl. Android lets a vendor domain set this one of
 ; its own properties.
 (allow dsa_channeld powerctl_prop (property_service (set)))
 (allow dsa_channeld powerctl_prop (file (read open getattr map)))
@@ -136,7 +136,7 @@
 ;
 ; The agent's memory report lists the processes with the largest PSS, and the daemon fills in
 ; how much of each is the system disk mapped in place (DAX), from /proc/<pid>/smaps and its own
-; /proc/self/mountinfo: those pages are the host's file cache, not the VM's memory. The list is
+; /proc/self/mountinfo: those pages are the host's file cache, not Android's own memory. The list is
 ; apps (appdomain, above) and system_server, whose smaps the kernel checks as a read of its
 ; address space (the file read here, and sys_ptrace above). Reads only.
 (allow dsa_channeld system_server (dir (search getattr)))
@@ -307,9 +307,8 @@
 ; Each slab cache's reclaim_account under /sys/kernel/slab, so the report can say which caches
 ; make up SUnreclaim. A merged cache's name there is a link to the directory its group shares.
 (allow dsa_memory_report sysfs (lnk_file (read getattr)))
-; Each persistent memory disk's read-only flag (/sys/block/pmem<n>/ro). On a Hyper-V host the
-; disks are on the NFIT bus, plain sysfs; on a Linux or macOS host they are virtio-pmem, whose
-; folders the vendor's file_contexts may label sysfs_devices_block ("virtio[0-9]+/ndbus[0-9]+").
+; Each persistent memory disk's read-only flag (/sys/block/pmem<n>/ro),
+; whose folders the vendor's file_contexts may label sysfs_devices_block.
 (allow dsa_memory_report sysfs_devices_block (dir (search)))
 (allow dsa_memory_report sysfs_devices_block (file (read open getattr)))
 ; /proc/<pid>/io of every process, for what the processes that read and wrote the most did. The

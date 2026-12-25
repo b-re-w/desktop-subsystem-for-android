@@ -254,12 +254,12 @@ jobs:
         id: graphics-fetch
         run: bash subsystems/dsa/graphics/fetch.sh .scratch/gfxstream
 
-      - name: Build the guest Hyper-V graphics transport
+      - name: Build the guest graphics transport
         id: graphics
         if: ${{ !cancelled() && steps.graphics-fetch.outcome == 'success' }}
         run: bash subsystems/dsa/graphics/build.sh .scratch .scratch/build
 
-      - name: Verify ELF architecture and exported Hyper-V symbols
+      - name: Verify ELF architecture and the transport's exported symbols
         id: graphics-verify
         if: ${{ !cancelled() && steps.graphics.outcome == 'success' }}
         run: |
@@ -787,8 +787,8 @@ jobs:
       - name: Fetch the pinned inputs
         run: subsystems/dsa/guest/image/fetch.sh ${{ matrix.android }} ${{ matrix.arch }}
 
-      # The HCS image has no virtio GPU. Keep the exact Cuttlefish graphics payload in
-      # the log while replacing its minigbm path with the Hyper-V gfxstream transport.
+      # The image has no virtio GPU. Keep the exact Cuttlefish graphics payload in
+      # the log while replacing its minigbm path with DSA's gfxstream transport.
       - name: List the guest graphics payload
         run: |
           unzip -l .scratch/aosp-inputs/*/*target_files*.zip | \

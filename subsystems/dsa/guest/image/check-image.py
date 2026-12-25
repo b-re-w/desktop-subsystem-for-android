@@ -97,7 +97,7 @@ for name, expected in manifest["files"].items():
 with zipfile.ZipFile(image / "signed-target_files.zip") as z:
     names = z.namelist()
     # Mount tables, init scripts and shell scripts find disks by partition name or UUID; a
-    # kernel disk name (sda) points at whichever disk Hyper-V's SCSI controller probed first.
+    # kernel disk name (sda) points at whichever disk the kernel found first.
     for name in names:
         base = name.rsplit("/", 1)[-1]
         if base.startswith("fstab.") or base.endswith((".rc", ".sh", ".prop")):
@@ -197,8 +197,8 @@ with zipfile.ZipFile(image / "signed-target_files.zip") as z:
             ).hex()
             if f'signature="{cert}"' not in mac_permissions:
                 problems.append(f"plat_mac_permissions.xml does not name our {role} certificate")
-    # lmkd attaches its memory event programs to tracepoints when boot completes, and on
-    # Hyper-V that waits behind every tracefs write made at the same time. Wi-Fi's trace
+    # lmkd attaches its memory event programs to tracepoints when boot completes, and
+    # that waits behind every tracefs write made at the same time. Wi-Fi's trace
     # instance setup made enough of them to hold lmkd's main loop past its watchdog, which
     # then killed the app just opened.
     if "SYSTEM/etc/init/wifi.rc" in names and re.search(
@@ -303,7 +303,7 @@ with zipfile.ZipFile(image / "signed-target_files.zip") as z:
     # throws them away and the framework and the apps run interpreted.
     problems += make_image.boot_image_problems(z)
     if "VENDOR/etc/fstab.dsa" not in names:
-        problems.append("the Hyper-V mount table is missing")
+        problems.append("the mount table fstab.dsa is missing")
     problems += make_image.direct_mapped_problems(names, z.read, manifest.get("direct_mapped"))
     if "SYSTEM/etc/selinux/plat_sepolicy.cil" not in names:
         problems.append("plat_sepolicy.cil is missing from the image")
@@ -861,7 +861,7 @@ else:
     if "androidboot.boot_part_uuid=" not in manifest["kernel_cmdline"]:
         problems.append("the kernel command line does not name the disk")
 if f"blkdevparts={make_image.SYSTEM_DISK_GUID}:" not in manifest["kernel_cmdline"]:
-    problems.append("the kernel command line does not restore Hyper-V GPT partition names on the "
+    problems.append("the kernel command line does not name the partitions of the "
                     f"system disk by its GUID {make_image.SYSTEM_DISK_GUID}")
 for reference in make_image.kernel_disk_names(manifest["kernel_cmdline"]):
     problems.append(f"the kernel command line names a disk by its probe order ({reference}), "

@@ -191,7 +191,7 @@ The guest Vulkan driver does the same in the other processes that sample such a 
 
 The display's size and density come from the kernel command line. `make-image.py` writes
 these defaults into `image.json`, and the host replaces the width and height with a square as
-long as the user's longest monitor, in guest pixels, when it starts the VM, and the density with the density of
+long as the user's longest monitor, in guest pixels, when it starts Android, and the density with the density of
 a window on the user's main monitor (196 at a scale of 150%). SurfaceFlinger, and so every
 app, starts at that same density (`androidboot.lcd_density`, which the host sets beside it):
 

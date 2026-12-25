@@ -9,7 +9,7 @@ It takes the pinned target_files, otatools and dexpreopt_tools (fetch.sh downloa
 2. switches the build to user (not debuggable), with adbd stopped until the user turns
    developer mode on (ADB_PROPS);
 3. drops the published kernel modules (they belong to Google's kernel, and DSA's own, which
-   the program carries, has its drivers built in) and installs the Hyper-V mount table;
+   the program carries, has its drivers built in) and installs DSA's mount tables;
    with --channeld and --agent, it adds the control channel daemon and the agent, the
    platform app that reports each app task to the host; with --default-apps, it adds the
    default apps apps/ builds (a clock, a gallery, a camera, a music player, a calculator, a
@@ -157,7 +157,7 @@ UNNEEDED_APPS = [
 
 REMOVED_APPS = SHELL_APPS + UNNEEDED_APPS
 
-# Vendor HALs whose devices a Hyper-V VM does not have: oemlock, UWB and Bluetooth talk to
+# Vendor HALs whose devices the guest does not have: oemlock, UWB and Bluetooth talk to
 # the host over Cuttlefish's virtio consoles, and Thread needs a radio. They abort in a loop,
 # and system_server waits for the oemlock HAL, which their APEXes declare, forever. Cuttlefish's
 # Bluetooth HAL reaches a controller emulator on Cuttlefish's host; DSA's (BLUETOOTH_FILES)
@@ -171,7 +171,7 @@ REMOVED_APEXES = [
     "com.google.cf.nfc",
     "com.google.cf.rild",
     # The lights (com.google.cf.light): a phone's notification light, which Cuttlefish shows on its
-    # host over vsock. The HAL aborts without it.
+    # own host. The HAL aborts without it.
     "com.google.cf.light",
 ] + [
     # Cuttlefish's example HALs for devices a desktop VM does not have. Each ran as a process
@@ -249,7 +249,7 @@ SETTINGS_CONTROLLERS_WITHOUT_BLUETOOTH = {
     # The previously connected devices list on Connected devices. It counts as available
     # without Bluetooth, because the dock updater it also drives is always there, and its
     # SavedBluetoothDeviceUpdater asks the null default adapter isEnabled() as soon as the
-    # screen is shown. It lists saved Bluetooth devices (and docks, which a VM has none of).
+    # screen is shown. It lists saved Bluetooth devices (and docks, which the guest has none of).
     "res/xml/connected_devices.xml": [
         "com.android.settings.connecteddevice.PreviouslyConnectedDevicePreferenceController",
     ],
@@ -532,7 +532,7 @@ EDITED_JARS = [SERVICES_JAR]
 # compiled with speed, which compiles all of what speed-profile compiles.
 SERVICES_PROFILE_INPUT = "services_profile"
 
-# Cuttlefish's logger writes to a virtio console Hyper-V does not have, so it exits as soon as
+# Cuttlefish's logger writes to a virtio console DSA does not have, so it exits as soon as
 # it starts. init starts it again every five seconds, and each exit runs flags_health_check.
 # Nothing takes its place: Android's log stays in logd's memory, and the control daemon sends
 # it to the host only while someone reads it (`dsa logcat`).
@@ -555,8 +555,8 @@ REMOVED_SYSTEM_FILES = ["SYSTEM/etc/init/update_engine.rc", "SYSTEM/bin/update_e
 SUPER_UUID = "6b1ad5ad-0d5a-4dd3-9a6b-5a0a1d5a5a17"
 MISC_UUID = "811d3bbb-a7ff-437a-857f-f54af996b190"
 # The system disk's own GPT GUID. The kernel command line names the system disk by it, not by
-# its kernel name (sda, sdb): a disk's kernel name follows the order Hyper-V's SCSI controller
-# probes the disks in, which changes when the host attaches another disk.
+# its kernel name (sda, sdb): a disk's kernel name follows the order the kernel finds
+# the disks in, which changes with another disk.
 SYSTEM_DISK_GUID = "d5a0d15c-5157-4e6d-8d5a-0000000005d5"
 DISK_SIZE = 64 << 30
 SYSTEM_SMALL_PARTITIONS = [
@@ -566,7 +566,7 @@ SYSTEM_SMALL_PARTITIONS = [
     ("vbmeta_vendor_dlkm_a", 1 << 20),
     # Verified boot reads these: the top-level vbmeta chains to boot and init_boot and
     # holds the hash of vendor_boot, so without them first stage init cannot set up
-    # verity and does not mount /system. The VM boots DSA's kernel and initrd, not these.
+    # verity and does not mount /system. The host starts DSA's kernel and initrd, not these.
     # AVB finds the footer at the end of each partition, so these must match
     # the partition sizes used when sign_target_files_apks signs the images.
     ("boot_a", 64 << 20),
@@ -575,7 +575,7 @@ SYSTEM_SMALL_PARTITIONS = [
 ]
 SMALL_PARTITIONS = SYSTEM_SMALL_PARTITIONS
 
-# The user's data disk, the one the VM can write. misc is here and not on the read-only
+# The user's data disk, the one Android can write. misc is here and not on the read-only
 # system disk because the boot control HAL writes the boot state into it, and aborts when
 # it cannot.
 DATA_PARTITIONS = [
@@ -758,8 +758,8 @@ def preload_count(text):
     return sum(1 for line in text.splitlines() if line.strip() and not line.lstrip().startswith("#"))
 
 # Isolated compilation recompiles the system server's and the boot image's code inside a
-# protected VM of Android's own virtualization framework, which needs KVM in the guest. A
-# Hyper-V guest has none, so the service system_server starts for it, and the daily job it
+# protected VM of Android's own virtualization framework, which needs KVM in the guest. The
+# guest has none, so the service system_server starts for it, and the daily job it
 # schedules to start composd and the VM manager, could never complete. Without the property,
 # system_server does not start the service; on-device compilation by odrefresh, which needs no
 # VM, is unchanged.
@@ -1024,11 +1024,11 @@ def materialize_backup_gpt(path):
 
 
 def command_line_partitions(partitions, uuids=None):
-    """Returns the Hyper-V SCSI layout that restores GPT names in early Android init.
+    """Returns the system disk's partitions, with their names, as a word of the command line.
 
-    Hyper-V's virtual SCSI controller exposes the GPT partition devices but omits their
-    PARTNAME uevent property. The kernel's command-line partition parser supplies those
-    names before first-stage init starts. Every range comes from the GPT we just wrote, so
+    The kernel's command-line partition parser gives the partition devices the names (PARTNAME)
+    first-stage init looks them up by, before it starts. A host puts words of its own in place of
+    these for the kernel it runs. Every range comes from the GPT we just wrote, so
     an AOSP super image changing size does not change the mapping by assumption. The disk is
     named by its GPT GUID, which DSA's kernel reads from the disk, so the names land on the
     system disk whichever kernel name it gets.
@@ -1053,7 +1053,7 @@ def kernel_disk_names(text):
 def without_kernel_disk_entries(text):
     """Returns a mount table without the entries that name a disk by its kernel name. The
     build's own fstab.cf.* tables mount a Cuttlefish disk by probe order (/dev/block/vdc1);
-    the VM has no such disk, and on Hyper-V that name could reach another one."""
+    the guest has no such disk, and that name could reach another one."""
     return "".join(line for line in text.splitlines(keepends=True)
                    if not kernel_disk_names(line))
 
@@ -3698,7 +3698,7 @@ def key_attestation_problems(names, read):
 
 # Wi-Fi's init script makes a kernel trace instance when boot completes, for WifiService to
 # record connection attempts into. Its wlan0 is a virt_wifi link with nothing to trace for a
-# desktop user, and on Hyper-V each of its tracefs writes takes up to two seconds of kernel time. At
+# desktop user, and each of its tracefs writes took up to two seconds of kernel time. At
 # the same moment lmkd attaches its BPF memory event programs to tracepoints, which waits
 # behind those writes, inside the two seconds its watchdog gives its main loop. When the
 # watchdog fires it kills the process lmkd last saw with the highest oom_score_adj, and lmkd
@@ -4132,7 +4132,7 @@ CUTTLEFISH_GNSS_FOLDERS = [
 ]
 # DSA's Bluetooth HAL (subsystems/dsa/guest/bluetooth), a virtual controller that lends the host's
 # Bluetooth to Android's stack, in the place of Cuttlefish's (com.google.cf.bt, removed with the
-# other HALs a VM has no device for). It runs in the vendor Bluetooth HAL domain as a lazy
+# other HALs the guest has no device for). It runs in the vendor Bluetooth HAL domain as a lazy
 # service, started only while the adapter is on; bluetooth.cil lets it reach dsa-channeld. With
 # it the image declares the Bluetooth features again (BLUETOOTH_FEATURES), and Settings keeps
 # the screens it can only show with Bluetooth (edit_settings_apk).
@@ -4334,7 +4334,7 @@ TRACE_RC = "SYSTEM/etc/init/dsa-trace.rc"
 # a panic. A system script, because only init itself may write the kernel's printk levels.
 CONSOLE_RC = "SYSTEM/etc/init/dsa-console.rc"
 SU_GUARD_RC = "SYSTEM/etc/init/dsa-su-guard.rc"
-# Has the kernel shut Android down when it is asked to power the VM off. A system script, because
+# Has the kernel shut Android down when it is asked to power off. A system script, because
 # only init itself may write what the kernel runs.
 POWER_OFF_RC = "SYSTEM/etc/init/dsa-power-off.rc"
 # Writes the user's adb public key, which the host passes at each boot, into a file of its own
@@ -5645,7 +5645,7 @@ SU_SOCKET_CONTEXTS = [
     (r"/dev/socket/dsa_su ", r"/dev/socket/dsa_su u:object_r:dsa_su_socket:s0"),
     (r"/dev/socket/dsa_su_relay ", r"/dev/socket/dsa_su_relay u:object_r:dsa_su_relay_socket:s0"),
 ]
-# Features the VM lacks; SystemConfig drops them wherever else they are declared.
+# Features the guest lacks; SystemConfig drops them wherever else they are declared.
 UNAVAILABLE_FEATURES = "VENDOR/etc/permissions/dsa-unavailable-features.xml"
 # The PC feature (android.hardware.type.pc), declared only when the user's device identity says
 # the device is a PC. SystemConfig reads vendor/etc/permissions/sku_<sku> when the boot sets
@@ -6817,7 +6817,7 @@ def update_vendor_file_contexts(fc_text, channeld=False, hwcomposer=False, power
     opens the DRM cards to every graphics client.
 
     Cuttlefish keeps its cards (graphics_device) to the composer and has clients map
-    buffers through virtio-gpu's render node. Under Hyper-V, minigbm's mapper, which runs
+    buffers through virtio-gpu's render node. In DSA minigbm's mapper, which runs
     in every process that maps a graphics buffer, opens the vkms card instead, so the cards
     get the label clients may open. The lines are rewritten in place: a second
     specification for the same path would conflict.
@@ -7546,7 +7546,7 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
            sensors=None, camera=None, arm_translation=None, framework=None, overlays=None, su_client=None,
            arch=None, uncompressed_erofs=False, default_apps_payloads=None):
     """Copies target_files, removing the shell apps and the published kernel modules,
-    switching to a user build and adding the Hyper-V mount table, the control channel
+    switching to a user build and adding DSA's mount tables, the control channel
     daemon when `channeld` names one, the agent when `agent` names its APK, DSA's
     composer in place of Cuttlefish's when `hwcomposer` names one, the framework overlay
     when `framework_overlay` names its APK, the Settings overlay when `settings_overlay`
@@ -10674,7 +10674,7 @@ def kernel_cmdline(partition_cmdline, hwcomposer=False, arch=DEFAULT_ARCH, camer
     else:
         composer = [
             # Cuttlefish's composer needs a virtio-gpu card or a goldfish display, and
-            # Hyper-V has neither. Without DSA's composer it runs with no display device
+            # the guest has neither. Without DSA's composer it runs with no display device
             # and composes nothing.
             "androidboot.hardware.hwcomposer.mode=noop",
             "androidboot.hardware.hwcomposer.display_finder_mode=noop",

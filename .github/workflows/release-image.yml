@@ -417,12 +417,12 @@ jobs:
         id: graphics-fetch
         run: bash subsystems/dsa/graphics/fetch.sh .scratch/gfxstream
 
-      - name: Build the guest Hyper-V graphics transport
+      - name: Build the guest graphics transport
         id: graphics
         if: ${{ !cancelled() && steps.graphics-fetch.outcome == 'success' }}
         run: bash subsystems/dsa/graphics/build.sh .scratch .scratch/build
 
-      - name: Verify ELF architecture and exported Hyper-V symbols
+      - name: Verify ELF architecture and the transport's exported symbols
         id: graphics-verify
         if: ${{ !cancelled() && steps.graphics.outcome == 'success' }}
         run: |

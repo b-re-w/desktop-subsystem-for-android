@@ -1,6 +1,6 @@
 # guest/image
 
-Makes the Android image the VM boots, without building AOSP: it takes the build inputs
+Makes the Android image DSA boots, without building AOSP: it takes the build inputs
 Google CI publishes for the Cuttlefish x86_64 device, or for the 64-bit only arm64 one
 (`aosp_cf_arm64_only_phone`) for ARM64 Windows hosts, changes them for DSA and re-signs
 them with the project's keys. `make-image.py --arch arm64` makes the arm64 image; the
@@ -14,10 +14,10 @@ default is x86_64. The arm64 guest runs no 32-bit ARM code, because the target h
 | `pack-keys.sh`, `unpack-keys.sh` | Split the key set into repository secrets and put it back |
 | `make-image.py` | Changes, re-signs and lays out the image |
 | `check-image.py` | Checks a made image |
-| `fstab.dsa` | The guest's mount table on Hyper-V; `make-image.py` makes `fstab.dsa_dax` from it for the host's direct-mapped mode (the logical partitions with `dax=always` and without dm-verity) and `fstab.dsa_hosted` for a boot on the kernel process (the same, with no zram swap), and `--uncompressed-erofs` builds the read-only partitions uncompressed so that mode maps every file |
-| `dsa-power-off.rc` | Has the kernel shut Android down, /data unmounted, when the host asks it to power the VM off |
-| `dsa-console.rc` | Quiets the serial console once boot completes, so it carries only the kernel's early boot and a panic |
-| `unavailable-features.xml` | Hardware features the VM lacks, withdrawn from the system |
+| `fstab.dsa` | The mount table the others are made from: `make-image.py` makes `fstab.dsa_hosted`, the one a boot uses (the logical partitions with `dax=always` and without dm-verity, and no zram swap). `fstab.dsa_dax` is the same with the swap, and it and `fstab.dsa` itself are for versions of DSA that ran Android in a VM. `--uncompressed-erofs` builds the read-only partitions uncompressed, so every file is mapped |
+| `dsa-power-off.rc` | Has the kernel shut Android down, /data unmounted, when the host asks it to end |
+| `dsa-console.rc` | Quiets the kernel's console once boot completes, so it carries only the kernel's early boot and a panic |
+| `unavailable-features.xml` | Hardware features the guest lacks, withdrawn from the system |
 | `pc-feature.xml` | The PC feature, read only when the boot names the `pc` vendor SKU (the device identity says PC) |
 | `dsa-channeld.rc` | The service that runs the control channel daemon, and the trigger that drops the guest's caches when it asks |
 | `dsa-keymint-key.rc` | Makes the tmpfs folder for KeyMint's root key and starts the daemon's mode that fetches it from the host, on init |
@@ -71,7 +71,7 @@ aapt2 from the Android SDK's build-tools for the system screen overlays.
   (`MEMORY_PROPS` in `make-image.py`), and the zygote does not preload the classes of the
   features a desktop guest has no device for (`PRELOAD_DROPPED_PREFIXES`).
 - The oemlock, UWB, Bluetooth and Thread HAL APEXes are removed. Their devices
-  (Cuttlefish's virtio consoles, radios) do not exist on Hyper-V, they abort in a loop, and
+  (Cuttlefish's virtio consoles, radios) do not exist in DSA, they abort in a loop, and
   system_server waits for the oemlock HAL forever. Bluetooth comes back as a host HAL.
 - `unavailable-features.xml` withdraws the Bluetooth features, so system_server does not
   start a Bluetooth stack that has no controller to talk to, and the UWB feature, so nothing
@@ -362,7 +362,7 @@ aapt2 from the Android SDK's build-tools for the system screen overlays.
   the splits it has until it is installed again; whether a Play update replaces them is not
   checked yet.
 - The add-on images a user installs (the Google apps, an ARM translation package, Widevine) are on the
-  user's add-on disk, which the host builds, one per user, and attaches to the VM read only.
+  user's add-on disk, which the host builds, one per user, and gives Android read only.
   Its one partition, `dsa_addons`, is an erofs file system holding each image as a plain,
   uncompressed file (`gapps.img`, `arm-translation.img`, `widevine.img`). While the host attaches it, it puts
   `androidboot.dsa.addon_disk=on` in the bootconfig, and `dsa-addons.rc` mounts the partition
@@ -392,7 +392,7 @@ aapt2 from the Android SDK's build-tools for the system screen overlays.
   where the vendor policy does not declare the module's own types (`hal_drm_widevine`,
   `mediadrm_vendor_data_file`), `sepolicy/widevine-hal.cil` declares them, so the image carries
   the policy before anything is installed. `check-image.py` checks both.
-- Cuttlefish's `seriallogging.rc` is removed. Its logger writes to a virtio console Hyper-V
+- Cuttlefish's `seriallogging.rc` is removed. Its logger writes to a virtio console DSA
   does not have, and init would restart it every five seconds for as long as the guest runs.
 - `sepolicy/memory.cil` lets the audio HAL and the software codecs share memory through
   memfds. Refused, each falls back to an ashmem device the kernel does not have, and audio
@@ -405,9 +405,9 @@ aapt2 from the Android SDK's build-tools for the system screen overlays.
   (`make-image.py`'s `MEMFD_SHARING`), and the image workflow's boot check plays sound in an
   ordinary app with SELinux enforcing (`subsystems/dsa/guest/media-probe/`, run by
   `subsystems/dsa/host/platform/linux/tests/media.rs`).
-- `wifi.rc` no longer sets up its kernel trace instance when boot completes. The VM has no
-  Wi-Fi device to trace, and on Hyper-V those tracefs writes hold up lmkd's own tracepoint
-  setup past its two second watchdog, which then kills the app the user just opened.
+- `wifi.rc` no longer sets up its kernel trace instance when boot completes. The guest has no
+  Wi-Fi device to trace, and those tracefs writes held up lmkd's own tracepoint
+  setup past its two second watchdog, which then killed the app the user just opened.
 - The build becomes a user build (`ro.debuggable=0`). adbd is in it but stopped, and starts
   only while the user's developer mode is on (`dsa settings set developer-mode on`, or the
   settings app). dsa-channeld then sets `vendor.dsa.adb`, and `dsa-channeld.rc` starts or stops
@@ -486,21 +486,20 @@ aapt2 from the Android SDK's build-tools for the system screen overlays.
 - The published kernel modules are dropped. They belong to Google's kernel; DSA boots its
   own kernel with the drivers built in.
 - `fstab.dsa` replaces the mount table. Every partition is found by its name
-  (`/dev/block/by-name/...`), never by a kernel disk name such as `/dev/block/sda`. Hyper-V
-  names its SCSI disks in the order it probes them, and that order changes when the host
-  attaches another disk. The kernel command line names the system disk by the GUID written
+  (`/dev/block/by-name/...`), never by a kernel disk name such as `/dev/block/sda`. A
+  disk's kernel name follows the order the kernel finds the disks in, which changes with
+  another disk. The kernel command line names the system disk by the GUID written
   into its GPT (`blkdevparts=<disk GUID>:...`), and DSA's kernel reads that GUID from each
   disk, so the system disk's partition names land on it whichever kernel name it gets. The
   data disk's partitions get their names from its own GPT. `check-image.py` fails an image
   whose command line, mount tables or init scripts name a disk as `sda`.
 - Android's log (`logcat`) stays in logd's memory and is never written to a file or to the
-  serial console. The control daemon reads it only while the host asks (`dsa logcat`, the
+  kernel's console. The control daemon reads it only while the host asks (`dsa logcat`, the
   settings app's log view, `dsa logs collect`) and sends it by a device of its own, `/dev/host-log`.
-  Cuttlefish's logger, which writes to a virtio console Hyper-V does not have, is removed.
-  logd also keeps the kernel's log (`ro.logd.kernel`), and once boot completes the serial
-  console prints only emergencies (`dsa-console.rc`), because each byte written to the
-  emulated port traps out of the VM and takes time from vsync and input. The console keeps
-  the kernel's early boot and a panic, which the host keeps as the VM's console log.
+  Cuttlefish's logger, which writes to a virtio console DSA does not have, is removed.
+  logd also keeps the kernel's log (`ro.logd.kernel`), and once boot completes the kernel's
+  console prints only emergencies (`dsa-console.rc`), because each byte written to it
+  takes time from vsync and input. The console keeps the kernel's early boot and a panic, which the host keeps as the kernel's console log.
 - The image reports DSA's device identity instead of Cuttlefish's, in every partition's
   `build.prop` and in the generic ramdisk's: manufacturer `thisisthepy`, brand `DSA`, model
   `Desktop Subsystem for Android`, device and product name `dsa_x86_64` (`dsa_arm64` in an

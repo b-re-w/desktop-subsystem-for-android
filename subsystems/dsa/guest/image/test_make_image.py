@@ -433,7 +433,7 @@ class ImageLayoutTests(unittest.TestCase):
                 ("sysfs", "lnk_file"),
             ],
             # Each persistent memory disk's read-only flag, through its link in /sys/block: plain
-            # sysfs on Hyper-V, sysfs_devices_block for a virtio-pmem disk.
+            # plain sysfs, or sysfs_devices_block where the vendor's file_contexts say so.
             "/sys/block": [
                 ("sysfs", "dir"),
                 ("sysfs", "lnk_file"),
@@ -693,7 +693,7 @@ class ImageLayoutTests(unittest.TestCase):
         self.assertEqual(sizes["init_boot_a"], 8 << 20)
         self.assertEqual(sizes["vendor_boot_a"], 64 << 20)
 
-    def test_fr1_hyperv_partition_names_cover_the_gpt_ranges(self):
+    def test_fr1_the_partition_names_cover_the_gpt_ranges(self):
         layout = {
             "misc": (1 << 20, 1 << 20),
             "vbmeta_a": (66 << 20, 1 << 20),
@@ -706,7 +706,7 @@ class ImageLayoutTests(unittest.TestCase):
         )
 
     def test_fr1_the_system_disk_is_named_by_its_gpt_guid_not_its_probe_order(self):
-        # Hyper-V's SCSI controller probes disks in an order that changes when the host
+        # The kernel finds the disks in an order that changes when the host
         # attaches another (the pstore disk), so sda is not always the system disk.
         cmdline = make_image.command_line_partitions({"super": (1 << 20, 1 << 30)})
         self.assertTrue(cmdline.startswith(f"blkdevparts={make_image.SYSTEM_DISK_GUID}:"))
@@ -1242,12 +1242,12 @@ class ImageLayoutTests(unittest.TestCase):
 
     def test_pr3_composer_starts_without_a_display_device(self):
         # Cuttlefish's composer otherwise looks for a virtio-gpu DRM card or a goldfish
-        # display, finds neither under Hyper-V, and surfaceflinger aborts.
+        # display, finds neither, and surfaceflinger aborts.
         cmdline = make_image.kernel_cmdline(f"blkdevparts={make_image.SYSTEM_DISK_GUID}:1@0(misc)")
         self.assertIn("androidboot.hardware.hwcomposer.mode=noop", cmdline)
         self.assertIn("androidboot.hardware.hwcomposer.display_finder_mode=noop", cmdline)
 
-    def test_fr1_hals_whose_devices_hyperv_lacks_are_not_in_the_image(self):
+    def test_fr1_hals_whose_devices_the_guest_lacks_are_not_in_the_image(self):
         # The oemlock, UWB, Bluetooth and Thread HALs need Cuttlefish's virtio consoles or
         # radios and abort in a loop; system_server waits for the declared oemlock HAL forever.
         with tempfile.TemporaryDirectory() as tmp:
@@ -1484,7 +1484,7 @@ class ImageLayoutTests(unittest.TestCase):
     )
 
     def test_fr3_boot_completed_sets_up_no_wifi_trace_instance(self):
-        # On Hyper-V each write into tracefs takes up to two seconds, and lmkd attaches its
+        # Each write into tracefs took up to two seconds, and lmkd attaches its
         # memory event programs to tracepoints behind them when boot completes, past its
         # watchdog's two seconds; the watchdog then killed the app the user had just opened.
         rc = make_image.edit_wifi_rc(self.WIFI_RC)
@@ -3060,7 +3060,7 @@ class ImageLayoutTests(unittest.TestCase):
 
     def test_pr4_the_dsa_audio_module_serves_the_primary_output(self):
         # The image's audio service makes a module for each one its policy file lists, and
-        # makes the primary one (IModule/default) play nowhere on Hyper-V. With dsa-audio, the
+        # makes the primary one (IModule/default) play nowhere. With dsa-audio, the
         # primary module leaves that file, so the service keeps the remote submix and
         # Bluetooth modules and dsa-audio alone registers IModule/default.
         with tempfile.TemporaryDirectory() as tmp:
@@ -5605,7 +5605,7 @@ class BootLogTests(unittest.TestCase):
 
     def test_fr2_a_power_off_the_host_asks_the_kernel_for_shuts_android_down(self):
         # The kernel runs /sbin/poweroff by default, which Android does not have, and then turns
-        # the VM off with /data mounted. Only init itself may write what it runs (the platform's
+        # the kernel off with /data mounted. Only init itself may write what it runs (the platform's
         # usermodehelper files), so the script is the system's, and what it runs changes domain,
         # as the kernel may run nothing in its own.
         here = Path(__file__).parent
