@@ -4612,7 +4612,7 @@ impl Session {
             // The service takes the answer to a key press; Android has no part in it.
             TaskRequest::AnswerKeys { .. } => return Ok(()),
             // Android follows no window's place, so no window of its says one.
-            TaskRequest::WindowPlaced { .. } => return Ok(()),
+            TaskRequest::WindowPlaced { .. } | TaskRequest::ActiveWindow { .. } => return Ok(()),
         };
         let frame = dsa_protocol::encode(&control::Envelope { body: Some(body) });
         if let Some(package) = &launched {

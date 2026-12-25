@@ -785,11 +785,22 @@ fn l_fr4_the_place_of_a_window_that_says_it_reaches_the_guest() {
     ));
 }
 
-/// Android is told a task's size and nothing of where its window is, as in 1.0.0.
+/// Android is told a task's size and nothing of where its window is, nor which is the active
+/// one, as in 1.0.0.
 #[test]
 fn fr4_androids_windows_never_say_where_they_are() {
     const FOLLOWS: bool = crate::GUEST_MODEL.follows_windows;
     assert!(!std::hint::black_box(FOLLOWS));
+    let mut manager = with_window();
+    report(
+        &mut manager,
+        FromHost::Focus {
+            task_id: 7,
+            focused: true,
+        },
+    );
+    assert!(!(manager.platform().requests.iter())
+        .any(|request| matches!(request, TaskRequest::ActiveWindow { .. })));
 }
 
 /// Android takes characters and key events, and F11 is the window's, as in 1.0.0.

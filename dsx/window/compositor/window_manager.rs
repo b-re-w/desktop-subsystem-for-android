@@ -355,6 +355,8 @@ pub struct Manager<P: Platform> {
     focused: BTreeSet<i32>,
     /// The task window that was the active window last, while it is known.
     last_focused: Option<i32>,
+    /// The active window a guest that follows its windows was last told.
+    told_active: Option<i32>,
     /// The windows' refreshes, and the phase the guest's vsync was told.
     vsync: HostVsync,
     /// Whether a task window was the active window, as the platform was last told.
@@ -392,6 +394,7 @@ impl<P: Platform> Manager<P> {
             focused: BTreeSet::new(),
             vsync: HostVsync::new(),
             last_focused: None,
+            told_active: None,
             front: false,
             platform,
         }
@@ -886,6 +889,12 @@ impl<P: Platform> Manager<P> {
             .filter(|task_id| self.focused.contains(task_id))
             .and_then(|task_id| Some((task_id, self.hosts.host_of(task_id)?)));
         let keyboard_task = keyboard.as_ref().map(|(task_id, _)| *task_id);
+        if P::App::guest().follows_windows && self.told_active != keyboard_task {
+            self.told_active = keyboard_task;
+            self.request(vec![TaskRequest::ActiveWindow {
+                task_id: keyboard_task,
+            }]);
+        }
         let kept = self.focused.is_empty()
             && self
                 .last_focused

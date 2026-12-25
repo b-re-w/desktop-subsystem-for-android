@@ -387,6 +387,9 @@ pub enum TaskRequest {
         task_id: i32,
         place: crate::window_words::WindowPlace,
     },
+    /// The task whose window is the active one, for a guest that follows its windows; `None`
+    /// when none of them is.
+    ActiveWindow { task_id: Option<i32> },
 }
 
 impl TaskRequest {
@@ -550,6 +553,9 @@ impl TaskRequest {
             TaskRequest::WindowPlaced { task_id, place } => {
                 format!("follow task {task_id}'s window: {place:?}")
             }
+            TaskRequest::ActiveWindow { task_id } => {
+                format!("follow the active window: {task_id:?}")
+            }
         }
     }
 }
@@ -610,6 +616,7 @@ pub fn coalesce(requests: Vec<TaskRequest>) -> Vec<TaskRequest> {
                     TaskRequest::WindowPlaced { task_id: a, .. },
                     TaskRequest::WindowPlaced { task_id: b, .. },
                 ) => a == b,
+                (TaskRequest::ActiveWindow { .. }, TaskRequest::ActiveWindow { .. }) => true,
                 (TaskRequest::WindowsShown { .. }, TaskRequest::WindowsShown { .. }) => true,
                 (TaskRequest::TasksShown { .. }, TaskRequest::TasksShown { .. }) => true,
                 (TaskRequest::GraphicsWaits { .. }, TaskRequest::GraphicsWaits { .. }) => true,

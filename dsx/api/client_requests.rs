@@ -288,11 +288,13 @@ impl<S: Subsystem> Client<S> {
                 accepted,
             } => self.answer_pin_shortcut(*request_id, *accepted),
             // No subsystem of this API has a guest that follows its windows; the windows of one
-            // that has none never say where they are.
-            TaskRequest::WindowPlaced { .. } => Err(ClientError::Service {
-                code: types::ErrorCode::UnknownRequest,
-                detail: format!("{} does not follow its windows", S::GUEST_MODEL.name),
-            }),
+            // that has none never say where they are or which is active.
+            TaskRequest::WindowPlaced { .. } | TaskRequest::ActiveWindow { .. } => {
+                Err(ClientError::Service {
+                    code: types::ErrorCode::UnknownRequest,
+                    detail: format!("{} does not follow its windows", S::GUEST_MODEL.name),
+                })
+            }
         }
     }
 
