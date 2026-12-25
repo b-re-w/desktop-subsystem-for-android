@@ -10,6 +10,7 @@
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::RwLock;
 use std::time::{Duration, Instant};
 
 use dsx_files::folder::{Errno, Folders, DIRECT, FILE, READ, WRITE};
@@ -42,6 +43,23 @@ enum File {
     Cut,
     /// The other thread makes them a hole, whenever it gets there.
     ClearedByTheOther,
+    /// The file is cut before them, and has a hole elsewhere.
+    TailCut,
+    /// Nothing was there ever: each time they go into the next piece of a long hole.
+    New,
+    /// They are a hole, which is looked for, and a write that finds one waits until no other is
+    /// under way and has none begin beside it.
+    ClearedInTurn,
+}
+
+impl File {
+    fn at(self, round: u64) -> u64 {
+        match self {
+            File::TailCut => PIECE as u64,
+            File::New => (1 + round) * PIECE as u64,
+            _ => 0,
+        }
+    }
 }
 
 /// What the other thread does over and over.
@@ -72,6 +90,9 @@ impl Way {
             File::Cleared => "a file is cleared and written",
             File::Cut => "a file is cut to nothing and written",
             File::ClearedByTheOther => "a file is written, and the other thread clears it",
+            File::TailCut => "a file with a hole is cut and written where it ends",
+            File::New => "a file is written in a hole that never held anything",
+            File::ClearedInTurn => "a file is cleared, and written with no other write beside it,",
         };
         let other = match self.other {
             Other::Nothing => "alone",
@@ -87,7 +108,14 @@ impl Way {
 
 fn ways() -> Vec<Way> {
     let mut ways = Vec::new();
-    for file in [File::WrittenOver, File::Cleared, File::Cut] {
+    for file in [
+        File::WrittenOver,
+        File::Cleared,
+        File::Cut,
+        File::TailCut,
+        File::New,
+        File::ClearedInTurn,
+    ] {
         for (other, sparse) in [
             (Other::Nothing, false),
             (Other::Writes, false),
@@ -184,7 +212,15 @@ fn overlap(folders: &Folders, way: Way) -> Result<bool, Errno> {
         folders.resize(disk, JOURNAL + EMPTY)?;
         folders.clear(disk, JOURNAL, EMPTY)?;
     }
+    if matches!(way.file, File::TailCut | File::New) {
+        folders.clear(file, 0, PIECE as u64)?;
+    }
+    if way.file == File::New {
+        folders.resize(file, way.file.at(ROUNDS))?;
+    }
     let over = AtomicBool::new(false);
+    let in_turn = way.file == File::ClearedInTurn;
+    let turns = RwLock::new(());
     let mut calls = std::thread::scope(|scope| {
         let other = scope.spawn(|| -> Result<Vec<Calls>, Errno> {
             let mut writes = Calls::new("the other's writes");
@@ -193,7 +229,10 @@ fn overlap(folders: &Folders, way: Way) -> Result<bool, Errno> {
             let mut at = 0;
             while way.other != Other::Nothing && !over.load(Ordering::Relaxed) {
                 for _ in 0..WRITES {
-                    writes.time(|| folders.write(disk, at, &BYTES.0[..PAGE]))?;
+                    writes.time(|| {
+                        let _turn = in_turn.then(|| turns.read());
+                        folders.write(disk, at, &BYTES.0[..PAGE])
+                    })?;
                     at = (at + PAGE as u64) % JOURNAL;
                 }
                 if way.other != Other::Writes {
@@ -210,16 +249,29 @@ fn overlap(folders: &Folders, way: Way) -> Result<bool, Errno> {
         });
         let mut writes = Calls::new("the file's writes");
         let mut lets_go = Calls::new("what is before them");
+        let mut looks = Calls::new("the looks for its hole");
         let mut done = Ok(());
-        for _ in 0..ROUNDS {
+        for round in 0..ROUNDS {
+            let at = way.file.at(round);
             done = match way.file {
-                File::Cleared => lets_go
+                File::Cleared | File::ClearedInTurn => lets_go
                     .time(|| folders.clear(file, 0, PIECE as u64))
                     .map(drop),
-                File::Cut => lets_go.time(|| folders.resize(file, 0)),
-                File::WrittenOver | File::ClearedByTheOther => Ok(()),
+                File::Cut | File::TailCut => lets_go.time(|| folders.resize(file, at)),
+                File::WrittenOver | File::ClearedByTheOther | File::New => Ok(()),
             }
-            .and_then(|()| writes.time(|| folders.write(file, 0, &BYTES.0)).map(drop));
+            .and_then(|()| {
+                let hole = in_turn
+                    && !looks
+                        .time(|| folders.hole(file, at, PIECE as u64))?
+                        .is_empty();
+                writes
+                    .time(|| {
+                        let _turn = hole.then(|| turns.write());
+                        folders.write(file, at, &BYTES.0)
+                    })
+                    .map(drop)
+            });
             if done.is_err() {
                 break;
             }
@@ -227,7 +279,7 @@ fn overlap(folders: &Folders, way: Way) -> Result<bool, Errno> {
         over.store(true, Ordering::Relaxed);
         let others = other.join().expect("the other thread ends");
         done?;
-        let mut calls = vec![writes, lets_go];
+        let mut calls = vec![writes, lets_go, looks];
         calls.extend(others?);
         Ok::<_, Errno>(calls)
     })?;

@@ -16,7 +16,8 @@
  *    kept, or on their own before such files got 1 MiB more. The host's disk is not waited for: a number
  *    that a crash loses leaves that file its room until another has the number, as a crash does anyway.
  *  - A host file that was there is neither emptied nor cut while the checkpoint lasts (data.c), so
- *    what a removal lets go of is not copied.
+ *    what a removal lets go of is not copied. But one that was cut and is written again has its end
+ *    kept, and is cut then.
  *
  * dm-bow says when it begins and when what changed stays. The first change after the beginning has the
  * file `checkpoint` made, with a number nobody else has, and the ext4 told that number, in an
