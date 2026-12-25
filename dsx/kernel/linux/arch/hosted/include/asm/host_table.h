@@ -1120,6 +1120,14 @@ struct hosted_host {
 	 * may never answer. This does not wait for it. 0, or -ESRCH when the process is gone.
 	 */
 	long (*socket_adopt)(unsigned long thread, unsigned long process, unsigned long link);
+	/*
+	 * The process of `space`, which has no process on the host yet, goes by `name`, `length` bytes that
+	 * whoever made it gave. 0 when the host knows which program it runs such a process from, and
+	 * guest_open does so then. 1 while it asks for that: it sets HOSTED_IRQ_PROGRAM in the first
+	 * processor's word once it knows, and this is called again. A name the host has no program for is no
+	 * error: the process runs from the program every other one runs from.
+	 */
+	unsigned long (*space_program)(unsigned long space, const char *name, unsigned long length);
 };
 
 #endif
