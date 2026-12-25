@@ -91,14 +91,16 @@ pub fn check_signature(
     Ok(())
 }
 
-/// Whether `name` is safe as a single path component.
+/// Whether `name` is safe as a single path component. A Debian package of a development build
+/// has a `~` in its version; at the start of a name a shell reads one as a home folder.
 pub fn is_plain_name(name: &str) -> bool {
     !name.is_empty()
         && name != "."
         && name != ".."
+        && !name.starts_with('~')
         && name
             .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-' || b == b'_')
+            .all(|b| b.is_ascii_alphanumeric() || b".-_~".contains(&b))
 }
 
 /// Parses a trusted public key: 32 bytes in hexadecimal.
