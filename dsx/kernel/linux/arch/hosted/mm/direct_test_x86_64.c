@@ -14,6 +14,8 @@
 #include <linux/string.h>
 
 #include <asm/direct.h>
+#include <asm/door.h>
+#include <asm/host.h>
 
 #define AC	0x40000
 
@@ -59,7 +61,7 @@ static const char *wrong_ways(void)
 			return "a place to go on at has another";
 		before = end;
 	}
-	if (hosted_direct_ways_end - hosted_direct_ways != 4)
+	if (hosted_direct_ways_end - hosted_direct_ways != 5)
 		return "a function is not among the ways";
 	if (hosted_user_fixup(before) || hosted_user_fixup((unsigned long)wrong_ways))
 		return "code that uses no program's memory goes on elsewhere";
@@ -70,9 +72,11 @@ static const char *wrong_fixups(void)
 {
 	/* The copy's, and those of the word before and after it was changed. */
 	const struct hosted_direct_way *copy = &hosted_direct_ways[0], *word = &hosted_direct_ways[2];
+	const struct hosted_direct_way *ring = &hosted_direct_ways[4];
 	unsigned long left = (unsigned long)&copy->fixup + copy->fixup;
 	unsigned long not = (unsigned long)&word->fixup + word->fixup;
 	unsigned long done = (unsigned long)&word[1].fixup + word[1].fixup;
+	unsigned long unrung = (unsigned long)&ring->fixup + ring->fixup;
 	u32 old = 1;
 	bool open;
 
@@ -82,6 +86,8 @@ static const char *wrong_fixups(void)
 		return "a word that was not changed is said to be, or its memory stays open";
 	if (goes_on(done, 9, 0, &old, &open) != 1 || open || old != 9)
 		return "a word that was changed is not said to be, or its memory stays open";
+	if (goes_on(unrung, 9, 0, &old, &open) != 0)
+		return "a processor that was not rung is said to be";
 	return NULL;
 }
 
@@ -98,6 +104,8 @@ static const char *wrong_outside(void)
 		return "bytes were cleared outside";
 	if (hosted_direct_word(&word, &old, 4, true) || word != 3 || old != 3)
 		return "a word was changed outside";
+	if (hosted_ring(0) || hosted_inside_send(0, HOSTED_IRQ_RESCHEDULE))
+		return "a processor is rung outside";
 	return NULL;
 }
 

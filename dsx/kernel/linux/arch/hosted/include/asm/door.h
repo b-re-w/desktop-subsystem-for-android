@@ -98,6 +98,11 @@ bool hosted_went_outside(unsigned long irqs_on);
 /* In a compartment: goes on in the kernel's process, from here to the end of the call. */
 void hosted_go_outside(void);
 /*
+ * In a compartment: has `cpu`, which sleeps, take `interrupt`, with the program's process alone waking
+ * it. False when that cannot be done here, and the host is to be asked.
+ */
+bool hosted_inside_send(unsigned int cpu, unsigned long interrupt);
+/*
  * The code for a thread that was stopped in its program for an interrupt of its processor
  * (INTERRUPTED in the host's door_x86_64.rs). No page fault's error code has this bit.
  */
@@ -110,6 +115,7 @@ static inline void hosted_inside_begins(const struct hosted_host *host) { }
 static inline void hosted_door_open(void) { }
 static inline bool hosted_went_outside(unsigned long irqs_on) { return false; }
 static inline void hosted_go_outside(void) { }
+static inline bool hosted_inside_send(unsigned int cpu, unsigned long interrupt) { return false; }
 #endif
 
 #endif

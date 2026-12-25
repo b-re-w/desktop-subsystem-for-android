@@ -26,6 +26,7 @@
 #include <linux/time64.h>
 #include <linux/topology.h>
 
+#include <asm/door.h>
 #include <asm/host.h>
 #include <asm/processor.h>
 #include <asm/sections.h>
@@ -280,7 +281,8 @@ asmlinkage __visible void hosted_secondary_begin(void)
 
 static void hosted_send(unsigned int cpu, unsigned long interrupt)
 {
-	hosted_host->interrupt_send(cpu, interrupt);
+	if (!hosted_inside_send(cpu, interrupt))
+		hosted_host->interrupt_send(cpu, interrupt);
 }
 
 void arch_smp_send_reschedule(int cpu)

@@ -23,6 +23,8 @@ use dsx_syscall::door::{Door, OUTSIDE};
 use dsx_syscall::inside::{Kernel, Maps};
 use dsx_syscall::{Channel, Compartment, Exit, SyscallTrap, Thread};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use windows_sys::Win32::Foundation::HANDLE;
+use windows_sys::Win32::System::Threading::SetEvent;
 
 /// The words of the kernel's registers are this many bytes behind the one that says where the
 /// thread is.
@@ -146,6 +148,20 @@ impl Inside {
                 spent::touched(channel, Touch::Heard);
                 spent::touched(channel, Touch::There);
                 process.apply()?.tell(channel);
+                Ok(Next::RunsOn)
+            }
+            // The kernel's code has an interrupt for a processor of the kernel's that sleeps. The interrupt
+            // is in the kernel's memory, and all that is left to do is to wake the processor.
+            Exit::Rings { number } => {
+                let ring = usize::try_from(number)
+                    .ok()
+                    .and_then(|number| process.rings.get(number))
+                    .ok_or_else(|| format!("the kernel has no processor {number} to wake"))?;
+                // SAFETY: the handle of an event, which the kernel's process gave this one and nothing
+                // here closes.
+                if unsafe { SetEvent(*ring as HANDLE) } == 0 {
+                    return Err(std::io::Error::last_os_error().into());
+                }
                 Ok(Next::RunsOn)
             }
             // What a call took away, with no other thread of the process running: nobody is waited for,

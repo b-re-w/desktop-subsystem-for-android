@@ -102,6 +102,7 @@ pub(crate) fn request(thread: &Thread, exit: Exit) -> Result<Request, Box<dyn st
         | Exit::KernelMemory { .. }
         | Exit::KernelFault { .. }
         | Exit::KernelStopped
+        | Exit::Rings { .. }
         | Exit::Touched
         | Exit::Changed) => {
             return Err(format!("no kernel's code runs in this compartment: {exit:?}").into())

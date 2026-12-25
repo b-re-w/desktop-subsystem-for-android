@@ -4465,6 +4465,11 @@ fn run_from(
             return Err(StartError::Memory(why));
         }
     };
+    if let Some(rings) = time.shared().rings() {
+        if spaces.kernel_rings(&rings) {
+            time.shared().rung_inside();
+        }
+    }
     TIME.store(
         std::ptr::from_ref(time.shared()).cast_mut(),
         Ordering::Release,
@@ -4581,6 +4586,7 @@ fn run_from(
     spaces.on_ended(Box::new({
         let time = time.share();
         move || {
+            time.missed();
             if NO_ROOM.load(Ordering::Acquire) {
                 time.raise(0, IRQ_ROOM);
             }

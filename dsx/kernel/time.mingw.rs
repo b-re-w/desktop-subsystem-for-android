@@ -49,6 +49,51 @@ impl Drop for Owned {
     }
 }
 
+/// An event of this process's own that resets when a wait takes it, not set. A set made while nobody waits
+/// stays set for the next wait.
+fn event() -> io::Result<Owned> {
+    // SAFETY: an unnamed event with no attributes.
+    let event = unsafe { CreateEventW(std::ptr::null(), 0, 0, std::ptr::null()) };
+    match event.is_null() {
+        true => Err(io::Error::last_os_error()),
+        false => Ok(Owned(event)),
+    }
+}
+
+/// What one of the kernel's processors sleeps on while it has nothing to do: an event, which a guest
+/// process that has a handle of its own to it rings as well.
+pub(super) struct Ring(Owned);
+
+impl Ring {
+    pub(super) fn new() -> io::Result<Ring> {
+        event().map(Ring)
+    }
+
+    /// Wakes who sleeps on it, or has its next sleep end at once.
+    pub(super) fn ring(&self) {
+        // SAFETY: this value's own event.
+        unsafe { SetEvent(self.0 .0) };
+    }
+
+    /// The handle of the event in this process.
+    pub(super) fn number(&self) -> Option<usize> {
+        Some(self.0 .0 as usize)
+    }
+
+    /// Lets go of `held`, sleeps until [`Ring::ring`], and takes `lock` again. It may also return earlier.
+    pub(super) fn wait<'a, T>(
+        &self,
+        held: MutexGuard<'a, T>,
+        lock: &'a Mutex<T>,
+    ) -> MutexGuard<'a, T> {
+        drop(held);
+        // SAFETY: this value's own event.
+        let woke = unsafe { WaitForSingleObject(self.0 .0, INFINITE) };
+        debug_assert_ne!(woke, WAIT_FAILED, "the event is its own");
+        lock.lock().unwrap_or_else(|held| held.into_inner())
+    }
+}
+
 /// What the kernel's timer thread sleeps on until the first time a processor asked for, or
 /// until a processor asks for one before it.
 pub(super) struct Alarm {
@@ -63,14 +108,8 @@ pub(super) struct Alarm {
 
 impl Alarm {
     pub(super) fn new() -> io::Result<Alarm> {
-        // SAFETY: an unnamed event that resets when a wait takes it, not set.
-        let asked = unsafe { CreateEventW(std::ptr::null(), 0, 0, std::ptr::null()) };
-        if asked.is_null() {
-            return Err(io::Error::last_os_error());
-        }
-        let asked = Owned(asked);
         Ok(Alarm {
-            asked,
+            asked: event()?,
             timer: timer()?,
         })
     }

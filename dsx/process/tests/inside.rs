@@ -11,15 +11,18 @@ use dsx_kernel::spaces::{
 };
 use dsx_memory::{Access, Change, Pool, PAGE, VIEW};
 use dsx_process::guests::Guests;
-use dsx_process::kernel::{Asked, Guest};
+use dsx_process::kernel::{Asked, Guest, Waiting};
 use dsx_syscall::channel::LEFT_WORDS;
 use dsx_syscall::door::{OUTSIDE, REGISTERS_LEN};
 use dsx_syscall::x86_64::{FRAME_RFLAGS, FRAME_RIP};
 use dsx_syscall::{Compartment, Frame, Reply, Request};
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::Path;
 use std::sync::atomic::AtomicU64;
 use std::sync::{mpsc, Arc};
 use std::time::Duration;
+use windows_sys::Win32::Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT};
+use windows_sys::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 
 const HOST: &str = env!("CARGO_BIN_EXE_dsx-process-host");
 const CODE_AT: u64 = 0x40_0000;
@@ -444,6 +447,95 @@ fn x_fr33_a_page_that_was_queued_for_a_touch_comes_without_the_kernels_process()
     assert_eq!(word(page), 7);
     channel.reply(Reply::Exit(3));
     assert_eq!(guest.wait().unwrap().code(), Some(3));
+}
+
+/// The kernel's code in the compartment halts with the number of a processor that sleeps. The process
+/// wakes it and the code goes on: the kernel's process hears of neither.
+#[test]
+fn x_fr33_the_process_rings_a_processor_that_sleeps_and_its_call_goes_on() {
+    if !Compartment::available() {
+        eprintln!("skipped: this computer's hypervisor is off");
+        return;
+    }
+    // mov eax, 39; syscall; syscall
+    const PROGRAM: [u8; 9] = [0xB8, 0x27, 0, 0, 0, 0x0F, 0x05, 0x0F, 0x05];
+    // cmp qword [rdi + 120], 39 (the call's number); jne other; mov rbx, rdi; mov edi, 1; hlt;
+    // mov qword [rbx + 80], 1234 (the call's result); ret; other: ud2
+    const KERNEL: [u8; 27] = [
+        0x48, 0x83, 0x7F, 0x78, 0x27, 0x75, 0x12, 0x48, 0x89, 0xFB, 0xBF, 1, 0, 0, 0, 0xF4, 0x48,
+        0xC7, 0x43, 0x50, 0xD2, 0x04, 0, 0, 0xC3, 0x0F, 0x0B,
+    ];
+    let (text, code, data) = (2 * PAGE, VIEW, 3 * VIEW);
+    let pool = Arc::new(Pool::create(4 * VIEW).unwrap());
+    for at in [0, code, data] {
+        pool.commit(at, VIEW).unwrap();
+    }
+    pool.write(text, &PROGRAM).unwrap();
+    pool.write(code, &KERNEL).unwrap();
+    let base = pool.address(0) as u64;
+    let kernel = [base, pool.len(), code, code + PAGE, 0, 0, 0, 0, 0];
+    let events = [event(), event()];
+    let rings = events
+        .each_ref()
+        .map(|event| event.as_raw_handle() as usize);
+    let guest = Waiting::start(
+        None,
+        Path::new(HOST),
+        &pool,
+        &Asked::default(),
+        kernel,
+        &rings,
+        false,
+    )
+    .and_then(|waiting| waiting.begin(0, 2))
+    .unwrap();
+    let channel = guest.channel.clone();
+    assert!(matches!(channel.next(), Some(Request::Start { .. })));
+    assert!(guest.changes.push(Change::Map {
+        guest: CODE_AT,
+        pages: 1,
+        at: text,
+        access: Access::READ_EXECUTE,
+    }));
+    let stack = data + 0x2008;
+    channel.reply(Reply::Enter {
+        stack: base + stack,
+        door: base + data + 0x3000,
+        enter: base + code,
+    });
+    if !matches!(channel.next(), Some(Request::Done(1..))) {
+        eprintln!("skipped: this processor has too few addresses");
+        channel.reply(Reply::Exit(0));
+        return;
+    }
+    let mut frame: Frame = [0; dsx_syscall::channel::FRAME];
+    (frame[FRAME_RIP], frame[FRAME_RFLAGS]) = (CODE_AT, 2);
+    channel.reply(Reply::SetFrame(frame));
+    for from in [data, code] {
+        assert_eq!(channel.next(), Some(Request::Piece { from }));
+        give(&guest, &pool, from);
+        channel.reply(Reply::Resume);
+    }
+    // The second call, whose number is the first one's result, is the next that is heard of.
+    assert_eq!(channel.next(), Some(Request::Outside));
+    let mut number = [0; 8];
+    pool.read(stack - REGISTERS_LEN + 120, &mut number).unwrap();
+    assert_eq!(u64::from_le_bytes(number), 1234);
+    // SAFETY: the events are this test's own.
+    let rung = rings.map(|ring| unsafe { WaitForSingleObject(ring as _, 0) });
+    assert_eq!(rung, [WAIT_TIMEOUT, WAIT_OBJECT_0]);
+    channel.reply(Reply::Exit(3));
+    assert_eq!(guest.wait().unwrap().code(), Some(3));
+}
+
+/// An event that resets when a wait takes it, not set.
+fn event() -> OwnedHandle {
+    // SAFETY: an unnamed event with no attributes, whose handle is this function's own.
+    unsafe {
+        let event = CreateEventW(std::ptr::null(), 0, 0, std::ptr::null());
+        assert!(!event.is_null());
+        OwnedHandle::from_raw_handle(event as _)
+    }
 }
 
 /// The kernel frees a piece while its code runs in a compartment that has it, and makes a new one

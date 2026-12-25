@@ -1232,8 +1232,9 @@ struct hosted_host {
 	 * timer. The last thing it asked for, in either way, counts. Behind the processors' words are as many
 	 * again, where a processor writes before it asks, in either way, when the tick after that time is, or 0:
 	 * the host sleeps no longer than until then once the time found the processor's thread in a program. The
-	 * second word is how many counts a tick is. The words are pages of the kernel's memory that hold nothing
-	 * else.
+	 * second word is how many counts a tick is. Behind those are as many once more: a processor's is 1 while
+	 * it sleeps until an interrupt comes, and the program's process rings it (hosted_ring) once the
+	 * interrupt is in `pending`. The words are pages of the kernel's memory that hold nothing else.
 	 */
 	unsigned long *timer_asks;
 	/*

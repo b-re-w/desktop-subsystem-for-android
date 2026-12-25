@@ -30,6 +30,11 @@ bool hosted_direct_cmpxchg(unsigned long address, u32 *old, u32 new);
 unsigned long hosted_direct_copy(void *to, const void *from, unsigned long count, bool guarded);
 unsigned long hosted_direct_clear(void *to, unsigned long count, bool guarded);
 bool hosted_direct_word(u32 *word, u32 *old, u32 new, bool guarded);
+/*
+ * In a compartment: has the program's process wake processor `cpu`, which sleeps in the host, and goes on.
+ * False, with nothing done, outside of one.
+ */
+bool hosted_ring(unsigned long cpu);
 
 /* Instructions from `begin` up to `end`, and where to go on from any of them, each from its own place. */
 struct hosted_direct_way {

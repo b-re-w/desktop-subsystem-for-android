@@ -50,7 +50,7 @@ pub(crate) struct Asks {
 impl Asks {
     /// How many words that many processors have.
     pub(crate) fn count(processors: usize) -> usize {
-        FIRST + 2 * processors
+        FIRST + 3 * processors
     }
 
     /// `words` are [`Asks::count`] of them.
@@ -59,7 +59,7 @@ impl Asks {
         // Until its first look the timer's thread is awake.
         words[0].store(0, Ordering::SeqCst);
         Self {
-            processors: (words.len() - FIRST) / 2,
+            processors: (words.len() - FIRST) / 3,
             words,
             counter,
             slept,
@@ -78,6 +78,12 @@ impl Asks {
     /// Each processor's word.
     fn asked(&self) -> &[AtomicU64] {
         &self.words[FIRST..][..self.processors]
+    }
+
+    /// `processor` sleeps until it is rung, or does no more. The kernel's code in a compartment reads it
+    /// after it wrote an interrupt for the processor ([`crate::time::Shared::rings`]).
+    pub(crate) fn sleeper(&self, processor: usize, sleeps: bool) {
+        self.words[FIRST + 2 * self.processors + processor].store(sleeps.into(), Ordering::SeqCst);
     }
 
     /// When the tick after the last time that `processor` asked for is, by the counter, and how long that

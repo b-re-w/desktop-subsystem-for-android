@@ -12,6 +12,9 @@
  * a write, also those that were never touched, and may be written again. What takes the place of others,
  * what was let go of and what the program's break left and came back to holds zeros.
  *
+ * On x86-64 a signal's own stack is the one the program gave, and none may be given while the program is
+ * on it, which the kernel tells by the program's stack pointer.
+ *
  * Then it runs itself again with a stack that has no limit, no random places, and a personality that
  * has what is read made executable. The new program keeps the personality but for that last part.
  * Its memory still grows down on x86-64, and grows up from a quarter of the addresses on ARM64. A
@@ -31,6 +34,9 @@ typedef unsigned long word;
 #define ANSWER 7
 #define ENOMEM 12
 #define EINVAL 22
+#define EPERM 1
+#define SS_ONSTACK 1
+#define SS_DISABLE 2
 #define RLIMIT_STACK 3
 #define PER_LINUX32 8
 #define ADDR_NO_RANDOMIZE 0x0040000
@@ -51,6 +57,7 @@ typedef unsigned long word;
 
 enum { READ = 0, WRITE = 1, MMAP = 9, MPROTECT = 10, MUNMAP = 11, BRK = 12,
        RT_SIGACTION = 13, MREMAP = 25, MADVISE = 28, EXECVE = 59, UNAME = 63, FTRUNCATE = 77,
+       SIGALTSTACK = 131,
        PERSONALITY = 135, EXIT_ALL = 231, OPENAT = 257, PRLIMIT = 302, MEMFD_CREATE = 319 };
 
 static long call(long number, long a, long b, long c, long d, long e, long f)
@@ -432,9 +439,57 @@ static void check_changes(void)
 	say("places: memory that changes keeps what it holds, or holds zeros\n");
 }
 
+/* What sigaltstack() takes and gives. */
+struct signal_stack {
+	word at;
+	word flags;	/* 32 bits, and as many of nothing */
+	word length;
+};
+
+/* sigaltstack(give, had) with the stack pointer at `at`. */
+static long stack_from(word at, struct signal_stack *give, struct signal_stack *had)
+{
+	long result;
+
+	__asm__ volatile("movq %%rsp, %%rbx\n\tmovq %[at], %%rsp\n\tsyscall\n\tmovq %%rbx, %%rsp"
+			 : "=a" (result)
+			 : "a" ((long)SIGALTSTACK), "D" (give), "S" (had), [at] "r" (at)
+			 : "rbx", "rcx", "r11", "memory");
+	return result;
+}
+
+static void check_signal_stack(void)
+{
+	word at = (word)map(0, 16 * PAGE, PROT_READ | PROT_WRITE, MAP_OWN, -1, "a signal's stack");
+	struct signal_stack give = { at, 0, 16 * PAGE }, had = { 1, 1, 1 };
+	word round;
+
+	must(call(SIGALTSTACK, 0, (long)&had, 0, 0, 0, 0), "the signal's stack of a new program");
+	if ((unsigned int)had.flags != SS_DISABLE)
+		wrong("a new program has a stack for signals", (long)had.flags);
+	for (round = 0; round < 100; round++) {
+		give.at = at + round % 2 * PAGE;
+		give.length = 8 * PAGE;
+		must(call(SIGALTSTACK, (long)&give, 0, 0, 0, 0, 0), "a stack for signals");
+		must(stack_from(give.at + 4 * PAGE, 0, &had), "the signal's stack, asked for on it");
+		if (had.at != give.at || had.length != give.length || (unsigned int)had.flags != SS_ONSTACK)
+			wrong("what is said of the signal's stack on it", (long)had.flags);
+		if (stack_from(give.at + 4 * PAGE, &give, 0) != -EPERM)
+			wrong("a signal's stack that is in use was replaced", (long)round);
+		must(stack_from(at + 12 * PAGE, 0, &had), "the signal's stack, asked for beside it");
+		if ((unsigned int)had.flags)
+			wrong("what is said of the signal's stack beside it", (long)had.flags);
+	}
+	give.flags = SS_DISABLE;
+	must(call(SIGALTSTACK, (long)&give, 0, 0, 0, 0, 0), "no stack for signals");
+	must(call(MUNMAP, (long)at, 16 * PAGE, 0, 0, 0, 0), "munmap");
+	say("places: a signal's stack is known by where the program stands\n");
+}
+
 static void check_flags(void)
 {
 	check_changes();
+	check_signal_stack();
 	check_code();
 	check_named();
 	check_full();

@@ -30,6 +30,7 @@
 #include <asm/host.h>
 #include <asm/host_pages.h>
 #include <asm/hw_breakpoint.h>
+#include <asm/inside.h>
 #include <asm/mmu_context.h>
 #include <asm/own.h>
 #include <asm/pass.h>
@@ -163,7 +164,12 @@ void hosted_guest_syscall(struct pt_regs *regs)
 
 	current->thread.in_syscall = true;
 	hosted_syscall_enter(regs);
-	if (traced || step || hosted_syscall_needs_registers(syscall_get_nr(current, regs)))
+	/*
+	 * A call that is made in the compartment came with every general register, and those that need more
+	 * than these left it before this (begins_outside() in door_x86_64.c).
+	 */
+	if (traced || step ||
+	    (!hosted_is_inside() && hosted_syscall_needs_registers(syscall_get_nr(current, regs))))
 		hosted_regs_whole(current);
 	if (traced && ptrace_report_syscall_entry(regs))
 		return;
