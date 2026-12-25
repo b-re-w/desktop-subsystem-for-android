@@ -690,8 +690,12 @@ impl Thread<'_> {
     /// registers, the `address` and the error `code` of a fault, and the bases of FS and GS of the
     /// thread's own code. `None` when the thread stands on the way in or out, which only it can go.
     pub fn left_words(&self, address: u64, code: u32) -> Result<Option<[u64; LEFT_WORDS]>, Error> {
+        const OWN: usize = x86_64::FRAME_RFLAGS + 1;
         let mut words = [0; LEFT_WORDS];
-        let registers = self.kernel_registers()?;
+        // One call of the hypervisor's for them all: every call that leaves in the middle comes here.
+        let mut wanted = x86_64::FRAME[..OWN].to_vec();
+        wanted.extend([Reg::FsBase, Reg::KernelGsBase]);
+        let registers = self.get(&wanted)?;
         if registers[x86_64::FRAME_RIP] >= x86_64::RING0_BASE {
             return Ok(None);
         }
@@ -705,16 +709,11 @@ impl Thread<'_> {
                 asked.write_volatile(asked.read_volatile() & !over);
             }
         }
-        words[..registers.len()].copy_from_slice(&registers);
-        (words[18], words[19]) = (address, code.into());
-        words[20..].copy_from_slice(&self.own_bases()?);
+        words[..OWN].copy_from_slice(&registers[..OWN]);
+        (words[OWN], words[OWN + 1]) = (address, code.into());
+        // The bases that the thread's own code has, while it is in the kernel's.
+        words[OWN + 2..].copy_from_slice(&registers[OWN..]);
         Ok(Some(words))
-    }
-
-    /// The bases of FS and GS that the thread's own code has, while it is in the kernel's.
-    pub fn own_bases(&self) -> Result<[u64; 2], Error> {
-        let bases = self.get(&[Reg::FsBase, Reg::KernelGsBase])?;
-        Ok([bases[0], bases[1]])
     }
 
     /// As [`Thread::run`], for a thread whose calls go to the kernel's code in the compartment.
