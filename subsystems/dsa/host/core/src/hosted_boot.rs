@@ -105,7 +105,8 @@ const NO_CGROUP_PRESSURE: &str = "cgroup_disable=pressure";
 ///   computer of more than 4 GiB they are 2 MiB each. How many connections may be there goes
 ///   by the size that is given here, and is 524288, twice as many as without it.
 /// - `hosted_let_go=names`: each time the screen goes off with no window left, the kernel drops
-///   the names and inodes of files that nobody holds and nothing used since the last time.
+///   the names and inodes of files that nobody holds and nothing used since the last time, and
+///   the blocks of its disks that say where files are.
 const MEMORY_WORDS: [&str; 4] = [
     "slab_min_objects=1",
     "loop.hw_queue_depth=32",
