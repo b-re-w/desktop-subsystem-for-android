@@ -23,7 +23,7 @@
 //! who saw it there before is still at an entry of it.
 
 use dsx_memory::table::Table;
-use dsx_memory::PAGE;
+use dsx_memory::{Pool, PAGE};
 use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
@@ -73,10 +73,13 @@ pub enum Owner {
 
 /// The entries of all pages of a kernel's memory.
 pub struct Owners {
-    entries: Table,
+    /// A byte for each part of the entries, [`THERE`] for each that is, and behind those bytes, from
+    /// a part of the table's own on, the entries. The kernel reads both, and where its code runs in a
+    /// program's compartment ([`Owners::beside`]), it does so there.
+    table: Table,
+    /// Where the entries begin in the table.
+    entries: usize,
     pages: u64,
-    /// [`THERE`] for each part that is. The kernel reads it.
-    there: Box<[AtomicU8]>,
     /// How many pages one part speaks of.
     part_pages: u64,
     /// Held while a part comes or goes, and while all of them are looked through.
@@ -86,19 +89,69 @@ pub struct Owners {
 impl Owners {
     /// Entries for `len` bytes of memory: each page is in the kernel's.
     pub fn new(len: u64) -> Self {
+        Self::over(Table::new(Self::table_len(len) as usize), len)
+    }
+
+    /// As [`Owners::new`] for all of `memory`, in the room behind it where it was made with some, so
+    /// that a process that is given the kernel's memory there can be given the entries as well.
+    pub fn beside(memory: &Pool) -> Self {
+        let len = memory.len();
+        Self::over(Table::beside(memory, Self::table_len(len) as usize), len)
+    }
+
+    /// How many bytes of addresses the table for `len` bytes of memory has.
+    pub fn table_len(len: u64) -> u64 {
         let pages = len.div_ceil(PAGE);
+        Self::marks_len(pages) as u64 + pages * ENTRY_BYTES as u64
+    }
+
+    /// How many bytes the marks of the parts have, whole parts of the table.
+    fn marks_len(pages: u64) -> usize {
+        (pages.div_ceil(Self::part_pages()) as usize)
+            .max(1)
+            .next_multiple_of(Table::part())
+    }
+
+    fn over(table: std::io::Result<Table>, len: u64) -> Self {
+        let pages = len.div_ceil(PAGE);
+        let entries = Self::marks_len(pages);
+        // Addresses, and a few pages for the marks: a host that has none left for them could not
+        // hold the memory the table speaks of either. Marks that read as zeros say GONE.
+        let table = table
+            .and_then(|table| table.have(0, entries).map(|()| table))
+            .expect("the host has no room for the table of the kernel's pages");
         Self {
-            // Addresses alone: a host that has none left for them could not hold the memory the
-            // table speaks of either.
-            entries: Table::new(pages as usize * ENTRY_BYTES)
-                .expect("the host has no addresses for the table of the kernel's pages"),
+            table,
+            entries,
             pages,
-            there: (0..pages.div_ceil(Self::part_pages()))
-                .map(|_| AtomicU8::new(GONE))
-                .collect(),
             part_pages: Self::part_pages(),
             changing: Mutex::new(()),
         }
+    }
+
+    fn marks(&self) -> &[AtomicU8] {
+        let parts = self.pages.div_ceil(self.part_pages) as usize;
+        // SAFETY: the first bytes of the table, which are there as long as the table is, and which
+        // everybody reads and writes as atomic bytes.
+        unsafe { std::slice::from_raw_parts(self.table.address().cast(), parts) }
+    }
+
+    /// What the entries take: how many parts are there, how many blocks of 16 MiB of the kernel's
+    /// memory have one, and how many bytes the host set aside for entries that are not there any more.
+    pub fn taken(&self) -> [u64; 3] {
+        const BLOCK: u64 = 16 << 20;
+        let there = |part: &u64| {
+            let mark = self.marks()[*part as usize].load(Ordering::Relaxed);
+            matches!(mark, THERE | LEAVING)
+        };
+        let mut blocks: Vec<u64> = (0..self.marks().len() as u64).filter(there).collect();
+        let parts = blocks.len() as u64;
+        blocks
+            .iter_mut()
+            .for_each(|part| *part = *part * Self::part() / BLOCK);
+        blocks.dedup();
+        let held = parts * Table::part() as u64 + self.entries as u64;
+        [parts, blocks.len() as u64, self.table.promised(held)]
     }
 
     fn part_pages() -> u64 {
@@ -112,12 +165,12 @@ impl Owners {
 
     /// Where the kernel finds which parts are there: a byte for each, 1 for one that is.
     pub fn there(&self) -> u64 {
-        self.there.as_ptr() as u64
+        self.marks().as_ptr() as u64
     }
 
     /// How many bytes of the table are there.
     pub fn held_bytes(&self) -> u64 {
-        let there = (self.there.iter())
+        let there = (self.marks().iter())
             .filter(|part| matches!(part.load(Ordering::Relaxed), THERE | LEAVING));
         (there.count() * Table::part()) as u64
     }
@@ -130,7 +183,7 @@ impl Owners {
 
     fn is_there(&self, at: u64) -> bool {
         // After it the part's entries can be read.
-        self.there[(at / PAGE / self.part_pages) as usize].load(Ordering::Acquire) == THERE
+        self.marks()[(at / PAGE / self.part_pages) as usize].load(Ordering::Acquire) == THERE
     }
 
     /// Whether the entry of the page at `at` can be written now. `false` when the host has no
@@ -148,20 +201,20 @@ impl Owners {
         if self.is_there(at) {
             return true;
         }
-        if (self.entries)
-            .have(part * Table::part(), Table::part())
+        if (self.table)
+            .have(self.entries + part * Table::part(), Table::part())
             .is_err()
         {
             return false;
         }
         // Each page has a mark of its own from here on.
-        if self.there[part].load(Ordering::Relaxed) == HELD_PART {
+        if self.marks()[part].load(Ordering::Relaxed) == HELD_PART {
             let first = part as u64 * self.part_pages;
             for page in first..(first + self.part_pages).min(self.pages) {
                 self.word(page * PAGE, 1).fetch_or(HELD, Ordering::Relaxed);
             }
         }
-        self.there[part].store(THERE, Ordering::Release);
+        self.marks()[part].store(THERE, Ordering::Release);
         true
     }
 
@@ -177,7 +230,7 @@ impl Owners {
     pub fn leave(&self, at: u64, len: u64) -> u64 {
         let _changing = self.changing();
         let leaves = |part: &usize| {
-            self.there[*part]
+            self.marks()[*part]
                 .compare_exchange(THERE, LEAVING, Ordering::AcqRel, Ordering::Relaxed)
                 .is_ok()
         };
@@ -188,27 +241,42 @@ impl Owners {
     /// bytes. The caller answers for it that nobody is at an entry of theirs any more: the kernel
     /// waited for who saw them there, and nobody else of this process looks at an entry during the
     /// call, as when one is changed ([`Owners::set`]).
-    pub fn let_go(&self, at: u64, len: u64) {
+    ///
+    /// Returns the pieces of the table that a process which was given them is to let go of, as
+    /// [`Table::let_go`] does.
+    #[must_use]
+    pub fn let_go(&self, at: u64, len: u64) -> Vec<(u64, u64)> {
         let _changing = self.changing();
+        let mut pieces = Vec::new();
         for part in self.parts_of(at, len) {
-            let there = &self.there[part];
+            let there = &self.marks()[part];
             if there.load(Ordering::Acquire) != LEAVING {
                 continue;
             }
             there.store(GONE, Ordering::Release);
             // SAFETY: nobody touches an entry whose part is not there, and nobody is at one still,
             // as the caller says.
-            let gone = unsafe { (self.entries).let_go(part * Table::part(), Table::part()) };
-            // A part the host kept is there still, and says of its pages what it said.
-            if gone.is_err() {
-                there.store(THERE, Ordering::Release);
+            let gone =
+                unsafe { (self.table).let_go(self.entries + part * Table::part(), Table::part()) };
+            match gone {
+                Ok(gone) => pieces.extend(gone),
+                // A part the host kept is there still. Its pages are free, whatever it says of them.
+                Err(_) => there.store(THERE, Ordering::Release),
             }
         }
+        pieces
+    }
+
+    /// Every process that was given `gone`, as [`Owners::let_go`] returned it, let go of it.
+    pub fn free_pieces(&self, gone: &[(u64, u64)]) {
+        // A piece the host kept has no page with anything in it, and serves again as it is.
+        let _ = self.table.release(gone);
     }
 
     /// Where the kernel finds the entries: two words for each page, from the first page on.
     pub fn address(&self) -> u64 {
-        self.entries.address() as u64
+        // SAFETY: the entries begin inside the table.
+        unsafe { self.table.address().add(self.entries) as u64 }
     }
 
     /// One word of the entry of the page at `at`, whose part is there.
@@ -216,9 +284,9 @@ impl Owners {
         assert!(at / PAGE < self.pages && word < ENTRY);
         let entry = (at / PAGE) as usize * ENTRY + word;
         // SAFETY: the entry is inside the table, whose part of it is there as long as its page is
-        // in use; the table begins at a page, so a word is at a multiple of its size. Everybody
+        // in use; the entries begin at a page, so a word is at a multiple of its size. Everybody
         // reads and writes it as a whole.
-        unsafe { &*self.entries.address().cast::<AtomicU64>().add(entry) }
+        unsafe { &*(self.address() as *const AtomicU64).add(entry) }
     }
 
     /// Where the bytes of the page at `at` are.
@@ -280,7 +348,7 @@ impl Owners {
         let _changing = self.changing();
         let gone = !self.is_there(at);
         if gone {
-            self.there[(at / Self::part()) as usize].store(HELD_PART, Ordering::Release);
+            self.marks()[(at / Self::part()) as usize].store(HELD_PART, Ordering::Release);
         }
         gone
     }
@@ -301,7 +369,7 @@ impl Owners {
     /// driver may still hold has to leave the kernel's memory before the page is used again.
     pub fn release(&self, at: u64) -> bool {
         // An entry that is not there has no mark of its own.
-        match self.there[(at / Self::part()) as usize].load(Ordering::Acquire) {
+        match self.marks()[(at / Self::part()) as usize].load(Ordering::Acquire) {
             THERE => {}
             part => return part == HELD_PART,
         }
@@ -359,7 +427,7 @@ impl Owners {
     pub fn held_by(&self, space: u64) -> Vec<u64> {
         let _changing = self.changing();
         let part = Self::part_pages();
-        (0..self.there.len() as u64)
+        (0..self.marks().len() as u64)
             .filter(|&at| self.is_there(at * Self::part()))
             .flat_map(|at| at * part..((at + 1) * part).min(self.pages))
             .map(|page| page * PAGE)

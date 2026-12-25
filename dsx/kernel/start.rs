@@ -4215,7 +4215,11 @@ fn run_from(
         #[cfg(target_os = "linux")]
         Some(folder) => Pool::for_kernel_in(len, room, block, folder).and_then(beside),
         #[cfg(windows)]
-        _ if options.inside => Pool::for_kernel_with_window(len, room, map_range, block),
+        _ if options.inside => {
+            // The table of who has which page is in the kernel's reach there too.
+            let tables = crate::owners::Owners::table_len(len).next_multiple_of(dsx_memory::VIEW);
+            Pool::for_kernel_with_window(len, room, map_range, tables, block)
+        }
         _ => Pool::for_kernel(len, room, block).and_then(beside),
     };
     let (memory, window) = memory.map_err(StartError::Memory)?;

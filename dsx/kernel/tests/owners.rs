@@ -183,20 +183,20 @@ fn nfr1_the_table_takes_memory_for_the_pages_of_processes_alone() {
     // Free memory that is less than the part speaks of leaves it, and the whole takes it.
     let from = len - Owners::part();
     assert_eq!(owners.leave(from + PAGE, Owners::part() - PAGE), 0);
-    owners.let_go(from + PAGE, Owners::part() - PAGE);
+    assert!((owners.let_go(from + PAGE, Owners::part() - PAGE)).is_empty());
     assert_eq!(owners.of(last), one);
     owners.set(last, Owner::Kernel);
 
     // Not before it was said to be there no more. From then on nobody new looks at it, and who
     // did before still can.
-    owners.let_go(from, Owners::part());
+    assert!(owners.let_go(from, Owners::part()).is_empty());
     assert!(there(last));
     assert_eq!(owners.leave(from, Owners::part()), 1);
     assert_eq!(owners.leave(from, Owners::part()), 0);
     assert!(!there(last));
     assert_eq!(owners.of(last), Owner::Kernel);
     assert_eq!(owners.held_bytes(), part);
-    owners.let_go(from, Owners::part());
+    owners.free_pieces(&owners.let_go(from, Owners::part()));
     assert_eq!(owners.held_bytes(), 0);
     assert!(!there(last));
 

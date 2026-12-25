@@ -1096,7 +1096,7 @@ const PAGE: u64 = dsx_memory::PAGE;
 impl Spaces for Recorded {
     fn begin(&self, memory: &Arc<Pool>) {
         if self.keeps_owners {
-            let _ = (self.owners).set((memory.clone(), Owners::new(memory.len())));
+            let _ = (self.owners).set((memory.clone(), Owners::beside(memory)));
         }
     }
 
@@ -1108,7 +1108,8 @@ impl Spaces for Recorded {
         // As in the calls below, nobody else of this process looks at an entry meanwhile.
         let _record = self.record();
         if let Some((_, owners)) = self.owners.get() {
-            owners.let_go(at, len);
+            // No process was given any of the table.
+            owners.free_pieces(&owners.let_go(at, len));
         }
     }
 

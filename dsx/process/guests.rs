@@ -1524,8 +1524,18 @@ impl<H: Host> Guests<H> {
         let said = locked(&self.spent).say(threads, names);
         let counts = self.ahead.counts();
         // In one write: guest processes write to the same console.
+        let table = self.owners.get().map(|owners| {
+            let [parts, blocks, kept] = owners.taken();
+            format!(
+                "spent: the table of who has the kernel's pages: {parts} parts there, in {blocks} \
+                 blocks of 16 MiB, {} KiB committed, {} KiB of them for parts that went\n",
+                (parts * dsx_memory::table::Table::part() as u64 + kept) >> 10,
+                kept >> 10
+            )
+        });
+        let table = table.unwrap_or_default();
         eprintln!(
-            "{said}{}{}processes ahead: {} guessed, {} used, {} wrong; {} made as the kernel began \
+            "{said}{table}{}{}processes ahead: {} guessed, {} used, {} wrong; {} made as the kernel began \
              them",
             self.reached.say(),
             self.bursts.say(),
@@ -3364,7 +3374,7 @@ fn follow<H: Host>(
 impl<H: Host> Spaces for Guests<H> {
     fn begin(&self, memory: &Arc<Pool>) {
         let _ = self.memory.set(memory.clone());
-        let _ = self.owners.set(Owners::new(memory.len()));
+        let _ = self.owners.set(Owners::beside(memory));
         // A page that is to go into a slot is put there by its process: the kernel's process has
         // nowhere to write it beforehand.
         assert!(
@@ -3417,8 +3427,14 @@ impl<H: Host> Spaces for Guests<H> {
     fn free_owners(&self, at: u64, len: u64) {
         if let Some(owners) = self.owners.get() {
             // Whoever else of this process looks at an entry has claimed its page.
-            let _claim = self.moves.claim(at, len);
-            owners.let_go(at, len);
+            let claim = self.moves.claim(at, len);
+            let gone = owners.let_go(at, len);
+            drop(claim);
+            // A process that has one of the table's pieces lets go of it, as of any of the kernel's.
+            if !gone.is_empty() {
+                self.pieces_gone(&gone);
+                owners.free_pieces(&gone);
+            }
         }
     }
 
@@ -6465,7 +6481,7 @@ mod tests {
         // They are free, and their parts go with what was said of them.
         for at in [had, given] {
             assert_eq!(owners.leave(at, part), 1);
-            owners.let_go(at, part);
+            owners.free_pieces(&owners.let_go(at, part));
         }
         assert_eq!(owners.held_bytes(), one);
         for at in [had, given] {

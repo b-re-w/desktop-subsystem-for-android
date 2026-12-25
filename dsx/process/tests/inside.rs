@@ -186,7 +186,7 @@ fn x_fr33_the_kernels_code_finds_all_that_the_kernel_has_and_leaves_at_once_for_
     let (code, constants, data, page) = (VIEW, 2 * VIEW, 3 * VIEW, 5 * VIEW);
     let (len, room) = (6 * VIEW, 2 * VIEW);
     let window_at = len + room;
-    let (pool, window) = Pool::for_kernel_with_window(len, room, 32 * VIEW, 1 << 20).unwrap();
+    let (pool, window) = Pool::for_kernel_with_window(len, room, 32 * VIEW, 0, 1 << 20).unwrap();
     let pool = Arc::new(pool);
     pool.commit(0, len).unwrap();
     // The records of pages have their place at the window's end, far from the rest.

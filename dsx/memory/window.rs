@@ -243,7 +243,7 @@ impl Window {
     pub fn give_back(&self, pool: &Pool, at: u64, len: u64) -> Result<Vec<(u64, u64)>> {
         self.check_own(at, len)?;
         let mut gone = self.host.discard(at, len)?;
-        let from = pool.inside_len() - self.len;
+        let from = pool.window_at();
         gone.iter_mut().for_each(|(place, _)| *place += from);
         Ok(gone)
     }
