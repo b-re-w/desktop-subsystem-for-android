@@ -257,7 +257,7 @@ again)
     echo "$(removed "$shared") files that were removed when the host ended the kernel kept their room on the host's disk" >&2
     exit 1
   fi
-  for line in "init: what /data synced was there after the kernel ended" "Attempted to kill init! exitcode=0x00000700"; do
+  for line in "init: what /data synced was there after the kernel ended" "init: what files of /data had as the host ended the kernel is what was written" "Attempted to kill init! exitcode=0x00000700"; do
     if ! grep -q "$line" "$said"; then
       echo "what the guest synced before the host ended its kernel is not as it was: $line" >&2
       exit 1

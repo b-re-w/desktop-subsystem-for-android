@@ -36,6 +36,11 @@
  * Then it takes all of it while the checkpoint lasts. A change of what a file holds is told that there is
  * no room then, and is not made; a file is removed all the same, and everything goes back.
  *
+ * Given a word that begins with a "k", it leaves files with pages that are in the kernel's memory alone, in
+ * a process that stays until the host ends the kernel, and is done. As it runs the next time, it finds them:
+ * each is as long as it says and holds what was written, wherever it was asked for, and never zeros in its
+ * middle or nothing at all.
+ *
  * It uses no library (cost.c says how it is built). It ends with status 7, or says the line of this file
  * that failed and ends with 1. A kernel without dm-bow has nothing to check: it says nothing then.
  */
@@ -50,6 +55,7 @@ typedef unsigned int half;
 #define ONLY_WHERE 0x200000	/* O_PATH */
 #define MADE 0100
 #define EMPTIED 01000
+#define AT_ONCE 04010000	/* O_SYNC */
 #define ENOENT 2
 #define EFAULT 14
 #define EBUSY 16
@@ -80,7 +86,7 @@ enum { READ = 0, WRITE = 1, CLOSE = 3, LSEEK = 8, MMAP = 9, MUNMAP = 11, IOCTL =
        PWRITE = 18, MSYNC = 26, FSYNC = 74, FTRUNCATE = 77, FSTAT = 5, SYNC = 162, MOUNT = 165, UMOUNT = 166,
        EXIT_ALL = 231, OPENAT = 257, MKDIRAT = 258, MKNODAT = 259, UNLINKAT = 263, FALLOCATE = 285,
        RENAMEAT = 316, STATFS = 137, CLONE = 56, WAIT = 61, KILL = 62, SETRESUID = 117, CLOCK_GETTIME = 228,
-       YIELD = 24 };
+       YIELD = 24, PIPE = 293 };
 
 static long call(long number, long a, long b, long c, long d, long e, long f)
 {
@@ -110,7 +116,7 @@ enum { MKNODAT = 33, MKDIRAT = 34, UNLINKAT = 35, IOCTL = 29, UMOUNT = 39, MOUNT
        FALLOCATE = 47, OPENAT = 56, CLOSE = 57, LSEEK = 62, READ = 63, WRITE = 64, PREAD = 67,
        PWRITE = 68, SYNC = 81, FSYNC = 82, FSTAT = 80, EXIT_ALL = 94, MUNMAP = 215, MMAP = 222, MSYNC = 227,
        RENAMEAT = 276, STATFS = 43, CLONE = 220, WAIT = 260, KILL = 129,
-       SETRESUID = 147, CLOCK_GETTIME = 113, YIELD = 124 };
+       SETRESUID = 147, CLOCK_GETTIME = 113, YIELD = 124, PIPE = 59 };
 
 static long call(long number, long a, long b, long c, long d, long e, long f)
 {
@@ -1513,14 +1519,121 @@ static void run_held(void)
 	MUST(remove(HELD));
 }
 
+/* -------- what the kernel still had as the host ended it -------- */
+
+/*
+ * A file whose first page is in memory with bytes that the host does not have, and that is longer: by a page
+ * that is synced alone, or that is written with O_SYNC, or as its length or its room is asked for.
+ */
+enum { BY_MSYNC, BY_SYNC, BY_LENGTH, BY_ROOM, LONGER };
+static const char *const longer[LONGER] = {
+	"/data/cp-longer-msync", "/data/cp-longer-sync", "/data/cp-longer-length", "/data/cp-longer-room",
+};
+#define LONGER_FIRST 100
+
+/* `length` bytes of `file` in memory, the first of which was read there. */
+static char *map_file(long file, word length)
+{
+	char *pages = (char *)MUST(call(MMAP, 0, (long)length, 3, 1, file, 0));
+
+	(void)*(volatile char *)pages;
+	return pages;
+}
+
+static void leave_longer(word how)
+{
+	long file = MUST(open_file(longer[how], READ_WRITE | MADE | EMPTIED)), other;
+	char *pages;
+
+	write_changed(file, 0, LONGER_FIRST);
+	MUST(call(FSYNC, file, 0, 0, 0, 0, 0));
+	pages = map_file(file, 2 * PAGE);
+	write_changed(file, LONGER_FIRST, PAGE - LONGER_FIRST);
+	switch (how) {
+	case BY_MSYNC:
+		write_changed(file, PAGE, PAGE);
+		MUST(call(MSYNC, (long)pages + PAGE, PAGE, 4, 0, 0, 0));
+		break;
+	case BY_SYNC:
+		other = MUST(open_file(longer[how], READ_WRITE | AT_ONCE));
+		write_changed(other, PAGE, PAGE);
+		break;
+	case BY_LENGTH:
+		MUST(call(FTRUNCATE, file, 2 * PAGE, 0, 0, 0, 0));
+		break;
+	default:
+		MUST(call(FALLOCATE, file, 0, 0, 2 * PAGE, 0, 0));
+	}
+}
+
+/* fr51_a_length_that_ext4_has_covers_only_what_the_host_has */
+static void check_longer(word how)
+{
+	long file = MUST(open_file(longer[how], READ_WRITE));
+	word at;
+
+	CHECK(call(PREAD, file, (long)bytes, 3 * PAGE, 0, 0, 0) == 2 * (long)PAGE);
+	for (at = 0; at < 2 * PAGE; at++)
+		CHECK(bytes[at] == (at < PAGE || how < BY_LENGTH ? CHANGED : 0));
+	close_file(file);
+	MUST(remove(longer[how]));
+}
+
+/* The kernel writes no page and no length by itself from here on. */
+static void write_nothing_back(void)
+{
+	long file = MUST(open_file("/proc/sys/vm/dirty_writeback_centisecs", 1));
+
+	CHECK(call(WRITE, file, (long)"0", 1, 0, 0, 0) == 1);
+	close_file(file);
+}
+
+/* Another process does it, whose files and memory stay as they are when this one ends. */
+static void leave_unwritten(void)
+{
+	int ends[2];
+	char done = 0;
+	long other;
+	word how;
+
+	MUST(call(PIPE, (long)ends, 0, 0, 0, 0, 0));
+	other = MUST(call(CLONE, SIGCHLD, 0, 0, 0, 0, 0));
+	if (other) {
+		close_file(ends[1]);
+		CHECK(call(READ, ends[0], (long)&done, 1, 0, 0, 0) == 1);
+		leave(ANSWER);
+	}
+	write_nothing_back();
+	for (how = 0; how < LONGER; how++)
+		leave_longer(how);
+	CHECK(call(WRITE, ends[1], (long)&done, 1, 0, 0, 0) == 1);
+	/* It has both ends of another, so nothing ever comes. */
+	MUST(call(PIPE, (long)ends, 0, 0, 0, 0, 0));
+	for (;;)
+		call(READ, ends[0], (long)&done, 1, 0, 0, 0);
+}
+
+static void run_unwritten(void)
+{
+	word how;
+
+	for (how = 0; how < LONGER; how++)
+		check_longer(how);
+	say("init: what files of /data had as the host ended the kernel is what was written\n");
+}
+
 void begin(word *start);
 void begin(word *start)
 {
 	word of;
 	int has;
 
+	/* How many words it was given, and the second of them. */
+	if (start[0] > 1 && *(const char *)start[2] == 'k')
+		leave_unwritten();
+	if (there(longer[0]))
+		run_unwritten();
 	run_held();
-	/* How many words it was given. */
 	if (start[0] > 1) {
 		if (!there(LEFT))
 			leave_given();

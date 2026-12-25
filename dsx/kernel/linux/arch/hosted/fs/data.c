@@ -217,6 +217,13 @@ struct data_inode {
 	loff_t allocated;
 	/* The length that ext4 has. */
 	loff_t durable;
+	/*
+	 * Up to here the host was given all that the file held: only what was written there since may be in
+	 * the kernel's cache alone. It is what holds for the file since it was cut the last time, and how often
+	 * it was cut says whether what somebody saw is of that file.
+	 */
+	loff_t reached;
+	unsigned long cuts;
 	/* Files open with it. */
 	atomic_t opens;
 	/*
@@ -365,6 +372,7 @@ static struct inode *data_inode_get(struct super_block *sb, struct dentry *lower
 		inode->i_mapping->a_ops = &data_aops;
 		i_size_write(inode, size);
 		di->durable = size;
+		di->reached = size;
 		di->allocated = whole;
 		di->holes = (loff_t)lower_inode->i_blocks << 9 < whole;
 		if (tree)
@@ -796,22 +804,83 @@ out:
 	return err;
 }
 
-/* Has the host's disk have what was written of `inode`, and ext4 its length. */
+/* How long a file was, and how often it had been cut, as somebody began to give the host its pages. */
+struct data_seen {
+	loff_t size;
+	unsigned long cuts;
+};
+
+/* The byte after the one at `last`, which may be the last there can be. */
+static loff_t data_after(loff_t last)
+{
+	return last == LLONG_MAX ? last : last + 1;
+}
+
+static struct data_seen data_look(struct data_inode *di)
+{
+	struct data_seen seen;
+
+	mutex_lock(&di->host_lock);
+	seen.size = i_size_read(&di->vfs);
+	seen.cuts = di->cuts;
+	mutex_unlock(&di->host_lock);
+	return seen;
+}
+
+/* The host was given what the file held from `from` up to `to` as `seen` was looked at. */
+static void data_reached(struct data_inode *di, struct data_seen seen, loff_t from, loff_t to)
+{
+	mutex_lock(&di->host_lock);
+	if (seen.cuts == di->cuts && from <= di->reached)
+		di->reached = max(di->reached, min(seen.size, to));
+	mutex_unlock(&di->host_lock);
+}
+
+/* Where the first page is, at `pos` or after it, that the cache has with `tag`. */
+static loff_t data_tagged(struct address_space *mapping, loff_t pos, xa_mark_t tag)
+{
+	unsigned long index = pos >> PAGE_SHIFT;
+
+	if (!mapping_tagged(mapping, tag) || !xa_find(&mapping->i_pages, &index, ULONG_MAX, tag))
+		return LLONG_MAX;
+	return (loff_t)index << PAGE_SHIFT;
+}
+
+/*
+ * How long ext4 may say that the file is once the host's disk has what the host was given so far: as long
+ * as it is, or up to the first page that is still to be written. A crash would leave zeros there otherwise,
+ * with the file's bytes after them. A page is written before it is no longer on its way, so those that are
+ * to be written are looked for first. The caller holds host_lock.
+ */
+static loff_t data_given_to(struct inode *inode)
+{
+	struct data_inode *di = DI(inode);
+	loff_t size = i_size_read(inode);
+	loff_t dirty = data_tagged(inode->i_mapping, di->reached, PAGECACHE_TAG_DIRTY);
+	loff_t under_way = data_tagged(inode->i_mapping, di->reached, PAGECACHE_TAG_WRITEBACK);
+
+	return min(size, max(di->reached, min(dirty, under_way)));
+}
+
+/*
+ * Has the host's disk have what was written of `inode`, and ext4 its length, as far as the host has the
+ * file. Whoever writes the pages after that sees to the rest (data_writepages_once()).
+ */
 static int data_commit(struct inode *inode)
 {
 	struct data_inode *di = DI(inode);
-	loff_t size;
+	loff_t length;
 	int err = 0;
 
 	mutex_lock(&di->host_lock);
+	length = data_given_to(inode);
 	if (di->host && di->unsynced)
 		err = data_sync_host(di);
-	size = i_size_read(inode);
-	if (!err && di->durable < size) {
-		err = data_lower_size(inode, size, di->writer ?: current_cred(), di->appends,
+	if (!err && di->durable < length) {
+		err = data_lower_size(inode, length, di->writer ?: current_cred(), di->appends,
 				      false, NULL);
 		if (!err)
-			di->durable = size;
+			di->durable = di->reached = length;
 	}
 	mutex_unlock(&di->host_lock);
 	return err;
@@ -2038,6 +2107,9 @@ static int data_writepages_once(struct address_space *mapping, struct writeback_
 	struct inode *inode = mapping->host;
 	struct data_inode *di = DI(inode);
 	struct folio *folio = NULL;
+	struct data_seen seen = data_look(di);
+	loff_t from, to = min(data_after(wbc->range_end),
+			      data_tagged(mapping, 0, PAGECACHE_TAG_WRITEBACK));
 	struct page *bytes;
 	int error = 0;
 	long host;
@@ -2057,9 +2129,14 @@ static int data_writepages_once(struct address_space *mapping, struct writeback_
 		__free_page(bytes);
 		return error;
 	}
+	from = wbc->range_cyclic ? (loff_t)mapping->writeback_index << PAGE_SHIFT :
+				   round_down(wbc->range_start, PAGE_SIZE);
 	while ((folio = writeback_iter(mapping, wbc, folio, &error))) {
 		loff_t pos = folio_pos(folio), size = i_size_read(inode);
 
+		/* This may be the last one that is written now. */
+		if (wbc->sync_mode == WB_SYNC_NONE && wbc->nr_to_write <= 1)
+			to = min_t(loff_t, to, pos + PAGE_SIZE);
 		if (pos >= size) {
 			folio_unlock(folio);
 			continue;
@@ -2080,6 +2157,16 @@ static int data_writepages_once(struct address_space *mapping, struct writeback_
 		folio_end_writeback(folio);
 	}
 	__free_page(bytes);
+	/*
+	 * A page that somebody else is writing is not the host's yet. One that was under way as this began may
+	 * have been left out, with what was written there after it went.
+	 */
+	if (!error)
+		data_reached(di, seen, from,
+			     min(to, data_tagged(mapping, from, PAGECACHE_TAG_WRITEBACK)));
+	/* ext4 may have been given a length meanwhile that ends before these pages. */
+	if (READ_ONCE(di->durable) < i_size_read(inode))
+		__mark_inode_dirty(inode, I_DIRTY_DATASYNC);
 	return error;
 }
 
@@ -2262,9 +2349,16 @@ static int data_fsync(struct file *file, loff_t start, loff_t end, int datasync)
 	int err;
 
 	if (S_ISREG(inode->i_mode)) {
-		err = file_write_and_wait_range(file, start, end);
-		if (!err)
+		struct data_inode *di = DI(inode);
+		struct data_seen seen = data_look(di);
+		/* ext4 can say how long the file is only when the host has all that is before that. */
+		loff_t from = seen.size > READ_ONCE(di->durable) ? min(start, READ_ONCE(di->durable)) : start;
+
+		err = file_write_and_wait_range(file, from, end);
+		if (!err) {
+			data_reached(di, seen, from, data_after(end));
 			err = data_commit(inode);
+		}
 		if (err)
 			return err;
 	}
@@ -2539,6 +2633,11 @@ again:
 	} else {
 		/* What ext4's longer length is to point at is on the host's disk first. */
 		if (!(mode & FALLOC_FL_KEEP_SIZE) && end > di->durable) {
+			filemap_invalidate_lock(mapping);
+			err = data_flush(mapping, di->durable, LLONG_MAX);
+			filemap_invalidate_unlock(mapping);
+			if (err)
+				goto out;
 			mutex_lock(&di->host_lock);
 			if (di->host && di->unsynced)
 				err = data_sync_host(di);
@@ -2581,6 +2680,7 @@ again:
 			i_size_write(inode, end);
 		mutex_lock(&di->host_lock);
 		di->durable = max(di->durable, i_size_read(di->lower));
+		di->reached = max(di->reached, di->durable);
 		mutex_unlock(&di->host_lock);
 	}
 	data_copy_attr(inode);
@@ -3132,13 +3232,13 @@ static int data_setattr_once(struct mnt_idmap *idmap, struct dentry *dentry, str
 		/* No file may be open with it, and its host file is not to be closed meanwhile. */
 		atomic_inc(&di->opens);
 		filemap_invalidate_lock(mapping);
-		if (new < old) {
+		/* ext4 has the new length at once, so what is before that is the host's first. */
+		if (new < old || new > di->durable)
+			err = data_flush(mapping, min(new, di->durable), LLONG_MAX);
+		if (!err && new < old) {
 			/* What the cut leaves of the last page holds nothing after the end. */
-			err = data_flush(mapping, new, LLONG_MAX);
-			if (!err) {
-				truncate_pagecache(inode, new);
-				err = data_zero_range(inode, new, round_up(new, PAGE_SIZE) - new);
-			}
+			truncate_pagecache(inode, new);
+			err = data_zero_range(inode, new, round_up(new, PAGE_SIZE) - new);
 		}
 		mutex_lock(&di->host_lock);
 		if (!err) {
@@ -3160,6 +3260,10 @@ static int data_setattr_once(struct mnt_idmap *idmap, struct dentry *dentry, str
 			hosted_ext4_cut_end(di->lower);
 		if (!err) {
 			di->durable = new;
+			di->reached = new;
+			di->cuts++;
+			/* Whoever looks from here on sees the file as it was cut (data_look()). */
+			i_size_write(inode, new);
 			if (new < old)
 				di->tail_clean = false;
 			if (new < di->allocated)
@@ -3170,13 +3274,10 @@ static int data_setattr_once(struct mnt_idmap *idmap, struct dentry *dentry, str
 					   round_up(new, PAGE_SIZE) >> PAGE_SHIFT, ULONG_MAX, false);
 		}
 		mutex_unlock(&di->host_lock);
-		if (!err) {
-			i_size_write(inode, new);
-			/* The host has the room back once ext4's disk has the new length. */
-			if (new < old || cut) {
-				ihold(inode);
-				data_queue(fs, NULL, inode, cut, new);
-			}
+		/* The host has the room back once ext4's disk has the new length. */
+		if (!err && (new < old || cut)) {
+			ihold(inode);
+			data_queue(fs, NULL, inode, cut, new);
 		}
 		filemap_invalidate_unlock(mapping);
 		atomic_dec(&di->opens);
@@ -3750,6 +3851,8 @@ static struct inode *data_alloc_inode(struct super_block *sb)
 	di->stale = false;
 	di->allocated = 0;
 	di->durable = 0;
+	di->reached = 0;
+	di->cuts = 0;
 	di->tree = false;
 	atomic_set(&di->opens, 0);
 	di->writer = NULL;
