@@ -2943,7 +2943,7 @@ on early-init
         self.assertEqual(make_image.SERVICES_JAR, "SYSTEM/framework/services.jar")
         self.assertIn('SERVICES_JAR: "system/framework/services.jar"', lock)
         self.assertIn('FRAMEWORK_JAR: "system/framework/framework.jar"', lock)
-        self.assertIn('FRAMEWORK_JAR: ["core/java", "graphics/java"]', lock)
+        self.assertIn('FRAMEWORK_JAR: ["core/java", "graphics/java", ', lock)
         self.assertIn('SERVICES_JAR: ["services"]', lock)
         for major in supported["supported_majors"]:
             with self.subTest(android=major):
@@ -4690,6 +4690,7 @@ class GuestMemoryTests(unittest.TestCase):
             + "".join(context + "\n" for context in make_image.GAPPS_COMPILE_PROPERTY_CONTEXTS.values())
             + "".join(context + "\n" for context in make_image.APP_MEMORY_PROPERTY_CONTEXTS.values())
             + "".join(context + "\n" for context in make_image.ADB_KEY_PROPERTY_CONTEXTS.values())
+            + "".join(context + "\n" for context in make_image.MEDIA_METRICS_PROPERTY_CONTEXTS.values())
         )
         self.assertEqual(make_image.update_vendor_property_contexts(all_of_them), all_of_them)
 
@@ -11026,7 +11027,12 @@ class ServicesJarImageTests(unittest.TestCase):
                               make_image.vintf_instances(archive.read(make_image.WIFI_HAL_MANIFEST)))
                 self.assertIn(make_image.WIFI_HAL_MANIFEST_FS_CONFIG, archive.read(config).decode().splitlines())
             # The published Wi-Fi service waits for the HAL as it starts, so an image with it
-            # keeps the HAL, and with it the APEX's own declaration.
+            # keeps the HAL, and with it the APEX's own declaration. The published services.jar is
+            # edited, which needs a real one.
+            source = FrameworkImageTests()._source(root)
+            with zipfile.ZipFile(source, "a") as archive:
+                archive.writestr(hal, b"apex")
+                archive.writestr("SYSTEM/apex/com.android.wifi.apex", self._wifi_apex())
             make_image.modify(source, modified)
             with zipfile.ZipFile(modified) as archive:
                 self.assertIn(hal, archive.namelist())
