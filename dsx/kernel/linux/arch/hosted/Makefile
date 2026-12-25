@@ -69,6 +69,14 @@ LDFLAGS_vmlinux += --wrap=__netlink_dump_start --wrap=netlink_rcv_skb
 # is, in mm/uaccess.c, rather than bringing it into the kernel's memory for good.
 LDFLAGS_vmlinux += --wrap=access_remote_vm --wrap=access_process_vm
 
+# A page of a process whose bytes went with another process is refused to who takes hold of it to
+# read it, in mm/own.c, and to who has it brought for a futex, in mm/uaccess.c.
+LDFLAGS_vmlinux += --wrap=get_user_pages --wrap=get_user_pages_remote \
+		   --wrap=get_user_pages_unlocked --wrap=get_user_pages_fast \
+		   --wrap=pin_user_pages --wrap=pin_user_pages_remote \
+		   --wrap=pin_user_pages_unlocked --wrap=pin_user_pages_fast \
+		   --wrap=fixup_user_fault
+
 # A page that the kernel pinned goes back to the process that maps it when the pin ends, in
 # mm/own.c, and vmsplice puts copies of a program's pages into a pipe, not the pages.
 LDFLAGS_vmlinux += --wrap=unpin_user_page --wrap=unpin_user_pages \

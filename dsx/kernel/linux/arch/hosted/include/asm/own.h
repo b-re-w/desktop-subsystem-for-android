@@ -13,14 +13,22 @@ bool hosted_page_bring(const void *page);
 
 /*
  * Whether the bytes of the page at `page` went with the process that had them, which the host or its
- * user can end at any time, and nobody has filled the page again. That is only so of a page of a file
- * of hosted_data, whose bytes are in the host's file as well: hosted_data_again() has them back.
- * Until then hosted_page_elsewhere() says that the page is not the kernel's, and what is in it is
- * nothing the file holds, also after hosted_page_here().
+ * user can end at any time. hosted_page_elsewhere() says then that the page is not the kernel's, and
+ * what is in it is nothing it held, also after hosted_page_here(). A page of a file of hosted_data has
+ * its bytes in the host's file as well, and is lost until somebody fills it (hosted_data_again()).
+ * What a program had for itself is nowhere else: such a page, which the children of that program
+ * may still map, is lost until it is free, and who touches it or has the kernel read it is told.
  */
 bool hosted_page_lost(const void *page);
 /* The page at `page` holds what it is to hold again. */
 void hosted_page_found(const void *page);
+/*
+ * The bytes of a program's own page are lost, and the kernel copies it to the page at `to`: when it
+ * moves the page, that one is lost in its place. False when it copies for another reason.
+ */
+bool hosted_page_lost_too(void *to);
+/* 0 when the page at `page`, which the caller holds, has its bytes, or has them again. May sleep. */
+int hosted_page_again(const void *page);
 
 /* Copies of a whole page where the bytes are, for copy_mc_to_kernel(): see mm/own.c. */
 bool hosted_page_copied(void *to, const void *from);

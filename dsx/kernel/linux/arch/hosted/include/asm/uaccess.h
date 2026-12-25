@@ -37,7 +37,7 @@ bool hosted_page_readable(unsigned long address);
  * (hosted_page_lost()), hold them again: 1 when it does now, 0 when there was nothing to do, or
  * an error. The caller holds the lock of the address space.
  */
-int hosted_page_again(unsigned long address);
+int hosted_user_page_again(unsigned long address);
 
 /* Copies memory of the kernel that may not be there: 0, or -EFAULT (mm/maccess_<cpu>.S). */
 int hosted_try_copy(void *to, const void *from, unsigned long count);

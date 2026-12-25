@@ -106,7 +106,7 @@ int hosted_user_fault(unsigned long address, unsigned int access, bool own)
 		 * A page that the tables held may be one whose bytes went with another process, as with
 		 * the one this was forked from. The host shows it to nobody before it is read again.
 		 */
-		again = unused || attached ? hosted_page_again(address) : 0;
+		again = unused || attached ? hosted_user_page_again(address) : 0;
 		if (again > 0)
 			hosted_space_sync(mm, address & PAGE_MASK, (address & PAGE_MASK) + PAGE_SIZE);
 		hosted_space_check_back(vma, address);

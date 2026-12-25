@@ -222,6 +222,14 @@ void hosted_page_found(const void *page)
 	rcu_read_unlock();
 }
 
+int hosted_page_again(const void *page)
+{
+	if (!hosted_page_lost(page))
+		return 0;
+	/* What a program had for itself is nowhere else. */
+	return PageAnon(virt_to_page(page)) ? -EIO : hosted_data_again(page);
+}
+
 /* Whether the host has memory behind the part of the kernel's that the page at `at` is in. */
 static bool part_ready(unsigned long at)
 {
@@ -254,9 +262,6 @@ bool hosted_page_bring(const void *page)
 	if (!part_ready(at) && !hosted_commit(at, PAGE_SIZE))
 		return false;
 	hosted_host->page_bring(at, current->thread.guest);
-	/* What a program had for itself is nowhere else, and is zeros from here on. */
-	if (hosted_page_lost(page) && !hosted_data_page(page))
-		hosted_page_found(page);
 	return true;
 }
 
@@ -283,9 +288,109 @@ void hosted_page_rest(const void *page)
 void flush_anon_page(struct vm_area_struct *vma, struct page *page, unsigned long address)
 {
 	hosted_page_here(page_to_virt(page));
-	/* Nobody asks whether this worked: the caller is told as when it touches such a page. */
-	if (hosted_data_again(page_to_virt(page)))
-		force_sig(SIGBUS);
+	/* Nobody asks here whether this worked: who takes such a page is refused it (pages_there()). */
+	hosted_page_again(page_to_virt(page));
+}
+
+/*
+ * Of `count` pages from `pages`, which the caller took hold of as they are a process's, how many it
+ * may have: those before the first whose bytes are lost, and -EFAULT when that is the first. The
+ * others are let go of. Without it a transfer to a disk, another process that reads this one's
+ * memory, or a driver would have zeros for what was there.
+ */
+static long pages_there(struct page **pages, long count, bool pinned)
+{
+	long there, at;
+
+	if (!pages)
+		return count;
+	for (there = 0; there < count; there++)
+		if (hosted_page_lost(page_to_virt(pages[there])))
+			break;
+	if (there >= count)
+		return count;
+	for (at = there; at < count; at++) {
+		if (pinned)
+			unpin_user_page(pages[at]);
+		else
+			put_page(pages[at]);
+	}
+	return there ?: -EFAULT;
+}
+
+/* Every way to take hold of a process's pages, as the linker sends the callers here (--wrap). */
+long __real_get_user_pages(unsigned long start, unsigned long count, unsigned int flags,
+		struct page **pages);
+long __wrap_get_user_pages(unsigned long start, unsigned long count, unsigned int flags,
+		struct page **pages);
+long __wrap_get_user_pages(unsigned long start, unsigned long count, unsigned int flags,
+		struct page **pages)
+{
+	return pages_there(pages, __real_get_user_pages(start, count, flags, pages), false);
+}
+
+long __real_get_user_pages_remote(struct mm_struct *mm, unsigned long start, unsigned long count,
+		unsigned int flags, struct page **pages, int *locked);
+long __wrap_get_user_pages_remote(struct mm_struct *mm, unsigned long start, unsigned long count,
+		unsigned int flags, struct page **pages, int *locked);
+long __wrap_get_user_pages_remote(struct mm_struct *mm, unsigned long start, unsigned long count,
+		unsigned int flags, struct page **pages, int *locked)
+{
+	return pages_there(pages, __real_get_user_pages_remote(mm, start, count, flags, pages, locked), false);
+}
+
+long __real_get_user_pages_unlocked(unsigned long start, unsigned long count, struct page **pages,
+		unsigned int flags);
+long __wrap_get_user_pages_unlocked(unsigned long start, unsigned long count, struct page **pages,
+		unsigned int flags);
+long __wrap_get_user_pages_unlocked(unsigned long start, unsigned long count, struct page **pages,
+		unsigned int flags)
+{
+	return pages_there(pages, __real_get_user_pages_unlocked(start, count, pages, flags), false);
+}
+
+int __real_get_user_pages_fast(unsigned long start, int count, unsigned int flags, struct page **pages);
+int __wrap_get_user_pages_fast(unsigned long start, int count, unsigned int flags, struct page **pages);
+int __wrap_get_user_pages_fast(unsigned long start, int count, unsigned int flags, struct page **pages)
+{
+	return pages_there(pages, __real_get_user_pages_fast(start, count, flags, pages), false);
+}
+
+long __real_pin_user_pages(unsigned long start, unsigned long count, unsigned int flags,
+		struct page **pages);
+long __wrap_pin_user_pages(unsigned long start, unsigned long count, unsigned int flags,
+		struct page **pages);
+long __wrap_pin_user_pages(unsigned long start, unsigned long count, unsigned int flags,
+		struct page **pages)
+{
+	return pages_there(pages, __real_pin_user_pages(start, count, flags, pages), true);
+}
+
+long __real_pin_user_pages_remote(struct mm_struct *mm, unsigned long start, unsigned long count,
+		unsigned int flags, struct page **pages, int *locked);
+long __wrap_pin_user_pages_remote(struct mm_struct *mm, unsigned long start, unsigned long count,
+		unsigned int flags, struct page **pages, int *locked);
+long __wrap_pin_user_pages_remote(struct mm_struct *mm, unsigned long start, unsigned long count,
+		unsigned int flags, struct page **pages, int *locked)
+{
+	return pages_there(pages, __real_pin_user_pages_remote(mm, start, count, flags, pages, locked), true);
+}
+
+long __real_pin_user_pages_unlocked(unsigned long start, unsigned long count, struct page **pages,
+		unsigned int flags);
+long __wrap_pin_user_pages_unlocked(unsigned long start, unsigned long count, struct page **pages,
+		unsigned int flags);
+long __wrap_pin_user_pages_unlocked(unsigned long start, unsigned long count, struct page **pages,
+		unsigned int flags)
+{
+	return pages_there(pages, __real_pin_user_pages_unlocked(start, count, pages, flags), true);
+}
+
+int __real_pin_user_pages_fast(unsigned long start, int count, unsigned int flags, struct page **pages);
+int __wrap_pin_user_pages_fast(unsigned long start, int count, unsigned int flags, struct page **pages);
+int __wrap_pin_user_pages_fast(unsigned long start, int count, unsigned int flags, struct page **pages)
+{
+	return pages_there(pages, __real_pin_user_pages_fast(start, count, flags, pages), true);
 }
 
 /*
@@ -449,6 +554,9 @@ static int hold_pages(struct holding *it, unsigned long pfn, unsigned long pages
 	struct page *page = pfn_to_page(pfn);
 
 	if (PageAnon(page) && !PageAnonExclusive(page)) {
+		/* The process does not have it either, and cannot get a copy. */
+		if (hosted_page_lost(page_to_virt(page)))
+			return 0;
 		it->shared = address;
 		return 1;
 	}
@@ -505,7 +613,10 @@ static int hold_all(struct mm_struct *mm)
 		from = it.shared;
 		/* The process gets a copy, or the page itself when nobody else has it any more. */
 		fault = vma ? handle_mm_fault(vma, from, FAULT_FLAG_UNSHARE, NULL) : VM_FAULT_SIGSEGV;
-		if (fault & VM_FAULT_ERROR) {
+		/* Its bytes went with the process that had them: it is passed over from here on. */
+		if (fault & VM_FAULT_HWPOISON) {
+			from += PAGE_SIZE;
+		} else if (fault & VM_FAULT_ERROR) {
 			error = vm_fault_to_errno(fault, 0);
 			break;
 		}
@@ -593,6 +704,30 @@ bool hosted_page_copied(void *to, const void *from)
 		return thread && hosted_host->page_copy(at, __pa(from), thread);
 	return vma->vm_mm->context.space &&
 	       hosted_host->page_copy_for(at, __pa(from), vma->vm_mm->context.space);
+}
+
+bool hosted_page_lost_too(void *to)
+{
+	unsigned long at = __pa(to);
+
+	/* The page a page is moved to is locked, as that one is, and nobody else's yet. */
+	if (!folio_test_locked(virt_to_folio(to)) || !entries_ready(at, PAGE_SIZE))
+		return false;
+	clear_page(to);
+	WRITE_ONCE(owner_of(at)->space, HOSTED_PAGE_LOST);
+	return true;
+}
+
+/*
+ * What splits a large folio of a process's looks for pages of it that are zeros, to have the
+ * process map the one page of zeros instead. The bytes of a page that is not in the kernel's memory
+ * are not looked at for that, and are taken for others: those of one that is lost most of all.
+ */
+int memcmp_pages(struct page *one, struct page *other)
+{
+	if (hosted_page_elsewhere(page_to_virt(one)) || hosted_page_elsewhere(page_to_virt(other)))
+		return 1;
+	return memcmp(page_to_virt(one), page_to_virt(other), PAGE_SIZE);
 }
 
 /*
@@ -1781,7 +1916,7 @@ static void whose_page(struct whose *whose, unsigned long pfn)
 		return;
 	if (space == HOSTED_PAGE_NEW)
 		whose->fresh++;
-	else if (space)
+	else if (space && space != HOSTED_PAGE_LOST)
 		whose->own++;
 	else
 		whose->kernel++;

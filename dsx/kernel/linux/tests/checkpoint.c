@@ -88,6 +88,7 @@ typedef unsigned int half;
 #define DM_DEV_RESUME 0xc138fd06	/* DM_DEV_SUSPEND, without the flag to suspend */
 #define DM_TABLE_LOAD 0xc138fd09
 #define BOW_MAGIC 0x00574f42
+#define SIGBUS 7
 #define SIGKILL 9
 #define SIGCHLD 17
 
@@ -98,7 +99,7 @@ enum { READ = 0, WRITE = 1, CLOSE = 3, LSEEK = 8, MMAP = 9, MUNMAP = 11, IOCTL =
        EXIT_ALL = 231, OPENAT = 257, MKDIRAT = 258, MKNODAT = 259, UNLINKAT = 263, FALLOCATE = 285,
        RENAMEAT = 316, STATFS = 137, CLONE = 56, WAIT = 61, KILL = 62, SETRESUID = 117, CLOCK_GETTIME = 228,
        YIELD = 24, NANOSLEEP = 35, PIPE = 293, GETDENTS = 217, SENDFILE = 40, CACHESTAT = 451, MEMFD = 319,
-       GETRUSAGE = 98 };
+       GETRUSAGE = 98, GETPID = 39, READ_OTHER = 310 /* process_vm_readv */ };
 #define PAST_CACHE 040000	/* O_DIRECT */
 
 static long call(long number, long a, long b, long c, long d, long e, long f)
@@ -130,7 +131,7 @@ enum { MKNODAT = 33, MKDIRAT = 34, UNLINKAT = 35, IOCTL = 29, UMOUNT = 39, MOUNT
        PWRITE = 68, SYNC = 81, FSYNC = 82, FSTAT = 80, EXIT_ALL = 94, MUNMAP = 215, MMAP = 222, MSYNC = 227,
        RENAMEAT = 276, STATFS = 43, CLONE = 220, WAIT = 260, KILL = 129,
        SETRESUID = 147, CLOCK_GETTIME = 113, YIELD = 124, NANOSLEEP = 101, PIPE = 59, GETDENTS = 61, SENDFILE = 71, CACHESTAT = 451, MEMFD = 279,
-       GETRUSAGE = 165 };
+       GETRUSAGE = 165, GETPID = 172, READ_OTHER = 270 /* process_vm_readv */ };
 #define PAST_CACHE 0200000	/* O_DIRECT */
 
 static long call(long number, long a, long b, long c, long d, long e, long f)
@@ -3020,6 +3021,129 @@ static void run_ended(void)
 	say("init: a file of /data has its bytes after the host ended a program that mapped it\n");
 }
 
+/* The pages that a program shares with its child, by who comes to them first. */
+enum { LOST_READ, LOST_WRITTEN, LOST_BY_CALL, LOST_BY_OTHER, LOST_BY_FILE, NOT_LOST, LOST_PAGES };
+
+/* Whether a program that comes to the page at `at` is ended by SIGBUS. */
+static int is_refused(char *at, int write)
+{
+	int status = 0;
+	long toucher = MUST(call(CLONE, SIGCHLD, 0, 0, 0, 0, 0));
+
+	if (!toucher) {
+		if (write)
+			*(volatile char *)at = CHANGED;
+		else
+			(void)*(volatile char *)at;
+		leave(ANSWER);
+	}
+	CHECK(call(WAIT, toucher, (long)&status, 0, 0, 0, 0) == toucher);
+	return (status & 0x7f) == SIGBUS;
+}
+
+/* The child of the program that is ended. What it has of that one's at `pages` is lost. */
+static void miss(char *pages, int go, int ready)
+{
+	char word_of = 0;
+	volatile char *at = (char *)(((word)&word_of & ~(PAGE - 1)) - PAGE);
+	word here[2] = { (word)kept, PAGE }, there[2] = { (word)(pages + LOST_BY_OTHER * PAGE), PAGE }, page;
+	long copy, all;
+	char *others;
+
+	/* Its stack is its own from here on, and a page of these is. */
+	for (; at <= (volatile char *)stack_top; at += PAGE)
+		*at = *at;
+	pages[NOT_LOST * PAGE] = CHANGED;
+	copy = MUST(call(MEMFD, (long)"copy", 0, 0, 0, 0, 0));
+	kept[0] = CHANGED;
+	CHECK(call(WRITE, ready, (long)&word_of, 1, 0, 0, 0) == 1);
+	CHECK(call(READ, go, (long)&word_of, 1, 0, 0, 0) == 1);
+
+	/* A system call that reads it, and the two ways to read another program's memory. */
+	CHECK(call(PWRITE, copy, (long)(pages + LOST_BY_CALL * PAGE), PAGE, 0, 0, 0) == -EFAULT);
+	CHECK(call(READ_OTHER, call(GETPID, 0, 0, 0, 0, 0, 0), (long)here, 1, (long)there, 1, 0) == -EFAULT);
+	CHECK(kept[0] == CHANGED);
+	all = MUST(open_file("/proc/self/mem", 0));
+	CHECK(call(PREAD, all, (long)kept, PAGE, (long)(pages + LOST_BY_FILE * PAGE), 0, 0) < 0);
+	CHECK(kept[0] == CHANGED);
+	close_file(all);
+	/* The kernel puts free memory together, and may move them. */
+	all = open_file("/proc/sys/vm/compact_memory", 1);
+	if (all >= 0) {
+		CHECK(call(WRITE, all, (long)"1", 1, 0, 0, 0) == 1);
+		close_file(all);
+	}
+	for (page = 0; page < NOT_LOST; page++)
+		CHECK(is_refused(pages + page * PAGE, page == LOST_WRITTEN));
+	/* As it would be with the page touched once already. */
+	CHECK(is_refused(pages, 0) && is_refused(pages, 1));
+	CHECK(call(PWRITE, copy, (long)pages, PAGE, 0, 0, 0) == -EFAULT);
+	/* Its own is there, and nobody else is told of anything. */
+	CHECK(pages[NOT_LOST * PAGE] == CHANGED && pages[NOT_LOST * PAGE + 1] == before(MAPPED, NOT_LOST * PAGE + 1));
+
+	/* The pages are free then, and new ones are zeros and hold what is written there. */
+	MUST(call(MUNMAP, (long)pages, LOST_PAGES * PAGE, 0, 0, 0, 0));
+	others = (char *)MUST(call(MMAP, 0, 16 * LOST_PAGES * PAGE, 3, 0x22, -1, 0));
+	for (page = 0; page < 16 * LOST_PAGES; page++) {
+		CHECK(!others[page * PAGE]);
+		others[page * PAGE] = CHANGED;
+	}
+	CHECK(call(PWRITE, copy, (long)others, 16 * LOST_PAGES * PAGE, 0, 0, 0) == (long)(16 * LOST_PAGES * PAGE));
+	for (page = 0; page < 16 * LOST_PAGES; page++)
+		CHECK(others[page * PAGE] == CHANGED);
+	CHECK(call(WRITE, ready, (long)&word_of, 1, 0, 0, 0) == 1);
+	leave(0);
+}
+
+/* Has pages of its own in its memory, which a child shares, and never comes back. */
+static void have_own(int go, int ready)
+{
+	char *pages = (char *)MUST(call(MMAP, 0, LOST_PAGES * PAGE, 3, 0x22, -1, 0));
+	char done = 0;
+	int never[2];
+	word at;
+
+	for (at = 0; at < LOST_PAGES * PAGE; at++)
+		pages[at] = before(MAPPED, at);
+	if (!MUST(call(CLONE, SIGCHLD, 0, 0, 0, 0, 0)))
+		miss(pages, go, ready);
+	MUST(call(PIPE, (long)never, 0, 0, 0, 0, 0));
+	CHECK(call(WRITE, ready, (long)&done, 1, 0, 0, 0) == 1);
+	for (;;)
+		call(READ, never[0], (long)&done, 1, 0, 0, 0);
+}
+
+/*
+ * nfr5_what_a_program_shared_with_one_that_was_ended_is_never_zeros: the host ends the process of a program that has
+ * a child. What the child had not copied went with it. The child does not go on with zeros for that: SIGBUS ends
+ * whoever touches it, and a system call that reads it fails.
+ */
+static void run_ended_parent(void)
+{
+	long calls = open_calls(), first;
+	int ready[2], go[2], status;
+	char done = 0;
+
+	MUST(call(PIPE, (long)ready, 0, 0, 0, 0, 0));
+	MUST(call(PIPE, (long)go, 0, 0, 0, 0, 0));
+	first = MUST(call(CLONE, SIGCHLD, 0, 0, 0, 0, 0));
+	if (!first)
+		have_own(go[0], ready[1]);
+	close_file(ready[1]);
+	CHECK(call(READ, ready[0], (long)&done, 1, 0, 0, 0) == 1);
+	CHECK(call(READ, ready[0], (long)&done, 1, 0, 0, 0) == 1);
+	end_on_host(calls, first);
+	CHECK(call(WRITE, go[1], (long)&done, 1, 0, 0, 0) == 1);
+	CHECK(call(READ, ready[0], (long)&done, 1, 0, 0, 0) == 1);
+	MUST(call(KILL, first, SIGKILL, 0, 0, 0, 0));
+	CHECK(call(WAIT, first, (long)&status, 0, 0, 0, 0) == first);
+	close_file(ready[0]);
+	close_file(go[0]);
+	close_file(go[1]);
+	close_file(calls);
+	say("init: a program is told of memory that went with the one that shared it\n");
+}
+
 /* Whether `pages` has zeros from `from` to `to`, and what the file was written with elsewhere. */
 static int has_hole(const char *pages, word from, word to)
 {
@@ -3395,6 +3519,7 @@ void begin(word *start)
 	run_both(0);
 	run_both(1);
 	run_ended();
+	run_ended_parent();
 	run_edges();
 	say("init: two programs that map a file of /data have the same bytes\n");
 	run_cipher();

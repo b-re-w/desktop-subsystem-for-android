@@ -362,7 +362,7 @@ static void check_where(const struct run *run)
 		unsigned long at = run->at + (page << PAGE_SHIFT);
 		struct folio *folio;
 
-		/* One whose bytes are lost was not mapped (hosted_page_again()). */
+		/* One whose bytes are lost was not mapped (hosted_user_page_again()). */
 		if (at >= hosted_host->memory_size ||
 		    !hosted_page_elsewhere_for(__va(at), run->mm) || hosted_page_lost(__va(at)))
 			continue;
