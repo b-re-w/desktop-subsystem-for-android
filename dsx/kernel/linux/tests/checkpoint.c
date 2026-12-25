@@ -1116,6 +1116,26 @@ static word microseconds(void)
 
 #define CALLS "/proc/hosted_data_calls"
 
+/* Whether a line of `text` has `what` after `after`. */
+static int has_word(const char *text, const char *after, const char *what)
+{
+	const char *next = after;
+
+	for (; *text; text++) {
+		word i;
+
+		if (*text == '\n')
+			next = after;
+		for (i = 0; next[i] && text[i] == next[i]; i++)
+			;
+		if (!next[i] && next == what)
+			return 1;
+		if (!next[i])
+			next = what;
+	}
+	return 0;
+}
+
 /* Does it for the part `part` of what the kernel counts, if it does, and says how long it took. */
 static word rewrite(long calls, word part, word most)
 {
@@ -1157,6 +1177,8 @@ static void run_rewrites(void)
 
 	if (calls != -ENOENT)
 		MUST(calls);
+	/* What earlier files let go of is done with. */
+	call(SYNC, 0, 0, 0, 0, 0, 0);
 	for (turn = 0; turn < turns; turn++) {
 		word way = ways[turn] * 2;
 
@@ -1179,8 +1201,12 @@ static void run_rewrites(void)
 	say_number("init: the same with a wait for the journal after each cut, microseconds: ", took[2]);
 	say_number(", and with each on the disk: ", took[3]);
 	say("\ninit: what that cost the host, 0 and 1 without that wait, 2 and 3 with it, 1 and 3 on the disk:\n");
-	while ((length = MUST(call(READ, calls, (long)bytes, sizeof(bytes), 0, 0, 0))) > 0)
+	while ((length = MUST(call(READ, calls, (long)bytes, sizeof(bytes) - 1, 0, 0, 0))) > 0) {
 		MUST(call(WRITE, 1, (long)bytes, length, 0, 0, 0));
+		bytes[length] = 0;
+		/* The host's files are cut with these: a hole would have each write beside another wait on Windows. */
+		CHECK(!has_word((char *)bytes, "files:", " clear "));
+	}
 	close_file(calls);
 }
 

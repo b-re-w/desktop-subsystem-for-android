@@ -55,6 +55,7 @@
  *    edges of a hole and fs-verity's tree. It keeps them, and data_extend() that it calls only makes a
  *    file longer, which goes back by its length.
  *  - data_clear() makes zeros. Its callers keep them, but for data_rest(): there were zeros before.
+ *  - data_clear_tail() keeps the end of a file that was cut and grows again, and lets go of it.
  *  - data_cut_end() and data_cut() let go of an end or of all. Those of a file that was there before the
  *    checkpoint wait until it is over (data_release_work()), so that nothing of them is copied. So no
  *    file gets the number of such a removed file meanwhile.
@@ -597,6 +598,20 @@ static void data_count_again(struct inode *inode, unsigned long host, loff_t pos
 	}
 }
 
+/* Has the host's file of `inode` end at `end`, if it is longer. The caller holds host_lock. */
+static long data_end_host(struct data_inode *di, unsigned long host, loff_t end)
+{
+	struct hosted_about about;
+	long answer = hosted_host->file_about(host, &about);
+
+	/* It is shorter than host_end when a write there failed, and is not made longer here. */
+	if (!answer && about.size > end)
+		answer = hosted_host->file_resize(host, end);
+	if (!answer)
+		di->host_end = end;
+	return answer;
+}
+
 /*
  * Cuts the host's file of `inode` at the page of the file's end, and says whether it did. fs-verity's
  * tree is after the end, also while it is made. A checkpoint may need what is there: then it is cut after
@@ -607,7 +622,6 @@ static bool data_cut_end(struct inode *inode, unsigned long host)
 {
 	struct data_inode *di = DI(inode);
 	loff_t end = round_up(i_size_read(inode), PAGE_SIZE);
-	struct hosted_about about;
 
 	if (di->tree || di->verity_busy || di->host_end <= end)
 		return false;
@@ -620,12 +634,7 @@ static bool data_cut_end(struct inode *inode, unsigned long host)
 	 * A crash may have left ext4 with blocks for what was written and never got into the file's length.
 	 * They have no room of the host's then, which data_stale() finds.
 	 */
-	/* It is shorter than host_end when a write there failed, and is not made longer here. */
-	if (hosted_host->file_about(host, &about) ||
-	    (about.size > end && hosted_host->file_resize(host, end)))
-		return false;
-	di->host_end = end;
-	return true;
+	return !data_end_host(di, host, end);
 }
 
 /* Closes the host's file when nothing uses it and nothing waits to be done with it. */
@@ -668,9 +677,13 @@ static long data_clear(struct inode *inode, unsigned long host, loff_t pos, loff
 }
 
 /*
- * The file grows past `size`: what the host's file holds after it is made zeros first, for it
+ * The file grows past `size`: the host's file lets go of what it holds after it first, for it
  * may be what a part that was cut away or a write that ext4 never had the length of left
  * there. The caller holds host_lock.
+ *
+ * It is cut there, and not cleared. On Windows what is written into a hole beside a write to any other file
+ * of the volume takes some 12 ms, and so does that other one, which is mostly the journal's. What makes a
+ * file longer does not. When a checkpoint lasts, all that goes is kept, and the file's length with it.
  */
 static int data_clear_tail(struct inode *inode, unsigned long host, loff_t size)
 {
@@ -702,7 +715,7 @@ static int data_clear_tail(struct inode *inode, unsigned long host, loff_t size)
 		answer = hosted_ext4_commit(FS(inode->i_sb)->lower_sb);
 	if (!answer && di->host_end > end)
 		answer = data_keep(inode, host, end, di->host_end - end) ?:
-			 data_clear(inode, host, end, di->host_end - end);
+			 data_end_host(di, host, end);
 	if (!answer)
 		di->tail_clean = true;
 	return answer;
