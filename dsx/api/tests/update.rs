@@ -408,11 +408,16 @@ fn fr15_a_setup_files_name_is_a_name_alone() {
     };
     let name = named("https://example.invalid/v1/setup-1.0.0-x64.exe");
     assert_eq!(name.as_deref(), Some("setup-1.0.0-x64.exe"));
+    let package = "desktop-subsystem_1.0.0~dev.16_amd64.deb";
+    let name = named(&format!("https://example.invalid/v1/{package}"));
+    assert_eq!(name.as_deref(), Some(package));
     for url in [
         "https://example.invalid/",
         "https://example.invalid/..",
         "x/a b",
         "x/a:b",
+        "x/~",
+        "x/~a",
     ] {
         assert_eq!(named(url), None, "{url}");
     }
