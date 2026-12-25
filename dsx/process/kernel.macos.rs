@@ -10,13 +10,17 @@
 //! - Memory entries are Mach ports, which the process is answered with when it meets the kernel's
 //!   process ([`dsx_memory::Peer::meet`]): the pool's entries, and the one for its own pages.
 
+#[path = "theirs.macos.rs"]
+mod theirs;
+
+use self::theirs::{Line, Theirs};
 use super::{ask_socket, Control};
 use crate::priority::Level;
 use crate::tie::Tie;
 use crate::Start;
 use dsx_memory::{Changes, Peer, Pool};
 use dsx_syscall::channel::{Names, Socket};
-use dsx_syscall::{Channel, Reply, Stops};
+use dsx_syscall::{Channel, Reply, Request, Stops};
 use std::collections::VecDeque;
 use std::io::{Error, Result, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
@@ -241,6 +245,18 @@ pub(crate) fn receive<const N: usize>(
     socket: RawFd,
     now: bool,
 ) -> Option<([u8; N], Option<OwnedFd>)> {
+    let (got, bytes, mut carried) = receive_every(socket, now);
+    let one = if carried.len() == 1 {
+        carried.pop()
+    } else {
+        None
+    };
+    // Only now: a message of no bytes may carry descriptors too.
+    (got > 0).then_some((bytes, one))
+}
+
+/// As [`receive`], with what the host's call returned and every descriptor that came.
+fn receive_every<const N: usize>(socket: RawFd, now: bool) -> (isize, [u8; N], Vec<OwnedFd>) {
     let mut bytes = [0u8; N];
     let mut io = libc::iovec {
         iov_base: bytes.as_mut_ptr().cast(),
@@ -268,8 +284,9 @@ pub(crate) fn receive<const N: usize>(
         }
         break got;
     };
+    let mut every = Vec::new();
     if got < 0 {
-        return None;
+        return (got, bytes, every);
     }
     // SAFETY: the host filled the control buffer and its length.
     let header = unsafe { libc::CMSG_FIRSTHDR(&message) };
@@ -278,22 +295,19 @@ pub(crate) fn receive<const N: usize>(
         && unsafe {
             (*header).cmsg_level == libc::SOL_SOCKET && (*header).cmsg_type == libc::SCM_RIGHTS
         };
-    let mut first = None;
     if carried {
         // SAFETY: plain arithmetic of the header's size, and the length the host wrote.
         let length = unsafe { (*header).cmsg_len - libc::CMSG_LEN(0) } as usize;
         for index in 0..length / size_of::<RawFd>() {
             // SAFETY: an SCM_RIGHTS message carries this many descriptors, now this process's.
-            let fd = unsafe {
+            every.push(unsafe {
                 let fd = (libc::CMSG_DATA(header).cast::<RawFd>().add(index)).read_unaligned();
                 libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
                 OwnedFd::from_raw_fd(fd)
-            };
-            first = (index == 0).then_some(fd);
+            });
         }
     }
-    // Only now: a message of no bytes may carry descriptors too.
-    (got > 0).then_some((bytes, first))
+    (got, bytes, every)
 }
 
 /// The numbers of the files a process has now.
@@ -315,10 +329,10 @@ pub struct Guest {
     /// The process's queue of address space changes.
     pub changes: Changes,
     peer: Peer,
-    files_socket: OwnedFd,
+    files_socket: Arc<Line>,
     file_numbers: Mutex<FileNumbers>,
     /// The handing socket, held while one descriptor goes over it and its request is answered.
-    hand_socket: Mutex<OwnedFd>,
+    hand_socket: Mutex<Arc<Line>>,
     _tie: Tie,
     control: Control,
     stops: Stops,
@@ -340,6 +354,10 @@ impl Guest {
         let stops = Stops::create()?;
         let (files_socket, files_theirs) = pair()?;
         let (hand_socket, hand_theirs) = pair()?;
+        let (files_socket, hand_socket) = (
+            Arc::new(Line::new(files_socket)),
+            Arc::new(Line::new(hand_socket)),
+        );
         // In the order of the fixed numbers, from CHANNEL.
         let handed: [RawFd; 5] = [
             channel.handles()[0] as RawFd,
@@ -372,7 +390,10 @@ impl Guest {
                 Ok(())
             })
         };
-        let mut child = command.spawn()?;
+        let mut child = {
+            let _starting = theirs::starting();
+            command.spawn()?
+        };
         drop((files_theirs, hand_theirs));
         let started = Tie::of(&child).and_then(|tie| {
             let peer = Peer::meet(&child, pool.entries(), pool.len())?;
@@ -392,6 +413,8 @@ impl Guest {
         };
         let pid = child.id();
         let watch = Watch::start(child, &[&channel, &control])?;
+        // What the process left on them is let go of once it ended ([`Line`]).
+        watch.keep(Box::new((files_socket.clone(), hand_socket.clone())));
         Ok(Self {
             pid,
             channel,
@@ -504,17 +527,33 @@ impl Guest {
     }
 
     /// Asks for a socket of the process's on `channel`, whose thread waits for the kernel's
-    /// answer, and returns a descriptor of this process's own to it.
+    /// answer, and returns a descriptor of this process's own to it, which no other process has
+    /// ([`Theirs`]). A process that keeps the socket is ended.
     pub fn socket(&self, channel: &Channel, kind: Socket) -> Result<usize> {
-        let socket = locked(&self.hand_socket);
-        ask_socket(channel, kind, self.watch.child())?;
-        // The process sent it before it answered.
-        let sent = receive::<1>(socket.as_raw_fd(), true).and_then(|(_, fd)| fd);
-        let Some(fd) = sent else {
-            super::end(self.watch.child());
-            return Err(Error::other("the guest process sent no socket"));
+        let mut sent = {
+            let socket = locked(&self.hand_socket);
+            ask_socket(channel, kind, self.watch.child())?;
+            // The process sent it before it answered.
+            Theirs::come(socket.as_raw_fd())
         };
-        Ok(std::os::fd::IntoRawFd::into_raw_fd(fd) as usize)
+        // The process closes its own with the next reply. Not before: macOS takes a socket that
+        // only a message holds for one that nobody can reach, and shuts it.
+        channel.reply(Reply::Apply);
+        let said = channel.next();
+        let there = said.is_some();
+        if said == Some(Request::Applied) && sent.len() == 1 {
+            match sent.remove(0).alone() {
+                Ok(socket) => return Ok(std::os::fd::IntoRawFd::into_raw_fd(socket) as usize),
+                Err(shared) => sent.push(shared),
+            }
+        }
+        if there {
+            super::end(self.watch.child());
+        }
+        self.watch.keep(Box::new(sent));
+        Err(Error::other(
+            "the guest process did not hand over a socket that is the kernel's alone",
+        ))
     }
 
     /// Has the process answer names, and returns the kernel's end of the pipe they go over.
