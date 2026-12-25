@@ -90,30 +90,30 @@
                 </ui:CardControl>
 
                 <TextBlock Text="{l:Text GeneralMoreHeader.Text}" Style="{StaticResource SectionHeader}" />
-                <ui:CardAction Icon="{ui:SymbolIcon Folder24}" Click="OnOpenLogs"
+                <l:SettingCard Icon="{ui:SymbolIcon Folder24}" Click="OnOpenLogs"
                                AutomationProperties.Name="{l:Text OpenLogsCard.Header}"
                                AutomationProperties.HelpText="{l:Text OpenLogsCard.Description}">
                     <StackPanel>
                         <TextBlock Text="{l:Text OpenLogsCard.Header}" Style="{StaticResource CardTitle}" />
                         <TextBlock Text="{l:Text OpenLogsCard.Description}" Style="{StaticResource CardDescription}" />
                     </StackPanel>
-                </ui:CardAction>
-                <ui:CardAction Icon="{ui:SymbolIcon FolderPeople24}" Click="OnOpenServiceLogs"
+                </l:SettingCard>
+                <l:SettingCard Icon="{ui:SymbolIcon FolderPeople24}" Click="OnOpenServiceLogs"
                                AutomationProperties.Name="{l:Text ServiceLogsCard.Header}"
                                AutomationProperties.HelpText="{l:Text ServiceLogsCard.Description}">
                     <StackPanel>
                         <TextBlock Text="{l:Text ServiceLogsCard.Header}" Style="{StaticResource CardTitle}" />
                         <TextBlock Text="{l:Text ServiceLogsCard.Description}" Style="{StaticResource CardDescription}" />
                     </StackPanel>
-                </ui:CardAction>
-                <ui:CardAction Icon="{ui:SymbolIcon ArrowClockwise24}" Click="OnRefresh"
+                </l:SettingCard>
+                <l:SettingCard Icon="{ui:SymbolIcon ArrowClockwise24}" Click="OnRefresh"
                                AutomationProperties.Name="{l:Text RefreshCard.Header}"
                                AutomationProperties.HelpText="{l:Text RefreshCard.Description}">
                     <StackPanel>
                         <TextBlock Text="{l:Text RefreshCard.Header}" Style="{StaticResource CardTitle}" />
                         <TextBlock Text="{l:Text RefreshCard.Description}" Style="{StaticResource CardDescription}" />
                     </StackPanel>
-                </ui:CardAction>
+                </l:SettingCard>
             </StackPanel>
         </ScrollViewer>
     </Grid>
