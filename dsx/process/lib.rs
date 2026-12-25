@@ -188,6 +188,11 @@ mod socket;
     all(target_os = "macos", target_arch = "aarch64")
 ))]
 mod spent_since;
+#[cfg(any(
+    all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
+mod stack;
 mod start;
 pub mod terminal;
 #[cfg(any(windows, target_os = "macos"))]

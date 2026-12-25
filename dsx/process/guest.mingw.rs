@@ -16,7 +16,7 @@ use crate::priority::Ahead;
 use crate::registers;
 use crate::socket::HostSocket;
 use crate::Start;
-use crate::{held, names, proxy};
+use crate::{held, names, proxy, stack};
 use dsx_kernel::spaces::WORD_LOAD;
 use dsx_memory::file::Held;
 use dsx_memory::{AddressSpace, Change, Changes, Pool, VIEW};
@@ -508,6 +508,8 @@ fn run(start: Start, (entered, loaded): (Instant, Option<Loaded>)) -> Result<i32
                     making.elapsed().as_micros()
                 );
             }
+            // To make the partition took more of the stack than all that comes.
+            stack::give_back();
             // Nothing comes when the process cannot start: its first thread says why and ends it.
             if let Ok((process, control)) = controlled.recv() {
                 control_loop(&process, &control)
@@ -706,6 +708,8 @@ fn thread(
             // It is as it was: the process only keeps more than it has to.
             Err(error) => eprintln!("the guest process cannot rest: {error}"),
         }
+        // Each thread that waits this long comes here once, also when others of the process work.
+        stack::give_back();
     };
     let mut request = Request::Start {
         place: seat.place() as u32,
