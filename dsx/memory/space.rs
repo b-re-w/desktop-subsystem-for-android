@@ -28,8 +28,8 @@
 
 pub use crate::attach::{Attach, Memory, Step};
 use crate::book::Ordered;
+use crate::leaves::Leaves;
 use crate::{Access, PAGE, VIEW};
-use std::collections::BTreeMap;
 use std::io::Result;
 
 #[cfg_attr(any(windows, target_os = "macos"), path = "space_compartment.rs")]
@@ -192,13 +192,16 @@ pub(crate) struct Run {
     pub(crate) access: Access,
 }
 
-/// By guest address, the ranges that are attached now, in an ordered map: the host's own, or a
+/// By guest address, the ranges that are attached now, in an ordered map: [`Leaves`], or a
 /// [`crate::book::Book`] where the address space is reached from a signal handler.
 ///
 /// What goes through the ranges a change names is had one part at a time, each from where the
 /// last ended (`*_from`), so that the caller can change the runs between two parts and nothing
 /// is collected for it.
-pub(crate) struct Runs<M = BTreeMap<u64, Run>>(M);
+pub(crate) struct Runs<M = Leaves>(M);
+
+/// The most pages of a run in the map: 16 TiB of them. [`Leaves`] has 32 bits for them.
+const LONGEST: u64 = u32::MAX as u64;
 
 /// `run` from `start`, cut to the bytes from `from` to `to`, with where the part starts.
 fn part_of(start: u64, run: Run, from: u64, to: u64) -> (u64, Run) {
@@ -217,6 +220,7 @@ fn goes_on(start: u64, run: &Run, after: u64, next: &Run) -> bool {
     start + len == after
         && (run.from, run.access) == (next.from, next.access)
         && run.at + len == next.at
+        && run.pages + next.pages <= LONGEST
 }
 
 impl<M: Ordered<Run>> Runs<M> {
@@ -233,7 +237,18 @@ impl<M: Ordered<Run>> Runs<M> {
     /// maps most pages one touch at a time, and a run is memory of this process's own: with them
     /// joined it has one for each piece of what is mapped, however many touches that took.
     pub(crate) fn insert(&mut self, start: u64, run: Run) -> Result<()> {
-        let (mut start, mut run) = (start, run);
+        let mut done = 0;
+        while done < run.pages {
+            let pages = (run.pages - done).min(LONGEST);
+            let at = run.at + done * PAGE;
+            self.insert_one(start + done * PAGE, Run { pages, at, ..run })?;
+            done += pages;
+        }
+        Ok(())
+    }
+
+    /// As [`Runs::insert`], for a run no longer than [`LONGEST`].
+    fn insert_one(&mut self, mut start: u64, mut run: Run) -> Result<()> {
         if let Some((before, was)) = self.0.floor(start) {
             if goes_on(before, &was, start, &run) {
                 run = Run {
@@ -419,23 +434,27 @@ impl<M: Ordered<Run>> Runs<M> {
 
 impl Default for Runs {
     fn default() -> Self {
-        Self(BTreeMap::new())
+        Self(Leaves::default())
     }
 }
 
-/// What a host that keeps its runs in its own map ([`BTreeMap`]) and may ask its allocator for
-/// memory has of them at once.
+/// What a host that may ask its allocator for memory has of its runs at once.
 #[cfg_attr(target_os = "linux", allow(dead_code))]
 impl Runs {
     /// Writes down `run` as attached at `start`, where nothing is now.
     pub(crate) fn add(&mut self, start: u64, run: Run) {
-        // The host's own map always has room.
+        // The leaves always have room.
         let _ = self.insert(start, run);
     }
 
     /// Takes every run, and leaves none.
-    pub(crate) fn take_all(&mut self) -> BTreeMap<u64, Run> {
-        std::mem::take(&mut self.0)
+    pub(crate) fn take_all(&mut self) -> Runs {
+        std::mem::take(self)
+    }
+
+    /// How many bytes of this process's memory they take.
+    pub(crate) fn bytes(&self) -> usize {
+        self.0.bytes()
     }
 
     /// Forgets what is attached in `pages` pages from `guest`, and returns the pieces that
@@ -443,7 +462,7 @@ impl Runs {
     pub(crate) fn forget(&mut self, guest: u64, pages: u64) -> Vec<(u64, Run)> {
         let mut pieces = Vec::new();
         let mut from = guest;
-        // The host's own map always has room.
+        // The leaves always have room.
         while let Ok(Some((start, piece))) = self.forget_from(guest, pages, from) {
             from = start + piece.pages * PAGE;
             pieces.push((start, piece));

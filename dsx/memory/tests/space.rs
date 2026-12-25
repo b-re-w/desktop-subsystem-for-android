@@ -744,6 +744,8 @@ fn nfr1_pages_touched_one_at_a_time_are_one_record_where_they_lie_together() {
     assert_eq!(space.lookup(AT + 3 * PAGE), None);
     let there = Some((12 * PAGE, Access::READ_WRITE));
     assert_eq!(space.lookup(AT + 4 * PAGE), there);
+    // The records take what a few of them need.
+    assert!((1..=1024).contains(&space.range_bytes()));
     // It comes back, and they are one again.
     let back = map(AT + 3 * PAGE, 1, 11, Access::READ_WRITE);
     space.apply(&compartment, [back]).unwrap();
