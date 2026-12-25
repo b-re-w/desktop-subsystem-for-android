@@ -44,7 +44,9 @@ class AndroidKernelConfigTests(unittest.TestCase):
 
     def test_nfr1_the_kernel_that_is_a_host_process_keeps_no_second_copy_of_memory_in_zram(self):
         # Its memory is the host's, which the host compresses and pages out; the image's mount
-        # table for this kernel has no swap either (fstab.dsa_hosted).
+        # table for this kernel has no swap either (fstab.dsa_hosted). A page of shared memory is
+        # never taken away and brought back either, so a picture a program's processor wrote into a
+        # buffer of the graphics devices stays, whether the page was marked as written or not.
         options = fragment_lines(HOSTED_CONFIG)
         for option in ["SWAP", "ZRAM", "ZSMALLOC", "ZSWAP"]:
             self.assertNotIn(f"CONFIG_{option}=y", options)
@@ -162,6 +164,11 @@ class AndroidKernelConfigTests(unittest.TestCase):
         source = (arch / "kernel/memfd_ashmem.c").read_text()
         self.assertIn("case ASHMEM_GET_SIZE:", source)
         self.assertIn("security_file_ioctl(", source)
+
+    def test_fr1_shared_memory_is_a_memfd_and_there_is_no_ashmem(self):
+        options = shipped()
+        self.assertIn("CONFIG_MEMFD_CREATE=y", options)
+        self.assertNotIn("CONFIG_ASHMEM=y", options)
 
     def test_nfr1_anonymous_mappings_can_be_named_for_the_memory_measurement(self):
         # The guest Vulkan driver names its copies of host-visible memory; without this option
@@ -294,6 +301,19 @@ class AndroidKernelConfigTests(unittest.TestCase):
     def test_fr10_androids_power_service_can_hold_a_wake_lock(self):
         self.assertIn("CONFIG_PM_WAKELOCKS=y", shipped())
 
+    def test_fr10_every_wakeup_source_is_where_android_labels_them(self):
+        # Android's power service reads the statistics of every wakeup source, and the platform's
+        # policy labels /sys/devices/virtual/wakeup alone. A source that belongs to a device is
+        # below that device instead, and each read of it is refused and logged. The devices that
+        # have one are clocks and batteries, which this kernel has none of, and none is ours.
+        options = shipped()
+        for option in ["RTC_CLASS", "POWER_SUPPLY"]:
+            self.assertIn(f"# CONFIG_{option} is not set", options)
+        for source in sorted(HOSTED_ARCH.rglob("*.c")):
+            self.assertNotRegex(source.read_text(encoding="utf-8"),
+                                r"\b(device_init_wakeup|device_set_wakeup_\w+|wakeup_source_register)\(",
+                                source.name)
+
     def test_fr5_system_server_may_move_apps_between_scheduling_cgroups(self):
         # The controllers the image's cgroups.json mounts. Android's own kernel source lets
         # CAP_SYS_NICE move a task between the groups of the old form, as system_server does.
@@ -311,6 +331,43 @@ class AndroidKernelConfigTests(unittest.TestCase):
                        "IMA", "SECURITY_APPARMOR", "NF_TABLES", "VXLAN", "XDP_SOCKETS", "BLK_DEV_SR",
                        "CHR_DEV_SG", "HUGETLBFS", "FUNCTION_TRACER", "VT", "FB", "KVM"]:
             self.assertNotIn(f"CONFIG_{option}=y", options)
+
+    def test_nfr1_no_file_of_debugfs_is_kept_for_nobody(self):
+        # Each user of debugfs makes its files as it starts, and each keeps an inode and a name in
+        # memory for as long as Android runs. The build fails if an option brings it back
+        # (build.sh, check_kept). Android's tracing reads tracefs, which needs none of it.
+        options = shipped()
+        self.assertIn("# CONFIG_DEBUG_FS is not set", options)
+        self.assertIn("CONFIG_FTRACE=y", options)
+
+    def test_nfr1_nfr5_the_shipped_kernel_has_none_of_the_checks_of_a_debugging_one(self):
+        # Each costs memory or time all the while, for whoever looks for a fault in the kernel.
+        options = shipped()
+        for option in ["KASAN", "KFENCE", "DEBUG_VM", "PAGE_OWNER", "DEBUG_LIST", "PROVE_LOCKING", "LOCKDEP",
+                       "MEM_ALLOC_PROFILING", "SLUB_DEBUG_ON", "DEBUG_PAGEALLOC_ENABLE_DEFAULT"]:
+            self.assertNotIn(f"CONFIG_{option}=y", options)
+
+    def test_nfr1_the_kernel_keeps_nothing_for_nodes_of_memory_it_does_not_have(self):
+        # Its memory is one range of the host's addresses. An architecture that could have more
+        # nodes would keep lists for each of them in every slab cache.
+        self.assertNotRegex((HOSTED_ARCH / "Kconfig").read_text(), r"(?m)^\s*(config|select) \w*NUMA\b")
+
+    def test_fr27_the_kernel_uses_4k_pages_on_every_processor(self):
+        # Android's programs and apps for arm64 are built for them as those for x86_64 are. No
+        # other size is offered, so none can be chosen.
+        sizes = re.findall(r"(?m)^\s*select (HAVE_PAGE_SIZE_\w+)(.*)$", (HOSTED_ARCH / "Kconfig").read_text())
+        self.assertEqual(sizes, [("HAVE_PAGE_SIZE_4KB", "")])
+
+    def test_fr27_a_build_fails_when_the_kernel_did_not_keep_an_option(self):
+        # An option whose needs are not met is dropped without a word. build.sh looks for each line
+        # of a fragment in the configuration it made, after each fragment it adds.
+        build = (HOSTED_ARCH.parents[1] / "build.sh").read_text().replace("\r\n", "\n")
+        check = build[build.index("check_kept() {"):build.index("\n}\n", build.index("check_kept() {"))]
+        self.assertIn('grep -qxF "$option" "$out/.config" && continue', check)
+        self.assertIn("|| exit 1", check)
+        for fragment in ["$here/arch/hosted/configs/hosted.config",
+                         "$here/$DSX_KERNEL_HOST/$DSX_KERNEL_HOST.config", "$DSX_KERNEL_CONFIG"]:
+            self.assertIn(f'check_kept "{fragment}"', build)
 
     def test_pr7_the_kernel_says_a_grant_is_held_before_it_reads_its_key_again(self):
         # The renderer takes a grant back by its key and then reads the release slot. The kernel
