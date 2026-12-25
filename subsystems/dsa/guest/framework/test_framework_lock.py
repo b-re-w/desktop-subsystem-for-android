@@ -197,7 +197,8 @@ class LockTests(unittest.TestCase):
 
     def test_nfr5_every_stand_in_replaces_a_file_the_lock_leaves_out(self):
         # build.sh stops when the checkout brings the file a stand-in replaces, so each stand-in
-        # must name a file its version's lock excludes or does not fetch.
+        # must name a file its version's lock excludes or does not fetch, or say that upstream has
+        # none: the lock then may not name it either, since the fetch stops at one it cannot take out.
         for version in self.lock["versions"]:
             projects = sorted(version["projects"], key=lambda p: -len(p["path"]))
             for root in (STAND_INS / "common", STAND_INS / version["android"]):
@@ -208,6 +209,9 @@ class LockTests(unittest.TestCase):
                     self.assertTrue(file.read_text().startswith("// Stands in for " + rel), rel)
                     project = next(p for p in projects if rel.startswith(p["path"] + "/"))
                     inside = rel[len(project["path"]) + 1:]
+                    if file.read_text().startswith(f"// Stands in for {rel}, which upstream does not have"):
+                        self.assertNotIn(inside, project.get("exclude", []), rel)
+                        continue
                     left_out = inside in project.get("exclude", []) or (
                         "patterns" in project and "/" + inside not in project["patterns"])
                     self.assertTrue(left_out, f"{version['android']} {rel}")

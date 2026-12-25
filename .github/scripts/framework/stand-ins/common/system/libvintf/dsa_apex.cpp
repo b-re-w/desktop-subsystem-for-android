@@ -1,5 +1,6 @@
-// Takes the place of Apex.cpp in the libvintf that servicemanager is linked against
-// (Android.bp, beside it). It is never in an image, so nothing here runs.
+// Stands in for system/libvintf/dsa_apex.cpp, which upstream does not have: it takes the place of
+// Apex.cpp in the libvintf that servicemanager is linked against (Android.bp, beside it). It is
+// never in an image, so nothing here runs.
 
 #include <vintf/Apex.h>
 
