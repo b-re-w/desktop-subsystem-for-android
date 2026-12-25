@@ -97,7 +97,8 @@ enum { READ = 0, WRITE = 1, CLOSE = 3, LSEEK = 8, MMAP = 9, MUNMAP = 11, IOCTL =
        PWRITE = 18, MSYNC = 26, FSYNC = 74, FTRUNCATE = 77, FSTAT = 5, SYNC = 162, MOUNT = 165, UMOUNT = 166,
        EXIT_ALL = 231, OPENAT = 257, MKDIRAT = 258, MKNODAT = 259, UNLINKAT = 263, FALLOCATE = 285,
        RENAMEAT = 316, STATFS = 137, CLONE = 56, WAIT = 61, KILL = 62, SETRESUID = 117, CLOCK_GETTIME = 228,
-       YIELD = 24, NANOSLEEP = 35, PIPE = 293, GETDENTS = 217, SENDFILE = 40, CACHESTAT = 451, MEMFD = 319 };
+       YIELD = 24, NANOSLEEP = 35, PIPE = 293, GETDENTS = 217, SENDFILE = 40, CACHESTAT = 451, MEMFD = 319,
+       GETRUSAGE = 98 };
 #define PAST_CACHE 040000	/* O_DIRECT */
 
 static long call(long number, long a, long b, long c, long d, long e, long f)
@@ -128,7 +129,8 @@ enum { MKNODAT = 33, MKDIRAT = 34, UNLINKAT = 35, IOCTL = 29, UMOUNT = 39, MOUNT
        FALLOCATE = 47, OPENAT = 56, CLOSE = 57, LSEEK = 62, READ = 63, WRITE = 64, PREAD = 67,
        PWRITE = 68, SYNC = 81, FSYNC = 82, FSTAT = 80, EXIT_ALL = 94, MUNMAP = 215, MMAP = 222, MSYNC = 227,
        RENAMEAT = 276, STATFS = 43, CLONE = 220, WAIT = 260, KILL = 129,
-       SETRESUID = 147, CLOCK_GETTIME = 113, YIELD = 124, NANOSLEEP = 101, PIPE = 59, GETDENTS = 61, SENDFILE = 71, CACHESTAT = 451, MEMFD = 279 };
+       SETRESUID = 147, CLOCK_GETTIME = 113, YIELD = 124, NANOSLEEP = 101, PIPE = 59, GETDENTS = 61, SENDFILE = 71, CACHESTAT = 451, MEMFD = 279,
+       GETRUSAGE = 165 };
 #define PAST_CACHE 0200000	/* O_DIRECT */
 
 static long call(long number, long a, long b, long c, long d, long e, long f)
@@ -2567,6 +2569,106 @@ static void say_cost(const char *what, word microseconds_all, word host, word ci
 	say("\n");
 }
 
+/* What a program that touches its memory has the kernel ask of the host, as calls_test.c names it. */
+enum { FAULTS, READS, READ_TIME, COPIES, COPY_TIME, SHOWS, SHOW_TIME, HIDES, BRINGS, RESTS, SETTLES, TOUCHES };
+
+static void touch_counts(long calls, word *to)
+{
+	static const char *const after[TOUCHES][5] = {
+		[READS] = { "0: ", "files:", " read ", 0 },
+		[READ_TIME] = { "0: ", "files:", " read ", "KiB ", 0 },
+		[COPIES] = { "0: ", "memory:", " copied ", 0 },
+		[COPY_TIME] = { "0: ", "memory:", " copied ", "KiB ", 0 },
+		[SHOWS] = { "0: ", "memory:", " shown ", 0 },
+		[SHOW_TIME] = { "0: ", "memory:", " shown ", "KiB ", 0 },
+		[HIDES] = { "0: ", "memory:", " hidden ", 0 },
+		[BRINGS] = { "0: ", "memory:", " brought ", 0 },
+		[RESTS] = { "0: ", "memory:", " rested ", 0 },
+		[SETTLES] = { "0: ", "memory:", " settled ", 0 },
+	};
+	word what;
+
+	for (what = READS; what < TOUCHES; what++)
+		to[what] = counted(calls, after[what]);
+}
+
+/* How many faults this program has had. */
+static word faults(void)
+{
+	word used[18];
+
+	MUST(call(GETRUSAGE, 0, (long)used, 0, 0, 0, 0));
+	return used[8] + used[9];
+}
+
+/*
+ * nfr4_a_mapped_file_is_there_with_a_fault_for_many_pages: `pages` pages in memory, of `file` or of nothing, each
+ * touched once in order, as a program reads the files it maps when it starts. Says what each asks of the
+ * kernel and of the host.
+ */
+static void touch(long calls, const char *what, long file, word pages)
+{
+	static const char *const said[TOUCHES] = {
+		", faults: ", ", reads of the host's file: ", ", microseconds of them: ",
+		", pages copied into the program's memory: ", ", microseconds of them: ",
+		", times pages were shown to it: ", ", microseconds of them: ",
+		", times pages were hidden: ", ", brought: ", ", rested: ", ", settled: ",
+	};
+	word before[TOUCHES], after[TOUCHES], took, at, sum = 0;
+	/* PROT_READ and MAP_PRIVATE as for a library, or memory of the program's own. */
+	char *memory = (char *)MUST(call(MMAP, 0, (long)(pages * PAGE), file < 0 ? 3 : 1,
+					 file < 0 ? 0x22 : 2, file, 0));
+
+	tell_calls(calls, "0");
+	touch_counts(calls, before);
+	before[FAULTS] = faults();
+	took = microseconds();
+	for (at = 0; at < pages * PAGE; at += PAGE) {
+		if (file < 0)
+			*(volatile char *)(memory + at) = 1;
+		else
+			sum += *(volatile unsigned char *)(memory + at);
+	}
+	took = microseconds() - took;
+	after[FAULTS] = faults();
+	tell_calls(calls, "-");
+	touch_counts(calls, after);
+	MUST(call(MUNMAP, (long)memory, (long)(pages * PAGE), 0, 0, 0, 0));
+	say("init: touched in memory in order, ");
+	say(what);
+	say_number(", pages: ", pages);
+	say_number(", nanoseconds a page: ", took * 1000 / pages);
+	for (at = 0; at < TOUCHES; at++)
+		say_number(said[at], after[at] - before[at]);
+	say("\n");
+	if (file < 0)
+		return;
+	CHECK(sum);
+	CHECK(after[FAULTS] - before[FAULTS] <= pages / 4);
+}
+
+#define PLAIN_FILE "/data/cp-plain"
+#define IMAGE_FILE "/image/numbers.txt"
+#define IMAGE_PAGES 80UL
+
+/* An encrypted file, which `locked` is, beside one that is not, one of the system's image and no file. */
+static void run_touched(long calls, long locked)
+{
+	long file;
+
+	touch(calls, "an encrypted file of /data", locked, CIPHER_PAGES);
+	file = MUST(open_file(PLAIN_FILE, READ_WRITE | MADE | EMPTIED));
+	write_all(file, 0, CIPHER_PAGES * PAGE);
+	MUST(call(FSYNC, file, 0, 0, 0, 0, 0));
+	touch(calls, "a file of /data", file, CIPHER_PAGES);
+	close_file(file);
+	MUST(remove(PLAIN_FILE));
+	file = MUST(open_file(IMAGE_FILE, 0));
+	touch(calls, "a file of the system's image", file, IMAGE_PAGES);
+	close_file(file);
+	touch(calls, "memory of its own", -1, CIPHER_PAGES);
+}
+
 /*
  * Says what the cipher alone costs for a page, and what part that is of a page of an encrypted file that is
  * read: with read(), 64 KiB and one page at a time, and as a program touches it in memory. Nothing of it is in
@@ -2619,6 +2721,7 @@ static void run_cipher(void)
 		if (way == 2)
 			MUST(call(MUNMAP, (long)pages, CIPHER_PAGES * PAGE, 0, 0, 0, 0));
 	}
+	run_touched(calls, file);
 	close_file(file);
 	MUST(remove(LOCKED_FILE));
 	MUST(call(UNLINKAT, AT_CWD, (long)LOCKED, ONLY_FOLDERS, 0, 0, 0));

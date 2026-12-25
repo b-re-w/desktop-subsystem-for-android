@@ -14,6 +14,10 @@
  *
  *   0: commits 12 of 60 blocks 9000 us, disk: write 70 of 300 KiB 4000 us (300), files: open 3 60 us (30)
  *
+ * After "memory:" a line says what the kernel had the host do with the pages of all programs: copy one into a
+ * program's own memory, show some to a program or show it none there, bring one out of a program's memory, let go
+ * of one that programs have, and wait until a process has what was changed for it.
+ *
  * The longest call of a kind is in brackets. A write is "cached" when the file goes through the host's cache,
  * so that it waits for no disk. The disk is ext4's, and the files are the host's that hold
  * what is in the files of /data. The disks are opened before any program runs, and the host counts what
@@ -44,6 +48,12 @@ static const char *const kinds[KINDS] = {
 	"open", "make", "close", "about", "read", "write", "resize", "clear", "skip", "hole", "sync", "cached",
 };
 
+enum { COPIED, SHOWN, HIDDEN, BROUGHT, RESTED, SETTLED, MEMORY };
+
+static const char *const memory[MEMORY] = {
+	"copied", "shown", "hidden", "brought", "rested", "settled",
+};
+
 struct counted {
 	atomic64_t times;
 	atomic64_t bytes;
@@ -59,6 +69,7 @@ struct counted {
 static struct part {
 	/* Of the disks, and of the other files. */
 	struct counted calls[2][KINDS];
+	struct counted memory[MEMORY];
 	struct counted commits;
 	atomic64_t blocks;
 } parts[PARTS];
@@ -196,6 +207,50 @@ static long count_sync(unsigned long open)
 	return COUNTED(SYNC_IT, open, 0, file_sync(open));
 }
 
+/* Counts `call`, which is about `length` bytes of programs' memory. Any lock may be held. */
+#define COUNTED_MEMORY(kind, length, call) do {				\
+	int part = READ_ONCE(counting);					\
+	u64 began = part < 0 ? 0 : ktime_get_ns();			\
+									\
+	call;								\
+	if (part >= 0)							\
+		count(&parts[part].memory[kind], began, length);	\
+} while (0)
+
+static unsigned long count_copied(unsigned long to, unsigned long from, unsigned long thread)
+{
+	unsigned long done;
+
+	COUNTED_MEMORY(COPIED, PAGE_SIZE, done = real->page_copy(to, from, thread));
+	return done;
+}
+
+static void count_shown(unsigned long space, unsigned long guest, unsigned long pages, unsigned long at,
+			unsigned int access)
+{
+	COUNTED_MEMORY(SHOWN, pages << PAGE_SHIFT, real->space_map(space, guest, pages, at, access));
+}
+
+static void count_hidden(unsigned long space, unsigned long guest, unsigned long pages)
+{
+	COUNTED_MEMORY(HIDDEN, 0, real->space_unmap(space, guest, pages));
+}
+
+static void count_brought(unsigned long at, unsigned long thread)
+{
+	COUNTED_MEMORY(BROUGHT, PAGE_SIZE, real->page_bring(at, thread));
+}
+
+static void count_rested(unsigned long at, unsigned long length)
+{
+	COUNTED_MEMORY(RESTED, length, real->page_rest(at, length));
+}
+
+static void count_settled(unsigned long space)
+{
+	COUNTED_MEMORY(SETTLED, 0, real->space_settle(space));
+}
+
 static void commit_begins(void *data, journal_t *journal, transaction_t *commit)
 {
 	WRITE_ONCE(commit_began, ktime_get_ns());
@@ -294,6 +349,9 @@ static int calls_show(struct seq_file *to, void *data)
 			for (kind = 0; kind < KINDS; kind++)
 				show_one(to, kinds[kind], &part->calls[files][kind]);
 		}
+		seq_puts(to, ", memory:");
+		for (kind = 0; kind < MEMORY; kind++)
+			show_one(to, memory[kind], &part->memory[kind]);
 		seq_putc(to, '\n');
 	}
 	if (cipher.name[0])
@@ -350,6 +408,12 @@ static int __init calls_init(void)
 	counter.file_skip = count_skip;
 	counter.file_hole = count_hole;
 	counter.file_sync = count_sync;
+	counter.page_copy = count_copied;
+	counter.space_map = count_shown;
+	counter.space_unmap = count_hidden;
+	counter.page_bring = count_brought;
+	counter.page_rest = count_rested;
+	counter.space_settle = count_settled;
 	/* Another processor may read it from here on. */
 	smp_store_release(&hosted_host, &counter);
 	return proc_create("hosted_data_calls", 0600, NULL, &calls_ops) ? 0 : -ENOMEM;
