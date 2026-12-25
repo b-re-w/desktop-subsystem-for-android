@@ -14,14 +14,17 @@
 //! A pool with room for files has its room behind the pieces: the pages of files are cut into
 //! pieces as files are shown there.
 //!
+//! A pool whose window lies right behind it ([`Section::create_with_behind`]) has pieces there too:
+//! the window's own memory, made and given back in the same way.
+//!
 //! Only the maker's views allow code: a process that opens the pool maps its pieces for
-//! reading and writing alone.
+//! reading and writing alone, and so are those of a window's own memory.
 
 use crate::{PAGE, VIEW};
 use std::collections::BTreeMap;
 use std::io::{Error, ErrorKind, Result};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Mutex, MutexGuard, OnceLock};
 use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_INVALID_ADDRESS, HANDLE, INVALID_HANDLE_VALUE,
 };
@@ -88,6 +91,43 @@ pub(crate) struct Section {
     room: Option<Room>,
 }
 
+/// The addresses of the window that lies right behind a pool's own ([`crate::Window`]), which both of
+/// them have.
+pub(crate) struct Behind {
+    len: u64,
+    // The window's own memory, once there is any: where it begins in the window, and its pieces.
+    own: OnceLock<(u64, Section)>,
+}
+
+impl Behind {
+    pub(crate) fn new(len: u64) -> Self {
+        Self {
+            len,
+            own: OnceLock::new(),
+        }
+    }
+
+    pub(crate) fn len(&self) -> u64 {
+        self.len
+    }
+
+    /// The window's own memory begins at `at` in the window, and is `pieces`. Once.
+    pub(crate) fn begins(&self, at: u64, pieces: Section) {
+        let _ = self.own.set((at, pieces));
+    }
+
+    pub(crate) fn own(&self) -> Option<&(u64, Section)> {
+        self.own.get()
+    }
+
+    /// The piece that holds the byte at `at` in the window, as [`Section::piece`] says it.
+    pub(crate) fn piece(&self, at: u64) -> Option<(usize, u64)> {
+        let (start, own) = self.own()?;
+        let at = at.checked_sub(*start).filter(|&at| at < own.len())?;
+        own.piece(at)
+    }
+}
+
 /// The addresses after a pool's pieces, for pages of files.
 struct Room {
     base: *mut u8,
@@ -138,7 +178,53 @@ fn reserve(len: usize, block: u64) -> Result<*mut u8> {
 
 impl Section {
     pub(crate) fn create(len: u64, room: u64, block: u64) -> Result<Self> {
-        let base = reserve((len + room) as usize, block)?;
+        Self::over(reserve((len + room) as usize, block)?, len, room)
+    }
+
+    /// As [`Section::create`], and where a placeholder of `behind` more bytes is that follows its
+    /// addresses, which is the caller's.
+    pub(crate) fn create_with_behind(
+        len: u64,
+        room: u64,
+        behind: u64,
+        block: u64,
+    ) -> Result<(Self, *mut u8)> {
+        let whole = (len + room) as usize;
+        let base = reserve(whole + behind as usize, block)?;
+        if let Err(error) = split(base, whole) {
+            // SAFETY: the range was made above, and is still one placeholder.
+            unsafe { VirtualFree(base.cast(), 0, MEM_RELEASE) };
+            return Err(error);
+        }
+        // SAFETY: inside the range made above.
+        let rest = unsafe { base.add(whole) };
+        match Self::over(base, len, room) {
+            Ok(section) => Ok((section, rest)),
+            Err(error) => {
+                // SAFETY: the second placeholder, which nothing uses yet.
+                unsafe { VirtualFree(rest.cast(), 0, MEM_RELEASE) };
+                Err(error)
+            }
+        }
+    }
+
+    /// Pieces for the `len` bytes at `base`, a placeholder of exactly that long which is the
+    /// value's from now on. They hold no code, and none is there yet.
+    pub(crate) fn without_code(base: *mut u8, len: u64) -> Self {
+        Self {
+            base,
+            code: false,
+            len,
+            ready: Some(no_parts(len)),
+            pieces: Mutex::default(),
+            pinned: Mutex::default(),
+            room: None,
+        }
+    }
+
+    /// A pool of `len` bytes with `room` more in the placeholder at `base`, which is exactly that
+    /// long and the value's from now on, whatever comes of it.
+    fn over(base: *mut u8, len: u64, room: u64) -> Result<Self> {
         let room = match room {
             0 => None,
             room => {
@@ -164,6 +250,10 @@ impl Section {
             pinned: Mutex::default(),
             room,
         })
+    }
+
+    pub(crate) fn len(&self) -> u64 {
+        self.len
     }
 
     /// Addresses for a pool of `len` bytes that another process made, with no piece yet.
@@ -411,14 +501,17 @@ impl Section {
                 None => {}
             }
             let piece = make(self.part_len(part))?;
-            // The kernel's code is in its memory: the maker's views may be given code later
-            // ([`Section::allow_code`]), and hold none before.
-            let mapped = self
-                .map(part, piece, PAGE_EXECUTE_READWRITE)
-                .and_then(|()| {
-                    let at = self.at(part);
-                    protect(at, self.part_len(part), PAGE_READWRITE).map(drop)
-                });
+            let mapped = if self.code {
+                // The kernel's code is in its memory: the maker's views may be given code later
+                // ([`Section::allow_code`]), and hold none before.
+                self.map(part, piece, PAGE_EXECUTE_READWRITE)
+                    .and_then(|()| {
+                        let at = self.at(part);
+                        protect(at, self.part_len(part), PAGE_READWRITE).map(drop)
+                    })
+            } else {
+                self.map(part, piece, PAGE_READWRITE)
+            };
             if let Err(error) = mapped {
                 // SAFETY: the handle was made above, and nothing else has it.
                 unsafe { CloseHandle(piece.section) };
@@ -747,6 +840,22 @@ impl Section {
             }
             Ok(())
         })?;
+        Ok(gone)
+    }
+
+    /// As [`Section::discard`], and names each piece that lost some of its pages and stays, too, by
+    /// the number it had: it has another from now on. Who has the piece under the old number lets go
+    /// of it as if it went, and with it of the pages that this process gave back, which the host
+    /// keeps for as long as anyone has them. Who needs the rest of it is given the piece again.
+    pub(crate) fn discard_for_all(&self, at: u64, len: u64) -> Result<Vec<(u64, u64)>> {
+        let mut gone = self.discard(at, len)?;
+        let mut pieces = self.pieces();
+        for part in at / PART..(at + len).div_ceil(PART) {
+            if let Some(piece) = pieces.get_mut(&part) {
+                gone.push((part * PART, piece.made));
+                piece.made = MADE.fetch_add(1, Ordering::Relaxed) + 1;
+            }
+        }
         Ok(gone)
     }
 

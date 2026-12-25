@@ -818,6 +818,7 @@ pub fn run(program: &Kernel<'_>) -> u32 {
         // The kernel's records of so many pages take a quarter of the range above.
         file_room: 16 << 30,
         memory_in,
+        inside: false,
         command_line,
         // As many processors as the host has, in all its groups, each a thread of this process.
         processors: dsx_kernel::processors::count(),

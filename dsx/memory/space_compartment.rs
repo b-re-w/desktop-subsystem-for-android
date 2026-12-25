@@ -183,7 +183,7 @@ impl AddressSpace {
         for piece in idle {
             to.release(Memory {
                 base: self.pool.address(piece),
-                len: VIEW.min(self.pool.len() - piece),
+                len: self.pool.piece_len(piece),
                 write: true,
             })?;
             #[cfg(windows)]
@@ -238,7 +238,7 @@ impl AddressSpace {
                     let here = (piece + VIEW - at).min(len - done);
                     let memory = Memory {
                         base: self.pool.address(piece),
-                        len: VIEW.min(self.pool.len() - piece),
+                        len: self.pool.piece_len(piece),
                         write: true,
                     };
                     // SAFETY: the piece is mapped here until the process lets go of it, which
@@ -385,7 +385,11 @@ impl AddressSpace {
     ) -> Result<(), T::Error> {
         for change in changes {
             let change = *change.borrow();
-            change.check(self.pool.len());
+            // The process maps pages of the pool alone, and is given pieces of all that the kernel has.
+            change.check(match change {
+                Change::Give { .. } | Change::Take { .. } => self.pool.inside_len(),
+                _ => self.pool.len(),
+            });
             match change {
                 Change::Map {
                     guest,
@@ -478,7 +482,7 @@ impl AddressSpace {
                 Change::Take { at } => {
                     let memory = Memory {
                         base: self.pool.address(at),
-                        len: VIEW.min(self.pool.len() - at),
+                        len: self.pool.piece_len(at),
                         write: true,
                     };
                     to.release(memory)?;

@@ -735,7 +735,7 @@ impl crate::guests::Process for Guest {
     }
 
     fn piece_to_give(&self, pool: &Pool, piece: u64) -> Option<(usize, u64)> {
-        if pool.piece(piece).is_none() {
+        if piece < pool.len() && pool.piece(piece).is_none() {
             // The kernel committed the pages before it named them; a piece that went since
             // is made again, as the kernel's own touch would.
             let _ = pool.commit(piece, VIEW.min(pool.len() - piece));

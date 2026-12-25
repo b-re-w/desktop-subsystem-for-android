@@ -152,6 +152,7 @@ fn options() -> Options {
         map_range: 1 << 20,
         file_room: 0,
         memory_in: None,
+        inside: false,
         command_line: "quiet loglevel=0".into(),
         processors: 1,
         folders: Vec::new(),
@@ -1081,8 +1082,15 @@ fn nfr1_memory_at_the_kernels_own_addresses_is_there_when_it_asks_and_goes_back(
         0xff, 0x93, low("halt"), high("halt"), 0, 0, // call [rbx + halt]
         0x0f, 0x0b, // ud2
     ];
-    let ended = run(&image_of(&code), &options(), &mut |_| {}).unwrap();
-    assert_eq!(ended, Ended::Halted(0b111 << 4 | 2));
+    // Also where that memory is in pieces that other processes can be given.
+    for inside in [false, true] {
+        let options = Options {
+            inside,
+            ..options()
+        };
+        let ended = run(&image_of(&code), &options, &mut |_| {}).unwrap();
+        assert_eq!(ended, Ended::Halted(0b111 << 4 | 2), "inside: {inside}");
+    }
 }
 
 #[test]
