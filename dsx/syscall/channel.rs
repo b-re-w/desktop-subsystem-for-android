@@ -195,7 +195,7 @@ pub enum Reply {
     /// The process runs another program from here on, in an address space of its own: let go
     /// of everything attached, take changes from the empty queue in `changes_pages` pages of
     /// the pool from `changes_at`, and say [`Request::Renewed`]. The thread is the process's
-    /// only one.
+    /// only one, and is as a new one from then on: nothing of the old program's registers is left.
     Renew { changes_at: u64, changes_pages: u64 },
     /// Start another thread of the process on the channel these handles open (the process's
     /// own, from [`Channel::handles`] as the kernel's side gave them to it). Sent on the

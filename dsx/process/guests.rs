@@ -688,6 +688,9 @@ struct Space<H: Host> {
     /// A thread of the process was left before it said what it was asked for, and may still use its
     /// pages of the host's ([`Aways::end`]): the process goes on with no other program.
     keeps_thread: bool,
+    /// The thread that brought the process this program ([`Spaces::pass`]), once the kernel closed
+    /// it as the old program's: the new one's first thread ([`Spaces::thread_open`]).
+    renewed: Option<Arc<Mutex<Thread<H::Process>>>>,
     /// What the process is to the user of the guest ([`Spaces::state`]).
     state: State,
     /// What the host was last asked to give the process, if that is known.
@@ -726,6 +729,8 @@ struct Thread<P> {
     making: Option<Socket>,
     /// Those it made for the call it is in, in that order.
     made: Vec<Made>,
+    /// It is as a new thread since its process went on with another program, and ran nothing yet.
+    renewed: bool,
 }
 
 /// A socket, for the kernel to take. One that it does not take is closed.
@@ -1108,6 +1113,15 @@ struct Held<H: Host> {
     closed: Vec<Weak<H::Process>>,
 }
 
+impl<H: Host> Held<H> {
+    /// Takes up a thread of `space`, and says its number.
+    fn add(&mut self, space: u64, thread: Arc<Mutex<Thread<H::Process>>>) -> u64 {
+        self.made += 1;
+        self.threads.insert(self.made, (space, thread));
+        self.made
+    }
+}
+
 impl<H: Host> Default for Held<H> {
     fn default() -> Self {
         Self {
@@ -1323,11 +1337,8 @@ impl<H: Host> Guests<H> {
 
     /// Keeps what the thread of `known`, which ends, spent since it was last said.
     #[cfg(feature = "settle-dump")]
-    fn spent_by(&self, known: &Mutex<Thread<H::Process>>) {
-        let (host, counts) = {
-            let known = locked(known);
-            (known.guest.host_id(), known.channel.counts())
-        };
+    fn spent_by(&self, known: &Thread<H::Process>) {
+        let (host, counts) = (known.guest.host_id(), known.channel.counts());
         locked(&self.spent).ended(host, &counts);
     }
 
@@ -1578,6 +1589,7 @@ impl<H: Host> Guests<H> {
         let Some(place) = known.place else {
             return Left::Gone;
         };
+        known.renewed = false;
         // The kernel's newest word about the registers replaces an answer not yet had.
         if set {
             known.owed = Owed::Frame(to_frame(registers));
@@ -2396,6 +2408,7 @@ impl<H: Host> Space<H> {
             files_full: false,
             host_at: None,
             keeps_thread: false,
+            renewed: None,
             state: State::Front,
             level: None,
             barriers: 0,
@@ -3355,11 +3368,16 @@ impl<H: Host> Spaces for Guests<H> {
         };
         #[cfg(feature = "settle-dump")]
         for (_, known) in gone.0.values() {
-            self.spent_by(known);
+            self.spent_by(&locked(known));
         }
         let (threads, Some(its)) = gone else {
             return true;
         };
+        let renewed = locked(&its).renewed.take();
+        #[cfg(feature = "settle-dump")]
+        if let Some(known) = &renewed {
+            self.spent_by(&locked(known));
+        }
         // Somebody may have found the space in the list before and come to it only now, or wait for
         // its process at this moment. They find neither here any more: nothing is queued where the
         // pages may be another's by then.
@@ -3371,7 +3389,7 @@ impl<H: Host> Spaces for Guests<H> {
         // Whoever waits for the process holds it too, and it goes through its queue meanwhile. So
         // does one that nobody holds, until the host has ended it.
         let process = guest.as_ref().map(Arc::downgrade);
-        drop((threads, guest, reads));
+        drop((threads, renewed, guest, reads));
         if let Some(waited) = process.filter(|it| it.strong_count() != 0) {
             let mut held = self.held();
             held.closed.retain(|it| it.strong_count() != 0);
@@ -3590,7 +3608,7 @@ impl<H: Host> Spaces for Guests<H> {
             (known.clone(), old.clone(), next.clone())
         };
         let claim = self.claim_early(&next);
-        let known = locked(&known);
+        let mut known = locked(&known);
         let (changes_at, changes_pages) = {
             let next = locked(&next);
             if next.guest.is_some() {
@@ -3674,6 +3692,14 @@ impl<H: Host> Spaces for Guests<H> {
         if let Some((space, _)) = self.held().threads.get_mut(&thread) {
             *space = to;
         }
+        // The kernel makes a new thread for the new program and closes this one. The host's thread
+        // stays: its registers are a new thread's now. One whose place in its process is said anew
+        // for each program has pages there that the next one's do not follow.
+        if self.host.host_thread_pages() == 0 && !self.host.runs_free() {
+            known.owed = Owed::Nothing;
+            known.debug = None;
+            known.renewed = true;
+        }
         drop((known, old, next, gate));
         self.let_go_homed(to, homed);
     }
@@ -3681,6 +3707,10 @@ impl<H: Host> Spaces for Guests<H> {
     fn thread_open(&self, space: u64) -> Option<u64> {
         let memory = self.memory.get()?.clone();
         let its_space = self.space(space)?;
+        let renewed = locked(&its_space).renewed.take();
+        if let Some(renewed) = renewed {
+            return Some(self.held().add(space, renewed));
+        }
         let mut starts = None;
         // A space with no process yet has its host process started while nothing is held:
         // the host takes milliseconds to make a process, and every other process's pages
@@ -3769,6 +3799,7 @@ impl<H: Host> Spaces for Guests<H> {
             debug: None,
             making: None,
             made: Vec::new(),
+            renewed: false,
         };
         if self.host.host_thread_pages() == 0 {
             let asked = std::time::Instant::now();
@@ -3786,21 +3817,20 @@ impl<H: Host> Spaces for Guests<H> {
                 }
             }
         }
-        let mut held = self.held();
-        held.made += 1;
-        let thread = held.made;
-        held.threads
-            .insert(thread, (space, Arc::new(Mutex::new(made))));
-        Some(thread)
+        Some(self.held().add(space, Arc::new(Mutex::new(made))))
     }
 
     fn thread_close(&self, thread: u64) -> bool {
         // The kernel's task closes its thread itself, so it does not wait for it meanwhile.
         let gone = self.held().threads.remove(&thread);
-        if let Some((space, known)) = gone {
+        if let Some((space, whose)) = gone {
+            let known = locked(&whose);
+            if let Some(space) = self.space(space).filter(|_| known.renewed) {
+                locked(&space).renewed = Some(whose.clone());
+                return true;
+            }
             #[cfg(feature = "settle-dump")]
             self.spent_by(&known);
-            let known = locked(&known);
             // Not before the thread is held: whoever holds it asks one that was not let go.
             if !self.aways.end(thread, &known) {
                 // It uses its pages until it says something, and nobody waits for that.
@@ -4648,6 +4678,7 @@ mod tests {
             debug: None,
             making: None,
             made: Vec::new(),
+            renewed: false,
         }));
         guests.held().threads.insert(5, (9, known.clone()));
         assert_eq!(guests.doing(1), "it runs no guest thread");

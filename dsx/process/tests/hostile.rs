@@ -995,6 +995,41 @@ fn nfr4_a_process_goes_on_with_another_program_after_one_question() {
     }
 }
 
+/// The kernel closes the thread that brought the new program and makes one for it: the host's thread
+/// is the same, and the process is asked for no other.
+#[test]
+fn nfr4_a_new_programs_first_thread_is_the_one_that_brought_it() {
+    let manner = Arc::new(Manner::default());
+    let (guests, made) = guest(&manner, &[16 * PAGE]);
+    let (space, thread) = made[0];
+    let next = guests.open(PAGE, 1).unwrap();
+    manner.calls.store(true, Ordering::SeqCst);
+    let call = |thread| {
+        let mut registers: Registers = [0; REGISTERS];
+        guests.run(0, thread, &mut registers, true, &AtomicU64::new(0))
+    };
+    guests.pass(space, next, thread);
+    assert!(guests.thread_close(thread));
+    guests.close(space, false);
+    assert_eq!(call(thread), Left::Gone);
+    let first = guests.thread_open(next).unwrap();
+    assert_ne!(first, thread);
+    assert_eq!(call(first), Left::Syscall);
+    // This process starts no thread, and one that ran its program's code is not kept.
+    assert!(guests.thread_close(first));
+    assert_eq!(guests.thread_open(next), None);
+    // The host has the process back also when its new program never ran.
+    let (guests, made) = guest(&manner, &[16 * PAGE]);
+    let (space, thread) = made[0];
+    let next = guests.open(PAGE, 1).unwrap();
+    guests.pass(space, next, thread);
+    assert!(guests.thread_close(thread));
+    guests.close(space, false);
+    guests.close(next, false);
+    assert_eq!(call(thread), Left::Gone);
+    assert!(!guests.host_ids().contains_key(&next));
+}
+
 #[test]
 fn nfr5_a_process_that_goes_on_with_another_program_and_applied_nothing_is_ended() {
     let manner = Arc::new(Manner::default());

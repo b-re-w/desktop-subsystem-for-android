@@ -818,6 +818,59 @@ fn fr48_a_guest_process_runs_another_program_with_nothing_of_the_first_left() {
     assert_eq!(guest.wait().unwrap().code(), Some(6));
 }
 
+/// The thread that takes the process on to another program is the new one's first. Its registers are a
+/// new thread's, and a breakpoint of the old program stops it no more.
+#[test]
+fn fr48_the_thread_that_brings_another_program_has_nothing_of_the_first_left() {
+    if !hypervisor() {
+        return;
+    }
+    // mov rax, 0x1122334455667788; movq xmm0, rax; mov rbx, rax; mov eax, 39; syscall
+    let code = [
+        0x48, 0xB8, 0x88, 0x77, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11, 0x66, 0x48, 0x0F, 0x6E, 0xC0,
+        0x48, 0x89, 0xC3, 0xB8, 0x27, 0x00, 0x00, 0x00, 0x0F, 0x05,
+    ];
+    let pool = Arc::new(Pool::create(16 * PAGE).unwrap());
+    pool.commit(0, 8 * PAGE).unwrap();
+    pool.write(4 * PAGE, &code).unwrap();
+    let guest = Guest::start(Path::new(HOST), &pool, 0, 2, &Asked::default()).unwrap();
+    let channel = guest.channel.clone();
+    let has = || {
+        channel.reply(Reply::WantFrame);
+        let Some(Request::Frame(frame)) = channel.next() else {
+            panic!("the thread's registers were expected");
+        };
+        channel.reply(Reply::WantState);
+        let Some(Request::Extended { len, .. }) = channel.next() else {
+            panic!("the thread's extended state was expected");
+        };
+        (frame, channel.state_left(len).unwrap())
+    };
+    started(channel.next());
+    let new = has();
+    let text = map(CODE_AT, 4 * PAGE, Access::READ_EXECUTE);
+    assert!(guest.changes.push(text));
+    channel.reply(Reply::SetFrame(entry()));
+    assert_eq!(number_and_first(channel.next()).0, GETPID);
+    assert!(has() != new);
+    // A breakpoint at the code's first instruction: DR0 has it, and DR7 turns it on.
+    channel.reply(Reply::SetDebug([CODE_AT, 0, 0, 0, 0x401]));
+    assert_eq!(channel.next(), Some(Request::DebugSet { taken: true }));
+
+    channel.reply(Reply::Renew {
+        changes_at: 6 * PAGE,
+        changes_pages: 2,
+    });
+    assert_eq!(channel.next(), Some(Request::Renewed));
+    assert!(has() == new, "something of the first program is left");
+    let changes = dsx_memory::Changes::new(pool.clone(), 6 * PAGE, 2);
+    assert!(changes.push(text));
+    channel.reply(Reply::SetFrame(entry()));
+    assert_eq!(number_and_first(channel.next()).0, GETPID);
+    channel.reply(Reply::Exit(6));
+    assert_eq!(guest.wait().unwrap().code(), Some(6));
+}
+
 #[test]
 fn fr48_a_guest_process_ends_when_one_thread_is_told_so_whatever_the_others_do() {
     if !hypervisor() {
