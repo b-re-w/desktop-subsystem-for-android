@@ -859,3 +859,7 @@ call queues_free(queues: words_out, capacity: u64) -> u64
 /// ends to `past`: the end of what was asked about, both, when there is none. The host may count what
 /// is beside a hole in pieces of its own size as not in it.
 call file_hole(open: u64, at: u64, length: u64, past: words_out) -> i64
+/// Writes at `text` what the host's thread of `processor` is with and which interrupts wait for it, in
+/// words, for a report of a processor that does not take them. How many bytes, `capacity` at most. It
+/// waits for nothing that processor may hold.
+call processor_doing(processor: u64, text: text_out, capacity: u64) -> u64

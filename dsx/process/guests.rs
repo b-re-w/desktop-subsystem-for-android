@@ -3505,6 +3505,48 @@ impl<H: Host> Spaces for Guests<H> {
         }
     }
 
+    fn doing(&self, processor: usize) -> String {
+        // Whoever stands still may hold any of these locks.
+        fn tried<T>(lock: &Mutex<T>) -> Option<MutexGuard<'_, T>> {
+            match lock.try_lock() {
+                Ok(held) => Some(held),
+                Err(TryLockError::Poisoned(held)) => Some(held.into_inner()),
+                Err(TryLockError::WouldBlock) => None,
+            }
+        }
+        let Some(running) = tried(&self.running) else {
+            return "somebody holds the list of the threads that run".into();
+        };
+        if let Some((guest, place, channel)) = running.get(&processor) {
+            return format!(
+                "it runs thread {place} of host process {}: the channel is {}, and the kernel's side \
+                 {}",
+                guest.host_id(),
+                channel.stage(),
+                channel.kernel_side()
+            );
+        }
+        drop(running);
+        let mut says = String::from("it runs no guest thread");
+        let Some(held) = tried(&self.held) else {
+            return says + ", and somebody holds the list of all";
+        };
+        // It may ask a thread for something all the same, and holds that thread then.
+        for (space, known) in held.threads.values() {
+            if tried(known).is_some() {
+                continue;
+            }
+            let guest = (held.spaces.get(space)).and_then(|space| tried(space)?.guest.clone());
+            says += &match guest {
+                Some(guest) => {
+                    format!(", and a thread of host process {} is held", guest.host_id())
+                }
+                None => format!(", and a thread of space {space} is held"),
+            };
+        }
+        says
+    }
+
     fn wait(&self, thread: u64, task: u64) -> spaces::Waited {
         let mut held = locked(&self.aways.held);
         let AwaysHeld { threads, woken, .. } = &mut *held;
@@ -4192,6 +4234,50 @@ mod tests {
         assert!(own <= began.elapsed().as_nanos() as u64, "{own}");
         assert_eq!(host, 0);
         assert_eq!((guests.runs(4), guests.clock(4)), ([0, 0], 0));
+    }
+
+    /// A processor that stands still is told of by another, whatever it holds.
+    #[test]
+    fn nfr5_what_a_processor_waits_for_is_told_without_waiting_for_it() {
+        let guests = Guests::with_host(NoHost);
+        assert_eq!(guests.doing(1), "it runs no guest thread");
+        let guest = Arc::new(NoProcess::default());
+        let channel = Arc::new(Channel::create(std::time::Duration::ZERO).unwrap());
+        guests
+            .running()
+            .insert(1, (guest.clone(), 70, channel.clone()));
+        let kernel = std::thread::spawn({
+            let channel = channel.clone();
+            move || channel.next()
+        });
+        while channel.kernel_side() != "asleep" {
+            std::thread::yield_now();
+        }
+        let says = guests.doing(1);
+        assert!(says.contains("thread 70 of host process 0"), "{says}");
+        assert!(says.contains("idle"), "{says}");
+        assert!(says.ends_with("asleep"), "{says}");
+        channel.close();
+        assert_eq!(kernel.join().unwrap(), None);
+        guests.running().remove(&1);
+
+        let known = Arc::new(Mutex::new(Thread {
+            guest,
+            channel,
+            place: None,
+            host_at: None,
+            owed: Owed::Nothing,
+            debug: None,
+        }));
+        guests.held().threads.insert(5, (9, known.clone()));
+        assert_eq!(guests.doing(1), "it runs no guest thread");
+        let asked = locked(&known);
+        let says = guests.doing(1);
+        assert!(says.ends_with("a thread of space 9 is held"), "{says}");
+        drop(asked);
+        let running = guests.running();
+        assert!(!guests.doing(1).is_empty());
+        drop(running);
     }
 
     #[test]

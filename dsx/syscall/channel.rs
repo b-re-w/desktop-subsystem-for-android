@@ -830,6 +830,17 @@ impl Channel {
         }
     }
 
+    /// What the kernel's side does, in words, for a report of one that stands still: beside
+    /// [`Channel::stage`] it tells a wait for the thread from a wake that never came.
+    pub fn kernel_side(&self) -> &'static str {
+        match self.slot().kernel_asleep.load(Ordering::SeqCst) {
+            0 => "awake, or being woken",
+            1 => "asleep",
+            AWAY => "not with the thread, which it let go",
+            _ => "in no known state",
+        }
+    }
+
     fn take(&self, late: Option<(Duration, &dyn Fn())>) -> Option<Request> {
         let slot = self.slot();
         let (state, _slept) = self.wait(Side::Kernel, late, |state| {

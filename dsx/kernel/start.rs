@@ -2540,6 +2540,25 @@ fn queues_free(queues: *mut u64, capacity: u64) -> u64 {
 }
 
 kernel_abi! {
+fn processor_doing(processor: u64, text: *mut u8, capacity: u64) -> u64 {
+    let index = processor as usize;
+    let waiting = time()
+        .filter(|time| index < time.processors())
+        .map_or(0, |time| {
+            // SAFETY: the words of all the processors lie side by side, and stay while the kernel runs.
+            unsafe { &*time.pending().add(index) }.load(Ordering::SeqCst)
+        });
+    let doing = spaces().map_or_else(String::new, |spaces| spaces.doing(index));
+    let mut says = format!("interrupts {waiting:#x} wait; {doing}");
+    // The kernel shows letters, and as many as it has room for.
+    says.retain(|letter| letter.is_ascii());
+    says.truncate(capacity as usize);
+    // SAFETY: the kernel passes room of its own.
+    unsafe { told(&says, text, capacity) as u64 }
+}
+}
+
+kernel_abi! {
 fn space_state(space: u64, state: u64) {
     if let (Some(spaces), Some(space)) = (spaces(), space.checked_sub(1)) {
         spaces.state(space, State::of(state));

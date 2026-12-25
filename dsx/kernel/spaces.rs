@@ -283,6 +283,12 @@ pub trait Spaces: Sync {
     /// from a thread of the host that is not that processor's.
     fn interrupt(&self, processor: usize);
 
+    /// What the thread of the kernel's `processor` is with, in words, for a report of a processor
+    /// that takes no interrupts. Called from another processor's thread. It waits for nothing.
+    fn doing(&self, _processor: usize) -> String {
+        String::new()
+    }
+
     /// The kernel's task `task` is about to wait for `thread`, whose `run` said [`Left::Away`].
     /// [`Waited::Asked`] when the thread has asked for something already (or is gone): the task
     /// runs it again at once. Otherwise the host keeps `task` in mind, and once the thread asks
