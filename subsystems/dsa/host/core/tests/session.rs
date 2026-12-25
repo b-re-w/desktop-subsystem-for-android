@@ -47,9 +47,9 @@ struct Guest {
     starts: usize,
     fail_start: Option<String>,
     fail_stop: Option<String>,
-    /// Set to make the guest end by itself, as a VM that crashes during boot does.
+    /// Set to make the guest end by itself, as a guest that crashes during boot does.
     exited: Option<String>,
-    /// Set when the host ended the guest's VM, as when Hyper-V's VM worker process dies: the
+    /// Set when the host ended the guest, as when the kernel's process is killed: the
     /// launcher then reports the failure as the host's.
     host_ended_it: bool,
     /// Set to make the launcher say the guest never ran: its kernel printed nothing.
@@ -85,7 +85,7 @@ struct Guest {
     prints_through_links: bool,
     /// What the session asked to be called when the host volume changes, as the OS would.
     volume_watch: Option<VolumeChanged>,
-    /// Whether the guest is a VM that can power itself off, and why its hypervisor cannot ask
+    /// Whether the guest can power itself off, and why its launcher cannot ask
     /// it, if it cannot.
     can_power_off: bool,
     cannot_ask: Option<String>,
@@ -93,9 +93,9 @@ struct Guest {
     asleep_at: Option<Duration>,
     /// How long the computer has slept.
     slept: Duration,
-    /// Set for a VM that powers off as soon as its hypervisor asks it.
+    /// Set for a guest that powers off as soon as its launcher asks it.
     powers_off_when_asked: bool,
-    /// How many times the session had the hypervisor ask it.
+    /// How many times the session had the launcher ask it.
     asked_to_power_off: usize,
     /// Set for a guest whose kernel ends when it alone is asked to.
     kernel_ends_when_asked: bool,
@@ -135,7 +135,7 @@ fn changed() -> &'static dsa_host_core::queue::Bell {
     CHANGED.get_or_init(dsa_host_core::queue::Bell::new)
 }
 
-/// `session`, which rings [`changed`] at each change of its state (its problem and its VM's
+/// `session`, which rings [`changed`] at each change of its state (its problem and its guest's
 /// ID among them), of its guest's memory report, and of its tasks.
 fn watched(session: Session) -> Session {
     session.ring_on_memory_change(changed());
@@ -149,7 +149,7 @@ fn running() -> Duration {
 }
 
 impl FakeLauncher {
-    /// A guest that is a VM: it can power itself off.
+    /// A guest that can power itself off.
     fn vm() -> FakeLauncher {
         let launcher = FakeLauncher::default();
         launcher.0.lock().unwrap().can_power_off = true;
@@ -173,7 +173,7 @@ impl FakeLauncher {
     fn power_off(&self) {
         let exit = {
             let mut guest = self.0.lock().unwrap();
-            guest.exited = Some("the VM was shut down by the guest".into());
+            guest.exited = Some("Android shut down".into());
             guest.exit.clone()
         };
         if let Some(exit) = exit {
@@ -434,14 +434,14 @@ fn fr2_a_new_session_is_stopped() {
     assert_eq!(session.last_reason(), None);
 }
 
-/// The compositor binds its Hyper-V sockets to the VM's ID, and the guest renders before
+/// The compositor serves the guest by its ID, and the guest renders before
 /// the agent connects, so the ID is known as soon as the guest is running.
 #[test]
 fn fr3_the_vm_id_is_known_while_the_guest_boots() {
     let (session, _connector) = session_with(FakeLauncher::default(), WAIT);
     session.start();
     assert!(session.wait_for(SessionState::Starting, WAIT));
-    wait_until("the VM's ID", || session.vm_id().is_some());
+    wait_until("the guest's ID", || session.vm_id().is_some());
     assert_eq!(session.vm_id().as_deref(), Some("fake-vm"));
     assert_eq!(session.state(), SessionState::Starting);
 }
@@ -834,7 +834,7 @@ fn fr2_an_agent_that_never_connects_returns_the_session_to_stopped_with_the_caus
 
 #[test]
 fn fr14_an_agent_that_never_connects_to_a_guest_that_never_ran_is_a_host_failure() {
-    // A VM that runs but whose kernel prints nothing until the time is up, as an ARM64
+    // A guest that runs but whose kernel prints nothing until the time is up, as an ARM64
     // firmware that found no kernel in the boot folder: the image never ran.
     let launcher = FakeLauncher::default();
     launcher.0.lock().unwrap().never_ran = true;
@@ -1044,7 +1044,7 @@ fn fr2_stop_while_starting_stops_the_guest() {
     assert_eq!(launcher.processes(), 0);
 }
 
-/// A session whose stop may take `stop_timeout`, over a VM that can power itself off.
+/// A session whose stop may take `stop_timeout`, over a guest that can power itself off.
 fn vm_session(launcher: &FakeLauncher, stop_timeout: Duration) -> (Session, MemoryConnector) {
     let (listener, connector) = memory::pair();
     let config = SessionConfig {
@@ -1062,7 +1062,7 @@ fn vm_session(launcher: &FakeLauncher, stop_timeout: Duration) -> (Session, Memo
 }
 
 /// Waits for the host's word that it stops Android, past whatever else it sends, and returns
-/// whether init is to power the VM off at once.
+/// whether init is to power the guest off at once.
 fn told_to_power_off(agent: &mut Box<dyn Connection>) -> bool {
     loop {
         let frame = agent
@@ -1087,7 +1087,7 @@ fn fr2_a_stop_has_android_shut_down_and_waits_for_the_vm_to_end() {
     assert_eq!(session.state(), SessionState::Stopping);
     // What draws for the guest goes on while it shuts down.
     assert_eq!(session.vm_id().as_deref(), Some("fake-vm"));
-    // The daemon ends before the VM does; the stop still waits for the VM.
+    // The daemon ends before the guest does; the stop still waits for the guest.
     drop(agent);
     assert!(!session.wait_for(SessionState::Stopped, Duration::from_millis(100)));
     assert!(launcher.0.lock().unwrap().ended.is_empty());
@@ -1285,7 +1285,7 @@ fn fr2_a_guest_that_hangs_while_another_thread_sends_to_it_is_stopped_in_time() 
         assert!(sending.join().unwrap().is_err());
     });
     let guest = launcher.0.lock().unwrap();
-    assert_eq!(guest.asked_to_power_off, 1, "its hypervisor asked it");
+    assert_eq!(guest.asked_to_power_off, 1, "its launcher asked it");
     assert_eq!(guest.ended, [None], "it was ended by force");
 }
 
@@ -1301,7 +1301,7 @@ fn fr2_a_guest_that_takes_no_word_of_its_stop_is_stopped_in_time() {
     session.stop();
     assert!(session.wait_for(SessionState::Stopped, WAIT));
     let guest = launcher.0.lock().unwrap();
-    assert_eq!(guest.asked_to_power_off, 1, "its hypervisor asked it");
+    assert_eq!(guest.asked_to_power_off, 1, "its launcher asked it");
     assert_eq!(guest.ended, [None], "it was ended by force");
 }
 
@@ -1346,7 +1346,7 @@ fn fr2_the_time_the_computer_sleeps_is_not_the_stops() {
 }
 
 #[test]
-fn fr2_a_guest_that_still_boots_is_asked_by_its_hypervisor() {
+fn fr2_a_guest_that_still_boots_is_asked_by_its_launcher() {
     let launcher = FakeLauncher::vm();
     launcher.0.lock().unwrap().powers_off_when_asked = true;
     let (session, _connector) = vm_session(&launcher, WAIT);
@@ -1366,7 +1366,7 @@ fn fr2_a_daemon_that_connects_while_android_stops_is_told() {
     session.start();
     let secret = launcher.secret();
     session.stop();
-    wait_until("the hypervisor to be asked", || {
+    wait_until("the launcher to be asked", || {
         launcher.0.lock().unwrap().asked_to_power_off == 1
     });
     let mut daemon = connector.connect(WAIT).expect("the daemon connects");
@@ -1577,7 +1577,7 @@ fn nfr5_a_guest_that_dies_leaves_the_host_alive_and_can_start_again() {
     let agent = connect_agent(&mut connector, &launcher);
     assert!(session.wait_for(SessionState::Active, WAIT));
 
-    // Guest VM dies and drops its channel.
+    // The guest dies and drops its channel.
     drop(agent);
     assert!(session.wait_for(SessionState::Stopped, WAIT));
     assert!(matches!(
@@ -1593,7 +1593,7 @@ fn nfr5_a_guest_that_dies_leaves_the_host_alive_and_can_start_again() {
     assert_eq!(launcher.processes(), 3);
 }
 
-/// A VM can end while the host's end of its control channel stays open (the Virtualization
+/// A guest can end while the host's end of its control channel stays open (the Virtualization
 /// framework does not close it), so the channel alone never says the guest is gone.
 #[test]
 fn nfr5_a_guest_that_ends_while_its_channel_stays_open_is_reported_stopped() {
@@ -1604,14 +1604,14 @@ fn nfr5_a_guest_that_ends_while_its_channel_stays_open_is_reported_stopped() {
     assert!(session.wait_for(SessionState::Active, WAIT));
     {
         let mut guest = launcher.0.lock().unwrap();
-        guest.exited = Some("Android's VM ended (the VM stopped with an error)".into());
+        guest.exited = Some("Android's kernel ended with an error".into());
         guest.diagnostics = Some("last line: Out of memory".into());
     }
     assert!(session.wait_for(SessionState::Stopped, WAIT));
     assert_eq!(
         session.last_reason(),
         Some(StopReason::GuestExited {
-            why: "Android's VM ended (the VM stopped with an error)".into(),
+            why: "Android's kernel ended with an error".into(),
             diagnostics: Some("last line: Out of memory".into()),
         })
     );
@@ -1625,7 +1625,7 @@ fn nfr5_a_guest_that_ends_while_its_channel_stays_open_is_reported_stopped() {
 }
 
 /// Starts a guest whose channel daemon connects and says Android has not finished booting, then
-/// ends its VM with `why`, with `host_ended_it` set as the launcher would report it. Returns how
+/// ends it with `why`, with `host_ended_it` set as the launcher would report it. Returns how
 /// the session said it stopped.
 fn vm_ended_after_the_daemon_connected(why: &str, host_ended_it: bool) -> Option<StopReason> {
     let launcher = FakeLauncher::default();
@@ -1640,27 +1640,23 @@ fn vm_ended_after_the_daemon_connected(why: &str, host_ended_it: bool) -> Option
         guest.host_ended_it = host_ended_it;
     }
     assert!(session.wait_for(SessionState::Stopped, WAIT));
-    assert_eq!(
-        launcher.processes(),
-        0,
-        "what was left of the VM was stopped"
-    );
+    assert_eq!(launcher.processes(), 0, "what was left of it was stopped");
     session.last_reason()
 }
 
 #[test]
 fn fr14_nfr5_a_vm_the_host_ended_after_the_daemon_connected_is_the_hosts_failure() {
-    // Hyper-V's VM worker died under a guest whose channel daemon was already up, before
+    // The kernel's process died under a guest whose channel daemon was already up, before
     // Android finished booting: the host failed, not the image.
-    let why = "Hyper-V's VM worker process ended unexpectedly, and the Android VM with it";
+    let why = "Android's kernel process was ended by the host";
     match vm_ended_after_the_daemon_connected(why, true) {
         Some(StopReason::HostFailed { why: said, .. }) => assert_eq!(said, why),
         other => panic!("{other:?}"),
     }
     // A guest that ended by itself at the same point is still the guest's failure.
-    match vm_ended_after_the_daemon_connected("the Android VM exited by itself", false) {
+    match vm_ended_after_the_daemon_connected("Android's kernel exited by itself", false) {
         Some(StopReason::GuestExited { why, .. }) => {
-            assert_eq!(why, "the Android VM exited by itself")
+            assert_eq!(why, "Android's kernel exited by itself")
         }
         other => panic!("{other:?}"),
     }
@@ -1688,11 +1684,11 @@ fn nfr5_a_guest_whose_kernel_panics_while_active_is_reported_crashed() {
     let agent = connect_agent(&mut connector, &launcher);
     assert!(session.wait_for(SessionState::Active, WAIT));
 
-    // The kernel panics; the VM resets in place, which takes the channel with it, and the
+    // The kernel panics; the guest resets in place, which takes the channel with it, and the
     // launcher sees the panic on the console.
     {
         let mut guest = launcher.0.lock().unwrap();
-        guest.exited = Some("Android's VM restarted by itself while it ran".into());
+        guest.exited = Some("Android restarted by itself while it ran".into());
         guest.crash_console = Some(PANIC_CONSOLE.into());
         guest.diagnostics = Some("the guest's console ended with: ...".into());
     }
@@ -1749,7 +1745,7 @@ fn nfr5_a_crash_seen_just_after_the_channel_closed_is_reported_crashed() {
     launcher.0.lock().unwrap().diagnostics = Some(PANIC_CONSOLE.into());
     drop(agent);
     thread::sleep(Duration::from_millis(300));
-    launcher.0.lock().unwrap().exited = Some("the Android VM exited by itself".into());
+    launcher.0.lock().unwrap().exited = Some("Android's kernel exited by itself".into());
     assert!(session.wait_for(SessionState::Stopped, WAIT));
     assert!(
         matches!(
@@ -1762,7 +1758,7 @@ fn nfr5_a_crash_seen_just_after_the_channel_closed_is_reported_crashed() {
     );
 }
 
-/// A VM that ends with a panic on its console while its channel stays open is a crash too.
+/// A guest that ends with a panic on its console while its channel stays open is a crash too.
 #[test]
 fn nfr5_a_guest_that_ends_with_a_panic_while_its_channel_stays_open_is_reported_crashed() {
     let launcher = FakeLauncher::default();
@@ -1773,7 +1769,7 @@ fn nfr5_a_guest_that_ends_with_a_panic_while_its_channel_stays_open_is_reported_
     {
         let mut guest = launcher.0.lock().unwrap();
         guest.crash_console = Some(PANIC_CONSOLE.into());
-        guest.exited = Some("Android's VM ended by itself".into());
+        guest.exited = Some("Android ended by itself".into());
     }
     assert!(session.wait_for(SessionState::Stopped, WAIT));
     assert!(
@@ -1794,7 +1790,7 @@ fn nfr5_a_guest_that_ends_without_a_crash_on_its_console_is_not_called_crashed()
     assert!(session.wait_for(SessionState::Active, WAIT));
     {
         let mut guest = launcher.0.lock().unwrap();
-        guest.exited = Some("Android's VM ended by itself".into());
+        guest.exited = Some("Android ended by itself".into());
         guest.diagnostics = Some("the guest's console ended with:\nreboot: Power down".into());
     }
     drop(agent);
@@ -7610,7 +7606,7 @@ fn developer_mode(on: bool) -> Body {
 /// The runtime ID adbd was reached through, each time it was.
 type Reached = Arc<Mutex<Vec<Option<String>>>>;
 
-/// A guest adbd that echoes what it is sent, and the VM IDs it was reached through.
+/// A guest adbd that echoes what it is sent, and the guest IDs it was reached through.
 fn fake_adbd() -> (dsa_host_core::session::AdbConnect, Reached) {
     use std::io::{Read, Write};
     let adbd = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();

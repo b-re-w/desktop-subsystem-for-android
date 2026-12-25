@@ -1411,7 +1411,7 @@ fn nfr1_the_renderers_largest_guest_devices_are_named_and_their_imports_split() 
 fn nfr1_each_process_line_says_how_much_of_it_is_the_system_disk_mapped_in_place() {
     // dev.40, one minute after Settings opened: system_server's 145 MiB held about 80 MiB of
     // code on the system disk, which the guest maps in place, so those pages are the host's
-    // file cache and not the VM's memory.
+    // file cache and not the guest's memory.
     let mut control = report();
     control.top_processes = vec![
         control::ProcessMemory {

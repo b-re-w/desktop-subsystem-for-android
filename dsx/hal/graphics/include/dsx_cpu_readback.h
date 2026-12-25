@@ -3,7 +3,7 @@
 //
 // Copying what the GPU drew back into a gralloc buffer's memory, for a CPU that reads it.
 //
-// A Hyper-V VM has no virtio-gpu device, so a gralloc buffer the GPU draws into has two
+// The guest has no virtio-gpu device, so a gralloc buffer the GPU draws into has two
 // copies: the guest memory minigbm allocated, which a CPU lock maps, and the host ColorBuffer
 // the drawing really goes to. Nothing moves the drawing from the second to the first, so
 // `screencap`, an IDE's screenshot and an ImageReader that reads frames on the CPU all saw

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
 /*
- * The guest's graphics memory, where the kernel is a program of the host: /dev/dsa_graphics_memory
- * as a VM's kernel has it (the same commands, the same grants table, the same release slots), with
- * the kernel's own memory lent to the renderer where a VM has memory of the host's.
+ * The guest's graphics memory, where the kernel is a program of the host: /dev/dsa_graphics_memory,
+ * its commands, its grants table and its release slots, in the kernel's own memory, which it lends
+ * to the renderer.
  *
  * The renderer is the host's program "graphics-memory" (HOSTED_GRAPHICS_MEMORY_LINK). The first
  * time a process opens the device, the kernel connects to it and lends it the memory of the
@@ -18,9 +18,9 @@
  * numbers (DSA_LINK_*). The renderer numbers each request, and the kernel's answers carry the
  * number, so memory that comes late for a request the kernel refused is never taken for another.
  *
- * A process binds a grant by its key as with a VM's kernel; its mapping is the piece's pages
+ * A process binds a grant by its key; its mapping is the piece's pages
  * themselves, inserted when it maps them and taken away when it lets the grant go. Letting go of a
- * grant the renderer revoked tells it on its process pipe, as a VM's kernel does, so it takes the
+ * grant the renderer revoked tells it on its process pipe, so it takes the
  * grant back at once: the kernel connects to "graphics-process", says DSA_GFX_NOTE_HELLO where a
  * process says its confirm word, then DSA_GFX_NOTE_RELEASED.
  *
@@ -631,7 +631,7 @@ static void gfx_let_go(struct gfx_file *file, struct gfx_binding *binding)
  * The entry whose key is `key`, among as many as the header counts now, or U64_MAX. Under gfx_lock.
  *
  * The renderer writes an entry wherever it has a free one and tells the kernel nothing, so the
- * entries are looked at one after the other, as the VM's driver does: a run of entries in each
+ * entries are looked at one after the other: a run of entries in each
  * piece, with the unit and the piece found once for the run rather than for each entry.
  */
 static u64 gfx_find(struct gfx_table *table, u64 key)

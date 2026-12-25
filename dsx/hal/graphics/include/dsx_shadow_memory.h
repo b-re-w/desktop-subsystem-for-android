@@ -3,7 +3,7 @@
 //
 // The guest's copy of one host-visible allocation, and when it is kept in step with the host.
 //
-// A Hyper-V VM has no memory the guest and the host share, so the guest Vulkan driver keeps a
+// Where the guest and the host share no memory, the guest Vulkan driver keeps a
 // copy of every allocation of a host-visible memory type. On such a host every memory type the
 // guest sees is host visible, so every allocation an app makes has a copy, its images' included.
 // Copying them all cost twice:
@@ -14,7 +14,7 @@
 // - Every copy was sent to the host at each submit (as hashes compared block by block) and
 //   read back whole from the host each time the app learnt its work had finished. An app's
 //   renderer learns that every frame (Skia polls its fences), so each frame waited for all of
-//   the app's GPU memory to cross the Hyper-V socket, and the renderer's stream held it too.
+//   the app's GPU memory to cross the stream, and the renderer's stream held it too.
 //
 // Only memory the app has mapped can be read or written by the CPU. So a copy is made of pages
 // the kernel hands out on first touch (an anonymous mapping, all zero), and it is kept in step

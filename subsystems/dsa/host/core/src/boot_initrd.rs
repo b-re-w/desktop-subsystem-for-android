@@ -20,7 +20,7 @@ impl Drop for TransientFile {
 
 /// Writes `initrd`, then `properties` as Android's ramdisk property file when there are any,
 /// with `secret` and `more` appended as bootconfig, to `path`, readable only by the account
-/// the host runs as until the VM is let in.
+/// the host runs as until the guest is let in.
 pub fn write_boot_initrd(
     initrd: &Path,
     properties: Option<&str>,

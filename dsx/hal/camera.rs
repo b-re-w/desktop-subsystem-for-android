@@ -1145,7 +1145,7 @@ fn still_of(
 /// Accepts connections on `listener` until `stop` is set, and runs each on a thread of its
 /// own, at most [`MAX_CONNECTIONS`] at once. `log` takes a line for each connection that ends
 /// on an error. A listener that fails sleeps until it can accept again
-/// ([`dsx_transport::accept_wait::accept_until_stopped`]): for the guest's VM, until the VM changes;
+/// ([`dsx_transport::accept_wait::accept_until_stopped`]): for the guest, until the guest changes;
 /// otherwise until one of its connections ends.
 ///
 /// The platform's watch ([`Cameras::watch`]) runs as long as this does. Each change it

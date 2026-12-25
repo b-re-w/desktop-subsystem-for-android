@@ -244,8 +244,8 @@ fn is_vhdx(path: &Path) -> bool {
 }
 
 /// The guest architecture this host runs, as an image's `image.json` names it in `arch`:
-/// `x86_64` on an x86_64 host, `arm64` on an ARM64 host. A VM runs only a guest of the
-/// host's own architecture.
+/// `x86_64` on an x86_64 host, `arm64` on an ARM64 host. Android's code runs on
+/// the host's processor, so the two are the same.
 pub fn guest_arch() -> &'static str {
     match std::env::consts::ARCH {
         "aarch64" => "arm64",
@@ -253,7 +253,7 @@ pub fn guest_arch() -> &'static str {
     }
 }
 
-/// Whether the image folder `dir` holds files an Android VM can boot from. An image with an
+/// Whether the image folder `dir` holds files Android can boot from. An image with an
 /// `image.json` has every file it names, at the size it names, and its disks are VHDX files;
 /// when it names its `arch`, that is the host's ([`guest_arch`]). An image from before
 /// images named their architecture is taken as it is: each architecture reads its own
@@ -896,7 +896,7 @@ impl ImageStore {
 
     /// Forgets the failures whose recorded reason says the host, not the image, kept the image
     /// from starting ([`crate::start_failure::host_side_reason`]), so they are downloaded and
-    /// tried again. A host's service calls this when it starts on a computer that can run VMs
+    /// tried again. A host's service calls this when it starts on a computer that can run Android
     /// again: an older build, or one that could not tell the sides apart, blamed those images
     /// for the computer's fault, and the user would otherwise be left with no image to start.
     /// One of them still on this computer is put back on trial at once
@@ -970,7 +970,7 @@ impl ImageStore {
     /// the store ([`open_as`](Self::open_as)) and its service started, the user chose its
     /// version again
     /// ([`choose_retrying`](Self::choose_retrying)), or the host that kept it from starting can
-    /// run VMs again ([`forget_host_failures`](Self::forget_host_failures)). It boots on trial
+    /// run Android again ([`forget_host_failures`](Self::forget_host_failures)). It boots on trial
     /// as a new image does, at the next start of Android, or at once where the service
     /// restarts an Android that shows no app window, and goes back again if it fails again.
     ///

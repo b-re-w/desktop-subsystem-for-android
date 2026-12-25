@@ -436,17 +436,17 @@ mod daemon {
         }
     }
 
-    /// Has init shut Android down: it ends every process, unmounts /data and powers the VM
+    /// Has init shut Android down: it ends every process, unmounts /data and powers the guest
     /// off. Asked while it already does, init goes on as it was.
     #[cfg(target_os = "android")]
     fn power_off() {
         match set_property("sys.powerctl", "shutdown") {
-            Ok(()) => say!("the host stops Android: init powers the VM off"),
-            Err(why) => say!("could not have init power the VM off: {why}"),
+            Ok(()) => say!("the host stops Android: init powers it off"),
+            Err(why) => say!("could not have init power Android off: {why}"),
         }
     }
 
-    /// Off Android there is no init to ask, and the host's own request ends the VM.
+    /// Off Android there is no init to ask.
     #[cfg(not(target_os = "android"))]
     fn power_off() {}
 

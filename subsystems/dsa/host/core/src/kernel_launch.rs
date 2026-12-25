@@ -186,8 +186,7 @@ impl KernelOrders {
         *self.lock() = Some(Box::new(input));
     }
 
-    /// Ends the input: a kernel that still runs has the image shut Android down, as a VM's
-    /// shutdown driver does. Says whether there was one.
+    /// Ends the input: a kernel that still runs has the image shut Android down. Says whether there was one.
     pub fn end(&self) -> bool {
         self.lock().take().is_some()
     }
@@ -200,7 +199,7 @@ impl KernelOrders {
             .map_err(|why| format!("Android's kernel does not take orders: {why}"))
     }
 
-    /// Has the image shut Android down, as a VM's shutdown driver does. The input stays there for
+    /// Has the image shut Android down. The input stays there for
     /// [`KernelOrders::write_and_end`].
     pub fn power_off(&self) -> Result<(), String> {
         self.give(Order::PowerOff)

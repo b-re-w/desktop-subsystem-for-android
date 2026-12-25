@@ -1,17 +1,17 @@
 //! Verified boot on the host: the host does what a phone's bootloader does before it starts
 //! Android.
 //!
-//! The guest has no bootloader; the host hands the VM a kernel and an initrd itself. So before
+//! The guest has no bootloader; the host starts its kernel and hands it an initrd itself. So before
 //! every boot the host checks the image it is about to boot, with DSA's AVB public key, which
 //! is built into the host and never read from an image:
 //!
-//! - the top-level vbmeta on the system disk the VM attaches is signed by that key, and turns
+//! - the top-level vbmeta on the system disk the guest attaches is signed by that key, and turns
 //!   neither verification nor dm-verity off;
 //! - every partition it chains to (boot, init_boot, vbmeta_system and the rest) has a vbmeta
 //!   signed by the key the chain names;
 //! - every partition a hash descriptor covers (boot, init_boot, vendor_boot) has that hash;
 //! - `image.json` is signed by the same key (`image.json.sig`, made by the image build), and
-//!   the kernel and initrd the host hands the VM, and in the direct-mapped mode the host's
+//!   the kernel and initrd the host hands the guest, and in the direct-mapped mode the host's
 //!   uncompressed copy of the system disk, have the SHA-256 it records.
 //!
 //! The logical partitions (system, vendor and the rest) are not hashed here: the guest mounts
@@ -398,7 +398,7 @@ pub struct MappedCopy<'a> {
     pub disk: &'a SystemDisk,
 }
 
-/// The files of one boot, as the host hands them to the VM.
+/// The files of one boot, as the host hands them to the guest.
 #[derive(Debug, Clone, Copy)]
 pub struct BootImage<'a> {
     /// The image's folder, with `image.json` and its signature.
@@ -541,7 +541,7 @@ impl Seek for Stream<'_> {
     }
 }
 
-/// The system disk the VM attaches, read by partition name.
+/// The system disk the guest attaches, read by partition name.
 struct Disk {
     path: PathBuf,
     identity: String,

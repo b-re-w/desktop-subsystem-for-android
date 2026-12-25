@@ -239,7 +239,7 @@ pub enum StopReason {
     ListenerFailed(String),
     /// The control channel was lost while the session was active.
     ChannelLost(String),
-    /// The guest's kernel crashed while it ran: it panicked, or its VM was reset without
+    /// The guest's kernel crashed while it ran: it panicked, or was reset without
     /// being asked. `why` is a short account of the crash from the guest's console, such as
     /// `kernel panic in binder_transaction`, and `diagnostics` the console around it and
     /// what else the launcher could tell. Its English account starts with
@@ -480,12 +480,12 @@ pub trait GuestLauncher: Send + 'static {
 
     /// Whether a guest runs now that can power itself off when the host asks it, which is what
     /// puts everything it wrote on its disk. The session then asks, and calls
-    /// [`GuestLauncher::stop`] once the VM has ended or has had its time. A launcher that says
+    /// [`GuestLauncher::stop`] once the guest has ended or has had its time. A launcher that says
     /// so also says when the guest ends ([`GuestLauncher::notify_exit`],
     /// [`GuestLauncher::exited`]).
     fn can_power_off(&self) -> bool;
 
-    /// Asks the running VM to power itself off, with whatever its hypervisor has for that, and
+    /// Asks the running guest to power itself off, with whatever its launcher has for that, and
     /// does not wait until it has. It is for a guest whose control daemon does not answer, or
     /// did not get Android to shut down in its time: one way to have the guest's file systems
     /// written and unmounted, with no word to its apps. It may take up to `within` to ask.
@@ -547,8 +547,7 @@ pub trait GuestLauncher: Send + 'static {
     /// ran, and reads the crash from it; without it, from [`GuestLauncher::diagnostics`].
     fn crash_console(&mut self) -> Option<String>;
 
-    /// The runtime ID of the guest, if it runs and its host's programs reach it by one (such as
-    /// the VM GUID on Windows). `None` does not say that no guest runs.
+    /// The runtime ID of the guest, if it runs and its host's programs reach it by one. `None` does not say that no guest runs.
     fn vm_id(&self) -> Option<String>;
 
     /// Whether each PDF an app prints goes through a link of its own (`crate::print_link`): the
@@ -886,7 +885,7 @@ struct Shared {
     /// The host's network as the guest is on it ([`Session::network`]).
     network_now: Mutex<network_now::NetworkNow>,
     /// Rung at each change the memory report shows besides the state: a new report of the
-    /// guest's memory, the VM's memory set anew, a task opening or ending
+    /// guest's memory, a task opening or ending
     /// ([`Session::ring_on_memory_change`]).
     memory_bells: crate::queue::Bells,
     tasks: Mutex<TaskHub>,
@@ -1321,7 +1320,7 @@ impl Shared {
         subscribers.retain(|subscriber| subscriber.send(event.clone()).is_ok());
         drop(subscribers);
         self.state_bells.ring();
-        // Doze and the VM's start and stop change how much memory the guest holds.
+        // Doze and the guest's start and stop change how much memory the guest holds.
         if let Some(moment) = crate::power::memory_moment_of_change(previous, state) {
             self.memory_moment(moment);
         }
@@ -1341,7 +1340,7 @@ impl Shared {
     }
 
     /// Records that a guest runs from now on, with its runtime ID where it has one, and rings the
-    /// bells that follow the state: a window manager binds its ports to a VM and hears of a new
+    /// bells that follow the state: a window manager binds its ports to a guest and hears of a new
     /// one at once.
     fn boot_runs(&self, vm_id: Option<String>) {
         static BOOTS: AtomicU64 = AtomicU64::new(0);
@@ -2668,8 +2667,8 @@ impl Session {
     }
 
     /// Rings `bell` at every change the memory report shows from now on: each change of
-    /// state (Doze among them), each report of the guest's memory, each time the VM's memory
-    /// grows or is given back, and each task that opens or ends. A closed bell is let go.
+    /// state (Doze among them), each report of the guest's memory, and each task that opens or
+    /// ends. A closed bell is let go.
     pub fn ring_on_memory_change(&self, bell: &crate::queue::Bell) {
         self.shared.state_bells.add(bell.clone());
         self.shared.memory_bells.add(bell.clone());
@@ -3308,7 +3307,7 @@ impl Session {
 
     /// What to do each time this session changes how much of the host's memory it uses (an
     /// app's window opens or closes, the guest grows or gives memory back, reports its memory,
-    /// enters or leaves Doze, its VM starts or stops): the power hub asks the platform for a
+    /// enters or leaves Doze, it starts or stops): the power hub asks the platform for a
     /// reading of the host's memory then.
     pub(crate) fn on_memory_moment(&self, hook: crate::power::MemoryMomentHook) {
         *self
@@ -5362,8 +5361,8 @@ impl Connection for HeldConnection {
 const LOG_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Accepts on the log port until the session's port stop. A listener that fails sleeps until it
-/// can accept again ([`crate::accept_wait::accept_until_stopped`]): for the guest's VM, until
-/// the VM changes; otherwise until one of its connections ends.
+/// can accept again ([`crate::accept_wait::accept_until_stopped`]): for the guest, until
+/// the guest changes; otherwise until one of its connections ends.
 fn accept_log_connections(
     mut listener: Box<dyn Listener>,
     shared: Arc<Shared>,
@@ -5797,15 +5796,14 @@ const PROGRESS_TIMEOUT: Duration = Duration::from_secs(30);
 /// window manager watches, or the launcher cannot say when the answer changes.
 const PREREQUISITE_POLL: Duration = Duration::from_secs(1);
 
-/// How often a running session asks the launcher whether the guest has ended by itself. A VM
-/// can end without its control channel closing (the Virtualization framework keeps the
-/// host's end of a vsock connection open after the guest is gone), so the channel alone does
-/// not tell the session.
+/// How often a running session asks the launcher whether the guest has ended by itself, when
+/// the launcher does not tell the session of it. The control channel alone is not enough: the
+/// host's end of a connection can stay open after the guest is gone.
 const EXIT_POLL: Duration = Duration::from_secs(1);
 
 /// How long a session whose control channel was lost while it ran waits for the launcher to
 /// see that the guest ended or was reset, so that a crash is reported as one. A kernel panic
-/// resets the VM within a moment of closing the channel.
+/// resets the guest within a moment of closing the channel.
 const GONE_WAIT: Duration = Duration::from_secs(2);
 
 /// How often a reported problem's detail is read again, as the counts in it grow.
@@ -8310,7 +8308,7 @@ impl Worker {
                 // update on trial is rolled back, as for one that fails to boot.
                 (crate::start_failure::FailureSide::Guest, why)
             } else if crate::start_failure::is_image_problem(&why) {
-                // The image does not bring a file its boot needs: no VM was made, but no host
+                // The image does not bring a file its boot needs: no guest was made, but no host
                 // boots it, so an update on trial is rolled back.
                 (crate::start_failure::FailureSide::Guest, why)
             } else {
@@ -8392,7 +8390,7 @@ impl Worker {
                     crate::start_failure::FailureSide::Host => {
                         let why = never_ran(waited);
                         // The first such boot is tried once more at once, with the same image
-                        // and no download: the VM's end is the event that starts the retry, and
+                        // and no download: the guest's end is the event that starts the retry, and
                         // nobody sees a stop between the two. The second is reported.
                         self.retry_boot = !std::mem::replace(&mut self.silent_retried, true);
                         if self.retry_boot {
@@ -8719,7 +8717,7 @@ impl Worker {
             return;
         }
         // A guest that crashed takes its channel with it; the launcher may need a moment to
-        // see that the VM ended or was reset.
+        // see that the guest ended or was reset.
         let deadline = Instant::now() + GONE_WAIT;
         let mut exited = self.launcher.exited();
         if self.exit_notified {
@@ -9578,7 +9576,7 @@ impl Worker {
     ///
     /// A guest that ended before it finished booting, after its agent had connected, is still
     /// a failed start: the launcher says which side it failed on, as for a guest that ended
-    /// before its agent connected. The process that runs the VM can die under a guest at any
+    /// before its agent connected. The process that runs the guest can die under a guest at any
     /// point of its boot, and that says nothing about the image it was booting.
     fn stop_guest_gone(&mut self, exited: Option<String>, lost: Option<String>) {
         if exited.is_some()
@@ -9596,12 +9594,12 @@ impl Worker {
                 .as_deref()
                 .or(diagnostics.as_deref())
                 .and_then(crate::guest_crash::summary)
-                // A launcher that kept the console of a crash saw the VM reset even when the
+                // A launcher that kept the console of a crash saw the guest reset even when the
                 // console does not say why.
                 .or_else(|| {
                     console
                         .as_ref()
-                        .map(|_| "the VM restarted by itself".to_string())
+                        .map(|_| "Android restarted by itself".to_string())
                 });
             if let Some(why) = crash {
                 eprintln!("lifecycle: Android crashed ({why}); it starts again when asked");
@@ -9689,7 +9687,7 @@ impl Worker {
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = None;
         self.shared.root_elevation_boot(false);
-        // The VM stays known to the programs that draw and play for it until it has ended: an
+        // The guest stays known to the programs that draw and play for it until it has ended: an
         // Android whose screen went away while it shuts down would start again instead.
         self.power_off(runs, limit);
         self.shared.boot_ended();

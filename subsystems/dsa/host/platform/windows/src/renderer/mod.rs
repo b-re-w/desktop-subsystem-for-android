@@ -48,7 +48,7 @@ pub fn adoption_pipe() -> String {
     format!("dsa-gfx-adopt-{}", crate::compositor::current_session())
 }
 
-/// The `Start` that asks for `request`, with the guest's streams on the vsock ports
+/// The `Start` that asks for `request`, with the guest's streams on the ports
 /// `ports` (the command stream's, then the process pipe's).
 pub fn start_for(request: &GpuRequest, ports: (u32, u32)) -> Start {
     let (rule, luid, name) = match request {

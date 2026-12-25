@@ -29,11 +29,6 @@ use crate::host_api::{UserAndroid, UserAndroids, UserGuests};
 use crate::session::SessionState;
 use crate::tasks::TaskEvent;
 
-/// The least time between two lines that sum up a stretch of the guest's memory (the
-/// direct-mapped disk's pages, the idle VM's trims), as the guest's reports used to come. The
-/// service's line for each Android's memory comes with each report instead ([`log_memory`]).
-pub const LOG_INTERVAL: Duration = Duration::from_secs(5 * 60);
-
 /// The moments the service logs each running Android's memory at ([`log_memory`]): each report
 /// of the guest's memory, which the guest sends when its memory has changed (an app closed and
 /// was reclaimed, Doze began) and when asked.
@@ -51,7 +46,7 @@ pub struct ProcessMemory {
     /// It belongs to Google Play services (the Google apps the user installed).
     pub google_play: bool,
     /// The part of `pss_kb` that is files on a disk the guest maps in place (the system disk):
-    /// the host's file cache, not memory the VM holds. 0 when the guest could not say.
+    /// the host's file cache, not memory of Android's own. 0 when the guest could not say.
     pub dax_pss_kb: u64,
 }
 
@@ -121,8 +116,8 @@ pub struct GuestMemory {
     /// How free page reporting is doing; `None` when the guest could not read it.
     pub page_reporting: Option<PageReporting>,
     /// Memory hot-added while the guest ran that the host has taken back since (the balloon):
-    /// the guest's online memory blocks beyond the VM's size, set by [`GuestMemory::given`].
-    /// The guest still counts those blocks as its own, but the VM holds none of it.
+    /// the guest's online memory blocks beyond the guest's size, set by [`GuestMemory::given`].
+    /// The guest still counts those blocks as its own, but nothing of the host's is behind them.
     pub ballooned_kb: u64,
 }
 
@@ -172,7 +167,7 @@ pub struct KernelMemory {
     pub percpu_kb: u64,
     pub cma_total_kb: u64,
     pub hugetlb_kb: u64,
-    /// The memory the kernel was given: its online memory blocks, or the VM's size when the
+    /// The memory the kernel was given: its online memory blocks, or the guest's size when the
     /// host set it smaller ([`GuestMemory::given`]).
     pub mem_online_kb: u64,
     /// The page structures the kernel made after boot (`nr_memmap_pages`): those of the
@@ -195,7 +190,7 @@ pub struct GuestMemoryReport {
 /// What a host process does for the user's Android.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum HostRole {
-    /// Android's kernel (`dsa-kernel`), or the VM where Android still runs in one.
+    /// Android's kernel (`dsa-kernel`).
     Kernel,
     /// A process of Android's (`dsa-process`): which one, its kernel says
     /// ([`breakdown`]).
@@ -339,8 +334,8 @@ impl MemorySnapshot {
 /// Measures the host processes that run a user's Android. The platform supplies it.
 pub trait HostMemory: Send + Sync {
     /// The processes of `user`'s Android now, in the order of [`HostRole::rank`], and what they
-    /// share where the host itself counts it. `vm_id` is the runtime ID of its VM where it runs
-    /// in one.
+    /// share where the host itself counts it. `vm_id` is the guest's runtime ID
+    /// where it has one.
     fn measure(&self, user: &str, vm_id: Option<&str>) -> (Vec<HostProcessMemory>, Option<Shared>);
 
     /// Gives each of `guests`, which the kernel's process named, the number its process has in
@@ -597,7 +592,7 @@ impl GuestMemory {
         self
     }
 
-    /// Free memory the VM still holds as the guest sees it, in KiB: what is free less what the
+    /// Free memory Android still holds as it sees it, in KiB: what is free less what the
     /// host has taken back: free blocks below the reporting order and pages freed since the
     /// last reporting pass (the per-CPU lists' free pages are outside MemFree, so not here).
     /// Reported pages the host took back in without the guest knowing do not show here. `None`
@@ -800,7 +795,7 @@ impl fmt::Display for MemorySnapshot {
             writeln!(
                 f,
                 "    (\"system disk\": files of the disk Android maps in place, which are the host's \
-                 file cache, not memory the VM holds)"
+                 file cache, not memory of Android's own)"
             )?;
         }
         for p in &g.top_processes {

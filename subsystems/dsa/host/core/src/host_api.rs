@@ -187,8 +187,8 @@ pub trait UserAndroid: UserGuest<Subsystem = Dsa> {
         ))
     }
     /// Rings `bell` whenever what the memory report says of this Android may have changed:
-    /// a new report of the guest's memory, the VM's memory growing or given back, a change of
-    /// state (Doze among them), an app window opening or closing. The watch of the memory, and
+    /// a new report of the guest's memory, a change of state (Doze
+    /// among them), an app window opening or closing. The watch of the memory, and
     /// a request that waits for a new report, wait on it instead of asking every so often. An
     /// Android that tells nothing more rings it where its state changes.
     fn ring_on_memory_change(&self, bell: &Bell) {
@@ -1106,7 +1106,7 @@ fn versions_from_wire(wire: types::AndroidVersions) -> crate::update::versions::
 pub type Status = dsx_api::status::Status<Dsa>;
 
 /// The caller's Android as a watch of the status reports it ([`HostApiClient::watch_status`]):
-/// what [`Status`] says, and the runtime ID of its VM while one runs.
+/// what [`Status`] says, and its guest's runtime ID while one runs.
 pub type StatusNow = dsx_api::status::StatusNow<Dsa>;
 
 /// What a watch of the status says ([`StatusStream::next`]).
@@ -1305,7 +1305,7 @@ impl HostApiClient {
     }
 
     /// Watches for changes to what [`HostApiClient::last_memory`] answers: the guest's reports,
-    /// the VM's memory growing or given back, the state, the app windows. Each
+    /// the state, the app windows. Each
     /// [`MemoryStream::next`] waits for the next one. The connection carries nothing else from
     /// here on, so the client is used up.
     pub fn watch_memory(mut self) -> Result<MemoryStream, ClientError> {

@@ -4,7 +4,7 @@
 //!
 //! The guest maps its system disk in place: the files of a mount with `dax` or `dax=always`
 //! are read straight from persistent memory the host backs with the disk image, and those
-//! pages are the host's file cache, not memory the VM holds. A process's PSS counts them all
+//! pages are the host's file cache, not memory of Android's own. A process's PSS counts them all
 //! the same, so `system_server` read as 145 MiB of which about 80 was code on the system disk.
 //! Each mapping's line in smaps names its file's device, which `/proc/self/mountinfo` ties to a
 //! mount and its options.

@@ -1398,7 +1398,7 @@ pub const MAX_STREAMS: usize = 16;
 /// thread of its own by [`serve_stream`], so the platform's mixer sums them. A connection
 /// past [`MAX_STREAMS`] is closed at once, and the streams already playing go on. A listener
 /// that fails sleeps until it can accept again ([`dsx_transport::accept_wait::accept_until_stopped`]): for the
-/// guest's VM, until the VM changes; otherwise until one of its streams ends.
+/// guest, until the guest changes; otherwise until one of its streams ends.
 pub fn serve_port(
     listener: &mut dyn Listener,
     device: Arc<dyn AudioDevice>,

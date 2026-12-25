@@ -4,7 +4,7 @@
  *
  * The host ColorBuffer handle that every guest process uses for one gralloc buffer.
  *
- * Under Hyper-V the guest has no virtio-gpu device, so a gralloc buffer cannot carry a
+ * The guest has no virtio-gpu device, so a gralloc buffer cannot carry a
  * host resource the way it does on Cuttlefish. Instead each process that uses the buffer
  * (the app that draws into it, SurfaceFlinger, the hwcomposer) derives the same handle
  * from the buffer ID that minigbm's allocator writes into the gralloc handle, and opens

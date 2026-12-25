@@ -51,7 +51,7 @@
 //!   host's device ports ([`Router::on_device_port`]), which the guest's HALs wait on.
 //! - The host's `PowerOff` goes to the agent alone, which has Android shut down. With
 //!   `at_once`, while no agent is connected, and when the agent that was told goes away, the
-//!   platform's switch ([`Router::on_power_off`]) has init power the VM off instead.
+//!   platform's switch ([`Router::on_power_off`]) has init power the guest off instead.
 //! - The host's `FileSharing` goes to the platform's file sharing switch
 //!   ([`Router::on_file_sharing`]), which has init mount or take away the host's folders, and
 //!   on to the listeners too: the agent has the media scanner look at the folders.
@@ -448,7 +448,7 @@ pub struct Router {
     adb_keys: Option<Arc<AdbKeys>>,
     /// Counts the device ports the host starts listening on, for the HALs that wait on it.
     device_port: Option<DevicePortSwitch>,
-    /// Powers the VM off through init, as the host asks.
+    /// Powers the guest off through init, as the host asks.
     power_off: Option<PowerOffSwitch>,
     /// Mounts or takes away the host's folders, as the host says.
     file_sharing: Option<FileSharingSwitch>,
@@ -485,7 +485,7 @@ type DeveloperModeSwitch = Box<dyn Fn(bool) + Send + Sync>;
 /// Counts a device port the host has just started listening on.
 type DevicePortSwitch = Box<dyn Fn(u32) + Send + Sync>;
 
-/// Has init end every process, unmount /data and power the VM off.
+/// Has init end every process, unmount /data and power the guest off.
 type PowerOffSwitch = Box<dyn Fn() + Send + Sync>;
 
 /// Mounts the host's folders the host shares, and takes the others away.
@@ -567,7 +567,7 @@ impl Router {
         self
     }
 
-    /// Has `switch` power the VM off through init when the host stops Android and the agent
+    /// Has `switch` power the guest off through init when the host stops Android and the agent
     /// cannot have Android shut down.
     pub fn on_power_off(mut self, switch: impl Fn() + Send + Sync + 'static) -> Router {
         self.power_off = Some(Box::new(switch));
@@ -613,7 +613,7 @@ impl Router {
     /// Fills in, from `read`, how much of each process the agent's memory report lists is the
     /// system disk mapped in place (DAX): the agent may not read another process's mappings,
     /// the daemon may. Those pages are the host's file cache, so without this the host showed
-    /// them as the VM's memory (system_server's 145 MiB held about 80 of them).
+    /// them as the guest's memory (system_server's 145 MiB held about 80 of them).
     pub fn on_dax_share(
         mut self,
         read: impl Fn(i32) -> Option<u64> + Send + Sync + 'static,
@@ -1196,7 +1196,7 @@ impl Router {
 
     /// The host stops Android: the agent has it shut down, which lets apps and the system's
     /// services save what they hold. `at_once`, or while no agent is connected, init powers
-    /// the VM off with no word to them. `frame` is the host's message.
+    /// the guest off with no word to them. `frame` is the host's message.
     fn host_stops_android(&self, at_once: bool, frame: &[u8]) {
         let mut state = self.lock();
         if !at_once {

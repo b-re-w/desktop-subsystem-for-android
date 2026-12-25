@@ -265,7 +265,7 @@ pub fn connect(
             Err(HandshakeError::Rejected { reason, detail }) => {
                 return Err(ChannelError::Refused { reason, detail });
             }
-            // The host is not up yet, or the VM's sockets are not ready: try again.
+            // The host is not up yet, or the guest's sockets are not ready: try again.
             Err(HandshakeError::Transport(_)) | Err(HandshakeError::Malformed(_)) => {
                 if stop.wait_timeout(delay) {
                     return Err(ChannelError::Stopped);

@@ -1,7 +1,7 @@
 //! The guest's log as the host reads it: a stream that flows only while someone reads it.
 //!
 //! Android keeps its log in logd's buffers in memory. The guest's channel daemon reads them
-//! only while the host asks it to ([`control::LogStream`]) and sends the records on a vsock
+//! only while the host asks it to ([`control::LogStream`]) and sends the records on a
 //! port of their own, so a busy log never delays input or window messages on the control
 //! channel. Nothing here writes a log file.
 //!

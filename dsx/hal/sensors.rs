@@ -880,7 +880,7 @@ impl HostSensors for Tilted {
 /// screen's orientation ([`HostSensors::follow_screen`]); every connection shares what it
 /// says. `log` takes a line for each connection that ends on an error. A listener that fails
 /// sleeps until it can accept again ([`dsx_transport::accept_wait::accept_until_stopped`]): for the
-/// guest's VM, until the VM changes; otherwise until one of its connections ends.
+/// guest, until the guest changes; otherwise until one of its connections ends.
 pub fn serve(
     mut listener: Box<dyn Listener>,
     sensors: Arc<dyn HostSensors>,

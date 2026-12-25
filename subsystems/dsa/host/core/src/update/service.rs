@@ -409,7 +409,7 @@ pub fn check_alerting(
 
 /// At a service's start: tries the images again that failed here only because of the host
 /// ([`ImageStore::forget_host_failures`]), when `host_can_run_vms` says that cause is gone.
-/// While the computer still cannot run a VM they stay where they are: a start fails for the
+/// While the computer still cannot run Android they stay where they are: a start fails for the
 /// computer's sake either way, and is not blamed on any image. Returns the line for the
 /// service's log, when there is news.
 pub fn retry_host_failures(store: &ImageStore, host_can_run_vms: bool) -> Option<String> {
@@ -2281,7 +2281,7 @@ mod trial_blame_tests {
             },
             StopReason::Requested,
             StopReason::ListenerFailed("the port is taken".into()),
-            StopReason::StopFailed("the VM did not stop".into()),
+            StopReason::StopFailed("Android did not stop".into()),
             StopReason::PrerequisiteLost("the network service went away".into()),
         ] {
             assert!(!guest_failed(&reason), "{reason}");

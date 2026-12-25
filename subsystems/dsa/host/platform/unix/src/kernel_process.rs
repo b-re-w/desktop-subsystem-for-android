@@ -78,7 +78,7 @@ pub const KERNEL_MEMORY: &str = "kernel-memory";
 /// not a device of the guest.
 const CHANNELS: [&str; 3] = [APP_AUDIO, LISTENING_PORTS, KERNEL_MEMORY];
 
-/// The renderer's devices of the guest, with the port a VM's guest reaches each on.
+/// The renderer's devices of the guest, with the port number the renderer knows each by.
 pub const GRAPHICS_DEVICES: [(&str, u32); 2] = [
     (
         device::GRAPHICS,
@@ -755,7 +755,7 @@ impl GuestLauncher for KernelLauncher {
         self.running.is_some()
     }
 
-    /// The kernel has the image shut Android down, as a VM's shutdown driver does.
+    /// The kernel has the image shut Android down.
     fn ask_power_off(&mut self, _within: Duration) -> Result<(), String> {
         self.orders.power_off()
     }

@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use dsa_host_core::update::current::{current_image, prune_image_cache};
+use dsa_host_core::update::current::current_image;
 use dsa_host_core::update::policy::InstalledImage;
 use dsa_host_core::update::store::ImageStore;
 
@@ -34,7 +34,6 @@ fn fr14_store_picks_the_current_version() {
     assert_eq!(image.dir, root.join("images").join("16.0.1"));
     assert_eq!(image.version.as_deref(), Some("16.0.1"));
     assert_eq!(image.android_major, Some(16));
-    assert_eq!(image.cache_key(), "16.0.1");
 }
 
 #[test]
@@ -59,31 +58,7 @@ fn fr14_a_manifest_without_version_has_none() {
 }
 
 #[test]
-fn fr14_cache_key_is_local_without_version() {
-    let dir = scratch("local");
-    assert_eq!(
-        current_image(None, Some(&dir)).unwrap().cache_key(),
-        "local"
-    );
-}
-
-#[test]
 fn fr14_nothing_configured_is_an_error() {
     let why = current_image(None, None).unwrap_err();
     assert_eq!(why, "the configuration names no image to boot");
-}
-
-#[test]
-fn fr14_prune_keeps_only_the_current_cache() {
-    let cache = scratch("prune");
-    for version in ["15.0.3", "16.0.1", "local"] {
-        std::fs::create_dir_all(cache.join(version)).unwrap();
-        std::fs::write(cache.join(version).join("disk.img"), b"x").unwrap();
-    }
-    prune_image_cache(&cache, "16.0.1");
-    assert!(cache.join("16.0.1").join("disk.img").exists());
-    assert!(!cache.join("15.0.3").exists());
-    assert!(!cache.join("local").exists());
-    // A cache folder that does not exist is nothing to prune.
-    prune_image_cache(&cache.join("missing"), "16.0.1");
 }

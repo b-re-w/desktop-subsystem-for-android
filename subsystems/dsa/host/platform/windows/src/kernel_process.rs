@@ -742,7 +742,7 @@ impl GuestLauncher for KernelLauncher {
         self.running.is_some()
     }
 
-    /// The kernel has the image shut Android down, as a VM's shutdown driver does.
+    /// The kernel has the image shut Android down.
     fn ask_power_off(&mut self, _within: Duration) -> Result<(), String> {
         self.orders.power_off()
     }

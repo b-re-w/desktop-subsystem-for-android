@@ -483,7 +483,7 @@ fn fr14_an_image_file_that_is_missing_or_not_what_it_should_be_is_the_images_fai
 
 #[test]
 fn fr14_a_disk_of_the_hosts_that_is_missing_or_held_is_the_hosts_failure() {
-    // The disk the VM attaches is not always the image's: an image of one disk boots the
+    // The disk the guest attaches is not always the image's: an image of one disk boots the
     // user's disk, which the host made. That one missing is for the host to make again, and a
     // disk of the image's that another program holds is for the host to free. Neither says
     // anything about the image.
