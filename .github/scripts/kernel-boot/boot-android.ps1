@@ -5,7 +5,7 @@
 #   boot-android.ps1 -Kernel <vmlinux> -KernelProgram <dsa-kernel.exe>
 #                    -Programs <folder of dsa-hostd.exe, dsa.exe, dsa-wm.exe, dsa-gfx.exe>
 #                    -Image <image folder> -Work <empty folder> [-Package <app>]
-#                    -Addon <folder of an ARM translation package>
+#                    -Addon <folder of an ARM translation package> -App <an app's APK>
 #                    [-StartTimeout <seconds>]
 #
 # The service (dsa-hostd, registered as DsaHost and run as SYSTEM, as the installer registers it)
@@ -23,6 +23,10 @@
 # add-on disk is then one of the kernel's disks, and Android mounts it and the image on it from
 # their partitions.
 #
+# It says how many files ext4's journal had to have on the host's disk before its own (those that
+# took the name of another file): in Android's first boot, for an app that is installed then, and in
+# the second boot. That they can be read is checked, and what they are is printed.
+#
 # Everything the boot wrote is in <Work>\logs, which the job keeps when the boot fails.
 param(
     [Parameter(Mandatory = $true)][string]$Kernel,
@@ -31,13 +35,14 @@ param(
     [Parameter(Mandatory = $true)][string]$Image,
     [Parameter(Mandatory = $true)][string]$Work,
     [Parameter(Mandatory = $true)][string]$Addon,
+    [Parameter(Mandatory = $true)][string]$App,
     [string]$Package = 'com.android.settings',
     [int]$StartTimeout = 1200
 )
 $ErrorActionPreference = 'Stop'
 
 foreach ($file in $Kernel, $KernelProgram, (Join-Path $Image 'system.vhdx'), (Join-Path $Image 'image.json'),
-        (Join-Path $Addon 'arm-translation.json'), (Join-Path $Addon 'system.img')) {
+        (Join-Path $Addon 'arm-translation.json'), (Join-Path $Addon 'system.img'), $App) {
     if (-not (Test-Path -LiteralPath $file)) { throw "$file is missing" }
 }
 # The service starts dsa-process.exe beside the kernel program for each of Android's processes.
@@ -87,6 +92,23 @@ function Start-Logcat([string]$Name) {
         -RedirectStandardError (Join-Path $logs "$Name-errors.txt")
 }
 
+# The files that ext4's journal waited for since /data was mounted, as the kernel says to adb's
+# shell, or -1. A connection to an earlier boot is let go of first.
+function Get-Ordered {
+    & $adb disconnect $address 2>&1 | Out-Null
+    & $adb connect $address 2>&1 | Write-Host
+    $to = Join-Path $logs 'mountstats.txt'
+    $read = Start-Process -FilePath $adb -PassThru -NoNewWindow -RedirectStandardOutput $to `
+        -ArgumentList '-s', $address, 'wait-for-device', 'shell', 'cat', '/proc/self/mountstats'
+    if (-not $read.WaitForExit(120000)) {
+        Stop-Process -Id $read.Id -Force
+    } elseif ((Get-Content -Raw -LiteralPath $to) -match ' mounted on /data with fstype \S+ .*\bordered (\d+)') {
+        return [long]$Matches[1]
+    }
+    $problems.Add('the kernel did not say how many files of /data its journal waited for')
+    return -1
+}
+
 # Stops Android, and then the log it has nothing more to send to.
 function Stop-Android {
     & $dsa stop --wait 2>&1 | Write-Host
@@ -117,10 +139,13 @@ try {
     Invoke-Dsa start --wait --timeout $StartTimeout
     Write-Host "Android was Active $([int]((Get-Date) - $started).TotalSeconds) s after the start"
     Invoke-Dsa status
+    $address = '127.0.0.1:58526'
+    $booted = Get-Ordered
+    Write-Host "files of /data that ext4's journal waited for in Android's first boot: $booted"
+    Invoke-Dsa install $App
+    Write-Host "files of /data that ext4's journal waited for as an app was installed: $((Get-Ordered) - $booted)"
     Invoke-Dsa launch $Package --wait-first-frame
     # nfr9_androids_own_trim_reaches_both_disks: `sm fstrim` ends once vold has trimmed them all.
-    $address = '127.0.0.1:58526'
-    & $adb connect $address
     $trim = Start-Process -FilePath $adb -ArgumentList '-s', $address, 'wait-for-device', 'shell', 'sm', 'fstrim' -PassThru -NoNewWindow
     if (-not $trim.WaitForExit(120000)) {
         Stop-Process -Id $trim.Id -Force
@@ -136,6 +161,7 @@ try {
     Stop-Android
     Start-Logcat 'logcat-stream-addon'
     Invoke-Dsa start --wait --timeout $StartTimeout
+    Write-Host "files of /data that ext4's journal waited for in Android's second boot: $(Get-Ordered)"
     Invoke-Dsa arm-translation status
     Invoke-Dsa launch $Package --wait-first-frame
 }

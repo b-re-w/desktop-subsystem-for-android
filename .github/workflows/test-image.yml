@@ -1542,6 +1542,9 @@ jobs:
       - name: Download an add-on to install
         run: .github/scripts/translator/download-package.sh "android${{ matrix.android }}" .scratch/kernel-boot/addon
 
+      - name: Make an app to install
+        run: .github/scripts/apk/make-test-apks.sh .scratch/kernel-boot/apps
+
       - name: Boot Android ${{ matrix.android }} on the kernel process, open an app's window and boot with an add-on
         shell: pwsh
         timeout-minutes: 60
@@ -1556,6 +1559,7 @@ jobs:
             -Programs "$scratch\programs" `
             -Image $env:KERNEL_BOOT_IMAGE `
             -Addon "$scratch\addon" `
+            -App "$scratch\apps\notes.apk" `
             -Work "$scratch\work"
           exit $LASTEXITCODE
 
