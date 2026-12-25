@@ -1729,6 +1729,13 @@ jobs:
             tail -n 24 "$RUNNER_TEMP/tests.txt"
             exit 1
           fi
+          # The pages that a journal wrote go with its commit.
+          if ! grep -a "hosted_journal: PASSED" "$RUNNER_TEMP/tests.txt"; then
+            echo "what a journal wrote stayed in memory, or something else went" >&2
+            grep -a "hosted_journal" "$RUNNER_TEMP/tests.txt" || true
+            tail -n 24 "$RUNNER_TEMP/tests.txt"
+            exit 1
+          fi
           # Files take no more of the host's volume than it has for them, whenever it was asked last.
           if ! grep -a "hosted_taken: PASSED" "$RUNNER_TEMP/tests.txt"; then
             echo "files took of the part of the volume that is the host's" >&2
@@ -1782,6 +1789,13 @@ jobs:
           if ! grep -a "hosted_spent: PASSED" "$RUNNER_TEMP/tests.txt"; then
             echo "the kernel did not count what a request was made of" >&2
             grep -a "hosted_spent" "$RUNNER_TEMP/tests.txt" || true
+            tail -n 24 "$RUNNER_TEMP/tests.txt"
+            exit 1
+          fi
+          # Pages that mremap moved come back to their process together.
+          if ! grep -a "hosted_move: PASSED" "$RUNNER_TEMP/tests.txt"; then
+            echo "each page that was moved comes back with a fault of its own" >&2
+            grep -a "hosted_move" "$RUNNER_TEMP/tests.txt" || true
             tail -n 24 "$RUNNER_TEMP/tests.txt"
             exit 1
           fi

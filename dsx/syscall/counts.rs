@@ -122,8 +122,17 @@ pub enum Work {
     /// The passes that waited long for the address space, and that time, which is in `Locked` too.
     LockWaits,
     LockWaited,
+    /// Those of them that made a view of a file or let go of one, their time, and the cycles the
+    /// thread was on a processor for in them: with few, it waited.
+    SlowViews,
+    SlowViewing,
+    SlowViewCycles,
+    /// Their time while the process had no partition yet, which another thread of it makes as the
+    /// first pages are attached, and their time in a process that the host serves behind others.
+    SlowViewingUnmade,
+    SlowViewingLow,
 }
-const WORKS: usize = 41;
+const WORKS: usize = 46;
 
 #[repr(C)]
 struct Number {
@@ -278,6 +287,10 @@ impl Kept {
 
     pub(super) fn did(&self, work: Work, more: u64) {
         add(&self.works[work as usize], more);
+    }
+
+    pub(super) fn work(&self, work: Work) -> u64 {
+        self.works[work as usize].load(Ordering::Relaxed)
     }
 
     pub(super) fn read(&self) -> Counts {

@@ -611,7 +611,7 @@ fn type_input() {
 }
 
 /// Carries out the orders that come on the input, until the input ends.
-fn take_orders(guests: &crate::guests::Guests) {
+fn take_orders(guests: &'static crate::guests::Guests) {
     let mut line = String::new();
     loop {
         line.clear();
@@ -622,6 +622,10 @@ fn take_orders(guests: &crate::guests::Guests) {
         match Order::parse(&line) {
             Some(Order::Rest) => dsx_kernel::start::ask_freeze(true),
             Some(Order::GoOn) => dsx_kernel::start::ask_freeze(false),
+            Some(Order::LetGo) => {
+                dsx_kernel::start::ask_let_go();
+                guests.rest();
+            }
             Some(Order::Work(speed)) => guests.work(speed),
             Some(Order::PowerOff) => dsx_kernel::start::ask_power_off(),
             Some(Order::End) => dsx_kernel::start::ask_end(),

@@ -12,6 +12,13 @@ bool hosted_page_elsewhere(const void *page);
 bool hosted_page_bring(const void *page);
 
 /*
+ * Has the host copy the page at `from`, whose bytes are in the running process's memory, to the
+ * one at `to`, which is new and that process's own as well, where the task fills such pages.
+ * False when it does not, or the page is for something else: the caller copies then.
+ */
+bool hosted_page_filled(void *to, const void *from);
+
+/*
  * Whether the bytes of the page at `page` went with the process that had them, which the host or its
  * user can end at any time. hosted_page_elsewhere() says then that the page is not the kernel's, and
  * what is in it is nothing it held, also after hosted_page_here(). A page of a file of hosted_data has

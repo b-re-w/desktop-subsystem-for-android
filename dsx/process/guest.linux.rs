@@ -706,7 +706,28 @@ impl Process {
         true
     }
 
+    /// As [`Process::apply_queued`], and counts it in a kernel made to be tested.
     fn apply_held(&self, held: &mut Held) -> bool {
+        #[cfg(feature = "settle-dump")]
+        let (began, before) = (
+            std::time::Instant::now(),
+            held.changes.as_ref().map_or(0, Changes::applied),
+        );
+        let applied = self.apply_queued(held);
+        #[cfg(feature = "settle-dump")]
+        if let Some(changes) = &held.changes {
+            use dsx_syscall::channel::counts::Work;
+            // SAFETY: the control's channel is there for as long as the process runs.
+            if let Some(control) = unsafe { CONTROL.load(Ordering::Acquire).as_ref() } {
+                control.did(Work::Passes, 1);
+                control.did(Work::Changes, changes.applied().wrapping_sub(before));
+                control.did(Work::Applied, began.elapsed().as_nanos() as u64);
+            }
+        }
+        applied
+    }
+
+    fn apply_queued(&self, held: &mut Held) -> bool {
         if !self.take_files(&mut held.space) {
             tell(format_args!("a file the kernel gave it has no place"));
             return false;
@@ -790,6 +811,11 @@ impl Memory for Process {
 }
 
 static PROCESS: OnceLock<Process> = OnceLock::new();
+
+/// The process's control channel, where all of its threads count what they applied.
+#[cfg(feature = "settle-dump")]
+static CONTROL: std::sync::atomic::AtomicPtr<Channel> =
+    std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
 
 /// One message from `socket`: up to four bytes, and the descriptor it carried, moved among the
 /// process's own from `own_from`. `None` when no message waits and `now` says not to wait, or
@@ -946,6 +972,9 @@ fn run(start: Start) -> std::result::Result<Infallible, Failure> {
             host_at + layout.control,
         )?
     };
+    // It is given up only as the process ends.
+    #[cfg(feature = "settle-dump")]
+    CONTROL.store((&raw const control).cast_mut(), Ordering::Release);
     trap::prepare(Setup {
         list: List::first(),
         // Not the host's function for the time, which the guest's code runs.

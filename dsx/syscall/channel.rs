@@ -229,6 +229,10 @@ pub enum Reply {
     /// says [`Request::Spawned`] again at once, and only where the kernel's process cannot learn it
     /// from the host.
     Files(usize),
+    /// Hold no page of a file that the process only reads, until its code touches it again, and
+    /// close this pipe, one end of it as a handle of the process, when that is done. Sent on the
+    /// process's control channel only, which then says [`Request::Spawned`] again at once.
+    LetGo(usize),
     /// Do an atomic operation on the 4 bytes at `address` of the process, in its memory, and say
     /// [`Request::Word`]: a futex's operation (`op` 0 to 4: set, add, or, and not, exclusive or,
     /// with `operand`), or with `op` 16 a compare and exchange that writes `operand` where the
@@ -309,6 +313,7 @@ impl Reply {
             Self::Names(..) => "Names",
             Self::Proxy(..) => "Proxy",
             Self::Files(..) => "Files",
+            Self::LetGo(..) => "LetGo",
             Self::Word { .. } => "Word",
             Self::End => "End",
             Self::Pass(..) => "Pass",
@@ -419,6 +424,7 @@ const SET_DEBUG_PAIRS: u32 = 22;
 const SET_KEYS: u32 = 23;
 const WAIT: u32 = 24;
 const FILES: u32 = 27;
+const LET_GO: u32 = 28;
 
 const IDLE: u32 = 0;
 const CALLED: u32 = 1;
@@ -937,6 +943,7 @@ impl Channel {
             }),
             PROXY => Reply::Proxy(self.word(0) as usize),
             FILES => Reply::Files(self.word(0) as usize),
+            LET_GO => Reply::LetGo(self.word(0) as usize),
             RELEASE => Reply::Release(self.word(0)),
             SET_DEBUG => Reply::SetDebug(std::array::from_fn(|index| self.word(index))),
             SET_DEBUG_PAIRS => Reply::SetDebugPairs(std::array::from_fn(|index| self.word(index))),
@@ -1177,6 +1184,7 @@ impl Channel {
             }
             Reply::Proxy(pipe) => self.put(PROXY, &[*pipe as u64]),
             Reply::Files(pipe) => self.put(FILES, &[*pipe as u64]),
+            Reply::LetGo(pipe) => self.put(LET_GO, &[*pipe as u64]),
             Reply::SetDebug(registers) => self.put(SET_DEBUG, &registers[..]),
             Reply::SetDebugPairs(registers) => self.put(SET_DEBUG_PAIRS, &registers[..]),
             Reply::SetKeys { keys, enabled } => {
@@ -1482,6 +1490,12 @@ impl Channel {
     #[cfg(feature = "counts")]
     pub fn did(&self, work: counts::Work, more: u64) {
         self.slot().counts.did(work, more);
+    }
+
+    /// How much of `work` the thread did until now, from either end.
+    #[cfg(feature = "counts")]
+    pub fn work(&self, work: counts::Work) -> u64 {
+        self.slot().counts.work(work)
     }
 
     /// Where the thread's time went until now, from either end.

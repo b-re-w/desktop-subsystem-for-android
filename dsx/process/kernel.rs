@@ -69,7 +69,7 @@ pub(crate) fn wait_of(reply: &Reply) -> Wait {
         Reply::Socket(_) => Wait::Socket,
         Reply::Names(_) => Wait::Names,
         Reply::Proxy(_) => Wait::Proxy,
-        Reply::Files(_) => Wait::Files,
+        Reply::Files(_) | Reply::LetGo(_) => Wait::Files,
     }
 }
 
@@ -84,6 +84,13 @@ pub(crate) fn end(child: &Mutex<Child>, why: &str) {
     eprintln!(
         "the host process {number} of a guest process did not do as it was asked, and is ended: {why}"
     );
+}
+
+/// Ends the guest process `child`, which the kernel is done with. The host returns from it once
+/// every thread of the process is told to go, which is before it runs more of the process's code.
+pub(crate) fn over(child: &Mutex<Child>) {
+    // It fails, or does nothing, for a process that has ended.
+    let _ = locked(child).kill();
 }
 
 /// A guest process's control channel: one thread of the process waits on it, apart from the
@@ -142,6 +149,14 @@ impl Controls {
             control: Arc::new(Control::new(channel, child)),
             jobs: Arc::default(),
         }
+    }
+
+    /// How often the process, by any of its threads, went through its queue of changes, how many
+    /// there were, and how long it took in nanoseconds.
+    #[cfg(feature = "settle-dump")]
+    pub fn passes(&self) -> [u64; 3] {
+        use dsx_syscall::channel::counts::Work;
+        [Work::Passes, Work::Changes, Work::Applied].map(|work| self.channel.work(work))
     }
 
     /// Whether the process may still be asked.

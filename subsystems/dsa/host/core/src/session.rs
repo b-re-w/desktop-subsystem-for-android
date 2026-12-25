@@ -52,6 +52,9 @@
 //!   for its size and free space each time a program asks for `/data`'s; when the volume changed
 //!   by enough to matter (see [`crate::host_volume`]), the agent has Android look at them at
 //!   once, or when the guest thaws. Nothing looks at the volume on a timer.
+//! - Each time the guest's screen goes off because no window is shown, also once it has started
+//!   with none, the session has the launcher let go of what is not used, such as the files' pages
+//!   that the guest's processes only read ([`GuestLauncher::let_go_of_unused`]).
 //! - When the host is about to sleep ([`Session::host_sleeping`]), the guest's screen goes off
 //!   and its daemon puts its pending data on disk and says so. When the host wakes
 //!   ([`Session::host_woke`]), the guest's clock is set to the host's, and its screen comes back
@@ -703,6 +706,13 @@ pub trait GuestLauncher: Send + 'static {
     /// word and wakes for nothing else. On a host whose system says nothing of it, Android finds
     /// a change at its own look, once a minute.
     fn watch_disk_volume(&mut self, changed: crate::host_volume::VolumeChanged);
+
+    /// The guest's screen went off as no window is shown: what it started with, or its last
+    /// window, is over. A launcher whose guest's processes hold pages of files that they only
+    /// read, as the host counts them, has them let go of those now, and what runs the guest gives
+    /// back what it keeps for what ended. It returns before they did.
+    /// The session calls it once for each time the screen goes off so.
+    fn let_go_of_unused(&mut self);
 }
 
 /// Checks a new control channel connection before the session trusts it.
@@ -6366,6 +6376,10 @@ impl Worker {
                 Act::State(state) => self.shared.set(state, reason.take()),
                 Act::Screen(on) => {
                     self.send_body(Body::ScreenState(control::ScreenState { on }));
+                    // While the host sleeps, a window that is shown goes on where it was.
+                    if !on && !self.lifecycle.shown() && !self.lifecycle.host_asleep() {
+                        self.launcher.let_go_of_unused();
+                    }
                 }
                 Act::DeepIdle(idle) => self
                     .shared

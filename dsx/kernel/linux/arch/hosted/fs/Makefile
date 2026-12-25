@@ -6,6 +6,10 @@ obj-$(CONFIG_HOSTED_TEST_DATA_CALLS) += calls_test.o
 ifeq ($(CONFIG_HOSTED_DATA)$(CONFIG_HOSTED_TEST_MEMORY),yy)
 obj-y += taken_test.o
 endif
+ifeq ($(CONFIG_JBD2),y)
+obj-y += journal.o
+obj-$(CONFIG_HOSTED_TEST_MEMORY) += journal_test.o
+endif
 ifeq ($(CONFIG_HOSTED_DISK)$(CONFIG_HOSTED_DATA),yy)
 obj-y += grow.o
 endif

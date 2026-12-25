@@ -840,6 +840,25 @@ fn fr44_a_copy_for_one_process_is_in_its_own_memory() {
     guest.guests.close(space, false);
 }
 
+/// A process's page is copied to another of its own, as a collector of garbage moves what it keeps.
+/// The copy has what the page held then, and each is written alone after.
+#[test]
+fn fr44_a_copy_of_a_processs_own_page_is_in_its_memory_too() {
+    let Some(guest) = Adders::new() else { return };
+    let (space, thread) = guest.process(0);
+    guest.hand_out(space);
+    assert_eq!(guest.add(thread), Left::Syscall);
+    let copy = PAGE_AT + PAGE;
+    assert!(guest.guests.own_copy(copy, PAGE_AT, thread));
+    guest
+        .guests
+        .map(space, DATA_AT, 1, copy, Access::READ_WRITE);
+    assert_eq!(guest.add(thread), Left::Syscall);
+    assert_eq!(guest.own_word(copy), Some(2));
+    assert_eq!(guest.own_word(PAGE_AT), Some(1));
+    guest.guests.close(space, false);
+}
+
 /// What each part of a write to a page that a process shares takes: the test prints the times, and
 /// checks only that each copy is right.
 #[test]

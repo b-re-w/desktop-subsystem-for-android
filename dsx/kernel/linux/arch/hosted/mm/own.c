@@ -17,8 +17,9 @@
  * to use for longer (a disk's transfer straight to a program, io_uring's buffers) goes back into
  * the process's memory once the last pin goes (see unpinned()), and so does one a plain
  * get_user_pages() took (see after_get()). A new page the kernel filled where it could not be
- * reached (a copy of a page of a host file, one that userfaultfd brings) goes there as it is
- * mapped (folio_add_new_anon_rmap). A page that a process lends the kernel that way again
+ * reached (a copy of a page of a host file) goes there as it is mapped
+ * (folio_add_new_anon_rmap), and what userfaultfd copies from another page of the process's stays
+ * there throughout (hosted_page_filled()). A page that a process lends the kernel that way again
  * and again stays in a piece of the kernel's memory that holds pages of that process alone (see
  * lent_again()). vmsplice copies what it is given rather than taking the program's pages into a
  * pipe.
@@ -47,6 +48,7 @@
 #include <linux/sched.h>
 #include <linux/sched/mm.h>
 #include <linux/sched/signal.h>
+#include <linux/shmem_fs.h>
 #include <linux/slab.h>
 #include <linux/spinlock.h>
 #include <linux/splice.h>
@@ -54,6 +56,7 @@
 #include <linux/syscalls.h>
 #include <linux/task_work.h>
 #include <linux/uio.h>
+#include <linux/userfaultfd_k.h>
 #include <linux/workqueue.h>
 #include <linux/xarray.h>
 
@@ -825,11 +828,12 @@ void hosted_page_copied_from(const void *from)
 /*
  * A new page is about to be mapped for the first time, in one process. What fills such a page
  * leaves it in the kernel's memory where the host cannot read what it is copied from (a page of a
- * host file) or where nothing says that it is for a process (what UFFDIO_COPY brings, and the
- * copies fs/dax.c and fs/pages.c make for a program that writes to a file's page of its own). All
- * of them are complete here and nobody else has them yet, so the host has the running process copy
- * its own into its memory, and the kernel's is free again. A page that is there already, or that
- * nobody wrote yet, stays as it is.
+ * host file) or where nothing says that it is for a process (the copies fs/dax.c and fs/pages.c
+ * make for a program that writes to a file's page of its own, and what UFFDIO_COPY brings of
+ * parts of two pages or of one that is in the kernel's memory itself). All of them are complete
+ * here and nobody else has them yet, so the host has the running process copy its own into its
+ * memory, and the kernel's is free again. A page that is there already, or that nobody wrote
+ * yet, stays as it is.
  */
 void __real_folio_add_new_anon_rmap(struct folio *folio, struct vm_area_struct *vma,
 				    unsigned long address, rmap_t flags);
@@ -849,6 +853,70 @@ void __wrap_folio_add_new_anon_rmap(struct folio *folio, struct vm_area_struct *
 	    hosted_host->page_copy(at, at, thread))
 		hosted_spent_did(HOSTED_SPENT_HOMED, since);
 	__real_folio_add_new_anon_rmap(folio, vma, address, flags);
+}
+
+#ifdef CONFIG_USERFAULTFD
+/*
+ * UFFDIO_COPY fills new pages of a process with others of it: a collector of garbage moves what it
+ * keeps with it, page after page. Upstream copies each into the new page here, and only then says
+ * that the page is a process's (__wrap_folio_add_new_anon_rmap()), so the bytes came out of the
+ * process's memory and went back there, and the kernel's page had to be made and given back for
+ * them. The host copies such a page from the one to the other while the task is in here.
+ */
+ssize_t __real_mfill_atomic_copy(struct userfaultfd_ctx *ctx, unsigned long dst_start,
+				 unsigned long src_start, unsigned long len, uffd_flags_t flags);
+ssize_t __wrap_mfill_atomic_copy(struct userfaultfd_ctx *ctx, unsigned long dst_start,
+				 unsigned long src_start, unsigned long len, uffd_flags_t flags);
+
+ssize_t __wrap_mfill_atomic_copy(struct userfaultfd_ctx *ctx, unsigned long dst_start,
+				 unsigned long src_start, unsigned long len, uffd_flags_t flags)
+{
+	ssize_t copied;
+
+	/* Another process may bring the pages: they are not in the memory of the one that runs. */
+	current->thread.fills_pages = hosted_host->page_owners && current->thread.guest &&
+				      ctx->mm == current->mm;
+	copied = __real_mfill_atomic_copy(ctx, dst_start, src_start, len, flags);
+	current->thread.fills_pages = false;
+	return copied;
+}
+
+#ifdef CONFIG_SHMEM
+/* A page of shared memory is no process's own. */
+int __real_shmem_mfill_atomic_pte(pmd_t *dst_pmd, struct vm_area_struct *dst_vma,
+				  unsigned long dst_addr, unsigned long src_addr,
+				  uffd_flags_t flags, struct folio **foliop);
+int __wrap_shmem_mfill_atomic_pte(pmd_t *dst_pmd, struct vm_area_struct *dst_vma,
+				  unsigned long dst_addr, unsigned long src_addr,
+				  uffd_flags_t flags, struct folio **foliop);
+
+int __wrap_shmem_mfill_atomic_pte(pmd_t *dst_pmd, struct vm_area_struct *dst_vma,
+				  unsigned long dst_addr, unsigned long src_addr,
+				  uffd_flags_t flags, struct folio **foliop)
+{
+	bool fills = current->thread.fills_pages;
+	int error;
+
+	current->thread.fills_pages = false;
+	error = __real_shmem_mfill_atomic_pte(dst_pmd, dst_vma, dst_addr, src_addr, flags,
+					      foliop);
+	/*
+	 * One whose bytes could not be read here is read by the caller with the locks let go, and
+	 * is shared memory's still: the rest of the call copies as upstream does.
+	 */
+	current->thread.fills_pages = fills && error != -ENOENT;
+	return error;
+}
+#endif
+#endif
+
+bool hosted_page_filled(void *to, const void *from)
+{
+	/* An interrupt that reads the process's memory meanwhile reads it for itself. */
+	if (!current->thread.fills_pages || !in_task() || !PAGE_ALIGNED(to) ||
+	    !virt_addr_valid(to) || folio_test_large(virt_to_folio(to)))
+		return false;
+	return hosted_host->page_copy(__pa(to), __pa(from), current->thread.guest);
 }
 
 /*

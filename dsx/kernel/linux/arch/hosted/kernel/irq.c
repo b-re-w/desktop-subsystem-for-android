@@ -109,6 +109,8 @@ static void hosted_irq_handle(unsigned long waiting, struct pt_regs *regs)
 		hosted_freeze_interrupt();
 	if (waiting & HOSTED_IRQ_ROOM)
 		hosted_room_came();
+	if (waiting & HOSTED_IRQ_LET_GO)
+		hosted_let_go_interrupt();
 	if (waiting & HOSTED_IRQ_QUEUE)
 		hosted_queue_interrupt();
 

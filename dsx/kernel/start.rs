@@ -485,6 +485,21 @@ pub fn ask_freeze(freeze: bool) {
     }
 }
 
+/// The interrupt that tells the kernel that nobody looks at the guest any more. Its first processor
+/// takes it.
+const IRQ_LET_GO: u64 = 65536;
+
+/// Has the kernel give the host the free memory that it does not tell of as it comes: the pages
+/// each processor keeps for itself, and the free blocks smaller than a piece. It does so once for
+/// each call, and at once with whatever else asked for it. Any thread may call it. A kernel that
+/// does not run yet has nothing to give.
+pub fn ask_let_go() {
+    let time = INPUT_TIME.lock().unwrap_or_else(|held| held.into_inner());
+    if let Some(time) = time.as_ref() {
+        time.raise(0, IRQ_LET_GO);
+    }
+}
+
 kernel_abi! {
 fn processor_group(processor: u32) -> u32 {
     crate::processors::group_of(&crate::processors::groups(), processor as usize)

@@ -135,6 +135,15 @@ LDFLAGS_vmlinux += --wrap=iov_iter_get_pages2 --wrap=iov_iter_get_pages_alloc2
 # memory: its copy of a page of a file, or one userfaultfd brings it. In mm/own.c.
 LDFLAGS_vmlinux += --wrap=folio_add_new_anon_rmap
 
+# What userfaultfd copies from one page of a process to another stays in that process's memory, but
+# for shared memory's, in mm/own.c.
+ifdef CONFIG_USERFAULTFD
+LDFLAGS_vmlinux += --wrap=mfill_atomic_copy
+ifdef CONFIG_SHMEM
+LDFLAGS_vmlinux += --wrap=shmem_mfill_atomic_pte
+endif
+endif
+
 # The host's process ends as nobody uses its address space any more, not as the last hold on what the
 # kernel keeps of it goes, in mm/space.c.
 LDFLAGS_vmlinux += --wrap=exit_mmap
@@ -184,6 +193,11 @@ LDFLAGS_vmlinux += --wrap=get_tree_bdev --wrap=get_tree_bdev_flags --wrap=get_tr
 # And one that nobody can write has no thread of its own for its writes, in fs/queue.c.
 LDFLAGS_vmlinux += --wrap=alloc_workqueue_noprof --wrap=destroy_workqueue
 endif
+endif
+
+# What ext4's journal wrote of its own is let go of as its commit is over, in fs/journal.c.
+ifeq ($(CONFIG_JBD2),y)
+LDFLAGS_vmlinux += --wrap=jbd2_journal_commit_transaction
 endif
 
 # The tables whose size follows the memory are sized for what the kernel uses, in mm/init.c.

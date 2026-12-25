@@ -6,7 +6,8 @@ use dsx_kernel::fault::FaultKind;
 use dsx_kernel::image::ImageError;
 use dsx_kernel::spaces::{Left, Page, Recorded, Registers, Spaces, State, Told, ORIG_AX, WHOLE};
 use dsx_kernel::start::{
-    ask_end, ask_freeze, ask_power_off, give_input, run, run_with, Ended, Options, StartError,
+    ask_end, ask_freeze, ask_let_go, ask_power_off, give_input, run, run_with, Ended, Options,
+    StartError,
 };
 use dsx_memory::Access;
 use dsx_memory::Pool;
@@ -1655,6 +1656,34 @@ fn fr10_a_kernel_hears_that_the_guests_programs_are_to_rest_and_to_go_on() {
     .unwrap();
     assert_eq!(ended, Ended::Halted(7));
     assert_eq!(shown, b"ready\nrest\n");
+}
+
+/// A kernel with nothing to do hears that nobody looks at the guest any more.
+#[test]
+fn nfr1_a_kernel_hears_that_it_is_to_give_its_free_memory_back() {
+    let _alone = alone();
+    #[rustfmt::skip]
+    let mut code = vec![
+        0x53, // push rbx
+        0x48, 0x89, 0xfb, // mov rbx, rdi: the table
+        0x48, 0x83, 0xec, 0x20, // sub rsp, 32
+        0x48, 0x8d, 0x3d, 0, 0, 0, 0, // lea rdi, [rip + ready]
+        0xbe, 6, 0, 0, 0, // mov esi, 6
+        0xff, 0x93, low("print"), high("print"), 0, 0, // call [rbx + print]
+        // again:
+        0xff, 0x93, low("idle"), high("idle"), 0, 0, // call [rbx + idle]
+        0x48, 0x8b, 0x83, low("pending"), high("pending"), 0, 0, // mov rax, [rbx + pending]: the words of waiting interrupts
+        0xf7, 0x00, 0, 0, 1, 0, // test dword [rax], 65536
+        0x74, 0xeb, // jz again
+        0xbf, 7, 0, 0, 0, // mov edi, 7
+        0xff, 0x93, low("halt"), high("halt"), 0, 0, // call [rbx + halt]
+        0x0f, 0x0b, // ud2
+    ];
+    let ready = code.len() as i32 - 15;
+    code[11..15].copy_from_slice(&ready.to_le_bytes());
+    code.extend(b"ready\n");
+    let ended = run(&image_of(&code), &options(), &mut |_| ask_let_go()).unwrap();
+    assert_eq!(ended, Ended::Halted(7));
 }
 
 /// A machine's power button reaches a kernel that has nothing to do, and one that has not

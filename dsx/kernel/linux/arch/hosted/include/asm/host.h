@@ -331,6 +331,8 @@ struct hosted_network {
 #define HOSTED_IRQ_FREEZE	8192UL
 /* A guest process is gone, after the host refused memory. Only the first processor gets it. */
 #define HOSTED_IRQ_ROOM		32768UL
+/* Nobody looks at the guest any more (mm/small.c). Only the first processor gets it. */
+#define HOSTED_IRQ_LET_GO	65536UL
 /* Queues of closed spaces are the kernel's again (queues_free). Only the first processor gets it. */
 #define HOSTED_IRQ_QUEUE	131072UL
 
@@ -424,6 +426,15 @@ static inline void hosted_pressure_interrupt(void)
 
 /* Has the host told what the guest's memory is (HOSTED_IRQ_CENSUS). */
 void hosted_census_interrupt(void);
+
+/* Has the free memory that no report tells of go back to the host (HOSTED_IRQ_LET_GO). */
+#ifdef CONFIG_PAGE_REPORTING
+void hosted_let_go_interrupt(void);
+#else
+static inline void hosted_let_go_interrupt(void)
+{
+}
+#endif
 
 /* How many bytes of the kernel's memory programs of the host share now (net/link.c). */
 #ifdef CONFIG_NET

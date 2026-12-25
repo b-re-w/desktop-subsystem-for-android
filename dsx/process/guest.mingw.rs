@@ -6,17 +6,16 @@
 //! a thread out of its compartment, and one on the process's control channel, to start the
 //! threads the kernel asks for, and those that answer names.
 
-#[path = "heap.mingw.rs"]
-mod heap;
 #[path = "spent.mingw.rs"]
 mod spent;
 
 use super::{end_with, live, word_op, Failure, FAILED};
+use crate::aside::Aside;
 use crate::priority::Ahead;
 use crate::registers;
 use crate::socket::HostSocket;
 use crate::Start;
-use crate::{held, names, proxy};
+use crate::{heap, held, names, proxy};
 use dsx_kernel::spaces::WORD_LOAD;
 use dsx_memory::file::Held;
 use dsx_memory::{AddressSpace, Change, Changes, Pool, VIEW};
@@ -265,7 +264,8 @@ struct Process {
     /// The address space, and the queue the kernel's changes to it come through. A thread
     /// takes the queued changes and applies them under the one lock, so they are applied in
     /// the order the kernel made them.
-    memory: Mutex<(AddressSpace, Changes)>,
+    /// Threads that the kernel or the guest waits for have it first.
+    memory: Aside<(AddressSpace, Changes)>,
     /// The threads that run the guest's code, by their places in the compartment.
     seated: Mutex<BTreeMap<usize, Seated>>,
     /// The kernel's memory, which holds the queue of a next program.
@@ -370,7 +370,7 @@ impl Process {
         }
         // Not under the other lock: a thread that applies changes takes that one inside this.
         let pieces = {
-            let memory = self.memory.lock().unwrap_or_else(|held| held.into_inner());
+            let memory = self.memory.first();
             self.pool.shown_pieces() + memory.0.file_views()
         };
         self.spent().say(&self.applying(), pieces);
@@ -406,7 +406,7 @@ impl Process {
         let mut done = None;
         loop {
             // Whoever applies changes waits for a few views at most.
-            let memory = self.memory.lock().unwrap_or_else(|held| held.into_inner());
+            let memory = self.memory.last();
             done = memory.0.held_files(done, &mut held);
             if done.is_none() {
                 return held;
@@ -414,12 +414,12 @@ impl Process {
         }
     }
 
-    /// Has the process hold no pages of the files it only reads, for as long as its compartment
-    /// rests and `channel`, whose thread this is, has no answer.
-    fn rest_files(&self, channel: &Channel) {
+    /// Has the process hold no pages of the files it only reads, for as long as `goes_on` says so.
+    /// Its code may run meanwhile, and has a page back as it touches it.
+    fn rest_files(&self, goes_on: impl Fn() -> bool) {
         let mut done = None;
-        while self.compartment.rests() && !channel.answered() {
-            let memory = self.memory.lock().unwrap_or_else(|held| held.into_inner());
+        while goes_on() {
+            let memory = self.memory.last();
             done = memory.0.rest_files(done);
             if done.is_none() {
                 return;
@@ -438,7 +438,7 @@ impl Process {
     /// compartment that rests goes on resting: the changes hold for it when it is made again.
     /// `began` is when it was asked for, in a build that says where the time goes.
     fn apply_as_it_is(&self, began: Option<Instant>) -> Result<Passed, Failure> {
-        let mut memory = self.memory.lock().unwrap_or_else(|held| held.into_inner());
+        let mut memory = self.memory.first();
         let (space, changes) = &mut *memory;
         // Whoever else applies changes waits for this, and the kernel for them.
         let _ahead = (changes.written() != changes.applied())
@@ -453,19 +453,22 @@ impl Process {
         }
         let locked = clock();
         let timed = Timed::new(&self.compartment);
-        let (mut count, mut let_go) = (0, 0);
+        let (mut count, mut let_go, mut last) = (0, 0, None);
         let applied = changes.apply(|taken| {
             let counted = taken.inspect(|change| {
                 count += 1;
                 let_go += u64::from(matches!(change, Change::Take { .. }));
+                last = Some(*change);
             });
             space.apply(&timed, counted)
         });
         self.note_refused(space);
         let named = space.tell_idle(changes);
         if let Some(began) = began.filter(|began| began.elapsed() >= Duration::from_secs(1)) {
+            let (what, took) = timed.longest();
             eprintln!(
-                "settle: process {} applied {count} changes after {:?}, with the lock after {:?}",
+                "settle: process {} applied {count} changes after {:?}, with the lock after {:?}; \
+                 the last was {last:?}, and {what} took {took:?} at once",
                 std::process::id(),
                 began.elapsed(),
                 locked.map(|at| at - began)
@@ -541,7 +544,7 @@ fn run(start: Start, (entered, loaded): (Instant, Option<Loaded>)) -> Result<i32
     let changes = Changes::new(pool.clone(), start.changes_at, start.changes_pages);
     let process = Arc::new(Process {
         compartment,
-        memory: Mutex::new((
+        memory: Aside::new((
             AddressSpace::with_own(pool.clone(), (start.own_at != 0).then_some(start.own_at)),
             changes,
         )),
@@ -638,6 +641,10 @@ fn control_loop(starts: &Arc<Process>, control: &Channel) -> ! {
                 tell_held(starts, pipe);
                 Ok(())
             }
+            Some(Reply::LetGo(pipe)) => {
+                let_go(starts, pipe);
+                Ok(())
+            }
             Some(other) => Err(format!("the kernel asked the control for {other:?}").into()),
             // The kernel's process is gone: there is nothing this process can do alone.
             None => crate::crash::leave(FAILED),
@@ -660,6 +667,22 @@ fn tell_held(process: &Arc<Process>, pipe: usize) {
         .name("files".into())
         .stack_size(HOST_STACK)
         .spawn(move || held::tell(&process.held(), &mut pipe));
+}
+
+/// Has the process hold no page of the files it only reads, on a thread that ends with it: the
+/// kernel may want the control's meanwhile. The end of `pipe` says that it is through. Without such a
+/// thread the end comes at once, and the process keeps the pages until it rests.
+fn let_go(process: &Arc<Process>, pipe: usize) {
+    // SAFETY: the kernel's process gave this process the handle, for this alone.
+    let pipe = unsafe { names::open(pipe) };
+    let process = process.clone();
+    let _ = std::thread::Builder::new()
+        .name("files let go".into())
+        .stack_size(HOST_STACK)
+        .spawn(move || {
+            process.rest_files(|| true);
+            drop(pipe);
+        });
 }
 
 /// Starts the guest thread whose channel the kernel's process made these handles of.
@@ -700,7 +723,7 @@ fn thread(
             // The partition's blocks are free now, and no thread of the process works.
             Ok(true) => {
                 heap::give_back();
-                process.rest_files(&channel);
+                process.rest_files(|| compartment.rests() && !channel.answered());
             }
             Ok(false) => {}
             // It is as it was: the process only keeps more than it has to.
@@ -736,6 +759,20 @@ fn thread(
         let Some(thread) = running.as_mut() else {
             return Err("a thread lost its place".into());
         };
+        // No code runs after these. The kernel closes the address space of a process that ends
+        // before its threads, so there may be no queue of changes to read any more.
+        match reply {
+            Reply::End => {
+                process.ended(&spent);
+                return Ok(None);
+            }
+            Reply::Exit(status) => {
+                process.ended(&spent);
+                process.say();
+                return Ok(Some(status));
+            }
+            _ => {}
+        }
         // Whatever comes next, the code must not run on an address space the kernel has
         // already changed.
         let applying = clock();
@@ -800,10 +837,7 @@ fn thread(
                 let _awake = compartment.awake()?;
                 // The new program's thread is this one.
                 thread.begin(registers::START, registers::START)?;
-                let mut memory = process
-                    .memory
-                    .lock()
-                    .unwrap_or_else(|held| held.into_inner());
+                let mut memory = process.memory.first();
                 memory.0.clear(compartment)?;
                 // The old queue's pages are the kernel's again once this is answered.
                 memory.1 = Changes::new(process.pool.clone(), changes_at, changes_pages);
@@ -819,10 +853,7 @@ fn thread(
                 expected,
             } => {
                 let _awake = compartment.awake()?;
-                let mut memory = process
-                    .memory
-                    .lock()
-                    .unwrap_or_else(|held| held.into_inner());
+                let mut memory = process.memory.first();
                 let (space, changes) = &mut *memory;
                 changes.apply(|taken| space.apply(compartment, taken))?;
                 process.note_refused(space);
@@ -853,6 +884,7 @@ fn thread(
             Reply::Names(_) => return Err("the kernel asked a thread for names".into()),
             Reply::Proxy(_) => return Err("the kernel asked a thread for a way".into()),
             Reply::Files(_) => return Err("the kernel asked a thread what it holds".into()),
+            Reply::LetGo(_) => return Err("the kernel asked a thread to let go of files".into()),
             Reply::Release(_) => return Err("the kernel asked a thread to let go of pages".into()),
             // The state goes through the channel: the process may not have that part of the pool.
             Reply::WantExtended { .. } | Reply::SetExtended { .. } => {
@@ -867,15 +899,7 @@ fn thread(
             | Reply::Narrow { .. } => {
                 return Err("the kernel asked a compartment's thread to pass a call".into())
             }
-            Reply::End => {
-                process.ended(&spent);
-                return Ok(None);
-            }
-            Reply::Exit(status) => {
-                process.ended(&spent);
-                process.say();
-                return Ok(Some(status));
-            }
+            Reply::End | Reply::Exit(_) => unreachable!("a thread that ends does so above"),
         }
         let running = clock();
         let exit = thread.run()?;

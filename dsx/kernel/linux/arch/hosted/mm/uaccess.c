@@ -304,6 +304,8 @@ static bool reached(struct held *page, unsigned long offset, void *kernel, unsig
 	void *bytes = what == CLEAR_USER ? page_address(ZERO_PAGE(0)) : kernel;
 	u64 since = hosted_spent_now();
 
+	if (what == FROM_USER && count == PAGE_SIZE && hosted_page_filled(kernel, page->at))
+		return true;
 	if (hosted_host->page_reach(at, bytes, count, what != FROM_USER)) {
 		hosted_spent_reached(count, what != FROM_USER, since);
 		return true;

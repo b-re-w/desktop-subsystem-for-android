@@ -2,7 +2,7 @@
 //! they move into the pool, and that the host has them back.
 #![cfg(windows)]
 
-use dsx_memory::{Access, AddressSpace, Attach, Change, Memory, Pool, PAGE};
+use dsx_memory::{Access, AddressSpace, Attach, Change, Memory, Pool, Step, PAGE};
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::io::{Error, Result};
@@ -17,6 +17,8 @@ const PAGES: u64 = 64;
 struct Pages(
     RefCell<BTreeMap<u64, (usize, Access)>>,
     RefCell<Vec<usize>>,
+    Cell<u32>,
+    /// How often the host was asked to take pages of the process's own back.
     Cell<u32>,
 );
 
@@ -61,6 +63,12 @@ impl Attach for Pages {
 
     fn release(&self, _memory: Memory) -> Result<()> {
         Ok(())
+    }
+
+    fn host<T>(&self, step: Step, work: impl FnOnce() -> T) -> T {
+        self.3
+            .set(self.3.get() + u32::from(matches!(step, Step::Drop)));
+        work()
     }
 }
 
@@ -198,6 +206,52 @@ fn fr44_a_dropped_page_is_the_hosts_again_and_comes_back_as_zeros() {
     }
     space.apply(&code, [own(AT, 1, 5, Access::READ)]).unwrap();
     assert_eq!(code.read(AT), 0);
+}
+
+/// The kernel says of each page alone that it is free, in whatever order. The host is asked once
+/// for those that lie side by side, and a page whose place is used again meanwhile is a new one.
+#[test]
+fn nfr4_pages_freed_one_by_one_go_back_to_the_host_together() {
+    let (_pool, mut space, code) = space();
+    space
+        .apply(&code, [own(AT, 12, 4, Access::READ_WRITE)])
+        .unwrap();
+    for page in 0..12 {
+        code.write(AT + page * PAGE, 7);
+    }
+    let away = Change::Unmap {
+        guest: AT,
+        pages: 9,
+    };
+    let drop = |at: u64| Change::Drop {
+        pages: 1,
+        at: at * PAGE,
+        own: at * PAGE,
+    };
+    // Two runs of four with a page between them that stays.
+    let freed = [11, 4, 6, 5, 7, 12, 9, 10].map(drop);
+    space.apply(&code, [away].into_iter().chain(freed)).unwrap();
+    assert_eq!(code.3.get(), 2);
+    space
+        .apply(&code, [own(AT, 9, 4, Access::READ_WRITE)])
+        .unwrap();
+    for page in 0..12 {
+        let stays = page == 4 || page >= 9;
+        assert_eq!(code.read(AT + page * PAGE), if stays { 7 } else { 0 });
+    }
+
+    // One that is used again between two that go is a new page, and is not taken back with them.
+    let again = own(AT + 20 * PAGE, 1, 5, Access::READ_WRITE);
+    let away = Change::Unmap {
+        guest: AT,
+        pages: 3,
+    };
+    space
+        .apply(&code, [away, drop(4), drop(5), again, drop(6)])
+        .unwrap();
+    assert_eq!(code.3.get(), 4);
+    code.write(AT + 20 * PAGE, 9);
+    assert_eq!(code.read(AT + 20 * PAGE), 9);
 }
 
 #[test]

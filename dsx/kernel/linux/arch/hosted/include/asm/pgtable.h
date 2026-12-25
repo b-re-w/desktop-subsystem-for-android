@@ -143,6 +143,14 @@ static inline int pte_special(pte_t pte)	{ return pte_val(pte) & _PAGE_SPECIAL; 
 static inline pte_t pte_wrprotect(pte_t pte)	{ return __pte(pte_val(pte) & ~_PAGE_WRITE); }
 static inline pte_t pte_mkclean(pte_t pte)	{ return __pte(pte_val(pte) & ~_PAGE_DIRTY); }
 static inline pte_t pte_mkold(pte_t pte)	{ return __pte(pte_val(pte) & ~_PAGE_ACCESSED); }
+/*
+ * A page that mremap moved is attached nowhere at its new address, whatever was done with it at the
+ * old one. Its entry says so, and the first touch near it attaches it with the others
+ * (hosted_space_around): each would be a fault of its own else. An entry of a page that is on the
+ * swap or on its way elsewhere has other things in these bits.
+ */
+#define __HAVE_ARCH_MOVE_PTE
+#define move_pte(pte, old_addr, new_addr)	(pte_present(pte) ? pte_mkold(pte) : (pte))
 static inline pte_t pte_mkwrite_novma(pte_t pte) { return __pte(pte_val(pte) | _PAGE_WRITE); }
 static inline pte_t pte_mkdirty(pte_t pte)	{ return __pte(pte_val(pte) | _PAGE_DIRTY); }
 static inline pte_t pte_mkyoung(pte_t pte)	{ return __pte(pte_val(pte) | _PAGE_ACCESSED); }

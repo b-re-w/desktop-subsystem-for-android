@@ -5,7 +5,7 @@
 
 use dsx_memory::{Access, Attach, Memory, Step};
 use dsx_syscall::{Channel, Compartment, Request, Thread};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::io::Write;
 use std::time::{Duration, Instant};
 
@@ -102,6 +102,7 @@ impl Applying {
             slow: to.slow.into_inner(),
             #[cfg(feature = "settle-dump")]
             settling: to.to.settling(),
+            slow_views: to.slow_views.into_inner(),
             ..Passed::default()
         }
     }
@@ -119,6 +120,8 @@ pub struct Passed {
     slow: Count,
     #[cfg(feature = "settle-dump")]
     settling: dsx_syscall::Settling,
+    /// The slow ones that made a view or let go of one.
+    slow_views: SlowViews,
     named: u64,
     let_go: u64,
 }
@@ -185,6 +188,11 @@ impl Passed {
                 (Work::LetGo, self.let_go),
                 (Work::Slow, self.slow.0),
                 (Work::Slowly, ns(self.slow.1)),
+                (Work::SlowViews, self.slow_views.all.0),
+                (Work::SlowViewing, ns(self.slow_views.all.1)),
+                (Work::SlowViewCycles, self.slow_views.cycles),
+                (Work::SlowViewingUnmade, ns(self.slow_views.unmade)),
+                (Work::SlowViewingLow, ns(self.slow_views.low)),
             ] {
                 _channel.did(work, more);
             }
@@ -209,11 +217,53 @@ const SAME: usize = 7;
 /// A call in a pass that took longer waited for something: no such call has that much to do.
 const SLOW: Duration = Duration::from_micros(200);
 
+/// The slow calls that made a view of a file or let go of one, and what tells why.
+#[derive(Clone, Copy, Default)]
+struct SlowViews {
+    all: Count,
+    /// How many cycles the thread was on a processor for in them.
+    cycles: u64,
+    /// Their time while the process had no partition yet, and in a low process.
+    unmade: Duration,
+    low: Duration,
+}
+
 /// A compartment whose calls are counted, and what is asked of the host beside it.
 pub struct Timed<'a> {
     to: &'a Compartment,
     took: RefCell<[Count; CALLS + STEPS]>,
     slow: RefCell<Count>,
+    slow_views: RefCell<SlowViews>,
+    /// The call that took longest, and how long.
+    longest: Cell<(usize, Duration)>,
+}
+
+/// The calls and the kinds of [`Step`], as [`Timed`] counts them.
+const NAMES: [&str; CALLS + STEPS] = [
+    "attaching",
+    "detaching",
+    "settling",
+    "releasing",
+    "mapping a piece",
+    "unmapping a piece",
+    "letting go of pages",
+    "making pages",
+    "dropping pages",
+    "making a view",
+    "letting go of a view",
+    "nothing new",
+];
+/// The first of the two that are of views.
+const VIEWS: usize = 9;
+
+/// How many cycles the calling thread was on a processor for until now.
+fn cycles() -> u64 {
+    use windows_sys::Win32::System::Threading::GetCurrentThread;
+    use windows_sys::Win32::System::WindowsProgramming::QueryThreadCycleTime;
+    let mut cycles = 0;
+    // SAFETY: the call fills the value, for the calling thread. It leaves 0 when it fails.
+    unsafe { QueryThreadCycleTime(GetCurrentThread(), &mut cycles) };
+    cycles
 }
 
 impl<'a> Timed<'a> {
@@ -222,16 +272,40 @@ impl<'a> Timed<'a> {
             to,
             took: RefCell::default(),
             slow: RefCell::default(),
+            slow_views: RefCell::default(),
+            longest: Cell::default(),
         }
     }
 
+    /// The call that took longest so far, in words, and how long it did.
+    pub fn longest(&self) -> (&'static str, Duration) {
+        let (which, took) = self.longest.get();
+        (NAMES[which], took)
+    }
+
     fn count<T>(&self, which: usize, call: impl FnOnce() -> T) -> T {
+        let on =
+            (cfg!(feature = "settle-dump") && which >= VIEWS).then(|| (self.to.rests(), cycles()));
         let from = clock();
         let answer = call();
         let one = Count(1, since(from));
         self.took.borrow_mut()[which].join(one);
         if one.1 >= SLOW {
             self.slow.borrow_mut().join(one);
+            if let Some((unmade, on)) = on {
+                let mut views = self.slow_views.borrow_mut();
+                views.cycles += cycles().saturating_sub(on);
+                views.all.join(one);
+                if unmade {
+                    views.unmade += one.1;
+                }
+                if crate::priority::low() {
+                    views.low += one.1;
+                }
+            }
+        }
+        if one.1 > self.longest.get().1 {
+            self.longest.set((which, one.1));
         }
         answer
     }
