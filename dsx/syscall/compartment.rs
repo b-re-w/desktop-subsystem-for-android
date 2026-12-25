@@ -177,6 +177,12 @@ impl Compartment {
         Self::around(host, trap, Some(inside)).map(Some)
     }
 
+    /// Where the memory of `kernel` begins in every compartment of this computer that has a place for
+    /// it ([`Compartment::resting_with`]).
+    pub fn place_for(kernel: Kernel) -> Option<u64> {
+        Inside::new(kernel, end()).map(|inside| inside.at())
+    }
+
     fn around(
         host: HostCompartment,
         trap: SyscallTrap,

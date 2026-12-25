@@ -1086,6 +1086,7 @@ mod tests {
             len: 3 << 30,
             code: 0..PIECE,
             constants: PIECE..2 * PIECE,
+            maps: None,
         };
         let mut pieces = [(); 3].map(|()| Pages::new(PIECE as usize));
         pieces[0].bytes_mut()[..code.len()].copy_from_slice(code);
@@ -1559,6 +1560,7 @@ mod tests {
             len,
             code: 0..PIECE,
             constants: PIECE..2 * PIECE,
+            maps: None,
         };
         let compartment = crate::Compartment::resting_with(kernel.clone());
         let Some(compartment) = compartment.unwrap() else {

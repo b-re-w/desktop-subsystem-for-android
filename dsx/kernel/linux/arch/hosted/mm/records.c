@@ -239,7 +239,7 @@ int __init hosted_records_start(unsigned long pages)
 {
 	unsigned long start = (unsigned long)vmemmap;
 
-	if (!hosted_host->kernel_own(start, VMALLOC_START - start))
+	if (!hosted_host->kernel_own(start, hosted_vmemmap_end - start))
 		return -ENOMEM;
 	covered = ALIGN(pages, PAGES_PER_SECTION);
 	walked = memblock_alloc(BITS_TO_LONGS(covered >> pageblock_order) * sizeof(long),

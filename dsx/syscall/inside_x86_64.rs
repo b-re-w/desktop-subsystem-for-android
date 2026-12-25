@@ -12,6 +12,10 @@
 //! is at the same place in every compartment. Only where the image is, whose code may be run and
 //! not written, and at the ends of the memory do they go down to smaller pages. That is a few pages
 //! for each compartment, however much memory the kernel has.
+//!
+//! What the kernel maps at other addresses (vmalloc) changes all the time, and is the same for all
+//! compartments. So there is one set of tables for it, which the kernel writes in its own memory
+//! ([`Maps`]): the tables of each compartment only lead there.
 
 use crate::door::{SLOT, SLOTS, SLOT_COUNT};
 use crate::x86_64::{PAGE, TABLES_END};
@@ -45,6 +49,32 @@ pub struct Kernel {
     /// written, the data neither written nor run, and nothing else is run.
     pub code: Range<u64>,
     pub constants: Range<u64>,
+    /// `None` where its code is to leave the compartment for what it mapped.
+    pub maps: Option<Maps>,
+}
+
+/// The kernel's own mappings: `count` GiB of addresses from `start` on, a whole GiB behind all of its
+/// memory or in it. From byte `tables` of its memory on there is a table for each, one after the
+/// other, whose entries are of 2 MiB.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Maps {
+    pub start: u64,
+    pub count: u64,
+    pub tables: u64,
+}
+
+impl Maps {
+    /// The address behind the last. `None` when they are no whole GiB, or nowhere.
+    fn end(&self) -> Option<u64> {
+        let end = self.count.checked_mul(GIB)?.checked_add(self.start)?;
+        (self.start % GIB == 0 && self.count != 0 && end <= 1 << 47).then_some(end)
+    }
+
+    /// Whether all their tables are in a memory of `len` bytes.
+    fn tables_in(&self, len: u64) -> bool {
+        let end = (self.count.checked_mul(PAGE)).and_then(|all| all.checked_add(self.tables));
+        self.tables % PAGE == 0 && end.is_some_and(|end| end <= len)
+    }
 }
 
 /// What the kernel's memory costs one compartment.
@@ -77,6 +107,12 @@ impl Inside {
         let whole = |at: u64| at % PAGE == 0;
         let parts = [&kernel.code, &kernel.constants];
         let ends = kernel.base.checked_add(kernel.len)?;
+        if let Some(maps) = &kernel.maps {
+            maps.end()?;
+            if maps.start < kernel.base || !maps.tables_in(kernel.len) {
+                return None;
+            }
+        }
         if kernel.len == 0
             || kernel.base % PIECE != 0
             || kernel.len % PIECE != 0
@@ -168,13 +204,29 @@ impl Inside {
     fn fill(&self, tables: &mut Vec<[u64; 512]>, table: usize, level: usize, from: u64) {
         let covers = COVERS[level];
         let (first, end) = (self.kernel.base, self.kernel.base + self.kernel.len);
+        let maps = self.kernel.maps;
+        let last = maps
+            .and_then(|maps| maps.end())
+            .map_or(end, |it| it.max(end));
         for index in 0..512 {
             let start = from + index as u64 * covers;
             // The rest of the addresses are not the kernel's.
-            if start >= end {
+            if start >= last {
                 break;
             }
             if start + covers <= first {
+                continue;
+            }
+            let shared = maps.filter(|maps| {
+                level == 1 && (maps.start..maps.start + maps.count * GIB).contains(&start)
+            });
+            if let Some(maps) = shared {
+                let there = self.at + maps.tables + (start - maps.start) / GIB * PAGE;
+                tables[table][index] = there | PRESENT | WRITABLE | ACCESSED;
+                continue;
+            }
+            // Between its memory and what it maps there is nothing.
+            if level > 0 && start >= end {
                 continue;
             }
             tables[table][index] = match self.whole(start, covers) {
@@ -251,6 +303,7 @@ mod tests {
             len: 8 * GIB,
             code: 0..20 * MIB,
             constants: 20 * MIB..27 * MIB + PIECE,
+            maps: None,
         }
     }
 
@@ -319,6 +372,70 @@ mod tests {
             (kernel.len - PAGE, WRITABLE | NO_EXECUTE),
         ] {
             assert_eq!(walk(&tables, kernel.base + from).unwrap().1, rights);
+        }
+    }
+
+    #[test]
+    fn x_fr33_what_the_kernel_maps_is_found_by_the_one_set_of_tables_it_writes() {
+        // Its memory ends in the first GiB of the first.
+        for start in [12 * GIB, 16 * GIB, 600 * GIB] {
+            let maps = Maps {
+                start,
+                count: 3,
+                tables: 64 * MIB,
+            };
+            let kernel = Kernel {
+                maps: Some(maps),
+                ..kernel()
+            };
+            let inside = Inside::new(kernel.clone(), END).unwrap();
+            let tables = inside.tables();
+            let entry = |table: u64, index: u64| {
+                let at = (table - TOP + index * 8) as usize;
+                u64::from_le_bytes(tables[at..at + 8].try_into().unwrap())
+            };
+            for gib in 0..3 {
+                let address = start + gib * GIB;
+                let top = entry(TOP, address / COVERS[0]) & 0x000F_FFFF_FFFF_F000;
+                let found = entry(top, address / GIB % 512);
+                let table = inside.at() + maps.tables + gib * PAGE;
+                assert_eq!(found, table | PRESENT | WRITABLE | ACCESSED);
+                assert!(inside.has(table));
+            }
+            // Its memory before them is where it was, and nothing is behind or between.
+            let place = |at| walk(&tables, at).map(|(place, _)| place);
+            assert_eq!(place(kernel.base), Some(inside.at()));
+            assert_eq!(place(start + 3 * GIB), None);
+            if start > 12 * GIB {
+                assert_eq!(place(start - GIB), None);
+            }
+        }
+    }
+
+    #[test]
+    fn x_fr2_mappings_that_no_table_can_lead_to_have_no_place() {
+        let place = |start, count, tables| {
+            let maps = Some(Maps {
+                start,
+                count,
+                tables,
+            });
+            Inside::new(Kernel { maps, ..kernel() }, END).is_some()
+        };
+        assert!(place(9 * GIB, 2, PAGE));
+        for (start, count, tables) in [
+            (9 * GIB + PAGE, 2, PAGE),
+            (9 * GIB, 0, PAGE),
+            (9 * GIB, u64::MAX, PAGE),
+            (9 * GIB, 2, 8),
+            (9 * GIB, 2, 8 * GIB - PAGE),
+            // Before the kernel's memory.
+            (0, 1, PAGE),
+        ] {
+            assert!(
+                !place(start, count, tables),
+                "{start:#x} {count} {tables:#x}"
+            );
         }
     }
 

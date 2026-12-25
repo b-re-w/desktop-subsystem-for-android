@@ -74,6 +74,7 @@ mod windows {
             len: 2 << 30,
             code: 0..PIECE,
             constants: PIECE..2 * PIECE,
+            maps: None,
         };
         let mut pieces = [(); 2].map(|()| Pages::new(PIECE as usize));
         let code_or_none = code.unwrap_or(&[]);

@@ -10,7 +10,7 @@ use dsx_memory::Pool;
 use dsx_syscall::{Compartment, Exit, SyscallTrap, Thread};
 
 /// The process's compartment.
-pub(super) fn compartment(_kernel: &[u64; 6]) -> Result<Compartment, Failure> {
+pub(super) fn compartment(_kernel: &[u64; crate::start::KERNEL]) -> Result<Compartment, Failure> {
     Ok(Compartment::resting(SyscallTrap::Target)?)
 }
 
@@ -19,7 +19,11 @@ pub(super) fn compartment(_kernel: &[u64; 6]) -> Result<Compartment, Failure> {
 /// # Safety
 ///
 /// None: another host's needs one.
-pub(super) unsafe fn pool(_at: u64, len: u64, _kernel: &[u64; 6]) -> std::io::Result<Pool> {
+pub(super) unsafe fn pool(
+    _at: u64,
+    len: u64,
+    _kernel: &[u64; crate::start::KERNEL],
+) -> std::io::Result<Pool> {
     Pool::open(len)
 }
 

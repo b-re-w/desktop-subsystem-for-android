@@ -10,7 +10,7 @@ use super::{Failure, Process};
 use dsx_memory::{Pool, VIEW};
 use dsx_syscall::channel::LEFT_WORDS;
 use dsx_syscall::door::{Door, OUTSIDE};
-use dsx_syscall::inside::Kernel;
+use dsx_syscall::inside::{Kernel, Maps};
 use dsx_syscall::{Compartment, Exit, SyscallTrap, Thread};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
@@ -23,14 +23,19 @@ const CLOCK_AT: u64 = WORDS_AT + (LEFT_WORDS as u64 + 1) * 8;
 
 /// The process's compartment, with a place for the kernel's memory where `kernel` says that it is
 /// ([`crate::Start::kernel`]) and the processor has the addresses.
-pub(super) fn compartment(kernel: &[u64; 6]) -> Result<Compartment, Failure> {
-    let [base, len, code, code_end, constants, constants_end] = *kernel;
+pub(super) fn compartment(kernel: &[u64; crate::start::KERNEL]) -> Result<Compartment, Failure> {
+    let [base, len, code, code_end, constants, constants_end, start, count, tables] = *kernel;
     if len != 0 {
         let kernel = Kernel {
             base,
             len,
             code: code..code_end,
             constants: constants..constants_end,
+            maps: (count != 0).then_some(Maps {
+                start,
+                count,
+                tables,
+            }),
         };
         if let Some(compartment) = Compartment::resting_with(kernel)? {
             return Ok(compartment);
@@ -44,7 +49,11 @@ pub(super) fn compartment(kernel: &[u64; 6]) -> Result<Compartment, Failure> {
 /// # Safety
 ///
 /// `at` is [`crate::Start::pool_at`], which nothing else uses.
-pub(super) unsafe fn pool(at: u64, len: u64, kernel: &[u64; 6]) -> std::io::Result<Pool> {
+pub(super) unsafe fn pool(
+    at: u64,
+    len: u64,
+    kernel: &[u64; crate::start::KERNEL],
+) -> std::io::Result<Pool> {
     let reach = kernel[1].max(len);
     match at {
         0 => Pool::open_with_window(len, reach),
@@ -82,7 +91,7 @@ impl Inside {
     pub(super) fn enter(
         &mut self,
         thread: &mut Thread,
-        kernel: &[u64; 6],
+        kernel: &[u64; crate::start::KERNEL],
         door: Door,
         compartment: &Compartment,
     ) -> Result<u64, Failure> {

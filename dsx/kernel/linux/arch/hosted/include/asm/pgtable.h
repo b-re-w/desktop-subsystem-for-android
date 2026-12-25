@@ -102,6 +102,7 @@ extern unsigned long empty_zero_page[PAGE_SIZE / sizeof(unsigned long)];
  * at the start of the range the host gave for the kernel's own mappings.
  */
 extern unsigned long hosted_vmemmap_start;
+extern unsigned long hosted_vmemmap_end;
 
 #define vmemmap			((struct page *)hosted_vmemmap_start)
 

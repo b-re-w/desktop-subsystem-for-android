@@ -71,7 +71,7 @@ pub fn start_line(pool_len: u64, changes_at: u64, changes_pages: u64) -> Start {
         own_at: 0,
         barriers: 0,
         pool_at: 0,
-        kernel: [0; 6],
+        kernel: [0; crate::start::KERNEL],
         platform: Vec::new(),
     }
 }

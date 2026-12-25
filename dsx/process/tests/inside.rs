@@ -6,7 +6,9 @@
 //! each test says so and passes.
 #![cfg(all(windows, target_arch = "x86_64"))]
 
-use dsx_kernel::spaces::{Entrance, KernelPlace, Left, Registers, Spaces, FLAGS, IP, REGISTERS};
+use dsx_kernel::spaces::{
+    Entrance, KernelMaps, KernelPlace, Left, Registers, Spaces, FLAGS, IP, REGISTERS,
+};
 use dsx_memory::{Access, Change, Pool, PAGE, VIEW};
 use dsx_process::guests::Guests;
 use dsx_process::kernel::{Asked, Guest};
@@ -63,7 +65,7 @@ fn x_fr1_a_call_is_answered_in_the_compartment_and_one_that_needs_the_host_is_ha
     pool.write(text, &PROGRAM).unwrap();
     pool.write(code, &kernel_code).unwrap();
     let base = pool.address(0) as u64;
-    let kernel = [base, pool.len(), code, code + PAGE, 0, 0];
+    let kernel = [base, pool.len(), code, code + PAGE, 0, 0, 0, 0, 0];
     let guest = Guest::start(Path::new(HOST), &pool, 0, 2, kernel, &Asked::default()).unwrap();
     let channel = guest.channel.clone();
     assert!(matches!(channel.next(), Some(Request::Start { .. })));
@@ -138,7 +140,7 @@ fn x_nfr7_the_kernels_code_leaves_when_it_reaches_for_memory_that_is_not_there()
     pool.commit(3 * VIEW, VIEW).unwrap();
     pool.write(2 * PAGE, &[0x0F, 0x05]).unwrap();
     let base = pool.address(0) as u64;
-    let kernel = [base, pool.len(), VIEW, VIEW + PAGE, 0, 0];
+    let kernel = [base, pool.len(), VIEW, VIEW + PAGE, 0, 0, 0, 0, 0];
     let guest = Guest::start(Path::new(HOST), &pool, 0, 2, kernel, &Asked::default()).unwrap();
     let channel = guest.channel.clone();
     assert!(matches!(channel.next(), Some(Request::Start { .. })));
@@ -175,8 +177,9 @@ fn x_nfr7_the_kernels_code_leaves_when_it_reaches_for_memory_that_is_not_there()
 }
 
 /// Each kind of memory that the kernel has: its image, its pool, and what is in the window behind it,
-/// where the records of its pages are. The code reads a word of each, and leaves by itself at a page
-/// that is only shown in the window, which is no piece of its own.
+/// where the records of its pages are, and a page it mapped behind them, by the tables that it wrote.
+/// The code reads a word of each, and leaves by itself at a page that is only shown in the window,
+/// which is no piece of its own.
 #[test]
 fn x_fr33_the_kernels_code_finds_all_that_the_kernel_has_and_leaves_at_once_for_the_rest() {
     if !Compartment::available() {
@@ -209,18 +212,34 @@ fn x_fr33_the_kernels_code_finds_all_that_the_kernel_has_and_leaves_at_once_for_
     ];
     pool.write(code, &kernel_code).unwrap();
     let base = pool.address(0) as u64;
+    // The kernel's own mappings: the third GiB from here on, of which the last page of 2 MiB is one.
+    let gib = 1 << 30;
+    let maps = KernelMaps {
+        start: (base + pool.inside_len()).next_multiple_of(gib) + 2 * gib,
+        count: 1,
+        tables: data + 0x5000,
+    };
+    let (last_table, mapped) = (data + 0x6000, page + 2 * PAGE);
+    let mapped_at = maps.start + 5 * (2 << 20) + 511 * PAGE;
+    // Where the code reads, and where that is in the kernel's memory.
     let places = [
         constants + 8,
         data + 0x40,
         page + 0x100,
         window_at + first + 0x18,
         window_at + last + 0x7008,
-    ];
+    ]
+    .map(|at| (at, at))
+    .into_iter()
+    .chain([(mapped_at + 0x20 - base, mapped + 0x20)])
+    .collect::<Vec<_>>();
     let mut program = Vec::new();
-    for (index, at) in places.into_iter().chain([window_at + shown]).enumerate() {
+    let shown_at = window_at + shown;
+    let all = (places.iter().copied()).chain([(shown_at, shown_at)]);
+    for (index, (at, is_at)) in all.enumerate() {
         // SAFETY: the page is committed, and nothing else uses it yet.
         unsafe {
-            let word = pool.address(at).cast::<u64>();
+            let word = pool.address(is_at).cast::<u64>();
             word.write_volatile(0xA000 + index as u64);
         }
         // mov rax, imm64; syscall; mov [RESULTS_AT + index * 8], rax
@@ -239,6 +258,14 @@ fn x_fr33_the_kernels_code_finds_all_that_the_kernel_has_and_leaves_at_once_for_
         code: code..code + PAGE,
         constants: constants..constants + VIEW,
     }));
+    if let Some(at) = guests.kernel_maps(&maps) {
+        // Present, written, accessed and dirty; the page is not run.
+        let table = (at + last_table) | 0x23;
+        let entry = (at + mapped) | 0x63 | 1 << 63;
+        for (to, word) in [(maps.tables + 5 * 8, table), (last_table + 511 * 8, entry)] {
+            pool.write(to, &word.to_le_bytes()).unwrap();
+        }
+    }
     let space = guests.open(0, 2).unwrap();
     guests.map(space, CODE_AT, 1, text, Access::READ_EXECUTE);
     guests.map(space, RESULTS_AT, 1, results, Access::READ_WRITE);
@@ -280,7 +307,7 @@ fn x_fr33_the_kernels_code_finds_all_that_the_kernel_has_and_leaves_at_once_for_
     let read: Vec<u64> = (0..=places.len() as u64)
         .map(|index| word(results + index * 8))
         .collect();
-    assert_eq!(read, [0xA000, 0xA001, 0xA002, 0xA003, 0xA004, 0]);
+    assert_eq!(read, [0xA000, 0xA001, 0xA002, 0xA003, 0xA004, 0xA005, 0]);
     // It stands at the instruction that reads, with the address it reaches for.
     assert_eq!(word(door) as u32, OUTSIDE);
     assert_eq!(word(door + 8 + 16 * 8), base + code + 4);
@@ -302,7 +329,7 @@ fn x_nfr7_the_kernels_code_asks_again_for_a_piece_that_did_not_come() {
     }
     pool.write(2 * PAGE, &[0x0F, 0x05]).unwrap();
     let base = pool.address(0) as u64;
-    let kernel = [base, pool.len(), VIEW, VIEW + PAGE, 0, 0];
+    let kernel = [base, pool.len(), VIEW, VIEW + PAGE, 0, 0, 0, 0, 0];
     let guest = Guest::start(Path::new(HOST), &pool, 0, 2, kernel, &Asked::default()).unwrap();
     let channel = guest.channel.clone();
     assert!(matches!(channel.next(), Some(Request::Start { .. })));

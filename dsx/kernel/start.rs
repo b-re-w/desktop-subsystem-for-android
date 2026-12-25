@@ -3044,6 +3044,13 @@ fn guest_open(space: u64) -> u64 {
 }
 
 kernel_abi! {
+fn inside_maps(start: u64, count: u64, tables: u64) -> u64 {
+    let maps = crate::spaces::KernelMaps { start, count, tables };
+    spaces().and_then(|spaces| spaces.kernel_maps(&maps)).unwrap_or(0)
+}
+}
+
+kernel_abi! {
 fn guest_inside(thread: u64, stack: u64, door: u64, enter: u64) -> u64 {
     let entrance = crate::spaces::Entrance { stack, door, enter };
     (spaces().zip(thread.checked_sub(1)))
@@ -4110,7 +4117,11 @@ fn run_from(
         #[cfg(target_os = "linux")]
         Some(folder) => Pool::for_kernel_in(len, room, block, folder).and_then(beside),
         #[cfg(windows)]
-        _ if options.inside => Pool::for_kernel_with_window(len, room, map_range, block),
+        // What the kernel maps begins at a whole GiB of addresses there, which its tables for the
+        // compartments need: up to one more, of addresses alone.
+        _ if options.inside => {
+            Pool::for_kernel_with_window(len, room, map_range + (1 << 30), block)
+        }
         _ => Pool::for_kernel(len, room, block).and_then(beside),
     };
     let (memory, window) = memory.map_err(StartError::Memory)?;

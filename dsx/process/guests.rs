@@ -112,6 +112,11 @@ pub trait Host: Send + Sync + 'static {
         false
     }
 
+    /// As [`Spaces::kernel_maps`]. The processes started from here on are told.
+    fn kernel_maps(&self, _maps: &spaces::KernelMaps) -> Option<u64> {
+        None
+    }
+
     /// Whether a process keeps its own pages side by side in its own memory, each where the
     /// kernel's process chose ([`dsx_memory::slots::Places`]), rather than at the place their
     /// page of the pool names. A host whose page holds several of the guest's (a Mac's 16 KiB)
@@ -3193,6 +3198,10 @@ impl<H: Host> Spaces for Guests<H> {
 
     fn kernel_inside(&self, place: &spaces::KernelPlace) -> bool {
         self.host.kernel_inside(place)
+    }
+
+    fn kernel_maps(&self, maps: &spaces::KernelMaps) -> Option<u64> {
+        self.host.kernel_maps(maps)
     }
 
     fn enters(&self, thread: u64, door: spaces::Entrance) -> bool {

@@ -276,7 +276,7 @@ struct Process {
     pool: Arc<Pool>,
     /// Where it is in the kernel's process ([`Start::kernel`]).
     #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
-    kernel: [u64; 6],
+    kernel: [u64; crate::start::KERNEL],
     /// What each thread rings when it asks that the kernel's process let go.
     bell: usize,
     /// The host had no memory for a page of the process's own, and no thread told the kernel yet.

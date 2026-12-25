@@ -1824,6 +1824,13 @@ jobs:
             tail -n 24 "$RUNNER_TEMP/tests.txt"
             exit 1
           fi
+          # What the kernel maps for itself, as its code in a compartment finds it.
+          if ! grep -a "hosted_shown: PASSED" "$RUNNER_TEMP/tests.txt"; then
+            echo "the kernel's own mappings are not shown as they are" >&2
+            grep -a "hosted_shown" "$RUNNER_TEMP/tests.txt" || true
+            tail -n 24 "$RUNNER_TEMP/tests.txt"
+            exit 1
+          fi
           # A page the host refused memory for never leaves the allocator, and what may not fail
           # ends the program that is needed least.
           if ! grep -a "hosted_refused: PASSED" "$RUNNER_TEMP/tests.txt"; then

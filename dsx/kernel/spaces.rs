@@ -55,6 +55,16 @@ pub struct KernelPlace {
     pub constants: std::ops::Range<u64>,
 }
 
+/// The kernel's own mappings (vmalloc) as its code in a compartment finds them: `count` GiB of
+/// addresses from `start` on, which begin at a whole GiB. Byte `tables` of the kernel's memory begins
+/// the processor's tables for them, one page for each GiB, which the kernel writes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct KernelMaps {
+    pub start: u64,
+    pub count: u64,
+    pub tables: u64,
+}
+
 /// Where a thread's system calls enter the kernel's code in its compartment, by the kernel's
 /// addresses: the end of its registers on its kernel stack, its `struct hosted_door`, and the
 /// function.
@@ -76,6 +86,14 @@ pub trait Spaces: Sync {
     /// of the guest's processes too ([`Spaces::enters`]). `false` on a host where it cannot.
     fn kernel_inside(&self, _place: &KernelPlace) -> bool {
         false
+    }
+
+    /// The kernel keeps the processor's tables for its own mappings at `maps`: the compartments made
+    /// from here on have them too. Where the kernel's memory begins in each compartment, by which the
+    /// tables name its pages. `None` where there is no such place, and the kernel's code leaves the
+    /// compartment for what it mapped.
+    fn kernel_maps(&self, _maps: &KernelMaps) -> Option<u64> {
+        None
     }
 
     /// From here on the system calls of `thread`, which waits for the kernel, enter the kernel's code

@@ -410,7 +410,7 @@ impl Guest {
         pool: &Arc<Pool>,
         changes_at: u64,
         changes_pages: u64,
-        kernel: [u64; 6],
+        kernel: [u64; crate::start::KERNEL],
         asked: &Asked,
     ) -> Result<Self> {
         let mut steps = Steps::new();
@@ -848,7 +848,7 @@ fn hand_over(
     pool: &Pool,
     (channel, control, stops, bell): (&Channel, &Channel, &Stops, &Bell),
     (changes_at, changes_pages): (u64, u64),
-    kernel: [u64; 6],
+    kernel: [u64; crate::start::KERNEL],
 ) -> Result<(Peer, [u64; 2], (u64, u64))> {
     let peer = Peer::of(child)?;
     // The addresses take no memory: the process commits a page there when it is its own.

@@ -39,12 +39,16 @@ pub struct Start {
     pub pool_at: u64,
     /// Where the kernel's memory is in its own process, when its code is to run in this one's
     /// compartment too: the address of the first byte, the length, and from where to where its code and
-    /// its read-only data are. All 0 when it is not.
-    pub kernel: [u64; 6],
+    /// its read-only data are. Then where the kernel's own mappings begin, how many GiB they are, and at
+    /// which byte of its memory the tables for them are, or three times 0. All 0 when it is not.
+    pub kernel: [u64; KERNEL],
     /// What the host's hypervisor gives every compartment of this computer, which the kernel's
     /// process asked once for all of them. Empty where there is nothing to ask.
     pub platform: Vec<u64>,
 }
+
+/// How many numbers say where the kernel's memory is ([`Start::kernel`]).
+pub const KERNEL: usize = 9;
 
 impl Start {
     /// The line that carries this to the new process.
@@ -80,7 +84,7 @@ impl Start {
             .split_ascii_whitespace()
             .map(|value| value.parse().ok())
             .collect::<Option<_>>()?;
-        let (fixed, platform) = values.split_at_checked(22)?;
+        let (fixed, platform) = values.split_at_checked(16 + KERNEL)?;
         let (fixed, kernel_is) = fixed.split_at(16);
         let [pool, pool_len, call, kernel, caller, control_call, control_kernel, control_caller, marks, asked, bell, changes_at, changes_pages, own_at, barriers, pool_at] =
             *fixed
@@ -134,6 +138,9 @@ mod tests {
                 0x90_0000,
                 0x90_0000,
                 0xC0_0000,
+                0x7F20_0000_0000,
+                2,
+                0x100_0000,
             ],
             platform: Vec::new(),
         };
@@ -150,8 +157,8 @@ mod tests {
         assert_eq!(Start::from_line("1 2 3 4 5 6 7 8 9 10 11 12\n"), None);
         assert_eq!(Start::from_line("1 2 3 4 5 6 7 8 9 10 11 12 13\n"), None);
         assert_eq!(Start::from_line("1 2 3 4 5 6 7 8 9 10 11 12 13 14\n"), None);
-        assert_eq!(Start::from_line(&"1 ".repeat(21)), None);
-        assert_eq!(Start::from_line(&"x ".repeat(22)), None);
+        assert_eq!(Start::from_line(&"1 ".repeat(24)), None);
+        assert_eq!(Start::from_line(&"x ".repeat(25)), None);
         assert_eq!(Start::from_line(""), None);
     }
 }

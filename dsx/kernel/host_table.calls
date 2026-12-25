@@ -931,3 +931,8 @@ call lock_kick(word: word, who: u64)
 /// The kernel's processor that calls waits awake for something, and cannot say of whom. The host has all
 /// those run that are in guest processes and that the host keeps from it, and may run them first.
 call lock_spun()
+/// Kernel code in a compartment finds the kernel's own mappings by the tables that begin at byte `tables`
+/// of the kernel's memory: one page for each of the `count` GiB of addresses from `start` on, as the
+/// processor reads tables of that level. Called once, before the first guest process. Where the kernel's
+/// memory begins in every compartment, which the tables name it by, or 0 when no compartment has them.
+call inside_maps(start: u64, count: u64, tables: u64) -> u64

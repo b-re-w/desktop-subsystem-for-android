@@ -35,11 +35,13 @@
 #include <asm/records.h>
 #include <asm/sections.h>
 #include <asm/setup.h>
+#include <asm/shown.h>
 
 const struct hosted_host *hosted_host;
 
 unsigned long hosted_memory_base;
 unsigned long hosted_vmemmap_start;
+unsigned long hosted_vmemmap_end;
 unsigned long hosted_vmalloc_start;
 unsigned long hosted_vmalloc_end;
 unsigned long hosted_user_start;
@@ -239,6 +241,8 @@ void __init setup_arch(char **command_line)
 	sparse_init();
 	if (hosted_ready_start())
 		panic("hosted: no memory for what the kernel keeps of its own\n");
+	if (hosted_shown_start())
+		panic("hosted: no memory for the tables of the kernel's own mappings\n");
 
 	/* One zone: no device here needs its memory below some address. */
 	max_zone_pfn[ZONE_NORMAL] = max_low_pfn;
@@ -277,10 +281,13 @@ asmlinkage __visible void __init hosted_begin(const struct hosted_host *host)
 	hosted_memory_base = host->memory_base;
 	hosted_vmemmap_start = host->vmalloc_start;
 	/* Records for all of physical memory and for the pages of files that follow it. */
-	hosted_vmalloc_start = host->vmalloc_start +
-			       ALIGN(PHYS_PFN(ALIGN(host->memory_size + host->file_room,
-						    1UL << SECTION_SIZE_BITS)) *
-				     sizeof(struct page), PMD_SIZE);
+	hosted_vmemmap_end = host->vmalloc_start +
+			     ALIGN(PHYS_PFN(ALIGN(host->memory_size + host->file_room,
+						  1UL << SECTION_SIZE_BITS)) *
+				   sizeof(struct page), PMD_SIZE);
+	/* The compartments share the tables of whole GiB (mm/shown_x86_64.c). */
+	hosted_vmalloc_start = hosted_host->inside ? ALIGN(hosted_vmemmap_end, PUD_SIZE) :
+						     hosted_vmemmap_end;
 	hosted_vmalloc_end = host->vmalloc_end;
 	hosted_irq_pending = host->pending;
 	hosted_user_start = host->user_start;

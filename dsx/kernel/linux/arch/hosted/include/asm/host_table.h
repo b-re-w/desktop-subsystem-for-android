@@ -1165,6 +1165,13 @@ struct hosted_host {
 	 * those run that are in guest processes and that the host keeps from it, and may run them first.
 	 */
 	void (*lock_spun)(void);
+	/*
+	 * Kernel code in a compartment finds the kernel's own mappings by the tables that begin at byte `tables`
+	 * of the kernel's memory: one page for each of the `count` GiB of addresses from `start` on, as the
+	 * processor reads tables of that level. Called once, before the first guest process. Where the kernel's
+	 * memory begins in every compartment, which the tables name it by, or 0 when no compartment has them.
+	 */
+	unsigned long (*inside_maps)(unsigned long start, unsigned long count, unsigned long tables);
 };
 
 #endif

@@ -5,7 +5,7 @@
 use super::{Begins, Guests, Host};
 use crate::heap;
 use crate::kernel::{Asked, Ends, Guest};
-use dsx_kernel::spaces::KernelPlace;
+use dsx_kernel::spaces::{KernelMaps, KernelPlace};
 use dsx_memory::file::Held;
 use dsx_memory::Pool;
 use std::path::PathBuf;
@@ -21,6 +21,8 @@ pub struct ThisHost {
     /// Where the kernel's memory is, when its code runs in the processes' compartments too: what each
     /// is told as it starts ([`crate::Start::kernel`]).
     kernel: OnceLock<[u64; 6]>,
+    /// The kernel's own mappings, which it says once it runs.
+    maps: OnceLock<KernelMaps>,
 }
 
 impl Host for ThisHost {
@@ -35,7 +37,9 @@ impl Host for ThisHost {
         // kernel makes its barriers.
         _begins: Begins,
     ) -> std::io::Result<Guest> {
-        let kernel = self.kernel.get().copied().unwrap_or_default();
+        let [base, len, a, b, c, d] = self.kernel.get().copied().unwrap_or_default();
+        let maps = self.maps.get().copied().unwrap_or_default();
+        let kernel = [base, len, a, b, c, d, maps.start, maps.count, maps.tables];
         let guest = Guest::start(
             &self.program,
             pool,
@@ -54,6 +58,23 @@ impl Host for ThisHost {
         let [a, b, c, d] = ends;
         cfg!(target_arch = "x86_64")
             && (self.kernel.set([place.base, place.len, a, b, c, d])).is_ok()
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    fn kernel_maps(&self, maps: &KernelMaps) -> Option<u64> {
+        let &[base, len, a, b, c, d] = self.kernel.get()?;
+        let at = dsx_syscall::Compartment::place_for(dsx_syscall::inside::Kernel {
+            base,
+            len,
+            code: a..b,
+            constants: c..d,
+            maps: Some(dsx_syscall::inside::Maps {
+                start: maps.start,
+                count: maps.count,
+                tables: maps.tables,
+            }),
+        })?;
+        self.maps.set(*maps).is_ok().then_some(at)
     }
 
     fn leaving(&self) -> bool {
@@ -112,6 +133,7 @@ impl Guests<ThisHost> {
             ends: Arc::default(),
             asked: Asked::default(),
             kernel: OnceLock::new(),
+            maps: OnceLock::new(),
         })
     }
 }
