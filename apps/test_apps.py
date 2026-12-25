@@ -275,12 +275,31 @@ class DefaultAppsTests(unittest.TestCase):
                                 'val name = "a" + "b"\nlistOf("x, y", "(a)")\n',
             "gradle/libs.versions.toml": 'generateBp = "1.31"\nmaterial = "1.14.0-alpha09"\n',
             # The plugin's checkout holds its own sources too, which are never built.
+            ".dsa/gradle-generatebp/settings.gradle.kts":
+                'maven("https://raw.githubusercontent.com/example/plugin/main/.m2")\n',
             ".dsa/gradle-generatebp/build.gradle.kts": 'id("com.example.plugin") version "+"\n'})
 
+    def test_fr42_an_app_that_takes_files_from_githubs_raw_server_is_not_built(self):
+        line = 'maven("https://raw.githubusercontent.com/example/library/main/.m2")'
+        with self.assertRaises(apps.AppsError) as refused:
+            self.fetched("deskclock", {"settings.gradle.kts": f"repositories {{\n    {line}\n}}\n"})
+        self.assertIn(f"settings.gradle.kts:2: {line}", str(refused.exception))
+
+    def test_fr42_a_library_that_is_only_files_in_a_repository_comes_from_a_pinned_checkout(self):
+        for name, library in (("camera", "camerax-aperture"), ("calculator", "crcalc")):
+            with self.subTest(app=name):
+                pinned, = (r for r in apps.app_entry(name)["gradle_repositories"] if r["url"].endswith(f"/{library}"))
+                self.assertRegex(pinned["commit"], SHA)
+                self.assertIn((pinned["url"], pinned["commit"], pinned["folder"]), self.fetched(name, {}))
+                text = "".join(p.read_text() for p in apps.patches(name))
+                self.assertIn(f'+        maven("./{pinned["folder"]}/.m2")', text)
+                self.assertRegex(text, rf'(?m)^-.*raw\.githubusercontent\.com/lineage-next/{library}/')
+
     def test_fr42_the_generatebp_plugin_comes_from_a_pinned_checkout_at_a_pinned_version(self):
-        users = {app["name"]: app["gradle_plugins"] for app in self.manifest["apps"] if "gradle_plugins" in app}
+        users = {app["name"]: app["gradle_repositories"][0]
+                 for app in self.manifest["apps"] if "gradle_repositories" in app}
         self.assertEqual({"gallery", "camera", "music", "calculator", "recorder"}, set(users))
-        for name, (plugin,) in users.items():
+        for name, plugin in users.items():
             with self.subTest(app=name):
                 self.assertRegex(plugin["commit"], SHA)
                 self.assertIn((plugin["url"], plugin["commit"], plugin["folder"]), self.fetched(name, {}))

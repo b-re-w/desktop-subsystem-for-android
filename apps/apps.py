@@ -17,9 +17,10 @@ library of apps.json: patch-tree lays its patches over the tree once, before the
 
 Nothing upstream is kept in this repository. `fetch` clones the pinned commit into
 .scratch/apps/<app> (or --src), checks that it is the pinned one, copies DSA's design files
-(design/) into the app and applies apps/<app>/patches/*.patch in order. A Gradle plugin that
-upstream publishes only as files in a repository (`gradle_plugins` in apps.json) is cloned at its
-own pinned commit into a folder of the app, where the app's patch looks for it.
+(design/) into the app and applies apps/<app>/patches/*.patch in order. What upstream
+publishes only as files in a git repository, a Gradle plugin or a library (`gradle_repositories` in
+apps.json), is cloned at its own pinned commit into a folder of the app, where the app's patch looks
+for it.
 
 The LineageOS apps carry their own Gradle builds, so `build` runs the app's Gradle wrapper
 (`assembleRelease`) with no Android tree, against the published SDK and the Maven libraries the
@@ -185,27 +186,34 @@ def checkout(name, url, commit, folder):
 
 
 # A quoted version, alone or at the end of a library's coordinates, that names no single version:
-# "+", "1.+", "latest.release" or a range such as "[1.0,2.0)".
+# "+", "1.+", "latest.release" or a range such as "[1.0,2.0)". Gradle asks every repository for a list
+# then, and for a plugin it reports a server's error as "not found". It also builds another APK once
+# upstream publishes a version.
 DYNAMIC_VERSION = re.compile(r"""(["'])(?:[^"'\s]*:)?(\+|\d[\w.-]*\.\+|latest\.\w+|[\[\](][^"']*,[^"']*[\[\])])\1""")
 
 
-def dynamic_versions(src, plugins=()):
-    """The lines of the Gradle files under `src` that leave a version open, as "file:line: text".
-    The folders of `plugins` are left out: they hold built plugins, whose own builds never run.
-    For an open version Gradle asks every repository for a list, and for a plugin it reports a
-    server's error as "not found". It also builds another APK once upstream publishes a version."""
+# Serves the files of a git repository one by one, and refuses for minutes when it has too many
+# connections. A checkout of the repository holds the same files.
+RAW_FILES = re.compile(r"raw\.githubusercontent\.com")
+
+
+def gradle_lines(src, pattern, repositories=()):
+    """The lines of the Gradle files under `src` that `pattern` is found in, as "file:line: text".
+    The folders of `repositories` are left out: they hold what is already built, and their own builds
+    never run."""
     src = Path(src)
-    files = {f for pattern in ("*.gradle", "*.gradle.kts", "*.versions.toml") for f in src.rglob(pattern)
-             if not any(f.is_relative_to(src / plugin["folder"]) for plugin in plugins)}
+    files = {f for name in ("*.gradle", "*.gradle.kts", "*.versions.toml") for f in src.rglob(name)
+             if not any(f.is_relative_to(src / repository["folder"]) for repository in repositories)}
     return [f"{f.relative_to(src).as_posix()}:{number}: {line.strip()}" for f in sorted(files)
             for number, line in enumerate(f.read_text(encoding="utf-8").splitlines(), 1)
-            if DYNAMIC_VERSION.search(line)]
+            if pattern.search(line)]
 
 
 def fetch(name, src=None):
     """Clones `name` at its pinned commit into `src` (.scratch/apps/<name> by default), with the
-    Gradle plugins apps.json pins for it, checks the commits and applies DSA's design files and
-    patches. An app that still leaves a version open after its patches is refused."""
+    Gradle repositories apps.json pins for it, checks the commits and applies DSA's design files and
+    patches. An app that after its patches still leaves a version open, or takes files from
+    raw.githubusercontent.com, is refused."""
     app = app_entry(name)
     if app["build"]["kind"] != "gradle":
         raise AppsError(f"{name} is built inside the Android tree; use patch-tree")
@@ -215,14 +223,17 @@ def fetch(name, src=None):
     src.mkdir(parents=True)
     commit = pinned_commit(app)
     checkout(name, app["url"], commit, src)
-    plugins = app.get("gradle_plugins", [])
-    for plugin in plugins:
-        checkout(name, plugin["url"], plugin["commit"], src / plugin["folder"])
+    repositories = app.get("gradle_repositories", [])
+    for repository in repositories:
+        checkout(name, repository["url"], repository["commit"], src / repository["folder"])
     apply_patches(app, src)
-    still_open = dynamic_versions(src, plugins)
-    if still_open:
-        raise AppsError(f"{name} asks Gradle for any version of something; pin it in a patch:\n  "
-                        + "\n  ".join(still_open))
+    for pattern, refusal in (
+            (DYNAMIC_VERSION, "asks Gradle for any version of something; pin it in a patch"),
+            (RAW_FILES, "takes files from raw.githubusercontent.com; pin their repository in apps.json "
+                        "(gradle_repositories) and point the app at it in a patch")):
+        found = gradle_lines(src, pattern, repositories)
+        if found:
+            raise AppsError(f"{name} {refusal}:\n  " + "\n  ".join(found))
     return src
 
 
@@ -251,9 +262,9 @@ def release_apk(project):
     return found[0]
 
 
-# Gradle asks a server that answers with an error of its own three times within three seconds. The
-# LineageOS apps take libraries from raw.githubusercontent.com, which refuses with 503 for longer than
-# that when it has too many connections, so it is asked for about two minutes. Gradle's names for how
+# Gradle asks a server that answers with an error of its own three times within three seconds. A server
+# of libraries that has too many connections refuses with 503 for longer than that, so it is asked for
+# about two minutes. Gradle's names for how
 # often, and for the first wait in milliseconds, which doubles each time: for a repository, and for
 # what the build itself fetches.
 GRADLE_ASKS_AGAIN = (
