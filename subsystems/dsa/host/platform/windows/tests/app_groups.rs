@@ -464,7 +464,7 @@ fn starts_the_program_of_an_app() {
     pool.commit(0, 3 * PAGE).unwrap();
     for above in [None, Some(&above)] {
         let asked = Asked::default();
-        let guest = Guest::start_under(above, Path::new(program), &pool, 0, 2, &asked);
+        let guest = Guest::start_under(above, Path::new(program), &pool, (0, 2), Default::default(), &asked);
         match guest {
             Ok(guest) => drop(guest),
             // The program was started by then: what a partition can do is asked after that.
