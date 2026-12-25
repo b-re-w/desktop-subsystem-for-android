@@ -788,9 +788,11 @@ fn nfr5_the_first_fault_is_kept_when_another_processor_faults_after_it() {
     const CHILD: &str = "DSX_TEST_TWO_FAULTS";
     const NAME: &str = "nfr5_the_first_fault_is_kept_when_another_processor_faults_after_it";
     let _alone = alone();
-    // The first processor starts the second at `second` and waits for an interrupt. The second's
-    // first instruction cannot run, and only who is told of that wakes the first, whose next
-    // instruction cannot run either.
+    // The first processor starts the second at `second` and waits for input. The second's
+    // first instruction cannot run, and only who is told of that gives the first its input. The
+    // instruction after the first's wait cannot run either. The host may wake the first for
+    // something else before, such as memory that runs low or another network: it waits on then.
+    const INPUT: u8 = 16;
     #[rustfmt::skip]
     let mut code: Vec<u8> = vec![
         0x53, // push rbx
@@ -798,7 +800,12 @@ fn nfr5_the_first_fault_is_kept_when_another_processor_faults_after_it() {
         0x48, 0x8d, 0x35, 0, 0, 0, 0, // lea rsi, [rip + second]
         0xbf, 1, 0, 0, 0, // mov edi, 1
         0xff, 0x93, low("processor_start"), high("processor_start"), 0, 0, // call [rbx + processor_start]
-        0xff, 0x93, low("idle"), high("idle"), 0, 0, // call [rbx + idle]
+        0xff, 0x93, low("idle"), high("idle"), 0, 0, // wait: call [rbx + idle]
+        0x48, 0x8b, 0x83, low("pending"), high("pending"), 0, 0, // mov rax, [rbx + pending]
+        0x31, 0xc9, // xor ecx, ecx
+        0x48, 0x87, 0x08, // xchg [rax], rcx
+        0xf6, 0xc1, INPUT, // test cl, INPUT
+        0x74, 0xe9, // jz wait
         0x0f, 0x0b, // ud2
     ];
     let second = code.len();
