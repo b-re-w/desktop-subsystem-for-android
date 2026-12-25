@@ -121,7 +121,7 @@ fn fr48_a_page_stays_there_for_a_thread_that_uses_it_while_it_is_shown_again() {
 }
 
 #[test]
-fn a_page_stays_there_for_a_thread_that_reads_it_while_its_access_changes() {
+fn x_fr1_a_page_stays_there_for_a_thread_that_reads_it_while_its_access_changes() {
     let pool = pool();
     let window = Window::reserve(256 * PAGE).unwrap();
     pool.write(8 * PAGE, &[42]).unwrap();
@@ -160,7 +160,7 @@ fn a_page_stays_there_for_a_thread_that_reads_it_while_its_access_changes() {
 
 #[cfg(windows)]
 #[test]
-fn a_page_may_be_used_for_what_was_asked_last_and_for_no_more() {
+fn x_fr1_a_page_may_be_used_for_what_was_asked_last_and_for_no_more() {
     use windows_sys::Win32::System::Memory::{
         VirtualQuery, MEMORY_BASIC_INFORMATION, PAGE_EXECUTE_READ, PAGE_READONLY, PAGE_READWRITE,
     };
