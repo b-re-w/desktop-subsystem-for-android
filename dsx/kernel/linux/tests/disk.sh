@@ -77,7 +77,9 @@ mkfs.erofs -b4096 -Enoinline_data --chunksize=4096 -T0 --all-root "$2" "$files"
 
 rm "$files"/*
 printf 'from the host\n' > "$files/first.txt"
-(cd "$files" && printf 'first.txt\n' | cpio --quiet -o -H newc -R 0:0) > "$3"
+# The first programs of clean-end.sh and mounts.sh, which build.sh puts beside the test program too.
+cp "$(dirname "$1")/end" "$(dirname "$1")/mounts" "$files/"
+(cd "$files" && printf 'first.txt\nend\nmounts\n' | cpio --quiet -o -H newc -R 0:0) > "$3"
 
 if [ $# -ge 4 ]; then
   rm -f "$4"

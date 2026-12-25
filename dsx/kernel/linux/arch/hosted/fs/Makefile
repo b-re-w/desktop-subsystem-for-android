@@ -21,7 +21,7 @@ $(obj)/dax-offsets.h: $(obj)/dax-offsets.s FORCE
 targets += dax-offsets.s
 
 ifeq ($(CONFIG_BLK_DEV_LOOP)$(CONFIG_EROFS_FS)$(CONFIG_EXT4_FS),yyy)
-obj-y += loop.o replay.o
+obj-y += loop.o queue.o replay.o
 # Asks dm-verity's own functions, which the kernel has only with it built in.
 ifeq ($(CONFIG_DM_VERITY),y)
 obj-y += checked.o

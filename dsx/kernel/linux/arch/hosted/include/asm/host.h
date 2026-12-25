@@ -271,6 +271,8 @@ struct hosted_network {
 #define HOSTED_IRQ_LINK		64UL
 /* The host asks the kernel to power off. Only the first processor gets it. */
 #define HOSTED_IRQ_POWER	128UL
+/* The kernel is to write what it holds and end by itself. Only the first processor gets it. */
+#define HOSTED_IRQ_END		262144UL
 /* The host has other addresses (networks). Only the first processor gets it. */
 #define HOSTED_IRQ_NETWORK	256UL
 /* A watch of the host's memory pressure fired (pressure_news). Only the first processor gets it. */
@@ -394,6 +396,9 @@ unsigned long hosted_places_mapped(void);
 
 /* Wakes those who wait on objects of the host's GPU (HOSTED_IRQ_DEVICE). */
 void hosted_device_interrupt(void);
+
+/* Has the kernel write what it holds and power off (HOSTED_IRQ_END, kernel/end.c). */
+void hosted_end_now(void);
 
 /* Has the guest's programs rest, or go on (HOSTED_IRQ_FREEZE). */
 #ifdef CONFIG_CGROUPS

@@ -534,6 +534,12 @@ pub trait GuestLauncher: Send + 'static {
     /// written and unmounted, with no word to its apps. It may take up to `within` to ask.
     fn ask_power_off(&mut self, within: Duration) -> Result<(), String>;
 
+    /// Has the guest's kernel write what it holds to its disks, make them read-only and power off,
+    /// with nothing of the guest's programs, and does not wait until it has. It is for a guest
+    /// that did not power itself off after [`GuestLauncher::ask_power_off`], just before it is
+    /// ended by force: what no program synced would be lost then.
+    fn ask_kernel_to_end(&mut self) -> Result<(), String>;
+
     /// The time on a clock that stands still while the computer sleeps, as the guest does
     /// ([`crate::awake`]).
     fn awake_time(&self) -> Duration {

@@ -369,6 +369,24 @@ pub fn ask_power_off() {
     }
 }
 
+/// The interrupt that has the kernel write what it holds and end. Its first processor takes it.
+const IRQ_END: u64 = 262144;
+
+/// Whether the kernel of this process is to end at once, for one that has not started yet.
+static END: AtomicBool = AtomicBool::new(false);
+
+/// Has the kernel write what it holds to its disks, make every file system read-only and power off,
+/// with nothing of the guest's programs: for a guest that did not shut itself down when it was
+/// asked to ([`ask_power_off`]). [`run`] returns once it has. One that has not started yet is asked
+/// when it starts. Any thread may call it.
+pub fn ask_end() {
+    let time = INPUT_TIME.lock().unwrap_or_else(|held| held.into_inner());
+    END.store(true, Ordering::Release);
+    if let Some(time) = time.as_ref() {
+        time.raise(0, IRQ_END);
+    }
+}
+
 /// The interrupt that asks the kernel what the guest's memory is. Its first processor takes it.
 const IRQ_CENSUS: u64 = 16384;
 
@@ -3872,6 +3890,9 @@ fn run_from(
         if POWER.load(Ordering::Acquire) {
             time.shared().raise(0, IRQ_POWER);
         }
+        if END.load(Ordering::Acquire) {
+            time.shared().raise(0, IRQ_END);
+        }
         if FROZEN.load(Ordering::Acquire) {
             time.shared().raise(0, IRQ_FREEZE);
         }
@@ -3901,6 +3922,7 @@ fn run_from(
     *INPUT_TIME.lock().unwrap_or_else(|held| held.into_inner()) = None;
     // What was typed for this kernel, or asked of it, is not for one that starts later.
     POWER.store(false, Ordering::Release);
+    END.store(false, Ordering::Release);
     FROZEN.store(false, Ordering::Release);
     INPUT
         .lock()
