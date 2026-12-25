@@ -4,8 +4,8 @@
  * to the host: the host takes their memory, no walk of memory is let into them, who looks at them
  * all the same finds no page it can use, and an allocation then finds records that say the pages
  * are new, whatever the host left in them. The tables the kernel makes once for all its memory do
- * not grow with it past a few MiB. The entries of who has a page, which the host keeps, come with
- * the first page of a process and go with the free block.
+ * not grow with it past 2 MiB, nor with the number of processors. The entries of who has a page,
+ * which the host keeps, come with the first page of a process and go with the free block.
  *
  * While every processor takes and frees blocks of every size and type, the records of each block
  * of the largest size are all there, unless it is one free block, and a free block can be taken off
@@ -298,7 +298,7 @@ static int __init records_test(void)
 	missing = max(missing, use_at_once());
 	if (missing)
 		failed = true;
-	if (!hosted_tables_size || hosted_tables_size > 3 * SZ_1M)
+	if (!hosted_tables_size || hosted_tables_size > SZ_2M)
 		failed = true;
 	pr_info("hosted_memory: %s: %lu of %lu pages at the start, %lu record pages there, %ld of %lu given back, %lu records wrong, %lu page blocks not walked, %lu blocks without records, %lu bytes of tables\n",
 		failed ? "FAILED" : "PASSED", max_pfn, all, there, given, wanted, wrong,
