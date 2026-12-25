@@ -31,7 +31,6 @@
 #include <asm/door.h>
 #include <asm/host.h>
 #include <asm/pgtable.h>
-#include <asm/ready.h>
 #include <asm/records.h>
 #include <asm/sections.h>
 #include <asm/setup.h>
@@ -243,8 +242,6 @@ void __init setup_arch(char **command_line)
 	if (hosted_records_start(max_pfn))
 		panic("hosted: the host has no room for the records of the kernel's pages");
 	sparse_init();
-	if (hosted_ready_start())
-		panic("hosted: no memory for what the kernel keeps of its own\n");
 	if (hosted_shown_start())
 		panic("hosted: no memory for the tables of the kernel's own mappings\n");
 

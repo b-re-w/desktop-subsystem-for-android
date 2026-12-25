@@ -34,7 +34,6 @@
 #include <linux/vmstat.h>
 
 #include <asm/host.h>
-#include <asm/ready.h>
 #include <asm/refused.h>
 #include <asm/report.h>
 
@@ -173,7 +172,8 @@ static bool list_told(struct zone *zone, unsigned int order, int type)
 	while (left) {
 		count = take(zone, order, type, blocks, &left);
 		for (told = 0; told < count; told++)
-			if (!hosted_memory_free(page_to_phys(blocks[told]), PAGE_SIZE << order))
+			if (!hosted_host->memory_free(page_to_phys(blocks[told]),
+						      PAGE_SIZE << order))
 				break;
 		if (count)
 			put_back(zone, order, blocks, count, told);
