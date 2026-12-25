@@ -232,6 +232,49 @@ fn fr51_processes_write_a_mapped_file_and_let_go_of_it_while_they_wait() {
     let _ = std::fs::remove_file(&path);
 }
 
+/// The kernel closes a process that still has a file mapped, and shortens the file right after.
+#[test]
+fn fr51_a_file_is_shortened_right_after_a_process_that_mapped_it_is_closed() {
+    if !Compartment::available() {
+        eprintln!("skipped: this computer's hypervisor is off");
+        return;
+    }
+    let path = std::env::temp_dir().join(format!("dsx-mapped-end-{}", std::process::id()));
+    std::fs::write(&path, vec![0; PAGE as usize]).unwrap();
+    let file = std::fs::File::options()
+        .read(true)
+        .write(true)
+        .open(&path)
+        .unwrap();
+    // inc qword [DATA_AT]; syscall
+    let code = [0x48, 0xFF, 0x04, 0x25, 0x00, 0x00, 0x60, 0x00, 0x0F, 0x05];
+    let pool = Arc::new(Pool::with_room(VIEW, VIEW).unwrap());
+    pool.commit(0, VIEW).unwrap();
+    pool.write(CODE, &code).unwrap();
+    let shown = Shown::new(pool.clone());
+    let guests = Guests::new(HOST.into());
+    guests.begin(&pool);
+    let mut registers: Registers = [0; REGISTERS];
+    registers[IP] = CODE_AT;
+    registers[FLAGS] = 0x202;
+    for index in 2..6 {
+        file.set_len(PAGE).unwrap();
+        assert_eq!(shown.show(1, &file, 0, VIEW, true).unwrap(), PAGE);
+        let space = guests
+            .open(index * QUEUE_PAGES * PAGE, QUEUE_PAGES)
+            .unwrap();
+        guests.map(space, CODE_AT, 1, CODE, Access::READ_EXECUTE);
+        guests.map(space, DATA_AT, 1, VIEW, Access::READ_WRITE);
+        let thread = guests.thread_open(space).unwrap();
+        let left = guests.run(0, thread, &mut registers.clone(), true, &AtomicU64::new(0));
+        assert_eq!(left, Left::Syscall);
+        guests.close(space, false);
+        shown.hide(VIEW, &guests).unwrap();
+        file.set_len(0).unwrap();
+    }
+    let _ = std::fs::remove_file(&path);
+}
+
 #[test]
 fn fr48_a_page_taken_away_is_gone_for_a_thread_that_runs_meanwhile() {
     a_page_taken_away_is_gone(0);

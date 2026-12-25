@@ -74,6 +74,8 @@ impl Host for ThisHost {
 
     const TELLS_HELD: bool = true;
 
+    const HOLDS_FILES_TO_ITS_END: bool = true;
+
     fn held(pool: &Pool) -> Vec<Held> {
         let mut held = pool.held_files();
         held.extend(pool.held_pieces());
