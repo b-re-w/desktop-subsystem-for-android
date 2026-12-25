@@ -59,9 +59,21 @@ mkdir -p "$out"
     "$here/memory_types_test.cpp" -o "$out/memory_types_test"
 "$out/memory_types_test"
 
-"$cxx" -std=c++17 -O2 -Wall -Wextra -Werror -I"$include" \
+# What the guest driver does when its streams to the renderer end (guest/mesa 0001 and 0031),
+# with several threads taking sequence numbers while the process starts over.
+"$cxx" -std=c++17 -O2 -Wall -Wextra -Werror -pthread -I"$include" \
     "$here/lost_stream_test.cpp" -o "$out/lost_stream_test"
 "$out/lost_stream_test"
+
+# The connections of the streams that ended (guest/gfxstream 0006).
+"$cxx" -std=c++17 -O2 -Wall -Wextra -Werror -pthread -I"$include" \
+    "$here/open_streams_test.cpp" -o "$out/open_streams_test"
+"$out/open_streams_test"
+
+# The order the renderer runs a process's calls in, and when it stops waiting (host patch 0062).
+"$cxx" -std=c++17 -O2 -Wall -Wextra -Werror -pthread -I"$include" \
+    "$here/sequence_number_test.cpp" -o "$out/sequence_number_test"
+"$out/sequence_number_test"
 
 "$cxx" -std=c++17 -O2 -Wall -Wextra -Werror -I"$include" \
     "$here/cpu_readback_test.cpp" -o "$out/cpu_readback_test"
@@ -217,3 +229,18 @@ upstream=(
 "$cxx" -std=c++17 -Wall -Wextra -Werror -pthread "${upstream[@]}" -I"$include" \
     "$here/hvsocket_stream_test.cpp" "$out/HvSocketStream.o" -o "$out/hvsocket_stream_test"
 "$out/hvsocket_stream_test"
+
+# A guest thread's connection from its first call until the thread ends (guest/mesa 0032 and 0033):
+# Mesa's connection manager, with fake_transports.h in the place of each transport it includes.
+manager="$out/connection-manager"
+mkdir -p "$manager/util"
+cp "$scratch"/mesa3d/src/gfxstream/guest/connection-manager/GfxStreamConnection{,Manager}.{cpp,h} \
+    "$here/fake_transports.h" "$manager/"
+for header in GoldfishAddressSpaceStream QemuPipeStream VirtGpu HvSocketStream \
+    VirtioGpuAddressSpaceStream VirtioGpuPipeStream util/log; do
+    echo '#include "fake_transports.h"' > "$manager/$header.h"
+done
+"$cxx" -std=c++17 -O2 -Wall -Wextra -pthread "${upstream[@]:2:2}" -I"$manager" -I"$include" \
+    "$manager/GfxStreamConnection.cpp" "$manager/GfxStreamConnectionManager.cpp" \
+    "$here/connection_manager_test.cpp" -o "$out/connection_manager_test"
+"$out/connection_manager_test"

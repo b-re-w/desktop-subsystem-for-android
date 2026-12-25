@@ -98,6 +98,10 @@ fi
 # ended says the device is lost, and a renderer that started again is asked to open every
 # buffer again. A thread that finds a fence signalled, or a semaphore at its value, without waiting
 # for it gets the drawing too, and each drawing is copied once.
+# When the process has started over with a new connection, a stream of the older one takes no
+# sequence number of the new count, its connection is hung up, and an object it gave is lost.
+# A thread that has no connection, or one to a renderer that does not know the process, reports a
+# lost device. A thread's connection closes when the thread ends, once what it holds is sent.
 for patch in "$mesa_patch_dir"/guest/*.patch; do
     git -C "$mesa_dir" apply --recount --check "$patch"
     git -C "$mesa_dir" apply --recount "$patch"

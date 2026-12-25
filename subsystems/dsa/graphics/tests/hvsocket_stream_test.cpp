@@ -147,6 +147,24 @@ static void pr3_what_came_before_the_connection_closed_is_still_read() {
     EXPECT(!reads(stream, "ijkl"));
 }
 
+static void nfr5_the_end_of_a_connection_is_seen_without_waiting() {
+    // The process pipe says so whether the renderer the process registered with still runs.
+    // Nobody reads it, so nothing else would tell.
+    HvSocketStream unconnected(64);
+    EXPECT(unconnected.ended());
+
+    int pair[2];
+    EXPECT(socketpair(AF_UNIX, SOCK_STREAM, 0, pair) == 0);
+    HvSocketStream stream(64);
+    stream.fd_ = pair[0];
+    EXPECT(!stream.ended());
+    // An answer that waits to be read is not the end.
+    EXPECT(write(pair[1], "abcd", 4) == 4);
+    EXPECT(!stream.ended());
+    close(pair[1]);
+    EXPECT(stream.ended());
+}
+
 int main() {
     pr3_reading_nothing_succeeds();
     pr3_a_closed_connection_is_a_failed_read();
@@ -154,6 +172,7 @@ int main() {
     pr3_a_reply_split_anywhere_is_read_whole();
     pr3_a_read_takes_what_was_kept_and_then_the_rest();
     pr3_what_came_before_the_connection_closed_is_still_read();
+    nfr5_the_end_of_a_connection_is_seen_without_waiting();
     std::printf("%s\n", failures == 0 ? "ok" : "FAILED");
     return failures == 0 ? 0 : 1;
 }
