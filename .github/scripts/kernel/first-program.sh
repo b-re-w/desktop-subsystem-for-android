@@ -196,6 +196,11 @@ first)
     echo "the first program did not say what an app's memory took" >&2
     exit 1
   fi
+  # What the cipher of /data costs for a page by itself, and what part of a read of a file it is.
+  if ! grep -a "init: cipher " "$said" || ! grep -a "init: an encrypted file of /data" "$said"; then
+    echo "the first program did not say what the cipher of /data costs" >&2
+    exit 1
+  fi
   # The file it made in the host's folder is the host's: a word and a half.
   if [ "$(cat "$shared/inner/moved.txt")" != "$(printf 'from the host\nfrom th')" ]; then
     echo "the file the program made is not in the host's folder as it wrote it" >&2

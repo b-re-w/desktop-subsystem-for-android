@@ -1758,30 +1758,42 @@ static word cached(long file)
 	return pages[0];
 }
 
-/* How many times the host was asked for `kind` of the files of /data, in the part that is counted first. */
-static word asked(long calls, const char *kind)
+/*
+ * The number that the counted calls have after the words `after`, one after the other in a line of them. The
+ * first line is that of the part 0. 0 when there is none.
+ */
+static word counted(long calls, const char *const *after)
 {
-	static const char files[] = "files:";
 	long length = MUST(call(PREAD, calls, (long)bytes, sizeof(bytes) - 1, 0, 0, 0));
-	const char *next = files, *at;
+	const char *const *next = after;
+	const char *at;
 
 	bytes[length] = 0;
-	for (at = bytes; *at && *at != '\n'; at++) {
+	for (at = bytes; *at; at++) {
 		word i, number = 0;
 
-		for (i = 0; next[i] && at[i] == next[i]; i++)
+		if (*at == '\n')
+			next = after;
+		for (i = 0; (*next)[i] && at[i] == (*next)[i]; i++)
 			;
-		if (next[i])
+		if ((*next)[i])
 			continue;
-		if (next == files) {
-			next = kind;
+		at += i - 1;
+		if (*++next)
 			continue;
-		}
-		for (at += i; *at >= '0' && *at <= '9'; at++)
+		for (at++; *at >= '0' && *at <= '9'; at++)
 			number = number * 10 + (word)(*at - '0');
 		return number;
 	}
 	return 0;
+}
+
+/* How many times the host was asked for `kind` of the files of /data, in the part that is counted first. */
+static word asked(long calls, const char *kind)
+{
+	const char *const after[] = { "0: ", "files:", kind, 0 };
+
+	return counted(calls, after);
 }
 
 /*
@@ -2203,6 +2215,85 @@ static void run_locked(void)
 	say("init: files of /data were locked as their key was removed\n");
 }
 
+/* -------- what the cipher costs -------- */
+
+#define CIPHER_PAGES 1024UL
+
+/* Says what `pages` pages cost, and how much of that was the cipher's and the host's. */
+static void say_cost(const char *what, word microseconds_all, word host, word cipher)
+{
+	word each = microseconds_all * 1000 / CIPHER_PAGES;
+
+	say(what);
+	say_number("", each);
+	say_number(" ns a page, the host's read ", host * 1000 / CIPHER_PAGES);
+	say_number(" ns, the cipher ", cipher);
+	say_number(" ns, which is of a hundred parts ", each ? cipher * 100 / each : 0);
+	say("\n");
+}
+
+/*
+ * Says what the cipher alone costs for a page, and what part that is of a page of an encrypted file that is
+ * read: with read(), 64 KiB and one page at a time, and as a program touches it in memory. Nothing of it is in
+ * the kernel's cache.
+ */
+static void run_cipher(void)
+{
+	static const char *const alone[] = { "cipher ", ", decrypted ", 0 };
+	static const char *const reading[] = { "0: ", "files:", " read ", "KiB ", 0 };
+	long calls = open_file(CALLS, READ_WRITE), file;
+	word cipher, at, way, took, host;
+	struct key_name name;
+	half status;
+	char *pages;
+
+	if (calls == -ENOENT)
+		return;
+	MUST(calls);
+	tell_calls(calls, "c");
+	cipher = counted(calls, alone);
+	CHECK(cipher);
+	for (at = 0; bytes[at]; at++)
+		if (bytes[at] == 'c' && at && bytes[at - 1] == '\n')
+			break;
+	say("init: ");
+	say(bytes + at);
+	close_file(make_locked(&name));
+	file = MUST(open_file(LOCKED_FILE, READ_WRITE | MADE | EMPTIED));
+	write_all(file, 0, CIPHER_PAGES * PAGE);
+	MUST(call(FSYNC, file, 0, 0, 0, 0, 0));
+	for (way = 0; way < 3; way++) {
+		word one = way ? PAGE : 16 * PAGE, sum = 0;
+
+		tell_calls(calls, "0");
+		host = counted(calls, reading);
+		took = microseconds();
+		if (way < 2) {
+			for (at = 0; at < CIPHER_PAGES * PAGE; at += one)
+				CHECK(call(PREAD, file, (long)bytes, (long)one, (long)at, 0, 0) == (long)one);
+		} else {
+			pages = (char *)MUST(call(MMAP, 0, CIPHER_PAGES * PAGE, 3, 1, file, 0));
+			for (at = 0; at < CIPHER_PAGES * PAGE; at += PAGE)
+				sum += *(volatile unsigned char *)(pages + at);
+			CHECK(sum == CIPHER_PAGES * (unsigned char)CHANGED);
+		}
+		took = microseconds() - took;
+		tell_calls(calls, "-");
+		host = counted(calls, reading) - host;
+		say_cost(way == 0 ? "init: an encrypted file of /data read 64 KiB at a time: " :
+			 way == 1 ? "init: an encrypted file of /data read a page at a time: " :
+				    "init: an encrypted file of /data touched in memory in order: ",
+			 took, host, cipher);
+		if (way == 2)
+			MUST(call(MUNMAP, (long)pages, CIPHER_PAGES * PAGE, 0, 0, 0, 0));
+	}
+	close_file(file);
+	MUST(remove(LOCKED_FILE));
+	MUST(call(UNLINKAT, AT_CWD, (long)LOCKED, ONLY_FOLDERS, 0, 0, 0));
+	CHECK(lock(&name, &status) == 0 && status == 0);
+	close_file(calls);
+}
+
 /* -------- what the kernel still had as the host ended it -------- */
 
 /*
@@ -2421,6 +2512,7 @@ void begin(word *start)
 	run_no_room();
 	run_locked();
 	run_parts();
+	run_cipher();
 	MUST(call(MKNODAT, AT_CWD, (long)"/cp-disk", DISK, DATA_DISK, 0, 0));
 	MUST(call(MKNODAT, AT_CWD, (long)"/cp-control", DEVICE, DM_CONTROL, 0, 0));
 	MUST(call(MKDIRAT, AT_CWD, (long)"/cp-sys", 0755, 0, 0, 0));

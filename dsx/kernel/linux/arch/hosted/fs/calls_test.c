@@ -8,7 +8,8 @@
  * that part, and anything else that it writes ends that. In the parts 2 and 3 a file that was cut and grows
  * again waits for ext4's journal first (data_test_waits()). After an "n" no write to a file of /data finds
  * room on the host's volume, until the program writes anything else. After an "m" no more than 40 pages of
- * all files wait for the rest of what is written there. Read, the file has a line for each part:
+ * all files wait for the rest of what is written there. With a "c" the cipher that encrypts the files is timed
+ * alone, page by page, which the last line says. Read, the file has a line for each part:
  *
  *   0: commits 12 of 60 blocks 9000 us, disk: write 70 of 300 KiB 4000 us (300), files: open 3 60 us (30)
  *
@@ -17,12 +18,15 @@
  * it opens, so a number says which of the two a file is.
  */
 
+#include <crypto/skcipher.h>
+
 #include <linux/atomic.h>
 #include <linux/fs.h>
 #include <linux/init.h>
 #include <linux/jbd2.h>
 #include <linux/ktime.h>
 #include <linux/proc_fs.h>
+#include <linux/scatterlist.h>
 #include <linux/seq_file.h>
 #include <linux/uaccess.h>
 #include <trace/events/jbd2.h>
@@ -186,6 +190,62 @@ static void commit_done(void *data, dev_t dev, tid_t tid, struct transaction_run
 	atomic64_add(stats->rs_blocks_logged, &parts[part].blocks);
 }
 
+/* What a page of a file costs that is encrypted and decrypted, with nothing else done to it. */
+#define CIPHERED 2000
+static struct {
+	char name[CRYPTO_MAX_ALG_NAME];
+	/* Nanoseconds for a page. */
+	u64 encrypts, decrypts;
+} cipher;
+
+static u64 cipher_took(struct crypto_sync_skcipher *with, struct page *page, bool encrypts, int *error)
+{
+	SYNC_SKCIPHER_REQUEST_ON_STACK(request, with);
+	struct scatterlist list;
+	u64 began = ktime_get_ns();
+	unsigned int i;
+
+	/* As fscrypt_crypt_data_unit() does it, and hosted_data with it. */
+	for (i = 0; !*error && i < CIPHERED; i++) {
+		__le64 place[2] = { cpu_to_le64(i) };
+
+		skcipher_request_set_callback(request, CRYPTO_TFM_REQ_MAY_BACKLOG | CRYPTO_TFM_REQ_MAY_SLEEP,
+					      NULL, NULL);
+		sg_init_table(&list, 1);
+		sg_set_page(&list, page, PAGE_SIZE, 0);
+		skcipher_request_set_crypt(request, &list, &list, PAGE_SIZE, place);
+		*error = encrypts ? crypto_skcipher_encrypt(request) : crypto_skcipher_decrypt(request);
+		cond_resched();
+	}
+	return div_u64(ktime_get_ns() - began, CIPHERED);
+}
+
+static int cipher_measure(void)
+{
+	struct crypto_sync_skcipher *with = crypto_alloc_sync_skcipher("xts(aes)", 0, 0);
+	struct page *page;
+	u8 key[64];
+	int error;
+
+	if (IS_ERR(with))
+		return PTR_ERR(with);
+	page = alloc_page(GFP_KERNEL | __GFP_ZERO);
+	/* Any key will do whose halves are not the same. */
+	for (error = 0; error < sizeof(key); error++)
+		key[error] = error;
+	error = page ? crypto_sync_skcipher_setkey(with, key, sizeof(key)) : -ENOMEM;
+	if (!error)
+		cipher.encrypts = cipher_took(with, page, true, &error);
+	if (!error)
+		cipher.decrypts = cipher_took(with, page, false, &error);
+	if (!error)
+		strscpy(cipher.name, crypto_skcipher_driver_name(&with->base));
+	if (page)
+		__free_page(page);
+	crypto_free_sync_skcipher(with);
+	return error;
+}
+
 static void show_one(struct seq_file *to, const char *name, struct counted *of)
 {
 	if (!atomic64_read(&of->times))
@@ -215,6 +275,9 @@ static int calls_show(struct seq_file *to, void *data)
 		}
 		seq_putc(to, '\n');
 	}
+	if (cipher.name[0])
+		seq_printf(to, "cipher %s: a page encrypted %llu ns, decrypted %llu ns\n", cipher.name,
+			   cipher.encrypts, cipher.decrypts);
 	return 0;
 }
 
@@ -229,6 +292,8 @@ static ssize_t calls_write(struct file *file, const char __user *from, size_t le
 
 	if (!length || get_user(digit, from))
 		return -EFAULT;
+	if (digit == 'c')
+		return cipher_measure() ?: length;
 	WRITE_ONCE(full, digit == 'n');
 	WRITE_ONCE(few, digit == 'm');
 	WRITE_ONCE(counting, digit >= '0' && digit < '0' + PARTS ? digit - '0' : -1);
