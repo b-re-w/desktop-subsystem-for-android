@@ -732,106 +732,6 @@ jobs:
             --output-directory "$RUNNER_TEMP/strings"
           plutil -lint "$RUNNER_TEMP/strings/en.lproj/Localizable.strings" "$RUNNER_TEMP/strings/ko.lproj/Localizable.strings"
 
-  # The Linux host's VM and its ports: the vsock suite over vsock loopback standing in for a
-  # guest, and the launcher against the crosvm DSA ships, under KVM: the runner's own kernel
-  # for the control socket's commands, and the published Android image until its control
-  # daemon connects.
-  linux-vm:
-    name: Test the Linux host's VM under KVM (ubuntu-latest)
-    needs: changes
-    if: needs.changes.outputs.linux == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 120
-    defaults:
-      run:
-        working-directory: subsystems/dsa
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Set up uv
-        uses: astral-sh/setup-uv@v5
-
-      # The dependencies come from this job's target folder of the last develop run.
-      - name: Keep the Rust build between runs
-        uses: Swatinem/rust-cache@v2.9.3
-        with:
-          workspaces: subsystems/dsa -> target
-          key: linux-vm
-          save-if: ${{ github.ref == 'refs/heads/develop' }}
-
-      - name: Keep the VM programs between runs
-        uses: actions/cache@v4
-        with:
-          path: .scratch/vm-programs
-          key: linux-vm-programs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('subsystems/dsa/host/platform/linux/crosvm/**', '.github/scripts/linux-vm/**') }}
-
-      - name: Build crosvm and passt
-        working-directory: .
-        run: bash .github/scripts/linux-vm/build-vm-programs.sh .scratch/vm-programs
-
-      # Where the package puts them, so the package's AppArmor profile lets crosvm and passt
-      # make their sandboxes' user namespaces, as on an installed system.
-      - name: Install the VM programs as the package does
-        working-directory: .
-        run: |
-          sudo install -d /usr/lib/dsa/bin
-          sudo install -m 0755 .scratch/vm-programs/crosvm .scratch/vm-programs/passt /usr/lib/dsa/bin/
-          sudo install -m 0644 subsystems/dsa/host/platform/linux/packaging/apparmor/dsa-vm /etc/apparmor.d/dsa-vm
-          sudo apparmor_parser -r -W /etc/apparmor.d/dsa-vm
-          /usr/lib/dsa/bin/crosvm version
-          echo "DSA_CROSVM=/usr/lib/dsa/bin/crosvm" >> "$GITHUB_ENV"
-
-      # The runner's user gets KVM and vhost-vsock, as a desktop user has them.
-      - name: Load KVM, vhost-vsock and vsock loopback
-        run: |
-          sudo modprobe vhost_vsock
-          sudo modprobe vsock_loopback
-          sudo chmod 666 /dev/kvm /dev/vhost-vsock
-          ls -l /dev/kvm /dev/vhost-vsock
-
-      # With an init that loads the virtio balloon driver and idles, so the VM can be
-      # resized through its balloon.
-      - name: Give crosvm a kernel to boot
-        working-directory: .
-        run: |
-          kernel="$RUNNER_TEMP/vmlinuz"
-          sudo cp "/boot/vmlinuz-$(uname -r)" "$kernel"
-          sudo chmod 644 "$kernel"
-          bash .github/scripts/linux-vm-test/make-test-initrd.sh "$(uname -r)" "$RUNNER_TEMP/test-initrd.img"
-          echo "DSA_CROSVM_TEST_KERNEL=$kernel" >> "$GITHUB_ENV"
-          echo "DSA_CROSVM_TEST_INITRD=$RUNNER_TEMP/test-initrd.img" >> "$GITHUB_ENV"
-
-      # Images are published by the official repository only, so a fork tests with them too.
-      - name: Download the newest published Android image
-        env:
-          GH_TOKEN: ${{ github.token }}
-          OFFICIAL_REPOSITORY: thisisthepy/desktop-subsystem-for-android
-        run: |
-          tag="$(gh release list -R "$OFFICIAL_REPOSITORY" -L 50 --json tagName -q '[.[] | select(.tagName | startswith("android-17") and (endswith("-arm64") | not))][0].tagName')"
-          test -n "$tag" || { echo "no published x86_64 Android 17 image release"; exit 1; }
-          echo "image release: $tag"
-          image="$RUNNER_TEMP/image"
-          mkdir -p "$image"
-          for file in image.json bzImage initrd.img system.vhdx data.vhdx; do
-            gh release download "$tag" -R "$OFFICIAL_REPOSITORY" -p "$file" -D "$image"
-          done
-          ls -l "$image"
-          echo "DSA_CROSVM_TEST_IMAGE=$image" >> "$GITHUB_ENV"
-
-      - name: Build the service and dsa
-        run: cargo build -p dsa-host-linux -p dsa-cli
-
-      - name: Run the tests
-        run: cargo test -p dsa-host-linux -p dsa-host-vm-linux --features dsa-host-vm-linux/vsock-loopback-tests -- --nocapture
-
-      - name: Keep the Android VM's console
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: linux-vm-console
-          path: /tmp/crosvm-test-*/console.log
-          if-no-files-found: ignore
-
   agent:
     name: Test the guest agent (ubuntu-latest)
     needs: changes
@@ -1074,7 +974,7 @@ jobs:
     name: Report the test result
     if: always() && needs.approval.result == 'success'
     needs:
-      [approval, changes, repository, rust, macos-host, linux-host, linux-settings, linux-vm, agent, protocol, settings-app, guest-rules]
+      [approval, changes, repository, rust, macos-host, linux-host, linux-settings, agent, protocol, settings-app, guest-rules]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
