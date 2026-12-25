@@ -11,7 +11,9 @@
 #   - the users' disks of the VM stay as they are
 #   - the service reads the configuration the user edited for the old package
 #
-# It installs and removes packages as root, so it runs on a machine that is thrown away.
+# It installs and removes packages as root, so it runs on a machine that is thrown away. The .rpm is
+# checked in a bare Fedora container, which has no runuser: only the part for a computer that runs
+# systemd uses it.
 set -euo pipefail
 
 vm_files=(/usr/lib/dsa/bin/crosvm /usr/lib/dsa/bin/passt /usr/lib/dsa/vm /usr/lib/modules-load.d/dsa.conf
@@ -68,9 +70,10 @@ user=dsa-upgrade-test
 useradd --create-home "$user"
 home="$(getent passwd "$user" | cut -d: -f6)"
 disks="$home/.local/share/dsa"
-runuser -u "$user" -- mkdir -p "$disks"
+install -d -o "$user" -g "$user" "$home/.local" "$home/.local/share" "$disks"
 for disk in data.img data.qcow2; do
-    runuser -u "$user" -- sh -c "echo \"the user's $disk\" > '$disks/$disk'"
+    echo "the user's $disk" > "$disks/$disk"
+    chown "$user:$user" "$disks/$disk"
 done
 
 service_runs() { [[ -d /run/systemd/system ]] && systemctl is-enabled --quiet dsa-hostd.service; }
@@ -101,7 +104,7 @@ for edited in no yes; do
         grep -Fq "$(basename "$saved")" "$log" || die "nobody said that the edited profile is kept"
         grep -q '"doze_delay_secs": 90' "$config" || die "the configuration the user edited is lost"
     else
-        left="$(find /etc/apparmor.d -name 'dsa-vm*')"
+        left="$(shopt -s globstar nullglob; echo /etc/apparmor.d/**/dsa-vm*)"
         [[ -z "$left" ]] || die "an unedited profile left something behind: $left"
         [[ "$(sha256sum "$config" | cut -d' ' -f1)" == "$fresh" ]] || die "an unedited configuration is still the old one"
     fi
