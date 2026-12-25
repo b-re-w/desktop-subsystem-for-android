@@ -2,17 +2,18 @@ diff --git a/src/gfxstream/guest/android/GrallocMinigbm.cpp b/src/gfxstream/gues
 index a53f26d..08fb2ff 100644
 --- a/src/gfxstream/guest/android/GrallocMinigbm.cpp
 +++ b/src/gfxstream/guest/android/GrallocMinigbm.cpp
-@@ -47,7 +47,9 @@ MinigbmGralloc::MinigbmGralloc(int32_t descriptor) {
- ExtendedRCEncoderContext* MinigbmGralloc::renderControl() {
-     GfxStreamConnectionManager* mgr = GfxStreamConnectionManager::getThreadLocalInstance(
-         renderControlGetTransport(), kCapsetGfxStreamVulkan);
--    if (!mgr) {
-+    // The thread connects again at its next Vulkan call, not here: this runs within one, which
-+    // still uses the connection.
-+    if (!mgr || mgr->generation() != dsx::StreamGenerations::current()) {
+@@ -54,6 +54,11 @@ ExtendedRCEncoderContext* MinigbmGralloc::renderControl() {
+                   __func__, static_cast<int>(renderControlGetTransport()));
          return nullptr;
      }
++    // The thread connects again at its next Vulkan call, not here: this runs within one, which
++    // still uses the connection.
++    if (mgr->generation() != dsx::StreamGenerations::current()) {
++        return nullptr;
++    }
      renderControlInit(mgr, nullptr);
+     auto* rcEnc = static_cast<ExtendedRCEncoderContext*>(
+         mgr->getEncoder(GFXSTREAM_CONNECTION_RENDER_CONTROL));
 diff --git a/src/gfxstream/guest/connection-manager/GfxStreamConnectionManager.h b/src/gfxstream/guest/connection-manager/GfxStreamConnectionManager.h
 index 429e659..57c98ef 100644
 --- a/src/gfxstream/guest/connection-manager/GfxStreamConnectionManager.h
