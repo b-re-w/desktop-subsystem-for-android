@@ -54,7 +54,7 @@ fn two_threads_of(program: &Path) -> (Guest, Arc<dsx_syscall::Channel>, Arc<Pool
     pool.write(text, &first).unwrap();
     pool.write(text + (SECOND_AT - CODE_AT), &second).unwrap();
     pool.write(data, &MARK.to_le_bytes()).unwrap();
-    let guest = Guest::start(program, &pool, queue, 2, &Asked::default()).unwrap();
+    let guest = Guest::start(program, &pool, queue, 2, [0; 9], &Asked::default()).unwrap();
     let channel = guest.channel.clone();
 
     started(channel.next());
@@ -147,7 +147,7 @@ fn fr48_a_thread_starts_while_every_other_thread_of_the_process_runs_its_code() 
     pool.commit(0, 3 * PAGE).unwrap();
     pool.write(text, &spin).unwrap();
     pool.write(text + (SECOND_AT - CODE_AT), &second).unwrap();
-    let guest = Guest::start(Path::new(HOST), &pool, queue, 2, &Asked::default()).unwrap();
+    let guest = Guest::start(Path::new(HOST), &pool, queue, 2, [0; 9], &Asked::default()).unwrap();
     let channel = guest.channel.clone();
     started(channel.next());
     assert!(guest.changes.push(map(CODE_AT, text, Access::READ_EXECUTE)));
@@ -179,7 +179,7 @@ fn fr48_a_guest_process_runs_code_whose_calls_and_faults_reach_the_kernel_proces
     let pool = Arc::new(Pool::create(16 * PAGE).unwrap());
     pool.commit(0, 3 * PAGE).unwrap();
     pool.write(text, &code).unwrap();
-    let guest = Guest::start(Path::new(HOST), &pool, queue, 2, &Asked::default()).unwrap();
+    let guest = Guest::start(Path::new(HOST), &pool, queue, 2, [0; 9], &Asked::default()).unwrap();
     let (channel, changes) = (guest.channel.clone(), &guest.changes);
 
     // The thread asks for its registers; the kernel maps the code and gives them.
@@ -242,7 +242,7 @@ fn fr44_a_process_writes_to_a_page_of_its_own_and_the_kernel_has_it_brought() {
     let pool = Arc::new(Pool::create(16 * PAGE).unwrap());
     pool.commit(0, 4 * PAGE).unwrap();
     pool.write(text, &code).unwrap();
-    let guest = Guest::start(Path::new(HOST), &pool, queue, 2, &Asked::default()).unwrap();
+    let guest = Guest::start(Path::new(HOST), &pool, queue, 2, [0; 9], &Asked::default()).unwrap();
     let (channel, changes) = (guest.channel.clone(), &guest.changes);
     started(channel.next());
     assert!(changes.push(map(CODE_AT, text, Access::READ_EXECUTE)));
@@ -299,7 +299,9 @@ fn fr48_two_guest_processes_share_a_page_until_each_writes_to_it() {
     // As after a fork: both processes have the same pages, the data read-only.
     let guests: Vec<Guest> = [0, 2 * PAGE]
         .into_iter()
-        .map(|queue| Guest::start(Path::new(HOST), &pool, queue, 2, &Asked::default()).unwrap())
+        .map(|queue| {
+            Guest::start(Path::new(HOST), &pool, queue, 2, [0; 9], &Asked::default()).unwrap()
+        })
         .collect();
     for guest in &guests {
         started(guest.channel.next());
@@ -819,7 +821,7 @@ fn fr48_a_guest_process_runs_another_program_with_nothing_of_the_first_left() {
     pool.commit(0, 8 * PAGE).unwrap();
     pool.write(2 * PAGE, &first).unwrap();
     pool.write(4 * PAGE, &second).unwrap();
-    let guest = Guest::start(Path::new(HOST), &pool, 0, 2, &Asked::default()).unwrap();
+    let guest = Guest::start(Path::new(HOST), &pool, 0, 2, [0; 9], &Asked::default()).unwrap();
     let channel = guest.channel.clone();
     started(channel.next());
     // Three pages side by side, each from elsewhere: they go together.
@@ -877,7 +879,7 @@ fn fr48_the_thread_that_brings_another_program_has_nothing_of_the_first_left() {
     let pool = Arc::new(Pool::create(16 * PAGE).unwrap());
     pool.commit(0, 8 * PAGE).unwrap();
     pool.write(4 * PAGE, &code).unwrap();
-    let guest = Guest::start(Path::new(HOST), &pool, 0, 2, &Asked::default()).unwrap();
+    let guest = Guest::start(Path::new(HOST), &pool, 0, 2, [0; 9], &Asked::default()).unwrap();
     let channel = guest.channel.clone();
     let has = || {
         channel.reply(Reply::WantFrame);
@@ -940,7 +942,7 @@ fn fr48_the_kernel_side_stops_waiting_when_a_guest_process_ends() {
     }
     let pool = Arc::new(Pool::create(4 * PAGE).unwrap());
     pool.commit(0, 2 * PAGE).unwrap();
-    let guest = Guest::start(Path::new(HOST), &pool, 0, 2, &Asked::default()).unwrap();
+    let guest = Guest::start(Path::new(HOST), &pool, 0, 2, [0; 9], &Asked::default()).unwrap();
     let channel = guest.channel.clone();
     started(channel.next());
     channel.reply(Reply::Exit(3));
@@ -958,7 +960,8 @@ fn nfr5_whoever_waits_for_a_guest_process_that_panics_is_told_by_its_end() {
     }
     let pool = Arc::new(Pool::create(16 * PAGE).unwrap());
     pool.commit(0, 2 * PAGE).unwrap();
-    let guest = Arc::new(Guest::start(Path::new(HOST), &pool, 0, 2, &Asked::default()).unwrap());
+    let guest =
+        Arc::new(Guest::start(Path::new(HOST), &pool, 0, 2, [0; 9], &Asked::default()).unwrap());
     started(guest.channel.next());
     // The count of a change whose record is all zeros.
     pool.write(0, &1u64.to_le_bytes()).unwrap();
@@ -984,7 +987,7 @@ fn fr48_a_guest_process_ends_when_the_kernel_side_lets_go_of_it() {
     let pool = Arc::new(Pool::create(16 * PAGE).unwrap());
     pool.commit(0, 3 * PAGE).unwrap();
     pool.write(text, &[0xEB, 0xFE]).unwrap();
-    let guest = Guest::start(Path::new(HOST), &pool, queue, 2, &Asked::default()).unwrap();
+    let guest = Guest::start(Path::new(HOST), &pool, queue, 2, [0; 9], &Asked::default()).unwrap();
     let channel = guest.channel.clone();
     started(channel.next());
     assert!(guest.changes.push(map(CODE_AT, text, Access::READ_EXECUTE)));
@@ -1021,7 +1024,7 @@ fn nfr2_the_kernel_hears_when_a_process_it_let_go_of_has_ended() {
     let start = || {
         let pool = Arc::new(Pool::create(4 * PAGE).unwrap());
         pool.commit(0, 2 * PAGE).unwrap();
-        let guest = Guest::start(Path::new(HOST), &pool, 0, 2, &Asked::default()).unwrap();
+        let guest = Guest::start(Path::new(HOST), &pool, 0, 2, [0; 9], &Asked::default()).unwrap();
         let guest = guest.counted(&ends);
         started(guest.channel.next());
         guest
@@ -1076,6 +1079,7 @@ fn fr48_a_program_that_cannot_be_started_is_an_error_not_a_wait() {
         &pool,
         0,
         2,
+        [0; 9],
         &Asked::default()
     )
     .is_err());
@@ -1093,7 +1097,7 @@ fn fr48_the_kernel_stops_a_thread_whose_code_asks_for_nothing_and_sends_it_elsew
     pool.commit(0, 3 * PAGE).unwrap();
     pool.write(text, &spins).unwrap();
     pool.write(text + (SECOND_AT - CODE_AT), &leaves).unwrap();
-    let guest = Guest::start(Path::new(HOST), &pool, queue, 2, &Asked::default()).unwrap();
+    let guest = Guest::start(Path::new(HOST), &pool, queue, 2, [0; 9], &Asked::default()).unwrap();
     let channel = guest.channel.clone();
 
     let place = started(channel.next());
@@ -1130,7 +1134,7 @@ fn nfr4_a_call_that_needs_every_register_brings_them() {
     let pool = Arc::new(Pool::create(16 * PAGE).unwrap());
     pool.commit(0, 3 * PAGE).unwrap();
     pool.write(text, &code).unwrap();
-    let guest = Guest::start(Path::new(HOST), &pool, queue, 2, &Asked::default()).unwrap();
+    let guest = Guest::start(Path::new(HOST), &pool, queue, 2, [0; 9], &Asked::default()).unwrap();
     let channel = guest.channel.clone();
 
     started(channel.next());
@@ -1172,7 +1176,7 @@ fn fr48_the_kernel_reads_and_replaces_a_threads_vector_registers() {
     let pool = Arc::new(Pool::create(16 * PAGE).unwrap());
     pool.commit(0, 3 * PAGE).unwrap();
     pool.write(text, &code).unwrap();
-    let guest = Guest::start(Path::new(HOST), &pool, queue, 2, &Asked::default()).unwrap();
+    let guest = Guest::start(Path::new(HOST), &pool, queue, 2, [0; 9], &Asked::default()).unwrap();
     let channel = guest.channel.clone();
 
     started(channel.next());
@@ -1224,7 +1228,7 @@ fn fr48_a_stop_asked_of_a_thread_that_waits_in_the_kernel_is_not_lost() {
     let pool = Arc::new(Pool::create(16 * PAGE).unwrap());
     pool.commit(0, 3 * PAGE).unwrap();
     pool.write(text, &code).unwrap();
-    let guest = Guest::start(Path::new(HOST), &pool, queue, 2, &Asked::default()).unwrap();
+    let guest = Guest::start(Path::new(HOST), &pool, queue, 2, [0; 9], &Asked::default()).unwrap();
     let channel = guest.channel.clone();
 
     let place = started(channel.next());
@@ -1263,7 +1267,7 @@ fn nfr4_an_interrupt_reaches_a_thread_that_was_handed_its_answer() {
     let pool = Arc::new(Pool::create(8 * PAGE).unwrap());
     pool.commit(0, 3 * PAGE).unwrap();
     pool.write(2 * PAGE, &code).unwrap();
-    let guest = Guest::start(Path::new(HOST), &pool, 0, 2, &Asked::default()).unwrap();
+    let guest = Guest::start(Path::new(HOST), &pool, 0, 2, [0; 9], &Asked::default()).unwrap();
     let channel = guest.channel.clone();
     let place = started(channel.next());
     assert!(guest

@@ -1,0 +1,521 @@
+//! The guest's kernel inside a compartment of an x86-64 processor: where its memory is there, and
+//! the page tables its code would run with.
+//!
+//! There is one copy of the kernel's memory. The kernel's process has it, and a compartment is
+//! given the same pieces of it, each once the kernel's code there reaches for it. The kernel's code
+//! and every pointer in its data hold the addresses the kernel's process has them at, so the
+//! compartment has it at those addresses too, in page tables that are the kernel's alone. The
+//! process's own tables have no entry for it, whatever its code tries.
+//!
+//! Which pieces a compartment has is decided by what is attached. So the tables need not follow it:
+//! they lead to all of the kernel's memory from the start, in entries of 1 GiB, and byte `x` of it
+//! is at the same place in every compartment. Only where the image is, whose code may be run and
+//! not written, and at the ends of the memory do they go down to smaller pages. That is a few pages
+//! for each compartment, however much memory the kernel has.
+//!
+//! What the kernel maps at other addresses (vmalloc) changes all the time, and is the same for all
+//! compartments. So there is one set of tables for it, which the kernel writes in its own memory
+//! ([`Maps`]): the tables of each compartment only lead there.
+
+use crate::door::{SLOT, SLOTS, SLOT_COUNT};
+use crate::x86_64::{PAGE, TABLES_END};
+use std::ops::Range;
+
+/// The kernel's memory is attached in pieces of this size, as its process has it.
+pub const PIECE: u64 = 64 << 10;
+
+/// Where the kernel's page tables sit in a compartment: behind the fixed pages.
+pub(crate) const TOP: u64 = 1 << 20;
+
+const PRESENT: u64 = 1;
+const WRITABLE: u64 = 1 << 1;
+const USER: u64 = 1 << 2;
+const ACCESSED: u64 = 1 << 5;
+const DIRTY: u64 = 1 << 6;
+const LARGE: u64 = 1 << 7;
+const NO_EXECUTE: u64 = 1 << 63;
+
+/// What one entry covers, from the top table down to the last one.
+const COVERS: [u64; 4] = [1 << 39, 1 << 30, 1 << 21, 1 << 12];
+const GIB: u64 = 1 << 30;
+
+/// The guest kernel's memory, as its process has it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Kernel {
+    /// The address of its first byte, and how long it is.
+    pub base: u64,
+    pub len: u64,
+    /// The kernel's code and its read-only data, counted from the first byte. The code is never
+    /// written, the data neither written nor run, and nothing else is run.
+    pub code: Range<u64>,
+    pub constants: Range<u64>,
+    /// `None` where its code is to leave the compartment for what it mapped.
+    pub maps: Option<Maps>,
+}
+
+/// The kernel's own mappings: `count` GiB of addresses from `start` on, a whole GiB behind all of its
+/// memory or in it. From byte `tables` of its memory on there is a table for each, one after the
+/// other, whose entries are of 2 MiB.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Maps {
+    pub start: u64,
+    pub count: u64,
+    pub tables: u64,
+}
+
+impl Maps {
+    /// The address behind the last. `None` when they are no whole GiB, or nowhere.
+    fn end(&self) -> Option<u64> {
+        let end = self.count.checked_mul(GIB)?.checked_add(self.start)?;
+        (self.start % GIB == 0 && self.count != 0 && end <= 1 << 47).then_some(end)
+    }
+
+    /// Whether all their tables are in a memory of `len` bytes.
+    fn tables_in(&self, len: u64) -> bool {
+        let end = (self.count.checked_mul(PAGE)).and_then(|all| all.checked_add(self.tables));
+        self.tables % PAGE == 0 && end.is_some_and(|end| end <= len)
+    }
+}
+
+/// What the kernel's memory costs one compartment.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Cost {
+    /// The bytes of the kernel's memory that are attached. They are not the compartment's own.
+    pub attached: u64,
+    /// The memory of the kernel's page tables, which each compartment has for itself.
+    pub tables: u64,
+    /// How many different ranges of 2 MiB, and of 1 GiB, the attached pieces are in. The host and
+    /// its hypervisor each keep a page of their own tables for every one of them, at the least.
+    pub ranges: u64,
+    pub wide_ranges: u64,
+}
+
+/// The kernel's memory in one compartment.
+pub(crate) struct Inside {
+    kernel: Kernel,
+    /// Where its first byte is in the compartment.
+    at: u64,
+}
+
+impl Inside {
+    /// Where `kernel` goes in a compartment whose addresses end at `end`: as high as it can, so that
+    /// the process's memory grows towards it from below. `None` when the compartment has too few
+    /// addresses, and the process would have less room than the kernel, or when the memory is not
+    /// one that tables can lead to.
+    pub(crate) fn new(kernel: Kernel, end: u64) -> Option<Self> {
+        let within = |part: &Range<u64>| part.start <= part.end && part.end <= kernel.len;
+        let whole = |at: u64| at % PAGE == 0;
+        let parts = [&kernel.code, &kernel.constants];
+        let ends = kernel.base.checked_add(kernel.len)?;
+        if let Some(maps) = &kernel.maps {
+            maps.end()?;
+            if maps.start < kernel.base || !maps.tables_in(kernel.len) {
+                return None;
+            }
+        }
+        if kernel.len == 0
+            || kernel.base % PIECE != 0
+            || kernel.len % PIECE != 0
+            || ends > 1 << 47
+            || !parts
+                .iter()
+                .all(|part| within(part) && whole(part.start) && whole(part.end))
+        {
+            return None;
+        }
+        // As far into 1 GiB as its address is, so that an entry of 1 GiB leads to it.
+        let highest = end.checked_sub(kernel.len)?;
+        let at = highest.checked_sub(highest.wrapping_sub(kernel.base) % GIB)?;
+        (at >= TABLES_END + kernel.len).then_some(Inside { kernel, at })
+    }
+
+    /// Where the kernel's memory begins in the compartment.
+    pub(crate) fn at(&self) -> u64 {
+        self.at
+    }
+
+    /// Whether the kernel's memory is at `at` of the compartment.
+    pub(crate) fn has(&self, at: u64) -> bool {
+        at >= self.at && at - self.at < self.kernel.len
+    }
+
+    /// Where the `len` bytes from byte `from` of the kernel's memory are in the compartment. `None`
+    /// for what is not whole pieces of it.
+    pub(crate) fn place(&self, from: u64, len: u64) -> Option<u64> {
+        let whole = from % PIECE == 0 && len % PIECE == 0 && len != 0;
+        let there = from.checked_add(len)? <= self.kernel.len;
+        (whole && there).then(|| self.at + from)
+    }
+
+    /// Whether any of the `len` bytes from byte `from` is code or read-only data.
+    pub(crate) fn is_constant(&self, from: u64, len: u64) -> bool {
+        [&self.kernel.code, &self.kernel.constants]
+            .iter()
+            .any(|part| from < part.end && part.start < from + len)
+    }
+
+    /// The kernel's page tables, the top one first, which are at [`TOP`] of the compartment.
+    ///
+    /// The fixed pages are where the process's tables have them too: the way between the two is there
+    /// in both.
+    ///
+    /// The entry behind the kernel's half has a table of its own ([`Inside::own_table`]): it leads to
+    /// the fixed pages and to the threads' slots ([`crate::door`]), and further up to the end of the
+    /// process's memory ([`crate::tables::Tables::show_in`]). The last two tables lead to the slots, and
+    /// are for the process's table of the fixed pages too.
+    pub(crate) fn tables(&self) -> Vec<u8> {
+        let mut tables = vec![[0u64; 512]];
+        self.fill(&mut tables, 0, 0, 0);
+        // What is the process's there is told apart below: this entry allows ring 3 its use, so that
+        // the processor still knows such a page as the process's.
+        let own = TOP + tables.len() as u64 * PAGE;
+        tables[0][511] = own | PRESENT | WRITABLE | USER | ACCESSED;
+        let last = own + 2 * PAGE;
+        let mut fixed = [0u64; 512];
+        fixed[0] = PRESENT | ACCESSED | DIRTY | LARGE;
+        fixed[1] = (own + PAGE) | PRESENT | WRITABLE | ACCESSED;
+        tables.push(fixed);
+        let mut slots = [[0u64; 512]; 2];
+        slots[0][0] = last | PRESENT | WRITABLE | ACCESSED;
+        for page in 0..SLOT_COUNT as u64 * SLOT / PAGE {
+            let to = SLOTS + page * PAGE;
+            slots[1][page as usize] = to | PRESENT | WRITABLE | NO_EXECUTE | ACCESSED | DIRTY;
+        }
+        tables.extend(slots);
+        tables
+            .iter()
+            .flatten()
+            .flat_map(|entry| entry.to_le_bytes())
+            .collect()
+    }
+
+    /// Where the table for the last entry of the top one is, in kernel's tables of `len` bytes.
+    pub(crate) fn own_table(len: usize) -> usize {
+        len - 3 * PAGE as usize
+    }
+
+    /// The entry for the table of the fixed pages that leads to the slots, in kernel's tables of `len`
+    /// bytes.
+    pub(crate) fn slots_entry(len: usize) -> u64 {
+        (TOP + len as u64 - 2 * PAGE) | PRESENT | WRITABLE | ACCESSED
+    }
+
+    /// Writes the entries of table `table`, of level `level`, which begins at address `from`.
+    fn fill(&self, tables: &mut Vec<[u64; 512]>, table: usize, level: usize, from: u64) {
+        let covers = COVERS[level];
+        let (first, end) = (self.kernel.base, self.kernel.base + self.kernel.len);
+        let maps = self.kernel.maps;
+        let last = maps
+            .and_then(|maps| maps.end())
+            .map_or(end, |it| it.max(end));
+        for index in 0..512 {
+            let start = from + index as u64 * covers;
+            // The rest of the addresses are not the kernel's.
+            if start >= last {
+                break;
+            }
+            if start + covers <= first {
+                continue;
+            }
+            let shared = maps.filter(|maps| {
+                level == 1 && (maps.start..maps.start + maps.count * GIB).contains(&start)
+            });
+            if let Some(maps) = shared {
+                let there = self.at + maps.tables + (start - maps.start) / GIB * PAGE;
+                tables[table][index] = there | PRESENT | WRITABLE | ACCESSED;
+                continue;
+            }
+            // Between its memory and what it maps there is nothing.
+            if level > 0 && start >= end {
+                continue;
+            }
+            tables[table][index] = match self.whole(start, covers) {
+                Some(rights) if level > 0 => {
+                    let place = self.at + (start - first);
+                    let large = if level == 3 { 0 } else { LARGE };
+                    place | rights | large | PRESENT | ACCESSED | DIRTY
+                }
+                _ => {
+                    let below = tables.len();
+                    tables.push([0; 512]);
+                    self.fill(tables, below, level + 1, start);
+                    (TOP + below as u64 * PAGE) | PRESENT | WRITABLE | ACCESSED
+                }
+            };
+        }
+    }
+
+    /// What the kernel may do with all of the `len` bytes at address `start`, as an entry says it.
+    /// `None` when it may not do the same with each, or when not all are its memory.
+    fn whole(&self, start: u64, len: u64) -> Option<u64> {
+        let from = start.checked_sub(self.kernel.base)?;
+        let to = from + len;
+        if to > self.kernel.len {
+            return None;
+        }
+        for (part, rights) in [(&self.kernel.code, 0), (&self.kernel.constants, NO_EXECUTE)] {
+            if part.start <= from && to <= part.end {
+                return Some(rights);
+            }
+            if from < part.end && part.start < to {
+                return None;
+            }
+        }
+        Some(WRITABLE | NO_EXECUTE)
+    }
+
+    /// What it costs to have the pieces attached that are at `pieces` of the compartment, each with
+    /// its length, in order.
+    pub(crate) fn cost(&self, pieces: impl Iterator<Item = (u64, u64)>) -> Cost {
+        let mut cost = Cost {
+            tables: self.tables().len() as u64,
+            ..Cost::default()
+        };
+        // Up to which range each kind is counted.
+        let (mut counted, mut counted_wide) = (0, 0);
+        for (at, len) in pieces {
+            cost.attached += len;
+            for (covers, counted, ranges) in [
+                (COVERS[2], &mut counted, &mut cost.ranges),
+                (COVERS[1], &mut counted_wide, &mut cost.wide_ranges),
+            ] {
+                let first = (at / covers).max(*counted);
+                let end = (at + len).div_ceil(covers);
+                *ranges += end.saturating_sub(first);
+                *counted = end;
+            }
+        }
+        cost
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MIB: u64 = 1 << 20;
+    const END: u64 = 1 << 39;
+
+    fn kernel() -> Kernel {
+        Kernel {
+            // Neither at a multiple of 1 GiB nor of 2 MiB.
+            base: 0x1_2345_0000,
+            len: 8 * GIB,
+            code: 0..20 * MIB,
+            constants: 20 * MIB..27 * MIB + PIECE,
+            maps: None,
+        }
+    }
+
+    /// Where the processor gets to from `address` by `tables`, and what the entry allows.
+    fn walk(tables: &[u8], address: u64) -> Option<(u64, u64)> {
+        let mut table = TOP;
+        for (level, covers) in COVERS.into_iter().enumerate() {
+            let at = (table - TOP + address / covers % 512 * 8) as usize;
+            let entry = u64::from_le_bytes(tables[at..at + 8].try_into().unwrap());
+            if entry & PRESENT == 0 {
+                return None;
+            }
+            let leads_to = entry & 0x000F_FFFF_FFFF_F000;
+            if level == 3 || entry & LARGE != 0 {
+                // An entry of a large page is refused unless what it leads to is as aligned.
+                assert_eq!(leads_to % covers, 0);
+                // The last is the bit that lets ring 3 use it.
+                let rights = entry & (WRITABLE | NO_EXECUTE | 1 << 2);
+                return Some((leads_to + address % covers, rights));
+            }
+            table = leads_to;
+        }
+        unreachable!("the last level leads to a page");
+    }
+
+    #[test]
+    fn x_fr2_the_kernels_memory_is_at_its_own_addresses_and_nothing_else_is() {
+        let kernel = kernel();
+        let inside = Inside::new(kernel.clone(), END).unwrap();
+        let tables = inside.tables();
+        for from in [
+            0,
+            PAGE,
+            20 * MIB - PAGE,
+            27 * MIB,
+            28 * MIB,
+            GIB,
+            8 * GIB - 1,
+        ] {
+            let (place, _) = walk(&tables, kernel.base + from).unwrap();
+            assert_eq!(place, inside.at() + from);
+            assert!(inside.has(place));
+        }
+        for outside in [
+            0,
+            kernel.base - 1,
+            kernel.base + kernel.len,
+            kernel.base + (1 << 39),
+        ] {
+            assert_eq!(walk(&tables, outside), None, "{outside:#x}");
+        }
+    }
+
+    #[test]
+    fn x_fr2_the_kernels_code_is_not_written_and_nothing_else_is_run() {
+        let kernel = kernel();
+        let inside = Inside::new(kernel.clone(), END).unwrap();
+        let tables = inside.tables();
+        for (from, rights) in [
+            (0, 0),
+            (kernel.code.end - PAGE, 0),
+            (kernel.constants.start, NO_EXECUTE),
+            (kernel.constants.end - PAGE, NO_EXECUTE),
+            (kernel.constants.end, WRITABLE | NO_EXECUTE),
+            (GIB, WRITABLE | NO_EXECUTE),
+            (kernel.len - PAGE, WRITABLE | NO_EXECUTE),
+        ] {
+            assert_eq!(walk(&tables, kernel.base + from).unwrap().1, rights);
+        }
+    }
+
+    #[test]
+    fn x_fr33_what_the_kernel_maps_is_found_by_the_one_set_of_tables_it_writes() {
+        // Its memory ends in the first GiB of the first.
+        for start in [12 * GIB, 16 * GIB, 600 * GIB] {
+            let maps = Maps {
+                start,
+                count: 3,
+                tables: 64 * MIB,
+            };
+            let kernel = Kernel {
+                maps: Some(maps),
+                ..kernel()
+            };
+            let inside = Inside::new(kernel.clone(), END).unwrap();
+            let tables = inside.tables();
+            let entry = |table: u64, index: u64| {
+                let at = (table - TOP + index * 8) as usize;
+                u64::from_le_bytes(tables[at..at + 8].try_into().unwrap())
+            };
+            for gib in 0..3 {
+                let address = start + gib * GIB;
+                let top = entry(TOP, address / COVERS[0]) & 0x000F_FFFF_FFFF_F000;
+                let found = entry(top, address / GIB % 512);
+                let table = inside.at() + maps.tables + gib * PAGE;
+                assert_eq!(found, table | PRESENT | WRITABLE | ACCESSED);
+                assert!(inside.has(table));
+            }
+            // Its memory before them is where it was, and nothing is behind or between.
+            let place = |at| walk(&tables, at).map(|(place, _)| place);
+            assert_eq!(place(kernel.base), Some(inside.at()));
+            assert_eq!(place(start + 3 * GIB), None);
+            if start > 12 * GIB {
+                assert_eq!(place(start - GIB), None);
+            }
+        }
+    }
+
+    /// The host's own tables for the kernel lie behind the kernel's mappings, in its memory.
+    #[test]
+    fn x_fr33_what_is_behind_the_kernels_mappings_is_found_where_it_is() {
+        let maps = Maps {
+            start: 8 * GIB,
+            count: 3,
+            tables: 64 * MIB,
+        };
+        let kernel = Kernel {
+            maps: Some(maps),
+            ..kernel()
+        };
+        let inside = Inside::new(kernel.clone(), END).unwrap();
+        let tables = inside.tables();
+        for address in [8 * GIB - PAGE, 11 * GIB, kernel.base + kernel.len - PAGE] {
+            let (place, _) = walk(&tables, address).unwrap();
+            assert_eq!(place, inside.at() + (address - kernel.base));
+        }
+    }
+
+    #[test]
+    fn x_fr2_mappings_that_no_table_can_lead_to_have_no_place() {
+        let place = |start, count, tables| {
+            let maps = Some(Maps {
+                start,
+                count,
+                tables,
+            });
+            Inside::new(Kernel { maps, ..kernel() }, END).is_some()
+        };
+        assert!(place(9 * GIB, 2, PAGE));
+        for (start, count, tables) in [
+            (9 * GIB + PAGE, 2, PAGE),
+            (9 * GIB, 0, PAGE),
+            (9 * GIB, u64::MAX, PAGE),
+            (9 * GIB, 2, 8),
+            (9 * GIB, 2, 8 * GIB - PAGE),
+            // Before the kernel's memory.
+            (0, 1, PAGE),
+        ] {
+            assert!(
+                !place(start, count, tables),
+                "{start:#x} {count} {tables:#x}"
+            );
+        }
+    }
+
+    #[test]
+    fn x_nfr5_the_kernels_tables_do_not_grow_with_its_memory() {
+        let sizes = [8, 64].map(|gib| {
+            let len = gib * GIB;
+            let inside = Inside::new(Kernel { len, ..kernel() }, 1 << 42).unwrap();
+            inside.tables().len()
+        });
+        assert_eq!(sizes[0], sizes[1]);
+        assert!(sizes[0] <= 48 << 10, "{sizes:?}");
+    }
+
+    #[test]
+    fn x_fr2_the_kernel_leaves_the_process_as_much_room_as_it_takes() {
+        let inside = Inside::new(kernel(), 1 << 36).unwrap();
+        assert!(inside.at() - TABLES_END >= kernel().len);
+        assert!(inside.at() + kernel().len <= 1 << 36);
+        // The process would have less than the kernel.
+        let len = 40 * GIB;
+        assert!(Inside::new(Kernel { len, ..kernel() }, 1 << 36).is_none());
+    }
+
+    #[test]
+    fn x_fr2_only_whole_pieces_of_the_kernels_memory_have_a_place() {
+        let inside = Inside::new(kernel(), END).unwrap();
+        assert_eq!(inside.place(PIECE, PIECE), Some(inside.at() + PIECE));
+        for (from, len) in [
+            (PAGE, PIECE),
+            (0, PAGE),
+            (0, 0),
+            (8 * GIB, PIECE),
+            (u64::MAX - PIECE + 1, PIECE),
+        ] {
+            assert_eq!(inside.place(from, len), None, "{from:#x} {len:#x}");
+        }
+        assert!(inside.is_constant(27 * MIB, PIECE));
+        assert!(!inside.is_constant(27 * MIB + PIECE, PIECE));
+    }
+
+    #[test]
+    fn x_nfr2_the_cost_counts_each_range_once() {
+        let kernel = Kernel {
+            base: 4 * GIB,
+            ..kernel()
+        };
+        let inside = Inside::new(kernel, END).unwrap();
+        let at = inside.at();
+        let pieces = [
+            (at, PIECE),
+            (at + PIECE, PIECE),
+            // Over the end of a range into the next one.
+            (at + 4 * MIB - PIECE, 2 * PIECE),
+            (at + 4 * MIB + PIECE, PIECE),
+            (at + 3 * GIB, PIECE),
+        ];
+        let cost = inside.cost(pieces.into_iter());
+        assert_eq!(cost.attached, 6 * PIECE);
+        assert_eq!(cost.tables, inside.tables().len() as u64);
+        assert_eq!((cost.ranges, cost.wide_ranges), (4, 2));
+    }
+}

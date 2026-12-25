@@ -111,6 +111,11 @@ first)
     echo "the line the kernel's first program wrote was not shown" >&2
     exit 1
   fi
+  if ! grep -q "hosted_bytes: PASSED" "$said"; then
+    echo "the kernel does not copy or clear bytes as a loop would" >&2
+    grep "hosted_bytes" "$said" >&2 || true
+    exit 1
+  fi
   if ! grep -q "init: the pages of a lost file are told as lost" "$said"; then
     echo "the program was not told that the file it had mapped was lost" >&2
     exit 1

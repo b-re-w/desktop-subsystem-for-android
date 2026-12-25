@@ -124,7 +124,7 @@ fn inside() {
     let pool = Arc::new(Pool::create(16 * PAGE).unwrap());
     pool.commit(0, 3 * PAGE).unwrap();
     pool.write(text, &code).unwrap();
-    let guest = Guest::start(Path::new(HOST), &pool, 0, 2, &Asked::default()).unwrap();
+    let guest = Guest::start(Path::new(HOST), &pool, 0, 2, [0; 9], &Asked::default()).unwrap();
     let channel = guest.channel.clone();
     assert!(matches!(channel.next(), Some(Request::Start { .. })));
     assert!(guest.changes.push(Change::Map {

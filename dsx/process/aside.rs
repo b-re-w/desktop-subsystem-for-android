@@ -50,6 +50,11 @@ impl<T> Aside<T> {
         }
     }
 
+    /// The lock if nobody has it now, for a thread that does without what is behind it otherwise.
+    pub(crate) fn free(&self) -> Option<MutexGuard<'_, T>> {
+        self.it.try_lock().ok()
+    }
+
     /// The lock, for a thread that nobody waits for. It lets everybody else go before it once: those
     /// that keep coming after that do not keep it from the lock for good.
     pub(crate) fn last(&self) -> MutexGuard<'_, T> {
@@ -108,6 +113,16 @@ mod tests {
             assert!(began.elapsed() < Duration::from_secs(20));
             std::thread::yield_now();
         }
+    }
+
+    #[test]
+    fn nfr1_who_does_without_the_lock_has_it_only_when_it_is_free() {
+        let lock = Aside::new(3);
+        assert_eq!(lock.free().map(|it| *it), Some(3));
+        let has = lock.first();
+        assert!(lock.free().is_none());
+        drop(has);
+        assert_eq!(lock.free().map(|it| *it), Some(3));
     }
 
     #[test]

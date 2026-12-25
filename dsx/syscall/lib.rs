@@ -11,6 +11,9 @@
 //!   back.
 //! - [`compartment`]: a compartment, the memory attached to it, and the threads that run in
 //!   it.
+//! - `inside`: the guest's kernel inside a compartment of an x86-64 processor: where its memory is
+//!   there, and its page tables.
+//! - `door`: the way of a thread into the kernel's code there, and back.
 //! - [`pass`]: the calls a host whose kernel is Linux carries out itself, once the guest's kernel
 //!   allowed what they use, and the filters that send every other call to the guest's kernel.
 //! - [`stop`]: the way the kernel's process asks a guest process to stop some of its threads.
@@ -44,12 +47,18 @@ pub mod compartment;
 #[path = "compartment_aarch64.rs"]
 pub mod compartment;
 pub mod counter;
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[path = "door_x86_64.rs"]
+pub mod door;
 pub mod extended;
 #[cfg(any(
     all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
     all(target_os = "macos", target_arch = "aarch64")
 ))]
 mod folded;
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[path = "inside_x86_64.rs"]
+pub mod inside;
 #[cfg(any(
     all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
     all(target_os = "macos", target_arch = "aarch64")
@@ -92,6 +101,12 @@ pub mod x86_64;
 
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub use channel::{Call, Channel, Frame, Reply, Request, DEBUG_PAIRS, KEYS};
+#[cfg(feature = "counts")]
+#[cfg(any(
+    all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
+pub use compartment::Settling;
 #[cfg(any(
     all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
     all(target_os = "macos", target_arch = "aarch64")
