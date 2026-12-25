@@ -7,9 +7,9 @@ use crate::compositor::caption::{CaptionButton, CaptionHit};
 use crate::compositor::window_hosts::FromHost;
 use crate::compositor::window_mode::SwipeStep;
 use crate::ime::ImeCursor;
-use crate::input::{ContactPhase, PointerTool, WindowInput};
+use crate::input::{ContactPhase, InputEvent, PointerTool, WindowInput};
 use crate::key_map::MapEnd;
-use crate::keys::{keycode, KeyInput};
+use crate::keys::{keycode, meta, KeyInput};
 use crate::pointer_lock::RawMouse;
 use crate::window_words::PointerLook;
 use wayland_client::protocol::{
@@ -44,12 +44,19 @@ use crate::compositor::drawn_window_menu::{
     desktop_menu_point, opens_window_menu, size_edge, MoveSize,
 };
 use crate::compositor::toplevel::Toplevel;
-use crate::input::seat_keys::{self as keymap, evdev_key, guest_key};
+use crate::input::seat_keys::{
+    self as keymap, evdev_key, guest_key, HeldKeys, SeatInput, SeatLayout,
+};
 use crate::input::seat_pen::{Pen, PenTool};
 use crate::input::seat_pointer::{
     evdev_button, kept_to_corners, mouse_button, window_hit, Scroll, WindowHit,
 };
 use crate::input::xkb::Typed;
+
+/// Whether the guest types with the keyboard itself.
+fn types_itself() -> bool {
+    super::desktop_names().guest_model.types_itself
+}
 
 /// How long two clicks on the title bar may be apart to count as a double click.
 const DOUBLE_CLICK: Duration = Duration::from_millis(400);
@@ -109,12 +116,32 @@ pub struct SeatState {
     arrow: Option<(WlSurface, ShmBuffer)>,
     /// A key whose press opened the window menu, so its release goes nowhere.
     swallow_release: Option<u32>,
+    /// The keys down in a guest that types with the keyboard itself.
+    held_keys: HeldKeys,
+    /// The layout of the keyboard's in use, and what the guest was last told it types.
+    group: u32,
+    layout: Option<SeatLayout>,
 }
 
 impl SeatState {
     /// Forgets the cursor shape set last, so the next motion sets one again.
     pub(crate) fn reset_shape(&mut self) {
         self.look = None;
+    }
+
+    /// The task's window is gone, and what the user was doing in it with it.
+    pub(crate) fn window_gone(&mut self, task_id: i32) {
+        if self.keyboard_focus == Some(task_id) {
+            self.keyboard_focus = None;
+            self.held_keys = HeldKeys::default();
+        }
+        if self.pointer_focus == Some(task_id) {
+            self.pointer_focus = None;
+        }
+        if self.pen.task == Some(task_id) {
+            self.pen.task = None;
+        }
+        self.touches.retain(|_, (task, _)| *task != task_id);
     }
 
     pub(crate) fn look(&self) -> Option<&PointerLook> {
@@ -162,6 +189,9 @@ impl Default for SeatState {
             key_clock: (0, Instant::now()),
             arrow: None,
             swallow_release: None,
+            held_keys: HeldKeys::default(),
+            group: 0,
+            layout: None,
         }
     }
 }
@@ -644,6 +674,9 @@ impl State {
         if self.menu.is_some() {
             if down {
                 self.menu_key(serial, code);
+            } else if types_itself() {
+                // One the app has down comes up all the same.
+                self.key_at(code, false);
             }
             return;
         }
@@ -656,6 +689,11 @@ impl State {
                 self.disarm();
                 self.seat_state.reset_shape();
             }
+        }
+        if types_itself() {
+            // Every key is the app's, by its place; the guest repeats it as the layout says.
+            self.key_at(code, down);
+            return;
         }
         if code == evdev_key::F11 && down {
             self.toggle_fullscreen(task_id);
@@ -716,6 +754,47 @@ impl State {
         if down && crate::keys::meta::of_modifier(key_code) == 0 {
             self.start_repeat(code, Repeating::Key(key_code));
         }
+    }
+
+    /// Tells a guest that types with the keyboard itself that the key at `code` went down or came
+    /// up in the window that has the keyboard, once for each.
+    fn key_at(&mut self, code: u32, down: bool) {
+        let Some(task_id) = self.seat_state.keyboard_focus else {
+            return;
+        };
+        if self.seat_state.held_keys.follow(code, down) {
+            self.input(InputEvent::Seat(SeatInput::Key {
+                task_id,
+                code,
+                down,
+                caps_lock: self.seat_state.locks & meta::CAPS_LOCK_ON != 0,
+                num_lock: self.seat_state.locks & meta::NUM_LOCK_ON != 0,
+            }));
+        }
+    }
+
+    /// Tells a guest that types with the keyboard itself what the user's layout types, when that
+    /// is news.
+    fn layout_changed(&mut self) {
+        if !types_itself() {
+            return;
+        }
+        let Some(xkb) = &self.xkb else { return };
+        let layout = SeatLayout {
+            keys: xkb.layout_keys(self.seat_state.group),
+            repeat_delay_ms: self.seat_state.repeat_delay.max(0) as u32,
+            repeat_rate: self.seat_state.repeat_rate.max(0) as u32,
+        };
+        if layout.keys.is_empty() || self.seat_state.layout.as_ref() == Some(&layout) {
+            return;
+        }
+        self.seat_state.layout = Some(layout.clone());
+        // The keyboard is the user's, and of no one window.
+        let task_id = self.seat_state.keyboard_focus.unwrap_or(0);
+        (self.events).send(Event::Input(InputEvent::Seat(SeatInput::Layout {
+            task_id,
+            layout,
+        })));
     }
 
     fn send_key(&mut self, task_id: i32, key_code: u32, down: bool, time_ms: u32) {
@@ -864,6 +943,9 @@ impl State {
 
     fn keyboard_left(&mut self) {
         self.seat_state.repeat = None;
+        for code in self.seat_state.held_keys.clone().let_go() {
+            self.key_at(code, false);
+        }
         let Some(task_id) = self.seat_state.keyboard_focus.take() else {
             return;
         };
@@ -1341,14 +1423,27 @@ impl Dispatch<WlKeyboard, ()> for State {
                 if let Some(xkb) = state.xkb.as_mut() {
                     xkb.set_keymap(fd, size);
                 }
+                state.layout_changed();
             }
             wl_keyboard::Event::Enter {
-                serial, surface, ..
+                serial,
+                surface,
+                keys,
             } => {
                 state.serial = serial;
                 state.seat_state.keyboard_focus = task_of(&surface);
                 state.widget_keyboard_enter(&surface);
                 state.data_focus_changed();
+                if types_itself() {
+                    // What is held already was typed elsewhere, all but the keys that change
+                    // what the next one means.
+                    let held = keys.chunks_exact(4).filter_map(|key| key.try_into().ok());
+                    for code in held.map(u32::from_ne_bytes) {
+                        if guest_key(code).is_some_and(|key| meta::of_modifier(key) != 0) {
+                            state.key_at(code, true);
+                        }
+                    }
+                }
             }
             wl_keyboard::Event::Leave { .. } => {
                 state.widget_keyboard_leave();
@@ -1378,10 +1473,14 @@ impl Dispatch<WlKeyboard, ()> for State {
                     None => (keymap::XKB_LOCK_MASK, keymap::XKB_MOD2_MASK),
                 };
                 state.seat_state.locks = keymap::locks(mods_locked, caps, num);
+                if std::mem::replace(&mut state.seat_state.group, group) != group {
+                    state.layout_changed();
+                }
             }
             wl_keyboard::Event::RepeatInfo { rate, delay } => {
                 state.seat_state.repeat_rate = rate;
                 state.seat_state.repeat_delay = delay;
+                state.layout_changed();
             }
             _ => {}
         }

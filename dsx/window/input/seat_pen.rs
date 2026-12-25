@@ -102,7 +102,8 @@ impl Pen {
                 PointerTool::Pen
             },
             position: self.position,
-            pressure: self.pressure,
+            // Some pens measure a pressure though they only hover.
+            pressure: self.pressure.filter(|_| self.down || was_down),
             buttons: self.buttons,
             tilt: self.tilt,
             down: self.down,
@@ -133,6 +134,40 @@ mod tests {
             pen.left = true;
             assert_eq!(pen.frame().tool, is);
         }
+    }
+
+    #[test]
+    fn lfr5_a_pen_goes_with_its_pressure_only_while_it_touches() {
+        use crate::input::{PointerAction, PointerMapper, WindowGeometry, WindowInput};
+        let mut mapper = PointerMapper::new(7);
+        let geometry = WindowGeometry {
+            client: (100, 100),
+            task: (100, 100),
+            scale: (1, 1),
+        };
+        let mut sent = |frame: PenFrame| {
+            let input = WindowInput::Contact {
+                tool: frame.tool,
+                pointer_id: 0,
+                phase: frame.phase,
+                position: (1.0, 2.0),
+                pressure: frame.pressure,
+                buttons: frame.buttons,
+                tilt: frame.tilt,
+            };
+            mapper.handle(input, geometry).events[0]
+        };
+        let mut pen = Pen::default();
+        pen.pressed_with(32768);
+        pen.tilt = (10.0, -20.0);
+        let hovers = sent(pen.frame());
+        assert_eq!(hovers.action, PointerAction::HoverMove);
+        assert_eq!(hovers.pressure, 0.0);
+        pen.down = true;
+        let touches = sent(pen.frame());
+        assert_eq!(touches.action, PointerAction::Down);
+        assert!((touches.pressure - 0.5).abs() < 0.01);
+        assert_eq!((touches.tilt_x, touches.tilt_y), (10.0, -20.0));
     }
 
     #[test]

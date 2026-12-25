@@ -207,6 +207,12 @@ impl Dispatch<ZwpRelativePointerV1, i32> for State {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
+        // A desktop app hears the mouse only while the pointer it holds is on its window.
+        if super::desktop_names().guest_model.follows_windows
+            && state.seat_state.pointer_focus != Some(*task_id)
+        {
+            return;
+        }
         if let Some(report) = captured_motion(&event) {
             state.locked_raw(*task_id, report);
         }

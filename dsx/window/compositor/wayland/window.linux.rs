@@ -634,12 +634,7 @@ impl State {
         }
         // A dialog of the system that went gives its owner's input back.
         self.block_owners();
-        if self.seat_state.keyboard_focus == Some(task_id) {
-            self.seat_state.keyboard_focus = None;
-        }
-        if self.seat_state.pointer_focus == Some(task_id) {
-            self.seat_state.pointer_focus = None;
-        }
+        self.seat_state.window_gone(task_id);
     }
 
     /// Shows a frame of the task in its window.
