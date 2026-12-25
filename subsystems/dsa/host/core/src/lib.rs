@@ -215,6 +215,9 @@ pub const APP_MODEL: dsx_window::guest_model::AppModel = dsx_window::guest_model
 /// and what it says of its apps.
 pub const GUEST_MODEL: dsx_window::guest_model::GuestModel = dsx_window::guest_model::GuestModel {
     name: IDENTITY.guest,
+    // As a window's title shows it, with the trademark sign.
+    product: "Desktop Subsystem for Android\u{2122}",
+    system_app: compositor::window_hosts::SYSTEM_PACKAGE,
     display: DISPLAY_MODEL,
     apps: APP_MODEL,
 };

@@ -177,6 +177,8 @@ pub enum WindowChange {
     /// app moves the overlay. The window host places the window from it
     /// ([`super::overlay_windows`]). `owner_task_id` is the task whose window owns the overlay's
     /// window, for a dialog of the system about that task; 0 for any other overlay.
+    /// `system_dialog` says the overlay is a dialog of the system, about a task or none, whose
+    /// window others may cover ([`super::overlay_windows::stays_on_top`]).
     Overlay {
         task_id: i32,
         left: i32,
@@ -185,6 +187,7 @@ pub enum WindowChange {
         focusable: bool,
         touchable: bool,
         owner_task_id: i32,
+        system_dialog: bool,
     },
 }
 
@@ -315,6 +318,20 @@ impl<A: HostedApp> Overlay<A> {
         to_window_size(window_size(&self.task.bounds), self.scale())
     }
 
+    /// The name of the overlay's window. A dialog of the system without a name of its own goes
+    /// by the product's, never by a package's, since its window may be in the taskbar.
+    fn title(&self) -> String {
+        let system_dialog = self
+            .task
+            .overlay
+            .is_some_and(|overlay| overlay.system_dialog);
+        if system_dialog && self.task.label.trim().is_empty() {
+            A::guest().product.to_string()
+        } else {
+            window_title(&self.task)
+        }
+    }
+
     /// The change that tells the window where the overlay is and what it takes.
     fn place(&self) -> WindowChange {
         let overlay = self.task.overlay.unwrap_or_default();
@@ -326,6 +343,7 @@ impl<A: HostedApp> Overlay<A> {
             focusable: overlay.focusable,
             touchable: overlay.touchable,
             owner_task_id: overlay.owner_task_id,
+            system_dialog: overlay.system_dialog,
         }
     }
 
@@ -357,7 +375,7 @@ impl<A: HostedApp> Overlay<A> {
             WindowChange::Open {
                 task_id: self.task.task_id,
                 package_name: self.task.package_name.clone(),
-                title: window_title(&self.task),
+                title: self.title(),
                 width,
                 height,
                 // An overlay never opens active: it takes the focus only by the user's click.
@@ -859,8 +877,8 @@ impl<A: HostedApp, P> TaskWindows<A, P> {
             (None, true) => now.open_changes(),
             (Some(previous), true) => {
                 let mut changes = Vec::new();
-                let title = window_title(task);
-                if window_title(&previous.task) != title {
+                let title = now.title();
+                if previous.title() != title {
                     changes.push(WindowChange::Retitle { task_id, title });
                 }
                 if previous.window_size() != now.window_size()

@@ -85,7 +85,26 @@ pub const DSA_APP_WINDOW_LOOKS: dsx_window::app_window::AppWindowLooks =
         window: &crate::compositor::present::DSA_WINDOW_LOOKS,
         tree: &crate::ui_automation::DSA_TREE_LOOKS,
         icons: DSA_PROGRAM_ICONS,
+        guest: &dsa_host_core::GUEST_MODEL,
+        product_icon,
+        dialog_item: SYSTEM_DIALOG_ITEM,
     };
+
+/// The AppUserModelID of the taskbar button a dialog of the system about no app stands on. It
+/// ends in one word, which no app's package is.
+pub const SYSTEM_DIALOG_ITEM: &str = "Thisisthepy.DSA.SystemDialog";
+
+/// DSA's own icon as a PNG image, its largest. An app's copy of this program carries the app's
+/// icon in its resources and not DSA's.
+pub fn product_icon() -> Option<Vec<u8>> {
+    let icon = include_bytes!("../../installer/setup-ui/assets/logo.ico");
+    dsa_exe_resources::parse_ico(icon)
+        .ok()?
+        .into_iter()
+        // The 256 pixel image is the one an icon file keeps as a PNG, its width written as 0.
+        .find(|image| image.width == 0)
+        .map(|image| image.data)
+}
 
 /// Which app a window host shows: the one `--package` names, else the one whose program it is,
 /// else, as in the programs of earlier releases, the package its folder is named after
