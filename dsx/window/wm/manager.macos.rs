@@ -5,7 +5,7 @@
 //! through [`ManagerSide`]. [`run_loop`] runs the manager until the window manager stops.
 
 use std::collections::{BTreeSet, HashMap};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::Arc;
 use std::thread;
 use std::time::Instant;
