@@ -78,6 +78,11 @@ static inline void hosted_small_ended(struct mm_struct *mm)
 unsigned long hosted_small_passes(void);
 void hosted_report_round_now(void);
 void hosted_small_test(void);
+/*
+ * Has the host refuse every small free block in the 2 MiB at `block` from here on, or none more for
+ * NULL. How many it refused since the last call.
+ */
+unsigned long hosted_small_test_refuse(struct page *block);
 
 /*
  * Has the free blocks that wait to be given back go to the host now (mm/report.c). False when none
