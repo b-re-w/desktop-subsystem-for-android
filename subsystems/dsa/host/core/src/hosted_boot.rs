@@ -106,7 +106,8 @@ const NO_CGROUP_PRESSURE: &str = "cgroup_disable=pressure";
 ///   two. How many may be there goes by the size that is given here, and is 131072, twice as many
 ///   as a computer of 2 GiB has room for.
 /// - `hosted_let_go=names`: each time the screen goes off with no window left, the kernel drops
-///   the names and inodes of files that nobody holds and nothing used since the last time.
+///   the names and inodes of files that nobody holds and nothing used since the last time, and
+///   the blocks of its disks that say where files are.
 const MEMORY_WORDS: [&str; 4] = [
     "slab_min_objects=1",
     "loop.hw_queue_depth=32",

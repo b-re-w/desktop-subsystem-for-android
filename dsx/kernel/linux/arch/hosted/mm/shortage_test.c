@@ -19,9 +19,16 @@
  * A guest that was started to let go of names alone drops the name and the inode of a file that was
  * looked at once, keeps those of one that was looked at again until the next word, and keeps every
  * page of a file. One that was not started so keeps them all.
+ *
+ * nfr1_a_guest_nobody_looks_at_drops_the_blocks_of_disks_nothing_used_since
+ *
+ * The same guest lets go of the blocks that a file system read of its disk: those that were used stay
+ * until the next word, and go when nothing used them since. One that somebody holds stays, and so
+ * does one that was changed.
  */
 
 #include <linux/anon_inodes.h>
+#include <linux/blkdev.h>
 #include <linux/dcache.h>
 #include <linux/err.h>
 #include <linux/file.h>
@@ -32,6 +39,7 @@
 #include <linux/namei.h>
 #include <linux/pagemap.h>
 #include <linux/sizes.h>
+#include <linux/slab.h>
 #include <linux/stringhash.h>
 #include <linux/swap.h>
 
@@ -257,6 +265,48 @@ out:
 	hosted_let_go_test_files(files);
 }
 
+/* `mapping` is the cache of the disk that a mounted file system says it is on. */
+static void __init blocks_test(struct address_space *mapping)
+{
+	bool files = hosted_let_go_test_files(false), names = hosted_let_go_test_names(true);
+	struct block_device *disk = kzalloc(sizeof(*disk), GFP_KERNEL);
+	struct file_system_type *type = get_fs_type("sysfs");
+	unsigned long used = 0, left = 0;
+	struct block_device *had = NULL;
+	struct folio *held = NULL;
+	bool changed = false;
+	struct vfsmount *mount;
+
+	mount = type ? kern_mount(type) : ERR_PTR(-ENODEV);
+	if (IS_ERR(mount) || !disk)
+		goto out;
+	disk->bd_mapping = mapping;
+	had = mount->mnt_sb->s_bdev;
+	mount->mnt_sb->s_bdev = disk;
+
+	read_one(mapping, CHANGED);
+	use(mapping, USED);
+	nobody_looks(mapping);
+	used = there(mapping, 0, USED);
+	held = filemap_get_folio(mapping, USED - 1);
+	left = nobody_looks(mapping);
+	changed = there(mapping, CHANGED, 1);
+	mount->mnt_sb->s_bdev = had;
+out:
+	pr_info("hosted_let_go_blocks: %s: of %lu pages of a disk's blocks that were used %lu stayed as the host said that nobody looks, and %lu pages at the next word, the changed one %s\n",
+		!IS_ERR_OR_NULL(held) && used == USED && left == 2 && changed ? "PASSED" : "FAILED",
+		USED, used, left, changed ? "too" : "not");
+	if (!IS_ERR_OR_NULL(held))
+		folio_put(held);
+	if (!IS_ERR(mount))
+		kern_unmount(mount);
+	if (type)
+		put_filesystem(type);
+	kfree(disk);
+	hosted_let_go_test_names(names);
+	hosted_let_go_test_files(files);
+}
+
 static int __init shortage_test(void)
 {
 	unsigned long passes, once, again, had, changed, told, read = 0;
@@ -305,6 +355,7 @@ static int __init shortage_test(void)
 
 	let_go_test(mapping);
 	names_test(mapping);
+	blocks_test(mapping);
 	iput(inode);
 	return 0;
 }
