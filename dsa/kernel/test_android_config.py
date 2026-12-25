@@ -352,6 +352,14 @@ class AndroidKernelConfigTests(unittest.TestCase):
         # nodes would keep lists for each of them in every slab cache.
         self.assertNotRegex((HOSTED_ARCH / "Kconfig").read_text(), r"(?m)^\s*(config|select) \w*NUMA\b")
 
+    def test_nfr1_a_disk_the_guest_may_not_write_is_read_only_to_the_kernel_and_to_the_host(self):
+        # The system's disk and the add-ons' are files the user's other programs may hold too. A
+        # write fails in the guest, and the host's file is not even opened to be written.
+        disk = (HOSTED_ARCH / "fs" / "disk.c").read_text(encoding="utf-8").replace("\r\n", "\n")
+        self.assertIn("writable ? HOSTED_READ | HOSTED_WRITE | HOSTED_DIRECT : HOSTED_READ,", disk)
+        self.assertLess(disk.index("set_disk_ro(gendisk, !writable);"), disk.index("device_add_disk("))
+        self.assertIn('__setup("hosted_disk_writable=", writable_ask);', disk)
+
     def test_fr27_the_kernel_uses_4k_pages_on_every_processor(self):
         # Android's programs and apps for arm64 are built for them as those for x86_64 are. No
         # other size is offered, so none can be chosen.
