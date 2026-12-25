@@ -52,8 +52,28 @@ impl Container {
         self.0.admit(folder, host::Right::Read)
     }
 
+    /// Lets the kernel's process, the one that [`Container::start`] starts inside, read what is in
+    /// `folder` and below it. The guest processes have no use for it, and on Windows, where they
+    /// can be told from the kernel's process, it stays closed to them.
+    pub fn admit_kernel(&self, folder: &Path) -> Result<()> {
+        #[cfg(windows)]
+        let right = host::Right::ReadAlone;
+        #[cfg(not(windows))]
+        let right = host::Right::Read;
+        self.0.admit(folder, right)
+    }
+
+    /// What the host calls the kernel's process of the container it calls `identity`
+    /// ([`Container::identity`]), where it says who may reach something that is closed to the
+    /// guest processes.
+    #[cfg(windows)]
+    pub fn kernel_of(identity: &str) -> Result<String> {
+        host::guests::kernel_of(identity)
+    }
+
     /// Lets programs inside also make, write and remove what is below `folder`, but not remove
-    /// the folder itself.
+    /// the folder itself. On Windows that is for the kernel's process alone, as with
+    /// [`Container::admit_kernel`].
     pub fn admit_writing(&self, folder: &Path) -> Result<()> {
         self.0.admit(folder, host::Right::Write)
     }
@@ -74,7 +94,8 @@ impl Container {
         self.0.admit_connecting(place)
     }
 
-    /// Takes back what [`Container::admit`] or [`Container::admit_writing`] gave for `folder`.
+    /// Takes back what [`Container::admit`], [`Container::admit_kernel`] or
+    /// [`Container::admit_writing`] gave for `folder`.
     pub fn dismiss(&self, folder: &Path) -> Result<()> {
         self.0.admit(folder, host::Right::None)
     }

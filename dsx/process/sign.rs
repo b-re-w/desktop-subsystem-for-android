@@ -33,7 +33,7 @@ impl Signing {
             let _ = dsx_proxy::sign::serve(pipe, &dsx_proxy::sign::User);
         });
         Ok(Self {
-            _beside: Beside::start(container, SERVICE, STACK, serve)?,
+            _beside: Beside::start(container, SERVICE, false, STACK, serve)?,
         })
     }
 }

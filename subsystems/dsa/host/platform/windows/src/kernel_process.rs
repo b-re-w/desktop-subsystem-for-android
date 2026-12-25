@@ -230,23 +230,31 @@ impl Admitted {
     /// Lets the container read the folder while this is kept: one of few files, as each is
     /// written to now and once more then.
     fn admit(&mut self, folder: &Path) -> Result<(), String> {
-        self.let_in(folder, false)?;
+        self.let_in(folder, Container::admit)?;
         self.folders.push(folder.to_path_buf());
         Ok(())
     }
 
-    /// Lets the container write in the folder of the user's disk, for good: where it is let in
-    /// already, nothing is written.
-    fn admit_for_good(&self, folder: &Path) -> Result<(), String> {
-        self.let_in(folder, true)
+    /// As [`Admitted::admit`], for the kernel's process and not for Android's.
+    fn admit_kernel(&mut self, folder: &Path) -> Result<(), String> {
+        self.let_in(folder, Container::admit_kernel)?;
+        self.folders.push(folder.to_path_buf());
+        Ok(())
     }
 
-    fn let_in(&self, folder: &Path, writing: bool) -> Result<(), String> {
-        match writing {
-            true => self.container.admit_writing(folder),
-            false => self.container.admit(folder),
-        }
-        .map_err(|why| format!("Android could not be let into {}: {why}", folder.display()))
+    /// Lets the kernel's process write in the folder of the user's disk, for good: where it is let
+    /// in already, nothing is written.
+    fn admit_for_good(&self, folder: &Path) -> Result<(), String> {
+        self.let_in(folder, Container::admit_writing)
+    }
+
+    fn let_in(
+        &self,
+        folder: &Path,
+        admit: fn(&Container, &Path) -> io::Result<()>,
+    ) -> Result<(), String> {
+        admit(&self.container, folder)
+            .map_err(|why| format!("Android could not be let into {}: {why}", folder.display()))
     }
 }
 
@@ -562,25 +570,26 @@ impl KernelLauncher {
         );
 
         let mut admitted = Admitted::open(&kernel_container(&self.user), &self.user)?;
-        // Each folder once: what is let in is taken back as often.
-        let mut programs: Vec<&Path> = [
-            self.program.parent(),
-            self.guest_program.parent(),
-            vm.kernel.parent(),
-        ]
-        .into_iter()
-        .flatten()
-        .collect();
+        // Each folder once: what is let in is taken back as often. Android's processes start from
+        // one of them, and the others are the kernel's process's alone.
+        let theirs = self.guest_program.parent();
+        let mut programs: Vec<&Path> = [self.program.parent(), theirs, vm.kernel.parent()]
+            .into_iter()
+            .flatten()
+            .collect();
         programs.sort();
         programs.dedup();
         for folder in programs {
-            admitted.admit(folder)?;
+            match Some(folder) == theirs {
+                true => admitted.admit(folder)?,
+                false => admitted.admit_kernel(folder)?,
+            }
         }
-        admitted.admit(&boot.folder)?;
+        admitted.admit_kernel(&boot.folder)?;
         for folder in &folders {
             match folder.writable {
                 true => admitted.admit_for_good(&folder.path)?,
-                false => admitted.admit(&folder.path)?,
+                false => admitted.admit_kernel(&folder.path)?,
             }
         }
         // A proxy that asks who the user is hears it from here, with the user's rights: the

@@ -17,6 +17,7 @@ use dsa_transport::stream::{FramedConnection, RawStreamConnection, StreamSocket}
 use dsa_transport::{Closer, Connection, Connector, Listener, TransportError};
 
 use dsx_files::folder::Passing;
+use dsx_process::contain::Container;
 
 use crate::stop_event::{StopEvent, Woken};
 pub use dsx_base::user::current_user_sid;
@@ -823,10 +824,17 @@ impl LinkListener {
     ) -> Result<LinkListener, TransportError> {
         let mut who = format!("O:{own}D:P(A;;GA;;;{own})");
         // Of a program in a container Windows asks both: that its user may, and that its
-        // container may. So this lets in no other user.
+        // container may. So this lets in no other user. The container's kernel alone is let in, and
+        // the processes of its guest are not.
+        let kernel = (inside.map(|inside| Container::kernel_of(inside.container)))
+            .transpose()
+            .map_err(|why| TransportError::Io {
+                kind: why.kind(),
+                message: format!("the container's kernel has no name to let in: {why}"),
+            })?;
         let others = (Some(user).filter(|user| *user != own))
             .into_iter()
-            .chain(inside.map(|inside| inside.container));
+            .chain(kernel.as_deref());
         for other in others {
             who.push_str(&format!("(A;;{USE_PIPE:#x};;;{other})"));
         }

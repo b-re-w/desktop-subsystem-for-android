@@ -66,7 +66,7 @@ impl Listeners {
             let _ = serve(pipe);
         });
         Ok(Self {
-            _beside: Beside::start(container, SERVICE, STACK, serve)?,
+            _beside: Beside::start(container, SERVICE, true, STACK, serve)?,
         })
     }
 }

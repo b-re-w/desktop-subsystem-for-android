@@ -7,6 +7,7 @@
 //! something at the same time. Windows then need not go through all of this process's handles
 //! either, and a kernel's process has many.
 
+use crate::contain::host::guests::token;
 use crate::limits;
 use std::ffi::OsStr;
 use std::fs::File;
@@ -19,6 +20,7 @@ use std::os::windows::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
 use std::ptr::{null, null_mut};
+use std::sync::atomic::{AtomicBool, Ordering};
 use windows_sys::Win32::Foundation::{
     DuplicateHandle, DUPLICATE_SAME_ACCESS, ERROR_ACCESS_DENIED, HANDLE, INVALID_HANDLE_VALUE,
     WAIT_OBJECT_0, WAIT_TIMEOUT,
@@ -26,9 +28,9 @@ use windows_sys::Win32::Foundation::{
 use windows_sys::Win32::System::Console::{GetStdHandle, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE};
 use windows_sys::Win32::System::Pipes::CreatePipe;
 use windows_sys::Win32::System::Threading::{
-    CreateProcessW, DeleteProcThreadAttributeList, GetCurrentProcess, GetExitCodeProcess,
-    InitializeProcThreadAttributeList, TerminateProcess, UpdateProcThreadAttribute,
-    WaitForSingleObject, CREATE_UNICODE_ENVIRONMENT, DETACHED_PROCESS,
+    CreateProcessAsUserW, CreateProcessW, DeleteProcThreadAttributeList, GetCurrentProcess,
+    GetExitCodeProcess, InitializeProcThreadAttributeList, TerminateProcess,
+    UpdateProcThreadAttribute, WaitForSingleObject, CREATE_UNICODE_ENVIRONMENT, DETACHED_PROCESS,
     EXTENDED_STARTUPINFO_PRESENT, INFINITE, LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_INFORMATION,
     PROC_THREAD_ATTRIBUTE_HANDLE_LIST, STARTF_USESTDHANDLES, STARTUPINFOEXW,
 };
@@ -116,6 +118,9 @@ impl AsRawHandle for Child {
 /// and its errors go where this process's go, and it has this process's folder and variables, and
 /// the one that `also` names with its value.
 ///
+/// In a container it has the token this process was given for guest processes, which has less than
+/// this one's.
+///
 /// It has no console. With one, each guest process connects to the console host of the kernel's
 /// process in its start, before any of its own code runs, and that one host serves the
 /// connections of every guest process in turn. The handles it inherits need no console.
@@ -155,26 +160,67 @@ pub(crate) fn start(program: &Path, also: Option<(&str, &str)>) -> Result<(Child
         start.StartupInfo.hStdError,
     ] = given;
     start.lpAttributeList = list.at();
-    let mut made = PROCESS_INFORMATION::default();
-    // SAFETY: the path and the line end with a zero, and the line may be written to. The variables
-    // are UTF-16, as the flag says, and end with an empty one. The start information is the extended one the flag announces, and what it names outlives the call.
-    let started = unsafe {
-        CreateProcessW(
-            path.as_ptr(),
-            line.as_mut_ptr(),
-            null(),
-            null(),
-            1,
-            DETACHED_PROCESS | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT,
-            (variables.as_ref()).map_or(null(), |variables| variables.as_ptr().cast()),
-            null(),
-            &start.StartupInfo,
-            &mut made,
-        )
+    let variables = (variables.as_ref()).map_or(null(), |variables| variables.as_ptr().cast());
+    let mut run = |token: Option<HANDLE>| {
+        let mut made = PROCESS_INFORMATION::default();
+        let flags = DETACHED_PROCESS | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT;
+        let (path, line, start) = (path.as_ptr(), line.as_mut_ptr(), &start.StartupInfo);
+        // SAFETY: the path and the line end with a zero, and the line may be written to. The
+        // variables are UTF-16, as the flag says, and end with an empty one. The start
+        // information is the extended one the flag announces, and what it names outlives the
+        // call. The token is one this process was given and never closes.
+        let started = unsafe {
+            match token {
+                None => CreateProcessW(
+                    path,
+                    line,
+                    null(),
+                    null(),
+                    1,
+                    flags,
+                    variables,
+                    null(),
+                    start,
+                    &mut made,
+                ),
+                Some(token) => CreateProcessAsUserW(
+                    token,
+                    path,
+                    line,
+                    null(),
+                    null(),
+                    1,
+                    flags,
+                    variables,
+                    null(),
+                    start,
+                    &mut made,
+                ),
+            }
+        };
+        match started {
+            0 => Err(Error::last_os_error()),
+            _ => Ok(made),
+        }
     };
-    if started == 0 {
-        return Err(Error::last_os_error());
-    }
+    static REFUSED: AtomicBool = AtomicBool::new(false);
+    let made = match token().filter(|_| !REFUSED.load(Ordering::Relaxed)) {
+        None => run(None)?,
+        Some(token) => match run(Some(token)) {
+            Ok(made) => made,
+            Err(why) => {
+                // What is wrong with the program is wrong with either token, and is said.
+                let made = run(None)?;
+                if !REFUSED.swap(true, Ordering::Relaxed) {
+                    eprintln!(
+                        "Windows starts no guest process with the token made for them ({why}): \
+                         they have the kernel's process's"
+                    );
+                }
+                made
+            }
+        },
+    };
     // SAFETY: the call made both handles for this function. Nothing asks for the thread's.
     let process = unsafe {
         drop(OwnedHandle::from_raw_handle(made.hThread.cast()));
@@ -186,7 +232,7 @@ pub(crate) fn start(program: &Path, also: Option<(&str, &str)>) -> Result<(Child
 
 /// This process's variables, with `name` as `value`, as Windows takes them for a new process: each
 /// ends with a zero, in the order of their names in capitals, and an empty one is the last.
-fn with_variable(name: &str, value: &str) -> Vec<u16> {
+pub(crate) fn with_variable(name: &str, value: &str) -> Vec<u16> {
     let capitals = |name: &OsStr| name.to_string_lossy().to_uppercase();
     let mut all: Vec<_> = (std::env::vars_os())
         .filter(|(had, _)| !had.eq_ignore_ascii_case(name))

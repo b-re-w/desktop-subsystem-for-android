@@ -4,6 +4,7 @@
 //! process outside ([`Beside`]) does that thing for them, over a pipe that only the user and the
 //! programs of that one container may open.
 
+use crate::contain::host::guests::kernel_of;
 use crate::contain::Container;
 use std::ffi::c_void;
 use std::fs::File;
@@ -63,20 +64,26 @@ impl Beside {
     /// Begins `service` for the programs of `container`, with the rights of whom they run as.
     /// Each program that opens the pipe is answered on a thread of its own with `stack` bytes
     /// of stack. Two processes of one user may begin the same service for one container: each serves
-    /// the same pipe, and any of them answers for both.
+    /// the same pipe, and any of them answers for both. With `kernel_only` it is for the kernel's
+    /// process alone, and closed to the guest processes.
     pub(crate) fn start(
         container: &Container,
         service: &'static str,
+        kernel_only: bool,
         stack: usize,
         serve: Serve,
     ) -> Result<Self> {
         let user = container.user()?;
         let sid = container.sid()?;
         let name = pipe_name(service, &sid);
-        // The user and the container's programs alone; those run at low integrity, so the pipe
+        let inside = match kernel_only {
+            true => kernel_of(&sid)?,
+            false => sid,
+        };
+        // The user and those programs alone; they run at low integrity, so the pipe
         // is open to that from below.
         let rules = wide(&format!(
-            "D:P(A;;GA;;;{user})(A;;GRGW;;;{sid})S:(ML;;NW;;;LW)"
+            "D:P(A;;GA;;;{user})(A;;GRGW;;;{inside})S:(ML;;NW;;;LW)"
         ));
         let mut described: *mut c_void = null_mut();
         // SAFETY: the text ends with a zero; what is made is freed when `Described` is dropped.
