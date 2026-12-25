@@ -4707,7 +4707,7 @@ checks_37:
 outsider:
 	addr	x0, peer_path
 	bl	read_whole
-	b.mi	far_away			/* the host gave no such address */
+	b.mi	echo_elsewhere			/* the host gave no such address */
 	cmp	x25, #48
 	mov	w21, #'a'
 	b.ne	not_outside
@@ -5351,79 +5351,36 @@ outsider:
 	e_close	x22
 	e_say	datagrams_ended_line
 
-	/*
-	 * An echo request of ICMP to the host's program, as ping sends one without privileges, and
-	 * its answer. The guest lets everybody send them, as Android does.
-	 */
-	mov	w21, #0x28			/* '(' */
-	mov	x0, #AT_FDCWD
-	addr	x1, ping_groups_path
-	mov	x2, #1				/* O_WRONLY */
-	mov	x3, #0
-	call_kernel openat
-	cmp	x0, #0
-	b.mi	not_outside
-	mov	x22, x0
-	addr	x1, ping_groups
-	ldr	x2, =(ping_groups_end - ping_groups)
-	call_kernel write
-	ldr	x9, =(ping_groups_end - ping_groups)
-	cmp	x0, x9
-	b.ne	not_outside
-	e_close	x22
-	mov	w21, #0x29			/* ')' */
-	e_socket AF_INET, SOCK_DGRAM, 1		/* IPPROTO_ICMP */
-	cmp	x0, #0
-	b.mi	not_outside
-	mov	x22, x0
+	/* An echo request of ICMP to the host's program, as ping sends one, and its answer. */
+	bl	let_all_ping
 	ldr_at	w0, peer+4
 	str_at	w0, ping_to+4
-	mov	w21, #0x3d			/* '=' */
-	mov	x0, x22
-	addr	x1, echo_request
-	mov	x2, #16
-	mov	x3, #0
-	addr	x4, ping_to
-	mov	x5, #16
-	call_kernel sendto
-	cmp	x0, #16
-	b.ne	not_outside
-	mov	w21, #0x7c			/* '|' */
-	mov	w0, #1				/* POLLIN */
-	addr	x2, e_ten_seconds
-	bl	e_poll
-	cmp	x0, #1
-	b.ne	not_outside
-	mov	w21, #0x2f			/* '/' */
-	e_length 32
-	mov	x0, x22
-	addr	x1, text
-	mov	x2, #64
-	mov	x3, #0
-	addr	x4, address
-	addr	x5, address_length
-	call_kernel recvfrom
-	cmp	x0, #16
-	b.ne	not_outside
-	/* An echo reply with the request's number and bytes, from where the request went. */
-	mov	w21, #0x2c			/* ',' */
-	addr	x9, text
-	ldrh	w10, [x9]
-	cbnz	w10, not_outside
-	ldrh	w10, [x9, #6]
-	cmp	w10, #0x100
-	b.ne	not_outside
-	ldr	x10, [x9, #8]
-	addr	x11, echo_request
-	ldr	x11, [x11, #8]
-	cmp	x10, x11
-	b.ne	not_outside
-	ldr_at	w10, peer+4
-	ldr_at	w11, address+4
-	cmp	w10, w11
-	b.ne	not_outside
-	e_close	x22
+	addr	x23, ping_to
+	bl	ping
 	e_say	echoed_line
+	b	far_away
+
+	/* Without that program, to the two addresses that the host says answer: IPv4, then IPv6. */
+echo_elsewhere:
+	addr	x0, echo_path
+	bl	read_whole
+	b.mi	far_away
+	cmp	x25, #44
+	mov	w21, #0x7b			/* '{' */
+	b.ne	not_outside
+	ldr_at	w0, text+4
+	str_at	w0, ping_to+4
+	ldr_at	x0, text+24
+	str_at	x0, ping_to6+8
+	ldr_at	x0, text+32
+	str_at	x0, ping_to6+16
+	bl	let_all_ping
+	addr	x23, ping_to
+	bl	ping
+	e_say	echoed_line
+	addr	x23, ping_to6
+	bl	ping
+	e_say	echoed6_line
 
 	/* Another computer, for a host whose container keeps its programs from each other. */
 far_away:
@@ -5486,6 +5443,105 @@ e_poll:
 	mov	x3, #0
 	mov	x4, #8
 	call_kernel ppoll
+	ret
+
+/* The guest lets everybody send echo requests without privileges, as Android does. */
+let_all_ping:
+	mov	w21, #0x28			/* '(' */
+	mov	x0, #AT_FDCWD
+	addr	x1, ping_groups_path
+	mov	x2, #1				/* O_WRONLY */
+	mov	x3, #0
+	call_kernel openat
+	cmp	x0, #0
+	b.mi	not_outside
+	mov	x22, x0
+	addr	x1, ping_groups
+	ldr	x2, =(ping_groups_end - ping_groups)
+	call_kernel write
+	ldr	x9, =(ping_groups_end - ping_groups)
+	cmp	x0, x9
+	b.ne	not_outside
+	e_close	x22
+	ret
+
+/*
+ * Sends an echo request of ICMP to the address at x23, of IPv4 or of IPv6, as ping does without
+ * privileges, and has its answer.
+ */
+ping:
+	stp	x29, x30, [sp, #-16]!
+	mov	w21, #0x29			/* ')' */
+	ldrh	w0, [x23]
+	addr	x24, echo_request
+	mov	x26, #16
+	mov	x2, #1				/* IPPROTO_ICMP */
+	cmp	w0, #AF_INET
+	b.eq	1f
+	addr	x24, echo6_request
+	mov	x26, #28
+	mov	x2, #58				/* IPPROTO_ICMPV6 */
+1:	mov	x1, #SOCK_DGRAM
+	call_kernel socket
+	cmp	x0, #0
+	b.mi	not_outside
+	mov	x22, x0
+	mov	w21, #0x3d			/* '=' */
+	mov	x1, x24
+	mov	x2, #16
+	mov	x3, #0
+	mov	x4, x23
+	mov	x5, x26
+	call_kernel sendto
+	cmp	x0, #16
+	b.ne	not_outside
+	mov	w21, #0x7c			/* '|' */
+	mov	w0, #1				/* POLLIN */
+	addr	x2, e_ten_seconds
+	bl	e_poll
+	cmp	x0, #1
+	b.ne	not_outside
+	mov	w21, #0x2f			/* '/' */
+	e_length 32
+	mov	x0, x22
+	addr	x1, text
+	mov	x2, #64
+	mov	x3, #0
+	addr	x4, address
+	addr	x5, address_length
+	call_kernel recvfrom
+	cmp	x0, #16
+	b.ne	not_outside
+	/* An echo reply with the request's number and bytes, from where the request went. */
+	mov	w21, #0x2c			/* ',' */
+	addr	x9, text
+	addr	x11, address
+	ldrh	w10, [x9, #6]
+	cmp	w10, #0x100
+	b.ne	not_outside
+	ldr	x10, [x9, #8]
+	ldr	x12, [x24, #8]
+	cmp	x10, x12
+	b.ne	not_outside
+	ldrh	w10, [x9]
+	ldrh	w12, [x23]
+	cmp	w12, #AF_INET
+	b.ne	2f
+	cbnz	w10, not_outside
+	ldr	w10, [x23, #4]
+	ldr	w12, [x11, #4]
+	cmp	w10, w12
+	b.ne	not_outside
+	b	3f
+2:	cmp	w10, #129
+	b.ne	not_outside
+	ldp	x10, x12, [x23, #8]
+	ldp	x13, x14, [x11, #8]
+	cmp	x10, x13
+	ccmp	x12, x14, #0, eq
+	b.ne	not_outside
+3:	e_close	x22
+	ldp	x29, x30, [sp], #16
 	ret
 
 /*
@@ -12869,6 +12925,8 @@ peer_path:
 	.asciz	"/host/peer.addr"
 far_path:
 	.asciz	"/host/far.addr"
+echo_path:
+	.asciz	"/host/echo.addr"
 ping_groups_path:
 	.asciz	"/proc/sys/net/ipv4/ping_group_range"
 ping_groups:
@@ -12878,6 +12936,11 @@ echo_request:
 	.byte	8, 0			/* an echo request */
 	.short	0, 0			/* its sum and its identifier, which the kernel makes */
 	.byte	0, 1			/* its number */
+	.ascii	"dsx ping"
+echo6_request:
+	.byte	128, 0			/* the same of ICMPv6 */
+	.short	0, 0
+	.byte	0, 1
 	.ascii	"dsx ping"
 called:
 	.ascii	"calling\n"
@@ -13366,6 +13429,9 @@ datagrams_ended_line_end:
 echoed_line:
 	.ascii	"init: the host answered an echo request of ICMP\n"
 echoed_line_end:
+echoed6_line:
+	.ascii	"init: the host answered an echo request of ICMPv6\n"
+echoed6_line_end:
 rules_line:
 	.ascii	"init: a rule of the guest's own forbids a way, and its last rule leaves the host's\n"
 rules_line_end:
@@ -13538,6 +13604,12 @@ ping_to:
 	.short	AF_INET, 0
 	.long	0
 	.quad	0
+ping_to6:
+	.short	AF_INET6, 0
+	.long	0
+	.quad	0, 0
+	.long	0
+	.balign	8
 /* Addresses kept for documents, which no route of the guest's own leads to: port 9 of each. */
 elsewhere:
 	.short	AF_INET, 0x0900

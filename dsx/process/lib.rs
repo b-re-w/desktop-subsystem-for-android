@@ -16,6 +16,8 @@
 //! - `debug`: a guest thread's breakpoints and watchpoints, on Linux.
 //! - [`devices`]: the guest's sound, video codecs, cameras and sensors, which the kernel's
 //!   process serves through the host's own interfaces.
+//! - `echoes`: the echo requests of ICMP that a guest's programs send, sent beside the container on
+//!   a host that lets no program in one send them.
 //! - [`ended`]: whether the host ended a process, from the code it left.
 //! - [`follower`]: what the host programs that follow a guest share: the wait for the service
 //!   to be reachable again, the connection that runs both ways, and their threads.
@@ -96,6 +98,9 @@ pub(crate) mod debug;
     target_os = "macos"
 ))]
 pub mod devices;
+#[cfg(windows)]
+#[path = "echoes.mingw.rs"]
+pub mod echoes;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod ended;
 pub mod follower;

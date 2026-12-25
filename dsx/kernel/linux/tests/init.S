@@ -152,8 +152,9 @@
  * after its own, and each has a folder in /sys/class/net. It finds a connection and a socket for
  * datagrams among those the kernel tells of, and ends each as one program may another's: the
  * socket for datagrams then has no way out that it had. It sends the host's program an echo
- * request of ICMP as ping does, and the answer comes back. It also listens itself, and is told of who comes from elsewhere as of who comes from
- * within. Where the guest has a route of its own, the kernel goes by that and not by the host: one
+ * request of ICMP as ping does, and the answer comes back. Without that program it sends one of
+ * IPv4 and one of IPv6 to the two addresses that the host says answer. It also listens itself, and
+ * is told of who comes from elsewhere as of who comes from within. Where the guest has a route of its own, the kernel goes by that and not by the host: one
  * that says there is no way there is the program's answer, and one over a device gives the socket
  * the address that the route names. A rule of its own that forbids a user every way is the answer
  * too, and the last rule, for everything that no route took, leaves the way to the host. A
@@ -8061,7 +8062,7 @@ forked:
 outsider:
 	leaq	peer_path(%rip), %rdi
 	call	read_whole
-	js	far_away			/* the host gave no such address */
+	js	echo_elsewhere			/* the host gave no such address */
 	cmpq	$48, %r15
 	movb	$'a', %r15b
 	jne	not_outside
@@ -8824,92 +8825,47 @@ outsider:
 	movl	$(datagrams_ended_line_end - datagrams_ended_line), %edx
 	syscall
 
-	/*
-	 * An echo request of ICMP to the host's program, as ping sends one without privileges, and
-	 * its answer. The guest lets everybody send them, as Android does.
-	 */
-	movb	$'(', %r15b
-	movl	$2, %eax		/* open */
-	leaq	ping_groups_path(%rip), %rdi
-	movl	$1, %esi		/* O_WRONLY */
-	xorl	%edx, %edx
-	syscall
-	testq	%rax, %rax
-	js	not_outside
-	movq	%rax, %r12
-	movl	$1, %eax		/* write */
-	movq	%r12, %rdi
-	leaq	ping_groups(%rip), %rsi
-	movl	$(ping_groups_end - ping_groups), %edx
-	syscall
-	cmpq	$(ping_groups_end - ping_groups), %rax
-	jne	not_outside
-	movl	$3, %eax		/* close */
-	movq	%r12, %rdi
-	syscall
-	movb	$')', %r15b
-	movl	$41, %eax		/* socket */
-	movl	$AF_INET, %edi
-	movl	$SOCK_DGRAM, %esi
-	movl	$1, %edx		/* IPPROTO_ICMP */
-	syscall
-	testq	%rax, %rax
-	js	not_outside
-	movq	%rax, %r12
+	/* An echo request of ICMP to the host's program, as ping sends one, and its answer. */
+	call	let_all_ping
 	movl	peer + 4(%rip), %eax
 	movl	%eax, ping_to + 4(%rip)
-	movb	$'=', %r15b
-	movl	$44, %eax		/* sendto */
-	movq	%r12, %rdi
-	leaq	echo_request(%rip), %rsi
-	movl	$16, %edx
-	xorl	%r10d, %r10d
-	leaq	ping_to(%rip), %r8
-	movl	$16, %r9d
-	syscall
-	cmpq	$16, %rax
-	jne	not_outside
-	movb	$'|', %r15b
-	movl	%r12d, link_wait(%rip)
-	movw	$1, link_wait + 4(%rip)	/* POLLIN */
-	movl	$7, %eax		/* poll */
-	leaq	link_wait(%rip), %rdi
-	movl	$1, %esi
-	movl	$10000, %edx
-	syscall
-	cmpq	$1, %rax
-	jne	not_outside
-	movb	$'/', %r15b
-	movl	$32, address_length(%rip)
-	movl	$45, %eax		/* recvfrom */
-	movq	%r12, %rdi
-	leaq	text(%rip), %rsi
-	movl	$64, %edx
-	xorl	%r10d, %r10d
-	leaq	address(%rip), %r8
-	leaq	address_length(%rip), %r9
-	syscall
-	cmpq	$16, %rax
-	jne	not_outside
-	/* An echo reply with the request's number and bytes, from where the request went. */
-	movb	$',', %r15b
-	cmpw	$0, text(%rip)
-	jne	not_outside
-	cmpw	$0x0100, text + 6(%rip)
-	jne	not_outside
-	movq	echo_request + 8(%rip), %rax
-	cmpq	%rax, text + 8(%rip)
-	jne	not_outside
-	movl	peer + 4(%rip), %eax
-	cmpl	%eax, address + 4(%rip)
-	jne	not_outside
-	movl	$3, %eax		/* close */
-	movq	%r12, %rdi
-	syscall
+	leaq	ping_to(%rip), %rbx
+	call	ping
 	movl	$1, %eax		/* write */
 	movl	$1, %edi
 	leaq	echoed_line(%rip), %rsi
 	movl	$(echoed_line_end - echoed_line), %edx
+	syscall
+	jmp	far_away
+
+	/* Without that program, to the two addresses that the host says answer: IPv4, then IPv6. */
+echo_elsewhere:
+	leaq	echo_path(%rip), %rdi
+	call	read_whole
+	js	far_away
+	cmpq	$44, %r15
+	movb	$'{', %r15b
+	jne	not_outside
+	movl	text + 4(%rip), %eax
+	movl	%eax, ping_to + 4(%rip)
+	movq	text + 24(%rip), %rax
+	movq	%rax, ping_to6 + 8(%rip)
+	movq	text + 32(%rip), %rax
+	movq	%rax, ping_to6 + 16(%rip)
+	call	let_all_ping
+	leaq	ping_to(%rip), %rbx
+	call	ping
+	movl	$1, %eax		/* write */
+	movl	$1, %edi
+	leaq	echoed_line(%rip), %rsi
+	movl	$(echoed_line_end - echoed_line), %edx
+	syscall
+	leaq	ping_to6(%rip), %rbx
+	call	ping
+	movl	$1, %eax		/* write */
+	movl	$1, %edi
+	leaq	echoed6_line(%rip), %rsi
+	movl	$(echoed6_line_end - echoed6_line), %edx
 	syscall
 
 	/* Another computer, for a host whose container keeps its programs from each other. */
@@ -8978,6 +8934,111 @@ far_away:
 	syscall
 1:	movl	$7, %ebx
 	jmp	failed
+
+/* The guest lets everybody send echo requests without privileges, as Android does. */
+let_all_ping:
+	movb	$'(', %r15b
+	movl	$2, %eax		/* open */
+	leaq	ping_groups_path(%rip), %rdi
+	movl	$1, %esi		/* O_WRONLY */
+	xorl	%edx, %edx
+	syscall
+	testq	%rax, %rax
+	js	not_outside
+	movq	%rax, %r12
+	movl	$1, %eax		/* write */
+	movq	%r12, %rdi
+	leaq	ping_groups(%rip), %rsi
+	movl	$(ping_groups_end - ping_groups), %edx
+	syscall
+	cmpq	$(ping_groups_end - ping_groups), %rax
+	jne	not_outside
+	movl	$3, %eax		/* close */
+	movq	%r12, %rdi
+	syscall
+	ret
+
+/*
+ * Sends an echo request of ICMP to the address at rbx, of IPv4 or of IPv6, as ping does without
+ * privileges, and has its answer.
+ */
+ping:
+	movb	$')', %r15b
+	leaq	echo_request(%rip), %r13
+	movl	$16, %r14d
+	movl	$1, %edx		/* IPPROTO_ICMP */
+	cmpw	$AF_INET, (%rbx)
+	je	1f
+	leaq	echo6_request(%rip), %r13
+	movl	$28, %r14d
+	movl	$58, %edx		/* IPPROTO_ICMPV6 */
+1:	movl	$41, %eax		/* socket */
+	movzwl	(%rbx), %edi
+	movl	$SOCK_DGRAM, %esi
+	syscall
+	testq	%rax, %rax
+	js	not_outside
+	movq	%rax, %r12
+	movb	$'=', %r15b
+	movl	$44, %eax		/* sendto */
+	movq	%r12, %rdi
+	movq	%r13, %rsi
+	movl	$16, %edx
+	xorl	%r10d, %r10d
+	movq	%rbx, %r8
+	movl	%r14d, %r9d
+	syscall
+	cmpq	$16, %rax
+	jne	not_outside
+	movb	$'|', %r15b
+	movl	%r12d, link_wait(%rip)
+	movw	$1, link_wait + 4(%rip)	/* POLLIN */
+	movl	$7, %eax		/* poll */
+	leaq	link_wait(%rip), %rdi
+	movl	$1, %esi
+	movl	$10000, %edx
+	syscall
+	cmpq	$1, %rax
+	jne	not_outside
+	movb	$'/', %r15b
+	movl	$32, address_length(%rip)
+	movl	$45, %eax		/* recvfrom */
+	movq	%r12, %rdi
+	leaq	text(%rip), %rsi
+	movl	$64, %edx
+	xorl	%r10d, %r10d
+	leaq	address(%rip), %r8
+	leaq	address_length(%rip), %r9
+	syscall
+	cmpq	$16, %rax
+	jne	not_outside
+	/* An echo reply with the request's number and bytes, from where the request went. */
+	movb	$',', %r15b
+	cmpw	$0x0100, text + 6(%rip)
+	jne	not_outside
+	movq	8(%r13), %rax
+	cmpq	%rax, text + 8(%rip)
+	jne	not_outside
+	cmpw	$AF_INET, (%rbx)
+	jne	2f
+	cmpw	$0, text(%rip)
+	jne	not_outside
+	movl	4(%rbx), %eax
+	cmpl	%eax, address + 4(%rip)
+	jne	not_outside
+	jmp	3f
+2:	cmpw	$129, text(%rip)
+	jne	not_outside
+	movq	8(%rbx), %rax
+	cmpq	%rax, address + 8(%rip)
+	jne	not_outside
+	movq	16(%rbx), %rax
+	cmpq	%rax, address + 16(%rip)
+	jne	not_outside
+3:	movl	$3, %eax		/* close */
+	movq	%r12, %rdi
+	syscall
+	ret
 
 /*
  * Asks for this computer's addresses as a C library does: all there are, and then what the network
@@ -12671,6 +12732,8 @@ peer_path:
 	.asciz	"/host/peer.addr"
 far_path:
 	.asciz	"/host/far.addr"
+echo_path:
+	.asciz	"/host/echo.addr"
 ping_groups_path:
 	.asciz	"/proc/sys/net/ipv4/ping_group_range"
 ping_groups:
@@ -12680,6 +12743,11 @@ echo_request:
 	.byte	8, 0			/* an echo request */
 	.short	0, 0			/* its sum and its identifier, which the kernel makes */
 	.byte	0, 1			/* its number */
+	.ascii	"dsx ping"
+echo6_request:
+	.byte	128, 0			/* the same of ICMPv6 */
+	.short	0, 0
+	.byte	0, 1
 	.ascii	"dsx ping"
 called:
 	.ascii	"calling\n"
@@ -13271,6 +13339,9 @@ datagrams_ended_line_end:
 echoed_line:
 	.ascii	"init: the host answered an echo request of ICMP\n"
 echoed_line_end:
+echoed6_line:
+	.ascii	"init: the host answered an echo request of ICMPv6\n"
+echoed6_line_end:
 rules_line:
 	.ascii	"init: a rule of the guest's own forbids a way, and its last rule leaves the host's\n"
 rules_line_end:
@@ -13442,6 +13513,12 @@ ping_to:
 	.short	AF_INET, 0
 	.long	0
 	.quad	0
+ping_to6:
+	.short	AF_INET6, 0
+	.long	0
+	.quad	0, 0
+	.long	0
+	.balign	8
 /* Addresses kept for documents, which no route of the guest's own leads to: port 9 of each. */
 elsewhere:
 	.short	AF_INET, 0x0900

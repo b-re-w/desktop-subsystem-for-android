@@ -131,7 +131,8 @@ pub fn read_by_devices(_names: &Names) -> Option<&Path> {
 }
 
 /// Runs `run` while a proxy that asks who the user is hears it from here, with the user's
-/// rights, and with `localhost` while listeners for the guest's servers are made here.
+/// rights, with the echo requests of the guest's programs sent from here, and with `localhost` while
+/// listeners for the guest's servers are made here.
 pub fn while_inside(
     container: &Container,
     localhost: bool,
@@ -141,6 +142,7 @@ pub fn while_inside(
     let _listeners = localhost
         .then(|| crate::localhost::Listeners::start(container))
         .transpose()?;
+    let _echoes = crate::echoes::Echoes::start(container)?;
     run()
 }
 

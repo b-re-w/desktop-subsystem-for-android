@@ -949,6 +949,25 @@ jobs:
           bash ../.github/scripts/kernel/clean-end.sh ../.scratch/kernel-core/out-arm64 "$RUNNER_TEMP/end" ../.github/scripts/kernel/timed.sh 120 target/debug/dsx-process-kernel.exe
           # And what mounts of an ext4 take, as Android has some sixty.
           bash ../.github/scripts/kernel/mounts.sh ../.scratch/kernel-core/out-arm64 "$RUNNER_TEMP/mounts" ../.github/scripts/kernel/timed.sh 120 target/debug/dsx-process-kernel.exe
+          # Again, with the kernel's process and the guest processes in the host's container, as
+          # on x86-64 below. The program of the host tells the kernel in this container that it
+          # listens again.
+          export KERNEL_CONTAINER=dsx.test.kernel
+          status=0
+          # The host lets no program in a container reach another of the same computer, so the
+          # one to reach is elsewhere.
+          unset PEER_ADDRESS
+          rm "$RUNNER_TEMP/shared/peer.addr"
+          python -I -c 'import socket, struct, sys; open(sys.argv[1], "wb").write(struct.pack("<H", 2) + struct.pack(">H", 443) + socket.inet_aton(socket.gethostbyname("github.com")) + bytes(8) + struct.pack("<H", 2) + struct.pack(">H", 123) + socket.inet_aton(socket.gethostbyname("time.cloudflare.com")) + bytes(8))' "$RUNNER_TEMP/shared/far.addr"
+          # It pings this computer: a process beside the container sends its requests. The IPv6
+          # address is one that the loopback interface gets for this run.
+          MSYS2_ARG_CONV_EXCL='*' netsh.exe interface ipv6 add address 1 fd00:64f3::1/128 store=active
+          ping.exe -n 1 fd00:64f3::1
+          python -I ../.github/scripts/kernel/echo-address.py "$RUNNER_TEMP/shared/echo.addr" own fd00:64f3::1
+          printf '%sdsx\n' "$DATA_KEY" | ../.github/scripts/kernel/timed.sh 120 target/debug/examples/echo.exe dsx.test.echo target/debug/dsx-process-kernel.exe --inside dsx.test.kernel --disk-key data --link "echo=$ECHO_PIPE" --folder "shared=$RUNNER_TEMP/shared" --memory 8192 --first-files ../.scratch/kernel-core/out-arm64/first.cpio ../.scratch/kernel-core/out-arm64/vmlinux "hosted_disk=system=shared/disk.erofs hosted_disk_writable=spare=shared/spare.img hosted_disk_writable=data=shared/data.img" > "$RUNNER_TEMP/inside.txt" 2>&1 || status=$?
+          cat "$RUNNER_TEMP/inside.txt"
+          echo "the host process ended with $status (124: it was still running after two minutes)"
+          bash ../.github/scripts/kernel/first-program.sh inside "$RUNNER_TEMP/inside.txt"
 
       - name: Drop what the cache does not need
         if: ${{ !cancelled() && steps.cargo.outputs.cache-hit != 'true' }}
@@ -1610,6 +1629,11 @@ jobs:
           # one to reach is elsewhere.
           rm "$RUNNER_TEMP/shared/peer.addr"
           python -I -c 'import socket, struct, sys; open(sys.argv[1], "wb").write(struct.pack("<H", 2) + struct.pack(">H", 443) + socket.inet_aton(socket.gethostbyname("github.com")) + bytes(8) + struct.pack("<H", 2) + struct.pack(">H", 123) + socket.inet_aton(socket.gethostbyname("time.cloudflare.com")) + bytes(8))' "$RUNNER_TEMP/shared/far.addr"
+          # It pings this computer: a process beside the container sends its requests. The IPv6
+          # address is one that the loopback interface gets for this run.
+          MSYS2_ARG_CONV_EXCL='*' netsh.exe interface ipv6 add address 1 fd00:64f3::1/128 store=active
+          ping.exe -n 1 fd00:64f3::1
+          python -I ../.github/scripts/kernel/echo-address.py "$RUNNER_TEMP/shared/echo.addr" own fd00:64f3::1
           printf '%sdsx\n' "$DATA_KEY" | ../.github/scripts/kernel/timed.sh 120 target/debug/examples/echo.exe dsx.test.echo target/debug/dsx-process-kernel.exe --inside dsx.test.kernel --disk-key data --link "echo=$ECHO_PIPE" --folder "shared=$RUNNER_TEMP/shared" --memory 8192 --first-files ../.scratch/kernel-core/out/first.cpio ../.scratch/kernel-core/out/vmlinux "hosted_disk=system=shared/disk.erofs hosted_disk_writable=spare=shared/spare.img hosted_disk_writable=data=shared/data.img" > "$RUNNER_TEMP/inside.txt" 2>&1 || status=$?
           cat "$RUNNER_TEMP/inside.txt"
           echo "the host process ended with $status (124: it was still running after two minutes)"
