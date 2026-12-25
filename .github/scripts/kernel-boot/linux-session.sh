@@ -95,8 +95,17 @@ follow_log() {
     started+=($!)
 }
 
+# stop_programs: ends what start_programs and follow_log started, and returns once it has ended. One
+# window manager runs in a session: the next, started while this one still holds the session's lock,
+# would end at once without a word, and Android would have nothing to draw with.
 stop_programs() {
+    local program
     [[ ${#started[@]} -eq 0 ]] || kill "${started[@]}" 2> /dev/null || true
+    for program in "${started[@]}"; do
+        timeout 30 tail --pid="$program" -f /dev/null \
+            || { echo "::error::a program of the session did not end in 30 s"; kill -KILL "$program" || true; }
+        wait "$program" 2> /dev/null || true
+    done
     started=()
 }
 
