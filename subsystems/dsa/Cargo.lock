@@ -700,6 +700,7 @@ dependencies = [
  "dsx-memory",
  "dsx-process",
  "dsx-protocol",
+ "dsx-setup",
  "dsx-transport",
  "dsx-window",
  "ed25519-dalek",
@@ -891,6 +892,14 @@ dependencies = [
  "libc",
  "windows-sys 0.61.2",
  "zbus",
+]
+
+[[package]]
+name = "dsx-setup"
+version = "0.1.0"
+dependencies = [
+ "windows",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

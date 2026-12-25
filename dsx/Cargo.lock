@@ -564,6 +564,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "dsx-setup"
+version = "0.1.0"
+dependencies = [
+ "windows",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "dsx-shell"
 version = "0.1.0"
 dependencies = [
