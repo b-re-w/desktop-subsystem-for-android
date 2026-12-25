@@ -4,15 +4,17 @@
 //! first icon group in it. Task Manager and the taskbar take both from the executable, so
 //! every DSA program carries them: the service, the window manager, the graphics renderer,
 //! Android's kernel and the host process of each of Android's processes, the `dsa` command and
-//! the app window host. Each app's own window host carries the app's name and icon instead (see
-//! `dsa_host_windows::app_exe`).
+//! the app window host. Each app's own programs show the app's name and icon instead, from a file of
+//! resources beside them ([`mui`]; see `dsa_host_windows::app_programs`).
 //!
 //! The bytes are built here in plain Rust, so the build scripts need no resource compiler:
-//! [`embed`] writes a `.res` file the linker takes as it is, and the window manager uses
-//! [`version_info`] and [`icon_group`] to rewrite a copy of the app window host.
+//! [`embed`] writes a `.res` file the linker takes as it is, and the service uses [`version_info`]
+//! and [`icon_group`] for the apps' files of resources.
 //!
 //! [`names`] holds every name the desktop shows, in one place, and [`languages`] the languages
 //! they are translated into.
+
+pub mod mui;
 
 pub mod languages {
     //! The fourteen languages DSA's interface is translated into, in the order every
@@ -423,16 +425,23 @@ pub const LANG_EN_US: u16 = 0x0409;
 /// The code page the strings are in: Unicode.
 pub const CODE_PAGE_UNICODE: u16 = 1200;
 
+/// A resource's type: one of Windows' own by its number, or one that has a name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Number(u16),
+    Name(&'static str),
+}
+
 /// `RT_ICON`: one image of an icon.
-pub const RT_ICON: u16 = 3;
+pub const RT_ICON: Kind = Kind::Number(3);
 /// `RT_GROUP_ICON`: the list of an icon's images.
-pub const RT_GROUP_ICON: u16 = 14;
+pub const RT_GROUP_ICON: Kind = Kind::Number(14);
 /// `RT_STRING`: a block of sixteen strings of a string table.
-pub const RT_STRING: u16 = 6;
+pub const RT_STRING: Kind = Kind::Number(6);
 /// `RT_VERSION`: the version information.
-pub const RT_VERSION: u16 = 16;
+pub const RT_VERSION: Kind = Kind::Number(16);
 /// `RT_RCDATA`: raw data the program reads itself.
-pub const RT_RCDATA: u16 = 10;
+pub const RT_RCDATA: Kind = Kind::Number(10);
 
 /// The `RT_RCDATA` ID of the app's icon as the guest drew it, a PNG larger than the 256 pixel
 /// icon image, in an app's window program. The window's splash is drawn from it, so the icon
@@ -458,6 +467,16 @@ pub const VERSION_ID: u16 = 1;
 pub const FILES_ICON_GROUP_ID: u16 = 3;
 /// The `RT_ICON` ID of the Files icon's first image, clear of the program icon's images.
 pub const FILES_ICON_FIRST_IMAGE_ID: u16 = 101;
+
+/// The types of the resources an app has of its own beside its name for the program of its
+/// processes, `dsa-process.exe`: its icon and its name ([`mui`]).
+pub const PROCESS_BY_APP: [u16; 3] = [3, 14, 16];
+/// Those the program shows itself where there are none.
+pub const PROCESS_KEPT: [u16; 3] = [3, 14, 16];
+/// The same of `dsa-app-window.exe`, the program of its windows: the drawings of the splash and
+/// the title bar too, of which the program has none.
+pub const WINDOW_BY_APP: [u16; 4] = [3, 10, 14, 16];
+pub const WINDOW_KEPT: [u16; 4] = [3, 6, 14, 16];
 
 /// The strings of one language's version information.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -492,10 +511,8 @@ fn utf16z(text: &str) -> Vec<u8> {
         .collect()
 }
 
-fn pad4(buffer: &mut Vec<u8>) {
-    while buffer.len() % 4 != 0 {
-        buffer.push(0);
-    }
+fn pad(buffer: &mut Vec<u8>, to: usize) {
+    buffer.resize(buffer.len().next_multiple_of(to), 0);
 }
 
 enum Value<'a> {
@@ -520,10 +537,10 @@ fn block(key: &str, value: Value<'_>, children: &[Vec<u8>]) -> Vec<u8> {
     out.extend_from_slice(&value_length.to_le_bytes());
     out.extend_from_slice(&kind.to_le_bytes());
     out.extend_from_slice(&utf16z(key));
-    pad4(&mut out);
+    pad(&mut out, 4);
     out.extend_from_slice(&value_bytes);
     for child in children {
-        pad4(&mut out);
+        pad(&mut out, 4);
         out.extend_from_slice(child);
     }
     let length = out.len() as u16;
@@ -688,6 +705,30 @@ pub fn dib_icon(pixels: &[u8], side: u32) -> Option<IconImage> {
     })
 }
 
+/// The icon image that `data`, the bytes [`dib_icon`] made, holds. `None` when they are no such
+/// bitmap: another size, other colours, or a length that is not that of the size they name.
+pub fn dib_image(data: &[u8]) -> Option<IconImage> {
+    let word = |at: usize| Some(u32::from_le_bytes(data.get(at..at + 4)?.try_into().ok()?));
+    let side = word(4)?;
+    if !(1..=MAX_ICON_IMAGE_SIDE).contains(&side) {
+        return None;
+    }
+    let rows = side as usize;
+    let length = 40 + rows * rows * 4 + rows.div_ceil(32) * 4 * rows;
+    // The header's length, twice the height, one plane of 32 bits, and no compression.
+    let plain = word(0)? == 40 && word(8)? == 2 * side && word(12)? == 0x0020_0001;
+    if !plain || word(16)? != 0 || data.len() != length {
+        return None;
+    }
+    let byte = if side >= 256 { 0 } else { side as u8 };
+    Some(IconImage {
+        width: byte,
+        height: byte,
+        bit_count: 32,
+        data: data.to_vec(),
+    })
+}
+
 /// The `RT_GROUP_ICON` resource listing `images`, whose `RT_ICON` resources have the IDs
 /// `first_id`, `first_id + 1` and so on.
 pub fn icon_group(images: &[IconImage], first_id: u16) -> Vec<u8> {
@@ -748,14 +789,14 @@ pub fn icon_resources(file: &[u8], group_id: u16, first_id: u16) -> Result<Vec<R
         .map(|(index, image)| Resource {
             kind: RT_ICON,
             id: first_id + index as u16,
-            language: 0,
+            language: LANG_EN_US,
             data: image.data.clone(),
         })
         .collect();
     resources.push(Resource {
         kind: RT_GROUP_ICON,
         id: group_id,
-        language: 0,
+        language: LANG_EN_US,
         data: icon_group(&images, first_id),
     });
     Ok(resources)
@@ -780,7 +821,7 @@ pub fn shell_string_tables() -> Vec<Resource> {
 /// One resource for a `.res` file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Resource {
-    pub kind: u16,
+    pub kind: Kind,
     pub id: u16,
     pub language: u16,
     pub data: Vec<u8>,
@@ -796,9 +837,13 @@ pub fn res_file(resources: &[Resource]) -> Vec<u8> {
     out.extend_from_slice(&[0; 16]);
     for resource in resources {
         out.extend_from_slice(&(resource.data.len() as u32).to_le_bytes());
-        out.extend_from_slice(&32u32.to_le_bytes());
-        out.extend_from_slice(&0xFFFFu16.to_le_bytes());
-        out.extend_from_slice(&resource.kind.to_le_bytes());
+        let mut kind = match resource.kind {
+            Kind::Number(number) => [0xFFFF, number].map(u16::to_le_bytes).concat(),
+            Kind::Name(name) => utf16z(name),
+        };
+        pad(&mut kind, 4);
+        out.extend_from_slice(&(28 + kind.len() as u32).to_le_bytes());
+        out.extend_from_slice(&kind);
         out.extend_from_slice(&0xFFFFu16.to_le_bytes());
         out.extend_from_slice(&resource.id.to_le_bytes());
         out.extend_from_slice(&0u32.to_le_bytes()); // data version
@@ -812,7 +857,7 @@ pub fn res_file(resources: &[Resource]) -> Vec<u8> {
         out.extend_from_slice(&0u32.to_le_bytes()); // version
         out.extend_from_slice(&0u32.to_le_bytes()); // characteristics
         out.extend_from_slice(&resource.data);
-        pad4(&mut out);
+        pad(&mut out, 4);
     }
     out
 }
@@ -820,7 +865,8 @@ pub fn res_file(resources: &[Resource]) -> Vec<u8> {
 /// The resources of a DSA program: its version information in English, and, when its name is
 /// translated (`descriptions`, the name in every language in [`languages::TAGS`]' order), in
 /// every language under each of its Windows language IDs; and its icon. The English block
-/// under US English always names the program as `strings` does.
+/// under US English always names the program as `strings` does. The icon is in US English too:
+/// Windows takes one of no language before it looks into a language file ([`mui`]).
 pub fn program_resources(
     strings: &VersionStrings,
     descriptions: Option<&[&str; languages::COUNT]>,
@@ -852,7 +898,7 @@ pub fn program_resources(
         resources.push(Resource {
             kind: RT_ICON,
             id: 1 + index as u16,
-            language: 0,
+            language: LANG_EN_US,
             data: image.data.clone(),
         });
     }
@@ -860,18 +906,26 @@ pub fn program_resources(
         resources.push(Resource {
             kind: RT_GROUP_ICON,
             id: ICON_GROUP_ID,
-            language: 0,
+            language: LANG_EN_US,
             data: icon_group(icon, 1),
         });
     }
     resources
 }
 
+/// For a build script: the version of the programs it builds, `DSA_VERSION` when the installer
+/// build sets it, else the crate's.
+pub fn build_version() -> String {
+    std::env::var("DSA_VERSION")
+        .or_else(|_| std::env::var("CARGO_PKG_VERSION"))
+        .unwrap_or_default()
+}
+
 /// For a build script: gives the program `bin` its version information and icon. Writes a
 /// `.res` file into `OUT_DIR` and has the linker take it, when the target links with the
 /// Microsoft linker; elsewhere it does nothing.
 ///
-/// The version is `DSA_VERSION` when the installer build sets it, else the crate's.
+/// The version is [`build_version`].
 /// `descriptions` is the program's name in every language ([`program_resources`]), or `None`
 /// for a name that is not translated.
 pub fn embed(
@@ -898,9 +952,6 @@ pub fn embed_with(
     if !windows || !msvc {
         return;
     }
-    let version = std::env::var("DSA_VERSION")
-        .or_else(|_| std::env::var("CARGO_PKG_VERSION"))
-        .unwrap_or_default();
     let icon = std::fs::read(icon_file)
         .map_err(|e| e.to_string())
         .and_then(|file| parse_ico(&file))
@@ -910,7 +961,7 @@ pub fn embed_with(
         product: names::PRODUCT.to_string(),
         company: names::COMPANY.to_string(),
         internal_name: bin.to_string(),
-        version,
+        version: build_version(),
     };
     let out_dir = std::env::var("OUT_DIR").expect("a build script has OUT_DIR");
     let path = std::path::Path::new(&out_dir).join(format!("{bin}.res"));
@@ -1345,6 +1396,39 @@ mod tests {
             "index 2 is the badged icon Explorer may have cached"
         );
         assert_ne!(FILES_ICON_GROUP_ID, ICON_GROUP_ID);
+    }
+
+    #[test]
+    fn fr37_every_icon_is_in_english_for_a_language_file_to_take_its_place() {
+        let icon = parse_ico(include_bytes!("../../installer/setup-ui/assets/logo.ico")).unwrap();
+        let mut all = program_resources(&strings(), None, &icon);
+        all.extend(
+            icon_resources(
+                include_bytes!("../icons/files.ico"),
+                FILES_ICON_GROUP_ID,
+                FILES_ICON_FIRST_IMAGE_ID,
+            )
+            .unwrap(),
+        );
+        for one in all {
+            assert_eq!(one.language, LANG_EN_US, "{:?} {}", one.kind, one.id);
+        }
+    }
+
+    #[test]
+    fn fr37_a_res_file_spells_out_a_type_that_has_a_name() {
+        let one = Resource {
+            kind: Kind::Name("MUI"),
+            id: 1,
+            language: LANG_EN_US,
+            data: vec![1, 2, 3],
+        };
+        let file = res_file(&[one]);
+        let entry = &file[32..];
+        assert_eq!(entry[..8], [3, 0, 0, 0, 36, 0, 0, 0]);
+        assert_eq!(entry[8..16], *utf16z("MUI"));
+        assert_eq!(entry[16..20], [0xFF, 0xFF, 1, 0]);
+        assert_eq!(entry[36..], [1, 2, 3, 0]);
     }
 
     #[test]
