@@ -16,7 +16,8 @@
  *
  * After "memory:" a line says what the kernel had the host do with the pages of all programs: copy one into a
  * program's own memory, show some to a program or show it none there, bring one out of a program's memory, let go
- * of one that programs have, and wait until a process has what was changed for it.
+ * of one that programs have, and wait until a process has what was changed for it. After "ext4:" it says how often
+ * ext4 was asked to keep room for a file.
  *
  * The longest call of a kind is in brackets. A write is "cached" when the file goes through the host's cache,
  * so that it waits for no disk. The disk is ext4's, and the files are the host's that hold
@@ -36,6 +37,8 @@
 #include <linux/seq_file.h>
 #include <linux/uaccess.h>
 #include <linux/xarray.h>
+#include <../fs/ext4/ext4.h>
+#include <trace/events/ext4.h>
 #include <trace/events/jbd2.h>
 
 #include <asm/host.h>
@@ -70,6 +73,7 @@ static struct part {
 	/* Of the disks, and of the other files. */
 	struct counted calls[2][KINDS];
 	struct counted memory[MEMORY];
+	struct counted kept;
 	struct counted commits;
 	atomic64_t blocks;
 } parts[PARTS];
@@ -90,6 +94,9 @@ static unsigned long first_file = ULONG_MAX;
 static DEFINE_XARRAY(cached_files);
 /* When the commit that is under way began. One thread makes them, one after the other. */
 static u64 commit_began;
+/* Who asks ext4 for room now, of those that are counted one at a time, and since when. */
+static struct task_struct *keeps_room;
+static u64 keep_began;
 
 bool data_test_keeps(void)
 {
@@ -266,6 +273,26 @@ static void commit_done(void *data, dev_t dev, tid_t tid, struct transaction_run
 	atomic64_add(stats->rs_blocks_logged, &parts[part].blocks);
 }
 
+static void keep_begins(void *data, struct inode *inode, loff_t at, loff_t length, int mode)
+{
+	if (READ_ONCE(counting) >= 0 && !cmpxchg(&keeps_room, NULL, current))
+		keep_began = ktime_get_ns();
+}
+
+static void keep_done(void *data, struct inode *inode, loff_t at, unsigned int blocks, int error)
+{
+	int part = READ_ONCE(counting);
+	u64 began = keep_began;
+
+	/* One that was asked for beside another is counted without a time. */
+	if (READ_ONCE(keeps_room) == current)
+		smp_store_release(&keeps_room, NULL);
+	else
+		began = ktime_get_ns();
+	if (part >= 0)
+		count(&parts[part].kept, began, 0);
+}
+
 /* What a page of a file costs that is encrypted and decrypted, with nothing else done to it. */
 #define CIPHERED 2000
 static struct {
@@ -352,6 +379,8 @@ static int calls_show(struct seq_file *to, void *data)
 		seq_puts(to, ", memory:");
 		for (kind = 0; kind < MEMORY; kind++)
 			show_one(to, memory[kind], &part->memory[kind]);
+		seq_puts(to, ", ext4:");
+		show_one(to, "kept", &part->kept);
 		seq_putc(to, '\n');
 	}
 	if (cipher.name[0])
@@ -391,7 +420,9 @@ static const struct proc_ops calls_ops = {
 static int __init calls_init(void)
 {
 	int error = register_trace_jbd2_start_commit(commit_begins, NULL) ?:
-		    register_trace_jbd2_run_stats(commit_done, NULL);
+		    register_trace_jbd2_run_stats(commit_done, NULL) ?:
+		    register_trace_ext4_fallocate_enter(keep_begins, NULL) ?:
+		    register_trace_ext4_fallocate_exit(keep_done, NULL);
 
 	if (error)
 		return error;

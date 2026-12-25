@@ -1743,8 +1743,9 @@ static int data_allocate(struct inode *inode, struct file *lower, loff_t pos, lo
 	if (pos > di->allocated)
 		di->holes = true;
 	err = data_keep_room(inode->i_sb, lower, FALLOC_FL_KEEP_SIZE, pos, length, false);
+	/* ext4 gives whole blocks: what is added to the last one later needs nothing of it. */
 	if (!err && end > di->allocated)
-		di->allocated = end;
+		di->allocated = round_up(end, i_blocksize(di->lower));
 	return err;
 }
 

@@ -2113,12 +2113,14 @@ static word asked(long calls, const char *kind)
 
 /*
  * nfr9_a_line_at_a_time_costs_the_host_a_write_for_each_page: a program that adds a line at a time to a file, as
- * those do that write a log. The host is asked to read nothing, and to write each page once.
+ * those do that write a log. The host is asked to read nothing, and to write each page once, and ext4 to keep room
+ * once for each.
  */
 static void run_lines(long calls)
 {
 	static const char *const writing[] = { "0: ", "files:", " write ", "KiB ", 0 };
-	word reads, writes, times, took, host, memory, pages = (LINE * LINES + PAGE - 1) / PAGE;
+	static const char *const keeping[] = { "0: ", "ext4:", " kept ", 0 };
+	word reads, writes, times, took, host, memory, pages = (LINE * LINES + PAGE - 1) / PAGE, room;
 	long file;
 
 	/* The same into memory alone: the calls, and what a write takes from its program. */
@@ -2136,11 +2138,13 @@ static void run_lines(long calls)
 	reads = asked(calls, " read ");
 	writes = asked(calls, " write ");
 	host = counted(calls, writing);
+	room = counted(calls, keeping);
 	took = microseconds();
 	for (times = 0; times < LINES; times++)
 		write_lines(file, times * LINE, LINE);
 	took = microseconds() - took;
 	host = counted(calls, writing) - host;
+	room = counted(calls, keeping) - room;
 	CHECK_WAITS(0, 1);
 	MUST(call(FSYNC, file, 0, 0, 0, 0, 0));
 	reads = asked(calls, " read ") - reads;
@@ -2153,8 +2157,10 @@ static void run_lines(long calls)
 	say_number(", pages: ", pages);
 	say_number(", reads of the host's file: ", reads);
 	say_number(", writes: ", writes);
+	say_number(", times ext4 kept room: ", room);
 	say("\n");
 	CHECK(reads == 0 && writes <= pages + 1);
+	CHECK(room && room <= pages + 1);
 	CHECK_WAITS(0, 0);
 	CHECK(cached(file) == 0);
 	CHECK(is_long(file, LINE * LINES) && is_there(file, 0, LINE * LINES, LINES_THERE));
