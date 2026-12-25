@@ -17,7 +17,7 @@
 //! rings when it asks, and its end are heard by the loop that carries the guest's connections
 //! ([`dsx_kernel::links::hear`]).
 
-use super::{socket_in, Asked, Controls};
+use super::{socket_in, wait_of, Asked, Controls};
 use crate::alarms::{self, Alarm};
 use crate::debug::{self, Ask, Words};
 use crate::guests::Handing;
@@ -26,6 +26,7 @@ use crate::priority::Level;
 use crate::Start;
 use dsx_kernel::apart::Done;
 use dsx_kernel::links::{hear, Fetch, Fetched, Hearing, PipeEnd};
+use dsx_kernel::waits::{noted, Wait};
 use dsx_memory::{Peer, Pool, Room, FILE_NUMBERS};
 use dsx_syscall::channel::{Frame, Names, Socket, OWN_DESCRIPTOR};
 use dsx_syscall::pass::{Descriptors, DESCRIPTORS_LEN};
@@ -481,6 +482,8 @@ impl Guest {
     /// Gives the process `file` over the control's socket and asks the control for `reply`,
     /// which takes it.
     fn hand(&self, file: RawFd, reply: Reply) -> bool {
+        // As the control does, before the lock that others hold while they wait.
+        let _waits = noted(self.pid as u32, wait_of(&reply));
         let _handing = locked(&self.handing);
         self.send(&self.control_socket, file).is_ok() && self.control.ask(reply)
     }
@@ -572,6 +575,7 @@ impl Guest {
     /// Puts `file` into the process at the guest's descriptor `fd`, or among its own with
     /// [`OWN_DESCRIPTOR`], on the thread on `thread`. Its number, or an error's number negated.
     fn take(&self, thread: &Channel, fd: u64, file: RawFd) -> i64 {
+        let _waits = noted(self.pid as u32, Wait::Call);
         let _passing = locked(&self.passing);
         if let Err(error) = self.send(&self.trap_socket, file) {
             return -i64::from(error.raw_os_error().unwrap_or(libc::EIO));
@@ -603,6 +607,7 @@ impl Guest {
     /// What the thread on `thread` says it did, as the host's kernel returns it. A process whose
     /// thread says anything else is ended.
     fn done(&self, thread: &Channel) -> i64 {
+        let _waits = noted(self.pid as u32, Wait::Call);
         match thread.next() {
             Some(Request::Done(result)) => return result as i64,
             Some(_) => super::end(&self.child),

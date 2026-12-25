@@ -33,6 +33,7 @@ pub use host::*;
 
 #[cfg(windows)]
 use crate::child::Child;
+use dsx_kernel::waits::{noted, Wait};
 use dsx_syscall::channel::Socket;
 use dsx_syscall::{Channel, Reply, Request};
 use std::collections::VecDeque;
@@ -48,14 +49,41 @@ fn locked<T>(it: &Mutex<T>) -> MutexGuard<'_, T> {
     it.lock().unwrap_or_else(|held| held.into_inner())
 }
 
-/// Ends the guest process `child`, which did what no host process of a guest does, and says so.
+/// What a process that is told `reply` has to do before it says something again.
+pub(crate) fn wait_of(reply: &Reply) -> Wait {
+    match reply {
+        Reply::Return(_) | Reply::Resume | Reply::SetFrame(_) | Reply::Pass(_) => Wait::Code,
+        Reply::End | Reply::Exit(_) => Wait::Code,
+        Reply::Apply => Wait::Changes,
+        Reply::Renew { .. } => Wait::Program,
+        Reply::WantFrame => Wait::Registers,
+        Reply::WantExtended { .. } | Reply::SetExtended { .. } => Wait::State,
+        Reply::WantState | Reply::SetState { .. } => Wait::State,
+        Reply::SetDebug(_) | Reply::SetDebugPairs(_) => Wait::Breakpoints,
+        Reply::SetKeys { .. } => Wait::Keys,
+        Reply::Word { .. } => Wait::Word,
+        Reply::Host(_) | Reply::Wait { .. } => Wait::Call,
+        Reply::TakeDescriptor { .. } | Reply::Narrow { .. } => Wait::Call,
+        Reply::Spawn(_) => Wait::Thread,
+        Reply::Release(_) => Wait::Pages,
+        Reply::Socket(_) => Wait::Socket,
+        Reply::Names(_) => Wait::Names,
+        Reply::Proxy(_) => Wait::Proxy,
+        Reply::Files(_) => Wait::Files,
+    }
+}
+
+/// Ends the guest process `child`, which did what no host process of a guest does, or gave no word for
+/// long, and says so.
 /// Its channels close then, as they do when it ends by itself. This waits for nothing.
 pub(crate) fn end(child: &Mutex<Child>) {
     let mut child = locked(child);
     let number = child.id();
     // It fails, or does nothing, for a process that has ended.
     let _ = child.kill();
-    eprintln!("the host process {number} of a guest process did what it was not asked, and ends");
+    eprintln!(
+        "the host process {number} of a guest process did not do as it was asked, and is ended"
+    );
 }
 
 /// A guest process's control channel: one thread of the process waits on it, apart from the
@@ -70,6 +98,8 @@ pub(crate) fn end(child: &Mutex<Child>) {
 pub struct Control {
     channel: Mutex<Arc<Channel>>,
     child: Arc<Mutex<Child>>,
+    /// The process's number on the host.
+    process: u32,
 }
 
 /// What is asked on a control by nobody who waits. It gets an error when nobody can ask.
@@ -154,9 +184,11 @@ impl Controls {
 impl Control {
     /// The control on `channel` of the process `child`.
     pub fn new(channel: Arc<Channel>, child: Arc<Mutex<Child>>) -> Self {
+        let process = locked(&child).id();
         Self {
             channel: Mutex::new(channel),
             child,
+            process,
         }
     }
 
@@ -180,6 +212,8 @@ impl Control {
     /// Waits for the control's thread to say it waits, and gives it `reply`. `false` when the
     /// process is gone.
     pub fn ask(&self, reply: Reply) -> bool {
+        // Before the lock: a thread that is no processor may have it, and wait.
+        let _waits = noted(self.process, wait_of(&reply));
         let control = locked(&self.channel);
         if !self.says(&control, Request::Spawned) {
             return false;
@@ -190,6 +224,7 @@ impl Control {
 
     /// As [`Control::ask`], and returns once the control says it did what `reply` asks.
     fn done(&self, reply: Reply) -> bool {
+        let _waits = noted(self.process, wait_of(&reply));
         let control = locked(&self.channel);
         if !self.says(&control, Request::Spawned) {
             return false;
@@ -208,6 +243,7 @@ impl Control {
     /// When the process is gone, or did something else, that is [`ErrorKind::BrokenPipe`], and it is
     /// asked for nothing more.
     pub fn make<T>(&self, kind: Socket, take: impl FnOnce(usize) -> Result<T>) -> Result<T> {
+        let _waits = noted(self.process, Wait::Socket);
         let control = locked(&self.channel);
         let made = (self.says(&control, Request::Spawned))
             .then(|| control.reply(Reply::Socket(kind)))
@@ -226,6 +262,7 @@ impl Control {
     /// step of it waits longer than `long`.
     #[cfg(feature = "settle-dump")]
     pub fn settle_noting(&self, long: std::time::Duration, note: &dyn Fn(&str)) -> bool {
+        let _waits = noted(self.process, Wait::Changes);
         let control = locked(&self.channel);
         let late = |step: &'static str| {
             let control = &control;

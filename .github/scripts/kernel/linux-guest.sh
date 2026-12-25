@@ -116,6 +116,7 @@ off)
   status=0
   timed "$kernel" --power-button "$out/vmlinux" "rdinit=/none rootwait root=/dev/none" < /dev/null > "$said" 2>&1 || status=$?
   tail -n 12 "$said"
+  bash "$here/stands-still.sh" "$said"
   if [ "$status" != 0 ] || ! grep -q "reboot: Power down" "$said"; then
     echo "the kernel did not power off when it was asked to (it ended with $status)" >&2
     exit 1

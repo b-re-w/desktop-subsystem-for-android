@@ -47,6 +47,7 @@ pub use host::*;
 mod moves;
 
 use self::moves::{Claim, Moves};
+use crate::kernel::wait_of;
 use crate::priority::{Level, Speed};
 use crate::registers::{self, from_frame, to_frame};
 use dsx_kernel::apart::{Done, Later};
@@ -55,6 +56,7 @@ use dsx_kernel::owners::{Owner, Owners};
 use dsx_kernel::spaces::{
     self, Left, Registers, Spaces, State, Told, DEBUG_WORDS, KEY_WORDS, NARROWED_WORDS,
 };
+use dsx_kernel::waits::{noted, Wait};
 use dsx_memory::file;
 use dsx_memory::slots::Places;
 use dsx_memory::{Access, Change, Changes, Pool, PAGE, VIEW};
@@ -63,7 +65,7 @@ use dsx_syscall::{Channel, Frame, Reply, Request};
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{mpsc, Arc, Mutex, MutexGuard, OnceLock, TryLockError};
+use std::sync::{mpsc, Arc, Mutex, MutexGuard, OnceLock, TryLockError, Weak};
 use std::time::Duration;
 
 /// EOPNOTSUPP negated: what a call the host does not make returns.
@@ -705,6 +707,8 @@ struct Space<H: Host> {
 struct Thread<P> {
     guest: Arc<P>,
     channel: Arc<Channel>,
+    /// Its process starts with it. How long that takes is the host's, and no word of the process's.
+    begins: bool,
     /// Where in its process the thread runs, from its [`Request::Start`]: `None` until it said
     /// it, on a host that starts a thread's code once it has its pages of the host's.
     place: Option<u32>,
@@ -763,7 +767,9 @@ impl<P: Process> Thread<P> {
     /// Why the thread left its code, as [`left`] tells it, from its next request. A request that
     /// no code makes ends the process.
     fn came_back(&mut self, registers: &mut Registers) -> Left {
+        let waits = noted(self.guest.host_id(), Wait::Code);
         let request = self.next();
+        drop(waits);
         self.left_with(request, registers)
     }
 
@@ -786,13 +792,25 @@ impl<P: Process> Thread<P> {
     /// when the thread is gone. One that says something else runs what is no host process of a
     /// guest any more, which ends it.
     fn ask<T>(&self, reply: Reply, take: impl FnOnce(Request) -> Option<T>) -> Option<T> {
+        let wait = wait_of(&reply);
         self.channel.reply(reply);
-        self.answer(take)
+        self.answer(wait, take)
     }
 
-    /// As [`Thread::ask`], when the thread was told already.
-    fn answer<T>(&self, take: impl FnOnce(Request) -> Option<T>) -> Option<T> {
-        self.taken(self.channel.next()?, take)
+    /// As [`Thread::ask`], when the thread was told already, to do what `wait` says.
+    fn answer<T>(&self, wait: Wait, take: impl FnOnce(Request) -> Option<T>) -> Option<T> {
+        let waits = noted(self.guest.host_id(), wait);
+        let said = self.channel.next();
+        drop(waits);
+        self.taken(said?, take)
+    }
+
+    /// Where the thread runs, which is the first that it says.
+    fn starts(&self) -> Option<u32> {
+        if self.begins {
+            return self.taken(self.channel.next()?, started);
+        }
+        self.answer(Wait::Thread, started)
     }
 
     /// As [`Thread::ask`], when the thread `said` its answer already.
@@ -1046,6 +1064,8 @@ struct Held<H: Host> {
     /// Each with the space it is of.
     threads: BTreeMap<u64, Known<H::Process>>,
     made: u64,
+    /// The processes whose space is closed and that somebody waited for then.
+    closed: Vec<Weak<H::Process>>,
 }
 
 impl<H: Host> Default for Held<H> {
@@ -1054,6 +1074,7 @@ impl<H: Host> Default for Held<H> {
             spaces: BTreeMap::new(),
             threads: BTreeMap::new(),
             made: 0,
+            closed: Vec::new(),
         }
     }
 }
@@ -2998,7 +3019,13 @@ impl<H: Host> Spaces for Guests<H> {
         };
         // Whoever waits for the process holds it too, and it goes through its queue meanwhile. So
         // does one that nobody holds, until the host has ended it.
+        let process = guest.as_ref().map(Arc::downgrade);
         drop((threads, guest, reads));
+        if let Some(waited) = process.filter(|it| it.strong_count() != 0) {
+            let mut held = self.held();
+            held.closed.retain(|it| it.strong_count() != 0);
+            held.closed.push(waited);
+        }
         // The space's own hold is one that others may keep for a moment longer.
         drop(its);
         queue.close()
@@ -3357,6 +3384,7 @@ impl<H: Host> Spaces for Guests<H> {
         let mut made = Thread {
             guest,
             channel,
+            begins: starts.is_some(),
             place: None,
             host_at: None,
             owed: Owed::Nothing,
@@ -3366,7 +3394,7 @@ impl<H: Host> Spaces for Guests<H> {
         };
         if self.host.host_thread_pages() == 0 {
             let asked = std::time::Instant::now();
-            made.place = Some(made.answer(started)?);
+            made.place = Some(made.starts()?);
             if let Some(starting) = starts {
                 let now = std::time::Instant::now();
                 lives::started(space, now - starting);
@@ -3491,6 +3519,23 @@ impl<H: Host> Spaces for Guests<H> {
         if let Some((guest, place)) = self.running().get(&processor) {
             guest.stop(*place);
         }
+    }
+
+    fn end_silent(&self, process: u32) -> bool {
+        let (spaces, closed): (Vec<_>, Vec<_>) = {
+            let held = self.held();
+            let closed = held.closed.iter().filter_map(Weak::upgrade).collect();
+            (held.spaces.values().cloned().collect(), closed)
+        };
+        // No space is locked while anybody waits for its process.
+        let found = (spaces.into_iter())
+            .filter_map(|space| locked(&space).guest.clone())
+            .chain(closed)
+            .find(|guest| guest.host_id() == process);
+        if let Some(guest) = &found {
+            guest.end();
+        }
+        found.is_some()
     }
 
     fn wait(&self, thread: u64, task: u64) -> spaces::Waited {
@@ -3884,7 +3929,7 @@ impl<H: Host> Spaces for Guests<H> {
         let away = locked(&self.aways.held).threads.remove(&thread);
         let result = match away {
             Some(_) => known.said().and_then(|said| known.taken(said, done)),
-            None => known.answer(done),
+            None => known.answer(Wait::Call, done),
         };
         result.map_or(GONE, |result| result as i64)
     }
@@ -4027,7 +4072,7 @@ impl<H: Host> Spaces for Guests<H> {
         }
         known.guest.place_thread_host(&known.channel, address);
         if known.place.is_none() {
-            known.place = known.answer(started);
+            known.place = known.starts();
         }
     }
 }

@@ -17,6 +17,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
+use std::time::Duration;
 
 use crate::apart::{Later, Make, Now, WANTED};
 use crate::census::{self, Census};
@@ -3410,6 +3411,37 @@ pub(crate) fn interrupted(processor: usize) {
     crate::interrupt::reach(processor);
 }
 
+/// Says that `processor` waits for a host process of the guest, as `word` has it ([`crate::waits`]),
+/// and did not follow a timer up for `time`. No test of the kernel and no boot may have this line,
+/// so the checks look for how it begins (`.github/scripts/kernel/stands-still.sh`): when it is the
+/// kernel's side that lost the process's word, the process's end would only hide that.
+pub(crate) fn stands_still(processor: usize, word: u64, interrupts: u64, time: Duration) {
+    if let Some((process, wait)) = crate::waits::told(word) {
+        eprintln!(
+            "hosted: a processor stands still: {processor} waits {} s for the host process {process} of \
+             a guest process to {}, and interrupts {interrupts:#x} wait for it",
+            time.as_secs(),
+            wait.says()
+        );
+    }
+}
+
+/// Ends the process that `word` says a processor waited for all of `time`: the processor goes on then.
+pub(crate) fn end_silent(word: u64, time: Duration) {
+    let (Some(spaces), Some((process, wait))) = (spaces(), crate::waits::told(word)) else {
+        return;
+    };
+    eprintln!(
+        "hosted: the host process {process} of a guest process was to {} for {} s and is ended{}",
+        wait.says(),
+        time.as_secs(),
+        match spaces.end_silent(process) {
+            true => "",
+            false => ", but it is not known any more",
+        }
+    );
+}
+
 /// The code the kernel halted with, from whichever processor halted it, with
 /// [`HALT_SAID`] set. 0 until a processor halts.
 static HALTED: AtomicU64 = AtomicU64::new(0);
@@ -3495,9 +3527,13 @@ fn processor_start(processor: u64, entry: u64) -> u64 {
             let _placed = crate::processors::place(processor as usize);
             set_processor(processor as usize);
             let begun = crate::interrupt::begin(processor as usize);
-            // SAFETY: `entry` is the kernel's, and the table and all it points at live until
-            // `run` has waited for this thread.
-            unsafe { kernel_enter(entry, table as *const HostTable) };
+            if let Some(time) = time() {
+                crate::waits::noting_in(time.noted(processor as usize), || {
+                    // SAFETY: `entry` is the kernel's, and the table and all it points at live
+                    // until `run` has waited for this thread.
+                    unsafe { kernel_enter(entry, table as *const HostTable) }
+                });
+            }
             drop(begun);
             tell_end();
         });
@@ -4103,7 +4139,10 @@ fn run_from(
     let first = {
         let _placed = crate::processors::place(0);
         let begun = crate::interrupt::begin(0);
-        let first = unsafe { kernel_enter(placed.entry, &table) };
+        let first = crate::waits::noting_in(time.shared().noted(0), || {
+            // SAFETY: as above.
+            unsafe { kernel_enter(placed.entry, &table) }
+        });
         drop(begun);
         first
     };

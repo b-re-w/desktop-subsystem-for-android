@@ -15,6 +15,7 @@
 
 use dsx_kernel::owners::Owner;
 use dsx_kernel::spaces::{Left, Registers, SocketKind, Spaces, Told, Waited, REGISTERS};
+use dsx_kernel::waits::{noting_in, told, Wait};
 use dsx_memory::{Access, Change, Changes, Pool, PAGE, VIEW};
 use dsx_process::guests::{Begins, Guests, Handing, Host, Process};
 #[cfg(not(target_os = "linux"))]
@@ -290,6 +291,9 @@ struct Manner {
     /// The process whose number this is takes the request for a socket, and says something only once
     /// `answers` is open. `asked` is open once it took it.
     mute: AtomicU64,
+    /// The process whose number this is hears what it is told next and says nothing any more.
+    /// `asked` is open once it heard it.
+    dumb: AtomicU64,
     /// Open once the mute one was told that it ends.
     over: Gate,
     /// The extended state of every thread, and how much longer than it is a thread says it is.
@@ -402,6 +406,10 @@ impl Host for Fake {
             }
             let mut request = Request::Start { place: 0 };
             while let Some(reply) = theirs.request(request) {
+                if manner.dumb.load(Ordering::SeqCst) == number {
+                    manner.asked.open();
+                    return;
+                }
                 let mute = manner.mute.load(Ordering::SeqCst) == number;
                 request = match reply {
                     Reply::End => {
@@ -624,6 +632,85 @@ fn nfr5_a_process_that_does_not_answer_holds_up_no_other() {
     assert_eq!(owners.of(FIRST), Owner::Kernel);
     assert_eq!(owners.of(SECOND), Owner::Kernel);
     assert_eq!(manner.ended.load(Ordering::SeqCst), 0);
+}
+
+/// What a processor asks of a thread.
+type Asks<'a> = &'a (dyn Fn(&Guests<Fake>, u64) + Sync);
+
+/// A processor that waits for a process says so, and goes on once that process is ended for it.
+#[test]
+fn nfr5_a_processor_goes_on_when_the_process_it_notes_is_ended() {
+    let frame = |guests: &Guests<Fake>, thread| {
+        let mut registers: Registers = [0; REGISTERS];
+        assert!(matches!(
+            guests.registers(thread, &mut registers),
+            Told::Nothing
+        ));
+    };
+    let run = |guests: &Guests<Fake>, thread| {
+        let mut registers: Registers = [0; REGISTERS];
+        let left = guests.run(0, thread, &mut registers, true, &AtomicU64::new(0));
+        assert_eq!(left, Left::Gone);
+    };
+    let asks: [(Asks, bool); 3] = [(&frame, false), (&frame, true), (&run, false)];
+    for (asks, closes) in asks {
+        let manner = Arc::new(Manner::default());
+        let (guests, made) = guest(&manner, &[16 * PAGE, 17 * PAGE]);
+        let (space, thread) = made[0];
+        manner.dumb.store(1, Ordering::SeqCst);
+        let word = AtomicU64::new(0);
+        std::thread::scope(|scope| {
+            let (guests, word) = (&guests, &word);
+            let stuck = scope.spawn(move || noting_in(word, || asks(guests, thread)));
+            manner.asked.pass();
+            // It was told, so this is the wait for its answer.
+            while word.load(Ordering::Relaxed) == 0 {
+                std::thread::yield_now();
+            }
+            let (process, _) = told(word.load(Ordering::Relaxed)).expect("it notes nobody");
+            assert_eq!(process, 1);
+            if closes {
+                // The kernel has no use for the process any more, and the processor waits all the same.
+                guests.close(space, true);
+            }
+            assert!(!guests.end_silent(3));
+            assert_eq!(manner.ended.load(Ordering::SeqCst), 0);
+            assert!(guests.end_silent(process));
+            stuck.join().unwrap();
+        });
+        assert_eq!(manner.ended.load(Ordering::SeqCst), 1);
+        assert_eq!(told(word.load(Ordering::Relaxed)), None);
+    }
+}
+
+/// A processor waits for a process's control that a thread has which is no processor, and says so.
+#[test]
+fn nfr5_a_processor_that_waits_for_another_threads_answer_notes_the_process() {
+    let channel = Arc::new(Channel::create(Channel::SPIN).unwrap());
+    let mut child = other_process();
+    let input = child.stdin.take();
+    let process = child.id();
+    let watch = Watch::start(child, &[&channel], &Asked::default()).unwrap();
+    let control = Control::new(channel.clone(), watch.child().clone());
+    let word = AtomicU64::new(0);
+    std::thread::scope(|scope| {
+        // The process says that it waits, hears what it is asked, and nothing comes after that.
+        let first = scope.spawn(|| control.settle());
+        assert_eq!(channel.request(Request::Spawned), Some(Reply::Apply));
+        let second = scope.spawn(|| noting_in(&word, || control.release(PAGE)));
+        while word.load(Ordering::Relaxed) == 0 {
+            std::thread::yield_now();
+        }
+        assert_eq!(
+            told(word.load(Ordering::Relaxed)),
+            Some((process, Wait::Pages))
+        );
+        drop(input);
+        assert!(!first.join().unwrap());
+        assert!(!second.join().unwrap());
+    });
+    assert_eq!(told(word.load(Ordering::Relaxed)), None);
+    assert!(watch.wait().is_ok());
 }
 
 /// The kernel gives memory back to the host, and a process whose queue is full is asked to apply what

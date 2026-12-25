@@ -800,6 +800,10 @@ fn run_with(name: &str, program: &[u8], options: &[&str], line: &str) -> String 
     let said = String::from_utf8_lossy(&said);
     let told = String::from_utf8_lossy(&told);
     println!("{said}\n{told}\nthe kernel's process ended: {status:?}");
+    assert!(
+        !told.contains("hosted: a processor stands still:"),
+        "a processor of the kernel stood still"
+    );
     // A status has room for one of the two, and the number of an error may be any.
     let wrong = said.lines().find_map(|line| line.split_once(WRONG));
     if let Some((_, step)) = wrong {

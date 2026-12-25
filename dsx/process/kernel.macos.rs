@@ -15,7 +15,7 @@
 mod theirs;
 
 use self::theirs::{Line, Theirs};
-use super::{socket_in, Asked, Control, Controls};
+use super::{socket_in, wait_of, Asked, Control, Controls};
 use crate::guests::Handing;
 pub use crate::names::Ends;
 use crate::priority::Level;
@@ -23,6 +23,7 @@ use crate::tie::Tie;
 use crate::Start;
 use dsx_kernel::apart::Done;
 use dsx_kernel::links::{hear, Fetch, Fetched, Hearing, PipeEnd};
+use dsx_kernel::waits::noted;
 use dsx_memory::{Changes, Peer, Pool};
 use dsx_syscall::channel::{Names, Socket};
 use dsx_syscall::{Channel, Reply, Request, Stops};
@@ -776,6 +777,8 @@ impl Guest {
     /// Hands `fds` over the handing socket, one after the other, then has the control ask `reply`.
     /// `false` when the process is gone.
     fn hand_and_ask(&self, fds: &[RawFd], reply: Reply) -> bool {
+        // As the control does, before the lock that others hold while they wait.
+        let _waits = noted(self.pid, wait_of(&reply));
         let socket = locked(&self.hand_socket);
         let sent = (fds.iter()).try_for_each(|&fd| send(socket.as_raw_fd(), &[0], Some(fd)));
         if let Err(error) = sent {

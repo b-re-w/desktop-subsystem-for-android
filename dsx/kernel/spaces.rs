@@ -293,6 +293,13 @@ pub trait Spaces: Sync {
     /// from a thread of the host that is not that processor's.
     fn interrupt(&self, processor: usize);
 
+    /// Ends the process of number `process` on the host, which a processor waited for too long
+    /// ([`crate::waits`]). `false` when there is none. Whoever waits for it goes on then as when it
+    /// ends by itself. Called from a thread that is no processor.
+    fn end_silent(&self, _process: u32) -> bool {
+        false
+    }
+
     /// The kernel's task `task` is about to wait for `thread`, whose `run` said [`Left::Away`].
     /// [`Waited::Asked`] when the thread has asked for something already (or is gone): the task
     /// runs it again at once. Otherwise the host keeps `task` in mind, and once the thread asks

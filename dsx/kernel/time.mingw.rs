@@ -11,18 +11,27 @@
 
 use std::io;
 use std::sync::{Mutex, MutexGuard, OnceLock};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, HANDLE, WAIT_FAILED};
 use windows_sys::Win32::System::Threading::{
     CreateEventW, CreateWaitableTimerExW, SetEvent, SetWaitableTimer, WaitForMultipleObjects,
     WaitForSingleObject, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, INFINITE, TIMER_ALL_ACCESS,
 };
+use windows_sys::Win32::System::WindowsProgramming::QueryUnbiasedInterruptTime;
 
 /// Nanoseconds since this process first asked.
 pub(super) fn monotonic() -> u64 {
     static START: OnceLock<Instant> = OnceLock::new();
     START.get_or_init(Instant::now).elapsed().as_nanos() as u64
+}
+
+/// How long the computer was awake. The other clock here goes on while it sleeps.
+pub(super) fn awake() -> Duration {
+    let mut tenths_of_micros = 0;
+    // SAFETY: the call writes the one value, this frame's.
+    unsafe { QueryUnbiasedInterruptTime(&mut tenths_of_micros) };
+    Duration::from_nanos(tenths_of_micros.saturating_mul(100))
 }
 
 /// A handle this process owns, closed when dropped.

@@ -244,6 +244,7 @@ jobs:
           status=0
           timeout 120 target/debug/examples/enter "$DSX_KERNEL_OUT/vmlinux" "rdinit=/none" > "$RUNNER_TEMP/kernel.txt" 2>&1 || status=$?
           cat "$RUNNER_TEMP/kernel.txt"
+          bash ../.github/scripts/kernel/stands-still.sh "$RUNNER_TEMP/kernel.txt"
           echo "the host process ended with $status (124: it was still running after two minutes)"
           # A fault is reported by where it is in the image, which the image's symbols name.
           at=$(grep -o 'image offset 0x[0-9a-f]*' "$RUNNER_TEMP/kernel.txt" | head -n 1 | cut -d' ' -f3)
@@ -278,6 +279,7 @@ jobs:
           bash ../.github/scripts/kernel/owner-parts.sh "$RUNNER_TEMP/kernel.txt"
           # Told to have fewer processors than the host gives, the kernel has that many.
           timeout 120 target/debug/examples/enter "$DSX_KERNEL_OUT/vmlinux" "rdinit=/none nr_cpus=2" > "$RUNNER_TEMP/kernel.txt" 2>&1 || true
+          bash ../.github/scripts/kernel/stands-still.sh "$RUNNER_TEMP/kernel.txt"
           if ! grep -q "smp: Brought up 1 node, 2 CPU" "$RUNNER_TEMP/kernel.txt"; then
             tail -n 20 "$RUNNER_TEMP/kernel.txt"
             echo "the kernel did not start with the two processors it was told to have" >&2
@@ -294,6 +296,7 @@ jobs:
           status=0
           timeout 120 target/debug/examples/enter "$DSX_KERNEL_OUT/vmlinux" > "$RUNNER_TEMP/init.txt" 2>&1 || status=$?
           tail -n 12 "$RUNNER_TEMP/init.txt"
+          bash ../.github/scripts/kernel/stands-still.sh "$RUNNER_TEMP/init.txt"
           echo "the host process ended with $status (124: it was still running after two minutes)"
           at=$(grep -o 'image offset 0x[0-9a-f]*' "$RUNNER_TEMP/init.txt" | head -n 1 | cut -d' ' -f3)
           if [ -n "$at" ]; then
@@ -1153,6 +1156,7 @@ jobs:
           status=0
           ../.github/scripts/kernel/timed.sh 120 target/debug/examples/enter.exe ../.scratch/kernel-core/out/vmlinux "rdinit=/none" > "$RUNNER_TEMP/kernel.txt" 2>&1 || status=$?
           cat "$RUNNER_TEMP/kernel.txt"
+          bash ../.github/scripts/kernel/stands-still.sh "$RUNNER_TEMP/kernel.txt"
           echo "the host process ended with $status (124: it was still running after two minutes)"
           if [ "$(head -n 1 "$RUNNER_TEMP/kernel.txt" | tr -d '\r')" != "hosted: the kernel is in the host process" ]; then
             echo "the kernel did not print its first line" >&2
@@ -1177,6 +1181,7 @@ jobs:
           bash ../.github/scripts/kernel/owner-parts.sh "$RUNNER_TEMP/kernel.txt"
           # Told to have fewer processors than the host gives, the kernel has that many.
           ../.github/scripts/kernel/timed.sh 120 target/debug/examples/enter.exe ../.scratch/kernel-core/out/vmlinux "rdinit=/none nr_cpus=2" > "$RUNNER_TEMP/kernel.txt" 2>&1 || true
+          bash ../.github/scripts/kernel/stands-still.sh "$RUNNER_TEMP/kernel.txt"
           if ! grep -q "smp: Brought up 1 node, 2 CPU" "$RUNNER_TEMP/kernel.txt"; then
             tail -n 20 "$RUNNER_TEMP/kernel.txt"
             echo "the kernel did not start with the two processors it was told to have" >&2
@@ -1243,6 +1248,7 @@ jobs:
           status=0
           ../.github/scripts/kernel/timed.sh 120 target/debug/dsx-process-kernel.exe --power-button ../.scratch/kernel-core/out/vmlinux "rdinit=/none rootwait root=/dev/none" < /dev/null > "$RUNNER_TEMP/off.txt" 2>&1 || status=$?
           tail -n 12 "$RUNNER_TEMP/off.txt"
+          bash ../.github/scripts/kernel/stands-still.sh "$RUNNER_TEMP/off.txt"
           if [ "$status" != 0 ] || ! grep -q "reboot: Power down" "$RUNNER_TEMP/off.txt"; then
             echo "the kernel did not power off when it was asked to (it ended with $status)" >&2
             exit 1
@@ -1254,6 +1260,7 @@ jobs:
           status=0
           ../.github/scripts/kernel/timed.sh 120 target/debug/examples/enter.exe ../.scratch/kernel-core/out/vmlinux > "$RUNNER_TEMP/init.txt" 2>&1 || status=$?
           tail -n 12 "$RUNNER_TEMP/init.txt"
+          bash ../.github/scripts/kernel/stands-still.sh "$RUNNER_TEMP/init.txt"
           echo "the host process ended with $status (124: it was still running after two minutes)"
           if ! grep -q "Run /init as init process" "$RUNNER_TEMP/init.txt"; then
             echo "the kernel did not get to starting its first program" >&2
@@ -1426,6 +1433,7 @@ jobs:
               exit 1
             fi
           done
+          bash ../.github/scripts/kernel/stands-still.sh "$RUNNER_TEMP"/full-[123].txt
           if grep -E "$broken" "$RUNNER_TEMP"/full-[123].txt; then
             echo "an ext4 of the guest had an error on a full volume" >&2
             exit 1
@@ -1481,6 +1489,7 @@ jobs:
             echo "the guest left the host another part of the volume than it says" >&2
             exit 1
           fi
+          bash ../.github/scripts/kernel/stands-still.sh "$RUNNER_TEMP"/near-[12].txt
           if grep -E 'Aborting journal|EXT4-fs error|I/O error|Remounting filesystem read-only' "$RUNNER_TEMP"/near-[12].txt; then
             echo "an ext4 of the guest had an error" >&2
             exit 1
@@ -1568,6 +1577,7 @@ jobs:
           ../.github/scripts/kernel/timed.sh 240 target/debug/dsx-process-kernel.exe --memory 4096 ../.scratch/kernel-core/out-tests/vmlinux "rdinit=/none test_vmalloc.nr_threads=4 test_vmalloc.test_loop_count=1000 test_vmalloc.run_test_mask=1977" < /dev/null > "$RUNNER_TEMP/tests.txt" 2>&1 || status=$?
           grep -a "FAIL\|jited:0\|bpf_test:.*Summary\|Summary:.*failed: [^0]" "$RUNNER_TEMP/tests.txt" | head -n 60 || true
           echo "the host process ended with $status (124: it was still running after four minutes)"
+          bash ../.github/scripts/kernel/stands-still.sh "$RUNNER_TEMP/tests.txt"
           for tests in "bpf_test: Summary" "test_tail_calls: Summary"; do
             if ! grep -aE "$tests: [0-9]+ PASSED, 0 FAILED, \[([0-9]+)/\1 JIT'ed\]" "$RUNNER_TEMP/tests.txt"; then
               echo "not every program passed as the processor's own code ($tests)" >&2
@@ -1732,6 +1742,7 @@ jobs:
           status=0
           ../.github/scripts/kernel/timed.sh 120 target/release/dsx-process-kernel.exe ../.scratch/kernel-core/out-android/vmlinux < /dev/null > "$RUNNER_TEMP/binder.txt" 2>&1 || status=$?
           tail -n 24 "$RUNNER_TEMP/binder.txt"
+          bash ../.github/scripts/kernel/stands-still.sh "$RUNNER_TEMP/binder.txt"
           echo "the host process ended with $status (124: it was still running after two minutes)"
           if ! grep -q "Attempted to kill init! exitcode=0x00000700" "$RUNNER_TEMP/binder.txt"; then
             echo "the program's calls through binder did not all come back as they should" >&2
