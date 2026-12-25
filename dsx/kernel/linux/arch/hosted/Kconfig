@@ -266,6 +266,17 @@ config HOSTED_TEST_SU_GUARD
 	  a program looks for a file, and that one who found it has it no more when the guard is
 	  turned off. For a kernel that is made to be tested.
 
+config HOSTED_TOUCHED
+	bool "Count which of the kernel's memory each process has it touch"
+	depends on PROC_FS && MMU
+	select CONSTRUCTORS
+	help
+	  /proc/hosted_touched says for every process how many pages, pieces of 64 KiB and ranges
+	  of 2 MiB of the kernel's memory its system calls and faults touched, what they are used
+	  for, and how many page tables they would take in the process's compartment. Writing to
+	  it begins the count again. The kernel is several times slower with it. For a kernel
+	  that is made to be measured.
+
 source "kernel/Kconfig.hz"
 
 # Where PM_SLEEP is, which HIBERNATE_CALLBACKS turns on.

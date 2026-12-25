@@ -35,6 +35,7 @@
 #include <asm/processor.h>
 #include <asm/refused.h>
 #include <asm/syscall.h>
+#include <asm/touched.h>
 #include <asm/unistd.h>
 
 #include "../../../kernel/futex/futex.h"
@@ -646,6 +647,8 @@ run:
 		thread->broken_off = false;
 		if (runs_on)
 			continue;
+		if (left.reason != HOSTED_LEFT_INTERRUPT && left.reason != HOSTED_LEFT_AWAY)
+			hosted_touched_visit();
 		/* It did not go away after all. */
 		if (left.reason != HOSTED_LEFT_AWAY && thread->away)
 			hosted_limits_back();

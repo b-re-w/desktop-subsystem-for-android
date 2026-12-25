@@ -7,3 +7,8 @@ obj-$(CONFIG_HOSTED_TEST_MEMORY) += small_test.o table_test.o end_test.o
 obj-$(CONFIG_CROSS_MEMORY_ATTACH) += process_vm.o
 obj-$(CONFIG_PAGE_REPORTING) += lists.o report.o small.o
 obj-$(CONFIG_HOSTED_PROCESS_STATES) += state.o
+obj-$(CONFIG_HOSTED_TOUCHED) += touched.o
+# What the compiler has every access call is not to call itself. The compile check builds this file
+# in a kernel without the option too.
+CFLAGS_REMOVE_touched.o := -fsanitize=thread
+CFLAGS_touched.o := -DCONFIG_HOSTED_TOUCHED=1

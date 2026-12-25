@@ -41,6 +41,8 @@ extern unsigned long hosted_user_end;
 
 #ifndef __ASSEMBLY__
 
+#include <asm/touched.h>
+
 struct page;
 struct task_struct;
 struct perf_event;
@@ -184,6 +186,10 @@ struct thread_struct {
 	unsigned long absence;
 	u64 counted[2];
 	u64 looked;
+#ifdef CONFIG_HOSTED_TOUCHED
+	/* What the task touches of the kernel's memory in its visit (mm/touched.c). */
+	struct hosted_touched_visit touches;
+#endif
 };
 
 /* What `away` is: also when the thread's time is waited for as it runs. */

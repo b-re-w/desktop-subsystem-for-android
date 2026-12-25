@@ -40,6 +40,13 @@ KBUILD_AFLAGS += -m64
 KBUILD_LDFLAGS += -m elf_x86_64
 endif
 
+# A kernel that counts what each process has it touch has the compiler call mm/touched.c for every
+# access. The calls for the entry and the end of each function say nothing more.
+ifdef CONFIG_HOSTED_TOUCHED
+KBUILD_CFLAGS += -fsanitize=thread -mllvm -tsan-instrument-func-entry-exit=0 \
+		 -mllvm -tsan-distinguish-volatile=1
+endif
+
 # The host shows the kernel's code and read-only data from the image file in pieces of 64 KiB,
 # so each part lies in the file where it lies in the image, counted in such pieces
 # (kernel/vmlinux.lds.S).

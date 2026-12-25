@@ -37,6 +37,7 @@
 #include <asm/refused.h>
 #include <asm/state.h>
 #include <asm/tlbflush.h>
+#include <asm/touched.h>
 
 int init_new_context(struct task_struct *task, struct mm_struct *mm)
 {
@@ -52,6 +53,9 @@ int init_new_context(struct task_struct *task, struct mm_struct *mm)
 	mm->context.host_at = 0;
 	mm->context.vdso = 0;
 	mm->context.state = HOSTED_STATE_FRONT;
+#ifdef CONFIG_HOSTED_TOUCHED
+	mm->context.touched = NULL;
+#endif
 	mm->context.queue = __get_free_pages(GFP_KERNEL | __GFP_ZERO, HOSTED_QUEUE_ORDER);
 	if (!mm->context.queue)
 		return -ENOMEM;
@@ -66,6 +70,7 @@ int init_new_context(struct task_struct *task, struct mm_struct *mm)
 		 */
 		if (mm->context.barriers)
 			hosted_host->space_barriers(mm->context.space, mm->context.barriers);
+		hosted_touched_begin(mm);
 		return 0;
 	}
 	free_pages(mm->context.queue, HOSTED_QUEUE_ORDER);
@@ -234,6 +239,7 @@ void __wrap_exit_mmap(struct mm_struct *mm)
 void destroy_context(struct mm_struct *mm)
 {
 	space_over(mm);
+	hosted_touched_end(mm);
 }
 
 /*
