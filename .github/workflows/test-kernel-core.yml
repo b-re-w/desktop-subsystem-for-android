@@ -369,6 +369,16 @@ jobs:
         working-directory: dsx
         run: bash ../.github/scripts/kernel/linux-guest.sh ended "$DSX_KERNEL_OUT"
 
+      - name: Have the kernel write what no program synced and end
+        if: ${{ !cancelled() && steps.off.outcome == 'success' }}
+        working-directory: dsx
+        run: bash ../.github/scripts/kernel/linux-guest.sh end "$DSX_KERNEL_OUT"
+
+      - name: Count the threads that mounts of an ext4 take
+        if: ${{ !cancelled() && steps.off.outcome == 'success' }}
+        working-directory: dsx
+        run: bash ../.github/scripts/kernel/linux-guest.sh mounts "$DSX_KERNEL_OUT"
+
       - name: Run the kernel's first program in the host's container
         if: ${{ !cancelled() && steps.first.outcome == 'success' }}
         working-directory: dsx
@@ -784,6 +794,16 @@ jobs:
         working-directory: dsx
         run: bash ../.github/scripts/kernel/linux-guest.sh ended "$DSX_KERNEL_OUT"
 
+      - name: Have the kernel write what no program synced and end
+        if: ${{ !cancelled() && steps.off.outcome == 'success' }}
+        working-directory: dsx
+        run: bash ../.github/scripts/kernel/linux-guest.sh end "$DSX_KERNEL_OUT"
+
+      - name: Count the threads that mounts of an ext4 take
+        if: ${{ !cancelled() && steps.off.outcome == 'success' }}
+        working-directory: dsx
+        run: bash ../.github/scripts/kernel/linux-guest.sh mounts "$DSX_KERNEL_OUT"
+
       - name: Run the kernel's first program in the host's container
         if: ${{ !cancelled() && steps.first.outcome == 'success' }}
         working-directory: dsx
@@ -920,6 +940,10 @@ jobs:
           cat "$RUNNER_TEMP/guest.txt"
           echo "the host process ended with $status (124: it was still running after two minutes)"
           bash ../.github/scripts/kernel/first-program.sh first "$RUNNER_TEMP/guest.txt" "$RUNNER_TEMP/shared"
+          # What the host does with a guest that does not shut itself down in its time.
+          bash ../.github/scripts/kernel/clean-end.sh ../.scratch/kernel-core/out-arm64 "$RUNNER_TEMP/end" ../.github/scripts/kernel/timed.sh 120 target/debug/dsx-process-kernel.exe
+          # And what mounts of an ext4 take, as Android has some sixty.
+          bash ../.github/scripts/kernel/mounts.sh ../.scratch/kernel-core/out-arm64 "$RUNNER_TEMP/mounts" ../.github/scripts/kernel/timed.sh 120 target/debug/dsx-process-kernel.exe
 
       - name: Drop what the cache does not need
         if: ${{ !cancelled() && steps.cargo.outputs.cache-hit != 'true' }}
@@ -1395,6 +1419,15 @@ jobs:
           cat "$RUNNER_TEMP/again.txt"
           echo "the host process ended with $status (124: it was still running after two minutes)"
           bash ../.github/scripts/kernel/first-program.sh again "$RUNNER_TEMP/again.txt" "$RUNNER_TEMP/ended"
+
+      # What the host does with a guest that does not shut itself down in its time.
+      - name: Have the kernel write what no program synced and end
+        working-directory: dsx
+        run: bash ../.github/scripts/kernel/clean-end.sh ../.scratch/kernel-core/out "$RUNNER_TEMP/end" ../.github/scripts/kernel/timed.sh 120 target/debug/dsx-process-kernel.exe
+
+      - name: Count the threads that mounts of an ext4 take
+        working-directory: dsx
+        run: bash ../.github/scripts/kernel/mounts.sh ../.scratch/kernel-core/out "$RUNNER_TEMP/mounts" ../.github/scripts/kernel/timed.sh 120 target/debug/dsx-process-kernel.exe
 
       # The guest's data on a volume of the host that is full. The first kernel is ended at once
       # with its ext4's journal not written out yet, and then other files take the rest of the

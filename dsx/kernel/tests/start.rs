@@ -6,7 +6,7 @@ use dsx_kernel::fault::FaultKind;
 use dsx_kernel::image::ImageError;
 use dsx_kernel::spaces::{Left, Page, Recorded, Registers, Spaces, State, Told, ORIG_AX, WHOLE};
 use dsx_kernel::start::{
-    ask_freeze, ask_power_off, give_input, run, run_with, Ended, Options, StartError,
+    ask_end, ask_freeze, ask_power_off, give_input, run, run_with, Ended, Options, StartError,
 };
 use dsx_memory::Access;
 use dsx_memory::Pool;
@@ -1660,7 +1660,20 @@ fn fr10_a_kernel_hears_that_the_guests_programs_are_to_rest_and_to_go_on() {
 /// started when it is pressed.
 #[test]
 fn fr2_a_kernel_hears_that_it_is_to_power_off() {
+    a_kernel_hears(ask_power_off, 128);
+}
+
+/// So does the order to write what it holds and end, which is another one.
+#[test]
+fn fr2_a_kernel_hears_that_it_is_to_write_what_it_holds_and_end() {
+    a_kernel_hears(ask_end, 262144);
+}
+
+/// A kernel that waits for the interrupt `bit` ends once `ask` was called, before it started or
+/// while it runs.
+fn a_kernel_hears(ask: fn(), bit: u32) {
     let _alone = alone();
+    let bit = bit.to_le_bytes();
     #[rustfmt::skip]
     let mut code = vec![
         0x53, // push rbx
@@ -1672,7 +1685,7 @@ fn fr2_a_kernel_hears_that_it_is_to_power_off() {
         // again:
         0xff, 0x93, low("idle"), high("idle"), 0, 0, // call [rbx + idle]
         0x48, 0x8b, 0x83, low("pending"), high("pending"), 0, 0, // mov rax, [rbx + pending]: the words of waiting interrupts
-        0xf7, 0x00, 0x80, 0, 0, 0, // test dword [rax], 128
+        0xf7, 0x00, bit[0], bit[1], bit[2], bit[3], // test dword [rax], bit
         0x74, 0xeb, // jz again
         0xbf, 7, 0, 0, 0, // mov edi, 7
         0xff, 0x93, low("halt"), high("halt"), 0, 0, // call [rbx + halt]
@@ -1683,11 +1696,11 @@ fn fr2_a_kernel_hears_that_it_is_to_power_off() {
     code.extend(b"ready\n");
     for before in [false, true] {
         if before {
-            ask_power_off();
+            ask();
         }
         let ended = run(&image_of(&code), &options(), &mut |_| {
             if !before {
-                ask_power_off();
+                ask();
             }
         })
         .unwrap();
