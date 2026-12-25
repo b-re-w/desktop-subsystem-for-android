@@ -55,8 +55,15 @@ pub struct Door {
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct Slot {
-    /// The thread's own stack pointer, on the way in and out.
+    /// What `iretq` takes: where the thread goes on, with which flags and which stack, and ring 3's
+    /// selectors. The stack pointer is here on every way in and out.
+    pub ip: u64,
+    pub cs: u64,
+    pub flags: u64,
     pub sp: u64,
+    pub ss: u64,
+    /// Where that is for ring 0: the slot's own address.
+    pub here: u64,
     pub kernel_tables: u64,
     pub user_tables: u64,
     pub stack: u64,
@@ -64,12 +71,9 @@ pub(crate) struct Slot {
     pub enter: u64,
     /// Not 0 when the thread is to leave its compartment before its own code goes on.
     pub asked: u64,
-    /// Where the thread goes on and with which flags, when the host takes it there.
-    pub ip: u64,
-    pub flags: u64,
     /// Always 0: the selector that `verw` is given.
     pub none: u64,
-    pub rest: [u64; 6],
+    pub rest: [u64; 3],
 }
 
 /// The length of a slot, and where the slots are: in the compartment, and for ring 0.
@@ -81,6 +85,17 @@ pub(crate) const SLOT_COUNT: usize = ((crate::inside::TOP - SLOTS) / SLOT) as us
 pub(crate) const SLOTS_IN_PAGE: usize = (PAGE / SLOT) as usize;
 
 const _: () = assert!(crate::stop::PLACES <= SLOT_COUNT);
+// What `iretq` takes begins where `here` says.
+const _: () = assert!(std::mem::offset_of!(Slot, ip) == 0);
+
+/// The flags a program can have. The others are the kernel's to change, and it never does.
+pub(crate) const USER_FLAGS: u64 = 0x25_0FD5;
+/// The one that always reads as 1.
+pub(crate) const FLAGS_FIXED: u64 = 1 << 1;
+
+/// Ring 3's selectors, as every thread has them.
+pub(crate) const USER_CS: u64 = crate::x86_64::SELECTOR_USER_CODE as u64;
+pub(crate) const USER_SS: u64 = crate::x86_64::SELECTOR_USER_DATA as u64;
 
 /// Where the instructions are in the page of the system call target.
 const AT: u64 = 0x100;
@@ -92,6 +107,7 @@ core::arch::global_asm!(
     ".globl dsx_door_begin",
     ".globl dsx_door_leave",
     ".globl dsx_door_last",
+    ".globl dsx_door_last_whole",
     ".globl dsx_door_left",
     ".globl dsx_door_out",
     ".globl dsx_door_gone",
@@ -105,10 +121,10 @@ core::arch::global_asm!(
     "mov cr3, rsp",
     "mov rsp, gs:[{stack}]",
     // `struct pt_regs`, from its end.
-    "push 0x1b",
+    "push {ss}",
     "push qword ptr gs:[{sp}]",
     "push r11",
-    "push 0x23",
+    "push {cs}",
     "push rcx",
     "push rax",
     "push rdi",
@@ -157,7 +173,8 @@ core::arch::global_asm!(
     "ret",
     ".balign 16",
     "dsx_door_leave:",
-    // `sysretq` takes the address from rcx and the flags from r11, and no trap or resume flag.
+    // `sysretq` takes the address from rcx and the flags from r11, and no trap or resume flag. It is
+    // the shorter way for a call that leaves the rest as it was.
     "cmp qword ptr gs:[{asked}], 0",
     "jne 4f",
     "mov rcx, [rsp + 16 * 8]",
@@ -198,11 +215,14 @@ core::arch::global_asm!(
     "swapgs",
     "dsx_door_last:",
     "sysretq",
-    // The host takes the thread back to its code.
+    // `iretq` takes everything from memory: a signal's handler begins and ends this way, and so does
+    // a new program.
     "4:",
     "mov rax, [rsp + 16 * 8]",
     "mov gs:[{ip}], rax",
     "mov rax, [rsp + 18 * 8]",
+    "and eax, {user_flags}",
+    "or eax, {flags_fixed}",
     "mov gs:[{flags}], rax",
     "mov rax, gs:[{state}]",
     "mov dword ptr [rax], {user}",
@@ -223,6 +243,20 @@ core::arch::global_asm!(
     "mov rdi, [rsp + 5 * 8]",
     "mov gs:[{sp}], rdi",
     "pop rdi",
+    // It would fail in ring 0 for an address that is not a process's too.
+    "cmp qword ptr gs:[{asked}], 0",
+    "jne 5f",
+    "cmp dword ptr gs:[{ip} + 4], 0x7fff",
+    "ja 5f",
+    "mov rsp, gs:[{user_tables}]",
+    "mov cr3, rsp",
+    "mov rsp, gs:[{here}]",
+    "verw word ptr gs:[{none}]",
+    "swapgs",
+    "dsx_door_last_whole:",
+    "iretq",
+    // The host takes the thread back to its code.
+    "5:",
     "hlt",
     "dsx_door_left:",
     "ud2",
@@ -268,6 +302,11 @@ core::arch::global_asm!(
     ip = const std::mem::offset_of!(Slot, ip),
     flags = const std::mem::offset_of!(Slot, flags),
     none = const std::mem::offset_of!(Slot, none),
+    here = const std::mem::offset_of!(Slot, here),
+    user_flags = const USER_FLAGS,
+    flags_fixed = const FLAGS_FIXED,
+    ss = const USER_SS,
+    cs = const USER_CS,
     user = const USER,
     inside = const INSIDE,
     outside = const OUTSIDE,
@@ -277,6 +316,7 @@ extern "C" {
     static dsx_door_begin: u8;
     static dsx_door_leave: u8;
     static dsx_door_last: u8;
+    static dsx_door_last_whole: u8;
     static dsx_door_left: u8;
     static dsx_door_out: u8;
     static dsx_door_gone: u8;
@@ -292,6 +332,9 @@ pub struct Doorway {
     pub(crate) leave: u64,
     /// The way back's last instruction: `sysretq`, with everything as the thread has it.
     pub(crate) last: u64,
+    /// The last one of the way for every other thread: `iretq`, with the general registers as the
+    /// thread has them and the rest in its slot.
+    pub(crate) last_whole: u64,
     /// Behind the `hlt` with which the host takes over the rest of the way back.
     pub(crate) left: u64,
     /// A function of the kernel's code in a compartment: it leaves the compartment, with every
@@ -312,6 +355,7 @@ impl Doorway {
                 begin: BASE,
                 leave: at(&raw const dsx_door_leave),
                 last: at(&raw const dsx_door_last),
+                last_whole: at(&raw const dsx_door_last_whole),
                 left: at(&raw const dsx_door_left),
                 out: at(&raw const dsx_door_out),
                 gone: at(&raw const dsx_door_gone),
@@ -321,9 +365,29 @@ impl Doorway {
 
     /// Whether `at` is on the way back, where it can begin again.
     pub(crate) fn is_leaving(&self, at: u64) -> bool {
-        (self.leave..self.left).contains(&at) && at != self.last
+        (self.leave..self.left).contains(&at) && ![self.last, self.last_whole].contains(&at)
     }
 }
+
+/// Where the segments' table is in the page of the system call target, and what is in it: nothing
+/// but ring 3's two, which `iretq` looks up there. They are marked as used, so that the processor
+/// writes nothing to the page.
+const SEGMENTS_AT: u64 = 0x40;
+const SEGMENTS: [u64; 5] = [0, 0, 0, 0x00CF_F300_0000_FFFF, 0x00AF_FB00_0000_FFFF];
+
+/// The segments' table as bytes, and where it goes in the page of the system call target.
+pub(crate) fn segments() -> (usize, Vec<u8>) {
+    let bytes = SEGMENTS.iter().flat_map(|one| one.to_le_bytes()).collect();
+    (SEGMENTS_AT as usize, bytes)
+}
+
+/// The address of the segments' table for ring 0, and its last byte's place: what a processor's
+/// GDTR holds.
+pub(crate) const SEGMENTS_REGISTER: (u64, u16) = (
+    RING0_BASE + ENTRY_PAGE + SEGMENTS_AT,
+    size_of::<[u64; SEGMENTS.len()]>() as u16 - 1,
+);
+const _: () = assert!(SEGMENTS_AT + SEGMENTS_REGISTER.1 as u64 <= AT);
 
 /// The bytes of the instructions, and where they go in the page of the system call target.
 pub(crate) fn instructions() -> (usize, &'static [u8]) {
@@ -356,6 +420,7 @@ pub(crate) const FLAGS_OFF: u64 = 0x25_7FD5;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::x86_64::{Reg, Value};
 
     #[test]
     fn x_fr2_the_way_in_is_beside_the_system_call_target_and_in_order() {
@@ -363,21 +428,45 @@ mod tests {
         // The target's own four bytes come first.
         assert!(at >= 4 && !bytes.is_empty());
         let way = Doorway::get();
-        let order = [way.begin, way.leave, way.last, way.left, way.out, way.gone];
+        let order = [
+            way.begin,
+            way.leave,
+            way.last,
+            way.last_whole,
+            way.left,
+            way.out,
+            way.gone,
+        ];
         assert!(order.is_sorted(), "{order:x?}");
         let byte = |at: u64| bytes[(at - way.begin) as usize];
-        // swapgs, sysretq, and the two hlt.
+        // swapgs, sysretq, iretq, and the two hlt.
         assert_eq!([0, 1, 2].map(|n| byte(way.begin + n)), [0x0F, 0x01, 0xF8]);
         assert_eq!([0, 1, 2].map(|n| byte(way.last + n)), [0x48, 0x0F, 0x07]);
+        assert_eq!([0, 1].map(|n| byte(way.last_whole + n)), [0x48, 0xCF]);
         assert_eq!([way.left, way.gone].map(|at| byte(at - 1)), [0xF4; 2]);
     }
 
+    /// `iretq` gives the thread the segments that `sysretq` and the host give it.
     #[test]
-    fn x_fr2_only_the_last_instruction_of_the_way_back_cannot_begin_again() {
+    fn x_fr1_the_segments_table_has_what_a_thread_starts_with() {
+        let start = crate::x86_64::user_start(0, 0, true, 0);
+        for (register, selector) in [(Reg::Cs, USER_CS), (Reg::Ss, USER_SS)] {
+            let held = start.iter().find(|(one, _)| *one == register).unwrap().1;
+            let Value::Segment(held) = held else { panic!() };
+            assert_eq!(u64::from(held.selector), selector);
+            let entry = SEGMENTS[selector as usize / 8];
+            // The base is 0 and the length the longest.
+            assert_eq!(entry & 0xFF0F_00FF_FFFF_FFFF, 0x000F_0000_0000_FFFF);
+            assert_eq!((entry >> 40) as u16 & 0xF0FF, held.attributes);
+        }
+    }
+
+    #[test]
+    fn x_fr2_only_the_last_instruction_of_either_way_back_cannot_begin_again() {
         let way = Doorway::get();
         assert!(way.is_leaving(way.leave) && way.is_leaving(way.last - 1));
-        assert!(way.is_leaving(way.left - 1));
-        for at in [way.begin, way.last, way.left, way.out] {
+        assert!(way.is_leaving(way.last_whole - 1) && way.is_leaving(way.left - 1));
+        for at in [way.begin, way.last, way.last_whole, way.left, way.out] {
             assert!(!way.is_leaving(at), "{at:#x}");
         }
     }

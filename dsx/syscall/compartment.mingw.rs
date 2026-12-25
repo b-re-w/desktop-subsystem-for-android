@@ -120,7 +120,16 @@ impl Partition {
 
     /// Sets one register that is a word.
     fn set_word(&self, index: u32, name: WHV_REGISTER_NAME, word: u64) -> Result<(), Error> {
-        let value = Aligned(WHV_REGISTER_VALUE { Reg64: word });
+        self.set_value(index, name, WHV_REGISTER_VALUE { Reg64: word })
+    }
+
+    fn set_value(
+        &self,
+        index: u32,
+        name: WHV_REGISTER_NAME,
+        value: WHV_REGISTER_VALUE,
+    ) -> Result<(), Error> {
+        let value = Aligned(value);
         // SAFETY: one name and one value, as the call is told.
         check("WHvSetVirtualProcessorRegisters", unsafe {
             WHvSetVirtualProcessorRegisters(self.handle, index, &name, 1, &value.0)
@@ -508,6 +517,17 @@ unsafe impl partition::Hypervisor for Partition {
         })?;
         if index == 0 {
             (self.steps).time("time stamp", || self.set_time_stamp())?;
+        }
+        if self.inside {
+            // The same for every thread, so it is the processor's and no thread's own.
+            let mut value = WHV_REGISTER_VALUE::default();
+            let (base, limit) = crate::door::SEGMENTS_REGISTER;
+            value.Table = WHV_X64_TABLE_REGISTER {
+                Base: base,
+                Limit: limit,
+                ..Default::default()
+            };
+            self.set_value(index, WHvX64RegisterGdtr, value)?;
         }
         Ok(())
     }
@@ -1274,6 +1294,46 @@ mod tests {
         });
     }
 
+    /// A signal's handler is entered at another address, with another stack and flags, and none of
+    /// the flags that are the kernel's to change comes from what the kernel's code wrote.
+    #[test]
+    fn x_fr1_a_thread_goes_on_where_the_kernel_says_with_its_stack_and_flags() {
+        // mov qword [rdi + 128], 0x400010 (where it goes on); mov qword [rdi + 144], 0x36c5 (its
+        // flags); mov qword [rdi + 152], 0x5008 (its stack); mov qword [rdi + 112], 11 (rdi); ret
+        const DELIVERS: &[u8] = &[
+            0x48, 0xC7, 0x87, 0x80, 0, 0, 0, 0x10, 0, 0x40, 0, 0x48, 0xC7, 0x87, 0x90, 0, 0, 0,
+            0xC5, 0x36, 0, 0, 0x48, 0xC7, 0x87, 0x98, 0, 0, 0, 0x08, 0x50, 0, 0, 0x48, 0xC7, 0x47,
+            0x70, 11, 0, 0, 0, 0xC3,
+        ];
+        let mut program = [0x90; 18];
+        program[..2].copy_from_slice(&CALLS[..2]);
+        program[16..].copy_from_slice(&CALLS[2..]);
+        with_door(DELIVERS, &program, |_, thread, _, data| {
+            let mut before = thread.frame().unwrap();
+            (before[3], before[18], before[19]) = (0x3333, 0x7000, 0x8000);
+            thread.set_frame(&before).unwrap();
+            assert_eq!(thread.run().unwrap(), RETURNED);
+            let after = thread.frame().unwrap();
+            assert_eq!((after[16], after[4], after[7]), (0x40_0010, 0x5008, 11));
+            assert_eq!(after[17] & !crate::x86_64::RESUME_FLAG, 0x6C7);
+            assert_eq!((after[3], after[18], after[19]), (0x3333, 0x7000, 0x8000));
+            assert_eq!(word(data, STATE as usize) as u32, crate::door::USER);
+        });
+    }
+
+    /// A debugger's step: one instruction of the thread's own runs, and none of the way there.
+    #[test]
+    fn x_fr1_a_step_begins_with_the_threads_own_next_instruction() {
+        // mov qword [rdi + 144], 0x102; ret
+        const STEPS: &[u8] = &[0x48, 0xC7, 0x87, 0x90, 0, 0, 0, 0x02, 0x01, 0, 0, 0xC3];
+        // syscall; nop; ud2
+        const PROGRAM: &[u8] = &[0x0F, 0x05, 0x90, 0x0F, 0x0B];
+        with_door(STEPS, PROGRAM, |_, thread, _, _| {
+            assert_eq!(thread.run().unwrap(), Exit::Fault { vector: 1 });
+            assert_eq!(thread.frame().unwrap()[16], 0x40_0003);
+        });
+    }
+
     #[test]
     fn x_nfr7_all_of_the_kernels_work_is_in_its_memory_once_it_leaves_in_the_middle() {
         // mov rbx, rdi; mov rdi, imm64; mov rax, imm64; call rax; ud2
@@ -1321,10 +1381,22 @@ mod tests {
 
     #[test]
     fn x_fr2_a_stopped_thread_finishes_the_kernels_work_first() {
+        stopped_in_work(&[]);
+    }
+
+    #[test]
+    fn x_fr2_a_thread_stopped_on_the_longer_way_back_is_as_the_kernel_says() {
+        // mov qword [rdi + 88], 7 (rcx)
+        stopped_in_work(&[0x48, 0xC7, 0x47, 0x58, 7, 0, 0, 0]);
+    }
+
+    /// Stops a thread again and again whose calls run `first` and then the two halves of a work.
+    fn stopped_in_work(first: &[u8]) {
         // mov rbx, there; inc qword [rbx]; mov ecx, 2000; again: pause; loop again;
         // inc qword [rbx]; ret
         let there = 0x12_3456_0000u64 + DATA + LEFT;
-        let mut works = vec![0x48, 0xBB];
+        let mut works = first.to_vec();
+        works.extend([0x48, 0xBB]);
         works.extend(there.to_le_bytes());
         works.extend([
             0x48, 0xFF, 0x03, 0xB9, 0xD0, 0x07, 0, 0, 0xF3, 0x90, 0xE2, 0xFC, 0x48, 0xFF, 0x03,

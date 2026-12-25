@@ -187,8 +187,8 @@ const NO_EXECUTE: u64 = 1 << 63;
 const ADDRESS: u64 = 0x000F_FFFF_FFFF_F000;
 
 const SELECTOR_RING0_CODE: u16 = 0x08;
-const SELECTOR_USER_DATA: u16 = 0x1B;
-const SELECTOR_USER_CODE: u16 = 0x23;
+pub(crate) const SELECTOR_USER_DATA: u16 = 0x1B;
+pub(crate) const SELECTOR_USER_CODE: u16 = 0x23;
 
 const EFER_SCE: u64 = 1;
 const EFER_LME: u64 = 1 << 8;

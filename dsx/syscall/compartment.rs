@@ -194,9 +194,11 @@ impl Compartment {
                 unsafe { host.attach(inside::TOP, pages.start, pages.len(), true)? };
                 let tables = &mut host.ways().tables;
                 let (at, code) = door::instructions();
+                let (segments_at, segments) = door::segments();
                 let entry = Inside::slots_entry(bytes.len()).to_le_bytes();
                 for (to, what) in [
                     (x86_64::ENTRY_PAGE + at as u64, code),
+                    (x86_64::ENTRY_PAGE + segments_at as u64, &segments),
                     (x86_64::RING0_TABLE + 8, &entry[..]),
                 ] {
                     // SAFETY: both are within the fixed pages, which no thread uses yet.
@@ -533,6 +535,9 @@ impl Thread<'_> {
         assert_eq!(door.stack % 16, 8, "the kernel's functions need it");
         let slot = self.compartment.slot(self.place())?;
         let filled = Slot {
+            cs: door::USER_CS,
+            ss: door::USER_SS,
+            here: self.slot_address(),
             kernel_tables: inside::TOP,
             user_tables: x86_64::TOP_TABLE,
             stack: door.stack,
@@ -614,6 +619,12 @@ impl Thread<'_> {
                         self.to_user_segments()?;
                         return Ok(Exit::Stopped);
                     }
+                    if at == way.last_whole {
+                        // What `iretq` would have done.
+                        self.go_on_as(slot)?;
+                        self.to_user_segments()?;
+                        return Ok(Exit::Stopped);
+                    }
                     // SAFETY: as above.
                     unsafe { asked.write_volatile(1) };
                     if way.is_leaving(at) {
@@ -658,18 +669,27 @@ impl Thread<'_> {
 
     /// Takes the thread back to its own code as the way out of the kernel's left it in its slot.
     fn finish_leaving(&mut self, slot: *mut Slot) -> Result<(), Error> {
-        // SAFETY: the slot is there as long as the compartment, and the code does not run.
-        let slot = unsafe { slot.read_volatile() };
         let own = self.get(&[Reg::KernelGsBase])?[0];
+        self.go_on_as(slot)?;
         self.set(&[
-            (Reg::Rip, Value::Word(slot.ip)),
-            (Reg::Rflags, Value::Word(slot.flags)),
-            (Reg::Rsp, Value::Word(slot.sp)),
             (Reg::Cr3, Value::Word(x86_64::TOP_TABLE)),
             (Reg::GsBase, Value::Word(own)),
             (Reg::KernelGsBase, Value::Word(self.slot_address())),
         ])?;
         self.to_user_segments()
+    }
+
+    /// Has the thread where its slot says, with the flags and the stack that are there.
+    fn go_on_as(&self, slot: *mut Slot) -> Result<(), Error> {
+        // SAFETY: the slot is there as long as the compartment, and the code does not run.
+        let slot = unsafe { slot.read_volatile() };
+        // The code in the compartment may have written it since.
+        let flags = slot.flags & door::USER_FLAGS | door::FLAGS_FIXED;
+        self.set(&[
+            (Reg::Rip, Value::Word(slot.ip)),
+            (Reg::Rflags, Value::Word(flags)),
+            (Reg::Rsp, Value::Word(slot.sp)),
+        ])
     }
 
     /// Has the thread in ring 3.

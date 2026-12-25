@@ -39,8 +39,9 @@ mod windows {
     ];
     /// mov qword [rdi + 80], PARENT; ret: the result is where the kernel has rax.
     const ANSWERS: &[u8] = &[0x48, 0xC7, 0x47, 0x50, 0x34, 0x12, 0, 0, 0xC3];
-    /// The same with rcx changed too, so that the host takes the thread back to its code.
-    const ANSWERS_BY_HOST: &[u8] = &[
+    /// The same with rcx changed too, as where a signal's handler begins and ends: the thread goes
+    /// back with registers that a plain return does not give.
+    const ANSWERS_WHOLE: &[u8] = &[
         0x48, 0xC7, 0x47, 0x50, 0x34, 0x12, 0, 0, 0x48, 0xC7, 0x47, 0x58, 7, 0, 0, 0, 0xC3,
     ];
 
@@ -53,7 +54,7 @@ mod windows {
         for (what, kernel) in [
             ("it leaves the compartment", None),
             ("answered in the compartment", Some(ANSWERS)),
-            ("answered there, back by the host", Some(ANSWERS_BY_HOST)),
+            ("answered there, with other registers", Some(ANSWERS_WHOLE)),
         ] {
             let mut took = rounds(kernel);
             took.sort_by(f64::total_cmp);
