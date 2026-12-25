@@ -591,6 +591,7 @@ fn serve_android(
         .to_path_buf();
     let programs = Arc::new(crate::app_programs::Keeper::new(
         &program_folder,
+        &config.kernel_process()?.guest_program(),
         sid,
         Arc::new(crate::firewall_rules::OfApps {
             program_folder: program_folder.clone(),

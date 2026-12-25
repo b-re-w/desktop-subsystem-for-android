@@ -186,6 +186,23 @@ fn fr37_each_app_runs_from_a_signed_program_of_its_own_name() {
 }
 
 #[test]
+fn fr37_an_apps_process_runs_from_the_program_the_kernel_starts() {
+    let dsa = installed("kernels-own");
+    let kernels = dsa.join("kernel");
+    std::fs::create_dir(&kernels).unwrap();
+    let own = kernels.join("dsa-process.exe");
+    let mut bytes = std::fs::read(WINDOW_HOST).unwrap();
+    bytes.extend_from_slice(b"the kernel's own release");
+    std::fs::write(&own, &bytes).unwrap();
+    let rules = FakeRules::default();
+    let maker = Maker::with_access(&dsa, SID, &rules, OPEN.into()).with_guest_program(&own);
+    let programs = follow(&maker, &listed("Clock", 1));
+    assert_eq!(std::fs::read(&programs.process).unwrap(), bytes);
+    let window = std::fs::read(dsa.join("dsa-app-window.exe")).unwrap();
+    assert_eq!(std::fs::read(&programs.window).unwrap(), window);
+}
+
+#[test]
 fn fr37_an_app_that_changes_nothing_has_nothing_written_again() {
     let dsa = installed("same");
     let rules = FakeRules::default();

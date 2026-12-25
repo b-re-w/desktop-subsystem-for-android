@@ -157,6 +157,7 @@ pub struct Keeper(Arc<Kept>, Groups);
 
 struct Kept {
     programs: PathBuf,
+    guest_program: PathBuf,
     sid: String,
     rules: Arc<dyn Rules>,
     waiting: Mutex<Waiting>,
@@ -169,11 +170,13 @@ fn held<T>(lock: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Keeper {
-    /// Of the user `sid`, with DSA's programs in `programs`. Files of another release are made again
+    /// Of the user `sid`, with DSA's programs in `programs` and the one that Android's kernel
+    /// starts for each process at `guest_program`. Files of another release are made again
     /// from here on, with what the copies that an earlier one made in `copies` show.
     /// `container` opens the one that the user's Android runs in.
     pub fn new(
         programs: &Path,
+        guest_program: &Path,
         sid: &str,
         rules: Arc<dyn Rules>,
         copies: Option<PathBuf>,
@@ -181,6 +184,7 @@ impl Keeper {
     ) -> Self {
         let kept = Arc::new(Kept {
             programs: programs.to_path_buf(),
+            guest_program: guest_program.to_path_buf(),
             sid: sid.to_owned(),
             rules,
             waiting: Mutex::default(),
@@ -349,6 +353,7 @@ impl Kept {
 
     fn maker(&self) -> maker::Maker<'_> {
         maker::Maker::of(&self.programs, &self.sid, &*self.rules)
+            .with_guest_program(&self.guest_program)
     }
 
     fn say(&self, done: Result<Vec<String>, String>) {

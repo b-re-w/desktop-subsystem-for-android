@@ -11,12 +11,15 @@ use std::time::{Duration, Instant};
 use dsa_host_core::app_programs::AppPrograms;
 use dsa_host_core::tasks::AppInfo;
 use dsa_host_windows::app_programs::groups::Groups;
+use dsa_host_windows::app_programs::maker::Maker;
 use dsa_host_windows::app_programs::{Keeper, Rules};
 use dsa_host_windows::paths::current_sid;
 use dsa_protocol::guest_programs::Said;
+use dsx_memory::{Pool, PAGE};
 use dsx_process::above::Above;
 use dsx_process::child::Child;
 use dsx_process::contain::Container;
+use dsx_process::kernel::{Asked, Guest};
 use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
 use windows_sys::Win32::System::Threading::{
     CreateEventW, OpenProcess, SetEvent, WaitForMultipleObjects, WaitForSingleObject,
@@ -363,6 +366,7 @@ fn fr37_the_service_answers_at_once_which_program_an_app_runs_from() {
     let own = here.container.clone();
     let keeper = Keeper::new(
         &dsa,
+        &dsa.join("dsa-process.exe"),
         &current_sid().unwrap(),
         Arc::new(NoRules),
         None,
@@ -396,4 +400,67 @@ fn fr37_the_service_answers_at_once_which_program_an_app_runs_from() {
     keeper.answer(None);
     drop(keeper);
     let _ = std::fs::remove_dir_all(&dsa);
+}
+
+/// What the kernel's process in the test below is told: the program of an app and the process that
+/// it is to be a child of.
+const TOLD: &str = "told.txt";
+
+/// The kernel is let into the folder of its own programs and into no other, and those of the
+/// service are in another here, with a program of the same name that the kernel may not run.
+#[test]
+fn fr37_the_kernel_in_its_container_starts_the_programs_of_apps() {
+    if !dsa_host_windows::pipe::current_process_is_administrator() {
+        eprintln!("skipped: only an administrator may make the programs of apps");
+        return;
+    }
+    let here = Here::new("kernels");
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(&here.container);
+    let (dsa, kernels) = (root.join("programs"), root.join("kernel"));
+    std::fs::create_dir_all(&dsa).unwrap();
+    std::fs::create_dir_all(&kernels).unwrap();
+    for program in ["dsa-app-window.exe", "dsa-process.exe", "dsa-app.exe"] {
+        std::fs::copy(env!("CARGO_BIN_EXE_dsa-app-window"), dsa.join(program)).unwrap();
+    }
+    // It waits for what it is to do, as the program of Android's processes does.
+    let guest_program = kernels.join("dsa-process.exe");
+    std::fs::copy(reader(), &guest_program).unwrap();
+    let kernel = kernels.join("dsa-kernel.exe");
+    std::fs::copy(this(), &kernel).unwrap();
+
+    let sid = current_sid().unwrap();
+    let maker = Maker::of(&dsa, &sid, &NoRules).with_guest_program(&guest_program);
+    let said = dsa_host_windows::app_programs::Said {
+        package: CLOCK.into(),
+        label: "Clock".into(),
+        listed: true,
+        ..Default::default()
+    };
+    assert_eq!(maker.follow(&said), Ok(Vec::new()));
+    let program = maker.programs(CLOCK).unwrap().unwrap().process;
+    let (_, parent) = here.groups().guest(CLOCK, &reader());
+    let told = format!("{}\n{}", program.display(), parent.unwrap());
+    std::fs::write(kernels.join(TOLD), told).unwrap();
+
+    let container = Container::open(&here.container).unwrap();
+    container.admit(&kernels).unwrap();
+    let arguments = ["--ignored", "--exact", "starts_the_program_of_an_app"];
+    let ended = container.start(&kernel, &arguments).unwrap().wait();
+    let _ = std::fs::remove_dir_all(&root);
+    assert_eq!(ended.unwrap(), 0, "the run inside the container failed");
+}
+
+#[test]
+#[ignore = "the kernel's process in the test above"]
+fn starts_the_program_of_an_app() {
+    let told = std::fs::read_to_string(this().with_file_name(TOLD)).unwrap();
+    let (program, parent) = told.split_once('\n').unwrap();
+    let above = Above::open(parent.parse().unwrap()).unwrap();
+    let pool = Arc::new(Pool::create(16 * PAGE).unwrap());
+    pool.commit(0, 3 * PAGE).unwrap();
+    for above in [None, Some(&above)] {
+        let asked = Asked::default();
+        let guest = Guest::start_under(above, Path::new(program), &pool, 0, 2, &asked);
+        drop(guest.unwrap_or_else(|why| panic!("{program}: {why}")));
+    }
 }

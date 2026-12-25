@@ -88,15 +88,6 @@ enum Part {
 impl Part {
     const ALL: [Part; 3] = [Part::Window, Part::Process, Part::Group];
 
-    /// The installed program it is a further name of.
-    fn template(self) -> &'static str {
-        match self {
-            Part::Window => TEMPLATE_NAME,
-            Part::Process => GUEST_PROGRAM,
-            Part::Group => GROUP_PROGRAM,
-        }
-    }
-
     /// Its folder in the app's folder `folder`.
     fn folder(self, folder: &Path) -> PathBuf {
         match self {
@@ -167,6 +158,8 @@ pub fn access_of(sid: &str) -> String {
 pub struct Maker<'a> {
     /// DSA's own folder, with the programs.
     programs: PathBuf,
+    /// The program that Android's kernel starts for each process.
+    guest_program: PathBuf,
     /// The user's folder in it.
     root: PathBuf,
     access: String,
@@ -185,11 +178,21 @@ impl<'a> Maker<'a> {
     pub fn with_access(programs: &Path, sid: &str, rules: &'a dyn Rules, access: String) -> Self {
         Self {
             programs: programs.to_path_buf(),
+            guest_program: programs.join(GUEST_PROGRAM),
             root: super::user_folder(programs, sid),
             access,
             rules,
             configs: Default::default(),
         }
+    }
+
+    /// Has the programs of the apps' processes be further names of `guest_program`, the very file
+    /// that Android's kernel runs where an app has none. Every name of a file has the file's one
+    /// access list, so the kernel's container, which is let into the folder of that file, may run
+    /// these as well, and they are always of the kernel's own release.
+    pub fn with_guest_program(mut self, guest_program: &Path) -> Self {
+        self.guest_program = guest_program.to_path_buf();
+        self
     }
 
     fn folder(&self, package: &str) -> PathBuf {
@@ -214,13 +217,18 @@ impl<'a> Maker<'a> {
         super::note_in(&self.folder(package)).filter(|note| note.package == package)
     }
 
-    fn template(&self, name: &str) -> PathBuf {
-        self.programs.join(name)
+    /// The installed program that `part` is a further name of.
+    fn template(&self, part: Part) -> PathBuf {
+        match part {
+            Part::Window => self.programs.join(TEMPLATE_NAME),
+            Part::Process => self.guest_program.clone(),
+            Part::Group => self.programs.join(GROUP_PROGRAM),
+        }
     }
 
     /// The mark of the installed program that `part` is a name of.
     fn stamp_of(&self, part: Part) -> Result<String, String> {
-        let file = self.template(part.template());
+        let file = self.template(part);
         stamp(&file).map_err(|why| format!("{}: {why}", file.display()))
     }
 
@@ -312,7 +320,7 @@ impl<'a> Maker<'a> {
         if let Some(config) = known.get() {
             return Ok(config);
         }
-        let template = self.template(part.template());
+        let template = self.template(part);
         let config = (fs::read(&template).map_err(|why| why.to_string()))
             .and_then(|program| mui::config_of(&program))
             .map_err(|why| format!("{}: {why}", template.display()))?;
@@ -338,7 +346,7 @@ impl<'a> Maker<'a> {
             let then = before.map(|before| part.stamp(before));
             let now = self.stamp_of(part)?;
             if !(same_name && then == Some(&*now) && fs::symlink_metadata(program).is_ok()) {
-                link(&self.template(part.template()), program)?;
+                link(&self.template(part), program)?;
             }
         }
         note.window = self.stamp_of(Part::Window)?;
