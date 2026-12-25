@@ -113,6 +113,12 @@ struct thread_struct {
 	struct vm_area_struct *faulted;
 	/* The thread left for a system call and has not run on since. */
 	bool in_syscall;
+	/*
+	 * The thread may have left what its call reads first with the call (mm/uaccess.c), and how often
+	 * the task had been switched away from when the call began.
+	 */
+	bool inputs;
+	unsigned long inputs_since;
 	/* The task mounts an ext4 from a device that nobody can write (fs/queue.c). */
 	bool fills_read_only;
 	/* An interrupt broke the thread's own code off, and is being handled. */
@@ -225,6 +231,8 @@ void hosted_guest(void) __attribute__((noreturn));
 struct hosted_left;
 /* Whether a system call reads registers the host does not hand over with it. */
 bool hosted_syscall_needs_registers(long number);
+/* The thread may have left what the call in `regs` reads first with it (mm/uaccess.c). */
+void hosted_inputs_begin(struct pt_regs *regs);
 /* The thread left for a system call, whose number and arguments the host wrote. */
 void hosted_syscall_enter(struct pt_regs *regs);
 /* Writes to `regs` that the system call is made again, or restart_syscall in its place. */

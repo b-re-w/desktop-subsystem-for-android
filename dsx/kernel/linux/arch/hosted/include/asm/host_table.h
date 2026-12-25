@@ -1157,6 +1157,14 @@ struct hosted_host {
 	 * for nothing.
 	 */
 	void (*space_waits)(unsigned long maker);
+	/*
+	 * Reads `length` bytes from `address` of the process of the guest thread `thread` into `bytes`, when the
+	 * thread left all of them with the call it is in, as they were when it made it: 1. 0 when they are not
+	 * among those it left, and 2 when it left nothing, or has had a word from the host since. It is for a
+	 * page that is the process's own (page_owners) and that the kernel knows may be read. It may be called
+	 * with any lock held.
+	 */
+	unsigned long (*guest_input)(unsigned long thread, unsigned long address, void *bytes, unsigned long length);
 };
 
 #endif

@@ -299,6 +299,52 @@ fn fr48_a_page_is_there_again_only_once_no_thread_knows_the_one_before() {
     assert_eq!(code.2.get() - before, 1);
 }
 
+/// A thread reads what its call names in its own pages alone, and in none it may not read.
+#[test]
+fn nfr1_words_are_read_only_from_pages_of_its_own_that_may_be_read() {
+    let (_pool, mut space, code) = space();
+    let hidden = Access {
+        read: false,
+        write: false,
+        execute: false,
+    };
+    let of_pool = Change::Map {
+        guest: AT + 4 * PAGE,
+        pages: 1,
+        at: 9 * PAGE,
+        access: Access::READ_WRITE,
+    };
+    // The first two lie apart in its memory, and side by side for its code.
+    space
+        .apply(
+            &code,
+            [
+                own(AT, 1, 5, Access::READ_WRITE),
+                own(AT + PAGE, 1, 20, Access::READ),
+                own(AT + 3 * PAGE, 1, 6, hidden),
+                of_pool,
+            ],
+        )
+        .unwrap();
+    code.write(AT + PAGE - 4, 7);
+    code.write(AT, 3);
+    let mut words = [1; 3];
+    assert!(space.own_words(AT + PAGE - 8, &mut words));
+    assert_eq!(words, [0, 7, 0]);
+    assert!(space.own_words(AT, &mut words));
+    assert_eq!(words, [3, 0, 0]);
+    // Behind them is nothing, a page may not be read, one is in the pool, and an address is odd.
+    for at in [
+        AT + 2 * PAGE - 8,
+        AT + 3 * PAGE,
+        AT + 4 * PAGE,
+        AT + 2,
+        AT - 4,
+    ] {
+        assert!(!space.own_words(at, &mut words), "{at:#x}");
+    }
+}
+
 /// The process copies a page of its own among the changes: the copy has what the page held then,
 /// whatever becomes of the page after, and no thread that could still write to either is left to.
 #[test]

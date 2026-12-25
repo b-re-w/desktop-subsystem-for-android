@@ -667,7 +667,9 @@ run:
 		switch (left.reason) {
 		case HOSTED_LEFT_SYSCALL:
 			hosted_spent_begins(&began, syscall_get_nr(current, regs));
+			hosted_inputs_begin(regs);
 			guest_syscall(regs);
+			thread->inputs = false;
 			hosted_spent_ends(&began);
 			break;
 		case HOSTED_LEFT_MEMORY:

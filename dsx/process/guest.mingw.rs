@@ -977,6 +977,11 @@ fn thread(
         spent::ran(&channel, thread, running);
         request = process.told(registers::request(thread, exit)?);
         registers::look_at_clock(thread, &request);
+        if let Request::Syscall(call) = &request {
+            crate::inputs::leave(&channel, call, |at, words| {
+                (process.memory.free()).is_some_and(|memory| memory.0.own_words(at, words))
+            });
+        }
         if registers::wanted_whole(&request) {
             channel.leave_frame(&registers::frame(thread)?);
         }

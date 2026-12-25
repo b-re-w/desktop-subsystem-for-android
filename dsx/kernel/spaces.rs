@@ -154,6 +154,13 @@ pub trait Spaces: Sync {
         None
     }
 
+    /// Reads the bytes from `address` of the memory of `thread`'s process into `bytes`, if the thread
+    /// left all of them with the call it is in, as it saw them when it made it. `None` when it has
+    /// nothing with that call, or not any more. The kernel knows that the page may be read.
+    fn input(&self, _thread: u64, _address: u64, _bytes: &mut [u8]) -> Option<bool> {
+        None
+    }
+
     /// Has the process of `thread`, which is in a call that the kernel carries out, make a socket
     /// for the kernel. `true` once it is there, for [`Spaces::socket`] to take. `false` when
     /// `thread` was let go to do it, as [`Left::Away`] says: this is to be asked again once the

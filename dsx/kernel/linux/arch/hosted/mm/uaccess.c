@@ -25,7 +25,11 @@
 #include <asm/pass.h>
 #include <asm/refused.h>
 #include <asm/spent.h>
+#include <asm/syscall.h>
 #include <asm/tlbflush.h>
+#include <asm/unistd.h>
+
+#include <uapi/linux/android/binder.h>
 
 /* A page of the current process, held for the kernel to use: see hold_page(). */
 struct held {
@@ -323,6 +327,65 @@ static bool reached(struct held *page, unsigned long offset, void *kernel, unsig
 	return copied(page->at + offset, bytes, count);
 }
 
+/* What the host says of a read of what a thread left (guest_input). */
+#define INPUT_READ	1UL
+#define INPUT_NOTHING	2UL
+
+/*
+ * The calling thread left for the call in `regs`. Of a few calls it is known what they read first, and
+ * where the host can have it, the thread leaves those bytes with the call, as it saw them when it made it
+ * (dsx/process/inputs.rs). They stand for a read of the page while nothing can have told the program that
+ * the call goes on, so that it could rely on the call to see what it writes then:
+ *
+ * - The task was not switched away from since. Until then no debugger and no other task that this one waits
+ *   for ran in between, and any write of another thread is one that the call may as well have come before.
+ * - The call wrote nothing to the process yet, which it would read again.
+ * - The host asked the thread for nothing (it says so itself).
+ *
+ * The page is looked up as for any read, so what may not be read is not.
+ */
+void hosted_inputs_begin(struct pt_regs *regs)
+{
+	struct thread_struct *thread = &current->thread;
+	unsigned long arguments[6];
+
+	switch (syscall_get_nr(current, regs)) {
+	case __NR_ioctl:
+		syscall_get_arguments(current, regs, arguments);
+		thread->inputs = (unsigned int)arguments[1] == BINDER_WRITE_READ;
+		break;
+	case __NR_readv:
+	case __NR_writev:
+	case __NR_preadv:
+	case __NR_pwritev:
+	case __NR_preadv2:
+	case __NR_pwritev2:
+		thread->inputs = true;
+		break;
+	default:
+		thread->inputs = false;
+	}
+	thread->inputs_since = current->nvcsw + current->nivcsw;
+}
+
+/* Whether the `count` bytes at `address`, of a page that may be read, were left with the call. */
+static bool read_input(unsigned long address, void *bytes, unsigned long count)
+{
+	struct thread_struct *thread = &current->thread;
+	unsigned long said;
+
+	if (likely(!thread->inputs) || count > PAGE_SIZE)
+		return false;
+	if (thread->inputs_since != current->nvcsw + current->nivcsw) {
+		thread->inputs = false;
+		return false;
+	}
+	said = hosted_host->guest_input(thread->guest, address, bytes, count);
+	if (said == INPUT_NOTHING)
+		thread->inputs = false;
+	return said == INPUT_READ;
+}
+
 /* As many bytes as one call of the host's copies. */
 #define RUN	(64UL << 10)
 
@@ -486,6 +549,8 @@ static unsigned long user_bytes(unsigned long address, void *kernel, unsigned lo
 
 	/* A tag in the address (ARM64's top byte) is no part of where the memory is. */
 	address = untagged_addr(address);
+	if (write)
+		current->thread.inputs = false;
 	while (count) {
 		unsigned long offset = offset_in_page(address);
 		unsigned long now = min(count, PAGE_SIZE - offset);
@@ -501,6 +566,13 @@ static unsigned long user_bytes(unsigned long address, void *kernel, unsigned lo
 			now = device_bytes(address, kernel, count, what);
 			if (!now)
 				break;
+			address += now;
+			kernel += now;
+			count -= now;
+			continue;
+		}
+		if (!write && page.elsewhere && read_input(address, kernel, now)) {
+			let_go(&page);
 			address += now;
 			kernel += now;
 			count -= now;

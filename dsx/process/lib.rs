@@ -139,6 +139,9 @@ pub mod hypervisor;
 #[cfg_attr(windows, path = "input.mingw.rs")]
 #[cfg_attr(unix, path = "input.posix.rs")]
 mod input;
+#[cfg(any(windows, all(target_os = "macos", target_arch = "aarch64"), test))]
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+mod inputs;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod kernel;
 #[cfg(any(

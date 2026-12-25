@@ -23,6 +23,10 @@
  * not be read or written, and parts of which some are not there. What is done and what is said are
  * as on any Linux, and reading leaves the other's pages in the other's memory.
  *
+ * Then a program gives calls lists of places in its memory: at the end of a page, across two, in one
+ * that may not be read, and one that the call before wrote. A debugger that has the thread at the start
+ * of its call changes the list, and the call goes by what the debugger wrote.
+ *
  * Last, as many threads as a large Android process has wait while another process stops them and
  * reads their registers and memory, and it says how long each of that took. No time is wrong here.
  * But the reader has to run on: each read is answered at once, so a kernel that has the reader's task
@@ -68,7 +72,11 @@ typedef unsigned int half;
 
 #define NO_WAIT 1			/* WNOHANG */
 #define ANY_KIND 0x40000000		/* __WALL */
+#define TRACE_ME 0
 #define PEEK 2
+#define POKE 5
+#define TO_NEXT_CALL 24			/* PTRACE_SYSCALL */
+#define SIGSTOP 19
 #define DETACH 17
 #define GET_SET 0x4204
 #define SEIZE 0x4206
@@ -127,7 +135,7 @@ static long call(long number, long a, long b, long c, long d)
 enum { READ = 0, WRITE = 1, SIGACTION = 13, NUMBER = 39, FORK = 57, EXIT = 60, WAIT4 = 61,
        PTRACE = 101, USAGE = 98, READ_AT = 17, FUTEX = 202, CLOCK = 228, EXIT_ALL = 231, PIPE = 293,
        READ_OTHER = 310, WRITE_OTHER = 311, OPEN = 257, CLOSE = 3, MAP = 9,
-       PROTECT = 10, UNMAP = 11, KILL = 62 };
+       PROTECT = 10, UNMAP = 11, KILL = 62, READ_LIST = 19, WRITE_LIST = 20 };
 
 static long call_with(long number, long a, long b, long c, long d, long e, long f)
 {
@@ -271,7 +279,7 @@ WITH_REGISTERS("touch", "	xorl %eax, %eax\n	movq (%rax), %rax\n"));
 enum { READ = 63, WRITE = 64, SIGACTION = 134, NUMBER = 172, EXIT = 93, WAIT4 = 260,
        PTRACE = 117, USAGE = 165, READ_AT = 67, FUTEX = 98, EXIT_ALL = 94, PIPE = 59, CLONE = 220, CLOCK = 113,
        READ_OTHER = 270, WRITE_OTHER = 271, OPEN = 56, CLOSE = 57, MAP = 222,
-       PROTECT = 226, UNMAP = 215 };
+       PROTECT = 226, UNMAP = 215, KILL = 129, READ_LIST = 65, WRITE_LIST = 66 };
 
 static long call_with(long number, long a, long b, long c, long d, long e, long f)
 {
@@ -1161,6 +1169,96 @@ static void reach_another(long own_number)
 	must(call(UNMAP, (long)shared, PAGE, 0, 0), "unmapping shared memory failed:");
 }
 
+/* What a call that takes a list writes to the pipe has to be `wanted`, of 4 bytes. */
+static void list_writes(const int *pipe, const struct piece *list, word count, const char *wanted,
+			const char *what)
+{
+	half found = 0, right;
+
+	memcpy(&right, wanted, sizeof(right));
+	comes_to(call(WRITE_LIST, pipe[1], (long)list, count, 0), sizeof(right), what);
+	comes_to(call(READ, pipe[0], (long)&found, sizeof(found), 0), sizeof(right), what);
+	if (found != right)
+		wrong(what, found, right);
+}
+
+/* Has the traced `process` go on to where its next call begins or ends. */
+static void to_next_call(long process)
+{
+	int status = 0;
+
+	must(call(PTRACE, TO_NEXT_CALL, process, 0, 0), "having a process go on failed:");
+	must(call(WAIT4, process, (long)&status, ANY_KIND, 0), "waiting for a call failed:");
+	if (status != (SIGTRAP << 8 | 0x7f))
+		wrong("a process did not stop at its call:", status, 0);
+}
+
+static void read_lists(void)
+{
+	static char one[] = "ONE.", other[] = "TWO.";
+	char *area = (char *)must(call(MAP, 0, 3 * PAGE, 3, 0x22), "mapping memory failed:");
+	struct piece *list = (struct piece *)(area + PAGE) - 1;
+	struct piece into;
+	int pipe[2], status = 0;
+	long process;
+	word at;
+
+	must(call(PIPE, (long)pipe, 0, 0, 0), "a pipe failed:");
+	list[0] = (struct piece){ one, 2 };
+	list[1] = (struct piece){ other + 2, 2 };
+	list_writes(pipe, list, 2, "ONO.", "a list across two pages:");
+	/* Its second place is at an address that is no multiple of anything. */
+	memcpy(area + 1, list, 2 * sizeof(*list));
+	list_writes(pipe, (struct piece *)(area + 1), 2, "ONO.", "a list at an odd address:");
+	/* As many places as the kernel has to ask for memory for. */
+	for (at = 0; at < 12; at++)
+		((struct piece *)area)[at] = (struct piece){ one + at / 3, at % 3 == 1 };
+	list_writes(pipe, (struct piece *)area, 12, one, "a long list:");
+
+	/* The list is what a call before wrote there, and at once what the next one goes by. */
+	into = (struct piece){ list, sizeof(*list) };
+	for (at = 0; at < 8; at++) {
+		char *from = at % 2 ? other : one;
+		struct piece next = { from, 4 };
+
+		must(call(WRITE, pipe[1], (long)&next, sizeof(next), 0), "writing to a pipe failed:");
+		comes_to(call(READ_LIST, pipe[0], (long)&into, 1, 0), sizeof(next), "reading a list:");
+		list_writes(pipe, list, 1, from, "a list that a call wrote:");
+	}
+
+	/* The thread reads the first place of a list whose rest is in a page it may not read. */
+	must(call(PROTECT, (long)area + PAGE, PAGE, 0, 0), "closing a page failed:");
+	comes_to(call(WRITE_LIST, pipe[1], (long)list, 2, 0), BAD_ADDRESS, "half a list was read:");
+	list_writes(pipe, list, 1, other, "a list at the end of a page:");
+	must(call(PROTECT, (long)area, PAGE, 0, 0), "closing a page failed:");
+	comes_to(call(WRITE_LIST, pipe[1], (long)list, 1, 0), BAD_ADDRESS, "a closed list was read:");
+	must(call(PROTECT, (long)area, 2 * PAGE, 3, 0), "opening pages failed:");
+
+	process = must(copy_process(), "copying the process failed:");
+	if (!process) {
+		must(call(PTRACE, TRACE_ME, 0, 0, 0), "being traced failed:");
+		must(call(KILL, call(NUMBER, 0, 0, 0, 0), SIGSTOP, 0, 0), "stopping failed:");
+		list[0] = (struct piece){ one, 4 };
+		call(WRITE_LIST, pipe[1], (long)list, 1, 0);
+		leave(ANSWER);
+	}
+	must(call(WAIT4, process, (long)&status, ANY_KIND, 0), "waiting for a process failed:");
+	if (status != (SIGSTOP << 8 | 0x7f))
+		wrong("a process that is to be traced did not stop:", status, 0);
+	to_next_call(process);
+	must(call(PTRACE, POKE, process, (long)&list->at, (long)other), "changing a list failed:");
+	to_next_call(process);
+	must(call(PTRACE, DETACH, process, 0, 0), "letting a process go failed:");
+	ends_well(process, "the process with the changed list ended with:");
+	comes_to(call(READ, pipe[0], (long)area, 4, 0), 4, "a call with a changed list:");
+	if (*(half *)area != *(half *)other)
+		wrong("a call went by the list from before the debugger:", *(half *)area, 0);
+
+	must(call(CLOSE, pipe[0], 0, 0, 0), "closing a pipe failed:");
+	must(call(CLOSE, pipe[1], 0, 0, 0), "closing a pipe failed:");
+	must(call(UNMAP, (long)area, 3 * PAGE, 0, 0), "unmapping memory failed:");
+}
+
 static word now(void)
 {
 	word time[2] = { 0, 0 };
@@ -1495,6 +1593,7 @@ void begin(void)
 			wrong("a thread did nothing:", at, 0);
 	count_while_copied();
 	reach_another(call(NUMBER, 0, 0, 0, 0));
+	read_lists();
 	read_while_waiting(call(NUMBER, 0, 0, 0, 0));
 	call(WRITE, 1, (long)well, sizeof(well) - 1, 0);
 	leave(ANSWER);

@@ -3598,6 +3598,13 @@ impl<H: Host> Spaces for Guests<H> {
         held?
     }
 
+    fn input(&self, thread: u64, address: u64, bytes: &mut [u8]) -> Option<bool> {
+        let (_, known) = self.thread(thread)?;
+        // Who has it now has a word for the thread, and what it left goes with that.
+        let known = known.try_lock().ok()?;
+        known.channel.input(address, bytes)
+    }
+
     fn pieces_gone(&self, gone: &[(u64, u64)]) {
         let spaces: Vec<_> = (self.held().spaces.iter())
             .map(|(&number, space)| (number, space.clone()))

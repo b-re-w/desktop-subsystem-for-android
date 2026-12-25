@@ -3455,6 +3455,23 @@ fn guest_wait(thread: u64, task: u64) -> u64 {
 }
 
 kernel_abi! {
+/// # Safety
+///
+/// `bytes` are `length` bytes of the kernel's own, which nothing else uses until this returns.
+unsafe fn guest_input(thread: u64, address: u64, bytes: *mut u8, length: u64) -> u64 {
+    const NOTHING: u64 = 2;
+    let (Some(spaces), Some(thread)) = (spaces(), thread.checked_sub(1)) else {
+        return NOTHING;
+    };
+    // SAFETY: the caller's contract.
+    let bytes = unsafe { std::slice::from_raw_parts_mut(bytes, length as usize) };
+    spaces
+        .input(thread, address, bytes)
+        .map_or(NOTHING, u64::from)
+}
+}
+
+kernel_abi! {
 fn guest_unwait(thread: u64, task: u64) -> u64 {
     let kept = (spaces().zip(thread.checked_sub(1)))
         .is_some_and(|(spaces, thread)| spaces.unwait(thread, task));

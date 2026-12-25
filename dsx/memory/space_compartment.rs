@@ -35,6 +35,7 @@ use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 #[cfg(windows)]
 use std::ops::Bound;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 
 /// Which view of a file: the file, where the view begins in it, and whether it may be written.
@@ -300,6 +301,40 @@ impl AddressSpace {
 
     pub fn lookup(&self, guest: u64) -> Option<(u64, crate::Access)> {
         self.runs.lookup(guest)
+    }
+
+    /// Reads the words from `guest` on into `words`, when all of them are in pages of the process's own
+    /// memory that it may read. `false` otherwise, and some of `words` may be written then. The
+    /// process's code may write them meanwhile, as it may while anybody reads its memory.
+    pub fn own_words(&self, guest: u64, words: &mut [u32]) -> bool {
+        let Some(own) = &self.own else { return false };
+        if guest % 4 != 0 {
+            return false;
+        }
+        let mut guest = guest;
+        let mut words = words;
+        while !words.is_empty() {
+            let Some((start, run)) = self.runs.holding(guest) else {
+                return false;
+            };
+            if run.from != Source::Own || !run.access.read {
+                return false;
+            }
+            let there = (start + run.pages * PAGE - guest) / 4;
+            let (now, rest) = words.split_at_mut(words.len().min(there as usize));
+            let from = own.address(run.at + (guest - start)).cast::<AtomicU32>();
+            for (at, word) in now.iter_mut().enumerate() {
+                // SAFETY: the word is aligned, in a page of the run, which is attached for reading for as
+                // long as the address space is held, and an atomic is valid for any bytes.
+                *word = unsafe { &*from.add(at) }.load(Ordering::Relaxed);
+            }
+            let Some(next) = guest.checked_add(4 * now.len() as u64) else {
+                return rest.is_empty();
+            };
+            guest = next;
+            words = rest;
+        }
+        true
     }
 
     /// How many pages are attached.
