@@ -16,9 +16,10 @@ public class CardSpacingTests
     private static readonly XNamespace X = "http://schemas.microsoft.com/winfx/2006/xaml";
 
     private static readonly XNamespace Ui = "http://schemas.lepo.co/wpfui/2022/xaml";
+    private static readonly XNamespace Local = "clr-namespace:Dsa.Settings";
 
     /// <summary>The kinds of box a settings page stacks: cards, a card that opens, notice bars.</summary>
-    private static readonly string[] Boxes = { "CardControl", "CardAction", "CardExpander", "InfoBar" };
+    private static readonly string[] Boxes = { "CardControl", "SettingCard", "CardExpander", "InfoBar" };
 
     /// <summary>What only the shared style may set on such a box.</summary>
     private static readonly string[] Owned = { "Margin", "Padding", "MinHeight", "Height", "MaxHeight", "Style", "Template" };
@@ -103,7 +104,7 @@ public class CardSpacingTests
         var offenders = new List<string>();
         foreach (var (file, doc) in views)
         {
-            foreach (var box in doc.Descendants().Where(e => e.Name.Namespace == Ui && Boxes.Contains(e.Name.LocalName)))
+            foreach (var box in doc.Descendants().Where(e => (e.Name.Namespace == Ui || e.Name.Namespace == Local) && Boxes.Contains(e.Name.LocalName)))
             {
                 // The install bar is the window's, above the page, and lines up with the page
                 // header through the header's own margin resource.

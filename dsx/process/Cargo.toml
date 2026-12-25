@@ -118,10 +118,12 @@ libc = "0.2"
 # The test of a guest's connections asks the host whose they are (IpHelper).
 windows-sys = { version = "0.61", features = [
     "Win32_NetworkManagement_IpHelper",
+    "Win32_Security",
     "Win32_Storage_CloudFilters",
     "Win32_System_CorrelationVector",
     "Win32_System_Diagnostics_Debug",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_IO",
     "Win32_System_Registry",
+    "Win32_System_Threading",
 ] }
