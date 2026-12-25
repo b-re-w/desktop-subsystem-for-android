@@ -1722,6 +1722,13 @@ jobs:
             tail -n 24 "$RUNNER_TEMP/tests.txt"
             exit 1
           fi
+          # So does one with one value.
+          if ! grep -a "hosted_bpf_plain_maps: PASSED" "$RUNNER_TEMP/tests.txt"; then
+            echo "a map took memory for elements it does not have, or did not hold all it was made for" >&2
+            grep -a "hosted_bpf_plain_maps" "$RUNNER_TEMP/tests.txt" || true
+            tail -n 24 "$RUNNER_TEMP/tests.txt"
+            exit 1
+          fi
           # Free pages between pages in use go back once much of the memory of processes ended.
           if ! grep -a "hosted_small: PASSED" "$RUNNER_TEMP/tests.txt"; then
             echo "small free blocks did not go back to the host" >&2

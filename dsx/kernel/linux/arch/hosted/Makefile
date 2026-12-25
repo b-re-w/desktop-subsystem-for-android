@@ -134,10 +134,10 @@ LDFLAGS_vmlinux += --wrap=exit_mmap
 # Who a fault is for, for the copy of a page that it makes, in mm/own.c.
 LDFLAGS_vmlinux += --wrap=handle_mm_fault
 
-# A hash table of BPF's with a value for each processor takes memory for the elements it has, and who
-# asks for its flags is told those it was made with, in net/bpf_maps.c.
+# A hash table of BPF's takes memory for the elements it has, and who asks for its flags is told those
+# it was made with, in net/bpf_maps.c.
 ifdef CONFIG_BPF_SYSCALL
-LDFLAGS_vmlinux += --wrap=htab_percpu_map_ops --wrap=sys_bpf
+LDFLAGS_vmlinux += --wrap=htab_percpu_map_ops --wrap=htab_map_ops --wrap=sys_bpf
 endif
 
 # The trace of the graphics devices is made when its parameter is set, in kernel/drm_trace.c.
