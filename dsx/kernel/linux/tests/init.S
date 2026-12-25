@@ -13792,7 +13792,7 @@ turn_records:
 turn_ids:
 	.skip	MOST_THREADS * 4
 turn_room:
-	.skip	512
+	.skip	1024
 	.balign	8
 turn_sums:
 	.skip	56
