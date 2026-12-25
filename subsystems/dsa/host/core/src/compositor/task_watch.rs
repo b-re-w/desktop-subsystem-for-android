@@ -4,17 +4,17 @@
 //! [`follow_tasks`] keeps a watch of the guest's tasks open: it opens it again when it ends,
 //! or when the service starts listening again, tells the manager once when the service
 //! cannot be reached, and reports each failure once rather than at every attempt. [`next_batch`] and [`send_request`] are the parts of the
-//! request loop that do not depend on the host: waiting for requests, with a tick while sizes
-//! are held for a frame, and sending a request on a connection that is made again once if the
+//! request loop that do not depend on the host: waiting for requests, or for the frame a held
+//! size waits for, and sending a request on a connection that is made again once if the
 //! service dropped it.
 
-use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::time::Duration;
 
 use dsa_transport::Stop;
 
-use crate::compositor::resize_queue::PACE_TICK;
 use crate::follower::{Reconnect, ServiceStarts};
 use crate::host_api::{HostApiClient, TaskStream, UNTIL_CLOSED};
+use crate::queue::Receiver;
 use crate::tasks::{TaskEvent, TaskRequest};
 
 /// What a watch of the guest's tasks tells the window manager.
@@ -98,22 +98,16 @@ pub fn follow_tasks(
     }
 }
 
-/// Waits for the next requests: one, and whatever else is queued by then. With `held` (sizes
-/// waiting for a frame) it waits only [`PACE_TICK`] and may return none; without, until one
-/// comes. `None` when the senders are gone.
-pub fn next_batch<T>(requests: &Receiver<T>, held: bool) -> Option<Vec<T>> {
+/// Waits for the next requests: one, and whatever else is queued by then. With sizes held for
+/// a frame, `patience` is how long they still wait for it
+/// ([`ResizeQueue::patience_left`](crate::compositor::resize_queue::ResizeQueue::patience_left)):
+/// the frame wakes the thread, and the batch may be empty then or once that time is over.
+/// Without, it waits until a request comes. `None` when the senders are gone.
+pub fn next_batch<T>(requests: &Receiver<T>, patience: Option<Duration>) -> Option<Vec<T>> {
     let mut batch = Vec::new();
-    if held {
-        match requests.recv_timeout(PACE_TICK) {
-            Ok(next) => batch.push(next),
-            Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => return None,
-        }
-    } else {
-        match requests.recv() {
-            Ok(next) => batch.push(next),
-            Err(_) => return None,
-        }
+    match patience {
+        Some(patience) => batch.extend(requests.recv_or_woken(patience).ok()?),
+        None => batch.push(requests.recv().ok()?),
     }
     batch.extend(requests.try_iter());
     Some(batch)
@@ -150,7 +144,6 @@ pub fn send_request(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::mpsc;
 
     /// Counts the waits, and stops after the third.
     struct ThreeStarts {
@@ -224,14 +217,18 @@ mod tests {
 
     #[test]
     fn fr7_requests_are_waited_for_together_and_a_closed_queue_ends_the_wait() {
-        let (sender, receiver) = mpsc::channel();
+        let (sender, receiver) = crate::queue::channel();
         sender.send(1).unwrap();
         sender.send(2).unwrap();
-        assert_eq!(next_batch(&receiver, false), Some(vec![1, 2]));
-        // With sizes held, nothing queued is an empty batch after the tick.
-        assert_eq!(next_batch(&receiver, true), Some(vec![]));
+        assert_eq!(next_batch(&receiver, None), Some(vec![1, 2]));
+        // With sizes held, the frame they wait for ends the wait with an empty batch, and so
+        // does the end of their patience.
+        let long = Some(Duration::from_secs(60));
+        receiver.waker()();
+        assert_eq!(next_batch(&receiver, long), Some(vec![]));
+        assert_eq!(next_batch(&receiver, Some(Duration::ZERO)), Some(vec![]));
         drop(sender);
-        assert_eq!(next_batch(&receiver, true), None);
-        assert_eq!(next_batch(&receiver, false), None);
+        assert_eq!(next_batch(&receiver, long), None);
+        assert_eq!(next_batch(&receiver, None), None);
     }
 }

@@ -7,7 +7,7 @@
 //! window manager (the watch of the guest's tasks, the requests to the guest, the idle trim)
 //! from what [`start_manager`] hands back.
 
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -103,7 +103,7 @@ pub struct StartedManager<A: HostedApp> {
     /// The manager's events: the watch of the tasks and the subsystem's own news send here.
     pub events: Sender<ManagerEventOf<A>>,
     /// The requests the manager makes of the guest.
-    pub requests: Receiver<TaskRequest>,
+    pub requests: dsx_protocol::queue::Receiver<TaskRequest>,
     /// The task windows' Direct3D devices, when frames are shown.
     pub gpu: Option<Arc<Gpu>>,
     /// Whether any task window exists, which says when the devices go.
@@ -166,7 +166,7 @@ pub fn start_manager<A: HostedApp + Send + 'static>(start: ManagerStart<A>) -> S
     };
 
     let (events_tx, events_rx) = mpsc::channel();
-    let (requests_tx, requests_rx) = mpsc::channel();
+    let (requests_tx, requests_rx) = dsx_protocol::queue::channel();
     // Whether any task window exists, which says when the task windows' device goes.
     let device = gpu
         .as_ref()
