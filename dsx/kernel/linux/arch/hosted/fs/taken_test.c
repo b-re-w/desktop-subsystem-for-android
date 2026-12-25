@@ -6,7 +6,8 @@
  * volume yet is no room for others. What files take while the host answers is not taken twice. And
  * when a program of the host fills the volume right after an answer, files take one step at most of
  * what is the host's. What is kept for the system is not a program's, as a call that takes much at once or
- * as many that take little, and is the system's.
+ * as many that take little, and is the system's. What files let go of and the host does not have yet is said
+ * to be free, and nobody is given it.
  */
 
 #include <linux/errno.h>
@@ -21,6 +22,7 @@ static struct {
 	unsigned long free;
 	u64 waiting;
 	u64 kept;
+	u64 coming;
 	/* Whether who asks is the system. */
 	bool system;
 	/* What other files take while the host answers. */
@@ -35,6 +37,7 @@ static long __init answer(void *of, struct taken_answer *answer)
 	volume.asked++;
 	answer->waiting = volume.waiting;
 	answer->kept = volume.kept;
+	answer->coming = volume.coming;
 	answer->total = 1UL << 40;
 	answer->free = volume.free > taken ? volume.free - taken : 0;
 	atomic64_add(volume.meanwhile, &volume.taken.bytes);
@@ -54,6 +57,7 @@ static void __init begin(unsigned long free)
 	volume.free = free;
 	volume.waiting = 0;
 	volume.kept = 0;
+	volume.coming = 0;
 	volume.system = false;
 	volume.meanwhile = 0;
 	volume.asked = 0;
@@ -66,7 +70,7 @@ static long __init take(u64 length)
 
 static int __init taken_test(void)
 {
-	bool waiting, meanwhile, whole, kept;
+	bool waiting, meanwhile, whole, kept, coming;
 	struct taken_answer said = {};
 	u64 over;
 
@@ -122,10 +126,22 @@ static int __init taken_test(void)
 	kept = kept && atomic64_read(&volume.taken.bytes) == SZ_1G &&
 	       volume.asked <= SZ_128M / TAKEN_STEP + 2;
 
-	pr_info("hosted_taken: %s: what is to be written is %s, what is taken during an answer is %s, %llu bytes of the host's were taken after an old answer, all there is was %s, and what is kept is %s\n",
-		waiting && meanwhile && over <= TAKEN_STEP && whole && kept ? "PASSED" : "FAILED",
+	/* Eight are free, and sixteen come, four of which are needed for what is to be written. */
+	begin(HOST_KEEPS + SZ_8M);
+	volume.waiting = SZ_4M;
+	volume.coming = SZ_16M;
+	coming = !taken_look(&volume.taken, answer, NULL, &said) && said.free == SZ_16M + SZ_4M &&
+		 take(SZ_8M) == -ENOSPC && !take(SZ_4M) && take(SZ_4K) == -ENOSPC;
+	begin(HOST_KEEPS - SZ_8M);
+	volume.coming = SZ_16M;
+	coming = coming && !taken_look(&volume.taken, answer, NULL, &said) && said.free == SZ_8M &&
+		 take(SZ_4K) == -ENOSPC;
+
+	pr_info("hosted_taken: %s: what is to be written is %s, what is taken during an answer is %s, %llu bytes of the host's were taken after an old answer, all there is was %s, what is kept is %s, and what comes back is %s\n",
+		waiting && meanwhile && over <= TAKEN_STEP && whole && kept && coming ? "PASSED" : "FAILED",
 		waiting ? "counted" : "not counted", meanwhile ? "counted" : "not counted", over,
-		whole ? "given" : "not given", kept ? "the system's" : "not the system's alone");
+		whole ? "given" : "not given", kept ? "the system's" : "not the system's alone",
+		coming ? "said and not given" : "not said, or given");
 	return 0;
 }
 late_initcall(taken_test);

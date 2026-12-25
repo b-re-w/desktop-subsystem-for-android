@@ -44,6 +44,12 @@
  * crash leaves undone until the host's file is done with too, so what the host's file holds is given
  * back after a crash as well, as the ext4 is mounted (left.c).
  *
+ * Nobody asks ext4's journal to write a transaction out for that. It does so some seconds after the first
+ * change, as on any disk, and says when it is done (order.c): what many programs removed goes at once then.
+ * It is asked for it, for all that waits, when somebody finds no room (data_room_back()), and when the host
+ * lets go of what a cut left before ext4's disk has the cut (data_hurry()). Meanwhile the file system says
+ * that the room is free, as ext4 does of its own, and nobody has it before the host gives it.
+ *
  * ext4 keeps room on its disk for what each file holds (unwritten blocks that are never
  * written), so the room that each owner and each project of quotas uses is counted as on a
  * disk, and refused when there is none. The disk of that ext4 is a file of the host's that
@@ -92,6 +98,7 @@
 #include <linux/pagevec.h>
 #include <linux/posix_acl.h>
 #include <linux/posix_acl_xattr.h>
+#include <linux/rcupdate_wait.h>
 #include <linux/sched.h>
 #include <linux/sched/mm.h>
 #include <linux/security.h>
@@ -167,8 +174,12 @@ struct data_fs {
 	spinlock_t lock;
 	struct list_head releases;
 	struct work_struct release_work;
+	/* ext4's disk is to have it now, and not when its journal gets to it. */
+	bool hurry;
 	/* How many times it gave the host room back. */
 	unsigned long let_go;
+	/* How many bytes of the host's volume all of it comes to. */
+	atomic64_t coming;
 	/* Those of them that wait for the end of a checkpoint: release_work's own. */
 	struct list_head held;
 	/* The file system is being taken away: they wait no longer, and the host's files stay. */
@@ -255,12 +266,16 @@ struct data_inode {
 	bool appends;		/* that writer opened the file to append */
 	/* The cut of its host file that waits for the end of a checkpoint: release_work's own. */
 	struct data_release *held;
+	/* ext4's transaction with the last cut, if there were `cuts`. */
+	unsigned int cut;
+	/* What of `coming` the host's file has after its end. */
+	u64 coming;
 };
 
 /*
  * A host file to empty, whose file `gone` of ext4's has no name any more, or one to cut after the end
  * of `inode`, which was cut at `end`. `cut` says that ext4's file was cut too, and is on the list until
- * this is done.
+ * this is done. The transaction `change` has it, and the host's file that is emptied `bytes`.
  */
 struct data_release {
 	struct list_head node;
@@ -268,6 +283,8 @@ struct data_release {
 	struct inode *inode;
 	bool cut;
 	loff_t end;
+	unsigned int change;
+	u64 bytes;
 };
 
 static struct kmem_cache *data_inodes;
@@ -522,7 +539,8 @@ static void data_suspect(struct data_inode *di)
 
 static bool data_cut_end(struct inode *inode, unsigned long host);
 static void data_queue(struct data_fs *fs, struct inode *gone, struct inode *inode, bool cut,
-		       loff_t end);
+		       loff_t end, unsigned int change, u64 bytes);
+static void data_cut_over(struct inode *inode);
 
 /*
  * The host's open file of `inode`, which `make` makes when there is none: 0 when there is none
@@ -632,6 +650,21 @@ static void data_count_again(struct inode *inode, unsigned long host, loff_t pos
 	}
 }
 
+/* The host has all of the file that was coming. The caller holds host_lock. */
+static void data_came(struct data_inode *di)
+{
+	atomic64_sub(di->coming, &FS(di->vfs.i_sb)->coming);
+	di->coming = 0;
+}
+
+/* Whether ext4's disk may still have the file as it was before its last cut. The caller holds host_lock. */
+static bool data_cut_waits(struct data_inode *di)
+{
+	struct order *order = FS(di->vfs.i_sb)->order;
+
+	return di->cuts && order && order_has(order, di->cut) <= 0;
+}
+
 /* Has the host's file of `inode` end at `end`, if it is longer. The caller holds host_lock. */
 static long data_end_host(struct data_inode *di, unsigned long host, loff_t end)
 {
@@ -641,27 +674,30 @@ static long data_end_host(struct data_inode *di, unsigned long host, loff_t end)
 	/* It is shorter than host_end when a write there failed, and is not made longer here. */
 	if (!answer && about.size > end)
 		answer = hosted_host->file_resize(host, end);
-	if (!answer)
+	if (!answer) {
 		di->host_end = end;
+		data_came(di);
+	}
 	return answer;
 }
 
 /*
  * Cuts the host's file of `inode` at the page of the file's end, and says whether it did. fs-verity's
  * tree is after the end, also while it is made. A checkpoint may need what is there: then it is cut after
- * that. The caller holds host_lock, and the mapping's invalidate lock unless it is the first to open the
- * host's file or nobody can write to it.
+ * that. After a cut that ext4's disk does not have yet, whoever waits for that calls it again. The caller
+ * holds host_lock, and the mapping's invalidate lock unless it is the first to open the host's file or
+ * nobody can write to it.
  */
 static bool data_cut_end(struct inode *inode, unsigned long host)
 {
 	struct data_inode *di = DI(inode);
 	loff_t end = round_up(i_size_read(inode), PAGE_SIZE);
 
-	if (di->tree || di->verity_busy || di->host_end <= end)
+	if (di->tree || di->verity_busy || di->host_end <= end || data_cut_waits(di))
 		return false;
 	if (!checkpoint_may_cut(FS(inode->i_sb)->checkpoint, inode->i_ino)) {
 		ihold(inode);
-		data_queue(FS(inode->i_sb), NULL, inode, false, end);
+		data_queue(FS(inode->i_sb), NULL, inode, false, end, order_last(di->lower), 0);
 		return false;
 	}
 	/*
@@ -683,6 +719,16 @@ static void data_host_idle(struct inode *inode)
 	    !atomic_read(&di->opens) && !inode->i_mapping->nrpages)
 		data_close_host(di);
 	mutex_unlock(&di->host_lock);
+}
+
+/*
+ * Has ext4's disk have soon what the host's files wait for, for all of them at once. Nobody waits for that
+ * here. When nothing is left that waits, nothing is written.
+ */
+static void data_hurry(struct data_fs *fs)
+{
+	WRITE_ONCE(fs->hurry, true);
+	queue_work(system_unbound_wq, &fs->release_work);
 }
 
 static int data_flush(struct address_space *mapping, loff_t start, loff_t end);
@@ -746,10 +792,13 @@ static int data_clear_tail(struct inode *inode, unsigned long host, loff_t size)
 	/*
 	 * When the file was just cut, ext4's disk may not have that yet, and a crash would bring its blocks
 	 * back with no room of the host's under them. Who writes does not wait for the disk here:
-	 * nobody has that room then, and data_stale() finds it before the file is written again.
+	 * nobody has that room then, and data_stale() finds it before the file is written again. But what the
+	 * file held is gone then, so the disk is to have the cut soon.
 	 */
 	if (IS_ENABLED(CONFIG_HOSTED_TEST_DATA_CALLS) && di->host_end > end && data_test_waits())
 		answer = hosted_ext4_commit(FS(inode->i_sb)->lower_sb);
+	if (di->host_end > end && data_cut_waits(di))
+		data_hurry(FS(inode->i_sb));
 	if (!answer && di->host_end > end)
 		answer = data_keep(inode, host, end, di->host_end - end) ?:
 			 data_end_host(di, host, end);
@@ -1390,6 +1439,8 @@ static long data_ask_host(void *of, struct taken_answer *answer)
 	answer->waiting = ((u64)max(wb_stat(&ask->sb->s_bdi->wb, WB_RECLAIMABLE), 0L) << PAGE_SHIFT) +
 			  max_t(s64, atomic64_read(&fs->given.bytes) - ask->own, 0);
 	answer->kept = hosted_ext4_keeps(fs->lower_sb);
+	/* Before the host is asked: what comes meanwhile counts twice for a moment, and never not at all. */
+	answer->coming = max_t(s64, atomic64_read_acquire(&fs->coming), 0);
 	return hosted_host->folder_space(fs->folder, "/", 1, &answer->total, &answer->free);
 }
 
@@ -1426,10 +1477,21 @@ static void data_grow_work(struct work_struct *work)
 }
 
 /*
+ * Whatever ext4's disk has by now is let go of when this returns. A file that was cut and then removed goes
+ * with its cut, and lets go of the rest after that.
+ */
+static void data_release_now(struct data_fs *fs)
+{
+	queue_work(system_unbound_wq, &fs->release_work);
+	flush_work(&fs->release_work);
+	flush_work(&fs->release_work);
+}
+
+/*
  * There was no room. What files let go of is the host's again only once ext4's disk has that they did, so
- * room may be on its way: this waits for that, and says whether any came back since `let_go` was
- * `seen`. With nothing on its way it says no at once. What waits for the end of a checkpoint is not on
- * its way.
+ * room may be on its way: this has it there now, and says whether any came back since `let_go` was
+ * `seen`. All who come here meanwhile wait for the same transaction. With nothing on its way it says no at
+ * once. What waits for the end of a checkpoint is not on its way.
  *
  * The caller may hold the inode lock of any file here, a program's memory (a page that is written to) and
  * a write of this file system: nothing that release_work waits for needs one of them. It takes the
@@ -1444,9 +1506,8 @@ static bool data_room_back(struct data_fs *fs, unsigned long seen)
 	/* Who frees memory does not wait for a worker, which may need some. */
 	if (current->flags & PF_MEMALLOC)
 		return false;
-	flush_work(&fs->release_work);
-	/* A file that was cut and then removed goes with its cut, and lets go of the rest then. */
-	flush_work(&fs->release_work);
+	WRITE_ONCE(fs->hurry, true);
+	data_release_now(fs);
 	return READ_ONCE(fs->let_go) != seen;
 }
 
@@ -2669,8 +2730,10 @@ static int data_release(struct inode *inode, struct file *file)
 		if (DI(inode)->lower->i_nlink)
 			data_order(inode);
 	}
-	if (S_ISREG(inode->i_mode) && atomic_dec_and_test(&DI(inode)->opens))
+	if (S_ISREG(inode->i_mode) && atomic_dec_and_test(&DI(inode)->opens)) {
 		data_host_idle(inode);
+		data_cut_over(inode);
+	}
 	fput(file->private_data);
 	return 0;
 }
@@ -3426,6 +3489,8 @@ static int data_remove(struct inode *dir, struct dentry *dentry, bool folder)
 		d_invalidate(dentry);
 drop:
 	mnt_drop_write(fs->lower_mnt);
+	if (!err)
+		data_cut_over(inode);
 	return err;
 }
 
@@ -3506,38 +3571,134 @@ drop:
 static int data_rename(struct mnt_idmap *idmap, struct inode *old_dir, struct dentry *old,
 		       struct inode *new_dir, struct dentry *new, unsigned int flags)
 {
+	int err;
+
 	/*
 	 * A program that writes a file anew and gives it the name of the old one expects one of the two after a
 	 * crash. So does ext4, which has the new file's pages written before.
 	 */
 	if (d_really_is_positive(new) && !(flags & RENAME_EXCHANGE) && S_ISREG(d_inode(old)->i_mode)) {
-		int err = data_order(d_inode(old));
-
+		err = data_order(d_inode(old));
 		if (err)
 			return err;
 	}
-	return DATA_ASK(old_dir->i_sb, data_rename_once(old_dir, old, new_dir, new, flags));
+	err = DATA_ASK(old_dir->i_sb, data_rename_once(old_dir, old, new_dir, new, flags));
+	if (!err && d_really_is_positive(new))
+		data_cut_over(d_inode(new));
+	return err;
 }
 
 /* -------- what is said of a file -------- */
 
 /*
  * Has a work item empty the host's file of ext4's file `gone`, or cut that of `inode`, which was cut at
- * `end`. It lets go of the one that is given.
+ * `end`, once ext4's disk has the transaction `change`. It lets go of the one that is given. `bytes` are
+ * coming from the host's file of `gone`, and are counted already.
  */
 static void data_queue(struct data_fs *fs, struct inode *gone, struct inode *inode, bool cut,
-		       loff_t end)
+		       loff_t end, unsigned int change, u64 bytes)
 {
 	struct data_release *one = kmalloc(sizeof(*one), GFP_NOFS | __GFP_NOFAIL);
+	bool now;
 
 	one->gone = gone;
 	one->inode = inode;
 	one->cut = cut;
 	one->end = end;
+	one->change = change;
+	one->bytes = bytes;
 	spin_lock(&fs->lock);
 	list_add_tail(&one->node, &fs->releases);
+	/* If the journal is done with it already, it says nothing any more. Otherwise it finds this one there. */
+	now = !fs->order || fs->closing || order_has(fs->order, change);
 	spin_unlock(&fs->lock);
-	queue_work(system_unbound_wq, &fs->release_work);
+	if (now)
+		queue_work(system_unbound_wq, &fs->release_work);
+}
+
+/*
+ * When `inode` has no name any more and nobody has it open, the cut of its host's file that waits for ext4's
+ * disk is over: the file is emptied with its removal. The cut would hold the inode until then, and all that is
+ * left of the file with it. The caller has it itself.
+ */
+static void data_cut_over(struct inode *inode)
+{
+	struct data_fs *fs = FS(inode->i_sb);
+	struct data_inode *di = DI(inode);
+	struct data_release *one, *next;
+	LIST_HEAD(list);
+	bool waits;
+
+	if (!S_ISREG(inode->i_mode) || inode->i_nlink || atomic_read(&di->opens))
+		return;
+	mutex_lock(&di->host_lock);
+	waits = data_cut_waits(di);
+	mutex_unlock(&di->host_lock);
+	if (!waits)
+		return;
+	spin_lock(&fs->lock);
+	list_for_each_entry_safe(one, next, &fs->releases, node)
+		if (one->inode == inode)
+			list_move_tail(&one->node, &list);
+	spin_unlock(&fs->lock);
+	list_for_each_entry_safe(one, next, &list, node) {
+		if (one->cut)
+			hosted_ext4_cut_end(di->lower);
+		iput(inode);
+		kfree(one);
+	}
+}
+
+/* ext4's disk has another transaction. The journal's thread says so, which goes on at once. */
+static void data_down(void *of)
+{
+	struct data_fs *fs = of;
+
+	spin_lock(&fs->lock);
+	if (!list_empty(&fs->releases))
+		queue_work(system_unbound_wq, &fs->release_work);
+	spin_unlock(&fs->lock);
+}
+
+/*
+ * How many bytes from the page `index` of a file on are in the kernel's cache and still to be written. The host
+ * may not have them.
+ */
+static u64 data_dirty(struct address_space *mapping, unsigned long index)
+{
+	XA_STATE(xas, &mapping->i_pages, index);
+	struct folio *folio;
+	u64 pages = 0;
+
+	if (!mapping_tagged(mapping, PAGECACHE_TAG_DIRTY))
+		return 0;
+	rcu_read_lock();
+	xas_for_each_marked(&xas, folio, ULONG_MAX, PAGECACHE_TAG_DIRTY) {
+		if (xas_retry(&xas, folio))
+			continue;
+		pages++;
+		if (need_resched()) {
+			xas_pause(&xas);
+			cond_resched_rcu();
+		}
+	}
+	rcu_read_unlock();
+	return pages << PAGE_SHIFT;
+}
+
+/*
+ * The host's file `ino` is to let go of the room of `blocks` bytes of ext4's, of which it never had `less`,
+ * and holds `most` at most. Says how much comes, and counts it. What a checkpoint may go back to stays, and is
+ * not coming.
+ */
+static u64 data_comes(struct data_fs *fs, unsigned long ino, u64 blocks, u64 less, u64 most)
+{
+	u64 bytes = min(blocks > less ? blocks - less : 0, most);
+
+	if (!bytes || !checkpoint_may_cut(fs->checkpoint, ino))
+		return 0;
+	atomic64_add(bytes, &fs->coming);
+	return bytes;
 }
 
 static int data_zero_range(struct inode *inode, loff_t pos, loff_t length);
@@ -3555,6 +3716,7 @@ static int data_setattr_once(struct mnt_idmap *idmap, struct dentry *dentry, str
 	bool cut = false;
 	loff_t old = i_size_read(inode), new = attr->ia_size;
 	long host = 0;
+	u64 blocks;
 	int err;
 
 	if (!lower)
@@ -3606,10 +3768,14 @@ static int data_setattr_once(struct mnt_idmap *idmap, struct dentry *dentry, str
 			err = data_sync_host(di);
 		if (!err && host && new > old)
 			err = data_clear_tail(inode, host, old);
-		/* From ext4's shorter length on, a crash is to leave a word of the host's file. */
-		cut = !err && new < i_size_read(di->lower);
+		/*
+		 * From here on, a crash is to leave a word of the host's file, also when ext4 has the length
+		 * already, or never had what is cut off.
+		 */
+		cut = !err && (new < old || new < i_size_read(di->lower));
 		if (cut)
 			hosted_ext4_cut_begin(di->lower);
+		blocks = inode_get_bytes(di->lower);
 		if (!err)
 			err = data_lower_size(inode, new, current_cred(), false, new <= old, by);
 		if (err && cut)
@@ -3627,9 +3793,18 @@ static int data_setattr_once(struct mnt_idmap *idmap, struct dentry *dentry, str
 			if (new < di->allocated)
 				di->allocated = round_up(new, i_blocksize(di->lower));
 			/* ext4 let go of all that is after it, also of what was given past the end. */
-			if (new <= old)
-				given_gone(&fs->given, inode->i_ino,
-					   round_up(new, PAGE_SIZE) >> PAGE_SHIFT, ULONG_MAX, false);
+			if (new <= old) {
+				loff_t end = round_up(new, PAGE_SIZE);
+				unsigned long first = end >> PAGE_SHIFT;
+				u64 less = given_gone(&fs->given, inode->i_ino, first, ULONG_MAX, false) +
+					   data_dirty(mapping, first), left = inode_get_bytes(di->lower);
+
+				di->coming += data_comes(fs, inode->i_ino, blocks > left ? blocks - left : 0,
+							 less, di->known && di->host_end > end ?
+							       di->host_end - end : 0);
+			}
+			if (cut)
+				di->cut = order_last(di->lower);
 		}
 		mutex_unlock(&di->host_lock);
 		if (!err && new < old)
@@ -3637,7 +3812,10 @@ static int data_setattr_once(struct mnt_idmap *idmap, struct dentry *dentry, str
 		/* The host has the room back once ext4's disk has the new length. */
 		if (!err && (new < old || cut)) {
 			ihold(inode);
-			data_queue(fs, NULL, inode, cut, new);
+			data_queue(fs, NULL, inode, cut, new, di->cut, 0);
+			/* The host has zeros in the page of the end already. */
+			if (new & ~PAGE_MASK)
+				data_hurry(fs);
 		}
 		filemap_invalidate_unlock(mapping);
 		atomic_dec(&di->opens);
@@ -4220,6 +4398,8 @@ static struct inode *data_alloc_inode(struct super_block *sb)
 	di->writer = NULL;
 	di->appends = false;
 	di->held = NULL;
+	di->cut = 0;
+	di->coming = 0;
 	return &di->vfs;
 }
 
@@ -4258,8 +4438,11 @@ static int data_drop_inode(struct inode *inode)
 static void data_evict_inode(struct inode *inode)
 {
 	struct data_inode *di = DI(inode);
+	struct data_fs *fs = FS(inode->i_sb);
 	struct inode *lower = di->lower;
 	bool gone = S_ISREG(inode->i_mode) && lower && !lower->i_nlink;
+	/* What the host's file does not have, and the most that it has. */
+	u64 less = gone ? data_dirty(&inode->i_data, 0) : 0, most = di->known ? di->host_end : U64_MAX;
 
 	truncate_inode_pages_final(&inode->i_data);
 	clear_inode(inode);
@@ -4269,15 +4452,22 @@ static void data_evict_inode(struct inode *inode)
 		put_cred(di->writer);
 	di->writer = NULL;
 	if (S_ISREG(inode->i_mode))
-		given_leave(&FS(inode->i_sb)->given, inode->i_ino, gone);
+		less += given_leave(&fs->given, inode->i_ino, gone);
 	/*
 	 * Its host file is emptied for the next file, once ext4's disk has the name gone. ext4's inode
 	 * is held until then: after a crash it is on the ext4's list, and no other file has the
 	 * number while its host file is not empty. Its blocks are no quota's any more.
 	 */
 	if (gone) {
+		u64 bytes = data_comes(fs, inode->i_ino, inode_get_bytes(lower), less, most);
+		/* The removal, and not that of the blocks, which a crash may leave to the next mount. */
+		unsigned int change = order_last(lower);
+
+		/* With what it was cut off, if that did not come yet. */
+		bytes += di->coming;
+		di->coming = 0;
 		hosted_ext4_let_go(lower);
-		data_queue(FS(inode->i_sb), lower, NULL, false, 0);
+		data_queue(fs, lower, NULL, false, 0, change, bytes);
 	} else {
 		iput(lower);
 	}
@@ -4356,6 +4546,9 @@ static void data_trim(struct inode *inode, loff_t cut)
 		host = data_host(inode, false);
 		if (host > 0 && data_cut_end(inode, host))
 			di->tail_clean = true;
+		/* A file that was cut again meanwhile has its host's file cut after that. */
+		if (!data_cut_waits(di))
+			data_came(di);
 		/* A page on its way to the host's file needs this lock to get there. */
 		mutex_unlock(&di->host_lock);
 		again = host > 0 && di->holes && cut && one > (long)PAGE_SIZE &&
@@ -4371,6 +4564,18 @@ static void data_trim(struct inode *inode, loff_t cut)
 	data_host_idle(inode);
 }
 
+/* What `one` has the host let go of is let go of, or stays: it is not on its way any more. */
+static void data_came_of(struct data_fs *fs, struct data_release *one)
+{
+	if (one->inode) {
+		mutex_lock(&DI(one->inode)->host_lock);
+		data_came(DI(one->inode));
+		mutex_unlock(&DI(one->inode)->host_lock);
+	}
+	atomic64_sub(one->bytes, &fs->coming);
+	one->bytes = 0;
+}
+
 /*
  * Whether `one` waits until the checkpoint that lasts is over: what it lets go of was there as that
  * began. A file whose cut waits already waits once, from its shortest length on.
@@ -4383,6 +4588,7 @@ static bool data_hold(struct data_fs *fs, struct data_release *one)
 	checkpoint_lasts(fs->checkpoint);
 	if (checkpoint_may_cut(fs->checkpoint, (one->inode ?: one->gone)->i_ino))
 		return false;
+	data_came_of(fs, one);
 	held = one->inode ? DI(one->inode)->held : NULL;
 	if (!held) {
 		if (one->inode)
@@ -4401,22 +4607,38 @@ static bool data_hold(struct data_fs *fs, struct data_release *one)
 	return true;
 }
 
+/* Puts what ext4's disk has on `list`, or what will never be there, and with `all` the rest too. */
+static void data_releases_take(struct data_fs *fs, struct list_head *list, bool all)
+{
+	struct data_release *one, *next;
+
+	spin_lock(&fs->lock);
+	list_for_each_entry_safe(one, next, &fs->releases, node)
+		if (all || (fs->order && order_has(fs->order, one->change)))
+			list_move_tail(&one->node, list);
+	spin_unlock(&fs->lock);
+}
+
 static void data_release_work(struct work_struct *work)
 {
 	struct data_fs *fs = container_of(work, struct data_fs, release_work);
 	struct data_release *one, *next;
-	bool closing, let_go = false;
+	/* Without a journal nothing says when ext4's disk has something. */
+	bool closing, now = xchg(&fs->hurry, false) || !fs->order, let_go = false;
 	unsigned int noio;
 	LIST_HEAD(list);
-	int err;
+	int err = 0;
 
+	if (IS_ENABLED(CONFIG_HOSTED_TEST_DATA_CALLS) && data_test_keeps())
+		return;
 	spin_lock(&fs->lock);
-	list_splice_init(&fs->releases, &list);
 	closing = fs->closing;
+	now |= closing;
 	spin_unlock(&fs->lock);
+	data_releases_take(fs, &list, false);
 	if (!list_empty(&fs->held) && (closing || !checkpoint_lasts(fs->checkpoint)))
 		list_splice_init(&fs->held, &list);
-	if (list_empty(&list))
+	if (list_empty(&list) && !(now && !list_empty_careful(&fs->releases)))
 		return;
 	/*
 	 * What ext4 let go of is on its disk before the host's file lets go of it. When it does not get
@@ -4424,11 +4646,24 @@ static void data_release_work(struct work_struct *work)
 	 * may wait for this to write (data_room_back()), so no memory is freed by writing to one.
 	 */
 	noio = memalloc_noio_save();
-	down_read(&fs->lower_sb->s_umount);
-	err = fs->lower_sb->s_op->sync_fs(fs->lower_sb, 1);
-	up_read(&fs->lower_sb->s_umount);
+	if (now && !list_empty_careful(&fs->releases)) {
+		LIST_HEAD(rest);
+
+		/* Without an order there is no other way to tell, so what comes after this waits for the next. */
+		if (!fs->order) {
+			spin_lock(&fs->lock);
+			list_splice_init(&fs->releases, &rest);
+			spin_unlock(&fs->lock);
+		}
+		down_read(&fs->lower_sb->s_umount);
+		err = fs->lower_sb->s_op->sync_fs(fs->lower_sb, 1);
+		up_read(&fs->lower_sb->s_umount);
+		if (fs->order)
+			data_releases_take(fs, &rest, closing);
+		list_splice_tail(&rest, &list);
+	}
 	list_for_each_entry_safe(one, next, &list, node) {
-		bool cuts = !err;
+		bool cuts = fs->order ? order_has(fs->order, one->change) > 0 : !err;
 
 		if (closing)
 			cuts &= checkpoint_may_cut(fs->checkpoint, (one->inode ?: one->gone)->i_ino);
@@ -4439,12 +4674,15 @@ static void data_release_work(struct work_struct *work)
 			DI(one->inode)->held = NULL;
 			if (cuts)
 				data_trim(one->inode, one->end);
+			else
+				data_came_of(fs, one);
 			if (one->cut)
 				hosted_ext4_cut_end(DI(one->inode)->lower);
 			iput(one->inode);
 		} else {
 			if (cuts)
 				data_cut(fs, one->gone->i_ino, 0);
+			data_came_of(fs, one);
 			iput(one->gone);
 		}
 		kfree(one);
@@ -4464,13 +4702,14 @@ static int data_sync_fs(struct super_block *sb, int wait)
 	down_read(&fs->lower_sb->s_umount);
 	err = sync_filesystem(fs->lower_sb);
 	up_read(&fs->lower_sb->s_umount);
-	flush_work(&fs->release_work);
+	/* The journal may not have said yet that it is done. */
+	data_release_now(fs);
 	return err;
 }
 
 static void data_put_super(struct super_block *sb)
 {
-	flush_work(&FS(sb)->release_work);
+	data_release_now(FS(sb));
 	cancel_work_sync(&FS(sb)->grow_work);
 }
 
@@ -4552,6 +4791,8 @@ static void data_fs_free(struct data_fs *fs)
 	if (!fs)
 		return;
 	order_end(fs->order);
+	/* What the journal said last finds nothing to do. */
+	flush_work(&fs->release_work);
 	checkpoint_end(fs->checkpoint);
 	given_end(&fs->given);
 	if (fs->lower_mnt)
@@ -4667,7 +4908,7 @@ static int data_fill_super(struct super_block *sb, struct fs_context *fc)
 		errorf(fc, "hosted_data: what files were given room for cannot be told: %d", err);
 		return err;
 	}
-	fs->order = order_begin(lower_sb, data_ordered, fs);
+	fs->order = order_begin(lower_sb, data_ordered, data_down, fs);
 	if (IS_ERR(fs->order)) {
 		err = PTR_ERR(fs->order);
 		fs->order = NULL;

@@ -8,7 +8,8 @@
  * that part, and anything else that it writes ends that. In the parts 2 and 3 alone, a file that was cut and grows
  * again waits for ext4's journal first (data_test_waits()). After an "n" no write to a file of /data finds
  * room on the host's volume, until the program writes anything else. After an "m" no more than 40 pages of
- * all files wait for the rest of what is written there. With a "c" the cipher that encrypts the files is timed
+ * all files wait for the rest of what is written there. After a "k" no host file of a file that was removed or cut
+ * lets go of anything, though ext4's disk has it. With a "c" the cipher that encrypts the files is timed
  * alone, page by page, which the last line says. Read, the file has a line for each part:
  *
  *   0: commits 12 of 60 blocks 9000 us, disk: write 70 of 300 KiB 4000 us (300), files: open 3 60 us (30)
@@ -50,7 +51,7 @@ struct counted {
 	atomic64_t longest;
 };
 
-#define PARTS 6
+#define PARTS 7
 /* The parts from the first to the second are those that wait. */
 #define WAITS 2
 #define WAITS_END 4
@@ -68,6 +69,8 @@ static int counting = -1;
 static bool full;
 /* Few pages may wait. */
 static bool few;
+/* What was let go of stays. */
+static bool keeps;
 static const struct hosted_host *real;
 static struct hosted_host counter;
 /* The first number that the host gave a file since programs run. */
@@ -76,6 +79,11 @@ static unsigned long first_file = ULONG_MAX;
 static DEFINE_XARRAY(cached_files);
 /* When the commit that is under way began. One thread makes them, one after the other. */
 static u64 commit_began;
+
+bool data_test_keeps(void)
+{
+	return READ_ONCE(keeps);
+}
 
 bool data_test_waits(void)
 {
@@ -309,6 +317,7 @@ static ssize_t calls_write(struct file *file, const char __user *from, size_t le
 		return cipher_measure() ?: length;
 	WRITE_ONCE(full, digit == 'n');
 	WRITE_ONCE(few, digit == 'm');
+	WRITE_ONCE(keeps, digit == 'k');
 	WRITE_ONCE(counting, digit >= '0' && digit < '0' + PARTS ? digit - '0' : -1);
 	return length;
 }

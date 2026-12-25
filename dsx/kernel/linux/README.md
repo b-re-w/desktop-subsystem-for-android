@@ -124,7 +124,10 @@ journal had on the host's disk before its own (`fs/order.c`), and how many pages
 bytes written reach the host's disk before ext4's length points at them, and the host's file of a
 removed file is emptied, for the next file of its number, once ext4's disk has the removal. After a
 crash between the two, the ext4's own list of what is not done names the files, and their host files
-are emptied, or cut, as the ext4 is mounted (`fs/left.c`).
+are emptied, or cut, as the ext4 is mounted (`fs/left.c`). Nobody asks ext4's journal for that: it
+writes a transaction out some seconds after the first change, and says so (`fs/order.c`). A write that
+finds no room has it do so at once, for all that waits. Until then `statfs()` counts the room as free, as
+ext4 does with its own: Android removes caches until enough is free, and would remove too many.
 How large `/data` is and how much is free are the host's disk's. The ext4 is mounted without
 `inlinecrypt`, and a guest's policy names the file system `hosted_data` with `fs_use_xattr`.
 

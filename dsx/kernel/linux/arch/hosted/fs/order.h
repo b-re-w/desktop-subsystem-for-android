@@ -10,11 +10,13 @@ struct order;
 struct super_block;
 
 /*
- * Has `sync` called with `of` and the number of a file for each that order_before() is told of. NULL for an
- * ext4 without a journal, whose changes have no order, or an error.
+ * Has `sync` called with `of` and the number of a file for each that order_before() is told of. And `down` each
+ * time the ext4's disk has another transaction, by the thread that writes the journal, which it must not have
+ * wait. NULL for an ext4 without a journal, whose changes have no order, or an error.
  */
-struct order *order_begin(struct super_block *sb, int (*sync)(void *of, unsigned long ino), void *of);
-/* What was told so far is done before this returns. The ext4 is still there. */
+struct order *order_begin(struct super_block *sb, int (*sync)(void *of, unsigned long ino),
+			  void (*down)(void *of), void *of);
+/* What was told so far is done before this returns, and `down` is called no more. The ext4 is still there. */
 void order_end(struct order *order);
 
 /*
@@ -23,5 +25,14 @@ void order_end(struct order *order);
  * calls this does not.
  */
 int order_before(struct order *order, struct inode *inode);
+
+/* The transaction with the last change of the ext4's inode `inode`, for order_has(). */
+unsigned int order_last(struct inode *inode);
+/*
+ * Whether the ext4's disk has all up to the transaction `change`: 1, or 0 when it is still to come, and `down`
+ * is called after this says something else. -EIO when the journal ended with an error: what the disk has is not
+ * known then, and nothing else comes.
+ */
+int order_has(struct order *order, unsigned int change);
 
 #endif

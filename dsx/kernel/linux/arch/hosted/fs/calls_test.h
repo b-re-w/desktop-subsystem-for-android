@@ -8,6 +8,12 @@
  */
 bool data_test_waits(void);
 
+/*
+ * Whether the host's files that wait for ext4's disk to have what let go of them are to be left as they are, as
+ * when the kernel ends just before their turn.
+ */
+bool data_test_keeps(void);
+
 /* How many pages of all files may wait for the rest of what is written there: `most`, or few for a test. */
 long data_test_parts(long most);
 

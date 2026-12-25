@@ -43,7 +43,13 @@
  * Given a word that begins with a "k", it leaves files with pages that are in the kernel's memory alone, in
  * a process that stays until the host ends the kernel, and is done. As it runs the next time, it finds them:
  * each is as long as it says and holds what was written, wherever it was asked for, and never zeros in its
- * middle or nothing at all.
+ * middle or nothing at all. It also removes files, and cuts some, and has the kernel end after the ext4's disk
+ * has that and before the host's files let go of anything. .github/scripts/kernel/first-program.sh looks at
+ * these: they are full then, and hold nothing any more once the kernel ran again.
+ *
+ * What a file lets go of is free at once for who asks, and the host's once the ext4's journal wrote it out by
+ * itself, a few seconds later. So a hundred files that are removed cost a few commits, which are counted. On a
+ * full volume all who wait for room have it by one commit.
  *
  * It uses no library (cost.c says how it is built). It ends with status 7, or says the line of this file
  * that failed and ends with 1. A kernel without dm-bow has nothing to check: it says nothing then.
@@ -920,14 +926,69 @@ static void write_shared(void)
 /* The part of the host's volume that no file of the guest takes. */
 #define KEEPS (512UL << 20)
 
-/* How many bytes the ext4 has blocks for that are the file's. */
-static word blocks_of(long file)
+/* The word `at` of what the kernel says of `file`: 1 is its number, 6 its length, 8 its blocks of 512 bytes. */
+static word about_file(long file, word at)
 {
 	word about[32];
 
 	MUST(call(FSTAT, file, (long)about, 0, 0, 0, 0));
-	return about[8] * 512;
+	return about[at];
 }
+
+/* How many bytes the ext4 has blocks for that are the file's. */
+static word blocks_of(long file)
+{
+	return about_file(file, 8) * 512;
+}
+
+/* Returns where the digits end. */
+static char *put_hexadecimal(char *to, word number)
+{
+	word digits = 1, at;
+
+	while (digits < 16 && number >> 4 * digits)
+		digits++;
+	to[digits] = 0;
+	for (at = digits; at--; number >>= 4)
+		to[at] = "0123456789abcdef"[number & 15];
+	return to + digits;
+}
+
+/* The number of the file at `path`. */
+static word number_of(const char *path)
+{
+	long file = MUST(open_file(path, 0));
+	word number = about_file(file, 1);
+
+	close_file(file);
+	return number;
+}
+
+/* How long the host's file is of the file with the number `number`. */
+static word host_length(word number)
+{
+	static const char folder[] = "/host/contents/";
+	char path[64], *end;
+	long file;
+	word length;
+
+	memcpy(path, folder, sizeof(folder) - 1);
+	end = put_hexadecimal(path + sizeof(folder) - 1, number >> 12);
+	*end++ = '/';
+	put_hexadecimal(end, number);
+	file = MUST(open_file(path, ONLY_WHERE));
+	length = about_file(file, 6);
+	close_file(file);
+	return length;
+}
+
+/* A file that is written anew and takes the name of the one before. */
+#define RENAMED "/data/cp-renamed"
+#define RENAMING "/data/cp-renaming"
+#define OLD_SIZE (2 * PAGE)
+#define NEW_SIZE (3 * PAGE + 100)
+
+static int is_changed(const char *path, word length);
 
 /* Writes `file` from its start until there is no room for a page more, or `most` bytes are there. */
 static word write_most(long file, word most)
@@ -1254,9 +1315,9 @@ static void run_rewrites(void)
 #define REWRITE_SIZE (4UL << 20)
 static void leave_given(void)
 {
-	word had, at;
+	word had, at, times = 0;
 	char *pages;
-	long file;
+	long file, other;
 
 	call(SYNC, 0, 0, 0, 0, 0, 0);
 	CHECK(free_pages() * PAGE > LEFT_SIZE + SPOTS_SIZE + BEHIND_SIZE + REWRITE_SIZE + SLACK);
@@ -1292,6 +1353,13 @@ static void leave_given(void)
 		MUST(call(FSYNC, file, 0, 0, 0, 0, 0));
 		MUST(call(FTRUNCATE, file, 0, 0, 0, 0, 0));
 		write_all(file, REWRITE_SIZE - PAGE, REWRITE_SIZE);
+		/* A file that is on the disk gives its place to another, or goes, every other time. */
+		if (times++ % 2 && there(RENAMED))
+			MUST(remove(RENAMED));
+		other = MUST(open_file(RENAMING, READ_WRITE | MADE | EMPTIED));
+		write_changed(other, 0, NEW_SIZE);
+		done_with(other);
+		MUST(call(RENAMEAT, AT_CWD, (long)RENAMING, AT_CWD, (long)RENAMED, 0, 0));
 	}
 }
 
@@ -1329,6 +1397,16 @@ static void run_left(void)
 	 * So it is for the one that was cut: it is written where it has room, and is told where it has none. It
 	 * holds what was written or zeros, and nothing else.
 	 */
+	/*
+	 * nfr9_a_file_is_never_emptied_whose_removal_is_not_on_the_disk: one that is there is whole. The one that
+	 * was to take its name may be any part of itself.
+	 */
+	if (there(RENAMED)) {
+		CHECK(is_changed(RENAMED, NEW_SIZE));
+		MUST(remove(RENAMED));
+	}
+	if (there(RENAMING))
+		MUST(remove(RENAMING));
 	rewrite = MUST(open_file(REWRITE, READ_WRITE));
 	for (at = 0; (put = MUST(call(PREAD, rewrite, (long)bytes, PAGE, (long)at, 0, 0))) > 0; at += PAGE) {
 		word i;
@@ -1362,19 +1440,9 @@ static void run_left(void)
 static void name_of(long file, char *name)
 {
 	static const char folder[] = "/meta_root/.dsx-given/";
-	word about[32], number, digits = 1;
 
-	MUST(call(FSTAT, file, (long)about, 0, 0, 0, 0));
-	number = about[1];
 	memcpy(name, folder, sizeof(folder) - 1);
-	name += sizeof(folder) - 1;
-	while (digits < 16 && number >> 4 * digits)
-		digits++;
-	name[digits] = 0;
-	while (digits--) {
-		name[digits] = "0123456789abcdef"[number & 15];
-		number >>= 4;
-	}
+	put_hexadecimal(name + sizeof(folder) - 1, about_file(file, 1));
 }
 
 /* No other file is given the half that `AGAIN` was. */
@@ -1541,12 +1609,6 @@ static void run_held(void)
 
 /* -------- a file that takes the name of another -------- */
 
-/* A file that is written anew and takes the name of the one before, with nothing synced of it. */
-#define RENAMED "/data/cp-renamed"
-#define RENAMING "/data/cp-renaming"
-#define OLD_SIZE (2 * PAGE)
-#define NEW_SIZE (3 * PAGE + 100)
-
 static void make_old(const char *path)
 {
 	long file = MUST(open_file(path, READ_WRITE | MADE | EMPTIED));
@@ -1678,6 +1740,9 @@ static void check_waits(word least, word most, long line)
  * What a file costs that is written anew and takes the name of the one before, as programs do with their
  * settings: how long the program is at it, and how many of the files the host's disk was waited for, by the
  * thread of the ext4's journal. That is once at most for each, and less when one transaction has several.
+ *
+ * nfr9_removed_files_wait_for_the_journals_own_commit: the journal has a transaction every few seconds, and
+ * no file that goes asks for one.
  */
 #define RENAMES 100
 static void run_renames(void)
@@ -1688,6 +1753,8 @@ static void run_renames(void)
 	};
 	static const char *const written[] = { "4: ", "files:", " write ", 0 };
 	static const char *const cached[] = { "4: ", "files:", " cached ", 0 };
+	static const char *const over_commits[] = { "4: ", "commits ", 0 };
+	static const char *const new_commits[] = { "5: ", "commits ", 0 };
 	word took[STEPS], longest[STEPS], at[STEPS + 1], over, times, waited, step, writes, ends;
 	long calls = open_calls(), file;
 
@@ -1725,6 +1792,7 @@ static void run_renames(void)
 			}
 		}
 		tell_calls(calls, "-");
+		CHECK(counted(calls, over ? over_commits : new_commits) * 10 <= RENAMES);
 		call(SYNC, 0, 0, 0, 0, 0, 0);
 		waited = ordered() - waited;
 		CHECK(is_changed(RENAMED, NEW_SIZE));
@@ -1743,6 +1811,160 @@ static void run_renames(void)
 	}
 	say_counted(calls, "4: ");
 	say_counted(calls, "5: ");
+	close_file(calls);
+}
+
+/* -------- what waits for the journal -------- */
+
+/* How many commits the kernel counted since it was told of the sixth part first. */
+static word commits(long calls)
+{
+	static const char *const after[] = { "6: ", "commits ", 0 };
+
+	return counted(calls, after);
+}
+
+/*
+ * nfr9_what_waits_for_the_journal_is_let_go_of_by_a_sync_and_as_the_file_system_goes: a host's file is as long
+ * as it was until the ext4's disk has that its file was removed or cut, and holds nothing after.
+ */
+static void run_waiting(void)
+{
+	long calls = open_calls();
+	word goes, gone, cut, before;
+	int full;
+
+	for (goes = 0; goes < 2; goes++) {
+		make_old(RENAMED);
+		make_old(AGAIN);
+		gone = number_of(RENAMED);
+		cut = number_of(AGAIN);
+		call(SYNC, 0, 0, 0, 0, 0, 0);
+		CHECK(host_length(gone) == OLD_SIZE && host_length(cut) == OLD_SIZE);
+		before = commits(calls);
+		tell_calls(calls, "6");
+		MUST(remove(RENAMED));
+		close_file(MUST(open_file(AGAIN, READ_WRITE | EMPTIED)));
+		full = host_length(gone) == OLD_SIZE && host_length(cut) == OLD_SIZE;
+		/* The journal may have had its time just then. */
+		CHECK(full || commits(calls) > before);
+		tell_calls(calls, "-");
+		if (goes) {
+			unmount_both();
+			mount_both("/cp-disk");
+		} else {
+			call(SYNC, 0, 0, 0, 0, 0, 0);
+		}
+		CHECK(!host_length(gone) && !host_length(cut));
+		MUST(remove(AGAIN));
+	}
+	close_file(calls);
+	say("init: what files of /data let go of was the host's after a sync, and after they were unmounted\n");
+}
+
+/* Whether `one` and `other` are the same number of bytes, but for what is written beside the files. */
+static int is_near(word one, word other)
+{
+	return one < other + SLACK && other < one + SLACK;
+}
+
+/*
+ * nfr9_what_a_file_let_go_of_is_free_at_once: who asks how much is free is told so though the host does not have
+ * it back yet, and it counts once when the host has, however it got it.
+ */
+static void run_coming(void)
+{
+	long calls = open_calls(), file;
+	word had, length, host, before, now, cuts;
+
+	call(SYNC, 0, 0, 0, 0, 0, 0);
+	had = free_pages() * PAGE;
+	length = had / 2 & ~(PAGE - 1);
+	CHECK(length > 2 * SLACK && length < FILL_MOST);
+	for (cuts = 0; cuts < 4; cuts++) {
+		file = MUST(open_file(AGAIN, READ_WRITE | MADE | EMPTIED));
+		write_all(file, 0, length);
+		call(SYNC, 0, 0, 0, 0, 0, 0);
+		CHECK(is_near(free_pages() * PAGE + length, had));
+		host = free_at("/host") * PAGE;
+		before = commits(calls);
+		tell_calls(calls, "6");
+		/* The last one is cut in part, and removed right after. */
+		if (cuts)
+			MUST(call(FTRUNCATE, file, cuts == 3 ? length / 2 & ~(PAGE - 1) : 0, 0, 0, 0, 0));
+		close_file(file);
+		if (cuts % 3 == 0)
+			MUST(remove(AGAIN));
+		CHECK(is_near(free_pages() * PAGE, had));
+		now = free_at("/host") * PAGE;
+		CHECK(is_near(now, host) || commits(calls) > before);
+		tell_calls(calls, "-");
+		if (cuts == 2) {
+			/* The host's file is cut now, as it grows again. */
+			file = MUST(open_file(AGAIN, READ_WRITE));
+			write_all(file, 0, PAGE);
+			CHECK(is_near(free_pages() * PAGE, had));
+			close_file(file);
+		}
+		call(SYNC, 0, 0, 0, 0, 0, 0);
+		CHECK(is_near(free_pages() * PAGE, had));
+		CHECK(is_near(free_at("/host") * PAGE, host + length));
+		if (cuts % 3)
+			MUST(remove(AGAIN));
+	}
+	close_file(calls);
+	say("init: what files of /data let go of was free at once, and the host's a while later\n");
+}
+
+/*
+ * nfr9_all_who_wait_for_room_wait_for_one_commit: a file has all there is, and is removed. Many processes write
+ * at once then. The first that finds no room has the journal write out, for all of them.
+ */
+#define WRITERS 8
+static void run_writers(void)
+{
+	static char paths[WRITERS][32];
+	long calls = open_calls(), files[WRITERS], writers[WRITERS], file;
+	word i, length, before;
+	int status;
+
+	for (i = 0; i < WRITERS; i++) {
+		memcpy(paths[i], "/data/cp-writer-0", 18);
+		paths[i][16] = (char)('0' + i);
+		files[i] = MUST(open_file(paths[i], READ_WRITE | MADE | EMPTIED));
+	}
+	file = MUST(open_file(AGAIN, READ_WRITE | MADE | EMPTIED));
+	length = write_most(file, FILL_MOST);
+	CHECK(length > 4 * SLACK && length < FILL_MOST);
+	done_with(file);
+	call(SYNC, 0, 0, 0, 0, 0, 0);
+	before = commits(calls);
+	tell_calls(calls, "6");
+	MUST(remove(AGAIN));
+	for (i = 0; i < WRITERS; i++) {
+		writers[i] = MUST(call(CLONE, SIGCHLD, 0, 0, 0, 0, 0));
+		if (!writers[i]) {
+			write_all(files[i], 0, length / 2 / WRITERS & ~(PAGE - 1));
+			leave(ANSWER);
+		}
+	}
+	for (i = 0; i < WRITERS; i++) {
+		status = 0;
+		CHECK(call(WAIT, writers[i], (long)&status, 0, 0, 0, 0) == writers[i] && status == ANSWER << 8);
+	}
+	tell_calls(calls, "-");
+	before = commits(calls) - before;
+	say_number("init: processes that found a full volume had the room of a removed file, as many as ", WRITERS);
+	say_number(", with commits: ", before);
+	say("\n");
+	/* One, and what the journal has by itself every few seconds. */
+	CHECK(before && before < WRITERS / 2);
+	for (i = 0; i < WRITERS; i++) {
+		CHECK(all_changed(files[i], 0));
+		close_file(files[i]);
+		MUST(remove(paths[i]));
+	}
+	call(SYNC, 0, 0, 0, 0, 0, 0);
 	close_file(calls);
 }
 
@@ -2300,6 +2522,8 @@ static void run_locked(void)
 	CHECK(is_there(file, PAGE + 904, PAGE + 914, CHANGED_THERE));
 	close_file(file);
 	close_file(MUST(open_file(INNER_FILE, 0)));
+	/* The host's file is to be cut, and is not yet: that is no use of it. */
+	close_file(MUST(open_file(INNER_FILE, READ_WRITE | EMPTIED)));
 	/* As a user's storage is locked: everything was used, and nothing is any more. */
 	CHECK(lock(&name, &status) == 0 && status == 0);
 	check_encoded();
@@ -2526,6 +2750,52 @@ static void check_parts(void)
 	MUST(remove(WRITTEN_OVER));
 }
 
+/*
+ * Files whose host files are as long as no other is, for who looks at those: one is removed, one gives its name
+ * to another, one is cut, and one is cut to what the ext4 had as its length all along.
+ */
+enum { TAKEN_AWAY, REPLACED, CUT_OFF, NEVER_SYNCED, LET_GO };
+static const char *const let_go[LET_GO] = {
+	"/data/cp-taken-away", "/data/cp-replaced", "/data/cp-cut-off", "/data/cp-never-synced",
+};
+#define LET_GO_SIZE (13 * PAGE)
+
+/* The host's files keep what they have from here on, as if the kernel ended just before their turn. */
+static void leave_let_go(void)
+{
+	long calls = open_calls(), files[LET_GO];
+	word i;
+
+	for (i = 0; i < LET_GO; i++) {
+		files[i] = MUST(open_file(let_go[i], READ_WRITE | MADE | EMPTIED));
+		write_changed(files[i], 0, i == NEVER_SYNCED ? PAGE : LET_GO_SIZE);
+		MUST(call(FSYNC, files[i], 0, 0, 0, 0, 0));
+	}
+	write_changed(files[NEVER_SYNCED], PAGE, LET_GO_SIZE - PAGE);
+	tell_calls(calls, "k");
+	MUST(call(FTRUNCATE, files[CUT_OFF], PAGE, 0, 0, 0, 0));
+	MUST(call(FTRUNCATE, files[NEVER_SYNCED], PAGE, 0, 0, 0, 0));
+	for (i = 0; i < LET_GO; i++)
+		close_file(files[i]);
+	MUST(remove(let_go[TAKEN_AWAY]));
+	files[0] = MUST(open_file(RENAMING, READ_WRITE | MADE | EMPTIED));
+	write_changed(files[0], 0, NEW_SIZE);
+	close_file(files[0]);
+	MUST(call(RENAMEAT, AT_CWD, (long)RENAMING, AT_CWD, (long)let_go[REPLACED], 0, 0));
+}
+
+/* nfr9_what_waited_for_the_journal_as_the_kernel_ended_is_let_go_of_by_the_next_mount: the files are right. */
+static void check_let_go(void)
+{
+	CHECK(!there(let_go[TAKEN_AWAY]));
+	CHECK(is_changed(let_go[REPLACED], NEW_SIZE));
+	CHECK(is_changed(let_go[CUT_OFF], PAGE));
+	CHECK(is_changed(let_go[NEVER_SYNCED], PAGE));
+	MUST(remove(let_go[REPLACED]));
+	MUST(remove(let_go[CUT_OFF]));
+	MUST(remove(let_go[NEVER_SYNCED]));
+}
+
 /* The kernel writes no page and no length by itself from here on. */
 static void write_nothing_back(void)
 {
@@ -2558,6 +2828,7 @@ static void leave_unwritten(void)
 	leave_cleared();
 	leave_locked();
 	leave_parts();
+	leave_let_go();
 	/* The ext4's disk has all of this once the first program synced a file of its own. */
 	CHECK(call(WRITE, ends[1], (long)&done, 1, 0, 0, 0) == 1);
 	/* It has both ends of another, so nothing ever comes. */
@@ -2580,6 +2851,7 @@ static void run_unwritten(void)
 	MUST(remove(CLEARED));
 	check_locked();
 	check_parts();
+	check_let_go();
 	say("init: what files of /data had as the host ended the kernel is what was written\n");
 }
 
@@ -2599,6 +2871,8 @@ void begin(word *start)
 		if (!there(LEFT))
 			leave_given();
 		run_left();
+		run_coming();
+		run_writers();
 		run_unsynced();
 		run_again();
 		run_given();
@@ -2621,6 +2895,7 @@ void begin(word *start)
 	if (has)
 		MUST(map(DM_DEV_REMOVE, 0));
 	mount_both("/cp-disk");
+	run_waiting();
 	if (!has)
 		leave(ANSWER);
 	if (start[0] > 1) {
