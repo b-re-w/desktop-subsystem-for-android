@@ -308,6 +308,7 @@ struct hosted_network {
 #define HOSTED_READY_SHIFT	16	/* a part of memory_ready */
 #define HOSTED_ASKS_TICK	1	/* the word of timer_asks for a tick's length */
 #define HOSTED_ASKS_FIRST	8	/* processor 0's word of timer_asks */
+#define HOSTED_ASKS_COUNT(processors)	(HOSTED_ASKS_FIRST + 2 * (processors))	/* its words */
 
 #define HOSTED_ACCESS_READ	1U
 #define HOSTED_ACCESS_WRITE	2U
