@@ -1,5 +1,6 @@
 package io.github.thisisthepy.dsa.agent.platform
 
+import android.Manifest
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -8,10 +9,13 @@ import android.app.usage.StorageStatsManager
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.os.Process
+import android.os.UserManager
 import android.os.storage.StorageManager
 import io.github.thisisthepy.dsa.agent.Log
+import io.github.thisisthepy.dsa.agent.tasks.AppList
 import io.github.thisisthepy.dsa.agent.tasks.LauncherApp
 import io.github.thisisthepy.dsa.agent.tasks.LauncherApps
+import io.github.thisisthepy.dsa.agent.tasks.UnlistedApp
 
 /**
  * The installed apps a launcher lists: those with an activity in the launcher category, from
@@ -25,8 +29,11 @@ class AndroidLauncherApps(
     private val context: Context,
     private val log: Log,
 ) : LauncherApps {
-    override fun list(): List<LauncherApp> {
+    override fun list(): AppList {
         val pm = context.packageManager
+        // Asked before the apps are read: storage unlocked in between only makes the list say
+        // less than it holds, and the unlock's broadcast has it read again.
+        val complete = context.getSystemService(UserManager::class.java)?.isUserUnlocked ?: false
         val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
         val activities = pm.queryIntentActivities(launcher, PackageManager.ResolveInfoFlags.of(0))
         val apps = LinkedHashMap<String, LauncherApp>()
@@ -43,7 +50,24 @@ class AndroidLauncherApps(
             }
             apps[packageName] = details(pm, packageName, label, icon)
         }
-        return apps.values.toList()
+        return AppList(apps.values.toList(), unlisted(pm, apps.keys), complete)
+    }
+
+    /**
+     * The installed apps that may use the network and are not among [listed], those the user
+     * turned off too: they are still installed, so what the user chose for them stays. A program
+     * that runs as one of Android's own users is no app.
+     */
+    private fun unlisted(pm: PackageManager, listed: Set<String>): List<UnlistedApp> {
+        val flags = PackageManager.PackageInfoFlags.of(
+            (PackageManager.MATCH_DISABLED_COMPONENTS or PackageManager.MATCH_DIRECT_BOOT_AWARE or
+                PackageManager.MATCH_DIRECT_BOOT_UNAWARE).toLong(),
+        )
+        return pm.getPackagesHoldingPermissions(arrayOf(Manifest.permission.INTERNET), flags).mapNotNull { info ->
+            val application = info.applicationInfo ?: return@mapNotNull null
+            if (info.packageName in listed || !Process.isApplicationUid(application.uid)) return@mapNotNull null
+            UnlistedApp(info.packageName, application.loadLabel(pm).toString().ifEmpty { info.packageName }, application.uid)
+        }
     }
 
     /**
@@ -95,6 +119,7 @@ class AndroidLauncherApps(
             nativeLibraries = application?.let { apks.libraries(it) }.orEmpty(),
             sharedUserId = sharedUserId,
             game = application?.let(::isGame) ?: false,
+            uid = application?.uid ?: 0,
         )
     }
 
