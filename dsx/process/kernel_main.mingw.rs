@@ -11,7 +11,8 @@
 //! among the container's own names ([`tell_memory_when_asked`]).
 //! `--kernel-memory` is the pipe of the host's service that asks what the guest's memory is, when
 //! the user's memory is counted. `--listening-ports` is the pipe of the host's service that is told
-//! where the guest's programs listen for connections.
+//! where the guest's programs listen for connections. `--guest-programs` is the pipe of the host's
+//! service that says which program the processes that go by a name of their own run from.
 
 use crate::contain::Container;
 use crate::devices::{self, Names};
@@ -26,13 +27,14 @@ pub const NAME_OPTIONS: &[&str] = &[
     "--app-audio",
     "--listening-ports",
     "--kernel-memory",
+    "--guest-programs",
 ];
 
 /// How the usage line writes them.
 pub const NAME_USAGE: &str = "[--guest-name <name>] [--sound-name <name>] \
                               [--sound-identity <text>] [--app-audio <place>] \
                               [--listening-ports <place>] \
-                              [--kernel-memory <place>]";
+                              [--kernel-memory <place>] [--guest-programs <place>]";
 
 /// The video decoders and the cameras ask a child of this program what this computer has.
 pub fn child_answer(given: &[OsString]) -> Option<String> {
@@ -56,6 +58,7 @@ pub fn names() -> Names {
         app_audio: None,
         listening_ports: None,
         kernel_memory: None,
+        guest_programs: None,
     }
 }
 
@@ -68,9 +71,15 @@ pub fn name_option(names: &mut Names, option: &str, value: OsString) -> Option<(
         "--sound-identity" => names.sound_identity = value,
         "--listening-ports" => names.listening_ports = Some(value),
         "--kernel-memory" => names.kernel_memory = Some(value),
+        "--guest-programs" => names.guest_programs = Some(value),
         _ => names.app_audio = Some(value),
     }
     Some(())
+}
+
+/// Where the service says which programs the guest's processes run from.
+pub fn guest_programs(names: &Names) -> Option<&str> {
+    names.guest_programs.as_deref()
 }
 
 /// The options that give the same names to the run in the container.
@@ -91,6 +100,9 @@ pub fn name_arguments(names: &Names) -> Vec<String> {
     }
     if let Some(place) = &names.kernel_memory {
         given.extend(["--kernel-memory".to_owned(), place.clone()]);
+    }
+    if let Some(place) = &names.guest_programs {
+        given.extend(["--guest-programs".to_owned(), place.clone()]);
     }
     given
 }

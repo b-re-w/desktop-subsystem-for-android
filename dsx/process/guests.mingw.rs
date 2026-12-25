@@ -4,9 +4,10 @@
 
 use super::{Begins, Guests, Host};
 use crate::kernel::{Asked, Ends, Guest};
+use crate::named::Program;
 use dsx_memory::file::Held;
 use dsx_memory::Pool;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// The Windows host: guest processes that are each a run of `program`.
@@ -29,8 +30,26 @@ impl Host for ThisHost {
         // A compartment's process has no pages of the host's among the guest's, and the guest's
         // kernel makes its barriers.
         _begins: Begins,
+        program: Option<&Program>,
     ) -> std::io::Result<Guest> {
-        let guest = Guest::start(&self.program, pool, queue_at, queue_pages, &self.asked)?;
+        let start = |file: &Path| Guest::start(file, pool, queue_at, queue_pages, &self.asked);
+        let own = program.and_then(|program| {
+            // It may have been taken away since it was named, or be kept from starting by the
+            // host's own rules. The process is as good without it.
+            start(&program.file)
+                .inspect_err(|why| {
+                    eprintln!(
+                        "a guest process runs from the program of every other, as {} did not \
+                         start: {why}",
+                        program.file.display()
+                    )
+                })
+                .ok()
+        });
+        let guest = match own {
+            Some(guest) => guest,
+            None => start(&self.program)?,
+        };
         Ok(guest.counted(&self.ends))
     }
 

@@ -135,6 +135,15 @@ pub mod link_listener;
     ),
     all(target_os = "macos", target_arch = "aarch64")
 ))]
+pub mod named;
+#[cfg(any(
+    all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
+    all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
 mod names;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod orders;
