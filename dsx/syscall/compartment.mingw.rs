@@ -1145,6 +1145,21 @@ mod tests {
         compartment.detach_kernel(DATA, PIECE as usize).unwrap();
         enter_kernel(&thread, &kernel, kernel.base + DATA + 8);
         assert!(matches!(thread.run().unwrap(), Exit::Broken { .. }));
+
+        // So is every page of a piece that the process lets go of.
+        attach(DATA, &mut pieces[2]);
+        assert!(compartment.has_kernel(DATA));
+        let gone = dsx_memory::Memory {
+            base: pieces[2].bytes_mut().as_mut_ptr(),
+            len: PIECE,
+            write: true,
+        };
+        compartment.release(gone).unwrap();
+        assert!(!compartment.has_kernel(DATA) && compartment.has_kernel(0));
+        for page in (0..PIECE).step_by(4096) {
+            enter_kernel(&thread, &kernel, kernel.base + DATA + page);
+            assert!(matches!(thread.run().unwrap(), Exit::Broken { .. }));
+        }
     }
 
     #[test]
@@ -1389,6 +1404,156 @@ mod tests {
         });
     }
 
+    // Goes on with registers that a thread left behind (rcx: where the words are), as the kernel's
+    // process does: the address and the flags go right below the stack that the code had, and are
+    // taken from there last. The code returns to `dsx_test_came_back`, on the stack that waits.
+    core::arch::global_asm!(
+        ".globl dsx_test_go_on",
+        ".globl dsx_test_came_back",
+        "dsx_test_go_on:",
+        "push rbx",
+        "push rbp",
+        "push rsi",
+        "push rdi",
+        "push r12",
+        "push r13",
+        "push r14",
+        "push r15",
+        "mov [rip + dsx_test_waits], rsp",
+        "mov r15, rcx",
+        "mov rsp, [r15 + 4 * 8]",
+        "push qword ptr [r15 + 16 * 8]",
+        "push qword ptr [r15 + 17 * 8]",
+        "mov rax, [r15]",
+        "mov rcx, [r15 + 1 * 8]",
+        "mov rdx, [r15 + 2 * 8]",
+        "mov rbx, [r15 + 3 * 8]",
+        "mov rbp, [r15 + 5 * 8]",
+        "mov rsi, [r15 + 6 * 8]",
+        "mov rdi, [r15 + 7 * 8]",
+        "mov r8, [r15 + 8 * 8]",
+        "mov r9, [r15 + 9 * 8]",
+        "mov r10, [r15 + 10 * 8]",
+        "mov r11, [r15 + 11 * 8]",
+        "mov r12, [r15 + 12 * 8]",
+        "mov r13, [r15 + 13 * 8]",
+        "mov r14, [r15 + 14 * 8]",
+        "mov r15, [r15 + 15 * 8]",
+        "popfq",
+        "ret",
+        "dsx_test_came_back:",
+        "mov rsp, [rip + dsx_test_waits]",
+        "pop r15",
+        "pop r14",
+        "pop r13",
+        "pop r12",
+        "pop rdi",
+        "pop rsi",
+        "pop rbp",
+        "pop rbx",
+        "ret",
+        ".data",
+        ".balign 8",
+        "dsx_test_waits:",
+        ".quad 0",
+        ".text",
+    );
+    extern "C" {
+        fn dsx_test_go_on(words: *const u64) -> u64;
+        fn dsx_test_came_back();
+    }
+
+    /// The thread is taken out of a function before each of its instructions in turn, and this
+    /// process does the rest: on the same stack, at the same addresses, with the same registers.
+    #[test]
+    fn x_fr1_the_kernels_process_goes_on_from_any_instruction_the_thread_left_at() {
+        use windows_sys::Win32::System::Memory::{VirtualProtect, PAGE_EXECUTE_READ};
+        // push rbx; mov rbx, rdi; xor eax, eax; mov ecx, 3; again: add rax, [rbx];
+        // inc qword [rbx + 8]; dec ecx; jnz again; pop rbx; ret
+        const SMALL: &[u8] = &[
+            0x53, 0x48, 0x89, 0xFB, 0x31, 0xC0, 0xB9, 3, 0, 0, 0, 0x48, 0x03, 0x03, 0x48, 0xFF,
+            0x43, 0x08, 0xFF, 0xC9, 0x75, 0xF5, 0x5B, 0xC3,
+        ];
+        const STEPS: usize = 4 + 3 * 4 + 1;
+        const STEPPING: u64 = 1 << 8;
+        const ON: u64 = 2;
+        let Some(_turn) = hypervisor() else {
+            return;
+        };
+        let len = 3 * PIECE;
+        // At a multiple of a piece, as the kernel's memory is.
+        let mut memory = Pages::new((len + PIECE) as usize);
+        let from = (memory.bytes_mut().as_mut_ptr() as u64).wrapping_neg() % PIECE;
+        let memory = &mut memory.bytes_mut()[from as usize..];
+        memory[..SMALL.len()].copy_from_slice(SMALL);
+        let base = memory.as_mut_ptr();
+        let mut before = 0;
+        // SAFETY: the first piece is this test's own, and is only read and run from here on.
+        let done =
+            unsafe { VirtualProtect(base.cast(), PIECE as usize, PAGE_EXECUTE_READ, &mut before) };
+        assert_ne!(done, 0);
+        // The addresses are those this process has.
+        let kernel = Kernel {
+            base: base as u64,
+            len,
+            code: 0..PIECE,
+            constants: PIECE..2 * PIECE,
+        };
+        let compartment = crate::Compartment::resting_with(kernel.clone());
+        let Some(compartment) = compartment.unwrap() else {
+            eprintln!("skipped: this processor has too few addresses");
+            return;
+        };
+        // SAFETY: the memory outlives the thread's last run.
+        unsafe { compartment.attach_kernel(0, base, len as usize) }.unwrap();
+        let data = kernel.base + 2 * PIECE;
+        let mut thread = compartment.thread(0x40_0000, 0x60_0000).unwrap();
+        thread
+            .open(Door {
+                stack: data + STACK,
+                state: data + STATE,
+                enter: kernel.base,
+            })
+            .unwrap();
+        let place = |at: u64| (data + at) as *mut u64;
+        // SAFETY: both are of words of the third piece, which nothing else uses then.
+        let write = |at: u64, word: u64| unsafe { place(at).write_volatile(word) };
+        // SAFETY: as above.
+        let read = |at: u64| unsafe { place(at).read_volatile() };
+        for cut in 0..=STEPS {
+            write(LEFT, 7);
+            write(LEFT + 8, 0);
+            write(STACK - 0x100, dsx_test_came_back as *const () as u64);
+            enter_kernel(&thread, &kernel, 0x5555);
+            thread
+                .set(&[
+                    (Reg::Rdi, Value::Word(data + LEFT)),
+                    (Reg::Rsp, Value::Word(data + STACK - 0x100)),
+                    (Reg::Rflags, Value::Word(ON | STEPPING)),
+                ])
+                .unwrap();
+            for step in 0..cut {
+                let exit = thread.run().unwrap();
+                assert!(
+                    matches!(exit, Exit::KernelFault { vector: 1, .. }),
+                    "step {step} of {cut}: {exit:?}"
+                );
+            }
+            let mut words = thread.left_words(0, 0).unwrap().unwrap();
+            words[17] &= !(STEPPING | crate::x86_64::RESUME_FLAG);
+            // SAFETY: the registers are those of a function of this memory between two of its
+            // instructions, its stack is there, and it returns to where this goes on.
+            let answer = unsafe { dsx_test_go_on(words.as_ptr()) };
+            assert_eq!((answer, read(LEFT + 8)), (21, 3), "left before step {cut}");
+        }
+        drop(thread);
+        drop(compartment);
+        // The heap has the memory back as it gave it.
+        // SAFETY: nothing runs there any more.
+        let done = unsafe { VirtualProtect(base.cast(), PIECE as usize, before, &mut before) };
+        assert_ne!(done, 0);
+    }
+
     #[test]
     fn x_fr2_a_stopped_thread_finishes_the_kernels_work_first() {
         stopped_in_work(&[]);
@@ -1424,8 +1589,14 @@ mod tests {
                     }
                 });
                 for _ in 0..500 {
-                    sender.send(()).unwrap();
-                    assert_eq!(thread.run().unwrap(), Exit::Stopped);
+                    loop {
+                        sender.send(()).unwrap();
+                        match thread.run().unwrap() {
+                            Exit::Stopped => break,
+                            // It goes on where it was, up to the next stop.
+                            exit => assert_eq!(exit, Exit::KernelStopped),
+                        }
+                    }
                     let frame = thread.frame().unwrap();
                     assert!((0x40_0000..=0x40_0002).contains(&frame[16]), "{frame:x?}");
                     assert_eq!(frame[4], 0x60_0000);

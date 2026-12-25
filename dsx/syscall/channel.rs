@@ -148,6 +148,15 @@ pub enum Request {
     /// ([`Reply::TakeDescriptor`]) or a filter it had it add ([`Reply::Narrow`]): the value, or the
     /// error's number negated, as a raw system call returns it.
     Done(u64),
+    /// The kernel's own code, which runs for the thread in its compartment ([`Reply::Enter`]),
+    /// reached for the 64 KiB from byte `from` of the kernel's memory, which the process does not
+    /// have. [`Reply::Resume`] says that the queued changes give it them, and [`Reply::GoOutside`]
+    /// that the kernel's process goes on instead.
+    Piece { from: u64 },
+    /// The kernel's own code left the compartment in the middle of its work, with all of its
+    /// registers where [`Reply::Enter`] said. The kernel's process goes on from there, and the
+    /// thread hears where its own code goes on ([`Reply::SetFrame`]).
+    Outside,
     /// The kernel asked the thread to stop, and it left its code between two instructions.
     ///
     /// A stop that meets a thread on its way to the kernel for another reason is not lost:
@@ -289,7 +298,22 @@ pub enum Reply {
     /// [`Request::Applied`] once it is done, as for [`Reply::Apply`], and goes on at
     /// [`Reply::Resume`].
     Release(u64),
+    /// From here on the thread's system calls enter the kernel's own code in the compartment. Say
+    /// [`Request::Done`], with 0 when they do. The addresses are of the kernel's memory.
+    ///
+    /// `enter` is the function they enter, with the thread's registers on the stack that ends at
+    /// `stack`. At `door` is the word that says where the thread is (`door::USER` and those after
+    /// it), and 8 bytes on are the [`LEFT_WORDS`] words for the registers of the kernel's code
+    /// when it leaves the compartment.
+    Enter { stack: u64, door: u64, enter: u64 },
+    /// The kernel's code does not go on in the compartment: say [`Request::Outside`].
+    GoOutside,
 }
+
+/// The registers of the kernel's code that left a compartment in the middle of its work: the general
+/// ones, the instruction pointer, the flags, the address of the last page fault, an exception's error
+/// code, and the bases of FS and GS that the thread's own code has.
+pub const LEFT_WORDS: usize = 22;
 
 impl Reply {
     /// Which reply it is, without what it carries: for telling what a thread was asked.
@@ -323,6 +347,8 @@ impl Reply {
             Self::Narrow { .. } => "Narrow",
             Self::Exit(..) => "Exit",
             Self::Release(..) => "Release",
+            Self::Enter { .. } => "Enter",
+            Self::GoOutside => "GoOutside",
         }
     }
 }
@@ -398,6 +424,8 @@ const BROKE: u32 = 19;
 const EXCEPTION: u32 = 20;
 const KEYS_SET: u32 = 21;
 const REFUSED: u32 = 22;
+const PIECE: u32 = 23;
+const OUTSIDE: u32 = 24;
 
 const RETURN: u32 = 1;
 const RESUME: u32 = 2;
@@ -425,6 +453,8 @@ const SET_KEYS: u32 = 23;
 const WAIT: u32 = 24;
 const FILES: u32 = 27;
 const LET_GO: u32 = 28;
+const ENTER: u32 = 29;
+const GO_OUTSIDE: u32 = 30;
 
 const IDLE: u32 = 0;
 const CALLED: u32 = 1;
@@ -848,6 +878,8 @@ impl Channel {
             Request::Word(Some(held)) => self.put(WORD_HELD, &[u64::from(*held)]),
             Request::Word(None) => self.put(NO_WORD, &[]),
             Request::Done(result) => self.put(DONE, &[*result]),
+            Request::Piece { from } => self.put(PIECE, &[*from]),
+            Request::Outside => self.put(OUTSIDE, &[]),
         }
         let what = asked_of(slot.kind.load(Ordering::Relaxed), self.word(0));
         if host::HANDS_OVER {
@@ -945,6 +977,12 @@ impl Channel {
             FILES => Reply::Files(self.word(0) as usize),
             LET_GO => Reply::LetGo(self.word(0) as usize),
             RELEASE => Reply::Release(self.word(0)),
+            ENTER => Reply::Enter {
+                stack: self.word(0),
+                door: self.word(1),
+                enter: self.word(2),
+            },
+            GO_OUTSIDE => Reply::GoOutside,
             SET_DEBUG => Reply::SetDebug(std::array::from_fn(|index| self.word(index))),
             SET_DEBUG_PAIRS => Reply::SetDebugPairs(std::array::from_fn(|index| self.word(index))),
             SET_KEYS => Reply::SetKeys {
@@ -1125,6 +1163,8 @@ impl Channel {
                 until: self.word(3 + ARGUMENTS),
             },
             DONE => Request::Done(self.word(0)),
+            PIECE => Request::Piece { from: self.word(0) },
+            OUTSIDE => Request::Outside,
             MEMORY => Request::Memory {
                 address: self.word(0),
                 write: self.word(1) != 0,
@@ -1213,6 +1253,8 @@ impl Channel {
             Reply::SetFrame(frame) => self.put(SET_FRAME, frame),
             Reply::Exit(status) => self.put(EXIT, &[*status as u64]),
             Reply::Release(at) => self.put(RELEASE, &[*at]),
+            Reply::Enter { stack, door, enter } => self.put(ENTER, &[*stack, *door, *enter]),
+            Reply::GoOutside => self.put(GO_OUTSIDE, &[]),
             Reply::Spawn(handles) => self.put(SPAWN, &handles.map(|handle| handle as u64)),
             Reply::End => self.put(END, &[]),
             Reply::Socket(socket) => {

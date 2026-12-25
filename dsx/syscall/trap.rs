@@ -158,7 +158,10 @@ pub fn carry_out(channel: &Channel, thread: &mut dyn Thread, mut request: Reques
             | Reply::Proxy(_)
             | Reply::Files(_)
             | Reply::LetGo(_)
-            | Reply::Release(_) => {
+            | Reply::Release(_)
+            // Nor has it a compartment that the kernel's code could be in.
+            | Reply::Enter { .. }
+            | Reply::GoOutside => {
                 return After::Lost("the kernel asked a thread what only the process does")
             }
             Reply::End => return After::End,
