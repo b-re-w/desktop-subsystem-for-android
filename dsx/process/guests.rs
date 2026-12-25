@@ -6771,6 +6771,7 @@ mod tests {
             _queue_at: u64,
             _queue_pages: u64,
             _begins: Begins,
+            _program: Option<&Program>,
         ) -> std::io::Result<Shifter> {
             Err(std::io::ErrorKind::Unsupported.into())
         }
