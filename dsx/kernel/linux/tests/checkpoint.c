@@ -3163,7 +3163,9 @@ static void run_ended(void)
 		say_number("init: a program that mapped a file of /data was ended by the host, way ", how);
 		say_number(" to its pages, read again: ", count);
 		say("\n");
-		/* It had them, and nobody else did. */
+		/* It had them, and nobody else did. When not, this says how else they came. */
+		if (count < BOTH_PAGES - 1)
+			say_counted(calls, "0:");
 		CHECK(count >= BOTH_PAGES - 1);
 		MUST(call(KILL, first, SIGKILL, 0, 0, 0, 0));
 		CHECK(call(WAIT, first, (long)&status, 0, 0, 0, 0) == first);
