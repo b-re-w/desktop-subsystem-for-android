@@ -426,14 +426,16 @@ impl Owners {
 
     /// Whether nothing is in the kernel's memory of the pages from `at` whose bits in `pages` are
     /// set, the first in the lowest: each is in a process's, or is zeros that nobody has written, and
-    /// neither a driver of the host's nor a process at two addresses has the kernel's page.
+    /// neither a driver of the host's nor a process at two addresses has the kernel's page. What the
+    /// marks say of the page's place there ([`Owners::empty`], [`Owners::unwritten`]) is no reason to
+    /// keep it.
     pub fn are_away(&self, at: u64, pages: u64) -> bool {
         (0..u64::from(u64::BITS))
             .filter(|page| pages & 1 << page != 0)
             .map(|page| at + page * PAGE)
             .all(|at| {
                 matches!(self.of(at), Owner::New | Owner::Space { .. })
-                    && self.word(at, 1).load(Ordering::Acquire) & MARKS == 0
+                    && self.word(at, 1).load(Ordering::Acquire) & (HELD | DOUBLE) == 0
             })
     }
 
