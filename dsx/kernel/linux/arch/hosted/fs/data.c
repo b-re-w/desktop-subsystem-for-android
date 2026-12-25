@@ -1867,6 +1867,13 @@ static int data_allocate(struct inode *inode, struct file *lower, loff_t pos, lo
 		return err;
 	if (!di->holes && end <= di->allocated)
 		return 0;
+	/*
+	 * A file with holes may have these blocks all the same. The ext4 is not asked for them again then:
+	 * that takes its journal and changes nothing, and most of what is written to such a file is
+	 * written to pages it has.
+	 */
+	if (di->holes && !hosted_ext4_lacks(di->lower, pos, length))
+		return 0;
 	if (pos > di->allocated)
 		di->holes = true;
 	err = data_keep_room(inode->i_sb, lower, FALLOC_FL_KEEP_SIZE, pos, length, false);
