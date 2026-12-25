@@ -493,6 +493,44 @@ impl Shelf {
         }
     }
 
+    /// Has the folder at `path` too, whose files this process opens itself.
+    fn lend(&self, name: String, path: &Path) -> Result<(), Errno> {
+        let own = Own::new(path).map_err(number_of)?;
+        // One that the host does not let this process into is of no use, and whoever lends it hears
+        // so now.
+        own.look("/")?;
+        let mut all = self.shared.write().unwrap_or_else(PoisonError::into_inner);
+        if all.iter().flatten().any(|known| known.name == name) {
+            return Err(errno::EEXIST);
+        }
+        all.push(Some(Shared {
+            name,
+            opener: Arc::new(own),
+            offered: None,
+        }));
+        Ok(())
+    }
+
+    /// Lets go of the folder `name`, whose files this process opens itself, unless one is open.
+    fn take_back(&self, name: &str) -> Result<(), Errno> {
+        // In the order whoever opens a file takes the two: one that is being opened now is either
+        // counted here, or finds the folder gone and is not kept.
+        let open = self.files();
+        let mut all = self.shared.write().unwrap_or_else(PoisonError::into_inner);
+        let known = |place: &Option<Shared>| {
+            (place.as_ref()).is_some_and(|it| it.offered.is_none() && it.name == name)
+        };
+        let Some(number) = all.iter().position(known) else {
+            // It is gone, as is asked.
+            return Ok(());
+        };
+        if open.values().any(|open| open.folder == number) {
+            return Err(errno::EBUSY);
+        }
+        all[number] = None;
+        Ok(())
+    }
+
     /// Takes away the folders that are offered by a number `gone` holds for, and closes every
     /// file that is open in them.
     fn remove(&self, gone: impl Fn(u32) -> bool) {
