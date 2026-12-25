@@ -1,7 +1,7 @@
 //! How the kernel's process starts a guest process and reaches it.
 //!
 //! What is the same on every host is here: the process's control channel ([`Control`]), and how
-//! a thread is asked for a socket ([`ask_socket`]). How a host starts the
+//! what a thread says that was asked for a socket is taken ([`socket_in`]). How a host starts the
 //! process and hands it what it shares with the kernel's process is in that host's file: on
 //! Windows, `kernel.mingw.rs`, with `Guest`; on Linux, `kernel.linux.rs`.
 //!
@@ -33,12 +33,14 @@ pub use host::*;
 
 #[cfg(windows)]
 use crate::child::Child;
-use dsx_syscall::channel::Socket;
 use dsx_syscall::{Channel, Reply, Request};
 use std::io::Result;
 #[cfg(not(windows))]
 use std::process::Child;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+
+/// What is called whenever a guest process rings its bell or ends ([`crate::guests::Host::on_asked`]).
+pub type Asked = Arc<OnceLock<Box<dyn Fn() + Send + Sync>>>;
 
 fn locked<T>(it: &Mutex<T>) -> MutexGuard<'_, T> {
     it.lock().unwrap_or_else(|held| held.into_inner())
@@ -161,12 +163,11 @@ impl Control {
     }
 }
 
-/// Asks for a socket of the process's on `channel`, whose thread waits for the kernel's answer,
-/// and returns the process's own handle of it, which it closes when it has its next reply. The
-/// thread waits again then. `child`, the process, is ended when it answers anything else.
-pub fn ask_socket(channel: &Channel, kind: Socket, child: &Mutex<Child>) -> Result<usize> {
-    channel.reply(Reply::Socket(kind));
-    match channel.next() {
+/// The socket of the process's that `said` names, which is what a thread said that was asked for one
+/// ([`Reply::Socket`]), or `None` when it is gone: the process's own handle of it, which it closes
+/// when it has its next reply. `child`, the process, is ended when it said anything else.
+pub fn socket_in(said: Option<Request>, child: &Mutex<Child>) -> Result<usize> {
+    match said {
         Some(Request::Socket(Ok(socket))) => Ok(socket),
         Some(Request::Socket(Err(error))) => Err(std::io::Error::from_raw_os_error(error)),
         said => {

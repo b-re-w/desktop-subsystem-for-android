@@ -30,7 +30,8 @@ use crate::networks::{Network, Networks};
 use crate::pressure::{Pressure, Stall};
 use crate::shown::Shown;
 use crate::spaces::{
-    Left, NoSpaces, Registers, Spaces, State, Told, Waited, DEBUG_WORDS, KEY_WORDS, NARROWED_WORDS,
+    Left, NoSpaces, Registers, SocketKind, Spaces, State, Told, Waited, DEBUG_WORDS, KEY_WORDS,
+    NARROWED_WORDS,
 };
 use crate::time::{processor, set_processor, Shared, Time};
 use dsx_files::folder::{About, Errno, Folders};
@@ -1339,6 +1340,40 @@ impl Address {
 /// EACCES, for a process the host gives no socket.
 const NO_SOCKET: i64 = -13;
 
+/// What a call says that takes a socket of the process's while the thread has none ready: this and
+/// the kind, negative (HOSTED_SOCKET_WANTED). It is no error number, which go up to 4095.
+const SOCKET_WANTED: i64 = 8192;
+
+/// The kind of a socket, as the kernel has it (HOSTED_SOCKET_IPV6 and those after it).
+fn kind_of(bits: u64) -> SocketKind {
+    SocketKind {
+        ipv6: bits & 1 != 0,
+        datagrams: bits & 2 != 0,
+        echoes: bits & 4 != 0,
+    }
+}
+
+/// What a call returns that has no socket of this `kind` ([`Spaces::socket`]), for `error`.
+fn no_socket(error: &std::io::Error, kind: SocketKind) -> i64 {
+    if error.kind() != std::io::ErrorKind::WouldBlock {
+        return NO_SOCKET;
+    }
+    let bits = [kind.ipv6, kind.datagrams, kind.echoes].map(i64::from);
+    -(SOCKET_WANTED + bits[0] + bits[1] * 2 + bits[2] * 4)
+}
+
+kernel_abi! {
+fn socket_get(thread: u64, kind: u64) -> i64 {
+    let (Some(spaces), Some(thread)) = (spaces(), thread.checked_sub(1)) else {
+        return NO_SOCKET;
+    };
+    match spaces.make_socket(thread, kind_of(kind)) {
+        Ok(made) => i64::from(!made),
+        Err(_) => NO_SOCKET,
+    }
+}
+}
+
 kernel_abi! {
 fn socket_connect(thread: u64, from: *const Address, to: *const Address) -> i64 {
     // SAFETY: the kernel passes addresses it keeps until this returns, and null for none.
@@ -1347,8 +1382,14 @@ fn socket_connect(thread: u64, from: *const Address, to: *const Address) -> i64 
     else {
         return NO_SOCKET;
     };
-    let Ok(socket) = spaces.socket(thread, to.is_ipv6(), false) else {
-        return NO_SOCKET;
+    let kind = SocketKind {
+        ipv6: to.is_ipv6(),
+        datagrams: false,
+        echoes: false,
+    };
+    let socket = match spaces.socket(thread, kind) {
+        Ok(socket) => socket,
+        Err(error) => return no_socket(&error, kind),
     };
     match links.connect(socket, from.map(Address::get), to) {
         Ok(link) => link as i64,
@@ -1377,8 +1418,14 @@ fn datagram_open(thread: u64, at: *const Address, wanted: u64) -> i64 {
     else {
         return NO_SOCKET;
     };
-    let Ok(socket) = spaces.socket(thread, at.is_ipv6(), true) else {
-        return NO_SOCKET;
+    let kind = SocketKind {
+        ipv6: at.is_ipv6(),
+        datagrams: true,
+        echoes: false,
+    };
+    let socket = match spaces.socket(thread, kind) {
+        Ok(socket) => socket,
+        Err(error) => return no_socket(&error, kind),
     };
     let wanted = Wanted {
         exact: wanted & 1 != 0,
@@ -1459,8 +1506,14 @@ fn socket_bind(thread: u64, at: *const Address, ipv6_alone: u64) -> i64 {
     else {
         return NO_SOCKET;
     };
-    let Ok(socket) = spaces.socket(thread, at.is_ipv6(), false) else {
-        return NO_SOCKET;
+    let kind = SocketKind {
+        ipv6: at.is_ipv6(),
+        datagrams: false,
+        echoes: false,
+    };
+    let socket = match spaces.socket(thread, kind) {
+        Ok(socket) => socket,
+        Err(error) => return no_socket(&error, kind),
     };
     match links.bind(socket, at, ipv6_alone != 0) {
         Ok(place) => place as i64,
@@ -1469,15 +1522,21 @@ fn socket_bind(thread: u64, at: *const Address, ipv6_alone: u64) -> i64 {
 }
 }
 
-/// A socket of the guest thread's process for who comes to `place` next: `Some(None)` on a host
-/// that makes that socket itself, and `None` when the process gives none.
-fn socket_for(links: &Links, thread: u64, place: u64) -> Option<Option<usize>> {
-    let ipv6 = links.ipv6(place)?;
+/// A socket of the guest thread's process for who comes to `place` next: `None` on a host that
+/// makes that socket itself. When the thread has none, what the kernel's call returns.
+fn socket_for(links: &Links, thread: u64, place: u64) -> Result<Option<usize>, i64> {
+    let ipv6 = links.ipv6(place).ok_or(NO_SOCKET)?;
     if !links.takes_sockets_for_listens() {
-        return Some(None);
+        return Ok(None);
     }
-    let socket = spaces()?.socket(thread.checked_sub(1)?, ipv6, false).ok()?;
-    Some(Some(socket))
+    let kind = SocketKind {
+        ipv6,
+        datagrams: false,
+        echoes: false,
+    };
+    let (spaces, thread) = (spaces().zip(thread.checked_sub(1))).ok_or(NO_SOCKET)?;
+    let socket = spaces.socket(thread, kind);
+    socket.map(Some).map_err(|error| no_socket(&error, kind))
 }
 
 kernel_abi! {
@@ -1485,8 +1544,9 @@ fn socket_listen(thread: u64, place: u64, backlog: u64) -> i64 {
     let Some(links) = links() else {
         return NO_SOCKET;
     };
-    let Some(socket) = socket_for(links, thread, place) else {
-        return NO_SOCKET;
+    let socket = match socket_for(links, thread, place) {
+        Ok(socket) => socket,
+        Err(said) => return said,
     };
     links
         .listen(place, socket, backlog.try_into().unwrap_or(i32::MAX))
@@ -1551,7 +1611,12 @@ fn asker(thread: u64, ipv6: bool) -> Result<Box<dyn crate::echoes::Asker>, i32> 
     let (Some(spaces), Some(thread)) = (spaces(), thread.checked_sub(1)) else {
         return Err(-NO_SOCKET as i32);
     };
-    let handle = spaces.echoes(thread, ipv6).map_err(|_| -NO_SOCKET as i32)?;
+    let kind = SocketKind {
+        ipv6,
+        datagrams: false,
+        echoes: true,
+    };
+    let handle = (spaces.socket(thread, kind)).map_err(|error| -no_socket(&error, kind) as i32)?;
     crate::echoes::asker(handle, ipv6)
 }
 
@@ -1640,8 +1705,9 @@ fn socket_accept(thread: u64, place: u64, from: *mut Address) -> i64 {
     let Some(links) = links().filter(|links| links.state(place) & BYTES != 0) else {
         return nobody;
     };
-    let Some(socket) = socket_for(links, thread, place) else {
-        return NO_SOCKET;
+    let socket = match socket_for(links, thread, place) {
+        Ok(socket) => socket,
+        Err(said) => return said,
     };
     match links.accept(place, socket) {
         Ok((link, whose)) => {
@@ -2716,10 +2782,10 @@ fn guest_open(space: u64) -> u64 {
 }
 
 kernel_abi! {
-fn guest_close(thread: u64) {
-    if let (Some(spaces), Some(thread)) = (spaces(), thread.checked_sub(1)) {
-        spaces.thread_close(thread);
-    }
+fn guest_close(thread: u64) -> u64 {
+    let gone = (spaces().zip(thread.checked_sub(1)))
+        .is_none_or(|(spaces, thread)| spaces.thread_close(thread));
+    gone.into()
 }
 }
 
@@ -3053,6 +3119,14 @@ fn guest_wait(thread: u64, task: u64) -> u64 {
         Waited::Asked => WAIT_ASKED,
         Waited::Held => WAIT_HELD,
     }
+}
+}
+
+kernel_abi! {
+fn guest_unwait(thread: u64, task: u64) -> u64 {
+    let kept = (spaces().zip(thread.checked_sub(1)))
+        .is_some_and(|(spaces, thread)| spaces.unwait(thread, task));
+    kept.into()
 }
 }
 

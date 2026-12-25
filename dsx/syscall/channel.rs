@@ -753,6 +753,18 @@ impl Channel {
         self.take(Some((long, meanwhile)))
     }
 
+    /// What a thread that was let go asked, once [`Channel::asked`] says that it did. This waits for
+    /// nothing: `None` when nothing is asked, also of a process that took back what it said, or when
+    /// the channel is closed ([`Channel::closed`]).
+    pub fn next_asked(&self) -> Option<Request> {
+        self.taken(false)
+    }
+
+    /// Whether the channel is closed ([`Channel::close`]).
+    pub fn closed(&self) -> bool {
+        self.slot().state.load(Ordering::SeqCst) == CLOSED
+    }
+
     /// Where the channel is, in words: what a side that waits on it longer than it should can
     /// say about the other side.
     pub fn stage(&self) -> &'static str {
@@ -767,19 +779,21 @@ impl Channel {
     }
 
     fn take(&self, late: Option<(Duration, &dyn Fn())>) -> Option<Request> {
-        let slot = self.slot();
-        let (state, _slept) = self.wait(Side::Kernel, late, |state| {
+        let (_, slept) = self.wait(Side::Kernel, late, |state| {
             state == CALLED || state == CLOSED
         });
-        if state == CLOSED {
-            return None;
-        }
-        #[cfg(feature = "counts")]
-        slot.counts.takes(_slept);
+        self.taken(slept)
+    }
+
+    /// The request that is there, if one is. `_slept`: this side slept until it came.
+    fn taken(&self, _slept: bool) -> Option<Request> {
+        let slot = self.slot();
         // A request is taken once: until it is answered, the next wait is for the one after.
         slot.state
             .compare_exchange(CALLED, TAKEN, Ordering::SeqCst, Ordering::SeqCst)
             .ok()?;
+        #[cfg(feature = "counts")]
+        slot.counts.takes(_slept);
         Some(match slot.kind.load(Ordering::Relaxed) {
             START => Request::Start {
                 place: self.word(0) as u32,
@@ -1076,8 +1090,8 @@ impl Channel {
     }
 
     /// Has the thread's side ring `bell`, a descriptor of the process's own, when it asks while
-    /// the kernel let it go ([`Channel::let_go`]). On a host whose threads are never let go it
-    /// does nothing.
+    /// the kernel let it go ([`Channel::let_go`]): what the kernel's process hears, as the host
+    /// has it (an eventfd, an event, the end of a pipe that is written to).
     ///
     /// # Safety
     ///
@@ -1144,5 +1158,28 @@ impl Channel {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A process writes what it likes into the memory it shares with the kernel's.
+    #[test]
+    fn nfr5_a_request_that_was_taken_back_is_not_waited_for() {
+        let channel = Channel::create(Channel::SPIN).unwrap();
+        std::thread::scope(|scope| {
+            let guest = scope.spawn(|| channel.request(Request::Start { place: 0 }));
+            channel.wait(Side::Kernel, None, |state| state == CALLED);
+            assert!(channel.asked());
+            channel.slot().state.store(IDLE, Ordering::SeqCst);
+            assert_eq!(channel.next_asked(), None);
+            assert!(!channel.closed());
+            channel.close();
+            assert_eq!(channel.next_asked(), None);
+            assert!(channel.closed());
+            assert_eq!(guest.join().unwrap(), None);
+        });
     }
 }

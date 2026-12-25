@@ -69,7 +69,7 @@ pub(crate) fn pair() -> Result<(Ends, Ends)> {
 }
 
 /// The end of a new pipe that is read from, and the one that is written to.
-fn one_way() -> Result<(OwnedFd, OwnedFd)> {
+pub(crate) fn one_way() -> Result<(OwnedFd, OwnedFd)> {
     let mut ends = [0; 2];
     // SAFETY: `ends` has room for the two descriptors.
     if unsafe { libc::pipe(ends.as_mut_ptr()) } != 0 {

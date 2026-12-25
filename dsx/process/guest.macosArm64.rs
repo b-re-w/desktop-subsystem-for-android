@@ -14,7 +14,7 @@
 //! only when no process maps it any more.
 
 use super::{end_with, live, word_op, Failure, FAILED};
-use crate::kernel::{receive, send, FILES_SOCKET, HAND_SOCKET};
+use crate::kernel::{receive, send_all, BELL, FILES_SOCKET, HAND_SOCKET};
 use crate::registers;
 use crate::socket::HostSocket;
 use crate::Start;
@@ -123,6 +123,8 @@ fn run(start: Start) -> Result<i32, Failure> {
             Stops::open(start.stops)?,
         )
     };
+    // SAFETY: the descriptor the process was started with for this, which it never closes.
+    unsafe { channel.rings(BELL as usize) };
     // The process's own pages go into an entry that the kernel's process made and reaches too.
     let (entries, own) = dsx_memory::peer::meet()?;
     let own = OwnPages::of(own, start.pool_len)?;
@@ -197,6 +199,8 @@ fn spawn(process: &Arc<Process>, fd: OwnedFd) -> Result<(), Failure> {
     // SAFETY: the kernel's process handed the descriptor over for this process's new thread, and
     // nothing else here uses it.
     let channel = unsafe { Channel::open([fd.into_raw_fd() as usize, 0, 0], Channel::SPIN)? };
+    // SAFETY: the descriptor the process was started with for this, which it never closes.
+    unsafe { channel.rings(BELL as usize) };
     let process = process.clone();
     std::thread::Builder::new()
         .stack_size(HOST_STACK)
@@ -322,10 +326,11 @@ fn thread(process: &Process, channel: Channel) -> Result<Option<i32>, Failure> {
                 continue;
             }
             Reply::Socket(kind) => {
-                // The socket goes over the handing socket first, where the kernel's process takes
-                // it once it hears this request.
+                // The socket goes over the handing socket first, behind this thread's place, where
+                // the kernel's process takes it once it hears this request.
+                let place = (thread.place() as u32).to_ne_bytes();
                 let made = HostSocket::new(kind).and_then(|socket| {
-                    send(HAND_SOCKET, &[0], Some(socket.handle() as i32))?;
+                    send_all(HAND_SOCKET, &place, socket.handle() as i32)?;
                     Ok(socket)
                 });
                 request = Request::Socket(match made {

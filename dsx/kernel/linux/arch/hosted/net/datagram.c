@@ -206,14 +206,15 @@ static int take_port(struct sock *sk, unsigned long link)
 }
 
 /*
- * Has a socket of the host's beside this one, and this one a port. Socket locked. Others are told
+ * Has a socket of the host's beside this one, and this one a port. Socket locked, but not all the
+ * time (hosted_socket_get): another thread may have done this first. Others are told
  * the port a socket is bound to, so the host is to have that very one. Only one that is bound
  * within the guest may have another outside, which nobody is told.
  */
 static int reach_out(struct sock *sk)
 {
 	struct hosted_address at;
-	unsigned long wanted = 0;
+	unsigned long wanted;
 	void *pages;
 	long link;
 	int error;
@@ -227,6 +228,8 @@ static int reach_out(struct sock *sk)
 		if (cmpxchg(&room, NULL, pages))
 			free_pages((unsigned long)pages, get_order(LONGEST));
 	}
+again:
+	wanted = 0;
 	if (hosted_is_for_others(sk, &at)) {
 		wanted = HOSTED_DATAGRAM_EXACT;
 		/* At the address of a group, it hears what comes to the group at any of the host's. */
@@ -242,6 +245,14 @@ static int reach_out(struct sock *sk)
 	if (ipv6_only_sock(sk))
 		wanted |= HOSTED_DATAGRAM_V6ONLY;
 	link = hosted_host->datagram_open(current->thread.guest, &at, wanted);
+	if (hosted_socket_wanted(link)) {
+		error = hosted_socket_get(sk, link);
+		if (error)
+			return error;
+		if (link_of(sk))
+			return take_port(sk, link_of(sk));
+		goto again;
+	}
 	if (link < 0)
 		return link;
 	error = take_port(sk, link) ?: hosted_link_join(sk, link);
@@ -476,7 +487,7 @@ static int datagram_bind(struct socket *sock, struct sockaddr *uaddr, int length
 		lock_sock(sk);
 		if (!link_of(sk) && hosted_is_for_others(sk, &at)) {
 			error = reach_out(sk);
-			if (error) {
+			if (error && !link_of(sk)) {
 				sk->sk_prot->unhash(sk);
 				hosted_unbind(sk);
 			}

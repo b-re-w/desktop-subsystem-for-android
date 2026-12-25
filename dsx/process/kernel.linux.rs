@@ -17,15 +17,16 @@
 //! rings when it asks, and its end are heard by the loop that carries the guest's connections
 //! ([`dsx_kernel::links::hear`]).
 
-use super::{ask_socket, Control};
+use super::{socket_in, Asked, Control};
 use crate::alarms::{self, Alarm};
 use crate::debug::{self, Ask, Words};
+use crate::guests::Handing;
 use crate::layout::{Layout, NO_SEQUENCES, PAGE};
 use crate::priority::Level;
 use crate::Start;
 use dsx_kernel::links::{hear, Hearing, PipeEnd};
 use dsx_memory::{Peer, Pool, Room, FILE_NUMBERS};
-use dsx_syscall::channel::{Frame, Names, Socket, OWN_DESCRIPTOR};
+use dsx_syscall::channel::{Frame, Names, OWN_DESCRIPTOR};
 use dsx_syscall::pass::{Descriptors, DESCRIPTORS_LEN};
 use dsx_syscall::{Call, Channel, Reply, Request};
 use std::collections::{BTreeMap, VecDeque};
@@ -36,7 +37,7 @@ use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
 /// The descriptors the host process starts with, past its input, output and error.
 ///
@@ -76,6 +77,7 @@ pub fn start_line(
         ],
         control: [CONTROL as usize, NONE, NONE],
         stops: [DESCRIPTORS as usize, BELL as usize],
+        bell: 0,
         changes_at,
         changes_pages,
         own_at: host_at,
@@ -94,9 +96,6 @@ fn checked(value: libc::c_long) -> Result<libc::c_long> {
     }
     Ok(value)
 }
-
-/// What is called whenever a guest process rings its bell or ends ([`crate::guests::Host::on_asked`]).
-pub type Asked = Arc<OnceLock<Box<dyn Fn() + Send + Sync>>>;
 
 /// The table of passed descriptors of one process, mapped in the kernel's process.
 struct Table {
@@ -762,8 +761,9 @@ impl crate::guests::Process for Guest {
         Guest::take_file(self, file)
     }
 
-    fn socket(&self, channel: &Channel, kind: Socket) -> Result<usize> {
-        (self.peer).fetch(ask_socket(channel, kind, &self.child)?)
+    fn socket_said(&self, _place: u32, said: Option<Request>) -> Result<Handing> {
+        let theirs = socket_in(said, &self.child)?;
+        self.peer.fetch(theirs).map(Handing::Made)
     }
 
     fn names(&self, datagrams: bool) -> Result<PipeEnd> {

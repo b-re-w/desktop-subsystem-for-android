@@ -142,18 +142,21 @@ pub trait Spaces: Sync {
         None
     }
 
-    /// A socket of the host's, for TCP or for UDP (`datagrams`), that the process of `thread`
-    /// made: to the host, what is done with it is done by that process. `thread` waits for the
-    /// kernel. The handle is this process's own, and the caller's to close. A guest process may
-    /// have given any handle that it has.
-    fn socket(&self, _thread: u64, _ipv6: bool, _datagrams: bool) -> std::io::Result<usize> {
+    /// Has the process of `thread`, which is in a call that the kernel carries out, make a socket
+    /// for the kernel. `true` once it is there, for [`Spaces::socket`] to take. `false` when
+    /// `thread` was let go to do it, as [`Left::Away`] says: this is to be asked again once the
+    /// thread said something ([`Spaces::wait`]), as often as it takes. This waits for nothing, so a
+    /// process that never answers holds the task that waits for it, and no processor.
+    fn make_socket(&self, _thread: u64, _kind: SocketKind) -> std::io::Result<bool> {
         Err(std::io::ErrorKind::Unsupported.into())
     }
 
-    /// A handle of the host's for echo requests of ICMP, for IPv6 or for IPv4, that the process
-    /// of `thread` opened: to the host, what is sent with it is sent by that process. `thread`
-    /// waits for the kernel. The handle is this process's own, and the caller's to close.
-    fn echoes(&self, _thread: u64, _ipv6: bool) -> std::io::Result<usize> {
+    /// The socket of the host's that the process of `thread` made ([`Spaces::make_socket`]): to the
+    /// host, what is done with it is done by that process. The handle is this process's own, and
+    /// the caller's to close. A guest process may have given any handle that it has.
+    /// [`std::io::ErrorKind::WouldBlock`] when there is none of that kind yet. One that nobody took
+    /// is closed when the thread goes on.
+    fn socket(&self, _thread: u64, _kind: SocketKind) -> std::io::Result<usize> {
         Err(std::io::ErrorKind::Unsupported.into())
     }
 
@@ -236,8 +239,11 @@ pub trait Spaces: Sync {
     /// the process that asked.
     fn thread_open(&self, space: u64) -> Option<u64>;
 
-    /// The kernel has no use for the thread any more.
-    fn thread_close(&self, thread: u64);
+    /// The kernel has no use for the thread any more. `false` when the host's thread may use its
+    /// pages of the host's still ([`Spaces::place_thread_host`]): it was let go and has not said
+    /// anything since, and nobody waits for that. They stay its own then, for as long as the process
+    /// is there.
+    fn thread_close(&self, thread: u64) -> bool;
 
     /// Runs the thread's code until it needs the kernel, and says why it left. With `set`
     /// the thread runs on with exactly `registers`; without, as it stands, and if it left
@@ -274,6 +280,13 @@ pub trait Spaces: Sync {
     /// [`Waited::Kept`] for a task it keeps now, [`Waited::Held`] for one it kept already.
     fn wait(&self, _thread: u64, _task: u64) -> Waited {
         Waited::Asked
+    }
+
+    /// The kernel's task `task` waits for `thread` no more, though it said nothing: the task is
+    /// killed. Whether the host kept it until now ([`Waited::Kept`]): [`Spaces::woken`] does not
+    /// give it then.
+    fn unwait(&self, _thread: u64, _task: u64) -> bool {
+        false
     }
 
     /// The nanoseconds `thread` ran while it was away, in its own code and in the host's kernel,
@@ -769,6 +782,17 @@ pub enum Left {
     Gone,
 }
 
+/// What a socket is for that a guest process makes for the kernel ([`Spaces::make_socket`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SocketKind {
+    /// For IPv6, and otherwise for IPv4.
+    pub ipv6: bool,
+    /// For UDP, and otherwise for TCP.
+    pub datagrams: bool,
+    /// A handle for echo requests of ICMP, and neither of the two.
+    pub echoes: bool,
+}
+
 /// What [`Spaces::wait`] says of a thread that is away.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Waited {
@@ -825,7 +849,9 @@ impl Spaces for NoSpaces {
         None
     }
 
-    fn thread_close(&self, _thread: u64) {}
+    fn thread_close(&self, _thread: u64) -> bool {
+        true
+    }
 
     /// No thread runs, and none is away.
     fn ran(&self, _thread: u64) -> [u64; 2] {
@@ -1022,7 +1048,9 @@ impl Spaces for Recorded {
         None
     }
 
-    fn thread_close(&self, _thread: u64) {}
+    fn thread_close(&self, _thread: u64) -> bool {
+        true
+    }
 
     /// No thread runs, and none is away.
     fn ran(&self, _thread: u64) -> [u64; 2] {

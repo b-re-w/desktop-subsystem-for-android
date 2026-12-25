@@ -307,6 +307,19 @@ impl From<usize> for PipeEnd {
     }
 }
 
+/// Closes `handle`, a socket that a guest process made for the kernel's or, with `echoes`, its
+/// handle for echo requests ([`crate::spaces::Spaces::socket`]), which nothing was done with. The
+/// caller gives it away.
+pub fn give_up(handle: usize, echoes: bool) {
+    if !echoes {
+        return sockets::close(handle);
+    }
+    // Which kind of requests it is for is nothing to its end.
+    if let Ok(asker) = crate::echoes::asker(handle, false) {
+        asker.close();
+    }
+}
+
 /// Takes the bytes of one connection between this process's memory and the host. Each call
 /// starts something, or says why not as the kernel's error number, 0 for none; [`Link::came`] or
 /// [`Link::went`] then says once how it ended, from a thread of the host's, never from inside the

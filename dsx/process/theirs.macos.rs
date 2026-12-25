@@ -58,23 +58,21 @@ fn none_starts() -> RwLockReadGuard<'static, ()> {
 pub(super) struct Theirs(ManuallyDrop<OwnedFd>);
 
 impl Theirs {
-    /// What the next message over `socket` carries, without waiting for one, and whether there was
-    /// a message.
-    fn receive(socket: RawFd) -> (bool, Vec<Self>) {
+    /// The number that the next message over `socket` says, or `None` for one that says none, and what
+    /// it carries. This waits for no message: `None` when there is none.
+    pub(super) fn receive(socket: RawFd) -> Option<(Option<u32>, Vec<Self>)> {
         let _none = none_starts();
-        let (got, _, carried) = super::receive_every::<1>(socket, true);
-        let any = got > 0 || !carried.is_empty();
+        let (got, bytes, carried) = super::receive_every::<4>(socket, true);
+        if got <= 0 && carried.is_empty() {
+            return None;
+        }
+        let said = (got == 4).then(|| u32::from_ne_bytes(bytes));
         let carried = carried.into_iter().map(|fd| {
             // One that cannot be kept from a fork is refused by `alone`.
             let _ = keep_from_forks(&fd);
             Self(ManuallyDrop::new(fd))
         });
-        (any, carried.collect())
-    }
-
-    /// What the message that waits on `socket` carries.
-    pub(super) fn come(socket: RawFd) -> Vec<Self> {
-        Self::receive(socket).1
+        Some((said, carried.collect()))
     }
 
     /// The descriptor, once no other process has it nor can have it again, with nothing left on it
@@ -182,6 +180,6 @@ impl AsRawFd for Line {
 
 impl Drop for Line {
     fn drop(&mut self) {
-        while Theirs::receive(self.as_raw_fd()).0 {}
+        while Theirs::receive(self.as_raw_fd()).is_some() {}
     }
 }

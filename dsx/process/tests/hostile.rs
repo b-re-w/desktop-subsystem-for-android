@@ -14,12 +14,12 @@
 ))]
 
 use dsx_kernel::owners::Owner;
-use dsx_kernel::spaces::{Left, Registers, Spaces, REGISTERS};
+use dsx_kernel::spaces::{Left, Registers, SocketKind, Spaces, Told, Waited, REGISTERS};
 use dsx_memory::{Access, Change, Changes, Pool, PAGE, VIEW};
-use dsx_process::guests::{Begins, Guests, Host, Process};
+use dsx_process::guests::{Begins, Guests, Handing, Host, Process};
 #[cfg(not(target_os = "linux"))]
 use dsx_process::kernel::Watch;
-use dsx_process::kernel::{ask_socket, Control};
+use dsx_process::kernel::{socket_in, Asked, Control};
 use dsx_process::priority::Level;
 use dsx_syscall::channel::{Call, Socket};
 use dsx_syscall::{Channel, Reply, Request};
@@ -40,7 +40,7 @@ struct Watch {
 
 #[cfg(target_os = "linux")]
 impl Watch {
-    fn start(child: Child, channels: &[&Arc<Channel>]) -> std::io::Result<Self> {
+    fn start(child: Child, channels: &[&Arc<Channel>], _asked: &Asked) -> std::io::Result<Self> {
         let channels: Vec<Arc<Channel>> = channels.iter().map(|&it| it.clone()).collect();
         let pid = child.id() as libc::id_t;
         let child = Arc::new(Mutex::new(child));
@@ -96,7 +96,7 @@ fn ends(said: Vec<Request>, asked: impl FnOnce(&Control)) -> bool {
     let mut child = other_process();
     // It ends with its input, whatever becomes of the test.
     let input = child.stdin.take();
-    let watch = Watch::start(child, &[&channel]).unwrap();
+    let watch = Watch::start(child, &[&channel], &Asked::default()).unwrap();
     let control = Control::new(channel.clone(), watch.child().clone());
     let (tell, told) = mpsc::channel();
     std::thread::scope(|scope| {
@@ -138,14 +138,15 @@ fn nfr5_a_process_that_gives_no_socket_when_asked_for_one_is_ended() {
     let channel = Arc::new(Channel::create(Channel::SPIN).unwrap());
     let mut child = other_process();
     let _input = child.stdin.take();
-    let watch = Watch::start(child, &[&channel]).unwrap();
+    let watch = Watch::start(child, &[&channel], &Asked::default()).unwrap();
     std::thread::scope(|scope| {
         scope.spawn(|| {
             channel.request(Request::Start { place: 0 });
             channel.request(Request::Applied);
         });
         assert_eq!(channel.next(), Some(Request::Start { place: 0 }));
-        assert!(ask_socket(&channel, kind, watch.child()).is_err());
+        channel.reply(Reply::Socket(kind));
+        assert!(socket_in(channel.next(), watch.child()).is_err());
     });
     // The kernel's side holds its end of the input still, so it did not end by itself.
     assert!(!watch.wait().unwrap().success());
@@ -197,14 +198,81 @@ struct Manner {
     took: Mutex<Vec<Change>>,
     /// Whether the processes have every piece of the kernel's memory.
     pieces: AtomicBool,
+    /// The process whose number this is takes the request for a socket, and says something only once
+    /// `answers` is open. `asked` is open once it took it.
+    mute: AtomicU64,
+    /// Open once the mute one was told that it ends.
+    over: Gate,
     /// The extended state of every thread, and how much longer than it is a thread says it is.
     state: Mutex<Vec<u8>>,
     longer: AtomicU64,
 }
 
+/// The bell of the processes, which their threads ring as a guest process's do, and a thread of this
+/// program that hears it for as long as the program runs.
+struct Bell {
+    rings: usize,
+    asked: Asked,
+}
+
+impl Bell {
+    fn new() -> Self {
+        let asked = Asked::default();
+        let told = asked.clone();
+        let call = move || {
+            if let Some(asked) = told.get() {
+                asked();
+            }
+        };
+        Self {
+            rings: Self::hears(call),
+            asked,
+        }
+    }
+
+    #[cfg(unix)]
+    fn hears(call: impl Fn() + Send + 'static) -> usize {
+        use std::io::Read;
+        use std::os::fd::IntoRawFd;
+        let (mut heard, rings) = std::os::unix::net::UnixStream::pair().unwrap();
+        std::thread::spawn(move || {
+            let mut bytes = [0; 64];
+            while heard.read(&mut bytes).is_ok_and(|count| count > 0) {
+                call();
+            }
+        });
+        rings.into_raw_fd() as usize
+    }
+
+    #[cfg(windows)]
+    fn hears(call: impl Fn() + Send + 'static) -> usize {
+        use windows_sys::Win32::System::Threading::{CreateEventW, WaitForSingleObject, INFINITE};
+        // SAFETY: a new event without a name, which stays open.
+        let event = unsafe { CreateEventW(std::ptr::null(), 0, 0, std::ptr::null()) };
+        assert!(!event.is_null());
+        let event = event as usize;
+        std::thread::spawn(move || {
+            // SAFETY: as above.
+            while unsafe { WaitForSingleObject(event as _, INFINITE) } == 0 {
+                call();
+            }
+        });
+        event
+    }
+}
+
+/// A socket of this program's, as the host's handle of it.
+fn a_socket() -> usize {
+    let socket = std::net::UdpSocket::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+    #[cfg(unix)]
+    return std::os::fd::IntoRawFd::into_raw_fd(socket) as usize;
+    #[cfg(windows)]
+    return std::os::windows::io::IntoRawSocket::into_raw_socket(socket) as usize;
+}
+
 /// A host whose processes are only their answers: each applies its queue, or acts as [`Manner`]
 /// says.
-struct Fake(Arc<Manner>);
+struct Fake(Arc<Manner>, Bell);
 
 struct FakeProcess {
     number: u64,
@@ -234,6 +302,8 @@ impl Host for Fake {
         }
         let channel = Arc::new(Channel::create(Channel::SPIN)?);
         let theirs = channel.clone();
+        // SAFETY: the bell stays open for as long as this program runs.
+        unsafe { theirs.rings(self.1.rings) };
         let manner = self.0.clone();
         // The thread says it starts, gives and takes its extended state, and says that it did
         // whatever else it is told.
@@ -243,8 +313,21 @@ impl Host for Fake {
             }
             let mut request = Request::Start { place: 0 };
             while let Some(reply) = theirs.request(request) {
+                let mute = manner.mute.load(Ordering::SeqCst) == number;
                 request = match reply {
-                    Reply::End => return,
+                    Reply::End => {
+                        if mute {
+                            manner.over.open();
+                        }
+                        return;
+                    }
+                    Reply::Socket(_) => {
+                        if mute {
+                            manner.asked.open();
+                            manner.answers.pass();
+                        }
+                        Request::Socket(Ok(a_socket()))
+                    }
                     Reply::WantState => {
                         let state = manner.state.lock().unwrap();
                         assert!(theirs.leave_state(&state));
@@ -274,6 +357,10 @@ impl Host for Fake {
             own: Mutex::new(vec![0; pool.len() as usize]),
             kept: Mutex::default(),
         })
+    }
+
+    fn on_asked(&self, asked: Box<dyn Fn() + Send + Sync>) {
+        let _ = self.1.asked.set(asked);
     }
 }
 
@@ -337,6 +424,13 @@ impl Process for FakeProcess {
         self.channel.close();
     }
 
+    fn socket_said(&self, _place: u32, said: Option<Request>) -> std::io::Result<Handing> {
+        match said {
+            Some(Request::Socket(Ok(socket))) => Ok(Handing::Made(socket)),
+            _ => Err(std::io::ErrorKind::BrokenPipe.into()),
+        }
+    }
+
     fn stop(&self, _place: u32) {}
 
     fn give_level(&self, _level: Level) -> std::io::Result<()> {
@@ -376,7 +470,7 @@ fn guest_in(
     pages: &[u64],
 ) -> (Guests<Fake>, Vec<(u64, u64)>) {
     pool.commit(0, VIEW).unwrap();
-    let guests = Guests::with_host(Fake(manner.clone()));
+    let guests = Guests::with_host(Fake(manner.clone(), Bell::new()));
     guests.begin(pool);
     let made = (0..)
         .zip(pages)
@@ -678,4 +772,114 @@ fn nfr4_a_threads_extended_state_changes_nothing_of_its_processs_memory() {
     manner.longer.store(u64::MAX - 900, Ordering::SeqCst);
     assert_eq!(guests.extended(thread, AREA, u64::MAX), None);
     assert_eq!(manner.ended.load(Ordering::SeqCst), 0);
+}
+
+const TCP: SocketKind = SocketKind {
+    ipv6: false,
+    datagrams: false,
+    echoes: false,
+};
+
+/// Has the process of `thread` make a socket as the kernel's task `task` does, which sleeps while the
+/// process is at it and is woken by `wakes`, and closes the socket.
+fn makes_socket(guests: &Guests<Fake>, wakes: &mpsc::Receiver<()>, thread: u64, task: u64) {
+    assert!(guests.socket(thread, TCP).is_err(), "there was one already");
+    while !guests.make_socket(thread, TCP).unwrap() {
+        while guests.wait(thread, task) != Waited::Asked {
+            wakes.recv().unwrap();
+            let mut woken = [0; 4];
+            let count = guests.woken(&mut woken);
+            assert!(woken[..count].iter().all(|&it| it == task));
+        }
+    }
+    let socket = guests.socket(thread, TCP).unwrap();
+    dsx_kernel::links::give_up(socket, false);
+}
+
+/// Everything here is on one thread, which stands for one processor of the kernel's: a process that
+/// takes the request for a socket and says nothing holds the task that asked, and nothing else goes
+/// without that processor. The kill of that task is not held up either.
+#[test]
+fn nfr5_a_process_that_does_not_answer_for_a_socket_holds_its_own_task_alone() {
+    const SILENT: u64 = 7;
+    const OTHER: u64 = 8;
+    let manner = Arc::new(Manner::default());
+    let (guests, made) = guest(&manner, &[16 * PAGE, 17 * PAGE]);
+    let (wake, wakes) = mpsc::channel();
+    let wake = Mutex::new(wake);
+    guests.on_wake(Box::new(move || {
+        let _ = wake.lock().unwrap().send(());
+    }));
+    manner.mute.store(1, Ordering::SeqCst);
+    manner.calls.store(true, Ordering::SeqCst);
+    let (tell, told) = mpsc::channel();
+    let (silent, other) = (made[0], made[1]);
+    let processor = std::thread::spawn({
+        let manner = manner.clone();
+        move || {
+            assert!(!guests.make_socket(silent.1, TCP).unwrap());
+            manner.asked.pass();
+            // The task sleeps, however often it looks.
+            assert_eq!(guests.wait(silent.1, SILENT), Waited::Kept);
+            assert!(!guests.make_socket(silent.1, TCP).unwrap());
+            assert_eq!(guests.wait(silent.1, SILENT), Waited::Held);
+            // Whoever looks at that task meanwhile is not held up.
+            let mut registers: Registers = [0; REGISTERS];
+            assert_ne!(guests.registers(silent.1, &mut registers), Told::Held);
+
+            // Another task on the processor: its process makes a socket, and goes on.
+            makes_socket(&guests, &wakes, other.1, OTHER);
+            guests.bring(17 * PAGE, None);
+            let left = guests.run(0, other.1, &mut registers, true, &AtomicU64::new(0));
+            assert_eq!(left, Left::Syscall);
+
+            // The first one is killed.
+            assert!(guests.unwait(silent.1, SILENT));
+            assert!(
+                !guests.thread_close(silent.1),
+                "the thread is said to be gone while it is at what it was asked"
+            );
+            tell.send(()).unwrap();
+            guests
+        }
+    });
+    let went = told.recv_timeout(SOON);
+    // Also when it was held up, for the test to end.
+    manner.answers.open();
+    let guests = processor.join().unwrap();
+    went.expect("the processor waited for a process that does not answer");
+    // It says it now, which nobody waits for: it hears that it ends, and wakes nobody.
+    manner.over.pass();
+    assert_eq!(guests.woken(&mut [0; 4]), 0);
+    assert_eq!(manner.ended.load(Ordering::SeqCst), 0);
+    guests.close(silent.0, true);
+}
+
+/// A process that takes its time is not ended for it: the kernel's task has its socket in the end.
+#[test]
+fn nfr5_a_process_that_is_slow_to_make_a_socket_is_waited_for() {
+    let manner = Arc::new(Manner::default());
+    let (guests, made) = guest(&manner, &[16 * PAGE]);
+    let (wake, wakes) = mpsc::channel();
+    let wake = Mutex::new(wake);
+    guests.on_wake(Box::new(move || {
+        let _ = wake.lock().unwrap().send(());
+    }));
+    manner.mute.store(1, Ordering::SeqCst);
+    let thread = made[0].1;
+    assert!(!guests.make_socket(thread, TCP).unwrap());
+    manner.asked.pass();
+    assert_eq!(guests.wait(thread, 7), Waited::Kept);
+    manner.answers.open();
+    wakes.recv_timeout(SOON).expect("nobody was woken");
+    let mut woken = [0; 4];
+    assert_eq!(guests.woken(&mut woken), 1);
+    assert_eq!(woken[0], 7);
+    // The interrupt has the task already.
+    assert!(!guests.unwait(thread, 7));
+    assert_eq!(guests.wait(thread, 7), Waited::Asked);
+    assert!(guests.make_socket(thread, TCP).unwrap());
+    dsx_kernel::links::give_up(guests.socket(thread, TCP).unwrap(), false);
+    assert_eq!(manner.ended.load(Ordering::SeqCst), 0);
+    guests.close(made[0].0, true);
 }

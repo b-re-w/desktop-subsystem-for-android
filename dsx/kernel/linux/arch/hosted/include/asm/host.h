@@ -227,6 +227,15 @@ struct hosted_network {
 #define HOSTED_DATAGRAM_SHARED	2	/* others that want it so too may have the same */
 #define HOSTED_DATAGRAM_V6ONLY	4	/* one for IPv6 is not for IPv4 as well */
 
+/*
+ * A call that takes a socket of the program's process says -(HOSTED_SOCKET_WANTED + its kind) while
+ * there is none (socket_get). It is no error number: those end at 4095.
+ */
+#define HOSTED_SOCKET_WANTED	8192L
+#define HOSTED_SOCKET_IPV6	1UL
+#define HOSTED_SOCKET_DATAGRAMS	2UL
+#define HOSTED_SOCKET_ECHOES	4UL	/* for echo requests, and neither UDP nor TCP */
+
 /* What can be set of a connection that leaves the computer. */
 #define HOSTED_SOCKET_NODELAY	1UL	/* 1 sends small pieces at once */
 #define HOSTED_SOCKET_KEEPALIVE	2UL	/* HOSTED_KEEPALIVE(), or 0 for never */

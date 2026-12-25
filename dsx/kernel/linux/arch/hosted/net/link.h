@@ -110,6 +110,20 @@ void hosted_link_unshare(struct link_shared *shared);
  */
 int hosted_link_ready(struct page *page);
 
+/* Whether `said`, what a call of the host's returned, is that it wants a socket first. */
+static inline bool hosted_socket_wanted(long said)
+{
+	return said <= -HOSTED_SOCKET_WANTED;
+}
+
+/*
+ * Has the program's process make the socket that `wanted` says, for the same call of the host's
+ * made again. The process may take as long as it likes, or for ever: only this task waits, until it
+ * is killed. `sk`, if any, is locked, and is let go of meanwhile: what it was may be otherwise once
+ * this returns.
+ */
+int hosted_socket_get(struct sock *sk, long wanted);
+
 /* The program of the host that backs the guest's graphics memory: the renderer. */
 #define HOSTED_GRAPHICS_MEMORY_LINK	"graphics-memory"
 

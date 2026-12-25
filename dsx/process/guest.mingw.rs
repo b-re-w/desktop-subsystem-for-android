@@ -270,6 +270,8 @@ struct Process {
     seated: Mutex<BTreeMap<usize, Seated>>,
     /// The kernel's memory, which holds the queue of a next program.
     pool: Arc<Pool>,
+    /// What each thread rings when it asks that the kernel's process let go.
+    bell: usize,
     /// The host had no memory for a page of the process's own, and no thread told the kernel yet.
     refused: AtomicBool,
     /// What applying them was made of, in a build that says where the time goes.
@@ -532,6 +534,8 @@ fn run(start: Start, (entered, loaded): (Instant, Option<Loaded>)) -> Result<i32
             Stops::open(start.stops)?,
         )
     };
+    // SAFETY: the kernel's process made the handle for this process, which never closes it.
+    unsafe { channel.rings(start.bell) };
     let channels = step.elapsed();
     let step = Instant::now();
     let changes = Changes::new(pool.clone(), start.changes_at, start.changes_pages);
@@ -543,6 +547,7 @@ fn run(start: Start, (entered, loaded): (Instant, Option<Loaded>)) -> Result<i32
         )),
         seated: Mutex::default(),
         pool,
+        bell: start.bell,
         refused: AtomicBool::new(false),
         applying: Mutex::default(),
         spent: Mutex::default(),
@@ -654,6 +659,8 @@ fn spawn(process: &Arc<Process>, handles: [usize; 3]) -> Result<(), Failure> {
     // SAFETY: the kernel's process made these handles for this process's new thread, and
     // nothing else here uses them.
     let channel = unsafe { Channel::open(handles, Channel::SPIN)? };
+    // SAFETY: as for the first thread's: the handle stays open for as long as the process is there.
+    unsafe { channel.rings(process.bell) };
     let process = process.clone();
     std::thread::Builder::new()
         .stack_size(HOST_STACK)

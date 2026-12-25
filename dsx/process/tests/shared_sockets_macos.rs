@@ -9,10 +9,11 @@
 #![cfg(all(target_os = "macos", target_arch = "aarch64"))]
 
 use dsx_kernel::links::{Links, PipeEnd, BROKEN, BYTES, ENDED, SPACE};
+use dsx_kernel::spaces::{SocketKind, Spaces, Waited};
 use dsx_memory::{Pool, PAGE};
 use dsx_process::contain::Container;
-use dsx_process::guests::Process;
-use dsx_process::kernel::{Guest, CHANNEL, CONTROL, FILES_SOCKET, HAND_SOCKET};
+use dsx_process::guests::{Guests, Handing, Process};
+use dsx_process::kernel::{Asked, Guest, BELL, CHANNEL, CONTROL, FILES_SOCKET, HAND_SOCKET};
 use dsx_syscall::channel::Socket;
 use dsx_syscall::{Channel, Reply, Request};
 use std::fs::File;
@@ -64,9 +65,15 @@ enum Manner {
     /// It sends descriptors with what it says over the pipes it answers names and a proxy's
     /// requests over.
     Litters,
+    /// It sends one behind another thread's place.
+    Misplaces,
+    /// It takes the request for one and says nothing.
+    Mute,
+    /// It hands it over, and says nothing when it is to close its own.
+    MuteLater,
 }
 
-const MANNERS: [Manner; 7] = [
+const MANNERS: [Manner; 10] = [
     Manner::Honest,
     Manner::Lingers,
     Manner::Keeps,
@@ -74,19 +81,24 @@ const MANNERS: [Manner; 7] = [
     Manner::Two,
     Manner::Leaves,
     Manner::Litters,
+    Manner::Misplaces,
+    Manner::Mute,
+    Manner::MuteLater,
 ];
 
-/// Sends one byte with `fds` over the Unix socket `socket`.
+/// The place that the guest process's one thread says it is at.
+const PLACE: u32 = 0;
+
+/// Sends `fds` over the Unix socket `socket`, behind the thread's place.
 fn send(socket: RawFd, fds: &[RawFd]) {
-    send_with(socket, 0, fds).unwrap();
+    send_with(socket, &PLACE.to_ne_bytes(), fds).unwrap();
 }
 
-/// As [`send`], with the byte `byte`, or the host's refusal.
-fn send_with(socket: RawFd, byte: u8, fds: &[RawFd]) -> std::io::Result<()> {
-    let byte = [byte];
+/// As [`send`], behind `bytes`, or the host's refusal.
+fn send_with(socket: RawFd, bytes: &[u8], fds: &[RawFd]) -> std::io::Result<()> {
     let mut part = libc::iovec {
-        iov_base: byte.as_ptr().cast_mut().cast(),
-        iov_len: 1,
+        iov_base: bytes.as_ptr().cast_mut().cast(),
+        iov_len: bytes.len(),
     };
     let mut control = [0u64; 8];
     let length = size_of_val(fds) as u32;
@@ -108,7 +120,7 @@ fn send_with(socket: RawFd, byte: u8, fds: &[RawFd]) -> std::io::Result<()> {
             place.write_unaligned(fd);
         }
         match libc::sendmsg(socket, &message, 0) {
-            1 => Ok(()),
+            sent if sent == bytes.len() as isize => Ok(()),
             _ => Err(Error::last_os_error()),
         }
     }
@@ -148,7 +160,7 @@ fn litters(bytes: &[u8]) {
     let mut reads = File::from(receive(HAND_SOCKET));
     let mut writes = File::from(receive(HAND_SOCKET));
     for &byte in bytes {
-        if send_with(writes.as_raw_fd(), byte, &[0, 1, 2]).is_err() {
+        if send_with(writes.as_raw_fd(), &[byte], &[0, 1, 2]).is_err() {
             writes.write_all(&[byte]).unwrap();
         }
     }
@@ -222,6 +234,8 @@ fn acts(manner: Manner) -> ! {
     unsafe { libc::alarm(120) };
     // SAFETY: the descriptor the process was started with for this.
     let channel = unsafe { Channel::open([CHANNEL as usize, 0, 0], Channel::SPIN) }.unwrap();
+    // SAFETY: as above, and it stays open.
+    unsafe { channel.rings(BELL as usize) };
     let mut own = Vec::new();
     let mut streams = Vec::new();
     let mut hidden = Vec::new();
@@ -239,8 +253,15 @@ fn acts(manner: Manner) -> ! {
     if manner == Manner::Litters {
         std::thread::spawn(move || answers(closed));
     }
-    let mut request = Request::Start { place: 0 };
+    let mut request = Request::Start { place: PLACE };
     while let Some(reply) = channel.request(request) {
+        if manner == Manner::Mute && matches!(reply, Reply::Socket(_))
+            || manner == Manner::MuteLater && reply == Reply::Apply
+        {
+            loop {
+                std::thread::park();
+            }
+        }
         request = match reply {
             Reply::Socket(_) => {
                 let socket = tcp();
@@ -253,6 +274,10 @@ fn acts(manner: Manner) -> ! {
                         let another = tcp();
                         send(HAND_SOCKET, &[fd, another.as_raw_fd()]);
                         own.push(another);
+                    }
+                    Manner::Misplaces => {
+                        let another = (PLACE + 1).to_ne_bytes();
+                        send_with(HAND_SOCKET, &another, &[fd]).unwrap()
                     }
                     _ => send(HAND_SOCKET, &[fd]),
                 }
@@ -287,7 +312,14 @@ fn guest(manner: Manner) -> Guest {
     std::env::set_var(MANNER, format!("{manner:?}"));
     let pool = Arc::new(Pool::create(64 * PAGE).unwrap());
     pool.commit(0, 4 * PAGE).unwrap();
-    let guest = Guest::start(&std::env::current_exe().unwrap(), &pool, 0, 1).unwrap();
+    let guest = Guest::start(
+        &std::env::current_exe().unwrap(),
+        &pool,
+        0,
+        1,
+        &Asked::default(),
+    )
+    .unwrap();
     std::env::remove_var(MANNER);
     assert_eq!(guest.channel.next(), Some(Request::Start { place: 0 }));
     guest
@@ -295,9 +327,78 @@ fn guest(manner: Manner) -> Guest {
 
 /// Asks `guest` for a socket.
 fn socket(guest: &Guest) -> std::io::Result<OwnedFd> {
-    let socket = guest.socket(&guest.channel, TCP)?;
-    // SAFETY: the caller's own now.
-    Ok(unsafe { OwnedFd::from_raw_fd(socket as RawFd) })
+    guest.asks_socket(PLACE);
+    let mut reply = Reply::Socket(TCP);
+    loop {
+        guest.channel.reply(reply);
+        match guest.socket_said(PLACE, guest.channel.next())? {
+            Handing::Shared => reply = Reply::Apply,
+            // SAFETY: the caller's own now.
+            Handing::Made(socket) => return Ok(unsafe { OwnedFd::from_raw_fd(socket as RawFd) }),
+        }
+    }
+}
+
+/// On this one thread, which stands for a processor of the kernel's, a process that says nothing
+/// holds the task that waits for it, and another process makes its socket meanwhile. Then the task of
+/// the first is killed, and its process.
+fn holds_its_own_task_alone() {
+    const KIND: SocketKind = SocketKind {
+        ipv6: false,
+        datagrams: false,
+        echoes: false,
+    };
+    for manner in [Manner::Mute, Manner::MuteLater] {
+        let pool = Arc::new(Pool::create(64 * PAGE).unwrap());
+        pool.commit(0, 4 * PAGE).unwrap();
+        let guests = Guests::new(std::env::current_exe().unwrap());
+        guests.begin(&pool);
+        let (wake, wakes) = mpsc::channel();
+        let wake = Mutex::new(wake);
+        guests.on_wake(Box::new(move || {
+            let _ = wake.lock().unwrap().send(());
+        }));
+        let start = |queue: u64, manner: Manner| {
+            std::env::set_var(MANNER, format!("{manner:?}"));
+            let space = guests.open(queue * PAGE, 1).unwrap();
+            let thread = guests.thread_open(space).unwrap();
+            std::env::remove_var(MANNER);
+            (space, thread)
+        };
+        let silent = start(0, manner);
+        let honest = start(1, Manner::Honest);
+        // Sleeps until a thread rang, and gives the tasks to wake.
+        let sleep = || {
+            wakes.recv_timeout(SOON).expect("nobody was woken");
+            let mut woken = [0; 4];
+            let count = guests.woken(&mut woken);
+            woken[..count].to_vec()
+        };
+
+        assert!(!guests.make_socket(silent.1, KIND).unwrap());
+        if manner == Manner::MuteLater {
+            // It says that it made the socket, and nothing after that.
+            while guests.wait(silent.1, 7) != Waited::Asked {
+                sleep();
+            }
+            assert!(!guests.make_socket(silent.1, KIND).unwrap());
+        }
+        assert_eq!(guests.wait(silent.1, 7), Waited::Kept, "{manner:?}");
+        while !guests.make_socket(honest.1, KIND).unwrap() {
+            while guests.wait(honest.1, 8) != Waited::Asked {
+                assert!(sleep().iter().all(|&it| it == 8), "{manner:?}");
+            }
+        }
+        let socket = guests.socket(honest.1, KIND).unwrap();
+        // SAFETY: this program's own now.
+        drop(unsafe { OwnedFd::from_raw_fd(socket as RawFd) });
+
+        assert!(guests.unwait(silent.1, 7), "{manner:?}");
+        assert!(!guests.thread_close(silent.1), "{manner:?}");
+        guests.close(silent.0, true);
+        assert!(guests.thread_close(honest.1), "{manner:?}");
+        guests.close(honest.0, true);
+    }
 }
 
 /// What needs no connection, which the sandbox lets no program inside make to this computer.
@@ -313,7 +414,7 @@ fn hands_over() {
         guest.channel.reply(Reply::End);
         assert!(guest.wait().unwrap().success(), "{manner:?}");
     }
-    for manner in [Manner::Keeps, Manner::Hides, Manner::Two] {
+    for manner in [Manner::Keeps, Manner::Hides, Manner::Two, Manner::Misplaces] {
         let guest = guest(manner);
         assert!(
             socket(&guest).is_err(),
@@ -504,6 +605,7 @@ fn nfr5_a_guest_process_cannot_have_the_kernel_wait_on_a_socket_on_macos() {
     }
     hands_over();
     takes_none();
+    holds_its_own_task_alone();
     if std::env::var_os(INSIDE).is_none() {
         lets_go();
         in_the_sandbox();
