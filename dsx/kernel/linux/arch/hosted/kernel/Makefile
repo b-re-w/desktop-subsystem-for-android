@@ -11,7 +11,8 @@ obj-$(CONFIG_TTY) += console.o
 obj-$(CONFIG_SMP) += smp.o
 obj-$(CONFIG_HOSTED_LOCK_WAIT) += lock_wait.o
 obj-$(CONFIG_HOSTED_TEST_LOCK_WAIT) += lock_wait_test.o
-# The compile check builds these files in a kernel without the option too.
+# The compile check builds these files in a kernel without their options too.
+CFLAGS_quota.o := -DCONFIG_CFS_BANDWIDTH=1
 CFLAGS_lock_wait.o := -DCONFIG_HOSTED_LOCK_WAIT=1
 CFLAGS_lock_wait_test.o := -DCONFIG_HOSTED_LOCK_WAIT=1
 obj-$(CONFIG_CGROUPS) += freeze.o
