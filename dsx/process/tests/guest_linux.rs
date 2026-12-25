@@ -1720,8 +1720,10 @@ fn nfr1_a_file_is_handed_over_only_for_calls_that_name_a_place_in_it() {
     let folder = format!("shared={}", shared.display());
     let options = ["--folder", &folder];
     while_runs("guest-reads", &reads_program(), &options, |guest| {
-        let has = |descriptor: u32| {
-            let what = std::fs::read_link(format!("/proc/{guest}/fd/{descriptor}"));
+        let guests_from = dsx_syscall::trap::guests_from().unwrap();
+        let has = |descriptor: u64| {
+            let theirs = guests_from + descriptor;
+            let what = std::fs::read_link(format!("/proc/{guest}/fd/{theirs}"));
             println!("descriptor {descriptor}: {what:?}");
             what.is_ok_and(|what| what.ends_with("words.txt"))
         };
@@ -2743,8 +2745,8 @@ fn nfr1_what_calls_faults_processes_and_threads_take_is_measured() {
 #[ignore = "it only measures"]
 fn nfr1_what_a_guest_threads_filter_takes_is_measured() {
     use dsx_syscall::pass::{bpf, filters, Instruction, List, Processor, VERDICT_ALLOW};
-    let own_from = dsx_syscall::trap::own_descriptors().unwrap();
-    let parts = filters(&List::first(), Processor::this().unwrap(), own_from).unwrap();
+    let named_from = dsx_process::kernel::KEPT_END as u32;
+    let parts = filters(&List::first(), Processor::this().unwrap(), named_from).unwrap();
     let lets_all_run = |mut program: Vec<Instruction>| {
         for it in &mut program {
             if it.code & 7 == bpf::RET {

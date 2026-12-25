@@ -8,8 +8,11 @@
 //! goes once a frame of the size before has been drawn (or after a short patience).
 
 use std::collections::BTreeSet;
-use std::sync::{Arc, Mutex};
+use std::fmt;
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
+
+use dsx_protocol::queue::Receiver;
 
 use super::resize_pacing::ResizePacer;
 use crate::tasks::{coalesce, TaskRequest};
@@ -17,16 +20,43 @@ use crate::tasks::{coalesce, TaskRequest};
 /// A task id and the size, in pixels, one of its frames was drawn at.
 type DrawnSize = (i32, (u32, u32));
 
-/// How often the request thread looks for drawn frames while a size of a drag is held back.
-pub const PACE_TICK: Duration = Duration::from_millis(4);
+/// Wakes the thread that sends the requests ([`Receiver::waker`]).
+type Wake = Arc<dyn Fn() + Send + Sync>;
+
+/// What the request thread is told of the frames the apps drew.
+#[derive(Default)]
+struct Drawn {
+    /// The latest frame of each task since the request thread last looked.
+    latest: Vec<DrawnSize>,
+    /// The frames among them that a size in the guest waited for, whatever came after them.
+    answers: Vec<DrawnSize>,
+    /// The sizes sent to the guest that no frame has come of.
+    waited: Vec<DrawnSize>,
+    /// The tasks a newer size is held back of, for which the thread is woken.
+    held: BTreeSet<i32>,
+    wake: Option<Wake>,
+}
+
+impl fmt::Debug for Drawn {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Drawn")
+            .field("latest", &self.latest)
+            .field("waited", &self.waited)
+            .field("held", &self.held)
+            .finish_non_exhaustive()
+    }
+}
 
 /// The frames the apps drew since the request thread last looked: task and size.
+///
+/// The frame that a held size waits for wakes that thread as it is reported; no other frame
+/// does, and the thread looks at nothing on a timer.
 ///
 /// Clones share one list: the thread that receives the frames keeps a clone and reports each
 /// one, and the [`ResizeQueue`] made from another clone sees them. Two lists never mix.
 #[derive(Clone, Default, Debug)]
 pub struct DrawnFrames {
-    drawn: Arc<Mutex<Vec<DrawnSize>>>,
+    drawn: Arc<Mutex<Drawn>>,
     /// The tasks a frame reached a window of since the window manager last looked
     /// ([`DrawnFrames::take_arrived`]), apart from the sizes the request thread takes.
     arrived: Arc<Mutex<BTreeSet<i32>>>,
@@ -40,12 +70,24 @@ impl DrawnFrames {
     /// The app of `task_id` drew a frame of `size`: a size held back for it may go. Only the
     /// latest frame of a task is kept.
     pub fn frame_drawn(&self, task_id: i32, size: (u32, u32)) {
-        let mut drawn = self.drawn.lock().unwrap_or_else(|e| e.into_inner());
-        match drawn.iter_mut().find(|(id, _)| *id == task_id) {
+        let mut drawn = self.lock();
+        match drawn.latest.iter_mut().find(|(id, _)| *id == task_id) {
             Some(entry) => entry.1 = size,
-            None => drawn.push((task_id, size)),
+            None => drawn.latest.push((task_id, size)),
+        }
+        let waited = drawn.waited.len();
+        drawn.waited.retain(|waited| *waited != (task_id, size));
+        let mut wake = None;
+        if drawn.waited.len() != waited {
+            drawn.answers.push((task_id, size));
+            if drawn.held.contains(&task_id) {
+                wake = drawn.wake.clone();
+            }
         }
         drop(drawn);
+        if let Some(wake) = wake {
+            wake();
+        }
         self.frame_arrived(task_id);
     }
 
@@ -63,8 +105,28 @@ impl DrawnFrames {
         std::mem::take(&mut *self.arrived.lock().unwrap_or_else(|e| e.into_inner()))
     }
 
+    fn lock(&self) -> MutexGuard<'_, Drawn> {
+        self.drawn.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     fn take(&self) -> Vec<DrawnSize> {
-        std::mem::take(&mut *self.drawn.lock().unwrap_or_else(|e| e.into_inner()))
+        let mut drawn = self.lock();
+        let mut taken = std::mem::take(&mut drawn.answers);
+        taken.append(&mut drawn.latest);
+        taken
+    }
+
+    /// The guest has the sizes `waited`, and newer ones of the tasks `held` wait for a frame of
+    /// them. True when such a frame came since the last [`take`](Self::take): the caller looks
+    /// again instead of waiting to be woken for it.
+    fn wait_for(&self, waited: Vec<DrawnSize>, held: BTreeSet<i32>) -> bool {
+        let mut drawn = self.lock();
+        let came = waited.iter().any(|size| {
+            held.contains(&size.0) && (drawn.latest.contains(size) || drawn.answers.contains(size))
+        });
+        drawn.waited = waited;
+        drawn.held = held;
+        came
     }
 }
 
@@ -75,6 +137,14 @@ pub struct ResizeQueue {
     held: Vec<TaskRequest>,
 }
 
+/// The task whose size `request` asks for.
+fn resized_task(request: &TaskRequest) -> Option<i32> {
+    match request {
+        TaskRequest::Resize { task_id, .. } => Some(*task_id),
+        _ => None,
+    }
+}
+
 impl ResizeQueue {
     /// A queue that learns which frames were drawn from `drawn`.
     pub fn new(drawn: DrawnFrames) -> ResizeQueue {
@@ -83,6 +153,23 @@ impl ResizeQueue {
             pacer: ResizePacer::new(),
             held: Vec::new(),
         }
+    }
+
+    /// The frame a held size waits for ends the wait of `requests`
+    /// ([`Receiver::recv_or_woken`]), the queue this one's requests come from.
+    pub fn woken_through<T: Send + 'static>(self, requests: &Receiver<T>) -> ResizeQueue {
+        self.drawn.lock().wake = Some(requests.waker());
+        self
+    }
+
+    /// How long the thread may wait for a request or for the frame a held size waits for,
+    /// before a held size goes without it; `None` while nothing is held.
+    pub fn patience_left(&self, now: Instant) -> Option<Duration> {
+        self.held
+            .iter()
+            .filter_map(resized_task)
+            .map(|task_id| self.pacer.wait_left(task_id, now).unwrap_or(Duration::ZERO))
+            .min()
     }
 
     /// Whether sizes are held back for a frame.
@@ -99,14 +186,26 @@ impl ResizeQueue {
     /// come first, so a newer size of the same task replaces them. A size that ends a drag
     /// (not live) always goes.
     pub fn step(&mut self, incoming: Vec<TaskRequest>, now: Instant) -> Vec<TaskRequest> {
-        for (task_id, size) in self.drawn.take() {
-            self.pacer.frame_drawn(task_id, size);
-        }
         let mut waiting = std::mem::take(&mut self.held);
         waiting.extend(incoming);
-        let (go, held) = self.pacer.pace(coalesce(waiting), now);
-        self.held = held;
-        go
+        let mut gone = Vec::new();
+        loop {
+            for (task_id, size) in self.drawn.take() {
+                self.pacer.frame_drawn(task_id, size);
+            }
+            let (go, held) = self.pacer.pace(coalesce(waiting), now);
+            gone.extend(go);
+            let tasks = held.iter().filter_map(resized_task).collect();
+            if !self
+                .drawn
+                .wait_for(self.pacer.waited_for().collect(), tasks)
+            {
+                self.held = held;
+                return gone;
+            }
+            // The frame came while the sizes were looked at: nobody is woken for it.
+            waiting = held;
+        }
     }
 }
 
@@ -178,6 +277,69 @@ mod tests {
             .is_empty());
         let later = start + super::super::resize_pacing::PATIENCE;
         assert_eq!(queue.step(Vec::new(), later), vec![live(650)]);
+    }
+
+    #[test]
+    fn fr4_only_the_frame_a_held_size_waits_for_wakes_the_request_thread() {
+        let start = Instant::now();
+        let drawn = DrawnFrames::new();
+        let mut queue = ResizeQueue::new(drawn.clone());
+        let wakes = Arc::new(Mutex::new(0));
+        let counted = Arc::clone(&wakes);
+        drawn.lock().wake = Some(Arc::new(move || *counted.lock().unwrap() += 1));
+        let wakes = || *wakes.lock().unwrap();
+        assert_eq!(queue.patience_left(start), None);
+
+        // Nothing is held: the frame of the size sent wakes nobody.
+        queue.step(vec![live(601)], start);
+        drawn.frame_drawn(7, (601, 600));
+        assert_eq!(wakes(), 0);
+
+        // A newer size is held: only a frame of the size before wakes the thread, once.
+        queue.step(vec![live(610)], start);
+        assert!(queue.step(vec![live(620)], start).is_empty());
+        drawn.frame_drawn(7, (601, 600));
+        drawn.frame_drawn(8, (610, 600));
+        assert_eq!(wakes(), 0);
+        drawn.frame_drawn(7, (610, 600));
+        drawn.frame_drawn(7, (610, 600));
+        assert_eq!(wakes(), 1);
+        // A later frame of another size does not take that answer away.
+        drawn.frame_drawn(7, (601, 600));
+        assert_eq!(queue.step(Vec::new(), start), vec![live(620)]);
+        assert_eq!(queue.patience_left(start), None);
+    }
+
+    #[test]
+    fn fr4_a_held_size_is_waited_for_no_longer_than_the_patience_left() {
+        let start = Instant::now();
+        let mut queue = ResizeQueue::new(DrawnFrames::new());
+        queue.step(vec![live_of(1, 601)], start);
+        let later = start + Duration::from_millis(60);
+        queue.step(vec![live_of(2, 601)], later);
+        queue.step(vec![live_of(1, 650), live_of(2, 650)], later);
+        assert_eq!(
+            queue.patience_left(later),
+            Some(super::super::resize_pacing::PATIENCE - Duration::from_millis(60))
+        );
+    }
+
+    #[test]
+    fn fr4_the_awaited_frame_ends_the_request_threads_wait() {
+        let start = Instant::now();
+        let (_requests, received) = dsx_protocol::queue::channel::<TaskRequest>();
+        let drawn = DrawnFrames::new();
+        let mut queue = ResizeQueue::new(drawn.clone()).woken_through(&received);
+        queue.step(vec![live(601)], start);
+        queue.step(vec![live(650)], start);
+        let frames = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(20));
+            drawn.frame_drawn(7, (601, 600));
+        });
+        assert_eq!(received.recv_or_woken(Duration::from_secs(60)), Ok(None));
+        assert!(start.elapsed() < Duration::from_secs(30));
+        assert_eq!(queue.step(Vec::new(), start), vec![live(650)]);
+        frames.join().unwrap();
     }
 
     #[test]

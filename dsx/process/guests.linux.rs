@@ -6,12 +6,11 @@
 use super::{Begins, Guests, Host};
 use crate::clock::HostClock;
 use crate::debug;
-use crate::kernel::{start_line, Asked, Begin, Guest};
+use crate::kernel::{start_line, Asked, Begin, Guest, KEPT_END};
 use crate::layout::{self, Layout};
 use dsx_kernel::spaces::NARROWED_WORDS;
 use dsx_memory::{Pool, Room};
 use dsx_syscall::pass::{self, Filters, Instruction, List, Processor};
-use dsx_syscall::trap::own_descriptors;
 use std::io::{Error, Read, Result};
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
@@ -159,8 +158,7 @@ impl Guests<ThisHost> {
             )
         });
         let list = List::first();
-        let filters = own_descriptors()
-            .and_then(|own_from| pass::filters(&list, THIS, own_from))
+        let filters = pass::filters(&list, THIS, KEPT_END as u32)
             .map_err(|why| format!("a guest thread's filters cannot be made: {why}"));
         Self::with_host(ThisHost {
             program,

@@ -112,6 +112,7 @@ int copy_thread(struct task_struct *task, const struct kernel_clone_args *args)
 		hosted_pass_clone(task, args->flags);
 	}
 	thread->sp = (unsigned long)frame;
+	thread->stack_given = 0;
 	return args->fn ? 0 : copy_extended(thread);
 }
 

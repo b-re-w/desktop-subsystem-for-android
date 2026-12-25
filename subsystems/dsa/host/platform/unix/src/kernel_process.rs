@@ -785,6 +785,13 @@ impl GuestLauncher for KernelLauncher {
         self.record.notify_exit(&self.setup.id, exit)
     }
 
+    /// The kernel's process does it by itself.
+    fn let_go_of_unused(&mut self) {
+        if let Err(why) = self.orders.let_go() {
+            eprintln!("memory: Android's kernel keeps what it does not use: {why}");
+        }
+    }
+
     #[cfg(target_os = "macos")]
     fn watch_disk_volume(&mut self, changed: dsa_host_core::host_volume::VolumeChanged) {
         let Some(running) = &mut self.running else {

@@ -5,8 +5,13 @@
 //! They are two because of what each has to hold. To map a page of the kernel's memory a thread needs
 //! a descriptor of all of it, which no guest thread may ever name. The mapper has a descriptor table of
 //! its own for that. The guest's threads share the leader's, where a call that passes finds the
-//! descriptor its guest was passed ([`dsx_syscall::pass`]). Of the process's own there are only those
-//! the leader needs, above every number that a guest thread's filter lets it name.
+//! descriptor its guest was passed ([`dsx_syscall::pass`]). Of the process's own there are only the few
+//! below every number that a guest thread's filter lets it name ([`KEPT_END`]).
+//!
+//! The host's kernel gives each new descriptor the lowest number that is free, whoever makes it: a file
+//! that comes to a thread, or the fence that a device's driver makes in a guest thread's call. That is
+//! one behind the process's own, and never one that a descriptor of the guest's has or may be given:
+//! those are all from [`dsx_syscall::trap::guests_from`] on, where only the leader puts them.
 //!
 //! Neither has a stack or a word that the guest's code could change, and nothing is taken from what
 //! the process's memory says without a look from outside: the number of a descriptor that came is
@@ -14,6 +19,7 @@
 
 use crate::errands::{Errands, Theirs, CONTROL_LEN, LARGE, ORDERS_MOST};
 use crate::handover::{pair, receive, send};
+use crate::kernel::{BELL, CHANNELS, EMPTY, HANDED_END, KEPT_END, LEADER, MAPPER, POOL, PROGRAM};
 use crate::layout::{
     CHANNEL, PAGE, SIGNAL_STACK, STACK, THREAD_CHANNEL, THREAD_PAGES, THREAD_SIGNAL_STACK,
     THREAD_STACK,
@@ -22,40 +28,22 @@ use dsx_memory::calls::{move_whole_or_by_page, protection, within_file, NO_ACCES
 use dsx_memory::outside::Outside;
 use dsx_memory::{Access, Calls, Looked, Peer, Pool, Shows};
 use dsx_syscall::channel::Socket;
-use dsx_syscall::pass::{Filters, LENT};
+use dsx_syscall::pass::Filters;
 use dsx_syscall::trap::CODE_AT;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io::{Error, ErrorKind, Result};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::sync::atomic::{fence, AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, TryLockError};
 
-/// The numbers the process has its own descriptors by, counted from the first that is its own
-/// ([`dsx_syscall::trap::own_descriptors`]).
-///
-/// Where it reports what goes wrong while it starts.
-pub(crate) const REPORT: u64 = 0;
-/// The leader's end of its pipe and of its socket.
-pub(crate) const LEADER_ANSWERS: u64 = 1;
-pub(crate) const LEADER_SOCKET: u64 = 2;
-/// A descriptor that no read, write or request takes, which stands where one of the guest's was
-/// ([`Leader::take_back`]).
-pub(crate) const REFUSES: u64 = 3;
-/// The file with the channels of the process's threads, whose pages each thread has mapped anyway.
-pub(crate) const CHANNELS: u64 = 4;
-/// The mapper's own, which only its table keeps: its ends, the pool, and a file with no bytes.
-pub(crate) const MAPPER_ANSWERS: u64 = 5;
-pub(crate) const MAPPER_SOCKET: u64 = 6;
-pub(crate) const POOL: u64 = 7;
-pub(crate) const EMPTY: u64 = 8;
-/// The bell's distance down from there: the last of the numbers that are lent.
-pub(crate) const BELL_BELOW: u64 = 1;
-
-/// The number a descriptor has that comes to the mapper: the lowest, which nothing else has there.
-const COMES: u64 = 0;
+/// The number a descriptor has that comes to the mapper: the lowest that is free there, since the program
+/// is mapped.
+const COMES: u64 = PROGRAM as u64;
 /// The mapper's number of the first file it is given to map ([`Calls::give_file`]).
-const FILES: u64 = 1;
+const FILES: u64 = HANDED_END as u64;
+/// The process's bell.
+const RINGS: u64 = BELL as u64;
 
 /// The most bytes copied by one call. A result further on is only said to be large.
 const COPY_MOST: u64 = 4 << 20;
@@ -117,13 +105,13 @@ pub(crate) struct Given {
 }
 
 impl Hand {
-    fn new(theirs: u64, pages_at: u64, control: u64) -> Result<(Self, Given)> {
+    fn new(theirs: RawFd, pages_at: u64, control: u64) -> Result<(Self, Given)> {
         let (errands, given) = Errands::new()?;
         let (socket, other) = pair()?;
         let hand = Self {
             errands,
             socket,
-            theirs: theirs as RawFd,
+            theirs,
             pages_at,
             control,
         };
@@ -156,7 +144,6 @@ const _: () = assert!(CONTROLS[1] as usize >= CONTROL_LEN && STACK > 2 * CONTROL
 /// address space.
 pub(crate) struct Mapper {
     hand: Hand,
-    own_from: u64,
     pool: Arc<Pool>,
     /// This process's descriptors of the files it was given.
     files: Mutex<BTreeMap<u32, RawFd>>,
@@ -182,19 +169,13 @@ pub(crate) fn offer(socket: &OwnedFd) -> Result<bool> {
 }
 
 impl Mapper {
-    /// For a process whose own descriptors begin at `own_from`, whose pages for this thread are at
-    /// `pages_at` and whose first thread's stack is at `stack_at`.
-    pub(crate) fn new(
-        pool: &Arc<Pool>,
-        own_from: u64,
-        pages_at: u64,
-        stack_at: u64,
-    ) -> Result<(Self, Given)> {
+    /// For a process whose pages for this thread are at `pages_at` and whose first thread's stack is at
+    /// `stack_at`.
+    pub(crate) fn new(pool: &Arc<Pool>, pages_at: u64, stack_at: u64) -> Result<(Self, Given)> {
         let control = stack_at + CONTROLS[1];
-        let (hand, given) = Hand::new(own_from + MAPPER_SOCKET, pages_at, control)?;
+        let (hand, given) = Hand::new(MAPPER[2], pages_at, control)?;
         let mapper = Self {
             hand,
-            own_from,
             pool: pool.clone(),
             files: Mutex::default(),
             offered: OnceLock::new(),
@@ -248,7 +229,7 @@ impl Mapper {
             let nothing = show(at, THREAD_PAGES * PAGE, protection(NO_ACCESS), flags, None);
             self.errands().later(libc::SYS_mmap, nothing)?;
         }
-        self.errands().leave_quietly(self.own_from - BELL_BELOW);
+        self.errands().leave_quietly(RINGS);
         Ok(())
     }
 
@@ -275,7 +256,7 @@ impl Mapper {
 
     /// As [`Mapper::idle`]. When it is not, the process's bell rings once it is.
     pub(crate) fn idle_or_rings(&self) -> bool {
-        self.errands().idle_or_rings(self.own_from - BELL_BELOW)
+        self.errands().idle_or_rings(RINGS)
     }
 
     /// Maps `len` bytes of `file` from `offset`, a device's memory, at `address`.
@@ -328,7 +309,7 @@ impl Mapper {
     /// Has `number`, a read or a write of the pool at a place in it, copy the `len` bytes that are at
     /// `there` in the process and at byte `at` of the pool. A few pages go with the orders around them.
     fn copy(&self, number: libc::c_long, there: u64, len: u64, at: u64) -> Result<()> {
-        let pool = self.own_from + POOL;
+        let pool = POOL as u64;
         let part = |done, len| [pool, there + done, len, at + done, 0, 0];
         if len <= COPY_ALONG {
             return (0..len / PAGE)
@@ -356,8 +337,8 @@ impl Calls for Maps {
         let it = &self.0;
         let file = match shows {
             Shows::Nothing | Shows::Fresh => None,
-            Shows::Pool(at) => Some((it.own_from + POOL, at)),
-            Shows::Empty => Some((it.own_from + EMPTY, 0)),
+            Shows::Pool(at) => Some((POOL as u64, at)),
+            Shows::Empty => Some((EMPTY as u64, 0)),
             Shows::File { number, at } => {
                 let file = locked(&it.files).get(&number).copied();
                 within_file(file.ok_or_else(|| failed(libc::EBADF))?, at, len)?;
@@ -412,10 +393,6 @@ impl Calls for Maps {
     fn give_file(&mut self, number: u32, file: RawFd) -> Result<()> {
         let it = &self.0;
         let place = FILES + u64::from(number);
-        // The bell is the last number below the process's own.
-        if place >= it.own_from - BELL_BELOW {
-            return Err(failed(libc::EMFILE));
-        }
         it.hand.take(file)?;
         let put = [COMES, place, libc::O_CLOEXEC as u64, 0, 0, 0];
         it.errands().later(libc::SYS_dup3, put)?;
@@ -437,7 +414,8 @@ impl Calls for Maps {
 /// The thread that holds the descriptors of the guest's threads, and makes those threads.
 pub(crate) struct Leader {
     hand: Hand,
-    own_from: u64,
+    /// The process's number of the guest's descriptor 0 ([`dsx_syscall::trap::guests_from`]).
+    guests_from: u64,
     peer: Arc<Peer>,
     table: Mutex<Table>,
     /// The bell rang since somebody last looked what became of a thread that is being made.
@@ -457,8 +435,8 @@ pub(crate) type Made = Box<dyn FnOnce(Result<u32>) + Send>;
 struct Table {
     /// The descriptors that were passed, each with the rights its file is open for.
     passed: BTreeMap<u64, u8>,
-    /// Which of the lent numbers have a descriptor: bit n is the nth.
-    lent: u64,
+    /// The process's numbers of the descriptors that are lent.
+    lent: BTreeSet<u64>,
     /// Who is told of the thread that is being made. Its answer is read before the next errand, so that
     /// it is taken for no other's.
     making: Option<Made>,
@@ -527,7 +505,7 @@ impl Leader {
     pub(crate) fn part(&self) {
         // Whoever has the table is not done with it yet.
         let _table = self.table();
-        self.hand.errands.part(self.own_from - BELL_BELOW);
+        self.hand.errands.part(RINGS);
     }
 
     /// As [`Errands::parted`].
@@ -535,13 +513,19 @@ impl Leader {
         self.hand.errands.parted(waits)
     }
 
-    /// The first number that no guest's descriptor has: those lent begin there.
-    fn guests_end(&self) -> u64 {
-        self.own_from - LENT
+    /// Whether somebody has the table, who may wait for the thread.
+    pub(crate) fn busy(&self) -> bool {
+        matches!(self.table.try_lock(), Err(TryLockError::WouldBlock))
     }
 
-    /// Has the process have a descriptor of `file` as `place`, in place of what is there.
-    fn put(&self, file: &File, place: u64) -> Result<()> {
+    /// Whether `number` can be that of a descriptor which came to the process or was made in it since it
+    /// runs: none of its own, and none of the guest's.
+    fn made_there(&self, number: u64) -> bool {
+        (KEPT_END as u64..self.guests_from).contains(&number)
+    }
+
+    /// Has the process have a descriptor of `file`, and returns its number there.
+    fn send(&self, file: &File) -> Result<u64> {
         // The thread wakes while the file is sent, and again while what it said is looked at.
         self.rouse();
         let told = self.hand.take(file.as_raw_fd())?;
@@ -549,25 +533,19 @@ impl Leader {
         // The guest's code may have written there since: what the number names is looked at.
         let mut number = [0; 4];
         self.peer.read(told, &mut number)?;
-        let number = u32::from_ne_bytes(number);
-        if u64::from(number) >= self.guests_end() || !self.has(number, file)? {
+        let number = u64::from(u32::from_ne_bytes(number));
+        if !self.made_there(number) || !self.has(number, file)? {
             return Err(Error::new(
                 ErrorKind::InvalidData,
                 "a guest process says another number than the descriptor has that it was given",
             ));
         }
-        let number = u64::from(number);
-        if number == place {
-            return Ok(());
-        }
-        let put = [number, place, libc::O_CLOEXEC as u64, 0, 0, 0];
-        self.hand.errands.later(libc::SYS_dup3, put)?;
-        self.hand.close(number)
+        Ok(number)
     }
 
     /// Whether the process's descriptor `number` is of `file`, open as it is here.
-    fn has(&self, number: u32, file: &File) -> Result<bool> {
-        let theirs = self.fetch(u64::from(number))?;
+    fn has(&self, number: u64, file: &File) -> Result<bool> {
+        let theirs = self.fetch(number)?;
         Ok(looks(&theirs)? == looks(file)?)
     }
 
@@ -580,11 +558,16 @@ impl Leader {
 
     /// Passes `file` to the guest's threads as `number`, open for no more than `rights`.
     pub(crate) fn pass(&self, number: u64, file: &File, rights: u8) -> Result<()> {
-        if number >= self.guests_end() {
+        // The process has as many numbers for the guest's as for its own.
+        if number >= self.guests_from {
             return Err(failed(libc::EMFILE));
         }
         let mut table = self.table();
-        self.put(file, number)?;
+        let came = self.send(file)?;
+        let place = self.guests_from + number;
+        let put = [came, place, libc::O_CLOEXEC as u64, 0, 0, 0];
+        self.hand.errands.later(libc::SYS_dup3, put)?;
+        self.hand.close(came)?;
         table.passed.insert(number, rights);
         Ok(())
     }
@@ -600,73 +583,56 @@ impl Leader {
             return Ok(true);
         }
         table.passed.remove(&number);
-        self.take_back(number)?;
+        self.hand.close(self.guests_from + number)?;
         Ok(false)
     }
 
-    /// Takes back what was passed as `number`, if it is there still.
+    /// Takes back what was passed as `number`, if it is there still. A call of a thread that was on its
+    /// way to it finds nothing there, or what is passed as that number next: no descriptor comes there by
+    /// itself.
     pub(crate) fn close(&self, number: u64) -> Result<()> {
         let mut table = self.table();
         match table.passed.remove(&number) {
-            Some(_) => self.take_back(number),
+            Some(_) => self.hand.close(self.guests_from + number),
             None => Ok(()),
         }
-    }
-
-    /// Puts a descriptor that refuses every call where one of the guest's was. The number is never free
-    /// again, so that a call of a thread that was on its way to it finds no other file there: the
-    /// descriptors that come take the lowest free number first.
-    fn take_back(&self, number: u64) -> Result<()> {
-        let refuses = self.own_from + REFUSES;
-        let put = [refuses, number, libc::O_CLOEXEC as u64, 0, 0, 0];
-        self.hand.errands.call(libc::SYS_dup3, put).map(|_| ())
     }
 
     /// Lends the process `file` for a call that the kernel has one of its threads make, and returns
     /// the number it has there, until [`Leader::take_lent`].
     pub(crate) fn lend(&self, file: &File) -> Result<u64> {
         let mut table = self.table();
-        let free = u64::from(table.lent.trailing_ones());
-        // The bell has the last.
-        if free >= LENT - BELL_BELOW {
-            return Err(failed(libc::EMFILE));
-        }
-        let number = self.guests_end() + free;
-        self.put(file, number)?;
-        table.lent |= 1 << free;
+        let number = self.send(file)?;
+        table.lent.insert(number);
         Ok(number)
     }
 
-    /// Closes `number`: a descriptor that was lent, or one that the host's kernel made for a guest
-    /// thread's call.
+    /// Closes `number`, as the host counts: a descriptor that was lent, or one that the host's kernel
+    /// made for a guest thread's call. None of the process's own or of the guest's.
     pub(crate) fn take_lent(&self, number: u64) -> Result<()> {
         let mut table = self.table();
-        if let Some(lent) = number.checked_sub(self.guests_end()) {
-            if lent >= LENT - BELL_BELOW || table.lent & 1 << lent == 0 {
-                return Ok(());
-            }
-            table.lent &= !(1 << lent);
-        } else if table.passed.contains_key(&number) {
+        if !table.lent.remove(&number) && !self.made_there(number) {
             return Ok(());
         }
         self.hand.close(number)
     }
 
-    /// The descriptor `number` that a guest thread has, as this process's. It is the thread's word:
-    /// none of the process's own is given for it.
+    /// The descriptor `number`, as the host counts, that its kernel made for a guest thread's call, as
+    /// this process's. It is the thread's word: none that the process has for itself, that it was lent
+    /// or that its guest was passed is given for it.
     pub(crate) fn fetch_guests(&self, number: u64) -> Result<File> {
-        if number >= self.guests_end() {
+        let table = self.table();
+        if !self.made_there(number) || table.lent.contains(&number) {
             return Err(failed(libc::EBADF));
         }
         self.fetch(number)
     }
 
-    /// Closes everything the guest's threads were given.
+    /// Closes everything the guest's threads were given, and what was made for them.
     pub(crate) fn renew(&self) -> Result<()> {
         let mut table = self.table();
         *table = Table::default();
-        let last = self.own_from - BELL_BELOW - 1;
-        let every = [0, last, 0, 0, 0, 0];
+        let every = [KEPT_END as u64, u64::from(u32::MAX), 0, 0, 0, 0];
         (self.hand.errands.call(libc::SYS_close_range, every)).map(|_| ())
     }
 
@@ -691,7 +657,7 @@ impl Leader {
             None,
         ))?;
         let part = |at, len, protection, from| {
-            let file = Some((self.own_from + CHANNELS, channel + from));
+            let file = Some((CHANNELS as u64, channel + from));
             show(at, len, protection, libc::MAP_SHARED, file)
         };
         // With the page of the thread's code to write, which is behind it here as in the file.
@@ -708,7 +674,7 @@ impl Leader {
         let stack = at + THREAD_PAGES * PAGE;
         let clone = [flags as u64, stack, 0, 0, 0, 0];
         self.hand.errands.later(libc::SYS_clone, clone)?;
-        self.hand.errands.leave(self.own_from - BELL_BELOW);
+        self.hand.errands.leave(RINGS);
         table.making = Some(made);
         drop(table);
         fence(Ordering::SeqCst);
@@ -720,28 +686,30 @@ impl Leader {
 /// A [`Leader`] whose process does not run yet.
 pub(crate) struct LeaderToBe {
     hand: Hand,
-    own_from: u64,
+    guests_from: u64,
 }
 
 impl LeaderToBe {
-    /// As [`Mapper::new`], with what the leader and each guest thread run under.
+    /// As [`Mapper::new`], with where the guest's descriptors begin in the process and what the leader
+    /// and each guest thread run under.
     pub(crate) fn new(
-        own_from: u64,
+        guests_from: u64,
         pages_at: u64,
         stack_at: u64,
         filters: &Filters,
     ) -> Result<(Self, Given)> {
         let control = stack_at + CONTROLS[0];
-        let (hand, given) = Hand::new(own_from + LEADER_SOCKET, pages_at, control)?;
+        let (hand, given) = Hand::new(LEADER[2], pages_at, control)?;
         (hand.errands).filters(&filters.maker, &[&filters.thread], pages_at)?;
-        Ok((Self { hand, own_from }, given))
+        let leader = Self { hand, guests_from };
+        Ok((leader, given))
     }
 
     /// The leader of the process `peer`.
     pub(crate) fn of(self, peer: Arc<Peer>) -> Leader {
         Leader {
             hand: self.hand,
-            own_from: self.own_from,
+            guests_from: self.guests_from,
             peer,
             table: Mutex::default(),
             rang: AtomicBool::new(false),
@@ -800,6 +768,59 @@ mod tests {
         std::process::abort()
     }
 
+    /// Has the calling process, or the calling thread if it has a table of its own, have no descriptors
+    /// but the first three and `theirs`: each a descriptor it has, and the number that has there. None of
+    /// those that a guest thread's table keeps is free: it is the first of `theirs` where it is not named.
+    ///
+    /// # Safety
+    ///
+    /// Nothing else uses the table. It takes nothing from the heap.
+    unsafe fn only<const COUNT: usize>(theirs: [(RawFd, RawFd); COUNT]) {
+        // SAFETY: plain values, as the caller says of the rest.
+        unsafe {
+            let away = theirs.map(|(file, _)| libc::fcntl(file, libc::F_DUPFD_CLOEXEC, 64));
+            for number in 3..HANDED_END {
+                match theirs.iter().position(|it| it.1 == number) {
+                    Some(which) => assert_eq!(libc::dup2(away[which], number), number),
+                    None if number < KEPT_END => assert_eq!(libc::dup2(away[0], number), number),
+                    None => {
+                        libc::close(number);
+                    }
+                }
+            }
+            let rest = (HANDED_END as u32, u32::MAX, 0u32);
+            assert_eq!(
+                libc::syscall(libc::SYS_close_range, rest.0, rest.1, rest.2),
+                0
+            );
+        }
+    }
+
+    /// Makes a thread that carries out the orders of `given`, whose pages are at `pages_at`, with
+    /// `theirs` as its descriptors ([`only`]) and the end of its pipe as `answers`. One that it makes
+    /// goes on at `begins`.
+    fn thread_of<const COUNT: usize>(
+        given: &Given,
+        pages_at: u64,
+        answers: RawFd,
+        theirs: [(RawFd, RawFd); COUNT],
+        begins: crate::errands::Begins,
+    ) {
+        // SAFETY: the pages are that thread's alone, and stay. The thread that makes it has a table of
+        // its own, which that one has a copy of, and ends.
+        let makes = || unsafe {
+            map(&given.errands.pages, pages_at, begins).unwrap();
+            assert_eq!(libc::unshare(libc::CLONE_FILES), 0);
+            only(theirs);
+            // The new threads have this from the thread that calls here, as a guest process's have it
+            // from its first one: a thread may take a filter then.
+            assert_eq!(libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0), 0);
+            hold_signals();
+            begin(pages_at, answers).unwrap();
+        };
+        std::thread::scope(|scope| scope.spawn(makes).join().unwrap());
+    }
+
     /// An address space of this process that a mapper of this process changes, and where that has its
     /// pages.
     struct Mapped {
@@ -810,42 +831,28 @@ mod tests {
         pages_at: u64,
     }
 
-    /// The mapper's descriptors are counted from `own_from`, which no other test's are. This process's
-    /// memory is not changed from outside.
-    fn mapped(own_from: u64) -> Mapped {
-        mapped_with(own_from, false)
+    /// This process's memory is not changed from outside.
+    fn mapped() -> Mapped {
+        mapped_with(false)
     }
 
     /// As [`mapped`], and `offers` says whether the memory is changed from outside where the host lets it.
-    fn mapped_with(own_from: u64, offers: bool) -> Mapped {
+    fn mapped_with(offers: bool) -> Mapped {
         let pool = Arc::new(Pool::create(POOL_LEN).unwrap());
         pool.commit(0, POOL_LEN).unwrap();
         let pages_at = room(PAGES_LEN as u64);
-        let (mapper, given) = Mapper::new(&pool, own_from, pages_at, room(STACK)).unwrap();
+        let (mapper, given) = Mapper::new(&pool, pages_at, room(STACK)).unwrap();
         if offers {
             offer(&given.socket).unwrap();
         }
         let empty = empty_file().unwrap();
         let theirs = [
-            (pool.handle() as RawFd, own_from + POOL),
-            (empty.as_raw_fd(), own_from + EMPTY),
-            (given.socket.as_raw_fd(), own_from + MAPPER_SOCKET),
+            (pool.handle() as RawFd, POOL),
+            (empty.as_raw_fd(), EMPTY),
+            (given.errands.answers.as_raw_fd(), MAPPER[1]),
+            (given.socket.as_raw_fd(), MAPPER[2]),
         ];
-        // SAFETY: the room is that thread's alone, and stays. Its descriptor table is a copy of this
-        // one's, which lets go of the numbers right after. This thread's signals are let in again.
-        unsafe {
-            for (file, number) in theirs {
-                assert!(libc::fcntl(number as RawFd, libc::F_GETFD) < 0);
-                assert!(libc::dup3(file, number as RawFd, libc::O_CLOEXEC) >= 0);
-            }
-            map(&given.errands.pages, pages_at, none).unwrap();
-            let had = hold_signals();
-            begin(pages_at, given.errands.answers.as_raw_fd()).unwrap();
-            libc::pthread_sigmask(libc::SIG_SETMASK, &had, std::ptr::null_mut());
-            for (_, number) in theirs {
-                libc::close(number as RawFd);
-            }
-        }
+        thread_of(&given, pages_at, MAPPER[1], theirs, none);
         let mapper = Arc::new(mapper);
         let own = Room::new(room(Room::len_for(POOL_LEN)), POOL_LEN);
         let at = room(POOL_LEN);
@@ -895,6 +902,14 @@ mod tests {
         assert_eq!(errands.left().unwrap_err().kind(), ErrorKind::BrokenPipe);
     }
 
+    /// Where a guest's descriptors begin in a process that has none of them.
+    const GUESTS_FROM: u64 = 512;
+
+    fn bell() -> OwnedFd {
+        // SAFETY: plain values; the result is this function's own.
+        unsafe { OwnedFd::from_raw_fd(libc::eventfd(0, libc::EFD_CLOEXEC)) }
+    }
+
     /// Waits until `bell` rings, which says `what`.
     fn hear(bell: &OwnedFd, what: &str) {
         let mut waits = libc::pollfd {
@@ -925,7 +940,7 @@ mod tests {
     /// then.
     #[test]
     fn nfr1_pages_that_move_between_the_pool_and_their_process_wake_its_mapper_once() {
-        let mut it = mapped(700);
+        let mut it = mapped();
         let own = |guest, pages, at| Change::MapOwn {
             guest,
             pages,
@@ -972,7 +987,7 @@ mod tests {
     fn nfr1_a_first_write_and_the_right_to_write_wake_no_mapper() {
         let lets = dsx_memory::outside::offer().map(|it| it.protects());
         println!("changed from outside, and the right to write: {lets:?}");
-        let mut it = mapped_with(740, true);
+        let mut it = mapped_with(true);
         let own = |guest, at, access| Change::MapOwn {
             guest,
             pages: 1,
@@ -1007,7 +1022,7 @@ mod tests {
     /// process: the first page a program may have is no other than the rest.
     #[test]
     fn nfr5_a_fresh_page_comes_at_the_lowest_address_the_host_gives() {
-        let it = mapped_with(900, true);
+        let it = mapped_with(true);
         let at = crate::guest::lowest();
         let maps = std::fs::read_to_string("/proc/self/maps").unwrap();
         let first = maps.split('-').next().unwrap();
@@ -1036,27 +1051,21 @@ mod tests {
     /// and no other errand's answer is taken for it.
     #[test]
     fn nfr5_a_guest_thread_that_cannot_be_made_is_told_of_and_waited_for_by_nobody() {
-        let own_from = 860;
         let pages_at = room(PAGES_LEN as u64);
         let filters = Filters {
             maker: Vec::new(),
             thread: Vec::new(),
         };
-        let (leader, given) = LeaderToBe::new(own_from, pages_at, room(STACK), &filters).unwrap();
-        // SAFETY: plain values; the descriptors are this test's. The room is that thread's alone, and
-        // stays. Its table is a copy of this one's, and it has no file of channels.
-        let bell = unsafe {
-            let bell = libc::eventfd(0, libc::EFD_CLOEXEC);
-            let number = (own_from - BELL_BELOW) as RawFd;
-            assert!(libc::fcntl(number, libc::F_GETFD) < 0);
-            assert!(libc::dup3(bell, number, libc::O_CLOEXEC) >= 0);
-            map(&given.errands.pages, pages_at, none).unwrap();
-            let had = hold_signals();
-            begin(pages_at, given.errands.answers.as_raw_fd()).unwrap();
-            libc::pthread_sigmask(libc::SIG_SETMASK, &had, std::ptr::null_mut());
-            libc::close(number);
-            OwnedFd::from_raw_fd(bell)
-        };
+        let (leader, given) =
+            LeaderToBe::new(GUESTS_FROM, pages_at, room(STACK), &filters).unwrap();
+        let bell = bell();
+        // It has no file of channels.
+        let theirs = [
+            (given.errands.answers.as_raw_fd(), LEADER[1]),
+            (given.socket.as_raw_fd(), LEADER[2]),
+            (bell.as_raw_fd(), BELL),
+        ];
+        thread_of(&given, pages_at, LEADER[1], theirs, none);
         // The pipe ends with the thread: nobody else has the end that it writes.
         drop(given);
         let mut child = std::process::Command::new("sleep")
@@ -1102,7 +1111,6 @@ mod tests {
                 unsafe { libc::syscall(libc::SYS_exit, 0) };
             }
         }
-        let own_from = 960;
         let pages_at = room(PAGES_LEN as u64);
         // A new thread runs nothing without a filter of its own: this one lets every call run.
         let runs = Instruction::statement(bpf::RET | bpf::K, VERDICT_ALLOW);
@@ -1110,31 +1118,17 @@ mod tests {
             maker: Vec::new(),
             thread: vec![runs],
         };
-        let (leader, given) = LeaderToBe::new(own_from, pages_at, room(STACK), &filters).unwrap();
+        let (leader, given) =
+            LeaderToBe::new(GUESTS_FROM, pages_at, room(STACK), &filters).unwrap();
         let channels = empty_file().unwrap();
-        // SAFETY: as in the test of a thread that cannot be made.
-        let bell = unsafe {
-            let bell = OwnedFd::from_raw_fd(libc::eventfd(0, libc::EFD_CLOEXEC));
-            let theirs = [
-                (bell.as_raw_fd(), (own_from - BELL_BELOW) as RawFd),
-                (channels.as_raw_fd(), (own_from + CHANNELS) as RawFd),
-            ];
-            for (file, number) in theirs {
-                assert!(libc::fcntl(number, libc::F_GETFD) < 0);
-                assert!(libc::dup3(file, number, libc::O_CLOEXEC) >= 0);
-            }
-            map(&given.errands.pages, pages_at, over).unwrap();
-            // The new threads have this from the thread that calls here, as a guest process's have it
-            // from its first one: a thread may take a filter then.
-            assert_eq!(libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0), 0);
-            let had = hold_signals();
-            begin(pages_at, given.errands.answers.as_raw_fd()).unwrap();
-            libc::pthread_sigmask(libc::SIG_SETMASK, &had, std::ptr::null_mut());
-            for (_, number) in theirs {
-                libc::close(number);
-            }
-            bell
-        };
+        let bell = bell();
+        let theirs = [
+            (given.errands.answers.as_raw_fd(), LEADER[1]),
+            (given.socket.as_raw_fd(), LEADER[2]),
+            (bell.as_raw_fd(), BELL),
+            (channels.as_raw_fd(), CHANNELS),
+        ];
+        thread_of(&given, pages_at, LEADER[1], theirs, over);
         // The pipe ends with the thread: nobody else has the end that it writes.
         drop(given);
         let mut child = std::process::Command::new("sleep")
@@ -1153,10 +1147,173 @@ mod tests {
         child.wait().unwrap();
     }
 
+    /// A process whose one thread is a leader, with no guest's thread.
+    struct Led {
+        child: std::process::Child,
+        leader: Leader,
+    }
+
+    impl Led {
+        fn new() -> Self {
+            use std::os::unix::process::CommandExt;
+            let pages_at = room(PAGES_LEN as u64);
+            let stack_at = room(STACK);
+            // SAFETY: the room is this function's.
+            let writable = unsafe {
+                let both = libc::PROT_READ | libc::PROT_WRITE;
+                libc::mprotect(stack_at as *mut libc::c_void, STACK as usize, both)
+            };
+            assert_eq!(writable, 0);
+            let filters = Filters {
+                maker: Vec::new(),
+                thread: Vec::new(),
+            };
+            let guests_from = dsx_syscall::trap::guests_from().unwrap();
+            let (leader, given) =
+                LeaderToBe::new(guests_from, pages_at, stack_at, &filters).unwrap();
+            let theirs = [
+                (given.errands.pages.as_raw_fd(), LEADER[0]),
+                (given.errands.answers.as_raw_fd(), LEADER[1]),
+                (given.socket.as_raw_fd(), LEADER[2]),
+            ];
+            let mut command = std::process::Command::new("true");
+            // SAFETY: the child has one thread, which makes plain calls on what it has from this process
+            // and carries out orders from then on. It never becomes the other program: whoever waits
+            // for that hears that its descriptors are closed.
+            unsafe {
+                command.pre_exec(move || {
+                    if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 {
+                        return Err(Error::last_os_error());
+                    }
+                    dsx_syscall::trap::allow_descriptors()?;
+                    only(theirs);
+                    let pages = std::mem::ManuallyDrop::new(OwnedFd::from_raw_fd(LEADER[0]));
+                    map(&pages, pages_at, none)?;
+                    libc::close(LEADER[0]);
+                    hold_signals();
+                    Err(crate::errands::become_one(pages_at, LEADER[1]))
+                });
+            }
+            let child = command.spawn().unwrap();
+            drop(given);
+            let leader = leader.of(Arc::new(Peer::of(&child).unwrap()));
+            Self { child, leader }
+        }
+
+        /// What the thread's call returns.
+        fn call(&self, number: libc::c_long, arguments: [u64; 6]) -> u64 {
+            self.leader.hand.errands.call(number, arguments).unwrap()
+        }
+
+        /// What the process has as its `number`, if anything.
+        fn at(&self, number: u64) -> Option<[u64; 4]> {
+            (self.leader.fetch(number).ok()).map(|file| looks(&file).unwrap())
+        }
+    }
+
+    impl Drop for Led {
+        fn drop(&mut self) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+
+    /// A graphics device's driver makes a fence where the host's kernel has a free number, and the guest's
+    /// kernel fetches it by what the program's memory says. The guest's file with the same number stays
+    /// what it is, and nothing else of the process's is had by such a word.
+    #[test]
+    fn nfr5_what_the_host_makes_in_a_call_is_fetched_and_the_guests_file_of_its_number_stays() {
+        let it = Led::new();
+        let (leader, guests_from) = (&it.leader, it.leader.guests_from);
+        let file = File::open("/dev/null").unwrap();
+        let theirs = Some(looks(&file).unwrap());
+        // An eventfd stands for the fence: neither is a file that anybody was given.
+        let made = it.call(libc::SYS_eventfd2, [0; 6]);
+        assert!(leader.made_there(made), "{made}");
+        let fence = it.at(made);
+        assert!(fence.is_some() && fence != theirs);
+        leader.pass(made, &file, 1).unwrap();
+        assert_eq!([it.at(made), it.at(guests_from + made)], [fence, theirs]);
+        let fetched = leader.fetch_guests(made).unwrap();
+        assert_eq!(Some(looks(&fetched).unwrap()), fence);
+        leader.take_lent(made).unwrap();
+        assert_eq!([it.at(made), it.at(guests_from + made)], [None, theirs]);
+
+        // What the process has for itself, what it is lent, and what its guest was passed.
+        let lent = leader.lend(&file).unwrap();
+        let refused = (0..KEPT_END as u64).chain([lent, guests_from, guests_from + made]);
+        for number in refused.chain([u64::from(u32::MAX), u64::MAX]) {
+            let error = leader.fetch_guests(number).unwrap_err();
+            assert_eq!(error.raw_os_error(), Some(libc::EBADF), "{number}");
+        }
+        for number in (0..KEPT_END as u64).chain([guests_from + made]) {
+            let there = it.at(number);
+            leader.take_lent(number).unwrap();
+            assert!(there.is_some() && it.at(number) == there, "{number}");
+        }
+        leader.take_lent(lent).unwrap();
+        assert_eq!(it.at(lent), None);
+
+        // Its next program has nothing of this one's, and the thread goes on.
+        it.call(libc::SYS_eventfd2, [0; 6]);
+        leader.lend(&file).unwrap();
+        leader.renew().unwrap();
+        for number in (KEPT_END as u64..64).chain([guests_from + made]) {
+            assert_eq!(it.at(number), None, "{number}");
+        }
+        leader.pass(made, &file, 1).unwrap();
+        assert_eq!(it.at(guests_from + made), theirs);
+        leader.close(made).unwrap();
+        assert_eq!(it.at(guests_from + made), None);
+    }
+
+    /// Whatever makes a descriptor in the process of a guest, a call the kernel has a thread make, a
+    /// library or what the kernel's process sends it, the guest may be given the same number while it is
+    /// there. Both stay what they are.
+    #[test]
+    fn nfr5_a_guest_is_given_no_number_that_its_process_has_a_descriptor_at() {
+        let it = Led::new();
+        let (leader, guests_from) = (&it.leader, it.leader.guests_from);
+        let file = File::open("/dev/null").unwrap();
+        let theirs = Some(looks(&file).unwrap());
+        // The process is a copy of this one, with the same names where they are here.
+        let (own, zero) = (c"own".as_ptr() as u64, c"/dev/zero".as_ptr() as u64);
+        let here = libc::AT_FDCWD as u64;
+        let (inet, datagrams) = (libc::AF_INET as u64, libc::SOCK_DGRAM as u64);
+        let process = it.call(libc::SYS_getpid, [0; 6]);
+        let ways = [
+            (libc::SYS_memfd_create, [own, 0, 0, 0, 0, 0]),
+            (libc::SYS_eventfd2, [0; 6]),
+            (libc::SYS_epoll_create1, [0; 6]),
+            (libc::SYS_inotify_init1, [0; 6]),
+            (libc::SYS_openat, [here, zero, 0, 0, 0, 0]),
+            (libc::SYS_dup, [LEADER[2] as u64, 0, 0, 0, 0, 0]),
+            (libc::SYS_socket, [inet, datagrams, 0, 0, 0, 0]),
+            (libc::SYS_pidfd_open, [process, 0, 0, 0, 0, 0]),
+        ];
+        let made: Vec<u64> = (ways.into_iter())
+            .map(|(number, arguments)| it.call(number, arguments))
+            .chain([leader.lend(&File::open("/dev/zero").unwrap()).unwrap()])
+            .collect();
+        let were: Vec<_> = made.iter().map(|&number| it.at(number)).collect();
+        for &number in &made {
+            assert!(leader.made_there(number), "{number}");
+            leader.pass(number, &file, 1).unwrap();
+        }
+        for (&number, was) in made.iter().zip(were) {
+            assert!(was.is_some() && was != theirs, "{number}");
+            assert_eq!(
+                [it.at(number), it.at(guests_from + number)],
+                [was, theirs],
+                "{number}"
+            );
+        }
+    }
+
     /// Many pages are copied by few calls, whose result is looked at.
     #[test]
     fn nfr1_many_pages_that_move_are_copied_whole() {
-        let mut it = mapped(720);
+        let mut it = mapped();
         let pages = COPY_ALONG / PAGE + 8;
         let at = it.at;
         let own = Change::MapOwn {

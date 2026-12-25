@@ -2,10 +2,10 @@
 //! the guest's code in itself, at the guest's addresses, from inside the host's own pages that
 //! the guest's kernel set aside in its memory map ([`crate::layout`]).
 //!
-//! The process is started with what it needs at fixed descriptors ([`PROGRAM`] and on), which it
-//! moves among its own before any guest code runs. Two of its threads then act for the kernel's
-//! process and run none of the guest's code ([`crate::hands`]): one changes its memory map, the other
-//! holds what the guest's threads have as descriptors and makes those threads. So everything that
+//! The process is started with what it needs at fixed descriptors ([`LEADER`] and the rest), which stay
+//! its own by those numbers: the guest's are far behind them ([`trap::guests_from`]). Two of its threads
+//! then act for the kernel's process and run none of the guest's code ([`crate::hands`]): one changes its
+//! memory map, the other holds what the guest's threads have as descriptors and makes those threads. So everything that
 //! decides about the process is here: its queue of changes and its address space
 //! ([`dsx_memory::AddressSpace`]), the files it maps, and which descriptors it was passed.
 //!
@@ -32,7 +32,7 @@ use dsx_memory::calls::empty_file;
 use dsx_memory::{Access, AddressSpace, Changes, Peer, Pool, Room};
 use dsx_syscall::channel::{Channels, Frame, Socket};
 use dsx_syscall::pass::{may_be_given, opened_within, Descriptors, Filters, DESCRIPTORS_LEN};
-use dsx_syscall::trap::{own_descriptors, Waiting};
+use dsx_syscall::trap::{self, Waiting};
 use dsx_syscall::{Channel, Request};
 use std::collections::BTreeMap;
 use std::fs::File;
@@ -46,26 +46,33 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{fence, AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, TryLockError, Weak};
 
-/// The descriptors the host process starts with, past its input, output and error.
+/// The descriptors the host process starts with, past its input, output and error. It keeps them by
+/// these numbers.
 ///
-/// Its own program, which it maps again into the host's pages of the process.
-pub const PROGRAM: RawFd = 3;
-/// The pages of the thread that is to be the leader, its end of its pipe, and its socket.
-pub const LEADER: [RawFd; 3] = [4, 5, 6];
-/// The same of the thread that maps.
-pub const MAPPER: [RawFd; 3] = [7, 8, 9];
-/// The pool's file, for the thread that maps alone.
-pub const POOL: RawFd = 10;
-/// A file with no bytes, also for that thread.
-pub const EMPTY: RawFd = 11;
-/// The file of the table of passed descriptors, which the kernel's process writes.
-pub const DESCRIPTORS: RawFd = 12;
+/// The pages of the thread that is to be the leader, its end of its pipe, and its socket. The two ends,
+/// the bell and the channels' file stay in the table that the guest's threads have, and nothing else.
+pub const LEADER: [RawFd; 3] = [8, 3, 4];
 /// The process's bell: an eventfd its threads ring.
-pub const BELL: RawFd = 13;
+pub const BELL: RawFd = 5;
 /// The file with the channels of its threads.
-pub const CHANNELS: RawFd = 14;
+pub const CHANNELS: RawFd = 6;
+/// The first number that is none of the process's own that a guest thread's table keeps. Whatever is
+/// made there takes the lowest free number, this one or one behind it.
+pub const KEPT_END: RawFd = 7;
+/// The process's own program, which it maps again into the host's pages of the process.
+pub const PROGRAM: RawFd = 7;
+/// What [`LEADER`] is, of the thread that maps.
+pub const MAPPER: [RawFd; 3] = [9, 11, 12];
+/// The file of the table of passed descriptors, which the kernel's process writes.
+pub const DESCRIPTORS: RawFd = 10;
+/// The pool's file, for the thread that maps alone.
+pub const POOL: RawFd = 13;
+/// A file with no bytes, also for that thread.
+pub const EMPTY: RawFd = 14;
 /// How many there are.
 const HANDED: usize = 12;
+/// The first number behind them.
+pub const HANDED_END: RawFd = 3 + HANDED as RawFd;
 
 /// What a [`Start`] carries on Linux, where the handles are these fixed descriptors, and the queue of
 /// changes stays with the kernel's process.
@@ -164,10 +171,14 @@ pub struct Guest {
     room: Room,
     /// Where the host's pages of the process are.
     host_at: u64,
+    /// How many bytes the program takes there, from the first.
+    #[cfg(feature = "settle-dump")]
+    image: u64,
     memory: Arc<Memory>,
     leader: Arc<Leader>,
     /// The numbers the process has files by ([`Guest::give_file`]).
     file_numbers: Mutex<FileNumbers>,
+    files_most: u32,
     table: Table,
     started: Arc<Mutex<Threads>>,
     /// The channels of the process's threads, closed when it ends.
@@ -532,7 +543,7 @@ pub struct Begin<'a> {
     /// The host's pages of the process.
     pub layout: Layout,
     /// What its guest threads and the one that makes them run under ([`dsx_syscall::pass::filters`]),
-    /// for a process whose own descriptors begin where [`own_descriptors`] says.
+    /// where a call names no descriptor below [`KEPT_END`].
     pub filters: &'a Filters,
 }
 
@@ -564,11 +575,11 @@ impl Guest {
         } = begin;
         let places = Channels::new()?;
         let channel = Arc::new(places.channel(Channel::SPIN)?);
-        let own_from = own_descriptors()?;
+        let guests_from = trap::guests_from()?;
         let (stack_at, pages_at) = (start.own_at + layout.stack, start.own_at + layout.errands);
-        let (leader, leaders) = LeaderToBe::new(own_from, pages_at, stack_at, filters)?;
+        let (leader, leaders) = LeaderToBe::new(guests_from, pages_at, stack_at, filters)?;
         let mappers_at = pages_at + PAGES_LEN as u64;
-        let (mapper, mappers) = Mapper::new(pool, own_from, mappers_at, stack_at)?;
+        let (mapper, mappers) = Mapper::new(pool, mappers_at, stack_at)?;
         let mapper = Arc::new(mapper);
         let empty = empty_file()?;
         let table = Table::new()?;
@@ -579,24 +590,26 @@ impl Guest {
         // SAFETY: made just now, and this function's own.
         let bell = unsafe { OwnedFd::from_raw_fd(bell as RawFd) };
         let image = File::open(program)?;
-        // In the order of the fixed descriptors, from PROGRAM.
-        let of = |given: &Given| {
-            [
-                given.errands.pages.as_raw_fd(),
-                given.errands.answers.as_raw_fd(),
-                given.socket.as_raw_fd(),
-            ]
+        let of = |numbers: [RawFd; 3], given: &Given| {
+            let theirs = [&given.errands.pages, &given.errands.answers, &given.socket];
+            std::array::from_fn(|index| (theirs[index].as_raw_fd(), numbers[index]))
         };
-        let mut handed = [image.as_raw_fd(); HANDED];
-        handed[1..4].copy_from_slice(&of(&leaders));
-        handed[4..7].copy_from_slice(&of(&mappers));
-        handed[7..].copy_from_slice(&[
-            pool.handle() as RawFd,
-            empty.as_raw_fd(),
-            table.file.as_raw_fd(),
-            bell.as_raw_fd(),
-            places.file().as_raw_fd(),
-        ]);
+        let [leader_0, leader_1, leader_2]: [_; 3] = of(LEADER, &leaders);
+        let [mapper_0, mapper_1, mapper_2]: [_; 3] = of(MAPPER, &mappers);
+        let handed: [(RawFd, RawFd); HANDED] = [
+            leader_0,
+            leader_1,
+            leader_2,
+            mapper_0,
+            mapper_1,
+            mapper_2,
+            (image.as_raw_fd(), PROGRAM),
+            (pool.handle() as RawFd, POOL),
+            (empty.as_raw_fd(), EMPTY),
+            (table.file.as_raw_fd(), DESCRIPTORS),
+            (bell.as_raw_fd(), BELL),
+            (places.file().as_raw_fd(), CHANNELS),
+        ];
         let mut command = Command::new(program);
         command.stdin(Stdio::piped());
         let (name, value) = NO_SEQUENCES;
@@ -614,14 +627,14 @@ impl Guest {
                 // Out of the way of the numbers they go to first, then where they go, without
                 // the flag that closes them in the program.
                 let mut high = [0; HANDED];
-                for (index, &fd) in handed.iter().enumerate() {
+                for (index, &(fd, _)) in handed.iter().enumerate() {
                     high[index] = libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 64);
                     if high[index] < 0 {
                         return Err(Error::last_os_error());
                     }
                 }
-                for (index, &fd) in high.iter().enumerate() {
-                    if libc::dup2(fd, PROGRAM + index as RawFd) < 0 {
+                for (fd, (_, number)) in high.into_iter().zip(handed) {
+                    if libc::dup2(fd, number) < 0 {
                         return Err(Error::last_os_error());
                     }
                 }
@@ -744,8 +757,11 @@ impl Guest {
             pool: pool.clone(),
             room,
             host_at: start.own_at,
+            #[cfg(feature = "settle-dump")]
+            image: layout.stack,
             memory,
             file_numbers: Mutex::default(),
+            files_most: trap::files_most(guests_from),
             table,
             started: Arc::default(),
             channels,
@@ -913,11 +929,19 @@ impl Guest {
 
     /// The process maps pages of the kernel's process's `file` from now on
     /// ([`dsx_memory::Change::MapFile`]), by the number this returns: one no other file of the
-    /// process has now.
+    /// process has now. A process that maps more files at a time than it has descriptors for
+    /// ([`trap::files_most`]) is ended.
     pub fn give_file(&self, file: u32) -> Result<u32> {
         let mut held = self.memory.hold(Wait::Changes);
         let mut numbers = locked(&self.file_numbers);
         let number = numbers.free.pop().unwrap_or(numbers.next);
+        if number >= self.files_most {
+            super::end(
+                &self.child,
+                "it maps more files than the host allows it descriptors for",
+            );
+            return Err(Error::from_raw_os_error(libc::EMFILE));
+        }
         if let Err(error) = held.space.give_file(number, file as RawFd) {
             if number < numbers.next {
                 numbers.free.push(number);
@@ -1133,6 +1157,46 @@ impl crate::guests::Process for Guest {
 
     fn end(&self, why: &str) {
         super::end(&self.child, why)
+    }
+
+    fn doing(&self) -> String {
+        let mut says = match self.memory.held.try_lock() {
+            Ok(_) if self.memory.mapper.idle() => "nothing changes its memory".to_owned(),
+            Ok(_) => "the thread that maps has orders".to_owned(),
+            Err(_) => "somebody holds its memory".to_owned(),
+        };
+        says += if self.leader.busy() {
+            "; somebody holds its descriptors"
+        } else {
+            "; nobody holds its descriptors"
+        };
+        // Each channel is a thread's.
+        match self.channels.try_lock() {
+            Ok(channels) => {
+                let mut stand: BTreeMap<_, usize> = BTreeMap::new();
+                for channel in channels.iter().filter_map(Weak::upgrade) {
+                    let with = channel.answer_had().unwrap_or("nothing");
+                    *stand
+                        .entry((channel.stage(), with, channel.kernel_side()))
+                        .or_default() += 1;
+                }
+                for ((stage, with, side), count) in stand {
+                    says += &format!(
+                        "; {count} channel(s) {stage}, with {with}, the kernel's side {side}"
+                    );
+                }
+            }
+            Err(_) => says += "; somebody holds the list of its channels",
+        }
+        #[cfg(feature = "settle-dump")]
+        crate::standing::tell(self.pid, self.host_at..self.host_at + self.image);
+        says
+    }
+
+    fn over(&self) {
+        // The kernel ends it: nothing is said of it as of one that ended by itself.
+        self.let_go.store(true, Ordering::Release);
+        super::over(&self.child)
     }
 
     fn halt(&self) {
@@ -1394,13 +1458,12 @@ mod tests {
     /// process of a guest, and its end is all that is asked of it.
     fn process() -> Guest {
         let pool = Arc::new(Pool::create(4 * dsx_memory::VIEW).unwrap());
-        let own_from = own_descriptors().unwrap();
         let begin = Begin {
             pool: &pool,
             queue: (0, 1),
             start: start_line(pool.len(), 0x7000_0000_0000, 0),
             layout: Layout::new(PAGE, Room::len_for(pool.len())),
-            filters: &filters(&List::first(), Processor::this().unwrap(), own_from).unwrap(),
+            filters: &filters(&List::first(), Processor::this().unwrap(), KEPT_END as u32).unwrap(),
         };
         Guest::start(Path::new("/bin/cat"), begin, Asked::default()).unwrap()
     }

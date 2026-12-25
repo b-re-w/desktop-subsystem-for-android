@@ -14,8 +14,8 @@
 //!    host's kernel starts a program. The C library starts again there and relocates itself.
 //! 2. Running ([`run`]): the copy finds every address outside the host's pages taken, so all
 //!    that the host's kernel places where the process names no address (the C library's memory)
-//!    lands in the one free run left, inside the host's pages. Its own descriptors go above the
-//!    guest's; then it has a second thread, and both do nothing but what the kernel's process has
+//!    lands in the one free run left, inside the host's pages. Its own descriptors have the numbers it
+//!    was given them by, below all of the guest's; then it has a second thread, and both do nothing but what the kernel's process has
 //!    them do ([`crate::errands`]): the first holds what the guest's threads have as descriptors, the
 //!    second maps ([`crate::hands`]). The process decides nothing about its memory or its
 //!    descriptors, and holds none of the kernel's memory where the guest's code reaches it.
@@ -39,6 +39,7 @@ use super::{live, Failure, FAILED};
 use crate::clock::HostClock;
 use crate::errands::{self, PAGES_LEN};
 use crate::hands;
+use crate::kernel::{BELL, DESCRIPTORS, HANDED_END, KEPT_END, LEADER, MAPPER, PROGRAM};
 use crate::layout::{
     self, Layout, CLOCK, HEAP, NO_SEQUENCES, PAGE, STACK, THREAD_CHANNEL, THREAD_PAGES,
     THREAD_SIGNAL_STACK,
@@ -57,7 +58,7 @@ use std::ops::Range;
 use std::os::fd::{FromRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::FileExt;
-use std::sync::atomic::{AtomicI32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// What the placed copy of the program is started with first, then its start line.
 const PLACED: &str = "--placed";
@@ -202,20 +203,13 @@ fn bytes_of<T: Copy>(values: &[T]) -> &[u8] {
     unsafe { std::slice::from_raw_parts(values.as_ptr().cast(), std::mem::size_of_val(values)) }
 }
 
-/// Where this process reports what goes wrong: its own copy of the error output it was started
-/// with. The guest's descriptor 2 is the guest's.
-static REPORT: AtomicI32 = AtomicI32::new(2);
+/// Where this process reports what goes wrong: the error output it was started with.
+const REPORT: RawFd = 2;
 
 fn report(what: &str) {
     let line = format!("the guest process cannot run: {what}\n");
     // SAFETY: the bytes live for the call.
-    unsafe {
-        libc::write(
-            REPORT.load(Ordering::Relaxed),
-            line.as_ptr().cast(),
-            line.len(),
-        )
-    };
+    unsafe { libc::write(REPORT, line.as_ptr().cast(), line.len()) };
 }
 
 fn fail(what: &str) -> ! {
@@ -412,7 +406,7 @@ fn first_stack(
 fn place(start: Start) -> std::result::Result<i32, Failure> {
     // The program's own file, which stays open for the steps that map it.
     // SAFETY: the kernel's process gave this process the descriptor of its program.
-    let program = ManuallyDrop::new(unsafe { File::from_raw_fd(crate::kernel::PROGRAM) });
+    let program = ManuallyDrop::new(unsafe { File::from_raw_fd(PROGRAM) });
     let elf = read_elf(&program)?;
     let host_at = start.own_at;
     let layout = Layout::new(elf.image, Room::len_for(start.pool_len));
@@ -472,7 +466,7 @@ fn place(start: Start) -> std::result::Result<i32, Failure> {
         taken(host_end, top - host_end),
     ];
     last.extend(hop::before_start());
-    let report = REPORT.load(Ordering::Relaxed) as u64;
+    let report = REPORT as u64;
     let second_ops = stack_at + std::mem::size_of::<Plan>() as u64;
     let second_messages = second_ops + std::mem::size_of_val(last.as_slice()) as u64;
     let second = Plan {
@@ -555,7 +549,7 @@ fn place(start: Start) -> std::result::Result<i32, Failure> {
                 len,
                 load.prot | writable,
                 private,
-                crate::kernel::PROGRAM,
+                PROGRAM,
                 load.offset / PAGE * PAGE,
             ));
             if zeros && layout::up(file_end) > file_end {
@@ -657,21 +651,36 @@ fn place(start: Start) -> std::result::Result<i32, Failure> {
 }
 
 /// Has the process have the descriptor `from` as `to` as well.
-fn put(from: RawFd, to: u64) -> Result<()> {
+fn put(from: RawFd, to: RawFd) -> Result<()> {
     // SAFETY: plain values.
-    if unsafe { libc::dup3(from, to as RawFd, libc::O_CLOEXEC) } < 0 {
+    if unsafe { libc::dup3(from, to, libc::O_CLOEXEC) } < 0 {
         return Err(Error::last_os_error());
     }
     Ok(())
 }
 
-/// Closes the descriptors from `first` to `last`.
-fn close(first: u64, last: u64) -> Result<()> {
+/// Closes the descriptors from `first` on that are below `end`, or all of them with `None`.
+fn close(first: RawFd, end: Option<RawFd>) -> Result<()> {
+    let last = end.map_or(u32::MAX, |end| end as u32 - 1);
     // SAFETY: plain values; the callers name descriptors that nothing uses any more.
-    if unsafe { libc::syscall(libc::SYS_close_range, first as u32, last as u32, 0u32) } != 0 {
+    if unsafe { libc::syscall(libc::SYS_close_range, first as u32, last, 0u32) } != 0 {
         return Err(Error::last_os_error());
     }
     Ok(())
+}
+
+/// Leaves the process none but its own descriptors, with nothing of what it was started with where the
+/// guest's go, from `guests_from` on.
+fn keep_descriptors(guests_from: u64) -> Result<()> {
+    // Its error output is the process's own, and what a library says goes there too.
+    put(REPORT, 0)?;
+    put(REPORT, 1)?;
+    close(HANDED_END, None)?;
+    // The table grows here, while the process has one thread: with more, the host's kernel waits until
+    // none of them looks at the old one.
+    let guests_from = guests_from as RawFd;
+    put(REPORT, guests_from)?;
+    close(guests_from, None)
 }
 
 /// Registers the process with the commands of membarrier() in `barriers`: bit n is command
@@ -689,9 +698,6 @@ fn register_barriers(barriers: u64) -> Result<()> {
     Ok(())
 }
 
-/// The process's bell, which every guest thread rings by this number.
-static BELL: AtomicI32 = AtomicI32::new(-1);
-
 /// The word that the thread waits on which changes the process's memory map ([`errands::turn_at`]).
 static MAPPER_WAITS_AT: AtomicU64 = AtomicU64::new(0);
 /// The same of the one that has the descriptors.
@@ -700,7 +706,6 @@ static LEADER_WAITS_AT: AtomicU64 = AtomicU64::new(0);
 /// The second step: the placed copy starts what the kernel's process has the process do, and is a part
 /// of it from then on.
 fn run(start: Start) -> std::result::Result<Infallible, Failure> {
-    use crate::kernel::{BELL as GIVEN_BELL, CHANNELS, DESCRIPTORS, EMPTY, LEADER, MAPPER, POOL};
     // SAFETY: plain values, before any thread is made.
     unsafe { mallopt(M_ARENA_MAX, 1) };
     let host_at = start.own_at;
@@ -708,14 +713,9 @@ fn run(start: Start) -> std::result::Result<Infallible, Failure> {
         return Err("the program did not start where it placed itself".into());
     }
     register_barriers(start.barriers)?;
-    let own_from = trap::own_descriptors()?;
-    // Its error output stays the process's own; the guest's 0, 1 and 2 are the guest's.
-    put(2, own_from + hands::REPORT)?;
-    REPORT.store((own_from + hands::REPORT) as i32, Ordering::Relaxed);
+    keep_descriptors(trap::allow_descriptors()?)?;
     std::panic::set_hook(Box::new(|panic| report(&panic.to_string())));
-    let bell = own_from - hands::BELL_BELOW;
-    put(GIVEN_BELL, bell)?;
-    crate::crash::host::rings(bell as i32);
+    crate::crash::host::rings(BELL);
     crate::crash::follow_kernel();
     crate::crash::end_with_panics();
 
@@ -750,32 +750,14 @@ fn run(start: Start) -> std::result::Result<Infallible, Failure> {
         }
     }
 
-    // A descriptor that names a file and opens nothing: no call but a few that look takes it.
-    let name = std::ffi::CString::new(format!("/proc/self/fd/{EMPTY}"))?;
-    // SAFETY: the name ends in a zero byte; the flags are plain values.
-    let refuses = unsafe { libc::open(name.as_ptr(), libc::O_PATH | libc::O_CLOEXEC) };
-    if refuses < 0 {
-        return Err(Error::last_os_error().into());
-    }
-    for (from, to) in [
-        (LEADER[1], own_from + hands::LEADER_ANSWERS),
-        (LEADER[2], own_from + hands::LEADER_SOCKET),
-        (refuses, own_from + hands::REFUSES),
-        (CHANNELS, own_from + hands::CHANNELS),
-        (MAPPER[1], own_from + hands::MAPPER_ANSWERS),
-        (MAPPER[2], own_from + hands::MAPPER_SOCKET),
-        (POOL, own_from + hands::POOL),
-        (EMPTY, own_from + hands::EMPTY),
-    ] {
-        put(from, to)?;
-    }
-    BELL.store(bell as i32, Ordering::Relaxed);
     MAPPER_WAITS_AT.store(errands::turn_at(mapper_at), Ordering::Relaxed);
     LEADER_WAITS_AT.store(errands::turn_at(leader_at), Ordering::Relaxed);
-    close(0, bell - 1)?;
+    // The first of the numbers that go is the lowest free one from now on: what comes to the thread that
+    // maps has it ([`hands`]).
+    close(PROGRAM, Some(MAPPER[1]))?;
     let rights_from_outside = {
-        // SAFETY: put there just now, and closed once the mapper has its own.
-        let socket = unsafe { OwnedFd::from_raw_fd((own_from + hands::MAPPER_SOCKET) as RawFd) };
+        // SAFETY: the kernel's process gave it, and it is closed once the mapper has its own.
+        let socket = unsafe { OwnedFd::from_raw_fd(MAPPER[2]) };
         hands::offer(&ManuallyDrop::new(socket))?
     };
 
@@ -795,10 +777,10 @@ fn run(start: Start) -> std::result::Result<Infallible, Failure> {
     errands::hold_signals();
     // SAFETY: every signal is held off, and the pages stay mapped and the thread's descriptor open for
     // the process's life.
-    unsafe { errands::begin(mapper_at, (own_from + hands::MAPPER_ANSWERS) as RawFd)? };
+    unsafe { errands::begin(mapper_at, MAPPER[1])? };
     // That thread has its table. What it needs to map the kernel's memory is in no other: no guest
     // thread is there yet, and each has the table of this thread.
-    close(own_from + hands::MAPPER_ANSWERS, u64::from(u32::MAX))?;
+    close(KEPT_END, None)?;
     // The C library had the host write in its memory when this thread ends. That may be long before the
     // process's memory goes, and nobody waits for it.
     // SAFETY: plain values; the length is that of the list's head, which the host checks.
@@ -808,8 +790,7 @@ fn run(start: Start) -> std::result::Result<Infallible, Failure> {
     }
     crate::priority::makes_usual_threads()?;
     // SAFETY: as above, and it comes back only when this thread took no filter.
-    let refused =
-        unsafe { errands::become_one(leader_at, (own_from + hands::LEADER_ANSWERS) as RawFd) };
+    let refused = unsafe { errands::become_one(leader_at, LEADER[1]) };
     Err(refused.into())
 }
 
@@ -825,7 +806,7 @@ unsafe extern "C" fn enter_thread(stack: u64) -> ! {
     // pages of the mapper and the leader stay where they are.
     unsafe {
         let channel = Channel::mapped(at + THREAD_CHANNEL, Channel::SPIN);
-        channel.rings(BELL.load(Ordering::Relaxed) as usize);
+        channel.rings(BELL as usize);
         channel.wakes(MAPPER_WAITS_AT.load(Ordering::Relaxed));
         channel.wakes_for_descriptors(LEADER_WAITS_AT.load(Ordering::Relaxed));
         trap::live(channel, at + THREAD_SIGNAL_STACK)

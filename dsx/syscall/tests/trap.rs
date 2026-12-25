@@ -173,8 +173,7 @@ fn fr49_a_passed_call_runs_on_the_host_and_any_other_raises_sigsys() {
         unsafe { std::ptr::copy_nonoverlapping(back.as_ptr(), code.add(128), back.len()) };
         run_from(code);
         handled_by(on_sigsys, CODE_AT + 128);
-        let own_from = trap::own_descriptors().unwrap();
-        let program = pass::filter(&List::first(), Processor::this().unwrap(), own_from).unwrap();
+        let program = pass::filter(&List::first(), Processor::this().unwrap(), 0).unwrap();
         let words = shared.0 as u64;
         let guest = std::thread::spawn(move || {
             let shared = Shared(words as *mut u64);
@@ -235,8 +234,7 @@ fn nfr5_a_guest_process_cannot_have_a_shared_socket_wait() {
     // SAFETY: plain values.
     let socket = unsafe { libc::socket(libc::AF_INET, kind, 0) };
     assert!(socket >= 0);
-    let own_from = trap::own_descriptors().unwrap();
-    let program = pass::filter(&List::first(), Processor::this().unwrap(), own_from).unwrap();
+    let program = pass::filter(&List::first(), Processor::this().unwrap(), 0).unwrap();
     let mut off: libc::c_int = 0;
     let long = libc::linger {
         l_onoff: 1,
@@ -356,18 +354,14 @@ fn looked_at_from_outside(kernel: &Channel, results_at: u64) {
 fn fr49_a_guest_thread_reaches_the_guest_kernel_and_its_passed_reads_do_not() {
     let shared = Shared::new();
     let status = in_child(|| {
-        // What the test opens for itself gets none of the guest's numbers.
-        for number in 3..=5 {
-            // SAFETY: a plain call on the child's own descriptors.
-            assert_eq!(unsafe { libc::dup2(2, number) }, number);
-        }
+        let guests_from = trap::allow_descriptors().unwrap() as i32;
         // A pipe with two bytes, its reading end at the guest's descriptor 5.
         let mut pipe = [0; 2];
         // SAFETY: plain calls on the child's own descriptors.
         unsafe {
             assert_eq!(libc::pipe(pipe.as_mut_ptr()), 0);
             assert_eq!(libc::write(pipe[1], b"xy".as_ptr().cast(), 2), 2);
-            assert_eq!(libc::dup2(pipe[0], 5), 5);
+            assert_eq!(libc::dup2(pipe[0], guests_from + 5), guests_from + 5);
         }
         // The table the kernel's process writes: descriptor 5 is passed for reading.
         let table = map_at(0x3000_0000, DESCRIPTORS_LEN.next_multiple_of(4096));
@@ -714,10 +708,11 @@ fn fr49_a_passed_call_that_finds_no_memory_or_must_end_goes_to_the_guest_kernel(
         std::fs::write(&file, b"12345678").unwrap();
         let open = std::fs::File::open(&file).unwrap();
         std::fs::remove_file(&file).unwrap();
-        // The guest's descriptor 5, in place of whatever the test runner had there.
+        // The guest's descriptor 5.
+        let place = trap::allow_descriptors().unwrap() as i32 + 5;
         // SAFETY: a plain call on the child's own descriptors.
-        let there = unsafe { libc::dup2(std::os::fd::IntoRawFd::into_raw_fd(open), 5) };
-        assert_eq!(there, 5);
+        let there = unsafe { libc::dup2(std::os::fd::IntoRawFd::into_raw_fd(open), place) };
+        assert_eq!(there, place);
         let calls = [
             (FUTEX, [NOWHERE, WAIT | PRIVATE, 1, 0, 0, 0]),
             (PREAD, [5, NOWHERE, 8, 0, 0, 0]),

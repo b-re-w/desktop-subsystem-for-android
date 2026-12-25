@@ -79,6 +79,12 @@ pub fn version_file(disk: &std::path::Path) -> std::path::PathBuf {
 /// own console is its process's output, which the host reads.
 const VM_ONLY_WORDS: [&str; 3] = ["console=", "8250.nr_uarts=", "earlycon"];
 
+/// The kernel keeps no account of how long each cgroup waited for processors, memory and disks, as
+/// Android's own kernels do not (the command line built into them says so). Android makes a cgroup
+/// for each app and each process, and an account takes 1 KiB and 128 bytes more for each processor.
+/// What Android reads is the whole system's (`/proc/pressure`), which stays.
+const NO_CGROUP_PRESSURE: &str = "cgroup_disable=pressure";
+
 /// The partitions of the user's disk of `bytes` bytes, as the command line's partition list
 /// gives them (`data:<size>@<offset>(<name>),...`).
 pub fn data_partitions(bytes: u64) -> Result<String, String> {
@@ -145,6 +151,7 @@ pub fn kernel_cmdline(
         // Its size below is the volume's at this start; the kernel follows the volume from there.
         format!("hosted_disk_grows={data}"),
     ];
+    words.push(NO_CGROUP_PRESSURE.to_string());
     let devices = format!("{BOOT_DEVICES_KEY}=");
     let suffix = format!("{FSTAB_SUFFIX_KEY}=");
     let partitions = format!("{PARTITIONS_KEY}=");
@@ -339,6 +346,18 @@ mod tests {
             line.contains(" androidboot.fstab_suffix=dsa_dax "),
             "{line}"
         );
+    }
+
+    #[test]
+    fn nfr1_a_hosted_boot_keeps_no_account_of_each_cgroups_waiting() {
+        let line = kernel_cmdline(IMAGE, &support(), "s.img", 8 << 30).unwrap();
+        assert!(
+            line.split_whitespace()
+                .any(|word| word == "cgroup_disable=pressure"),
+            "{line}"
+        );
+        // Android's low memory killer reads the whole system's, which another word turns off.
+        assert!(!line.contains("psi=0"), "{line}");
     }
 
     #[test]

@@ -13,8 +13,8 @@
 mod host;
 #[cfg(target_os = "linux")]
 pub use host::{
-    enter, kick_signal, live, own_descriptors, prepare, Process, Setup, Waiting, CODE_AT,
-    SIGNAL_STACK,
+    allow_descriptors, enter, files_most, guests_from, kick_signal, live, prepare, Process, Setup,
+    Waiting, CODE_AT, SIGNAL_STACK,
 };
 
 use crate::channel::{Call, Channel, Frame, Reply, Request, STANDS};
@@ -115,7 +115,8 @@ pub fn carry_out(channel: &Channel, thread: &mut dyn Thread, mut request: Reques
             | Reply::Spawn(_)
             | Reply::Names(_)
             | Reply::Proxy(_)
-            | Reply::Files(_) => {
+            | Reply::Files(_)
+            | Reply::LetGo(_) => {
                 return After::Lost("the kernel asked a thread what only the process does")
             }
             Reply::End => return After::End,

@@ -24,7 +24,7 @@
 use super::{Attach, Change, Memory, Run, Runs, Source, Step};
 #[cfg(windows)]
 use crate::file::Held;
-use crate::file::View;
+use crate::file::{View, SHOWN};
 use crate::own::Own;
 use crate::refusal::is_refusal;
 #[cfg(windows)]
@@ -46,8 +46,8 @@ fn parts(file: u32, run: Run) -> impl Iterator<Item = (ViewKey, u64, u64)> {
     let end = run.at + run.pages * PAGE;
     let mut at = run.at;
     std::iter::from_fn(move || {
-        let view = at - at % VIEW;
-        let part = (view + VIEW).min(end) - at;
+        let view = at - at % SHOWN;
+        let part = (view + SHOWN).min(end) - at;
         let here = (at < end).then_some(((file, view, run.access.write), at, part));
         at += part;
         here
@@ -66,6 +66,25 @@ fn shown(view: &View, key: ViewKey) -> Memory {
         len: view.span(),
         write: key.2,
     }
+}
+
+/// Drops `views`, each once `to` has released it. One that `to` cannot release stays mapped until
+/// the process ends, and the first failure is returned once the others are gone.
+fn unview<T: Attach>(
+    to: &T,
+    views: impl IntoIterator<Item = (ViewKey, View)>,
+) -> Result<(), T::Error> {
+    let mut done = Ok(());
+    for (key, view) in views {
+        match to.release(shown(&view, key)) {
+            Ok(()) => to.host(Step::Unview, || drop(view)),
+            Err(why) => {
+                std::mem::forget(view);
+                done = done.and(Err(why));
+            }
+        }
+    }
+    done
 }
 
 /// What is attached to one compartment, and from where.
@@ -288,8 +307,8 @@ impl AddressSpace {
             Source::Pool => self.pool.address(at),
             Source::Own => self.own.as_ref()?.address(at),
             Source::File(file) => {
-                let (view, _) = self.views.get(&(file, at - at % VIEW, run.access.write))?;
-                view.base().wrapping_add((at % VIEW) as usize)
+                let (view, _) = self.views.get(&(file, at - at % SHOWN, run.access.write))?;
+                view.base().wrapping_add((at % SHOWN) as usize)
             }
         };
         Some(address.cast())
@@ -315,10 +334,11 @@ impl AddressSpace {
     /// Such a page is in the host's cache of the file with or without this process, and to the
     /// host it is memory in use for as long as a process holds it. A process comes to hold more
     /// than it touches: pages are taken up in the compartment as they are attached, with those
-    /// around them. Holding them again costs the touch of a page nothing that can be measured
-    /// next to what it costs in a compartment that was just made, so this is for one that rests.
+    /// around them. Each page that is touched again costs its thread one fault, some 12 us in a
+    /// compartment that stands, and none can be measured in one that was just made. So this is for a
+    /// process that rests, or whose guest is done with what it did.
     ///
-    /// A few at a time, since a view takes about 15 us and whoever applies changes waits. What a
+    /// A few at a time, since [`VIEW`] bytes take about 15 us and whoever applies changes waits. What a
     /// process wrote stays held: the host would write it to its disk sooner.
     #[cfg(windows)]
     pub fn rest_files(&self, done: Option<FilesTo>) -> Option<FilesTo> {
@@ -337,10 +357,16 @@ impl AddressSpace {
     #[cfg(windows)]
     pub fn held_files(&self, done: Option<FilesTo>, held: &mut Vec<Held>) -> Option<FilesTo> {
         let few: Vec<(ViewKey, &View)> = self.next_views(done).collect();
-        let bases: Vec<*const u8> = (few.iter())
-            .map(|(_, view)| view.base().cast_const())
-            .collect();
-        for (&((file, at, _), _), pages) in few.iter().zip(crate::held::held(&bases)) {
+        // No further than each view goes: what lies behind a short one is something else.
+        let (places, bases): (Vec<(u32, u64)>, Vec<*const u8>) = (few.iter())
+            .flat_map(|&((file, at, _), view)| {
+                (0..view.len()).step_by(VIEW as usize).map(move |part| {
+                    let base = view.base().cast_const().wrapping_add(part as usize);
+                    ((file, at + part), base)
+                })
+            })
+            .unzip();
+        for (&(file, at), pages) in places.iter().zip(crate::held::held(&bases)) {
             if pages != 0 {
                 held.push(Held { file, at, pages });
             }
@@ -356,7 +382,7 @@ impl AddressSpace {
             None => Bound::Unbounded,
         };
         (self.views.range((after, Bound::Unbounded)))
-            .take(crate::held::FEW)
+            .take(crate::held::FEW / (SHOWN / VIEW) as usize)
             .map(|(&key, (view, _))| (key, view))
     }
 
@@ -721,11 +747,7 @@ impl AddressSpace {
                 }
             }
         }
-        for (key, view) in unused {
-            to.release(shown(&view, key))?;
-            to.host(Step::Unview, || drop(view));
-        }
-        Ok(())
+        unview(to, unused)
     }
 
     /// Counts the `len` bytes at `at` of a view as attached, and makes the view if it is the
@@ -775,9 +797,8 @@ impl AddressSpace {
         // Also those that were named already: the queue they were named in is read no more.
         #[cfg(windows)]
         self.changed.extend(self.pool.given());
-        for (key, (view, _)) in std::mem::take(&mut self.views) {
-            to.release(shown(&view, key))?;
-        }
+        let views = std::mem::take(&mut self.views).into_iter();
+        unview(to, views.map(|(key, (view, _))| (key, view)))?;
         if let Some(own) = &self.own {
             to.release(own.memory())?;
             own.empty()?;

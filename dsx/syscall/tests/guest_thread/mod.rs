@@ -69,8 +69,8 @@ impl GuestThread {
             let run = libc::PROT_READ | libc::PROT_EXEC;
             map(SIGNAL_STACK_AT + code, 4096, run, file, LEN as u64);
         }
-        let own_from = trap::own_descriptors().unwrap();
-        let program = pass::filter(&List::first(), Processor::this().unwrap(), own_from).unwrap();
+        let named_from = trap::guests_from().unwrap() as u32;
+        let program = pass::filter(&List::first(), Processor::this().unwrap(), named_from).unwrap();
         let (say, told) = std::sync::mpsc::channel();
         let thread = std::thread::spawn(move || {
             // SAFETY: plain call.

@@ -489,6 +489,21 @@ pub fn ask_freeze(freeze: bool) {
     }
 }
 
+/// The interrupt that tells the kernel that nobody looks at the guest any more. Its first processor
+/// takes it.
+const IRQ_LET_GO: u64 = 65536;
+
+/// Has the kernel give the host the free memory that it does not tell of as it comes: the pages
+/// each processor keeps for itself, and the free blocks smaller than a piece. It does so once for
+/// each call, and at once with whatever else asked for it. Any thread may call it. A kernel that
+/// does not run yet has nothing to give.
+pub fn ask_let_go() {
+    let time = INPUT_TIME.lock().unwrap_or_else(|held| held.into_inner());
+    if let Some(time) = time.as_ref() {
+        time.raise(0, IRQ_LET_GO);
+    }
+}
+
 kernel_abi! {
 fn processor_group(processor: u32) -> u32 {
     crate::processors::group_of(&crate::processors::groups(), processor as usize)
@@ -1328,8 +1343,8 @@ fn device_fetch(thread: u64, fd: u64) -> i64 {
         Ok(file) => file,
         Err(error) => return errno_of(&error),
     };
-    // Only a fence or a buffer leaves the process: a descriptor another thread put at that number since is
-    // the guest's own, and stays.
+    // Only a fence or a buffer leaves the process: the number is what the program's memory says, and
+    // what is there may be anything else of the process's, which stays.
     match gpu.adopt_made(file) {
         Ok(object) => {
             spaces.drop_own(thread, fd);
@@ -2607,6 +2622,50 @@ fn memory_free(at: u64, len: u64) -> u64 {
 }
 
 kernel_abi! {
+/// Takes the pieces away that hold nothing, each a pair of words: where it is, and which of its pages
+/// are elsewhere. The second word of each that went is 0 then. How many went.
+///
+/// # Safety
+///
+/// `pieces` is `count` pairs of words of the kernel's own, valid until this returns.
+unsafe fn pieces_away(pieces: *mut u64, count: u64) -> u64 {
+    // SAFETY: the caller's contract.
+    let pieces = unsafe { std::slice::from_raw_parts_mut(pieces.cast::<[u64; 2]>(), count as usize) };
+    #[cfg(windows)]
+    {
+        let (Some(mapped), Some(spaces)) = (mapped(), spaces()) else {
+            return 0;
+        };
+        let (mut gone, mut went) = (Vec::new(), 0);
+        for [at, away] in pieces {
+            let mut taken = false;
+            spaces.piece_away(*at, *away, &mut || {
+                if let Ok(piece) = mapped.memory.give_back(*at, dsx_memory::VIEW) {
+                    gone.extend(piece);
+                    taken = true;
+                }
+            });
+            if taken {
+                *away = 0;
+                went += 1;
+            }
+        }
+        // The processes that have one of those pieces let go of it too, once for all of them.
+        if !gone.is_empty() {
+            spaces.pieces_gone(&gone);
+        }
+        went
+    }
+    // Other hosts set nothing aside for a page that nothing is in.
+    #[cfg(not(windows))]
+    {
+        let _ = pieces;
+        0
+    }
+}
+}
+
+kernel_abi! {
 /// The kernel's `length` bytes from byte `at`, whole pieces, are not the kernel's memory any
 /// more: who holds those pieces still keeps what is in them, and the kernel gets new pieces there
 /// when it touches them again.
@@ -3583,6 +3642,11 @@ pub(crate) fn stands_still(processor: usize, word: u64, interrupts: u64, time: D
             time.as_secs(),
             wait.says()
         );
+        // After the line, which is there whatever comes of this.
+        let known = spaces().map_or_else(String::new, |spaces| spaces.silent(process));
+        if !known.is_empty() {
+            eprintln!("hosted: of the host process {process}: {known}");
+        }
     }
 }
 

@@ -7,7 +7,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Instant;
@@ -240,7 +240,7 @@ fn app_windows(host_api: &Path) -> Result<AppWindows, String> {
 /// through opens the task's window again.
 fn serve_requests(
     host_api: PathBuf,
-    requests: Receiver<TaskRequest>,
+    requests: dsa_host_core::queue::Receiver<TaskRequest>,
     events: Sender<Wake>,
     drawn: DrawnFrames,
 ) {
@@ -248,10 +248,10 @@ fn serve_requests(
         .name("dsa-wm-requests".into())
         .spawn(move || {
             let mut client: Option<HostApiClient> = None;
-            let mut queue = ResizeQueue::new(drawn);
-            // Sizes held for a frame are looked at again every few milliseconds; with none
-            // held, the next request is waited for.
-            while let Some(incoming) = next_batch(&requests, queue.waiting()) {
+            // The frame a held size waits for wakes this thread; with none held, the next
+            // request is waited for.
+            let mut queue = ResizeQueue::new(drawn).woken_through(&requests);
+            while let Some(incoming) = next_batch(&requests, queue.patience_left(Instant::now())) {
                 for request in queue.step(incoming, Instant::now()) {
                     let result = send_request(&mut client, &request, || connect(&host_api));
                     if let Err(why) = result {
@@ -394,7 +394,7 @@ fn serve(places: Places, stop: Stop) -> Result<(), String> {
         Arc::clone(&covers),
         stop.clone(),
     )?;
-    let (requests, to_send) = channel();
+    let (requests, to_send) = dsa_host_core::queue::channel();
     serve_requests(
         places.host_api.clone(),
         to_send,

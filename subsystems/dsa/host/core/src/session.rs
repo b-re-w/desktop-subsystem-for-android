@@ -52,6 +52,13 @@
 //!   for its size and free space each time a program asks for `/data`'s; when the volume changed
 //!   by enough to matter (see [`crate::host_volume`]), the agent has Android look at them at
 //!   once, or when the guest thaws. Nothing looks at the volume on a timer.
+//! - Each time the guest's screen goes off because no window is shown, also once it has started
+//!   with none, the session has the launcher let go of what is not used, such as the files' pages
+//!   that the guest's processes only read ([`GuestLauncher::let_go_of_unused`]). It does so again
+//!   each time the guest is done with work that it woke for while it dozes with no window shown:
+//!   when an alarm's or a push's last wake lock goes, and when a maintenance window ends. The
+//!   processes that did the work read their files again, and nothing else would take those back
+//!   before the next window is closed.
 //! - When the host is about to sleep ([`Session::host_sleeping`]), the guest's screen goes off
 //!   and its daemon puts its pending data on disk and says so. When the host wakes
 //!   ([`Session::host_woke`]), the guest's clock is set to the host's, and its screen comes back
@@ -605,6 +612,15 @@ pub trait GuestLauncher: Send + 'static {
     /// word and wakes for nothing else. On a host whose system says nothing of it, Android finds
     /// a change at its own look, once a minute.
     fn watch_disk_volume(&mut self, changed: crate::host_volume::VolumeChanged);
+
+    /// The guest's screen went off as no window is shown: what it started with, or its last
+    /// window, is over. Or it has dozed since then, and what it woke for is done. A launcher whose
+    /// guest's processes hold pages of files that they only read, as the host counts them, has
+    /// them let go of those now, and what runs the guest gives back what it keeps for what ended.
+    /// It returns before they did.
+    /// The session calls it once for each time the screen goes off so, and once for each wake
+    /// and each maintenance window that ends while the guest dozes.
+    fn let_go_of_unused(&mut self);
 }
 
 /// Checks a new control channel connection before the session trusts it.
@@ -6066,6 +6082,10 @@ impl Worker {
                 Act::State(state) => self.shared.set(state, reason.take()),
                 Act::Screen(on) => {
                     self.send_body(Body::ScreenState(control::ScreenState { on }));
+                    // While the host sleeps, a window that is shown goes on where it was.
+                    if !on && !self.lifecycle.shown() && !self.lifecycle.host_asleep() {
+                        self.launcher.let_go_of_unused();
+                    }
                 }
             }
         }
@@ -7970,8 +7990,23 @@ impl Worker {
     /// windows while it dozes; the session stays `Dozing` through them, and leaves it only
     /// when the screen comes on.
     fn guest_idle(&mut self, idle: bool) {
+        // It dozed before this, so it goes back into deep idle from a maintenance window.
+        let window_ended =
+            idle && self.state() == SessionState::Dozing && !self.lifecycle.deep_idle();
         self.lifecycle.guest_idle(idle, Instant::now());
         self.apply_acts();
+        if window_ended {
+            self.done_in_doze();
+        }
+    }
+
+    /// The guest woke while it dozes, and what it woke for is done. What the processes read for it
+    /// goes as it did when the screen went off, unless a window is shown meanwhile or was when the
+    /// host went to sleep: its app goes on where it was.
+    fn done_in_doze(&mut self) {
+        if self.state() == SessionState::Dozing && !self.lifecycle.shown() {
+            self.launcher.let_go_of_unused();
+        }
     }
 
     /// The guest says how far it has got. An agent that comes takes the screen to be on and
@@ -9085,6 +9120,7 @@ impl Worker {
                     .memory_moment(crate::power::MemoryMoment::GuestMemoryReport);
             }
             Some(Body::DeviceIdle(idle)) => self.guest_idle(idle.idle),
+            Some(Body::DozeWakeEnded(_)) => self.done_in_doze(),
             Some(Body::GuestSleepReady(_)) => self.guest_sleep_ready(),
             Some(Body::OpenLink(link)) => self.guest_link(link.url),
             Some(Body::FileProgress(progress)) => self.shared.file_progress(progress),

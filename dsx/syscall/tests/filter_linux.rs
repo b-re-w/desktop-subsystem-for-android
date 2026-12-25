@@ -13,18 +13,20 @@ use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
 
-/// Where the descriptors of the process's own begin here, and one of the guest's.
-const OWN_FROM: u64 = 512;
-const GUESTS: u64 = 100;
+/// The first descriptor that a call may name here, one of the process's own below it, and one of the
+/// guest's.
+const NAMED_FROM: u32 = 200;
+const OWN: u64 = 100;
+const GUESTS: u64 = 512;
 
 /// The filter every guest thread begins with.
 fn guest_filter() -> Vec<Instruction> {
     let processor = Processor::this().expect("the processor the test runs on");
-    filter(&List::first(), processor, OWN_FROM).unwrap()
+    filter(&List::first(), processor, NAMED_FROM).unwrap()
 }
 
 /// How a process ended that took the filter and then made `call` and nothing else. `file` is at
-/// [`GUESTS`] and at [`OWN_FROM`] there.
+/// [`GUESTS`] and at [`OWN`] there.
 #[derive(Debug, PartialEq, Eq)]
 enum Ended {
     /// It ended itself after the call, which returned this.
@@ -44,7 +46,7 @@ fn makes(file: &File, (number, arguments): (i64, [u64; 6])) -> Ended {
         assert!(child >= 0);
         if child == 0 {
             let of_the_guest = libc::dup2(file.as_raw_fd(), GUESTS as i32);
-            let own = libc::dup2(file.as_raw_fd(), OWN_FROM as i32);
+            let own = libc::dup2(file.as_raw_fd(), OWN as i32);
             if of_the_guest < 0 || own < 0 {
                 libc::_exit(100);
             }
@@ -106,7 +108,7 @@ fn fr52_the_host_does_not_carry_out_a_call_on_a_descriptor_of_the_processs_own()
         (libc::SYS_pwrite64, arguments)
     };
     let len = || file.metadata().unwrap().len();
-    let (number, own) = write(OWN_FROM);
+    let (number, own) = write(OWN);
     for arguments in [own, marked(true, own), marked(false, own)] {
         assert_eq!(makes(&file, (number, arguments)), Ended::Refused);
         assert_eq!(len(), 0, "the host wrote to the process's own file");

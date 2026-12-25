@@ -10,8 +10,8 @@
 //! - what the guest's code calls and the host's kernel carries out at once, with none of the
 //!   program's memory ([`Route::Host`]);
 //! - with a mark in the upper half of an argument that the host's kernel does not look at
-//!   ([`marked`]), what the handler of SIGSYS makes: the calls of the list, on a descriptor below
-//!   the process's own alone, the requests of graphics devices ([`GRAPHICS`]), and the few calls
+//!   ([`marked`]), what the handler of SIGSYS makes: the calls of the list, on no descriptor that the
+//!   process has for itself, the requests of graphics devices ([`GRAPHICS`]), and the few calls
 //!   that a handler needs to wait, to come back and to end ([`own_calls`]).
 //!
 //! Everything else raises SIGSYS, whatever its arguments are.
@@ -122,11 +122,6 @@ const MARKED_DESCRIPTOR: usize = 0;
 /// The argument that any other call is marked in. None of the calls here has a sixth but futex(),
 /// whose own is 32 bits.
 const MARKED_LAST: usize = 5;
-
-/// How many descriptor numbers right below the process's own are the kernel's to use: the guest
-/// has none there, and calls that the kernel has a thread make may name them ([`filter`]). The last
-/// of them is the bell ([`crate::Channel::rings`]).
-pub const LENT: u64 = 64;
 
 /// `arguments` as the handler of SIGSYS makes the call `number` with them, on a descriptor
 /// (`by_descriptor`) or not.
@@ -552,21 +547,20 @@ pub struct Filters {
 }
 
 /// As [`filter`], in two parts.
-pub fn filters(list: &List, processor: Processor, own_from: u64) -> Result<Filters> {
+pub fn filters(list: &List, processor: Processor, named_from: u32) -> Result<Filters> {
     Ok(Filters {
-        maker: part(list, processor, own_from, Part::Maker)?,
-        thread: part(list, processor, own_from, Part::Thread)?,
+        maker: part(list, processor, named_from, Part::Maker)?,
+        thread: part(list, processor, named_from, Part::Thread)?,
     })
 }
 
-/// The first filter of every thread of a guest process on `processor`, whose own descriptors begin
-/// at `own_from`. See the module.
-pub fn filter(list: &List, processor: Processor, own_from: u64) -> Result<Vec<Instruction>> {
-    part(list, processor, own_from, Part::Whole)
+/// The first filter of every thread of a guest process on `processor`. No call that it lets run names
+/// a descriptor below `named_from`, where those are that the process has for itself. See the module.
+pub fn filter(list: &List, processor: Processor, named_from: u32) -> Result<Vec<Instruction>> {
+    part(list, processor, named_from, Part::Whole)
 }
 
-fn part(list: &List, processor: Processor, own_from: u64, of: Part) -> Result<Vec<Instruction>> {
-    let own_from = u32::try_from(own_from).map_err(Error::other)?;
+fn part(list: &List, processor: Processor, named_from: u32, of: Part) -> Result<Vec<Instruction>> {
     let mut writer = Writer::default();
     // The maker's part refuses the calls of another kind, whatever a thread's own says of them.
     let kinds = of != Part::Thread;
@@ -632,7 +626,7 @@ fn part(list: &List, processor: Processor, own_from: u64, of: Part) -> Result<Ve
     }
     for (body, label) in &bodies {
         writer.here(*label);
-        body.put(&mut writer, processor, own_from);
+        body.put(&mut writer, processor, named_from);
     }
     writer.finish()
 }
@@ -733,7 +727,7 @@ impl<'a> Body<'a> {
     }
 
     /// Writes it. Every way through it ends in a return.
-    fn put(&self, writer: &mut Writer, processor: Processor, own_from: u32) {
+    fn put(&self, writer: &mut Writer, processor: Processor, named_from: u32) {
         let (ours, theirs) = (writer.label(), writer.label());
         match self {
             Body::Descriptor { graphics, when } => {
@@ -741,10 +735,10 @@ impl<'a> Body<'a> {
                 // can read: a call of the guest's code goes there.
                 is_marked(writer, MARKED_DESCRIPTOR, ours, theirs);
                 writer.here(ours);
-                let guests = writer.label();
+                let may_name = writer.label();
                 writer.load(argument_low(MARKED_DESCRIPTOR));
-                writer.jump(bpf::JGE, own_from, theirs, guests);
-                writer.here(guests);
+                writer.jump(bpf::JGE, named_from, may_name, theirs);
+                writer.here(may_name);
                 if *graphics {
                     allow_graphics(writer, theirs);
                 } else if when.is_empty() {
@@ -1245,11 +1239,14 @@ mod tests {
     /// Pages of the host's in a guest process, where its handler is, and an address of the guest's.
     const HOST: std::ops::Range<u64> = 0x7f12_3456_7000..0x7f12_3466_7000;
     const GUEST: u64 = 0x1000_0000;
-    const OWN_FROM: u64 = super::super::DESCRIPTORS;
+    /// The first descriptor that a call may name.
+    const NAMED_FROM: u32 = 16;
+    /// One of the guest's.
+    const THEIRS: u64 = super::super::DESCRIPTORS + 5;
     const BOTH: [Processor; 2] = [Processor::X86_64, Processor::Arm64];
 
     fn first(processor: Processor) -> Vec<Instruction> {
-        filter(&List::first(), processor, OWN_FROM).unwrap()
+        filter(&List::first(), processor, NAMED_FROM).unwrap()
     }
 
     /// Whether a filter's `answer` raises SIGSYS, whatever it says with it.
@@ -1280,7 +1277,7 @@ mod tests {
         numbers
     }
 
-    /// Arguments that calls differ by: none, a descriptor of the guest's, small numbers, and each
+    /// Arguments that calls differ by: none, small numbers, a descriptor of the guest's, and each
     /// with something in the upper half of the argument, which the calls that take a whole number
     /// do not look at, the mark among it.
     fn arguments() -> Vec<[u64; 6]> {
@@ -1295,6 +1292,8 @@ mod tests {
             1 << 32 | 3,
             MARKED,
             MARKED | 3,
+            THEIRS,
+            MARKED | THEIRS,
             u64::MAX,
         ] {
             for second in [
@@ -1420,7 +1419,7 @@ mod tests {
     }
 
     fn parts(processor: Processor) -> Filters {
-        filters(&List::first(), processor, OWN_FROM).unwrap()
+        filters(&List::first(), processor, NAMED_FROM).unwrap()
     }
 
     /// The host's kernel runs a thread's own filter first, then the one it began with, and goes by the
@@ -1429,7 +1428,8 @@ mod tests {
     fn fr49_the_two_parts_of_a_guest_threads_filter_answer_as_the_whole() {
         for processor in BOTH {
             let (whole, Filters { maker, thread }) = (first(processor), parts(processor));
-            let own = [OWN_FROM - 1, OWN_FROM, MARKED | OWN_FROM].map(|fd| [fd, 0, 0, 0, 0, 0]);
+            let named_from = u64::from(NAMED_FROM);
+            let own = [named_from - 1, named_from].map(|fd| [MARKED | fd, 0, 0, 0, 0, 0]);
             let every: Vec<_> = arguments().into_iter().chain(own).collect();
             for number in (0..600).chain([X32, X32 | 1, X32 | 9, u32::MAX]) {
                 for arguments in &every {
@@ -1462,7 +1462,7 @@ mod tests {
                     .any(|arguments| !trapped(run_with(&maker, processor, number, arguments)));
                 assert_eq!(runs, fixed.contains(&number), "{processor:?}: {number}");
             }
-            let unmarked = [OWN_FROM, 0, 0, 0, 0, 0];
+            let unmarked = [3, 0, 0, 0, 0, 0];
             for number in makers {
                 assert!(!trapped(run_with(&maker, processor, number, &unmarked)));
             }
@@ -1515,7 +1515,8 @@ mod tests {
                     let arguments = [descriptor, second, 0, 0, 0, 0];
                     run_with(&program, processor, number, &arguments)
                 };
-                for own in [OWN_FROM, OWN_FROM + 7, u64::from(u32::MAX)] {
+                let named_from = u64::from(NAMED_FROM);
+                for own in 0..named_from {
                     // The host's kernel looks at the lower half of a descriptor alone.
                     for upper in [0, 1 << 32, MARKED, u64::from(u32::MAX) << 32] {
                         assert!(
@@ -1525,8 +1526,9 @@ mod tests {
                         );
                     }
                 }
-                // The guest's own go to the handler, and what that found passed runs.
-                for theirs in [0, 3, OWN_FROM - 1] {
+                // The guest's go to the handler, and what that found passed runs, as what the kernel
+                // has a thread make does.
+                for theirs in [named_from, THEIRS, 2 * THEIRS] {
                     assert!(trapped(answer(theirs)), "{}", entry.name);
                     assert!(!trapped(answer(MARKED | theirs)), "{}", entry.name);
                 }
@@ -1546,7 +1548,7 @@ mod tests {
                 let arguments = [descriptor, request, 0, 0, 0, 0];
                 !trapped(run_with(&program, processor, ioctl, &arguments))
             };
-            let theirs = MARKED | 5;
+            let theirs = MARKED | THEIRS;
             // PRIME_FD_TO_HANDLE, a driver's own first and last, SYNCOBJ_CREATE and _WAIT.
             for drm in [
                 0xc00c_642e_u64,
@@ -1556,11 +1558,8 @@ mod tests {
                 0xc028_64c3,
             ] {
                 assert!(runs(theirs, drm), "{drm:#x}");
-                assert!(
-                    !runs(MARKED | OWN_FROM, drm),
-                    "{drm:#x} on the process's own"
-                );
-                assert!(!runs(5, drm), "{drm:#x} that nobody looked at");
+                assert!(!runs(MARKED | 5, drm), "{drm:#x} on the process's own");
+                assert!(!runs(THEIRS, drm), "{drm:#x} that nobody looked at");
             }
             for graphics in GRAPHICS {
                 assert!(runs(theirs, u64::from(graphics)), "{graphics:#x}");
@@ -1691,7 +1690,7 @@ mod tests {
                 .chain(GRAPHICS.map(u64::from))
                 .flat_map(|request| [request, request | 1 << 32])
             {
-                let ours = marked(true, [5, request, 0x1000, 0, 0, 0]);
+                let ours = marked(true, [THEIRS, request, 0x1000, 0, 0, 0]);
                 assert_eq!(
                     trapped(run_with(&program, processor, ioctl, &ours)),
                     refused_request(request).is_some(),

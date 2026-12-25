@@ -91,7 +91,8 @@ windows = { version = "0.62", features = [
     "Networking_Connectivity",
     "Networking_Sockets",
     "Storage",
-    # Whether this program may know the Wi-Fi's access point, which is the user's location.
+    # Whether this program may know the Wi-Fi's access point, which is the user's location, and
+    # a change of whether it may use the cameras.
     "Security_Authorization_AppCapabilityAccess",
     "Storage_Streams",
     "Win32_Foundation",
