@@ -805,4 +805,31 @@ mod tests {
         assert_eq!(&last[16..20], &[0xFF, 0xFF, 1, 0]);
         assert_eq!(&last[36..], &[1, 2, 3, 0]);
     }
+
+    #[test]
+    fn fr37_a_bitmap_made_for_an_icon_is_known_again_and_nothing_else_is() {
+        for side in [1, 2, 33, 256] {
+            let pixels = vec![0x7F; (side * side * 4) as usize];
+            let made = dib_icon(&pixels, side).unwrap();
+            let known = dib_image(&made.data).unwrap();
+            let of = |image: &IconImage| (image.width, image.height, image.bit_count);
+            assert_eq!(of(&known), of(&made), "{side}");
+            assert_eq!(known.data, made.data);
+            assert!(dib_image(&made.data[..made.data.len() - 1]).is_none());
+            assert!(dib_image(&[&made.data[..], &[0]].concat()).is_none());
+            // Each word of the header that says another size or other colours.
+            for at in [0, 4, 8, 12, 14, 16] {
+                let mut other = made.data.clone();
+                other[at] ^= 1;
+                assert!(dib_image(&other).is_none(), "{side}: byte {at}");
+            }
+        }
+        assert!(dib_image(b"").is_none());
+        assert!(dib_image(b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR").is_none());
+        // A side whose length would not be a number.
+        let mut huge = vec![0; 64];
+        huge[0] = 40;
+        huge[4..8].fill(0xFF);
+        assert!(dib_image(&huge).is_none());
+    }
 }
