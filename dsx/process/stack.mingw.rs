@@ -3,7 +3,6 @@
 //! Windows gives a stack a page once it is touched, and never takes one back while the thread
 //! lives. What a thread needed once, to begin or to make a partition, stays for as long as it
 //! waits, and most threads of a guest wait for good.
-
 //!
 //! The thread does not take them back itself. The host's calls would run on the stack they take
 //! pages from, and how deep they go there is Windows's own matter and differs between its versions:
@@ -12,7 +11,7 @@
 //! thread was in, and nothing is put on its stack until it goes on.
 
 use std::os::windows::io::{AsRawHandle, BorrowedHandle, OwnedHandle};
-use windows_sys::Win32::Foundation::HANDLE;
+use windows_sys::Win32::Foundation::{GetLastError, HANDLE};
 use windows_sys::Win32::System::Diagnostics::Debug::{GetThreadContext, CONTEXT};
 use windows_sys::Win32::System::Memory::{
     DiscardVirtualMemory, VirtualQuery, MEMORY_BASIC_INFORMATION, MEM_COMMIT, PAGE_READWRITE,
@@ -41,67 +40,83 @@ struct Context(CONTEXT);
 /// in less than a microsecond. Another thread is made for it, which ends before this returns. When
 /// something of it fails the stack stays as it is, which only takes memory.
 pub fn give_back() {
+    let _ = try_give_back();
+}
+
+/// [`give_back`], which says how many bytes the host took, or the number of its error.
+pub(super) fn try_give_back() -> Result<usize, u32> {
     let mut low = 0;
     let mut high = 0;
     // SAFETY: the call writes the two numbers.
     unsafe { GetCurrentThreadStackLimits(&mut low, &mut high) };
     // SAFETY: the handle stands for the calling thread, for as long as this runs.
     let me = unsafe { BorrowedHandle::borrow_raw(GetCurrentThread() as _) };
-    let Ok(me) = me.try_clone_to_owned() else {
-        return;
-    };
+    let number = |error: std::io::Error| error.raw_os_error().unwrap_or(0) as u32;
+    let me = me.try_clone_to_owned().map_err(number)?;
     std::thread::scope(|scope| {
         let other = std::thread::Builder::new().stack_size(OTHERS_STACK);
-        // The end of the scope waits for it.
-        let _ = other.spawn_scoped(scope, || take_back(&me, low));
-    });
+        let other = other.spawn_scoped(scope, || take_back(&me, low));
+        // Nothing in it panics.
+        other.map_err(number)?.join().unwrap_or(Err(0))
+    })
 }
 
 /// Takes back the pages that `thread`, whose stack begins at `low`, has no use for. It is another
 /// thread than this one, and is stopped meanwhile. It may have been stopped while it held a lock or
 /// the heap, so nothing here takes one or allocates.
-fn take_back(thread: &OwnedHandle, low: usize) {
+fn take_back(thread: &OwnedHandle, low: usize) -> Result<usize, u32> {
     let thread: HANDLE = thread.as_raw_handle().cast();
     // SAFETY: zeros are a value of the registers.
     let mut context: Context = Context(unsafe { std::mem::zeroed() });
     context.0.ContextFlags = WANTED;
     // SAFETY: the handle has every right to its thread, which waits for this one.
     if unsafe { SuspendThread(thread) } == u32::MAX {
-        return;
+        // SAFETY: reads this thread's own word.
+        return Err(unsafe { GetLastError() });
     }
     // SAFETY: the registers are aligned as the call needs. It waits until the thread has stopped.
-    if unsafe { GetThreadContext(thread, &mut context.0) } != 0 {
+    let took = if unsafe { GetThreadContext(thread, &mut context.0) } != 0 {
         // SAFETY: the thread stands at that stack pointer until it is resumed below, and so
         // nothing uses what is under it.
-        unsafe { discard(low, (pointer(&context.0) - BELOW) & !(PAGE - 1)) };
-    }
+        unsafe { discard(low, (pointer(&context.0) - BELOW) & !(PAGE - 1)) }
+    } else {
+        // SAFETY: as above.
+        Err(unsafe { GetLastError() })
+    };
     // SAFETY: the suspension above is undone.
     unsafe { ResumeThread(thread) };
+    took
 }
 
-/// Discards the pages from `low` to `end` that a stack had touched.
+/// Discards the pages from `low` to `end` that a stack had touched, and says how many bytes those are.
 ///
 /// # Safety
 ///
 /// They are pages of a stack, and nothing uses them until this returns.
-unsafe fn discard(low: usize, end: usize) {
+unsafe fn discard(low: usize, end: usize) -> Result<usize, u32> {
     let mut there = MEMORY_BASIC_INFORMATION::default();
-    let mut at = low;
+    let (mut at, mut took) = (low, 0);
     while at < end {
         // SAFETY: the call writes the structure, whose size it is told.
         let told = unsafe { VirtualQuery(at as _, &mut there, size_of_val(&there)) };
         if told == 0 || there.RegionSize == 0 {
-            return;
+            // SAFETY: reads this thread's own word.
+            return Err(unsafe { GetLastError() });
         }
         let next = at + there.RegionSize;
         // Below the pages that were used are those that never were, and the one that tells the
         // host that the stack grows.
         if there.State == MEM_COMMIT && there.Protect == PAGE_READWRITE {
+            let length = next.min(end) - at;
             // SAFETY: the caller's contract.
-            unsafe { DiscardVirtualMemory(at as _, next.min(end) - at) };
+            match unsafe { DiscardVirtualMemory(at as _, length) } {
+                0 => took += length,
+                error => return Err(error),
+            }
         }
         at = next;
     }
+    Ok(took)
 }
 
 /// The registers that [`take_back`] reads: those with the stack pointer among them.
