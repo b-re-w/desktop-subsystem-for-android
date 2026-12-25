@@ -32,6 +32,9 @@ fn fr1_programs_running_from_the_program_folder_are_ended_before_an_upgrade() {
 fn fr1_each_apps_window_program_is_ended_in_every_users_profile() {
     let program = Path::new(r"C:\Program Files\DSA");
     for image in [
+        r"C:\Program Files\DSA\apps\S-1-5-21-1\com.example.notes\Notes.exe",
+        r"C:\Program Files\DSA\apps\S-1-5-21-1\com.example.notes\process\Notes.exe",
+        // Those of releases up to 1.x.
         r"C:\Users\ada\AppData\Local\DSA\apps\com.example.notes\Notes.exe",
         r"D:\Profiles\bob\Local\DSA\apps\org.example\Example.exe",
     ] {

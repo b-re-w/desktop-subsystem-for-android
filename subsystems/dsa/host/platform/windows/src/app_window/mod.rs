@@ -1,7 +1,7 @@
 //! The app window host: the program that owns an Android app's task windows.
 //!
 //! Each app runs its own copy of this program, named and drawn as the app (see
-//! [`crate::app_exe`]), so Task Manager and the taskbar show the app as itself. It connects to
+//! [`crate::app_programs`]), so Task Manager and the taskbar show the app as itself. It connects to
 //! the window manager in the same session, says which app it shows, opens the windows the
 //! window manager asks for ([`window`]), and shows the frames the window manager tells it of.
 //! It makes no Direct3D device and no DXGI factory, which would cost each app process tens of
@@ -87,14 +87,17 @@ pub const DSA_APP_WINDOW_LOOKS: dsx_window::app_window::AppWindowLooks =
         icons: DSA_PROGRAM_ICONS,
     };
 
-/// Which app a window host shows: the one `--package` names, else the package its folder is
-/// named after (`apps\<package>\<Label>.exe`), else the package its file is named after, as
-/// a program of the earlier layout (`apps\<package>.exe`) is. `None` when none names a valid
-/// package.
+/// Which app a window host shows: the one `--package` names, else the one whose program it is,
+/// else, as in the programs of earlier releases, the package its folder is named after
+/// (`apps\<package>\<Label>.exe`) or its file (`apps\<package>.exe`). `None` when none names a
+/// valid package.
 pub fn package_of(program: &std::path::Path, args: &[String]) -> Option<String> {
     use dsa_host_core::compositor::window_hosts::{is_valid_package, package_argument};
     if let Some(named) = package_argument(args) {
         return named;
+    }
+    if let Some((package, _)) = crate::app_programs::app_of(program) {
+        return Some(package);
     }
     let folder = program
         .parent()

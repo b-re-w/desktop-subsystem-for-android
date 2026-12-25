@@ -301,12 +301,13 @@ impl Committed {
     }
 }
 
-/// Brings the jump list of every app in `apps` in step, each with the window program the Start
-/// menu made for it in `apps_dir`, and deletes those of apps that are gone. An app whose program
+/// Brings the jump list of every app in `apps` in step, each with its window program in
+/// `programs_dir` and its shortcuts' icons in `apps_dir`, and deletes those of apps that are gone. An app whose program
 /// is not made yet keeps its list until the next sync. Returns what went wrong, one sentence
 /// each.
 pub fn sync_apps(
     apps: &[dsa_host_core::tasks::AppInfo],
+    programs_dir: &Path,
     apps_dir: &Path,
     texts: &Texts,
     committed: &mut Committed,
@@ -318,7 +319,7 @@ pub fn sync_apps(
         if !dsa_host_core::compositor::window_hosts::is_valid_package(&app.package_name) {
             continue;
         }
-        match crate::desktop_shortcuts::entry_in(apps_dir, &app.package_name, &app.label) {
+        match crate::desktop_shortcuts::entry_in(programs_dir, &app.package_name, &app.label) {
             Ok(entry) => {
                 let app_dir = apps_dir.join(&app.package_name);
                 let list = jump_list(&entry, &app.shortcuts, &app_dir, texts);

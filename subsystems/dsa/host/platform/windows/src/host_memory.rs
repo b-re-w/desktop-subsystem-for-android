@@ -2,12 +2,14 @@
 //! and the user's window processes, as Task Manager counts them.
 //!
 //! - The guest: Android's kernel (`dsa-kernel.exe`) and each of its processes
-//!   (`dsa-process.exe`) are programs of this host, run as the user whose Android it is. They
-//!   hold the guest's memory as their own.
+//!   (`dsa-process.exe`, an app's under the app's own name) are programs of this host, run as the
+//!   user whose Android it is. They hold the guest's memory as their own.
 //! - The window manager (`dsa-wm.exe`), the graphics renderer it starts (`dsa-gfx.exe`, which
-//!   holds the guest's GPU resources) and the app window hosts (`dsa-app-window.exe`, and each
-//!   app's own copy under `%LOCALAPPDATA%\DSA\apps\`) run in the user's session, under the
-//!   user's own account, and so does the settings app (`DsaSettings.exe`) while it is open.
+//!   holds the guest's GPU resources) and the app window hosts (`dsa-app-window.exe`, an app's
+//!   under the app's own name) run in the user's session, under the user's own account, and so
+//!   does the settings app (`DsaSettings.exe`) while it is open.
+//! - Both programs of an app are in its folder of DSA's ([`crate::app_programs`]), and that place
+//!   tells them apart, as their names are the app's.
 //! - The service (`dsa-hostd.exe`) runs once for the machine, as SYSTEM, and is listed for
 //!   every user.
 //!
@@ -31,7 +33,7 @@ use crate::host_config::{GUEST_PROGRAM, KERNEL_PROGRAM};
 pub const WINDOW_MANAGER_EXE: &str = "dsa-wm.exe";
 /// The graphics renderer's program file, which the window manager starts.
 pub const RENDERER_EXE: &str = "dsa-gfx.exe";
-/// The app window host as installed; each app runs a copy of it named after the app.
+/// The app window host as installed; each app runs it under the app's own name.
 pub const APP_WINDOW_EXE: &str = "dsa-app-window.exe";
 /// The settings app's program file.
 pub const SETTINGS_EXE: &str = "DsaSettings.exe";
@@ -83,13 +85,20 @@ pub fn role_of(process: &ProcessInfo, user_sid: &str) -> Option<HostRole> {
     if name.eq_ignore_ascii_case(SETTINGS_EXE) {
         return Some(HostRole::Settings);
     }
-    let in_apps_folder = process
-        .image
-        .to_ascii_lowercase()
-        .replace('/', "\\")
-        .contains("\\dsa\\apps\\");
-    let app_window = name.eq_ignore_ascii_case(APP_WINDOW_EXE) || in_apps_folder;
-    app_window.then_some(HostRole::AppWindow)
+    if name.eq_ignore_ascii_case(APP_WINDOW_EXE) {
+        return Some(HostRole::AppWindow);
+    }
+    // `apps\<user>\<package>\<App>.exe`, or `...\process\<App>.exe`.
+    let mut above = process.image.rsplit(['\\', '/']).skip(1).peekable();
+    let is = |part: Option<&str>, name: &str| part.is_some_and(|it| it.eq_ignore_ascii_case(name));
+    let process =
+        above.next_if(|part| part.eq_ignore_ascii_case(crate::installer_actions::PROCESS_FOLDER));
+    let role = match process {
+        Some(_) => HostRole::GuestProcess,
+        None => HostRole::AppWindow,
+    };
+    let apps = crate::installer_actions::APP_PROGRAMS_FOLDER;
+    (is(above.nth(1), user_sid) && is(above.next(), apps)).then_some(role)
 }
 
 /// The processes of the user's Android among `processes`: the guest's first (its kernel and its
