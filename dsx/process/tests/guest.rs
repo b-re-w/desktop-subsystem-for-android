@@ -853,8 +853,9 @@ fn fr48_the_thread_that_brings_another_program_has_nothing_of_the_first_left() {
     channel.reply(Reply::SetFrame(entry()));
     assert_eq!(number_and_first(channel.next()).0, GETPID);
     assert!(has() != new);
-    // A breakpoint at the code's first instruction: DR0 has it, and DR7 turns it on.
-    channel.reply(Reply::SetDebug([CODE_AT, 0, 0, 0, 0x401]));
+    // A breakpoint at the code's first instruction: DR0 has it, and DR7 turns it on. The bit of DR7
+    // that is always 1 is no breakpoint's, and a thread takes none that has it.
+    channel.reply(Reply::SetDebug([CODE_AT, 0, 0, 0, 1]));
     assert_eq!(channel.next(), Some(Request::DebugSet { taken: true }));
 
     channel.reply(Reply::Renew {
