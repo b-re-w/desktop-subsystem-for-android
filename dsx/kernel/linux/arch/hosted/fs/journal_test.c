@@ -5,10 +5,16 @@
  * A journal at the start of a disk that is no more than its cache. The pages of the places that a
  * commit wrote go, round the journal's end, and every other stays: those the commit did not write,
  * one that somebody uses, and one that the disk is yet to have.
+ *
+ * nfr1_a_block_of_the_journals_own_is_held_by_nobody_after_its_commit
+ *
+ * The journal gets blocks for itself as a commit does, and is done with them. Every one of them
+ * goes then: none is still on a list of the processor that got it.
  */
 
 #include <linux/anon_inodes.h>
 #include <linux/blkdev.h>
+#include <linux/buffer_head.h>
 #include <linux/err.h>
 #include <linux/file.h>
 #include <linux/fs.h>
@@ -29,6 +35,8 @@
 #define TO	3
 #define USED	10
 #define DIRTY	11
+/* The blocks a commit gets for itself in the second test: fewer than a processor's list has. */
+#define OWN	5
 
 static const struct file_operations no_operations;
 
@@ -91,3 +99,52 @@ out:
 	return 0;
 }
 late_initcall_sync(journal_test);
+
+static int __init journal_own_test(void)
+{
+	journal_t *journal = kzalloc(sizeof(*journal), GFP_KERNEL);
+	transaction_t *transaction = kzalloc(sizeof(*transaction), GFP_KERNEL);
+	struct block_device *disk = kzalloc(sizeof(*disk), GFP_KERNEL);
+	struct request_queue *queue = kzalloc(sizeof(*queue), GFP_KERNEL);
+	struct file *file = anon_inode_create_getfile("[journal]", &no_operations, NULL, O_RDWR,
+						      NULL);
+	struct buffer_head *own[OWN] = {};
+	unsigned long gone = 0, left = 0;
+	int at, got = 0;
+
+	if (!journal || !transaction || !disk || !queue || IS_ERR(file))
+		goto out;
+	file->f_mapping->host->i_blkbits = PAGE_SHIFT;
+	queue->limits.logical_block_size = PAGE_SIZE;
+	disk->bd_mapping = file->f_mapping;
+	disk->bd_queue = queue;
+	rwlock_init(&journal->j_state_lock);
+	journal->j_dev = disk;
+	journal->j_blocksize = PAGE_SIZE;
+	journal->j_first = FIRST;
+	journal->j_last = LAST;
+	journal->j_head = FROM;
+	journal->j_free = LAST - FIRST;
+	transaction->t_journal = journal;
+	atomic_set(&transaction->t_outstanding_credits, OWN);
+	for (at = 0; at < OWN; at++) {
+		own[at] = jbd2_journal_get_descriptor_buffer(transaction, JBD2_DESCRIPTOR_BLOCK);
+		if (own[at])
+			got++;
+	}
+	for (at = 0; at < OWN; at++)
+		brelse(own[at]);
+	gone = hosted_journal_rest(journal, FROM, journal->j_head);
+	left = file->f_mapping->nrpages;
+out:
+	pr_info("hosted_journal_own: %s: %lu of the %d blocks that a journal got went, and %lu stayed\n",
+		got == OWN && gone == OWN && !left ? "PASSED" : "FAILED", gone, got, left);
+	if (!IS_ERR(file))
+		fput(file);
+	kfree(queue);
+	kfree(disk);
+	kfree(transaction);
+	kfree(journal);
+	return 0;
+}
+late_initcall_sync(journal_own_test);

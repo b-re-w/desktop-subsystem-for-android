@@ -180,7 +180,8 @@ endif
 
 # What ext4's journal wrote of its own is let go of as its commit is over, in fs/journal.c.
 ifeq ($(CONFIG_JBD2),y)
-LDFLAGS_vmlinux += --wrap=jbd2_journal_commit_transaction
+LDFLAGS_vmlinux += --wrap=jbd2_journal_commit_transaction \
+		   --wrap=jbd2_journal_get_descriptor_buffer
 endif
 
 # The tables whose size follows the memory are sized for what the kernel uses, in mm/init.c.
