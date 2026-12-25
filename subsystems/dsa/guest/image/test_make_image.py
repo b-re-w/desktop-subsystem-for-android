@@ -10240,6 +10240,7 @@ class FrameworkImageTests(unittest.TestCase):
             payloads, description = make_image.checked_framework(self._framework(root), "16373615", 17, "x86_64")
             self.assertEqual(sorted(payloads), sorted(["SYSTEM/bin/surfaceflinger", "SYSTEM/lib64/libhwui.so",
                                                        "SYSTEM/lib64/libEGL.so", "SYSTEM/bin/servicemanager",
+                                                       "SYSTEM/lib64/libcamera2ndk.so",
                                                        "SYSTEM/lib64/libandroid_runtime.so"]))
             modified = root / "modified.zip"
             make_image.modify(self._source(root), modified, framework=payloads)
@@ -10273,6 +10274,7 @@ class FrameworkImageTests(unittest.TestCase):
             source = self._source(root, names=["SYSTEM/bin/surfaceflinger"])
             with self.assertRaisesRegex(ValueError, "SYSTEM/bin/servicemanager, SYSTEM/lib64/"
                                                     "libEGL.so, SYSTEM/lib64/libandroid_runtime.so, "
+                                                    "SYSTEM/lib64/libcamera2ndk.so, "
                                                     "SYSTEM/lib64/libhwui.so, which the patched"):
                 make_image.modify(source, root / "modified.zip", framework=payloads)
 

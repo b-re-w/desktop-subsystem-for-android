@@ -10,7 +10,11 @@ has init end them when the system server says that the device rests (frameworks/
 nobody holds them, and start one when somebody asks for it.
 
 0040: gatekeeperd is one more, which starts with the screen. The system server lets go of it when
-the device rests (frameworks/base 0040). Whether the patches apply to the pinned source is checked by
+the device rests (frameworks/base 0040).
+
+0041: cameraserver and the camera HAL are two more, which start with the screen, the HAL first. The
+system server lets go of cameraserver when the device rests (frameworks/base 0041), and native
+code waits for it (frameworks/av 0041). Whether the patches apply to the pinned source is checked by
 .github/scripts/framework/check-patches.sh in the framework build; these tests check what they
 change."""
 
@@ -28,6 +32,9 @@ ON_CALL = "services/core/java/com/android/server/DsaOnCallServices.java"
 LOCK = "services/core/java/com/android/server/locksettings/LockSettingsService.java"
 BIOMETRICS = "services/core/java/com/android/server/biometrics/BiometricService.java"
 GATEKEEPER = "keystore/java/android/security/GateKeeper.java"
+CAMERA_PROXY = "services/core/java/com/android/server/camera/CameraServiceProxy.java"
+CAMERA_MANAGER = "core/java/android/hardware/camera2/CameraManager.java"
+CAMERA_NDK = "camera/ndk/impl/ACameraManager.cpp"
 CREDENTIALS = "identity/java/android/security/identity/CredstoreIdentityCredentialStore.java"
 
 
@@ -194,6 +201,46 @@ class GatekeeperTests(unittest.TestCase):
         # Android 17 took the field as it was in one place.
         files = changed(patch("android17", "0040", "frameworks/base"), "-")
         self.assertRegex(files[LOCK], r"(?m)^ +mGateKeeperService,$")
+
+
+class CameraTests(unittest.TestCase):
+    def test_nfr1_cameraserver_starts_with_the_screen_and_its_hal_before_it(self):
+        for android in VERSIONS:
+            source = changed(patch(android, "0041"), "+")[SOURCE]
+            self.assertIn('{"media.camera", "cameraserver", nullptr, true},', source, android)
+            self.assertIn('{"android.hardware.camera.provider.ICameraProvider/internal/0", "vendor.dsa-camera",',
+                          source, android)
+            start = source.index("startOnCallService(held->name);\n            return;")
+            self.assertGreater(start, source.index("other.heldBy != name"), android)
+            self.assertIn("mStartOnceHeldAnswers.erase(holder) > 0", source, android)
+        rc = (HERE.parent / "camera/dsa-camera.rc").read_text()
+        self.assertRegex(rc, r"(?m)^service vendor\.dsa-camera /vendor/bin/hw/dsa-camera$")
+
+    def test_nfr1_the_camera_hal_does_not_end_while_cameraserver_runs(self):
+        for android in VERSIONS:
+            source = changed(patch(android, "0041"), "+")[SOURCE]
+            self.assertIn("onCall.heldBy != nullptr && mNameToService.count(onCall.heldBy) > 0", source, android)
+
+    def test_nfr1_the_system_server_keeps_cameraserver_only_while_a_camera_is_open(self):
+        for android in VERSIONS:
+            files = changed(patch(android, "0041", "frameworks/base"), "+")
+            self.assertIn("DsaOnCallServices.addHolder(this::dsaLetGoOfCameraService);", files[CAMERA_PROXY], android)
+            self.assertIn("if (!mActiveCameraUsage.isEmpty()) return false;", files[CAMERA_PROXY], android)
+            self.assertIn("mDeviceStatus.containsValue(ICameraServiceListener.STATUS_NOT_AVAILABLE)",
+                          files[CAMERA_MANAGER], android)
+            # Whoever gets the service again has the callbacks hear of it.
+            self.assertEqual(files[CAMERA_PROXY].count("mHandler.post(CameraManager::dsaTakeCameraServiceAgain);"),
+                             2, android)
+
+    def test_nfr1_an_app_waits_for_cameraserver_and_the_system_server_does_not(self):
+        for android in VERSIONS:
+            manager = changed(patch(android, "0041", "frameworks/base"), "+")[CAMERA_MANAGER]
+            self.assertRegex(manager, r"ActivityThread\.isSystem\(\)\n"
+                                      r" +\? ServiceManager\.getService\(CAMERA_SERVICE_BINDER_NAME\)\n"
+                                      r" +: ServiceManager\.waitForService\(CAMERA_SERVICE_BINDER_NAME\);", android)
+            native = patch(android, "0041", "frameworks/av")
+            self.assertIn("waitForService(String16(kCameraServiceName))", changed(native, "+")[CAMERA_NDK], android)
+            self.assertIn("checkService(String16(kCameraServiceName))", changed(native, "-")[CAMERA_NDK], android)
 
 
 if __name__ == "__main__":

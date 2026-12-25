@@ -2,8 +2,9 @@
 
 The build makes SurfaceFlinger, libhwui and libEGL with DSA's GPU device loss recovery,
 libandroid_runtime, whose Process.getTotalMemory gives Google Play the computer's memory,
-servicemanager, which sleeps while no service waits for its last client to go, and DSA's KeyMint, whose root key of key blobs comes from the DSA host (the patches in
-patches/<project>/<android>/). The image takes the first five in place of the published build's
+servicemanager, which sleeps while no service waits for its last client to go,
+libcamera2ndk, which waits for cameraserver, and DSA's KeyMint, whose root key of key blobs comes from the DSA host (the patches in
+patches/<project>/<android>/). The image takes the first six in place of the published build's
 own, and installs the KeyMint in place of the build's KeyMint APEX (make-image.py --framework).
 Their neighbours in the image stay the published ones, so each must be built from the exact
 source of the build the image is made from.
@@ -85,6 +86,8 @@ OUTPUTS = {
     "SYSTEM/lib64/libandroid_runtime.so": "system/lib64/libandroid_runtime.so",
     # The list of services, which sleeps while no service waits to hear that its last client went.
     "SYSTEM/bin/servicemanager": "system/bin/servicemanager",
+    # The camera for native code, which waits for cameraserver when it does not run.
+    "SYSTEM/lib64/libcamera2ndk.so": "system/lib64/libcamera2ndk.so",
 }
 
 # DSA's KeyMint: the nonsecure KeyMint service whose TA takes the root key of key blobs from the
@@ -205,6 +208,7 @@ REQUIRED = ["build/make", "build/soong", "build/release", "build/blueprint",
 REQUIRED_FOLDERS = {
     "frameworks/native": ["libs/renderengine", "services/surfaceflinger", "opengl", "libs/binder/rust",
                           "cmds/servicemanager"],
+    "frameworks/av": ["camera"],
     "frameworks/base": ["libs/hwui", "core/jni"],
     "hardware/interfaces": ["security/keymint/aidl", "security/rkp/aidl", "security/secureclock/aidl",
                             "security/sharedsecret/aidl"],
