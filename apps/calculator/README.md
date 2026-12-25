@@ -13,3 +13,6 @@ the card and the large title rules do not apply to it.
 
 `patches/0002-pin-the-generatebp-plugin.patch` asks for version 1.31 of upstream's
 `generatebp` Gradle plugin instead of any version, from the checkout `apps.py` makes of it.
+
+`patches/0003-take-crcalc-from-a-checkout.patch` takes the `crcalc` library from the checkout
+`apps.py` makes of its repository, at a pinned commit instead of the branch `main`.
