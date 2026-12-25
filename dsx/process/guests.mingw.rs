@@ -118,6 +118,8 @@ impl Host for ThisHost {
             heap::committed() >> 10,
             before >> 10
         );
+        #[cfg(feature = "settle-dump")]
+        eprintln!("{}", crate::heap_sites::say());
     }
 
     fn pieces(pool: &Pool) -> Vec<u64> {
@@ -132,6 +134,9 @@ impl Host for ThisHost {
 impl Guests<ThisHost> {
     /// Guest processes that are each a run of `program`.
     pub fn new(program: PathBuf) -> Self {
+        // What the process has for its guest is asked for from here on.
+        #[cfg(feature = "settle-dump")]
+        crate::heap_sites::start();
         Self::with_host(ThisHost {
             program,
             ends: Arc::default(),
