@@ -43,6 +43,7 @@ use std::thread;
 use std::time::{Duration, SystemTime};
 
 use dsa_host_core::boot_signs::BootSigns;
+use dsa_host_core::device_names as device;
 use dsa_host_core::graphics_memory::{data_window, DataWindow};
 use dsa_host_core::host_keys::Secret;
 use dsa_host_core::host_virtualization::HostVirtualization;
@@ -51,7 +52,6 @@ use dsa_host_core::kernel_record::KernelRecord;
 use dsa_host_core::kernel_shares::{KernelShares, KernelSharing};
 use dsa_host_core::session::{GuestExit, GuestLauncher, GuestStall};
 use dsa_host_core::start_failure::{cannot_run_programs, FailureSide};
-use dsa_host_core::vsock_ports::device;
 use dsa_protocol::auth::BootSecret;
 use dsx_memory::host_facts::HostFacts;
 use dsx_process::contain::{Contained, Container, Reachable};

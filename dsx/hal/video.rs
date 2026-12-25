@@ -71,7 +71,8 @@ use crate::video_restore::Restore;
 use crate::video_slots::{PictureSlots, Slot, StreamSlots, SLOTS_PER_STREAM};
 use dsx_transport::accept_wait;
 
-/// The vsock port the guest's codec HAL connects to.
+/// The number the guest's codec HAL is known by,
+/// where one is told that the host serves it.
 pub const VIDEO_PORT: u32 = 5569;
 
 /// How long the host waits for the guest's Hello and its VideoDecoderOpen.

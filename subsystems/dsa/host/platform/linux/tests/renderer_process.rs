@@ -27,11 +27,11 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use dsa_host_core::device_names as device;
 use dsa_host_core::queue::Bell;
 use dsa_host_core::renderer::{
     spawn_supervisor, DeviceWatch, RendererHandler, RendererLink, ADDRESS_VARIABLE,
 };
-use dsa_host_core::vsock_ports::device;
 use dsa_host_linux::compositor::frames::{LatestFrames, Shown};
 use dsa_host_linux::compositor::gfxstream::{FrameSink, GpuImages, Renderer};
 use dsa_host_linux::compositor::wayland::Wake;

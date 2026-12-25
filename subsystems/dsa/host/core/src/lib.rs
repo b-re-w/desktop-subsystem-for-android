@@ -96,10 +96,9 @@
 //!   system's display language picks one (the shared core's).
 //! - [`ui_text`]: the words the host shows itself, kept with the policy they belong to.
 //! - [`vm_leftovers`]: removing what only Android's VM of earlier releases used.
-//! - [`vsock_ports`]: every vsock port of the guest's VM, and whether the service, the user's
-//!   session or the guest listens on it and dials it.
+//! - [`device_names`]: the names the guest finds the programs of the host by.
 //! - [`accept_wait`]: what an accept loop waits for after its listener failed for itself: what
-//!   the listener knows ends the failure (another VM), or one of the connections it handed out
+//!   the listener knows ends the failure, or one of the connections it handed out
 //!   ending, never a timer.
 
 // These moved to the shared core and keep their old paths here until their users name it.
@@ -259,6 +258,7 @@ pub mod crash_record;
 pub mod data_disk;
 pub mod data_reset;
 pub mod device_identity;
+pub mod device_names;
 pub mod diagnostics;
 pub mod direct_mapped;
 pub mod direct_mapped_disk;
@@ -340,7 +340,6 @@ pub mod verified_boot;
 pub mod vhdx;
 pub mod virtualization_fix;
 pub mod vm_leftovers;
-pub mod vsock_ports;
 pub mod widevine;
 pub mod widget_stacks;
 pub mod widget_windows;

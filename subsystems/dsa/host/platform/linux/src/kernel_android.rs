@@ -19,6 +19,7 @@ use dsa_host_core::backup::FileAccess;
 use dsa_host_core::boot_signs::BootWords;
 use dsa_host_core::data_reset::{TemplateDataDisk, UserDataReset};
 use dsa_host_core::device_identity::{BootIdentity, FileDeviceIdentities, ImageBuild};
+use dsa_host_core::device_names as device;
 use dsa_host_core::direct_mapped_disk::worker::DirectMappedImages;
 use dsa_host_core::file_share::ShareHost;
 use dsa_host_core::handshake::ControlHandshake;
@@ -32,7 +33,6 @@ use dsa_host_core::power::PowerHub;
 use dsa_host_core::session::Session;
 use dsa_host_core::update::service::Updates;
 use dsa_host_core::verified_boot::Verifier;
-use dsa_host_core::vsock_ports::device;
 use dsa_host_core::window_manager::WindowManagerKeeper;
 use dsa_host_unix::kernel_link::{place, KernelLinkListener};
 use dsa_host_unix::kernel_process::{

@@ -64,7 +64,8 @@ use dsx_protocol::handshake::{host_accept_open, local_hello};
 use dsx_protocol::{decode, encode};
 use dsx_transport::{Connection, FrameSender, Listener, Stop, TransportError};
 
-/// The vsock port the guest's sensors HAL connects to.
+/// The number the guest's sensors HAL is known by,
+/// where one is told that the host serves it.
 pub const SENSOR_PORT: u32 = 5580;
 
 /// How long the host waits for the guest's Hello.

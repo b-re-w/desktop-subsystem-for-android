@@ -147,10 +147,10 @@ use std::sync::Mutex;
 
 use dsa_transport::Connection;
 
-/// The graphics command stream port (vsock port 5566).
+/// The number of the graphics command streams, which the hosts' own sockets are named by.
 pub const GRAPHICS_COMMAND_PORT: u32 = 5566;
 
-/// The graphics process pipe port (vsock port 5567).
+/// The number of the graphics process pipes.
 pub const GRAPHICS_PROCESS_PIPE_PORT: u32 = 5567;
 
 /// The kind of graphics stream received from the guest.
@@ -163,20 +163,11 @@ pub enum GraphicsStreamKind {
 }
 
 impl GraphicsStreamKind {
-    /// Returns the vsock port corresponding to this stream kind.
+    /// Returns the number of this stream kind.
     pub const fn port(&self) -> u32 {
         match self {
             GraphicsStreamKind::Command => GRAPHICS_COMMAND_PORT,
             GraphicsStreamKind::ProcessPipe => GRAPHICS_PROCESS_PIPE_PORT,
-        }
-    }
-
-    /// Returns the stream kind matching the given vsock port, if known.
-    pub const fn from_port(port: u32) -> Option<GraphicsStreamKind> {
-        match port {
-            GRAPHICS_COMMAND_PORT => Some(GraphicsStreamKind::Command),
-            GRAPHICS_PROCESS_PIPE_PORT => Some(GraphicsStreamKind::ProcessPipe),
-            _ => None,
         }
     }
 }

@@ -11,11 +11,11 @@ use std::os::fd::{AsFd, FromRawFd, OwnedFd, RawFd};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use dsa_host_core::device_names as device;
 use dsa_host_core::memory::HostRole;
 use dsa_host_core::renderer::{
     address_from, follow_device_state, open_renderer, RendererProcessMemory, WindowManagerLink,
 };
-use dsa_host_core::vsock_ports::device;
 use dsa_host_unix::fd_frames::{stream_at, FdConnection, FdSender};
 use dsa_host_unix::kernel_link::place;
 use dsa_host_unix::kernel_process::GRAPHICS_DEVICES;

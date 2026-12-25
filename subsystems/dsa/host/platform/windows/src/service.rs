@@ -32,6 +32,7 @@ use std::time::{Duration, Instant};
 use dsa_host_core::android_api::AndroidService;
 use dsa_host_core::android_settings::AndroidOptionsOf;
 use dsa_host_core::device_identity::{BootIdentity, FileDeviceIdentities, ImageBuild};
+use dsa_host_core::device_names as device;
 use dsa_host_core::diagnostics::HostFile;
 use dsa_host_core::direct_mapped_disk::DirectMappedImages;
 use dsa_host_core::guest_display::{display_or_smallest, with_display_density, with_display_size};
@@ -53,7 +54,6 @@ use dsa_host_core::update::service::{
     UpdatingAndroid,
 };
 use dsa_host_core::update::store::ImageStore;
-use dsa_host_core::vsock_ports::device;
 use dsa_host_core::window_manager::WindowManagerKeeper;
 use dsa_transport::Stop;
 use dsx_files::guest_view::Guests as GuestFiles;

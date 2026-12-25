@@ -25,8 +25,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use dsa_host_core::android_presence::SharedPresence;
+use dsa_host_core::device_names as device;
 use dsa_host_core::renderer::{spawn_supervisor, RendererHandler, ADDRESS_VARIABLE};
-use dsa_host_core::vsock_ports::device;
 use dsa_host_windows::compositor::adapter::{DisplayPresenter, DisplaySink};
 use dsa_host_windows::compositor::current_session;
 use dsa_host_windows::compositor::log::CompositorLogger;

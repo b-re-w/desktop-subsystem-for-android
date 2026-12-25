@@ -8,12 +8,12 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use dsa_host_core::device_names as device;
 use dsa_host_core::print::{PrintDocument, PrintLayout, PrintOutcome, PrintRequest};
 use dsa_host_core::print_follower::{
     follow_print_jobs, PrintConnect, PrintFollowing, PrintJobLink, PrintRun,
 };
 use dsa_host_core::print_link::PrintLinks;
-use dsa_host_core::vsock_ports::device;
 use dsa_transport::{Connector, Stop};
 
 pub use dsx_hal::print::host::*;

@@ -52,7 +52,8 @@ use dsx_protocol::handshake::{host_accept_open, local_hello};
 use dsx_protocol::{decode, decode_bytes, encode, encode_parts, with_borrowed};
 use dsx_transport::{Bytes, Connection, FrameSender, Listener, Stop, TransportError};
 
-/// The vsock port the guest's audio HAL connects to.
+/// The number the guest's audio HAL is known by,
+/// where one is told that the host serves it.
 pub const AUDIO_PORT: u32 = 5568;
 
 /// The one rate the guest sends, in frames per second.

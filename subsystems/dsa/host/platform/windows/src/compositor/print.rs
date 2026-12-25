@@ -73,7 +73,7 @@ fn serve_links(
     use crate::guest_address::{pass_on, GuestAddress};
     use crate::guest_listener::GuestBoundListener;
     use crate::pipe::PipeStream;
-    use dsa_host_core::vsock_ports::device;
+    use dsa_host_core::device_names as device;
     use dsa_transport::accept_wait::accept_until_stopped;
     use dsa_transport::stream::StreamSocket;
     use dsa_transport::TransportError;

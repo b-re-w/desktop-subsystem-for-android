@@ -33,6 +33,7 @@ use dsa_host_core::boot_initrd::{write_boot_initrd, TransientFile};
 use dsa_host_core::boot_signs::{BootSigns, BootWords};
 use dsa_host_core::console_record::{ConsoleFile, ConsoleLog};
 use dsa_host_core::crash_record::Records;
+use dsa_host_core::device_names as device;
 use dsa_host_core::file_share::{ShareHost, Sharing, FOLDERS};
 use dsa_host_core::host_keys::Secret;
 use dsa_host_core::host_virtualization::HostVirtualization;
@@ -41,7 +42,6 @@ use dsa_host_core::kernel_launch::{KernelFolder, KernelLink, KernelOrders, Kerne
 use dsa_host_core::kernel_record::KernelRecord;
 use dsa_host_core::session::{GuestExit, GuestLauncher, GuestStall};
 use dsa_host_core::start_failure::{cannot_run_programs, FailureSide};
-use dsa_host_core::vsock_ports::device;
 use dsa_protocol::auth::BootSecret;
 use dsx_process::contain::{Contained, Container};
 use dsx_process::hypervisor::Unusable;

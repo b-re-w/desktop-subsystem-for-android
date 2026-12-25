@@ -47,7 +47,8 @@ use dsx_protocol::handshake::{host_accept_open, local_hello};
 use dsx_protocol::{decode, encode, encode_parts, with_borrowed};
 use dsx_transport::{Connection, FrameSender, Listener, Stop, TransportError};
 
-/// The vsock port the guest's camera provider HAL connects to.
+/// The number the guest's camera provider HAL is known by,
+/// where one is told that the host serves it.
 pub const CAMERA_PORT: u32 = 5572;
 
 /// How long the host waits for the guest's Hello.

@@ -19,12 +19,12 @@ use std::time::{Duration, Instant};
 use dsa_host_core::accept_wait::accept_until_stopped;
 use dsa_host_core::android_presence::SharedPresence;
 use dsa_host_core::compositor::{GraphicsRenderer, GraphicsStreamKind};
+use dsa_host_core::device_names as device;
 use dsa_host_core::renderer::{
     describe_exit_code, told_kind, Given, GuestStreams, Launched, Pending, RendererChild,
     RendererHandler, RendererLauncher, RendererLink, RendererProcessMemory, TextureBook,
     ADDRESS_VARIABLE, HELLO_TIMEOUT, QUESTION_TIMEOUT, WINDOW_MANAGER_ARGUMENT,
 };
-use dsa_host_core::vsock_ports::device;
 use dsa_protocol::renderer::types::{
     envelope::Body, ForgetDisplay, GuestStream, GuestVm, MemoryReport, MemoryRequest, Start,
     Started, Target,
