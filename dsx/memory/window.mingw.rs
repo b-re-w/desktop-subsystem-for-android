@@ -1,10 +1,15 @@
 //! A window on Windows: a placeholder for the whole range, from which a page is split off and
 //! replaced by a view of that page of its piece of the pool. A view is one page, so that any
 //! page of the pool can follow any other; hiding a page puts its placeholder back.
+//!
+//! The window's own memory is private to this process, which is what costs least. In a window that
+//! lies behind its pool it is in pieces like the pool's instead, each a section: only a section can
+//! be shown in another process, or in a compartment of one.
 
+use crate::pool::{Behind, Section};
 use crate::{Access, PAGE};
 use std::io::{Error, Result};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use windows_sys::Win32::Foundation::{GetLastError, ERROR_INVALID_ADDRESS, HANDLE};
 use windows_sys::Win32::System::Memory::{
     DiscardVirtualMemory, MapViewOfFile3, UnmapViewOfFile2, VirtualAlloc, VirtualAlloc2,
@@ -23,6 +28,8 @@ pub(crate) struct Range {
     shown: Mutex<Shown>,
     // Where the part that is ordinary memory begins, and how long it is, once there is one.
     own: Mutex<Option<(u64, u64)>>,
+    // Where the part is in pieces instead, which the pool before the window knows as well.
+    behind: Option<Arc<Behind>>,
 }
 
 struct Shown {
@@ -61,15 +68,21 @@ impl Range {
         if base.is_null() {
             return Err(Error::last_os_error());
         }
-        Ok(Self {
-            base: base.cast(),
+        Ok(Self::over(base.cast(), len, None))
+    }
+
+    /// The window in the placeholder of `len` bytes at `base`, which is the value's from now on.
+    pub(crate) fn over(base: *mut u8, len: u64, behind: Option<Arc<Behind>>) -> Self {
+        Self {
+            base,
             len: len as usize,
             shown: Mutex::new(Shown {
                 views: vec![0; (len / PAGE).div_ceil(64) as usize],
                 of: vec![0; (len / PAGE) as usize],
             }),
             own: Mutex::new(None),
-        })
+            behind,
+        }
     }
 
     pub(crate) fn base(&self) -> *mut u8 {
@@ -161,8 +174,8 @@ impl Range {
         Ok(())
     }
 
-    /// Turns the placeholder of the `len` bytes from `at` into addresses of ordinary memory, none of
-    /// it committed.
+    /// Turns the placeholder of the `len` bytes from `at` into addresses of ordinary memory, or of
+    /// pieces, none of it committed.
     pub(crate) fn own(&self, at: u64, len: u64) -> Result<()> {
         let _shown = self.shown.lock().unwrap_or_else(|held| held.into_inner());
         // SAFETY: the range is inside this window, as `Window` checked.
@@ -180,6 +193,10 @@ impl Range {
             if split == 0 {
                 return Err(Error::last_os_error());
             }
+        }
+        if let Some(behind) = &self.behind {
+            behind.begins(at, Section::without_code(address, len));
+            return Ok(());
         }
         // SAFETY: the range is a placeholder of exactly this length, which the call replaces.
         let made = unsafe {
@@ -200,7 +217,15 @@ impl Range {
         Ok(())
     }
 
+    /// The pieces of the window's own memory, where it is in pieces, and where they begin.
+    fn pieces(&self) -> Option<&(u64, Section)> {
+        self.behind.as_ref().and_then(|behind| behind.own())
+    }
+
     pub(crate) fn commit(&self, at: u64, len: u64) -> Result<()> {
+        if let Some((start, pieces)) = self.pieces() {
+            return pieces.commit(at - start, len);
+        }
         // SAFETY: the range is in the window's own memory, as `Window` checked. Pages that are
         // committed already stay as they are.
         let there = unsafe {
@@ -217,16 +242,23 @@ impl Range {
         }
     }
 
-    pub(crate) fn discard(&self, at: u64, len: u64) -> Result<()> {
+    /// Gives back the memory of the `len` bytes from `at`, and names the pieces that other processes
+    /// are to let go of, by their places in the window.
+    pub(crate) fn discard(&self, at: u64, len: u64) -> Result<Vec<(u64, u64)>> {
         if len == 0 {
-            return Ok(());
+            return Ok(Vec::new());
+        }
+        if let Some((start, pieces)) = self.pieces() {
+            let mut gone = pieces.discard_for_all(at - start, len)?;
+            gone.iter_mut().for_each(|(place, _)| *place += start);
+            return Ok(gone);
         }
         // SAFETY: the range is in the window's own memory, as `Window` checked, and the caller
         // has no use for what is in it.
         let error =
             unsafe { DiscardVirtualMemory(self.base.add(at as usize).cast(), len as usize) };
         match error {
-            0 => Ok(()),
+            0 => Ok(Vec::new()),
             _ => Err(Error::from_raw_os_error(error as i32)),
         }
     }
@@ -264,10 +296,21 @@ impl Drop for Range {
                 );
             }
         }
-        // SAFETY: the range is this value's own: placeholders only, joined and then released.
-        unsafe {
-            VirtualFree(self.base.cast(), self.len, MEM_RELEASE | COALESCE);
-            VirtualFree(self.base.cast(), 0, MEM_RELEASE);
+        // The addresses of pieces go with them, which the pool may have for longer.
+        let around = match self.pieces() {
+            Some((at, pieces)) => [(0, *at as usize), ((at + pieces.len()) as usize, self.len)],
+            None => [(0, self.len), (0, 0)],
+        };
+        for (from, to) in around {
+            if from == to {
+                continue;
+            }
+            // SAFETY: the range is this value's own: placeholders only, joined and then released.
+            unsafe {
+                let base = self.base.add(from).cast();
+                VirtualFree(base, to - from, MEM_RELEASE | COALESCE);
+                VirtualFree(base, 0, MEM_RELEASE);
+            }
         }
     }
 }

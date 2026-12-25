@@ -250,6 +250,10 @@ pub struct KernelProcess {
     /// `dsa-kernel.exe` ([`KERNEL_PROGRAM`]), with `dsa-process.exe` ([`GUEST_PROGRAM`]), the
     /// program of Android's processes, beside it.
     pub program: PathBuf,
+    /// Whether the kernel's code also runs in the compartments of Android's processes, for their own
+    /// system calls. No installer writes it: without it, every call goes to the kernel's program.
+    #[serde(default)]
+    pub inside: bool,
 }
 
 /// The kernel's program as installed.
@@ -390,7 +394,8 @@ impl HostConfig {
             // The VM's kernel is one this package no longer has.
             notes.extend(installed.replace_vm(&mut ours, Some(&self.kernel)));
             if let Some(InstalledKernel { program, kernel }) = ours {
-                self.kernel_process = Some(KernelProcess { program });
+                let inside = self.kernel_process.as_ref().is_some_and(|it| it.inside);
+                self.kernel_process = Some(KernelProcess { program, inside });
                 self.kernel = kernel;
             }
         }

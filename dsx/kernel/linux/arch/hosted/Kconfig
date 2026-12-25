@@ -24,6 +24,9 @@ config HOSTED
 	# Where a program's memory goes is x86-64's own rule there (mm/places_x86_64.c).
 	select ARCH_HAS_ELF_RANDOMIZE
 	select ARCH_HAS_PTE_SPECIAL
+	# A string is asked of the host once a page, not once a word (mm/uaccess.c).
+	select ARCH_HAS_STRNCPY_FROM_USER
+	select ARCH_HAS_STRNLEN_USER
 	select ARCH_HAS_VDSO_TIME_DATA
 	select ARCH_STACKWALK
 	select ARCH_USES_PG_ARCH_2 if HOSTED_ARM64
@@ -130,11 +133,28 @@ config PGTABLE_LEVELS
 
 config SMP
 	bool "More than one processor"
-	select ARCH_USE_QUEUED_RWLOCKS
+	select ARCH_USE_QUEUED_RWLOCKS if !HOSTED_LOCK_WAIT
 	select GENERIC_SMP_IDLE_THREAD
 	help
 	  Each processor of the kernel is one thread of the host process, so the kernel can run
 	  as many tasks at once as the host has processors.
+
+config HOSTED_LOCK_WAIT
+	bool "Sleep on the host while a lock is another processor's"
+	depends on SMP
+	help
+	  For a kernel whose code runs in the processes of its programs, where the host may keep the
+	  holder of a lock from running. A lock says which processor has it. Who waits for it has the
+	  host run that processor and sleeps until the lock is let go of. Without it a waiter spins,
+	  as on a machine whose processors always run.
+
+config HOSTED_TEST_LOCK_WAIT
+	bool "Test the locks whose waiters sleep"
+	depends on HOSTED_LOCK_WAIT
+	help
+	  Checks, once as the kernel starts, that a lock keeps all but one out, that nobody waits for
+	  one for ever, and says what a lock costs that nobody else wants, beside the generic one.
+	  For a kernel that is made to be tested.
 
 config NR_CPUS
 	int "The most processors the kernel runs"
@@ -260,6 +280,23 @@ config HOSTED_TEST_PRESSURE
 	  test program can check what the kernel says of its pressure. For a kernel that is made to
 	  be tested.
 
+config HOSTED_TEST_BYTES
+	bool "Test how the kernel copies and clears bytes"
+	help
+	  Checks, once as the kernel starts, that memcpy(), memmove() and memset() of the
+	  processor do what a loop does, whatever the length and wherever the bytes are. For a
+	  kernel that is made to be tested.
+
+config HOSTED_TEST_SPENT
+	bool "Count where the time of system calls goes"
+	select SCHED_INFO
+	help
+	  For each system call, how long its tasks ran, waited for a processor and slept, and how often
+	  and for how long they had the host reach, copy or move memory of a process, and why the host
+	  was told of changes to a process's memory. The kernel says it in its log as the host asks
+	  what the guest's memory is. It takes about 130 KiB for each processor and adds to the time of
+	  every call. For a kernel that is made to be measured.
+
 config HOSTED_TEST_DATA_CALLS
 	bool "Count what files of /data cost the host"
 	depends on HOSTED_DATA && PROC_FS && TRACEPOINTS
@@ -277,6 +314,17 @@ config HOSTED_TEST_SU_GUARD
 	  Checks, once as the kernel starts, that a user who is not allowed finds no su in any way
 	  a program looks for a file, and that one who found it has it no more when the guard is
 	  turned off. For a kernel that is made to be tested.
+
+config HOSTED_TOUCHED
+	bool "Count which of the kernel's memory each process has it touch"
+	depends on PROC_FS && MMU
+	select CONSTRUCTORS
+	help
+	  /proc/hosted_touched says for every process how many pages, pieces of 64 KiB and ranges
+	  of 2 MiB of the kernel's memory its system calls and faults touched, what they are used
+	  for, and how many page tables they would take in the process's compartment. Writing to
+	  it begins the count again. The kernel is several times slower with it. For a kernel
+	  that is made to be measured.
 
 config HOSTED_TEST_PROGRAM_NAMES
 	bool "Test that a process goes by the name its maker gave"

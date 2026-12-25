@@ -7,19 +7,13 @@
 //! [`Level::Usual`] here, and [`Level::Lowest`] as [`Level::Low`].
 
 use super::Level;
-use std::io::{Error, Result};
+use std::io::Result;
 
 /// Gives the process `pid`, which the caller has not reaped, what `level` stands for.
 pub(crate) fn give(pid: libc::pid_t, level: Level) -> Result<()> {
-    let background = match level {
-        Level::Raised | Level::Usual => 0,
-        Level::Low | Level::Lowest => libc::PRIO_DARWIN_BG,
-    };
-    // SAFETY: a plain call.
-    match unsafe { libc::setpriority(libc::PRIO_DARWIN_PROCESS, pid as libc::id_t, background) } {
-        0 => Ok(()),
-        _ => Err(Error::last_os_error()),
-    }
+    let background = matches!(level, Level::Low | Level::Lowest);
+    // One that a processor of the kernel waits for goes there when none does any more.
+    dsx_kernel::lock_wait::put_behind(pid, background)
 }
 
 /// [`give`] for the process that calls it.
@@ -31,6 +25,7 @@ pub(crate) fn own(level: Level) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Error;
 
     /// Whether another process put `pid` in the background, as the host says of that process.
     ///

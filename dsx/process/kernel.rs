@@ -70,6 +70,7 @@ pub(crate) fn wait_of(reply: &Reply) -> Wait {
         Reply::Names(_) => Wait::Names,
         Reply::Proxy(_) => Wait::Proxy,
         Reply::Files(_) | Reply::LetGo(_) => Wait::Files,
+        Reply::Enter { .. } | Reply::GoOutside => Wait::Registers,
     }
 }
 

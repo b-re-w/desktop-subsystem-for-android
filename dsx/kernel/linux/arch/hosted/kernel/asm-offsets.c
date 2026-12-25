@@ -7,6 +7,7 @@
 #include <linux/stddef.h>
 #include <linux/thread_info.h>
 
+#include <asm/door.h>
 #include <asm/ptrace.h>
 
 int main(void)
@@ -31,6 +32,14 @@ int main(void)
 	OFFSET(HOSTED_PT_R10, pt_regs, r10);
 	OFFSET(HOSTED_PT_R11, pt_regs, r11);
 	OFFSET(HOSTED_PT_SP, pt_regs, sp);
+	OFFSET(HOSTED_PT_BP, pt_regs, bp);
+	OFFSET(HOSTED_PT_BX, pt_regs, bx);
+	OFFSET(HOSTED_PT_R12, pt_regs, r12);
+	OFFSET(HOSTED_PT_R13, pt_regs, r13);
+	OFFSET(HOSTED_PT_R14, pt_regs, r14);
+	OFFSET(HOSTED_PT_R15, pt_regs, r15);
+	OFFSET(HOSTED_DOOR_TAKEN, hosted_door, taken);
+	OFFSET(HOSTED_DOOR_BACK, hosted_door, back);
 #endif
 	return 0;
 }

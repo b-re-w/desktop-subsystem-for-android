@@ -6,6 +6,7 @@
 #include <linux/spinlock_types.h>
 #include <linux/types.h>
 
+struct hosted_touched;
 struct hosted_program_name;
 struct task_struct;
 struct xarray;
@@ -74,6 +75,10 @@ typedef struct {
 	unsigned long vdso;
 	/* What the host was last told the process is (mm/state.c), HOSTED_STATE_FRONT at first. */
 	unsigned long state;
+#ifdef CONFIG_HOSTED_TOUCHED
+	/* The kernel's memory that was touched for the process (mm/touched.c), or NULL. */
+	struct hosted_touched *touched;
+#endif
 	/*
 	 * Whether the host has a process ready for the next child of the program's, and is to hear
 	 * when the program waits without one (mm/space.c).

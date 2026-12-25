@@ -12,13 +12,19 @@
 //! Where a process is given pieces of the pool (Windows), the last words of the queue's pages go
 //! the other way: the process names the pieces it has no page of any more ([`Changes::tell_idle`]),
 //! and the kernel's process, which alone knows what it queued since, takes them back.
+//!
+//! Where the kernel's code runs in the process's own compartment, it queues the simplest changes itself
+//! ([`Changes::shared`]). Then two sides write, one at a time: whoever has the word
+//! [`Changes::turn`], a lock of the kernel's.
 
 use crate::{Access, Change, Pool, PAGE};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 
-// Two counters, then the records. Each counts changes since the queue was made.
-const HEADER: u64 = 2;
+// Two counters, each of which counts changes since the queue was made. Then, for a queue that the
+// kernel's code writes too, the lock and beside it whether that code may ([`Changes::open`]), and how many
+// changes the queue holds. Then the records. The kernel has the same as `struct hosted_queue`.
+const HEADER: u64 = 4;
 const RECORD: u64 = 4;
 const WORD: u64 = 8;
 
@@ -26,8 +32,13 @@ const WORD: u64 = 8;
 /// no room is named when there is some again.
 const NOTES: u64 = if cfg!(windows) { 32 } else { 0 };
 /// Two counters, then where each piece is and how many changes the process had applied.
+const NOTE_HEADER: u64 = 2;
 const NOTE: u64 = 2;
-const NOTE_WORDS: u64 = if NOTES == 0 { 0 } else { HEADER + NOTES * NOTE };
+const NOTE_WORDS: u64 = if NOTES == 0 {
+    0
+} else {
+    NOTE_HEADER + NOTES * NOTE
+};
 
 const READ: u64 = 1;
 const WRITE: u64 = 1 << 1;
@@ -80,6 +91,12 @@ pub struct Changes {
     /// How many changes this side queued. The count in the queue is for the process, which can
     /// write there too, so the side that queues goes by this one.
     queued: AtomicU64,
+    /// The kernel's code writes the queue as well ([`Changes::shared`]), and the count in the queue is
+    /// both sides'.
+    shared: bool,
+    /// How many changes hold for each thread of this process whose code begins to run now, whether or
+    /// not those that ran before are done with what went ([`Changes::apply_after`]).
+    hold: AtomicU64,
     /// How many of the pieces that the process named this side heard of, for the same reason.
     #[cfg(windows)]
     heard: AtomicU64,
@@ -133,6 +150,8 @@ impl Changes {
             pages,
             capacity: Self::capacity_of(pages),
             queued: AtomicU64::new(0),
+            shared: false,
+            hold: AtomicU64::new(0),
             #[cfg(windows)]
             heard: AtomicU64::new(0),
             keep: Keep::Pool(pool, at),
@@ -154,6 +173,8 @@ impl Changes {
             pages,
             capacity: Self::capacity_of(pages),
             queued: AtomicU64::new(0),
+            shared: false,
+            hold: AtomicU64::new(0),
             #[cfg(windows)]
             heard: AtomicU64::new(0),
             keep: Keep::Given,
@@ -199,6 +220,8 @@ impl Changes {
             pages,
             capacity: Self::capacity_of(pages),
             queued: AtomicU64::new(0),
+            shared: false,
+            hold: AtomicU64::new(0),
             #[cfg(windows)]
             heard: AtomicU64::new(0),
             keep: Keep::Mapped,
@@ -210,9 +233,46 @@ impl Changes {
     fn counted(self) -> Self {
         let queued = self.word(0).load(Ordering::Acquire);
         self.queued.store(queued, Ordering::Release);
+        self.hold.store(self.applied(), Ordering::Release);
         #[cfg(windows)]
         (self.heard).store(self.note(1).load(Ordering::Acquire), Ordering::Release);
         self
+    }
+
+    /// The queue, for the kernel's process, where the kernel's code may queue changes too. That code
+    /// runs in a compartment of the process, whose host process has the kernel's memory: the count in
+    /// the queue is as good as any other word of the kernel's.
+    ///
+    /// From here on a change is queued, and what depends on how many are queued is decided, by who has
+    /// [`Changes::turn`].
+    pub fn shared(mut self) -> Self {
+        self.shared = true;
+        self.word(3).store(self.capacity, Ordering::Release);
+        self
+    }
+
+    /// Which half of the queue's third word is which.
+    fn halves(at: *mut u8) -> [*mut u32; 2] {
+        let word = at.wrapping_add((2 * WORD) as usize).cast::<u32>();
+        [word, word.wrapping_add(1)]
+    }
+
+    /// The lock of the queue that begins at `base`, a word that is one of the kernel's own locks. It is
+    /// there as long as the queue's pages are, also where the queue has no value here.
+    pub fn turn(base: *mut u8) -> *const AtomicU32 {
+        Self::halves(base)[0].cast()
+    }
+
+    /// Says whether the kernel's code may queue changes by itself in the queue that begins at `base`:
+    /// none waits behind the queue, and the process reads it. For who has [`Changes::turn`].
+    ///
+    /// # Safety
+    ///
+    /// `base` is the beginning of a queue's pages, committed ones of the kernel's memory.
+    pub unsafe fn open(base: *mut u8, open: bool) {
+        // SAFETY: the word is in those pages, and both sides reach it as an atomic alone.
+        let word = unsafe { &*Self::halves(base)[1].cast::<AtomicU32>() };
+        word.store(u32::from(open), Ordering::Release);
     }
 
     fn capacity_of(pages: u64) -> u64 {
@@ -238,10 +298,7 @@ impl Changes {
     /// Adds a change. `false` when the queue is full: the process has to apply what is
     /// queued first.
     pub fn push(&self, change: Change) -> bool {
-        let (written, read) = (
-            self.queued.load(Ordering::Relaxed),
-            self.word(1).load(Ordering::Acquire),
-        );
+        let (written, read) = (self.written(), self.word(1).load(Ordering::Acquire));
         if written.wrapping_sub(read) >= self.capacity {
             return false;
         }
@@ -314,9 +371,12 @@ impl Changes {
     pub fn tell_idle(&self, piece: u64) -> bool {
         let told = self.note(0).load(Ordering::Relaxed);
         if told.wrapping_sub(self.note(1).load(Ordering::Acquire)) >= NOTES {
+            // The next thread that would run comes by here again, and names it if there is room then.
+            let none = self.applied().wrapping_sub(1);
+            self.hold.store(none, Ordering::Release);
             return false;
         }
-        let at = HEADER + (told % NOTES) * NOTE;
+        let at = NOTE_HEADER + (told % NOTES) * NOTE;
         self.note(at).store(piece, Ordering::Relaxed);
         self.note(at + 1).store(self.applied(), Ordering::Relaxed);
         self.note(0).store(told.wrapping_add(1), Ordering::Release);
@@ -332,7 +392,7 @@ impl Changes {
         if self.note(0).load(Ordering::Acquire) == heard {
             return None;
         }
-        let at = HEADER + (heard % NOTES) * NOTE;
+        let at = NOTE_HEADER + (heard % NOTES) * NOTE;
         let told = (
             self.note(at).load(Ordering::Relaxed),
             self.note(at + 1).load(Ordering::Relaxed),
@@ -350,16 +410,16 @@ impl Changes {
 
     /// How many more changes the queue takes now.
     pub fn room(&self) -> u64 {
-        let (written, read) = (
-            self.queued.load(Ordering::Relaxed),
-            self.word(1).load(Ordering::Acquire),
-        );
+        let (written, read) = (self.written(), self.word(1).load(Ordering::Acquire));
         self.capacity.saturating_sub(written.wrapping_sub(read))
     }
 
-    /// How many changes this side queued since the queue was made.
+    /// How many changes this side, or both ([`Changes::shared`]), queued since the queue was made.
     pub fn written(&self) -> u64 {
-        self.queued.load(Ordering::Acquire)
+        match self.shared {
+            true => self.word(0).load(Ordering::Acquire),
+            false => self.queued.load(Ordering::Acquire),
+        }
     }
 
     /// Whether the process has applied the first `before` changes, by its own count of them, which
@@ -403,10 +463,20 @@ impl Changes {
     /// into no memory of their own: a guest process applies them from a signal handler, which
     /// may not ask the program's allocator for any.
     pub fn apply<R>(&self, apply: impl FnOnce(Taken<'_>) -> R) -> R {
+        self.apply_after(|taken, _| apply(taken))
+    }
+
+    /// As [`Changes::apply`], with a call for `apply` to make when the changes hold for each thread of
+    /// the process whose code begins to run from then on, while it goes on to wait for those that ran
+    /// before. [`Changes::hold`] says so from there on. The kernel's side still counts the changes as
+    /// queued until `apply` returns: what they took away may be in use until then.
+    pub fn apply_after<R>(&self, apply: impl FnOnce(Taken<'_>, &dyn Fn()) -> R) -> R {
         let taken = self.taken();
         let read = taken.end;
-        let applied = apply(taken);
+        let hold = || self.hold.store(read, Ordering::Release);
+        let applied = apply(taken, &hold);
         self.word(1).store(read, Ordering::Release);
+        hold();
         applied
     }
 
@@ -429,6 +499,13 @@ impl Changes {
             files(state)?;
             apply(state, taken)
         })
+    }
+
+    /// Whether every change queued so far holds for a thread of this process whose code begins to run
+    /// now. For the side that applies. A thread that sees this sees all that was done for it.
+    pub fn hold(&self) -> bool {
+        let written = self.word(0).load(Ordering::Acquire);
+        self.hold.load(Ordering::Acquire) == written
     }
 
     /// Takes every queued change, oldest first.
