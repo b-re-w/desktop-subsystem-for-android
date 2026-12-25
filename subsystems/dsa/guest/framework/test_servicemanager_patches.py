@@ -3,9 +3,13 @@ services (SYSTEM/bin/servicemanager in the image).
 
 0038: servicemanager woke every five seconds to read how many clients each service has, for the
 services that end when their last client goes. It does that now only while such a service has a
-client. Whether the patch applies to the pinned source is checked by
-.github/scripts/framework/check-patches.sh in the framework build; these tests check what it
-changes."""
+client.
+
+0039: credstore, the identity HAL and the boot HAL run only while they are used: servicemanager
+has init end them when the system server says that the device rests (frameworks/base 0038) and
+nobody holds them, and start one when somebody asks for it. Whether the patches apply to the pinned source is checked by
+.github/scripts/framework/check-patches.sh in the framework build; these tests check what they
+change."""
 
 import re
 import unittest
@@ -16,10 +20,12 @@ VERSIONS = ("android16", "android17")
 MAIN = "cmds/servicemanager/main.cpp"
 SOURCE = "cmds/servicemanager/ServiceManager.cpp"
 HEADER = "cmds/servicemanager/ServiceManager.h"
+POWER = "services/core/java/com/android/server/power/PowerManagerService.java"
+CREDENTIALS = "identity/java/android/security/identity/CredstoreIdentityCredentialStore.java"
 
 
-def patch(android, number):
-    found = list((HERE / "patches/frameworks/native" / android).glob(f"{number}-*.patch"))
+def patch(android, number, project="frameworks/native"):
+    found = list((HERE / "patches" / project / android).glob(f"{number}-*.patch"))
     assert len(found) == 1, f"{android} {number}"
     return found[0].read_text(encoding="utf-8").replace("\r\n", "\n")
 
@@ -71,6 +77,79 @@ class SleepingServicemanagerTests(unittest.TestCase):
             removed = changed(text, "-")[MAIN]
             self.assertEqual(re.findall(r"tv_sec = \d+", removed), ["tv_sec = 5"], android)
             self.assertNotIn("it_value", removed, android)
+
+
+class OnCallServicesTests(unittest.TestCase):
+    # What each registers, its name in init's scripts, and who holds it while it runs.
+    SERVICES = [
+        ("android.security.identity", "credstore", None),
+        ("android.hardware.identity.IIdentityCredentialStore/default", "vendor.identity-remote",
+         "android.security.identity"),
+        ("android.hardware.boot.IBootControl/default", "vendor.boot-default", None),
+    ]
+
+    def _source(self, android):
+        return changed(patch(android, "0039"), "+")[SOURCE]
+
+    def test_nfr1_both_releases_get_the_same_change(self):
+        for number, project in (("0039", "frameworks/native"), ("0038", "frameworks/base")):
+            self.assertEqual(changed(patch("android16", number, project), "+"),
+                             changed(patch("android17", number, project), "+"), number)
+
+    def test_nfr1_the_services_that_run_while_they_are_used_name_a_holder_before_what_it_holds(self):
+        for android in VERSIONS:
+            table = self._source(android)
+            table = table[table.index("kOnCallServices[] = {"):]
+            table = table[:table.index("};")]
+            rows = re.findall(r'\{"([^"]+)",\s*"([^"]+)",\s*(nullptr|"[^"]+")\}', table)
+            found = [(name, init, None if held == "nullptr" else held.strip('"')) for name, init, held in rows]
+            self.assertEqual(found, self.SERVICES, android)
+            names = [name for name, _, _ in found]
+            for at, (_, _, held) in enumerate(found):
+                self.assertTrue(held is None or held in names[:at], android)
+
+    def test_nfr1_a_service_ends_only_when_nobody_but_servicemanager_holds_it(self):
+        for android in VERSIONS:
+            source = self._source(android)
+            self.assertIn("const ssize_t known = holderEnds ? 2 : 1;", source, android)
+            # A kernel that does not say how many hold it is taken as somebody does.
+            self.assertIn("if (count < 0 || count > known) {", source, android)
+            self.assertIn('SetProperty("ctl.stop"', source, android)
+
+    def test_nfr1_only_the_system_server_says_that_the_device_rests(self):
+        for android in VERSIONS:
+            source = self._source(android)
+            self.assertIn('sid != "u:r:system_server:s0") return PERMISSION_DENIED;', source, android)
+            code = re.search(r"kDsaDeviceRests = (0x[0-9a-f]+);", changed(patch(android, "0039"), "+")[HEADER])
+            sent = re.search(r"DSA_DEVICE_RESTS = (0x[0-9a-f]+);",
+                             changed(patch(android, "0038", "frameworks/base"), "+")[POWER])
+            self.assertEqual(code[1], sent[1], android)
+
+    def test_nfr1_a_service_asked_for_while_it_ends_is_started_when_it_has(self):
+        for android in VERSIONS:
+            text = patch(android, "0039")
+            source = self._source(android)
+            # Nobody is given one that is ending, neither at once nor by a notice.
+            self.assertEqual(source.count("!it->second.isEnding()"), 2, android)
+            self.assertIn("mStartOnceEnded.insert(name);", source, android)
+            self.assertRegex(text, r"\+            if \(mStartOnceEnded\.erase\(it->first\) > 0\) "
+                                   r"startNow\.push_back\(it->first\);\n             it = mNameToService\.erase",
+                             android)
+
+    def test_nfr1_the_device_rests_when_the_screen_goes_off_and_when_a_wake_in_doze_ends(self):
+        for android in VERSIONS:
+            text = patch(android, "0038", "frameworks/base")
+            self.assertRegex(text, r"mHoldingDisplaySuspendBlocker = false;\n\+            if \(mBootCompleted\) \{\n"
+                                   r"\+                dsaTellThatTheDeviceRests\(\);", android)
+            self.assertRegex(text, r"dsaTellAgentDozeWakeEnded\(\);\n\+                dsaTellThatTheDeviceRests\(\);",
+                             android)
+            self.assertIn("IBinder.FLAG_ONEWAY", changed(text, "+")[POWER], android)
+
+    def test_nfr1_an_app_waits_for_credstore_and_holds_it_while_it_uses_it(self):
+        for android in VERSIONS:
+            added = changed(patch(android, "0038", "frameworks/base"), "+")[CREDENTIALS]
+            self.assertIn('ServiceManager.waitForService("android.security.identity")', added, android)
+            self.assertIn("mStoreFactory = storeFactory;", added, android)
 
 
 if __name__ == "__main__":

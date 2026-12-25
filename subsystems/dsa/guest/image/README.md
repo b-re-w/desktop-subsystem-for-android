@@ -315,7 +315,9 @@ aapt2 from the Android SDK's build-tools for the system screen overlays.
   the apps of a reset through `debug.dsa.gpu.resets`.
 - The same Framework build makes `servicemanager`. The published one wakes every five seconds to
   read how many clients each service has; this one does so only while a service that ends with its
-  last client has one.
+  last client has one. It also has init end `credstore`, the identity HAL and the boot HAL when
+  the device rests (the screen has gone off, or a wake in Doze has ended) and nobody holds them,
+  and start each again when somebody asks for it. `sepolicy/on-call.cil` lets it.
 - The same Framework build makes DSA's KeyMint, `dsa-keymint`. The KeyMint APEX the published
   build selects wraps every key under a fixed all-zero root key, so a copy of the guest's disk
   gives up every key on it. `dsa-keymint` is the same nonsecure KeyMint, patched to take its
