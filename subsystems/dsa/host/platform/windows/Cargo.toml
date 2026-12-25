@@ -22,7 +22,7 @@ dsx-hal.workspace = true
 dsx-kernel.workspace = true
 dsx-memory.workspace = true
 dsx-process.workspace = true
-# What setup sets on the computer: the firewall's rules.
+# What setup sets on the computer: the firewall's rules, and the hypervisor.
 dsx-setup.workspace = true
 # The window code every host shares, and the Windows window code of the shared core.
 dsx-window.workspace = true
@@ -147,9 +147,6 @@ windows = { version = "0.62", features = [
     "Win32_System_SystemServices",
     "Win32_UI_Accessibility",
     "Win32_System_Variant",
-    # What keeps the hypervisor from running, read when Android cannot start without one:
-    # Windows' optional features and the boot configuration, through WMI.
-    "Win32_System_Wmi",
     "Win32_UI_Shell",
     "Win32_UI_Shell_Common",
     "Win32_UI_Shell_PropertiesSystem",

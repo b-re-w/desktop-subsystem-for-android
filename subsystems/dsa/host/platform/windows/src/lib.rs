@@ -102,6 +102,7 @@ pub mod host_config;
 #[cfg(windows)]
 pub mod host_lock;
 pub mod host_memory;
+#[cfg(windows)]
 pub mod host_virtualization;
 #[cfg(windows)]
 pub mod hosted_disks;
@@ -163,6 +164,7 @@ pub mod user_data_folder;
 pub use dsa_host_windows_base::folder_access;
 #[cfg(windows)]
 pub mod user_registry;
+#[cfg(windows)]
 pub mod virtualization_fix;
 pub mod vm_leftovers;
 pub use dsa_host_windows_base::guest_listener;

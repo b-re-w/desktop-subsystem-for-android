@@ -567,6 +567,7 @@ dependencies = [
 name = "dsx-setup"
 version = "0.1.0"
 dependencies = [
+ "dsx-base",
  "windows",
  "windows-sys 0.61.2",
 ]
