@@ -55,12 +55,6 @@ fn creation_error(error: io::Error) -> TransportError {
 /// An owned stream socket to the host.
 pub(crate) struct VsockSocket(OwnedFd);
 
-impl From<OwnedFd> for VsockSocket {
-    fn from(fd: OwnedFd) -> VsockSocket {
-        VsockSocket(fd)
-    }
-}
-
 impl VsockSocket {
     fn new() -> Result<VsockSocket, TransportError> {
         // SAFETY: plain socket creation; the result is checked.
