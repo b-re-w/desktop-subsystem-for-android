@@ -936,7 +936,8 @@ fn thread(
                     inside.left(process, thread, exit)?
                 }
                 Next::Left(exit) => break process.told(registers::request(thread, exit)?),
-                Next::Asks(asks) => break asks,
+                Next::Piece(from) => break Request::Piece { from },
+                Next::Outside => break Request::Outside,
             };
         };
         spent.ran(running);

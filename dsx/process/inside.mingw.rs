@@ -7,7 +7,7 @@
 
 use super::{Failure, Process};
 use dsx_memory::Pool;
-use dsx_syscall::{Compartment, Exit, Request, SyscallTrap, Thread};
+use dsx_syscall::{Compartment, Exit, SyscallTrap, Thread};
 
 /// The process's compartment.
 pub(super) fn compartment(_kernel: &[u64; 6]) -> Result<Compartment, Failure> {
@@ -24,15 +24,17 @@ pub(super) fn pool(len: u64, _kernel: &[u64; 6]) -> std::io::Result<Pool> {
 pub(super) enum Next {
     /// It left its own code.
     Left(Exit),
-    /// It says this.
-    Asks(Request),
+    /// It asks for the piece of the kernel's memory from this byte.
+    Piece(u64),
+    /// The kernel's process goes on with what it was at.
+    Outside,
     /// It goes on where it is.
     RunsOn,
 }
 
 /// One thread's way into the kernel's code, which there is none of.
 #[derive(Default)]
-pub(super) struct Inside;
+pub(super) struct Inside {}
 
 impl Inside {
     /// What comes of `exit`.
