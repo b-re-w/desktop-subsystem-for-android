@@ -312,6 +312,39 @@ class AndroidKernelConfigTests(unittest.TestCase):
                        "CHR_DEV_SG", "HUGETLBFS", "FUNCTION_TRACER", "VT", "FB", "KVM"]:
             self.assertNotIn(f"CONFIG_{option}=y", options)
 
+    def test_pr7_the_kernel_says_a_grant_is_held_before_it_reads_its_key_again(self):
+        # The renderer takes a grant back by its key and then reads the release slot. The kernel
+        # writes the slot and then reads the key, with a full barrier between them, so one of the
+        # two sees the other however they meet. Which program gets what is tested in a running
+        # kernel (net/graphics_memory_test.c); no test can have the two meet at will.
+        memory = (HOSTED_ARCH / "net" / "graphics_memory.c").read_text().replace("\r\n", "\n")
+
+        def body(start, end):
+            return memory[memory.index(start):memory.index(end)]
+
+        def in_order(text, *parts):
+            at = 0
+            for part in parts:
+                self.assertIn(part, text[at:])
+                at = text.index(part, at) + len(part)
+
+        in_order(body("static long gfx_bind(", "static long gfx_release_grant("),
+                 "| DSA_SLOT_BOUND);", "smp_mb();", "gfx_load(entry + DSA_GRANT_KEY_AT) != grant.key")
+        # A program's pages go before the renderer hears that it may have them back.
+        in_order(body("static void gfx_let_go(", "static u64 gfx_find("),
+                 "unmap_mapping_range(", "| DSA_SLOT_RELEASED);", "smp_mb();",
+                 "gfx_load(entry + DSA_GRANT_KEY_AT)", "schedule_work(&gfx_note_work);")
+        # A child has none of its parent's memory, and nothing looks again after a time.
+        self.assertIn("VM_DONTCOPY", body("static int gfx_mmap(", "static int gfx_open("))
+        for absent in ["msleep", "schedule_delayed_work", "mod_timer", "wait_event_timeout"]:
+            self.assertNotIn(absent, memory)
+        # What the kernel says to the renderer is what the renderer listens for.
+        header = (HOSTED_ARCH.parents[3] / "hal" / "graphics" / "include" / "dsx_graphics_memory.h").read_text()
+        for said, heard in [("DSA_GFX_NOTE_HELLO\t101", "kReleaseNotesHello = 101;"),
+                            ("DSA_GFX_NOTE_RELEASED\t0x31525344", "kReleasedNote = 0x31525344;")]:
+            self.assertIn(said, memory)
+            self.assertIn(heard, header)
+
 
 if __name__ == "__main__":
     unittest.main()
