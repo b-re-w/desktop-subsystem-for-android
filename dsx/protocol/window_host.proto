@@ -762,6 +762,24 @@ message SurfaceAnswer {
   uint32 statistics_sync_refresh = 37;
 }
 
+// Window host to window manager, for a guest that follows its windows: where the task's window
+// is on the host's desktop and how it is shown. Sent when the window opens and whenever that
+// changes, before the size that comes with it, and at the end of a move rather than during it.
+message WindowPlaced {
+  int32 task_id = 1;
+  // The client area's top left corner on the desktop, and its size, in pixels.
+  int32 left = 2;
+  int32 top = 3;
+  uint32 width = 4;
+  uint32 height = 5;
+  bool maximized = 6;
+  // The desktop gave the window a part of its monitor.
+  bool snapped = 7;
+  bool full_screen = 8;
+  // The user drags an edge of the window now.
+  bool resizing = 9;
+}
+
 // The one message type on the wire. Each frame carries exactly one.
 message Envelope {
   oneof body {
@@ -810,5 +828,6 @@ message Envelope {
     SetWindowAspect set_window_aspect = 76;
     SetAppColor set_app_color = 77;
     WindowPresented window_presented = 78;
+    WindowPlaced window_placed = 79;
   }
 }

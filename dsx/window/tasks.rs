@@ -380,6 +380,13 @@ pub enum TaskRequest {
         press_id: u64,
         outcome: crate::keys::KeysOutcome,
     },
+    /// Where the task's window is on the host's desktop and how it is shown, for a guest that
+    /// follows it ([`crate::guest_model::GuestModel::follows_windows`]). Sent on each change,
+    /// before the size that comes with it.
+    WindowPlaced {
+        task_id: i32,
+        place: crate::window_words::WindowPlace,
+    },
 }
 
 impl TaskRequest {
@@ -540,6 +547,9 @@ impl TaskRequest {
             TaskRequest::AnswerKeys { press_id, outcome } => {
                 format!("answer key press {press_id}: {outcome:?}")
             }
+            TaskRequest::WindowPlaced { task_id, place } => {
+                format!("follow task {task_id}'s window: {place:?}")
+            }
         }
     }
 }
@@ -595,6 +605,10 @@ pub fn coalesce(requests: Vec<TaskRequest>) -> Vec<TaskRequest> {
                 (
                     TaskRequest::SetTurnSize { task_id: a, .. },
                     TaskRequest::SetTurnSize { task_id: b, .. },
+                ) => a == b,
+                (
+                    TaskRequest::WindowPlaced { task_id: a, .. },
+                    TaskRequest::WindowPlaced { task_id: b, .. },
                 ) => a == b,
                 (TaskRequest::WindowsShown { .. }, TaskRequest::WindowsShown { .. }) => true,
                 (TaskRequest::TasksShown { .. }, TaskRequest::TasksShown { .. }) => true,

@@ -741,6 +741,31 @@ fn fr4_the_room_a_window_has_is_kept_for_later_and_asks_nothing_now() {
 }
 
 #[test]
+fn l_fr4_the_place_of_a_window_that_says_it_reaches_the_guest() {
+    let mut manager = with_window();
+    let place = dsx_window::window_words::WindowPlace {
+        left: 100,
+        top: 50,
+        width: 640,
+        height: 480,
+        maximized: true,
+        ..Default::default()
+    };
+    report(&mut manager, FromHost::Placed { task_id: 7, place });
+    assert!(asked(
+        &manager,
+        &TaskRequest::WindowPlaced { task_id: 7, place }
+    ));
+}
+
+/// Android is told a task's size and nothing of where its window is, as in 1.0.0.
+#[test]
+fn fr4_androids_windows_never_say_where_they_are() {
+    const FOLLOWS: bool = crate::GUEST_MODEL.follows_windows;
+    assert!(!std::hint::black_box(FOLLOWS));
+}
+
+#[test]
 fn fr10_a_minimized_window_lets_android_sleep_and_keeps_its_frames_where_the_platform_wants_them() {
     let mut manager = with_window();
     let hidden = FromHost::Shown {

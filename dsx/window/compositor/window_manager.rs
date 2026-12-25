@@ -823,6 +823,10 @@ impl<P: Platform> Manager<P> {
                 width,
                 height,
             } => self.windows.window_room(task_id, (width, height)),
+            // Only the windows of a guest that follows them say this.
+            FromHost::Placed { task_id, place } => {
+                self.request(vec![TaskRequest::WindowPlaced { task_id, place }])
+            }
             // The user turned a window that keeps its shape between portrait and landscape.
             FromHost::MenuChosen {
                 task_id,

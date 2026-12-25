@@ -31,6 +31,7 @@ use crate::guest_model::{AppModel, GuestModel};
 use crate::keys::{KeysOutcome, PressedKeys};
 use crate::media::{MediaCommand, MediaLook, Playback};
 use crate::tasks::{is_valid_shortcut_id, AppLook, AppSettingsPage, Bounds, TaskRequest};
+use crate::window_words::WindowPlace;
 
 /// The argument that names the package a window host shows, for a program started by hand or by
 /// a test; the host's own launch passes it too.
@@ -423,6 +424,10 @@ pub enum FromHost {
         since_vblank: Duration,
         period: Option<Duration>,
     },
+    /// Where the window is on the desktop and how it is shown, from a window whose guest follows
+    /// it ([`GuestModel::follows_windows`]). Sent when it opens and on each change, before the
+    /// size that comes with it.
+    Placed { task_id: i32, place: WindowPlace },
     /// How the window took the keys of the command line's press `press_id` ([`ToHost::Keys`]),
     /// or that it has none for the task.
     KeysAnswered {
@@ -444,6 +449,7 @@ impl FromHost {
             | FromHost::Shown { task_id, .. }
             | FromHost::Held { task_id, .. }
             | FromHost::Room { task_id, .. }
+            | FromHost::Placed { task_id, .. }
             | FromHost::Caption { task_id, .. }
             | FromHost::MenuChosen { task_id, .. }
             | FromHost::Presented { task_id, .. }
@@ -1996,6 +2002,19 @@ pub fn report_to_wire(report: &FromHost) -> Body {
             width,
             height,
         }),
+        FromHost::Placed { task_id, place } => {
+            Body::WindowPlaced(dsx_protocol::window_host::types::WindowPlaced {
+                task_id,
+                left: place.left,
+                top: place.top,
+                width: place.width,
+                height: place.height,
+                maximized: place.maximized,
+                snapped: place.snapped,
+                full_screen: place.full_screen,
+                resizing: place.resizing,
+            })
+        }
         FromHost::Caption { task_id, band } => {
             Body::WindowCaption(dsx_protocol::window_host::types::WindowCaption {
                 task_id,
@@ -2095,6 +2114,19 @@ pub fn report_from_wire(body: &Body) -> Option<FromHost> {
         Body::WindowHeld(ref held) => FromHost::Held {
             task_id: held.task_id,
             held: held.held,
+        },
+        Body::WindowPlaced(ref placed) => FromHost::Placed {
+            task_id: placed.task_id,
+            place: WindowPlace {
+                left: placed.left,
+                top: placed.top,
+                width: placed.width,
+                height: placed.height,
+                maximized: placed.maximized,
+                snapped: placed.snapped,
+                full_screen: placed.full_screen,
+                resizing: placed.resizing,
+            },
         },
         Body::WindowRoom(ref room) => FromHost::Room {
             task_id: room.task_id,

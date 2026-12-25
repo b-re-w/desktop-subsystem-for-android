@@ -854,12 +854,39 @@ pub struct SurfaceAnswer {
     #[prost(uint32, tag = "37")]
     pub statistics_sync_refresh: u32,
 }
+/// Window host to window manager, for a guest that follows its windows: where the task's window
+/// is on the host's desktop and how it is shown. Sent when the window opens and whenever that
+/// changes, before the size that comes with it, and at the end of a move rather than during it.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct WindowPlaced {
+    #[prost(int32, tag = "1")]
+    pub task_id: i32,
+    /// The client area's top left corner on the desktop, and its size, in pixels.
+    #[prost(int32, tag = "2")]
+    pub left: i32,
+    #[prost(int32, tag = "3")]
+    pub top: i32,
+    #[prost(uint32, tag = "4")]
+    pub width: u32,
+    #[prost(uint32, tag = "5")]
+    pub height: u32,
+    #[prost(bool, tag = "6")]
+    pub maximized: bool,
+    /// The desktop gave the window a part of its monitor.
+    #[prost(bool, tag = "7")]
+    pub snapped: bool,
+    #[prost(bool, tag = "8")]
+    pub full_screen: bool,
+    /// The user drags an edge of the window now.
+    #[prost(bool, tag = "9")]
+    pub resizing: bool,
+}
 /// The one message type on the wire. Each frame carries exactly one.
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct Envelope {
     #[prost(
         oneof = "envelope::Body",
-        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 30, 31, 32, 33, 34, 35, 36, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78"
+        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 30, 31, 32, 33, 34, 35, 36, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79"
     )]
     pub body: ::core::option::Option<envelope::Body>,
 }
@@ -957,6 +984,8 @@ pub mod envelope {
         SetAppColor(super::SetAppColor),
         #[prost(message, tag = "78")]
         WindowPresented(super::WindowPresented),
+        #[prost(message, tag = "79")]
+        WindowPlaced(super::WindowPlaced),
     }
 }
 /// The protocol version. CURRENT goes up when the meaning of existing messages changes.

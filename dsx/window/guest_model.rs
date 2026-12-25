@@ -51,6 +51,9 @@ pub struct GuestModel {
     pub display: DisplayModel,
     /// What the guest says of its apps.
     pub apps: AppModel,
+    /// Whether the guest follows where its windows are on the host's desktop and how they are
+    /// shown ([`crate::window_words::WindowPlace`]): its windows report it then, and only then.
+    pub follows_windows: bool,
 }
 
 impl GuestModel {
@@ -77,6 +80,7 @@ pub(crate) const TEST_GUEST: GuestModel = GuestModel {
         below_title_bar_by_default: &[],
         forced_density: true,
     },
+    follows_windows: false,
 };
 
 /// A test guest's rule for an app's name: two or more dot-separated parts, each an ASCII letter

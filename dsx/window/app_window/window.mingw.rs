@@ -123,6 +123,7 @@ use crate::compositor::log::{
 use crate::compositor::log::{note, CompositorLogger};
 use crate::compositor::present::{self, SurfaceLink, WindowPresenter};
 use crate::compositor::window_marks;
+use crate::window_words::WindowPlace;
 use std::fmt::Write as _;
 use windows_sys::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
 use windows_sys::Win32::UI::WindowsAndMessaging::IsWindowArranged;
@@ -587,6 +588,9 @@ struct WindowData {
     held: Cell<bool>,
     /// Whether the window manager was last told the window keeps its size ([`report_held`]).
     reported_held: Cell<bool>,
+    /// Where the window is and how it is shown, as the window manager was last told, for a
+    /// guest that follows it ([`report_place`]).
+    reported_place: Cell<Option<WindowPlace>>,
     /// The cursor of the editor focused in the task, as the window manager last said, in the
     /// window's pixels at its scale; the input method gets it where the window shows it.
     ime_cursor: Cell<Option<ImeCursor>>,
@@ -1277,6 +1281,7 @@ unsafe extern "system" fn task_window_proc(
                 // the frame it still shows.
                 if !entered {
                     take_kept_frame(hwnd, data);
+                    report_place(hwnd, data, None);
                 }
             }
             0
@@ -1554,6 +1559,7 @@ unsafe extern "system" fn task_window_proc(
                     let (_, size) = rect_parts(&client);
                     data.client_on_screen
                         .set(Some(client_on_screen(hwnd, size)));
+                    report_place(hwnd, data, None);
                 }
             }
             result
@@ -1893,6 +1899,8 @@ unsafe fn keep_to_frame(hwnd: HWND, data: &WindowData, pos: &mut WINDOWPOS) {
                 presenter.held_size_asked(proposed);
             }
         }
+        // How the window is shown goes first, so the app draws this size as what it is.
+        report_place(hwnd, data, Some(proposed));
         (data.report)(FromHost::Resized {
             task_id: data.task_id,
             width: proposed.0,
@@ -1997,6 +2005,44 @@ unsafe fn report_held(hwnd: HWND, data: &WindowData) {
         (data.report)(FromHost::Held {
             task_id: data.task_id,
             held,
+        });
+    }
+}
+
+/// Tells the window manager where the window is and how it is shown, when that changed since it
+/// was last told and its guest follows it. `size` is the client area a change under way gives
+/// the window, whose place is not known yet; `None` once the desktop has placed the window. A
+/// window the user moves or sizes keeps its last place until the user lets go.
+unsafe fn report_place(hwnd: HWND, data: &WindowData, size: Option<(u32, u32)>) {
+    if !looks().guest.follows_windows || !data.reporting.get() || IsIconic(hwnd) != 0 {
+        return;
+    }
+    let told = data.reported_place.get();
+    let mut client: RECT = std::mem::zeroed();
+    GetClientRect(hwnd, &mut client);
+    let now = client_on_screen(hwnd, rect_parts(&client).1);
+    let (left, top) = match told {
+        Some(told) if size.is_some() || data.in_move_loop.get() => (told.left, told.top),
+        _ => now.origin,
+    };
+    let (width, height) = size.unwrap_or(now.size);
+    let maximized = IsZoomed(hwnd) != 0;
+    let full_screen = data.shown_mode.get() == WindowMode::Fullscreen;
+    let place = WindowPlace {
+        left,
+        top,
+        width,
+        height,
+        maximized,
+        snapped: data.held.get() && !maximized && !full_screen,
+        full_screen,
+        resizing: data.sizing.get(),
+    };
+    if place.is_news(told.as_ref()) {
+        data.reported_place.set(Some(place));
+        (data.report)(FromHost::Placed {
+            task_id: data.task_id,
+            place,
         });
     }
 }
@@ -3618,6 +3664,7 @@ impl Ui {
             sizing: Cell::new(false),
             held: Cell::new(false),
             reported_held: Cell::new(false),
+            reported_place: Cell::new(None),
             ime_cursor: Cell::new(None),
             following: Cell::new(false),
             mode: Cell::new(ModeState::new()),
@@ -3753,8 +3800,9 @@ impl Ui {
         });
         // Then the title bar's height, which becomes the task's top inset.
         if let Some(data) = window_data(hwnd) {
-            // And how large the window can turn on its monitor.
+            // And how large the window can turn on its monitor, and where it is.
             report_room(hwnd, data);
+            report_place(hwnd, data, None);
             data.caption.extend_frame(hwnd);
             data.caption.report_height(hwnd, &*self.setup.report);
             data.caption

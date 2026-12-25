@@ -885,6 +885,19 @@ mod tests {
                 width: 2544,
                 height: 1352,
             },
+            FromHost::Placed {
+                task_id: 8,
+                place: dsx_window::window_words::WindowPlace {
+                    left: -120,
+                    top: 40,
+                    width: 800,
+                    height: 600,
+                    maximized: true,
+                    snapped: false,
+                    full_screen: false,
+                    resizing: true,
+                },
+            },
             FromHost::Caption {
                 task_id: 9,
                 band: CaptionBand {

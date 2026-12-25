@@ -45,6 +45,8 @@
 //!   what a person typed.
 //! - [`touch_gestures`]: whether the user's window manager can turn the host's own touch
 //!   gestures off while a task window is in front.
+//! - [`window_words`]: what some guests say of their windows and hear of them, beyond a task's
+//!   own words: where a window is on the desktop.
 //! - [`window_manager`]: keeping a user's window manager running while their guest runs.
 //! - Windows only: [`foreground`] (passing the right to take the foreground to the window
 //!   manager), [`scheduling`] (keeping the window code off efficiency scheduling),
@@ -114,4 +116,5 @@ pub mod window_monitors;
 #[cfg(windows)]
 #[path = "window_names.mingw.rs"]
 pub mod window_names;
+pub mod window_words;
 pub mod wm;
