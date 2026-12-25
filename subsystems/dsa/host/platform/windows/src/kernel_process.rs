@@ -177,6 +177,8 @@ pub struct KernelLauncher {
     program: PathBuf,
     /// `dsa-process.exe`, the program of each of Android's processes.
     guest_program: PathBuf,
+    /// As [`KernelProcess::inside`].
+    inside: bool,
     console: ConsoleFile,
     boot_dir: PathBuf,
     slot: GuestSlot,
@@ -418,6 +420,7 @@ impl KernelLauncher {
             graphics: graphics_window(None),
             program: process.program.clone(),
             guest_program: process.guest_program(),
+            inside: process.inside,
             console,
             boot_dir,
             slot: GuestSlot::default(),
@@ -548,7 +551,7 @@ impl KernelLauncher {
             &first_files,
         )?);
         let last_lines = self.record.begin_lines(&self.console).is_some();
-        let arguments = arguments(
+        let mut arguments = arguments(
             &self.guest_program,
             &vm,
             id,
@@ -560,6 +563,9 @@ impl KernelLauncher {
             last_lines,
             self.graphics.is_some(),
         );
+        if self.inside {
+            arguments.insert(0, "--kernel-inside".to_owned());
+        }
 
         let mut admitted = Admitted::open(&kernel_container(&self.user), &self.user)?;
         // Each folder once: what is let in is taken back as often.
@@ -906,6 +912,7 @@ mod tests {
             "test",
             "S-1-5-21-1-2-3-1001",
             &KernelProcess {
+                inside: false,
                 program: "dsa-kernel.exe".into(),
             },
             ConsoleFile {
