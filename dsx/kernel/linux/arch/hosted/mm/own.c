@@ -201,7 +201,8 @@ bool hosted_page_elsewhere_for(const void *page, struct mm_struct *mm)
 {
 	unsigned long space = space_of(__pa(page));
 
-	return space && space != mm->context.space;
+	/* The host counts from 0, and the kernel's numbers for the same spaces are one higher. */
+	return space && (!mm->context.space || space != mm->context.space - 1);
 }
 
 /* Whether the host has memory behind the part of the kernel's that the page at `at` is in. */

@@ -124,7 +124,8 @@ struct hosted_name {
 
 /*
  * Where the bytes of one page of the kernel's memory are. `space` is 0 when they are there, or
- * the host's number for the address space whose process has them in its own memory, or
+ * the host's number for the address space whose process has them in its own memory (which is one
+ * less than what the kernel has in mm->context.space, where 0 is no space), or
  * HOSTED_PAGE_NEW when they are zeros that nobody has written anywhere. The kernel writes only
  * the last, for a page it has just taken for a process; `guest` is the host's to use.
  */

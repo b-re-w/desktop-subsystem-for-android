@@ -349,6 +349,34 @@ static inline void views_open(struct mm_struct *mm) {}
 static inline void views_end(struct mm_struct *mm) {}
 #endif
 
+/*
+ * A page of a file's cache is the kernel's and every process's that maps it. The host has just mapped
+ * these for one process: should the bytes of one still be in another's memory, this one maps other
+ * bytes than the cache holds. Said here, where it shows, with what names the page.
+ */
+static void check_where(const struct run *run)
+{
+	unsigned long page;
+
+	for (page = 0; page < run->pages; page++) {
+		unsigned long at = run->at + (page << PAGE_SHIFT);
+		struct folio *folio;
+
+		if (at >= hosted_host->memory_size ||
+		    !hosted_page_elsewhere_for(__va(at), run->mm))
+			continue;
+		folio = page_folio(pfn_to_page(at >> PAGE_SHIFT));
+		if (!folio_test_anon(folio) && folio->mapping && folio->mapping->host)
+			pr_err_ratelimited("hosted: page %lu of file %lu of device %u:%u is mapped at %#lx, but its bytes are in another process's memory\n",
+					   folio->index +
+						   folio_page_idx(folio, pfn_to_page(at >> PAGE_SHIFT)),
+					   folio->mapping->host->i_ino,
+					   MAJOR(folio->mapping->host->i_sb->s_dev),
+					   MINOR(folio->mapping->host->i_sb->s_dev),
+					   run->guest + (page << PAGE_SHIFT));
+	}
+}
+
 static void run_end(struct run *run)
 {
 	if (!run->pages)
@@ -362,6 +390,8 @@ static void run_end(struct run *run)
 				       run->access);
 	else
 		hosted_host->space_unmap(run->space, run->guest, run->pages);
+	if (run->access)
+		check_where(run);
 	run->pages = 0;
 }
 
@@ -400,22 +430,6 @@ static void run_page(struct run *run, unsigned long address, pte_t pte)
 	if (!access) {
 		run_absent(run, address, 1);
 		return;
-	}
-	/*
-	 * A page of a file's cache is the kernel's and every process's that maps it. Should its
-	 * bytes be in one process's memory, another process would map other bytes than the
-	 * kernel's cache holds: said here, where it shows, with what names the page.
-	 */
-	if (at < hosted_host->memory_size && hosted_page_elsewhere(__va(at))) {
-		struct folio *folio = page_folio(pfn_to_page(pte_pfn(pte)));
-
-		if (!folio_test_anon(folio) && folio->mapping && folio->mapping->host)
-			pr_err_ratelimited("hosted: page %lu of file %lu of device %u:%u is mapped at %#lx, but its bytes are in a process's memory\n",
-					   folio->index +
-						   folio_page_idx(folio, pfn_to_page(pte_pfn(pte))),
-					   folio->mapping->host->i_ino,
-					   MAJOR(folio->mapping->host->i_sb->s_dev),
-					   MINOR(folio->mapping->host->i_sb->s_dev), address);
 	}
 	/*
 	 * A file's page is mapped only once it holds the file's bytes: one mapped before shows

@@ -2666,7 +2666,9 @@ static void touch(long calls, const char *what, long file, word pages, int toget
 	if (file < 0)
 		return;
 	CHECK(sum);
-	CHECK(after[FAULTS] - before[FAULTS] <= pages / 4);
+	/* One for the first page of 32 and one for each 16, which may lie across the 16 that are read together. */
+	CHECK(after[FAULTS] - before[FAULTS] <= pages / 8 + 4);
+	CHECK(after[BRINGS] == before[BRINGS]);
 	if (together)
 		CHECK(after[SHOWS] - before[SHOWS] <= pages / 4);
 }
@@ -2718,6 +2720,74 @@ static void run_touched(long calls, long locked)
 	close_file(file);
 	touch(calls, "memory of its own", -1, CIPHER_PAGES, 0);
 	say_asked(calls);
+}
+
+#define BOTH_FILE "/data/cp-both"
+#define BOTH_PAGES 40UL
+#define BOTH_BY_OTHER (5 * PAGE + 7)
+#define BOTH_BY_CALL (9 * PAGE)
+
+/* Whether `pages` holds what the file was written with, but for what was changed since. */
+static int is_both(const char *pages, int by_other, int by_call)
+{
+	word at;
+
+	for (at = 0; at < BOTH_PAGES * PAGE; at++) {
+		int changed = (by_other && at == BOTH_BY_OTHER) ||
+			      (by_call && at >= BOTH_BY_CALL && at < BOTH_BY_CALL + PAGE);
+
+		if (((const volatile char *)pages)[at] != (changed ? CHANGED : before(MAPPED, at)))
+			return 0;
+	}
+	return 1;
+}
+
+static const char *map_both(long file, long access)
+{
+	return (const char *)MUST(call(MMAP, 0, BOTH_PAGES * PAGE, access, 2, file, 0));
+}
+
+/*
+ * fr51_programs_that_map_a_file_have_the_same_bytes: the first that touches a page has it in its own memory. A
+ * second one maps it and has the same, whichever writes and however. So does a mapping to run it as code, which
+ * is there from the start with `code`.
+ */
+static void run_both(int code)
+{
+	long file = MUST(open_file(BOTH_FILE, READ_WRITE | MADE | EMPTIED)), other;
+	const char *alone;
+	int status = 0;
+	char *pages;
+	word at;
+
+	for (at = 0; at < BOTH_PAGES * PAGE; at++)
+		bytes[at] = before(MAPPED, at);
+	write_at(file, 0, BOTH_PAGES * PAGE);
+	MUST(call(FSYNC, file, 0, 0, 0, 0, 0));
+	pages = (char *)MUST(call(MMAP, 0, BOTH_PAGES * PAGE, 3, 1, file, 0));
+	CHECK(is_both(pages, 0, 0));
+	alone = map_both(file, 1);
+	CHECK(is_both(alone, 0, 0));
+	if (code)
+		CHECK(is_both(map_both(file, 5), 0, 0));
+	other = MUST(call(CLONE, SIGCHLD, 0, 0, 0, 0, 0));
+	if (!other) {
+		CHECK(is_both(pages, 0, 0) && is_both(alone, 0, 0));
+		CHECK(is_both(map_both(file, 1), 0, 0));
+		pages[BOTH_BY_OTHER] = CHANGED;
+		leave(0);
+	}
+	CHECK(call(WAIT, other, (long)&status, 0, 0, 0, 0) == other && status == 0);
+	CHECK(is_both(pages, 1, 0) && is_both(alone, 1, 0));
+	write_changed(file, BOTH_BY_CALL, PAGE);
+	CHECK(is_both(pages, 1, 1) && is_both(alone, 1, 1));
+	CHECK(is_both(map_both(file, 5), 1, 1));
+	MUST(call(FSYNC, file, 0, 0, 0, 0, 0));
+	CHECK(call(PREAD, file, (long)bytes, BOTH_PAGES * PAGE, 0, 0, 0) == (long)(BOTH_PAGES * PAGE));
+	CHECK(is_both(bytes, 1, 1));
+	MUST(call(MUNMAP, (long)pages, BOTH_PAGES * PAGE, 0, 0, 0, 0));
+	close_file(file);
+	MUST(remove(BOTH_FILE));
 }
 
 /*
@@ -3048,6 +3118,9 @@ void begin(word *start)
 	run_no_room();
 	run_locked();
 	run_parts();
+	run_both(0);
+	run_both(1);
+	say("init: two programs that map a file of /data have the same bytes\n");
 	run_cipher();
 	MUST(call(MKNODAT, AT_CWD, (long)"/cp-disk", DISK, DATA_DISK, 0, 0));
 	MUST(call(MKNODAT, AT_CWD, (long)"/cp-control", DEVICE, DM_CONTROL, 0, 0));

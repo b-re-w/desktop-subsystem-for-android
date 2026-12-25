@@ -2094,6 +2094,25 @@ unlock:
 /* -------- pages a program maps -------- */
 
 /*
+ * Whether `vma` runs the file as code on a processor that fetches instructions apart from what is written.
+ * The kernel brings a page to those that fetch it at the address it has the page at itself
+ * (mm/code_arm64.c), so the page has to be in its memory.
+ */
+static bool data_is_code(const struct vm_area_struct *vma)
+{
+	return IS_ENABLED(CONFIG_ARM64) && (vma->vm_flags & VM_EXEC);
+}
+
+/* Whether the page has to be brought before `vma` maps it: another program has it, or it is code. */
+static bool data_elsewhere(struct folio *folio, const struct vm_area_struct *vma)
+{
+	const void *at = folio_address(folio);
+
+	return hosted_page_elsewhere_for(at, vma->vm_mm) ||
+	       (data_is_code(vma) && hosted_page_elsewhere(at));
+}
+
+/*
  * Puts the bytes of `bytes` into the new page of the file's cache `folio`, which the faulting
  * program is the first to map: in that program's memory when the host can, else the kernel's.
  */
@@ -2101,7 +2120,7 @@ static void data_place(struct vm_area_struct *vma, struct folio *folio, struct p
 {
 	unsigned long thread = current->thread.guest;
 
-	if (hosted_host->page_owners && thread && vma->vm_mm == current->mm &&
+	if (hosted_host->page_owners && thread && vma->vm_mm == current->mm && !data_is_code(vma) &&
 	    hosted_host->page_copy(folio_pfn(folio) << PAGE_SHIFT,
 				   page_to_pfn(bytes) << PAGE_SHIFT, thread))
 		return;
@@ -2274,7 +2293,7 @@ again:
 		 * it, and the kernel's process has no part in it after that. It is brought with
 		 * the folio unlocked, as the program that has it may be waiting for the folio.
 		 */
-		if (hosted_page_elsewhere_for(folio_address(folio), vmf->vma->vm_mm)) {
+		if (data_elsewhere(folio, vmf->vma)) {
 			data_test_way(WAY_BROUGHT);
 			folio_unlock(folio);
 			hosted_page_here(folio_address(folio));
@@ -2344,6 +2363,15 @@ static vm_fault_t data_page_mkwrite(struct vm_fault *vmf)
 	}
 	err = DATA_ASK(inode->i_sb, data_page_room(inode, file->private_data, pos, size));
 	data_copy_attr(inode);
+	/*
+	 * What is written to the page is nowhere else until it goes to the host's file, and the
+	 * host may end the program's process before: it is written in memory the kernel has too.
+	 * With the folio unlocked, as for any page that is brought.
+	 */
+	if (hosted_page_elsewhere(folio_address(folio))) {
+		hosted_page_here(folio_address(folio));
+		hosted_page_rest(folio_address(folio));
+	}
 	folio_lock(folio);
 	if (folio->mapping != inode->i_mapping || folio_pos(folio) >= i_size_read(inode)) {
 		folio_unlock(folio);
@@ -2436,7 +2464,7 @@ static vm_fault_t data_map_pages(struct vm_fault *vmf, pgoff_t start, pgoff_t en
 		xas_for_each(&xas, folio, end) {
 			if (xas_retry(&xas, folio) || xa_is_value(folio))
 				continue;
-			if (hosted_page_elsewhere_for(folio_address(folio), vmf->vma->vm_mm)) {
+			if (data_elsewhere(folio, vmf->vma)) {
 				data_test_way(WAY_ELSEWHERE);
 				return 0;
 			}
