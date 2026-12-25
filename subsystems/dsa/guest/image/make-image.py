@@ -6018,7 +6018,8 @@ KEYMINT_KEY_CONTEXT = f"{KEYMINT_KEY_DIR}(/.*)? u:object_r:dsa_keymint_key_file:
 # The root certificates a user or administrator added to the host, among Android's system
 # certificates: a system script (as init, which alone may mount over a system folder) makes a
 # tmpfs folder, runs dsa-channeld --cacerts-setup (dsa-channeld.rc) to copy Android's two
-# certificate folders into it, and binds each copy over the original before the zygote starts.
+# certificate folders into it while init goes on, and waits for that and binds each copy over the
+# original before the zygote starts.
 # The daemon then adds the host's roots there. The folder's label lets the daemon write in it
 # and every domain read it (cacerts.cil).
 CACERTS_RC = "SYSTEM/etc/init/dsa-cacerts.rc"
@@ -6028,7 +6029,9 @@ CACERTS_CONTEXT = f"{CACERTS_DIR}(/.*)? u:object_r:dsa_cacerts_file:s0"
 CACERTS_SCRIPT = [
     "on post-fs-data",
     f"    mkdir {CACERTS_DIR} 0755 system system",
-    "    exec_start dsa_cacerts_setup",
+    "    start dsa_cacerts_setup",
+    "on load-bpf-programs",
+    "    wait_for_prop init.svc.dsa_cacerts_setup stopped",
     f"    mount none {CACERTS_DIR}/conscrypt /apex/com.android.conscrypt/cacerts bind",
     f"    mount none {CACERTS_DIR}/system /system/etc/security/cacerts bind",
 ]
@@ -7649,6 +7652,12 @@ def cacerts_problems(names, read):
             if line not in script:
                 problems.append(f"{CACERTS_RC} lacks \"{line.strip()}\", so the host's root certificates do not "
                                 "reach Android's system certificates before the zygote starts")
+        if INIT_RC in names:
+            late = dict(rc_sections(read(INIT_RC).decode(errors="replace"))).get("on late-init", [])
+            order = [f"trigger {name}" for name in ("post-fs-data", "load-bpf-programs", "zygote-start")]
+            if [command for command in late if command in order] != order:
+                problems.append(f"{INIT_RC} does not run post-fs-data, load-bpf-programs and zygote-start in that "
+                                f"order, which {CACERTS_RC} counts on to bind the copies before the zygote starts")
     contexts = (read("VENDOR/etc/selinux/vendor_file_contexts").decode().splitlines()
                 if "VENDOR/etc/selinux/vendor_file_contexts" in names else [])
     if CACERTS_CONTEXT not in contexts:

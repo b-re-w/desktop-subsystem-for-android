@@ -11923,10 +11923,15 @@ class HostCertificatesImageTests(KeyMintKeyImageTests):
         for option in ["user system", "group system", "oneshot", "disabled"]:
             self.assertIn(option, service)
         script = (self.HERE / "dsa-cacerts.rc").read_text()
-        block = self._block(script, "on post-fs-data\n")
-        self.assertEqual(block, [line.strip() for line in make_image.CACERTS_SCRIPT])
-        # The copy is made before either bind, so the binds find whole folders.
-        self.assertLess(script.index("exec_start dsa_cacerts_setup"), script.index("    mount none"))
+        # init goes on while the certificates are copied, and waits for the copy, which ends in
+        # "stopped" whatever came of it, before either bind, so the binds find whole folders.
+        early = self._block(script, "on post-fs-data\n")
+        late = self._block(script, "on load-bpf-programs\n")
+        self.assertEqual(early + late, [line.strip() for line in make_image.CACERTS_SCRIPT])
+        self.assertEqual(early[-1], "start dsa_cacerts_setup")
+        self.assertNotIn("exec_start", script)
+        self.assertEqual(late[1], "wait_for_prop init.svc.dsa_cacerts_setup stopped")
+        self.assertTrue(all(line.startswith("mount none ") for line in late[2:]), late)
         with tempfile.TemporaryDirectory() as tmp, self._modify(Path(tmp)) as archive:
             names = archive.namelist()
             self.assertEqual(make_image.cacerts_problems(names, archive.read), [])
@@ -11935,6 +11940,27 @@ class HostCertificatesImageTests(KeyMintKeyImageTests):
                           archive.read(make_image.SYSTEM_FS_CONFIG).decode().splitlines())
             self.assertIn(make_image.CACERTS_CONTEXT,
                           archive.read("VENDOR/etc/selinux/vendor_file_contexts").decode().splitlines())
+
+    # What late-init does from /data on, in Android 16 and in Android 17.
+    LATE_INIT_BY_ANDROID = {
+        "16": "on late-init\n    trigger late-fs\n    trigger post-fs-data\n    trigger load-bpf-programs\n"
+              "    trigger bpf-progs-loaded\n    trigger zygote-start\n    trigger boot\n",
+        "17": "on late-init\n    trigger late-fs\n    trigger post-fs-data\n    trigger load-bpf-programs\n"
+              "    trigger zygote-start\n    trigger boot\n",
+    }
+
+    def test_fr28_the_binds_come_before_the_zygote_in_every_android_release(self):
+        supported = json.loads((Path(make_image.__file__).parents[2] / "android-versions.json").read_text())
+        self.assertEqual(sorted(self.LATE_INIT_BY_ANDROID), sorted(str(m) for m in supported["supported_majors"]))
+        with tempfile.TemporaryDirectory() as tmp, self._modify(Path(tmp)) as archive:
+            files = {name: archive.read(name) for name in archive.namelist()}
+        for android, late_init in self.LATE_INIT_BY_ANDROID.items():
+            with self.subTest(android=android):
+                files[make_image.INIT_RC] = late_init.encode()
+                self.assertEqual(make_image.cacerts_problems(list(files), files.__getitem__), [])
+                files[make_image.INIT_RC] = late_init.replace("    trigger load-bpf-programs\n", "").encode()
+                self.assertTrue(any("in that order" in p for p in
+                                    make_image.cacerts_problems(list(files), files.__getitem__)))
 
     def test_fr28_apps_read_the_certificate_folder_android_chooses(self):
         # The bind under /apex reaches the zygote's mount namespace, so apps read the copy there

@@ -16,6 +16,11 @@
 # read it (sepolicy/cacerts.cil). Setup gives a folder its name only once the whole copy is in
 # it, so a copy that failed is not there and its bind fails, leaving Android's folder in use.
 #
+# The copy is some hundred files and takes about 0.2 seconds, in which nothing else waits for it, so
+# it is started at post-fs-data and waited for at load-bpf-programs, the trigger init runs after
+# every action of post-fs-data and before zygote-start. The wait ends as the setup does, whether
+# or not it could copy.
+#
 # On Android 17 init logs "enter_default_mount_ns ... Failed to switch to default mount
 # namespace" at post-fs-data, and binds from the namespace it stays in. The binds still reach
 # the apps: /apex is private to each mount namespace, yet adb's shell, which init starts later
@@ -24,6 +29,9 @@
 # chooses, and the VM needs no option to read the folder under /system instead.
 on post-fs-data
     mkdir /dev/dsa_cacerts 0755 system system
-    exec_start dsa_cacerts_setup
+    start dsa_cacerts_setup
+
+on load-bpf-programs
+    wait_for_prop init.svc.dsa_cacerts_setup stopped
     mount none /dev/dsa_cacerts/conscrypt /apex/com.android.conscrypt/cacerts bind
     mount none /dev/dsa_cacerts/system /system/etc/security/cacerts bind
