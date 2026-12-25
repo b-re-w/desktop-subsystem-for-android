@@ -961,6 +961,7 @@ call inside_maps(start: u64, count: u64, tables: u64) -> u64
 /// Where a processor asks for its timer's interrupt with a word, or NULL: processor n's is the eighth and
 /// n further. It writes when, by the processor's counter (counter_frequency), or 1 for no interrupt, and
 /// then reads the first word: with a time there that is no later it is done, and otherwise it calls
-/// timer. The last thing it asked for, in either way, counts. The words are pages of the kernel's memory
-/// that hold nothing else.
+/// timer. The last thing it asked for, in either way, counts. The second word is how long
+/// the kernel's tick is, in nanoseconds: the host looks again by then after a time that found the
+/// processor's thread in a program. The words are pages of the kernel's memory that hold nothing else.
 value timer_asks pending

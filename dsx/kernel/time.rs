@@ -35,6 +35,7 @@ use std::time::{Duration, Instant};
 
 use crate::asks::{Ask, Asks};
 use crate::lock_wait::Seats;
+use crate::waits::Wait;
 use dsx_memory::{Pool, PAGE};
 
 #[cfg_attr(windows, path = "time.mingw.rs")]
@@ -101,6 +102,9 @@ struct Asked {
     /// When the timer's thread looks at `due` again by itself. `None` when it does not, until it is
     /// rung.
     looks: Option<Instant>,
+    /// Shortly before each processor that computes in a compartment has its next tick, which it asks for
+    /// there ([`crate::asks`]).
+    expects: Box<[Option<Instant>]>,
     /// Each processor's last timer that went off.
     went_off: Box<[WentOff]>,
     /// The kernel is gone and the timer's thread ends.
@@ -114,6 +118,7 @@ impl Asked {
     /// `processor` asks for `due`. Whether the timer's thread has to be rung for it.
     fn ask(&mut self, processor: usize, due: Option<Instant>) -> bool {
         self.due[processor] = due;
+        self.expects[processor] = None;
         self.went_off[processor] = WentOff::Followed;
         due.is_some_and(|due| self.looks.is_none_or(|looks| due < looks))
     }
@@ -203,6 +208,7 @@ impl Shared {
             asks,
             asked: Mutex::new(Asked {
                 due: vec![None; processors].into(),
+                expects: vec![None; processors].into(),
                 looks: None,
                 went_off: vec![WentOff::Followed; processors].into(),
                 over: false,
@@ -351,15 +357,34 @@ impl Shared {
         asked.idle -= 1;
     }
 
+    /// When to look for the next tick of `processor`, whose time `due` came, if it runs a program's code
+    /// and asks for that tick in the program's compartment. It is a little before the tick: the kernel
+    /// counts its ticks from their own times, and `due` was heard of a moment after it was meant.
+    fn next_tick(&self, processor: usize, due: Instant, now: Instant) -> Option<Instant> {
+        const BEFORE: Duration = Duration::from_micros(50);
+        let tick = self.asks.as_ref()?.tick()?;
+        let waits = crate::waits::told(self.noted(processor).load(Ordering::Relaxed));
+        if !matches!(waits, Some((_, Wait::Code))) {
+            return None;
+        }
+        let late = now.duration_since(due).as_nanos() / tick.as_nanos();
+        let ticks = u32::try_from(late + 1).ok()?;
+        Some(due + tick * ticks - BEFORE).filter(|&next| next > now)
+    }
+
     /// Raises the timer's interrupt for each processor whose time came, and says what is next. `now` is
     /// what the processors' times are in, and `awake` how long the computer was awake, as the host
     /// counts it: a sleep of the computer holds no process up.
     fn look(&self, asked: &mut Asked, now: Instant, awake: Duration) -> Next {
         for processor in 0..asked.due.len() {
-            if asked.due[processor].is_none_or(|due| now < due) {
-                continue;
+            if asked.expects[processor].is_some_and(|tick| tick <= now) {
+                asked.expects[processor] = None;
             }
+            let Some(due) = asked.due[processor].filter(|&due| due <= now) else {
+                continue;
+            };
             asked.due[processor] = None;
+            asked.expects[processor] = self.next_tick(processor, due, now);
             asked.went_off[processor] = WentOff::At(awake);
             self.pending[processor].fetch_or(INTERRUPT_TIMER, Ordering::AcqRel);
             self.raised[processor].notify_all();
@@ -367,7 +392,8 @@ impl Shared {
             // The processor may be waiting for a thread of a guest process whose code runs.
             crate::start::interrupted(processor);
         }
-        let mut until = asked.due.iter().flatten().min().copied();
+        let times = asked.due.iter().chain(&asked.expects);
+        let mut until = times.flatten().min().copied();
         for processor in 0..asked.due.len() {
             let waits = self.noted(processor).load(Ordering::Relaxed);
             let (since, told) = match asked.went_off[processor] {
@@ -520,6 +546,7 @@ mod tests {
         let at = |millis| Some(now + Duration::from_millis(millis));
         let mut asked = Asked {
             due: vec![None; 2].into(),
+            expects: vec![None; 2].into(),
             looks: None,
             went_off: vec![WentOff::Followed; 2].into(),
             over: false,
@@ -716,6 +743,42 @@ mod tests {
             (0..3).for_each(|processor| it.takes(processor));
         }
         assert_eq!(wakes, 3 + 1, "the three times, and once for all of them");
+    }
+
+    /// A processor that computes in a compartment asks for each tick by a word there, which wakes nobody
+    /// as the thread is up for it. Once the processor stops, the thread looks once more and not again.
+    #[test]
+    fn x_nfr2_the_timers_thread_is_up_for_the_next_tick_of_a_processor_in_a_program() {
+        const EARLY: Duration = Duration::from_micros(50);
+        let asks = Asks::new(words(16), crate::asks::tests::counter());
+        let tick = asks.word(crate::asks::TICK);
+        tick.store(TICK.as_nanos() as u64, Ordering::Relaxed);
+        let mut it = Moved {
+            shared: Shared::new(words(3), Some(asks)).unwrap(),
+            ..Moved::new()
+        };
+        it.waits(1, OTHER);
+        for _ in 0..100 {
+            it.ask(1, TICK);
+            it.passes(TICK);
+            assert_eq!(it.looks(), Ok(Some(TICK - EARLY)));
+            it.takes(1);
+        }
+        // This one goes off late, and the tick after it is as far from its own time.
+        it.ask(1, TICK);
+        it.passes(TICK + TICK / 2);
+        assert_eq!(it.looks(), Ok(Some(TICK / 2 - EARLY)));
+        it.takes(1);
+        it.passes(TICK / 2 - EARLY);
+        assert_eq!(it.looks(), Ok(Some(LONG - (TICK / 2 - EARLY))));
+        // One that waits for something else, or for nobody, asks in no compartment.
+        for word in [ONE, 0] {
+            it.waits(1, word);
+            it.ask(1, TICK);
+            it.passes(TICK);
+            assert_eq!(it.looks(), Ok(Some(LONG)));
+            it.takes(1);
+        }
     }
 
     #[test]

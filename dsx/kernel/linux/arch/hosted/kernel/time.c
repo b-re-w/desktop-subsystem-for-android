@@ -309,6 +309,9 @@ void __init time_init(void)
 			counter_use(state);
 	}
 	reads_monotonic = hosted_inside_window;
+	/* The host is awake in time for the next tick then, which a program's compartment asks for. */
+	if (hosted_host->timer_asks)
+		WRITE_ONCE(hosted_host->timer_asks[HOSTED_ASKS_TICK], TICK_NSEC);
 
 	hosted_timer_start(0);
 }

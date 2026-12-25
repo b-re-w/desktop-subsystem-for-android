@@ -549,6 +549,13 @@ impl std::fmt::Display for Told<'_> {
                 count(Work::TouchedGiven)
             )?;
         }
+        if count(Work::StoppedThere) != 0 {
+            write!(
+                to,
+                ", stops heard in the compartment {}",
+                count(Work::StoppedThere)
+            )?;
+        }
         if count(Work::Filler) + count(Work::Copier) != 0 {
             write!(
                 to,

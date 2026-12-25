@@ -75,6 +75,11 @@ void hosted_door_open(void);
 bool hosted_went_outside(unsigned long irqs_on);
 /* In a compartment: goes on in the kernel's process, from here to the end of the call. */
 void hosted_go_outside(void);
+/*
+ * The code for a thread that was stopped in its program for an interrupt of its processor
+ * (INTERRUPTED in the host's door_x86_64.rs). No page fault's error code has this bit.
+ */
+#define HOSTED_INSIDE_INTERRUPT	(1UL << 63)
 /* The kernel's side of kernel/inside_x86_64.S. */
 struct hosted_door *hosted_inside_work(struct pt_regs *at);
 struct hosted_door *hosted_inside_touch(struct pt_regs *at, unsigned long code, unsigned long address);

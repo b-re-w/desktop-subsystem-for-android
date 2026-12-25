@@ -227,6 +227,8 @@ pub enum Touch {
     There,
     /// What was queued for the process already may be all there is to it.
     Given,
+    /// It is none: the thread was stopped, and the kernel's code in the compartment hears of that.
+    Stopped,
 }
 
 /// Counts for the thread of `channel` what comes of a touch, in a build that counts.
@@ -239,6 +241,7 @@ pub fn touched(_channel: &Channel, _way: Touch) {
             Touch::Heard => Work::Touched,
             Touch::There => Work::TouchedThere,
             Touch::Given => Work::TouchedGiven,
+            Touch::Stopped => Work::StoppedThere,
         };
         _channel.did(work, 1);
     }

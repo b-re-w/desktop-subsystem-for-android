@@ -145,6 +145,8 @@ pub enum Work {
     Touched,
     TouchedThere,
     TouchedGiven,
+    /// The stops of the thread's own code that the kernel's code in the compartment heard of there.
+    StoppedThere,
     /// The touches by an instruction that fills or copies memory, and how many bytes each was
     /// still to write.
     Filler,
@@ -152,7 +154,7 @@ pub enum Work {
     Copier,
     CopierLeft,
 }
-const WORKS: usize = 56;
+const WORKS: usize = 57;
 
 #[repr(C)]
 struct Number {

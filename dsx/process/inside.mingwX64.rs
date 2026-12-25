@@ -9,6 +9,9 @@
 //! A write to a page that the process does not have goes to the kernel's code in the compartment too.
 //! What that finds is a new page as a rule: it queues the change for the process, and the thread that
 //! touched the page takes it from the host itself, with nobody woken.
+//!
+//! A thread that is stopped in its own code, for an interrupt of the kernel's processor that runs it,
+//! goes to the kernel's code there as well, which takes the interrupt.
 
 use super::spent::{self, Touch};
 use super::{Failure, Process};
@@ -146,6 +149,19 @@ impl Inside {
             Exit::Touched => {
                 spent::touched(channel, Touch::There);
                 process.apply()?.tell(channel);
+                Ok(Next::RunsOn)
+            }
+            // An interrupt waits for the kernel's processor that runs the thread. The kernel's code takes
+            // it on this thread, and the kernel's process goes on with what that cannot do there:
+            // another task, a signal.
+            Exit::Stopped if self.door.is_some() => {
+                if !process.caught_up() {
+                    process.apply()?.tell(channel);
+                }
+                if !thread.takes_interrupts()? {
+                    return Ok(Next::Left(Exit::Stopped));
+                }
+                spent::touched(channel, Touch::Stopped);
                 Ok(Next::RunsOn)
             }
             Exit::KernelMemory { from } => {

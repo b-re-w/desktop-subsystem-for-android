@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
 /*
- * A program's system calls in its own compartment, and its writes to pages it does not have: the
- * kernel's code runs for them there, on the task's own kernel stack, while the processor that runs the
- * task waits in the host.
+ * A program's system calls in its own compartment, its writes to pages it does not have, and its
+ * processor's interrupts while it runs: the kernel's code runs for them there, on the task's own kernel
+ * stack, while the processor that runs the task waits in the host.
  *
  * What a call needs that is not in the compartment, the host's calls, a page that is not there or
  * another task, it goes on for in the kernel's process: at the same instruction, on the same stack
@@ -214,6 +214,18 @@ asmlinkage __visible struct hosted_door *hosted_inside_work(struct pt_regs *at)
 #define FAULT_FETCH	(1UL << 4)
 
 /*
+ * The interrupts of the processor that wait, for which the host stopped the thread in its program. They
+ * come as this turns them on, and find that the program ran (hosted_irq_deliver_pending). Another task
+ * that is to run, a signal and a call of the host's go on in the kernel's process, as in a call.
+ */
+static void take_interrupts(struct thread_struct *thread)
+{
+	thread->broken_off = true;
+	local_irq_enable();
+	thread->broken_off = false;
+}
+
+/*
  * One touch of memory that the program does not have, as `code` says it. A new page is queued for the
  * program's process (mm/queue_x86_64.c), and the host's thread there takes it from the host before the
  * program goes on. All else goes on in the kernel's process, as a call does.
@@ -224,6 +236,10 @@ asmlinkage __visible struct hosted_door *hosted_inside_touch(struct pt_regs *at,
 	struct pt_regs *regs = &current->thread.regs;
 
 	*regs = *at;
+	if (code == HOSTED_INSIDE_INTERRUPT) {
+		take_interrupts(&current->thread);
+		return ends(at);
+	}
 	local_irq_enable();
 	if (read_thread_flags() & WATCHED)
 		hosted_go_outside();

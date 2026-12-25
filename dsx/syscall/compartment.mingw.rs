@@ -1507,6 +1507,63 @@ mod tests {
         );
     }
 
+    /// A thread that is stopped in its own code takes the interrupt in the kernel's, and its own goes on
+    /// with every register as it was and no other way out of the compartment.
+    #[test]
+    fn x_fr33_an_interrupt_is_taken_by_the_kernels_code_and_the_thread_goes_on() {
+        // mov rax, there; inc qword [rax]; and then as for a touch.
+        let mut takes = vec![0x48, 0xB8];
+        takes.extend((0x12_3456_0000u64 + DATA + LEFT + 16).to_le_bytes());
+        takes.extend([0x48, 0xFF, 0x00]);
+        takes.extend(notes_the_touch());
+        // again: inc rbx; cmp dword [r12], 0; je again; ud2
+        const COMPUTES: &[u8] = &[
+            0x48, 0xFF, 0xC3, 0x41, 0x83, 0x3C, 0x24, 0x00, 0x74, 0xF6, 0x0F, 0x0B,
+        ];
+        with_door(&takes, COMPUTES, |compartment, thread, _, data| {
+            let mut page = Pages::new(PAGE as usize);
+            let memory = page.bytes_mut().as_mut_ptr();
+            // SAFETY: the page is taken away again before it goes.
+            unsafe { compartment.attach(TOUCHED_AT, memory, PAGE as usize, Access::READ_WRITE) }
+                .unwrap();
+            let mut before = thread.frame().unwrap();
+            for (index, word) in before.iter_mut().enumerate() {
+                if ![4, 16, 17, 18, 19].contains(&index) {
+                    *word = 0x1000 + index as u64;
+                }
+            }
+            (before[12], before[18], before[19]) = (TOUCHED_AT, 0x7000, 0x8000);
+            thread.set_frame(&before).unwrap();
+            let as_before = |frame: &[u64]| {
+                for index in (0..20).filter(|it| ![3, 16, 17].contains(it)) {
+                    assert_eq!(frame[index], before[index], "register {index}");
+                }
+                assert!(frame[3] >= before[3]);
+            };
+            compartment.stop(thread.place()).unwrap();
+            assert_eq!(thread.run().unwrap(), Exit::Stopped);
+            // Stops that come on the way in and in the kernel's code cost no register either.
+            for _ in 0..200 {
+                assert!(thread.takes_interrupts().unwrap());
+                compartment.stop(thread.place()).unwrap();
+                while thread.run().unwrap() != Exit::Stopped {}
+                as_before(&thread.frame().unwrap());
+            }
+            assert_eq!(word(data, LEFT as usize + 16), 200);
+            assert_eq!(word(data, LEFT as usize), 1 << 63);
+            // It is no call.
+            assert_eq!(word(data, STACK as usize - 6 * 8), u64::MAX);
+            // SAFETY: the page is the test's, and the program does not run.
+            unsafe { memory.cast::<u32>().write_volatile(1) };
+            assert!(thread.takes_interrupts().unwrap());
+            assert_eq!(thread.run().unwrap(), RETURNED);
+            as_before(&thread.frame().unwrap());
+            assert_eq!(word(data, LEFT as usize + 16), 201);
+            assert_eq!(word(data, STATE as usize) as u32, crate::door::USER);
+            compartment.detach(TOUCHED_AT, PAGE as usize).unwrap();
+        });
+    }
+
     /// The kernel's code is stopped and then needs the kernel's process, which goes on with it. The
     /// thread hears of the stop on its next way back, also when that is one of a touch.
     #[test]

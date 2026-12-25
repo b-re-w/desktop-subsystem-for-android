@@ -13,7 +13,8 @@
 /*
  * void hosted_inside(struct pt_regs *regs, unsigned long code, unsigned long address)
  *
- * Called in the compartment, on the task's stack, for a call when `code` is 0. Otherwise the program
+ * Called in the compartment, on the task's stack, for a call when `code` is 0, and for an
+ * interrupt that stopped the program when it is HOSTED_INSIDE_INTERRUPT. Otherwise the program
  * touched `address`, and `code` is the processor's error code of that. It returns there, or, when the kernel's process
  * took the call over meanwhile, to whoever called hosted_take_over(): the code is the same, and only
  * its last instructions tell the two apart. Between hosted_inside_tail and its end the call is over

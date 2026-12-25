@@ -9,7 +9,8 @@
 //! A touch of memory that the process does not have comes in beside them ([`Doorway::touch`]). The
 //! host writes into the slot what the processor would push for an exception, and has the thread begin
 //! there in ring 0. The kernel's function is the same for both and hears of a touch by its error code,
-//! as a table of interrupts would bring it too.
+//! as a table of interrupts would bring it too. A thread that the host stopped in its own code for an
+//! interrupt of the kernel's processor comes in the same way, with a code that no touch has.
 //!
 //! What they hold while they run:
 //!
@@ -54,6 +55,7 @@ pub struct Door {
     /// thread goes back to its own code when the function returns, with what the registers say then.
     /// The second argument is 0 for a call. For a touch of memory it is the processor's error code,
     /// which is never 0 for a thread's own code, and the third is the address.
+    /// For a thread that was stopped for an interrupt it is the highest bit alone.
     pub enter: u64,
 }
 
@@ -86,6 +88,10 @@ pub(crate) struct Slot {
     pub code: u64,
     pub rest: u64,
 }
+
+/// The second argument of [`Door::enter`] for a thread that was stopped in its own code, for an interrupt
+/// of the kernel's processor. No error code of a page fault has the bit.
+pub(crate) const INTERRUPTED: u64 = 1 << 63;
 
 /// What [`Slot::asked`] says: somebody has the thread stop, or a touch is done with ([`Slot::code`])
 /// and the host has something to do in the thread's process before its code goes on.

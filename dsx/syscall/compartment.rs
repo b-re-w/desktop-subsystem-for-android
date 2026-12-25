@@ -819,11 +819,25 @@ impl Thread<'_> {
         const WROTE: u64 = 1 << 1;
         const OWN_CODE: u64 = 1 << 2;
         const RAN: u64 = 1 << 4;
+        let code = OWN_CODE | if write { WROTE } else { 0 } | if execute { RAN } else { 0 };
+        self.enters_by_host(address, code, door::ASKED_TOUCH)
+    }
+
+    /// The thread left its own code for [`Exit::Stopped`], as an interrupt waits for the kernel's
+    /// processor that runs it, and goes on in the kernel's code in the compartment, which takes the
+    /// interrupt there. Its next run is that code's, and then its own code's. False, with nothing
+    /// changed, for a thread whose calls do not go there.
+    pub fn takes_interrupts(&mut self) -> Result<bool, Error> {
+        self.enters_by_host(0, door::INTERRUPTED, 0)
+    }
+
+    /// Has the thread, which is in its own code, go on in the kernel's with `address` and `code`. `asks`
+    /// is added to what it is to leave for before its own code goes on ([`Slot::asked`]).
+    fn enters_by_host(&mut self, address: u64, code: u64, asks: u64) -> Result<bool, Error> {
         let Some(slot) = self.slot else {
             return Ok(false);
         };
         let was = self.get(&[Reg::Rip, Reg::Rflags, Reg::Rsp])?;
-        let code = OWN_CODE | if write { WROTE } else { 0 } | if execute { RAN } else { 0 };
         // SAFETY: the slot is there as long as the compartment, and the thread's code does not run.
         unsafe {
             (&raw mut (*slot).ip).write_volatile(was[0]);
@@ -833,7 +847,7 @@ impl Thread<'_> {
             (&raw mut (*slot).code).write_volatile(code);
             // A stop may be owed from work that the kernel's process took over, and stays owed.
             let asked = &raw mut (*slot).asked;
-            asked.write_volatile(asked.read_volatile() | door::ASKED_TOUCH);
+            asked.write_volatile(asked.read_volatile() | asks);
         }
         self.set(&[
             (Reg::Rip, Value::Word(Doorway::get().touch)),

@@ -8,6 +8,11 @@
 //! the thread writes how long it sleeps and then reads the words. While the thread is awake that is 0,
 //! and nobody calls.
 //!
+//! A processor that computes takes its tick in the compartment too, and asks there for the next one, which
+//! may be before anything the thread would sleep until. So after a time that found the processor in a
+//! program the thread sleeps no longer than to the next tick ([`TICK`]). It does so once for each time
+//! that goes off.
+//!
 //! The times are the processor's counter's, which both sides read and which the kernel's own clock, that
 //! is set right now and then, does not move. After a sleep of the computer the counter may stand
 //! elsewhere. What was asked for before it is due at once then: the kernel looks what the time is, and
@@ -21,6 +26,8 @@ use std::time::Duration;
 /// The first processor's word. How long the thread sleeps is the first of all, with a cache line of its
 /// own.
 pub(crate) const FIRST: usize = 8;
+/// The word that says how long the kernel's tick is, in nanoseconds.
+pub(crate) const TICK: usize = 1;
 /// In a processor's word: it wants no interrupt. 0 says that it asked for nothing since the last look.
 pub(crate) const NONE: u64 = 1;
 
@@ -53,6 +60,19 @@ impl Asks {
 
     pub(crate) fn words(&self) -> *const AtomicU64 {
         self.words.as_ptr()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn word(&self, at: usize) -> &AtomicU64 {
+        &self.words[at]
+    }
+
+    /// How long the kernel's tick is, once it said a time that can be one.
+    pub(crate) fn tick(&self) -> Option<Duration> {
+        let tick = Duration::from_nanos(self.words[TICK].load(Ordering::Relaxed));
+        (Duration::from_millis(1)..=Duration::from_millis(10))
+            .contains(&tick)
+            .then_some(tick)
     }
 
     /// `processor` asks by a call now.
