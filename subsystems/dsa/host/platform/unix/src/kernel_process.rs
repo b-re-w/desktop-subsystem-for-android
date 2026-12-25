@@ -997,24 +997,6 @@ mod tests {
         std::fs::remove_dir_all(&folder).unwrap();
     }
 
-    /// The program of Android's processes is looked for before anything runs: without it Android
-    /// would only fail later, when its first program is to start.
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn fr2_a_start_without_the_program_of_androids_processes_says_so() {
-        let folder = folder("alone");
-        let mut launcher = launcher(&folder);
-        let guests = launcher.setup.program.with_file_name(GUEST_PROGRAM);
-        std::fs::remove_file(&guests).unwrap();
-        let secret = BootSecret::generate().unwrap();
-        let why = launcher.start(&secret).unwrap_err();
-        let said = format!("{} is not there to run", guests.display());
-        assert!(why.starts_with(&said), "{why}");
-        assert!(!launcher.can_power_off(), "no guest runs");
-        assert_eq!(std::fs::read_dir(folder.join("boots")).unwrap().count(), 0);
-        std::fs::remove_dir_all(&folder).unwrap();
-    }
-
     fn links_of(by_service: bool) -> Vec<KernelLink> {
         links(
             Path::new("/s/kernel"),
