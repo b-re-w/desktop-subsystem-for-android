@@ -72,7 +72,7 @@ impl Admissions {
     }
 
     fn ask(&self, what: u8, folder: &Path) -> Result<()> {
-        let folder = folder.to_str().ok_or(ErrorKind::InvalidFilename)?;
+        let folder = folder.to_str().ok_or(ErrorKind::InvalidInput)?;
         let mut talk = self.talk.lock().unwrap_or_else(PoisonError::into_inner);
         let Talk {
             listener,
