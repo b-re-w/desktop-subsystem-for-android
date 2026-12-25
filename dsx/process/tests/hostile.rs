@@ -883,22 +883,27 @@ fn nfr5_a_processor_that_waits_for_another_threads_answer_notes_the_process() {
     let process = child.id();
     let watch = Watch::start(child, &[&channel], &Asked::default()).unwrap();
     let control = Control::new(channel.clone(), watch.child().clone());
+    let kind = Socket {
+        ipv6: false,
+        datagrams: false,
+        echoes: false,
+    };
     let word = AtomicU64::new(0);
     std::thread::scope(|scope| {
         // The process says that it waits, hears what it is asked, and nothing comes after that.
         let first = scope.spawn(|| control.settle());
         assert_eq!(channel.request(Request::Spawned), Some(Reply::Apply));
-        let second = scope.spawn(|| noting_in(&word, || control.release(PAGE)));
+        let second = scope.spawn(|| noting_in(&word, || control.make(kind, |_| Ok(()))));
         while word.load(Ordering::Relaxed) == 0 {
             std::thread::yield_now();
         }
         assert_eq!(
             told(word.load(Ordering::Relaxed)),
-            Some((process, Wait::Pages))
+            Some((process, Wait::Socket))
         );
         drop(input);
         assert!(!first.join().unwrap());
-        assert!(!second.join().unwrap());
+        assert!(second.join().unwrap().is_err());
     });
     assert_eq!(told(word.load(Ordering::Relaxed)), None);
     assert!(watch.wait().is_ok());

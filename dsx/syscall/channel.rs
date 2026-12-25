@@ -1452,7 +1452,7 @@ mod tests {
         let channel = Channel::create(Channel::SPIN).unwrap();
         std::thread::scope(|scope| {
             let guest = scope.spawn(|| channel.request(Request::Start { place: 0 }));
-            channel.wait(Side::Kernel, None, |state| state == CALLED);
+            channel.wait(Side::Kernel, false, None, |state| state == CALLED);
             assert!(channel.asked());
             channel.slot().state.store(IDLE, Ordering::SeqCst);
             assert_eq!(channel.next_asked(), None);
