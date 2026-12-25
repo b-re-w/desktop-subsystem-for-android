@@ -1513,7 +1513,10 @@ mod tests {
             );
             assert_eq!(word(data, LEFT as usize), 0);
 
-            // One register alone, and an interrupt: the others are those of its own code.
+            // One register alone, and an interrupt: the others are those of its own code. The thread
+            // is behind the instruction that touches, and goes back to it first.
+            frame[16] -= 3;
+            thread.set_frame(&frame).unwrap();
             let frame = touching(thread);
             thread.set(&[(Reg::Rcx, Value::Word(5))]).unwrap();
             assert!(thread.takes_interrupts().unwrap());
