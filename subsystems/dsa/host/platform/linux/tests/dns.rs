@@ -7,6 +7,9 @@
 //! so the check asks an address nothing answers on (TEST-NET-1), over UDP and over TCP, from
 //! the shell: only the kernel's own way to the host's resolver can bring the host's answer back.
 //!
+//! The connection Android's apps see is the host's too, whichever part of Android they ask: Wi-Fi
+//! is on, and joined to the host's when the host is on one.
+//!
 //! It needs `sudo` without a password to add the hosts file entry, as CI's runners have.
 #![cfg(target_os = "linux")]
 
@@ -16,6 +19,7 @@ use std::time::Duration;
 
 use boot_check::adb::Adb;
 use boot_check::host::{run_as_admin, Booted};
+use dsa_protocol::host_api::types::HostConnectionKind;
 
 /// The name only the runner's hosts file has, and its address (TEST-NET-2, never routed).
 const HOST_ONLY: &str = "dsa-host-only.dns-check.test";
@@ -196,4 +200,95 @@ fn fr28_android_resolves_names_through_the_host() {
             Err(why) => booted.fail(why),
         }
     }
+}
+
+/// What `dumpsys connectivity` says of each network Android has: its agents, and not what apps
+/// asked for, which names Wi-Fi as well.
+fn networks(dumped: &str) -> Vec<&str> {
+    (dumped.lines())
+        .filter(|line| line.trim_start().starts_with("NetworkAgentInfo{"))
+        .collect()
+}
+
+/// Why what the Wi-Fi service and the connectivity service say is not one Wi-Fi that is on, and
+/// that the host is on when `wifi`.
+fn differ(wifi_status: &str, dumped: &str, wifi: bool) -> Option<String> {
+    if !wifi_status.contains("Wifi is enabled") {
+        return Some(format!("WifiManager says that Wi-Fi is off: {wifi_status}"));
+    }
+    let networks = networks(dumped);
+    let on = |transport: &str| (networks.iter()).any(|it| it.contains(transport));
+    if !wifi {
+        if !wifi_status.contains("Wifi is not connected") {
+            return Some(format!(
+                "WifiManager is on a Wi-Fi the host is not: {wifi_status}"
+            ));
+        }
+        return (!on("Transports: ETHERNET"))
+            .then(|| format!("no network of Android's is the host's cable: {networks:?}"));
+    }
+    let name = (wifi_status.lines())
+        .find_map(|line| line.trim().strip_prefix("Wifi is connected to "))
+        .map(str::to_owned);
+    let Some(name) = name else {
+        return Some(format!(
+            "WifiManager is not on the host's Wi-Fi: {wifi_status}"
+        ));
+    };
+    (!on("Transports: WIFI") || !on(&format!("SSID: {name}")))
+        .then(|| format!("WifiManager is on {name}, and the connectivity service on {networks:?}"))
+}
+
+#[test]
+fn fr28_the_check_tells_one_wifi_from_two_answers() {
+    let requests = "  NetworkRequest [ LISTEN id=4, [ Transports: WIFI SSID: \"home\" ] ]\n";
+    let ethernet = format!(
+        "  NetworkAgentInfo{{network{{100}} nc{{[ Transports: ETHERNET Capabilities: X ]}}}}\n{requests}"
+    );
+    let wifi = ethernet.replace(
+        "ETHERNET Capabilities: X",
+        "WIFI Capabilities: X SSID: \"home\"",
+    );
+    let idle = "Wifi is enabled\nWifi is not connected\n";
+    let joined = "Wifi is enabled\nWifi is connected to \"home\"\n";
+    assert_eq!(differ(idle, &ethernet, false), None);
+    assert_eq!(differ(joined, &wifi, true), None);
+    assert!(differ("Wifi is disabled\n", &ethernet, false).is_some());
+    assert!(differ(joined, &ethernet, false).is_some());
+    assert!(differ(idle, &wifi, true).is_some());
+    assert!(differ(joined, &ethernet, true).is_some());
+    let other = "Wifi is enabled\nWifi is connected to \"cafe\"\n";
+    assert!(differ(other, &wifi, true).is_some());
+}
+
+#[test]
+fn fr28_wifi_manager_and_the_connectivity_service_tell_of_the_hosts_connection_alike() {
+    let Some(booted) = Booted::attach("wifi", BUDGET) else {
+        return;
+    };
+    let adb = &booted.adb;
+    let host = (booted
+        .client()
+        .settings(&dsa_host_core::android_api::SETTINGS_WIRE))
+    .unwrap_or_else(|why| booted.fail(format!("the service does not say its network: {why}")))
+    .network
+    .map(|it| it.connection);
+    let wifi = host == Some(HostConnectionKind::Wifi);
+    let ask = |command: &str| adb.shell(command).unwrap_or_else(|why| booted.fail(why));
+    let status = ask("cmd wifi status 2>&1");
+    let dumped = ask("dumpsys connectivity");
+    if let Some(why) = differ(&status, &dumped, wifi) {
+        booted.fail(format!("the host is on {host:?}, but {why}"));
+    }
+    // Only the host can turn its Wi-Fi off.
+    let after = ask("cmd wifi set-wifi-enabled disabled; cmd wifi status 2>&1");
+    if !after.contains("Wifi is enabled") {
+        booted.fail(format!("an app turned the host's Wi-Fi off: {after}"));
+    }
+    // Nothing of a radio runs for it.
+    let supplicants = ask("ps -A -o NAME | grep -E 'supplicant|hostapd'; true");
+    if !supplicants.trim().is_empty() {
+        booted.fail(format!("a supplicant runs: {supplicants}"));
+    }
+    eprintln!("the host is on {host:?}, and Android says so everywhere:\n{status}");
 }

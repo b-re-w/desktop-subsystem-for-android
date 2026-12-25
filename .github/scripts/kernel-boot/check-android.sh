@@ -146,6 +146,7 @@ first_start() {
     check media fr35_su_is_hidden_while_root_elevation_is_off
     check media fr28_android_trusts_the_root_certificates_the_host_added
     check dns fr28_android_resolves_names_through_the_host
+    check dns fr28_wifi_manager_and_the_connectivity_service_tell_of_the_hosts_connection_alike
     check resize fr4_resizing_a_real_app_watched_by_an_accessibility_client_shows_each_size_in_time_on_the_real_image
     check graphics pr3_the_cts_subset_and_a_gles_and_a_vulkan_app_render_in_task_windows_on_the_real_image
     check overlays fr32_google_apps_are_installed_from_the_mirror
