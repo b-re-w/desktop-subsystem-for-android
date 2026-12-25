@@ -91,7 +91,7 @@ enum { READ = 0, WRITE = 1, CLOSE = 3, LSEEK = 8, MMAP = 9, MUNMAP = 11, IOCTL =
        PWRITE = 18, MSYNC = 26, FSYNC = 74, FTRUNCATE = 77, FSTAT = 5, SYNC = 162, MOUNT = 165, UMOUNT = 166,
        EXIT_ALL = 231, OPENAT = 257, MKDIRAT = 258, MKNODAT = 259, UNLINKAT = 263, FALLOCATE = 285,
        RENAMEAT = 316, STATFS = 137, CLONE = 56, WAIT = 61, KILL = 62, SETRESUID = 117, CLOCK_GETTIME = 228,
-       YIELD = 24, PIPE = 293, GETDENTS = 217, SENDFILE = 40, CACHESTAT = 451 };
+       YIELD = 24, PIPE = 293, GETDENTS = 217, SENDFILE = 40, CACHESTAT = 451, MEMFD = 319 };
 #define PAST_CACHE 040000	/* O_DIRECT */
 
 static long call(long number, long a, long b, long c, long d, long e, long f)
@@ -122,7 +122,7 @@ enum { MKNODAT = 33, MKDIRAT = 34, UNLINKAT = 35, IOCTL = 29, UMOUNT = 39, MOUNT
        FALLOCATE = 47, OPENAT = 56, CLOSE = 57, LSEEK = 62, READ = 63, WRITE = 64, PREAD = 67,
        PWRITE = 68, SYNC = 81, FSYNC = 82, FSTAT = 80, EXIT_ALL = 94, MUNMAP = 215, MMAP = 222, MSYNC = 227,
        RENAMEAT = 276, STATFS = 43, CLONE = 220, WAIT = 260, KILL = 129,
-       SETRESUID = 147, CLOCK_GETTIME = 113, YIELD = 124, PIPE = 59, GETDENTS = 61, SENDFILE = 71, CACHESTAT = 451 };
+       SETRESUID = 147, CLOCK_GETTIME = 113, YIELD = 124, PIPE = 59, GETDENTS = 61, SENDFILE = 71, CACHESTAT = 451, MEMFD = 279 };
 #define PAST_CACHE 0200000	/* O_DIRECT */
 
 static long call(long number, long a, long b, long c, long d, long e, long f)
@@ -1660,6 +1660,20 @@ static word waiting(void)
 	return said_of_data(" waiting ");
 }
 
+#define CHECK_WAITS(least, most) check_waits(least, most, __LINE__)
+static void check_waits(word least, word most, long line)
+{
+	word pages = waiting();
+
+	if (pages < least || pages > most) {
+		say_number("checkpoint: pages of /data that wait: ", pages);
+		say_number(", and there should be ", least);
+		say_number(" to ", most);
+		say("\n");
+		must(-1, line);
+	}
+}
+
 /*
  * What a file costs that is written anew and takes the name of the one before, as programs do with their
  * settings: how long the program is at it, and how many of the files the host's disk was waited for, by the
@@ -1685,8 +1699,7 @@ static void run_renames(void)
 			make_old(RENAMED);
 		call(SYNC, 0, 0, 0, 0, 0, 0);
 		waited = ordered();
-		if (over)
-			tell_calls(calls, "4");
+		tell_calls(calls, over ? "4" : "5");
 		for (times = 0; times < RENAMES; times++) {
 			if (!over && times)
 				MUST(remove(RENAMED));
@@ -1729,6 +1742,7 @@ static void run_renames(void)
 		say("\n");
 	}
 	say_counted(calls, "4: ");
+	say_counted(calls, "5: ");
 	close_file(calls);
 }
 
@@ -1809,14 +1823,17 @@ static void write_lines(long file, word at, word length)
 	write_at(file, at, length);
 }
 
-/* The file `path` with `length` bytes of lines, on the disk, and open. */
+/*
+ * The file `path` with `length` bytes of lines, on the disk, and open. The first who closes a file that was cut
+ * to nothing has what waits of it written, whoever that is, so it is closed once before anything waits.
+ */
 static long make_lines(const char *path, word length)
 {
 	long file = MUST(open_file(path, READ_WRITE | MADE | EMPTIED));
 
 	write_lines(file, 0, length);
-	MUST(call(FSYNC, file, 0, 0, 0, 0, 0));
-	return file;
+	done_with(file);
+	return MUST(open_file(path, READ_WRITE));
 }
 
 /* Whether the bytes `from` to `to` of the file are lines, or changed ones, or zeros. */
@@ -1864,32 +1881,46 @@ static word asked(long calls, const char *kind)
  */
 static void run_lines(long calls)
 {
-	word reads, writes, times, took, pages = (LINE * LINES + PAGE - 1) / PAGE;
+	static const char *const writing[] = { "0: ", "files:", " write ", "KiB ", 0 };
+	word reads, writes, times, took, host, memory, pages = (LINE * LINES + PAGE - 1) / PAGE;
 	long file;
 
+	/* The same into memory alone: the calls, and what a write takes from its program. */
+	file = MUST(call(MEMFD, (long)"lines", 0, 0, 0, 0, 0));
+	memory = microseconds();
+	for (times = 0; times < LINES; times++)
+		write_lines(file, times * LINE, LINE);
+	memory = microseconds() - memory;
+	MUST(call(CLOSE, file, 0, 0, 0, 0, 0));
+
 	call(SYNC, 0, 0, 0, 0, 0, 0);
-	CHECK(waiting() == 0);
+	CHECK_WAITS(0, 0);
 	file = MUST(open_file(PARTS, READ_WRITE | MADE | EMPTIED));
 	tell_calls(calls, "0");
 	reads = asked(calls, " read ");
 	writes = asked(calls, " write ");
+	host = counted(calls, writing);
 	took = microseconds();
 	for (times = 0; times < LINES; times++)
 		write_lines(file, times * LINE, LINE);
 	took = microseconds() - took;
-	CHECK(waiting() <= 1);
+	host = counted(calls, writing) - host;
+	CHECK_WAITS(0, 1);
 	MUST(call(FSYNC, file, 0, 0, 0, 0, 0));
 	reads = asked(calls, " read ") - reads;
 	writes = asked(calls, " write ") - writes;
 	tell_calls(calls, "-");
 	say_number("init: a line was added to a file of /data, times: ", LINES);
 	say_number(", microseconds: ", took);
+	say_number(", of which the host wrote for ", host);
+	say_number(", and into memory alone: ", memory);
 	say_number(", pages: ", pages);
 	say_number(", reads of the host's file: ", reads);
 	say_number(", writes: ", writes);
 	say("\n");
 	CHECK(reads == 0 && writes <= pages + 1);
-	CHECK(waiting() == 0 && cached(file) == 0);
+	CHECK_WAITS(0, 0);
+	CHECK(cached(file) == 0);
 	CHECK(is_long(file, LINE * LINES) && is_there(file, 0, LINE * LINES, LINES_THERE));
 	close_file(file);
 }
@@ -1911,7 +1942,7 @@ static void run_readers(void)
 	word at;
 
 	write_changed(file, PAGE + 904, 100);
-	CHECK(waiting() == 1);
+	CHECK_WAITS(1, 1);
 	CHECK(part_there(file));
 	child = MUST(call(CLONE, SIGCHLD, 0, 0, 0, 0, 0));
 	if (!child)
@@ -1924,7 +1955,7 @@ static void run_readers(void)
 	CHECK(is_long(other, 3 * PAGE) && part_there(other));
 	close_file(other);
 	MUST(remove(PARTS_TOO));
-	CHECK(waiting() == 1);
+	CHECK_WAITS(1, 1);
 
 	/* In memory, of its own and shared. Then it is a page as any other that a program maps. */
 	own = (char *)MUST(call(MMAP, 0, 3 * PAGE, 3, 2, file, 0));
@@ -1939,7 +1970,8 @@ static void run_readers(void)
 	MUST(call(MUNMAP, (long)own, 3 * PAGE, 0, 0, 0, 0));
 	MUST(call(MUNMAP, (long)pages, 3 * PAGE, 0, 0, 0, 0));
 	MUST(call(FSYNC, file, 0, 0, 0, 0, 0));
-	CHECK(waiting() == 0 && cached(file) == 0);
+	CHECK_WAITS(0, 0);
+	CHECK(cached(file) == 0);
 	CHECK(is_there(file, PAGE + 904, PAGE + 1004, CHANGED_THERE));
 	CHECK(is_there(file, PAGE + 2000, PAGE + 2010, CHANGED_THERE));
 	CHECK(is_there(file, PAGE + 3000, PAGE + 3010, CHANGED_THERE));
@@ -1958,9 +1990,9 @@ static void run_bounds(long calls)
 
 	for (page = 0; page < 40; page++) {
 		write_changed(file, page * PAGE + 100, 10);
-		CHECK(waiting() <= MOST_PARTS);
+		CHECK_WAITS(0, MOST_PARTS);
 	}
-	CHECK(waiting());
+	CHECK_WAITS(1, MOST_PARTS);
 	for (of = 0; of < 2; of++) {
 		for (page = 0; page < 40; page++) {
 			CHECK(is_there(file, page * PAGE, page * PAGE + 100, LINES_THERE));
@@ -1968,7 +2000,8 @@ static void run_bounds(long calls)
 			CHECK(is_there(file, page * PAGE + 110, page * PAGE + PAGE, LINES_THERE));
 		}
 		MUST(call(FSYNC, file, 0, 0, 0, 0, 0));
-		CHECK(waiting() == 0 && cached(file) == 0);
+		CHECK_WAITS(0, 0);
+		CHECK(cached(file) == 0);
 	}
 	close_file(file);
 	/* The kernel lets no more than 40 wait for this. */
@@ -1977,12 +2010,12 @@ static void run_bounds(long calls)
 		files[of] = make_lines(paths[of], 12 * PAGE);
 		for (page = 0; page < 12; page++) {
 			write_changed(files[of], page * PAGE + 100, 10);
-			CHECK(waiting() <= 40);
+			CHECK_WAITS(0, 40);
 		}
 	}
-	CHECK(waiting() == 40);
+	CHECK_WAITS(40, 40);
 	call(SYNC, 0, 0, 0, 0, 0, 0);
-	CHECK(waiting() == 0);
+	CHECK_WAITS(0, 0);
 	for (of = 0; of < 5; of++) {
 		CHECK(cached(files[of]) == 0);
 		for (page = 0; page < 12; page++)
@@ -2003,15 +2036,32 @@ static void run_over_parts(long calls)
 	/* The whole page is written, or it is written past the cache, in part and as a whole. */
 	write_changed(file, PAGE + 904, 10);
 	write_lines(file, PAGE, PAGE);
-	CHECK(waiting() == 0 && is_there(file, 0, 3 * PAGE, LINES_THERE));
+	CHECK_WAITS(0, 0);
+	CHECK(is_there(file, 0, 3 * PAGE, LINES_THERE));
 	past = MUST(open_file(PARTS, READ_WRITE | PAST_CACHE));
 	write_changed(file, PAGE + 904, 10);
 	write_changed(past, PAGE + 914, 10);
-	CHECK(waiting() == 0 && is_there(file, PAGE + 904, PAGE + 924, CHANGED_THERE));
+	CHECK_WAITS(0, 0);
+	CHECK(is_there(file, PAGE + 904, PAGE + 924, CHANGED_THERE));
 	write_changed(file, 2 * PAGE + 904, 10);
 	write_lines(past, PAGE, 2 * PAGE);
-	CHECK(waiting() == 0 && cached(file) == 0 && is_there(file, 0, 3 * PAGE, LINES_THERE));
+	CHECK_WAITS(0, 0);
+	CHECK(cached(file) == 0 && is_there(file, 0, 3 * PAGE, LINES_THERE));
 	close_file(past);
+
+	/* The first close after the file was cut to nothing writes it, also when another program's is that. */
+	close_file(file);
+	file = MUST(open_file(PARTS, READ_WRITE | EMPTIED));
+	write_lines(file, 0, 100);
+	CHECK_WAITS(1, 1);
+	close_file(MUST(open_file(PARTS, 0)));
+	CHECK_WAITS(0, 0);
+	write_lines(file, 100, 100);
+	close_file(MUST(open_file(PARTS, 0)));
+	CHECK_WAITS(1, 1);
+	CHECK(is_long(file, 200) && is_there(file, 0, 200, LINES_THERE));
+	close_file(file);
+	file = make_lines(PARTS, 3 * PAGE);
 
 	/* A hole is made there, and zeros in a part of it. */
 	write_changed(file, PAGE + 904, 10);
@@ -2038,7 +2088,7 @@ static void run_over_parts(long calls)
 	CHECK(call(FSYNC, file, 0, 0, 0, 0, 0) == -ENOSPC);
 	CHECK(is_long(file, 2 * PAGE + 100) && is_there(file, 0, 2 * PAGE + 100, LINES_THERE));
 	MUST(call(FTRUNCATE, file, 2 * PAGE, 0, 0, 0, 0));
-	CHECK(waiting() == 0);
+	CHECK_WAITS(0, 0);
 	MUST(call(FSYNC, file, 0, 0, 0, 0, 0));
 	tell_calls(calls, "-");
 	CHECK(is_long(file, 2 * PAGE) && is_there(file, 0, 2 * PAGE, LINES_THERE));
@@ -2050,7 +2100,7 @@ static void run_over_parts(long calls)
 	close_file(file);
 	file = MUST(open_file(PARTS_TOO, 0));
 	MUST(call(IOCTL, file, ENABLE_VERITY, (long)verity, 0, 0, 0));
-	CHECK(waiting() == 0);
+	CHECK_WAITS(0, 0);
 	CHECK(is_long(file, PAGE + 100) && is_there(file, 0, PAGE + 100, LINES_THERE));
 	close_file(file);
 	MUST(remove(PARTS_TOO));
@@ -2083,11 +2133,11 @@ static void run_parts_kept(void)
 		lay_checkpoint();
 		file = MUST(open_file(PARTS, READ_WRITE));
 		write_changed(file, PAGE + 904, 10);
-		CHECK(waiting() == 1);
+		CHECK_WAITS(1, 1);
 		tell_bow("1");
 		write_changed(file, 2 * PAGE + 904, 10);
 		call(SYNC, 0, 0, 0, 0, 0, 0);
-		CHECK(waiting() == 0);
+		CHECK_WAITS(0, 0);
 		CHECK(is_there(file, PAGE + 904, PAGE + 914, CHANGED_THERE));
 		CHECK(is_there(file, 2 * PAGE + 904, 2 * PAGE + 914, CHANGED_THERE));
 		close_file(file);
@@ -2226,7 +2276,7 @@ static void run_locked(void)
 	/* A part of a page of it waits in memory. */
 	file = MUST(open_file(OTHER_FILE, READ_WRITE));
 	write_changed(file, PAGE + 904, 10);
-	CHECK(waiting() == 1);
+	CHECK_WAITS(1, 1);
 	close_file(file);
 	close_file(folder);
 	file = MUST(open_file(LOCKED_FILE, READ_WRITE));
@@ -2237,7 +2287,7 @@ static void run_locked(void)
 	CHECK(lock(&name, &status) == 0 && status == FILES_BUSY);
 	CHECK(all_changed(file, 0) && pages[PAGE] == CHANGED);
 	CHECK(open_file(OTHER_FILE, 0) == -ENOKEY);
-	CHECK(waiting() == 0);
+	CHECK_WAITS(0, 0);
 	MUST(call(MUNMAP, (long)pages, OLD_SIZE, 0, 0, 0, 0));
 	close_file(file);
 	CHECK(lock(&name, &status) == 0 && status == 0);
