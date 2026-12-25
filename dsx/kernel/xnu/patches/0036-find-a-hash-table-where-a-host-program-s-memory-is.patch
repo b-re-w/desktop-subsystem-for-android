@@ -1,0 +1,20 @@
+Find a hash table where a host program's memory is
+
+diff --git a/osfmk/kern/smr_hash.h b/osfmk/kern/smr_hash.h
+index aabac621e98d..b085a6691cca 100644
+--- a/osfmk/kern/smr_hash.h
++++ b/osfmk/kern/smr_hash.h
+@@ -501,11 +501,11 @@ smr_hash_array_decode(const struct smr_hash *smrh)
+ 	uintptr_t ptr = os_atomic_load(&smrh->smrh_array, relaxed);
+ 
+ 	array.smrh_order = (uint8_t)(ptr >> SMRH_ARRAY_ORDER_SHIFT);
+-#ifndef __BUILDING_XNU_LIBRARY__
++#if !defined(__BUILDING_XNU_LIBRARY__) && !CONFIG_HOSTED
+ 	/* when running in kernel space, top bits are supposed to be 0xff*/
+ 	ptr |= SMRH_ARRAY_ORDER_MASK;
+ #else
+-	/* in user-mode top bits need to be 00 */
++	/* in user-mode top bits need to be 00, and a hosted kernel's addresses are a host program's */
+ 	ptr &= ~SMRH_ARRAY_ORDER_MASK;
+ #endif
+ 	array.smrh_array = (struct smrq_slist_head *)ptr;

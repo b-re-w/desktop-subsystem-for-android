@@ -1,0 +1,141 @@
+Build outside macOS
+
+diff --git a/EXTERNAL_HEADERS/stdatomic.h b/EXTERNAL_HEADERS/stdatomic.h
+index 854f9f93c666..f8d88521933b 100644
+--- a/EXTERNAL_HEADERS/stdatomic.h
++++ b/EXTERNAL_HEADERS/stdatomic.h
+@@ -42,14 +42,15 @@
+ #endif
+ 
+ #ifndef __CLANG_STDATOMIC_H
+-#define __CLANG_STDATOMIC_H
+ 
+ /* If we're hosted, fall back to the system's stdatomic.h. FreeBSD, for
+  * example, already has a Clang-compatible stdatomic.h header.
+  */
+ #if __STDC_HOSTED__ && __has_include_next(<stdatomic.h>)
++/* Clang's own header has the same guard, so it is defined only when that one is not used. */
+ # include_next <stdatomic.h>
+ #else
++#define __CLANG_STDATOMIC_H
+ 
+ #include <stddef.h>
+ #include <stdint.h>
+diff --git a/Makefile b/Makefile
+index d1aaba5ea82f..102573edd176 100644
+--- a/Makefile
++++ b/Makefile
+@@ -143,8 +143,8 @@ installsrc:
+ 
+ else ifneq ($(findstring xnu_tests,$(RC_ProjectName)),)
+ 
+-export SYSCTL_HW_PHYSICALCPU := $(shell /usr/sbin/sysctl -n hw.physicalcpu)
+-export SYSCTL_HW_LOGICALCPU  := $(shell /usr/sbin/sysctl -n hw.logicalcpu)
++export SYSCTL_HW_PHYSICALCPU := $(shell sysctl -n hw.physicalcpu)
++export SYSCTL_HW_LOGICALCPU  := $(shell sysctl -n hw.logicalcpu)
+ MAKEJOBS := --jobs=$(shell expr $(SYSCTL_HW_LOGICALCPU) + 1)
+ 
+ default: install
+@@ -160,8 +160,8 @@ installsrc:
+ 
+ else ifeq ($(RC_ProjectName),xnu_tests_driverkit)
+ 
+-export SYSCTL_HW_PHYSICALCPU := $(shell /usr/sbin/sysctl -n hw.physicalcpu)
+-export SYSCTL_HW_LOGICALCPU  := $(shell /usr/sbin/sysctl -n hw.logicalcpu)
++export SYSCTL_HW_PHYSICALCPU := $(shell sysctl -n hw.physicalcpu)
++export SYSCTL_HW_LOGICALCPU  := $(shell sysctl -n hw.logicalcpu)
+ MAKEJOBS := --jobs=$(shell expr $(SYSCTL_HW_LOGICALCPU) + 1)
+ 
+ default: install
+@@ -193,8 +193,8 @@ endif
+ # CPUs. If the system does not support SMT, use N+1.
+ # If MAKEJOBS or -jN is passed on the make line, that takes precedence.
+ #
+-export SYSCTL_HW_PHYSICALCPU := $(shell /usr/sbin/sysctl -n hw.physicalcpu)
+-export SYSCTL_HW_LOGICALCPU  := $(shell /usr/sbin/sysctl -n hw.logicalcpu)
++export SYSCTL_HW_PHYSICALCPU := $(shell sysctl -n hw.physicalcpu)
++export SYSCTL_HW_LOGICALCPU  := $(shell sysctl -n hw.logicalcpu)
+ MAKEJOBS := --jobs=$(shell expr $(SYSCTL_HW_LOGICALCPU) + 1)
+ 
+ TOP_TARGETS = \
+diff --git a/SETUP/Makefile b/SETUP/Makefile
+index c3b68c63508b..42972f795872 100644
+--- a/SETUP/Makefile
++++ b/SETUP/Makefile
+@@ -6,12 +6,12 @@ export MakeInc_dir=${SRCROOT}/makedefs/MakeInc.dir
+ include $(MakeInc_cmd)
+ include $(MakeInc_def)
+ 
++# kextsymboltool, setsegname and installfile are written against headers only macOS has.
++# The build gives its own setsegname and installfile (SEG_HACK, INSTALL), and what
++# kextsymboltool makes is for loading kexts.
+ SETUP_SUBDIRS =		\
+ 	config		\
+-	kextsymboltool	\
+-	setsegname	\
+ 	decomment	\
+-	installfile	\
+ 	replacecontents
+ 
+ include $(MakeInc_rule)
+diff --git a/SETUP/config/doconf b/SETUP/config/doconf
+index 296699b38ac9..fd8b3e05c0df 100755
+--- a/SETUP/config/doconf
++++ b/SETUP/config/doconf
+@@ -1,4 +1,4 @@
+-#!/bin/csh -f
++#!/usr/bin/env -S tcsh -f
+ set path = ($path .)
+ ######################################################################
+ # HISTORY
+diff --git a/config/newvers.pl b/config/newvers.pl
+index 443e76d8451f..5281d1d88667 100755
+--- a/config/newvers.pl
++++ b/config/newvers.pl
+@@ -59,7 +59,7 @@ my $BUILD_DATE = `date`;
+ $BUILD_DATE =~ s/[\n\t]//g;
+ my $BUILD_CONFIG = "unknown";
+ $BUILD_CONFIG = $ENV{'CURRENT_KERNEL_CONFIG_LC'} if defined($ENV{'CURRENT_KERNEL_CONFIG_LC'});
+-my $BUILDER=`whoami`;
++my $BUILDER="dsx";
+ $BUILDER =~ s/[\n\t]//g;
+ my $RC_STRING = $ENV{'RC_ProjectNameAndSourceVersion'} . "~" . $ENV{'RC_ProjectBuildVersion'} if defined($ENV{'RC_XBS'});
+ 
+diff --git a/iokit/DriverKit/Makefile b/iokit/DriverKit/Makefile
+index d456318f0308..c836da1c3552 100644
+--- a/iokit/DriverKit/Makefile
++++ b/iokit/DriverKit/Makefile
+@@ -68,3 +68,7 @@ endif
+ 
+ include $(MakeInc_rule)
+ include $(MakeInc_dir)
++
++# The generator is built beside the kernel, so what it makes is made again when it changes.
++$(GENERATED_HEADERS): $(IIG)
++$(GENERATED_IMPL): $(IIG)
+diff --git a/libkern/libkern/Makefile b/libkern/libkern/Makefile
+index f77ce5c90fb1..14d29f3ce689 100644
+--- a/libkern/libkern/Makefile
++++ b/libkern/libkern/Makefile
+@@ -116,7 +116,7 @@ EXPORT_MI_DIR = libkern
+ 
+ version.h: version.h.template $(NEWVERS) $(XNU_VERSION)
+ 	@$(LOG_GENERATE) "libkern/$@$(Color0) from $(ColorF)$<"
+-	$(_v)install $(DATA_INSTALL_FLAGS) $< $@
++	$(_v)$(INSTALL) $(DATA_INSTALL_FLAGS) $< $@
+ 	$(_v)$(NEWVERS) $@ > /dev/null
+ 
+ include $(MakeInc_rule)
+diff --git a/makedefs/MakeInc.top b/makedefs/MakeInc.top
+index 964d522665fc..d9473d01d5eb 100644
+--- a/makedefs/MakeInc.top
++++ b/makedefs/MakeInc.top
+@@ -298,7 +298,7 @@ endif
+ # $(warning PRIMARY_KERNEL_CONFIGS is $(PRIMARY_KERNEL_CONFIGS))
+ # $(warning VARIANT_CONFIGS is $(VARIANT_CONFIGS))
+ 
+-MEMORY_SIZE := $(shell /usr/sbin/sysctl -n hw.memsize)
++MEMORY_SIZE := $(shell sysctl -n hw.memsize)
+ 
+ # Assume LTO scaling by default, unless it is being explicitly passed on the command-line
+ LARGE_BUILD_FOOTPRINT := $(if $(BUILD_LTO),$(BUILD_LTO),1)

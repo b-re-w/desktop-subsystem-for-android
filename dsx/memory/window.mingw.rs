@@ -8,6 +8,7 @@
 
 use crate::pool::{Behind, Section};
 use crate::{Access, PAGE};
+use std::collections::BTreeMap;
 use std::io::{Error, Result};
 use std::sync::{Arc, Mutex};
 use windows_sys::Win32::Foundation::{GetLastError, ERROR_INVALID_ADDRESS, HANDLE};
@@ -25,18 +26,37 @@ const COALESCE: u32 = 0x1;
 pub(crate) struct Range {
     base: *mut u8,
     len: usize,
-    shown: Mutex<Shown>,
+    shown: Mutex<BTreeMap<usize, Box<Block>>>,
     // Where the part that is ordinary memory begins, and how long it is, once there is one.
     own: Mutex<Option<(u64, u64)>>,
     // Where the part is in pieces instead, which the pool before the window knows as well.
     behind: Option<Arc<Behind>>,
 }
 
-struct Shown {
+/// How many pages one [`Block`] tells of: 2 MiB of addresses, which is what one page of the host's
+/// own tables covers too.
+const PAGES: usize = 512;
+
+/// What is known of the pages of a part of the window. There is one for each part that has a view,
+/// so a window costs nothing for addresses that show nothing, however many there are.
+struct Block {
     // Which pages are views now, a bit each. A page that is not a view is a placeholder.
-    views: Vec<u64>,
-    // What each page that is a view shows (`what`). Memory comes only for the pages that were.
-    of: Vec<u64>,
+    views: [u64; PAGES / 64],
+    // What each page that is a view shows (`what`).
+    of: [u64; PAGES],
+}
+
+impl Block {
+    fn is_view(&self, page: usize) -> bool {
+        self.views[page / 64] & 1 << (page % 64) != 0
+    }
+
+    fn set_view(&mut self, page: usize, view: bool) {
+        match view {
+            true => self.views[page / 64] |= 1 << (page % 64),
+            false => self.views[page / 64] &= !(1 << (page % 64)),
+        }
+    }
 }
 
 /// A page of a piece of a pool and how it may be used, as one number: the piece's number (which
@@ -76,10 +96,7 @@ impl Range {
         Self {
             base,
             len: len as usize,
-            shown: Mutex::new(Shown {
-                views: vec![0; (len / PAGE).div_ceil(64) as usize],
-                of: vec![0; (len / PAGE) as usize],
-            }),
+            shown: Mutex::new(BTreeMap::new()),
             own: Mutex::new(None),
             behind,
         }
@@ -97,19 +114,25 @@ impl Range {
             (true, true) => PAGE_EXECUTE_READWRITE,
         };
         let mut shown = self.shown.lock().unwrap_or_else(|held| held.into_inner());
-        let Shown { views, of } = &mut *shown;
         for (page, &(section, from, made)) in pieces.iter().enumerate() {
             let index = at as usize / PAGE as usize + page;
             // SAFETY: the page is inside this window, as `Window` checked.
             let address = unsafe { self.base.add(index * PAGE as usize) };
             let what = what(made, from, access);
-            if views[index / 64] & 1 << (index % 64) != 0 {
+            let block = shown.entry(index / PAGES).or_insert_with(|| {
+                Box::new(Block {
+                    views: [0; PAGES / 64],
+                    of: [0; PAGES],
+                })
+            });
+            let page = index % PAGES;
+            if block.is_view(page) {
                 // Another thread may be using a page that stays: it must not go for a moment.
-                if of[index] == what {
+                if block.of[page] == what {
                     continue;
                 }
                 self.unmap(address)?;
-                views[index / 64] &= !(1 << (index % 64));
+                block.set_view(page, false);
             } else {
                 // The page gets a placeholder of its own. One that is already exactly a page
                 // (it was shown before) is refused as an address that cannot be split.
@@ -144,32 +167,37 @@ impl Range {
             if view.Value.is_null() {
                 return Err(Error::last_os_error());
             }
-            views[index / 64] |= 1 << (index % 64);
-            of[index] = what;
+            block.set_view(page, true);
+            block.of[page] = what;
         }
         Ok(())
     }
 
     pub(crate) fn hide(&self, at: u64, len: u64) -> Result<()> {
         let mut shown = self.shown.lock().unwrap_or_else(|held| held.into_inner());
-        let shown = &mut shown.views;
         let (first, end) = ((at / PAGE) as usize, ((at + len) / PAGE) as usize);
-        let mut index = first;
-        while index < end {
-            let word = shown[index / 64] >> (index % 64);
-            if word == 0 {
-                // Nothing shown in the rest of this word.
-                index = (index / 64 + 1) * 64;
-                continue;
+        let mut emptied = Vec::new();
+        for (&number, block) in shown.range_mut(first / PAGES..end.div_ceil(PAGES)) {
+            let begins = number * PAGES;
+            for word in 0..PAGES / 64 {
+                let mut views = block.views[word];
+                while views != 0 {
+                    let page = word * 64 + views.trailing_zeros() as usize;
+                    views &= views - 1;
+                    if !(first..end).contains(&(begins + page)) {
+                        continue;
+                    }
+                    // SAFETY: the page is inside this window, as `Window` checked.
+                    self.unmap(unsafe { self.base.add((begins + page) * PAGE as usize) })?;
+                    block.set_view(page, false);
+                }
             }
-            index += word.trailing_zeros() as usize;
-            if index >= end {
-                break;
+            if block.views == [0; PAGES / 64] {
+                emptied.push(number);
             }
-            // SAFETY: the page is inside this window, as `Window` checked.
-            self.unmap(unsafe { self.base.add(index * PAGE as usize) })?;
-            shown[index / 64] &= !(1 << (index % 64));
-            index += 1;
+        }
+        for number in emptied {
+            shown.remove(&number);
         }
         Ok(())
     }

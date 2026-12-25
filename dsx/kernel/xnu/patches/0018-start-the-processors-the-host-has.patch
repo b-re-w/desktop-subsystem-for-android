@@ -1,0 +1,401 @@
+Start the processors the host has
+Each is a thread of the host's. The kernel sees them as cores of one package with the last cache in
+common, and goes on to the BSD side with all of them.
+
+diff --git a/config/MASTER.x86_64 b/config/MASTER.x86_64
+index 05a34907fef0..6ea83f639651 100644
+--- a/config/MASTER.x86_64
++++ b/config/MASTER.x86_64
+@@ -48,12 +48,12 @@
+ #  LIBKERN_RELEASE =[ LIBKERN_BASE zlib ]
+ #  LIBKERN_DEV =    [ LIBKERN_BASE zlib iotracking ]
+ #  LIBKERN_DEBUG =  [ LIBKERN_BASE zlib iotracking ]
+-#  PERF_DBG_BASE =  [ config_dtrace mach_kdp config_serial_kdp kdp_interactive_debugging config_kdp_coredump_encryption config_cpu_counters config_pervasive_cpi kperf zleaks ]
++#  PERF_DBG_BASE =  [ config_dtrace mach_kdp config_serial_kdp kdp_interactive_debugging config_kdp_coredump_encryption kperf zleaks ]
+ #  PERF_DBG_RELEASE=[ PERF_DBG_BASE ]
+ #  PERF_DBG_DEV    =[ PERF_DBG_BASE lock_stats config_iotrace ]
+ #  PERF_DBG_DEBUG = [ PERF_DBG_BASE lock_stats config_iotrace ]
+ #  PARAVIRT_BASE =  [ config_pv_ticket ]
+-#  MACH_BASE =      [ mach config_kext_basement config_mca config_vmx config_mtrr config_lapic config_telemetry importance_inheritance config_atm config_coalitions hypervisor config_iosched config_sysdiagnose config_mach_bridge_send_time copyout_shim phys_write_acct config_user_notification config_service_port_info config_voucher_deprecated PARAVIRT_BASE ]
++#  MACH_BASE =      [ mach config_kext_basement config_lapic config_telemetry importance_inheritance config_atm config_coalitions hypervisor config_iosched config_sysdiagnose config_mach_bridge_send_time copyout_shim phys_write_acct config_user_notification config_service_port_info config_voucher_deprecated PARAVIRT_BASE ]
+ #  MACH_RELEASE =   [ MACH_BASE ]
+ #  MACH_DEV =       [ MACH_BASE importance_trace config_task_suspend_stats ]
+ #  MACH_DEBUG =     [ MACH_BASE importance_trace importance_debug config_task_suspend_stats ]
+diff --git a/osfmk/conf/files.x86_64 b/osfmk/conf/files.x86_64
+index e5f9cfd0112f..ae7cda10e7f7 100644
+--- a/osfmk/conf/files.x86_64
++++ b/osfmk/conf/files.x86_64
+@@ -30,6 +30,8 @@ osfmk/hosted/hosted_interrupts.c	optional config_hosted
+ osfmk/hosted/hosted_trustcache.c	optional config_hosted
+ osfmk/hosted/hosted_pmap.c	optional config_hosted
+ osfmk/hosted/hosted_pages.c	optional config_hosted
++osfmk/hosted/hosted_processors.c	optional config_hosted
++osfmk/hosted/hosted_time.c	optional config_hosted
+ 
+ osfmk/x86_64/bcopy.s		standard
+ osfmk/x86_64/bzero.s		standard
+@@ -68,13 +70,11 @@ osfmk/i386/pcb.c		standard
+ osfmk/i386/pcb_native.c		standard
+ osfmk/i386/phys.c		standard
+ osfmk/i386/rtclock.c		standard
+-osfmk/i386/rtclock_native.c	standard
+ osfmk/i386/trap.c		standard
+ osfmk/i386/trap_native.c	standard
+ osfmk/i386/user_ldt.c		standard
+ osfmk/i386/Diagnostics.c	standard
+ osfmk/i386/pmCPU.c		standard
+-osfmk/i386/tsc.c		standard
+ 
+ osfmk/i386/commpage/commpage.c	standard
+ osfmk/i386/commpage/commpage_asm.s	standard
+@@ -83,9 +83,7 @@ osfmk/i386/commpage/fifo_queues.s	standard
+ osfmk/i386/AT386/model_dep.c	standard
+ 
+ osfmk/i386/lapic.c		standard
+-osfmk/i386/lapic_native.c	standard
+ osfmk/i386/mp.c			standard
+-osfmk/i386/mp_native.c		standard
+ 
+ osfmk/i386/acpi.c		standard
+ 
+diff --git a/osfmk/i386/AT386/model_dep.c b/osfmk/i386/AT386/model_dep.c
+index 1ae3c86aef78..cb65afb90ce1 100644
+--- a/osfmk/i386/AT386/model_dep.c
++++ b/osfmk/i386/AT386/model_dep.c
+@@ -416,6 +416,7 @@ efi_set_tables_64(EFI_SYSTEM_TABLE_64 * system_table)
+ 	} while (FALSE);
+ }
+ 
++#if !CONFIG_HOSTED
+ /* Map in EFI runtime areas. */
+ static void
+ efi_init(void)
+@@ -482,6 +483,8 @@ efi_init(void)
+ 	return;
+ }
+ 
++#endif
++
+ /* Returns TRUE if a page belongs to the EFI Runtime Services (code or data) */
+ boolean_t
+ bootloader_valid_page(ppnum_t ppn)
+@@ -583,12 +586,6 @@ hibernate_newruntime_map(void * map, vm_size_t map_size, uint32_t system_table_o
+ void
+ machine_init(void)
+ {
+-#if CONFIG_HOSTED
+-	/* Nothing comes after this yet, so the host has back what is free. */
+-	vm_page_give_back();
+-	hosted_report_memory();
+-	hosted_not_yet("the interrupt controller, the timer and the processors");
+-#endif
+ 	/* Now with VM up, switch to dynamically allocated cpu data */
+ 	cpu_data_realloc();
+ 
+@@ -605,7 +602,9 @@ machine_init(void)
+ 	/*
+ 	 * Initialize EFI runtime services.
+ 	 */
++#if !CONFIG_HOSTED
+ 	efi_init();
++#endif
+ 
+ 	smp_init();
+ 
+diff --git a/osfmk/i386/cpu.c b/osfmk/i386/cpu.c
+index a3e951604100..27075d2a82b6 100644
+--- a/osfmk/i386/cpu.c
++++ b/osfmk/i386/cpu.c
+@@ -95,7 +95,9 @@ cpu_sleep(void)
+ 	cpu_data_t      *cdp = current_cpu_datap();
+ 
+ 	/* This calls IOCPURunPlatformQuiesceActions when sleeping the boot cpu */
++#if !CONFIG_HOSTED
+ 	PE_cpu_machine_quiesce(cdp->cpu_id);
++#endif
+ 
+ 	cpu_thread_halt();
+ }
+@@ -184,7 +186,9 @@ cpu_machine_init(
+ {
+ 	cpu_data_t      *cdp = current_cpu_datap();
+ 
++#if !CONFIG_HOSTED      /* no driver has the processors: hosted/hosted_processors.c */
+ 	PE_cpu_machine_init(cdp->cpu_id, !cdp->cpu_boot_complete);
++#endif
+ 	cdp->cpu_boot_complete = TRUE;
+ 	cdp->cpu_running = TRUE;
+ 	ml_init_interrupt();
+diff --git a/osfmk/i386/cpuid.c b/osfmk/i386/cpuid.c
+index 3c715e7b2f46..b06f519c5035 100644
+--- a/osfmk/i386/cpuid.c
++++ b/osfmk/i386/cpuid.c
+@@ -32,6 +32,9 @@
+ #include <pexpert/pexpert.h>
+ 
+ #include <i386/cpu_threads.h>
++#if CONFIG_HOSTED
++#include <hosted/hosted.h>
++#endif
+ #include <i386/cpuid.h>
+ #include <i386/machine_routines.h>
+ 
+@@ -369,6 +372,16 @@ cpuid_set_cache_info( i386_cpu_info_t * info_p )
+ 	if (cpuid_result[eax] >= 4) {
+ 		cpuid_deterministic_supported = TRUE;
+ 	}
++#if CONFIG_HOSTED
++	/* AMD's processors say the same in the same way in a leaf of their own. */
++	uint32_t        cache_leaf = 4;
++	if (info_p->cpuid_max_ext >= 0x8000001D && (info_p->cpuid_extfeatures & quad(1 << 22, 0)) != 0) {
++		cache_leaf = 0x8000001D;
++		cpuid_deterministic_supported = TRUE;
++	}
++#else
++	const uint32_t  cache_leaf = 4;
++#endif
+ 
+ 	for (index = 0; cpuid_deterministic_supported; index++) {
+ 		cache_type_t    type = Lnone;
+@@ -382,7 +395,7 @@ cpuid_set_cache_info( i386_cpu_info_t * info_p )
+ 		uint32_t        cache_partitions;
+ 		uint32_t        colors;
+ 
+-		reg[eax] = 4;           /* cpuid request 4 */
++		reg[eax] = cache_leaf;  /* cpuid request 4 */
+ 		reg[ecx] = index;       /* index starting at 0 */
+ 		cpuid(reg);
+ 		DBG("cpuid(4) index=%d eax=0x%x\n", index, reg[eax]);
+@@ -1005,10 +1018,19 @@ cpuid_set_info(void)
+ 	 */
+ 
+ #if CONFIG_HOSTED
+-	/* From CPUID alone, as for the processors that came before the register. */
++	/*
++	 * The kernel's processors are threads of the host's, which runs them on the cores it likes.
++	 * So the kernel sees that many cores in one package, with the last cache in common.
++	 */
+ 	cpuid_set_cache_info(info_p);
+-	info_p->core_count   = info_p->cpuid_cores_per_package;
+-	info_p->thread_count = info_p->cpuid_logical_per_package;
++	info_p->cpuid_cores_per_package   = hosted_processors();
++	info_p->cpuid_logical_per_package = hosted_processors();
++	info_p->core_count   = hosted_processors();
++	info_p->thread_count = hosted_processors();
++	for (cache_type_t type = L1I; type < LCACHE_MAX; type++) {
++		info_p->cache_sharing[type] = 1;
++	}
++	info_p->cache_sharing[info_p->cache_size[L3U] != 0 ? L3U : L2U] = hosted_processors();
+ #else
+ 	/*
+ 	 * Not all VMMs emulate MSR_CORE_THREAD_COUNT (0x35).
+diff --git a/osfmk/i386/i386_init.c b/osfmk/i386/i386_init.c
+index d66e3f8b91d3..5a9e61ce5546 100644
+--- a/osfmk/i386/i386_init.c
++++ b/osfmk/i386/i386_init.c
+@@ -1046,7 +1046,9 @@ do_init_slave(boolean_t fast_restart)
+ 		mca_cpu_init();
+ #endif
+ 
++#if !CONFIG_HOSTED      /* hosted_processor_main() is what a processor starts with */
+ 		LAPIC_INIT();
++#endif
+ 		/*
+ 		 * Note that the true argument here does not necessarily mean we're
+ 		 * here from a resume (this code path is also executed on boot).
+diff --git a/osfmk/i386/mp.c b/osfmk/i386/mp.c
+index f693bbf54183..ea9802fa060c 100644
+--- a/osfmk/i386/mp.c
++++ b/osfmk/i386/mp.c
+@@ -65,6 +65,9 @@
+ #include <i386/trap_internal.h>
+ #include <i386/postcode.h>
+ #include <i386/machine_routines.h>
++#if CONFIG_HOSTED
++#include <hosted/hosted.h>
++#endif
+ #include <i386/mp.h>
+ #include <i386/mp_events.h>
+ #include <i386/lapic.h>
+@@ -120,7 +123,11 @@ static boolean_t        cpu_signal_pending(int cpu, mp_event_t event);
+ static int              NMIInterruptHandler(x86_saved_state_t *regs);
+ 
+ boolean_t               smp_initialized = FALSE;
++#if CONFIG_HOSTED
++uint32_t                TSC_sync_margin = 0;    /* the host vouches for its counter */
++#else
+ uint32_t                TSC_sync_margin = 0xFFF;
++#endif
+ volatile boolean_t      force_immediate_debugger_NMI = FALSE;
+ volatile boolean_t      pmap_tlb_flush_timeout = FALSE;
+ #if DEBUG || DEVELOPMENT
+@@ -132,7 +139,9 @@ SIMPLE_LOCK_DECLARE(debugger_callback_lock, 0);
+ struct debugger_callback *debugger_callback = NULL;
+ 
+ static LCK_GRP_DECLARE(smp_lck_grp, "i386_smp");
++#if !CONFIG_HOSTED
+ static LCK_MTX_DECLARE(mp_cpu_boot_lock, &smp_lck_grp);
++#endif
+ 
+ /* Variables needed for MP rendezvous. */
+ SIMPLE_LOCK_DECLARE(mp_rv_lock, 0);
+@@ -347,6 +356,21 @@ started_cpu(void)
+ 	}
+ }
+ 
++#if CONFIG_HOSTED
++/*
++ * A processor is a thread of the host's. Nobody waits for it here: it says when it runs, and
++ * processor_wait_for_start() waits for that.
++ */
++kern_return_t
++intel_startCPU(
++	int     slot_num)
++{
++	DBGLOG_CPU_INIT(slot_num);
++
++	/* The first one is told to start as well, by itself. */
++	return slot_num == boot_cpu_id ? KERN_SUCCESS : hosted_processor_start(slot_num);
++}
++#else /* CONFIG_HOSTED */
+ static void
+ start_cpu(void *arg)
+ {
+@@ -483,6 +507,7 @@ intel_startCPU(
+ 		return KERN_SUCCESS;
+ 	}
+ }
++#endif /* CONFIG_HOSTED */
+ 
+ #if     MP_DEBUG
+ cpu_signal_event_log_t  *cpu_signal[MAX_CPUS];
+diff --git a/osfmk/i386/mp_desc.c b/osfmk/i386/mp_desc.c
+index 97c9d418bd32..20231d9250eb 100644
+--- a/osfmk/i386/mp_desc.c
++++ b/osfmk/i386/mp_desc.c
+@@ -71,6 +71,10 @@
+ #include <san/kasan.h>
+ 
+ #include <i386/bit_routines.h>
++#if CONFIG_HOSTED
++#include <hosted/host_table.h>
++#include <hosted/hosted.h>
++#endif
+ #include <i386/mp_desc.h>
+ #include <i386/misc_protos.h>
+ #include <i386/mp.h>
+@@ -594,13 +598,17 @@ cpu_data_alloc(boolean_t is_boot_cpu)
+ 		return cdp;
+ 	}
+ 
++#if !CONFIG_HOSTED
+ 	boolean_t do_ldt_alloc = FALSE;
++#endif
+ 	simple_lock(&ncpus_lock, LCK_GRP_NULL);
+ 	int cnum = real_ncpus;
+ 	real_ncpus++;
++#if !CONFIG_HOSTED
+ 	if (dyn_ldts == NULL) {
+ 		do_ldt_alloc = TRUE;
+ 	}
++#endif
+ 	simple_unlock(&ncpus_lock);
+ 
+ 	/*
+@@ -632,6 +640,10 @@ cpu_data_alloc(boolean_t is_boot_cpu)
+ 	 */
+ 
+ 	cdp->cpu_desc_tablep = (struct cpu_desc_table *) &scdtables[cnum];
++#if CONFIG_HOSTED
++	/* The segments of a program are not in the host's process, and neither is a table of them. */
++	cdp->cpu_hosted_pending = &hosted_table->pending[cnum];
++#else
+ 	/*
+ 	 * Allocate LDT
+ 	 */
+@@ -666,6 +678,7 @@ cpu_data_alloc(boolean_t is_boot_cpu)
+ 		}
+ 	}
+ 	cdp->cpu_ldtp = &dyn_ldts[cnum].pcldts[0];
++#endif
+ 
+ #if CONFIG_MCA
+ 	/* Machine-check shadow register allocation. */
+@@ -823,6 +836,10 @@ cpu_data_realloc(void)
+ 	 */
+ 	istate = ml_set_interrupts_enabled(FALSE);
+ 	cpu_data_ptr[0] = cdp;
++#if CONFIG_HOSTED
++	/* The stack this runs on led to the old area. */
++	*HOSTED_CPU_DATA_SLOT((uintptr_t)__builtin_frame_address(0)) = cdp;
++#endif
+ 	master_ktss64.ist2 = DBLMAP((uintptr_t) cfstk);
+ 	master_ktss64.ist1 = DBLMAP((uintptr_t) cfstk - sizeof(x86_64_intr_stack_frame_t));
+ #if !CONFIG_HOSTED
+diff --git a/osfmk/i386/pcb.c b/osfmk/i386/pcb.c
+index 61eeba390f27..79b94274fa7d 100644
+--- a/osfmk/i386/pcb.c
++++ b/osfmk/i386/pcb.c
+@@ -2183,7 +2183,9 @@ machine_stack_handoff(thread_t old,
+ 	}
+ #endif
+ 
++#if CONFIG_CPU_COUNTERS
+ 	kpc_off_cpu(old);
++#endif
+ 
+ 	stack = old->kernel_stack;
+ 	if (stack == old->reserved_stack) {
+diff --git a/osfmk/i386/pmCPU.c b/osfmk/i386/pmCPU.c
+index bb1900a4fc70..4c808fe3fbc5 100644
+--- a/osfmk/i386/pmCPU.c
++++ b/osfmk/i386/pmCPU.c
+@@ -277,7 +277,9 @@ pmCPUHalt(uint32_t reason)
+ 			 * then invalidate the cache and halt it (it will not be able
+ 			 * to be brought back on-line without resetting the CPU).
+ 			 */
++#if !CONFIG_HOSTED
+ 			__asm__ volatile ("wbinvd");
++#endif
+ 			cpup->lcpu.state = LCPU_HALT;
+ 			pal_stop_cpu(FALSE);
+ 
+diff --git a/osfmk/kern/startup.c b/osfmk/kern/startup.c
+index c977c983be74..73f4d6bb3e0e 100644
+--- a/osfmk/kern/startup.c
++++ b/osfmk/kern/startup.c
+@@ -91,6 +91,10 @@
+ #include <kern/sfi.h>
+ #endif
+ #include <kern/smr.h>
++#if CONFIG_HOSTED
++#include <hosted/hosted.h>
++#include <hosted/hosted_pages.h>
++#endif
+ #include <kern/startup.h>
+ #include <kern/task.h>
+ #include <kern/thread.h>
+@@ -816,6 +820,12 @@ kernel_bootstrap_thread(void)
+ #endif
+ 	(void) spllo();         /* Allow interruptions */
+ 
++#if CONFIG_HOSTED
++	/* A driver finds the processors of a machine. Here the host said how many there are. */
++	hosted_processors_start();
++	hosted_pages_giver_start();
++#endif
++
+ 	/*
+ 	 * This will start displaying progress to the user, start as early as possible
+ 	 */
+@@ -918,6 +928,10 @@ kernel_bootstrap_thread(void)
+ 	/*
+ 	 *	Start the user bootstrap.
+ 	 */
++#if CONFIG_HOSTED
++	hosted_report();
++	hosted_not_yet("the BSD side of the kernel");
++#endif
+ #ifdef  MACH_BSD
+ 	bsd_init();
+ #endif

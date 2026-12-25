@@ -1,0 +1,97 @@
+Begin a program's map where the host lets one begin
+A host may keep the lowest addresses from every program, as Linux does with
+the first 64 KiB. The map gave them out all the same, the host showed nothing
+there, and a page fault that brought the page changed nothing for whoever
+asked again. A page zero smaller than that is one the program has anyway.
+
+diff --git a/bsd/kern/mach_loader.c b/bsd/kern/mach_loader.c
+index 2c16ff7a476d..c56a82164b9b 100644
+--- a/bsd/kern/mach_loader.c
++++ b/bsd/kern/mach_loader.c
+@@ -813,7 +813,7 @@ load_machfile(
+ 		vm_map_pageshift = FOURK_PAGE_SHIFT;
+ 	}
+ #endif /* PMAP_CREATE_FORCE_4K_PAGES */
+-	map = vm_map_create_with_page_shift(pmap, 0,
++	map = vm_map_create_with_page_shift(pmap, vm_compute_min_offset(),
+ 	    vm_compute_max_offset(result->is_64bit_addr),
+ 	    vm_map_pageshift,
+ 	    VM_MAP_CREATE_DEFAULT);
+diff --git a/osfmk/kern/task.c b/osfmk/kern/task.c
+index bac41b9376b7..b28d0bba05ea 100644
+--- a/osfmk/kern/task.c
++++ b/osfmk/kern/task.c
+@@ -1451,7 +1451,7 @@ task_create_internal(
+ 			return KERN_RESOURCE_SHORTAGE;
+ 		}
+ 		new_map = vm_map_create_options(pmap,
+-		    (vm_map_offset_t)(VM_MIN_ADDRESS),
++		    vm_compute_min_offset(),
+ 		    (vm_map_offset_t)(VM_MAX_ADDRESS),
+ 		    VM_MAP_CREATE_DEFAULT);
+ 		if (parent_task) {
+diff --git a/osfmk/vm/vm_map.c b/osfmk/vm/vm_map.c
+index 0dd1a6dbc645..5d69b47f535d 100644
+--- a/osfmk/vm/vm_map.c
++++ b/osfmk/vm/vm_map.c
+@@ -124,6 +124,10 @@
+ #include <vm/vm_memory_entry.h>
+ #include <vm/vm_sanitize_internal.h>
+ #include <vm/vm_reclaim_xnu.h>
++#if CONFIG_HOSTED
++#include <hosted/host_table.h>
++#include <hosted/hosted.h>
++#endif /* CONFIG_HOSTED */
+ #if HAS_MTE
+ #include <vm/vm_mteinfo_internal.h>
+ #include <arm64/mte.h>
+@@ -16308,7 +16312,7 @@ vm_map_copy_to_physcopy(
+ 	VME_OFFSET_SET(new_entry, 0);
+ 
+ 	/* create a new pageable VM map to map "copy_map" */
+-	new_map = vm_map_create_with_page_shift(new_pmap, 0, MACH_VM_MAX_ADDRESS,
++	new_map = vm_map_create_with_page_shift(new_pmap, vm_compute_min_offset(), MACH_VM_MAX_ADDRESS,
+ 	    copy_map->cpy_hdr.page_shift, VM_MAP_CREATE_DEFAULT);
+ 	assert(new_map);
+ 
+@@ -19599,6 +19603,17 @@ vm_compute_max_offset(boolean_t is64)
+ #endif
+ }
+ 
++vm_map_offset_t
++vm_compute_min_offset(void)
++{
++#if CONFIG_HOSTED
++	/* A host may let no program have its lowest addresses. */
++	return hosted_table->user_start;
++#else
++	return 0;
++#endif /* CONFIG_HOSTED */
++}
++
+ void
+ vm_map_get_max_aslr_slide_section(
+ 	vm_map_t                map __unused,
+@@ -19717,6 +19732,8 @@ vm_map_raise_min_offset(
+ 
+ 	vmlp_api_start(VM_MAP_RAISE_MIN_OFFSET);
+ 
++	/* What no program can have is kept from this one already. */
++	new_min_offset = MAX(new_min_offset, vm_compute_min_offset());
+ 	new_min_offset = vm_map_round_page(new_min_offset,
+ 	    VM_MAP_PAGE_MASK(map));
+ 
+diff --git a/osfmk/vm/vm_map_xnu.h b/osfmk/vm/vm_map_xnu.h
+index 9d9e4a434baf..065d00b846ca 100644
+--- a/osfmk/vm/vm_map_xnu.h
++++ b/osfmk/vm/vm_map_xnu.h
+@@ -1199,6 +1199,9 @@ extern void vm_map_set_high_start(
+ extern vm_map_offset_t  vm_compute_max_offset(
+ 	boolean_t               is64);
+ 
++/* The least address a program's map can have. */
++extern vm_map_offset_t  vm_compute_min_offset(void);
++
+ extern void             vm_map_get_max_aslr_slide_section(
+ 	vm_map_t                map,
+ 	int64_t                 *max_sections,

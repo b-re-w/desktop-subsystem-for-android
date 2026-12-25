@@ -59,6 +59,17 @@ fn fr48_a_relative_guest_program_is_taken_from_where_the_kernel_was_started() {
 }
 
 #[test]
+fn x_fr1_the_kernel_is_given_the_addresses_that_are_asked_for() {
+    let range = |options: &[&str]| {
+        let words = [options, &["image"]].concat();
+        Command::parse(given(&words)).map(|command| command.map_range)
+    };
+    assert_eq!(range(&[]), Some(1024));
+    assert_eq!(range(&["--map-range", "49152"]), Some(49152));
+    assert_eq!(range(&["--map-range", "0"]), None);
+}
+
+#[test]
 fn fr29_the_kernel_is_told_who_offers_the_folders() {
     for (option, keeper) in [
         ("--offered", Keeper::User),

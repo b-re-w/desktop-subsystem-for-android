@@ -1,0 +1,357 @@
+Find the processor from the stack
+
+diff --git a/osfmk/i386/cpu_data.h b/osfmk/i386/cpu_data.h
+index b8ace9be007d..97d9b6f42d6b 100644
+--- a/osfmk/i386/cpu_data.h
++++ b/osfmk/i386/cpu_data.h
+@@ -334,6 +334,10 @@ typedef struct cpu_data {
+ #if CONFIG_KCOV
+ 	kcov_cpu_data_t         cpu_kcov_data;
+ #endif
++#if CONFIG_HOSTED
++	/* The interrupt flag. The host's own one is not the kernel's to change. */
++	bool                    cpu_interrupts_enabled;
++#endif
+ } cpu_data_t;
+ 
+ extern cpu_data_t *__single cpu_data_ptr[MAX_CPUS];
+@@ -351,7 +355,38 @@ extern cpu_data_t *__single cpu_data_ptr[MAX_CPUS];
+ #error use a compiler that supports address spaces or __seg_gs
+ #endif
+ 
++#if CONFIG_HOSTED
++/*
++ * The GS base belongs to the host's thread, and in an app's compartment to the app, so the
++ * kernel does not use it. Each stack holds a pointer to the data of the processor it runs
++ * on, and the stack pointer says where: a stack is HOSTED_STACK_MASK + 1 bytes and begins
++ * one page after a multiple of that, which is how stack_alloc() lays one out with its guard
++ * pages. Whoever switches to a stack writes the pointer before.
++ *
++ * Interrupts are taken only where the kernel turns them on, so a thread never moves to
++ * another processor between the read of the pointer and the use of it.
++ */
++#define HOSTED_STACK_MASK               0x3fffUL
++#define HOSTED_STACK_SHIFTED_BY         0x1000UL
++#define HOSTED_CPU_DATA_BELOW_TOP       16
++
++#define HOSTED_CPU_DATA_SLOT(sp) \
++	((cpu_data_t *volatile *)((((uintptr_t)(sp) - HOSTED_STACK_SHIFTED_BY) | HOSTED_STACK_MASK) + \
++	1 + HOSTED_STACK_SHIFTED_BY - HOSTED_CPU_DATA_BELOW_TOP))
++
++static inline __attribute__((always_inline)) cpu_data_t *
++hosted_cpu_data(void)
++{
++	uintptr_t sp;
++
++	__asm__ volatile ("movq %%rsp, %0" : "=r" (sp));
++	return *HOSTED_CPU_DATA_SLOT(sp);
++}
++
++#define CPU_DATA()            hosted_cpu_data()
++#else
+ #define CPU_DATA()            ((cpu_data_t __seg_gs *)0UL)
++#endif
+ 
+ /*
+  * Everyone within the osfmk part of the kernel can use the fast
+diff --git a/osfmk/i386/genassym.c b/osfmk/i386/genassym.c
+index 69af6f85076f..42e9ae1dceef 100644
+--- a/osfmk/i386/genassym.c
++++ b/osfmk/i386/genassym.c
+@@ -163,6 +163,14 @@ main(
+ 	DECLARE("KSS_R14", offsetof(struct thread_kernel_state, machine.k_r14));
+ 	DECLARE("KSS_R15", offsetof(struct thread_kernel_state, machine.k_r15));
+ 	DECLARE("KSS_RIP", offsetof(struct thread_kernel_state, machine.k_rip));
++#if CONFIG_HOSTED
++	DECLARE("KSS_CPU_DATA", offsetof(struct thread_kernel_state, machine.k_cpu_data));
++	_Static_assert(sizeof(struct thread_kernel_state) -
++	    offsetof(struct thread_kernel_state, machine.k_cpu_data) == HOSTED_CPU_DATA_BELOW_TOP,
++	    "CPU_DATA() reads k_cpu_data at a fixed distance from the top of the stack");
++	_Static_assert(KERNEL_STACK_SIZE == HOSTED_STACK_MASK + 1 && INTSTACK_SIZE == HOSTED_STACK_MASK + 1,
++	    "CPU_DATA() finds the top of a stack from its size");
++#endif
+ 
+ 	DECLARE("DS_DR0", offsetof(struct x86_debug_state32, dr0));
+ 	DECLARE("DS_DR1", offsetof(struct x86_debug_state32, dr1));
+diff --git a/osfmk/i386/i386_lock.s b/osfmk/i386/i386_lock.s
+index ac0726918fe2..b3c4b4cc3064 100644
+--- a/osfmk/i386/i386_lock.s
++++ b/osfmk/i386/i386_lock.s
+@@ -41,6 +41,7 @@
+ #include <i386/trap.h>
+ #include <config_dtrace.h>
+ #include <i386/mp.h>
++#include <hosted/hosted_asm.h>
+ 
+ #include "assym.s"
+ 
+@@ -62,6 +63,32 @@
+ #define LOAD_PTR_ARG1(x)	mov x, %rsi ;
+ #define CALL_PANIC()		xorb %al,%al ; call EXT(panic) ;
+ 
++#if CONFIG_HOSTED
++/*
++ * There is no preemption trap: kernel_preempt_check() asks whether a preemption waits and
++ * may be taken, and takes it.
++ */
++#define PREEMPTION_DISABLE				\
++	LOAD_CPU_DATA(%r11)			;	\
++	incl	CPU_PREEMPTION_LEVEL(%r11)
++
++#define	PREEMPTION_ENABLE				\
++	LOAD_CPU_DATA(%r11)			;	\
++	decl	CPU_PREEMPTION_LEVEL(%r11)	;	\
++	js	17f				;	\
++	jnz	19f				;	\
++	testl	$AST_URGENT,CPU_PENDING_AST(%r11) ;	\
++	jz	19f				;	\
++	pushq	%rbp				;	\
++	movq	%rsp, %rbp			;	\
++	ALIGN_STACK()				;	\
++	call	EXT(kernel_preempt_check)	;	\
++	leave					;	\
++	jmp	19f				;	\
++17:							\
++	call	_preemption_underflow_panic	;	\
++19:
++#else
+ #define PREEMPTION_DISABLE				\
+ 	incl	%gs:CPU_PREEMPTION_LEVEL
+ 
+@@ -100,6 +127,7 @@
+ 	POPF					;	\
+ 19:
+ #endif
++#endif /* CONFIG_HOSTED */
+ 
+ /*
+  * For most routines, the hw_lock_t pointer is loaded into a
+@@ -151,7 +179,8 @@ LEAF_ENTRY(hw_lock_byte_unlock)
+ 
+ LEAF_ENTRY(preemption_underflow_panic)
+ 	FRAME
+-	incl	%gs:CPU_PREEMPTION_LEVEL
++	LOAD_CPU_DATA(%r11)
++	incl	CPU_FIELD(CPU_PREEMPTION_LEVEL, %r11)
+ 	ALIGN_STACK()
+ 	LOAD_STRING_ARG0(16f)
+ 	CALL_PANIC()
+diff --git a/osfmk/i386/mp_desc.c b/osfmk/i386/mp_desc.c
+index 9d701635e48e..97c9d418bd32 100644
+--- a/osfmk/i386/mp_desc.c
++++ b/osfmk/i386/mp_desc.c
+@@ -560,6 +560,25 @@ cpu_data_startup_init(void)
+ }
+ STARTUP(PERCPU, STARTUP_RANK_FIRST, cpu_data_startup_init);
+ 
++#if CONFIG_HOSTED
++/*
++ * An interrupt stack laid out as stack_alloc() lays out a thread's, so CPU_DATA() finds the
++ * processor from it. Returns where the stack starts from.
++ */
++static vm_offset_t
++hosted_intstack_alloc(cpu_data_t *cdp)
++{
++	vm_offset_t     stack;
++
++	kernel_memory_allocate(kernel_map, &stack, INTSTACK_SIZE + ptoa(3), HOSTED_STACK_MASK,
++	    KMA_NOFAIL | KMA_PERMANENT | KMA_ZERO | KMA_GUARD_FIRST | KMA_GUARD_LAST |
++	    KMA_GUARD_STACK | KMA_KOBJECT, VM_KERN_MEMORY_CPU);
++	stack += ptoa(2) + INTSTACK_SIZE - sizeof(struct thread_kernel_state);
++	*HOSTED_CPU_DATA_SLOT(stack) = cdp;
++	return stack;
++}
++#endif
++
+ cpu_data_t *
+ cpu_data_alloc(boolean_t is_boot_cpu)
+ {
+@@ -599,10 +618,14 @@ cpu_data_alloc(boolean_t is_boot_cpu)
+ 	/*
+ 	 * Allocate interrupt stack:
+ 	 */
++#if CONFIG_HOSTED
++	cdp->cpu_int_stack_top = hosted_intstack_alloc(cdp);
++#else
+ 	kmem_alloc(kernel_map, (vm_offset_t *)&cdp->cpu_int_stack_top,
+ 	    INTSTACK_SIZE + ptoa(2), KMA_NOFAIL | KMA_PERMANENT | KMA_ZERO |
+ 	    KMA_GUARD_FIRST | KMA_GUARD_LAST | KMA_KOBJECT, VM_KERN_MEMORY_CPU);
+ 	cdp->cpu_int_stack_top += INTSTACK_SIZE + PAGE_SIZE;
++#endif
+ 
+ 	/*
+ 	 * Allocate descriptor table:
+@@ -770,11 +793,15 @@ cpu_data_realloc(void)
+ 	cpu_data_t      *cdp;
+ 	boolean_t       istate;
+ 
++#if CONFIG_HOSTED
++	istk = hosted_intstack_alloc(&scdatas[0]);
++#else
+ 	kmem_alloc(kernel_map, &istk,
+ 	    INTSTACK_SIZE + ptoa(2), KMA_NOFAIL | KMA_PERMANENT | KMA_ZERO |
+ 	    KMA_GUARD_FIRST | KMA_GUARD_LAST | KMA_KOBJECT, VM_KERN_MEMORY_CPU);
+ 
+ 	istk += INTSTACK_SIZE + PAGE_SIZE;
++#endif
+ 
+ 	cdp = &scdatas[0];
+ 
+@@ -798,8 +825,10 @@ cpu_data_realloc(void)
+ 	cpu_data_ptr[0] = cdp;
+ 	master_ktss64.ist2 = DBLMAP((uintptr_t) cfstk);
+ 	master_ktss64.ist1 = DBLMAP((uintptr_t) cfstk - sizeof(x86_64_intr_stack_frame_t));
++#if !CONFIG_HOSTED
+ 	wrmsr64(MSR_IA32_GS_BASE, (uintptr_t) cdp);
+ 	wrmsr64(MSR_IA32_KERNEL_GS_BASE, (uintptr_t) cdp);
++#endif
+ 	(void) ml_set_interrupts_enabled(istate);
+ 
+ 	kprintf("Reallocated master cpu data: %p,"
+diff --git a/osfmk/i386/thread.h b/osfmk/i386/thread.h
+index a06e3745a9cd..3bacca60d98d 100644
+--- a/osfmk/i386/thread.h
++++ b/osfmk/i386/thread.h
+@@ -100,6 +100,9 @@ struct x86_kernel_state {
+ 	uint64_t        k_r14;
+ 	uint64_t        k_r15;
+ 	uint64_t        k_rip;
++#if CONFIG_HOSTED
++	uint64_t        k_cpu_data;     /* the processor this stack runs on (CPU_DATA()) */
++#endif
+ };
+ 
+ #ifdef  MACH_KERNEL_PRIVATE
+diff --git a/osfmk/x86_64/cswitch.s b/osfmk/x86_64/cswitch.s
+index e09e1e179390..302d39c09d3a 100644
+--- a/osfmk/x86_64/cswitch.s
++++ b/osfmk/x86_64/cswitch.s
+@@ -59,6 +59,7 @@
+ 
+ #include <i386/asm.h>
+ #include <i386/proc_reg.h>
++#include <hosted/hosted_asm.h>
+ #include <assym.s>
+ 
+ /*
+@@ -72,15 +73,19 @@
+  */
+ Entry(Load_context)
+ 	movq    %rdi, %rdx                      /* move thread arg to rdx */
++	LOAD_CPU_DATA(%r11)
+ 
+-	movq    %rdx,%gs:CPU_ACTIVE_THREAD      /* new thread is active */
++	movq    %rdx,CPU_FIELD(CPU_ACTIVE_THREAD, %r11)      /* new thread is active */
+ 	movq    TH_KERNEL_STACK(%rdx),%rdx      /* get its kernel stack */
+ 	lea     -IKS_SIZE(%rdx),%rcx
+ 	add     EXT(kernel_stack_size)(%rip),%rcx /* point to stack top */
+ 
+-	movq    %rdx,%gs:CPU_ACTIVE_STACK       /* set current stack */
+-	movq    %rcx,%gs:CPU_KERNEL_STACK       /* set stack top */
++	movq    %rdx,CPU_FIELD(CPU_ACTIVE_STACK, %r11)       /* set current stack */
++	movq    %rcx,CPU_FIELD(CPU_KERNEL_STACK, %r11)       /* set stack top */
+ 
++#if CONFIG_HOSTED
++	movq	%r11,KSS_CPU_DATA(%rcx)		/* the new stack runs on this processor */
++#endif
+ 	movq    KSS_RSP(%rcx),%rsp              /* switch stacks */
+ 	movq    KSS_RBX(%rcx),%rbx              /* restore registers */
+ 	movq    KSS_RBP(%rcx),%rbp
+@@ -102,12 +107,13 @@ Entry(Load_context)
+  * returns 'old' thread in %rax
+  */
+ Entry(Switch_context)
++	LOAD_CPU_DATA(%r11)
+ 	popq	%rax				/* pop return PC */
+ 
+ 	/* Test for a continuation and skip all state saving if so... */
+ 	cmpq	$0, %rsi
+ 	jne 	5f
+-	movq	%gs:CPU_KERNEL_STACK,%rcx	/* get old kernel stack top */
++	movq	CPU_FIELD(CPU_KERNEL_STACK, %r11),%rcx	/* get old kernel stack top */
+ 	movq	%rbx,KSS_RBX(%rcx)		/* save registers */
+ 	movq	%rbp,KSS_RBP(%rcx)
+ 	movq	%r12,KSS_R12(%rcx)
+@@ -119,14 +125,17 @@ Entry(Switch_context)
+ 5:
+ 	movq	%rdi,%rax			/* return old thread */
+ 	/* new thread in %rdx */
+-	movq    %rdx,%gs:CPU_ACTIVE_THREAD      /* new thread is active */
++	movq    %rdx,CPU_FIELD(CPU_ACTIVE_THREAD, %r11)      /* new thread is active */
+ 	movq	TH_KERNEL_STACK(%rdx),%rdx	/* get its kernel stack */
+ 	lea	-IKS_SIZE(%rdx),%rcx
+ 	add	EXT(kernel_stack_size)(%rip),%rcx /* point to stack top */
+ 
+-	movq	%rdx,%gs:CPU_ACTIVE_STACK	/* set current stack */
+-	movq	%rcx,%gs:CPU_KERNEL_STACK	/* set stack top */
++	movq	%rdx,CPU_FIELD(CPU_ACTIVE_STACK, %r11)	/* set current stack */
++	movq	%rcx,CPU_FIELD(CPU_KERNEL_STACK, %r11)	/* set stack top */
+ 
++#if CONFIG_HOSTED
++	movq	%r11,KSS_CPU_DATA(%rcx)		/* the new stack runs on this processor */
++#endif
+ 	movq	KSS_RSP(%rcx),%rsp		/* switch stacks */
+ 	movq	KSS_RBX(%rcx),%rbx		/* restore registers */
+ 	movq	KSS_RBP(%rcx),%rbp
+@@ -161,7 +170,8 @@ Entry(Thread_continue)
+  * then runs routine on the interrupt stack.
+  */
+ Entry(Shutdown_context)
+-	movq	%gs:CPU_KERNEL_STACK,%rcx	/* get old kernel stack top */
++	LOAD_CPU_DATA(%r11)
++	movq	CPU_FIELD(CPU_KERNEL_STACK, %r11),%rcx	/* get old kernel stack top */
+ 	movq	%rbx,KSS_RBX(%rcx)		/* save registers */
+ 	movq	%rbp,KSS_RBP(%rcx)
+ 	movq	%r12,KSS_R12(%rcx)
+@@ -172,15 +182,15 @@ Entry(Shutdown_context)
+ 	movq	%r8,KSS_RIP(%rcx)		/* save return PC */
+ 	movq	%rsp,KSS_RSP(%rcx)		/* save SP */
+ 
+-	movq	%gs:CPU_ACTIVE_STACK,%rcx	/* get old kernel stack */
++	movq	CPU_FIELD(CPU_ACTIVE_STACK, %r11),%rcx	/* get old kernel stack */
+ 	movq	%rdi,%rax			/* get old thread */
+ 	movq	%rcx,TH_KERNEL_STACK(%rax)	/* save old stack */
+ 
+-	movq	%gs:CPU_INT_STACK_TOP,%rsp 	/* switch to interrupt stack */
++	movq	CPU_FIELD(CPU_INT_STACK_TOP, %r11),%rsp 	/* switch to interrupt stack */
+ 
+-	movq	%rsp, %gs:CPU_ACTIVE_STACK
++	movq	%rsp, CPU_FIELD(CPU_ACTIVE_STACK, %r11)
+ 	movq	EXT(kernel_stack_size)(%rip),%rcx /* point to stack top */
+-	subq	%rcx, %gs:CPU_ACTIVE_STACK
++	subq	%rcx, CPU_FIELD(CPU_ACTIVE_STACK, %r11)
+ 
+ 	pushq   %r8                             /* set up a call frame on new stack */
+ 	pushq   %rbp
+diff --git a/osfmk/x86_64/machine_routines_asm.s b/osfmk/x86_64/machine_routines_asm.s
+index c0a1bdc90cde..7d3ef6742086 100644
+--- a/osfmk/x86_64/machine_routines_asm.s
++++ b/osfmk/x86_64/machine_routines_asm.s
+@@ -27,6 +27,7 @@
+  */
+  
+ #include <i386/asm.h>
++#include <hosted/hosted_asm.h>
+ #include <i386/rtclock_asm.h>
+ #include <i386/proc_reg.h>
+ #include <i386/eflags.h>
+@@ -191,7 +192,8 @@ Entry(call_continuation)
+     movq    %rsi, %r13  /* continuation param */
+     movq    %rdx, %r14  /* wait result */
+ 
+-	movq	%gs:CPU_KERNEL_STACK,%rsp	/* set the stack */
++	LOAD_CPU_DATA(%r11)
++	movq	CPU_FIELD(CPU_KERNEL_STACK, %r11),%rsp	/* set the stack */
+ 	xorq	%rbp,%rbp			/* zero frame pointer */
+ 
+     test    %ecx, %ecx
+@@ -205,7 +207,8 @@ Entry(call_continuation)
+ 	movq	%r14,%rsi			/* wait result */
+ 
+ 	call	*%rcx				/* call continuation */
+-	movq	%gs:CPU_ACTIVE_THREAD,%rdi
++	LOAD_CPU_DATA(%r11)
++	movq	CPU_FIELD(CPU_ACTIVE_THREAD, %r11),%rdi
+ 	call	EXT(thread_terminate)
+ 
+ 

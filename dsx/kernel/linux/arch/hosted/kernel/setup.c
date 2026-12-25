@@ -67,6 +67,23 @@ static const struct {
 	.name_size = 4, .said_size = 8, .kind = 1, .name = "DSX", .block = HOSTED_BLOCK,
 };
 
+/*
+ * Another: where the kernel's stacks are, for the host to find the one a processor is on from its
+ * stack pointer (asm/stack.h). How long each is, how far it begins after a multiple of that, how
+ * far below its end the words for interrupts and for the processor are, and that the stacks are in
+ * the kernel's memory as it lies (0).
+ */
+static const struct {
+	u32 name_size, said_size, kind;
+	char name[4];
+	u64 size, after, irqs_on, cpu, mapped;
+} hosted_stacks_note __used __section(".hosted.note") = {
+	.name_size = 4, .said_size = 40, .kind = 2, .name = "DSX",
+	.size = THREAD_SIZE, .after = 0,
+	.irqs_on = HOSTED_STACK_IRQS_ON * sizeof(long), .cpu = HOSTED_STACK_CPU * sizeof(long),
+	.mapped = 0,
+};
+
 void hosted_not_yet(const char *what)
 {
 	static const char before[] = "hosted: not written yet: ";

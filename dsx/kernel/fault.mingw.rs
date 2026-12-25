@@ -16,14 +16,14 @@ use windows_sys::Win32::Foundation::{
 };
 use windows_sys::Win32::Storage::FileSystem::WriteFile;
 use windows_sys::Win32::System::Diagnostics::Debug::{
-    AddVectoredExceptionHandler, RemoveVectoredExceptionHandler, RtlLookupFunctionEntry,
-    SetUnhandledExceptionFilter, CONTEXT, EXCEPTION_POINTERS, EXCEPTION_RECORD,
-    LPTOP_LEVEL_EXCEPTION_FILTER,
+    AddVectoredExceptionHandler, ReadProcessMemory, RemoveVectoredExceptionHandler,
+    RtlLookupFunctionEntry, SetUnhandledExceptionFilter, CONTEXT, EXCEPTION_POINTERS,
+    EXCEPTION_RECORD, LPTOP_LEVEL_EXCEPTION_FILTER,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleFileNameW;
-use windows_sys::Win32::System::Threading::GetCurrentThreadStackLimits;
+use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetCurrentThreadStackLimits};
 
-use super::{going_on, hosts_flags, kernel_code, leaves, note, FaultKind, Goes, Last};
+use super::{going_on, hosts_flags, kernel_code, leaves, note, stack_word, FaultKind, Goes, Last};
 
 const CONTINUE_EXECUTION: i32 = -1;
 const CONTINUE_SEARCH: i32 = 0;
@@ -155,7 +155,7 @@ fn say_step(context: &CONTEXT) {
     // A function of this program, for placing the address in its map.
     let base = say_step as *const () as u64;
     let at = pc(context);
-    let word = |offset| crate::interrupt::word(sp(context) + offset);
+    let word = |offset| stack_word(sp(context) + offset);
     let line = format!(
         "hosted: a processor stopped on a single step at {at:#x} (say_step + {:#x}), \
          stack {:#x}, flags {:#x}, words at the stack {:x?} {:x?}\n",
@@ -219,6 +219,23 @@ fn is_error(record: &EXCEPTION_RECORD) -> bool {
         )
 }
 
+/// Whether the page `page` can be read. The host's kernel reads it here, for which one that is not there
+/// is an error and no exception.
+pub(super) fn is_there(page: u64) -> bool {
+    let (mut byte, mut read) = (0u8, 0usize);
+    // SAFETY: the host writes at most the one byte there is room for, and how many it did.
+    let done = unsafe {
+        ReadProcessMemory(
+            GetCurrentProcess(),
+            page as *const c_void,
+            (&raw mut byte).cast(),
+            1,
+            &mut read,
+        )
+    };
+    done != 0 && read == 1
+}
+
 /// Writes what the exception was to the standard error, and what is on the thread's stack.
 fn tell(record: &EXCEPTION_RECORD, context: &CONTEXT) {
     let Some(mut last) = Last::words() else {
@@ -242,9 +259,9 @@ fn tell(record: &EXCEPTION_RECORD, context: &CONTEXT) {
             .then_some(high as u64)
     });
     if let Some(end) = end {
-        // SAFETY: a word of the thread's own stack, above its stack pointer.
         last.stack(sp, end, |at| {
-            Some(unsafe { (at as *const u64).read_volatile() })
+            // SAFETY: a word of a page of the thread's stack that can be read.
+            is_there(at).then(|| unsafe { (at as *const u64).read_volatile() })
         });
     }
 }
