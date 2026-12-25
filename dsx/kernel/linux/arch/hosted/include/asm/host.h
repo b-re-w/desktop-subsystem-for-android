@@ -288,6 +288,7 @@ struct hosted_network {
 #define HOSTED_GROUPS_HERE	(1UL << 40)
 
 #define HOSTED_READY_SHIFT	16	/* a part of memory_ready */
+#define HOSTED_ASKS_FIRST	8	/* processor 0's word of timer_asks */
 
 #define HOSTED_ACCESS_READ	1U
 #define HOSTED_ACCESS_WRITE	2U

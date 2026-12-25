@@ -193,18 +193,44 @@ void hosted_clock_interrupt(void)
 }
 
 /*
+ * In a compartment a call of the host's is the way out. The host sleeps until some processor's time in
+ * any case, and finds a word for a later one, or for none, as it wakes. False when it has to be called,
+ * for a time before that or because the counter says nothing. Called with interrupts off.
+ */
+static bool asked_by_word(unsigned long nanoseconds)
+{
+	unsigned long *asks = hosted_host->timer_asks;
+	u64 due = 1;
+
+	if (!asks || !hosted_is_inside() || nanoseconds > 3600 * NSEC_PER_SEC)
+		return false;
+	if (nanoseconds) {
+		due = hosted_vdso_counter(vdso_k_time_data);
+		if (due == HOSTED_NO_CYCLES)
+			return false;
+		due += mul_u64_u64_div_u64(nanoseconds, hosted_host->counter_frequency, NSEC_PER_SEC);
+	}
+	WRITE_ONCE(asks[HOSTED_ASKS_FIRST + hosted_this_cpu], due);
+	/* The host writes the first word and then reads this one. */
+	smp_mb();
+	return due == 1 || due >= READ_ONCE(asks[0]);
+}
+
+/*
  * Each processor has its timer, which goes off once, when that processor asks. Nothing ticks
  * by itself, so a kernel with nothing to do asks for nothing and the host process sleeps.
  */
 static int hosted_timer_next(unsigned long nanoseconds, struct clock_event_device *timer)
 {
-	hosted_host->timer(nanoseconds);
+	if (!asked_by_word(nanoseconds))
+		hosted_host->timer(nanoseconds);
 	return 0;
 }
 
 static int hosted_timer_off(struct clock_event_device *timer)
 {
-	hosted_host->timer(0);
+	if (!asked_by_word(0))
+		hosted_host->timer(0);
 	return 0;
 }
 

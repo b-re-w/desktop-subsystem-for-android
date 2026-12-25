@@ -108,6 +108,11 @@ pub mod tally;
 pub mod waits;
 
 #[cfg(all(
+    any(target_arch = "x86_64", target_arch = "aarch64"),
+    any(windows, target_os = "linux", target_os = "macos")
+))]
+mod asks;
+#[cfg(all(
     target_arch = "aarch64",
     any(windows, target_os = "linux", target_os = "macos")
 ))]

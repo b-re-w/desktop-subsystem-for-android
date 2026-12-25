@@ -192,6 +192,10 @@ void __init setup_arch(char **command_line)
 	/* So are the words of waiting interrupts, in pages that the host took for nothing else. */
 	memblock_reserve((unsigned long)hosted_host->pending - hosted_memory_base,
 			 PAGE_ALIGN(hosted_host->processors * sizeof(*hosted_host->pending)));
+	if (hosted_host->timer_asks)
+		memblock_reserve((unsigned long)hosted_host->timer_asks - hosted_memory_base,
+				 PAGE_ALIGN((HOSTED_ASKS_FIRST + hosted_host->processors) *
+					    sizeof(*hosted_host->timer_asks)));
 
 	/* The guest's first files are in memory as well, until the kernel has unpacked them. */
 	phys_initrd_start = hosted_host->first_files;

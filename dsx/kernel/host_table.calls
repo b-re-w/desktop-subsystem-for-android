@@ -936,3 +936,9 @@ call lock_spun()
 /// processor reads tables of that level. Called once, before the first guest process. Where the kernel's
 /// memory begins in every compartment, which the tables name it by, or 0 when no compartment has them.
 call inside_maps(start: u64, count: u64, tables: u64) -> u64
+/// Where a processor asks for its timer's interrupt with a word, or NULL: processor n's is the eighth and
+/// n further. It writes when, by the processor's counter (counter_frequency), or 1 for no interrupt, and
+/// then reads the first word: with a time there that is no later it is done, and otherwise it calls
+/// timer. The last thing it asked for, in either way, counts. The words are pages of the kernel's memory
+/// that hold nothing else.
+value timer_asks pending

@@ -4205,7 +4205,21 @@ fn run_from(
     // The kernel's first processor is this thread; it starts the others itself.
     let free = span as u64..first_files_at;
     let pending = Words::first_in(&memory, free, options.processors.max(1));
-    let started = pending.and_then(Time::new).and_then(|time| {
+    let counter = spaces.counter();
+    let started = pending.and_then(|pending| {
+        // The kernel's code in the compartments asks for its times by the processor's counter.
+        let asks = match counter.filter(|_| inside) {
+            Some(counter) => {
+                let behind = pending.end(&memory)..first_files_at;
+                let count = crate::asks::FIRST + options.processors.max(1);
+                let words = Words::first_in(&memory, behind, count)?;
+                Some(crate::asks::Asks::new(words, counter))
+            }
+            None => None,
+        };
+        Time::new(pending, asks)
+    });
+    let started = started.and_then(|time| {
         Watch::new(
             address..address + span as u64,
             map_start..map_start + mapped.window.len(),
@@ -4242,9 +4256,12 @@ fn run_from(
     // this returns and `spaces` can end.
     let spaces: &'static dyn Spaces = unsafe { std::mem::transmute(spaces) };
     SPACES.store(std::ptr::from_ref(&spaces).cast_mut(), Ordering::Release);
-    let counted = spaces.counter().and_then(|counter| {
+    let counted = counter.and_then(|counter| {
         let time = time.share();
-        Kept::new(counter, move || time.raise(0, IRQ_CLOCK))
+        Kept::new(counter, move || {
+            time.slept();
+            time.raise(0, IRQ_CLOCK);
+        })
     });
     COUNTER.store(
         counted.as_ref().map_or(std::ptr::null_mut(), |kept| {
@@ -4278,6 +4295,7 @@ fn run_from(
         host_clock: spaces.host_clock(),
         last_lines: options.last_lines,
         inside: inside.into(),
+        timer_asks: time.shared().asks(),
     };
     let pages_of_files = Shown::new(memory.clone());
     SHOWN.store(
