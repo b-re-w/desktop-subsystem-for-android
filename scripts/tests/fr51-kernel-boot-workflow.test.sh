@@ -85,12 +85,13 @@ grep -Fq -- '-Addon "$scratch\addon"' <<<"$boot"
 grep -Fq 'Invoke-Dsa arm-translation install $Addon' "$script"
 grep -Fq '(device (addons\d+)\): mounted' "$script"
 # The services that start beside system_server's main thread are looked for after both starts, each
-# by the name the framework patch says it brings.
+# by its name in the service manager.
 services="$root/.github/scripts/kernel-boot/services.sh"
 [[ "$(grep -c "^    Test-Services '" "$script")" -eq 2 ]]
 [[ "$(grep -c '^    services_are_there "' "$linux_script")" -eq 2 ]]
 for name in netstats netpolicy pac_proxy connectivity connectivity_native ipsec servicediscovery \
-    vpn_management vcn_management audio wifi wifiscanner wifirtt wifiaware wifip2p ethernet thread_network; do
+    vpn_management vcn_management audio wifi wifiscanner wifirtt wifiaware wifip2p ethernet thread_network \
+    safety_center app_search healthconnect; do
   grep -Eq "(^there|^    |^with [a-z._]*) ?(.* )?$name( |\$)" "$services" || { echo "nothing looks for $name"; exit 1; }
 done
 # The logs are kept when the boot fails.

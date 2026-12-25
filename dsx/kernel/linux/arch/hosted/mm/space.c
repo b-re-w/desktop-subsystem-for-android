@@ -41,9 +41,21 @@
 #include <asm/tlbflush.h>
 
 /*
- * Tells the host of a process that is to have one of its own there: a copy of its maker's, or a new
- * program of a child that shares its maker's memory. The host makes that process while the kernel does
- * the rest. Any other new program goes on in the process it has.
+ * Whether the host's process of `mm` can run no other program: when a process that was forked from
+ * the old one may still use pages that are in the host process's memory, which go when it runs the
+ * new one, or when the old program registered the process for barriers, which the host's kernel never
+ * takes back from a process: the new program has none.
+ */
+static bool space_stays(const struct mm_struct *mm)
+{
+	return mm->context.forked || mm->context.barriers;
+}
+
+/*
+ * Tells the host of a process that is to have one of its own there: a copy of its maker's, a new
+ * program of a child that shares its maker's memory, or one of a process that cannot take it along,
+ * which nobody else makes. The host makes that process while the kernel does the rest. Any other new
+ * program goes on in the process it has.
  */
 static void space_begins(struct task_struct *task, struct mm_struct *mm)
 {
@@ -53,9 +65,12 @@ static void space_begins(struct task_struct *task, struct mm_struct *mm)
 
 	if (!maker || maker == mm || !maker->context.space)
 		return;
-	if (task == current && (!current->vfork_done || atomic_read(&maker->mm_users) == 1))
-		return;
 	name = hosted_program_name(mm, &length);
+	if (task == current && (!current->vfork_done || atomic_read(&maker->mm_users) == 1)) {
+		if (space_stays(maker))
+			hosted_host->space_begins(mm->context.space, 0, name, length);
+		return;
+	}
 	WRITE_ONCE(maker->context.ahead,
 		   hosted_host->space_begins(mm->context.space, maker->context.space, name, length));
 }
@@ -289,16 +304,11 @@ void destroy_context(struct mm_struct *mm)
  * nobody else lives in the old address space: a process made by vfork shares its maker's. The
  * caller still holds the old space, so its count is 1 then. A kernel thread that becomes a
  * process has no thread on the host, and `prev` is not its own.
- *
- * Nor can it when a process that was forked from the old program may still use pages that are
- * in the host process's memory: they go when it runs the new one. Nor when the old program
- * registered the process for barriers, which the host's kernel never takes back from a process:
- * the new program has none.
  */
 void hosted_activate_mm(struct mm_struct *prev, struct mm_struct *next)
 {
-	if (current->thread.guest && prev->context.space && !prev->context.forked &&
-	    !prev->context.barriers && atomic_read(&prev->mm_users) == 1) {
+	if (current->thread.guest && prev->context.space && !space_stays(prev) &&
+	    atomic_read(&prev->mm_users) == 1) {
 		hosted_host->space_pass(prev->context.space, next->context.space,
 					current->thread.guest);
 		/* The host process's own pages stay where they are (mm/host.c). */

@@ -11,21 +11,22 @@
  *
  * So each commit that is over takes the pages of its places with it. Nobody waits for that: whoever
  * waited for the commit goes on before it returns.
+ *
+ * A page that somebody holds cannot go, and two lists of the processor that asks for a block hold it:
+ * the last 16 blocks it looked for, and the pages that wait for their place among the others. Each
+ * lets go only once enough others came, which at a commit or two a minute is long after the commit
+ * is over. So a block is taken off both as the journal gets it.
  */
 
 #include <linux/blkdev.h>
+#include <linux/buffer_head.h>
 #include <linux/init.h>
 #include <linux/jbd2.h>
 #include <linux/pagemap.h>
+#include <linux/preempt.h>
 #include <linux/swap.h>
 
 #include "journal.h"
-
-/*
- * How many places before its own a commit looks at once more. A new page waits on a list of the
- * processor that made it, and is held by it: one stays when the journal's thread went on on another.
- */
-#define AGAIN	64UL
 
 unsigned long hosted_journal_rest(journal_t *journal, unsigned long from, unsigned long to)
 {
@@ -33,8 +34,6 @@ unsigned long hosted_journal_rest(journal_t *journal, unsigned long from, unsign
 	unsigned int per_page = PAGE_SHIFT - ilog2(journal->j_blocksize);
 	unsigned long gone = 0;
 
-	/* A page that came just now may wait on this processor's list for a place among the others. */
-	lru_add_drain();
 	while (from != to && !is_journal_aborted(journal)) {
 		unsigned long long block;
 
@@ -48,6 +47,26 @@ unsigned long hosted_journal_rest(journal_t *journal, unsigned long from, unsign
 	return gone;
 }
 
+/*
+ * The journal gets a block to write something of its own in (--wrap in the Makefile): what a commit
+ * consists of, which blocks count no more, or that all of it is there. It holds the block itself
+ * until that is on the disk, and does not look for it again.
+ */
+struct buffer_head *__real_jbd2_journal_get_descriptor_buffer(transaction_t *transaction, int type);
+struct buffer_head *__wrap_jbd2_journal_get_descriptor_buffer(transaction_t *transaction, int type);
+struct buffer_head *__wrap_jbd2_journal_get_descriptor_buffer(transaction_t *transaction, int type)
+{
+	struct buffer_head *block;
+
+	/* The lists that have it now are this processor's. */
+	migrate_disable();
+	block = __real_jbd2_journal_get_descriptor_buffer(transaction, type);
+	lru_add_drain();
+	invalidate_bh_lrus_cpu();
+	migrate_enable();
+	return block;
+}
+
 /* The journal's own thread commits, or whoever unmounts the file system (--wrap in the Makefile). */
 void __real_jbd2_journal_commit_transaction(journal_t *journal);
 void __wrap_jbd2_journal_commit_transaction(journal_t *journal);
@@ -55,8 +74,7 @@ void __wrap_jbd2_journal_commit_transaction(journal_t *journal)
 {
 	/* Nobody else moves it: one commit goes on at a time. */
 	unsigned long from = READ_ONCE(journal->j_head);
-	unsigned long before = min(from - journal->j_first, AGAIN);
 
 	__real_jbd2_journal_commit_transaction(journal);
-	hosted_journal_rest(journal, from - before, READ_ONCE(journal->j_head));
+	hosted_journal_rest(journal, from, READ_ONCE(journal->j_head));
 }

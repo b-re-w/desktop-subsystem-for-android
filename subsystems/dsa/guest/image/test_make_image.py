@@ -1526,6 +1526,7 @@ class ImageLayoutTests(unittest.TestCase):
                 # Their users ask whether a manifest declares one first, and none does then.
                 "com.android.hardware.security.authgraph", "com.android.hardware.security.secretkeeper",
             ]
+            # The Wi-Fi HAL stays here: this image has the published Wi-Fi service, which waits for it.
             kept = ["com.android.hardware.boot", "com.android.hardware.wifi", "com.android.hardware.thermal",
                     "com.android.hardware.drm.clearkey"]
             with zipfile.ZipFile(source, "w") as archive:
@@ -2942,7 +2943,7 @@ on early-init
         self.assertEqual(make_image.SERVICES_JAR, "SYSTEM/framework/services.jar")
         self.assertIn('SERVICES_JAR: "system/framework/services.jar"', lock)
         self.assertIn('FRAMEWORK_JAR: "system/framework/framework.jar"', lock)
-        self.assertIn('FRAMEWORK_JAR: ["core/java", "graphics/java"]', lock)
+        self.assertIn('FRAMEWORK_JAR: ["core/java", "graphics/java", ', lock)
         self.assertIn('SERVICES_JAR: ["services"]', lock)
         for major in supported["supported_majors"]:
             with self.subTest(android=major):
@@ -4526,6 +4527,28 @@ class GuestMemoryTests(unittest.TestCase):
         self.assertFalse(make_image.removed("SYSTEM/bin/update_verifier"))
         self.assertFalse(make_image.removed("SYSTEM/etc/init/update_verifier.rc"))
 
+    def test_nfr1_the_service_that_gathers_media_statistics_is_removed_and_nothing_waits_for_it(self):
+        # Nothing in Android reads what it gathers.
+        self.assertTrue(make_image.removed("SYSTEM/etc/init/mediametrics.rc"))
+        self.assertTrue(make_image.removed("SYSTEM/bin/mediametrics"))
+        # The media services that play and record stay.
+        for name in ["SYSTEM/bin/mediaserver", "SYSTEM/bin/audioserver", "SYSTEM/etc/init/mediaserver.rc"]:
+            self.assertFalse(make_image.removed(name), name)
+        # The media libraries read this before they look for the service, and would otherwise wait
+        # for it in every program that plays a sound.
+        off = "persist.media.metrics.enabled=0"
+        self.assertIn(off, make_image.edit_props("persist.media.metrics.enabled=1\n").splitlines())
+        self.assertNotIn("media.metrics", make_image.edit_props("a=b\n", vendor=True))
+        # Every program may read it, a vendor one too.
+        self.assertIn("persist.media.metrics.enabled u:object_r:exported_config_prop:s0 exact bool",
+                      make_image.update_vendor_property_contexts("").splitlines())
+
+    def test_nfr1_no_diagnostics_ask_the_service_that_gathers_media_statistics(self):
+        collector = (make_image.REPO / "subsystems/dsa/guest/agent/src/main/kotlin/io/github/thisisthepy/dsa/agent")
+        sources = [path for path in collector.rglob("DiagnosticsCollector.kt")]
+        self.assertEqual(len(sources), 1)
+        self.assertNotIn("media.metrics", sources[0].read_text(encoding="utf-8"))
+
     def test_fr29_the_policy_of_the_file_sharing_jobs_goes_into_the_image_with_the_daemon(self):
         with tempfile.TemporaryDirectory() as tmp, self._modify(Path(tmp), channeld=True) as archive:
             policy = archive.read("SYSTEM/etc/selinux/plat_sepolicy.cil").decode()
@@ -4679,6 +4702,7 @@ class GuestMemoryTests(unittest.TestCase):
             + make_image.BOOT_PROPERTY_CONTEXT + "\n"
             + make_image.ADB_PROPERTY_CONTEXT + "\n"
             + make_image.SHARES_PROPERTY_CONTEXT + "\n"
+            + make_image.FILE_SERVER_PROPERTY_CONTEXT + "\n"
             + make_image.ROOT_ELEVATION_PROPERTY_CONTEXT + "\n"
             + make_image.DNS_PROPERTY_CONTEXT + "\n"
             + make_image.DEVICE_PORTS_PROPERTY_CONTEXT + "\n"
@@ -4692,6 +4716,7 @@ class GuestMemoryTests(unittest.TestCase):
             + "".join(context + "\n" for context in make_image.GAPPS_COMPILE_PROPERTY_CONTEXTS.values())
             + "".join(context + "\n" for context in make_image.APP_MEMORY_PROPERTY_CONTEXTS.values())
             + "".join(context + "\n" for context in make_image.ADB_KEY_PROPERTY_CONTEXTS.values())
+            + "".join(context + "\n" for context in make_image.MEDIA_METRICS_PROPERTY_CONTEXTS.values())
         )
         self.assertEqual(make_image.update_vendor_property_contexts(all_of_them), all_of_them)
 
@@ -6423,7 +6448,11 @@ class DeveloperModeTests(unittest.TestCase):
 
     def test_fr29_the_host_folders_are_mounted_through_a_property_only_the_daemon_sets(self):
         rc = (Path(__file__).with_name("dsa-channeld.rc")).read_text()
-        self.assertIn("on property:vendor.dsa.shares=* && property:sys.boot_completed=1\n    start dsa_sharemount", rc)
+        # A folder is made inside user 0's storage, which a screen lock keeps encrypted after the
+        # boot: the mounts are made when it opens, and never tried before.
+        triggers = [block.splitlines()[0] for block in rc.split("\n\n") if "\n    start dsa_sharemount" in block]
+        self.assertEqual(triggers, ["on property:vendor.dsa.shares=* && property:sys.boot_completed=1"
+                                    " && property:sys.user.0.ce_available=true"])
         self.assertIn("service dsa_sharemount /vendor/bin/dsa-channeld --share-mount", rc)
         self.assertIn("seclabel u:r:dsa_sharemount:s0", rc)
         contexts = make_image.update_vendor_property_contexts("")
@@ -6462,6 +6491,18 @@ class DeveloperModeTests(unittest.TestCase):
                                  & set(permissions.split()), (label, kind, permissions))
         memory = (Path(__file__).parent / "sepolicy/memory.cil").read_text()
         self.assertIn("(typeattributeset dev_type (dsa_host_files_device))", memory)
+
+    def test_nfr1_the_server_of_androids_files_starts_again_when_the_host_waits_for_it(self):
+        rc = (Path(__file__).with_name("dsa-channeld.rc")).read_text()
+        # restart, not start: one that is still ending would count as running, and end.
+        self.assertIn("on property:vendor.dsa.file_server=*\n    restart dsa_files\n", rc)
+        contexts = make_image.update_vendor_property_contexts("")
+        self.assertIn("vendor.dsa.file_server u:object_r:dsa_file_server_prop:s0 exact uint", contexts)
+        files = (Path(__file__).parent / "sepolicy/files.cil").read_text()
+        self.assertEqual(re.findall(r"\(allow (\S+) dsa_file_server_prop \(property_service \(set\)\)\)", files),
+                         ["dsa_channeld"])
+        source = (Path(__file__).parent.parent / "channeld/src/guest_files.rs").read_text(encoding="utf-8")
+        self.assertIn(f'PROPERTY: &str = "{make_image.FILE_SERVER_PROPERTY}"', source)
 
     def test_fr20_adbd_may_listen_on_vsock(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -10770,7 +10811,8 @@ class FrameworkImageTests(unittest.TestCase):
             root = Path(tmp)
             payloads, description = make_image.checked_framework(self._framework(root), "16373615", 17, "x86_64")
             self.assertEqual(sorted(payloads), sorted(["SYSTEM/bin/surfaceflinger", "SYSTEM/lib64/libhwui.so",
-                                                       "SYSTEM/lib64/libEGL.so",
+                                                       "SYSTEM/lib64/libEGL.so", "SYSTEM/bin/servicemanager",
+                                                       "SYSTEM/lib64/libcamera2ndk.so",
                                                        "SYSTEM/lib64/libandroid_runtime.so",
                                                        "SYSTEM/lib64/libinputflinger.so"]))
             modified = root / "modified.zip"
@@ -10780,6 +10822,8 @@ class FrameworkImageTests(unittest.TestCase):
                     self.assertEqual(archive.read(name), data)
                 policy = archive.read("SYSTEM/etc/selinux/plat_sepolicy.cil").decode()
                 self.assertIn(make_image.GPU_RESET_RULE, policy)
+                for rule in make_image.ON_CALL_RULES:
+                    self.assertIn(rule, policy)
             entry = make_image.framework_entry(description)
             self.assertEqual(entry["build_id"], "16373615")
             self.assertEqual(entry["files"], {n: hashlib.sha256(d).hexdigest() for n, d in payloads.items()})
@@ -10793,13 +10837,17 @@ class FrameworkImageTests(unittest.TestCase):
                 self.assertIn(b"published", archive.read("SYSTEM/lib64/libhwui.so"))
                 policy = archive.read("SYSTEM/etc/selinux/plat_sepolicy.cil").decode()
                 self.assertNotIn(make_image.GPU_RESET_RULE, policy)
+                for rule in make_image.ON_CALL_RULES:
+                    self.assertNotIn(rule, policy)
 
     def test_nfr5_the_framework_must_replace_files_the_build_has(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             payloads, _ = make_image.checked_framework(self._framework(root), "16373615", 17, "x86_64")
             source = self._source(root, names=["SYSTEM/bin/surfaceflinger"])
-            with self.assertRaisesRegex(ValueError, "libEGL.so, SYSTEM/lib64/libandroid_runtime.so, "
+            with self.assertRaisesRegex(ValueError, "SYSTEM/bin/servicemanager, SYSTEM/lib64/"
+                                                    "libEGL.so, SYSTEM/lib64/libandroid_runtime.so, "
+                                                    "SYSTEM/lib64/libcamera2ndk.so, "
                                                     "SYSTEM/lib64/libhwui.so, SYSTEM/lib64/libinputflinger.so, "
                                                     "which the patched"):
                 make_image.modify(source, root / "modified.zip", framework=payloads)
@@ -10834,6 +10882,8 @@ class FrameworkImageTests(unittest.TestCase):
             # The build's own files, or a policy without the rule, are found.
             with zipfile.ZipFile(self._source(root)) as archive:
                 problems = make_image.check_framework(manifest, archive.namelist(), archive.read)
+            self.assertEqual(len([p for p in problems if "servicemanager cannot end and start" in p]),
+                             len(make_image.ON_CALL_RULES))
             self.assertEqual(len([p for p in problems if "not the framework build's file" in p]),
                              len(make_image.FRAMEWORK_FILES))
             self.assertTrue(any("never hear of a GPU reset" in p for p in problems), problems)
@@ -10984,6 +11034,46 @@ class ServicesJarImageTests(unittest.TestCase):
                 archive.writestr(make_image.FRAMEWORK_JAR, self._jar(hidden_api_dex(b"published")))
             with self.assertRaisesRegex(ValueError, "does not contain .*service-wifi.jar"):
                 make_image.modify(source, root / "modified.zip", framework=payloads)
+
+    def test_nfr1_the_wifi_hal_goes_when_wifi_follows_the_hosts_and_its_declaration_stays(self):
+        hal = "VENDOR/apex/com.android.hardware.wifi.apex"
+        config = "META/vendor_filesystem_config.txt"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = self._source(root)
+            with zipfile.ZipFile(source, "a") as archive:
+                archive.writestr(hal, b"apex")
+                archive.writestr("VENDOR/etc/permissions/android.hardware.wifi.xml", b"<permissions/>")
+                archive.writestr(config, "vendor/etc/permissions 0 2000 755 capabilities=0x0\n")
+            payloads, _ = make_image.checked_framework(self._framework(root), "16373615", 17, "x86_64")
+            modified = root / "modified.zip"
+            make_image.modify(source, modified, framework=payloads)
+            with zipfile.ZipFile(modified) as archive:
+                names = archive.namelist()
+                self.assertNotIn(hal, names)
+                # Apps still find a device with Wi-Fi, and Wi-Fi still finds a HAL declared.
+                self.assertIn("VENDOR/etc/permissions/android.hardware.wifi.xml", names)
+                self.assertIn(make_image.WIFI_HAL_INSTANCE,
+                              make_image.vintf_instances(archive.read(make_image.WIFI_HAL_MANIFEST)))
+                self.assertIn(make_image.WIFI_HAL_MANIFEST_FS_CONFIG, archive.read(config).decode().splitlines())
+            # The published Wi-Fi service waits for the HAL as it starts, so an image with it
+            # keeps the HAL, and with it the APEX's own declaration. The published services.jar is
+            # edited, which needs a real one.
+            source = FrameworkImageTests()._source(root)
+            with zipfile.ZipFile(source, "a") as archive:
+                archive.writestr(hal, b"apex")
+                archive.writestr("SYSTEM/apex/com.android.wifi.apex", self._wifi_apex())
+            make_image.modify(source, modified)
+            with zipfile.ZipFile(modified) as archive:
+                self.assertIn(hal, archive.namelist())
+                self.assertNotIn(make_image.WIFI_HAL_MANIFEST, archive.namelist())
+
+    def test_nfr1_a_wifi_manifest_that_declares_no_hal_is_a_problem(self):
+        name = make_image.WIFI_HAL_MANIFEST
+        files = {name: (make_image.HERE / "dsa-wifi.xml").read_bytes()}
+        self.assertEqual(make_image.vendor_vintf_problems(list(files), files.__getitem__, ""), [])
+        files[name] = b'<manifest version="1.0" type="device"></manifest>'
+        self.assertEqual(len(make_image.vendor_vintf_problems(list(files), files.__getitem__, "")), 1)
 
     def test_fr22_a_dialog_gets_no_caption_inset_from_the_framework_services_jar(self):
         with tempfile.TemporaryDirectory() as tmp:

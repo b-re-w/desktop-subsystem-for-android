@@ -189,6 +189,8 @@ pub struct KernelLauncher {
     running: Option<Running>,
     /// What the boots showed, for a start that fails or is late.
     record: KernelRecord,
+    /// Told each time the guest comes to rest with no window shown.
+    at_rest: Option<Box<dyn Fn() + Send>>,
     /// Says whether this computer can run Android's programs now, before each start.
     hypervisor: fn() -> Result<(), Unusable>,
 }
@@ -433,6 +435,7 @@ impl KernelLauncher {
             orders: KernelOrders::default(),
             running: None,
             record: KernelRecord::new(BOOT_WORDS),
+            at_rest: None,
             hypervisor: dsx_process::hypervisor::usable,
         }
     }
@@ -451,6 +454,13 @@ impl KernelLauncher {
     /// computer of another kind would.
     pub fn with_hypervisor(mut self, usable: fn() -> Result<(), Unusable>) -> KernelLauncher {
         self.hypervisor = usable;
+        self
+    }
+
+    /// Has `at_rest` told each time the guest comes to rest with no window shown, so that what
+    /// the host keeps running in it for nobody may end.
+    pub fn with_rest(mut self, at_rest: Box<dyn Fn() + Send>) -> KernelLauncher {
+        self.at_rest = Some(at_rest);
         self
     }
 
@@ -783,6 +793,10 @@ impl GuestLauncher for KernelLauncher {
 
     /// The kernel's process does it and tells each of Android's, which do it by themselves.
     fn let_go_of_unused(&mut self) {
+        // First, so that a process that ends is not asked.
+        if let Some(at_rest) = &self.at_rest {
+            at_rest();
+        }
         if let Err(why) = self.orders.let_go() {
             eprintln!("memory: Android's processes keep what they do not use: {why}");
         }

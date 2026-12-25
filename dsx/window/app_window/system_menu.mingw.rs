@@ -86,26 +86,67 @@ pub const ALL: [SystemMenuItem; 7] = [
     SystemMenuItem::AppInfo,
 ];
 
-/// The command ID of an entry. `WM_SYSCOMMAND` carries an item's ID with its low four bits
-/// used by Windows, and Windows' own commands are 0xF000 and above, so each ID has its low
-/// four bits zero and stays below them.
-pub fn command(item: SystemMenuItem) -> u32 {
-    match item {
-        SystemMenuItem::Separator => 0xE000,
-        SystemMenuItem::NewWindow => 0xE010,
-        SystemMenuItem::Screenshot => 0xE020,
-        SystemMenuItem::AspectRatio => 0xE030,
-        SystemMenuItem::OpenByDefault => 0xE040,
-        SystemMenuItem::AppInfo => 0xE050,
-        SystemMenuItem::FullScreen => 0xE060,
+/// Every command of a window's menu that is not Windows' own, with the ID that `WM_SYSCOMMAND`
+/// carries. All of them are here, so that two never have the same ID: that does not compile.
+/// Windows uses the low four bits of an ID, and its own commands are 0xF000 and above, so each
+/// ID has its low four bits zero and stays below them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[repr(u32)]
+pub enum MenuCommand {
+    Separator = 0xE000,
+    NewWindow = 0xE010,
+    Screenshot = 0xE020,
+    AspectRatio = 0xE030,
+    OpenByDefault = 0xE040,
+    AppInfo = 0xE050,
+    FullScreen = 0xE060,
+    /// Opens the key map's editor, or closes it. Only the window menu has it, not the system
+    /// menu itself.
+    KeyMapping = 0xE070,
+    /// Turns the window between portrait and landscape, offered in the window menu while the
+    /// app cannot be resized ([`crate::compositor::window_menu::turn_item`]). It is never in
+    /// the system menu itself, and its choice goes to the window manager.
+    Turn = 0xE080,
+}
+
+impl MenuCommand {
+    pub const ALL: [MenuCommand; 9] = [
+        MenuCommand::Separator,
+        MenuCommand::NewWindow,
+        MenuCommand::Screenshot,
+        MenuCommand::AspectRatio,
+        MenuCommand::OpenByDefault,
+        MenuCommand::AppInfo,
+        MenuCommand::FullScreen,
+        MenuCommand::KeyMapping,
+        MenuCommand::Turn,
+    ];
+
+    /// The command's ID in a menu.
+    pub const fn id(self) -> u32 {
+        self as u32
+    }
+
+    /// The command a `WM_SYSCOMMAND` carries, from its `wparam`; `None` for Windows' own.
+    pub fn chosen(wparam: usize) -> Option<MenuCommand> {
+        let id = (wparam & 0xFFF0) as u32;
+        Self::ALL.into_iter().find(|command| command.id() == id)
     }
 }
 
-/// The command ID of the item that turns a window between portrait and landscape, offered in
-/// the window menu while the app cannot be resized
-/// ([`crate::compositor::window_menu::turn_item`]). It is never in the system menu itself, and
-/// its choice goes to the window manager.
-pub const TURN_COMMAND: u32 = 0xE070;
+/// The command ID of an entry.
+pub fn command(item: SystemMenuItem) -> u32 {
+    let command = match item {
+        SystemMenuItem::Separator => MenuCommand::Separator,
+        SystemMenuItem::NewWindow => MenuCommand::NewWindow,
+        SystemMenuItem::Screenshot => MenuCommand::Screenshot,
+        SystemMenuItem::AspectRatio => MenuCommand::AspectRatio,
+        SystemMenuItem::OpenByDefault => MenuCommand::OpenByDefault,
+        SystemMenuItem::AppInfo => MenuCommand::AppInfo,
+        SystemMenuItem::FullScreen => MenuCommand::FullScreen,
+    };
+    command.id()
+}
 
 /// The entry a `WM_SYSCOMMAND` chose, from its `wparam`; `None` for Windows' own commands and
 /// for the separator, which cannot be chosen.
@@ -383,6 +424,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn fr57_every_command_of_the_window_menu_has_an_id_of_its_own() {
+        for command in MenuCommand::ALL {
+            // One WM_SYSCOMMAND carries back whole, and none of Windows' own.
+            let id = command.id();
+            assert_eq!(id & 0xF, 0, "{command:?}");
+            assert!(id < 0xF000, "{command:?}");
+            // The first one with this ID is the command itself, so no other has it. Windows
+            // may set the low four bits.
+            assert_eq!(MenuCommand::chosen(id as usize), Some(command));
+            assert_eq!(MenuCommand::chosen(id as usize | 0x2), Some(command));
+        }
+        // SC_CLOSE stays Windows'.
+        assert_eq!(MenuCommand::chosen(0xF060), None);
+    }
+
+    #[test]
     fn fr22_the_system_menu_carries_the_guests_window_menu() {
         use SystemMenuItem::*;
         // After Windows' own items: a separator, then the guest's window menu in its order.
@@ -410,13 +467,6 @@ mod tests {
                 AppInfo
             ]
         );
-        // Each ID is one WM_SYSCOMMAND carries back whole, and none is one of Windows' own.
-        for item in ALL {
-            let id = command(item);
-            assert_eq!(id & 0xF, 0, "{item:?}");
-            assert!(id < 0xF000, "{item:?}");
-            assert_eq!(ALL.iter().filter(|other| command(**other) == id).count(), 1);
-        }
         // Windows sets the low four bits of a system command; the item is still found.
         assert_eq!(chosen(command(Screenshot) as usize | 0x2), Some(Screenshot));
         assert_eq!(chosen(command(Separator) as usize), None);

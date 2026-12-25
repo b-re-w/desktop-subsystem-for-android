@@ -7,7 +7,7 @@
 //! drawn seconds after the mouse went up. So only the latest size of a task is kept, and it
 //! goes once a frame of the size before has been drawn (or after a short patience).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -57,9 +57,31 @@ impl fmt::Debug for Drawn {
 #[derive(Clone, Default, Debug)]
 pub struct DrawnFrames {
     drawn: Arc<Mutex<Drawn>>,
-    /// The tasks a frame reached a window of since the window manager last looked
-    /// ([`DrawnFrames::take_arrived`]), apart from the sizes the request thread takes.
-    arrived: Arc<Mutex<BTreeSet<i32>>>,
+    /// What the window manager is told, apart from the sizes the request thread takes.
+    arrived: Arc<Mutex<Arrived>>,
+}
+
+/// What the window manager is told of the frames that reached a window.
+#[derive(Default)]
+struct Arrived {
+    /// The size of the latest frame of each task since the window manager last looked
+    /// ([`DrawnFrames::take_arrived`]).
+    latest: BTreeMap<i32, (u32, u32)>,
+    /// The frames it waited for that came since, whatever came after them.
+    answers: BTreeMap<i32, (u32, u32)>,
+    /// The frame it waits for of each task ([`DrawnFrames::wake_for`]).
+    awaited: BTreeMap<i32, (u32, u32)>,
+    wake: Option<Wake>,
+}
+
+impl fmt::Debug for Arrived {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Arrived")
+            .field("latest", &self.latest)
+            .field("answers", &self.answers)
+            .field("awaited", &self.awaited)
+            .finish_non_exhaustive()
+    }
 }
 
 impl DrawnFrames {
@@ -88,21 +110,57 @@ impl DrawnFrames {
         if let Some(wake) = wake {
             wake();
         }
-        self.frame_arrived(task_id);
+        self.frame_arrived(task_id, size);
     }
 
-    /// A frame of `task_id` reached its window, or is kept to be shown the moment the window
-    /// is ready: the window has a frame, and need not ask the guest for one.
-    pub fn frame_arrived(&self, task_id: i32) {
-        self.arrived
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(task_id);
+    /// A frame of `task_id`, of `size`, reached its window, or is kept to be shown the moment
+    /// the window is ready: the window has a frame, and need not ask the guest for one. The
+    /// frame the window manager waits for wakes it.
+    pub fn frame_arrived(&self, task_id: i32, size: (u32, u32)) {
+        let mut arrived = self.arrivals();
+        arrived.latest.insert(task_id, size);
+        if arrived.awaited.get(&task_id) != Some(&size) {
+            return;
+        }
+        arrived.awaited.remove(&task_id);
+        arrived.answers.insert(task_id, size);
+        let wake = arrived.wake.clone();
+        drop(arrived);
+        if let Some(wake) = wake {
+            wake();
+        }
     }
 
-    /// The tasks a frame arrived for since the last call.
-    pub fn take_arrived(&self) -> BTreeSet<i32> {
-        std::mem::take(&mut *self.arrived.lock().unwrap_or_else(|e| e.into_inner()))
+    /// The tasks a frame arrived for since the last call, each with the size of its latest one,
+    /// after the one waited for ([`await_frames`](Self::await_frames)) when that came before.
+    pub fn take_arrived(&self) -> Vec<(i32, (u32, u32))> {
+        let mut arrived = self.arrivals();
+        let mut taken: Vec<_> = std::mem::take(&mut arrived.answers).into_iter().collect();
+        taken.extend(std::mem::take(&mut arrived.latest));
+        taken
+    }
+
+    /// `wake` wakes the window manager when a frame it waits for comes.
+    pub fn wake_for(&self, wake: impl Fn() + Send + Sync + 'static) {
+        self.arrivals().wake = Some(Arc::new(wake));
+    }
+
+    /// The window manager waits for a frame of each of `awaited`, and for no other. True when
+    /// one of them came since the last [`take_arrived`](Self::take_arrived): the caller looks
+    /// again instead of waiting to be woken for it.
+    pub fn await_frames(&self, awaited: BTreeMap<i32, (u32, u32)>) -> bool {
+        let mut arrived = self.arrivals();
+        let came = awaited.iter().any(|(task_id, size)| {
+            [&arrived.latest, &arrived.answers]
+                .iter()
+                .any(|came| came.get(task_id) == Some(size))
+        });
+        arrived.awaited = awaited;
+        came
+    }
+
+    fn arrivals(&self) -> MutexGuard<'_, Arrived> {
+        self.arrived.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     fn lock(&self) -> MutexGuard<'_, Drawn> {
