@@ -3,15 +3,15 @@
 //! leaves in the middle of its work.
 //!
 //! The kernel's memory is the pool, of which this process has the pieces it was given. A thread that
-//! reaches for another asks for it ([`Request::Piece`]). For everything else its registers go into
-//! the kernel's memory, and the kernel's process goes on with them ([`Request::Outside`]).
+//! reaches for another asks for it ([`Next::Piece`]). For everything else its registers go into
+//! the kernel's memory, and the kernel's process goes on with them ([`Next::Outside`]).
 
 use super::{Failure, Process};
 use dsx_memory::{Pool, VIEW};
 use dsx_syscall::channel::LEFT_WORDS;
 use dsx_syscall::door::{Door, OUTSIDE};
 use dsx_syscall::inside::Kernel;
-use dsx_syscall::{Compartment, Exit, Request, SyscallTrap, Thread};
+use dsx_syscall::{Compartment, Exit, SyscallTrap, Thread};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 /// The words of the kernel's registers are this many bytes behind the one that says where the
@@ -45,8 +45,10 @@ pub(super) fn pool(len: u64, kernel: &[u64; 6]) -> std::io::Result<Pool> {
 pub(super) enum Next {
     /// It left its own code.
     Left(Exit),
-    /// It says this.
-    Asks(Request),
+    /// It asks for the piece of the kernel's memory from this byte ([`dsx_syscall::Request::Piece`]).
+    Piece(u64),
+    /// The kernel's process goes on with what it was at ([`dsx_syscall::Request::Outside`]).
+    Outside,
     /// It goes on where it is.
     RunsOn,
 }
@@ -99,7 +101,7 @@ impl Inside {
                 // no memory at that place.
                 if !process.compartment.has_kernel(from) {
                     self.wanted = Some((from, None));
-                    return Ok(Next::Asks(Request::Piece { from }));
+                    return Ok(Next::Piece(from));
                 }
                 if self.reached.replace(from) != Some(from) {
                     return Ok(Next::RunsOn);
@@ -115,7 +117,7 @@ impl Inside {
         }
     }
 
-    /// The kernel answered [`Request::Piece`], and the process has the piece if it could be given.
+    /// The kernel answered [`Next::Piece`], and the process has the piece if it could be given.
     /// With `go_on` the thread goes on with it in its compartment.
     pub(super) fn answered(
         &mut self,
@@ -167,7 +169,7 @@ impl Inside {
         if !process.pool.has_given(at) {
             let from = at - at % VIEW;
             self.wanted = Some((from, Some((address, code))));
-            return Ok(Next::Asks(Request::Piece { from }));
+            return Ok(Next::Piece(from));
         }
         // SAFETY: the kernel keeps the words and the one before them for this thread, side by side in
         // one piece of its memory, which this process has while the lock is held.
@@ -179,7 +181,7 @@ impl Inside {
             // Whoever sees that it left finds the words.
             (*process.pool.address(at).cast::<AtomicU32>()).store(OUTSIDE, Ordering::Release);
         }
-        Ok(Next::Asks(Request::Outside))
+        Ok(Next::Outside)
     }
 }
 

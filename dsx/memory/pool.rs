@@ -275,6 +275,7 @@ impl Pool {
 
     /// How many bytes the piece that begins at `at` has: fewer than others only at the end of a
     /// pool that is no whole number of pieces.
+    #[cfg(any(windows, target_os = "macos"))]
     pub(crate) fn piece_len(&self, at: u64) -> u64 {
         match self.len.checked_sub(at) {
             Some(left) if left > 0 => left.min(crate::VIEW),

@@ -1027,6 +1027,7 @@ fn fr48_a_program_that_cannot_be_started_is_an_error_not_a_wait() {
         &pool,
         0,
         2,
+        [0; 6],
         &Asked::default()
     )
     .is_err());
