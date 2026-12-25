@@ -55,12 +55,6 @@ fn creation_error(error: io::Error) -> TransportError {
 /// An owned stream socket to the host.
 pub(crate) struct VsockSocket(OwnedFd);
 
-impl From<OwnedFd> for VsockSocket {
-    fn from(fd: OwnedFd) -> VsockSocket {
-        VsockSocket(fd)
-    }
-}
-
 impl VsockSocket {
     fn new() -> Result<VsockSocket, TransportError> {
         // SAFETY: plain socket creation; the result is checked.
@@ -218,8 +212,9 @@ pub struct VsockConnector {
     pub port: u32,
 }
 
-impl Connector for VsockConnector {
-    fn connect(&mut self, timeout: Duration) -> Result<Box<dyn Connection>, TransportError> {
+impl VsockConnector {
+    /// The connected socket itself.
+    pub(crate) fn open(&self, timeout: Duration) -> Result<OwnedFd, TransportError> {
         let socket = VsockSocket::new()?;
         socket.set_nonblocking(true)?;
         let address = address(self.cid, self.port);
@@ -264,6 +259,13 @@ impl Connector for VsockConnector {
             }
         }
         socket.set_nonblocking(false)?;
+        Ok(socket.0)
+    }
+}
+
+impl Connector for VsockConnector {
+    fn connect(&mut self, timeout: Duration) -> Result<Box<dyn Connection>, TransportError> {
+        let socket = VsockSocket(self.open(timeout)?);
         Ok(Box::new(FramedConnection::new(socket)))
     }
 }

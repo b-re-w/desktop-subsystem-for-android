@@ -50,7 +50,7 @@ use super::{AndroidParts, AndroidUser, InstallError, LeftImage};
 /// up.
 pub struct AndroidApi {
     /// Finds the Android part of each user's guest.
-    android_parts: AndroidParts,
+    pub(super) android_parts: AndroidParts,
     /// Says whether the computer's authorization service keeps no record of the approving
     /// administrator at its default settings; reported with the settings.
     root_approver_unrecorded: Option<ApproverRecordSource>,

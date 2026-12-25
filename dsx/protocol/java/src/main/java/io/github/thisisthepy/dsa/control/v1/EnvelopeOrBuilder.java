@@ -3032,5 +3032,16 @@ public interface EnvelopeOrBuilder extends
    */
   io.github.thisisthepy.dsa.control.v1.ShellExited getShellExited();
 
+  /**
+   * <code>.dsa.control.v1.ShellInputTaken shell_input_taken = 926;</code>
+   * @return Whether the shellInputTaken field is set.
+   */
+  boolean hasShellInputTaken();
+  /**
+   * <code>.dsa.control.v1.ShellInputTaken shell_input_taken = 926;</code>
+   * @return The shellInputTaken.
+   */
+  io.github.thisisthepy.dsa.control.v1.ShellInputTaken getShellInputTaken();
+
   public io.github.thisisthepy.dsa.control.v1.Envelope.BodyCase getBodyCase();
 }

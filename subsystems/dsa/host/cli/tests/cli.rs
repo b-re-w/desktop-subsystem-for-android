@@ -6126,3 +6126,60 @@ fn fr29_dsa_files_says_whether_winfsp_is_installed_without_the_service() {
     assert!(json["installed"].is_boolean());
     assert!(dsa_cli::USAGE.contains("files [open | winfsp | install-winfsp]"));
 }
+
+/// Runs `dsa` with `line` against the service at `endpoint`, for the commands that take every
+/// word as the guest's and so have no option for the endpoint.
+fn dsa_at(endpoint: &str, line: &str, input: &[u8]) -> Output {
+    use std::io::Write;
+    use std::process::Stdio;
+    let variable = if cfg!(windows) {
+        "DSA_PIPE"
+    } else {
+        "DSA_SOCKET"
+    };
+    let mut child = Command::new(env!("CARGO_BIN_EXE_dsa"))
+        .args(args(line))
+        .env(variable, endpoint)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("running dsa");
+    // A command that has ended reads none of it.
+    let _ = child.stdin.take().unwrap().write_all(input);
+    child.wait_with_output().unwrap()
+}
+
+#[test]
+fn fr46_dsa_shell_ends_with_the_commands_exit_code_and_works_in_a_pipeline() {
+    let ((listener, _, user), endpoint) = local_pair();
+    let androids = Arc::new(FakeAndroids::default());
+    let _service = RunningService::start(listener, androids.clone());
+
+    let failing = dsa_at(&endpoint, "shell -- false", b"");
+    assert_eq!(failing.status.code(), Some(1), "{}", stderr(&failing));
+    // Bytes pass unchanged, and what the command says as an error stays apart.
+    let piped = dsa_at(&endpoint, "shell -- cat", b"\x00\xff\r\n");
+    assert_eq!(piped.status.code(), Some(0), "{}", stderr(&piped));
+    assert_eq!(piped.stdout, b"\x00\xff\r\n");
+    assert_eq!(piped.stderr, b"read");
+    let opened = androids.of(&user).unwrap();
+    assert!(
+        opened.shells_opened.lock().unwrap().iter().all(|s| !s.pty),
+        "a pipe is no terminal"
+    );
+}
+
+#[test]
+fn fr46_dsa_path_gives_no_path_for_a_folder_whose_sharing_is_off() {
+    let ((listener, _, _), endpoint) = local_pair();
+    let _service = settings_service(listener);
+    let shared = "path -w /sdcard/Host/Documents/a.txt";
+
+    let set = dsa(&endpoint, "settings set file-sharing off");
+    assert!(set.status.success(), "{}", stderr(&set));
+    let off = dsa_at(&endpoint, shared, b"");
+    assert_eq!(off.status.code(), Some(1));
+    assert!(stderr(&off).contains("sharing is off"), "{}", stderr(&off));
+    assert!(off.stdout.is_empty());
+}

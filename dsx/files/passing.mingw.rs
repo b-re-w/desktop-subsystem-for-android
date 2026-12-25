@@ -12,7 +12,7 @@ use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcess, PROC
 use dsx_transport::stream::StreamSocket;
 use dsx_transport::Closer;
 
-use super::offered::LONGEST;
+use super::LONGEST;
 
 /// A pipe's bytes both ways.
 trait Stream: Read + Write + Send {
@@ -58,7 +58,7 @@ impl Passing {
     }
 
     /// What ends the connection from another thread, whatever waits on it.
-    pub(super) fn closer(&self) -> Result<Closer> {
+    pub fn closer(&self) -> Result<Closer> {
         self.stream.closer()
     }
 

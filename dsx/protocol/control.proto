@@ -1892,6 +1892,14 @@ message ShellExited {
   string error = 3;
 }
 
+// Guest to host: a shell took this many more bytes of its ShellInput. The host has at most
+// SHELL_INPUT_WINDOW bytes on the way that no such message has answered yet; the guest hangs a
+// shell up whose host sends more.
+message ShellInputTaken {
+  uint64 shell_id = 1;
+  uint32 count = 2;
+}
+
 // Guest to host, from the agent, which is Android's required package verifier: an install
 // (by any path: a store, a browser or file app, the host, adb) waits for the host's answer,
 // an InstallVerdict with the same request_id. The host decides it by the computer's install
@@ -5010,5 +5018,6 @@ message Envelope {
     ShellClose shell_close = 923;
     ShellOutput shell_output = 924;
     ShellExited shell_exited = 925;
+    ShellInputTaken shell_input_taken = 926;
   }
 }

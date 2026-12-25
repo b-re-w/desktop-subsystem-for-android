@@ -10664,3 +10664,152 @@ fn nfr9_android_looks_at_its_storage_once_when_it_thaws_after_the_host_volume_ch
     assert_eq!(session.state(), SessionState::Active);
     assert_eq!(storage_looks(&mut daemon, Duration::from_secs(1)), 1);
 }
+
+/// A running guest whose daemon can connect for the shells it is asked for.
+fn session_with_shells() -> (Session, Box<dyn Connection>, MemoryConnector, FakeLauncher) {
+    let (session, agent, launcher) = active_session();
+    let (listener, shells) = memory::pair();
+    session.serve_shells(Box::new(listener), "dsa-host test");
+    (session, agent, shells, launcher)
+}
+
+/// The guest's connection for the shell `asked` for.
+fn connect_shell(
+    shells: &mut MemoryConnector,
+    secret: &BootSecret,
+    asked: dsa_protocol::control::ShellOpen,
+) -> Box<dyn Connection> {
+    let mut shell = shells.connect(WAIT).expect("the port is served");
+    let hello = local_hello(Role::Guest, "dsa-channeld test");
+    guest_connect(shell.as_mut(), &hello, secret, WAIT).expect("the host accepts it");
+    send_body(&mut shell, Body::ShellOpen(asked));
+    shell
+}
+
+fn next_shell(agent: &mut Box<dyn Connection>) -> dsa_protocol::control::ShellOpen {
+    loop {
+        if let Body::ShellOpen(open) = next_body(agent) {
+            return open;
+        }
+    }
+}
+
+fn plain(command: &str) -> dsa_host_core::terminal::ShellSpec {
+    dsa_host_core::terminal::ShellSpec {
+        command: vec![command.into()],
+        rows: 24,
+        cols: 80,
+        pty: true,
+    }
+}
+
+/// The guest is asked over the control channel, with what to run and in which size, and the
+/// connection it opens for that shell carries the shell both ways.
+#[test]
+fn fr46_a_shell_is_asked_for_over_the_control_channel_and_has_a_connection_of_its_own() {
+    use dsa_protocol::control;
+    let (session, mut agent, mut shells, launcher) = session_with_shells();
+    let secret = launcher.secret();
+    let (program, client) = memory::connection_pair();
+    let guest = thread::spawn(move || {
+        let asked = next_shell(&mut agent);
+        assert_eq!((asked.rows, asked.cols, asked.pty), (24, 80, true));
+        assert_eq!(asked.command, ["false"]);
+        let id = asked.shell_id;
+        // One that nobody asked for changes nothing.
+        let stranger = control::ShellOpen {
+            shell_id: id + 7,
+            ..asked.clone()
+        };
+        let mut stranger = connect_shell(&mut shells, &secret, stranger);
+        assert_eq!(stranger.recv(Some(WAIT)), Err(TransportError::Closed));
+        let mut shell = connect_shell(&mut shells, &secret, asked);
+        assert_eq!(
+            next_body(&mut shell),
+            Body::ShellInput(control::ShellInput {
+                shell_id: id,
+                data: b"\x03".to_vec(),
+            })
+        );
+        send_body(
+            &mut shell,
+            Body::ShellExited(control::ShellExited {
+                shell_id: id,
+                exit_code: 1,
+                error: String::new(),
+            }),
+        );
+        // The host closes it once it has the shell's end.
+        assert_eq!(shell.recv(Some(WAIT)), Err(TransportError::Closed));
+        agent
+    });
+    let link = session.open_shell(&plain("false")).unwrap();
+    let passing = thread::spawn(move || dsa_host_core::terminal::pass(Box::new(client), link));
+    let mut input = dsx_process::shell_client::ShellStream::new(Box::new(program));
+    let keys = input.input().unwrap();
+    dsx_process::console::TerminalInput::write(&keys, b"\x03").unwrap();
+    assert_eq!(
+        input.reply(),
+        Ok(dsx_process::shell_client::ShellReply::Exited {
+            code: 1,
+            error: None
+        })
+    );
+    drop((keys, input));
+    passing.join().unwrap().unwrap();
+    drop(guest.join().unwrap());
+}
+
+/// What cannot start says why, over the control channel, and a guest that stops answers for
+/// every shell it was asked for: nobody waits for one that never comes.
+#[test]
+fn fr46_a_shell_that_does_not_open_says_why() {
+    let (session, mut agent, _shells, _launcher) = session_with_shells();
+    let session = Arc::new(session);
+    let opening = {
+        let session = Arc::clone(&session);
+        thread::spawn(move || session.open_shell(&plain("ls")).map(drop))
+    };
+    let shell_id = next_shell(&mut agent).shell_id;
+    send_body(
+        &mut agent,
+        Body::ShellExited(dsa_protocol::control::ShellExited {
+            shell_id,
+            exit_code: 127,
+            error: "no room".into(),
+        }),
+    );
+    assert_eq!(opening.join().unwrap(), Err("no room".into()));
+    let opening = {
+        let session = Arc::clone(&session);
+        thread::spawn(move || session.open_shell(&plain("ls")).map(drop))
+    };
+    next_shell(&mut agent);
+    session.stop();
+    assert!(opening.join().unwrap().is_err());
+    assert!(session.open_shell(&plain("ls")).map(drop).is_err());
+}
+
+/// A guest that was frozen while its shell was open is thawed by what the terminal sends it.
+#[test]
+fn fr46_a_key_for_an_open_shell_wakes_a_frozen_guest() {
+    let (session, mut agent, mut shells, launcher) = session_with_shells();
+    let secret = launcher.secret();
+    let guest = thread::spawn(move || {
+        let asked = next_shell(&mut agent);
+        let shell = connect_shell(&mut shells, &secret, asked);
+        (agent, shell)
+    });
+    let link = session.open_shell(&plain("cat")).unwrap();
+    let kept = guest.join().unwrap();
+    let (program, client) = memory::connection_pair();
+    let passing = thread::spawn(move || dsa_host_core::terminal::pass(Box::new(client), link));
+    session.freeze().expect("the guest is frozen");
+    let stream = dsx_process::shell_client::ShellStream::new(Box::new(program));
+    let keys = stream.input().unwrap();
+    dsx_process::console::TerminalInput::write(&keys, b"a").unwrap();
+    assert!(session.wait_for(SessionState::Active, WAIT));
+    drop((keys, stream));
+    passing.join().unwrap().unwrap();
+    drop(kept);
+}

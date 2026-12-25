@@ -288,6 +288,8 @@ pub struct ImageStore {
     /// The version of the image the package installed last brought with this DSA
     /// ([`ImageStore::knowing_package_image`]).
     package_image: Option<String>,
+    /// Who follows the Android versions ([`ImageStore::follow_versions`]).
+    follower: Mutex<Option<VersionsFollower>>,
     /// Rung each time the store's state was written ([`ImageStore::ring_on_change`]).
     changed: Arc<crate::queue::Bells>,
     /// Hears what other programs write there ([`ImageStore::hearing_other_programs`]).
@@ -300,11 +302,35 @@ pub struct ImageStore {
     lost: Mutex<Option<(String, String)>>,
 }
 
+/// Told the Android versions a store offers.
+type VersionsFollower = Box<dyn Fn(&[u32]) + Send + Sync>;
+
 /// Readies a downloaded image, by its version and folder, before it is the current one.
 pub type BeforeCurrent = Box<dyn Fn(&str, &Path) + Send + Sync>;
 
 fn store_error(what: &str, path: &Path, error: impl std::fmt::Display) -> UpdateError {
     UpdateError::Store(format!("{what} {}: {error}", path.display()))
+}
+
+/// The supported majors `state` names, or this build's own.
+fn supported_by(state: &State) -> Vec<u32> {
+    if state.supported_majors.is_empty() {
+        versions::supported_majors()
+    } else {
+        state.supported_majors.clone()
+    }
+}
+
+/// The majors a user can open here: the supported ones, and the current image's, which runs
+/// even once it is supported no longer. An installation without an image records major 0.
+fn offered_majors(state: &State) -> Vec<u32> {
+    let mut majors = supported_by(state);
+    if state.current.android_major != 0 {
+        majors.push(state.current.android_major);
+    }
+    majors.sort_unstable();
+    majors.dedup();
+    majors
 }
 
 impl ImageStore {
@@ -342,6 +368,7 @@ impl ImageStore {
             build,
             installed: None,
             package_image: None,
+            follower: Mutex::new(None),
             changed: Arc::default(),
             others: None,
             before_current: OnceLock::new(),
@@ -569,12 +596,37 @@ impl ImageStore {
     }
 
     fn write_state(&self, state: &State) -> Result<(), UpdateError> {
+        let follower = self.follower.lock().unwrap_or_else(|e| e.into_inner());
+        // The state on disk, which another process may have written since this one last did.
+        let before = follower
+            .as_ref()
+            .and_then(|_| self.state().ok())
+            .map(|state| offered_majors(&state));
         let path = self.state_path();
         let text = serde_json::to_vec_pretty(state).expect("the state serialises");
         // On the disk before the files of an image it no longer names go.
         dsx_files::file_write::replace_on_disk(&path, &text, "json.new")
             .map_err(|e| store_error("replacing", &path, e))?;
+        if let Some(tell) = &*follower {
+            let majors = offered_majors(state);
+            if before.as_ref() != Some(&majors) {
+                tell(&majors);
+            }
+        }
         self.changed.ring();
+        Ok(())
+    }
+
+    /// Tells `tell` the major versions this computer offers (those supported, and the current
+    /// image's) now, and again each time this store's state changes them: a release list that
+    /// adds or drops a version, or another version's image put in place. It is called where the
+    /// state is written, so nothing looks for a change. `tell` does not use the store.
+    pub fn follow_versions(
+        &self,
+        tell: impl Fn(&[u32]) + Send + Sync + 'static,
+    ) -> Result<(), UpdateError> {
+        tell(&offered_majors(&self.state()?));
+        *self.follower.lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(tell));
         Ok(())
     }
 
@@ -734,12 +786,7 @@ impl ImageStore {
 
     /// The supported majors: those the last release list named, or this build's own.
     pub fn supported_majors(&self) -> Result<Vec<u32>, UpdateError> {
-        let state = self.state()?;
-        Ok(if state.supported_majors.is_empty() {
-            versions::supported_majors()
-        } else {
-            state.supported_majors
-        })
+        Ok(supported_by(&self.state()?))
     }
 
     /// Records the supported majors a verified release list names. A chosen major that is not

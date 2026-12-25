@@ -195,6 +195,8 @@ $built = Join-Path $dsa "target\$rustTarget\release"
 foreach ($program in @("dsa-hostd.exe", "dsa-wm.exe", "dsa-tray.exe", "dsa-gfx.exe", "dsa-app-window.exe", "dsa.exe", "dsa-kernel.exe", "dsa-process.exe", "dsa-app.exe")) {
     Copy-Item (Join-Path $built $program) $stage
 }
+# The picture of the profiles in Windows Terminal.
+Copy-Item (Join-Path $PSScriptRoot "setup-ui\assets\logo.ico") (Join-Path $stage "dsa.ico")
 # dsa-portable.exe is not in the package: the release packs it with setup.exe into the
 # portable zip, so it goes beside setup.exe.
 New-Item -ItemType Directory -Force $out | Out-Null

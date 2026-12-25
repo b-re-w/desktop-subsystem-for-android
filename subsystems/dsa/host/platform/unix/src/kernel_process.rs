@@ -52,9 +52,10 @@ use crate::kernel_link::{place, Form, KernelProcess};
 pub const KERNEL_CONTAINER: &str = "dsa-kernel";
 
 /// What the service itself serves, each as a device of the guest, and in which form.
-pub const SERVICE_DEVICES: [(&str, Form); 7] = [
+pub const SERVICE_DEVICES: [(&str, Form); 8] = [
     (device::CONTROL, Form::Messages),
     (device::LOG, Form::Messages),
+    (device::SHELL, Form::Messages),
     (device::KEYMINT, Form::Messages),
     (device::ADB, Form::Bytes),
     (APP_AUDIO, Form::Messages),

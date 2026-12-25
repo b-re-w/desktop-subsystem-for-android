@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use dsa_host_core::host_config::UpdateSettings;
@@ -497,6 +497,30 @@ fn fr14_first_image_failure_tells_when_it_retries() {
         "{notice}"
     );
     assert!(rig.checker.next_check() >= rig.base + FIRST_IMAGE_RETRY);
+}
+
+#[test]
+fn fr46_the_profiles_follow_the_versions_the_store_records() {
+    let rig = rig(true);
+    let store = &rig.updates.store;
+    store.follow_supported(&[16]).unwrap();
+    let told = Arc::new(Mutex::new(Vec::new()));
+    let tell = Arc::clone(&told);
+    store
+        .follow_versions(move |majors| tell.lock().unwrap().push(majors.to_vec()))
+        .unwrap();
+    let take = || std::mem::take(&mut *told.lock().unwrap());
+    assert_eq!(take(), [vec![16]], "told at once");
+    // A release list adds a version, and one that changes nothing says nothing.
+    store.follow_supported(&[16, 17]).unwrap();
+    store.follow_supported(&[17, 16]).unwrap();
+    assert_eq!(take(), [vec![16, 17]]);
+    // A write that moves no version says nothing either.
+    store.choose_retrying(Channel::Major(16), false).unwrap();
+    assert!(take().is_empty());
+    // The version that runs keeps its profile once it is supported no longer.
+    store.follow_supported(&[17, 18]).unwrap();
+    assert_eq!(take(), [vec![16, 17, 18]]);
 }
 
 #[test]

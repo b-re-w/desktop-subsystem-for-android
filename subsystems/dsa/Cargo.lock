@@ -493,7 +493,11 @@ dependencies = [
  "dsa-host-macos",
  "dsa-host-unix",
  "dsa-host-windows",
+ "dsx-base",
+ "dsx-files",
+ "dsx-process",
  "dsx-transport",
+ "libc",
  "serde_json",
 ]
 
@@ -516,8 +520,10 @@ dependencies = [
  "dsa-guest-transport",
  "dsa-host-core",
  "dsx-files",
+ "dsx-process",
  "dsx-protocol",
  "dsx-protocol-schema",
+ "dsx-shell",
  "dsx-transport",
  "libc",
 ]
@@ -905,6 +911,13 @@ dependencies = [
  "dsx-base",
  "windows",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "dsx-shell"
+version = "0.1.0"
+dependencies = [
+ "libc",
 ]
 
 [[package]]
