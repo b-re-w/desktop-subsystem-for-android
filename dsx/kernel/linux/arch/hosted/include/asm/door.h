@@ -68,7 +68,7 @@ struct hosted_door {
  * the compartment. This word of it has the thread leave before the program goes on: the host has the same
  * in its door_x86_64.rs (Slot::asked, ASKED_CHANGES).
  */
-#define HOSTED_SLOT_ASKED	88
+#define HOSTED_SLOT_ASKED	96
 #define HOSTED_ASKED_CHANGES	4
 
 /* The host reads it there. */

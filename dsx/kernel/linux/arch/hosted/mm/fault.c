@@ -7,9 +7,22 @@
 #include <linux/sched/signal.h>
 #include <linux/uaccess.h>
 
+#include <asm/door.h>
 #include <asm/host.h>
+#include <asm/inside.h>
 #include <asm/spent.h>
 #include <asm/tlbflush.h>
+
+/*
+ * Whether a touch ends with a new page of the program's own, which the kernel's code brings in the
+ * program's compartment. Pages of files, those that others have too and those that are elsewhere are
+ * brought or copied by the host's part of the kernel's process.
+ */
+static bool brings_new_page(struct vm_area_struct *vma, unsigned long address, unsigned int access)
+{
+	return (access & HOSTED_ACCESS_WRITE) && vma_is_anonymous(vma) &&
+	       hosted_page_none(vma->vm_mm, address);
+}
 
 int hosted_user_fault(unsigned long address, unsigned int access, bool own)
 {
@@ -53,6 +66,13 @@ int hosted_user_fault(unsigned long address, unsigned int access, bool own)
 		error = -EACCES;
 		if (!(vma->vm_flags & needs))
 			break;
+		/* To leave now has nobody wait for what the fault holds, and no part of it is done twice. */
+		if (own && hosted_is_inside() && !brings_new_page(vma, address, access)) {
+			mmap_read_unlock(mm);
+			hosted_go_outside();
+			error = -EFAULT;
+			continue;
+		}
 		unused = hosted_page_unused(mm, address);
 		attached = hosted_page_attached(mm, address, access);
 		before = hosted_page_entry(mm, address);

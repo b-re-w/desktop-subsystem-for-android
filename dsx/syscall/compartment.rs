@@ -105,7 +105,7 @@ pub enum Exit {
     /// The processor raised an exception in the kernel's code. The registers it had are
     /// [`Thread::kernel_registers`].
     KernelFault { vector: u8, code: u32, address: u64 },
-    /// The kernel's code in the compartment is done with a touch ([`Thread::touches`]). The thread
+    /// The kernel's code in the compartment is done with a touch ([`Thread::hears_touches`]). The thread
     /// is at its own code again, and what the kernel wants changed in the process's memory for that
     /// is to be there before it is run.
     Touched,
@@ -216,10 +216,12 @@ impl Compartment {
             let tables = &mut host.ways().tables;
             let (at, code) = door::instructions();
             let (segments_at, segments) = door::segments();
+            let (gate_at, gate) = door::gate();
             let entry = Inside::slots_entry(bytes.len()).to_le_bytes();
             for (to, what) in [
                 (x86_64::ENTRY_PAGE + at as u64, code),
                 (x86_64::ENTRY_PAGE + segments_at as u64, &segments),
+                (x86_64::ENTRY_PAGE + gate_at as u64, &gate),
                 (x86_64::RING0_TABLE + 8, &entry[..]),
             ] {
                 // SAFETY: both are within the fixed pages, which no thread uses yet.
@@ -481,6 +483,12 @@ impl Compartment {
     ) -> Result<Thread<'a>, Error> {
         let blank = self.blank(&host)?;
         let (_, held) = extended::header(blank).expect("an area has its header");
+        // Where the kernel has a place each thread needs one: the processor writes there what a page
+        // fault broke off, whether the thread's calls go to the kernel's code or not.
+        let slot = match self.inside {
+            Some(_) => Some(self.slot(host.place())?),
+            None => None,
+        };
         let mut thread = Thread {
             host,
             compartment: self,
@@ -489,8 +497,10 @@ impl Compartment {
             in_target: false,
             stop_owed: false,
             debug_status: 0,
-            slot: None,
+            slot,
+            enters: false,
             stands: Default::default(),
+            parked: Default::default(),
             #[cfg(feature = "counts")]
             repeats: Default::default(),
         };
@@ -544,15 +554,57 @@ pub struct Thread<'a> {
     stop_owed: bool,
     // What the processor said of the thread's last debug exception, as the bits of DR6.
     debug_status: u64,
-    // Its slot, once its calls go to the kernel's code in the compartment. The page it is in lives
-    // as long as the compartment, and code in the compartment writes to it too.
+    // Its slot, where the compartment has a place for the kernel. The page it is in lives as long as the
+    // compartment, and code in the compartment and the processor write to it too.
     slot: Option<*mut Slot>,
+    // Whether its calls go to the kernel's code in the compartment.
+    enters: bool,
     // Where its own code left it last and with which flags, as the hypervisor said it with the exit,
     // until something changes its registers: to ask for them costs a call of the hypervisor's.
     stands: std::cell::Cell<Option<(u64, u64)>>,
+    // Where it was as it left behind a page fault, until it runs again or something changes its
+    // registers: the processor has it in ring 0 then, and these are in its slot.
+    parked: std::cell::Cell<Option<Parked>>,
     // What the instruction of its last touch repeats: see [`Thread::left_to_repeat`].
     #[cfg(feature = "counts")]
     repeats: std::cell::Cell<Option<Repeats>>,
+}
+
+/// What a thread's code had in the registers that the processor changes for a page fault.
+#[derive(Debug, Clone, Copy)]
+struct Parked {
+    /// Whether it was the kernel's code.
+    ring0: bool,
+    ip: u64,
+    flags: u64,
+    sp: u64,
+}
+
+impl Parked {
+    /// All of them, as they are to be for that code to go on.
+    fn registers(&self) -> [(Reg, Value); 5] {
+        let segments = match self.ring0 {
+            true => [x86_64::RING0_CODE, x86_64::RING0_DATA],
+            false => x86_64::RING3,
+        };
+        [
+            (Reg::Rip, Value::Word(self.ip)),
+            (Reg::Rflags, Value::Word(self.flags)),
+            (Reg::Rsp, Value::Word(self.sp)),
+            (Reg::Cs, Value::Segment(segments[0])),
+            (Reg::Ss, Value::Segment(segments[1])),
+        ]
+    }
+
+    /// The value it has of `register`, where that is one of them.
+    fn word(&self, register: Reg) -> Option<u64> {
+        match register {
+            Reg::Rip => Some(self.ip),
+            Reg::Rflags => Some(self.flags),
+            Reg::Rsp => Some(self.sp),
+            _ => None,
+        }
+    }
 }
 
 /// What a `rep stos` or a `rep movs` does each time.
@@ -581,8 +633,8 @@ fn repeats(instruction: [u8; 3]) -> Option<Repeats> {
 }
 
 impl Thread<'_> {
-    /// After [`Exit::Memory`]: how many bytes the instruction that touched is still to write, and
-    /// whether it copies them, where it is one that repeats.
+    /// After [`Exit::Memory`] and [`Exit::Touched`]: how many bytes the instruction that touched is
+    /// still to write, and whether it copies them, where it is one that repeats.
     #[cfg(feature = "counts")]
     pub fn left_to_repeat(&self) -> Result<Option<(bool, u64)>, Error> {
         let Some(it) = self.repeats.take() else {
@@ -616,7 +668,15 @@ impl Thread<'_> {
                 extended::described(blank)
             );
         })?;
-        let start = x86_64::user_start(entry, stack, self.trap.enters(), self.features);
+        let mut start = x86_64::user_start(entry, stack, self.trap.enters(), self.features);
+        if self.slot.is_some() {
+            let segment = door::state_segment(self.slot_address());
+            start.push((Reg::Tr, Value::Word(segment)));
+        }
+        if let (Some(slot), false) = (self.slot, self.enters) {
+            // SAFETY: the slot is this thread's alone, and its code does not run.
+            unsafe { slot.write_volatile(self.blank_slot()) };
+        }
         // No breakpoint either: whatever the processor held is another thread's.
         let cleared: Vec<(Reg, Value)> = x86_64::FRAME
             .iter()
@@ -645,27 +705,51 @@ impl Thread<'_> {
     pub fn open(&mut self, door: Door) -> Result<(), Error> {
         assert!(self.compartment.inside.is_some(), "a kernel is inside");
         assert_eq!(door.stack % 16, 8, "the kernel's functions need it");
-        let slot = self.compartment.slot(self.place())?;
+        let slot = self.slot.expect("a thread has a slot there");
         let filled = Slot {
-            cs: door::USER_CS,
-            ss: door::USER_SS,
-            here: self.slot_address(),
             kernel_tables: inside::TOP,
             user_tables: x86_64::TOP_TABLE,
             stack: door.stack,
             state: door.state,
             enter: door.enter,
-            ..Slot::default()
+            ..self.blank_slot()
         };
+        // What the slot may still say of a fault goes into the registers first.
+        if self.parked.get().is_some() {
+            self.set(&[])?;
+        }
         // SAFETY: the slot is this thread's alone, and its code does not run.
         unsafe { slot.write_volatile(filled) };
-        self.slot = Some(slot);
+        self.enters = true;
         self.arm()
+    }
+
+    /// The slot of a thread whose calls do not go to the kernel's code.
+    fn blank_slot(&self) -> Slot {
+        let at = self.slot_address();
+        Slot {
+            cs: door::USER_CS,
+            ss: door::USER_SS,
+            here: at + door::HERE,
+            ist: at + door::FRAME_END,
+            ..Slot::default()
+        }
+    }
+
+    /// Whether the kernel's code in the compartment hears of the thread's writes to pages that are not
+    /// there, from its next run on. The thread does not leave for such a touch then: its run ends with
+    /// [`Exit::Touched`] once that code is done with it. Without it, and for every other touch, the run
+    /// ends with [`Exit::Memory`], as it always does for a thread whose calls do not go there.
+    pub fn hears_touches(&mut self, hears: bool) {
+        if let (Some(slot), true) = (self.slot, self.enters) {
+            // SAFETY: the slot is there as long as the compartment, and the thread's code does not run.
+            unsafe { (&raw mut (*slot).hears).write_volatile(hears.into()) };
+        }
     }
 
     /// Gives the processor what the way into the kernel needs, if the thread has one.
     fn arm(&self) -> Result<(), Error> {
-        if self.slot.is_none() {
+        if !self.enters {
             return Ok(());
         }
         let cr4 = self.get(&[Reg::Cr4])?[0] | door::guards();
@@ -675,6 +759,12 @@ impl Thread<'_> {
             (Reg::Cr4, Value::Word(cr4)),
             (Reg::KernelGsBase, Value::Word(self.slot_address())),
         ])
+    }
+
+    /// Its slot, in a compartment that has a place for the kernel.
+    #[cfg(all(test, windows, target_arch = "x86_64"))]
+    pub(crate) fn slot_of_test(&self) -> *mut Slot {
+        self.slot.expect("the compartment has a place for a kernel")
     }
 
     /// Where the thread's slot is for ring 0.
@@ -745,7 +835,16 @@ impl Thread<'_> {
                     match took() {
                         0 => {}
                         door::ASKED_CHANGES => return Ok(Exit::Changed),
-                        asked if asked & door::ASKED_STOP == 0 => return Ok(Exit::Touched),
+                        asked if asked & door::ASKED_STOP == 0 => {
+                            #[cfg(feature = "counts")]
+                            {
+                                // SAFETY: as above.
+                                let ip = unsafe { (&raw const (*slot).ip).read_volatile() };
+                                let code = self.compartment.host.code_at(ip);
+                                self.repeats.set(code.and_then(repeats));
+                            }
+                            return Ok(Exit::Touched);
+                        }
                         _ => return Ok(Exit::Stopped),
                     }
                 }
@@ -830,31 +929,12 @@ impl Thread<'_> {
         }
     }
 
-    /// The thread left its own code for [`Exit::Memory`] and goes on in the kernel's code in the
-    /// compartment, which hears of the touch as the function of its [`Door`] says. Its next run is
-    /// that code's. False, with nothing changed, for a thread whose calls do not go there.
-    ///
-    /// The run ends with [`Exit::Touched`] once the kernel's code is done with it there.
-    pub fn touches(&mut self, address: u64, write: bool, execute: bool) -> Result<bool, Error> {
-        const WROTE: u64 = 1 << 1;
-        const OWN_CODE: u64 = 1 << 2;
-        const RAN: u64 = 1 << 4;
-        let code = OWN_CODE | if write { WROTE } else { 0 } | if execute { RAN } else { 0 };
-        self.enters_by_host(address, code, door::ASKED_TOUCH)
-    }
-
     /// The thread left its own code for [`Exit::Stopped`], as an interrupt waits for the kernel's
     /// processor that runs it, and goes on in the kernel's code in the compartment, which takes the
     /// interrupt there. Its next run is that code's, and then its own code's. False, with nothing
     /// changed, for a thread whose calls do not go there.
     pub fn takes_interrupts(&mut self) -> Result<bool, Error> {
-        self.enters_by_host(0, door::INTERRUPTED, 0)
-    }
-
-    /// Has the thread, which is in its own code, go on in the kernel's with `address` and `code`. `asks`
-    /// is added to what it is to leave for before its own code goes on ([`Slot::asked`]).
-    fn enters_by_host(&mut self, address: u64, code: u64, asks: u64) -> Result<bool, Error> {
-        let Some(slot) = self.slot else {
+        let (Some(slot), true) = (self.slot, self.enters) else {
             return Ok(false);
         };
         // The first instructions of ring 0 put the stack pointer there themselves.
@@ -869,14 +949,11 @@ impl Thread<'_> {
         unsafe {
             (&raw mut (*slot).ip).write_volatile(ip);
             (&raw mut (*slot).flags).write_volatile(flags);
-            (&raw mut (*slot).address).write_volatile(address);
-            (&raw mut (*slot).code).write_volatile(code);
-            // A stop may be owed from work that the kernel's process took over, and stays owed.
-            let asked = &raw mut (*slot).asked;
-            asked.write_volatile(asked.read_volatile() | asks);
+            (&raw mut (*slot).address).write_volatile(0);
+            (&raw mut (*slot).code).write_volatile(door::INTERRUPTED);
         }
         self.set(&[
-            (Reg::Rip, Value::Word(Doorway::get().touch)),
+            (Reg::Rip, Value::Word(Doorway::get().interrupt)),
             (Reg::Rflags, Value::Word(door::FLAGS_FIXED)),
             (Reg::Cs, Value::Segment(x86_64::RING0_CODE)),
             (Reg::Ss, Value::Segment(x86_64::RING0_DATA)),
@@ -947,7 +1024,7 @@ impl Thread<'_> {
         }
         self.in_target = false;
         self.stands.set(None);
-        if let Some(slot) = self.slot {
+        if let (Some(slot), true) = (self.slot, self.enters) {
             return self.run_inside(slot);
         }
         let left = self.run_code()?;
@@ -1053,25 +1130,127 @@ impl Thread<'_> {
     /// processors do not say which the code used. So the instruction runs again with no entry
     /// that leads to the page, for which every processor says the address.
     fn run_code(&mut self) -> Result<Left, Error> {
-        let mut hid = false;
+        // Whether there are hidden entries, and what the slot said of touches before.
+        let mut hid = None;
+        // It goes on from there, unless something changed its registers.
+        self.parked.set(None);
         let left = loop {
-            match self.host.run() {
-                Ok(Left::Memory { at, .. })
+            let left = match self.host.run() {
+                Ok(left) => self.at_fault(left),
+                Err(error) => Err(error),
+            };
+            match left {
+                Err(error) => break Err(error),
+                Ok(None) => {}
+                Ok(Some(Left::Memory { at, .. }))
                     if at >= x86_64::TABLES_END && !self.compartment.is_kernels(at) =>
                 {
                     let mut ways = self.compartment.ways();
                     let hidden = ways.tables.hide(at);
                     ways.hidden.extend(hidden);
-                    hid = true;
+                    // This one is for the host.
+                    hid.get_or_insert(self.replace_hears(0));
                     self.compartment.host.forget_ways(&|| ())?;
                 }
-                left => break left,
+                Ok(Some(left)) => break Ok(left),
             }
         };
-        if hid {
+        if let Some(heard) = hid {
+            self.replace_hears(heard);
             self.compartment.ways().show();
         }
         left
+    }
+
+    /// Has the slot say `hears` ([`Slot::hears`]), and returns what it said.
+    fn replace_hears(&self, hears: u32) -> u32 {
+        let Some(slot) = self.slot else {
+            return 0;
+        };
+        // SAFETY: the slot is there as long as the compartment, and the thread's code does not run.
+        unsafe {
+            let there = &raw mut (*slot).hears;
+            let was = there.read_volatile();
+            there.write_volatile(hears);
+            was
+        }
+    }
+
+    /// What `left` is where the compartment has a handler for page faults: one that it leaves to the host
+    /// is as if it had left the compartment itself. `None` for a stop on the way there, which the slot
+    /// says from then on: the thread is to go on.
+    pub(crate) fn at_fault(&mut self, left: Left) -> Result<Option<Left>, Error> {
+        let Some(slot) = self.slot else {
+            return Ok(Some(left));
+        };
+        let way = Doorway::get();
+        // SAFETY: the slot is there as long as the compartment, and the thread's code does not run.
+        let asked = unsafe { &raw mut (*slot).asked };
+        Ok(match left {
+            // The next run may be on another processor, which does not know the address. So the fault is
+            // taken back, and comes again as the instruction does.
+            Left::Stopped { at, .. } if (way.fault..way.heard).contains(&at) => {
+                // SAFETY: as above.
+                let held = unsafe { slot.read_volatile() };
+                self.park(slot, held.cs & 3 == 0);
+                let rax = [(Reg::Rax, Value::Word(held.address))];
+                self.set(if at == way.seen { &rax } else { &[] })?;
+                Some(Left::Stopped {
+                    at: held.ip,
+                    flags: held.flags,
+                })
+            }
+            Left::Halted { at } if at == way.told || at == way.failed => {
+                let ring0 = at == way.failed;
+                let held = self.park(slot, ring0);
+                // SAFETY: as above.
+                let said = unsafe { asked.read_volatile() };
+                if !ring0 && said & door::ASKED_STOP != 0 {
+                    // SAFETY: as above.
+                    unsafe { asked.write_volatile(said & !door::ASKED_STOP) };
+                    self.stop_owed = true;
+                }
+                Some(Left::Exception {
+                    vector: door::PAGE_FAULT,
+                    at: held.ip,
+                    flags: held.flags,
+                    ring0,
+                    #[cfg(feature = "counts")]
+                    instruction: self.compartment.host.code_at(held.ip).unwrap_or_default(),
+                    #[cfg(not(feature = "counts"))]
+                    instruction: [0; 3],
+                    code: held.code as u32,
+                    address: held.address,
+                })
+            }
+            // Only its own code is left to go on.
+            Left::Stopped { at, .. } if way.is_told(at) => {
+                let held = self.park(slot, false);
+                Some(Left::Stopped {
+                    at: held.ip,
+                    flags: held.flags,
+                })
+            }
+            Left::Stopped { at, .. } if way.is_faulting(at) => {
+                // SAFETY: as above.
+                unsafe { asked.write_volatile(asked.read_volatile() | door::ASKED_STOP) };
+                None
+            }
+            left => Some(left),
+        })
+    }
+
+    /// The thread stands behind a page fault, whose place is in the slot. Returns what that says.
+    fn park(&self, slot: *mut Slot, ring0: bool) -> Slot {
+        // SAFETY: the slot is there as long as the compartment, and the thread's code does not run.
+        let held = unsafe { slot.read_volatile() };
+        self.parked.set(Some(Parked {
+            ring0,
+            ip: held.ip,
+            flags: held.flags,
+            sp: held.sp,
+        }));
+        held
     }
 
     /// How often the code left the compartment since this was asked before, for something that is
@@ -1083,13 +1262,28 @@ impl Thread<'_> {
 
     /// The values of `registers`, in their order.
     pub fn get(&self, registers: &[Reg]) -> Result<Vec<u64>, Error> {
-        self.host.get(registers)
+        let mut values = self.host.get(registers)?;
+        if let Some(parked) = self.parked.get() {
+            for (value, &register) in values.iter_mut().zip(registers) {
+                *value = parked.word(register).unwrap_or(*value);
+            }
+        }
+        Ok(values)
     }
 
     /// Sets each register to its value.
     pub fn set(&self, registers: &[(Reg, Value)]) -> Result<(), Error> {
         self.stands.set(None);
-        self.host.set(registers)
+        let Some(parked) = self.parked.take() else {
+            return self.host.set(registers);
+        };
+        // The processor's own are of the way that the fault took: what is not set here is as it was.
+        let mut all = registers.to_vec();
+        all.extend(
+            (parked.registers().into_iter())
+                .filter(|(register, _)| !registers.iter().any(|(set, _)| set == register)),
+        );
+        self.host.set(&all)
     }
 
     /// What the processor said of the thread's last debug exception ([`Exit::Fault`] with
@@ -1212,7 +1406,7 @@ impl Thread<'_> {
                 .into_iter()
                 .filter(|(register, _)| matches!(register, Reg::Cs | Reg::Ss)),
         );
-        if self.slot.is_some() {
+        if self.enters {
             // It may stand in the kernel's code, in its page tables and with its GS.
             registers.push((Reg::Cr3, Value::Word(x86_64::TOP_TABLE)));
             registers.push((Reg::KernelGsBase, Value::Word(self.slot_address())));

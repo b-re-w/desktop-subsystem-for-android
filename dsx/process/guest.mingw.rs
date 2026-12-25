@@ -1028,6 +1028,7 @@ fn thread(
         let asked = loop {
             next = match next {
                 Next::RunsOn => {
+                    inside.runs(process, thread);
                     let exit = thread.run()?;
                     spent::repeated(&channel, thread, &exit);
                     inside.left(process, &channel, thread, exit)?

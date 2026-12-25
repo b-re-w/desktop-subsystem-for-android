@@ -35,6 +35,7 @@
 #include <asm/hw_breakpoint.h>
 #include <asm/inside.h>
 #include <asm/processor.h>
+#include <asm/queue.h>
 #include <asm/sections.h>
 #include <asm/stack.h>
 #include <asm/syscall.h>
@@ -303,9 +304,10 @@ static void take_interrupts(struct thread_struct *thread)
 }
 
 /*
- * One touch of memory that the program does not have, as `code` says it. A new page is queued for the
- * program's process (mm/queue_x86_64.c), and the host's thread there takes it from the host before the
- * program goes on. All else goes on in the kernel's process, as a call does.
+ * One touch of memory that the program does not have, as `code` says it: the processor brings it here
+ * without the host. A new page is queued for the program's process (mm/queue_x86_64.c), and the host's
+ * thread there takes it from the host before the program goes on. All else goes on in the kernel's
+ * process, as a call does.
  */
 asmlinkage __visible struct hosted_door *hosted_inside_touch(struct pt_regs *at, unsigned long code,
 							     unsigned long address)
@@ -321,6 +323,9 @@ asmlinkage __visible struct hosted_door *hosted_inside_touch(struct pt_regs *at,
 	local_irq_enable();
 	if (read_thread_flags() & WATCHED)
 		hosted_go_outside();
+	/* What another thread queued may be all there is to it. The process has that first. */
+	if (hosted_queue_waits(current->mm))
+		return ends(at);
 	hosted_guest_memory(regs, address, code & FAULT_WRITE ? HOSTED_ACCESS_WRITE :
 					   code & FAULT_FETCH ? HOSTED_ACCESS_EXECUTE :
 								HOSTED_ACCESS_READ);

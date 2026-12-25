@@ -234,6 +234,15 @@ impl<F: Format> Tables<F> {
         way
     }
 
+    /// The page that the entry for `guest` leads to, where there is one.
+    #[cfg(feature = "counts")]
+    #[cfg_attr(target_arch = "aarch64", allow(dead_code))]
+    pub fn leads(&self, guest: u64) -> Option<u64> {
+        let table = self.way(guest)[3]?;
+        let entry = self.entry(table, guest, 12).load(Ordering::Relaxed);
+        (entry != 0).then(|| F::leads_to(entry))
+    }
+
     /// The last table for `guest`, with every table missing on the way there made. `attach` puts
     /// the memory of new tables at their place in the compartment.
     fn last<E>(

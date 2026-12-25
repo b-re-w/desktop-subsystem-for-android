@@ -53,6 +53,8 @@ pub enum Reg {
     /// The base address `swapgs` puts in GS, and takes the other for: the process's own while a
     /// thread is in the kernel's code of its compartment.
     KernelGsBase,
+    /// The address of the state segment (TR), whose length is always the same here ([`crate::door`]).
+    Tr,
     /// Which parts of the extended state the processor keeps: XCR0.
     Xcr0,
     /// The addresses of the four breakpoints the processor watches for.
@@ -186,7 +188,7 @@ const LARGE: u64 = 1 << 7;
 const NO_EXECUTE: u64 = 1 << 63;
 const ADDRESS: u64 = 0x000F_FFFF_FFFF_F000;
 
-const SELECTOR_RING0_CODE: u16 = 0x08;
+pub(crate) const SELECTOR_RING0_CODE: u16 = 0x08;
 /// What `syscall` gives ring 0: its code of 64 bits, and the data segment behind it.
 #[cfg(all(windows, target_arch = "x86_64"))]
 pub(crate) const RING0_CODE: Segment = Segment {
@@ -200,6 +202,17 @@ pub(crate) const RING0_DATA: Segment = Segment {
 };
 pub(crate) const SELECTOR_USER_DATA: u16 = 0x1B;
 pub(crate) const SELECTOR_USER_CODE: u16 = 0x23;
+/// Ring 3's code of 64 bits, and its data.
+pub(crate) const RING3: [Segment; 2] = [
+    Segment {
+        selector: SELECTOR_USER_CODE,
+        attributes: 0xA0FB,
+    },
+    Segment {
+        selector: SELECTOR_USER_DATA,
+        attributes: 0xC0F3,
+    },
+];
 
 const EFER_SCE: u64 = 1;
 const EFER_LME: u64 = 1 << 8;
@@ -288,20 +301,8 @@ pub fn user_start(
         (Reg::Lstar, Value::Word(SYSCALL_ENTRY)),
         // Interrupts, direction, trap and alignment check are off inside the target.
         (Reg::Sfmask, Value::Word(0x4_0700)),
-        (
-            Reg::Cs,
-            Value::Segment(Segment {
-                selector: SELECTOR_USER_CODE,
-                attributes: 0xA0FB,
-            }),
-        ),
-        (
-            Reg::Ss,
-            Value::Segment(Segment {
-                selector: SELECTOR_USER_DATA,
-                attributes: 0xC0F3,
-            }),
-        ),
+        (Reg::Cs, Value::Segment(RING3[0])),
+        (Reg::Ss, Value::Segment(RING3[1])),
         (Reg::Rflags, Value::Word(0x2)),
         (Reg::Rip, Value::Word(entry)),
         (Reg::Rsp, Value::Word(stack)),
