@@ -127,6 +127,14 @@ pub(crate) fn create(
     let store = settings_store(config);
     let folders = folders_of(uid)?;
     let access = rights_of(&folders);
+    let removed = with_rights(Some(&access), || {
+        let leftovers = crate::vm_leftovers::of_user(&files);
+        Ok(dsa_host_core::vm_leftovers::remove(leftovers))
+    });
+    match removed {
+        Ok(notes) => notes.iter().for_each(|note| eprintln!("{user}: {note}")),
+        Err(why) => eprintln!("{user}: what only Android's VM used stays: {why}"),
+    }
     // The kernel runs as the user: only a service that runs as another account names it, and
     // only such a one is known to the kernel as the host's service.
     let by_service = is_root() && uid != 0;

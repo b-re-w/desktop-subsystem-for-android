@@ -810,18 +810,9 @@ fn remove_vm_leftovers(config: &HostConfig, build: &str) {
         if user.disk_in_profile {
             continue;
         }
-        for file in crate::vm_leftovers::leftovers_beside(&user.android_disk) {
-            match std::fs::remove_file(&file) {
-                Ok(()) => eprintln!(
-                    "{build}: removed {}, which only Android's VM used",
-                    file.display()
-                ),
-                Err(why) if why.kind() == std::io::ErrorKind::NotFound => {}
-                Err(why) => eprintln!(
-                    "{build}: {}, which only Android's VM used, stays: {why}",
-                    file.display()
-                ),
-            }
+        let beside = crate::vm_leftovers::leftovers_beside(&user.android_disk);
+        for note in dsa_host_core::vm_leftovers::remove(beside) {
+            eprintln!("{build}: {note}");
         }
     }
 }

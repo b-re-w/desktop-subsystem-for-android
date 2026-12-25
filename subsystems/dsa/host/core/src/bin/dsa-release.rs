@@ -130,7 +130,7 @@ fn image_entry(base: &str, dir: &str) -> Result<String, String> {
         .collect();
     names.push("image.json".into());
     // image.json's signature, which the host checks before every boot, goes with it.
-    let signature = dsa_host_vm::verified_boot::SIGNATURE_FILE;
+    let signature = dsa_host_core::verified_boot::SIGNATURE_FILE;
     if dir.join(signature).exists() {
         names.push(signature.into());
     }
@@ -152,8 +152,8 @@ fn image_entry(base: &str, dir: &str) -> Result<String, String> {
 /// the disk as it is, which hosts that attach raw disks copy out of the VHDX. The release list
 /// signs `image.json` by its hash, so both are signed with it, and the download is unchanged.
 fn direct_mapped(dir: &str) -> Result<String, String> {
-    use dsa_host_vm::direct_mapped_disk;
-    use dsa_host_vm::vhdx::open_disk;
+    use dsa_host_core::direct_mapped_disk;
+    use dsa_host_core::vhdx::open_disk;
     let dir = Path::new(dir);
     let manifest_path = dir.join("image.json");
     let text = std::fs::read_to_string(&manifest_path)
@@ -216,8 +216,8 @@ fn direct_mapped(dir: &str) -> Result<String, String> {
 /// Writes each erofs partition of the image folder `dir`'s system disk, and the copy the host
 /// makes of it, into `out`, so a check can compare the two with erofs-utils.
 fn direct_mapped_partitions(dir: &str, out: &str) -> Result<String, String> {
-    use dsa_host_vm::direct_mapped_disk::disk;
-    use dsa_host_vm::vhdx::open_disk;
+    use dsa_host_core::direct_mapped_disk::disk;
+    use dsa_host_core::vhdx::open_disk;
     let dir = Path::new(dir);
     let out = Path::new(out);
     let manifest: serde_json::Value = serde_json::from_slice(
