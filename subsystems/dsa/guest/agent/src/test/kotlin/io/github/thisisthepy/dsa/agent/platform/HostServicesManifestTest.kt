@@ -92,6 +92,22 @@ class HostServicesManifestTest {
     }
 
     @Test
+    fun fr36_the_agent_may_open_androids_lock_and_give_the_sensor_its_finger() {
+        for (permission in listOf(
+            // The lock itself, and the word that Android has booted, when it is asked for again.
+            "android.permission.ACCESS_KEYGUARD_SECURE_STORAGE",
+            "android.permission.RECEIVE_BOOT_COMPLETED",
+            // The fingerprint service's getSensorPropertiesInternal and hasEnrolledFingerprints,
+            // and its generateChallenge, enroll and revokeChallenge, on Android 16 and 17.
+            "android.permission.USE_BIOMETRIC_INTERNAL",
+            "android.permission.MANAGE_FINGERPRINT",
+        )) {
+            assertTrue(permission, permission in permissions)
+            assertTrue(permission, privileged.contains("\"$permission\""))
+        }
+    }
+
+    @Test
     fun fr36_share_on_pc_takes_every_kind_of_share() {
         val activity = component("activity", "android.intent.action.SEND")
         assertNotNull("the agent has no share target", activity)
