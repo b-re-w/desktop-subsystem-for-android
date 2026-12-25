@@ -286,10 +286,14 @@ asmlinkage __visible void __init hosted_begin(const struct hosted_host *host)
 			     ALIGN(PHYS_PFN(ALIGN(host->memory_size + host->file_room,
 						  1UL << SECTION_SIZE_BITS)) *
 				   sizeof(struct page), PMD_SIZE);
-	/* The compartments share the tables of whole GiB (mm/shown_x86_64.c). */
+	/*
+	 * The compartments share the tables of whole GiB (mm/shown_x86_64.c). What is before and behind
+	 * them there, the records and the host's tables, each has by its own.
+	 */
 	hosted_vmalloc_start = hosted_host->inside ? ALIGN(hosted_vmemmap_end, PUD_SIZE) :
 						     hosted_vmemmap_end;
-	hosted_vmalloc_end = host->vmalloc_end;
+	hosted_vmalloc_end = hosted_host->inside ? ALIGN_DOWN(host->vmalloc_end, PUD_SIZE) :
+						   host->vmalloc_end;
 	hosted_irq_pending = host->pending;
 	hosted_user_start = host->user_start;
 	hosted_user_end = host->user_end;

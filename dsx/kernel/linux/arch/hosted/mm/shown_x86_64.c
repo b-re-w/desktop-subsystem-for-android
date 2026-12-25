@@ -22,7 +22,6 @@
 #include <linux/cache.h>
 #include <linux/gfp.h>
 #include <linux/init.h>
-#include <linux/math.h>
 #include <linux/memblock.h>
 #include <linux/mm.h>
 #include <linux/sched.h>
@@ -54,7 +53,7 @@ static atomic_long_t forgotten = ATOMIC_LONG_INIT(0);
 
 int __init hosted_shown_start(void)
 {
-	unsigned long count = DIV_ROUND_UP(VMALLOC_END - VMALLOC_START, PUD_SIZE);
+	unsigned long count = (VMALLOC_END - VMALLOC_START) >> PUD_SHIFT;
 	unsigned long *tables;
 
 	if (!hosted_host->inside)

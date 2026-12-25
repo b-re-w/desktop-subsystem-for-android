@@ -4117,10 +4117,10 @@ fn run_from(
         #[cfg(target_os = "linux")]
         Some(folder) => Pool::for_kernel_in(len, room, block, folder).and_then(beside),
         #[cfg(windows)]
-        // What the kernel maps begins at a whole GiB of addresses there, which its tables for the
-        // compartments need: up to one more, of addresses alone.
+        // What the kernel maps begins and ends at a whole GiB of addresses there, which its tables for the
+        // compartments need: up to two more, of addresses alone.
         _ if options.inside => {
-            Pool::for_kernel_with_window(len, room, map_range + (1 << 30), block)
+            Pool::for_kernel_with_window(len, room, map_range + (2 << 30), block)
         }
         _ => Pool::for_kernel(len, room, block).and_then(beside),
     };
