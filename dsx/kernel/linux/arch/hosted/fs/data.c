@@ -2544,7 +2544,9 @@ static void data_vma_close(struct vm_area_struct *vma)
  */
 static bool data_brought_later(struct folio *folio, const struct vm_area_struct *vma)
 {
-	return current->thread.mapped && vma->vm_mm == current->mm && !data_is_code(vma) &&
+	const struct hosted_mapped *mapped = current->thread.mapped;
+
+	return mapped && mapped->around && vma->vm_mm == current->mm && !data_is_code(vma) &&
 	       !hosted_page_lost(folio_address(folio));
 }
 

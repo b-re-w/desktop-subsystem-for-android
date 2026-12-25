@@ -1,0 +1,330 @@
+// SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
+/*
+ * A program's system calls in its own compartment, its writes to pages it does not have, and its
+ * processor's interrupts while it runs: the kernel's code runs for them there, on the task's own kernel
+ * stack, while the processor that runs the task waits in the host.
+ *
+ * What a call needs that is not in the compartment, the host's calls, a page that is not there or
+ * another task, it goes on for in the kernel's process: at the same instruction, on the same stack
+ * and with the same registers, up to the call's end. So nothing here is written twice. The code that
+ * touches what is not there leaves by that alone, and hosted_go_outside() is such a touch on purpose.
+ *
+ * All that a thread leaves behind is in the kernel's memory: its registers in its struct hosted_door,
+ * and everything else on its stack.
+ */
+
+#include <linux/bug.h>
+#include <linux/cache.h>
+#include <linux/compiler.h>
+#include <linux/init.h>
+#include <linux/irqflags.h>
+#include <linux/kallsyms.h>
+#include <linux/kernel.h>
+#include <linux/printk.h>
+#include <linux/sched.h>
+#include <linux/string.h>
+#include <linux/thread_info.h>
+#include <linux/unaligned.h>
+#include <linux/vmalloc.h>
+
+#include <asm/door.h>
+#include <asm/host.h>
+#include <asm/hw_breakpoint.h>
+#include <asm/inside.h>
+#include <asm/processor.h>
+#include <asm/sections.h>
+#include <asm/stack.h>
+#include <asm/syscall.h>
+#include <asm/unistd.h>
+
+/* The host's table is in its own memory, which no compartment has. The kernel reads a copy. */
+static struct hosted_host table __ro_after_init;
+/* The host's own, which only the kernel's process can read. */
+static const unsigned long *outside __ro_after_init;
+
+/* inside_x86_64.S */
+asmlinkage void hosted_inside(struct pt_regs *regs, unsigned long code, unsigned long address);
+extern const char hosted_inside_tail[], hosted_inside_tail_end[];
+asmlinkage void hosted_take_over(struct pt_regs *record, struct hosted_door *door,
+				 unsigned long irqs_on);
+
+/* The addresses of a program begin here in the kernel's tables of a compartment. */
+#define WINDOW	0xffff800000000000UL
+
+/* CPUID 7, EBX: the processor refuses ring 0 a program's page (SMAP). */
+#define FEATURES	7
+#define FEATURE_SMAP	(1u << 20)
+
+void __init hosted_inside_begins(const struct hosted_host *host)
+{
+	unsigned int a = FEATURES, b, c = 0, d;
+
+	if (!host->inside)
+		return;
+	table = *host;
+	/*
+	 * The host may keep the holder of a lock from running once that is a program's thread, and whoever
+	 * waits for the lock would spin until it runs again. No thread enters then, and each call leaves its
+	 * compartment.
+	 */
+	if (IS_ENABLED(CONFIG_SMP) && !IS_ENABLED(CONFIG_HOSTED_LOCK_WAIT)) {
+		static const char spins[] =
+			"hosted: this kernel's locks spin, so its code stays out of the compartments (CONFIG_HOSTED_LOCK_WAIT)\n";
+
+		host->print(spins, sizeof(spins) - 1);
+		table.inside = 0;
+		hosted_host = &table;
+		return;
+	}
+	outside = (const unsigned long *)host;
+	hosted_host = &table;
+	asm("cpuid" : "+a" (a), "=b" (b), "+c" (c), "=d" (d));
+	hosted_inside_smap = b & FEATURE_SMAP;
+	hosted_inside_window = WINDOW;
+}
+
+void hosted_go_outside(void)
+{
+	/* Back in the kernel's process the same instruction reads it. */
+	if (hosted_is_inside())
+		(void)READ_ONCE(*outside);
+	/* Whoever took the call over changed what is said of the thread. */
+	barrier();
+}
+
+static unsigned long door_stack(void)
+{
+	return (unsigned long)hosted_stack_end() - HOSTED_DOOR_STACK;
+}
+
+void hosted_door_open(void)
+{
+	struct thread_struct *thread = &current->thread;
+
+	if (!hosted_host->inside)
+		return;
+	/* The registers that hosted_take_over() keeps go below this, above the thread's. */
+	if (WARN_ON_ONCE(hosted_stack_pointer < door_stack() + 512))
+		return;
+	memset(&thread->door, 0, sizeof(thread->door));
+	/* A thread whose host has no way in leaves its compartment for each call. */
+	hosted_host->guest_inside(thread->guest, door_stack(), (unsigned long)&thread->door,
+				  (unsigned long)hosted_inside);
+}
+
+/*
+ * The calls that leave the compartment first, since each does most of its work outside of it: it
+ * changes the program's memory or its threads, waits for a time or for another process, or makes code.
+ */
+static bool begins_outside(long number)
+{
+	switch (number) {
+	case __NR_mmap:
+	case __NR_munmap:
+	case __NR_mremap:
+	case __NR_mprotect:
+	case __NR_pkey_mprotect:
+	case __NR_brk:
+	case __NR_madvise:
+	case __NR_process_madvise:
+	case __NR_mlock:
+	case __NR_mlock2:
+	case __NR_munlock:
+	case __NR_mlockall:
+	case __NR_munlockall:
+	case __NR_shmat:
+	case __NR_shmdt:
+	case __NR_membarrier:
+	case __NR_clone:
+	case __NR_clone3:
+	case __NR_fork:
+	case __NR_vfork:
+	case __NR_execve:
+	case __NR_execveat:
+	case __NR_exit:
+	case __NR_exit_group:
+	case __NR_unshare:
+	case __NR_rt_sigreturn:
+	case __NR_rt_sigsuspend:
+	case __NR_rt_sigtimedwait:
+	case __NR_pause:
+	case __NR_nanosleep:
+	case __NR_clock_nanosleep:
+	case __NR_sched_yield:
+	case __NR_wait4:
+	case __NR_waitid:
+	case __NR_ptrace:
+	case __NR_process_vm_readv:
+	case __NR_process_vm_writev:
+	case __NR_mount:
+	case __NR_umount2:
+	case __NR_pivot_root:
+	case __NR_reboot:
+	case __NR_bpf:
+	case __NR_seccomp:
+	case __NR_sync:
+	case __NR_syncfs:
+	case __NR_fsync:
+	case __NR_fdatasync:
+		return true;
+	}
+	return false;
+}
+
+/* What the way back to the program does in the kernel's process alone (hosted_guest). */
+#define WORK	(_TIF_NEED_RESCHED | _TIF_UPROBE | _TIF_SIGPENDING | _TIF_NOTIFY_SIGNAL | \
+		 _TIF_NOTIFY_RESUME)
+/* A thread that somebody watches: more of its registers are asked for. */
+#define WATCHED	(_TIF_SYSCALL_TRACE | _TIF_SINGLESTEP)
+
+/*
+ * The end of what the thread came for, whose registers go to `at`, on the thread's stack. It goes on in
+ * its program with what is there, unless the kernel's process took the work over: `taken` is set in what
+ * this returns then, and hosted_guest() has the thread go on.
+ */
+static struct hosted_door *ends(struct pt_regs *at)
+{
+	struct thread_struct *thread = &current->thread;
+
+	local_irq_disable();
+	if ((read_thread_flags() & WORK) || thread->changed || READ_ONCE(thread->home_left) ||
+	    hosted_debug_owed(current))
+		hosted_go_outside();
+	else
+		thread->in_syscall = false;
+	*at = thread->regs;
+	return &thread->door;
+}
+
+/* One call. */
+asmlinkage __visible struct hosted_door *hosted_inside_work(struct pt_regs *at)
+{
+	struct pt_regs *regs = &current->thread.regs;
+
+	*regs = *at;
+	local_irq_enable();
+	if (begins_outside(regs->orig_ax) || (read_thread_flags() & WATCHED))
+		hosted_go_outside();
+	hosted_guest_syscall(regs);
+	return ends(at);
+}
+
+/* The bits of the processor's error code of a page fault. */
+#define FAULT_WRITE	(1UL << 1)
+#define FAULT_FETCH	(1UL << 4)
+
+/*
+ * The interrupts of the processor that wait, for which the host stopped the thread in its program. They
+ * come as this turns them on, and find that the program ran (hosted_irq_deliver_pending). Another task
+ * that is to run, a signal and a call of the host's go on in the kernel's process, as in a call.
+ */
+static void take_interrupts(struct thread_struct *thread)
+{
+	thread->broken_off = true;
+	local_irq_enable();
+	thread->broken_off = false;
+}
+
+/*
+ * One touch of memory that the program does not have, as `code` says it. A new page is queued for the
+ * program's process (mm/queue_x86_64.c), and the host's thread there takes it from the host before the
+ * program goes on. All else goes on in the kernel's process, as a call does.
+ */
+asmlinkage __visible struct hosted_door *hosted_inside_touch(struct pt_regs *at, unsigned long code,
+							     unsigned long address)
+{
+	struct pt_regs *regs = &current->thread.regs;
+
+	*regs = *at;
+	if (code == HOSTED_INSIDE_INTERRUPT) {
+		take_interrupts(&current->thread);
+		return ends(at);
+	}
+	local_irq_enable();
+	if (read_thread_flags() & WATCHED)
+		hosted_go_outside();
+	hosted_guest_memory(regs, address, code & FAULT_WRITE ? HOSTED_ACCESS_WRITE :
+					   code & FAULT_FETCH ? HOSTED_ACCESS_EXECUTE :
+								HOSTED_ACCESS_READ);
+	return ends(at);
+}
+
+/* Whether `ip` is one of the host's calls: a call into the host is left at its first instruction. */
+static bool host_call(unsigned long ip)
+{
+	const unsigned long *word = (const unsigned long *)&table;
+	const unsigned long *end = word + sizeof(table) / sizeof(*word);
+
+	for (; word < end; word++)
+		if (*word == ip)
+			return true;
+	return false;
+}
+
+/*
+ * Whether `ip` is the kernel's code: its own, or what was made of a program of BPF's. The kernel does
+ * not know the latter by its address when it was a classic one, as the filters of system calls are, so
+ * its memory says it, which is the only kind that is made to be run.
+ */
+static bool is_code(unsigned long ip)
+{
+	const struct vm_struct *area;
+
+	if (core_kernel_text(ip) || kernel_text_address(ip))
+		return true;
+	area = is_vmalloc_addr((void *)ip) ? find_vm_area((void *)ip) : NULL;
+	return area && (area->flags & VM_FLUSH_RESET_PERMS);
+}
+
+/* The flags the kernel's code computes with, and the one that is always set. */
+#define FLAGS_KEPT	0xcd5UL
+#define FLAGS_FIXED	0x202UL
+
+bool hosted_went_outside(unsigned long irqs_on)
+{
+	struct thread_struct *thread = &current->thread;
+	struct hosted_door *door = &thread->door;
+	const unsigned long *words = door->words;
+	unsigned long ip = READ_ONCE(words[HOSTED_DOOR_IP]);
+	unsigned long sp = READ_ONCE(words[HOSTED_DOOR_SP]);
+	unsigned long flags = READ_ONCE(words[HOSTED_DOOR_FLAGS]);
+	unsigned long mended = hosted_user_fixup(ip);
+	unsigned long bottom = (unsigned long)hosted_stack_end() - THREAD_SIZE;
+	struct pt_regs *record;
+
+	if (mended)
+		ip = mended;
+	/* It stands on this stack, with room for its registers below, and in the kernel's code. */
+	if (sp > door_stack() || sp < bottom + 1024 ||
+	    (!host_call(ip) && !is_code(ip))) {
+		pr_err("hosted: %s[%d] left the kernel at %lx, with its stack at %lx\n",
+		       current->comm, task_pid_nr(current), ip, sp);
+		return false;
+	}
+	/* The rest of the program's registers were in thread->regs as the call began. */
+	thread->fsbase = words[HOSTED_DOOR_FSBASE];
+	thread->gsbase = words[HOSTED_DOOR_GSBASE];
+	thread->whole = true;
+	thread->changed = true;
+	/* The call was at its end, and only its way back is left. */
+	if (ip >= (unsigned long)hosted_inside_tail && ip < (unsigned long)hosted_inside_tail_end)
+		goto done;
+
+	/* As the host leaves the registers of code that an interrupt broke off (interrupt_x86_64.S). */
+	put_unaligned(ip, (unsigned long *)(sp - 8));
+	put_unaligned((flags & FLAGS_KEPT) | FLAGS_FIXED, (unsigned long *)(sp - 16));
+	record = (struct pt_regs *)ALIGN_DOWN(sp - 16 - sizeof(*record), 16);
+	*record = (struct pt_regs) {
+		.ax = words[0], .cx = words[1], .dx = words[2], .bx = words[3],
+		.sp = sp, .bp = words[5], .si = words[6], .di = words[7],
+		.r8 = words[8], .r9 = words[9], .r10 = words[10], .r11 = words[11],
+		.r12 = words[12], .r13 = words[13], .r14 = words[14], .r15 = words[15],
+		.orig_ax = -1, .ip = ip, .flags = flags,
+	};
+	WRITE_ONCE(door->taken, 1);
+	hosted_take_over(record, door, irqs_on);
+	WRITE_ONCE(door->taken, 0);
+done:
+	WRITE_ONCE(door->state, HOSTED_DOOR_USER);
+	return true;
+}

@@ -4,7 +4,7 @@
 //! reads no clock for it and says nothing.
 
 use dsx_memory::{Access, Attach, Memory, Step};
-use dsx_syscall::{Channel, Compartment, Request, Thread};
+use dsx_syscall::{Channel, Compartment, Exit, Request, Thread};
 use std::cell::{Cell, RefCell};
 use std::io::Write;
 use std::time::{Duration, Instant};
@@ -60,7 +60,7 @@ pub struct Applying {
 
 /// The compartment's calls that are counted, and the kinds of [`Step`] after them.
 const CALLS: usize = 4;
-const STEPS: usize = 7;
+const STEPS: usize = 8;
 
 impl Applying {
     /// A pass asked for the lock at `asked`, had it at `from`, and applied `changes` changes
@@ -100,6 +100,8 @@ impl Applying {
             took,
             calls: one,
             slow: to.slow.into_inner(),
+            #[cfg(feature = "settle-dump")]
+            settling: to.to.settling(),
             slow_views: to.slow_views.into_inner(),
             ..Passed::default()
         }
@@ -116,6 +118,8 @@ pub struct Passed {
     took: Duration,
     calls: [Count; CALLS + STEPS],
     slow: Count,
+    #[cfg(feature = "settle-dump")]
+    settling: dsx_syscall::Settling,
     /// The slow ones that made a view or let go of one.
     slow_views: SlowViews,
     named: u64,
@@ -165,6 +169,12 @@ impl Passed {
                 _channel.did(Work::LockedLongly, ns(self.locked));
             }
             for (work, more) in [
+                (Work::Same, self.calls[CALLS + SAME].0),
+                (Work::Filled, self.settling.filled),
+                (Work::Filling, self.settling.filling),
+                (Work::Forgot, self.settling.forgot),
+                (Work::Forgetting, self.settling.forgetting),
+                (Work::Canceled, self.settling.canceled),
                 (Work::Owned, self.own.times),
                 (Work::OwnedNext, self.own.next),
                 (Work::OwnedNear, self.own.near),
@@ -206,6 +216,59 @@ pub fn ran(_channel: &Channel, _thread: &Thread<'_>, _from: Option<Instant>) {
         _channel.did(Work::LeftForHost, _thread.left_for_host());
     }
 }
+
+/// Which way a touch of memory went that the process does not have.
+// None goes to the kernel's code on a processor for which that is not written.
+#[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
+pub enum Touch {
+    /// The kernel's code in the compartment hears of it.
+    Heard,
+    /// It is done with it there.
+    There,
+    /// What was queued for the process already may be all there is to it.
+    Given,
+    /// It is none: the thread was stopped, and the kernel's code in the compartment hears of that.
+    Stopped,
+}
+
+/// Counts for the thread of `channel` what comes of a touch, in a build that counts.
+#[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
+pub fn touched(_channel: &Channel, _way: Touch) {
+    #[cfg(feature = "settle-dump")]
+    {
+        use dsx_syscall::channel::counts::Work;
+        let work = match _way {
+            Touch::Heard => Work::Touched,
+            Touch::There => Work::TouchedThere,
+            Touch::Given => Work::TouchedGiven,
+            Touch::Stopped => Work::StoppedThere,
+        };
+        _channel.did(work, 1);
+    }
+}
+
+/// Counts for the thread of `channel` which instruction touched memory, where `exit` says that one
+/// did and it is one that repeats, in a build that counts.
+pub fn repeated(_channel: &Channel, _thread: &Thread<'_>, _exit: &Exit) {
+    #[cfg(all(feature = "settle-dump", target_arch = "x86_64"))]
+    {
+        use dsx_syscall::channel::counts::Work;
+        if !matches!(_exit, Exit::Memory { write: true, .. }) {
+            return;
+        }
+        if let Ok(Some((copies, left))) = _thread.left_to_repeat() {
+            let (work, bytes) = match copies {
+                false => (Work::Filler, Work::FillerLeft),
+                true => (Work::Copier, Work::CopierLeft),
+            };
+            _channel.did(work, 1);
+            _channel.did(bytes, left);
+        }
+    }
+}
+
+/// Where [`Step::Same`] is among the steps.
+const SAME: usize = 7;
 
 /// How often a thread was given pages of the process's own, and where they came to be beside those
 /// it was given before: whether one answer for several pages would have been for pages it uses.
@@ -286,6 +349,7 @@ const NAMES: [&str; CALLS + STEPS] = [
     "dropping pages",
     "making a view",
     "letting go of a view",
+    "nothing new",
 ];
 /// The first of the two that are of views.
 const VIEWS: usize = 9;
@@ -370,6 +434,10 @@ impl Attach for Timed<'_> {
         self.count(2, || Attach::settle(self.to))
     }
 
+    fn settle_after(&self, asked: &dyn Fn()) -> Result<(), Self::Error> {
+        self.count(2, || Attach::settle_after(self.to, asked))
+    }
+
     fn release(&self, memory: Memory) -> Result<(), Self::Error> {
         self.count(3, || Attach::release(self.to, memory))
     }
@@ -383,6 +451,7 @@ impl Attach for Timed<'_> {
             Step::Drop => 4,
             Step::View => 5,
             Step::Unview => 6,
+            Step::Same => SAME,
         };
         self.count(CALLS + which, work)
     }

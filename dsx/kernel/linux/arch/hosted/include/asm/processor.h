@@ -41,6 +41,9 @@ extern unsigned long hosted_user_end;
 
 #ifndef __ASSEMBLY__
 
+#include <asm/door.h>
+#include <asm/touched.h>
+
 struct page;
 struct task_struct;
 struct perf_event;
@@ -51,16 +54,24 @@ struct perf_event;
 /* From where to where a task mapped pages, and nothing while `start` is not before `end`. */
 struct hosted_mapped {
 	unsigned long start, end;
+	/* It reads a page of a file, and may enter those around it as well. */
+	bool around;
 };
+
+/* As many bytes as new pages of a run lie side by side, and one call of the host's copies. */
+#define HOSTED_RUN_BYTES	(64UL << 10)
 
 /*
  * Pages in a row that the kernel brings to a process in one go, as it is about to write all of them
- * (mm/uaccess.c). The host is told of them once, after the last.
+ * (mm/uaccess.c) or as the process asked for all of them (mm/ranges.c). The host is told of them once,
+ * after the last.
  */
 struct hosted_run {
 	/* What the host was not told of yet. */
 	struct hosted_mapped mapped;
-	/* How many pages the run has from the one that is being brought on. */
+	/* Where the run's pages are. The host is told at once of any other that the task enters. */
+	unsigned long from, to;
+	/* How many new pages the run may still want, the one that is being brought among them. */
 	unsigned long wanted;
 	/* New pages that lie side by side, for the next ones of the run, and how many are left of them. */
 	struct page *pages;
@@ -97,8 +108,8 @@ struct thread_struct {
 	 */
 	bool leaves_large;
 	/*
-	 * The task handles a fault that may map several pages of a file, and the host is told of all
-	 * of them after the last (hosted_space_mapped()). NULL while it does not.
+	 * The task handles a fault, and the host is told of what it enters in the tables once their
+	 * lock is free, of all of it together (hosted_space_mapped()). NULL while it does not.
 	 */
 	struct hosted_mapped *mapped;
 	/* The run of pages that the task is bringing, NULL while it brings none. */
@@ -111,8 +122,16 @@ struct thread_struct {
 	bool touched_told;
 	/* What the task handles a fault in, its own process's or another's, NULL when it handles none. */
 	struct vm_area_struct *faulted;
+	/* The thread's way into the kernel's code in its compartment (kernel/door_x86_64.c). */
+	struct hosted_door door;
 	/* The thread left for a system call and has not run on since. */
 	bool in_syscall;
+	/*
+	 * The thread may have left what its call reads first with the call (mm/uaccess.c), and how often
+	 * the task had been switched away from when the call began.
+	 */
+	bool inputs;
+	unsigned long inputs_since;
 	/* The task mounts an ext4 from a device that nobody can write (fs/queue.c). */
 	bool fills_read_only;
 	/* An interrupt broke the thread's own code off, and is being handled. */
@@ -186,11 +205,19 @@ struct thread_struct {
 	unsigned long absence;
 	u64 counted[2];
 	u64 looked;
+#ifdef CONFIG_HOSTED_TOUCHED
+	/* What the task touches of the kernel's memory in its visit (mm/touched.c). */
+	struct hosted_touched_visit touches;
+#endif
 	/*
 	 * How often the task had been switched away from when the host was given what is unused of its
 	 * kernel stack (mm/stacks.c).
 	 */
 	unsigned long stack_given;
+#ifdef CONFIG_HOSTED_TEST_SPENT
+	/* Whose time the kernel's calls of the host are counted as (kernel/spent.c), 0 for nobody's. */
+	unsigned int asks;
+#endif
 };
 
 /* What `away` is: also when the thread's time is waited for as it runs. */
@@ -221,6 +248,8 @@ void hosted_guest(void) __attribute__((noreturn));
 struct hosted_left;
 /* Whether a system call reads registers the host does not hand over with it. */
 bool hosted_syscall_needs_registers(long number);
+/* The thread may have left what the call in `regs` reads first with it (mm/uaccess.c). */
+void hosted_inputs_begin(struct pt_regs *regs);
 /* The thread left for a system call, whose number and arguments the host wrote. */
 void hosted_syscall_enter(struct pt_regs *regs);
 /* Writes to `regs` that the system call is made again, or restart_syscall in its place. */

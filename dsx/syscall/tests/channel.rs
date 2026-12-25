@@ -606,6 +606,12 @@ fn nfr4_a_thread_counts_where_the_time_of_its_requests_went() {
     assert!(sum(calls(Sum::TakerWoken)) >= 1);
     assert_eq!(sum(calls(Sum::Waits)), 1);
     assert!(sum(calls(Sum::Waited)) >= 29_000_000);
+    // Each answer is in one place by its length, and 30 ms are past the last bound but one.
+    assert_eq!(
+        counts.lengths.map(|kind| kind.iter().sum::<u64>()),
+        [2, 1, 0]
+    );
+    assert_eq!(counts.lengths[0][15], 1);
     assert!(sum(calls(Sum::ThreadWoken)) >= 1);
     // The one that waited was not answered soon, and nothing was asked soon after its answer
     // without being counted among those whose taker slept.
