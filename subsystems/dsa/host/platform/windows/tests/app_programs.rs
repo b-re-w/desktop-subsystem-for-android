@@ -115,10 +115,19 @@ fn beside(program: &Path) -> PathBuf {
     program.with_file_name("en-US").join(name)
 }
 
+fn icon(program: &Path) -> Option<Vec<u8>> {
+    let bytes = std::fs::read(beside(program)).unwrap();
+    mui::resource(&bytes, RT_ICON, 1)
+        .unwrap()
+        .map(<[u8]>::to_vec)
+}
+
+/// What the window shows, which is numbered apart from the icons.
 fn picture(program: &Path, id: u16) -> Option<Vec<u8>> {
     let bytes = std::fs::read(beside(program)).unwrap();
-    let kind = if id == 1 { RT_ICON } else { RT_RCDATA };
-    mui::resource(&bytes, kind, id).unwrap().map(<[u8]>::to_vec)
+    mui::resource(&bytes, RT_RCDATA, id)
+        .unwrap()
+        .map(<[u8]>::to_vec)
 }
 
 fn follow(maker: &Maker<'_>, said: &Said) -> Programs {
@@ -165,7 +174,7 @@ fn fr37_each_app_runs_from_a_signed_program_of_its_own_name() {
         assert_eq!(stamp(own).unwrap(), stamp(&of).unwrap());
         assert_eq!(std::fs::read(own).unwrap(), std::fs::read(&of).unwrap());
         assert!(is_current(own, &of));
-        assert_eq!(picture(own, 1), Some(png(256, 1)));
+        assert_eq!(icon(own), Some(png(256, 1)));
     }
     assert_eq!(
         app_of(&programs.window),
@@ -230,7 +239,7 @@ fn fr7_a_renamed_app_has_a_program_of_its_new_name_at_once() {
     let runs = hold(&before.window);
     let after = follow(&maker, &listed("World Clock", 1));
     assert!(after.window.ends_with("World Clock.exe"));
-    assert_eq!(picture(&after.window, 1), Some(png(256, 1)));
+    assert_eq!(icon(&after.window), Some(png(256, 1)));
     // Shortcuts run the earlier window program until they are pointed at the new one.
     assert!(before.window.exists() && has_older(&after.window));
     assert!(!before.process.exists() && !before.group.exists());
@@ -254,8 +263,8 @@ fn fr22_a_new_icon_replaces_what_the_window_drew_and_the_same_one_keeps_it() {
     let maker = Maker::with_access(&dsa, SID, &rules, OPEN.into());
     follow(&maker, &listed("Clock", 1));
     let programs = follow(&maker, &opened("Clock", 2, 3));
-    let shows = |icon, splash, caption| {
-        assert_eq!(picture(&programs.window, 1), Some(icon));
+    let shows = |own, splash, caption| {
+        assert_eq!(icon(&programs.window), Some(own));
         assert_eq!(picture(&programs.window, SPLASH_ICON_ID), Some(splash));
         assert_eq!(picture(&programs.window, CAPTION_ICON_ID), caption);
     };
@@ -299,7 +308,7 @@ fn fr7_every_program_is_of_the_new_release_without_android() {
     ));
     assert!(is_current(&programs.process, &dsa.join("dsa-process.exe")));
     assert!(is_current(&programs.group, &dsa.join("dsa-app.exe")));
-    assert_eq!(picture(&programs.window, 1), Some(png(256, 1)));
+    assert_eq!(icon(&programs.window), Some(png(256, 1)));
     assert_eq!(picture(&programs.window, SPLASH_ICON_ID), Some(png(768, 2)));
     assert_eq!(rules.all().len(), 1, "the user's rules stay");
     drop(runs);
@@ -469,7 +478,7 @@ fn fr7_an_app_of_an_earlier_release_has_its_program_before_android_runs() {
     let maker = Maker::with_access(&dsa, SID, &rules, OPEN.into());
     let programs = follow(&maker, &said);
     assert!(programs.window.ends_with("Clock.exe"));
-    assert_eq!(picture(&programs.window, 1), Some(png(256, 1)));
+    assert_eq!(icon(&programs.window), Some(png(256, 1)));
     assert_eq!(picture(&programs.window, SPLASH_ICON_ID), Some(png(768, 2)));
     assert_eq!(picture(&programs.window, CAPTION_ICON_ID), Some(png(48, 3)));
     // The copy goes, and what is the user's in the folder stays.
