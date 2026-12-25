@@ -127,7 +127,7 @@ static long call(long number, long a, long b, long c, long d)
 enum { READ = 0, WRITE = 1, SIGACTION = 13, NUMBER = 39, FORK = 57, EXIT = 60, WAIT4 = 61,
        PTRACE = 101, USAGE = 98, READ_AT = 17, FUTEX = 202, CLOCK = 228, EXIT_ALL = 231, PIPE = 293,
        READ_OTHER = 310, WRITE_OTHER = 311, OPEN = 257, CLOSE = 3, MAP = 9,
-       PROTECT = 10, UNMAP = 11 };
+       PROTECT = 10, UNMAP = 11, KILL = 62 };
 
 static long call_with(long number, long a, long b, long c, long d, long e, long f)
 {
@@ -1401,6 +1401,61 @@ static void read_while_waiting(long own_number)
 	all_gone(many, MANY);
 }
 
+#if defined(__x86_64__)
+/* The control words a processor starts with, and others that a handler puts in their place. */
+#define X87_CONTROL 0x37f
+#define SSE_CONTROL 0x1f80
+#define X87_OTHER 0x27f
+#define SSE_OTHER 0x9f80
+#define FRAME_STATE 23			/* struct sigcontext's fpstate, in words */
+#define STATE_SSE 24			/* MXCSR in it */
+#define STATE_PARTS 512			/* which parts hold values */
+#define USER_SIGNAL 10
+
+static word x87_shown, sse_shown, parts_shown;
+
+static void on_control(int signal, char *info, char *context)
+{
+	char *state = (char *)((word *)(context + FRAME_AT))[FRAME_STATE];
+
+	x87_shown = *(unsigned short *)state;
+	sse_shown = *(unsigned int *)(state + STATE_SSE);
+	parts_shown = *(word *)(state + STATE_PARTS);
+	*(unsigned short *)state = X87_OTHER;
+	*(unsigned int *)(state + STATE_SSE) = SSE_OTHER;
+}
+
+/*
+ * A program that never used the x87 registers finds the control words of a new processor in the frame
+ * of a signal, not zeros, and goes on with what the handler writes there.
+ */
+static void control_words(void)
+{
+	struct { void (*handler)(int, char *, char *); word flags; void (*restorer)(void);
+		 word held; } action = { on_control, SIGNAL_INFO, handled, 0 };
+	unsigned int sse = SSE_CONTROL;
+	unsigned short x87 = X87_CONTROL;
+
+	must(call(SIGACTION, USER_SIGNAL, (long)&action, 0, sizeof(action.held)),
+	     "a handler failed:");
+	must(call(KILL, call(NUMBER, 0, 0, 0, 0), USER_SIGNAL, 0, 0), "a signal failed:");
+	if (x87_shown != X87_CONTROL || sse_shown != SSE_CONTROL)
+		wrong("a signal's frame shows other control words:", x87_shown, sse_shown);
+	if ((parts_shown & 3) != 3)
+		wrong("a signal's frame says its first parts hold nothing:", parts_shown, 0);
+	__asm__ volatile("fnstcw %0\n\tstmxcsr %1" : "=m" (x87), "=m" (sse));
+	if (x87 != X87_OTHER || sse != SSE_OTHER)
+		wrong("what a handler wrote into its frame did not stay:", x87, sse);
+	x87 = X87_CONTROL;
+	sse = SSE_CONTROL;
+	__asm__ volatile("fldcw %0\n\tldmxcsr %1" : : "m" (x87), "m" (sse));
+}
+#else
+static void control_words(void)
+{
+}
+#endif
+
 void begin(void)
 {
 	struct { void (*handler)(int, char *, char *); word flags; void (*restorer)(void);
@@ -1411,6 +1466,7 @@ void begin(void)
 	word at;
 
 	must(call(SIGACTION, SIGSEGV, (long)&action, 0, sizeof(action.held)), "a handler failed:");
+	control_words();
 	must(call(PIPE, (long)pipes[0], 0, 0, 0), "a pipe failed:");
 	must(call(PIPE, (long)pipes[1], 0, 0, 0), "a pipe failed:");
 	for (at = 0; at < THREADS; at++) {

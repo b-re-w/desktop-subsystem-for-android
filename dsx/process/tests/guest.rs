@@ -844,7 +844,11 @@ fn fr48_the_thread_that_brings_another_program_has_nothing_of_the_first_left() {
         let Some(Request::Extended { len, .. }) = channel.next() else {
             panic!("the thread's extended state was expected");
         };
-        (frame, channel.state_left(len).unwrap())
+        let mut state = channel.state_left(len).unwrap();
+        // Which parts hold values, in the area's header, is not compared: one that holds none has those
+        // it starts with written out, and it may be said of them either way.
+        state[512..520].fill(0);
+        (frame, state)
     };
     started(channel.next());
     let new = has();
