@@ -7,8 +7,6 @@
 //! something at the same time. Windows then need not go through all of this process's handles
 //! either, and a kernel's process has many.
 
-use crate::contain::host::guests::token;
-use crate::limits;
 use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{Error, ErrorKind, Result};
