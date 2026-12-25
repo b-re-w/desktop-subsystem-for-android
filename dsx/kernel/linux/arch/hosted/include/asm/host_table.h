@@ -1143,6 +1143,14 @@ struct hosted_host {
 	 * is not ready. The second word of each that went is 0 then. How many went.
 	 */
 	unsigned long (*pieces_away)(unsigned long *pieces, unsigned long count);
+	/*
+	 * What is in the kernel's `length` bytes from byte `at` is lost, whole pages of its own that no
+	 * address space has: the host uses their memory for something else until the kernel touches them
+	 * again, and they are zeroes then. The kernel goes on using the pages, so a part of 64 KiB stays
+	 * ready (memory_ready), and no guest process is told. It waits for no process and for no lock of
+	 * one, so that the kernel can call it while it holds a spinlock. 0 when the host kept them.
+	 */
+	unsigned long (*memory_empty)(unsigned long at, unsigned long length);
 };
 
 #endif

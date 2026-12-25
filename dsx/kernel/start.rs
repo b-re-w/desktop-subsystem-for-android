@@ -2610,6 +2610,14 @@ fn memory_free(at: u64, len: u64) -> u64 {
 }
 
 kernel_abi! {
+/// 1 when the host has the memory of the kernel's `len` bytes from byte `at`, which the kernel goes on
+/// using. It is called under a spinlock: nothing here waits for a guest process.
+fn memory_empty(at: u64, len: u64) -> u64 {
+    mapped().map_or(0, |mapped| u64::from(mapped.memory.empty(at, len).is_ok()))
+}
+}
+
+kernel_abi! {
 /// Takes the pieces away that hold nothing, each a pair of words: where it is, and which of its pages
 /// are elsewhere. The second word of each that went is 0 then. How many went.
 ///

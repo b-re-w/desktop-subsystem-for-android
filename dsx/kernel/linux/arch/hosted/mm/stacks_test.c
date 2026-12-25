@@ -116,12 +116,13 @@ static int __init stacks_test(void)
 	right = kthread_stop(task) == 1;
 	put_task_struct(task);
 	/* On a host with pages as large as a stack there is nothing to give. */
-	pr_info("hosted_stacks: %s: of %lu words a sleeping thread had written below its stack pointer %lu were there, then %lu (%lu pages given in all, asleep %d, woke whole %d)\n",
+	pr_info("hosted_stacks: %s: of %lu words a sleeping thread had written below its stack pointer %lu were there, then %lu (%lu pages given in all, asleep %d, woke whole %d; the walk took %lu us, the longest call for a thread %lu ns)\n",
 		asleep && right && before * 2 >= words && !after &&
 				(HOSTED_GRANULE_MASK != PAGE_MASK ||
 				 (words && given && again == WRITTEN)) ?
 			"PASSED" : "FAILED",
-		words, before, after, given, asleep, right);
+		words, before, after, given, asleep, right, hosted_stacks_us(),
+		hosted_stacks_longest_ns());
 	return 0;
 }
 late_initcall_sync(stacks_test);

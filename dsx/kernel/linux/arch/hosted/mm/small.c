@@ -246,11 +246,11 @@ void hosted_small_test(void)
 static int small_show(struct seq_file *out, void *unused)
 {
 	/* The host is asked once for each block. */
-	seq_printf(out, "passes %lu\nasked_by_ends %lu\nasked_by_rest %lu\nasked_by_host %lu\nblocks %lu\npages %lu\nlooked_at %lu\nlast_us %lu\nlongest_us %lu\nstack_pages %lu\nclosed %lu\nclose_us %lu\nmade_again %lu\n",
+	seq_printf(out, "passes %lu\nasked_by_ends %lu\nasked_by_rest %lu\nasked_by_host %lu\nblocks %lu\npages %lu\nlooked_at %lu\nlast_us %lu\nlongest_us %lu\nstack_pages %lu\nclosed %lu\nclose_us %lu\nmade_again %lu\nstacks_us %lu\nstack_longest_ns %lu\n",
 		   done.passes, atomic_long_read(&asked_by_ends), atomic_long_read(&asked_by_rest),
 		   atomic_long_read(&asked_by_host), done.blocks, done.pages, done.looked,
 		   done.last_us, done.longest_us, hosted_stacks_given(), done.closed, done.close_us,
-		   hosted_pieces_again());
+		   hosted_pieces_again(), hosted_stacks_us(), hosted_stacks_longest_ns());
 	return 0;
 }
 
