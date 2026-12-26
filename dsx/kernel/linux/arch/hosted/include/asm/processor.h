@@ -263,6 +263,9 @@ struct thread_struct {
 #ifdef CONFIG_HOSTED_TEST_SPENT
 	/* Whose time the kernel's calls of the host are counted as (kernel/spent.c), 0 for nobody's. */
 	unsigned int asks;
+	/* When it began that, and when the one began that the log told of as it lasted (kernel/waits.c). */
+	u64 asks_since;
+	u64 asks_told;
 	/* The task's sleep (kernel/waits.c). */
 	struct hosted_waiting waiting;
 #endif
