@@ -440,8 +440,8 @@ impl GuestSettingsWire for AndroidSettingsWire {
             adb_port: normalise_adb_port(u16::try_from(wire.adb_port).unwrap_or(0)),
             adb_auto_connect: wire.adb_auto_connect,
             arm_translation: wire.arm_translation,
+            cellular: wire.cellular,
             root_elevation: wire.root_elevation,
-            ..AndroidOptions::default()
         }
         .put_guest(&mut guest);
         guest
@@ -464,5 +464,6 @@ impl GuestSettingsWire for AndroidSettingsWire {
         wire.adb_port = android.adb_port.into();
         wire.adb_auto_connect = android.adb_auto_connect;
         wire.arm_translation = android.arm_translation;
+        wire.cellular = android.cellular;
     }
 }
