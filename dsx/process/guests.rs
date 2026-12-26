@@ -6402,6 +6402,7 @@ mod tests {
         shuts: Mutex<Option<Box<dyn Fn() + Send>>>,
         asked: Mutex<u32>,
         /// Whether it is given pieces beside those that are asked for.
+        #[cfg(windows)]
         beside: Mutex<bool>,
         /// Whether it applied its changes when it was asked to.
         applies: Mutex<bool>,
