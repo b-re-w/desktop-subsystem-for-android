@@ -97,8 +97,9 @@ numbers="$src/osfmk/hosted/host_numbers.h"
     echo '/* Taken from dsx/kernel/linux/arch/hosted/include/asm by dsx/kernel/xnu/build.sh. */'
     echo '#ifndef _HOSTED_HOST_NUMBERS_H_'
     echo '#define _HOSTED_HOST_NUMBERS_H_'
-    grep -hE '^#define HOSTED_(IRQ|ACCESS|READY|COUNTER|QUEUE|PAGE|OWNERS)_[A-Z_]+[[:space:]]+[(0-9]' \
-        "$here"/../linux/arch/hosted/include/asm/{host,change_queue,mmu}.h
+    names='IRQ|ACCESS|READY|COUNTER|QUEUE|PAGE|OWNERS|LEFT|RUN|REGISTERS|WAIT|ASKS|DOOR|INSIDE'
+    grep -hE "^#define HOSTED_((${names})_[A-Z_]+|REGISTERS|DEBUG_WORDS|STACK_NOTE)[[:space:]]+[(0-9]" \
+        "$here"/../linux/arch/hosted/include/asm/{host,change_queue,mmu,door,inside,stack,lock_wait,processor_x86_64,vdso/gettimeofday}.h
     echo '#endif'
 } > "$numbers.new"
 if cmp -s "$numbers.new" "$numbers"; then rm "$numbers.new"; else mv "$numbers.new" "$numbers"; fi

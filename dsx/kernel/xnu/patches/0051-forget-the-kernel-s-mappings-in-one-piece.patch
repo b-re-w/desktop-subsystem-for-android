@@ -1,0 +1,37 @@
+Forget the kernel's mappings in one piece
+Code that leaves the compartment between the look at the ring and the write to CR3 goes on behind it.
+
+diff --git a/osfmk/x86_64/pmap_pcid.c b/osfmk/x86_64/pmap_pcid.c
+index 70a719558956..b449de60e2f2 100644
+--- a/osfmk/x86_64/pmap_pcid.c
++++ b/osfmk/x86_64/pmap_pcid.c
+@@ -33,6 +33,9 @@
+ #include <vm/vm_map.h>
+ #include <i386/pmap_internal.h>
+ #include <i386/pmap_pcid.h>
++#if CONFIG_HOSTED
++#include <hosted/hosted_door.h>
++#endif
+ 
+ /*
+  * PCID (Process context identifier) aka tagged TLB support.
+@@ -416,17 +419,9 @@ pmap_tlbi_range(uint64_t startv, uint64_t endv, bool global, uint16_t pcid)
+ #if CONFIG_HOSTED
+ 	/*
+ 	 * No processor walks the kernel's tables in the host process: pmap_flush_tlbs() has the host
+-	 * show what they say. One in a program's compartment does, in ring 0, and forgets them all with
+-	 * the top table's address, as no entry of the kernel's is global.
++	 * show what they say. One in a program's compartment does, and forgets them all.
+ 	 */
+-	unsigned int ring;
+-
+-	__asm__ volatile ("movl %%cs, %0" : "=r" (ring));
+-	if ((ring & 3) == 0) {
+-		uintptr_t top;
+-
+-		__asm__ volatile ("movq %%cr3, %0; movq %0, %%cr3" : "=r" (top) : : "memory");
+-	}
++	hosted_tables_forget();
+ 	return;
+ #endif
+ 

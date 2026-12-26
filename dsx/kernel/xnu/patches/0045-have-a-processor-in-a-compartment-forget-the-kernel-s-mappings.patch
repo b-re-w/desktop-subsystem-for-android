@@ -1,0 +1,178 @@
+Have a processor in a compartment forget the kernel's mappings
+The host shows its own process what the tables say, for all processors at
+once. One that runs the kernel's code in a program's compartment walks the
+tables and remembers what it read. It is told, as another processor is on
+a real machine, and only while it is there: it begins there with nothing
+remembered.
+
+diff --git a/osfmk/i386/cpu_data.h b/osfmk/i386/cpu_data.h
+index c777cd3b471d..8cb45ef4c9b4 100644
+--- a/osfmk/i386/cpu_data.h
++++ b/osfmk/i386/cpu_data.h
+@@ -337,6 +337,12 @@ typedef struct cpu_data {
+ #if CONFIG_HOSTED
+ 	/* The word the host sets a bit in for each interrupt. */
+ 	unsigned long           *cpu_hosted_pending;
++	/*
++	 * Not 0 while the processor runs the kernel's code in the compartment of a program, where it
++	 * walks the kernel's page tables. Written before it can have read any of them there, and
++	 * cleared when it has left.
++	 */
++	volatile uint32_t       cpu_hosted_inside;
+ #endif
+ } cpu_data_t;
+ 
+diff --git a/osfmk/x86_64/pmap.c b/osfmk/x86_64/pmap.c
+index 0a3d3f90585f..ca166c2d6495 100644
+--- a/osfmk/x86_64/pmap.c
++++ b/osfmk/x86_64/pmap.c
+@@ -2884,29 +2884,95 @@ pmap_flush_context_init(pmap_flush_context *pfc)
+ 
+ #if CONFIG_HOSTED
+ /*
+- * What the host shows of the kernel's addresses is what these flush: it is made what the tables
+- * say at once, for all processors, which are threads of one host process. So nothing is left to
+- * do later or on another processor.
++ * What the host shows of the kernel's addresses is made what the tables say at once, for all
++ * processors, which are threads of one host process. A processor that runs the kernel's code in a
++ * program's compartment walks the tables, and is told to forget what it read. One that is not
++ * there now needs no word: it begins there with a new top table, and so with nothing remembered.
+  */
+-void
+-pmap_flush(__unused pmap_flush_context *pfc)
++static cpumask_t
++hosted_inside(void)
+ {
++	cpumask_t cpus = 0;
++
++	/* What was written to the tables is there before the first of the words is read. */
++	mfence();
++	for (unsigned int cpu = 0; cpu < real_ncpus; cpu++) {
++		if (cpu_is_running(cpu) && cpu_datap(cpu)->cpu_hosted_inside) {
++			cpus |= cpu_to_cpumask(cpu);
++		}
++	}
++	return cpus;
++}
++
++/* Has these processors forget the kernel's mappings, and returns when each did, or left. */
++static void
++hosted_forget(cpumask_t cpus)
++{
++	unsigned int my_cpu, cpu;
++	cpumask_t left = 0;
++
++	mp_disable_preemption();
++	my_cpu = cpu_number();
++	for (cpu = 0; cpu < real_ncpus; cpu++) {
++		if (!(cpus & cpu_to_cpumask(cpu))) {
++			continue;
++		}
++		if (cpu == my_cpu) {
++			pmap_tlbi_range(0, ~0ULL, true, 0);
++			continue;
++		}
++		cpu_datap(my_cpu)->cpu_tlb_gen_counts_local[cpu] = cpu_datap(cpu)->cpu_tlb_invalid_local_count;
++		cpu_datap(cpu)->cpu_tlb_invalid_local = 1;
++		mfence();
++		if (cpu_datap(cpu)->cpu_hosted_inside) {
++			left |= cpu_to_cpumask(cpu);
++			i386_signal_cpu(cpu, MP_TLB_FLUSH, ASYNC);
++		}
++	}
++	while (left != 0) {
++		for (cpu = 0; cpu < real_ncpus; cpu++) {
++			if ((left & cpu_to_cpumask(cpu)) &&
++			    (!cpu_datap(cpu)->cpu_hosted_inside ||
++			    cpu_datap(cpu)->cpu_tlb_invalid_local == 0 ||
++			    cpu_datap(cpu)->cpu_tlb_invalid_local_count !=
++			    cpu_datap(my_cpu)->cpu_tlb_gen_counts_local[cpu])) {
++				left &= ~cpu_to_cpumask(cpu);
++			}
++		}
++		if (left != 0) {
++			/* It may wait for this one in the same way, and the host may keep it from running. */
++			handle_pending_TLB_flushes();
++			hosted_table->lock_spun();
++		}
++	}
++	mp_enable_preemption();
+ }
+ 
+ void
+-pmap_flush_tlbs(pmap_t pmap, vm_map_offset_t startv, vm_map_offset_t endv, __unused int options,
+-    __unused pmap_flush_context *pfc)
++pmap_flush(pmap_flush_context *pfc)
+ {
+-	if (pmap == kernel_pmap) {
+-		hosted_views_follow(startv, endv);
+-	} else {
+-		hosted_space_flush(pmap, startv, endv);
++	if (pfc->pfc_cpus != 0) {
++		hosted_forget(pfc->pfc_cpus);
+ 	}
+ }
+ 
+ void
+-pmap_update_interrupt(void)
++pmap_flush_tlbs(pmap_t pmap, vm_map_offset_t startv, vm_map_offset_t endv, int options,
++    pmap_flush_context *pfc)
+ {
++	cpumask_t cpus;
++
++	if (pmap != kernel_pmap) {
++		hosted_space_flush(pmap, startv, endv);
++		return;
++	}
++	hosted_views_follow(startv, endv);
++	cpus = hosted_inside();
++	if (options & PMAP_DELAY_TLB_FLUSH) {
++		pfc->pfc_cpus |= cpus;
++	} else if (cpus != 0) {
++		hosted_forget(cpus);
++	}
+ }
+ #else /* CONFIG_HOSTED */
+ static bool
+@@ -3273,6 +3339,7 @@ out:
+ 	    VM_KERNEL_UNSLIDE_OR_PERM(pmap), cpus_to_signal,
+ 	    event_startv, event_endv);
+ }
++#endif /* CONFIG_HOSTED */
+ 
+ static void
+ process_pmap_updates(pmap_t p, bool pshared, addr64_t istart, addr64_t iend)
+@@ -3320,7 +3387,6 @@ pmap_update_interrupt(void)
+ 
+ 	PMAP_TRACE(PMAP_CODE(PMAP__UPDATE_INTERRUPT) | DBG_FUNC_END);
+ }
+-#endif /* CONFIG_HOSTED */
+ 
+ #include <mach/mach_vm.h>       /* mach_vm_region_recurse() */
+ /* Scan kernel pmap for W+X PTEs, scan kernel VM map for W+X map entries
+diff --git a/osfmk/x86_64/pmap_pcid.c b/osfmk/x86_64/pmap_pcid.c
+index 54fd3f05d517..70a719558956 100644
+--- a/osfmk/x86_64/pmap_pcid.c
++++ b/osfmk/x86_64/pmap_pcid.c
+@@ -414,8 +414,19 @@ pmap_tlbi_range(uint64_t startv, uint64_t endv, bool global, uint16_t pcid)
+ 	    get_preemption_level() != 0);
+ 
+ #if CONFIG_HOSTED
+-	/* No processor walks the kernel's tables in the host process: pmap_flush_tlbs() has the
+-	 * host show what they say. */
++	/*
++	 * No processor walks the kernel's tables in the host process: pmap_flush_tlbs() has the host
++	 * show what they say. One in a program's compartment does, in ring 0, and forgets them all with
++	 * the top table's address, as no entry of the kernel's is global.
++	 */
++	unsigned int ring;
++
++	__asm__ volatile ("movl %%cs, %0" : "=r" (ring));
++	if ((ring & 3) == 0) {
++		uintptr_t top;
++
++		__asm__ volatile ("movq %%cr3, %0; movq %0, %%cr3" : "=r" (top) : : "memory");
++	}
+ 	return;
+ #endif
+ 

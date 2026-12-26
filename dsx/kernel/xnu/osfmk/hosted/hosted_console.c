@@ -11,6 +11,7 @@
 
 #include <hosted/host_table.h>
 #include <hosted/hosted.h>
+#include <hosted/hosted_door.h>
 
 extern int serial_init(void);
 extern void serial_putc(char c);
@@ -76,5 +77,6 @@ hosted_panic(const char *format, va_list *arguments)
 	hosted_print("panic: ");
 	_doprnt(format, arguments, serial_putc, 16);
 	hosted_print("\n");
+	hosted_programs_report();
 	hosted_end(HOSTED_EXIT_PANIC);
 }

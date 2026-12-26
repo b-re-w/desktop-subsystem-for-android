@@ -24,9 +24,11 @@
 #include <kern/thread.h>
 #include <kern/thread_call.h>
 #include <kern/kalloc.h>
+#include <kern/locks.h>
 #include <vm/cpm_internal.h>
 #include <vm/pmap.h>
 #include <vm/vm_kern_xnu.h>
+#include <vm/vm_map_internal.h>
 #include <vm/vm_page_internal.h>
 #include <i386/machine_routines.h>
 #include <i386/pmap_internal.h>
@@ -49,6 +51,10 @@ struct hosted_queue {
 static struct hosted_queue *leaving;
 SIMPLE_LOCK_DECLARE(leaving_lock, 0);
 static thread_call_t queues_call;
+
+/* Held while the first thread of a program has the host's pages of its process set aside. */
+static LCK_GRP_DECLARE(host_pages_group, "hosted_host_pages");
+static LCK_MTX_DECLARE(host_pages_lock, &host_pages_group);
 
 static struct {
 	uint64_t map_calls;
@@ -136,6 +142,65 @@ hosted_space_open(pmap_t pmap)
 	return true;
 }
 
+/*
+ * `pages` pages of `map` that are the host's: at any free address, with nothing of the program there now or
+ * later. The program cannot take them away, map over them or use them, and a program made by fork, which has
+ * a process of its own, does not get them. 0 when there is no room.
+ */
+static vm_map_offset_t
+set_aside(vm_map_t map, unsigned long pages)
+{
+	vm_map_offset_t at = 0;
+
+	if (vm_map_enter(map, &at, ptoa(pages), 0,
+	    VM_MAP_KERNEL_FLAGS_ANYWHERE_PERMANENT(.vmf_random_addr = true, .vmkf_no_soft_limit = true),
+	    VM_OBJECT_NULL, 0, FALSE, VM_PROT_NONE, VM_PROT_NONE, VM_INHERIT_NONE) != KERN_SUCCESS) {
+		return 0;
+	}
+	return at;
+}
+
+bool
+hosted_space_host_pages(vm_map_t map)
+{
+	pmap_t pmap = map->pmap;
+	vm_map_offset_t at;
+
+	/* A host whose compartments keep its own code apart needs none. */
+	if (hosted_table->host_pages == 0 || os_atomic_load(&pmap->pm_space_host, acquire) != 0) {
+		return true;
+	}
+	lck_mtx_lock(&host_pages_lock);
+	at = pmap->pm_space_host;
+	if (at == 0) {
+		at = set_aside(map, hosted_table->host_pages);
+		if (at != 0) {
+			hosted_table->space_host(pmap->pm_space, at);
+			os_atomic_store(&pmap->pm_space_host, at, release);
+		}
+	}
+	lck_mtx_unlock(&host_pages_lock);
+	return at != 0;
+}
+
+bool
+hosted_space_thread_pages(vm_map_t map, vm_map_offset_t *at)
+{
+	*at = 0;
+	if (hosted_table->host_thread_pages == 0) {
+		return true;
+	}
+	*at = set_aside(map, hosted_table->host_thread_pages);
+	return *at != 0;
+}
+
+void
+hosted_space_thread_pages_gone(vm_map_t map, vm_map_offset_t at)
+{
+	(void)vm_map_remove_guard(map, at, at + ptoa(hosted_table->host_thread_pages),
+	    VM_MAP_REMOVE_IMMUTABLE, KMEM_GUARD_NONE);
+}
+
 /* Nobody uses the pmap any more. */
 void
 hosted_space_close(pmap_t pmap)
@@ -163,6 +228,7 @@ hosted_space_close(pmap_t pmap)
 		queue_free(queue);
 	}
 	pmap->pm_space = 0;
+	pmap->pm_space_host = 0;
 	pmap->pm_space_queue = NULL;
 	os_atomic_dec(&counts.open, relaxed);
 }

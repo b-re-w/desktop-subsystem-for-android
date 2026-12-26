@@ -1,0 +1,29 @@
+Give back what the host read of the image before it entered the kernel
+Nobody reads the list of addresses to move after that, nor the names that
+an extension may link with, as none is linked here.
+
+diff --git a/libkern/c++/OSKext.cpp b/libkern/c++/OSKext.cpp
+index 3351e26184ff..3b5102f90cc6 100644
+--- a/libkern/c++/OSKext.cpp
++++ b/libkern/c++/OSKext.cpp
+@@ -1307,6 +1307,20 @@ OSKext::removeKextBootstrap(void)
+ 	if (!sKeepSymbols) {
+ 		ml_static_mfree(seg_linkedit->vmaddr, seg_linkedit->vmsize);
+ 	}
++	{
++		/* The names an extension may link with, and the host's list of addresses to move. */
++		kernel_segment_command_t *seg_linkinfo = getsegbyname("__LINKINFO");
++		vm_offset_t moves = round_page(seg_linkedit->vmaddr + seg_linkedit->vmsize);
++		vm_offset_t image_end = (vm_offset_t)&_mh_execute_header +
++		    ptoa((vm_offset_t)_mh_execute_header.reserved);
++
++		if (seg_linkinfo && seg_linkinfo->vmsize) {
++			ml_static_mfree(seg_linkinfo->vmaddr, seg_linkinfo->vmsize);
++		}
++		if (moves < image_end) {
++			ml_static_mfree(moves, image_end - moves);
++		}
++	}
+ #elif VM_MAPPED_KEXTS
+ 	if (!sKeepSymbols && kc_format != KCFormatFileset) {
+ 		kern_return_t mem_result;

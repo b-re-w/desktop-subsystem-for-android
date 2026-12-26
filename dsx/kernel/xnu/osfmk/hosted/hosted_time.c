@@ -27,6 +27,7 @@
 
 #include <hosted/host_table.h>
 #include <hosted/hosted.h>
+#include <hosted/hosted_door.h>
 
 /* What pal_rtc_nanotime_info.spare1 says: the time is the host's clock, not the counter's. */
 #define FROM_HOST       1
@@ -57,14 +58,70 @@ counter_may_be_used(void)
 	       (hosted_table->counter_state() & HOSTED_COUNTER_RESTS) == 0;
 }
 
+/*
+ * What a program's process reads the counter with: the number of the time since the computer last slept, and
+ * how many counts it may be behind the kernel's after what its processor says of that (host_table.h).
+ */
+static volatile uint32_t counter_epoch;
+static uint32_t counter_slack;
+
+/* What the counter reads as where nothing says how it goes with the kernel's. No counter gets there. */
+#define UNKNOWN         (~0ull)
+
 /* The counter, read after everything before it and before everything behind it. */
 static uint64_t
-counter(void)
+counter_here(void)
 {
 	uint32_t low, high;
 
 	__asm__ volatile ("lfence; rdtsc; lfence" : "=a" (low), "=d" (high) : : "memory");
 	return (uint64_t)high << 32 | low;
+}
+
+/*
+ * The same in a compartment, whose processor has a counter of its own. One instruction reads that and what
+ * the host wrote for the processor (TSC_AUX): the number of the time, and by how much its counter is behind.
+ * The reading is given once the counts it may still be wrong by went by, so nobody who reads after this one
+ * reads an earlier time.
+ */
+static uint64_t
+counter_inside(void)
+{
+	uint32_t low, high, beside;
+	uint64_t count;
+
+	__asm__ volatile ("rdtscp; lfence" : "=a" (low), "=d" (high), "=c" (beside) : : "memory");
+	if ((beside & ~HOSTED_COUNTER_LAG) != counter_epoch) {
+		return UNKNOWN;
+	}
+	count = (uint64_t)high << 32 | low;
+	do {
+		__asm__ volatile ("rdtsc; lfence" : "=a" (low), "=d" (high) : : "memory");
+	} while (((uint64_t)high << 32 | low) - count < counter_slack);
+	return count + ((uint64_t)(beside & HOSTED_COUNTER_LAG) << HOSTED_COUNTER_LAG_GRAIN);
+}
+
+/*
+ * The code may leave the compartment between the look at where it is and the reading. The host's process
+ * has no such word of the host's for its processor, so the reading there is unknown or its own look says so.
+ */
+static uint64_t
+counter(void)
+{
+	for (;;) {
+		uint64_t count;
+
+		if (!hosted_is_inside()) {
+			return counter_here();
+		}
+		count = counter_inside();
+		if (hosted_is_inside()) {
+			if (count != UNKNOWN) {
+				return count;
+			}
+			hosted_counter_unknown();
+		}
+	}
 }
 
 uint64_t
@@ -83,7 +140,9 @@ _rtc_nanotime_read(pal_rtc_nanotime_t *info)
 		if (info->spare1 == FROM_HOST) {
 			now = base + (hosted_table->clock() - from);
 		} else {
-			uint64_t ticks = (counter() - from) << info->shift;
+			const uint64_t count = counter();
+			/* One that is a little behind may not be at the beginning yet. */
+			const uint64_t ticks = ((int64_t)(count - from) < 0 ? 0 : count - from) << info->shift;
 
 			now = base + (uint64_t)(((unsigned __int128)ticks * info->scale) >> 32);
 		}
@@ -122,6 +181,10 @@ go_on(uint64_t now, bool with_counter)
 	__atomic_store_n(&info->generation, 0, __ATOMIC_RELAXED);
 	__atomic_thread_fence(__ATOMIC_SEQ_CST);
 	info->spare1 = with_counter ? 0 : FROM_HOST;
+	if (with_counter) {
+		counter_epoch = (uint32_t)hosted_table->counter_state();
+		counter_slack = (uint32_t)hosted_table->counter_slack;
+	}
 	info->ns_base = now;
 	info->tsc_base = with_counter ? counter() : hosted_table->clock();
 	generation++;
@@ -137,6 +200,9 @@ hosted_time_changed(void)
 
 	if (with_counter != (pal_rtc_nanotime_info.spare1 != FROM_HOST)) {
 		go_on(hosted_time(), with_counter);
+	} else if (with_counter) {
+		/* The computer slept, and the counter went on as if it had not. */
+		counter_epoch = (uint32_t)hosted_table->counter_state();
 	}
 	if (hosted_table->counter_frequency != 0) {
 		unsigned long state = hosted_table->counter_state();
@@ -209,18 +275,60 @@ timer_configure(void)
 {
 }
 
+/*
+ * In a compartment the processor asks for its timer by a word of the kernel's memory: the time on the counter,
+ * or 1 for no timer. The host looks at it by the time in the first word, so a later one needs nothing else.
+ * False when the host has to be asked.
+ */
+static bool
+asked_by_word(uint64_t due)
+{
+	volatile unsigned long *asks = hosted_table->timer_asks;
+
+	if (asks == NULL || !hosted_is_inside()) {
+		return false;
+	}
+	asks[HOSTED_ASKS_FIRST + cpu_number()] = due;
+	/* The host writes the first word and then reads this one. */
+	__atomic_thread_fence(__ATOMIC_SEQ_CST);
+	return due == 1 || due >= asks[0];
+}
+
+/* The counter `nanoseconds` from now, or 0 when it says nothing of that time. */
+static uint64_t
+due_by_counter(uint64_t nanoseconds)
+{
+	if (pal_rtc_nanotime_info.spare1 == FROM_HOST || nanoseconds > 3600 * NSEC_PER_SEC ||
+	    !hosted_is_inside()) {
+		return 0;
+	}
+	return counter() + nanoseconds / NSEC_PER_SEC * hosted_table->counter_frequency +
+	       nanoseconds % NSEC_PER_SEC * hosted_table->counter_frequency / NSEC_PER_SEC;
+}
+
+void
+hosted_timer_off(void)
+{
+	if (!asked_by_word(1)) {
+		hosted_table->timer(0);
+	}
+}
+
 /* Has the processor's timer go off at `deadline`, or never for 0. Returns when it will. */
 static uint64_t
 timer_set(uint64_t deadline, uint64_t now)
 {
-	uint64_t left;
+	uint64_t left, due;
 
 	if (deadline == 0) {
-		hosted_table->timer(0);
+		hosted_timer_off();
 		return 0;
 	}
 	left = deadline > now ? MAX(deadline - now, SOONEST) : SOONEST;
-	hosted_table->timer(left);
+	due = due_by_counter(left);
+	if (due == 0 || !asked_by_word(due)) {
+		hosted_table->timer(left);
+	}
 	return now + left;
 }
 
