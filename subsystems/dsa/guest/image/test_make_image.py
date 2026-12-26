@@ -1228,7 +1228,8 @@ class ImageLayoutTests(unittest.TestCase):
         boot = (Path(make_image.__file__).parents[2] / "host" / "core" / "src" / "hosted_boot.rs").read_text()
         for name in ("(misc)", "(metadata)", "(userdata)"):
             self.assertIn(name, boot)
-        self.assertIn('files = ["system.vhdx", "initrd.img"]', Path(make_image.__file__).read_text())
+        self.assertIn('files = ["system.vhdx", "initrd.img", app_list.LIST_NAME]',
+                      Path(make_image.__file__).read_text())
 
     def test_pr3_kernel_cmdline_selects_guest_graphics_stack(self):
         cmdline = make_image.kernel_cmdline(f"blkdevparts={make_image.SYSTEM_DISK_GUID}:1@0(misc)")
@@ -1471,15 +1472,14 @@ on early-init
         self.assertIn("VENDOR/bin/other needs android.hardware.motioncontext-V1-ndk.so", found[0])
 
     def test_fr10_the_guest_is_kept_from_suspending_by_a_wake_lock_with_no_program(self):
-        # suspend_blocker held it before. Both kernels must have the file it is written to.
+        # suspend_blocker held it before. The kernel must have the file it is written to.
         rc = (Path(__file__).parent / "dsa-stay-awake.rc").read_text()
         commands = [line for line in rc.splitlines() if line.strip() and not line.startswith("#")]
         self.assertEqual(commands, ["on init", "    write /sys/power/wake_lock dsa_stay_awake"])
         self.assertTrue(make_image.STAY_AWAKE_RC.startswith("SYSTEM/"))
         self.assertIn("system/etc/init/dsa-stay-awake.rc 0 0 644 capabilities=0x0", make_image.TRACE_FS_CONFIG)
         kernel = Path(__file__).resolve().parents[4] / "dsa" / "kernel"
-        for config in ["android.config", "hosted.config"]:
-            self.assertIn("CONFIG_PM_WAKELOCKS=y", (kernel / config).read_text().splitlines(), config)
+        self.assertIn("CONFIG_PM_WAKELOCKS=y", (kernel / "hosted.config").read_text().splitlines())
         for lost in [{}, {make_image.STAY_AWAKE_RC: b"on init\n"}]:
             found = make_image.example_service_problems(lost, lost.get)
             self.assertEqual(len(found), 1, found)

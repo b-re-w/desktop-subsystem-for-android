@@ -30,18 +30,18 @@ fn dsx_border(f: u32) -> vec4<f32> {
 }
 
 fn dsx_compare(f: u32, r: f32, d: f32) -> f32 {
-    var pass = false;
+    var passes = false;
     switch (f >> 15u) & 7u {
-        case 0u: { pass = false; }
-        case 1u: { pass = r < d; }
-        case 2u: { pass = r == d; }
-        case 3u: { pass = r <= d; }
-        case 4u: { pass = r > d; }
-        case 5u: { pass = r != d; }
-        case 6u: { pass = r >= d; }
-        default: { pass = true; }
+        case 0u: { passes = false; }
+        case 1u: { passes = r < d; }
+        case 2u: { passes = r == d; }
+        case 3u: { passes = r <= d; }
+        case 4u: { passes = r > d; }
+        case 5u: { passes = r != d; }
+        case 6u: { passes = r >= d; }
+        default: { passes = true; }
     }
-    return select(0.0, 1.0, pass);
+    return select(0.0, 1.0, passes);
 }
 
 fn dsx_pick_f(v: vec4<f32>, s: u32) -> f32 {
