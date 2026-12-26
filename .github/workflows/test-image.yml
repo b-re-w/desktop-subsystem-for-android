@@ -1269,12 +1269,13 @@ jobs:
       - name: Fetch the source if it is not there, and put the compiler cache to use
         run: bash .github/scripts/kernel/core-build.sh setup
 
-      # Not the kernel that ships: it says in its log which calls fail that should not.
-      - name: Have the kernel say which calls fail
+      # Not the kernel that ships. One whose locks spin keeps its code out of Android's processes, and
+      # this one says in its log which calls fail that should not.
+      - name: Have the kernel run in Android's processes and say which calls fail
         if: inputs.kernel_inside
         run: |
           cp "$DSX_KERNEL_CONFIG" "$RUNNER_TEMP/answers.config"
-          printf '\nCONFIG_HOSTED_TEST_ANSWERS=y\n' >> "$RUNNER_TEMP/answers.config"
+          printf '\nCONFIG_HOSTED_LOCK_WAIT=y\nCONFIG_HOSTED_TEST_ANSWERS=y\n' >> "$RUNNER_TEMP/answers.config"
           echo "DSX_KERNEL_CONFIG=$RUNNER_TEMP/answers.config" >> "$GITHUB_ENV"
 
       - name: Configure the kernel
