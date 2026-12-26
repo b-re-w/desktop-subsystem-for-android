@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use dsx_process::contain::Contained;
 use dsx_process::crash::{Fallen, Watch, DUMP};
+use dsx_process::ending::starts_again;
 use dsx_process::last_lines::LastLines;
 use dsx_process::orders::code;
 
@@ -281,6 +282,12 @@ impl KernelRecord {
     /// How the kernel ended by itself, once it has.
     pub fn exited(&self) -> Option<String> {
         self.running()?.end.exited()
+    }
+
+    /// Whether the kernel ended so that the guest starts again at once ([`starts_again`]).
+    pub fn starts_again(&self, was_up: bool) -> bool {
+        let code = self.running().and_then(|run| run.end.code()?.ok());
+        starts_again(code.map(|code| code as i32), was_up)
     }
 
     /// Has `exit` told when the kernel that runs ends, with a line in the log of `id`. False
