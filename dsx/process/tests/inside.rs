@@ -186,6 +186,16 @@ fn x_nfr7_the_kernels_code_leaves_when_it_reaches_for_memory_that_is_not_there()
 /// which is no piece of its own.
 #[test]
 fn x_fr33_the_kernels_code_finds_all_that_the_kernel_has_and_leaves_at_once_for_the_rest() {
+    finds_all_that_the_kernel_has(false);
+}
+
+/// The same, where the kernel's code and constants are one piece.
+#[test]
+fn x_fr33_the_kernels_code_finds_all_where_its_code_and_constants_come_at_once() {
+    finds_all_that_the_kernel_has(true);
+}
+
+fn finds_all_that_the_kernel_has(block: bool) {
     if !Compartment::available() {
         eprintln!("skipped: this computer's hypervisor is off");
         return;
@@ -199,6 +209,9 @@ fn x_fr33_the_kernels_code_finds_all_that_the_kernel_has_and_leaves_at_once_for_
     let window_at = len + room;
     let (pool, window) = Pool::for_kernel_with_window(len, room, 32 * VIEW, 0, 1 << 20).unwrap();
     let pool = Arc::new(pool);
+    if block {
+        pool.commit_block(code, 2 * VIEW).unwrap();
+    }
     pool.commit(0, len).unwrap();
     // The window's own memory is one range, with a piece at each end of it here. The page that is only
     // shown is before it.
@@ -435,6 +448,94 @@ fn x_fr33_a_piece_that_the_process_has_is_found_without_the_kernels_process() {
     pool.read(stack - REGISTERS_LEN + 14 * 8, &mut read)
         .unwrap();
     assert_eq!(u64::from_le_bytes(read), 0xC0DE);
+    channel.reply(Reply::Exit(3));
+    assert_eq!(guest.wait().unwrap().code(), Some(3));
+}
+
+/// The kernel's code and its constants are one piece: the process asks for it once, and has all of it to
+/// read and none of it to write.
+#[test]
+fn x_fr33_the_kernels_code_and_constants_come_with_one_request() {
+    if !Compartment::available() {
+        eprintln!("skipped: this computer's hypervisor is off");
+        return;
+    }
+    let (text, code, data) = (2 * PAGE, VIEW, 4 * VIEW);
+    let (constants, there) = (2 * VIEW..4 * VIEW, 3 * VIEW + 0x40);
+    let pool = Arc::new(Pool::create(5 * VIEW).unwrap());
+    pool.commit_block(code, 3 * VIEW).unwrap();
+    pool.commit(0, 5 * VIEW).unwrap();
+    let base = pool.address(0) as u64;
+    // mov rax, there; syscall
+    let mut program = vec![0x48, 0xB8];
+    program.extend((base + there).to_le_bytes());
+    program.extend([0x0F, 0x05]);
+    pool.write(text, &program).unwrap();
+    pool.write(there, &0xC0DE_u64.to_le_bytes()).unwrap();
+    // The call's number is the address to read, and its result what is there. Then the code writes there.
+    // mov rax, [rdi + 120]; mov rcx, [rax]; mov [rdi + 80], rcx; mov [rax], rdi; ret
+    let kernel_code = [
+        0x48, 0x8B, 0x47, 0x78, 0x48, 0x8B, 0x08, 0x48, 0x89, 0x4F, 0x50, 0x48, 0x89, 0x38, 0xC3,
+    ];
+    pool.write(code, &kernel_code).unwrap();
+    let kernel = [
+        base,
+        pool.len(),
+        code,
+        code + PAGE,
+        constants.start,
+        constants.end,
+        0,
+        0,
+        0,
+    ];
+    let guest = Guest::start(Path::new(HOST), &pool, 0, 2, kernel, &Asked::default()).unwrap();
+    let channel = guest.channel.clone();
+    assert!(matches!(channel.next(), Some(Request::Start { .. })));
+    assert!(guest.changes.push(Change::Map {
+        guest: CODE_AT,
+        pages: 1,
+        at: text,
+        access: Access::READ_EXECUTE,
+    }));
+    let stack = data + 0x2008;
+    channel.reply(Reply::Enter {
+        stack: base + stack,
+        door: base + data + 0x3000,
+        enter: base + code,
+    });
+    if !matches!(channel.next(), Some(Request::Done(1..))) {
+        eprintln!("skipped: this processor has too few addresses");
+        channel.reply(Reply::Exit(0));
+        return;
+    }
+    let mut frame: Frame = [0; dsx_syscall::channel::FRAME];
+    (frame[FRAME_RIP], frame[FRAME_RFLAGS]) = (CODE_AT, 2);
+    channel.reply(Reply::SetFrame(frame));
+    for from in [data, code] {
+        assert_eq!(channel.next(), Some(Request::Piece { from }));
+        give(&guest, &pool, from);
+        channel.reply(Reply::Resume);
+    }
+    // The constants were there for the read. The write ends with the kernel's process, whatever it is
+    // asked first, and what is there stays.
+    while let Some(request) = channel.next() {
+        match request {
+            Request::Outside => break,
+            Request::Piece { from } => {
+                assert_eq!(from, code, "only the write is still asked for");
+                channel.reply(Reply::GoOutside);
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+    let word = |at: u64| {
+        let mut read = [0; 8];
+        pool.read(at, &mut read).unwrap();
+        u64::from_le_bytes(read)
+    };
+    assert_eq!(word(stack - REGISTERS_LEN + 10 * 8), 0xC0DE);
+    assert_eq!(word(there), 0xC0DE);
     channel.reply(Reply::Exit(3));
     assert_eq!(guest.wait().unwrap().code(), Some(3));
 }

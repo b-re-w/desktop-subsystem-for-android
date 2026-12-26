@@ -275,9 +275,9 @@ pub fn cycled(_channel: &Channel, _on: On) {
 
 /// Counts for the thread of `channel` that the kernel's code in the compartment reached for the piece
 /// from byte `from`, which the process `has` or the kernel is asked for, in a build that counts.
-/// `constant` says that it is of the kernel's code or constants.
+/// `constant` says that it is of the kernel's code or constants, and `behind` that it is behind the pool.
 #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
-pub fn reached(_channel: &Channel, _from: u64, _has: bool, _constant: bool) {
+pub fn reached(_channel: &Channel, _from: u64, _has: bool, _constant: bool, _behind: bool) {
     #[cfg(feature = "settle-dump")]
     {
         use dsx_syscall::channel::counts::Work;
@@ -290,12 +290,15 @@ pub fn reached(_channel: &Channel, _from: u64, _has: bool, _constant: bool) {
         }
         _channel.did(Work::PieceAsked, 1);
         let mut asked = ASKED.lock().unwrap_or_else(|held| held.into_inner());
-        let again = !asked.insert(_from);
         if _constant {
-            _channel.did(Work::PieceConstant, 1);
-        } else if again {
-            _channel.did(Work::PieceAgain, 1);
+            return _channel.did(Work::PieceConstant, 1);
         }
+        const NEAR: u64 = 2 << 20;
+        let near = _from - _from % NEAR;
+        let first = asked.range(near..near + NEAR).next().is_none();
+        _channel.did(Work::PieceFirstNear, first.into());
+        _channel.did(Work::PieceBehind, _behind.into());
+        _channel.did(Work::PieceAgain, (!asked.insert(_from)).into());
     }
 }
 

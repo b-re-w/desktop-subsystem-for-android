@@ -4317,8 +4317,8 @@ fn addresses_left(addresses: u64, host_pages: u64) -> Result<(), StartError> {
     Ok(())
 }
 
-/// Where the kernel's `memory` is, which begins at `address` with `image`.
-fn place(image: &Image<'_>, address: u64, memory: &Pool) -> crate::spaces::KernelPlace {
+/// Where the code of `image` and its read-only data are, in whole pages.
+fn constants(image: &Image<'_>) -> [Range<u64>; 2] {
     let whole = |execute: bool| {
         let parts = (image.segments().iter())
             .filter(|it| it.size > 0 && !it.access.write && it.access.execute == execute);
@@ -4331,12 +4331,18 @@ fn place(image: &Image<'_>, address: u64, memory: &Pool) -> crate::spaces::Kerne
             }
         })
     };
+    [whole(true), whole(false)]
+}
+
+/// Where the kernel's `memory` is, which begins at `address` with `image`.
+fn place(image: &Image<'_>, address: u64, memory: &Pool) -> crate::spaces::KernelPlace {
     let len = memory.inside_len();
+    let [code, constants] = constants(image);
     crate::spaces::KernelPlace {
         base: address,
         len: len - len % dsx_memory::VIEW,
-        code: whole(true),
-        constants: whole(false),
+        code,
+        constants,
     }
 }
 
@@ -4405,6 +4411,16 @@ fn run_from(
     spaces.begin(&memory);
     let (user_start, user_end) = spaces.addresses();
     addresses_left(user_end - user_start, spaces.host_pages())?;
+    // Where the kernel's code runs in the compartments too, each has all of that code and its constants at
+    // once. The kernel never frees them, and nothing else is in their pieces.
+    #[cfg(windows)]
+    if options.inside {
+        let [code, constants] = constants(&image);
+        if let Some(block) = dsx_memory::pool::constant_block(&code, &constants) {
+            (memory.commit_block(block.start, block.end - block.start))
+                .map_err(StartError::Memory)?;
+        }
+    }
     // The image's code and read-only data are pieces of its file; the rest is committed now,
     // and the rest of the memory when it is first touched.
     for (index, from) in from_file.iter().enumerate() {
