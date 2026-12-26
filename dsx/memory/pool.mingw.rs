@@ -7,6 +7,10 @@
 //! ([`Section::give`]), and lets go of each when it is taken back. So nothing maps all of a
 //! guest's memory at once, and what nobody uses is no part of anything.
 //!
+//! Some pieces side by side may be one section ([`Section::commit_block`]): what never goes and nobody
+//! else writes. The maker has a view of each piece all the same, and a process that opens the pool is
+//! given all of them at once, to read.
+//!
 //! A piece lent to a program of the host is made before anything is written there, so its
 //! section has its pages reserved and committed as they are first touched ([`Section::reserve`]):
 //! lending it sets nothing aside either.
@@ -24,10 +28,12 @@
 use crate::{PAGE, VIEW};
 use std::collections::BTreeMap;
 use std::io::{Error, ErrorKind, Result};
+use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use windows_sys::Win32::Foundation::{
-    CloseHandle, ERROR_INVALID_ADDRESS, HANDLE, INVALID_HANDLE_VALUE,
+    CloseHandle, DuplicateHandle, DUPLICATE_SAME_ACCESS, ERROR_INVALID_ADDRESS, HANDLE,
+    INVALID_HANDLE_VALUE,
 };
 use windows_sys::Win32::System::Memory::{
     CreateFileMappingW, DiscardVirtualMemory, MapViewOfFile3,
@@ -89,6 +95,8 @@ pub(crate) struct Section {
     pieces: Mutex<BTreeMap<u64, Piece>>,
     // How many times each part is held mapped whatever is attached from it ([`Section::pin`]).
     pinned: Mutex<BTreeMap<u64, u64>>,
+    // The parts that are one section ([`Section::commit_block`]).
+    block: OnceLock<Range<u64>>,
     room: Option<Room>,
 }
 
@@ -437,6 +445,7 @@ impl Section {
             ready: Some(Ready::Alone(no_parts(len))),
             pieces: Mutex::default(),
             pinned: Mutex::default(),
+            block: OnceLock::new(),
             room: None,
         }
     }
@@ -467,6 +476,7 @@ impl Section {
             ready: Some(Ready::Alone(no_parts(len))),
             pieces: Mutex::default(),
             pinned: Mutex::default(),
+            block: OnceLock::new(),
             room,
         })
     }
@@ -499,6 +509,7 @@ impl Section {
             ready: None,
             pieces: Mutex::default(),
             pinned: Mutex::default(),
+            block: OnceLock::new(),
             room: None,
         }
     }
@@ -528,9 +539,121 @@ impl Section {
         self.pieces.lock().unwrap_or_else(|held| held.into_inner())
     }
 
-    /// How many bytes part `part` has: a whole piece but at the end.
+    /// How many bytes the view that begins at part `part` has: a whole piece but at the end, or a
+    /// block in a process that opened the pool.
     fn part_len(&self, part: u64) -> u64 {
-        (self.len - part * PART).min(PART)
+        (self.len - part * PART).min(self.parts_from(part) * PART)
+    }
+
+    /// The block, in a process that opened the pool. The maker has a view of each piece of it.
+    fn given_block(&self) -> Option<&Range<u64>> {
+        self.block.get().filter(|_| self.ready.is_none())
+    }
+
+    /// How many parts the view that begins at `part` is of.
+    fn parts_from(&self, part: u64) -> u64 {
+        (self.given_block())
+            .filter(|block| block.start == part)
+            .map_or(1, |block| block.end - block.start)
+    }
+
+    /// The part where the view that holds `at` begins.
+    fn part_of(&self, at: u64) -> u64 {
+        let part = at / PART;
+        (self.given_block())
+            .filter(|block| block.contains(&part))
+            .map_or(part, |block| block.start)
+    }
+
+    /// The bytes of the block, if there is one.
+    pub(crate) fn block(&self) -> Option<Range<u64>> {
+        (self.block.get()).map(|block| block.start * PART..block.end * PART)
+    }
+
+    /// How long the view that begins at `at` is, where that is a block that this process was given or
+    /// can be.
+    pub(crate) fn given_block_at(&self, at: u64) -> Option<u64> {
+        (self.given_block())
+            .filter(|block| block.start * PART == at)
+            .map(|block| (block.end - block.start) * PART)
+    }
+
+    /// An error where the maker is to let go of any of the block, which other processes have as a whole:
+    /// a piece made there again would not be the one they have.
+    fn is_no_block(&self, at: u64, len: u64) -> Result<()> {
+        let block = self.block().filter(|_| self.ready.is_some());
+        match block.is_some_and(|block| at < block.end && block.start < at.saturating_add(len)) {
+            true => Err(Error::new(
+                ErrorKind::PermissionDenied,
+                "the block of a pool stays for as long as the pool",
+            )),
+            false => Ok(()),
+        }
+    }
+
+    /// The maker has the `len` bytes from `at`, whole pieces, in one section
+    /// ([`Section::commit_block`]). Before any piece is given.
+    pub(crate) fn has_block(&self, at: u64, len: u64) -> Result<()> {
+        let parts = at / PART..at.saturating_add(len) / PART;
+        if at % PART != 0 || len % PART != 0 || len == 0 || parts.end * PART > self.len {
+            return Err(Error::new(
+                ErrorKind::InvalidInput,
+                "a block is whole pieces of the pool",
+            ));
+        }
+        (self.block.set(parts))
+            .map_err(|_| Error::new(ErrorKind::AlreadyExists, "the pool has a block already"))
+    }
+
+    /// Makes the pieces of the `len` bytes from `at`, of which there is none yet, in one section: other
+    /// processes are given all of them with one view, to read. They stay for as long as the pool, and
+    /// there is one such block. For the maker.
+    pub(crate) fn commit_block(&self, at: u64, len: u64) -> Result<()> {
+        let Some(ready) = &self.ready else {
+            return Err(Error::new(
+                ErrorKind::PermissionDenied,
+                "only the process that made the pool makes its pieces",
+            ));
+        };
+        let parts = at / PART..at.saturating_add(len) / PART;
+        let mut pieces = self.pieces();
+        if parts.is_empty() || pieces.range(parts.clone()).next().is_some() {
+            return Err(Error::new(
+                ErrorKind::InvalidInput,
+                "a block is made where the pool has no piece",
+            ));
+        }
+        self.has_block(at, len)?;
+        let whole = make(len)?;
+        let mut done = Ok(());
+        for part in parts.clone() {
+            // Each has a handle of its own, as any other piece.
+            done = again(whole.section).and_then(|section| {
+                let piece = Piece { section, ..whole };
+                let made = self.show(part, piece, (part - parts.start) * PART);
+                if made.is_err() {
+                    piece.close();
+                }
+                made.map(|()| pieces.insert(part, piece)).map(drop)
+            });
+            if done.is_err() {
+                break;
+            }
+            ready[(part / 64) as usize].fetch_or(1 << (part % 64), Ordering::Release);
+        }
+        whole.close();
+        done
+    }
+
+    /// Maps `piece`, whose section has the part's bytes from byte `from`, at part `part`: for reading and
+    /// writing, and in the kernel's memory so that it may be given code later
+    /// ([`Section::allow_code`]). It holds none before.
+    fn show(&self, part: u64, piece: Piece, from: u64) -> Result<()> {
+        if !self.code {
+            return self.map(part, piece, from, PAGE_READWRITE);
+        }
+        self.map(part, piece, from, PAGE_EXECUTE_READWRITE)?;
+        protect(self.at(part), self.part_len(part), PAGE_READWRITE).map(drop)
     }
 
     fn at(&self, part: u64) -> *mut u8 {
@@ -538,8 +661,8 @@ impl Section {
         unsafe { self.base.add((part * PART) as usize) }
     }
 
-    /// Maps `piece` at part `part`, which has none.
-    fn map(&self, part: u64, piece: Piece, access: u32) -> Result<()> {
+    /// Maps `piece` at part `part`, which has none, from byte `from` of its section.
+    fn map(&self, part: u64, piece: Piece, from: u64, access: u32) -> Result<()> {
         let at = self.at(part);
         let len = self.part_len(part) as usize;
         // The view needs a placeholder of exactly its size. One that is that already (the part
@@ -549,7 +672,7 @@ impl Section {
             done => done?,
         }
         // SAFETY: the placeholder is the part's, and the section is a piece of the part's length.
-        unsafe { replace(piece.section, at, 0, len, access) }
+        unsafe { replace(piece.section, at, from, len, access) }
     }
 
     /// Takes the view of part `part` away, and makes its addresses one placeholder with the
@@ -568,10 +691,10 @@ impl Section {
             }
         }
         let before = pieces.range(..part).next_back();
-        let from = before.map_or(0, |(&other, _)| other + 1);
+        let from = before.map_or(0, |(&other, _)| other + self.parts_from(other));
         let after = pieces.range(part..).next();
         let to = after.map_or(self.len.div_ceil(PART), |(&other, _)| other);
-        if to - from == 1 {
+        if to - from == self.parts_from(part) {
             return Ok(());
         }
         let end = (to * PART).min(self.len);
@@ -605,7 +728,11 @@ impl Section {
     /// `handle` is this process's own handle of a piece of the pool, of the part's length,
     /// which nothing else uses or closes.
     pub(crate) unsafe fn give(&self, at: u64, handle: usize) -> Result<()> {
-        let part = at / PART;
+        let part = self.part_of(at);
+        let access = match self.given_block() {
+            Some(block) if block.start == part => PAGE_READONLY,
+            _ => PAGE_READWRITE,
+        };
         let mut pieces = self.pieces();
         let given = Piece {
             section: handle as HANDLE,
@@ -620,7 +747,7 @@ impl Section {
             }
             None => Ok(()),
         };
-        let mapped = old.and_then(|()| self.map(part, given, PAGE_READWRITE));
+        let mapped = old.and_then(|()| self.map(part, given, 0, access));
         // The view keeps the section: a handle beside it is one more thing the host holds for
         // each piece of each process.
         given.close();
@@ -638,7 +765,8 @@ impl Section {
     /// Takes the piece at the part that holds `at` away from this process, if it has one, and
     /// closes it. Returns its number.
     pub(crate) fn take(&self, at: u64) -> Result<Option<u64>> {
-        let part = at / PART;
+        self.is_no_block(at, 1)?;
+        let part = self.part_of(at);
         let mut pieces = self.pieces();
         // The image file's views stay as long as the pool.
         if pieces.get(&part).is_none_or(|piece| piece.file) {
@@ -658,7 +786,7 @@ impl Section {
 
     /// Whether this process was given the piece at the part that holds `at`, and has it.
     pub(crate) fn has_given(&self, at: u64) -> bool {
-        self.ready.is_none() && self.pieces().contains_key(&(at / PART))
+        self.ready.is_none() && self.pieces().contains_key(&self.part_of(at))
     }
 
     /// Where each piece is that this process was given and has. None in the maker.
@@ -739,18 +867,7 @@ impl Section {
                 None => {}
             }
             let piece = make(self.part_len(part))?;
-            let mapped = if self.code {
-                // The kernel's code is in its memory: the maker's views may be given code later
-                // ([`Section::allow_code`]), and hold none before.
-                self.map(part, piece, PAGE_EXECUTE_READWRITE)
-                    .and_then(|()| {
-                        let at = self.at(part);
-                        protect(at, self.part_len(part), PAGE_READWRITE).map(drop)
-                    })
-            } else {
-                self.map(part, piece, PAGE_READWRITE)
-            };
-            if let Err(error) = mapped {
+            if let Err(error) = self.show(part, piece, 0) {
                 // SAFETY: the handle was made above, and nothing else has it.
                 unsafe { CloseHandle(piece.section) };
                 return Err(error);
@@ -783,7 +900,7 @@ impl Section {
             true => PAGE_EXECUTE_READWRITE,
             false => PAGE_READWRITE,
         };
-        if let Err(error) = self.map(part, piece, access) {
+        if let Err(error) = self.map(part, piece, 0, access) {
             // SAFETY: the handle was made above, and nothing else has it.
             unsafe { CloseHandle(piece.section) };
             return Err(error);
@@ -941,7 +1058,9 @@ impl Section {
     pub(crate) fn shown(&self) -> Vec<(u64, bool)> {
         (self.pieces().iter())
             .filter(|(_, piece)| !piece.file)
-            .map(|(part, piece)| (part * PART, piece.lent))
+            .flat_map(|(&part, piece)| {
+                (part..part + self.parts_from(part)).map(|part| (part * PART, piece.lent))
+            })
             .collect()
     }
 
@@ -1065,6 +1184,7 @@ impl Section {
         let Some(ready) = &self.ready else {
             return Ok(gone);
         };
+        self.is_no_block(at, len)?;
         self.each_part(at, len, |part, at, len| {
             if !is_ready(ready, part) {
                 // What was never committed has no memory to give back.
@@ -1177,6 +1297,20 @@ fn make_reserved(len: u64) -> Result<Piece> {
     })
 }
 
+/// Another handle of this process to `section`.
+fn again(section: HANDLE) -> Result<HANDLE> {
+    let mut made: HANDLE = std::ptr::null_mut();
+    // SAFETY: the call takes this process's own handle and writes the one it makes to `made`.
+    let done = unsafe {
+        let here = GetCurrentProcess();
+        DuplicateHandle(here, section, here, &mut made, 0, 0, DUPLICATE_SAME_ACCESS)
+    };
+    match done {
+        0 => Err(Error::last_os_error()),
+        _ => Ok(made),
+    }
+}
+
 fn make_section(len: u64, protect: u32) -> Result<Piece> {
     // No name that another program could open, and not inherited: a guest process is given a
     // handle of its own.
@@ -1186,7 +1320,7 @@ fn make_section(len: u64, protect: u32) -> Result<Piece> {
             INVALID_HANDLE_VALUE,
             std::ptr::null(),
             protect,
-            0,
+            (len >> 32) as u32,
             len as u32,
             std::ptr::null(),
         )

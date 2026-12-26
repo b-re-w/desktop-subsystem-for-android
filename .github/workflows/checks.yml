@@ -31,6 +31,11 @@ on:
         type: boolean
         required: false
         default: false
+      webgpu:
+        description: "WebGPU test: guests' Vulkan streams on a headless browser's WebGPU"
+        type: boolean
+        required: false
+        default: true
       image:
         description: "Image test: make the guest image and boot it for the boot checks"
         type: boolean
@@ -91,7 +96,7 @@ on:
 # its own. What they test is written against their output, one run after another, and each of
 # those runs would otherwise wait behind a run of everything, or replace one that waits.
 concurrency:
-  group: checks-${{ github.ref }}${{ (inputs.core_kernel && !inputs.test && !inputs.graphics && !inputs.image && !inputs.installer && !inputs.linux_package && !inputs.macos_package && !inputs.wasm) && '-core-kernel' || (inputs.wasm && !inputs.core_kernel && !inputs.test && !inputs.graphics && !inputs.image && !inputs.installer && !inputs.linux_package && !inputs.macos_package) && '-wasm' || '' }}
+  group: checks-${{ github.ref }}${{ (inputs.core_kernel && !inputs.test && !inputs.graphics && !inputs.webgpu && !inputs.image && !inputs.installer && !inputs.linux_package && !inputs.macos_package && !inputs.wasm) && '-core-kernel' || (inputs.wasm && !inputs.core_kernel && !inputs.test && !inputs.graphics && !inputs.webgpu && !inputs.image && !inputs.installer && !inputs.linux_package && !inputs.macos_package) && '-wasm' || '' }}
   cancel-in-progress: false
 
 permissions:
@@ -120,6 +125,13 @@ jobs:
     with:
       dozen_on_warp: ${{ inputs.graphics_dozen }}
     secrets: inherit
+
+  webgpu:
+    name: Run the WebGPU test
+    if: inputs.webgpu
+    permissions:
+      contents: read
+    uses: ./.github/workflows/test-webgpu.yml
 
   image:
     name: Run the image test
@@ -196,7 +208,7 @@ jobs:
   result:
     name: Report the checks result
     if: always()
-    needs: [test, graphics, image, core-kernel, wasm, installer, real-installer, linux-package, macos-package]
+    needs: [test, graphics, webgpu, image, core-kernel, wasm, installer, real-installer, linux-package, macos-package]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

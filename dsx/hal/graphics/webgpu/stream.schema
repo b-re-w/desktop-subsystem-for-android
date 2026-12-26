@@ -1,0 +1,4497 @@
+# Written by extract_schema.py from the pinned gfxstream; do not edit.
+# How a Vulkan call lies in gfxstream's stream. extract_schema.py explains the kinds.
+# gfxstream d047a57228332d995d36600792fa9ccc26cf8ae6
+
+struct VkExtent2D
+  width u32
+  height u32
+struct VkExtent3D
+  width u32
+  height u32
+  depth u32
+struct VkOffset2D
+  x i32
+  y i32
+struct VkOffset3D
+  x i32
+  y i32
+  z i32
+struct VkRect2D
+  offset S:VkOffset2D
+  extent S:VkExtent2D
+struct VkBaseInStructure
+  chain
+struct VkBaseOutStructure
+  chain
+struct VkBufferMemoryBarrier
+  chain
+  srcAccessMask u32
+  dstAccessMask u32
+  srcQueueFamilyIndex u32
+  dstQueueFamilyIndex u32
+  buffer handle
+  offset u64
+  size u64
+struct VkDispatchIndirectCommand
+  x u32
+  y u32
+  z u32
+struct VkDrawIndexedIndirectCommand
+  indexCount u32
+  instanceCount u32
+  firstIndex u32
+  vertexOffset i32
+  firstInstance u32
+struct VkDrawIndirectCommand
+  vertexCount u32
+  instanceCount u32
+  firstVertex u32
+  firstInstance u32
+struct VkImageSubresourceRange
+  aspectMask u32
+  baseMipLevel u32
+  levelCount u32
+  baseArrayLayer u32
+  layerCount u32
+struct VkImageMemoryBarrier
+  chain
+  srcAccessMask u32
+  dstAccessMask u32
+  oldLayout u32
+  newLayout u32
+  srcQueueFamilyIndex u32
+  dstQueueFamilyIndex u32
+  image handle
+  subresourceRange S:VkImageSubresourceRange
+struct VkMemoryBarrier
+  chain
+  srcAccessMask u32
+  dstAccessMask u32
+struct VkPipelineCacheHeaderVersionOne
+  headerSize u32
+  headerVersion u32
+  vendorID u32
+  deviceID u32
+  pipelineCacheUUID arr 16 u8
+struct VkAllocationCallbacks
+  pUserData opt u8
+  pfnAllocation be64
+  pfnReallocation be64
+  pfnFree be64
+  pfnInternalAllocation be64
+  pfnInternalFree be64
+struct VkApplicationInfo
+  chain
+  pApplicationName opt str
+  applicationVersion u32
+  pEngineName opt str
+  engineVersion u32
+  apiVersion u32
+struct VkFormatProperties
+  linearTilingFeatures u32
+  optimalTilingFeatures u32
+  bufferFeatures u32
+struct VkImageFormatProperties
+  maxExtent S:VkExtent3D
+  maxMipLevels u32
+  maxArrayLayers u32
+  sampleCounts u32
+  maxResourceSize u64
+struct VkInstanceCreateInfo
+  chain
+  flags u32
+  pApplicationInfo opt S:VkApplicationInfo
+  enabledLayerCount u32
+  ppEnabledLayerNames strs
+  enabledExtensionCount u32
+  ppEnabledExtensionNames strs
+struct VkMemoryHeap
+  size u64
+  flags u32
+struct VkMemoryType
+  propertyFlags u32
+  heapIndex u32
+struct VkPhysicalDeviceFeatures
+  robustBufferAccess u32
+  fullDrawIndexUint32 u32
+  imageCubeArray u32
+  independentBlend u32
+  geometryShader u32
+  tessellationShader u32
+  sampleRateShading u32
+  dualSrcBlend u32
+  logicOp u32
+  multiDrawIndirect u32
+  drawIndirectFirstInstance u32
+  depthClamp u32
+  depthBiasClamp u32
+  fillModeNonSolid u32
+  depthBounds u32
+  wideLines u32
+  largePoints u32
+  alphaToOne u32
+  multiViewport u32
+  samplerAnisotropy u32
+  textureCompressionETC2 u32
+  textureCompressionASTC_LDR u32
+  textureCompressionBC u32
+  occlusionQueryPrecise u32
+  pipelineStatisticsQuery u32
+  vertexPipelineStoresAndAtomics u32
+  fragmentStoresAndAtomics u32
+  shaderTessellationAndGeometryPointSize u32
+  shaderImageGatherExtended u32
+  shaderStorageImageExtendedFormats u32
+  shaderStorageImageMultisample u32
+  shaderStorageImageReadWithoutFormat u32
+  shaderStorageImageWriteWithoutFormat u32
+  shaderUniformBufferArrayDynamicIndexing u32
+  shaderSampledImageArrayDynamicIndexing u32
+  shaderStorageBufferArrayDynamicIndexing u32
+  shaderStorageImageArrayDynamicIndexing u32
+  shaderClipDistance u32
+  shaderCullDistance u32
+  shaderFloat64 u32
+  shaderInt64 u32
+  shaderInt16 u32
+  shaderResourceResidency u32
+  shaderResourceMinLod u32
+  sparseBinding u32
+  sparseResidencyBuffer u32
+  sparseResidencyImage2D u32
+  sparseResidencyImage3D u32
+  sparseResidency2Samples u32
+  sparseResidency4Samples u32
+  sparseResidency8Samples u32
+  sparseResidency16Samples u32
+  sparseResidencyAliased u32
+  variableMultisampleRate u32
+  inheritedQueries u32
+struct VkPhysicalDeviceLimits
+  maxImageDimension1D u32
+  maxImageDimension2D u32
+  maxImageDimension3D u32
+  maxImageDimensionCube u32
+  maxImageArrayLayers u32
+  maxTexelBufferElements u32
+  maxUniformBufferRange u32
+  maxStorageBufferRange u32
+  maxPushConstantsSize u32
+  maxMemoryAllocationCount u32
+  maxSamplerAllocationCount u32
+  bufferImageGranularity u64
+  sparseAddressSpaceSize u64
+  maxBoundDescriptorSets u32
+  maxPerStageDescriptorSamplers u32
+  maxPerStageDescriptorUniformBuffers u32
+  maxPerStageDescriptorStorageBuffers u32
+  maxPerStageDescriptorSampledImages u32
+  maxPerStageDescriptorStorageImages u32
+  maxPerStageDescriptorInputAttachments u32
+  maxPerStageResources u32
+  maxDescriptorSetSamplers u32
+  maxDescriptorSetUniformBuffers u32
+  maxDescriptorSetUniformBuffersDynamic u32
+  maxDescriptorSetStorageBuffers u32
+  maxDescriptorSetStorageBuffersDynamic u32
+  maxDescriptorSetSampledImages u32
+  maxDescriptorSetStorageImages u32
+  maxDescriptorSetInputAttachments u32
+  maxVertexInputAttributes u32
+  maxVertexInputBindings u32
+  maxVertexInputAttributeOffset u32
+  maxVertexInputBindingStride u32
+  maxVertexOutputComponents u32
+  maxTessellationGenerationLevel u32
+  maxTessellationPatchSize u32
+  maxTessellationControlPerVertexInputComponents u32
+  maxTessellationControlPerVertexOutputComponents u32
+  maxTessellationControlPerPatchOutputComponents u32
+  maxTessellationControlTotalOutputComponents u32
+  maxTessellationEvaluationInputComponents u32
+  maxTessellationEvaluationOutputComponents u32
+  maxGeometryShaderInvocations u32
+  maxGeometryInputComponents u32
+  maxGeometryOutputComponents u32
+  maxGeometryOutputVertices u32
+  maxGeometryTotalOutputComponents u32
+  maxFragmentInputComponents u32
+  maxFragmentOutputAttachments u32
+  maxFragmentDualSrcAttachments u32
+  maxFragmentCombinedOutputResources u32
+  maxComputeSharedMemorySize u32
+  maxComputeWorkGroupCount arr 3 u32
+  maxComputeWorkGroupInvocations u32
+  maxComputeWorkGroupSize arr 3 u32
+  subPixelPrecisionBits u32
+  subTexelPrecisionBits u32
+  mipmapPrecisionBits u32
+  maxDrawIndexedIndexValue u32
+  maxDrawIndirectCount u32
+  maxSamplerLodBias f32
+  maxSamplerAnisotropy f32
+  maxViewports u32
+  maxViewportDimensions arr 2 u32
+  viewportBoundsRange arr 2 f32
+  viewportSubPixelBits u32
+  minMemoryMapAlignment be64
+  minTexelBufferOffsetAlignment u64
+  minUniformBufferOffsetAlignment u64
+  minStorageBufferOffsetAlignment u64
+  minTexelOffset i32
+  maxTexelOffset u32
+  minTexelGatherOffset i32
+  maxTexelGatherOffset u32
+  minInterpolationOffset f32
+  maxInterpolationOffset f32
+  subPixelInterpolationOffsetBits u32
+  maxFramebufferWidth u32
+  maxFramebufferHeight u32
+  maxFramebufferLayers u32
+  framebufferColorSampleCounts u32
+  framebufferDepthSampleCounts u32
+  framebufferStencilSampleCounts u32
+  framebufferNoAttachmentsSampleCounts u32
+  maxColorAttachments u32
+  sampledImageColorSampleCounts u32
+  sampledImageIntegerSampleCounts u32
+  sampledImageDepthSampleCounts u32
+  sampledImageStencilSampleCounts u32
+  storageImageSampleCounts u32
+  maxSampleMaskWords u32
+  timestampComputeAndGraphics u32
+  timestampPeriod f32
+  maxClipDistances u32
+  maxCullDistances u32
+  maxCombinedClipAndCullDistances u32
+  discreteQueuePriorities u32
+  pointSizeRange arr 2 f32
+  lineWidthRange arr 2 f32
+  pointSizeGranularity f32
+  lineWidthGranularity f32
+  strictLines u32
+  standardSampleLocations u32
+  optimalBufferCopyOffsetAlignment u64
+  optimalBufferCopyRowPitchAlignment u64
+  nonCoherentAtomSize u64
+struct VkPhysicalDeviceMemoryProperties
+  memoryTypeCount u32
+  memoryTypes arr 32 S:VkMemoryType
+  memoryHeapCount u32
+  memoryHeaps arr 16 S:VkMemoryHeap
+struct VkPhysicalDeviceSparseProperties
+  residencyStandard2DBlockShape u32
+  residencyStandard2DMultisampleBlockShape u32
+  residencyStandard3DBlockShape u32
+  residencyAlignedMipSize u32
+  residencyNonResidentStrict u32
+struct VkPhysicalDeviceProperties
+  apiVersion u32
+  driverVersion u32
+  vendorID u32
+  deviceID u32
+  deviceType u32
+  deviceName arr 256 u8
+  pipelineCacheUUID arr 16 u8
+  limits S:VkPhysicalDeviceLimits
+  sparseProperties S:VkPhysicalDeviceSparseProperties
+struct VkQueueFamilyProperties
+  queueFlags u32
+  queueCount u32
+  timestampValidBits u32
+  minImageTransferGranularity S:VkExtent3D
+struct VkDeviceQueueCreateInfo
+  chain
+  flags u32
+  queueFamilyIndex u32
+  queueCount u32
+  pQueuePriorities vec queueCount f32
+struct VkDeviceCreateInfo
+  chain
+  flags u32
+  queueCreateInfoCount u32
+  pQueueCreateInfos vec queueCreateInfoCount S:VkDeviceQueueCreateInfo
+  enabledLayerCount u32
+  ppEnabledLayerNames strs
+  enabledExtensionCount u32
+  ppEnabledExtensionNames strs
+  pEnabledFeatures opt S:VkPhysicalDeviceFeatures
+struct VkExtensionProperties
+  extensionName arr 256 u8
+  specVersion u32
+struct VkLayerProperties
+  layerName arr 256 u8
+  specVersion u32
+  implementationVersion u32
+  description arr 256 u8
+struct VkSubmitInfo
+  chain
+  waitSemaphoreCount u32
+  pWaitSemaphores vec waitSemaphoreCount handle
+  pWaitDstStageMask vec waitSemaphoreCount u32
+  commandBufferCount u32
+  pCommandBuffers vec commandBufferCount handle
+  signalSemaphoreCount u32
+  pSignalSemaphores vec signalSemaphoreCount handle
+struct VkMappedMemoryRange
+  chain
+  memory handle
+  offset u64
+  size u64
+struct VkMemoryAllocateInfo
+  chain
+  allocationSize u64
+  memoryTypeIndex u32
+struct VkMemoryRequirements
+  size u64
+  alignment u64
+  memoryTypeBits u32
+struct VkSparseMemoryBind
+  resourceOffset u64
+  size u64
+  memory handle
+  memoryOffset u64
+  flags u32
+struct VkSparseBufferMemoryBindInfo
+  buffer handle
+  bindCount u32
+  pBinds vec bindCount S:VkSparseMemoryBind
+struct VkSparseImageOpaqueMemoryBindInfo
+  image handle
+  bindCount u32
+  pBinds vec bindCount S:VkSparseMemoryBind
+struct VkImageSubresource
+  aspectMask u32
+  mipLevel u32
+  arrayLayer u32
+struct VkSparseImageMemoryBind
+  subresource S:VkImageSubresource
+  offset S:VkOffset3D
+  extent S:VkExtent3D
+  memory handle
+  memoryOffset u64
+  flags u32
+struct VkSparseImageMemoryBindInfo
+  image handle
+  bindCount u32
+  pBinds vec bindCount S:VkSparseImageMemoryBind
+struct VkBindSparseInfo
+  chain
+  waitSemaphoreCount u32
+  pWaitSemaphores vec waitSemaphoreCount handle
+  bufferBindCount u32
+  pBufferBinds vec bufferBindCount S:VkSparseBufferMemoryBindInfo
+  imageOpaqueBindCount u32
+  pImageOpaqueBinds vec imageOpaqueBindCount S:VkSparseImageOpaqueMemoryBindInfo
+  imageBindCount u32
+  pImageBinds vec imageBindCount S:VkSparseImageMemoryBindInfo
+  signalSemaphoreCount u32
+  pSignalSemaphores vec signalSemaphoreCount handle
+struct VkSparseImageFormatProperties
+  aspectMask u32
+  imageGranularity S:VkExtent3D
+  flags u32
+struct VkSparseImageMemoryRequirements
+  formatProperties S:VkSparseImageFormatProperties
+  imageMipTailFirstLod u32
+  imageMipTailSize u64
+  imageMipTailOffset u64
+  imageMipTailStride u64
+struct VkFenceCreateInfo
+  chain
+  flags u32
+struct VkSemaphoreCreateInfo
+  chain
+  flags u32
+struct VkEventCreateInfo
+  chain
+  flags u32
+struct VkQueryPoolCreateInfo
+  chain
+  flags u32
+  queryType u32
+  queryCount u32
+  pipelineStatistics u32
+struct VkBufferCreateInfo
+  chain
+  flags u32
+  size u64
+  usage u32
+  sharingMode u32
+  queueFamilyIndexCount u32
+  pQueueFamilyIndices opt vec queueFamilyIndexCount u32
+struct VkBufferViewCreateInfo
+  chain
+  flags u32
+  buffer handle
+  format u32
+  offset u64
+  range u64
+struct VkImageCreateInfo
+  chain
+  flags u32
+  imageType u32
+  format u32
+  extent S:VkExtent3D
+  mipLevels u32
+  arrayLayers u32
+  samples u32
+  tiling u32
+  usage u32
+  sharingMode u32
+  queueFamilyIndexCount u32
+  pQueueFamilyIndices opt vec queueFamilyIndexCount u32
+  initialLayout u32
+struct VkSubresourceLayout
+  offset u64
+  size u64
+  rowPitch u64
+  arrayPitch u64
+  depthPitch u64
+struct VkComponentMapping
+  r u32
+  g u32
+  b u32
+  a u32
+struct VkImageViewCreateInfo
+  chain
+  flags u32
+  image handle
+  viewType u32
+  format u32
+  components S:VkComponentMapping
+  subresourceRange S:VkImageSubresourceRange
+struct VkShaderModuleCreateInfo
+  chain
+  flags u32
+  codeSize be64
+  pCode vec codeSize/4 u32
+struct VkPipelineCacheCreateInfo
+  chain
+  flags u32
+  initialDataSize be64
+  pInitialData vec initialDataSize u8
+struct VkSpecializationMapEntry
+  constantID u32
+  offset u32
+  size be64
+struct VkSpecializationInfo
+  mapEntryCount u32
+  pMapEntries vec mapEntryCount S:VkSpecializationMapEntry
+  dataSize be64
+  pData vec dataSize u8
+struct VkPipelineShaderStageCreateInfo
+  chain
+  flags u32
+  stage u32
+  module handle
+  pName str
+  pSpecializationInfo opt S:VkSpecializationInfo
+struct VkComputePipelineCreateInfo
+  chain
+  flags u32
+  stage S:VkPipelineShaderStageCreateInfo
+  layout handle
+  basePipelineHandle handle
+  basePipelineIndex i32
+struct VkVertexInputBindingDescription
+  binding u32
+  stride u32
+  inputRate u32
+struct VkVertexInputAttributeDescription
+  location u32
+  binding u32
+  format u32
+  offset u32
+struct VkPipelineVertexInputStateCreateInfo
+  chain
+  flags u32
+  vertexBindingDescriptionCount u32
+  pVertexBindingDescriptions vec vertexBindingDescriptionCount S:VkVertexInputBindingDescription
+  vertexAttributeDescriptionCount u32
+  pVertexAttributeDescriptions vec vertexAttributeDescriptionCount S:VkVertexInputAttributeDescription
+struct VkPipelineInputAssemblyStateCreateInfo
+  chain
+  flags u32
+  topology u32
+  primitiveRestartEnable u32
+struct VkPipelineTessellationStateCreateInfo
+  chain
+  flags u32
+  patchControlPoints u32
+struct VkViewport
+  x f32
+  y f32
+  width f32
+  height f32
+  minDepth f32
+  maxDepth f32
+struct VkPipelineViewportStateCreateInfo
+  chain
+  flags u32
+  viewportCount u32
+  pViewports opt vec viewportCount S:VkViewport
+  scissorCount u32
+  pScissors opt vec scissorCount S:VkRect2D
+struct VkPipelineRasterizationStateCreateInfo
+  chain
+  flags u32
+  depthClampEnable u32
+  rasterizerDiscardEnable u32
+  polygonMode u32
+  cullMode u32
+  frontFace u32
+  depthBiasEnable u32
+  depthBiasConstantFactor f32
+  depthBiasClamp f32
+  depthBiasSlopeFactor f32
+  lineWidth f32
+struct VkPipelineMultisampleStateCreateInfo
+  chain
+  flags u32
+  rasterizationSamples u32
+  sampleShadingEnable u32
+  minSampleShading f32
+  pSampleMask opt vec ((rasterizationSamples)+31)/32 u32
+  alphaToCoverageEnable u32
+  alphaToOneEnable u32
+struct VkStencilOpState
+  failOp u32
+  passOp u32
+  depthFailOp u32
+  compareOp u32
+  compareMask u32
+  writeMask u32
+  reference u32
+struct VkPipelineDepthStencilStateCreateInfo
+  chain
+  flags u32
+  depthTestEnable u32
+  depthWriteEnable u32
+  depthCompareOp u32
+  depthBoundsTestEnable u32
+  stencilTestEnable u32
+  front S:VkStencilOpState
+  back S:VkStencilOpState
+  minDepthBounds f32
+  maxDepthBounds f32
+struct VkPipelineColorBlendAttachmentState
+  blendEnable u32
+  srcColorBlendFactor u32
+  dstColorBlendFactor u32
+  colorBlendOp u32
+  srcAlphaBlendFactor u32
+  dstAlphaBlendFactor u32
+  alphaBlendOp u32
+  colorWriteMask u32
+struct VkPipelineColorBlendStateCreateInfo
+  chain
+  flags u32
+  logicOpEnable u32
+  logicOp u32
+  attachmentCount u32
+  pAttachments vec attachmentCount S:VkPipelineColorBlendAttachmentState
+  blendConstants arr 4 f32
+struct VkPipelineDynamicStateCreateInfo
+  chain
+  flags u32
+  dynamicStateCount u32
+  pDynamicStates vec dynamicStateCount u32
+struct VkGraphicsPipelineCreateInfo
+  hasRasterization be32
+  hasTessellation be32
+  chain
+  flags u32
+  stageCount u32
+  pStages vec stageCount S:VkPipelineShaderStageCreateInfo
+  pVertexInputState opt S:VkPipelineVertexInputStateCreateInfo
+  pInputAssemblyState opt S:VkPipelineInputAssemblyStateCreateInfo
+  pTessellationState opt when hasTessellation S:VkPipelineTessellationStateCreateInfo
+  pViewportState opt when hasRasterization S:VkPipelineViewportStateCreateInfo
+  pRasterizationState opt S:VkPipelineRasterizationStateCreateInfo
+  pMultisampleState opt when hasRasterization S:VkPipelineMultisampleStateCreateInfo
+  pDepthStencilState opt when hasRasterization S:VkPipelineDepthStencilStateCreateInfo
+  pColorBlendState opt when hasRasterization S:VkPipelineColorBlendStateCreateInfo
+  pDynamicState opt S:VkPipelineDynamicStateCreateInfo
+  layout handle
+  renderPass handle
+  subpass u32
+  basePipelineHandle handle
+  basePipelineIndex i32
+struct VkPushConstantRange
+  stageFlags u32
+  offset u32
+  size u32
+struct VkPipelineLayoutCreateInfo
+  chain
+  flags u32
+  setLayoutCount u32
+  pSetLayouts vec setLayoutCount handle
+  pushConstantRangeCount u32
+  pPushConstantRanges vec pushConstantRangeCount S:VkPushConstantRange
+struct VkSamplerCreateInfo
+  chain
+  flags u32
+  magFilter u32
+  minFilter u32
+  mipmapMode u32
+  addressModeU u32
+  addressModeV u32
+  addressModeW u32
+  mipLodBias f32
+  anisotropyEnable u32
+  maxAnisotropy f32
+  compareEnable u32
+  compareOp u32
+  minLod f32
+  maxLod f32
+  borderColor u32
+  unnormalizedCoordinates u32
+struct VkCopyDescriptorSet
+  chain
+  srcSet handle
+  srcBinding u32
+  srcArrayElement u32
+  dstSet handle
+  dstBinding u32
+  dstArrayElement u32
+  descriptorCount u32
+struct VkDescriptorBufferInfo
+  buffer handle
+  offset u64
+  range u64
+struct VkDescriptorImageInfo
+  sampler handle
+  imageView handle
+  imageLayout u32
+struct VkDescriptorPoolSize
+  type u32
+  descriptorCount u32
+struct VkDescriptorPoolCreateInfo
+  chain
+  flags u32
+  maxSets u32
+  poolSizeCount u32
+  pPoolSizes vec poolSizeCount S:VkDescriptorPoolSize
+struct VkDescriptorSetAllocateInfo
+  chain
+  descriptorPool handle
+  descriptorSetCount u32
+  pSetLayouts vec descriptorSetCount handle
+struct VkDescriptorSetLayoutBinding
+  binding u32
+  descriptorType u32
+  descriptorCount u32
+  stageFlags u32
+  pImmutableSamplers opt vec descriptorCount handle
+struct VkDescriptorSetLayoutCreateInfo
+  chain
+  flags u32
+  bindingCount u32
+  pBindings vec bindingCount S:VkDescriptorSetLayoutBinding
+struct VkWriteDescriptorSet
+  chain
+  dstSet handle
+  dstBinding u32
+  dstArrayElement u32
+  descriptorCount u32
+  descriptorType u32
+  pImageInfo opt when (0==descriptorType)||(1==descriptorType)||(2==descriptorType)||(3==descriptorType)||(10==descriptorType) vec descriptorCount S:VkDescriptorImageInfo
+  pBufferInfo opt when (6==descriptorType)||(8==descriptorType)||(7==descriptorType)||(9==descriptorType) vec descriptorCount S:VkDescriptorBufferInfo
+  pTexelBufferView opt when (4==descriptorType)||(5==descriptorType) vec descriptorCount handle
+struct VkAttachmentDescription
+  flags u32
+  format u32
+  samples u32
+  loadOp u32
+  storeOp u32
+  stencilLoadOp u32
+  stencilStoreOp u32
+  initialLayout u32
+  finalLayout u32
+struct VkAttachmentReference
+  attachment u32
+  layout u32
+struct VkFramebufferCreateInfo
+  chain
+  flags u32
+  renderPass handle
+  attachmentCount u32
+  pAttachments when (flags&1)==0 vec attachmentCount handle
+  width u32
+  height u32
+  layers u32
+struct VkSubpassDescription
+  flags u32
+  pipelineBindPoint u32
+  inputAttachmentCount u32
+  pInputAttachments vec inputAttachmentCount S:VkAttachmentReference
+  colorAttachmentCount u32
+  pColorAttachments vec colorAttachmentCount S:VkAttachmentReference
+  pResolveAttachments opt vec colorAttachmentCount S:VkAttachmentReference
+  pDepthStencilAttachment opt S:VkAttachmentReference
+  preserveAttachmentCount u32
+  pPreserveAttachments vec preserveAttachmentCount u32
+struct VkSubpassDependency
+  srcSubpass u32
+  dstSubpass u32
+  srcStageMask u32
+  dstStageMask u32
+  srcAccessMask u32
+  dstAccessMask u32
+  dependencyFlags u32
+struct VkRenderPassCreateInfo
+  chain
+  flags u32
+  attachmentCount u32
+  pAttachments vec attachmentCount S:VkAttachmentDescription
+  subpassCount u32
+  pSubpasses vec subpassCount S:VkSubpassDescription
+  dependencyCount u32
+  pDependencies vec dependencyCount S:VkSubpassDependency
+struct VkCommandPoolCreateInfo
+  chain
+  flags u32
+  queueFamilyIndex u32
+struct VkCommandBufferAllocateInfo
+  chain
+  commandPool handle
+  level u32
+  commandBufferCount u32
+struct VkCommandBufferInheritanceInfo
+  chain
+  renderPass handle
+  subpass u32
+  framebuffer handle
+  occlusionQueryEnable u32
+  queryFlags u32
+  pipelineStatistics u32
+struct VkCommandBufferBeginInfo
+  chain
+  flags u32
+  pInheritanceInfo opt S:VkCommandBufferInheritanceInfo
+struct VkBufferCopy
+  srcOffset u64
+  dstOffset u64
+  size u64
+struct VkImageSubresourceLayers
+  aspectMask u32
+  mipLevel u32
+  baseArrayLayer u32
+  layerCount u32
+struct VkBufferImageCopy
+  bufferOffset u64
+  bufferRowLength u32
+  bufferImageHeight u32
+  imageSubresource S:VkImageSubresourceLayers
+  imageOffset S:VkOffset3D
+  imageExtent S:VkExtent3D
+struct VkClearColorValue
+  float32 arr 4 f32
+struct VkClearDepthStencilValue
+  depth f32
+  stencil u32
+struct VkClearValue
+  color S:VkClearColorValue
+struct VkClearAttachment
+  aspectMask u32
+  colorAttachment u32
+  clearValue S:VkClearValue
+struct VkClearRect
+  rect S:VkRect2D
+  baseArrayLayer u32
+  layerCount u32
+struct VkImageBlit
+  srcSubresource S:VkImageSubresourceLayers
+  srcOffsets arr 2 S:VkOffset3D
+  dstSubresource S:VkImageSubresourceLayers
+  dstOffsets arr 2 S:VkOffset3D
+struct VkImageCopy
+  srcSubresource S:VkImageSubresourceLayers
+  srcOffset S:VkOffset3D
+  dstSubresource S:VkImageSubresourceLayers
+  dstOffset S:VkOffset3D
+  extent S:VkExtent3D
+struct VkImageResolve
+  srcSubresource S:VkImageSubresourceLayers
+  srcOffset S:VkOffset3D
+  dstSubresource S:VkImageSubresourceLayers
+  dstOffset S:VkOffset3D
+  extent S:VkExtent3D
+struct VkRenderPassBeginInfo
+  chain
+  renderPass handle
+  framebuffer handle
+  renderArea S:VkRect2D
+  clearValueCount u32
+  pClearValues opt vec clearValueCount S:VkClearValue
+struct VkPhysicalDeviceSubgroupProperties
+  chain
+  subgroupSize u32
+  supportedStages u32
+  supportedOperations u32
+  quadOperationsInAllStages u32
+struct VkBindBufferMemoryInfo
+  chain
+  buffer handle
+  memory handle
+  memoryOffset u64
+struct VkBindImageMemoryInfo
+  chain
+  image handle
+  memory handle
+  memoryOffset u64
+struct VkPhysicalDevice16BitStorageFeatures
+  chain
+  storageBuffer16BitAccess u32
+  uniformAndStorageBuffer16BitAccess u32
+  storagePushConstant16 u32
+  storageInputOutput16 u32
+struct VkMemoryDedicatedRequirements
+  chain
+  prefersDedicatedAllocation u32
+  requiresDedicatedAllocation u32
+struct VkMemoryDedicatedAllocateInfo
+  chain
+  image handle
+  buffer handle
+struct VkMemoryAllocateFlagsInfo
+  chain
+  flags u32
+  deviceMask u32
+struct VkDeviceGroupRenderPassBeginInfo
+  chain
+  deviceMask u32
+  deviceRenderAreaCount u32
+  pDeviceRenderAreas vec deviceRenderAreaCount S:VkRect2D
+struct VkDeviceGroupCommandBufferBeginInfo
+  chain
+  deviceMask u32
+struct VkDeviceGroupSubmitInfo
+  chain
+  waitSemaphoreCount u32
+  pWaitSemaphoreDeviceIndices vec waitSemaphoreCount u32
+  commandBufferCount u32
+  pCommandBufferDeviceMasks vec commandBufferCount u32
+  signalSemaphoreCount u32
+  pSignalSemaphoreDeviceIndices vec signalSemaphoreCount u32
+struct VkDeviceGroupBindSparseInfo
+  chain
+  resourceDeviceIndex u32
+  memoryDeviceIndex u32
+struct VkBindBufferMemoryDeviceGroupInfo
+  chain
+  deviceIndexCount u32
+  pDeviceIndices vec deviceIndexCount u32
+struct VkBindImageMemoryDeviceGroupInfo
+  chain
+  deviceIndexCount u32
+  pDeviceIndices vec deviceIndexCount u32
+  splitInstanceBindRegionCount u32
+  pSplitInstanceBindRegions vec splitInstanceBindRegionCount S:VkRect2D
+struct VkPhysicalDeviceGroupProperties
+  chain
+  physicalDeviceCount u32
+  physicalDevices arr 32 u32
+  subsetAllocation u32
+struct VkDeviceGroupDeviceCreateInfo
+  chain
+  physicalDeviceCount u32
+  pPhysicalDevices vec physicalDeviceCount handle
+struct VkBufferMemoryRequirementsInfo2
+  chain
+  buffer handle
+struct VkImageMemoryRequirementsInfo2
+  chain
+  image handle
+struct VkImageSparseMemoryRequirementsInfo2
+  chain
+  image handle
+struct VkMemoryRequirements2
+  chain
+  memoryRequirements S:VkMemoryRequirements
+struct VkSparseImageMemoryRequirements2
+  chain
+  memoryRequirements S:VkSparseImageMemoryRequirements
+struct VkPhysicalDeviceFeatures2
+  chain
+  features S:VkPhysicalDeviceFeatures
+struct VkPhysicalDeviceProperties2
+  chain
+  properties S:VkPhysicalDeviceProperties
+struct VkFormatProperties2
+  chain
+  formatProperties S:VkFormatProperties
+struct VkImageFormatProperties2
+  chain
+  imageFormatProperties S:VkImageFormatProperties
+struct VkPhysicalDeviceImageFormatInfo2
+  chain
+  format u32
+  type u32
+  tiling u32
+  usage u32
+  flags u32
+struct VkQueueFamilyProperties2
+  chain
+  queueFamilyProperties S:VkQueueFamilyProperties
+struct VkPhysicalDeviceMemoryProperties2
+  chain
+  memoryProperties S:VkPhysicalDeviceMemoryProperties
+struct VkSparseImageFormatProperties2
+  chain
+  properties S:VkSparseImageFormatProperties
+struct VkPhysicalDeviceSparseImageFormatInfo2
+  chain
+  format u32
+  type u32
+  samples u32
+  usage u32
+  tiling u32
+struct VkPhysicalDevicePointClippingProperties
+  chain
+  pointClippingBehavior u32
+struct VkInputAttachmentAspectReference
+  subpass u32
+  inputAttachmentIndex u32
+  aspectMask u32
+struct VkRenderPassInputAttachmentAspectCreateInfo
+  chain
+  aspectReferenceCount u32
+  pAspectReferences vec aspectReferenceCount S:VkInputAttachmentAspectReference
+struct VkImageViewUsageCreateInfo
+  chain
+  usage u32
+struct VkPipelineTessellationDomainOriginStateCreateInfo
+  chain
+  domainOrigin u32
+struct VkRenderPassMultiviewCreateInfo
+  chain
+  subpassCount u32
+  pViewMasks vec subpassCount u32
+  dependencyCount u32
+  pViewOffsets vec dependencyCount i32
+  correlationMaskCount u32
+  pCorrelationMasks vec correlationMaskCount u32
+struct VkPhysicalDeviceMultiviewFeatures
+  chain
+  multiview u32
+  multiviewGeometryShader u32
+  multiviewTessellationShader u32
+struct VkPhysicalDeviceMultiviewProperties
+  chain
+  maxMultiviewViewCount u32
+  maxMultiviewInstanceIndex u32
+struct VkPhysicalDeviceVariablePointersFeatures
+  chain
+  variablePointersStorageBuffer u32
+  variablePointers u32
+struct VkPhysicalDeviceProtectedMemoryFeatures
+  chain
+  protectedMemory u32
+struct VkPhysicalDeviceProtectedMemoryProperties
+  chain
+  protectedNoFault u32
+struct VkDeviceQueueInfo2
+  chain
+  flags u32
+  queueFamilyIndex u32
+  queueIndex u32
+struct VkProtectedSubmitInfo
+  chain
+  protectedSubmit u32
+struct VkSamplerYcbcrConversionCreateInfo
+  chain
+  format u32
+  ycbcrModel u32
+  ycbcrRange u32
+  components S:VkComponentMapping
+  xChromaOffset u32
+  yChromaOffset u32
+  chromaFilter u32
+  forceExplicitReconstruction u32
+struct VkSamplerYcbcrConversionInfo
+  chain
+  conversion handle
+struct VkBindImagePlaneMemoryInfo
+  chain
+  planeAspect u32
+struct VkImagePlaneMemoryRequirementsInfo
+  chain
+  planeAspect u32
+struct VkPhysicalDeviceSamplerYcbcrConversionFeatures
+  chain
+  samplerYcbcrConversion u32
+struct VkSamplerYcbcrConversionImageFormatProperties
+  chain
+  combinedImageSamplerDescriptorCount u32
+struct VkDescriptorUpdateTemplateEntry
+  dstBinding u32
+  dstArrayElement u32
+  descriptorCount u32
+  descriptorType u32
+  offset be64
+  stride be64
+struct VkDescriptorUpdateTemplateCreateInfo
+  chain
+  flags u32
+  descriptorUpdateEntryCount u32
+  pDescriptorUpdateEntries vec descriptorUpdateEntryCount S:VkDescriptorUpdateTemplateEntry
+  templateType u32
+  descriptorSetLayout handle
+  pipelineBindPoint u32
+  pipelineLayout handle
+  set u32
+struct VkExternalMemoryProperties
+  externalMemoryFeatures u32
+  exportFromImportedHandleTypes u32
+  compatibleHandleTypes u32
+struct VkPhysicalDeviceExternalImageFormatInfo
+  chain
+  handleType u32
+struct VkExternalImageFormatProperties
+  chain
+  externalMemoryProperties S:VkExternalMemoryProperties
+struct VkPhysicalDeviceExternalBufferInfo
+  chain
+  flags u32
+  usage u32
+  handleType u32
+struct VkExternalBufferProperties
+  chain
+  externalMemoryProperties S:VkExternalMemoryProperties
+struct VkPhysicalDeviceIDProperties
+  chain
+  deviceUUID arr 16 u8
+  driverUUID arr 16 u8
+  deviceLUID arr 8 u8
+  deviceNodeMask u32
+  deviceLUIDValid u32
+struct VkExternalMemoryImageCreateInfo
+  chain
+  handleTypes u32
+struct VkExternalMemoryBufferCreateInfo
+  chain
+  handleTypes u32
+struct VkExportMemoryAllocateInfo
+  chain
+  handleTypes u32
+struct VkPhysicalDeviceExternalFenceInfo
+  chain
+  handleType u32
+struct VkExternalFenceProperties
+  chain
+  exportFromImportedHandleTypes u32
+  compatibleHandleTypes u32
+  externalFenceFeatures u32
+struct VkExportFenceCreateInfo
+  chain
+  handleTypes u32
+struct VkExportSemaphoreCreateInfo
+  chain
+  handleTypes u32
+struct VkPhysicalDeviceExternalSemaphoreInfo
+  chain
+  handleType u32
+struct VkExternalSemaphoreProperties
+  chain
+  exportFromImportedHandleTypes u32
+  compatibleHandleTypes u32
+  externalSemaphoreFeatures u32
+struct VkPhysicalDeviceMaintenance3Properties
+  chain
+  maxPerSetDescriptors u32
+  maxMemoryAllocationSize u64
+struct VkDescriptorSetLayoutSupport
+  chain
+  supported u32
+struct VkPhysicalDeviceShaderDrawParametersFeatures
+  chain
+  shaderDrawParameters u32
+struct VkPhysicalDeviceVulkan11Features
+  chain
+  storageBuffer16BitAccess u32
+  uniformAndStorageBuffer16BitAccess u32
+  storagePushConstant16 u32
+  storageInputOutput16 u32
+  multiview u32
+  multiviewGeometryShader u32
+  multiviewTessellationShader u32
+  variablePointersStorageBuffer u32
+  variablePointers u32
+  protectedMemory u32
+  samplerYcbcrConversion u32
+  shaderDrawParameters u32
+struct VkPhysicalDeviceVulkan11Properties
+  chain
+  deviceUUID arr 16 u8
+  driverUUID arr 16 u8
+  deviceLUID arr 8 u8
+  deviceNodeMask u32
+  deviceLUIDValid u32
+  subgroupSize u32
+  subgroupSupportedStages u32
+  subgroupSupportedOperations u32
+  subgroupQuadOperationsInAllStages u32
+  pointClippingBehavior u32
+  maxMultiviewViewCount u32
+  maxMultiviewInstanceIndex u32
+  protectedNoFault u32
+  maxPerSetDescriptors u32
+  maxMemoryAllocationSize u64
+struct VkPhysicalDeviceVulkan12Features
+  chain
+  samplerMirrorClampToEdge u32
+  drawIndirectCount u32
+  storageBuffer8BitAccess u32
+  uniformAndStorageBuffer8BitAccess u32
+  storagePushConstant8 u32
+  shaderBufferInt64Atomics u32
+  shaderSharedInt64Atomics u32
+  shaderFloat16 u32
+  shaderInt8 u32
+  descriptorIndexing u32
+  shaderInputAttachmentArrayDynamicIndexing u32
+  shaderUniformTexelBufferArrayDynamicIndexing u32
+  shaderStorageTexelBufferArrayDynamicIndexing u32
+  shaderUniformBufferArrayNonUniformIndexing u32
+  shaderSampledImageArrayNonUniformIndexing u32
+  shaderStorageBufferArrayNonUniformIndexing u32
+  shaderStorageImageArrayNonUniformIndexing u32
+  shaderInputAttachmentArrayNonUniformIndexing u32
+  shaderUniformTexelBufferArrayNonUniformIndexing u32
+  shaderStorageTexelBufferArrayNonUniformIndexing u32
+  descriptorBindingUniformBufferUpdateAfterBind u32
+  descriptorBindingSampledImageUpdateAfterBind u32
+  descriptorBindingStorageImageUpdateAfterBind u32
+  descriptorBindingStorageBufferUpdateAfterBind u32
+  descriptorBindingUniformTexelBufferUpdateAfterBind u32
+  descriptorBindingStorageTexelBufferUpdateAfterBind u32
+  descriptorBindingUpdateUnusedWhilePending u32
+  descriptorBindingPartiallyBound u32
+  descriptorBindingVariableDescriptorCount u32
+  runtimeDescriptorArray u32
+  samplerFilterMinmax u32
+  scalarBlockLayout u32
+  imagelessFramebuffer u32
+  uniformBufferStandardLayout u32
+  shaderSubgroupExtendedTypes u32
+  separateDepthStencilLayouts u32
+  hostQueryReset u32
+  timelineSemaphore u32
+  bufferDeviceAddress u32
+  bufferDeviceAddressCaptureReplay u32
+  bufferDeviceAddressMultiDevice u32
+  vulkanMemoryModel u32
+  vulkanMemoryModelDeviceScope u32
+  vulkanMemoryModelAvailabilityVisibilityChains u32
+  shaderOutputViewportIndex u32
+  shaderOutputLayer u32
+  subgroupBroadcastDynamicId u32
+struct VkConformanceVersion
+  major u8
+  minor u8
+  subminor u8
+  patch u8
+struct VkPhysicalDeviceVulkan12Properties
+  chain
+  driverID u32
+  driverName arr 256 u8
+  driverInfo arr 256 u8
+  conformanceVersion S:VkConformanceVersion
+  denormBehaviorIndependence u32
+  roundingModeIndependence u32
+  shaderSignedZeroInfNanPreserveFloat16 u32
+  shaderSignedZeroInfNanPreserveFloat32 u32
+  shaderSignedZeroInfNanPreserveFloat64 u32
+  shaderDenormPreserveFloat16 u32
+  shaderDenormPreserveFloat32 u32
+  shaderDenormPreserveFloat64 u32
+  shaderDenormFlushToZeroFloat16 u32
+  shaderDenormFlushToZeroFloat32 u32
+  shaderDenormFlushToZeroFloat64 u32
+  shaderRoundingModeRTEFloat16 u32
+  shaderRoundingModeRTEFloat32 u32
+  shaderRoundingModeRTEFloat64 u32
+  shaderRoundingModeRTZFloat16 u32
+  shaderRoundingModeRTZFloat32 u32
+  shaderRoundingModeRTZFloat64 u32
+  maxUpdateAfterBindDescriptorsInAllPools u32
+  shaderUniformBufferArrayNonUniformIndexingNative u32
+  shaderSampledImageArrayNonUniformIndexingNative u32
+  shaderStorageBufferArrayNonUniformIndexingNative u32
+  shaderStorageImageArrayNonUniformIndexingNative u32
+  shaderInputAttachmentArrayNonUniformIndexingNative u32
+  robustBufferAccessUpdateAfterBind u32
+  quadDivergentImplicitLod u32
+  maxPerStageDescriptorUpdateAfterBindSamplers u32
+  maxPerStageDescriptorUpdateAfterBindUniformBuffers u32
+  maxPerStageDescriptorUpdateAfterBindStorageBuffers u32
+  maxPerStageDescriptorUpdateAfterBindSampledImages u32
+  maxPerStageDescriptorUpdateAfterBindStorageImages u32
+  maxPerStageDescriptorUpdateAfterBindInputAttachments u32
+  maxPerStageUpdateAfterBindResources u32
+  maxDescriptorSetUpdateAfterBindSamplers u32
+  maxDescriptorSetUpdateAfterBindUniformBuffers u32
+  maxDescriptorSetUpdateAfterBindUniformBuffersDynamic u32
+  maxDescriptorSetUpdateAfterBindStorageBuffers u32
+  maxDescriptorSetUpdateAfterBindStorageBuffersDynamic u32
+  maxDescriptorSetUpdateAfterBindSampledImages u32
+  maxDescriptorSetUpdateAfterBindStorageImages u32
+  maxDescriptorSetUpdateAfterBindInputAttachments u32
+  supportedDepthResolveModes u32
+  supportedStencilResolveModes u32
+  independentResolveNone u32
+  independentResolve u32
+  filterMinmaxSingleComponentFormats u32
+  filterMinmaxImageComponentMapping u32
+  maxTimelineSemaphoreValueDifference u64
+  framebufferIntegerColorSampleCounts u32
+struct VkImageFormatListCreateInfo
+  chain
+  viewFormatCount u32
+  pViewFormats vec viewFormatCount u32
+struct VkAttachmentDescription2
+  chain
+  flags u32
+  format u32
+  samples u32
+  loadOp u32
+  storeOp u32
+  stencilLoadOp u32
+  stencilStoreOp u32
+  initialLayout u32
+  finalLayout u32
+struct VkAttachmentReference2
+  chain
+  attachment u32
+  layout u32
+  aspectMask u32
+struct VkSubpassDescription2
+  chain
+  flags u32
+  pipelineBindPoint u32
+  viewMask u32
+  inputAttachmentCount u32
+  pInputAttachments vec inputAttachmentCount S:VkAttachmentReference2
+  colorAttachmentCount u32
+  pColorAttachments vec colorAttachmentCount S:VkAttachmentReference2
+  pResolveAttachments opt vec colorAttachmentCount S:VkAttachmentReference2
+  pDepthStencilAttachment opt S:VkAttachmentReference2
+  preserveAttachmentCount u32
+  pPreserveAttachments vec preserveAttachmentCount u32
+struct VkSubpassDependency2
+  chain
+  srcSubpass u32
+  dstSubpass u32
+  srcStageMask u32
+  dstStageMask u32
+  srcAccessMask u32
+  dstAccessMask u32
+  dependencyFlags u32
+  viewOffset i32
+struct VkRenderPassCreateInfo2
+  chain
+  flags u32
+  attachmentCount u32
+  pAttachments vec attachmentCount S:VkAttachmentDescription2
+  subpassCount u32
+  pSubpasses vec subpassCount S:VkSubpassDescription2
+  dependencyCount u32
+  pDependencies vec dependencyCount S:VkSubpassDependency2
+  correlatedViewMaskCount u32
+  pCorrelatedViewMasks vec correlatedViewMaskCount u32
+struct VkSubpassBeginInfo
+  chain
+  contents u32
+struct VkSubpassEndInfo
+  chain
+struct VkPhysicalDevice8BitStorageFeatures
+  chain
+  storageBuffer8BitAccess u32
+  uniformAndStorageBuffer8BitAccess u32
+  storagePushConstant8 u32
+struct VkPhysicalDeviceDriverProperties
+  chain
+  driverID u32
+  driverName arr 256 u8
+  driverInfo arr 256 u8
+  conformanceVersion S:VkConformanceVersion
+struct VkPhysicalDeviceShaderAtomicInt64Features
+  chain
+  shaderBufferInt64Atomics u32
+  shaderSharedInt64Atomics u32
+struct VkPhysicalDeviceShaderFloat16Int8Features
+  chain
+  shaderFloat16 u32
+  shaderInt8 u32
+struct VkPhysicalDeviceFloatControlsProperties
+  chain
+  denormBehaviorIndependence u32
+  roundingModeIndependence u32
+  shaderSignedZeroInfNanPreserveFloat16 u32
+  shaderSignedZeroInfNanPreserveFloat32 u32
+  shaderSignedZeroInfNanPreserveFloat64 u32
+  shaderDenormPreserveFloat16 u32
+  shaderDenormPreserveFloat32 u32
+  shaderDenormPreserveFloat64 u32
+  shaderDenormFlushToZeroFloat16 u32
+  shaderDenormFlushToZeroFloat32 u32
+  shaderDenormFlushToZeroFloat64 u32
+  shaderRoundingModeRTEFloat16 u32
+  shaderRoundingModeRTEFloat32 u32
+  shaderRoundingModeRTEFloat64 u32
+  shaderRoundingModeRTZFloat16 u32
+  shaderRoundingModeRTZFloat32 u32
+  shaderRoundingModeRTZFloat64 u32
+struct VkDescriptorSetLayoutBindingFlagsCreateInfo
+  chain
+  bindingCount u32
+  pBindingFlags opt vec bindingCount u32
+struct VkPhysicalDeviceDescriptorIndexingFeatures
+  chain
+  shaderInputAttachmentArrayDynamicIndexing u32
+  shaderUniformTexelBufferArrayDynamicIndexing u32
+  shaderStorageTexelBufferArrayDynamicIndexing u32
+  shaderUniformBufferArrayNonUniformIndexing u32
+  shaderSampledImageArrayNonUniformIndexing u32
+  shaderStorageBufferArrayNonUniformIndexing u32
+  shaderStorageImageArrayNonUniformIndexing u32
+  shaderInputAttachmentArrayNonUniformIndexing u32
+  shaderUniformTexelBufferArrayNonUniformIndexing u32
+  shaderStorageTexelBufferArrayNonUniformIndexing u32
+  descriptorBindingUniformBufferUpdateAfterBind u32
+  descriptorBindingSampledImageUpdateAfterBind u32
+  descriptorBindingStorageImageUpdateAfterBind u32
+  descriptorBindingStorageBufferUpdateAfterBind u32
+  descriptorBindingUniformTexelBufferUpdateAfterBind u32
+  descriptorBindingStorageTexelBufferUpdateAfterBind u32
+  descriptorBindingUpdateUnusedWhilePending u32
+  descriptorBindingPartiallyBound u32
+  descriptorBindingVariableDescriptorCount u32
+  runtimeDescriptorArray u32
+struct VkPhysicalDeviceDescriptorIndexingProperties
+  chain
+  maxUpdateAfterBindDescriptorsInAllPools u32
+  shaderUniformBufferArrayNonUniformIndexingNative u32
+  shaderSampledImageArrayNonUniformIndexingNative u32
+  shaderStorageBufferArrayNonUniformIndexingNative u32
+  shaderStorageImageArrayNonUniformIndexingNative u32
+  shaderInputAttachmentArrayNonUniformIndexingNative u32
+  robustBufferAccessUpdateAfterBind u32
+  quadDivergentImplicitLod u32
+  maxPerStageDescriptorUpdateAfterBindSamplers u32
+  maxPerStageDescriptorUpdateAfterBindUniformBuffers u32
+  maxPerStageDescriptorUpdateAfterBindStorageBuffers u32
+  maxPerStageDescriptorUpdateAfterBindSampledImages u32
+  maxPerStageDescriptorUpdateAfterBindStorageImages u32
+  maxPerStageDescriptorUpdateAfterBindInputAttachments u32
+  maxPerStageUpdateAfterBindResources u32
+  maxDescriptorSetUpdateAfterBindSamplers u32
+  maxDescriptorSetUpdateAfterBindUniformBuffers u32
+  maxDescriptorSetUpdateAfterBindUniformBuffersDynamic u32
+  maxDescriptorSetUpdateAfterBindStorageBuffers u32
+  maxDescriptorSetUpdateAfterBindStorageBuffersDynamic u32
+  maxDescriptorSetUpdateAfterBindSampledImages u32
+  maxDescriptorSetUpdateAfterBindStorageImages u32
+  maxDescriptorSetUpdateAfterBindInputAttachments u32
+struct VkDescriptorSetVariableDescriptorCountAllocateInfo
+  chain
+  descriptorSetCount u32
+  pDescriptorCounts vec descriptorSetCount u32
+struct VkDescriptorSetVariableDescriptorCountLayoutSupport
+  chain
+  maxVariableDescriptorCount u32
+struct VkSubpassDescriptionDepthStencilResolve
+  chain
+  depthResolveMode u32
+  stencilResolveMode u32
+  pDepthStencilResolveAttachment opt S:VkAttachmentReference2
+struct VkPhysicalDeviceDepthStencilResolveProperties
+  chain
+  supportedDepthResolveModes u32
+  supportedStencilResolveModes u32
+  independentResolveNone u32
+  independentResolve u32
+struct VkPhysicalDeviceScalarBlockLayoutFeatures
+  chain
+  scalarBlockLayout u32
+struct VkImageStencilUsageCreateInfo
+  chain
+  stencilUsage u32
+struct VkSamplerReductionModeCreateInfo
+  chain
+  reductionMode u32
+struct VkPhysicalDeviceSamplerFilterMinmaxProperties
+  chain
+  filterMinmaxSingleComponentFormats u32
+  filterMinmaxImageComponentMapping u32
+struct VkPhysicalDeviceVulkanMemoryModelFeatures
+  chain
+  vulkanMemoryModel u32
+  vulkanMemoryModelDeviceScope u32
+  vulkanMemoryModelAvailabilityVisibilityChains u32
+struct VkPhysicalDeviceImagelessFramebufferFeatures
+  chain
+  imagelessFramebuffer u32
+struct VkFramebufferAttachmentImageInfo
+  chain
+  flags u32
+  usage u32
+  width u32
+  height u32
+  layerCount u32
+  viewFormatCount u32
+  pViewFormats vec viewFormatCount u32
+struct VkFramebufferAttachmentsCreateInfo
+  chain
+  attachmentImageInfoCount u32
+  pAttachmentImageInfos vec attachmentImageInfoCount S:VkFramebufferAttachmentImageInfo
+struct VkRenderPassAttachmentBeginInfo
+  chain
+  attachmentCount u32
+  pAttachments vec attachmentCount handle
+struct VkPhysicalDeviceUniformBufferStandardLayoutFeatures
+  chain
+  uniformBufferStandardLayout u32
+struct VkPhysicalDeviceShaderSubgroupExtendedTypesFeatures
+  chain
+  shaderSubgroupExtendedTypes u32
+struct VkPhysicalDeviceSeparateDepthStencilLayoutsFeatures
+  chain
+  separateDepthStencilLayouts u32
+struct VkAttachmentReferenceStencilLayout
+  chain
+  stencilLayout u32
+struct VkAttachmentDescriptionStencilLayout
+  chain
+  stencilInitialLayout u32
+  stencilFinalLayout u32
+struct VkPhysicalDeviceHostQueryResetFeatures
+  chain
+  hostQueryReset u32
+struct VkPhysicalDeviceTimelineSemaphoreFeatures
+  chain
+  timelineSemaphore u32
+struct VkPhysicalDeviceTimelineSemaphoreProperties
+  chain
+  maxTimelineSemaphoreValueDifference u64
+struct VkSemaphoreTypeCreateInfo
+  chain
+  semaphoreType u32
+  initialValue u64
+struct VkTimelineSemaphoreSubmitInfo
+  chain
+  waitSemaphoreValueCount u32
+  pWaitSemaphoreValues opt vec waitSemaphoreValueCount u64
+  signalSemaphoreValueCount u32
+  pSignalSemaphoreValues opt vec signalSemaphoreValueCount u64
+struct VkSemaphoreWaitInfo
+  chain
+  flags u32
+  semaphoreCount u32
+  pSemaphores vec semaphoreCount handle
+  pValues vec semaphoreCount u64
+struct VkSemaphoreSignalInfo
+  chain
+  semaphore handle
+  value u64
+struct VkPhysicalDeviceBufferDeviceAddressFeatures
+  chain
+  bufferDeviceAddress u32
+  bufferDeviceAddressCaptureReplay u32
+  bufferDeviceAddressMultiDevice u32
+struct VkBufferDeviceAddressInfo
+  chain
+  buffer handle
+struct VkBufferOpaqueCaptureAddressCreateInfo
+  chain
+  opaqueCaptureAddress u64
+struct VkMemoryOpaqueCaptureAddressAllocateInfo
+  chain
+  opaqueCaptureAddress u64
+struct VkDeviceMemoryOpaqueCaptureAddressInfo
+  chain
+  memory handle
+struct VkPhysicalDeviceVulkan13Features
+  chain
+  robustImageAccess u32
+  inlineUniformBlock u32
+  descriptorBindingInlineUniformBlockUpdateAfterBind u32
+  pipelineCreationCacheControl u32
+  privateData u32
+  shaderDemoteToHelperInvocation u32
+  shaderTerminateInvocation u32
+  subgroupSizeControl u32
+  computeFullSubgroups u32
+  synchronization2 u32
+  textureCompressionASTC_HDR u32
+  shaderZeroInitializeWorkgroupMemory u32
+  dynamicRendering u32
+  shaderIntegerDotProduct u32
+  maintenance4 u32
+struct VkPhysicalDeviceVulkan13Properties
+  chain
+  minSubgroupSize u32
+  maxSubgroupSize u32
+  maxComputeWorkgroupSubgroups u32
+  requiredSubgroupSizeStages u32
+  maxInlineUniformBlockSize u32
+  maxPerStageDescriptorInlineUniformBlocks u32
+  maxPerStageDescriptorUpdateAfterBindInlineUniformBlocks u32
+  maxDescriptorSetInlineUniformBlocks u32
+  maxDescriptorSetUpdateAfterBindInlineUniformBlocks u32
+  maxInlineUniformTotalSize u32
+  integerDotProduct8BitUnsignedAccelerated u32
+  integerDotProduct8BitSignedAccelerated u32
+  integerDotProduct8BitMixedSignednessAccelerated u32
+  integerDotProduct4x8BitPackedUnsignedAccelerated u32
+  integerDotProduct4x8BitPackedSignedAccelerated u32
+  integerDotProduct4x8BitPackedMixedSignednessAccelerated u32
+  integerDotProduct16BitUnsignedAccelerated u32
+  integerDotProduct16BitSignedAccelerated u32
+  integerDotProduct16BitMixedSignednessAccelerated u32
+  integerDotProduct32BitUnsignedAccelerated u32
+  integerDotProduct32BitSignedAccelerated u32
+  integerDotProduct32BitMixedSignednessAccelerated u32
+  integerDotProduct64BitUnsignedAccelerated u32
+  integerDotProduct64BitSignedAccelerated u32
+  integerDotProduct64BitMixedSignednessAccelerated u32
+  integerDotProductAccumulatingSaturating8BitUnsignedAccelerated u32
+  integerDotProductAccumulatingSaturating8BitSignedAccelerated u32
+  integerDotProductAccumulatingSaturating8BitMixedSignednessAccelerated u32
+  integerDotProductAccumulatingSaturating4x8BitPackedUnsignedAccelerated u32
+  integerDotProductAccumulatingSaturating4x8BitPackedSignedAccelerated u32
+  integerDotProductAccumulatingSaturating4x8BitPackedMixedSignednessAccelerated u32
+  integerDotProductAccumulatingSaturating16BitUnsignedAccelerated u32
+  integerDotProductAccumulatingSaturating16BitSignedAccelerated u32
+  integerDotProductAccumulatingSaturating16BitMixedSignednessAccelerated u32
+  integerDotProductAccumulatingSaturating32BitUnsignedAccelerated u32
+  integerDotProductAccumulatingSaturating32BitSignedAccelerated u32
+  integerDotProductAccumulatingSaturating32BitMixedSignednessAccelerated u32
+  integerDotProductAccumulatingSaturating64BitUnsignedAccelerated u32
+  integerDotProductAccumulatingSaturating64BitSignedAccelerated u32
+  integerDotProductAccumulatingSaturating64BitMixedSignednessAccelerated u32
+  storageTexelBufferOffsetAlignmentBytes u64
+  storageTexelBufferOffsetSingleTexelAlignment u32
+  uniformTexelBufferOffsetAlignmentBytes u64
+  uniformTexelBufferOffsetSingleTexelAlignment u32
+  maxBufferSize u64
+struct VkPipelineCreationFeedback
+  flags u32
+  duration u64
+struct VkPipelineCreationFeedbackCreateInfo
+  chain
+  pPipelineCreationFeedback S:VkPipelineCreationFeedback
+  pipelineStageCreationFeedbackCount u32
+  pPipelineStageCreationFeedbacks vec pipelineStageCreationFeedbackCount S:VkPipelineCreationFeedback
+struct VkPhysicalDeviceShaderTerminateInvocationFeatures
+  chain
+  shaderTerminateInvocation u32
+struct VkPhysicalDeviceToolProperties
+  chain
+  name arr 256 u8
+  version arr 256 u8
+  purposes u32
+  description arr 256 u8
+  layer arr 256 u8
+struct VkPhysicalDeviceShaderDemoteToHelperInvocationFeatures
+  chain
+  shaderDemoteToHelperInvocation u32
+struct VkPhysicalDevicePrivateDataFeatures
+  chain
+  privateData u32
+struct VkDevicePrivateDataCreateInfo
+  chain
+  privateDataSlotRequestCount u32
+struct VkPrivateDataSlotCreateInfo
+  chain
+  flags u32
+struct VkPhysicalDevicePipelineCreationCacheControlFeatures
+  chain
+  pipelineCreationCacheControl u32
+struct VkMemoryBarrier2
+  chain
+  srcStageMask u64
+  srcAccessMask u64
+  dstStageMask u64
+  dstAccessMask u64
+struct VkBufferMemoryBarrier2
+  chain
+  srcStageMask u64
+  srcAccessMask u64
+  dstStageMask u64
+  dstAccessMask u64
+  srcQueueFamilyIndex u32
+  dstQueueFamilyIndex u32
+  buffer handle
+  offset u64
+  size u64
+struct VkImageMemoryBarrier2
+  chain
+  srcStageMask u64
+  srcAccessMask u64
+  dstStageMask u64
+  dstAccessMask u64
+  oldLayout u32
+  newLayout u32
+  srcQueueFamilyIndex u32
+  dstQueueFamilyIndex u32
+  image handle
+  subresourceRange S:VkImageSubresourceRange
+struct VkDependencyInfo
+  chain
+  dependencyFlags u32
+  memoryBarrierCount u32
+  pMemoryBarriers vec memoryBarrierCount S:VkMemoryBarrier2
+  bufferMemoryBarrierCount u32
+  pBufferMemoryBarriers vec bufferMemoryBarrierCount S:VkBufferMemoryBarrier2
+  imageMemoryBarrierCount u32
+  pImageMemoryBarriers vec imageMemoryBarrierCount S:VkImageMemoryBarrier2
+struct VkSemaphoreSubmitInfo
+  chain
+  semaphore handle
+  value u64
+  stageMask u64
+  deviceIndex u32
+struct VkCommandBufferSubmitInfo
+  chain
+  commandBuffer handle
+  deviceMask u32
+struct VkSubmitInfo2
+  chain
+  flags u32
+  waitSemaphoreInfoCount u32
+  pWaitSemaphoreInfos vec waitSemaphoreInfoCount S:VkSemaphoreSubmitInfo
+  commandBufferInfoCount u32
+  pCommandBufferInfos vec commandBufferInfoCount S:VkCommandBufferSubmitInfo
+  signalSemaphoreInfoCount u32
+  pSignalSemaphoreInfos vec signalSemaphoreInfoCount S:VkSemaphoreSubmitInfo
+struct VkPhysicalDeviceSynchronization2Features
+  chain
+  synchronization2 u32
+struct VkPhysicalDeviceZeroInitializeWorkgroupMemoryFeatures
+  chain
+  shaderZeroInitializeWorkgroupMemory u32
+struct VkPhysicalDeviceImageRobustnessFeatures
+  chain
+  robustImageAccess u32
+struct VkBufferCopy2
+  chain
+  srcOffset u64
+  dstOffset u64
+  size u64
+struct VkCopyBufferInfo2
+  chain
+  srcBuffer handle
+  dstBuffer handle
+  regionCount u32
+  pRegions vec regionCount S:VkBufferCopy2
+struct VkImageCopy2
+  chain
+  srcSubresource S:VkImageSubresourceLayers
+  srcOffset S:VkOffset3D
+  dstSubresource S:VkImageSubresourceLayers
+  dstOffset S:VkOffset3D
+  extent S:VkExtent3D
+struct VkCopyImageInfo2
+  chain
+  srcImage handle
+  srcImageLayout u32
+  dstImage handle
+  dstImageLayout u32
+  regionCount u32
+  pRegions vec regionCount S:VkImageCopy2
+struct VkBufferImageCopy2
+  chain
+  bufferOffset u64
+  bufferRowLength u32
+  bufferImageHeight u32
+  imageSubresource S:VkImageSubresourceLayers
+  imageOffset S:VkOffset3D
+  imageExtent S:VkExtent3D
+struct VkCopyBufferToImageInfo2
+  chain
+  srcBuffer handle
+  dstImage handle
+  dstImageLayout u32
+  regionCount u32
+  pRegions vec regionCount S:VkBufferImageCopy2
+struct VkCopyImageToBufferInfo2
+  chain
+  srcImage handle
+  srcImageLayout u32
+  dstBuffer handle
+  regionCount u32
+  pRegions vec regionCount S:VkBufferImageCopy2
+struct VkImageBlit2
+  chain
+  srcSubresource S:VkImageSubresourceLayers
+  srcOffsets arr 2 S:VkOffset3D
+  dstSubresource S:VkImageSubresourceLayers
+  dstOffsets arr 2 S:VkOffset3D
+struct VkBlitImageInfo2
+  chain
+  srcImage handle
+  srcImageLayout u32
+  dstImage handle
+  dstImageLayout u32
+  regionCount u32
+  pRegions vec regionCount S:VkImageBlit2
+  filter u32
+struct VkImageResolve2
+  chain
+  srcSubresource S:VkImageSubresourceLayers
+  srcOffset S:VkOffset3D
+  dstSubresource S:VkImageSubresourceLayers
+  dstOffset S:VkOffset3D
+  extent S:VkExtent3D
+struct VkResolveImageInfo2
+  chain
+  srcImage handle
+  srcImageLayout u32
+  dstImage handle
+  dstImageLayout u32
+  regionCount u32
+  pRegions vec regionCount S:VkImageResolve2
+struct VkPhysicalDeviceSubgroupSizeControlFeatures
+  chain
+  subgroupSizeControl u32
+  computeFullSubgroups u32
+struct VkPhysicalDeviceSubgroupSizeControlProperties
+  chain
+  minSubgroupSize u32
+  maxSubgroupSize u32
+  maxComputeWorkgroupSubgroups u32
+  requiredSubgroupSizeStages u32
+struct VkPipelineShaderStageRequiredSubgroupSizeCreateInfo
+  chain
+  requiredSubgroupSize u32
+struct VkPhysicalDeviceInlineUniformBlockFeatures
+  chain
+  inlineUniformBlock u32
+  descriptorBindingInlineUniformBlockUpdateAfterBind u32
+struct VkPhysicalDeviceInlineUniformBlockProperties
+  chain
+  maxInlineUniformBlockSize u32
+  maxPerStageDescriptorInlineUniformBlocks u32
+  maxPerStageDescriptorUpdateAfterBindInlineUniformBlocks u32
+  maxDescriptorSetInlineUniformBlocks u32
+  maxDescriptorSetUpdateAfterBindInlineUniformBlocks u32
+struct VkWriteDescriptorSetInlineUniformBlock
+  chain
+  dataSize u32
+  pData vec dataSize u8
+struct VkDescriptorPoolInlineUniformBlockCreateInfo
+  chain
+  maxInlineUniformBlockBindings u32
+struct VkPhysicalDeviceTextureCompressionASTCHDRFeatures
+  chain
+  textureCompressionASTC_HDR u32
+struct VkRenderingAttachmentInfo
+  chain
+  imageView handle
+  imageLayout u32
+  resolveMode u32
+  resolveImageView handle
+  resolveImageLayout u32
+  loadOp u32
+  storeOp u32
+  clearValue S:VkClearValue
+struct VkRenderingInfo
+  chain
+  flags u32
+  renderArea S:VkRect2D
+  layerCount u32
+  viewMask u32
+  colorAttachmentCount u32
+  pColorAttachments vec colorAttachmentCount S:VkRenderingAttachmentInfo
+  pDepthAttachment opt S:VkRenderingAttachmentInfo
+  pStencilAttachment opt S:VkRenderingAttachmentInfo
+struct VkPipelineRenderingCreateInfo
+  chain
+  viewMask u32
+  colorAttachmentCount u32
+  pColorAttachmentFormats opt vec colorAttachmentCount u32
+  depthAttachmentFormat u32
+  stencilAttachmentFormat u32
+struct VkPhysicalDeviceDynamicRenderingFeatures
+  chain
+  dynamicRendering u32
+struct VkCommandBufferInheritanceRenderingInfo
+  chain
+  flags u32
+  viewMask u32
+  colorAttachmentCount u32
+  pColorAttachmentFormats vec colorAttachmentCount u32
+  depthAttachmentFormat u32
+  stencilAttachmentFormat u32
+  rasterizationSamples u32
+struct VkPhysicalDeviceShaderIntegerDotProductFeatures
+  chain
+  shaderIntegerDotProduct u32
+struct VkPhysicalDeviceShaderIntegerDotProductProperties
+  chain
+  integerDotProduct8BitUnsignedAccelerated u32
+  integerDotProduct8BitSignedAccelerated u32
+  integerDotProduct8BitMixedSignednessAccelerated u32
+  integerDotProduct4x8BitPackedUnsignedAccelerated u32
+  integerDotProduct4x8BitPackedSignedAccelerated u32
+  integerDotProduct4x8BitPackedMixedSignednessAccelerated u32
+  integerDotProduct16BitUnsignedAccelerated u32
+  integerDotProduct16BitSignedAccelerated u32
+  integerDotProduct16BitMixedSignednessAccelerated u32
+  integerDotProduct32BitUnsignedAccelerated u32
+  integerDotProduct32BitSignedAccelerated u32
+  integerDotProduct32BitMixedSignednessAccelerated u32
+  integerDotProduct64BitUnsignedAccelerated u32
+  integerDotProduct64BitSignedAccelerated u32
+  integerDotProduct64BitMixedSignednessAccelerated u32
+  integerDotProductAccumulatingSaturating8BitUnsignedAccelerated u32
+  integerDotProductAccumulatingSaturating8BitSignedAccelerated u32
+  integerDotProductAccumulatingSaturating8BitMixedSignednessAccelerated u32
+  integerDotProductAccumulatingSaturating4x8BitPackedUnsignedAccelerated u32
+  integerDotProductAccumulatingSaturating4x8BitPackedSignedAccelerated u32
+  integerDotProductAccumulatingSaturating4x8BitPackedMixedSignednessAccelerated u32
+  integerDotProductAccumulatingSaturating16BitUnsignedAccelerated u32
+  integerDotProductAccumulatingSaturating16BitSignedAccelerated u32
+  integerDotProductAccumulatingSaturating16BitMixedSignednessAccelerated u32
+  integerDotProductAccumulatingSaturating32BitUnsignedAccelerated u32
+  integerDotProductAccumulatingSaturating32BitSignedAccelerated u32
+  integerDotProductAccumulatingSaturating32BitMixedSignednessAccelerated u32
+  integerDotProductAccumulatingSaturating64BitUnsignedAccelerated u32
+  integerDotProductAccumulatingSaturating64BitSignedAccelerated u32
+  integerDotProductAccumulatingSaturating64BitMixedSignednessAccelerated u32
+struct VkPhysicalDeviceTexelBufferAlignmentProperties
+  chain
+  storageTexelBufferOffsetAlignmentBytes u64
+  storageTexelBufferOffsetSingleTexelAlignment u32
+  uniformTexelBufferOffsetAlignmentBytes u64
+  uniformTexelBufferOffsetSingleTexelAlignment u32
+struct VkFormatProperties3
+  chain
+  linearTilingFeatures u64
+  optimalTilingFeatures u64
+  bufferFeatures u64
+struct VkPhysicalDeviceMaintenance4Features
+  chain
+  maintenance4 u32
+struct VkPhysicalDeviceMaintenance4Properties
+  chain
+  maxBufferSize u64
+struct VkDeviceBufferMemoryRequirements
+  chain
+  pCreateInfo S:VkBufferCreateInfo
+struct VkDeviceImageMemoryRequirements
+  chain
+  pCreateInfo S:VkImageCreateInfo
+  planeAspect u32
+struct VkSwapchainCreateInfoKHR
+  chain
+  flags u32
+  surface handle
+  minImageCount u32
+  imageFormat u32
+  imageColorSpace u32
+  imageExtent S:VkExtent2D
+  imageArrayLayers u32
+  imageUsage u32
+  imageSharingMode u32
+  queueFamilyIndexCount u32
+  pQueueFamilyIndices opt vec queueFamilyIndexCount u32
+  preTransform u32
+  compositeAlpha u32
+  presentMode u32
+  clipped u32
+  oldSwapchain handle
+struct VkPresentInfoKHR
+  chain
+  waitSemaphoreCount u32
+  pWaitSemaphores vec waitSemaphoreCount handle
+  swapchainCount u32
+  pSwapchains vec swapchainCount handle
+  pImageIndices vec swapchainCount u32
+  pResults opt vec swapchainCount u32
+struct VkImageSwapchainCreateInfoKHR
+  chain
+  swapchain handle
+struct VkBindImageMemorySwapchainInfoKHR
+  chain
+  swapchain handle
+  imageIndex u32
+struct VkAcquireNextImageInfoKHR
+  chain
+  swapchain handle
+  timeout u64
+  semaphore handle
+  fence handle
+  deviceMask u32
+struct VkDeviceGroupPresentCapabilitiesKHR
+  chain
+  presentMask arr 32 u32
+  modes u32
+struct VkDeviceGroupPresentInfoKHR
+  chain
+  swapchainCount u32
+  pDeviceMasks vec swapchainCount u32
+  mode u32
+struct VkDeviceGroupSwapchainCreateInfoKHR
+  chain
+  modes u32
+struct VkRenderingFragmentShadingRateAttachmentInfoKHR
+  chain
+  imageView handle
+  imageLayout u32
+  shadingRateAttachmentTexelSize S:VkExtent2D
+struct VkRenderingFragmentDensityMapAttachmentInfoEXT
+  chain
+  imageView handle
+  imageLayout u32
+struct VkAttachmentSampleCountInfoAMD
+  chain
+  colorAttachmentCount u32
+  pColorAttachmentSamples opt vec colorAttachmentCount u32
+  depthStencilAttachmentSamples u32
+struct VkMultiviewPerViewAttributesInfoNVX
+  chain
+  perViewAttributes u32
+  perViewAttributesPositionXOnly u32
+struct VkImportSemaphoreFdInfoKHR
+  chain
+  semaphore handle
+  flags u32
+  handleType u32
+  fd i32
+struct VkSemaphoreGetFdInfoKHR
+  chain
+  semaphore handle
+  handleType u32
+struct VkRectLayerKHR
+  offset S:VkOffset2D
+  extent S:VkExtent2D
+  layer u32
+struct VkPresentRegionKHR
+  rectangleCount u32
+  pRectangles opt vec rectangleCount S:VkRectLayerKHR
+struct VkPresentRegionsKHR
+  chain
+  swapchainCount u32
+  pRegions opt vec swapchainCount S:VkPresentRegionKHR
+struct VkImportFenceFdInfoKHR
+  chain
+  fence handle
+  flags u32
+  handleType u32
+  fd i32
+struct VkFenceGetFdInfoKHR
+  chain
+  fence handle
+  handleType u32
+struct VkDeviceQueueGlobalPriorityCreateInfoKHR
+  chain
+  globalPriority u32
+struct VkPhysicalDeviceGlobalPriorityQueryFeaturesKHR
+  chain
+  globalPriorityQuery u32
+struct VkQueueFamilyGlobalPriorityPropertiesKHR
+  chain
+  priorityCount u32
+  priorities arr 16 u32
+struct VkPhysicalDevicePipelineExecutablePropertiesFeaturesKHR
+  chain
+  pipelineExecutableInfo u32
+struct VkPipelineInfoKHR
+  chain
+  pipeline handle
+struct VkPipelineExecutablePropertiesKHR
+  chain
+  stages u32
+  name arr 256 u8
+  description arr 256 u8
+  subgroupSize u32
+struct VkPipelineExecutableInfoKHR
+  chain
+  pipeline handle
+  executableIndex u32
+struct VkPipelineExecutableStatisticValueKHR
+  b32 u32
+struct VkPipelineExecutableStatisticKHR
+  chain
+  name arr 256 u8
+  description arr 256 u8
+  format u32
+  value S:VkPipelineExecutableStatisticValueKHR
+struct VkPipelineExecutableInternalRepresentationKHR
+  chain
+  name arr 256 u8
+  description arr 256 u8
+  isText u32
+  dataSize be64
+  pData opt vec dataSize u8
+struct VkPipelineLibraryCreateInfoKHR
+  chain
+  libraryCount u32
+  pLibraries vec libraryCount handle
+struct VkQueueFamilyCheckpointProperties2NV
+  chain
+  checkpointExecutionStageMask u64
+struct VkCheckpointData2NV
+  chain
+  stage u64
+  pCheckpointMarker opt u8
+struct VkPhysicalDeviceMaintenance5FeaturesKHR
+  chain
+  maintenance5 u32
+struct VkPhysicalDeviceMaintenance5PropertiesKHR
+  chain
+  earlyFragmentMultisampleCoverageAfterSampleCounting u32
+  earlyFragmentSampleMaskTestBeforeSampleCounting u32
+  depthStencilSwizzleOneSupport u32
+  polygonModePointSize u32
+  nonStrictSinglePixelWideLinesUseParallelogram u32
+  nonStrictWideLinesUseParallelogram u32
+struct VkRenderingAreaInfoKHR
+  chain
+  viewMask u32
+  colorAttachmentCount u32
+  pColorAttachmentFormats opt vec colorAttachmentCount u32
+  depthAttachmentFormat u32
+  stencilAttachmentFormat u32
+struct VkImageSubresource2KHR
+  chain
+  imageSubresource S:VkImageSubresource
+struct VkDeviceImageSubresourceInfoKHR
+  chain
+  pCreateInfo S:VkImageCreateInfo
+  pSubresource S:VkImageSubresource2KHR
+struct VkSubresourceLayout2KHR
+  chain
+  subresourceLayout S:VkSubresourceLayout
+struct VkPipelineCreateFlags2CreateInfoKHR
+  chain
+  flags u64
+struct VkBufferUsageFlags2CreateInfoKHR
+  chain
+  usage u64
+struct VkPhysicalDeviceLineRasterizationFeaturesKHR
+  chain
+  rectangularLines u32
+  bresenhamLines u32
+  smoothLines u32
+  stippledRectangularLines u32
+  stippledBresenhamLines u32
+  stippledSmoothLines u32
+struct VkPhysicalDeviceLineRasterizationPropertiesKHR
+  chain
+  lineSubPixelPrecisionBits u32
+struct VkPipelineRasterizationLineStateCreateInfoKHR
+  chain
+  lineRasterizationMode u32
+  stippledLineEnable u32
+  lineStippleFactor u32
+  lineStipplePattern u16
+struct VkNativeBufferUsage2ANDROID
+  consumer u64
+  producer u64
+struct VkNativeBufferANDROID
+  chain
+  handle opt u32
+  stride i32
+  format i32
+  usage i32
+  usage2 S:VkNativeBufferUsage2ANDROID
+struct VkSwapchainImageCreateInfoANDROID
+  chain
+  usage u32
+struct VkPhysicalDevicePresentationPropertiesANDROID
+  chain
+  sharedImage u32
+struct VkDebugReportCallbackCreateInfoEXT
+  chain
+  flags u32
+  pfnCallback be64
+  pUserData opt u8
+struct VkPhysicalDeviceTransformFeedbackFeaturesEXT
+  chain
+  transformFeedback u32
+  geometryStreams u32
+struct VkPhysicalDeviceTransformFeedbackPropertiesEXT
+  chain
+  maxTransformFeedbackStreams u32
+  maxTransformFeedbackBuffers u32
+  maxTransformFeedbackBufferSize u64
+  maxTransformFeedbackStreamDataSize u32
+  maxTransformFeedbackBufferDataSize u32
+  maxTransformFeedbackBufferDataStride u32
+  transformFeedbackQueries u32
+  transformFeedbackStreamsLinesTriangles u32
+  transformFeedbackRasterizationStreamSelect u32
+  transformFeedbackDraw u32
+struct VkPipelineRasterizationStateStreamCreateInfoEXT
+  chain
+  flags u32
+  rasterizationStream u32
+struct VkPhysicalDeviceDepthClipEnableFeaturesEXT
+  chain
+  depthClipEnable u32
+struct VkPipelineRasterizationDepthClipStateCreateInfoEXT
+  chain
+  flags u32
+  depthClipEnable u32
+struct VkDebugUtilsLabelEXT
+  chain
+  pLabelName str
+  color arr 4 f32
+struct VkDebugUtilsObjectNameInfoEXT
+  chain
+  objectType u32
+  objectHandle u64
+  pObjectName opt str
+struct VkDebugUtilsMessengerCallbackDataEXT
+  chain
+  flags u32
+  pMessageIdName opt str
+  messageIdNumber i32
+  pMessage str
+  queueLabelCount u32
+  pQueueLabels vec queueLabelCount S:VkDebugUtilsLabelEXT
+  cmdBufLabelCount u32
+  pCmdBufLabels vec cmdBufLabelCount S:VkDebugUtilsLabelEXT
+  objectCount u32
+  pObjects vec objectCount S:VkDebugUtilsObjectNameInfoEXT
+struct VkDebugUtilsMessengerCreateInfoEXT
+  chain
+  flags u32
+  messageSeverity u32
+  messageType u32
+  pfnUserCallback be64
+  pUserData opt u8
+struct VkDebugUtilsObjectTagInfoEXT
+  chain
+  objectType u32
+  objectHandle u64
+  tagName u64
+  tagSize be64
+  pTag vec tagSize u8
+struct VkDrmFormatModifierPropertiesEXT
+  drmFormatModifier u64
+  drmFormatModifierPlaneCount u32
+  drmFormatModifierTilingFeatures u32
+struct VkDrmFormatModifierPropertiesListEXT
+  chain
+  drmFormatModifierCount u32
+  pDrmFormatModifierProperties opt vec drmFormatModifierCount S:VkDrmFormatModifierPropertiesEXT
+struct VkPhysicalDeviceImageDrmFormatModifierInfoEXT
+  chain
+  drmFormatModifier u64
+  sharingMode u32
+  queueFamilyIndexCount u32
+  pQueueFamilyIndices opt vec queueFamilyIndexCount u32
+struct VkImageDrmFormatModifierListCreateInfoEXT
+  chain
+  drmFormatModifierCount u32
+  pDrmFormatModifiers vec drmFormatModifierCount u64
+struct VkImageDrmFormatModifierExplicitCreateInfoEXT
+  chain
+  drmFormatModifier u64
+  drmFormatModifierPlaneCount u32
+  pPlaneLayouts vec drmFormatModifierPlaneCount S:VkSubresourceLayout
+struct VkImageDrmFormatModifierPropertiesEXT
+  chain
+  drmFormatModifier u64
+struct VkDrmFormatModifierProperties2EXT
+  drmFormatModifier u64
+  drmFormatModifierPlaneCount u32
+  drmFormatModifierTilingFeatures u64
+struct VkDrmFormatModifierPropertiesList2EXT
+  chain
+  drmFormatModifierCount u32
+  pDrmFormatModifierProperties opt vec drmFormatModifierCount S:VkDrmFormatModifierProperties2EXT
+struct VkImportMemoryHostPointerInfoEXT
+  chain
+  handleType u32
+  pHostPointer u8
+struct VkMemoryHostPointerPropertiesEXT
+  chain
+  memoryTypeBits u32
+struct VkPhysicalDeviceExternalMemoryHostPropertiesEXT
+  chain
+  minImportedHostPointerAlignment u64
+struct VkPhysicalDeviceVertexAttributeDivisorPropertiesEXT
+  chain
+  maxVertexAttribDivisor u32
+struct VkVertexInputBindingDivisorDescriptionEXT
+  binding u32
+  divisor u32
+struct VkPipelineVertexInputDivisorStateCreateInfoEXT
+  chain
+  vertexBindingDivisorCount u32
+  pVertexBindingDivisors vec vertexBindingDivisorCount S:VkVertexInputBindingDivisorDescriptionEXT
+struct VkPhysicalDeviceVertexAttributeDivisorFeaturesEXT
+  chain
+  vertexAttributeInstanceRateDivisor u32
+  vertexAttributeInstanceRateZeroDivisor u32
+struct VkPhysicalDeviceFragmentDensityMapFeaturesEXT
+  chain
+  fragmentDensityMap u32
+  fragmentDensityMapDynamic u32
+  fragmentDensityMapNonSubsampledImages u32
+struct VkPhysicalDeviceFragmentDensityMapPropertiesEXT
+  chain
+  minFragmentDensityTexelSize S:VkExtent2D
+  maxFragmentDensityTexelSize S:VkExtent2D
+  fragmentDensityInvocations u32
+struct VkRenderPassFragmentDensityMapCreateInfoEXT
+  chain
+  fragmentDensityMapAttachment S:VkAttachmentReference
+struct VkValidationFeaturesEXT
+  chain
+  enabledValidationFeatureCount u32
+  pEnabledValidationFeatures vec enabledValidationFeatureCount u32
+  disabledValidationFeatureCount u32
+  pDisabledValidationFeatures vec disabledValidationFeatureCount u32
+struct VkPhysicalDeviceProvokingVertexFeaturesEXT
+  chain
+  provokingVertexLast u32
+  transformFeedbackPreservesProvokingVertex u32
+struct VkPhysicalDeviceProvokingVertexPropertiesEXT
+  chain
+  provokingVertexModePerPipeline u32
+  transformFeedbackPreservesTriangleFanProvokingVertex u32
+struct VkPipelineRasterizationProvokingVertexStateCreateInfoEXT
+  chain
+  provokingVertexMode u32
+struct VkPhysicalDeviceIndexTypeUint8FeaturesEXT
+  chain
+  indexTypeUint8 u32
+struct VkPhysicalDeviceExtendedDynamicStateFeaturesEXT
+  chain
+  extendedDynamicState u32
+struct VkPhysicalDeviceHostImageCopyFeaturesEXT
+  chain
+  hostImageCopy u32
+struct VkPhysicalDeviceHostImageCopyPropertiesEXT
+  chain
+  copySrcLayoutCount u32
+  pCopySrcLayouts opt vec copySrcLayoutCount u32
+  copyDstLayoutCount u32
+  pCopyDstLayouts opt vec copyDstLayoutCount u32
+  optimalTilingLayoutUUID arr 16 u8
+  identicalMemoryTypeRequirements u32
+struct VkMemoryToImageCopyEXT
+  chain
+  pHostPointer u8
+  memoryRowLength u32
+  memoryImageHeight u32
+  imageSubresource S:VkImageSubresourceLayers
+  imageOffset S:VkOffset3D
+  imageExtent S:VkExtent3D
+struct VkImageToMemoryCopyEXT
+  chain
+  pHostPointer u8
+  memoryRowLength u32
+  memoryImageHeight u32
+  imageSubresource S:VkImageSubresourceLayers
+  imageOffset S:VkOffset3D
+  imageExtent S:VkExtent3D
+struct VkCopyMemoryToImageInfoEXT
+  chain
+  flags u32
+  dstImage handle
+  dstImageLayout u32
+  regionCount u32
+  pRegions vec regionCount S:VkMemoryToImageCopyEXT
+struct VkCopyImageToMemoryInfoEXT
+  chain
+  flags u32
+  srcImage handle
+  srcImageLayout u32
+  regionCount u32
+  pRegions vec regionCount S:VkImageToMemoryCopyEXT
+struct VkCopyImageToImageInfoEXT
+  chain
+  flags u32
+  srcImage handle
+  srcImageLayout u32
+  dstImage handle
+  dstImageLayout u32
+  regionCount u32
+  pRegions vec regionCount S:VkImageCopy2
+struct VkHostImageLayoutTransitionInfoEXT
+  chain
+  image handle
+  oldLayout u32
+  newLayout u32
+  subresourceRange S:VkImageSubresourceRange
+struct VkSubresourceHostMemcpySizeEXT
+  chain
+  size u64
+struct VkHostImageCopyDevicePerformanceQueryEXT
+  chain
+  optimalDeviceAccess u32
+  identicalMemoryLayout u32
+struct VkPhysicalDeviceSwapchainMaintenance1FeaturesEXT
+  chain
+  swapchainMaintenance1 u32
+struct VkSwapchainPresentFenceInfoEXT
+  chain
+  swapchainCount u32
+  pFences vec swapchainCount handle
+struct VkSwapchainPresentModesCreateInfoEXT
+  chain
+  presentModeCount u32
+  pPresentModes vec presentModeCount u32
+struct VkSwapchainPresentModeInfoEXT
+  chain
+  swapchainCount u32
+  pPresentModes vec swapchainCount u32
+struct VkSwapchainPresentScalingCreateInfoEXT
+  chain
+  scalingBehavior u32
+  presentGravityX u32
+  presentGravityY u32
+struct VkReleaseSwapchainImagesInfoEXT
+  chain
+  swapchain handle
+  imageIndexCount u32
+  pImageIndices vec imageIndexCount u32
+struct VkPhysicalDeviceTexelBufferAlignmentFeaturesEXT
+  chain
+  texelBufferAlignment u32
+struct VkPhysicalDeviceDeviceMemoryReportFeaturesEXT
+  chain
+  deviceMemoryReport u32
+struct VkDeviceMemoryReportCallbackDataEXT
+  chain
+  flags u32
+  type u32
+  memoryObjectId u64
+  size u64
+  objectType u32
+  objectHandle u64
+  heapIndex u32
+struct VkDeviceDeviceMemoryReportCreateInfoEXT
+  chain
+  flags u32
+  pfnUserCallback be64
+  pUserData u8
+struct VkPhysicalDeviceRobustness2FeaturesEXT
+  chain
+  robustBufferAccess2 u32
+  robustImageAccess2 u32
+  nullDescriptor u32
+struct VkPhysicalDeviceRobustness2PropertiesEXT
+  chain
+  robustStorageBufferAccessSizeAlignment u64
+  robustUniformBufferAccessSizeAlignment u64
+struct VkSamplerCustomBorderColorCreateInfoEXT
+  chain
+  customBorderColor S:VkClearColorValue
+  format u32
+struct VkPhysicalDeviceCustomBorderColorPropertiesEXT
+  chain
+  maxCustomBorderColorSamplers u32
+struct VkPhysicalDeviceCustomBorderColorFeaturesEXT
+  chain
+  customBorderColors u32
+  customBorderColorWithoutFormat u32
+struct VkPhysicalDeviceGraphicsPipelineLibraryFeaturesEXT
+  chain
+  graphicsPipelineLibrary u32
+struct VkPhysicalDeviceGraphicsPipelineLibraryPropertiesEXT
+  chain
+  graphicsPipelineLibraryFastLinking u32
+  graphicsPipelineLibraryIndependentInterpolationDecoration u32
+struct VkGraphicsPipelineLibraryCreateInfoEXT
+  chain
+  flags u32
+struct VkPhysicalDeviceYcbcr2Plane444FormatsFeaturesEXT
+  chain
+  ycbcr2plane444Formats u32
+struct VkPhysicalDeviceImageCompressionControlFeaturesEXT
+  chain
+  imageCompressionControl u32
+struct VkImageCompressionControlEXT
+  chain
+  flags u32
+  compressionControlPlaneCount u32
+  pFixedRateFlags opt vec compressionControlPlaneCount u32
+struct VkImageCompressionPropertiesEXT
+  chain
+  imageCompressionFlags u32
+  imageCompressionFixedRateFlags u32
+struct VkPhysicalDevice4444FormatsFeaturesEXT
+  chain
+  formatA4R4G4B4 u32
+  formatA4B4G4R4 u32
+struct VkPhysicalDevicePrimitiveTopologyListRestartFeaturesEXT
+  chain
+  primitiveTopologyListRestart u32
+  primitiveTopologyPatchListRestart u32
+struct VkPhysicalDeviceExtendedDynamicState2FeaturesEXT
+  chain
+  extendedDynamicState2 u32
+  extendedDynamicState2LogicOp u32
+  extendedDynamicState2PatchControlPoints u32
+struct VkPhysicalDeviceColorWriteEnableFeaturesEXT
+  chain
+  colorWriteEnable u32
+struct VkPipelineColorWriteCreateInfoEXT
+  chain
+  attachmentCount u32
+  pColorWriteEnables vec attachmentCount u32
+struct VkImportColorBufferGOOGLE
+  chain
+  colorBuffer u32
+struct VkImportBufferGOOGLE
+  chain
+  buffer u32
+struct VkCreateBlobGOOGLE
+  chain
+  blobMem u32
+  blobFlags u32
+  blobId u64
+struct VkPhysicalDeviceImageCompressionControlSwapchainFeaturesEXT
+  chain
+  imageCompressionControlSwapchain u32
+struct VkRayTracingShaderGroupCreateInfoKHR
+  chain
+  type u32
+  generalShader u32
+  closestHitShader u32
+  anyHitShader u32
+  intersectionShader u32
+  pShaderGroupCaptureReplayHandle opt u8
+struct VkRayTracingPipelineInterfaceCreateInfoKHR
+  chain
+  maxPipelineRayPayloadSize u32
+  maxPipelineRayHitAttributeSize u32
+struct VkRayTracingPipelineCreateInfoKHR
+  chain
+  flags u32
+  stageCount u32
+  pStages vec stageCount S:VkPipelineShaderStageCreateInfo
+  groupCount u32
+  pGroups vec groupCount S:VkRayTracingShaderGroupCreateInfoKHR
+  maxPipelineRayRecursionDepth u32
+  pLibraryInfo opt S:VkPipelineLibraryCreateInfoKHR
+  pLibraryInterface opt S:VkRayTracingPipelineInterfaceCreateInfoKHR
+  pDynamicState opt S:VkPipelineDynamicStateCreateInfo
+  layout handle
+  basePipelineHandle handle
+  basePipelineIndex i32
+struct VkPhysicalDeviceRayTracingPipelineFeaturesKHR
+  chain
+  rayTracingPipeline u32
+  rayTracingPipelineShaderGroupHandleCaptureReplay u32
+  rayTracingPipelineShaderGroupHandleCaptureReplayMixed u32
+  rayTracingPipelineTraceRaysIndirect u32
+  rayTraversalPrimitiveCulling u32
+struct VkPhysicalDeviceRayTracingPipelinePropertiesKHR
+  chain
+  shaderGroupHandleSize u32
+  maxRayRecursionDepth u32
+  maxShaderGroupStride u32
+  shaderGroupBaseAlignment u32
+  shaderGroupHandleCaptureReplaySize u32
+  maxRayDispatchInvocationCount u32
+  shaderGroupHandleAlignment u32
+  maxRayHitAttributeSize u32
+struct VkStridedDeviceAddressRegionKHR
+  deviceAddress u64
+  stride u64
+  size u64
+struct VkTraceRaysIndirectCommandKHR
+  width u32
+  height u32
+  depth u32
+
+chain 1000094000 - VkPhysicalDeviceSubgroupProperties
+chain 1000083000 - VkPhysicalDevice16BitStorageFeatures
+chain 1000127000 - VkMemoryDedicatedRequirements
+chain 1000127001 - VkMemoryDedicatedAllocateInfo
+chain 1000060000 - VkMemoryAllocateFlagsInfo
+chain 1000060003 - VkDeviceGroupRenderPassBeginInfo
+chain 1000060004 - VkDeviceGroupCommandBufferBeginInfo
+chain 1000060005 - VkDeviceGroupSubmitInfo
+chain 1000060006 - VkDeviceGroupBindSparseInfo
+chain 1000060013 - VkBindBufferMemoryDeviceGroupInfo
+chain 1000060014 - VkBindImageMemoryDeviceGroupInfo
+chain 1000070001 - VkDeviceGroupDeviceCreateInfo
+chain 1000059000 - VkPhysicalDeviceFeatures2
+chain 1000117000 - VkPhysicalDevicePointClippingProperties
+chain 1000117001 - VkRenderPassInputAttachmentAspectCreateInfo
+chain 1000117002 - VkImageViewUsageCreateInfo
+chain 1000117003 - VkPipelineTessellationDomainOriginStateCreateInfo
+chain 1000053000 - VkRenderPassMultiviewCreateInfo
+chain 1000053001 - VkPhysicalDeviceMultiviewFeatures
+chain 1000053002 - VkPhysicalDeviceMultiviewProperties
+chain 1000120000 - VkPhysicalDeviceVariablePointersFeatures
+chain 1000145001 - VkPhysicalDeviceProtectedMemoryFeatures
+chain 1000145002 - VkPhysicalDeviceProtectedMemoryProperties
+chain 1000145000 - VkProtectedSubmitInfo
+chain 1000156001 - VkSamplerYcbcrConversionInfo
+chain 1000156002 - VkBindImagePlaneMemoryInfo
+chain 1000156003 - VkImagePlaneMemoryRequirementsInfo
+chain 1000156004 - VkPhysicalDeviceSamplerYcbcrConversionFeatures
+chain 1000156005 - VkSamplerYcbcrConversionImageFormatProperties
+chain 1000071000 - VkPhysicalDeviceExternalImageFormatInfo
+chain 1000071001 - VkExternalImageFormatProperties
+chain 1000071004 - VkPhysicalDeviceIDProperties
+chain 1000072001 - VkExternalMemoryImageCreateInfo
+chain 1000072000 - VkExternalMemoryBufferCreateInfo
+chain 1000072002 - VkExportMemoryAllocateInfo
+chain 1000113000 - VkExportFenceCreateInfo
+chain 1000077000 - VkExportSemaphoreCreateInfo
+chain 1000168000 - VkPhysicalDeviceMaintenance3Properties
+chain 1000063000 - VkPhysicalDeviceShaderDrawParametersFeatures
+chain 49 - VkPhysicalDeviceVulkan11Features
+chain 50 - VkPhysicalDeviceVulkan11Properties
+chain 51 - VkPhysicalDeviceVulkan12Features
+chain 52 - VkPhysicalDeviceVulkan12Properties
+chain 1000147000 - VkImageFormatListCreateInfo
+chain 1000177000 - VkPhysicalDevice8BitStorageFeatures
+chain 1000196000 - VkPhysicalDeviceDriverProperties
+chain 1000180000 - VkPhysicalDeviceShaderAtomicInt64Features
+chain 1000082000 - VkPhysicalDeviceShaderFloat16Int8Features
+chain 1000197000 - VkPhysicalDeviceFloatControlsProperties
+chain 1000161000 - VkDescriptorSetLayoutBindingFlagsCreateInfo
+chain 1000161001 - VkPhysicalDeviceDescriptorIndexingFeatures
+chain 1000161002 - VkPhysicalDeviceDescriptorIndexingProperties
+chain 1000161003 - VkDescriptorSetVariableDescriptorCountAllocateInfo
+chain 1000161004 - VkDescriptorSetVariableDescriptorCountLayoutSupport
+chain 1000199001 - VkSubpassDescriptionDepthStencilResolve
+chain 1000199000 - VkPhysicalDeviceDepthStencilResolveProperties
+chain 1000221000 - VkPhysicalDeviceScalarBlockLayoutFeatures
+chain 1000246000 - VkImageStencilUsageCreateInfo
+chain 1000130001 - VkSamplerReductionModeCreateInfo
+chain 1000130000 - VkPhysicalDeviceSamplerFilterMinmaxProperties
+chain 1000211000 - VkPhysicalDeviceVulkanMemoryModelFeatures
+chain 1000108000 - VkPhysicalDeviceImagelessFramebufferFeatures
+chain 1000108001 - VkFramebufferAttachmentsCreateInfo
+chain 1000108003 - VkRenderPassAttachmentBeginInfo
+chain 1000253000 - VkPhysicalDeviceUniformBufferStandardLayoutFeatures
+chain 1000175000 - VkPhysicalDeviceShaderSubgroupExtendedTypesFeatures
+chain 1000241000 - VkPhysicalDeviceSeparateDepthStencilLayoutsFeatures
+chain 1000241001 - VkAttachmentReferenceStencilLayout
+chain 1000241002 - VkAttachmentDescriptionStencilLayout
+chain 1000261000 - VkPhysicalDeviceHostQueryResetFeatures
+chain 1000207000 - VkPhysicalDeviceTimelineSemaphoreFeatures
+chain 1000207001 - VkPhysicalDeviceTimelineSemaphoreProperties
+chain 1000207002 - VkSemaphoreTypeCreateInfo
+chain 1000207003 - VkTimelineSemaphoreSubmitInfo
+chain 1000257000 - VkPhysicalDeviceBufferDeviceAddressFeatures
+chain 1000257002 - VkBufferOpaqueCaptureAddressCreateInfo
+chain 1000257003 - VkMemoryOpaqueCaptureAddressAllocateInfo
+chain 53 - VkPhysicalDeviceVulkan13Features
+chain 54 - VkPhysicalDeviceVulkan13Properties
+chain 1000192000 - VkPipelineCreationFeedbackCreateInfo
+chain 1000215000 - VkPhysicalDeviceShaderTerminateInvocationFeatures
+chain 1000276000 - VkPhysicalDeviceShaderDemoteToHelperInvocationFeatures
+chain 1000295000 - VkPhysicalDevicePrivateDataFeatures
+chain 1000295001 - VkDevicePrivateDataCreateInfo
+chain 1000297000 - VkPhysicalDevicePipelineCreationCacheControlFeatures
+chain 1000314000 - VkMemoryBarrier2
+chain 1000314007 - VkPhysicalDeviceSynchronization2Features
+chain 1000325000 - VkPhysicalDeviceZeroInitializeWorkgroupMemoryFeatures
+chain 1000335000 - VkPhysicalDeviceImageRobustnessFeatures
+chain 1000225002 - VkPhysicalDeviceSubgroupSizeControlFeatures
+chain 1000225000 - VkPhysicalDeviceSubgroupSizeControlProperties
+chain 1000225001 - VkPipelineShaderStageRequiredSubgroupSizeCreateInfo
+chain 1000138000 - VkPhysicalDeviceInlineUniformBlockFeatures
+chain 1000138001 - VkPhysicalDeviceInlineUniformBlockProperties
+chain 1000138002 - VkWriteDescriptorSetInlineUniformBlock
+chain 1000138003 - VkDescriptorPoolInlineUniformBlockCreateInfo
+chain 1000066000 - VkPhysicalDeviceTextureCompressionASTCHDRFeatures
+chain 1000044002 - VkPipelineRenderingCreateInfo
+chain 1000044003 - VkPhysicalDeviceDynamicRenderingFeatures
+chain 1000044004 - VkCommandBufferInheritanceRenderingInfo
+chain 1000280000 - VkPhysicalDeviceShaderIntegerDotProductFeatures
+chain 1000280001 - VkPhysicalDeviceShaderIntegerDotProductProperties
+chain 1000281001 - VkPhysicalDeviceTexelBufferAlignmentProperties
+chain 1000360000 - VkFormatProperties3
+chain 1000413000 - VkPhysicalDeviceMaintenance4Features
+chain 1000413001 - VkPhysicalDeviceMaintenance4Properties
+chain 1000060008 - VkImageSwapchainCreateInfoKHR
+chain 1000060009 - VkBindImageMemorySwapchainInfoKHR
+chain 1000060011 - VkDeviceGroupPresentInfoKHR
+chain 1000060012 - VkDeviceGroupSwapchainCreateInfoKHR
+chain 1000044006 - VkRenderingFragmentShadingRateAttachmentInfoKHR
+chain 1000044007 - VkRenderingFragmentDensityMapAttachmentInfoEXT
+chain 1000044008 - VkAttachmentSampleCountInfoAMD
+chain 1000044009 - VkMultiviewPerViewAttributesInfoNVX
+chain 1000084000 - VkPresentRegionsKHR
+chain 1000174000 - VkDeviceQueueGlobalPriorityCreateInfoKHR
+chain 1000388000 - VkPhysicalDeviceGlobalPriorityQueryFeaturesKHR
+chain 1000388001 - VkQueueFamilyGlobalPriorityPropertiesKHR
+chain 1000269000 - VkPhysicalDevicePipelineExecutablePropertiesFeaturesKHR
+chain 1000290000 - VkPipelineLibraryCreateInfoKHR
+chain 1000314008 - VkQueueFamilyCheckpointProperties2NV
+chain 1000470000 - VkPhysicalDeviceMaintenance5FeaturesKHR
+chain 1000470001 - VkPhysicalDeviceMaintenance5PropertiesKHR
+chain 1000470005 - VkPipelineCreateFlags2CreateInfoKHR
+chain 1000470006 - VkBufferUsageFlags2CreateInfoKHR
+chain 1000259000 - VkPhysicalDeviceLineRasterizationFeaturesKHR
+chain 1000259002 - VkPhysicalDeviceLineRasterizationPropertiesKHR
+chain 1000259001 - VkPipelineRasterizationLineStateCreateInfoKHR
+chain 1000010000 - VkNativeBufferANDROID
+chain 1000011000 - VkDebugReportCallbackCreateInfoEXT
+chain 1000028000 - VkPhysicalDeviceTransformFeedbackFeaturesEXT
+chain 1000028001 - VkPhysicalDeviceTransformFeedbackPropertiesEXT
+chain 1000028002 - VkPipelineRasterizationStateStreamCreateInfoEXT
+chain 1000102000 - VkPhysicalDeviceDepthClipEnableFeaturesEXT
+chain 1000102001 - VkPipelineRasterizationDepthClipStateCreateInfoEXT
+chain 1000128000 - VkDebugUtilsObjectNameInfoEXT
+chain 1000128004 - VkDebugUtilsMessengerCreateInfoEXT
+chain 1000158000 - VkDrmFormatModifierPropertiesListEXT
+chain 1000158002 - VkPhysicalDeviceImageDrmFormatModifierInfoEXT
+chain 1000158003 - VkImageDrmFormatModifierListCreateInfoEXT
+chain 1000158004 - VkImageDrmFormatModifierExplicitCreateInfoEXT
+chain 1000158006 - VkDrmFormatModifierPropertiesList2EXT
+chain 1000178000 - VkImportMemoryHostPointerInfoEXT
+chain 1000178002 - VkPhysicalDeviceExternalMemoryHostPropertiesEXT
+chain 1000190000 - VkPhysicalDeviceVertexAttributeDivisorPropertiesEXT
+chain 1000190001 - VkPipelineVertexInputDivisorStateCreateInfoEXT
+chain 1000190002 - VkPhysicalDeviceVertexAttributeDivisorFeaturesEXT
+chain 1000218000 5 VkImportColorBufferGOOGLE
+chain 1000218000 - VkPhysicalDeviceFragmentDensityMapFeaturesEXT
+chain 1000218001 5 VkCreateBlobGOOGLE
+chain 1000218001 - VkPhysicalDeviceFragmentDensityMapPropertiesEXT
+chain 1000218002 5 VkImportBufferGOOGLE
+chain 1000218002 - VkRenderPassFragmentDensityMapCreateInfoEXT
+chain 1000247000 - VkValidationFeaturesEXT
+chain 1000254000 - VkPhysicalDeviceProvokingVertexFeaturesEXT
+chain 1000254002 - VkPhysicalDeviceProvokingVertexPropertiesEXT
+chain 1000254001 - VkPipelineRasterizationProvokingVertexStateCreateInfoEXT
+chain 1000265000 - VkPhysicalDeviceIndexTypeUint8FeaturesEXT
+chain 1000267000 - VkPhysicalDeviceExtendedDynamicStateFeaturesEXT
+chain 1000270000 - VkPhysicalDeviceHostImageCopyFeaturesEXT
+chain 1000270001 - VkPhysicalDeviceHostImageCopyPropertiesEXT
+chain 1000270008 - VkSubresourceHostMemcpySizeEXT
+chain 1000270009 - VkHostImageCopyDevicePerformanceQueryEXT
+chain 1000275000 - VkPhysicalDeviceSwapchainMaintenance1FeaturesEXT
+chain 1000275001 - VkSwapchainPresentFenceInfoEXT
+chain 1000275002 - VkSwapchainPresentModesCreateInfoEXT
+chain 1000275003 - VkSwapchainPresentModeInfoEXT
+chain 1000275004 - VkSwapchainPresentScalingCreateInfoEXT
+chain 1000281000 - VkPhysicalDeviceTexelBufferAlignmentFeaturesEXT
+chain 1000284000 - VkPhysicalDeviceDeviceMemoryReportFeaturesEXT
+chain 1000284001 - VkDeviceDeviceMemoryReportCreateInfoEXT
+chain 1000286000 - VkPhysicalDeviceRobustness2FeaturesEXT
+chain 1000286001 - VkPhysicalDeviceRobustness2PropertiesEXT
+chain 1000287000 - VkSamplerCustomBorderColorCreateInfoEXT
+chain 1000287001 - VkPhysicalDeviceCustomBorderColorPropertiesEXT
+chain 1000287002 - VkPhysicalDeviceCustomBorderColorFeaturesEXT
+chain 1000320000 - VkPhysicalDeviceGraphicsPipelineLibraryFeaturesEXT
+chain 1000320001 - VkPhysicalDeviceGraphicsPipelineLibraryPropertiesEXT
+chain 1000320002 - VkGraphicsPipelineLibraryCreateInfoEXT
+chain 1000330000 - VkPhysicalDeviceYcbcr2Plane444FormatsFeaturesEXT
+chain 1000338000 - VkPhysicalDeviceImageCompressionControlFeaturesEXT
+chain 1000338001 - VkImageCompressionControlEXT
+chain 1000338004 - VkImageCompressionPropertiesEXT
+chain 1000340000 - VkPhysicalDevice4444FormatsFeaturesEXT
+chain 1000356000 - VkPhysicalDevicePrimitiveTopologyListRestartFeaturesEXT
+chain 1000377000 - VkPhysicalDeviceExtendedDynamicState2FeaturesEXT
+chain 1000381000 - VkPhysicalDeviceColorWriteEnableFeaturesEXT
+chain 1000381001 - VkPipelineColorWriteCreateInfoEXT
+chain 1000385000 - VkImportColorBufferGOOGLE
+chain 1000385001 - VkImportBufferGOOGLE
+chain 1000385002 - VkCreateBlobGOOGLE
+chain 1000437000 - VkPhysicalDeviceImageCompressionControlSwapchainFeaturesEXT
+chain 1000347000 - VkPhysicalDeviceRayTracingPipelineFeaturesKHR
+chain 1000347001 - VkPhysicalDeviceRayTracingPipelinePropertiesKHR
+
+command vkCreateInstance 20000 i32
+  pCreateInfo S:VkInstanceCreateInfo
+  pAllocator opt S:VkAllocationCallbacks
+  pInstance handle <
+command vkDestroyInstance 20001 none
+  instance handle
+  pAllocator opt S:VkAllocationCallbacks
+command vkEnumeratePhysicalDevices 20002 i32
+  instance handle
+  pPhysicalDeviceCount opt u32 <
+  pPhysicalDevices opt vec *(pPhysicalDeviceCount) handle <
+command vkGetPhysicalDeviceFeatures 20003 void
+  physicalDevice handle
+  pFeatures S:VkPhysicalDeviceFeatures <
+command vkGetPhysicalDeviceFormatProperties 20004 void
+  physicalDevice handle
+  format u32
+  pFormatProperties S:VkFormatProperties <
+command vkGetPhysicalDeviceImageFormatProperties 20005 i32
+  physicalDevice handle
+  format u32
+  type u32
+  tiling u32
+  usage u32
+  flags u32
+  pImageFormatProperties S:VkImageFormatProperties <
+command vkGetPhysicalDeviceProperties 20006 void
+  physicalDevice handle
+  pProperties S:VkPhysicalDeviceProperties <
+command vkGetPhysicalDeviceQueueFamilyProperties 20007 void
+  physicalDevice handle
+  pQueueFamilyPropertyCount opt u32 <
+  pQueueFamilyProperties opt vec *(pQueueFamilyPropertyCount) S:VkQueueFamilyProperties <
+command vkGetPhysicalDeviceMemoryProperties 20008 void
+  physicalDevice handle
+  pMemoryProperties S:VkPhysicalDeviceMemoryProperties <
+command vkGetInstanceProcAddr 20009 u32
+  instance handle
+  pName str
+command vkGetDeviceProcAddr 20010 u32
+  device handle
+  pName str
+command vkCreateDevice 20011 i32
+  physicalDevice handle
+  pCreateInfo S:VkDeviceCreateInfo
+  pAllocator opt S:VkAllocationCallbacks
+  pDevice handle <
+command vkDestroyDevice 20012 none
+  device handle
+  pAllocator opt S:VkAllocationCallbacks
+command vkEnumerateInstanceExtensionProperties 20013 i32
+  pLayerName opt str
+  pPropertyCount opt u32 <
+  pProperties opt vec *(pPropertyCount) S:VkExtensionProperties <
+command vkEnumerateDeviceExtensionProperties 20014 i32
+  physicalDevice handle
+  pLayerName opt str
+  pPropertyCount opt u32 <
+  pProperties opt vec *(pPropertyCount) S:VkExtensionProperties <
+command vkEnumerateInstanceLayerProperties 20015 i32
+  pPropertyCount opt u32 <
+  pProperties opt vec *(pPropertyCount) S:VkLayerProperties <
+command vkEnumerateDeviceLayerProperties 20016 i32
+  physicalDevice handle
+  pPropertyCount opt u32 <
+  pProperties opt vec *(pPropertyCount) S:VkLayerProperties <
+command vkGetDeviceQueue 20017 void
+  device handle
+  queueFamilyIndex u32
+  queueIndex u32
+  pQueue handle <
+command vkQueueSubmit 20018 i32
+  queue handle
+  submitCount u32
+  pSubmits vec submitCount S:VkSubmitInfo
+  fence handle
+command vkQueueWaitIdle 20019 i32 early
+  queue handle
+command vkDeviceWaitIdle 20020 i32 early
+  device handle
+command vkAllocateMemory 20021 i32
+  device handle
+  pAllocateInfo S:VkMemoryAllocateInfo
+  pAllocator opt S:VkAllocationCallbacks
+  pMemory handle <
+command vkFreeMemory 20022 none
+  device handle
+  memory handle
+  pAllocator opt S:VkAllocationCallbacks
+command vkMapMemory 20023 i32
+  device handle
+  memory handle
+  offset u64
+  size u64
+  flags u32
+  ppData opt u64
+command vkUnmapMemory 20024 none
+  device handle
+  memory handle
+command vkFlushMappedMemoryRanges 20025 i32
+  device handle
+  memoryRangeCount u32
+  pMemoryRanges vec memoryRangeCount S:VkMappedMemoryRange
+command vkInvalidateMappedMemoryRanges 20026 i32
+  device handle
+  memoryRangeCount u32
+  pMemoryRanges vec memoryRangeCount S:VkMappedMemoryRange
+command vkGetDeviceMemoryCommitment 20027 void
+  device handle
+  memory handle
+  pCommittedMemoryInBytes u64 <
+command vkBindBufferMemory 20028 i32
+  device handle
+  buffer handle
+  memory handle
+  memoryOffset u64
+command vkBindImageMemory 20029 i32
+  device handle
+  image handle
+  memory handle
+  memoryOffset u64
+command vkGetBufferMemoryRequirements 20030 void
+  device handle
+  buffer handle
+  pMemoryRequirements S:VkMemoryRequirements <
+command vkGetImageMemoryRequirements 20031 void
+  device handle
+  image handle
+  pMemoryRequirements S:VkMemoryRequirements <
+command vkGetImageSparseMemoryRequirements 20032 void
+  device handle
+  image handle
+  pSparseMemoryRequirementCount opt u32 <
+  pSparseMemoryRequirements opt vec *(pSparseMemoryRequirementCount) S:VkSparseImageMemoryRequirements <
+command vkGetPhysicalDeviceSparseImageFormatProperties 20033 void
+  physicalDevice handle
+  format u32
+  type u32
+  samples u32
+  usage u32
+  tiling u32
+  pPropertyCount opt u32 <
+  pProperties opt vec *(pPropertyCount) S:VkSparseImageFormatProperties <
+command vkQueueBindSparse 20034 i32
+  queue handle
+  bindInfoCount u32
+  pBindInfo vec bindInfoCount S:VkBindSparseInfo
+  fence handle
+command vkCreateFence 20035 i32
+  device handle
+  pCreateInfo S:VkFenceCreateInfo
+  pAllocator opt S:VkAllocationCallbacks
+  pFence handle <
+command vkDestroyFence 20036 none
+  device handle
+  fence handle
+  pAllocator opt S:VkAllocationCallbacks
+command vkResetFences 20037 i32
+  device handle
+  fenceCount u32
+  pFences vec fenceCount handle
+command vkGetFenceStatus 20038 i32
+  device handle
+  fence handle
+command vkWaitForFences 20039 i32 early
+  device handle
+  fenceCount u32
+  pFences vec fenceCount handle
+  waitAll u32
+  timeout u64
+command vkCreateSemaphore 20040 i32
+  device handle
+  pCreateInfo S:VkSemaphoreCreateInfo
+  pAllocator opt S:VkAllocationCallbacks
+  pSemaphore handle <
+command vkDestroySemaphore 20041 none
+  device handle
+  semaphore handle
+  pAllocator opt S:VkAllocationCallbacks
+command vkCreateEvent 20042 i32
+  device handle
+  pCreateInfo S:VkEventCreateInfo
+  pAllocator opt S:VkAllocationCallbacks
+  pEvent handle <
+command vkDestroyEvent 20043 none
+  device handle
+  event handle
+  pAllocator opt S:VkAllocationCallbacks
+command vkGetEventStatus 20044 i32
+  device handle
+  event handle
+command vkSetEvent 20045 i32
+  device handle
+  event handle
+command vkResetEvent 20046 i32
+  device handle
+  event handle
+command vkCreateQueryPool 20047 i32
+  device handle
+  pCreateInfo S:VkQueryPoolCreateInfo
+  pAllocator opt S:VkAllocationCallbacks
+  pQueryPool handle <
+command vkDestroyQueryPool 20048 none
+  device handle
+  queryPool handle
+  pAllocator opt S:VkAllocationCallbacks
+command vkGetQueryPoolResults 20049 i32
+  device handle
+  queryPool handle
+  firstQuery u32
+  queryCount u32
+  dataSize be64
+  pData vec dataSize u8 <
+  stride u64
+  flags u32
+command vkCreateBuffer 20050 i32
+  device handle
+  pCreateInfo S:VkBufferCreateInfo
+  pAllocator opt S:VkAllocationCallbacks
+  pBuffer handle <
+command vkDestroyBuffer 20051 none
+  device handle
+  buffer handle
+  pAllocator opt S:VkAllocationCallbacks
+command vkCreateBufferView 20052 i32
+  device handle
+  pCreateInfo S:VkBufferViewCreateInfo
+  pAllocator opt S:VkAllocationCallbacks
+  pView handle <
+command vkDestroyBufferView 20053 none
+  device handle
+  bufferView handle
+  pAllocator opt S:VkAllocationCallbacks
+command vkCreateImage 20054 i32
+  device handle
+  pCreateInfo S:VkImageCreateInfo
+  pAllocator opt S:VkAllocationCallbacks
+  pImage handle <
+command vkDestroyImage 20055 none
+  device handle
+  image handle
+  pAllocator opt S:VkAllocationCallbacks
+command vkGetImageSubresourceLayout 20056 void
+  device handle
+  image handle
+  pSubresource S:VkImageSubresource
+  pLayout S:VkSubresourceLayout <
+command vkCreateImageView 20057 i32
+  device handle
+  pCreateInfo S:VkImageViewCreateInfo
+  pAllocator opt S:VkAllocationCallbacks
+  pView handle <
+command vkDestroyImageView 20058 none
+  device handle
+  imageView handle
+  pAllocator opt S:VkAllocationCallbacks
+command vkCreateShaderModule 20059 i32
+  device handle
+  pCreateInfo S:VkShaderModuleCreateInfo
+  pAllocator opt S:VkAllocationCallbacks
+  pShaderModule handle <
+command vkDestroyShaderModule 20060 none
+  device handle
+  shaderModule handle
+  pAllocator opt S:VkAllocationCallbacks
+command vkCreatePipelineCache 20061 i32
+  device handle
+  pCreateInfo S:VkPipelineCacheCreateInfo
+  pAllocator opt S:VkAllocationCallbacks
+  pPipelineCache handle <
+command vkDestroyPipelineCache 20062 none
+  device handle
+  pipelineCache handle
+  pAllocator opt S:VkAllocationCallbacks
+command vkGetPipelineCacheData 20063 i32
+  device handle
+  pipelineCache handle
+  pDataSize opt be64 <
+  pData opt vec *(pDataSize) u8 <
+command vkMergePipelineCaches 20064 i32
+  device handle
+  dstCache handle
+  srcCacheCount u32
+  pSrcCaches vec srcCacheCount handle
+command vkCreateGraphicsPipelines 20065 i32
+  device handle
+  pipelineCache handle
+  createInfoCount u32
+  pCreateInfos vec createInfoCount S:VkGraphicsPipelineCreateInfo
+  pAllocator opt S:VkAllocationCallbacks
+  pPipelines vec createInfoCount handle <
+command vkCreateComputePipelines 20066 i32
+  device handle
+  pipelineCache handle
+  createInfoCount u32
+  pCreateInfos vec createInfoCount S:VkComputePipelineCreateInfo
+  pAllocator opt S:VkAllocationCallbacks
+  pPipelines vec createInfoCount handle <
+command vkDestroyPipeline 20067 none
+  device handle
+  pipeline handle
+  pAllocator opt S:VkAllocationCallbacks
+command vkCreatePipelineLayout 20068 i32
+  device handle
+  pCreateInfo S:VkPipelineLayoutCreateInfo
+  pAllocator opt S:VkAllocationCallbacks
+  pPipelineLayout handle <
+command vkDestroyPipelineLayout 20069 none
+  device handle
+  pipelineLayout handle
+  pAllocator opt S:VkAllocationCallbacks
+command vkCreateSampler 20070 i32
+  device handle
+  pCreateInfo S:VkSamplerCreateInfo
+  pAllocator opt S:VkAllocationCallbacks
+  pSampler handle <
+command vkDestroySampler 20071 none
+  device handle
+  sampler handle
+  pAllocator opt S:VkAllocationCallbacks
+command vkCreateDescriptorSetLayout 20072 i32
+  device handle
+  pCreateInfo S:VkDescriptorSetLayoutCreateInfo
+  pAllocator opt S:VkAllocationCallbacks
+  pSetLayout handle <
+command vkDestroyDescriptorSetLayout 20073 none
+  device handle
+  descriptorSetLayout handle
+  pAllocator opt S:VkAllocationCallbacks
+command vkCreateDescriptorPool 20074 i32
+  device handle
+  pCreateInfo S:VkDescriptorPoolCreateInfo
+  pAllocator opt S:VkAllocationCallbacks
+  pDescriptorPool handle <
+command vkDestroyDescriptorPool 20075 none
+  device handle
+  descriptorPool handle
+  pAllocator opt S:VkAllocationCallbacks
+command vkResetDescriptorPool 20076 i32
+  device handle
+  descriptorPool handle
+  flags u32
+command vkAllocateDescriptorSets 20077 i32
+  device handle
+  pAllocateInfo S:VkDescriptorSetAllocateInfo
+  pDescriptorSets vec pAllocateInfo->descriptorSetCount handle <
+command vkFreeDescriptorSets 20078 i32
+  device handle
+  descriptorPool handle
+  descriptorSetCount u32
+  pDescriptorSets opt vec descriptorSetCount handle
+command vkUpdateDescriptorSets 20079 none
+  device handle
+  descriptorWriteCount u32
+  pDescriptorWrites vec descriptorWriteCount S:VkWriteDescriptorSet
+  descriptorCopyCount u32
+  pDescriptorCopies vec descriptorCopyCount S:VkCopyDescriptorSet
+command vkCreateFramebuffer 20080 i32
+  device handle
+  pCreateInfo S:VkFramebufferCreateInfo
+  pAllocator opt S:VkAllocationCallbacks
+  pFramebuffer handle <
+command vkDestroyFramebuffer 20081 none
+  device handle
+  framebuffer handle
+  pAllocator opt S:VkAllocationCallbacks
+command vkCreateRenderPass 20082 i32
+  device handle
+  pCreateInfo S:VkRenderPassCreateInfo
+  pAllocator opt S:VkAllocationCallbacks
+  pRenderPass handle <
+command vkDestroyRenderPass 20083 none
+  device handle
+  renderPass handle
+  pAllocator opt S:VkAllocationCallbacks
+command vkGetRenderAreaGranularity 20084 void
+  device handle
+  renderPass handle
+  pGranularity S:VkExtent2D <
+command vkCreateCommandPool 20085 i32
+  device handle
+  pCreateInfo S:VkCommandPoolCreateInfo
+  pAllocator opt S:VkAllocationCallbacks
+  pCommandPool handle <
+command vkDestroyCommandPool 20086 none
+  device handle
+  commandPool handle
+  pAllocator opt S:VkAllocationCallbacks
+command vkResetCommandPool 20087 i32
+  device handle
+  commandPool handle
+  flags u32
+command vkAllocateCommandBuffers 20088 i32
+  device handle
+  pAllocateInfo S:VkCommandBufferAllocateInfo
+  pCommandBuffers vec pAllocateInfo->commandBufferCount handle <
+command vkFreeCommandBuffers 20089 none
+  device handle
+  commandPool handle
+  commandBufferCount u32
+  pCommandBuffers opt vec commandBufferCount handle
+command vkBeginCommandBuffer 20090 i32 recorded
+  commandBuffer handle
+  pBeginInfo S:VkCommandBufferBeginInfo
+command vkEndCommandBuffer 20091 i32 recorded
+  commandBuffer handle
+command vkResetCommandBuffer 20092 i32 recorded
+  commandBuffer handle
+  flags u32
+command vkCmdBindPipeline 20093 none recorded
+  commandBuffer handle
+  pipelineBindPoint u32
+  pipeline handle
+command vkCmdSetViewport 20094 none recorded
+  commandBuffer handle
+  firstViewport u32
+  viewportCount u32
+  pViewports vec viewportCount S:VkViewport
+command vkCmdSetScissor 20095 none recorded
+  commandBuffer handle
+  firstScissor u32
+  scissorCount u32
+  pScissors vec scissorCount S:VkRect2D
+command vkCmdSetLineWidth 20096 none recorded
+  commandBuffer handle
+  lineWidth f32
+command vkCmdSetDepthBias 20097 none recorded
+  commandBuffer handle
+  depthBiasConstantFactor f32
+  depthBiasClamp f32
+  depthBiasSlopeFactor f32
+command vkCmdSetBlendConstants 20098 none recorded
+  commandBuffer handle
+  blendConstants arr 4 f32
+command vkCmdSetDepthBounds 20099 none recorded
+  commandBuffer handle
+  minDepthBounds f32
+  maxDepthBounds f32
+command vkCmdSetStencilCompareMask 20100 none recorded
+  commandBuffer handle
+  faceMask u32
+  compareMask u32
+command vkCmdSetStencilWriteMask 20101 none recorded
+  commandBuffer handle
+  faceMask u32
+  writeMask u32
+command vkCmdSetStencilReference 20102 none recorded
+  commandBuffer handle
+  faceMask u32
+  reference u32
+command vkCmdBindDescriptorSets 20103 none recorded
+  commandBuffer handle
+  pipelineBindPoint u32
+  layout handle
+  firstSet u32
+  descriptorSetCount u32
+  pDescriptorSets vec descriptorSetCount handle
+  dynamicOffsetCount u32
+  pDynamicOffsets vec dynamicOffsetCount u32
+command vkCmdBindIndexBuffer 20104 none recorded
+  commandBuffer handle
+  buffer handle
+  offset u64
+  indexType u32
+command vkCmdBindVertexBuffers 20105 none recorded
+  commandBuffer handle
+  firstBinding u32
+  bindingCount u32
+  pBuffers vec bindingCount handle
+  pOffsets vec bindingCount u64
+command vkCmdDraw 20106 none recorded
+  commandBuffer handle
+  vertexCount u32
+  instanceCount u32
+  firstVertex u32
+  firstInstance u32
+command vkCmdDrawIndexed 20107 none recorded
+  commandBuffer handle
+  indexCount u32
+  instanceCount u32
+  firstIndex u32
+  vertexOffset i32
+  firstInstance u32
+command vkCmdDrawIndirect 20108 none recorded
+  commandBuffer handle
+  buffer handle
+  offset u64
+  drawCount u32
+  stride u32
+command vkCmdDrawIndexedIndirect 20109 none recorded
+  commandBuffer handle
+  buffer handle
+  offset u64
+  drawCount u32
+  stride u32
+command vkCmdDispatch 20110 none recorded
+  commandBuffer handle
+  groupCountX u32
+  groupCountY u32
+  groupCountZ u32
+command vkCmdDispatchIndirect 20111 none recorded
+  commandBuffer handle
+  buffer handle
+  offset u64
+command vkCmdCopyBuffer 20112 none recorded
+  commandBuffer handle
+  srcBuffer handle
+  dstBuffer handle
+  regionCount u32
+  pRegions vec regionCount S:VkBufferCopy
+command vkCmdCopyImage 20113 none recorded
+  commandBuffer handle
+  srcImage handle
+  srcImageLayout u32
+  dstImage handle
+  dstImageLayout u32
+  regionCount u32
+  pRegions vec regionCount S:VkImageCopy
+command vkCmdBlitImage 20114 none recorded
+  commandBuffer handle
+  srcImage handle
+  srcImageLayout u32
+  dstImage handle
+  dstImageLayout u32
+  regionCount u32
+  pRegions vec regionCount S:VkImageBlit
+  filter u32
+command vkCmdCopyBufferToImage 20115 none recorded
+  commandBuffer handle
+  srcBuffer handle
+  dstImage handle
+  dstImageLayout u32
+  regionCount u32
+  pRegions vec regionCount S:VkBufferImageCopy
+command vkCmdCopyImageToBuffer 20116 none recorded
+  commandBuffer handle
+  srcImage handle
+  srcImageLayout u32
+  dstBuffer handle
+  regionCount u32
+  pRegions vec regionCount S:VkBufferImageCopy
+command vkCmdUpdateBuffer 20117 none recorded
+  commandBuffer handle
+  dstBuffer handle
+  dstOffset u64
+  dataSize u64
+  pData vec dataSize u8
+command vkCmdFillBuffer 20118 none recorded
+  commandBuffer handle
+  dstBuffer handle
+  dstOffset u64
+  size u64
+  data u32
+command vkCmdClearColorImage 20119 none recorded
+  commandBuffer handle
+  image handle
+  imageLayout u32
+  pColor S:VkClearColorValue
+  rangeCount u32
+  pRanges vec rangeCount S:VkImageSubresourceRange
+command vkCmdClearDepthStencilImage 20120 none recorded
+  commandBuffer handle
+  image handle
+  imageLayout u32
+  pDepthStencil S:VkClearDepthStencilValue
+  rangeCount u32
+  pRanges vec rangeCount S:VkImageSubresourceRange
+command vkCmdClearAttachments 20121 none recorded
+  commandBuffer handle
+  attachmentCount u32
+  pAttachments vec attachmentCount S:VkClearAttachment
+  rectCount u32
+  pRects vec rectCount S:VkClearRect
+command vkCmdResolveImage 20122 none recorded
+  commandBuffer handle
+  srcImage handle
+  srcImageLayout u32
+  dstImage handle
+  dstImageLayout u32
+  regionCount u32
+  pRegions vec regionCount S:VkImageResolve
+command vkCmdSetEvent 20123 none recorded
+  commandBuffer handle
+  event handle
+  stageMask u32
+command vkCmdResetEvent 20124 none recorded
+  commandBuffer handle
+  event handle
+  stageMask u32
+command vkCmdWaitEvents 20125 none recorded
+  commandBuffer handle
+  eventCount u32
+  pEvents vec eventCount handle
+  srcStageMask u32
+  dstStageMask u32
+  memoryBarrierCount u32
+  pMemoryBarriers vec memoryBarrierCount S:VkMemoryBarrier
+  bufferMemoryBarrierCount u32
+  pBufferMemoryBarriers vec bufferMemoryBarrierCount S:VkBufferMemoryBarrier
+  imageMemoryBarrierCount u32
+  pImageMemoryBarriers vec imageMemoryBarrierCount S:VkImageMemoryBarrier
+command vkCmdPipelineBarrier 20126 none recorded
+  commandBuffer handle
+  srcStageMask u32
+  dstStageMask u32
+  dependencyFlags u32
+  memoryBarrierCount u32
+  pMemoryBarriers vec memoryBarrierCount S:VkMemoryBarrier
+  bufferMemoryBarrierCount u32
+  pBufferMemoryBarriers vec bufferMemoryBarrierCount S:VkBufferMemoryBarrier
+  imageMemoryBarrierCount u32
+  pImageMemoryBarriers vec imageMemoryBarrierCount S:VkImageMemoryBarrier
+command vkCmdBeginQuery 20127 none recorded
+  commandBuffer handle
+  queryPool handle
+  query u32
+  flags u32
+command vkCmdEndQuery 20128 none recorded
+  commandBuffer handle
+  queryPool handle
+  query u32
+command vkCmdResetQueryPool 20129 none recorded
+  commandBuffer handle
+  queryPool handle
+  firstQuery u32
+  queryCount u32
+command vkCmdWriteTimestamp 20130 none recorded
+  commandBuffer handle
+  pipelineStage u32
+  queryPool handle
+  query u32
+command vkCmdCopyQueryPoolResults 20131 none recorded
+  commandBuffer handle
+  queryPool handle
+  firstQuery u32
+  queryCount u32
+  dstBuffer handle
+  dstOffset u64
+  stride u64
+  flags u32
+command vkCmdPushConstants 20132 none recorded
+  commandBuffer handle
+  layout handle
+  stageFlags u32
+  offset u32
+  size u32
+  pValues vec size u8
+command vkCmdBeginRenderPass 20133 none recorded
+  commandBuffer handle
+  pRenderPassBegin S:VkRenderPassBeginInfo
+  contents u32
+command vkCmdNextSubpass 20134 none recorded
+  commandBuffer handle
+  contents u32
+command vkCmdEndRenderPass 20135 none recorded
+  commandBuffer handle
+command vkCmdExecuteCommands 20136 none recorded
+  commandBuffer handle
+  commandBufferCount u32
+  pCommandBuffers vec commandBufferCount handle
+command vkEnumerateInstanceVersion 20137 i32
+  pApiVersion u32 <
+command vkBindBufferMemory2 20138 i32
+  device handle
+  bindInfoCount u32
+  pBindInfos vec bindInfoCount S:VkBindBufferMemoryInfo
+command vkBindImageMemory2 20139 i32
+  device handle
+  bindInfoCount u32
+  pBindInfos vec bindInfoCount S:VkBindImageMemoryInfo
+command vkGetDeviceGroupPeerMemoryFeatures 20140 void
+  device handle
+  heapIndex u32
+  localDeviceIndex u32
+  remoteDeviceIndex u32
+  pPeerMemoryFeatures u32 <
+command vkCmdSetDeviceMask 20141 none recorded
+  commandBuffer handle
+  deviceMask u32
+command vkCmdDispatchBase 20142 none recorded
+  commandBuffer handle
+  baseGroupX u32
+  baseGroupY u32
+  baseGroupZ u32
+  groupCountX u32
+  groupCountY u32
+  groupCountZ u32
+command vkEnumeratePhysicalDeviceGroups 20143 i32
+  instance handle
+  pPhysicalDeviceGroupCount opt u32 <
+  pPhysicalDeviceGroupProperties opt vec *(pPhysicalDeviceGroupCount) S:VkPhysicalDeviceGroupProperties <
+command vkGetImageMemoryRequirements2 20144 void
+  device handle
+  pInfo S:VkImageMemoryRequirementsInfo2
+  pMemoryRequirements S:VkMemoryRequirements2 <
+command vkGetBufferMemoryRequirements2 20145 void
+  device handle
+  pInfo S:VkBufferMemoryRequirementsInfo2
+  pMemoryRequirements S:VkMemoryRequirements2 <
+command vkGetImageSparseMemoryRequirements2 20146 void
+  device handle
+  pInfo S:VkImageSparseMemoryRequirementsInfo2
+  pSparseMemoryRequirementCount opt u32 <
+  pSparseMemoryRequirements opt vec *(pSparseMemoryRequirementCount) S:VkSparseImageMemoryRequirements2 <
+command vkGetPhysicalDeviceFeatures2 20147 void
+  physicalDevice handle
+  pFeatures S:VkPhysicalDeviceFeatures2 <
+command vkGetPhysicalDeviceProperties2 20148 void
+  physicalDevice handle
+  pProperties S:VkPhysicalDeviceProperties2 <
+command vkGetPhysicalDeviceFormatProperties2 20149 void
+  physicalDevice handle
+  format u32
+  pFormatProperties S:VkFormatProperties2 <
+command vkGetPhysicalDeviceImageFormatProperties2 20150 i32
+  physicalDevice handle
+  pImageFormatInfo S:VkPhysicalDeviceImageFormatInfo2
+  pImageFormatProperties S:VkImageFormatProperties2 <
+command vkGetPhysicalDeviceQueueFamilyProperties2 20151 void
+  physicalDevice handle
+  pQueueFamilyPropertyCount opt u32 <
+  pQueueFamilyProperties opt vec *(pQueueFamilyPropertyCount) S:VkQueueFamilyProperties2 <
+command vkGetPhysicalDeviceMemoryProperties2 20152 void
+  physicalDevice handle
+  pMemoryProperties S:VkPhysicalDeviceMemoryProperties2 <
+command vkGetPhysicalDeviceSparseImageFormatProperties2 20153 void
+  physicalDevice handle
+  pFormatInfo S:VkPhysicalDeviceSparseImageFormatInfo2
+  pPropertyCount opt u32 <
+  pProperties opt vec *(pPropertyCount) S:VkSparseImageFormatProperties2 <
+command vkTrimCommandPool 20154 none
+  device handle
+  commandPool handle
+  flags u32
+command vkGetDeviceQueue2 20155 void
+  device handle
+  pQueueInfo S:VkDeviceQueueInfo2
+  pQueue handle <
+command vkCreateSamplerYcbcrConversion 20156 i32
+  device handle
+  pCreateInfo S:VkSamplerYcbcrConversionCreateInfo
+  pAllocator opt S:VkAllocationCallbacks
+  pYcbcrConversion handle <
+command vkDestroySamplerYcbcrConversion 20157 none
+  device handle
+  ycbcrConversion handle
+  pAllocator opt S:VkAllocationCallbacks
+command vkCreateDescriptorUpdateTemplate 20158 i32
+  device handle
+  pCreateInfo S:VkDescriptorUpdateTemplateCreateInfo
+  pAllocator opt S:VkAllocationCallbacks
+  pDescriptorUpdateTemplate handle <
+command vkDestroyDescriptorUpdateTemplate 20159 none
+  device handle
+  descriptorUpdateTemplate handle
+  pAllocator opt S:VkAllocationCallbacks
+command vkUpdateDescriptorSetWithTemplate 20160 none
+  device handle
+  descriptorSet handle
+  descriptorUpdateTemplate handle
+  pData opt u8
+command vkGetPhysicalDeviceExternalBufferProperties 20161 void
+  physicalDevice handle
+  pExternalBufferInfo S:VkPhysicalDeviceExternalBufferInfo
+  pExternalBufferProperties S:VkExternalBufferProperties <
+command vkGetPhysicalDeviceExternalFenceProperties 20162 void
+  physicalDevice handle
+  pExternalFenceInfo S:VkPhysicalDeviceExternalFenceInfo
+  pExternalFenceProperties S:VkExternalFenceProperties <
+command vkGetPhysicalDeviceExternalSemaphoreProperties 20163 void
+  physicalDevice handle
+  pExternalSemaphoreInfo S:VkPhysicalDeviceExternalSemaphoreInfo
+  pExternalSemaphoreProperties S:VkExternalSemaphoreProperties <
+command vkGetDescriptorSetLayoutSupport 20164 void
+  device handle
+  pCreateInfo S:VkDescriptorSetLayoutCreateInfo
+  pSupport S:VkDescriptorSetLayoutSupport <
+command vkCmdDrawIndirectCount 282774587 none recorded
+  commandBuffer handle
+  buffer handle
+  offset u64
+  countBuffer handle
+  countBufferOffset u64
+  maxDrawCount u32
+  stride u32
+command vkCmdDrawIndexedIndirectCount 245204359 none recorded
+  commandBuffer handle
+  buffer handle
+  offset u64
+  countBuffer handle
+  countBufferOffset u64
+  maxDrawCount u32
+  stride u32
+command vkCreateRenderPass2 279590827 i32
+  device handle
+  pCreateInfo S:VkRenderPassCreateInfo2
+  pAllocator opt S:VkAllocationCallbacks
+  pRenderPass handle <
+command vkCmdBeginRenderPass2 235222847 none recorded
+  commandBuffer handle
+  pRenderPassBegin S:VkRenderPassBeginInfo
+  pSubpassBeginInfo S:VkSubpassBeginInfo
+command vkCmdNextSubpass2 244873750 none recorded
+  commandBuffer handle
+  pSubpassBeginInfo S:VkSubpassBeginInfo
+  pSubpassEndInfo S:VkSubpassEndInfo
+command vkCmdEndRenderPass2 221297834 none recorded
+  commandBuffer handle
+  pSubpassEndInfo S:VkSubpassEndInfo
+command vkResetQueryPool 252097672 none
+  device handle
+  queryPool handle
+  firstQuery u32
+  queryCount u32
+command vkGetSemaphoreCounterValue 267066974 i32
+  device handle
+  semaphore handle
+  pValue u64 <
+command vkWaitSemaphores 224777382 i32 early
+  device handle
+  pWaitInfo S:VkSemaphoreWaitInfo
+  timeout u64
+command vkSignalSemaphore 271024127 i32
+  device handle
+  pSignalInfo S:VkSemaphoreSignalInfo
+command vkGetBufferDeviceAddress 222632266 u64
+  device handle
+  pInfo S:VkBufferDeviceAddressInfo
+command vkGetBufferOpaqueCaptureAddress 230188231 u64
+  device handle
+  pInfo S:VkBufferDeviceAddressInfo
+command vkGetDeviceMemoryOpaqueCaptureAddress 260620079 u64
+  device handle
+  pInfo S:VkDeviceMemoryOpaqueCaptureAddressInfo
+command vkGetPhysicalDeviceToolProperties 286895278 i32
+  physicalDevice handle
+  pToolCount opt u32 <
+  pToolProperties opt vec *(pToolCount) S:VkPhysicalDeviceToolProperties <
+command vkCreatePrivateDataSlot 262776916 i32
+  device handle
+  pCreateInfo S:VkPrivateDataSlotCreateInfo
+  pAllocator opt S:VkAllocationCallbacks
+  pPrivateDataSlot handle <
+command vkDestroyPrivateDataSlot 224520231 none
+  device handle
+  privateDataSlot handle
+  pAllocator opt S:VkAllocationCallbacks
+command vkSetPrivateData 242146991 i32
+  device handle
+  objectType u32
+  objectHandle u64
+  privateDataSlot handle
+  data u64
+command vkGetPrivateData 237052348 void
+  device handle
+  objectType u32
+  objectHandle u64
+  privateDataSlot handle
+  pData u64 <
+command vkCmdSetEvent2 232259114 none recorded
+  commandBuffer handle
+  event handle
+  pDependencyInfo S:VkDependencyInfo
+command vkCmdResetEvent2 271973131 none recorded
+  commandBuffer handle
+  event handle
+  stageMask u64
+command vkCmdWaitEvents2 244672720 none recorded
+  commandBuffer handle
+  eventCount u32
+  pEvents vec eventCount handle
+  pDependencyInfos vec eventCount S:VkDependencyInfo
+command vkCmdPipelineBarrier2 296709912 none recorded
+  commandBuffer handle
+  pDependencyInfo S:VkDependencyInfo
+command vkCmdWriteTimestamp2 246322283 none recorded
+  commandBuffer handle
+  stage u64
+  queryPool handle
+  query u32
+command vkQueueSubmit2 275454371 i32
+  queue handle
+  submitCount u32
+  pSubmits vec submitCount S:VkSubmitInfo2
+  fence handle
+command vkCmdCopyBuffer2 236505336 none recorded
+  commandBuffer handle
+  pCopyBufferInfo S:VkCopyBufferInfo2
+command vkCmdCopyImage2 247540368 none recorded
+  commandBuffer handle
+  pCopyImageInfo S:VkCopyImageInfo2
+command vkCmdCopyBufferToImage2 267966219 none recorded
+  commandBuffer handle
+  pCopyBufferToImageInfo S:VkCopyBufferToImageInfo2
+command vkCmdCopyImageToBuffer2 215156661 none recorded
+  commandBuffer handle
+  pCopyImageToBufferInfo S:VkCopyImageToBufferInfo2
+command vkCmdBlitImage2 275239053 none recorded
+  commandBuffer handle
+  pBlitImageInfo S:VkBlitImageInfo2
+command vkCmdResolveImage2 282440329 none recorded
+  commandBuffer handle
+  pResolveImageInfo S:VkResolveImageInfo2
+command vkCmdBeginRendering 294618673 none recorded
+  commandBuffer handle
+  pRenderingInfo S:VkRenderingInfo
+command vkCmdEndRendering 220725158 none recorded
+  commandBuffer handle
+command vkCmdSetCullMode 224605861 none recorded
+  commandBuffer handle
+  cullMode u32
+command vkCmdSetFrontFace 223122493 none recorded
+  commandBuffer handle
+  frontFace u32
+command vkCmdSetPrimitiveTopology 263054804 none recorded
+  commandBuffer handle
+  primitiveTopology u32
+command vkCmdSetViewportWithCount 267390210 none recorded
+  commandBuffer handle
+  viewportCount u32
+  pViewports vec viewportCount S:VkViewport
+command vkCmdSetScissorWithCount 219934891 none recorded
+  commandBuffer handle
+  scissorCount u32
+  pScissors vec scissorCount S:VkRect2D
+command vkCmdBindVertexBuffers2 258656493 none recorded
+  commandBuffer handle
+  firstBinding u32
+  bindingCount u32
+  pBuffers opt vec bindingCount handle
+  pOffsets vec bindingCount u64
+  pSizes opt vec bindingCount u64
+  pStrides opt vec bindingCount u64
+command vkCmdSetDepthTestEnable 209714588 none recorded
+  commandBuffer handle
+  depthTestEnable u32
+command vkCmdSetDepthWriteEnable 240260392 none recorded
+  commandBuffer handle
+  depthWriteEnable u32
+command vkCmdSetDepthCompareOp 245341736 none recorded
+  commandBuffer handle
+  depthCompareOp u32
+command vkCmdSetDepthBoundsTestEnable 219709826 none recorded
+  commandBuffer handle
+  depthBoundsTestEnable u32
+command vkCmdSetStencilTestEnable 286845216 none recorded
+  commandBuffer handle
+  stencilTestEnable u32
+command vkCmdSetStencilOp 235751186 none recorded
+  commandBuffer handle
+  faceMask u32
+  failOp u32
+  passOp u32
+  depthFailOp u32
+  compareOp u32
+command vkCmdSetRasterizerDiscardEnable 276298238 none recorded
+  commandBuffer handle
+  rasterizerDiscardEnable u32
+command vkCmdSetDepthBiasEnable 267154733 none recorded
+  commandBuffer handle
+  depthBiasEnable u32
+command vkCmdSetPrimitiveRestartEnable 230252008 none recorded
+  commandBuffer handle
+  primitiveRestartEnable u32
+command vkGetDeviceBufferMemoryRequirements 294177590 void
+  device handle
+  pInfo S:VkDeviceBufferMemoryRequirements
+  pMemoryRequirements S:VkMemoryRequirements2 <
+command vkGetDeviceImageMemoryRequirements 282480635 void
+  device handle
+  pInfo S:VkDeviceImageMemoryRequirements
+  pMemoryRequirements S:VkMemoryRequirements2 <
+command vkGetDeviceImageSparseMemoryRequirements 233707261 void
+  device handle
+  pInfo S:VkDeviceImageMemoryRequirements
+  pSparseMemoryRequirementCount opt u32 <
+  pSparseMemoryRequirements opt vec *(pSparseMemoryRequirementCount) S:VkSparseImageMemoryRequirements2 <
+command vkCreateSwapchainKHR 20170 i32
+  device handle
+  pCreateInfo S:VkSwapchainCreateInfoKHR
+  pAllocator opt S:VkAllocationCallbacks
+  pSwapchain handle <
+command vkDestroySwapchainKHR 20171 none
+  device handle
+  swapchain handle
+  pAllocator opt S:VkAllocationCallbacks
+command vkGetSwapchainImagesKHR 20172 i32
+  device handle
+  swapchain handle
+  pSwapchainImageCount opt u32 <
+  pSwapchainImages opt vec *(pSwapchainImageCount) handle
+command vkAcquireNextImageKHR 20173 i32
+  device handle
+  swapchain handle
+  timeout u64
+  semaphore handle
+  fence handle
+  pImageIndex u32 <
+command vkQueuePresentKHR 20174 i32
+  queue handle
+  pPresentInfo S:VkPresentInfoKHR
+command vkGetDeviceGroupPresentCapabilitiesKHR 20175 i32
+  device handle
+  pDeviceGroupPresentCapabilities S:VkDeviceGroupPresentCapabilitiesKHR <
+command vkGetDeviceGroupSurfacePresentModesKHR 20176 i32
+  device handle
+  surface handle
+  pModes opt u32 <
+command vkGetPhysicalDevicePresentRectanglesKHR 20177 i32
+  physicalDevice handle
+  surface handle
+  pRectCount opt u32 <
+  pRects opt vec *(pRectCount) S:VkRect2D <
+command vkAcquireNextImage2KHR 20178 i32
+  device handle
+  pAcquireInfo S:VkAcquireNextImageInfoKHR
+  pImageIndex u32 <
+command vkCmdBeginRenderingKHR 298092805 none recorded
+  commandBuffer handle
+  pRenderingInfo S:VkRenderingInfo
+command vkCmdEndRenderingKHR 200651584 none recorded
+  commandBuffer handle
+command vkGetPhysicalDeviceFeatures2KHR 20198 void
+  physicalDevice handle
+  pFeatures S:VkPhysicalDeviceFeatures2 <
+command vkGetPhysicalDeviceProperties2KHR 20199 void
+  physicalDevice handle
+  pProperties S:VkPhysicalDeviceProperties2 <
+command vkGetPhysicalDeviceFormatProperties2KHR 20200 void
+  physicalDevice handle
+  format u32
+  pFormatProperties S:VkFormatProperties2 <
+command vkGetPhysicalDeviceImageFormatProperties2KHR 20201 i32
+  physicalDevice handle
+  pImageFormatInfo S:VkPhysicalDeviceImageFormatInfo2
+  pImageFormatProperties S:VkImageFormatProperties2 <
+command vkGetPhysicalDeviceQueueFamilyProperties2KHR 20202 void
+  physicalDevice handle
+  pQueueFamilyPropertyCount opt u32 <
+  pQueueFamilyProperties opt vec *(pQueueFamilyPropertyCount) S:VkQueueFamilyProperties2 <
+command vkGetPhysicalDeviceMemoryProperties2KHR 20203 void
+  physicalDevice handle
+  pMemoryProperties S:VkPhysicalDeviceMemoryProperties2 <
+command vkGetPhysicalDeviceSparseImageFormatProperties2KHR 20204 void
+  physicalDevice handle
+  pFormatInfo S:VkPhysicalDeviceSparseImageFormatInfo2
+  pPropertyCount opt u32 <
+  pProperties opt vec *(pPropertyCount) S:VkSparseImageFormatProperties2 <
+command vkTrimCommandPoolKHR 20208 none
+  device handle
+  commandPool handle
+  flags u32
+command vkGetPhysicalDeviceExternalBufferPropertiesKHR 20210 void
+  physicalDevice handle
+  pExternalBufferInfo S:VkPhysicalDeviceExternalBufferInfo
+  pExternalBufferProperties S:VkExternalBufferProperties <
+command vkGetPhysicalDeviceExternalSemaphorePropertiesKHR 20215 void
+  physicalDevice handle
+  pExternalSemaphoreInfo S:VkPhysicalDeviceExternalSemaphoreInfo
+  pExternalSemaphoreProperties S:VkExternalSemaphoreProperties <
+command vkImportSemaphoreFdKHR 20218 i32
+  device handle
+  pImportSemaphoreFdInfo S:VkImportSemaphoreFdInfoKHR
+command vkGetSemaphoreFdKHR 20219 i32
+  device handle
+  pGetFdInfo S:VkSemaphoreGetFdInfoKHR
+  pFd i32 <
+command vkCreateDescriptorUpdateTemplateKHR 20222 i32
+  device handle
+  pCreateInfo S:VkDescriptorUpdateTemplateCreateInfo
+  pAllocator opt S:VkAllocationCallbacks
+  pDescriptorUpdateTemplate handle <
+command vkDestroyDescriptorUpdateTemplateKHR 20223 none
+  device handle
+  descriptorUpdateTemplate handle
+  pAllocator opt S:VkAllocationCallbacks
+command vkUpdateDescriptorSetWithTemplateKHR 20224 none
+  device handle
+  descriptorSet handle
+  descriptorUpdateTemplate handle
+  pData opt u8
+command vkCreateRenderPass2KHR 20225 i32
+  device handle
+  pCreateInfo S:VkRenderPassCreateInfo2
+  pAllocator opt S:VkAllocationCallbacks
+  pRenderPass handle <
+command vkCmdBeginRenderPass2KHR 20226 none recorded
+  commandBuffer handle
+  pRenderPassBegin S:VkRenderPassBeginInfo
+  pSubpassBeginInfo S:VkSubpassBeginInfo
+command vkCmdNextSubpass2KHR 20227 none recorded
+  commandBuffer handle
+  pSubpassBeginInfo S:VkSubpassBeginInfo
+  pSubpassEndInfo S:VkSubpassEndInfo
+command vkCmdEndRenderPass2KHR 20228 none recorded
+  commandBuffer handle
+  pSubpassEndInfo S:VkSubpassEndInfo
+command vkGetPhysicalDeviceExternalFencePropertiesKHR 20230 void
+  physicalDevice handle
+  pExternalFenceInfo S:VkPhysicalDeviceExternalFenceInfo
+  pExternalFenceProperties S:VkExternalFenceProperties <
+command vkImportFenceFdKHR 20233 i32
+  device handle
+  pImportFenceFdInfo S:VkImportFenceFdInfoKHR
+command vkGetFenceFdKHR 20234 i32
+  device handle
+  pGetFdInfo S:VkFenceGetFdInfoKHR
+  pFd i32 <
+command vkGetImageMemoryRequirements2KHR 20241 void
+  device handle
+  pInfo S:VkImageMemoryRequirementsInfo2
+  pMemoryRequirements S:VkMemoryRequirements2 <
+command vkGetBufferMemoryRequirements2KHR 20242 void
+  device handle
+  pInfo S:VkBufferMemoryRequirementsInfo2
+  pMemoryRequirements S:VkMemoryRequirements2 <
+command vkGetImageSparseMemoryRequirements2KHR 20243 void
+  device handle
+  pInfo S:VkImageSparseMemoryRequirementsInfo2
+  pSparseMemoryRequirementCount opt u32 <
+  pSparseMemoryRequirements opt vec *(pSparseMemoryRequirementCount) S:VkSparseImageMemoryRequirements2 <
+command vkCreateSamplerYcbcrConversionKHR 20244 i32
+  device handle
+  pCreateInfo S:VkSamplerYcbcrConversionCreateInfo
+  pAllocator opt S:VkAllocationCallbacks
+  pYcbcrConversion handle <
+command vkDestroySamplerYcbcrConversionKHR 20245 none
+  device handle
+  ycbcrConversion handle
+  pAllocator opt S:VkAllocationCallbacks
+command vkBindBufferMemory2KHR 20246 i32
+  device handle
+  bindInfoCount u32
+  pBindInfos vec bindInfoCount S:VkBindBufferMemoryInfo
+command vkBindImageMemory2KHR 20247 i32
+  device handle
+  bindInfoCount u32
+  pBindInfos vec bindInfoCount S:VkBindImageMemoryInfo
+command vkGetDescriptorSetLayoutSupportKHR 20248 void
+  device handle
+  pCreateInfo S:VkDescriptorSetLayoutCreateInfo
+  pSupport S:VkDescriptorSetLayoutSupport <
+command vkGetBufferDeviceAddressKHR 219261480 u64
+  device handle
+  pInfo S:VkBufferDeviceAddressInfo
+command vkGetBufferOpaqueCaptureAddressKHR 285631711 u64
+  device handle
+  pInfo S:VkBufferDeviceAddressInfo
+command vkGetDeviceMemoryOpaqueCaptureAddressKHR 294671624 u64
+  device handle
+  pInfo S:VkDeviceMemoryOpaqueCaptureAddressInfo
+command vkGetPipelineExecutablePropertiesKHR 269458798 i32
+  device handle
+  pPipelineInfo S:VkPipelineInfoKHR
+  pExecutableCount opt u32 <
+  pProperties opt vec *(pExecutableCount) S:VkPipelineExecutablePropertiesKHR <
+command vkGetPipelineExecutableStatisticsKHR 271191699 i32
+  device handle
+  pExecutableInfo S:VkPipelineExecutableInfoKHR
+  pStatisticCount opt u32 <
+  pStatistics opt vec *(pStatisticCount) S:VkPipelineExecutableStatisticKHR <
+command vkGetPipelineExecutableInternalRepresentationsKHR 274148497 i32
+  device handle
+  pExecutableInfo S:VkPipelineExecutableInfoKHR
+  pInternalRepresentationCount opt u32 <
+  pInternalRepresentations opt vec *(pInternalRepresentationCount) S:VkPipelineExecutableInternalRepresentationKHR <
+command vkCmdSetEvent2KHR 270411360 none recorded
+  commandBuffer handle
+  event handle
+  pDependencyInfo S:VkDependencyInfo
+command vkCmdResetEvent2KHR 283215906 none recorded
+  commandBuffer handle
+  event handle
+  stageMask u64
+command vkCmdWaitEvents2KHR 244967758 none recorded
+  commandBuffer handle
+  eventCount u32
+  pEvents vec eventCount handle
+  pDependencyInfos vec eventCount S:VkDependencyInfo
+command vkCmdPipelineBarrier2KHR 201310066 none recorded
+  commandBuffer handle
+  pDependencyInfo S:VkDependencyInfo
+command vkCmdWriteTimestamp2KHR 252552241 none recorded
+  commandBuffer handle
+  stage u64
+  queryPool handle
+  query u32
+command vkQueueSubmit2KHR 293024240 i32
+  queue handle
+  submitCount u32
+  pSubmits vec submitCount S:VkSubmitInfo2
+  fence handle
+command vkCmdWriteBufferMarker2AMD 224701394 none recorded
+  commandBuffer handle
+  stage u64
+  dstBuffer handle
+  dstOffset u64
+  marker u32
+command vkGetQueueCheckpointData2NV 292063036 void
+  queue handle
+  pCheckpointDataCount opt u32 <
+  pCheckpointData opt vec *(pCheckpointDataCount) S:VkCheckpointData2NV <
+command vkCmdCopyBuffer2KHR 247893766 none recorded
+  commandBuffer handle
+  pCopyBufferInfo S:VkCopyBufferInfo2
+command vkCmdCopyImage2KHR 227008250 none recorded
+  commandBuffer handle
+  pCopyImageInfo S:VkCopyImageInfo2
+command vkCmdCopyBufferToImage2KHR 248841963 none recorded
+  commandBuffer handle
+  pCopyBufferToImageInfo S:VkCopyBufferToImageInfo2
+command vkCmdCopyImageToBuffer2KHR 252249060 none recorded
+  commandBuffer handle
+  pCopyImageToBufferInfo S:VkCopyImageToBufferInfo2
+command vkCmdBlitImage2KHR 259838288 none recorded
+  commandBuffer handle
+  pBlitImageInfo S:VkBlitImageInfo2
+command vkCmdResolveImage2KHR 254857232 none recorded
+  commandBuffer handle
+  pResolveImageInfo S:VkResolveImageInfo2
+command vkGetDeviceBufferMemoryRequirementsKHR 201613635 void
+  device handle
+  pInfo S:VkDeviceBufferMemoryRequirements
+  pMemoryRequirements S:VkMemoryRequirements2 <
+command vkGetDeviceImageMemoryRequirementsKHR 243155021 void
+  device handle
+  pInfo S:VkDeviceImageMemoryRequirements
+  pMemoryRequirements S:VkMemoryRequirements2 <
+command vkGetDeviceImageSparseMemoryRequirementsKHR 275585477 void
+  device handle
+  pInfo S:VkDeviceImageMemoryRequirements
+  pSparseMemoryRequirementCount opt u32 <
+  pSparseMemoryRequirements opt vec *(pSparseMemoryRequirementCount) S:VkSparseImageMemoryRequirements2 <
+command vkCmdBindIndexBuffer2KHR 202856085 none recorded
+  commandBuffer handle
+  buffer handle
+  offset u64
+  size u64
+  indexType u32
+command vkGetRenderingAreaGranularityKHR 238658496 void
+  device handle
+  pRenderingAreaInfo S:VkRenderingAreaInfoKHR
+  pGranularity S:VkExtent2D <
+command vkGetDeviceImageSubresourceLayoutKHR 252830318 void
+  device handle
+  pInfo S:VkDeviceImageSubresourceInfoKHR
+  pLayout S:VkSubresourceLayout2KHR <
+command vkGetImageSubresourceLayout2KHR 243334937 void
+  device handle
+  image handle
+  pSubresource S:VkImageSubresource2KHR
+  pLayout S:VkSubresourceLayout2KHR <
+command vkCmdSetLineStippleKHR 219923286 none recorded
+  commandBuffer handle
+  lineStippleFactor u32
+  lineStipplePattern u16
+command vkGetSwapchainGrallocUsageANDROID 20251 i32
+  device handle
+  format u32
+  imageUsage u32
+  grallocUsage i32 <
+command vkAcquireImageANDROID 20252 i32
+  device handle
+  image handle
+  nativeFenceFd i32
+  semaphore handle
+  fence handle
+command vkQueueSignalReleaseImageANDROID 20253 i32
+  queue handle
+  waitSemaphoreCount u32
+  pWaitSemaphores opt vec waitSemaphoreCount handle
+  image handle
+  pNativeFenceFd i32 <
+command vkGetSwapchainGrallocUsage2ANDROID 287960452 i32
+  device handle
+  format u32
+  imageUsage u32
+  swapchainImageUsage u32
+  grallocConsumerUsage u64 <
+  grallocProducerUsage u64 <
+command vkCreateDebugReportCallbackEXT 20254 i32
+  instance handle
+  pCreateInfo S:VkDebugReportCallbackCreateInfoEXT
+  pAllocator opt S:VkAllocationCallbacks
+  pCallback handle <
+command vkDestroyDebugReportCallbackEXT 20255 none
+  instance handle
+  callback handle
+  pAllocator opt S:VkAllocationCallbacks
+command vkDebugReportMessageEXT 20256 none
+  instance handle
+  flags u32
+  objectType u32
+  object u64
+  location be64
+  messageCode i32
+  pLayerPrefix str
+  pMessage str
+command vkCmdBindTransformFeedbackBuffersEXT 267779978 none recorded
+  commandBuffer handle
+  firstBinding u32
+  bindingCount u32
+  pBuffers vec bindingCount handle
+  pOffsets vec bindingCount u64
+  pSizes opt vec bindingCount u64
+command vkCmdBeginTransformFeedbackEXT 294396901 none recorded
+  commandBuffer handle
+  firstCounterBuffer u32
+  counterBufferCount u32
+  pCounterBuffers opt vec counterBufferCount handle
+  pCounterBufferOffsets opt vec counterBufferCount u64
+command vkCmdEndTransformFeedbackEXT 272333731 none recorded
+  commandBuffer handle
+  firstCounterBuffer u32
+  counterBufferCount u32
+  pCounterBuffers opt vec counterBufferCount handle
+  pCounterBufferOffsets opt vec counterBufferCount u64
+command vkCmdBeginQueryIndexedEXT 275810601 none recorded
+  commandBuffer handle
+  queryPool handle
+  query u32
+  flags u32
+  index u32
+command vkCmdEndQueryIndexedEXT 279821337 none recorded
+  commandBuffer handle
+  queryPool handle
+  query u32
+  index u32
+command vkCmdDrawIndirectByteCountEXT 285235943 none recorded
+  commandBuffer handle
+  instanceCount u32
+  firstInstance u32
+  counterBuffer handle
+  counterBufferOffset u64
+  counterOffset u32
+  vertexStride u32
+command vkSetDebugUtilsObjectNameEXT 20294 i32
+  device handle
+  pNameInfo S:VkDebugUtilsObjectNameInfoEXT
+command vkSetDebugUtilsObjectTagEXT 20295 i32
+  device handle
+  pTagInfo S:VkDebugUtilsObjectTagInfoEXT
+command vkQueueBeginDebugUtilsLabelEXT 20296 none
+  queue handle
+  pLabelInfo S:VkDebugUtilsLabelEXT
+command vkQueueEndDebugUtilsLabelEXT 20297 none
+  queue handle
+command vkQueueInsertDebugUtilsLabelEXT 20298 none
+  queue handle
+  pLabelInfo S:VkDebugUtilsLabelEXT
+command vkCmdBeginDebugUtilsLabelEXT 20299 none recorded
+  commandBuffer handle
+  pLabelInfo S:VkDebugUtilsLabelEXT
+command vkCmdEndDebugUtilsLabelEXT 20300 none recorded
+  commandBuffer handle
+command vkCmdInsertDebugUtilsLabelEXT 20301 none recorded
+  commandBuffer handle
+  pLabelInfo S:VkDebugUtilsLabelEXT
+command vkCreateDebugUtilsMessengerEXT 20302 i32
+  instance handle
+  pCreateInfo S:VkDebugUtilsMessengerCreateInfoEXT
+  pAllocator opt S:VkAllocationCallbacks
+  pMessenger handle <
+command vkDestroyDebugUtilsMessengerEXT 20303 none
+  instance handle
+  messenger handle
+  pAllocator opt S:VkAllocationCallbacks
+command vkSubmitDebugUtilsMessageEXT 20304 none
+  instance handle
+  messageSeverity u32
+  messageTypes u32
+  pCallbackData S:VkDebugUtilsMessengerCallbackDataEXT
+command vkGetImageDrmFormatModifierPropertiesEXT 251301237 i32
+  device handle
+  image handle
+  pProperties S:VkImageDrmFormatModifierPropertiesEXT <
+command vkGetMemoryHostPointerPropertiesEXT 20313 i32
+  device handle
+  handleType u32
+  pHostPointer u8
+  pMemoryHostPointerProperties S:VkMemoryHostPointerPropertiesEXT <
+command vkGetPhysicalDeviceToolPropertiesEXT 282247593 i32
+  physicalDevice handle
+  pToolCount opt u32 <
+  pToolProperties opt vec *(pToolCount) S:VkPhysicalDeviceToolProperties <
+command vkCmdSetLineStippleEXT 263855692 none recorded
+  commandBuffer handle
+  lineStippleFactor u32
+  lineStipplePattern u16
+command vkCmdSetCullModeEXT 266285895 none recorded
+  commandBuffer handle
+  cullMode u32
+command vkCmdSetFrontFaceEXT 212644406 none recorded
+  commandBuffer handle
+  frontFace u32
+command vkCmdSetPrimitiveTopologyEXT 260783979 none recorded
+  commandBuffer handle
+  primitiveTopology u32
+command vkCmdSetViewportWithCountEXT 257105245 none recorded
+  commandBuffer handle
+  viewportCount u32
+  pViewports vec viewportCount S:VkViewport
+command vkCmdSetScissorWithCountEXT 204588120 none recorded
+  commandBuffer handle
+  scissorCount u32
+  pScissors vec scissorCount S:VkRect2D
+command vkCmdBindVertexBuffers2EXT 243419921 none recorded
+  commandBuffer handle
+  firstBinding u32
+  bindingCount u32
+  pBuffers opt vec bindingCount handle
+  pOffsets vec bindingCount u64
+  pSizes opt vec bindingCount u64
+  pStrides opt vec bindingCount u64
+command vkCmdSetDepthTestEnableEXT 233771166 none recorded
+  commandBuffer handle
+  depthTestEnable u32
+command vkCmdSetDepthWriteEnableEXT 218663304 none recorded
+  commandBuffer handle
+  depthWriteEnable u32
+command vkCmdSetDepthCompareOpEXT 247761589 none recorded
+  commandBuffer handle
+  depthCompareOp u32
+command vkCmdSetDepthBoundsTestEnableEXT 223213519 none recorded
+  commandBuffer handle
+  depthBoundsTestEnable u32
+command vkCmdSetStencilTestEnableEXT 286438749 none recorded
+  commandBuffer handle
+  stencilTestEnable u32
+command vkCmdSetStencilOpEXT 277159578 none recorded
+  commandBuffer handle
+  faceMask u32
+  failOp u32
+  passOp u32
+  depthFailOp u32
+  compareOp u32
+command vkCopyMemoryToImageEXT 218832495 i32
+  device handle
+  pCopyMemoryToImageInfo S:VkCopyMemoryToImageInfoEXT
+command vkCopyImageToMemoryEXT 204695490 i32
+  device handle
+  pCopyImageToMemoryInfo S:VkCopyImageToMemoryInfoEXT
+command vkCopyImageToImageEXT 223534798 i32
+  device handle
+  pCopyImageToImageInfo S:VkCopyImageToImageInfoEXT
+command vkTransitionImageLayoutEXT 242817558 i32
+  device handle
+  transitionCount u32
+  pTransitions vec transitionCount S:VkHostImageLayoutTransitionInfoEXT
+command vkGetImageSubresourceLayout2EXT 296152177 void
+  device handle
+  image handle
+  pSubresource S:VkImageSubresource2KHR
+  pLayout S:VkSubresourceLayout2KHR <
+command vkReleaseSwapchainImagesEXT 230545069 i32
+  device handle
+  pReleaseInfo S:VkReleaseSwapchainImagesInfoEXT
+command vkCreatePrivateDataSlotEXT 236374049 i32
+  device handle
+  pCreateInfo S:VkPrivateDataSlotCreateInfo
+  pAllocator opt S:VkAllocationCallbacks
+  pPrivateDataSlot handle
+command vkDestroyPrivateDataSlotEXT 208891309 none
+  device handle
+  privateDataSlot handle
+  pAllocator opt S:VkAllocationCallbacks
+command vkSetPrivateDataEXT 225259406 i32
+  device handle
+  objectType u32
+  objectHandle u64
+  privateDataSlot handle
+  data u64
+command vkGetPrivateDataEXT 291399427 void
+  device handle
+  objectType u32
+  objectHandle u64
+  privateDataSlot handle
+  pData u64 <
+command vkCmdSetPatchControlPointsEXT 208680354 none recorded
+  commandBuffer handle
+  patchControlPoints u32
+command vkCmdSetRasterizerDiscardEnableEXT 245221405 none recorded
+  commandBuffer handle
+  rasterizerDiscardEnable u32
+command vkCmdSetDepthBiasEnableEXT 259472348 none recorded
+  commandBuffer handle
+  depthBiasEnable u32
+command vkCmdSetLogicOpEXT 267481927 none recorded
+  commandBuffer handle
+  logicOp u32
+command vkCmdSetPrimitiveRestartEnableEXT 299567883 none recorded
+  commandBuffer handle
+  primitiveRestartEnable u32
+command vkCmdSetColorWriteEnableEXT 202223297 none recorded
+  commandBuffer handle
+  attachmentCount u32
+  pColorWriteEnables vec attachmentCount u32
+command vkMapMemoryIntoAddressSpaceGOOGLE 20317 i32
+  device handle
+  memory handle
+  pAddress opt u64 <
+command vkUpdateDescriptorSetWithTemplateSizedGOOGLE 20320 none
+  device handle
+  descriptorSet handle
+  descriptorUpdateTemplate handle
+  imageInfoCount u32
+  bufferInfoCount u32
+  bufferViewCount u32
+  pImageInfoEntryIndices opt vec imageInfoCount u32
+  pBufferInfoEntryIndices opt vec bufferInfoCount u32
+  pBufferViewEntryIndices opt vec bufferViewCount u32
+  pImageInfos opt vec imageInfoCount S:VkDescriptorImageInfo
+  pBufferInfos opt vec bufferInfoCount S:VkDescriptorBufferInfo
+  pBufferViews opt vec bufferViewCount handle
+command vkBeginCommandBufferAsyncGOOGLE 20321 none recorded
+  commandBuffer handle
+  pBeginInfo S:VkCommandBufferBeginInfo
+command vkEndCommandBufferAsyncGOOGLE 20322 none recorded
+  commandBuffer handle
+command vkResetCommandBufferAsyncGOOGLE 20323 none recorded
+  commandBuffer handle
+  flags u32
+command vkCommandBufferHostSyncGOOGLE 20324 none recorded
+  commandBuffer handle
+  needHostSync u32
+  sequenceNumber u32
+command vkCreateImageWithRequirementsGOOGLE 20325 i32
+  device handle
+  pCreateInfo S:VkImageCreateInfo
+  pAllocator opt S:VkAllocationCallbacks
+  pImage handle <
+  pMemoryRequirements S:VkMemoryRequirements <
+command vkCreateBufferWithRequirementsGOOGLE 20326 i32
+  device handle
+  pCreateInfo S:VkBufferCreateInfo
+  pAllocator opt S:VkAllocationCallbacks
+  pBuffer handle <
+  pMemoryRequirements S:VkMemoryRequirements <
+command vkGetMemoryHostAddressInfoGOOGLE 20327 i32
+  device handle
+  memory handle
+  pAddress opt u64 <
+  pSize opt u64 <
+  pHostmemId opt u64 <
+command vkFreeMemorySyncGOOGLE 20328 i32
+  device handle
+  memory handle
+  pAllocator opt S:VkAllocationCallbacks
+command vkQueueHostSyncGOOGLE 20329 none
+  queue handle
+  needHostSync u32
+  sequenceNumber u32
+command vkQueueSubmitAsyncGOOGLE 20330 none
+  queue handle
+  submitCount u32
+  pSubmits vec submitCount S:VkSubmitInfo
+  fence handle
+command vkQueueWaitIdleAsyncGOOGLE 20331 none
+  queue handle
+command vkQueueBindSparseAsyncGOOGLE 20332 none
+  queue handle
+  bindInfoCount u32
+  pBindInfo vec bindInfoCount S:VkBindSparseInfo
+  fence handle
+command vkGetLinearImageLayoutGOOGLE 20333 void
+  device handle
+  format u32
+  pOffset u64 <
+  pRowPitchAlignment u64 <
+command vkGetLinearImageLayout2GOOGLE 282325414 void
+  device handle
+  pCreateInfo S:VkImageCreateInfo
+  pOffset u64 <
+  pRowPitchAlignment u64 <
+command vkQueueFlushCommandsGOOGLE 20340 none early
+  queue handle
+  commandBuffer handle
+  dataSize u64
+  pData vec dataSize u8
+command vkQueueCommitDescriptorSetUpdatesGOOGLE 267932433 none
+  queue handle
+  descriptorPoolCount u32
+  pDescriptorPools vec descriptorPoolCount handle
+  descriptorSetCount u32
+  pSetLayouts vec descriptorSetCount handle
+  pDescriptorSetPoolIds vec descriptorSetCount u64
+  pDescriptorSetWhichPool vec descriptorSetCount u32
+  pDescriptorSetPendingAllocation vec descriptorSetCount u32
+  pDescriptorWriteStartingIndices vec descriptorSetCount u32
+  pendingDescriptorWriteCount u32
+  pPendingDescriptorWrites vec pendingDescriptorWriteCount S:VkWriteDescriptorSet
+command vkCollectDescriptorPoolIdsGOOGLE 213659202 void
+  device handle
+  descriptorPool handle
+  pPoolIdCount u32 <
+  pPoolIds opt vec *(pPoolIdCount) u64 <
+command vkQueueSignalReleaseImageANDROIDAsyncGOOGLE 243985229 none
+  queue handle
+  waitSemaphoreCount u32
+  pWaitSemaphores opt vec waitSemaphoreCount handle
+  image handle
+command vkQueueFlushCommandsFromAuxMemoryGOOGLE 290633483 none
+  queue handle
+  commandBuffer handle
+  deviceMemory handle
+  dataOffset u64
+  dataSize u64
+command vkGetBlobGOOGLE 20341 i32
+  device handle
+  memory handle
+command vkUpdateDescriptorSetWithTemplateSized2GOOGLE 244782974 none
+  device handle
+  descriptorSet handle
+  descriptorUpdateTemplate handle
+  imageInfoCount u32
+  bufferInfoCount u32
+  bufferViewCount u32
+  inlineUniformBlockCount u32
+  pImageInfoEntryIndices opt vec imageInfoCount u32
+  pBufferInfoEntryIndices opt vec bufferInfoCount u32
+  pBufferViewEntryIndices opt vec bufferViewCount u32
+  pImageInfos opt vec imageInfoCount S:VkDescriptorImageInfo
+  pBufferInfos opt vec bufferInfoCount S:VkDescriptorBufferInfo
+  pBufferViews opt vec bufferViewCount handle
+  pInlineUniformBlockData opt vec inlineUniformBlockCount u8
+command vkQueueSubmitAsync2GOOGLE 292092830 none
+  queue handle
+  submitCount u32
+  pSubmits vec submitCount S:VkSubmitInfo2
+  fence handle
+command vkGetSemaphoreGOOGLE 20342 i32
+  device handle
+  semaphore handle
+  syncId u64
+command vkCmdTraceRaysKHR 213680716 none recorded
+  commandBuffer handle
+  pRaygenShaderBindingTable S:VkStridedDeviceAddressRegionKHR
+  pMissShaderBindingTable S:VkStridedDeviceAddressRegionKHR
+  pHitShaderBindingTable S:VkStridedDeviceAddressRegionKHR
+  pCallableShaderBindingTable S:VkStridedDeviceAddressRegionKHR
+  width u32
+  height u32
+  depth u32
+command vkCreateRayTracingPipelinesKHR 247628685 i32
+  device handle
+  deferredOperation be64
+  pipelineCache handle
+  createInfoCount u32
+  pCreateInfos vec createInfoCount S:VkRayTracingPipelineCreateInfoKHR
+  pAllocator opt S:VkAllocationCallbacks
+  pPipelines vec createInfoCount handle
+command vkGetRayTracingCaptureReplayShaderGroupHandlesKHR 221334934 i32
+  device handle
+  pipeline handle
+  firstGroup u32
+  groupCount u32
+  dataSize be64
+  pData vec dataSize u8 <
+command vkCmdTraceRaysIndirectKHR 211788517 none recorded
+  commandBuffer handle
+  pRaygenShaderBindingTable S:VkStridedDeviceAddressRegionKHR
+  pMissShaderBindingTable S:VkStridedDeviceAddressRegionKHR
+  pHitShaderBindingTable S:VkStridedDeviceAddressRegionKHR
+  pCallableShaderBindingTable S:VkStridedDeviceAddressRegionKHR
+  indirectDeviceAddress u64
+command vkGetRayTracingShaderGroupStackSizeKHR 205271933 u64
+  device handle
+  pipeline handle
+  group u32
+  groupShader u32
+command vkCmdSetRayTracingPipelineStackSizeKHR 260219604 none recorded
+  commandBuffer handle
+  pipelineStackSize u32
+
+const ATTACHMENT_LOAD_OP_CLEAR 1
+const ATTACHMENT_LOAD_OP_DONT_CARE 2
+const ATTACHMENT_STORE_OP_DONT_CARE 1
+const ATTACHMENT_UNUSED 4294967295
+const BORDER_COLOR_FLOAT_OPAQUE_BLACK 2
+const BORDER_COLOR_FLOAT_TRANSPARENT_BLACK 0
+const BORDER_COLOR_INT_OPAQUE_BLACK 3
+const BORDER_COLOR_INT_TRANSPARENT_BLACK 1
+const COMPARE_OP_ALWAYS 7
+const COMPONENT_SWIZZLE_A 6
+const COMPONENT_SWIZZLE_B 5
+const COMPONENT_SWIZZLE_G 4
+const COMPONENT_SWIZZLE_ONE 2
+const COMPONENT_SWIZZLE_R 3
+const COMPONENT_SWIZZLE_ZERO 1
+const CULL_MODE_BACK_BIT 2
+const CULL_MODE_FRONT_BIT 1
+const DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER 1
+const DESCRIPTOR_TYPE_INPUT_ATTACHMENT 10
+const DESCRIPTOR_TYPE_SAMPLED_IMAGE 2
+const DESCRIPTOR_TYPE_SAMPLER 0
+const DESCRIPTOR_TYPE_STORAGE_BUFFER 7
+const DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC 9
+const DESCRIPTOR_TYPE_STORAGE_IMAGE 3
+const DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC 8
+const DYNAMIC_STATE_BLEND_CONSTANTS 4
+const DYNAMIC_STATE_CULL_MODE 1000267000
+const DYNAMIC_STATE_DEPTH_BIAS 3
+const DYNAMIC_STATE_DEPTH_COMPARE_OP 1000267008
+const DYNAMIC_STATE_DEPTH_TEST_ENABLE 1000267006
+const DYNAMIC_STATE_DEPTH_WRITE_ENABLE 1000267007
+const DYNAMIC_STATE_FRONT_FACE 1000267001
+const DYNAMIC_STATE_PRIMITIVE_TOPOLOGY 1000267002
+const DYNAMIC_STATE_SCISSOR 1
+const DYNAMIC_STATE_SCISSOR_WITH_COUNT 1000267004
+const DYNAMIC_STATE_STENCIL_COMPARE_MASK 6
+const DYNAMIC_STATE_STENCIL_OP 1000267011
+const DYNAMIC_STATE_STENCIL_REFERENCE 8
+const DYNAMIC_STATE_STENCIL_TEST_ENABLE 1000267010
+const DYNAMIC_STATE_STENCIL_WRITE_MASK 7
+const DYNAMIC_STATE_VERTEX_INPUT_BINDING_STRIDE 1000267005
+const DYNAMIC_STATE_VIEWPORT 0
+const DYNAMIC_STATE_VIEWPORT_WITH_COUNT 1000267003
+const EXTERNAL_MEMORY_FEATURE_DEDICATED_ONLY_BIT 1
+const EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT 2
+const EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT 4
+const EXTERNAL_MEMORY_HANDLE_TYPE_ANDROID_HARDWARE_BUFFER_BIT_ANDROID 1024
+const EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT 1
+const FILTER_LINEAR 1
+const FRONT_FACE_CLOCKWISE 1
+const IMAGE_ASPECT_COLOR_BIT 1
+const IMAGE_ASPECT_DEPTH_BIT 2
+const IMAGE_ASPECT_PLANE_1_BIT 32
+const IMAGE_ASPECT_PLANE_2_BIT 64
+const IMAGE_ASPECT_STENCIL_BIT 4
+const IMAGE_CREATE_BLOCK_TEXEL_VIEW_COMPATIBLE_BIT 128
+const IMAGE_CREATE_CUBE_COMPATIBLE_BIT 16
+const IMAGE_CREATE_EXTENDED_USAGE_BIT 256
+const IMAGE_CREATE_MUTABLE_FORMAT_BIT 8
+const IMAGE_CREATE_PROTECTED_BIT 2048
+const IMAGE_CREATE_SPARSE_ALIASED_BIT 4
+const IMAGE_CREATE_SPARSE_BINDING_BIT 1
+const IMAGE_CREATE_SPARSE_RESIDENCY_BIT 2
+const IMAGE_TILING_LINEAR 1
+const IMAGE_TILING_OPTIMAL 0
+const IMAGE_TYPE_1D 0
+const IMAGE_TYPE_2D 1
+const IMAGE_TYPE_3D 2
+const IMAGE_USAGE_COLOR_ATTACHMENT_BIT 16
+const IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT 32
+const IMAGE_USAGE_INPUT_ATTACHMENT_BIT 128
+const IMAGE_USAGE_SAMPLED_BIT 4
+const IMAGE_USAGE_STORAGE_BIT 8
+const IMAGE_USAGE_TRANSFER_DST_BIT 2
+const IMAGE_USAGE_TRANSFER_SRC_BIT 1
+const IMAGE_VIEW_TYPE_3D 2
+result INCOMPLETE 5
+const INDEX_TYPE_UINT16 0
+const INDEX_TYPE_UINT32 1
+const MEMORY_HEAP_DEVICE_LOCAL_BIT 1
+const MEMORY_PROPERTY_DEVICE_LOCAL_BIT 1
+const MEMORY_PROPERTY_HOST_CACHED_BIT 8
+const MEMORY_PROPERTY_HOST_COHERENT_BIT 4
+const MEMORY_PROPERTY_HOST_VISIBLE_BIT 2
+const PHYSICAL_DEVICE_TYPE_VIRTUAL_GPU 3
+const PIPELINE_BIND_POINT_COMPUTE 1
+const POINT_CLIPPING_BEHAVIOR_ALL_CLIP_PLANES 0
+const POLYGON_MODE_FILL 0
+const PRIMITIVE_TOPOLOGY_LINE_LIST 1
+const PRIMITIVE_TOPOLOGY_LINE_STRIP 2
+const PRIMITIVE_TOPOLOGY_POINT_LIST 0
+const PRIMITIVE_TOPOLOGY_TRIANGLE_FAN 5
+const PRIMITIVE_TOPOLOGY_TRIANGLE_LIST 3
+const PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP 4
+const QUERY_RESULT_64_BIT 1
+const QUERY_RESULT_PARTIAL_BIT 8
+const QUERY_RESULT_WAIT_BIT 2
+const QUERY_RESULT_WITH_AVAILABILITY_BIT 4
+const QUEUE_COMPUTE_BIT 2
+const QUEUE_GRAPHICS_BIT 1
+const QUEUE_TRANSFER_BIT 4
+const RENDERING_RESUMING_BIT 4
+const RENDERING_SUSPENDING_BIT 2
+const RESOLVE_MODE_SAMPLE_ZERO_BIT 1
+const SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER 3
+const SAMPLER_ADDRESS_MODE_MIRRORED_REPEAT 1
+const SAMPLER_ADDRESS_MODE_REPEAT 0
+const SAMPLER_MIPMAP_MODE_LINEAR 1
+const SHADER_STAGE_COMPUTE_BIT 32
+const SHADER_STAGE_FRAGMENT_BIT 16
+const SHADER_STAGE_VERTEX_BIT 1
+const STENCIL_OP_DECREMENT_AND_WRAP 7
+const STENCIL_OP_INCREMENT_AND_WRAP 6
+const STENCIL_OP_INVERT 5
+const STENCIL_OP_KEEP 0
+const STENCIL_OP_REPLACE 2
+const SUBGROUP_FEATURE_BASIC_BIT 1
+result SUCCESS 0
+const VENDOR_ID_MESA 65541
+const VERTEX_INPUT_RATE_INSTANCE 1
