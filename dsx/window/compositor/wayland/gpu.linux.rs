@@ -529,7 +529,12 @@ impl State {
             return;
         };
         // Counted even when this frame is not shown: the next one carries its change.
-        window.damage.add(frame.damage);
+        // One of another size than the frame before it is new everywhere.
+        let same_size = |(_, before): &(u32, GpuFrame)| {
+            (before.width, before.height) == (frame.width, frame.height)
+        };
+        let known = window.last_gpu.as_ref().is_some_and(same_size);
+        window.damage.add(frame.damage.filter(|_| known));
         if !window.is_configured() {
             if its_apps {
                 self.keep_for_later(task_id, display_id, frame);

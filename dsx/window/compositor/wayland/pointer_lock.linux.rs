@@ -17,7 +17,6 @@ use crate::input::PointerMapper;
 use crate::key_map::MapEnd;
 use crate::pointer_lock::{LockStep, PointerLock, RawMouse};
 use wayland_client::{delegate_noop, Connection, Dispatch, QueueHandle};
-use wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_device_v1::Shape;
 use wayland_protocols::wp::pointer_constraints::zv1::client::{
     zwp_locked_pointer_v1::{self, ZwpLockedPointerV1},
     zwp_pointer_constraints_v1::{self, ZwpPointerConstraintsV1},
@@ -193,7 +192,8 @@ impl State {
         // The pointer shows again where it is.
         self.seat_state.reset_shape();
         if self.seat_state.pointer_focus == Some(task_id) {
-            self.set_shape(Shape::Default);
+            let look = self.windows.get(&task_id).map(|w| w.look.clone());
+            self.set_look(look.unwrap_or_default(), Some(task_id));
         }
     }
 }
