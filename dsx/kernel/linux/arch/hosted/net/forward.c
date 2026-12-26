@@ -632,7 +632,10 @@ void hosted_forward_refuse(const struct hosted_ends *ends, int error, const void
 		code = ICMP_PROT_UNREACH;
 		break;
 	default:
-		/* Such a packet was lost, and nobody says so. */
+		/* Such a packet was lost, and only the log says so. */
+		if (error && error != ETIMEDOUT)
+			pr_info_ratelimited("forward: the host gave up a packet of protocol %u: error %d\n",
+					    ends->protocol, error);
 		return;
 	}
 	put_error(ends, NULL, ends->ipv6 ? ICMPV6_DEST_UNREACH : ICMP_DEST_UNREACH, code, 0, 64,
