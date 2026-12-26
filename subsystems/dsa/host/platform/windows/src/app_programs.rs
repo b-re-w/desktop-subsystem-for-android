@@ -36,7 +36,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
 use dsa_host_core::app_programs::{AppPrograms, Opening, Unlisted, WindowProgram};
 use dsa_host_core::tasks::AppInfo;
@@ -161,8 +161,56 @@ struct Kept {
     sid: String,
     rules: Arc<dyn Rules>,
     waiting: Mutex<Waiting>,
-    /// Held by the one who makes files.
-    making: Mutex<()>,
+    making: Turns,
+}
+
+/// Whose turn it is to make files: one at a time does. Who is asked for a program goes before what
+/// only waits to be done, however much of it there is, and so waits for one app at most.
+#[derive(Default)]
+struct Turns {
+    now: Mutex<Now>,
+    free: Condvar,
+}
+
+#[derive(Default)]
+struct Now {
+    taken: bool,
+    /// How many wait who were asked for something.
+    asked: usize,
+}
+
+/// A turn, until it is dropped.
+struct Turn<'a>(&'a Turns);
+
+impl Turns {
+    /// The turn of who is asked for a program.
+    fn asked(&self) -> Turn<'_> {
+        let mut now = held(&self.now);
+        now.asked += 1;
+        now = (self.free)
+            .wait_while(now, |now| now.taken)
+            .unwrap_or_else(PoisonError::into_inner);
+        now.asked -= 1;
+        now.taken = true;
+        Turn(self)
+    }
+
+    /// The turn of who does what waits, once nobody asks.
+    fn spare(&self) -> Turn<'_> {
+        let now = held(&self.now);
+        let mut now = (self.free)
+            .wait_while(now, |now| now.taken || now.asked > 0)
+            .unwrap_or_else(PoisonError::into_inner);
+        now.taken = true;
+        Turn(self)
+    }
+}
+
+impl Drop for Turn<'_> {
+    fn drop(&mut self) {
+        held(&self.0.now).taken = false;
+        self.0.free.notify_all();
+    }
 }
 
 fn held<T>(lock: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -188,7 +236,7 @@ impl Keeper {
             sid: sid.to_owned(),
             rules,
             waiting: Mutex::default(),
-            making: Mutex::default(),
+            making: Turns::default(),
         });
         kept.wants(Work::Renew);
         if let Some(copies) = copies {
@@ -200,7 +248,7 @@ impl Keeper {
     /// The programs of `package`, as Android last described the app. `None` when it is no app of the
     /// user's.
     pub fn programs(&self, package: &str) -> Result<Option<Programs>, String> {
-        let _making = held(&self.0.making);
+        let _making = self.0.making.asked();
         let maker = self.0.maker();
         // What waits is done first when it is of this app, and no other.
         let mut own = Vec::new();
@@ -279,7 +327,7 @@ impl Keeper {
                 return Ok(programs.window);
             }
         }
-        let _making = held(&self.0.making);
+        let _making = self.0.making.asked();
         let maker = self.0.maker();
         maker.follow(&Said {
             package: package.to_owned(),
@@ -382,7 +430,7 @@ impl Kept {
     fn work(&self) {
         let maker = self.maker();
         loop {
-            let _making = held(&self.making);
+            let _making = self.making.spare();
             let work = {
                 let mut waiting = held(&self.waiting);
                 let Some(work) = waiting.work.pop_front() else {
@@ -426,7 +474,7 @@ impl AppPrograms for Keeper {
     }
 
     fn shortcuts_followed(&self, package: &str) -> Result<(), String> {
-        let _making = held(&self.0.making);
+        let _making = self.0.making.asked();
         self.0.maker().shortcuts_followed(package)
     }
 
@@ -473,5 +521,36 @@ impl AppPrograms for Keeper {
             let all = all.chain(unlisted.iter().map(|app| app.package.clone()));
             self.0.wants(Work::Keep(all.collect()));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fr37_who_asks_for_a_program_goes_before_what_waits() {
+        let turns = Turns::default();
+        let order = Mutex::new(Vec::new());
+        let waiting = |asked: usize| {
+            // The turns are taken here, so who waits is waiting for good once it is counted.
+            while held(&turns.now).asked < asked {
+                std::thread::yield_now();
+            }
+        };
+        std::thread::scope(|scope| {
+            let first = turns.spare();
+            scope.spawn(|| {
+                let _turn = turns.asked();
+                held(&order).push("asked");
+            });
+            waiting(1);
+            scope.spawn(|| {
+                let _turn = turns.spare();
+                held(&order).push("spare");
+            });
+            drop(first);
+        });
+        assert_eq!(*held(&order), ["asked", "spare"]);
     }
 }
