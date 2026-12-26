@@ -59,6 +59,9 @@
 #include "../../../fs/internal.h"
 #include "../../../mm/internal.h"
 
+/* What can be let go of when memory is short: mm/shrinker.c, which has no header for it. */
+extern struct list_head shrinker_list;
+
 static bool files __read_mostly;
 static bool names __read_mostly;
 
@@ -75,6 +78,8 @@ struct pass {
 	bool kept;
 	/* How many pages went. */
 	unsigned long gone;
+	/* What lets go of the names and inodes of a file system when memory is short. */
+	unsigned long (*of_file_system)(struct shrinker *it, struct shrink_control *look);
 };
 
 static int __init let_go_ask(char *what)
@@ -172,20 +177,6 @@ static void drop_files(struct super_block *sb, void *pass)
 	iput(last);
 }
 
-/* Each object is looked at once: one that was used loses its mark, and one without goes. */
-static void drop_names(void)
-{
-	struct mem_cgroup *group;
-	int node;
-
-	for_each_online_node(node) {
-		group = mem_cgroup_iter(NULL, NULL, NULL);
-		do {
-			shrink_slab(GFP_KERNEL, node, group, 1);
-		} while ((group = mem_cgroup_iter(NULL, group, NULL)));
-	}
-}
-
 /*
  * A name holds its inode, which nobody can have used either when its last name went just now. The
  * look above took place before that, and there may be no other.
@@ -206,7 +197,7 @@ static void drop_inodes(struct super_block *sb, void *gone)
 	}
 }
 
-/* Names looked at before the lock of their list is let go, so that nobody waits long for it. */
+/* Names, or others, looked at before the lock of their list is let go: nobody waits long for it. */
 #define NAMES_AT_ONCE	1024UL
 
 /*
@@ -230,6 +221,70 @@ static void drop_names_of(struct super_block *sb, void *gone)
 			}
 		} while ((look.memcg = mem_cgroup_iter(NULL, look.memcg, NULL)));
 	}
+}
+
+/* What a file system keeps beside names, inodes and pages, and has Linux ask for with those. */
+static void drop_own(struct super_block *sb, void *pass)
+{
+	struct shrink_control look = { .gfp_mask = GFP_KERNEL };
+
+	((struct pass *)pass)->of_file_system = sb->s_shrink->scan_objects;
+	if (!sb->s_op->nr_cached_objects)
+		return;
+	for_each_online_node(look.nid) {
+		look.nr_to_scan = sb->s_op->nr_cached_objects(sb, &look);
+		if (look.nr_to_scan)
+			sb->s_op->free_cached_objects(sb, &look);
+		cond_resched();
+	}
+}
+
+static void drop_objects(struct shrinker *it)
+{
+	struct shrink_control look = { .gfp_mask = GFP_KERNEL };
+	unsigned long left, most = it->batch ?: NAMES_AT_ONCE;
+
+	for_each_online_node(look.nid) {
+		look.memcg = mem_cgroup_iter(NULL, NULL, NULL);
+		do {
+			left = it->count_objects(it, &look);
+			if (left == SHRINK_EMPTY)
+				left = 0;
+			while (left) {
+				look.nr_to_scan = look.nr_scanned = min(left, most);
+				left -= look.nr_to_scan;
+				if (it->scan_objects(it, &look) == SHRINK_STOP)
+					break;
+				cond_resched();
+			}
+			if (!(it->flags & SHRINKER_MEMCG_AWARE)) {
+				mem_cgroup_iter_break(NULL, look.memcg);
+				break;
+			}
+		} while ((look.memcg = mem_cgroup_iter(NULL, look.memcg, NULL)));
+	}
+}
+
+/*
+ * All else that Linux lets go of when memory is short, each object looked at once. shrink_slab() is not
+ * asked: it looks at a part, at none of an odd number that is small, and would look at the names a second
+ * time, when those that were used have lost their marks.
+ */
+static void drop_others(const struct pass *pass)
+{
+	struct shrinker *it;
+
+	rcu_read_lock();
+	list_for_each_entry_rcu(it, &shrinker_list, list) {
+		if (it->scan_objects == pass->of_file_system || !shrinker_try_get(it))
+			continue;
+		/* It stays in the list for as long as it is held. */
+		rcu_read_unlock();
+		drop_objects(it);
+		rcu_read_lock();
+		shrinker_put(it);
+	}
+	rcu_read_unlock();
 }
 
 /* Whether a file system has names or inodes that nobody holds. */
@@ -270,13 +325,16 @@ static DEFINE_MUTEX(passing);
 static bool drop(bool is_last)
 {
 	struct pass pass = { .is_last = is_last };
-	unsigned long inodes = 0;
+	unsigned long gone = 0, inodes = 0;
 
 	/* Pages that were read just now wait on lists of the processors, which hold them. */
 	lru_add_drain_all();
 	iterate_supers(drop_files, &pass);
-	drop_names();
+	/* Each name and inode is looked at once: one that was used loses its mark, and one without goes. */
+	iterate_supers(drop_names_of, &gone);
 	iterate_supers(drop_inodes, &inodes);
+	iterate_supers(drop_own, &pass);
+	drop_others(&pass);
 	/* They lost their marks. The files whose pages are the host's have nothing else here. */
 	iterate_supers(has_unheld, &pass.kept);
 	/* /proc/vmstat says how often. */
