@@ -1665,6 +1665,19 @@ impl End {
     }
 }
 
+/// How far [`Guests::rest`] is.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+enum Round {
+    /// Nobody is told.
+    #[default]
+    Over,
+    /// A thread tells one process after another.
+    Goes,
+    /// It was asked for again meanwhile: a process may have been told before it did what this is for,
+    /// so the thread goes round once more.
+    GoesAndAgain,
+}
+
 /// The queue at `at`, for as long as its space is there or a process may read and write it.
 struct QueueHeld {
     at: u64,
@@ -1942,8 +1955,8 @@ pub struct Guests<H: Host = ThisHost> {
     speed: Mutex<Speed>,
     /// Held by the thread that asks the processes which pages of files they hold.
     asking: Mutex<()>,
-    /// Held while the processes are told to let go of files' pages.
-    letting_go: Mutex<()>,
+    /// Whether the processes are told to let go of files' pages now.
+    letting_go: Mutex<Round>,
     /// The spaces whose process was told so and is not through yet.
     not_through: Mutex<BTreeSet<u64>>,
     /// [`Guests::pieces_not_found`].
@@ -2021,8 +2034,15 @@ impl<H: Host> Guests<H> {
     }
 
     /// The user opened the app whose processes go by `name`, or without one a program that runs from
-    /// every other's: if none of its processes runs, one is made while the guest hears of it.
+    /// every other's: if none of its processes runs, one is made while the guest hears of it. The
+    /// guest is not at rest any more, so no round of [`Guests::rest`] begins that waits for its turn.
     pub fn opens(&self, name: Option<&str>) {
+        {
+            let mut round = locked(&self.letting_go);
+            if *round == Round::GoesAndAgain {
+                *round = Round::Goes;
+            }
+        }
         let number = {
             let mut held = self.held();
             held.made += 1;
@@ -2313,27 +2333,46 @@ impl<H: Host> Guests<H> {
     /// memory, and all at once would keep every processor busy as the guest comes to rest, for work
     /// that is as much either way. One that takes longer than [`ANSWERS_WITHIN`] keeps nobody
     /// behind it: another thread goes on with those.
+    ///
+    /// Asked for while that goes on, it is done once more after it, however often it was asked for,
+    /// unless the user opened an app by then ([`Guests::opens`]).
     pub fn rest(&'static self) {
+        {
+            let mut round = locked(&self.letting_go);
+            if *round != Round::Over {
+                *round = Round::GoesAndAgain;
+                return;
+            }
+            *round = Round::Goes;
+        }
         // Whoever gives the kernel its orders also takes its power away, and a process that does
         // not listen is not to hold that up.
-        let asks = move || {
-            let Ok(_alone) = self.letting_go.try_lock() else {
-                return;
-            };
-            if let Some(memory) = self.memory.get() {
-                H::rest(memory);
-            }
-            if !H::TELLS_HELD {
+        let asks = move || loop {
+            self.rest_once();
+            let mut round = locked(&self.letting_go);
+            if *round != Round::GoesAndAgain {
+                *round = Round::Over;
                 return;
             }
-            if let Err(why) = self.rest_one_by_one() {
-                eprintln!("the guest's processes keep the pages of files they read: {why}");
-            }
+            *round = Round::Goes;
         };
         let asked = (std::thread::Builder::new().name("files let go".into()))
             .stack_size(256 << 10)
             .spawn(asks);
         if let Err(why) = asked {
+            *locked(&self.letting_go) = Round::Over;
+            eprintln!("the guest's processes keep the pages of files they read: {why}");
+        }
+    }
+
+    fn rest_once(&'static self) {
+        if let Some(memory) = self.memory.get() {
+            H::rest(memory);
+        }
+        if !H::TELLS_HELD {
+            return;
+        }
+        if let Err(why) = self.rest_one_by_one() {
             eprintln!("the guest's processes keep the pages of files they read: {why}");
         }
     }
@@ -6881,7 +6920,7 @@ mod tests {
             loop {
                 let counts: Vec<u64> =
                     (let_go.iter().map(|it| it.load(Ordering::Relaxed))).collect();
-                if counts == times && guests.letting_go.try_lock().is_ok() {
+                if counts == times && *locked(&guests.letting_go) == Round::Over {
                     return;
                 }
                 assert!(began.elapsed() < Duration::from_secs(20), "{counts:?}");
@@ -6907,6 +6946,46 @@ mod tests {
         guests.rest();
         until([2, 3, 3, 3]);
         assert_eq!(*locked(&at_once), (0, 1));
+    }
+
+    /// What the processes read between two words of the host is not to stay because the round for the
+    /// first word was still going on.
+    #[test]
+    fn nfr1_files_are_let_go_of_once_more_when_that_was_asked_for_meanwhile() {
+        let guests: &'static _ = Box::leak(Box::new(Guests::with_host(NoHost)));
+        guests.begin(&Arc::new(Pool::create(4 * VIEW).unwrap()));
+        let silent = Arc::new(Mutex::new(()));
+        let let_go = Arc::<AtomicU64>::default();
+        let space = guests.space(guests.open(0, 1).unwrap()).unwrap();
+        locked(&space).guest = Some(Arc::new(NoProcess {
+            holds: Some(Vec::new()),
+            silent: silent.clone(),
+            let_go: let_go.clone(),
+            ..NoProcess::default()
+        }));
+        let until_over = || {
+            let began = std::time::Instant::now();
+            while *locked(&guests.letting_go) != Round::Over {
+                assert!(began.elapsed() < Duration::from_secs(20));
+                std::thread::yield_now();
+            }
+            let_go.load(Ordering::Relaxed)
+        };
+        // The process is at it when the word comes twice more: one round more is for both.
+        let quiet = locked(&silent);
+        guests.rest();
+        guests.rest();
+        guests.rest();
+        assert_eq!(*locked(&guests.letting_go), Round::GoesAndAgain);
+        drop(quiet);
+        assert_eq!(until_over(), 2);
+        // An app that was opened meanwhile keeps what it reads.
+        let quiet = locked(&silent);
+        guests.rest();
+        guests.rest();
+        guests.opens(Some("com.example.app"));
+        drop(quiet);
+        assert_eq!(until_over(), 3);
     }
 
     fn space(queue: bool) -> Space<NoHost> {

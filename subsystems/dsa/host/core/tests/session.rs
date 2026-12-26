@@ -2953,12 +2953,12 @@ fn fr10_showing_a_window_while_dozing_makes_the_session_active_within_a_second()
 }
 
 #[test]
-fn nfr1_files_are_let_go_of_once_each_time_no_window_is_shown_any_more() {
+fn nfr1_files_are_let_go_of_as_the_screen_goes_off_and_as_the_guest_dozes() {
     let (session, mut agent, launcher) = lifecycle_session(None);
     let let_go = || launcher.0.lock().unwrap().let_go_of_unused;
     // Android started with no window, and is done with that once its screen goes off.
     dozing(&session, &mut agent);
-    wait_until("the files are let go of", || let_go() == 1);
+    wait_until("the files are let go of", || let_go() == 2);
     // A window that is shown keeps what its app reads.
     session.windows_shown(true).unwrap();
     assert_eq!(next_body(&mut agent), screen(true));
@@ -2966,13 +2966,45 @@ fn nfr1_files_are_let_go_of_once_each_time_no_window_is_shown_any_more() {
         Err(TransportError::Timeout) => {}
         other => panic!("expected nothing for the guest, got {other:?}"),
     }
-    assert_eq!(let_go(), 1);
-    // The last one is gone: once, and not again while the guest dozes.
+    assert_eq!(let_go(), 2);
+    // The last one is gone: the same again, and nothing more while the guest dozes.
     session.windows_shown(false).unwrap();
     dozing(&session, &mut agent);
-    wait_until("the files are let go of again", || let_go() == 2);
+    wait_until("the files are let go of again", || let_go() == 4);
+    std::thread::sleep(DOZE_DELAY * 3);
+    assert_eq!(let_go(), 4);
+}
+
+#[test]
+fn nfr1_what_going_into_doze_read_is_let_go_of_once_the_guest_dozes() {
+    let (session, mut agent, launcher) = lifecycle_session(None);
+    let let_go = || launcher.0.lock().unwrap().let_go_of_unused;
+    assert_eq!(next_body(&mut agent), screen(false));
+    wait_until("the files are let go of", || let_go() == 1);
+    // The guest turns its screen off and goes into Doze, which reads files again.
+    std::thread::sleep(DOZE_DELAY);
+    assert_eq!(let_go(), 1);
+    send_body(&mut agent, device_idle(true));
+    assert!(session.wait_for(SessionState::Dozing, WAIT));
+    wait_until("what that read is let go of", || let_go() == 2);
+    // The same word again says nothing new, and nothing goes on by itself.
+    send_body(&mut agent, device_idle(true));
     std::thread::sleep(DOZE_DELAY * 3);
     assert_eq!(let_go(), 2);
+}
+
+#[test]
+fn nfr1_a_guest_that_dozes_as_a_window_is_shown_takes_no_files_from_its_app() {
+    let (session, mut agent, launcher) = lifecycle_session(None);
+    let let_go = || launcher.0.lock().unwrap().let_go_of_unused;
+    assert_eq!(next_body(&mut agent), screen(false));
+    wait_until("the files are let go of", || let_go() == 1);
+    session.windows_shown(true).unwrap();
+    assert_eq!(next_body(&mut agent), screen(true));
+    // The guest said so before it heard of the window.
+    send_body(&mut agent, device_idle(true));
+    std::thread::sleep(DOZE_DELAY);
+    assert_eq!(let_go(), 1);
 }
 
 /// The guest says that a wake which began while it dozed ended there.
@@ -2985,15 +3017,15 @@ fn nfr1_files_are_let_go_of_again_when_a_wake_in_doze_ends() {
     let (session, mut agent, launcher) = lifecycle_session(None);
     let let_go = || launcher.0.lock().unwrap().let_go_of_unused;
     dozing(&session, &mut agent);
-    wait_until("the files are let go of", || let_go() == 1);
+    wait_until("the files are let go of", || let_go() == 2);
     // An alarm, then a push: once at the end of each.
     send_body(&mut agent, doze_wake_ended());
-    wait_until("the alarm's files are let go of", || let_go() == 2);
+    wait_until("the alarm's files are let go of", || let_go() == 3);
     send_body(&mut agent, doze_wake_ended());
-    wait_until("the push's files are let go of", || let_go() == 3);
+    wait_until("the push's files are let go of", || let_go() == 4);
     // Nothing goes on by itself afterwards.
     std::thread::sleep(DOZE_DELAY * 3);
-    assert_eq!(let_go(), 3);
+    assert_eq!(let_go(), 4);
 }
 
 #[test]
@@ -3001,17 +3033,17 @@ fn nfr1_files_are_let_go_of_again_when_a_maintenance_window_ends() {
     let (session, mut agent, launcher) = lifecycle_session(None);
     let let_go = || launcher.0.lock().unwrap().let_go_of_unused;
     dozing(&session, &mut agent);
-    wait_until("the files are let go of", || let_go() == 1);
+    wait_until("the files are let go of", || let_go() == 2);
     // The window begins: its jobs are about to read what they need.
     send_body(&mut agent, device_idle(false));
     std::thread::sleep(DOZE_DELAY);
-    assert_eq!(let_go(), 1);
+    assert_eq!(let_go(), 2);
     send_body(&mut agent, device_idle(true));
-    wait_until("the jobs' files are let go of", || let_go() == 2);
+    wait_until("the jobs' files are let go of", || let_go() == 3);
     // The same word again says nothing new.
     send_body(&mut agent, device_idle(true));
     std::thread::sleep(DOZE_DELAY * 3);
-    assert_eq!(let_go(), 2);
+    assert_eq!(let_go(), 3);
 }
 
 #[test]
@@ -3019,13 +3051,13 @@ fn nfr1_a_wake_that_ends_as_a_window_is_shown_takes_no_files_from_its_app() {
     let (session, mut agent, launcher) = lifecycle_session(None);
     let let_go = || launcher.0.lock().unwrap().let_go_of_unused;
     dozing(&session, &mut agent);
-    wait_until("the files are let go of", || let_go() == 1);
+    wait_until("the files are let go of", || let_go() == 2);
     session.windows_shown(true).unwrap();
     assert_eq!(next_body(&mut agent), screen(true));
     // The guest said so before it heard of the window.
     send_body(&mut agent, doze_wake_ended());
     std::thread::sleep(DOZE_DELAY);
-    assert_eq!(let_go(), 1);
+    assert_eq!(let_go(), 2);
 }
 
 #[test]

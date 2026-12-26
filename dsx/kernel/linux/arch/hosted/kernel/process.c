@@ -103,6 +103,8 @@ int copy_thread(struct task_struct *task, const struct kernel_clone_args *args)
 		memset(&thread->door, 0, sizeof(thread->door));
 #ifdef CONFIG_HOSTED_TEST_SPENT
 		thread->asks = 0;
+		thread->asks_since = 0;
+		thread->asks_told = 0;
 #endif
 		/* A new host thread has no breakpoint. */
 		memset(thread->debug_given, 0, sizeof(thread->debug_given));

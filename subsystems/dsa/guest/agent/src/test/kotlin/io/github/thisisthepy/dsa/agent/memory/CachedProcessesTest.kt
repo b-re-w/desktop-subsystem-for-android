@@ -210,7 +210,7 @@ class CachedProcessesTest {
     fun nfr1_a_cached_process_the_hosts_renderer_waits_for_is_ended_at_once() {
         processes.processes += cachedEmpty(800, 10200, "org.example.photos", "org.example.photos")
         processes.processes += cachedEmpty(801, 10201, "org.example.other", "org.example.other")
-        policy.start(firstDelayMillis = 0)
+        policy.start()
         scheduler.advance(0)
         assertTrue(processes.ended.isEmpty())
         policy.waitedFor(setOf(800))
@@ -226,7 +226,7 @@ class CachedProcessesTest {
         processes.processes += player
         processes.processes += cachedEmpty(811, 10211, "org.example.open", "org.example.open")
         processes.foreground += "org.example.player"
-        policy.start(firstDelayMillis = 0)
+        policy.start()
         policy.tasks(setOf("org.example.open"))
         policy.waitedFor(setOf(810, 811))
         scheduler.advance(CachedProcesses.IDLE_MILLIS)
@@ -243,7 +243,7 @@ class CachedProcessesTest {
 
     @Test
     fun nfr1_a_process_no_longer_waited_for_has_its_own_time_again() {
-        policy.start(firstDelayMillis = 0)
+        policy.start()
         policy.waitedFor(setOf(820))
         policy.waitedFor(emptySet())
         processes.processes += cachedEmpty(820, 10220, "org.example.photos", "org.example.photos")
@@ -409,7 +409,7 @@ class CachedProcessesTest {
         processes.followable = false
         processes.processes += cachedEmpty(7529, 10110, "com.google.android.gms.unstable", GMS)
         policy.start()
-        scheduler.advance(CachedProcesses.FIRST_DELAY_MILLIS)
+        scheduler.advance(0)
         assertTrue(processes.ended.isEmpty())
         assertEquals(1, log.lines.count { it.startsWith("warn: the activity manager does not tell") })
         // The process the first look found is ended as it falls due.
@@ -433,7 +433,7 @@ class CachedProcessesTest {
         processes.processes += AppProcess(7000, 10110, "com.google.android.gms.persistent", listOf(GMS), state = 4)
         processes.processes += AppProcess(7001, 10130, "org.example.player", listOf("org.example.player"), state = 4)
         policy.start()
-        scheduler.advance(CachedProcesses.FIRST_DELAY_MILLIS)
+        scheduler.advance(0)
         assertEquals(1, processes.lists)
         scheduler.advance(day)
         assertEquals("the policy looked with nothing changed", 1, processes.lists)
@@ -443,7 +443,7 @@ class CachedProcessesTest {
     @Test
     fun nfr3_each_change_of_the_processes_wakes_one_look() {
         policy.start()
-        scheduler.advance(CachedProcesses.FIRST_DELAY_MILLIS)
+        scheduler.advance(0)
         assertEquals(1, processes.lists)
         // Changes in a burst share one look.
         processes.changed(10130)
@@ -465,9 +465,29 @@ class CachedProcessesTest {
     }
 
     @Test
+    fun nfr1_what_a_boot_started_for_a_broadcast_is_ended_once_its_own_time_is_over() {
+        policy.start()
+        scheduler.advance(0)
+        // The end of a boot starts one app after another, each for one broadcast.
+        val receiver = AppProcess(1311, 10100, "com.android.contacts", listOf("com.android.contacts"), state = 11)
+        processes.processes += receiver
+        processes.changed(10100)
+        scheduler.advance(2_000)
+        assertTrue(processes.ended.isEmpty())
+        processes.processes[0] = receiver.copy(state = CACHED_EMPTY)
+        processes.processes += cachedEmpty(1503, 10067, "com.android.printspooler", "com.android.printspooler")
+        processes.changed(10100)
+        scheduler.advance(CachedProcesses.IDLE_MILLIS - 1)
+        assertTrue(processes.ended.isEmpty())
+        scheduler.advance(1)
+        assertEquals(setOf("com.android.contacts", "com.android.printspooler"), processes.ended.toSet())
+        assertEquals("work is left on the agent's thread", 0, scheduler.waiting)
+    }
+
+    @Test
     fun nfr3_a_cached_process_is_ended_when_it_falls_due_without_another_change() {
         policy.start()
-        scheduler.advance(CachedProcesses.FIRST_DELAY_MILLIS)
+        scheduler.advance(0)
         // A job's process is cached once the job is done: its uid crosses into the cached states.
         processes.processes += cachedEmpty(7232, 10112, "com.android.vending", VENDING)
         processes.changed(10112)
@@ -485,7 +505,7 @@ class CachedProcessesTest {
     @Test
     fun nfr3_a_kept_service_is_looked_at_again_when_its_app_changes_not_on_the_clock() {
         policy.start()
-        scheduler.advance(CachedProcesses.FIRST_DELAY_MILLIS)
+        scheduler.advance(0)
         processes.processes += serving(300, 10150, "org.example.radio", "org.example.radio")
         processes.playing = setOf("org.example.radio")
         processes.changed(10150)
@@ -511,7 +531,7 @@ class CachedProcessesTest {
         processes.processes += AppProcess(7000, 10110, "com.google.android.gms.persistent", listOf(GMS), state = 1, persistent = true)
         processes.processes += AppProcess(7529, 10110, "com.google.android.gms.unstable", listOf(GMS), state = 5)
         policy.start()
-        scheduler.advance(CachedProcesses.FIRST_DELAY_MILLIS)
+        scheduler.advance(0)
         val looks = processes.lists
         // With no word from the activity manager nothing looks, however long it waits.
         processes.processes[1] = processes.processes[1].copy(state = CachedProcesses.STATE_SERVICE)

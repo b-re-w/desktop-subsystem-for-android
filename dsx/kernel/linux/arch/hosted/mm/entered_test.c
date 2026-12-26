@@ -447,6 +447,37 @@ static const char *__init huge(struct mm_struct *mm)
 }
 #endif
 
+/*
+ * nfr1_who_may_not_wait_reads_a_page_whose_table_is_locked
+ *
+ * As a futex does with the lock of its bucket: whoever reads the page beside it has the lock of the table
+ * for as long as the host takes. A read that failed for that was done again and again by all who wait.
+ */
+static const char *__init reads_beside(struct mm_struct *mm)
+{
+	const unsigned int written = 0x5ec4e7da;
+	unsigned int __user *word = (unsigned int __user *)(AT + 8);
+	unsigned int found = 0;
+	unsigned long left;
+	spinlock_t *lock;
+
+	if (vm_mmap(NULL, AT, PAGE_SIZE, PROT_READ | PROT_WRITE,
+		    MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, 0) != AT ||
+	    put_user(written, word))
+		return "no word to read";
+	lock = pte_lockptr(mm, table_at(mm, AT));
+	spin_lock(lock);
+	pagefault_disable();
+	left = __get_user(found, word);
+	pagefault_enable();
+	spin_unlock(lock);
+	if (vm_munmap(AT, PAGE_SIZE))
+		return "the word could not be unmapped";
+	if (left)
+		return "a word could not be read while the lock of its table was taken";
+	return found == written ? NULL : "a read beside the lock of a table found something else";
+}
+
 static const char *__init tells(struct mm_struct *mm)
 {
 	unsigned long page;
@@ -480,7 +511,7 @@ static const char *__init tells(struct mm_struct *mm)
 		    knows[page] == NOTHING || knows[page] != entered(mm, AT + page * PAGE_SIZE))
 			return "a touch does not give the host what the tables have";
 	}
-	return asked_for(mm) ?: given(mm) ?: huge(mm);
+	return asked_for(mm) ?: given(mm) ?: huge(mm) ?: reads_beside(mm);
 }
 
 static int __init entered_test(void)
