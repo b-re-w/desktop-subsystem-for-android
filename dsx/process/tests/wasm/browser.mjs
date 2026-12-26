@@ -56,7 +56,8 @@ function call(port, method, where, body) {
           } catch {
             return failed(new Error(`${method} ${where}: ${answer.slice(0, 500)}`));
           }
-          if (value?.error) failed(new Error(`${method} ${where}: ${value.error}: ${value.message}`));
+          // By the status: a page's own answer may have an `error` in it too, beside what else it says.
+          if (response.statusCode >= 400) failed(new Error(`${method} ${where}: ${value?.error}: ${value?.message}`));
           else done(value);
         });
       },
