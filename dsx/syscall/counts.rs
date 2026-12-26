@@ -173,6 +173,10 @@ pub enum Work {
     PieceAsked,
     PieceConstant,
     PieceAgain,
+    /// Of those that are not the code and constants: the ones behind the pool, where the kernel's
+    /// records of its pages are, and those that were the first the process asked for in their 2 MiB.
+    PieceBehind,
+    PieceFirstNear,
     /// Those that were attached for that code, and the time.
     PieceAttached,
     PieceAttaching,
@@ -184,7 +188,7 @@ pub enum Work {
     LeftWithoutPiece,
     LeftNoCall,
 }
-const WORKS: usize = 75;
+const WORKS: usize = 77;
 
 #[repr(C)]
 struct Number {

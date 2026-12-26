@@ -222,7 +222,13 @@ impl Inside {
                 let [_, _, code, code_end, constants, constants_end, ..] = process.kernel;
                 let constant =
                     |at| (code..code_end).contains(&at) || (constants..constants_end).contains(&at);
-                spent::reached(channel, from, finds, constant(from));
+                spent::reached(
+                    channel,
+                    from,
+                    finds,
+                    constant(from),
+                    from >= process.pool.len(),
+                );
                 if finds {
                     return Ok(Next::RunsOn);
                 }
