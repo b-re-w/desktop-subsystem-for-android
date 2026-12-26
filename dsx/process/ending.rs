@@ -151,6 +151,13 @@ pub fn cut(process: u32) -> ! {
     crate::ended::end(crate::exit_code::CUT.into())
 }
 
+/// Whether whoever runs the kernel's program starts the guest again at once, as the program ended with `code`:
+/// the kernel's work was cut ([`cut`]). `was_up` says whether that guest had come up. One that did not is not
+/// started again by itself, so a guest that is cut each time as it starts does not start over and over.
+pub fn starts_again(code: Option<i32>, was_up: bool) -> bool {
+    was_up && code == Some(crate::exit_code::CUT.into())
+}
+
 /// The host processes that ended while the kernel still had their programs.
 #[derive(Default)]
 pub struct Unexpected {
@@ -262,6 +269,21 @@ mod tests {
         let header = include_str!("../kernel/linux/arch/hosted/include/asm/door.h");
         for (name, word) in [("USER", 0), ("INSIDE", 1), ("OUTSIDE", 2)] {
             assert!(header.contains(&format!("#define HOSTED_DOOR_{name}\t{word}")));
+        }
+    }
+
+    #[test]
+    fn x_fr35_only_a_guest_that_was_cut_after_it_came_up_starts_again() {
+        let cut = Some(crate::exit_code::CUT.into());
+        assert!(starts_again(cut, true));
+        assert!(!starts_again(cut, false));
+        for code in [
+            Some(0),
+            Some(1),
+            Some(crate::exit_code::PANICKED.into()),
+            None,
+        ] {
+            assert!(!starts_again(code, true), "{code:?}");
         }
     }
 

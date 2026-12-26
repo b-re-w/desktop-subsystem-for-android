@@ -46,6 +46,8 @@ pub struct Names {
     pub guest_programs: Option<String>,
     /// The process that hears of the ends of guest processes ([`crate::told_ends`]).
     pub told_of_ends: Option<String>,
+    /// This process hears of them for the one it starts in the container.
+    pub hears_ends: bool,
     /// The user whose program the service at those pipes is; `None` for the host's own service.
     pub service_user: Option<String>,
 }
