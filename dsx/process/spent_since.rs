@@ -756,7 +756,7 @@ mod tests {
         assert!(second.contains("its code 0 runs 3000 us"), "{second}");
         assert!(second.contains(" 39x3="), "{second}");
         assert!(second.contains(", dropped 2 in 7 us,"), "{second}");
-        assert!(second.contains(" and 3 us in a low process;"), "{second}");
+        assert!(second.contains(" and 3 us in a low process,"), "{second}");
         assert!(
             second.contains(", own pages given 5 times, 3 beside ones given lately and 0 near"),
             "{second}"
