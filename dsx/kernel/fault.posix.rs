@@ -406,6 +406,16 @@ fn code_at(last: &mut Last, at: u64) {
 
 const PAGE: u64 = 4096;
 
+/// A signal's handler has a stack of its own, and so has the report.
+pub(super) fn reports_are_long() -> bool {
+    false
+}
+
+/// The kernel is not told to ask for it.
+pub(super) fn try_copy(_to: u64, _from: u64, _length: u64) -> bool {
+    false
+}
+
 /// Whether the page `page` can be read. That something is there does not say so: right above a
 /// thread's stack may be the page that keeps the next one apart, which nobody can read. The host's
 /// kernel reads it here, for which such a page is an error and no signal.

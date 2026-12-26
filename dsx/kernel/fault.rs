@@ -131,6 +131,18 @@ pub(crate) fn ask_at(at: u64) {
     ASKED.store(at, Ordering::Release);
 }
 
+/// Whether the host's report of a touch may not fit on a kernel's stack, where it goes. The kernel is told
+/// then to touch nothing that may not be there, but to have [`try_copy`] do it.
+pub(crate) fn reports_are_long() -> bool {
+    host::reports_are_long()
+}
+
+/// Copies `length` bytes of this process from `from` to `to`, and says whether it could. What is not there
+/// is no fault.
+pub(crate) fn try_copy(to: u64, from: u64, length: u64) -> bool {
+    host::try_copy(to, from, length)
+}
+
 /// Where a thread goes on whose fault [`note`] took.
 enum Goes {
     /// At this address, in the kernel's code or out of it.
