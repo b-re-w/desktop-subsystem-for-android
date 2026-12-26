@@ -12,7 +12,8 @@
  * A page that is committed and not in memory was never touched, or the host took it away, or its bytes
  * are in the memory of the process that uses it. After that come the caches of the slab allocator by
  * name, with what their objects need and how many there are; the areas of vmalloc by who made them;
- * and the pieces by how many of their pages keep them. A piece goes back to the host as a whole, so the
+ * the lowest page tables of all processes by what is in them, as one that has only pages of files could
+ * be made again from the files; and the pieces by how many of their pages keep them. A piece goes back to the host as a whole, so the
  * last table says how much one page that stays costs.
  *
  * It keeps nothing between two times. While it looks it takes a bit for each page of the kernel's memory.
@@ -28,9 +29,14 @@
 #include <linux/mm.h>
 #include <linux/pageblock-flags.h>
 #include <linux/pagemap.h>
+#include <linux/pagewalk.h>
 #include <linux/percpu.h>
 #include <linux/pgtable.h>
+#include <linux/pid.h>
+#include <linux/pid_namespace.h>
 #include <linux/sched.h>
+#include <linux/sched/mm.h>
+#include <linux/sched/task.h>
 #include <linux/sizes.h>
 #include <linux/slab.h>
 #include <linux/vmalloc.h>
@@ -343,6 +349,95 @@ static void say_pieces(const struct resident *it)
 				FEW, it->few[use], it->few_pieces[use], names[use]);
 }
 
+/* The lowest page tables of processes, by what their entries are. */
+struct tables {
+	pmd_t *last;
+	unsigned long empty, files, own;
+	/* Entries that are there, in the tables of files alone and in the others. */
+	unsigned long files_in, own_in;
+};
+
+static int look_at_table(pmd_t *pmd, unsigned long address, unsigned long end, struct mm_walk *walk)
+{
+	unsigned int at, there = 0, own = 0;
+	struct tables *tables = walk->private;
+	pte_t *start, *pte;
+	spinlock_t *lock;
+
+	/* Several mappings can be in one table: it is looked at whole, the first time. */
+	if (pmd == tables->last)
+		return 0;
+	tables->last = pmd;
+	start = pte_offset_map_lock(walk->mm, pmd, address & PMD_MASK, &lock);
+	if (!start)
+		return 0;
+	for (at = 0, pte = start; at < PTRS_PER_PTE; at++, pte++) {
+		pte_t entry = ptep_get(pte);
+
+		if (pte_none(entry))
+			continue;
+		there++;
+		/* What is not there now but known, as a page on its way, is in no file. */
+		if (!pte_present(entry))
+			own++;
+		else if (!pte_special(entry) && pfn_valid(pte_pfn(entry)))
+			own += folio_test_anon(page_folio(pfn_to_page(pte_pfn(entry))));
+	}
+	pte_unmap_unlock(start, lock);
+	if (!there) {
+		tables->empty++;
+	} else if (!own) {
+		tables->files++;
+		tables->files_in += there;
+	} else {
+		tables->own++;
+		tables->own_in += there;
+	}
+	return 0;
+}
+
+static void say_tables(void)
+{
+	static const struct mm_walk_ops ops = {
+		.pmd_entry = look_at_table,
+		.walk_lock = PGWALK_RDLOCK,
+	};
+	struct tables tables = {};
+	int number = 1;
+
+	for (;; number++) {
+		struct mm_struct *mm = NULL;
+		struct task_struct *task;
+		struct pid *pid;
+
+		rcu_read_lock();
+		pid = find_ge_pid(number, &init_pid_ns);
+		if (!pid) {
+			rcu_read_unlock();
+			break;
+		}
+		number = pid_nr(pid);
+		task = pid_task(pid, PIDTYPE_TGID);
+		if (task)
+			get_task_struct(task);
+		rcu_read_unlock();
+		if (!task)
+			continue;
+		mm = get_task_mm(task);
+		put_task_struct(task);
+		if (!mm)
+			continue;
+		tables.last = NULL;
+		mmap_read_lock(mm);
+		walk_page_range(mm, 0, TASK_SIZE, &ops, &tables);
+		mmap_read_unlock(mm);
+		mmput_async(mm);
+		cond_resched();
+	}
+	pr_info("resident: lowest page tables: %lu KiB have only pages of files (%lu entries), %lu KiB have pages of the process (%lu entries), %lu KiB have nothing\n",
+		KIB(tables.files), tables.files_in, KIB(tables.own), tables.own_in, KIB(tables.empty));
+}
+
 /* The places in the source that hold the most, in a kernel that knows them (tests/sites.config). */
 static void say_sites(void)
 {
@@ -379,6 +474,7 @@ static void say(struct work_struct *work)
 		look(it);
 		say_uses(it);
 		say_names(it);
+		say_tables();
 		say_pieces(it);
 		say_sites();
 	}
