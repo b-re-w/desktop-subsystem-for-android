@@ -327,6 +327,17 @@ config HOSTED_TEST_SPENT
 	  130 KiB for each processor and 16 MiB in all, and adds to the time of every call. For a kernel
 	  that is made to be measured.
 
+config HOSTED_TEST_RESIDENT
+	bool "Say what the kernel's memory is used for"
+	depends on MMU && !HOSTED_WASM
+	help
+	  Each time the host asks what the guest's memory is, the kernel says in its log what each page
+	  of its own memory is used for, how much of that the host has committed and in memory, which
+	  caches of the slab allocator and areas of vmalloc there are, and how many pages keep each piece
+	  of 64 KiB from going back. It takes no memory between two times, so the totals of such a
+	  kernel are those of one that ships. HOSTED_TEST_SPENT takes some 20 MiB: do not have both when
+	  the totals matter. For a kernel that is made to be measured.
+
 config HOSTED_TEST_DATA_CALLS
 	bool "Count what files of /data cost the host"
 	depends on HOSTED_DATA && PROC_FS && TRACEPOINTS
