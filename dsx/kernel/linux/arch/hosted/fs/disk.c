@@ -465,8 +465,7 @@ static int disk_let_go(struct disk *disk, u64 at, u64 length, bool *rests)
 
 	*rests = !disk_holes(disk, at, length);
 	/* When they cannot be written, as on a full volume, clearing them is still right. */
-	zeros = !*rests || (disk->room && !room_has_piece(at, length) &&
-			    !disk_zeros(disk, at, length));
+	zeros = !*rests || (!room_has_piece(at, length) && !disk_zeros(disk, at, length));
 	if (!zeros) {
 		error = hosted_host->file_clear(disk->open, at, length);
 		if (error < 0)
