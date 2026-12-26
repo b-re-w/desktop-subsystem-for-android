@@ -23,8 +23,12 @@
 //!   them, and points the shortcuts at them.
 //! - An app that no launcher lists has them too: its processes run like any other's. A process of
 //!   Android's own runs from the installed program, and so does an app's whose files cannot be made.
-//! - They are made as Android lists an app, which is before its first process starts, and the
-//!   folder goes when the app is uninstalled. Another icon or name makes them again.
+//! - They are there before the app's first process starts. An app that comes with Android can start
+//!   before Android lists anything, so its files are made from the image's own list
+//!   ([`dsa_host_core::image_apps`]): all of them as a user's Android first starts, and those of an
+//!   app that an update of the image added as they are first asked for. The files of any other are
+//!   made as Android lists the app. They go when it is uninstalled, and another icon or name makes
+//!   them again.
 //! - A new release of DSA is another file, and the names stay with the one before. The service
 //!   makes every app's again as it starts, without Android, with the pictures of the earlier ones.
 //! - A program that runs, or a file that is read, cannot be replaced, but it can get another name:
@@ -36,9 +40,10 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
 use dsa_host_core::app_programs::{AppPrograms, Opening, Unlisted, WindowProgram};
+use dsa_host_core::image_apps::{AppList, ImageApps};
 use dsa_host_core::tasks::AppInfo;
 use dsa_protocol::guest_programs;
 use dsa_protocol::host_api::types::GuestProgram;
@@ -140,6 +145,16 @@ enum Work {
     Renew,
     /// The apps with a program of an earlier release's in this folder of the user's.
     Carry(PathBuf),
+    /// The apps of the image that Android starts from, and whether no app had files as it started.
+    Image(bool),
+    /// Those of them that are left, and the image's list.
+    Ahead(Box<AppList>, Vec<String>),
+}
+
+/// The apps of the image that Android starts from, and the languages it starts in.
+struct OfImage {
+    apps: ImageApps,
+    languages: Vec<String>,
 }
 
 #[derive(Default)]
@@ -161,8 +176,57 @@ struct Kept {
     sid: String,
     rules: Arc<dyn Rules>,
     waiting: Mutex<Waiting>,
-    /// Held by the one who makes files.
-    making: Mutex<()>,
+    image: Mutex<Option<Arc<OfImage>>>,
+    making: Turns,
+}
+
+/// Whose turn it is to make files: one at a time does. Who is asked for a program goes before what
+/// only waits to be done, however much of it there is, and so waits for one app at most.
+#[derive(Default)]
+struct Turns {
+    now: Mutex<Now>,
+    free: Condvar,
+}
+
+#[derive(Default)]
+struct Now {
+    taken: bool,
+    /// How many wait who were asked for something.
+    asked: usize,
+}
+
+/// A turn, until it is dropped.
+struct Turn<'a>(&'a Turns);
+
+impl Turns {
+    /// The turn of who is asked for a program.
+    fn asked(&self) -> Turn<'_> {
+        let mut now = held(&self.now);
+        now.asked += 1;
+        now = (self.free)
+            .wait_while(now, |now| now.taken)
+            .unwrap_or_else(PoisonError::into_inner);
+        now.asked -= 1;
+        now.taken = true;
+        Turn(self)
+    }
+
+    /// The turn of who does what waits, once nobody asks.
+    fn spare(&self) -> Turn<'_> {
+        let now = held(&self.now);
+        let mut now = (self.free)
+            .wait_while(now, |now| now.taken || now.asked > 0)
+            .unwrap_or_else(PoisonError::into_inner);
+        now.taken = true;
+        Turn(self)
+    }
+}
+
+impl Drop for Turn<'_> {
+    fn drop(&mut self) {
+        held(&self.0.now).taken = false;
+        self.0.free.notify_all();
+    }
 }
 
 fn held<T>(lock: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -188,7 +252,8 @@ impl Keeper {
             sid: sid.to_owned(),
             rules,
             waiting: Mutex::default(),
-            making: Mutex::default(),
+            image: Mutex::default(),
+            making: Turns::default(),
         });
         kept.wants(Work::Renew);
         if let Some(copies) = copies {
@@ -197,10 +262,21 @@ impl Keeper {
         Self(kept, Groups::new(container))
     }
 
-    /// The programs of `package`, as Android last described the app. `None` when it is no app of the
-    /// user's.
+    /// Android is about to start in `languages` from an image that comes with `apps`. What Android
+    /// itself says of an app counts more.
+    pub fn starts_from(&self, apps: Option<ImageApps>, languages: Vec<String>) {
+        // From here on an app may be asked for, which has files then, and the others still have none.
+        let none_made = apps.is_some().then(|| self.0.maker().is_empty());
+        *held(&self.0.image) = apps.map(|apps| Arc::new(OfImage { apps, languages }));
+        if let Some(none_made) = none_made {
+            self.0.wants(Work::Image(none_made));
+        }
+    }
+
+    /// The programs of `package`, as Android last described the app, or as the image does until
+    /// then. `None` when it is no app of the user's.
     pub fn programs(&self, package: &str) -> Result<Option<Programs>, String> {
-        let _making = held(&self.0.making);
+        let _making = self.0.making.asked();
         let maker = self.0.maker();
         // What waits is done first when it is of this app, and no other.
         let mut own = Vec::new();
@@ -217,6 +293,17 @@ impl Keeper {
         for said in own {
             self.0.say(maker.follow(&said));
         }
+        if let Some(programs) = maker.programs(package)? {
+            return Ok(Some(programs));
+        }
+        let Some(image) = self.0.image() else {
+            return Ok(None);
+        };
+        let made = (image.apps.open()).and_then(|mut list| {
+            self.0
+                .make_of_image(&maker, &mut list, package, &image.languages)
+        });
+        self.0.say(made);
         maker.programs(package)
     }
 
@@ -279,7 +366,7 @@ impl Keeper {
                 return Ok(programs.window);
             }
         }
-        let _making = held(&self.0.making);
+        let _making = self.0.making.asked();
         let maker = self.0.maker();
         maker.follow(&Said {
             package: package.to_owned(),
@@ -351,6 +438,50 @@ impl Kept {
         problems
     }
 
+    fn image(&self) -> Option<Arc<OfImage>> {
+        held(&self.image).clone()
+    }
+
+    /// Makes the files of `package` as `list` describes the app, if it does.
+    fn make_of_image(
+        &self,
+        maker: &maker::Maker<'_>,
+        list: &mut AppList,
+        package: &str,
+        languages: &[String],
+    ) -> Result<Vec<String>, String> {
+        let Some(app) = list.app(package, languages)? else {
+            return Ok(Vec::new());
+        };
+        maker.follow(&Said {
+            package: app.package,
+            label: app.label,
+            icon: app.icon_png,
+            ..Said::default()
+        })
+    }
+
+    /// Makes the files of one app of `left`, and has the others wait for their turns: whoever asks
+    /// for a program meanwhile goes before them.
+    fn make_ahead(
+        &self,
+        maker: &maker::Maker<'_>,
+        mut list: Box<AppList>,
+        mut left: Vec<String>,
+    ) -> Result<Vec<String>, String> {
+        let (Some(image), Some(package)) = (self.image(), left.pop()) else {
+            return Ok(Vec::new());
+        };
+        let done = match maker.programs(&package) {
+            Ok(None) => self.make_of_image(maker, &mut list, &package, &image.languages),
+            there => there.map(|_| Vec::new()),
+        };
+        if !left.is_empty() {
+            (held(&self.waiting).work).push_front(Work::Ahead(list, left));
+        }
+        done
+    }
+
     fn maker(&self) -> maker::Maker<'_> {
         maker::Maker::of(&self.programs, &self.sid, &*self.rules)
             .with_guest_program(&self.guest_program)
@@ -382,7 +513,7 @@ impl Kept {
     fn work(&self) {
         let maker = self.maker();
         loop {
-            let _making = held(&self.making);
+            let _making = self.making.spare();
             let work = {
                 let mut waiting = held(&self.waiting);
                 let Some(work) = waiting.work.pop_front() else {
@@ -398,6 +529,18 @@ impl Kept {
                 }
                 Work::Renew => Ok(maker.renew()),
                 Work::Carry(copies) => Ok(self.carry(&maker, &copies)),
+                Work::Image(none_made) => {
+                    let list = (self.image())
+                        .map_or(Ok(None), |image| image.apps.to_make_ahead(none_made));
+                    list.and_then(|list| match list {
+                        Some(list) => {
+                            let left = list.packages();
+                            self.make_ahead(&maker, Box::new(list), left)
+                        }
+                        None => Ok(Vec::new()),
+                    })
+                }
+                Work::Ahead(list, left) => self.make_ahead(&maker, list, left),
             });
         }
     }
@@ -426,7 +569,7 @@ impl AppPrograms for Keeper {
     }
 
     fn shortcuts_followed(&self, package: &str) -> Result<(), String> {
-        let _making = held(&self.0.making);
+        let _making = self.0.making.asked();
         self.0.maker().shortcuts_followed(package)
     }
 
@@ -473,5 +616,36 @@ impl AppPrograms for Keeper {
             let all = all.chain(unlisted.iter().map(|app| app.package.clone()));
             self.0.wants(Work::Keep(all.collect()));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fr37_who_asks_for_a_program_goes_before_what_waits() {
+        let turns = Turns::default();
+        let order = Mutex::new(Vec::new());
+        let waiting = |asked: usize| {
+            // The turns are taken here, so who waits is waiting for good once it is counted.
+            while held(&turns.now).asked < asked {
+                std::thread::yield_now();
+            }
+        };
+        std::thread::scope(|scope| {
+            let first = turns.spare();
+            scope.spawn(|| {
+                let _turn = turns.asked();
+                held(&order).push("asked");
+            });
+            waiting(1);
+            scope.spawn(|| {
+                let _turn = turns.spare();
+                held(&order).push("spare");
+            });
+            drop(first);
+        });
+        assert_eq!(*held(&order), ["asked", "spare"]);
     }
 }

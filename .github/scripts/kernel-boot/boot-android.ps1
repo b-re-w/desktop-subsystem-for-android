@@ -238,7 +238,10 @@ function Test-NoAppProcess([string]$When) {
 
 # nfr4_services_started_beside_the_main_thread_are_all_there, as in boot-android.sh.
 function Test-Services([string] $When) {
-    & $adb -s $address wait-for-device push (Join-Path $PSScriptRoot 'services.sh') /data/local/tmp/services.sh
+    # Git writes CRLF here, and Android's shell takes the CR for a part of each line.
+    $look = Join-Path $Work 'services.sh'
+    [IO.File]::WriteAllText($look, [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'services.sh')).Replace("`r`n", "`n"))
+    & $adb -s $address wait-for-device push $look /data/local/tmp/services.sh
     if ($LASTEXITCODE -ne 0) {
         $problems.Add("the look at Android's services was not copied to Android after ${When}: adb push ended with $LASTEXITCODE")
         return

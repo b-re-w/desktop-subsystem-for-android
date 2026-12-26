@@ -1,10 +1,9 @@
 //! A guest whose kernel crashed: how a host finds out, what it reports, and what it tells the
 //! user.
 //!
-//! The guest's kernel runs with `panic=-1`, so a kernel panic resets the VM at once. Some
-//! hypervisors (Apple's Virtualization framework) reset it in place: the VM never ends, its
-//! control channel closes, and a fresh boot starts with no host to talk to. Others (crosvm)
-//! end the VM. Either way the console holds what happened, and every host reads it the same
+//! The guest's kernel runs with `panic=-1`, so a kernel panic ends it at once, and its
+//! console holds what happened. A console that shows a second boot tells of a guest that started
+//! again with no host to talk to, which is a crash as well. Every host reads the console the same
 //! way through [`ConsoleWatch`] and [`summary`].
 //!
 //! The session reports such a stop as [`crate::session::StopReason::GuestCrashed`], whose
@@ -61,7 +60,7 @@ pub enum ConsoleEvent {
     /// The kernel's own code faulted, where the kernel is a program of the host: it ends there,
     /// and the host's program around it says so in place of an oops and a panic.
     KernelFault,
-    /// A new boot started on the same console: the VM was reset in place.
+    /// A new boot started on the same console: the guest was reset in place.
     Reset,
 }
 
@@ -70,17 +69,15 @@ impl ConsoleEvent {
     pub fn sentence(&self) -> &'static str {
         match self {
             ConsoleEvent::KernelPanic => {
-                "Android's kernel panicked and its VM restarted by itself, so DSA stopped it"
+                "Android's kernel panicked and it restarted by itself, so DSA stopped it"
             }
             ConsoleEvent::KernelFault => "Android's kernel faulted, so it ended",
-            ConsoleEvent::Reset => {
-                "Android's VM restarted by itself while it ran, so DSA stopped it"
-            }
+            ConsoleEvent::Reset => "Android restarted by itself while it ran, so DSA stopped it",
         }
     }
 }
 
-/// Reads a running guest's console as it grows, and says when the kernel panicked or the VM
+/// Reads a running guest's console as it grows, and says when the kernel panicked or the guest
 /// was reset in place. One watch serves one boot: a new boot needs a new watch.
 #[derive(Debug, Default)]
 pub struct ConsoleWatch {

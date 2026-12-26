@@ -6,6 +6,7 @@
 //! out. The host sees an ordinary process: its memory, its processor time and its name are
 //! the guest process's own.
 //!
+//! - [`admissions`]: which folders a user's service has the container let into while it runs.
 //! - `ahead`: which host processes are made before the guest asks for them, and when they go.
 //! - [`awake`]: the time the computer was awake, which a guest's time follows.
 //! - `console`: the terminal a command line runs in: its size, raw input, and its keys and
@@ -19,9 +20,13 @@
 //! - `echoes`: the echo requests of ICMP that a guest's programs send, sent beside the container on
 //!   a host that lets no program in one send them.
 //! - [`ended`]: whether the host ended a process, from the code it left.
+//! - `first_to_go`: the process that a Linux host ends first when it has no memory left, so that no
+//!   other one ends in the middle of the kernel's work.
 //! - [`follower`]: what the host programs that follow a guest share: the wait for the service
 //!   to be reachable again, the connection that runs both ways, and their threads.
 //! - [`guest`]: what runs inside the host process of a guest process.
+//! - `group`: a control group for each app on Linux, whose share of the processors can go down and up
+//!   again.
 //! - `guests`: the guest's processes as the host of the guest's kernel runs them: what
 //!   answers the kernel's calls with host processes, over what each host does to start and
 //!   reach one.
@@ -39,6 +44,8 @@
 //!   ships them under its own names.
 //! - `pipe` (Windows): named pipes, which `link_listener` and every link of the host are made of.
 //! - [`link_listener`]: the place where a program of the host answers the guest.
+//! - `pseudo_console` (Windows): the console of a host program that a guest's program runs, whose
+//!   terminal is the guest's.
 //! - `registers`: a guest thread's registers on the processor this is built for, as the kernel
 //!   keeps them and as its compartment, or its own host process, does.
 //! - [`session`]: a guest's session as the host sees it: its states and the rules that move it
@@ -47,10 +54,20 @@
 //! - [`terminal`]: the host's terminal: shells in a guest, their profiles in the host's
 //!   terminal program, and the path rule between host and guest.
 //! - [`sign`]: the user's sign-in for a proxy that asks for it, made beside the container.
+//! - `stand_in`: the process beside an app on Linux that finishes the kernel's work in its compartment
+//!   when the app has ended or stands still.
 //! - [`Start`]: what the kernel's process hands a guest process when it starts it.
 //! - [`tie`]: a guest process's life, tied to the kernel's process.
 
 pub mod above;
+#[cfg(any(
+    all(
+        any(windows, target_os = "linux"),
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
+pub mod admissions;
 #[cfg(any(
     all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
     all(
@@ -74,6 +91,9 @@ pub mod awake;
 mod beside;
 #[cfg(windows)]
 #[path = "child.mingw.rs"]
+pub mod child;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[path = "child.macos.rs"]
 pub mod child;
 #[cfg(all(
     target_os = "linux",
@@ -104,7 +124,14 @@ pub mod devices;
 pub mod echoes;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod ended;
+pub mod exit_code;
+#[cfg(all(target_os = "linux", feature = "compartment-on-linux"))]
+#[path = "first_to_go.linux.rs"]
+pub mod first_to_go;
 pub mod follower;
+#[cfg(all(target_os = "linux", feature = "compartment-on-linux"))]
+#[path = "group.linux.rs"]
+pub mod group;
 #[cfg(any(
     all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
     target_os = "linux",
@@ -120,11 +147,9 @@ pub mod guest;
     all(target_os = "macos", target_arch = "aarch64")
 ))]
 pub mod guests;
-#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
-#[cfg_attr(windows, path = "heap.mingw.rs")]
-#[cfg_attr(target_os = "linux", path = "heap.linux.rs")]
-#[cfg_attr(target_os = "macos", path = "heap.macos.rs")]
-mod heap;
+#[cfg(all(windows, feature = "settle-dump"))]
+#[path = "heap_sites.mingw.rs"]
+mod heap_sites;
 #[cfg(any(windows, test))]
 mod held;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
@@ -140,6 +165,9 @@ pub mod hypervisor;
 #[cfg_attr(windows, path = "input.mingw.rs")]
 #[cfg_attr(unix, path = "input.posix.rs")]
 mod input;
+#[cfg(any(windows, all(target_os = "macos", target_arch = "aarch64"), test))]
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+mod inputs;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod kernel;
 #[cfg(any(
@@ -156,6 +184,9 @@ pub mod keys;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod last_lines;
 pub mod layout;
+#[cfg(windows)]
+#[path = "limits.mingw.rs"]
+mod limits;
 #[cfg(any(
     all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
     target_os = "linux",
@@ -201,6 +232,12 @@ pub mod programs;
     all(target_os = "macos", target_arch = "aarch64")
 ))]
 mod proxy;
+#[cfg(windows)]
+#[path = "pseudo_console.mingw.rs"]
+pub mod pseudo_console;
+#[cfg(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")))]
+#[path = "relay.mingw.rs"]
+mod relay;
 #[cfg(all(
     target_os = "linux",
     any(target_arch = "x86_64", target_arch = "aarch64"),
@@ -212,6 +249,9 @@ mod standing;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 #[doc(hidden)]
 pub use proxy::answer_handed;
+#[cfg(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")))]
+#[path = "pipe.mingw.rs"]
+pub mod pipe;
 #[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
 #[path = "registers_x86_64.rs"]
 mod registers;
@@ -221,9 +261,6 @@ mod registers;
 ))]
 #[path = "registers_aarch64.rs"]
 mod registers;
-#[cfg(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")))]
-#[path = "pipe.mingw.rs"]
-pub mod pipe;
 #[cfg(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")))]
 #[path = "service_pipe.mingw.rs"]
 mod service_pipe;
@@ -246,12 +283,29 @@ mod socket;
     ),
     all(target_os = "macos", target_arch = "aarch64")
 ))]
+mod spent_running;
+#[cfg(feature = "settle-dump")]
+#[cfg(any(
+    all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
+    all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
 mod spent_since;
 #[cfg(any(
     all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
     all(target_os = "macos", target_arch = "aarch64")
 ))]
 mod stack;
+#[cfg(all(
+    target_os = "linux",
+    target_arch = "x86_64",
+    feature = "compartment-on-linux"
+))]
+#[path = "stand_in.linuxX64.rs"]
+pub mod stand_in;
 mod start;
 pub mod terminal;
 #[cfg(any(windows, target_os = "macos"))]

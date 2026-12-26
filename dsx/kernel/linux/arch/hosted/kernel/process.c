@@ -21,7 +21,9 @@
 #include <asm/host.h>
 #include <asm/host_pages.h>
 #include <asm/current.h>
+#include <asm/door.h>
 #include <asm/exec.h>
+#include <asm/leave.h>
 #include <asm/mmu_context.h>
 #include <asm/own.h>
 #include <asm/pass.h>
@@ -96,6 +98,11 @@ int copy_thread(struct task_struct *task, const struct kernel_clone_args *args)
 		thread->whole = true;
 		thread->changed = true;
 		thread->in_syscall = false;
+		/* The maker may be in the kernel's code of a compartment: the new thread is not. */
+		memset(&thread->door, 0, sizeof(thread->door));
+#ifdef CONFIG_HOSTED_TEST_SPENT
+		thread->asks = 0;
+#endif
 		/* A new host thread has no breakpoint. */
 		memset(thread->debug_given, 0, sizeof(thread->debug_given));
 		/*
@@ -126,6 +133,8 @@ __sched struct task_struct *__switch_to(struct task_struct *from, struct task_st
 
 	if (unlikely(from->mm && READ_ONCE(from->mm->context.ahead)))
 		hosted_space_waits(from);
+	/* A program's compartment runs its own thread alone. */
+	hosted_go_outside();
 	/* The scheduler put the task on this processor, which says so on the task's stack. */
 	end[-HOSTED_STACK_CPU] = task_thread_info(to)->cpu;
 	return hosted_switch_stack(&from->thread.sp, to->thread.sp, from);
@@ -149,6 +158,9 @@ void exit_thread(struct task_struct *task)
 	/* With a new program, or with the last thread. */
 	if (task == current && (!(task->flags & PF_EXITING) || !atomic_read(&task->signal->live)))
 		hosted_limits_end();
+	/* Last: from here on the host does nothing for the program. */
+	if (task == current && (task->flags & PF_EXITING) && task->thread.guest_mm)
+		hosted_leave_over(task->thread.guest_mm);
 	/* Its pages go once the host thread is gone from them. */
 	if (task->thread.guest)
 		gone = hosted_host->guest_close(task->thread.guest);

@@ -336,7 +336,7 @@ public sealed record NetworkInfo(bool Off, NetworkConnection Connection, IReadOn
 /// <summary>A port of an Android app, and whether programs of this PC reach it at localhost: whose
 /// it is (a package; empty when that is not known), the name to show, whether the app listens
 /// there now, whether the user opened it, the port of this PC it is reached at, whether that one is
-/// another's, whether the user can open and close it, and whether several apps, all named, have it
-/// together.</summary>
+/// another's, whether the user can open and close it, whether several apps, all named, have it
+/// together, and whether it is of UDP and not of TCP.</summary>
 public sealed record PortInfo(int Port, string Owner, string Name, bool Listening, bool Open, int HostPort,
-    bool Taken, bool Changeable, bool Shared);
+    bool Taken, bool Changeable, bool Shared, bool Udp);

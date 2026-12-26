@@ -1,15 +1,13 @@
 //! A widget window's UI Automation tree (the shared core's), with DSA's service behind it.
 
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 pub use dsx_window::compositor::widget_automation::*;
 
-use dsa_host_core::accessibility::ActionRequest;
 use dsa_host_core::follower::ServiceStarts;
-use dsa_host_core::queue::Bell;
-use dsa_transport::Stop;
-use dsx_window::ui_automation::{TreeSender, TreeTurn, TreeTurnFn, TreeWatch};
+use dsa_host_core::service_trees::ServiceWatch;
+use dsx_window::ui_automation::TreeWatch;
 
 /// DSA's service, as the widget windows' accessibility watches reach it: the local API, dialled
 /// one connection at a time, and the service's starts, which the service manager says.
@@ -50,50 +48,5 @@ impl WidgetTrees for ServiceTrees {
             .and_then(|client| client.watch_widget_accessibility(widget_id))
             .map_err(|why| why.to_string())?;
         Ok(Box::new(ServiceWatch(stream)))
-    }
-}
-
-/// A watch of a tree over DSA's local API.
-pub struct ServiceWatch(pub dsa_host_core::host_api::AccessibilityStream);
-
-/// Sends on a watch over DSA's local API.
-pub struct ServiceSender<'a>(pub &'a mut dsa_host_core::host_api::AccessibilitySender);
-
-impl TreeSender for ServiceSender<'_> {
-    fn perform(&mut self, action: &ActionRequest) -> Result<(), String> {
-        self.0.perform(action).map_err(|why| why.to_string())
-    }
-
-    fn set_listening(&mut self, listening: bool) -> Result<(), String> {
-        self.0
-            .set_listening(listening)
-            .map_err(|why| why.to_string())
-    }
-}
-
-impl TreeWatch for ServiceWatch {
-    fn follow(
-        self: Box<Self>,
-        stop: &Stop,
-        bell: &Bell,
-        deadline: &mut dyn FnMut() -> Option<Instant>,
-        turn: &mut TreeTurnFn<'_>,
-    ) -> Result<TreeTurn, String> {
-        use dsa_host_core::host_api::TreeTurn as ServiceTurn;
-        self.0
-            .follow(stop, bell, deadline, |sender, event| {
-                let event = event.map(|event| event.map_err(|why| why.to_string()));
-                match turn(&mut ServiceSender(sender), event) {
-                    TreeTurn::Wait => ServiceTurn::Wait,
-                    TreeTurn::Again => ServiceTurn::Again,
-                    TreeTurn::End => ServiceTurn::End,
-                }
-            })
-            .map(|turned| match turned {
-                ServiceTurn::Wait => TreeTurn::Wait,
-                ServiceTurn::Again => TreeTurn::Again,
-                ServiceTurn::End => TreeTurn::End,
-            })
-            .map_err(|why| why.to_string())
     }
 }

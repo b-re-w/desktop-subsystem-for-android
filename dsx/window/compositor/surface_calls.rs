@@ -39,7 +39,7 @@ pub const SURFACE_OP_FILL: u32 = 5;
 pub const SURFACE_OP_RELEASE_FRAME: u32 = 6;
 /// Let every swapchain of the window go: the window closed.
 pub const SURFACE_OP_RELEASE_ALL: u32 = 7;
-/// Read the newest frame back.
+/// Read the newest frame back, or the one in the texture the call names.
 pub const SURFACE_OP_READ_FRAME: u32 = 8;
 /// Read what waits to be read and recover from a GPU reset.
 pub const SURFACE_OP_TICK: u32 = 9;
@@ -116,6 +116,8 @@ pub struct ReadFrame {
     pub width: u32,
     pub height: u32,
     pub rgba: Vec<u8>,
+    /// Whether the frame is known to hold no secure layer.
+    pub no_secure_layer: bool,
 }
 
 /// Puts a frame read back together from the answers of one call. `Ok(None)` when the window
@@ -147,6 +149,7 @@ pub fn assemble_read(answers: &[SurfaceAnswer]) -> Result<Option<ReadFrame>, Str
         width,
         height,
         rgba,
+        no_secure_layer: first.no_secure_layer,
     }))
 }
 
@@ -501,6 +504,7 @@ mod tests {
                 frame_width: width,
                 frame_height: height,
                 more: range.end < rgba.len(),
+                no_secure_layer: index == 0,
                 rgba: rgba[range].to_vec(),
                 ..answer(7, index == 0)
             })
@@ -508,6 +512,8 @@ mod tests {
         let frame = assemble_read(&answers).unwrap().unwrap();
         assert_eq!((frame.width, frame.height), (width, height));
         assert_eq!(frame.rgba, rgba);
+        // The first part carries what the whole answer says.
+        assert!(frame.no_secure_layer);
         // Parts lost on the way are an error, not a torn screenshot.
         assert!(assemble_read(&answers[..1]).is_err());
         // No frame yet is no screenshot, not an error.

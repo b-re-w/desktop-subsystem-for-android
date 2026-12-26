@@ -11,10 +11,10 @@ use std::any::Any;
 use std::collections::HashMap;
 use std::sync::mpsc::TryRecvError;
 use std::sync::{Arc, Mutex};
-use std::thread;
 use std::time::{Duration, Instant};
 
 use dsx_base::resize_trace::{self, detail_requested, ResizeTrace};
+use dsx_files::held_folders::{states_from_wire, states_to_wire, FolderStates, HeldFolders};
 use dsx_hal::app_audio::{self, AppAudioWatch};
 use dsx_hal::geocode::{self, GeocodeOutcome, GeocodeQuery};
 use dsx_hal::graphics_state::GraphicsState;
@@ -27,9 +27,9 @@ use dsx_protocol::control;
 use dsx_protocol::host_api::types::{
     self, envelope::Body, request, response, Envelope, ErrorCode, Request, Response, Role,
 };
-use dsx_protocol::host_api::{decode, local_hello, send, service_accept};
+use dsx_protocol::host_api::{decode, local_hello, send};
 use dsx_protocol::queue::{Bell, Receiver};
-use dsx_transport::local::{LocalListener, Peer};
+use dsx_transport::local::{LocalListener, Peer, PeerIgnoringListener};
 use dsx_transport::{Connection, Stop, TransportError};
 use dsx_window::accessibility::{
     service_focus_trace_line, AccessibilityTarget, AccessibilityWatch, ActionRequest, ActionResult,
@@ -40,6 +40,7 @@ use dsx_window::drag::{self, DragChunk, DragItem, DragOffer, DragOut, DragRead};
 use dsx_window::ime::ImeEvent;
 use dsx_window::input::{CaptureInput, InputEvent, PointerEvent, StreamPointers};
 use dsx_window::keys::KeyEvent;
+use dsx_window::screenshot::CaptureAsk;
 use dsx_window::tasks::{AppSettingsPage, TaskRequest, TaskRequestError};
 use dsx_window::touch_gestures::TouchGesturesState;
 use dsx_window::widget_stacks;
@@ -52,9 +53,10 @@ use dsx_window::widgets::{
 use crate::client::{ranges_from_wire, ranges_to_wire, Subsystem};
 use crate::service::{
     app_full_screen_from_wire, carry_stream, error, nothing_expected, pass_on, settings_to_wire,
-    unknown_request, GuestSettingsWire, NetworkSource, NetworkStatus, NoGuestSettings, Outbox,
-    ServiceFacts, UpdateProgram,
+    unknown_request, GuestSettingsWire, NetworkStatus, NoGuestSettings, Outbox, ServiceFacts,
+    UpdateProgram,
 };
+use crate::serving::{answer_requests, serve_clients};
 use crate::settings::{MachineSettings, Settings, SettingsStore};
 use crate::tasks::{
     event_to_wire, installed_of, installed_to_wire, tasks_to_wire, GuestTaskEvent, LastApps,
@@ -149,6 +151,20 @@ pub trait UserGuest: Send + Sync {
     fn pointer(&self, event: &PointerEvent) -> Result<(), TaskRequestError>;
     /// Passes a key pressed or released in a task's window to this guest.
     fn key(&self, event: &KeyEvent) -> Result<(), TaskRequestError>;
+    /// Asks the window manager for the frame task `task_id`'s window shows, for a picture
+    /// of the app, or for what else `ask` says; it answers with AnswerCaptureFrame naming
+    /// `capture_id`. False when the guest has no such task.
+    fn capture_frame(
+        &self,
+        task_id: i32,
+        capture_id: u64,
+        ask: CaptureAsk,
+    ) -> Result<bool, TaskRequestError>;
+    /// A program is about to use task `task_id`, whose window need not be shown. A guest that
+    /// rests because no window is shown wakes as for a window shown, and this returns once the
+    /// task can be read and takes input, or after a bound when it cannot. A guest that does not
+    /// rest, or does not run, returns at once.
+    fn ready_task(&self, task_id: i32);
     /// Passes text composed or committed in a task's window to this guest.
     fn ime(&self, event: &ImeEvent) -> Result<(), TaskRequestError>;
     /// Passes the mouse of a task that holds pointer capture, or the end of the capture, to
@@ -174,22 +190,9 @@ pub trait UserGuest: Send + Sync {
     fn device_port_listening(&self, port: u32) {
         let _ = port;
     }
-    /// The graphics memory window of this guest's running VM, through which its renderer
-    /// backs and drops the pieces it grants: `None` by default, and while the VM runs without
-    /// one.
-    fn graphics_memory(&self) -> Option<Arc<dyn dsx_hal::graphics_memory::GraphicsMemoryHost>> {
-        None
-    }
-    /// Why this guest's running VM has no graphics memory window although one was
-    /// configured: what refused it this boot. `None` by default, while the window is there,
-    /// while the VM is not running, and when the settings turn it off.
-    fn graphics_memory_unavailable(&self) -> Option<String> {
-        None
-    }
-    /// The data window this guest's running VM's graphics memory was configured with, when it
-    /// goes through fixed regions instead of a window: `None` by default, while the VM has a
-    /// window, while it has neither, and while it is not running.
-    fn fixed_graphics_memory(&self) -> Option<dsx_hal::graphics_memory::DataWindow> {
+    /// The window this guest's running boot has its graphics memory in, whose cap its renderer
+    /// keeps to: `None` by default, and while the guest does not run.
+    fn graphics_window(&self) -> Option<dsx_hal::graphics_memory::DataWindow> {
         None
     }
     /// The http and https links this guest opens from now on, while they go to the host.
@@ -197,15 +200,8 @@ pub trait UserGuest: Send + Sync {
     fn watch_links(&self) -> Option<Receiver<String>> {
         None
     }
-    /// Whether this host's resolver answers this guest's DNS queries now: `Some(false)` when
-    /// the guest runs but asks its network's DNS servers itself, `None` when it cannot be said
-    /// (the guest is not running, or this host does not answer DNS queries at all).
-    fn dns_answered_by_host(&self) -> Option<bool> {
-        None
-    }
     /// How this guest reaches the network, for one that is on the host's own and follows it.
-    /// `None` for a guest on a network that the platform's network service made, which
-    /// [`ApiService::with_network`] tells of.
+    /// `None` for one that cannot say.
     fn network(&self) -> Option<NetworkStatus> {
         None
     }
@@ -214,6 +210,14 @@ pub trait UserGuest: Send + Sync {
     fn share_folders(&self, on: bool, folders: Vec<String>) {
         let _ = (on, folders);
     }
+    /// The user's shared folders, where a program of theirs holds them for this guest. `None`
+    /// where the host's service opens them itself.
+    fn held_folders(&self) -> Option<Arc<HeldFolders>> {
+        None
+    }
+    /// The program that holds the folders said what became of them, or is gone: the guest is
+    /// shown what it has now, and whoever follows the settings hears of it.
+    fn held_folders_changed(&self) {}
     /// Lets this guest trust the root certificates a user or an administrator added to the
     /// computer (`on`), or takes them away, as the user's setting says.
     fn trust_host_certificates(&self, on: bool) {
@@ -250,11 +254,6 @@ pub trait UserGuest: Send + Sync {
             "this {} does not print on the host",
             Self::Subsystem::IDENTITY.guest
         )))
-    }
-    /// The client reads a document of one of this guest's print jobs no more, where it lies in
-    /// the memory the guest shares for print documents: that memory may carry the next document.
-    fn release_print_document(&self, job_id: u32, layout_id: u32) {
-        let _ = (job_id, layout_id);
     }
     /// The address lookups of this guest's apps from now on. `None` when the host does not
     /// answer them.
@@ -930,7 +929,6 @@ pub struct ApiService<U: ?Sized + UserGuest + 'static> {
     org_policy: Option<Arc<crate::org_policy::OrganizationPolicy>>,
     guest_version: Option<GuestVersionSource>,
     /// Reports each user's network with the settings.
-    network: Option<NetworkSource>,
     hello: types::Hello,
     handshake_timeout: Duration,
     /// Logs when each resize was handed to the guest, and how long that took.
@@ -943,6 +941,8 @@ pub struct ApiService<U: ?Sized + UserGuest + 'static> {
     graphics: Mutex<HashMap<String, GraphicsState>>,
     /// Each save of settings, which the watches of the status pass on.
     settings_saves: Arc<SettingsSaves>,
+    /// The pictures of apps that wait for the window manager.
+    captures: crate::screenshots::Captures,
 }
 
 /// The saves of settings through this service, for the watches of the status: how many there
@@ -975,7 +975,6 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
             settings: None,
             org_policy: None,
             guest_version: None,
-            network: None,
             hello: local_hello(Role::Service, build),
             handshake_timeout: Duration::from_secs(5),
             resize_trace: Mutex::new(ResizeTrace::new(
@@ -991,7 +990,13 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
             touch_gestures: Mutex::new(HashMap::new()),
             graphics: Mutex::new(HashMap::new()),
             settings_saves: Arc::new(SettingsSaves::default()),
+            captures: crate::screenshots::Captures::default(),
         }
+    }
+
+    /// The pictures of apps that wait for the window manager.
+    pub(crate) fn captures(&self) -> &crate::screenshots::Captures {
+        &self.captures
     }
 
     /// Hands the requests only `guest`'s kind of guest answers, and its part of the settings,
@@ -1122,12 +1127,6 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
             .unwrap_or_default()
     }
 
-    /// Reports each user's network, as `source` gives it, with the settings.
-    pub fn with_network(mut self, source: NetworkSource) -> ApiService<U> {
-        self.network = Some(source);
-        self
-    }
-
     /// The facts as they stand now.
     fn facts_now(&self, facts: &ServiceFacts) -> ServiceFacts {
         let mut facts = facts.clone();
@@ -1146,162 +1145,108 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
     /// likely because the process ran out of handles or descriptors. The connection that came
     /// waits in the listener, so trying again at once fails again. The loop instead sleeps
     /// until one of the connections it serves ends and gives back what it held, then tries
-    /// again ([`dsx_transport::accept_wait`]). With none open, nothing it serves can give anything
+    /// again ([`serve_clients`]). With none open, nothing it serves can give anything
     /// back: it returns the error, and the service ends with that failure.
     pub fn serve(
         self: Arc<Self>,
-        mut listener: Box<dyn LocalListener>,
+        listener: Box<dyn LocalListener>,
         stop: Stop,
     ) -> Result<(), TransportError> {
         // What the guest looks after while the service runs starts before the first connection.
         self.guest.serve(&self, &stop);
-        let _closing = stop.close_on_stop(listener.closer());
-        let held = dsx_transport::accept_wait::Held::new();
-        let _waking = stop.close_on_stop(held.closer());
-        while !stop.is_stopped() {
-            let mark = held.mark();
-            match listener.accept(None) {
-                Ok((connection, peer)) => {
-                    let service = Arc::clone(&self);
-                    // Counted until the connection is dropped, for a listener that fails
-                    // until one ends.
-                    let hold = held.hold();
-                    // The stop ends the connection's waits too, so a stream it carries ends at
-                    // once rather than with its client.
-                    let closing = connection
-                        .closer()
-                        .ok()
-                        .map(|closer| stop.close_on_stop(closer));
-                    let spawned = thread::Builder::new()
-                        .name(format!("{}-host-api", U::Subsystem::IDENTITY.desktop_id))
-                        .spawn(move || {
-                            let _hold = hold;
-                            let _closing = closing;
-                            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                                service.serve_connection(connection, peer);
-                            }));
-                        });
-                    if let Err(error) = spawned {
-                        eprintln!("local API: could not start a connection thread: {error}");
-                    }
-                }
-                Err(_) if stop.is_stopped() => break,
-                Err(TransportError::Closed) => {
-                    eprintln!(
-                        "local API: the listener has ended, so no connection is taken any more"
-                    );
-                    break;
-                }
-                Err(error) => {
-                    use dsx_transport::accept_wait::Release;
-                    eprintln!("local API: accepting a connection failed: {error}");
-                    match held.wait_for_release(mark) {
-                        Release::Released => {}
-                        Release::Ended => break,
-                        Release::NothingHeld => {
-                            eprintln!(
-                                "local API: no connection is open whose end could give back what \
-                                 the listener lacks, so the service stops with the failure"
-                            );
-                            return Err(error);
-                        }
-                    }
-                }
-            }
-        }
-        Ok(())
+        let service = Arc::clone(&self);
+        serve_clients(
+            &mut PeerIgnoringListener(listener),
+            |listener| listener.0.accept(None),
+            &stop,
+            &format!("{}-host-api", U::Subsystem::IDENTITY.desktop_id),
+            move |connection, peer| service.serve_connection(connection, peer),
+        )
     }
 
     /// Serves one client until it disconnects or breaks the protocol.
-    pub fn serve_connection(&self, mut connection: Box<dyn Connection>, peer: Peer) {
-        let client = match service_accept(&mut *connection, &self.hello, self.handshake_timeout) {
-            Ok(hello) => hello.build,
-            Err(error) => {
-                eprintln!("local API: refused a client of {}: {error}", peer.user);
-                return;
-            }
-        };
-        loop {
-            let frame = match connection.recv(None) {
-                Ok(frame) => frame,
-                Err(_) => return,
-            };
-            let request = match decode(&frame) {
-                Ok(Envelope {
-                    body: Some(Body::Request(request)),
-                }) => request,
-                Ok(_) => {
-                    eprintln!(
-                        "local API: a client of {} sent something other than a request; \
-                         closing its connection",
-                        peer.user
-                    );
-                    connection.close();
-                    return;
-                }
-                Err(error) => {
-                    eprintln!(
-                        "local API: a client of {} sent an unreadable frame ({error}); \
-                         closing its connection",
-                        peer.user
-                    );
-                    connection.close();
-                    return;
-                }
-            };
+    pub fn serve_connection(&self, connection: Box<dyn Connection>, peer: Peer) {
+        let who = format!("a client of {}", peer.user);
+        let answer = |connection: Box<dyn Connection>, client: &str, request: Request| {
             if let Some(request::Body::WatchTasks(watch)) = &request.body {
                 let window_manager = watch.window_manager;
-                return self.watch_tasks(connection, &peer, request.id, window_manager);
+                self.watch_tasks(connection, &peer, request.id, window_manager);
+                return None;
             }
             if let Some(request::Body::StreamInput(_)) = request.body {
-                return self.stream_input(connection, &peer, request.id);
+                self.stream_input(connection, &peer, request.id);
+                return None;
             }
             if let Some(request::Body::WatchStatus(_)) = request.body {
-                return self.watch_status(connection, &peer, request.id);
+                self.watch_status(connection, &peer, request.id);
+                return None;
             }
             if let Some(request::Body::WatchPrintJobs(_)) = request.body {
-                return self.watch_print_jobs(connection, &peer, request.id);
+                self.watch_print_jobs(connection, &peer, request.id);
+                return None;
             }
             if let Some(request::Body::WatchLocation(_)) = request.body {
-                return self.watch_location(connection, &peer, request.id);
+                self.watch_location(connection, &peer, request.id);
+                return None;
             }
             if let Some(request::Body::ServeBluetooth(_)) = request.body {
-                return self.serve_bluetooth(connection, &peer, request.id);
+                self.serve_bluetooth(connection, &peer, request.id);
+                return None;
+            }
+            if let Some(request::Body::ServeSharedFolders(_)) = request.body {
+                self.serve_shared_folders(connection, &peer, request.id);
+                return None;
             }
             if let Some(request::Body::WatchGeocoding(_)) = request.body {
-                return self.watch_geocoding(connection, &peer, request.id);
+                self.watch_geocoding(connection, &peer, request.id);
+                return None;
             }
             if let Some(request::Body::WatchWidgets(_)) = request.body {
-                return self.watch_widgets(connection, &peer, request.id);
+                self.watch_widgets(connection, &peer, request.id);
+                return None;
             }
             if let Some(request::Body::WatchAppAudio(_)) = request.body {
-                return self.watch_app_audio(connection, &peer, request.id);
+                self.watch_app_audio(connection, &peer, request.id);
+                return None;
             }
             if let Some(request::Body::WatchLinks(_)) = request.body {
-                return self.watch_links(connection, &peer, request.id);
+                self.watch_links(connection, &peer, request.id);
+                return None;
             }
             if let Some(request::Body::WatchAccessibility(watch)) = &request.body {
                 let target = AccessibilityTarget::of(watch.task_id, watch.widget_id);
-                return self.watch_accessibility(connection, &peer, request.id, target);
+                self.watch_accessibility(connection, &peer, request.id, target);
+                return None;
             }
-            let response = match self.answer(&peer, &client, request) {
-                Answer::Answered(response) => response,
+            // A picture of an app's window, and the window manager's part of it.
+            let screenshot = match &request.body {
+                Some(request::Body::TakeScreenshot(take)) => {
+                    Some(self.take_screenshot(&peer, take))
+                }
+                Some(request::Body::AnswerCaptureFrame(answer)) => {
+                    Some(self.answer_capture_frame(&peer, answer.clone()))
+                }
+                _ => None,
+            };
+            if let Some(body) = screenshot {
+                let response = Response {
+                    id: request.id,
+                    body: Some(body),
+                };
+                return Some((connection, Some(response)));
+            }
+            match self.answer(&peer, client, request) {
+                Answer::Answered(response) => Some((connection, Some(response))),
                 // A request only the guest knows, which may take the connection for a stream
                 // of its own.
                 Answer::Guests(request) => {
-                    match self.guest.serve_request(self, connection, &peer, request) {
-                        Some((back, response)) => {
-                            connection = back;
-                            response
-                        }
-                        None => return,
-                    }
+                    let served = (self.guest).serve_request(self, connection, &peer, request);
+                    served.map(|(connection, response)| (connection, Some(response)))
                 }
-            };
-            if send(&mut *connection, Body::Response(response)).is_err() {
-                return;
             }
-        }
+        };
+        let (hello, wait) = (&self.hello, self.handshake_timeout);
+        answer_requests(connection, hello, wait, &who, answer);
     }
 
     /// Answers a WatchTasks request with the tasks there are now, then sends every change
@@ -1355,6 +1300,7 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
         // answer finds it.
         if window_manager {
             self.guest.window_manager_watching(&peer.user, true);
+            self.captures.join(&peer.user);
             // The guest that keeps a window manager running hears that it is up, and below
             // that it went away, rather than asking about it on the clock.
             android.window_manager_watching(true);
@@ -1370,6 +1316,7 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
         if !told {
             if window_manager {
                 self.guest.window_manager_watching(&peer.user, false);
+                self.captures.leave(&peer.user);
                 android.window_manager_watching(false);
             }
             return;
@@ -1384,11 +1331,13 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
             bell,
             |out| {
                 pass_on(&events, |event| {
-                    // Only a window manager shows windows to press keys in, or to open for
-                    // an app that was opened.
+                    // Only a window manager shows windows to press keys in, to open for an
+                    // app that was opened, or to read a picture from.
                     if matches!(
                         event,
-                        GuestTaskEvent::WindowKeys(_) | GuestTaskEvent::Launched { .. }
+                        GuestTaskEvent::WindowKeys(_)
+                            | GuestTaskEvent::Launched { .. }
+                            | GuestTaskEvent::CaptureFrame { .. }
                     ) && !window_manager
                     {
                         return true;
@@ -1408,6 +1357,7 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
         // A press that waits for this window manager's answer gets none now.
         if window_manager {
             self.guest.window_manager_watching(&peer.user, false);
+            self.captures.leave(&peer.user);
             android.window_manager_watching(false);
         }
     }
@@ -1712,6 +1662,10 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
                         U::Subsystem::IDENTITY.guest
                     )
                 }),
+                // The channel has no message for one: the guest's windows send key events.
+                InputEvent::Seat(_) => {
+                    Err("a key by its place came to a guest that takes key events".into())
+                }
                 InputEvent::Capture(event) => android.captured(&event).map_err(|why| {
                     format!(
                         "pointer capture input did not reach {}: {why}",
@@ -1899,6 +1853,93 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
         android.bluetooth_server_gone(served.id);
     }
 
+    /// Answers a ServeSharedFolders request, then tells the client which of the user's folders are
+    /// shared, now and each time their settings are saved, and takes what it says became of them,
+    /// until it goes away or another client serves them. The folders go with it.
+    fn serve_shared_folders(&self, mut connection: Box<dyn Connection>, peer: &Peer, id: u64) {
+        let held = match self.guests.guest(&peer.user) {
+            Err(why) => Err(why),
+            Ok(android) => match android.held_folders() {
+                Some(folders) => Ok((android, folders)),
+                None => Err(format!(
+                    "this computer opens the folders shared with this {} itself",
+                    U::Subsystem::IDENTITY.guest
+                )),
+            },
+        };
+        let (android, folders) = match held {
+            Ok(held) => held,
+            Err(why) => {
+                let _ = send(
+                    &mut *connection,
+                    Body::Response(Response {
+                        id,
+                        body: Some(error(ErrorCode::Unavailable, why)),
+                    }),
+                );
+                return;
+            }
+        };
+        let answer = Response {
+            id,
+            body: Some(response::Body::Done(types::Done {})),
+        };
+        if send(&mut *connection, Body::Response(answer)).is_err() {
+            return;
+        }
+        let bell = Bell::new();
+        let holder = folders.hold(&bell);
+        android.held_folders_changed();
+        let mut told = None;
+        carry_stream::<U::Subsystem>(
+            connection,
+            peer,
+            "serves the shared folders",
+            bell,
+            |out| {
+                let Some((save, wanted)) = folders.wanted(holder) else {
+                    return false;
+                };
+                if told == Some(save) {
+                    return true;
+                }
+                told = Some(save);
+                out.send(Body::SharedFoldersWanted(types::SharedFoldersWanted {
+                    folders: wanted,
+                }))
+            },
+            |frame, _| match decode(&frame) {
+                Ok(Envelope {
+                    body: Some(Body::SharedFolderStates(states)),
+                }) => {
+                    if folders.told(holder, states_from_wire(states.folders)) {
+                        android.held_folders_changed();
+                    }
+                    true
+                }
+                Ok(_) => {
+                    eprintln!(
+                        "local API: a client of {} sent something other than the state of its \
+                         folders on a connection that serves them; closing its connection",
+                        peer.user
+                    );
+                    false
+                }
+                Err(error) => {
+                    eprintln!(
+                        "local API: a client of {} sent an unreadable frame on a connection that \
+                         serves the shared folders ({error}); dropping it",
+                        peer.user
+                    );
+                    true
+                }
+            },
+        );
+        if folders.gone(holder) {
+            android.held_folders_changed();
+        }
+    }
+
     /// Answers a WatchStatus request, then tells the client the state of its guest, why it
     /// last stopped and its VM, at once and again each time one of them changes, and that
     /// settings were saved each time they are. Nothing is sent, and nothing wakes, while none
@@ -1938,6 +1979,9 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
         let mut versions_told = self.guest.versions_now(self, peer);
         // The network comes with the settings, and changes with the host's.
         let mut network_told = android.network();
+        // So does what became of the user's shared folders.
+        let folders_now = || android.held_folders().map(|folders| folders.states());
+        let mut folders_told = folders_now();
         carry_stream::<U::Subsystem>(
             connection,
             peer,
@@ -1954,13 +1998,19 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
                 let saved = saves.count();
                 let guest = self.guest.watched_settings(self, &peer.user);
                 let network = android.network();
-                if saved != saves_told || guest != guest_told || network != network_told {
+                let folders = folders_now();
+                if saved != saves_told
+                    || guest != guest_told
+                    || network != network_told
+                    || folders != folders_told
+                {
                     if !out.send(Body::SettingsChanged(types::SettingsChanged {})) {
                         return false;
                     }
                     saves_told = saved;
                     guest_told = guest;
                     network_told = network;
+                    folders_told = folders;
                 }
                 let versions = self.guest.versions_now(self, peer);
                 if versions != versions_told {
@@ -2021,7 +2071,6 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
         }
         let bell = Bell::new();
         watch.ring(&bell);
-        let shared: Mutex<Vec<(u32, u32)>> = Mutex::new(Vec::new());
         carry_stream::<U::Subsystem>(
             connection,
             peer,
@@ -2030,14 +2079,6 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
             |out| {
                 pass_on(&watch, |event| {
                     let job_id = event.job_id();
-                    if let PrintEvent::Document(document) = &event {
-                        if document.pdf.is_shared() {
-                            shared
-                                .lock()
-                                .unwrap_or_else(|e| e.into_inner())
-                                .push((document.job_id, document.layout_id));
-                        }
-                    }
                     let sent = match event {
                         PrintEvent::Job(request) => {
                             out.send(Body::PrintJobOffer(types::PrintJobOffer {
@@ -2075,9 +2116,6 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
             },
             |frame, _| nothing_expected(&frame, peer, "watches print jobs"),
         );
-        for (job_id, layout_id) in shared.into_inner().unwrap_or_else(|e| e.into_inner()) {
-            android.release_print_document(job_id, layout_id);
-        }
     }
 
     /// Answers a WatchGeocoding request, then passes the address lookups of the client's
@@ -2174,22 +2212,6 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
             Ok(()) => response::Body::Done(types::Done {}),
             Err(TaskRequestError::NotRunning(why)) => error(ErrorCode::NotRunning, why),
             Err(TaskRequestError::Failed(why)) => error(ErrorCode::Unavailable, why),
-        }
-    }
-
-    /// Releases a document the client read in the memory the caller's guest shares for print
-    /// documents. Answered with Done, also for a document it no longer holds.
-    fn release_print_job_document(
-        &self,
-        peer: &Peer,
-        release: types::ReleasePrintJobDocument,
-    ) -> response::Body {
-        match self.guests.guest(&peer.user) {
-            Ok(android) => {
-                android.release_print_document(release.job_id, release.layout_id);
-                response::Body::Done(types::Done {})
-            }
-            Err(why) => error(ErrorCode::Unavailable, why),
         }
     }
 
@@ -3325,25 +3347,30 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
                 self.report_touch_gestures(peer, report)
             }
             Some(request::Body::ReportGraphics(report)) => self.report_graphics(peer, report),
-            Some(request::Body::GrowGraphicsMemory(grow)) => {
-                self.grow_graphics_memory(peer, grow.offset, grow.length)
+            Some(request::Body::IsKernelProcess(asked)) => {
+                let folders = self.held_folders(&peer.user);
+                response::Body::KernelProcess(types::KernelProcess {
+                    is_kernel: folders.is_some_and(|it| it.is_kernel(asked.process_id)),
+                })
             }
-            Some(request::Body::ShrinkGraphicsMemory(shrink)) => {
-                if let Some(memory) = self.graphics_memory_of(peer) {
-                    memory.shrink(shrink.offset);
-                }
-                response::Body::Done(types::Done {})
+            // The renderer has every piece from the guest's kernel, on a link of its own: the
+            // service backs none, and has none to drop.
+            Some(request::Body::GrowGraphicsMemory(_) | request::Body::GrowGraphicsTable(_)) => {
+                response::Body::GraphicsMemoryGrowth(types::GraphicsMemoryGrowth {
+                    piece: None,
+                    refused: types::GraphicsMemoryRefusal::NoWindow as i32,
+                    detail: "the guest's kernel lends its graphics memory to the renderer; the \
+                             service has none to give"
+                        .into(),
+                })
             }
+            Some(
+                request::Body::ShrinkGraphicsMemory(_) | request::Body::ShrinkGraphicsTable(_),
+            ) => response::Body::Done(types::Done {}),
             Some(request::Body::ListGraphicsMemory(_)) => self.list_graphics_memory(peer),
-            Some(request::Body::GrowGraphicsTable(grow)) => {
-                self.grow_graphics_table(peer, grow.unit)
-            }
-            Some(request::Body::ShrinkGraphicsTable(shrink)) => {
-                if let Some(memory) = self.graphics_memory_of(peer) {
-                    memory.shrink_table(shrink.unit);
-                }
-                response::Body::Done(types::Done {})
-            }
+            // The memory of a document goes back with the last reference to it, which the
+            // service has no part in.
+            Some(request::Body::ReleasePrintJobDocument(_)) => response::Body::Done(types::Done {}),
             Some(request::Body::ReportDevicePort(report)) => match self.guests.guest(&peer.user) {
                 Err(why) => error(ErrorCode::Unavailable, why),
                 Ok(android) => {
@@ -3372,9 +3399,6 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
             }
             Some(request::Body::ReportPrintJob(report)) => self.report_print_job(peer, report),
             Some(request::Body::LayOutPrintJob(layout)) => self.lay_out_print_job(peer, layout),
-            Some(request::Body::ReleasePrintJobDocument(release)) => {
-                self.release_print_job_document(peer, release)
-            }
             Some(request::Body::ReportGeocode(report)) => self.report_geocode(peer, report),
             Some(request::Body::ListWidgetProviders(list)) => self.widget_providers(peer, list),
             Some(request::Body::GetWidgetPreviews(get)) => self.widget_previews(peer, get),
@@ -3592,7 +3616,8 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
                     &self.facts_now(facts),
                     self.guest.settings_wire(),
                 );
-                wire.network = self.network_now(&peer.user, &settings);
+                wire.network = self.network_now(&peer.user);
+                wire.shared_folder_states = states_to_wire(&self.folder_states(&peer.user));
                 self.guest
                     .settings_into(self, &peer.user, &settings, store.as_ref(), &mut wire);
                 self.touch_gestures_now(&peer.user, &mut wire);
@@ -3621,113 +3646,18 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
             .unwrap_or_default()
     }
 
-    /// The graphics memory window of the caller's running guest, when it has one.
-    fn graphics_memory_of(
-        &self,
-        peer: &Peer,
-    ) -> Option<Arc<dyn dsx_hal::graphics_memory::GraphicsMemoryHost>> {
-        self.guests
-            .guest(&peer.user)
-            .ok()
-            .and_then(|android| android.graphics_memory())
-    }
-
-    /// Backs a piece of the caller's graphics memory window for its renderer, which hands it
-    /// to a guest process as a grant; or says why not, and the renderer copies instead.
-    fn grow_graphics_memory(&self, peer: &Peer, offset: u64, length: u64) -> response::Body {
-        let grown = match self.graphics_memory_of(peer) {
-            Some(memory) => memory.grow(offset, length),
-            None => Err(dsx_hal::graphics_memory::PieceRefusal::NoWindow),
-        };
-        self.graphics_growth(peer, grown)
-    }
-
-    /// Backs the next unit of the caller's grants table for its renderer, which found every
-    /// entry in use; or says why not, and the renderer copies instead.
-    fn grow_graphics_table(&self, peer: &Peer, unit: u64) -> response::Body {
-        let grown = match self.graphics_memory_of(peer) {
-            Some(memory) => memory.grow_table(unit),
-            None => Err(dsx_hal::graphics_memory::PieceRefusal::NoWindow),
-        };
-        self.graphics_growth(peer, grown)
-    }
-
-    /// The answer to a request to back graphics memory.
-    fn graphics_growth(
-        &self,
-        peer: &Peer,
-        grown: Result<dsx_hal::graphics_memory::Piece, dsx_hal::graphics_memory::PieceRefusal>,
-    ) -> response::Body {
-        use dsx_hal::graphics_memory::PieceRefusal;
-        use types::GraphicsMemoryRefusal as Refusal;
-        // Without a window, the detail says what refused it this boot, when something did.
-        let unavailable = match &grown {
-            Err(PieceRefusal::NoWindow) => self.graphics_memory_unavailable_of(peer),
-            _ => None,
-        };
-        let growth = match grown {
-            Ok(piece) => types::GraphicsMemoryGrowth {
-                piece: Some(graphics_piece_to_wire(&piece)),
-                refused: Refusal::Unspecified as i32,
-                detail: String::new(),
-            },
-            Err(why) => types::GraphicsMemoryGrowth {
-                piece: None,
-                refused: match why {
-                    PieceRefusal::Outside | PieceRefusal::Overlaps => Refusal::Outside,
-                    PieceRefusal::CapReached => Refusal::CapReached,
-                    PieceRefusal::CommitRefused(_) => Refusal::CommitRefused,
-                    PieceRefusal::NoWindow => Refusal::NoWindow,
-                    PieceRefusal::Failed(_) => Refusal::Failed,
-                } as i32,
-                detail: match unavailable {
-                    Some(reason) => format!("{}: {reason}", why.text()),
-                    None => why.text(),
-                },
-            },
-        };
-        response::Body::GraphicsMemoryGrowth(growth)
-    }
-
-    /// The caller's graphics memory window and the pieces backed in it now. Without a window,
-    /// the cap the settings set still goes to the renderer when the memory goes through fixed
-    /// regions: it hands them out without asking the service, so the cap is its to keep to.
+    /// The cap the settings put on the graphics memory of the caller's guest, which its renderer
+    /// keeps to; 0 for none.
     fn list_graphics_memory(&self, peer: &Peer) -> response::Body {
-        let Some(memory) = self.graphics_memory_of(peer) else {
-            let fixed = self
-                .guests
-                .guest(&peer.user)
-                .ok()
-                .and_then(|android| android.fixed_graphics_memory());
-            return response::Body::GraphicsMemoryPieces(types::GraphicsMemoryPieces {
-                cap: fixed.and_then(|window| window.cap_bytes).unwrap_or(0),
-                unavailable: self
-                    .graphics_memory_unavailable_of(peer)
-                    .unwrap_or_default(),
-                ..types::GraphicsMemoryPieces::default()
-            });
-        };
-        let window = memory.window();
-        response::Body::GraphicsMemoryPieces(types::GraphicsMemoryPieces {
-            window: window.window_bytes,
-            cap: window.cap_bytes.unwrap_or(0),
-            pieces: memory.pieces().iter().map(graphics_piece_to_wire).collect(),
-            unavailable: String::new(),
-            table_units: memory
-                .table_pieces()
-                .iter()
-                .map(graphics_piece_to_wire)
-                .collect(),
-        })
-    }
-
-    /// Why the caller's running guest has no graphics memory window, when something refused
-    /// it this boot.
-    fn graphics_memory_unavailable_of(&self, peer: &Peer) -> Option<String> {
-        self.guests
+        let window = self
+            .guests
             .guest(&peer.user)
             .ok()
-            .and_then(|android| android.graphics_memory_unavailable())
+            .and_then(|android| android.graphics_window());
+        response::Body::GraphicsMemoryPieces(types::GraphicsMemoryPieces {
+            cap: window.and_then(|window| window.cap_bytes).unwrap_or(0),
+            ..types::GraphicsMemoryPieces::default()
+        })
     }
 
     /// Keeps what the caller's window manager says its graphics renderer runs on: for the
@@ -3819,27 +3749,21 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
         response::Body::Done(types::Done {})
     }
 
-    /// The caller's network as the platform reports it, or "off" when it cannot say (no
-    /// the guest is running, so there is no network yet), with who answers its DNS queries.
-    fn network_now(&self, user: &str, settings: &Settings) -> Option<types::NetworkStatus> {
-        let own = self.guests.guest(user).ok().and_then(|it| it.network());
-        let mut status = match own {
-            Some(status) => status,
-            None => self.network.as_ref()?(user, settings).unwrap_or_else(NetworkStatus::off),
-        };
-        if status.mode != NetworkStatus::OFF && status.dns_resolver.is_empty() {
-            let answered = self
-                .guests
-                .guest(user)
-                .ok()
-                .and_then(|android| android.dns_answered_by_host());
-            status.dns_resolver = match answered {
-                Some(true) => NetworkStatus::DNS_HOST.into(),
-                Some(false) => NetworkStatus::DNS_NETWORK.into(),
-                None => String::new(),
-            };
-        }
-        Some(status.to_wire())
+    /// The folders a program of `user`'s holds for their guest, if one is to.
+    fn held_folders(&self, user: &str) -> Option<Arc<HeldFolders>> {
+        self.guests.guest(user).ok()?.held_folders()
+    }
+
+    /// What became of each folder `user` shares, where a program of theirs holds them.
+    fn folder_states(&self, user: &str) -> FolderStates {
+        let held = self.held_folders(user);
+        held.map(|folders| folders.states()).unwrap_or_default()
+    }
+
+    /// The caller's network, as their guest reports it.
+    fn network_now(&self, user: &str) -> Option<types::NetworkStatus> {
+        let network = self.guests.guest(user).ok()?.network()?;
+        Some(network.to_wire())
     }
 
     fn set_settings(&self, peer: &Peer, set: types::SetSettings) -> response::Body {
@@ -4062,7 +3986,8 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
                     &self.facts_now(facts),
                     self.guest.settings_wire(),
                 );
-                wire.network = self.network_now(&peer.user, &settings);
+                wire.network = self.network_now(&peer.user);
+                wire.shared_folder_states = states_to_wire(&self.folder_states(&peer.user));
                 self.guest
                     .settings_into(self, &peer.user, &settings, store.as_ref(), &mut wire);
                 self.touch_gestures_now(&peer.user, &mut wire);
@@ -4112,16 +4037,6 @@ fn status_now<U: ?Sized + UserGuest>(android: &U) -> crate::status::StatusNow<U:
         update_notice: android.update_notice(),
         problem: android.problem(),
         program_update: android.program_update(),
-    }
-}
-
-pub fn graphics_piece_to_wire(
-    piece: &dsx_hal::graphics_memory::Piece,
-) -> types::GraphicsMemoryPiece {
-    types::GraphicsMemoryPiece {
-        offset: piece.offset,
-        length: piece.length,
-        section_name: piece.name.clone(),
     }
 }
 

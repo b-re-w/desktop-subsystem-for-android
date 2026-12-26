@@ -10,8 +10,8 @@
 //! no program of the host.
 //!
 //! A socket for datagrams handed in so is heard on too, and does give the program inside something:
-//! what it sends to a program of the host is taken. So a guest's server of datagrams is not reached
-//! at the host's localhost.
+//! what it sends to a program of the host is taken. So the one that a guest's server has at the
+//! host's localhost stays outside, with whoever carries what comes to it and what is answered.
 //!
 //! What the program inside makes itself stays as it was. It keeps the port on every address, for
 //! other computers, and the host's firewall is asked nothing about the program outside, which
@@ -19,9 +19,10 @@
 #![cfg(windows)]
 
 use dsx_kernel::apart::{Done, Make};
+use dsx_kernel::datagrams::{Wanted, AGAIN};
 use dsx_kernel::links::{Links, BYTES, SPACE};
 use dsx_kernel::listens::{AtLocalhost, Told};
-use dsx_kernel::localhost::{Every, Localhost, Rules};
+use dsx_kernel::localhost::{Every, Head, Localhost, Rules, Way};
 use dsx_process::contain::{Contained, Container};
 use dsx_process::localhost::{opens, Listeners};
 use std::fs::File;
@@ -29,15 +30,16 @@ use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::os::windows::io::{AsRawSocket, FromRawHandle, FromRawSocket};
 use std::ptr::{null, null_mut};
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::mpsc::{channel, Receiver};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::HANDLE;
 use windows_sys::Win32::Networking::WinSock::{
     bind, connect, listen, sendto, setsockopt, shutdown, AcceptEx, WSADuplicateSocketW, WSAIoctl,
     WSASocketW, AF_INET, AF_INET6, FROM_PROTOCOL_INFO, IN6_ADDR, IN6_ADDR_0, INVALID_SOCKET,
-    IN_ADDR, IN_ADDR_0, IPPROTO_IPV6, IPPROTO_TCP, IPV6_V6ONLY, LPFN_DISCONNECTEX, SD_BOTH,
-    SD_SEND, SIO_GET_EXTENSION_FUNCTION_POINTER, SOCKADDR, SOCKADDR_IN, SOCKADDR_IN6,
-    SOCKADDR_STORAGE, SOCKET, SOCK_STREAM, SOL_SOCKET, SO_UPDATE_ACCEPT_CONTEXT, TF_REUSE_SOCKET,
+    IN_ADDR, IN_ADDR_0, IPPROTO_IPV6, IPV6_V6ONLY, LPFN_DISCONNECTEX, SD_BOTH, SD_SEND,
+    SIO_GET_EXTENSION_FUNCTION_POINTER, SOCKADDR, SOCKADDR_IN, SOCKADDR_IN6, SOCKADDR_STORAGE,
+    SOCKET, SOCK_DGRAM, SOCK_STREAM, SOL_SOCKET, SO_UPDATE_ACCEPT_CONTEXT, TF_REUSE_SOCKET,
     WSAID_DISCONNECTEX, WSAPROTOCOL_INFOW, WSA_FLAG_OVERLAPPED,
 };
 use windows_sys::Win32::System::Pipes::CreatePipe;
@@ -45,12 +47,15 @@ use windows_sys::Win32::System::IO::{GetOverlappedResult, OVERLAPPED};
 
 const STREAMS: &str = "x_fr7_a_listener_handed_into_the_container_is_reached_over_loopback";
 const DATAGRAMS: &str = "x_fr7_a_datagram_socket_handed_into_the_container_reaches_the_host";
+const DATAGRAM_SERVERS: &str =
+    "x_fr7_the_guests_servers_for_datagrams_are_reached_at_the_hosts_localhost";
 const SERVERS: &str = "x_fr7_the_guests_servers_are_reached_at_the_hosts_localhost";
 /// Set for the runs inside the container, to the port of a program of the host's. Each test has
 /// its own, as both may run at once.
 const STREAMS_INSIDE: &str = "DSX_TEST_HANDED_STREAMS";
 const DATAGRAMS_INSIDE: &str = "DSX_TEST_HANDED_DATAGRAMS";
 const SERVERS_INSIDE: &str = "DSX_TEST_HANDED_SERVERS";
+const DATAGRAM_SERVERS_INSIDE: &str = "DSX_TEST_HANDED_DATAGRAM_SERVERS";
 /// What the run inside writes before the ports it has.
 const PORTS: &str = "dsx-test-ports";
 /// What goes each way.
@@ -497,7 +502,337 @@ fn servers_inside(host_port: u16) {
     wait_to_go();
 }
 
-/// Why no server of datagrams is reached at the host's localhost: a socket that was made outside is
+/// How often a datagram goes there and back while that is measured, after so many that are not counted.
+const TRIPS: u32 = 5000;
+const FIRST_TRIPS: u32 = 200;
+
+/// The guest's network with every port at localhost, as the kernel's process has it.
+struct Kernel {
+    links: Links,
+    raised: Receiver<()>,
+    told: Receiver<Vec<dsx_kernel::listens::Listening>>,
+}
+
+impl Kernel {
+    fn new() -> Self {
+        let (raise, raised) = channel();
+        let raise = Mutex::new(raise);
+        let (tell, told) = channel();
+        let tell = Mutex::new(tell);
+        let links = Links::new(&[], move || {
+            let _ = raise.lock().unwrap().send(());
+        })
+        .with_listening(Told::new(move |all| {
+            let _ = tell.lock().unwrap().send(all);
+        }))
+        .with_localhost(Some(Localhost::new(Rules::new(Arc::new(Every)), opens())));
+        Self {
+            links,
+            raised,
+            told,
+        }
+    }
+
+    /// A server for datagrams at `to`, as the kernel has it for a program that chose the port, and where
+    /// the host's programs reach it.
+    fn serves(&self, to: SocketAddr) -> (u64, AtLocalhost) {
+        let wanted = Wanted {
+            exact: true,
+            serves: true,
+            ..Wanted::default()
+        };
+        let make = || {
+            let made = |ipv6| Ok(datagrams(ipv6));
+            Some(Make {
+                now: Box::new(made),
+                later: Arc::new(move |ipv6, done: Done| done(made(ipv6))),
+            })
+        };
+        let opened = self.links.datagrams_ruled(to, wanted, make);
+        let link = opened
+            .expect("a rule says of it")
+            .unwrap_or_else(|error| panic!("{to}: {error}"));
+        self.links.listens_for(link, 0);
+        assert!(self.links.serve(link));
+        let all = self.told.try_iter().last().expect("it was told of");
+        let of_it = all.iter().find(|it| it.port == to.port()).unwrap();
+        (link, of_it.localhost)
+    }
+
+    /// The next datagram that comes to `link`: how long it is and whose.
+    fn hears(&self, link: u64, room: &mut [u8]) -> (usize, SocketAddr) {
+        loop {
+            match self.links.receive(link, room) {
+                Err(AGAIN) => {
+                    (self.raised.recv_timeout(COMES)).expect("nothing came");
+                    while self.links.news(&mut [0; 8]) > 0 {}
+                }
+                came => return came.unwrap(),
+            }
+        }
+    }
+
+    /// Sends so many datagrams back to whoever they are from.
+    fn echoes(&self, link: u64, count: u32) {
+        let mut room = [0; 2000];
+        for _ in 0..count {
+            let (length, whose) = self.hears(link, &mut room);
+            self.links.send(link, Some(whose), &room[..length]).unwrap();
+        }
+    }
+}
+
+/// Has as many datagrams go to `to` and back, one after another, and says how long one takes.
+fn trip(to: SocketAddr) -> Duration {
+    let asks = UdpSocket::bind((to.ip(), 0)).unwrap();
+    asks.connect(to).unwrap();
+    asks.set_read_timeout(Some(COMES)).unwrap();
+    let mut bytes = [7; 1200];
+    let mut begin = Instant::now();
+    for turn in 0..FIRST_TRIPS + TRIPS {
+        if turn == FIRST_TRIPS {
+            begin = Instant::now();
+        }
+        asks.send(&bytes).unwrap();
+        assert_eq!(asks.recv(&mut bytes).unwrap(), 1200, "{to}, turn {turn}");
+    }
+    begin.elapsed() / TRIPS
+}
+
+/// The way of the product for datagrams: the process that started the container has the socket at localhost,
+/// and carries what comes to the kernel's side inside and what that answers.
+#[test]
+fn x_fr7_the_guests_servers_for_datagrams_are_reached_at_the_hosts_localhost() {
+    if let Ok(port) = std::env::var(DATAGRAM_SERVERS_INSIDE) {
+        return datagram_servers_inside(port.parse().unwrap());
+    }
+    let host = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    host.set_nonblocking(true).unwrap();
+    let host_port = host.local_addr().unwrap().port();
+    let mut inside = Inside::start(
+        "datagram-servers",
+        DATAGRAM_SERVERS,
+        DATAGRAM_SERVERS_INSIDE,
+        host_port,
+    );
+    let listeners = Listeners::start(&inside.container).unwrap();
+    // A program of the host that has a port at every address.
+    let everywhere = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).unwrap();
+    let port = everywhere.local_addr().unwrap().port();
+    inside.to.write_all(&port.to_le_bytes()).unwrap();
+    let asker = |to: SocketAddr| {
+        let asks = UdpSocket::bind((to.ip(), 0)).unwrap();
+        asks.set_read_timeout(Some(COMES)).unwrap();
+        asks
+    };
+    let answers = |asks: &UdpSocket, to: SocketAddr| {
+        let mut answer = [0; 64];
+        let (length, from) = (asks.recv_from(&mut answer))
+            .unwrap_or_else(|why| panic!("{to} in the container did not answer: {why}"));
+        assert_eq!((&answer[..length], from), (ANSWERED, to));
+    };
+
+    // Every address of IPv4, every one of both kinds, and localhost alone of each kind.
+    let [v4, both, v4_alone, v6_alone, raw] = inside.ports()[..] else {
+        panic!("the run inside has five ports");
+    };
+    // What the run inside says to the process outside itself gets to nobody that did not ask.
+    let raw = at(Ipv4Addr::LOCALHOST, raw);
+    let asks = asker(raw);
+    asks.send_to(ASKED, raw).unwrap();
+    answers(&asks, raw);
+    inside.next();
+
+    let places = [
+        at(Ipv4Addr::LOCALHOST, v4),
+        at(Ipv4Addr::LOCALHOST, both),
+        at(Ipv6Addr::LOCALHOST, both),
+        at(Ipv4Addr::LOCALHOST, v4_alone),
+        at(Ipv6Addr::LOCALHOST, v6_alone),
+    ];
+    for to in places {
+        // Two programs at once, each of which has its own answer.
+        let both = [asker(to), asker(to)];
+        for asks in &both {
+            asks.send_to(ASKED, to).unwrap();
+        }
+        for asks in &both {
+            answers(asks, to);
+        }
+        // The longest there is over these addresses, and the shortest.
+        let asks = &both[0];
+        let longest = vec![3; if to.is_ipv4() { 65507 } else { 65527 }];
+        for bytes in [&longest[..], &[]] {
+            asks.send_to(bytes, to).unwrap();
+            let mut back = vec![0; 65536];
+            let (length, _) = asks.recv_from(&mut back).unwrap();
+            assert!(back[..length] == *bytes, "{to}: {} bytes", bytes.len());
+        }
+        inside.next();
+    }
+
+    // How long the way there and back is, and how long it is where the kernel's process has the socket
+    // itself, as it has where it is in no container.
+    let relayed = trip(places[0]);
+    inside.next();
+    let kernel = Kernel::new();
+    let own = {
+        let port = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        port.local_addr().unwrap()
+    };
+    let (link, localhost) = kernel.serves(own);
+    assert_eq!(localhost, AtLocalhost::At(own.port()));
+    let straight = std::thread::scope(|both| {
+        let asks = both.spawn(|| trip(own));
+        kernel.echoes(link, FIRST_TRIPS + TRIPS);
+        asks.join().unwrap()
+    });
+    kernel.links.close(link);
+    // Past what the test harness keeps of a test that is well.
+    let _ = writeln!(
+        std::io::stderr(),
+        "measured: a datagram of 1200 bytes to the kernel's process and back: {relayed:?} with the relay, \
+         {straight:?} without"
+    );
+
+    // The run inside closed its places: the ports are free as soon as it has.
+    inside.go();
+    inside.next();
+    let left: Vec<_> = (places.into_iter())
+        .filter_map(|to| Some((to, UdpSocket::bind(to).err()?)))
+        .collect();
+    assert!(left.is_empty(), "not free: {left:?}");
+    // It is ended with a place open, as when the kernel's process is.
+    inside.go();
+    let [left] = inside.ports()[..] else {
+        panic!("the run inside has one more port");
+    };
+    let left = at(Ipv4Addr::LOCALHOST, left);
+    let taken = UdpSocket::bind(left).unwrap_err();
+    assert_eq!(taken.kind(), ErrorKind::AddrInUse);
+    inside.run.end().unwrap();
+    inside.run.wait().unwrap();
+    // The process outside hears of it from the pipe, and tells nobody.
+    let end = Instant::now() + COMES;
+    while let Err(why) = UdpSocket::bind(left) {
+        assert!(Instant::now() < end, "{left} is not free: {why}");
+        std::thread::yield_now();
+    }
+    drop(listeners);
+    for host in [&host, &everywhere] {
+        host.set_nonblocking(true).unwrap();
+        let nobody = host.recv_from(&mut [0; 64]).unwrap_err();
+        assert_eq!(
+            nobody.kind(),
+            ErrorKind::WouldBlock,
+            "the host's program was reached from inside"
+        );
+    }
+}
+
+/// Has the kernel's side of servers for datagrams, and answers whoever asks them.
+fn datagram_servers_inside(host_port: u16) {
+    let mut port = [0; 2];
+    std::io::stdin().read_exact(&mut port).unwrap();
+    let everywhere_port = u16::from_le_bytes(port);
+    // What is left as this process ends is never closed.
+    let kernel = Box::leak(Box::new(Kernel::new()));
+    // Ports that nobody has: the guest's kernel chooses them before the host hears of them.
+    let ports = [(); 5].map(|()| {
+        let free = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).unwrap();
+        free.local_addr().unwrap().port()
+    });
+    let host = [host_port, everywhere_port].map(|port| at(Ipv4Addr::LOCALHOST, port));
+
+    // The way to the process outside, as whoever has taken over this process would use it.
+    let way = opens()
+        .open_datagrams(at(Ipv4Addr::LOCALHOST, ports[4]), true, false)
+        .unwrap();
+    let Way::Relay(pipe) = way else {
+        panic!("it was given a socket");
+    };
+    // SAFETY: just opened, and nothing else has it.
+    let mut pipe = unsafe { File::from_raw_handle(pipe as _) };
+    let says = |peer: SocketAddr, bytes: &[u8]| {
+        let length = bytes.len() as u16;
+        [&Head { length, peer }.bytes(), bytes].concat()
+    };
+    for host in host {
+        pipe.write_all(&says(host, ANSWERED)).unwrap();
+    }
+    say(&ports);
+    let mut head = [0; Head::LENGTH];
+    pipe.read_exact(&mut head).unwrap();
+    let head = Head::of(&head);
+    let mut asked = [0; ASKED.len()];
+    assert_eq!(usize::from(head.length), asked.len());
+    pipe.read_exact(&mut asked).unwrap();
+    assert_eq!(asked, ASKED);
+    // Several at once, in pieces.
+    let all = [says(host[0], ANSWERED), says(head.peer, ANSWERED)].concat();
+    let (one, other) = all.split_at(all.len() / 2 + 5);
+    pipe.write_all(one).unwrap();
+    pipe.write_all(other).unwrap();
+    drop(pipe);
+
+    // A port that a program of the host has, at localhost or at every address, is that program's.
+    for port in [host_port, everywhere_port] {
+        let (link, localhost) = kernel.serves(at(Ipv4Addr::LOCALHOST, port));
+        assert_eq!(localhost, AtLocalhost::Taken(port));
+        kernel.links.close(link);
+    }
+    let [v4, both, v4_alone, v6_alone, _] = ports;
+    let places = [
+        at(Ipv4Addr::UNSPECIFIED, v4),
+        at(Ipv6Addr::UNSPECIFIED, both),
+        at(Ipv4Addr::LOCALHOST, v4_alone),
+        at(Ipv6Addr::LOCALHOST, v6_alone),
+    ]
+    .map(|to| {
+        let (link, localhost) = kernel.serves(to);
+        assert_eq!(localhost, AtLocalhost::At(to.port()), "{to}");
+        link
+    });
+    // The answer to what the test outside had asked before is there too. It asks these from now on: what
+    // is sent to a port before anybody has it is lost.
+    say(&[]);
+    let [v4, both, v4_alone, v6_alone] = places;
+    for link in [v4, both, both, v4_alone, v6_alone] {
+        let mut room = vec![0; 65536];
+        for _ in 0..2 {
+            let (length, whose) = kernel.hears(link, &mut room);
+            assert_eq!(&room[..length], ASKED);
+            assert!(whose.ip().to_canonical().is_loopback(), "{whose}");
+            // Nor does the server get to a program of the host's that asked it nothing.
+            for host in host {
+                let _ = kernel.links.send(link, Some(host), ANSWERED);
+            }
+            kernel.links.send(link, Some(whose), ANSWERED).unwrap();
+        }
+        for _ in 0..2 {
+            let (length, whose) = kernel.hears(link, &mut room);
+            // The host may take a moment for the longest.
+            while kernel.links.send(link, Some(whose), &room[..length]) == Err(AGAIN) {
+                kernel.raised.recv_timeout(COMES).unwrap();
+            }
+        }
+        say(&[]);
+    }
+    kernel.echoes(v4, FIRST_TRIPS + TRIPS);
+    say(&[]);
+    wait_to_go();
+    for link in places {
+        kernel.links.close(link);
+    }
+    say(&[]);
+    wait_to_go();
+    let (_, localhost) = kernel.serves(at(Ipv4Addr::LOCALHOST, ports[2]));
+    assert_eq!(localhost, AtLocalhost::At(ports[2]));
+    say(&ports[2..3]);
+    wait_to_go();
+}
+
+/// Why the kernel's process is given no socket for datagrams at the host's localhost: a socket that was made outside is
 /// heard on inside, and Windows also takes what is sent over it to a program of the host, though it
 /// was shut for sending before it was handed in. The container is there to keep the guest from the
 /// host's programs, so it is given no such socket.
@@ -594,8 +929,8 @@ fn datagrams_inside(host_port: u16) {
             };
             assert_eq!(
                 sent, count,
-                "Windows keeps such a socket from the host's programs now: a guest's servers of \
-                 datagrams may be reached at localhost by it"
+                "Windows keeps such a socket from the host's programs now: it may have those of the \
+                 guest's servers itself"
             );
         }
         drop((hears, own));
@@ -729,18 +1064,18 @@ fn connects(socket: SOCKET, to: SocketAddr) -> bool {
 
 /// A new socket for connections of this process's.
 fn stream(ipv6: bool) -> SOCKET {
+    socket(ipv6, SOCK_STREAM)
+}
+
+/// A new socket for datagrams of this process's.
+fn datagrams(ipv6: bool) -> SOCKET {
+    socket(ipv6, SOCK_DGRAM)
+}
+
+fn socket(ipv6: bool, kind: i32) -> SOCKET {
     let family = if ipv6 { AF_INET6 } else { AF_INET };
     // SAFETY: the call takes values only.
-    let socket = unsafe {
-        WSASocketW(
-            family.into(),
-            SOCK_STREAM,
-            IPPROTO_TCP,
-            null(),
-            0,
-            WSA_FLAG_OVERLAPPED,
-        )
-    };
+    let socket = unsafe { WSASocketW(family.into(), kind, 0, null(), 0, WSA_FLAG_OVERLAPPED) };
     assert_ne!(
         socket,
         INVALID_SOCKET,

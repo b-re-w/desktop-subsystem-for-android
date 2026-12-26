@@ -1531,7 +1531,7 @@ pub fn shows_ports(network: Option<&Network>) -> bool {
     has_network_details(network) || network.is_some_and(|n| !n.ports.is_empty())
 }
 
-/// The app and the port, such as "Notes, port 8080". Apps that share an Android user are all
+/// The app and the port, such as "Notes, port 8080 (TCP)". Apps that share an Android user are all
 /// named, as the port is open for all of them.
 pub fn port_title(port: &Port) -> String {
     let unknown = tr("Unknown Android program");
@@ -1539,7 +1539,9 @@ pub fn port_title(port: &Port) -> String {
         "" => &unknown,
         name => name,
     };
-    trf("{0}, port {1}", &[name, &port.port.to_string()])
+    let protocol = if port.udp { "UDP" } else { "TCP" };
+    let number = format!("{} ({protocol})", port.port);
+    trf("{0}, port {1}", &[name, &number])
 }
 
 /// Where the port is reached, or why it is not, and whether the switch is for several apps.

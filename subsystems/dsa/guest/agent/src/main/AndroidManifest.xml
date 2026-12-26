@@ -66,6 +66,18 @@
     -->
     <uses-permission android:name="android.permission.ACCESS_KEYGUARD_SECURE_STORAGE" />
     <!--
+      Android tells only its holders that it has finished booting, when the agent asks the host
+      again for a lock credential it has not got yet. A normal permission, granted at install.
+    -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!--
+      The guest fingerprint sensor's one finger is the host's owner check: the agent reads which
+      sensor there is and whether it has the finger, and enrols it. Permissions of the platform's
+      signature.
+    -->
+    <uses-permission android:name="android.permission.USE_BIOMETRIC_INTERNAL" />
+    <uses-permission android:name="android.permission.MANAGE_FINGERPRINT" />
+    <!--
       Drawing the apps' text toasts, which the notification manager sends to the status bar:
       the toast's accessibility event names the app that showed it, not the agent that drew
       it, so a screen reader hears it in that app's window. The accessibility manager lets

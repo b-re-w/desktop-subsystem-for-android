@@ -146,8 +146,8 @@ fn image_entry(base: &str, dir: &str) -> Result<String, String> {
 }
 
 /// Records in the image folder `dir`'s `image.json` what the host checks the disks it makes
-/// from `system.vhdx` against: under `direct_mapped.system_disk` the uncompressed copy the
-/// direct-mapped mode maps (made here exactly as the host makes it, with the partitions
+/// from `system.vhdx` against: under `direct_mapped.system_disk` the uncompressed copy a
+/// start maps (made here exactly as the host makes it, with the partitions
 /// `direct_mapped.verified_partitions` names left as they are), and under `system_disk_raw`
 /// the disk as it is, which hosts that attach raw disks copy out of the VHDX. The release list
 /// signs `image.json` by its hash, so both are signed with it, and the download is unchanged.
@@ -163,7 +163,9 @@ fn direct_mapped(dir: &str) -> Result<String, String> {
     let entry = manifest
         .get_mut("direct_mapped")
         .and_then(|e| e.as_object_mut())
-        .ok_or("image.json has no direct_mapped entry, so the image has no table for the mode")?;
+        .ok_or(
+            "image.json has no direct_mapped entry, so the image has no mount table for the copy",
+        )?;
     let keep: Vec<String> = entry
         .get("verified_partitions")
         .and_then(|v| v.as_array())
@@ -348,7 +350,8 @@ fn run(args: &[String]) -> Result<String, String> {
         [command, public, list] if command == "verify-program" => {
             let (bytes, signature) = read_signed(list)?;
             let key = manifest::parse_key(public).map_err(|e| e.to_string())?;
-            let list = program::verify(&bytes, &signature, &[key]).map_err(|e| e.to_string())?;
+            let list = program::verify(&bytes, &signature, &[key])
+                .map_err(|e| e.text(program::PRODUCT))?;
             Ok(format!(
                 "signed and valid: DSA {}, setup {} ({} bytes)",
                 list.version, list.setup.url, list.setup.size

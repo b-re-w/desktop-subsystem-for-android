@@ -1,0 +1,29 @@
+Give a program no descriptor table of its own
+Its processor's is the host's, and 64 bit code needs none.
+
+diff --git a/osfmk/i386/user_ldt.c b/osfmk/i386/user_ldt.c
+index 879051b484aa..248cf1a417da 100644
+--- a/osfmk/i386/user_ldt.c
++++ b/osfmk/i386/user_ldt.c
+@@ -108,6 +108,10 @@ i386_set_ldt_impl(
+ 	unsigned int    ldt_count;
+ 	kern_return_t err;
+ 
++#if CONFIG_HOSTED
++	/* The host gives a program none, and 64 bit code needs none. */
++	return ENOTSUP;
++#endif
+ 	if (start_sel != LDT_AUTO_ALLOC
+ 	    && (start_sel != 0 || num_sels != 0)
+ 	    && (start_sel < min_selector || start_sel >= LDTSZ || num_sels > LDTSZ)) {
+@@ -312,6 +316,10 @@ i386_get_ldt_impl(
+ 	unsigned int    ldt_count;
+ 	kern_return_t   err;
+ 
++#if CONFIG_HOSTED
++	/* The host gives a program none, and 64 bit code needs none. */
++	return ENOTSUP;
++#endif
+ 	if (start_sel >= LDTSZ || num_sels > LDTSZ) {
+ 		return EINVAL;
+ 	}

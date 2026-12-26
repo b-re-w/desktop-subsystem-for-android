@@ -151,9 +151,13 @@ pub fn let_connect(_container: &Container, _places: &[&str]) -> std::io::Result<
     Ok(())
 }
 
-/// The container has the host itself keep the guest from the host's own services.
-pub fn own_addresses() -> Option<dsx_kernel::guard::Ask> {
-    None
+/// The container has the host itself keep the guest's connections and datagrams from the host's own
+/// services. Of a connection Windows says nothing, so this process does, and an echo request it lets
+/// through.
+pub fn keeps() -> Option<dsx_kernel::guard::Keeps> {
+    crate::contain::contained().then_some(dsx_kernel::guard::Keeps::Connections(
+        dsx_kernel::networks::own_addresses,
+    ))
 }
 
 /// The process outside the container makes the listeners at localhost, or this one in none.

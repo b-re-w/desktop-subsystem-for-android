@@ -364,7 +364,9 @@ impl NewFile {
             .map_err(|e| broken("finishing a backup file", e))?;
         drop(file);
         let path = folder.data_path(&self.name, EXTENSION);
+        // Its name is on the disk before the index gives it, and before the file it replaces goes.
         std::fs::rename(&self.part, &path)
+            .and_then(|()| crate::file_write::sync_folder(&folder.dir.join(DATA)))
             .map_err(|e| broken(&format!("{}", path.display()), e))?;
         Ok(FileEntry {
             file: self.name.clone(),

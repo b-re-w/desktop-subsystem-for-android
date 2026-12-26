@@ -1,0 +1,15 @@
+{
+  "format": 1,
+  "apps": [
+    {
+      "package": "com.example.clock",
+      "names": {"": "Clock", "ko": "시계", "pt-BR": "Relógio", "zh-TW": "時鐘"},
+      "languages": ["fr"]
+    },
+    {
+      "package": "com.example.files",
+      "names": {"": "Files"},
+      "languages": []
+    }
+  ]
+}

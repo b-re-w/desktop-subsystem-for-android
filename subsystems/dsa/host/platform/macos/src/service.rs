@@ -35,16 +35,17 @@ use dsa_host_core::root_approval::{ApprovalPrompt, RootApproval};
 use dsa_host_core::session::Session;
 use dsa_host_core::settings::SettingsStore;
 use dsa_host_core::update::current::current_image;
+use dsa_host_core::update::restart::ImageRestart;
 use dsa_host_core::update::service::{
     follow_waiting_image, open_updates_or_disable, run_update_checks, StoreVersions, UpdateCheck,
     Updates, UpdatingAndroid,
 };
 use dsa_host_core::update::store::ImageStore;
+use dsa_host_core::update::web;
 use dsa_host_core::window_manager::{WindowManagerHost, WindowManagerKeeper};
 use dsa_host_unix::socket::UnixLocalListener;
 use dsa_transport::{Listener, Stop};
 
-use crate::fetch::CurlFetch;
 use crate::host_config::{MacHostConfig, UserFolders};
 use crate::host_memory::MacHostMemory;
 
@@ -142,12 +143,14 @@ impl Shared {
 }
 
 /// Gives the user's Android, in `session`, the Mac's administrator, whom `prompt` asks, its power,
-/// its displays and the image updates, and returns it as the local API serves it.
+/// its displays and the image updates, and returns it as the local API serves it. `image_restart`
+/// is the one its boots say their image to.
 fn serve_user(
     session: Arc<Session>,
     shared: &Shared,
     name: &str,
     prompt: Arc<dyn ApprovalPrompt>,
+    image_restart: Arc<ImageRestart>,
 ) -> Arc<dyn UserAndroid> {
     // Android's display grows to the monitors connected as a window opens.
     session.set_monitor_source(Arc::new(crate::display_power::connected_monitors));
@@ -191,7 +194,7 @@ fn serve_user(
                 boot_timeout: updates.boot_timeout,
                 trial_running: Arc::clone(&updates.trial_running),
                 rollback: Default::default(),
-                image_restart: Default::default(),
+                image_restart,
                 check_now: Arc::clone(&updates.check_now),
             });
             // An image downloaded while the user's Android runs is applied by restarting it.
@@ -249,8 +252,8 @@ fn create_android(shared: &Shared, name: &str) -> Result<Arc<dyn UserAndroid>, S
     use dsa_host_core::direct_mapped_disk::{worker::DirectMappedImages, Store};
     use dsa_host_unix::kernel_link::{place, KernelLinkListener};
     use dsa_host_unix::kernel_process::{
-        links, names, KernelBoot, KernelLauncher, KernelSetup, KernelShares, APP_AUDIO,
-        KERNEL_MEMORY, LISTENING_PORTS, SERVICE_DEVICES,
+        links, names, KernelBoot, KernelLauncher, KernelSetup, APP_AUDIO, KERNEL_MEMORY,
+        LISTENING_PORTS, SERVICE_DEVICES,
     };
     let (config, user) = (&shared.config, &shared.user);
     let process = config.kernel_process()?;
@@ -259,16 +262,13 @@ fn create_android(shared: &Shared, name: &str) -> Result<Arc<dyn UserAndroid>, S
     // background after the image was installed or downloaded, and checked.
     let images = {
         let store = shared.updates.as_ref().map(|u| Arc::clone(&u.store));
-        let configured = config.image_dir.clone();
         let log_build = build.clone();
         DirectMappedImages::start(
-            Store::raw(user.kernel_disks()),
-            Box::new(move || {
-                let current = current_image(store.as_deref(), configured.as_deref()).ok()?;
-                let version =
-                    dsa_host_core::direct_mapped_disk::worker::image_version(&current.dir)?;
-                Some((version, current.dir))
-            }),
+            Store::new(user.kernel_disks()),
+            dsa_host_core::direct_mapped_disk::worker::current_image(
+                store,
+                config.image_dir.clone(),
+            ),
             Box::new(lower_this_thread),
             Arc::new(move |line: &str| eprintln!("{log_build}: {line}")),
         )
@@ -276,9 +276,11 @@ fn create_android(shared: &Shared, name: &str) -> Result<Arc<dyn UserAndroid>, S
     if let Some(updates) = &shared.updates {
         images.keep_only_copies(&updates.store);
     }
+    let image_restart = Arc::<ImageRestart>::default();
     let next_boot = dsa_host_core::kernel_boot::HostedBoot {
         id: name.to_string(),
         store: shared.updates.as_ref().map(|u| Arc::clone(&u.store)),
+        image_restart: Arc::clone(&image_restart),
         configured: config.image_dir.clone(),
         rules: config.image_rules(process),
         images,
@@ -329,11 +331,9 @@ fn create_android(shared: &Shared, name: &str) -> Result<Arc<dyn UserAndroid>, S
                 Some(dir.as_path()),
                 &image.addons,
                 &MacFacts,
-                Some(u64::from(memory_mb)),
                 &crate::devices::settings::languages_at_start(),
             )
-            + &dsa_host_core::adb_keys::bootconfig(&adb_key_files())
-            + dsa_host_core::adb_links::BOOTCONFIG;
+            + &dsa_host_core::adb_keys::bootconfig(&adb_key_files());
         Ok(KernelBoot {
             kernel: image.kernel,
             initrd,
@@ -350,7 +350,6 @@ fn create_android(shared: &Shared, name: &str) -> Result<Arc<dyn UserAndroid>, S
         })
     });
     let served = user.kernel_links();
-    let shares = KernelShares::new(Arc::new(user_folders()));
     let launcher = KernelLauncher::new(
         KernelSetup {
             id: name.to_string(),
@@ -369,13 +368,19 @@ fn create_android(shared: &Shared, name: &str) -> Result<Arc<dyn UserAndroid>, S
             ),
             link_folders: vec![served.clone(), user.relay_dir()],
             names: names(&served),
+            // To the kernel the service is the agent, which started it: no other program of the
+            // user's opens this one.
+            log_reader: dsa_host_unix::log_reader::LogReaderPlace {
+                folder: served.clone(),
+                keeper: dsx_kernel::links::Keeper::Service,
+            },
             reads: Vec::new(),
             sockets: Vec::new(),
             as_user: None,
         },
         boot,
     )
-    .with_shares(shares.clone())
+    .with_offers(user.shared_folders())
     .with_data_disk_key(Box::new(|| {
         let keys: Arc<dyn dsa_host_core::host_keys::HostKeyStore> =
             Arc::new(crate::keychain::KeychainKeys);
@@ -407,24 +412,25 @@ fn create_android(shared: &Shared, name: &str) -> Result<Arc<dyn UserAndroid>, S
     let handshake = ControlHandshake::new(build, session_config.connect_timeout);
     let session = Session::new(
         launcher,
-        take(dsa_host_core::vsock_ports::device::CONTROL),
+        take(dsa_host_core::device_names::CONTROL),
         handshake,
         session_config,
     );
-    session.serve_log_port(take(dsa_host_core::vsock_ports::device::LOG), build);
+    session.serve_log_port(take(dsa_host_core::device_names::LOG), build);
+    // The shells of the user's terminal, each on a connection of its own.
+    session.serve_shells(take(dsa_host_core::device_names::SHELL), build);
     session.set_device_name_source(Arc::new(move || identity.device_name()));
     crate::host_services::serve(
         &session,
         &user_folders().home,
-        take(dsa_host_core::vsock_ports::device::KEYMINT),
+        take(dsa_host_core::device_names::KEYMINT),
         build,
         &config.settings_dir(user),
         name,
     );
     // adb's connections come from the guest, as the kernel opens them for developer mode.
-    let links =
-        dsa_host_core::adb_links::AdbLinks::start(take(dsa_host_core::vsock_ports::device::ADB))
-            .map_err(|why| format!("adb's connections cannot be taken: {why}"))?;
+    let links = dsa_host_core::adb_links::AdbLinks::start(take(dsa_host_core::device_names::ADB))
+        .map_err(|why| format!("adb's connections cannot be taken: {why}"))?;
     session.set_adb_connect(Arc::new(move |_| links.take(Duration::from_secs(5))));
     // The user's adb key as it is when adb connects: adb may have made it since Android started.
     session.set_adb_key(Arc::new(|| {
@@ -433,17 +439,16 @@ fn create_android(shared: &Shared, name: &str) -> Result<Arc<dyn UserAndroid>, S
     session.set_adb_server(crate::adb_discovery::adb_server());
     session.set_adb_server_starts(crate::adb_discovery::adb_server_starts());
     session.set_adb_advertise(crate::adb_discovery::advertiser());
-    // The user's folders are the kernel's own, used with the user's rights while they share them:
-    // no file server is in between.
-    session.share_through_the_kernel(
-        dsa_host_core::file_share::LOCATION.to_owned(),
-        Arc::new(move |sharing| shares.follow(sharing)),
-    );
+    // macOS asks the user which program may open their folders, and the window manager is that one:
+    // it opens their files for the kernel, and no file server is in between.
+    let process = kernel.clone();
+    session.share_held_folders(dsa_host_core::file_share::LOCATION.to_owned(), move |id| {
+        process.is(id)
+    });
     // Its apps' connections are this Mac's own, so Android shows them the same one.
     if let Err(why) = session.follow_host_connection(name) {
         eprintln!("{name}: Android cannot show this Mac's connection: {why}");
     }
-    session.names_are_the_processes();
     // The kernel's process plays each app's sound as that app, and hears from here which app
     // each output plays.
     session.serve_app_audio_player(take(APP_AUDIO), build);
@@ -480,7 +485,7 @@ fn create_android(shared: &Shared, name: &str) -> Result<Arc<dyn UserAndroid>, S
         eprintln!("{user_name}: guest log: cannot read Android's boot for its problems: {error}");
     }
     let prompt = administrator_prompt(user);
-    Ok(serve_user(session, shared, name, prompt))
+    Ok(serve_user(session, shared, name, prompt, image_restart))
 }
 /// The user's own folders, shared with their Android. The agent runs as the user, so the
 /// file system checks each access against the user's own rights.
@@ -565,6 +570,11 @@ fn remove_vm_leftovers(user: &UserFolders) -> Vec<String> {
     dsa_host_core::vm_leftovers::remove(user.vm_leftovers())
 }
 
+/// Where the Terminal app's profiles go, in the user's own DSA folder.
+pub fn terminal_profiles_folder(home: &std::path::Path) -> std::path::PathBuf {
+    home.join("Library/Application Support/DSA/Terminal Profiles")
+}
+
 /// Serves the local API for the user whose home is `home` until `stop` is set, then stops
 /// their Android.
 pub fn serve(
@@ -636,6 +646,36 @@ pub fn serve(
         Ok(updates) => (updates, None),
         Err(disabled) => (None, Some(disabled)),
     };
+    // The Terminal app's profiles, one for each Android version this computer offers, as
+    // `.terminal` files in the user's DSA folder: written now and again when the image store
+    // records other versions. The menu bar item opens them.
+    {
+        let write = {
+            let (folder, build) = (terminal_profiles_folder(home), build.to_string());
+            move |majors: &[u32]| {
+                let written = std::env::current_exe()
+                    .map_err(|e| e.to_string())
+                    .and_then(|exe| {
+                        let dsa = exe.with_file_name("dsa").display().to_string();
+                        dsa_host_core::terminal::host::write_in(
+                            &folder,
+                            &dsa_host_core::terminal::android_profiles(&dsa, "", "~", majors),
+                        )
+                    });
+                if let Err(why) = written {
+                    eprintln!("{build}: terminal profiles: could not write them ({why})");
+                }
+            }
+        };
+        match &updates {
+            Some(updates) => {
+                if let Err(why) = updates.store.follow_versions(write) {
+                    eprintln!("{build}: terminal profiles: the versions could not be read ({why})");
+                }
+            }
+            None => write(&[]),
+        }
+    }
     // Images an older build blamed for this computer's fault are tried again: a start that
     // fails for the computer's sake now is not blamed on them.
     if let Some(line) = updates.as_ref().and_then(|updates| {
@@ -653,7 +693,7 @@ pub fn serve(
         let stop = stop_signal.clone();
         if let Err(why) = thread::Builder::new()
             .name("dsa-updates".into())
-            .spawn(move || run_update_checks(check, &CurlFetch, &stop))
+            .spawn(move || run_update_checks(check, &web(crate::VERSION), &stop))
         {
             eprintln!("{build}: starting the update check failed: {why}");
         }
@@ -732,6 +772,9 @@ pub fn serve(
     let identity_shared = Arc::clone(&shared);
     let mut service = dsa_host_core::android_api::service(androids.clone(), build)
         .with_data_reset(Arc::new(reset))
+        // `dsa logcat` reads logd through Android's kernel where it is a program of this host:
+        // the service connects, and passes the connection on.
+        .with_log_readers(Arc::new(dsa_host_unix::log_reader::pass_log_reader))
         .with_settings(Arc::clone(&settings), facts)
         .with_organization_policy(Arc::clone(&org_policy))
         .with_host_memory(Arc::clone(&host_memory))
@@ -791,7 +834,7 @@ pub fn serve(
     // Google Play, for a user who asks: downloaded from LiteGapps and made ready in the
     // user's own folder.
     service = service.with_gapps(dsa_host_core::gapps::Source::new(
-        Arc::new(CurlFetch),
+        Arc::new(web(crate::VERSION)),
         config.settings_dir(&user).with_file_name("gapps"),
     ));
     // The user's add-ons, on the add-on disk in their folder. This agent serves its own user
@@ -931,6 +974,7 @@ mod tests {
             &shared,
             "uid:501",
             Arc::clone(&administrator) as Arc<dyn ApprovalPrompt>,
+            Default::default(),
         );
         session
             .approve_owner_mode()

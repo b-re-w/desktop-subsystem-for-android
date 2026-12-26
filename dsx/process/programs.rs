@@ -60,9 +60,32 @@ pub fn kernel_with(program: &Kernel<'_>, test_words: &str) -> ! {
     {
         let _ = (program, test_words);
         eprintln!("this host has no compartments to run a guest's processes in yet");
-        std::process::exit(2)
+        std::process::exit(crate::exit_code::NOT_RUN.into())
     }
 }
+
+/// What the program of a guest process says beside its `fn main`, once: its heap is the one whose blocks
+/// are overwritten as they are let go of ([`dsx_base::wiped_heap`]). Without it no process of that
+/// program is ever the next child's ([`crate::ahead::Mode::TakenOver`]).
+#[cfg(not(all(windows, feature = "settle-dump")))]
+#[macro_export]
+macro_rules! guest_heap {
+    () => {
+        #[cfg(windows)]
+        #[global_allocator]
+        static HEAP: $crate::programs::Wipes = $crate::programs::Wipes;
+    };
+}
+
+/// In a kernel made to be tested every program that has this package has that heap already, with the
+/// notes of who holds it (`heap_sites.mingw.rs`).
+#[cfg(all(windows, feature = "settle-dump"))]
+#[macro_export]
+macro_rules! guest_heap {
+    () => {};
+}
+
+pub use dsx_base::wiped_heap::Wipes;
 
 /// The host process of one guest process: the status it ends with.
 ///

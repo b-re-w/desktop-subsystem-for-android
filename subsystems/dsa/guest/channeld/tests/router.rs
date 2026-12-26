@@ -10,8 +10,9 @@ use dsa_guest_channeld::router::{
 use dsa_protocol::control::envelope::Body;
 use dsa_protocol::control::{
     AgentConnected, ApkChunk, AppInfo, AuthProof, BluetoothGattValue, BluetoothUse, CaptionCompat,
-    CloseTask, DisplaySize, Envelope, GraphicsWaits, GuestBoot, Hello, LaunchApp, LocationRequest,
-    PowerHint, PowerHintKind, PowerState, Rect, TaskFrames, TaskRemoved, TaskUpdated, TasksShown,
+    CloseTask, DataChecked, DisplaySize, Envelope, GraphicsWaits, GuestBoot, Hello, LaunchApp,
+    LocationRequest, PowerHint, PowerHintKind, PowerState, Rect, TaskFrames, TaskRemoved,
+    TaskUpdated, TasksShown,
 };
 
 /// A client's callback that keeps what it is given, and can be made to die.
@@ -736,6 +737,33 @@ fn fr2_only_the_agent_may_say_it_is_connected() {
 }
 
 #[test]
+fn fr56_only_the_agent_says_whether_android_can_use_its_data() {
+    let (router, host) = router();
+    router.host_connected();
+    let checked = || {
+        frame(Body::DataChecked(DataChecked {
+            file_system: 7,
+            apps: 1,
+            problem: String::new(),
+        }))
+    };
+    let said = || {
+        host.try_iter()
+            .filter(|frame| frame[..] == checked()[..])
+            .count()
+    };
+    router.subscribe(COMPOSER, Arc::new(Recorder::default()));
+    assert!(matches!(
+        router.from_guest(COMPOSER, checked()),
+        Err(SendError::NotAllowed(_))
+    ));
+    assert_eq!(said(), 0);
+    router.subscribe(AGENT, Arc::new(Recorder::default()));
+    router.from_guest(AGENT, checked()).unwrap();
+    assert_eq!(said(), 1);
+}
+
+#[test]
 fn fr2_the_agent_is_told_by_its_domain_and_its_process() {
     let agent = format!("{AGENT_PROCESS}\0");
     let agent = Some(agent.as_bytes());
@@ -897,6 +925,27 @@ fn fr26_each_device_port_the_host_listens_on_reaches_the_count_and_no_client() {
     assert!(agent.frames().is_empty(), "the agent is not told");
 }
 
+#[test]
+fn nfr1_the_host_waiting_for_androids_files_starts_their_server_and_wakes_no_hal() {
+    let (router, _host) = router();
+    let counted = Arc::new(Mutex::new(Vec::new()));
+    let started = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let (seen, starts) = (Arc::clone(&counted), Arc::clone(&started));
+    let router = router
+        .on_device_port(move |port| seen.lock().unwrap().push(port))
+        .on_file_view(move || {
+            starts.fetch_add(1, Ordering::SeqCst);
+        });
+    router.host_connected();
+    router.from_host(&frame(Body::DevicePortListening(
+        dsa_protocol::control::DevicePortListening {
+            port: dsx_files::guest_view::SERVER_PORT,
+        },
+    )));
+    assert_eq!(started.load(Ordering::SeqCst), 1);
+    assert!(counted.lock().unwrap().is_empty());
+}
+
 /// A router whose power-off switch counts how often it was thrown.
 fn router_that_powers_off() -> (
     Router,
@@ -1052,41 +1101,6 @@ fn fr28_host_certificates_are_installed_before_the_agent_hears_of_them() {
         vec![true],
         "the agent hears once the certificates are in place"
     );
-}
-
-#[test]
-fn pr7_where_the_shared_picture_memory_is_reaches_the_kernels_switch_and_no_client() {
-    use dsa_guest_channeld::shared_memory::{property_value, PROPERTY};
-    let (router, _host) = router();
-    let switched = Arc::new(Mutex::new(Vec::new()));
-    let seen = Arc::clone(&switched);
-    let router = router.on_shared_memory(move |region| seen.lock().unwrap().push(region.clone()));
-    let agent = Arc::new(Recorder::default());
-    router.subscribe(AGENT, agent.clone());
-    let region = dsa_protocol::control::GuestSharedMemory {
-        name: "video_pictures".into(),
-        guest_physical_address: 0x1_0800_0000,
-        length: 64 << 20,
-    };
-    router.from_host(&frame(Body::GuestSharedMemory(region.clone())));
-    assert_eq!(*switched.lock().unwrap(), vec![region.clone()]);
-    assert!(agent.frames().is_empty(), "no client maps physical memory");
-    // init hands the kernel's parameter the address and the length.
-    assert_eq!(PROPERTY, "vendor.dsa.video_pictures");
-    assert_eq!(
-        property_value(&region).as_deref(),
-        Some("0x108000000,67108864")
-    );
-    let other = dsa_protocol::control::GuestSharedMemory {
-        name: "something_else".into(),
-        ..region.clone()
-    };
-    assert_eq!(property_value(&other), None);
-    let empty = dsa_protocol::control::GuestSharedMemory {
-        length: 0,
-        ..region
-    };
-    assert_eq!(property_value(&empty), None);
 }
 
 const GNSS_HAL: Peer = Peer(700);

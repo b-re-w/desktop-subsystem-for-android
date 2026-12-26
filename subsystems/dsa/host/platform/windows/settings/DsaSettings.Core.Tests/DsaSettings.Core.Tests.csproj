@@ -42,26 +42,39 @@
        them. -->
   <ItemGroup>
     <Compile Include="..\DsaApkInstaller\ScreenReader.cs" Link="Linked\ApkInstallerScreenReader.cs" />
-    <Compile Include="..\..\installer\setup-ui\ScreenReader.cs" Link="Linked\SetupScreenReader.cs" />
+    <Compile Include="..\..\..\..\..\..\..\dsx\setup\window.mingw\ScreenReader.cs" Link="Linked\SetupScreenReader.cs" />
   </ItemGroup>
 
   <!-- The setup window's words, read in every language. They use only the interface language
        resolver of DsaSettings.Core, which setup compiles in the same way. -->
   <ItemGroup>
+    <Compile Include="..\..\..\..\..\..\..\dsx\setup\window.mingw\Text.cs" Link="Linked\SetupSharedText.cs" />
     <Compile Include="..\..\installer\setup-ui\Text.cs" Link="Linked\SetupText.cs" />
+    <Compile Include="..\..\installer\setup-ui\Names.cs" Link="Linked\SetupNames.cs" />
   </ItemGroup>
 
   <!-- Whether setup offers to turn virtualization on, and what it passes to the package: plain
        C# with no WMI, compiled in as setup compiles it. -->
   <ItemGroup>
-    <Compile Include="..\..\installer\setup-ui\VirtualizationOffer.cs" Link="Linked\SetupVirtualizationOffer.cs" />
+    <Compile Include="..\..\..\..\..\..\..\dsx\setup\window.mingw\VirtualizationOffer.cs" Link="Linked\SetupVirtualizationOffer.cs" />
     <!-- The cancel of a run of setup, shared by its window and the engine: plain C#. -->
-    <Compile Include="..\..\installer\setup-ui\SetupRun.cs" Link="Linked\SetupRun.cs" />
+    <Compile Include="..\..\..\..\..\..\..\dsx\setup\window.mingw\SetupRun.cs" Link="Linked\SetupRun.cs" />
   </ItemGroup>
 
   <!-- Whether the ARM64 setup stops for want of .NET Framework 4.8.1: plain C# with no registry
        access, compiled in as setup compiles it. -->
   <ItemGroup>
     <Compile Include="..\..\installer\setup-ui\NetFrameworkCheck.cs" Link="Linked\SetupNetFrameworkCheck.cs" />
+  </ItemGroup>
+
+  <!-- The interface languages, shared with setup, by their short names. -->
+  <ItemGroup>
+    <Using Include="Dsx.Setup.UiLanguage" Alias="UiLanguage" />
+    <Using Include="Dsx.Setup.KoreanWords" Alias="KoreanWords" />
+  </ItemGroup>
+
+  <!-- What every subsystem's setup must do: the core's own tests of the shared window. -->
+  <ItemGroup>
+    <Compile Include="..\..\..\..\..\..\..\dsx\setup\window.mingw\tests\*.cs" Link="Shared\%(Filename)%(Extension)" />
   </ItemGroup>
 </Project>

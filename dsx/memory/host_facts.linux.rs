@@ -13,6 +13,28 @@ pub fn parse_meminfo(text: &str) -> Option<(u64, u64)> {
     Some((field("MemTotal:")?, field("MemAvailable:")?))
 }
 
+/// What Linux holds for this process: its mappings, the memory of its page tables, and its own.
+pub fn held_for_this_process() -> String {
+    let (maps, status) = match (
+        std::fs::read("/proc/self/maps"),
+        std::fs::read_to_string("/proc/self/status"),
+    ) {
+        (Ok(maps), Ok(status)) => (maps, status),
+        (Err(why), _) | (_, Err(why)) => return format!("Linux does not say: {why}"),
+    };
+    let of = |name: &str| {
+        (status.lines())
+            .find_map(|line| line.strip_prefix(name))
+            .map_or("unknown", str::trim)
+    };
+    format!(
+        "{} mappings, page tables {}, in memory {}",
+        maps.iter().filter(|&&byte| byte == b'\n').count(),
+        of("VmPTE:"),
+        of("VmRSS:"),
+    )
+}
+
 /// What this computer says about itself, from `/proc`.
 pub struct ProcFacts;
 

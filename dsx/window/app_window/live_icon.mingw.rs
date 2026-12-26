@@ -223,18 +223,29 @@ unsafe fn set_icons(hwnd: HWND, icons: WindowIcons) -> Option<WindowIcons> {
 /// An icon of `side` pixels square from rows of straight-alpha BGRA `pixels`; null when it
 /// cannot be made. The caller destroys it.
 pub fn icon(pixels: &[u8], side: u32) -> HICON {
-    if pixels.len() != (side * side * 4) as usize {
+    icon_or_pointer(pixels, (side, side), None)
+}
+
+/// An icon, or with the pixel that points (`hot`) a mouse pointer, of `width` by `height`
+/// pixels, as [`icon`]. The caller destroys it.
+pub(super) fn icon_or_pointer(
+    pixels: &[u8],
+    (width, height): (u32, u32),
+    hot: Option<(u32, u32)>,
+) -> HICON {
+    if pixels.len() != (width * height * 4) as usize {
         return std::ptr::null_mut();
     }
+    let (hot_x, hot_y) = hot.unwrap_or_default();
     // SAFETY: a DIB section of the given size, filled from `pixels`, and a mask bitmap, both
     // deleted once the icon has copied them.
     unsafe {
         let mut info: BITMAPINFO = std::mem::zeroed();
         info.bmiHeader = BITMAPINFOHEADER {
             biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-            biWidth: side as i32,
+            biWidth: width as i32,
             // Negative: the rows come top first.
-            biHeight: -(side as i32),
+            biHeight: -(height as i32),
             biPlanes: 1,
             biBitCount: 32,
             biCompression: BI_RGB,
@@ -256,11 +267,11 @@ pub fn icon(pixels: &[u8], side: u32) -> HICON {
             return std::ptr::null_mut();
         }
         std::ptr::copy_nonoverlapping(pixels.as_ptr(), bits as *mut u8, pixels.len());
-        let mask = CreateBitmap(side as i32, side as i32, 1, 1, std::ptr::null());
+        let mask = CreateBitmap(width as i32, height as i32, 1, 1, std::ptr::null());
         let icon_info = ICONINFO {
-            fIcon: 1,
-            xHotspot: 0,
-            yHotspot: 0,
+            fIcon: i32::from(hot.is_none()),
+            xHotspot: hot_x,
+            yHotspot: hot_y,
             hbmMask: mask,
             hbmColor: color,
         };

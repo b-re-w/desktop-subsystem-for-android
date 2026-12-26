@@ -19,11 +19,14 @@ dsx-api.workspace = true
 dsx-base.workspace = true
 dsx-files.workspace = true
 dsx-hal.workspace = true
+# What goes over a connection to a guest's socket through its kernel, as logd's reader.
+dsx-kernel.workspace = true
 dsx-memory.workspace = true
 dsx-process.workspace = true
+# What keeps the hypervisor off, and turning it on.
+dsx-setup.workspace = true
 dsx-window.workspace = true
-# The layout of the guest's ext4, for the user's disk file after Android stops.
-dsa-ext4.workspace = true
+dsa-logd.workspace = true
 dsa-transport.workspace = true
 dsa-protocol.workspace = true
 # The last list of a user's apps is kept as the local API's own message.
@@ -35,11 +38,6 @@ getrandom = "0.2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11"
-# The images the clipboards share cross as PNG.
-png = "0.17"
 
 [dev-dependencies]
 dsa-host-core = { path = ".", features = ["conformance", "test-images"] }
-# The session's tests drive it with the VM structure's own memory growth. Only the tests: the
-# host core never depends on it.
-dsa-host-vm = { workspace = true, features = ["test-images"] }

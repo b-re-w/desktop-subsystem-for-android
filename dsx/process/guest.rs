@@ -49,17 +49,17 @@ pub type Failure = Box<dyn std::error::Error>;
 /// The whole life of a guest process's host process, from the line the kernel's process
 /// started it with on `input` to the status it ends with, which `run` gives.
 pub fn live(input: impl BufRead, run: impl FnOnce(Start) -> Result<i32, Failure>) -> i32 {
-    let never = |_| Err::<(), Failure>("no process of this host is made ahead".into());
+    let never = |_, _| Err::<(), Failure>("no process of this host is made ahead".into());
     live_ahead(input, never, |start, _| run(start))
 }
 
 /// As [`live`], also for a process that is made before the guest has anything for it to run: `ready`
-/// gets everything ready that is the same for every guest process, from what the host's hypervisor
-/// gives ([`Start::platform`]), and `run` has it with the start line, whenever that comes. The end of
+/// gets everything ready that is the same for every guest process, from where the
+/// kernel is ([`Start::kernel`]) and what the host's hypervisor gives ([`Start::platform`]), and `run` has it with the start line, whenever that comes. The end of
 /// the input before it means that nobody needs the process.
 fn live_ahead<T>(
     mut input: impl BufRead,
-    ready: impl FnOnce(Vec<u64>) -> Result<T, Failure>,
+    ready: impl FnOnce([u64; crate::start::KERNEL], Vec<u64>) -> Result<T, Failure>,
     run: impl FnOnce(Start, Option<T>) -> Result<i32, Failure>,
 ) -> i32 {
     let mut made = None;
@@ -71,8 +71,8 @@ fn live_ahead<T>(
             input.read_line(line).unwrap_or(0) != 0
         };
         read(&mut line);
-        if let Some(platform) = crate::start::from_ahead_line(&line) {
-            match ready(platform) {
+        if let Some((kernel, platform)) = crate::start::from_ahead_line(&line) {
+            match ready(kernel, platform) {
                 Ok(ready) => made = Some(ready),
                 Err(error) => {
                     eprintln!("a guest process cannot be made ready: {error}");
@@ -193,21 +193,35 @@ mod tests {
             changes_pages: 1,
             own_at: 0,
             barriers: 0,
+            pool_at: 0,
+            empties: false,
+            kernel: [0; crate::start::KERNEL],
+            rings: vec![10, 11],
             platform: vec![5, 6],
         };
         let line = start.to_line();
         let lives = |input: &str| {
             let mut ran = None;
-            let status = live_ahead(input.as_bytes(), Ok, |told, made| {
-                ran = Some((told, made));
-                Ok(3)
-            });
+            let status = live_ahead(
+                input.as_bytes(),
+                |kernel, it| Ok((kernel, it)),
+                |told, made| {
+                    ran = Some((told, made));
+                    Ok(3)
+                },
+            );
             (status, ran)
         };
         assert_eq!(lives(&line), (3, Some((start.clone(), None))));
-        let ahead = crate::start::ahead_line(&[5, 6]);
+        let ahead = crate::start::ahead_line(&[1, 2, 3, 4, 5, 6, 7, 8, 9], &[5, 6]);
         let both = lives(&format!("{ahead}{line}"));
-        assert_eq!(both, (3, Some((start, Some(vec![5, 6])))));
+        assert_eq!(
+            both,
+            (
+                3,
+                Some((start, Some(([1, 2, 3, 4, 5, 6, 7, 8, 9], vec![5, 6]))))
+            )
+        );
         // Nobody needed it.
         assert_eq!(lives(&ahead), (0, None));
         assert_eq!(lives("by hand\n"), (FAILED, None));

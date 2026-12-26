@@ -33,28 +33,32 @@ use dsa_host_core::boot_initrd::{write_boot_initrd, TransientFile};
 use dsa_host_core::boot_signs::{BootSigns, BootWords};
 use dsa_host_core::console_record::{ConsoleFile, ConsoleLog};
 use dsa_host_core::crash_record::Records;
+use dsa_host_core::device_names as device;
 use dsa_host_core::file_share::{ShareHost, Sharing, FOLDERS};
 use dsa_host_core::host_keys::Secret;
 use dsa_host_core::host_virtualization::HostVirtualization;
 use dsa_host_core::hosted_boot::shared_folder;
-use dsa_host_core::kernel_launch::{KernelFolder, KernelLink, KernelOrders, KernelStart};
+use dsa_host_core::kernel_launch::{
+    KernelFolder, KernelLink, KernelOffers, KernelOrders, KernelStart,
+};
 use dsa_host_core::kernel_record::KernelRecord;
-use dsa_host_core::session::{GuestExit, GuestLauncher, GuestStall, MemoryResizer};
+use dsa_host_core::session::{GuestExit, GuestLauncher, GuestStall};
 use dsa_host_core::start_failure::{cannot_run_programs, FailureSide};
-use dsa_host_core::vsock_ports::device;
 use dsa_protocol::auth::BootSecret;
 use dsx_process::contain::{Contained, Container};
 use dsx_process::hypervisor::Unusable;
 
 use crate::kernel_link::{place, Form, KernelProcess};
+use crate::log_reader::LogReaderPlace;
 
 /// The name of the container the kernel runs in.
 pub const KERNEL_CONTAINER: &str = "dsa-kernel";
 
 /// What the service itself serves, each as a device of the guest, and in which form.
-pub const SERVICE_DEVICES: [(&str, Form); 7] = [
+pub const SERVICE_DEVICES: [(&str, Form); 8] = [
     (device::CONTROL, Form::Messages),
     (device::LOG, Form::Messages),
+    (device::SHELL, Form::Messages),
     (device::KEYMINT, Form::Messages),
     (device::ADB, Form::Bytes),
     (APP_AUDIO, Form::Messages),
@@ -78,7 +82,7 @@ pub const KERNEL_MEMORY: &str = "kernel-memory";
 /// not a device of the guest.
 const CHANNELS: [&str; 3] = [APP_AUDIO, LISTENING_PORTS, KERNEL_MEMORY];
 
-/// The renderer's devices of the guest, with the port a VM's guest reaches each on.
+/// The renderer's devices of the guest, with the port number the renderer knows each by.
 pub const GRAPHICS_DEVICES: [(&str, u32); 2] = [
     (
         device::GRAPHICS,
@@ -224,6 +228,8 @@ pub struct KernelSetup {
     pub link_folders: Vec<PathBuf>,
     /// The options that name the host's own devices as the user knows them, each with its value.
     pub names: Vec<(&'static str, String)>,
+    /// Where the service reaches logd's reader socket through the kernel's process.
+    pub log_reader: LogReaderPlace,
     /// What else of the host the kernel reads for its devices, where the host has it.
     pub reads: Vec<PathBuf>,
     /// The sockets of the host's other programs that the kernel's devices connect to, where the
@@ -243,6 +249,9 @@ pub struct KernelLauncher {
     /// The user's folders their Android may show: without them, it shows none.
     shares: Option<KernelShares>,
     reading: Reading,
+    /// Where a program of the user's offers the kernel their folders, on a host that lets only
+    /// such a program into them.
+    offers: Option<PathBuf>,
     kernel: KernelProcess,
     /// What the kernel that runs is told.
     orders: KernelOrders,
@@ -254,6 +263,8 @@ pub struct KernelLauncher {
 }
 
 struct Running {
+    /// The address of this start's Android.
+    address: String,
     kernel: Arc<Contained>,
     /// The folder of the user's disk, whose volume `volume_watch` watches once Android has booted.
     #[cfg(target_os = "macos")]
@@ -418,6 +429,7 @@ impl KernelLauncher {
                 let named = thread::Builder::new().name("dsa-kernel".into());
                 named.spawn(read).map(drop)
             }),
+            offers: None,
             kernel: KernelProcess::default(),
             orders: KernelOrders::default(),
             running: None,
@@ -453,6 +465,13 @@ impl KernelLauncher {
         self
     }
 
+    /// Has each kernel take the user's folders from the program of theirs that offers them at
+    /// `place`, in place of being let into them ([`Self::with_shares`]).
+    pub fn with_offers(mut self, place: PathBuf) -> KernelLauncher {
+        self.offers = Some(place);
+        self
+    }
+
     /// Has the session ask `prerequisite` for what Android cannot run without.
     pub fn with_prerequisite(mut self, prerequisite: Prerequisite) -> KernelLauncher {
         self.prerequisite = Some(prerequisite);
@@ -481,9 +500,10 @@ impl KernelLauncher {
         };
         let setup = &self.setup;
         let as_user = setup.as_user.as_ref();
+        let start = new_id()?;
         let mut first = BootFolder {
             files: None,
-            folder: setup.boot_dir.join(new_id()?),
+            folder: setup.boot_dir.join(&start),
             as_user: setup.as_user.clone(),
         };
         let first_files = first.folder.join("first-files");
@@ -521,9 +541,13 @@ impl KernelLauncher {
             first_files: &first_files,
             folders: &boot.folders,
             shared: &shared,
-            // The kernel opens their files itself, with the user's own rights.
-            offered: None,
+            offered: self.offers.as_ref().map(|place| KernelOffers {
+                place: place.display().to_string(),
+                by_service: false,
+            }),
             links: &setup.links,
+            // Who reads Android's log reads it from logd through the kernel, with nothing between.
+            reaches: &[setup.log_reader.reach()],
             names: &setup.names,
             data_disk: data_disk_key.is_some(),
             last_lines: last_lines.as_deref().and_then(Path::to_str),
@@ -623,6 +647,7 @@ impl KernelLauncher {
         // The thread waits for this alone, so it is there to take it.
         let _ = follow.send((Arc::clone(&kernel), first));
         Ok(Running {
+            address: setup.log_reader.address(&start),
             kernel,
             #[cfg(target_os = "macos")]
             user_folder: user_folder(&boot.folders),
@@ -755,7 +780,7 @@ impl GuestLauncher for KernelLauncher {
         self.running.is_some()
     }
 
-    /// The kernel has the image shut Android down, as a VM's shutdown driver does.
+    /// The kernel has the image shut Android down.
     fn ask_power_off(&mut self, _within: Duration) -> Result<(), String> {
         self.orders.power_off()
     }
@@ -848,61 +873,16 @@ impl GuestLauncher for KernelLauncher {
         self.record.agent_refused_for_keys()
     }
 
-    /// The programs beside the service find the kernel by the sockets in the user's folder.
+    /// Which start of Android runs, and where the service reaches logd's reader socket of it. The
+    /// programs beside the service find the kernel by the sockets in the user's folder.
     fn vm_id(&self) -> Option<String> {
+        Some(self.running.as_ref()?.address.clone())
+    }
+
+    /// The renderer is told no cap here: it takes what the guest lends it.
+    fn graphics_window(&self) -> Option<dsa_host_core::graphics_memory::DataWindow> {
         None
     }
-
-    /// Its programs' memory is that of this computer's processes, so nothing of it is a region of
-    /// a computer of its own: decoded video stays with the kernel's process, which shows it.
-    fn shared_memory(&self) -> Vec<dsa_protocol::control::GuestSharedMemory> {
-        Vec::new()
-    }
-
-    /// Each document has memory of its own on its link ([`Self::prints_through_links`]).
-    fn print_region(&self) -> Option<Arc<dyn dsa_host_core::video_slots::SharedRegion>> {
-        None
-    }
-
-    /// The renderer lends each piece of graphics memory on a link, and no window is set aside for
-    /// them, of whatever size: so none is unavailable either.
-    fn graphics_memory(
-        &self,
-    ) -> Option<Arc<dyn dsa_host_core::graphics_memory::GraphicsMemoryHost>> {
-        None
-    }
-
-    fn graphics_memory_unavailable(&self) -> Option<String> {
-        None
-    }
-
-    fn fixed_graphics_memory(&self) -> Option<dsa_host_core::graphics_memory::DataWindow> {
-        None
-    }
-
-    /// A start gives the kernel everything it was to have, or fails: no device of a virtual
-    /// machine can end a process that all the others would need, and the disks are the image's own
-    /// files.
-    fn left_out(&self) -> Option<String> {
-        None
-    }
-
-    /// Android's memory is the ordinary memory of its processes: it has no size to set, grows as
-    /// they ask for it and goes back as they let go of it.
-    fn memory_growth(&self) -> Option<Box<dyn dsa_host_core::memory::GuestMemoryGrowth>> {
-        None
-    }
-
-    /// Never asked, as no growth is given ([`Self::memory_growth`]).
-    fn set_memory_mb(&mut self, _mb: u64) -> Result<(), String> {
-        Err("Android's memory is that of its processes and has no size to set".into())
-    }
-
-    fn memory_resizer(&mut self) -> Option<Box<dyn MemoryResizer>> {
-        None
-    }
-
-    fn memory_growth_failed(&mut self, _why: &str) {}
 }
 
 #[cfg(test)]
@@ -917,7 +897,6 @@ mod tests {
                 ("Pictures".into(), "/home/ann/Pictures".into()),
                 ("Videos".into(), "/home/ann/Movies".into()),
             ],
-            location: String::new(),
         }));
         // All the user has, shared or not: which of them the container is let into is the
         // setting's.
@@ -966,6 +945,10 @@ mod tests {
             links: Vec::new(),
             link_folders: Vec::new(),
             names: Vec::new(),
+            log_reader: LogReaderPlace {
+                folder: folder.join("boots"),
+                keeper: dsx_kernel::links::Keeper::User,
+            },
             reads: Vec::new(),
             sockets: Vec::new(),
             as_user: None,

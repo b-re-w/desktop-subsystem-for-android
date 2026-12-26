@@ -32,9 +32,9 @@
   SettingsDir (the built settings app and APK Installer: their executables, .exe.config
   files and language folders), and,
   when an image is bundled, ImageDir and ImageVersion, plus ImageManifest when the image
-  is one make-image.py made (image.json, initrd.img, disk.vhdx) and ImageKernel, the file
-  name of its own kernel, when it carries one. KernelName is the kernel's file name:
-  bzImage for x64, Image for ARM64, the names each kernel build gives it.
+  is one make-image.py made (image.json, initrd.img, system.vhdx), and
+  ImageApps is defined when it carries the list of its apps (apps.zip). KernelName is the
+  kernel's file name, vmlinux.
 
   Arch is the package's platform, x64 or arm64, as passed to `wix build -arch`. An arm64
   package installs only on ARM64 Windows; the x64 one installs wherever it did before.
@@ -321,6 +321,10 @@
             <Component Id="DsaExe" Guid="*">
                 <File Id="DsaExe" Source="$(SourceDir)\dsa.exe" KeyPath="yes" />
                 <Environment Id="Path" Name="PATH" Value="[INSTALLFOLDER]" Part="last" Action="set" System="yes" Permanent="no" />
+            </Component>
+            <!-- The picture of DSA's profiles in Windows Terminal, which takes a picture file. -->
+            <Component Id="DsaIcon" Guid="*">
+                <File Id="DsaIcon" Source="$(SourceDir)\dsa.ico" KeyPath="yes" />
             </Component>
             <!-- DSA's own notification area icon, with [Stop all] and [Start]. It is a program
                  of its own because [Stop all] ends the window manager. -->
@@ -700,24 +704,15 @@
             <Component Id="FirstImageManifest" Guid="*">
                 <File Id="FirstImageManifest" Source="$(ImageDir)\image.json" KeyPath="yes" DiskId="2" />
             </Component>
-            <?ifdef ImageSplitDisks ?>
             <Component Id="FirstImageSystem" Guid="*">
                 <File Id="FirstImageSystem" Source="$(ImageDir)\system.vhdx" KeyPath="yes" DiskId="2" />
             </Component>
-            <Component Id="FirstImageData" Guid="*">
-                <File Id="FirstImageData" Source="$(ImageDir)\data.vhdx" KeyPath="yes" DiskId="2" />
-            </Component>
-            <?else?>
-            <Component Id="FirstImageDisk" Guid="*">
-                <File Id="FirstImageDisk" Source="$(ImageDir)\disk.vhdx" KeyPath="yes" DiskId="2" />
-            </Component>
-            <?endif?>
             <Component Id="FirstImageInitrd" Guid="*">
                 <File Id="FirstImageInitrd" Source="$(ImageDir)\initrd.img" KeyPath="yes" DiskId="2" />
             </Component>
-            <?ifdef ImageKernel ?>
-            <Component Id="FirstImageKernel" Guid="*">
-                <File Id="FirstImageKernel" Source="$(ImageDir)\$(ImageKernel)" KeyPath="yes" DiskId="2" />
+            <?ifdef ImageApps ?>
+            <Component Id="FirstImageApps" Guid="*">
+                <File Id="FirstImageApps" Source="$(ImageDir)\apps.zip" KeyPath="yes" DiskId="2" />
             </Component>
             <?endif?>
             <?ifdef ImageNotice ?>
@@ -740,6 +735,14 @@
         <CustomAction Id="RemoveImages"
                       FileRef="HostdExe"
                       ExeCommand="remove-images &quot;[IMAGESFOLDER]&quot;"
+                      Execute="deferred"
+                      Impersonate="no"
+                      Return="ignore" />
+        <!-- The terminal's profiles (a JSON fragment in %ProgramData%\Microsoft\Windows Terminal\Fragments\DSA),
+             which the service writes at each start. Not a file of this package either. -->
+        <CustomAction Id="RemoveTerminalProfiles"
+                      FileRef="HostdExe"
+                      ExeCommand="remove-terminal-profiles"
                       Execute="deferred"
                       Impersonate="no"
                       Return="ignore" />
@@ -1024,6 +1027,7 @@
             <Custom Action="RemoveMachineData" Before="RemoveFiles" Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE AND NOT REINSTALL AND ?HostdExe=3 AND $HostdExe=2" />
             <Custom Action="RemoveImages" Before="RemoveFiles" Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE AND NOT REINSTALL AND ?HostdExe=3 AND $HostdExe=2" />
             <Custom Action="RemoveUpdates" Before="RemoveFiles" Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE AND NOT REINSTALL AND ?HostdExe=3 AND $HostdExe=2" />
+            <Custom Action="RemoveTerminalProfiles" Before="RemoveFiles" Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE AND NOT REINSTALL AND ?HostdExe=3 AND $HostdExe=2" />
             <!-- Native images: made once the executables are in place (installation, upgrade,
                  repair), removed before the files on a real uninstall. An upgrade removing the
                  version before it leaves them, as the new version has just made its own. -->

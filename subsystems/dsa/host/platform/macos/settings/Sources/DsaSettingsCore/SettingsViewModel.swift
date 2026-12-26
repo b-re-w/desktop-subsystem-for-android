@@ -65,6 +65,22 @@ public final class SettingsViewModel: ObservableObject {
         (settings?.folders ?? SettingsInfo.allFolders).contains(folder)
     }
 
+    /// The page of System Settings where the user allows a program into their folders.
+    public static let folderPrivacyLink =
+        "x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders"
+
+    /// Says which shared folders macOS keeps from Android, when it keeps any.
+    public var refusedFoldersTitle: String? { foldersTitle("SharedFolderRefused.Title", .refused) }
+    /// Says which shared folders wait to be opened, when any does.
+    public var waitingFoldersTitle: String? { foldersTitle("SharedFolderWaiting.Title", .waiting) }
+
+    private func foldersTitle(_ key: String, _ state: SharedFolderState) -> String? {
+        guard let settings, settings.fileSharing else { return nil }
+        let folders = SettingsInfo.allFolders.filter { settings.sharedFolderStates[$0] == state }
+        guard !folders.isEmpty else { return nil }
+        return text.format(key, folders.map { text.get("Folder_\($0)") }.joined(separator: ", "))
+    }
+
     public var developerMode: Bool { settings?.developerMode ?? false }
     /// Developer mode, auto-connect and the adb port change only while the organization's
     /// policy does not decide developer mode.
@@ -460,10 +476,11 @@ public final class SettingsViewModel: ObservableObject {
     /// listed though Android does not run.
     public var showsNetworkPorts: Bool { hasNetworkDetails || !networkPorts.isEmpty }
 
-    /// The app and the port, such as "Notes, port 8080". Apps that share an Android user are all
+    /// The app and the port, such as "Notes, port 8080 (TCP)". Apps that share an Android user are all
     /// named, as the port is open for all of them.
     public func portTitle(_ port: PortInfo) -> String {
-        text.format("Network_PortTitle", port.name.isEmpty ? text.get("Network_PortUnknownApp") : port.name, String(port.port))
+        text.format("Network_PortTitle", port.name.isEmpty ? text.get("Network_PortUnknownApp") : port.name,
+                    "\(port.port) (\(port.udp ? "UDP" : "TCP"))")
     }
 
     /// Where the port is reached, or why it is not, and whether the switch is for several apps.

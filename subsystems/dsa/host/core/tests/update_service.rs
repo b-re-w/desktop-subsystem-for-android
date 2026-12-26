@@ -1,6 +1,6 @@
 //! Updates as the service runs them: the check, and the trial boot through a real session.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -228,7 +228,7 @@ fn wait_on_changes(what: &str, limit: Duration, mut done: impl FnMut() -> bool) 
     }
 }
 
-/// Starts whatever image the store calls current; images in `broken` do not start.
+/// Starts whatever image the store says a start boots; images in `broken` do not start.
 struct StoreLauncher {
     store: Arc<ImageStore>,
     broken: Vec<String>,
@@ -250,19 +250,19 @@ impl TestGuest for StoreLauncher {
         let silent_boot = self.silent
             && self
                 .store
-                .state()
-                .is_ok_and(|state| self.broken.contains(&state.current.version));
+                .start_image()
+                .is_ok_and(|start| self.broken.contains(&start.image.version));
         // No agent runs in a silent guest, so none is given the secret to answer with.
         *self.secret.lock().unwrap() = if silent_boot {
             None
         } else {
             Some(secret.clone())
         };
-        if let Ok(state) = self.store.state() {
-            self.boots.lock().unwrap().push(state.current.version);
+        if let Ok(start) = self.store.start_image() {
+            self.boots.lock().unwrap().push(start.image.version);
         }
         changed().ring();
-        let current = self.store.state().map_err(|e| e.to_string())?.current;
+        let current = (self.store.start_image().map_err(|e| e.to_string())?).image;
         if !self.store.image_dir(&current.version).is_dir() {
             return Err(format!(
                 "booted {}, which has no image files",
@@ -1570,9 +1570,7 @@ fn fr14_a_new_image_without_its_initrd_is_undone_although_no_vm_was_made() {
 /// disk. It says the host failed, as the Windows launcher does for every start that made no VM.
 /// Without `copy`, no image here is signed, so no start gets past the check. With it, the
 /// start of its version attaches the host's copy of the system disk, as the direct-mapped mode
-/// does, and goes on once the check passes: the guest is up and its agent can connect. When the
-/// check says the copy is to be left out, the start goes on with the image's own disk, as the
-/// platforms do, and says so in the status while it runs.
+/// does, and goes on once the check passes: the guest is up and its agent can connect.
 struct KeyedVerifiedBoot {
     store: Arc<ImageStore>,
     verifier: dsa_host_core::verified_boot::Verifier,
@@ -1580,8 +1578,6 @@ struct KeyedVerifiedBoot {
     copy: Option<HostCopy>,
     /// The running boot's secret, which the agent answers the host's challenge with.
     secret: Arc<Mutex<Option<BootSecret>>>,
-    /// The host's problem with the copy this start left out.
-    left_out: Option<String>,
 }
 
 /// The host's direct-mapped copy of the system disk of the image `version`, in a folder of the
@@ -1598,9 +1594,8 @@ struct HostCopy {
 
 impl TestGuest for KeyedVerifiedBoot {
     fn start(&mut self, secret: &BootSecret) -> Result<(), String> {
-        use dsa_host_core::verified_boot::{BootImage, CheckedBoot, MappedCopy};
+        use dsa_host_core::verified_boot::{BootImage, MappedCopy};
         self.starts.fetch_add(1, Ordering::SeqCst);
-        self.left_out = None;
         let version = self
             .store
             .state()
@@ -1635,10 +1630,7 @@ impl TestGuest for KeyedVerifiedBoot {
             }
             std::fs::write(&copy.path, &copy.made).map_err(|e| e.to_string())
         };
-        match self.verifier.verify_remaking(&image, &remake)? {
-            CheckedBoot::AsGiven(_) => {}
-            CheckedBoot::OwnDisk { copy_problem, .. } => self.left_out = Some(copy_problem),
-        }
+        self.verifier.verify_remaking(&image, &remake)?;
         *self.secret.lock().unwrap() = Some(secret.clone());
         changed().ring();
         Ok(())
@@ -1648,9 +1640,6 @@ impl TestGuest for KeyedVerifiedBoot {
     }
     fn failure_side(&mut self) -> FailureSide {
         FailureSide::Host
-    }
-    fn left_out(&self) -> Option<String> {
-        self.left_out.clone()
     }
 }
 
@@ -1676,7 +1665,6 @@ fn keyed_trial(store: &Arc<ImageStore>) -> (UpdatingAndroid, Arc<AtomicU32>) {
             starts: Arc::clone(&starts),
             copy: None,
             secret: Default::default(),
-            left_out: None,
         },
         Box::new(listener),
         ControlHandshake::new("test host", WAIT),
@@ -1815,7 +1803,6 @@ fn keyed_trial_with_copy_on(
                 remakes: Arc::clone(&remakes),
             }),
             secret: Arc::clone(&secret),
-            left_out: None,
         },
         Box::new(listener),
         ControlHandshake::new("test host", WAIT),
@@ -1862,19 +1849,18 @@ fn fr14_a_cut_short_host_copy_of_a_sound_new_image_is_made_again_and_android_sta
 }
 
 #[test]
-fn fr14_a_cut_short_host_copy_that_cannot_be_made_again_starts_android_from_the_images_own_disk() {
+fn fr14_a_cut_short_host_copy_that_cannot_be_made_again_keeps_the_new_image_and_says_why() {
     // The host's copy of 16.0.2's system disk was cut short, and the host's disk is full, so it
-    // cannot be made again. The image's own disk passes: the same start goes on from it, without
-    // the copy, and the user has nothing to do. The new image is kept, not given up for a file
-    // of the host's, and the status says what the host could not do while Android runs.
+    // cannot be made again. The kernel reads nothing but the copy, so Android does not start.
+    // The image's own disk passes: the new image is kept on trial, not given up for a file of
+    // the host's, and the status names what the user can put right.
     let store = fresh_store();
     let image = dsa_host_core::verified_boot::test_image::fixture_for("16.0.2");
     let half = &image.disk[..image.disk.len() / 2];
     let (android, remakes, copy, done) =
         keyed_trial_with_copy_on(&store, &image, &image.disk, half, true);
-    android.start();
-    assert_eq!(wait_for_notice(&android), "Android was updated to 16.0.2");
-    assert_eq!(android.state(), SessionState::Active);
+    let notice = trial_over(&android);
+    assert!(notice.contains("16.0.2 is kept on trial"), "{notice}");
     assert_eq!(
         remakes.load(Ordering::SeqCst),
         1,
@@ -1885,19 +1871,10 @@ fn fr14_a_cut_short_host_copy_that_cannot_be_made_again_starts_android_from_the_
     let state = store.state().unwrap();
     assert_eq!(state.current.version, "16.0.2");
     assert!(state.failed.is_empty(), "{:?}", state.failed);
-    assert!(!state.on_trial);
-    let left_out = android
-        .session
-        .left_out()
-        .expect("the status says the copy was left out");
-    for part in ["direct-mapped", "not enough space", "the image's own disk"] {
-        assert!(left_out.contains(part), "{left_out}");
-    }
-    // It is not the account of a start that did not happen.
-    assert!(
-        !dsa_host_core::verified_boot::is_not_checked(&left_out),
-        "{left_out}"
-    );
+    assert!(state.on_trial);
+    let reason = android.last_reason().unwrap();
+    let problem = host_problem_reason(&reason).expect("a problem with this computer");
+    assert!(problem.contains("not enough space"), "{problem}");
     done.store(true, Ordering::Relaxed);
 }
 
@@ -3140,4 +3117,101 @@ fn fr14_a_newer_downloaded_image_replaces_a_stalled_trial_image_and_android_rest
     let state = store.state().unwrap();
     assert!(!state.on_trial);
     assert_eq!(state.previous, Some(first()));
+}
+
+/// Which images have the copy a start needs, as a test says.
+#[derive(Default)]
+struct Copies {
+    there: Mutex<HashSet<String>>,
+    missing: Mutex<Option<dsa_host_core::direct_mapped_disk::MissingRoom>>,
+    /// The images whose copy was asked for again.
+    again: Mutex<Vec<String>>,
+}
+
+impl dsa_host_core::update::store::StartCopies for Copies {
+    fn is_there(&self, version: &str, _: &std::path::Path) -> bool {
+        self.there.lock().unwrap().contains(version)
+    }
+    fn missing_room(
+        &self,
+        version: &str,
+    ) -> Option<dsa_host_core::direct_mapped_disk::MissingRoom> {
+        let there = self.there.lock().unwrap().contains(version);
+        self.missing.lock().unwrap().clone().filter(|_| !there)
+    }
+    fn try_again(&self, version: &str) {
+        self.again.lock().unwrap().push(version.to_string());
+    }
+}
+
+#[test]
+fn fr14_a_new_image_without_room_waits_while_android_runs_from_the_one_before() {
+    use dsa_host_core::update::alerts::{AlertKind, Subject};
+    use dsa_host_core::update::store::StartCopies;
+    let store = fresh_store();
+    let copies = Arc::new(Copies::default());
+    copies.there.lock().unwrap().insert("16.0.1".into());
+    let bells = store.start_with(Arc::downgrade(&copies) as std::sync::Weak<dyn StartCopies>);
+    check(
+        &store,
+        &server(&[16], &[("16.0.2", 16, 2)], &key()),
+        "mem://list.json",
+        &trusted(),
+    )
+    .unwrap();
+    *copies.missing.lock().unwrap() = Some(dsa_host_core::direct_mapped_disk::MissingRoom {
+        bytes: 812 << 20,
+        folder: PathBuf::from("copies"),
+    });
+    let boots = Arc::new(Mutex::new(Vec::new()));
+    let (android, done) = updating_android_with(&store, &[], false, false, Arc::clone(&boots));
+    let android = Arc::new(android);
+    dsa_host_core::update::service::follow_waiting_image(&android);
+    android.start();
+    wait_on_changes("Android did not start", Duration::from_secs(30), || {
+        android.state() == SessionState::Active
+    });
+    // Android runs from the image before, and that start had the copy tried again.
+    assert_eq!(*boots.lock().unwrap(), ["16.0.1"]);
+    assert_eq!(*copies.again.lock().unwrap(), ["16.0.2"]);
+    let state = store.state().unwrap();
+    assert_eq!(state.current.version, "16.0.2");
+    assert!(state.on_trial && state.failed.is_empty(), "{state:?}");
+    // The user is told what the update waits for, in the status and once on the desktop.
+    let notice = android.update_notice().unwrap();
+    assert!(
+        notice.contains("16.0.2 is downloaded and waits for 812 MiB more room in copies")
+            && notice.contains("16.0.1 is used until then"),
+        "{notice}"
+    );
+    let waiting = || {
+        let raised = android.notices.alerts().raised();
+        raised
+            .iter()
+            .filter(|a| (a.subject, a.kind) == (Subject::Android, AlertKind::Waiting))
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    wait_on_changes("no alert", Duration::from_secs(30), || {
+        !waiting().is_empty()
+    });
+    assert_eq!(waiting().len(), 1);
+    assert!(waiting()[0].detail.contains("812 MiB"));
+    assert_eq!(android.restart_pending(), None, "nothing to restart into");
+
+    // Its copy is there: Android restarts into it, on trial, as into any downloaded image.
+    copies.there.lock().unwrap().insert("16.0.2".into());
+    bells.ring();
+    assert_eq!(android.restart_pending().as_deref(), Some("16.0.2"));
+    assert_eq!(
+        android.restart_for_update().unwrap().as_deref(),
+        Some("16.0.2")
+    );
+    wait_on_changes("it was not kept", Duration::from_secs(30), || {
+        !store.state().unwrap().on_trial
+    });
+    assert_eq!(*boots.lock().unwrap(), ["16.0.1", "16.0.2"]);
+    let notice = wait_for_notice_that(&android, |notice| notice.contains("updated to 16.0.2"));
+    assert!(!notice.contains("room"), "{notice}");
+    done.store(true, Ordering::Relaxed);
 }

@@ -1,0 +1,53 @@
+Compress a program's page from where it is
+The host copies it into room behind the encoder's scratch memory, so that a
+page does not come into the kernel's memory just to be compressed and freed.
+
+diff --git a/osfmk/vm/vm_compressor.c b/osfmk/vm/vm_compressor.c
+index 94209303c790..8d9c3dee9dcc 100644
+--- a/osfmk/vm/vm_compressor.c
++++ b/osfmk/vm/vm_compressor.c
+@@ -61,6 +61,9 @@
+ #include <vm/vm_log.h>
+ #include <pexpert/pexpert.h>
+ #include <pexpert/device_tree.h>
++#if CONFIG_HOSTED
++#include <hosted/hosted_owners.h>
++#endif /* CONFIG_HOSTED */
+ 
+ #if defined(__x86_64__)
+ #include <i386/misc_protos.h>
+@@ -6254,7 +6257,12 @@ vm_compressor_put(ppnum_t pn, int *slot, void  **current_chead, char *scratch_bu
+ 	/* By the time we get here the physical apperture page should be already have tags enabled in pmap
+ 	 * see pmap_[un]make_tagged_page() */
+ #endif
++#if CONFIG_HOSTED
++	/* One that is in its program's process is read from there, and stays until it is free. */
++	src = hosted_page_read(pn, COMPRESSOR_SCRATCH_PAGE(scratch_buf));
++#else /* CONFIG_HOSTED */
+ 	src = pmap_map_compressor_page(pn);
++#endif /* CONFIG_HOSTED */
+ 	assert(src != NULL);
+ 
+ 	kr = c_compress_page(src, (c_slot_mapping_t)slot, (c_segment_t *)current_chead, scratch_buf, flags);
+diff --git a/osfmk/vm/vm_compressor_xnu.h b/osfmk/vm/vm_compressor_xnu.h
+index 8390f42538d3..7d9960cc9c3c 100644
+--- a/osfmk/vm/vm_compressor_xnu.h
++++ b/osfmk/vm/vm_compressor_xnu.h
+@@ -450,7 +450,17 @@ extern void vm_compressor_kdp_teardown(void);
+ #define COMPRESSOR_FREE_RESERVED_LIMIT          128
+ #endif /* !XNU_TARGET_OS_OSX */
+ 
++#if CONFIG_HOSTED
++/* Behind what the encoder needs is room for a page that is read from its program's process. */
++#define COMPRESSOR_SCRATCH_PAGE_ALIGNMENT       64u
++#define COMPRESSOR_SCRATCH_BUF_SIZE \
++	(vm_compressor_get_encode_scratch_size() + COMPRESSOR_SCRATCH_PAGE_ALIGNMENT + PAGE_SIZE)
++#define COMPRESSOR_SCRATCH_PAGE(scratch) \
++	((void *)(((uintptr_t)(scratch) + vm_compressor_get_encode_scratch_size() + \
++	COMPRESSOR_SCRATCH_PAGE_ALIGNMENT - 1) & ~((uintptr_t)COMPRESSOR_SCRATCH_PAGE_ALIGNMENT - 1)))
++#else /* CONFIG_HOSTED */
+ #define COMPRESSOR_SCRATCH_BUF_SIZE vm_compressor_get_encode_scratch_size()
++#endif /* CONFIG_HOSTED */
+ 
+ extern lck_mtx_t c_list_lock_storage;
+ #define          c_list_lock (&c_list_lock_storage)

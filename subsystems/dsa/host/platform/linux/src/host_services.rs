@@ -17,9 +17,6 @@
 //!   ceremonies. A request is still checked (the app's signature against the site's Digital
 //!   Asset Links) and then answered as unavailable, with that reason.
 //! - The KeyMint root key is given once per boot on a connection of its own.
-//! - The DNS queries of a VM's guest come on a vsock port of their own and are answered by the
-//!   system's resolver ([`dsa_host_unix::dns_resolver`]). A guest whose kernel is a program of
-//!   this host asks that resolver itself.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -32,8 +29,6 @@ use dsa_host_core::host_keys::{HardwareOrStore, HostKeyStore, SealedKeys, Stored
 use dsa_host_core::passkeys::PasskeyService;
 use dsa_host_core::session::Session;
 use dsa_host_unix::backup_folder::keep_private;
-use dsa_host_unix::dns_resolver::SystemResolver;
-use dsa_host_unix::https_get::CurlHttpsGet;
 use dsa_transport::Listener;
 
 use crate::devices::file_share::UserFolders;
@@ -107,14 +102,12 @@ pub fn root_keys(settings_dir: &Path, account: &Account) -> Arc<dyn HostKeyStore
 }
 
 /// Gives `session` the user's backup, passkey check and KeyMint root key, which their guest asks
-/// for on `keymint`. `dns` takes the DNS queries of a VM's guest. `build` names this host in the
-/// KeyMint connection's handshake; `settings_dir` is the service's settings folder, where the
-/// backup choice is kept.
+/// for on `keymint`. `build` names this host in the KeyMint connection's handshake; `settings_dir`
+/// is the service's settings folder, where the backup choice is kept.
 pub fn serve(
     session: &Session,
     account: &Account,
     keymint: Box<dyn Listener>,
-    dns: Option<Box<dyn Listener>>,
     build: &str,
     user: &str,
     settings_dir: &Path,
@@ -148,17 +141,9 @@ pub fn serve(
     session.set_keymint_keys(Arc::new(keymint_keys(settings_dir, account.uid, keyring)));
     session.serve_keymint_port(keymint, build);
 
-    // The guest's DNS queries, answered by the system's resolver, so the hosts file,
-    // systemd-resolved's per-link DNS (a VPN's split DNS) and DNS filters apply to Android's apps.
-    if let Some(dns) = dns {
-        session.serve_dns_port(dns, Arc::new(SystemResolver), build);
-    }
-
     // The asset links are read with the user's rights, not root's.
-    let curl = dsa_host_unix::programs::find_program("curl")
-        .unwrap_or_else(|| std::path::PathBuf::from("/usr/bin/curl"));
     let reader = account.clone();
-    let fetch = CurlHttpsGet::new(curl).with_prepare(Box::new(move |command| {
+    let fetch = dsa_host_core::update::web(crate::VERSION).with_prepare(Box::new(move |command| {
         reader.run_as(command, None);
     }));
     session.serve_passkeys(Arc::new(

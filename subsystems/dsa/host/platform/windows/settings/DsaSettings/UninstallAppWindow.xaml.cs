@@ -8,7 +8,7 @@ using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Shapes;
 using Dsa.Settings.Core;
-using Palette = Dsa.Setup.Palette;
+using Palette = Dsx.Setup.Palette;
 
 namespace Dsa.Settings;
 

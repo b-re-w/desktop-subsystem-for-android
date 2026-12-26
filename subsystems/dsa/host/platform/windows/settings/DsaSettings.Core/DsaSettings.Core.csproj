@@ -35,4 +35,16 @@
     <Reference Include="System.IO.Compression" />
     <Reference Include="System.IO.Compression.FileSystem" />
   </ItemGroup>
+
+  <!-- Setup and the apps pick the same language: one file, in the core's setup. -->
+  <ItemGroup>
+    <Compile Include="..\..\..\..\..\..\..\dsx\setup\window.mingw\UiLanguage.cs" Link="Shared\UiLanguage.cs" />
+    <Compile Include="..\..\..\..\..\..\..\dsx\setup\window.mingw\KoreanWords.cs" Link="Shared\KoreanWords.cs" />
+  </ItemGroup>
+
+  <!-- The interface languages, shared with setup, by their short names. -->
+  <ItemGroup>
+    <Using Include="Dsx.Setup.UiLanguage" Alias="UiLanguage" />
+    <Using Include="Dsx.Setup.KoreanWords" Alias="KoreanWords" />
+  </ItemGroup>
 </Project>

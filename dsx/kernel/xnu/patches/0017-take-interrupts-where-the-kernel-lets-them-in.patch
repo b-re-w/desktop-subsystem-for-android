@@ -1,0 +1,217 @@
+Take interrupts where the kernel lets them in
+An interrupt is a bit in the processor's word. The kernel looks at the word as it turns interrupts on,
+as it allows preemption again and as it waits for another processor.
+
+diff --git a/osfmk/i386/cpu_data.h b/osfmk/i386/cpu_data.h
+index 97d9b6f42d6b..b4a0fe1b1be7 100644
+--- a/osfmk/i386/cpu_data.h
++++ b/osfmk/i386/cpu_data.h
+@@ -337,6 +337,8 @@ typedef struct cpu_data {
+ #if CONFIG_HOSTED
+ 	/* The interrupt flag. The host's own one is not the kernel's to change. */
+ 	bool                    cpu_interrupts_enabled;
++	/* The word the host sets a bit in for each interrupt. */
++	unsigned long           *cpu_hosted_pending;
+ #endif
+ } cpu_data_t;
+ 
+diff --git a/osfmk/i386/genassym.c b/osfmk/i386/genassym.c
+index a3777ac8b8f8..f82153cec816 100644
+--- a/osfmk/i386/genassym.c
++++ b/osfmk/i386/genassym.c
+@@ -329,6 +329,10 @@ main(
+ 	    offsetof(cpu_data_t, cpu_int_state));
+ 	DECLARE("CPU_INT_EVENT_TIME",
+ 	    offsetof(cpu_data_t, cpu_int_event_time));
++#if CONFIG_HOSTED
++	DECLARE("CPU_HOSTED_PENDING",
++	    offsetof(cpu_data_t, cpu_hosted_pending));
++#endif
+ 
+ 	DECLARE("CPU_TASK_CR3",
+ 	    offsetof(cpu_data_t, cpu_task_cr3));
+diff --git a/osfmk/i386/i386_lock.s b/osfmk/i386/i386_lock.s
+index b3c4b4cc3064..7a9c1e15046b 100644
+--- a/osfmk/i386/i386_lock.s
++++ b/osfmk/i386/i386_lock.s
+@@ -65,8 +65,8 @@
+ 
+ #if CONFIG_HOSTED
+ /*
+- * There is no preemption trap: kernel_preempt_check() asks whether a preemption waits and
+- * may be taken, and takes it.
++ * There is no preemption trap, and no interrupt comes by itself: kernel_preempt_check() asks
++ * whether either waits and may be taken, and takes it.
+  */
+ #define PREEMPTION_DISABLE				\
+ 	LOAD_CPU_DATA(%r11)			;	\
+@@ -78,7 +78,11 @@
+ 	js	17f				;	\
+ 	jnz	19f				;	\
+ 	testl	$AST_URGENT,CPU_PENDING_AST(%r11) ;	\
+-	jz	19f				;	\
++	jnz	18f				;	\
++	movq	CPU_HOSTED_PENDING(%r11),%r11	;	\
++	cmpq	$0,(%r11)			;	\
++	je	19f				;	\
++18:							\
+ 	pushq	%rbp				;	\
+ 	movq	%rsp, %rbp			;	\
+ 	ALIGN_STACK()				;	\
+diff --git a/osfmk/i386/lapic.h b/osfmk/i386/lapic.h
+index 1c5f0376f4d8..4cfc91db9857 100644
+--- a/osfmk/i386/lapic.h
++++ b/osfmk/i386/lapic.h
+@@ -310,10 +310,18 @@ lapic_set_timer_func(i386_intr_func_t func)
+ /* We don't support dynamic adjustment of the LAPIC timer base vector here
+  * it's effectively incompletely supported elsewhere as well.
+  */
++#if CONFIG_HOSTED
++extern void             hosted_timer_now(void);
++#endif
++
+ static inline void
+ lapic_timer_swi(void)
+ {
++#if CONFIG_HOSTED
++	hosted_timer_now();
++#else
+ 	__asm__ __volatile__ ("int %0" :: "i"(LAPIC_DEFAULT_INTERRUPT_BASE + LAPIC_TIMER_INTERRUPT):"memory");
++#endif
+ }
+ 
+ static inline void
+diff --git a/osfmk/i386/lock_ticket_pv.c b/osfmk/i386/lock_ticket_pv.c
+index 103b7e34f155..bbd6ade182a1 100644
+--- a/osfmk/i386/lock_ticket_pv.c
++++ b/osfmk/i386/lock_ticket_pv.c
+@@ -40,22 +40,35 @@
+ #include <i386/lapic.h>
+ #include <i386/mp.h>
+ 
++#if CONFIG_HOSTED
++#include <hosted/host_table.h>
++#include <hosted/hosted.h>
++#endif
++
+ static inline void
+ kvm_hc_kick_cpu(int cpu_number)
+ {
++#if CONFIG_HOSTED
++	hosted_table->interrupt_send((unsigned long)cpu_number, HOSTED_IRQ_RESCHEDULE);
++#else
+ 	const unsigned long KVM_HC_KICK_CPU = 5;
+ 	const unsigned long apicid = ml_get_apicid(cpu_number);
+ 	kvmcompat_hypercall2(KVM_HC_KICK_CPU, 0, apicid);
++#endif
+ }
+ 
+ static inline void
+ kvm_hc_wait(boolean_t ien)
+ {
++#if CONFIG_HOSTED
++	hosted_wait_for_lock(ien);
++#else
+ 	if (ien) {
+ 		__asm__ volatile ("sti; hlt");
+ 	} else {
+ 		__asm__ volatile ("hlt");
+ 	}
++#endif
+ }
+ 
+ static cpumask_t ticket_waitmask_pv;
+diff --git a/osfmk/i386/locks_i386.c b/osfmk/i386/locks_i386.c
+index c71bc54b08d9..26373c4eab51 100644
+--- a/osfmk/i386/locks_i386.c
++++ b/osfmk/i386/locks_i386.c
+@@ -2239,8 +2239,13 @@ lck_init_pv(void)
+ 	if (pvtck == 0) {
+ 		return;
+ 	}
++#if CONFIG_HOSTED
++	/* The host may not run the processor that has the lock, and a wait is a call to the host. */
++	has_lock_pv = TRUE;
++#else
+ 	has_lock_pv = cpuid_vmm_present() &&
+ 	    (cpuid_vmm_get_kvm_features() & CPUID_KVM_FEATURE_PV_UNHALT) != 0;
++#endif
+ }
+ STARTUP(LOCKS, STARTUP_RANK_FIRST, lck_init_pv);
+ #endif
+diff --git a/osfmk/i386/machine_cpu.h b/osfmk/i386/machine_cpu.h
+index e8911fdb7741..9452fac96e13 100644
+--- a/osfmk/i386/machine_cpu.h
++++ b/osfmk/i386/machine_cpu.h
+@@ -47,6 +47,25 @@ kern_return_t cpu_register(
+ 	int *slot_nump);
+ __END_DECLS
+ 
++#if CONFIG_HOSTED
++__BEGIN_DECLS
++extern void hosted_pause(void);
++extern void hosted_stop(void) __attribute__((noreturn));
++__END_DECLS
++
++static inline void
++cpu_halt(void)
++{
++	hosted_stop();
++}
++
++/* Who waits for another processor may have to answer that one first. */
++static inline void
++cpu_pause(void)
++{
++	hosted_pause();
++}
++#else
+ static inline void
+ cpu_halt(void)
+ {
+@@ -58,5 +77,6 @@ cpu_pause(void)
+ {
+ 	__builtin_ia32_pause();
+ }
++#endif
+ 
+ #endif /* _I386_MACHINE_CPU_H_ */
+diff --git a/osfmk/i386/pmap_x86_common.c b/osfmk/i386/pmap_x86_common.c
+index bdc63f10ebfa..9c7a98078610 100644
+--- a/osfmk/i386/pmap_x86_common.c
++++ b/osfmk/i386/pmap_x86_common.c
+@@ -35,6 +35,7 @@
+ #include <kern/ledger.h>
+ #include <kern/zalloc_internal.h>
+ #include <i386/pmap_internal.h>
++#include <i386/machine_cpu.h>
+ #if CONFIG_HOSTED
+ #include <hosted/hosted_pmap.h>
+ #endif
+@@ -634,7 +635,7 @@ PTE_LOCK_LOCK(pt_entry_t *lpte)
+ 	pt_entry_t pte;
+ plretry:
+ 	while ((pte = __c11_atomic_load((_Atomic pt_entry_t *)lpte, memory_order_relaxed)) & PTE_LOCK(0)) {
+-		__builtin_ia32_pause();
++		cpu_pause();
+ 	}
+ 	if (__c11_atomic_compare_exchange_strong((_Atomic pt_entry_t *)lpte, &pte, pte | PTE_LOCK(0), memory_order_acquire_smp, TRUE)) {
+ 		return;
+@@ -1713,7 +1714,7 @@ pmap_remove_options(
+ 			} else {
+ 				if (rdtsc64_nofence() > deadline) {
+ 					PMAP_UNLOCK_EXCLUSIVE(map);
+-					__builtin_ia32_pause();
++					cpu_pause();
+ 					PMAP_LOCK_EXCLUSIVE(map);
+ 					deadline = rdtsc64_nofence() + max_preemption_latency_tsc;
+ 				}
+@@ -2578,7 +2579,7 @@ pmap_query_resident(
+ 			} else {
+ 				if (rdtsc64() > deadline) {
+ 					PMAP_UNLOCK_EXCLUSIVE(pmap);
+-					__builtin_ia32_pause();
++					cpu_pause();
+ 					PMAP_LOCK_EXCLUSIVE(pmap);
+ 					deadline = rdtsc64() + max_preemption_latency_tsc;
+ 				}

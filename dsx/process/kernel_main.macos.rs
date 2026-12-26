@@ -43,7 +43,7 @@ pub fn prepare() {
     unsafe { libc::signal(ASKED, libc::SIG_IGN) };
     if let Err(why) = crate::contain::follow_starter() {
         eprintln!("this run does not end with the one that started it: {why}");
-        std::process::exit(2);
+        std::process::exit(crate::exit_code::NOT_RUN.into());
     }
 }
 
@@ -121,10 +121,12 @@ pub fn let_connect(container: &Container, places: &[&str]) -> std::io::Result<()
     (places.iter()).try_for_each(|place| container.admit_connecting(Path::new(place)))
 }
 
-/// How the host is asked for its own addresses, whose services this process keeps the guest from
-/// while it runs in a container: the host's sandbox cannot name them.
-pub fn own_addresses() -> Option<dsx_kernel::guard::Ask> {
-    crate::contain::contained().then_some(dsx_kernel::networks::own_addresses)
+/// This process keeps the guest from the host's own services while it runs in a container: the host's
+/// sandbox cannot name its addresses.
+pub fn keeps() -> Option<dsx_kernel::guard::Keeps> {
+    crate::contain::contained().then_some(dsx_kernel::guard::Keeps::Everything(
+        dsx_kernel::networks::own_addresses,
+    ))
 }
 
 /// This process makes the listeners at localhost: the host has its programs reach the container's.

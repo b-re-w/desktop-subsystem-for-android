@@ -971,9 +971,8 @@ fn nfr1_a_compartment_rests_between_the_runs_of_many_threads() {
     let code = [0x48, 0xFF, 0xC3, 0x48, 0x8B, 0x07, 0x0F, 0x05, 0xEB, 0xF6];
     let (compartment, _text, mut page) = with_code(SyscallTrap::Target, &code, Access::READ_WRITE);
     page.bytes_mut()[..8].copy_from_slice(&7u64.to_le_bytes());
-    let over = std::sync::atomic::AtomicU32::new(0);
     let rested = std::thread::scope(|scope| {
-        for _ in 0..8 {
+        let threads = [(); 8].map(|()| {
             scope.spawn(|| {
                 let mut thread = compartment
                     .thread(CODE_AT, DATA_AT + 0x1000)
@@ -985,11 +984,11 @@ fn nfr1_a_compartment_rests_between_the_runs_of_many_threads() {
                     assert_eq!(now, [round, 7]);
                     std::thread::sleep(Duration::from_millis(2));
                 }
-                over.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            });
-        }
+            })
+        });
         let mut rested = 0;
-        while over.load(std::sync::atomic::Ordering::SeqCst) < 8 {
+        // One that fails is over too, and the test fails with it.
+        while !threads.iter().all(|thread| thread.is_finished()) {
             rested += u32::from(compartment.rest(Duration::ZERO).unwrap());
             std::thread::yield_now();
         }

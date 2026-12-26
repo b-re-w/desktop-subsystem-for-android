@@ -48,6 +48,7 @@ fn nfr5_a_kernel_that_ends_is_told_with_what_it_printed() {
         "test",
         &dsa_host_windows::pipe::current_user_sid().unwrap(),
         &KernelProcess {
+            inside: false,
             program: std::env::current_exe().unwrap(),
         },
         kept(console.clone()),
@@ -98,8 +99,11 @@ fn nfr5_a_kernel_that_ends_is_told_with_what_it_printed() {
     // The kernel stays let into the user's disk folder: letting it in and out writes to each of
     // Android's files, which are many, at every start and every stop.
     let user = dsa_host_windows::pipe::current_user_sid().unwrap();
-    let kernel = Container::identity(&kernel_container(&user)).unwrap();
+    let container = Container::identity(&kernel_container(&user)).unwrap();
+    let kernel = Container::kernel_of(&container).unwrap();
     assert!(lists[0].contains(&kernel), "{}", lists[0]);
+    // Android's own processes are not.
+    assert!(!lists[0].contains(&container), "{}", lists[0]);
     assert_eq!(lists[0], lists[1]);
     assert_ne!(addresses[0], addresses[1]);
     let console = std::fs::read_to_string(console).unwrap();
@@ -116,6 +120,7 @@ fn fr1_fr14_no_kernel_starts_where_programs_may_not_use_the_hypervisor() {
         "test",
         &dsa_host_windows::pipe::current_user_sid().unwrap(),
         &KernelProcess {
+            inside: false,
             program: std::env::current_exe().unwrap(),
         },
         kept(folder.join("console.log")),
@@ -158,6 +163,7 @@ fn fr2_a_start_that_fails_leaves_nothing_and_the_next_one_works() {
         "half",
         &dsa_host_windows::pipe::current_user_sid().unwrap(),
         &KernelProcess {
+            inside: false,
             program: program.clone(),
         },
         kept(folder.join("console.log")),
@@ -201,6 +207,7 @@ fn fr48_the_kernel_starts_dsas_own_program_for_androids_processes() {
     assert_eq!(GUEST_PROGRAM, "dsa-process.exe");
     let installed = std::path::Path::new(r"C:\Program Files\DSA");
     let process = KernelProcess {
+        inside: false,
         program: installed.join(KERNEL_PROGRAM),
     };
     assert_eq!(process.guest_program(), installed.join("dsa-process.exe"));

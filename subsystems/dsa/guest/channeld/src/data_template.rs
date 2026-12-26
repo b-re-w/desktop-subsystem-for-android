@@ -1,16 +1,12 @@
 //! A new `/data` made small: the image carries an 8 GiB ext4 ([`TEMPLATE`]), made by the
 //! image's build with the same tools and arguments as Android's own format of `/data`, and this
-//! lays it on a wiped `userdata` partition before `/data` is mounted. The guest's kernel then
-//! grows it online as it fills, as the host says, so its inode tables, bitmaps and journal
-//! follow what the guest writes, not the host volume the partition is as large as.
+//! lays it on a wiped `userdata` partition before `/data` is mounted.
 //!
-//! It runs when the host gave its numbers for `/data` (the boot's bootconfig), and on a boot on
-//! the kernel process ([`ON_THE_KERNEL`]), whose `/data` keeps only names and attributes in its
-//! ext4: a journal and inode tables sized after the volume would only take the host's disk,
-//! so a new `/data` there is the template too, which `dsa-channeld --data-fill` grows to its
-//! partition once it is mounted ([`crate::data_fill`]), and has the template's journal at any
-//! size. A host that does neither leaves a wiped partition to fs_mgr, which formats it whole,
-//! as before. It writes only a partition fs_mgr would format: one whose first 4 KiB are all
+//! `/data` keeps only names and attributes in its ext4 (the files' bytes are files of the host),
+//! so a journal and inode tables sized after the host's volume would only take the host's disk.
+//! `dsa-channeld --data-fill` grows the template to its partition once it is mounted
+//! ([`crate::data_fill`]), and it keeps the template's journal at any size. It writes only a
+//! partition fs_mgr would format: one whose first 4 KiB are all
 //! zeros or all ones ([`is_wiped`], as fs_mgr's `partition_wiped` reads it). A partition with
 //! anything else on it is never written. fs_mgr then finds a valid ext4 and mounts it, turning
 //! on encryption, quotas and its reserved blocks with `tune2fs` as it does for any `/data`.
@@ -27,14 +23,10 @@ use std::io::{self, Read};
 
 use crate::ext4_groups::{self, BlockDevice, Layout, SUPERBLOCK_BYTES, SUPERBLOCK_OFFSET};
 
-/// The command line mode init runs before `/data` is mounted, with the host's numbers for
-/// `/data` from the boot's bootconfig as its argument.
+/// The command line mode init runs before `/data` is mounted.
 pub const MODE: &str = "--data-template";
 /// The template, in the vendor image.
 pub const TEMPLATE: &str = "/vendor/etc/dsa/userdata-8g.img";
-/// The argument init gives [`MODE`] on a boot on the kernel process, in place of the host's
-/// numbers, which that boot has none of.
-pub const ON_THE_KERNEL: &str = "kernel";
 /// How much of the partition's start fs_mgr reads to decide it is wiped.
 pub const WIPED_PROBE: usize = 4096;
 
@@ -365,20 +357,14 @@ fn fill_random(buf: &mut [u8]) -> io::Result<()> {
     Ok(())
 }
 
-/// The boot's step ([`MODE`]): with the host's numbers for `/data` in `numbers` (the
-/// bootconfig's value), lays [`TEMPLATE`] (`template` opens it) on `/data`'s partition
-/// (`device` opens it) when that is wiped, and says what it did to `say`. Without numbers it
-/// opens nothing. Returns the exit status: 0 whatever happened, since fs_mgr formats a
+/// The boot's step ([`MODE`]): lays [`TEMPLATE`] (`template` opens it) on `/data`'s partition
+/// (`device` opens it) when that is wiped, and says what it did to `say`. Returns the exit status: 0 whatever happened, since fs_mgr formats a
 /// partition this left wiped, as before.
 pub fn run<T: Read, D: BlockDevice>(
-    numbers: &str,
     template: impl FnOnce() -> io::Result<T>,
     device: impl FnOnce() -> io::Result<D>,
     say: &dyn Fn(&str),
 ) -> i32 {
-    if numbers != ON_THE_KERNEL && crate::data_disk::parse_data_space(numbers).is_none() {
-        return 0;
-    }
     let mut device = match device() {
         Ok(device) => device,
         Err(e) => {
@@ -410,8 +396,8 @@ pub fn run<T: Read, D: BlockDevice>(
     })();
     match laid {
         Ok(laid) => say(&format!(
-            "disk: laid a {} MiB file system on the wiped /data, {} KiB written; it grows as \
-             it fills",
+            "disk: laid a {} MiB file system on the wiped /data, {} KiB written; it grows to \
+             its partition once it is mounted",
             laid.fs_bytes >> 20,
             laid.written_bytes >> 10
         )),

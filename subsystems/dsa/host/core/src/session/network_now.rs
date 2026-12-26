@@ -11,7 +11,7 @@ use dsa_protocol::control;
 use dsa_protocol::host_api::types::{GuestPort, HostConnectionKind, ListeningPort, LocalhostPorts};
 use dsa_protocol::kernel_memory::tell_localhost_ports;
 use dsa_transport::{Connection, FrameSender, Listener};
-use dsx_api::guest_ports::{self, Choices, Whose};
+use dsx_api::guest_ports::{self, Choices, Port, Whose};
 use dsx_hal::connection::{Carrier, Connection as HostConnection};
 
 use super::{Session, SessionState, Shared};
@@ -62,7 +62,7 @@ impl NetworkNow {
     /// The package that stands for the port `port` of the Android user `uid`; empty when no
     /// installed app runs as it. Of several that share the user it is the one with a choice, so
     /// that the same choice is changed again, and otherwise the first.
-    fn owner(&self, uid: u32, port: u16) -> &str {
+    fn owner(&self, uid: u32, port: Port) -> &str {
         let chosen = |(package, _): &(&str, &App)| self.choices.get(package, port).is_some();
         (self.sharing(uid).find(chosen))
             .or_else(|| self.sharing(uid).next())
@@ -81,9 +81,13 @@ impl NetworkNow {
     /// The ports the settings list. `label_of` names an app the guest has not listed yet.
     fn ports(&self, label_of: impl Fn(&str) -> Option<String>) -> Vec<GuestPort> {
         let listening = (self.listening.iter()).filter_map(|one| {
-            let port = one.port.try_into().ok()?;
+            let port = Port {
+                number: one.port.try_into().ok()?,
+                udp: one.udp,
+            };
             Some(guest_ports::Listener {
-                port,
+                port: port.number,
+                udp: port.udp,
                 owner: self.owner(one.uid, port).to_owned(),
                 name: self.names(one.uid),
                 at_localhost: one.at_localhost,
@@ -160,10 +164,10 @@ fn is_an_apps(uid: u32) -> bool {
     matches!(uid % USERS_APART, 10_000..=19_999 | 20_000..=29_999 | 90_000..=99_999)
 }
 
-/// The ports of `listening` that apps listen on, each once and in order.
+/// The TCP ports of `listening` that apps listen on, each once and in order.
 fn ports_of_apps(listening: &[ListeningPort]) -> Vec<u16> {
     let mut ports: Vec<u16> = (listening.iter())
-        .filter(|one| is_an_apps(one.uid))
+        .filter(|one| is_an_apps(one.uid) && !one.udp)
         .filter_map(|one| one.port.try_into().ok())
         .collect();
     ports.sort_unstable();
@@ -262,8 +266,7 @@ impl Shared {
 
 impl Session {
     /// The host's network as Android's apps are on it now: off while Android does not run.
-    /// `None` where the session does not follow the host's connection, for the guest is on a
-    /// network of its own then.
+    /// `None` where the session does not follow the host's connection.
     pub fn network(&self) -> Option<NetworkStatus> {
         let installed = |package: &str| {
             let app = self.shared.installed_app(package)?;
@@ -277,7 +280,8 @@ impl Session {
                 now.ports(installed),
             )
         };
-        if matches!(self.state(), SessionState::Stopped | SessionState::Stopping) {
+        let state = self.state();
+        if matches!(state, SessionState::Stopped | SessionState::Stopping) {
             // What the user changed can be changed back while Android does not run.
             return Some(NetworkStatus {
                 ports,
@@ -291,6 +295,11 @@ impl Session {
             ports,
             ..NetworkStatus::default()
         };
+        // Each of the guest's programs is a process of this host, which asks this host's
+        // resolver for the program's names.
+        if state != SessionState::Starting {
+            status.dns_resolver = NetworkStatus::DNS_HOST.into();
+        }
         if let Some(connection) = connection {
             status.connection = match connection.carrier {
                 Carrier::Wired => HostConnectionKind::Wired,
@@ -379,6 +388,11 @@ mod tests {
             at(8080, 10_123),
             at(3000, 1_010_200),
             at(4000, 99_001),
+            // One for datagrams is no port to connect to.
+            ListeningPort {
+                udp: true,
+                ..at(5353, 10_123)
+            },
         ];
         assert_eq!(ports_of_apps(&listening), [3000, 4000, 8080, 9090]);
     }

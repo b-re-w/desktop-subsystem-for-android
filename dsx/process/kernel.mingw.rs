@@ -15,6 +15,7 @@ use crate::Start;
 use dsx_kernel::apart::Done;
 use dsx_kernel::links::{Fetch, Fetched, PipeEnd};
 use dsx_memory::file::Held;
+use dsx_memory::peer::Right;
 use dsx_memory::{Changes, Peer, Pool, PAGE, VIEW};
 use dsx_syscall::channel::{Names, Socket};
 use dsx_syscall::{Channel, Compartment, Reply, Request, Stops};
@@ -46,6 +47,9 @@ pub struct Guest {
     pid: u32,
     /// Where the process's own pages are: the page at byte `at` of the pool is at `own_at + at`.
     own_at: u64,
+    /// Where the process's view of the pool is ([`Start::pool_at`]), or 0 when this process does not
+    /// know.
+    pool_at: u64,
     /// The pieces of the pool the process was given ([`Guest::give_piece`]), by where each is.
     pieces: Mutex<Pieces>,
     /// Counts the process among those the kernel let go of from when this goes until it ended.
@@ -409,12 +413,15 @@ pub struct Waiting {
 
 impl Waiting {
     /// Starts one as [`Guest::start_under`] does. With `ahead` it is told so: it makes its compartment
-    /// and waits for whatever comes next, which may take any time.
+    /// and waits for whatever comes next, which may take any time. `kernel` is
+    /// [`Start::kernel`], and `rings` this process's handles of what [`Start::rings`] are.
     pub fn start(
         above: Option<&Above>,
         program: &Path,
         pool: &Arc<Pool>,
         asked: &Asked,
+        kernel: [u64; crate::start::KERNEL],
+        rings: &[usize],
         ahead: bool,
     ) -> Result<Self> {
         let mut steps = Steps::new();
@@ -431,7 +438,7 @@ impl Waiting {
         steps.done("host process");
         let platform = Compartment::platform().map_err(std::io::Error::other)?;
         if ahead {
-            input.write_all(crate::start::ahead_line(&platform).as_bytes())?;
+            input.write_all(crate::start::ahead_line(&kernel, &platform).as_bytes())?;
         }
         let pid = child.id();
         let peer = Peer::of(&child)?;
@@ -442,14 +449,27 @@ impl Waiting {
             control: give(&peer, &control)?,
             stops: {
                 let [marks, asked] = stops.handles();
-                [peer.give(marks)?, peer.give(asked)?]
+                [
+                    peer.give(marks, Right::MapWrite)?,
+                    peer.give(asked, Right::Wait)?,
+                ]
             },
-            bell: peer.give(bell.0.event() as usize)?,
+            bell: peer.give(bell.0.event() as usize, Right::Set)?,
             changes_at: 0,
             changes_pages: 0,
             // The addresses take no memory: the process commits a page there when it is its own.
             own_at: peer.reserve(pool.len())?,
+            pool_at: match kernel[1] {
+                0 => 0,
+                // As much as it opens (`inside::pool`).
+                len => peer.reserve_pool(len.max(pool.len()))?,
+            },
+            empties: false,
             barriers: 0,
+            kernel,
+            rings: (rings.iter())
+                .map(|&ring| peer.give(ring, Right::Set))
+                .collect::<Result<_>>()?,
             platform,
         };
         steps.done("handles");
@@ -471,6 +491,12 @@ impl Waiting {
             pid,
             steps,
         })
+    }
+
+    /// The process may be another child's once its program ended ([`Start::empties`]).
+    pub fn empties(mut self, empties: bool) -> Self {
+        self.start.empties = empties;
+        self
     }
 
     /// Keeps `held` until the process has ended.
@@ -499,7 +525,7 @@ impl Waiting {
         let (handle, made) = (self.pool)
             .piece(piece)
             .ok_or_else(|| std::io::Error::other("the queue's pages are not committed"))?;
-        self.start.pool = self.peer.give(handle)?;
+        self.start.pool = self.peer.give(handle, Right::MapWrite)?;
         (self.start.changes_at, self.start.changes_pages) = (changes_at, changes_pages);
         (self.input).write_all(self.start.to_line().as_bytes())?;
         self.steps.done("its line");
@@ -512,6 +538,7 @@ impl Waiting {
             peer: Arc::new(self.peer),
             pid: self.pid,
             own_at: self.start.own_at,
+            pool_at: self.start.pool_at,
             pieces: Mutex::new(pieces),
             _left: None,
             _tie: self.tie,
@@ -533,6 +560,8 @@ impl Guest {
     /// outputs. It maps no other piece of the pool until it is given one through its queue. Its
     /// first thread then sends [`dsx_syscall::Request::Start`] and waits for its registers.
     ///
+    /// `kernel` is [`Start::kernel`].
+    ///
     /// `asked` is called whenever a thread asks that was let go ([`Channel::let_go`]), and when
     /// the process ended.
     pub fn start(
@@ -540,9 +569,11 @@ impl Guest {
         pool: &Arc<Pool>,
         changes_at: u64,
         changes_pages: u64,
+        kernel: [u64; crate::start::KERNEL],
         asked: &Asked,
     ) -> Result<Self> {
-        Self::start_under(None, program, pool, changes_at, changes_pages, asked)
+        let changes = (changes_at, changes_pages);
+        Self::start_under(None, program, pool, changes, kernel, asked)
     }
 
     /// [`Guest::start`], where the process is a child of `above`, if there is one, and not of this
@@ -551,11 +582,12 @@ impl Guest {
         above: Option<&Above>,
         program: &Path,
         pool: &Arc<Pool>,
-        changes_at: u64,
-        changes_pages: u64,
+        (changes_at, changes_pages): (u64, u64),
+        kernel: [u64; crate::start::KERNEL],
         asked: &Asked,
     ) -> Result<Self> {
-        Waiting::start(above, program, pool, asked, false)?.begin(changes_at, changes_pages)
+        Waiting::start(above, program, pool, asked, kernel, &[], false)?
+            .begin(changes_at, changes_pages)
     }
 
     /// The process, counted in `ends` from when the kernel lets go of it until it ended.
@@ -611,7 +643,7 @@ impl Guest {
     /// its view keeps the piece, until the [`dsx_memory::Change::Take`] that follows when the
     /// piece goes or the process uses it no more.
     pub fn give_piece(&self, at: u64, handle: usize, made: u64) -> Result<u64> {
-        let theirs = self.peer.give(handle)?;
+        let theirs = self.peer.give(handle, Right::MapWrite)?;
         self.pieces().give(at, made);
         Ok(theirs as u64)
     }
@@ -673,10 +705,16 @@ impl Guest {
     }
 
     /// Gives the process a handle of its own to the file that this process's `file` names
-    /// ([`dsx_memory::FileMemory::handle`]), and returns its value there.
-    pub fn give_file(&self, file: u32) -> Result<u32> {
+    /// ([`dsx_memory::FileMemory::handle`]), to read it or to `write` it too, and returns its value
+    /// there.
+    pub fn give_file(&self, file: u32, write: bool) -> Result<u32> {
+        let right = if write {
+            Right::MapWrite
+        } else {
+            Right::MapRead
+        };
         // Only the low half of a handle means anything, in a program of either width.
-        Ok(self.peer.give(file as usize)? as u32)
+        Ok(self.peer.give(file as usize, right)? as u32)
     }
 
     /// Takes back what [`Guest::give_file`] gave. The process applied the changes
@@ -690,7 +728,7 @@ impl Guest {
     /// its length in two bytes. The end comes when the process cannot answer.
     pub fn names(&self, datagrams: bool) -> Result<OwnedHandle> {
         let (ours, theirs) = names::pair()?;
-        let pipe = self.peer.give(names::value(&theirs))?;
+        let pipe = self.peer.give(names::value(&theirs), Right::Talk)?;
         if !self.control.ask(Reply::Names(Names { pipe, datagrams })) {
             return Err(std::io::ErrorKind::BrokenPipe.into());
         }
@@ -701,7 +739,7 @@ impl Guest {
     /// the kernel's end of the pipe they go over ([`dsx_kernel::links::Links::through`]).
     pub fn proxy(&self) -> Result<OwnedHandle> {
         let (ours, theirs) = names::pair()?;
-        let pipe = self.peer.give(names::value(&theirs))?;
+        let pipe = self.peer.give(names::value(&theirs), Right::Talk)?;
         if !self.control.ask(Reply::Proxy(pipe)) {
             return Err(std::io::ErrorKind::BrokenPipe.into());
         }
@@ -713,7 +751,7 @@ impl Guest {
     /// control channel, which is answered also while its compartment rests.
     pub fn held(&self) -> Result<Vec<Held>> {
         let (ours, theirs) = names::pair()?;
-        let pipe = self.peer.give(names::value(&theirs))?;
+        let pipe = self.peer.give(names::value(&theirs), Right::Talk)?;
         // The end comes when the process's own handle is closed, so there is no other.
         drop(theirs);
         if !self.control.ask(Reply::Files(pipe)) {
@@ -726,7 +764,7 @@ impl Guest {
     /// once it is through with them, or gone.
     pub fn rest_files(&self) -> Result<()> {
         let (ours, theirs) = names::pair()?;
-        let pipe = self.peer.give(names::value(&theirs))?;
+        let pipe = self.peer.give(names::value(&theirs), Right::Talk)?;
         // The end comes when the process's own handle is closed, so there is no other.
         drop(theirs);
         if !self.control.ask(Reply::LetGo(pipe)) {
@@ -816,8 +854,12 @@ impl crate::guests::Process for Guest {
         Guest::own_have(self, at)
     }
 
-    fn give_file(&self, file: u32) -> Result<u32> {
-        Guest::give_file(self, file)
+    fn give_file(&self, file: u32, write: bool) -> Result<u32> {
+        Guest::give_file(self, file, write)
+    }
+
+    fn files_say_who_writes(&self) -> bool {
+        true
     }
 
     fn held(&self) -> Result<Vec<Held>> {
@@ -837,7 +879,7 @@ impl crate::guests::Process for Guest {
     }
 
     fn piece_to_give(&self, pool: &Pool, piece: u64) -> Option<(usize, u64)> {
-        if pool.piece(piece).is_none() {
+        if piece < pool.len() && pool.piece(piece).is_none() {
             // The kernel committed the pages before it named them; a piece that went since
             // is made again, as the kernel's own touch would.
             let _ = pool.commit(piece, VIEW.min(pool.len() - piece));
@@ -877,8 +919,16 @@ impl crate::guests::Process for Guest {
         self.pieces().renew()
     }
 
+    fn emptied(&self) {
+        *self.pieces() = Pieces::default();
+    }
+
     fn piece_gone(&self, piece: u64, made: u64) -> bool {
         self.pieces().gone(piece, made)
+    }
+
+    fn piece_shut(&self, piece: u64) -> Option<bool> {
+        (self.pool_at != 0).then(|| self.peer.take_piece(self.pool_at + piece))
     }
 
     fn let_go(&self) -> bool {
@@ -918,8 +968,13 @@ impl crate::guests::Process for Guest {
     }
 }
 
-/// The process's own handles of `channel`.
+/// The process's own handles of `channel`: it sets the event the kernel sleeps on, and sleeps on
+/// the other.
 fn give(peer: &Peer, channel: &Channel) -> Result<[usize; 3]> {
     let [call, kernel, caller] = channel.handles();
-    Ok([peer.give(call)?, peer.give(kernel)?, peer.give(caller)?])
+    Ok([
+        peer.give(call, Right::MapWrite)?,
+        peer.give(kernel, Right::Set)?,
+        peer.give(caller, Right::Wait)?,
+    ])
 }

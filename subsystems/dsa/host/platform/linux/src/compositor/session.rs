@@ -1233,7 +1233,9 @@ impl Main {
                     }
                 }
             }
-            None => {}
+            // Android has one display of its own, and is told nothing of the monitors. Its frames
+            // are in the renderer's images.
+            Some(ForSide::Screens(_) | ForSide::BufferReleased { .. }) | None => {}
         }
     }
 
@@ -1453,7 +1455,15 @@ pub fn run() -> Result<(), String> {
     };
     let mut wm = Wm::new(OwnWindowsPlatform::new(desktop, Box::new(side)));
     // A window that opens with no frame asks the guest for its task's frame until one arrives.
-    wm.watch_frames(drawn.clone());
+    // The frame a task given a size outside a drag waits for wakes the loop.
+    {
+        let to_main = Mutex::new(to_main.clone());
+        wm.watch_frames(drawn.clone(), move || {
+            if let Ok(to_main) = to_main.lock() {
+                to_main.send(Message::Look);
+            }
+        });
+    }
     let mut main = Main {
         wm,
         input,

@@ -14,7 +14,7 @@ fn fr14_a_guest_that_printed_nothing_failed_on_the_host() {
 
 #[test]
 fn fr14_a_boot_whose_console_was_not_kept_does_not_blame_the_image() {
-    // Without a console nothing shows that the guest's kernel ran: a VM worker that died at
+    // Without a console nothing shows that the guest's kernel ran: a kernel process that died at
     // start looks the same as a guest that died later.
     assert_eq!(FailureSide::from_console(None), FailureSide::Host);
     assert_eq!(FailureSide::from_console(Some(false)), FailureSide::Host);
@@ -23,7 +23,7 @@ fn fr14_a_boot_whose_console_was_not_kept_does_not_blame_the_image() {
 
 #[test]
 fn fr14_nfr5_a_vm_the_host_ended_is_the_hosts_failure_whatever_the_guest_printed() {
-    // Hyper-V's worker, crosvm or the Virtualization framework ended the VM under a guest that
+    // The host ended the process of the guest's kernel after it
     // had already printed: the image is not to blame.
     for printed in [None, Some(false), Some(true)] {
         assert_eq!(

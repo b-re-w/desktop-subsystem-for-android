@@ -1,0 +1,32 @@
+Write no swap files
+The host pages what the guest does not use. The option that encrypts swap files goes with them, and
+so does the only call of AES-XTS.
+
+diff --git a/config/MASTER.x86_64 b/config/MASTER.x86_64
+index 58c9a41864f4..05a34907fef0 100644
+--- a/config/MASTER.x86_64
++++ b/config/MASTER.x86_64
+@@ -61,7 +61,7 @@
+ #  SCHED_RELEASE =  [ SCHED_BASE ]
+ #  SCHED_DEV =      [ SCHED_BASE ]
+ #  SCHED_DEBUG =    [ SCHED_BASE ]
+-#  VM_BASE =        [ vm_pressure_events memorystatus dynamic_codesigning config_code_decryption encrypted_swap config_deferred_reclaim ]
++#  VM_BASE =        [ vm_pressure_events memorystatus dynamic_codesigning config_code_decryption config_deferred_reclaim ]
+ #  VM_DEBUG =       [ VM_BASE ]
+ #  VM_DEV =         [ VM_BASE ]
+ #  VM_RELEASE =     [ VM_BASE ]
+diff --git a/osfmk/vm/vm_pageout.c b/osfmk/vm/vm_pageout.c
+index c082d1afcaa8..21ade20a06ed 100644
+--- a/osfmk/vm/vm_pageout.c
++++ b/osfmk/vm/vm_pageout.c
+@@ -344,7 +344,9 @@ struct vm_pageout_debug vm_pageout_debug;
+ struct vm_pageout_vminfo vm_pageout_vminfo;
+ struct vm_pageout_state  vm_pageout_state;
+ 
+-#if XNU_TARGET_OS_OSX
++#if CONFIG_HOSTED      /* the host pages, and the kernel writes no swap files beside it */
++#define VM_COMPRESSOR_CONFIG_DEFAULT VM_PAGER_COMPRESSOR_NO_SWAP
++#elif XNU_TARGET_OS_OSX
+ #define VM_COMPRESSOR_CONFIG_DEFAULT VM_PAGER_COMPRESSOR_WITH_SWAP
+ #elif CONFIG_FREEZE
+ #define VM_COMPRESSOR_CONFIG_DEFAULT VM_PAGER_FREEZER_WITH_SWAP

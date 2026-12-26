@@ -4,6 +4,7 @@
 //! process outside ([`Beside`]) does that thing for them, over a pipe that only the user and the
 //! programs of that one container may open.
 
+use crate::contain::host::guests::kernel_of;
 use crate::contain::Container;
 use std::ffi::c_void;
 use std::fs::File;
@@ -64,6 +65,15 @@ pub(crate) enum Kind {
     Messages,
 }
 
+/// Which programs of a container may open a pipe.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Whose {
+    /// The kernel's process alone.
+    Kernels,
+    /// The guest processes, and the kernel's too.
+    Guests,
+}
+
 /// Where the programs of one container find a service, and who may open it there.
 pub(crate) struct Place {
     name: Vec<u16>,
@@ -73,15 +83,24 @@ pub(crate) struct Place {
 }
 
 impl Place {
-    /// The pipe of `service` for the programs of `container`, made with the rights of whom they
-    /// run as.
-    pub(crate) fn of(container: &Container, service: &str, kind: Kind) -> Result<Self> {
+    /// The pipe of `service` for the programs of `container` that `whose` says, made with the
+    /// rights of whom they run as.
+    pub(crate) fn of(
+        container: &Container,
+        service: &str,
+        whose: Whose,
+        kind: Kind,
+    ) -> Result<Self> {
         let user = container.user()?;
         let sid = container.sid()?;
-        // The user and the container's programs alone; those run at low integrity, so the pipe
+        let inside = match whose {
+            Whose::Kernels => &kernel_of(&sid)?,
+            Whose::Guests => &sid,
+        };
+        // The user and those programs alone; they run at low integrity, so the pipe
         // is open to that from below.
         let rules = wide(&format!(
-            "D:P(A;;GA;;;{user})(A;;GRGW;;;{sid})S:(ML;;NW;;;LW)"
+            "D:P(A;;GA;;;{user})(A;;GRGW;;;{inside})S:(ML;;NW;;;LW)"
         ));
         let mut described: *mut c_void = null_mut();
         // SAFETY: the text ends with a zero; what is made is freed when `Described` is dropped.
@@ -127,17 +146,19 @@ pub(crate) struct Beside {
 }
 
 impl Beside {
-    /// Begins `service` for the programs of `container`, with the rights of whom they run as.
+    /// Begins `service` for the programs of `container` that `whose` says, with the rights of whom
+    /// they run as.
     /// Each program that opens the pipe is answered on a thread of its own with `stack` bytes
     /// of stack. Two processes of one user may begin the same service for one container: each
     /// serves the same pipe, and any of them answers for both.
     pub(crate) fn start(
         container: &Container,
         service: &'static str,
+        whose: Whose,
         stack: usize,
         serve: Serve,
     ) -> Result<Self> {
-        let place = Place::of(container, service, Kind::Bytes)?;
+        let place = Place::of(container, service, whose, Kind::Bytes)?;
         // SAFETY: an event of this process alone, owned by what is made.
         let stop = unsafe { CreateEventW(null(), 1, 0, null()) };
         if stop.is_null() {
@@ -306,6 +327,20 @@ impl Pipe {
         // SAFETY: just made.
         let done = unsafe { OwnedHandle::from_raw_handle(done) };
         Ok(Self { handle, done })
+    }
+
+    /// Opens the pipe of `service` as [`open`] does.
+    pub(crate) fn open(service: &str, container: &str) -> Result<Self> {
+        Self::new(opened(service, container, FILE_FLAG_OVERLAPPED)?.into_raw_handle())
+    }
+
+    pub(crate) fn handle(&self) -> HANDLE {
+        raw(&self.handle)
+    }
+
+    /// The pipe alone, for other use.
+    pub(crate) fn into_handle(self) -> OwnedHandle {
+        self.handle
     }
 
     /// The number of the process that opened it.
@@ -478,24 +513,13 @@ pub(crate) fn container() -> Option<String> {
 /// Opens the pipe of `service` for the programs of the container `container`, when it is the
 /// user's: a pipe of that name that somebody else made hears nothing.
 pub(crate) fn open(service: &str, container: &str) -> Result<File> {
-    opened(&pipe_name(service, container), 0)
+    opened(service, container, 0).map(File::from)
 }
 
 /// As [`open`], for a service whose pipe carries messages, as a handle that reads and writes at
 /// once and is the caller's to close.
 pub(crate) fn open_messages(service: &str, container: &str) -> Result<usize> {
-    let name = pipe_name(service, container);
-    let pipe = loop {
-        match opened(&name, FILE_FLAG_OVERLAPPED) {
-            // Another program opened the end there was, and the next one is being made. The host
-            // says when it is there, which another may take first.
-            // SAFETY: the name ends with a zero.
-            Err(error)
-                if error.raw_os_error() == Some(ERROR_PIPE_BUSY as i32)
-                    && unsafe { WaitNamedPipeW(name.as_ptr(), BUSY_MS) } != 0 => {}
-            other => break other?,
-        }
-    };
+    let pipe = opened(service, container, FILE_FLAG_OVERLAPPED)?;
     let mode = PIPE_READMODE_MESSAGE;
     // SAFETY: an end just opened, and the mode lives through the call.
     if unsafe { SetNamedPipeHandleState(pipe.as_raw_handle(), &mode, null(), null()) } == 0 {
@@ -504,28 +528,40 @@ pub(crate) fn open_messages(service: &str, container: &str) -> Result<usize> {
     Ok(pipe.into_raw_handle() as usize)
 }
 
-fn opened(name: &[u16], flags: u32) -> Result<File> {
-    // SAFETY: the name ends with a zero. Whoever answers is not let to act as this process.
-    let pipe = unsafe {
-        CreateFileW(
-            name.as_ptr(),
-            GENERIC_READ | GENERIC_WRITE,
-            0,
-            null(),
-            OPEN_EXISTING,
-            flags | SECURITY_SQOS_PRESENT | SECURITY_ANONYMOUS,
-            null_mut(),
-        )
+fn opened(service: &str, container: &str, flags: u32) -> Result<OwnedHandle> {
+    let name = pipe_name(service, container);
+    let pipe = loop {
+        // SAFETY: the name ends with a zero. Whoever answers is not let to act as this process.
+        let pipe = unsafe {
+            CreateFileW(
+                name.as_ptr(),
+                GENERIC_READ | GENERIC_WRITE,
+                0,
+                null(),
+                OPEN_EXISTING,
+                flags | SECURITY_SQOS_PRESENT | SECURITY_ANONYMOUS,
+                null_mut(),
+            )
+        };
+        if pipe != INVALID_HANDLE_VALUE {
+            break pipe;
+        }
+        let error = Error::last_os_error();
+        // Another program opened the end there was, and the next one is being made. The host says when
+        // it is there, which another may take first.
+        // SAFETY: the name ends with a zero.
+        if error.raw_os_error() != Some(ERROR_PIPE_BUSY as i32)
+            || unsafe { WaitNamedPipeW(name.as_ptr(), BUSY_MS) } == 0
+        {
+            return Err(error);
+        }
     };
-    if pipe == INVALID_HANDLE_VALUE {
-        return Err(Error::last_os_error());
-    }
     // SAFETY: just opened, and owned by what is returned.
-    let file = unsafe { File::from_raw_handle(pipe) };
+    let owned = unsafe { OwnedHandle::from_raw_handle(pipe) };
     if !kept_by_user(pipe) {
         return Err(ErrorKind::PermissionDenied.into());
     }
-    Ok(file)
+    Ok(owned)
 }
 
 /// Whether the pipe's owner is whom this thread acts as, or whom the host makes the owner of

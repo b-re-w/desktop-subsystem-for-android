@@ -231,9 +231,13 @@ pub fn let_connect(container: &Container, places: &[&str]) -> std::io::Result<()
     (places.iter()).try_for_each(|place| container.admit_connecting(Path::new(place)))
 }
 
-/// The container has the host itself keep the guest from the host's own services.
-pub fn own_addresses() -> Option<dsx_kernel::guard::Ask> {
-    None
+/// The container has the host itself keep the guest's connections and datagrams from the host's own
+/// services. The programs of the host's kernel that do it do not see an echo request, which this
+/// process keeps there.
+pub fn keeps() -> Option<dsx_kernel::guard::Keeps> {
+    crate::contain::contained().then_some(dsx_kernel::guard::Keeps::Echoes(
+        dsx_kernel::networks::own_addresses,
+    ))
 }
 
 /// This process makes the listeners at localhost: the host has its programs reach the container's.

@@ -24,8 +24,8 @@ use dsa_host_core::power::{PowerHub, PowerState};
 use dsa_host_core::power_hints::{mode, PowerHint};
 use dsa_host_core::print::{Duplex, PrintEvent, PrintLayout, PrintOutcome, PrintRequest};
 use dsa_host_core::session::{
-    BackgroundRequest, BootProblem, GuestExit, GuestIdleEvent, GuestPower, GuestStall,
-    MemoryResizer, Session, SessionConfig, SessionError, SessionEvent, SessionState, StopReason,
+    BackgroundRequest, BootProblem, GuestExit, GuestPower, GuestStall, Session, SessionConfig,
+    SessionError, SessionEvent, SessionState, StopReason,
 };
 use dsa_host_core::tasks::{Bounds, StatusBarAppearance, Task, TaskEvent, TaskRequest};
 use dsa_host_core::test_guest::TestGuest;
@@ -47,9 +47,9 @@ struct Guest {
     starts: usize,
     fail_start: Option<String>,
     fail_stop: Option<String>,
-    /// Set to make the guest end by itself, as a VM that crashes during boot does.
+    /// Set to make the guest end by itself, as a guest that crashes during boot does.
     exited: Option<String>,
-    /// Set when the host ended the guest's VM, as when Hyper-V's VM worker process dies: the
+    /// Set when the host ended the guest, as when the kernel's process is killed: the
     /// launcher then reports the failure as the host's.
     host_ended_it: bool,
     /// Set to make the launcher say the guest never ran: its kernel printed nothing.
@@ -79,27 +79,16 @@ struct Guest {
     missing: Option<String>,
     /// How many times the session looked for what is missing.
     prerequisite_looks: usize,
-    /// The memory range the launcher offers, and each size the session set.
-    memory_range: Option<(u64, u64)>,
-    memory_sizes: Vec<u64>,
-    /// Sizes the platform fails to set once each, as Hyper-V timed out taking 1.5 GiB back,
-    /// and how many times the session told the launcher growing failed for good.
-    refuse_memory: Vec<u64>,
-    growth_failed: usize,
-    /// Set to resize on a thread of the launcher's own that waits until this is opened, as
-    /// Hyper-V took 45 s over one resize.
-    resize_gate: Option<Arc<(Mutex<bool>, std::sync::Condvar)>>,
     /// What the launcher tells about a guest that is late.
     stall: Option<String>,
-    /// The memory the guest shares for print documents, as the service maps it; none by
-    /// default.
-    print_region: Option<Arc<dsa_host_core::video_slots::MemoryRegion>>,
+    /// Whether the guest's agent makes each print document's memory on a link of its own.
+    prints_through_links: bool,
     /// What the session asked to be called when the host volume changes, as the OS would.
     volume_watch: Option<VolumeChanged>,
     /// How many times the guest was to let go of what it does not use.
     let_go_of_unused: usize,
     opened: Vec<String>,
-    /// Whether the guest is a VM that can power itself off, and why its hypervisor cannot ask
+    /// Whether the guest can power itself off, and why its launcher cannot ask
     /// it, if it cannot.
     can_power_off: bool,
     cannot_ask: Option<String>,
@@ -107,9 +96,9 @@ struct Guest {
     asleep_at: Option<Duration>,
     /// How long the computer has slept.
     slept: Duration,
-    /// Set for a VM that powers off as soon as its hypervisor asks it.
+    /// Set for a guest that powers off as soon as its launcher asks it.
     powers_off_when_asked: bool,
-    /// How many times the session had the hypervisor ask it.
+    /// How many times the session had the launcher ask it.
     asked_to_power_off: usize,
     /// Set for a guest whose kernel ends when it alone is asked to.
     kernel_ends_when_asked: bool,
@@ -149,7 +138,7 @@ fn changed() -> &'static dsa_host_core::queue::Bell {
     CHANGED.get_or_init(dsa_host_core::queue::Bell::new)
 }
 
-/// `session`, which rings [`changed`] at each change of its state (its problem and its VM's
+/// `session`, which rings [`changed`] at each change of its state (its problem and its guest's
 /// ID among them), of its guest's memory report, and of its tasks.
 fn watched(session: Session) -> Session {
     session.ring_on_memory_change(changed());
@@ -163,7 +152,7 @@ fn running() -> Duration {
 }
 
 impl FakeLauncher {
-    /// A guest that is a VM: it can power itself off.
+    /// A guest that can power itself off.
     fn vm() -> FakeLauncher {
         let launcher = FakeLauncher::default();
         launcher.0.lock().unwrap().can_power_off = true;
@@ -187,7 +176,7 @@ impl FakeLauncher {
     fn power_off(&self) {
         let exit = {
             let mut guest = self.0.lock().unwrap();
-            guest.exited = Some("the VM was shut down by the guest".into());
+            guest.exited = Some("Android shut down".into());
             guest.exit.clone()
         };
         if let Some(exit) = exit {
@@ -242,9 +231,8 @@ impl TestGuest for FakeLauncher {
         guest.can_power_off
     }
 
-    fn print_region(&self) -> Option<Arc<dyn dsa_host_core::video_slots::SharedRegion>> {
-        let region = self.0.lock().unwrap().print_region.clone()?;
-        Some(region as Arc<dyn dsa_host_core::video_slots::SharedRegion>)
+    fn prints_through_links(&self) -> bool {
+        self.0.lock().unwrap().prints_through_links
     }
 
     fn start(&mut self, secret: &BootSecret) -> Result<(), String> {
@@ -331,43 +319,6 @@ impl TestGuest for FakeLauncher {
         missing
     }
 
-    fn memory_growth(&self) -> Option<Box<dyn dsa_host_core::memory::GuestMemoryGrowth>> {
-        let (base, max) = self.0.lock().unwrap().memory_range?;
-        Some(Box::new(dsa_host_vm::vm_memory::MemoryGrowth::new(
-            base, max,
-        )))
-    }
-
-    fn set_memory_mb(&mut self, mb: u64) -> Result<(), String> {
-        let mut guest = self.0.lock().unwrap();
-        guest.memory_sizes.push(mb);
-        let refused = guest.refuse_memory.iter().position(|&size| size == mb);
-        if let Some(at) = refused {
-            guest.refuse_memory.remove(at);
-        }
-        drop(guest);
-        changed().ring();
-        match refused {
-            Some(_) => Err(format!(
-                "HcsModifyComputeSystem failed (HRESULT 0x800705b4) setting {mb} MiB"
-            )),
-            None => Ok(()),
-        }
-    }
-
-    fn memory_growth_failed(&mut self, _why: &str) {
-        self.0.lock().unwrap().growth_failed += 1;
-        changed().ring();
-    }
-
-    fn memory_resizer(&mut self) -> Option<Box<dyn MemoryResizer>> {
-        let gate = self.0.lock().unwrap().resize_gate.clone()?;
-        Some(Box::new(BlockingResizer {
-            launcher: self.clone(),
-            gate,
-        }))
-    }
-
     fn watch_disk_volume(&mut self, volume_changed: VolumeChanged) {
         self.0.lock().unwrap().volume_watch = Some(volume_changed);
         changed().ring();
@@ -405,24 +356,6 @@ impl TestGuest for FakeLauncher {
         drop(guest);
         changed().ring();
         Ok(())
-    }
-}
-
-/// A resize that waits until its gate opens, then records the size as the launcher does.
-struct BlockingResizer {
-    launcher: FakeLauncher,
-    gate: Arc<(Mutex<bool>, std::sync::Condvar)>,
-}
-
-impl MemoryResizer for BlockingResizer {
-    fn set_memory_mb(&mut self, mb: u64) -> Result<(), String> {
-        let (open, changed) = &*self.gate;
-        let mut open = open.lock().unwrap();
-        while !*open {
-            open = changed.wait(open).unwrap();
-        }
-        drop(open);
-        self.launcher.set_memory_mb(mb)
     }
 }
 
@@ -513,14 +446,14 @@ fn fr2_a_new_session_is_stopped() {
     assert_eq!(session.last_reason(), None);
 }
 
-/// The compositor binds its Hyper-V sockets to the VM's ID, and the guest renders before
+/// The compositor serves the guest by its ID, and the guest renders before
 /// the agent connects, so the ID is known as soon as the guest is running.
 #[test]
 fn fr3_the_vm_id_is_known_while_the_guest_boots() {
     let (session, _connector) = session_with(FakeLauncher::default(), WAIT);
     session.start();
     assert!(session.wait_for(SessionState::Starting, WAIT));
-    wait_until("the VM's ID", || session.vm_id().is_some());
+    wait_until("the guest's ID", || session.vm_id().is_some());
     assert_eq!(session.vm_id().as_deref(), Some("fake-vm"));
     assert_eq!(session.state(), SessionState::Starting);
 }
@@ -913,7 +846,7 @@ fn fr2_an_agent_that_never_connects_returns_the_session_to_stopped_with_the_caus
 
 #[test]
 fn fr14_an_agent_that_never_connects_to_a_guest_that_never_ran_is_a_host_failure() {
-    // A VM that runs but whose kernel prints nothing until the time is up, as an ARM64
+    // A guest that runs but whose kernel prints nothing until the time is up, as an ARM64
     // firmware that found no kernel in the boot folder: the image never ran.
     let launcher = FakeLauncher::default();
     launcher.0.lock().unwrap().never_ran = true;
@@ -1123,7 +1056,7 @@ fn fr2_stop_while_starting_stops_the_guest() {
     assert_eq!(launcher.processes(), 0);
 }
 
-/// A session whose stop may take `stop_timeout`, over a VM that can power itself off.
+/// A session whose stop may take `stop_timeout`, over a guest that can power itself off.
 fn vm_session(launcher: &FakeLauncher, stop_timeout: Duration) -> (Session, MemoryConnector) {
     let (listener, connector) = memory::pair();
     let config = SessionConfig {
@@ -1141,7 +1074,7 @@ fn vm_session(launcher: &FakeLauncher, stop_timeout: Duration) -> (Session, Memo
 }
 
 /// Waits for the host's word that it stops Android, past whatever else it sends, and returns
-/// whether init is to power the VM off at once.
+/// whether init is to power the guest off at once.
 fn told_to_power_off(agent: &mut Box<dyn Connection>) -> bool {
     loop {
         let frame = agent
@@ -1166,7 +1099,7 @@ fn fr2_a_stop_has_android_shut_down_and_waits_for_the_vm_to_end() {
     assert_eq!(session.state(), SessionState::Stopping);
     // What draws for the guest goes on while it shuts down.
     assert_eq!(session.vm_id().as_deref(), Some("fake-vm"));
-    // The daemon ends before the VM does; the stop still waits for the VM.
+    // The daemon ends before the guest does; the stop still waits for the guest.
     drop(agent);
     assert!(!session.wait_for(SessionState::Stopped, Duration::from_millis(100)));
     assert!(launcher.0.lock().unwrap().ended.is_empty());
@@ -1364,7 +1297,7 @@ fn fr2_a_guest_that_hangs_while_another_thread_sends_to_it_is_stopped_in_time() 
         assert!(sending.join().unwrap().is_err());
     });
     let guest = launcher.0.lock().unwrap();
-    assert_eq!(guest.asked_to_power_off, 1, "its hypervisor asked it");
+    assert_eq!(guest.asked_to_power_off, 1, "its launcher asked it");
     assert_eq!(guest.ended, [None], "it was ended by force");
 }
 
@@ -1380,7 +1313,7 @@ fn fr2_a_guest_that_takes_no_word_of_its_stop_is_stopped_in_time() {
     session.stop();
     assert!(session.wait_for(SessionState::Stopped, WAIT));
     let guest = launcher.0.lock().unwrap();
-    assert_eq!(guest.asked_to_power_off, 1, "its hypervisor asked it");
+    assert_eq!(guest.asked_to_power_off, 1, "its launcher asked it");
     assert_eq!(guest.ended, [None], "it was ended by force");
 }
 
@@ -1425,7 +1358,7 @@ fn fr2_the_time_the_computer_sleeps_is_not_the_stops() {
 }
 
 #[test]
-fn fr2_a_guest_that_still_boots_is_asked_by_its_hypervisor() {
+fn fr2_a_guest_that_still_boots_is_asked_by_its_launcher() {
     let launcher = FakeLauncher::vm();
     launcher.0.lock().unwrap().powers_off_when_asked = true;
     let (session, _connector) = vm_session(&launcher, WAIT);
@@ -1445,7 +1378,7 @@ fn fr2_a_daemon_that_connects_while_android_stops_is_told() {
     session.start();
     let secret = launcher.secret();
     session.stop();
-    wait_until("the hypervisor to be asked", || {
+    wait_until("the launcher to be asked", || {
         launcher.0.lock().unwrap().asked_to_power_off == 1
     });
     let mut daemon = connector.connect(WAIT).expect("the daemon connects");
@@ -1656,7 +1589,7 @@ fn nfr5_a_guest_that_dies_leaves_the_host_alive_and_can_start_again() {
     let agent = connect_agent(&mut connector, &launcher);
     assert!(session.wait_for(SessionState::Active, WAIT));
 
-    // Guest VM dies and drops its channel.
+    // The guest dies and drops its channel.
     drop(agent);
     assert!(session.wait_for(SessionState::Stopped, WAIT));
     assert!(matches!(
@@ -1672,7 +1605,7 @@ fn nfr5_a_guest_that_dies_leaves_the_host_alive_and_can_start_again() {
     assert_eq!(launcher.processes(), 3);
 }
 
-/// A VM can end while the host's end of its control channel stays open (the Virtualization
+/// A guest can end while the host's end of its control channel stays open (the Virtualization
 /// framework does not close it), so the channel alone never says the guest is gone.
 #[test]
 fn nfr5_a_guest_that_ends_while_its_channel_stays_open_is_reported_stopped() {
@@ -1683,14 +1616,14 @@ fn nfr5_a_guest_that_ends_while_its_channel_stays_open_is_reported_stopped() {
     assert!(session.wait_for(SessionState::Active, WAIT));
     {
         let mut guest = launcher.0.lock().unwrap();
-        guest.exited = Some("Android's VM ended (the VM stopped with an error)".into());
+        guest.exited = Some("Android's kernel ended with an error".into());
         guest.diagnostics = Some("last line: Out of memory".into());
     }
     assert!(session.wait_for(SessionState::Stopped, WAIT));
     assert_eq!(
         session.last_reason(),
         Some(StopReason::GuestExited {
-            why: "Android's VM ended (the VM stopped with an error)".into(),
+            why: "Android's kernel ended with an error".into(),
             diagnostics: Some("last line: Out of memory".into()),
         })
     );
@@ -1704,7 +1637,7 @@ fn nfr5_a_guest_that_ends_while_its_channel_stays_open_is_reported_stopped() {
 }
 
 /// Starts a guest whose channel daemon connects and says Android has not finished booting, then
-/// ends its VM with `why`, with `host_ended_it` set as the launcher would report it. Returns how
+/// ends it with `why`, with `host_ended_it` set as the launcher would report it. Returns how
 /// the session said it stopped.
 fn vm_ended_after_the_daemon_connected(why: &str, host_ended_it: bool) -> Option<StopReason> {
     let launcher = FakeLauncher::default();
@@ -1719,27 +1652,23 @@ fn vm_ended_after_the_daemon_connected(why: &str, host_ended_it: bool) -> Option
         guest.host_ended_it = host_ended_it;
     }
     assert!(session.wait_for(SessionState::Stopped, WAIT));
-    assert_eq!(
-        launcher.processes(),
-        0,
-        "what was left of the VM was stopped"
-    );
+    assert_eq!(launcher.processes(), 0, "what was left of it was stopped");
     session.last_reason()
 }
 
 #[test]
 fn fr14_nfr5_a_vm_the_host_ended_after_the_daemon_connected_is_the_hosts_failure() {
-    // Hyper-V's VM worker died under a guest whose channel daemon was already up, before
+    // The kernel's process died under a guest whose channel daemon was already up, before
     // Android finished booting: the host failed, not the image.
-    let why = "Hyper-V's VM worker process ended unexpectedly, and the Android VM with it";
+    let why = "Android's kernel process was ended by the host";
     match vm_ended_after_the_daemon_connected(why, true) {
         Some(StopReason::HostFailed { why: said, .. }) => assert_eq!(said, why),
         other => panic!("{other:?}"),
     }
     // A guest that ended by itself at the same point is still the guest's failure.
-    match vm_ended_after_the_daemon_connected("the Android VM exited by itself", false) {
+    match vm_ended_after_the_daemon_connected("Android's kernel exited by itself", false) {
         Some(StopReason::GuestExited { why, .. }) => {
-            assert_eq!(why, "the Android VM exited by itself")
+            assert_eq!(why, "Android's kernel exited by itself")
         }
         other => panic!("{other:?}"),
     }
@@ -1767,11 +1696,11 @@ fn nfr5_a_guest_whose_kernel_panics_while_active_is_reported_crashed() {
     let agent = connect_agent(&mut connector, &launcher);
     assert!(session.wait_for(SessionState::Active, WAIT));
 
-    // The kernel panics; the VM resets in place, which takes the channel with it, and the
+    // The kernel panics; the guest resets in place, which takes the channel with it, and the
     // launcher sees the panic on the console.
     {
         let mut guest = launcher.0.lock().unwrap();
-        guest.exited = Some("Android's VM restarted by itself while it ran".into());
+        guest.exited = Some("Android restarted by itself while it ran".into());
         guest.crash_console = Some(PANIC_CONSOLE.into());
         guest.diagnostics = Some("the guest's console ended with: ...".into());
     }
@@ -1828,7 +1757,7 @@ fn nfr5_a_crash_seen_just_after_the_channel_closed_is_reported_crashed() {
     launcher.0.lock().unwrap().diagnostics = Some(PANIC_CONSOLE.into());
     drop(agent);
     thread::sleep(Duration::from_millis(300));
-    launcher.0.lock().unwrap().exited = Some("the Android VM exited by itself".into());
+    launcher.0.lock().unwrap().exited = Some("Android's kernel exited by itself".into());
     assert!(session.wait_for(SessionState::Stopped, WAIT));
     assert!(
         matches!(
@@ -1841,7 +1770,7 @@ fn nfr5_a_crash_seen_just_after_the_channel_closed_is_reported_crashed() {
     );
 }
 
-/// A VM that ends with a panic on its console while its channel stays open is a crash too.
+/// A guest that ends with a panic on its console while its channel stays open is a crash too.
 #[test]
 fn nfr5_a_guest_that_ends_with_a_panic_while_its_channel_stays_open_is_reported_crashed() {
     let launcher = FakeLauncher::default();
@@ -1852,7 +1781,7 @@ fn nfr5_a_guest_that_ends_with_a_panic_while_its_channel_stays_open_is_reported_
     {
         let mut guest = launcher.0.lock().unwrap();
         guest.crash_console = Some(PANIC_CONSOLE.into());
-        guest.exited = Some("Android's VM ended by itself".into());
+        guest.exited = Some("Android ended by itself".into());
     }
     assert!(session.wait_for(SessionState::Stopped, WAIT));
     assert!(
@@ -1873,7 +1802,7 @@ fn nfr5_a_guest_that_ends_without_a_crash_on_its_console_is_not_called_crashed()
     assert!(session.wait_for(SessionState::Active, WAIT));
     {
         let mut guest = launcher.0.lock().unwrap();
-        guest.exited = Some("Android's VM ended by itself".into());
+        guest.exited = Some("Android ended by itself".into());
         guest.diagnostics = Some("the guest's console ended with:\nreboot: Power down".into());
     }
     drop(agent);
@@ -2192,197 +2121,6 @@ fn fr45_a_new_agent_hears_whether_installs_are_restricted() {
     );
     assert!(restricted(&mut agent));
     session.stop();
-}
-
-#[test]
-fn nfr2_the_guest_memory_grows_when_its_daemon_says_it_is_short() {
-    let launcher = FakeLauncher::default();
-    launcher.0.lock().unwrap().memory_range = Some((3072, 16384));
-    let (session, mut connector) = session_with(launcher.clone(), WAIT);
-    session.start();
-    let mut agent = connect_agent(&mut connector, &launcher);
-    assert!(session.wait_for(SessionState::Active, WAIT));
-    // Short, with its tasks waiting on memory 12% of the time.
-    send_body(
-        &mut agent,
-        Body::GuestMemoryPressure(dsa_protocol::control::GuestMemoryPressure {
-            mem_total_kb: 2900 * 1024,
-            mem_available_kb: 200 * 1024,
-            stall_centipercent: 1200,
-            ..Default::default()
-        }),
-    );
-    wait_until("the memory is grown", || {
-        launcher.0.lock().unwrap().memory_sizes == vec![3712]
-    });
-}
-
-#[test]
-fn nfr2_a_guest_short_without_stalls_keeps_the_vm_at_its_size() {
-    let launcher = FakeLauncher::default();
-    launcher.0.lock().unwrap().memory_range = Some((1536, 29042));
-    let (session, mut connector) = session_with(launcher.clone(), WAIT);
-    session.start();
-    let mut agent = connect_agent(&mut connector, &launcher);
-    assert!(session.wait_for(SessionState::Active, WAIT));
-    // dev.39's first growth at boot: 435 MiB available of 1474 MiB, nothing stalled.
-    let short = |stall_centipercent| {
-        Body::GuestMemoryPressure(dsa_protocol::control::GuestMemoryPressure {
-            mem_total_kb: 1474 * 1024,
-            mem_available_kb: 435 * 1024,
-            stall_centipercent,
-            ..Default::default()
-        })
-    };
-    send_body(&mut agent, short(0));
-    send_body(&mut agent, short(340));
-    thread::sleep(Duration::from_millis(300));
-    assert_eq!(launcher.0.lock().unwrap().memory_sizes, Vec::<u64>::new());
-    // Once its tasks wait on memory, it grows.
-    send_body(&mut agent, short(1200));
-    wait_until("the memory is grown", || {
-        launcher.0.lock().unwrap().memory_sizes == vec![2048]
-    });
-}
-
-#[test]
-fn nfr2_memory_ballooned_back_to_the_host_is_not_counted_as_reserved_by_the_kernel() {
-    let launcher = FakeLauncher::default();
-    launcher.0.lock().unwrap().memory_range = Some((2048, 16384));
-    let (session, mut connector) = session_with(launcher.clone(), WAIT);
-    session.start();
-    let mut agent = connect_agent(&mut connector, &launcher);
-    assert!(session.wait_for(SessionState::Active, WAIT));
-    let pressure = |total_mb: u64, available_mb: u64, stall_centipercent: u32| {
-        Body::GuestMemoryPressure(dsa_protocol::control::GuestMemoryPressure {
-            mem_total_kb: total_mb * 1024,
-            mem_available_kb: available_mb * 1024,
-            stall_centipercent,
-            ..Default::default()
-        })
-    };
-    // Short and stalling: the VM grows by hot-add, to what the guest uses plus 768 MiB of
-    // headroom.
-    send_body(&mut agent, pressure(1950, 300, 1200));
-    wait_until("the memory is grown", || {
-        launcher.0.lock().unwrap().memory_sizes == vec![2560]
-    });
-    // Calm again after the cooldown: it is ballooned back to the base.
-    thread::sleep(Duration::from_millis(5100));
-    send_body(&mut agent, pressure(2600, 2200, 0));
-    wait_until("the memory is given back", || {
-        launcher.0.lock().unwrap().memory_sizes == vec![2560, 2048]
-    });
-    // The hot-added blocks stay online in the guest, which counts 2560 MiB; the kernel kept
-    // 98 MiB of the 2048 MiB the VM has now, and the host has the rest back.
-    send_body(
-        &mut agent,
-        Body::GuestMemory(dsa_protocol::control::GuestMemory {
-            mem_total_kb: 1950 * 1024,
-            mem_free_kb: 1000 * 1024,
-            mem_available_kb: 1500 * 1024,
-            mem_online_kb: 2560 * 1024,
-            ..Default::default()
-        }),
-    );
-    wait_until("the report arrives", || session.guest_memory().is_some());
-    let memory = session.guest_memory().unwrap().memory;
-    assert_eq!(memory.kernel.mem_online_kb, 2048 * 1024);
-    assert_eq!(memory.reserved_at_boot_kb(), Some(98 * 1024));
-}
-
-#[test]
-fn nfr2_a_resize_that_times_out_is_tried_again_smaller_and_later_resizes_still_happen() {
-    let launcher = FakeLauncher::default();
-    {
-        let mut guest = launcher.0.lock().unwrap();
-        guest.memory_range = Some((3072, 16384));
-        guest.refuse_memory = vec![3712];
-    }
-    let (session, mut connector) = session_with(launcher.clone(), WAIT);
-    session.start();
-    let mut agent = connect_agent(&mut connector, &launcher);
-    assert!(session.wait_for(SessionState::Active, WAIT));
-    let short = || {
-        Body::GuestMemoryPressure(dsa_protocol::control::GuestMemoryPressure {
-            mem_total_kb: 2900 * 1024,
-            mem_available_kb: 200 * 1024,
-            stall_centipercent: 1200,
-            ..Default::default()
-        })
-    };
-    send_body(&mut agent, short());
-    wait_until("the growth is asked for", || {
-        launcher.0.lock().unwrap().memory_sizes == vec![3712]
-    });
-    // Within the retry wait nothing more is asked.
-    send_body(&mut agent, short());
-    thread::sleep(Duration::from_millis(200));
-    assert_eq!(launcher.0.lock().unwrap().memory_sizes, vec![3712]);
-    // After it, the growth is tried again in a step half the size of the one that failed.
-    thread::sleep(Duration::from_millis(5100));
-    send_body(&mut agent, short());
-    wait_until("the growth is tried again, smaller", || {
-        launcher.0.lock().unwrap().memory_sizes == vec![3712, 3456]
-    });
-    // The failure never told the launcher to stop growing.
-    assert_eq!(launcher.0.lock().unwrap().growth_failed, 0);
-}
-
-#[test]
-fn nfr2_a_slow_resize_runs_beside_the_session_which_keeps_serving_and_asks_for_no_second() {
-    let launcher = FakeLauncher::default();
-    let gate = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
-    {
-        let mut guest = launcher.0.lock().unwrap();
-        guest.memory_range = Some((3072, 16384));
-        guest.resize_gate = Some(Arc::clone(&gate));
-    }
-    let (session, mut connector) = session_with(launcher.clone(), WAIT);
-    let session = Arc::new(session);
-    session.start();
-    let mut agent = connect_agent(&mut connector, &launcher);
-    assert!(session.wait_for(SessionState::Active, WAIT));
-    let short = || {
-        Body::GuestMemoryPressure(dsa_protocol::control::GuestMemoryPressure {
-            mem_total_kb: 2900 * 1024,
-            mem_available_kb: 200 * 1024,
-            stall_centipercent: 1200,
-            ..Default::default()
-        })
-    };
-    send_body(&mut agent, short());
-    // The resize waits on its gate. Meanwhile the session's own thread still answers a press
-    // in a widget's window, as it does input and the apps' requests.
-    let asking = Arc::clone(&session);
-    let (answered, answer) = std::sync::mpsc::channel();
-    thread::spawn(move || {
-        let _ = answered.send(asking.widget_pointer(dsa_protocol::control::WidgetPointer {
-            action: dsa_protocol::control::PointerAction::Down as i32,
-            ..Default::default()
-        }));
-    });
-    answer
-        .recv_timeout(Duration::from_secs(2))
-        .expect("the session answers while a resize is in flight")
-        .expect("the press reaches the guest");
-    assert_eq!(launcher.0.lock().unwrap().memory_sizes, Vec::<u64>::new());
-    // Still short, past the cooldown: no second resize while the first is in flight.
-    thread::sleep(Duration::from_millis(5100));
-    send_body(&mut agent, short());
-    thread::sleep(Duration::from_millis(200));
-    // The platform answers: the size is set once.
-    {
-        let (open, changed) = &*gate;
-        *open.lock().unwrap() = true;
-        changed.notify_all();
-    }
-    wait_until("the resize lands", || {
-        launcher.0.lock().unwrap().memory_sizes == vec![3712]
-    });
-    thread::sleep(Duration::from_millis(200));
-    assert_eq!(launcher.0.lock().unwrap().memory_sizes, vec![3712]);
-    assert_eq!(launcher.0.lock().unwrap().growth_failed, 0);
 }
 
 #[test]
@@ -3201,95 +2939,6 @@ fn fr10_with_every_window_closed_the_session_dozes_once_the_guest_is_idle() {
 }
 
 #[test]
-fn nfr1_the_session_tells_the_idle_vm_trim_when_the_guest_settles() {
-    use dsa_host_core::memory::GivenBack;
-    use dsa_protocol::control::MemoryReportReason;
-    let (session, mut agent, _launcher) = lifecycle_session(None);
-    let watch = session.watch_guest_idle();
-    assert!(!watch.deep_idle);
-    let next = |watch: &dsa_host_core::session::GuestIdleWatch| {
-        watch
-            .events
-            .recv_timeout(WAIT)
-            .expect("the guest's word on its idleness")
-    };
-
-    // The guest dozes; the session is Dozing by the time the watch hears of it.
-    dozing(&session, &mut agent);
-    assert_eq!(next(&watch), GuestIdleEvent::DeepIdle(true));
-    assert_eq!(session.state(), SessionState::Dozing);
-
-    // A maintenance window, and its end.
-    send_body(&mut agent, device_idle(false));
-    assert_eq!(next(&watch), GuestIdleEvent::DeepIdle(false));
-    send_body(&mut agent, device_idle(true));
-    assert_eq!(next(&watch), GuestIdleEvent::DeepIdle(true));
-    // A watch that begins now finds the device in deep idle.
-    assert!(session.watch_guest_idle().deep_idle);
-
-    // The control daemon reports its memory, as it does after an app's processes ended.
-    send_body(
-        &mut agent,
-        Body::GuestMemoryPressure(dsa_protocol::control::GuestMemoryPressure {
-            mem_total_kb: 1_572_864,
-            mem_available_kb: 1_048_576,
-            stall_centipercent: 50,
-            reason: MemoryReportReason::AppExit as i32,
-            given_back_kb: 40 * 1024,
-            stalled: true,
-        }),
-    );
-    assert_eq!(
-        next(&watch),
-        GuestIdleEvent::MemoryReported {
-            stalled: true,
-            given_back: GivenBack {
-                app_exit_kb: 40 * 1024,
-            },
-        }
-    );
-    // And as it does once tasks no longer wait on memory, with nothing given back. How much
-    // they waited lately is not whether they do: only the guest knows that a report follows.
-    send_body(
-        &mut agent,
-        Body::GuestMemoryPressure(dsa_protocol::control::GuestMemoryPressure {
-            mem_total_kb: 1_572_864,
-            mem_available_kb: 1_048_576,
-            stall_centipercent: 300,
-            reason: MemoryReportReason::StallEnded as i32,
-            given_back_kb: 0,
-            stalled: false,
-        }),
-    );
-    assert_eq!(
-        next(&watch),
-        GuestIdleEvent::MemoryReported {
-            stalled: false,
-            given_back: GivenBack::default(),
-        }
-    );
-
-    // An alarm woke the guest in deep idle, and the agent says the wake ended there: once per
-    // message, and the session stays Dozing.
-    send_body(
-        &mut agent,
-        Body::DozeWakeEnded(dsa_protocol::control::DozeWakeEnded {}),
-    );
-    assert_eq!(next(&watch), GuestIdleEvent::DozeWakeEnded);
-    assert_eq!(session.state(), SessionState::Dozing);
-
-    // A window is shown: the screen comes on, and the device is out of deep idle at once.
-    session
-        .request(TaskRequest::WindowsShown { shown: true })
-        .expect("the word is taken");
-    assert_eq!(next(&watch), GuestIdleEvent::DeepIdle(false));
-    assert!(session.wait_for(SessionState::Active, WAIT));
-    // The agent's own word that it left deep idle changes nothing more.
-    send_body(&mut agent, device_idle(false));
-    assert!(watch.events.recv_timeout(DOZE_DELAY).is_err());
-}
-
-#[test]
 fn fr10_showing_a_window_while_dozing_makes_the_session_active_within_a_second() {
     let (session, mut agent, _launcher) = lifecycle_session(None);
     dozing(&session, &mut agent);
@@ -3351,20 +3000,11 @@ fn nfr1_files_are_let_go_of_again_when_a_wake_in_doze_ends() {
 fn nfr1_files_are_let_go_of_again_when_a_maintenance_window_ends() {
     let (session, mut agent, launcher) = lifecycle_session(None);
     let let_go = || launcher.0.lock().unwrap().let_go_of_unused;
-    let watch = session.watch_guest_idle();
     dozing(&session, &mut agent);
-    // The session is dozing a moment before its watchers hear of it.
-    assert_eq!(
-        watch.events.recv_timeout(WAIT).unwrap(),
-        GuestIdleEvent::DeepIdle(true)
-    );
     wait_until("the files are let go of", || let_go() == 1);
     // The window begins: its jobs are about to read what they need.
     send_body(&mut agent, device_idle(false));
-    assert_eq!(
-        watch.events.recv_timeout(WAIT).unwrap(),
-        GuestIdleEvent::DeepIdle(false)
-    );
+    std::thread::sleep(DOZE_DELAY);
     assert_eq!(let_go(), 1);
     send_body(&mut agent, device_idle(true));
     wait_until("the jobs' files are let go of", || let_go() == 2);
@@ -3383,12 +3023,7 @@ fn nfr1_a_wake_that_ends_as_a_window_is_shown_takes_no_files_from_its_app() {
     session.windows_shown(true).unwrap();
     assert_eq!(next_body(&mut agent), screen(true));
     // The guest said so before it heard of the window.
-    let watch = session.watch_guest_idle();
     send_body(&mut agent, doze_wake_ended());
-    assert_eq!(
-        watch.events.recv_timeout(WAIT).unwrap(),
-        GuestIdleEvent::DozeWakeEnded
-    );
     std::thread::sleep(DOZE_DELAY);
     assert_eq!(let_go(), 1);
 }
@@ -3595,6 +3230,7 @@ fn fr28_the_network_shown_is_the_hosts_connection_and_its_dns_servers() {
     session.windows_shown(true).unwrap();
     let off = wait_for_network(&session, |_| true);
     assert_eq!(off.mode, NetworkStatus::OFF, "Android does not run");
+    assert_eq!(off.dns_resolver, "", "nothing asks for a name");
     session.start();
     let mut agent = connect_agent(&mut connector, &launcher);
     assert!(session.wait_for(SessionState::Active, WAIT));
@@ -3605,6 +3241,8 @@ fn fr28_the_network_shown_is_the_hosts_connection_and_its_dns_servers() {
     let shown = wait_for_network(&session, |it| it.mode == NetworkStatus::HOST);
     assert_eq!(shown.connection, HostConnectionKind::Wired);
     assert_eq!(shown.dns_servers, ["192.0.2.53"]);
+    // Android runs, so its programs ask the host's resolver for their names.
+    assert_eq!(shown.dns_resolver, NetworkStatus::DNS_HOST);
 
     // Other servers alone are shown, and are no news to the guest: what it hears next is the
     // connection after them.
@@ -3830,6 +3468,33 @@ fn fr28_the_kernel_is_told_to_open_an_apps_port_and_no_other_apps() {
     let shown = wait_for_network(&with.session, |it| it.ports.iter().any(|row| row.taken));
     assert_eq!(shown.ports.len(), 1);
     assert_eq!(shown.ports[0].host_port, 9090);
+
+    // One for datagrams at the same number is another port, which stays closed.
+    let datagrams = dsa_protocol::host_api::types::ListeningPort {
+        udp: true,
+        ..at_localhost(8080, 10_123)
+    };
+    (with.listening).set(vec![at_localhost(8080, 10_123), datagrams]);
+    let shown = wait_for_network(&with.session, |it| it.ports.len() == 2);
+    let open: Vec<_> = shown.ports.iter().map(|it| (it.udp, it.open)).collect();
+    assert_eq!(open, [(false, true), (true, false)]);
+    assert_eq!(shown.listening_ports, [8080]);
+    let mut choices = dsx_api::guest_ports::Choices::default();
+    let port = dsx_api::guest_ports::Port {
+        number: 8080,
+        udp: true,
+    };
+    let choice = dsx_api::guest_ports::Choice::default_of(true);
+    choices.set("com.example.notes", port, choice, false);
+    with.session.set_localhost_ports(choices);
+    let udp = dsa_protocol::host_api::types::LocalhostPort {
+        udp: true,
+        ..opened(8080, 10_123, 8080)
+    };
+    assert_eq!(with.next_rule().ports, [udp]);
+    with.session
+        .set_localhost_ports(chosen(&[("com.example.notes", 8080, Some(9090))]));
+    with.next_rule();
 
     // The server ends, and the port stays listed to be changed back.
     with.listening.set(Vec::new());
@@ -5428,7 +5093,7 @@ fn fr29_nothing_dragged_is_no_drag_and_a_cancelled_one_is_ended() {
 fn file_sharing(on: bool, folders: &[&str]) -> Body {
     Body::FileSharing(dsa_protocol::control::FileSharing {
         on,
-        port: dsa_host_core::file_share::SHARE_PORT,
+        port: 0,
         location: "Host".into(),
         folders: folders.iter().map(|f| f.to_string()).collect(),
     })
@@ -5436,16 +5101,8 @@ fn file_sharing(on: bool, folders: &[&str]) -> Body {
 
 #[test]
 fn fr29_the_guest_is_told_to_mount_the_shared_folders_and_to_take_them_away() {
-    use dsa_host_core::file_share::PlainShareHost;
     let (session, mut agent, _launcher) = active_session();
-    let (listener, _connector) = memory::pair();
-    session.serve_file_shares(
-        Box::new(listener),
-        Arc::new(PlainShareHost {
-            folders: Vec::new(),
-            location: "Host".into(),
-        }),
-    );
+    session.share_through_the_kernel("Host".into(), Arc::new(|_| {}));
     session.share_folders(true, vec!["Documents".into(), "Pictures".into()]);
     assert_eq!(
         next_body(&mut agent),
@@ -5464,12 +5121,11 @@ fn fr29_the_guest_is_told_to_mount_the_shared_folders_and_to_take_them_away() {
     assert!(!session.sharing().shares("Documents"));
 }
 
-/// Where the guest's kernel is a program of the host, the folders are the kernel's own: it is
-/// let into each before the guest is told to mount it, and out of it once it is no longer
-/// shared. No port carries them.
+/// The folders are the kernel's own: it is let into each before the guest is told to mount it,
+/// and out of it once it is no longer shared.
 #[test]
 fn fr29_the_kernel_is_let_into_a_shared_folder_before_the_guest_mounts_it() {
-    use dsa_host_core::hosted_boot::{shared_folder, KERNEL_FOLDERS};
+    use dsa_host_core::hosted_boot::shared_folder;
     use std::sync::Mutex;
     let (session, mut agent, _launcher) = active_session();
     /// Each setting the kernel was told to follow: on, and the folders.
@@ -5493,33 +5149,172 @@ fn fr29_the_kernel_is_let_into_a_shared_folder_before_the_guest_mounts_it() {
         followed.lock().unwrap().last(),
         Some(&(true, vec!["Pictures".to_string()]))
     );
-    let told = Body::FileSharing(dsa_protocol::control::FileSharing {
-        on: true,
-        port: KERNEL_FOLDERS,
-        location: "Host".into(),
-        folders: vec!["Pictures".into()],
-    });
-    assert_eq!(next_body(&mut agent), told);
+    assert_eq!(next_body(&mut agent), file_sharing(true, &["Pictures"]));
     session.share_folders(false, vec!["Pictures".into()]);
-    assert_eq!(
-        next_body(&mut agent),
-        file_sharing_on(false, KERNEL_FOLDERS)
-    );
+    assert_eq!(next_body(&mut agent), file_sharing(false, &[]));
     assert_eq!(
         followed.lock().unwrap().last(),
         Some(&(false, vec!["Pictures".to_string()]))
     );
-    assert_ne!(KERNEL_FOLDERS, dsa_host_core::file_share::SHARE_PORT);
     assert_eq!(shared_folder("Pictures"), "share-Pictures");
 }
 
-fn file_sharing_on(on: bool, port: u32) -> Body {
-    Body::FileSharing(dsa_protocol::control::FileSharing {
-        on,
-        port,
-        location: "Host".into(),
-        folders: Vec::new(),
-    })
+/// The user refuses Documents, and answers for Pictures only later: Android starts and runs
+/// meanwhile, the guest is shown the folders that may be opened and no others, and what became of
+/// each is there for the settings. One allowed later appears in the Android that runs.
+#[test]
+fn fr29_macos_folder_denied_by_privacy_consent_is_reported() {
+    use dsa_host_core::file_share::PlainShareHost;
+    use dsa_host_core::folder_keeper::FolderKeeper;
+    use dsa_host_core::held_folders::FolderState::{self, Refused, Shared, Waiting};
+    use dsa_host_core::queue::Bell;
+    use std::sync::mpsc::channel;
+    use std::sync::Mutex;
+
+    let folder = |name: &str| (name.to_string(), std::path::PathBuf::from(name));
+    let host = PlainShareHost {
+        folders: ["Documents", "Pictures", "Music"].map(folder).into(),
+    };
+    // What the user allows, and the question for Pictures they have not answered yet.
+    let allows = Arc::new(Mutex::new(vec!["Music"]));
+    let (answer, answers) = channel::<()>();
+    let look = {
+        let (allows, answers) = (Arc::clone(&allows), Mutex::new(answers));
+        Arc::new(move |path: &std::path::Path| {
+            if path.ends_with("Pictures") {
+                let _ = answers.lock().unwrap().recv();
+            }
+            let allows = allows.lock().unwrap();
+            allows.iter().any(|name| path.ends_with(name))
+        })
+    };
+    let keeper = FolderKeeper::new(Arc::new(host), look);
+    keeper.ready();
+
+    let (session, mut agent, _launcher) = active_session();
+    session.share_held_folders("Host".into(), |_| true);
+    let held = session.held_folders().unwrap();
+    let bell = Bell::new();
+    let holder = held.hold(&bell);
+    session.share_folders(
+        true,
+        ["Documents", "Pictures", "Music", "Videos"]
+            .map(String::from)
+            .into(),
+    );
+    let shown = |names: &[&str]| {
+        Body::FileSharing(dsa_protocol::control::FileSharing {
+            on: true,
+            port: 0,
+            location: "Host".into(),
+            folders: names.iter().map(|name| name.to_string()).collect(),
+        })
+    };
+    // Android runs, with none of them yet.
+    assert_eq!(next_body(&mut agent), shown(&[]));
+
+    keeper.want(held.wanted(holder).unwrap().1);
+    let states = |states: &[(&str, FolderState)]| -> Vec<(String, FolderState)> {
+        let state = |(name, state): &(&str, FolderState)| (name.to_string(), *state);
+        states.iter().map(state).collect()
+    };
+    let until = |wanted: Vec<(String, FolderState)>| {
+        let deadline = std::time::Instant::now() + WAIT;
+        while keeper.states() != wanted {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "{:?} did not become {wanted:?}",
+                keeper.states()
+            );
+            thread::yield_now();
+        }
+        if held.told(holder, wanted.clone()) {
+            session.held_folders_changed();
+        }
+        assert_eq!(held.states(), wanted);
+    };
+    // The user has no Videos. The question for Pictures holds up neither of the others.
+    let said = [
+        ("Documents", Refused),
+        ("Pictures", Waiting),
+        ("Music", Shared),
+    ];
+    until(states(&said));
+    assert_eq!(next_body(&mut agent), shown(&["Music"]));
+
+    // They answer for Pictures, and allow Documents in the host's settings.
+    allows.lock().unwrap().extend(["Documents", "Pictures"]);
+    drop(answer);
+    let said = [
+        ("Documents", Refused),
+        ("Pictures", Shared),
+        ("Music", Shared),
+    ];
+    until(states(&said));
+    assert_eq!(next_body(&mut agent), shown(&["Pictures", "Music"]));
+    keeper.look_again();
+    let said = [
+        ("Documents", Shared),
+        ("Pictures", Shared),
+        ("Music", Shared),
+    ];
+    until(states(&said));
+    assert_eq!(
+        next_body(&mut agent),
+        shown(&["Documents", "Pictures", "Music"])
+    );
+
+    // The program that holds them ends, and Android shows none.
+    assert!(held.gone(holder));
+    session.held_folders_changed();
+    assert_eq!(next_body(&mut agent), shown(&[]));
+}
+
+/// Each save of the settings is answered by the program that holds the folders, also one that is
+/// about something else. The guest hears of its folders only when they are others than before:
+/// with none shared, nothing at all.
+#[test]
+fn fr29_a_save_that_leaves_the_shared_folders_as_they_are_tells_the_guest_nothing() {
+    use dsa_host_core::held_folders::FolderState::Shared;
+    use dsa_host_core::queue::Bell;
+
+    let launcher = FakeLauncher::default();
+    let (session, mut connector) = session_with(launcher.clone(), WAIT);
+    session.share_held_folders("Host".into(), |_| true);
+    let documents = || vec!["Documents".to_string()];
+    session.share_folders(false, documents());
+    session.start();
+    let mut agent = connect_agent(&mut connector, &launcher);
+    assert!(session.wait_for(SessionState::Active, WAIT));
+
+    let held = session.held_folders().unwrap();
+    let holder = held.hold(&Bell::new());
+    session.held_folders_changed();
+    let save = |on: bool| {
+        session.share_folders(on, documents());
+        let (_, wanted) = held.wanted(holder).unwrap();
+        let states = wanted.into_iter().map(|name| (name, Shared)).collect();
+        if held.told(holder, states) {
+            session.held_folders_changed();
+        }
+    };
+    save(false);
+    save(false);
+    nothing_for_the_guest(&mut agent);
+
+    let shown = |folders: Vec<String>| {
+        Body::FileSharing(dsa_protocol::control::FileSharing {
+            on: true,
+            port: 0,
+            location: "Host".into(),
+            folders,
+        })
+    };
+    save(true);
+    assert_eq!(next_body(&mut agent), shown(Vec::new()));
+    assert_eq!(next_body(&mut agent), shown(documents()));
+    save(true);
+    nothing_for_the_guest(&mut agent);
 }
 
 #[test]
@@ -8120,6 +7915,97 @@ fn fr12_a_widget_keeps_showing_while_dozing_and_a_press_wakes_the_guest_first() 
 }
 
 #[test]
+fn fr45_a_program_that_uses_a_task_wakes_a_dozing_guest_and_waits_for_the_task() {
+    let (session, mut agent, _launcher) = lifecycle_session(None);
+    dozing(&session, &mut agent);
+    let session = Arc::new(session);
+    let (done, ready) = std::sync::mpsc::channel();
+    let user = Arc::clone(&session);
+    let using = std::thread::spawn(move || {
+        user.ready_task(7);
+        done.send(()).unwrap();
+    });
+    assert_eq!(next_body(&mut agent), screen(true));
+    assert_eq!(next_body(&mut agent), accessibility_watch(7, true));
+    // Android has no window of the task to show yet, so it takes no input either.
+    let empty = dsa_protocol::control::AccessibilityTree {
+        task_id: 7,
+        epoch: 1,
+        full: true,
+        ..Default::default()
+    };
+    send_body(&mut agent, Body::AccessibilityTree(empty));
+    assert!(ready.recv_timeout(DOZE_DELAY / 4).is_err());
+    send_body(&mut agent, accessibility_tree(7, 2, 3));
+    ready.recv_timeout(WAIT).expect("the task is ready");
+    using.join().unwrap();
+    assert_eq!(session.state(), SessionState::Active);
+    // Nothing of it stays: the tree is read no more, and the screen goes off again after the
+    // doze delay, as no window is shown.
+    let mut after = [next_body(&mut agent), next_body(&mut agent)];
+    after.sort_by_key(|body| matches!(body, Body::ScreenState(_)));
+    assert_eq!(after, [accessibility_watch(7, false), screen(false)]);
+}
+
+#[test]
+fn fr45_a_finger_held_in_a_task_keeps_the_screen_on_until_it_lifts() {
+    let (session, mut agent, _launcher) = lifecycle_session(None);
+    let down = pointer_down(7);
+    let mut up = down;
+    up.action = PointerAction::Up;
+    session.pointer(&down).expect("the down is sent");
+    assert!(matches!(next_body(&mut agent), Body::PointerEvent(_)));
+    // No window is shown, and nothing more comes of the finger.
+    assert!(agent.recv(Some(DOZE_DELAY * 3)).is_err());
+    let lifted = std::time::Instant::now();
+    session.pointer(&up).expect("the up is sent");
+    assert!(matches!(next_body(&mut agent), Body::PointerEvent(_)));
+    assert_eq!(next_body(&mut agent), screen(false));
+    assert!(lifted.elapsed() >= DOZE_DELAY / 2);
+}
+
+#[test]
+fn fr45_an_action_on_a_node_wakes_a_dozing_guest_first() {
+    use dsa_host_core::accessibility::{ActionRequest, NodeAction};
+    let (session, mut agent, _launcher) = lifecycle_session(None);
+    dozing(&session, &mut agent);
+    std::thread::scope(|scope| {
+        let acting = scope.spawn(|| {
+            let click = ActionRequest {
+                epoch: 1,
+                node_id: 1,
+                action: NodeAction::Click,
+                request_id: 5,
+                ..ActionRequest::default()
+            };
+            session.accessibility_action(7, &click)
+        });
+        assert_eq!(next_body(&mut agent), screen(true));
+        assert_eq!(next_body(&mut agent), accessibility_watch(7, true));
+        send_body(&mut agent, accessibility_tree(7, 1, 3));
+        assert_eq!(next_body(&mut agent), accessibility_watch(7, false));
+        assert!(matches!(
+            next_body(&mut agent),
+            Body::AccessibilityAction(action) if action.request_id == 5
+        ));
+        acting.join().unwrap().unwrap();
+    });
+}
+
+#[test]
+fn fr45_a_program_that_uses_a_task_of_an_awake_guest_reads_nothing() {
+    let (session, mut agent, _launcher) = active_session();
+    session.ready_task(7);
+    let watch = session.watch_accessibility(9);
+    // The next word the agent has is the watch made after it.
+    assert_eq!(next_body(&mut agent), accessibility_watch(9, true));
+    drop(watch);
+    session.stop();
+    assert!(session.wait_for(SessionState::Stopped, WAIT));
+    session.ready_task(7);
+}
+
+#[test]
 fn fr12_widgets_stay_while_the_guest_is_stopped() {
     let (session, mut agent, _launcher) = active_session();
     // A watch of the widgets rings the file's bell for each change.
@@ -8381,7 +8267,7 @@ fn developer_mode(on: bool) -> Body {
 /// The runtime ID adbd was reached through, each time it was.
 type Reached = Arc<Mutex<Vec<Option<String>>>>;
 
-/// A guest adbd that echoes what it is sent, and the VM IDs it was reached through.
+/// A guest adbd that echoes what it is sent, and the guest IDs it was reached through.
 fn fake_adbd() -> (dsa_host_core::session::AdbConnect, Reached) {
     use std::io::{Read, Write};
     let adbd = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
@@ -8723,61 +8609,28 @@ fn a4_landscape_preview() -> PrintLayout {
     }
 }
 
-/// A session whose guest shares memory for print documents: a fake region the service maps, the
-/// agent writes into and the watcher's document points at.
-fn session_sharing_print_memory() -> (
-    Session,
-    Box<dyn Connection>,
-    Arc<dsa_host_core::video_slots::MemoryRegion>,
-) {
+#[test]
+fn nfr3_a_document_in_its_links_memory_reaches_the_dialog_as_its_place_there() {
+    use dsa_host_core::print::PrintPdf;
     let launcher = FakeLauncher::default();
-    let region = dsa_host_core::print_region::memory_region(64 << 20, 0x5150);
-    launcher.0.lock().unwrap().print_region = Some(Arc::clone(&region));
+    launcher.0.lock().unwrap().prints_through_links = true;
     let (session, mut connector) = session_with(launcher.clone(), WAIT);
     session.start();
-    let agent = connect_agent(&mut connector, &launcher);
+    let mut agent = connect_agent(&mut connector, &launcher);
     assert!(session.wait_for(SessionState::Active, WAIT));
-    (session, agent, region)
-}
-
-/// What the agent does with a slot: reads the app's PDF into it, its one write.
-fn agent_writes(region: &dsa_host_core::video_slots::MemoryRegion, offset: u64, pdf: &[u8]) {
-    use dsa_host_core::video_slots::SharedRegion;
-    // SAFETY: inside the region; nothing else writes it in this test.
-    unsafe {
-        std::ptr::copy_nonoverlapping(
-            pdf.as_ptr(),
-            region.as_ptr().add(offset as usize),
-            pdf.len(),
-        )
-    };
-}
-
-fn in_slot(job_id: u32, layout_id: u32, size: u64) -> Body {
-    Body::PrintDocument(dsa_protocol::control::PrintDocument {
-        job_id,
-        layout_id,
-        size,
-        page_count: 1,
-        written: Vec::new(),
-        in_slot: true,
-    })
-}
-
-#[test]
-fn nfr3_a_printed_document_crosses_in_shared_memory_with_no_copy_beyond_the_agents_write() {
-    use dsa_host_core::print::PrintPdf;
-    let (session, mut agent, region) = session_sharing_print_memory();
     let watch = session.watch_print_jobs();
     let job = print_from_guest(&mut agent, &watch, 7);
     session
         .lay_out_print_job(job.job_id, 1, &a4_landscape_preview())
         .expect("asked");
     let layout = next_print_layout(&mut agent);
-    assert_eq!(layout.region_id, 0x5150, "the layout names the region");
+    assert_ne!(layout.region_id, 0, "the layout names the memory");
     assert!(layout.slot_length as usize >= REPORT.len());
-    agent_writes(&region, layout.slot_offset, REPORT);
-    send_body(&mut agent, in_slot(7, 1, REPORT.len() as u64));
+    let mut whole = print_document(7, 1, REPORT.len() as u64);
+    if let Body::PrintDocument(document) = &mut whole {
+        document.in_slot = true;
+    }
+    send_body(&mut agent, whole);
     let PrintEvent::Document(document) = watch.recv_timeout(WAIT).expect("a document") else {
         panic!("expected the app's document");
     };
@@ -8786,103 +8639,15 @@ fn nfr3_a_printed_document_crosses_in_shared_memory_with_no_copy_beyond_the_agen
     assert_eq!(
         document.pdf,
         PrintPdf::InRegion {
-            region_id: 0x5150,
+            region_id: layout.region_id,
             offset: layout.slot_offset,
             size: REPORT.len() as u64,
         }
     );
-    assert_eq!(
-        region.read(layout.slot_offset as usize, REPORT.len()),
-        REPORT
-    );
-    // Read no more: the slot is lent again, to the next layout.
-    session.release_print_document(job.job_id, 1);
-    session
-        .lay_out_print_job(job.job_id, 2, &a4_landscape_preview())
-        .expect("asked");
-    let next = next_print_layout(&mut agent);
-    assert_eq!(next.slot_offset, layout.slot_offset);
     session
         .print_result(job.job_id, &PrintOutcome::Printed)
         .expect("told");
     next_print_result(&mut agent);
-}
-
-#[test]
-fn fr26_a_slot_is_not_lent_again_while_the_agent_may_write_it() {
-    let (session, mut agent, _region) = session_sharing_print_memory();
-    let watch = session.watch_print_jobs();
-    let job = print_from_guest(&mut agent, &watch, 7);
-    session
-        .lay_out_print_job(job.job_id, 1, &a4_landscape_preview())
-        .expect("asked");
-    let first = next_print_layout(&mut agent);
-    // The host answers the job while the agent still writes the slot.
-    session
-        .print_result(job.job_id, &PrintOutcome::Canceled)
-        .expect("told");
-    next_print_result(&mut agent);
-    let other = print_from_guest(&mut agent, &watch, 8);
-    session
-        .lay_out_print_job(other.job_id, 1, &a4_landscape_preview())
-        .expect("asked");
-    let second = next_print_layout(&mut agent);
-    let overlap = second.slot_offset < first.slot_offset + first.slot_length
-        && first.slot_offset < second.slot_offset + second.slot_length;
-    assert!(!overlap, "the first job's slot is still the agent's");
-    // The agent says the first job writes nothing more: its slot is free again.
-    send_body(
-        &mut agent,
-        Body::PrintJobCancel(dsa_protocol::control::PrintJobCancel { job_id: 7 }),
-    );
-    // The guest's messages are taken in order: once a later job reaches the watcher, the
-    // cancel was taken too.
-    print_from_guest(&mut agent, &watch, 10);
-    session
-        .lay_out_print_job(other.job_id, 2, &a4_landscape_preview())
-        .expect("asked");
-    let third = next_print_layout(&mut agent);
-    assert_ne!(third.slot_length, 0, "a slot was free for it");
-}
-
-#[test]
-fn fr26_a_document_in_a_slot_that_is_not_a_pdf_fails_the_job() {
-    let (session, mut agent, region) = session_sharing_print_memory();
-    let watch = session.watch_print_jobs();
-    let job = print_from_guest(&mut agent, &watch, 7);
-    session
-        .lay_out_print_job(job.job_id, 1, &a4_landscape_preview())
-        .expect("asked");
-    let layout = next_print_layout(&mut agent);
-    agent_writes(&region, layout.slot_offset, b"not a pdf at all");
-    send_body(&mut agent, in_slot(7, 1, 16));
-    let result = next_print_result(&mut agent);
-    assert_eq!(
-        result.outcome,
-        dsa_protocol::control::PrintOutcome::Failed as i32
-    );
-    // The job failed on the host's side too: its dialog is told the job is gone.
-    assert_eq!(
-        watch.recv_timeout(WAIT).unwrap(),
-        PrintEvent::Withdrawn { job_id: job.job_id }
-    );
-    // Larger than the slot it was lent.
-    let job = print_from_guest(&mut agent, &watch, 9);
-    session
-        .lay_out_print_job(job.job_id, 1, &a4_landscape_preview())
-        .expect("asked");
-    let layout = next_print_layout(&mut agent);
-    send_body(&mut agent, in_slot(9, 1, layout.slot_length + 1));
-    let result = next_print_result(&mut agent);
-    assert_eq!(result.job_id, 9);
-    assert_eq!(
-        result.outcome,
-        dsa_protocol::control::PrintOutcome::Failed as i32
-    );
-    assert_eq!(
-        watch.recv_timeout(WAIT).unwrap(),
-        PrintEvent::Withdrawn { job_id: job.job_id }
-    );
 }
 
 #[test]
@@ -10636,4 +10401,153 @@ fn nfr9_android_looks_at_its_storage_once_when_it_thaws_after_the_host_volume_ch
         .expect("input thaws the guest");
     assert_eq!(session.state(), SessionState::Active);
     assert_eq!(storage_looks(&mut daemon, Duration::from_secs(1)), 1);
+}
+
+/// A running guest whose daemon can connect for the shells it is asked for.
+fn session_with_shells() -> (Session, Box<dyn Connection>, MemoryConnector, FakeLauncher) {
+    let (session, agent, launcher) = active_session();
+    let (listener, shells) = memory::pair();
+    session.serve_shells(Box::new(listener), "dsa-host test");
+    (session, agent, shells, launcher)
+}
+
+/// The guest's connection for the shell `asked` for.
+fn connect_shell(
+    shells: &mut MemoryConnector,
+    secret: &BootSecret,
+    asked: dsa_protocol::control::ShellOpen,
+) -> Box<dyn Connection> {
+    let mut shell = shells.connect(WAIT).expect("the port is served");
+    let hello = local_hello(Role::Guest, "dsa-channeld test");
+    guest_connect(shell.as_mut(), &hello, secret, WAIT).expect("the host accepts it");
+    send_body(&mut shell, Body::ShellOpen(asked));
+    shell
+}
+
+fn next_shell(agent: &mut Box<dyn Connection>) -> dsa_protocol::control::ShellOpen {
+    loop {
+        if let Body::ShellOpen(open) = next_body(agent) {
+            return open;
+        }
+    }
+}
+
+fn plain(command: &str) -> dsa_host_core::terminal::ShellSpec {
+    dsa_host_core::terminal::ShellSpec {
+        command: vec![command.into()],
+        rows: 24,
+        cols: 80,
+        pty: true,
+    }
+}
+
+/// The guest is asked over the control channel, with what to run and in which size, and the
+/// connection it opens for that shell carries the shell both ways.
+#[test]
+fn fr46_a_shell_is_asked_for_over_the_control_channel_and_has_a_connection_of_its_own() {
+    use dsa_protocol::control;
+    let (session, mut agent, mut shells, launcher) = session_with_shells();
+    let secret = launcher.secret();
+    let (program, client) = memory::connection_pair();
+    let guest = thread::spawn(move || {
+        let asked = next_shell(&mut agent);
+        assert_eq!((asked.rows, asked.cols, asked.pty), (24, 80, true));
+        assert_eq!(asked.command, ["false"]);
+        let id = asked.shell_id;
+        // One that nobody asked for changes nothing.
+        let stranger = control::ShellOpen {
+            shell_id: id + 7,
+            ..asked.clone()
+        };
+        let mut stranger = connect_shell(&mut shells, &secret, stranger);
+        assert_eq!(stranger.recv(Some(WAIT)), Err(TransportError::Closed));
+        let mut shell = connect_shell(&mut shells, &secret, asked);
+        assert_eq!(
+            next_body(&mut shell),
+            Body::ShellInput(control::ShellInput {
+                shell_id: id,
+                data: b"\x03".to_vec(),
+            })
+        );
+        send_body(
+            &mut shell,
+            Body::ShellExited(control::ShellExited {
+                shell_id: id,
+                exit_code: 1,
+                error: String::new(),
+            }),
+        );
+        // The host closes it once it has the shell's end.
+        assert_eq!(shell.recv(Some(WAIT)), Err(TransportError::Closed));
+        agent
+    });
+    let link = session.open_shell(&plain("false")).unwrap();
+    let passing = thread::spawn(move || dsa_host_core::terminal::pass(Box::new(client), link));
+    let mut input = dsx_process::shell_client::ShellStream::new(Box::new(program));
+    let keys = input.input().unwrap();
+    dsx_process::console::TerminalInput::write(&keys, b"\x03").unwrap();
+    assert_eq!(
+        input.reply(),
+        Ok(dsx_process::shell_client::ShellReply::Exited {
+            code: 1,
+            error: None
+        })
+    );
+    drop((keys, input));
+    passing.join().unwrap().unwrap();
+    drop(guest.join().unwrap());
+}
+
+/// What cannot start says why, over the control channel, and a guest that stops answers for
+/// every shell it was asked for: nobody waits for one that never comes.
+#[test]
+fn fr46_a_shell_that_does_not_open_says_why() {
+    let (session, mut agent, _shells, _launcher) = session_with_shells();
+    let session = Arc::new(session);
+    let opening = {
+        let session = Arc::clone(&session);
+        thread::spawn(move || session.open_shell(&plain("ls")).map(drop))
+    };
+    let shell_id = next_shell(&mut agent).shell_id;
+    send_body(
+        &mut agent,
+        Body::ShellExited(dsa_protocol::control::ShellExited {
+            shell_id,
+            exit_code: 127,
+            error: "no room".into(),
+        }),
+    );
+    assert_eq!(opening.join().unwrap(), Err("no room".into()));
+    let opening = {
+        let session = Arc::clone(&session);
+        thread::spawn(move || session.open_shell(&plain("ls")).map(drop))
+    };
+    next_shell(&mut agent);
+    session.stop();
+    assert!(opening.join().unwrap().is_err());
+    assert!(session.open_shell(&plain("ls")).map(drop).is_err());
+}
+
+/// A guest that was frozen while its shell was open is thawed by what the terminal sends it.
+#[test]
+fn fr46_a_key_for_an_open_shell_wakes_a_frozen_guest() {
+    let (session, mut agent, mut shells, launcher) = session_with_shells();
+    let secret = launcher.secret();
+    let guest = thread::spawn(move || {
+        let asked = next_shell(&mut agent);
+        let shell = connect_shell(&mut shells, &secret, asked);
+        (agent, shell)
+    });
+    let link = session.open_shell(&plain("cat")).unwrap();
+    let kept = guest.join().unwrap();
+    let (program, client) = memory::connection_pair();
+    let passing = thread::spawn(move || dsa_host_core::terminal::pass(Box::new(client), link));
+    session.freeze().expect("the guest is frozen");
+    let stream = dsx_process::shell_client::ShellStream::new(Box::new(program));
+    let keys = stream.input().unwrap();
+    dsx_process::console::TerminalInput::write(&keys, b"a").unwrap();
+    assert!(session.wait_for(SessionState::Active, WAIT));
+    drop((keys, stream));
+    passing.join().unwrap().unwrap();
+    drop(kept);
 }

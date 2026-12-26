@@ -35,6 +35,17 @@ pub const OPEN_SETTINGS: u32 = 4;
 /// off. It is the user's own setting, the one the settings app and the command line change.
 pub const START_AT_SIGN_IN: u32 = 5;
 
+/// The first ID of the items that open the guest's shell in the host's terminal, one for each
+/// terminal profile, on a host whose terminal program takes a profile only when the user opens
+/// it. They come before [`OPEN_SETTINGS`], in the profiles' order.
+pub const OPEN_TERMINAL: u32 = 100;
+
+/// Which terminal profile the item `id` opens, of `profiles` in the menu.
+pub fn terminal_profile(id: u32, profiles: usize) -> Option<usize> {
+    let index = usize::try_from(id.checked_sub(OPEN_TERMINAL)?).ok()?;
+    (index < profiles).then_some(index)
+}
+
 /// One item of the icon's menu.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrayMenuItem {

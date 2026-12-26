@@ -19,18 +19,19 @@ use std::time::{Duration, Instant};
 use dsa_host_core::accept_wait::accept_until_stopped;
 use dsa_host_core::android_presence::SharedPresence;
 use dsa_host_core::compositor::{GraphicsRenderer, GraphicsStreamKind};
+use dsa_host_core::device_names as device;
 use dsa_host_core::renderer::{
     describe_exit_code, told_kind, Given, GuestStreams, Launched, Pending, RendererChild,
     RendererHandler, RendererLauncher, RendererLink, RendererProcessMemory, TextureBook,
     ADDRESS_VARIABLE, HELLO_TIMEOUT, QUESTION_TIMEOUT, WINDOW_MANAGER_ARGUMENT,
 };
-use dsa_host_core::vsock_ports::device;
 use dsa_protocol::renderer::types::{
     envelope::Body, ForgetDisplay, GuestStream, GuestVm, MemoryReport, MemoryRequest, Start,
     Started, Target,
 };
 use dsa_transport::local::LocalListener;
 use dsa_transport::{Stop, TransportError};
+use dsx_window::compositor::frame_display::task_display;
 use windows_sys::Win32::Foundation::{
     CloseHandle, DuplicateHandle, DUPLICATE_SAME_ACCESS, HANDLE, WAIT_OBJECT_0,
 };
@@ -700,6 +701,9 @@ impl RendererClient {
     /// memory (`exact` false: its driver refused the textures) gets a section to write into
     /// instead, which the router writes into the window's texture when the frame is there.
     fn answer(&self, request: dsa_protocol::renderer::types::TargetRequest, link: &RendererLink) {
+        // The display the frame came on also says whether it holds a secure layer, which the
+        // router reads; the textures a display was given are its task's whichever it says.
+        let display = task_display(request.display_id);
         let sink = self.lock().sink.clone();
         // The router makes the texture outside the client's lock: it may wait on the GPU.
         let (handle, set) = sink.map_or((None, 0), |sink| {
@@ -723,7 +727,7 @@ impl RendererClient {
             let mut state = self.lock();
             match state
                 .book
-                .give_of_set(request.display_id, set, handle, &request.held_textures)
+                .give_of_set(display, set, handle, &request.held_textures)
             {
                 Given::Drop => {}
                 Given::Same(texture_id) => {
@@ -746,11 +750,11 @@ impl RendererClient {
                             target.drop = false;
                             target.texture_id = texture_id;
                             target.handle = theirs;
-                            state.refused.remove(&request.display_id);
+                            state.refused.remove(&display);
                         }
                         Err(why) => {
-                            state.book.withdraw(request.display_id);
-                            if state.refused.insert(request.display_id) {
+                            state.book.withdraw(display);
+                            if state.refused.insert(display) {
                                 refused = Some(why);
                             }
                         }
@@ -760,8 +764,7 @@ impl RendererClient {
         }
         if let Some(why) = refused {
             self.log_line(&format!(
-                "display {}'s frames cannot reach its window: {why}",
-                request.display_id
+                "display {display}'s frames cannot reach its window: {why}"
             ));
         }
         link.send(Body::Target(target));

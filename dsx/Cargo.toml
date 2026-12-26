@@ -21,6 +21,7 @@ members = [
     "protocol/codegen",
     "protocol/schema",
     "protocol/transport",
+    "setup",
     "syscall",
     "window",
 ]
@@ -32,12 +33,10 @@ rust-version = "1.85"
 publish = false
 
 [workspace.dependencies]
-dsx-api = { path = "api" }
 dsx-base = { path = "base" }
 dsx-exe-resources = { path = "base/exe-resources" }
 dsx-files = { path = "files" }
 dsx-hal = { path = "hal" }
-dsx-gfx-sys = { path = "hal/graphics/renderer/sys" }
 dsx-kernel = { path = "kernel" }
 dsx-memory = { path = "memory" }
 dsx-names = { path = "hal/names" }
@@ -45,7 +44,7 @@ dsx-proxy = { path = "hal/proxy" }
 dsx-process = { path = "process" }
 dsx-protocol = { path = "protocol" }
 dsx-protocol-schema = { path = "protocol/schema" }
-dsx-shell = { path = "process/shell" }
+dsx-setup = { path = "setup" }
 dsx-syscall = { path = "syscall" }
 dsx-transport = { path = "protocol/transport" }
 dsx-window = { path = "window" }

@@ -6,9 +6,9 @@ and the .NET SDK, build tools that are not shipped with DSA.
 
 ```
 dotnet tool install --global wix --version 5.0.2
-pwsh subsystems/dsa/host/platform/windows/installer/build.ps1 -Version 0.1.0 -Kernel bzImage `
+pwsh subsystems/dsa/host/platform/windows/installer/build.ps1 -Version 0.1.0 -Kernel vmlinux `
     -GfxstreamBackend .scratch/build-host/dist/lib `
-    -ListUrl https://.../images.json -TrustedKey <public key> -AndroidMajor 17 `
+    -ListUrl https://.../hosted-images.json -TrustedKey <public key> -AndroidMajor 17 `
     -ProgramListUrl https://.../program-stable.json `
     -PrereleaseProgramListUrl https://.../program-prerelease.json -Channel prerelease
 ```
@@ -185,7 +185,9 @@ licence to build with it. WiX 5 is under the Microsoft Reciprocal License only.
 
 ## The setup screens
 
-`setup-ui/` is the program behind `setup.exe`'s window: a managed bootstrapper application
+`setup-ui/` is the program behind `setup.exe`'s window. The window itself, the run and the question
+about virtualization are every subsystem's (`dsx/setup/window.mingw/`); `setup-ui/` holds DSA's
+names, words, accent colour and folders page. It is a managed bootstrapper application
 for WiX 5's engine, written in C# with WPF. The engine starts it as its own process
 (`DsaSetup.exe`) and drives it through `WixToolset.BootstrapperApplicationApi`. It runs on
 .NET Framework 4.7.2, which every supported Windows 10 and 11 already has, so setup
@@ -248,9 +250,9 @@ component breaks this rule:
 - A component linked into a DSA program must carry a permissive licence from the allow list
   there. A file-level reciprocal licence (MS-RL) is allowed only for a component shipped
   unmodified. A GPL licence is allowed only for a separate program whose corresponding
-  source ships beside it: the guest kernel, which runs in its own virtual machine and is
-  never linked with DSA code. Every release that ships it (the installer and each Android
-  image) carries `kernel-source.tar.gz`, made by `dsa/kernel/source-bundle.sh`, and
+  source ships beside it: the kernel Android runs with, which `dsa-kernel.exe` loads and runs as
+  a program of the computer and which no DSA program is linked with. Every release that ships it
+  carries its source, made by `.github/scripts/kernel/hosted-source-bundle.sh`, and
   `licenses\kernel-source-offer.txt` says where that asset is.
 
 The bundle also has `third-party-components.txt`, which lists those components with their

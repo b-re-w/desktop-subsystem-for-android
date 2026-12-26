@@ -774,6 +774,14 @@ pub struct ShellExited {
     #[prost(string, tag = "2")]
     pub error: ::prost::alloc::string::String,
 }
+/// On a shell connection, service to client: the shell took this many more bytes of what the
+/// client sent it. The client has at most SHELL_INPUT_WINDOW bytes on the way that no such
+/// message has answered yet.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ShellInputTaken {
+    #[prost(uint32, tag = "1")]
+    pub count: u32,
+}
 /// Text on a clipboard, on a connection that carries the clipboard (WatchClipboard).
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct ClipboardText {
@@ -884,6 +892,54 @@ pub struct LanguageServiceFrame {
 /// connection lasts across restarts of the Android.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct ServeBluetooth {}
+/// Opens the caller's shared folders for their guest, on a host whose service may not open them
+/// itself (macOS: the user's privacy consent is a program's of their own session). The connection
+/// stays for that: after the answer (Done) the service sends SharedFoldersWanted at once, and
+/// again each time the user's settings are saved, and the client answers each with
+/// SharedFolderStates and sends that again whenever a state changes. The guest is shown the
+/// folders the client says are shared, and none once its connection ends. Of two clients the
+/// later one serves, and the connection of the other is closed.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ServeSharedFolders {}
+/// The folders the caller's settings share, by name, on a connection that serves them
+/// (ServeSharedFolders). None while file sharing is off.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct SharedFoldersWanted {
+    #[prost(string, repeated, tag = "1")]
+    pub folders: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
+}
+/// What became of each folder last wanted, on a connection that serves them
+/// (ServeSharedFolders). A folder the user does not have is left out.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct SharedFolderStates {
+    #[prost(message, repeated, tag = "1")]
+    pub folders: ::prost::alloc::vec::Vec<SharedFolderState>,
+}
+/// One of the user's shared folders.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct SharedFolderState {
+    /// Its name, as Settings.shared_folders has it.
+    #[prost(string, tag = "1")]
+    pub folder: ::prost::alloc::string::String,
+    /// "shared" (the guest shows it), "waiting" (the host asks the user, or the program that opens
+    /// the folders does not run) or "refused" (the user or their organization does not let the
+    /// subsystem into the folder).
+    #[prost(string, tag = "2")]
+    pub state: ::prost::alloc::string::String,
+}
+/// Asks whether the process with this number is the one the caller's guest's kernel runs in, so
+/// a program of the user's answers no other. While a start is under way the answer waits for it.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct IsKernelProcess {
+    #[prost(uint32, tag = "1")]
+    pub process_id: u32,
+}
+/// The answer to IsKernelProcess.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct KernelProcess {
+    #[prost(bool, tag = "1")]
+    pub is_kernel: bool,
+}
 /// The sensor buffer lender (Linux): a socket of its own beside the local API's
 /// (/run/dsa/sensors.sock), whose frames can carry file descriptors (SCM_RIGHTS). The kernel's
 /// IIO sensors tell a program of a new reading only through their buffer (/dev/iio:deviceN),
@@ -2406,7 +2462,7 @@ pub struct InstalledApps {
 /// A change to the tasks of the caller's Android, sent after the answer to WatchTasks.
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct TaskEvent {
-    #[prost(oneof = "task_event::Body", tags = "1, 2, 3, 4, 5, 7, 6, 8, 9, 10, 11")]
+    #[prost(oneof = "task_event::Body", tags = "1, 2, 3, 4, 5, 7, 6, 8, 9, 10, 11, 12")]
     pub body: ::core::option::Option<task_event::Body>,
 }
 /// Nested message and enum types in `TaskEvent`.
@@ -2444,6 +2500,10 @@ pub mod task_event {
         /// not part of the tasks a late watcher starts from.
         #[prost(message, tag = "11")]
         AppLaunched(super::AppLaunched),
+        /// Read the frame a task's window shows, for TakeScreenshot. It is passed on as it
+        /// comes and is not part of the tasks a late watcher starts from.
+        #[prost(message, tag = "12")]
+        CaptureFrame(super::CaptureFrame),
     }
 }
 /// The answer to ListTasks and WatchTasks: the tasks there are now.
@@ -2880,6 +2940,31 @@ pub struct LogEntries {
     #[prost(string, tag = "3")]
     pub error: ::prost::alloc::string::String,
 }
+/// Asks for a connection to logd's reader socket of the caller's Android, where its kernel is a
+/// program of this host and carries the connection. Only the service and the kernel's process may
+/// open that connection, so the service opens it and gives it to the calling process, which the
+/// operating system names (on Windows), or passes it with its answer over the local connection
+/// (on Unix sockets); the service then neither reads nor keeps what goes over it. The caller
+/// reads logd over it itself: it sends logd's request, and gets logd's records, each message
+/// behind its length in four bytes, lowest byte first. A length whose top bit is set is no
+/// message: its other bits count the records the kernel dropped there because the caller did not
+/// take them in time. The service answers LogReaderGiven.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct OpenLogReader {}
+/// The answer to OpenLogReader.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct LogReaderGiven {
+    /// The connection's handle in the calling process (Windows), which the caller now owns. 0 when
+    /// it is passed instead, or when the caller's Android sends its log through the service (one
+    /// that does not run now, or a host without this way): the caller then reads it with WatchLog.
+    #[prost(uint64, tag = "1")]
+    pub handle: u64,
+    /// The connection came with this answer over the local connection, as a descriptor of the
+    /// caller's own (SCM_RIGHTS over a Unix socket). The service ends the local connection after
+    /// it.
+    #[prost(bool, tag = "2")]
+    pub passed: bool,
+}
 /// Gathers the diagnostics of the caller's Android and of DSA on this computer into one zip
 /// archive. The service answers Done, then the connection carries only DiagnosticsData frames
 /// from the service, the archive's bytes in order, the last with `end` set.
@@ -3194,6 +3279,11 @@ pub struct Settings {
     /// not allow it. A client cannot change it.
     #[prost(bool, tag = "94")]
     pub google_play_allowed: bool,
+    /// What became of each folder in shared_folders, on a host where the user is asked for each
+    /// (macOS). Empty while file sharing is off, and on every other host, where the folders need
+    /// no consent. A client cannot change it.
+    #[prost(message, repeated, tag = "100")]
+    pub shared_folder_states: ::prost::alloc::vec::Vec<SharedFolderState>,
 }
 /// One root certificate the service found added to the computer's trust stores.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
@@ -3255,13 +3345,13 @@ pub struct NetworkStatus {
     /// once and in order.
     #[prost(uint32, repeated, tag = "8")]
     pub listening_ports: ::prost::alloc::vec::Vec<u32>,
-    /// The TCP ports of the guest that the user can open at the host's localhost, by owner and
-    /// port, each with what the user chose.
+    /// The ports of the guest that the user can open at the host's localhost, by owner and port,
+    /// each with what the user chose.
     #[prost(message, repeated, tag = "9")]
     pub ports: ::prost::alloc::vec::Vec<GuestPort>,
 }
-/// A TCP port of the guest, and whether the host's programs reach it at the host's localhost.
-/// It is one server's however many addresses that listens at.
+/// A port of the guest, and whether the host's programs reach it at the host's localhost. It is
+/// one server's however many addresses that listens at.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct GuestPort {
     #[prost(uint32, tag = "1")]
@@ -3298,10 +3388,13 @@ pub struct GuestPort {
     /// names them all, and what is chosen for `owner` holds for each.
     #[prost(bool, tag = "9")]
     pub shared: bool,
+    /// Whether it is a UDP port, and a TCP port otherwise: each has its own numbers.
+    #[prost(bool, tag = "10")]
+    pub udp: bool,
 }
 /// Opens or closes a port of the guest at the host's localhost, at once and from then on. The
-/// choice is kept for `owner` and `port`. The answer is Done, or ERROR_CODE_INVALID_SETTING for
-/// an owner that is not there or a port that is none.
+/// choice is kept for `owner`, `port` and `udp`. The answer is Done, or
+/// ERROR_CODE_INVALID_SETTING for an owner that is not there or a port that is none.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct SetGuestPort {
     #[prost(string, tag = "1")]
@@ -3314,6 +3407,9 @@ pub struct SetGuestPort {
     /// with the same port, is forgotten.
     #[prost(uint32, tag = "4")]
     pub host_port: u32,
+    /// As in GuestPort.
+    #[prost(bool, tag = "5")]
+    pub udp: bool,
 }
 /// Watches the ports of the caller's guest. The service answers Done, then the connection
 /// carries GuestPorts frames alone: all ports at once, and again each time any of them changed.
@@ -3324,7 +3420,7 @@ pub struct GuestPorts {
     #[prost(message, repeated, tag = "1")]
     pub ports: ::prost::alloc::vec::Vec<GuestPort>,
 }
-/// A TCP port of the host that a program of the guest listens on.
+/// A port of the host that a program of the guest listens on, or takes datagrams at.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct ListeningPort {
     #[prost(uint32, tag = "1")]
@@ -3351,6 +3447,9 @@ pub struct ListeningPort {
     /// port.
     #[prost(bool, tag = "7")]
     pub localhost_taken: bool,
+    /// As in GuestPort.
+    #[prost(bool, tag = "8")]
+    pub udp: bool,
 }
 /// Which of the guest's ports the host's programs reach at the host's localhost: the whole rule,
 /// which replaces the one before. The service sends it to the kernel's process when that
@@ -3380,6 +3479,9 @@ pub struct LocalhostPort {
     /// The host's port to reach it at; never 0 while it is open.
     #[prost(uint32, tag = "5")]
     pub host_port: u32,
+    /// As in GuestPort.
+    #[prost(bool, tag = "6")]
+    pub udp: bool,
 }
 /// Where the guest's programs listen for connections from outside the guest: all of them. The
 /// kernel's process sends it on a channel of its own when it connects and each time it changed.
@@ -4232,6 +4334,12 @@ pub struct AccessibilityNode {
     pub pane_title: ::prost::alloc::string::String,
     #[prost(message, optional, tag = "35")]
     pub window: ::core::option::Option<NodeWindow>,
+    /// What names the node for as long as its window and it live, in every tree of the task and
+    /// whoever reads it: Android's own ID of the window and of the node in it. Another epoch or
+    /// watch gives the node the same one, and no other node ever gets it. Empty when the guest
+    /// cannot say.
+    #[prost(string, tag = "36")]
+    pub stable_id: ::prost::alloc::string::String,
 }
 /// A task's accessibility tree, or what changed in it, on a connection that watches it
 /// (WatchAccessibility). A full tree replaces what came before and starts a new epoch; a change
@@ -4303,6 +4411,88 @@ pub struct AccessibilityActionResult {
     pub done: bool,
     #[prost(string, tag = "3")]
     pub error: ::prost::alloc::string::String,
+}
+/// Takes a picture of the window of `task_id`: the frame of its task alone, whole and read from
+/// the task's own buffer, so a window that is covered, minimized or on another monitor gives the
+/// app and nothing else, and a point of the picture is the same point of the task. The window is
+/// not activated, shown or moved. A task that shows a secure screen (a window with FLAG_SECURE,
+/// such as a payment or a password) gives a black picture, as the guest's own screenshots do.
+/// With `scale_only` no picture is taken: the answer gives only `scale`, for a caller that maps
+/// the window's pixels to the task's. Android rests while no window is shown, as when every one is
+/// minimized: this request wakes it, and is answered once the task can be read and takes input
+/// again, so a program that reads a task's tree or sends it input asks this first. Answered with
+/// Screenshot; ERROR_CODE_NO_WINDOW when no window shows the task.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct TakeScreenshot {
+    #[prost(int32, tag = "1")]
+    pub task_id: i32,
+    #[prost(enumeration = "ScreenshotSize", tag = "2")]
+    pub size: i32,
+    #[prost(bool, tag = "3")]
+    pub scale_only: bool,
+}
+/// A picture of an app's window, as a PNG.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct Screenshot {
+    #[prost(bytes = "vec", tag = "1")]
+    pub png: ::prost::alloc::vec::Vec<u8>,
+    #[prost(uint32, tag = "2")]
+    pub width: u32,
+    #[prost(uint32, tag = "3")]
+    pub height: u32,
+    /// The task's size in the guest's pixels.
+    #[prost(uint32, tag = "4")]
+    pub android_width: u32,
+    #[prost(uint32, tag = "5")]
+    pub android_height: u32,
+    /// Window pixels per guest pixel: how the window's pixels and the task's map.
+    #[prost(float, tag = "6")]
+    pub scale: f32,
+    /// Whether the task showed a secure screen, so the picture is black.
+    #[prost(bool, tag = "7")]
+    pub secure: bool,
+}
+/// Service to the window manager, in a TaskEvent: read the frame the window of `task_id` shows
+/// from the task's buffer, and answer with AnswerCaptureFrame naming `capture_id`.
+/// With `scale_only`, no frame is read: the answer gives only the scale the window shows the
+/// task at. With `ended`, the picture `capture_id` is no longer waited for: nothing is answered,
+/// and what the window manager holds for it goes.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct CaptureFrame {
+    #[prost(int32, tag = "1")]
+    pub task_id: i32,
+    #[prost(uint64, tag = "2")]
+    pub capture_id: u64,
+    #[prost(bool, tag = "3")]
+    pub scale_only: bool,
+    #[prost(bool, tag = "4")]
+    pub ended: bool,
+}
+/// The window manager's answer to CaptureFrame: the task's whole frame as a PNG in the task's
+/// pixels, and the scale its window shows it at; or why there is none. The service answers Done.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct AnswerCaptureFrame {
+    #[prost(uint64, tag = "1")]
+    pub capture_id: u64,
+    #[prost(bytes = "vec", tag = "2")]
+    pub png: ::prost::alloc::vec::Vec<u8>,
+    #[prost(uint32, tag = "3")]
+    pub width: u32,
+    #[prost(uint32, tag = "4")]
+    pub height: u32,
+    /// Window pixels per guest pixel.
+    #[prost(float, tag = "5")]
+    pub scale: f32,
+    /// No window shows the task.
+    #[prost(bool, tag = "6")]
+    pub no_window: bool,
+    /// Why the frame could not be read, when it could not.
+    #[prost(string, tag = "7")]
+    pub error: ::prost::alloc::string::String,
+    /// The frame is known to hold no secure layer (a FLAG_SECURE window or a secure surface). When
+    /// unset the answer has the frame's size and no `png`, and the picture is black.
+    #[prost(bool, tag = "8")]
+    pub no_secure_layer: bool,
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct Error {
@@ -4874,7 +5064,7 @@ pub struct Request {
     pub id: u64,
     #[prost(
         oneof = "request::Body",
-        tags = "2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 49, 14, 15, 16, 17, 20, 47, 845, 846, 21, 25, 26, 22, 23, 24, 27, 29, 30, 31, 46, 32, 33, 34, 28, 35, 36, 39, 38, 45, 48, 822, 824, 716, 70, 71, 37, 120, 121, 122, 123, 200, 72, 73, 74, 80, 81, 41, 42, 43, 44, 300, 301, 302, 303, 90, 310, 320, 321, 322, 330, 331, 332, 400, 401, 402, 340, 341, 342, 343, 350, 351, 620, 470, 471, 472, 473, 640, 641, 642, 643, 644, 645, 646, 647, 649, 650, 648, 660, 661, 680, 681, 700, 701, 702, 710, 715, 717, 740, 741, 760, 761, 762, 763, 764, 765, 766, 767, 768, 769, 800, 810, 820, 821, 840, 841, 842, 843, 844, 870, 880, 881, 890, 891, 892"
+        tags = "2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 49, 14, 15, 16, 17, 20, 47, 845, 846, 21, 25, 26, 22, 23, 24, 27, 29, 30, 31, 46, 32, 33, 34, 28, 35, 36, 39, 38, 45, 48, 822, 824, 716, 70, 71, 75, 37, 120, 121, 122, 123, 200, 72, 73, 74, 80, 81, 41, 42, 43, 44, 300, 301, 302, 303, 90, 310, 320, 321, 322, 330, 331, 332, 400, 401, 402, 340, 341, 342, 343, 350, 351, 620, 470, 471, 472, 473, 640, 641, 642, 643, 644, 645, 646, 647, 649, 650, 648, 660, 661, 680, 681, 700, 701, 702, 710, 715, 717, 740, 741, 760, 761, 762, 763, 764, 765, 766, 767, 768, 769, 800, 810, 820, 821, 840, 841, 842, 843, 844, 870, 880, 881, 890, 891, 892, 893, 894, 895, 896"
     )]
     pub body: ::core::option::Option<request::Body>,
 }
@@ -4976,6 +5166,8 @@ pub mod request {
         WatchLog(super::WatchLog),
         #[prost(message, tag = "71")]
         CollectDiagnostics(super::CollectDiagnostics),
+        #[prost(message, tag = "75")]
+        OpenLogReader(super::OpenLogReader),
         #[prost(message, tag = "37")]
         StopApp(super::StopApp),
         #[prost(message, tag = "120")]
@@ -5154,6 +5346,14 @@ pub mod request {
         JoinApp(super::JoinApp),
         #[prost(message, tag = "892")]
         AppShortcutsFollowed(super::AppShortcutsFollowed),
+        #[prost(message, tag = "893")]
+        ServeSharedFolders(super::ServeSharedFolders),
+        #[prost(message, tag = "894")]
+        IsKernelProcess(super::IsKernelProcess),
+        #[prost(message, tag = "895")]
+        TakeScreenshot(super::TakeScreenshot),
+        #[prost(message, tag = "896")]
+        AnswerCaptureFrame(super::AnswerCaptureFrame),
     }
 }
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -5162,7 +5362,7 @@ pub struct Response {
     pub id: u64,
     #[prost(
         oneof = "response::Body",
-        tags = "2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 80, 17, 18, 300, 90, 320, 321, 330, 332, 400, 401, 340, 341, 620, 621, 622, 623, 660, 700, 740, 760, 763, 767, 840, 841, 890, 891"
+        tags = "2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 80, 17, 18, 300, 90, 320, 321, 330, 332, 400, 401, 340, 341, 620, 621, 622, 623, 660, 700, 740, 760, 763, 767, 840, 841, 890, 891, 894, 895, 75"
     )]
     pub body: ::core::option::Option<response::Body>,
 }
@@ -5254,6 +5454,12 @@ pub mod response {
         OpenedAppProgram(super::OpenedAppProgram),
         #[prost(message, tag = "891")]
         JoinedApp(super::JoinedApp),
+        #[prost(message, tag = "894")]
+        KernelProcess(super::KernelProcess),
+        #[prost(message, tag = "895")]
+        Screenshot(super::Screenshot),
+        #[prost(message, tag = "75")]
+        LogReaderGiven(super::LogReaderGiven),
     }
 }
 /// The one message type on the wire. Each frame carries exactly one.
@@ -5261,7 +5467,7 @@ pub mod response {
 pub struct Envelope {
     #[prost(
         oneof = "envelope::Body",
-        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 333, 334, 335, 336, 337, 12, 13, 11, 24, 15, 16, 14, 17, 18, 19, 22, 23, 20, 50, 51, 120, 121, 122, 123, 124, 200, 201, 202, 21, 300, 301, 302, 620, 470, 471, 640, 641, 660, 800, 820, 821, 822, 823, 830, 831, 832, 833, 850, 851, 852, 853, 854, 855, 856, 857, 870, 871, 872, 873, 874"
+        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 333, 334, 335, 336, 337, 12, 13, 11, 24, 15, 16, 14, 17, 18, 19, 22, 23, 20, 50, 51, 120, 121, 122, 123, 124, 200, 201, 202, 21, 300, 301, 302, 620, 470, 471, 640, 641, 660, 800, 820, 821, 822, 823, 830, 831, 832, 833, 850, 851, 852, 853, 854, 855, 856, 857, 870, 871, 872, 873, 874, 875, 893, 894"
     )]
     pub body: ::core::option::Option<envelope::Body>,
 }
@@ -5409,6 +5615,12 @@ pub mod envelope {
         ShellOutput(super::ShellOutput),
         #[prost(message, tag = "874")]
         ShellExited(super::ShellExited),
+        #[prost(message, tag = "875")]
+        ShellInputTaken(super::ShellInputTaken),
+        #[prost(message, tag = "893")]
+        SharedFoldersWanted(super::SharedFoldersWanted),
+        #[prost(message, tag = "894")]
+        SharedFolderStates(super::SharedFolderStates),
     }
 }
 /// The protocol version. CURRENT goes up when the meaning of existing messages changes.
@@ -6893,6 +7105,35 @@ impl NodeAction {
             "NODE_ACTION_SET_PROGRESS" => Some(Self::SetProgress),
             "NODE_ACTION_SHOW_ON_SCREEN" => Some(Self::ShowOnScreen),
             "NODE_ACTION_SCROLL_TO_POSITION" => Some(Self::ScrollToPosition),
+            _ => None,
+        }
+    }
+}
+/// The size a picture of an app's window comes in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum ScreenshotSize {
+    /// The guest's pixels as they are.
+    Android = 0,
+    /// Fitted to the size the window shows the app at.
+    Window = 1,
+}
+impl ScreenshotSize {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Android => "SCREENSHOT_SIZE_ANDROID",
+            Self::Window => "SCREENSHOT_SIZE_WINDOW",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "SCREENSHOT_SIZE_ANDROID" => Some(Self::Android),
+            "SCREENSHOT_SIZE_WINDOW" => Some(Self::Window),
             _ => None,
         }
     }

@@ -1,10 +1,20 @@
 //! A window on Windows: a placeholder for the whole range, from which a page is split off and
 //! replaced by a view of that page of its piece of the pool. A view is one page, so that any
 //! page of the pool can follow any other; hiding a page puts its placeholder back.
+//!
+//! Windows changes what a view may be used for in place, up to what it was mapped for and no
+//! further. So a view that is not to be run is mapped for writing, and one that is only to be read
+//! is narrowed before anybody hears of it: whatever is asked of it later leaves the page there.
+//!
+//! The window's own memory is private to this process, which is what costs least. In a window that
+//! lies behind its pool it is in pieces like the pool's instead, each a section: only a section can
+//! be shown in another process, or in a compartment of one.
 
+use crate::pool::{protect, Behind, Section};
 use crate::{Access, PAGE};
+use std::collections::BTreeMap;
 use std::io::{Error, Result};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use windows_sys::Win32::Foundation::{GetLastError, ERROR_INVALID_ADDRESS, HANDLE};
 use windows_sys::Win32::System::Memory::{
     DiscardVirtualMemory, MapViewOfFile3, UnmapViewOfFile2, VirtualAlloc, VirtualAlloc2,
@@ -20,16 +30,37 @@ const COALESCE: u32 = 0x1;
 pub(crate) struct Range {
     base: *mut u8,
     len: usize,
-    shown: Mutex<Shown>,
+    shown: Mutex<BTreeMap<usize, Box<Block>>>,
     // Where the part that is ordinary memory begins, and how long it is, once there is one.
     own: Mutex<Option<(u64, u64)>>,
+    // Where the part is in pieces instead, which the pool before the window knows as well.
+    behind: Option<Arc<Behind>>,
 }
 
-struct Shown {
+/// How many pages one [`Block`] tells of: 2 MiB of addresses, which is what one page of the host's
+/// own tables covers too.
+const PAGES: usize = 512;
+
+/// What is known of the pages of a part of the window. There is one for each part that has a view,
+/// so a window costs nothing for addresses that show nothing, however many there are.
+struct Block {
     // Which pages are views now, a bit each. A page that is not a view is a placeholder.
-    views: Vec<u64>,
-    // What each page that is a view shows (`what`). Memory comes only for the pages that were.
-    of: Vec<u64>,
+    views: [u64; PAGES / 64],
+    // What each page that is a view shows (`what`).
+    of: [u64; PAGES],
+}
+
+impl Block {
+    fn is_view(&self, page: usize) -> bool {
+        self.views[page / 64] & 1 << (page % 64) != 0
+    }
+
+    fn set_view(&mut self, page: usize, view: bool) {
+        match view {
+            true => self.views[page / 64] |= 1 << (page % 64),
+            false => self.views[page / 64] &= !(1 << (page % 64)),
+        }
+    }
 }
 
 /// A page of a piece of a pool and how it may be used, as one number: the piece's number (which
@@ -61,15 +92,18 @@ impl Range {
         if base.is_null() {
             return Err(Error::last_os_error());
         }
-        Ok(Self {
-            base: base.cast(),
+        Ok(Self::over(base.cast(), len, None))
+    }
+
+    /// The window in the placeholder of `len` bytes at `base`, which is the value's from now on.
+    pub(crate) fn over(base: *mut u8, len: u64, behind: Option<Arc<Behind>>) -> Self {
+        Self {
+            base,
             len: len as usize,
-            shown: Mutex::new(Shown {
-                views: vec![0; (len / PAGE).div_ceil(64) as usize],
-                of: vec![0; (len / PAGE) as usize],
-            }),
+            shown: Mutex::new(BTreeMap::new()),
             own: Mutex::new(None),
-        })
+            behind,
+        }
     }
 
     pub(crate) fn base(&self) -> *mut u8 {
@@ -84,19 +118,31 @@ impl Range {
             (true, true) => PAGE_EXECUTE_READWRITE,
         };
         let mut shown = self.shown.lock().unwrap_or_else(|held| held.into_inner());
-        let Shown { views, of } = &mut *shown;
         for (page, &(section, from, made)) in pieces.iter().enumerate() {
             let index = at as usize / PAGE as usize + page;
             // SAFETY: the page is inside this window, as `Window` checked.
             let address = unsafe { self.base.add(index * PAGE as usize) };
             let what = what(made, from, access);
-            if views[index / 64] & 1 << (index % 64) != 0 {
+            let block = shown.entry(index / PAGES).or_insert_with(|| {
+                Box::new(Block {
+                    views: [0; PAGES / 64],
+                    of: [0; PAGES],
+                })
+            });
+            let page = index % PAGES;
+            if block.is_view(page) {
                 // Another thread may be using a page that stays: it must not go for a moment.
-                if of[index] == what {
+                if block.of[page] == what {
+                    continue;
+                }
+                // So must one that shows the same page in another way. Windows refuses what the view
+                // was not mapped for, which is only a page that is to be run or was.
+                if block.of[page] >> 2 == what >> 2 && protect(address, PAGE, protection).is_ok() {
+                    block.of[page] = what;
                     continue;
                 }
                 self.unmap(address)?;
-                views[index / 64] &= !(1 << (index % 64));
+                block.set_view(page, false);
             } else {
                 // The page gets a placeholder of its own. One that is already exactly a page
                 // (it was shown before) is refused as an address that cannot be split.
@@ -113,56 +159,54 @@ impl Range {
                     return Err(Error::last_os_error());
                 }
             }
-            // SAFETY: the page is a placeholder of exactly one page, and `section` is a piece of
-            // a pool that holds the page, as `Window` found.
-            let view = unsafe {
-                MapViewOfFile3(
-                    section as HANDLE,
-                    GetCurrentProcess(),
-                    address.cast(),
-                    from,
-                    PAGE as usize,
-                    MEM_REPLACE_PLACEHOLDER,
-                    protection,
-                    std::ptr::null_mut(),
-                    0,
-                )
-            };
-            if view.Value.is_null() {
-                return Err(Error::last_os_error());
+            if access.write || access.execute {
+                map(section, from, address, protection)?;
+            } else if map(section, from, address, PAGE_READWRITE).is_err() {
+                // A piece that nobody may write to.
+                map(section, from, address, protection)?;
+            } else if protect(address, PAGE, protection).is_err() {
+                // A page of a piece that is only reserved, and that nobody touched yet. The view is
+                // never left open for more than was asked.
+                self.unmap(address)?;
+                map(section, from, address, protection)?;
             }
-            views[index / 64] |= 1 << (index % 64);
-            of[index] = what;
+            block.set_view(page, true);
+            block.of[page] = what;
         }
         Ok(())
     }
 
     pub(crate) fn hide(&self, at: u64, len: u64) -> Result<()> {
         let mut shown = self.shown.lock().unwrap_or_else(|held| held.into_inner());
-        let shown = &mut shown.views;
         let (first, end) = ((at / PAGE) as usize, ((at + len) / PAGE) as usize);
-        let mut index = first;
-        while index < end {
-            let word = shown[index / 64] >> (index % 64);
-            if word == 0 {
-                // Nothing shown in the rest of this word.
-                index = (index / 64 + 1) * 64;
-                continue;
+        let mut emptied = Vec::new();
+        for (&number, block) in shown.range_mut(first / PAGES..end.div_ceil(PAGES)) {
+            let begins = number * PAGES;
+            for word in 0..PAGES / 64 {
+                let mut views = block.views[word];
+                while views != 0 {
+                    let page = word * 64 + views.trailing_zeros() as usize;
+                    views &= views - 1;
+                    if !(first..end).contains(&(begins + page)) {
+                        continue;
+                    }
+                    // SAFETY: the page is inside this window, as `Window` checked.
+                    self.unmap(unsafe { self.base.add((begins + page) * PAGE as usize) })?;
+                    block.set_view(page, false);
+                }
             }
-            index += word.trailing_zeros() as usize;
-            if index >= end {
-                break;
+            if block.views == [0; PAGES / 64] {
+                emptied.push(number);
             }
-            // SAFETY: the page is inside this window, as `Window` checked.
-            self.unmap(unsafe { self.base.add(index * PAGE as usize) })?;
-            shown[index / 64] &= !(1 << (index % 64));
-            index += 1;
+        }
+        for number in emptied {
+            shown.remove(&number);
         }
         Ok(())
     }
 
-    /// Turns the placeholder of the `len` bytes from `at` into addresses of ordinary memory, none of
-    /// it committed.
+    /// Turns the placeholder of the `len` bytes from `at` into addresses of ordinary memory, or of
+    /// pieces, none of it committed.
     pub(crate) fn own(&self, at: u64, len: u64) -> Result<()> {
         let _shown = self.shown.lock().unwrap_or_else(|held| held.into_inner());
         // SAFETY: the range is inside this window, as `Window` checked.
@@ -180,6 +224,10 @@ impl Range {
             if split == 0 {
                 return Err(Error::last_os_error());
             }
+        }
+        if let Some(behind) = &self.behind {
+            behind.begins(at, Section::without_code(address, len));
+            return Ok(());
         }
         // SAFETY: the range is a placeholder of exactly this length, which the call replaces.
         let made = unsafe {
@@ -200,7 +248,15 @@ impl Range {
         Ok(())
     }
 
+    /// The pieces of the window's own memory, where it is in pieces, and where they begin.
+    fn pieces(&self) -> Option<&(u64, Section)> {
+        self.behind.as_ref().and_then(|behind| behind.own())
+    }
+
     pub(crate) fn commit(&self, at: u64, len: u64) -> Result<()> {
+        if let Some((start, pieces)) = self.pieces() {
+            return pieces.commit(at - start, len);
+        }
         // SAFETY: the range is in the window's own memory, as `Window` checked. Pages that are
         // committed already stay as they are.
         let there = unsafe {
@@ -217,16 +273,23 @@ impl Range {
         }
     }
 
-    pub(crate) fn discard(&self, at: u64, len: u64) -> Result<()> {
+    /// Gives back the memory of the `len` bytes from `at`, and names the pieces that other processes
+    /// are to let go of, by their places in the window.
+    pub(crate) fn discard(&self, at: u64, len: u64) -> Result<Vec<(u64, u64)>> {
         if len == 0 {
-            return Ok(());
+            return Ok(Vec::new());
+        }
+        if let Some((start, pieces)) = self.pieces() {
+            let mut gone = pieces.discard_for_all(at - start, len)?;
+            gone.iter_mut().for_each(|(place, _)| *place += start);
+            return Ok(gone);
         }
         // SAFETY: the range is in the window's own memory, as `Window` checked, and the caller
         // has no use for what is in it.
         let error =
             unsafe { DiscardVirtualMemory(self.base.add(at as usize).cast(), len as usize) };
         match error {
-            0 => Ok(()),
+            0 => Ok(Vec::new()),
             _ => Err(Error::from_raw_os_error(error as i32)),
         }
     }
@@ -250,6 +313,30 @@ impl Range {
     }
 }
 
+/// Puts a view of the page from byte `from` of the piece `section` at `address`, which is a
+/// placeholder of exactly one page.
+fn map(section: usize, from: u64, address: *mut u8, protection: u32) -> Result<()> {
+    // SAFETY: the callers answer for the placeholder being theirs, and for `section` being a piece of
+    // a pool that holds the page.
+    let view = unsafe {
+        MapViewOfFile3(
+            section as HANDLE,
+            GetCurrentProcess(),
+            address.cast(),
+            from,
+            PAGE as usize,
+            MEM_REPLACE_PLACEHOLDER,
+            protection,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    match view.Value.is_null() {
+        true => Err(Error::last_os_error()),
+        false => Ok(()),
+    }
+}
+
 impl Drop for Range {
     fn drop(&mut self) {
         let _ = self.hide(0, self.len as u64);
@@ -264,10 +351,21 @@ impl Drop for Range {
                 );
             }
         }
-        // SAFETY: the range is this value's own: placeholders only, joined and then released.
-        unsafe {
-            VirtualFree(self.base.cast(), self.len, MEM_RELEASE | COALESCE);
-            VirtualFree(self.base.cast(), 0, MEM_RELEASE);
+        // The addresses of pieces go with them, which the pool may have for longer.
+        let around = match self.pieces() {
+            Some((at, pieces)) => [(0, *at as usize), ((at + pieces.len()) as usize, self.len)],
+            None => [(0, self.len), (0, 0)],
+        };
+        for (from, to) in around {
+            if from == to {
+                continue;
+            }
+            // SAFETY: the range is this value's own: placeholders only, joined and then released.
+            unsafe {
+                let base = self.base.add(from).cast();
+                VirtualFree(base, to - from, MEM_RELEASE | COALESCE);
+                VirtualFree(base, 0, MEM_RELEASE);
+            }
         }
     }
 }

@@ -98,7 +98,7 @@ jobs:
           if-no-files-found: error
 
   guest-transport:
-    name: Build the guest Hyper-V graphics transport
+    name: Build the guest graphics transport
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
@@ -143,7 +143,7 @@ jobs:
           bash subsystems/dsa/graphics/build.sh .scratch .scratch/build
           ccache --show-stats
 
-      - name: Verify ELF architecture and exported Hyper-V symbols
+      - name: Verify ELF architecture and the transport's exported symbols
         run: |
           target=".scratch/build/libOpenglSystemCommon.so"
           readelf -h "$target" | grep -Fq 'Advanced Micro Devices X86-64'
@@ -263,7 +263,7 @@ jobs:
         run: |
           icd="$(ls /usr/share/vulkan/icd.d/lvp_icd*.json | head -n 1)"
           export VK_ICD_FILENAMES="$icd" VK_DRIVER_FILES="$icd"
-          cargo test -p dsa-host-unix --test fd_frames
+          cargo test --manifest-path ../../dsx/Cargo.toml -p dsx-transport --test fd_frames
           DSX_GFX_BACKEND_DIR="$GITHUB_WORKSPACE/.scratch/build-host/dist/lib" \
             cargo test -p dsa-host-linux --features gfxstream --test renderer_process -- --nocapture
 

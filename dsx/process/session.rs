@@ -104,8 +104,6 @@ pub enum Act {
     State(SessionState),
     /// The guest is to be told that its screen is on (`true`) or off.
     Screen(bool),
-    /// Whether the guest's device is in deep idle changed, as the lifecycle keeps it.
-    DeepIdle(bool),
 }
 
 /// What keeps a running guest from being ready, and has lasted too long.
@@ -274,13 +272,6 @@ impl Lifecycle {
         self.acts.push(Act::State(state));
     }
 
-    fn set_deep_idle(&mut self, idle: bool) {
-        if self.deep_idle != idle {
-            self.deep_idle = idle;
-            self.acts.push(Act::DeepIdle(idle));
-        }
-    }
-
     fn screen_off(&mut self) {
         if self.screen_on {
             self.screen_on = false;
@@ -311,7 +302,7 @@ impl Lifecycle {
         self.agent_connected = false;
         self.agent_lost_at = None;
         self.prerequisite_missing = None;
-        self.set_deep_idle(false);
+        self.deep_idle = false;
         self.stall_doze = None;
         self.frozen_at = None;
     }
@@ -372,7 +363,7 @@ impl Lifecycle {
             return false;
         }
         self.agent_connected = connected;
-        self.set_deep_idle(false);
+        self.deep_idle = false;
         self.stall_doze = None;
         self.agent_lost_at = if connected { None } else { Some(now) };
         true
@@ -406,10 +397,11 @@ impl Lifecycle {
         self.running()
     }
 
-    /// The user did something at `now` that opens on a screen that is on (a click on a
-    /// notification, a press in a widget): the doze delay counts from here.
-    pub fn touched(&mut self, now: Instant) {
-        self.hidden_since = now;
+    /// The user did something at `at` that opens on a screen that is on (a click on a
+    /// notification, a press in a widget), or a program used an app then: the doze delay counts
+    /// from there, unless it already counts from something later.
+    pub fn touched(&mut self, at: Instant) {
+        self.hidden_since = self.hidden_since.max(at);
     }
 
     /// Turns the guest's screen on and makes a dozing or frozen session `Active`. The session
@@ -418,7 +410,7 @@ impl Lifecycle {
     pub fn wake(&mut self) {
         if !self.screen_on {
             self.screen_on = true;
-            self.set_deep_idle(false);
+            self.deep_idle = false;
             self.stall_doze = None;
             self.acts.push(Act::Screen(true));
         }
@@ -496,14 +488,13 @@ impl Lifecycle {
     }
 
     /// The agent says at `now` whether the guest's device is in deep idle. The session becomes
-    /// `Dozing` once the device is in deep idle with its screen off; the state comes first, so
-    /// whoever hears of deep idle finds the session dozing.
+    /// `Dozing` once the device is in deep idle with its screen off.
     pub fn guest_idle(&mut self, idle: bool, now: Instant) {
         if idle && !self.screen_on && self.state == SessionState::Active {
             self.dozing_since = Some(now);
             self.enter(SessionState::Dozing);
         }
-        self.set_deep_idle(idle);
+        self.deep_idle = idle;
     }
 
     /// What keeps the running guest from being ready and has lasted too long at `now`, if

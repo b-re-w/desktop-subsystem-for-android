@@ -9,6 +9,7 @@
 #     again
 #   linux-guest.sh end <kernel out>: the host has the kernel write what it holds and end (clean-end.sh)
 #   linux-guest.sh mounts <kernel out>: what mounts of an ext4 take (mounts.sh)
+#   linux-guest.sh plain <kernel out>: files that are the host's files as they are (plain.sh)
 #   linux-guest.sh inside <kernel out>: a run in the host's container, after `first`
 #   linux-guest.sh full <kernel out>: the guest's data on a volume of the host that is full
 #   linux-guest.sh near <kernel out>: the last of the host's volume is left to the host
@@ -218,6 +219,9 @@ end)
 mounts)
   bash "$here/mounts.sh" "$out" "$RUNNER_TEMP/mounts" timeout 120 "$kernel"
   ;;
+plain)
+  bash "$here/plain.sh" "$out" "$RUNNER_TEMP/plain" timeout 120 "$kernel"
+  ;;
 inside)
   said=$RUNNER_TEMP/inside.txt shared=$RUNNER_TEMP/shared status=0
   # The container keeps its programs from the host's own addresses, so the one to reach is
@@ -347,7 +351,7 @@ near)
   sudo umount "$near"
   ;;
 *)
-  echo "usage: linux-guest.sh off|first|ended|end|mounts|inside|full|near <kernel out>" >&2
+  echo "usage: linux-guest.sh off|first|ended|end|mounts|plain|inside|full|near <kernel out>" >&2
   exit 2
   ;;
 esac

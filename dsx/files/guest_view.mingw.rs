@@ -440,9 +440,12 @@ impl ShownDrive {
         let watch = if lock(&drive).is_some() {
             None
         } else {
-            say(&format!(
-                "{name}'s files are shown at {location} once WinFsp is installed"
-            ));
+            // With WinFsp there, `show` has said why it could not.
+            if !winfsp::installed() {
+                say(&format!(
+                    "{name}'s files are shown at {location} once WinFsp is installed"
+                ));
+            }
             winfsp::InstallWatch::start(Box::new(show))
                 .inspect_err(|why| say(&format!("WinFsp's installation cannot be watched: {why}")))
                 .ok()

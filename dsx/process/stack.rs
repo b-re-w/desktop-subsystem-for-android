@@ -9,6 +9,8 @@
 mod host;
 
 pub use host::give_back;
+#[cfg(windows)]
+pub use host::{wipe, Whose};
 
 #[cfg(test)]
 mod tests {
@@ -54,6 +56,59 @@ mod tests {
             assert_eq!(used(200), used(200));
         });
         waited.unwrap().join().unwrap();
+    }
+
+    /// Leaves `mark` in `deep` KiB of the stack, and says where the last of it is.
+    #[cfg(windows)]
+    #[inline(never)]
+    fn marked(mark: u64, deep: u32) -> usize {
+        let mut here = [0u64; 128];
+        std::hint::black_box(&mut here).fill(mark);
+        let at = std::hint::black_box(here.as_ptr()) as usize;
+        match deep {
+            1 => at,
+            _ => std::hint::black_box(marked(mark, deep - 1)),
+        }
+    }
+
+    /// How often `mark` is in the stack from `low` up to `high`.
+    #[cfg(windows)]
+    fn marks(mark: u64, low: usize, high: usize) -> usize {
+        (low..high)
+            .step_by(8)
+            // SAFETY: a word of a stack that was used that deep, which stays readable.
+            .filter(|&at| unsafe { (at as *const u64).read_volatile() } == mark)
+            .count()
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn x_fr23_a_wiped_stack_has_nothing_of_the_calls_that_are_over() {
+        use std::sync::mpsc::channel;
+        // Of the thread that wipes, and of one that waits meanwhile.
+        let (say, said) = channel();
+        let (go, goes) = channel::<()>();
+        let other = std::thread::spawn(move || {
+            let low = marked(0x7_1C3A_55E1, 40);
+            say.send((Whose::mine().unwrap(), low)).unwrap();
+            goes.recv().unwrap();
+            assert_eq!(marks(0x7_1C3A_55E1, low, low + (30 << 10)), 0);
+        });
+        let (whose, theirs) = said.recv().unwrap();
+        let mine = std::thread::spawn(move || {
+            let kept = std::hint::black_box([0x7_1C3A_55E2u64; 16]);
+            let low = marked(0x7_1C3A_55E2, 40);
+            assert!(marks(0x7_1C3A_55E2, low, low + (30 << 10)) > 1000);
+            assert!(marks(0x7_1C3A_55E1, theirs, theirs + (30 << 10)) > 1000);
+            wipe(&[whose]).unwrap();
+            assert_eq!(marks(0x7_1C3A_55E2, low, low + (30 << 10)), 0);
+            assert!(std::hint::black_box(&kept)
+                .iter()
+                .all(|&word| word == 0x7_1C3A_55E2));
+        });
+        mine.join().unwrap();
+        go.send(()).unwrap();
+        other.join().unwrap();
     }
 
     /// Calls `call` with `word`, with the stack pointer `down` bytes further down than it is.

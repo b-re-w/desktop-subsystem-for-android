@@ -94,6 +94,9 @@ mod macos {
             Some("uninstall-agent") => {
                 let uid = dsa_host_unix::socket::current_uid();
                 dsa_host_macos::app_service::uninstall(&home, uid)?;
+                dsa_host_core::terminal::host::remove_in(
+                    &dsa_host_macos::service::terminal_profiles_folder(&home),
+                )?;
                 println!("removed the agents");
                 Ok(())
             }
@@ -144,9 +147,8 @@ mod macos {
             return Err(dsa_host_core::start_failure::no_initrd());
         }
         match &files.system_disk {
-            Some(disk) if disk.is_file() => Ok(()),
-            Some(disk) => Err(format!("{} is not there", disk.display())),
-            None => Err(format!("the image in {} has no system disk", dir.display())),
+            disk if disk.is_file() => Ok(()),
+            disk => Err(format!("{} is not there", disk.display())),
         }?;
         Ok(())
     }

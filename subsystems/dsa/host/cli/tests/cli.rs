@@ -7,7 +7,7 @@ use dsa_host_core::input::PointerEvent;
 use dsa_host_core::keys::KeyEvent;
 use dsa_host_core::tasks::TaskRequestError;
 use std::process::{Command, Output};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use dsa_cli::{parse, Command as Cmd};
@@ -816,6 +816,17 @@ impl UserGuest for Updated {
         Err(TaskRequestError::Failed("no input here".into()))
     }
 
+    fn capture_frame(
+        &self,
+        _: i32,
+        _: u64,
+        _: dsa_host_core::screenshot::CaptureAsk,
+    ) -> Result<bool, dsa_host_core::tasks::TaskRequestError> {
+        Ok(false)
+    }
+
+    fn ready_task(&self, _: i32) {}
+
     fn captured(
         &self,
         _: &dsa_host_core::input::CaptureInput,
@@ -1169,6 +1180,256 @@ fn fr5_dsa_tap_presses_and_releases_in_the_apps_task_through_the_local_api() {
 }
 
 #[test]
+fn fr45_dsa_tap_reads_how_it_presses() {
+    use dsx_window::gestures::{MouseButton, Space};
+    let plain = parse(&args("tap com.example 1 2")).unwrap();
+    assert_eq!(plain.tap, Default::default());
+    let tap = parse(&args(
+        "tap com.example 1 2 --button right --hold 800 --window",
+    ))
+    .unwrap()
+    .tap;
+    assert_eq!(tap.button, Some(MouseButton::Secondary));
+    assert_eq!((tap.hold_ms, tap.space), (Some(800), Space::Window));
+    assert!(
+        parse(&args("tap com.example 1 2 --touch"))
+            .unwrap()
+            .tap
+            .touch
+    );
+    for wrong in [
+        "tap com.example 1 2 --button up",
+        "tap com.example 1 2 --hold long",
+        "launch com.example --touch",
+        "agent tree com.example",
+    ] {
+        assert!(parse(&args(wrong)).is_err(), "{wrong}");
+    }
+}
+
+#[test]
+fn fr45_a_point_of_dsa_screenshot_is_the_point_the_app_gets() {
+    use dsa_host_core::android_api::conformance::sample_task;
+    use dsa_host_core::ime::ImeEvent;
+    use dsa_host_core::input::{buttons, PointerAction, PointerTool};
+    use dsa_host_core::tasks::TaskEvent;
+    use dsx_window::screenshot::FrameCapture;
+    let ((listener, mut connector, user), endpoint) = local_pair();
+    let androids = Arc::new(FakeAndroids::default());
+    let _service = RunningService::start(listener, androids.clone());
+    assert!(dsa(&endpoint, "start").status.success());
+    let android = androids.of(&user).unwrap();
+    let task = sample_task(5, "App");
+    let size = (task.bounds.width(), task.bounds.height());
+    android.publish(TaskEvent::Updated(task));
+
+    // The window manager shows the task at half its size, with one mark on black at (200, 300).
+    let connect = |connector: &mut dyn dsa_transport::Connector| {
+        dsa_host_core::host_api::HostApiClient::connect(connector, "test", Duration::from_secs(10))
+            .unwrap()
+    };
+    let mut watch = connect(&mut *connector)
+        .watch_tasks_as_window_manager()
+        .unwrap();
+    let mut answers = connect(&mut *connector);
+    std::thread::spawn(move || {
+        while let Ok(event) = watch.next(Duration::from_secs(10)) {
+            let Some(TaskEvent::CaptureFrame { capture_id, .. }) = event else {
+                continue;
+            };
+            let frame = FrameCapture::of(capture_id, size, (1, 2), true, || {
+                let mut pixels = [0, 0, 0, 0xff].repeat((size.0 * size.1) as usize);
+                pixels[((300 * size.0 + 200) * 4) as usize] = 0xff;
+                Ok(dsa_host_core::png::encode(
+                    &dsa_host_core::png::Rgba {
+                        width: size.0,
+                        height: size.1,
+                        pixels,
+                    },
+                    false,
+                ))
+            });
+            if answers.answer_capture_frame(&frame).is_err() {
+                return;
+            }
+        }
+    });
+
+    let folder = std::env::temp_dir().join(format!("dsa-cli-shot-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let file = folder.join("app.png");
+    let shot = Command::new(env!("CARGO_BIN_EXE_dsa"))
+        .args(["screenshot", "com.example.app", "-o"])
+        .arg(&file)
+        .args([endpoint_flag(), &endpoint])
+        .output()
+        .expect("running dsa");
+    assert!(shot.status.success(), "{}", stderr(&shot));
+    let image = dsa_host_core::png::decode(&std::fs::read(&file).unwrap()).unwrap();
+    let _ = std::fs::remove_dir_all(&folder);
+    assert_eq!((image.width, image.height), size);
+    let mark = image
+        .pixels
+        .chunks_exact(4)
+        .position(|pixel| pixel[0] == 0xff)
+        .unwrap() as u32;
+    let (x, y) = (mark % size.0, mark / size.0);
+
+    // The mark's place in the picture, and in the window at half the size, is one point.
+    for line in [
+        format!("tap com.example.app {x} {y} --touch"),
+        format!(
+            "tap com.example.app {} {} --window --button right",
+            x / 2,
+            y / 2
+        ),
+    ] {
+        let tap = dsa(&endpoint, &line);
+        assert!(tap.status.success(), "{}", stderr(&tap));
+    }
+    let drag = dsa(&endpoint, "drag com.example.app 1,1;5,1 9,9;5,9 --ms 20");
+    assert!(drag.status.success(), "{}", stderr(&drag));
+    let text = dsa(&endpoint, "text com.example.app hello there");
+    assert!(text.status.success(), "{}", stderr(&text));
+
+    let typed = android.wait_until(Duration::from_secs(10), |android| {
+        android.text.lock().unwrap().first().cloned()
+    });
+    assert_eq!(
+        typed,
+        Some(ImeEvent::Commit {
+            task_id: 5,
+            text: "hello there".into(),
+        })
+    );
+    let pointers = android.pointers.lock().unwrap().clone();
+    let downs: Vec<_> = pointers
+        .iter()
+        .filter(|event| event.action == PointerAction::Down)
+        .collect();
+    assert_eq!(downs.len(), 4, "{pointers:?}");
+    assert_eq!(downs[0].tool, PointerTool::Touch);
+    assert_eq!((downs[0].x, downs[0].y), (200.0, 300.0));
+    assert_eq!(downs[1].buttons, buttons::SECONDARY);
+    assert_eq!((downs[1].x, downs[1].y), (200.0, 300.0));
+    assert_ne!(downs[2].pointer_id, downs[3].pointer_id);
+}
+
+/// `dsa mcp` for the apps of `apps`, as a program runs it.
+fn mcp(endpoint: &str, apps: &[&str]) -> std::process::Child {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_dsa"));
+    command.arg("mcp");
+    for app in apps {
+        command.args(["--app", app]);
+    }
+    command
+        .args([endpoint_flag(), endpoint])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .expect("running dsa mcp")
+}
+
+/// Has `server` call the tool `name`, without waiting for its answer.
+fn mcp_call(server: &mut std::process::Child, name: &str, arguments: serde_json::Value) {
+    use std::io::Write;
+    let call = serde_json::json!({
+        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": { "name": name, "arguments": arguments },
+    });
+    writeln!(server.stdin.as_mut().unwrap(), "{call}").unwrap();
+}
+
+#[test]
+fn fr45_an_mcp_connection_that_ends_lets_go_of_a_finger_it_holds() {
+    use dsa_host_core::android_api::conformance::sample_task;
+    use dsa_host_core::input::PointerAction;
+    use dsa_host_core::tasks::TaskEvent;
+    let ((listener, _, user), endpoint) = local_pair();
+    let androids = Arc::new(FakeAndroids::default());
+    let _service = RunningService::start(listener, androids.clone());
+    assert!(dsa(&endpoint, "start").status.success());
+    let android = androids.of(&user).unwrap();
+    android.publish(TaskEvent::Updated(sample_task(5, "App")));
+    let mut server = mcp(&endpoint, &["com.example.app"]);
+    mcp_call(
+        &mut server,
+        "tap",
+        serde_json::json!({
+            "package": "com.example.app", "x": 1, "y": 1, "touch": true, "hold_ms": 60_000,
+        }),
+    );
+    let action = |place: usize| {
+        android.wait_until(Duration::from_secs(10), |android| {
+            let pointers = android.pointers.lock().unwrap();
+            pointers.get(place).map(|event| event.action)
+        })
+    };
+    assert_eq!(action(0), Some(PointerAction::Down));
+    drop(server.stdin.take());
+    // Long before the hold is over.
+    assert_eq!(action(1), Some(PointerAction::Cancel));
+    assert!(server.wait().unwrap().success());
+}
+
+#[test]
+fn fr45_an_mcp_connection_reads_no_tree_between_its_calls() {
+    use dsa_host_core::accessibility::{GuestAccessibility, Node, TreeUpdate};
+    use dsa_host_core::android_api::conformance::sample_task;
+    use dsa_host_core::tasks::TaskEvent;
+    use std::io::BufRead;
+    let ((listener, _, user), endpoint) = local_pair();
+    let androids = Arc::new(FakeAndroids::default());
+    let _service = RunningService::start(listener, androids.clone());
+    assert!(dsa(&endpoint, "start").status.success());
+    let android = androids.of(&user).unwrap();
+    android.publish(TaskEvent::Updated(sample_task(5, "App")));
+    let mut server = mcp(&endpoint, &["com.example.app"]);
+    let mut answers = std::io::BufReader::new(server.stdout.take().unwrap()).lines();
+    for call in 1..=2 {
+        mcp_call(
+            &mut server,
+            "tree",
+            serde_json::json!({ "package": "com.example.app" }),
+        );
+        let watches = |count: usize| {
+            let seen = android.wait_until(Duration::from_secs(10), |android| {
+                let watches = android.accessibility_watches.lock().unwrap();
+                (watches.len() >= count).then(|| watches.clone())
+            });
+            seen.expect("a word on the watch of the tree")
+        };
+        let begun = call as usize * 2 - 1;
+        assert_eq!(watches(begun).last(), Some(&(5, true)));
+        // An app still opening has no window to read: that is not its tree yet.
+        let opening = TreeUpdate {
+            task_id: 5,
+            epoch: call,
+            full: true,
+            ..Default::default()
+        };
+        let shown = TreeUpdate {
+            roots: vec![1],
+            nodes: vec![Node {
+                id: 1,
+                stable_id: "1f-a".into(),
+                ..Default::default()
+            }],
+            ..opening.clone()
+        };
+        for tree in [opening, shown] {
+            android.publish_accessibility(5, GuestAccessibility::Tree(tree));
+        }
+        let answer = answers.next().unwrap().unwrap();
+        assert!(answer.contains("1f-a"), "{answer}");
+        // The call is answered, and the watch ends with it while the connection stays.
+        assert_eq!(watches(begun + 1).last(), Some(&(5, false)));
+    }
+    drop(server.stdin.take());
+    assert!(server.wait().unwrap().success());
+}
+
+#[test]
 fn fr44_dsa_key_names_the_app_the_keys_and_the_hold() {
     use dsa_host_core::keys::keycode;
     let key = parse(&args("key com.example.game Ctrl+C W --hold 250 --json")).unwrap();
@@ -1433,6 +1694,7 @@ fn pr3_the_settings_show_the_vulkan_driver_and_what_the_renderer_runs_on() {
         adb_shell_root: String::new(),
         root_approval: String::new(),
         root_approver_unrecorded: false,
+        folder_states: Vec::new(),
         imported_certificates: Vec::new(),
     };
     let json = dsa_cli::settings_json(&report);
@@ -1625,6 +1887,7 @@ fn fr28_the_settings_list_the_root_certificates_found_and_where() {
         adb_shell_root: String::new(),
         root_approval: String::new(),
         root_approver_unrecorded: false,
+        folder_states: Vec::new(),
         imported_certificates: vec![ImportedCertificate {
             subject: "CN=Filter Root, O=Example Filter".into(),
             issuer: "CN=Filter Root, O=Example Filter".into(),
@@ -1651,6 +1914,55 @@ fn fr28_the_settings_list_the_root_certificates_found_and_where() {
     );
 }
 
+/// On a host that asks the user before a program opens a folder of theirs, the settings say what
+/// became of each shared one, so that no refusal goes unseen.
+#[test]
+fn fr29_the_settings_say_what_became_of_each_shared_folder() {
+    use dsa_host_core::android_api::SettingsReport;
+    use dsa_host_core::held_folders::FolderState;
+    use dsa_host_core::settings::Settings;
+    let states = [
+        ("Documents", FolderState::Refused),
+        ("Downloads", FolderState::Waiting),
+        ("Music", FolderState::Shared),
+    ];
+    let mut report = SettingsReport {
+        settings: Settings::default(),
+        facts: Default::default(),
+        network: None,
+        adb_auto_connect_state: Default::default(),
+        touch_gestures: Default::default(),
+        graphics: Default::default(),
+        adb_shell_root: String::new(),
+        root_approval: String::new(),
+        root_approver_unrecorded: false,
+        imported_certificates: Vec::new(),
+        folder_states: states.map(|(name, state)| (name.to_owned(), state)).into(),
+        install: Default::default(),
+    };
+    assert_eq!(
+        dsa_cli::settings_json(&report)["shared_folder_states"],
+        serde_json::json!([
+            {"folder": "Documents", "state": "refused"},
+            {"folder": "Downloads", "state": "waiting"},
+            {"folder": "Music", "state": "shared"},
+        ])
+    );
+    let text = dsa_cli::describe_settings(&report);
+    assert!(
+        text.contains("Documents: this computer's privacy settings keep DSA out"),
+        "{text}"
+    );
+    assert!(text.contains("Downloads: waiting"), "{text}");
+    assert!(!text.contains("Music: "), "{text}");
+    // Where the host needs no consent, nothing is said of it.
+    report.folder_states.clear();
+    assert_eq!(
+        dsa_cli::settings_json(&report)["shared_folder_states"],
+        serde_json::json!([])
+    );
+}
+
 #[test]
 fn fr5_the_touch_gestures_line_says_why_it_cannot_be_used_and_is_hidden_without_gestures() {
     use dsa_host_core::android_api::SettingsReport;
@@ -1666,6 +1978,7 @@ fn fr5_the_touch_gestures_line_says_why_it_cannot_be_used_and_is_hidden_without_
         adb_shell_root: String::new(),
         root_approval: String::new(),
         root_approver_unrecorded: false,
+        folder_states: Vec::new(),
         imported_certificates: Vec::new(),
     };
     let line = |report: &SettingsReport| {
@@ -3118,7 +3431,17 @@ fn fr28_dsa_network_shows_the_connection_the_dns_servers_and_the_listening_ports
             changeable: true,
             shared: true,
             ..Default::default()
-        }],
+        }]
+        .into_iter()
+        .flat_map(|port| {
+            // A server for datagrams of the same number, which is another port.
+            let udp = dsa_host_core::android_api::GuestPort {
+                udp: true,
+                ..port.clone()
+            };
+            [port, udp]
+        })
+        .collect(),
         ..NetworkStatus::default()
     });
     let store: Arc<dyn SettingsStore> = Arc::new(MemorySettings::default());
@@ -3135,6 +3458,10 @@ fn fr28_dsa_network_shows_the_connection_the_dns_servers_and_the_listening_ports
     assert_eq!(port["owner"], "com.example.notes");
     assert_eq!(port["changeable"], true);
     assert_eq!(port["shared"], true);
+    assert_eq!(port["udp"], false);
+    assert_eq!(status["ports"][1]["udp"], true);
+    let said = stdout(&dsa(&endpoint, "network"));
+    assert!(said.contains("8080, 9090, 8080/udp"), "{said}");
     // The settings app's way to open it.
     let set = |value: &str| {
         dsa(
@@ -3149,11 +3476,20 @@ fn fr28_dsa_network_shows_the_connection_the_dns_servers_and_the_listening_ports
     assert_eq!((choice.open, choice.host_port), (true, Some(9090)));
     assert!(set("com.example.notes:8080=off").status.success());
     assert!(store.localhost_ports(&user).unwrap().is_empty());
+    let told = json_of(&set("com.example.notes:8080/udp=on"));
+    assert_eq!(told["network"]["ports"][1]["udp"], true);
+    let choices = (store.localhost_ports(&user)).unwrap();
+    assert!(choices.get("com.example.notes", 8080).is_none());
+    let udp: dsa_host_core::localhost_ports::Port = "8080/udp".parse().unwrap();
+    assert!(choices.get("com.example.notes", udp).unwrap().open);
+    assert!(set("com.example.notes:8080/udp=off").status.success());
+    assert!(store.localhost_ports(&user).unwrap().is_empty());
     for wrong in [
         "com.example.notes:8080",
         "com.example.notes=on",
         "com.example.notes:8080=on:0",
         "com.example.notes:99999=on",
+        "com.example.notes:8080/sctp=on",
         "com.example.maps:8080=on",
     ] {
         assert!(!set(wrong).status.success(), "{wrong}");
@@ -3170,65 +3506,55 @@ fn fr28_dsa_network_shows_the_connection_the_dns_servers_and_the_listening_ports
 
 #[test]
 fn fr28_dsa_network_shows_the_address_and_who_answers_names() {
-    use dsa_host_core::host_api::{HostApiService, NetworkSource, NetworkStatus, ServiceFacts};
-    use dsa_host_core::settings::{MemorySettings, Settings};
+    use dsa_host_core::host_api::{HostApiService, NetworkStatus, ServiceFacts, UserGuests};
+    use dsa_host_core::settings::MemorySettings;
     assert_eq!(
         parse(&args("network --json")).unwrap().command,
         Cmd::Network
     );
-    let ((listener, _, _), endpoint) = local_pair();
-    let resolver = Arc::new(Mutex::new(String::new()));
-    let network: NetworkSource = Arc::new({
-        let resolver = Arc::clone(&resolver);
-        move |_: &str, _: &Settings| {
-            Some(NetworkStatus {
-                mode: NetworkStatus::NAT.into(),
-                addresses: vec!["172.28.16.2".into(), "fd5a:d5a:0:1::2".into()],
-                dns_servers: vec!["172.28.16.1".into()],
-                gateway: "172.28.16.1".into(),
-                problem: None,
-                dns_resolver: resolver.lock().unwrap().clone(),
-                ..NetworkStatus::default()
-            })
-        }
-    });
-    let service = HostApiService::new(Arc::new(FakeAndroids::default()), "test service")
+    let ((listener, _, user), endpoint) = local_pair();
+    let androids = Arc::new(FakeAndroids::default());
+    androids.guest(&user).unwrap();
+    let android = androids.of(&user).unwrap();
+    let network = NetworkStatus {
+        mode: NetworkStatus::HOST.into(),
+        addresses: vec!["192.168.0.7".into(), "2001:db8::7".into()],
+        dns_servers: vec!["192.168.0.1".into()],
+        gateway: "192.168.0.1".into(),
+        ..NetworkStatus::default()
+    };
+    android.set_network(network.clone());
+    let service = HostApiService::new(androids, "test service")
         .with_android_part::<dsa_host_core::android_api::conformance::FakeAndroid>()
-        .with_settings(Arc::new(MemorySettings::default()), ServiceFacts::default())
-        .with_network(network);
+        .with_settings(Arc::new(MemorySettings::default()), ServiceFacts::default());
     let _service = RunningService::start_service(listener, service);
 
     let settings = json_of(&dsa(&endpoint, "settings --json"));
-    assert_eq!(settings["network"]["mode"], "nat");
+    assert_eq!(settings["network"]["mode"], "host");
     let status = json_of(&dsa(&endpoint, "network --json"));
-    assert_eq!(status["addresses"][0], "172.28.16.2");
-    assert_eq!(status["addresses"][1], "fd5a:d5a:0:1::2");
-    assert_eq!(status["dns_servers"][0], "172.28.16.1");
-    assert_eq!(status["gateway"], "172.28.16.1");
+    assert_eq!(status["addresses"][0], "192.168.0.7");
+    assert_eq!(status["addresses"][1], "2001:db8::7");
+    assert_eq!(status["dns_servers"][0], "192.168.0.1");
+    assert_eq!(status["gateway"], "192.168.0.1");
     let text = stdout(&dsa(&endpoint, "network"));
-    assert!(text.contains("Network: NAT"), "{text}");
-    assert!(
-        text.contains("Addresses: 172.28.16.2, fd5a:d5a:0:1::2"),
-        "{text}"
-    );
-    assert!(text.contains("DNS servers: 172.28.16.1"), "{text}");
+    for line in [
+        "Network: this computer's own",
+        "Addresses: 192.168.0.7, 2001:db8::7",
+        "DNS servers: 192.168.0.1",
+    ] {
+        assert!(text.contains(line), "{text}");
+    }
 
-    // Who answers Android's names: this computer's resolver, or the network's DNS servers
-    // when that does not answer.
-    *resolver.lock().unwrap() = NetworkStatus::DNS_HOST.into();
+    // Who answers Android's names, once it runs: this computer's resolver.
+    android.set_network(NetworkStatus {
+        dns_resolver: NetworkStatus::DNS_HOST.into(),
+        ..network
+    });
     let status = json_of(&dsa(&endpoint, "network --json"));
     assert_eq!(status["dns_resolver"], "host");
     let text = stdout(&dsa(&endpoint, "network"));
     assert!(
         text.contains("DNS: answered by this computer's resolver"),
-        "{text}"
-    );
-    *resolver.lock().unwrap() = NetworkStatus::DNS_NETWORK.into();
-    let status = json_of(&dsa(&endpoint, "network --json"));
-    assert_eq!(status["dns_resolver"], "network");
-    let text = stdout(&dsa(&endpoint, "network"));
-    assert!(
-        text.contains("DNS: this computer's resolver does not answer, so Android asks 172.28.16.1"),
         "{text}"
     );
 }
@@ -5162,6 +5488,7 @@ fn fr15_settings_say_where_program_updates_come_from() {
         adb_shell_root: String::new(),
         root_approval: String::new(),
         root_approver_unrecorded: false,
+        folder_states: Vec::new(),
         imported_certificates: Vec::new(),
     };
     let text = dsa_cli::describe_settings(&report);
@@ -5333,7 +5660,18 @@ fn fr14_dsa_android_install_image_takes_the_folder_and_refuses_one_without_a_lis
         .unwrap();
     assert!(!output.status.success());
     let said = String::from_utf8_lossy(&output.stderr);
-    assert!(said.contains("images.json"), "{said}");
+    assert!(said.contains("hosted-images.json"), "{said}");
+    // An image of DSA 1.0 to 1.2 is not one this DSA starts, and the reason says so.
+    std::fs::write(empty.join("images.json"), "{}").unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_dsa"))
+        .arg("android")
+        .arg("install-image")
+        .arg(&empty)
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(said.contains("DSA 1.0 to 1.2"), "{said}");
 }
 
 #[test]
@@ -5890,6 +6228,7 @@ fn fr15_dsa_settings_chooses_whether_to_take_prereleases() {
         adb_shell_root: String::new(),
         root_approval: String::new(),
         root_approver_unrecorded: false,
+        folder_states: Vec::new(),
         imported_certificates: Vec::new(),
     };
     let channel_line = |report: &SettingsReport| {
@@ -5926,6 +6265,7 @@ fn fr35_the_settings_apps_read_root_elevation_and_each_apps_level() {
         adb_shell_root: String::new(),
         root_approval: String::new(),
         root_approver_unrecorded: false,
+        folder_states: Vec::new(),
         imported_certificates: Vec::new(),
     };
     assert_eq!(dsa_cli::settings_json(&report)["root_elevation"], true);
@@ -5968,6 +6308,7 @@ fn fr35_dsa_settings_says_when_polkit_does_not_record_the_approver() {
         adb_shell_root: String::new(),
         root_approval: "admin".into(),
         root_approver_unrecorded: unrecorded,
+        folder_states: Vec::new(),
         imported_certificates: Vec::new(),
     };
     // The notice comes right under the root approval line, with the command that turns the
@@ -6008,6 +6349,7 @@ fn fr35_dsa_settings_names_the_approval_mode_in_one_plain_sentence() {
             adb_shell_root: String::new(),
             root_approval: mode.into(),
             root_approver_unrecorded: false,
+            folder_states: Vec::new(),
             imported_certificates: Vec::new(),
         };
         let text = dsa_cli::describe_settings(&report);
@@ -6102,4 +6444,61 @@ fn fr29_dsa_files_says_whether_winfsp_is_installed_without_the_service() {
     assert_eq!(json["needed"], cfg!(windows));
     assert!(json["installed"].is_boolean());
     assert!(dsa_cli::USAGE.contains("files [open | winfsp | install-winfsp]"));
+}
+
+/// Runs `dsa` with `line` against the service at `endpoint`, for the commands that take every
+/// word as the guest's and so have no option for the endpoint.
+fn dsa_at(endpoint: &str, line: &str, input: &[u8]) -> Output {
+    use std::io::Write;
+    use std::process::Stdio;
+    let variable = if cfg!(windows) {
+        "DSA_PIPE"
+    } else {
+        "DSA_SOCKET"
+    };
+    let mut child = Command::new(env!("CARGO_BIN_EXE_dsa"))
+        .args(args(line))
+        .env(variable, endpoint)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("running dsa");
+    // A command that has ended reads none of it.
+    let _ = child.stdin.take().unwrap().write_all(input);
+    child.wait_with_output().unwrap()
+}
+
+#[test]
+fn fr46_dsa_shell_ends_with_the_commands_exit_code_and_works_in_a_pipeline() {
+    let ((listener, _, user), endpoint) = local_pair();
+    let androids = Arc::new(FakeAndroids::default());
+    let _service = RunningService::start(listener, androids.clone());
+
+    let failing = dsa_at(&endpoint, "shell -- false", b"");
+    assert_eq!(failing.status.code(), Some(1), "{}", stderr(&failing));
+    // Bytes pass unchanged, and what the command says as an error stays apart.
+    let piped = dsa_at(&endpoint, "shell -- cat", b"\x00\xff\r\n");
+    assert_eq!(piped.status.code(), Some(0), "{}", stderr(&piped));
+    assert_eq!(piped.stdout, b"\x00\xff\r\n");
+    assert_eq!(piped.stderr, b"read");
+    let opened = androids.of(&user).unwrap();
+    assert!(
+        opened.shells_opened.lock().unwrap().iter().all(|s| !s.pty),
+        "a pipe is no terminal"
+    );
+}
+
+#[test]
+fn fr46_dsa_path_gives_no_path_for_a_folder_whose_sharing_is_off() {
+    let ((listener, _, _), endpoint) = local_pair();
+    let _service = settings_service(listener);
+    let shared = "path -w /sdcard/Host/Documents/a.txt";
+
+    let set = dsa(&endpoint, "settings set file-sharing off");
+    assert!(set.status.success(), "{}", stderr(&set));
+    let off = dsa_at(&endpoint, shared, b"");
+    assert_eq!(off.status.code(), Some(1));
+    assert!(stderr(&off).contains("sharing is off"), "{}", stderr(&off));
+    assert!(off.stdout.is_empty());
 }

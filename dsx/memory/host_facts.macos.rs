@@ -2,6 +2,11 @@
 
 use super::HostFacts;
 
+/// What macOS holds for this process, which nothing here reads.
+pub fn held_for_this_process() -> String {
+    "not read on macOS".to_owned()
+}
+
 /// What this Mac says about itself.
 pub struct MacFacts;
 

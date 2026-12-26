@@ -1,37 +1,31 @@
 //! `dsa-channeld`: the guest's control channel daemon, as init starts it.
 //!
-//!     dsa-channeld [--port <port>] [--log-port <port>] [--bootconfig <path>] [--cid <cid>]
+//!     dsa-channeld [--bootconfig <path>]
 //!     dsa-channeld --keymint-key
 //!     dsa-channeld --cacerts-setup
-//!     dsa-channeld --dns-redirect
 //!     dsa-channeld --memory-report
 //!     dsa-channeld --page-cache-files
 //!     dsa-channeld --data-itable
-//!     dsa-channeld --data-template <host numbers>
-//!     dsa-channeld --data-space <host numbers>
-//!     dsa-channeld --data-fill <host numbers>
+//!     dsa-channeld --data-template
+//!     dsa-channeld --data-fill
 //!
-//! It reads the boot's secret from the kernel's bootconfig, connects to the host over
-//! vsock, and keeps the connection, connecting again whenever it is lost. While the host
-//! asks for Android's log, it reads logd and sends the records on the log port, a vsock port
-//! of its own. It exits only
-//! when it cannot work at all: no secret, or a host that refuses this guest for good.
+//! It reads the boot's secret from the kernel's bootconfig, connects to the host through the
+//! kernel's device for it, and keeps the connection, connecting again whenever it is lost. While
+//! the host asks for Android's log, it reads logd and sends the records on a connection of their
+//! own. It exits only when it cannot work at all: no secret, or a host that refuses this guest
+//! for good.
 //! With `--keymint-key` it only fetches KeyMint's root key from the host and exits. With
 //! `--cacerts-setup` it only copies Android's system certificates into the folders init binds
-//! over them, so the host's roots can be added beside them later, and exits. With
-//! `--dns-redirect` (as root) it only makes the packet filter rules that send the guest's DNS
-//! queries to its DNS stub match `vendor.dsa.dns`, and exits.
+//! over them, so the host's roots can be added beside them later, and exits.
 //! With `--memory-report` it only writes what the guest kernel's memory is made of (as root,
 //! when the shell asks) and exits. With `--page-cache-files`, which the memory report runs, it
 //! only writes to standard output what the page cache holds of each file and loop device, and
 //! exits. With `--data-itable` (as root, before `/data` is mounted) it only gives back the
 //! zeroed, unused part of `/data`'s inode tables (`ext4_groups`) and exits. With
 //! `--data-template` (as root, before `/data` is mounted) it only lays the small ext4 the image
-//! carries on a wiped `/data` partition, when the host gave its numbers for `/data`
-//! (`data_template`), and exits. With `--data-space` (at `post-fs-data`) it only hands the
-//! host's numbers for `/data` to its ext4 (`data_disk::data_space`) and exits.
+//! carries on a wiped `/data` partition (`data_template`), and exits.
 //! With `--data-fill` (as root, after `/data` is mounted) it only grows `/data`'s file system to
-//! its partition when the host gave no numbers for `/data` (`data_fill`), and exits.
+//! its partition (`data_fill`), and exits.
 //! Messages go to standard error, which init sends to the kernel log.
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -63,7 +57,6 @@ mod daemon {
     #[cfg(target_os = "linux")]
     use std::os::linux::net::SocketAddrExt;
     use std::os::unix::net::{SocketAddr, UnixStream};
-    use std::sync::atomic::AtomicBool;
     use std::sync::mpsc;
     use std::sync::Arc;
     use std::thread;
@@ -80,20 +73,30 @@ mod daemon {
     use dsa_guest_channeld::router::{Peer, Router};
     use dsa_guest_channeld::su_relay::{ConfigApplier, SuRelay};
     use dsa_guest_channeld::{ChannelEvent, Credentials, RetryPolicy};
-    use dsa_guest_transport::host::HostConnector;
-    use dsa_guest_transport::vsock::VMADDR_CID_HOST;
     use dsa_protocol::auth::{secret_from_bootconfig, BOOTCONFIG_KEY};
     use dsa_protocol::control::Role;
     use dsa_protocol::handshake::{guest_connect, local_hello};
-    use dsa_transport::Connector;
+    use dsa_transport::{host_link, Connection, Connector, TransportError};
 
-    /// The host's control channel port unless the command line names another. The host's
-    /// configuration has the same default.
-    const DEFAULT_PORT: u32 = 5000;
-    /// The host's log port unless the command line names another; the host's configuration
-    /// has the same default.
-    const DEFAULT_LOG_PORT: u32 = 5001;
     const DEFAULT_BOOTCONFIG: &str = "/proc/bootconfig";
+
+    /// Connects to the host's program of this name.
+    struct HostConnector(&'static str);
+
+    impl Connector for HostConnector {
+        fn connect(
+            &mut self,
+            _timeout: std::time::Duration,
+        ) -> Result<Box<dyn Connection>, TransportError> {
+            match host_link::link(self.0)? {
+                Some(link) => Ok(host_link::framed(link)),
+                None => Err(TransportError::Unsupported(format!(
+                    "the kernel has no device for the host's {}",
+                    self.0
+                ))),
+            }
+        }
+    }
 
     /// logd's reader socket.
     struct Logd;
@@ -201,48 +204,18 @@ mod daemon {
         }
     }
 
-    struct Options {
-        port: u32,
-        log_port: u32,
-        bootconfig: String,
-        /// The host's vsock address; another only for a test over vsock loopback.
-        cid: u32,
-    }
-
-    fn options() -> Result<Options, String> {
-        let mut options = Options {
-            port: DEFAULT_PORT,
-            log_port: DEFAULT_LOG_PORT,
-            bootconfig: DEFAULT_BOOTCONFIG.into(),
-            cid: VMADDR_CID_HOST,
-        };
+    /// The file the boot's secret is read from: the kernel's bootconfig, unless a test names
+    /// another.
+    fn bootconfig_path() -> Result<String, String> {
+        let mut path = DEFAULT_BOOTCONFIG.to_string();
         let mut args = std::env::args().skip(1);
         while let Some(arg) = args.next() {
-            let mut value = || args.next().ok_or(format!("{arg} needs a value"));
             match arg.as_str() {
-                "--port" => {
-                    let text = value()?;
-                    options.port = text
-                        .parse()
-                        .map_err(|_| format!("--port {text} is not a port number"))?;
-                }
-                "--log-port" => {
-                    let text = value()?;
-                    options.log_port = text
-                        .parse()
-                        .map_err(|_| format!("--log-port {text} is not a port number"))?;
-                }
-                "--bootconfig" => options.bootconfig = value()?,
-                "--cid" => {
-                    let text = value()?;
-                    options.cid = text
-                        .parse()
-                        .map_err(|_| format!("--cid {text} is not a vsock address"))?;
-                }
+                "--bootconfig" => path = args.next().ok_or("--bootconfig needs a value")?,
                 other => return Err(format!("unknown argument {other}")),
             }
         }
-        Ok(options)
+        Ok(path)
     }
 
     /// Registers the binder service the guest's clients call. Without it the daemon still
@@ -443,6 +416,22 @@ mod daemon {
     #[cfg(not(target_os = "android"))]
     fn start_device_port_count() {}
 
+    /// Has init start the server of Android's files again. Until Android has booted there is
+    /// nothing to do: init starts it then.
+    #[cfg(target_os = "android")]
+    fn start_file_server() {
+        use dsa_guest_channeld::{device_ports::next_count, guest_files::PROPERTY};
+        if read_property("vendor.dsa.boot_completed") != "1" {
+            return;
+        }
+        if let Err(why) = set_property(PROPERTY, &next_count(&read_property(PROPERTY))) {
+            say!("could not have the server of Android's files start: {why}");
+        }
+    }
+
+    #[cfg(not(target_os = "android"))]
+    fn start_file_server() {}
+
     /// A Linux system other than Android has no such property.
     #[cfg(not(target_os = "android"))]
     fn watch_boot(_router: Arc<Router>) {}
@@ -463,17 +452,17 @@ mod daemon {
         }
     }
 
-    /// Has init shut Android down: it ends every process, unmounts /data and powers the VM
+    /// Has init shut Android down: it ends every process, unmounts /data and powers the guest
     /// off. Asked while it already does, init goes on as it was.
     #[cfg(target_os = "android")]
     fn power_off() {
         match set_property("sys.powerctl", "shutdown") {
-            Ok(()) => say!("the host stops Android: init powers the VM off"),
-            Err(why) => say!("could not have init power the VM off: {why}"),
+            Ok(()) => say!("the host stops Android: init powers it off"),
+            Err(why) => say!("could not have init power Android off: {why}"),
         }
     }
 
-    /// Off Android there is no init to ask, and the host's own request ends the VM.
+    /// Off Android there is no init to ask.
     #[cfg(not(target_os = "android"))]
     fn power_off() {}
 
@@ -550,7 +539,7 @@ mod daemon {
     /// The way from the host's adb to adbd.
     fn adb_link() -> AdbLink {
         AdbLink::new(
-            Box::new(|| Ok(dsa_guest_transport::host::link("adb")?.map(UnixStream::from))),
+            Box::new(|| Ok(host_link::link("adb")?.map(UnixStream::from))),
             Box::new(|| {
                 UnixStream::connect_addr(&SocketAddr::from_abstract_name(adb_link::ADBD_SOCKET)?)
             }),
@@ -609,187 +598,6 @@ mod daemon {
     /// Off Android there are no system certificate folders to add to.
     #[cfg(not(target_os = "android"))]
     fn install_host_certificates(_certificates: &dsa_protocol::control::HostCertificates) {}
-
-    /// Has init hand the kernel where the memory the host shares for decoded video pictures is
-    /// (`dsa-memory.rc`): only init may write the driver's parameter.
-    #[cfg(target_os = "android")]
-    fn map_shared_memory(region: &dsa_protocol::control::GuestSharedMemory) {
-        use dsa_guest_channeld::shared_memory::{
-            print_property_value, property_value, GraphicsRegions, GRAPHICS_PROPERTY,
-            PRINT_PROPERTY, PROPERTY,
-        };
-        // The graphics memory comes as two regions, which the kernel takes in one value.
-        if GraphicsRegions::is_graphics(region) {
-            static GRAPHICS: std::sync::Mutex<Option<GraphicsRegions>> =
-                std::sync::Mutex::new(None);
-            let value = GRAPHICS
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .get_or_insert_with(GraphicsRegions::default)
-                .take(region);
-            if let Some(value) = value {
-                match set_property(GRAPHICS_PROPERTY, &value) {
-                    Ok(()) => say!("the host shares graphics memory: {value}"),
-                    Err(why) => {
-                        say!(
-                            "host-visible graphics memory comes through the graphics stream: {why}"
-                        )
-                    }
-                }
-            }
-            return;
-        }
-        if let Some(value) = print_property_value(region) {
-            match set_property(PRINT_PROPERTY, &value) {
-                Ok(()) => say!(
-                    "the host shares {} MiB for print documents at {:#x}",
-                    region.length >> 20,
-                    region.guest_physical_address
-                ),
-                Err(why) => say!("print documents come through the control channel: {why}"),
-            }
-            return;
-        }
-        let Some(value) = property_value(region) else {
-            say!(
-                "the host shares memory named {:?}, which this guest does not use",
-                region.name
-            );
-            return;
-        };
-        match set_property(PROPERTY, &value) {
-            Ok(()) => say!(
-                "the host shares {} MiB for decoded video pictures at {:#x}",
-                region.length >> 20,
-                region.guest_physical_address
-            ),
-            Err(why) => say!("decoded video pictures come through the video port: {why}"),
-        }
-    }
-
-    #[cfg(not(target_os = "android"))]
-    fn map_shared_memory(_region: &dsa_protocol::control::GuestSharedMemory) {}
-
-    /// Names, from the package manager's list, the apps that see the computer's memory as the
-    /// device's (the Play Store and Google Play services) in `vendor.dsa.host_memory.uids`, and
-    /// the apps that see the VM's own size (DSA's agent) in `vendor.dsa.host_memory.real_uids`,
-    /// again whenever one is installed or removed. Every other app sees the memory the VM may
-    /// grow to. init hands the lists to the kernel (`dsa-memory.rc`), and the framework reads
-    /// the kernel's parameters itself.
-    ///
-    /// The list is read again only when it changes: an inotify watch on it wakes the thread
-    /// when the package manager writes a new one. A first boot writes the list while it boots,
-    /// so a list that is not there yet is looked for again once Android has booted. A watch
-    /// that cannot be made is an error: it is said, with what no longer happens.
-    #[cfg(target_os = "android")]
-    fn name_host_memory_apps() {
-        use dsa_guest_channeld::host_memory::{
-            HostMemoryApps, ListWatch, APPS, PROPERTY, REAL_SIZE_APPS, REAL_SIZE_PROPERTY,
-        };
-        use dsa_guest_channeld::su_relay::PACKAGES_LIST;
-        let mut lists = [
-            (
-                HostMemoryApps::for_apps(&APPS),
-                PROPERTY,
-                "apps that see the computer's memory",
-                "Google Play sees the memory the VM may grow to",
-            ),
-            (
-                HostMemoryApps::for_apps(&REAL_SIZE_APPS),
-                REAL_SIZE_PROPERTY,
-                "apps that see the VM's own memory",
-                "the agent reports the memory the VM may grow to as the guest's",
-            ),
-        ];
-        let path = std::path::Path::new(PACKAGES_LIST);
-        // The watch goes on before the list is read, so a change in between wakes it.
-        let made = match ListWatch::new(path) {
-            Err(why) if why.kind() == std::io::ErrorKind::NotFound => {
-                wait_for_property(c"vendor.dsa.boot_completed", |value| value == "1");
-                ListWatch::new(path)
-            }
-            made => made,
-        };
-        let mut watch = match made {
-            Ok(watch) => watch,
-            Err(why) => {
-                say!(
-                    "error: cannot watch {PACKAGES_LIST} ({why}): Google Play sees the memory \
-                     the VM may grow to, and the agent reports it as the guest's"
-                );
-                return;
-            }
-        };
-        loop {
-            let text = std::fs::read_to_string(PACKAGES_LIST).ok();
-            for (apps, property, what, otherwise) in &mut lists {
-                if let Some(value) = apps.look(text.as_deref()) {
-                    match set_property(property, &value) {
-                        Ok(()) => {
-                            say!("{what} (uids): {value}");
-                            apps.set(value);
-                        }
-                        Err(why) => say!("could not name the {what}, so {otherwise}: {why}"),
-                    }
-                }
-            }
-            if let Err(why) = watch.wait(None) {
-                say!(
-                    "error: the watch on {PACKAGES_LIST} ended ({why}): the {} and the {} stay \
-                     as they are until Android starts again",
-                    lists[0].2,
-                    lists[1].2
-                );
-                return;
-            }
-        }
-    }
-
-    /// A Linux system other than Android has no package list.
-    #[cfg(not(target_os = "android"))]
-    fn name_host_memory_apps() {}
-
-    /// Tells the host how much memory the guest has, so it can add memory before the guest
-    /// runs out and take it back once the guest no longer needs it (see `pressure`): woken by
-    /// the kernel's stall trigger and by app processes exiting, and otherwise asleep. While the
-    /// guest dozes with no app window open, the host also takes a report of memory given back as
-    /// the guest having settled, and empties the VM's working set of what it touched meanwhile.
-    fn report_memory_pressure(router: Arc<Router>) {
-        use dsa_guest_channeld::app_cgroups::system::AppCgroups;
-        use dsa_guest_channeld::pressure::system::{arm_stall_trigger, report};
-        let trigger = match arm_stall_trigger() {
-            Ok((trigger, armed)) => {
-                say!("memory pressure: the kernel wakes the daemon on a stall ({armed} on /proc/pressure/memory)");
-                Some(trigger)
-            }
-            // DSA's kernel has them, so this is an image built wrong.
-            Err(error) => {
-                say!(
-                    "WARNING: memory pressure: cannot arm a stall trigger on \
-                     /proc/pressure/memory ({error}): the host does not hear that the guest is \
-                     short of memory, only what it gave back"
-                );
-                None
-            }
-        };
-        let exits = match AppCgroups::open() {
-            Ok(mut cgroups) => {
-                for why in cgroups.take_failures() {
-                    say!("{why}: memory freed when that app's processes exit is reported at the next stall");
-                }
-                Some(cgroups)
-            }
-            Err(error) => {
-                say!(
-                    "cannot watch the apps' cgroups ({error}): memory freed when an app's \
-                     processes exit is reported at the next stall"
-                );
-                None
-            }
-        };
-        report(&router, trigger, exits);
-        say!("WARNING: memory pressure: the wait for the guest's memory to change failed: it is no longer reported to the host");
-    }
 
     /// This process's user, groups and SELinux context, as the kernel reports them, for a
     /// message about a file it could not read.
@@ -852,11 +660,7 @@ mod daemon {
             Role::Guest,
             concat!("dsa-channeld ", env!("CARGO_PKG_VERSION"), " (keymint)"),
         );
-        let mut connector = HostConnector {
-            name: "keymint",
-            cid: VMADDR_CID_HOST,
-            port: keymint_key::PORT,
-        };
+        let mut connector = HostConnector("keymint");
         keymint_key::run(
             &mut connector,
             &hello,
@@ -865,96 +669,6 @@ mod daemon {
             &Retry::default(),
             &|line: &str| say!("{line}"),
         )
-    }
-
-    /// Switches the packet filter rules that send the guest's DNS queries to the stub: init
-    /// runs `dsa-channeld --dns-redirect` when the property changes (`dsa-channeld.rc`).
-    #[cfg(target_os = "android")]
-    fn switch_dns(on: bool) {
-        use dsa_guest_channeld::dns_stub::PROPERTY;
-        if let Err(why) = set_property(PROPERTY, if on { "on" } else { "off" }) {
-            say!("could not switch the guest's DNS to the host's resolver: {why}");
-        }
-    }
-
-    /// Off Android there is no init to set the packet filter.
-    #[cfg(not(target_os = "android"))]
-    fn switch_dns(_on: bool) {}
-
-    /// The guest's DNS, answered by the host's resolver: the stub on the loopback addresses,
-    /// and the connection to the host's DNS port it hands each query to, past the same
-    /// handshake as the control channel. The redirect to the stub is on only while the host
-    /// answers, so the guest keeps its network's DNS servers otherwise.
-    fn serve_dns(credentials: &Credentials, cid: u32) {
-        use dsa_guest_channeld::dns_stub::{self, Stub, Tunnel};
-        // Its kernel hands each program's queries to the host itself, as that program's.
-        if dsa_guest_transport::host::runs_this_kernel() {
-            return;
-        }
-        let stub = match Stub::bind(dns_stub::STUB_PORT) {
-            Ok(stub) => stub,
-            Err(why) => {
-                say!(
-                    "the DNS stub cannot listen ({why}); the guest asks its network's DNS \
-                     servers"
-                );
-                switch_dns(false);
-                return;
-            }
-        };
-        let credentials = credentials.clone();
-        let connect: Box<dns_stub::DnsConnector> = Box::new(move || {
-            let mut connection = HostConnector {
-                name: "dns",
-                cid,
-                port: dns_stub::PORT,
-            }
-            .connect(std::time::Duration::from_secs(5))
-            .map_err(|e| e.to_string())?;
-            guest_connect(
-                connection.as_mut(),
-                &credentials.hello,
-                &credentials.secret,
-                std::time::Duration::from_secs(10),
-            )
-            .map_err(|e| e.to_string())?;
-            Ok(connection)
-        });
-        let tunnel = Arc::new(Tunnel::new(connect, Box::new(switch_dns)));
-        stub.serve(Arc::clone(&tunnel), Arc::new(|line: &str| say!("{line}")));
-        let spawned = thread::Builder::new()
-            .name("dsa-dns-host".into())
-            .spawn(move || {
-                let stop = AtomicBool::new(false);
-                tunnel.run(&stop, &|line| say!("{line}"));
-            });
-        if let Err(why) = spawned {
-            say!(
-                "the guest's DNS cannot reach the host ({why}); it asks its network's DNS servers"
-            );
-            switch_dns(false);
-        }
-    }
-
-    /// `--dns-redirect`: makes the packet filter send the guest's DNS queries to the stub, or
-    /// stop sending them, as `vendor.dsa.dns` says. init runs it as root.
-    fn dns_redirect() -> i32 {
-        let run = |program: &str, args: &[String]| -> Result<(), String> {
-            let output = std::process::Command::new(program)
-                .args(args)
-                .output()
-                .map_err(|e| e.to_string())?;
-            if output.status.success() {
-                return Ok(());
-            }
-            let said = String::from_utf8_lossy(&output.stderr).trim().to_string();
-            Err(if said.is_empty() {
-                format!("it ended with {}", output.status)
-            } else {
-                said
-            })
-        };
-        dsa_guest_channeld::dns_redirect::run(&read_property, &run, &|line| say!("{line}"))
     }
 
     pub fn run() -> i32 {
@@ -966,6 +680,17 @@ mod daemon {
                 Ok(()) => 0,
                 Err(error) => {
                     say!("su helper failed: {error}");
+                    1
+                }
+            };
+        }
+        if std::env::args().nth(1).as_deref() == Some("--shell-host") {
+            let socket = std::env::args_os().nth(2);
+            let socket = socket.unwrap_or(dsa_guest_channeld::shell_host::SOCKET.into());
+            return match dsa_guest_channeld::shell_host::run(socket.as_ref()) {
+                Ok(()) => 0,
+                Err(error) => {
+                    say!("shell host failed: {error}");
                     1
                 }
             };
@@ -984,9 +709,6 @@ mod daemon {
         }
         if std::env::args().nth(1).as_deref() == Some("--google-device-id") {
             return google_device_id();
-        }
-        if std::env::args().nth(1).as_deref() == Some("--dns-redirect") {
-            return dns_redirect();
         }
         if std::env::args().nth(1).as_deref() == Some("--cacerts-setup") {
             use dsa_guest_channeld::cacerts::{setup, FOLDERS, ROOT};
@@ -1010,9 +732,7 @@ mod daemon {
             use dsa_guest_channeld::data_template;
             use dsa_guest_channeld::ext4_groups::system::{Device, USERDATA};
             // Runs before /data is mounted (dsa-channeld.rc); the open fails while it is.
-            let numbers = std::env::args().nth(2).unwrap_or_default();
             return data_template::run(
-                &numbers,
                 || std::fs::File::open(data_template::TEMPLATE),
                 || Device::open_unmounted(USERDATA),
                 &say_line,
@@ -1021,15 +741,7 @@ mod daemon {
         if std::env::args().nth(1).as_deref() == Some(dsa_guest_channeld::data_fill::MODE) {
             use dsa_guest_channeld::data_fill::{self, system::SystemData};
             // Runs after /data is mounted (dsa-channeld.rc).
-            let numbers = std::env::args().nth(2).unwrap_or_default();
-            return data_fill::run(&numbers, &mut SystemData, &say_line);
-        }
-        if std::env::args().nth(1).as_deref()
-            == Some(dsa_guest_channeld::data_disk::DATA_SPACE_MODE)
-        {
-            use dsa_guest_channeld::data_disk::{self, system::SystemVolume};
-            let numbers = std::env::args().nth(2).unwrap_or_default();
-            return data_disk::data_space(&mut SystemVolume::of_system(), &numbers, &say_line);
+            return data_fill::run(&mut SystemData, &say_line);
         }
         if std::env::args().nth(1).as_deref() == Some("--memory-report") {
             return dsa_guest_channeld::memory_report::run(&say_line);
@@ -1037,36 +749,27 @@ mod daemon {
         if std::env::args().nth(1).as_deref() == Some(dsa_guest_channeld::page_cache_files::MODE) {
             return dsa_guest_channeld::page_cache_files::run();
         }
-        let options = match options() {
-            Ok(options) => options,
+        let bootconfig = match bootconfig_path() {
+            Ok(path) => path,
             Err(why) => {
                 say!("{why}");
                 return 2;
             }
         };
-        // init gives the daemon CAP_DAC_OVERRIDE for the apps' cgroups alone: the cgroup watches
-        // reach a group libprocessgroup has made but not yet handed to its owner. It is taken out
-        // of effect here, before any thread starts, so no thread reaches past a file's mode;
-        // those calls put it in effect only around each one.
-        if let Err(error) = dsa_guest_channeld::app_cgroups::system::lower_capability(
-            dsa_guest_channeld::app_cgroups::system::CAP_DAC_OVERRIDE,
-        ) {
-            say!("cannot take CAP_DAC_OVERRIDE out of effect: {error}");
-        }
-        let secret = match std::fs::read_to_string(&options.bootconfig) {
+        let secret = match std::fs::read_to_string(&bootconfig) {
             Ok(text) => match secret_from_bootconfig(&text) {
                 Some(secret) => secret,
                 None => {
                     say!(
                         "{} has no {BOOTCONFIG_KEY}; the host did not start this \
                          boot, so there is nothing to connect to",
-                        options.bootconfig
+                        bootconfig
                     );
                     return 1;
                 }
             },
             Err(error) => {
-                say!("could not read {}: {error}", options.bootconfig);
+                say!("could not read {}: {error}", bootconfig);
                 return 1;
             }
         };
@@ -1077,11 +780,7 @@ mod daemon {
             ),
             secret,
         };
-        let mut connector = HostConnector {
-            name: "control",
-            cid: options.cid,
-            port: options.port,
-        };
+        let mut connector = HostConnector("control");
 
         // The guest's clients (the agent and the hwcomposer) reach the daemon over binder.
         // Frames they send go to the host through `to_host`; the host's frames go to them.
@@ -1099,6 +798,37 @@ mod daemon {
         );
         // Until the host says otherwise, su exists for no app, whatever the image holds.
         su_config.hide_all();
+        // The host's terminal: its shells run in the shell host, which init starts while one
+        // is open, each on a connection of its own past the control channel's handshake.
+        let terminals = dsa_guest_channeld::shell_host::Terminals::new(
+            to_host.clone(),
+            Box::new(|on| {
+                set_property(
+                    dsa_guest_channeld::shell_host::PROPERTY,
+                    if on { "1" } else { "0" },
+                )
+            }),
+            {
+                let credentials = credentials.clone();
+                Box::new(move || {
+                    let limit = std::time::Duration::from_secs(10);
+                    let socket = host_link::link("shell")
+                        .map_err(|e| e.to_string())?
+                        .ok_or("the kernel has no device for the host's shells")?;
+                    let mut connection = host_link::borrowed(&socket).map_err(|e| e.to_string())?;
+                    guest_connect(
+                        &mut *connection,
+                        &credentials.hello,
+                        &credentials.secret,
+                        limit,
+                    )
+                    .map_err(|e| e.to_string())?;
+                    Ok(socket)
+                })
+            },
+            dsa_guest_channeld::shell_host::listener(),
+            dsa_guest_channeld::shell_host::SHELL_UID,
+        );
         // The host's key map touches on a touchscreen of their own, made now, before Android's
         // framework starts: one that came later would change every app's configuration.
         let key_map_touches = match dsa_guest_channeld::key_map_touch::uinput::make() {
@@ -1137,10 +867,10 @@ mod daemon {
                     put_adb_key,
                 )))
                 .on_device_port(count_device_port)
+                .on_file_view(start_file_server)
                 .on_power_off(power_off)
                 .on_file_sharing(switch_shares)
                 .on_host_certificates(install_host_certificates)
-                .on_shared_memory(map_shared_memory)
                 .on_arm_translation(Arc::new(ArmTranslation::new(
                     arm_translation::DIR,
                     BootFacts::of_system(|| read_property("ro.product.cpu.abilist")),
@@ -1164,23 +894,20 @@ mod daemon {
                 .on_gamepads(gamepads)
                 .on_key_map_touches(key_map_touches)
                 .on_guest_mouse(guest_mouse)
+                .on_shells(move |body| terminals.from_host(body))
                 .on_root_elevation(Arc::clone(&su_relay), move |config| {
                     su_config.apply(config);
                 }),
         );
         let (to_guest, from_host) = mpsc::channel::<Vec<u8>>();
-        // The guest's log goes on a port of its own, past the same handshake as the control
+        // The guest's log goes on a connection of its own, past the same handshake as the control
         // channel, and only while the host asks for it.
         let connect_log: Arc<PortConnector> = {
-            let (credentials, cid, port) = (credentials.clone(), options.cid, options.log_port);
+            let credentials = credentials.clone();
             Arc::new(move || {
-                let mut connection = HostConnector {
-                    name: "log",
-                    cid,
-                    port,
-                }
-                .connect(std::time::Duration::from_secs(10))
-                .map_err(|e| e.to_string())?;
+                let mut connection = HostConnector("log")
+                    .connect(std::time::Duration::from_secs(10))
+                    .map_err(|e| e.to_string())?;
                 guest_connect(
                     connection.as_mut(),
                     &credentials.hello,
@@ -1212,17 +939,11 @@ mod daemon {
             });
         }
         serve_clients(&router);
-        serve_dns(&credentials, options.cid);
-        {
-            let router = Arc::clone(&router);
-            thread::spawn(move || report_memory_pressure(router));
-        }
         {
             let router = Arc::clone(&router);
             thread::spawn(move || watch_boot(router));
         }
         start_device_port_count();
-        thread::spawn(name_host_memory_apps);
         let (events, event_rx) = mpsc::channel();
         thread::spawn(move || {
             for event in event_rx {
@@ -1244,7 +965,7 @@ mod daemon {
             }
         });
 
-        say!("connecting to the host on vsock port {}", options.port);
+        say!("connecting to the host");
         let stop = dsa_transport::Stop::new();
         let ended = dsa_guest_channeld::run(
             &mut connector,

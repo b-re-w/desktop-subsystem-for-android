@@ -9,26 +9,19 @@
 //!
 //! The connection half and the routing ([`router`]) are independent of how the guest's
 //! users reach the daemon, so they run and are tested on any Linux, over the in-memory
-//! transport and over vsock. The binder service (`binder`, Android only) is the thin layer
+//! transport. The binder service (`binder`, Android only) is the thin layer
 //! that lets those users in, [`held_calls`] keeps the order of what they cannot take yet, and
 //! [`aidl`] holds the values it shares with their generated code.
 //! [`arm_translation`] says where the ARM translation package stands, and [`gapps`]
 //! the Google apps; [`image_store`] reads and removes the image of either that an older host
 //! left on the user's disk, which the host moves onto its add-on disk.
 //! [`gamepad`] makes the host's game controllers gamepad devices of the guest.
-//! [`pressure`] tells the host how much memory the guest has and when it runs short, and
-//! [`app_cgroups`] when an app's processes exit.
-//! [`host_memory`] names the apps that see the computer's memory as the device's (Google Play).
-//! [`data_disk`] hands `/data`'s ext4 the host volume's size and the room it has, as the host
-//! says, and [`data_template`] lays a small ext4 on a new `/data`, which the kernel grows as it
-//! fills.
+//! [`data_template`] lays a small ext4 on a new `/data`, and [`data_fill`] grows it to its partition.
 //! [`logbridge`] sends the guest's log on the log port, only while the host asks for it, and
 //! the guest's diagnostics; [`logd`] reads logd for it.
 //! [`keymint_key`] fetches KeyMint's root key from the host once each boot, for KeyMint alone.
 //! [`adb_link`] ties adbd to the host's adb where the host cannot open a socket of the guest.
 //! [`adb_key`] has init give adbd the user's adb key the host sends.
-//! [`dns_stub`] answers the guest's DNS queries with the host's resolver, and
-//! [`dns_redirect`] sets the packet filter rules that send those queries to it.
 //! [`memory_report`] says what the guest kernel's own memory is made of, when the shell asks,
 //! and [`page_cache_files`] which files the page cache holds, file by file; [`loop_devices`]
 //! says which file backs each loop device and whether it is read with direct I/O.
@@ -41,17 +34,13 @@ pub mod adb_key;
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub mod adb_link;
 pub mod aidl;
-pub mod app_cgroups;
 pub mod arm_translation;
 #[cfg(target_os = "android")]
 pub mod binder;
 pub mod cacerts;
-pub mod data_disk;
 pub mod data_fill;
 pub mod data_template;
 pub mod device_ports;
-pub mod dns_redirect;
-pub mod dns_stub;
 pub mod ext4_groups;
 pub mod gamepad;
 pub mod gapps;
@@ -61,7 +50,6 @@ pub mod guest_files;
 pub mod guest_keyboard;
 pub mod guest_mouse;
 pub mod held_calls;
-pub mod host_memory;
 pub mod image_store;
 pub mod key_map_touch;
 pub mod keymint_key;
@@ -70,10 +58,10 @@ pub mod logd;
 pub mod loop_devices;
 pub mod memory_report;
 pub mod page_cache_files;
-pub mod pressure;
 pub mod router;
 pub mod share_mount;
-pub mod shared_memory;
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub mod shell_host;
 pub mod smaps;
 pub mod su_args;
 #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -279,7 +267,7 @@ pub fn connect(
             Err(HandshakeError::Rejected { reason, detail }) => {
                 return Err(ChannelError::Refused { reason, detail });
             }
-            // The host is not up yet, or the VM's sockets are not ready: try again.
+            // The host is not up yet, or the guest's sockets are not ready: try again.
             Err(HandshakeError::Transport(_)) | Err(HandshakeError::Malformed(_)) => {
                 if stop.wait_timeout(delay) {
                     return Err(ChannelError::Stopped);

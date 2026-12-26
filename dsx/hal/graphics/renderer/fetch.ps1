@@ -96,7 +96,7 @@ git -C $GfxstreamDir clean -fdx
 # AMD desktop GPUs, Intel Arc), even though the renderer decodes ASTC on the GPU for Vulkan apps
 # there, and the log does not say whether ASTC is native, decoded on the GPU or unavailable.
 # Without 0037 every byte of a guest's host-visible memory and of a gralloc buffer's CPU upload
-# or read back crosses the stream, even where the service shares graphics memory with the VM.
+# or read back crosses the stream, even where the service shares graphics memory with the guest.
 # Without 0038 the renderer does not compile with GCC 15 (Ubuntu 26.04): four headers use
 # uint32_t and friends but leave <cstdint> to what libstdc++'s <memory>, <string> or
 # <functional> used to include, and GCC 15's no longer do.
@@ -151,6 +151,8 @@ git -C $GfxstreamDir clean -fdx
 # renderer that ends leaves the pictures of the apps that go on empty.
 # Without 0062 a render thread whose guest process never sends the number it waits for keeps a
 # whole core busy for ever, and what any guest process leaves behind is not freed any more.
+# Without 0063 the renderer makes no display for a task's frames that hold no secure layer, and
+# the window of every such task stays empty.
 # A patch that does not apply stops the fetch.
 $PatchDir = Join-Path $RepoRoot "patches/gfxstream"
 $Patches = @(Get-ChildItem -Path $PatchDir -Filter "0001-*.patch") +
@@ -211,7 +213,8 @@ $Patches = @(Get-ChildItem -Path $PatchDir -Filter "0001-*.patch") +
     @(Get-ChildItem -Path $PatchDir -Filter "0059-*.patch") +
     @(Get-ChildItem -Path $PatchDir -Filter "0060-*.patch") +
     @(Get-ChildItem -Path $PatchDir -Filter "0061-*.patch") +
-    @(Get-ChildItem -Path $PatchDir -Filter "0062-*.patch")
+    @(Get-ChildItem -Path $PatchDir -Filter "0062-*.patch") +
+    @(Get-ChildItem -Path $PatchDir -Filter "0063-*.patch")
 foreach ($Patch in $Patches) {
     Write-Host "Applying patch: $($Patch.Name)"
     git -C $GfxstreamDir apply --recount $Patch.FullName

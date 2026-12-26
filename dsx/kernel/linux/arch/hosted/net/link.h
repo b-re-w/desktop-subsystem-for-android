@@ -8,6 +8,7 @@
  */
 
 #include <linux/net.h>
+#include <net/flow.h>
 #include <net/sock.h>
 
 #include <asm/host.h>
@@ -56,10 +57,27 @@ bool hosted_leaves(struct sock *sk, struct sockaddr *uaddr, int length,
 		   struct hosted_address *to);
 
 /*
+ * Whether no rule of the guest's own forbids a way that the guest has no route for. Without rules of its
+ * own it is.
+ */
+bool hosted_rules_leave4(struct net *net, struct flowi4 *flow);
+bool hosted_rules_leave6(struct net *net, struct flowi6 *flow);
+
+/*
  * The address the socket is bound to, as the host is to have it. Whether others than the guest's
  * programs are to reach it there: it is bound, and not to 127.0.0.1 or the like.
  */
 bool hosted_is_for_others(struct sock *sk, struct hosted_address *at);
+
+/*
+ * Whether the socket is for the guest alone at an address where the host's programs may reach it all
+ * the same (hosted_host->localhost). The others of 127.0.0.0/8 stay the guest's: systemd-resolved
+ * listens at some of them.
+ */
+bool hosted_is_at_localhost(struct sock *sk, struct hosted_address *at);
+
+/* Says whose the program is that listens at `place` with the socket, and which program that is. */
+void hosted_say_program(struct sock *sk, unsigned long place);
 
 /* How many ports the kernel chooses before it is said that none is free with the host too. */
 #define HOSTED_PORTS_TRIED	32
@@ -86,6 +104,24 @@ void hosted_echoes_came(struct sock *sk);
  */
 void hosted_datagram_put(struct sock *sk, const struct hosted_address *from, const void *bytes,
 			 int length);
+
+/*
+ * Connections that programs of the host made to sockets of the guest (reach.c): the new ones,
+ * and news of connection `link`, whether it is one of them. Called in an interrupt.
+ */
+#if IS_BUILTIN(CONFIG_UNIX)
+void hosted_reach_interrupt(void);
+bool hosted_reach_came(unsigned long link);
+#else
+static inline void hosted_reach_interrupt(void)
+{
+}
+
+static inline bool hosted_reach_came(unsigned long link)
+{
+	return false;
+}
+#endif
 
 /* The socket's error, negative, and none from then on. */
 int hosted_link_error(struct sock *sk, unsigned long link);

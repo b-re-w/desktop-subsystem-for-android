@@ -1,0 +1,377 @@
+Have the host show what the page tables say
+
+diff --git a/osfmk/conf/files.x86_64 b/osfmk/conf/files.x86_64
+index 1ba8add4be0a..61475bcb7ff6 100644
+--- a/osfmk/conf/files.x86_64
++++ b/osfmk/conf/files.x86_64
+@@ -27,6 +27,7 @@ osfmk/hosted/hosted_start.c	optional config_hosted
+ osfmk/hosted/hosted_console.c	optional config_hosted
+ osfmk/hosted/hosted_interrupts.c	optional config_hosted
+ osfmk/hosted/hosted_trustcache.c	optional config_hosted
++osfmk/hosted/hosted_pmap.c	optional config_hosted
+ 
+ osfmk/x86_64/bcopy.s		standard
+ osfmk/x86_64/bzero.s		standard
+diff --git a/osfmk/i386/AT386/model_dep.c b/osfmk/i386/AT386/model_dep.c
+index ab30d3ef11c5..534a5c8a1c25 100644
+--- a/osfmk/i386/AT386/model_dep.c
++++ b/osfmk/i386/AT386/model_dep.c
+@@ -108,6 +108,10 @@
+ #include <i386/ucode.h>
+ #include <i386/pmCPU.h>
+ #include <i386/panic_hooks.h>
++#if CONFIG_HOSTED
++#include <hosted/hosted.h>
++#include <hosted/hosted_pmap.h>
++#endif
+ #include <i386/lbr.h>
+ 
+ #include <architecture/i386/pio.h> /* inb() */
+@@ -579,6 +583,10 @@ hibernate_newruntime_map(void * map, vm_size_t map_size, uint32_t system_table_o
+ void
+ machine_init(void)
+ {
++#if CONFIG_HOSTED
++	hosted_report_memory();
++	hosted_not_yet("the interrupt controller, the timer and the processors");
++#endif
+ 	/* Now with VM up, switch to dynamically allocated cpu data */
+ 	cpu_data_realloc();
+ 
+diff --git a/osfmk/i386/pmap_x86_common.c b/osfmk/i386/pmap_x86_common.c
+index d68b51592caf..bdc63f10ebfa 100644
+--- a/osfmk/i386/pmap_x86_common.c
++++ b/osfmk/i386/pmap_x86_common.c
+@@ -35,6 +35,22 @@
+ #include <kern/ledger.h>
+ #include <kern/zalloc_internal.h>
+ #include <i386/pmap_internal.h>
++#if CONFIG_HOSTED
++#include <hosted/hosted_pmap.h>
++#endif
++
++/*
++ * Whether a processor writes the referenced and modified bits into the entries of a pmap. The
++ * kernel's own tables are walked by none in a host process, so a mapping of the kernel's is
++ * entered as referenced, and as modified when it may be written: what is done for an EPT whose
++ * processor does not write them.
++ */
++#if CONFIG_HOSTED
++#define NO_REFMOD(pmap, is_ept) \
++	((is_ept) ? !pmap_ept_support_ad : (pmap) == kernel_pmap)
++#else
++#define NO_REFMOD(pmap, is_ept) ((is_ept) && !pmap_ept_support_ad)
++#endif
+ 
+ void            pmap_remove_range(
+ 	pmap_t          pmap,
+@@ -865,7 +881,7 @@ Retry:
+ 
+ 		if (prot & VM_PROT_WRITE) {
+ 			template |= PTE_WRITE(is_ept);
+-			if (is_ept && !pmap_ept_support_ad) {
++			if (NO_REFMOD(pmap, is_ept)) {
+ 				template |= PTE_MOD(is_ept);
+ 				if (old_pa_locked) {
+ 					assert(IS_MANAGED_PAGE(pai));
+@@ -918,7 +934,7 @@ Retry:
+ 		}
+ 
+ 		/* For hardware that doesn't have EPT AD support, we always set REFMOD for EPT PTEs */
+-		if (__improbable(is_ept && !pmap_ept_support_ad)) {
++		if (__improbable(NO_REFMOD(pmap, is_ept))) {
+ 			template |= PTE_REF(is_ept);
+ 			if (old_pa_locked) {
+ 				assert(IS_MANAGED_PAGE(pai));
+@@ -1219,7 +1235,7 @@ dont_update_pte:
+ 	}
+ 	if (prot & VM_PROT_WRITE) {
+ 		template |= PTE_WRITE(is_ept);
+-		if (is_ept && !pmap_ept_support_ad) {
++		if (NO_REFMOD(pmap, is_ept)) {
+ 			template |= PTE_MOD(is_ept);
+ 			if (IS_MANAGED_PAGE(pai)) {
+ 				pmap_phys_attributes[pai] |= PHYS_MODIFIED;
+@@ -1247,7 +1263,7 @@ dont_update_pte:
+ 	}
+ 
+ 	/* For hardware that doesn't have EPT AD support, we always set REFMOD for EPT PTEs */
+-	if (__improbable(is_ept && !pmap_ept_support_ad)) {
++	if (__improbable(NO_REFMOD(pmap, is_ept))) {
+ 		template |= PTE_REF(is_ept);
+ 		if (IS_MANAGED_PAGE(pai)) {
+ 			pmap_phys_attributes[pai] |= PHYS_REFERENCED;
+@@ -1273,6 +1289,12 @@ done2:
+ 			PMAP_UPDATE_TLBS(pmap, vaddr, vaddr + PAGE_SIZE);
+ 		}
+ 	}
++#if CONFIG_HOSTED
++	else if (pmap == kernel_pmap) {
++		/* A processor finds an entry that was not there by itself. The host has to be told. */
++		hosted_views_follow(vaddr, vaddr + PAGE_SIZE);
++	}
++#endif
+ 	if (ptelocked) {
+ 		PTE_LOCK_UNLOCK(pte);
+ 	}
+@@ -2105,6 +2127,11 @@ phys_attribute_clear(
+ 				/* propagate to page's global attributes */
+ 				if (!is_ept) {
+ 					attributes |= pte_bits;
++#if CONFIG_HOSTED
++					if (NO_REFMOD(pmap, is_ept) && (pte_bits & INTEL_PTE_MOD)) {
++						ept_keep_global_mod = TRUE;
++					}
++#endif
+ 				} else {
+ 					attributes |= ept_refmod_to_physmap(pte_bits);
+ 					if (!pmap_ept_support_ad && (pte_bits & INTEL_EPT_MOD)) {
+@@ -2114,6 +2141,12 @@ phys_attribute_clear(
+ 				/* which bits to clear for this PTE? */
+ 				if (!is_ept) {
+ 					pte_bits &= bits;
++#if CONFIG_HOSTED
++					/* Nothing would set it again, and the page may be written still. */
++					if (NO_REFMOD(pmap, is_ept)) {
++						pte_bits &= ~PHYS_MODIFIED;
++					}
++#endif
+ 				} else {
+ 					pte_bits &= ept_bits_to_clear;
+ 				}
+@@ -2410,6 +2443,9 @@ pmap_map_bd(
+ 		virt += PAGE_SIZE;
+ 		caddr += PAGE_SIZE;
+ 	}
++#if CONFIG_HOSTED
++	doflush = TRUE;
++#endif
+ 	if (doflush) {
+ 		pmap_tlbi_range(0, ~0ULL, true, 0);
+ 		PMAP_UPDATE_TLBS(kernel_pmap, base, base + end_addr - start_addr);
+diff --git a/osfmk/x86_64/pmap.c b/osfmk/x86_64/pmap.c
+index 1827a78879ec..6d2c5e9b89a5 100644
+--- a/osfmk/x86_64/pmap.c
++++ b/osfmk/x86_64/pmap.c
+@@ -128,6 +128,11 @@
+ #include <i386/machine_cpu.h>
+ #include <i386/seg.h>
+ #include <i386/serial_io.h>
++#if CONFIG_HOSTED
++#include <hosted/host_table.h>
++#include <hosted/hosted.h>
++#include <hosted/hosted_pmap.h>
++#endif
+ #include <i386/cpu_capabilities.h>
+ #include <i386/machine_routines.h>
+ #include <i386/proc_reg.h>
+@@ -260,7 +265,9 @@ extern long __stack_chk_guard[];
+ static uint64_t pmap_eptp_flags = 0;
+ boolean_t pmap_ept_support_ad = FALSE;
+ 
++#if !CONFIG_HOSTED
+ static void process_pmap_updates(pmap_t, bool, addr64_t, addr64_t);
++#endif
+ /*
+  *	Map memory at initialization.  The physical addresses being
+  *	mapped are not managed and are never unmapped.
+@@ -317,7 +324,9 @@ pmap_cpu_init(void)
+ {
+ 	cpu_data_t      *cdp = current_cpu_datap();
+ 
++#if !CONFIG_HOSTED
+ 	set_cr4(get_cr4() | CR4_PGE);
++#endif
+ 
+ 	/*
+ 	 * Initialize the per-cpu, TLB-related fields.
+@@ -328,6 +337,7 @@ pmap_cpu_init(void)
+ 	cdp->cpu_tlb_invalid = 0;
+ 	cdp->cpu_task_map = TASK_MAP_64BIT;
+ 
++#if !CONFIG_HOSTED      /* the processor's own registers are the host's */
+ 	pmap_pcid_configure();
+ 	if (cpuid_leaf7_features() & CPUID_LEAF7_FEATURE_SMEP) {
+ 		pmap_smep_enabled = TRUE;
+@@ -360,6 +370,7 @@ pmap_cpu_init(void)
+ 		cpu_pmc_control(&enable);
+ 	}
+ #endif /* !CONFIG_CPU_COUNTERS */
++#endif /* !CONFIG_HOSTED */
+ }
+ 
+ static void
+@@ -499,6 +510,16 @@ pmap_bootstrap(
+ #endif
+ 	kernel_pmap->pm_task_map = TASK_MAP_64BIT;
+ 	kernel_pmap->pm_obj = (vm_object_t) NULL;
++#if CONFIG_HOSTED
++	unsigned int tables;
++
++	IdlePML4 = hosted_pmap_tables(&tables);
++	kernel_pmap->pm_pml4 = IdlePML4;
++	kernel_pmap->pm_upml4 = IdlePML4;
++	kernel_pmap->pm_cr3 = (uintptr_t)IdlePML4 - physmap_base;
++	kernel_pmap->pm_ucr3 = kernel_pmap->pm_cr3;
++	kernel_pmap->pm_eptp = 0;
++#else
+ 	kernel_pmap->pm_pml4 = IdlePML4;
+ 	kernel_pmap->pm_upml4 = IdlePML4;
+ 	kernel_pmap->pm_cr3 = (uintptr_t)ID_MAP_VTOP(IdlePML4);
+@@ -506,9 +527,20 @@ pmap_bootstrap(
+ 	kernel_pmap->pm_eptp = 0;
+ 
+ 	pmap_pcid_initialize_kernel(kernel_pmap);
++#endif
+ 
+ 	current_cpu_datap()->cpu_kernel_cr3 = cpu_shadowp(cpu_number())->cpu_kernel_cr3 = (addr64_t) kernel_pmap->pm_cr3;
+ 
++#if CONFIG_HOSTED
++	nkpt = tables;
++	OSAddAtomic(tables, &inuse_ptepages_count);
++	OSAddAtomic64(tables, &alloc_ptepages_count);
++	bootstrap_wired_pages = tables;
++
++	/* The memory itself is in the direct map, so all the host's window is free. */
++	virtual_avail = hosted_table->vmalloc_start;
++	virtual_end = hosted_table->vmalloc_end;
++#else
+ 	nkpt = NKPT;
+ 	OSAddAtomic(NKPT, &inuse_ptepages_count);
+ 	OSAddAtomic64(NKPT, &alloc_ptepages_count);
+@@ -516,6 +548,7 @@ pmap_bootstrap(
+ 
+ 	virtual_avail = (vm_offset_t)(VM_MIN_KERNEL_ADDRESS) + (vm_offset_t)first_avail;
+ 	virtual_end = (vm_offset_t)(VM_MAX_KERNEL_ADDRESS);
++#endif
+ 
+ 	if (!PE_parse_boot_argn("npvhash", &npvhashmask, sizeof(npvhashmask))) {
+ 		npvhashmask = ((NPVHASHBUCKETS) << pmap_scale_shift()) - 1;
+@@ -924,6 +957,7 @@ pmap_init(void)
+ 	pv_hashed_list_zone = zone_create("pv_list", sizeof(struct pv_hashed_entry),
+ 	    ZC_NOENCRYPT | ZC_ALIGNMENT_REQUIRED);
+ 
++#if !CONFIG_HOSTED      /* the direct map is all there is of both, and stays */
+ 	/*
+ 	 * Create pv entries for kernel pages that might get pmap_remove()ed.
+ 	 *
+@@ -933,18 +967,21 @@ pmap_init(void)
+ 	assert((uintptr_t)VM_MIN_KERNEL_ADDRESS + avail_start <= (uintptr_t)vm_page_get(0));
+ 	pmap_pv_fixup((uintptr_t)VM_MIN_KERNEL_ADDRESS, (uintptr_t)VM_MIN_KERNEL_ADDRESS + avail_start);
+ 	pmap_pv_fixup((uintptr_t)vm_page_get(0), (uintptr_t)vm_pages_end);
++#endif /* !CONFIG_HOSTED */
+ 
+ 	pmap_initialized = TRUE;
+ 
+ 	max_preemption_latency_tsc = tmrCvt((uint64_t)MAX_PREEMPTION_LATENCY_NS, tscFCvtn2t);
+ 
++#if !CONFIG_HOSTED      /* hosted_pmap_tables() made them all */
+ 	/*
+ 	 * Ensure the kernel's PML4 entry exists for the basement
+ 	 * before this is shared with any user.
+ 	 */
+ 	pmap_expand_pml4(kernel_pmap, KERNEL_BASEMENT, PMAP_EXPAND_OPTIONS_NONE);
++#endif
+ 
+-#if CONFIG_VMX
++#if CONFIG_VMX && !CONFIG_HOSTED
+ 	pmap_ept_support_ad = vmx_hv_support() && (VMX_CAP(MSR_IA32_VMX_EPT_VPID_CAP, MSR_IA32_VMX_EPT_VPID_CAP_AD_SHIFT, 1) ? TRUE : FALSE);
+ 	pmap_eptp_flags = HV_VMX_EPTP_MEMORY_TYPE_WB | HV_VMX_EPTP_WALK_LENGTH(4) | (pmap_ept_support_ad ? HV_VMX_EPTP_ENABLE_AD_FLAGS : 0);
+ #endif /* CONFIG_VMX */
+@@ -1102,6 +1139,11 @@ pmap_lowmem_finalize(void)
+ {
+ 	spl_t           spl;
+ 
++#if CONFIG_HOSTED
++	/* There is no memory below the kernel, and the image is as the host placed it. */
++	return;
++#endif
++
+ 	/*
+ 	 * Free pages in pmap regions below the base:
+ 	 * rdar://6332712
+@@ -1386,7 +1428,12 @@ pmap_lowmem_finalize(void)
+ void
+ x86_64_protect_data_const()
+ {
++#if CONFIG_HOSTED
++	/* The image is in the direct map, and the host says what may be done with its pages. */
++	boolean_t doconstro = FALSE;
++#else
+ 	boolean_t doconstro = TRUE;
++#endif
+ #if DEVELOPMENT || DEBUG
+ 	(void) PE_parse_boot_argn("dataconstro", &doconstro, sizeof(doconstro));
+ #endif
+@@ -2315,8 +2362,13 @@ pmap_expand(
+ 	 * which is for kexts and is in the 512GB immediately below the kernel..
+ 	 * XXX - should use VM_MIN_KERNEL_AND_KEXT_ADDRESS not KERNEL_BASEMENT
+ 	 */
++#if CONFIG_HOSTED
++	if (__improbable(map == kernel_pmap &&
++	    !(vaddr >= VM_MIN_KERNEL_ADDRESS && vaddr <= VM_MAX_KERNEL_ADDRESS))) {
++#else
+ 	if (__improbable(map == kernel_pmap &&
+ 	    !(vaddr >= KERNEL_BASEMENT && vaddr <= VM_MAX_KERNEL_ADDRESS))) {
++#endif
+ 		if ((options & PMAP_EXPAND_OPTIONS_ALIASMAP) == 0) {
+ 			panic("pmap_expand: bad vaddr 0x%llx for kernel pmap", vaddr);
+ 		}
+@@ -2748,6 +2800,32 @@ pmap_flush_context_init(pmap_flush_context *pfc)
+ 	pfc->pfc_invalid_global = 0;
+ }
+ 
++#if CONFIG_HOSTED
++/*
++ * What the host shows of the kernel's addresses is what these flush: it is made what the tables
++ * say at once, for all processors, which are threads of one host process. So nothing is left to
++ * do later or on another processor.
++ */
++void
++pmap_flush(__unused pmap_flush_context *pfc)
++{
++}
++
++void
++pmap_flush_tlbs(pmap_t pmap, vm_map_offset_t startv, vm_map_offset_t endv, __unused int options,
++    __unused pmap_flush_context *pfc)
++{
++	if (pmap != kernel_pmap) {
++		hosted_not_yet("the memory of a program");
++	}
++	hosted_views_follow(startv, endv);
++}
++
++void
++pmap_update_interrupt(void)
++{
++}
++#else /* CONFIG_HOSTED */
+ static bool
+ pmap_tlbi_response(uint32_t lcpu, uint32_t rcpu, bool ngflush)
+ {
+@@ -3159,6 +3237,7 @@ pmap_update_interrupt(void)
+ 
+ 	PMAP_TRACE(PMAP_CODE(PMAP__UPDATE_INTERRUPT) | DBG_FUNC_END);
+ }
++#endif /* CONFIG_HOSTED */
+ 
+ #include <mach/mach_vm.h>       /* mach_vm_region_recurse() */
+ /* Scan kernel pmap for W+X PTEs, scan kernel VM map for W+X map entries
+diff --git a/osfmk/x86_64/pmap_pcid.c b/osfmk/x86_64/pmap_pcid.c
+index 04131ed39da2..54fd3f05d517 100644
+--- a/osfmk/x86_64/pmap_pcid.c
++++ b/osfmk/x86_64/pmap_pcid.c
+@@ -413,6 +413,12 @@ pmap_tlbi_range(uint64_t startv, uint64_t endv, bool global, uint16_t pcid)
+ 	assert(ml_get_interrupts_enabled() == FALSE ||
+ 	    get_preemption_level() != 0);
+ 
++#if CONFIG_HOSTED
++	/* No processor walks the kernel's tables in the host process: pmap_flush_tlbs() has the
++	 * host show what they say. */
++	return;
++#endif
++
+ 	if (invpcid_enabled) {
+ 		if (global) {
+ 			invpcid(INP_ALLG, 0, 0ULL);

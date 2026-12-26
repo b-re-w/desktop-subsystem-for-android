@@ -22,11 +22,15 @@ struct vm_area_struct;
  * that was not used yet is not attached, and one that was not written yet is attached
  * without writing. The first use or write then comes to the kernel as a fault, which is how
  * it learns of them with no processor to mark its tables.
+ *
+ * This tells of all of it again, for whoever changed what is behind an entry and not the entry.
  */
 void hosted_space_sync(struct mm_struct *mm, unsigned long start, unsigned long end);
 
 /* Whether the tables hold a page at `address` that this process has not used yet. */
 bool hosted_page_unused(struct mm_struct *mm, unsigned long address);
+/* Whether they say nothing at all of it, with the lock of the address space. */
+bool hosted_page_none(struct mm_struct *mm, unsigned long address);
 
 /* Whether the tables hold a page at `address` attached for `access` (HOSTED_ACCESS_*). */
 bool hosted_page_attached(struct mm_struct *mm, unsigned long address, unsigned int access);
@@ -41,7 +45,7 @@ void hosted_space_around(struct vm_area_struct *vma, unsigned long address, bool
 void hosted_space_alone(struct vm_area_struct *vma, unsigned long address);
 
 /*
- * The task entered pages of a file in the tables of `mm` that the host was not told of yet
+ * The task entered pages in the tables of `mm` that the host was not told of yet
  * (thread.mapped): it is told now, in one call for pages that lie together. The caller holds the lock
  * of the address space.
  */
@@ -59,6 +63,30 @@ bool hosted_space_given(struct vm_area_struct *vma, unsigned long address);
  * and attaches the pages of the file around it. False for other memory.
  */
 bool hosted_space_shown(struct vm_area_struct *vma, unsigned long address);
+
+/*
+ * Whether the tables hold nothing from `start` to `end`. It is what they say at a moment, with nothing
+ * held: for whoever only chooses the better of two ways by it.
+ */
+bool hosted_space_empty(struct mm_struct *mm, unsigned long start, unsigned long end);
+
+/* The kernel's code may change a program's tables in the program's compartment (asm/tlb.h). */
+#if defined(CONFIG_HOSTED_X86_64) && defined(CONFIG_HOSTED_LOCK_WAIT)
+#define HOSTED_CHANGES_INSIDE
+#endif
+
+/*
+ * The task changed the tables of `mm` from `start` to `end` so that the process has less there, and the
+ * host is to hear of it with what else the task changes (struct mmu_gather). Called with the lock of the
+ * table, before it is free again: whoever finds the change can find then that the host does not know yet.
+ */
+void hosted_gather_add(struct mm_struct *mm, unsigned long start, unsigned long end);
+/* The host was told of all the task changed from `start` to `end`. */
+void hosted_gather_told(struct mm_struct *mm, unsigned long start, unsigned long end);
+/* Tells it, and waits until the process has none of what was taken from it there. */
+void hosted_gather_flush(struct mm_struct *mm, unsigned long start, unsigned long end);
+/* The same for what the task changed and for what others did who have not told the host yet. */
+void hosted_gather_flush_all(struct mm_struct *mm);
 
 void flush_tlb_all(void);
 void flush_tlb_mm(struct mm_struct *mm);

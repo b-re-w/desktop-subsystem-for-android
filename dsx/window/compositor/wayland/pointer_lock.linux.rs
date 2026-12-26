@@ -17,7 +17,6 @@ use crate::input::PointerMapper;
 use crate::key_map::MapEnd;
 use crate::pointer_lock::{LockStep, PointerLock, RawMouse};
 use wayland_client::{delegate_noop, Connection, Dispatch, QueueHandle};
-use wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_device_v1::Shape;
 use wayland_protocols::wp::pointer_constraints::zv1::client::{
     zwp_locked_pointer_v1::{self, ZwpLockedPointerV1},
     zwp_pointer_constraints_v1::{self, ZwpPointerConstraintsV1},
@@ -138,7 +137,18 @@ impl State {
         }
     }
 
-    fn hold_pointer(&mut self, task_id: i32) {
+    /// Lets go of a mouse that is gone. A window that holds the pointer goes on holding it, for
+    /// the next one.
+    pub(crate) fn drop_held_pointer(&mut self) {
+        for window in self.windows.values_mut() {
+            if let Some(held) = window.held.take() {
+                held.locked.destroy();
+                held.relative.destroy();
+            }
+        }
+    }
+
+    pub(crate) fn hold_pointer(&mut self, task_id: i32) {
         let (Some(constraints), Some(relatives), Some(pointer)) = (
             &self.pointer_constraints,
             &self.relative_pointers,
@@ -182,7 +192,8 @@ impl State {
         // The pointer shows again where it is.
         self.seat_state.reset_shape();
         if self.seat_state.pointer_focus == Some(task_id) {
-            self.set_shape(Shape::Default);
+            let look = self.windows.get(&task_id).map(|w| w.look.clone());
+            self.set_look(look.unwrap_or_default(), Some(task_id));
         }
     }
 }
@@ -196,6 +207,12 @@ impl Dispatch<ZwpRelativePointerV1, i32> for State {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
+        // A desktop app hears the mouse only while the pointer it holds is on its window.
+        if super::desktop_names().guest_model.follows_windows
+            && state.seat_state.pointer_focus != Some(*task_id)
+        {
+            return;
+        }
         if let Some(report) = captured_motion(&event) {
             state.locked_raw(*task_id, report);
         }

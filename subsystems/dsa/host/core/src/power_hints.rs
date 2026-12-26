@@ -104,7 +104,7 @@ pub enum Performance {
     /// Slowly, on the host's efficient cores and clocks: the guest's display is off, it is in
     /// Doze, or low power is on, no performance mode or boost is, and no task window is shown.
     Efficient,
-    /// As the host schedules any program.
+    /// As a program the user works with: not before the others, and never slowed to save power.
     Normal,
     /// At full speed, never throttled: a performance mode or a boost is on.
     Full,

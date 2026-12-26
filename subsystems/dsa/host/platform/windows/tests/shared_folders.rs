@@ -102,7 +102,6 @@ fn fr29_sharing_changes_nobodys_access_to_the_users_files() {
     });
     let host = PlainShareHost {
         folders: vec![("Documents".into(), documents.clone())],
-        location: "Host".into(),
     };
     let sharing = shares
         .begin(Arc::new(host), listener, LinkListener::accept_passing)

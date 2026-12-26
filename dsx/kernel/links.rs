@@ -14,12 +14,13 @@
 //! `sockets.mingw.rs`; `links.posix.rs`: a Unix socket, and `sockets.posix.rs`). A program of
 //! the host that runs in this process is reached without either ([`served`]).
 
-use crate::apart::{self, Follower, How, Later, Make, Now};
+use crate::apart::{self, Follower, How, Later, Make, Now, Owned};
 use crate::datagrams::{Datagrams, Wanted};
 use crate::echoes::{Asker, Came, Echoes, Request};
 use crate::guard::{Guard, Peers};
 use crate::listens::Listens;
 use crate::localhost::Localhost;
+use crate::ruled::Says;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io;
@@ -33,7 +34,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 pub(crate) mod host;
 /// Says, for a program of the host, that it listens again ([`listens_name`]).
 #[cfg(windows)]
-pub use host::{listening_again, Inside};
+pub use host::{listening_again, reach, Inside};
 /// Opens a pipe of the host for this process's own use, as the guest's connections are opened.
 #[cfg(windows)]
 pub use host::{open_made_by, open_own};
@@ -45,10 +46,10 @@ pub(crate) mod host;
 #[cfg(unix)]
 pub use host::{hear, Hearing};
 /// Opens a Unix socket of the host for this process's own use, as the guest's connections are
-/// opened, and says, for a program of the host, that it listens again ([`listens_name`]) and,
-/// over what that gives, when it has room again.
+/// opened, and hears when its program listens again; and says, for a program of the host, that it
+/// listens again ([`listens_name`]) and, over what that gives, when it has room again.
 #[cfg(unix)]
-pub use host::{listening_again, open_own, Listening};
+pub use host::{hear_again, listening_again, open_own, reach, Again, Listening};
 #[path = "lent.rs"]
 pub mod lent;
 #[path = "served.rs"]
@@ -120,6 +121,18 @@ mod host {
 
     pub(super) fn returns(_: &Program, _: &Arc<super::Presence>) -> Option<Returns> {
         None
+    }
+
+    /// Nothing reaches the guest on these hosts.
+    pub(super) struct Door;
+
+    pub(super) fn door(
+        _: usize,
+        _: &str,
+        _: super::Keeper,
+        _: &Arc<super::Shared>,
+    ) -> std::io::Result<Door> {
+        Err(std::io::ErrorKind::Unsupported.into())
     }
 }
 
@@ -209,6 +222,156 @@ pub struct Program {
     /// Whether it takes memory the guest's program makes for a connection, and what it may do
     /// with it ([`lent`]). One that does hears the kernel first on each connection.
     pub memory: Option<lent::Access>,
+}
+
+/// A socket of the guest that programs of the host connect to through this process: each
+/// connection that comes to its place is one to the guest's socket at `path`, which the kernel
+/// makes itself. Nothing in this process or in the guest stands between the two and keeps what
+/// goes over it.
+///
+/// Who may connect is the host's to say, and it says it of each connection: this process's user
+/// and the host's own service, nobody else, and no program inside this process's container. A
+/// connection that nobody makes costs nothing: no thread waits for one, and the host says when
+/// one comes.
+///
+/// What goes over a connection to a stream socket of the guest are its bytes. A socket of the
+/// guest that keeps its messages apart (a sequenced-packet socket) has each message go behind its
+/// length in four bytes, lowest byte first, both ways.
+///
+/// What waits for a program of the host has a fixed size: the room this process keeps for the
+/// connection ([`ROOM`]) and the guest's socket's own buffer. A connection that `drops` does not
+/// hold the guest's program back once both are full: the oldest message that waits goes, and the
+/// program of the host is told how many went in their place, before the next message it gets
+/// ([`Taken::Dropped`]). It is driven by the guest's program sending and the host's program
+/// taking, never by a clock.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reach {
+    /// Where programs of the host find it. On Windows the name of a named pipe this process
+    /// makes among its own (under `\\.\pipe\LOCAL\`), which a program outside reaches by the
+    /// session and the container this process runs in (`Inside`); on Linux the path of a Unix
+    /// socket this process makes.
+    pub place: String,
+    /// The guest's Unix socket, by its path in the guest.
+    pub path: String,
+    /// Whether messages the program of the host is not ready for are dropped rather than hold
+    /// the guest's program back, for a socket that keeps its messages apart. A stream's bytes
+    /// are never dropped.
+    pub drops: bool,
+    /// Who may connect. [`Keeper::User`]: the user this process runs for, and the host's
+    /// service. [`Keeper::Service`]: the host's service alone, for a socket no user's program
+    /// may reach by itself; the service connects and hands the connection on to whom it may.
+    pub keeper: Keeper,
+}
+
+/// What follows a reach's path on the kernel program's command line when it drops
+/// ([`Reach::argument`]).
+const DROPS_SAID: &str = "drops";
+
+/// What follows a reach's path on the kernel program's command line when only the host's
+/// service may connect ([`Reach::argument`]).
+const SERVICE_SAID: &str = "service";
+
+impl Reach {
+    /// How the kernel program's command line gives it: `<place>=<path>`, then `,drops` for one
+    /// that drops and `,service` for one only the host's service may connect to.
+    pub fn argument(&self) -> String {
+        let mut said = format!("{}={}", self.place, self.path);
+        if self.drops {
+            said = format!("{said},{DROPS_SAID}");
+        }
+        if self.keeper == Keeper::Service {
+            said = format!("{said},{SERVICE_SAID}");
+        }
+        said
+    }
+
+    /// The reach the kernel program's command line gives as `said` ([`Reach::argument`]).
+    /// `None` when it names no place, no path from the guest's root, or something after the
+    /// path that is not one of the above.
+    pub fn from_argument(said: &str) -> Option<Reach> {
+        let (place, rest) = said.split_once('=')?;
+        let mut parts = rest.split(',');
+        let path = parts.next()?;
+        let mut reach = Reach {
+            place: place.to_owned(),
+            path: path.to_owned(),
+            drops: false,
+            keeper: Keeper::User,
+        };
+        for part in parts {
+            match part {
+                DROPS_SAID if !reach.drops => reach.drops = true,
+                SERVICE_SAID if reach.keeper == Keeper::User => reach.keeper = Keeper::Service,
+                _ => return None,
+            }
+        }
+        (!place.is_empty() && path.starts_with('/')).then_some(reach)
+    }
+}
+
+/// What a message's length takes before it, on a connection to a guest's socket that keeps its
+/// messages apart.
+const MESSAGE_HEAD: usize = 4;
+
+/// The bit of a length that says it is no message's: the other bits count the messages that
+/// were dropped there ([`Reach::drops`]).
+const DROPPED: u32 = 1 << 31;
+
+/// What came next from a guest's socket that keeps its messages apart ([`take_message`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Taken {
+    /// A message, which is where it was asked to be put.
+    Message,
+    /// This many messages were dropped here, because the program of the host did not take them
+    /// in time ([`Reach::drops`]).
+    Dropped(u32),
+    /// The guest's program ended the connection between two messages.
+    Ended,
+}
+
+/// Sends one message to a guest's socket that keeps its messages apart, behind its length
+/// ([`Reach`]).
+pub fn send_message(to: &mut impl io::Write, message: &[u8]) -> io::Result<()> {
+    let length = u32::try_from(message.len()).map_err(|_| io::ErrorKind::InvalidInput)?;
+    to.write_all(&length.to_le_bytes())?;
+    to.write_all(message)?;
+    to.flush()
+}
+
+/// Takes what comes next from a guest's socket that keeps its messages apart ([`Reach`]): a
+/// message, put into `message` in place of what it held; how many messages were dropped there;
+/// or the end, once the guest's program ended the connection between two messages. An error when
+/// it ended in one, or when a message is longer than `most`.
+pub fn take_message(
+    from: &mut impl io::Read,
+    message: &mut Vec<u8>,
+    most: usize,
+) -> io::Result<Taken> {
+    let mut head = [0; MESSAGE_HEAD];
+    let mut got = 0;
+    while got < MESSAGE_HEAD {
+        match from.read(&mut head[got..]) {
+            Ok(0) if got == 0 => return Ok(Taken::Ended),
+            Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
+            Ok(count) => got += count,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
+    let head = u32::from_le_bytes(head);
+    if head & DROPPED != 0 {
+        return Ok(Taken::Dropped(head & !DROPPED));
+    }
+    let length = head as usize;
+    if length > most {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("a message of {length} bytes is longer than the {most} bytes expected"),
+        ));
+    }
+    message.resize(length, 0);
+    from.read_exact(message)?;
+    Ok(Taken::Message)
 }
 
 /// What a program of the host that serves the guest at `place` is told to say it listens again
@@ -1210,8 +1373,13 @@ pub(crate) struct Shared {
     followers: Mutex<Vec<Weak<dyn Follower>>>,
     /// Those of them for which the kernel is to find a program ([`Links::wanted`]).
     wanted: Mutex<BTreeSet<u64>>,
+    /// The numbers whose sockets a guest process is to make yet ([`Links::datagrams_later`]).
+    coming: Mutex<BTreeSet<u64>>,
     /// Has the kernel ask for them.
     seek: OnceLock<Box<dyn Fn() + Send + Sync>>,
+    /// The connections that came to the guest's sockets ([`Reach`]) since the kernel last asked:
+    /// each one's number, and the socket's place among them.
+    reached: Mutex<std::collections::VecDeque<(u64, u64)>>,
     raise: Box<dyn Fn() + Send + Sync>,
 }
 
@@ -1273,6 +1441,34 @@ impl Shared {
         (self.raise)();
     }
 
+    /// A program of the host connected to the guest's socket `index` ([`Reach`]), over
+    /// `carrier`: the connection is made from this side, and the kernel connects it to the
+    /// guest's socket once it hears of it ([`Links::reached`]).
+    #[cfg_attr(
+        not(any(windows, unix)),
+        expect(
+            dead_code,
+            reason = "only a host with programs that reach the guest has them"
+        )
+    )]
+    fn reached(self: &Arc<Self>, index: usize, carrier: Box<dyn Carrier>) {
+        let link = Arc::new(Link {
+            number: self.number(),
+            links: Arc::downgrade(self),
+            carrier: std::sync::OnceLock::new(),
+            state: Mutex::new(State::fresh()),
+            way: None,
+            asker: Weak::new(),
+            program: None,
+        });
+        self.open().1.insert(link.number, link.clone());
+        (self.reached.lock())
+            .unwrap_or_else(|held| held.into_inner())
+            .push_back((link.number, index as u64));
+        // What the program sends waits from here on, and the kernel is told.
+        link.answered(carrier);
+    }
+
     /// The program at `index` is there again, or went away.
     fn changed(&self, index: usize) {
         *self.changed.lock().unwrap_or_else(|held| held.into_inner()) |= 1 << index.min(63);
@@ -1301,16 +1497,25 @@ pub struct Links {
     lend: Option<lent::Lend>,
     locate: Option<Locate>,
     shared: Arc<Shared>,
-    datagrams: Datagrams,
-    /// Keeps the guest from the host's own services, where this process does.
+    datagrams: Arc<Datagrams>,
+    /// Keeps the guest's connections from the host's own services, where this process does.
     guard: Option<Guard>,
-    echoes: Echoes,
+    /// The host keeps those connections as well, but for the ones to the guest's own listeners.
+    host_keeps: bool,
+    /// Keeps the guest's echo requests from the host itself, where this process runs in a container.
+    echo_guard: Option<Guard>,
+    echoes: Arc<Echoes>,
     listens: Arc<Listens>,
     /// Whether each of `programs` is there, by the same place.
     presences: Vec<Arc<Presence>>,
     /// What hears each of `programs` say that it listens again, by the same place, for those the
     /// host can hear.
     returns: Vec<Option<host::Returns>>,
+    /// The guest's sockets that programs of the host connect to.
+    reaches: Vec<Reach>,
+    /// What takes the connections to each of `reaches`, by the same place, for those the host
+    /// could make a place for.
+    doors: Vec<Option<host::Door>>,
 }
 
 impl Links {
@@ -1324,7 +1529,9 @@ impl Links {
             changed: Mutex::default(),
             followers: Mutex::default(),
             wanted: Mutex::default(),
+            coming: Mutex::default(),
             seek: OnceLock::new(),
+            reached: Mutex::default(),
             raise: Box::new(raise),
         });
         let presences: Vec<_> = (0..programs.len())
@@ -1352,13 +1559,67 @@ impl Links {
             lend: None,
             locate: None,
             shared,
-            datagrams: Datagrams::default(),
+            datagrams: Arc::default(),
             guard: None,
-            echoes: Echoes::default(),
+            host_keeps: false,
+            echo_guard: None,
+            echoes: Arc::default(),
             listens: Arc::default(),
             presences,
             returns,
+            reaches: Vec::new(),
+            doors: Vec::new(),
         }
+    }
+
+    /// With the guest's sockets that programs of the host connect to, by name ([`Reach`]). One
+    /// whose place the host cannot make is said why of and left out: nobody reaches it.
+    pub fn with_reaches(mut self, reaches: &[Reach]) -> Self {
+        self.doors = (reaches.iter().enumerate())
+            .map(|(index, reach)| {
+                match host::door(index, &reach.place, reach.keeper, &self.shared) {
+                    Ok(door) => Some(door),
+                    Err(why) => {
+                        eprintln!(
+                            "programs of the host cannot reach the guest's {} at {}: {why}",
+                            reach.path, reach.place
+                        );
+                        None
+                    }
+                }
+            })
+            .collect();
+        self.reaches = reaches.to_vec();
+        self
+    }
+
+    /// The path in the guest of the guest's socket `index`, counted from 0 as they were given
+    /// ([`Links::with_reaches`]).
+    pub fn reach_path(&self, index: usize) -> Option<&str> {
+        self.reaches.get(index).map(|reach| reach.path.as_str())
+    }
+
+    /// Whether the connections to the guest's socket `index` drop messages rather than hold the
+    /// guest's program back ([`Reach::drops`]). False for one that is not there.
+    pub fn reach_drops(&self, index: usize) -> bool {
+        self.reaches.get(index).is_some_and(|reach| reach.drops)
+    }
+
+    /// Takes the connections that came to the guest's sockets, as many as fit: each one's number
+    /// in `links`, and its socket's place in `places`, counted as [`Links::reach_path`] counts.
+    /// How many. The connection is made from the host's side, and what its program sent waits
+    /// already; it ends when the kernel closes it, as any other.
+    pub fn reached(&self, links: &mut [u64], places: &mut [u64]) -> usize {
+        let mut reached = (self.shared.reached.lock()).unwrap_or_else(|held| held.into_inner());
+        let mut count = 0;
+        for (link, place) in links.iter_mut().zip(places.iter_mut()) {
+            let Some((number, index)) = reached.pop_front() else {
+                break;
+            };
+            (*link, *place) = (number, index);
+            count += 1;
+        }
+        count
     }
 
     /// Whether the host's program `index` is there, counted as [`Links::name`] counts: bit 0 is
@@ -1404,12 +1665,42 @@ impl Links {
         self
     }
 
-    /// With `guard` asked before each connection and each datagram: what is to go to the host's
-    /// own services is refused, and nothing of it reaches the host.
-    pub fn with_guard(mut self, guard: Guard) -> Self {
-        self.datagrams.guard = Some(guard.clone());
-        self.guard = Some(guard);
+    /// With `guard` asked before each echo request: one to the host itself is refused, and the host
+    /// hears nothing of it.
+    pub fn with_echo_guard(mut self, guard: Guard) -> Self {
+        self.echo_guard = Some(guard);
         self
+    }
+
+    /// With `guard` asked before each connection and each echo request: one to the host's own
+    /// services is refused at once, and nothing of it reaches the host. The host has to refuse such
+    /// a connection itself, and this only says so: where the guest listens at the port, the host is
+    /// asked, which knows whose of its programs would be reached.
+    pub fn with_connection_guard(mut self, guard: Guard) -> Self {
+        self.guard = Some(guard.clone());
+        self.host_keeps = true;
+        self.with_echo_guard(guard)
+    }
+
+    /// With `guard` asked before each connection, each datagram and each echo request: what is to
+    /// go to the host's own services is refused, and nothing of it reaches the host.
+    pub fn with_guard(mut self, guard: Guard) -> Self {
+        let _ = self.datagrams.guard.set(guard.clone());
+        self.guard = Some(guard.clone());
+        self.with_echo_guard(guard)
+    }
+
+    /// Whether the guest may connect to `to`. If not, the kernel's error number for it.
+    fn may_connect(&self, to: SocketAddr) -> Result<(), i32> {
+        // It heard from nobody: it makes one connection, and has made none.
+        match &self.guard {
+            Some(guard) => (guard.check(to, &Peers::default())).or_else(|refused| {
+                (self.host_keeps && self.listens.at(to))
+                    .then_some(())
+                    .ok_or(refused)
+            }),
+            None => Ok(()),
+        }
     }
 
     /// With `seek` called, on any thread, when [`Links::wanted`] has something that the kernel does
@@ -1419,19 +1710,22 @@ impl Links {
         self
     }
 
-    /// With `told` hearing where the guest's programs listen for connections, each time that
-    /// changes: every place at once, on the thread that changed it, so `told` returns at once.
+    /// With `told` hearing where the guest's programs listen and serve, each time that changes: every place at once, on the thread that changed it, so `told` returns at once.
     /// Only places whose user the kernel said ([`Links::listens_for`]) are among them.
     pub fn with_listening(self, told: crate::listens::Told) -> Self {
-        self.listens.tell(told);
+        let says = Arc::new(Says::new(told));
+        self.listens.tell(says.clone());
+        self.datagrams.tell(says);
         self
     }
 
     /// With the host's programs reaching what listens in the guest at localhost as `localhost` says
-    /// ([`crate::localhost`]). A place is to be asked for by [`Links::bind_ruled`] first then.
+    /// ([`crate::localhost`]). A place is to be asked for by [`Links::bind_ruled`] first then, and a
+    /// socket for datagrams by [`Links::datagrams_ruled`].
     pub fn with_localhost(self, localhost: Option<Localhost>) -> Self {
         if let Some(localhost) = localhost {
-            self.listens.at_localhost(localhost);
+            self.listens.at_localhost(localhost.clone());
+            self.datagrams.at_localhost(localhost);
         }
         self
     }
@@ -1547,12 +1841,9 @@ impl Links {
         from: Option<SocketAddr>,
         to: SocketAddr,
     ) -> Result<u64, i32> {
-        if let Some(guard) = &self.guard {
-            // It heard from nobody: it makes one connection, and has made none.
-            if let Err(refused) = guard.check(to, &Peers::default()) {
-                sockets::close(socket);
-                return Err(refused);
-            }
+        if let Err(refused) = self.may_connect(to) {
+            sockets::close(socket);
+            return Err(refused);
         }
         let link = self.begin();
         sockets::connect(&link, socket, from, to)
@@ -1560,6 +1851,93 @@ impl Links {
             .inspect_err(|_| {
                 self.shared.open().1.remove(&link.number);
             })
+    }
+
+    /// As [`Links::connect`], with a socket that `later` makes: this waits for no process, and the
+    /// number is there at once. The state says [`ENDED`] without [`MADE`] also when no socket was
+    /// made, and [`Links::error`] is 0 then, as nobody was asked.
+    pub fn connect_later(&self, to: SocketAddr, later: &Later) -> Result<u64, i32> {
+        self.may_connect(to)?;
+        let link = self.begin();
+        let number = link.number;
+        later(
+            to.is_ipv6(),
+            Box::new(move |made| {
+                let made = made.map(Owned::of);
+                // Closed meanwhile, it wants none.
+                if link.state().over {
+                    return;
+                }
+                let begun = (made.map_err(|_| 0))
+                    .and_then(|socket| sockets::connect(&link, socket.give(), None, to));
+                if let Err(error) = begun {
+                    link.unreached(error);
+                }
+            }),
+        );
+        Ok(number)
+    }
+
+    /// As [`Links::datagrams`] for a socket that nobody needs at one address, with one that `later`
+    /// makes. Until it is there the state says nothing, and [`ENDED`] when none was made. The kernel is
+    /// told of either.
+    pub fn datagrams_later(&self, ipv6: bool, later: &Later) -> u64 {
+        let datagrams = Arc::downgrade(&self.datagrams);
+        self.coming(later, ipv6, move |links, number, socket| {
+            if let Some(datagrams) = datagrams.upgrade() {
+                let at = match ipv6 {
+                    true => (std::net::Ipv6Addr::UNSPECIFIED, 0).into(),
+                    false => (std::net::Ipv4Addr::UNSPECIFIED, 0).into(),
+                };
+                let _ = datagrams.open_as(number, links, socket.give(), at, Wanted::default());
+            }
+        })
+    }
+
+    /// As [`Links::echoes`], with the handle that `later` makes, and otherwise as
+    /// [`Links::datagrams_later`].
+    pub fn echoes_later(&self, ipv6: bool, later: &Later) -> u64 {
+        let echoes = Arc::downgrade(&self.echoes);
+        self.coming(later, ipv6, move |links, number, handle| {
+            let asker = crate::echoes::asker(handle.give(), ipv6);
+            if let (Some(echoes), Ok(asker)) = (echoes.upgrade(), asker) {
+                echoes.open_as(number, links, asker);
+            }
+        })
+    }
+
+    /// A number whose socket `later` makes, and which `have` is given then, unless it was closed
+    /// meanwhile.
+    fn coming(
+        &self,
+        later: &Later,
+        ipv6: bool,
+        have: impl FnOnce(&Arc<Shared>, u64, Owned) + Send + 'static,
+    ) -> u64 {
+        let number = self.shared.number();
+        apart::locked(&self.shared.coming).insert(number);
+        let links = Arc::downgrade(&self.shared);
+        later(
+            ipv6,
+            Box::new(move |made| {
+                let made = made.map(Owned::of);
+                let Some(links) = links.upgrade() else {
+                    return;
+                };
+                {
+                    // Held until the socket has its number, so that closing that finds one of them.
+                    let mut coming = apart::locked(&links.coming);
+                    if !coming.remove(&number) {
+                        return;
+                    }
+                    if let Ok(socket) = made {
+                        have(&links, number, socket);
+                    }
+                }
+                links.tell(number);
+            }),
+        );
+        number
     }
 
     /// Has the host's `socket` be at `at`, where nobody else is then, and returns a number as for
@@ -1681,14 +2059,24 @@ impl Links {
         Listens::given()
     }
 
-    /// The program that listens at `place` is one of the guest's user `user`.
+    /// The program that listens at `place`, or whose socket for datagrams that is, is one of the guest's
+    /// user `user`.
     pub fn listens_for(&self, place: u64, user: u32) {
         self.listens.of_user(place, user);
+        self.datagrams.of_user(place, user);
     }
 
     /// That program is called `program`, and is in the control group `group` right below the root.
     pub fn listens_as(&self, place: u64, group: &str, program: &str) {
         self.listens.of_program(place, group, program);
+        self.datagrams.of_program(place, group, program);
+    }
+
+    /// Others may reach the socket for datagrams `link` from now on, also at localhost where the rule
+    /// says so of whose it is ([`Links::listens_for`], [`Links::listens_as`]). False when it is none
+    /// for datagrams.
+    pub fn serve(&self, link: u64) -> bool {
+        self.datagrams.serve(link)
     }
 
     /// Others can connect to `place` from now on, of whom the host keeps `backlog`. The first one
@@ -1790,6 +2178,23 @@ impl Links {
         self.datagrams(socket, SocketAddr::new(at.ip(), 0), wanted)
     }
 
+    /// As [`Links::datagrams_with`] where a rule says who reaches a socket at `at` at localhost
+    /// ([`Wanted::serves`]): the guest has the port at each address by itself. `None` where
+    /// [`Links::datagrams_with`] is to be asked.
+    pub fn datagrams_ruled<'a>(
+        &self,
+        at: SocketAddr,
+        wanted: Wanted,
+        make: impl FnOnce() -> Option<Make<'a>>,
+    ) -> Option<Result<u64, i32>> {
+        if !self.datagrams.is_ruled(at, wanted) {
+            return None;
+        }
+        let open =
+            |it: Make| (self.datagrams).open_apart(&self.shared, at, wanted, &*it.now, it.later);
+        Some(make().ok_or(apart::NO_SOCKET).and_then(open))
+    }
+
     /// Datagrams come from `to` alone and go there when no one else is named. `None`: from
     /// anyone again.
     pub fn peer(&self, link: u64, to: Option<SocketAddr>) -> Result<(), i32> {
@@ -1864,6 +2269,9 @@ impl Links {
         bytes: &[u8],
         open: &mut dyn FnMut() -> Result<Box<dyn Asker>, i32>,
     ) -> Result<(), i32> {
+        if let Some(guard) = &self.echo_guard {
+            guard.check_echo(request.to.ip())?;
+        }
         self.echoes.send(link, request, bytes, open)
     }
 
@@ -1934,6 +2342,9 @@ impl Links {
     /// [`BYTES`], [`SPACE`], [`MADE`], [`ENDED`] and [`BROKEN`], those that hold.
     pub fn state(&self, link: u64) -> u64 {
         let Some(link) = self.link(link) else {
+            if apart::locked(&self.shared.coming).contains(&link) {
+                return 0;
+            }
             return match self.listens.ipv6(link) {
                 Some(_) => self.listens.state(link),
                 None if self.echoes.has(link) => MADE | SPACE,
@@ -2011,6 +2422,7 @@ impl Links {
     /// As [`Links::end`], and the number means nothing any more.
     pub fn close(&self, link: u64) {
         self.end(link);
+        apart::locked(&self.shared.coming).remove(&link);
         self.datagrams.close(link);
         self.echoes.close(link);
         self.listens.close(link);
@@ -2159,6 +2571,8 @@ impl Links {
 
 impl Drop for Links {
     fn drop(&mut self) {
+        // Nobody else comes in.
+        self.doors.clear();
         // The guest is gone, so nobody takes what comes or waits for what went.
         let open = std::mem::take(&mut self.shared.open().1);
         for link in open.into_values() {

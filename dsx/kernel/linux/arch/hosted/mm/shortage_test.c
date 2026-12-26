@@ -19,9 +19,16 @@
  * A guest that was started to let go of names alone drops the name and the inode of a file that was
  * looked at once, keeps those of one that was looked at again until the next word, and keeps every
  * page of a file. One that was not started so keeps them all.
+ *
+ * nfr1_a_guest_nobody_looks_at_drops_the_blocks_of_disks_nothing_used_since
+ *
+ * The same guest lets go of the blocks that a file system read of its disk: those that were used stay
+ * until the next word, and go when nothing used them since. One that somebody holds stays, and so
+ * does one that was changed.
  */
 
 #include <linux/anon_inodes.h>
+#include <linux/blkdev.h>
 #include <linux/dcache.h>
 #include <linux/err.h>
 #include <linux/file.h>
@@ -32,6 +39,7 @@
 #include <linux/namei.h>
 #include <linux/pagemap.h>
 #include <linux/sizes.h>
+#include <linux/slab.h>
 #include <linux/stringhash.h>
 #include <linux/swap.h>
 
@@ -211,9 +219,10 @@ static bool __init has_inode(struct vfsmount *mount, unsigned long number)
 static void __init names_test(struct address_space *mapping)
 {
 	bool files = hosted_let_go_test_files(false), names = hosted_let_go_test_names(false);
-	bool kept, went, inode_went, used_stayed, used_went;
+	bool kept, went, inode_went, used_stayed, used_went, waits = true, last_went = true;
 	struct file_system_type *type = get_fs_type("sysfs");
 	unsigned long once, twice, had, left;
+	unsigned int more;
 	struct vfsmount *mount;
 
 	mount = type ? kern_mount(type) : ERR_PTR(-ENODEV);
@@ -243,16 +252,79 @@ static void __init names_test(struct address_space *mapping)
 	left = nobody_looks(mapping);
 	used_went = !has_name(mount, "kernel");
 
-	pr_info("hosted_let_go_names: %s: as the host said that nobody looks, a name %s; where names go, one that was looked at once %s and its inode %s, one that was looked at again %s and %s when nothing used it since, and %lu of %lu pages of a file stayed\n",
-		kept && once && twice && went && inode_went && used_stayed && used_went &&
+	/* Where files go too, a name that was used has one more pass come, with no page of a file left. */
+	hosted_let_go_test_names(false);
+	invalidate_mapping_pages(mapping, 0, -1);
+	hosted_let_go_test_files(true);
+	/* All of them are looked at, whether their number is odd or even. */
+	for (more = 0; more < 2; more++) {
+		look(mount, "devices");
+		look(mount, "devices");
+		if (more) {
+			look(mount, "kernel");
+			look(mount, "kernel");
+		}
+		nobody_looks(mapping);
+		waits &= hosted_let_go_test_waits();
+		hosted_let_go_test_last(false);
+		last_went &= !has_name(mount, "devices") && !has_name(mount, "kernel");
+	}
+	hosted_let_go_test_files(false);
+
+	pr_info("hosted_let_go_names: %s: as the host said that nobody looks, a name %s; where names go, one that was looked at once %s and its inode %s, one that was looked at again %s and %s when nothing used it since, and %lu of %lu pages of a file stayed; where files go too, a last pass %s for a name and it %s\n",
+		kept && once && twice && went && inode_went && used_stayed && used_went && waits &&
+				last_went &&
 				had && left == had ?
 			"PASSED" : "FAILED",
 		kept ? "stayed" : "went", went ? "went" : "stayed", inode_went ? "went" : "stayed",
-		used_stayed ? "stayed" : "went", used_went ? "went" : "stayed", left, had);
+		used_stayed ? "stayed" : "went", used_went ? "went" : "stayed", left, had,
+		waits ? "came" : "did not come", last_went ? "went" : "stayed");
 	kern_unmount(mount);
 out:
 	if (type)
 		put_filesystem(type);
+	hosted_let_go_test_names(names);
+	hosted_let_go_test_files(files);
+}
+
+/* `mapping` is the cache of the disk that a mounted file system says it is on. */
+static void __init blocks_test(struct address_space *mapping)
+{
+	bool files = hosted_let_go_test_files(false), names = hosted_let_go_test_names(true);
+	struct block_device *disk = kzalloc(sizeof(*disk), GFP_KERNEL);
+	struct file_system_type *type = get_fs_type("sysfs");
+	unsigned long used = 0, left = 0;
+	struct block_device *had = NULL;
+	struct folio *held = NULL;
+	bool changed = false;
+	struct vfsmount *mount;
+
+	mount = type ? kern_mount(type) : ERR_PTR(-ENODEV);
+	if (IS_ERR(mount) || !disk)
+		goto out;
+	disk->bd_mapping = mapping;
+	had = mount->mnt_sb->s_bdev;
+	mount->mnt_sb->s_bdev = disk;
+
+	read_one(mapping, CHANGED);
+	use(mapping, USED);
+	nobody_looks(mapping);
+	used = there(mapping, 0, USED);
+	held = filemap_get_folio(mapping, USED - 1);
+	left = nobody_looks(mapping);
+	changed = there(mapping, CHANGED, 1);
+	mount->mnt_sb->s_bdev = had;
+out:
+	pr_info("hosted_let_go_blocks: %s: of %lu pages of a disk's blocks that were used %lu stayed as the host said that nobody looks, and %lu pages at the next word, the changed one %s\n",
+		!IS_ERR_OR_NULL(held) && used == USED && left == 2 && changed ? "PASSED" : "FAILED",
+		USED, used, left, changed ? "too" : "not");
+	if (!IS_ERR_OR_NULL(held))
+		folio_put(held);
+	if (!IS_ERR(mount))
+		kern_unmount(mount);
+	if (type)
+		put_filesystem(type);
+	kfree(disk);
 	hosted_let_go_test_names(names);
 	hosted_let_go_test_files(files);
 }
@@ -305,6 +377,7 @@ static int __init shortage_test(void)
 
 	let_go_test(mapping);
 	names_test(mapping);
+	blocks_test(mapping);
 	iput(inode);
 	return 0;
 }

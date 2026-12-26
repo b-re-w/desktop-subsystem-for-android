@@ -455,7 +455,7 @@ pub fn window_facts(
     });
     WindowFacts {
         title: model.title.clone(),
-        scale: model.scale.max(1),
+        scale: model.whole_scale(),
         shown: model.shown,
         frame: (model.placed()).map(|layout| (layout.visible.origin, layout.visible.size)),
         task: model.task,

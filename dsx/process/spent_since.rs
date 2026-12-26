@@ -8,7 +8,7 @@
 //! The guest asks as well, with a line in its kernel's messages ([`Marks`]): how far its start is
 //! only the guest knows.
 
-use dsx_syscall::channel::counts::{Counts, Sum, Work, KINDS};
+use dsx_syscall::channel::counts::{Counts, Sum, Work, KINDS, LENGTHS};
 use std::collections::BTreeMap;
 use std::fmt::Write;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
@@ -23,6 +23,18 @@ const LITTLE: u64 = 1_000_000;
 /// beginning of what it says up to a length, and one answer about hundreds of threads had filled
 /// that, and what the kernel said after it was lost.
 const PART: u64 = 200;
+
+/// The pages of the kernel's memory that the host was given back since this was last said, as their
+/// bytes are in a process's from then on, and how many of them the host held memory for.
+static EMPTIED: AtomicU64 = AtomicU64::new(0);
+static THERE: AtomicU64 = AtomicU64::new(0);
+
+/// Counts the pages that are about to be let go of: a page in `held` that is not 0 is there.
+pub fn emptied(held: &[u8]) {
+    let there = held.iter().filter(|&&held| held != 0).count();
+    EMPTIED.fetch_add(held.len() as u64, Relaxed);
+    THERE.fetch_add(there as u64, Relaxed);
+}
 
 /// A thread: its process and itself as the host numbers them, and when it began, since the host
 /// gives a number again.
@@ -103,7 +115,28 @@ impl SpentSince {
             None => "spent: since each thread began\n".to_string(),
         };
         let whole = (processes.iter()).fold(Counts::default(), |all, one| all.and(&one.2));
-        let _ = writeln!(said, "spent: all of the guest: {}", Told(&whole));
+        let _ = writeln!(
+            said,
+            "spent: all of the guest: {}",
+            Told(&whole, usize::MAX)
+        );
+        for (lengths, name) in whole.lengths.iter().zip(["calls", "touches", "other"]) {
+            let _ = write!(said, "spent: the kernel worked for {name}");
+            for (two, times) in lengths.iter().enumerate().filter(|one| *one.1 != 0) {
+                let _ = match two + 1 {
+                    LENGTHS => write!(said, " longer x{times}"),
+                    _ => write!(said, " <{}us x{times}", 1 << two),
+                };
+            }
+            said.push('\n');
+        }
+        let [pages, there] = [&EMPTIED, &THERE].map(|sum| sum.swap(0, Relaxed));
+        let _ = writeln!(
+            said,
+            "spent: {pages} pages of the kernel's memory let go of as their bytes went to a \
+             process, {there} of them there"
+        );
+        said += &crate::spent_running::said();
         // Each of those said its own numbers as it ended.
         let (there, gone): (Vec<_>, Vec<_>) =
             (processes.into_iter()).partition(|(_, process, _)| process.space.is_some());
@@ -114,7 +147,7 @@ impl SpentSince {
                 said,
                 "spent: {} processes that ended, {threads} threads: {}",
                 gone.len(),
-                Told(&all)
+                Told(&all, NUMBERS)
             );
         }
         let little = LITTLE.max(whole.busy() / PART);
@@ -136,7 +169,7 @@ impl SpentSince {
                 "spent: process {name} (host {host}), {} threads and {} that ended: {}",
                 process.threads.len(),
                 process.ended.0,
-                Told(&all)
+                Told(&all, NUMBERS)
             );
             process
                 .threads
@@ -154,7 +187,7 @@ impl SpentSince {
                     said,
                     "spent:   thread {number} (host {}): {}",
                     thread.host_thread,
-                    Told(thread)
+                    Told(thread, NUMBERS)
                 );
             }
         }
@@ -379,6 +412,9 @@ impl Burst {
     }
 }
 
+/// How many call numbers are said of a process or a thread, those that took longest.
+const NUMBERS: usize = 8;
+
 /// What a line of the kernel's messages holds before the name of a mark.
 const MARK: &str = "spent at ";
 
@@ -408,8 +444,8 @@ impl Marks {
     }
 }
 
-/// Sums as a line of text. Times are in microseconds.
-struct Told<'a>(&'a Counts);
+/// Sums as a line of text, with so many of the call numbers. Times are in microseconds.
+struct Told<'a>(&'a Counts, usize);
 
 impl std::fmt::Display for Told<'_> {
     fn fmt(&self, to: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -444,7 +480,7 @@ impl std::fmt::Display for Told<'_> {
         write!(
             to,
             " its code {} runs {} us, {} exits answered here; {} changes in {} passes {} us and \
-             {} us for the lock",
+             {} us for the lock ({} changes said nothing new)",
             count(Work::Runs),
             us(Work::Ran),
             count(Work::LeftForHost),
@@ -452,6 +488,7 @@ impl std::fmt::Display for Told<'_> {
             count(Work::Passes),
             us(Work::Applied),
             us(Work::Locked),
+            count(Work::Same),
         )?;
         // Only what there was: most threads did few of these.
         for (name, times, took) in [
@@ -467,10 +504,15 @@ impl std::fmt::Display for Told<'_> {
             ("views made", Work::Viewed, Work::Viewing),
             ("views gone", Work::Unviewed, Work::Unviewing),
             ("slow among these", Work::Slow, Work::Slowly),
+            ("pages taken up", Work::Filled, Work::Filling),
+            ("processors told to forget", Work::Forgot, Work::Forgetting),
         ] {
             if count(times) != 0 {
                 write!(to, ", {name} {} in {} us", count(times), us(took))?;
             }
+        }
+        if count(Work::Canceled) != 0 {
+            write!(to, ", {} stopped to forget", count(Work::Canceled))?;
         }
         if count(Work::SlowViews) != 0 {
             write!(
@@ -497,6 +539,81 @@ impl std::fmt::Display for Told<'_> {
                 count(Work::OwnedNear)
             )?;
         }
+        if count(Work::Touched) + count(Work::TouchedGiven) != 0 {
+            write!(
+                to,
+                ", touches heard in the compartment {}, {} of them done there, and {} of what was \
+                 given already",
+                count(Work::Touched),
+                count(Work::TouchedThere),
+                count(Work::TouchedGiven)
+            )?;
+        }
+        if count(Work::StoppedThere) != 0 {
+            write!(
+                to,
+                ", stops heard in the compartment {}",
+                count(Work::StoppedThere)
+            )?;
+        }
+        if count(Work::Filler) + count(Work::Copier) != 0 {
+            write!(
+                to,
+                ", touches by rep stos {} with {} KiB left, by rep movs {} with {} KiB left",
+                count(Work::Filler),
+                count(Work::FillerLeft) >> 10,
+                count(Work::Copier),
+                count(Work::CopierLeft) >> 10
+            )?;
+        }
+        let cycles = [
+            Work::CyclesFirst,
+            Work::CyclesWaiting,
+            Work::CyclesApplying,
+            Work::CyclesAttaching,
+            Work::CyclesRunning,
+        ]
+        .map(|which| count(which) / 1_000_000);
+        if cycles.iter().any(|&one| one != 0) {
+            let [first, waiting, applying, attaching, running] = cycles;
+            write!(
+                to,
+                ", million cycles on a processor {first} until its first answer, {waiting} waiting, \
+                 {applying} applying changes, {attaching} attaching pieces, {running} in its code"
+            )?;
+        }
+        if count(Work::LongRuns) != 0 {
+            write!(
+                to,
+                ", runs of 100 ms and more {} in {} us with {} million cycles on a processor",
+                count(Work::LongRuns),
+                us(Work::LongRan),
+                count(Work::LongRanCycles) / 1_000_000
+            )?;
+        }
+        if count(Work::PieceFound) + count(Work::PieceAsked) != 0 {
+            write!(
+                to,
+                ", pieces of the kernel's reached for: {} there, {} asked for ({} of its code and \
+                 constants, {} of the rest asked for before), {} attached in {} us",
+                count(Work::PieceFound),
+                count(Work::PieceAsked),
+                count(Work::PieceConstant),
+                count(Work::PieceAgain),
+                count(Work::PieceAttached),
+                us(Work::PieceAttaching)
+            )?;
+        }
+        let left = [Work::LeftAtFault, Work::LeftStopped, Work::LeftWithoutPiece].map(count);
+        if left.iter().any(|&one| one != 0) {
+            let [fault, stopped, without] = left;
+            write!(
+                to,
+                ", left the kernel's code {fault} times by itself, {stopped} stopped and {without} \
+                 without a piece, {} of them in no call",
+                count(Work::LeftNoCall)
+            )?;
+        }
         if count(Work::NamedIdle) + count(Work::LetGo) != 0 {
             let (named, let_go) = (count(Work::NamedIdle), count(Work::LetGo));
             write!(to, ", named {named} pieces idle and let go of {let_go}")?;
@@ -505,7 +622,7 @@ impl std::fmt::Display for Told<'_> {
         let mut numbers: Vec<_> = counts.numbers.iter().filter(|one| one.1 .0 != 0).collect();
         numbers.sort_by_key(|(_, (_, took))| std::cmp::Reverse(*took));
         write!(to, " by number")?;
-        for (number, (times, took)) in numbers.iter().take(8) {
+        for (number, (times, took)) in numbers.iter().take(self.1) {
             write!(to, " {number}x{times}={}us", took / 1000)?;
         }
         for (what, on) in [("asked", &counts.asked_on), ("heard", &counts.taken_on)] {
@@ -630,18 +747,35 @@ mod tests {
         channel.did(Work::SlowViewingLow, 3_000);
         channel.did(Work::Owned, 5);
         channel.did(Work::OwnedNext, 3);
+        channel.did(Work::CyclesRunning, 3_000_000);
+        channel.did(Work::PieceAsked, 4);
+        channel.did(Work::PieceAgain, 2);
+        channel.did(Work::LeftStopped, 1);
         let second = since.say(vec![(5, 1234, channel.counts())], names);
         assert!(second.contains("calls 4 "), "{second}");
         assert!(second.contains("its code 0 runs 3000 us"), "{second}");
         assert!(second.contains(" 39x3="), "{second}");
         assert!(second.contains(", dropped 2 in 7 us,"), "{second}");
-        assert!(second.contains(" and 3 us in a low process;"), "{second}");
+        assert!(second.contains(" and 3 us in a low process,"), "{second}");
         assert!(
             second.contains(", own pages given 5 times, 3 beside ones given lately and 0 near"),
             "{second}"
         );
+        assert!(second.contains(", 3 in its code,"), "{second}");
+        assert!(
+            second.contains(": 0 there, 4 asked for (0 of its code and constants, 2 of the rest"),
+            "{second}"
+        );
+        assert!(
+            second.contains(" 0 times by itself, 1 stopped and 0 without a piece,"),
+            "{second}"
+        );
+        assert!(!second.contains("runs of 100 ms"), "{second}");
         assert!(!second.contains("views made"), "{second}");
         assert!(second.contains(", 1 waited "), "{second}");
+        // The one that took 20 ms, by the length of the kernel's work.
+        assert!(second.contains("worked for calls"), "{second}");
+        assert!(second.contains(" longer x1\n"), "{second}");
         channel.close();
     }
 
@@ -683,8 +817,10 @@ mod tests {
             channel.counts()
         };
         let small = busy(2 * LITTLE);
+        let large = (5000, 5000, busy(3000 * LITTLE));
+        let alone = SpentSince::default().say(vec![large.clone()], names);
         let mut threads: Vec<_> = (0..3000).map(|n| (n, n as u32, small.clone())).collect();
-        threads.push((5000, 5000, busy(3000 * LITTLE)));
+        threads.push(large);
         let mut since = SpentSince::default();
         for host in 6000..6500 {
             since.ended(host, &small);
@@ -693,6 +829,7 @@ mod tests {
         assert!(said.contains("spent: 500 processes that ended, 500 threads: "));
         assert!(said.contains("(host 5000)"), "{said}");
         assert!(said.contains("spent: 3000 more processes, each busy less than "));
-        assert!(said.lines().count() < 8, "{said}");
+        // One line for all that ended, and one for all that did little.
+        assert_eq!(said.lines().count(), alone.lines().count() + 2, "{said}");
     }
 }

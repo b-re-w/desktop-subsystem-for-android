@@ -36,35 +36,10 @@ pub fn remember_monitor(dir: &Path, package: &str, id: &str) -> Result<(), Strin
 
 /// What a window program remembers of its app's windows, as files in `dir` (a folder of the
 /// user's DSA folder), for every host's window code.
-pub struct PlacesIn(pub std::path::PathBuf);
-
-impl dsx_window::records::AppPlaces for PlacesIn {
-    fn closed_size(&self, package: &str) -> Option<ClosedSize> {
-        remembered_closed_size(&self.0, package)
-    }
-
-    fn remember_closed_size(&self, package: &str, closed: ClosedSize) -> Result<(), String> {
-        remember_closed_size(&self.0, package, closed)
-    }
-
-    fn monitor(&self, package: &str) -> Option<String> {
-        remembered_monitor(&self.0, package)
-    }
-
-    fn remember_monitor(&self, package: &str, id: &str) -> Result<(), String> {
-        remember_monitor(&self.0, package, id)
-    }
-
-    fn overlay_plane(&self, package: &str) -> Option<super::overlay_windows::Anchor> {
-        super::overlay_windows::remembered(&self.0, package)
-    }
-
-    fn remember_overlay_plane(
-        &self,
-        package: &str,
-        anchor: super::overlay_windows::Anchor,
-    ) -> Result<(), String> {
-        super::overlay_windows::remember(&self.0, package, anchor)
+pub fn places_in(dir: std::path::PathBuf) -> crate::settings::PlacesIn {
+    crate::settings::PlacesIn {
+        dir,
+        apps: &APP_MODEL,
     }
 }
 

@@ -17,16 +17,17 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use dsa_host_core::compositor::GraphicsStreamKind;
+use dsa_host_core::device_names as device;
 use dsa_host_core::renderer::{
     address_from, follow_device_state, open_renderer, RendererProcessMemory, WindowManagerLink,
     TEXTURES_PER_DISPLAY,
 };
-use dsa_host_core::vsock_ports::device;
 use dsa_host_unix::fd_frames::{stream_at, FdConnection};
 use dsa_protocol::renderer::types::{
     envelope::Body, FrameDone, FramePath as Wire, Started, Target,
 };
 use dsa_transport::{Connection, TransportError};
+use dsx_window::compositor::frame_display::task_display;
 
 use crate::compositor::renderer::{FramePath, FrameSink, Renderer};
 use crate::compositor::surface::Surface;
@@ -89,18 +90,19 @@ struct RemoteSink {
 impl RemoteSink {
     /// The surface for display `display_id`'s next frame, asked of the window manager.
     fn surface(&self, display_id: u32, width: u32, height: u32, exact: bool) -> *mut c_void {
+        let display = task_display(display_id);
         let held: Vec<u64> = self
             .held
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .get(&display_id)
+            .get(&display)
             .map(|held| held.surfaces.iter().map(|(id, _)| *id).collect())
             .unwrap_or_default();
         // No answer in time: this frame is dropped, and the surfaces held stay for the next.
         let Some(target) = self.link.target(display_id, width, height, exact, held) else {
             return std::ptr::null_mut();
         };
-        self.take(display_id, &target)
+        self.take(display, &target)
     }
 
     fn take(&self, display_id: u32, target: &Target) -> *mut c_void {
@@ -137,6 +139,7 @@ impl RemoteSink {
 
     /// The display's last frame is in its surface: the window manager is told.
     fn done(&self, display_id: u32, width: u32, height: u32) {
+        let display_id = task_display(display_id);
         let texture_id = self
             .held
             .lock()
@@ -169,7 +172,7 @@ impl FrameSink for RemoteSink {
         }
         let written = {
             let all = self.held.lock().unwrap_or_else(|e| e.into_inner());
-            all.get(&display_id).and_then(|held| {
+            all.get(&task_display(display_id)).and_then(|held| {
                 let last = held.last?;
                 held.surfaces
                     .iter()

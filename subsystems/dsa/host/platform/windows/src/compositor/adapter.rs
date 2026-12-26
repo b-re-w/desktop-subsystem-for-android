@@ -354,16 +354,16 @@ impl NativeBackend {
         }
     }
 
-    /// What the service lists of the caller's graphics memory; nothing when it cannot be asked,
-    /// which the renderer takes as no cap.
-    fn listed() -> dsa_host_core::host_api::GraphicsMemoryList {
+    /// The cap the settings put on graphics memory, as the service says it; 0, no cap, when it
+    /// cannot be asked.
+    fn cap() -> u64 {
         let mut api = service_api();
         dsa_host_core::host_api::HostApiClient::connect(
             &mut api,
             "dsa-gfx graphics memory",
             std::time::Duration::from_secs(5),
         )
-        .and_then(|mut client| client.list_graphics_memory())
+        .and_then(|mut client| client.graphics_memory_cap())
         .unwrap_or_default()
     }
 }
@@ -419,7 +419,7 @@ impl GfxBackend for NativeBackend {
             return;
         }
         let GuestAddress::Kernel(kernel, session) = guest;
-        match super::kernel_graphics::serve(self.entry, kernel, session, Self::listed().cap) {
+        match super::kernel_graphics::serve(self.entry, kernel, session, Self::cap()) {
             Ok(graphics) => shared.kernel = Some((guest, graphics)),
             Err(why) => super::log::renderer_log(
                 b'W',

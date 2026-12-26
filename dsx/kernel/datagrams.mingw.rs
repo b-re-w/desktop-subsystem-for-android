@@ -1,6 +1,7 @@
-//! A socket of Windows for datagrams, which a guest process made.
+//! A socket of Windows for datagrams, which a guest process made, or one at localhost, which a program
+//! outside this process's container may have for it.
 
-use super::{anyone, reaching, take_address, Network, Place, Setting, Wanted, ROOM};
+use super::{anyone, reaching, take_address, Network, Place, Setting, Wanted, Way, ROOM};
 use crate::links::host::Busy;
 use crate::links::sockets::{self, error_number, last, last_error, number_of, Address};
 use crate::links::Group;
@@ -17,6 +18,9 @@ use windows_sys::Win32::Networking::WinSock::{
     WSABUF,
 };
 
+#[path = "relayed.mingw.rs"]
+mod relayed;
+
 /// Windows lets no socket have the address of a group: the one at an address of the network is the
 /// member.
 pub(super) const GROUPS_APART: bool = false;
@@ -30,6 +34,8 @@ pub(super) fn hears(_: &[Network], _: u16) -> Vec<SocketAddr> {
 pub(super) struct Socket {
     busy: Busy,
     ipv6: bool,
+    /// What it has when `busy` is a pipe to whoever has the socket.
+    relayed: Option<relayed::Relayed>,
 }
 
 /// A datagram the host had no room for when it was sent.
@@ -72,18 +78,48 @@ impl Socket {
             let alone = u32::from(wanted.ipv6_alone);
             sockets::set(socket, IPPROTO_IPV6, IPV6_V6ONLY, &alone);
         }
-        sockets::set(socket, SOL_SOCKET, SO_RCVBUF, &ROOM);
         let how = wanted.how();
         let nobody_has_all = take_address(at, wanted, |at| sockets::own(socket, at, how))?;
+        let this = Self::ready(busy, socket, ipv6)?;
+        let here = sockets::here(socket).ok_or_else(last)?;
+        Ok((this, here, nobody_has_all))
+    }
+
+    /// `socket`, which `busy` has, with all that one of these is to have.
+    fn ready(busy: Busy, socket: SOCKET, ipv6: bool) -> Result<Self, i32> {
+        sockets::set(socket, SOL_SOCKET, SO_RCVBUF, &ROOM);
         let mut at_once = 1;
         // SAFETY: a word of this function's.
         if unsafe { ioctlsocket(socket, FIONBIO, &mut at_once) } != 0 {
             return Err(last());
         }
-        let this = Self { busy, ipv6 };
         Self::hears_refusals(socket, false);
-        let here = sockets::here(socket).ok_or_else(last)?;
-        Ok((this, here, nobody_has_all))
+        Ok(Self {
+            busy,
+            ipv6,
+            relayed: None,
+        })
+    }
+
+    /// The one at `at`, an address of localhost, that `way` leads to.
+    pub(super) fn at_localhost(way: Way, at: SocketAddr) -> Result<Self, i32> {
+        let ipv6 = at.is_ipv6();
+        match way {
+            Way::Socket(socket) => {
+                // SAFETY: the caller gives the socket away.
+                let busy = unsafe { Busy::new(socket as HANDLE, sockets::close_socket) };
+                Self::ready(busy.map_err(number_of)?, socket, ipv6)
+            }
+            Way::Relay(pipe) => {
+                let made = relayed::Relayed::new(pipe as HANDLE, at);
+                let (busy, relayed) = made.map_err(number_of)?;
+                Ok(Self {
+                    busy,
+                    ipv6,
+                    relayed: Some(relayed),
+                })
+            }
+        }
     }
 
     /// Whether this one hears what is sent to a whole network of IPv4. Every socket at an address
@@ -96,8 +132,11 @@ impl Socket {
         });
     }
 
-    /// Calls `what` with the socket, while it is open.
+    /// Calls `what` with the socket, while it is open and this process's own.
     fn with<T>(&self, what: impl FnOnce(SOCKET) -> Result<T, i32>) -> Result<T, i32> {
+        if self.relayed.is_some() {
+            return Err(super::GONE);
+        }
         (self.busy)
             .with(|socket| what(socket as SOCKET))
             .unwrap_or(Err(super::GONE))
@@ -131,6 +170,9 @@ impl Socket {
 
     /// The one other side the socket is for, or none again. This side's address then.
     pub(super) fn peer(&self, to: Option<SocketAddr>) -> Result<SocketAddr, i32> {
+        if let Some(relayed) = &self.relayed {
+            return Ok(relayed.peer(to));
+        }
         // The address of nobody takes the other side away.
         let address = self.address(to.unwrap_or_else(|| anyone(self.ipv6, 0)));
         let (at, length) = address.at();
@@ -151,6 +193,9 @@ impl Socket {
         to: Option<SocketAddr>,
         bytes: &[u8],
     ) -> Result<bool, i32> {
+        if let Some(relayed) = &self.relayed {
+            return relayed.send(&self.busy, place, to, bytes);
+        }
         let to = to.map(|to| self.address(to));
         let (at, length) = to.as_ref().map_or((std::ptr::null(), 0), Address::at);
         let sent = self.with(|socket| {
@@ -201,6 +246,9 @@ impl Socket {
     }
 
     pub(super) fn receive(&self, to: &mut [u8]) -> Result<Option<(usize, SocketAddr)>, i32> {
+        if let Some(relayed) = &self.relayed {
+            return relayed.receive(&self.busy, to);
+        }
         // SAFETY: zeros are no address.
         let mut from: SOCKADDR_STORAGE = unsafe { std::mem::zeroed() };
         let came = self.with(|socket| loop {
@@ -243,6 +291,9 @@ impl Socket {
     /// or that a datagram's time to live ended. It gives that to whoever takes the next datagram
     /// too, so it is not told here.
     pub(super) fn watch(&self, place: &Arc<Place>) -> Result<bool, i32> {
+        if let Some(relayed) = &self.relayed {
+            return relayed.watch(&self.busy, place);
+        }
         let begun = self
             .busy
             .start(
@@ -278,7 +329,8 @@ impl Socket {
     }
 
     pub(super) fn set(&self, setting: Setting) {
-        // A socket that is closed has nothing left to set.
+        // A socket that is closed has nothing left to set, and one at localhost for this process has
+        // nothing that a setting is about.
         let _ = self.with(|socket| {
             match setting {
                 Setting::Whole(whole) => {

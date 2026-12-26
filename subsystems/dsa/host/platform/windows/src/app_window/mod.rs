@@ -239,7 +239,7 @@ pub fn run(setup: HostSetup) -> Result<(), String> {
                 listed,
                 first_window,
                 trees: accessibility.clone().map(|connect| {
-                    Arc::new(accessibility::ServiceTaskTrees::new(connect))
+                    Arc::new(accessibility::service_task_trees(connect))
                         as crate::ui_automation::AppTrees
                 }),
                 key_maps: accessibility.clone().map(|connect| {
@@ -279,7 +279,7 @@ pub fn run(setup: HostSetup) -> Result<(), String> {
                 package: ui_package,
                 // Beside the apps' window programs, in the user's own DSA folder.
                 places: crate::paths::UserRoot::current().map(|root| {
-                    Arc::new(PlacesIn(root.apps())) as Arc<dyn dsx_window::records::AppPlaces>
+                    Arc::new(places_in(root.apps())) as Arc<dyn dsx_window::records::AppPlaces>
                 }),
             }
         }),
@@ -287,4 +287,4 @@ pub fn run(setup: HostSetup) -> Result<(), String> {
 }
 
 /// What a window host remembers of its app, as files in a folder of the user's DSA folder.
-pub use dsa_host_core::compositor::window_monitor::PlacesIn;
+pub use dsa_host_core::compositor::window_monitor::places_in;

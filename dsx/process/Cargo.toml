@@ -30,8 +30,14 @@ path = "bin/kernel.rs"
 # control thread is; the process says when its own part of a settle was slow. Each guest
 # process says what its start was made of, and each of its threads (Windows) where its time
 # went. Asked for its memory, the kernel's process also says where the time of every guest thread
-# went since it was asked before (spent_since.rs). Never in a build that ships: the lines of one boot fill its console's log.
+# went since it was asked before (spent_since.rs), and once nobody looks at the guest which places in
+# its code hold its heap (Windows, heap_sites.mingw.rs), and says at the kernel's halt what the host
+# holds for it. Never in a build that ships: the lines of one boot fill its console's log.
 settle-dump = ["dsx-kernel/counts", "dsx-syscall/counts"]
+# Linux only, for a guest whose kernel is not Linux: each of its processes has a compartment, in which
+# that kernel runs too, and the kernel's process sees to it that an app that ends or stands still
+# leaves none of the kernel's work half done.
+compartment-on-linux = ["dsx-syscall/compartment-on-linux"]
 # Linux only, for a kernel made to be tested on a computer without a hardware video decoder: the
 # guest is offered one whose every picture is colour bars, so the way of a decoded picture
 # from the host to the screen can be looked at. Never in a build that ships.
@@ -51,6 +57,12 @@ test = true
 # Its own `main`: the devices' HALs run the program they are in again, with an argument of theirs.
 [[test]]
 name = "contain_devices"
+harness = false
+
+# Its own `main`: a program whose streams are partly a pseudo console's is started by the program
+# it is in, run again inside that console.
+[[test]]
+name = "pseudo_console"
 harness = false
 
 [dependencies]
@@ -79,6 +91,10 @@ windows-sys = { version = "0.61", features = [
     "Win32_Security",
     "Win32_Security_Authorization",
     "Win32_Security_Isolation",
+    # These two for the example `lose`. A subsystem's workspace, which this package is no member
+    # of, does not turn the features of its dev-dependencies on.
+    "Win32_Storage_CloudFilters",
+    "Win32_System_CorrelationVector",
     "Win32_Storage_FileSystem",
     "Win32_System_Console",
     "Win32_System_Diagnostics_Debug",
@@ -112,6 +128,8 @@ zbus = { version = "5", default-features = false, features = ["blocking-api", "a
 [target.'cfg(target_os = "macos")'.dependencies]
 # Descriptors handed over Unix sockets, the watch of the kernel's process, and the sandbox.
 libc = "0.2"
+# What the process's heap keeps.
+dsx-base.workspace = true
 # The guest's devices that the kernel's process uses itself: sound, video, cameras, sensors.
 dsx-hal.workspace = true
 
@@ -120,17 +138,16 @@ dsx-hal.workspace = true
 libc = "0.2"
 
 [target.'cfg(windows)'.dev-dependencies]
-# The test of what a guest process loads lists its libraries. The test of the container tries the user's settings from inside it. The example `lose` has the
-# host ask for a file's contents and gives none, and the example `echo` is a program behind a pipe.
+# The test of what a guest process loads lists its libraries. The test of the container tries the user's settings from inside it. The example `echo` is a program behind a pipe.
 # The test of a guest's connections asks the host whose they are (IpHelper).
 windows-sys = { version = "0.61", features = [
     "Win32_NetworkManagement_IpHelper",
     "Win32_Security",
-    "Win32_Storage_CloudFilters",
-    "Win32_System_CorrelationVector",
     "Win32_System_Diagnostics_Debug",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_IO",
+    # Whether a program in a container is in the jobs it was given.
+    "Win32_System_JobObjects",
     "Win32_System_Registry",
     "Win32_System_Threading",
 ] }

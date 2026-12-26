@@ -1,0 +1,157 @@
+Show a program its memory as its page tables say
+The host shows a program's memory where the kernel would flush a TLB and
+where it enters a page. The kernel counts the page as used, and as written,
+as it enters it for a program that touched it, since no processor walks the
+tables. A program's tables have no part of the kernel's.
+
+diff --git a/osfmk/conf/files.x86_64 b/osfmk/conf/files.x86_64
+index ae7cda10e7f7..c64973cd54d1 100644
+--- a/osfmk/conf/files.x86_64
++++ b/osfmk/conf/files.x86_64
+@@ -30,6 +30,7 @@ osfmk/hosted/hosted_interrupts.c	optional config_hosted
+ osfmk/hosted/hosted_trustcache.c	optional config_hosted
+ osfmk/hosted/hosted_pmap.c	optional config_hosted
+ osfmk/hosted/hosted_pages.c	optional config_hosted
++osfmk/hosted/hosted_space.c	optional config_hosted
+ osfmk/hosted/hosted_processors.c	optional config_hosted
+ osfmk/hosted/hosted_time.c	optional config_hosted
+ 
+diff --git a/osfmk/i386/pmap.h b/osfmk/i386/pmap.h
+index 4eb51a41d33b..478e5ad46876 100644
+--- a/osfmk/i386/pmap.h
++++ b/osfmk/i386/pmap.h
+@@ -605,6 +605,12 @@ struct pmap {
+ #endif
+ 	ledger_t        ledger;         /* ledger tracking phys mappings */
+ 	uint64_t        corrected_compressed_ptes_count;
++#if CONFIG_HOSTED
++	/* What the host shows a program of this memory: osfmk/hosted/hosted_space.c. */
++	simple_lock_data_t      pm_space_lock;  /* held while that changes, and while the kernel copies */
++	unsigned long   pm_space;       /* the host's number for it, 0 when no program runs in it */
++	struct hosted_queue *pm_space_queue;
++#endif
+ #if MACH_ASSERT
+ 	boolean_t       pmap_stats_assert;
+ 	int             pmap_pid;
+diff --git a/osfmk/i386/pmap_x86_common.c b/osfmk/i386/pmap_x86_common.c
+index 9c7a98078610..9622d925f879 100644
+--- a/osfmk/i386/pmap_x86_common.c
++++ b/osfmk/i386/pmap_x86_common.c
+@@ -38,6 +38,7 @@
+ #include <i386/machine_cpu.h>
+ #if CONFIG_HOSTED
+ #include <hosted/hosted_pmap.h>
++#include <hosted/hosted_space.h>
+ #endif
+ 
+ /*
+@@ -1283,6 +1284,12 @@ dont_update_pte:
+ 		UNLOCK_PVH(pai);
+ 	}
+ done2:
++#if CONFIG_HOSTED
++	/* The program touched the page, or it would not be entered: it does not come here twice for it. */
++	if (pmap != kernel_pmap && !is_ept) {
++		hosted_space_used(pte, fault_type);
++	}
++#endif
+ 	if (need_tlbflush == TRUE) {
+ 		if (options & PMAP_OPTIONS_NOFLUSH) {
+ 			PMAP_UPDATE_TLBS_DELAYED(pmap, vaddr, vaddr + PAGE_SIZE, (pmap_flush_context *)arg);
+@@ -1291,9 +1298,11 @@ done2:
+ 		}
+ 	}
+ #if CONFIG_HOSTED
++	/* A processor finds an entry that was not there by itself. The host has to be told. */
+ 	else if (pmap == kernel_pmap) {
+-		/* A processor finds an entry that was not there by itself. The host has to be told. */
+ 		hosted_views_follow(vaddr, vaddr + PAGE_SIZE);
++	} else {
++		hosted_space_follow(pmap, vaddr, vaddr + (superpage ? I386_LPGBYTES : PAGE_SIZE));
+ 	}
+ #endif
+ 	if (ptelocked) {
+diff --git a/osfmk/x86_64/pmap.c b/osfmk/x86_64/pmap.c
+index af9f4ccdb688..38fd37231da1 100644
+--- a/osfmk/x86_64/pmap.c
++++ b/osfmk/x86_64/pmap.c
+@@ -133,6 +133,7 @@
+ #include <hosted/hosted.h>
+ #include <hosted/hosted_pages.h>
+ #include <hosted/hosted_pmap.h>
++#include <hosted/hosted_space.h>
+ #endif
+ #include <i386/cpu_capabilities.h>
+ #include <i386/machine_routines.h>
+@@ -1685,9 +1686,11 @@ pmap_create_options(
+ {
+ 	pmap_t          p;
+ 	vm_size_t       size;
++#if !CONFIG_HOSTED
+ 	pml4_entry_t    *pml4;
+ 	pml4_entry_t    *kpml4;
+ 	int             i;
++#endif
+ 
+ 	PMAP_TRACE(PMAP_CODE(PMAP__CREATE) | DBG_FUNC_START, sz, flags);
+ 
+@@ -1713,6 +1716,17 @@ pmap_create_options(
+ 		panic("pmap_create zalloc");
+ 	}
+ 
++#if CONFIG_HOSTED
++	/*
++	 * The host makes a process for it. A map with nobody's ledger is one that others are made from,
++	 * such as the shared region's, and no program runs in it.
++	 */
++	if (ledger != NULL && !(flags & PMAP_CREATE_EPT) && !hosted_space_open(p)) {
++		zfree(pmap_zone, p);
++		return PMAP_NULL;
++	}
++#endif
++
+ 	lck_rw_init(&p->pmap_rwl, &pmap_lck_grp, &pmap_lck_rw_attr);
+ 
+ 	os_ref_init(&p->ref_count, NULL);
+@@ -1767,6 +1781,7 @@ pmap_create_options(
+ 		panic("pmap_create pte obj");
+ 	}
+ 
++#if !CONFIG_HOSTED      /* no processor walks them, and the host shows a program nothing of the kernel */
+ 	if (!(flags & PMAP_CREATE_EPT)) {
+ 		/* All host pmaps share the kernel's pml4 */
+ 		pml4 = pmap64_pml4(p, 0ULL);
+@@ -1787,6 +1802,7 @@ pmap_create_options(
+ 		pml4_entry_t    *pml4u = pmap64_user_pml4(p, 0ULL);
+ 		pml4u[KERNEL_DBLMAP_PML4_INDEX] = kpml4[KERNEL_DBLMAP_PML4_INDEX];
+ 	}
++#endif /* !CONFIG_HOSTED */
+ 
+ #if MACH_ASSERT
+ 	p->pmap_stats_assert = TRUE;
+@@ -1871,6 +1887,10 @@ pmap_destroy(pmap_t     p)
+ 	 */
+ 	int inuse_ptepages = 0;
+ 
++#if CONFIG_HOSTED
++	hosted_space_close(p);
++#endif
++
+ 	zfree(pmap_anchor_zone, p->pm_pml4);
+ 	zfree(pmap_uanchor_zone, p->pm_upml4);
+ 
+@@ -2836,10 +2856,11 @@ void
+ pmap_flush_tlbs(pmap_t pmap, vm_map_offset_t startv, vm_map_offset_t endv, __unused int options,
+     __unused pmap_flush_context *pfc)
+ {
+-	if (pmap != kernel_pmap) {
+-		hosted_not_yet("the memory of a program");
++	if (pmap == kernel_pmap) {
++		hosted_views_follow(startv, endv);
++	} else {
++		hosted_space_flush(pmap, startv, endv);
+ 	}
+-	hosted_views_follow(startv, endv);
+ }
+ 
+ void

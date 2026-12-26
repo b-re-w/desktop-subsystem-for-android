@@ -30,7 +30,7 @@ use dsx_kernel::waits::{noted, Wait};
 use dsx_memory::{Peer, Pool, Room, FILE_NUMBERS};
 use dsx_syscall::channel::{Frame, Names, Socket, OWN_DESCRIPTOR};
 use dsx_syscall::pass::{Descriptors, DESCRIPTORS_LEN};
-use dsx_syscall::{Call, Channel, Reply, Request};
+use dsx_syscall::{trap, Call, Channel, Reply, Request};
 use std::collections::{BTreeMap, VecDeque};
 use std::fs::File;
 use std::io::{Error, Result, Write};
@@ -84,6 +84,10 @@ pub fn start_line(
         changes_pages,
         own_at: host_at,
         barriers,
+        pool_at: 0,
+        empties: false,
+        kernel: [0; crate::start::KERNEL],
+        rings: Vec::new(),
         platform: Vec::new(),
     }
 }
@@ -226,6 +230,8 @@ pub struct Guest {
     /// The numbers the process has files by ([`Guest::give_file`]).
     file_numbers: Mutex<FileNumbers>,
     table: Table,
+    /// Where the guest's descriptors are among the process's ([`trap::guests_from`]).
+    guests_from: u64,
     /// One descriptor at a time goes over the trap's socket, to the thread that takes it.
     passing: Mutex<()>,
     /// One descriptor at a time goes over the control's socket, with what the control is asked
@@ -281,6 +287,7 @@ impl Guest {
         let (control_socket, control_theirs) = pair()?;
         let (files_socket, files_theirs) = pair()?;
         let table = Table::new()?;
+        let guests_from = trap::guests_from()?;
         // SAFETY: plain values; the result is a new descriptor of this process's.
         let bell = checked(
             unsafe { libc::eventfd(0, libc::EFD_CLOEXEC | libc::EFD_NONBLOCK) } as libc::c_long,
@@ -409,6 +416,7 @@ impl Guest {
             files_socket,
             file_numbers: Mutex::default(),
             table,
+            guests_from,
             passing: Mutex::new(()),
             handing: Mutex::new(()),
             channels,
@@ -537,17 +545,24 @@ impl Guest {
     /// The process maps pages of the kernel's process's `file` from now on
     /// ([`dsx_memory::Change::MapFile`]), by the number this returns: one no other file of the
     /// process has now, below [`FILE_NUMBERS`], so that the process finds the file by it in a
-    /// table and keeps no map of its own.
+    /// table and keeps no map of its own. A process that maps more files at a time than it has
+    /// descriptors for ([`trap::files_most`]) is ended.
     pub fn give_file(&self, file: u32) -> Result<u32> {
         let mut numbers = locked(&self.file_numbers);
         self.tell_taken(&mut numbers)?;
         let number = match numbers.free.pop() {
             Some(number) => number,
-            None if numbers.next < FILE_NUMBERS => {
+            None if numbers.next < FILE_NUMBERS.min(trap::files_most(self.guests_from)) => {
                 numbers.next += 1;
                 numbers.next - 1
             }
-            None => return Err(Error::from_raw_os_error(libc::EMFILE)),
+            None => {
+                super::end(
+                    &self.child,
+                    "it maps more files than the host allows it descriptors for",
+                );
+                return Err(Error::from_raw_os_error(libc::EMFILE));
+            }
         };
         // Sent under the lock: the process hears of a number in the order it was given and
         // taken back.
@@ -833,7 +848,7 @@ impl crate::guests::Process for Guest {
         self.peer.write(address, bytes)
     }
 
-    fn give_file(&self, file: u32) -> Result<u32> {
+    fn give_file(&self, file: u32, _write: bool) -> Result<u32> {
         Guest::give_file(self, file)
     }
 
@@ -963,7 +978,8 @@ impl crate::guests::Process for Guest {
     }
 
     fn pass_close(&self, thread: &Channel, fd: u64) {
-        self.host(thread, libc::SYS_close, [fd, 0, 0, 0, 0, 0]);
+        let theirs = self.guests_from + fd;
+        self.host(thread, libc::SYS_close, [theirs, 0, 0, 0, 0, 0]);
     }
 
     fn pass_command(&self, fd: u64, command: u32) -> bool {

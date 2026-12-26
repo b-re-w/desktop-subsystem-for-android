@@ -26,25 +26,24 @@
 #include <linux/uaccess.h>
 #include <trace/events/sched.h>
 
+#include <asm/door.h>
 #include <asm/host.h>
 #include <asm/host_pages.h>
 #include <asm/hw_breakpoint.h>
+#include <asm/inside.h>
 #include <asm/mmu_context.h>
 #include <asm/own.h>
 #include <asm/pass.h>
 #include <asm/processor.h>
 #include <asm/program.h>
 #include <asm/refused.h>
+#include <asm/spent.h>
 #include <asm/syscall.h>
+#include <asm/touched.h>
 #include <asm/unistd.h>
 
 #include "../../../kernel/futex/futex.h"
 #include "../net/link.h"
-
-typedef long (*hosted_syscall_t)(unsigned long, unsigned long, unsigned long,
-				 unsigned long, unsigned long, unsigned long);
-extern const hosted_syscall_t hosted_syscalls[];
-extern const unsigned long hosted_syscall_count;
 
 void hosted_regs_whole(struct task_struct *task)
 {
@@ -57,6 +56,11 @@ void hosted_regs_whole(struct task_struct *task)
 	unsigned long told;
 
 	if (thread->whole || !thread->guest)
+		return;
+	/* In the compartment the processor itself has the rest, and hands it over as the call leaves. */
+	if (task == current)
+		hosted_go_outside();
+	if (thread->whole)
 		return;
 	/*
 	 * No processor runs the thread: the task is the current one, or stopped for whoever traces
@@ -139,11 +143,19 @@ static long carry_out(long number, const unsigned long *arguments)
 {
 	if (number == __NR_membarrier && hosted_host->passes)
 		return hosted_pass_barrier(arguments);
+	switch (number) {
+	case __NR_mmap:
+	case __NR_madvise:
+	case __NR_mlock:
+	case __NR_mlock2:
+	case __NR_ioctl:
+		return hosted_call_for_range(number, arguments);
+	}
 	return hosted_syscalls[number](arguments[0], arguments[1], arguments[2], arguments[3],
 				       arguments[4], arguments[5]);
 }
 
-static void guest_syscall(struct pt_regs *regs)
+void hosted_guest_syscall(struct pt_regs *regs)
 {
 	bool traced = test_thread_flag(TIF_SYSCALL_TRACE);
 	bool step = test_thread_flag(TIF_SINGLESTEP);
@@ -152,7 +164,12 @@ static void guest_syscall(struct pt_regs *regs)
 
 	current->thread.in_syscall = true;
 	hosted_syscall_enter(regs);
-	if (traced || step || hosted_syscall_needs_registers(syscall_get_nr(current, regs)))
+	/*
+	 * A call that is made in the compartment came with every general register, and those that need more
+	 * than these left it before this (begins_outside() in door_x86_64.c).
+	 */
+	if (traced || step ||
+	    (!hosted_is_inside() && hosted_syscall_needs_registers(syscall_get_nr(current, regs))))
 		hosted_regs_whole(current);
 	if (traced && ptrace_report_syscall_entry(regs))
 		return;
@@ -240,15 +257,15 @@ static void guest_signals(struct pt_regs *regs)
 	restore_saved_sigmask();
 }
 
-static void guest_memory(struct pt_regs *regs, const struct hosted_left *left)
+void hosted_guest_memory(struct pt_regs *regs, unsigned long touched, unsigned long detail)
 {
-	void __user *address = (void __user *)left->address;
+	void __user *address = (void __user *)touched;
 	struct thread_struct *thread = &current->thread;
-	unsigned int access = left->detail & ~HOSTED_ACCESS_REFUSED;
+	unsigned int access = detail & ~HOSTED_ACCESS_REFUSED;
 	int error = -EFAULT;
 
 	/* The page may be mapped already, and the fault below then has the host attach it again. */
-	if (left->detail & HOSTED_ACCESS_REFUSED) {
+	if (detail & HOSTED_ACCESS_REFUSED) {
 		struct hosted_refusal refusal = {};
 
 		while (hosted_room(SZ_64K) != HOSTED_ROOM_THERE)
@@ -256,8 +273,8 @@ static void guest_memory(struct pt_regs *regs, const struct hosted_left *left)
 				return;
 	}
 	/* Outside the addresses a process has, there is nothing the kernel could bring. */
-	if (left->address >= hosted_user_start && left->address < hosted_user_end)
-		error = hosted_user_fault(left->address, access, true);
+	if (touched >= hosted_user_start && touched < hosted_user_end)
+		error = hosted_user_fault(touched, access, true);
 	if (!error)
 		return;
 	/*
@@ -265,24 +282,24 @@ static void guest_memory(struct pt_regs *regs, const struct hosted_left *left)
 	 * that found its page is none, for the handler of a later signal and for the probes, which
 	 * tell by this whether an instruction they moved had an exception of its own.
 	 */
-	hosted_note_memory_fault(thread, left->address, access, error == -EACCES);
+	hosted_note_memory_fault(thread, touched, access, error == -EACCES);
 	switch (error) {
 	case -ENOMEM:
 		pagefault_out_of_memory();
 		return;
 	case -EACCES:
 		hosted_regs_whole(current);
-		say_unhandled(regs, SIGSEGV, left->address);
+		say_unhandled(regs, SIGSEGV, touched);
 		force_sig_fault(SIGSEGV, SEGV_ACCERR, address);
 		return;
 	case -EIO:
 		hosted_regs_whole(current);
-		say_unhandled(regs, SIGBUS, left->address);
+		say_unhandled(regs, SIGBUS, touched);
 		force_sig_fault(SIGBUS, BUS_ADRERR, address);
 		return;
 	default:
 		hosted_regs_whole(current);
-		say_unhandled(regs, SIGSEGV, left->address);
+		say_unhandled(regs, SIGSEGV, touched);
 		force_sig_fault(SIGSEGV, SEGV_MAPERR, address);
 	}
 }
@@ -455,6 +472,7 @@ static bool open_thread(struct thread_struct *thread)
 		if (thread->guest) {
 			thread->guest_mm = current->mm;
 			hosted_space_need(thread->guest_mm);
+			hosted_door_open();
 			return hosted_host_thread_pages() && take_extended(thread);
 		}
 		while (hosted_room(length) != HOSTED_ROOM_THERE) {
@@ -533,6 +551,7 @@ void hosted_guest(void)
 {
 	struct thread_struct *thread = &current->thread;
 	struct pt_regs *regs = &thread->regs;
+	struct hosted_spent_began began;
 	struct hosted_left left;
 	bool asked = false, runs_on = false;
 	unsigned long answered = 0;
@@ -573,8 +592,15 @@ void hosted_guest(void)
 			runs_on = false;
 			local_irq_disable();
 			if (!(read_thread_flags() & (_TIF_NEED_RESCHED | AWAY_ALL)) &&
-			    jiffies - answered < 2 && may_be_near())
+			    jiffies - answered < 2 && may_be_near()) {
 				how = HOSTED_RUN_NEAR;
+			} else if (!hosted_quota_enter()) {
+				not_near();
+				local_irq_enable();
+				hosted_quota_prepare();
+				runs_on = true;
+				continue;
+			}
 			goto run;
 		}
 		hosted_limits_prepare();
@@ -625,9 +651,15 @@ void hosted_guest(void)
 		 * is counted only while it is away.
 		 */
 		if (hosted_host->passes) {
-			WRITE_ONCE(thread->away, HOSTED_AWAY);
-			if (!hosted_limited() && may_be_near())
+			if (!hosted_limited() && may_be_near()) {
 				how = HOSTED_RUN_NEAR;
+			} else if (!hosted_quota_enter()) {
+				not_near();
+				local_irq_enable();
+				hosted_quota_prepare();
+				continue;
+			}
+			WRITE_ONCE(thread->away, HOSTED_AWAY);
 		}
 		answered = jiffies;
 run:
@@ -638,8 +670,25 @@ run:
 			pr_err_ratelimited("hosted: %s[%d] is given registers that are not whole\n",
 					   current->comm, task_pid_nr(current));
 		thread->in_syscall = false;
+		/* The kernel's code in the compartment may begin a call before this returns. */
+		if (hosted_host->inside) {
+			thread->whole = false;
+			thread->changed = false;
+		}
 		hosted_host->guest_run(thread->guest, (unsigned long *)regs, how, &left);
 		not_near();
+		if (left.reason == HOSTED_LEFT_INSIDE) {
+			/* The call goes on to its end here, and what it leaves to do is the loop's. */
+			bool over = hosted_went_outside(left.detail);
+
+			local_irq_enable();
+			if (!over)
+				do_group_exit(SIGKILL);
+			hosted_touched_visit();
+			if (unlikely(READ_ONCE(thread->home_left)))
+				hosted_look_home();
+			continue;
+		}
 		thread->whole = false;
 		thread->changed = false;
 		/* What waits is handled as interrupts come on again: it finds the process's code. */
@@ -649,6 +698,8 @@ run:
 		thread->broken_off = false;
 		if (runs_on)
 			continue;
+		if (left.reason != HOSTED_LEFT_INTERRUPT && left.reason != HOSTED_LEFT_AWAY)
+			hosted_touched_visit();
 		/* It did not go away after all. */
 		if (left.reason != HOSTED_LEFT_AWAY && thread->away)
 			hosted_limits_back();
@@ -665,14 +716,22 @@ run:
 			hosted_no_syscall(regs);
 		switch (left.reason) {
 		case HOSTED_LEFT_SYSCALL:
-			guest_syscall(regs);
+			hosted_spent_begins(&began, syscall_get_nr(current, regs));
+			hosted_inputs_begin(regs);
+			hosted_guest_syscall(regs);
+			thread->inputs = false;
+			hosted_spent_ends(&began);
 			break;
 		case HOSTED_LEFT_MEMORY:
-			guest_memory(regs, &left);
+			hosted_spent_begins(&began, HOSTED_SPENT_MEMORY);
+			hosted_guest_memory(regs, left.address, left.detail);
+			hosted_spent_ends(&began);
 			break;
 		case HOSTED_LEFT_FAULT:
+			hosted_spent_begins(&began, HOSTED_SPENT_REST);
 			hosted_regs_whole(current);
 			hosted_guest_fault(regs, &left);
+			hosted_spent_ends(&began);
 			break;
 		case HOSTED_LEFT_INTERRUPT:
 			break;

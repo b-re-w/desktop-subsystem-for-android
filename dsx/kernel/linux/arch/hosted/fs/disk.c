@@ -19,20 +19,33 @@
  *
  * A disk the guest may write is named with hosted_disk_writable= in the same way. It has no DAX:
  * what is written goes to the host's file, and has reached the host's disk when a flush returns.
- * What hosted_disk_grows=<name> names of these grows while it is used, with its last part, when the
+ * What hosted_disk_grows=<name> names of these, once for each, grows while it is used, with its last part, when the
  * host's volume is larger than it is (hosted_disk_grow()).
  * Its file has holes, and the host's volume may have no room for them when they are written, so the
  * file systems on such a disk are kept whole on a volume that is full (room.c).
  * What the guest says it has no use for any more (a discard) is zeros then, and takes no room on
  * the host's disk, also when it says so of a few blocks at a time (room_rest()). Its file is read and
  * written past the host's cache, in whole pages, so what the kernel's cache has of it is in memory
- * once.
+ * once. The host then has each write wait for its disk, however small, so small writes that a file
+ * system submits together and that are beside each other go to the host as one (disk_gather()).
  *
  * When the host has a key for such a disk (disk_key), every page of it is encrypted on the
  * host's disk (AES-256-XTS, the page's number the tweak, with a key made for the disk from the
  * host's), so nothing a file system keeps there, names and sizes included, is plain text on the
  * host. A page that is all zeros on the host's disk was never written, or was discarded, and
  * reads as zeros.
+ *
+ * With hosted_disk_later on the command line disks also come and go while the kernel runs, as a
+ * guest needs that starts and ends whole systems. The device "hosted" has two files then:
+ *
+ *   echo "read <name>=<folder>/<path>" > /sys/devices/platform/hosted/add
+ *   echo "<name>" > /sys/devices/platform/hosted/remove
+ *
+ * where "write" adds a disk the guest may write and "grow" one that grows as well. A disk that is
+ * removed is gone as if it had never been there: the host shows nothing of its file any more and
+ * has it closed when the write returns, so the host may move or delete it. One that somebody still
+ * uses is not removed (-EBUSY). Only a program with CAP_SYS_ADMIN outside every PID namespace may
+ * write there: the root of a system in the guest has its own files and no disk of another's.
  */
 
 #define pr_fmt(fmt) "hosted_disk: " fmt
@@ -43,15 +56,22 @@
 #include <crypto/sha2.h>
 #include <linux/bio.h>
 #include <linux/blkdev.h>
+#include <linux/capability.h>
 #include <linux/dax.h>
 #include <linux/err.h>
+#include <linux/file.h>
 #include <linux/init.h>
 #include <linux/iomap.h>
+#include <linux/list.h>
+#include <linux/mutex.h>
+#include <linux/pid_namespace.h>
 #include <linux/platform_device.h>
 #include <linux/sizes.h>
 #include <linux/slab.h>
+#include <linux/sort.h>
 #include <linux/string.h>
 #include <linux/unaligned.h>
+#include <linux/workqueue.h>
 
 #include <asm/host.h>
 
@@ -76,7 +96,18 @@ struct disk {
 	struct room *room;
 	/* The block device's name, for what the kernel's log says of it. */
 	char name[DISK_NAME_LEN];
+	/* The block device, and what gives a file system the host's own pages of it, or NULL. */
+	struct gendisk *gendisk;
+	struct dax_device *dax;
+	/* The disk is being removed: nobody opens it any more. Changed with its open_mutex held. */
+	bool leaving;
+	/* Its place among all disks. */
+	struct list_head among;
 };
+
+/* All disks, and who adds or removes one holds the lock. */
+static LIST_HEAD(disks);
+static DEFINE_MUTEX(disks_lock);
 
 /* The most bytes one call moves through pages of its own. */
 #define BOUNCE_ORDER	4
@@ -343,7 +374,7 @@ static int disk_transfer(struct disk *disk, struct bio *bio, bool write)
  * The keys of the disk `name`, made for it from the one the host has: one for the data and one
  * for the tweaks. NULL when the host has none for it.
  */
-static struct crypto_aes_ctx * __init disk_cipher(const char *name)
+static struct crypto_aes_ctx *disk_cipher(const char *name)
 {
 	u8 secret[HOSTED_DISK_KEY], key[SHA512_DIGEST_SIZE];
 	struct crypto_aes_ctx *cipher;
@@ -373,21 +404,77 @@ static struct crypto_aes_ctx * __init disk_cipher(const char *name)
 	return cipher;
 }
 
-/* Does what `bio` asks of the disk's file. Returns an error or 0. */
-static int disk_change(struct disk *disk, struct bio *bio)
+/* Whether the host's file has only holes in the `length` bytes from byte `at`: they are zeros without room. */
+static bool disk_holes(struct disk *disk, u64 at, u64 length)
 {
-	u64 at = bio->bi_iter.bi_sector << SECTOR_SHIFT;
+	unsigned long past = 0;
+	long hole = hosted_host->file_hole(disk->open, at, length, &past);
+
+	return hole >= 0 && hole == at && past >= at + length;
+}
+
+/*
+ * Writes zeros over the `length` bytes from byte `at`, whole pages in one piece of the host's or in two.
+ * What is a hole stays one.
+ */
+static int disk_zeros(struct disk *disk, u64 at, u64 length)
+{
+	unsigned int order = get_order(min_t(u64, length, PAGE_SIZE << BOUNCE_ORDER));
+	u64 end = at + length;
+	struct page *pages;
+	int error = 0;
+
+	pages = alloc_pages(GFP_NOIO | __GFP_NORETRY | __GFP_NOWARN | __GFP_ZERO, order);
+	if (!pages) {
+		order = 0;
+		pages = ZERO_PAGE(0);
+	}
+	while (!error && at < end) {
+		u64 next = min(end, round_down(at, (u64)SZ_64K) + SZ_64K);
+
+		if (disk_holes(disk, at, next - at)) {
+			at = next;
+			continue;
+		}
+		for (; !error && at < next; at += min_t(u64, next - at, PAGE_SIZE << order)) {
+			unsigned long some = min_t(u64, next - at, PAGE_SIZE << order);
+			long put = hosted_host->file_write(disk->open, at, page_address(pages), some);
+
+			if (put != some)
+				error = put < 0 ? put : -EIO;
+		}
+	}
+	if (pages != ZERO_PAGE(0))
+		__free_pages(pages, order);
+	return error;
+}
+
+/*
+ * Has the `length` bytes from byte `at` be zeros, and the host have back what room it gives back for that.
+ * With `rests` it is told whether the ends of them are left for room_rest().
+ *
+ * Most of what ext4 lets go of on /data's disk is where a file had its bytes, and those were never here but
+ * in a file of the host's own (data.c). There is nothing to clear there, and the host says so at once. A
+ * part of a piece that the host gives back only as a whole gets zeros as any write does: clearing it
+ * gives nothing back, and takes the host several times as long.
+ */
+static int disk_let_go(struct disk *disk, u64 at, u64 length, bool *rests)
+{
+	bool zeros;
 	long as_one;
 
-	if (bio_op(bio) == REQ_OP_WRITE)
-		return disk_transfer(disk, bio, true);
-	if (!bio->bi_iter.bi_size)
-		return 0;
-	as_one = hosted_host->file_clear(disk->open, at, bio->bi_iter.bi_size);
-	if (as_one < 0 || !disk->room)
-		return min(as_one, 0L);
-	room_cleared(disk->room, as_one);
-	return room_clear(disk->room, at, bio->bi_iter.bi_size);
+	*rests = !disk_holes(disk, at, length);
+	/* When they cannot be written, as on a full volume, clearing them is still right. */
+	zeros = !*rests || (disk->room && !room_has_piece(disk->room, at, length) &&
+			    !disk_zeros(disk, at, length));
+	if (!zeros) {
+		as_one = hosted_host->file_clear(disk->open, at, length);
+		if (as_one < 0)
+			return as_one;
+		if (disk->room)
+			room_cleared(disk->room, as_one);
+	}
+	return disk->room ? room_clear(disk->room, at, length) : 0;
 }
 
 /*
@@ -397,17 +484,23 @@ static int disk_change(struct disk *disk, struct bio *bio)
 static int disk_change_kept(struct disk *disk, struct bio *bio)
 {
 	u64 at = bio->bi_iter.bi_sector << SECTOR_SHIFT, length = bio->bi_iter.bi_size;
+	bool rests = false;
 	int error;
 
-	room_use_begin(disk->room);
-	error = disk_change(disk, bio);
-	room_use_end(disk->room);
 	if (bio_op(bio) != REQ_OP_WRITE) {
+		if (!length)
+			return 0;
+		room_use_begin(disk->room);
+		error = disk_let_go(disk, at, length, &rests);
+		room_use_end(disk->room);
 		room_gone(disk->room, at, length);
-		if (!error && length)
+		if (!error && rests)
 			room_rest(disk->room, bio->bi_bdev, at, length);
 		return error;
 	}
+	room_use_begin(disk->room);
+	error = disk_transfer(disk, bio, true);
+	room_use_end(disk->room);
 	if (error != -ENOSPC)
 		return error;
 	error = room_have(disk->room, at, length, get_capacity(bio->bi_bdev->bd_disk) << SECTOR_SHIFT,
@@ -415,9 +508,23 @@ static int disk_change_kept(struct disk *disk, struct bio *bio)
 	if (error)
 		return error;
 	room_use_begin(disk->room);
-	error = disk_change(disk, bio);
+	error = disk_transfer(disk, bio, true);
 	room_use_end(disk->room);
 	return error;
+}
+
+/* Does what `bio` asks of the disk's file. Returns an error or 0. */
+static int disk_change(struct disk *disk, struct bio *bio)
+{
+	bool rests;
+
+	if (disk->room)
+		return disk_change_kept(disk, bio);
+	if (bio_op(bio) == REQ_OP_WRITE)
+		return disk_transfer(disk, bio, true);
+	if (!bio->bi_iter.bi_size)
+		return 0;
+	return disk_let_go(disk, bio->bi_iter.bi_sector << SECTOR_SHIFT, bio->bi_iter.bi_size, &rests);
 }
 
 /* Reads what `bio` asks for. */
@@ -441,10 +548,146 @@ static int disk_sync(struct disk *disk)
 	return error || !disk->room ? error : room_sync(disk->room);
 }
 
+/* Small writes that whoever submitted them has more of, or will wait for (struct blk_plug). */
+#define GATHERED 128
+struct gathered {
+	struct blk_plug_cb plug;
+	struct work_struct work;
+	unsigned int count;
+	struct bio *bios[GATHERED];
+};
+
+/*
+ * Writes `count` bios, each of which begins where the one before it ends, with as few calls as there are
+ * bounces in them. Returns an error, with some of them written, or 0.
+ */
+static int disk_write_together(struct disk *disk, struct bio **bios, unsigned int count)
+{
+	unsigned long at = bios[0]->bi_iter.bi_sector << SECTOR_SHIFT;
+	unsigned long filled = 0;
+	struct page *pages;
+	unsigned int i;
+	char *bounce;
+	int error = 0;
+
+	pages = alloc_pages(GFP_NOIO | __GFP_NORETRY | __GFP_NOWARN, BOUNCE_ORDER);
+	if (!pages)
+		return -ENOMEM;
+	bounce = page_address(pages);
+	if (disk->room)
+		room_use_begin(disk->room);
+	for (i = 0; !error && i < count; i++) {
+		struct bvec_iter iter = bios[i]->bi_iter;
+
+		while (!error && iter.bi_size) {
+			struct bio_vec part = bio_iter_iovec(bios[i], iter);
+			unsigned int some = min_t(unsigned long, part.bv_len, BOUNCE_SIZE - filled);
+
+			memcpy(bounce + filled, bvec_virt(&part), some);
+			bio_advance_iter_single(bios[i], &iter, some);
+			filled += some;
+			if (filled < BOUNCE_SIZE && (iter.bi_size || i + 1 < count))
+				continue;
+			if (disk->cipher)
+				error = disk_crypt(disk, bounce, at, filled, true);
+			if (!error)
+				error = disk_move(disk, bounce, at, filled, true);
+			at += filled;
+			filled = 0;
+		}
+	}
+	if (disk->room)
+		room_use_end(disk->room);
+	__free_pages(pages, BOUNCE_ORDER);
+	return error;
+}
+
+static int disk_is_before(const void *one, const void *other)
+{
+	sector_t first = (*(struct bio *const *)one)->bi_iter.bi_sector;
+	sector_t second = (*(struct bio *const *)other)->bi_iter.bi_sector;
+
+	return first < second ? -1 : first > second;
+}
+
+/* Writes what was gathered, and says so of each. */
+static void disk_write_gathered(struct gathered *all)
+{
+	struct disk *disk = all->plug.data;
+	unsigned int from, to, i;
+
+	sort(all->bios, all->count, sizeof(all->bios[0]), disk_is_before, NULL);
+	for (from = 0; from < all->count; from = to) {
+		bool together;
+
+		for (to = from + 1; to < all->count; to++)
+			if (bio_end_sector(all->bios[to - 1]) != all->bios[to]->bi_iter.bi_sector)
+				break;
+		together = to - from > 1 && !disk_write_together(disk, all->bios + from, to - from);
+		/*
+		 * When that failed each has its own answer, and its own way to room on a full volume.
+		 * The disk may be gone as soon as the last of all is done.
+		 */
+		for (i = from; i < to; i++) {
+			int error = together ? 0 : disk_change(disk, all->bios[i]);
+
+			all->bios[i]->bi_status = errno_to_blk_status(error);
+			bio_endio(all->bios[i]);
+		}
+	}
+	kfree(all);
+}
+
+static void disk_write_later(struct work_struct *work)
+{
+	disk_write_gathered(container_of(work, struct gathered, work));
+}
+
+/* Whoever submitted them has no more, or is about to sleep and may not do so here. */
+static void disk_unplug(struct blk_plug_cb *plug, bool from_schedule)
+{
+	struct gathered *all = container_of(plug, struct gathered, plug);
+
+	if (!from_schedule) {
+		disk_write_gathered(all);
+		return;
+	}
+	INIT_WORK(&all->work, disk_write_later);
+	kblockd_schedule_work(&all->work);
+}
+
+/*
+ * Keeps `bio` until its submitter has submitted all it has, when it says that there is more (blk_start_plug())
+ * and the write is small. A journal's transaction is many blocks, one after the other, each submitted
+ * alone. A flush is of what was done before it, and none of these are.
+ */
+static bool disk_gather(struct disk *disk, struct bio *bio)
+{
+	struct blk_plug_cb *plug;
+	struct gathered *all;
+
+	if ((bio->bi_opf & (REQ_PREFLUSH | REQ_FUA)) || !bio->bi_iter.bi_size ||
+	    bio->bi_iter.bi_size >= BOUNCE_SIZE)
+		return false;
+	plug = blk_check_plugged(disk_unplug, disk, sizeof(*all));
+	if (!plug)
+		return false;
+	all = container_of(plug, struct gathered, plug);
+	all->bios[all->count++] = bio;
+	if (all->count == GATHERED) {
+		list_del(&plug->list);
+		disk_write_gathered(all);
+	}
+	return true;
+}
+
 static void disk_submit(struct bio *bio)
 {
 	struct disk *disk = bio->bi_bdev->bd_disk->private_data;
 	int error = 0;
+
+	if (bio_op(bio) == REQ_OP_WRITE && disk_gather(disk, bio))
+		return;
 
 	switch (bio_op(bio)) {
 	case REQ_OP_READ:
@@ -457,7 +700,7 @@ static void disk_submit(struct bio *bio)
 		if (bio->bi_opf & REQ_PREFLUSH)
 			error = disk_sync(disk);
 		if (!error)
-			error = disk->room ? disk_change_kept(disk, bio) : disk_change(disk, bio);
+			error = disk_change(disk, bio);
 		if (!error && (bio->bi_opf & REQ_FUA))
 			error = disk_sync(disk);
 		break;
@@ -469,7 +712,15 @@ static void disk_submit(struct bio *bio)
 	bio_endio(bio);
 }
 
+static int disk_open(struct gendisk *gendisk, blk_mode_t mode)
+{
+	struct disk *disk = gendisk->private_data;
+
+	return disk->leaving ? -ENXIO : 0;
+}
+
 static const struct block_device_operations disk_operations = {
+	.open		= disk_open,
 	.submit_bio	= disk_submit,
 };
 
@@ -526,8 +777,8 @@ unlock:
 }
 
 /* Opens the file that `path` names: a folder, a '/' and the file's path in it. */
-static int __init file_find(const char *path, unsigned long how, struct hosted_about *about,
-			    unsigned long *open)
+static int file_find(const char *path, unsigned long how, struct hosted_about *about,
+		     unsigned long *open)
 {
 	const char *inside = strchr(path, '/');
 	long answer;
@@ -547,8 +798,30 @@ static int __init file_find(const char *path, unsigned long how, struct hosted_a
 	return 0;
 }
 
-static int __init disk_add(struct device *parent, const char *name, const char *path,
-			   bool writable, bool grows)
+/* Lets go of the host's file of a disk that no block device is of any more. */
+static void disk_end(struct disk *disk)
+{
+	pieces_end(&disk->pieces);
+	room_end(disk->room);
+	kfree_sensitive(disk->cipher);
+	hosted_host->file_close(disk->open);
+	kfree(disk);
+}
+
+/* With disks_lock held. */
+static struct disk *disk_named(const char *name)
+{
+	struct disk *disk;
+
+	list_for_each_entry(disk, &disks, among)
+		if (!strcmp(disk->name, name))
+			return disk;
+	return NULL;
+}
+
+/* With disks_lock held. */
+static int disk_add(struct device *parent, const char *name, const char *path, bool writable,
+		    bool grows)
 {
 	struct queue_limits limits = {
 		.physical_block_size	= PAGE_SIZE,
@@ -560,6 +833,10 @@ static int __init disk_add(struct device *parent, const char *name, const char *
 	struct disk *disk;
 	int error;
 
+	if (!*name || strlen(name) >= DISK_NAME_LEN || strchr(name, '/'))
+		return -EINVAL;
+	if (disk_named(name))
+		return -EEXIST;
 	disk = kzalloc(sizeof(*disk), GFP_KERNEL);
 	if (!disk)
 		return -ENOMEM;
@@ -567,15 +844,17 @@ static int __init disk_add(struct device *parent, const char *name, const char *
 	error = file_find(path,
 			  writable ? HOSTED_READ | HOSTED_WRITE | HOSTED_DIRECT : HOSTED_READ, &about,
 			  &disk->open);
-	if (error)
-		goto free;
+	if (error) {
+		kfree(disk);
+		return error;
+	}
 	pieces_start(&disk->pieces, disk->open, about.size >> PAGE_SHIFT, disk->name);
 	if (writable) {
 		disk->cipher = disk_cipher(name);
 		if (IS_ERR(disk->cipher)) {
 			error = PTR_ERR(disk->cipher);
 			disk->cipher = NULL;
-			goto close;
+			goto end;
 		}
 		/* The host's file is moved in whole pages, past its cache. */
 		limits.logical_block_size = PAGE_SIZE;
@@ -590,14 +869,14 @@ static int __init disk_add(struct device *parent, const char *name, const char *
 			if (IS_ERR(disk->room)) {
 				error = PTR_ERR(disk->room);
 				disk->room = NULL;
-				goto close;
+				goto end;
 			}
 		}
 	} else if (places_exist()) {
 		dax = alloc_dax(disk, &disk_dax_operations);
 		if (IS_ERR(dax)) {
 			error = PTR_ERR(dax);
-			goto close;
+			goto end;
 		}
 		limits.features |= BLK_FEAT_DAX;
 	}
@@ -617,9 +896,13 @@ static int __init disk_add(struct device *parent, const char *name, const char *
 		if (error)
 			goto put;
 	}
+	disk->gendisk = gendisk;
+	disk->dax = dax;
 	error = device_add_disk(parent, gendisk, NULL);
-	if (!error)
+	if (!error) {
+		list_add_tail(&disk->among, &disks);
 		return 0;
+	}
 	if (dax)
 		dax_remove_host(gendisk);
 put:
@@ -629,13 +912,37 @@ undax:
 		kill_dax(dax);
 		put_dax(dax);
 	}
-close:
-	room_end(disk->room);
-	kfree_sensitive(disk->cipher);
-	hosted_host->file_close(disk->open);
-free:
-	kfree(disk);
+end:
+	disk_end(disk);
 	return error;
+}
+
+/* Removes the disk `name` when nobody uses it. With disks_lock held. */
+static int disk_remove(const char *name)
+{
+	struct disk *disk = disk_named(name);
+	struct gendisk *gendisk;
+
+	if (!disk)
+		return -ENOENT;
+	gendisk = disk->gendisk;
+	/* A part of it that is open, or a disk that is laid on it, is counted here as well. */
+	mutex_lock(&gendisk->open_mutex);
+	disk->leaving = !disk_openers(gendisk);
+	mutex_unlock(&gendisk->open_mutex);
+	if (!disk->leaving)
+		return -EBUSY;
+	list_del(&disk->among);
+	/* What was written went to the host's file as the last who had it open closed it. */
+	del_gendisk(gendisk);
+	if (disk->dax) {
+		dax_remove_host(gendisk);
+		kill_dax(disk->dax);
+		put_dax(disk->dax);
+	}
+	disk_end(disk);
+	put_disk(gendisk);
+	return 0;
 }
 
 /* What the command line asks for. It is kept as long as the kernel runs. */
@@ -670,38 +977,131 @@ static int __init writable_ask(char *text)
 }
 __setup("hosted_disk_writable=", writable_ask);
 
-/* The writable disk that grows with the host's volume, and whose room there is looked after. */
-static char *grows __initdata;
+/* The writable disks that grow with the host's volume, and whose room there is looked after. */
+static char *growing[MOST_DISKS] __initdata;
+static unsigned int growing_count __initdata;
 
 static int __init grows_ask(char *text)
 {
-	grows = text;
+	if (growing_count == MOST_DISKS)
+		pr_err("%s: there are %u disks that grow already\n", text, MOST_DISKS);
+	else
+		growing[growing_count++] = text;
 	return 1;
 }
 __setup("hosted_disk_grows=", grows_ask);
+
+static bool __init disk_grows(const char *name)
+{
+	unsigned int number;
+
+	for (number = 0; number < growing_count; number++)
+		if (!strcmp(name, growing[number]))
+			return true;
+	return false;
+}
+
+/* Whether disks may come and go while the kernel runs. */
+static bool later __initdata;
+
+static int __init later_ask(char *text)
+{
+	later = true;
+	return 1;
+}
+__setup("hosted_disk_later", later_ask);
+
+/*
+ * What a system in the guest calls its root has the capability too, and that system's files may be
+ * on a disk of its own: it is in a PID namespace, and this is not for it.
+ */
+static bool may_change_disks(void)
+{
+	return capable(CAP_SYS_ADMIN) && task_active_pid_ns(current) == &init_pid_ns;
+}
+
+static ssize_t add_store(struct device *device, struct device_attribute *attribute,
+			 const char *text, size_t length)
+{
+	char *own, *path, *kind, *name;
+	int error = -EINVAL;
+	bool grows;
+
+	if (!may_change_disks())
+		return -EPERM;
+	own = kstrndup(text, length, GFP_KERNEL);
+	if (!own)
+		return -ENOMEM;
+	path = own;
+	/* A path may have a space at its end: only the line's end is taken away. */
+	strreplace(path, '\n', 0);
+	kind = strsep(&path, " ");
+	name = strsep(&path, "=");
+	grows = !strcmp(kind, "grow");
+	if (path && (grows || !strcmp(kind, "write") || !strcmp(kind, "read"))) {
+		mutex_lock(&disks_lock);
+		error = disk_add(device, name, path, strcmp(kind, "read"), grows);
+		mutex_unlock(&disks_lock);
+	}
+	kfree(own);
+	return error ?: length;
+}
+static DEVICE_ATTR_WO(add);
+
+static ssize_t remove_store(struct device *device, struct device_attribute *attribute,
+			    const char *text, size_t length)
+{
+	char name[DISK_NAME_LEN + 1];
+	int error;
+
+	if (!may_change_disks())
+		return -EPERM;
+	if (strscpy(name, text) < 0)
+		return -EINVAL;
+	strreplace(name, '\n', 0);
+	/*
+	 * A program that has ended has closed its files, and the kernel's own work may not have
+	 * done its part yet: a file that one of its threads let go of last.
+	 */
+	flush_delayed_fput();
+	mutex_lock(&disks_lock);
+	error = disk_remove(name);
+	mutex_unlock(&disks_lock);
+	return error ?: length;
+}
+static DEVICE_ATTR_WO(remove);
+
+static struct attribute *later_attrs[] = {
+	&dev_attr_add.attr,
+	&dev_attr_remove.attr,
+	NULL,
+};
+ATTRIBUTE_GROUPS(later);
 
 static int __init disks_init(void)
 {
 	struct platform_device *parent;
 	unsigned int number;
 
-	if (!asked_count)
+	if (!asked_count && !later)
 		return 0;
 	/* The device all of them are under: a guest can tell the host's disks by it. */
 	parent = platform_device_register_simple("hosted", PLATFORM_DEVID_NONE, NULL, 0);
 	if (IS_ERR(parent))
 		return PTR_ERR(parent);
+	mutex_lock(&disks_lock);
 	for (number = 0; number < asked_count; number++) {
 		char *path = asked[number].text;
 		char *name = strsep(&path, "=");
 		int error = -EINVAL;
 
-		if (path && *name && strlen(name) < DISK_NAME_LEN && !strchr(name, '/'))
+		if (path)
 			error = disk_add(&parent->dev, name, path, asked[number].writable,
-					 asked[number].writable && grows && !strcmp(name, grows));
+					 asked[number].writable && disk_grows(name));
 		if (error)
 			pr_err("%s: no disk of %s: %d\n", name, path ?: "nothing", error);
 	}
-	return 0;
+	mutex_unlock(&disks_lock);
+	return later ? device_add_groups(&parent->dev, later_groups) : 0;
 }
 device_initcall(disks_init);

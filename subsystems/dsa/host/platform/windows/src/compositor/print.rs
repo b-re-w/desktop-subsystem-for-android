@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use dsa_host_core::print_follower::{
-    follow_print_jobs, PrintConnect, PrintFollowing, PrintLog, PrintRegions, PrintRun,
+    follow_print_jobs, PrintConnect, PrintFollowing, PrintLog, PrintRun,
 };
 use dsa_host_core::print_link::PrintLinks;
 use dsa_transport::{Connector, Stop};
@@ -56,7 +56,7 @@ pub fn serve(
         &run,
         &stop,
         &log,
-        PrintRegions::none().with_links(links),
+        &links,
     );
 }
 
@@ -73,7 +73,7 @@ fn serve_links(
     use crate::guest_address::{pass_on, GuestAddress};
     use crate::guest_listener::GuestBoundListener;
     use crate::pipe::PipeStream;
-    use dsa_host_core::vsock_ports::device;
+    use dsa_host_core::device_names as device;
     use dsa_transport::accept_wait::accept_until_stopped;
     use dsa_transport::stream::StreamSocket;
     use dsa_transport::TransportError;

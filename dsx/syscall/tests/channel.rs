@@ -594,6 +594,10 @@ fn nfr4_a_thread_counts_where_the_time_of_its_requests_went() {
         execute: false,
     };
     assert_eq!(channel.request(touch), Some(Reply::Resume));
+    // A call that began in the compartment, and left it.
+    channel.leaves_in(202);
+    assert_eq!(channel.request(Request::Outside), Some(Reply::Resume));
+    assert_eq!(channel.request(Request::Outside), Some(Reply::Resume));
     channel.did(Work::Ran, 5);
     channel.close();
     kernel.join().unwrap();
@@ -606,6 +610,12 @@ fn nfr4_a_thread_counts_where_the_time_of_its_requests_went() {
     assert!(sum(calls(Sum::TakerWoken)) >= 1);
     assert_eq!(sum(calls(Sum::Waits)), 1);
     assert!(sum(calls(Sum::Waited)) >= 29_000_000);
+    // Each answer is in one place by its length, and 30 ms are past the last bound but one.
+    assert_eq!(
+        counts.lengths.map(|kind| kind.iter().sum::<u64>()),
+        [2, 1, 2]
+    );
+    assert_eq!(counts.lengths[0][15], 1);
     assert!(sum(calls(Sum::ThreadWoken)) >= 1);
     // The one that waited was not answered soon, and nothing was asked soon after its answer
     // without being counted among those whose taker slept.
@@ -614,11 +624,12 @@ fn nfr4_a_thread_counts_where_the_time_of_its_requests_went() {
     assert_eq!(counts.work(Work::Ran), 5);
     assert_eq!(counts.guest_thread, 4321);
     assert_eq!(counts.numbers[&gettid].0, 1);
+    assert_eq!(counts.numbers[&202].0, 1);
     // What waited is no work, neither in a call's sum nor in the thread's.
     assert!(counts.numbers[&1].1 < 25_000_000);
     assert!(counts.busy() < 25_000_000);
-    assert_eq!(counts.asked_on.iter().sum::<u64>(), 3);
-    assert_eq!(counts.taken_on.iter().sum::<u64>(), 3);
+    assert_eq!(counts.asked_on.iter().sum::<u64>(), 5);
+    assert_eq!(counts.taken_on.iter().sum::<u64>(), 5);
     assert_eq!(counts.since(&counts).busy(), 0);
 }
 

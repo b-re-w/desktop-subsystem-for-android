@@ -124,7 +124,7 @@ extern "C" fn taken(_signal: c_int, _info: *mut libc::siginfo_t, context: *mut c
 
 /// The registers of the thread the signal stopped, in the order of the kernel's `struct pt_regs`.
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-fn frame(context: &libc::ucontext_t) -> Frame {
+pub(crate) fn frame(context: &libc::ucontext_t) -> Frame {
     let registers = &context.uc_mcontext.gregs;
     let at = |register: c_int| registers[register as usize] as u64;
     [
@@ -153,7 +153,7 @@ fn frame(context: &libc::ucontext_t) -> Frame {
 }
 
 #[cfg(target_os = "macos")]
-fn frame(context: &libc::ucontext_t) -> Frame {
+pub(crate) fn frame(context: &libc::ucontext_t) -> Frame {
     // SAFETY: the system's context of a signal points at its registers.
     let registers = unsafe { &(*context.uc_mcontext).__ss };
     let mut frame = [0; super::FRAME];
@@ -167,7 +167,7 @@ fn frame(context: &libc::ucontext_t) -> Frame {
 }
 
 #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
-fn frame(context: &libc::ucontext_t) -> Frame {
+pub(crate) fn frame(context: &libc::ucontext_t) -> Frame {
     let registers = &context.uc_mcontext;
     let mut frame = [0; super::FRAME];
     frame[..31].copy_from_slice(&registers.regs);

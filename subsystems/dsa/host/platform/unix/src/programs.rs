@@ -1,4 +1,4 @@
-//! Finding the programs the service starts: DSA's own, and the system's such as `curl`.
+//! Finding the programs the service starts: DSA's own, and the system's.
 
 use std::path::{Path, PathBuf};
 
@@ -19,9 +19,8 @@ pub fn find_program(program: &str) -> Option<PathBuf> {
 }
 
 /// The folders `find_program` looks in, in order. DSA's package folder comes before the `PATH`
-/// and the system's folders: the passt of a distribution's own packages has no vhost-user on
-/// older releases, and a service that does not run from the package folder would otherwise
-/// start that passt instead of DSA's own.
+/// and the system's folders, so a service that does not run from the package folder still starts
+/// DSA's own programs and never another one of the same name.
 pub fn program_folders(beside: Option<PathBuf>, path: Vec<PathBuf>) -> Vec<PathBuf> {
     beside
         .into_iter()
@@ -59,7 +58,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn fr28_dsas_own_passt_comes_before_a_distributions() {
+    fn fr28_dsas_own_programs_come_before_a_distributions() {
         let folders = program_folders(
             Some(PathBuf::from("/work/target/debug")),
             vec![PathBuf::from("/usr/local/bin"), PathBuf::from("/usr/bin")],

@@ -7,8 +7,22 @@
 #include <linux/sched/signal.h>
 #include <linux/uaccess.h>
 
+#include <asm/door.h>
 #include <asm/host.h>
+#include <asm/inside.h>
+#include <asm/spent.h>
 #include <asm/tlbflush.h>
+
+/*
+ * Whether a touch ends with a new page of the program's own, which the kernel's code brings in the
+ * program's compartment. Pages of files, those that others have too and those that are elsewhere are
+ * brought or copied by the host's part of the kernel's process.
+ */
+static bool brings_new_page(struct vm_area_struct *vma, unsigned long address, unsigned int access)
+{
+	return (access & HOSTED_ACCESS_WRITE) && vma_is_anonymous(vma) &&
+	       hosted_page_none(vma->vm_mm, address);
+}
 
 int hosted_user_fault(unsigned long address, unsigned int access, bool own)
 {
@@ -20,6 +34,8 @@ int hosted_user_fault(unsigned long address, unsigned int access, bool own)
 	bool unused, attached, told;
 	vm_fault_t fault;
 	int error = -EFAULT, again;
+	vm_fault_t major = 0;
+	pte_t before;
 
 	if (!mm || faulthandler_disabled())
 		return -EFAULT;
@@ -50,28 +66,48 @@ int hosted_user_fault(unsigned long address, unsigned int access, bool own)
 		error = -EACCES;
 		if (!(vma->vm_flags & needs))
 			break;
+		/* To leave now has nobody wait for what the fault holds, and no part of it is done twice. */
+		if (own && hosted_is_inside() && !brings_new_page(vma, address, access)) {
+			mmap_read_unlock(mm);
+			hosted_go_outside();
+			error = -EFAULT;
+			continue;
+		}
 		unused = hosted_page_unused(mm, address);
 		attached = hosted_page_attached(mm, address, access);
+		before = hosted_page_entry(mm, address);
 		current->thread.leaves_large = own && vma_is_anonymous(vma) &&
 					      hosted_host->page_owners;
 		current->thread.touched = address & PAGE_MASK;
 		current->thread.touched_told = false;
 		/* A fault that reads a page of a file has the kernel map those around it as well. */
-		if (!(access & HOSTED_ACCESS_WRITE) && vma->vm_ops && vma->vm_ops->map_pages)
-			current->thread.mapped = &mapped;
+		mapped.around = !(access & HOSTED_ACCESS_WRITE) && vma->vm_ops &&
+				vma->vm_ops->map_pages;
+		current->thread.mapped = &mapped;
 		fault = handle_mm_fault(vma, address, flags, NULL);
 		current->thread.mapped = NULL;
 		/*
-		 * Without the lock nobody is told. A page that the host does not know of comes here as
-		 * the process touches it, which it does with the page of this fault next.
+		 * The host is told once the lock of the table is free, so that no other thread waits for the
+		 * host's call to touch a page near this one. What a fault entered that is tried again is told
+		 * of with the rest, and one that is over without the lock of the address space takes it.
 		 */
-		if (!(fault & (VM_FAULT_COMPLETED | VM_FAULT_RETRY)))
+		if (fault & VM_FAULT_COMPLETED && mapped.start < mapped.end) {
+			mmap_read_lock(mm);
 			hosted_space_mapped(mm, &mapped);
+			mmap_read_unlock(mm);
+		} else if (!(fault & (VM_FAULT_COMPLETED | VM_FAULT_RETRY))) {
+			hosted_space_mapped(mm, &mapped);
+		}
 		current->thread.touched = 0;
 		told = current->thread.touched_told;
 		current->thread.leaves_large = false;
-		if (fault & VM_FAULT_COMPLETED)
+		/* What had to be read may be there as the page is asked for once more. */
+		major |= fault & VM_FAULT_MAJOR;
+		if (fault & VM_FAULT_COMPLETED) {
+			if (own)
+				hosted_spent_touched(before, before, false, false, fault);
 			return 0;
+		}
 		if (fault & VM_FAULT_RETRY) {
 			/* The lock is gone; the page is asked for once more. */
 			if (fatal_signal_pending(current))
@@ -91,6 +127,10 @@ int hosted_user_fault(unsigned long address, unsigned int access, bool own)
 				error = -EIO;
 			break;
 		}
+		if (own)
+			hosted_spent_touched(before, hosted_page_entry(mm, address),
+					     vma_is_anonymous(vma), access & HOSTED_ACCESS_WRITE,
+					     fault | major);
 		/*
 		 * The kernel does nothing more for a page its tables already held, so what is
 		 * attached is brought in step here whatever it did. Pages around it that the tables

@@ -32,6 +32,7 @@ use crate::session::BackgroundRequest;
 use crate::share::ShareOutcome;
 use crate::system_settings::SystemSettings;
 use crate::tasks::TaskRequestError;
+use crate::terminal::cell_count;
 use crate::update::alerts as update_alerts;
 
 use crate::host_api::*;
@@ -334,6 +335,82 @@ impl AndroidApi {
             }
         }
         true
+    }
+
+    /// Answers an OpenShell request: starts the caller's Android when it is stopped and waits
+    /// until it runs, opens the shell, then carries the client's input and size to it and its
+    /// output and end to the client, until it ends or the client goes away (which hangs it up).
+    /// Android's shell starts in one folder, so a request that names another is refused.
+    fn open_shell(
+        &self,
+        service: &HostApiService,
+        mut connection: Box<dyn Connection>,
+        peer: &Peer,
+        id: u64,
+        open: types::OpenShell,
+    ) {
+        let types::OpenShell {
+            command,
+            rows,
+            cols,
+            pty,
+            folder,
+            // Says what to do about a folder, and there is none.
+            folder_or_home: _,
+        } = open;
+        let nowhere_else = if folder.is_empty() {
+            Ok(())
+        } else {
+            let why = format!(
+                "a shell of Android cannot be told to start in a folder ({folder}); open it \
+                 without one"
+            );
+            Err((ErrorCode::UnknownRequest, why))
+        };
+        let opened = nowhere_else
+            .and_then(|()| {
+                let guest = service.guests().guest(&peer.user);
+                guest.map_err(|why| (ErrorCode::Unavailable, why))
+            })
+            .and_then(|android| {
+                wait_until_running(&*android).map_err(|why| (ErrorCode::NotRunning, why))?;
+                let spec = crate::terminal::ShellSpec {
+                    command,
+                    rows: cell_count(rows),
+                    cols: cell_count(cols),
+                    pty,
+                };
+                self.android_parts
+                    .of(&*android)
+                    .open_shell(&spec)
+                    .map_err(|why| (ErrorCode::Unavailable, why))
+            });
+        let shell = match opened {
+            Ok(shell) => shell,
+            Err((code, why)) => {
+                let _ = send(
+                    &mut *connection,
+                    Body::Response(Response {
+                        id,
+                        body: Some(error(code, why)),
+                    }),
+                );
+                return;
+            }
+        };
+        let answer = Response {
+            id,
+            body: Some(response::Body::Done(types::Done {})),
+        };
+        if send(&mut *connection, Body::Response(answer)).is_err() {
+            return;
+        }
+        if let Err(why) = crate::terminal::pass(connection, shell) {
+            eprintln!(
+                "local API: a shell of {} cannot be carried: {why}",
+                peer.user
+            );
+        }
     }
 
     /// Answers a WatchClipboard request, then passes the text and the images the client copies
@@ -1170,6 +1247,67 @@ impl AndroidApi {
         }
     }
 
+    /// Gives the caller logd's reader connection of its own Android, put into `process`, the
+    /// process the operating system named for the caller's connection: the caller reads logd
+    /// itself, and nothing here reads or keeps the log. An Android whose log comes through the
+    /// service, or that does not run now, is answered with no connection, and the caller reads
+    /// its log with WatchLog.
+    ///
+    /// The connection is put into the caller's process, or passed with the answer over
+    /// `connection`, which then ends: the caller needs nothing more from it.
+    fn open_log_reader(
+        &self,
+        service: &HostApiService,
+        mut connection: Box<dyn Connection>,
+        peer: &Peer,
+        id: u64,
+    ) -> Option<(Box<dyn Connection>, Response)> {
+        let answer = |body| Response {
+            id,
+            body: Some(body),
+        };
+        let given = |handle, passed| {
+            answer(response::Body::LogReaderGiven(types::LogReaderGiven {
+                handle,
+                passed,
+            }))
+        };
+        let android = match service.guests().guest(&peer.user) {
+            Ok(android) => android,
+            Err(why) => return Some((connection, answer(error(ErrorCode::Unavailable, why)))),
+        };
+        let (Some(readers), Some(vm_id)) = (&self.log_readers, android.vm_id()) else {
+            return Some((connection, given(0, false)));
+        };
+        match readers(&vm_id, &peer.user, connection.peer_process()) {
+            Ok(None) => Some((connection, given(0, false))),
+            Ok(Some(LogReader::Put(handle))) => Some((connection, given(handle, false))),
+            Ok(Some(LogReader::Passed(passed))) => {
+                let frame = dsa_protocol::host_api::encode(&Envelope {
+                    body: Some(Body::Response(given(0, true))),
+                });
+                if let Err(why) = connection.send_passing(&frame, passed) {
+                    eprintln!("local API: logd's reader for {}: {why}", peer.user);
+                    return None;
+                }
+                // The connection, and what it passed with it, stays until the client has taken
+                // it: until the client goes, or asks anything more, which it does only once the
+                // answer came. A descriptor whose only reference is in flight may be lost on
+                // some hosts while the other end receives it, so it is never left only there.
+                let _ = connection.recv(None);
+                None
+            }
+            Err(why) => {
+                eprintln!("local API: logd's reader for {}: {why}", peer.user);
+                let body = error(
+                    ErrorCode::Unavailable,
+                    format!("Android's log cannot be read: {why}"),
+                );
+                Some((connection, answer(body)))
+            }
+        }
+    }
+
     /// Serves `body` from `peer`: one of the requests Android's part answers here, or an
     /// unknown request. Returns the connection with the answer to send on it, or `None` when
     /// a request that streams on a connection of its own kept it.
@@ -1215,6 +1353,10 @@ impl AndroidApi {
             }
             Some(request::Body::WatchClipboard(_)) => {
                 self.watch_clipboard(service, connection, peer, id);
+                return None;
+            }
+            Some(request::Body::OpenShell(open)) => {
+                self.open_shell(service, connection, peer, id, open);
                 return None;
             }
             Some(request::Body::WatchGamepads(_)) => {
@@ -1266,6 +1408,9 @@ impl AndroidApi {
                         response::Body::Done(types::Done {})
                     }
                 }
+            }
+            Some(request::Body::OpenLogReader(_)) => {
+                return self.open_log_reader(service, connection, peer, id);
             }
             Some(request::Body::ResetData(_)) => self.reset_data(service, peer),
             Some(request::Body::BackupNow(_)) => self.backup_now(service, peer),
@@ -1582,4 +1727,27 @@ fn notification_to_wire(event: NotificationEvent) -> Body {
             Body::NotificationRemoved(types::NotificationRemoved { key })
         }
     }
+}
+
+/// A user's Android as the shared core's shell start needs it.
+struct AndroidToWake<'a>(&'a dyn UserAndroid);
+
+impl crate::terminal::GuestToWake for AndroidToWake<'_> {
+    fn state(&self) -> crate::session::SessionState {
+        self.0.state()
+    }
+    fn start(&self) {
+        self.0.start_because("a shell for the host's terminal");
+    }
+    fn ring_on_change(&self, bell: &Bell) {
+        self.0.ring_on_status_change(bell);
+    }
+    fn last_reason(&self) -> Option<String> {
+        self.0.last_reason()
+    }
+}
+
+/// Starts `android` when it is stopped, and waits until it runs.
+fn wait_until_running(android: &dyn UserAndroid) -> Result<(), String> {
+    crate::terminal::wait_until_running(&AndroidToWake(android), crate::terminal::START_WAIT)
 }

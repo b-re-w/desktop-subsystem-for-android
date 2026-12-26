@@ -4,6 +4,7 @@
 //! program has the name already.
 
 use super::Carries;
+use crate::contain::host::guests::kernel_of;
 use crate::pipe::{client, connected, event, instance, raw, set, Allowed};
 use crate::service_pipe::ServicePipe;
 use dsx_base::user::current_user_sid;
@@ -40,15 +41,16 @@ pub struct LinkListener {
 
 impl LinkListener {
     /// Listens at `place` (`\\.\pipe\<name>`), which no other program may have. `inside` is the
-    /// container whose programs may connect too, as [`crate::contain::Container::identity`]
-    /// says it.
+    /// container whose kernel's process may connect too, as [`crate::contain::Container::identity`]
+    /// says it. Its guest processes may not.
     pub fn bind(place: &str, carries: Carries, inside: Option<&str>) -> io::Result<LinkListener> {
         let user = current_user_sid()?;
         let mut who = format!("O:{user}D:P(A;;GA;;;{user})");
         // Of a program in a container Windows asks both: that its user may, and that its
         // container may. So this lets in no other user.
         if let Some(container) = inside {
-            who.push_str(&format!("(A;;{USE_PIPE:#x};;;{container})"));
+            let kernel = kernel_of(container)?;
+            who.push_str(&format!("(A;;{USE_PIPE:#x};;;{kernel})"));
         }
         let who = Allowed::new(&who)?;
         Ok(LinkListener {
@@ -122,17 +124,23 @@ impl LinkListener {
 
 impl Listener for LinkListener {
     fn accept(&mut self, timeout: Option<Duration>) -> Result<Box<dyn Connection>, TransportError> {
-        let stream = ServicePipe::served(self.pipe(timeout)?)?;
-        Ok(match self.carries {
-            Carries::Frames => Box::new(FramedConnection::new(stream)),
-            Carries::Bytes => Box::new(RawStreamConnection::new(stream)),
-        })
+        Ok(handed(self.pipe(timeout)?, self.carries)?)
     }
 
     fn closer(&self) -> Closer {
         let stop = Arc::clone(&self.stop);
         Closer::new(move || set(&stop))
     }
+}
+
+/// The connection over `pipe`, which a listener connected ([`LinkListener::accept_pipe`]) in this
+/// process or in the one that handed it over.
+pub fn handed(pipe: OwnedHandle, carries: Carries) -> io::Result<Box<dyn Connection>> {
+    let stream = ServicePipe::served(pipe)?;
+    Ok(match carries {
+        Carries::Frames => Box::new(FramedConnection::new(stream)),
+        Carries::Bytes => Box::new(RawStreamConnection::new(stream)),
+    })
 }
 
 /// Connects a program of the user to the place, which must be one of the user's own.
@@ -182,7 +190,7 @@ mod tests {
         let (pipe, client) = listener.accept_pipe().unwrap();
         assert_eq!(client, std::process::id());
         ours.send(b"window").unwrap();
-        let mut theirs = FramedConnection::new(ServicePipe::served(pipe).unwrap());
+        let mut theirs = handed(pipe, Carries::Frames).unwrap();
         assert_eq!(theirs.recv(None).unwrap(), b"window");
     }
 

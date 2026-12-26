@@ -17,8 +17,6 @@
 //!   lender (`dsa-devices`), which performs it with the Mac's passkeys
 //!   (`crate::devices::passkeys`). With no device lender running, it is unavailable.
 //! - The KeyMint root key is given once per boot on a connection of its own.
-//! - The guest's DNS queries come on connections of their own, and are answered by the system's resolver ([`dsa_host_unix::dns_resolver`]): mDNSResponder,
-//!   with the hosts file, a VPN's scoped resolvers and encrypted DNS.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -28,7 +26,6 @@ use dsa_host_core::host_keys::{HardwareOrStore, HostKeyStore, SealedKeys, Stored
 use dsa_host_core::passkeys::PasskeyService;
 use dsa_host_core::session::Session;
 use dsa_host_unix::backup_folder::own_rights;
-use dsa_host_unix::https_get::CurlHttpsGet;
 use dsa_transport::Listener;
 
 use crate::keychain::KeychainKeys;
@@ -98,7 +95,7 @@ pub fn serve(
     )));
     session.serve_keymint_port(keymint, build);
 
-    let fetch = CurlHttpsGet::new("/usr/bin/curl");
+    let fetch = dsa_host_core::update::web(crate::VERSION);
     session.serve_passkeys(Arc::new(
         PasskeyService::new(Arc::new(fetch)).with_no_authenticator_reason(NO_DEVICE_LENDER),
     ));

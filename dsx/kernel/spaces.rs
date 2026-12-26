@@ -44,12 +44,77 @@ pub enum Told {
     Held,
 }
 
+/// Where the kernel's memory is in its process.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KernelPlace {
+    /// The address of its first byte, and how long all of it is that the kernel has there.
+    pub base: u64,
+    pub len: u64,
+    /// The kernel's code and its read-only data, counted from the first byte, in whole pages.
+    pub code: std::ops::Range<u64>,
+    pub constants: std::ops::Range<u64>,
+}
+
+/// The kernel's own mappings (vmalloc) as its code in a compartment finds them: `count` GiB of
+/// addresses from `start` on, which begin at a whole GiB. Byte `tables` of the kernel's memory begins
+/// the processor's tables for them, one page for each GiB, which the kernel writes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct KernelMaps {
+    pub start: u64,
+    pub count: u64,
+    pub tables: u64,
+}
+
+/// Where a thread's system calls enter the kernel's code in its compartment, by the kernel's
+/// addresses: the end of its registers on its kernel stack, its `struct hosted_door`, and the
+/// function.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Entrance {
+    pub stack: u64,
+    pub door: u64,
+    pub enter: u64,
+}
+
+impl Entrance {
+    /// Where the 32-bit word of `struct hosted_door` is that is not 0 while the thread waits for the
+    /// lock of its queue of changes, or has it (`HOSTED_DOOR_TURN`).
+    pub const TURN: u64 = 200;
+}
+
 /// What the kernel's host does for the address spaces of the guest's processes. The kernel
 /// calls it from its own thread, with a space named by the number [`Spaces::open`] gave.
 pub trait Spaces: Sync {
     /// The kernel is about to start, with `memory` as its physical memory. What the kernel
     /// later calls a place in its memory is a byte of this pool.
     fn begin(&self, memory: &Arc<Pool>);
+
+    /// The kernel's memory is at `place` in this process, and its code is to run in the compartments
+    /// of the guest's processes too ([`Spaces::enters`]). `false` on a host where it cannot.
+    fn kernel_inside(&self, _place: &KernelPlace) -> bool {
+        false
+    }
+
+    /// The kernel's code in a compartment may have an interrupt for a processor that sleeps. Processor n
+    /// sleeps on the event of this process whose handle is `rings[n]`, which is good for as long as the
+    /// kernel runs: the guest's processes started from here on are to set it when that code halts with n
+    /// (`dsx_syscall::Exit::Rings`). `false` where they do not.
+    fn kernel_rings(&self, _rings: &[usize]) -> bool {
+        false
+    }
+
+    /// The kernel keeps the processor's tables for its own mappings at `maps`: the compartments made
+    /// from here on have them too. Where the kernel's memory begins in each compartment, by which the
+    /// tables name its pages. `None` where there is no such place, and the kernel's code leaves the
+    /// compartment for what it mapped.
+    fn kernel_maps(&self, _maps: &KernelMaps) -> Option<u64> {
+        None
+    }
+
+    /// From here on the system calls of `thread`, which waits for the kernel, enter the kernel's code
+    /// in its compartment as `door` says. `false` when they go on leaving the compartment.
+    fn enters(&self, _thread: u64, _door: Entrance) -> bool {
+        false
+    }
 
     /// The addresses a guest process has on this host, from the first to the one after the
     /// last: what its compartments give. The kernel hands out nothing outside them.
@@ -154,6 +219,13 @@ pub trait Spaces: Sync {
         None
     }
 
+    /// Reads the bytes from `address` of the memory of `thread`'s process into `bytes`, if the thread
+    /// left all of them with the call it is in, as it saw them when it made it. `None` when it has
+    /// nothing with that call, or not any more. The kernel knows that the page may be read.
+    fn input(&self, _thread: u64, _address: u64, _bytes: &mut [u8]) -> Option<bool> {
+        None
+    }
+
     /// Has the process of `thread`, which is in a call that the kernel carries out, make a socket
     /// for the kernel. `true` once it is there, for [`Spaces::socket`] to take. `false` when
     /// `thread` was let go to do it, as [`Left::Away`] says: this is to be asked again once the
@@ -178,8 +250,9 @@ pub trait Spaces: Sync {
     /// `thread` may be any thread, also one that runs, and the process makes them whatever its threads
     /// do, on any thread's behalf. What is to be done with a socket is told once: with
     /// [`std::io::ErrorKind::BrokenPipe`] or [`std::io::ErrorKind::NotFound`] when the process is
-    /// gone, which is also what this fails with then.
-    fn sockets(&self, _thread: u64, _datagrams: bool) -> std::io::Result<crate::apart::Later> {
+    /// gone, which is also what this fails with then. Each time one is asked for, that says whether it
+    /// is for IPv6, whatever `kind` says of it.
+    fn sockets(&self, _thread: u64, _kind: SocketKind) -> std::io::Result<crate::apart::Later> {
         Err(std::io::ErrorKind::Unsupported.into())
     }
 
@@ -219,12 +292,20 @@ pub trait Spaces: Sync {
     /// its own that are free. Without a piece it is about those alone.
     fn pieces_gone(&self, _gone: &[(u64, u64)]) {}
 
-    /// Has `close` take the piece of the kernel's memory at `at` away, if the bytes of each page whose
-    /// bit in `away` is set are not in it, and does so while none of them can come there. The kernel
-    /// holds those pages, and has the piece's others, which are free, to itself. Whether it called
-    /// `close`.
-    fn piece_away(&self, _at: u64, _away: u64, _close: &mut dyn FnMut()) -> bool {
-        false
+    /// Has `close` take away each of `pieces` of the kernel's memory that holds nothing. Each is where
+    /// it is, and a bit for each of its pages whose bytes are elsewhere: the kernel holds those pages,
+    /// and has the piece's others, which are free, to itself. `close` is called where the bytes of none
+    /// of those pages are in the piece, and says as [`Spaces::pieces_gone`] takes it what went, or
+    /// `None` when it stays. The second word of each piece that went is 0 then. How many went.
+    ///
+    /// None of those pages comes back into the kernel's memory before every process that has such a
+    /// piece has let go of it: its kernel's code would find there what the memory was before.
+    fn pieces_away(
+        &self,
+        _pieces: &mut [[u64; 2]],
+        _close: &mut dyn FnMut(u64) -> Option<Vec<(u64, u64)>>,
+    ) -> u64 {
+        0
     }
 
     /// The kernel has no use for the space any more. Nothing of it is named again. With
@@ -438,7 +519,21 @@ pub trait Spaces: Sync {
     /// `maker` makes it, and it goes by `name`. The host may start one while the kernel copies the
     /// maker. Whether one waits for the next that `maker` makes too: the kernel says then when that
     /// one waits ([`Spaces::waits`]).
+    ///
+    /// `maker` is 0 where nobody makes it: a process that is there already takes a new program that
+    /// cannot run in the host process it has.
     fn begins(&self, _space: u64, _maker: u64, _name: Option<&str>) -> bool {
+        false
+    }
+
+    /// The program of the space `space` ended by itself, without a signal, and its maker, whose space is
+    /// `maker`, has the same users, groups, capabilities, security label, system call filters and
+    /// namespaces. All that the space had to do with others is done, and its only thread's
+    /// [`Spaces::thread_close`] and then [`Spaces::close`] follow, in this order. `true` when the host
+    /// keeps the process for the next child of the maker, once both are done and nothing of this one is
+    /// left in it. The kernel says of the next child whether it is like the maker still: if it is not, it
+    /// calls [`Spaces::waits`] before [`Spaces::begins`].
+    fn leaves(&self, _space: u64, _maker: u64) -> bool {
         false
     }
 
@@ -890,6 +985,9 @@ pub enum Left {
         result: u64,
         until: u64,
     },
+    /// The kernel's code that ran for the thread in its compartment left it in the middle of a call,
+    /// with its registers where [`Spaces::enters`] said. The kernel goes on from there.
+    Inside,
     /// The host cannot run the thread any more.
     Gone,
 }
@@ -1061,7 +1159,7 @@ const PAGE: u64 = dsx_memory::PAGE;
 impl Spaces for Recorded {
     fn begin(&self, memory: &Arc<Pool>) {
         if self.keeps_owners {
-            let _ = (self.owners).set((memory.clone(), Owners::new(memory.len())));
+            let _ = (self.owners).set((memory.clone(), Owners::beside(memory)));
         }
     }
 
@@ -1073,7 +1171,8 @@ impl Spaces for Recorded {
         // As in the calls below, nobody else of this process looks at an entry meanwhile.
         let _record = self.record();
         if let Some((_, owners)) = self.owners.get() {
-            owners.let_go(at, len);
+            // No process was given any of the table.
+            owners.free_pieces(&owners.let_go(at, len));
         }
     }
 
@@ -1092,13 +1191,23 @@ impl Spaces for Recorded {
         }
     }
 
-    fn piece_away(&self, at: u64, away: u64, close: &mut dyn FnMut()) -> bool {
+    fn pieces_away(
+        &self,
+        pieces: &mut [[u64; 2]],
+        close: &mut dyn FnMut(u64) -> Option<Vec<(u64, u64)>>,
+    ) -> u64 {
         let _record = self.record();
-        let goes = (self.owners.get()).is_some_and(|(_, owners)| owners.are_away(at, away));
-        if goes {
-            close();
+        let Some((_, owners)) = self.owners.get() else {
+            return 0;
+        };
+        let mut went = 0;
+        for [at, away] in pieces {
+            if owners.are_away(*at, *away) && close(*at).is_some() {
+                *away = 0;
+                went += 1;
+            }
         }
-        goes
+        went
     }
 
     fn drop_pages(&self, at: u64, pages: u64) {

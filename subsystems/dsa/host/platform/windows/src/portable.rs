@@ -17,6 +17,7 @@ use std::time::Duration;
 
 use dsa_host_core::portable::{PortableAccount, PortableFile, PortableLayout};
 use dsa_host_core::ui_language::UiLanguage;
+use dsx_api::web::Policy;
 
 use crate::scm;
 
@@ -130,23 +131,23 @@ pub fn download_setup(file: &mut PortableFile, root: &Path, needed: &str) -> Res
         .update
         .clone()
         .ok_or("this folder names no program list to download a newer DSA from")?;
-    let policy = crate::https::Policy {
-        timeout: Duration::from_secs(60),
+    let web = dsa_host_core::update::web(crate::VERSION);
+    let policy = Policy {
         https_only: true,
-        follow_redirects: true,
-        limit: None,
+        ..Policy::DOWNLOAD
     };
     let fetch = |url: &str, out: &mut Vec<u8>| -> Result<(), String> {
-        crate::https::get(url, &policy, out).map(|_| ())
+        web.get(url, &policy, out).map(|_| ())
     };
     let (name, version) = dsa_host_core::portable::download_setup(&source, needed, root, &fetch)?;
-    let old = root.join(&file.setup);
-    if file.setup != name {
-        let _ = std::fs::remove_file(old);
-    }
-    file.setup = name;
+    let old = std::mem::replace(&mut file.setup, name);
     file.setup_version = version;
-    write_file(root, file)
+    write_file(root, file)?;
+    // Only once the file names the new one on the disk, so it never names one that is gone.
+    if file.setup != old {
+        let _ = std::fs::remove_file(root.join(old));
+    }
+    Ok(())
 }
 
 /// Runs the folder's setup program for `layout` and waits for it. The setup program asks
@@ -401,13 +402,12 @@ pub fn read_file(root: &Path) -> Result<PortableFile, String> {
     PortableFile::parse(&text)
 }
 
-/// Writes `portable.json`, through a temporary file so a cut never leaves half of it.
+/// Writes `portable.json`. It is on the disk when this returns: the drive may be pulled out right
+/// after, and the next computer finds the user's accounts and folders in it.
 pub fn write_file(root: &Path, file: &PortableFile) -> Result<(), String> {
     let path = root.join(dsa_host_core::portable::FILE_NAME);
-    let part = root.join(format!("{}.part", dsa_host_core::portable::FILE_NAME));
-    std::fs::write(&part, file.to_json())
-        .map_err(|e| format!("writing {}: {e}", part.display()))?;
-    std::fs::rename(&part, &path).map_err(|e| format!("writing {}: {e}", path.display()))
+    dsx_files::file_write::replace_on_disk(&path, file.to_json().as_bytes(), "json.part")
+        .map_err(|e| format!("writing {}: {e}", path.display()))
 }
 
 /// What `dsa-portable.exe` tells the user.
@@ -636,6 +636,20 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn fr46_portable_file_is_replaced_whole() {
+        let root = std::env::temp_dir().join(format!("dsa-portable-file-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for version in ["1.0.0", "1.0.1"] {
+            let text = format!(r#"{{"setup": "setup.exe", "setupVersion": "{version}"}}"#);
+            let file = PortableFile::parse(&text).unwrap();
+            write_file(&root, &file).unwrap();
+            assert_eq!(read_file(&root).unwrap(), file);
+        }
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 1);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

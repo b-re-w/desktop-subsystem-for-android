@@ -299,6 +299,180 @@ fn fr48_a_page_is_there_again_only_once_no_thread_knows_the_one_before() {
     assert_eq!(code.2.get() - before, 1);
 }
 
+/// Those that begin to run are told as soon as everything is in place, and not before: also what is
+/// attached last, and never when a page was left out.
+#[test]
+fn nfr1_changes_are_said_to_hold_once_all_of_them_are_there() {
+    struct Early<'a>(&'a Pages, &'a Cell<bool>);
+    impl Attach for Early<'_> {
+        type Error = Error;
+        unsafe fn attach(&self, to: u64, of: Memory, at: u64, len: u64, how: Access) -> Result<()> {
+            assert!(!self.1.get());
+            // SAFETY: the caller's contract.
+            unsafe { self.0.attach(to, of, at, len, how) }
+        }
+        fn detach(&self, guest: u64, len: u64) -> Result<()> {
+            assert!(!self.1.get());
+            self.0.detach(guest, len)
+        }
+        fn settle(&self) -> Result<()> {
+            assert!(!self.1.get());
+            self.0.settle()
+        }
+        fn settle_after(&self, asked: &dyn Fn()) -> Result<()> {
+            asked();
+            self.0.settle()
+        }
+        fn release(&self, memory: Memory) -> Result<()> {
+            self.0.release(memory)
+        }
+    }
+    let (_pool, mut space, code) = space();
+    let said = Cell::new(false);
+    let early = Early(&code, &said);
+    let changes = [
+        own(AT, 1, 5, Access::READ_WRITE),
+        Change::Unmap {
+            guest: AT,
+            pages: 1,
+        },
+        Change::Drop {
+            pages: 1,
+            at: 5 * PAGE,
+            own: 5 * PAGE,
+        },
+        own(AT + PAGE, 1, 5, Access::READ_WRITE),
+        own(AT + 2 * PAGE, 1, 6, Access::READ),
+    ];
+    space
+        .apply_after(&early, changes, &|| {
+            assert_eq!(space_has(&code), [AT + PAGE, AT + 2 * PAGE]);
+            assert!(!said.replace(true));
+        })
+        .unwrap();
+    assert!(said.get());
+}
+
+/// The addresses of the pages that a thread that begins to run finds.
+fn space_has(code: &Pages) -> Vec<u64> {
+    code.0.borrow().keys().copied().collect()
+}
+
+/// A thread reads what its call names in its own pages alone, and in none it may not read.
+#[test]
+fn nfr1_words_are_read_only_from_pages_of_its_own_that_may_be_read() {
+    let (_pool, mut space, code) = space();
+    let hidden = Access {
+        read: false,
+        write: false,
+        execute: false,
+    };
+    let of_pool = Change::Map {
+        guest: AT + 4 * PAGE,
+        pages: 1,
+        at: 9 * PAGE,
+        access: Access::READ_WRITE,
+    };
+    // The first two lie apart in its memory, and side by side for its code.
+    space
+        .apply(
+            &code,
+            [
+                own(AT, 1, 5, Access::READ_WRITE),
+                own(AT + PAGE, 1, 20, Access::READ),
+                own(AT + 3 * PAGE, 1, 6, hidden),
+                of_pool,
+            ],
+        )
+        .unwrap();
+    code.write(AT + PAGE - 4, 7);
+    code.write(AT, 3);
+    let mut words = [1; 3];
+    assert!(space.own_words(AT + PAGE - 8, &mut words));
+    assert_eq!(words, [0, 7, 0]);
+    assert!(space.own_words(AT, &mut words));
+    assert_eq!(words, [3, 0, 0]);
+    // Behind them is nothing, a page may not be read, one is in the pool, and an address is odd.
+    for at in [
+        AT + 2 * PAGE - 8,
+        AT + 3 * PAGE,
+        AT + 4 * PAGE,
+        AT + 2,
+        AT - 4,
+    ] {
+        assert!(!space.own_words(at, &mut words), "{at:#x}");
+    }
+}
+
+/// The process copies a page of its own among the changes: the copy has what the page held then,
+/// whatever becomes of the page after, and no thread that could still write to either is left to.
+#[test]
+fn nfr4_a_page_of_its_own_is_copied_with_what_it_held_then() {
+    let (_pool, mut space, code) = space();
+    space
+        .apply(&code, [own(AT, 2, 5, Access::READ_WRITE)])
+        .unwrap();
+    code.write(AT + 3, 7);
+    let copy = |at: u64, from: u64| Change::Copy {
+        at: at * PAGE,
+        from: from * PAGE,
+    };
+    // A collector of garbage: copies and their maps in one go, with nobody told in between.
+    let before = code.2.get();
+    let moved = (0..4).flat_map(|page| {
+        [
+            copy(20 + page, 5),
+            own(AT + (8 + page) * PAGE, 1, 20 + page, Access::READ_WRITE),
+        ]
+    });
+    space.apply(&code, moved).unwrap();
+    assert_eq!(code.2.get() - before, 1, "the end of the pass alone");
+    code.write(AT + 3, 8);
+    for page in 0..4 {
+        assert_eq!(code.read(AT + (8 + page) * PAGE + 3), 7);
+    }
+    // The page may be written no more, or is gone, and a thread that ran on does not know that yet.
+    let before = code.2.get();
+    space
+        .apply(
+            &code,
+            [
+                Change::ReadOnly {
+                    guest: AT,
+                    pages: 1,
+                },
+                copy(30, 5),
+                own(AT, 1, 30, Access::READ_WRITE),
+            ],
+        )
+        .unwrap();
+    assert!(
+        code.2.get() - before >= 2,
+        "a thread could still write to it"
+    );
+    code.write(AT + 3, 9);
+    let drop = Change::Drop {
+        pages: 1,
+        at: 5 * PAGE,
+        own: 5 * PAGE,
+    };
+    space
+        .apply(&code, [copy(31, 5), drop, copy(5, 31)])
+        .unwrap();
+    space
+        .apply(&code, [own(AT + 40 * PAGE, 1, 5, Access::READ)])
+        .unwrap();
+    assert_eq!(code.read(AT + 40 * PAGE + 3), 8);
+    // One that the process never touched is zeros.
+    space
+        .apply(
+            &code,
+            [copy(32, 50), own(AT + 41 * PAGE, 1, 32, Access::READ)],
+        )
+        .unwrap();
+    assert_eq!(code.read(AT + 41 * PAGE + 3), 0);
+}
+
 /// A page of the pool that the process alone uses goes into its own memory once the kernel is
 /// done with it, with what is in it, and is attached from there where it was.
 #[test]

@@ -13,6 +13,7 @@
 //! - [`links`]: connections between programs of the guest and programs of the host, also those
 //!   in this process ([`links::served`]).
 //! - [`listens`]: where others connect to a program of the guest.
+//! - [`lock_wait`]: how the kernel's processors sleep for each other's locks.
 //! - [`networks`]: the host's addresses, for the guest's programs that ask.
 //! - [`guard`]: what of the host itself the guest's programs may reach over the network.
 //! - [`owners`]: which of the kernel's pages live in the memory of a guest process.
@@ -99,6 +100,7 @@ mod poll;
 pub mod pressure;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod processors;
+mod ruled;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod shown;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
@@ -106,6 +108,11 @@ pub mod spaces;
 pub mod tally;
 pub mod waits;
 
+#[cfg(all(
+    any(target_arch = "x86_64", target_arch = "aarch64"),
+    any(windows, target_os = "linux", target_os = "macos")
+))]
+mod asks;
 #[cfg(all(
     target_arch = "aarch64",
     any(windows, target_os = "linux", target_os = "macos")
@@ -131,6 +138,11 @@ mod ids;
     any(windows, target_os = "linux", target_os = "macos")
 ))]
 mod interrupt;
+#[cfg(all(
+    any(target_arch = "x86_64", target_arch = "aarch64"),
+    any(windows, target_os = "linux", target_os = "macos")
+))]
+pub mod lock_wait;
 #[cfg(all(
     any(target_arch = "x86_64", target_arch = "aarch64"),
     any(windows, target_os = "linux", target_os = "macos")

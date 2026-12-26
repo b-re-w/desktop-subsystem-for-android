@@ -31,14 +31,14 @@ mod host;
 ))]
 pub use host::*;
 
-#[cfg(windows)]
+#[cfg(any(windows, all(target_os = "macos", target_arch = "aarch64")))]
 use crate::child::Child;
 use dsx_kernel::waits::{noted, Wait};
 use dsx_syscall::channel::Socket;
 use dsx_syscall::{Channel, Reply, Request};
 use std::collections::VecDeque;
 use std::io::{Error, ErrorKind, Result};
-#[cfg(not(windows))]
+#[cfg(not(any(windows, all(target_os = "macos", target_arch = "aarch64"))))]
 use std::process::Child;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, TryLockError};
 
@@ -56,6 +56,7 @@ pub(crate) fn wait_of(reply: &Reply) -> Wait {
         Reply::End | Reply::Exit(_) => Wait::Code,
         Reply::Apply => Wait::Changes,
         Reply::Renew { .. } => Wait::Program,
+        Reply::Empty => Wait::Empty,
         Reply::WantFrame => Wait::Registers,
         Reply::WantExtended { .. } | Reply::SetExtended { .. } => Wait::State,
         Reply::WantState | Reply::SetState { .. } => Wait::State,
@@ -70,6 +71,7 @@ pub(crate) fn wait_of(reply: &Reply) -> Wait {
         Reply::Names(_) => Wait::Names,
         Reply::Proxy(_) => Wait::Proxy,
         Reply::Files(_) | Reply::LetGo(_) => Wait::Files,
+        Reply::Enter { .. } | Reply::GoOutside => Wait::Registers,
     }
 }
 

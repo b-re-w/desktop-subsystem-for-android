@@ -113,7 +113,7 @@ const WANTED: u32 = CONTEXT_CONTROL_ARM64 | CONTEXT_INTEGER_ARM64;
 
 /// The registers of a stopped thread, in the order of the kernel's `struct pt_regs`.
 #[cfg(target_arch = "x86_64")]
-fn frame(c: &CONTEXT) -> Frame {
+pub(crate) fn frame(c: &CONTEXT) -> Frame {
     [
         c.R15,
         c.R14,
@@ -140,7 +140,7 @@ fn frame(c: &CONTEXT) -> Frame {
 }
 
 #[cfg(target_arch = "aarch64")]
-fn frame(c: &CONTEXT) -> Frame {
+pub(crate) fn frame(c: &CONTEXT) -> Frame {
     let mut frame = [0; super::FRAME];
     // SAFETY: both views of the union are the 31 general registers, as words.
     frame[..31].copy_from_slice(unsafe { &c.Anonymous.X });

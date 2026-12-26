@@ -14,6 +14,8 @@ pub struct Frame {
     pub height: u32,
     /// `width * 4` bytes a row, `XRGB8888`.
     pub pixels: Vec<u8>,
+    /// Whether it is known to hold no secure layer (`frame_display`).
+    pub no_secure_layer: bool,
 }
 
 /// The largest side of a frame taken, in pixels; a larger one comes from a broken guest.
@@ -34,6 +36,7 @@ impl Frame {
             width,
             height,
             pixels: rgba_to_xrgb(&rgba[..len]),
+            no_secure_layer: false,
         })
     }
 
@@ -46,6 +49,7 @@ impl Frame {
             width,
             height,
             pixels: pixel.repeat(width as usize * height as usize),
+            no_secure_layer: false,
         }
     }
 
@@ -76,6 +80,7 @@ impl Frame {
             width,
             height,
             pixels,
+            no_secure_layer: self.no_secure_layer,
         }
     }
 
@@ -152,7 +157,9 @@ pub struct GpuFrame {
     pub damage: Option<crate::compositor::frame_damage::DamageRect>,
 }
 
-/// One GPU image of a display, as the renderer exported it.
+/// One GPU image of a display, as the renderer exported it. The display is the one its frames
+/// come on, so it also says whether they are known to hold no secure layer (`frame_display`);
+/// the renderer exports new images when that changes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GpuImage {
     pub display_id: u32,
@@ -163,6 +170,58 @@ pub struct GpuImage {
     pub offset: u32,
     pub fourcc: u32,
     pub modifier: u64,
+}
+
+/// One plane of a GPU image.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct GpuPlane {
+    pub offset: u32,
+    pub stride: u32,
+}
+
+/// The most planes an image has.
+pub const MOST_PLANES: usize = 4;
+
+/// Whether the desktop makes a buffer of the image an app says it has, with `others` as its
+/// planes after the first. The desktop ends the whole connection over one it cannot show, and
+/// with it every other app's windows. `length` is how long the image's memory is, where its
+/// driver says so, and `shown` whether the desktop shows a format with a modifier.
+pub fn check_app_image(
+    image: &GpuImage,
+    others: &[GpuPlane],
+    length: Option<u64>,
+    shown: impl Fn(u32, u64) -> bool,
+) -> Result<(), String> {
+    if !shown(image.fourcc, image.modifier) {
+        return Err(format!(
+            "the desktop does not show the format {:#x} with the modifier {:#x}",
+            image.fourcc, image.modifier
+        ));
+    }
+    let sides = [image.width, image.height];
+    if !(sides.iter()).all(|side| (1..=i32::MAX as u32).contains(side)) {
+        return Err(format!("{sides:?} is no size"));
+    }
+    if others.len() >= MOST_PLANES {
+        return Err(format!("it has {} planes", others.len() + 1));
+    }
+    let Some(length) = length else {
+        // The desktop asks the same way.
+        return Ok(());
+    };
+    let first = GpuPlane {
+        offset: image.offset,
+        stride: image.stride,
+    };
+    for (at, plane) in std::iter::once(&first).chain(others).enumerate() {
+        // Only the first plane surely has a row for each of the image's.
+        let rows = if at == 0 { image.height } else { 1 };
+        let end = u64::from(plane.offset) + u64::from(plane.stride) * u64::from(rows);
+        if plane.stride == 0 || end > length {
+            return Err(format!("its plane {at} is not within its memory"));
+        }
+    }
+    Ok(())
 }
 
 /// The linear layout's modifier, the only one the CPU can read as rows.
@@ -259,6 +318,50 @@ mod tests {
     use super::*;
 
     #[test]
+    fn xfr16_only_a_buffer_the_desktop_shows_reaches_it() {
+        let good = GpuImage {
+            display_id: 1,
+            slot: 1,
+            width: 64,
+            height: 32,
+            stride: 4 * 64,
+            offset: 0,
+            fourcc: 1,
+            modifier: 7,
+        };
+        let length = 4 * 64 * 32;
+        let check = |image: &GpuImage, others: &[GpuPlane]| {
+            check_app_image(image, others, Some(length), |format, modifier| {
+                (format, modifier) == (1, 7)
+            })
+        };
+        assert_eq!(check(&good, &[]), Ok(()));
+        let refused = |change: &dyn Fn(&mut GpuImage)| {
+            let mut image = good;
+            change(&mut image);
+            check(&image, &[]).is_err()
+        };
+        assert!(refused(&|image| image.modifier = 8), "another modifier");
+        assert!(refused(&|image| image.fourcc = 2), "another format");
+        assert!(refused(&|image| image.width = 0), "no size");
+        assert!(refused(&|image| image.height = 33), "more rows than it has");
+        assert!(refused(&|image| image.stride = u32::MAX), "too long a row");
+        let plane = GpuPlane {
+            offset: 0,
+            stride: 4 * 64,
+        };
+        assert_eq!(check(&good, &[plane; 3]), Ok(()));
+        assert!(check(&good, &[plane; 4]).is_err(), "five planes");
+        let after = GpuPlane {
+            offset: length as u32,
+            stride: 1,
+        };
+        assert!(check(&good, &[after]).is_err(), "a plane after the end");
+        // A driver that does not say how long its memory is leaves that to the desktop.
+        assert_eq!(check_app_image(&good, &[after], None, |_, _| true), Ok(()));
+    }
+
+    #[test]
     fn fr3_a_frame_reaches_the_window_in_the_window_systems_pixel_order() {
         let rgba = [0x11, 0x22, 0x33, 0x80, 0xaa, 0xbb, 0xcc, 0xff];
         let frame = Frame::from_rgba(2, 1, &rgba).unwrap();
@@ -275,11 +378,13 @@ mod tests {
             width: 2,
             height: 1,
             pixels: vec![1, 1, 1, 0xff, 2, 2, 2, 0xff],
+            no_secure_layer: true,
         };
         let twice = frame.scaled((4, 2));
         assert_eq!((twice.width, twice.height), (4, 2));
         let row = [1, 1, 1, 0xff, 1, 1, 1, 0xff, 2, 2, 2, 0xff, 2, 2, 2, 0xff];
         assert_eq!(twice.pixels, [row, row].concat());
+        assert!(twice.no_secure_layer, "it is the same frame");
         assert_eq!(frame.scaled((2, 1)), frame);
         assert_eq!(twice.scaled((2, 1)), frame);
     }

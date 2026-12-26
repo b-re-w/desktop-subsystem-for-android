@@ -153,11 +153,13 @@ public struct PortInfo: Equatable, Sendable, Identifiable {
     public var changeable: Bool
     /// Whether several apps, all named, have it together.
     public var shared: Bool
+    /// Whether it is of UDP, and not of TCP.
+    public var udp: Bool
 
-    public var id: String { "\(owner):\(port)" }
+    public var id: String { "\(owner):\(port)\(udp ? "/udp" : "")" }
 
     public init(port: Int, owner: String, name: String, listening: Bool, open: Bool, hostPort: Int, taken: Bool,
-                changeable: Bool, shared: Bool) {
+                changeable: Bool, shared: Bool, udp: Bool) {
         self.port = port
         self.owner = owner
         self.name = name
@@ -167,6 +169,7 @@ public struct PortInfo: Equatable, Sendable, Identifiable {
         self.taken = taken
         self.changeable = changeable
         self.shared = shared
+        self.udp = udp
     }
 }
 
@@ -183,6 +186,17 @@ public struct NetworkInfo: Equatable, Sendable {
         self.dnsServers = dnsServers
         self.ports = ports
     }
+}
+
+/// What became of a folder the user shares, on a Mac, which asks them before a program opens it.
+public enum SharedFolderState: String, Equatable, Sendable {
+    /// Android shows it.
+    case shared
+    /// Whether it may be opened is not known yet: the user has not answered, or what opens it has
+    /// not started.
+    case waiting
+    /// The user's privacy settings keep it from being opened.
+    case refused
 }
 
 /// Where attaching developer mode's port to this Mac's adb server stands.
@@ -273,6 +287,8 @@ public struct SettingsInfo: Equatable, Sendable {
     public var network: NetworkInfo?
     public var fileSharing = true
     public var sharedFolders: [String]?
+    /// What became of each of them, by its name. A folder the user does not have is not in it.
+    public var sharedFolderStates: [String: SharedFolderState] = [:]
     /// Whether developer mode's port is attached to this Mac's adb server by itself.
     public var adbAutoConnect = true
     /// Where that stands, as the service last said.

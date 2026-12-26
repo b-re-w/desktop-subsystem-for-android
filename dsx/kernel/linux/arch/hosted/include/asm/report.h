@@ -41,6 +41,9 @@ void hosted_free_count(struct hosted_free *free);
  */
 void hosted_stacks_give_back(void);
 unsigned long hosted_stacks_given(void);
+/* How long the last walk over the threads took, and the longest call to the host for one of them. */
+unsigned long hosted_stacks_us(void);
+unsigned long hosted_stacks_longest_ns(void);
 
 /*
  * Closes the pieces of the kernel's memory in which each page is free or in a process's own memory
@@ -75,6 +78,11 @@ static inline void hosted_small_ended(struct mm_struct *mm)
 unsigned long hosted_small_passes(void);
 void hosted_report_round_now(void);
 void hosted_small_test(void);
+/*
+ * Has the host refuse every small free block in the 2 MiB at `block` from here on, or none more for
+ * NULL. How many it refused since the last call.
+ */
+unsigned long hosted_small_test_refuse(struct page *block);
 
 /*
  * Has the free blocks that wait to be given back go to the host now (mm/report.c). False when none
@@ -103,10 +111,11 @@ bool hosted_let_go_test_waits(void);
 void hosted_let_go_test_last(bool is_moved);
 
 /*
- * For the test of mm/report.c, in a kernel with CONFIG_HOSTED_TEST_MEMORY: the first report of
- * 64 MiB or more keeps its blocks until an allocation waits for them, or until the test lets it
+ * For the test of mm/report.c, in a kernel with CONFIG_HOSTED_TEST_MEMORY: once it began, the
+ * first report of 64 MiB or more keeps its blocks until an allocation waits for them, or until the test lets it
  * go.
  */
+void hosted_report_test_begins(void);
 bool hosted_report_test_holding(unsigned long timeout);
 long hosted_report_test_held(void);
 bool hosted_report_test_waited(void);

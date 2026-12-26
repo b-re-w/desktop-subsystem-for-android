@@ -142,66 +142,6 @@ pub fn report_device_port<S: Subsystem>(
         .map_err(|e| format!("the service was not told of device port {port}: {e}"))
 }
 
-/// A piece of the caller's graphics memory window, as the service answers it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct GraphicsPiece {
-    pub offset: u64,
-    pub length: u64,
-    pub section_name: String,
-}
-
-impl GraphicsPiece {
-    fn from_wire(piece: &types::GraphicsMemoryPiece) -> GraphicsPiece {
-        GraphicsPiece {
-            offset: piece.offset,
-            length: piece.length,
-            section_name: piece.section_name.clone(),
-        }
-    }
-}
-
-/// The caller's graphics memory window, as the service answers ListGraphicsMemory.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct GraphicsMemoryList {
-    /// The window's size in bytes; 0 while the guest runs without one.
-    pub window: u64,
-    /// The cap the user's settings set, in bytes; 0 for none but the host's memory. Also there
-    /// while the guest runs without the window when its graphics memory goes through fixed
-    /// regions instead, whose cap the renderer keeps to itself.
-    pub cap: u64,
-    /// Every piece backed now.
-    pub pieces: Vec<GraphicsPiece>,
-    /// The units of the grants table backed now past the first, in order: each piece's offset
-    /// is its unit.
-    pub table_units: Vec<GraphicsPiece>,
-    /// Why the guest runs without the window, when something refused it this boot: the guest
-    /// started without it, and host-visible memory goes through shared memory of a fixed size,
-    /// or, without that too, is copied through the graphics stream.
-    pub unavailable: Option<String>,
-}
-
-/// A GraphicsMemoryGrowth as the client reads it.
-fn growth_from_wire(growth: types::GraphicsMemoryGrowth) -> Result<GraphicsPiece, GraphicsRefusal> {
-    match growth.piece {
-        Some(piece) if growth.refused == 0 => Ok(GraphicsPiece::from_wire(&piece)),
-        _ => Err(GraphicsRefusal {
-            commit_refused: growth.refused == types::GraphicsMemoryRefusal::CommitRefused as i32,
-            cap_reached: growth.refused == types::GraphicsMemoryRefusal::CapReached as i32,
-            detail: growth.detail,
-        }),
-    }
-}
-
-/// Why the service did not back a piece of graphics memory.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct GraphicsRefusal {
-    /// The host would not commit the memory.
-    pub commit_refused: bool,
-    /// The cap the user's settings set is reached.
-    pub cap_reached: bool,
-    pub detail: String,
-}
-
 /// What a call that uses a client up (a watch) takes: the client itself, or a subsystem's own
 /// client built on it.
 pub trait IntoClient {
@@ -293,80 +233,17 @@ impl<S> Client<S> {
         }))
     }
 
-    /// Asks the service to back `length` bytes at `offset` of the caller's graphics memory
-    /// window. The piece, or why it was refused.
-    pub fn grow_graphics_memory(
-        &mut self,
-        offset: u64,
-        length: u64,
-    ) -> Result<Result<GraphicsPiece, GraphicsRefusal>, ClientError<S>> {
-        let timeout = self.timeout;
-        match self.exchange(
-            request::Body::GrowGraphicsMemory(types::GrowGraphicsMemory { offset, length }),
-            timeout,
-        )? {
-            response::Body::GraphicsMemoryGrowth(growth) => Ok(growth_from_wire(growth)),
-            _ => Err(ClientError::Malformed(
-                "expected graphics memory pieces".into(),
-            )),
-        }
-    }
-
-    /// Asks the service to back the unit `unit` of the caller's grants table. The unit (its
-    /// offset is the unit), or why it was refused.
-    pub fn grow_graphics_table(
-        &mut self,
-        unit: u64,
-    ) -> Result<Result<GraphicsPiece, GraphicsRefusal>, ClientError<S>> {
-        let timeout = self.timeout;
-        match self.exchange(
-            request::Body::GrowGraphicsTable(types::GrowGraphicsTable { unit }),
-            timeout,
-        )? {
-            response::Body::GraphicsMemoryGrowth(growth) => Ok(growth_from_wire(growth)),
-            _ => Err(ClientError::Malformed(
-                "expected a unit of the graphics grants table".into(),
-            )),
-        }
-    }
-
-    /// Tells the service no entry of the unit `unit` of the grants table is in use, and it
-    /// drops it.
-    pub fn shrink_graphics_table(&mut self, unit: u64) -> Result<(), ClientError<S>> {
-        self.done(request::Body::ShrinkGraphicsTable(
-            types::ShrinkGraphicsTable { unit },
-        ))
-    }
-
-    /// Tells the service the guest let go of the piece at `offset`, which it then drops.
-    pub fn shrink_graphics_memory(&mut self, offset: u64) -> Result<(), ClientError<S>> {
-        self.done(request::Body::ShrinkGraphicsMemory(
-            types::ShrinkGraphicsMemory { offset },
-        ))
-    }
-
-    /// The caller's graphics memory window: its size, its cap (0 for none), every piece backed
-    /// now, and why there is none when something refused it this boot. The cap is there also
-    /// when the memory goes through fixed regions instead of the window.
-    pub fn list_graphics_memory(&mut self) -> Result<GraphicsMemoryList, ClientError<S>> {
+    /// The cap the settings put on the caller's graphics memory, in bytes, which its renderer
+    /// keeps to; 0 for none but the host's memory.
+    pub fn graphics_memory_cap(&mut self) -> Result<u64, ClientError<S>> {
         let timeout = self.timeout;
         match self.exchange(
             request::Body::ListGraphicsMemory(types::ListGraphicsMemory {}),
             timeout,
         )? {
-            response::Body::GraphicsMemoryPieces(list) => Ok(GraphicsMemoryList {
-                window: list.window,
-                cap: list.cap,
-                pieces: list.pieces.iter().map(GraphicsPiece::from_wire).collect(),
-                unavailable: Some(list.unavailable).filter(|why| !why.is_empty()),
-                table_units: list
-                    .table_units
-                    .iter()
-                    .map(GraphicsPiece::from_wire)
-                    .collect(),
-            }),
+            response::Body::GraphicsMemoryPieces(list) => Ok(list.cap),
             _ => Err(ClientError::Malformed(
-                "expected graphics memory pieces".into(),
+                "expected the cap on graphics memory".into(),
             )),
         }
     }
@@ -656,6 +533,24 @@ impl<S> Client<S> {
         }
     }
 
+    /// Holds the caller's shared folders for their guest: the client hears which they are, each
+    /// time the settings are saved, and says what became of each. The connection carries nothing
+    /// else from here on, so the client is used up.
+    pub fn serve_shared_folders(mut self) -> Result<SharedFoldersStream<S>, ClientError<S>> {
+        match self.exchange(
+            request::Body::ServeSharedFolders(types::ServeSharedFolders {}),
+            self.timeout,
+        )? {
+            response::Body::Done(_) => Ok(SharedFoldersStream {
+                connection: self.connection,
+                names: PhantomData,
+            }),
+            _ => Err(ClientError::Malformed(
+                "expected the answer that the shared folders are served".into(),
+            )),
+        }
+    }
+
     /// Receives the web links the caller's guest opens, for the host's browser. The
     /// connection carries nothing else from here on, so the client is used up.
     pub fn watch_links(mut self) -> Result<LinkStream<S>, ClientError<S>> {
@@ -703,18 +598,6 @@ impl<S> Client<S> {
         self.done(request::Body::LayOutPrintJob(layout_to_wire(
             job_id, layout_id, layout,
         )))
-    }
-
-    /// Tells the caller's guest that the client reads a document it was given in the memory
-    /// the guest shares for print documents no more ([`PrintPdf::InRegion`]).
-    pub fn release_print_job_document(
-        &mut self,
-        job_id: u32,
-        layout_id: u32,
-    ) -> Result<(), ClientError<S>> {
-        self.done(request::Body::ReleasePrintJobDocument(
-            types::ReleasePrintJobDocument { job_id, layout_id },
-        ))
     }
 
     /// Tells the caller's guest what became of one of its print jobs.
@@ -861,12 +744,12 @@ impl<S> Client<S> {
         self.answer(id, timeout)
     }
 
-    /// Waits at most `timeout` for the answer to request `id` and returns its body; an error
-    /// answer is an error.
+    /// Waits at most `timeout` ([`UNTIL_CLOSED`]: with no limit) for the answer to request `id`
+    /// and returns its body; an error answer is an error.
     pub fn answer(&mut self, id: u64, timeout: Duration) -> Result<response::Body, ClientError<S>> {
         let frame = self
             .connection
-            .recv(Some(timeout))
+            .recv(wait_limit(timeout))
             .map_err(ClientError::Transport)?;
         let response = match decode(&frame) {
             Ok(Envelope {
@@ -977,6 +860,34 @@ impl<S> BluetoothServiceStream<S> {
             control: dsx_protocol::encode(message),
         });
         send(&mut *self.connection, frame).map_err(ClientError::Transport)
+    }
+}
+
+/// A connection that holds the caller's shared folders for their guest, from
+/// [`Client::serve_shared_folders`].
+pub struct SharedFoldersStream<S> {
+    connection: Box<dyn Connection>,
+    names: PhantomData<fn() -> S>,
+}
+
+impl<S> SharedFoldersStream<S> {
+    /// The folders the settings share, after each save of them, waiting at most `timeout`.
+    /// `Ok(None)` means none came in time; an error means the connection has ended.
+    pub fn next(&mut self, timeout: Duration) -> Result<Option<Vec<String>>, ClientError<S>> {
+        let frame = match self.connection.recv(wait_limit(timeout)) {
+            Ok(frame) => frame,
+            Err(TransportError::Timeout) => return Ok(None),
+            Err(error) => return Err(ClientError::Transport(error)),
+        };
+        match decode(&frame) {
+            Ok(Envelope {
+                body: Some(Body::SharedFoldersWanted(wanted)),
+            }) => Ok(Some(wanted.folders)),
+            Ok(_) => Err(ClientError::Malformed(
+                "expected the folders that are shared".into(),
+            )),
+            Err(error) => Err(ClientError::Malformed(error.to_string())),
+        }
     }
 }
 
@@ -1245,6 +1156,16 @@ impl<S> StreamSender<S> {
         }))
     }
 
+    /// Says what became of each shared folder, on a stream of [`Client::serve_shared_folders`].
+    pub fn send_folder_states(
+        &mut self,
+        states: &[(String, dsx_files::held_folders::FolderState)],
+    ) -> Result<(), ClientError<S>> {
+        self.send(Body::SharedFolderStates(types::SharedFolderStates {
+            folders: dsx_files::held_folders::states_to_wire(states),
+        }))
+    }
+
     /// Sends a Bluetooth message of the host, as [`BluetoothServiceStream::send`] does.
     pub fn send_bluetooth(&mut self, message: &control::Envelope) -> Result<(), ClientError<S>> {
         self.send(Body::BluetoothServiceFrame(types::BluetoothServiceFrame {
@@ -1295,6 +1216,7 @@ macro_rules! stream_handles {
 stream_handles!(
     LanguageServiceStream,
     BluetoothServiceStream,
+    SharedFoldersStream,
     LocationStream,
     GeocodeStream,
     PrintStream,

@@ -1,0 +1,127 @@
+Copy from and to a program through its page tables
+A program's memory is not at its own addresses in the host process. The
+checks of copyio() stay; the copies themselves are the machine layer's.
+
+diff --git a/osfmk/conf/files.x86_64 b/osfmk/conf/files.x86_64
+index c64973cd54d1..e7e954827c79 100644
+--- a/osfmk/conf/files.x86_64
++++ b/osfmk/conf/files.x86_64
+@@ -31,6 +31,7 @@ osfmk/hosted/hosted_trustcache.c	optional config_hosted
+ osfmk/hosted/hosted_pmap.c	optional config_hosted
+ osfmk/hosted/hosted_pages.c	optional config_hosted
+ osfmk/hosted/hosted_space.c	optional config_hosted
++osfmk/hosted/hosted_copy.c	optional config_hosted
+ osfmk/hosted/hosted_processors.c	optional config_hosted
+ osfmk/hosted/hosted_time.c	optional config_hosted
+ 
+diff --git a/osfmk/x86_64/copyio.c b/osfmk/x86_64/copyio.c
+index efa4a8d9f8a2..e00c74f54c6c 100644
+--- a/osfmk/x86_64/copyio.c
++++ b/osfmk/x86_64/copyio.c
+@@ -40,6 +40,9 @@
+ #include <vm/vm_kern.h>
+ #include <vm/vm_fault.h>
+ #include <san/kasan.h>
++#if CONFIG_HOSTED
++#include <hosted/hosted_copy.h>
++#endif
+ 
+ #include <sys/kdebug.h>
+ 
+@@ -136,6 +139,44 @@ smaplog_add_entry(boolean_t enabling)
+ }
+ #endif /* ENABLE_SMAPLOG */
+ 
++#if CONFIG_HOSTED
++/*
++ * A program's memory is not at its own addresses in the host process: hosted/hosted_copy.c finds it.
++ * `map` is the program's, or VM_MAP_NULL when its side is the kernel's too.
++ */
++static int
++copyio_hosted(int copy_type, vm_map_t map, user_addr_t user_addr, char *kernel_addr,
++    vm_size_t nbytes, vm_size_t *lencopied)
++{
++	vm_size_t copied = 0;
++	int error;
++
++	switch (copy_type) {
++	case COPYIN:
++		return hosted_copy_in(map, user_addr, kernel_addr, nbytes);
++	case COPYOUT:
++		return hosted_copy_out(map, kernel_addr, user_addr, nbytes);
++	case COPYINPHYS:
++		return hosted_copy_in(map, user_addr, PHYSMAP_PTOV(kernel_addr), nbytes);
++	case COPYOUTPHYS:
++		return hosted_copy_out(map, PHYSMAP_PTOV(kernel_addr), user_addr, nbytes);
++	case COPYINATOMIC32:
++	case COPYINATOMIC64:
++		return hosted_word_in(map, user_addr, kernel_addr, nbytes);
++	case COPYOUTATOMIC32:
++	case COPYOUTATOMIC64:
++		return hosted_word_out(map, kernel_addr, user_addr, nbytes);
++	case COPYINSTR:
++		error = hosted_copy_string(map, user_addr, kernel_addr, nbytes, &copied);
++		if (error != EFAULT) {
++			*lencopied = copied;
++		}
++		return error;
++	default:
++		panic("copyio: no copy is of type %d", copy_type);
++	}
++}
++#else /* CONFIG_HOSTED */
+ extern boolean_t pmap_smap_enabled;
+ static inline void
+ user_access_enable(void)
+@@ -157,6 +198,7 @@ user_access_disable(void)
+ #endif
+ 	}
+ }
++#endif /* CONFIG_HOSTED */
+ 
+ #if COPYIO_TRACE_ENABLED
+ #define COPYIO_TRACE(x, a, b, c, d, e) KERNEL_DEBUG_CONSTANT(x, a, b, c, d, e)
+@@ -170,10 +212,12 @@ copyio(int copy_type, user_addr_t user_addr, char *kernel_addr,
+ {
+ 	thread_t        thread = current_thread();
+ 	pmap_t          pmap;
+-	vm_size_t       bytes_copied;
+ 	int             error = 0;
++#if !CONFIG_HOSTED
++	vm_size_t       bytes_copied;
+ 	boolean_t       istate = FALSE;
+ 	boolean_t       recursive_CopyIOActive;
++#endif
+ #if     COPYIO_TRACE_ENABLED
+ 	int             debug_type = 0xeff70010;
+ 	debug_type += (copy_type << 2);
+@@ -192,7 +236,9 @@ copyio(int copy_type, user_addr_t user_addr, char *kernel_addr,
+ 	}
+ 
+ 	pmap = thread->map->pmap;
++#if !CONFIG_HOSTED
+ 	boolean_t nopagezero = thread->map->pmap->pagezero_accessible;
++#endif
+ 
+ 	if ((copy_type != COPYINPHYS) && (copy_type != COPYOUTPHYS)) {
+ 		if (__improbable((vm_offset_t)kernel_addr < VM_MIN_KERNEL_AND_KEXT_ADDRESS)) {
+@@ -232,6 +278,11 @@ copyio(int copy_type, user_addr_t user_addr, char *kernel_addr,
+ 	}
+ #endif
+ 
++#if CONFIG_HOSTED
++	error = copyio_hosted(copy_type,
++	    pmap == kernel_pmap || use_kernel_map ? VM_MAP_NULL : thread->map,
++	    user_addr, kernel_addr, nbytes, lencopied);
++#else /* CONFIG_HOSTED */
+ 	/*
+ 	 * If the no_shared_cr3 boot-arg is set (true), the kernel runs on
+ 	 * its own pmap and cr3 rather than the user's -- so that wild accesses
+@@ -382,6 +433,7 @@ copyio(int copy_type, user_addr_t user_addr, char *kernel_addr,
+ 	} else if (!recursive_CopyIOActive) {
+ 		thread->machine.specFlags &= ~CopyIOActive;
+ 	}
++#endif /* CONFIG_HOSTED */
+ 
+ out:
+ 	COPYIO_TRACE(debug_type | DBG_FUNC_END, user_addr, kernel_addr, nbytes, error, 0);

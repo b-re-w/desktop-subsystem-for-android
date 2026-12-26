@@ -18,6 +18,7 @@ use dsa_protocol::renderer::types::{
     envelope::Body, ForgetDisplay, FramePath, MemoryReport, MemoryRequest, Start, Started, Target,
     TargetRequest,
 };
+use dsx_window::compositor::frame_display::task_display;
 
 use crate::compositor::renderer::FrameSink;
 use crate::compositor::surface::Surface;
@@ -140,8 +141,11 @@ impl RendererClient {
             request.exact,
         );
         let handle = (!raw.is_null()).then_some(serial);
+        // The display the frame came on also says whether it holds a secure layer; the surfaces
+        // a display was given are its task's whichever it says.
+        let display = task_display(request.display_id);
         let given = self.book.lock().unwrap_or_else(|e| e.into_inner()).give(
-            request.display_id,
+            display,
             handle,
             &request.held_textures,
         );

@@ -43,6 +43,8 @@ grep -Fq 'compile-check.lock' <<<"$code" && grep -Fq "'None')" <<<"$code" ||
     fail 'the exclusive lock across worktrees is gone'
 grep -Fq '[System.Threading.Mutex]::new(' <<<"$code" ||
     fail 'checks that wait no longer take turns in the order they came'
+grep -Fq '$turns[$place].ReleaseMutex()' <<<"$code" ||
+    fail 'a script that runs several checks keeps the turn of one that ended'
 test "$(grep -o 'compile-check[-0-9]*\.lock' <<<"$code" | sort -u | wc -l)" -eq 2 ||
     fail 'more or fewer than two checks may run at a time'
 grep -Fq "if (\$Kind -ne 'kernel-c')" <<<"$code" ||
@@ -57,5 +59,21 @@ grep -Fq 'wsl.exe --terminate $distro' <<<"$code" ||
 grep -Fq 'nice -n 19 make' <<<"$helper" || fail 'the kernel is not compiled at the lowest priority'
 grep -Fq -- '-j4)' <<<"$helper" || fail 'the kernel is not compiled on four cores'
 grep -Fq 'OMP_NUM_THREADS=4' <<<"$helper" || fail 'build.sh may use every core'
+
+# The check compiles each changed test program by itself. What one includes from its own folder is
+# there, or the folder's prepare.sh makes it.
+grep -Fq 'prepare.sh" "$made"' <<<"$helper" ||
+    fail 'the kernel check does not make the files that a test program needs made first'
+made="$(mktemp -d)"
+trap 'rm -rf "$made"' EXIT
+while IFS= read -r program; do
+    folder="$(dirname "$program")"
+    rm -f "$made"/*
+    [[ ! -e "$folder/prepare.sh" ]] || bash "$folder/prepare.sh" "$made"
+    while IFS= read -r included; do
+        [[ -e "$folder/$included" || -s "$made/$included" ]] ||
+            fail "nothing makes $included, which ${program#"$repo_root"/} includes"
+    done < <(sed -n 's/^#include "\([^"]*\)".*/\1/p' "$program")
+done < <(find "$repo_root/dsx/kernel/linux/tests" -name '*.c')
 
 echo "ok    compile check exits with the tool's code and waits on the tool alone"

@@ -1,5 +1,5 @@
-//! The Linux host: the Android VM over KVM and vsock, the host's devices lent to the guest,
-//! and the display, input and desktop shell.
+//! The Linux host: each user's Android, whose kernel is a program of this host, the host's
+//! devices lent to it, and the display, input and desktop shell.
 //!
 //! [`compositor`] shows each Android task in a Wayland toplevel of its own, with the task's
 //! frames from gfxstream's host renderer, which runs in a process of its own (`renderer`,
@@ -15,21 +15,12 @@
 //! [`interface_language`] picks the language the host's own words are shown in from the
 //! session's locale, as gettext does.
 //!
-//! The VM and the service:
-//! - [`crosvm`]: the VM as a crosvm command line (KVM, virtio disks, vhost-vsock, a balloon
-//!   with free page reporting, virtio-mem for growth, the network adapter, the device
-//!   sandbox);
-//! - [`launcher`]: starts and stops each user's VM as that user, and resizes, freezes and stops
-//!   it through crosvm's control socket ([`crosvm_control`]);
-//! - [`vsock`]: the host's end of the guest's control, log and file ports, each connection
-//!   routed to the session of the VM it comes from;
-//! - [`network`]: NAT through passt, or the host's LAN through a macvtap;
-//! - [`vm_working_set`]: paging out an idle VM's memory from crosvm, and the swap writes that
-//!   cost;
-//! - [`image`]: what a VM boots from an image folder, and each user's disk;
+//! The service:
+//! - `kernel_android`: starts each user's Android and serves it, and says where the user's own
+//!   programs (the renderer, the print dialog) serve its kernel;
 //! - [`service`]: the system service behind `/run/dsa/host.sock`, one session per user
 //!   (`dsa-linux-hostd`), and [`sensor_buffers`], the IIO sensor buffers it sets up and lends
-//!   to each user's device lender, which reads them as [`iio_scan`] lays their samples out;
+//!   to each user's Android, which reads them as [`iio_scan`] lays their samples out;
 //! - [`root_approval`]: the administrator prompt an Android app's root request waits for,
 //!   through polkit in the user's desktop session, with longer to answer while a screen
 //!   reader runs there (`screen_reader`);
@@ -41,12 +32,8 @@
 //!   KeyMint root key each user's session serves, and [`host_certificates`], the root
 //!   certificates an administrator added to the system's store, which Android trusts too.
 //!
-//! An Android whose kernel is a program of this host (`kernel_process` in the configuration)
-//! needs no VM: `kernel_android` starts it and serves it, and says where the user's own
-//! programs (the renderer, the print dialog) serve its kernel.
-//!
 //! The rules are plain functions and types, tested on every host. The parts that talk to
-//! the window system, the buses, the devices and the VM build on Linux only, so the workspace
+//! the window system, the buses, the devices and the kernel build on Linux only, so the workspace
 //! builds everywhere.
 
 pub mod accessibility;
@@ -56,36 +43,26 @@ pub mod compositor;
 pub mod computer_identity;
 pub mod config;
 #[cfg(target_os = "linux")]
-pub use dsa_host_vm_linux::crosvm_control;
-pub use dsa_host_vm_linux::{console, crosvm};
-#[cfg(target_os = "linux")]
 pub mod devices;
-pub mod fetch;
 #[cfg(target_os = "linux")]
 pub use dsx_hal::host_certificates::host as host_certificates;
 pub mod host_lock;
 #[cfg(target_os = "linux")]
 pub mod host_services;
-pub use dsa_host_vm_linux::image;
 pub use dsx_hal::iio_scan;
 pub mod input;
 pub mod interface_language;
 #[cfg(target_os = "linux")]
 pub mod kernel_android;
 #[cfg(target_os = "linux")]
-pub use dsa_host_vm_linux::launcher;
-#[cfg(target_os = "linux")]
 pub mod memory;
 pub mod monitor_density;
 pub mod monitor_refresh;
 #[cfg(target_os = "linux")]
 pub mod monitors;
-pub use dsa_host_vm_linux::network;
 #[cfg(target_os = "linux")]
 pub mod org_policy;
 pub mod package_updates;
-#[cfg(target_os = "linux")]
-pub use dsa_host_vm_linux::performance;
 pub mod polkit_record;
 #[cfg(target_os = "linux")]
 pub mod renderer;
@@ -105,9 +82,6 @@ pub mod tpm2;
 pub use dsa_host_unix::users;
 #[cfg(target_os = "linux")]
 pub mod vm_leftovers;
-pub use dsa_host_vm_linux::vm_working_set;
-#[cfg(target_os = "linux")]
-pub use dsa_host_vm_linux::vsock;
 #[cfg(target_os = "linux")]
 pub mod window_manager;
 

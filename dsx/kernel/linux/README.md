@@ -32,7 +32,7 @@ back what the frame holds. `/dev/console` is a terminal whose output the host pr
 beside the kernel's own messages (`kernel/console.c`); nothing can be read from it yet. The kernel's own mappings (`vmalloc`) are told to the host, which shows the same pages of the
 kernel's memory at the same addresses of the host process (`mm/vmap.c`, `kernel_map`). BPF's
 programs, seccomp's filters among them, are made into x86-64 code (`net/bpf_jit.c`) in pages that are shown there
-to be run and not written; a test kernel (`tests/own-tests.config`) runs the kernel's own tests of them, of these mappings and of the guard of su (`security/su_guard_test.c`), as it starts. Memory the kernel frees goes
+to be run and not written; a test kernel (`tests/own-tests.config`) runs the kernel's own tests of them, of these mappings, of the guard of su (`security/su_guard_test.c`) and of who gets the guest's graphics memory (`net/graphics_memory_test.c`), as it starts. Memory the kernel frees goes
 back to the host until the kernel uses it again (`mm/report.c`, `memory_free`); `/proc/hosted_free` says how much of it has not. A page that one process alone uses is in that process's own memory, and the
 kernel has its bytes brought before it touches them (`mm/own.c`, `page_bring`). The parts still missing (telling every processor of a change to
 the kernel's own page tables at once: `flush_tlb_all`) stop the kernel and name themselves
@@ -105,6 +105,11 @@ kernel's cache holds it in memory. When the host gives a key for the disk
 (`dsx-process-kernel --disk-key <name>`, the key's 32 bytes first on the process's input), every
 page of it is encrypted on the host's disk with AES-256-XTS, and nothing a file system keeps there,
 names and sizes included, is plain text. `tests/encrypt-disk.py` encrypts a disk the same way.
+With `hosted_disk_later` on the command line, disks also come and go while the kernel runs: a program
+with `CAP_SYS_ADMIN` outside every PID namespace writes `read`, `write` or `grow` and
+`<name>=<folder>/<path>` to `/sys/devices/platform/hosted/add`, and a disk's name to `remove` beside
+it. A disk that something still uses is not removed (`EBUSY`). Once one is, the host has its file
+closed and may move or delete it.
 
 The guest's data is the file system `hosted_data` (`fs/data.c`), laid over a folder of an ext4:
 `mount -t hosted_data -o contents=<folder>/<path> <the ext4's folder> /data`. Names, owners,

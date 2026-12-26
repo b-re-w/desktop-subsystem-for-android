@@ -1,0 +1,17 @@
+Keep where the host's pages of a program are
+A host without compartments has code of its own in a program's process, at addresses that the kernel sets
+aside in the program's map. The kernel does that once for each program, and keeps the address with the
+rest of what the host shows of it.
+
+diff --git a/osfmk/i386/pmap.h b/osfmk/i386/pmap.h
+index df62153626dc..2d0d217fd633 100644
+--- a/osfmk/i386/pmap.h
++++ b/osfmk/i386/pmap.h
+@@ -619,6 +619,7 @@ struct pmap {
+ 	simple_lock_data_t      pm_space_lock;  /* held while that changes, and while the kernel copies */
+ 	unsigned long   pm_space;       /* the host's number for it, 0 when no program runs in it */
+ 	struct hosted_queue *pm_space_queue;
++	vm_map_offset_t pm_space_host; /* where the host's own pages of the process are, 0 when it has none */
+ #endif
+ #if MACH_ASSERT
+ 	boolean_t       pmap_stats_assert;

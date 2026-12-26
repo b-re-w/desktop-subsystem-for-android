@@ -1,11 +1,6 @@
 //! The host's share of each user's Android: its kernel (`dsa-kernel`) and that kernel's
-//! processes (`dsa-process`), or its crosvm process where it runs in a VM, and the window
-//! manager, the graphics renderer (`dsa-gfx`) and the window processes in the user's session,
-//! from `/proc`.
-//!
-//! crosvm keeps the guest's memory in a memory file that its sandboxed device processes map
-//! too, so the guest's pages count as shared in crosvm's own `smaps_rollup`. The VM's share is
-//! therefore everything resident or swapped out in the crosvm process, which maps all of it.
+//! processes (`dsa-process`), and the window manager, the graphics renderer (`dsa-gfx`) and the
+//! window processes in the user's session, from `/proc`.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -35,12 +30,6 @@ pub fn private_kb(smaps_rollup: &str) -> Option<u64> {
 /// them is in what [`beside_the_kernels`] says the process has itself.
 pub fn share_of_files_kb(smaps_rollup: &str) -> u64 {
     kb_field(smaps_rollup, "Pss_File:").unwrap_or(0)
-}
-
-/// The VM's memory from its crosvm process's `/proc/<pid>/status`, in KiB: resident and
-/// swapped out, shared with its device processes or not.
-pub fn vm_kb(status: &str) -> Option<u64> {
-    Some(resident_kb(status)? + kb_field(status, "VmSwap:").unwrap_or(0))
 }
 
 fn kb_field(text: &str, name: &str) -> Option<u64> {
@@ -113,49 +102,6 @@ pub fn process(pid: u32, role: HostRole) -> Option<HostProcessMemory> {
     })
 }
 
-/// The memory of a VM's crosvm process: all of the guest's, and the pages of the disks it maps,
-/// which are files the host drops when it needs the room.
-pub fn vm(pid: u32) -> Option<(HostProcessMemory, Shared)> {
-    let dir = format!("/proc/{pid}");
-    let status = std::fs::read_to_string(format!("{dir}/status")).ok()?;
-    let working_set_kb = resident_kb(&status)?;
-    // A crosvm started with `--pmem` maps the direct-mapped disks' files; the guest's memory
-    // is a memory file, counted as shared memory, not as a file's.
-    let with_disks = std::fs::read(format!("{dir}/cmdline")).is_ok_and(|line| maps_disks(&line));
-    let files_kb = if with_disks {
-        mapped_file_kb(&status).min(working_set_kb)
-    } else {
-        0
-    };
-    let memory = HostProcessMemory {
-        role: HostRole::Kernel,
-        pid,
-        working_set_kb,
-        private_kb: vm_kb(&status).unwrap_or(working_set_kb),
-        private_working_set_kb: Some(working_set_kb - files_kb),
-    };
-    let shared = Shared {
-        kb: Some(0),
-        files_kb,
-    };
-    Some((memory, shared))
-}
-
-/// The resident pages a process maps from files (`RssFile` of a `/proc/<pid>/status`), in
-/// KiB: for a crosvm process that maps the direct-mapped disks, their pages, and its own
-/// program files, a few MiB.
-pub fn mapped_file_kb(status: &str) -> u64 {
-    kb_field(status, "RssFile:").unwrap_or(0)
-}
-
-/// Whether a crosvm command line (`/proc/<pid>/cmdline`, its words NUL-separated) attaches a
-/// disk as persistent memory.
-pub fn maps_disks(cmdline: &[u8]) -> bool {
-    cmdline
-        .split(|&b| b == 0)
-        .any(|word| word == b"--pmem" || word.starts_with(b"--pmem="))
-}
-
 /// A process's memory from its `/proc/<pid>/smaps_rollup`, where the guest's kernel says how much
 /// of its own memory takes the host's: a page of that is in a memory file, and counts as private
 /// in a process that maps it alone. What a process has itself is what no file has. A page that
@@ -175,8 +121,7 @@ pub fn beside_the_kernels(
     })
 }
 
-/// The role of a process of an Android whose kernel is a program of this host, from its program
-/// and its command line: the guest's programs name their processes themselves, so the name that
+/// The role of a process of Android itself, from its program and its command line: the guest's programs name their processes themselves, so the name that
 /// [`role_of`] goes by is not DSA's. The first process of the container both run in is the
 /// kernel's too.
 pub fn guests_role(program: Option<&Path>, cmdline: &[u8]) -> Option<HostRole> {
@@ -252,8 +197,7 @@ fn processes_of(uid: u32) -> impl Iterator<Item = (u32, PathBuf)> {
     })
 }
 
-/// The processes of `account`'s Android whose kernel is a program of this host, and of its windows,
-/// and the pages of files that those of Android itself hold, each once.
+/// The processes of `account`'s Android and of its windows, and the pages of files that those of Android itself hold, each once.
 fn kernel_processes(account: &Account) -> (Vec<HostProcessMemory>, u64) {
     let _acting = match ThreadAs::user(account) {
         Ok(acting) => acting,
@@ -280,43 +224,18 @@ fn kernel_processes(account: &Account) -> (Vec<HostProcessMemory>, u64) {
 }
 
 /// [`HostMemory`] from `/proc`.
-pub struct ProcHostMemory {
-    /// Whether Android's kernel is a program of this host, in place of a VM.
-    pub kernel: bool,
-}
+pub struct ProcHostMemory;
 
 impl HostMemory for ProcHostMemory {
-    fn measure(&self, user: &str, vm_id: Option<&str>) -> (Vec<HostProcessMemory>, Option<Shared>) {
-        if self.kernel {
-            let account = crate::users::uid_of(user).and_then(Account::of_uid);
-            let (mut found, files_kb) = account
-                .map(|account| kernel_processes(&account))
-                .unwrap_or_default();
-            found.sort_by_key(|process| (process.role.rank(), process.pid));
-            // The rest of what they share the kernel's process says: how much of its memory takes
-            // the host's, each page once.
-            let shared = (files_kb > 0).then_some(Shared { kb: None, files_kb });
-            return (found, shared);
-        }
-        let mut found = Vec::new();
-        // A VM's process has all of its guest's memory, so nothing more is shared.
-        let mut shared = None;
-        if let Some((memory, files)) = vm_id
-            .and_then(|cid| cid.parse().ok())
-            .and_then(crate::launcher::vm_process)
-            .and_then(vm)
-        {
-            found.push(memory);
-            shared = Some(files);
-        }
-        let Ok(uid) = crate::users::uid_of(user) else {
-            return (found, shared);
-        };
-        found.extend(processes_of(uid).filter_map(|(pid, folder)| {
-            let name = std::fs::read_to_string(folder.join("comm")).ok()?;
-            process(pid, role_of(name.trim())?)
-        }));
+    fn measure(&self, user: &str, _: Option<&str>) -> (Vec<HostProcessMemory>, Option<Shared>) {
+        let account = crate::users::uid_of(user).and_then(Account::of_uid);
+        let (mut found, files_kb) = account
+            .map(|account| kernel_processes(&account))
+            .unwrap_or_default();
         found.sort_by_key(|process| (process.role.rank(), process.pid));
+        // The rest of what they share the kernel's process says: how much of its memory takes
+        // the host's, each page once.
+        let shared = (files_kb > 0).then_some(Shared { kb: None, files_kb });
         (found, shared)
     }
 
@@ -337,12 +256,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn nfr1_the_vms_resident_and_private_memory_are_read_from_proc() {
+    fn nfr1_a_processs_resident_and_private_memory_are_read_from_proc() {
         let status =
-            "Name:\tdsa-android-100\nUid:\t1000\t1000\t1000\t1000\nVmRSS:\t  812345 kB\nVmSwap:\t 5 kB\n";
+            "Name:\tdsa-gfx\nUid:\t1000\t1000\t1000\t1000\nVmRSS:\t  812345 kB\nVmSwap:\t 5 kB\n";
         assert_eq!(resident_kb(status), Some(812_345));
-        // The guest's memory is shared with crosvm's device processes, and is all the VM's.
-        assert_eq!(vm_kb(status), Some(812_350));
         assert_eq!(owner_uid(status), Some(1000));
         let rollup = "Rss: 9 kB\nPrivate_Clean:  100 kB\nPrivate_Dirty:  700000 kB\nSwap: 20 kB\n";
         assert_eq!(private_kb(rollup), Some(700_120));
@@ -351,20 +268,6 @@ mod tests {
         assert_eq!(role_of("dsa-compositor"), Some(HostRole::WindowManager));
         assert_eq!(role_of("dsa-gfx"), Some(HostRole::Renderer));
         assert_eq!(role_of("bash"), None);
-    }
-
-    #[test]
-    fn nfr1_the_pages_of_the_disks_crosvm_maps_are_told_apart() {
-        let status = "VmRSS:\t  900000 kB\nRssAnon:\t 1000 kB\nRssFile:\t  450000 kB\n\
-                      RssShmem:\t  449000 kB\n";
-        assert_eq!(mapped_file_kb(status), 450_000);
-        assert_eq!(mapped_file_kb("VmRSS:\t 5 kB\n"), 0);
-        let mapped = b"crosvm\0run\0--pmem\0path=/var/lib/dsa/direct-mapped/a.img,ro=true\0";
-        assert!(maps_disks(mapped));
-        assert!(maps_disks(b"crosvm\0run\0--pmem=path=/x.img\0"));
-        assert!(!maps_disks(b"crosvm\0run\0--block\0path=/x.img,ro=true\0"));
-        // A path that merely names it is not the option.
-        assert!(!maps_disks(b"crosvm\0run\0--block\0path=/--pmem.img\0"));
     }
 
     #[test]

@@ -101,6 +101,9 @@ public final class DsaService {
         s.network = json["network"].isObject ? readNetwork(json["network"]) : nil
         s.fileSharing = json.bool("file_sharing", missing: true)
         s.sharedFolders = json["shared_folders"].isArray ? json.strings("shared_folders") : nil
+        for folder in json["shared_folder_states"].items {
+            s.sharedFolderStates[folder.string("folder")] = SharedFolderState(rawValue: folder.string("state"))
+        }
         s.adbAutoConnect = json.bool("adb_auto_connect", missing: true)
         s.adbAutoConnectState = AdbAutoConnectState.read(json.optionalString("adb_auto_connect_state"))
         s.rootElevation = json.bool("root_elevation")
@@ -148,7 +151,7 @@ public final class DsaService {
             port: json["port"].number?.intValue ?? 0, owner: json.string("owner"), name: json.string("name"),
             listening: json.bool("listening"), open: json.bool("open"),
             hostPort: json["host_port"].number?.intValue ?? 0, taken: json.bool("taken"),
-            changeable: json.bool("changeable"), shared: json.bool("shared"))
+            changeable: json.bool("changeable"), shared: json.bool("shared"), udp: json.bool("udp"))
     }
 
     public func settings() async throws -> SettingsInfo { DsaService.readSettings(try await runJson(["settings"])) }
@@ -172,7 +175,7 @@ public final class DsaService {
     /// Opens or closes a port of an app at this Mac's localhost, reached there at `hostPort`. It
     /// applies at once.
     public func setLocalhostPort(_ port: PortInfo, open: Bool, hostPort: Int) async throws -> SettingsInfo {
-        try await set("localhost-port", "\(port.owner):\(port.port)=\(onOff(open)):\(hostPort)")
+        try await set("localhost-port", "\(port.owner):\(port.port)\(port.udp ? "/udp" : "")=\(onOff(open)):\(hostPort)")
     }
     public func setAdbPort(_ port: Int) async throws -> SettingsInfo { try await set("adb-port", String(port)) }
     /// Whether developer mode's port is attached to this Mac's adb server by itself.

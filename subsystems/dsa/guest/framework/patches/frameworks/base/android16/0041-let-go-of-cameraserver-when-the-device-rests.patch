@@ -1,0 +1,208 @@
+Subject: CameraServiceProxy: let go of cameraserver when the device rests
+
+cameraserver ends when the device rests and nobody holds it (frameworks/native 0041). The system
+server held it twice: in CameraServiceProxy, and in CameraManager, for the callbacks of the
+biometric service and the window manager. Both let go of it now when the device rests, unless a
+camera is open.
+
+They take it again when cameraserver says that it has started (pingForUserUpdate), or that a camera
+is opened, both of which it tells CameraServiceProxy already. CameraManager keeps the callbacks and
+what it knows of the cameras, and tells the callbacks of what changed meanwhile when it is back.
+
+CameraManager in an app waits for cameraserver's start. The system server does not: cameraserver
+asks it for things while it starts.
+
+Applies to frameworks/base of Android 16, after 0040.
+---
+--- a/core/java/android/hardware/camera2/CameraManager.java
++++ b/core/java/android/hardware/camera2/CameraManager.java
+@@ -36,6 +36,7 @@ import android.annotation.SystemApi;
+ import android.annotation.SystemService;
+ import android.annotation.TestApi;
+ import android.app.ActivityManager;
++import android.app.ActivityThread;
+ import android.app.CameraCompatTaskInfo;
+ import android.app.TaskInfo;
+ import android.app.compat.CompatChanges;
+@@ -2245,6 +2246,25 @@ public final class CameraManager {
+      * A per-process global camera manager instance, to retain a connection to the camera service,
+      * and to distribute camera availability notices to API-registered callbacks
+      */
++    /**
++     * DSA: lets go of the camera service in this process, for the system server when the device
++     * rests. Returns whether it was held.
++     *
++     * @hide
++     */
++    public static boolean dsaLetGoOfCameraService() {
++        return CameraManagerGlobal.get().dsaLetGoOfCameraService();
++    }
++
++    /**
++     * DSA: takes the camera service again for the callbacks of this process, once it runs.
++     *
++     * @hide
++     */
++    public static void dsaTakeCameraServiceAgain() {
++        CameraManagerGlobal.get().dsaTakeCameraServiceAgain();
++    }
++
+     private static final class CameraManagerGlobal extends ICameraServiceListener.Stub
+             implements IBinder.DeathRecipient {
+ 
+@@ -2376,7 +2396,12 @@ public final class CameraManager {
+ 
+             Log.i(TAG, "Connecting to camera service");
+ 
+-            IBinder cameraServiceBinder = ServiceManager.getService(CAMERA_SERVICE_BINDER_NAME);
++            // DSA: cameraserver runs only while it is used, so this may have to start it. The
++            // system server never waits: cameraserver asks it for things as it starts, and says
++            // when it has.
++            IBinder cameraServiceBinder = ActivityThread.isSystem()
++                    ? ServiceManager.getService(CAMERA_SERVICE_BINDER_NAME)
++                    : ServiceManager.waitForService(CAMERA_SERVICE_BINDER_NAME);
+             if (cameraServiceBinder == null) {
+                 // Camera service is now down, leave mCameraService as null
+                 return;
+@@ -2402,6 +2427,19 @@ public final class CameraManager {
+                         Thread.currentThread().getId(), mDeviceStatus.size()));
+ 
+                 CameraStatus[] cameraStatuses = cameraService.addListener(this);
++                // DSA: only after dsaLetGoOfCameraService is any known here. One that went while
++                // nobody listened goes now.
++                final Set<DeviceCameraInfo> present = new ArraySet<>();
++                for (CameraStatus cameraStatus : cameraStatuses) {
++                    present.add(new DeviceCameraInfo(cameraStatus.cameraId, cameraStatus.deviceId));
++                }
++                // From the end, because onStatusChangedLocked removes entries.
++                for (int i = mDeviceStatus.size() - 1; i >= 0; i--) {
++                    DeviceCameraInfo known = mDeviceStatus.keyAt(i);
++                    if (!present.contains(known)) {
++                        onStatusChangedLocked(ICameraServiceListener.STATUS_NOT_PRESENT, known);
++                    }
++                }
+                 for (CameraStatus cameraStatus : cameraStatuses) {
+                     DeviceCameraInfo info = new DeviceCameraInfo(cameraStatus.cameraId,
+                             cameraStatus.deviceId);
+@@ -3504,6 +3542,47 @@ public final class CameraManager {
+             }
+         }
+ 
++        // DSA: whether dsaLetGoOfCameraService let go of the service and nobody took it since.
++        private boolean mDsaLetGo;
++
++        /**
++         * DSA: lets go of the camera service, so that it can end while nobody uses a camera. What
++         * is known of the cameras stays, and so do the callbacks. Returns whether it was held.
++         */
++        boolean dsaLetGoOfCameraService() {
++            synchronized (mLock) {
++                if (mCameraService == null) return false;
++                if (mDeviceStatus.containsValue(ICameraServiceListener.STATUS_NOT_AVAILABLE)) {
++                    // Somebody has a camera open, and the callbacks have to hear of its end.
++                    return false;
++                }
++                try {
++                    mCameraService.removeListener(this);
++                } catch (RemoteException | ServiceSpecificException e) {
++                    // It died, and binderDied follows.
++                    return false;
++                }
++                mCameraService.asBinder().unlinkToDeath(this, /*flags*/ 0);
++                mCameraService = null;
++                mConcurrentCameraIdCombinations.clear();
++                mDsaLetGo = true;
++                return true;
++            }
++        }
++
++        /** DSA: takes the service again, if it was let go of and somebody waits to hear from it. */
++        void dsaTakeCameraServiceAgain() {
++            synchronized (mLock) {
++                if (!mDsaLetGo) return;
++                mDsaLetGo = false;
++                if (mCallbackMap.isEmpty() && mTorchCallbackMap.isEmpty()) return;
++                connectCameraServiceLocked();
++                if (mCameraService == null) {
++                    scheduleCameraServiceReconnectionLocked();
++                }
++            }
++        }
++
+         /**
+          * Listener for camera service death.
+          *
+--- a/services/core/java/com/android/server/camera/CameraServiceProxy.java
++++ b/services/core/java/com/android/server/camera/CameraServiceProxy.java
+@@ -51,6 +51,7 @@ import android.hardware.CameraStreamStats;
+ import android.hardware.ICameraService;
+ import android.hardware.ICameraServiceProxy;
+ import android.hardware.camera2.CameraCharacteristics;
++import android.hardware.camera2.CameraManager;
+ import android.hardware.camera2.CameraMetadata;
+ import android.hardware.camera2.CaptureRequest;
+ import android.hardware.devicestate.DeviceStateManager;
+@@ -94,6 +95,7 @@ import com.android.internal.R;
+ import com.android.internal.annotations.GuardedBy;
+ import com.android.internal.camera.flags.Flags;
+ import com.android.internal.util.FrameworkStatsLog;
++import com.android.server.DsaOnCallServices;
+ import com.android.server.LocalServices;
+ import com.android.server.ServiceThread;
+ import com.android.server.SystemService;
+@@ -1070,6 +1072,7 @@ public class CameraServiceProxy extends SystemService
+ 
+         publishBinderService(CAMERA_SERVICE_PROXY_BINDER_NAME, mCameraServiceProxy);
+         publishLocalService(CameraServiceProxy.class, this);
++        DsaOnCallServices.addHolder(this::dsaLetGoOfCameraService);
+     }
+ 
+     @Override
+@@ -1196,10 +1199,36 @@ public class CameraServiceProxy extends SystemService
+             }
+ 
+             mCameraServiceRaw = ICameraService.Stub.asInterface(cameraServiceBinder);
++            // DSA: it has started, or is used again. This process's callbacks hear of it too.
++            mHandler.post(CameraManager::dsaTakeCameraServiceAgain);
+         }
+         return mCameraServiceRaw;
+     }
+ 
++    /**
++     * DSA: lets go of cameraserver, which runs only while it is used, unless a camera is in use.
++     * Returns whether it was held. It says when it starts, and is taken again then.
++     */
++    private boolean dsaLetGoOfCameraService() {
++        synchronized (mLock) {
++            if (!mActiveCameraUsage.isEmpty()) return false;
++        }
++        boolean letGo = CameraManager.dsaLetGoOfCameraService();
++        synchronized (mLock) {
++            if (!mActiveCameraUsage.isEmpty()) {
++                // Somebody began to use a camera meanwhile.
++                mHandler.post(CameraManager::dsaTakeCameraServiceAgain);
++                return false;
++            }
++            if (mCameraServiceRaw != null) {
++                mCameraServiceRaw.asBinder().unlinkToDeath(this, /*flags*/ 0);
++                mCameraServiceRaw = null;
++                letGo = true;
++            }
++        }
++        return letGo;
++    }
++
+     private void switchUserLocked(int userHandle) {
+         Set<Integer> currentUserHandles = getEnabledUserHandles(userHandle);
+         mLastUser = userHandle;
+@@ -1367,6 +1396,10 @@ public class CameraServiceProxy extends SystemService
+                 : new Range<Integer>(0, 0);
+ 
+         synchronized(mLock) {
++            if (newCameraState != CameraSessionStats.CAMERA_STATE_CLOSED) {
++                // DSA: taken again if it was let go of, so that its death is heard of.
++                getCameraServiceRawLocked();
++            }
+             // Update active camera list and notify NFC if necessary
+             boolean wasEmpty = mActiveCameraUsage.isEmpty();
+             switch (newCameraState) {

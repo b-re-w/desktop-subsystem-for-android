@@ -832,6 +832,21 @@ mod tests {
                 down: true,
                 press_id: 9,
             },
+            ToHost::Capture {
+                task_id: 11,
+                capture_id: 40,
+                picture: crate::screenshot::WindowPicture::Shown,
+            },
+            ToHost::Capture {
+                task_id: 11,
+                capture_id: 41,
+                picture: crate::screenshot::WindowPicture::Next,
+            },
+            ToHost::Capture {
+                task_id: 11,
+                capture_id: 41,
+                picture: crate::screenshot::WindowPicture::Ended,
+            },
             ToHost::ShownTask {
                 task_id: 12,
                 shown_task_id: 31,
@@ -884,6 +899,19 @@ mod tests {
                 task_id: 8,
                 width: 2544,
                 height: 1352,
+            },
+            FromHost::Placed {
+                task_id: 8,
+                place: dsx_window::window_words::WindowPlace {
+                    left: -120,
+                    top: 40,
+                    width: 800,
+                    height: 600,
+                    maximized: true,
+                    snapped: false,
+                    full_screen: false,
+                    resizing: true,
+                },
             },
             FromHost::Caption {
                 task_id: 9,

@@ -4,8 +4,6 @@
 //!   (Windows only).
 //! - [`console_log`]: the kernel's console, kept in a log per user, and the end of it that a
 //!   failed start reports.
-//! - [`https`]: downloads for image updates and the documents a passkey check reads, through
-//!   WinHTTP (Windows only).
 //! - [`credential_store`]: each user's backup key and KeyMint root key, sealed by DPAPI and the
 //!   computer's TPM (the sealing part on Windows only).
 //! - [`pipe`]: the local API over a named pipe (Windows only).
@@ -91,8 +89,6 @@ pub use dsx_files::file_share::host as file_share;
 #[cfg(windows)]
 pub mod firewall_rules;
 #[cfg(windows)]
-pub use dsx_hal::dns::host as dns_resolver;
-#[cfg(windows)]
 pub mod foreground;
 pub mod guest_address;
 pub use dsa_host_windows_base::guid;
@@ -102,11 +98,10 @@ pub mod host_config;
 #[cfg(windows)]
 pub mod host_lock;
 pub mod host_memory;
+#[cfg(windows)]
 pub mod host_virtualization;
 #[cfg(windows)]
 pub mod hosted_disks;
-#[cfg(windows)]
-pub mod https;
 #[cfg(windows)]
 pub mod installed_apps;
 pub mod installer_actions;
@@ -156,6 +151,8 @@ pub mod ui_language {
     pub use dsx_base::ui_language::host::*;
     pub use dsx_base::ui_language::UiLanguage;
 }
+#[cfg(windows)]
+pub mod terminal_profiles;
 pub mod uninstall;
 #[cfg(windows)]
 pub mod user_data_folder;
@@ -163,6 +160,7 @@ pub mod user_data_folder;
 pub use dsa_host_windows_base::folder_access;
 #[cfg(windows)]
 pub mod user_registry;
+#[cfg(windows)]
 pub mod virtualization_fix;
 pub mod vm_leftovers;
 pub use dsa_host_windows_base::guest_listener;

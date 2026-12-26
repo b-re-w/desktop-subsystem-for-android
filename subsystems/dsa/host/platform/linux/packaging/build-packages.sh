@@ -2,8 +2,7 @@
 # Builds the Linux packages of DSA, a .deb and an .rpm, from programs already built.
 #
 #   build-packages.sh --bin-dir <cargo release folder> --version <x.y.z[-dev.n]> --out <folder>
-#                     --hosted-kernel <vmlinux> --vm-programs <folder> [--licenses <folder>]
-#                     (--kernel <file> | --placeholder-kernel) [--image-dir <folder>]
+#                     --hosted-kernel <vmlinux> [--licenses <folder>] [--image-dir <folder>]
 #                     --image-list-url <url> --trusted-key <hex public key>
 #                     (--repo-key <armored public key> | --no-repo) [--repo-url <url>]
 #                     [--channel stable|prerelease]
@@ -15,14 +14,12 @@
 #   /usr/lib/dsa/bin/        dsa, dsa-linux-hostd, dsa-devices and the other host programs,
 #                            with dsa-kernel, which runs Android's kernel as a program of the
 #                            computer, and dsa-process, the program of each of Android's
-#                            processes, and crosvm and passt, which run the Android VM of a
-#                            configuration that names no kernel process
+#                            processes
 #   /usr/bin/dsa             the command line client
 #   /usr/lib/dsa/kernel/vmlinux
 #                            the kernel dsa-kernel runs
 #   /usr/lib/dsa/installed-package.json
 #                            what this package carries, for a configuration an upgrade kept
-#   /usr/lib/dsa/vm/         the VM's kernel (bzImage, or Image on arm64)
 #   /var/lib/dsa/images/<version>/
 #                            the Android image the first start uses, when one is given, in
 #                            the service's update store (see below)
@@ -30,7 +27,7 @@
 #                            into addresses with, and their attribution (NOTICE.txt)
 #   /etc/dsa/dsa-hostd.json  the service's configuration
 #   systemd units            dsa-hostd.service (system) and dsa-devices.service (user)
-#   udev rules, modules      /dev/kvm and /dev/vhost-vsock for the service and the user
+#   udev rules               the cameras for the user whose session is in front
 #   desktop files            DSA Settings, DSA Files, and Open, Share and Install in Android
 #   MIME type                split-APK bundles (.xapk, .apks, .apkm), which Install in Android
 #                            opens
@@ -68,9 +65,14 @@
 # A development build's version is x.y.z-dev.<n>. The packages carry it as x.y.z~dev.<n>,
 # which dpkg and rpm both order below x.y.z, so the release it leads up to replaces it.
 #
-#   AppArmor                 crosvm's and passt's sandboxes and the service's container,
-#                            which make user namespaces
-#   /usr/share/doc/<package> the licences, crosvm's crate list and passt's source
+#   AppArmor                 the service's container, which makes user namespaces
+#   /usr/share/doc/<package> the licences
+#
+# A package before 1.3 ran Android in a VM. An upgrade takes away what it installed for that:
+# its programs and kernel, the modules it had loaded at boot, its udev lines and its AppArmor
+# profile. The profile is a configuration file, so a copy its user edited is kept beside it, as
+# dpkg (.dpkg-bak) and rpm (.rpmsave) say while they upgrade. The users' disks (data.img,
+# data.qcow2) are in their own folders, and no package touches them.
 #
 # --hosted-kernel is the kernel Android runs with: the vmlinux .github/actions/hosted-kernel builds
 # for the packages' processor. The folder of --bin-dir holds every program an installed DSA starts,
@@ -80,15 +82,13 @@
 # edited, which an older package may have written for the VM, so installed-package.json, which
 # every package replaces, names them too and the service follows it.
 #
-# --vm-programs is the folder subsystems/dsa/host/platform/linux/crosvm/build.sh filled: crosvm, passt,
-# passt-source.tar.gz and crosvm-crates.txt. --licenses is a bundle generate-licenses.py made.
+# --licenses is a bundle generate-licenses.py made.
 #
 # --geodata-dir is a folder dsx/hal/geodata/build-geodata.py filled
 # (address-boundaries.bin and NOTICE.txt). Without it this script runs build-geodata.py, which
 # downloads its pinned sources once into .scratch/geodata in the repository.
 #
-# --placeholder-kernel puts an empty VM's kernel in the package, for testing the package before
-# that kernel is built. An image folder is one made by subsystems/dsa/guest/image/make-image.py, with its
+# An image folder is one made by subsystems/dsa/guest/image/make-image.py, with its
 # image.json.
 #
 # The service updates the Android image itself, as on every host: the package itself is
@@ -96,9 +96,9 @@
 # (dsa-hostd.json.in, which the Linux host's tests read too) names the service's update store,
 # /var/lib/dsa, which the service (root, with /var/lib/dsa as its state directory) writes; the
 # packaged image as the store's first image, which the package puts in the store itself
-# (images/<version>), so the service boots it and writes the raw copy of its disk beside it;
+# (images/<version>), so the service boots it and writes the copy of its disk Android starts from;
 # and --image-list-url and --trusted-key, the signed image list of the package's architecture
-# (images.json, images-arm64.json) and the key that signs it, with the package's channel. A
+# (hosted-images.json, hosted-images-arm64.json) and the key that signs it, with the package's channel. A
 # newer image from the list goes into the same store, and a later package's image is taken up
 # when it is newer than the one the store boots. Without --image-dir the package carries no
 # image and names none: the service downloads the newest supported image from the list.
@@ -110,13 +110,10 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 bin_dir=""
 version=""
 out=""
-kernel=""
 hosted_kernel=""
-placeholder_kernel=0
 image_dir=""
 image_list_url=""
 trusted_key=""
-vm_programs=""
 licenses=""
 arch=""
 make_deb=1
@@ -137,13 +134,10 @@ while [[ $# -gt 0 ]]; do
         --bin-dir) bin_dir="$2"; shift 2 ;;
         --version) version="$2"; shift 2 ;;
         --out) out="$2"; shift 2 ;;
-        --kernel) kernel="$2"; shift 2 ;;
         --hosted-kernel) hosted_kernel="$2"; shift 2 ;;
-        --placeholder-kernel) placeholder_kernel=1; shift ;;
         --image-dir) image_dir="$2"; shift 2 ;;
         --image-list-url) image_list_url="$2"; shift 2 ;;
         --trusted-key) trusted_key="$2"; shift 2 ;;
-        --vm-programs) vm_programs="$2"; shift 2 ;;
         --licenses) licenses="$2"; shift 2 ;;
         --arch) arch="$2"; shift 2 ;;
         --no-deb) make_deb=0; shift ;;
@@ -174,13 +168,10 @@ if [[ -z "$arch" ]]; then
     esac
 fi
 case "$arch" in
-    amd64) kernel_name=bzImage; rpm_arch=x86_64 ;;
-    arm64) kernel_name=Image; rpm_arch=aarch64 ;;
+    amd64) rpm_arch=x86_64 ;;
+    arm64) rpm_arch=aarch64 ;;
     *) die "the architecture is amd64 or arm64, not $arch" ;;
 esac
-if [[ -z "$kernel" && "$placeholder_kernel" -eq 0 ]]; then
-    die "name the VM's kernel with --kernel (or --placeholder-kernel for a package test)"
-fi
 # Every program of DSA's that the package's units and desktop files start, or that one of them
 # starts beside itself: without one, the package would install and a part of DSA not run.
 # dsx-process-guard is not one of them. It attaches the guard of the container Android runs in for
@@ -212,9 +203,6 @@ esac
 if [[ "$no_repo" -eq 0 ]]; then
     command -v gpg >/dev/null || die "gpg is needed to write the repository keyring"
 fi
-for file in crosvm passt passt-source.tar.gz crosvm-crates.txt; do
-    [[ -f "$vm_programs/$file" ]] || die "name the folder crosvm/build.sh filled with --vm-programs (it has no $file)"
-done
 
 package=desktop-subsystem-for-android
 mkdir -p "$out"
@@ -238,20 +226,11 @@ ln -s ../lib/dsa/bin/dsa "$stage/usr/bin/dsa"
 if compgen -G "$stage/usr/lib/dsa/bin/*.so*" >/dev/null; then
     die "a shared library is among the programs: $(ls "$stage"/usr/lib/dsa/bin/*.so*)"
 fi
-# The VM's programs, built from pinned upstream revisions.
-install -m 0755 "$vm_programs/crosvm" "$vm_programs/passt" "$stage/usr/lib/dsa/bin/"
-programs+=(crosvm passt)
 echo "programs: ${programs[*]}"
 
-# The kernel Android runs with, the VM's kernel and the Android image.
-install -d "$stage/usr/lib/dsa/kernel" "$stage/usr/lib/dsa/vm"
+# The kernel Android runs with and the Android image.
+install -d "$stage/usr/lib/dsa/kernel"
 install -m 0644 "$hosted_kernel" "$stage/usr/lib/dsa/kernel/vmlinux"
-if [[ -n "$kernel" ]]; then
-    install -m 0644 "$kernel" "$stage/usr/lib/dsa/vm/$kernel_name"
-else
-    : > "$stage/usr/lib/dsa/vm/$kernel_name"
-    chmod 0644 "$stage/usr/lib/dsa/vm/$kernel_name"
-fi
 # The Android image, in the service's update store: /var/lib/dsa/images/<version>/.
 image_version=none
 image_major=0
@@ -294,10 +273,10 @@ jq -e '.first_image and .update.list_url and .kernel_process' "$stage/etc/dsa/ds
 jq -e '.first_image and .kernel_process' "$stage/usr/lib/dsa/installed-package.json" >/dev/null \
     || die "the package's record of what it carries does not parse"
 
-# systemd, udev and the kernel modules.
+# systemd and udev.
 install -d "$stage/usr/lib/systemd/system" "$stage/usr/lib/systemd/user" \
     "$stage/usr/lib/systemd/system-preset" "$stage/usr/lib/systemd/user-preset" \
-    "$stage/usr/lib/udev/rules.d" "$stage/usr/lib/modules-load.d"
+    "$stage/usr/lib/udev/rules.d"
 system_units=(dsa-hostd.service)
 user_units=(dsa-devices.service dsa-compositor.service dsa-tray.service)
 install -m 0644 "$here/systemd/dsa-hostd.service" "$stage/usr/lib/systemd/system/"
@@ -307,7 +286,6 @@ for unit in "${user_units[@]}"; do
 done
 install -m 0644 "$here/systemd/90-dsa-user.preset" "$stage/usr/lib/systemd/user-preset/"
 install -m 0644 "$here/udev/70-dsa.rules" "$stage/usr/lib/udev/rules.d/"
-install -m 0644 "$here/udev/dsa-modules.conf" "$stage/usr/lib/modules-load.d/dsa.conf"
 
 # The desktop: the file actions and DSA's name for GeoClue.
 install -d "$stage/usr/share/applications" "$stage/etc/geoclue/conf.d"
@@ -384,17 +362,14 @@ if [[ "$no_repo" -eq 0 ]]; then
     chmod 0644 "$key_dir/dsa-archive-keyring.gpg"
 fi
 
-# AppArmor: the sandboxes of crosvm and passt, and the container the service starts the
-# guest's kernel in.
+# AppArmor: the container the service starts the guest's kernel in.
 install -d "$stage/etc/apparmor.d"
-install -m 0644 "$here/apparmor/dsa-vm" "$here/apparmor/dsa-container" "$stage/etc/apparmor.d/"
+install -m 0644 "$here/apparmor/dsa-container" "$stage/etc/apparmor.d/"
 
 # The licence.
 install -d "$stage/usr/share/doc/$package"
 repo_root="$(cd "$here/../../../../../.." && pwd)"
 install -m 0644 "$repo_root/LICENSE" "$stage/usr/share/doc/$package/copyright"
-install -m 0644 "$vm_programs/crosvm-crates.txt" "$vm_programs/passt-source.tar.gz" \
-    "$stage/usr/share/doc/$package/"
 if [[ -n "$licenses" ]]; then
     install -d "$stage/usr/share/doc/$package/licenses"
     install -m 0644 "$licenses"/* "$stage/usr/share/doc/$package/licenses/"
@@ -505,8 +480,8 @@ fi"
 # database while the scriptlet runs.
 rpm_remove_repo="rm -f /etc/yum.repos.d/dsa.repo /etc/zypp/repos.d/dsa.repo"
 # The service's update store, removed with the package and kept through an upgrade: the image
-# the package brought, the images the service downloaded, the raw and direct-mapped copies made
-# from them and the store's state. The users' Android disks are in their own folders and stay.
+# the package brought, the images the service downloaded, the copies made from
+# them and the store's state. The users' Android disks are in their own folders and stay.
 remove_store="rm -rf /var/lib/dsa/images /var/lib/dsa/direct-mapped
 rm -f /var/lib/dsa/state.json /var/lib/dsa/state.json.new /var/lib/dsa/schemas.json /var/lib/dsa/schemas.json.new"
 # Without a repository there is no entry to write. A removal still takes away an entry an
@@ -519,6 +494,13 @@ fi
 # What the package scripts do, the same for both formats.
 system_units_text="${system_units[*]:-}"
 user_units_text="${user_units[*]:-}"
+# The copy of its image's system disk that the service of a package before 1.3 wrote beside it,
+# which no package owns. The rest of that folder goes with that package's own files, so this runs
+# once they are gone.
+read -r -d '' old_disk_copy <<'EOF' || true
+rm -f /usr/lib/dsa/vm/image/system.img /usr/lib/dsa/vm/image/disk.img
+rmdir /usr/lib/dsa/vm/image /usr/lib/dsa/vm 2>/dev/null || true
+EOF
 read -r -d '' after_install <<EOF || true
 # The system disk Android runs from is made of the packaged image's compressed one, which goes,
 # before the service starts with that image: no start of Android waits for it. The service does it
@@ -533,18 +515,18 @@ if [ -d /run/systemd/system ]; then
     for unit in $user_units_text; do
         systemctl --global preset "\$unit" || true
     done
-    systemctl restart systemd-modules-load.service || true
 fi
-for module in vhost_vsock vhost_net tun; do
-    modprobe "\$module" 2>/dev/null || true
-done
 if command -v apparmor_parser >/dev/null 2>&1 && [ -d /sys/kernel/security/apparmor ]; then
-    for profile in dsa-vm dsa-container; do
-        apparmor_parser -r -W "/etc/apparmor.d/\$profile" 2>/dev/null || true
+    apparmor_parser -r -W /etc/apparmor.d/dsa-container 2>/dev/null || true
+    # The profiles of the programs a package before 1.3 ran Android's VM with, which stay loaded
+    # until the computer starts again unless they are taken out.
+    for profile in dsa-crosvm dsa-passt; do
+        { printf '%s' "\$profile" > /sys/kernel/security/apparmor/.remove; } 2>/dev/null || true
     done
 fi
 if command -v udevadm >/dev/null 2>&1; then
     udevadm control --reload-rules || true
+    # misc: /dev/kvm and the vhost devices, which a package before 1.3 gave the user.
     udevadm trigger --subsystem-match=misc --subsystem-match=video4linux || true
 fi
 if command -v update-desktop-database >/dev/null 2>&1; then
@@ -571,12 +553,6 @@ EOF
 read -r -d '' after_remove <<EOF || true
 if [ -d /run/systemd/system ]; then
     systemctl daemon-reload || true
-fi
-# The raw copy an earlier package's service read from its image's VHDX system disk beside it,
-# which no package owns.
-if [ ! -e /usr/lib/dsa/vm/image/image.json ]; then
-    rm -f /usr/lib/dsa/vm/image/system.img /usr/lib/dsa/vm/image/disk.img
-    rmdir /usr/lib/dsa/vm/image /usr/lib/dsa/vm /usr/lib/dsa 2>/dev/null || true
 fi
 if command -v update-desktop-database >/dev/null 2>&1; then
     update-desktop-database -q /usr/share/applications || true
@@ -609,7 +585,7 @@ if [[ "$make_deb" -eq 1 ]]; then
         echo "Architecture: $arch"
         echo "Maintainer: thisisthepy <noreply@github.com>"
         echo "Installed-Size: $size_kb"
-        echo "Depends: libc6, libstdc++6, libcap2, libwayland-client0, libdrm2, libvulkan1, libgtk-4-1, libadwaita-1-0, systemd, udev"
+        echo "Depends: libc6, libstdc++6, libvulkan1, libgtk-4-1, libadwaita-1-0, systemd, udev, curl"
         echo "Recommends: pipewire-pulse | pulseaudio, libpulse0, geoclue-2.0, xdg-desktop-portal, cups-client, upower, power-profiles-daemon, iio-sensor-proxy, xdg-utils, polkitd | policykit-1, speech-dispatcher, libenchant-2-2"
         echo "Section: otherosfs"
         echo "Priority: optional"
@@ -617,15 +593,19 @@ if [[ "$make_deb" -eq 1 ]]; then
         echo "Description: $summary"
         echo "$description" | sed 's/^/ /'
     } > "$deb_root/DEBIAN/control"
-    printf '%s\n' /etc/dsa/dsa-hostd.json /etc/geoclue/conf.d/90-dsa.conf /etc/apparmor.d/dsa-vm \
+    printf '%s\n' /etc/dsa/dsa-hostd.json /etc/geoclue/conf.d/90-dsa.conf \
         /etc/apparmor.d/dsa-container > "$deb_root/DEBIAN/conffiles"
-    printf '#!/bin/sh\nset -e\nif [ "$1" = configure ]; then\n%s\nfi\n%s\n' \
-        "$deb_add_repo" "$after_install" > "$deb_root/DEBIAN/postinst"
+    # dpkg leaves a configuration file a package no longer has: its helper takes it away, or keeps
+    # one the user edited as .dpkg-bak and says so. It needs all three scripts.
+    drop_conffile='dpkg-maintscript-helper rm_conffile /etc/apparmor.d/dsa-vm -- "$@"'
+    printf '#!/bin/sh\nset -e\n%s\n' "$drop_conffile" > "$deb_root/DEBIAN/preinst"
+    printf '#!/bin/sh\nset -e\n%s\nif [ "$1" = configure ]; then\n%s\nfi\n%s\n%s\n' \
+        "$drop_conffile" "$deb_add_repo" "$old_disk_copy" "$after_install" > "$deb_root/DEBIAN/postinst"
     printf '#!/bin/sh\nset -e\nif [ "$1" = remove ] || [ "$1" = deconfigure ]; then\n%s\nfi\n' "$before_remove" > "$deb_root/DEBIAN/prerm"
-    printf '#!/bin/sh\nset -e\nif [ "$1" = remove ] || [ "$1" = purge ]; then\n%s\nfi\n%s\n' \
-        "$deb_remove_repo
+    printf '#!/bin/sh\nset -e\n%s\nif [ "$1" = remove ] || [ "$1" = purge ]; then\n%s\nfi\n%s\n' \
+        "$drop_conffile" "$deb_remove_repo
 $remove_store" "$after_remove" > "$deb_root/DEBIAN/postrm"
-    chmod 0755 "$deb_root/DEBIAN/postinst" "$deb_root/DEBIAN/prerm" "$deb_root/DEBIAN/postrm"
+    chmod 0755 "$deb_root/DEBIAN/preinst" "$deb_root/DEBIAN/postinst" "$deb_root/DEBIAN/prerm" "$deb_root/DEBIAN/postrm"
     deb="$out/${package}_${package_version}_${arch}.deb"
     dpkg-deb --root-owner-group --build "$deb_root" "$deb"
     echo "built $deb"
@@ -654,7 +634,6 @@ if [[ "$make_rpm" -eq 1 ]]; then
         echo "%dir /usr/lib/dsa"
         echo "%dir /usr/lib/dsa/bin"
         echo "%dir /usr/lib/dsa/kernel"
-        echo "%dir /usr/lib/dsa/vm"
         echo "%dir /usr/lib/dsa/geodata"
         if [[ -d var/lib/dsa/images ]]; then
             for image in var/lib/dsa/images/*/; do
@@ -685,6 +664,10 @@ if [[ "$make_rpm" -eq 1 ]]; then
         echo "$remove_store"
         echo "fi"
         echo "$after_remove"
+        echo
+        # After the old package's own files are erased, which is later than %post.
+        echo "%posttrans"
+        echo "$old_disk_copy"
     } >> "$top/SPECS/dsa.spec"
     rpmbuild --define "_topdir $top" --target "$rpm_arch" -bb "$top/SPECS/dsa.spec"
     find "$top/RPMS" -name '*.rpm' -exec cp {} "$out/" \;

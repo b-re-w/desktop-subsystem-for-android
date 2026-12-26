@@ -7,7 +7,15 @@
 //! dsa freeze
 //! dsa update [--wait]
 //! dsa launch <package> [--wait-first-frame]
-//! dsa tap <package> <x> <y>
+//! dsa tap <package> <x> <y> [--touch | --button primary|secondary|middle] [--hold <ms>]
+//!     [--window]
+//! dsa drag <package> <path>... [--ms <ms>] [--window]
+//! dsa move <package> <x> <y> [--window]
+//! dsa scroll <package> <x> <y> <dx> <dy> [--window]
+//! dsa text <package> <text>
+//! dsa tree <package> [<action> <node> [<value>]]
+//! dsa screenshot <package> -o <file.png> [--window-size]
+//! dsa mcp --app <package>...
 //! dsa stop-app <package>
 //! dsa install <file.apk> [--progress]
 //! dsa apk-info <file.apk>
@@ -34,6 +42,8 @@
 //!     design <package> <design>|default | hints on|off | effects on|off]
 //! dsa key <package> <key>... [--hold <ms>]
 //! dsa logcat [-d] [-b <buffers>] [<tag>[:<priority>] ...]
+//! dsa shell [--android <version>] [-- <command> [<arg>...]]
+//! dsa path [-u | -w] <path>
 //! dsa logs collect -o <file.zip>
 //! dsa arm-translation [status | install <folder> | fetch google [--yes] | remove | use-default]
 //! dsa gapps [status | install [--progress] | remove]
@@ -155,7 +165,8 @@
 //! operating system, so there is no option to name another one.
 //!
 //! `dsa launch` starts an app in a window of its own, named by its package (such as
-//! `com.android.settings`). `dsa tasks` lists the app tasks Android shows as windows.
+//! `com.android.settings`). `dsa tasks` lists the app tasks Android shows as windows; with
+//! `--json` it prints `tasks`, each with `task_id`, `package`, `label`, `width`, `height`, `display` and `focused`.
 //!
 //! `dsa launch --wait-first-frame` (Windows) waits until the app's new window has presented
 //! its first frame and that frame has reached the screen, and prints how long each took from
@@ -398,7 +409,7 @@
 //! prints `start_button`, the status card's first button for the state: `start`, `restart`,
 //! `starting`, `restarting` or `stopping`.
 //! `dsa android install-image <folder>` installs the Android image in a folder on this
-//! computer, such as a development build's: its signed `images.json` and the files it names.
+//! computer, such as a development build's: its signed `hosted-images.json` and the files it names.
 //! It runs as administrator, and the image passes the same signature, rule and hash checks as
 //! a downloaded one, then boots on trial the same way.
 //! `host-certificates` (on by default) lets the user's Android trust, as system certificates,
@@ -442,7 +453,7 @@
 //! translation package, which is used in place of the default one: a folder holding
 //! `arm-translation.json` and `system.img`, as `subsystems/dsa/guest/arm-translation/make-package.py`
 //! makes one. Its image goes on the user's add-on disk, a disk the service builds and attaches
-//! to the VM read only, so Android reads it once rather than through its encrypted data disk.
+//! to the guest read only, so Android reads it once rather than through its encrypted data disk.
 //! Android is started first when it is not running. `dsa arm-translation remove`
 //! removes it, and the default translator, if the image has one, is used again;
 //! `dsa arm-translation use-default` does the same, and refuses where there is no default
@@ -557,7 +568,6 @@
 //! environment variables.
 
 use std::fmt::Write as _;
-use std::thread;
 use std::time::{Duration, Instant};
 
 use dsa_host_core::alt_stores;
@@ -579,16 +589,17 @@ use dsa_host_core::background::{BackgroundApp, BackgroundCommand, MediaSession, 
 use dsa_host_core::files::{FileAction, FileTransfer};
 use dsa_host_core::gapps;
 use dsa_host_core::graphics_state::GraphicsState;
+use dsa_host_core::held_folders::FolderState;
 use dsa_host_core::host_api::{
     ClientError, HostApiClient, HostConnectionKind, NetworkStatus, ProgramPhase, Status,
     StatusNews, StatusStream, TaskList,
 };
+use dsa_host_core::localhost_ports::Port;
 use dsa_host_core::memory::MemorySnapshot;
 use dsa_host_core::native_abi;
 use dsa_host_core::session::{KeyMintKeyState, SessionState};
 use dsa_host_core::tasks::{AppInfo, Task};
 use dsa_host_core::touch_gestures::TouchGesturesState;
-use dsa_host_core::update::store::Fetch;
 use dsa_host_core::update::versions::{Channel, VersionReport};
 use dsa_host_core::widevine::{self, WidevineStatus};
 use dsa_host_core::widgets::{
@@ -599,7 +610,13 @@ use serde_json::{json, Value};
 
 pub const USAGE: &str =
     "usage: dsa <status [--no-start | --watch] | start | stop | freeze | update | \
-     launch <package> [--wait-first-frame] | tap <package> <x> <y> | stop-app <package> | \
+     launch <package> [--wait-first-frame] | \
+     tap <package> <x> <y> [--touch | --button primary|secondary|middle] [--hold <ms>] \
+     [--window] | drag <package> <x,y;x,y;...>... [--ms <ms>] [--window] | \
+     move <package> <x> <y> [--window] | scroll <package> <x> <y> <dx> <dy> [--window] | \
+     text <package> <text> | tree <package> [<action> <node> [<value>]] | \
+     screenshot <package> -o <file.png> [--window-size] | mcp --app <package>... | \
+     stop-app <package> | \
      install <file.apk> [--progress] | apk-info <file.apk> | open <file> | share <file> | \
      tasks | settings [set <name> <value> | device | reset device[.<field>]] | \
      memory [--watch | snapshot -o <file.zip>] | \
@@ -629,13 +646,17 @@ pub const USAGE: &str =
      key import <recovery key> | key export <file> | \
      key restore <file> <recovery key>] | \
      android [version | use <major>|latest [--erase-data] | restart | install-image <folder>] | \
-     virtualization [plan <cause>... [--lang <tag>] | fix <cause>...|all]> \
+     virtualization [plan <cause>... [--lang <tag>] | fix <cause>...|all] | \
+     shell [--android <major>] [-- <command>...] | path [-u|-w] <path>> \
      [--wait] [--timeout <seconds>] [--json] [--pipe <name> | --socket <path>]";
 
+pub mod app_screen;
 pub mod desktop;
 pub mod device;
 pub mod game_controls;
 pub mod logs;
+pub mod mcp;
+pub mod shell;
 
 /// What to ask the service.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -650,6 +671,21 @@ pub enum Command {
     Launch,
     /// Press and release at [`Invocation::point`] in a task of [`Invocation::package`].
     Tap,
+    /// Print an app's accessibility tree, or do an action on one of its nodes. What this and
+    /// the next six are asked is in [`Invocation::app_screen`].
+    Tree,
+    /// Save a picture of an app's window.
+    Screenshot,
+    /// Move fingers along paths in an app.
+    Drag,
+    /// Move the mouse over an app.
+    Move,
+    /// Turn the wheel over an app.
+    Scroll,
+    /// Type text into an app.
+    Text,
+    /// Serve the commands of an app's window to a program that speaks MCP.
+    Mcp,
     StopApp,
     /// Install an APK; the file is in [`Invocation::file`].
     Install,
@@ -1090,11 +1126,11 @@ impl Change {
 }
 
 /// What the settings app gives `dsa settings set localhost-port`: the app's package, the port it
-/// listens on, on or off, and the host's port where that is another, such as
-/// `com.example.notes:8080=on:9090`.
+/// listens on, with `/udp` for one of UDP, on or off, and the host's port where that is another,
+/// such as `com.example.notes:8080=on:9090` or `com.example.notes:5353/udp=on`.
 fn parse_localhost_port(value: &str) -> Result<SetGuestPort, String> {
     let wrong = || {
-        format!("localhost-port is <package>:<port>=on or off, and then :<port> for another port of this computer, not {value:?}")
+        format!("localhost-port is <package>:<port>[/udp]=on or off, and then :<port> for another port of this computer, not {value:?}")
     };
     let number = |text: &str| {
         (text.parse::<u16>().ok())
@@ -1104,13 +1140,15 @@ fn parse_localhost_port(value: &str) -> Result<SetGuestPort, String> {
     };
     let (whose, wanted) = value.split_once('=').ok_or_else(wrong)?;
     let (owner, port) = whose.rsplit_once(':').ok_or_else(wrong)?;
+    let port: Port = port.parse()?;
     let (open, host_port) = match wanted.split_once(':') {
         Some((open, host_port)) => (open, number(host_port)?),
         None => (wanted, 0),
     };
     Ok(SetGuestPort {
         owner: owner.into(),
-        port: number(port)?,
+        port: port.number.into(),
+        udp: port.udp,
         open: match open {
             "on" => true,
             "off" => false,
@@ -1273,7 +1311,7 @@ const START_TIMEOUT: Duration = Duration::from_secs(360);
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// A parsed command line.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Invocation {
     pub command: Command,
     /// Wait until the Android has started or stopped, instead of returning at once.
@@ -1358,6 +1396,27 @@ pub struct Invocation {
     /// `dsa settings set root-elevation on --root-approval <mode>`: the root approval mode to
     /// set with turning the feature on.
     pub root_approval: Option<String>,
+    /// How `dsa tap` presses.
+    pub tap: app_screen::TapOptions,
+    /// What to do in an app's window, for `dsa tree`, `screenshot`, `drag`, `move`, `scroll`,
+    /// `text` and `mcp`.
+    pub app_screen: Option<app_screen::AppScreen>,
+}
+
+impl Command {
+    /// Whether [`app_screen::parse`] reads the command's words.
+    fn is_app_screen(self) -> bool {
+        matches!(
+            self,
+            Command::Tree
+                | Command::Screenshot
+                | Command::Drag
+                | Command::Move
+                | Command::Scroll
+                | Command::Text
+                | Command::Mcp
+        )
+    }
 }
 
 /// Whether `name` can be an Android package name: dot-separated parts of letters, digits
@@ -1379,7 +1438,7 @@ fn takes_yes(command: Option<Command>) -> bool {
 
 /// Parses the arguments after the program name.
 pub fn parse(args: &[String]) -> Result<Invocation, String> {
-    let mut command = None;
+    let mut command: Option<Command> = None;
     let mut wait = false;
     let mut timeout = None;
     let mut endpoint = None;
@@ -1415,9 +1474,28 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
     let mut from_setup = false;
     let mut account = None;
     let mut root_approval = None;
+    let mut tap = app_screen::TapOptions::default();
+    let mut screen_words: Vec<String> = Vec::new();
     let mut args = args.iter().peekable();
     while let Some(arg) = args.next() {
         match arg.as_str() {
+            "tree" if command.is_none() => command = Some(Command::Tree),
+            "screenshot" if command.is_none() => command = Some(Command::Screenshot),
+            "drag" if command.is_none() => command = Some(Command::Drag),
+            "move" if command.is_none() => command = Some(Command::Move),
+            "scroll" if command.is_none() => command = Some(Command::Scroll),
+            "text" if command.is_none() => command = Some(Command::Text),
+            "mcp" if command.is_none() => command = Some(Command::Mcp),
+            // The commands of an app's window read their own words, all but the options every
+            // command takes. After `--` even those are words.
+            word if command.is_some_and(Command::is_app_screen)
+                && !matches!(word, "--json" | "--timeout" | "--pipe" | "--socket") =>
+            {
+                screen_words.push(word.to_string());
+                if word == "--" {
+                    screen_words.extend(args.by_ref().cloned());
+                }
+            }
             "logcat" if command.is_none() => command = Some(Command::Logcat),
             "app-window" if command.is_none() => command = Some(Command::AppWindow),
             "games" if command.is_none() => command = Some(Command::Games),
@@ -2078,7 +2156,7 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
                     Some("install-image") => {
                         let folder = args.next().filter(|f| !f.starts_with("--")).ok_or(
                             "dsa android install-image needs the folder that holds the image: \
-                             its signed images.json and the files it names",
+                             its signed hosted-images.json and the files it names",
                         )?;
                         file = Some(std::path::PathBuf::from(folder));
                         Command::AndroidInstallImage
@@ -2113,6 +2191,18 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
                 progress = true
             }
             "--wait-first-frame" if command == Some(Command::Launch) => wait_first_frame = true,
+            "--touch" if command == Some(Command::Tap) => tap.touch = true,
+            "--window" if command == Some(Command::Tap) => {
+                tap.space = dsx_window::gestures::Space::Window;
+            }
+            "--button" if command == Some(Command::Tap) => {
+                let name = args.next().map(String::as_str).unwrap_or_default();
+                tap.button = Some(app_screen::mouse_button(name)?);
+            }
+            "--hold" if command == Some(Command::Tap) => {
+                let value = args.next().map(String::as_str);
+                tap.hold_ms = Some(app_screen::milliseconds("--hold", value)?);
+            }
             number
                 if command == Some(Command::Tap)
                     && package.is_some()
@@ -2204,6 +2294,10 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
         }
     }
     let command = command.ok_or(USAGE)?;
+    let app_screen = command
+        .is_app_screen()
+        .then(|| app_screen::parse(command, &screen_words))
+        .transpose()?;
     let widgets = (command == Command::Widgets).then(|| widgets.unwrap_or(WidgetAction::List));
     let apps = (command == Command::Apps).then(|| apps.unwrap_or(AppsAction::List));
     if if_running {
@@ -2372,6 +2466,8 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
         from_setup,
         account,
         root_approval,
+        tap,
+        app_screen,
     })
 }
 
@@ -3782,6 +3878,8 @@ pub fn settings_json(report: &SettingsReport) -> Value {
     settings["alternative_stores_allowed"] = Value::from(report.install.alternative_stores_allowed);
     settings["google_play_allowed"] = Value::from(report.install.google_play_allowed);
     settings["start_at_sign_in"] = Value::from(report.settings.start_at_sign_in);
+    let state = |(folder, state): &(String, FolderState)| json!({"folder": folder, "state": state.as_str()});
+    settings["shared_folder_states"] = report.folder_states.iter().map(state).collect();
     settings
 }
 
@@ -3884,6 +3982,7 @@ pub fn network_json(network: Option<&NetworkStatus>) -> Value {
             "listening_ports": network.listening_ports,
             "ports": network.ports.iter().map(|it| json!({
                 "port": it.port,
+                "udp": it.udp,
                 "owner": it.owner,
                 "name": it.name,
                 "listening": it.listening,
@@ -3905,7 +4004,6 @@ pub fn describe_network(report: &SettingsReport) -> String {
     };
     let mode = match network.mode.as_str() {
         NetworkStatus::HOST => "this computer's own",
-        NetworkStatus::NAT => "NAT (behind this computer)",
         NetworkStatus::OFF => "none (Android is not running)",
         other => other,
     };
@@ -3925,18 +4023,19 @@ pub fn describe_network(report: &SettingsReport) -> String {
         lines.push(format!("Addresses: {}", list(&network.addresses)));
         lines.push(match network.dns_resolver.as_str() {
             NetworkStatus::DNS_HOST => "DNS: answered by this computer's resolver".to_string(),
-            NetworkStatus::DNS_NETWORK => format!(
-                "DNS: this computer's resolver does not answer, so Android asks {}",
-                list(&network.dns_servers)
-            ),
             _ => format!("DNS servers: {}", list(&network.dns_servers)),
         });
         if !network.gateway.is_empty() {
             lines.push(format!("Gateway: {}", network.gateway));
         }
         if network.mode == NetworkStatus::HOST {
+            let of_udp = (network.ports.iter()).filter(|it| it.listening && it.udp);
+            let mut of_udp: Vec<u32> = of_udp.map(|it| it.port).collect();
+            of_udp.sort_unstable();
+            of_udp.dedup();
             let ports: Vec<String> = (network.listening_ports.iter())
                 .map(ToString::to_string)
+                .chain(of_udp.iter().map(|port| format!("{port}/udp")))
                 .collect();
             lines.push(format!("Ports apps listen on: {}", list(&ports)));
         }
@@ -3961,6 +4060,21 @@ pub fn describe_auto_connect(
             "you ran adb disconnect; DSA is attached again when the adb server restarts"
         }
     }
+}
+
+/// A line for each shared folder that Android does not show yet, or nothing.
+fn describe_folder_states(states: &[(String, FolderState)]) -> String {
+    let line = |(folder, state): &(String, FolderState)| {
+        let why = match state {
+            FolderState::Shared => return None,
+            FolderState::Waiting => "waiting for access to it",
+            FolderState::Refused => {
+                "this computer's privacy settings keep DSA out of it, so Android does not show it"
+            }
+        };
+        Some(format!("\n  {folder}: {why}"))
+    };
+    states.iter().filter_map(line).collect()
 }
 
 /// Whether the window manager can turn the host's touch gestures off, in words.
@@ -4412,7 +4526,7 @@ fn android_restart(
 }
 
 /// `dsa android install-image <folder>`: installs the Android image in the folder (a signed
-/// `images.json` and the files it names, as a development build leaves them) into the image
+/// `hosted-images.json` and the files it names, as a development build leaves them) into the image
 /// store the service boots from. The service program beside this one does it, reading the
 /// installed configuration: the list's signature is checked against the keys the service
 /// trusts, and the image goes through the update rules and hash checks. The image store is
@@ -4423,12 +4537,8 @@ fn android_install_image(invocation: &Invocation) -> Result<String, String> {
         .as_deref()
         .ok_or("dsa android install-image needs the folder that holds the image")?;
     let folder = std::path::absolute(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
-    if !folder.join("images.json").is_file() {
-        return Err(format!(
-            "{} has no images.json; name the folder that holds the image's signed list and \
-             its files",
-            folder.display()
-        ));
+    if let Some(why) = dsa_host_core::update::local::folder_problem(&folder) {
+        return Err(why);
     }
     #[cfg(windows)]
     {
@@ -4756,7 +4866,7 @@ pub fn describe_settings(report: &SettingsReport) -> String {
                 " (no folder chosen)".to_string()
             } else {
                 format!(" ({})", settings.shared_folders.join(", "))
-            }
+            } + &describe_folder_states(&report.folder_states)
         ),
         format!(
             "Trust the root certificates added to this computer: {} ({} found)",
@@ -5285,6 +5395,26 @@ fn settings(invocation: &Invocation, client: &mut HostApiClient) -> Result<Strin
     })
 }
 
+/// One task of `list`, as [`tasks_json`] has it.
+fn task_json(list: &TaskList, task: &dsa_host_core::tasks::Task) -> Value {
+    json!({
+        "task_id": task.task_id,
+        "package": task.package_name,
+        "label": task.label,
+        "width": task.bounds.width(),
+        "height": task.bounds.height(),
+        "display": list.frames.iter().find(|(id, _)| *id == task.task_id).map(|(_, display)| display),
+        "focused": task.focused,
+    })
+}
+
+/// The tasks of `list`, as `dsa tasks --json` prints them.
+pub fn tasks_json(list: &TaskList) -> Value {
+    json!({
+        "tasks": list.tasks.iter().map(|task| task_json(list, task)).collect::<Vec<_>>(),
+    })
+}
+
 /// One line for each task of `list`, or a line saying there are none.
 pub fn describe_tasks(list: &TaskList) -> String {
     if list.tasks.is_empty() {
@@ -5319,7 +5449,7 @@ pub fn describe_tasks(list: &TaskList) -> String {
 }
 
 /// What a start failure's first line means for the user, when it holds an error code or says
-/// that the host cannot run VMs. Other reasons are already plain and stay as they are. The codes
+/// that the computer cannot run Android. Other reasons are already plain and stay as they are. The codes
 /// arrive as text, so this names no host API. Virtualization being off is read by core
 /// ([`dsa_host_core::start_failure::virtualization_off`]), as every other surface reads it, and
 /// names only the causes the host found when the line carries its reading.
@@ -5425,8 +5555,7 @@ pub fn describe(status: &Status) -> String {
 }
 
 fn build() -> String {
-    // The installer build sets DSA_VERSION to the release's version.
-    let version = option_env!("DSA_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"));
+    let version = version();
     format!("dsa {version}")
 }
 
@@ -5439,6 +5568,9 @@ fn status_watch(connector: &mut dyn Connector) -> Result<StatusStream, ClientErr
 
 /// How long a service that was just started may take to listen on its local API.
 const SERVICE_READY: Duration = Duration::from_secs(10);
+
+/// Opens a connection to the service, for a command that needs more than one.
+type Connect<'a> = dyn FnMut() -> Result<HostApiClient, String> + 'a;
 
 fn connect(
     connector: &mut dyn Connector,
@@ -5845,10 +5977,10 @@ fn install_widevine(
 ) -> Result<String, String> {
     let major = android_major(&mut client);
     let abi = widevine::guest_abi();
-    let fetch = web_fetch();
+    let fetch = dsa_host_core::update::web(version());
     let repository = std::env::var(widevine::REPOSITORY_ENV);
     let repository = repository.unwrap_or_else(|_| widevine::REPOSITORY.to_string());
-    let image = widevine::find_image(&*fetch, &repository, major, abi)?;
+    let image = widevine::find_image(&fetch, &repository, major, abi)?;
     if !invocation.yes && !agree(&widevine_notice(&image)) {
         return Err(
             "Google's image was not downloaded, and nothing was changed. dsa drm widevine \
@@ -5882,7 +6014,7 @@ fn install_widevine(
     // The download takes minutes; the connection is opened again for the install.
     drop(client);
     let work = base.join("download");
-    let taken = widevine::take_apex(&*fetch, &image, major, abi, &work, &apex, &mut progress);
+    let taken = widevine::take_apex(&fetch, &image, major, abi, &work, &apex, &mut progress);
     let installed = taken.and_then(|package| {
         let mut file = std::fs::File::open(&apex)
             .map_err(|e| format!("{} cannot be read: {e}", apex.display()))?;
@@ -6423,8 +6555,8 @@ fn install_store(
     }
     let dir = user_tmp()?.join(format!("dsa-store-{}-{}", id.code(), std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    let fetch = web_fetch();
-    let result = alt_stores::download(&store, &*fetch, &dir).and_then(|paths| {
+    let fetch = dsa_host_core::update::web(version());
+    let result = alt_stores::download(&store, &fetch, &dir).and_then(|paths| {
         paths.into_iter().try_for_each(|path| {
             let mut install_as = invocation.clone();
             install_as.command = Command::Install;
@@ -6556,74 +6688,9 @@ fn android_major(client: &mut HostApiClient) -> u32 {
         .unwrap_or_else(dsa_host_core::update::versions::newest_major)
 }
 
-/// Downloads through curl, which every Linux distribution has, so the command line needs no
-/// TLS library of its own. A path or `file:` URL is read directly, for a mirror on disk.
-#[cfg(all(unix, not(target_os = "macos")))]
-struct CurlFetch;
-
-#[cfg(all(unix, not(target_os = "macos")))]
-impl Fetch for CurlFetch {
-    fn fetch(&self, url: &str, out: &mut dyn std::io::Write) -> Result<u64, String> {
-        self.fetch_as(url, None, out)
-    }
-
-    fn fetch_as(
-        &self,
-        url: &str,
-        user_agent: Option<&str>,
-        out: &mut dyn std::io::Write,
-    ) -> Result<u64, String> {
-        use std::io::Read;
-        use std::process::Stdio;
-        if !url.starts_with("https://") {
-            return dsa_host_core::update::store::FileFetch.fetch(url, out);
-        }
-        let mut command = std::process::Command::new("curl");
-        if let Some(agent) = user_agent {
-            command.arg("--user-agent").arg(agent);
-        }
-        let mut child = command
-            .args(["--fail", "--silent", "--show-error", "--location"])
-            .args(["--proto", "=https", "--proto-redir", "=https"])
-            .args(["--retry", "3", "--connect-timeout", "30", "--", url])
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| format!("curl, which downloads here, cannot run: {e}"))?;
-        let mut body = child.stdout.take().ok_or("curl gave no output")?;
-        let copied = std::io::copy(&mut body, out);
-        let mut error = String::new();
-        if let Some(mut stderr) = child.stderr.take() {
-            let _ = stderr.read_to_string(&mut error);
-        }
-        let status = child.wait();
-        let status = status.map_err(|e| format!("curl did not finish: {e}"))?;
-        if !status.success() {
-            return Err(format!("downloading {url}: {}", error.trim()));
-        }
-        copied.map_err(|e| format!("downloading {url}: {e}"))
-    }
-}
-
-/// What downloads from the web here: the platform's own HTTPS.
-fn web_fetch() -> Box<dyn Fetch> {
-    #[cfg(windows)]
-    {
-        Box::new(dsa_host_windows::https::UrlFetch::default())
-    }
-    #[cfg(target_os = "macos")]
-    {
-        Box::new(dsa_host_macos::fetch::CurlFetch)
-    }
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        Box::new(CurlFetch)
-    }
-    #[cfg(not(any(windows, unix)))]
-    {
-        Box::new(dsa_host_core::update::store::FileFetch)
-    }
+/// The version of this program. The installer build sets `DSA_VERSION` to the release's.
+fn version() -> &'static str {
+    option_env!("DSA_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"))
 }
 
 /// Asks on the terminal whether to download, after `notice`. No answer is no.
@@ -6653,10 +6720,10 @@ fn fetch_google(
         );
     }
     let major = android_major(&mut client);
-    let fetch = web_fetch();
+    let fetch = dsa_host_core::update::web(version());
     let repository = std::env::var("DSA_GOOGLE_REPOSITORY");
     let repository = repository.unwrap_or_else(|_| google::REPOSITORY.to_string());
-    let image = google::find_image(&*fetch, &repository, major)?;
+    let image = google::find_image(&fetch, &repository, major)?;
     if !invocation.yes && !agree(&google_notice(&image)) {
         return Err(
             "Google's ARM translator was not downloaded, and nothing was changed. dsa \
@@ -6690,7 +6757,7 @@ fn fetch_google(
     // The download takes minutes; the connection is opened again for the install.
     drop(client);
     let work = base.join("download");
-    let made = google::make_package(&*fetch, &image, &work, &package, &mut progress);
+    let made = google::make_package(&fetch, &image, &work, &package, &mut progress);
     let installed = made.and_then(|_| {
         let client = connect(connector, None, false, Duration::from_secs(10))?;
         install_package(invocation, client, connector, &package)
@@ -7152,39 +7219,21 @@ pub fn tap_task<'a>(list: &'a TaskList, package: &str) -> Option<&'a Task> {
     dsa_host_core::tasks::app_task(&list.tasks, package)
 }
 
-/// How long `dsa tap` holds the button down: about as long as a quick click.
-const TAP_HOLD: Duration = Duration::from_millis(60);
-
 /// Presses and releases at the invocation's point in a task of its package, through the local
 /// API. The window is told first, so the input trace has the press.
 fn tap(invocation: &Invocation, mut client: HostApiClient) -> Result<String, String> {
-    use dsa_host_core::input::{buttons, PointerAction, PointerEvent, PointerTool};
     let package = invocation.package.as_deref().unwrap_or_default();
     let (x, y) = invocation.point.unwrap_or_default();
-    let list = client.tasks().map_err(|e| e.to_string())?;
-    let Some(task) = tap_task(&list, package) else {
-        return Err(format!(
-            "{package} has no task in Android; dsa launch {package} opens one"
-        ));
-    };
-    let (width, height) = (task.bounds.width(), task.bounds.height());
-    if width > 0 && height > 0 && (x >= width || y >= height) {
-        return Err(format!(
-            "({x}, {y}) is outside task {} of {package}, which is {width}x{height} pixels",
-            task.task_id
-        ));
-    }
+    let gesture = invocation.tap.gesture((x as f32, y as f32))?;
+    let task = app_screen::app_task(&mut client, package)?;
+    let steps = app_screen::steps(&mut client, &task, invocation.tap.space, &gesture)?;
     let task_id = task.task_id;
-    let traced = trace_press(task_id, (x, y));
+    let traced = steps.first().is_some_and(|step| {
+        let at = (step.event.x.round() as u32, step.event.y.round() as u32);
+        trace_press(task_id, at)
+    });
     let mut stream = client.stream_input().map_err(|e| e.to_string())?;
-    let at = (x as f32, y as f32);
-    let mut down = PointerEvent::new(task_id, PointerAction::Down, PointerTool::Mouse, at);
-    down.buttons = buttons::PRIMARY;
-    down.pressure = 1.0;
-    stream.send(&down).map_err(|e| e.to_string())?;
-    thread::sleep(TAP_HOLD);
-    let up = PointerEvent::new(task_id, PointerAction::Up, PointerTool::Mouse, at);
-    stream.send(&up).map_err(|e| e.to_string())?;
+    app_screen::send_steps(&mut stream, &steps).map_err(|e| e.to_string())?;
     Ok(if invocation.json {
         json!({ "task_id": task_id, "x": x, "y": y, "traced": traced }).to_string()
     } else {
@@ -7403,6 +7452,11 @@ pub fn run_with_starter(
     connector: &mut dyn Connector,
     starter: Option<&dyn ServiceStarter>,
 ) -> Result<String, String> {
+    if invocation.app_screen.is_some() {
+        return app_screen::run(invocation, &mut || {
+            connect(connector, starter, true, Duration::from_secs(10))
+        });
+    }
     if invocation.command == Command::ApkInfo {
         return apk_info(invocation, connector);
     }
@@ -7471,7 +7525,11 @@ pub fn run_with_starter(
             }
             allow_foreground();
             client.launch_app(package).map_err(|e| e.to_string())?;
-            return Ok(format!("Launching {package}"));
+            return Ok(if invocation.json {
+                json!({ "package": package }).to_string()
+            } else {
+                format!("Launching {package}")
+            });
         }
         Command::Tap => return tap(invocation, client),
         Command::StopApp => {
@@ -7559,7 +7617,11 @@ pub fn run_with_starter(
         }
         Command::Tasks => {
             let list = client.tasks().map_err(|e| e.to_string())?;
-            return Ok(describe_tasks(&list));
+            return Ok(if invocation.json {
+                tasks_json(&list).to_string()
+            } else {
+                describe_tasks(&list)
+            });
         }
         Command::Settings => return settings(invocation, &mut client),
         Command::Files | Command::FilesOpen => return android_files(invocation, &mut client),
@@ -7603,7 +7665,14 @@ pub fn run_with_starter(
             let path = invocation.output.clone().unwrap_or_default();
             return logs::collect(client, &path);
         }
-        Command::Gpus
+        Command::Tree
+        | Command::Screenshot
+        | Command::Drag
+        | Command::Move
+        | Command::Scroll
+        | Command::Text
+        | Command::Mcp
+        | Command::Gpus
         | Command::FilesWinFsp
         | Command::FilesInstallWinFsp
         | Command::ApkInfo

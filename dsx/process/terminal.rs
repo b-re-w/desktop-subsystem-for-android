@@ -5,23 +5,19 @@
 //! is (who the shell runs as, how its messages cross to the guest), and a host only where its
 //! terminal program finds the profiles (`terminal.mingw.rs`, `terminal.macos.rs`).
 //!
-//! - The session rules: [`ShellSpec`] says what a shell runs, with a terminal of its own or on
-//!   pipes; [`ShellHub`] keeps the shells a guest has open by the id the host chose, and passes
-//!   each one's output and exit code to whoever holds it; [`Shell`] sends input, size changes
-//!   and the end of input as [`ShellMessage`]s, and hangs the shell up when dropped;
-//!   [`wait_until_running`] starts a stopped guest and waits, on its state's changes, until it
-//!   runs.
+//! - What a shell is: [`ShellSpec`] says what it runs, with a terminal of its own or on pipes.
+//!   Each has a connection to its guest of its own, which the subsystem makes: a shell whose
+//!   terminal or program takes nothing more holds up itself alone, and nothing gathers in
+//!   between. [`wait_until_running`] starts a stopped guest and waits, on its state's changes,
+//!   until it runs.
 //! - The profiles: [`profile`] makes one from a product name, a label, a command and an icon;
 //!   [`fragment_json`] writes them as the JSON a terminal program's fragment extension reads.
 //! - The path rule between host and guest, as `wslpath` is for WSL: [`to_guest_path`] and
 //!   [`to_host_path`] over the places a [`PathPlaces`] names.
 
-use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use dsx_protocol::queue::{self, Bell, Receiver, Sender};
+use dsx_protocol::queue::Bell;
 
 use crate::session::SessionState;
 
@@ -79,163 +75,6 @@ impl ShellSpec {
 /// A terminal size from the wire, in character cells.
 pub fn cell_count(cells: u32) -> u16 {
     u16::try_from(cells).unwrap_or(u16::MAX)
-}
-
-/// What a shell does, as its guest says.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ShellEvent {
-    Output {
-        data: Vec<u8>,
-        stderr: bool,
-    },
-    /// The shell ended with this code; `error` says why one never started or was lost.
-    Exited {
-        code: i32,
-        error: Option<String>,
-    },
-}
-
-/// What the host says to a running shell.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ShellMessage {
-    /// Bytes for its standard input, control characters included: the guest's terminal makes
-    /// them its signals, as a local terminal does.
-    Input(Vec<u8>),
-    /// The host's terminal changed size; the guest's terminal follows.
-    Resize { rows: u16, cols: u16 },
-    /// Standard input ended.
-    EndInput,
-    /// The host's terminal went away: the shell is hung up.
-    HangUp,
-}
-
-/// Sends a message to shell `id` in its guest, as the subsystem carries it.
-pub type MessageSink = Box<dyn Fn(u64, ShellMessage) -> Result<(), String> + Send + Sync>;
-
-/// The shells a guest has open.
-#[derive(Default)]
-pub struct ShellHub {
-    next: AtomicU64,
-    open: Mutex<HashMap<u64, Sender<ShellEvent>>>,
-}
-
-impl ShellHub {
-    pub fn new() -> ShellHub {
-        ShellHub::default()
-    }
-
-    /// Registers a new shell and returns its id and where its events arrive.
-    pub fn register(&self) -> (u64, Receiver<ShellEvent>) {
-        let id = self.next.fetch_add(1, Ordering::Relaxed) + 1;
-        let (tx, rx) = queue::channel();
-        self.lock().insert(id, tx);
-        (id, rx)
-    }
-
-    /// Forgets a shell; what its guest still says about it is dropped.
-    pub fn forget(&self, id: u64) {
-        self.lock().remove(&id);
-    }
-
-    pub fn len(&self) -> usize {
-        self.lock().len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.len() == 0
-    }
-
-    /// Shell `id` wrote `data`.
-    pub fn output(&self, id: u64, data: Vec<u8>, stderr: bool) {
-        if let Some(tx) = self.lock().get(&id) {
-            let _ = tx.send(ShellEvent::Output { data, stderr });
-        }
-    }
-
-    /// Shell `id` ended.
-    pub fn exited(&self, id: u64, code: i32, error: Option<String>) {
-        if let Some(tx) = self.lock().remove(&id) {
-            let _ = tx.send(ShellEvent::Exited { code, error });
-        }
-    }
-
-    /// Ends every open shell: the guest stopped or its channel was lost.
-    pub fn end_all(&self, why: &str) {
-        let open: Vec<_> = self.lock().drain().collect();
-        for (_, tx) in open {
-            let _ = tx.send(ShellEvent::Exited {
-                code: NOT_STARTED,
-                error: Some(why.to_string()),
-            });
-        }
-    }
-
-    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<u64, Sender<ShellEvent>>> {
-        self.open.lock().unwrap_or_else(|e| e.into_inner())
-    }
-}
-
-/// One shell open in a guest. Dropping it hangs the shell up, unless it has ended.
-pub struct Shell {
-    id: u64,
-    events: Receiver<ShellEvent>,
-    sink: MessageSink,
-    forget: Box<dyn Fn(u64) + Send + Sync>,
-    ended: bool,
-}
-
-impl Shell {
-    /// A shell registered as `id` and already opened; `sink` carries its messages and `forget`
-    /// takes it out of its hub.
-    pub fn new(
-        id: u64,
-        events: Receiver<ShellEvent>,
-        sink: MessageSink,
-        forget: Box<dyn Fn(u64) + Send + Sync>,
-    ) -> Shell {
-        Shell {
-            id,
-            events,
-            sink,
-            forget,
-            ended: false,
-        }
-    }
-
-    pub fn id(&self) -> u64 {
-        self.id
-    }
-
-    /// Where the shell's output and its end arrive.
-    pub fn events(&self) -> &Receiver<ShellEvent> {
-        &self.events
-    }
-
-    pub fn input(&self, data: Vec<u8>) -> Result<(), String> {
-        (self.sink)(self.id, ShellMessage::Input(data))
-    }
-
-    pub fn resize(&self, rows: u16, cols: u16) -> Result<(), String> {
-        (self.sink)(self.id, ShellMessage::Resize { rows, cols })
-    }
-
-    pub fn end_input(&self) -> Result<(), String> {
-        (self.sink)(self.id, ShellMessage::EndInput)
-    }
-
-    /// Notes that the shell has ended (or never opened), so dropping it sends nothing.
-    pub fn ended(&mut self) {
-        self.ended = true;
-    }
-}
-
-impl Drop for Shell {
-    fn drop(&mut self) {
-        (self.forget)(self.id);
-        if !self.ended {
-            let _ = (self.sink)(self.id, ShellMessage::HangUp);
-        }
-    }
 }
 
 /// A guest's lifecycle as a shell needs it: its state, a start, and a bell its state changes
@@ -306,9 +145,19 @@ pub struct TerminalProfile {
     pub starting_folder: String,
 }
 
-/// A profile named `product (label)` (the product first, so a guest's trademark never leads
-/// the name), or `product` alone for an empty label.
+/// What a profile's name begins with; the other of the two follows in parentheses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NameBegins {
+    /// `product (label)`, for a label that starts with a trademark that may not lead a name.
+    Product,
+    /// `label (product)`, for a label that is itself the name people look for.
+    Label,
+}
+
+/// A profile named by `product` and `label` as `begins` says, or `product` alone for an empty
+/// label.
 pub fn profile(
+    begins: NameBegins,
     product: &str,
     label: &str,
     command: Vec<String>,
@@ -316,10 +165,10 @@ pub fn profile(
     starting_folder: &str,
 ) -> TerminalProfile {
     TerminalProfile {
-        name: if label.is_empty() {
-            product.to_string()
-        } else {
-            format!("{product} ({label})")
+        name: match begins {
+            _ if label.is_empty() => product.to_string(),
+            NameBegins::Product => format!("{product} ({label})"),
+            NameBegins::Label => format!("{label} ({product})"),
         },
         command,
         icon: icon.to_string(),
@@ -615,6 +464,7 @@ pub fn to_host_path(path: &str, places: &PathPlaces) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Mutex;
 
     fn places() -> PathPlaces {
         PathPlaces {
@@ -638,14 +488,32 @@ mod tests {
 
     #[test]
     fn fr46_a_profile_names_the_product_first() {
-        let p = profile("DSA", "Android 17", vec!["dsa".into()], "i", "~");
-        assert_eq!(p.name, "DSA (Android 17)");
-        assert_eq!(profile("DSL", "", vec![], "i", "~").name, "DSL");
+        let name = |begins, product, label| profile(begins, product, label, vec![], "i", "~").name;
+        assert_eq!(
+            name(NameBegins::Product, "DSA", "Android 17"),
+            "DSA (Android 17)"
+        );
+        assert_eq!(name(NameBegins::Product, "DSL", ""), "DSL");
+        assert_eq!(name(NameBegins::Label, "DSL", ""), "DSL");
+    }
+
+    #[test]
+    fn fr46_a_profile_names_the_label_first_when_the_subsystem_says_so() {
+        let p = profile(
+            NameBegins::Label,
+            "DSL",
+            "Ubuntu 24.04 LTS",
+            vec![],
+            "i",
+            "~",
+        );
+        assert_eq!(p.name, "Ubuntu 24.04 LTS (DSL)");
     }
 
     #[test]
     fn fr46_the_fragment_names_the_profile_and_its_quoted_command() {
         let p = profile(
+            NameBegins::Product,
             "DSA",
             "Android 17",
             vec![
@@ -671,78 +539,6 @@ mod tests {
         assert_eq!(quote_argument(""), "\"\"");
         assert_eq!(quote_argument(r#"a "b""#), r#""a \"b\"""#);
         assert_eq!(quote_argument(r"C:\a b\"), r#""C:\a b\\""#);
-    }
-
-    #[test]
-    fn fr46_shell_events_go_to_their_shell_and_end_with_the_exit_code() {
-        let hub = ShellHub::new();
-        let (id, events) = hub.register();
-        hub.output(id, b"hi".to_vec(), false);
-        hub.exited(id, 1, None);
-        assert_eq!(
-            events.try_recv().unwrap(),
-            ShellEvent::Output {
-                data: b"hi".to_vec(),
-                stderr: false
-            }
-        );
-        assert_eq!(
-            events.try_recv().unwrap(),
-            ShellEvent::Exited {
-                code: 1,
-                error: None
-            }
-        );
-        assert!(hub.is_empty());
-    }
-
-    #[test]
-    fn fr46_a_lost_guest_ends_every_shell() {
-        let hub = ShellHub::new();
-        let (_, events) = hub.register();
-        hub.end_all("stopped");
-        assert!(matches!(
-            events.try_recv().unwrap(),
-            ShellEvent::Exited {
-                code: NOT_STARTED,
-                ..
-            }
-        ));
-    }
-
-    #[test]
-    fn fr46_dropping_a_shell_hangs_it_up() {
-        let sent = std::sync::Arc::new(Mutex::new(Vec::new()));
-        let hub = std::sync::Arc::new(ShellHub::new());
-        let (id, events) = hub.register();
-        let shell = Shell::new(
-            id,
-            events,
-            Box::new({
-                let sent = sent.clone();
-                move |_, message| {
-                    sent.lock().unwrap().push(message);
-                    Ok(())
-                }
-            }),
-            Box::new({
-                let hub = hub.clone();
-                move |id| hub.forget(id)
-            }),
-        );
-        shell.resize(40, 120).unwrap();
-        drop(shell);
-        assert_eq!(
-            *sent.lock().unwrap(),
-            [
-                ShellMessage::Resize {
-                    rows: 40,
-                    cols: 120
-                },
-                ShellMessage::HangUp
-            ]
-        );
-        assert!(hub.is_empty());
     }
 
     #[test]

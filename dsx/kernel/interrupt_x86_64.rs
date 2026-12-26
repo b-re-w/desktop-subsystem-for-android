@@ -95,20 +95,66 @@ fn record(state: &mut Frame) -> Option<u64> {
     if word(end - IRQS_ON_AT)? == 0 {
         return None;
     }
-    let at = (sp - 16 - FRAME_BYTES) & !15;
-    if at < end - STACK {
-        return None;
-    }
+    let at = room(sp, end)?;
     set_word(sp - 8, state[IP]);
     set_word(sp - 16, state[FLAGS]);
-    state[ORIG_AX] = u64::MAX;
-    state[CS] = 0;
-    state[SS] = 0;
+    recorded(state);
     for (index, value) in state.iter().enumerate() {
         set_word(at + index as u64 * 8, *value);
     }
     set_word(end - IRQS_ON_AT, 0);
     Some(at)
+}
+
+/// Where the record of code with its stack pointer at `sp` begins, on the stack that ends at `end`.
+/// `None` when that has no room for it.
+fn room(sp: u64, end: u64) -> Option<u64> {
+    let at = (sp - 16 - FRAME_BYTES) & !15;
+    (at >= end - STACK).then_some(at)
+}
+
+/// Makes `state` what the kernel finds in a record: no system call's, and with no segments.
+fn recorded(state: &mut Frame) {
+    state[ORIG_AX] = u64::MAX;
+    state[CS] = 0;
+    state[SS] = 0;
+}
+
+/// A record on its way to the kernel's stack.
+pub(crate) type Kept = [AtomicU64; FRAME];
+
+/// Leaves the record of the kernel's code with the registers `state` in `kept`, turns its processor's
+/// interrupts off, and makes `state` what the thread needs to write the record to its stack and go on at
+/// `entry` ([`dsx_kernel_asked`]). `None` when the stack has no room for it.
+pub(crate) fn enter(
+    state: &mut Frame,
+    kept: &Kept,
+    entry: u64,
+    address: u64,
+    written: bool,
+) -> Option<()> {
+    let (ip, sp, flags) = (state[IP], state[SP], state[FLAGS]);
+    let end = stack_end(sp)?;
+    let at = room(sp, end)?;
+    recorded(state);
+    for (to, value) in kept.iter().zip(&*state) {
+        to.store(*value, Ordering::Relaxed);
+    }
+    set_word(end - IRQS_ON_AT, 0);
+    state[IP] = dsx_kernel_asked as *const () as u64;
+    state[SP] = at;
+    // The kernel's code may have had the direction or the trap flag set.
+    state[FLAGS] = crate::fault::hosts_flags(flags);
+    state[DI] = at;
+    state[SI] = kept.as_ptr() as u64;
+    state[CX] = FRAME as u64;
+    state[R9] = sp;
+    state[R10] = ip;
+    state[R11] = flags;
+    state[AX] = entry;
+    state[R8] = address;
+    state[DX] = written.into();
+    Some(())
 }
 
 /// A fault in the kernel's code that the kernel goes on from, at `ip` with its stack pointer
@@ -148,6 +194,8 @@ extern "sysv64" {
     fn dsx_kernel_back_return();
     /// The way of a fault's handler back into the kernel's code ([`resume`]).
     fn dsx_kernel_resume();
+    /// The way of a fault's handler to the kernel's entry for a touch ([`enter`]).
+    fn dsx_kernel_asked();
 }
 
 // The processor counts as out of the host (it was in it since `call_entered`), then looks at
@@ -259,6 +307,17 @@ std::arch::global_asm!(
     "xchg rax, qword ptr [rsp]",
     "pop rsp",
     "jmp {back}",
+    // The record goes from the host's memory (rsi) to the stack (rdi, rcx words), and the address and
+    // the flags to where the code's stack pointer was (r9), as `record` puts them. Then the entry (rax)
+    // has its three arguments.
+    ".globl {asked}",
+    "{asked}:",
+    "rep movsq",
+    "mov qword ptr [r9 - 8], r10",
+    "mov qword ptr [r9 - 16], r11",
+    "mov rdi, rsp",
+    "mov rsi, r8",
+    "jmp rax",
     back = sym dsx_kernel_back,
     check = sym dsx_kernel_back_check,
     cleared = sym dsx_kernel_back_cleared,
@@ -266,6 +325,7 @@ std::arch::global_asm!(
     flags = sym dsx_kernel_back_flags,
     ret = sym dsx_kernel_back_return,
     resume = sym dsx_kernel_resume,
+    asked = sym dsx_kernel_asked,
     memory = sym MEMORY,
     memory_size = sym MEMORY_SIZE,
     count = sym COUNT,

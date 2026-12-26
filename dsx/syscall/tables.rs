@@ -73,7 +73,36 @@ pub struct Tables<F> {
     free: Vec<u32>,
     /// Tables with no entry that a processor may still remember the way to.
     left: Vec<u32>,
+    window: Option<Window>,
     format: PhantomData<F>,
+}
+
+/// Other tables that lead to the process's memory, further up: those of the kernel's code in the
+/// compartment. They have the upper entries again, and the tables below those are the same ones, so
+/// what a page's entry says holds for both.
+struct Window {
+    tables: Pages,
+    /// Where the table is, in those bytes, that has the entries of the process's last part. Its first
+    /// [`Window::GAP`] are the kernel's.
+    last: usize,
+}
+
+impl Window {
+    const GAP: u64 = 2;
+
+    /// The entry that is to say what the process's own says for `guest` at `level`, if there is one.
+    fn entry(&self, guest: u64, level: usize) -> Option<&AtomicU64> {
+        let part = guest >> COVERS[0];
+        let index = (guest >> COVERS[level.min(3)]) % ENTRIES;
+        let at = match level {
+            0 if part < ENTRIES / 2 - 1 => (ENTRIES / 2 + part) as usize * 8,
+            1 if part == ENTRIES / 2 - 1 && index >= Self::GAP => self.last + index as usize * 8,
+            _ => return None,
+        };
+        let bytes = &self.tables.bytes()[at..at + 8];
+        // SAFETY: as in [`Tables::entry`].
+        Some(unsafe { AtomicU64::from_ptr(bytes.as_ptr() as *mut u64) })
+    }
 }
 
 impl<F: Format> Tables<F> {
@@ -88,7 +117,25 @@ impl<F: Format> Tables<F> {
             live: Vec::new(),
             free: Vec::new(),
             left: Vec::new(),
+            window: None,
             format: PhantomData,
+        }
+    }
+
+    /// Has the kernel's page tables in `tables`, the top one first, lead to the process's memory as well,
+    /// from the middle of their addresses on. `last` is where their table for the last entry of the top
+    /// one is. The process has no memory yet. They are kept for as long as these are.
+    #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
+    pub fn show_in(&mut self, tables: Pages, last: usize) {
+        self.window = Some(Window { tables, last });
+    }
+
+    /// Writes `entry` for `guest` in `table`, which is of `level` and above the last ones.
+    fn lead(&self, table: Table, guest: u64, level: usize, entry: u64) {
+        self.entry(table, guest, COVERS[level])
+            .store(entry, Ordering::SeqCst);
+        if let Some(same) = self.window.as_ref().and_then(|it| it.entry(guest, level)) {
+            same.store(entry, Ordering::SeqCst);
         }
     }
 
@@ -187,6 +234,19 @@ impl<F: Format> Tables<F> {
         way
     }
 
+    /// The page that the entry for `guest` leads to, where there is one. An address of the kernel's
+    /// has none here: the top table leads it to ring 0's own table.
+    #[cfg(feature = "counts")]
+    #[cfg_attr(target_arch = "aarch64", allow(dead_code))]
+    pub fn leads(&self, guest: u64) -> Option<u64> {
+        if guest >= F::USER_END {
+            return None;
+        }
+        let table = self.way(guest)[3]?;
+        let entry = self.entry(table, guest, 12).load(Ordering::Relaxed);
+        (entry != 0).then(|| F::leads_to(entry))
+    }
+
     /// The last table for `guest`, with every table missing on the way there made. `attach` puts
     /// the memory of new tables at their place in the compartment.
     fn last<E>(
@@ -195,15 +255,14 @@ impl<F: Format> Tables<F> {
         attach: &mut impl FnMut(u64, *mut u8, usize) -> Result<(), E>,
     ) -> Result<Table, E> {
         let mut table = None;
-        for covers in &COVERS[..3] {
+        for (level, covers) in COVERS[..3].iter().enumerate() {
             let entry = self.entry(table, guest, *covers).load(Ordering::Relaxed);
             table = match Self::below(entry) {
                 Some(below) => Some(below),
                 None => {
                     let made = self.make(attach)?;
                     let entry = F::table_entry(F::TABLES_AT + u64::from(made) * PAGE);
-                    self.entry(table, guest, *covers)
-                        .store(entry, Ordering::SeqCst);
+                    self.lead(table, guest, level, entry);
                     if let Some(above) = table {
                         self.live[above as usize] += 1;
                     }
@@ -300,8 +359,7 @@ impl<F: Format> Tables<F> {
             if self.live[table as usize] != 0 {
                 return;
             }
-            self.entry(above, guest, COVERS[level - 1])
-                .store(0, Ordering::SeqCst);
+            self.lead(above, guest, level - 1, 0);
             self.left.push(table);
             if let Some(above) = above {
                 self.live[above as usize] -= 1;
@@ -353,6 +411,20 @@ impl<F: Format> Tables<F> {
     pub fn show(&mut self, guest: u64, entry: u64) {
         let last = self.way(guest)[3].expect("a hidden entry's table stays");
         self.entry(last, guest, 12).store(entry, Ordering::SeqCst);
+    }
+
+    /// Every table below the top one, each piece of them with where it was attached, once none of them
+    /// has an entry and no processor remembers one: they take memory for as long as they are there. The
+    /// next entry has new ones made. Nothing comes back while one has an entry.
+    pub fn shed(&mut self) -> Vec<(u64, Pages)> {
+        if !self.left.is_empty() || self.live.iter().any(|&live| live != 0) {
+            return Vec::new();
+        }
+        self.folded = None;
+        self.live = Vec::new();
+        self.free = Vec::new();
+        let places = (F::TABLES_AT..).step_by(CHUNK * PAGE as usize);
+        places.zip(std::mem::take(&mut self.chunks)).collect()
     }
 
     /// No processor remembers the way to a table that has no entry any more.
@@ -465,6 +537,66 @@ mod tests {
         assert_eq!(at(&tables, GUEST + PAGE), page + 1);
         assert_eq!(at(&tables, USER_END - PAGE), page + 1);
         assert_eq!(tables.hide(page + 5 * PAGE), []);
+    }
+
+    #[test]
+    fn x_fr33_the_kernels_tables_lead_to_the_process_as_its_own_do() {
+        let mut tables = Tables::new();
+        tables.show_in(Pages::new(2 * PAGE as usize), PAGE as usize);
+        // The last page of the addresses, one of the first 2 GiB of the last part, and one far below.
+        let (high, gap) = (USER_END - PAGE, 0x7F80_0000_0000);
+        for guest in [GUEST, high, gap] {
+            put(&mut tables, guest, 1, 0x1000);
+        }
+        let there = |tables: &Tables| {
+            let window = &tables.window.as_ref().unwrap().tables;
+            (window.bytes().chunks_exact(8).enumerate())
+                .map(|(at, word)| (at as u64, u64::from_ne_bytes(word.try_into().unwrap())))
+                .filter(|&(_, entry)| entry != 0)
+                .collect::<Vec<_>>()
+        };
+        let own = |tables: &Tables, table, guest, covers| {
+            let entry = tables.entry(table, guest, covers);
+            entry.load(Ordering::SeqCst)
+        };
+        let below = Tables::below(own(&tables, None, high, 39));
+        let expected = [
+            (256 + (GUEST >> 39), own(&tables, None, GUEST, 39)),
+            (512 + 511, own(&tables, below, high, 30)),
+        ];
+        assert_eq!(there(&tables), expected);
+        tables.take(0, USER_END, |_| {});
+        assert_eq!(there(&tables), []);
+    }
+
+    #[cfg(feature = "counts")]
+    #[test]
+    fn x_fr33_an_address_of_the_kernels_leads_to_no_page_of_the_process() {
+        let mut tables = Tables::new();
+        put(&mut tables, GUEST, 1, 0x4000_0000);
+        assert_eq!(tables.leads(GUEST), Some(0x4000_0000));
+        for kernels in [USER_END, crate::x86_64::RING0_BASE, u64::MAX] {
+            assert_eq!(tables.leads(kernels), None);
+        }
+    }
+
+    #[test]
+    fn x_fr23_tables_with_no_entry_are_let_go_of_and_made_again() {
+        let mut tables = Tables::new();
+        put(&mut tables, GUEST, 3, 0x4000_0000);
+        assert!(tables.shed().is_empty(), "it has entries");
+        tables.take(GUEST, GUEST + 3 * PAGE, |_| ());
+        assert!(tables.shed().is_empty(), "a processor may remember them");
+        tables.forgotten();
+        let gone = tables.shed();
+        assert_eq!(gone.len(), 1);
+        assert_eq!(gone[0].0, TABLES_AT);
+        assert_eq!(tables.bytes(), (0, 0));
+        assert_eq!(at(&tables, GUEST), 0, "a way is left");
+
+        put(&mut tables, GUEST, 1, 0x5000_0000);
+        assert_eq!(at(&tables, GUEST), 0x5000_0001);
+        assert_eq!(at(&tables, GUEST + PAGE), 0);
     }
 
     #[test]

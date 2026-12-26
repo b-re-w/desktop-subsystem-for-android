@@ -9,7 +9,7 @@
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
 
-use dsx_syscall::channel::{Call, Channel, Reply, Request, NARROWED};
+use dsx_syscall::channel::{Call, Channel, Reply, Request, NARROWED, OWN_DESCRIPTOR};
 use dsx_syscall::pass::{
     self, Descriptors, List, Narrowed, Processor, DESCRIPTORS_LEN, READ, READ_AT,
 };
@@ -276,19 +276,14 @@ fn send_descriptor(socket: i32, descriptor: i32) {
 fn fr49_a_guest_thread_reaches_the_guest_kernel_and_its_passed_reads_do_not() {
     let shared = Shared::new();
     let status = in_child(|| {
-        // What the test opens for itself gets none of the guest's numbers: one of them at 9 would
-        // be replaced there, and closed there when it is done with.
-        for number in 3..=9 {
-            // SAFETY: a plain call on the child's own descriptors.
-            assert_eq!(unsafe { libc::dup2(2, number) }, number);
-        }
+        let guests_from = trap::allow_descriptors().unwrap() as i32;
         // A pipe with two bytes, its reading end at the guest's descriptor 5.
         let mut pipe = [0; 2];
         // SAFETY: plain calls on the child's own descriptors.
         unsafe {
             assert_eq!(libc::pipe(pipe.as_mut_ptr()), 0);
             assert_eq!(libc::write(pipe[1], b"xy".as_ptr().cast(), 2), 2);
-            assert_eq!(libc::dup2(pipe[0], 5), 5);
+            assert_eq!(libc::dup2(pipe[0], guests_from + 5), guests_from + 5);
         }
         let mut sockets = [0; 2];
         // SAFETY: as above.
@@ -314,16 +309,11 @@ fn fr49_a_guest_thread_reaches_the_guest_kernel_and_its_passed_reads_do_not() {
         let results = map_at(0x3800_0000, 4096).cast::<u64>();
 
         let channel = Channel::create(Channel::SPIN).unwrap();
-        // SAFETY: a new descriptor of the channel's file, which the kernel's end owns. The
-        // kernel's end stands for the kernel's process, so its descriptor is none of the guest's
-        // numbers: well above 9, where the guest's kernel puts a descriptor of its own.
+        // SAFETY: a new descriptor of the channel's file, which the kernel's end owns.
         let kernel = unsafe {
-            let file = libc::fcntl(channel.handles()[0] as i32, libc::F_DUPFD_CLOEXEC, 100);
-            assert!(file >= 100);
+            let file = libc::dup(channel.handles()[0] as i32);
             Channel::open([file as usize, usize::MAX, usize::MAX], Channel::SPIN).unwrap()
         };
-        // SAFETY: the child's own, free now for the descriptor the guest's kernel puts there.
-        assert_eq!(unsafe { libc::close(9) }, 0);
         trap::prepare(Setup {
             list: List::first(),
             host: HOST,
@@ -409,7 +399,10 @@ fn fr49_a_guest_thread_reaches_the_guest_kernel_and_its_passed_reads_do_not() {
         shared.set(13, done.first().copied().unwrap_or(u64::MAX));
         shared.set(14, done.get(1).copied().unwrap_or(u64::MAX));
         // SAFETY: plain call on the child's own descriptor table.
-        shared.set(15, (unsafe { libc::fcntl(9, libc::F_GETFD) } >= 0) as u64);
+        shared.set(
+            15,
+            (unsafe { libc::fcntl(guests_from + 9, libc::F_GETFD) } >= 0) as u64,
+        );
         // SAFETY: the buffer is in the guest's page, which the child maps.
         shared.set(16, u64::from(unsafe { *(buffer as *const u8) }));
     });
@@ -430,6 +423,149 @@ fn fr49_a_guest_thread_reaches_the_guest_kernel_and_its_passed_reads_do_not() {
     assert_eq!(shared.get(13), 0, "the descriptor was not taken");
     assert_eq!(shared.get(14), 0, "the filter was not added");
     assert_eq!(shared.get(15), 1, "the descriptor is not at 9");
+}
+
+/// Which file the descriptor `number` is of: its device and its number there. 0 for none.
+fn file_at(number: i32) -> (u64, u64) {
+    // SAFETY: the structure is plain data, and zero is a valid value of it.
+    let mut about: libc::stat = unsafe { std::mem::zeroed() };
+    // SAFETY: the call writes at most the structure.
+    if unsafe { libc::fstat(number, &mut about) } != 0 {
+        return (0, 0);
+    }
+    (about.st_dev, about.st_ino)
+}
+
+/// Whatever makes a descriptor in the process of a guest, a call the kernel has a thread make, a
+/// library or what the kernel's process sends it, the guest may be given the same number while it is
+/// there. Both stay what they are.
+#[test]
+fn nfr5_a_guest_is_given_no_number_that_its_process_has_a_descriptor_at() {
+    let shared = Shared::new();
+    let status = in_child(|| {
+        let guests_from = trap::allow_descriptors().unwrap() as i32;
+        let mut pipe = [0; 2];
+        let mut sockets = [0; 2];
+        // SAFETY: plain calls on the child's own descriptors.
+        unsafe {
+            assert_eq!(libc::pipe(pipe.as_mut_ptr()), 0);
+            assert_eq!(
+                libc::socketpair(libc::AF_UNIX, libc::SOCK_STREAM, 0, sockets.as_mut_ptr()),
+                0
+            );
+        }
+        let code = map_at(CODE_AT, 4096);
+        let bytes = calls_code(&[(GETPID, [0; 6]), (EXIT, [0; 6])]);
+        // SAFETY: the page is the child's own and large enough.
+        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), code, bytes.len()) };
+        run_from(code);
+        map_at(STACK_AT, STACK_LEN);
+        let results = map_at(0x3800_0000, 4096) as u64;
+        let channel = Channel::create(Channel::SPIN).unwrap();
+        // SAFETY: a new descriptor of the channel's file, which the kernel's end owns.
+        let kernel = unsafe {
+            let file = libc::dup(channel.handles()[0] as i32);
+            Channel::open([file as usize, usize::MAX, usize::MAX], Channel::SPIN).unwrap()
+        };
+        trap::prepare(Setup {
+            list: List::first(),
+            host: HOST,
+            descriptors: map_at(0x3000_0000, DESCRIPTORS_LEN.next_multiple_of(4096)),
+            socket: sockets[0],
+            bell: -1,
+            report: 2,
+            memory: &NO_MEMORY,
+        })
+        .unwrap();
+
+        let null = c"/dev/null".as_ptr() as u64;
+        let name = c"own".as_ptr() as u64;
+        let own = std::process::id().into();
+        let here = libc::AT_FDCWD as u64;
+        let (inet, datagrams) = (libc::AF_INET as u64, libc::SOCK_DGRAM as u64);
+        let makes = [
+            (libc::SYS_memfd_create, [name, 0, 0, 0, 0, 0]),
+            (libc::SYS_eventfd2, [0; 6]),
+            (libc::SYS_epoll_create1, [0; 6]),
+            (libc::SYS_inotify_init1, [0; 6]),
+            (libc::SYS_openat, [here, null, 0, 0, 0, 0]),
+            (libc::SYS_dup, [2, 0, 0, 0, 0, 0]),
+            (libc::SYS_socket, [inet, datagrams, 0, 0, 0, 0]),
+            (libc::SYS_pidfd_open, [own, 0, 0, 0, 0, 0]),
+        ];
+        let (kernel_socket, given) = (sockets[1], pipe[1]);
+        let kernel = std::thread::spawn(move || {
+            let done = |reply| {
+                kernel.reply(reply);
+                match kernel.next() {
+                    Some(Request::Done(result)) => result as i64,
+                    said => panic!("no answer, but {said:?}"),
+                }
+            };
+            // What is sent stays with the sender too.
+            // SAFETY: the child's own descriptor.
+            let send = || send_descriptor(kernel_socket, unsafe { libc::dup(given) });
+            // One bit for each way to make a descriptor after which something was not as it should.
+            let mut wrong = 0u64;
+            loop {
+                match kernel.next() {
+                    Some(Request::Start { .. }) => {
+                        kernel.reply(Reply::SetFrame(processor::frame(
+                            CODE_AT,
+                            STACK_AT + STACK_LEN as u64,
+                            results,
+                        )));
+                    }
+                    Some(Request::Syscall(Call { number: GETPID, .. })) => {
+                        for way in 0..=makes.len() {
+                            let made = match makes.get(way) {
+                                Some((number, arguments)) => done(Reply::Host(Call {
+                                    number: *number as u64,
+                                    arguments: *arguments,
+                                    next: 0,
+                                })),
+                                None => {
+                                    send();
+                                    done(Reply::TakeDescriptor {
+                                        number: OWN_DESCRIPTOR,
+                                    })
+                                }
+                            };
+                            assert!(made >= 0, "way {way} made no descriptor: {made}");
+                            let was = file_at(made as i32);
+                            // Another file for the guest than the one the process may have by now.
+                            let mut files = [0; 2];
+                            // SAFETY: room for both ends, which are the child's own.
+                            assert_eq!(unsafe { libc::pipe(files.as_mut_ptr()) }, 0);
+                            send_descriptor(kernel_socket, files[0]);
+                            let taken = done(Reply::TakeDescriptor {
+                                number: made as u64,
+                            });
+                            let theirs = file_at(guests_from + made as i32);
+                            let fine = taken == 0
+                                && file_at(made as i32) == was
+                                && theirs == file_at(files[1])
+                                && theirs != was;
+                            wrong |= u64::from(!fine) << way;
+                        }
+                        kernel.reply(Reply::Return(1));
+                    }
+                    Some(Request::Syscall(_)) => {
+                        kernel.reply(Reply::End);
+                        return wrong;
+                    }
+                    said => panic!("the guest thread said {said:?}"),
+                }
+            }
+        });
+        trap::enter(channel, THREAD_HOST_AT);
+        shared.set(0, 1);
+        shared.set(1, kernel.join().unwrap());
+    });
+    assert_eq!(status, 0, "the child did not run to its end");
+    assert_eq!(shared.get(0), 1);
+    let wrong = shared.get(1);
+    assert_eq!(wrong, 0, "ways to make a descriptor, by bit: {wrong:#b}");
 }
 
 #[test]
@@ -650,10 +786,11 @@ fn fr49_a_passed_call_that_finds_no_memory_or_must_end_goes_to_the_guest_kernel(
         std::fs::write(&file, b"12345678").unwrap();
         let open = std::fs::File::open(&file).unwrap();
         std::fs::remove_file(&file).unwrap();
-        // The guest's descriptor 5, in place of whatever the test runner had there.
+        // The guest's descriptor 5.
+        let place = trap::allow_descriptors().unwrap() as i32 + 5;
         // SAFETY: a plain call on the child's own descriptors.
-        let there = unsafe { libc::dup2(std::os::fd::IntoRawFd::into_raw_fd(open), 5) };
-        assert_eq!(there, 5);
+        let there = unsafe { libc::dup2(std::os::fd::IntoRawFd::into_raw_fd(open), place) };
+        assert_eq!(there, place);
         let calls = [
             (FUTEX, [NOWHERE, WAIT | PRIVATE, 1, 0, 0, 0]),
             (PREAD, [5, NOWHERE, 8, 0, 0, 0]),

@@ -39,11 +39,10 @@ import io.github.thisisthepy.dsa.control.v1.PowerState
  * keeps its state, so nothing is ended while any task is open.
  *
  * When the host says it is short of memory, the cached apps are ended whether tasks are open
- * or not, as a phone's low memory killer would end them first. The control daemon then has
- * the guest drop its caches, so the memory goes back to the host.
+ * or not, as a phone's low memory killer would end them first.
  *
  * When the host stops Android, the agent has Android shut itself down, so that apps and the
- * system's services save what they hold and /data is unmounted before the VM powers off.
+ * system's services save what they hold and /data is unmounted before the device powers off.
  *
  * Every method runs on the agent's one thread.
  */

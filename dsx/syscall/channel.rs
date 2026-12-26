@@ -137,6 +137,9 @@ pub enum Request {
     /// The process has nothing in its address space any more and takes its changes from the
     /// queue that [`Reply::Renew`] named.
     Renewed,
+    /// Nothing of the program that ended is left in the process, and it waits for the next one's
+    /// ([`Reply::Empty`]).
+    Emptied,
     /// The socket the kernel asked for, as a handle of the process, or the host's error number
     /// when it has none. The process closes its handle when it has the next reply.
     Socket(Result<usize, i32>),
@@ -148,6 +151,15 @@ pub enum Request {
     /// ([`Reply::TakeDescriptor`]) or a filter it had it add ([`Reply::Narrow`]): the value, or the
     /// error's number negated, as a raw system call returns it.
     Done(u64),
+    /// The kernel's own code, which runs for the thread in its compartment ([`Reply::Enter`]),
+    /// reached for the 64 KiB from byte `from` of the kernel's memory, which the process does not
+    /// have. [`Reply::Resume`] says that the queued changes give it them, and [`Reply::GoOutside`]
+    /// that the kernel's process goes on instead.
+    Piece { from: u64 },
+    /// The kernel's own code left the compartment in the middle of its work, with all of its
+    /// registers where [`Reply::Enter`] said. The kernel's process goes on from there, and the
+    /// thread hears where its own code goes on ([`Reply::SetFrame`]).
+    Outside,
     /// The kernel asked the thread to stop, and it left its code between two instructions.
     ///
     /// A stop that meets a thread on its way to the kernel for another reason is not lost:
@@ -203,7 +215,20 @@ pub enum Reply {
     /// of everything attached, take changes from the empty queue in `changes_pages` pages of
     /// the pool from `changes_at`, and say [`Request::Renewed`]. The thread is the process's
     /// only one, and is as a new one from then on: nothing of the old program's registers is left.
-    Renew { changes_at: u64, changes_pages: u64 },
+    ///
+    /// After [`Reply::Empty`] the process has no memory of the pool's, and `piece` is its own handle
+    /// of the file with the queue's piece. It is 0 for a process that has the piece already.
+    Renew {
+        changes_at: u64,
+        changes_pages: u64,
+        piece: u64,
+    },
+    /// The program ended by itself, and the process is to wait for the next child of the same parent:
+    /// let go of all that was the program's, its memory, its registers, the files' handles, and what
+    /// this side of the channel and the process's own memory still say of them, and then say
+    /// [`Request::Emptied`]. The kernel's work for the program is all done. [`Reply::Renew`] or the end
+    /// of the process comes next. A process that cannot ends itself.
+    Empty,
     /// Start another thread of the process on the channel these handles open (the process's
     /// own, from [`Channel::handles`] as the kernel's side gave them to it). Sent on the
     /// process's control channel only, which then says [`Request::Spawned`] again. The new
@@ -289,7 +314,23 @@ pub enum Reply {
     /// [`Request::Applied`] once it is done, as for [`Reply::Apply`], and goes on at
     /// [`Reply::Resume`].
     Release(u64),
+    /// From here on the thread's system calls enter the kernel's own code in the compartment. Say
+    /// [`Request::Done`], with the host's number of the thread, or 0 when they go on leaving it.
+    /// The addresses are of the kernel's memory.
+    ///
+    /// `enter` is the function they enter, with the thread's registers on the stack that ends at
+    /// `stack`. At `door` is the word that says where the thread is (`door::USER` and those after
+    /// it), and 8 bytes on are the [`LEFT_WORDS`] words for the registers of the kernel's code
+    /// when it leaves the compartment.
+    Enter { stack: u64, door: u64, enter: u64 },
+    /// The kernel's code does not go on in the compartment: say [`Request::Outside`].
+    GoOutside,
 }
+
+/// The registers of the kernel's code that left a compartment in the middle of its work: the general
+/// ones, the instruction pointer, the flags, the address of the last page fault, an exception's error
+/// code, and the bases of FS and GS that the thread's own code has.
+pub const LEFT_WORDS: usize = 22;
 
 impl Reply {
     /// Which reply it is, without what it carries: for telling what a thread was asked.
@@ -308,6 +349,7 @@ impl Reply {
             Self::SetDebugPairs(..) => "SetDebugPairs",
             Self::SetKeys { .. } => "SetKeys",
             Self::Renew { .. } => "Renew",
+            Self::Empty => "Empty",
             Self::Spawn(..) => "Spawn",
             Self::Socket(..) => "Socket",
             Self::Names(..) => "Names",
@@ -323,6 +365,8 @@ impl Reply {
             Self::Narrow { .. } => "Narrow",
             Self::Exit(..) => "Exit",
             Self::Release(..) => "Release",
+            Self::Enter { .. } => "Enter",
+            Self::GoOutside => "GoOutside",
         }
     }
 }
@@ -398,6 +442,9 @@ const BROKE: u32 = 19;
 const EXCEPTION: u32 = 20;
 const KEYS_SET: u32 = 21;
 const REFUSED: u32 = 22;
+const PIECE: u32 = 23;
+const OUTSIDE: u32 = 24;
+const EMPTIED: u32 = 25;
 
 const RETURN: u32 = 1;
 const RESUME: u32 = 2;
@@ -425,6 +472,9 @@ const SET_KEYS: u32 = 23;
 const WAIT: u32 = 24;
 const FILES: u32 = 27;
 const LET_GO: u32 = 28;
+const ENTER: u32 = 29;
+const GO_OUTSIDE: u32 = 30;
+const EMPTY: u32 = 31;
 
 const IDLE: u32 = 0;
 const CALLED: u32 = 1;
@@ -457,6 +507,8 @@ pub(crate) struct Slot {
     state_of: [AtomicU64; STATE / 8],
     // The thread's registers beside its request, and whether they are there ([`Channel::leave_frame`]).
     frame_there: AtomicU32,
+    // How many pieces of the thread's memory are in `state_of` ([`Channel::leave_inputs`]).
+    inputs_there: AtomicU32,
     frame_of: [AtomicU64; FRAME],
     // The call the thread has the host's kernel make, and how often it began or ended one: odd
     // while it is in one ([`Channel::waits_in`]).
@@ -733,6 +785,8 @@ impl Channel {
         if area.len() > STATE {
             return false;
         }
+        // It takes their place.
+        self.slot().inputs_there.store(0, Ordering::Relaxed);
         for (to, from) in self.slot().state_of.iter().zip(area.chunks(8)) {
             let mut word = [0; 8];
             word[..from.len()].copy_from_slice(from);
@@ -751,6 +805,81 @@ impl Channel {
             .collect();
         area.truncate(len);
         Some(area)
+    }
+
+    /// Forgets all that the thread and the kernel said here for a program that ended, before the
+    /// thread asks again: what a request or an answer held, and what was left beside them. What says
+    /// how the channel is used stays. For a thread that has just had [`Reply::Empty`].
+    pub fn forget(&self) {
+        let slot = self.slot();
+        slot.frame_there.store(0, Ordering::Relaxed);
+        slot.inputs_there.store(0, Ordering::Relaxed);
+        let words = slot.words.iter().chain(&slot.frame_of);
+        for word in words.chain(&slot.waits_in) {
+            word.store(0, Ordering::Relaxed);
+        }
+        // Most of it was never touched, and to write there would have it take memory.
+        for word in &slot.state_of {
+            if word.load(Ordering::Relaxed) != 0 {
+                word.store(0, Ordering::Relaxed);
+            }
+        }
+    }
+
+    /// Leaves words of the thread's memory beside the call it makes next, each piece with its address:
+    /// what the kernel reads for that call in any case, which then does not have to be read out of this
+    /// process. They lie where the thread's extended state goes, which nobody needs until the kernel
+    /// asks for it, and are gone with the first answer. `false`, with nothing left there, when they are
+    /// more than there is room for.
+    pub fn leave_inputs(&self, pieces: &[(u64, &[u32])]) -> bool {
+        let slot = self.slot();
+        let taken = pieces.iter().map(|(_, words)| 2 + words.len().div_ceil(2));
+        if taken.sum::<usize>() > slot.state_of.len() {
+            return false;
+        }
+        let words = pieces.iter().flat_map(|(address, words)| {
+            let pairs = (words.chunks(2))
+                .map(|pair| u64::from(pair[0]) | u64::from(*pair.get(1).unwrap_or(&0)) << 32);
+            [*address, 4 * words.len() as u64].into_iter().chain(pairs)
+        });
+        for (to, word) in slot.state_of.iter().zip(words) {
+            to.store(word, Ordering::Relaxed);
+        }
+        // Seen with the request, which is stored after it.
+        slot.inputs_there
+            .store(pieces.len() as u32, Ordering::Relaxed);
+        true
+    }
+
+    /// Reads the bytes from `address` of the thread's memory into `bytes`, if the thread left all of
+    /// them beside its call ([`Channel::leave_inputs`]). `None` when it left nothing. Everything here is
+    /// the other process's word, and may change at any time, as its memory may.
+    pub fn input(&self, address: u64, bytes: &mut [u8]) -> Option<bool> {
+        let slot = self.slot();
+        let pieces = slot.inputs_there.load(Ordering::Relaxed);
+        if pieces == 0 {
+            return None;
+        }
+        let mut rest = &slot.state_of[..];
+        for _ in 0..pieces {
+            let [from, len, after @ ..] = rest else { break };
+            let from = from.load(Ordering::Relaxed);
+            let len = usize::try_from(len.load(Ordering::Relaxed)).unwrap_or(usize::MAX);
+            let Some((words, next)) = after.split_at_checked(len.div_ceil(8)) else {
+                break;
+            };
+            rest = next;
+            let first = address.checked_sub(from).map(usize::try_from);
+            let Some(Ok(first)) = first else { continue };
+            if first > len || len - first < bytes.len() {
+                continue;
+            }
+            for (at, byte) in (first..).zip(bytes) {
+                *byte = words[at / 8].load(Ordering::Relaxed).to_le_bytes()[at % 8];
+            }
+            return Some(true);
+        }
+        Some(false)
     }
 
     /// Leaves the thread's registers beside the request it makes next, for one that the kernel reads
@@ -841,6 +970,7 @@ impl Channel {
             Request::Spawned => self.put(SPAWNED, &[]),
             Request::Stopped => self.put(STOPPED, &[]),
             Request::Renewed => self.put(RENEWED, &[]),
+            Request::Emptied => self.put(EMPTIED, &[]),
             Request::Extended { len, features } => self.put(EXTENDED, &[*len, *features]),
             Request::ExtendedSet { taken } => self.put(EXTENDED_SET, &[*taken as u64]),
             Request::Socket(Ok(socket)) => self.put(SOCKET_MADE, &[*socket as u64]),
@@ -848,6 +978,8 @@ impl Channel {
             Request::Word(Some(held)) => self.put(WORD_HELD, &[u64::from(*held)]),
             Request::Word(None) => self.put(NO_WORD, &[]),
             Request::Done(result) => self.put(DONE, &[*result]),
+            Request::Piece { from } => self.put(PIECE, &[*from]),
+            Request::Outside => self.put(OUTSIDE, &[]),
         }
         let what = asked_of(slot.kind.load(Ordering::Relaxed), self.word(0));
         if host::HANDS_OVER {
@@ -931,7 +1063,9 @@ impl Channel {
             RENEW => Reply::Renew {
                 changes_at: self.word(0),
                 changes_pages: self.word(1),
+                piece: self.word(2),
             },
+            EMPTY => Reply::Empty,
             SOCKET => Reply::Socket(Socket {
                 ipv6: self.word(0) != 0,
                 datagrams: self.word(1) != 0,
@@ -945,6 +1079,12 @@ impl Channel {
             FILES => Reply::Files(self.word(0) as usize),
             LET_GO => Reply::LetGo(self.word(0) as usize),
             RELEASE => Reply::Release(self.word(0)),
+            ENTER => Reply::Enter {
+                stack: self.word(0),
+                door: self.word(1),
+                enter: self.word(2),
+            },
+            GO_OUTSIDE => Reply::GoOutside,
             SET_DEBUG => Reply::SetDebug(std::array::from_fn(|index| self.word(index))),
             SET_DEBUG_PAIRS => Reply::SetDebugPairs(std::array::from_fn(|index| self.word(index))),
             SET_KEYS => Reply::SetKeys {
@@ -1050,6 +1190,7 @@ impl Channel {
             WANT_STATE => "WantState",
             SET_STATE => "SetState",
             RENEW => "Renew",
+            EMPTY => "Empty",
             SOCKET => "Socket",
             NAMES => "Names",
             PROXY => "Proxy",
@@ -1126,6 +1267,8 @@ impl Channel {
                 until: self.word(3 + ARGUMENTS),
             },
             DONE => Request::Done(self.word(0)),
+            PIECE => Request::Piece { from: self.word(0) },
+            OUTSIDE => Request::Outside,
             MEMORY => Request::Memory {
                 address: self.word(0),
                 write: self.word(1) != 0,
@@ -1141,6 +1284,7 @@ impl Channel {
             SPAWNED => Request::Spawned,
             STOPPED => Request::Stopped,
             RENEWED => Request::Renewed,
+            EMPTIED => Request::Emptied,
             EXTENDED => Request::Extended {
                 len: self.word(0),
                 features: self.word(1),
@@ -1206,6 +1350,7 @@ impl Channel {
         let asked = asked_of(self.slot().kind.load(Ordering::Relaxed), self.word(0));
         // What it left was for this request alone.
         self.slot().frame_there.store(0, Ordering::Relaxed);
+        self.slot().inputs_there.store(0, Ordering::Relaxed);
         match &reply {
             Reply::Return(result) => self.put(RETURN, &[*result]),
             Reply::Resume => self.put(RESUME, &[]),
@@ -1214,6 +1359,8 @@ impl Channel {
             Reply::SetFrame(frame) => self.put(SET_FRAME, frame),
             Reply::Exit(status) => self.put(EXIT, &[*status as u64]),
             Reply::Release(at) => self.put(RELEASE, &[*at]),
+            Reply::Enter { stack, door, enter } => self.put(ENTER, &[*stack, *door, *enter]),
+            Reply::GoOutside => self.put(GO_OUTSIDE, &[]),
             Reply::Spawn(handles) => self.put(SPAWN, &handles.map(|handle| handle as u64)),
             Reply::End => self.put(END, &[]),
             Reply::Socket(socket) => {
@@ -1255,7 +1402,9 @@ impl Channel {
             Reply::Renew {
                 changes_at,
                 changes_pages,
-            } => self.put(RENEW, &[*changes_at, *changes_pages]),
+                piece,
+            } => self.put(RENEW, &[*changes_at, *changes_pages, *piece]),
+            Reply::Empty => self.put(EMPTY, &[]),
             Reply::Pass(call) => self.put_call(PASS, call),
             Reply::Host(call) => self.put_call(HOST, call),
             Reply::Wait { call, place, until } => {
@@ -1527,6 +1676,13 @@ impl Channel {
         self.shared.rings(bell);
     }
 
+    /// The calling thread leaves the kernel's code in its compartment in the middle of call `call`: its
+    /// next request is counted with that call's number.
+    #[cfg(feature = "counts")]
+    pub fn leaves_in(&self, call: u64) {
+        self.slot().counts.leaves_in(call);
+    }
+
     /// Adds `more` to what the thread did beside its requests.
     #[cfg(feature = "counts")]
     pub fn did(&self, work: counts::Work, more: u64) {
@@ -1618,7 +1774,7 @@ impl Channel {
 #[cfg(test)]
 mod tests {
     use super::{answer_of, asked_of, Call, Channel, Pace, Reply, Request, Side, Stayed};
-    use super::{ARGUMENTS, AWAY, CALLED, IDLE, NEAR, RESUME, RETURN, SYSCALL, WANT_FRAME};
+    use super::{ARGUMENTS, AWAY, CALLED, IDLE, NEAR, RESUME, RETURN, STATE, SYSCALL, WANT_FRAME};
     use std::cell::RefCell;
     use std::sync::atomic::Ordering;
     use std::sync::{mpsc, Arc};
@@ -1633,6 +1789,30 @@ mod tests {
 
     pub(super) fn looked() {
         HOLD.with_borrow_mut(|hold| hold.as_mut().map(|hold| hold()));
+    }
+
+    /// What a program and the kernel said here is not there for the next program of the process, and the
+    /// channel works on.
+    #[test]
+    fn x_fr23_a_channel_says_nothing_of_a_program_that_ended() {
+        const MARK: u64 = 0x5EC4_E7DA_7A5E_C4E7;
+        let channel = Channel::create(Duration::ZERO).unwrap();
+        let slot = channel.slot();
+        let words = || {
+            let said = slot.words.iter().chain(&slot.frame_of);
+            said.chain(&slot.waits_in).chain(&slot.state_of)
+        };
+        words().for_each(|word| word.store(MARK, Ordering::Relaxed));
+        channel.forget();
+        assert!(words().all(|word| word.load(Ordering::Relaxed) == 0));
+        assert_eq!(slot.frame_there.load(Ordering::Relaxed), 0);
+        assert_eq!(slot.inputs_there.load(Ordering::Relaxed), 0);
+        std::thread::scope(|scope| {
+            let asks = scope.spawn(|| channel.request(Request::Emptied));
+            assert_eq!(channel.next(), Some(Request::Emptied));
+            channel.reply(Reply::Resume);
+            assert_eq!(asks.join().unwrap(), Some(Reply::Resume));
+        });
     }
 
     /// The kernel's side lets a thread go just after its request looked whether it did. The request
@@ -1693,6 +1873,62 @@ mod tests {
         kernel.join().unwrap();
         assert_eq!(caller.join().unwrap(), None);
         assert_eq!(answer, Ok(Some(Request::Applied)));
+    }
+
+    /// What a thread left beside a call is there for that call alone, and only the bytes it left.
+    #[test]
+    fn nfr1_words_of_the_threads_memory_beside_its_call_are_there_until_the_answer() {
+        let channel = Channel::create(Duration::ZERO).unwrap();
+        let mut bytes = [0; 4];
+        assert_eq!(channel.input(0x1000, &mut bytes), None);
+        let left: [(u64, &[u32]); 2] = [(0x1000, &[0x04030201, 0x08070605, 9]), (0x2000, &[7])];
+        assert!(channel.leave_inputs(&left));
+        assert_eq!(channel.input(0x1003, &mut bytes), Some(true));
+        assert_eq!(bytes, [4, 5, 6, 7]);
+        assert_eq!(channel.input(0x1008, &mut bytes), Some(true));
+        assert_eq!(bytes, [9, 0, 0, 0]);
+        assert_eq!(channel.input(0x2000, &mut bytes), Some(true));
+        assert_eq!(bytes, [7, 0, 0, 0]);
+        // One byte is another's.
+        for beside in [0xFFF, 0x1009, 0x1FFF, 0x2001, 0, u64::MAX] {
+            assert_eq!(
+                channel.input(beside, &mut bytes),
+                Some(false),
+                "{beside:#x}"
+            );
+        }
+        // The state takes their place, and an answer ends them.
+        assert!(channel.leave_state(&[1; 64]));
+        assert_eq!(channel.input(0x1000, &mut bytes), None);
+        assert!(channel.leave_inputs(&left));
+        channel.say(Reply::Resume);
+        assert_eq!(channel.input(0x1000, &mut bytes), None);
+        let many = [0; STATE / 4];
+        assert!(!channel.leave_inputs(&[(0x1000, &many)]));
+        assert_eq!(channel.input(0x1000, &mut bytes), None);
+    }
+
+    /// The process writes what it likes where its words are said to be: the kernel's side reads nothing
+    /// outside of them.
+    #[test]
+    fn nfr5_lengths_a_process_made_up_do_not_lead_the_kernels_side_out_of_the_channel() {
+        let channel = Channel::create(Duration::ZERO).unwrap();
+        let slot = channel.slot();
+        let mut bytes = [0; 4];
+        for len in [STATE as u64 - 15, STATE as u64, u64::MAX - 6, u64::MAX] {
+            for pieces in [1, 2, u32::MAX] {
+                assert!(channel.leave_inputs(&[(0x1000, &[1, 2])]));
+                slot.state_of[1].store(len, Ordering::Relaxed);
+                slot.inputs_there.store(pieces, Ordering::Relaxed);
+                assert_eq!(channel.input(0x1000, &mut bytes), Some(false), "{len:#x}");
+                assert_eq!(channel.input(u64::MAX, &mut bytes), Some(false), "{len:#x}");
+            }
+        }
+        // As many empty ones as it says, up to where the room ends.
+        for word in &slot.state_of {
+            word.store(0, Ordering::Relaxed);
+        }
+        assert_eq!(channel.input(0, &mut bytes), Some(false));
     }
 
     fn number(number: u64) -> Request {

@@ -4,6 +4,7 @@
 #![cfg(any(windows, target_os = "linux", target_os = "macos"))]
 
 use dsx_kernel::apart::{Done, Make};
+use dsx_kernel::datagrams::{Wanted, AGAIN};
 use dsx_kernel::links::{Links, BYTES};
 use dsx_kernel::listens::Told;
 use dsx_kernel::localhost::Localhost;
@@ -12,7 +13,8 @@ use dsx_protocol::host_api::types::{ListeningPort, LocalhostPort, LocalhostPorts
 use dsx_protocol::kernel_memory::{accept, answer, tell_localhost_ports};
 use dsx_transport::{memory, Connection, Connector, FrameSender, Listener};
 use std::io::Read;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
+use std::ops::Range;
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -28,17 +30,18 @@ const MAPS: u32 = 10_124;
 mod host {
     pub use dsx_process::localhost::opens;
     use windows_sys::Win32::Networking::WinSock::{
-        WSASocketW, AF_INET, AF_INET6, INVALID_SOCKET, IPPROTO_TCP, SOCK_STREAM,
+        WSASocketW, AF_INET, AF_INET6, INVALID_SOCKET, SOCK_DGRAM, SOCK_STREAM,
         WSA_FLAG_NO_HANDLE_INHERIT, WSA_FLAG_OVERLAPPED,
     };
 
     /// A socket as a guest process makes one.
-    pub fn socket(ipv6: bool) -> usize {
+    pub fn socket(ipv6: bool, datagrams: bool) -> usize {
         let family = if ipv6 { AF_INET6 } else { AF_INET };
+        let kind = if datagrams { SOCK_DGRAM } else { SOCK_STREAM };
         let flags = WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT;
         let none = std::ptr::null();
         // SAFETY: the call takes values only.
-        let socket = unsafe { WSASocketW(family.into(), SOCK_STREAM, IPPROTO_TCP, none, 0, flags) };
+        let socket = unsafe { WSASocketW(family.into(), kind, 0, none, 0, flags) };
         assert_ne!(socket, INVALID_SOCKET);
         socket
     }
@@ -53,27 +56,46 @@ mod host {
     }
 
     /// A socket as a guest process makes one.
-    pub fn socket(ipv6: bool) -> usize {
+    pub fn socket(ipv6: bool, datagrams: bool) -> usize {
         let family = if ipv6 { libc::AF_INET6 } else { libc::AF_INET };
+        let kind = if datagrams {
+            libc::SOCK_DGRAM
+        } else {
+            libc::SOCK_STREAM
+        };
         // SAFETY: the call takes values only.
-        let socket = unsafe { libc::socket(family, libc::SOCK_STREAM, 0) };
+        let socket = unsafe { libc::socket(family, kind, 0) };
         assert_ne!(socket, -1);
         socket as usize
     }
 }
 
 fn make() -> Option<Make<'static>> {
-    let made = |ipv6| Ok(host::socket(ipv6));
+    makes(false)
+}
+
+fn makes(datagrams: bool) -> Option<Make<'static>> {
+    let made = move |ipv6| Ok(host::socket(ipv6, datagrams));
     Some(Make {
         now: Box::new(made),
         later: Arc::new(move |ipv6, done: Done| done(made(ipv6))),
     })
 }
 
-/// A port that nobody has.
+/// A port that nobody has, for connections or for datagrams, and that no other test of this program
+/// is given: they run beside each other. The host gives the ones it chooses itself, for sockets that
+/// ask for any, from 32768 on, so none of those gets this one meanwhile.
 fn free() -> u16 {
-    let listener = TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0)).unwrap();
-    listener.local_addr().unwrap().port()
+    static PORTS: Mutex<Range<u16>> = Mutex::new(20011..32768);
+    let nobody_has = |port: &u16| {
+        [IpAddr::V4(Ipv4Addr::UNSPECIFIED), LOCALHOST]
+            .into_iter()
+            .all(|ip| {
+                TcpListener::bind((ip, *port)).is_ok() && UdpSocket::bind((ip, *port)).is_ok()
+            })
+    };
+    let port = PORTS.lock().unwrap().find(nobody_has);
+    port.expect("nobody has one of the ports")
 }
 
 /// The guest's network, with the service at the other end of its kernel's connection.
@@ -206,7 +228,7 @@ impl Guest {
             while self.links.news(&mut [0; 4]) > 0 {}
         }
         let (link, whose): (u64, SocketAddr) = self.links.accept(place, None).unwrap();
-        assert_eq!(whose, other.local_addr().unwrap());
+        assert_eq!(whose, other.local_addr().unwrap(), "who came to {port}");
         (link, other)
     }
 }
@@ -221,7 +243,7 @@ fn fr28_an_apps_port_opens_at_the_hosts_localhost_when_the_user_says_so() {
     let port = free();
     let place = guest.listens(NOTES, port);
     guest.is(0, false);
-    assert!(is_refused(port), "it is open before the user said so");
+    assert!(is_refused(port), "{port} is open before the user said so");
 
     guest.opens(&[(NOTES, port, port)]);
     guest.is(port, false);
@@ -271,6 +293,78 @@ fn fr28_an_apps_port_opens_at_another_port_of_the_host() {
     guest.links.close(guest.answers(place, another).0);
     let to_host = TcpStream::connect((LOCALHOST, port)).unwrap();
     assert_eq!(host.accept().unwrap().1, to_host.local_addr().unwrap());
+    guest.links.close(place);
+}
+
+/// A server of names has one number for both.
+#[test]
+fn l_fr20_a_port_of_udp_is_turned_off_and_moved_by_itself() {
+    let mut guest = Guest::new();
+    let port = free();
+    guest.chooses(&[]);
+    let place = guest.listens_in("ubuntu", 0, port);
+    guest.are(&[("ubuntu", port)]);
+    let wanted = Wanted {
+        exact: true,
+        serves: true,
+        ..Wanted::default()
+    };
+    let at = (LOCALHOST, port).into();
+    let opened = (guest.links).datagrams_ruled(at, wanted, || makes(true));
+    let link = opened.expect("a rule is there").unwrap();
+    guest.links.listens_for(link, 0);
+    guest.links.listens_as(link, "ubuntu", "server");
+    assert!(guest.links.serve(link));
+    // Of TCP and of UDP, where the host's programs reach them.
+    let are = |tcp: u16, udp: u16| loop {
+        let all = (guest.told.recv_timeout(SOON))
+            .unwrap_or_else(|_| panic!("nothing came of {tcp}, {udp}"));
+        let mut all: Vec<_> = (all.iter()).map(|it| (it.udp, it.localhost_port)).collect();
+        all.sort_unstable();
+        if all == [(false, tcp.into()), (true, udp.into())] {
+            break;
+        }
+    };
+    are(port, port);
+    let is_free = || UdpSocket::bind((LOCALHOST, port)).is_ok();
+    assert!(!is_free());
+
+    let say = |service: &mut Box<dyn FrameSender>, open, host_port: u16| {
+        let rule = LocalhostPorts {
+            open_by_default: true,
+            ports: vec![LocalhostPort {
+                group: "ubuntu".into(),
+                port: port.into(),
+                open,
+                host_port: host_port.into(),
+                udp: true,
+                ..Default::default()
+            }],
+        };
+        tell_localhost_ports(&mut **service, rule).unwrap();
+    };
+    say(&mut guest.service, false, port);
+    are(port, 0);
+    assert!(is_free());
+    let another = free();
+    say(&mut guest.service, true, another);
+    are(port, another);
+    let asks = UdpSocket::bind((LOCALHOST, 0)).unwrap();
+    asks.set_read_timeout(Some(SOON)).unwrap();
+    asks.send_to(b"who?", (LOCALHOST, another)).unwrap();
+    let mut room = [0; 100];
+    let (count, whose) = loop {
+        match guest.links.receive(link, &mut room) {
+            Err(AGAIN) => guest.raised.recv_timeout(SOON).expect("nothing came"),
+            came => break came.unwrap(),
+        }
+    };
+    assert_eq!(&room[..count], b"who?");
+    guest.links.send(link, Some(whose), b"ubuntu").unwrap();
+    let (count, from) = asks.recv_from(&mut room).unwrap();
+    assert_eq!(&room[..count], b"ubuntu");
+    assert_eq!(from, (LOCALHOST, another).into());
+    guest.links.close(link);
     guest.links.close(place);
 }
 

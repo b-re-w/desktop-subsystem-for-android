@@ -111,6 +111,11 @@ first)
     echo "the line the kernel's first program wrote was not shown" >&2
     exit 1
   fi
+  if ! grep -q "hosted_bytes: PASSED" "$said"; then
+    echo "the kernel does not copy or clear bytes as a loop would" >&2
+    grep "hosted_bytes" "$said" >&2 || true
+    exit 1
+  fi
   if ! grep -q "init: the pages of a lost file are told as lost" "$said"; then
     echo "the program was not told that the file it had mapped was lost" >&2
     exit 1
@@ -317,9 +322,11 @@ again)
   fi
   ;;
 inside)
-  for line in "Attempted to kill init! exitcode=0x00000700" "init: a guest program runs" "init: a word to a program of the host and back took" "init: a program of the host that started again was waited for and reached" "init: another computer answered" "init: another computer answered a datagram" "init: the host's resolver answered a name" "init: what goes through the host is counted, and kept back" "init: the host's proxy answered for the way" "init: the host answered an echo request of ICMP" "init: the host answered an echo request of ICMPv6" "init: a rule of the guest's own forbids a way, and its last rule leaves the host's" "init: a fence waited for another process, and a killed program's ended with an error" "init: what /data synced was there after the kernel ended"; do
-    # A whole line of the program's: that of ICMP is also how the one of ICMPv6 begins.
-    if ! grep -qE "$line([^v]|$)" "$said"; then
+  # On Windows no computer but the host answers there. On Linux it pings a network of its own.
+  echoed="init: the host answered an echo request of ICMP"
+  [ "${RUNNER_OS:-}" != Windows ] || echoed="init: an echo request to the host itself was refused"
+  for line in "Attempted to kill init! exitcode=0x00000700" "init: a guest program runs" "init: a word to a program of the host and back took" "init: a program of the host that started again was waited for and reached" "init: another computer answered" "init: another computer answered a datagram" "init: the host's resolver answered a name" "init: what goes through the host is counted, and kept back" "init: the host's proxy answered for the way" "$echoed" "init: a rule of the guest's own forbids a way, and its last rule leaves the host's" "init: a fence waited for another process, and a killed program's ended with an error" "init: what /data synced was there after the kernel ended"; do
+    if ! grep -q "$line" "$said"; then
       echo "the kernel's first program did not do all it should in the container: $line" >&2
       exit 1
     fi

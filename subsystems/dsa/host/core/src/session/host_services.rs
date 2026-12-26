@@ -172,7 +172,7 @@ impl Shared {
             }
             Body::HostLockRequest(request) => {
                 let lock = self.services().host_lock.clone();
-                reply(Body::HostLock(match lock {
+                let answer = match lock {
                     Some(lock) => lock.answer(request.request_id),
                     None => control::HostLock {
                         request_id: request.request_id,
@@ -180,7 +180,21 @@ impl Shared {
                         credential: Vec::new(),
                         message: "this computer does not lend Android its sign-in lock".into(),
                     },
-                }));
+                };
+                eprintln!(
+                    "host lock: Android asked for the account's sign-in lock: {}, {}",
+                    if answer.secured {
+                        "it has one"
+                    } else {
+                        "it has none"
+                    },
+                    if answer.credential.is_empty() {
+                        "and there is no credential for Android's"
+                    } else {
+                        "and the credential for Android's goes with the answer"
+                    }
+                );
+                reply(Body::HostLock(answer));
                 true
             }
             Body::PasskeyRequest(request) => {
@@ -639,7 +653,7 @@ impl Session {
 
 /// Accepts on the root key port until the session's port stop, and serves each connection on
 /// this thread. A listener that fails sleeps until it can accept again
-/// ([`crate::accept_wait::accept_until_stopped`]): for the guest's VM, until the VM changes.
+/// ([`crate::accept_wait::accept_until_stopped`]): for the guest, until the guest changes.
 fn accept_keymint(mut listener: Box<dyn Listener>, shared: Arc<Shared>, hello: control::Hello) {
     // A failure is said once, until a connection comes again.
     let reported = std::cell::Cell::new(false);

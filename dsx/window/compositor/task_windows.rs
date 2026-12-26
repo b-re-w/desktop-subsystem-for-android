@@ -28,11 +28,13 @@ use super::window_sizing::{
     density_for_dpi, rescale, scale_between, to_task_length, to_window_rect, to_window_size, Scale,
     ScalingMode, WindowSizing, SETTLE,
 };
+
 use crate::app_windows::{
     below_title_bar_packages, desktop_caption_packages, full_screen_place, keep_focus_packages,
     title_bar_contract_packages, top_edge_reveals, AppWindowSettings, DpiScaling,
     FullScreenDefaults, FullScreenPlace,
 };
+use crate::screenshot::{CaptureAsk, WindowPicture};
 use crate::tasks::{
     Bounds, DensityCaption, FullScreenRequest, Task, TaskEvent, TaskOrientation, TaskRequest,
 };
@@ -102,6 +104,9 @@ pub enum WindowChange {
     /// motion ([`crate::pointer_lock`]). Comes with every change, and after the window's
     /// [`WindowChange::Open`] for a task that holds it already.
     PointerCapture { task_id: i32, captured: bool },
+    /// What the task's app says of its window, or asks of it, beyond what a task says
+    /// ([`TaskWindows::word`]).
+    Word { task_id: i32, word: WindowWord },
     /// Keys the subsystem's command line presses in the window (`down`), or releases: the
     /// window runs them through its app's key map as the keyboard's keys, without activating
     /// itself. The window answers a press (`down`) with how it took them
@@ -111,6 +116,14 @@ pub enum WindowChange {
         key_codes: Vec<u32>,
         down: bool,
         press_id: u64,
+    },
+    /// Read the frame the window shows, for a picture of the app, and answer
+    /// naming `capture_id` ([`crate::screenshot::FrameCapture`]). The window is not activated,
+    /// shown or moved.
+    Capture {
+        task_id: i32,
+        capture_id: u64,
+        picture: WindowPicture,
     },
     /// The tone the app asked its status bar's icons to take, which the window's caption
     /// buttons take, or `None` when the app expressed nothing and the window reads the tone
@@ -505,6 +518,7 @@ fn open_at(task: &Task, (width, height): (u32, u32)) -> WindowChange {
 
 /// A task's size in the guest, and the largest client area its window may have.
 use super::window_sizing::TaskSize;
+use crate::window_words::{TaskWords, WindowWord};
 
 /// What a window that opened on a monitor does: the client size it takes, the requests for
 /// its task, and what else it must hear.
@@ -662,6 +676,8 @@ pub struct TaskWindows<A, P> {
     cursors: BTreeMap<i32, crate::ime::ImeCursor>,
     /// The tasks a view of whose app holds pointer capture, as the guest last said.
     captures: BTreeSet<i32>,
+    /// What the guest last said of each window beyond its task ([`Self::word`]).
+    words: BTreeMap<i32, TaskWords>,
     /// The title bar band each window last reported, in its pixels, with the scale its
     /// caption inset was given to the task at: given again at a window's new scale, since the
     /// task has it in its own pixels. With them, whether the band was last given as none,
@@ -764,6 +780,7 @@ impl<A: HostedApp, P> Default for TaskWindows<A, P> {
             told_aspects: BTreeMap::new(),
             cursors: BTreeMap::new(),
             captures: BTreeSet::new(),
+            words: BTreeMap::new(),
             bands: BTreeMap::new(),
             notes: Vec::new(),
             key_answers: Vec::new(),
@@ -1456,7 +1473,8 @@ impl<A: HostedApp, P> TaskWindows<A, P> {
 
     /// Where the platform reports each frame that reaches a window
     /// ([`DrawnFrames::frame_drawn`], [`DrawnFrames::frame_arrived`]): a window that has no
-    /// frame yet asks the guest for one until a frame arrives ([`TaskWindows::reconfigures`]).
+    /// frame yet asks the guest for one until a frame arrives ([`TaskWindows::reconfigures`]),
+    /// and a task given a size live outside a drag is reconfigured once its app has drawn it.
     pub fn watch_frames(&mut self, drawn: DrawnFrames) {
         self.drawn = Some(drawn);
     }
@@ -1470,6 +1488,13 @@ impl<A: HostedApp, P> TaskWindows<A, P> {
             match change {
                 WindowChange::Open { task_id, .. } => {
                     self.frame_requests.opened(*task_id);
+                    let words = self.words.get(task_id).map(TaskWords::told);
+                    tracked.extend(words.unwrap_or_default().into_iter().map(|word| {
+                        WindowChange::Word {
+                            task_id: *task_id,
+                            word,
+                        }
+                    }));
                     if self.captures.contains(task_id) {
                         tracked.push(WindowChange::PointerCapture {
                             task_id: *task_id,
@@ -1484,17 +1509,54 @@ impl<A: HostedApp, P> TaskWindows<A, P> {
         tracked
     }
 
+    /// Notes the frames that arrived since the last look.
+    fn note_frames(&mut self) {
+        let Some(drawn) = &self.drawn else {
+            return;
+        };
+        for (task_id, size) in drawn.take_arrived() {
+            self.frame_requests.arrived(task_id);
+            if let Some(sizing) = self.sizes.get_mut(&task_id) {
+                sizing.frame_drawn(size);
+            }
+        }
+    }
+
+    /// The requests that reconfigure each task whose app has drawn the size its window gave it
+    /// live outside a drag (a maximise, a snap). The frame a task still waits for wakes the
+    /// window manager ([`DrawnFrames::await_frames`]), which asks again then.
+    pub fn drawn_reconfigures(&mut self, now: Instant) -> Vec<TaskRequest> {
+        let mut requests = Vec::new();
+        loop {
+            self.note_frames();
+            let mut awaited = BTreeMap::new();
+            for (task_id, sizing) in &mut self.sizes {
+                if self.closing.contains(task_id) || !self.tasks.contains_key(task_id) {
+                    continue;
+                }
+                requests.extend(sizing.reconfigure(now));
+                awaited.extend(sizing.awaits_frame().map(|size| (*task_id, size)));
+            }
+            // A frame that came while the tasks were looked at: nobody is woken for it.
+            if !self
+                .drawn
+                .as_ref()
+                .is_some_and(|drawn| drawn.await_frames(awaited))
+            {
+                return requests;
+            }
+        }
+    }
+
     /// The requests that ask the guest for the frame of each window that has none yet: once
     /// when the window is open and its task's display is known, and again while none arrives,
     /// a bounded number of times.
     fn frame_asks(&mut self, now: Instant) -> Vec<TaskRequest> {
         // A window manager that never says which frames arrived could not tell when to stop.
-        let Some(drawn) = &self.drawn else {
+        if self.drawn.is_none() {
             return Vec::new();
-        };
-        for task_id in drawn.take_arrived() {
-            self.frame_requests.arrived(task_id);
         }
+        self.note_frames();
         let known: BTreeSet<i32> = self
             .tasks
             .keys()
@@ -1532,6 +1594,7 @@ impl<A: HostedApp, P> TaskWindows<A, P> {
                 self.displays.remove(task_id);
                 self.cursors.remove(task_id);
                 self.captures.remove(task_id);
+                self.words.remove(task_id);
                 match self.overlays.remove(task_id) {
                     Some(overlay) if overlay.window => {
                         vec![WindowChange::Close { task_id: *task_id }]
@@ -1705,6 +1768,7 @@ impl<A: HostedApp, P> TaskWindows<A, P> {
                 self.told_aspects.remove(task_id);
                 self.cursors.remove(task_id);
                 self.captures.remove(task_id);
+                self.words.remove(task_id);
                 self.bands.remove(task_id);
                 self.told_full_screen.remove(task_id);
                 self.returns.remove(task_id);
@@ -1794,6 +1858,49 @@ impl<A: HostedApp, P> TaskWindows<A, P> {
                     press_id: keys.press_id,
                 }]
             }
+            // Only a window that is open shows a frame to read; nothing of it is kept.
+            // Only the scale: this knows it, so no window host reads a frame for it.
+            TaskEvent::CaptureFrame {
+                task_id,
+                capture_id,
+                ask: CaptureAsk::Scale,
+            } if self.has_window(*task_id) => {
+                self.key_answers.push(TaskRequest::AnswerCapture(
+                    crate::screenshot::FrameCapture {
+                        capture_id: *capture_id,
+                        scale: self.scale(*task_id),
+                        ..crate::screenshot::FrameCapture::default()
+                    },
+                ));
+                Vec::new()
+            }
+            // The window manager asks a minimized window for its next frame instead.
+            TaskEvent::CaptureFrame {
+                task_id,
+                capture_id,
+                ask: CaptureAsk::Frame,
+            } if self.has_window(*task_id) => vec![WindowChange::Capture {
+                task_id: *task_id,
+                capture_id: *capture_id,
+                picture: WindowPicture::Shown,
+            }],
+            // Nobody waits for it: no window that is gone has to say so.
+            TaskEvent::CaptureFrame {
+                task_id,
+                capture_id,
+                ask: CaptureAsk::Ended,
+            } => vec![WindowChange::Capture {
+                task_id: *task_id,
+                capture_id: *capture_id,
+                picture: WindowPicture::Ended,
+            }],
+            // No window shows the task: the picture is answered so at once.
+            TaskEvent::CaptureFrame { capture_id, .. } => {
+                self.key_answers.push(TaskRequest::AnswerCapture(
+                    crate::screenshot::FrameCapture::no_window(*capture_id),
+                ));
+                Vec::new()
+            }
             // No window takes them: a press is answered so at once.
             TaskEvent::WindowKeys(keys) => {
                 if keys.down {
@@ -1835,6 +1942,14 @@ impl<A: HostedApp, P> TaskWindows<A, P> {
         routes
     }
 
+    /// The user asked to close the window of a task whose app decides: the request that tells
+    /// the app. The window stays as it is, whatever the app answers. `None` when the task has
+    /// no window, or is an overlay, which its app alone closes.
+    pub fn close_asked(&self, task_id: i32) -> Option<TaskRequest> {
+        let closes = self.has_window(task_id) && !self.is_overlay(task_id);
+        closes.then_some(TaskRequest::Close { task_id })
+    }
+
     /// The user closed the task's window. Returns the request that asks the guest to end
     /// the task, and from now on the task has no window, even if the guest describes it
     /// again before it ends. `None` when the task has no window.
@@ -1864,6 +1979,18 @@ impl<A: HostedApp, P> TaskWindows<A, P> {
         }
         let changes = self.open_window(task_id);
         self.track_frames(&changes)
+    }
+
+    /// The task's app said `word` of its window: it goes to the window, if the task has one.
+    /// What stays so is told again to a window of the task that opens later, also of a task the
+    /// guest speaks of before it reports it: its window then opens as it is meant to be.
+    pub fn word(&mut self, task_id: i32, word: WindowWord) -> Vec<WindowChange> {
+        let tells = self.words.entry(task_id).or_default().take(&word);
+        if tells && self.has_window(task_id) {
+            vec![WindowChange::Word { task_id, word }]
+        } else {
+            Vec::new()
+        }
     }
 
     /// The request to end a task the user closed did not reach the guest, so the task is
@@ -2256,7 +2383,7 @@ impl<A: HostedApp, P> TaskWindows<A, P> {
     }
 
     /// The requests that reconfigure each task for a size its window gave it live outside a
-    /// drag (a maximise, a snap), now that the task has taken it, and that give the caption
+    /// drag (a maximise, a snap), now that its app has drawn it, and that give the caption
     /// inset again, in the task's pixels, to a task whose window shows it at another scale
     /// than when its band was last given. Asked after every change to the tasks and at every
     /// tick.
@@ -2663,8 +2790,8 @@ impl<A: HostedApp, P> TaskWindows<A, P> {
                 }
                 requests.push(retry);
             }
-            requests.extend(sizing.reconfigure(now));
         }
+        requests.extend(self.drawn_reconfigures(now));
         requests
     }
 
@@ -2693,6 +2820,7 @@ impl<A: HostedApp, P> TaskWindows<A, P> {
         self.told_aspects.clear();
         self.cursors.clear();
         self.captures.clear();
+        self.words.clear();
         self.bands.clear();
         self.told_full_screen.clear();
         self.returns.clear();
@@ -2735,6 +2863,7 @@ impl<A: HostedApp, P> TaskWindows<A, P> {
         self.told_aspects
             .retain(|task_id, _| present.contains(task_id));
         self.cursors.retain(|task_id, _| present.contains(task_id));
+        self.words.retain(|task_id, _| present.contains(task_id));
         // A new watch says again which tasks hold pointer capture, right after its tasks: until
         // it does, no window holds the pointer for one.
         let released: Vec<i32> = std::mem::take(&mut self.captures)

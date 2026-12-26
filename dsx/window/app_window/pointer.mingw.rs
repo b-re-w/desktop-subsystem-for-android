@@ -48,18 +48,21 @@ use windows_sys::Win32::UI::Input::Pointer::{
     POINTER_TOUCH_INFO,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetClientRect, GetMessageExtraInfo, RemovePropW, SetPropW, HTCLIENT, PEN_FLAG_BARREL,
-    PEN_FLAG_ERASER, PEN_FLAG_INVERTED, PEN_MASK_PRESSURE, PEN_MASK_TILT_X, PEN_MASK_TILT_Y,
-    POINTER_INPUT_TYPE, PT_PEN, PT_TOUCH, TOUCH_MASK_PRESSURE, WHEEL_DELTA, WM_CAPTURECHANGED,
-    WM_INPUT, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEFIRST,
-    WM_MOUSEHWHEEL, WM_MOUSELAST, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST, WM_NCMOUSEMOVE,
-    WM_NCXBUTTONDBLCLK, WM_POINTERCAPTURECHANGED, WM_POINTERDOWN, WM_POINTERLEAVE, WM_POINTERUP,
-    WM_POINTERUPDATE, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_XBUTTONDOWN, WM_XBUTTONUP,
-    XBUTTON1, XBUTTON2,
+    GetClientRect, GetMessageExtraInfo, GetWindowRect, RemovePropW, SetPropW, SetWindowPos,
+    HTCLIENT, PEN_FLAG_BARREL, PEN_FLAG_ERASER, PEN_FLAG_INVERTED, PEN_MASK_PRESSURE,
+    PEN_MASK_TILT_X, PEN_MASK_TILT_Y, POINTER_INPUT_TYPE, PT_PEN, PT_TOUCH, SWP_NOACTIVATE,
+    SWP_NOSIZE, SWP_NOZORDER, TOUCH_MASK_PRESSURE, WHEEL_DELTA, WM_CAPTURECHANGED, WM_INPUT,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEFIRST, WM_MOUSEHWHEEL,
+    WM_MOUSELAST, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST, WM_NCLBUTTONDBLCLK, WM_NCLBUTTONDOWN,
+    WM_NCLBUTTONUP, WM_NCMOUSELEAVE, WM_NCMOUSEMOVE, WM_NCXBUTTONDBLCLK, WM_POINTERCAPTURECHANGED,
+    WM_POINTERDOWN, WM_POINTERLEAVE, WM_POINTERUP, WM_POINTERUPDATE, WM_RBUTTONDOWN, WM_RBUTTONUP,
+    WM_SETCURSOR, WM_XBUTTONDOWN, WM_XBUTTONUP, XBUTTON1, XBUTTON2,
 };
 
 use super::drag_source::DragStarter;
 use super::pointer_lock::RawDecoder;
+use super::pointer_look::{look_again, ShownPointer};
+use crate::window_words::PointerLook;
 
 /// The mouse left the window (`TrackMouseEvent`). windows-sys keeps it with the common
 /// controls, which this crate does not otherwise need.
@@ -420,6 +423,22 @@ pub struct PointerWindow {
     /// Whether a touch or pen made an edge swipe since the window last asked
     /// ([`Self::take_edge_swipe`]).
     swiped: Cell<bool>,
+    /// The touch or pen contact that is down on the window, the first of several.
+    contact: Cell<Option<Contact>>,
+    /// How the app has the pointer look; `None` until it said, when it is the window's arrow.
+    look: RefCell<Option<ShownPointer>>,
+}
+
+/// A touch or pen contact on the window.
+#[derive(Debug, Clone, Copy)]
+struct Contact {
+    pointer_id: u32,
+    tool: PointerTool,
+    /// Where it was last, on the screen.
+    at: (i32, i32),
+    /// Where the window's top left corner is from the contact while it carries the window
+    /// ([`PointerWindow::carry`]).
+    carries: Option<(i32, i32)>,
 }
 
 impl PointerWindow {
@@ -447,7 +466,33 @@ impl PointerWindow {
             swipe_armed: Cell::new(false),
             edge_swipe: Cell::new(EdgeSwipe::new()),
             swiped: Cell::new(false),
+            contact: Cell::new(None),
+            look: RefCell::new(None),
         }
+    }
+
+    /// The pointer looks like this over the app's part of the window from now on.
+    ///
+    /// # Safety
+    ///
+    /// `hwnd` is this window, on this thread.
+    pub unsafe fn set_look(&self, hwnd: HWND, look: &PointerLook) {
+        // The one shown until now goes only once another is shown.
+        let before = self.look.replace(Some(ShownPointer::new(look)));
+        let locked = self.lock.try_borrow().is_ok_and(|lock| lock.locked());
+        if !locked && look_again(hwnd) {
+            self.show_look();
+        }
+        drop(before);
+    }
+
+    /// Shows the pointer as the app asked. Whether it asked.
+    pub fn show_look(&self) -> bool {
+        let look = self.look.borrow();
+        if let Some(look) = look.as_ref() {
+            look.show();
+        }
+        look.is_some()
     }
 
     /// Whether a touch or pen dragged down from the top edge brings the title bar out: while
@@ -681,6 +726,136 @@ impl PointerWindow {
         );
     }
 
+    /// The mouse over a button the app draws in its own title bar, which the window answers as
+    /// its maximise button so the desktop offers its layouts there: the app sees and presses it
+    /// as any other part of its window. Whether `message` was the app's.
+    ///
+    /// # Safety
+    ///
+    /// `hwnd` is the window `message` is for, on this thread.
+    pub unsafe fn over_app_button(&self, hwnd: HWND, message: u32, lparam: LPARAM) -> bool {
+        let input = |make: &dyn Fn((f64, f64)) -> WindowInput| {
+            let (x, y) = message_point(lparam);
+            let mut point = POINT {
+                x: x as i32,
+                y: y as i32,
+            };
+            ScreenToClient(hwnd, &mut point);
+            self.deliver(hwnd, make((f64::from(point.x), f64::from(point.y))));
+        };
+        match message {
+            WM_NCMOUSEMOVE => input(&|position| WindowInput::MouseMove { position }),
+            // The press takes the mouse, so its release comes as the window's own.
+            WM_NCLBUTTONDOWN | WM_NCLBUTTONDBLCLK => input(&|position| WindowInput::MouseButton {
+                button: MouseButton::Left,
+                down: true,
+                position,
+            }),
+            WM_NCLBUTTONUP => input(&|position| WindowInput::MouseButton {
+                button: MouseButton::Left,
+                down: false,
+                position,
+            }),
+            WM_NCMOUSELEAVE => self.deliver(hwnd, WindowInput::MouseLeave),
+            _ => return false,
+        }
+        true
+    }
+
+    /// Whether a touch or pen contact is down on the window.
+    pub fn touched(&self) -> bool {
+        self.contact.get().is_some()
+    }
+
+    /// The contact that is down carries the window from now on, until it lifts: the desktop's
+    /// own move follows the mouse alone. The app's contact is cancelled, as its press is when
+    /// the desktop moves the window. `restored` is the size the window goes back to when it is
+    /// maximised, which it leaves first with the contact at the same part of its width.
+    ///
+    /// # Safety
+    ///
+    /// `hwnd` is the window, on this thread.
+    pub unsafe fn carry(&self, hwnd: HWND, restored: impl FnOnce() -> Option<(i32, i32)>) {
+        let Some(mut contact) = self.contact.get() else {
+            return;
+        };
+        let mut window: RECT = std::mem::zeroed();
+        GetWindowRect(hwnd, &mut window);
+        let mut corner = (window.left - contact.at.0, window.top - contact.at.1);
+        if let Some((width, _)) = restored() {
+            corner.0 = corner.0 * width / (window.right - window.left).max(1);
+        }
+        contact.carries = Some(corner);
+        self.contact.set(Some(contact));
+        self.follow_contact(hwnd, contact);
+        self.deliver(
+            hwnd,
+            WindowInput::Contact {
+                tool: contact.tool,
+                pointer_id: contact.pointer_id,
+                phase: ContactPhase::Cancel,
+                position: (0.0, 0.0),
+                pressure: None,
+                buttons: 0,
+                tilt: (0.0, 0.0),
+            },
+        );
+    }
+
+    unsafe fn follow_contact(&self, hwnd: HWND, contact: Contact) {
+        if let Some((left, top)) = contact.carries {
+            SetWindowPos(
+                hwnd,
+                std::ptr::null_mut(),
+                contact.at.0 + left,
+                contact.at.1 + top,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+        }
+    }
+
+    /// Notes where `info`'s contact is after a pointer message. Whether it carries the window,
+    /// so the message is not the app's.
+    unsafe fn contact_moved(
+        &self,
+        hwnd: HWND,
+        message: u32,
+        tool: PointerTool,
+        info: &POINTER_INFO,
+    ) -> bool {
+        let known = self
+            .contact
+            .get()
+            .filter(|contact| contact.pointer_id == info.pointerId);
+        let at = (info.ptPixelLocation.x, info.ptPixelLocation.y);
+        match (message, known) {
+            (WM_POINTERDOWN, _) if self.contact.get().is_none() => {
+                self.contact.set(Some(Contact {
+                    pointer_id: info.pointerId,
+                    tool,
+                    at,
+                    carries: None,
+                }));
+                false
+            }
+            (WM_POINTERUPDATE, Some(contact))
+                if info.pointerFlags & POINTER_FLAG_INCONTACT != 0 =>
+            {
+                let contact = Contact { at, ..contact };
+                self.contact.set(Some(contact));
+                self.follow_contact(hwnd, contact);
+                contact.carries.is_some()
+            }
+            (_, Some(contact)) => {
+                self.contact.set(None);
+                contact.carries.is_some()
+            }
+            _ => false,
+        }
+    }
+
     /// The guest resized the task the window shows.
     pub fn task_resized(&self, task_size: (u32, u32)) {
         self.task_size.set(task_size);
@@ -690,6 +865,11 @@ impl PointerWindow {
     /// on, so a point in the window is that point over the scale in the task.
     pub fn set_scale(&self, scale: (u32, u32)) {
         self.scale.set(scale);
+    }
+
+    /// The scale [`Self::set_scale`] was last given.
+    pub fn scale(&self) -> (u32, u32) {
+        self.scale.get()
     }
 
     /// The window holds the size the desktop gave it (maximised, snapped, full screen), or
@@ -769,6 +949,7 @@ impl PointerWindow {
         lparam: LPARAM,
     ) -> Option<LRESULT> {
         match message {
+            WM_SETCURSOR if (lparam as u32 & 0xffff) == HTCLIENT && self.show_look() => Some(1),
             WM_MOUSEMOVE => {
                 if made_from_touch_or_pen(GetMessageExtraInfo()) {
                     return Some(0);
@@ -869,6 +1050,9 @@ impl PointerWindow {
                 if GetPointerTouchInfo(pointer_id, &mut touch) == 0 {
                     return None;
                 }
+                if self.contact_moved(hwnd, message, PointerTool::Touch, &touch.pointerInfo) {
+                    return Some(0);
+                }
                 (
                     touch_input(message, &touch, origin),
                     touch.pointerInfo.PerformanceCount,
@@ -879,6 +1063,9 @@ impl PointerWindow {
                 let mut pen: POINTER_PEN_INFO = std::mem::zeroed();
                 if GetPointerPenInfo(pointer_id, &mut pen) == 0 {
                     return None;
+                }
+                if self.contact_moved(hwnd, message, PointerTool::Pen, &pen.pointerInfo) {
+                    return Some(0);
                 }
                 (
                     pen_input(message, &pen, origin),

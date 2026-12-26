@@ -5,7 +5,7 @@
 resolver = "2"
 members = [
     "guest/ext4",
-    "guest/transport",
+    "guest/logd",
     "guest/channeld",
     "host/core",
     "host/kernel",
@@ -18,10 +18,6 @@ members = [
     "host/platform/linux/settings",
     "host/platform/macos",
     "host/cli",
-    # What only the VM structure needs, kept with the rest of it in dsa/.
-    "../../dsa/host/vm",
-    "../../dsa/host/vm/linux",
-    "../../dsa/host/vm/macos",
 ]
 
 [workspace.package]
@@ -40,6 +36,8 @@ dsx-hal = { path = "../../dsx/hal" }
 dsx-kernel = { path = "../../dsx/kernel" }
 dsx-memory = { path = "../../dsx/memory" }
 dsx-process = { path = "../../dsx/process" }
+dsx-setup = { path = "../../dsx/setup" }
+dsx-shell = { path = "../../dsx/process/shell" }
 dsx-window = { path = "../../dsx/window" }
 dsx-gfx-sys = { path = "../../dsx/hal/graphics/renderer/sys" }
 # The protocol moved to the shared core. These keep their old names here, so the code that
@@ -48,9 +46,7 @@ dsa-transport = { path = "../../dsx/protocol/transport", package = "dsx-transpor
 dsa-protocol-schema = { path = "../../dsx/protocol/schema", package = "dsx-protocol-schema" }
 dsa-protocol = { path = "../../dsx/protocol", package = "dsx-protocol" }
 dsa-ext4 = { path = "guest/ext4" }
+dsa-logd = { path = "guest/logd" }
 dsa-host-core = { path = "host/core" }
-dsa-host-vm = { path = "../../dsa/host/vm" }
-dsa-host-vm-linux = { path = "../../dsa/host/vm/linux" }
-dsa-host-vm-macos = { path = "../../dsa/host/vm/macos" }
 dsa-host-windows-base = { path = "host/platform/windows/base" }
 prost = "0.14"

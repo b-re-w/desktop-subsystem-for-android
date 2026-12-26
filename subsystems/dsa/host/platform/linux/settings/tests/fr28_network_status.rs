@@ -64,6 +64,7 @@ fn fr28_the_network_page_lists_each_port_with_its_app_and_says_where_it_is_reach
             json!({ "changeable": false, "owner": "", "name": "" }),
         ),
         port(8086, json!({ "name": "One, Two", "shared": true })),
+        port(5353, json!({ "udp": true })),
     ];
     let shown = network(json!({ "mode": "host", "connection": "wifi", "ports": ports }));
     assert!(view::shows_ports(shown.as_ref()));
@@ -79,12 +80,14 @@ fn fr28_the_network_page_lists_each_port_with_its_app_and_says_where_it_is_reach
             "The app does not listen at localhost, so this port cannot be opened.",
             "It is not known which app this is, so its port cannot be opened.",
             "Closed\nThe switch is for all of these apps, as they share one Android user.",
+            "Closed",
         ]
     );
-    assert_eq!(view::port_title(&shown.ports[0]), "Notes, port 8080");
+    assert_eq!(view::port_title(&shown.ports[0]), "Notes, port 8080 (TCP)");
+    assert_eq!(view::port_title(&shown.ports[7]), "Notes, port 5353 (UDP)");
     assert_eq!(
         view::port_title(&shown.ports[5]),
-        "Unknown Android program, port 8085"
+        "Unknown Android program, port 8085 (TCP)"
     );
 
     // Android does not run: only what the user changed is listed.

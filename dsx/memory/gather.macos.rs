@@ -1,11 +1,11 @@
 //! Pieces of a pool side by side on macOS: one range of addresses for all of them, and in it a
-//! mapping of each piece from the pool's memory entry that holds it, or from the file it was
-//! lent in (`Pool::lend`). The pages are the entry's or the file's, so the kernel, the guest processes and this view all have the same ones, and none is touched
-//! by this.
+//! second mapping of each piece the pool has there. The pages are the piece's, so the kernel, the
+//! guest processes and this view all have the same ones, and none is touched by this. A piece stays
+//! for this view as long as the view lives, also when the pool gives it back.
 
 use crate::mach;
 use crate::{Pool, VIEW};
-use std::io::{Error, ErrorKind, Result};
+use std::io::Result;
 
 pub(super) struct View {
     pub(super) base: *mut u8,
@@ -28,25 +28,11 @@ impl View {
         };
         let access = mach::VM_PROT_READ | mach::VM_PROT_WRITE;
         for (index, &at) in pieces.iter().enumerate() {
-            if let (_, Some(file), from) = pool.sources(at, VIEW)[0] {
-                // SAFETY: one piece of the range taken above.
-                unsafe { mach::file_at(view.base.add(index * piece), file, from, VIEW, access)? };
-                continue;
-            }
-            // A piece never lies across two entries: each holds whole pieces.
-            let entry = *(pool.entries().get((at / mach::ENTRY) as usize)).ok_or_else(|| {
-                Error::new(ErrorKind::InvalidInput, "the piece is not inside the pool")
-            })?;
+            // Its pages take no memory until they are touched, here or in the pool.
+            pool.commit(at, VIEW)?;
             // SAFETY: one piece of the range taken above.
             unsafe {
-                mach::map_at(
-                    view.base.add(index * piece),
-                    entry,
-                    at % mach::ENTRY,
-                    VIEW,
-                    access,
-                    access,
-                )?
+                mach::remap_at(view.base.add(index * piece), pool.address(at), VIEW, access)?
             };
         }
         Ok(view)

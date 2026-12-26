@@ -1,10 +1,11 @@
 //! What runs inside the host process of a guest process on macOS: each guest thread's code
 //! runs in the process's compartment of Hypervisor.framework, as on Windows.
 //!
-//! The process maps the whole pool, which the kernel's process answers it with when it meets it
-//! ([dsx_memory::peer::meet]), and keeps its own pages in one memory entry of its own. The
-//! files the kernel's changes name come over the files' socket, each to the descriptor the
-//! change names it by; whatever else is handed over comes over the handing socket.
+//! The process maps the pieces of the pool that the kernel's process gives it: the one that holds
+//! its queue of changes when it meets it ([dsx_memory::peer::meet]), and the others as the queue
+//! says. It lets go of each that the kernel is done with, and keeps its own pages in one memory
+//! entry of its own. The files the kernel's changes name come over the files' socket, each to the
+//! descriptor the change names it by; whatever else is handed over comes over the handing socket.
 //!
 //! Two more host threads wait for the kernel's word while every guest thread may be busy
 //! with its code: one sleeps on the process's line of stops, since only this process can take
@@ -136,9 +137,10 @@ fn run(start: Start) -> Result<i32, Failure> {
     // SAFETY: the descriptor the process was started with for this, which it never closes.
     unsafe { channel.rings(BELL as usize) };
     // The process's own pages go into an entry that the kernel's process made and reaches too.
-    let (entries, own) = dsx_memory::peer::meet()?;
+    // It is answered with the piece of the pool that holds the queue as well.
+    let (pieces, own) = dsx_memory::peer::meet()?;
     let own = OwnPages::of(own, start.pool_len)?;
-    let pool = Arc::new(Pool::open(entries, start.pool_len)?);
+    let pool = Arc::new(Pool::open(pieces, start.pool_len)?);
     let changes = Changes::new(pool.clone(), start.changes_at, start.changes_pages);
     let process = Arc::new(Process {
         compartment: Compartment::new(SyscallTrap::Target)?,
@@ -327,6 +329,7 @@ fn thread(process: &Process, channel: Channel) -> Result<Option<i32>, Failure> {
             Reply::Renew {
                 changes_at,
                 changes_pages,
+                ..
             } => {
                 let _awake = compartment.awake()?;
                 // The new program's thread is this one.
@@ -374,6 +377,8 @@ fn thread(process: &Process, channel: Channel) -> Result<Option<i32>, Failure> {
                 });
                 continue;
             }
+            // A process of this host is made anew for each program.
+            Reply::Empty => return Err("the kernel asked for an empty process".into()),
             // Threads start through the control channel, never through a thread's own.
             Reply::Spawn(_) => return Err("the kernel asked a thread to start another".into()),
             Reply::Names(_) => return Err("the kernel asked a thread for names".into()),
@@ -381,6 +386,10 @@ fn thread(process: &Process, channel: Channel) -> Result<Option<i32>, Failure> {
             Reply::Files(_) => return Err("the kernel asked a thread what it holds".into()),
             Reply::LetGo(_) => return Err("the kernel asked a thread to let go of files".into()),
             Reply::Release(_) => return Err("the kernel asked a thread to let go of pages".into()),
+            // The kernel's code is in no compartment on this host.
+            Reply::Enter { .. } | Reply::GoOutside => {
+                return Err("the kernel asked for its code in the compartment".into())
+            }
             // The state goes through the channel: the process may not have that part of the pool.
             Reply::WantExtended { .. } | Reply::SetExtended { .. } => {
                 return Err("the kernel asked for the thread's state in the pool".into())
@@ -398,6 +407,11 @@ fn thread(process: &Process, channel: Channel) -> Result<Option<i32>, Failure> {
         }
         let exit = thread.run()?;
         request = registers::request(&thread, exit)?;
+        if let Request::Syscall(call) = &request {
+            crate::inputs::leave(&channel, call, |at, words| {
+                (process.memory.try_lock()).is_ok_and(|memory| memory.0.own_words(at, words))
+            });
+        }
         if registers::wanted_whole(&request) {
             channel.leave_frame(&registers::frame(&thread)?);
         }

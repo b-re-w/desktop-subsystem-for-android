@@ -94,10 +94,10 @@ public class NetworkViewModelTests
     }
 
     private static string Port(int port, string owner = "com.example.notes", string name = "Notes", bool listening = true,
-        bool open = false, int hostPort = 0, bool taken = false, bool changeable = true, bool shared = false)
+        bool open = false, int hostPort = 0, bool taken = false, bool changeable = true, bool shared = false, bool udp = false)
     {
         string Is(bool value) => value ? "true" : "false";
-        return $"{{\"port\":{port},\"owner\":\"{owner}\",\"name\":\"{name}\",\"listening\":{Is(listening)},\"open\":{Is(open)}," +
+        return $"{{\"port\":{port},\"udp\":{Is(udp)},\"owner\":\"{owner}\",\"name\":\"{name}\",\"listening\":{Is(listening)},\"open\":{Is(open)}," +
             $"\"host_port\":{(hostPort == 0 ? port : hostPort)},\"taken\":{Is(taken)},\"changeable\":{Is(changeable)},\"shared\":{Is(shared)}}}";
     }
 
@@ -131,6 +131,28 @@ public class NetworkViewModelTests
         // Android does not run: only what the user changed is listed.
         Assert.False((await OnNetwork("{\"mode\":\"off\",\"ports\":[]}")).ShowsNetworkPorts);
         Assert.True((await OnNetwork($"{{\"mode\":\"off\",\"ports\":[{Port(8080, open: true, listening: false)}]}}")).ShowsNetworkPorts);
+    }
+
+    private sealed class PortText : ITextSource
+    {
+        public string Get(string key) => key == "Network_PortTitle" ? "{0}, port {1}" : key;
+    }
+
+    [Fact]
+    public async Task Fr28_a_port_of_udp_is_one_by_itself_and_goes_to_the_service_as_that()
+    {
+        const string set = "settings set localhost-port com.example.notes:8080/udp=on:8080 --json";
+        var cli = Cli(WithPorts(Port(8080), Port(8080, udp: true)))
+            .Answer(set, WithPorts(Port(8080), Port(8080, open: true, udp: true)));
+        var vm = new SettingsViewModel(new DsaService(cli), new PortText());
+        await vm.LoadAsync();
+        var rows = vm.NetworkPorts.ToArray();
+        Assert.Equal(new[] { "Notes, port 8080 (TCP)", "Notes, port 8080 (UDP)" }, rows.Select(row => row.Title));
+        Assert.Equal(new[] { false, true }, rows.Select(row => row.Info.Udp));
+        await vm.SetPortOpenAsync(rows[1], true);
+        Assert.Contains(set, cli.Calls);
+        Assert.Equal(rows, vm.NetworkPorts);
+        Assert.Equal(new[] { false, true }, rows.Select(row => row.Open));
     }
 
     [Fact]

@@ -28,24 +28,25 @@
 //! Running setup is behind [`ProgramInstaller`]; the platform crates supply it.
 
 use std::fs;
-use std::io::{self, Read, Write};
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use dsx_api::update::download::{download_checked, DownloadFailure, Expected, Fetch};
+use dsx_api::update::program_lists::ProgramLists;
+pub use dsx_api::update::setup::SetupOutcome;
 use ed25519_dalek::VerifyingKey;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::alerts::{AlertKind, Subject, UpdateAlert};
-use super::manifest::is_plain_name;
 use super::program::{
-    self, ProgramDecision, ProgramError, ProgramManifest, ReleaseChannel, Version,
+    self, ProgramDecision, ProgramError, ProgramManifest, ReleaseChannel, Version, PRODUCT,
 };
 use super::service::UpdateNotices;
-use super::store::{download_checked, DownloadFailure, Expected, Fetch};
 use super::{from_hex, to_hex};
 use crate::accessibility::{AccessibilityWatch, ActionRequest};
 use crate::apps::UninstallOutcome;
@@ -58,6 +59,7 @@ use crate::input::PointerEvent;
 use crate::keys::KeyEvent;
 use crate::memory::GuestMemoryReport;
 use crate::print::{PrintEvent, PrintOutcome};
+use crate::screenshot::CaptureAsk;
 use crate::session::BackgroundRequest;
 use crate::session::SessionState;
 use crate::tasks::{AppSettingsPage, TaskRequest, TaskRequestError, TaskWatch};
@@ -126,18 +128,6 @@ pub trait RunningSetup: Send {
     fn id(&self) -> Option<String> {
         None
     }
-}
-
-/// What setup's exit code says.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SetupOutcome {
-    /// The new version is installed.
-    Installed,
-    /// The new version is installed, and the computer should restart to finish (to remove
-    /// files that were in use). The update worked; the restart only tidies up.
-    InstalledRestartPending,
-    /// Setup failed and the version before it stays.
-    Failed,
 }
 
 /// What a service that is still running once setup has ended does next.
@@ -405,7 +395,7 @@ impl ProgramUpdates {
             wake: crate::queue::Bell::new(),
         });
         if let Err(error) = updates.report_last_install() {
-            updates.log(&error.to_string());
+            updates.log(&error.text(PRODUCT));
         }
         updates
     }
@@ -465,18 +455,11 @@ impl ProgramUpdates {
     }
 
     fn write_state(&self, state: &ProgramState) -> Result<(), ProgramError> {
-        let dir = &self.settings.dir;
-        fs::create_dir_all(dir).map_err(|e| store_error("creating", dir, e))?;
         let path = self.state_path();
-        let temporary = dir.join("state.json.new");
         let text = serde_json::to_vec_pretty(state).expect("the state serialises");
-        let mut file =
-            fs::File::create(&temporary).map_err(|e| store_error("writing", &temporary, e))?;
-        file.write_all(&text)
-            .and_then(|()| file.sync_all())
-            .map_err(|e| store_error("writing", &temporary, e))?;
-        drop(file);
-        fs::rename(&temporary, &path).map_err(|e| store_error("replacing", &path, e))
+        // On the disk before the setup file it no longer names goes.
+        dsx_files::file_write::replace_on_disk(&path, &text, "json.new")
+            .map_err(|e| store_error("replacing", &path, e))
     }
 
     fn setup_record_path(&self) -> PathBuf {
@@ -628,7 +611,7 @@ impl ProgramUpdates {
                 if let Err(error) = self.watch_in_background(setup, &pending.version, &log) {
                     self.status.set_installing(None);
                     self.status.clear_progress();
-                    self.log(&error.to_string());
+                    self.log(&error.text(PRODUCT));
                 }
                 return Ok(());
             } else {
@@ -714,9 +697,8 @@ impl ProgramUpdates {
         self.check_locked(false)
     }
 
-    /// The lists `channel` reads, with the channel each is published on: on the pre-release
-    /// channel the pre-release list, then the stable list on either channel.
-    fn lists(&self, channel: ReleaseChannel) -> Result<Vec<(ReleaseChannel, &str)>, ProgramError> {
+    /// The program lists of the configuration, unless updates are turned off.
+    fn lists(&self) -> Result<ProgramLists<'_>, ProgramError> {
         if !self.settings.enabled {
             return Err(ProgramError::Off(
                 "program updates are turned off in the service's configuration".into(),
@@ -727,68 +709,25 @@ impl ProgramUpdates {
                 "program updates are turned off in the settings".into(),
             ));
         }
-        let mut lists = Vec::new();
-        if channel == ReleaseChannel::Prerelease {
-            if let Some(url) = self.settings.prerelease_list_url.as_deref() {
-                lists.push((ReleaseChannel::Prerelease, url));
-            }
-        }
-        if let Some(url) = self.settings.list_url.as_deref() {
-            lists.push((ReleaseChannel::Stable, url));
-        }
-        if lists.is_empty() {
-            return Err(ProgramError::Off(format!(
-                "the configuration names no program list for the {channel} channel"
-            )));
-        }
-        Ok(lists)
-    }
-
-    /// Fetches the list at `url` and its signature, and checks both.
-    fn read_list(&self, url: &str) -> Result<ProgramManifest, ProgramError> {
-        let mut bytes = Vec::new();
-        self.fetch
-            .fetch(url, &mut bytes)
-            .map_err(|e| ProgramError::Download(format!("the program list: {e}")))?;
-        let mut signature = Vec::new();
-        self.fetch
-            .fetch(&format!("{url}.sig"), &mut signature)
-            .map_err(|e| ProgramError::BadSignature(format!("fetching the signature: {e}")))?;
-        program::verify(
-            &bytes,
-            &String::from_utf8_lossy(&signature),
-            &self.settings.keys,
-        )
+        Ok(ProgramLists {
+            product: PRODUCT,
+            stable: self.settings.list_url.as_deref(),
+            prerelease: self.settings.prerelease_list_url.as_deref(),
+            keys: &self.settings.keys,
+        })
     }
 
     /// Reads the lists of `channel` and picks the one to follow, with the channel it was
-    /// published on. On the pre-release channel a list that cannot be read is logged and the
-    /// other one is followed; only when no list can be read is the check an error.
+    /// published on. A list that cannot be read is logged.
     fn chosen_list(
         &self,
         channel: ReleaseChannel,
     ) -> Result<(ReleaseChannel, ProgramManifest), ProgramError> {
-        let mut stable = None;
-        let mut prerelease = None;
-        let mut first_error = None;
-        for (list, url) in self.lists(channel)? {
-            match self.read_list(url) {
-                Ok(read) if list == ReleaseChannel::Stable => stable = Some(read),
-                Ok(read) => prerelease = Some(read),
-                Err(error) => {
-                    self.log(&format!("reading the {list} program list {url}: {error}"));
-                    first_error.get_or_insert(error);
-                }
-            }
-        }
-        match program::choose(channel, stable.as_ref(), prerelease.as_ref()) {
-            Some((list, chosen)) => Ok((list, chosen.clone())),
-            None => Err(first_error.unwrap_or_else(|| {
-                ProgramError::Off(format!(
-                    "there is no program list for the {channel} channel"
-                ))
-            })),
-        }
+        self.lists()?
+            .newest(channel, &*self.fetch, &mut |list, url, problem| {
+                let why = ProgramError::from(problem.clone()).text(PRODUCT);
+                self.log(&format!("reading the {list} program list {url}: {why}"));
+            })
     }
 
     /// Drops a downloaded update that `channel` does not take: one only the pre-release list
@@ -882,14 +821,7 @@ impl ProgramUpdates {
         let dir = &self.settings.dir;
         // The file keeps the name the URL gives it, so setup sees the name it was
         // published under; the folder is the version, which is only digits and dots.
-        let file = list
-            .setup
-            .url
-            .rsplit(['/', '\\'])
-            .next()
-            .filter(|name| is_plain_name(name))
-            .unwrap_or("setup")
-            .to_string();
+        let file = list.setup.file_name().unwrap_or("setup").to_string();
         let staging = dir.join(format!(".download-{offered}"));
         let _ = fs::remove_file(&staging);
         fs::create_dir_all(dir).map_err(|e| store_error("creating", dir, e))?;
@@ -1001,7 +933,7 @@ impl ProgramUpdates {
     /// their own.
     pub fn install_now(&self) -> Result<ProgramUpdate, ProgramError> {
         let _busy = self.busy.lock().unwrap_or_else(|e| e.into_inner());
-        self.lists(self.channel())?;
+        self.lists()?.on(self.channel())?;
         if let Some(version) = self.status.installing() {
             return Ok(ProgramUpdate {
                 installing: Some(version.clone()),
@@ -1054,7 +986,7 @@ impl ProgramUpdates {
         let result = self.start_setup(pending);
         if let Err(error) = &result {
             // Told before Android may start again, so whoever sees setup end reads why.
-            self.tell_failure(&version, &error.to_string());
+            self.tell_failure(&version, &error.text(PRODUCT));
             self.status.set_installing(None);
         }
         result
@@ -1151,7 +1083,7 @@ impl ProgramUpdates {
         pending.installing = false;
         state.failed = Some(version.to_string());
         if let Err(error) = self.write_state(&state) {
-            self.log(&error.to_string());
+            self.log(&error.text(PRODUCT));
         }
         // Told before Android may start again, so whoever sees setup end reads why.
         self.tell_failure(version, &detail);
@@ -1203,7 +1135,10 @@ impl ProgramUpdates {
                         Ok(CheckOutcome::AlreadyDownloaded(version)) => self.log(&format!(
                             "DSA {version} is downloaded and waits for no Android to be running"
                         )),
-                        Err(error) => self.log(&format!("checking for a new version: {error}")),
+                        Err(error) => self.log(&format!(
+                            "checking for a new version: {}",
+                            error.text(PRODUCT)
+                        )),
                     }
                     next_check = Instant::now() + timing.check_interval;
                 } else if Instant::now() >= next_check {
@@ -1214,7 +1149,7 @@ impl ProgramUpdates {
                 }
                 self.remove_leftovers();
                 if let Err(error) = self.install_when_idle() {
-                    self.log(&error.to_string());
+                    self.log(&error.text(PRODUCT));
                     let retry = Instant::now() + timing.retry;
                     wake_at = Some(wake_at.map_or(retry, |at| at.min(retry)));
                 }
@@ -1226,7 +1161,7 @@ impl ProgramUpdates {
 
 impl UpdateProgram for ProgramUpdates {
     fn update_now(&self) -> Result<ProgramUpdate, String> {
-        self.install_now().map_err(|error| error.to_string())
+        self.install_now().map_err(|error| error.text(PRODUCT))
     }
 }
 
@@ -1334,30 +1269,24 @@ impl UserGuest for WithProgramStatus {
         self.android.freeze_when_idle(on)
     }
 
-    fn graphics_memory(
-        &self,
-    ) -> Option<std::sync::Arc<dyn crate::graphics_memory::GraphicsMemoryHost>> {
-        self.android.graphics_memory()
-    }
-
-    fn graphics_memory_unavailable(&self) -> Option<String> {
-        self.android.graphics_memory_unavailable()
-    }
-
-    fn fixed_graphics_memory(&self) -> Option<crate::graphics_memory::DataWindow> {
-        self.android.fixed_graphics_memory()
+    fn graphics_window(&self) -> Option<crate::graphics_memory::DataWindow> {
+        self.android.graphics_window()
     }
 
     fn network(&self) -> Option<crate::host_api::NetworkStatus> {
         self.android.network()
     }
 
-    fn dns_answered_by_host(&self) -> Option<bool> {
-        self.android.dns_answered_by_host()
-    }
-
     fn watch_links(&self) -> Option<crate::queue::Receiver<String>> {
         self.android.watch_links()
+    }
+
+    fn held_folders(&self) -> Option<Arc<crate::held_folders::HeldFolders>> {
+        self.android.held_folders()
+    }
+
+    fn held_folders_changed(&self) {
+        self.android.held_folders_changed()
     }
 
     fn share_folders(&self, on: bool, folders: Vec<String>) {
@@ -1378,6 +1307,19 @@ impl UserGuest for WithProgramStatus {
 
     fn key(&self, event: &KeyEvent) -> Result<(), TaskRequestError> {
         self.android.key(event)
+    }
+
+    fn capture_frame(
+        &self,
+        task_id: i32,
+        capture_id: u64,
+        ask: CaptureAsk,
+    ) -> Result<bool, TaskRequestError> {
+        self.android.capture_frame(task_id, capture_id, ask)
+    }
+
+    fn ready_task(&self, task_id: i32) {
+        self.android.ready_task(task_id)
     }
 
     fn ime(&self, event: &ImeEvent) -> Result<(), TaskRequestError> {
@@ -1415,10 +1357,6 @@ impl UserGuest for WithProgramStatus {
         layout: &crate::print::PrintLayout,
     ) -> Result<(), TaskRequestError> {
         UserGuest::lay_out_print_job(&*self.android, job_id, layout_id, layout)
-    }
-
-    fn release_print_document(&self, job_id: u32, layout_id: u32) {
-        UserGuest::release_print_document(&*self.android, job_id, layout_id)
     }
 
     fn device_port_listening(&self, port: u32) {
@@ -1594,10 +1532,6 @@ impl UserAndroid for WithProgramStatus {
             ));
         }
         self.android.restart_for_update()
-    }
-
-    fn watch_guest_idle(&self) -> Option<crate::session::GuestIdleWatch> {
-        self.android.watch_guest_idle()
     }
 
     fn watch_log(&self, filter: crate::guest_log::LogFilter) -> Option<crate::guest_log::LogWatch> {

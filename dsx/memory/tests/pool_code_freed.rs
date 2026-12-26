@@ -22,15 +22,22 @@ fn fr48_code_freed_after_the_start_becomes_the_pools_memory_again() {
     // SAFETY: the page holds a whole function that takes nothing and returns a number.
     let code: extern "C" fn() -> u32 = unsafe { std::mem::transmute(pool.address(VIEW)) };
     assert_eq!(code(), 42);
+    assert!(pool.file_at(VIEW + 8).is_some(), "a page of the file");
 
     // The image's part of code freed after the start is whole pieces, so whole host pages.
     pool.free_code(VIEW, VIEW).unwrap();
+    assert_eq!(
+        pool.file_at(VIEW + 8),
+        None,
+        "a process that is given a page there would map the file's bytes"
+    );
     pool.write(VIEW, &[7; 16]).unwrap();
     let mut read = [0u8; 16];
     pool.read(VIEW, &mut read).unwrap();
     assert_eq!(read, [7; 16]);
     // What was written is the pool's memory, which the pool gives back as any other page.
     pool.discard(VIEW, VIEW).unwrap();
+    pool.commit(VIEW, VIEW).unwrap();
     pool.read(VIEW, &mut read).unwrap();
     assert_eq!(read, [0; 16]);
     drop(pool);
