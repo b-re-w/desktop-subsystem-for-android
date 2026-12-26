@@ -62,7 +62,9 @@
 //! - [`ime`]: text input through the host's input method in a task's window.
 //! - [`file_share`]: the user's host folders in the guest's shared storage, and the guest's
 //!   shared storage on the host; [`kernel_shares`]: those folders where Android's kernel is a
-//!   program of the host, whose files the service opens for it with the user's rights.
+//!   program of the host, whose files the service opens for it with the user's rights;
+//!   [`folder_keeper`]: a program of the user's session opening them instead, where the host asks
+//!   the user first.
 //! - [`direct_mapped`] and [`direct_mapped_disk`]: the image's system disk as the host keeps it,
 //!   uncompressed, so the guest maps its read-only files from the host's cache instead of keeping
 //!   a copy of its own; [`vhdx`]: the disks inside the image's dynamic VHDX files, which that copy
@@ -112,7 +114,7 @@ pub use dsa_protocol::queue;
 pub use dsa_transport::accept_wait;
 pub use dsx_base::{clock_trace, color, hex, loaded_modules, percent, png};
 pub use dsx_files::paths as host_paths;
-pub use dsx_files::{file_share, file_write};
+pub use dsx_files::{file_share, file_write, held_folders};
 // The settings store moved to the shared core; it keeps its old path here.
 pub use dsx_api::settings;
 // The organization's policy moved to the shared core; it keeps its old path here.
@@ -283,6 +285,7 @@ pub mod direct_mapped_disk;
 pub mod erofs;
 pub mod erofs_read;
 pub mod files;
+pub mod folder_keeper;
 pub mod host_volume;
 pub use dsx_window::flyout;
 pub mod gamepads;

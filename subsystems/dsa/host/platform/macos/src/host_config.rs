@@ -379,6 +379,12 @@ impl UserFolders {
     pub fn relay_dir(&self) -> PathBuf {
         self.root.join("vsock")
     }
+
+    /// The socket the window manager offers the user's shared folders to Android's kernel at.
+    pub fn shared_folders(&self) -> PathBuf {
+        self.relay_dir().join("shared-folders.sock")
+    }
+
     /// The device lender's own log.
     pub fn devices_log(&self) -> PathBuf {
         self.logs().join("dsa-devices.log")

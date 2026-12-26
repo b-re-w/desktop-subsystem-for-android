@@ -249,8 +249,8 @@ fn create_android(shared: &Shared, name: &str) -> Result<Arc<dyn UserAndroid>, S
     use dsa_host_core::direct_mapped_disk::{worker::DirectMappedImages, Store};
     use dsa_host_unix::kernel_link::{place, KernelLinkListener};
     use dsa_host_unix::kernel_process::{
-        links, names, KernelBoot, KernelLauncher, KernelSetup, KernelShares, APP_AUDIO,
-        KERNEL_MEMORY, LISTENING_PORTS, SERVICE_DEVICES,
+        links, names, KernelBoot, KernelLauncher, KernelSetup, APP_AUDIO, KERNEL_MEMORY,
+        LISTENING_PORTS, SERVICE_DEVICES,
     };
     let (config, user) = (&shared.config, &shared.user);
     let process = config.kernel_process()?;
@@ -350,7 +350,6 @@ fn create_android(shared: &Shared, name: &str) -> Result<Arc<dyn UserAndroid>, S
         })
     });
     let served = user.kernel_links();
-    let shares = KernelShares::new(Arc::new(user_folders()));
     let launcher = KernelLauncher::new(
         KernelSetup {
             id: name.to_string(),
@@ -375,7 +374,7 @@ fn create_android(shared: &Shared, name: &str) -> Result<Arc<dyn UserAndroid>, S
         },
         boot,
     )
-    .with_shares(shares.clone())
+    .with_offers(user.shared_folders())
     .with_data_disk_key(Box::new(|| {
         let keys: Arc<dyn dsa_host_core::host_keys::HostKeyStore> =
             Arc::new(crate::keychain::KeychainKeys);
@@ -435,12 +434,12 @@ fn create_android(shared: &Shared, name: &str) -> Result<Arc<dyn UserAndroid>, S
     session.set_adb_server(crate::adb_discovery::adb_server());
     session.set_adb_server_starts(crate::adb_discovery::adb_server_starts());
     session.set_adb_advertise(crate::adb_discovery::advertiser());
-    // The user's folders are the kernel's own, used with the user's rights while they share them:
-    // no file server is in between.
-    session.share_through_the_kernel(
-        dsa_host_core::file_share::LOCATION.to_owned(),
-        Arc::new(move |sharing| shares.follow(sharing)),
-    );
+    // macOS asks the user which program may open their folders, and the window manager is that one:
+    // it opens their files for the kernel, and no file server is in between.
+    let process = kernel.clone();
+    session.share_held_folders(dsa_host_core::file_share::LOCATION.to_owned(), move |id| {
+        process.is(id)
+    });
     // Its apps' connections are this Mac's own, so Android shows them the same one.
     if let Err(why) = session.follow_host_connection(name) {
         eprintln!("{name}: Android cannot show this Mac's connection: {why}");

@@ -46,10 +46,10 @@ pub(crate) mod host;
 #[cfg(unix)]
 pub use host::{hear, Hearing};
 /// Opens a Unix socket of the host for this process's own use, as the guest's connections are
-/// opened, and says, for a program of the host, that it listens again ([`listens_name`]) and,
-/// over what that gives, when it has room again.
+/// opened, and hears when its program listens again; and says, for a program of the host, that it
+/// listens again ([`listens_name`]) and, over what that gives, when it has room again.
 #[cfg(unix)]
-pub use host::{listening_again, open_own, Listening};
+pub use host::{hear_again, listening_again, open_own, Again, Listening};
 #[path = "lent.rs"]
 pub mod lent;
 #[path = "served.rs"]

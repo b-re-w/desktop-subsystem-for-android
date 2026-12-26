@@ -188,6 +188,17 @@ public struct NetworkInfo: Equatable, Sendable {
     }
 }
 
+/// What became of a folder the user shares, on a Mac, which asks them before a program opens it.
+public enum SharedFolderState: String, Equatable, Sendable {
+    /// Android shows it.
+    case shared
+    /// Whether it may be opened is not known yet: the user has not answered, or what opens it has
+    /// not started.
+    case waiting
+    /// The user's privacy settings keep it from being opened.
+    case refused
+}
+
 /// Where attaching developer mode's port to this Mac's adb server stands.
 public enum AdbAutoConnectState: String, CaseIterable, Equatable, Sendable {
     /// Developer mode or auto-connect is off.
@@ -276,6 +287,8 @@ public struct SettingsInfo: Equatable, Sendable {
     public var network: NetworkInfo?
     public var fileSharing = true
     public var sharedFolders: [String]?
+    /// What became of each of them, by its name. A folder the user does not have is not in it.
+    public var sharedFolderStates: [String: SharedFolderState] = [:]
     /// Whether developer mode's port is attached to this Mac's adb server by itself.
     public var adbAutoConnect = true
     /// Where that stands, as the service last said.

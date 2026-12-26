@@ -132,6 +132,10 @@ pub struct FakeGuest<P> {
     pub dns_answered_by_host: Mutex<Option<bool>>,
     /// Each word on file sharing (on, and the folders), in order.
     pub shared_folders: Mutex<Vec<(bool, Vec<String>)>>,
+    /// The folders a program of the user's holds for it, once a test says that one does, and how
+    /// many times it was told that they changed.
+    pub held_folders: Mutex<Option<Arc<crate::held_folders::HeldFolders>>>,
+    pub held_folders_changes: Waited<usize>,
     /// The drags the host ended, and whether each was dropped.
     pub ended_drags: Mutex<Vec<(u32, bool)>>,
     link_watchers: Mutex<Vec<Sender<String>>>,
@@ -514,6 +518,8 @@ impl<P: Default> FakeGuest<P> {
             window_manager_watching: Waited::default(),
             dns_answered_by_host: Mutex::new(None),
             shared_folders: Mutex::new(Vec::new()),
+            held_folders: Mutex::new(None),
+            held_folders_changes: Waited::default(),
             ended_drags: Mutex::new(Vec::new()),
             link_watchers: Mutex::new(Vec::new()),
             files: Mutex::new(Vec::new()),
@@ -742,7 +748,19 @@ impl<P: Send + Sync + 'static> UserGuest for FakeGuest<P> {
     }
 
     fn share_folders(&self, on: bool, folders: Vec<String>) {
+        if let Some(held) = &*self.held_folders.lock().unwrap() {
+            held.want(if on { folders.clone() } else { Vec::new() });
+        }
         self.shared_folders.lock().unwrap().push((on, folders));
+    }
+
+    fn held_folders(&self) -> Option<Arc<crate::held_folders::HeldFolders>> {
+        self.held_folders.lock().unwrap().clone()
+    }
+
+    fn held_folders_changed(&self) {
+        self.held_folders_changes.change(|changes| *changes += 1);
+        self.state_bells.ring();
     }
 
     fn drag_out(
@@ -1704,6 +1722,10 @@ macro_rules! host_api_conformance {
         #[test]
         fn fr29_the_file_sharing_setting_reaches_the_callers_android() {
             $crate::host_api_conformance::file_sharing_setting_reaches_the_caller(&mut || $make);
+        }
+        #[test]
+        fn fr29_what_became_of_a_shared_folder_reaches_the_settings() {
+            $crate::host_api_conformance::held_folders_reach_the_settings(&mut || $make);
         }
         #[test]
         fn fr29_a_file_dragged_out_of_a_window_reaches_the_caller() {
@@ -4039,6 +4061,85 @@ pub fn file_sharing_setting_reaches_the_caller(make: MakeLocal<'_>) {
             (false, crate::file_share::all_folders()),
         ]
     );
+}
+
+/// A program of the user's holds the shared folders: it hears of each save of the settings, what
+/// it says of each folder is in the settings, and whoever follows those hears of each change.
+pub fn held_folders_reach_the_settings(make: MakeLocal<'_>) {
+    use crate::held_folders::{FolderState, HeldFolders};
+    use crate::host_api::StatusNews;
+    let (listener, mut connector, user) = make();
+    let store = Arc::new(MemorySettings::default());
+    let androids = Arc::new(PlainGuests::default());
+    let service =
+        HostApiService::new(androids.clone(), "test service").with_settings(store.clone(), facts());
+    let _service = RunningService::start_service(listener, service);
+    let mut client = connect(&mut *connector);
+    let states = |client: &mut HostApiClient| {
+        let read = client.settings(&NoGuestSettings);
+        read.expect("the settings").folder_states
+    };
+    assert!(states(&mut client).is_empty());
+    assert!(!client.is_kernel_process(41).unwrap());
+    // Where the service opens the folders itself, no program is to hold them.
+    let refused = connect(&mut *connector).serve_shared_folders();
+    assert!(matches!(refused, Err(ClientError::Service { .. })));
+
+    let android = androids.of(&user).expect("the caller's Android");
+    let held = Arc::new(HeldFolders::new(|process| process == 41));
+    held.want(vec!["Documents".into(), "Music".into()]);
+    *android.held_folders.lock().unwrap() = Some(held);
+    let of = |states: &[(&str, FolderState)]| -> Vec<(String, FolderState)> {
+        let state = |(name, state): &(&str, FolderState)| (name.to_string(), *state);
+        states.iter().map(state).collect()
+    };
+    let waiting = of(&[
+        ("Documents", FolderState::Waiting),
+        ("Music", FolderState::Waiting),
+    ]);
+    assert_eq!(states(&mut client), waiting);
+    assert!(client.is_kernel_process(41).unwrap());
+    assert!(!client.is_kernel_process(42).unwrap());
+
+    let mut stream = connect(&mut *connector).serve_shared_folders().unwrap();
+    let mut sender = stream.sender().unwrap();
+    assert_eq!(
+        stream.next(WAIT).unwrap().unwrap(),
+        ["Documents", "Music"].map(String::from)
+    );
+    let mut watch = connect(&mut *connector).watch_status().unwrap();
+    assert!(matches!(
+        watch.next(WAIT).unwrap(),
+        Some(StatusNews::Status(_))
+    ));
+    let said = of(&[
+        ("Documents", FolderState::Refused),
+        ("Music", FolderState::Shared),
+    ]);
+    sender.send_folder_states(&said).unwrap();
+    assert!(matches!(
+        watch.next(WAIT).unwrap(),
+        Some(StatusNews::SettingsChanged)
+    ));
+    assert_eq!(states(&mut client), said);
+
+    // A save is told also when it changes nothing, and its answer has what is known.
+    let same = Settings {
+        shared_folders: vec!["Documents".into(), "Music".into()],
+        ..Settings::default()
+    };
+    let saved = client.set_settings(&same, &NoGuestSettings).unwrap();
+    assert_eq!(saved.folder_states, said);
+    assert_eq!(stream.next(WAIT).unwrap().unwrap(), same.shared_folders);
+
+    // They go with the program that held them.
+    let changes = &android.held_folders_changes;
+    let before = *changes.lock();
+    drop(sender);
+    drop(stream);
+    let gone = changes.wait_for(WAIT, |now| (*now > before).then_some(()));
+    assert!(gone.is_some(), "the service did not see its client go");
+    assert_eq!(states(&mut client), waiting);
 }
 
 /// The task [`PlainGuest`] has an app dragging out of.

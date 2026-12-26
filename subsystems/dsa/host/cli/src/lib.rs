@@ -581,6 +581,7 @@ use dsa_host_core::background::{BackgroundApp, BackgroundCommand, MediaSession, 
 use dsa_host_core::files::{FileAction, FileTransfer};
 use dsa_host_core::gapps;
 use dsa_host_core::graphics_state::GraphicsState;
+use dsa_host_core::held_folders::FolderState;
 use dsa_host_core::host_api::{
     ClientError, HostApiClient, HostConnectionKind, NetworkStatus, ProgramPhase, Status,
     StatusNews, StatusStream, TaskList,
@@ -3788,6 +3789,8 @@ pub fn settings_json(report: &SettingsReport) -> Value {
     settings["alternative_stores_allowed"] = Value::from(report.install.alternative_stores_allowed);
     settings["google_play_allowed"] = Value::from(report.install.google_play_allowed);
     settings["start_at_sign_in"] = Value::from(report.settings.start_at_sign_in);
+    let state = |(folder, state): &(String, FolderState)| json!({"folder": folder, "state": state.as_str()});
+    settings["shared_folder_states"] = report.folder_states.iter().map(state).collect();
     settings
 }
 
@@ -3973,6 +3976,21 @@ pub fn describe_auto_connect(
             "you ran adb disconnect; DSA is attached again when the adb server restarts"
         }
     }
+}
+
+/// A line for each shared folder that Android does not show yet, or nothing.
+fn describe_folder_states(states: &[(String, FolderState)]) -> String {
+    let line = |(folder, state): &(String, FolderState)| {
+        let why = match state {
+            FolderState::Shared => return None,
+            FolderState::Waiting => "waiting for access to it",
+            FolderState::Refused => {
+                "this computer's privacy settings keep DSA out of it, so Android does not show it"
+            }
+        };
+        Some(format!("\n  {folder}: {why}"))
+    };
+    states.iter().filter_map(line).collect()
 }
 
 /// Whether the window manager can turn the host's touch gestures off, in words.
@@ -4768,7 +4786,7 @@ pub fn describe_settings(report: &SettingsReport) -> String {
                 " (no folder chosen)".to_string()
             } else {
                 format!(" ({})", settings.shared_folders.join(", "))
-            }
+            } + &describe_folder_states(&report.folder_states)
         ),
         format!(
             "Trust the root certificates added to this computer: {} ({} found)",

@@ -1294,6 +1294,14 @@ impl UserGuest for WithProgramStatus {
         self.android.watch_links()
     }
 
+    fn held_folders(&self) -> Option<Arc<crate::held_folders::HeldFolders>> {
+        self.android.held_folders()
+    }
+
+    fn held_folders_changed(&self) {
+        self.android.held_folders_changed()
+    }
+
     fn share_folders(&self, on: bool, folders: Vec<String>) {
         self.android.share_folders(on, folders)
     }

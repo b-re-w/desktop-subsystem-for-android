@@ -475,6 +475,66 @@ const SOL_LOCAL: libc::c_int = 0;
 #[cfg(target_os = "macos")]
 const LOCAL_PEERPID: libc::c_int = 2;
 
+/// Hears the word of a program that this process connects to for its own use ([`open_own`]) that it
+/// listens again, as the guest's links hear theirs.
+pub struct Again {
+    socket: OwnedFd,
+    path: PathBuf,
+    keeper: Keeper,
+}
+
+/// Begins to hear when the program at `place`, which is `keeper`'s, says that it listens. Made
+/// before the first connect to it, no word of it is missed.
+pub fn hear_again(place: &str, keeper: Keeper) -> io::Result<Again> {
+    let path = listens_path(place).ok_or(io::ErrorKind::InvalidInput)?;
+    let socket = listens_socket(&path)?;
+    Ok(Again {
+        socket,
+        path,
+        keeper,
+    })
+}
+
+impl Again {
+    /// Sleeps until the program says so. One word counts once: it may be of a program that has
+    /// ended since, and then the next one is waited for with the next call.
+    pub fn wait(&self) -> io::Result<()> {
+        loop {
+            match checked(poll::accept(self.socket.as_raw_fd(), false)) {
+                Ok(taken) => {
+                    // SAFETY: made just now, and this function's own.
+                    let taken = unsafe { OwnedFd::from_raw_fd(taken as RawFd) };
+                    if kept_by(taken.as_raw_fd(), self.keeper) {
+                        return Ok(());
+                    }
+                }
+                Err(poll::errno::EINTR) => {}
+                Err(poll::errno::EAGAIN) => {
+                    let mut waits = libc::pollfd {
+                        fd: self.socket.as_raw_fd(),
+                        events: libc::POLLIN,
+                        revents: 0,
+                    };
+                    // SAFETY: one entry, which outlives the call.
+                    if unsafe { libc::poll(&mut waits, 1, -1) } == -1 {
+                        let error = io::Error::last_os_error();
+                        if error.kind() != io::ErrorKind::Interrupted {
+                            return Err(error);
+                        }
+                    }
+                }
+                Err(error) => return Err(io::Error::from_raw_os_error(error)),
+            }
+        }
+    }
+}
+
+impl Drop for Again {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
 /// The process id of the other side of the connected local socket `fd`.
 #[cfg(target_os = "macos")]
 fn peer_process(fd: RawFd) -> Option<libc::pid_t> {

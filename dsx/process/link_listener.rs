@@ -21,6 +21,8 @@ mod host;
 pub use dsx_kernel::links::Keeper;
 #[cfg(windows)]
 pub use host::handed;
+#[cfg(not(windows))]
+pub use host::peer_process;
 pub use host::{connect, connect_passing, LinkListener};
 
 /// What a connection to the place carries.

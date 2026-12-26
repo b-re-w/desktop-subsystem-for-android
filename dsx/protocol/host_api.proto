@@ -873,6 +873,48 @@ message LanguageServiceFrame {
 // connection lasts across restarts of the Android.
 message ServeBluetooth {}
 
+// Opens the caller's shared folders for their guest, on a host whose service may not open them
+// itself (macOS: the user's privacy consent is a program's of their own session). The connection
+// stays for that: after the answer (Done) the service sends SharedFoldersWanted at once, and
+// again each time the user's settings are saved, and the client answers each with
+// SharedFolderStates and sends that again whenever a state changes. The guest is shown the
+// folders the client says are shared, and none once its connection ends. Of two clients the
+// later one serves, and the connection of the other is closed.
+message ServeSharedFolders {}
+
+// The folders the caller's settings share, by name, on a connection that serves them
+// (ServeSharedFolders). None while file sharing is off.
+message SharedFoldersWanted {
+  repeated string folders = 1;
+}
+
+// What became of each folder last wanted, on a connection that serves them
+// (ServeSharedFolders). A folder the user does not have is left out.
+message SharedFolderStates {
+  repeated SharedFolderState folders = 1;
+}
+
+// One of the user's shared folders.
+message SharedFolderState {
+  // Its name, as Settings.shared_folders has it.
+  string folder = 1;
+  // "shared" (the guest shows it), "waiting" (the host asks the user, or the program that opens
+  // the folders does not run) or "refused" (the user or their organization does not let the
+  // subsystem into the folder).
+  string state = 2;
+}
+
+// Asks whether the process with this number is the one the caller's guest's kernel runs in, so
+// a program of the user's answers no other. While a start is under way the answer waits for it.
+message IsKernelProcess {
+  uint32 process_id = 1;
+}
+
+// The answer to IsKernelProcess.
+message KernelProcess {
+  bool is_kernel = 1;
+}
+
 // The sensor buffer lender (Linux): a socket of its own beside the local API's
 // (/run/dsa/sensors.sock), whose frames can carry file descriptors (SCM_RIGHTS). The kernel's
 // IIO sensors tell a program of a new reading only through their buffer (/dev/iio:deviceN),
@@ -2892,6 +2934,10 @@ message Settings {
   // Whether Google Play may be installed and used: true unless the organization's policy does
   // not allow it. A client cannot change it.
   bool google_play_allowed = 94;
+  // What became of each folder in shared_folders, on a host where the user is asked for each
+  // (macOS). Empty while file sharing is off, and on every other host, where the folders need
+  // no consent. A client cannot change it.
+  repeated SharedFolderState shared_folder_states = 100;
   // A run mode setting (run_mode, a RunMode enum, stop_after_secs and keep_for_notifications)
   // was here and is gone: an idle Android stays in Doze. Its numbers and names are never
   // used again, so an older peer that still sends them is read without them. The enum name
@@ -4532,6 +4578,8 @@ message Request {
     OpenAppProgram open_app_program = 890;
     JoinApp join_app = 891;
     AppShortcutsFollowed app_shortcuts_followed = 892;
+    ServeSharedFolders serve_shared_folders = 893;
+    IsKernelProcess is_kernel_process = 894;
   }
 }
 
@@ -4580,6 +4628,7 @@ message Response {
     GraphicsMemoryPieces graphics_memory_pieces = 841;
     OpenedAppProgram opened_app_program = 890;
     JoinedApp joined_app = 891;
+    KernelProcess kernel_process = 894;
   }
 }
 
@@ -4657,5 +4706,7 @@ message Envelope {
     ShellOutput shell_output = 873;
     ShellExited shell_exited = 874;
     ShellInputTaken shell_input_taken = 875;
+    SharedFoldersWanted shared_folders_wanted = 893;
+    SharedFolderStates shared_folder_states = 894;
   }
 }

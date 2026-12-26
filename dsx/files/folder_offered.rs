@@ -41,11 +41,32 @@ const MORE: u32 = u32::MAX;
 
 /// Opens a connection to the program that has the user's rights.
 #[derive(Clone)]
-pub struct Connect(Arc<dyn Fn() -> Result<Passing> + Send + Sync>);
+pub struct Connect {
+    open: Arc<dyn Fn() -> Result<Passing> + Send + Sync>,
+    /// Returns once the program says that it listens again.
+    returns: Option<Returns>,
+}
+
+type Returns = Arc<dyn Fn() -> Result<()> + Send + Sync>;
 
 impl Connect {
+    /// To a program that is there as long as the kernel's process is: its folders end with it.
     pub fn new(connect: impl Fn() -> Result<Passing> + Send + Sync + 'static) -> Connect {
-        Connect(Arc::new(connect))
+        Connect {
+            open: Arc::new(connect),
+            returns: None,
+        }
+    }
+
+    /// To a program that may come later than the kernel's process, and end and come again while
+    /// that runs: `returns` sleeps until the program says that it listens. An error of it is the
+    /// last: the program is not waited for any more.
+    pub fn with_returns(
+        mut self,
+        returns: impl Fn() -> Result<()> + Send + Sync + 'static,
+    ) -> Connect {
+        self.returns = Some(Arc::new(returns));
+        self
     }
 }
 
@@ -249,6 +270,9 @@ struct Told {
 #[derive(Default)]
 pub struct Offered(Mutex<State>);
 
+/// Whom to tell that a kernel's process has the folders ([`Offered::when_followed`]).
+type Followed = Arc<dyn Fn() + Send + Sync>;
+
 #[derive(Default)]
 struct State {
     shares: Vec<Arc<Share>>,
@@ -258,6 +282,9 @@ struct State {
     last: u32,
     /// The kernel's processes that are told of them: one, as a rule.
     followers: Vec<Sender<Told>>,
+    /// A kernel's process had every folder there was, at least once.
+    followed: bool,
+    when_followed: Option<Followed>,
     /// What ends each connection that is served now.
     served: HashMap<u64, Closer>,
     next: u64,
@@ -401,6 +428,20 @@ impl Offered {
         Ok(())
     }
 
+    /// Has `tell` called each time a kernel's process has every folder that is offered, and now
+    /// when one had already.
+    pub fn when_followed(&self, tell: impl Fn() + Send + Sync + 'static) {
+        let tell: Followed = Arc::new(tell);
+        let already = {
+            let mut state = lock(&self.0);
+            state.when_followed = Some(Arc::clone(&tell));
+            state.followed
+        };
+        if already {
+            tell();
+        }
+    }
+
     /// Ends every connection, and serves none from now on: the kernel's process has ended, also
     /// when another program still has its end of one.
     pub fn end(&self) {
@@ -463,7 +504,21 @@ impl Offered {
             }
             state.followers.push(follower);
         }
-        told.into_iter().try_for_each(|one| one.tell(connection))
+        told.into_iter().try_for_each(|one| {
+            let whole = one.bytes == [WHOLE];
+            one.tell(connection)?;
+            if whole {
+                let tell = {
+                    let mut state = lock(&self.0);
+                    state.followed = true;
+                    state.when_followed.clone()
+                };
+                if let Some(tell) = tell {
+                    tell();
+                }
+            }
+            Ok(())
+        })
     }
 
     /// Has `give` send the answer to `request`. The folder it is about is not taken away before
@@ -559,23 +614,61 @@ impl Own {
 }
 
 /// Puts what the other end tells into `shelf`: what there is now before this returns, and what
-/// comes and goes after it on a thread that sleeps until it is told.
+/// comes and goes after it on a thread that sleeps until it is told. Where the other end may come
+/// later or again ([`Connect::with_returns`]), there is nothing now when it is not there, and the
+/// thread waits for it.
 pub(super) fn follow(connect: Connect, shelf: Arc<Shelf>) -> Result<()> {
-    let mut connection = (connect.0)()?;
-    connection.send(FOLLOW, None)?;
-    let asking = Arc::new(Asking {
-        connect,
-        idle: Mutex::new(Vec::new()),
-    });
-    while hear(&mut connection, &asking, &shelf)? != WHOLE {}
+    let mut heard = match (Following::begin(&connect, &shelf), &connect.returns) {
+        (Ok(heard), _) => Some(heard),
+        (Err(why), None) => return Err(why),
+        (Err(_), Some(_)) => {
+            // What was told before the other end broke off.
+            shelf.remove(|_| true);
+            None
+        }
+    };
     std::thread::Builder::new()
         .name("shared folders".into())
-        .spawn(move || {
-            while hear(&mut connection, &asking, &shelf).is_ok() {}
-            // Whoever could take them away is gone, and so are they.
-            shelf.remove(|_| true);
+        .spawn(move || loop {
+            if let Some(mut heard) = heard.take() {
+                while hear(&mut heard.connection, &heard.asking, &shelf).is_ok() {}
+                // Whoever could take them away is gone, and so are they.
+                shelf.remove(|_| true);
+            }
+            match connect.returns.as_ref().map(|returns| returns()) {
+                None => return,
+                Some(Err(why)) => {
+                    eprintln!("the shared folders are not waited for any more: {why}");
+                    return;
+                }
+                Some(Ok(())) => {}
+            }
+            match Following::begin(&connect, &shelf) {
+                Ok(again) => heard = Some(again),
+                // It said so and ended since: it is waited for again.
+                Err(_) => shelf.remove(|_| true),
+            }
         })
         .map(drop)
+}
+
+/// The connection the folders are told over, once every one there was at its start was told.
+struct Following {
+    connection: Passing,
+    asking: Arc<Asking>,
+}
+
+impl Following {
+    fn begin(connect: &Connect, shelf: &Shelf) -> Result<Following> {
+        let mut connection = (connect.open)()?;
+        connection.send(FOLLOW, None)?;
+        let asking = Arc::new(Asking {
+            connect: connect.clone(),
+            idle: Mutex::new(Vec::new()),
+        });
+        while hear(&mut connection, &asking, shelf)? != WHOLE {}
+        Ok(Following { connection, asking })
+    }
 }
 
 fn hear(connection: &mut Passing, asking: &Arc<Asking>, shelf: &Shelf) -> Result<u8> {
@@ -630,7 +723,7 @@ impl Asking {
             let idle = lock(&self.idle).pop();
             let mut connection = match idle {
                 Some(connection) => connection,
-                None => (self.connect.0)()?,
+                None => (self.connect.open)()?,
             };
             connection.send(&request.bytes(), file)?;
             let mut whole = Vec::new();

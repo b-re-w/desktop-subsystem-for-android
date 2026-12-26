@@ -171,6 +171,7 @@ use crate::guest_log::{
     serve_log_connection, DiagnosticsEvent, LogDumpEvent, LogEntry, LogFilter, LogHub,
     LogPortMessage, LogTap, LogWatch, STREAM_TAIL,
 };
+use crate::held_folders::HeldFolders;
 use crate::ime::{ImeCursor, ImeEditor, ImeEvent};
 use crate::input::{CaptureInput, PointerAction, PointerEvent};
 use crate::keys::{KeyEvent, WindowKeys};
@@ -1223,6 +1224,12 @@ struct Shared {
     /// Offers the kernel the user's folders that are shared, where its process is a program of
     /// the host ([`Session::share_through_the_kernel`]).
     kernel_shares: Mutex<Option<FollowSharing>>,
+    /// The user's folders that are shared, where a program of theirs holds them
+    /// ([`Session::share_held_folders`]).
+    held_folders: Mutex<Option<Arc<HeldFolders>>>,
+    /// What the guest was last told of the shared folders. Held while it is told, so what is older
+    /// never comes last.
+    telling_folders: Mutex<Option<Body>>,
     /// The token in the address of the guest's shared storage on the host, while the host
     /// serves it.
     /// Says the device name the guest's agent is given each time it connects.
@@ -1445,16 +1452,22 @@ impl Shared {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
+        let mut folders = sharing.names();
+        if let Some(held) = self.held_folders() {
+            let shared = held.shared();
+            folders.retain(|name| shared.contains(name));
+        }
         Some(Body::FileSharing(control::FileSharing {
             on: sharing.on,
             port,
             location,
-            folders: if sharing.on {
-                sharing.folders
-            } else {
-                Vec::new()
-            },
+            folders,
         }))
+    }
+
+    fn held_folders(&self) -> Option<Arc<HeldFolders>> {
+        let held = self.held_folders.lock();
+        held.unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     /// The root elevation config the running boot's daemon has yet to be told: `None` when
@@ -2272,6 +2285,8 @@ impl Session {
             file_sharing: Arc::new(Mutex::new(Sharing::default())),
             share_server: Mutex::new(None),
             kernel_shares: Mutex::new(None),
+            held_folders: Mutex::new(None),
+            telling_folders: Mutex::new(None),
             device_name: Mutex::new(None),
             display_monitors: Mutex::new(None),
             root_config: Mutex::new(RootElevationNow::default()),
@@ -2602,6 +2617,10 @@ impl Session {
     /// it is told; the file server refuses a folder from the moment it is no longer shared.
     pub fn share_folders(&self, on: bool, folders: Vec<String>) {
         let wanted = Sharing { on, folders };
+        // Whoever holds the folders hears of each save: that is when a refused one is tried again.
+        if let Some(held) = self.shared.held_folders() {
+            held.want(wanted.names());
+        }
         let changed = {
             let mut sharing = self
                 .shared
@@ -2623,10 +2642,52 @@ impl Session {
             if let Some(follow) = follow {
                 follow(&self.sharing());
             }
-            if let Some(body) = self.shared.file_sharing_body() {
-                send_quietly(&self.shared, &self.commands, body);
-            }
+            self.tell_shared_folders();
         }
+    }
+
+    /// Tells the guest which folders it is to show now, unless it was told just that: each word
+    /// has it look at its mounts, and at the media in every folder, again.
+    fn tell_shared_folders(&self) {
+        let telling = self.shared.telling_folders.lock();
+        let mut told = telling.unwrap_or_else(|e| e.into_inner());
+        let body = self.shared.file_sharing_body();
+        if *told == body {
+            return;
+        }
+        *told = body.clone();
+        if let Some(body) = body {
+            send_quietly(&self.shared, &self.commands, body);
+        }
+    }
+
+    /// Shares the user's folders as [`Session::share_through_the_kernel`] does, where the host
+    /// gives a folder only to a program in the user's own session: that program offers the kernel
+    /// the folders itself, and the guest is shown those it says it has
+    /// ([`Session::held_folders`]). `is_kernel` says whether a process is the kernel's.
+    pub fn share_held_folders(
+        &self,
+        location: String,
+        is_kernel: impl Fn(u32) -> bool + Send + Sync + 'static,
+    ) {
+        let held = Arc::new(HeldFolders::new(is_kernel));
+        held.want(self.sharing().names());
+        let now = &self.shared;
+        *now.held_folders.lock().unwrap_or_else(|e| e.into_inner()) = Some(held);
+        *now.share_server.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some((crate::hosted_boot::KERNEL_FOLDERS, location));
+    }
+
+    /// The user's folders that a program of theirs holds, on a host where one does.
+    pub fn held_folders(&self) -> Option<Arc<HeldFolders>> {
+        self.shared.held_folders()
+    }
+
+    /// What became of the folders that are held changed: the guest is shown those it can have, and
+    /// whoever follows the settings reads them again.
+    pub fn held_folders_changed(&self) {
+        self.tell_shared_folders();
+        self.shared.state_bells.ring();
     }
 
     /// Shares the user's folders through the guest's kernel, where its process is a program of
@@ -8682,10 +8743,16 @@ impl Worker {
                 self.send_body(Body::DeveloperMode(control::DeveloperMode { on }));
             }
             // A guest boots with no host folder mounted.
-            if let Some(body @ Body::FileSharing(control::FileSharing { on: true, .. })) =
-                self.shared.file_sharing_body()
             {
-                self.send_body(body);
+                let shared = Arc::clone(&self.shared);
+                let telling = shared.telling_folders.lock();
+                let mut told = telling.unwrap_or_else(|e| e.into_inner());
+                *told = shared.file_sharing_body();
+                if let Some(body @ Body::FileSharing(control::FileSharing { on: true, .. })) =
+                    told.clone()
+                {
+                    self.send_body(body);
+                }
             }
             // A new agent reads no task's or widget's accessibility tree until it is asked,
             // and keeps its usual waits until it hears a screen reader listens.

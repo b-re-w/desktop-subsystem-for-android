@@ -84,6 +84,53 @@ fn user_of(stream: &UnixStream) -> io::Result<libc::uid_t> {
     }
 }
 
+/// The process at the other end of `stream`.
+pub fn peer_process(stream: &UnixStream) -> io::Result<u32> {
+    let fd = stream.as_raw_fd();
+    #[cfg(target_os = "linux")]
+    {
+        // SAFETY: zero is a valid ucred; getsockopt fills it in.
+        let mut cred: libc::ucred = unsafe { std::mem::zeroed() };
+        let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+        // SAFETY: SO_PEERCRED writes one ucred into a buffer of the size given.
+        let result = unsafe {
+            libc::getsockopt(
+                fd,
+                libc::SOL_SOCKET,
+                libc::SO_PEERCRED,
+                std::ptr::from_mut(&mut cred).cast(),
+                &mut len,
+            )
+        };
+        if result != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(cred.pid as u32)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        /// `SOL_LOCAL` and `LOCAL_PEERPID`, which macOS's headers give.
+        const SOL_LOCAL: libc::c_int = 0;
+        const LOCAL_PEERPID: libc::c_int = 2;
+        let mut pid: libc::pid_t = 0;
+        let mut len = std::mem::size_of::<libc::pid_t>() as libc::socklen_t;
+        // SAFETY: the option writes one pid into a buffer of the size given.
+        let result = unsafe {
+            libc::getsockopt(
+                fd,
+                SOL_LOCAL,
+                LOCAL_PEERPID,
+                std::ptr::from_mut(&mut pid).cast(),
+                &mut len,
+            )
+        };
+        if result != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(pid as u32)
+    }
+}
+
 /// Fails when the other end of `stream` is another user's program.
 fn of_this_user(stream: UnixStream) -> io::Result<UnixStream> {
     // SAFETY: has no arguments and cannot fail.
@@ -177,6 +224,20 @@ impl LinkListener {
     /// Waits for a program to connect, and gives a connection that takes open files to it.
     pub fn accept_passing(&mut self) -> Result<Passing, TransportError> {
         self.stream(None).map(Passing::new)
+    }
+
+    /// [`Self::accept_passing`], for a program that answers one process alone: a connection of any
+    /// process that `is_it` does not know is closed unread.
+    pub fn accept_passing_of(
+        &mut self,
+        is_it: &mut dyn FnMut(u32) -> bool,
+    ) -> Result<Passing, TransportError> {
+        loop {
+            let stream = self.stream(None)?;
+            if peer_process(&stream).is_ok_and(&mut *is_it) {
+                return Ok(Passing::new(stream));
+            }
+        }
     }
 }
 
