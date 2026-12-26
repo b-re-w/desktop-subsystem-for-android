@@ -22,7 +22,8 @@ record=4100
 count=$(($(stat -c %s "$here/data.pages") / record))
 for ((i = 0; i < count; i++)); do
   number=$(od -An -tu4 --endian=little -j $((i * record)) -N 4 "$here/data.pages" | tr -d ' ')
-  tail -c +$((i * record + 5)) "$here/data.pages" | head -c 4096 |
+  # All of it is read: a program that writes to one that has enough already fails.
+  dd if="$here/data.pages" iflag=skip_bytes,count_bytes,fullblock skip=$((i * record + 4)) count=4096 bs=4096 status=none |
     dd of="$out/user/data.img" bs=4096 seek="$number" conv=notrunc iflag=fullblock status=none
 done
 
