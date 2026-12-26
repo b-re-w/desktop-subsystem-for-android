@@ -111,7 +111,7 @@ pub fn end_with(ended: Result<Option<i32>, Failure>) {
         Ok(None) => {}
         // The other threads stop here with the process, wherever they are: that is what the
         // kernel decided, or there is nothing they could go on with.
-        Ok(Some(status)) => std::process::exit(status),
+        Ok(Some(status)) => crate::ended::now(status),
         Err(error) => {
             eprintln!("the guest process cannot run: {error}");
             crate::crash::leave(FAILED)

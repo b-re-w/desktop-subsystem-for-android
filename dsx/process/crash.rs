@@ -335,7 +335,7 @@ fn say(word: &[u8; SPELLED], fallen: &Fallen) {
 /// Ends this process with `code`, after [`fall`].
 pub(crate) fn leave(code: i32) -> ! {
     fall(code as u32, 0, 0);
-    std::process::exit(code)
+    crate::ended::now(code)
 }
 
 #[cfg(test)]

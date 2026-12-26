@@ -8,6 +8,10 @@ pub(super) fn end(code: u32) -> ! {
     std::process::exit((code & 0xff) as i32)
 }
 
+pub(super) fn now(code: i32) -> ! {
+    std::process::exit(code)
+}
+
 pub(super) fn by_the_host(code: u32) -> Option<String> {
     if !SIGNALS.contains(&code) {
         return None;

@@ -14,6 +14,7 @@ mod spent;
 
 use super::{end_with, live_ahead, word_op, Failure, FAILED};
 use crate::aside::Aside;
+use crate::ending::{Leaving, Within};
 use crate::priority::Ahead;
 use crate::registers;
 use crate::socket::for_kernel;
@@ -23,7 +24,8 @@ use dsx_base::{heap, wiped_heap};
 use dsx_kernel::spaces::WORD_LOAD;
 use dsx_memory::file::Held;
 use dsx_memory::{AddressSpace, Change, Changes, Pool, VIEW};
-use dsx_syscall::{Channel, Compartment, Reply, Request, Stops, Thread};
+use dsx_syscall::stop as stops;
+use dsx_syscall::{Channel, Compartment, Exit, Reply, Request, Stops, Thread};
 use inside::{Inside, Next};
 use spent::{clock, Applying, Asked, Passed, Spent, Timed};
 use std::collections::BTreeMap;
@@ -40,6 +42,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 /// Android none had used more than 56 KiB. What a thread does not use is address space and no
 /// memory.
 const HOST_STACK: usize = 256 << 10;
+
+/// What the process ends with when it was asked to, as when the kernel's process ends it.
+const ENDED: i32 = 1;
 
 /// How long all threads of the process wait before it gives up its compartment, a few MiB of
 /// the computer's memory. It maps only the pieces of the pool it was given, which cost the
@@ -304,6 +309,8 @@ struct Process {
     empties: bool,
     /// The stacks of the threads that stay when the program is another one, but for the program's own.
     stay: Mutex<Vec<stack::Whose>>,
+    /// The way of its threads out of the kernel's work, once it is to end.
+    leaving: Leaving,
 }
 
 /// A thread that runs the guest's code, as the one that stops it reaches it.
@@ -311,6 +318,7 @@ struct Seated {
     thread: OwnedHandle,
     /// It was made to run ahead ([`Ahead::other`]), until the kernel's answer to its request.
     ahead: Arc<AtomicBool>,
+    within: Arc<Within>,
 }
 
 /// A thread's place among the [`Process::seated`] ones, until the thread is done.
@@ -318,6 +326,9 @@ struct Seat<'a> {
     process: &'a Process,
     place: usize,
     ahead: Arc<AtomicBool>,
+    /// Whether it is in the compartment, or left it for a piece of the kernel's memory that the kernel's
+    /// work there needs.
+    within: Arc<Within>,
 }
 
 impl Seat<'_> {
@@ -333,6 +344,8 @@ impl Seat<'_> {
 impl Drop for Seat<'_> {
     fn drop(&mut self) {
         self.process.seated().remove(&self.place);
+        // Nobody waits for a thread that is done, nor for one that failed.
+        self.process.leaving.is_out(&self.within);
     }
 }
 
@@ -349,16 +362,57 @@ impl Process {
             BorrowedHandle::borrow_raw(GetCurrentThread() as _)
         };
         let ahead = Arc::new(AtomicBool::new(false));
+        let within = Arc::new(Within::default());
         let seated = Seated {
             thread: current.try_clone_to_owned()?,
             ahead: ahead.clone(),
+            within: within.clone(),
         };
         self.seated().insert(place, seated);
         Ok(Seat {
             process: self,
             place,
             ahead,
+            within,
         })
+    }
+
+    /// Has every thread be done with what it does of the kernel's work, and lets none begin more. A
+    /// thread that is not among the seated ones calls this, and ends the process then.
+    fn finish(&self) {
+        if !self.leaving.begin() {
+            self.stays_out();
+        }
+        let seated: Vec<_> = (self.seated().iter())
+            .map(|(&place, seated)| (place, seated.within.clone()))
+            .collect();
+        let mut threads = Vec::new();
+        for (place, within) in seated {
+            if !within.is() {
+                continue;
+            }
+            match self.stop(place) {
+                Ok(()) => threads.push(within),
+                // It never says that it is out. The kernel's process sees what it was at.
+                Err(error) => eprintln!("a thread of a guest process cannot be stopped: {error}"),
+            }
+        }
+        self.leaving.wait(&threads);
+    }
+
+    /// Ends the process for `error`, once the threads that did not fail finished the kernel's work. A panic
+    /// and an exception do not wait for that: whoever failed so may hold what the others need for it.
+    fn fails(&self, error: Failure) -> ! {
+        eprintln!("the guest process cannot run: {error}");
+        self.finish();
+        crate::crash::leave(FAILED)
+    }
+
+    /// The calling thread runs nothing more: another one ends the process.
+    fn stays_out(&self) -> ! {
+        loop {
+            std::thread::park();
+        }
     }
 
     /// Takes the thread at `place` out of its code. The kernel's processor waits for it to say
@@ -711,6 +765,7 @@ fn run(
         spent: Mutex::default(),
         empties,
         stay: Mutex::default(),
+        leaving: Leaving::default(),
     });
     // It sleeps on the line of stops, since only this process can take a thread out of its
     // compartment, and lets go of memory the kernel is done with while every guest thread waits:
@@ -728,12 +783,19 @@ fn run(
                 crate::crash::leave(FAILED)
             }
             loop {
-                let (places, apply) = stops.next();
+                let stops::Asked {
+                    places,
+                    apply,
+                    leave,
+                } = stops.next();
+                if leave {
+                    asked.finish();
+                    crate::ended::now(ENDED);
+                }
                 for place in places {
                     if let Err(error) = asked.stop(place) {
                         // The kernel waits to hear from a thread that this process cannot stop.
-                        eprintln!("the guest process cannot run: {error}");
-                        crate::crash::leave(FAILED)
+                        asked.fails(error.into())
                     }
                 }
                 if apply {
@@ -741,10 +803,7 @@ fn run(
                     asked.compartment.fold();
                     match applied {
                         Ok(passed) => passed.tell(&told),
-                        Err(error) => {
-                            eprintln!("the guest process cannot run: {error}");
-                            crate::crash::leave(FAILED)
-                        }
+                        Err(error) => asked.fails(error),
                     }
                 }
             }
@@ -763,9 +822,17 @@ fn run(
     // The process ends when the kernel says so, on whichever thread it says it, or lets go of
     // it. Until then the first thread is a thread like the others, and may end before them;
     // this thread then waits for the end.
-    end_with(thread(&process, channel, Some(steps)));
+    ends(&process, thread(&process, channel, Some(steps)));
     loop {
         std::thread::park();
+    }
+}
+
+/// As [`end_with`]. When a thread failed, the others finish the kernel's work first.
+fn ends(process: &Process, ended: Result<Option<i32>, Failure>) {
+    match ended {
+        Err(error) => process.fails(error),
+        ended => end_with(ended),
     }
 }
 
@@ -815,8 +882,7 @@ fn control_loop(starts: &Arc<Process>, control: &Channel) -> ! {
             None => crate::crash::leave(FAILED),
         };
         if let Err(error) = started {
-            eprintln!("the guest process cannot run: {error}");
-            crate::crash::leave(FAILED)
+            starts.fails(error)
         }
     }
 }
@@ -867,7 +933,7 @@ fn spawn(process: &Arc<Process>, handles: [usize; 3]) -> Result<(), Failure> {
     let process = process.clone();
     std::thread::Builder::new()
         .stack_size(HOST_STACK)
-        .spawn(move || end_with(thread(&process, channel, None)))?;
+        .spawn(move || ends(&process, thread(&process, channel, None)))?;
     Ok(())
 }
 
@@ -1165,11 +1231,21 @@ fn program(life: &mut Life<'_>, mut request: Request) -> Result<Over, Failure> {
             }
         }
         let running = clock();
+        // One that waited for a piece of the kernel's memory is at the kernel's work still, and goes on
+        // to where it can be left.
+        if !place.within.is() && !process.leaving.enters(&place.within) {
+            process.stays_out();
+        }
         let asked = loop {
             next = match next {
                 Next::RunsOn => {
                     inside.runs(process, thread);
                     let exit = thread.run()?;
+                    // It stands in its program's code, with nothing of the kernel's.
+                    if matches!(exit, Exit::Stopped) && process.leaving.asked() {
+                        process.leaving.is_out(&place.within);
+                        process.stays_out();
+                    }
                     spent::repeated(channel, thread, &exit);
                     inside.left(process, channel, thread, exit)?
                 }
@@ -1178,6 +1254,9 @@ fn program(life: &mut Life<'_>, mut request: Request) -> Result<Over, Failure> {
                 Next::Outside => break Request::Outside,
             };
         };
+        if !matches!(asked, Request::Piece { .. }) {
+            process.leaving.is_out(&place.within);
+        }
         spent.ran(running);
         spent::ran(channel, thread, running);
         request = asked;

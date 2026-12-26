@@ -30,12 +30,26 @@ use windows_sys::Win32::System::Console::{GetStdHandle, STD_ERROR_HANDLE, STD_OU
 use windows_sys::Win32::System::Pipes::CreatePipe;
 use windows_sys::Win32::System::Threading::{
     CreateProcessAsUserW, CreateProcessW, DeleteProcThreadAttributeList, GetExitCodeProcess,
-    InitializeProcThreadAttributeList, TerminateProcess, UpdateProcThreadAttribute,
+    InitializeProcThreadAttributeList, ResumeThread, UpdateProcThreadAttribute,
     WaitForSingleObject, CREATE_UNICODE_ENVIRONMENT, DETACHED_PROCESS,
     EXTENDED_STARTUPINFO_PRESENT, INFINITE, LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_INFORMATION,
     PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_JOB_LIST,
     PROC_THREAD_ATTRIBUTE_PARENT_PROCESS, STARTF_USESTDHANDLES, STARTUPINFOEXW,
+    THREAD_SUSPEND_RESUME,
 };
+
+#[link(name = "ntdll")]
+extern "system" {
+    /// The thread of `process` after `thread`, or the first one after none, with these rights.
+    fn NtGetNextThread(
+        process: HANDLE,
+        thread: HANDLE,
+        rights: u32,
+        attributes: u32,
+        flags: u32,
+        next: *mut HANDLE,
+    ) -> i32;
+}
 
 /// A process this one started, as [`std::process::Child`] is one.
 pub struct Child {
@@ -100,18 +114,50 @@ impl Child {
         self.id
     }
 
-    /// Ends the process. One that has ended already is no error.
+    /// Ends the process. One that has ended already is no error. Nobody is told before it ends: one that
+    /// may be at the kernel's work is asked to leave ([`crate::guests::Process::leave`]).
     pub fn kill(&mut self) -> Result<()> {
         // SAFETY: the handle is this value's own, with every right.
-        if unsafe { TerminateProcess(self.raw(), 1) } != 0 {
+        let Err(error) = (unsafe { crate::ended::host::end_other(self.raw(), 1) }) else {
             return Ok(());
-        }
-        let error = Error::last_os_error();
+        };
         // What Windows says of a process that has ended.
         if error.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32) && self.try_wait().is_ok() {
             return Ok(());
         }
         Err(error)
+    }
+
+    /// Has all threads of the process run that somebody suspended, however often: any program of the
+    /// user's may do that, and one that does not run cannot do what it is asked.
+    pub(crate) fn runs_on(&self) {
+        let mut last: Option<OwnedHandle> = None;
+        loop {
+            let from = last.as_ref().map_or(null_mut(), |it| it.as_raw_handle());
+            let mut next = null_mut();
+            // SAFETY: both handles are open, and the call writes one handle, which is this function's.
+            let status = unsafe {
+                NtGetNextThread(
+                    self.raw(),
+                    from as HANDLE,
+                    THREAD_SUSPEND_RESUME,
+                    0,
+                    0,
+                    &mut next,
+                )
+            };
+            if status < 0 {
+                return;
+            }
+            // SAFETY: the call made the handle.
+            let thread = unsafe { OwnedHandle::from_raw_handle(next as RawHandle) };
+            // It says how often the thread was suspended before, and all bits of one that has ended.
+            // SAFETY: the handle is open.
+            while (2..u32::MAX).contains(&unsafe { ResumeThread(thread.as_raw_handle() as HANDLE) })
+            {
+            }
+            last = Some(thread);
+        }
     }
 
     /// Waits for the process to end and returns how it ended.
