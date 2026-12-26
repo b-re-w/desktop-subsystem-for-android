@@ -458,8 +458,8 @@ struct Open {
     written: bool,
     /// The guest set the file's times, and nothing was written since.
     timed: AtomicBool,
-    /// The host was told that the file may have holes.
-    holes: AtomicBool,
+    /// What is known of the room the file has.
+    holes: host::Holes,
     /// A folder's names as they were when the reading of them began.
     entries: Mutex<Vec<Entry>>,
 }
@@ -649,7 +649,7 @@ impl Folders {
             own: how & (DIRECT | OWN) != 0,
             written: how & WRITE != 0,
             timed: AtomicBool::new(false),
-            holes: AtomicBool::new(false),
+            holes: host::Holes::of(how & OWN != 0, how & DIRECT != 0),
             entries: Mutex::new(Vec::new()),
         });
         let mut files = self.shelf.files();
@@ -710,7 +710,7 @@ impl Folders {
         let mut done = 0;
         while done < bytes.len() {
             let at = if at == END { END } else { at + done as u64 };
-            match host::write_at(open.file()?, at, &bytes[done..]) {
+            match host::write_at(open.file()?, &open.holes, at, &bytes[done..]) {
                 Ok(0) => break,
                 Ok(written) => done += written,
                 Err(why) if why.kind() == io::ErrorKind::Interrupted => {}
@@ -744,6 +744,7 @@ impl Folders {
         let Some(before) = before else {
             return Ok(());
         };
+        open.holes.resized(before.len(), size);
         if size < before.len() {
             host::cut(file, size);
         }
@@ -799,6 +800,7 @@ impl Folders {
     /// if it is shorter. The file is as long as before when there is not that much room.
     pub fn reserve(&self, open: u64, at: u64, length: u64) -> Result<(), Errno> {
         let open = self.known(open)?;
+        open.holes.keeps(at.saturating_add(length));
         (open.opener).change_open(open.file()?, &open.path, Change::Room(at, length))
     }
 
@@ -807,7 +809,7 @@ impl Folders {
     /// there meanwhile: a host without a call for this writes the zeros that a hole reads as.
     pub fn fill(&self, open: u64, at: u64, length: u64) -> Result<(), Errno> {
         let open = self.known(open)?;
-        host::fill(open.file()?, at, length).map_err(number_of)
+        host::fill(open.file()?, &open.holes, at, length).map_err(number_of)
     }
 
     /// The first part of the `length` bytes from `at` on that has no room on the disk: a hole, or
@@ -1034,7 +1036,7 @@ fn fill_holes(
 
 /// Has `write` write zeros to all of `range`, at most 64 KiB at a time, from memory that begins at
 /// a page: a file opened direct takes no other.
-#[cfg(target_os = "macos")]
+#[cfg(not(target_os = "linux"))]
 fn write_zeros(
     range: Range<u64>,
     mut write: impl FnMut(u64, &[u8]) -> io::Result<()>,

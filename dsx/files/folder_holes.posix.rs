@@ -5,6 +5,21 @@ use std::io::{Error, Result};
 use std::ops::Range;
 use std::os::fd::AsRawFd;
 
+/// What is known of the room an open file has: nothing, since a host with these calls keeps each part's
+/// room on its own.
+#[derive(Default)]
+pub(in super::super) struct Holes;
+
+impl Holes {
+    pub(in super::super) fn of(_own: bool, _direct: bool) -> Self {
+        Self
+    }
+
+    pub(in super::super) fn keeps(&self, _end: u64) {}
+
+    pub(in super::super) fn resized(&self, _before: u64, _size: u64) {}
+}
+
 /// The first hole in `range`, which is within the file. Room that was kept and never written is none.
 pub(in super::super) fn hole(file: &File, range: Range<u64>) -> Result<Option<Range<u64>>> {
     let end =

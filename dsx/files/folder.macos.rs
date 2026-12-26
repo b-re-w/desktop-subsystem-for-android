@@ -12,7 +12,6 @@ use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
 
 use super::{About, Errno, FILE, FOLDER};
 use crate::file_share::ninep::errno;
@@ -22,7 +21,7 @@ mod holes;
 /// The names in a folder.
 #[path = "folder_names.posix.rs"]
 mod names;
-pub(super) use holes::hole;
+pub(super) use holes::{hole, Holes};
 pub(super) use names::{names, Found};
 
 /// What a file is opened for.
@@ -129,7 +128,7 @@ pub(super) fn read_at(file: &File, at: u64, into: &mut [u8]) -> Result<usize> {
     file.read_at(into, at)
 }
 
-pub(super) fn write_at(file: &File, at: u64, bytes: &[u8]) -> Result<usize> {
+pub(super) fn write_at(file: &File, _: &Holes, at: u64, bytes: &[u8]) -> Result<usize> {
     if at != super::END {
         return file.write_at(bytes, at);
     }
@@ -173,7 +172,7 @@ pub(super) fn reserve(file: &File, at: u64, length: u64) -> Result<()> {
     file.set_len(end)
 }
 
-pub(super) fn fill(file: &File, at: u64, length: u64) -> Result<()> {
+pub(super) fn fill(file: &File, _: &Holes, at: u64, length: u64) -> Result<()> {
     let end = at
         .checked_add(length)
         .ok_or_else(|| Error::from_raw_os_error(libc::EFBIG))?;
@@ -183,7 +182,7 @@ pub(super) fn fill(file: &File, at: u64, length: u64) -> Result<()> {
 /// Each block's room comes back on its own.
 pub(super) const CLEARED_AS_ONE: u64 = 0;
 
-pub(super) fn clear(file: &File, _holes: &AtomicBool, at: u64, length: u64) -> Result<()> {
+pub(super) fn clear(file: &File, _holes: &Holes, at: u64, length: u64) -> Result<()> {
     let [Ok(_), Ok(_)] = [at, length].map(libc::off_t::try_from) else {
         return Err(Error::from_raw_os_error(libc::EFBIG));
     };
@@ -254,7 +253,7 @@ pub(super) fn keep_holes(file: &File, from: u64) -> Result<()> {
 
 /// The file has the last block of what is about to be written first, so that the write fills nothing
 /// before it ([`hold_end`]).
-pub(super) fn skip(file: &File, _: &AtomicBool, from: u64, at: u64, length: u64) -> Result<()> {
+pub(super) fn skip(file: &File, _: &Holes, from: u64, at: u64, length: u64) -> Result<()> {
     let end = at
         .checked_add(length)
         .filter(|&end| libc::off_t::try_from(end).is_ok())
@@ -269,7 +268,7 @@ pub(super) fn skip(file: &File, _: &AtomicBool, from: u64, at: u64, length: u64)
 /// The disk has the room of what was cut off already.
 pub(super) fn cut(_file: &File, _size: u64) {}
 
-pub(super) fn emptied(_file: &File, _holes: &AtomicBool, _before: &Metadata) {}
+pub(super) fn emptied(_file: &File, _holes: &Holes, _before: &Metadata) {}
 
 /// Whether there was no room on the disk, or none left for the user.
 fn is_full(why: &Error) -> bool {
