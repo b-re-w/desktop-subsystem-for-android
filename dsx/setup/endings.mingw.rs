@@ -41,7 +41,12 @@ const PROGRAM: &str = "MonitorProcess";
 /// `Clock (DSA).exe`. The part in brackets keeps what is written here from another program of the same name.
 /// What the user sees in the lists of programs is the description in the file, which stays `shown`.
 pub fn file_name(shown: &str, subsystem: &str) -> String {
-    format!("{shown} ({subsystem}).exe")
+    format!("{shown}{}.exe", mark(subsystem))
+}
+
+/// What [`file_name`] puts behind the name that is shown, for who has to leave room for it.
+pub fn mark(subsystem: &str) -> String {
+    format!(" ({subsystem})")
 }
 
 /// Beside [`PROGRAM`], a value of our own: the build of Windows that was seen to wait for the program that it
@@ -78,6 +83,12 @@ pub fn clear(notice: &Path) -> Result<(), String> {
 /// Takes it back for one file name, as its app is removed.
 pub fn clear_one(file: &str, notice: &Path) -> Result<(), String> {
     clear_in(&Computer, notice, |it| it.eq_ignore_ascii_case(file))
+}
+
+/// Takes it back for every file name that is not among `files`.
+pub fn clear_others(files: &[&str], notice: &Path) -> Result<(), String> {
+    let kept = |it: &str| files.iter().any(|file| it.eq_ignore_ascii_case(file));
+    clear_in(&Computer, notice, |it| !kept(it))
 }
 
 /// Why nobody hears of an end of the program with the file name `file`, or nothing when `notice` is

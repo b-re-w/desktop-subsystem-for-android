@@ -25,6 +25,7 @@
 
 use crate::beside::{self, Beside, Kind, Place, Whose};
 use crate::contain::Container;
+use dsx_setup::endings;
 use std::fs::File;
 use std::io::{Error, Read, Result, Write};
 use std::os::windows::io::{AsHandle, AsRawHandle, FromRawHandle, OwnedHandle};
@@ -182,6 +183,80 @@ pub fn is_waited_for(program: &Path) -> Result<bool> {
     Ok(told.try_recv().is_ok())
 }
 
+/// What a subsystem says of itself for [`keep`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Told {
+    /// The kernel's code runs in the guest's processes (`--kernel-inside`).
+    pub inside: bool,
+    /// The subsystem's programs are signed, or are a development build's: a security program may look twice
+    /// at a program that nobody signed and that is started as others end.
+    pub trusted: bool,
+}
+
+/// What [`keep`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kept {
+    /// Windows starts the notice program before a guest process is ended.
+    Told,
+    /// Nothing of the kernel's work is in a guest process, so an end is not held up for it.
+    NotInside,
+    NotTrusted,
+}
+
+impl Told {
+    /// Whether ends are to be told of: the one rule for every subsystem.
+    fn is_to_be(self) -> Kept {
+        match self {
+            Told { inside: false, .. } => Kept::NotInside,
+            Told { trusted: false, .. } => Kept::NotTrusted,
+            _ => Kept::Told,
+        }
+    }
+}
+
+/// Has Windows start `notice` before a guest process is ended whose program has the file name of `program` or
+/// one of `others`, and no other of this subsystem's; or takes all of that back, as `told` says. A Windows
+/// that does not wait for the notice program has nothing set: each end would only take longer. An
+/// administrator's rights are needed.
+pub fn keep(
+    program: &Path,
+    others: &[&str],
+    notice: &Path,
+    told: Told,
+) -> std::result::Result<Kept, String> {
+    let kept = told.is_to_be();
+    if kept != Kept::Told {
+        endings::clear(notice)?;
+        return Ok(kept);
+    }
+    let file = (program.file_name().and_then(|it| it.to_str()))
+        .ok_or_else(|| format!("{} has no file name", program.display()))?;
+    let files: Vec<&str> = std::iter::once(file)
+        .chain(others.iter().copied())
+        .collect();
+    endings::clear_others(&files, notice)?;
+    // First the one that is tried.
+    endings::set(&files[..1], notice)?;
+    if !endings::is_tried(program) {
+        let seen = is_waited_for(program)
+            .map_err(|why| format!("ending a process to see what Windows does: {why}"))
+            .and_then(|waits| match waits {
+                true => endings::note_tried(program),
+                false => {
+                    Err("this Windows does not wait before it lets a program be ended".to_owned())
+                }
+            });
+        if let Err(why) = seen {
+            return Err(match endings::clear(notice) {
+                Ok(()) => why,
+                Err(left) => format!("{why}; {left}"),
+            });
+        }
+    }
+    endings::set(&files[1..], notice)?;
+    Ok(Kept::Told)
+}
+
 /// The whole life of the program that Windows starts before a guest process is ended, with the number of
 /// that process as its first argument. It says nothing: there is nobody to read it.
 pub fn notice() {
@@ -221,4 +296,18 @@ fn asks(pipe: &mut File, process: u32) -> Result<bool> {
     let mut said = [NOT_MINE];
     pipe.read_exact(&mut said)?;
     Ok(said[0] == LEAVES)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn x_fr35_only_a_guest_with_the_kernels_code_in_its_processes_is_told_of_ends() {
+        let kept = |inside, trusted| Told { inside, trusted }.is_to_be();
+        assert_eq!(kept(true, true), Kept::Told);
+        assert_eq!(kept(true, false), Kept::NotTrusted);
+        assert_eq!(kept(false, true), Kept::NotInside);
+        assert_eq!(kept(false, false), Kept::NotInside);
+    }
 }
