@@ -44,6 +44,7 @@ extern unsigned long hosted_user_end;
 #include <asm/door.h>
 #include <asm/touched.h>
 
+struct mm_struct;
 struct page;
 struct task_struct;
 struct perf_event;
@@ -56,6 +57,18 @@ struct hosted_mapped {
 	unsigned long start, end;
 	/* It reads a page of a file, and may enter those around it as well. */
 	bool around;
+};
+
+/*
+ * From where to where a task changed the tables of `mm` so that a process has less of its memory, since
+ * it told the host of such changes last (mm/space.c). `mm` is NULL while there are none.
+ */
+struct hosted_gather {
+	/* In the list of `mm`, with its number there: a later one has a higher number. */
+	struct list_head node;
+	unsigned long number;
+	struct mm_struct *mm;
+	unsigned long start, end;
 };
 
 /* As many bytes as new pages of a run lie side by side, and one call of the host's copies. */
@@ -114,6 +127,8 @@ struct thread_struct {
 	struct hosted_mapped *mapped;
 	/* The run of pages that the task is bringing, NULL while it brings none. */
 	struct hosted_run *run;
+	/* What the task took from a process and has yet to tell the host of. */
+	struct hosted_gather gather;
 	/*
 	 * The page that the task handles a fault of, 0 when it handles none, and whether the host was told
 	 * of it as the kernel entered it in the tables (hosted_space_around()).

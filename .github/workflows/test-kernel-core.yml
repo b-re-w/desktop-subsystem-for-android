@@ -2043,6 +2043,13 @@ jobs:
             tail -n 24 "$RUNNER_TEMP/tests.txt"
             exit 1
           fi
+          # What another thread took is gone as well, without all the tables being gone through.
+          if ! grep -a "hosted_beside: PASSED" "$RUNNER_TEMP/tests.txt"; then
+            echo "a thread went on with what another one took, or the host was told of more than that" >&2
+            grep -a "hosted_beside" "$RUNNER_TEMP/tests.txt" || true
+            tail -n 24 "$RUNNER_TEMP/tests.txt"
+            exit 1
+          fi
           # A kernel made to be measured says of each request what it was made of.
           if ! grep -a "hosted_spent: PASSED" "$RUNNER_TEMP/tests.txt"; then
             echo "the kernel did not count what a request was made of" >&2

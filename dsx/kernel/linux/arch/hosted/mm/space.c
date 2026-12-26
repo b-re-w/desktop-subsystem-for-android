@@ -106,6 +106,9 @@ void hosted_space_waits(struct task_struct *from)
 int init_new_context(struct task_struct *task, struct mm_struct *mm)
 {
 	spin_lock_init(&mm->context.lock);
+	INIT_LIST_HEAD(&mm->context.gathers);
+	mm->context.gathered = 0;
+	mm->context.emptied = false;
 	atomic_set(&mm->context.needed, 1);
 	mm->context.forked = false;
 	mm->context.forking = NULL;
@@ -536,6 +539,46 @@ static void run_entry(struct run *run, unsigned long address, pte_t *pte, bool a
 }
 
 /*
+ * What the table at `pmd` holds from `address` to `end`, which is in it. The caller holds
+ * mm->context.lock, and by the time it lets go of it the host was told of every page that is there.
+ */
+static void run_table(struct run *run, pmd_t *pmd, unsigned long address, unsigned long end,
+		      bool all)
+{
+	pte_t *first = NULL;
+	pmd_t table;
+
+	/*
+	 * Read once: the table goes when it is empty, or is there instead of a huge page, while this
+	 * looks. One that went meanwhile can be read until pte_unmap(), and all its pages are absent.
+	 */
+	table = pmdp_get_lockless(pmd);
+	if (pmd_leaf(table)) {
+		/* A huge page: its pages in a row, as one entry says. */
+		pte_t huge = hosted_huge_pte(table, address);
+
+		for (; address < end; address += PAGE_SIZE) {
+			run_page(run, address, huge);
+			huge = __pte(pte_val(huge) + PAGE_SIZE);
+		}
+	} else if (!pmd_none(table) && (first = pte_offset_map(pmd, address))) {
+		pte_t *pte = first;
+
+		for (; address < end; address += PAGE_SIZE, pte++)
+			run_entry(run, address, pte, all);
+		pte_unmap(first);
+	} else {
+		run_absent(run, address, (end - address) >> PAGE_SHIFT);
+	}
+	/*
+	 * Absent pages may be told of later: a page that came meanwhile is attached again at its next
+	 * use.
+	 */
+	if (run->access)
+		run_end(run);
+}
+
+/*
  * Tells the host what the tables hold from `start` to `end` now, for the reason `why`: with `all`, also
  * of what it knows.
  */
@@ -558,44 +601,11 @@ static void sync(struct mm_struct *mm, unsigned long start, unsigned long end,
 
 			next = pud_addr_end(address, end);
 			if (!pud_none(*pud)) {
-				pmd_t *pmd = pmd_offset(pud, address);
-				pte_t *first = NULL;
-				pmd_t table;
-
 				next = pmd_addr_end(address, end);
 				spin_lock(&mm->context.lock);
-				/*
-				 * Read once: the table goes when it is empty, or is there instead of
-				 * a huge page, while this looks. One that went meanwhile can be read
-				 * until pte_unmap(), and all its pages are absent.
-				 */
-				table = pmdp_get_lockless(pmd);
-				if (pmd_leaf(table)) {
-					/* A huge page: its pages in a row, as one entry says. */
-					pte_t huge = hosted_huge_pte(table, address);
-
-					for (; address < next; address += PAGE_SIZE) {
-						run_page(&run, address, huge);
-						huge = __pte(pte_val(huge) + PAGE_SIZE);
-					}
-				} else if (!pmd_none(table) &&
-					   (first = pte_offset_map(pmd, address))) {
-					pte_t *pte = first;
-
-					for (; address < next; address += PAGE_SIZE, pte++)
-						run_entry(&run, address, pte, all);
-					pte_unmap(first);
-				} else {
-					run_absent(&run, address, (next - address) >> PAGE_SHIFT);
-					address = next;
-				}
-				/*
-				 * Absent pages may be told of later: a page that came meanwhile is
-				 * attached again at its next use.
-				 */
-				if (run.access)
-					run_end(&run);
+				run_table(&run, pmd_offset(pud, address), address, next, all);
 				spin_unlock(&mm->context.lock);
+				address = next;
 				continue;
 			}
 		}
@@ -1119,6 +1129,195 @@ static void take_away(struct mm_struct *mm, unsigned long start, unsigned long e
 	/* Also when nothing was left to say: another thread may have said it, and not waited yet. */
 	settle(mm);
 }
+
+/*
+ * What a task takes from a process while others may do the same.
+ *
+ * Several tasks may change one address space at the same time, as threads that let go of memory
+ * (madvise()), and each tells the host only once it changed all it wants to. One that finds an entry gone
+ * which another took away has nothing to change there. It may not go on all the same while the process has
+ * the page: its caller counts on it, and the pages it frees may go to others. So before a task is done it
+ * has the host told of what the others changed as well, without waiting for them to do it.
+ *
+ * Each says in mm->context.gathers from where to where it changed entries and the host was not told. That is
+ * enough, as one of two things holds for an entry that a task found gone. The other task said where it is
+ * under the lock of the table under which it changed the entry, and the first one looked at the entry under
+ * that lock, so it finds what the other one said, and tells the host itself, by what the table says. Or it
+ * does not find it any more: it went only after the host was told, and what is left is to wait until no
+ * thread of the process has what the host was told is gone (settle()), which the first task does whatever it
+ * found. To tell the host twice of one page is no harm: it hears each time what the table says then.
+ *
+ * The tables from where to where a task changed entries are there as long as it says so: they are of one
+ * mapping, which that task holds in place, and it says that no more (tlb_end_vma()) before it frees one.
+ */
+void hosted_gather_add(struct mm_struct *mm, unsigned long start, unsigned long end)
+{
+	struct hosted_gather *gather = &current->thread.gather;
+
+	/* An entry of such a page is of many, and __tlb_remove_tlb_entry() is told of the first alone. */
+	BUILD_BUG_ON(IS_ENABLED(CONFIG_HUGETLB_PAGE));
+
+	if (gather->mm == mm) {
+		/* It is only ever made wider: whoever reads it meanwhile looks for no later change. */
+		if (start < gather->start)
+			WRITE_ONCE(gather->start, start);
+		if (end > gather->end)
+			WRITE_ONCE(gather->end, end);
+		return;
+	}
+	/* Nobody changes two address spaces at once. Of a second one the host would hear right away. */
+	if (WARN_ON_ONCE(gather->mm)) {
+		sync(mm, start, end, HOSTED_SPENT_FLUSH_RANGE, false);
+		return;
+	}
+	gather->start = start;
+	gather->end = end;
+	gather->mm = mm;
+	spin_lock(&mm->context.lock);
+	gather->number = ++mm->context.gathered;
+	list_add_tail(&gather->node, &mm->context.gathers);
+	spin_unlock(&mm->context.lock);
+}
+
+void hosted_gather_told(struct mm_struct *mm, unsigned long start, unsigned long end)
+{
+	struct hosted_gather *gather = &current->thread.gather;
+
+	if (gather->mm != mm || gather->start < start || gather->end > end)
+		return;
+	spin_lock(&mm->context.lock);
+	list_del(&gather->node);
+	spin_unlock(&mm->context.lock);
+	gather->mm = NULL;
+}
+
+/*
+ * Whether nobody uses the address space any more, so that nobody can put a page into the host's process
+ * again: that has nothing then, and hears so once, whatever the tables still hold. Each page the
+ * kernel frees while it takes the address space down is free of the process from then on.
+ */
+static bool emptied(struct mm_struct *mm)
+{
+	if (atomic_read(&mm->mm_users))
+		return false;
+	if (smp_load_acquire(&mm->context.emptied)) {
+		hosted_spent_told(HOSTED_SPENT_FLUSH_ENDED, 0, 0, 0);
+		hosted_gather_told(mm, 0, ULONG_MAX);
+		return true;
+	}
+	/* Whoever read an entry while it had users has told of it by then. */
+	spin_lock(&mm->context.lock);
+	if (mm->context.space)
+		hosted_host->space_unmap(mm->context.space, hosted_user_start,
+					 (TASK_SIZE - hosted_user_start) >> PAGE_SHIFT);
+	spin_unlock(&mm->context.lock);
+	hosted_spent_told(HOSTED_SPENT_FLUSH_ENDED, 1, 0, 0);
+	hosted_gather_told(mm, 0, ULONG_MAX);
+	settle(mm);
+	/* Only now: whoever finds it does not wait. */
+	smp_store_release(&mm->context.emptied, true);
+	return true;
+}
+
+void hosted_gather_flush(struct mm_struct *mm, unsigned long start, unsigned long end)
+{
+	if (emptied(mm))
+		return;
+	sync(mm, start, end, HOSTED_SPENT_FLUSH_RANGE, false);
+	hosted_gather_told(mm, start, end);
+	settle(mm);
+}
+
+/* The first that has the number `from` or a later one. The caller holds mm->context.lock. */
+static struct hosted_gather *gather_from(struct mm_struct *mm, unsigned long from)
+{
+	struct hosted_gather *gather;
+
+	list_for_each_entry(gather, &mm->context.gathers, node)
+		if (gather->number >= from)
+			return gather;
+	return NULL;
+}
+
+/* Tells the host of all that anybody changed until now and has not told of, a table at a time. */
+static void tell_gathered(struct mm_struct *mm)
+{
+	struct run run = { .mm = mm, .space = mm->context.space };
+	unsigned long from = 0, number = 0, address = 0, last, next, end;
+	struct hosted_gather *gather;
+
+	if (!run.space)
+		return;
+	/* An entry that was found gone without the lock of its table: pmdp_huge_get_and_clear_full(). */
+	smp_rmb();
+	spin_lock(&mm->context.lock);
+	last = mm->context.gathered;
+	while ((gather = gather_from(mm, from)) && gather->number <= last) {
+		/* The one before is through, or was told of by its own task while the lock was free. */
+		if (gather->number != number) {
+			number = gather->number;
+			from = number;
+			address = max(READ_ONCE(gather->start) & PAGE_MASK, hosted_user_start);
+		}
+		end = min(PAGE_ALIGN(READ_ONCE(gather->end)), TASK_SIZE);
+		if (address < end) {
+			p4d_t *p4d = p4d_offset(pgd_offset(mm, address), address);
+			pud_t *pud = p4d_none(*p4d) ? NULL : pud_offset(p4d, address);
+
+			next = pmd_addr_end(address, end);
+			if (pud && !pud_none(*pud))
+				run_table(&run, pmd_offset(pud, address), address, next, false);
+			else
+				run_absent(&run, address, (next - address) >> PAGE_SHIFT);
+			address = next;
+		} else {
+			from = number + 1;
+		}
+		/* Others tell of what they do in between. */
+		cond_resched_lock(&mm->context.lock);
+	}
+	run_end(&run);
+	spin_unlock(&mm->context.lock);
+	hosted_spent_told(HOSTED_SPENT_FLUSH_BESIDE, run.calls, run.told, run.passed);
+}
+
+void hosted_gather_flush_all(struct mm_struct *mm)
+{
+	if (emptied(mm))
+		return;
+	tell_gathered(mm);
+	hosted_gather_told(mm, 0, ULONG_MAX);
+	/* Also when nothing was left to say, as in take_away(). */
+	settle(mm);
+}
+
+/* As the kernel's own: the entries are as many pages in a row, changed alike. */
+void modify_prot_commit_ptes(struct vm_area_struct *vma, unsigned long address, pte_t *ptep,
+			     pte_t was, pte_t is, unsigned int count)
+{
+	pte_t first_was = was, first_is = is;
+	unsigned int at;
+
+	for (at = 0; at < count; at++) {
+		ptep_modify_prot_commit(vma, address + at * PAGE_SIZE, ptep + at, was, is);
+		was = pte_next_pfn(was);
+		is = pte_next_pfn(is);
+	}
+	/* What the caller asks next: whether it is to have the host told. */
+	if (pte_needs_flush(first_was, first_is))
+		hosted_gather_add(vma->vm_mm, address, address + count * PAGE_SIZE);
+}
+
+#ifdef CONFIG_TRANSPARENT_HUGEPAGE
+pmd_t pmdp_huge_get_and_clear_full(struct vm_area_struct *vma, unsigned long address, pmd_t *pmdp,
+				   int full)
+{
+	hosted_gather_add(vma->vm_mm, address & PMD_MASK, (address & PMD_MASK) + PMD_SIZE);
+	/* Before the entry is gone, for whoever finds it so without the lock: tell_gathered(). */
+	smp_wmb();
+	return pmdp_huge_get_and_clear(vma->vm_mm, address, pmdp);
+}
+#endif
 
 void flush_tlb_all(void)
 {

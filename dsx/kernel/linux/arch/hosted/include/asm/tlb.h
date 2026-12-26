@@ -6,10 +6,19 @@
  * How the kernel gathers what it changes in a program's tables, to tell of it at once. Where its code
  * runs in the program's compartment, it looks at what the changes come to: most of an mprotect() ends
  * there, as the host has nothing to do for it, or only has to have pages written no more (mm/space.c).
+ *
+ * The kernel asks for a flush of the whole address space when more than one task changed it at the same
+ * time: each may have found an entry that the other one took away and has not told of yet, and is to go on
+ * only once the process has nothing there. It does not know where the others are, so it takes all. Here
+ * each says where it is as it changes an entry, and that is what a flush of all goes through.
  */
 
 #include <asm/page.h>
 #include <asm/tlbflush.h>
+
+struct mmu_gather;
+#define tlb_flush tlb_flush
+static inline void tlb_flush(struct mmu_gather *tlb);
 
 #ifdef HOSTED_CHANGES_INSIDE
 
@@ -24,39 +33,49 @@ void hosted_entry_gone(void);
 bool hosted_space_not_written(struct mm_struct *mm, unsigned long start, unsigned long end);
 
 #define pte_needs_flush(was, is)			hosted_entry_changed(was, is)
-#define __tlb_remove_tlb_entry(tlb, ptep, address)	hosted_entry_gone()
 
-struct mmu_gather;
-#define tlb_flush tlb_flush
-static inline void tlb_flush(struct mmu_gather *tlb);
+#else
+
+static inline void hosted_entry_gone(void)
+{
+}
+
+static inline bool hosted_space_not_written(struct mm_struct *mm, unsigned long start,
+					    unsigned long end)
+{
+	return false;
+}
+
+#endif
+
+/* An entry was taken out of its table, whose lock is held. */
+#define __tlb_remove_tlb_entry(tlb, ptep, address)					\
+	do {										\
+		hosted_entry_gone();							\
+		hosted_gather_add((tlb)->mm, address, (address) + PAGE_SIZE);		\
+	} while (0)
+#define __tlb_remove_pmd_tlb_entry(tlb, pmdp, address)					\
+	hosted_gather_add((tlb)->mm, address, (address) + PMD_SIZE)
 
 #include <asm-generic/tlb.h>
 
-/* As the generic one, but for the pages that are only not to be written. */
 static inline void tlb_flush(struct mmu_gather *tlb)
 {
-	struct vm_area_struct vma = {
-		.vm_mm = tlb->mm,
-		.vm_flags = (tlb->vma_exec ? VM_EXEC : 0) | (tlb->vma_huge ? VM_HUGETLB : 0),
-	};
-
-	if (tlb->fullmm || tlb->need_flush_all) {
-		flush_tlb_mm(tlb->mm);
+	/* Nobody but an architecture's own code asks for need_flush_all, and this one does not. */
+	if (tlb->fullmm) {
+		hosted_gather_flush_all(tlb->mm);
 		return;
 	}
 	if (!tlb->end)
 		return;
+	/* The pages are only not to be written. */
 	if (tlb->cleared_ptes && !tlb->cleared_pmds && !tlb->cleared_puds && !tlb->cleared_p4ds &&
 	    !tlb->freed_tables && !tlb->unshared_tables &&
-	    hosted_space_not_written(tlb->mm, tlb->start, tlb->end))
+	    hosted_space_not_written(tlb->mm, tlb->start, tlb->end)) {
+		hosted_gather_told(tlb->mm, tlb->start, tlb->end);
 		return;
-	flush_tlb_range(&vma, tlb->start, tlb->end);
+	}
+	hosted_gather_flush(tlb->mm, tlb->start, tlb->end);
 }
-
-#else
-
-#include <asm-generic/tlb.h>
-
-#endif
 
 #endif

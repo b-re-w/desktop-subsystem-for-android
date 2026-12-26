@@ -20,7 +20,8 @@
  *   cost write <folder>   what a file of that folder takes to write and read 4 KiB at a time
  *
  * It also checks that limits on the time on a processor hold for a program that makes no calls, and
- * that whoever reads how long it ran finds what it ran until then.
+ * that whoever reads how long it ran finds what it ran until then. Threads that let go of the same memory
+ * at once each find nothing there when their own call is over.
  *
  * On x86-64 the first two lines tell where a call's time goes. `cpuid` leaves the compartment and is
  * answered in the program's own host process, so it costs the way out and back alone. A system
@@ -587,9 +588,14 @@ static void await_turn(half mine)
 		call(FUTEX, (long)&turn, FUTEX_WAIT_OWN, now, 0, 0, 0);
 }
 
+/* What the other threads do instead of taking turns, NULL when they do that. */
+static void (*others_do)(void);
+
 void other(void);
 void other(void)
 {
+	if (others_do)
+		others_do();
 	for (;;) {
 		half now;
 
@@ -2693,6 +2699,89 @@ static void time_reads_of_threads(void)
 	leave(far_too_long ? 2 : ANSWER);
 }
 
+/*
+ * x_fr33_threads_that_let_go_of_memory_at_once_find_none_of_it
+ *
+ * Threads let go of the same pages at the same time. Each finds only some of them still there to take, and
+ * the rest taken by others that may not be done. When the call of one is over it reads zeros all the same,
+ * whoever took the page and wherever that one is. So it is with madvise(), over the same pages and over
+ * parts that overlap, and with memory that each unmaps beside the others and maps again.
+ */
+#define LET_GO 64UL
+#define NOT_NEEDED 4		/* MADV_DONTNEED */
+static char *let_go;
+static word let_go_rounds;
+static half members, arrived, passed;
+
+/* Waits until every thread is here. */
+static void all_here(void)
+{
+	half mine = __atomic_load_n(&passed, __ATOMIC_SEQ_CST);
+	word at;
+
+	if (__atomic_add_fetch(&arrived, 1, __ATOMIC_SEQ_CST) == THREADS) {
+		__atomic_store_n(&arrived, 0, __ATOMIC_SEQ_CST);
+		__atomic_add_fetch(&passed, 1, __ATOMIC_SEQ_CST);
+		call(FUTEX, (long)&passed, FUTEX_WAKE_OWN, THREADS, 0, 0, 0);
+		return;
+	}
+	/* Most are here soon, and go on together then. */
+	for (at = 0; at < 100 && __atomic_load_n(&passed, __ATOMIC_SEQ_CST) == mine; at++)
+		steps(100);
+	while (__atomic_load_n(&passed, __ATOMIC_SEQ_CST) == mine)
+		call(FUTEX, (long)&passed, FUTEX_WAIT_OWN, mine, 0, 0, 0);
+}
+
+static void let_go_beside(void)
+{
+	word member = __atomic_fetch_add(&members, 1, __ATOMIC_SEQ_CST);
+	word part = LET_GO / THREADS, round, at;
+
+	for (round = 0; round < let_go_rounds; round++) {
+		word from = 0, count = LET_GO;
+
+		/* Each writes pages all over them, so that every processor has some. */
+		for (at = member; at < LET_GO; at += THREADS)
+			*(volatile word *)(let_go + at * PAGE) = round + 1;
+		all_here();
+		if (round % 3 == 1) {
+			from = member * part / 2;
+			count = LET_GO / 2;
+		} else if (round % 3 == 2) {
+			from = member * part;
+			count = part;
+		}
+		if (round % 3 == 2) {
+			char *at_its_place = let_go + from * PAGE;
+
+			must(call(MUNMAP, (long)at_its_place, (long)(count * PAGE), 0, 0, 0, 0),
+			     "munmap beside others");
+			must(call(MMAP, (long)at_its_place, (long)(count * PAGE), READ_WRITE,
+				  MAP_JUST_THERE, -1, 0), "mmap beside others");
+		} else {
+			must(call(MADVISE, (long)(let_go + from * PAGE), (long)(count * PAGE),
+				  NOT_NEEDED, 0, 0, 0), "madvise beside others");
+		}
+		for (at = from; at < from + count; at++)
+			if (*(volatile word *)(let_go + at * PAGE))
+				must(-1, "a thread found a page that it had let go of beside others");
+		all_here();
+	}
+	all_here();
+	leave(ANSWER);
+}
+
+static void lets_go_beside_others(void)
+{
+	word at;
+
+	let_go = map(LET_GO, READ_WRITE);
+	others_do = let_go_beside;
+	for (at = 1; at < THREADS; at++)
+		must(start_thread((word)(stack + at * sizeof(stack) / THREADS)), "a thread");
+	let_go_beside();
+}
+
 /* An app's process has some thousands of pages of its own in a thousand maps or more. */
 static void grow(void)
 {
@@ -2845,6 +2934,8 @@ void begin(word *start)
 	alone = call(GETPPID, 0, 0, 0, 0, 0, 0) == 1;
 	check_limits(alone);
 	check_reads();
+	let_go_rounds = 3000 / part;
+	ends_with(child_that(lets_go_beside_others), ANSWER << 8, "threads that let go of the same memory");
 	read_rounds = 500 / part;
 	ends_with(child_that(time_reads_of_threads), ANSWER << 8, "the reads of a time");
 	time_processes(arguments[0], environment, part == 1 ? 20 : 4, "a process made, until its maker goes on",

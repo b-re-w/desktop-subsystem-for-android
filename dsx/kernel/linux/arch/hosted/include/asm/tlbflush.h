@@ -75,6 +75,19 @@ bool hosted_space_empty(struct mm_struct *mm, unsigned long start, unsigned long
 #define HOSTED_CHANGES_INSIDE
 #endif
 
+/*
+ * The task changed the tables of `mm` from `start` to `end` so that the process has less there, and the
+ * host is to hear of it with what else the task changes (struct mmu_gather). Called with the lock of the
+ * table, before it is free again: whoever finds the change can find then that the host does not know yet.
+ */
+void hosted_gather_add(struct mm_struct *mm, unsigned long start, unsigned long end);
+/* The host was told of all the task changed from `start` to `end`. */
+void hosted_gather_told(struct mm_struct *mm, unsigned long start, unsigned long end);
+/* Tells it, and waits until the process has none of what was taken from it there. */
+void hosted_gather_flush(struct mm_struct *mm, unsigned long start, unsigned long end);
+/* The same for what the task changed and for what others did who have not told the host yet. */
+void hosted_gather_flush_all(struct mm_struct *mm);
+
 void flush_tlb_all(void);
 void flush_tlb_mm(struct mm_struct *mm);
 void flush_tlb_page(struct vm_area_struct *vma, unsigned long address);
