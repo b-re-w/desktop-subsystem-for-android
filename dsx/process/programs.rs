@@ -105,7 +105,9 @@ pub fn guest() -> i32 {
         // Not `std::io::stdin`: it keeps 8 KiB for as long as the process runs, and all that ever
         // comes is one line.
         let input = crate::input::standard();
-        crate::guest::main(std::io::BufReader::with_capacity(512, &*input))
+        crate::ended::now(crate::guest::main(std::io::BufReader::with_capacity(
+            512, &*input,
+        )))
     }
     #[cfg(not(any(
         all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),

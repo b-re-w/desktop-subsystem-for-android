@@ -79,6 +79,9 @@ impl Entrance {
     /// Where the 32-bit word of `struct hosted_door` is that is not 0 while the thread waits for the
     /// lock of its queue of changes, or has it (`HOSTED_DOOR_TURN`).
     pub const TURN: u64 = 200;
+
+    /// Where the one is that says whether the thread is in its program's code or in the kernel's.
+    pub const STATE: u64 = 0;
 }
 
 /// What the kernel's host does for the address spaces of the guest's processes. The kernel
@@ -501,6 +504,15 @@ pub trait Spaces: Sync {
     /// What the host calls each time a guest process is gone, and its memory with it. The last one
     /// given holds. Never called on a host that refuses no memory.
     fn on_ended(&self, _ended: Box<dyn Fn() + Send + Sync>) {}
+
+    /// What the host calls each time a process is gone whose space the kernel has not closed: something
+    /// of the host's ended it, and the kernel is to end the program ([`Spaces::gone`]). Called once,
+    /// before any thread runs.
+    fn on_gone(&self, gone: Box<dyn Fn() + Send + Sync>);
+
+    /// The spaces of those since the kernel last called, as many as fit in `spaces`. How many; those left
+    /// over come with the next call.
+    fn gone(&self, spaces: &mut [u64]) -> usize;
 
     /// The process of `space`, which has none on the host yet, goes by `name`, that whoever made it
     /// gave. `false` while the host asks which program it runs such a process from: what
@@ -1028,6 +1040,13 @@ pub const WHOLE: (u64, u64) = (0, 1 << 48);
 impl Spaces for NoSpaces {
     fn begin(&self, _memory: &Arc<Pool>) {}
 
+    /// No process of a host's runs, and none ends.
+    fn on_gone(&self, _gone: Box<dyn Fn() + Send + Sync>) {}
+
+    fn gone(&self, _spaces: &mut [u64]) -> usize {
+        0
+    }
+
     fn free_owners(&self, _at: u64, _len: u64) {}
 
     fn addresses(&self) -> (u64, u64) {
@@ -1161,6 +1180,13 @@ impl Spaces for Recorded {
         if self.keeps_owners {
             let _ = (self.owners).set((memory.clone(), Owners::beside(memory)));
         }
+    }
+
+    /// No process of a host's runs, and none ends.
+    fn on_gone(&self, _gone: Box<dyn Fn() + Send + Sync>) {}
+
+    fn gone(&self, _spaces: &mut [u64]) -> usize {
+        0
     }
 
     fn owners(&self) -> Option<&Owners> {

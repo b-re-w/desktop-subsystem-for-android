@@ -124,6 +124,8 @@ pub mod devices;
 pub mod echoes;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod ended;
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+pub mod ending;
 pub mod exit_code;
 #[cfg(all(target_os = "linux", feature = "compartment-on-linux"))]
 #[path = "first_to_go.linux.rs"]
