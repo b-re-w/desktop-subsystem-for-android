@@ -279,6 +279,10 @@ struct State {
     /// given as the thread told of the one it is in ([`State::foretell`]).
     mended: bool,
     orders: Option<u32>,
+    /// Whether this thread took the pages away itself that its last munmap() was for, and whether it is in
+    /// one now.
+    empties: bool,
+    unmaps: bool,
 }
 
 impl State {
@@ -294,10 +298,24 @@ impl State {
         self.orders = Some(self.channel.orders());
     }
 
-    /// Once the kernel mended the fault.
+    /// The kernel is told of munmap() next. Whoever changes the process's memory sleeps on when this
+    /// thread did what was to do the last time.
+    fn unmaps(&mut self) {
+        if self.empties {
+            self.channel.kernel_changes();
+        }
+        self.unmaps = true;
+    }
+
+    /// Once the kernel mended the fault, or did what the call asked for.
     fn learn(&mut self) {
         if let Some(before) = self.orders.take() {
             self.mended = self.channel.orders() == before;
+        }
+        // Before the thread's own code can find what the kernel took away.
+        let emptied = self.channel.empty();
+        if std::mem::take(&mut self.unmaps) {
+            self.empties = emptied;
         }
     }
 }
@@ -333,6 +351,8 @@ pub unsafe fn enter(channel: Channel, stack_at: u64) -> After {
             after: After::Run,
             mended: true,
             orders: None,
+            empties: false,
+            unmaps: false,
         });
     }
     let alternate = libc::stack_t {
@@ -885,6 +905,10 @@ extern "C" fn on_sigsys(_signal: i32, info: *mut libc::siginfo_t, context: *mut 
             {
                 trapped.state.channel.kernel_changes();
             }
+            if matches!(&request, Request::Syscall(call) if call.number == libc::SYS_munmap as u64)
+            {
+                trapped.state.unmaps();
+            }
             if matches!(&request, Request::Syscall(call) if closes(call, &process.descriptors())) {
                 trapped.state.channel.descriptor_goes();
             }
@@ -1166,6 +1190,8 @@ mod tests {
             after: After::Run,
             mended: true,
             orders: None,
+            empties: false,
+            unmaps: false,
         };
         let mut fault = |signal, orders: u32| {
             let touch = Request::Memory {

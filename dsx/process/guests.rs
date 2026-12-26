@@ -413,6 +413,13 @@ pub trait Process: Send + Sync + 'static {
         self.apply()
     }
 
+    /// As [`Process::apply_where`], for the thread on `_thread`, which waits for the kernel and is answered
+    /// next. Its side may be left to do a part that no other thread can tell from one that is done, before
+    /// its code runs on.
+    fn apply_for(&self, _thread: &Arc<Channel>, still: &dyn Fn() -> bool) -> Option<bool> {
+        self.apply_where(still)
+    }
+
     /// Has the process go on with another program, whose queue of changes is in `queue_pages` pages
     /// of the pool from `queue_at`, in place of its thread's [`Reply::Renew`]. Whether it does, `None`
     /// on a host where the thread does it.
@@ -1296,7 +1303,7 @@ impl<P: Process> Thread<P> {
     /// As [`Thread::apply`], with whether no other thread of the process runs
     /// ([`Process::apply_where`]).
     fn apply_where(&self, still: &dyn Fn() -> bool) -> bool {
-        if let Some(applied) = self.guest.apply_where(still) {
+        if let Some(applied) = self.guest.apply_for(&self.channel, still) {
             return applied;
         }
         self.ask(Reply::Apply, |it| (*it == Request::Applied).then_some(()))

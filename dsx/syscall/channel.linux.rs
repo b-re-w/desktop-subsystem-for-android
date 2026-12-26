@@ -29,13 +29,27 @@ const CHANNELS_MOST: u64 = 1 << 16;
 
 /// The page's end holds what the thread's side says last ([`super::Channel::last_words`]): how long
 /// it is, and the text.
-const LAST: usize = LEN - 248;
-const LAST_MOST: usize = 248 - 8;
-const _: () = assert!(std::mem::size_of::<Slot>() <= LEFT);
+const LAST: usize = LEN - 216;
+const LAST_MOST: usize = 216 - 8;
+const _: () = assert!(std::mem::size_of::<Slot>() <= EMPTIES);
 
 /// The word before it is 1 once the thread that has the channel uses its pages no more
 /// ([`super::Channel::left`]).
 const LEFT: usize = LAST - 8;
+
+/// Before that one: how far the thread is with pages that it is to take away ([`super::Channel::empties`]),
+/// where they begin, and how many bytes they have, each in a word of 8 bytes.
+const EMPTIES: usize = LEFT - 24;
+/// None are to go, or they went.
+const NOTHING: u32 = 0;
+/// They go before the thread's code runs on.
+const TOLD: u32 = 1;
+/// The thread takes them away now.
+const GOING: u32 = 2;
+/// As before, and the kernel's side sleeps until they went.
+const WAITED: u32 = 3;
+/// How long the kernel's side sleeps for that: the thread makes one call in between.
+const GOES_IN: Duration = Duration::from_secs(1);
 
 /// The descriptor a channel has no use for in its handles: one file is all it needs.
 const NONE: usize = usize::MAX;
@@ -328,6 +342,37 @@ impl Shared {
         unsafe { &*self.view.cast::<u8>().add(at).cast::<AtomicU32>() }
     }
 
+    /// As [`Shared::word_at`], of 8 bytes.
+    fn long_at(&self, at: usize) -> &AtomicU64 {
+        // SAFETY: within the page, behind the slot, aligned; any bytes are an atomic word.
+        unsafe { &*self.view.cast::<u8>().add(at).cast::<AtomicU64>() }
+    }
+
+    /// Sleeps while `word`, one of this page, has `value`, for `most` at the longest.
+    fn sleeps_on(&self, word: &AtomicU32, value: u32, most: Duration) {
+        let until = std::time::Instant::now() + most;
+        while word.load(Ordering::SeqCst) == value {
+            let left = until.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
+                return;
+            }
+            let time = libc::timespec {
+                tv_sec: left.as_secs() as libc::time_t,
+                tv_nsec: left.subsec_nanos() as libc::c_long,
+            };
+            // SAFETY: the word is mapped for as long as `self` lives, and the time outlives the call.
+            unsafe {
+                libc::syscall(
+                    libc::SYS_futex,
+                    word.as_ptr(),
+                    libc::FUTEX_WAIT,
+                    value,
+                    std::ptr::from_ref(&time),
+                )
+            };
+        }
+    }
+
     pub(crate) fn ring(&self) {
         let bell = self.bell.load(Ordering::Relaxed);
         if bell < 0 {
@@ -536,6 +581,73 @@ impl super::Channel {
         self.shared.word_at(LEFT).load(Ordering::SeqCst) != 0
     }
 
+    /// Has the thread take away the private pages at the `len` bytes from `at` before its code runs on,
+    /// with its next answer or before. `false` when it is to do so with others still.
+    ///
+    /// The guest's code can write these words, and can make that call itself: with either it takes away
+    /// memory of its own process, which it may write as well.
+    pub fn empties(&self, at: u64, len: u64) -> bool {
+        let far = self.shared.word_at(EMPTIES);
+        if far.load(Ordering::Acquire) != NOTHING {
+            return false;
+        }
+        self.shared
+            .long_at(EMPTIES + 8)
+            .store(at, Ordering::Relaxed);
+        self.shared
+            .long_at(EMPTIES + 16)
+            .store(len, Ordering::Relaxed);
+        far.store(TOLD, Ordering::Release);
+        true
+    }
+
+    /// Whether the thread has not taken away what it was told of last ([`Channel::empties`]). It leaves
+    /// that alone then. One that is at it is waited for; an error is that it does not come to an end.
+    ///
+    /// [`Channel::empties`]: super::Channel::empties
+    pub fn takes_back(&self) -> Result<bool> {
+        let far = self.shared.word_at(EMPTIES);
+        let change = |from, to| {
+            (far.compare_exchange(from, to, Ordering::SeqCst, Ordering::SeqCst))
+                .unwrap_or_else(|is| is)
+        };
+        if change(TOLD, NOTHING) == TOLD {
+            return Ok(true);
+        }
+        if change(GOING, WAITED) == GOING {
+            self.shared.sleeps_on(far, WAITED, GOES_IN);
+        }
+        match far.load(Ordering::SeqCst) {
+            NOTHING => Ok(false),
+            _ => Err(Error::other(
+                "its thread does not come to the end of taking its pages away",
+            )),
+        }
+    }
+
+    /// Takes away what the kernel's side told the thread of ([`Channel::empties`]), if it did. Whether
+    /// there was something.
+    ///
+    /// [`Channel::empties`]: super::Channel::empties
+    pub(crate) fn empty(&self) -> bool {
+        let far = self.shared.word_at(EMPTIES);
+        let (relaxed, both) = (Ordering::Relaxed, Ordering::SeqCst);
+        if far.load(relaxed) != TOLD || far.compare_exchange(TOLD, GOING, both, relaxed).is_err() {
+            return false;
+        }
+        let word = |at| self.shared.long_at(EMPTIES + at).load(Ordering::Relaxed);
+        let how = libc::MADV_DONTNEED as u64;
+        // SAFETY: private pages of the guest's own, which nothing of the host's code uses. Whatever else the
+        // guest's code wrote there, it could make the same call.
+        unsafe { own(libc::SYS_madvise, [word(8), word(16), how, 0, 0, 0]) };
+        if far.swap(NOTHING, Ordering::SeqCst) == WAITED {
+            let word = far.as_ptr() as u64;
+            // SAFETY: the word is mapped while `self` is used; the call only wakes.
+            unsafe { own(libc::SYS_futex, [word, libc::FUTEX_WAKE as u64, 1, 0, 0, 0]) };
+        }
+        true
+    }
+
     /// The word of [`Channel::left`] and the bell, for [`crate::own_call::leave`].
     ///
     /// [`Channel::left`]: super::Channel::left
@@ -580,5 +692,45 @@ impl super::Channel {
             })
             .collect();
         (!bytes.is_empty()).then(|| bytes.escape_ascii().to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::Channel;
+
+    /// Pages that a thread was told to take away are gone once its code runs on, and stay when the
+    /// kernel's side had something else come there first.
+    #[test]
+    fn nfr1_a_thread_takes_away_what_it_was_told_of_before_it_runs_on() {
+        const LEN: usize = 8192;
+        let channel = Channel::create(Channel::SPIN).unwrap();
+        // SAFETY: a new private mapping, which only this test uses.
+        let at = unsafe {
+            let (both, own) = (
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
+            );
+            libc::mmap(std::ptr::null_mut(), LEN, both, own, -1, 0)
+        };
+        assert_ne!(at, libc::MAP_FAILED);
+        let last = at as u64 + LEN as u64 - 1;
+        // SAFETY: the mapping's last byte.
+        let byte = unsafe { &*(last as *const std::sync::atomic::AtomicU8) };
+        let relaxed = std::sync::atomic::Ordering::Relaxed;
+        assert!(!channel.empty(), "it was told of nothing");
+        byte.store(7, relaxed);
+        assert!(channel.empties(at as u64, LEN as u64));
+        assert!(!channel.empties(at as u64, 4096), "the first are not gone");
+        assert!(channel.empty() && !channel.empty());
+        assert_eq!(byte.load(relaxed), 0);
+        assert!(!channel.takes_back().unwrap(), "they went");
+        byte.store(8, relaxed);
+        assert!(channel.empties(at as u64, LEN as u64));
+        assert!(channel.takes_back().unwrap());
+        assert!(!channel.empty());
+        assert_eq!(byte.load(relaxed), 8);
+        // SAFETY: the mapping is this test's.
+        unsafe { libc::munmap(at, LEN) };
     }
 }

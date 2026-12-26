@@ -5,7 +5,9 @@
 mod local;
 
 use dsx_memory::outside::offer;
-use dsx_memory::{Access, AddressSpace, Calls, Change, Looked, Pool, PoolFile, Room, Shows, PAGE};
+use dsx_memory::{
+    Access, AddressSpace, Calls, Change, Empties, Looked, Pool, PoolFile, Room, Shows, PAGE,
+};
 use std::io::{Error, Result};
 use std::os::fd::RawFd;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -455,6 +457,100 @@ fn nfr1_the_first_write_to_a_shared_page_asks_nothing_of_the_process() {
     ];
     assert_eq!(g.asks(&again), 0);
     assert_eq!(g.read(g.page(60)), Some([0; 8]));
+}
+
+/// The one thread of a process, which takes pages away before its code runs on.
+#[derive(Default)]
+struct Lone(std::sync::Mutex<Option<(u64, u64)>>);
+
+impl Lone {
+    /// Its code runs on.
+    fn runs(&self) -> bool {
+        let Some((at, len)) = self.0.lock().unwrap().take() else {
+            return false;
+        };
+        // SAFETY: the pages are the test's guest's.
+        let done = unsafe { libc::madvise(at as *mut _, len as usize, libc::MADV_DONTNEED) };
+        assert_eq!(done, 0);
+        true
+    }
+}
+
+impl Empties for Lone {
+    fn empties(&self, at: u64, len: u64) -> bool {
+        let mut goes = self.0.lock().unwrap();
+        let free = goes.is_none();
+        if free {
+            *goes = Some((at, len));
+        }
+        free
+    }
+
+    fn takes_back(&self) -> Result<bool> {
+        Ok(self.0.lock().unwrap().take().is_some())
+    }
+}
+
+/// What a program lets go of its one thread takes away on its way back to the program, and no other is
+/// asked. Something that comes to the same place before that finds it empty.
+#[test]
+fn nfr1_what_goes_from_a_lone_thread_asks_nothing_of_another() {
+    if host_lets() != Some(true) {
+        return;
+    }
+    let mut g = guest(true);
+    let thread = Arc::new(Lone::default());
+    let (at, pages) = (g.page(3), 3);
+    let goes = [
+        Change::Unmap { guest: at, pages },
+        Change::Drop {
+            pages,
+            at: 0,
+            own: 0,
+        },
+    ];
+    let by = |g: &mut Guest, changes: &[Change]| {
+        g.space.calls().goes_by(Some(thread.clone()));
+        let asked = g.asks_still(changes);
+        g.space.calls().goes_by(None);
+        asked
+    };
+    g.asks(&[own(at, pages, 0, BOTH)]);
+    for round in 1..=3u8 {
+        assert!(g.write(g.page(5), [round; 8]));
+        assert_eq!(by(&mut g, &goes), 0);
+        assert!(thread.runs());
+        assert_eq!([3, 4, 5].map(|page| g.read(g.page(page))), [None; 3]);
+        assert_eq!(by(&mut g, &[own(at, pages, 0, BOTH)]), 0);
+        assert_eq!(g.read(g.page(5)), Some([0; 8]));
+    }
+    // Another change of the same pass, or the next one, brings something there.
+    assert!(g.write(at, [7; 8]));
+    let again = own(at, 1, 9 * PAGE, BOTH);
+    by(&mut g, &[goes[0], goes[1], again]);
+    assert_eq!(g.read(at), Some([0; 8]));
+    assert!(g.write(at, [8; 8]));
+    thread.runs();
+    assert_eq!(g.read(at), Some([8; 8]));
+    let drop = Change::Drop {
+        pages: 1,
+        at: 9 * PAGE,
+        own: 9 * PAGE,
+    };
+    assert_eq!(by(&mut g, &[drop]), 0);
+    assert_ne!(g.asks(&[own(at, 1, 10 * PAGE, BOTH)]), 0);
+    assert_eq!(g.read(at), Some([0; 8]));
+    assert!(!thread.runs());
+    // Nothing of it is left either when the program makes place for the next one.
+    let drop = Change::Drop {
+        pages: 1,
+        at: 10 * PAGE,
+        own: 10 * PAGE,
+    };
+    assert_eq!(by(&mut g, &[drop]), 0);
+    g.space.clear().unwrap();
+    assert!(!thread.runs());
+    assert_eq!(g.read(at), None);
 }
 
 /// Pages that came to their place with the process's help lose the right to be written without it, as when

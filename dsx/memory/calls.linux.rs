@@ -9,6 +9,7 @@
 use crate::{Access, PAGE};
 use std::io::{Error, ErrorKind, Result};
 use std::os::fd::{FromRawFd, OwnedFd, RawFd};
+use std::sync::Arc;
 
 /// No access: any touch of the pages fails.
 pub const NO_ACCESS: Access = Access {
@@ -43,6 +44,18 @@ impl Shows {
                 Shows::Pool(_) | Shows::File { .. } => libc::MAP_SHARED,
             }
     }
+}
+
+/// A thread of the guest's that takes private pages of its process away before its own code runs on: to ask
+/// another thread of the process takes a turn on a processor each way.
+pub trait Empties: Send + Sync {
+    /// Has it take away the pages at the `len` bytes from `at`. `false` when it is still to do so with
+    /// others.
+    fn empties(&self, at: u64, len: u64) -> bool;
+
+    /// Something else comes where the pages were. Whether they are there still, and the thread leaves
+    /// them alone from now on. An error is that it says neither.
+    fn takes_back(&self) -> Result<bool>;
 }
 
 /// The calls an address space needs made in its guest process. Every address and length is in
@@ -120,6 +133,10 @@ pub trait Calls: Send {
     fn take_in(&mut self, _at: u64, _len: u64) -> Result<()> {
         Ok(())
     }
+
+    /// Until this is said again, pages that go may be taken away by `thread`, which is the only one the
+    /// guest has in the process and runs none of its code before it did so.
+    fn goes_by(&mut self, _thread: Option<Arc<dyn Empties>>) {}
 
     /// Has the `len` bytes from `at` read as zeros and be no page of the process's own, with nothing
     /// asked of the process. `false` when that is not possible here: nothing changed then. None of the

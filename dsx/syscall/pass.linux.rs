@@ -693,6 +693,17 @@ impl<'a> Body<'a> {
             // kernel's to hear of, and it has the thread make each one: what there is no such command
             // for, the host's kernel says.
             "membarrier" => None,
+            // Pages go from the process's own memory, which its code may write as well. The handler has
+            // that done for the guest's kernel, when it takes them from the program.
+            "madvise" => {
+                let mut when = entry.when.clone();
+                when.push(vec![Test::In {
+                    argument: 2,
+                    mask: u32::MAX,
+                    values: vec![libc::MADV_DONTNEED as u32],
+                }]);
+                Some(when)
+            }
             // What this thread ran, beside the clocks that the guest's code may ask too.
             "clock_gettime" => {
                 let mut when = entry.when.clone();
@@ -1491,8 +1502,10 @@ mod tests {
                 for last in [0, MARKED] {
                     let arguments = [HOST.start, 4096, advice, 0, 0, last];
                     let answer = run_with(&program, processor, madvise, &arguments);
-                    // Where the pages will be read, and when they are backed by large ones.
-                    let harmless = [0, 1, 2, 3, 20, 21].contains(&advice);
+                    // Where the pages will be read, and when they are backed by large ones. What is in
+                    // them goes for the handler alone, and the mapping stays then too.
+                    let harmless = [0, 1, 2, 3, 20, 21].contains(&advice)
+                        || (advice, last) == (libc::MADV_DONTNEED as u64, MARKED);
                     assert_eq!(!trapped(answer), harmless, "madvise {advice}");
                 }
             }

@@ -29,7 +29,7 @@ use dsx_kernel::apart::Done;
 use dsx_kernel::links::{hear, Fetch, Fetched, Hearing, PipeEnd};
 use dsx_kernel::waits::{noted, Noted, Wait};
 use dsx_memory::calls::empty_file;
-use dsx_memory::{Access, AddressSpace, Changes, Peer, Pool, Room};
+use dsx_memory::{Access, AddressSpace, Changes, Empties, Peer, Pool, Room};
 use dsx_syscall::channel::{Channels, Frame, Socket};
 use dsx_syscall::pass::{may_be_given, opened_within, Descriptors, Filters, DESCRIPTORS_LEN};
 use dsx_syscall::trap::{self, Waiting};
@@ -1109,6 +1109,19 @@ impl Drop for Guest {
     }
 }
 
+/// The one thread that a guest process has, by its channel.
+struct Lone(Arc<Channel>);
+
+impl Empties for Lone {
+    fn empties(&self, at: u64, len: u64) -> bool {
+        self.0.empties(at, len)
+    }
+
+    fn takes_back(&self) -> Result<bool> {
+        self.0.takes_back()
+    }
+}
+
 /// The guest process as the host's bookkeeping of the guest's processes reaches it.
 impl crate::guests::Process for Guest {
     fn channel(&self) -> Arc<Channel> {
@@ -1156,6 +1169,20 @@ impl crate::guests::Process for Guest {
 
     fn apply_where(&self, still: &dyn Fn() -> bool) -> Option<bool> {
         Some(self.apply(&mut self.memory.hold(Wait::Changes), still))
+    }
+
+    fn apply_for(&self, thread: &Arc<Channel>, still: &dyn Fn() -> bool) -> Option<bool> {
+        // With another thread, that one could have something else mapped where the pages were before this
+        // one took them away. Only this one could have another made, and it waits.
+        let alone = locked(&self.started).ids.keys().eq([&key(thread)]);
+        let mut held = self.memory.hold(Wait::Changes);
+        if alone {
+            let goes: Arc<dyn Empties> = Arc::new(Lone(thread.clone()));
+            held.space.calls().goes_by(Some(goes));
+        }
+        let applied = self.apply(&mut held, still);
+        held.space.calls().goes_by(None);
+        Some(applied)
     }
 
     fn renew(&self, queue_at: u64, queue_pages: u64) -> Option<bool> {

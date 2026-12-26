@@ -17,13 +17,14 @@
 //!
 //! The parts take addresses and no memory. What is written down of them is by run, not by page.
 
-use crate::calls::{Calls, Shows, NO_ACCESS};
+use crate::calls::{Calls, Empties, Shows, NO_ACCESS};
 use crate::outside::Outside;
 use crate::space::{joined, Along, Ranges};
 use crate::{Access, PAGE};
 use std::io::{Error, ErrorKind, Result};
 use std::ops::Range;
 use std::os::fd::RawFd;
+use std::sync::Arc;
 
 /// Gives what the process offered, once and after it made a call that it was asked for. `None` when it
 /// had nothing to offer.
@@ -84,6 +85,12 @@ pub struct Looked {
     more: bool,
     pages: Ranges<How>,
     due: Vec<(u64, u64, Due)>,
+    /// Who may take pages away before its code runs on ([`Calls::goes_by`]).
+    thread: Option<Arc<dyn Empties>>,
+    /// The pages that go so once the changes of this pass were made.
+    going: Option<(u64, u64)>,
+    /// Those a thread was told of last, which may be there until its code runs.
+    told: Option<(u64, u64, Arc<dyn Empties>)>,
 }
 
 /// Whether two runs of bytes have one in common.
@@ -135,6 +142,9 @@ impl Looked {
             more: true,
             pages: Ranges::default(),
             due: Vec::new(),
+            thread: None,
+            going: None,
+            told: None,
         }
     }
 
@@ -171,6 +181,7 @@ impl Looked {
 
     /// Nothing is due any more for the pages from `at`, which something else is done to next.
     fn settle_for(&mut self, at: u64, len: u64) -> Result<()> {
+        self.empty_for(at, len)?;
         let has = |&(due, due_len, what): &(u64, u64, Due)| {
             // What a copy is of stays as it is until the copy is made.
             let from = matches!(what, Due::As { from, .. } if meet(at, len, from, PAGE));
@@ -180,6 +191,50 @@ impl Looked {
             true => self.settle(),
             false => Ok(()),
         }
+    }
+
+    /// No thread takes pages away from the pages from `at` any more: those that are there still go now.
+    fn empty_for(&mut self, at: u64, len: u64) -> Result<()> {
+        if let Some((from, bytes)) = self.going.take_if(|it| meet(at, len, it.0, it.1)) {
+            self.inner.empty(from, bytes)?;
+        }
+        if let Some((from, bytes, thread)) = self.told.take_if(|it| meet(at, len, it.0, it.1)) {
+            if thread.takes_back()? {
+                self.inner.empty(from, bytes)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The pages from `at`, which are `how`, go and nothing comes there with this change.
+    fn go(&mut self, at: u64, len: u64, how: How) -> Result<()> {
+        let there = matches!(how, How::Open | How::Closed | How::Zeros);
+        if self.thread.is_none() || !there {
+            return self.vacate(at, len, how);
+        }
+        match &mut self.going {
+            None => self.going = Some((at, len)),
+            Some((from, bytes)) if *from + *bytes == at => *bytes += len,
+            // It is told of one run alone.
+            Some(_) => return self.vacate(at, len, how),
+        }
+        self.mark(at, len, How::Missing);
+        Ok(())
+    }
+
+    /// Tells the thread of the pages that it is to take away.
+    fn tell(&mut self) -> Result<()> {
+        let Some((at, len)) = self.going.take() else {
+            return Ok(());
+        };
+        if let Some(thread) = self.thread.clone() {
+            if thread.empties(at, len) {
+                self.told = Some((at, len, thread));
+                return Ok(());
+            }
+        }
+        self.inner.empty(at, len)?;
+        self.inner.finish()
     }
 
     fn due(&mut self, at: u64, len: u64, what: Due) {
@@ -296,7 +351,7 @@ impl Looked {
         while let Some((start, part, how)) = self.part(at, len, next) {
             next = start + part;
             match how {
-                Some(how) => self.vacate(start, part, how)?,
+                Some(how) => self.go(start, part, how)?,
                 None => self.inner.map(start, part, NO_ACCESS, Shows::Nothing)?,
             }
         }
@@ -480,7 +535,8 @@ impl Calls for Looked {
     }
 
     fn finish(&mut self) -> Result<()> {
-        self.settle()
+        self.settle()?;
+        self.tell()
     }
 
     fn unlooked(&mut self, at: u64) -> Result<Option<(u64, u64)>> {
@@ -556,6 +612,10 @@ impl Calls for Looked {
             Err(error) => return Err(error),
         }
         Ok(())
+    }
+
+    fn goes_by(&mut self, thread: Option<Arc<dyn Empties>>) {
+        self.thread = thread;
     }
 
     fn show_zeros(&mut self, at: u64, len: u64) -> Result<bool> {
@@ -642,6 +702,7 @@ impl Calls for Looked {
     }
 
     fn leave_all(&mut self) -> Result<()> {
+        self.empty_for(0, u64::MAX)?;
         self.settle()?;
         let looked = std::mem::take(&mut self.pages);
         for (at, len) in joined(looked.all().map(|(at, pages, _)| (at, pages * PAGE))) {
