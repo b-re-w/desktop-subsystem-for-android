@@ -383,6 +383,80 @@ fn nfr4_a_copy_of_a_page_asks_nothing_of_the_process() {
     }
 }
 
+/// The first write to a page that another process shares finds a copy in its place, and the page itself is
+/// kept for the other one. The process is asked for the places those are kept at, once for many.
+#[test]
+fn nfr1_the_first_write_to_a_shared_page_asks_nothing_of_the_process() {
+    if host_lets() != Some(true) {
+        return;
+    }
+    let mut g = guest(true);
+    let pages: Vec<u64> = (0..6).map(|index| g.page(3 + index)).collect();
+    for (index, &at) in (0u8..).zip(&pages) {
+        g.space
+            .apply([own(at, 1, u64::from(index) * PAGE, BOTH)])
+            .unwrap();
+        assert!(g.write(at, [index + 1; 8]));
+    }
+    let shares = Change::ReadOnly {
+        guest: g.page(0),
+        pages: GUEST / PAGE,
+    };
+    assert_eq!(g.asks(&[shares]), 0);
+    let writes = |index: u64, access| {
+        let at = (20 + index) * PAGE;
+        [
+            Change::Copy {
+                at,
+                from: index * PAGE,
+            },
+            Change::Unmap {
+                guest: pages[index as usize],
+                pages: 1,
+            },
+            own(pages[index as usize], 1, at, access),
+        ]
+    };
+    assert_ne!(g.asks(&writes(0, BOTH)), 0, "the places are not there yet");
+    for index in 1..5 {
+        assert_eq!(g.asks(&writes(index, BOTH)), 0, "page {index}");
+    }
+    assert_eq!(g.asks(&writes(5, Access::READ)), 0);
+    assert!(!g.write(pages[5], [9; 8]));
+    for index in 0..5u8 {
+        let at = pages[usize::from(index)];
+        assert_eq!(g.read(at), Some([index + 1; 8]));
+        assert!(g.write(at, [50 + index; 8]));
+    }
+    // What was shared is as it was, wherever it goes next and whatever may be done with it there.
+    for (index, access) in [(0u8, BOTH), (1, Access::READ)] {
+        let to = g.page(40 + u64::from(index));
+        g.space
+            .apply([own(to, 1, u64::from(index) * PAGE, access)])
+            .unwrap();
+        assert_eq!(g.read(to), Some([index + 1; 8]));
+        assert_eq!(g.write(to, [index + 1; 8]), access.write);
+        assert_eq!(g.read(pages[usize::from(index)]), Some([50 + index; 8]));
+    }
+    // One that went leaves its place for another.
+    let drop = Change::Drop {
+        pages: 1,
+        at: 2 * PAGE,
+        own: 2 * PAGE,
+    };
+    assert_eq!(g.asks(&[drop]), 1);
+    let again = [
+        own(g.page(60), 1, 2 * PAGE, Access::READ),
+        Change::Copy {
+            at: 30 * PAGE,
+            from: 2 * PAGE,
+        },
+        own(g.page(60), 1, 30 * PAGE, BOTH),
+    ];
+    assert_eq!(g.asks(&again), 0);
+    assert_eq!(g.read(g.page(60)), Some([0; 8]));
+}
+
 /// A process that was just started may not run yet, and its first thread's pages wait for none of it.
 #[test]
 fn nfr1_way_is_made_with_nothing_asked_of_a_process_that_has_nothing_there() {
@@ -558,16 +632,27 @@ fn fr49_a_guest_finds_the_same_however_its_memory_is_changed() {
         let mut known = vec![Known::default(); (POOL / PAGE) as usize];
         for step in 0..600u64 {
             let page = random.below(ZEROS / PAGE);
-            let to = random.below(pages);
+            let mut to = random.below(pages);
             let access = accesses[random.below(accesses.len() as u64) as usize];
-            let what = random.below(12);
+            let what = random.below(14).min(12);
             // Several pages side by side, each as the first.
             let count = match random.below(4) {
                 0 => 1 + random.below(6),
                 _ => 1,
             };
             let count = count.min(ZEROS / PAGE - page).min(pages - to);
-            let count = if what == 11 { 1 } else { count };
+            let count = if what >= 11 { 1 } else { count };
+            // The page that a copy is, which is nobody's yet. It mostly goes where the first one is.
+            let fresh = random.below(ZEROS / PAGE);
+            if what == 12 {
+                if known[fresh as usize].own || !known[fresh as usize].at.is_empty() {
+                    continue;
+                }
+                match known[page as usize].at.first() {
+                    Some(&at) if random.below(4) != 0 => to = at,
+                    _ => {}
+                }
+            }
             let run = page as usize..(page + count) as usize;
             let mut unmaps = Vec::new();
             let is_own = known[page as usize].own;
@@ -623,6 +708,7 @@ fn fr49_a_guest_finds_the_same_however_its_memory_is_changed() {
                     at: ZEROS,
                     access: Access::READ,
                 }),
+                12 if is_own => Some(own(guest, 1, fresh * PAGE, access)),
                 _ => None,
             };
             if change(0).is_none() {
@@ -645,6 +731,13 @@ fn fr49_a_guest_finds_the_same_however_its_memory_is_changed() {
                 }
                 5 | 6 | 11 => mapped_over(&mut known),
                 10 => {}
+                12 => {
+                    mapped_over(&mut known);
+                    known[fresh as usize] = Known {
+                        own: true,
+                        at: vec![to],
+                    };
+                }
                 7 => known[run].iter_mut().for_each(|it| it.own = false),
                 8 => {
                     for (index, it) in known[run].iter_mut().enumerate() {
@@ -670,6 +763,16 @@ fn fr49_a_guest_finds_the_same_however_its_memory_is_changed() {
                         pages: 1,
                     })
                     .collect();
+                if what == 12 {
+                    changes.push(Change::Copy {
+                        at: fresh * PAGE,
+                        from: page * PAGE,
+                    });
+                    changes.push(Change::Unmap {
+                        guest: g.page(to),
+                        pages: 1,
+                    });
+                }
                 changes.extend(change(g.page(to)));
                 // No code of the guest's runs here.
                 g.space.apply_where(&changes, || true).unwrap();

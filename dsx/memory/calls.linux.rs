@@ -127,6 +127,24 @@ pub trait Calls: Send {
         Ok(false)
     }
 
+    /// As [`Calls::unlooked`], of a place that is not the guest's.
+    fn unlooked_place(&mut self, _at: u64) -> Result<Option<(u64, u64)>> {
+        Ok(None)
+    }
+
+    /// The page of the process's own at `at`, which it may only read, stays there with `access`, and one
+    /// with the same bytes comes at `aside`, where none is, that may be written: with nothing asked of the
+    /// process. `false` when that is not possible here: nothing changed then.
+    fn leave_copy(&mut self, _at: u64, _aside: u64, _access: Access) -> Result<bool> {
+        Ok(false)
+    }
+
+    /// As [`Calls::protect`], of pages that are moved next: they have the access where they come to, from
+    /// the first moment on.
+    fn protect_to_move(&mut self, address: u64, len: u64, access: Access) -> Result<()> {
+        self.protect(address, len, access)
+    }
+
     /// Something is mapped at the `len` bytes from `at` next that these calls do not map.
     fn leave_alone(&mut self, _at: u64, _len: u64) -> Result<()> {
         Ok(())

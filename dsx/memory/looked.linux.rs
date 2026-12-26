@@ -19,7 +19,7 @@
 
 use crate::calls::{Calls, Shows, NO_ACCESS};
 use crate::outside::Outside;
-use crate::space::{Along, Ranges};
+use crate::space::{joined, Along, Ranges};
 use crate::{Access, PAGE};
 use std::io::{Error, ErrorKind, Result};
 use std::ops::Range;
@@ -378,7 +378,19 @@ impl Calls for Looked {
         match shows {
             Shows::Nothing => self.map_nothing(address, len),
             Shows::Fresh => self.map_fresh(address, len, access),
-            Shows::Pool(_) | Shows::Empty | Shows::File { .. } => {
+            // Where pages are looked after a touch of none fails too, whoever makes it.
+            Shows::Empty => {
+                let mut next = address;
+                while let Some((start, part, how)) = self.part(address, len, next) {
+                    next = start + part;
+                    match how {
+                        Some(how) => self.vacate(start, part, how)?,
+                        None => self.inner.map(start, part, access, shows)?,
+                    }
+                }
+                Ok(())
+            }
+            Shows::Pool(_) | Shows::File { .. } => {
                 self.pages.cut(address, len / PAGE);
                 self.inner.map(address, len, access, shows)
             }
@@ -472,6 +484,13 @@ impl Calls for Looked {
     }
 
     fn unlooked(&mut self, at: u64) -> Result<Option<(u64, u64)>> {
+        let around = self.unlooked_place(at)?;
+        Ok(around
+            .filter(|_| self.addresses.contains(&at))
+            .map(|(from, to)| (from.max(self.addresses.start), to.min(self.addresses.end))))
+    }
+
+    fn unlooked_place(&mut self, at: u64) -> Result<Option<(u64, u64)>> {
         if let Some(offered) = self.offered.take() {
             // The process says what it offers before it makes its first call.
             self.settle()?;
@@ -480,14 +499,10 @@ impl Calls for Looked {
         if self.outside.is_none() || !self.more {
             return Ok(None);
         }
-        if !self.addresses.contains(&at) || self.pages.first_in(at, at + PAGE).is_some() {
+        if self.pages.first_in(at, at + PAGE).is_some() {
             return Ok(None);
         }
-        let (from, to) = self.pages.beside(at);
-        Ok(Some((
-            from.max(self.addresses.start),
-            to.min(self.addresses.end),
-        )))
+        Ok(Some(self.pages.beside(at)))
     }
 
     fn look_after(&mut self, at: u64, len: u64) -> Result<()> {
@@ -555,6 +570,46 @@ impl Calls for Looked {
         Ok(true)
     }
 
+    fn leave_copy(&mut self, at: u64, aside: u64, access: Access) -> Result<bool> {
+        let how = |place| self.part(place, PAGE, place).and_then(|(.., how)| how);
+        // Nobody writes the page until it was copied.
+        if how(at) != Some(How::Closed)
+            || how(aside) != Some(How::Missing)
+            || !self.usual(access)
+            || !self.usual(Access::READ)
+        {
+            return Ok(false);
+        }
+        self.settle_for(at, PAGE)?;
+        self.settle_for(aside, PAGE)?;
+        let copy = Due::As {
+            from: at,
+            write: true,
+        };
+        self.due(aside, PAGE, copy);
+        self.mark(aside, PAGE, How::Open);
+        if access.write {
+            self.due_rights(at, PAGE, true);
+            self.mark(at, PAGE, How::Open);
+        }
+        Ok(true)
+    }
+
+    fn protect_to_move(&mut self, address: u64, len: u64, access: Access) -> Result<()> {
+        self.settle_for(address, len)?;
+        let mut next = address;
+        while let Some((start, part, how)) = self.part(address, len, next) {
+            next = start + part;
+            // What is changed from here is the right at the place, and not the page's.
+            self.inner.protect(start, part, access)?;
+            if let Some(how) = how {
+                let closed = matches!(how, How::Closed | How::Zeros | How::Aside { closed: true });
+                self.mark(start, part, How::Aside { closed });
+            }
+        }
+        Ok(())
+    }
+
     fn leave_alone(&mut self, at: u64, len: u64) -> Result<()> {
         self.settle_for(at, len)?;
         self.pages.cut(at, len / PAGE);
@@ -563,9 +618,9 @@ impl Calls for Looked {
 
     fn leave_all(&mut self) -> Result<()> {
         self.settle()?;
-        for (at, pages, _) in std::mem::take(&mut self.pages).all() {
-            self.inner
-                .map(at, pages * PAGE, NO_ACCESS, Shows::Nothing)?;
+        let looked = std::mem::take(&mut self.pages);
+        for (at, len) in joined(looked.all().map(|(at, pages, _)| (at, pages * PAGE))) {
+            self.inner.map(at, len, NO_ACCESS, Shows::Nothing)?;
         }
         Ok(())
     }

@@ -273,6 +273,22 @@ fn beside<V: Copy>(map: &BTreeMap<u64, V>, at: u64, len: impl Fn(V) -> u64) -> (
     )
 }
 
+/// `runs`, each with its bytes and in their order, with those as one that lie side by side.
+pub(crate) fn joined(runs: impl Iterator<Item = (u64, u64)>) -> impl Iterator<Item = (u64, u64)> {
+    let mut runs = runs.peekable();
+    std::iter::from_fn(move || {
+        let (at, mut len) = runs.next()?;
+        while let Some((_, more)) = runs.next_if(|&(next, _)| next == at + len) {
+            len += more;
+        }
+        Some((at, len))
+    })
+}
+
+/// How many bytes of the shelf are looked after at once, from a multiple of it: what one page of the
+/// host's page tables is for.
+const SHELF_LOOKED: u64 = 512 * PAGE;
+
 /// How many bytes are looked after at once ([`Calls::look_after`]), from a multiple of it, where
 /// nothing else is there: about what an allocator takes at a time or more. They are addresses only.
 const LOOKED: u64 = 32 << 20;
@@ -503,8 +519,20 @@ impl AddressSpace {
                 return Err(Error::new(ErrorKind::InvalidData, format!("{change:?}")));
             }
             self.check_kept(&change)?;
-            let mapped = matches!(change, Change::MapOwn { pages: 1, at, .. }
-                if self.copied.is_some_and(|(copied, _)| copied == at));
+            let maps = |change: &Change| match *change {
+                Change::MapOwn {
+                    guest,
+                    pages: 1,
+                    at,
+                    ..
+                } if self.copied.is_some_and(|(copied, _)| copied == at) => Some(guest),
+                _ => None,
+            };
+            // What the page was a copy of goes from there first, and that is the next change's to do.
+            let mapped = match change {
+                Change::Unmap { guest, pages: 1 } => changes.peek().and_then(maps) == Some(guest),
+                _ => maps(&change).is_some(),
+            };
             if !mapped {
                 self.shelve_copied()?;
             }
@@ -556,11 +584,18 @@ impl AddressSpace {
     /// pages are gone. The room stays the address space's.
     pub fn clear(&mut self) -> Result<()> {
         self.calls.leave_all()?;
-        for (start, run) in std::mem::take(&mut self.runs).all() {
-            self.unmap(start, run.pages * PAGE)?;
-        }
-        for (guest, pages, _) in std::mem::take(&mut self.parked).all() {
-            self.unmap(guest, pages * PAGE)?;
+        let (runs, parked) = (
+            std::mem::take(&mut self.runs),
+            std::mem::take(&mut self.parked),
+        );
+        // Pages that were used differently lie side by side, and go together.
+        let mut gone: Vec<(u64, u64)> = (runs.all())
+            .map(|(start, run)| (start, run.pages * PAGE))
+            .chain(parked.all().map(|(guest, pages, _)| (guest, pages * PAGE)))
+            .collect();
+        gone.sort_unstable();
+        for (start, len) in joined(gone.into_iter()) {
+            self.unmap(start, len)?;
         }
         self.owned = Ranges::default();
         self.clear_shelf(0, self.room.pool_len)?;
@@ -596,6 +631,9 @@ impl AddressSpace {
         let mut next = guest;
         while let Some((start, run)) = self.runs.differing_from(guest, wanted, next) {
             next = start + run.pages * PAGE;
+            if self.stays_for_copy(start, run)? {
+                continue;
+            }
             let len = run.pages * PAGE;
             // The same pages with another access: only the access changes.
             let same = {
@@ -630,6 +668,67 @@ impl AddressSpace {
             self.runs.add(start, run);
         }
         Ok(())
+    }
+
+    /// Where a copy goes to the place of the page it is of, which nobody may write: that page is the copy
+    /// from now on, as the two hold the same, and one with its bytes takes its place on the shelf. The
+    /// process has no part in it. Whether it was so.
+    fn stays_for_copy(&mut self, start: u64, run: Run) -> Result<bool> {
+        let Some((at, from)) = self.copied else {
+            return Ok(false);
+        };
+        let there = Place::Guest {
+            guest: start,
+            parked: false,
+        };
+        let is_there = (self.owned.within_from(from, 1, from)).is_some_and(|it| it.2 == there);
+        if run.from != Source::Own || run.pages != 1 || run.at != at || !is_there {
+            return Ok(false);
+        }
+        let aside = self.room.shelf(from);
+        self.look_after_shelf(from)?;
+        if !self.calls.leave_copy(start, aside, run.access)? {
+            return Ok(false);
+        }
+        self.copied = None;
+        self.runs.forget_all(start, 1);
+        self.apart.cut(start, 1);
+        self.owned.put(from, 1, Place::Shelf);
+        self.owned.put(at, 1, there);
+        self.runs.add(start, run);
+        Ok(true)
+    }
+
+    /// Has the places on the shelf around that of the page at `at` of the pool looked after, where nothing
+    /// is.
+    fn look_after_shelf(&mut self, at: u64) -> Result<()> {
+        let place = self.room.shelf(at);
+        let Some((from, end)) = self.calls.unlooked_place(place)? else {
+            return Ok(());
+        };
+        let first = self.room.shelf(0);
+        let whole = at - at % SHELF_LOOKED;
+        let mut from = whole.max(from.saturating_sub(first));
+        let mut end = (whole + SHELF_LOOKED)
+            .min(self.room.pool_len)
+            .min(end - first);
+        let pages = (end - from) / PAGE;
+        let (start, mut next) = (from, from);
+        while let Some((part, count, held)) = self.owned.within_from(start, pages, next) {
+            next = part + count * PAGE;
+            if matches!(held, Place::Guest { .. }) {
+                continue;
+            }
+            if part > at {
+                end = part;
+                break;
+            }
+            from = next;
+        }
+        if end - from < LOOKED_LEAST {
+            return Ok(());
+        }
+        self.calls.look_after(self.room.shelf(from), end - from)
     }
 
     /// Has the host's page of zeros be at `start` in place of the pool's that `run` shows there, if that
@@ -768,7 +867,7 @@ impl AddressSpace {
                     // only read. The places keep an empty private mapping, which the file of no bytes
                     // then takes the place of.
                     let from = self.room.shelf(at);
-                    self.calls.protect(from, len, run.access)?;
+                    self.calls.protect_to_move(from, len, run.access)?;
                     self.calls.move_pages(from, len, to)?;
                     self.clear_shelf(at, len)?;
                 }
@@ -1019,10 +1118,17 @@ impl AddressSpace {
             return Ok(());
         };
         let place = self.room.shelf(at);
-        self.calls
-            .map(place, PAGE, Access::READ_WRITE, Shows::Fresh)?;
-        if let Some(from) = self.address_of(from) {
-            self.calls.copy(from, place)?;
+        let from = self.address_of(from);
+        let came = match from {
+            Some(from) => self.calls.come_as(from, place, Access::READ_WRITE)?,
+            None => false,
+        };
+        if !came {
+            self.calls
+                .map(place, PAGE, Access::READ_WRITE, Shows::Fresh)?;
+            if let Some(from) = from {
+                self.calls.copy(from, place)?;
+            }
         }
         self.owned.put(at, 1, Place::Shelf);
         Ok(())
