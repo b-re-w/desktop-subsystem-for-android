@@ -1,6 +1,6 @@
 //! How the kernel's process starts a guest process on macOS and reaches it: the host process
-//! runs the guest's code in a compartment of Hypervisor.framework, maps the whole pool, and is
-//! handed what it shares with the kernel's process in two ways.
+//! runs the guest's code in a compartment of Hypervisor.framework, maps the pieces of the pool it
+//! is given, and is handed what it shares with the kernel's process in two ways.
 //!
 //! - Descriptors (its first thread's channel, its control, its line of stops, and two sockets)
 //!   are at fixed numbers when it starts ([`start_line`]). Those that come later go over the
@@ -8,8 +8,10 @@
 //!   when it applies them, and the rest (a new thread's channel, the pipes of names or of a
 //!   proxy, a socket that a thread of the process made, behind that thread's place, or one of the
 //!   way that a proxy's request goes, behind that request's number) over the handing socket.
-//! - Memory entries are Mach ports, which the process is answered with when it meets the kernel's
-//!   process ([`dsx_memory::Peer::meet`]): the pool's entries, and the one for its own pages.
+//! - Memory is named by Mach ports. When the process meets the kernel's process it is answered with
+//!   the entry for its own pages and the piece of the pool its queue of changes is in
+//!   ([`dsx_memory::Peer::meet`]). The other pieces are sent to it as they are needed, each before
+//!   the change that tells of it ([`Guest::give_piece`]).
 
 #[path = "theirs.macos.rs"]
 mod theirs;
@@ -25,7 +27,7 @@ use crate::Start;
 use dsx_kernel::apart::Done;
 use dsx_kernel::links::{hear, Fetch, Fetched, Hearing, PipeEnd};
 use dsx_kernel::waits::noted;
-use dsx_memory::{Changes, Peer, Pool};
+use dsx_memory::{Changes, Peer, Pool, VIEW};
 use dsx_syscall::channel::{Names, Socket};
 use dsx_syscall::{Channel, Reply, Request, Stops};
 use std::collections::btree_map::Entry;
@@ -654,6 +656,10 @@ pub struct Guest {
     /// The process's queue of address space changes.
     pub changes: Changes,
     peer: Peer,
+    pool: Arc<Pool>,
+    /// The pieces of the pool the process was given: where each is, and its number
+    /// ([`Pool::piece`]).
+    pieces: Mutex<BTreeMap<u64, u64>>,
     files_socket: Arc<Line>,
     file_numbers: Mutex<FileNumbers>,
     /// The handing socket, held while one descriptor goes over it to the process and its request is
@@ -709,13 +715,14 @@ impl Guest {
             Child::start(program, input_theirs.as_raw_fd(), handed)?
         };
         drop((files_theirs, hand_theirs, bell_theirs, input_theirs));
+        let queue_piece = changes_at - changes_at % VIEW;
         let started = Tie::of(&child).and_then(|tie| {
-            let peer = Peer::meet(child.id(), pool.entries(), pool.len())?;
+            let (peer, queue_made) = Peer::meet(child.id(), pool, queue_piece)?;
             let line = start_line(pool.len(), changes_at, changes_pages);
             std::fs::File::from(input).write_all(line.to_line().as_bytes())?;
-            Ok((peer, tie))
+            Ok((peer, queue_made, tie))
         });
-        let (peer, tie) = match started {
+        let (peer, queue_made, tie) = match started {
             Ok(started) => started,
             Err(error) => {
                 let _ = child.kill();
@@ -738,6 +745,8 @@ impl Guest {
             channel,
             changes: Changes::new(pool.clone(), changes_at, changes_pages),
             peer,
+            pool: pool.clone(),
+            pieces: Mutex::new(BTreeMap::from([(queue_piece, queue_made)])),
             files_socket,
             file_numbers: Mutex::default(),
             hand_socket: Mutex::new(hand_socket),
@@ -758,6 +767,16 @@ impl Guest {
     /// As [`Guest::own_read`], writing `bytes` there.
     pub fn own_write(&self, at: u64, bytes: &[u8]) -> Result<()> {
         self.peer.write(at, bytes)
+    }
+
+    /// Sends the process the piece of the pool at `at`, and returns the number it is sent as. The
+    /// process maps it when it applies the [`dsx_memory::Change::Give`] that carries the number,
+    /// and unmaps it on the [`dsx_memory::Change::Take`] that follows when the piece goes. Fails
+    /// with [`std::io::ErrorKind::WouldBlock`] when the process has to apply its changes first.
+    pub fn give_piece(&self, at: u64) -> Result<u64> {
+        let (number, made) = self.peer.send_piece(&self.pool, at)?;
+        locked(&self.pieces).insert(at, made);
+        Ok(number)
     }
 
     /// Asks the thread that said `place` in its [`dsx_syscall::Request::Start`] to stop.
@@ -960,6 +979,41 @@ impl crate::guests::Process for Guest {
 
     fn take_file(&self, file: u32) {
         Guest::take_file(self, file)
+    }
+
+    fn holds_piece(&self, pool: &Pool, piece: u64) -> bool {
+        let made = pool.piece(piece).map(|(_, made)| made);
+        made.is_some() && locked(&self.pieces).get(&piece).copied() == made
+    }
+
+    // The piece is named, and made if it went since, as it is sent.
+    fn piece_to_give(&self, pool: &Pool, piece: u64) -> Option<(usize, u64)> {
+        (!crate::guests::Process::holds_piece(self, pool, piece)).then_some((0, 0))
+    }
+
+    fn give_piece(&self, piece: u64, _handle: usize, _made: u64) -> Result<u64> {
+        Guest::give_piece(self, piece)
+    }
+
+    fn has_any_piece(&self, piece: u64) -> bool {
+        locked(&self.pieces).contains_key(&piece)
+    }
+
+    fn piece_taken(&self, piece: u64) {
+        locked(&self.pieces).remove(&piece);
+    }
+
+    fn piece_gone(&self, piece: u64, made: u64) -> bool {
+        let mut pieces = locked(&self.pieces);
+        let had = pieces.get(&piece) == Some(&made);
+        if had {
+            pieces.remove(&piece);
+        }
+        had
+    }
+
+    fn given(&self) -> Vec<u64> {
+        locked(&self.pieces).keys().copied().collect()
     }
 
     fn asks_socket(&self, place: u32) {

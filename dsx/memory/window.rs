@@ -141,20 +141,11 @@ impl Window {
             }
             Ok(())
         }
-        // The pool is entries one after the other, which the window maps from, but for the pieces
-        // it lent, which are in files of their own.
+        // The pages are mapped a second time from where the pool has them, whichever pieces they
+        // are in, or the file of one the pool lent. A piece that goes later stays for as long as
+        // the window shows a page of it.
         #[cfg(target_os = "macos")]
-        {
-            let mut place = at;
-            for (count, file, start) in pool.sources(from, len) {
-                match file {
-                    Some(file) => self.host.show_file(place, file, start, count, access)?,
-                    None => (self.host).show(place, pool.entries(), start, count, access)?,
-                }
-                place += count;
-            }
-            Ok(())
-        }
+        self.host.show(at, pool.address(from), len, access)
     }
 
     /// Makes the `len` bytes of addresses from `at`, which show nothing, memory of this process's

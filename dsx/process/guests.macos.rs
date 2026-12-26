@@ -1,6 +1,6 @@
 //! The guest's processes on macOS: each is a run of the program that holds a compartment
-//! ([`crate::kernel::Guest`]), maps the whole pool, and keeps its own pages side by side in a
-//! memory entry of its own. A host page there is 16 KiB and holds four of the guest's: a page of
+//! ([`crate::kernel::Guest`]), maps the pieces of the pool it was given, and keeps its own pages
+//! side by side in a memory entry of its own. A host page there is 16 KiB and holds four of the guest's: a page of
 //! the guest's own among the pool's would take a whole page of the host's, so the kernel's
 //! process chooses where each goes among the process's own.
 

@@ -800,9 +800,26 @@ fn lend(memory: &Arc<Pool>) -> Option<crate::links::lent::Lend> {
     use crate::links::lent::{lend_file, Access};
     let memory = Arc::clone(memory);
     Some(Box::new(move |pieces, access| {
+        #[cfg(target_os = "macos")]
+        for &piece in pieces {
+            give_back_from_all(&memory, piece, dsx_memory::VIEW);
+        }
         let file = memory.lend(pieces, access == Access::Write)?;
         Ok(lend_file(file, pieces.len()))
     }))
+}
+
+/// Gives back the `len` bytes of `memory` from byte `at`, and has every process let go of the pieces
+/// that went. Whether the host took them.
+#[cfg(target_os = "macos")]
+fn give_back_from_all(memory: &Pool, at: u64, len: u64) -> bool {
+    let Ok(gone) = memory.give_back(at, len) else {
+        return false;
+    };
+    if let (Some(spaces), false) = (spaces(), gone.is_empty()) {
+        spaces.pieces_gone(&gone);
+    }
+    true
 }
 
 /// Says where pages the guest lends a program of the host elsewhere are, on a host whose programs
@@ -2260,6 +2277,14 @@ fn note_refusal(done: io::Result<()>) -> io::Result<()> {
     done
 }
 
+/// Whether a read or a write at `address` that the host refused can be done now: a piece of the
+/// kernel's memory with no page in use is not there, and is made as it is touched. The host reports
+/// the touch on a stack of its own, so one from the kernel's stacks is like any other.
+#[cfg(target_os = "macos")]
+pub(crate) fn touched(address: u64) -> bool {
+    mapped().is_some_and(|mapped| mapped.memory.touched(address))
+}
+
 /// Whether what the host wrote on the thread's stack when its code was at `stack`, down to `here`,
 /// went past the end of one of the kernel's stacks, into memory that is something else's.
 #[cfg(windows)]
@@ -2709,7 +2734,11 @@ fn memory_free(at: u64, len: u64) -> u64 {
         }
         1
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        u64::from(give_back_from_all(&mapped.memory, at, len))
+    }
+    #[cfg(target_os = "linux")]
     u64::from(mapped.memory.discard(at, len).is_ok())
 }
 }
@@ -2767,6 +2796,11 @@ fn memory_retire(at: u64, length: u64) {
         if let (Some(spaces), false) = (spaces(), gone.is_empty()) {
             spaces.pieces_gone(&gone);
         }
+    }
+    // As on Windows, for those that were not lent.
+    #[cfg(target_os = "macos")]
+    if !give_back_from_all(&mapped.memory, at, length) {
+        return;
     }
     // A piece that was lent is the pool's again, and the file it was in goes once every guest
     // process has let go of it: its descriptor's number is how they know it. Any other piece's
