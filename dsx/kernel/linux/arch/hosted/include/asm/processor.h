@@ -91,6 +91,37 @@ struct hosted_run {
 	unsigned long left;
 };
 
+#ifdef CONFIG_HOSTED_TEST_SPENT
+/* How a task's wait ended: by another task, a timer or another interrupt, or it was a call of the host. */
+enum hosted_woken {
+	HOSTED_WOKEN_TASK,
+	HOSTED_WOKEN_TIMER,
+	HOSTED_WOKEN_INTERRUPT,
+	HOSTED_WOKEN_HOST,
+};
+
+/* As long as a task's name is (TASK_COMM_LEN), which is known only once a task is. */
+#define HOSTED_TASK_NAME	16
+
+struct hosted_waiter {
+	pid_t pid;
+	pid_t process;
+	/* What it asked the kernel for, as thread_struct's `asks`. */
+	unsigned int asks;
+	char name[HOSTED_TASK_NAME];
+	char process_name[HOSTED_TASK_NAME];
+};
+
+struct hosted_waiting {
+	/* When it began to sleep within a request; 0 when it does not. */
+	u64 began;
+	u64 woken;
+	unsigned int asks;
+	enum hosted_woken how;
+	struct hosted_waiter by;
+};
+#endif
+
 struct thread_struct {
 	/* Where the task's kernel stack stood when the task was switched away from. */
 	unsigned long sp;
@@ -232,6 +263,8 @@ struct thread_struct {
 #ifdef CONFIG_HOSTED_TEST_SPENT
 	/* Whose time the kernel's calls of the host are counted as (kernel/spent.c), 0 for nobody's. */
 	unsigned int asks;
+	/* The task's sleep (kernel/waits.c). */
+	struct hosted_waiting waiting;
 #endif
 };
 

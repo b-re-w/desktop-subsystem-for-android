@@ -8,6 +8,11 @@ fn main() {
         version: option_env!("DSA_VERSION").unwrap_or(env!("CARGO_PKG_VERSION")),
         guest_program: "dsa-process",
     };
-    // Has the image say each step of Android's start in the kernel's messages (dsa-trace.rc).
-    dsx_process::programs::kernel_with(&program, "androidboot.hardware.dsa_boot_trace=1")
+    // Has the image say each step of Android's start in the kernel's messages (dsa-trace.rc), and the
+    // kernel whom the threads waited for that the start goes through (hosted/kernel/waits.c).
+    let test_words = concat!(
+        "androidboot.hardware.dsa_boot_trace=1",
+        " hosted_waits.of=app_process64,main,zygote64,system_server",
+    );
+    dsx_process::programs::kernel_with(&program, test_words)
 }

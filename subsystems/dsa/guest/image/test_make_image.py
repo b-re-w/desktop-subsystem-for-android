@@ -5710,7 +5710,7 @@ class TouchLatencyTests(unittest.TestCase):
         # The kernel program names the same word, and finds the same mark.
         root = Path(make_image.__file__).resolve().parents[4]
         program = (root / "subsystems/dsa/host/kernel/src/bin/dsa-kernel.rs").read_text(encoding="utf-8")
-        self.assertIn('"androidboot.hardware.dsa_boot_trace=1"', program)
+        self.assertIn('"androidboot.hardware.dsa_boot_trace=1",', program)
         marks = (root / "dsx/process/spent_since.rs").read_text(encoding="utf-8")
         self.assertIn('const MARK: &str = "spent at ";', marks)
         self.assertIn("spent at ", script)

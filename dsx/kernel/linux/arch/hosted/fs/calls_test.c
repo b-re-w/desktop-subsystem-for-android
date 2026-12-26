@@ -56,6 +56,7 @@
 #include <trace/events/jbd2.h>
 
 #include <asm/host.h>
+#include <asm/spent.h>
 
 #include "calls_test.h"
 
@@ -181,8 +182,10 @@ static void count_call(int part, unsigned int kind, unsigned long open, u64 bega
 #define COUNTED(kind, open, bytes, call) ({				\
 	int part = READ_ONCE(counting);					\
 	u64 began = part < 0 ? 0 : ktime_get_ns();			\
+	u64 since = hosted_spent_now();					\
 	long answer = real->call;					\
 									\
+	hosted_waits_host(kinds[kind], since);				\
 	count_call(part, kind, open, began, bytes);			\
 	answer;								\
 })
