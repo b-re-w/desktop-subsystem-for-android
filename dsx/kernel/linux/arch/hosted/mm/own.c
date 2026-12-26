@@ -67,6 +67,10 @@
 #include <asm/spent.h>
 #include <asm/tlbflush.h>
 
+/* The entries of who has a page, and what makes a new one a process's. */
+#define HOSTED_OWNERS_CODE
+#include <asm/change_queue.h>
+
 /*
  * These read a process's pages in ways of their own: swap when it writes one out, and KSM when
  * it compares two.
@@ -75,41 +79,19 @@
 #error "this does not ask for the bytes of a process's page yet"
 #endif
 
-/*
- * Whether the part of the host's entries that speaks of the page at `at` is there. An entry of
- * another part is not to be touched, not even read: Windows would give memory for it, and the
- * entries of all pages are 126 MiB for 32 GiB.
- */
-static bool owners_there(unsigned long at)
-{
-	return smp_load_acquire(&hosted_host->page_owners_there[at >> hosted_host->page_owners_shift]) ==
-	       1;
-}
-
 /* Whether a driver may hold any page of that part, which the host had no memory for. */
 static bool owners_held(unsigned long at)
 {
-	return smp_load_acquire(&hosted_host->page_owners_there[at >> hosted_host->page_owners_shift]) ==
-	       HOSTED_OWNERS_HELD;
+	return hosted_owners_say(at) == HOSTED_OWNERS_HELD;
 }
 
 /*
- * The entry of the page at physical address `at`, NULL where the host has none: the page is in
- * the kernel's memory.
- *
- * The part it is in may go as soon as the page is free, and on Windows a read of it then ends the
- * kernel's process. So whoever calls this either has the page to itself, as who allocates or frees
- * it does, or is in an RCU read section from before the call until it is done with the entry:
- * hosted_owners_give_back() waits for those. Who only asks where a page's bytes are takes
- * space_of(), which needs neither. Its answer about a page that the caller does not hold may be
- * old when it comes, but the question never faults.
+ * Whoever calls hosted_owner_of() either has the page to itself, as who allocates or frees it does, or is
+ * in an RCU read section from before the call until it is done with the entry: hosted_owners_give_back()
+ * waits for those. Who only asks where a page's bytes are takes space_of(), which needs neither. Its
+ * answer about a page that the caller does not hold may be old when it comes, but the question never
+ * faults.
  */
-static struct hosted_owner *owner_of(unsigned long at)
-{
-	if (!hosted_host->page_owners || at >= hosted_host->memory_size || !owners_there(at))
-		return NULL;
-	return &hosted_host->page_owners[at >> PAGE_SHIFT];
-}
 
 /* What the entry of the page at `at` says of where its bytes are: 0 is the kernel's memory. */
 static unsigned long space_of(unsigned long at)
@@ -118,7 +100,7 @@ static unsigned long space_of(unsigned long at)
 	unsigned long space;
 
 	rcu_read_lock();
-	owner = owner_of(at);
+	owner = hosted_owner_of(at);
 	space = owner ? READ_ONCE(owner->space) : 0;
 	rcu_read_unlock();
 	return space;
@@ -131,7 +113,7 @@ static bool owners_of(unsigned long at, unsigned long length)
 	unsigned long end = round_down(at + length, part);
 
 	for (at = round_up(at, part); at < end; at += part)
-		if (owners_there(at))
+		if (hosted_owners_part(at))
 			return true;
 	return false;
 }
@@ -164,24 +146,16 @@ void hosted_owners_give_back(struct scatterlist *list, unsigned int count)
 static void clear_for_one(void *page)
 {
 	unsigned long at = __pa(page);
-	struct hosted_owner *owner = owner_of(at);
+	struct hosted_owner *owner = hosted_owner_of(at);
 
 	/* Without one it is the kernel's after all, as arch_alloc_page() found before this. */
 	if (!owner && hosted_host->page_owners && at < hosted_host->memory_size &&
 	    hosted_host->page_owners_ready(at))
-		owner = owner_of(at);
+		owner = hosted_owner_of(at);
 	if (owner)
 		WRITE_ONCE(owner->space, HOSTED_PAGE_NEW);
 	else
 		clear_page(page);
-}
-
-/* Whether the host has memory behind the part of the kernel's that the page at `at` is in. */
-static bool part_ready(unsigned long at)
-{
-	const unsigned long *ready = hosted_host->memory_ready;
-
-	return !ready || test_bit(at >> HOSTED_READY_SHIFT, ready);
 }
 
 #ifdef CONFIG_HOSTED_TEST_MEMORY
@@ -192,48 +166,18 @@ void hosted_own_test_new(void *page)
 #endif
 
 #ifdef CONFIG_HOSTED_X86_64
-/*
- * Memory may come to be behind the part right after this looked, for a page beside this one. Nobody
- * touches this one there, so it takes none then either.
- */
-static bool fresh(const struct hosted_owner *owner, unsigned long at, unsigned long said)
-{
-	return READ_ONCE(owner->space) == HOSTED_PAGE_NEW && !(said & HOSTED_PAGE_DOUBLE) &&
-	       ((said & HOSTED_PAGE_EMPTY) || !part_ready(at));
-}
-
 /* The page is in a program's tables, so the entry is there for as long as those are held. */
 bool hosted_page_fresh(unsigned long at)
 {
-	struct hosted_owner *owner = owner_of(at);
+	struct hosted_owner *owner = hosted_owner_of(at);
 
-	return owner && fresh(owner, at, READ_ONCE(owner->guest));
+	return owner && hosted_owner_fresh(owner, at, READ_ONCE(owner->guest));
 }
 
-/*
- * The kernel's process may change the entry at the same moment. It writes both words of a new page's
- * entry at once too, so one of the two is first and the other finds that the page is not new.
- */
+/* As above. */
 bool hosted_page_goes(unsigned long at, unsigned long space, unsigned long guest)
 {
-	struct hosted_owner *owner = owner_of(at);
-	unsigned long said, says, had_space, had_guest;
-
-	if (!owner)
-		return false;
-	said = READ_ONCE(owner->guest);
-	if (!fresh(owner, at, said))
-		return false;
-	says = guest | (said & ~PAGE_MASK);
-	had_space = HOSTED_PAGE_NEW;
-	had_guest = said;
-	asm volatile("lock cmpxchg16b %0 # kept: twice"
-		     : "+m" (*owner), "+a" (had_space), "+d" (had_guest)
-		     : "b" (space), "c" (says)
-		     : "cc", "memory");
-	/* Done twice, the second finds what the first wrote. */
-	return (had_space == HOSTED_PAGE_NEW && had_guest == said) ||
-	       (had_space == space && had_guest == says);
+	return hosted_owner_goes(at, space, guest);
 }
 #endif
 
@@ -244,7 +188,7 @@ unsigned long hosted_owners_there(void)
 	if (hosted_host->page_owners)
 		for (at = 0; at < hosted_host->memory_size;
 		     at += 1UL << hosted_host->page_owners_shift)
-			there += owners_there(at);
+			there += hosted_owners_part(at);
 	return there;
 }
 
@@ -281,7 +225,7 @@ void hosted_page_found(const void *page)
 	struct hosted_owner *owner;
 
 	rcu_read_lock();
-	owner = owner_of(__pa(page));
+	owner = hosted_owner_of(__pa(page));
 	/* Whoever sees it finds the bytes in the page. */
 	if (owner)
 		cmpxchg_release(&owner->space, HOSTED_PAGE_LOST, 0);
@@ -305,7 +249,7 @@ void hosted_clear_page(void *page)
 {
 	unsigned long at = __pa(page);
 
-	if (at >= hosted_host->memory_size || part_ready(at))
+	if (at >= hosted_host->memory_size || hosted_part_ready(at))
 		memset(page, 0, PAGE_SIZE);
 }
 EXPORT_SYMBOL(hosted_clear_page);
@@ -325,7 +269,7 @@ bool hosted_page_bring(const void *page)
 
 	if (!space_of(at))
 		return true;
-	if (!part_ready(at)) {
+	if (!hosted_part_ready(at)) {
 		if (!hosted_commit(at, PAGE_SIZE))
 			return false;
 		atomic_long_inc(&again);
@@ -477,7 +421,7 @@ static bool entries_ready(unsigned long at, unsigned long length)
 	if (!hosted_host->page_owners || end > hosted_host->memory_size)
 		return false;
 	for (at = round_down(at, part); at < end; at += part)
-		if (!owners_there(at) && !hosted_host->page_owners_ready(at))
+		if (!hosted_owners_part(at) && !hosted_host->page_owners_ready(at))
 			return false;
 	return true;
 }
@@ -498,7 +442,7 @@ static void taken(unsigned long at, unsigned long length, bool left)
 		return;
 	while (at < end) {
 		unsigned long next = min(end, round_down(at, part) + part);
-		struct hosted_owner *owner = owner_of(at);
+		struct hosted_owner *owner = hosted_owner_of(at);
 
 		for (; owner && at < next; at += PAGE_SIZE, owner++) {
 			unsigned long said = READ_ONCE(owner->guest);
@@ -658,7 +602,7 @@ void arch_free_page(struct page *page, int order)
 		unsigned long next = min(end, round_down(page_at, part) + part);
 		/* Asked first: when the part comes now, each of its pages has its own mark by then. */
 		bool held = owners_held(page_at);
-		struct hosted_owner *owner = owner_of(page_at);
+		struct hosted_owner *owner = hosted_owner_of(page_at);
 		unsigned long number;
 
 		if (held) {
@@ -864,7 +808,7 @@ bool hosted_page_lost_too(void *to)
 	if (!folio_test_locked(virt_to_folio(to)) || !entries_ready(at, PAGE_SIZE))
 		return false;
 	clear_page(to);
-	WRITE_ONCE(owner_of(at)->space, HOSTED_PAGE_LOST);
+	WRITE_ONCE(hosted_owner_of(at)->space, HOSTED_PAGE_LOST);
 	return true;
 }
 
@@ -1518,7 +1462,7 @@ static bool ready_to_give(unsigned long pfn)
 {
 	unsigned long at = pfn << PAGE_SHIFT;
 
-	return part_ready(at) || hosted_commit(at, PAGE_SIZE);
+	return hosted_part_ready(at) || hosted_commit(at, PAGE_SIZE);
 }
 
 static void own_piece_page_back(struct folio *folio);

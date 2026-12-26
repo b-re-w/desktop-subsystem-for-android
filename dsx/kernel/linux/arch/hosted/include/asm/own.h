@@ -60,7 +60,7 @@ unsigned long hosted_owners_there(void);
 /*
  * For the kernel's code in a compartment (mm/queue_x86_64.c), of a page that its program has in its
  * tables: whether nobody wrote to the page yet and the kernel's memory holds nothing there, and that it
- * is the process's of the host's space `space` from here on, at `guest`. False when it is no such page.
+ * is the process's of the host's space `space` from here on, at `guest` (hosted_owner_goes()).
  */
 bool hosted_page_fresh(unsigned long at);
 bool hosted_page_goes(unsigned long at, unsigned long space, unsigned long guest);
