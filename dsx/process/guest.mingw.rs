@@ -16,7 +16,7 @@ use super::{end_with, live_ahead, word_op, Failure, FAILED};
 use crate::aside::Aside;
 use crate::priority::Ahead;
 use crate::registers;
-use crate::socket::HostSocket;
+use crate::socket::ForKernel;
 use crate::Start;
 use crate::{held, names, proxy, stack};
 use dsx_base::{heap, wiped_heap};
@@ -795,7 +795,7 @@ fn control_loop(starts: &Arc<Process>, control: &Channel) -> ! {
                 Ok(())
             }
             Some(Reply::Socket(kind)) => {
-                let made = HostSocket::new(kind);
+                let made = ForKernel::new(kind);
                 control.request(Request::Socket(match &made {
                     Ok(socket) => Ok(socket.handle()),
                     Err(error) => Err(error.raw_os_error().unwrap_or_default()),
@@ -1138,7 +1138,7 @@ fn program(life: &mut Life<'_>, mut request: Request) -> Result<Over, Failure> {
                 continue;
             }
             Reply::Socket(kind) => {
-                request = Request::Socket(match HostSocket::new(kind) {
+                request = Request::Socket(match ForKernel::new(kind) {
                     Ok(socket) => {
                         let handle = socket.handle();
                         _made = Some(socket);

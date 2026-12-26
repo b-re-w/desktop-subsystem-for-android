@@ -12,6 +12,9 @@ mod host;
 #[path = "socket.macos.rs"]
 mod host;
 
+#[cfg(windows)]
+pub(crate) use host::ForKernel;
+
 use dsx_syscall::channel::Socket;
 use std::io::Result;
 

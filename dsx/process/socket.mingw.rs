@@ -3,13 +3,15 @@
 
 use dsx_syscall::channel::Socket as Kind;
 use std::io::{Error, Result};
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::sync::OnceLock;
-use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+use windows_sys::Win32::Foundation::{CloseHandle, DuplicateHandle, DUPLICATE_SAME_ACCESS, HANDLE};
 use windows_sys::Win32::Networking::WinSock::{
     closesocket, WSAGetLastError, WSASocketW, WSAStartup, AF_INET, AF_INET6, INVALID_SOCKET,
     IPPROTO_TCP, IPPROTO_UDP, SOCKET, SOCK_DGRAM, SOCK_STREAM, WSADATA, WSA_FLAG_NO_HANDLE_INHERIT,
     WSA_FLAG_OVERLAPPED,
 };
+use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
 /// The version of the host's sockets this asks for: 2.2.
 const VERSION: u16 = 0x0202;
@@ -79,6 +81,39 @@ impl Socket {
 fn echoes(ipv6: bool) -> Result<Socket> {
     let pipe = crate::echoes::open(ipv6)?;
     Ok(Socket::Echoes(pipe as HANDLE))
+}
+
+/// A socket for the kernel's process to take a handle of. This process keeps a handle alone, which goes
+/// as any handle does: `closesocket` ends what is under way on the socket, also what the kernel's process
+/// began on its own handle. So that is called here, before anybody else has the socket.
+pub(crate) struct ForKernel(OwnedHandle);
+
+impl ForKernel {
+    pub(crate) fn new(kind: Kind) -> Result<Self> {
+        let made = Socket::new(kind)?;
+        let mut kept: HANDLE = std::ptr::null_mut();
+        // SAFETY: a handle of this process's, open, and room for another.
+        let done = unsafe {
+            DuplicateHandle(
+                GetCurrentProcess(),
+                made.handle() as HANDLE,
+                GetCurrentProcess(),
+                &mut kept,
+                0,
+                0,
+                DUPLICATE_SAME_ACCESS,
+            )
+        };
+        if done == 0 {
+            return Err(Error::last_os_error());
+        }
+        // SAFETY: made just now, and nobody else has it.
+        Ok(Self(unsafe { OwnedHandle::from_raw_handle(kept) }))
+    }
+
+    pub(crate) fn handle(&self) -> usize {
+        self.0.as_raw_handle() as usize
+    }
 }
 
 impl Drop for Socket {
