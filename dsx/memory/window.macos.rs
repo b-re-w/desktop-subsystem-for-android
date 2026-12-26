@@ -1,12 +1,12 @@
-//! A window on macOS: addresses that reach nothing, over which parts of the pool's memory entries
-//! are mapped where the kernel asks.
+//! A window on macOS: addresses that reach nothing, over which parts of the pool are mapped a second
+//! time where the kernel asks, in one call for however many pieces of the pool they are in.
 //!
 //! The host maps whole pages of its own, 16 KiB: the kernel on this host places what it shows in
 //! its window in runs of whole host pages, from whole host pages of its memory. The host never
 //! lets memory be written and run at once, and neither does the kernel ask for it here: code it
 //! writes, it writes through its memory and runs through the window.
 
-use crate::mach::{self, Port};
+use crate::mach;
 use crate::Access;
 use std::io::{Error, ErrorKind, Result};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -46,39 +46,12 @@ impl Range {
         self.base
     }
 
-    /// Shows the `len` bytes of the pool whose entries are `entries` from byte `from` at `at`.
-    pub(crate) fn show(
-        &self,
-        at: u64,
-        entries: &[Port],
-        from: u64,
-        len: u64,
-        access: Access,
-    ) -> Result<()> {
-        let protection = protection(at, from, len, access)?;
-        let mut done = 0;
-        while done < len {
-            let byte = from + done;
-            let (index, offset) = ((byte / mach::ENTRY) as usize, byte % mach::ENTRY);
-            let entry = *entries.get(index).ok_or_else(|| {
-                Error::new(ErrorKind::InvalidInput, "the pages are not inside the pool")
-            })?;
-            let here = (mach::ENTRY - offset).min(len - done);
-            // SAFETY: the range is inside this window, as `Window` checked, so the mapping
-            // replaces only what the window had there.
-            unsafe {
-                mach::map_at(
-                    self.base.add((at + done) as usize),
-                    entry,
-                    offset,
-                    here,
-                    protection,
-                    protection,
-                )?
-            };
-            done += here;
-        }
-        Ok(())
+    /// Shows the `len` bytes at `from`, which are there in a pool of this process, at `at`.
+    pub(crate) fn show(&self, at: u64, from: *const u8, len: u64, access: Access) -> Result<()> {
+        let protection = protection(at, from as u64, len, access)?;
+        // SAFETY: the range is inside this window, as `Window` checked, so the mapping replaces only
+        // what the window had there.
+        unsafe { mach::remap_at(self.base.add(at as usize), from, len, protection) }
     }
 
     /// Makes the `len` bytes from `at` memory of this process's own. No page of it is a mapping by
@@ -175,20 +148,6 @@ impl Range {
         Ok(())
     }
 
-    /// Shows the `len` bytes of `file`, a descriptor of this process's, from byte `from` at `at`.
-    pub(crate) fn show_file(
-        &self,
-        at: u64,
-        file: u32,
-        from: u64,
-        len: u64,
-        access: Access,
-    ) -> Result<()> {
-        let protection = protection(at, from, len, access)?;
-        // SAFETY: as in `show`.
-        unsafe { mach::file_at(self.base.add(at as usize), file, from, len, protection) }
-    }
-
     pub(crate) fn hide(&self, at: u64, len: u64) -> Result<()> {
         let host_page = mach::host_page();
         if at % host_page != 0 || len % host_page != 0 {
@@ -202,7 +161,7 @@ impl Range {
     }
 }
 
-/// What the host calls `access`, for the `len` bytes from byte `from` of some memory shown at `at`,
+/// What the host calls `access`, for the `len` bytes at `from` in this process shown at `at`,
 /// or why this host does not show them.
 fn protection(at: u64, from: u64, len: u64, access: Access) -> Result<i32> {
     let host_page = mach::host_page();

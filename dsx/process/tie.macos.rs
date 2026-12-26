@@ -3,8 +3,8 @@
 //! ends itself when the host tells it that the kernel's process, its parent, exited
 //! (`EVFILT_PROC` with `NOTE_EXIT`), however that happened.
 
+use crate::child::Child;
 use std::io::{Error, Result};
-use std::process::Child;
 
 pub(crate) struct Tie(libc::pid_t);
 

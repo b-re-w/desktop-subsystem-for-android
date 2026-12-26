@@ -91,6 +91,9 @@ mod beside;
 #[cfg(windows)]
 #[path = "child.mingw.rs"]
 pub mod child;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[path = "child.macos.rs"]
+pub mod child;
 #[cfg(all(
     target_os = "linux",
     any(target_arch = "x86_64", target_arch = "aarch64")

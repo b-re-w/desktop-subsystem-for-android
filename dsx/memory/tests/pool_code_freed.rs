@@ -37,6 +37,7 @@ fn fr48_code_freed_after_the_start_becomes_the_pools_memory_again() {
     assert_eq!(read, [7; 16]);
     // What was written is the pool's memory, which the pool gives back as any other page.
     pool.discard(VIEW, VIEW).unwrap();
+    pool.commit(VIEW, VIEW).unwrap();
     pool.read(VIEW, &mut read).unwrap();
     assert_eq!(read, [0; 16]);
     drop(pool);

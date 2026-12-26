@@ -505,13 +505,14 @@ pub trait Process: Send + Sync + 'static {
 
     /// The piece of `pool` at `piece`, as the process is to be given it before a change that
     /// reaches it: its handle in the kernel's process and its number. `None` when the process
-    /// has it, or when the host's processes map the pool whole and are given no piece.
+    /// has it, or when the host's processes are given pages of the pool's file and no piece.
     fn piece_to_give(&self, _pool: &Pool, _piece: u64) -> Option<(usize, u64)> {
         None
     }
 
     /// Gives the process the piece at `piece` that [`Process::piece_to_give`] named, and
-    /// returns what the process calls it in the [`Change::Give`] that carries it.
+    /// returns what the process calls it in the [`Change::Give`] that carries it. Fails with
+    /// [`std::io::ErrorKind::WouldBlock`] when the process has to apply its changes first.
     fn give_piece(&self, _piece: u64, _handle: usize, _made: u64) -> std::io::Result<u64> {
         Err(std::io::ErrorKind::Unsupported.into())
     }
@@ -2596,7 +2597,7 @@ impl<H: Host> Guests<H> {
         // A process that is gone took its pages with it, and needs the kernel's copy no more.
         self.applied(space);
         for at in homed {
-            let _ = memory.discard(at, PAGE);
+            self.let_go_of(memory, at);
             self.shut(at, 1, true);
         }
     }
@@ -2924,7 +2925,7 @@ impl<H: Host> Guests<H> {
                 return false;
             }
             owners.set(to, Owner::Space { space, guest: 0 });
-            let _ = memory.discard(to, PAGE);
+            self.let_go_of(memory, to);
             self.shut(to, 1, true);
             return true;
         }
@@ -3028,6 +3029,17 @@ impl<H: Host> Guests<H> {
         if let Some(memory) = self.memory.get().filter(|it| at < it.len()) {
             // A host that has no more to give refuses the process's touch, which ends it.
             let _ = memory.commit(at, len.min(memory.len() - at));
+        }
+    }
+
+    /// Lets go of the kernel's copy of the page at `at`, whose bytes a process has in its own memory
+    /// now. When that was the last page in use of its piece of the pool, the processes that were
+    /// given the piece let go of it too: the host has its memory back only then.
+    fn let_go_of(&self, memory: &Pool, at: u64) {
+        if let Ok(gone) = memory.give_back(at, PAGE) {
+            if !gone.is_empty() {
+                self.pieces_gone(&gone);
+            }
         }
     }
 
@@ -3588,9 +3600,9 @@ impl<H: Host> Space<H> {
                         handle: theirs,
                     });
                 }
-                // It is to let go of others first. The change waits: without the piece it would
-                // have the process map memory that it does not have.
-                Err(why) if why.kind() == std::io::ErrorKind::WouldBlock => return false,
+                // The process takes what it was sent as it applies the changes in the queue, and
+                // is given this piece after, as when the queue is full.
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => return false,
                 // A process that ended needs no piece; its change goes nowhere either.
                 Err(_) => {}
             }
@@ -4130,7 +4142,7 @@ impl<H: Host> Spaces for Guests<H> {
         // What a driver may hold of the kernel's page leaves with it.
         owners.release(at);
         owners.set(at, Owner::Space { space, guest });
-        let _ = memory.discard(at, PAGE);
+        self.let_go_of(memory, at);
         self.shut(at, 1, true);
         true
     }
