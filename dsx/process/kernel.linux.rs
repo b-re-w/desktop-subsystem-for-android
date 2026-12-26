@@ -63,7 +63,8 @@ pub const BELL: RawFd = 6;
 pub const KEPT_END: RawFd = 7;
 /// The process's own program, which it maps again into the host's pages of the process.
 pub const PROGRAM: RawFd = 7;
-const _: () = assert!(LEADER[1] < BELL && LEADER[2] < BELL && CHANNELS < BELL && BELL + 1 == KEPT_END);
+const _: () =
+    assert!(LEADER[1] < BELL && LEADER[2] < BELL && CHANNELS < BELL && BELL + 1 == KEPT_END);
 /// What [`LEADER`] is, of the thread that maps.
 pub const MAPPER: [RawFd; 3] = [9, 11, 12];
 /// The file of the table of passed descriptors, which the kernel's process writes.
