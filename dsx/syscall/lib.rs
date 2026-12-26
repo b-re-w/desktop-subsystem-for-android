@@ -56,8 +56,9 @@ pub mod compartment;
 #[path = "compartment.linuxX64.rs"]
 pub mod compartment;
 pub mod counter;
-#[cfg(all(windows, target_arch = "x86_64"))]
-#[path = "door_x86_64.rs"]
+// No thread takes the ARM64 way yet. Its instructions are built and tested on every ARM64 host.
+#[cfg(any(all(windows, target_arch = "x86_64"), target_arch = "aarch64"))]
+#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
 pub mod door;
 pub mod extended;
 #[cfg(any(

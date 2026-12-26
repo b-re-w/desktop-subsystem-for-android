@@ -25,6 +25,8 @@
 
 /* The end of the thread's registers on its kernel stack, below that stack's own end. */
 #define HOSTED_DOOR_STACK	(2048 + 8)
+/* The same on ARM64, whose stack pointer is at a multiple of 16. */
+#define HOSTED_DOOR_STACK_ARM64	2048
 
 struct hosted_door {
 	/* The host writes this one and the words, and has them side by side. */
