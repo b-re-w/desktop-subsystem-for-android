@@ -7,7 +7,7 @@ diff --git a/usr/initramfs_data.S b/usr/initramfs_data.S
 index cd67edc..7670a3c 100644
 --- a/usr/initramfs_data.S
 +++ b/usr/initramfs_data.S
-@@ -22,11 +22,24 @@
+@@ -22,11 +22,26 @@
    in the ELF header, as required by certain architectures.
  */
  
@@ -15,6 +15,8 @@ index cd67edc..7670a3c 100644
 +/* WebAssembly's assembler takes no flags of a section, and is told what each symbol is. */
 +.section .init.ramfs,"",@
 +.type __irf_start,@object
++.type __irf_end,@object
++.size __irf_end, 0
 +#else
  .section .init.ramfs,"a"
 +#endif
