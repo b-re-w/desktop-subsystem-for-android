@@ -69,7 +69,7 @@ use dsx_syscall::{Channel, Frame, Reply, Request};
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{mpsc, Arc, Condvar, Mutex, MutexGuard, OnceLock, TryLockError, Weak};
+use std::sync::{mpsc, Arc, Condvar, Mutex, MutexGuard, Once, OnceLock, TryLockError, Weak};
 use std::time::Duration;
 
 /// EOPNOTSUPP negated: what a call the host does not make returns.
@@ -3970,6 +3970,16 @@ impl<H: Host> Spaces for Guests<H> {
         self.thread(thread).is_some_and(|(_, known)| {
             let mut known = locked(&known);
             let said = known.ask(Reply::Enter { stack, door, enter }, done);
+            if said == Some(0) {
+                // The same holds for every thread of this computer's.
+                static SAID: Once = Once::new();
+                SAID.call_once(|| {
+                    eprintln!(
+                        "hosted: a program's thread has no way into the kernel, whose code stays out of \
+                         the compartments"
+                    )
+                });
+            }
             known.inside = said
                 .and_then(|it| u32::try_from(it).ok())
                 .filter(|&it| it != 0);

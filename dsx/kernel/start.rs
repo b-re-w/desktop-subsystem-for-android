@@ -4489,6 +4489,9 @@ fn run_from(
     };
     let address = memory.address(0) as u64;
     let inside = options.inside && spaces.kernel_inside(&place(&image, address, &memory));
+    if options.inside && !inside {
+        eprintln!("hosted: this host has no way into the kernel, whose code stays out of the compartments");
+    }
     let shown = |at: u64| {
         from_file
             .get((at / view) as usize)
