@@ -315,5 +315,8 @@ mod start;
 pub mod terminal;
 #[cfg(any(windows, target_os = "macos"))]
 pub mod tie;
+#[cfg(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")))]
+#[path = "told_ends.mingw.rs"]
+pub mod told_ends;
 
 pub use start::Start;

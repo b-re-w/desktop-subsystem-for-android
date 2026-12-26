@@ -760,6 +760,20 @@ fn run(name: &str, program: &[u8]) -> String {
 
 /// [`run`], with `options` for the kernel's program and `line` as the kernel's command line.
 fn run_with(name: &str, program: &[u8], options: &[&str], line: &str) -> String {
+    run_meanwhile(name, program, options, line, None)
+}
+
+/// What to do with the kernel's process, by its number, once its console showed a text.
+type Meanwhile = (&'static str, Box<dyn FnOnce(u32) + Send>);
+
+/// [`run_with`], and `meanwhile`.
+fn run_meanwhile(
+    name: &str,
+    program: &[u8],
+    options: &[&str],
+    line: &str,
+    mut meanwhile: Option<Meanwhile>,
+) -> String {
     let image = std::env::var_os("DSX_TEST_KERNEL_IMAGE").expect("DSX_TEST_KERNEL_IMAGE");
     let kernel = std::env::var_os("DSX_TEST_PROCESS_KERNEL").expect("DSX_TEST_PROCESS_KERNEL");
     let folder = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
@@ -784,7 +798,14 @@ fn run_with(name: &str, program: &[u8], options: &[&str], line: &str) -> String 
     let (send, ended) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let mut said = Vec::new();
-        let _ = out.read_to_end(&mut said);
+        let mut piece = [0; 4096];
+        while let Ok(count @ 1..) = out.read(&mut piece) {
+            said.extend(&piece[..count]);
+            let shown = |text: &str| said.windows(text.len()).any(|it| it == text.as_bytes());
+            if let Some((_, does)) = meanwhile.take_if(|(text, _)| shown(text)) {
+                std::thread::spawn(move || does(pid as u32));
+            }
+        }
         let mut told = Vec::new();
         let _ = errors.read_to_end(&mut told);
         let _ = send.send((said, told, run.wait()));
@@ -900,6 +921,13 @@ impl Steps {
         self.0.extend(text);
     }
 
+    /// Counts down from `rounds`, which takes the processor and nothing else.
+    fn computes(&mut self, rounds: u64) {
+        self.put(1, rounds);
+        // dec rcx; jnz back to it
+        self.0.extend([0x48, 0xff, 0xc9, 0x75, 0xfb]);
+    }
+
     /// The byte at `address`.
     fn read(&mut self, address: u64) {
         self.put(0, address);
@@ -983,6 +1011,14 @@ impl Steps {
         self.0[from..from + 4].copy_from_slice(&adr.to_le_bytes());
         self.0.extend(text);
         self.0.resize(self.0.len().next_multiple_of(4), 0);
+    }
+
+    /// Counts down from `rounds`, which takes the processor and nothing else.
+    fn computes(&mut self, rounds: u64) {
+        self.put(9, rounds);
+        // subs x9, x9, #1; b.ne back to it
+        self.word(0xf100_0529);
+        self.word(0x54ff_ffe1);
     }
 
     /// The byte at `address`.
@@ -1172,6 +1208,92 @@ fn device_program(minor: u64) -> Vec<u8> {
     let entry = code.len() as u64;
     code.extend(steps.0);
     elf(&code, entry)
+}
+
+/// What the program of the next test says once the process it made waits in the kernel.
+const ASLEEP: &str = "the new process is about to wait";
+
+/// A program that makes a process, which computes for a while, says [`ASLEEP`] and waits for what nobody
+/// writes into a pipe. The program writes [`SAID`] and ends with [`STATUS`] once that one was killed.
+fn waits_for_ever() -> Vec<u8> {
+    const WORD: u64 = 0x1100_0000;
+    let text = format!("{ASLEEP}\n");
+    let said_at = BASE + HEADERS + text.len() as u64;
+    let mut steps = Steps::default();
+    steps.call(number::MMAP, &[WORD, 4096, 3, 0x32, u64::MAX, 0]);
+    steps.expect(WORD, 120);
+    steps.call(number::PIPE2, &[WORD + 16, 0]);
+    steps.expect(0, 121);
+    steps.read(WORD + 16);
+    steps.expect(3, 122);
+    let mut child = Steps::default();
+    child.computes(1 << 30);
+    child.call(number::WRITE, &[1, BASE + HEADERS, text.len() as u64]);
+    child.call(number::READ, &[3, WORD + 32, 1]);
+    child.call(number::EXIT_GROUP, &[123]);
+    // SIGCHLD
+    steps.call(number::CLONE, &[17, 0, 0, 0, 0]);
+    steps.branch(0, true, &child);
+    steps.call(number::WAIT4, &[u64::MAX, WORD, 0, 0]);
+    // By the signal, and not by itself.
+    steps.read(WORD);
+    steps.expect(9, 124);
+    steps.call(number::WRITE, &[1, said_at, SAID.len() as u64]);
+    steps.call(number::EXIT_GROUP, &[STATUS.into()]);
+    let mut code = [text.as_bytes(), SAID].concat();
+    code.resize(code.len().next_multiple_of(4), 0);
+    let entry = code.len() as u64;
+    code.extend(steps.0);
+    elf(&code, entry)
+}
+
+/// The parent of `process`, and the processor time it had, as the host counts it.
+fn known(process: u32) -> Option<(u32, u64)> {
+    let stat = std::fs::read_to_string(format!("/proc/{process}/stat")).ok()?;
+    // The name may have any sign in it.
+    let words: Vec<_> = stat.rsplit_once(')')?.1.split_whitespace().collect();
+    Some((words[1].parse().ok()?, words[11].parse().ok()?))
+}
+
+/// Something of the host's ends the host process of a program whose only thread waits in the kernel. The
+/// kernel ends the program, and who waits for it hears so: the thread itself is never to run again.
+#[test]
+#[ignore = "needs a kernel image and a static host process (DSX_TEST_KERNEL_IMAGE, DSX_TEST_PROCESS_KERNEL)"]
+fn x_fr35_the_kernel_ends_a_program_whose_process_is_gone_as_it_waits() {
+    let ends = |kernel: u32| {
+        // It is in the kernel by then. Before that its thread would find out by itself.
+        std::thread::sleep(Duration::from_secs(1));
+        let below = |mut process: u32| loop {
+            match known(process) {
+                Some((parent, _)) if parent == kernel => return true,
+                Some((parent, _)) if parent > 1 => process = parent,
+                _ => return false,
+            }
+        };
+        let all = std::fs::read_dir("/proc").unwrap();
+        let busiest = all
+            .filter_map(|it| it.ok()?.file_name().to_str()?.parse().ok())
+            .filter(|&it| below(it))
+            .max_by_key(|&it| known(it).map(|(_, time)| time))
+            .expect("the guest has processes");
+        println!("host process {busiest} is killed: {:?}", known(busiest));
+        // SAFETY: a plain call on a process of the kernel's process, which this test started.
+        assert_eq!(unsafe { libc::kill(busiest as i32, libc::SIGKILL) }, 0);
+    };
+    let said = run_meanwhile(
+        "guest-gone",
+        &waits_for_ever(),
+        &[],
+        "",
+        Some((ASLEEP, Box::new(ends))),
+    );
+    assert!(
+        said.contains(&format!(
+            "Attempted to kill init! exitcode=0x{:08x}",
+            u32::from(STATUS) << 8
+        )),
+        "nobody heard that the program was gone"
+    );
 }
 
 /// The render node of the tests is one file, which a test fills as it needs it. Who holds this has

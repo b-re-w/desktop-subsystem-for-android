@@ -71,6 +71,9 @@ fn x_fr35_a_process_that_sleeps_on_its_stops_is_woken_to_leave() {
         (asked.places.count(), asked.apply, asked.leave),
         (0, false, true)
     );
+    stops.lost();
+    let asked = stops.next();
+    assert!(asked.lost && !asked.leave);
     stops.stop(1);
-    assert!(!stops.next().leave);
+    assert!(!stops.next().lost);
 }

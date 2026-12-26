@@ -5,6 +5,7 @@
 use super::{locked, socket_in, Asked, Controls};
 use crate::above::Above;
 use crate::child::{self, Child};
+use crate::ending::host::ThreadEnd;
 use crate::guests::Handing;
 use crate::held;
 use crate::names;
@@ -32,7 +33,7 @@ use std::time::Instant;
 use windows_sys::Win32::Foundation::HANDLE;
 use windows_sys::Win32::System::Threading::{
     CloseThreadpoolWait, CreateEventW, CreateThreadpoolWait, SetEvent, SetThreadpoolWait,
-    PTP_CALLBACK_INSTANCE, PTP_WAIT,
+    WaitForSingleObject, INFINITE, PTP_CALLBACK_INSTANCE, PTP_WAIT,
 };
 
 /// A guest process, from the kernel's side.
@@ -62,7 +63,7 @@ pub struct Guest {
     /// The process's control channel.
     control: Controls,
     /// The process's line of stops.
-    stops: Stops,
+    stops: Arc<Stops>,
     _bell: Bell,
     /// The process's end, and the channels of its threads that it closes.
     watch: Watch,
@@ -400,7 +401,7 @@ pub struct Waiting {
     pool: Arc<Pool>,
     channel: Arc<Channel>,
     control: Arc<Channel>,
-    stops: Stops,
+    stops: Arc<Stops>,
     bell: Bell,
     tie: Tie,
     peer: Peer,
@@ -429,7 +430,7 @@ impl Waiting {
         let mut steps = Steps::new();
         let channel = Arc::new(Channel::create(Channel::SPIN)?);
         let control = Arc::new(Channel::create(Channel::SPIN)?);
-        let stops = Stops::create()?;
+        let stops = Arc::new(Stops::create()?);
         let bell = Bell::new(asked)?;
         steps.done("channels");
         // It is tied as it starts: at no moment could it go on alone, and when this fails below it
@@ -836,6 +837,20 @@ impl crate::guests::Process for Guest {
     fn leave(&self) {
         self.stops.leave();
         locked(self.watch.child()).runs_on();
+    }
+
+    fn end_now(&self) {
+        super::over(self.watch.child());
+        // The child is not locked meanwhile: whoever hears of its end locks it. Its handle stays open as
+        // long as this does.
+        let process = locked(self.watch.child()).as_raw_handle() as HANDLE;
+        // SAFETY: an open handle with every right.
+        unsafe { WaitForSingleObject(process, INFINITE) };
+    }
+
+    fn on_thread_end(&self, thread: u32) -> Option<Box<dyn Send + Sync>> {
+        let end = ThreadEnd::of(&locked(self.watch.child()), thread, &self.stops)?;
+        Some(Box::new(end))
     }
 
     fn doing(&self) -> String {

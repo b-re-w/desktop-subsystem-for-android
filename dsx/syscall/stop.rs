@@ -43,6 +43,7 @@ pub(crate) struct Marks {
     asleep: AtomicU32,
     apply: AtomicU32,
     leave: AtomicU32,
+    lost: AtomicU32,
 }
 
 /// What the kernel's side asked for since the last time ([`Stops::next`]).
@@ -54,6 +55,8 @@ pub struct Asked {
     pub apply: bool,
     /// The process is to end, with none of the kernel's work left in it.
     pub leave: bool,
+    /// A thread of the process may have been ended by something of the host's.
+    pub lost: bool,
 }
 
 /// One end of a guest process's line of stops. The same type serves both ends: the kernel's
@@ -113,6 +116,12 @@ impl Stops {
         self.asked();
     }
 
+    /// Says that a thread of the process ended, which it may not know of.
+    pub fn lost(&self) {
+        self.shared.marks().lost.store(1, Ordering::SeqCst);
+        self.asked();
+    }
+
     /// Wakes the process's side if it sleeps, after a mark was set.
     fn asked(&self) {
         if self.shared.marks().asleep.swap(0, Ordering::SeqCst) == 1 {
@@ -133,11 +142,13 @@ impl Stops {
             }));
             let apply = marks.apply.swap(0, Ordering::SeqCst) != 0;
             let leave = marks.leave.swap(0, Ordering::SeqCst) != 0;
-            if apply || leave || places.0.iter().any(|&word| word != 0) {
+            let lost = marks.lost.swap(0, Ordering::SeqCst) != 0;
+            if apply || leave || lost || places.0.iter().any(|&word| word != 0) {
                 return Asked {
                     places,
                     apply,
                     leave,
+                    lost,
                 };
             }
             // The kernel's side sets a mark and then reads this flag; this side sets the flag
@@ -145,6 +156,7 @@ impl Stops {
             marks.asleep.store(1, Ordering::SeqCst);
             if marks.apply.load(Ordering::SeqCst) != 0
                 || marks.leave.load(Ordering::SeqCst) != 0
+                || marks.lost.load(Ordering::SeqCst) != 0
                 || (marks.asked.iter()).any(|word| word.load(Ordering::SeqCst) != 0)
             {
                 marks.asleep.store(0, Ordering::SeqCst);

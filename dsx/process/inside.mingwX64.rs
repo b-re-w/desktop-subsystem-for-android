@@ -19,7 +19,8 @@ use super::spent::{self, Leaves, On, Touch};
 use super::{Failure, Process};
 use dsx_memory::Pool;
 use dsx_syscall::channel::LEFT_WORDS;
-use dsx_syscall::door::{Door, OUTSIDE};
+use dsx_syscall::compartment::LeftBy;
+use dsx_syscall::door::{Door, INSIDE, OUTSIDE, USER};
 use dsx_syscall::inside::{Kernel, Maps};
 use dsx_syscall::{Channel, Compartment, Exit, SyscallTrap, Thread};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -71,6 +72,52 @@ pub(super) unsafe fn pool(
         0 => Pool::open_with_window(len, reach),
         // SAFETY: the kernel's process reserved that much there for this pool.
         at => unsafe { Pool::open_at(at, len, reach) },
+    }
+}
+
+/// Hands over what the thread in `place` was at, whose host thread is gone, as it would have done
+/// ([`Inside::leave`]). `door` is where the word is that says where it was, in the kernel's memory. `false`
+/// when it was not in the compartment: it may have held anything of this process's then.
+pub(super) fn takes_over(process: &Process, place: usize, door: u64) -> Result<bool, Failure> {
+    let left = process.compartment.left_by(place)?;
+    if left == LeftBy::Elsewhere {
+        return Ok(false);
+    }
+    // It ran code of the compartment's, so it had no lock of this process.
+    let _memory = process.memory.first();
+    if !process.pool.has_given(door) {
+        // Its calls enter no code of the kernel's.
+        return Ok(true);
+    }
+    // SAFETY: the process has the piece while the lock is held, and the thread that wrote there is gone.
+    let state = unsafe { &*process.pool.address(door).cast::<AtomicU32>() };
+    if state.load(Ordering::Acquire) != INSIDE {
+        return Ok(true);
+    }
+    match left {
+        LeftBy::Code(words) => {
+            // SAFETY: as in `leave`, for the same words.
+            unsafe { write_words(process, door, words) };
+            state.store(OUTSIDE, Ordering::Release);
+        }
+        _ => state.store(USER, Ordering::Release),
+    }
+    Ok(true)
+}
+
+/// Writes the words of a thread that left the kernel's code behind the word at `at`, which says so after
+/// that.
+///
+/// # Safety
+///
+/// The process has the piece of byte `at`, and the lock of its memory is held.
+unsafe fn write_words(process: &Process, at: u64, words: [u64; LEFT_WORDS]) {
+    // SAFETY: the kernel keeps the words side by side in one piece of its memory.
+    unsafe {
+        let to = process.pool.address(at + WORDS_AT).cast::<AtomicU64>();
+        for (index, word) in words.into_iter().enumerate() {
+            (*to.add(index)).store(word, Ordering::Relaxed);
+        }
     }
 }
 
@@ -345,10 +392,7 @@ impl Inside {
             if (*clock).swap(0, Ordering::Relaxed) != 0 {
                 thread.misses_clock();
             }
-            let to = process.pool.address(at + WORDS_AT).cast::<AtomicU64>();
-            for (index, word) in words.into_iter().enumerate() {
-                (*to.add(index)).store(word, Ordering::Relaxed);
-            }
+            write_words(process, at, words);
             // Whoever sees that it left finds the words.
             (*process.pool.address(at).cast::<AtomicU32>()).store(OUTSIDE, Ordering::Release);
         }

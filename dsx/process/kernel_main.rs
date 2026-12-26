@@ -1131,12 +1131,19 @@ pub fn run(program: &Kernel<'_>, test_words: &str) -> u32 {
         let _ = out.flush();
     };
     let memory_place = names.kernel_memory.clone();
+    let ends_by = host::told_of_ends(&names);
     let programs_place = host::guest_programs(&names).map(str::to_owned);
     devices.serve(&build, names);
     // The guests live as long as the process, as does what tells of their memory.
     let guests = Guests::new(guest_program).with_ahead(crate::ahead::Mode::asked());
     let guests: &'static Guests = Box::leak(Box::new(guests));
     guests.begin_work();
+    // Without it a program that is ended while the kernel works for it has the guest start again.
+    if kernel_inside {
+        if let Err(why) = host::hear_of_ends(ends_by.as_deref(), guests) {
+            eprintln!("nobody tells the kernel before a program of the guest's is ended: {why}");
+        }
+    }
     // What is typed for this process goes to the kernel's console, as it comes, or is an order.
     // The thread waits in the read and ends with the input; the process does not wait for it.
     std::thread::Builder::new()

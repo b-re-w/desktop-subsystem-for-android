@@ -99,26 +99,30 @@ impl Place {
         };
         // The user and those programs alone; they run at low integrity, so the pipe
         // is open to that from below.
-        let rules = wide(&format!(
+        let described = Described::of(&format!(
             "D:P(A;;GA;;;{user})(A;;GRGW;;;{inside})S:(ML;;NW;;;LW)"
-        ));
-        let mut described: *mut c_void = null_mut();
-        // SAFETY: the text ends with a zero; what is made is freed when `Described` is dropped.
-        if unsafe {
-            ConvertStringSecurityDescriptorToSecurityDescriptorW(
-                rules.as_ptr(),
-                SDDL_REVISION_1,
-                &mut described,
-                null_mut(),
-            )
-        } == 0
-        {
-            return Err(Error::last_os_error());
-        }
-        let described = Described(described);
+        ))?;
+        Self::made(container, pipe_name(service, &sid), described, kind)
+    }
+
+    /// The pipe of `service` about the programs of `container`, for programs outside of it: the user's, the
+    /// administrators' and the system's.
+    pub(crate) fn outside(container: &Container, service: &str) -> Result<Self> {
+        let user = container.user()?;
+        let described = Described::of(&format!("D:P(A;;GA;;;{user})(A;;GRGW;;;BA)(A;;GRGW;;;SY)"))?;
+        let name = pipe_name(service, &container.sid()?);
+        Self::made(container, name, described, Kind::Bytes)
+    }
+
+    fn made(
+        container: &Container,
+        name: Vec<u16>,
+        described: Described,
+        kind: Kind,
+    ) -> Result<Self> {
         let acting = container.acting()?;
         Ok(Self {
-            name: pipe_name(service, &sid),
+            name,
             described,
             kind,
             act: Box::new(move |work: &mut dyn FnMut()| match &acting {
@@ -158,7 +162,22 @@ impl Beside {
         stack: usize,
         serve: Serve,
     ) -> Result<Self> {
-        let place = Place::of(container, service, whose, Kind::Bytes)?;
+        Self::serve(
+            Place::of(container, service, whose, Kind::Bytes)?,
+            service,
+            stack,
+            serve,
+        )
+    }
+
+    /// Answers the programs that open the pipe at `place` as [`Beside::start`] does, on threads called
+    /// `service`.
+    pub(crate) fn serve(
+        place: Place,
+        service: &'static str,
+        stack: usize,
+        serve: Serve,
+    ) -> Result<Self> {
         // SAFETY: an event of this process alone, owned by what is made.
         let stop = unsafe { CreateEventW(null(), 1, 0, null()) };
         if stop.is_null() {
@@ -207,6 +226,25 @@ struct Described(*mut c_void);
 unsafe impl Send for Described {}
 // SAFETY: as above.
 unsafe impl Sync for Described {}
+
+impl Described {
+    fn of(rules: &str) -> Result<Self> {
+        let rules = wide(rules);
+        let mut described: *mut c_void = null_mut();
+        // SAFETY: the text ends with a zero; what is made is freed when this is dropped.
+        match unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                rules.as_ptr(),
+                SDDL_REVISION_1,
+                &mut described,
+                null_mut(),
+            )
+        } {
+            0 => Err(Error::last_os_error()),
+            _ => Ok(Self(described)),
+        }
+    }
+}
 
 impl Drop for Described {
     fn drop(&mut self) {
@@ -480,7 +518,10 @@ type Told = [u64; 64];
 
 /// The identifier of the container this process runs in, if it runs in one.
 pub(crate) fn container() -> Option<String> {
-    let token = token()?;
+    container_of(&token()?)
+}
+
+fn container_of(token: &Token) -> Option<String> {
     let mut told: Told = [0; 64];
     let mut length = 0;
     // SAFETY: room of the size given, aligned for what is asked, whose identifier lies in it.
@@ -495,18 +536,7 @@ pub(crate) fn container() -> Option<String> {
         {
             return None;
         }
-        let sid = (*told.as_ptr().cast::<TOKEN_APPCONTAINER_INFORMATION>()).TokenAppContainer;
-        if sid.is_null() {
-            return None;
-        }
-        let mut text = null_mut();
-        if ConvertSidToStringSidW(sid, &mut text) == 0 {
-            return None;
-        }
-        let length = (0..).take_while(|&at| *text.add(at) != 0).count();
-        let made = String::from_utf16_lossy(std::slice::from_raw_parts(text, length));
-        LocalFree(text.cast());
-        Some(made)
+        spelled((*told.as_ptr().cast::<TOKEN_APPCONTAINER_INFORMATION>()).TokenAppContainer)
     }
 }
 
@@ -528,8 +558,113 @@ pub(crate) fn open_messages(service: &str, container: &str) -> Result<usize> {
     Ok(pipe.into_raw_handle() as usize)
 }
 
+/// Opens the pipe of each service whose name begins with `services`, for the programs outside of the
+/// container `container`. Only those that `user`, the system or the administrators made.
+pub(crate) fn open_every(services: &str, container: &str, user: &str) -> Result<Vec<File>> {
+    let (before, after) = (format!("dsx-{services}"), format!("-{container}"));
+    let keepers = [user, "S-1-5-18", "S-1-5-32-544"];
+    let mut pipes = Vec::new();
+    for pipe in std::fs::read_dir(r"\\.\pipe\")? {
+        let name = pipe?.file_name().to_string_lossy().into_owned();
+        // Another container's may begin with the same, and has another end.
+        let service = name
+            .strip_prefix(&before)
+            .and_then(|it| it.strip_suffix(&after));
+        if service.is_none_or(|it| it.is_empty() || !it.bytes().all(|it| it.is_ascii_digit())) {
+            continue;
+        }
+        // One that is gone meanwhile has nobody to ask.
+        let kept = |pipe| owner(pipe).is_some_and(|it| keepers.contains(&it.as_str()));
+        let name = wide(&format!(r"\\.\pipe\{name}"));
+        pipes.extend(opened_at(&name, 0, kept).ok().map(File::from));
+    }
+    Ok(pipes)
+}
+
+/// Whom a process runs as.
+pub(crate) struct Who {
+    pub user: String,
+    /// The identifier of the container it runs in, if it runs in one.
+    pub container: Option<String>,
+}
+
+impl Who {
+    /// Of an open process.
+    pub(crate) fn of(process: HANDLE) -> Result<Self> {
+        let mut token = null_mut();
+        // SAFETY: the handle is the caller's, and the token is closed when dropped.
+        if unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) } == 0 {
+            return Err(Error::last_os_error());
+        }
+        let token = Token(token);
+        let mut told: Told = [0; 64];
+        let mut length = 0;
+        // SAFETY: room of the size given, aligned for what is asked, whose identifier lies in it.
+        let user = unsafe {
+            if GetTokenInformation(
+                token.0,
+                TokenUser,
+                told.as_mut_ptr().cast(),
+                size_of::<Told>() as u32,
+                &mut length,
+            ) == 0
+            {
+                return Err(Error::last_os_error());
+            }
+            spelled((*told.as_ptr().cast::<TOKEN_USER>()).User.Sid)
+        };
+        Ok(Self {
+            user: user.ok_or_else(Error::last_os_error)?,
+            container: container_of(&token),
+        })
+    }
+}
+
+/// The identifier at `sid` as text.
+///
+/// # Safety
+///
+/// It is one, or null.
+unsafe fn spelled(sid: PSID) -> Option<String> {
+    let mut text = null_mut();
+    // SAFETY: the caller's word. The text ends with a zero and is freed once.
+    unsafe {
+        if sid.is_null() || ConvertSidToStringSidW(sid, &mut text) == 0 {
+            return None;
+        }
+        let length = (0..).take_while(|&at| *text.add(at) != 0).count();
+        let made = String::from_utf16_lossy(std::slice::from_raw_parts(text, length));
+        LocalFree(text.cast());
+        Some(made)
+    }
+}
+
+/// Who made the pipe.
+fn owner(pipe: HANDLE) -> Option<String> {
+    let mut told: Told = [0; 64];
+    let mut owner: PSID = null_mut();
+    let (mut needed, mut by_default) = (0, 0);
+    // SAFETY: an open pipe, and room of the size given; the owner lies in that room.
+    unsafe {
+        let known = GetKernelObjectSecurity(
+            pipe,
+            OWNER_SECURITY_INFORMATION,
+            told.as_mut_ptr().cast(),
+            size_of::<Told>() as u32,
+            &mut needed,
+        ) != 0
+            && GetSecurityDescriptorOwner(told.as_mut_ptr().cast(), &mut owner, &mut by_default)
+                != 0;
+        known.then(|| spelled(owner)).flatten()
+    }
+}
+
 fn opened(service: &str, container: &str, flags: u32) -> Result<OwnedHandle> {
-    let name = pipe_name(service, container);
+    opened_at(&pipe_name(service, container), flags, kept_by_user)
+}
+
+/// Opens the pipe called `name` if `kept` says so of it.
+fn opened_at(name: &[u16], flags: u32, kept: impl Fn(HANDLE) -> bool) -> Result<OwnedHandle> {
     let pipe = loop {
         // SAFETY: the name ends with a zero. Whoever answers is not let to act as this process.
         let pipe = unsafe {
@@ -558,7 +693,7 @@ fn opened(service: &str, container: &str, flags: u32) -> Result<OwnedHandle> {
     };
     // SAFETY: just opened, and owned by what is returned.
     let owned = unsafe { OwnedHandle::from_raw_handle(pipe) };
-    if !kept_by_user(pipe) {
+    if !kept(pipe) {
         return Err(ErrorKind::PermissionDenied.into());
     }
     Ok(owned)

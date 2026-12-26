@@ -775,6 +775,15 @@ impl crate::guests::Process for Guest {
         super::over(&self.child)
     }
 
+    fn end_now(&self) {
+        // Nobody goes on with what a thread of it was at: that is none of the kernel's work here.
+        super::over(&self.child)
+    }
+
+    fn on_thread_end(&self, _thread: u32) -> Option<Box<dyn Send + Sync>> {
+        None
+    }
+
     fn doing(&self) -> String {
         let mut says = self.control.doing();
         if self.handing.try_lock().is_err() {
