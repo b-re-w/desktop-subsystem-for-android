@@ -8147,6 +8147,97 @@ fn fr12_a_widget_keeps_showing_while_dozing_and_a_press_wakes_the_guest_first() 
 }
 
 #[test]
+fn fr45_a_program_that_uses_a_task_wakes_a_dozing_guest_and_waits_for_the_task() {
+    let (session, mut agent, _launcher) = lifecycle_session(None);
+    dozing(&session, &mut agent);
+    let session = Arc::new(session);
+    let (done, ready) = std::sync::mpsc::channel();
+    let user = Arc::clone(&session);
+    let using = std::thread::spawn(move || {
+        user.ready_task(7);
+        done.send(()).unwrap();
+    });
+    assert_eq!(next_body(&mut agent), screen(true));
+    assert_eq!(next_body(&mut agent), accessibility_watch(7, true));
+    // Android has no window of the task to show yet, so it takes no input either.
+    let empty = dsa_protocol::control::AccessibilityTree {
+        task_id: 7,
+        epoch: 1,
+        full: true,
+        ..Default::default()
+    };
+    send_body(&mut agent, Body::AccessibilityTree(empty));
+    assert!(ready.recv_timeout(DOZE_DELAY / 4).is_err());
+    send_body(&mut agent, accessibility_tree(7, 2, 3));
+    ready.recv_timeout(WAIT).expect("the task is ready");
+    using.join().unwrap();
+    assert_eq!(session.state(), SessionState::Active);
+    // Nothing of it stays: the tree is read no more, and the screen goes off again after the
+    // doze delay, as no window is shown.
+    let mut after = [next_body(&mut agent), next_body(&mut agent)];
+    after.sort_by_key(|body| matches!(body, Body::ScreenState(_)));
+    assert_eq!(after, [accessibility_watch(7, false), screen(false)]);
+}
+
+#[test]
+fn fr45_a_finger_held_in_a_task_keeps_the_screen_on_until_it_lifts() {
+    let (session, mut agent, _launcher) = lifecycle_session(None);
+    let down = pointer_down(7);
+    let mut up = down;
+    up.action = PointerAction::Up;
+    session.pointer(&down).expect("the down is sent");
+    assert!(matches!(next_body(&mut agent), Body::PointerEvent(_)));
+    // No window is shown, and nothing more comes of the finger.
+    assert!(agent.recv(Some(DOZE_DELAY * 3)).is_err());
+    let lifted = std::time::Instant::now();
+    session.pointer(&up).expect("the up is sent");
+    assert!(matches!(next_body(&mut agent), Body::PointerEvent(_)));
+    assert_eq!(next_body(&mut agent), screen(false));
+    assert!(lifted.elapsed() >= DOZE_DELAY / 2);
+}
+
+#[test]
+fn fr45_an_action_on_a_node_wakes_a_dozing_guest_first() {
+    use dsa_host_core::accessibility::{ActionRequest, NodeAction};
+    let (session, mut agent, _launcher) = lifecycle_session(None);
+    dozing(&session, &mut agent);
+    std::thread::scope(|scope| {
+        let acting = scope.spawn(|| {
+            let click = ActionRequest {
+                epoch: 1,
+                node_id: 1,
+                action: NodeAction::Click,
+                request_id: 5,
+                ..ActionRequest::default()
+            };
+            session.accessibility_action(7, &click)
+        });
+        assert_eq!(next_body(&mut agent), screen(true));
+        assert_eq!(next_body(&mut agent), accessibility_watch(7, true));
+        send_body(&mut agent, accessibility_tree(7, 1, 3));
+        assert_eq!(next_body(&mut agent), accessibility_watch(7, false));
+        assert!(matches!(
+            next_body(&mut agent),
+            Body::AccessibilityAction(action) if action.request_id == 5
+        ));
+        acting.join().unwrap().unwrap();
+    });
+}
+
+#[test]
+fn fr45_a_program_that_uses_a_task_of_an_awake_guest_reads_nothing() {
+    let (session, mut agent, _launcher) = active_session();
+    session.ready_task(7);
+    let watch = session.watch_accessibility(9);
+    // The next word the agent has is the watch made after it.
+    assert_eq!(next_body(&mut agent), accessibility_watch(9, true));
+    drop(watch);
+    session.stop();
+    assert!(session.wait_for(SessionState::Stopped, WAIT));
+    session.ready_task(7);
+}
+
+#[test]
 fn fr12_widgets_stay_while_the_guest_is_stopped() {
     let (session, mut agent, _launcher) = active_session();
     // A watch of the widgets rings the file's bell for each change.

@@ -245,6 +245,32 @@ impl UserGuest for FakeAndroid {
         Ok(())
     }
 
+    /// Handed to the watches of the tasks, as a session does; false for a task it has not.
+    fn capture_frame(
+        &self,
+        task_id: i32,
+        capture_id: u64,
+        ask: dsa_host_core::screenshot::CaptureAsk,
+    ) -> Result<bool, TaskRequestError> {
+        if !self.tasks.lock().unwrap().contains(&task_id) {
+            return Ok(false);
+        }
+        self.tell(TaskEvent::CaptureFrame {
+            task_id,
+            capture_id,
+            ask,
+        });
+        Ok(true)
+    }
+
+    /// A dozing guest wakes for the program and leaves deep idle, as a session's does.
+    fn ready_task(&self, _: i32) {
+        if self.state() == SessionState::Dozing {
+            self.set_state(SessionState::Active);
+            self.maintenance();
+        }
+    }
+
     fn captured(
         &self,
         _: &dsa_host_core::input::CaptureInput,

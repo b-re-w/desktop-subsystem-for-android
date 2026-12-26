@@ -26,6 +26,7 @@
 #include "channel_messages.h"
 #include "compose_request.h"
 #include "cpu_upload.h"
+#include "dsx_display_id.h"
 #include "frame_pipeline.h"
 #include "host_renderer.h"
 #include "resize_trace.h"
@@ -54,6 +55,8 @@ struct FrameLayer {
     bool newPicture = false;
     dsx::RowBand damage;
     bool damageKnown = false;
+    // SurfaceFlinger said the layer is not secure. A layer it said nothing of counts as secure.
+    bool notSecure = false;
 };
 
 // A layer whose buffer a CPU writes, for the copy of its picture up to the host.
@@ -88,7 +91,7 @@ class TaskComposer {
 
     // Display IDs given to tasks: 1 upwards. Display 0 is the host renderer's own.
     static constexpr uint32_t kFirstTaskDisplay = 1;
-    static constexpr uint32_t kTaskDisplays = 63;
+    static constexpr uint32_t kTaskDisplays = DSX_MAX_TASK_DISPLAYS;
 
     // onPresentStart runs once on the thread that sends frames to the host.
     explicit TaskComposer(std::function<void()> onPresentStart = {});
@@ -132,7 +135,11 @@ class TaskComposer {
 
    private:
     struct Output {
+        // The task's display, which the host is told of.
         uint32_t display = 0;
+        // The display its frames are posted to now: `display`, with the word that they hold no
+        // secure layer when they hold none (displayOfFrame). The one that exists on the host.
+        uint32_t shownOn = 0;
         // The size of the task's frames: the host display's size.
         int64_t width = 0;
         int64_t height = 0;
@@ -150,6 +157,8 @@ class TaskComposer {
         // second is there so the host can copy one while the next is composed when it does not
         // (composeTargetSlot).
         uint32_t targets[2] = {0, 0};
+        // Whether what each holds was composed whole from layers none of which is secure.
+        bool notSecure[2] = {false, false};
         // Where the next frame differs from the one last posted to the window.
         FrameDamage damage;
         // The target the last frame was composed into; -1 for none.
@@ -182,6 +191,9 @@ class TaskComposer {
     // SurfaceFlinger handed the frame over, on the trace's clock.
     void compose(Frame& frame, double presentedMs);
     uint32_t sharedHandleLocked(const BufferRef& buffer);
+    // Posts `colorBuffer` as the task's frame, on the display that says whether it holds a secure
+    // layer. False when the host would not make that display: nothing is posted then.
+    bool postLocked(Output& output, uint32_t colorBuffer, bool noSecureLayer);
     void releaseOutputLocked(Output& output);
     void syncGenerationLocked();
     void reconnectLoop();

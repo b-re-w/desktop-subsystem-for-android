@@ -14,6 +14,7 @@ use crate::compositor::window_mode::{picture_in_picture_place, WindowMode};
 use crate::ime::ImeCursor;
 use crate::input::PointerMapper;
 use crate::keys::KeyMapper;
+use crate::screenshot::WindowPicture;
 use crate::tasks::AppLook as App;
 use crate::window_words::WindowWord;
 use wayland_client::protocol::wl_surface::{self, WlSurface};
@@ -575,6 +576,22 @@ impl State {
             } => self.popup_of(*task_id, *parent),
             // The subsystem's key command: the window's key map takes the keys as the keyboard's;
             // the window is not activated for them.
+            WindowChange::Capture {
+                task_id,
+                capture_id,
+                picture: WindowPicture::Shown,
+            } => self.capture(*task_id, *capture_id),
+            // The desktop suspended the window: it is answered from its next frame.
+            WindowChange::Capture {
+                task_id,
+                capture_id,
+                picture: WindowPicture::Next,
+            } => self.next.wait(*task_id, *capture_id, ()),
+            WindowChange::Capture {
+                capture_id,
+                picture: WindowPicture::Ended,
+                ..
+            } => self.next.ended(*capture_id),
             WindowChange::Keys {
                 task_id,
                 key_codes,
@@ -638,6 +655,8 @@ impl State {
         }
         self.drop_popups(task_id);
         self.popup_places.remove(&task_id);
+        // The window manager answers the pictures the window owed.
+        self.next.take(task_id);
         self.leave_pip(task_id);
         self.key_map_closed(task_id);
         // A pointer held for a pointer capture is let go with the window.
@@ -683,6 +702,9 @@ impl State {
             }
             if let Some(window) = self.windows.get_mut(&task_id) {
                 window.model.frame_shown((frame.width, frame.height));
+                // What the window shows now, for a picture of it, as for a GPU frame.
+                window.last_gpu = None;
+                window.last = Some(frame);
             }
             return;
         }

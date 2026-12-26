@@ -619,6 +619,17 @@ impl UserGuest for Notifying {
         Err(TaskRequestError::Failed("no input here".into()))
     }
 
+    fn capture_frame(
+        &self,
+        _: i32,
+        _: u64,
+        _: dsa_host_core::screenshot::CaptureAsk,
+    ) -> Result<bool, dsa_host_core::tasks::TaskRequestError> {
+        Ok(false)
+    }
+
+    fn ready_task(&self, _: i32) {}
+
     fn captured(
         &self,
         _: &dsa_host_core::input::CaptureInput,
@@ -690,6 +701,17 @@ impl UserGuest for CrashedAndroid {
     fn ime(&self, _: &ImeEvent) -> Result<(), TaskRequestError> {
         Err(TaskRequestError::Failed("no input here".into()))
     }
+
+    fn capture_frame(
+        &self,
+        _: i32,
+        _: u64,
+        _: dsa_host_core::screenshot::CaptureAsk,
+    ) -> Result<bool, dsa_host_core::tasks::TaskRequestError> {
+        Ok(false)
+    }
+
+    fn ready_task(&self, _: i32) {}
 
     fn captured(
         &self,
@@ -829,6 +851,17 @@ impl UserGuest for Booting {
     fn ime(&self, _: &ImeEvent) -> Result<(), TaskRequestError> {
         Err(TaskRequestError::Failed("no input here".into()))
     }
+
+    fn capture_frame(
+        &self,
+        _: i32,
+        _: u64,
+        _: dsa_host_core::screenshot::CaptureAsk,
+    ) -> Result<bool, dsa_host_core::tasks::TaskRequestError> {
+        Ok(false)
+    }
+
+    fn ready_task(&self, _: i32) {}
 
     fn captured(
         &self,
@@ -976,6 +1009,17 @@ impl UserGuest for Stalled {
     fn ime(&self, _: &ImeEvent) -> Result<(), TaskRequestError> {
         Err(TaskRequestError::Failed("no input here".into()))
     }
+
+    fn capture_frame(
+        &self,
+        _: i32,
+        _: u64,
+        _: dsa_host_core::screenshot::CaptureAsk,
+    ) -> Result<bool, dsa_host_core::tasks::TaskRequestError> {
+        Ok(false)
+    }
+
+    fn ready_task(&self, _: i32) {}
 
     fn captured(
         &self,
@@ -1330,6 +1374,17 @@ impl UserGuest for RootRecorder {
         Err(TaskRequestError::Failed("no input here".into()))
     }
 
+    fn capture_frame(
+        &self,
+        _: i32,
+        _: u64,
+        _: dsa_host_core::screenshot::CaptureAsk,
+    ) -> Result<bool, dsa_host_core::tasks::TaskRequestError> {
+        Ok(false)
+    }
+
+    fn ready_task(&self, _: i32) {}
+
     fn captured(
         &self,
         _: &dsa_host_core::input::CaptureInput,
@@ -1563,6 +1618,17 @@ impl UserGuest for StaysStarting {
         Err(TaskRequestError::Failed("no input here".into()))
     }
 
+    fn capture_frame(
+        &self,
+        _: i32,
+        _: u64,
+        _: dsa_host_core::screenshot::CaptureAsk,
+    ) -> Result<bool, dsa_host_core::tasks::TaskRequestError> {
+        Ok(false)
+    }
+
+    fn ready_task(&self, _: i32) {}
+
     fn captured(
         &self,
         _: &dsa_host_core::input::CaptureInput,
@@ -1660,6 +1726,17 @@ impl UserGuest for Reporting {
     fn ime(&self, _: &ImeEvent) -> Result<(), TaskRequestError> {
         Err(TaskRequestError::Failed("no input here".into()))
     }
+
+    fn capture_frame(
+        &self,
+        _: i32,
+        _: u64,
+        _: dsa_host_core::screenshot::CaptureAsk,
+    ) -> Result<bool, dsa_host_core::tasks::TaskRequestError> {
+        Ok(false)
+    }
+
+    fn ready_task(&self, _: i32) {}
 
     fn captured(
         &self,

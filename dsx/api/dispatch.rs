@@ -39,6 +39,7 @@ use dsx_window::drag::{self, DragChunk, DragItem, DragOffer, DragOut, DragRead};
 use dsx_window::ime::ImeEvent;
 use dsx_window::input::{CaptureInput, InputEvent, PointerEvent, StreamPointers};
 use dsx_window::keys::KeyEvent;
+use dsx_window::screenshot::CaptureAsk;
 use dsx_window::tasks::{AppSettingsPage, TaskRequest, TaskRequestError};
 use dsx_window::touch_gestures::TouchGesturesState;
 use dsx_window::widget_stacks;
@@ -149,6 +150,20 @@ pub trait UserGuest: Send + Sync {
     fn pointer(&self, event: &PointerEvent) -> Result<(), TaskRequestError>;
     /// Passes a key pressed or released in a task's window to this guest.
     fn key(&self, event: &KeyEvent) -> Result<(), TaskRequestError>;
+    /// Asks the window manager for the frame task `task_id`'s window shows, for a picture
+    /// of the app, or for what else `ask` says; it answers with AnswerCaptureFrame naming
+    /// `capture_id`. False when the guest has no such task.
+    fn capture_frame(
+        &self,
+        task_id: i32,
+        capture_id: u64,
+        ask: CaptureAsk,
+    ) -> Result<bool, TaskRequestError>;
+    /// A program is about to use task `task_id`, whose window need not be shown. A guest that
+    /// rests because no window is shown wakes as for a window shown, and this returns once the
+    /// task can be read and takes input, or after a bound when it cannot. A guest that does not
+    /// rest, or does not run, returns at once.
+    fn ready_task(&self, task_id: i32);
     /// Passes text composed or committed in a task's window to this guest.
     fn ime(&self, event: &ImeEvent) -> Result<(), TaskRequestError>;
     /// Passes the mouse of a task that holds pointer capture, or the end of the capture, to
@@ -943,6 +958,8 @@ pub struct ApiService<U: ?Sized + UserGuest + 'static> {
     graphics: Mutex<HashMap<String, GraphicsState>>,
     /// Each save of settings, which the watches of the status pass on.
     settings_saves: Arc<SettingsSaves>,
+    /// The pictures of apps that wait for the window manager.
+    captures: crate::screenshots::Captures,
 }
 
 /// The saves of settings through this service, for the watches of the status: how many there
@@ -991,7 +1008,13 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
             touch_gestures: Mutex::new(HashMap::new()),
             graphics: Mutex::new(HashMap::new()),
             settings_saves: Arc::new(SettingsSaves::default()),
+            captures: crate::screenshots::Captures::default(),
         }
+    }
+
+    /// The pictures of apps that wait for the window manager.
+    pub(crate) fn captures(&self) -> &crate::screenshots::Captures {
+        &self.captures
     }
 
     /// Hands the requests only `guest`'s kind of guest answers, and its part of the settings,
@@ -1215,6 +1238,23 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
                 self.watch_accessibility(connection, &peer, request.id, target);
                 return None;
             }
+            // A picture of an app's window, and the window manager's part of it.
+            let screenshot = match &request.body {
+                Some(request::Body::TakeScreenshot(take)) => {
+                    Some(self.take_screenshot(&peer, take))
+                }
+                Some(request::Body::AnswerCaptureFrame(answer)) => {
+                    Some(self.answer_capture_frame(&peer, answer.clone()))
+                }
+                _ => None,
+            };
+            if let Some(body) = screenshot {
+                let response = Response {
+                    id: request.id,
+                    body: Some(body),
+                };
+                return Some((connection, Some(response)));
+            }
             match self.answer(&peer, client, request) {
                 Answer::Answered(response) => Some((connection, Some(response))),
                 // A request only the guest knows, which may take the connection for a stream
@@ -1280,6 +1320,7 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
         // answer finds it.
         if window_manager {
             self.guest.window_manager_watching(&peer.user, true);
+            self.captures.join(&peer.user);
             // The guest that keeps a window manager running hears that it is up, and below
             // that it went away, rather than asking about it on the clock.
             android.window_manager_watching(true);
@@ -1295,6 +1336,7 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
         if !told {
             if window_manager {
                 self.guest.window_manager_watching(&peer.user, false);
+                self.captures.leave(&peer.user);
                 android.window_manager_watching(false);
             }
             return;
@@ -1309,11 +1351,13 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
             bell,
             |out| {
                 pass_on(&events, |event| {
-                    // Only a window manager shows windows to press keys in, or to open for
-                    // an app that was opened.
+                    // Only a window manager shows windows to press keys in, to open for an
+                    // app that was opened, or to read a picture from.
                     if matches!(
                         event,
-                        GuestTaskEvent::WindowKeys(_) | GuestTaskEvent::Launched { .. }
+                        GuestTaskEvent::WindowKeys(_)
+                            | GuestTaskEvent::Launched { .. }
+                            | GuestTaskEvent::CaptureFrame { .. }
                     ) && !window_manager
                     {
                         return true;
@@ -1333,6 +1377,7 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
         // A press that waits for this window manager's answer gets none now.
         if window_manager {
             self.guest.window_manager_watching(&peer.user, false);
+            self.captures.leave(&peer.user);
             android.window_manager_watching(false);
         }
     }

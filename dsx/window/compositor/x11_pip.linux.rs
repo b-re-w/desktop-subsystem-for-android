@@ -26,6 +26,7 @@ use std::collections::HashMap;
 use std::os::fd::OwnedFd;
 use std::sync::{Arc, Mutex};
 
+use crate::compositor::frame_display::task_display;
 use crate::compositor::window_hosts::FromHost;
 use crate::input::WindowInput;
 use x11rb::connection::Connection;
@@ -674,10 +675,10 @@ impl X11Pip {
             return;
         }
         let _ = c.render_create_picture(picture, pixmap, format, &Default::default());
-        if let Some((old_pixmap, old_picture)) = self
-            .images
-            .insert((image.display_id, image.slot), (pixmap, picture))
-        {
+        if let Some((old_pixmap, old_picture)) = self.images.insert(
+            (task_display(image.display_id), image.slot),
+            (pixmap, picture),
+        ) {
             let _ = c.render_free_picture(old_picture);
             let _ = c.free_pixmap(old_pixmap);
         }

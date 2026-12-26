@@ -146,6 +146,7 @@ use crate::app_window::AppWindowLooks;
 use crate::key_map::KeyMapModel;
 use crate::key_map_follow::KeyMapFeed;
 use crate::records::AppPlaces;
+use crate::screenshot::WindowPicture;
 use crate::ui_automation::AppTrees;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetForegroundWindow, GetSystemMetrics, SendMessageW, SetForegroundWindow, SC_CLOSE,
@@ -3649,6 +3650,33 @@ impl Ui {
                             });
                         }
                     }
+                    // A picture of the app: the frame the window shows, read on a
+                    // thread of its own; the window is neither activated nor shown for it.
+                    ToHost::Capture {
+                        task_id,
+                        capture_id,
+                        picture: WindowPicture::Shown,
+                    } => {
+                        let presenter = self
+                            .open
+                            .get(&task_id)
+                            .and_then(|hwnd| window_data(*hwnd))
+                            .and_then(|data| data.presenter.borrow().clone());
+                        match presenter {
+                            Some(presenter) => super::screenshot::capture(
+                                presenter,
+                                task_id,
+                                capture_id,
+                                Arc::clone(&self.setup.report),
+                            ),
+                            None => (self.setup.report)(FromHost::FrameCaptured {
+                                task_id,
+                                capture: crate::screenshot::FrameCapture::no_window(capture_id),
+                            }),
+                        }
+                    }
+                    // The connection's thread takes the others: the frame comes to it too.
+                    ToHost::Capture { .. } => {}
                     // The window host's `WindowTasks` takes it, before it reaches this thread;
                     // the window itself shows the same.
                     ToHost::ShownTask { .. } => {}

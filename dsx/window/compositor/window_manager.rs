@@ -32,6 +32,7 @@ use crate::compositor::frame_stall::{FrameStall, Stall};
 use crate::compositor::gpu_reset::{GpuResetWindows, Report};
 use crate::compositor::host_vsync::{GuestVsync, HostVsync, Phase};
 use crate::compositor::manager_looks::{earliest, ManagerLooks};
+use crate::compositor::next_frame::MinimizedPictures;
 use crate::compositor::program_exit::CrashRestarts;
 use crate::compositor::resize_queue::DrawnFrames;
 use crate::compositor::shown_windows::{CoverWatch, ShownWindows};
@@ -210,7 +211,7 @@ pub trait Platform {
     fn media_pressed(&mut self, package: String, command: MediaCommand) -> bool;
 
     /// Whether a minimized window keeps its frames (its route stays), or gives them up until
-    /// it is shown again.
+    /// it is shown again or a program takes a picture of it ([`MinimizedPictures`]).
     fn minimized_keeps_frames(&self) -> bool;
     /// The window host on `host` is about to be sent `window`: its frames go to that window
     /// host from now on.
@@ -339,6 +340,8 @@ pub struct Manager<P: Platform> {
     /// The package each window host that connected said it shows, until its connection ends.
     host_packages: HashMap<HostId, String>,
     shown: ShownWindows,
+    /// The pictures of minimized windows that wait: such a window's frames have a route.
+    pictures: MinimizedPictures,
     /// The task windows covered by other windows or on another virtual desktop, and since when.
     covers: CoverWatch,
     /// When the task windows were last looked at for that.
@@ -385,6 +388,7 @@ impl<P: Platform> Manager<P> {
             hosts,
             host_packages: HashMap::new(),
             shown: ShownWindows::new(),
+            pictures: MinimizedPictures::new(),
             covers: CoverWatch::default(),
             covers_checked,
             covers_changed: false,
@@ -568,6 +572,11 @@ impl<P: Platform> Manager<P> {
                 // A new watch may follow a restart of the service, which forgot the word on
                 // shown windows.
                 self.shown.retell();
+                // And whoever waited for a picture went with it.
+                let ended = self.pictures.end_all();
+                if !ended.is_empty() {
+                    self.change(ended, now);
+                }
                 // And a guest that started again ticks on its own clock's phase.
                 let told = self.vsync.guest_restarted(now);
                 self.tell_vsync(told);
@@ -586,7 +595,14 @@ impl<P: Platform> Manager<P> {
                     self.carry_out(actions);
                 }
                 self.note_opening_monitors(std::slice::from_ref(&*event));
-                let changes = self.windows.apply(&event);
+                let mut changes = self.windows.apply(&event);
+                // A minimized window shows no frame: a picture of it is of its next one.
+                let drawn_for = {
+                    let shown = &self.shown;
+                    self.pictures.asked(&mut changes, |task_id| {
+                        shown.shown_among(&[task_id]).is_empty()
+                    })
+                };
                 for note in self.windows.take_notes() {
                     self.log(&note);
                 }
@@ -595,6 +611,7 @@ impl<P: Platform> Manager<P> {
                 // maximise, a snap) is reconfigured for it now, at a size it has.
                 let requests = self.windows.reconfigures(now);
                 self.request(requests);
+                self.draw_for_pictures(drawn_for);
             }
             ManagerEvent::Word { task_id, word } => {
                 let changes = self.windows.word(task_id, word);
@@ -866,6 +883,10 @@ impl<P: Platform> Manager<P> {
             FromHost::KeysAnswered {
                 press_id, outcome, ..
             } => self.request(vec![TaskRequest::AnswerKeys { press_id, outcome }]),
+            // The frame a window showed for a picture of the app: the service answers whoever asked.
+            FromHost::FrameCaptured { capture, .. } => {
+                self.request(vec![TaskRequest::AnswerCapture(capture)])
+            }
             FromHost::MediaButton { task_id, button } => {
                 let window = self.resets.window_of(task_id);
                 let Some((package, command)) = self.hosts.media_pressed(window, button) else {
@@ -928,12 +949,29 @@ impl<P: Platform> Manager<P> {
     /// Sends `requests` to the guest in order, and stops at the first that does not reach it.
     pub fn request(&mut self, requests: Vec<TaskRequest>) {
         for request in requests {
+            self.pictures.told(&request);
             if !self.platform.request(request) {
                 self.log(&format!(
                     "the request thread has ended; a window's change does not reach {}",
                     Self::guest_name()
                 ));
                 return;
+            }
+        }
+    }
+
+    /// Has the guest draw each of `tasks` for the pictures of its minimized window, which its
+    /// window was told of: once its frames have a route, so the frame that comes reaches the
+    /// window. An app at rest draws none by itself.
+    fn draw_for_pictures(&mut self, tasks: Vec<i32>) {
+        if tasks.is_empty() {
+            return;
+        }
+        self.publish();
+        for task_id in tasks {
+            // No window took the picture: it is answered so already.
+            if self.pictures.wait_for(task_id) {
+                self.request(vec![TaskRequest::RequestFrame { task_id }]);
             }
         }
     }
@@ -1329,6 +1367,7 @@ impl<P: Platform> Manager<P> {
                         | ToHost::PointerCapture { .. }
                         | ToHost::Word { .. }
                         | ToHost::Keys { .. }
+                        | ToHost::Capture { .. }
                         | ToHost::Pad { .. }
                         | ToHost::CaptionTone { .. }
                         | ToHost::CaptionMode { .. }
@@ -1409,14 +1448,16 @@ impl<P: Platform> Manager<P> {
         // over after a GPU reset draws into that window. Every task with a window takes its
         // frames whether or not its window host has connected: the first ones are often its
         // splash screen, drawn once. A minimized window keeps them only when the platform
-        // says so.
+        // says so, or while a picture of it waits for its next frame.
         let keeps_minimized = self.platform.minimized_keeps_frames();
         let routes: Vec<Route> = self
             .windows
             .routes()
             .into_iter()
             .filter(|(_, task_id)| {
-                keeps_minimized || !self.shown.shown_among(&[*task_id]).is_empty()
+                keeps_minimized
+                    || !self.shown.shown_among(&[*task_id]).is_empty()
+                    || self.pictures.wait_for(*task_id)
             })
             .map(|(display_id, task_id)| {
                 let window = self.resets.window_of(task_id);

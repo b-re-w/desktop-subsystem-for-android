@@ -20,6 +20,7 @@
 use std::io::Write as _;
 use std::sync::{Arc, OnceLock};
 
+use crate::compositor::task_frames::{Frame, Shown};
 use crate::compositor::window_hosts::FromHost;
 use wayland_client::protocol::wl_data_source::{self, WlDataSource};
 use wayland_client::protocol::wl_shm::Format;
@@ -33,7 +34,7 @@ use wayland_protocols::xdg::shell::client::xdg_surface::{self, XdgSurface};
 
 use super::screenshot_folder as screenshot;
 use super::shm::ShmBuffer;
-use super::State;
+use super::{Event, State};
 use crate::compositor::drawn_title_bar::Coverage;
 pub use crate::compositor::drawn_window_menu::MenuPlace;
 use crate::compositor::drawn_window_menu::{
@@ -45,6 +46,7 @@ use crate::compositor::x11_pip::MenuInput;
 use crate::key_map::{MapEnd, MapShortcut};
 use crate::key_map_windows::{EditorMenu, EditorMenuEntry};
 use crate::program_names::names;
+use crate::screenshot::{FrameCapture, Part};
 use crate::ui_text::key_map::key_map_text;
 use dsx_base::png::{self, Rgba};
 
@@ -702,29 +704,12 @@ impl State {
     /// Takes a screenshot of `task_id`'s window: its last frame without the title bar's
     /// band, to the clipboard (from the input event `serial`) and the Screenshots folder.
     fn screenshot(&mut self, task_id: i32, serial: u32) {
-        let Some(window) = self.windows.get(&task_id) else {
+        if !self.windows.contains_key(&task_id) {
             return;
-        };
-        // The frame is the task's, in its pixels: the band covers fewer or more of its rows
-        // when the window shows it at another scale.
-        let band = window.model.caption_rows_in_frame();
-        // A GPU frame is read back from under the band only; a frame in memory has it all.
-        let last_gpu = window.last_gpu;
-        let frame = match last_gpu {
-            Some((display_id, frame)) => self
-                .read_gpu_frame(display_id, frame, band)
-                .map(|frame| (frame, 0)),
-            None => self
-                .windows
-                .get(&task_id)
-                .and_then(|window| window.last.clone())
-                .map(|frame| (frame, band))
-                .ok_or_else(|| "the app has not drawn its window yet".to_string()),
-        };
-        let image = frame.and_then(|(frame, band)| {
-            screenshot::app_content(&frame.pixels, frame.width, frame.height, band)
-                .ok_or_else(|| "the window shows nothing under its title bar".to_string())
-        });
+        }
+        let image = self
+            .read_frame(task_id, Part::UnderTitleBar)
+            .map(|(image, _)| image);
         let image = match image {
             Ok(image) => image,
             Err(why) => {
@@ -756,6 +741,97 @@ impl State {
         }
     }
 
+    /// Reads `part` of the frame `task_id`'s window shows, and whether it is known to hold no
+    /// secure layer. The window is neither activated nor raised for it. The menu's Screenshot
+    /// and [`Self::capture`] both take it here.
+    fn read_frame(&mut self, task_id: i32, part: Part) -> Result<(png::Rgba, bool), String> {
+        let window = self.windows.get(&task_id).ok_or("the window has closed")?;
+        // The frame is the task's, in its pixels: the band covers fewer or more of its rows
+        // when the window shows it at another scale.
+        let cut = part.rows_cut(window.model.caption_rows_in_frame());
+        // A GPU frame is read back from under the cut rows only; a frame in memory has it all.
+        let (frame, cut) = match window.last_gpu {
+            Some((display_id, frame)) => (self.read_gpu_frame(display_id, frame, cut)?, 0),
+            None => (
+                window
+                    .last
+                    .clone()
+                    .ok_or("the app has not drawn its window yet")?,
+                cut,
+            ),
+        };
+        picture_of(&frame, cut)
+    }
+
+    /// Reads the whole frame `task_id`'s window shows for the picture `capture_id` of the app
+    /// and reports it as a PNG in the task's pixels, with the scale the window shows it at. It
+    /// is encoded on a thread of its own, so the windows keep answering.
+    pub(crate) fn capture(&mut self, task_id: i32, capture_id: u64) {
+        let frame = self.read_frame(task_id, Part::Whole);
+        self.answer_captures(task_id, vec![capture_id], frame);
+    }
+
+    /// The next frame of `task_id`'s window is here, from `display_id`: the pictures that waited
+    /// for it, while the window was minimized, are answered from it, whatever the window makes
+    /// of it. It is read only when one does wait.
+    pub(crate) fn frame_for_pictures(&mut self, task_id: i32, display_id: u32, frame: &Shown) {
+        if !self.next.wait_for(task_id) {
+            return;
+        }
+        let capture_ids = self.next.take_ids(task_id);
+        let frame = match frame {
+            Shown::Pixels(frame) => picture_of(frame, 0),
+            Shown::Gpu(frame) => self
+                .read_gpu_frame(display_id, *frame, 0)
+                .and_then(|frame| picture_of(&frame, 0)),
+        };
+        self.answer_captures(task_id, capture_ids, frame);
+    }
+
+    /// Reports `frame` of `task_id`'s window for each of `capture_ids`.
+    fn answer_captures(
+        &mut self,
+        task_id: i32,
+        capture_ids: Vec<u64>,
+        frame: Result<(png::Rgba, bool), String>,
+    ) {
+        let scale = self
+            .windows
+            .get(&task_id)
+            .map(|window| window.model.frame_scale);
+        let events = self.events.clone();
+        let answer = move |capture: FrameCapture| {
+            capture.answer_all(&capture_ids, |capture| {
+                events.send(Event::Report(FromHost::FrameCaptured { task_id, capture }));
+            });
+        };
+        // Each answer takes the name of its own picture.
+        let capture_id = 0;
+        let (scale, image, no_secure_layer) = match (scale, frame) {
+            (None, _) => return answer(FrameCapture::no_window(capture_id)),
+            (Some(_), Err(why)) => return answer(FrameCapture::failed(capture_id, why)),
+            (Some(scale), Ok((image, no_secure_layer))) => (scale, image, no_secure_layer),
+        };
+        let answer_from_thread = answer.clone();
+        let spawned = std::thread::Builder::new()
+            .name(format!("{}-screenshot", super::desktop_names().namespace))
+            .spawn(move || {
+                answer_from_thread(FrameCapture::of(
+                    capture_id,
+                    (image.width, image.height),
+                    scale,
+                    no_secure_layer,
+                    || Ok(png::encode(&image, false)),
+                ));
+            });
+        if let Err(why) = spawned {
+            answer(FrameCapture::failed(
+                capture_id,
+                format!("could not start encoding the frame: {why}"),
+            ));
+        }
+    }
+
     /// The screenshot becomes the desktop's clipboard, as `image/png`.
     fn set_clipboard_shot(&mut self, shot: Arc<Shot>, serial: u32) {
         let (Some(manager), Some(device)) = (&self.data_manager, &self.data_device) else {
@@ -766,6 +842,13 @@ impl State {
         device.set_selection(Some(&source), serial);
         self.data_state.replace_source(source);
     }
+}
+
+/// `frame` less its top `cut` rows, and whether it is known to hold no secure layer.
+fn picture_of(frame: &Frame, cut: u32) -> Result<(png::Rgba, bool), String> {
+    let image = screenshot::app_content(&frame.pixels, frame.width, frame.height, cut)
+        .ok_or("the window shows nothing under its title bar")?;
+    Ok((image, frame.no_secure_layer))
 }
 
 impl Dispatch<WlSurface, MenuSurface> for State {
@@ -855,5 +938,28 @@ impl Dispatch<WlDataSource, Arc<Shot>> for State {
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fr45_a_picture_is_the_whole_frame_and_says_whether_it_may_hold_a_secure_layer() {
+        let frame = |no_secure_layer| Frame {
+            width: 1,
+            height: 2,
+            pixels: vec![1, 2, 3, 0xff, 4, 5, 6, 0xff],
+            no_secure_layer,
+        };
+        let (image, no_secure_layer) = picture_of(&frame(true), 0).unwrap();
+        assert_eq!((image.width, image.height), (1, 2));
+        assert_eq!(image.pixels, [3, 2, 1, 0xff, 6, 5, 4, 0xff]);
+        assert!(no_secure_layer);
+        assert!(!picture_of(&frame(false), 0).unwrap().1);
+        let (under, _) = picture_of(&frame(true), 1).unwrap();
+        assert_eq!(under.pixels, [6, 5, 4, 0xff]);
+        assert!(picture_of(&frame(true), 2).is_err());
     }
 }

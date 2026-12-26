@@ -1569,6 +1569,11 @@ impl TaskWindow {
         super::screenshot::band_rows(self.band_height(), self.frame_scale)
     }
 
+    /// How large the window shows each of the task's pixels (window pixels per task pixels).
+    pub fn frame_scale(&self) -> (u32, u32) {
+        self.frame_scale
+    }
+
     fn ptr(&self) -> *mut AnyObject {
         Retained::as_ptr(&self.window) as *mut AnyObject
     }

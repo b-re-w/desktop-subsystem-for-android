@@ -390,6 +390,10 @@ pub enum TaskRequest {
     /// The task whose window is the active one, for a guest that follows its windows; `None`
     /// when none of them is.
     ActiveWindow { task_id: Option<i32> },
+    /// The window manager's answer to a request for the frame a task's window shows, for a
+    /// picture of the app. It goes to the service, which passes it to the picture that waits for
+    /// it; the guest never sees it.
+    AnswerCapture(crate::screenshot::FrameCapture),
 }
 
 impl TaskRequest {
@@ -555,6 +559,9 @@ impl TaskRequest {
             }
             TaskRequest::ActiveWindow { task_id } => {
                 format!("follow the active window: {task_id:?}")
+            }
+            TaskRequest::AnswerCapture(capture) => {
+                format!("answer the picture {}", capture.capture_id)
             }
         }
     }
@@ -726,6 +733,15 @@ pub enum TaskEvent<A, P> {
     /// the cursor it is passed on as it comes and is not part of the tasks a late watcher
     /// starts from.
     Launched { package_name: String },
+    /// Read the frame the window of the task shows, for a picture of the app, and
+    /// answer naming `capture_id`. Passed on as it comes, for a task the guest has, and not part
+    /// of the tasks a late watcher starts from. `ask` says when only the scale is wanted, or
+    /// that the picture is no longer waited for.
+    CaptureFrame {
+        task_id: i32,
+        capture_id: u64,
+        ask: crate::screenshot::CaptureAsk,
+    },
 }
 
 impl<A, P> TaskEvent<A, P> {
@@ -737,7 +753,8 @@ impl<A, P> TaskEvent<A, P> {
             | TaskEvent::Frames { task_id, .. }
             | TaskEvent::ImeCursor { task_id, .. }
             | TaskEvent::ImeEditor { task_id, .. }
-            | TaskEvent::PointerCapture { task_id, .. } => Some(*task_id),
+            | TaskEvent::PointerCapture { task_id, .. }
+            | TaskEvent::CaptureFrame { task_id, .. } => Some(*task_id),
             TaskEvent::WindowKeys(keys) => Some(keys.task_id),
             TaskEvent::App(_)
             | TaskEvent::Installed(_)
@@ -1093,6 +1110,8 @@ impl<A: TableApp> TaskTable<A> {
                 self.editors.insert(*task_id, editor.clone());
                 true
             }
+            // Passed on as it comes, for a task the guest has; nothing of it is kept.
+            TaskEvent::CaptureFrame { task_id, .. } => self.tasks.contains_key(task_id),
             TaskEvent::PointerCapture { task_id, captured } => {
                 // Only for a task there is a window of; a task holds it or not.
                 if !self.knows(*task_id) {

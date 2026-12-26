@@ -32,7 +32,7 @@ pub fn take(shot: Shot) {
 }
 
 fn shoot(shot: &Shot) -> Result<(), String> {
-    let png = unsafe { encode_png(shot)? };
+    let png = png(shot)?;
     // The pasteboard first: a folder that cannot be written still leaves the picture to
     // paste.
     let pasted = png.clone();
@@ -52,6 +52,11 @@ fn shoot(shot: &Shot) -> Result<(), String> {
         p.exists()
     });
     std::fs::write(&path, &png).map_err(|e| format!("could not save {}: {e}", path.display()))
+}
+
+/// The PNG of `shot`, for the menu's Screenshot and the pictures the window manager asks for.
+pub fn png(shot: &Shot) -> Result<Vec<u8>, String> {
+    autoreleasepool(|_| unsafe { encode_png(shot) })
 }
 
 /// The user's language, clock and screenshot folder setting.

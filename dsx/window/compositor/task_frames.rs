@@ -14,6 +14,8 @@ pub struct Frame {
     pub height: u32,
     /// `width * 4` bytes a row, `XRGB8888`.
     pub pixels: Vec<u8>,
+    /// Whether it is known to hold no secure layer (`frame_display`).
+    pub no_secure_layer: bool,
 }
 
 /// The largest side of a frame taken, in pixels; a larger one comes from a broken guest.
@@ -34,6 +36,7 @@ impl Frame {
             width,
             height,
             pixels: rgba_to_xrgb(&rgba[..len]),
+            no_secure_layer: false,
         })
     }
 
@@ -46,6 +49,7 @@ impl Frame {
             width,
             height,
             pixels: pixel.repeat(width as usize * height as usize),
+            no_secure_layer: false,
         }
     }
 
@@ -76,6 +80,7 @@ impl Frame {
             width,
             height,
             pixels,
+            no_secure_layer: self.no_secure_layer,
         }
     }
 
@@ -152,7 +157,9 @@ pub struct GpuFrame {
     pub damage: Option<crate::compositor::frame_damage::DamageRect>,
 }
 
-/// One GPU image of a display, as the renderer exported it.
+/// One GPU image of a display, as the renderer exported it. The display is the one its frames
+/// come on, so it also says whether they are known to hold no secure layer (`frame_display`);
+/// the renderer exports new images when that changes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GpuImage {
     pub display_id: u32,
@@ -371,11 +378,13 @@ mod tests {
             width: 2,
             height: 1,
             pixels: vec![1, 1, 1, 0xff, 2, 2, 2, 0xff],
+            no_secure_layer: true,
         };
         let twice = frame.scaled((4, 2));
         assert_eq!((twice.width, twice.height), (4, 2));
         let row = [1, 1, 1, 0xff, 1, 1, 1, 0xff, 2, 2, 2, 0xff, 2, 2, 2, 0xff];
         assert_eq!(twice.pixels, [row, row].concat());
+        assert!(twice.no_secure_layer, "it is the same frame");
         assert_eq!(frame.scaled((2, 1)), frame);
         assert_eq!(twice.scaled((2, 1)), frame);
     }

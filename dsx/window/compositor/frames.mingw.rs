@@ -23,6 +23,7 @@ use windows_sys::Win32::System::Threading::{
 };
 
 use crate::compositor::frame_buffers::image_bytes;
+use crate::compositor::frame_display::{holds_no_secure_layer, task_display};
 use crate::compositor::memory_frames::MemoryFrame;
 
 use super::frame_ring::next_set;
@@ -129,8 +130,10 @@ pub trait FrameTarget: Send + Sync {
 
     /// A texture of exactly `width` x `height` pixels for the next frame, or `None` when
     /// the window cannot show one. The size is the guest buffer's, the largest a frame of
-    /// the task can be, so it stays the same while the window is resized.
-    fn texture(&self, width: u32, height: u32) -> Option<Arc<Self::Texture>>;
+    /// the task can be, so it stays the same while the window is resized. A texture is for
+    /// frames that all hold `no_secure_layer`, or for frames none of which is known to.
+    fn texture(&self, width: u32, height: u32, no_secure_layer: bool)
+        -> Option<Arc<Self::Texture>>;
 
     /// The shared handle the renderer opens `texture` by.
     fn handle(texture: &Self::Texture) -> isize;
@@ -141,8 +144,14 @@ pub trait FrameTarget: Send + Sync {
     fn set(texture: &Self::Texture) -> u32;
 
     /// A texture at least `width` x `height` pixels for the next frame read back to memory,
-    /// or `None` when the window cannot show one. The texture is kept while such frames fit.
-    fn pixel_texture(&self, width: u32, height: u32) -> Option<Arc<Self::Texture>>;
+    /// or `None` when the window cannot show one. The texture is kept while such frames fit
+    /// and `no_secure_layer` stays, as for [`FrameTarget::texture`].
+    fn pixel_texture(
+        &self,
+        width: u32,
+        height: u32,
+        no_secure_layer: bool,
+    ) -> Option<Arc<Self::Texture>>;
 
     /// Writes a frame of `size` pixels, RGBA rows from the top with no padding, into the
     /// top-left corner of `texture`. False when it could not.
@@ -389,6 +398,8 @@ impl<T: FrameTarget> FrameRouter<T> {
     /// The window of `display_id` and a texture of it a read-back frame of `width` x `height`
     /// pixels fits, kept as the one the display's frames go to; `None` drops the frame.
     fn give_pixel_texture(&self, display_id: u32, width: u32, height: u32) -> Option<Given<T>> {
+        let no_secure_layer = holds_no_secure_layer(display_id);
+        let display_id = task_display(display_id);
         let window = self
             .routes
             .lock()
@@ -396,7 +407,7 @@ impl<T: FrameTarget> FrameRouter<T> {
             .get(&display_id)
             .cloned();
         let given = window.and_then(|window| {
-            let texture = window.pixel_texture(width, height)?;
+            let texture = window.pixel_texture(width, height, no_secure_layer)?;
             Some((window, texture))
         });
         let mut all = self.given.lock().unwrap_or_else(|e| e.into_inner());
@@ -440,7 +451,8 @@ impl<T: MemoryTarget> FrameRouter<T> {
 ///
 /// Both calls come from the renderer's presentation thread, one display at a time: first
 /// [`DisplaySink::target`] for a frame, then, once the frame has been copied,
-/// [`DisplaySink::frame`].
+/// [`DisplaySink::frame`]. The display is the one the frame came on, which also says whether it
+/// holds a secure layer (`frame_display`).
 pub trait DisplaySink: Send + Sync {
     /// The shared NT handle of a Direct3D 11 texture of exactly `width` x `height` pixels in
     /// `DXGI_FORMAT_R8G8B8A8_UNORM` to copy the display's new frame into, or `None` to drop
@@ -474,6 +486,8 @@ pub trait DisplaySink: Send + Sync {
 
 impl<T: FrameTarget + 'static> DisplaySink for FrameRouter<T> {
     fn target(&self, display_id: u32, width: u32, height: u32) -> Option<isize> {
+        let no_secure_layer = holds_no_secure_layer(display_id);
+        let display_id = task_display(display_id);
         let window = self
             .routes
             .lock()
@@ -481,7 +495,7 @@ impl<T: FrameTarget + 'static> DisplaySink for FrameRouter<T> {
             .get(&display_id)
             .cloned();
         let given = window.and_then(|window| {
-            let texture = window.texture(width, height)?;
+            let texture = window.texture(width, height, no_secure_layer)?;
             Some((window, texture))
         });
         let handle = given.as_ref().map(|(_, texture)| T::handle(texture));
@@ -502,6 +516,7 @@ impl<T: FrameTarget + 'static> DisplaySink for FrameRouter<T> {
     }
 
     fn set(&self, display_id: u32) -> u32 {
+        let display_id = task_display(display_id);
         // While frames are read back the handle given is the section's, not the texture's.
         if let Some((set, _)) = self
             .sections
@@ -519,6 +534,7 @@ impl<T: FrameTarget + 'static> DisplaySink for FrameRouter<T> {
     }
 
     fn frame(&self, display_id: u32, content: (u32, u32)) {
+        let display_id = task_display(display_id);
         self.frame_came();
         let given = self
             .given
@@ -559,6 +575,7 @@ impl<T: FrameTarget + 'static> DisplaySink for FrameRouter<T> {
 
     fn pixel_target(&self, display_id: u32, width: u32, height: u32) -> Option<isize> {
         let given = self.give_pixel_texture(display_id, width, height);
+        let display_id = task_display(display_id);
         let mut sections = self.sections.lock().unwrap_or_else(|e| e.into_inner());
         if given.is_none() {
             sections.remove(&display_id);
@@ -615,6 +632,7 @@ mod tests {
     struct Texture {
         handle: isize,
         size: (u32, u32),
+        no_secure_layer: bool,
         dropped: Arc<AtomicUsize>,
     }
 
@@ -652,26 +670,31 @@ mod tests {
 
     impl FrameTarget for Window {
         type Texture = Texture;
-        fn texture(&self, width: u32, height: u32) -> Option<Arc<Texture>> {
+        fn texture(&self, width: u32, height: u32, open: bool) -> Option<Arc<Texture>> {
             let mut current = self.current.lock().unwrap();
-            if current.as_ref().map(|t| t.size) != Some((width, height)) {
+            if current.as_ref().map(|t| (t.size, t.no_secure_layer))
+                != Some(((width, height), open))
+            {
                 *current = Some(Arc::new(Texture {
                     handle: self.base + width as isize,
                     size: (width, height),
+                    no_secure_layer: open,
                     dropped: Arc::clone(&self.dropped),
                 }));
             }
             current.clone()
         }
-        fn pixel_texture(&self, width: u32, height: u32) -> Option<Arc<Texture>> {
+        fn pixel_texture(&self, width: u32, height: u32, open: bool) -> Option<Arc<Texture>> {
             let mut current = self.current.lock().unwrap();
             let fits = current.as_ref().is_some_and(|t| {
-                crate::compositor::frame_buffers::pixel_texture_fits(t.size, (width, height))
+                t.no_secure_layer == open
+                    && crate::compositor::frame_buffers::pixel_texture_fits(t.size, (width, height))
             });
             if !fits {
                 *current = Some(Arc::new(Texture {
                     handle: self.base + width as isize,
                     size: (width, height),
+                    no_secure_layer: open,
                     dropped: Arc::clone(&self.dropped),
                 }));
             }
@@ -763,6 +786,33 @@ mod tests {
         assert_eq!(router.set(3), section);
         assert!(router.pixel_target(3, 64, 64).is_some());
         assert_ne!(router.set(3), section, "a larger frame made another");
+    }
+
+    #[test]
+    fn fr45_a_texture_never_holds_frames_of_both_kinds() {
+        use crate::compositor::frame_display::NO_SECURE_LAYER;
+        let router = FrameRouter::new(QUIET);
+        let clock = Window::new(1000);
+        router.set_routes([(3, Arc::clone(&clock))]);
+        let kind = || {
+            let current = clock.current.lock().unwrap();
+            current.as_ref().map(|texture| texture.no_secure_layer)
+        };
+        // The display that says so and the plain one are the same task's.
+        assert_eq!(router.target(3 | NO_SECURE_LAYER, 10, 20), Some(1010));
+        router.frame(3 | NO_SECURE_LAYER, (10, 20));
+        assert_eq!(kind(), Some(true));
+        // Its window turned secure: the frame goes into another texture.
+        assert_eq!(router.target(3, 10, 20), Some(1010));
+        router.frame(3, (10, 20));
+        assert_eq!(kind(), Some(false));
+        assert_eq!(clock.shown.lock().unwrap().len(), 2);
+        // Frames read back to memory are told apart too.
+        router.pixels(3 | NO_SECURE_LAYER, 1, 1, &[0; 4]);
+        assert_eq!(kind(), Some(true));
+        router.pixels(3, 1, 1, &[0; 4]);
+        assert_eq!(kind(), Some(false));
+        assert_eq!(router.routed_displays(), vec![3]);
     }
 
     #[test]

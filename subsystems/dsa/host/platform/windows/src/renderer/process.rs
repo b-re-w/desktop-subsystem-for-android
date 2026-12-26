@@ -35,6 +35,7 @@ use dsa_protocol::renderer::{decode_body, send};
 use dsa_transport::local::LocalListener;
 use dsa_transport::{Connection, Connector, TransportError};
 pub(crate) use dsx_base::loaded_modules::host::loaded as loaded_modules;
+use dsx_window::compositor::frame_display::task_display;
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
 use windows_sys::Win32::System::ProcessStatus::{
     K32EmptyWorkingSet, K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
@@ -151,18 +152,21 @@ impl RemoteSink {
 
 impl DisplaySink for RemoteSink {
     fn target(&self, display_id: u32, width: u32, height: u32) -> Option<isize> {
+        let display = task_display(display_id);
         let held = self
             .held
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .held(display_id);
+            .held(display);
         // No answer in time: this frame is dropped, and the texture held stays for the next.
         let target = self.link.target(display_id, width, height, true, held)?;
-        let (write, release) = self.held.lock().unwrap_or_else(|e| e.into_inner()).take(
-            display_id,
-            &target,
-            |target| (target.handle != 0).then_some(target.handle as usize as isize),
-        );
+        let (write, release) =
+            self.held
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take(display, &target, |target| {
+                    (target.handle != 0).then_some(target.handle as usize as isize)
+                });
         for old in release {
             self.release(display_id, old);
         }
@@ -177,6 +181,7 @@ impl DisplaySink for RemoteSink {
     }
 
     fn frame(&self, display_id: u32, content: (u32, u32)) {
+        let display_id = task_display(display_id);
         let current = self
             .held
             .lock()
@@ -193,20 +198,23 @@ impl DisplaySink for RemoteSink {
     }
 
     fn pixels(&self, display_id: u32, width: u32, height: u32, rgba: &[u8]) {
+        let display = task_display(display_id);
         let held = self
             .held
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .held(display_id);
+            .held(display);
         // No answer in time: this frame is dropped, and the section held stays for the next.
         let Some(target) = self.link.target(display_id, width, height, false, held) else {
             return;
         };
-        let (write, release) = self.held.lock().unwrap_or_else(|e| e.into_inner()).take(
-            display_id,
-            &target,
-            |target| (target.handle != 0).then_some(target.handle as usize as isize),
-        );
+        let (write, release) =
+            self.held
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take(display, &target, |target| {
+                    (target.handle != 0).then_some(target.handle as usize as isize)
+                });
         for old in release {
             self.release(display_id, old);
         }
@@ -221,7 +229,7 @@ impl DisplaySink for RemoteSink {
                     Ok(view) => slot.insert(view),
                     Err(why) => {
                         self.link
-                            .note(&format!("display {display_id}'s read-back frame: {why}"));
+                            .note(&format!("display {display}'s read-back frame: {why}"));
                         return;
                     }
                 },

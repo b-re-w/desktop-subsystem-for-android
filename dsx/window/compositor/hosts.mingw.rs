@@ -707,12 +707,14 @@ static EARLY_TEXTURE: AtomicU64 = AtomicU64::new(1 << 48);
 
 impl RemoteWindow {
     /// The window's texture for a frame of `width` x `height` pixels: the one it has while
-    /// `fits` says the frame fits it, otherwise a new one of that size.
+    /// `fits` says the frame fits it, otherwise a new one of that size. A texture holds either
+    /// frames with `no_secure_layer` or frames not known to be so, never both.
     fn texture_where(
         &self,
         width: u32,
         height: u32,
         order: PixelOrder,
+        no_secure_layer: bool,
         fits: fn((u32, u32), (u32, u32)) -> bool,
     ) -> Option<Arc<HostTexture>> {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -746,7 +748,16 @@ impl RemoteWindow {
                     free: texture.shared.is_free(),
                 })
                 .collect();
-            match choose(&slots, (width, height), generation, fits) {
+            let other_kind = state
+                .ring
+                .first()
+                .is_some_and(|texture| texture.shared.no_secure_layer() != no_secure_layer);
+            let choice = if other_kind {
+                RingChoice::Replace
+            } else {
+                choose(&slots, (width, height), generation, fits)
+            };
+            match choice {
                 RingChoice::Use(index) => {
                     let texture = Arc::clone(&state.ring[index]);
                     state.texture = Some(Arc::clone(&texture));
@@ -808,7 +819,7 @@ impl RemoteWindow {
         // size, which they do only when its display does.
         let started = Instant::now();
         let shared = match self.gpu.shared_texture_of(width, height, order) {
-            Ok(shared) => shared,
+            Ok(shared) => shared.for_frames(no_secure_layer),
             Err(why) => {
                 note(self.logger.as_deref(), &why);
                 return None;
@@ -882,12 +893,29 @@ impl RemoteWindow {
 impl FrameTarget for RemoteWindow {
     type Texture = HostTexture;
 
-    fn texture(&self, width: u32, height: u32) -> Option<Arc<HostTexture>> {
-        self.texture_where(width, height, PixelOrder::Rgba, texture_fits)
+    fn texture(&self, width: u32, height: u32, no_secure_layer: bool) -> Option<Arc<HostTexture>> {
+        self.texture_where(
+            width,
+            height,
+            PixelOrder::Rgba,
+            no_secure_layer,
+            texture_fits,
+        )
     }
 
-    fn pixel_texture(&self, width: u32, height: u32) -> Option<Arc<HostTexture>> {
-        self.texture_where(width, height, PixelOrder::Rgba, pixel_texture_fits)
+    fn pixel_texture(
+        &self,
+        width: u32,
+        height: u32,
+        no_secure_layer: bool,
+    ) -> Option<Arc<HostTexture>> {
+        self.texture_where(
+            width,
+            height,
+            PixelOrder::Rgba,
+            no_secure_layer,
+            pixel_texture_fits,
+        )
     }
 
     fn upload(&self, texture: &HostTexture, rgba: &[u8], size: (u32, u32)) -> bool {
@@ -1018,7 +1046,9 @@ impl MemoryTarget for RemoteWindow {
             }
         }
         let (width, height) = frame.size;
-        let Some(texture) = self.texture_where(width, height, PixelOrder::Bgra, pixel_texture_fits)
+        // A guest that writes its frames into memory has no secure layers.
+        let order = PixelOrder::Bgra;
+        let Some(texture) = self.texture_where(width, height, order, true, pixel_texture_fits)
         else {
             return false;
         };

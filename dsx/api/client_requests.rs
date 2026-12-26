@@ -56,6 +56,52 @@ impl<S: Subsystem> Client<S> {
         }))
     }
 
+    /// Takes a picture of the window of task `task_id` in `size`, or, with `scale_only`, asks
+    /// only for the scale the window shows the task at.
+    pub fn take_screenshot(
+        &mut self,
+        task_id: i32,
+        size: dsx_window::screenshot::ScreenshotSize,
+        scale_only: bool,
+    ) -> Result<types::Screenshot, ClientError<S>> {
+        use dsx_window::screenshot::ScreenshotSize;
+        let size = match size {
+            ScreenshotSize::Android => types::ScreenshotSize::Android,
+            ScreenshotSize::Window => types::ScreenshotSize::Window,
+        };
+        let take = types::TakeScreenshot {
+            task_id,
+            size: size as i32,
+            scale_only,
+        };
+        match self.exchange(request::Body::TakeScreenshot(take), self.timeout())? {
+            response::Body::Screenshot(screenshot) => Ok(screenshot),
+            _ => Err(ClientError::Malformed(
+                "expected a picture of the app".into(),
+            )),
+        }
+    }
+
+    /// Gives the service the frame a task's window showed, for a picture of the app
+    /// ([`TaskRequest::AnswerCapture`]).
+    pub fn answer_capture_frame(
+        &mut self,
+        capture: &dsx_window::screenshot::FrameCapture,
+    ) -> Result<(), ClientError<S>> {
+        self.done(request::Body::AnswerCaptureFrame(
+            types::AnswerCaptureFrame {
+                capture_id: capture.capture_id,
+                png: capture.png.clone(),
+                width: capture.width,
+                height: capture.height,
+                scale: capture.scale_factor(),
+                no_window: capture.no_window,
+                error: capture.error.clone(),
+                no_secure_layer: capture.no_secure_layer,
+            },
+        ))
+    }
+
     /// Tells the service whether the caller's window manager can turn the host's touch
     /// gestures off, which the settings then report.
     pub fn report_touch_gestures(
@@ -259,6 +305,7 @@ impl<S: Subsystem> Client<S> {
             TaskRequest::AnswerKeys { press_id, outcome } => {
                 self.answer_window_keys(*press_id, *outcome)
             }
+            TaskRequest::AnswerCapture(capture) => self.answer_capture_frame(capture),
             TaskRequest::CaptionCompat {
                 below_title_bar,
                 keep_focus,

@@ -183,6 +183,7 @@ pub fn present<A: HostedApp, P>(
         };
         drawn.frame_drawn(task_id, size);
         let state = &mut desktop(manager).state;
+        state.frame_for_pictures(window, display_id, &frame);
         match frame {
             Shown::Pixels(frame) => state.present(window, frame),
             Shown::Gpu(frame) => state.present_gpu(window, display_id, frame),

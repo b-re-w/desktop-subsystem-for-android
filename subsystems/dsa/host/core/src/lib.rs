@@ -86,6 +86,8 @@
 //! - [`host_memory`]: the computer's physical memory, which Google Play sees as the device's.
 //! - [`hosted_boot`]: the disks and kernel command line Android boots with when its kernel is a
 //!   program of the host.
+//! - [`service_trees`]: the accessibility trees of a user's tasks, as a window reads them through
+//!   the service.
 //! - [`window_manager`]: keeping a user's window manager running while their Android runs.
 //! - [`compositor`]: platform-neutral graphics stream bookkeeping, renderer interfaces, and
 //!   which window each task and each frame goes to.
@@ -345,6 +347,7 @@ pub mod renderer;
 pub mod root_approval;
 pub mod root_elevation;
 pub mod root_requester;
+pub mod service_trees;
 pub mod session;
 pub mod share;
 pub mod stack_tray;
