@@ -155,7 +155,7 @@ pub fn let_connect(_container: &Container, _places: &[&str]) -> std::io::Result<
 /// services. Of a connection Windows says nothing, so this process does, and an echo request it lets
 /// through.
 pub fn keeps() -> Option<dsx_kernel::guard::Keeps> {
-    Some(dsx_kernel::guard::Keeps::Connections(
+    crate::contain::contained().then_some(dsx_kernel::guard::Keeps::Connections(
         dsx_kernel::networks::own_addresses,
     ))
 }

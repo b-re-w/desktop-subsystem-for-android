@@ -65,13 +65,14 @@ static long told;
 
 #ifdef CONFIG_HOSTED_TEST_MEMORY
 static DECLARE_COMPLETION(holding);
-static bool hold_done;
+static bool hold_asked, hold_done;
 static bool waited;
 static DECLARE_WAIT_QUEUE_HEAD(waited_for);
 
 /*
- * The test (report_test.c) has the first report of at least this much keep its blocks until an
- * allocation waits for them, so that the allocation needs them. Less would not do: once the test
+ * The test (report_test.c) has its first report of at least this much keep its blocks until an
+ * allocation waits for them, so that the allocation needs them. One before the test began would keep
+ * them for nobody, and whoever waits for that round forever. Less would not do: once the test
  * has taken every other page, the zone is below its reserve (8 MiB at 4 GiB) by what the CPUs'
  * lists of free pages took past it, some MiB, and blocks that do not make up for both cannot let
  * the allocation through, whether it waits for them or not. Reports before it go on as usual.
@@ -84,7 +85,7 @@ static void hold_first(struct scatterlist *list, unsigned int count)
 	unsigned long length = 0;
 	unsigned int at;
 
-	if (READ_ONCE(hold_done))
+	if (!READ_ONCE(hold_asked) || READ_ONCE(hold_done))
 		return;
 	for_each_sg(list, one, count, at)
 		length += one->length;
@@ -99,6 +100,11 @@ static void someone_waits(void)
 {
 	WRITE_ONCE(waited, true);
 	wake_up_all(&waited_for);
+}
+
+void hosted_report_test_begins(void)
+{
+	WRITE_ONCE(hold_asked, true);
 }
 
 bool hosted_report_test_holding(unsigned long timeout)
