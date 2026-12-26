@@ -83,6 +83,8 @@ dsx-protocol.workspace = true
 dsx-transport.workspace = true
 
 [target.'cfg(windows)'.dependencies]
+# What setup has Windows do before a guest process is ended.
+dsx-setup = { path = "../setup" }
 # The job that ends a guest process with the kernel's process, and the container they run in.
 dsx-base.workspace = true
 # The guest's devices that the kernel's process uses itself: sound, video, cameras, sensors.
@@ -144,8 +146,6 @@ dsx-hal.workspace = true
 libc = "0.2"
 
 [target.'cfg(windows)'.dev-dependencies]
-# What setup has Windows do before a guest process is ended.
-dsx-setup = { path = "../setup" }
 # The test of what a guest process loads lists its libraries. The test of the container tries the user's settings from inside it. The example `echo` is a program behind a pipe.
 # The test of a guest's connections asks the host whose they are (IpHelper).
 windows-sys = { version = "0.61", features = [

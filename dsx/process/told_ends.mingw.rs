@@ -27,12 +27,15 @@ use crate::beside::{self, Beside, Kind, Place, Whose};
 use crate::contain::Container;
 use std::fs::File;
 use std::io::{Error, Read, Result, Write};
-use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::os::windows::io::{AsHandle, AsRawHandle, FromRawHandle, OwnedHandle};
+use std::os::windows::process::CommandExt;
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use windows_sys::Win32::Foundation::HANDLE;
 use windows_sys::Win32::System::Threading::{
-    OpenProcess, WaitForSingleObject, INFINITE, PROCESS_QUERY_LIMITED_INFORMATION,
-    PROCESS_SYNCHRONIZE,
+    OpenProcess, TerminateProcess, WaitForSingleObject, CREATE_NO_WINDOW, INFINITE,
+    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
 };
 
 /// What the pipe for the notice programs is called, before the number of who serves it: more than one kernel
@@ -127,6 +130,58 @@ pub fn follow(by: &str, leave: impl Fn(u32) -> bool + Send + 'static) -> Result<
     Ok(())
 }
 
+/// Whether this Windows waits for the program that it starts before the guest process's program at `program`
+/// is ended: one is started, which waits for its first line, and ended as anybody else would. Setup had
+/// Windows start [`notice`] before.
+///
+/// It takes as long as such an end does, some tenths of a second.
+pub fn is_waited_for(program: &Path) -> Result<bool> {
+    let trial = Mutex::new(None::<Child>);
+    let trial = Arc::new(trial);
+    let (tell, told) = std::sync::mpsc::channel();
+    let ended = trial.clone();
+    let serve = move |notice: &mut beside::Pipe| {
+        let mut process = [0; 4];
+        if notice.read_exact(&mut process).is_err() {
+            return;
+        }
+        let mut trial = ended.lock().unwrap_or_else(|held| held.into_inner());
+        let its = (trial.as_ref()).is_some_and(|it| it.id() == u32::from_le_bytes(process));
+        let _ = notice.write_all(&[if its { LEAVES } else { NOT_MINE }]);
+        if let Some(mut trial) = trial.take_if(|_| its) {
+            // Whoever ends it waits for the notice program, which waits for this.
+            let _ = tell.send(());
+            let raw = trial.as_raw_handle() as HANDLE;
+            // SAFETY: the handle is open. It has nothing of anybody's to finish.
+            let _ = unsafe { crate::ended::host::end_other(raw, 0) };
+            let _ = trial.wait();
+        }
+        let _ = notice.read(&mut [0]);
+    };
+    let place = Place::alone(&format!("{NOTICES}{}", std::process::id()))?;
+    let _notices = Beside::serve(place, "ends", STACK, Arc::new(serve))?;
+    let mut child = Command::new(program)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()?;
+    // It runs its own code once it has read this, which is no whole line.
+    let mut input = File::from(OwnedHandle::from(child.stdin.take().expect("it is piped")));
+    input.write_all(b" ")?;
+    input.sync_all()?;
+    let process = child.as_handle().try_clone_to_owned()?;
+    *trial.lock().unwrap_or_else(|held| held.into_inner()) = Some(child);
+    let raw = process.as_raw_handle() as HANDLE;
+    // SAFETY: the handle is open, with every right.
+    unsafe {
+        // It fails when the process ended by itself meanwhile.
+        TerminateProcess(raw, 0);
+        WaitForSingleObject(raw, INFINITE);
+    }
+    Ok(told.try_recv().is_ok())
+}
+
 /// The whole life of the program that Windows starts before a guest process is ended, with the number of
 /// that process as its first argument. It says nothing: there is nobody to read it.
 pub fn notice() {
@@ -148,10 +203,9 @@ fn tell(process: u32) -> Result<()> {
     };
     let raw = handle.as_raw_handle() as HANDLE;
     let its = beside::Who::of(raw)?;
-    let Some(container) = its.container else {
-        return Ok(());
-    };
-    for mut pipe in beside::open_every(NOTICES, &container, &its.user)? {
+    // One in no container is that of a try ([`is_waited_for`]).
+    let container = its.container.as_deref().unwrap_or(beside::ALONE);
+    for mut pipe in beside::open_every(NOTICES, container, &its.user)? {
         if asks(&mut pipe, process).unwrap_or(false) {
             // SAFETY: the handle is open.
             unsafe { WaitForSingleObject(raw, INFINITE) };

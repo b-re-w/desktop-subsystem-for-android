@@ -78,6 +78,14 @@ pub fn hear_of_ends(
     Err("none of the kernel's code runs in a guest process on this host".into())
 }
 
+/// Nothing says of them, and nothing has to be found out.
+pub fn find_whether_ends_are_told(_names: &mut Names, _program: &Path) {}
+
+/// It cannot.
+pub fn hears_ends(_names: &Names) -> bool {
+    false
+}
+
 /// Nobody says of them.
 pub fn told_of_ends(_names: &Names) -> Option<String> {
     None
@@ -124,6 +132,7 @@ pub fn read_by_devices(_names: &Names) -> Option<&Path> {
 pub fn while_inside(
     _container: &Container,
     _localhost: bool,
+    _ends: Option<&Path>,
     run: impl FnOnce() -> std::io::Result<u32>,
 ) -> std::io::Result<u32> {
     run()

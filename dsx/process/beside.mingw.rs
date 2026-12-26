@@ -65,6 +65,9 @@ pub(crate) enum Kind {
     Messages,
 }
 
+/// What stands in a pipe's name for the container of a program that is in none.
+pub(crate) const ALONE: &str = "alone";
+
 /// Which programs of a container may open a pipe.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Whose {
@@ -112,6 +115,21 @@ impl Place {
         let described = Described::of(&format!("D:P(A;;GA;;;{user})(A;;GRGW;;;BA)(A;;GRGW;;;SY)"))?;
         let name = pipe_name(service, &container.sid()?);
         Self::made(container, name, described, Kind::Bytes)
+    }
+
+    /// As [`Place::outside`], about a program of the calling process's in no container ([`ALONE`]).
+    pub(crate) fn alone(service: &str) -> Result<Self> {
+        // SAFETY: the handle stands for this process.
+        let user = Who::of(unsafe { GetCurrentProcess() })?.user;
+        Ok(Self {
+            name: pipe_name(service, ALONE),
+            described: Described::of(&format!("D:P(A;;GA;;;{user})(A;;GRGW;;;BA)(A;;GRGW;;;SY)"))?,
+            kind: Kind::Bytes,
+            act: Box::new(|work: &mut dyn FnMut()| {
+                work();
+                Ok(())
+            }),
+        })
     }
 
     fn made(

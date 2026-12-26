@@ -9,7 +9,7 @@
 //! user installs apps, and a removal takes them all. An entry of the same name that somebody else made is
 //! left as it is.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use windows_sys::Win32::Foundation::{
     ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS, ERROR_SUCCESS,
@@ -43,6 +43,11 @@ const PROGRAM: &str = "MonitorProcess";
 pub fn file_name(shown: &str, subsystem: &str) -> String {
     format!("{shown} ({subsystem}).exe")
 }
+
+/// Beside [`PROGRAM`], a value of our own: the build of Windows that was seen to wait for the program that it
+/// starts ([`note_tried`]). No document of Microsoft's promises that, so another build is to be seen too.
+const SEEN: &str = "WaitsInBuild";
+const BUILD: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
 
 /// The settings, by their paths below the computer's own.
 trait Settings {
@@ -83,6 +88,54 @@ pub fn unheard(file: &str, notice: &Path) -> Option<String> {
         service_is_off("WerSvc")
             .then(|| "the service Windows Error Reporting is turned off".to_owned())
     })
+}
+
+/// The program that is started before the program at `program` is ended, or why there is none. Only one in
+/// the same folder counts: another is of a subsystem elsewhere on the computer.
+pub fn notice_of(program: &Path) -> Result<PathBuf, String> {
+    let file = file_of(program)?;
+    let notice = notice_in(&Computer, file, program)?;
+    unheard(file, &notice).map_or(Ok(notice), Err)
+}
+
+/// Notes that this build of Windows waits for the program that it starts before the one at `program` is
+/// ended.
+pub fn note_tried(program: &Path) -> Result<(), String> {
+    let at = format!(r"{EXITS}\{}", file_of(program)?);
+    Computer.set_text(&at, SEEN, &build(&Computer))
+}
+
+/// Whether [`note_tried`] was called in this build of Windows.
+pub fn is_tried(program: &Path) -> bool {
+    file_of(program).is_ok_and(|file| is_tried_in(&Computer, file))
+}
+
+fn is_tried_in(settings: &dyn Settings, file: &str) -> bool {
+    settings.text(&format!(r"{EXITS}\{file}"), SEEN) == Some(build(settings))
+}
+
+/// With the number of its last update.
+fn build(settings: &dyn Settings) -> String {
+    let number = settings.text(BUILD, "CurrentBuildNumber");
+    let update = settings.number(BUILD, "UBR").unwrap_or(0);
+    format!("{}.{update}", number.unwrap_or_default())
+}
+
+fn file_of(program: &Path) -> Result<&str, String> {
+    (program.file_name().and_then(|it| it.to_str()))
+        .ok_or_else(|| format!("{} has no file name", program.display()))
+}
+
+fn notice_in(settings: &dyn Settings, file: &str, program: &Path) -> Result<PathBuf, String> {
+    let line = settings.text(&format!(r"{EXITS}\{file}"), PROGRAM);
+    let plain = |folder: Option<&Path>| {
+        folder.map(|it| it.to_string_lossy().replace('/', "\\").to_lowercase())
+    };
+    (line.as_deref())
+        .and_then(|it| it.strip_prefix('"')?.strip_suffix("\" %e"))
+        .map(PathBuf::from)
+        .filter(|notice| plain(notice.parent()) == plain(program.parent()))
+        .ok_or_else(|| format!("setup did not have Windows tell of the end of {file}"))
 }
 
 /// The value that has Windows start `notice` with the number of the process that is to end.
@@ -560,6 +613,35 @@ mod tests {
         let why = set_in(&made, &[CLOCK, NOTES], notice()).unwrap_err();
         assert!(why.contains("theirs.exe"), "{why}");
         assert_eq!(*made.keys.borrow(), before);
+    }
+
+    #[test]
+    fn x_fr35_another_build_of_windows_is_to_be_tried_again() {
+        let made = Made::default();
+        let place = |file: &str| notice().with_file_name(file);
+        assert!(notice_in(&made, CLOCK, &place(CLOCK)).is_err());
+        set_in(&made, &[CLOCK], notice()).unwrap();
+        assert_eq!(
+            notice_in(&made, CLOCK, &place(CLOCK)).as_deref(),
+            Ok(notice())
+        );
+        // As Windows' own calls write it.
+        let other = Path::new(r"c:\program files\dsa").join(CLOCK);
+        assert_eq!(notice_in(&made, CLOCK, &other).as_deref(), Ok(notice()));
+        let elsewhere = Path::new(r"D:\DSA").join(CLOCK);
+        assert!(notice_in(&made, CLOCK, &elsewhere).is_err());
+
+        made.set_text(BUILD, "CurrentBuildNumber", "26100").unwrap();
+        made.set_number(BUILD, "UBR", 34034).unwrap();
+        assert!(!is_tried_in(&made, CLOCK));
+        let clock = format!(r"{EXITS}\{CLOCK}");
+        made.set_text(&clock, SEEN, &build(&made)).unwrap();
+        assert!(is_tried_in(&made, CLOCK));
+        // A repair keeps it, and an update of Windows does not.
+        set_in(&made, &[CLOCK], notice()).unwrap();
+        assert!(is_tried_in(&made, CLOCK));
+        made.set_number(BUILD, "UBR", 34035).unwrap();
+        assert!(!is_tried_in(&made, CLOCK));
     }
 
     #[test]

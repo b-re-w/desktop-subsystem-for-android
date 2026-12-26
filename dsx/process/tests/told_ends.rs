@@ -10,7 +10,7 @@ mod spins;
 
 use dsx_kernel::spaces::{Left, Spaces};
 use dsx_process::contain::Container;
-use dsx_process::told_ends::{follow, Ends};
+use dsx_process::told_ends::{follow, is_waited_for, Ends};
 use dsx_setup::endings;
 use dsx_syscall::Compartment;
 use spins::Spins;
@@ -55,6 +55,8 @@ fn x_fr35_an_end_from_outside_is_heard_of_before_it_comes() {
     let container = Container::open(&name).unwrap();
     endings::set(&[file], notice).unwrap();
     let unheard = endings::unheard(file, notice);
+    // Nobody hears of this one: the kernel's place is not there yet.
+    let waits = is_waited_for(Path::new(HOST));
     std::env::set_var(INSIDE, Ends::for_kernel());
     let run = || {
         for folder in folders {
@@ -84,6 +86,7 @@ fn x_fr35_an_end_from_outside_is_heard_of_before_it_comes() {
     }
     let _ = Container::remove(&name);
     assert_eq!(unheard, None);
+    assert!(waits.unwrap(), "Windows did not wait");
     // The code says which end was not heard of first (`dsx_process::exit_code::CUT`).
     assert_eq!(ran.unwrap(), (0, ROUNDS));
     cleared.unwrap();
