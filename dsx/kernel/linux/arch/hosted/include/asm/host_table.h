@@ -1315,6 +1315,13 @@ struct hosted_host {
 	 */
 	unsigned long (*memory_try)(unsigned long to, unsigned long from, unsigned long length);
 	/*
+	 * The spaces that the kernel has not closed and whose processes are gone since it last called, as
+	 * something of the host's ended them, as many as `capacity` at `gone`. The kernel ends their programs. How
+	 * many; those left over come with the next call. The host sets HOSTED_IRQ_GONE in the first processor's
+	 * word when there are any.
+	 */
+	unsigned long (*spaces_gone)(unsigned long *gone, unsigned long capacity);
+	/*
 	 * Somebody waits for what the thread has that runs the kernel's code for `processor` in a guest process,
 	 * and sleeps without a word on the host: a lock of tasks. 1 when the host kept that thread from running, as
 	 * the user suspended its process or it is behind all others: it runs before others then, until it leaves

@@ -19,6 +19,7 @@ CFLAGS_lock_wait.o := -DCONFIG_HOSTED_LOCK_WAIT=1
 CFLAGS_lock_wait_test.o := -DCONFIG_HOSTED_LOCK_WAIT=1
 CFLAGS_waits.o := -DCONFIG_HOSTED_TEST_SPENT=1
 CFLAGS_answers.o := -DCONFIG_HOSTED_TEST_ANSWERS=1
+obj-$(CONFIG_HOSTED_TEST_COSTS) += costs_test.o
 obj-$(CONFIG_CGROUPS) += freeze.o
 obj-$(CONFIG_HW_RANDOM) += hwrng.o
 obj-$(CONFIG_HOSTED_MEMFD_ASHMEM) += memfd_ashmem.o

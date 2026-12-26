@@ -3082,6 +3082,27 @@ fn queues_free(queues: *mut u64, capacity: u64) -> u64 {
 }
 }
 
+/// The interrupt that tells the kernel that processes are gone whose spaces it has not closed
+/// ([`spaces_gone`]). Its first processor takes it.
+const IRQ_GONE: u64 = 1048576;
+
+kernel_abi! {
+fn spaces_gone(gone: *mut u64, capacity: u64) -> u64 {
+    let Some(spaces) = spaces() else {
+        return 0;
+    };
+    // SAFETY: the kernel passes room of its own for `capacity` words, which nothing else uses
+    // meanwhile.
+    let gone = unsafe { std::slice::from_raw_parts_mut(gone, capacity as usize) };
+    let count = spaces.gone(gone);
+    for space in &mut gone[..count] {
+        // As the kernel knows it ([`space_open`]).
+        *space += 1;
+    }
+    count as u64
+}
+}
+
 kernel_abi! {
 fn processor_doing(processor: u64, text: *mut u8, capacity: u64) -> u64 {
     let index = processor as usize;
@@ -4684,6 +4705,10 @@ fn run_from(
     spaces.on_named(Box::new({
         let time = time.share();
         move || time.raise(0, IRQ_PROGRAM)
+    }));
+    spaces.on_gone(Box::new({
+        let time = time.share();
+        move || time.raise(0, IRQ_GONE)
     }));
     spaces.on_ended(Box::new({
         let time = time.share();

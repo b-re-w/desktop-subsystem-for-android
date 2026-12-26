@@ -833,6 +833,11 @@ impl crate::guests::Process for Guest {
         super::end(self.watch.child(), why)
     }
 
+    fn leave(&self) {
+        self.stops.leave();
+        locked(self.watch.child()).runs_on();
+    }
+
     fn doing(&self) -> String {
         self.control.doing()
     }

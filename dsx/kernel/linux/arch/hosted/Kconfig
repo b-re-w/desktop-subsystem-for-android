@@ -357,6 +357,15 @@ config HOSTED_TEST_DATA_CALLS
 	  as it once did, to compare the two on one computer. For a kernel that is made to be
 	  tested.
 
+config HOSTED_TEST_COSTS
+	bool "Say what the kernel's own part of a few calls takes"
+	depends on MMU && FUTEX
+	help
+	  Times getppid, a read of a page the kernel has, a futex wake that finds nobody, the first
+	  touch of a page and mmap with munmap, once as the kernel starts, without the way in from a
+	  program. It is there to compare two builds of the kernel on one computer. For a kernel
+	  that is made to be tested.
+
 config HOSTED_TEST_SU_GUARD
 	bool "Test that su is there only for the users the host allows"
 	depends on HOSTED_SU_GUARD

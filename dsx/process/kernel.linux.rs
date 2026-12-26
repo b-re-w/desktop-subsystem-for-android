@@ -770,6 +770,11 @@ impl crate::guests::Process for Guest {
         super::end(&self.child, why)
     }
 
+    fn leave(&self) {
+        // The kernel's code runs in its own process alone: nothing of its work is in this one.
+        super::over(&self.child)
+    }
+
     fn doing(&self) -> String {
         let mut says = self.control.doing();
         if self.handing.try_lock().is_err() {

@@ -189,6 +189,49 @@ void hosted_queue_interrupt(void)
 	} while (count == ARRAY_SIZE(queues));
 }
 
+/*
+ * Ends the programs of `space`, whose process is gone with their memory. One of their threads finds that out
+ * as it is to run, and those that sleep would sleep on: whoever waits for the program would not hear of it.
+ */
+static void space_gone(unsigned long space)
+{
+	struct task_struct *process, *task;
+
+	rcu_read_lock();
+	for_each_process_thread(process, task) {
+		bool its;
+
+		/* A thread of the kernel's may use the memory of a program for a while. */
+		if (task->flags & PF_KTHREAD)
+			continue;
+		task_lock(task);
+		its = task->mm && task->mm->context.space == space;
+		task_unlock(task);
+		if (its)
+			send_sig(SIGKILL, task, 1);
+	}
+	rcu_read_unlock();
+}
+
+static void spaces_gone(struct work_struct *work)
+{
+	unsigned long gone[16];
+	unsigned long count, at;
+
+	do {
+		count = hosted_host->spaces_gone(gone, ARRAY_SIZE(gone));
+		for (at = 0; at < count && at < ARRAY_SIZE(gone); at++)
+			space_gone(gone[at]);
+	} while (count == ARRAY_SIZE(gone));
+}
+static DECLARE_WORK(gone_work, spaces_gone);
+
+/* The list of all is long, and a program's lock may be held here: a kernel thread looks. */
+void hosted_gone_interrupt(void)
+{
+	queue_work(system_unbound_wq, &gone_work);
+}
+
 static LIST_HEAD(endings);
 static DEFINE_SPINLOCK(endings_lock);
 /* How many the host was not asked for yet, or is being asked for. */

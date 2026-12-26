@@ -116,6 +116,8 @@ static void hosted_irq_handle(unsigned long waiting, struct pt_regs *regs)
 		hosted_queue_interrupt();
 	if (waiting & HOSTED_IRQ_PROGRAM)
 		hosted_program_interrupt();
+	if (waiting & HOSTED_IRQ_GONE)
+		hosted_gone_interrupt();
 
 	set_irq_regs(before);
 	irq_exit();

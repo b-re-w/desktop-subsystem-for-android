@@ -555,6 +555,10 @@ impl Process for FakeProcess {
         self.channel.close();
     }
 
+    fn leave(&self) {
+        self.channel.close();
+    }
+
     fn over(&self) {
         if !self.manner.lingers.load(Ordering::SeqCst) {
             self.channel.close();

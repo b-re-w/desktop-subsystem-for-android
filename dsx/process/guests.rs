@@ -48,6 +48,7 @@ mod moves;
 
 use self::moves::{Claim, Moves};
 use crate::ahead::{Ahead, Counts, Mode};
+use crate::ending::{self, Unexpected, Work};
 use crate::kernel::wait_of;
 use crate::named::{Named, Program};
 use crate::priority::{Level, Speed};
@@ -416,6 +417,11 @@ pub trait Process: Send + Sync + 'static {
     /// was asked for runs in it. `why` says what that was and what came. Its channels close then, as
     /// when it ends by itself. This waits for nothing.
     fn end(&self, why: &str);
+
+    /// Has the process finish what its threads do of the kernel's work, and then end by itself
+    /// ([`crate::ending`]). This waits for nothing: the process's end is heard of as any other. A
+    /// host in whose guest processes the kernel's code never runs ends the process.
+    fn leave(&self);
 
     /// What the process is with, in words, for a report of one that does not answer. It waits for
     /// nothing.
@@ -978,10 +984,28 @@ impl<P: Process> Thread<P> {
     /// Whether the thread, whose code in its compartment the kernel's is, waits for the lock of its
     /// queue or has it ([`Space::in_turn`]). Nothing that needs its space is done for it then.
     fn has_turn(&self) -> bool {
-        let word = (self.door + spaces::Entrance::TURN) as *const std::sync::atomic::AtomicU32;
+        self.door_word(spaces::Entrance::TURN)
+            .is_some_and(|it| it != 0)
+    }
+
+    /// The 32-bit word at byte `at` of the kernel's `struct hosted_door` of the thread. `None` for one
+    /// whose calls do not enter the kernel's code.
+    fn door_word(&self, at: u64) -> Option<u32> {
+        let word = (self.door + at) as *const std::sync::atomic::AtomicU32;
         // SAFETY: the kernel gave the address of memory of its own, which is there as long as the
         // thread is, for the thread whose calls enter its code.
-        self.inside.is_some() && unsafe { (*word).load(Ordering::Acquire) } != 0
+        (self.inside.is_some()).then(|| unsafe { (*word).load(Ordering::Acquire) })
+    }
+
+    /// What the thread left of the kernel's work, once its process is gone and nothing it asked is to be
+    /// had: that the kernel's process goes on with it, where the process still said where. This ends the
+    /// kernel's process when nobody can.
+    fn left_behind(&self) -> Option<Request> {
+        match Work::left(self.door_word(spaces::Entrance::STATE)) {
+            Work::None => None,
+            Work::HandedOver => Some(Request::Outside),
+            Work::Cut => ending::cut(self.guest.host_id()),
+        }
     }
 
     /// What the thread, which was let go, asked. `None` when it is gone. A process that takes back
@@ -1022,7 +1046,9 @@ impl<P: Process> Thread<P> {
                 Some(Request::Piece { from }) if piece(self, from) => Reply::Resume,
                 Some(Request::Piece { .. }) => Reply::GoOutside,
                 request => {
-                    let request = request.map(|request| self.met(request));
+                    let request = request
+                        .or_else(|| self.left_behind())
+                        .map(|request| self.met(request));
                     return self.left_with(request, registers);
                 }
             };
@@ -1647,6 +1673,8 @@ pub struct Guests<H: Host = ThisHost> {
     queues: Arc<Queues>,
     /// Which program each process that goes by a name runs from.
     named: Arc<Named>,
+    /// The processes that are gone while the kernel has their programs ([`Spaces::gone`]).
+    unexpected: Arc<Unexpected>,
     /// The processes that are made before the kernel asks for them.
     ahead: Arc<Ahead<There<H::Process>>>,
     /// Where every process keeps its own pages, on a host whose processes keep them side by side
@@ -1697,6 +1725,26 @@ fn makes_ahead<H: Host>(
 }
 
 impl<H: Host> Guests<H> {
+    /// Has the host process `process` finish the kernel's work in it and end, as somebody is about to end
+    /// it. `false` when it is none of the guest's.
+    pub fn leave_process(&self, process: u32) -> bool {
+        let found = self.process(process);
+        if let Some(guest) = &found {
+            guest.leave();
+        }
+        found.is_some()
+    }
+
+    /// The process that the host knows by this number.
+    fn process(&self, process: u32) -> Option<Arc<H::Process>> {
+        // Not through the spaces: whoever waits for a thread of the process that has the lock of its
+        // queue holds the space meanwhile ([`Space::in_turn`]).
+        let known: Vec<_> = (self.held().processes.iter())
+            .filter_map(Weak::upgrade)
+            .collect();
+        known.into_iter().find(|it| it.host_id() == process)
+    }
+
     /// Guest processes that `host` starts.
     pub fn with_host(host: H) -> Self {
         let (host, memory, named) = (Arc::new(host), Arc::default(), Arc::default());
@@ -1712,6 +1760,7 @@ impl<H: Host> Guests<H> {
             aways: Arc::new(Aways::new()),
             queues: Arc::default(),
             named,
+            unexpected: Arc::default(),
             places: OnceLock::new(),
             speed: Mutex::default(),
             asking: Mutex::default(),
@@ -4505,6 +4554,7 @@ impl<H: Host> Spaces for Guests<H> {
         // The process ends here also when somebody still holds it, such as whoever waits for it: that
         // one hears of the end. Until the host has ended it, it may go through its queue.
         if let Some(guest) = &guest {
+            self.unexpected.over(guest.host_id());
             guest.over();
         }
         // Until the host has ended it, it may go through its queue, also when nobody holds it.
@@ -4913,6 +4963,7 @@ impl<H: Host> Spaces for Guests<H> {
                         reads.add(&queue);
                         guest.keep(Box::new(reads.clone()));
                         guest.keep(Box::new(program.clone()));
+                        guest.keep(self.unexpected.begins(guest.host_id()));
                         Some((Arc::new(guest), reads, begins, program, None))
                     }
                 }
@@ -5135,12 +5186,7 @@ impl<H: Host> Spaces for Guests<H> {
     }
 
     fn end_silent(&self, process: u32) -> bool {
-        // Not through the spaces: whoever waits for a thread of the process that has the lock of its
-        // queue holds the space meanwhile ([`Space::in_turn`]).
-        let known: Vec<_> = (self.held().processes.iter())
-            .filter_map(Weak::upgrade)
-            .collect();
-        let found = known.into_iter().find(|it| it.host_id() == process);
+        let found = self.process(process);
         if let Some(guest) = &found {
             guest.end("a processor of the kernel waited for it too long");
         }
@@ -5267,6 +5313,31 @@ impl<H: Host> Spaces for Guests<H> {
 
     fn on_ended(&self, ended: Box<dyn Fn() + Send + Sync>) {
         self.host.on_ended(ended);
+    }
+
+    fn on_gone(&self, gone: Box<dyn Fn() + Send + Sync>) {
+        self.unexpected.tell(gone);
+    }
+
+    fn gone(&self, spaces: &mut [u64]) -> usize {
+        let mut count = 0;
+        while let Some(place) = spaces.get_mut(count) {
+            let Some(process) = self.unexpected.next() else {
+                break;
+            };
+            let all: Vec<_> = (self.held().spaces.iter())
+                .map(|(&number, space)| (number, space.clone()))
+                .collect();
+            let its = |space: &Mutex<Space<H>>| {
+                (locked(space).guest.as_ref()).is_some_and(|it| it.host_id() == process)
+            };
+            // The kernel may have closed it meanwhile.
+            if let Some((number, _)) = all.into_iter().find(|(_, space)| its(space)) {
+                *place = number;
+                count += 1;
+            }
+        }
+        count
     }
 
     fn named(&self, space: u64, name: &str) -> bool {
@@ -5840,6 +5911,8 @@ mod tests {
 
         fn end(&self, _why: &str) {}
 
+        fn leave(&self) {}
+
         fn over(&self) {}
 
         fn stop(&self, _place: u32) {}
@@ -6310,6 +6383,8 @@ mod tests {
 
         fn end(&self, _why: &str) {}
 
+        fn leave(&self) {}
+
         fn over(&self) {
             *locked(&self.over) += 1;
         }
@@ -6540,6 +6615,8 @@ mod tests {
         }
 
         fn end(&self, _why: &str) {}
+
+        fn leave(&self) {}
 
         fn over(&self) {}
 
@@ -7772,6 +7849,8 @@ mod tests {
         }
 
         fn end(&self, _why: &str) {}
+
+        fn leave(&self) {}
 
         fn over(&self) {}
 

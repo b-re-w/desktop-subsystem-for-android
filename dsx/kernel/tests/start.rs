@@ -1593,6 +1593,10 @@ impl OneCall {
 
 impl Spaces for OneCall {
     fn begin(&self, _memory: &Arc<Pool>) {}
+    fn on_gone(&self, _gone: Box<dyn Fn() + Send + Sync>) {}
+    fn gone(&self, _spaces: &mut [u64]) -> usize {
+        0
+    }
     fn free_owners(&self, _at: u64, _len: u64) {}
     fn addresses(&self) -> (u64, u64) {
         WHOLE
