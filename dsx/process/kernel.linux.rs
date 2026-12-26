@@ -689,6 +689,8 @@ impl Guest {
                 free: Vec::new(),
                 over: false,
                 ended: false,
+                #[cfg(feature = "settle-dump")]
+                passes: [0; 3],
             }),
             leaving: Mutex::default(),
             gone: AtomicBool::new(false),
