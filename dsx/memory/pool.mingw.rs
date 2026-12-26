@@ -255,7 +255,7 @@ impl Tables {
     /// Gives the host back the memory of the `len` bytes from `at`, whole pages, which nobody
     /// touches. Names the pieces that other processes are to let go of, by their places in the table
     /// and with the numbers they had: they have others from now on, as
-    /// [`Section::discard_for_all`] says. Also a piece with no page left stays until
+    /// [`Section::empty_for_all`] says. Also a piece with no page left stays until
     /// [`Tables::release`]. If it went now and another came in its place, a process that has yet to
     /// let go of it would read there what the table said before.
     pub(crate) fn let_go(&self, at: u64, len: u64) -> Result<Vec<(u64, u64)>> {
@@ -1212,14 +1212,17 @@ impl Section {
         Ok(gone)
     }
 
-    /// As [`Section::discard`], and names each piece that lost some of its pages and stays, too, by
-    /// the number it had: it has another from now on. Who has the piece under the old number lets go
-    /// of it as if it went, and with it of the pages that this process gave back, which the host
-    /// keeps for as long as anyone has them. Who needs the rest of it is given the piece again.
-    pub(crate) fn discard_for_all(&self, at: u64, len: u64) -> Result<Vec<(u64, u64)>> {
-        let mut gone = self.discard(at, len)?;
-        gone.extend((at / PART..(at + len).div_ceil(PART)).filter_map(|part| self.renumber(part)));
-        Ok(gone)
+    /// As [`Section::empty`], and names each piece that lost some of its pages, or all, by the number it
+    /// had: it has another from now on. Who has the piece under the old number lets go of it as if it
+    /// went, and with it of the pages that this process gave back, which the host keeps for as long as
+    /// anyone has them. Who needs the rest of it is given the piece again.
+    ///
+    /// The piece stays also when all of it is given back. This process still reads what was in it, as
+    /// zeros, and nothing says to have it be there first.
+    pub(crate) fn empty_for_all(&self, at: u64, len: u64) -> Result<Vec<(u64, u64)>> {
+        self.empty(at, len)?;
+        let parts = at / PART..(at + len).div_ceil(PART);
+        Ok(parts.filter_map(|part| self.renumber(part)).collect())
     }
 
     /// Gives the piece of part `part`, if it has one, another number, and names it by the one it had.
