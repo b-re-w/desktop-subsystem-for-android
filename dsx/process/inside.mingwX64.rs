@@ -17,7 +17,7 @@
 
 use super::spent::{self, Leaves, On, Touch};
 use super::{Failure, Process};
-use dsx_memory::{Pool, VIEW};
+use dsx_memory::Pool;
 use dsx_syscall::channel::LEFT_WORDS;
 use dsx_syscall::door::{Door, OUTSIDE};
 use dsx_syscall::inside::{Kernel, Maps};
@@ -110,18 +110,25 @@ fn applies(process: &Process, channel: &Channel) -> Result<(), Failure> {
     Ok(())
 }
 
-/// Attaches the piece of the kernel's memory from byte `from`, which the process has.
+/// Attaches the piece of the kernel's memory from byte `from`, which the process has, and the addresses
+/// of those near it: each of them is there from when the process has it, without another attachment.
 ///
 /// # Safety
 ///
-/// The lock of the process's memory is held: no change takes the piece away meanwhile. The one that
-/// does detaches it first (`Compartment::release`).
+/// The lock of the process's memory is held: no change takes the piece away meanwhile.
 unsafe fn attach(process: &Process, channel: &Channel, from: u64) -> Result<(), Failure> {
     spent::cycled(channel, On::Running);
     let began = spent::clock();
-    let at = process.pool.address(from);
-    // SAFETY: the caller's contract.
-    unsafe { (process.compartment).attach_kernel(from, at, VIEW as usize) }?;
+    let (compartment, pool) = (&process.compartment, &process.pool);
+    match pool.block().is_some_and(|block| block.contains(&from)) {
+        // SAFETY: the caller's contract.
+        true => unsafe {
+            compartment.attach_kernel(from, pool.address(from), pool.piece_len(from) as usize)
+        },
+        // SAFETY: the pool has all addresses of the kernel's memory for as long as the process lives,
+        // and a piece that goes leaves its own reserved.
+        false => unsafe { compartment.attach_kernel_around(from, pool.address(0)) },
+    }?;
     spent::attached(channel, began);
     Ok(())
 }
@@ -215,11 +222,18 @@ impl Inside {
                 Ok(Next::RunsOn)
             }
             Exit::KernelMemory { from } => {
+                let from = process.pool.start_of(from);
                 let finds = self.finds(process, channel, from)?;
                 let [_, _, code, code_end, constants, constants_end, ..] = process.kernel;
                 let constant =
                     |at| (code..code_end).contains(&at) || (constants..constants_end).contains(&at);
-                spent::reached(channel, from, finds, constant(from));
+                spent::reached(
+                    channel,
+                    from,
+                    finds,
+                    constant(from),
+                    from >= process.pool.len(),
+                );
                 if finds {
                     return Ok(Next::RunsOn);
                 }
@@ -319,7 +333,7 @@ impl Inside {
         // It is attached, unless a change took it away since the thread entered.
         let _memory = process.memory.first();
         if !process.pool.has_given(at) {
-            let from = at - at % VIEW;
+            let from = process.pool.start_of(at);
             self.wanted = Some((from, Some((address, code))));
             return Ok(Next::Piece(from));
         }

@@ -37,6 +37,8 @@ pub struct Start {
     /// ([`dsx_memory::Peer::reserve_pool`]), when the kernel's code is to run in its compartment
     /// too. 0 when the process finds addresses by itself.
     pub pool_at: u64,
+    /// What the process has of the pool as one piece ([`dsx_memory::Pool::with_block`]), or nothing.
+    pub block: std::ops::Range<u64>,
     /// Whether the process may be another child's once its program ended ([`dsx_syscall::Reply::Empty`]):
     /// what it lets go of in its own memory is overwritten from its start on.
     pub empties: bool,
@@ -105,6 +107,8 @@ impl Start {
             self.own_at,
             self.barriers,
             self.pool_at,
+            self.block.start,
+            self.block.end,
             self.empties as u64,
         ];
         let rings: Vec<u64> = std::iter::once(self.rings.len())
@@ -127,11 +131,11 @@ impl Start {
             .split_ascii_whitespace()
             .map(|value| value.parse().ok())
             .collect::<Option<_>>()?;
-        let (fixed, rest) = values.split_at_checked(17 + KERNEL)?;
+        let (fixed, rest) = values.split_at_checked(19 + KERNEL)?;
         let (&rings, rest) = rest.split_first()?;
         let (rings, platform) = rest.split_at_checked(rings.try_into().ok()?)?;
-        let (fixed, kernel_is) = fixed.split_at(17);
-        let [pool, pool_len, call, kernel, caller, control_call, control_kernel, control_caller, marks, asked, bell, changes_at, changes_pages, own_at, barriers, pool_at, empties] =
+        let (fixed, kernel_is) = fixed.split_at(19);
+        let [pool, pool_len, call, kernel, caller, control_call, control_kernel, control_caller, marks, asked, bell, changes_at, changes_pages, own_at, barriers, pool_at, block_at, block_end, empties] =
             *fixed
         else {
             return None;
@@ -152,6 +156,7 @@ impl Start {
             own_at,
             barriers,
             pool_at,
+            block: block_at..block_end,
             empties: empties != 0,
             kernel: kernel_is.try_into().ok()?,
             rings: rings.iter().map(|&ring| ring as usize).collect(),
@@ -208,6 +213,7 @@ mod tests {
             own_at: 0x7FF0_0000_0000,
             barriers: 1 << 4,
             pool_at: 0x7FE0_0000_0000,
+            block: 0..0xC0_0000,
             empties: false,
             kernel: [
                 0x7F00_0000_0000,
@@ -244,10 +250,10 @@ mod tests {
         assert_eq!(Start::from_line("1 2 3 4 5 6 7 8 9 10 11 12\n"), None);
         assert_eq!(Start::from_line("1 2 3 4 5 6 7 8 9 10 11 12 13\n"), None);
         assert_eq!(Start::from_line("1 2 3 4 5 6 7 8 9 10 11 12 13 14\n"), None);
-        assert_eq!(Start::from_line(&"1 ".repeat(26)), None);
+        assert_eq!(Start::from_line(&"1 ".repeat(28)), None);
         // It says that a ring follows, and none does.
-        assert_eq!(Start::from_line(&"1 ".repeat(27)), None);
-        assert_eq!(Start::from_line(&"x ".repeat(27)), None);
+        assert_eq!(Start::from_line(&"1 ".repeat(29)), None);
+        assert_eq!(Start::from_line(&"x ".repeat(29)), None);
         assert_eq!(Start::from_line(""), None);
     }
 }

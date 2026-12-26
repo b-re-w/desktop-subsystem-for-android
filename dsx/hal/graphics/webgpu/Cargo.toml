@@ -1,0 +1,51 @@
+[package]
+name = "dsx-gfx-webgpu"
+version = "0.1.0"
+description = "The guest's Vulkan stream, decoded and run on the browser's WebGPU"
+edition.workspace = true
+license.workspace = true
+# wgpu and naga ask for it.
+rust-version = "1.87"
+publish.workspace = true
+build = "build.rs"
+# tests/guest.rs is a part of the browser's test, not one itself.
+autotests = false
+
+[lib]
+path = "lib.rs"
+
+[[test]]
+name = "browser"
+path = "tests/browser.wasmJs.rs"
+
+[dependencies]
+# SPIR-V in, WGSL out: a browser takes nothing but WGSL.
+naga = { version = "30.0.2", default-features = false, features = ["spv-in", "wgsl-out"] }
+# The names of SPIR-V's numbers, of the version naga reads.
+spirv = "0.4"
+# Takes ASTC and ETC2 apart where the GPU has neither. MIT or Apache-2.0.
+texture2ddecoder = "0.1.2"
+# The browser's WebGPU for Rust. Only its web backend is built, so no driver code comes with it.
+wgpu = { version = "30.0.2", default-features = false, features = ["std", "wgsl"] }
+
+[dev-dependencies]
+# Makes the tests' shaders, and reads the WGSL back.
+naga = { version = "30.0.2", default-features = false, features = ["glsl-in", "spv-out", "wgsl-in"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wgpu = { version = "30.0.2", default-features = false, features = ["std", "wgsl", "webgpu"] }
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+js-sys = "0.3"
+web-sys = { version = "0.3", features = [
+    "DedicatedWorkerGlobalScope",
+    "Event",
+    "EventTarget",
+    "MessageEvent",
+    "MessagePort",
+    "OffscreenCanvas",
+    "console",
+] }
+
+[target.'cfg(target_arch = "wasm32")'.dev-dependencies]
+wasm-bindgen-test = "0.3"

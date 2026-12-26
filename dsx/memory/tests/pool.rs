@@ -385,6 +385,76 @@ fn give(pool: &Pool, there: &Pool, at: u64) {
     unsafe { there.give(at, own as usize) }.unwrap();
 }
 
+/// What the kernel never frees comes with one view, however much it is, and beside it each piece comes and
+/// goes by itself.
+#[test]
+fn x_fr33_a_block_of_the_pool_is_given_at_once_and_only_to_read() {
+    use windows_sys::Win32::System::Memory::{
+        VirtualQuery, MEMORY_BASIC_INFORMATION, PAGE_READONLY,
+    };
+    let pool = Pool::create(8 * VIEW).unwrap();
+    pool.commit(0, VIEW).unwrap();
+    assert!(pool.commit_block(0, 2 * VIEW).is_err(), "a piece is there");
+    assert!(pool.commit_block(VIEW + PAGE, 2 * VIEW).is_err());
+    pool.commit_block(2 * VIEW, 3 * VIEW).unwrap();
+    assert!(pool.commit_block(6 * VIEW, VIEW).is_err(), "there is one");
+    pool.commit(0, 8 * VIEW).unwrap();
+    assert_eq!(pool.committed(), 8 * VIEW);
+    for piece in 0..8 {
+        pool.write(piece * VIEW + 5, &[piece as u8]).unwrap();
+    }
+    for (at, start) in [(0, 0), (2, 2), (4, 2), (5, 5)] {
+        assert_eq!(pool.start_of(at * VIEW + PAGE), start * VIEW);
+    }
+    let there = Pool::open(pool.len()).unwrap();
+    let there = there.with_block(2 * VIEW..5 * VIEW).unwrap();
+    let reads = |piece: u64| {
+        let mut read = [0];
+        there.read(piece * VIEW + 5, &mut read).unwrap();
+        read[0] == piece as u8
+    };
+    for neighbours in [[1, 5], [5, 1]] {
+        for at in neighbours {
+            give(&pool, &there, at * VIEW);
+        }
+        assert!(!there.has_given(4 * VIEW));
+        give(&pool, &there, there.start_of(4 * VIEW));
+        assert!([2, 3, 4].iter().all(|&at| there.has_given(at * VIEW)));
+        assert_eq!(there.piece_len(2 * VIEW), 3 * VIEW);
+        assert!((1..=5).all(reads));
+        // SAFETY: zeros are a value of the type, and the call fills it.
+        let mut about: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
+        let size = std::mem::size_of_val(&about);
+        let at = there.address(3 * VIEW);
+        // SAFETY: the call only asks about the address.
+        assert_ne!(unsafe { VirtualQuery(at.cast(), &mut about, size) }, 0);
+        assert_eq!(about.Protect, PAGE_READONLY);
+        there.take(neighbours[0] * VIEW).unwrap();
+        there.take(2 * VIEW).unwrap();
+        assert!(!there.has_given(3 * VIEW) && reads(neighbours[1]));
+        there.take(neighbours[1] * VIEW).unwrap();
+        assert_eq!(mapped(&there, 8), 0);
+    }
+    assert!(pool.give_back(4 * VIEW, VIEW).is_err(), "it stays");
+    assert_eq!(pool.committed(), 8 * VIEW);
+}
+
+#[test]
+fn x_fr33_the_kernels_code_and_constants_are_a_block_where_nothing_is_between_them() {
+    use dsx_memory::pool::constant_block;
+    let (code, constants) = (0..VIEW + PAGE, 2 * VIEW..3 * VIEW + PAGE);
+    assert_eq!(constant_block(&code, &constants), Some(0..4 * VIEW));
+    for (code, constants) in [
+        (0..VIEW, 2 * VIEW..3 * VIEW),
+        (PAGE..VIEW, VIEW..2 * VIEW),
+        (0..VIEW + PAGE, VIEW + PAGE..2 * VIEW),
+        (0..VIEW, 0..0),
+        (0..0, 0..VIEW),
+    ] {
+        assert_eq!(constant_block(&code, &constants), None);
+    }
+}
+
 /// Another view of `pool`, as a guest process has it, given every piece that is committed.
 fn opened(pool: &Pool) -> Pool {
     let there = Pool::open(pool.len()).unwrap();

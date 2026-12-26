@@ -669,7 +669,10 @@ fn run(
     // SAFETY: the kernel's process made these handles for this process alone, and nothing
     // else here uses them.
     let pool = unsafe {
-        let pool = inside::pool(start.pool_at, start.pool_len, &start.kernel)?;
+        let mut pool = inside::pool(start.pool_at, start.pool_len, &start.kernel)?;
+        if !start.block.is_empty() {
+            pool = pool.with_block(start.block.clone())?;
+        }
         // The piece that holds the queue is the first one the process has; the queue gives it
         // the others.
         pool.give(start.changes_at - start.changes_at % VIEW, start.pool)?;

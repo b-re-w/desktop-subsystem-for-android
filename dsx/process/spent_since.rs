@@ -595,11 +595,14 @@ impl std::fmt::Display for Told<'_> {
             write!(
                 to,
                 ", pieces of the kernel's reached for: {} there, {} asked for ({} of its code and \
-                 constants, {} of the rest asked for before), {} attached in {} us",
+                 constants, {} of the rest asked for before, {} behind the pool, {} the first in 2 \
+                 MiB), {} attached in {} us",
                 count(Work::PieceFound),
                 count(Work::PieceAsked),
                 count(Work::PieceConstant),
                 count(Work::PieceAgain),
+                count(Work::PieceBehind),
+                count(Work::PieceFirstNear),
                 count(Work::PieceAttached),
                 us(Work::PieceAttaching)
             )?;
@@ -750,6 +753,8 @@ mod tests {
         channel.did(Work::CyclesRunning, 3_000_000);
         channel.did(Work::PieceAsked, 4);
         channel.did(Work::PieceAgain, 2);
+        channel.did(Work::PieceBehind, 3);
+        channel.did(Work::PieceFirstNear, 1);
         channel.did(Work::LeftStopped, 1);
         let second = since.say(vec![(5, 1234, channel.counts())], names);
         assert!(second.contains("calls 4 "), "{second}");
@@ -764,6 +769,10 @@ mod tests {
         assert!(second.contains(", 3 in its code,"), "{second}");
         assert!(
             second.contains(": 0 there, 4 asked for (0 of its code and constants, 2 of the rest"),
+            "{second}"
+        );
+        assert!(
+            second.contains(" asked for before, 3 behind the pool, 1 the first in 2 MiB)"),
             "{second}"
         );
         assert!(

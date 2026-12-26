@@ -50,6 +50,8 @@ pub struct Guest {
     /// Where the process's view of the pool is ([`Start::pool_at`]), or 0 when this process does not
     /// know.
     pool_at: u64,
+    /// What it has as one piece ([`Start::block`]), to read alone.
+    block: std::ops::Range<u64>,
     /// The pieces of the pool the process was given ([`Guest::give_piece`]), by where each is.
     pieces: Mutex<Pieces>,
     /// Counts the process among those the kernel let go of from when this goes until it ended.
@@ -464,6 +466,7 @@ impl Waiting {
                 // As much as it opens (`inside::pool`).
                 len => peer.reserve_pool(len.max(pool.len()))?,
             },
+            block: pool.block().unwrap_or(0..0),
             empties: false,
             barriers: 0,
             kernel,
@@ -539,6 +542,7 @@ impl Waiting {
             pid: self.pid,
             own_at: self.start.own_at,
             pool_at: self.start.pool_at,
+            block: self.start.block.clone(),
             pieces: Mutex::new(pieces),
             _left: None,
             _tie: self.tie,
@@ -643,7 +647,11 @@ impl Guest {
     /// its view keeps the piece, until the [`dsx_memory::Change::Take`] that follows when the
     /// piece goes or the process uses it no more.
     pub fn give_piece(&self, at: u64, handle: usize, made: u64) -> Result<u64> {
-        let theirs = self.peer.give(handle, Right::MapWrite)?;
+        let right = match self.block.contains(&at) {
+            true => Right::MapRead,
+            false => Right::MapWrite,
+        };
+        let theirs = self.peer.give(handle, right)?;
         self.pieces().give(at, made);
         Ok(theirs as u64)
     }
@@ -913,6 +921,10 @@ impl crate::guests::Process for Guest {
 
     fn piece_released(&self, piece: u64) -> bool {
         self.pieces().release(piece)
+    }
+
+    fn piece_kept(&self, piece: u64) {
+        self.pieces().keep(piece)
     }
 
     fn renewed(&self) {

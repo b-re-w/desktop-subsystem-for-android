@@ -89,6 +89,7 @@ pub fn start_line(pool_len: u64, host_at: u64, barriers: u64) -> Start {
         own_at: host_at,
         barriers,
         pool_at: 0,
+        block: 0..0,
         empties: false,
         kernel: [0; crate::start::KERNEL],
         rings: Vec::new(),

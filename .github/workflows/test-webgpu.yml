@@ -1,0 +1,111 @@
+# Runs guests' Vulkan streams on the WebGPU of a headless browser and checks the pictures.
+# It runs only by hand (workflow_dispatch) or as a job of Checks.
+name: WebGPU test
+
+on:
+  workflow_dispatch:
+  # Checks (checks.yml) runs it as one of its jobs, with every other test, in one run.
+  workflow_call:
+
+concurrency:
+  # A run in progress always finishes, and only the newest waiting run stays: GitHub keeps
+  # one pending run per group, so a newer run replaces the one still waiting. Called from
+  # Checks, github.workflow names Checks, so a Checks run neither waits on nor replaces a
+  # run started on its own.
+  group: test-webgpu-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  layout:
+    name: Check the stream's layout against the pinned gfxstream
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+
+      # The revision is the one the native renderer is built from, so the two always read the
+      # same stream.
+      - name: Fetch the pinned gfxstream
+        run: |
+          revision="$(sed -n 's/^gfxstream_revision="\(.*\)"$/\1/p' dsx/hal/graphics/renderer/fetch.sh)"
+          test -n "$revision"
+          git init -q .scratch/gfxstream
+          git -C .scratch/gfxstream fetch -q --depth=1 https://github.com/google/gfxstream "$revision"
+          git -C .scratch/gfxstream checkout -q FETCH_HEAD
+
+      - name: Compare the layout
+        run: uv run --no-project dsx/hal/graphics/webgpu/extract_schema.py .scratch/gfxstream --check
+
+  browser:
+    name: Draw guests' streams in a headless browser
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Rust for the browser
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy
+          rustup default stable
+          rustup target add wasm32-unknown-unknown
+
+      - name: Install glslang
+        run: |
+          bash "$GITHUB_WORKSPACE/.github/scripts/ci/apt-update.sh"
+          sudo apt-get install -y --no-install-recommends glslang-tools
+
+      - name: Make the test guest's shaders
+        run: bash .github/scripts/ci/webgpu-shaders.sh
+
+      # The runner must be of the very version the test is linked with.
+      - name: Install the browser test runner
+        run: |
+          version="$(sed -n '/^name = "wasm-bindgen"$/{n;s/version = "\(.*\)"/\1/p}' dsx/Cargo.lock)"
+          test -n "$version"
+          name="wasm-bindgen-$version-x86_64-unknown-linux-musl"
+          mkdir -p .scratch/wasm-bindgen
+          curl -fsSL --retry 5 "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/$version/$name.tar.gz" \
+            | tar -xz --strip-components=1 -C .scratch/wasm-bindgen
+          echo "$GITHUB_WORKSPACE/.scratch/wasm-bindgen" >> "$GITHUB_PATH"
+
+      - name: Test the decoder, the shaders' translation and the rules
+        working-directory: dsx
+        run: cargo test --no-fail-fast -p dsx-gfx-webgpu
+
+      - name: Lint the browser's own code
+        working-directory: dsx
+        run: cargo clippy -p dsx-gfx-webgpu --target wasm32-unknown-unknown --all-targets -- -D warnings
+
+      # dsx/hal/graphics/webgpu/webdriver.json gives Chrome its WebGPU on SwiftShader.
+      - name: Run the streams on the browser's WebGPU
+        working-directory: dsx
+        env:
+          CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER: wasm-bindgen-test-runner
+          WASM_BINDGEN_TEST_TIMEOUT: 300
+          CHROMEDRIVER: /usr/bin/chromedriver
+        run: cargo test -p dsx-gfx-webgpu --target wasm32-unknown-unknown --test browser
+
+      - name: Build the page's module
+        working-directory: dsx
+        run: |
+          cargo rustc -p dsx-gfx-webgpu --lib --release --target wasm32-unknown-unknown --crate-type cdylib
+          wasm-bindgen --target web --out-dir ../.scratch/webgpu \
+            target/wasm32-unknown-unknown/release/dsx_gfx_webgpu.wasm
+          cp hal/graphics/webgpu/worker.wasmJs.js ../.scratch/webgpu/worker.js
+          ls -l ../.scratch/webgpu
+
+      - name: Keep the page's module
+        uses: actions/upload-artifact@v4
+        with:
+          name: dsx-gfx-webgpu
+          path: .scratch/webgpu
+          if-no-files-found: error

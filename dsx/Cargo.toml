@@ -11,6 +11,7 @@ members = [
     "files",
     "hal",
     "hal/graphics/renderer/sys",
+    "hal/graphics/webgpu",
     "hal/names",
     "hal/proxy",
     "kernel",
@@ -37,6 +38,7 @@ dsx-base = { path = "base" }
 dsx-exe-resources = { path = "base/exe-resources" }
 dsx-files = { path = "files" }
 dsx-hal = { path = "hal" }
+dsx-gfx-webgpu = { path = "hal/graphics/webgpu" }
 dsx-kernel = { path = "kernel" }
 dsx-memory = { path = "memory" }
 dsx-names = { path = "hal/names" }

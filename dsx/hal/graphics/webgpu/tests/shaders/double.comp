@@ -1,0 +1,5 @@
+#version 450
+layout(constant_id = 0) const uint TIMES = 1;
+layout(local_size_x = 4) in;
+layout(set = 0, binding = 0) buffer Numbers { uint numbers[]; };
+void main() { numbers[gl_GlobalInvocationID.x] *= TIMES; }
