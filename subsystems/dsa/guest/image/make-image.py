@@ -5594,6 +5594,19 @@ WORK_EARLIER = {"art_boot": "exec_start derive_classpath", "apexd-snapshotde": "
 # What a waited-for wait of Android's own can be put off to: the case folding of /data/media, which
 # user 0's storage is made in.
 WAITS_LATER = [("on post-fs-data", "wait_for_prop ro.casefolding.adjusted 1", "init_user0")]
+# odsign takes most of a second: it has ART say whether what is compiled fits the class path. The
+# zygote waits for it, and Android begins it only after vold's work on user 0's storage, which
+# neither it nor the class path reads. So the class path is made and odsign begun before that work,
+# and go on beside it. What they do read and write under /data is given its labels right before,
+# as the restorecon of all of /data, which user 0's storage is part of, comes after.
+SIGNING_FIRST = ("on post-fs-data", "wait_for_prop init.svc.mainline_aconfigd_init stopped", "start odsign")
+SIGNING_FOLDERS = ["/data/system/environ", "/data/misc/odsign", "/data/misc/odrefresh",
+                   "/data/misc/apexdata/com.android.art"]
+USER_STORAGE = "init_user0"
+SNAPSHOTS_START = ["setprop init.svc.apexd-snapshotde stopped", "start apexd-snapshotde"]
+# odsign's key is used no more once this level is set, and the zygote is the first that must find it
+# so. What post-fs-data does after it goes on while odsign works.
+SIGNING_ENDS = ["wait_for_prop odsign.key.done 1", "setprop keystore.boot_level 1000000000"]
 # A removal nothing after it depends on: nothing in the guest runs virtual machines of its own.
 WORK_UNWAITED = [("on post-fs-data", "exec - virtualizationservice system -- /bin/rm -rf "
                                      "/data/misc/virtualizationservice")]
@@ -5682,7 +5695,34 @@ def with_work_beside(init_rc):
         at = find(section, command)
         if at is not None:
             lines[at] = "    " + command.replace("exec ", "exec_background ", 1)
-    return "\n".join(lines + services) + "\n"
+    return "\n".join(with_signing_first(lines, find) + services) + "\n"
+
+
+def with_signing_first(lines, find):
+    """`lines`, the system's init.rc with the programs of WORK_BESIDE beside what does not need
+    them, with the class path and odsign before user 0's storage, and what waits for odsign right
+    before the zygote. `find` finds a command in a section of `lines`."""
+    section, first, last = SIGNING_FIRST
+    begin, end = find(section, first), find(section, last)
+    if begin is None or end is None:
+        return lines
+    waits = [line for _, line, until in WAITS_LATER if until == USER_STORAGE]
+    storage = find(section, USER_STORAGE)
+    if storage is None or not storage < begin < end:
+        raise ValueError(f'init.rc has no "{USER_STORAGE}" before the class path')
+    for command in SIGNING_ENDS:
+        at = find(section, command, end)
+        if at is None:
+            raise ValueError(f'init.rc has no "{command}" after "{last}"')
+        del lines[at]
+    span = lines[begin:end + 1]
+    snapshots = [line for line in span if line.strip() in SNAPSHOTS_START]
+    span = [line for line in span if line not in snapshots]
+    lines[begin:end + 1] = snapshots
+    while storage > 0 and (lines[storage - 1].strip() in waits or lines[storage - 1].lstrip().startswith("#")):
+        storage -= 1
+    lines[storage:storage] = [f"    restorecon_recursive {folder}" for folder in SIGNING_FOLDERS] + span
+    return lines + ["", f"on {BEFORE_ZYGOTE}"] + [f"    {command}" for command in SIGNING_ENDS]
 
 
 def work_beside_problems(names, read):
@@ -5707,6 +5747,10 @@ def work_beside_problems(names, read):
                 problems.append(f"init.rc waits for {service} in place ({command})")
         problems += [p for service in {entry[2] for entry in WORK_BESIDE}
                      for p in endless_waits(INIT_RC, sections, service)]
+        late, before = (commands.get(section, []) for section in ("on post-fs-data", f"on {BEFORE_ZYGOTE}"))
+        if SIGNING_FIRST[2] in late and before[:2] != SIGNING_ENDS:
+            problems.append("init.rc does not wait for odsign to be done with its key, and lock it, before the "
+                            "zygote starts")
     return problems
 
 

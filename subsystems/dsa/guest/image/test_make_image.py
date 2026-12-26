@@ -9606,17 +9606,22 @@ on post-fs-data
                     "setprop init.svc.mainline_aconfigd_init stopped", "start mainline_aconfigd_init",
                     "mkdir /data/misc/bootanim 0755 system system",
                     "setprop init.svc.derive_sdk stopped", "start derive_sdk",
-                    *folded[android], "init_user0", "restorecon --recursive --skip-ce /data",
+                    "restorecon_recursive /data/system/environ", "restorecon_recursive /data/misc/odsign",
+                    "restorecon_recursive /data/misc/odrefresh",
+                    "restorecon_recursive /data/misc/apexdata/com.android.art",
                     "wait_for_prop init.svc.mainline_aconfigd_init stopped", "start mainline_aconfigd_socket_service",
                     "wait_for_prop init.svc.derive_sdk stopped",
                     "setprop init.svc.art_boot stopped", "start art_boot",
                     "exec_start derive_classpath", "load_exports /data/system/environ/classpath",
-                    "wait_for_prop init.svc.art_boot stopped",
+                    "wait_for_prop init.svc.art_boot stopped", "start odsign",
+                    # vold's work on user 0's storage goes on beside odsign.
+                    *folded[android], "init_user0", "restorecon --recursive --skip-ce /data",
                     "setprop init.svc.apexd-snapshotde stopped", "start apexd-snapshotde",
-                    "start odsign", "wait_for_prop odsign.key.done 1",
-                    "setprop keystore.boot_level 1000000000",
                     "wait_for_prop init.svc.apexd-snapshotde stopped", "setprop persist.sys.fuse true"])
                 self.assertEqual(sections[5:], [
+                    # No zygote starts before odsign is done with its key and nobody can use it any more.
+                    ("on dsa-before-zygote", ["wait_for_prop odsign.key.done 1",
+                                              "setprop keystore.boot_level 1000000000"]),
                     ("service dsa_mark_boot_attempt /system/bin/vdc checkpoint markBootAttempt",
                      ["user system", "group system", "oneshot", "disabled"]),
                     ("service dsa_early_boot_ended /system/bin/vdc keymaster earlyBootEnded",
@@ -9624,9 +9629,14 @@ on post-fs-data
                 made = make_image.with_self_tests_beside(make_image.with_work_beside(rc)).encode()
                 self.assertEqual(make_image.work_beside_problems([make_image.INIT_RC], lambda _: made), [])
                 self.assertEqual(len(make_image.work_beside_problems([make_image.INIT_RC], lambda _: rc.encode())),
-                                 len(make_image.WORK_BESIDE) + 1)
-        with self.assertRaises(ValueError):
-            make_image.with_work_beside(self.WAITED_17.replace("    start odsign\n", ""))
+                                 len(make_image.WORK_BESIDE) + 2)
+                unlocked = made.replace(b"    setprop keystore.boot_level 1000000000\n", b"")
+                self.assertEqual(make_image.work_beside_problems([make_image.INIT_RC], lambda _: unlocked),
+                                 ["init.rc does not wait for odsign to be done with its key, and lock it, before "
+                                  "the zygote starts"])
+        for needed in ["start odsign", "init_user0", "wait_for_prop odsign.key.done 1"]:
+            with self.assertRaises(ValueError):
+                make_image.with_work_beside(self.WAITED_17.replace(f"    {needed}\n", ""))
 
     def test_nfr4_boringssls_self_tests_hold_nothing_up_and_still_restart_a_failing_device(self):
         vendor = ("on early-init && property:ro.product.cpu.abilist64=*\n"
