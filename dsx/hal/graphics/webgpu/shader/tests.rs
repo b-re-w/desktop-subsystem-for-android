@@ -51,7 +51,7 @@ fn interface(bindings: &[u32]) -> Interface {
     let place = |(at, binding): (usize, &u32)| {
         let place = Place {
             count: 1,
-            info: at as u32,
+            info: at as u32 * INFO_WORDS,
             conversion: None,
         };
         (*binding, place)
@@ -62,7 +62,7 @@ fn interface(bindings: &[u32]) -> Interface {
             .enumerate()
             .map(place)
             .collect::<BTreeMap<_, _>>()],
-        infos: bindings.len() as u32,
+        infos: bindings.len() as u32 * INFO_WORDS,
     }
 }
 
