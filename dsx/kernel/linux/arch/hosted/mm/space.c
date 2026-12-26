@@ -190,6 +190,18 @@ void hosted_queue_interrupt(void)
 }
 
 /*
+ * Says whose the host's process was that is gone, unless the program ends already. The host says the same of
+ * its process, and counts spaces from 0.
+ */
+void hosted_say_gone(struct task_struct *task, unsigned long space)
+{
+	if (task->signal->flags & SIGNAL_GROUP_EXIT)
+		return;
+	pr_info("hosted: %s[%d]: its host process, of space %lu, is gone\n", task->group_leader->comm,
+		task_tgid_nr(task), space - 1);
+}
+
+/*
  * Ends the programs of `space`, whose process is gone with their memory. One of their threads finds that out
  * as it is to run, and those that sleep would sleep on: whoever waits for the program would not hear of it.
  */
@@ -207,8 +219,10 @@ static void space_gone(unsigned long space)
 		task_lock(task);
 		its = task->mm && task->mm->context.space == space;
 		task_unlock(task);
-		if (its)
+		if (its) {
+			hosted_say_gone(task, space);
 			send_sig(SIGKILL, task, 1);
+		}
 	}
 	rcu_read_unlock();
 }

@@ -5357,6 +5357,8 @@ impl<H: Host> Spaces for Guests<H> {
             };
             // The kernel may have closed it meanwhile.
             if let Some((number, _)) = all.into_iter().find(|(_, space)| its(space)) {
+                // The kernel says whose the space is.
+                eprintln!("guest process {process} of space {number} is gone");
                 *place = number;
                 count += 1;
             }

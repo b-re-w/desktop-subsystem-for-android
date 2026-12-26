@@ -12,7 +12,7 @@ mod inside;
 #[path = "spent.mingw.rs"]
 mod spent;
 
-use super::{end_with, live_ahead, word_op, Failure, FAILED};
+use super::{cannot_run, end_with, live_ahead, word_op, Failure, FAILED};
 use crate::aside::Aside;
 use crate::ending::host::{all_see, has_ended};
 use crate::ending::{Leaving, Within};
@@ -441,7 +441,7 @@ impl Process {
     /// Ends the process for `error`, once the threads that did not fail finished the kernel's work. A panic
     /// and an exception do not wait for that: whoever failed so may hold what the others need for it.
     fn fails(&self, error: Failure) -> ! {
-        eprintln!("the guest process cannot run: {error}");
+        cannot_run(&error);
         self.finish();
         crate::crash::leave(FAILED)
     }
@@ -720,7 +720,7 @@ fn begin(kernel: &[u64; crate::start::KERNEL], platform: &[u64]) -> Result<Begun
             Ahead::always();
             let making = Instant::now();
             if let Err(error) = made.awake() {
-                eprintln!("the guest process cannot run: {error}");
+                cannot_run(&error);
                 crate::crash::leave(FAILED)
             }
             if cfg!(feature = "settle-dump") {
@@ -817,7 +817,7 @@ fn run(
         .spawn(move || {
             Ahead::always();
             if let Err(error) = asked.stays() {
-                eprintln!("the guest process cannot run: {error}");
+                cannot_run(&error);
                 crate::crash::leave(FAILED)
             }
             loop {
@@ -881,7 +881,7 @@ fn ends(process: &Process, ended: Result<Option<i32>, Failure>) {
 /// The control's thread, from when the compartment is made: it waits for the kernel's word.
 fn control_loop(starts: &Arc<Process>, control: &Channel) -> ! {
     if let Err(error) = starts.stays() {
-        eprintln!("the guest process cannot run: {error}");
+        cannot_run(&error);
         crate::crash::leave(FAILED)
     }
     loop {
