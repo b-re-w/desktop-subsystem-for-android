@@ -91,6 +91,8 @@ struct counted {
 };
 
 #define PARTS 8
+/* How many of a part's clearings are told one by one. */
+#define CLEARS 16
 /* The last part is counted anew each time it begins, for a program that has many things to count. */
 #define ANEW (PARTS - 1)
 /* The parts from the first to the second are those that wait. */
@@ -106,6 +108,11 @@ static struct part {
 	struct counted program[PROGRAM];
 	struct counted commits;
 	atomic64_t blocks;
+	/* What was cleared of the disks: in which of the host's open files, and where. */
+	atomic_t clears;
+	struct {
+		unsigned long open, at, length;
+	} cleared[CLEARS];
 } parts[PARTS];
 
 /* The part that is counted, or a negative number. */
@@ -244,6 +251,17 @@ static long count_resize(unsigned long open, unsigned long size)
 
 static long count_clear(unsigned long open, unsigned long at, unsigned long length)
 {
+	int part = READ_ONCE(counting);
+
+	if (part >= 0 && open < READ_ONCE(first_file)) {
+		unsigned int one = atomic_inc_return(&parts[part].clears) - 1;
+
+		if (one < CLEARS) {
+			parts[part].cleared[one].open = open;
+			parts[part].cleared[one].at = at;
+			parts[part].cleared[one].length = length;
+		}
+	}
 	return COUNTED(CLEAR, open, length, file_clear(open, at, length));
 }
 
@@ -550,6 +568,12 @@ static int calls_show(struct seq_file *to, void *data)
 			for (kind = 0; kind < KINDS; kind++)
 				show_one(to, kinds[kind], &part->calls[files][kind]);
 		}
+		/* Each as <open file>:<where, KiB>+<how much, KiB>. */
+		if (atomic_read(&part->clears))
+			seq_puts(to, ", cleared:");
+		for (kind = 0; kind < min(atomic_read(&part->clears), CLEARS); kind++)
+			seq_printf(to, " %lu:%lu+%lu", part->cleared[kind].open, part->cleared[kind].at >> 10,
+				   part->cleared[kind].length >> 10);
 		seq_puts(to, ", memory:");
 		for (kind = 0; kind < MEMORY; kind++)
 			show_one(to, memory[kind], &part->memory[kind]);

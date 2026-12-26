@@ -2005,8 +2005,10 @@ static int asked_of_disk(long calls, const char *kind)
  *
  * A host that gives room back only in whole pieces of 64 KiB says that it has something wherever another block
  * of the piece was written. These blocks get zeros there by a write, and the piece is cleared only as a whole,
- * once all of it is zeros, which gives its room back. The file is shorter than a piece, so a clearing for its
- * own blocks is of less than one, and there is no such call.
+ * once all of it is zeros, which gives its room back. ext4 keeps 64 KiB for the file, and the disk is told of
+ * what is in each piece apart. So either they are a piece in which nothing was ever written, or a clearing for
+ * them would be of less than one, and there is no such call: also not on a disk that does not grow with the
+ * host's volume, where nobody looks at the rest of the piece.
  */
 #define NEVER_THERE "/data/cp-never"
 #define NEVER_SIZE (8 * PAGE)
