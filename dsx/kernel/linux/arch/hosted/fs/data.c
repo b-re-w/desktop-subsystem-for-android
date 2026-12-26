@@ -4608,9 +4608,14 @@ static int data_write_inode(struct inode *inode, struct writeback_control *wbc)
 	if (!S_ISREG(inode->i_mode))
 		return 0;
 	err = data_commit(inode);
-	if (!err)
-		data_host_idle(inode);
-	return err;
+	if (err) {
+		/* The kernel takes the inode for written, and tells nobody: it stays to be, and a sync says why. */
+		mapping_set_error(inode->i_mapping, err);
+		mark_inode_dirty(inode);
+		return err;
+	}
+	data_host_idle(inode);
+	return 0;
 }
 
 /*
@@ -5305,8 +5310,18 @@ put:
 static int data_reconfigure(struct fs_context *fc)
 {
 	struct data_fs *asked = fc->s_fs_info, *fs = FS(fc->root->d_sb);
+	struct super_block *sb = fc->root->d_sb;
 	int err;
 
+	/*
+	 * What was written is on the disks before nothing may be written any more: from then on the kernel syncs
+	 * no such file system, also as it goes, and the files would end where they did at their last sync.
+	 */
+	if (fc->sb_flags_mask & SB_RDONLY && fc->sb_flags & SB_RDONLY && !sb_rdonly(sb)) {
+		err = sync_filesystem(sb);
+		if (err)
+			return err;
+	}
 	if (!asked->commits)
 		return 0;
 	err = checkpoint_commit(fs->checkpoint);
