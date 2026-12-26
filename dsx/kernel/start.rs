@@ -4669,6 +4669,7 @@ fn run_from(
         last_lines: options.last_lines,
         inside: inside.into(),
         timer_asks: time.shared().asks(),
+        cleared_as_one: dsx_files::folder::CLEARED_AS_ONE,
     };
     let pages_of_files = Shown::new(memory.clone());
     SHOWN.store(

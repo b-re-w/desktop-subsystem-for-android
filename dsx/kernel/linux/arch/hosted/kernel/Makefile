@@ -6,7 +6,7 @@ obj-y := setup.o process.o time.o irq.o end.o ptrace.o guest.o ran.o syscall.o s
 obj-$(CONFIG_CFS_BANDWIDTH) += quota.o
 obj-$(CONFIG_PSI) += pressure.o
 obj-$(CONFIG_HOSTED_TEST_PRESSURE) += pressure_test.o
-obj-$(CONFIG_HOSTED_TEST_SPENT) += spent.o
+obj-$(CONFIG_HOSTED_TEST_SPENT) += spent.o waits.o
 obj-$(CONFIG_TTY) += console.o
 obj-$(CONFIG_SMP) += smp.o
 obj-$(CONFIG_HOSTED_LOCK_WAIT) += lock_wait.o
@@ -15,6 +15,7 @@ obj-$(CONFIG_HOSTED_TEST_LOCK_WAIT) += lock_wait_test.o
 CFLAGS_quota.o := -DCONFIG_CFS_BANDWIDTH=1
 CFLAGS_lock_wait.o := -DCONFIG_HOSTED_LOCK_WAIT=1
 CFLAGS_lock_wait_test.o := -DCONFIG_HOSTED_LOCK_WAIT=1
+CFLAGS_waits.o := -DCONFIG_HOSTED_TEST_SPENT=1
 obj-$(CONFIG_CGROUPS) += freeze.o
 obj-$(CONFIG_HW_RANDOM) += hwrng.o
 obj-$(CONFIG_HOSTED_MEMFD_ASHMEM) += memfd_ashmem.o

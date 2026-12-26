@@ -72,6 +72,11 @@ enum hosted_spent_touch {
 #define HOSTED_SPENT_REST	(-2L)
 
 #ifdef CONFIG_HOSTED_TEST_SPENT
+/* The current task had the host do `what` for a file since `began`, on hosted_spent_now()'s clock (kernel/waits.c). */
+void hosted_waits_host(const char *what, u64 began);
+/* Says in the log what the named threads waited for since this was last asked. */
+void hosted_waits_say(void);
+
 /* What a task's request began with. */
 struct hosted_spent_began {
 	u64 at;
@@ -112,6 +117,14 @@ void hosted_spent_say(void);
 #else
 struct hosted_spent_began {
 };
+
+static inline void hosted_waits_host(const char *what, u64 began)
+{
+}
+
+static inline void hosted_waits_say(void)
+{
+}
 
 static inline void hosted_spent_begins(struct hosted_spent_began *began, long number)
 {

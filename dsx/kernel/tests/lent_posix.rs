@@ -203,6 +203,8 @@ fn pr7_a_program_in_another_process_maps_the_guests_memory_without_a_copy_on_pos
     let gone = guest.memory.retire(first, SHARED_PIECE).unwrap();
     assert_eq!(gone.len(), 1);
     assert_eq!(guest.memory.file_at(second), None);
+    // The kernel has a piece made ready before it touches it, as nothing may be there until then.
+    guest.memory.commit(first, SHARED_PIECE).unwrap();
     // SAFETY: as above.
     assert_eq!(unsafe { guest.byte(first as usize + 3).read_volatile() }, 0);
     let _ = std::fs::remove_file(&place);

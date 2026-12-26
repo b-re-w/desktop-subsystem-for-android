@@ -678,6 +678,13 @@ impl<H: Hypervisor> Compartment<H> {
         given.clear();
     }
 
+    /// Leaves the pages the code was given since they were last taken up for its own touches, to measure
+    /// what taking them up saves.
+    #[cfg(all(feature = "counts", target_arch = "x86_64"))]
+    pub fn leave_to_touch(&self) {
+        self.ways().given.clear();
+    }
+
     pub fn detach(&self, at: u64, len: u64) -> Result<(), Error> {
         let partition = self.partition();
         let region = self.regions().remove(&at);

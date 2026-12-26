@@ -461,18 +461,15 @@ static int disk_zeros(struct disk *disk, u64 at, u64 length)
 static int disk_let_go(struct disk *disk, u64 at, u64 length, bool *rests)
 {
 	bool zeros;
-	long as_one;
+	long error;
 
 	*rests = !disk_holes(disk, at, length);
 	/* When they cannot be written, as on a full volume, clearing them is still right. */
-	zeros = !*rests || (disk->room && !room_has_piece(disk->room, at, length) &&
-			    !disk_zeros(disk, at, length));
+	zeros = !*rests || (!room_has_piece(at, length) && !disk_zeros(disk, at, length));
 	if (!zeros) {
-		as_one = hosted_host->file_clear(disk->open, at, length);
-		if (as_one < 0)
-			return as_one;
-		if (disk->room)
-			room_cleared(disk->room, as_one);
+		error = hosted_host->file_clear(disk->open, at, length);
+		if (error < 0)
+			return error;
 	}
 	return disk->room ? room_clear(disk->room, at, length) : 0;
 }

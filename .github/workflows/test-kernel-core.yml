@@ -1100,6 +1100,10 @@ jobs:
       - name: Run many children of one program after another
         working-directory: dsx
         run: |
+          if ! target/debug/examples/hypervisor.exe; then
+            echo "::notice::the children did not run: this runner's hypervisor makes no compartments"
+            exit 0
+          fi
           cargo build -q -p dsx-process --bins --features settle-dump
           bash ../.github/scripts/kernel/children.sh ../.scratch/kernel-core/out-arm64 "$RUNNER_TEMP/children.txt" ../.github/scripts/kernel/timed.sh 120 target/debug/dsx-process-kernel.exe
           bash ../.github/scripts/kernel/children.sh ../.scratch/kernel-core/out-arm64 "$RUNNER_TEMP/children-inside.txt" ../.github/scripts/kernel/timed.sh 120 target/debug/dsx-process-kernel.exe --kernel-inside
@@ -2203,6 +2207,13 @@ jobs:
           if ! grep -a "hosted_spent: PASSED" "$RUNNER_TEMP/tests.txt"; then
             echo "the kernel did not count what a request was made of" >&2
             grep -a "hosted_spent" "$RUNNER_TEMP/tests.txt" || true
+            tail -n 24 "$RUNNER_TEMP/tests.txt"
+            exit 1
+          fi
+          # And whom a thread waited for, and what that one had waited for.
+          if ! grep -a "hosted_waits: PASSED" "$RUNNER_TEMP/tests.txt"; then
+            echo "the kernel did not say whom a thread waited for" >&2
+            grep -a "hosted_waits" "$RUNNER_TEMP/tests.txt" | tail -n 40 || true
             tail -n 24 "$RUNNER_TEMP/tests.txt"
             exit 1
           fi
