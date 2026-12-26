@@ -7,7 +7,8 @@
 # Five kernels are built, each in a job of its own with its own compiler cache, and each
 # Windows job starts when the kernel it runs is built, not when all three are:
 #
-#   build (the kernel) -> linux, windows
+#   build (the kernel, with its code to stay in its own process, and with its code to run in the
+#   programs' compartments too) -> linux, windows, windows-first
 #   build-tests (the kernel that tests itself) -> windows-tests
 #   build-locks (the kernel whose waiters for a lock sleep, for both processors) -> windows-locks
 #   build-android (the kernel with Android's options) -> windows-binder
@@ -49,10 +50,17 @@ env:
   DATA_KEY: "the data disks key in this test."
 
 jobs:
+  # `inside` is the kernel whose code also runs in its programs' compartments (--kernel-inside), for
+  # which its waiters for a lock have to sleep. Once every kernel's does, `outside` goes, here and in
+  # windows-first.
   build:
-    name: Build the core's kernel (x86_64)
+    name: Build the core's kernel (x86_64, ${{ matrix.where }})
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        where: [outside, inside]
     env:
       DSX_KERNEL_OUT: ${{ github.workspace }}/.scratch/kernel-core/out
       DSX_KERNEL_KEEP_GOING: ${{ inputs.keep_going && '1' || '' }}
@@ -95,16 +103,20 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: .scratch/kernel-core/ccache
-          key: core-kernel-ccache-build-${{ hashFiles('dsx/kernel/linux/revision') }}-${{ hashFiles('dsx/kernel/linux/arch/**', 'dsx/kernel/linux/tests/**', 'dsx/kernel/linux/build.sh', 'dsa/kernel/**') }}
+          key: core-kernel-ccache-build-${{ matrix.where == 'inside' && 'inside-' || '' }}${{ hashFiles('dsx/kernel/linux/revision') }}-${{ hashFiles('dsx/kernel/linux/arch/**', 'dsx/kernel/linux/tests/**', 'dsx/kernel/linux/build.sh', 'dsa/kernel/**') }}
           restore-keys: |
-            core-kernel-ccache-build-${{ hashFiles('dsx/kernel/linux/revision') }}-
-            core-kernel-ccache-build-
+            core-kernel-ccache-build-${{ matrix.where == 'inside' && 'inside-' || '' }}${{ hashFiles('dsx/kernel/linux/revision') }}-
+            core-kernel-ccache-build-${{ matrix.where == 'inside' && 'inside-' || '' }}
 
       - name: Fetch the source if it is not there, and put the compiler cache to use
         run: bash .github/scripts/kernel/core-build.sh setup
 
       - name: Configure the kernel
         run: |
+          if [ "${{ matrix.where }}" = inside ]; then
+            { cat "$DSX_KERNEL_CONFIG"; printf '\nCONFIG_HOSTED_LOCK_WAIT=y\n'; } > "$RUNNER_TEMP/inside.config"
+            export DSX_KERNEL_CONFIG="$RUNNER_TEMP/inside.config"
+          fi
           dsx/kernel/linux/build.sh config
           grep -c '=y' "$DSX_KERNEL_OUT/.config"
 
@@ -142,6 +154,7 @@ jobs:
         run: bash dsx/kernel/linux/tests/disk.sh "$DSX_KERNEL_OUT/test-init/init" "$DSX_KERNEL_OUT/disk.erofs" "$DSX_KERNEL_OUT/first.cpio" "$DSX_KERNEL_OUT/data.img" "$DATA_KEY"
 
       - name: Upload the configuration
+        if: ${{ matrix.where == 'outside' }}
         uses: actions/upload-artifact@v4
         with:
           name: core-kernel-config
@@ -153,7 +166,7 @@ jobs:
       - name: Upload the kernel
         uses: actions/upload-artifact@v4
         with:
-          name: core-kernel-image
+          name: core-kernel-${{ matrix.where == 'inside' && 'inside-' || '' }}image
           path: |
             .scratch/kernel-core/out/vmlinux
             .scratch/kernel-core/out/disk.erofs
@@ -988,7 +1001,7 @@ jobs:
           bash ../.github/scripts/kernel/first-program.sh inside "$RUNNER_TEMP/inside.txt"
 
       # Last, as these are other builds of the kernel's program and its guest processes' than the ones
-      # above. With the kernel in a process of its own, and with its code in the programs' compartments.
+      # above. The kernel's code does not run in the compartments of an ARM64 processor yet.
       - name: Run many children of one program after another
         working-directory: dsx
         run: |
@@ -998,7 +1011,6 @@ jobs:
           fi
           cargo build -q -p dsx-process --bins --features settle-dump
           bash ../.github/scripts/kernel/children.sh ../.scratch/kernel-core/out-arm64 "$RUNNER_TEMP/children.txt" ../.github/scripts/kernel/timed.sh 120 target/debug/dsx-process-kernel.exe
-          bash ../.github/scripts/kernel/children.sh ../.scratch/kernel-core/out-arm64 "$RUNNER_TEMP/children-inside.txt" ../.github/scripts/kernel/timed.sh 120 target/debug/dsx-process-kernel.exe --kernel-inside
 
       # A program's code gets to none of the kernel's memory, wherever the kernel's code runs.
       - name: Have programs try to reach the kernel's memory
@@ -1009,7 +1021,6 @@ jobs:
             exit 0
           fi
           bash ../.github/scripts/kernel/apart.sh ../.scratch/kernel-core/out-arm64 "$RUNNER_TEMP/apart.txt" ../.github/scripts/kernel/timed.sh 120 target/debug/dsx-process-kernel.exe
-          bash ../.github/scripts/kernel/apart.sh ../.scratch/kernel-core/out-arm64 "$RUNNER_TEMP/apart-inside.txt" ../.github/scripts/kernel/timed.sh 120 target/debug/dsx-process-kernel.exe --kernel-inside
 
       # What a VM user's data is after it moved: the last version of DSA with a VM makes it, and
       # checks against the same example files that it does. The kernel here mounts it as
@@ -1196,7 +1207,7 @@ jobs:
   # The order of memory that a lock gives is the processor's, so both processors run them.
   windows-locks:
     name: Test the locks whose waiters sleep (windows, ${{ matrix.name }})
-    needs: [build, build-locks]
+    needs: build-locks
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     strategy:
@@ -1233,27 +1244,6 @@ jobs:
         run: |
           cargo build -q -p dsx-process
           bash ../.github/scripts/kernel/locks.sh ../.github/scripts/kernel/timed.sh target/debug/dsx-process-kernel.exe ../.scratch/kernel-core/out-locks/vmlinux "$RUNNER_TEMP"
-
-      # Only a kernel whose locks sleep runs its code in its programs' compartments, which so far are
-      # those of x86-64. The first programs are the ones of the other kernel.
-      - name: Download the first programs
-        if: ${{ !cancelled() && matrix.name == 'x64' }}
-        uses: actions/download-artifact@v4
-        with:
-          name: core-kernel-image
-          path: .scratch/kernel-core/out
-
-      # No lock is tortured beside them.
-      - name: Run programs with the kernel's code in their compartments
-        if: ${{ !cancelled() && matrix.name == 'x64' }}
-        working-directory: dsx
-        env:
-          KERNEL_OPTIONS: locktorture.nwriters_stress=0
-        run: |
-          cp ../.scratch/kernel-core/out/first.cpio ../.scratch/kernel-core/out-locks/
-          cargo build -q -p dsx-process --bins --features settle-dump
-          bash ../.github/scripts/kernel/children.sh ../.scratch/kernel-core/out-locks "$RUNNER_TEMP/children-inside.txt" ../.github/scripts/kernel/timed.sh 120 target/debug/dsx-process-kernel.exe --kernel-inside
-          bash ../.github/scripts/kernel/apart.sh ../.scratch/kernel-core/out-locks "$RUNNER_TEMP/apart-inside.txt" ../.github/scripts/kernel/timed.sh 120 target/debug/dsx-process-kernel.exe --kernel-inside
 
   build-android:
     name: Build the kernel with Android's options (x86_64)
@@ -1550,6 +1540,67 @@ jobs:
             exit 1
           fi
 
+      # The programs and test executables that the build linked are made again by the next run
+      # in seconds and are the large part of the folder; the compiled dependencies stay.
+      - name: Drop what the cache does not need
+        if: ${{ !cancelled() && steps.cargo.outputs.cache-hit != 'true' }}
+        run: |
+          find dsx/target -type f \( -name '*.exe' -o -name '*.pdb' \) -delete 2>/dev/null || true
+          find dsx/target/*/deps dsx/target/*/examples dsx/target/*/ -maxdepth 1 -type f -perm -u+x ! -name '*.so' ! -name '*.d' -delete 2>/dev/null || true
+          du -sh dsx/target ~/.cargo/registry ~/.cargo/git 2>/dev/null || true
+
+      - name: Keep the cargo cache
+        if: ${{ !cancelled() && steps.cargo.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            dsx/target
+          key: ${{ steps.cargo.outputs.cache-primary-key }}
+
+  # The first programs, with the kernel's code in its own process alone and with it in the programs'
+  # compartments too. Both have the same steps and the same is asked of both.
+  windows-first:
+    name: Run the kernel's first programs (windows, x64, ${{ matrix.where }})
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { where: outside, image: core-kernel-image, option: "" }
+          - { where: inside, image: core-kernel-inside-image, option: "--kernel-inside" }
+    env:
+      # An option of the kernel's program, or none. first-program.sh and the others look whether the
+      # kernel did as it says (is-inside.sh).
+      KERNEL_WHERE: ${{ matrix.option }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      # The cache of the job `windows`, which keeps it.
+      - name: Take the cargo cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            dsx/target
+          key: core-kernel-cargo-windows-${{ runner.os }}-${{ hashFiles('dsx/Cargo.lock') }}-${{ hashFiles('dsx/**/*.rs', 'dsx/**/Cargo.toml') }}
+          restore-keys: |
+            core-kernel-cargo-windows-${{ runner.os }}-${{ hashFiles('dsx/Cargo.lock') }}-
+            core-kernel-cargo-windows-${{ runner.os }}-
+
+      - name: Download the kernel
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ matrix.image }}
+          path: .scratch/kernel-core/out
+
       # The whole way: the kernel's process starts a host process for the program, the
       # program's code runs in its compartment, and its system calls reach the kernel. The
       # program ends with status 7, which the kernel reports as the end of its first program.
@@ -1586,7 +1637,7 @@ jobs:
           # The program reads a line from its console: the host process is given it on its
           # own input, which it passes to the kernel, after the key of the data's disk. A file
           # in the folder is lost while the program has it mapped.
-          printf '%sdsx\n' "$DATA_KEY" | ../.github/scripts/kernel/timed.sh 120 target/debug/examples/lose.exe "$RUNNER_TEMP/shared" target/debug/examples/echo.exe dsx.test.echo target/debug/dsx-process-kernel.exe --disk-key data --link "echo=$ECHO_PIPE" --folder "shared=$RUNNER_TEMP/shared" --memory 96 --first-files ../.scratch/kernel-core/out/first.cpio ../.scratch/kernel-core/out/vmlinux "hosted_disk=system=shared/disk.erofs hosted_disk_writable=spare=shared/spare.img hosted_disk_writable=data=shared/data.img" > "$RUNNER_TEMP/guest.txt" 2>&1 || status=$?
+          printf '%sdsx\n' "$DATA_KEY" | ../.github/scripts/kernel/timed.sh 120 target/debug/examples/lose.exe "$RUNNER_TEMP/shared" target/debug/examples/echo.exe dsx.test.echo target/debug/dsx-process-kernel.exe $KERNEL_WHERE --disk-key data --link "echo=$ECHO_PIPE" --folder "shared=$RUNNER_TEMP/shared" --memory 96 --first-files ../.scratch/kernel-core/out/first.cpio ../.scratch/kernel-core/out/vmlinux "hosted_disk=system=shared/disk.erofs hosted_disk_writable=spare=shared/spare.img hosted_disk_writable=data=shared/data.img" > "$RUNNER_TEMP/guest.txt" 2>&1 || status=$?
           cat "$RUNNER_TEMP/guest.txt"
           echo "the host process ended with $status (124: it was still running after two minutes)"
           bash ../.github/scripts/kernel/first-program.sh first "$RUNNER_TEMP/guest.txt" "$RUNNER_TEMP/shared"
@@ -1626,7 +1677,7 @@ jobs:
           trap '[ $? -eq 0 ] || powershell.exe -NoProfile -NonInteractive -File ../.github/scripts/kernel/cpu-use.ps1 report "$(cygpath -w "$used")" < /dev/null' EXIT
           run() {
             powershell.exe -NoProfile -NonInteractive -File ../.github/scripts/kernel/cpu-use.ps1 mark "$(cygpath -w "$used")" < /dev/null
-            printf '%sdsx\n' "$DATA_KEY" | ../.github/scripts/kernel/timed.sh 120 target/debug/examples/lose.exe "$RUNNER_TEMP/ended" target/debug/examples/echo.exe dsx.test.echo target/debug/dsx-process-kernel.exe --disk-key data --link "echo=$ECHO_PIPE" --folder "shared=$RUNNER_TEMP/ended" --memory 96 --first-files ../.scratch/kernel-core/out/first.cpio ../.scratch/kernel-core/out/vmlinux "hosted_disk=system=shared/disk.erofs hosted_disk_writable=spare=shared/spare.img hosted_disk_writable=data=shared/data.img${1:-}"
+            printf '%sdsx\n' "$DATA_KEY" | ../.github/scripts/kernel/timed.sh 120 target/debug/examples/lose.exe "$RUNNER_TEMP/ended" target/debug/examples/echo.exe dsx.test.echo target/debug/dsx-process-kernel.exe $KERNEL_WHERE --disk-key data --link "echo=$ECHO_PIPE" --folder "shared=$RUNNER_TEMP/ended" --memory 96 --first-files ../.scratch/kernel-core/out/first.cpio ../.scratch/kernel-core/out/vmlinux "hosted_disk=system=shared/disk.erofs hosted_disk_writable=spare=shared/spare.img hosted_disk_writable=data=shared/data.img${1:-}"
           }
           synced="init: a file of /data was written and synced"
           # What the kernel prints is read as it comes. At the line, its process is ended with
@@ -1654,15 +1705,15 @@ jobs:
       # What the host does with a guest that does not shut itself down in its time.
       - name: Have the kernel write what no program synced and end
         working-directory: dsx
-        run: bash ../.github/scripts/kernel/clean-end.sh ../.scratch/kernel-core/out "$RUNNER_TEMP/end" ../.github/scripts/kernel/timed.sh 120 target/debug/dsx-process-kernel.exe
+        run: bash ../.github/scripts/kernel/clean-end.sh ../.scratch/kernel-core/out "$RUNNER_TEMP/end" ../.github/scripts/kernel/timed.sh 120 target/debug/dsx-process-kernel.exe $KERNEL_WHERE
 
       - name: Count the threads that mounts of an ext4 take
         working-directory: dsx
-        run: bash ../.github/scripts/kernel/mounts.sh ../.scratch/kernel-core/out "$RUNNER_TEMP/mounts" ../.github/scripts/kernel/timed.sh 120 target/debug/dsx-process-kernel.exe
+        run: bash ../.github/scripts/kernel/mounts.sh ../.scratch/kernel-core/out "$RUNNER_TEMP/mounts" ../.github/scripts/kernel/timed.sh 120 target/debug/dsx-process-kernel.exe $KERNEL_WHERE
 
       - name: Use files that are the host's files as they are
         working-directory: dsx
-        run: bash ../.github/scripts/kernel/plain.sh ../.scratch/kernel-core/out "$RUNNER_TEMP/plain" ../.github/scripts/kernel/timed.sh 120 target/debug/dsx-process-kernel.exe
+        run: bash ../.github/scripts/kernel/plain.sh ../.scratch/kernel-core/out "$RUNNER_TEMP/plain" ../.github/scripts/kernel/timed.sh 120 target/debug/dsx-process-kernel.exe $KERNEL_WHERE
 
       # The guest's data on a volume of the host that is full. The first kernel is ended at once
       # with its ext4's journal not written out yet, and then other files take the rest of the
@@ -1689,7 +1740,7 @@ jobs:
           truncate -s "$(stat -c %s ../.scratch/kernel-core/out/data.img)" V:/full/data.img
           export PEER_ADDRESS="$shared/peer.addr"
           run() {
-            printf '%sdsx\n' "$DATA_KEY" | ../.github/scripts/kernel/timed.sh 120 target/debug/examples/lose.exe "$shared" target/debug/examples/echo.exe dsx.test.echo target/debug/dsx-process-kernel.exe --disk-key data --link "echo=$ECHO_PIPE" --folder "shared=$shared" --folder full=V:/full --memory 96 --first-files ../.scratch/kernel-core/out/first.cpio ../.scratch/kernel-core/out/vmlinux "hosted_disk=system=shared/disk.erofs hosted_disk_writable=spare=shared/spare.img hosted_disk_writable=data=full/data.img hosted_disk_grows=data${1:-}"
+            printf '%sdsx\n' "$DATA_KEY" | ../.github/scripts/kernel/timed.sh 120 target/debug/examples/lose.exe "$shared" target/debug/examples/echo.exe dsx.test.echo target/debug/dsx-process-kernel.exe $KERNEL_WHERE --disk-key data --link "echo=$ECHO_PIPE" --folder "shared=$shared" --folder full=V:/full --memory 96 --first-files ../.scratch/kernel-core/out/first.cpio ../.scratch/kernel-core/out/vmlinux "hosted_disk=system=shared/disk.erofs hosted_disk_writable=spare=shared/spare.img hosted_disk_writable=data=full/data.img hosted_disk_grows=data${1:-}"
           }
           # What an ext4 whose write failed says.
           broken='Aborting journal|EXT4-fs error|EXT4-fs warning.*error|JBD2: .*(error|Error)|I/O error|Remounting filesystem read-only'
@@ -1757,7 +1808,7 @@ jobs:
           truncate -s "$(stat -c %s ../.scratch/kernel-core/out/data.img)" "$shared/data.img"
           export PEER_ADDRESS="$shared/peer.addr"
           run() {
-            printf '%sdsx\n' "$DATA_KEY" | ../.github/scripts/kernel/timed.sh 120 target/debug/examples/lose.exe "$shared" target/debug/examples/echo.exe dsx.test.echo target/debug/dsx-process-kernel.exe --disk-key data --link "echo=$ECHO_PIPE" --folder "shared=$shared" --memory 96 --first-files ../.scratch/kernel-core/out/first.cpio ../.scratch/kernel-core/out/vmlinux "hosted_disk=system=shared/disk.erofs hosted_disk_writable=spare=shared/spare.img hosted_disk_writable=data=shared/data.img hosted_disk_grows=data${1:-}"
+            printf '%sdsx\n' "$DATA_KEY" | ../.github/scripts/kernel/timed.sh 120 target/debug/examples/lose.exe "$shared" target/debug/examples/echo.exe dsx.test.echo target/debug/dsx-process-kernel.exe $KERNEL_WHERE --disk-key data --link "echo=$ECHO_PIPE" --folder "shared=$shared" --memory 96 --first-files ../.scratch/kernel-core/out/first.cpio ../.scratch/kernel-core/out/vmlinux "hosted_disk=system=shared/disk.erofs hosted_disk_writable=spare=shared/spare.img hosted_disk_writable=data=shared/data.img hosted_disk_grows=data${1:-}"
           }
           free() {
             df --output=avail -B1 W:/ | tail -1 | tr -d ' '
@@ -1800,7 +1851,7 @@ jobs:
       # and no kernel: whether the host alone has them wait for a tick of its clock, and in which ways.
       # The volumes are the one the runs above are on, the system's, and the fresh one of the step before.
       - name: Say what the host takes for two files written at once
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.where == 'outside' }}
         working-directory: dsx
         run: |
           fltmc.exe instances || true
@@ -1835,43 +1886,24 @@ jobs:
           MSYS2_ARG_CONV_EXCL='*' netsh.exe interface ipv6 add address 1 fd00:64f3::1/128 store=active
           ping.exe -n 1 fd00:64f3::1
           python -I ../.github/scripts/kernel/echo-address.py "$RUNNER_TEMP/shared/echo.addr" own fd00:64f3::1 kept
-          printf '%sdsx\n' "$DATA_KEY" | ../.github/scripts/kernel/timed.sh 120 target/debug/examples/echo.exe dsx.test.echo target/debug/dsx-process-kernel.exe --inside dsx.test.kernel --disk-key data --link "echo=$ECHO_PIPE" --folder "shared=$RUNNER_TEMP/shared" --memory 8192 --first-files ../.scratch/kernel-core/out/first.cpio ../.scratch/kernel-core/out/vmlinux "hosted_disk=system=shared/disk.erofs hosted_disk_writable=spare=shared/spare.img hosted_disk_writable=data=shared/data.img" > "$RUNNER_TEMP/inside.txt" 2>&1 || status=$?
+          printf '%sdsx\n' "$DATA_KEY" | ../.github/scripts/kernel/timed.sh 120 target/debug/examples/echo.exe dsx.test.echo target/debug/dsx-process-kernel.exe $KERNEL_WHERE --inside dsx.test.kernel --disk-key data --link "echo=$ECHO_PIPE" --folder "shared=$RUNNER_TEMP/shared" --memory 8192 --first-files ../.scratch/kernel-core/out/first.cpio ../.scratch/kernel-core/out/vmlinux "hosted_disk=system=shared/disk.erofs hosted_disk_writable=spare=shared/spare.img hosted_disk_writable=data=shared/data.img" > "$RUNNER_TEMP/inside.txt" 2>&1 || status=$?
           cat "$RUNNER_TEMP/inside.txt"
           echo "the host process ended with $status (124: it was still running after two minutes)"
           bash ../.github/scripts/kernel/first-program.sh inside "$RUNNER_TEMP/inside.txt"
 
       # Last, as these are other builds of the kernel's program and its guest processes' than the ones
-      # above. The kernel whose code runs in the programs' compartments is the one of windows-locks.
+      # above.
       - name: Run many children of one program after another
         working-directory: dsx
         run: |
           cargo build -q -p dsx-process --bins --features settle-dump
-          bash ../.github/scripts/kernel/children.sh ../.scratch/kernel-core/out "$RUNNER_TEMP/children.txt" ../.github/scripts/kernel/timed.sh 120 target/debug/dsx-process-kernel.exe
+          bash ../.github/scripts/kernel/children.sh ../.scratch/kernel-core/out "$RUNNER_TEMP/children.txt" ../.github/scripts/kernel/timed.sh 120 target/debug/dsx-process-kernel.exe $KERNEL_WHERE
 
       # A program's code gets to none of the kernel's memory, wherever the kernel's code runs.
       - name: Have programs try to reach the kernel's memory
         working-directory: dsx
         run: |
-          bash ../.github/scripts/kernel/apart.sh ../.scratch/kernel-core/out "$RUNNER_TEMP/apart.txt" ../.github/scripts/kernel/timed.sh 120 target/debug/dsx-process-kernel.exe
-
-      # The programs and test executables that the build linked are made again by the next run
-      # in seconds and are the large part of the folder; the compiled dependencies stay.
-      - name: Drop what the cache does not need
-        if: ${{ !cancelled() && steps.cargo.outputs.cache-hit != 'true' }}
-        run: |
-          find dsx/target -type f \( -name '*.exe' -o -name '*.pdb' \) -delete 2>/dev/null || true
-          find dsx/target/*/deps dsx/target/*/examples dsx/target/*/ -maxdepth 1 -type f -perm -u+x ! -name '*.so' ! -name '*.d' -delete 2>/dev/null || true
-          du -sh dsx/target ~/.cargo/registry ~/.cargo/git 2>/dev/null || true
-
-      - name: Keep the cargo cache
-        if: ${{ !cancelled() && steps.cargo.outputs.cache-hit != 'true' }}
-        uses: actions/cache/save@v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            dsx/target
-          key: ${{ steps.cargo.outputs.cache-primary-key }}
+          bash ../.github/scripts/kernel/apart.sh ../.scratch/kernel-core/out "$RUNNER_TEMP/apart.txt" ../.github/scripts/kernel/timed.sh 120 target/debug/dsx-process-kernel.exe $KERNEL_WHERE
 
   windows-tests:
     name: Run the kernel's own tests of BPF's programs, its memory and its mappings (windows, x64)

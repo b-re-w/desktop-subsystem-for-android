@@ -12,7 +12,7 @@ said=$2
 shift 2
 
 status=0
-"$@" --orders --memory 96 --first-files "$out/first.cpio" "$out/vmlinux" "rdinit=/apart${KERNEL_OPTIONS:+ $KERNEL_OPTIONS}" < /dev/null > "$said" 2>&1 || status=$?
+"$@" --orders --memory 96 --first-files "$out/first.cpio" "$out/vmlinux" "rdinit=/apart" < /dev/null > "$said" 2>&1 || status=$?
 cat "$said"
 bash "$(dirname "$0")/stands-still.sh" "$said"
 bash "$(dirname "$0")/is-inside.sh" "$said" "$@"

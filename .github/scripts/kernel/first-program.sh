@@ -17,6 +17,9 @@
 #     belongs, as if the kernel ended as it wrote the journal of a growth out
 #   first-program.sh left <output> <shared folder>: the kernel ended with files that were removed and
 #     still open, whose host files are full, and with some whose removal or cut the ext4's disk has
+#
+# KERNEL_WHERE has the option --kernel-inside where the kernel ran with it, and is empty or not there
+# otherwise. The same is asked of both, and of the first also that its code was in the compartments.
 set -eu
 run=$1
 said=$2
@@ -41,7 +44,11 @@ if [ "$run" = first ] || [ "$run" = again ] || [ "$run" = inside ]; then
 fi
 
 case $run in
-first | again | left | inside) bash "$(dirname "$0")/stands-still.sh" "$said" ;;
+first | again | left | inside)
+  bash "$(dirname "$0")/stands-still.sh" "$said"
+  # shellcheck disable=SC2086 # none, or the one option
+  bash "$(dirname "$0")/is-inside.sh" "$said" ${KERNEL_WHERE:-}
+  ;;
 esac
 
 case $run in
