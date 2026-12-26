@@ -97,6 +97,25 @@ impl Moves {
         self.claims().held.is_empty()
     }
 
+    /// Says that `done` is so, to [`Moves::waits_unless`].
+    #[cfg(test)]
+    pub(crate) fn says(&self, done: &std::sync::atomic::AtomicBool) {
+        let _claims = self.claims();
+        done.store(true, std::sync::atomic::Ordering::Relaxed);
+        self.news.notify_all();
+    }
+
+    /// Whether somebody waits for a claim to end, once that or `done` is so.
+    #[cfg(test)]
+    pub(crate) fn waits_unless(&self, done: &std::sync::atomic::AtomicBool) -> bool {
+        let done = || done.load(std::sync::atomic::Ordering::Relaxed);
+        let unknown = |claims: &mut Claims| !done() && claims.waiting == 0;
+        drop(
+            (self.news.wait_while(self.claims(), unknown)).unwrap_or_else(|held| held.into_inner()),
+        );
+        !done()
+    }
+
     /// Claims the `len` bytes from `at`, once nobody else has any of them.
     pub(crate) fn claim(&self, at: u64, len: u64) -> Claim<'_> {
         self.take(What {
@@ -124,7 +143,7 @@ impl Moves {
         })
     }
 
-    /// Claims the pages of `len` bytes at each of `pages`.
+    /// Claims the pages, or pieces, of `len` bytes at each of `pages`.
     pub(crate) fn claim_all(&self, pages: impl IntoIterator<Item = u64>, len: u64) -> Claim<'_> {
         let mut pages: Vec<u64> = pages.into_iter().collect();
         pages.sort_unstable();

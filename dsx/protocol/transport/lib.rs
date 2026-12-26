@@ -25,6 +25,10 @@ use std::time::Duration;
 pub use bytes::Bytes;
 
 pub mod accept_wait;
+// Frames that carry descriptors, which only a Unix socket can.
+#[cfg(unix)]
+#[path = "fd_frames.posix.rs"]
+pub mod fd_frames;
 // A guest's way to a program of the host, where its kernel is a program of the host too.
 #[cfg(any(target_os = "linux", target_os = "android"))]
 #[path = "host_link.linux.rs"]

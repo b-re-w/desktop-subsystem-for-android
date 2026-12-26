@@ -292,12 +292,20 @@ pub trait Spaces: Sync {
     /// its own that are free. Without a piece it is about those alone.
     fn pieces_gone(&self, _gone: &[(u64, u64)]) {}
 
-    /// Has `close` take the piece of the kernel's memory at `at` away, if the bytes of each page whose
-    /// bit in `away` is set are not in it, and does so while none of them can come there. The kernel
-    /// holds those pages, and has the piece's others, which are free, to itself. Whether it called
-    /// `close`.
-    fn piece_away(&self, _at: u64, _away: u64, _close: &mut dyn FnMut()) -> bool {
-        false
+    /// Has `close` take away each of `pieces` of the kernel's memory that holds nothing. Each is where
+    /// it is, and a bit for each of its pages whose bytes are elsewhere: the kernel holds those pages,
+    /// and has the piece's others, which are free, to itself. `close` is called where the bytes of none
+    /// of those pages are in the piece, and says as [`Spaces::pieces_gone`] takes it what went, or
+    /// `None` when it stays. The second word of each piece that went is 0 then. How many went.
+    ///
+    /// None of those pages comes back into the kernel's memory before every process that has such a
+    /// piece has let go of it: its kernel's code would find there what the memory was before.
+    fn pieces_away(
+        &self,
+        _pieces: &mut [[u64; 2]],
+        _close: &mut dyn FnMut(u64) -> Option<Vec<(u64, u64)>>,
+    ) -> u64 {
+        0
     }
 
     /// The kernel has no use for the space any more. Nothing of it is named again. With
@@ -1183,13 +1191,23 @@ impl Spaces for Recorded {
         }
     }
 
-    fn piece_away(&self, at: u64, away: u64, close: &mut dyn FnMut()) -> bool {
+    fn pieces_away(
+        &self,
+        pieces: &mut [[u64; 2]],
+        close: &mut dyn FnMut(u64) -> Option<Vec<(u64, u64)>>,
+    ) -> u64 {
         let _record = self.record();
-        let goes = (self.owners.get()).is_some_and(|(_, owners)| owners.are_away(at, away));
-        if goes {
-            close();
+        let Some((_, owners)) = self.owners.get() else {
+            return 0;
+        };
+        let mut went = 0;
+        for [at, away] in pieces {
+            if owners.are_away(*at, *away) && close(*at).is_some() {
+                *away = 0;
+                went += 1;
+            }
         }
-        goes
+        went
     }
 
     fn drop_pages(&self, at: u64, pages: u64) {

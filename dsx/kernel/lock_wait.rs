@@ -536,14 +536,10 @@ impl Drop for Turn {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[cfg(not(target_os = "linux"))]
-    use std::io::Write;
-    use std::io::{BufRead, BufReader};
+    use std::io::{BufRead, BufReader, Write};
     use std::process::{Child, Command, Stdio};
     use std::sync::atomic::AtomicUsize;
-    use std::sync::mpsc::channel;
-    #[cfg(not(target_os = "linux"))]
-    use std::sync::mpsc::Receiver;
+    use std::sync::mpsc::{channel, Receiver};
 
     /// Longer than anything here takes on a busy computer. Only a test that fails waits for it.
     const PATIENCE: Duration = Duration::from_secs(60);
@@ -805,7 +801,6 @@ mod tests {
     /// A program of the host in place of a guest's process whose thread holds a lock.
     struct Holder {
         child: Child,
-        #[cfg(not(target_os = "linux"))]
         says: Receiver<String>,
         thread: u32,
     }
@@ -836,7 +831,6 @@ mod tests {
             let thread = says.recv_timeout(PATIENCE).unwrap().parse().unwrap();
             Holder {
                 child,
-                #[cfg(not(target_os = "linux"))]
                 says,
                 thread,
             }
@@ -854,7 +848,6 @@ mod tests {
             true
         }
 
-        #[cfg(not(target_os = "linux"))]
         fn ask(&mut self, line: &str) {
             writeln!(self.child.stdin.as_mut().unwrap(), "{line}").unwrap();
         }
@@ -949,6 +942,9 @@ mod tests {
         }
         let mut holder = Holder::start("lock_wait::tests::xfr33_a_waiter_goes_on_when_the_work_of_a_holder_that_ended_is_finished");
         waits_for(&mut holder, |seats, holder| {
+            // It runs while it is waited for, and then ends.
+            holder.ask("runs");
+            assert_eq!(holder.says.recv_timeout(PATIENCE).unwrap(), "runs");
             holder.child.kill().unwrap();
             // Nobody is there to be run, and asking for it does no harm.
             seats.interrupted(0);

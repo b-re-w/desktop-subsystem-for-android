@@ -85,6 +85,14 @@ typedef struct {
 	unsigned long vdso;
 	/* What the host was last told the process is (mm/state.c), HOSTED_STATE_FRONT at first. */
 	unsigned long state;
+	/*
+	 * What `state` comes from: what the guest itself says of the process, and how many calls of
+	 * processes in front wait for its answer (mm/calls.c). The lock is held while the host is
+	 * told.
+	 */
+	unsigned long own;
+	atomic_t callers;
+	spinlock_t telling;
 #ifdef CONFIG_HOSTED_TOUCHED
 	/* The kernel's memory that was touched for the process (mm/touched.c), or NULL. */
 	struct hosted_touched *touched;

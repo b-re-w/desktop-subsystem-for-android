@@ -23,17 +23,8 @@ fn shown_word(file: u32, from: u64) -> u64 {
 /// pool lends (`Pool::lend`): this process's own descriptor of it, and one to give away, which
 /// only reads unless `write` says so. It takes memory only for the pages that are touched.
 pub(crate) fn lent_file(len: u64, write: bool) -> Result<(OwnedFd, OwnedFd)> {
-    // SAFETY: a name that ends in a zero byte, and plain flags.
-    let file = unsafe { libc::memfd_create(c"lent".as_ptr(), libc::MFD_CLOEXEC) };
-    if file < 0 {
-        return Err(Error::last_os_error());
-    }
-    // SAFETY: a descriptor made above that nothing else owns.
-    let file = unsafe { OwnedFd::from_raw_fd(file) };
-    // SAFETY: the file made above.
-    if unsafe { libc::ftruncate(file.as_raw_fd(), len as libc::off_t) } != 0 {
-        return Err(Error::last_os_error());
-    }
+    // Whoever is given it may not change its length.
+    let file = crate::fixed_file(c"lent", len, false)?;
     if write {
         let given = file.try_clone()?;
         return Ok((file, given));

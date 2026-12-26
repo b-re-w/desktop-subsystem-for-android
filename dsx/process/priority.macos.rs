@@ -11,9 +11,8 @@ use std::io::Result;
 
 /// Gives the process `pid`, which the caller has not reaped, what `level` stands for.
 pub(crate) fn give(pid: libc::pid_t, level: Level) -> Result<()> {
-    let background = matches!(level, Level::Low | Level::Lowest);
     // One that a processor of the kernel waits for goes there when none does any more.
-    dsx_kernel::lock_wait::put_behind(pid, background)
+    dsx_kernel::lock_wait::put_behind(pid, level.saves_power())
 }
 
 /// [`give`] for the process that calls it.
