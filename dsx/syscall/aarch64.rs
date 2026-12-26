@@ -310,20 +310,20 @@ pub fn abort(syndrome: u64) -> Option<Abort> {
     })
 }
 
-const VALID: u64 = 0b11;
-const BLOCK: u64 = 0b01;
+pub(crate) const VALID: u64 = 0b11;
+pub(crate) const BLOCK: u64 = 0b01;
 /// AP[2:1] in bits 6 and 7: EL0 may read and write, EL0 may read, EL1 alone may read.
-const AP_EL0_WRITE: u64 = 0b01 << 6;
+pub(crate) const AP_EL0_WRITE: u64 = 0b01 << 6;
 const AP_EL0_READ: u64 = 0b11 << 6;
-const AP_EL1_READ: u64 = 0b10 << 6;
+pub(crate) const AP_EL1_READ: u64 = 0b10 << 6;
 const AP: u64 = 0b11 << 6;
 /// Inner shareable, the access flag set, and not global (each process's own).
-const SHAREABLE: u64 = 0b11 << 8;
-const ACCESSED: u64 = 1 << 10;
-const NOT_GLOBAL: u64 = 1 << 11;
+pub(crate) const SHAREABLE: u64 = 0b11 << 8;
+pub(crate) const ACCESSED: u64 = 1 << 10;
+pub(crate) const NOT_GLOBAL: u64 = 1 << 11;
 /// Never run at EL1, never run at EL0.
-const PXN: u64 = 1 << 53;
-const UXN: u64 = 1 << 54;
+pub(crate) const PXN: u64 = 1 << 53;
+pub(crate) const UXN: u64 = 1 << 54;
 const ADDRESS: u64 = 0x0000_FFFF_FFFF_F000;
 
 /// `hvc #imm`, `eret`, and the instructions of [`FORGET`].
@@ -335,6 +335,9 @@ const TLBI_VMALLE1IS: u32 = 0xD508_831F;
 const DSB_ISH: u32 = 0xD503_3B9F;
 const ISB: u32 = 0xD503_3FDF;
 
+/// The entry of the block that leads to the fixed pages.
+pub(crate) const FIXED_BLOCK: u64 = BLOCK | AP_EL1_READ | SHAREABLE | ACCESSED | UXN;
+
 /// The bytes of the fixed pages, from address 0: `FIXED_LEN` of them.
 pub fn fixed_pages() -> Vec<u8> {
     let mut pages = vec![0u8; FIXED_LEN as usize];
@@ -344,10 +347,7 @@ pub fn fixed_pages() -> Vec<u8> {
     };
     put(EL1_TOP_TABLE + 511 * 8, EL1_BLOCKS | VALID);
     // EL1 reads and runs the fixed pages; EL0 has nothing of them.
-    put(
-        EL1_BLOCKS + 511 * 8,
-        BLOCK | AP_EL1_READ | SHAREABLE | ACCESSED | UXN,
-    );
+    put(EL1_BLOCKS + 511 * 8, FIXED_BLOCK);
     let mut code = |at: u64, words: &[u32]| {
         for (index, word) in words.iter().enumerate() {
             let at = (ENTRY_PAGE + at) as usize + index * 4;
@@ -382,7 +382,10 @@ pub const fn mrs(register: u16, rt: u32) -> u32 {
 /// The page tables of an ARM64 processor with pages of 4 KiB, as [`crate::tables`] writes them.
 pub struct Arm64;
 
-#[cfg(all(target_arch = "aarch64", any(windows, target_os = "macos")))]
+#[cfg(any(
+    all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
 impl crate::tables::Format for Arm64 {
     const TOP_TABLE: u64 = TOP_TABLE;
     const TABLES_AT: u64 = TABLES_AT;

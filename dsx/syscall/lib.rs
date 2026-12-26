@@ -11,8 +11,8 @@
 //!   back.
 //! - [`compartment`]: a compartment, the memory attached to it, and the threads that run in
 //!   it.
-//! - `inside`: the guest's kernel inside a compartment of an x86-64 processor: where its memory is
-//!   there, and its page tables.
+//! - [`inside`]: the guest's kernel inside a compartment: where its memory is there, and its page
+//!   tables.
 //! - `door`: the way of a thread into the kernel's code there, and back.
 //! - [`pass`]: the calls a host whose kernel is Linux carries out itself, once the guest's kernel
 //!   allowed what they use, and the filters that send every other call to the guest's kernel.
@@ -65,8 +65,9 @@ pub mod extended;
     all(target_os = "macos", target_arch = "aarch64")
 ))]
 mod folded;
-#[cfg(all(windows, target_arch = "x86_64"))]
-#[path = "inside_x86_64.rs"]
+// The kernel's code runs in a compartment of an x86-64 processor's so far. What it finds there is built
+// for both kinds of processor, and tested, everywhere.
+#[cfg_attr(not(all(windows, target_arch = "x86_64")), allow(dead_code))]
 pub mod inside;
 #[cfg(any(
     all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
