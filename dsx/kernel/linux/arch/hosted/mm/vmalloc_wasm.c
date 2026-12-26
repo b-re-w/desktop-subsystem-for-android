@@ -394,6 +394,12 @@ void vm_area_unmap_pages(struct vm_struct *vm, unsigned long start, unsigned lon
 {
 }
 
+/* The trace asks it of an address from get_vm_area(), which gives none. */
+int vmap_page_range(unsigned long address, unsigned long end, phys_addr_t phys, pgprot_t prot)
+{
+	return -EINVAL;
+}
+
 int vmap_pages_range(unsigned long address, unsigned long end, pgprot_t prot,
 		     struct page **pages, unsigned int page_shift)
 {
