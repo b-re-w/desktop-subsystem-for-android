@@ -1726,6 +1726,31 @@ mod tests {
         });
     }
 
+    /// The processor writes the selectors of the code that faulted where the way back has the
+    /// thread's own. After a page fault of the kernel's code they are ring 0's.
+    #[test]
+    fn x_fr33_a_thread_goes_back_to_ring_3_after_a_page_fault_of_the_kernels_code() {
+        // cmp qword ptr [rdi + 80], 0; jne 1f; mov rax, imm64 (nowhere); mov [rax], rbx
+        let nowhere = 0x12_3456_0000u64 - 8;
+        let mut code = vec![0x48, 0x83, 0x7F, 0x50, 0, 0x75, 13, 0x48, 0xB8];
+        code.extend(nowhere.to_le_bytes());
+        code.extend([0x48, 0x89, 0x18]);
+        // 1: inc qword ptr [rdi + 88]; ret. With another rcx the way back takes `iretq`.
+        code.extend([0x48, 0xFF, 0x47, 0x58, 0xC3]);
+        with_door(&code, CALLS, |_, thread, _, _| {
+            thread.set(&[(Reg::Rax, Value::Word(0))]).unwrap();
+            let fault = thread.run().unwrap();
+            assert!(matches!(fault, Exit::KernelFault { vector: 14, .. }));
+            thread.left_words(nowhere, 0b10).unwrap().unwrap();
+            // Whoever took it over has the thread go on, and it makes another call.
+            let mut frame = [0; crate::x86_64::FRAME.len()];
+            (frame[0], frame[16], frame[17]) = (1, 0x40_0000, 2);
+            thread.set_frame(&frame).unwrap();
+            assert_eq!(thread.run().unwrap(), RETURNED);
+            assert_eq!(thread.frame().unwrap()[16], 0x40_0002);
+        });
+    }
+
     #[test]
     fn x_fr33_a_touch_is_heard_by_the_kernels_code_and_the_thread_goes_on_with_the_page() {
         with_door(
