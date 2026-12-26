@@ -3,7 +3,6 @@
 
 use dsx_syscall::channel::Socket as Kind;
 use std::io::{Error, Result};
-use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::sync::OnceLock;
 use windows_sys::Win32::Foundation::{CloseHandle, DuplicateHandle, DUPLICATE_SAME_ACCESS, HANDLE};
 use windows_sys::Win32::Networking::WinSock::{
@@ -83,36 +82,28 @@ fn echoes(ipv6: bool) -> Result<Socket> {
     Ok(Socket::Echoes(pipe as HANDLE))
 }
 
-/// A socket for the kernel's process to take a handle of. This process keeps a handle alone, which goes
-/// as any handle does: `closesocket` ends what is under way on the socket, also what the kernel's process
-/// began on its own handle. So that is called here, before anybody else has the socket.
-pub(crate) struct ForKernel(OwnedHandle);
-
-impl ForKernel {
-    pub(crate) fn new(kind: Kind) -> Result<Self> {
-        let made = Socket::new(kind)?;
-        let mut kept: HANDLE = std::ptr::null_mut();
-        // SAFETY: a handle of this process's, open, and room for another.
-        let done = unsafe {
-            DuplicateHandle(
-                GetCurrentProcess(),
-                made.handle() as HANDLE,
-                GetCurrentProcess(),
-                &mut kept,
-                0,
-                0,
-                DUPLICATE_SAME_ACCESS,
-            )
-        };
-        if done == 0 {
-            return Err(Error::last_os_error());
-        }
-        // SAFETY: made just now, and nobody else has it.
-        Ok(Self(unsafe { OwnedHandle::from_raw_handle(kept) }))
-    }
-
-    pub(crate) fn handle(&self) -> usize {
-        self.0.as_raw_handle() as usize
+/// Makes a socket for the kernel's process, which takes this process's handle of it over: nothing here
+/// closes that. When the last handle of a process goes, Windows ends what is under way on the socket,
+/// also what another process began on its own handle, so none may be left here by then. Windows' sockets
+/// know nothing of the handle: `closesocket` is called before anybody else has the socket.
+pub(crate) fn for_kernel(kind: Kind) -> Result<usize> {
+    let made = Socket::new(kind)?;
+    let mut handed: HANDLE = std::ptr::null_mut();
+    // SAFETY: a handle of this process's, open, and room for another.
+    let done = unsafe {
+        DuplicateHandle(
+            GetCurrentProcess(),
+            made.handle() as HANDLE,
+            GetCurrentProcess(),
+            &mut handed,
+            0,
+            0,
+            DUPLICATE_SAME_ACCESS,
+        )
+    };
+    match done {
+        0 => Err(Error::last_os_error()),
+        _ => Ok(handed as usize),
     }
 }
 

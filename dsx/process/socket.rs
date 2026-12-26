@@ -13,7 +13,7 @@ mod host;
 mod host;
 
 #[cfg(windows)]
-pub(crate) use host::ForKernel;
+pub(crate) use host::for_kernel;
 
 use dsx_syscall::channel::Socket;
 use std::io::Result;
