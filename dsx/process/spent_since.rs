@@ -817,8 +817,10 @@ mod tests {
             channel.counts()
         };
         let small = busy(2 * LITTLE);
+        let large = (5000, 5000, busy(3000 * LITTLE));
+        let alone = SpentSince::default().say(vec![large.clone()], names);
         let mut threads: Vec<_> = (0..3000).map(|n| (n, n as u32, small.clone())).collect();
-        threads.push((5000, 5000, busy(3000 * LITTLE)));
+        threads.push(large);
         let mut since = SpentSince::default();
         for host in 6000..6500 {
             since.ended(host, &small);
@@ -827,6 +829,7 @@ mod tests {
         assert!(said.contains("spent: 500 processes that ended, 500 threads: "));
         assert!(said.contains("(host 5000)"), "{said}");
         assert!(said.contains("spent: 3000 more processes, each busy less than "));
-        assert!(said.lines().count() < 8, "{said}");
+        // One line for all that ended, and one for all that did little.
+        assert_eq!(said.lines().count(), alone.lines().count() + 2, "{said}");
     }
 }
