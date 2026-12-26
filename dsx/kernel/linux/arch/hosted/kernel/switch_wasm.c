@@ -64,7 +64,7 @@ static __always_inline void set_stack_pointer(unsigned long at)
  * task, and the kernel moves to it before anything else. Its last word names its task, as every
  * kernel stack's does (asm/current.h). It ends through the host's halt.
  */
-HOSTED_EXPORT("start") void __init hosted_start(void)
+HOSTED_EXPORT(hosted_start) void __init hosted_start(void)
 {
 	unsigned long *end = init_stack + THREAD_SIZE / sizeof(unsigned long);
 
@@ -110,7 +110,7 @@ static noinline void __noreturn task_begin(const struct hosted_switch_frame *fra
 	hosted_guest();
 }
 
-HOSTED_EXPORT("task_begin") void hosted_task_begin(unsigned long at, unsigned long left)
+HOSTED_EXPORT(hosted_task_begin) void hosted_task_begin(unsigned long at, unsigned long left)
 {
 	set_stack_pointer(at);
 	task_begin((const struct hosted_switch_frame *)at, (struct task_struct *)left);

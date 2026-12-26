@@ -104,10 +104,13 @@ export async function runKernel({ module: url, memory, deadline, commandLine, fi
     processor_doing: () => 0n,
 
     interrupt_send(processor, interrupts) {
-      const word = Number(exports.pending()) / 8 + Number(processor);
+      const word = Number(exports.hosted_pending()) / 8 + Number(processor);
       Atomics.or(words, word, interrupts);
       Atomics.notify(words, word);
     },
+
+    /** Nothing here runs a guest's program yet, so there is room for none: the kernel says it cannot start it. */
+    space_open: () => 0n,
 
     // What there is none of yet: each answers so, as the table has it.
     input: () => 0n,
@@ -119,6 +122,8 @@ export async function runKernel({ module: url, memory, deadline, commandLine, fi
     link_presence_news: () => 0n,
     link_shares_gone: () => 0n,
     networks: () => 0n,
+    /** No socket of the guest's has one of the host's here, so none lacks another for a new address. */
+    sockets_wanted: () => 0n,
     memory_figures: () => 0n,
     device_find: () => 0n,
     device_others: () => 0n,
@@ -136,10 +141,10 @@ export async function runKernel({ module: url, memory, deadline, commandLine, fi
   }
 
   const { exports } = await WebAssembly.instantiate(module, { host, env: { memory } });
-  const begin = WebAssembly.promising(exports.task_begin);
+  const begin = WebAssembly.promising(exports.hosted_task_begin);
 
   // struct hosted_boot (linux/arch/hosted/include/asm/host_wasm.h).
-  const boot = Number(exports.boot());
+  const boot = Number(exports.hosted_boot());
   const text = new TextEncoder().encode(commandLine);
   if (text.length >= COMMAND_LINE_SIZE) throw new Error(`the kernel's command line is longer than ${COMMAND_LINE_SIZE - 1} bytes`);
   view.setBigUint64(boot, BigInt(bytes.length), true);
@@ -153,7 +158,7 @@ export async function runKernel({ module: url, memory, deadline, commandLine, fi
   bytes.set(text, boot + 24);
   bytes[boot + 24 + text.length] = 0;
 
-  say({ pending: Number(exports.pending()) / 8 });
-  WebAssembly.promising(exports.start)().catch(leave);
+  say({ pending: Number(exports.hosted_pending()) / 8 });
+  WebAssembly.promising(exports.hosted_start)().catch(leave);
   return end;
 }

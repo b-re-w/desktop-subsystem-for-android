@@ -18,10 +18,12 @@
 #include <linux/string.h>
 #include <linux/uaccess.h>
 
+#include <asm/answers.h>
 #include <asm/cacheflush.h>
 #include <asm/direct.h>
 #include <asm/futex.h>
 #include <asm/host.h>
+#include <asm/inside.h>
 #include <asm/own.h>
 #include <asm/pass.h>
 #include <asm/refused.h>
@@ -547,7 +549,8 @@ static unsigned long user_bytes(unsigned long address, void *kernel, unsigned lo
 	struct hosted_refusal refusal = {};
 	/* The host did not reach this page with others. */
 	bool alone = false;
-	unsigned long direct;
+	struct hosted_copy_way way = { .inside = hosted_is_inside() };
+	unsigned long direct, asked = count;
 
 	/* A tag in the address (ARM64's top byte) is no part of where the memory is. */
 	address = untagged_addr(address);
@@ -555,6 +558,7 @@ static unsigned long user_bytes(unsigned long address, void *kernel, unsigned lo
 		current->thread.inputs = false;
 	/* Inside the program's compartment its memory is there. What is not is done as from outside. */
 	direct = hosted_direct_bytes(address, kernel, count, what);
+	way.direct = direct;
 	address += direct;
 	kernel += direct;
 	count -= direct;
@@ -565,10 +569,11 @@ static unsigned long user_bytes(unsigned long address, void *kernel, unsigned lo
 		bool done, rest;
 
 		if (!hold_page(&page, address, write, false)) {
-			if (!(runs && waits && write && now < count ?
-				      fault_run(address, count) :
-				      hosted_user_fault(address, write ? HOSTED_ACCESS_WRITE :
-									 HOSTED_ACCESS_READ, false)))
+			way.error = runs && waits && write && now < count ?
+					    fault_run(address, count) :
+					    hosted_user_fault(address, write ? HOSTED_ACCESS_WRITE :
+									       HOSTED_ACCESS_READ, false);
+			if (!way.error)
 				continue;
 			now = device_bytes(address, kernel, count, what);
 			if (!now)
@@ -617,6 +622,9 @@ static unsigned long user_bytes(unsigned long address, void *kernel, unsigned lo
 		/* A page of a file that programs share is in their memory, and not the kernel's. */
 		rest = !page.elsewhere && hosted_data_page(page.at);
 		let_go(&page);
+		way.elsewhere = page.elsewhere;
+		way.refused = page.refused;
+		way.lost = page.lost;
 		if (rest)
 			hosted_page_rest(page.at);
 		if (page.refused && no_room(&refusal))
@@ -631,6 +639,8 @@ static unsigned long user_bytes(unsigned long address, void *kernel, unsigned lo
 		kernel += now;
 		count -= now;
 	}
+	if (unlikely(count))
+		hosted_say_short(address, count, asked, write, &way);
 	return count;
 }
 
