@@ -26,6 +26,7 @@
 #include <linux/uaccess.h>
 #include <trace/events/sched.h>
 
+#include <asm/answers.h>
 #include <asm/door.h>
 #include <asm/host.h>
 #include <asm/host_pages.h>
@@ -185,6 +186,7 @@ void hosted_guest_syscall(struct pt_regs *regs)
 	if (number >= 0 && number < hosted_syscall_count) {
 		number = array_index_nospec(number, hosted_syscall_count);
 		syscall_get_arguments(current, regs, arguments);
+		hosted_say_logged(number, arguments);
 		hosted_pass_before(regs, number);
 		if (!hosted_pass_here(regs, number, arguments, &result))
 			result = carry_out(number, arguments);
