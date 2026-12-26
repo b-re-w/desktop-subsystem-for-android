@@ -24,6 +24,12 @@ path = "bin/host.rs"
 name = "dsx-process-kernel"
 path = "bin/kernel.rs"
 
+# What Windows starts before a guest process is ended, for this package's own tests. A subsystem ships its
+# own around `dsx_process::programs::notice`.
+[[bin]]
+name = "dsx-process-notice"
+path = "bin/notice.rs"
+
 [features]
 # For a kernel made to be tested: a settle that a guest process has not answered for ten
 # seconds says which process, how many of its threads were counted running, and where its
@@ -77,6 +83,8 @@ dsx-protocol.workspace = true
 dsx-transport.workspace = true
 
 [target.'cfg(windows)'.dependencies]
+# What setup has Windows do before a guest process is ended.
+dsx-setup = { path = "../setup" }
 # The job that ends a guest process with the kernel's process, and the container they run in.
 dsx-base.workspace = true
 # The guest's devices that the kernel's process uses itself: sound, video, cameras, sensors.

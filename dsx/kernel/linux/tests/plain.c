@@ -663,6 +663,29 @@ static void check_end(void)
 	GIVES(kept("/data/end/etc/piped"), 170);
 }
 
+/*
+ * The kernel lets go of names that nobody uses when memory is short, and when nobody looks at the guest. What
+ * was written to a file before is still the file's: ext4 has its length after a sync, with no name of it left.
+ */
+static void check_forgotten(void)
+{
+	long file, folder;
+
+	MUST(call(MKDIRAT, AT_CWD, (long)"/names", 0755, 0, 0, 0));
+	MUST(call(MOUNT, (long)"proc", (long)"/names", (long)"proc", 0, 0, 0));
+	write_word("/data/forgotten", EMPTIED, 200);
+	write_word("/data/forgotten-far", EMPTIED, 2 * PAGE + 5);
+	file = MUST(open_file("/names/sys/vm/drop_caches", 1));
+	GIVES(call(WRITE, file, (long)"2", 1, 0, 0, 0), 1);
+	close_file(file);
+	folder = MUST(open_file("/data", 0));
+	GIVES(call(SYNCFS, folder, 0, 0, 0, 0, 0), 0);
+	close_file(folder);
+	GIVES(kept("/lower/files/forgotten"), 200);
+	GIVES(kept("/lower/files/forgotten-far"), 2 * PAGE + 5);
+	MUST(call(UMOUNT, (long)"/names", 0, 0, 0, 0, 0));
+}
+
 /* A file system that is made one to read alone has all that was written before on its disk. */
 static void check_read_only(void)
 {
@@ -798,6 +821,7 @@ void begin(void)
 	check_pipes("/data/through");
 	check_overlay();
 	check_end();
+	check_forgotten();
 	check_read_only();
 	check_growth();
 	/* For plain.sh, which looks for it among the host's files. */

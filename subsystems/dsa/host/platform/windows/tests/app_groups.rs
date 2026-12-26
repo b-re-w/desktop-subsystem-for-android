@@ -219,6 +219,19 @@ fn fr37_nothing_of_an_app_stays_after_its_last_process() {
     assert!(others.has_within(LONG));
 }
 
+/// Task Manager has whatever comes from a service in the service's row: two apps would be in one.
+#[test]
+fn fr37_the_parents_of_two_apps_are_not_below_the_service() {
+    let here = Here::new("nobodys");
+    let service = Above::open(std::process::id()).unwrap();
+    for package in [CLOCK, MAIL] {
+        let (_, parent) = here.groups().guest(package, &reader());
+        assert!(!service.is_above(parent.unwrap()).unwrap(), "{package}");
+    }
+    // Each app's own are still below its parent.
+    drop(here.window(CLOCK));
+}
+
 #[test]
 fn fr37_a_parent_that_was_ended_alone_has_a_successor_and_nothing_else_ends() {
     let here = Here::new("alone");

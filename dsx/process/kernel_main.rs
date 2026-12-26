@@ -447,6 +447,8 @@ struct Reaches<'a> {
     localhost: bool,
     /// Whether they reach any, so that this process is asked for listeners.
     listeners: bool,
+    /// Whether the ends of guest processes are heard of here.
+    ends: bool,
     /// The folders the container stays let into, what those that come and go are in, and where the
     /// program answers that says which do.
     own_folders: &'a [PathBuf],
@@ -474,6 +476,7 @@ fn inside(
         offered,
         localhost,
         listeners,
+        ends,
         own_folders,
         own_folders_in,
         admissions,
@@ -614,7 +617,7 @@ fn inside(
         .and_then(|()| host::let_connect(&container, &places))
         .and_then(|()| container.guests_run(guest_program))
         .and_then(|()| {
-            host::while_inside(&container, listeners, || {
+            host::while_inside(&container, listeners, ends.then_some(guest_program), || {
                 let run = container.start(&own, &arguments)?;
                 if let Some(told) = told {
                     let container = std::sync::Arc::clone(&container);
@@ -955,7 +958,7 @@ pub fn run(program: &Kernel<'_>, test_words: &str) -> u32 {
         last_lines,
         first_files,
         disk_keys,
-        names,
+        mut names,
         image: path,
         rest,
         ..
@@ -979,6 +982,8 @@ pub fn run(program: &Kernel<'_>, test_words: &str) -> u32 {
         }
         if kernel_inside {
             machine.push("--kernel-inside".to_owned());
+            // None of the kernel's work is in a guest process otherwise.
+            host::find_whether_ends_are_told(&mut names, &guest_program);
         }
         machine.extend(host::name_arguments(&names));
         // The program in the container reads the keys from the input, which it is given.
@@ -1007,6 +1012,7 @@ pub fn run(program: &Kernel<'_>, test_words: &str) -> u32 {
                 localhost,
                 // The kernel's process inside has its rule by the same words.
                 listeners: rules_at_first(localhost, &names).is_some(),
+                ends: host::hears_ends(&names),
                 own_folders: &own_folders,
                 own_folders_in: own_folders_in.as_deref(),
                 admissions: admissions.as_deref(),
@@ -1131,12 +1137,19 @@ pub fn run(program: &Kernel<'_>, test_words: &str) -> u32 {
         let _ = out.flush();
     };
     let memory_place = names.kernel_memory.clone();
+    let ends_by = host::told_of_ends(&names);
     let programs_place = host::guest_programs(&names).map(str::to_owned);
     devices.serve(&build, names);
     // The guests live as long as the process, as does what tells of their memory.
     let guests = Guests::new(guest_program).with_ahead(crate::ahead::Mode::asked());
     let guests: &'static Guests = Box::leak(Box::new(guests));
     guests.begin_work();
+    // Without it a program that is ended while the kernel works for it has the guest start again.
+    if kernel_inside {
+        if let Err(why) = host::hear_of_ends(ends_by.as_deref(), guests) {
+            eprintln!("nobody tells the kernel before a program of the guest's is ended: {why}");
+        }
+    }
     // What is typed for this process goes to the kernel's console, as it comes, or is an order.
     // The thread waits in the read and ends with the input; the process does not wait for it.
     std::thread::Builder::new()

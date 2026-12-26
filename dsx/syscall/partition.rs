@@ -873,6 +873,26 @@ impl<H: Hypervisor> Compartment<H> {
         }
     }
 
+    /// Registers of the thread at `place`, which the host ended while its code ran. `None` for one that
+    /// ended anywhere else: they may be on their way from one place to another.
+    #[cfg_attr(target_arch = "aarch64", allow(dead_code))]
+    pub fn left_running(
+        &self,
+        place: usize,
+        registers: &[H::Reg],
+    ) -> Result<Option<Vec<u64>>, Error> {
+        let partition = self.partition();
+        let (Some(partition), Some(seat)) = (&*partition, self.seats.at(place)) else {
+            return Ok(None);
+        };
+        let Some(index) = partition.processors.left_running(&seat) else {
+            return Ok(None);
+        };
+        // It runs no more, whatever the host did about that as the thread ended.
+        partition.hypervisor.cancel(index)?;
+        partition.hypervisor.get(index, registers).map(Some)
+    }
+
     /// Returns once no processor of the compartment remembers where its page tables led
     /// before this call. A thread that runs its code leaves for it and goes on by itself. Calls
     /// `asked` once each processor is told: one that a thread's code begins to run on after that
