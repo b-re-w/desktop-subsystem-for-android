@@ -33,7 +33,8 @@
   files and language folders), and,
   when an image is bundled, ImageDir and ImageVersion, plus ImageManifest when the image
   is one make-image.py made (image.json, initrd.img, disk.vhdx) and ImageKernel, the file
-  name of its own kernel, when it carries one. KernelName is the kernel's file name:
+  name of its own kernel, when it carries one, and ImageApps when it carries the list of
+  its apps (apps.zip). KernelName is the kernel's file name:
   bzImage for x64, Image for ARM64, the names each kernel build gives it.
 
   Arch is the package's platform, x64 or arm64, as passed to `wix build -arch`. An arm64
@@ -722,6 +723,11 @@
             <?ifdef ImageKernel ?>
             <Component Id="FirstImageKernel" Guid="*">
                 <File Id="FirstImageKernel" Source="$(ImageDir)\$(ImageKernel)" KeyPath="yes" DiskId="2" />
+            </Component>
+            <?endif?>
+            <?ifdef ImageApps ?>
+            <Component Id="FirstImageApps" Guid="*">
+                <File Id="FirstImageApps" Source="$(ImageDir)\apps.zip" KeyPath="yes" DiskId="2" />
             </Component>
             <?endif?>
             <?ifdef ImageNotice ?>

@@ -164,10 +164,11 @@ jobs:
           $dir = New-Item -ItemType Directory -Force .scratch\stand-in-image
           Set-Content -Path "$dir\disk.vhdx" -Value "a disk" -NoNewline
           Set-Content -Path "$dir\initrd.img" -Value "a ramdisk" -NoNewline
+          Set-Content -Path "$dir\apps.zip" -Value "a list of apps" -NoNewline
           Set-Content -Path "$dir\$env:KERNEL_NAME" -Value "a kernel" -NoNewline
           Set-Content -Path "$dir\NOTICE.txt" -Value "AOSP stand-in notice" -NoNewline
           @{ version = "17.0.0-1"; android_major = 17; build = 1; kernel_cmdline = "console=ttyS0";
-             files = @{ "disk.vhdx" = @{}; "initrd.img" = @{}; "$env:KERNEL_NAME" = @{}; "NOTICE.txt" = @{} } } |
+             files = @{ "disk.vhdx" = @{}; "initrd.img" = @{}; "apps.zip" = @{}; "$env:KERNEL_NAME" = @{}; "NOTICE.txt" = @{} } } |
             ConvertTo-Json -Depth 4 | Set-Content -Path "$dir\image.json"
 
       # The lists the installed service reads are files in this folder, signed with a key
@@ -1618,7 +1619,7 @@ jobs:
       - name: Check the first image and the configuration that names it
         run: |
           $image = "$env:DATA_DIR\images\images\17.0.0-1"
-          foreach ($name in 'image.json', 'disk.vhdx', 'initrd.img', $env:KERNEL_NAME, 'NOTICE.txt') {
+          foreach ($name in 'image.json', 'disk.vhdx', 'initrd.img', 'apps.zip', $env:KERNEL_NAME, 'NOTICE.txt') {
             if (-not (Test-Path "$image\$name")) { throw "the first image has no $name" }
           }
           $config = Get-Content -Raw "$env:DATA_DIR\dsa-hostd.json" | ConvertFrom-Json

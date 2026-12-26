@@ -1,3 +1,7 @@
+# /// script
+# requires-python = ">=3.10"
+# dependencies = ["resvg-py==0.5.0"]
+# ///
 """Makes a DSA guest image from the published AOSP build inputs of one Android version.
 
     uv run subsystems/dsa/guest/image/make-image.py --major 17 --keys .scratch/image-keys
@@ -37,6 +41,8 @@ The results go to subsystems/dsa/target/image/<version>/:
 - data.vhdx: the template of a user's data disk: empty misc, metadata and userdata
   partitions, which Android writes and formats on first boot;
 - initrd.img: the vendor and generic ramdisks, which the VM boots with DSA's kernel;
+- apps.zip: the image's apps, each with its name in every language and its icon (app_list.py),
+  from which the host makes their programs before Android first runs;
 - image.json: the version, the kernel command line the VM needs, and the files' SHA-256;
 - image.json.sig: image.json's signature by the verified boot key, which the host checks with
   DSA's AVB public key before every boot (sign-image.sh);
@@ -83,6 +89,16 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[3]
+
+sys.path.insert(0, str(HERE))
+from android_resources import (  # noqa: E402
+    ARSC_CONFIG_DENSITY, ARSC_CONFIG_SMALLEST_WIDTH, ARSC_ENTRY_COMPACT, ARSC_ENTRY_COMPLEX,
+    ARSC_PACKAGE, ARSC_PRIVATE_ATTR, ARSC_SPEC_PUBLIC, ARSC_TABLE, ARSC_TYPE, ARSC_TYPE_DIMENSION,
+    ARSC_TYPE_SPEC, ARSC_UNIT_DIP, BASE_DENSITY, XML_END_ELEMENT, XML_FILE, XML_NO_INDEX,
+    XML_RESOURCE_MAP, XML_START_ELEMENT, XML_STRING_POOL, XML_TYPE_STRING, XML_UTF8,
+    arsc_entry_offsets, complex_dimension, xml_strings,
+)
+import app_list  # noqa: E402
 
 # The host is the shell: no launcher, no SystemUI, no keyboard app in the guest.
 SHELL_APPS = ["Launcher3QuickStep", "SystemUI", "LatinIME"]
@@ -2078,51 +2094,6 @@ def overlaid_resources(apk):
     return list(design_overlay_resources(apk)[1])
 
 
-# A compiled resource table (resources.arsc): a table chunk holding a string pool and one
-# package chunk per package. A package holds its type names and its entry names (key
-# strings), then per type a spec chunk with a flag word per entry (whether the entry is
-# public among them) and a type chunk per configuration, each with an offset per entry.
-# framework-res keeps its private attributes in a type of their own, ARSC_PRIVATE_ATTR, so
-# the public ones keep their ids.
-ARSC_TABLE = 0x0002
-ARSC_PACKAGE = 0x0200
-ARSC_TYPE = 0x0201
-ARSC_TYPE_SPEC = 0x0202
-ARSC_SPEC_PUBLIC = 0x40000000
-ARSC_PRIVATE_ATTR = "^attr-private"
-ARSC_TYPE_SPARSE = 0x01
-ARSC_TYPE_OFFSET16 = 0x02
-ARSC_ENTRY_COMPACT = 0x0008
-ARSC_NO_ENTRY = 0xFFFFFFFF
-ARSC_NO_ENTRY16 = 0xFFFF
-
-
-def _arsc_entry_offsets(table, at, flags, count):
-    """The index and offset of each entry a type chunk holds, from its offset array at `at`."""
-    if flags & ARSC_TYPE_SPARSE:
-        pairs = [struct.unpack_from("<HH", table, at + 4 * i) for i in range(count)]
-        return [(index, 4 * offset) for index, offset in pairs]
-    if flags & ARSC_TYPE_OFFSET16:
-        offsets = struct.unpack_from(f"<{count}H", table, at)
-        return [(index, 4 * offset) for index, offset in enumerate(offsets) if offset != ARSC_NO_ENTRY16]
-    offsets = struct.unpack_from(f"<{count}I", table, at)
-    return [(index, offset) for index, offset in enumerate(offsets) if offset != ARSC_NO_ENTRY]
-
-
-ARSC_TYPE_DIMENSION = 0x05
-ARSC_UNIT_DIP = 1
-BASE_DENSITY = 160  # the density at which a dp is one pixel
-ARSC_CONFIG_DENSITY = 14  # where the density sits in a type chunk's configuration
-ARSC_CONFIG_SMALLEST_WIDTH = 30  # where the smallest screen width in dp sits there
-
-
-def complex_dimension(data):
-    """The value and unit of a compiled dimension (Android's complex value format): a signed
-    24-bit mantissa, a radix and a unit."""
-    mantissa = struct.unpack("<i", struct.pack("<I", data & 0xFFFFFF00))[0] / 256
-    return mantissa / (1 << (0, 7, 15, 23)[(data >> 4) & 3]), data & 0xF
-
-
 def arsc_dimensions(table):
     """{(name, density): (value, unit)} of each dimension a compiled resource table defines,
     by the density of its configuration (0 where it has none)."""
@@ -2154,7 +2125,7 @@ def arsc_dimension_entries(table):
                     smallest_width = (struct.unpack_from("<H", table, child + 20 + ARSC_CONFIG_SMALLEST_WIDTH)[0]
                                       if config_size >= ARSC_CONFIG_SMALLEST_WIDTH + 2 else 0)
                     if types[type_id - 1] == "dimen":
-                        for _, entry in _arsc_entry_offsets(table, child + child_header, flags, count):
+                        for _, entry in arsc_entry_offsets(table, child + child_header, flags, count):
                             at = child + entries_start + entry
                             first, entry_flags = struct.unpack_from("<HH", table, at)
                             if entry_flags & ARSC_ENTRY_COMPACT:
@@ -2170,7 +2141,6 @@ def arsc_dimension_entries(table):
 
 
 ARSC_TYPE_BOOLEAN = 0x12
-ARSC_ENTRY_COMPLEX = 0x0001
 
 
 def arsc_booleans(table):
@@ -2193,7 +2163,7 @@ def arsc_booleans(table):
                 if kind == ARSC_TYPE:
                     type_id, flags, _, count, entries_start = struct.unpack_from("<BBHII", table, child + 8)
                     if types[type_id - 1] == "bool":
-                        for _, entry in _arsc_entry_offsets(table, child + child_header, flags, count):
+                        for _, entry in arsc_entry_offsets(table, child + child_header, flags, count):
                             at = child + entries_start + entry
                             first, entry_flags = struct.unpack_from("<HH", table, at)
                             if entry_flags & ARSC_ENTRY_COMPACT:
@@ -2318,7 +2288,7 @@ def arsc_resources(table):
                     kind_name = types[type_id - 1]
                     kind_name = "attr" if kind_name == ARSC_PRIVATE_ATTR else kind_name
                     spec = specs.get(type_id, ())
-                    for index, entry in _arsc_entry_offsets(table, child + child_header, flags, count):
+                    for index, entry in arsc_entry_offsets(table, child + child_header, flags, count):
                         at = child + entries_start + entry
                         first, entry_flags = struct.unpack_from("<HH", table, at)
                         key = first if entry_flags & ARSC_ENTRY_COMPACT else struct.unpack_from("<I", table, at + 4)[0]
@@ -2361,7 +2331,7 @@ def arsc_overlayables(table):
                 if kind == ARSC_TYPE:
                     type_id, flags, _, count, entries_start = struct.unpack_from("<BBHII", table, child + 8)
                     kind_name = types[type_id - 1]
-                    for index, entry in _arsc_entry_offsets(table, child + child_header, flags, count):
+                    for index, entry in arsc_entry_offsets(table, child + child_header, flags, count):
                         at = child + entries_start + entry
                         first, entry_flags = struct.unpack_from("<HH", table, at)
                         key = first if entry_flags & ARSC_ENTRY_COMPACT else struct.unpack_from("<I", table, at + 4)[0]
@@ -2650,46 +2620,6 @@ def find_aapt2():
     return None
 
 
-# Android's compiled XML (ResXMLTree): a file of chunks, each with a type, a header size and
-# a size. The tree is a string pool, a resource map, then one node chunk per namespace,
-# element start, element end and text.
-XML_FILE = 0x0003
-XML_STRING_POOL = 0x0001
-XML_START_ELEMENT = 0x0102
-XML_END_ELEMENT = 0x0103
-XML_NO_INDEX = 0xFFFFFFFF
-XML_TYPE_STRING = 0x03
-XML_UTF8 = 0x100
-
-
-def xml_strings(axml, offset):
-    """The strings of the compiled XML string pool at `offset`."""
-    _, header_size, _, count, _, flags, strings_start, _ = struct.unpack_from("<HHIIIIII", axml, offset)
-    utf8 = flags & XML_UTF8
-    strings = []
-    for i in range(count):
-        (start,) = struct.unpack_from("<I", axml, offset + header_size + 4 * i)
-        at = offset + strings_start + start
-        if utf8:
-            # The length in characters, then in bytes; each is one byte, or two with the high bit set.
-            for _ in range(2):
-                length = axml[at]
-                at += 1
-                if length & 0x80:
-                    length = ((length & 0x7F) << 8) | axml[at]
-                    at += 1
-            strings.append(axml[at:at + length].decode("utf-8"))
-        else:
-            (length,) = struct.unpack_from("<H", axml, at)
-            at += 2
-            if length & 0x8000:
-                (low,) = struct.unpack_from("<H", axml, at)
-                length = ((length & 0x7FFF) << 16) | low
-                at += 2
-            strings.append(axml[at:at + 2 * length].decode("utf-16-le"))
-    return strings
-
-
 def remove_xml_elements(axml, attribute, values):
     """Removes from compiled XML each element, with everything inside it, whose `attribute`
     (in any namespace) is one of `values`. Returns the new file and the values it removed."""
@@ -2731,7 +2661,6 @@ def remove_xml_elements(axml, attribute, values):
     return result[:4] + struct.pack("<I", len(result)) + result[8:], removed_values
 
 
-XML_RESOURCE_MAP = 0x0180
 XML_TYPE_DIMENSION = 0x05
 XML_COMPLEX_UNIT_DIP = 0x01
 ANDROID_NS = "http://schemas.android.com/apk/res/android"
@@ -9874,6 +9803,30 @@ def unpacked_apex_files(root):
     return found
 
 
+def keep_apex_apks(root, folder):
+    """Copies the APKs of the APEXes unpacked under `root`/apex to `folder`, which the list of the
+    image's apps is made from."""
+    for kind in ("app", "priv-app"):
+        for path in sorted((root / "apex").glob(f"*/{kind}/**/*.apk")):
+            copy = folder / path.relative_to(root / "apex")
+            copy.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(path, copy)
+
+
+def write_app_list(signed, apex_apks, out):
+    """Writes the list of the apps in the signed target_files and in the folder `apex_apks` to
+    `out`, and says which have no icon in it that Android will draw one for."""
+    with zipfile.ZipFile(signed) as z:
+        apks = [(name, lambda name=name: z.read(name)) for name in sorted(z.namelist())
+                if PARTITION_APK.fullmatch(name)]
+        apks += [(path.relative_to(apex_apks).as_posix(), path.read_bytes)
+                 for path in sorted(apex_apks.rglob("*.apk"))]
+        undrawn = app_list.write_list(apks, z.read(FRAMEWORK_RES), out)
+    for package, why in sorted(undrawn.items()):
+        print(f"{package} has no icon until Android has drawn it: its own has {why}", flush=True)
+    print(f"the list of apps takes {out.stat().st_size >> 10} KiB", flush=True)
+
+
 def apex_app_oat_files(location):
     """The odex and vdex target_files members ART looks for for an APK in an APEX, by the APK's
     path on the device. An APEX is signed as a whole, so ART looks in the system partition, where
@@ -11427,13 +11380,14 @@ def built_image_problems(signed, otatools, work, env):
     return problems
 
 
-def compile_apps(signed, tools_zip, otatools, work, env, profiles=None, published=None):
+def compile_apps(signed, tools_zip, otatools, work, env, profiles=None, published=None, apex_apks=None):
     """Compiles COMPILED_APPS in the signed target_files, and again each app or edited jar
     whose dex no longer matches the odex the published build shipped (compile_jobs), and adds
     their odex and vdex files and filesystem rules to it. `profiles` maps a jar to the text
     profiles (frameworks/base's art-profile format) the published build compiled it with.
     `published` is the published target_files, whose boot class path jars the boot image
-    profile was made for. Returns the bytes each app's compiled files take."""
+    profile was made for. The apps of the APEXes, which are unpacked here, are kept in the folder
+    `apex_apks` when it names one. Returns the bytes each app's compiled files take."""
     tools = work / "dexpreopt-tools"
     with zipfile.ZipFile(tools_zip) as z:
         z.extractall(tools)
@@ -11474,6 +11428,8 @@ def compile_apps(signed, tools_zip, otatools, work, env, profiles=None, publishe
             for path in folder.iterdir():
                 if path.name not in APEX_KEPT_FOLDERS:
                     shutil.rmtree(path) if path.is_dir() and not path.is_symlink() else path.unlink()
+        if apex_apks is not None:
+            keep_apex_apks(root, apex_apks)
         apex_files = unpacked_apex_files(root)
         device = Device(names, z.read, apex_files)
         for image in boot_images:
@@ -12057,7 +12013,8 @@ def main():
     if problems:
         raise ValueError("; ".join(problems))
     compile_apps(signed, inputs / spec["files"]["dexpreopt_tools"]["name"], otatools, work, env,
-                 profiles=services_profiles(spec, inputs), published=target_files)
+                 profiles=services_profiles(spec, inputs), published=target_files,
+                 apex_apks=work / "apex-apks")
     if framework_description is not None:
         problems = framework_apex_jar_problems(
             signed, framework_entry(framework_description, framework_payloads), otatools, work, env)
@@ -12093,7 +12050,8 @@ def main():
     ramdisk(signed, otatools, work, out / "initrd.img")
     partition_cmdline = system_disk(images, otatools, work, out / "system.vhdx")
     data_disk(otatools, work, out / "data.vhdx")
-    files = ["system.vhdx", "data.vhdx", "initrd.img"]
+    write_app_list(signed, work / "apex-apks", out / app_list.LIST_NAME)
+    files = ["system.vhdx", "data.vhdx", "initrd.img", app_list.LIST_NAME]
     if notice_name:
         files.append(notice_name)
     kernel = kernel_name(args.arch)

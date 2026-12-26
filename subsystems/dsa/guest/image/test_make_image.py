@@ -25,6 +25,7 @@ from unittest.mock import patch
 SPEC = importlib.util.spec_from_file_location("make_image", Path(__file__).with_name("make-image.py"))
 make_image = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(make_image)
+import android_resources  # noqa: E402  (beside make-image.py, which finds it there)
 
 
 def disabled_angle_features(props):
@@ -7738,11 +7739,11 @@ def resource_table(resources, layout="full", public=(), overlayable=None):
             else:
                 entries += struct.pack("<HHI", keys.index(name), make_image.ARSC_ENTRY_COMPACT, 0)
         if layout == "sparse":
-            flags = make_image.ARSC_TYPE_SPARSE
+            flags = android_resources.ARSC_TYPE_SPARSE
             array = b"".join(struct.pack("<HH", i, offset // 4) for i, offset in enumerate(offsets))
             count = len(offsets)
         elif layout == "compact":
-            flags = make_image.ARSC_TYPE_OFFSET16
+            flags = android_resources.ARSC_TYPE_OFFSET16
             array = b"".join(struct.pack("<H", offset // 4) for offset in offsets) + struct.pack("<H", 0xFFFF)
             count = len(offsets) + 1
         else:
@@ -7857,7 +7858,7 @@ def dimens_table(configs, booleans=None):
         entries, offsets = b"", []
         for i, name in enumerate(names):
             if name not in values:
-                offsets.append(make_image.ARSC_NO_ENTRY)
+                offsets.append(android_resources.ARSC_NO_ENTRY)
                 continue
             offsets.append(len(entries))
             entries += struct.pack("<HHI", 8, 0, i) + struct.pack("<HBBI", 8, 0, 0x05, complex_dp(values[name]))

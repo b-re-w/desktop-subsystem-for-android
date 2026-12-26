@@ -21,7 +21,8 @@ app users open is not compiled for the guest's boot image and its own dex, when 
 published build shipped compiled lost its odex, vdex or app image, or has one made for
 other dex, another boot image or another compiler filter, when a first boot would copy an odex
 to /data or compile an app, when the files
-do not match image.json, when an arm64 image carries an ARM translation package or an x86_64
+do not match image.json, when the list of apps beside the disks lacks an app of the image, or
+the icon or the languages of one that starts before Android can list it, when an arm64 image carries an ARM translation package or an x86_64
 image's default one does not match image.json or would be refused by the host, when the patched
 framework image.json names (SurfaceFlinger, libhwui and libEGL from the Framework build) is not
 in the image as built, when only one of dsa-channeld and libinputflinger has the mouse that says
@@ -59,6 +60,7 @@ from pathlib import Path
 SPEC = importlib.util.spec_from_file_location("make_image", Path(__file__).with_name("make-image.py"))
 make_image = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(make_image)
+app_list = make_image.app_list
 
 image = Path(sys.argv[1])
 keys = Path(sys.argv[2])
@@ -104,6 +106,16 @@ for name, expected in manifest["files"].items():
 
 with zipfile.ZipFile(image / "signed-target_files.zip") as z:
     names = z.namelist()
+    apps = []
+    for name in filter(make_image.PARTITION_APK.fullmatch, names):
+        try:
+            app = app_list.app_of(z.read(name))
+        except app_list.UNREADABLE as why:
+            problems.append(f"{name}: what app it is cannot be read: {why!r}")
+            continue
+        if app is not None:
+            apps.append(app.package)
+    problems += app_list.list_problems(image / app_list.LIST_NAME, apps)
     # Mount tables, init scripts and shell scripts find disks by partition name or UUID; a
     # kernel disk name (sda) points at whichever disk Hyper-V's SCSI controller probed first.
     for name in names:

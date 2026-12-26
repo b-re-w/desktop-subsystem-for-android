@@ -442,6 +442,12 @@ impl<'a> Maker<'a> {
             .collect()
     }
 
+    /// Whether no app has files.
+    pub fn is_empty(&self) -> bool {
+        let mut folders = fs::read_dir(&self.root).into_iter().flatten().flatten();
+        !folders.any(|folder| super::note_in(&folder.path()).is_some())
+    }
+
     /// Makes the files of every app again that are of another release of DSA's. Returns what went
     /// wrong.
     pub fn renew(&self) -> Vec<String> {

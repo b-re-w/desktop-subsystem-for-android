@@ -678,6 +678,12 @@ In `subsystems/dsa/target/image/<version>/`:
 - `bzImage` (x86_64) or `Image` (arm64), with `--kernel`: the guest kernel (`dsa/kernel/`).
   The host boots an image's own kernel when it has one, so a kernel update ships with the
   image. `make-image.py` refuses a kernel built for the other architecture.
+- `apps.zip`: the image's apps, each with its name in every language and its icon as a PNG of
+  256 pixels (`app_list.py`). Android says what its apps are only once it runs, and the first
+  of them have started by then, so the host makes their programs from this list. The icons are
+  drawn from the apps' own drawables with resvg, which the brand icons are drawn with too. An
+  icon that takes a colour from the theme, or anything else only Android can give, is not in the
+  list, and the image's log names the app.
 - `image.json`: the version, the architecture (`arch`), the source build, the kernel command
   line, and the files' SHA-256. An arm64 image's version ends in `-arm64`, so both images of
   one build are published side by side. The host is the guest's bootloader: it verifies the

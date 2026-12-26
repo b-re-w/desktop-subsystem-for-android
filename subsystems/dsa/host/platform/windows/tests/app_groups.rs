@@ -9,10 +9,11 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use dsa_host_core::app_programs::AppPrograms;
+use dsa_host_core::image_apps::ImageApps;
 use dsa_host_core::tasks::AppInfo;
 use dsa_host_windows::app_programs::groups::Groups;
 use dsa_host_windows::app_programs::maker::Maker;
-use dsa_host_windows::app_programs::{Keeper, Rules};
+use dsa_host_windows::app_programs::{user_folder, window_program, Keeper, Rules};
 use dsa_host_windows::paths::current_sid;
 use dsa_protocol::guest_programs::Said;
 use dsx_memory::{Pool, PAGE};
@@ -20,6 +21,7 @@ use dsx_process::above::Above;
 use dsx_process::child::Child;
 use dsx_process::contain::Container;
 use dsx_process::kernel::{Asked, Guest};
+use sha2::{Digest, Sha256};
 use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
 use windows_sys::Win32::System::Threading::{
     CreateEventW, OpenProcess, SetEvent, WaitForMultipleObjects, WaitForSingleObject,
@@ -400,6 +402,78 @@ fn fr37_the_service_answers_at_once_which_program_an_app_runs_from() {
     keeper.answer(None);
     drop(keeper);
     let _ = std::fs::remove_dir_all(&dsa);
+}
+
+/// An image folder at `image` with the list its own tests have the image step write.
+fn image_with_apps(image: &Path) -> ImageApps {
+    let apps = include_str!("../../../../guest/image/testdata/apps.json");
+    let list = dsa_host_core::apk_info::fixture::archive(&[("apps.json", apps.as_bytes())], b"");
+    let sha256 = dsa_host_core::hex::encode(&Sha256::digest(&list));
+    std::fs::create_dir_all(image).unwrap();
+    std::fs::write(image.join("apps.zip"), &list).unwrap();
+    let manifest = format!(r#"{{"files": {{"apps.zip": {{"sha256": "{sha256}"}}}}}}"#);
+    std::fs::write(image.join("image.json"), manifest).unwrap();
+    ImageApps::of(image).unwrap().unwrap()
+}
+
+#[test]
+fn fr37_an_app_of_the_image_has_its_program_before_android_has_said_anything() {
+    if !dsa_host_windows::pipe::current_process_is_administrator() {
+        eprintln!("skipped: only an administrator may make the programs of apps");
+        return;
+    }
+    let here = Here::new("image");
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(&here.container);
+    let dsa = root.join("programs");
+    std::fs::create_dir_all(&dsa).unwrap();
+    for program in ["dsa-app-window.exe", "dsa-process.exe", "dsa-app.exe"] {
+        std::fs::copy(env!("CARGO_BIN_EXE_dsa-app-window"), dsa.join(program)).unwrap();
+    }
+    let keeper = || {
+        let own = here.container.clone();
+        Keeper::new(
+            &dsa,
+            &dsa.join("dsa-process.exe"),
+            &current_sid().unwrap(),
+            Arc::new(NoRules),
+            None,
+            Box::new(move || Container::open(&own)),
+        )
+    };
+    let first = keeper();
+    let programs = |keeper: &Keeper, package: &str| keeper.programs(package).unwrap();
+    assert_eq!(programs(&first, CLOCK), None);
+    let apps = image_with_apps(&root.join("image"));
+    let korean = vec!["ko-KR-u-fw-sun-hc-h12".to_owned()];
+    first.starts_from(Some(apps.clone()), korean.clone());
+    let answer = first.answer(Some(Said::Wants(CLOCK.into())));
+    assert!(answer.program.ends_with(r"process\시계.exe"), "{answer:?}");
+    assert!(Path::new(&answer.program).is_file());
+    // The one nobody asks for is made as well.
+    let user = user_folder(&dsa, &current_sid().unwrap());
+    let until = Instant::now() + LONG;
+    while window_program(&user, "com.example.files").is_none() {
+        assert!(Instant::now() < until, "it was not made");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    // What Android says of it counts from then on, whatever the image says at the next start.
+    first.listed(&AppInfo {
+        package_name: CLOCK.into(),
+        label: "알람".into(),
+        ..AppInfo::default()
+    });
+    let renamed = programs(&first, CLOCK).unwrap().process;
+    assert!(renamed.ends_with(r"process\알람.exe"), "{renamed:?}");
+    drop(first);
+    // An app that an update of the image added is made as it is asked for.
+    std::fs::remove_dir_all(user.join("com.example.files")).unwrap();
+    let later = keeper();
+    later.starts_from(Some(apps), korean);
+    assert_eq!(programs(&later, CLOCK).unwrap().process, renamed);
+    let added = programs(&later, "com.example.files").unwrap().process;
+    assert!(added.is_file() && added.ends_with(r"process\Files.exe"));
+    drop(later);
+    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// What the kernel's process in the test below is told: the program of an app, the process that it
