@@ -8,6 +8,10 @@
 //! resumed and goes before others ([`host::Driven`]). When the thread comes out of the kernel's code
 //! again, which it does as it lets go of a lock that somebody sleeps for, all of that is undone.
 //!
+//! A lock of tasks, such as a mutex, has no such word: who waits for it sleeps in the kernel, and the
+//! processor runs something else. The kernel says so as the task goes to sleep ([`Seats::runs`]), and
+//! has the holder come out as it is through with its call.
+//!
 //! What was asked for once may be undone by somebody else while the lock is held, such as by a user
 //! who suspends the process then. No host tells of that. So a waiter asks again at each interrupt that
 //! is raised for its processor meanwhile, such as the kernel's own tick: no clock ticks for it here. A
@@ -139,6 +143,19 @@ impl Seat {
             driven.run();
         }
         Some((process, now.saturating_sub(asked.since) >= 2 * LONG))
+    }
+
+    /// As [`Seat::run`], where the host keeps the thread that is inside from running. Whether it did.
+    fn run_if_held_back(&self, now: Duration) -> bool {
+        let inside = self.inside.load(Ordering::SeqCst);
+        if inside == 0 {
+            return false;
+        }
+        // One that somebody had run already is.
+        self.asks.load(Ordering::SeqCst)
+            || (host::Driven::new((inside >> 32) as u32, inside as u32))
+                .is_some_and(|thread| thread.is_held_back())
+                && self.run(now).is_some()
     }
 
     /// The calling thread is the one that sleeps here.
@@ -321,6 +338,14 @@ impl Seats {
                 }
             }
         }
+    }
+
+    /// A task sleeps for what the thread that is inside for `processor` has, and no word here is waited
+    /// for. Whether the host kept the thread from running: it is run from here on, until it comes out.
+    /// One that nothing keeps back is left as it is, since such a lock may be wanted often.
+    pub(crate) fn runs(&self, processor: usize) -> bool {
+        let seat = self.seats.get().and_then(|seats| seats.get(processor));
+        seat.is_some_and(|seat| seat.run_if_held_back((self.awake)()))
     }
 
     /// `processor` waits awake, and it is not known for whom.
@@ -933,6 +958,53 @@ mod tests {
             assert!(ahead(holder));
         });
         assert!(!ahead(&holder));
+    }
+
+    /// A lock of tasks: who waits sleeps in the kernel, and has a holder run that the host keeps back.
+    /// One that nothing keeps back goes on as it is.
+    #[cfg(not(target_os = "linux"))]
+    #[test]
+    fn xfr33_a_holder_that_a_task_sleeps_for_runs_until_it_comes_out() {
+        if Holder::holds() {
+            return;
+        }
+        let mut holder = Holder::start(
+            "lock_wait::tests::xfr33_a_holder_that_a_task_sleeps_for_runs_until_it_comes_out",
+        );
+        let (process, thread) = (holder.child.id(), holder.thread);
+        // It has the class of the tests, which may be run behind all others.
+        host::put_beside_others(process);
+        let seats = seats(2);
+        let seat = seats.seat(1).unwrap();
+        assert!(!seats.runs(1), "nobody is inside");
+        seat.inside(process, thread);
+        assert!(!seats.runs(1), "nothing is in its way");
+        assert!(!seat.asks.load(Ordering::SeqCst));
+
+        host::suspend(process, thread);
+        assert!(seats.runs(1));
+        holder.ask("goes on");
+        assert_eq!(holder.says.recv_timeout(PATIENCE).unwrap(), "goes on");
+        // Another task that sleeps for it finds that it is seen to.
+        assert!(seats.runs(1));
+        seat.outside();
+        while !host::suspended(process, thread) {
+            std::thread::yield_now();
+        }
+        assert!(!seats.runs(1), "it came out");
+
+        // The next is a thread that is behind all others.
+        let holder = Holder::start(
+            "lock_wait::tests::xfr33_a_holder_that_a_task_sleeps_for_runs_until_it_comes_out",
+        );
+        let (process, thread) = (holder.child.id(), holder.thread);
+        host::put_all_behind(process);
+        seat.inside(process, thread);
+        assert!(!host::ahead(process, thread));
+        assert!(seats.runs(1));
+        assert!(host::ahead(process, thread));
+        seat.outside();
+        assert!(!host::ahead(process, thread));
     }
 
     #[test]

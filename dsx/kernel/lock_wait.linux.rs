@@ -11,6 +11,10 @@ impl Driven {
     pub(super) fn run(&mut self) {
         match *self {}
     }
+
+    pub(super) fn is_held_back(&self) -> bool {
+        match *self {}
+    }
 }
 
 #[cfg(test)]
