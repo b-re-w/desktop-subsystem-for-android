@@ -8,6 +8,11 @@
  * It says how often a waiter was passed by at most.
  *
  * Then what a lock costs that nobody else wants, beside the generic one, in the same loop.
+ *
+ * xfr33_who_sleeps_for_a_lock_of_tasks_finds_who_has_it
+ *
+ * A task on another processor has a mutex, or a semaphore as its writer or as a reader, until somebody
+ * sleeps for it: who does looked for the holder and found that task.
  */
 
 #include <linux/completion.h>
@@ -15,6 +20,9 @@
 #include <linux/init.h>
 #include <linux/kthread.h>
 #include <linux/ktime.h>
+#include <linux/mutex.h>
+#include <linux/rwsem.h>
+#include <linux/sched/task.h>
 #include <linux/spinlock.h>
 
 #define __no_arch_spinlock_redefine
@@ -30,6 +38,7 @@ static unsigned long turns, first, second;
 static int inside;
 static atomic_t wrongs = ATOMIC_INIT(0), left = ATOMIC_INIT(0), most = ATOMIC_INIT(0);
 static DECLARE_COMPLETION(done);
+static struct task_struct *only_waiter;
 
 static void take_turn(bool waits)
 {
@@ -113,8 +122,89 @@ static void __init cost(void)
 		ours / (PAIRS / 1000), theirs / (PAIRS / 1000));
 }
 
+static DEFINE_MUTEX(only);
+static DECLARE_RWSEM(shared);
+static DECLARE_COMPLETION(has);
+
+/* Has the lock of the kind `which` until the one that waits for it is asleep. */
+static int holds(void *which)
+{
+	struct task_struct *waiter = READ_ONCE(only_waiter);
+
+	switch ((long)which) {
+	case 0:
+		mutex_lock(&only);
+		break;
+	case 1:
+		down_write(&shared);
+		break;
+	default:
+		down_read(&shared);
+	}
+	/* On its processor until then, which the waiter is not on. */
+	preempt_disable();
+	complete(&has);
+	/* Asleep for the lock, and not for the word above any more. */
+	while (!READ_ONCE(waiter->thread.sleeps_for) || READ_ONCE(waiter->on_cpu))
+		cpu_relax();
+	preempt_enable();
+	switch ((long)which) {
+	case 0:
+		mutex_unlock(&only);
+		break;
+	case 1:
+		up_write(&shared);
+		break;
+	default:
+		up_read(&shared);
+	}
+	return 0;
+}
+
+static bool __init finds_the_holder(void)
+{
+	unsigned int here = get_cpu(), there = cpumask_any_but(cpu_online_mask, here);
+	bool found = true;
+	long which;
+
+	put_cpu();
+	if (there >= nr_cpu_ids)
+		return true;
+	if (set_cpus_allowed_ptr(current, cpumask_of(here)))
+		return false;
+	WRITE_ONCE(only_waiter, current);
+	for (which = 0; which < 3; which++) {
+		struct task_struct *holder;
+
+		reinit_completion(&has);
+		WRITE_ONCE(hosted_slept_for, NULL);
+		holder = kthread_create_on_cpu(holds, (void *)which, there, "hosted_holds/%u");
+		if (IS_ERR(holder)) {
+			found = false;
+			break;
+		}
+		get_task_struct(holder);
+		wake_up_process(holder);
+		wait_for_completion(&has);
+		if (which == 0) {
+			mutex_lock(&only);
+			mutex_unlock(&only);
+		} else {
+			down_write(&shared);
+			up_write(&shared);
+		}
+		/* A semaphore that is read names nobody for sure: all that run are looked at, the last one last. */
+		if (which < 2 ? READ_ONCE(hosted_slept_for) != holder : !READ_ONCE(hosted_slept_for))
+			found = false;
+		put_task_struct(holder);
+	}
+	set_cpus_allowed_ptr(current, cpu_possible_mask);
+	return found && !current->thread.sleeps_for;
+}
+
 static int __init lock_wait_test(void)
 {
+	bool found = finds_the_holder();
 	struct task_struct *hog[4] = {};
 	unsigned int cpu, count = 0;
 	const char *wrong = NULL;
@@ -150,6 +240,8 @@ static int __init lock_wait_test(void)
 		wrong = "a turn was lost";
 	else if (atomic_read(&one.rlock.raw_lock.val) || atomic_read(&many.raw_lock.cnts))
 		wrong = "a lock that nobody has or waits for is not free";
+	else if (!found)
+		wrong = "who slept for a lock of tasks did not find who has it";
 	cost();
 	pr_info("hosted_locks: %s: %s; %lu turns, and a waiter was passed by %d times at most\n",
 		wrong ? "FAILED" : "PASSED", wrong ?: "each had its turns", turns,

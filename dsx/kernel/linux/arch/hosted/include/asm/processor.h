@@ -170,6 +170,13 @@ struct thread_struct {
 	struct vm_area_struct *faulted;
 	/* The thread's way into the kernel's code in its compartment (kernel/door_x86_64.c). */
 	struct hosted_door door;
+	/*
+	 * The host has the thread run before others until it leaves its compartment, as somebody waits for a
+	 * lock that it has: it does so at the end of what it is at there (kernel/lock_wait.c).
+	 */
+	bool wanted;
+	/* The lock of tasks that the task waits for, with what kind it is in its lowest bits, or 0. */
+	unsigned long sleeps_for;
 	/* The thread left for a system call and has not run on since. */
 	bool in_syscall;
 	/*

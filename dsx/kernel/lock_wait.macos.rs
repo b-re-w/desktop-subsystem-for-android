@@ -79,6 +79,11 @@ impl Driven {
         Some(Driven(process))
     }
 
+    /// Whether the process is stopped or in the background.
+    pub(super) fn is_held_back(&self) -> bool {
+        state(self.0).is_some_and(|(stopped, behind)| stopped || behind)
+    }
+
     /// The process runs, whatever was done to it since the last time.
     pub(super) fn run(&mut self) {
         let mut owed = owed();

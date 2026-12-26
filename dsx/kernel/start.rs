@@ -3906,6 +3906,13 @@ fn lock_kick(word: *const AtomicU32, who: u64) {
 }
 
 kernel_abi! {
+fn processor_run(processor: u64) -> u64 {
+    let locks = locks().zip(usize::try_from(processor).ok());
+    u64::from(locks.is_some_and(|(locks, processor)| locks.runs(processor)))
+}
+}
+
+kernel_abi! {
 fn lock_spun() {
     if let Some(locks) = locks() {
         locks.spun(processor());
