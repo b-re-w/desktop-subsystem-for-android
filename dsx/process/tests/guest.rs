@@ -693,6 +693,81 @@ fn fr28_a_guest_process_makes_sockets_while_its_threads_do_something_else() {
     assert_eq!(guest.wait().unwrap().code(), Some(3));
 }
 
+/// Connections to `to`, one after the other, each over a socket that a guest process makes while it
+/// lets go of its own handle of the one before: what became of each within `wait`, and after how long.
+fn forwarded(to: std::net::SocketAddr, wait: std::time::Duration, times: usize) -> Vec<String> {
+    use dsx_kernel::apart::Later;
+    use dsx_kernel::links::{Links, ENDED, MADE};
+    use std::time::Instant;
+    let (guest, _second, _pool) = two_threads();
+    let guest = Arc::new(guest);
+    let (raise, raised) = std::sync::mpsc::channel();
+    let raise = std::sync::Mutex::new(raise);
+    let links = Links::new(&[], move || {
+        let _ = raise.lock().unwrap().send(());
+    });
+    let asked = guest.clone();
+    let later: Later = Arc::new(move |ipv6, done| {
+        let kind = dsx_syscall::channel::Socket {
+            ipv6,
+            datagrams: false,
+            echoes: false,
+        };
+        asked.make_socket(kind, done);
+    });
+    (0..times)
+        .map(|_| {
+            let begun = Instant::now();
+            let link = links.connect_later(to, &later).unwrap();
+            // Its control answers this once it has let go of the socket.
+            assert!(guest.settle());
+            let state = loop {
+                let state = links.state(link);
+                let left = wait.saturating_sub(begun.elapsed());
+                if state & (MADE | ENDED) != 0 || raised.recv_timeout(left).is_err() {
+                    break state;
+                }
+                while links.news(&mut [0; 4]) > 0 {}
+            };
+            let became = match state {
+                _ if state & MADE != 0 => "made".to_owned(),
+                _ if state & ENDED != 0 => format!("error {}", links.error(link)),
+                _ => "under way".to_owned(),
+            };
+            println!("{to}: {became} after {:?}", begun.elapsed());
+            links.close(link);
+            became
+        })
+        .collect()
+}
+
+/// The process closes its own handle of the socket when the kernel's side may have begun to connect
+/// it already.
+#[test]
+fn l_fr21_a_connection_goes_on_when_the_process_lets_go_of_its_socket() {
+    if !hypervisor() {
+        return;
+    }
+    // Nobody has this address, so it goes on, or the host's network says that it leads nowhere.
+    let nobody = "192.0.2.1:80".parse().unwrap();
+    let became = forwarded(nobody, std::time::Duration::from_secs(1), 20);
+    let expected = ["under way", "error 101", "error 113"];
+    assert!(
+        became.iter().all(|it| expected.contains(&it.as_str())),
+        "{became:?}"
+    );
+}
+
+/// The same to a computer that answers, which is no matter of this computer's alone.
+#[test]
+#[ignore = "reaches another computer: DSX_TEST_FAR, or 1.1.1.1:80"]
+fn l_fr21_a_connection_over_a_socket_of_a_guest_process_reaches_another_computer() {
+    assert!(hypervisor());
+    let far = std::env::var("DSX_TEST_FAR").unwrap_or_else(|_| "1.1.1.1:80".to_owned());
+    let became = forwarded(far.parse().unwrap(), std::time::Duration::from_secs(10), 20);
+    assert!(became.iter().all(|it| it == "made"), "{became:?}");
+}
+
 #[test]
 fn fr28_a_guest_process_answers_names_with_the_resolver_of_the_host() {
     use dsx_names::wire::{self, Name, Rcode, Rdata, TYPE_A};

@@ -78,6 +78,13 @@ impl Peer {
         self.0.fetch(handle)
     }
 
+    /// As [`Peer::fetch`], and the peer's own is closed, also when this fails: nothing in the peer uses or
+    /// closes it any more.
+    #[cfg(windows)]
+    pub fn take_over(&self, handle: usize) -> Result<usize> {
+        self.0.take_over(handle)
+    }
+
     /// Closes the peer's own `handle`, which [`Peer::give`] returned and which nothing in the
     /// peer uses any more. A peer that has ended has none.
     #[cfg(windows)]

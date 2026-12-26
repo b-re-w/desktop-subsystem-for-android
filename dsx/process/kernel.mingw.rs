@@ -954,14 +954,23 @@ impl crate::guests::Process for Guest {
 
     fn socket_said(&self, _place: u32, said: Option<Request>) -> Result<Handing> {
         let theirs = socket_in(said, self.watch.child())?;
-        self.peer.fetch(theirs).map(Handing::Made)
+        self.peer.take_over(theirs).map(Handing::Made)
+    }
+
+    fn forgets_socket(&self, _place: u32) -> Box<dyn FnOnce(Option<Request>) + Send> {
+        let peer = self.peer.clone();
+        Box::new(move |said| {
+            if let Some(Request::Socket(Ok(theirs))) = said {
+                peer.take(theirs);
+            }
+        })
     }
 
     fn make_socket(&self, kind: Socket, done: Done) {
         // The process is let go of meanwhile when the kernel has no use for it.
         let peer = self.peer.clone();
         self.control.later(move |control| {
-            done(control.and_then(|it| it.make(kind, |socket| peer.fetch(socket))));
+            done(control.and_then(|it| it.make(kind, |socket| peer.take_over(socket))));
         });
     }
 

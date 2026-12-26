@@ -46,6 +46,8 @@ def fail(message):
 # --- WebAssembly's objects -------------------------------------------------------------------
 
 TYPE_CUSTOM, TYPE_CODE, TYPE_DATA, TYPE_DATA_COUNT = 0, 10, 11, 12
+# The part of the section "name" that names the data segments.
+NAMES_OF_SEGMENTS = 9
 SEGMENT_INFO, SYMBOL_TABLE, COMDAT_INFO = 5, 8, 7
 KIND_DATA, KIND_SECTION = 1, 3
 WEAK, LOCAL, UNDEFINED, EXPLICIT_NAME = 1, 2, 0x10, 0x40
@@ -223,7 +225,22 @@ class Object:
             places.append(len(body))
             body += segment.data
         self.sections[self.find(TYPE_DATA)][2] = bytes(body)
-        self.sections[self.find(TYPE_DATA_COUNT)][2] = unsigned(len(self.segments))
+        # An object has it only when its code names a segment by its number.
+        for section in self.sections:
+            if section[0] == TYPE_DATA_COUNT:
+                section[2] = unsigned(len(self.segments))
+
+        # The names of the segments are of those there were. The functions' names stay as they are.
+        for section in self.sections:
+            if section[0] == TYPE_CUSTOM and section[1] == "name":
+                reader = Reader(section[2])
+                reader.name()
+                kept = bytearray(text("name"))
+                while reader.at < len(section[2]):
+                    kind, part = reader.byte(), reader.take(reader.unsigned())
+                    if kind != NAMES_OF_SEGMENTS:
+                        kept += bytes([kind]) + unsigned(len(part)) + part
+                section[2] = bytes(kept)
 
         info = unsigned(len(self.segments))
         for segment in self.segments:
@@ -705,6 +722,18 @@ def run(*command):
         fail(f"{command[0]} failed")
 
 
+def wrap_data(kernel, name):
+    """Has whoever names the data `name` find `__wrap_<name>`, and `__real_<name>` be what the kernel's own is."""
+    by_name = {symbol.name: symbol for symbol in kernel.symbols if symbol.kind == KIND_DATA}
+    own, ours, real = by_name[name], by_name[f"__wrap_{name}"], by_name.get(f"__real_{name}")
+    if (own.flags | ours.flags) & UNDEFINED:
+        fail(f"{name} or what stands before it is not defined")
+    if real is not None:
+        real.index, real.offset, real.size = own.index, own.offset, own.size
+        real.flags &= ~UNDEFINED
+    own.index, own.offset, own.size = ours.index, ours.offset, ours.size
+
+
 def main():
     options = argparse.ArgumentParser()
     options.add_argument("--out", type=pathlib.Path, required=True)
@@ -716,14 +745,21 @@ def main():
     run(linker, "-mwasm64", "-r", "--fatal-warnings", "--error-limit=0", "--whole-archive", out / "vmlinux.a",
         out / "init/version-timestamp.o", "-o", merged)
     kernel, addresses, split = lay_out(merged.read_bytes(), (out / "arch/hosted/kernel/vmlinux.lds").read_text())
-    laid.write_bytes(kernel.write())
     (out / "System.map").write_text("".join(f"{address:016x} D {name}\n" for address, name in addresses))
 
     # The functions of the kernel's own that ours stand before are named once, in the architecture's
     # Makefile. One whose option is off has no function of ours.
     makefile = pathlib.Path(__file__).resolve().parent.parent / "arch/hosted/Makefile"
     defined = {symbol.name for symbol in kernel.symbols if not symbol.flags & UNDEFINED}
-    wraps = [f"--wrap={name}" for name in re.findall(r"--wrap=(\w+)", makefile.read_text()) if f"__wrap_{name}" in defined]
+    names = [name for name in re.findall(r"--wrap=(\w+)", makefile.read_text()) if f"__wrap_{name}" in defined]
+    # The linker wraps functions alone. What is data is wrapped here.
+    data = {symbol.name for symbol in kernel.symbols if symbol.kind == KIND_DATA}
+    for name in names:
+        if name in data:
+            wrap_data(kernel, name)
+    wraps = [f"--wrap={name}" for name in names if name not in data]
+
+    laid.write_bytes(kernel.write())
 
     checked = ["_text", "_sdata", "__bss_start", "_end"]
     # The kernel asks for debug information of RCU's files whatever its configuration says.

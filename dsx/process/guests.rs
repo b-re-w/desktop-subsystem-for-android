@@ -698,9 +698,9 @@ pub trait Process: Send + Sync + 'static {
     }
 
     /// What to do once the thread at `place`, which was asked for a socket that the kernel wants no
-    /// more, says something or is gone. It does not hold the process.
-    fn forgets_socket(&self, _place: u32) -> Box<dyn FnOnce() + Send> {
-        Box::new(|| {})
+    /// more, says something or is gone: it is given what it said. It does not hold the process.
+    fn forgets_socket(&self, _place: u32) -> Box<dyn FnOnce(Option<Request>) + Send> {
+        Box::new(|_| {})
     }
 
     /// Has the process make a socket on its control channel, whatever its threads do, and gives
@@ -1372,13 +1372,20 @@ enum Doing {
 /// yet. It hears that it ends once it does.
 struct Leaving {
     channel: Arc<Channel>,
-    /// What to do before it hears it.
-    first: Box<dyn FnOnce() + Send>,
+    /// What to do with what it said, before it hears it.
+    first: Option<Forgets>,
 }
 
-/// Tells the thread on `channel` that it ends, which waits, or just said something that nobody took.
-fn end_told(channel: &Channel) {
-    let _ = channel.next_asked();
+/// [`Process::forgets_socket`].
+type Forgets = Box<dyn FnOnce(Option<Request>) + Send>;
+
+/// Tells the thread on `channel` that it ends, which waits, or just said something that nobody took:
+/// `first` has that.
+fn end_told(channel: &Channel, first: Option<Forgets>) {
+    let said = channel.next_asked();
+    if let Some(first) = first {
+        first(said);
+    }
     channel.reply(Reply::End);
 }
 
@@ -1509,7 +1516,7 @@ impl<P: Process> Aways<P> {
         if silent {
             held.leaving.push(Leaving {
                 channel: known.channel.clone(),
-                first: first.take().unwrap_or_else(|| Box::new(|| {})),
+                first: first.take(),
             });
         }
         drop(held);
@@ -1519,10 +1526,7 @@ impl<P: Process> Aways<P> {
         if silent {
             return false;
         }
-        if let Some(first) = first {
-            first();
-        }
-        end_told(&known.channel);
+        end_told(&known.channel, first);
         true
     }
 
@@ -1553,8 +1557,7 @@ impl<P: Process> Aways<P> {
             gone
         };
         for leaving in gone {
-            (leaving.first)();
-            end_told(&leaving.channel);
+            end_told(&leaving.channel, leaving.first);
         }
         let emptied = {
             let mut held = locked(&self.held);

@@ -37,6 +37,7 @@
 #include <linux/ipv6.h>
 #include <linux/jhash.h>
 #include <linux/mm.h>
+#include <linux/math64.h>
 #include <linux/netdevice.h>
 #include <linux/netfilter.h>
 #include <linux/nsproxy.h>
@@ -632,7 +633,10 @@ void hosted_forward_refuse(const struct hosted_ends *ends, int error, const void
 		code = ICMP_PROT_UNREACH;
 		break;
 	default:
-		/* Such a packet was lost, and nobody says so. */
+		/* Such a packet was lost, and only the log says so. */
+		if (error && error != ETIMEDOUT)
+			pr_info_ratelimited("forward: the host gave up a packet of protocol %u: error %d\n",
+					    ends->protocol, error);
 		return;
 	}
 	put_error(ends, NULL, ends->ipv6 ? ICMPV6_DEST_UNREACH : ICMP_DEST_UNREACH, code, 0, 64,
@@ -673,6 +677,28 @@ void hosted_flow_end(struct hosted_flow *flow)
 	queue_work(system_unbound_wq, &flow->end);
 }
 
+/* After how many ms of the flow that was, or -1. */
+static long after(const struct hosted_flow *flow, u64 at)
+{
+	return at ? (long)div_u64(at - flow->began, NSEC_PER_MSEC) : -1;
+}
+
+/* A connection of which nobody heard anything, and nobody was told why, is told of in the log. */
+static void note_lost(const struct hosted_flow *flow)
+{
+	unsigned long state = flow->link ? hosted_host->link_state(flow->link) : 0;
+
+	if (flow->answered || (flow->finished && flow->shut) || flow->error == ECONNREFUSED ||
+	    flow->error == EHOSTUNREACH || flow->error == ENETUNREACH)
+		return;
+	pr_info_ratelimited("forward: a connection came to nothing after %ld ms: error %d, the host's state %#lx, asked %ld, made %ld, first packet given %ld (%u times), accepted %ld, taken %ld, bytes out %ld\n",
+			    after(flow, ktime_get_ns()), flow->error, state,
+			    after(flow, flow->asked), after(flow, flow->made),
+			    after(flow, flow->handed), flow->first_packets,
+			    after(flow, flow->accepts), after(flow, flow->taken),
+			    after(flow, flow->out));
+}
+
 static void end_flow(struct work_struct *work)
 {
 	struct hosted_flow *flow = container_of(work, struct hosted_flow, end);
@@ -689,8 +715,10 @@ static void end_flow(struct work_struct *work)
 	kfree_skb(flow->last);
 	flow->last = NULL;
 	spin_unlock_bh(&flow->lock);
-	if (flow->key.protocol == IPPROTO_TCP)
+	if (flow->key.protocol == IPPROTO_TCP) {
+		note_lost(flow);
 		hosted_tcp_let_go(flow);
+	}
 	if (flow->link)
 		hosted_host->link_close(flow->link);
 	hosted_flow_put(flow);
@@ -811,6 +839,7 @@ static void start_flow(struct work_struct *work)
 	if (!thread)
 		goto end;
 	link = open_link(flow, thread);
+	flow->asked = ktime_get_ns();
 	/* The process has ended meanwhile, and nobody was asked. */
 	if (link == -EACCES)
 		link = 0;
@@ -881,6 +910,7 @@ static struct hosted_flow *new_flow(const struct hosted_ends *key, gfp_t how)
 	INIT_WORK(&flow->end, end_flow);
 	timer_setup(&flow->idle, quiet, 0);
 	flow->used = jiffies;
+	flow->began = ktime_get_ns();
 	return flow;
 }
 

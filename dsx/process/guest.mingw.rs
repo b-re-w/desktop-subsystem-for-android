@@ -16,7 +16,7 @@ use super::{end_with, live_ahead, word_op, Failure, FAILED};
 use crate::aside::Aside;
 use crate::priority::Ahead;
 use crate::registers;
-use crate::socket::HostSocket;
+use crate::socket::for_kernel;
 use crate::Start;
 use crate::{held, names, proxy, stack};
 use dsx_base::{heap, wiped_heap};
@@ -795,11 +795,11 @@ fn control_loop(starts: &Arc<Process>, control: &Channel) -> ! {
                 Ok(())
             }
             Some(Reply::Socket(kind)) => {
-                let made = HostSocket::new(kind);
-                control.request(Request::Socket(match &made {
-                    Ok(socket) => Ok(socket.handle()),
-                    Err(error) => Err(error.raw_os_error().unwrap_or_default()),
-                }));
+                // The kernel's process has the handle with that.
+                let made = for_kernel(kind);
+                control.request(Request::Socket(
+                    made.map_err(|error| error.raw_os_error().unwrap_or_default()),
+                ));
                 Ok(())
             }
             Some(Reply::Files(pipe)) => {
@@ -970,8 +970,6 @@ fn program(life: &mut Life<'_>, mut request: Request) -> Result<Over, Failure> {
         // Each thread that waits this long comes here once, also when others of the process work.
         stack::give_back();
     };
-    // The socket the kernel takes a handle of before it answers.
-    let mut _made = None;
     let mut inside = Inside::default();
     loop {
         // The kernel's process is gone: there is nothing this process can do alone.
@@ -983,7 +981,6 @@ fn program(life: &mut Life<'_>, mut request: Request) -> Result<Over, Failure> {
         let Some(reply) = reply else {
             return Ok(Over::Thread(Some(FAILED)));
         };
-        _made = None;
         if let Some(seat) = seat.take() {
             let step = Instant::now();
             *running = Some(seat.thread(registers::START, registers::START)?);
@@ -1139,14 +1136,9 @@ fn program(life: &mut Life<'_>, mut request: Request) -> Result<Over, Failure> {
                 continue;
             }
             Reply::Socket(kind) => {
-                request = Request::Socket(match HostSocket::new(kind) {
-                    Ok(socket) => {
-                        let handle = socket.handle();
-                        _made = Some(socket);
-                        Ok(handle)
-                    }
-                    Err(error) => Err(error.raw_os_error().unwrap_or_default()),
-                });
+                let made = for_kernel(kind);
+                request =
+                    Request::Socket(made.map_err(|error| error.raw_os_error().unwrap_or_default()));
                 continue;
             }
             // Threads start through the control channel, never through a thread's own.

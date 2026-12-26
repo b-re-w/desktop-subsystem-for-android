@@ -72,9 +72,37 @@ static struct socket *listeners[2];
 static bool ready;
 static DEFINE_MUTEX(ready_lock);
 
+/* When an end accepted, for the log (note_lost()). */
+static void note_accepts(const struct sk_buff *skb)
+{
+	const struct tcphdr *tcp = tcp_hdr(skb);
+	struct hosted_ends key = {
+		.here_port = tcp->dest,
+		.there_port = tcp->source,
+		.protocol = IPPROTO_TCP,
+		.ipv6 = skb->protocol == htons(ETH_P_IPV6),
+	};
+	struct hosted_flow *flow;
+
+	if (!tcp->syn || !tcp->ack)
+		return;
+	if (key.ipv6) {
+		key.here = ipv6_hdr(skb)->daddr;
+		key.there = ipv6_hdr(skb)->saddr;
+	} else {
+		key.here.s6_addr32[0] = ip_hdr(skb)->daddr;
+		key.there.s6_addr32[0] = ip_hdr(skb)->saddr;
+	}
+	guard(rcu)();
+	flow = hosted_flow_find(&key);
+	if (flow)
+		WRITE_ONCE(flow->accepts, ktime_get_ns());
+}
+
 /* A packet from one of the ends: the other computer sent it, as far as the guest can tell. */
 static netdev_tx_t send_back(struct sk_buff *skb, struct net_device *device)
 {
+	note_accepts(skb);
 	hosted_forward_enters(skb, skb->protocol == htons(ETH_P_IPV6), skb->mark == ITSELF);
 	return NETDEV_TX_OK;
 }
@@ -171,6 +199,8 @@ static int give_host(read_descriptor_t *desc, struct sk_buff *skb, unsigned int 
 	length = min_t(size_t, length, room);
 	error = skb_copy_bits(skb, offset, to, length);
 	hosted_host->link_sent(flow->link, error ? 0 : length);
+	if (!flow->out)
+		flow->out = ktime_get_ns();
 	return error ?: length;
 }
 
@@ -236,8 +266,10 @@ static bool give_guest(struct hosted_flow *flow, struct sock *sk)
 		iov_iter_kvec(&message.msg_iter, ITER_SOURCE, &piece, 1, came);
 		sent = tcp_sendmsg_locked(sk, &message, came);
 		hosted_host->link_taken(flow->link, max(sent, 0));
-		if (sent > 0)
+		if (sent > 0) {
+			flow->answered = true;
 			continue;
+		}
 		/*
 		 * end_write_space() has it go on when the container took something, or the connection
 		 * is over, which is seen next. With nothing on its way the kernel had no memory, and
@@ -303,6 +335,7 @@ static bool give_end(struct hosted_flow *flow, struct socket *sock)
 	if (!test_bit(0, &flow->over) && !flow->sock) {
 		WRITE_ONCE(sk->sk_user_data, flow);
 		flow->sock = sock;
+		flow->taken = ktime_get_ns();
 		taken = true;
 	}
 	spin_unlock_bh(&flow->lock);
@@ -532,10 +565,13 @@ static void arrives(struct sk_buff *skb, struct sock *sk, bool ipv6)
 }
 
 /* A first packet comes to who takes connections. */
-static void arrives_first(struct sk_buff *skb, bool ipv6)
+static void arrives_first(struct hosted_flow *flow, struct sk_buff *skb)
 {
+	bool ipv6 = flow->key.ipv6;
 	struct sock *sk = listeners[ipv6]->sk;
 
+	flow->first_packets++;
+	flow->handed = ktime_get_ns();
 	sock_hold(sk);
 	arrives(skb, sk, ipv6);
 }
@@ -591,7 +627,7 @@ void hosted_tcp_leaves(struct sk_buff *skb, const struct hosted_ends *ends)
 			return;
 		/* It comes again until it is answered, also where the first one was lost. */
 		if (flow && READ_ONCE(flow->open) && !READ_ONCE(flow->sock)) {
-			arrives_first(skb, ends->ipv6);
+			arrives_first(flow, skb);
 			return;
 		}
 	} else {
@@ -619,6 +655,7 @@ void hosted_tcp_refused(struct hosted_flow *flow, int error)
 {
 	struct sk_buff *skb = take_first(flow);
 
+	flow->error = error;
 	if (!skb)
 		return;
 	if (error == ECONNREFUSED || error == ECONNRESET)
@@ -635,13 +672,14 @@ static void begin(struct hosted_flow *flow, unsigned long state)
 
 	if (state & HOSTED_LINK_MADE) {
 		set_link(flow->link);
+		flow->made = ktime_get_ns();
 		WRITE_ONCE(flow->open, true);
 		flow->used = jiffies;
 		mod_timer(&flow->idle, jiffies + THERE_WITHIN);
 		skb = take_first(flow);
 		guard(rcu)();
 		if (skb)
-			arrives_first(skb, flow->key.ipv6);
+			arrives_first(flow, skb);
 		return;
 	}
 	if (state & (HOSTED_LINK_ENDED | HOSTED_LINK_BROKEN)) {

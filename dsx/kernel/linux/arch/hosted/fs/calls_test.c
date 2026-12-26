@@ -111,8 +111,12 @@ static struct part {
 	/* What was cleared of the disks: in which of the host's open files, and where. */
 	atomic_t clears;
 	struct {
-		unsigned long open, at, length;
+		unsigned long open, at, length, had;
 	} cleared[CLEARS];
+	/* Clearings where the file had nothing, and those that gave no room back as they had no whole piece. */
+	atomic_t empty, vain;
+	/* How often a disk was asked about a part of it where nothing is. */
+	atomic_t nothing;
 } parts[PARTS];
 
 /* The part that is counted, or a negative number. */
@@ -249,17 +253,43 @@ static long count_resize(unsigned long open, unsigned long size)
 	return COUNTED(RESIZE, open, 0, file_resize(open, size));
 }
 
+/* How many of the `length` bytes from byte `at` of the host's file are in no hole. */
+static unsigned long bytes_there(unsigned long open, unsigned long at, unsigned long length)
+{
+	unsigned long end = at + length, there = 0;
+
+	while (at < end) {
+		unsigned long past = end;
+		long hole = real->file_hole(open, at, end - at, &past);
+
+		if (hole < 0)
+			return there + end - at;
+		there += hole - at;
+		if (past <= at)
+			break;
+		at = past;
+	}
+	return there;
+}
+
 static long count_clear(unsigned long open, unsigned long at, unsigned long length)
 {
 	int part = READ_ONCE(counting);
 
 	if (part >= 0 && open < READ_ONCE(first_file)) {
 		unsigned int one = atomic_inc_return(&parts[part].clears) - 1;
+		unsigned long had = bytes_there(open, at, length), piece = real->cleared_as_one;
+
+		if (!had)
+			atomic_inc(&parts[part].empty);
+		if (piece > PAGE_SIZE && round_up(at, piece) + piece > at + length)
+			atomic_inc(&parts[part].vain);
 
 		if (one < CLEARS) {
 			parts[part].cleared[one].open = open;
 			parts[part].cleared[one].at = at;
 			parts[part].cleared[one].length = length;
+			parts[part].cleared[one].had = had;
 		}
 	}
 	return COUNTED(CLEAR, open, length, file_clear(open, at, length));
@@ -272,7 +302,12 @@ static long count_skip(unsigned long open, unsigned long from, unsigned long at,
 
 static long count_hole(unsigned long open, unsigned long at, unsigned long length, unsigned long *past)
 {
-	return COUNTED(HOLE, open, 0, file_hole(open, at, length, past));
+	int part = READ_ONCE(counting);
+	long hole = COUNTED(HOLE, open, 0, file_hole(open, at, length, past));
+
+	if (part >= 0 && open < READ_ONCE(first_file) && hole >= 0 && hole == at && *past >= at + length)
+		atomic_inc(&parts[part].nothing);
+	return hole;
 }
 
 static long count_sync(unsigned long open)
@@ -568,12 +603,14 @@ static int calls_show(struct seq_file *to, void *data)
 			for (kind = 0; kind < KINDS; kind++)
 				show_one(to, kinds[kind], &part->calls[files][kind]);
 		}
-		/* Each as <open file>:<where, KiB>+<how much, KiB>. */
+		seq_printf(to, ", nothing: %d", atomic_read(&part->nothing));
+		/* Each as <open file>:<where, KiB>+<how much, KiB>=<how much of that was there, KiB>. */
 		if (atomic_read(&part->clears))
-			seq_puts(to, ", cleared:");
+			seq_printf(to, ", cleared: empty %d vain %d", atomic_read(&part->empty),
+				   atomic_read(&part->vain));
 		for (kind = 0; kind < min(atomic_read(&part->clears), CLEARS); kind++)
-			seq_printf(to, " %lu:%lu+%lu", part->cleared[kind].open, part->cleared[kind].at >> 10,
-				   part->cleared[kind].length >> 10);
+			seq_printf(to, " %lu:%lu+%lu=%lu", part->cleared[kind].open, part->cleared[kind].at >> 10,
+				   part->cleared[kind].length >> 10, part->cleared[kind].had >> 10);
 		seq_puts(to, ", memory:");
 		for (kind = 0; kind < MEMORY; kind++)
 			show_one(to, memory[kind], &part->memory[kind]);
