@@ -120,6 +120,9 @@ impl Peer {
     }
 
     fn fetched(&self, handle: usize, how: u32) -> Result<usize> {
+        if !is_in_table(handle) {
+            return Err(ErrorKind::InvalidInput.into());
+        }
         let mut made: HANDLE = std::ptr::null_mut();
         // SAFETY: as in `duplicate`, the other way round.
         let done = unsafe {
@@ -140,6 +143,9 @@ impl Peer {
     }
 
     pub(crate) fn take(&self, handle: usize) {
+        if !is_in_table(handle) {
+            return;
+        }
         // SAFETY: the call takes handles by value, and with no process to give a duplicate to
         // it makes none. The caller answers for the peer not using the handle.
         unsafe {
@@ -154,6 +160,12 @@ impl Peer {
             )
         };
     }
+}
+
+/// Whether `handle` can be one of a process's table. 0 is none, and what is negative, in the 32 bits that
+/// mean anything of a handle or in all of them, stands for something else, as -1 does for a process.
+fn is_in_table(handle: usize) -> bool {
+    i32::try_from(handle).is_ok_and(|handle| handle > 0)
 }
 
 impl Drop for Peer {

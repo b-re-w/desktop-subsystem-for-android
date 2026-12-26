@@ -463,6 +463,19 @@ fn servers_inside(host_port: u16) {
         assert_eq!(localhost, AtLocalhost::Taken(port));
         links.close(place);
     }
+    // The process outside lets go of its own handle of each listener when this one may wait for
+    // somebody to come already. Nobody comes, and the guest's kernel is told of nobody.
+    for _ in 0..20 {
+        let free = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let to = free.local_addr().unwrap();
+        drop(free);
+        let (place, localhost) = place(to);
+        assert_eq!(localhost, AtLocalhost::At(to.port()));
+        std::thread::sleep(Duration::from_millis(100));
+        let came = links.accept(place, None).map(|(_, whose)| whose);
+        assert_eq!(came, Err(AGAIN), "{to}, where nobody came");
+        links.close(place);
+    }
     let [v4, both, v4_alone, v6_alone, _] = ports;
     let places = [
         at(Ipv4Addr::UNSPECIFIED, v4),
