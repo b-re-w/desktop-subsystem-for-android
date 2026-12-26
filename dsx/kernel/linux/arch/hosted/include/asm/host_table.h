@@ -1298,6 +1298,11 @@ struct hosted_host {
 	 * there.
 	 */
 	unsigned long (*reach_drops)(unsigned long index);
+	/*
+	 * What file_clear returns for a file that it clears, which the host says before it cleared any: how much of
+	 * a file keeps its room until one call clears the whole of it, or 0.
+	 */
+	unsigned long cleared_as_one;
 };
 
 #endif

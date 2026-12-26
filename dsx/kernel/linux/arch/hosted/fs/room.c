@@ -88,8 +88,6 @@ struct room {
 	struct xarray kept;
 	/* The pieces where a journal is, which keep their room. */
 	struct xarray journal;
-	/* What the host keeps the room of until one call clears the whole of it, or 0. */
-	unsigned long clears;
 	/* Held by who changes what follows, before `lock`. */
 	struct mutex spare_lock;
 	/* The host's open file beside the disk's, 0 for none, and whether it has its room. */
@@ -333,11 +331,6 @@ int room_have(struct room *room, u64 at, u64 length, u64 end, bool again)
 
 /* -------- what was cleared bit by bit -------- */
 
-void room_cleared(struct room *room, unsigned long as_one)
-{
-	WRITE_ONCE(room->clears, as_one);
-}
-
 /*
  * Whether a change of the `length` bytes from byte `at` of `bdev` is under way: whoever changes a
  * block has it in the kernel's cache of the disk until it is in its place there. A buffer of a
@@ -432,9 +425,9 @@ static void room_piece(struct room *room, struct block_device *bdev, u64 at)
 	__free_pages(pages, order);
 }
 
-bool room_has_piece(struct room *room, u64 at, u64 length)
+bool room_has_piece(u64 at, u64 length)
 {
-	return READ_ONCE(room->clears) <= PAGE_SIZE ||
+	return hosted_host->cleared_as_one <= PAGE_SIZE ||
 	       round_up(at, (u64)PIECE) + PIECE <= at + length;
 }
 
@@ -444,7 +437,7 @@ void room_rest(struct room *room, struct block_device *bdev, u64 at, u64 length)
 	u64 last = round_down(end - 1, (u64)PIECE);
 
 	/* The host gave all of it back already. */
-	if (READ_ONCE(room->clears) <= PAGE_SIZE)
+	if (hosted_host->cleared_as_one <= PAGE_SIZE)
 		return;
 	/* With another disk on this one (dm-bow), what is about to be written is in that one's cache. */
 	if (bdev->bd_holder && bdev->bd_holder_ops != &fs_holder_ops)

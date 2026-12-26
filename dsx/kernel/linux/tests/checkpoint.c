@@ -2001,16 +2001,25 @@ static int asked_of_disk(long calls, const char *kind)
 /*
  * nfr4_what_ext4s_disk_never_had_is_not_cleared_there: the bytes of a file of /data are in a file of the host's.
  * ext4 lets go of the blocks it kept for them on its own disk, where nothing was ever written, so the host is
- * asked whether there is anything and clears nothing.
+ * asked whether there is anything, and nothing is cleared for these blocks.
+ *
+ * A host that gives room back only in whole pieces of 64 KiB says that it has something wherever another block
+ * of the piece was written. These blocks get zeros there by a write, and the piece is cleared only as a whole,
+ * once all of it is zeros, which gives its room back. The file is shorter than a piece, so a clearing for its
+ * own blocks is of less than one, and there is no such call.
  */
 #define NEVER_THERE "/data/cp-never"
 #define NEVER_SIZE (8 * PAGE)
+#define CLEARED_WHOLE 64UL
 #define DISCARDS_TIME 15000000UL
-static void run_never_there(void)
+static void run_never_there(const char *disk)
 {
 	static const word short_time[2] = { 0, 50000000 };
+	static const char *const clears[] = { "7: ", "disk:", " clear ", 0 };
+	static const char *const clear_kib[] = { "7: ", "disk:", " clear ", " of ", 0 };
 	long calls = open_calls(), file = MUST(open_file(NEVER_THERE, READ_WRITE | MADE | EMPTIED));
 	word began;
+	int cleared;
 
 	write_all(file, 0, NEVER_SIZE);
 	done_with(file);
@@ -2018,13 +2027,21 @@ static void run_never_there(void)
 	tell_calls(calls, "7");
 	MUST(remove(NEVER_THERE));
 	call(SYNC, 0, 0, 0, 0, 0, 0);
-	/* ext4 lets go of them some time after its journal has the removal, and tells nobody. */
+	/*
+	 * ext4 lets go of them some time after its journal has the removal, and tells nobody. What it began is
+	 * over, with all that the host was asked for it, once the file system is gone.
+	 */
 	began = microseconds();
 	while (!asked_of_disk(calls, " hole ") && microseconds() - began < DISCARDS_TIME)
 		call(NANOSLEEP, (long)short_time, 0, 0, 0, 0, 0);
+	unmount_both();
 	tell_calls(calls, "-");
+	mount_both(disk);
+	cleared = asked_of_disk(calls, " clear ");
+	if (cleared)
+		say_counted(calls, "7: ");
 	CHECK(asked_of_disk(calls, " hole "));
-	CHECK(!asked_of_disk(calls, " clear "));
+	CHECK(!cleared || counted(calls, clear_kib) == counted(calls, clears) * CLEARED_WHOLE);
 	close_file(calls);
 	say("init: what ext4's disk never had of a file of /data was not cleared there\n");
 }
@@ -3889,7 +3906,7 @@ void begin(word *start)
 	if (has)
 		MUST(map(DM_DEV_REMOVE, 0));
 	mount_both("/cp-disk");
-	run_never_there();
+	run_never_there("/cp-disk");
 	run_together();
 	run_waiting();
 	if (!has)

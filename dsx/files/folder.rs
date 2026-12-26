@@ -46,6 +46,9 @@ pub use crate::passing::Passing;
 pub use held::held;
 pub use offered::{Connect, Offered};
 
+/// What [`Folders::clear`] returns, for who asks before anything is cleared.
+pub const CLEARED_AS_ONE: u64 = host::CLEARED_AS_ONE;
+
 /// Why a call failed: one of Linux's error numbers, which is what the guest is told.
 pub type Errno = u32;
 
