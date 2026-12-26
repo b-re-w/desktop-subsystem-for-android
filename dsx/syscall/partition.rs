@@ -336,6 +336,8 @@ struct Region {
     write: bool,
     /// Whether the partition has it already.
     there: bool,
+    /// Whether it is addresses, of which some have no memory ([`Compartment::attach_addresses`]).
+    sparse: bool,
 }
 
 // SAFETY: an address that only the hypervisor is given.
@@ -572,11 +574,36 @@ impl<H: Hypervisor> Compartment<H> {
         len: usize,
         write: bool,
     ) -> Result<(), Error> {
+        self.attach_region(at, memory, len, write, false)
+    }
+
+    /// As [`Compartment::attach`], where memory comes to some of the `len` bytes at `memory` and goes
+    /// again while they are attached. The code finds what is there when it touches it, and leaves for
+    /// what is not.
+    #[cfg_attr(target_arch = "aarch64", allow(dead_code))]
+    pub unsafe fn attach_addresses(
+        &self,
+        at: u64,
+        memory: *mut u8,
+        len: usize,
+    ) -> Result<(), Error> {
+        self.attach_region(at, memory, len, true, true)
+    }
+
+    fn attach_region(
+        &self,
+        at: u64,
+        memory: *mut u8,
+        len: usize,
+        write: bool,
+        sparse: bool,
+    ) -> Result<(), Error> {
         let mut region = Region {
             memory,
             len: len as u64,
             write,
             there: false,
+            sparse,
         };
         let partition = self.partition();
         let mut regions = self.regions();
@@ -588,7 +615,8 @@ impl<H: Hypervisor> Compartment<H> {
     }
 
     /// Attaches the region `at` is in, if the partition does not have it yet. `None` when there
-    /// is no such region, and `false` when the partition has it.
+    /// is no such region or the partition has its addresses and there is no memory at `at`, and `false`
+    /// when the partition has it.
     fn attach_late(&self, partition: &Partition<H>, at: u64) -> Result<Option<bool>, Error> {
         let mut regions = self.regions();
         let Some((&start, region)) = regions.range_mut(..=at).next_back() else {
@@ -598,7 +626,7 @@ impl<H: Hypervisor> Compartment<H> {
             return Ok(None);
         }
         if region.there {
-            return Ok(Some(false));
+            return Ok((!region.sparse).then_some(false));
         }
         partition.map(start, region)?;
         Ok(Some(true))

@@ -22,6 +22,7 @@ use crate::partition::{Hypervisor, Ways};
 use crate::x86_64::{self, Left, Reg, Value, X64};
 pub use dsx_memory::{Access, Memory};
 use std::collections::{btree_map::Entry, BTreeMap};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
 #[cfg(windows)]
@@ -142,9 +143,21 @@ pub struct Compartment {
     // The slots of its threads, a page for as many as one holds, made when the first of them
     // needs it.
     slots: Mutex<BTreeMap<usize, Pages>>,
-    // The pieces of the kernel's memory that are attached, by where each begins in it: where this
-    // process has it, and how long it is.
-    pieces: Mutex<BTreeMap<u64, (u64, u64)>>,
+    // What of the kernel's memory is attached, by where each part begins in it.
+    pieces: Mutex<BTreeMap<u64, Attached>>,
+    // The host refused addresses that have no memory yet: each piece is attached by itself.
+    piecewise: AtomicBool,
+}
+
+/// A part of the kernel's memory that is attached.
+#[derive(Clone, Copy)]
+struct Attached {
+    /// Where this process has it, and how long it is.
+    at: u64,
+    len: u64,
+    /// Whether it is addresses that pieces come to and go from
+    /// ([`Compartment::attach_kernel_around`]).
+    addresses: bool,
 }
 
 /// What attaching the kernel's memory fails with when the compartment has no place for it.
@@ -241,6 +254,7 @@ impl Compartment {
             inside,
             slots: Mutex::default(),
             pieces: Mutex::default(),
+            piecewise: AtomicBool::new(false),
         })
     }
 
@@ -263,8 +277,57 @@ impl Compartment {
         let mut pieces = self.pieces();
         // SAFETY: the caller's contract is this method's own.
         unsafe { self.host.attach(at, memory, len, write)? };
-        pieces.insert(from, (memory as u64, len as u64));
+        let attached = Attached {
+            at: memory as u64,
+            len: len as u64,
+            addresses: false,
+        };
+        pieces.insert(from, attached);
         Ok(())
+    }
+
+    /// Attaches the piece from byte `from` of the kernel's memory, which this process has at `base`, and
+    /// with it the addresses of the others near it that are data too. Of those the kernel's code reaches
+    /// the ones that this process has memory at, from when it is there until it goes, with no other call:
+    /// for the rest a thread leaves with [`Exit::KernelMemory`].
+    ///
+    /// The host's documentation says that the addresses are what is behind the compartment's memory, and
+    /// not in so many words what becomes of memory that goes from them. Whoever relies on it finds out on
+    /// the computer it runs on.
+    ///
+    /// # Safety
+    /// The addresses of the kernel's memory from `base` on are reserved for it until the compartment is
+    /// dropped: also while nothing is there, they are nobody else's. Code in the compartment reads and
+    /// writes what is there at any time meanwhile.
+    pub unsafe fn attach_kernel_around(&self, from: u64, base: *mut u8) -> Result<(), Error> {
+        let inside = self.inside.as_ref().ok_or(NO_PLACE)?;
+        let all = inside.around(from).ok_or(NO_PLACE)?;
+        let len = all.end - all.start;
+        let alone = len == inside::PIECE || self.piecewise.load(Ordering::Relaxed);
+        if !alone {
+            let at = inside.place(all.start, len).ok_or(NO_PLACE)?;
+            let memory = base.wrapping_add(all.start as usize);
+            let mut pieces = self.pieces();
+            // SAFETY: the caller's contract is this method's own.
+            if unsafe { self.host.attach_addresses(at, memory, len as usize) }.is_ok() {
+                let attached = Attached {
+                    at: memory as u64,
+                    len,
+                    addresses: true,
+                };
+                pieces.insert(all.start, attached);
+                return Ok(());
+            }
+            self.piecewise.store(true, Ordering::Relaxed);
+        }
+        // SAFETY: as above.
+        unsafe {
+            self.attach_kernel(
+                from,
+                base.wrapping_add(from as usize),
+                inside::PIECE as usize,
+            )
+        }
     }
 
     /// Whether the compartment has a place for the kernel's memory
@@ -273,12 +336,13 @@ impl Compartment {
         self.inside.is_some()
     }
 
-    /// Whether the piece of the kernel's memory from byte `from` on is attached.
+    /// Whether the piece of the kernel's memory from byte `from` on is attached, or its addresses are.
     pub fn has_kernel(&self, from: u64) -> bool {
-        self.pieces().contains_key(&from)
+        (self.pieces().range(..=from).next_back())
+            .is_some_and(|(start, attached)| from - start < attached.len)
     }
 
-    fn pieces(&self) -> MutexGuard<'_, BTreeMap<u64, (u64, u64)>> {
+    fn pieces(&self) -> MutexGuard<'_, BTreeMap<u64, Attached>> {
         self.pieces.lock().unwrap_or_else(|held| held.into_inner())
     }
 
@@ -292,12 +356,16 @@ impl Compartment {
         Ok(())
     }
 
-    /// Takes away every piece of the kernel's that is in `memory`, which is to go.
+    /// Takes away every piece of the kernel's that is in `memory`, which is to go. Addresses that were
+    /// attached with others stay, and the kernel's code has the piece until its memory goes from them.
     fn let_go_of_kernel(&self, memory: Memory) -> Result<(), Error> {
         let (first, end) = (memory.base as u64, memory.base as u64 + memory.len);
         let gone: Vec<(u64, u64)> = (self.pieces().iter())
-            .filter(|(_, &(at, len))| at < end && first < at + len)
-            .map(|(&from, &(_, len))| (from, len))
+            .filter(|(_, it)| match it.addresses {
+                true => first <= it.at && it.at + it.len <= end,
+                false => it.at < end && first < it.at + it.len,
+            })
+            .map(|(&from, it)| (from, it.len))
             .collect();
         for (from, len) in gone {
             self.detach_kernel(from, len as usize)?;
@@ -392,8 +460,8 @@ impl Compartment {
     }
 
     /// Lets go of host memory that nothing is attached from any more. It need not stay valid
-    /// after this. The kernel's code in the compartment has it no more either: this is the one
-    /// place where a piece goes that both may have.
+    /// after this. The kernel's code in the compartment has it no more either, unless it came by
+    /// [`Compartment::attach_kernel_around`]: this is the one place where a piece goes that both may have.
     pub fn release(&self, memory: Memory) -> Result<(), Error> {
         self.let_go_of_kernel(memory)?;
         self.host.release(memory)
