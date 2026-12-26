@@ -362,6 +362,9 @@ core::arch::global_asm!(
     "and eax, {user_flags}",
     "or eax, {flags_fixed}",
     "mov gs:[{flags}], rax",
+    // A page fault of the kernel's code has the processor write ring 0's there.
+    "mov qword ptr gs:[{from}], {cs}",
+    "mov qword ptr gs:[{on}], {ss}",
     "mov rax, gs:[{state}]",
     "mov dword ptr [rax], {user}",
     "pop r15",
@@ -549,6 +552,7 @@ core::arch::global_asm!(
     code = const std::mem::offset_of!(Slot, code),
     here = const std::mem::offset_of!(Slot, here),
     from = const std::mem::offset_of!(Slot, cs),
+    on = const std::mem::offset_of!(Slot, ss),
     hears = const std::mem::offset_of!(Slot, hears),
     touch = const ASKED_TOUCH,
     wrote = const FAULT_WROTE,
