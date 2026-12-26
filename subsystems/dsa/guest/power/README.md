@@ -12,15 +12,15 @@ time the service manager reports the daemon registered, and never looks for it o
 Android's power manager sets power modes (an app launching, a game, low power, the display
 off) and asks for short boosts when the user touches the screen. `dsa-power` sends each mode
 change and each boost to the host as a `PowerHint`. The host keeps them and runs the guest's
-virtual processors to match: at full speed while a performance mode or a boost is on,
+processes to match: at full speed while a performance mode or a boost is on,
 frugally while the display is off, the guest is in Doze or low power is on and no task
 window is shown, and otherwise as any program. The host also boosts on its own for 1.5
 seconds each time it passes a press, a release, a scroll or a key to the guest, since it
-hears of the input before Android does. On Windows that is the power throttling and priority of the VM's `vmmem`
-process, whose threads are the guest's processors.
+hears of the input before Android does. On Windows that is the priority class and the efficiency
+mode of the kernel's process and of each guest process.
 
 Only the modes and boosts the host acts on are reported as supported, so the framework sends
-no others. Hint sessions are not offered: the host steers the guest's processors as a whole,
+no others. Hint sessions are not offered: the host steers the guest as a whole,
 not single guest threads. The modes that are on are sent again whenever the channel comes
 back, and `dsa-channeld` tells a host that connects again.
 

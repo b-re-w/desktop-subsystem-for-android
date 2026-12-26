@@ -68,7 +68,8 @@ uv run subsystems/dsa/graphics/verify/verify.py measure --seconds 30
   whether each window shows what it should (`--yes` skips the question).
 - `measure` scrolls Settings, then runs hello-gl2 and hello-vulkan as continuously rendering
   loads, and prints frame time (median, p90, p99, max, janky frames), guest CPU, guest memory
-  in use, and the CPU and resident memory of `vmmem`, `dsa-wm` and the app windows. Reading
-  `vmmem` needs an administrator prompt. The report is saved as JSON beside the downloads.
+  in use, and the CPU and resident memory of `dsa-kernel`, `dsa-process`, `dsa-wm` and the app
+  windows. Reading the first two needs an administrator prompt. The report is saved as JSON
+  beside the downloads.
 
 Record the printed numbers with the build and the machine (CPU, GPU, driver, display).

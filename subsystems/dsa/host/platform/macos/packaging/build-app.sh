@@ -34,7 +34,9 @@
 # so the service takes image updates as it does on every host: each user's agent boots the
 # installed image where it is and downloads newer ones into the user's own DSA folder, which
 # it may write without a password. The image goes in a component package of its own, made
-# once per major and shared by every package of that major.
+# once per major and shared by every package of that major. Without DSA_IMAGES but with those
+# three, each package installs the configuration alone, which names no image yet: the service
+# downloads the first one from the list, as the Windows installer's does.
 #
 # The address data (the administrative boundaries the device lender turns Android's positions
 # into addresses with) goes into Contents/Resources/geodata: from DSA_GEODATA_DIR, a folder
@@ -363,20 +365,23 @@ if [[ -n "$images_root" ]]; then
         echo "DSA_IMAGES needs DSA_ANDROID_MAJOR, the Android major the default package installs" >&2
         exit 1
     fi
+fi
+# The configuration, with or without an image in the packages.
+if [[ -n "$images_root" || -n "${DSA_IMAGE_LIST_URL:-}" ]]; then
     # The installed agent updates its image from the list, as on every host.
     if [[ ! "${DSA_IMAGE_LIST_URL:-}" =~ ^https://[^[:space:]\"]+$ ]]; then
-        echo "DSA_IMAGES needs DSA_IMAGE_LIST_URL, the https address of the signed image list for ARM64 hosts" >&2
+        echo "the packages need DSA_IMAGE_LIST_URL, the https address of the signed image list for ARM64 hosts" >&2
         exit 1
     fi
     if [[ ! "${DSA_TRUSTED_KEY:-}" =~ ^[0-9a-fA-F]{64}$ ]]; then
-        echo "DSA_IMAGES needs DSA_TRUSTED_KEY, the list's public key in hexadecimal" >&2
+        echo "the packages need DSA_TRUSTED_KEY, the list's public key in hexadecimal" >&2
         exit 1
     fi
     case "${DSA_CHANNEL:-}" in
         stable | prerelease) ;;
-        *) echo "DSA_IMAGES needs DSA_CHANNEL, stable or prerelease, not \"${DSA_CHANNEL:-}\"" >&2; exit 1 ;;
+        *) echo "the packages need DSA_CHANNEL, stable or prerelease, not \"${DSA_CHANNEL:-}\"" >&2; exit 1 ;;
     esac
-    command -v jq >/dev/null || { echo "jq reads the images' image.json and is not installed" >&2; exit 1; }
+    command -v jq >/dev/null || { echo "jq reads and checks the packages' JSON files and is not installed" >&2; exit 1; }
     rm -rf "$out/components"
 fi
 # image_for <major>: the image folder under DSA_IMAGES whose image.json names that major.
@@ -394,8 +399,8 @@ image_for() {
     return 1
 }
 # image_component <major>: the component package that puts Android <major>'s image and the
-# service's configuration in the computer's DSA folder. Made once per major; its path is
-# printed.
+# service's configuration in the computer's DSA folder, or the configuration alone without
+# DSA_IMAGES. Made once per major; its path is printed.
 image_component() {
     local major="$1"
     local component="$out/components/DSA-image-a$major.pkg"
@@ -403,24 +408,28 @@ image_component() {
         printf '%s\n' "$component"
         return
     fi
-    local dir image_version build root
-    dir="$(image_for "$major")" || return 1
-    image_version="$(jq -r .version "$dir/image.json")"
-    build="$(jq -r .build "$dir/image.json")"
+    # No image: the first one is only a name, which the service replaces with one it downloads.
+    local dir file root image_version=none image_major=0 build=0
     root="$out/image-root-a$major"
     rm -rf "$root"
-    mkdir -p "$root/images/$image_version" "$out/components"
-    # Hard links where the image is on the same disk, as it is gigabytes.
-    local file
-    for file in "$dir"/*; do
-        ln -f "$file" "$root/images/$image_version/" 2>/dev/null \
-            || cp "$file" "$root/images/$image_version/"
-        chmod 0644 "$root/images/$image_version/$(basename "$file")"
-    done
+    mkdir -p "$root" "$out/components"
+    if [[ -n "$images_root" ]]; then
+        dir="$(image_for "$major")" || return 1
+        image_version="$(jq -r .version "$dir/image.json")"
+        image_major="$major"
+        build="$(jq -r .build "$dir/image.json")"
+        mkdir -p "$root/images/$image_version"
+        # Hard links where the image is on the same disk, as it is gigabytes.
+        for file in "$dir"/*; do
+            ln -f "$file" "$root/images/$image_version/" 2>/dev/null \
+                || cp "$file" "$root/images/$image_version/"
+            chmod 0644 "$root/images/$image_version/$(basename "$file")"
+        done
+    fi
     # The configuration the macOS host's tests read too (installer/dsa-hostd.json.in). The
     # image stays in this folder, which only an administrator may change; each user's agent
     # boots it from here and keeps the images it downloads in the user's own DSA folder.
-    sed -e "s|@IMAGE_VERSION@|$image_version|g" -e "s|@ANDROID_MAJOR@|$major|g" \
+    sed -e "s|@IMAGE_VERSION@|$image_version|g" -e "s|@ANDROID_MAJOR@|$image_major|g" \
         -e "s|@BUILD@|$build|g" -e "s|@IMAGE_LIST_URL@|$DSA_IMAGE_LIST_URL|g" \
         -e "s|@TRUSTED_KEY@|$DSA_TRUSTED_KEY|g" -e "s|@CHANNEL@|$DSA_CHANNEL|g" \
         "$here/installer/dsa-hostd.json.in" > "$root/dsa-hostd.json"
@@ -521,8 +530,8 @@ make_image() {
 }
 
 default_image_pkg=""
-if [[ -n "$images_root" ]]; then
-    default_image_pkg="$(image_component "$DSA_ANDROID_MAJOR")"
+if [[ -n "${DSA_IMAGE_LIST_URL:-}" ]]; then
+    default_image_pkg="$(image_component "${DSA_ANDROID_MAJOR:-0}")"
 fi
 package="$out/DSA-$version.pkg"
 make_package "$app" "$package" "$default_image_pkg"
@@ -547,7 +556,7 @@ for major in ${DSA_PRESET_MAJORS:-}; do
     sign "$preset_app"
     codesign --verify --strict --verbose=2 "$preset_app"
     preset_image_pkg=""
-    if [[ -n "$images_root" ]]; then
+    if [[ -n "${DSA_IMAGE_LIST_URL:-}" ]]; then
         preset_image_pkg="$(image_component "$major")"
     fi
     preset_package="$out/DSA-$version-a$major.pkg"

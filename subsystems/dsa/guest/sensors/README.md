@@ -43,7 +43,7 @@ two, and it sleeps with a deadline only while such an event waits.
 
 ## How a reading travels
 
-1. When it starts, the HAL connects to the host's sensor port (vsock 5580), which the host's
+1. When it starts, the HAL connects to the host's sensor port (`/dev/host-sensors`), which the host's
    window manager serves, and reads the host's sensor list. The framework asks for the list
    once a boot, so the HAL waits up to 20 s for the host before it registers.
 2. When an app listens to a sensor, the framework turns it on (`activate`) and sets its rate

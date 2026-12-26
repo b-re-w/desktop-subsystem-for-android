@@ -35,10 +35,10 @@ use std::process::Command;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use dsa_guest_transport::host::{borrowed, framed};
 use dsa_protocol::control::envelope::Body;
 use dsa_protocol::control::{Envelope, ShellExited, ShellInputTaken, ShellOpen, ShellOutput};
 use dsa_protocol::SHELL_INPUT_WINDOW;
+use dsa_transport::host_link::{borrowed, framed};
 use dsa_transport::{Connection, TransportError};
 use dsx_files::passing::{Passing, LONGEST};
 use dsx_shell::{Said, NOT_STARTED};
@@ -50,9 +50,6 @@ pub const PROPERTY: &str = "vendor.dsa.shell";
 
 /// The socket the shell host connects to, which init makes for the daemon.
 pub const SOCKET: &str = "/dev/socket/dsa_shell";
-
-/// The host's port for the shells' connections, where the guest's kernel has no device for it.
-pub const SHELL_PORT: u32 = 5002;
 
 /// How long the daemon waits for init to start the shell host, and to stop it.
 const INIT_WAIT: Duration = Duration::from_secs(10);

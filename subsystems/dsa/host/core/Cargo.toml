@@ -24,8 +24,6 @@ dsx-process.workspace = true
 # What keeps the hypervisor off, and turning it on.
 dsx-setup.workspace = true
 dsx-window.workspace = true
-# The layout of the guest's ext4, for the user's disk file after Android stops.
-dsa-ext4.workspace = true
 dsa-transport.workspace = true
 dsa-protocol.workspace = true
 # The last list of a user's apps is kept as the local API's own message.
@@ -40,6 +38,3 @@ sha2 = "0.11"
 
 [dev-dependencies]
 dsa-host-core = { path = ".", features = ["conformance", "test-images"] }
-# The session's tests drive it with the VM structure's own memory growth. Only the tests: the
-# host core never depends on it.
-dsa-host-vm = { workspace = true, features = ["test-images"] }

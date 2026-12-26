@@ -1,6 +1,6 @@
 # guest/image
 
-Makes the Android image the VM boots, without building AOSP: it takes the build inputs
+Makes the Android image DSA boots, without building AOSP: it takes the build inputs
 Google CI publishes for the Cuttlefish x86_64 device, or for the 64-bit only arm64 one
 (`aosp_cf_arm64_only_phone`) for ARM64 Windows hosts, changes them for DSA and re-signs
 them with the project's keys. `make-image.py --arch arm64` makes the arm64 image; the
@@ -14,10 +14,10 @@ default is x86_64. The arm64 guest runs no 32-bit ARM code, because the target h
 | `pack-keys.sh`, `unpack-keys.sh` | Split the key set into repository secrets and put it back |
 | `make-image.py` | Changes, re-signs and lays out the image |
 | `check-image.py` | Checks a made image |
-| `fstab.dsa` | The guest's mount table on Hyper-V; `make-image.py` makes `fstab.dsa_dax` from it for the host's direct-mapped mode (the logical partitions with `dax=always` and without dm-verity) and `fstab.dsa_hosted` for a boot on the kernel process (the same, with no zram swap), and `--uncompressed-erofs` builds the read-only partitions uncompressed so that mode maps every file |
-| `dsa-power-off.rc` | Has the kernel shut Android down, /data unmounted, when the host asks it to power the VM off |
-| `dsa-console.rc` | Quiets the serial console once boot completes, so it carries only the kernel's early boot and a panic |
-| `unavailable-features.xml` | Hardware features the VM lacks, withdrawn from the system |
+| `fstab.dsa` | What the mount table is made from: `make-image.py` makes `fstab.dsa_hosted` of it (the logical partitions with `dax=always` and without dm-verity, and `/data` as the kernel's `hosted_data`). The image does not carry this file |
+| `dsa-power-off.rc` | Has the kernel shut Android down, /data unmounted, when the host asks it to end |
+| `dsa-console.rc` | Quiets the kernel's console once boot completes, so it carries only the kernel's early boot and a panic |
+| `unavailable-features.xml` | Hardware features the guest lacks, withdrawn from the system |
 | `dsa-wifi.xml` | Declares the Wi-Fi HAL in an image whose Wi-Fi follows the host's, which leaves the HAL itself out |
 | `pc-feature.xml` | The PC feature, read only when the boot names the `pc` vendor SKU (the device identity says PC) |
 | `dsa-channeld.rc` | The service that runs the control channel daemon, and the trigger that drops the guest's caches when it asks |
@@ -30,7 +30,7 @@ default is x86_64. The arm64 guest runs no 32-bit ARM code, because the target h
 | `dsa-arm-translation.rc`, `arm-translation-on.prop`, `arm-translation-off.prop` | Use an ARM translation package (the one the user installed, or the image's default one), only on a boot the host marks (`../arm-translation/README.md`) |
 | `dsa-gapps.rc`, `gapps-on.prop`, `gapps-off.prop` | Lay the Google apps the user installed (`dsa gapps install`) over the app and configuration folders of `/product` and `/system_ext`, only on a boot the host marks |
 | `dsa-app-memory.rc`, `app-compile.sh` | Take, as the shell, an app an earlier version compiled with `speed` back to `speed-profile`, once, when the agent asks (`sepolicy/app-memory.cil`) |
-| `sepolicy/` | Policy added to the image: vsock for graphics, the control daemon's domain and binder service, the memory controls (`memory.cil`), the audio module's socket to the host (`audio.cil`), and what the agent needs to force Doze (`agent.cil`) |
+| `sepolicy/` | Policy added to the image: the host's GPU for system_server and gpuservice, the control daemon's domain and binder service, the memory controls (`memory.cil`), the audio module's socket to the host (`audio.cil`), and what the agent needs to force Doze (`agent.cil`) |
 
 ```
 subsystems/dsa/guest/image/fetch.sh 17
@@ -72,7 +72,7 @@ aapt2 from the Android SDK's build-tools for the system screen overlays.
   (`MEMORY_PROPS` in `make-image.py`), and the zygote does not preload the classes of the
   features a desktop guest has no device for (`PRELOAD_DROPPED_PREFIXES`).
 - The oemlock, UWB, Bluetooth and Thread HAL APEXes are removed. Their devices
-  (Cuttlefish's virtio consoles, radios) do not exist on Hyper-V, they abort in a loop, and
+  (Cuttlefish's virtio consoles, radios) do not exist in DSA, they abort in a loop, and
   system_server waits for the oemlock HAL forever. Bluetooth comes back as a host HAL.
 - `unavailable-features.xml` withdraws the Bluetooth features, so system_server does not
   start a Bluetooth stack that has no controller to talk to, and the UWB feature, so nothing
@@ -362,21 +362,9 @@ aapt2 from the Android SDK's build-tools for the system screen overlays.
   permission its privileged apps ask for (`dsa-gapps-privapp-permissions.xml` in each
   partition's `etc/permissions`), so the log should stay empty. `sepolicy/gapps.cil` lets init
   lay the image over.
-- Apps see the memory the VM may grow to as the device's memory. The VM starts small and
-  grows, and apps decide by its size: a game refuses to start under its requirement, and Google
-  Play gives a device under 8 GB a Chrome whose browser is 32-bit, which this 64-bit only guest
-  cannot start. The host passes the most the VM may grow to and the computer's physical memory
-  in the bootconfig (`kernel.dsa_host_memory.total_kb` and `store_total_kb`). The kernel shows
-  every app process (an app ID of 10000 or more) the first as `MemTotal` in `/proc/meminfo` and
-  in `sysinfo()`, with what the VM may still grow added to free and available memory, and the
-  framework build's `libandroid_runtime` answers apps' `ActivityManager.getMemoryInfo`
-  (`totalMem`, `availMem`, `freeMem`) the same way. `dsa-channeld` names the Play Store's and
-  Play services' uids in `vendor.dsa.host_memory.uids`, which see the computer's memory as their
-  total, and DSA's agent's in `vendor.dsa.host_memory.real_uids`, which sees the VM's own memory
-  because it reports the guest's memory to the host; `dsa-memory.rc` hands both lists to the
-  kernel (`/sys/module/dsa_host_memory/parameters/`). Android's system processes see the VM's
-  memory, so lmkd is unchanged. Only init may write the lists and only the daemon may set the
-  properties (`sepolicy/memory.cil`), which `check-image.py` checks.
+- Every app sees the computer's own memory as the device's, from the kernel, which is a program of
+  the host. The memory the computer is sold with (`MemoryInfo.advertisedMem`, which Google Play
+  uploads) comes from the host in the bootconfig as Android's own `androidboot.ddr_size`.
 - Google Play sees a display of at least 480 dpi (xxhdpi). Play delivers the density splits of
   an app that match the density the Play Store reads from the default display's metrics, and a
   monitor is far less dense than a phone (130 dpi at 100%, 262 at 200%), so Play delivered
@@ -387,7 +375,7 @@ aapt2 from the Android SDK's build-tools for the system screen overlays.
   the splits it has until it is installed again; whether a Play update replaces them is not
   checked yet.
 - The add-on images a user installs (the Google apps, an ARM translation package, Widevine) are on the
-  user's add-on disk, which the host builds, one per user, and attaches to the VM read only.
+  user's add-on disk, which the host builds, one per user, and gives Android read only.
   Its one partition, `dsa_addons`, is an erofs file system holding each image as a plain,
   uncompressed file (`gapps.img`, `arm-translation.img`, `widevine.img`). While the host attaches it, it puts
   `androidboot.dsa.addon_disk=on` in the bootconfig, and `dsa-addons.rc` mounts the partition
@@ -417,7 +405,7 @@ aapt2 from the Android SDK's build-tools for the system screen overlays.
   where the vendor policy does not declare the module's own types (`hal_drm_widevine`,
   `mediadrm_vendor_data_file`), `sepolicy/widevine-hal.cil` declares them, so the image carries
   the policy before anything is installed. `check-image.py` checks both.
-- Cuttlefish's `seriallogging.rc` is removed. Its logger writes to a virtio console Hyper-V
+- Cuttlefish's `seriallogging.rc` is removed. Its logger writes to a virtio console DSA
   does not have, and init would restart it every five seconds for as long as the guest runs.
 - Nothing loads kernel modules: `kcmdlinemodprobe.rc` is removed, and Cuttlefish's
   `init.cutf_cvm.rc` keeps everything but its module loads. The guest's kernel has everything built
@@ -443,16 +431,16 @@ aapt2 from the Android SDK's build-tools for the system screen overlays.
   (`make-image.py`'s `MEMFD_SHARING`), and the image workflow's boot check plays sound in an
   ordinary app with SELinux enforcing (`subsystems/dsa/guest/media-probe/`, run by
   `subsystems/dsa/host/platform/linux/tests/media.rs`).
-- `wifi.rc` no longer sets up its kernel trace instance when boot completes. The VM has no
-  Wi-Fi device to trace, and on Hyper-V those tracefs writes hold up lmkd's own tracepoint
-  setup past its two second watchdog, which then kills the app the user just opened.
+- `wifi.rc` no longer sets up its kernel trace instance when boot completes. The guest has no
+  Wi-Fi device to trace, and those tracefs writes held up lmkd's own tracepoint
+  setup past its two second watchdog, which then killed the app the user just opened.
 - The build becomes a user build (`ro.debuggable=0`). adbd is in it but stopped, and starts
   only while the user's developer mode is on (`dsa settings set developer-mode on`, or the
   settings app). dsa-channeld then sets `vendor.dsa.adb`, and `dsa-channeld.rc` starts or stops
   adbd to match. The agent sets Android's own adb setting (`adb_enabled`) to the same, so the
   framework agrees. The published build's `set_adb`, which turned that setting on at every boot
-  and so had the framework start adbd with developer mode off, is taken out. adbd listens on vsock port 5555 alone, never on TCP, and authenticates every
-  client (`ro.adb.secure=1`): a user build's adbd ignores 0 on a verified, locked boot. The
+  and so had the framework start adbd with developer mode off, is taken out. adbd listens on a socket
+  inside Android alone (`localabstract:dsa-adb`), never on TCP, and authenticates every client (`ro.adb.secure=1`): a user build's adbd ignores 0 on a verified, locked boot. The
   guest has no SystemUI to show the approval prompt, so the host passes the user's adb public key
   (`adbkey.pub` in their `.android` folder) in each boot's bootconfig, and `dsa-adb.rc` has init
   write it into `/data/misc/adb/dsa_adb_keys` at each boot, before anything can start adbd.
@@ -461,8 +449,8 @@ aapt2 from the Android SDK's build-tools for the system screen overlays.
   through to adbd: dsa-channeld leaves it in `/dev/dsa_adb` and init copies it into that file. The framework's own list
   (`/data/misc/adb/adb_keys`) is left to the framework, which drops keys that were not used for a
   week.
-  The host bridges that port to `127.0.0.1:58526` (the `adb-port` setting), so
-  `adb connect 127.0.0.1:58526` reaches it. `sepolicy/adb.cil` lets adbd listen on vsock.
+  dsa-channeld ties that socket to the host's `127.0.0.1:58526` (the `adb-port` setting), so
+  `adb connect 127.0.0.1:58526` reaches it. `sepolicy/channeld.cil` lets it alone connect there.
 - The control channel daemon (`/vendor/bin/dsa-channeld`) is added and runs in its own
   SELinux domain, the only one that may read `/proc/bootconfig`, where the host puts the
   boot's secret. It connects to the host, and tells the host when Android has finished booting
@@ -490,7 +478,7 @@ aapt2 from the Android SDK's build-tools for the system screen overlays.
   guest's sound to the host, which plays it on the user's default output device. The primary
   module leaves `audio_policy_configuration.xml`, so the image's own audio service no longer
   makes one that plays nowhere, and keeps the remote submix and Bluetooth modules.
-  `sepolicy/audio.cil` lets the audio HAL reach the host over vsock.
+  `sepolicy/audio.cil` lets the audio HAL reach the host's audio port.
 - The agent (`subsystems/dsa/guest/agent/`) is added as a privileged app in
   `/system_ext/priv-app/DsaAgent/`, with its privileged permission list, and is signed with
   the platform key. It tells the host about each app task, so each gets its own window.
@@ -502,7 +490,7 @@ aapt2 from the Android SDK's build-tools for the system screen overlays.
   copy of the guest's disk opens none of Android's keys. `dsa-keymint-key.rc` makes the
   tmpfs folder `/dev/dsa_keymint` (mode 0700, owned by `nobody`, KeyMint's user) on init and
   starts `dsa-channeld --keymint-key` (`dsa-channeld.rc`), a oneshot that runs as `nobody` in
-  its own domain. It asks the host on vsock port 5604, past the control channel's handshake,
+  its own domain. It asks the host by `/dev/host-keymint`, past the control channel's handshake,
   and writes `root_key` there: `key <hex>`, or `none <reason>` when the host has none or cannot
   be reached within 25 seconds. The key never reaches the user's disk. `channeld.cil` labels the
   folder `dsa_keymint_key_file`, which only that domain writes and only KeyMint
@@ -524,22 +512,21 @@ aapt2 from the Android SDK's build-tools for the system screen overlays.
   domain reads; `check-image.py` refuses an image that lets any other domain write it.
 - The published kernel modules are dropped. They belong to Google's kernel; DSA boots its
   own kernel with the drivers built in.
-- `fstab.dsa` replaces the mount table. Every partition is found by its name
-  (`/dev/block/by-name/...`), never by a kernel disk name such as `/dev/block/sda`. Hyper-V
-  names its SCSI disks in the order it probes them, and that order changes when the host
-  attaches another disk. The kernel command line names the system disk by the GUID written
+- `fstab.dsa_hosted`, made from `fstab.dsa`, replaces the mount table. Every partition is found by its name
+  (`/dev/block/by-name/...`), never by a kernel disk name such as `/dev/block/sda`. A
+  disk's kernel name follows the order the kernel finds the disks in, which changes with
+  another disk. The kernel command line names the system disk by the GUID written
   into its GPT (`blkdevparts=<disk GUID>:...`), and DSA's kernel reads that GUID from each
   disk, so the system disk's partition names land on it whichever kernel name it gets. The
   data disk's partitions get their names from its own GPT. `check-image.py` fails an image
   whose command line, mount tables or init scripts name a disk as `sda`.
 - Android's log (`logcat`) stays in logd's memory and is never written to a file or to the
-  serial console. The control daemon reads it only while the host asks (`dsa logcat`, the
-  settings app's log view, `dsa logs collect`) and sends it on a vsock port of its own.
-  Cuttlefish's logger, which writes to a virtio console Hyper-V does not have, is removed.
-  logd also keeps the kernel's log (`ro.logd.kernel`), and once boot completes the serial
-  console prints only emergencies (`dsa-console.rc`), because each byte written to the
-  emulated port traps out of the VM and takes time from vsync and input. The console keeps
-  the kernel's early boot and a panic, which the host keeps as the VM's console log.
+  kernel's console. The control daemon reads it only while the host asks (`dsa logcat`, the
+  settings app's log view, `dsa logs collect`) and sends it by a device of its own, `/dev/host-log`.
+  Cuttlefish's logger, which writes to a virtio console DSA does not have, is removed.
+  logd also keeps the kernel's log (`ro.logd.kernel`), and once boot completes the kernel's
+  console prints only emergencies (`dsa-console.rc`), because each byte written to it
+  takes time from vsync and input. The console keeps the kernel's early boot and a panic, which the host keeps as the kernel's console log.
 - The image reports DSA's device identity instead of Cuttlefish's, in every partition's
   `build.prop` and in the generic ramdisk's: manufacturer `thisisthepy`, brand `DSA`, model
   `Desktop Subsystem for Android`, device and product name `dsa_x86_64` (`dsa_arm64` in an
@@ -553,19 +540,6 @@ aapt2 from the Android SDK's build-tools for the system screen overlays.
   version and tags under `identity`, and its `arch`, so the host can compose a fingerprint.
 - Every APK, APEX and verified boot image is re-signed. The published build is signed with
   AOSP's test keys, whose private halves are public.
-- With `--dxg-drivers <folder>` (an experiment; no release passes it), the image also carries
-  Mesa's Dozen Vulkan driver and its d3d12 OpenGL ES driver as `vulkan.dxg.so` and
-  `libEGL_dxg.so`, `libGLESv1_CM_dxg.so`, `libGLESv2_dxg.so`, with any library they need from
-  the folder's `lib/`. They reach the host GPU through the kernel's `/dev/dxg`, which the host
-  gives the VM only when its `gpu_paravirtualization` setting is on. The product `build.prop`
-  imports `vulkan-${ro.boot.dsa.vulkan:-ranchu}.prop` and `egl-${ro.boot.dsa.egl:-angle}.prop`,
-  so a boot without `androidboot.dsa.vulkan=dxg` keeps the host renderer's drivers. `/dev/dxg`
-  is labelled `gpu_device` and opened to graphics clients (`ueventd.rc`). The image refuses a
-  folder holding a library built against glibc, which Android's linker cannot load, or one of
-  the closed binaries Mesa would load on a Linux desktop: Microsoft's Direct3D 12 runtime and
-  DXCore, and the GPU vendors' user-mode drivers. That leaves Mesa without the Direct3D 12
-  runtime it needs, so the path does not render yet; `image.json` says `"dxg"` for such an
-  image.
 
 ## One processor per image
 
@@ -669,15 +643,8 @@ run. A framework without DSA's patches writes no steps, only the stages.
 In `subsystems/dsa/target/image/<version>/`:
 
 - `system.vhdx`: the read-only system disk (dynamic). It holds `super` with Android and
-  its verified boot data, and every user's VM attaches it as it is.
-- `data.vhdx`: the template of a user's data disk (dynamic). It holds empty `misc`,
-  `metadata` and `userdata`, which Android writes and formats on first boot. `misc` is
-  here because the boot control HAL writes the boot state into it. The service copies the
-  template for a new user and keeps each user's disk across updates.
+  its verified boot data, shared by every user.
 - `initrd.img`: the vendor ramdisk followed by the generic one.
-- `bzImage` (x86_64) or `Image` (arm64), with `--kernel`: the guest kernel (`dsa/kernel/`).
-  The host boots an image's own kernel when it has one, so a kernel update ships with the
-  image. `make-image.py` refuses a kernel built for the other architecture.
 - `apps.zip`: the image's apps, each with its name in every language and its icon as a PNG of
   256 pixels (`app_list.py`). Android says what its apps are only once it runs, and the first
   of them have started by then, so the host makes their programs from this list. The icons are
@@ -689,9 +656,8 @@ In `subsystems/dsa/target/image/<version>/`:
   one build are published side by side. The host is the guest's bootloader: it verifies the
   image with DSA's AVB public key before every boot, removes the command line's verified boot
   words, and passes `androidboot.verifiedbootstate`, `androidboot.vbmeta.device_state` and the
-  vbmeta digest in the boot's bootconfig. The command line still says `orange` and `unlocked`
-  for a host from before it verified the boot, which passes the line as it is; without them
-  that host could not start the image.
+  vbmeta digest in the boot's bootconfig. It also says where the disks are, which mount table
+  the boot uses and what the console is, so the command line in `image.json` names none of these.
 - `image.json.sig`: image.json's signature by the verified boot key (PKCS #1 v1.5, SHA-256),
   made by `sign-image.sh`. The host checks it before every boot, so the kernel, initrd and
   system disk hashes image.json records are as trusted as the vbmeta images. Whatever changes

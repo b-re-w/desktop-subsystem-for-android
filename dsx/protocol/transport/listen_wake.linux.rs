@@ -1,8 +1,7 @@
 //! The wait a listener sleeps in on Linux and Android: `poll(2)` on the listening descriptor
 //! together with an `eventfd` that the listener's closer signals.
 //!
-//! Linux ends no wait on a listening vsock socket when it is shut down (`shutdown` returns
-//! `ENOTCONN` for a socket that is not connected and wakes nothing), so the end comes
+//! Not every descriptor a listener waits on ends its wait when it is shut down, so the end comes
 //! through the eventfd. Nothing reads it, so once signalled it ends every later wait too.
 //! Any other descriptor that becomes readable (an inotify descriptor, for one) is waited on
 //! the same way.

@@ -54,12 +54,9 @@ fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
             // `src\bin` holds programs, so only a .NET project's `bin` is skipped.
             let rust_programs = name == "bin" && dir.file_name().is_some_and(|d| d == "src");
             // The Linux and macOS hosts keep their files where those systems put them (XDG
-            // folders, ~/Library); this rule is about the Windows host's two folders. Their
-            // VM crates sit beside the Windows one in `dsa/host/vm`.
+            // folders, ~/Library); this rule is about the Windows host's two folders.
             let other_host = matches!(name.as_str(), "linux" | "macos")
-                && dir
-                    .file_name()
-                    .is_some_and(|d| d == "platform" || d == "vm");
+                && dir.file_name().is_some_and(|d| d == "platform");
             let skipped = matches!(name.as_str(), "tests" | "target" | "obj")
                 || other_host
                 || (name == "bin" && !rust_programs)
@@ -92,8 +89,6 @@ fn fr19_production_code_builds_runtime_paths_only_in_the_paths_module() {
     let host = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut files = Vec::new();
     sources(&host, &mut files);
-    // The VM structure's crates are kept apart in `dsa/host/vm`, and follow the same rule.
-    sources(&host.join("../../../dsa/host/vm"), &mut files);
     assert!(
         files.iter().any(|f| is_paths_module(f)),
         "the paths module was not found under {}",

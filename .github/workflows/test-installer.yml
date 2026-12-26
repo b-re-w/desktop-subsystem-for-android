@@ -98,9 +98,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { version: "2022", arch: x64, kernel: bzImage, target: x86_64-pc-windows-msvc }
-          - { version: "2025", arch: x64, kernel: bzImage, target: x86_64-pc-windows-msvc }
-          - { version: 11-arm, arch: arm64, kernel: Image, target: aarch64-pc-windows-msvc }
+          - { version: "2022", arch: x64, target: x86_64-pc-windows-msvc }
+          - { version: "2025", arch: x64, target: x86_64-pc-windows-msvc }
+          - { version: 11-arm, arch: arm64, target: aarch64-pc-windows-msvc }
     runs-on: windows-${{ matrix.version }}
     timeout-minutes: 75
     defaults:
@@ -112,7 +112,6 @@ jobs:
       PROGRAM_DIR: 'C:\DSA Test\Program'
       DATA_DIR: 'C:\DSA Test\Data'
       DSA_ARCH: ${{ matrix.arch }}
-      KERNEL_NAME: ${{ matrix.kernel }}
       RUST_TARGET: ${{ matrix.target }}
     steps:
       - uses: actions/checkout@v4
@@ -162,13 +161,12 @@ jobs:
       - name: Make a stand-in image
         run: |
           $dir = New-Item -ItemType Directory -Force .scratch\stand-in-image
-          Set-Content -Path "$dir\disk.vhdx" -Value "a disk" -NoNewline
+          Set-Content -Path "$dir\system.vhdx" -Value "a disk" -NoNewline
           Set-Content -Path "$dir\initrd.img" -Value "a ramdisk" -NoNewline
           Set-Content -Path "$dir\apps.zip" -Value "a list of apps" -NoNewline
-          Set-Content -Path "$dir\$env:KERNEL_NAME" -Value "a kernel" -NoNewline
           Set-Content -Path "$dir\NOTICE.txt" -Value "AOSP stand-in notice" -NoNewline
-          @{ version = "17.0.0-1"; android_major = 17; build = 1; kernel_cmdline = "console=ttyS0";
-             files = @{ "disk.vhdx" = @{}; "initrd.img" = @{}; "apps.zip" = @{}; "$env:KERNEL_NAME" = @{}; "NOTICE.txt" = @{} } } |
+          @{ version = "17.0.0-1"; android_major = 17; build = 1; kernel_cmdline = "init=/init";
+             files = @{ "system.vhdx" = @{}; "initrd.img" = @{}; "apps.zip" = @{}; "NOTICE.txt" = @{} } } |
             ConvertTo-Json -Depth 4 | Set-Content -Path "$dir\image.json"
 
       # The lists the installed service reads are files in this folder, signed with a key
@@ -192,7 +190,7 @@ jobs:
           subsystems/dsa/host/platform/windows/installer/build.ps1 -Version 0.0.9 -PlaceholderKernel -Arch $env:DSA_ARCH
           -ImageDir .scratch\stand-in-image -AndroidMajor 17
           -PipeSddl "D:P(A;;GA;;;SY)(A;;GRGW;;;IU)(A;;GRGW;;;AU)"
-          -ListUrl "$env:MIRROR\images.json" -TrustedKey $env:TEST_PUBLIC_KEY
+          -ListUrl "$env:MIRROR\hosted-images.json" -TrustedKey $env:TEST_PUBLIC_KEY
           -ProgramListUrl "$env:MIRROR\program.json"
 
       # The arm64 package's settings app and APK Installer are ARM64 .NET Framework programs,
@@ -1619,7 +1617,7 @@ jobs:
       - name: Check the first image and the configuration that names it
         run: |
           $image = "$env:DATA_DIR\images\images\17.0.0-1"
-          foreach ($name in 'image.json', 'disk.vhdx', 'initrd.img', 'apps.zip', $env:KERNEL_NAME, 'NOTICE.txt') {
+          foreach ($name in 'image.json', 'system.vhdx', 'initrd.img', 'apps.zip', 'NOTICE.txt') {
             if (-not (Test-Path "$image\$name")) { throw "the first image has no $name" }
           }
           $config = Get-Content -Raw "$env:DATA_DIR\dsa-hostd.json" | ConvertFrom-Json
@@ -1715,7 +1713,7 @@ jobs:
             subsystems/dsa/host/platform/windows/installer/build.ps1 -Version 0.0.9 -PlaceholderKernel -Arch $env:DSA_ARCH `
               -ImageDir .scratch\stand-in-image -AndroidMajor 17 `
               -PipeSddl "D:P(A;;GA;;;SY)(A;;GRGW;;;IU)(A;;GRGW;;;AU)" `
-              -ListUrl "$env:MIRROR\images.json" -TrustedKey $env:TEST_PUBLIC_KEY `
+              -ListUrl "$env:MIRROR\hosted-images.json" -TrustedKey $env:TEST_PUBLIC_KEY `
               -ProgramListUrl "$env:MIRROR\program.json"
             if (-not $?) { throw "building 0.0.9 again failed" }
           }
@@ -1741,7 +1739,7 @@ jobs:
         run: |
           $newer = (New-Item -ItemType Directory -Force .scratch\stand-in-image-2).FullName
           Copy-Item .scratch\stand-in-image\* $newer
-          Set-Content -Path "$newer\disk.vhdx" -Value "vhdxfile, a newer stand-in disk" -NoNewline
+          Set-Content -Path "$newer\system.vhdx" -Value "vhdxfile, a newer stand-in disk" -NoNewline
           $manifest = Get-Content -Raw "$newer\image.json" | ConvertFrom-Json
           $manifest.version = "17.0.0-2"
           $manifest.build = 2
@@ -1749,7 +1747,7 @@ jobs:
           subsystems/dsa/host/platform/windows/installer/build.ps1 -Version 0.0.10 -PlaceholderKernel -Arch $env:DSA_ARCH `
             -ImageDir .scratch\stand-in-image-2 -AndroidMajor 17 `
             -PipeSddl "D:P(A;;GA;;;SY)(A;;GRGW;;;IU)(A;;GRGW;;;AU)" `
-            -ListUrl "$env:MIRROR\images.json" -TrustedKey $env:TEST_PUBLIC_KEY `
+            -ListUrl "$env:MIRROR\hosted-images.json" -TrustedKey $env:TEST_PUBLIC_KEY `
             -ProgramListUrl "$env:MIRROR\program.json"
           $setup = "$env:MIRROR\setup-0.0.10.exe"
           Copy-Item subsystems\dsa\target\installer\setup-test-0.0.10.exe $setup
@@ -2288,8 +2286,8 @@ jobs:
   # Android image.
   #
   # Each package takes the kernel built for its processor by the job above. The x64 package
-  # reads images.json and program.json; the arm64 package reads the arm64 lists,
-  # images-arm64.json and program-arm64.json, so an ARM64 PC is never offered an x64 image or
+  # reads hosted-images.json and program.json; the arm64 package reads the arm64 lists,
+  # hosted-images-arm64.json and program-arm64.json, so an ARM64 PC is never offered an x64 image or
   # setup file.
   real-installer:
     needs: [approval, hosted-kernel]
@@ -2390,7 +2388,12 @@ jobs:
         run: |
           if (-not $env:SIGNING_KEY) { throw "The DSA_RELEASE_SIGNING_KEY secret is not available to this run, so the published list cannot be trusted." }
           $published = (New-Item -ItemType Directory -Force .scratch\published).FullName
-          gh release download images --repo $env:PUBLISHED_REPO --pattern 'images.json*' --dir $published
+          # Until the first release of an image for this DSA, the list of DSA 1.0 to 1.2, signed
+          # with the same key, tells whether this is that key; the package does not name it.
+          $assets = @(gh release view images --repo $env:PUBLISHED_REPO --json assets --jq '.assets[].name')
+          if ($LASTEXITCODE -ne 0) { throw "reading which image lists are published failed" }
+          $signed = if ($assets -contains 'hosted-images.json') { 'hosted-images.json' } else { 'images.json' }
+          gh release download images --repo $env:PUBLISHED_REPO --pattern $signed --pattern "$signed.sig" --dir $published
           if ($LASTEXITCODE -ne 0) { throw "downloading the published image list failed" }
           Push-Location subsystems\dsa
           cargo build -q --release -p dsa-host-core --bin dsa-release
@@ -2401,9 +2404,9 @@ jobs:
           Set-Content -Path $key -Value $env:SIGNING_KEY
           $public = & $tool public-key $key
           Remove-Item $key
-          & $tool verify $public "$published\images.json"
+          & $tool verify $public "$published\$signed"
           if ($LASTEXITCODE -ne 0) { throw "the published image list does not verify" }
-          $list = Get-Content -Raw "$published\images.json" | ConvertFrom-Json
+          $list = Get-Content -Raw "$published\$signed" | ConvertFrom-Json
           $kernel = (Resolve-Path .scratch\hosted-kernel\vmlinux).Path
           if ((Get-Item $kernel).Length -eq 0) { throw "the kernel built for $env:KERNEL_ARCH is empty" }
           $kernelFrom = "this commit, built for $env:KERNEL_ARCH"
@@ -2423,7 +2426,7 @@ jobs:
         run: >
           subsystems/dsa/host/platform/windows/installer/build.ps1 -Version $env:REAL_VERSION -Arch $env:DSA_ARCH
           -Kernel $env:KERNEL -GfxstreamBackend $env:GFXSTREAM_LIB_DIR -AndroidMajor $env:ANDROID_MAJOR
-          -ListUrl "https://github.com/$env:PUBLISHED_REPO/releases/download/images/images$env:LISTS.json"
+          -ListUrl "https://github.com/$env:PUBLISHED_REPO/releases/download/images/hosted-images$env:LISTS.json"
           -TrustedKey $env:PUBLIC_KEY
           -ProgramListUrl "https://github.com/$env:PUBLISHED_REPO/releases/download/images/program$env:LISTS.json"
 

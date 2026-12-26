@@ -7,8 +7,8 @@ between normal ones. Those calls failed because the image turned ANGLE's native 
 (make-image.py), and it did so because the driver could not back them: ANGLE makes an EGL native
 fence by exporting a VkFence as a sync file, and without a virtio-gpu device or a goldfish sync
 device (a Hyper-V VM) the pinned gfxstream left the descriptor at -1 and returned VK_SUCCESS. Guest
-Mesa patch 0022 returns a sync file from DSA's sync device (/dev/dsa_sync, dsa/kernel/patches/
-dsa-sync-file.patch) at once, and one thread per process signals it when the host has finished
+Mesa patch 0022 returns a sync file from DSA's sync device (/dev/dsa_sync, dsx/kernel/linux/
+arch/hosted/kernel/fence.c) at once, and one thread per process signals it when the host has finished
 the fence. The app's thread never waits for the host."""
 
 import re
@@ -18,7 +18,6 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 PATCH = next((HERE.parents[2] / "patches/mesa/guest").glob("0022-export-a-fence-as-a-sync-file-signalled-when-the-host-finishes-it.patch"))
 TRACKER = "src/gfxstream/guest/vulkan_enc/ResourceTracker.cpp"
-KERNEL_PATCH = HERE.parents[2] / "dsa" / "kernel/patches/dsa-sync-file.patch"
 HOSTED = HERE.parents[2] / "dsx/kernel/linux/arch/hosted"
 
 
@@ -108,19 +107,6 @@ class SignalledFenceTests(unittest.TestCase):
         self.assertIn("VK_ERROR_OUT_OF_HOST_MEMORY", self.export)
 
     def test_pr3_the_driver_and_the_kernel_agree_on_the_sync_device(self):
-        kernel = KERNEL_PATCH.read_text(encoding="utf-8")
-        for line in ("#define DSA_SYNC_CREATE _IOWR('D', 0x60, struct dsa_sync_create)",
-                     "#define DSA_SYNC_SIGNAL _IOW('D', 0x61, struct dsa_sync_signal)"):
-            self.assertIn(line, self.code)
-            self.assertIn("+" + line, kernel)
-        for struct in ("dsa_sync_create", "dsa_sync_signal"):
-            fields = re.search(r"struct " + struct + r" \{\n(.*?)\n\};", self.code, re.S).group(1)
-            kernel_fields = re.search(r"\+struct " + struct + r" \{\n(.*?)\n\+\};", kernel, re.S).group(1)
-            self.assertEqual([f.split() for f in fields.splitlines()],
-                             [f.lstrip("+").split() for f in kernel_fields.splitlines()])
-        self.assertIn('open("/dev/dsa_sync", O_RDWR | O_CLOEXEC)', self.code)
-
-    def test_pr3_the_driver_and_the_kernel_that_is_a_host_process_agree_on_the_sync_device(self):
         header = (HOSTED / "include/uapi/asm/hosted_fence.h").read_text(encoding="utf-8")
         for line in ("#define DSA_SYNC_CREATE _IOWR('D', 0x60, struct dsa_sync_create)",
                      "#define DSA_SYNC_SIGNAL _IOW('D', 0x61, struct dsa_sync_signal)"):
@@ -130,6 +116,7 @@ class SignalledFenceTests(unittest.TestCase):
             fields = [re.search(r"struct " + struct + r" \{\n(.*?)\n\};", text, re.S).group(1)
                       for text in (self.code, header)]
             self.assertEqual(*[[f.split() for f in text.splitlines()] for text in fields])
+        self.assertIn('open("/dev/dsa_sync", O_RDWR | O_CLOEXEC)', self.code)
         self.assertIn('.name\t= "dsa_sync",', (HOSTED / "kernel/fence.c").read_text(encoding="utf-8"))
 
 

@@ -43,15 +43,15 @@ use std::thread;
 use std::time::{Duration, SystemTime};
 
 use dsa_host_core::boot_signs::BootSigns;
+use dsa_host_core::device_names as device;
 use dsa_host_core::graphics_memory::{data_window, DataWindow};
 use dsa_host_core::host_keys::Secret;
 use dsa_host_core::host_virtualization::HostVirtualization;
 use dsa_host_core::kernel_launch::{KernelLink, KernelOffers, KernelOrders, KernelStart};
 use dsa_host_core::kernel_record::KernelRecord;
 use dsa_host_core::kernel_shares::{KernelShares, KernelSharing};
-use dsa_host_core::session::{GuestExit, GuestLauncher, GuestStall, MemoryResizer};
+use dsa_host_core::session::{GuestExit, GuestLauncher, GuestStall};
 use dsa_host_core::start_failure::{cannot_run_programs, FailureSide};
-use dsa_host_core::vsock_ports::device;
 use dsa_protocol::auth::BootSecret;
 use dsx_memory::host_facts::HostFacts;
 use dsx_process::contain::{Contained, Container, Reachable};
@@ -777,7 +777,7 @@ impl GuestLauncher for KernelLauncher {
         self.running.is_some()
     }
 
-    /// The kernel has the image shut Android down, as a VM's shutdown driver does.
+    /// The kernel has the image shut Android down.
     fn ask_power_off(&mut self, _within: Duration) -> Result<(), String> {
         self.orders.power_off()
     }
@@ -869,58 +869,11 @@ impl GuestLauncher for KernelLauncher {
         self.slot.get().map(|address| address.to_string())
     }
 
-    /// Its programs' memory is that of this computer's processes, so nothing of it is a region of
-    /// a computer of its own: decoded video stays with the kernel's process, which shows it.
-    fn shared_memory(&self) -> Vec<dsa_protocol::control::GuestSharedMemory> {
-        Vec::new()
-    }
-
-    /// Each document has memory of its own on its link ([`Self::prints_through_links`]).
-    fn print_region(&self) -> Option<Arc<dyn dsa_host_core::video_slots::SharedRegion>> {
-        None
-    }
-
-    /// The renderer lends each piece of graphics memory on a link, and no window is set aside for
-    /// them, of whatever size: so none is unavailable either.
-    fn graphics_memory(
-        &self,
-    ) -> Option<Arc<dyn dsa_host_core::graphics_memory::GraphicsMemoryHost>> {
-        None
-    }
-
-    fn graphics_memory_unavailable(&self) -> Option<String> {
-        None
-    }
-
     /// What the renderer is told the settings' cap from: it hands out what the guest lends, and
     /// keeps to the cap itself.
-    fn fixed_graphics_memory(&self) -> Option<DataWindow> {
+    fn graphics_window(&self) -> Option<DataWindow> {
         self.graphics
     }
-
-    /// A start gives the kernel everything it was to have, or fails: no device of a virtual
-    /// machine can end a process that all the others would need, and the disks are the image's own
-    /// files.
-    fn left_out(&self) -> Option<String> {
-        None
-    }
-
-    /// Android's memory is the ordinary memory of its processes: it has no size to set, grows as
-    /// they ask for it and goes back as they let go of it.
-    fn memory_growth(&self) -> Option<Box<dyn dsa_host_core::memory::GuestMemoryGrowth>> {
-        None
-    }
-
-    /// Never asked, as no growth is given ([`Self::memory_growth`]).
-    fn set_memory_mb(&mut self, _mb: u64) -> Result<(), String> {
-        Err("Android's memory is that of its processes and has no size to set".into())
-    }
-
-    fn memory_resizer(&mut self) -> Option<Box<dyn MemoryResizer>> {
-        None
-    }
-
-    fn memory_growth_failed(&mut self, _why: &str) {}
 }
 
 #[cfg(test)]
@@ -970,7 +923,7 @@ mod tests {
     /// guest without the link its graphics memory goes over.
     #[test]
     fn pr7_the_configured_cap_on_graphics_memory_reaches_the_renderer() {
-        let cap = |mb| launcher(mb).fixed_graphics_memory().map(|it| it.cap_bytes);
+        let cap = |mb| launcher(mb).graphics_window().map(|it| it.cap_bytes);
         assert_eq!(cap(Some(512)), Some(Some(512 << 20)));
         assert_eq!(cap(None), Some(None), "no cap but the computer's memory");
         assert_eq!(cap(Some(0)), None);

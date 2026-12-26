@@ -2,7 +2,7 @@
 //!
 //! The host's readers of a file system (the erofs reader, and through it Widevine's reading of
 //! the image's vendor partition) take a [`ReadAt`]. A raw disk image is one as it is
-//! ([`RawDisk`]); the VM structure's disk formats supply their own.
+//! ([`RawDisk`]).
 
 use std::io::{self, Read, Seek, SeekFrom};
 

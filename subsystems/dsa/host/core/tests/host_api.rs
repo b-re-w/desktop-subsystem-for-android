@@ -150,25 +150,24 @@ fn fr19_the_trace_switches_are_machine_settings_only_an_administrator_changes() 
 
 #[test]
 fn fr28_the_network_is_reported_with_the_settings_of_the_user_who_asks() {
-    use dsa_host_core::host_api::{HostApiService, NetworkSource, NetworkStatus, ServiceFacts};
+    use dsa_host_core::host_api::{HostApiService, NetworkStatus, ServiceFacts};
     use dsa_host_core::settings::{Settings, SettingsStore};
     let (listener, connector) = local::pair();
     let store = Arc::new(dsa_host_core::settings::MemorySettings::default());
     // Alice's Android runs; Bob's is not running.
-    let network: NetworkSource = Arc::new(|user: &str, _: &Settings| {
-        (user == "alice").then(|| NetworkStatus {
-            mode: NetworkStatus::NAT.into(),
-            addresses: vec!["172.28.0.2".into(), "fd5a:d5a::2".into()],
-            dns_servers: vec!["172.28.0.1".into()],
-            gateway: "172.28.0.1".into(),
-            problem: None,
-            ..NetworkStatus::default()
-        })
-    });
-    let service = HostApiService::new(Arc::new(FakeAndroids::default()), "test service")
+    let androids = Arc::new(FakeAndroids::default());
+    let alices = NetworkStatus {
+        addresses: vec!["192.168.0.7".into(), "2001:db8::7".into()],
+        gateway: "192.168.0.1".into(),
+        ..on_the_hosts_network()
+    };
+    for (user, network) in [("alice", alices.clone()), ("bob", NetworkStatus::off())] {
+        androids.guest(user).unwrap();
+        androids.of(user).unwrap().set_network(network);
+    }
+    let service = HostApiService::new(androids, "test service")
         .with_android_part::<dsa_host_core::android_api::conformance::FakeAndroid>()
-        .with_settings(store.clone(), ServiceFacts::default())
-        .with_network(network);
+        .with_settings(store.clone(), ServiceFacts::default());
     let _service = RunningService::start_service(Box::new(listener), service);
 
     let mut alice =
@@ -176,11 +175,7 @@ fn fr28_the_network_is_reported_with_the_settings_of_the_user_who_asks() {
     let report = alice
         .settings(&dsa_host_core::android_api::SETTINGS_WIRE)
         .unwrap();
-    let status = report.network.expect("the network is reported");
-    assert_eq!(status.mode, NetworkStatus::NAT);
-    assert_eq!(status.addresses, vec!["172.28.0.2", "fd5a:d5a::2"]);
-    assert_eq!(status.dns_servers, vec!["172.28.0.1"]);
-    assert_eq!(status.gateway, "172.28.0.1");
+    assert_eq!(report.network, Some(alices.clone()));
 
     // Any user changes a setting of their own without being an administrator, and the network
     // comes with the answer.
@@ -194,7 +189,7 @@ fn fr28_the_network_is_reported_with_the_settings_of_the_user_who_asks() {
         )
         .unwrap();
     assert!(!changed.settings.host_certificates);
-    assert_eq!(changed.network.unwrap().mode, NetworkStatus::NAT);
+    assert_eq!(changed.network, Some(alices));
     assert!(!store.get("alice").unwrap().host_certificates);
     assert!(store.get("bob").unwrap().host_certificates);
 
@@ -354,7 +349,6 @@ fn fr28_the_settings_report_the_connection_dns_and_listening_ports_and_say_when_
     androids.guest("alice").unwrap();
     let alices = androids.of("alice").unwrap();
     alices.set_network(on_the_hosts_network());
-    // No network service of the platform's: the apps are on the host's own network.
     let service = HostApiService::new(androids, "test service")
         .with_android_part::<dsa_host_core::android_api::conformance::FakeAndroid>()
         .with_settings(
@@ -397,81 +391,6 @@ fn fr28_the_settings_report_the_connection_dns_and_listening_ports_and_say_when_
         ));
         assert_eq!(network(), change);
     }
-}
-
-#[test]
-fn fr28_the_network_says_whether_the_hosts_resolver_answers_androids_names() {
-    use dsa_host_core::host_api::{HostApiService, NetworkSource, NetworkStatus, ServiceFacts};
-    use dsa_host_core::settings::Settings;
-    let (listener, connector) = local::pair();
-    // Alice's Android runs; Bob's is not running.
-    let network: NetworkSource = Arc::new(|user: &str, _: &Settings| {
-        (user == "alice").then(|| NetworkStatus {
-            mode: NetworkStatus::NAT.into(),
-            addresses: vec!["172.28.0.2".into()],
-            dns_servers: vec!["172.28.0.1".into()],
-            gateway: "172.28.0.1".into(),
-            ..NetworkStatus::default()
-        })
-    });
-    let androids = Arc::new(FakeAndroids::default());
-    let service = HostApiService::new(androids.clone(), "test service")
-        .with_android_part::<dsa_host_core::android_api::conformance::FakeAndroid>()
-        .with_settings(
-            Arc::new(dsa_host_core::settings::MemorySettings::default()),
-            ServiceFacts::default(),
-        )
-        .with_network(network);
-    let _service = RunningService::start_service(Box::new(listener), service);
-    let mut alice =
-        HostApiClient::connect(&mut AsAdmin(connector.clone(), "alice", false), "a", WAIT).unwrap();
-
-    // Still booting: nobody can say yet.
-    let status = alice
-        .settings(&dsa_host_core::android_api::SETTINGS_WIRE)
-        .unwrap()
-        .network
-        .unwrap();
-    assert_eq!(status.dns_resolver, "");
-
-    // The guest's control daemon holds the DNS port: the host's resolver answers.
-    *androids
-        .of("alice")
-        .unwrap()
-        .dns_answered_by_host
-        .lock()
-        .unwrap() = Some(true);
-    let status = alice
-        .settings(&dsa_host_core::android_api::SETTINGS_WIRE)
-        .unwrap()
-        .network
-        .unwrap();
-    assert_eq!(status.dns_resolver, NetworkStatus::DNS_HOST);
-
-    // It does not reach the host's DNS service: Android asks its network's DNS servers.
-    *androids
-        .of("alice")
-        .unwrap()
-        .dns_answered_by_host
-        .lock()
-        .unwrap() = Some(false);
-    let status = alice
-        .settings(&dsa_host_core::android_api::SETTINGS_WIRE)
-        .unwrap()
-        .network
-        .unwrap();
-    assert_eq!(status.dns_resolver, NetworkStatus::DNS_NETWORK);
-    assert_eq!(status.dns_servers, vec!["172.28.0.1"]);
-
-    // A stopped Android has no network, so nothing answers its names.
-    let mut bob = HostApiClient::connect(&mut AsAdmin(connector, "bob", false), "b", WAIT).unwrap();
-    let status = bob
-        .settings(&dsa_host_core::android_api::SETTINGS_WIRE)
-        .unwrap()
-        .network
-        .unwrap();
-    assert_eq!(status.mode, NetworkStatus::OFF);
-    assert_eq!(status.dns_resolver, "");
 }
 
 #[test]

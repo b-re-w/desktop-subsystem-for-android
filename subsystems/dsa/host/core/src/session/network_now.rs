@@ -266,8 +266,7 @@ impl Shared {
 
 impl Session {
     /// The host's network as Android's apps are on it now: off while Android does not run.
-    /// `None` where the session does not follow the host's connection, for the guest is on a
-    /// network of its own then.
+    /// `None` where the session does not follow the host's connection.
     pub fn network(&self) -> Option<NetworkStatus> {
         let installed = |package: &str| {
             let app = self.shared.installed_app(package)?;
@@ -281,7 +280,8 @@ impl Session {
                 now.ports(installed),
             )
         };
-        if matches!(self.state(), SessionState::Stopped | SessionState::Stopping) {
+        let state = self.state();
+        if matches!(state, SessionState::Stopped | SessionState::Stopping) {
             // What the user changed can be changed back while Android does not run.
             return Some(NetworkStatus {
                 ports,
@@ -295,6 +295,11 @@ impl Session {
             ports,
             ..NetworkStatus::default()
         };
+        // Each of the guest's programs is a process of this host, which asks this host's
+        // resolver for the program's names.
+        if state != SessionState::Starting {
+            status.dns_resolver = NetworkStatus::DNS_HOST.into();
+        }
         if let Some(connection) = connection {
             status.connection = match connection.carrier {
                 Carrier::Wired => HostConnectionKind::Wired,

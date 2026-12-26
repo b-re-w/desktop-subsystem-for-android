@@ -483,7 +483,7 @@ fn fr14_an_image_file_that_is_missing_or_not_what_it_should_be_is_the_images_fai
 
 #[test]
 fn fr14_a_disk_of_the_hosts_that_is_missing_or_held_is_the_hosts_failure() {
-    // The disk the VM attaches is not always the image's: an image of one disk boots the
+    // The disk the guest attaches is not always the image's: an image of one disk boots the
     // user's disk, which the host made. That one missing is for the host to make again, and a
     // disk of the image's that another program holds is for the host to free. Neither says
     // anything about the image.
@@ -561,12 +561,9 @@ fn fr14_a_broken_copy_the_host_made_of_a_sound_image_is_made_again_and_the_boot_
     ] {
         std::fs::write(&copy, &broken).unwrap();
         remakes.store(0, Ordering::SeqCst);
-        let checked = checker
+        let verified = checker
             .verify_remaking(&image, &remake)
             .unwrap_or_else(|why| panic!("a copy {what} is made again and boots: {why}"));
-        let CheckedBoot::AsGiven(verified) = checked else {
-            panic!("a copy {what} made again is the one that boots: {checked:?}");
-        };
         assert_eq!(verified.state, BootState::Verified, "{what}");
         assert_eq!(remakes.load(Ordering::SeqCst), 1, "{what}: made again once");
         assert_eq!(std::fs::read(&copy).unwrap(), good.disk, "{what}");
@@ -580,8 +577,8 @@ fn fr14_a_broken_copy_the_host_made_of_a_sound_image_is_made_again_and_the_boot_
     hosts_failure(&why, "a broken copy, not made again");
 
     // A copy that cannot be made again, or still does not pass once it was, is the host's
-    // problem, made only once in a start. The image's own disk has just passed, so the same
-    // start goes on from it, without the copy, verified as that disk is.
+    // problem, made only once in a start. The kernel reads nothing but the copy, so the start
+    // fails and says what kept the copy from being made.
     let full = || -> Result<(), String> {
         remakes.fetch_add(1, Ordering::SeqCst);
         Err("there is not enough space on the disk".into())
@@ -590,9 +587,6 @@ fn fr14_a_broken_copy_the_host_made_of_a_sound_image_is_made_again_and_the_boot_
         remakes.fetch_add(1, Ordering::SeqCst);
         std::fs::write(&copy, &half).map_err(|e| e.to_string())
     };
-    let own = checker
-        .verify(&boot(&dir))
-        .expect("the image's own disk passes");
     type Remake<'a> = &'a dyn Fn() -> Result<(), String>;
     let cases: [(&str, Remake, &str); 2] = [
         (
@@ -609,30 +603,11 @@ fn fr14_a_broken_copy_the_host_made_of_a_sound_image_is_made_again_and_the_boot_
     for (what, remake, said) in cases {
         std::fs::write(&copy, &half).unwrap();
         remakes.store(0, Ordering::SeqCst);
-        let checked = checker
+        let why = checker
             .verify_remaking(&image, remake)
-            .unwrap_or_else(|why| panic!("{what}: the start goes on, not {why}"));
-        let CheckedBoot::OwnDisk {
-            verified,
-            copy_problem,
-        } = checked
-        else {
-            panic!("{what} is not attached: {checked:?}");
-        };
-        assert_eq!(verified, own, "{what}: as the image's own disk boots");
-        assert_eq!(verified.state, BootState::Verified, "{what}");
-        assert!(copy_problem.contains(said), "{what}: {copy_problem}");
-        assert!(
-            copy_problem.contains("the image's own disk"),
-            "{what}: {copy_problem}"
-        );
-        // A problem of the host's, not the account of a start that did not happen.
-        assert!(!is_not_checked(&copy_problem), "{what}: {copy_problem}");
-        assert!(!is_not_verified(&copy_problem), "{what}: {copy_problem}");
-        assert!(
-            !crate::start_failure::is_image_problem(&copy_problem),
-            "{what}: {copy_problem}"
-        );
+            .expect_err("a copy that does not pass is not booted");
+        assert!(why.contains(said), "{what}: {why}");
+        hosts_failure(&why, what);
         assert_eq!(remakes.load(Ordering::SeqCst), 1, "{what}: no second try");
     }
     let _ = std::fs::remove_dir_all(&dir);

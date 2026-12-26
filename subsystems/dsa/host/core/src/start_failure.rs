@@ -1,17 +1,17 @@
 //! Which side a failed start of Android failed on: the host, or the guest.
 //!
-//! A start the host refused (its hypervisor or network service would not create or start the
-//! VM, the VM's process ended before the guest's kernel printed anything, the network could not
+//! A start the host refused (its hypervisor or network service would not let programs
+//! run Android's code, the kernel's process ended before the guest's kernel printed anything, the network could not
 //! be attached) says nothing about the Android image: the same image starts once the host is
 //! fixed. Such a failure never marks the image failed or rolls it back, and the user is told
 //! it is a problem with this computer, with its reason. Only a failure after the guest ran
 //! (the boot never finishes, the guest dies while booting) counts against the image.
 //!
-//! One kind of start fails before any VM is made and is still the image's: the image does not
+//! One kind of start fails before anything runs and is still the image's: the image does not
 //! bring a file its boot needs ([`image_problem`]), such as its initrd, or brings one whose
 //! contents its boot cannot use ([`unusable_file`]), such as a system disk that is not a disk.
 //! No host can boot that image, so the session reports it as the guest's failure and an update
-//! on trial is rolled back, whatever the launcher says about a start that made no VM. Which
+//! on trial is rolled back, whatever the launcher says about a start that ran nothing. Which
 //! errors reading a file are the image's and which the host's is decided once, by the error's
 //! kind ([`read_error_side`]).
 //!
@@ -20,7 +20,7 @@
 //! on it the same way on every host.
 //!
 //! One host-side failure gets words of its own: a computer whose virtualization is off
-//! ([`virtualization_off`]) runs no VM at all until the user turns it on, so every surface
+//! ([`virtualization_off`]) cannot run Android until the user turns it on, so every surface
 //! says so instead of the raw error, and names the causes the host found and how to fix each
 //! ([`virtualization_text`], from [`crate::host_virtualization`]). When the host could not
 //! tell, it names all three ([`virtualization_off_text`]).
@@ -50,15 +50,15 @@ impl FailureSide {
 
     /// The side of a boot that ended, from its console: `Some(printed)` when the console was
     /// kept, `None` when it could not be kept for this boot. Without a console nothing shows
-    /// that the guest's kernel ran, and a VM process that died at start looks the same as a
+    /// that the guest's kernel ran, and a kernel process that died at start looks the same as a
     /// guest that died later, so the image is not blamed: it stays on trial, and the next
     /// start tries it again.
     pub fn from_console(printed: Option<bool>) -> FailureSide {
         FailureSide::from_guest_output(printed.unwrap_or(false))
     }
 
-    /// The side of a boot whose VM ended: the host's when `host_ended_it` (the process that
-    /// runs the VM died or was killed, or a device the host gives the VM failed), whatever the
+    /// The side of a boot whose guest ended: the host's when `host_ended_it` (the process that
+    /// runs its kernel died or was killed, or a device the host gives the guest failed), whatever the
     /// guest printed, since the same image starts once the host works; otherwise as
     /// [`from_console`](Self::from_console) reads `printed`. Each platform says only what it
     /// saw; this decides.
@@ -147,7 +147,7 @@ pub fn localized_host_problem(lang: UiLanguage, reason: &str) -> Option<String> 
     host_problem_reason(first).map(|why| host_problem_text(lang, why))
 }
 
-/// The account a host gives when it found, without trying to start a VM, that its hypervisor
+/// The account a host gives when it found, without trying to start a guest, that its hypervisor
 /// is not running. A start failure that says it is read as [`virtualization_off`].
 pub const HYPERVISOR_NOT_RUNNING: &str =
     "the hypervisor is not running on this computer, so virtualization is off";
@@ -171,7 +171,9 @@ pub fn cannot_run_programs(why: Unusable, has_settings: bool) -> String {
 
 /// Phrases of a start failure that mean the computer runs no hypervisor, in lower case: the
 /// hypervisor service's own words for it, [`HYPERVISOR_NOT_RUNNING`], and the start of
-/// [`HYPERVISOR_NOT_FOR_PROGRAMS`].
+/// [`HYPERVISOR_NOT_FOR_PROGRAMS`]. The service's words and the codes below come from versions that
+/// ran Android in a VM: a trial they recorded as failed for it is still read here
+/// ([`host_side_reason`]).
 const VIRTUALIZATION_OFF_PHRASES: [&str; 4] = [
     "host compute system is not available",
     "hyper-v is not installed",
@@ -196,7 +198,7 @@ fn error_codes(line: &str) -> impl Iterator<Item = String> + '_ {
 }
 
 /// Whether a start failure's reason (or a status's last reason) says the computer could not
-/// run the VM because virtualization is off: the processor's virtualization is turned off in
+/// run the guest because virtualization is off: the processor's virtualization is turned off in
 /// the firmware, the hypervisor feature is not installed, or the hypervisor is kept from
 /// starting by the boot configuration. Only the first line counts: the lines below it are the
 /// guest's console, whose hex numbers are addresses.
@@ -260,7 +262,7 @@ pub fn is_image_problem(reason: &str) -> bool {
 ///   is cut short), or that is not there (`NotFound`), is the image's. No host boots it.
 /// - The same in a file the host made is the host's: its copy of the image's system disk, cut
 ///   short by a crash or a full disk, is made again from the image
-///   (by the VM structure's verified boot), and a user's disk holds the user's
+///   ([`crate::direct_mapped_disk`]), and a user's disk holds the user's
 ///   data, which says nothing about the image.
 /// - Everything else is the host's: access denied, a file another program locked or holds
 ///   without sharing, a device error. The host can fix those, and the same image boots then.

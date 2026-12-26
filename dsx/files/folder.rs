@@ -25,7 +25,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
 
 use dsx_base::number::number;
 
-use crate::file_share::ninep::{check_name, errno, errno_of};
+use crate::errno;
 
 #[cfg(windows)]
 #[path = "folder.mingw.rs"]
@@ -68,6 +68,9 @@ pub const OWN: u32 = 8;
 /// for each, and what is below it is the drive's. The drives are asked of the host each time, so
 /// one that is plugged in is there at once, and one that is taken out is gone.
 pub const EVERY_DRIVE: &str = "*";
+
+/// The longest name a guest file system takes.
+const MAX_NAME: usize = 255;
 
 /// The place to write at that is the end of the file, wherever that is by then.
 pub const END: u64 = u64::MAX;
@@ -1053,6 +1056,65 @@ fn write_zeros(
     Ok(())
 }
 
+/// The size in bytes of the host's disk that the folder at `path` is on, and what is free of it for
+/// this program.
+pub fn disk_space(path: &Path) -> io::Result<(u64, u64)> {
+    host::space(path)
+}
+
 fn number_of(why: io::Error) -> Errno {
     host::number_of(&why).unwrap_or_else(|| errno_of(why))
+}
+
+/// Refuses a name the guest sends that is not one plain name in a folder: empty, `.` or
+/// `..`, too long, with a folder separator, a drive or stream separator (`:`), a control
+/// character or a character the host's file systems do not take, ending in a dot or a space
+/// (which some host file systems drop, so two names would be one file), or a device name the
+/// host reserves.
+fn check_name(name: &str) -> Result<(), Errno> {
+    if name.is_empty() || name == "." || name == ".." {
+        return Err(errno::EACCES);
+    }
+    if name.len() > MAX_NAME {
+        return Err(errno::ENAMETOOLONG);
+    }
+    if name.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|'])
+        || name.chars().any(|c| c.is_control())
+        || name.ends_with('.')
+        || name.ends_with(' ')
+    {
+        return Err(errno::EINVAL);
+    }
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .trim_end()
+        .to_ascii_uppercase();
+    let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || ((stem.starts_with("COM") || stem.starts_with("LPT"))
+            && stem.len() == 4
+            && stem.as_bytes()[3].is_ascii_digit());
+    if reserved {
+        return Err(errno::EINVAL);
+    }
+    Ok(())
+}
+
+/// The Linux error number for a host error, from what kind of error it is.
+fn errno_of(error: io::Error) -> Errno {
+    use io::ErrorKind as Kind;
+    match error.kind() {
+        Kind::NotFound => errno::ENOENT,
+        Kind::PermissionDenied => errno::EACCES,
+        Kind::AlreadyExists => errno::EEXIST,
+        Kind::InvalidInput => errno::EINVAL,
+        Kind::NotADirectory => errno::ENOTDIR,
+        Kind::IsADirectory => errno::EISDIR,
+        Kind::DirectoryNotEmpty => errno::ENOTEMPTY,
+        Kind::StorageFull => errno::ENOSPC,
+        Kind::ReadOnlyFilesystem => errno::EROFS,
+        Kind::ResourceBusy | Kind::ExecutableFileBusy => errno::EBUSY,
+        _ => errno::EIO,
+    }
 }

@@ -2,7 +2,7 @@
 //! the kernel say on the `graphics-memory` link, and the renderer's side of it.
 //!
 //! The guest's processes reach the memory through `/dev/dsa_graphics_memory`, which the kernel
-//! serves itself, with the same grants table and release slots a VM's kernel has
+//! serves itself, with the grants table and release slots of
 //! ([`crate::graphics_memory`]). The memory is the kernel's own, lent to the renderer: nothing is
 //! reserved, and the window is only the renderer's address space.
 //!

@@ -1,15 +1,12 @@
-//! `/data`'s file system as large as its partition, when nothing grows it as it fills.
+//! `/data`'s file system as large as its partition.
 //!
-//! A host that follows its volume gives its numbers for `/data` in the bootconfig
-//! (`androidboot.dsa.data_space`, [`crate::data_disk`]): its kernel grows `/data`'s ext4 online
-//! as it fills, so the file system stays as small as what Android wrote. Without those numbers
-//! nothing grows it, so the file system has to be as large as its partition. A file system can
-//! be smaller: on a boot on the kernel process a new `/data` is the image's 8 GiB template
-//! ([`crate::data_template`]), so its journal and inode tables are not sized after the volume. Android's fs_mgr has no step that grows a file
+//! The file system can be smaller than its partition: a new `/data` is the image's 8 GiB template
+//! ([`crate::data_template`]), so its journal and inode tables are not sized after the volume,
+//! and the partition follows the host's volume. Android's fs_mgr has no step that grows a file
 //! system to its partition, so this does it.
 //!
-//! After `/data` is mounted, init starts [`MODE`] ([`run`]): when the host gave no numbers and
-//! the file system has fewer blocks than its partition holds, it asks ext4 to grow online
+//! After `/data` is mounted, init starts [`MODE`] ([`run`]): when the file system has fewer
+//! blocks than its partition holds, it asks ext4 to grow online
 //! (`EXT4_IOC_RESIZE_FS`) to the partition's end. The kernel's own resize does the work in its
 //! journal, a group at a time, and writes the new block count last, so a stop at any moment
 //! leaves a file system that mounts with every file in it: either the old size, or a larger
@@ -40,8 +37,7 @@
 //! the journal. An ext4 without group checksums would have both bitmaps of every group written
 //! and its inode tables marked as zeroed: [`run`] does not grow one, and says so.
 //!
-//! Where the kernel is a program of the host, `/data` is the kernel's `hosted_data` over the
-//! ext4, which is mounted under `/mnt/vendor` ([`system::HOSTED_DATA_FOLDER`]): `/data` there
+//! `/data` is the kernel's `hosted_data` over the ext4, which is mounted under `/mnt/vendor` ([`system::HOSTED_DATA_FOLDER`]): `/data` there
 //! reports the host's volume, not the ext4's blocks, and is not the ext4's device. So the
 //! helper reads and grows the ext4 through its own vendor folder there when it is mounted, and
 //! through `/data/vendor` otherwise.
@@ -54,15 +50,12 @@
 
 use std::io;
 
-/// The command line mode init runs after `/data` is mounted, with the host's numbers for
-/// `/data` from the boot's bootconfig (empty when the host gave none) as its argument.
+/// The command line mode init runs after `/data` is mounted.
 pub const MODE: &str = "--data-fill";
 
 /// What [`plan`] decided.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Fill {
-    /// The host gave its numbers for `/data`: the kernel grows it as it fills.
-    HostGrowsIt,
     /// `/data` is mounted from a device other than its partition (a checkpoint): not now.
     NotOnItsPartition,
     /// The file system holds the whole partition already.
@@ -85,18 +78,9 @@ pub trait DataVolume {
     fn grow(&mut self, blocks: u64) -> io::Result<()>;
 }
 
-/// What to do with `/data`, from the host's numbers `numbers` (the bootconfig's value, empty
-/// when there are none), the device it is mounted from, its partition's device and size, and
-/// the file system's block size and blocks.
-pub fn plan(
-    numbers: &str,
-    mounted_from: u64,
-    partition: (u64, u64),
-    blocks: (u64, u64),
-) -> Result<Fill, String> {
-    if crate::data_disk::parse_data_space(numbers).is_some() {
-        return Ok(Fill::HostGrowsIt);
-    }
+/// What to do with `/data`, from the device it is mounted from, its partition's device and size,
+/// and the file system's block size and blocks.
+pub fn plan(mounted_from: u64, partition: (u64, u64), blocks: (u64, u64)) -> Result<Fill, String> {
     let (device, partition_bytes) = partition;
     if mounted_from != device {
         return Ok(Fill::NotOnItsPartition);
@@ -131,7 +115,7 @@ pub fn groups_start_unused(ro_compat: u32) -> bool {
 /// Grows `/data`'s file system to its partition when [`plan`] says so and its new groups start
 /// uninitialized ([`groups_start_unused`]), and logs what it did with `say`. Always 0: a file
 /// system left as it is still mounts, so the boot goes on.
-pub fn run(numbers: &str, volume: &mut dyn DataVolume, say: &dyn Fn(&str)) -> i32 {
+pub fn run(volume: &mut dyn DataVolume, say: &dyn Fn(&str)) -> i32 {
     let planned = (|| {
         let mounted_from = volume
             .mounted_from()
@@ -142,7 +126,7 @@ pub fn run(numbers: &str, volume: &mut dyn DataVolume, say: &dyn Fn(&str)) -> i3
         let blocks = volume
             .blocks()
             .map_err(|e| format!("its size could not be read: {e}"))?;
-        plan(numbers, mounted_from, partition, blocks).map(|fill| (fill, blocks.0))
+        plan(mounted_from, partition, blocks).map(|fill| (fill, blocks.0))
     })();
     let planned = match planned {
         Ok((Fill::Grow { from, blocks }, block_bytes)) => match volume.ro_compat() {

@@ -413,7 +413,7 @@ mod tests {
             &Name::from_dotted("localhost").unwrap(),
             TYPE_A,
         ));
-        let answer = crate::answer(&query, false, |_, question| {
+        let answer = crate::answer(&query, false, |question| {
             response_of(question, WindowsResolver.resolve(question, &query))
         });
         let answer = wire::parse(&answer.expect("an answer")).unwrap();

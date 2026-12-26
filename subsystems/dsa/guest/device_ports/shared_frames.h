@@ -8,8 +8,8 @@
 // host sees the same ones. A large frame (sound, a packet, a picture) is then written there once
 // and only its place goes on the stream: its length with kInMemory set, then its position, eight
 // bytes, little endian. A small frame, or one that finds no room, goes on the stream as it is,
-// so the stream keeps the frames' order. In a VM the socket cannot be mapped, and every frame
-// goes on the stream.
+// so the stream keeps the frames' order. A program of the host that runs elsewhere has no such
+// memory, and every frame goes on the stream.
 //
 // The HAL writes the header before it names a frame there (eight-byte numbers, little endian):
 //   0  "DSXFRAME"
@@ -53,7 +53,7 @@ class SharedFrames {
 
     // Maps the memory of the connection `fd`: `sent` bytes for the HAL's frames, `received` for
     // the host's, and `own` for the device, which begins at a whole kSharedPiece. False, with
-    // errno, where the connection has no such memory (a VM's socket, a host program elsewhere);
+    // errno, where the connection has no such memory (a host program elsewhere);
     // every frame then goes on the stream.
     bool map(int fd, size_t sent, size_t received, size_t own = 0) {
         unmap();

@@ -1092,8 +1092,8 @@ mod tests {
         assert_eq!(bootconfig(None, false), BOOTCONFIG_OFF);
         assert_eq!(bootconfig(None, true), BOOTCONFIG_OFF);
         assert_eq!(bootconfig(Some(&package), false), "");
-        // The direct-mapped mode takes the image from its own partition.
-        let mapped = crate::addon_disk::direct_mapped_bootconfig(&bootconfig(Some(&package), true));
+        // A boot that maps the disk takes the image from its own partition.
+        let mapped = crate::addon_disk::mapped_bootconfig(&bootconfig(Some(&package), true));
         assert!(
             mapped.contains("androidboot.dsa.widevine_image = \"dax\"\n"),
             "{mapped}"

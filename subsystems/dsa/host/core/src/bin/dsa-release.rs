@@ -146,8 +146,8 @@ fn image_entry(base: &str, dir: &str) -> Result<String, String> {
 }
 
 /// Records in the image folder `dir`'s `image.json` what the host checks the disks it makes
-/// from `system.vhdx` against: under `direct_mapped.system_disk` the uncompressed copy the
-/// direct-mapped mode maps (made here exactly as the host makes it, with the partitions
+/// from `system.vhdx` against: under `direct_mapped.system_disk` the uncompressed copy a
+/// start maps (made here exactly as the host makes it, with the partitions
 /// `direct_mapped.verified_partitions` names left as they are), and under `system_disk_raw`
 /// the disk as it is, which hosts that attach raw disks copy out of the VHDX. The release list
 /// signs `image.json` by its hash, so both are signed with it, and the download is unchanged.
@@ -163,7 +163,9 @@ fn direct_mapped(dir: &str) -> Result<String, String> {
     let entry = manifest
         .get_mut("direct_mapped")
         .and_then(|e| e.as_object_mut())
-        .ok_or("image.json has no direct_mapped entry, so the image has no table for the mode")?;
+        .ok_or(
+            "image.json has no direct_mapped entry, so the image has no mount table for the copy",
+        )?;
     let keep: Vec<String> = entry
         .get("verified_partitions")
         .and_then(|v| v.as_array())
