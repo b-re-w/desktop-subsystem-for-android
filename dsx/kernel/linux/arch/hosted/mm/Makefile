@@ -13,7 +13,7 @@ ifdef CONFIG_HOSTED_X86_64
 obj-$(CONFIG_HOSTED_TEST_MEMORY) += direct_test_x86_64.o shown_test_x86_64.o
 endif
 ifdef CONFIG_HOSTED_TEST_SPENT
-obj-$(CONFIG_HOSTED_TEST_MEMORY) += space_test.o
+obj-$(CONFIG_HOSTED_TEST_MEMORY) += space_test.o gather_test.o
 endif
 obj-$(CONFIG_CROSS_MEMORY_ATTACH) += process_vm.o
 obj-$(CONFIG_PAGE_REPORTING) += away.o let_go.o lists.o report.o shortage.o small.o stacks.o

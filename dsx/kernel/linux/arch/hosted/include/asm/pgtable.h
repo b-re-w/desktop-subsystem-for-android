@@ -435,7 +435,20 @@ void update_mmu_cache_pmd(struct vm_area_struct *vma, unsigned long address, pmd
  * one in place of another is the whole of it.
  */
 #define pmdp_establish generic_pmdp_establish
+
+/*
+ * A huge page is taken out of the table, which whoever looks without the lock may find at once: that
+ * the host does not know yet is there to be found before it (hosted_gather_add()).
+ */
+#define __HAVE_ARCH_PMDP_HUGE_GET_AND_CLEAR_FULL
+pmd_t pmdp_huge_get_and_clear_full(struct vm_area_struct *vma, unsigned long address, pmd_t *pmdp,
+				   int full);
 #endif
+
+/* As the generic one, but others can find that the host is yet to hear of it (hosted_gather_add()). */
+#define modify_prot_commit_ptes modify_prot_commit_ptes
+void modify_prot_commit_ptes(struct vm_area_struct *vma, unsigned long address, pte_t *ptep,
+			     pte_t was, pte_t is, unsigned int count);
 
 /*
  * A fault on a page the tables already hold takes nothing away: whoever handles the fault

@@ -22,6 +22,12 @@ typedef struct {
 	 * and the host would attach a page the kernel has given to something else.
 	 */
 	spinlock_t lock;
+	/*
+	 * Under the lock: the tasks that changed the tables and have not told the host of it yet, each
+	 * with where (struct hosted_gather), in the order in which they began, and how many ever did.
+	 */
+	struct list_head gathers;
+	unsigned long gathered;
 	/* The host's name for the address space; 0 for one that holds no guest process. */
 	unsigned long space;
 	/* The pages the kernel gave the host with the space, to free when the space ends. */
@@ -33,6 +39,8 @@ typedef struct {
 	atomic_t needed;
 	/* Whether a process was made by fork from this one, and may share pages with it. */
 	bool forked;
+	/* Nobody uses the address space any more, and the host's process has nothing of it. */
+	bool emptied;
 	/*
 	 * The task that makes a process by fork from this one, once the host was told that nothing the
 	 * two share is written any more (mm/space.c), until that holds. NULL otherwise.
