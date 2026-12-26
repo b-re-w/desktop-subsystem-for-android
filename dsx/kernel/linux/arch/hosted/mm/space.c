@@ -492,7 +492,7 @@ static void run_end(struct run *run)
 			hosted_host->space_map(run->space, run->guest + (queued << PAGE_SHIFT),
 					       run->pages - queued,
 					       run->at + (queued << PAGE_SHIFT), run->access);
-	} else {
+	} else if (!hosted_queue_unmap(run->mm, run->guest, run->pages)) {
 		hosted_host->space_unmap(run->space, run->guest, run->pages);
 	}
 	if (run->access)
