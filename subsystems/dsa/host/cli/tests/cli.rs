@@ -1433,6 +1433,7 @@ fn pr3_the_settings_show_the_vulkan_driver_and_what_the_renderer_runs_on() {
         adb_shell_root: String::new(),
         root_approval: String::new(),
         root_approver_unrecorded: false,
+        folder_states: Vec::new(),
         imported_certificates: Vec::new(),
     };
     let json = dsa_cli::settings_json(&report);
@@ -1625,6 +1626,7 @@ fn fr28_the_settings_list_the_root_certificates_found_and_where() {
         adb_shell_root: String::new(),
         root_approval: String::new(),
         root_approver_unrecorded: false,
+        folder_states: Vec::new(),
         imported_certificates: vec![ImportedCertificate {
             subject: "CN=Filter Root, O=Example Filter".into(),
             issuer: "CN=Filter Root, O=Example Filter".into(),
@@ -1651,6 +1653,55 @@ fn fr28_the_settings_list_the_root_certificates_found_and_where() {
     );
 }
 
+/// On a host that asks the user before a program opens a folder of theirs, the settings say what
+/// became of each shared one, so that no refusal goes unseen.
+#[test]
+fn fr29_the_settings_say_what_became_of_each_shared_folder() {
+    use dsa_host_core::android_api::SettingsReport;
+    use dsa_host_core::held_folders::FolderState;
+    use dsa_host_core::settings::Settings;
+    let states = [
+        ("Documents", FolderState::Refused),
+        ("Downloads", FolderState::Waiting),
+        ("Music", FolderState::Shared),
+    ];
+    let mut report = SettingsReport {
+        settings: Settings::default(),
+        facts: Default::default(),
+        network: None,
+        adb_auto_connect_state: Default::default(),
+        touch_gestures: Default::default(),
+        graphics: Default::default(),
+        adb_shell_root: String::new(),
+        root_approval: String::new(),
+        root_approver_unrecorded: false,
+        imported_certificates: Vec::new(),
+        folder_states: states.map(|(name, state)| (name.to_owned(), state)).into(),
+        install: Default::default(),
+    };
+    assert_eq!(
+        dsa_cli::settings_json(&report)["shared_folder_states"],
+        serde_json::json!([
+            {"folder": "Documents", "state": "refused"},
+            {"folder": "Downloads", "state": "waiting"},
+            {"folder": "Music", "state": "shared"},
+        ])
+    );
+    let text = dsa_cli::describe_settings(&report);
+    assert!(
+        text.contains("Documents: this computer's privacy settings keep DSA out"),
+        "{text}"
+    );
+    assert!(text.contains("Downloads: waiting"), "{text}");
+    assert!(!text.contains("Music: "), "{text}");
+    // Where the host needs no consent, nothing is said of it.
+    report.folder_states.clear();
+    assert_eq!(
+        dsa_cli::settings_json(&report)["shared_folder_states"],
+        serde_json::json!([])
+    );
+}
+
 #[test]
 fn fr5_the_touch_gestures_line_says_why_it_cannot_be_used_and_is_hidden_without_gestures() {
     use dsa_host_core::android_api::SettingsReport;
@@ -1666,6 +1717,7 @@ fn fr5_the_touch_gestures_line_says_why_it_cannot_be_used_and_is_hidden_without_
         adb_shell_root: String::new(),
         root_approval: String::new(),
         root_approver_unrecorded: false,
+        folder_states: Vec::new(),
         imported_certificates: Vec::new(),
     };
     let line = |report: &SettingsReport| {
@@ -5175,6 +5227,7 @@ fn fr15_settings_say_where_program_updates_come_from() {
         adb_shell_root: String::new(),
         root_approval: String::new(),
         root_approver_unrecorded: false,
+        folder_states: Vec::new(),
         imported_certificates: Vec::new(),
     };
     let text = dsa_cli::describe_settings(&report);
@@ -5914,6 +5967,7 @@ fn fr15_dsa_settings_chooses_whether_to_take_prereleases() {
         adb_shell_root: String::new(),
         root_approval: String::new(),
         root_approver_unrecorded: false,
+        folder_states: Vec::new(),
         imported_certificates: Vec::new(),
     };
     let channel_line = |report: &SettingsReport| {
@@ -5950,6 +6004,7 @@ fn fr35_the_settings_apps_read_root_elevation_and_each_apps_level() {
         adb_shell_root: String::new(),
         root_approval: String::new(),
         root_approver_unrecorded: false,
+        folder_states: Vec::new(),
         imported_certificates: Vec::new(),
     };
     assert_eq!(dsa_cli::settings_json(&report)["root_elevation"], true);
@@ -5992,6 +6047,7 @@ fn fr35_dsa_settings_says_when_polkit_does_not_record_the_approver() {
         adb_shell_root: String::new(),
         root_approval: "admin".into(),
         root_approver_unrecorded: unrecorded,
+        folder_states: Vec::new(),
         imported_certificates: Vec::new(),
     };
     // The notice comes right under the root approval line, with the command that turns the
@@ -6032,6 +6088,7 @@ fn fr35_dsa_settings_names_the_approval_mode_in_one_plain_sentence() {
             adb_shell_root: String::new(),
             root_approval: mode.into(),
             root_approver_unrecorded: false,
+            folder_states: Vec::new(),
             imported_certificates: Vec::new(),
         };
         let text = dsa_cli::describe_settings(&report);

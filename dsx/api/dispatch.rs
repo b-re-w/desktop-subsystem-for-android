@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use dsx_base::resize_trace::{self, detail_requested, ResizeTrace};
+use dsx_files::held_folders::{states_from_wire, states_to_wire, FolderStates, HeldFolders};
 use dsx_hal::app_audio::{self, AppAudioWatch};
 use dsx_hal::geocode::{self, GeocodeOutcome, GeocodeQuery};
 use dsx_hal::graphics_state::GraphicsState;
@@ -194,6 +195,14 @@ pub trait UserGuest: Send + Sync {
     fn share_folders(&self, on: bool, folders: Vec<String>) {
         let _ = (on, folders);
     }
+    /// The user's shared folders, where a program of theirs holds them for this guest. `None`
+    /// where the host's service opens them itself.
+    fn held_folders(&self) -> Option<Arc<HeldFolders>> {
+        None
+    }
+    /// The program that holds the folders said what became of them, or is gone: the guest is
+    /// shown what it has now, and whoever follows the settings hears of it.
+    fn held_folders_changed(&self) {}
     /// Lets this guest trust the root certificates a user or an administrator added to the
     /// computer (`on`), or takes them away, as the user's setting says.
     fn trust_host_certificates(&self, on: bool) {
@@ -1161,6 +1170,10 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
                 self.serve_bluetooth(connection, &peer, request.id);
                 return None;
             }
+            if let Some(request::Body::ServeSharedFolders(_)) = request.body {
+                self.serve_shared_folders(connection, &peer, request.id);
+                return None;
+            }
             if let Some(request::Body::WatchGeocoding(_)) = request.body {
                 self.watch_geocoding(connection, &peer, request.id);
                 return None;
@@ -1795,6 +1808,93 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
         android.bluetooth_server_gone(served.id);
     }
 
+    /// Answers a ServeSharedFolders request, then tells the client which of the user's folders are
+    /// shared, now and each time their settings are saved, and takes what it says became of them,
+    /// until it goes away or another client serves them. The folders go with it.
+    fn serve_shared_folders(&self, mut connection: Box<dyn Connection>, peer: &Peer, id: u64) {
+        let held = match self.guests.guest(&peer.user) {
+            Err(why) => Err(why),
+            Ok(android) => match android.held_folders() {
+                Some(folders) => Ok((android, folders)),
+                None => Err(format!(
+                    "this computer opens the folders shared with this {} itself",
+                    U::Subsystem::IDENTITY.guest
+                )),
+            },
+        };
+        let (android, folders) = match held {
+            Ok(held) => held,
+            Err(why) => {
+                let _ = send(
+                    &mut *connection,
+                    Body::Response(Response {
+                        id,
+                        body: Some(error(ErrorCode::Unavailable, why)),
+                    }),
+                );
+                return;
+            }
+        };
+        let answer = Response {
+            id,
+            body: Some(response::Body::Done(types::Done {})),
+        };
+        if send(&mut *connection, Body::Response(answer)).is_err() {
+            return;
+        }
+        let bell = Bell::new();
+        let holder = folders.hold(&bell);
+        android.held_folders_changed();
+        let mut told = None;
+        carry_stream::<U::Subsystem>(
+            connection,
+            peer,
+            "serves the shared folders",
+            bell,
+            |out| {
+                let Some((save, wanted)) = folders.wanted(holder) else {
+                    return false;
+                };
+                if told == Some(save) {
+                    return true;
+                }
+                told = Some(save);
+                out.send(Body::SharedFoldersWanted(types::SharedFoldersWanted {
+                    folders: wanted,
+                }))
+            },
+            |frame, _| match decode(&frame) {
+                Ok(Envelope {
+                    body: Some(Body::SharedFolderStates(states)),
+                }) => {
+                    if folders.told(holder, states_from_wire(states.folders)) {
+                        android.held_folders_changed();
+                    }
+                    true
+                }
+                Ok(_) => {
+                    eprintln!(
+                        "local API: a client of {} sent something other than the state of its \
+                         folders on a connection that serves them; closing its connection",
+                        peer.user
+                    );
+                    false
+                }
+                Err(error) => {
+                    eprintln!(
+                        "local API: a client of {} sent an unreadable frame on a connection that \
+                         serves the shared folders ({error}); dropping it",
+                        peer.user
+                    );
+                    true
+                }
+            },
+        );
+        if folders.gone(holder) {
+            android.held_folders_changed();
+        }
+    }
+
     /// Answers a WatchStatus request, then tells the client the state of its guest, why it
     /// last stopped and its VM, at once and again each time one of them changes, and that
     /// settings were saved each time they are. Nothing is sent, and nothing wakes, while none
@@ -1834,6 +1934,9 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
         let mut versions_told = self.guest.versions_now(self, peer);
         // The network comes with the settings, and changes with the host's.
         let mut network_told = android.network();
+        // So does what became of the user's shared folders.
+        let folders_now = || android.held_folders().map(|folders| folders.states());
+        let mut folders_told = folders_now();
         carry_stream::<U::Subsystem>(
             connection,
             peer,
@@ -1850,13 +1953,19 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
                 let saved = saves.count();
                 let guest = self.guest.watched_settings(self, &peer.user);
                 let network = android.network();
-                if saved != saves_told || guest != guest_told || network != network_told {
+                let folders = folders_now();
+                if saved != saves_told
+                    || guest != guest_told
+                    || network != network_told
+                    || folders != folders_told
+                {
                     if !out.send(Body::SettingsChanged(types::SettingsChanged {})) {
                         return false;
                     }
                     saves_told = saved;
                     guest_told = guest;
                     network_told = network;
+                    folders_told = folders;
                 }
                 let versions = self.guest.versions_now(self, peer);
                 if versions != versions_told {
@@ -3193,6 +3302,12 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
                 self.report_touch_gestures(peer, report)
             }
             Some(request::Body::ReportGraphics(report)) => self.report_graphics(peer, report),
+            Some(request::Body::IsKernelProcess(asked)) => {
+                let folders = self.held_folders(&peer.user);
+                response::Body::KernelProcess(types::KernelProcess {
+                    is_kernel: folders.is_some_and(|it| it.is_kernel(asked.process_id)),
+                })
+            }
             // The renderer has every piece from the guest's kernel, on a link of its own: the
             // service backs none, and has none to drop.
             Some(request::Body::GrowGraphicsMemory(_) | request::Body::GrowGraphicsTable(_)) => {
@@ -3457,6 +3572,7 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
                     self.guest.settings_wire(),
                 );
                 wire.network = self.network_now(&peer.user);
+                wire.shared_folder_states = states_to_wire(&self.folder_states(&peer.user));
                 self.guest
                     .settings_into(self, &peer.user, &settings, store.as_ref(), &mut wire);
                 self.touch_gestures_now(&peer.user, &mut wire);
@@ -3586,6 +3702,17 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
         }
         reports.insert(peer.user.clone(), state);
         response::Body::Done(types::Done {})
+    }
+
+    /// The folders a program of `user`'s holds for their guest, if one is to.
+    fn held_folders(&self, user: &str) -> Option<Arc<HeldFolders>> {
+        self.guests.guest(user).ok()?.held_folders()
+    }
+
+    /// What became of each folder `user` shares, where a program of theirs holds them.
+    fn folder_states(&self, user: &str) -> FolderStates {
+        let held = self.held_folders(user);
+        held.map(|folders| folders.states()).unwrap_or_default()
     }
 
     /// The caller's network, as their guest reports it.
@@ -3815,6 +3942,7 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
                     self.guest.settings_wire(),
                 );
                 wire.network = self.network_now(&peer.user);
+                wire.shared_folder_states = states_to_wire(&self.folder_states(&peer.user));
                 self.guest
                     .settings_into(self, &peer.user, &settings, store.as_ref(), &mut wire);
                 self.touch_gestures_now(&peer.user, &mut wire);

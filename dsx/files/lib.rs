@@ -35,6 +35,7 @@ pub mod guest_view;
 #[cfg(windows)]
 #[path = "held_folder.mingw.rs"]
 pub mod held_folder;
+pub mod held_folders;
 pub mod image;
 #[cfg(any(
     windows,

@@ -242,6 +242,15 @@ fn fr2_the_window_manager_and_device_lender_have_helper_bundles_of_their_own() {
     ] {
         assert!(devices.contains(key), "{key}");
     }
+    // macOS asks the user about their folders in the name of the program that opens them.
+    let folders = include_str!("../packaging/dsa-wm-Info.plist");
+    for key in [
+        "NSDocumentsFolderUsageDescription",
+        "NSDownloadsFolderUsageDescription",
+        "NSDesktopFolderUsageDescription",
+    ] {
+        assert!(folders.contains(key), "{key}");
+    }
     let build = include_str!("../packaging/build-app.sh");
     assert!(build.contains(r#"make_helper "DSA Window Manager.app" dsa-wm dsa-wm-Info.plist"#));
     assert!(build.contains(r#"make_helper "DSA Devices.app" dsa-devices dsa-devices-Info.plist"#));

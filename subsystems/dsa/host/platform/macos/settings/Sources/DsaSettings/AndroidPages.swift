@@ -728,6 +728,15 @@ struct AdvancedPage: View {
                     }
                     .disabled(!vm.canChooseFolders)
                 }
+                if let title = vm.refusedFoldersTitle {
+                    Banner(kind: .warning, title: title, message: T("SharedFolderRefused.Message"))
+                    Button(T("SharedFolderRefused.Action")) {
+                        Shell.open(link: SettingsViewModel.folderPrivacyLink)
+                    }
+                }
+                if let title = vm.waitingFoldersTitle {
+                    Banner(kind: .info, title: title, message: T("SharedFolderWaiting.Message"))
+                }
                 LinkRow(title: T("AndroidFilesCard.Header"), detail: T("AndroidFilesCard.Description")) {
                     Task { await vm.openAndroidFiles() }
                 }

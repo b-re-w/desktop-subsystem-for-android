@@ -607,6 +607,7 @@ dependencies = [
  "dsx-hal",
  "dsx-kernel",
  "dsx-memory",
+ "dsx-process",
  "dsx-protocol",
  "dsx-transport",
  "dsx-window",

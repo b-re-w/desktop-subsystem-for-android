@@ -542,6 +542,14 @@ impl UserGuest for Session {
         Some(Session::watch_links(self))
     }
 
+    fn held_folders(&self) -> Option<Arc<crate::held_folders::HeldFolders>> {
+        Session::held_folders(self)
+    }
+
+    fn held_folders_changed(&self) {
+        Session::held_folders_changed(self)
+    }
+
     fn share_folders(&self, on: bool, folders: Vec<String>) {
         Session::share_folders(self, on, folders)
     }
@@ -1150,6 +1158,9 @@ pub type ClientError = dsx_api::client::ClientError<Dsa>;
 pub type LanguageServiceStream = dsx_api::client::LanguageServiceStream<Dsa>;
 /// The Bluetooth messages of the caller's Android, from [`HostApiClient::serve_bluetooth`].
 pub type BluetoothServiceStream = dsx_api::client::BluetoothServiceStream<Dsa>;
+/// The caller's shared folders, held for their Android, from
+/// [`HostApiClient::serve_shared_folders`].
+pub type SharedFoldersStream = dsx_api::client::SharedFoldersStream<Dsa>;
 /// The location between the host and the caller's Android, from
 /// [`HostApiClient::watch_location`].
 pub type LocationStream = dsx_api::client::LocationStream<Dsa>;
@@ -1242,6 +1253,11 @@ impl HostApiClient {
     /// As [`Client::serve_bluetooth`]: the client is used up.
     pub fn serve_bluetooth(self) -> Result<BluetoothServiceStream, ClientError> {
         self.0.serve_bluetooth()
+    }
+
+    /// As [`Client::serve_shared_folders`]: the client is used up.
+    pub fn serve_shared_folders(self) -> Result<SharedFoldersStream, ClientError> {
+        self.0.serve_shared_folders()
     }
 
     /// As [`Client::watch_links`]: the client is used up.

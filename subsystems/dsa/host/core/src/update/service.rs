@@ -1385,6 +1385,14 @@ impl UserGuest for UpdatingAndroid {
         UserGuest::watch_links(&*self.session)
     }
 
+    fn held_folders(&self) -> Option<Arc<crate::held_folders::HeldFolders>> {
+        UserGuest::held_folders(&*self.session)
+    }
+
+    fn held_folders_changed(&self) {
+        UserGuest::held_folders_changed(&*self.session)
+    }
+
     fn share_folders(&self, on: bool, folders: Vec<String>) {
         UserGuest::share_folders(&*self.session, on, folders)
     }

@@ -38,7 +38,9 @@ use dsa_host_core::file_share::{ShareHost, Sharing, FOLDERS};
 use dsa_host_core::host_keys::Secret;
 use dsa_host_core::host_virtualization::HostVirtualization;
 use dsa_host_core::hosted_boot::shared_folder;
-use dsa_host_core::kernel_launch::{KernelFolder, KernelLink, KernelOrders, KernelStart};
+use dsa_host_core::kernel_launch::{
+    KernelFolder, KernelLink, KernelOffers, KernelOrders, KernelStart,
+};
 use dsa_host_core::kernel_record::KernelRecord;
 use dsa_host_core::session::{GuestExit, GuestLauncher, GuestStall};
 use dsa_host_core::start_failure::{cannot_run_programs, FailureSide};
@@ -244,6 +246,9 @@ pub struct KernelLauncher {
     /// The user's folders their Android may show: without them, it shows none.
     shares: Option<KernelShares>,
     reading: Reading,
+    /// Where a program of the user's offers the kernel their folders, on a host that lets only
+    /// such a program into them.
+    offers: Option<PathBuf>,
     kernel: KernelProcess,
     /// What the kernel that runs is told.
     orders: KernelOrders,
@@ -419,6 +424,7 @@ impl KernelLauncher {
                 let named = thread::Builder::new().name("dsa-kernel".into());
                 named.spawn(read).map(drop)
             }),
+            offers: None,
             kernel: KernelProcess::default(),
             orders: KernelOrders::default(),
             running: None,
@@ -451,6 +457,13 @@ impl KernelLauncher {
     /// Gives each kernel the user's folders of `shares`.
     pub fn with_shares(mut self, shares: KernelShares) -> KernelLauncher {
         self.shares = Some(shares);
+        self
+    }
+
+    /// Has each kernel take the user's folders from the program of theirs that offers them at
+    /// `place`, in place of being let into them ([`Self::with_shares`]).
+    pub fn with_offers(mut self, place: PathBuf) -> KernelLauncher {
+        self.offers = Some(place);
         self
     }
 
@@ -522,8 +535,10 @@ impl KernelLauncher {
             first_files: &first_files,
             folders: &boot.folders,
             shared: &shared,
-            // The kernel opens their files itself, with the user's own rights.
-            offered: None,
+            offered: self.offers.as_ref().map(|place| KernelOffers {
+                place: place.display().to_string(),
+                by_service: false,
+            }),
             links: &setup.links,
             names: &setup.names,
             data_disk: data_disk_key.is_some(),

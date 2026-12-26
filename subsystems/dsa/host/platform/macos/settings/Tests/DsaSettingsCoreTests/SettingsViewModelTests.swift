@@ -126,6 +126,30 @@ final class SettingsViewModelTests: XCTestCase {
         XCTAssertFalse(settings.isFolderShared("Pictures"))
     }
 
+    func test_fr29_a_shared_folder_macos_refused_is_named_until_it_is_allowed() async throws {
+        let (cli, service) = make()
+        cli.answer("settings --json", #"""
+            {"file_sharing":true,"shared_folders":["Documents","Downloads","Music"],"shared_folder_states":[
+            {"folder":"Documents","state":"refused"},{"folder":"Downloads","state":"waiting"},
+            {"folder":"Music","state":"shared"}]}
+            """#)
+        let settings = SettingsViewModel(service: service, text: try LanguageText("en"))
+        await settings.load()
+        XCTAssertEqual(settings.refusedFoldersTitle, "macOS blocked access: Documents")
+        XCTAssertEqual(settings.waitingFoldersTitle, "Waiting for access: Downloads")
+        // The choice stays the user's: a folder that is refused is still ticked.
+        XCTAssertTrue(settings.isFolderShared("Documents"))
+        // They allow both, and the watch says that the settings changed.
+        cli.answer("settings --json", #"""
+            {"file_sharing":true,"shared_folders":["Documents","Downloads","Music"],"shared_folder_states":[
+            {"folder":"Documents","state":"shared"},{"folder":"Downloads","state":"shared"},
+            {"folder":"Music","state":"shared"}]}
+            """#)
+        await settings.followSettings()
+        XCTAssertNil(settings.refusedFoldersTitle)
+        XCTAssertNil(settings.waitingFoldersTitle)
+    }
+
     func test_fr17_a_switch_missing_from_an_older_service_reads_as_its_default() async {
         let (cli, service) = make()
         cli.answer("settings --json", "{}")

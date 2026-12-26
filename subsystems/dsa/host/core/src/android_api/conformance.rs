@@ -1240,6 +1240,7 @@ pub fn whole_settings_answer_is_kept(make: MakeLocal<'_>) {
         start_at_sign_in: false,
         host_certificates: false,
         imported_certificates: Vec::new(),
+        shared_folder_states: Vec::new(),
         app_fullscreen: types::FullScreenPlace::Window.into(),
         app_immersive: types::FullScreenPlace::Screen.into(),
         vulkan_driver: "dozen".into(),
