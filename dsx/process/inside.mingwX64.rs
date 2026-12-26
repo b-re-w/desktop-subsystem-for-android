@@ -181,6 +181,12 @@ unsafe fn attach(process: &Process, channel: &Channel, from: u64) -> Result<(), 
     Ok(())
 }
 
+/// Whether byte `from` of the kernel's addresses is in the room behind its memory where its own process
+/// alone has pages of the host's files. Behind that room is what it maps, which others are given.
+fn of_files(process: &Process, from: u64) -> bool {
+    (process.pool.len()..process.files_end).contains(&from)
+}
+
 impl Inside {
     /// [`dsx_syscall::Reply::Enter`]: what the kernel hears of it, which is the host's number of
     /// this thread, and 0 when its calls go on leaving the compartment.
@@ -268,6 +274,10 @@ impl Inside {
                 }
                 spent::touched(channel, Touch::Stopped);
                 Ok(Next::RunsOn)
+            }
+            // Nobody asks for what is certain not to come.
+            Exit::KernelMemory { from } if of_files(process, from) => {
+                self.leave(process, channel, thread, Leaves::WithoutPiece, (0, 0))
             }
             Exit::KernelMemory { from } => {
                 let from = process.pool.start_of(from);

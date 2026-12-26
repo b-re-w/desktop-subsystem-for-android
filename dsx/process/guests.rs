@@ -568,6 +568,13 @@ pub trait Process: Send + Sync + 'static {
     /// goes on with, until the piece goes: the kernel's code in its compartment uses it.
     fn piece_kept(&self, _piece: u64) {}
 
+    /// Gives the process the piece at `piece` of `pool` that nobody asked for, where there is one, and
+    /// returns what [`Process::give_piece`] does. `None` where there is none, or it cannot be given, and
+    /// for a part of what the process is given as a whole.
+    fn give_beside(&self, _pool: &Pool, _piece: u64) -> Option<u64> {
+        None
+    }
+
     /// Forgets the piece at `piece` if it is the one numbered `made`, and says whether it was:
     /// the process is then to let go of it.
     fn piece_gone(&self, _piece: u64, _made: u64) -> bool {
@@ -2400,7 +2407,11 @@ impl<H: Host> Guests<H> {
             self.not_found(from);
             return false;
         }
-        locked(&space).wants(from);
+        {
+            let mut space = locked(&space);
+            space.wants(from);
+            space.wants_beside(from);
+        }
         if !follow(&space, false, |_| true, |_| apply()) {
             return false;
         }
@@ -3652,6 +3663,43 @@ impl<H: Host> Space<H> {
                 at: piece,
                 handle: 0,
             });
+        }
+    }
+
+    /// Has the process be given what there is of the kernel's memory right beside the piece at `piece`, for
+    /// the kernel's code in its compartment, which reaches for half of the pieces near one that it
+    /// reached for. To ask for one takes two threads woken, and to be given one more with it a view.
+    ///
+    /// Nothing is made for it, and nothing waits: what the queue has no room for is asked for when it is
+    /// wanted.
+    fn wants_beside(&mut self, piece: u64) {
+        self.in_turn(|its| its.wants_beside_now(piece));
+    }
+
+    /// As [`Space::wants_beside`], in the space's turn.
+    fn wants_beside_now(&mut self, piece: u64) {
+        /// How much is given at once, with where it begins a multiple of it.
+        const TOGETHER: u64 = 8 * VIEW;
+        let (Some(guest), Some(queue)) = (&self.guest, &self.queue) else {
+            return;
+        };
+        if self.passing || !self.late.is_empty() {
+            return;
+        }
+        let from = piece - piece % TOGETHER;
+        for at in (from..self.memory.len().min(from + TOGETHER)).step_by(VIEW as usize) {
+            // The rest is for what the program does.
+            if queue.room() <= queue.capacity() / 2 {
+                return;
+            }
+            if guest.has_any_piece(at) {
+                continue;
+            }
+            if let Some(theirs) = guest.give_beside(&self.memory, at) {
+                queue.push(Change::Give { at, handle: theirs });
+                guest.piece_named(at, queue.written());
+                guest.piece_kept(at);
+            }
         }
     }
 
@@ -6353,6 +6401,8 @@ mod tests {
         /// What happens as that is done.
         shuts: Mutex<Option<Box<dyn Fn() + Send>>>,
         asked: Mutex<u32>,
+        /// Whether it is given pieces beside those that are asked for.
+        beside: Mutex<bool>,
         /// Whether it applied its changes when it was asked to.
         applies: Mutex<bool>,
     }
@@ -6498,6 +6548,17 @@ mod tests {
 
         fn piece_kept(&self, piece: u64) {
             locked(&self.pieces).keep(piece)
+        }
+
+        #[cfg(windows)]
+        fn give_beside(&self, pool: &Pool, piece: u64) -> Option<u64> {
+            let given = locked(&self.beside).then(|| {
+                pool.with_piece(piece, |_, made| {
+                    locked(&self.pieces).give(piece, made);
+                    1
+                })
+            });
+            given?
         }
 
         fn renewed(&self) {
@@ -7010,6 +7071,35 @@ mod tests {
             "only the last program had it"
         );
         assert_eq!(guest.given(), [VIEW]);
+    }
+
+    /// A thread reaches for one piece, and its process has those beside it with it. Nothing is made for
+    /// that, and what is far away is not given.
+    #[test]
+    #[cfg(windows)]
+    fn x_fr33_the_pieces_there_are_beside_one_that_is_asked_for_come_with_it() {
+        let guests = Guests::with_host(PieceHost);
+        let pool = Arc::new(Pool::create(16 * VIEW).unwrap());
+        for piece in [0, 1, 3, 9] {
+            pool.commit(piece * VIEW, VIEW).unwrap();
+        }
+        let mut space = Space::new(pool.clone(), 0, 1, None, Arc::default());
+        space.queue = Some(Changes::new(pool.clone(), 0, 1));
+        let guest = Arc::new(Holder::default());
+        *locked(&guest.beside) = true;
+        space.guest = Some(guest.clone());
+        let _ = guests.memory.set(pool.clone());
+        (guests.held().spaces).insert(1, Arc::new(Mutex::new(space)));
+        assert!(guests.gives_piece(1, VIEW, &mut BTreeMap::new(), || true));
+        assert_eq!(guest.given(), [0, VIEW, 3 * VIEW]);
+        assert_eq!(pool.piece(2 * VIEW), None, "none was made");
+        // The one that is waited for is first.
+        let gives = |at| Change::Give { at, handle: 1 };
+        let queued = Changes::new(pool, 0, 1).take();
+        assert_eq!(queued, [gives(VIEW), gives(0), gives(3 * VIEW)]);
+        // They stay, also with another program.
+        guest.renewed();
+        assert!(!guest.piece_idle(3 * VIEW, 0));
     }
 
     #[test]

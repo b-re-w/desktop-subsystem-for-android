@@ -294,6 +294,9 @@ struct Process {
     /// Where it is in the kernel's process ([`Start::kernel`]).
     #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
     kernel: [u64; crate::start::KERNEL],
+    /// As [`crate::Start::files_end`].
+    #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
+    files_end: u64,
     /// What each thread rings when it asks that the kernel's process let go.
     bell: usize,
     /// What the kernel's processors sleep on ([`Start::rings`]).
@@ -796,6 +799,7 @@ fn run(
         seated: Mutex::default(),
         pool,
         kernel: start.kernel,
+        files_end: start.files_end,
         bell: start.bell,
         rings: start.rings.into(),
         refused: AtomicBool::new(false),
