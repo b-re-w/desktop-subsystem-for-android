@@ -108,8 +108,16 @@ pub trait Calls: Send {
     }
 
     /// The `len` bytes from `at`, where nothing is, are likely to have fresh pages: what those need of
-    /// the process is done for all of them now. Nothing is there after it still.
-    fn look_after(&mut self, _at: u64, _len: u64) -> Result<()> {
+    /// the process is done for all of them now. Nothing is there after it still. With `still` none of the
+    /// process's code runs until [`Calls::finish`] returns, and the process is asked once less.
+    fn look_after(&mut self, _at: u64, _len: u64, _still: bool) -> Result<()> {
+        Ok(())
+    }
+
+    /// The `len` bytes from `at` are private pages of the process's own, which are there and may be read
+    /// and written: what is done to them next may be done with nothing asked of the process, where that is
+    /// possible.
+    fn take_in(&mut self, _at: u64, _len: u64) -> Result<()> {
         Ok(())
     }
 

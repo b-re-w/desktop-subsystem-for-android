@@ -315,6 +315,8 @@ pub struct AddressSpace {
     // A copy that the last change asked for and that is not made yet: its place in the pool, and that of
     // the page it is of. Only between two changes of one pass.
     copied: Option<(u64, u64)>,
+    // None of the process's code runs until the pass is over.
+    still: bool,
 }
 
 impl AddressSpace {
@@ -335,6 +337,7 @@ impl AddressSpace {
             apart: Ranges::default(),
             zeros: None,
             copied: None,
+            still: false,
         };
         // The scratch area takes no memory until it is filled.
         space.unmap(room.scratch(), SCRATCH)?;
@@ -511,6 +514,7 @@ impl AddressSpace {
         changes: impl IntoIterator<Item = impl Borrow<Change>>,
         still: impl Fn() -> bool,
     ) -> Result<()> {
+        self.still = still();
         let mut changes = (changes.into_iter())
             .map(|change| *change.borrow())
             .peekable();
@@ -577,6 +581,7 @@ impl AddressSpace {
         }
         // The kernel's process looks for it on the shelf from here on.
         self.shelve_copied()?;
+        self.still = false;
         self.calls.finish()
     }
 
@@ -728,7 +733,8 @@ impl AddressSpace {
         if end - from < LOOKED_LEAST {
             return Ok(());
         }
-        self.calls.look_after(self.room.shelf(from), end - from)
+        let place = self.room.shelf(from);
+        self.calls.look_after(place, end - from, self.still)
     }
 
     /// Has the host's page of zeros be at `start` in place of the pool's that `run` shows there, if that
@@ -752,6 +758,9 @@ impl AddressSpace {
             if !run.access.write {
                 continue;
             }
+            if run.from == Source::Own && run.access == Access::READ_WRITE {
+                self.take_in(start, run)?;
+            }
             let access = run.access.unwritten();
             self.runs.forget_from(start, run.pages, start);
             self.runs.add(start, Run { access, ..run });
@@ -767,6 +776,24 @@ impl AddressSpace {
         together.map_or(Ok(()), |(from, to, access)| {
             self.calls.protect(from, to - from, access)
         })
+    }
+
+    /// The process's own pages of `run` at `start` that are there have their right to write taken from here
+    /// from now on: they came there in a way that needed the process.
+    fn take_in(&mut self, start: u64, run: Run) -> Result<()> {
+        let mut next = run.at;
+        while let Some((at, pages, place)) = self.owned.within_from(run.at, run.pages, next) {
+            next = at + pages * PAGE;
+            let guest = start + (at - run.at);
+            let there = Place::Guest {
+                guest,
+                parked: false,
+            };
+            if place == there {
+                self.calls.take_in(guest, pages * PAGE)?;
+            }
+        }
+        Ok(())
     }
 
     /// Moves the process's own pages that were mapped at `from` (`was`), where `run` goes at
@@ -910,7 +937,7 @@ impl AddressSpace {
         if end - from < LOOKED_LEAST {
             return Ok(());
         }
-        self.calls.look_after(from, end - from)
+        self.calls.look_after(from, end - from, self.still)
     }
 
     /// Moves the process's own pages from `at`, which are mapped at `guest`, into the pool at

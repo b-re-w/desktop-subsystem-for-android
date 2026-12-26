@@ -88,7 +88,7 @@ pub struct Looked {
 
 /// Whether two runs of bytes have one in common.
 fn meet(at: u64, len: u64, other: u64, other_len: u64) -> bool {
-    at < other + other_len && other < at + len
+    at < other + other_len && other < at.saturating_add(len)
 }
 
 /// Has `what` done to the pages from `at`, at once or page by page: the host takes only pages of one
@@ -505,19 +505,25 @@ impl Calls for Looked {
         Ok(Some(self.pages.beside(at)))
     }
 
-    fn look_after(&mut self, at: u64, len: u64) -> Result<()> {
+    fn look_after(&mut self, at: u64, len: u64, still: bool) -> Result<()> {
         // An error of what was asked for before is not one of this.
         self.settle()?;
-        self.inner.map(at, len, NO_ACCESS, Shows::Nothing)?;
-        self.inner.finish()?;
         let Some(outside) = &self.outside else {
             return Ok(());
         };
-        // Looked after before any page can come there: the host would put one there itself.
-        let looked = outside.look_after(at, len).map_err(ended).and_then(|()| {
-            self.inner.protect(at, len, Access::READ_WRITE)?;
-            self.inner.finish()
-        });
+        // Looked after before any page can come there: the host would put one there itself. Where no code
+        // runs nobody touches it before, and it has its rights from the start.
+        let first = if still { Access::READ_WRITE } else { NO_ACCESS };
+        self.inner.map(at, len, first, Shows::Nothing)?;
+        let looked = (self.inner.finish())
+            .and_then(|()| outside.look_after(at, len).map_err(ended))
+            .and_then(|()| match still {
+                true => Ok(()),
+                false => {
+                    self.inner.protect(at, len, Access::READ_WRITE)?;
+                    self.inner.finish()
+                }
+            });
         match looked {
             Ok(()) => {
                 self.mark(at, len, How::Missing);
@@ -527,10 +533,29 @@ impl Calls for Looked {
             // mappings: it is as before, a mapping of nothing, and the process is asked from now on.
             Err(error) if error.raw_os_error().is_some() => {
                 self.more = false;
-                Ok(())
+                self.inner.map(at, len, NO_ACCESS, Shows::Nothing)
             }
             Err(error) => Err(error),
         }
+    }
+
+    fn take_in(&mut self, at: u64, len: u64) -> Result<()> {
+        let free = self.unlooked(at)?;
+        if !self.usual(Access::READ) || free.is_none_or(|(_, end)| end < at + len) {
+            return Ok(());
+        }
+        // The pages may be on their way there.
+        self.settle()?;
+        let Some(outside) = &self.outside else {
+            return Ok(());
+        };
+        match outside.look_after(at, len).map_err(ended) {
+            Ok(()) => self.mark(at, len, How::Open),
+            // The process is asked for them, as before.
+            Err(error) if error.raw_os_error().is_some() => {}
+            Err(error) => return Err(error),
+        }
+        Ok(())
     }
 
     fn show_zeros(&mut self, at: u64, len: u64) -> Result<bool> {

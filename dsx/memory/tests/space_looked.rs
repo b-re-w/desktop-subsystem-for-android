@@ -457,6 +457,34 @@ fn nfr1_the_first_write_to_a_shared_page_asks_nothing_of_the_process() {
     assert_eq!(g.read(g.page(60)), Some([0; 8]));
 }
 
+/// Pages that came to their place with the process's help lose the right to be written without it, as when
+/// the program forks.
+#[test]
+fn nfr1_a_fork_asks_nothing_for_pages_that_were_moved() {
+    if host_lets() != Some(true) {
+        return;
+    }
+    let mut g = guest(true);
+    // It is taken from its place and goes to another one, which the process does.
+    let (first, second) = (g.page(3), g.page(60));
+    g.asks(&[own(first, 1, 0, BOTH)]);
+    assert!(g.write(first, [7; 8]));
+    g.asks(&[Change::Unmap {
+        guest: first,
+        pages: 1,
+    }]);
+    assert_ne!(g.asks(&[own(second, 1, 0, BOTH)]), 0);
+    let all = Change::ReadOnly {
+        guest: g.page(0),
+        pages: GUEST / PAGE,
+    };
+    assert_eq!(g.asks(&[all]), 0);
+    assert_eq!(g.read(second), Some([7; 8]));
+    assert!(!g.write(second, [1; 8]));
+    assert_eq!(g.asks(&[own(second, 1, 0, BOTH)]), 0);
+    assert!(g.write(second, [2; 8]));
+}
+
 /// A process that was just started may not run yet, and its first thread's pages wait for none of it.
 #[test]
 fn nfr1_way_is_made_with_nothing_asked_of_a_process_that_has_nothing_there() {
