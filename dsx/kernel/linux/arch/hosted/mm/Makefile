@@ -23,3 +23,13 @@ obj-$(CONFIG_HOSTED_TOUCHED) += touched.o
 # in a kernel without the option too.
 CFLAGS_REMOVE_touched.o := -fsanitize=thread
 CFLAGS_touched.o := -DCONFIG_HOSTED_TOUCHED=1
+
+# What the core's kernels share is compiled once with nothing of this kernel's around it, whenever the
+# kernel is built. It is linked into nothing.
+quiet_cmd_cc_alone = CC      $@
+      cmd_cc_alone = $(CC) $(CLANG_FLAGS) -O2 -ffreestanding -nostdinc -fno-stack-protector \
+		     -Wall -Wextra -Werror -Wp,-MMD,$(depfile) -c -o $@ $<
+
+$(obj)/change_queue_alone.o: $(src)/change_queue_alone.c FORCE
+	$(call if_changed_dep,cc_alone)
+always-$(KBUILD_BUILTIN) += change_queue_alone.o

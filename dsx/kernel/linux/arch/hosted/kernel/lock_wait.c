@@ -1,13 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
 /*
- * Locks whose waiters sleep on the host (asm/lock_wait.h).
- *
- * All sleeping is in the kernel's own process: the call to the host leaves the program's process by
- * itself. So one that ends takes no waiter with it, only a holder, whose work the kernel's process
- * then finishes.
- *
- * A waiter waits awake for a moment first, as most locks are held for less than it takes to sleep and
- * be woken. It does not when another one sleeps already: then the lock was held for that long.
+ * Locks whose waiters sleep on the host (asm/lock_wait.h). How a spinlock waits and wakes is in
+ * asm/change_queue.h, and what is here is the lock of one writer or many readers.
  */
 
 #include <linux/atomic.h>
@@ -20,121 +14,16 @@
 #include <asm/host.h>
 #include <asm/lock_wait.h>
 
-/* How often a waiter looks before it sleeps: about as long as sleeping and being woken takes. */
-#ifdef CONFIG_HOSTED_ARM64
-#define LOOKS	1024
-#else
-#define LOOKS	128
-#endif
+#define HOSTED_LOCK_CODE __lockfunc
+#include <asm/change_queue.h>
+EXPORT_SYMBOL(hosted_spin_lock_slow);
+EXPORT_SYMBOL(hosted_spin_unlock_slow);
 
 #define RW_WAITS	0x4000
 #define RW_READER	(1 << 16)
 
 /* A processor's number, plus 1, is in the 14 bits of a lock's word. */
 static_assert(NR_CPUS < HOSTED_LOCK_OWNER);
-
-static void __lockfunc sleep_for(atomic_t *word, u32 value, u32 holder, unsigned long place)
-{
-	hosted_host->lock_wait((const unsigned int *)&word->counter, value, holder,
-			       (hosted_irqs_on ? HOSTED_WAIT_INTERRUPTS : 0) | place);
-}
-
-static void __lockfunc wake(atomic_t *word, unsigned long who)
-{
-	hosted_host->lock_kick((const unsigned int *)&word->counter, who);
-}
-
-/* Gives back this processor's place, if it has one. The one that has waited longest, plus 1, or 0. */
-static u32 __lockfunc longest(arch_spinlock_t *lock)
-{
-	return hosted_host->lock_got((const unsigned int *)&lock->val.counter);
-}
-
-/*
- * This processor has the lock, and the word says that somebody waits. Nobody but it makes a processor
- * the next or takes that bit away, so neither exchange finds another word.
- */
-static void __lockfunc settle(arch_spinlock_t *lock, bool given)
-{
-	u32 mine = hosted_lock_me | HOSTED_LOCK_SLEEPS, next = longest(lock);
-
-	if (next) {
-		/* After one that was given it, one that is faster may have it once. */
-		if (!given)
-			hosted_lock_exchange(lock, mine, mine | next << HOSTED_LOCK_NEXT);
-		return;
-	}
-	/*
-	 * One that got its place since may have set the bit before it was taken away here. One that gets
-	 * its place after this looks at the word again before it sleeps.
-	 */
-	hosted_lock_exchange(lock, mine, hosted_lock_me);
-	if (longest(lock))
-		hosted_lock_sleeps(lock);
-}
-
-/* The lock is another processor's, or others wait for it. */
-void __lockfunc hosted_spin_lock_slow(arch_spinlock_t *lock)
-{
-	u32 me = hosted_lock_me, looks = 0;
-	bool place = false;
-
-	for (;;) {
-		u32 seen = hosted_lock_seen(lock), sleeps, had;
-		u32 owner = seen & HOSTED_LOCK_OWNER;
-
-		/* It was given to this processor. Without a place it had the lock before, and waits. */
-		if (place && owner == me) {
-			smp_mb();
-			settle(lock, true);
-			return;
-		}
-		if (!owner) {
-			sleeps = place ? HOSTED_LOCK_SLEEPS : seen & HOSTED_LOCK_SLEEPS;
-			had = hosted_lock_exchange(lock, seen, me | sleeps);
-			if (had != seen && (had & HOSTED_LOCK_OWNER) != me)
-				continue;
-			if (sleeps)
-				settle(lock, false);
-			return;
-		}
-		if (!(seen & HOSTED_LOCK_SLEEPS)) {
-			if (!place && looks < LOOKS) {
-				looks++;
-				cpu_relax();
-			} else {
-				hosted_lock_sleeps(lock);
-			}
-			continue;
-		}
-		sleep_for(&lock->val, seen, owner, owner == me ? 0 : HOSTED_WAIT_PLACE);
-		place = owner != me;
-	}
-}
-EXPORT_SYMBOL(hosted_spin_lock_slow);
-
-/* Letting go of the lock found `had` in its word, which is more than that this processor has it. */
-void __lockfunc hosted_spin_unlock_slow(arch_spinlock_t *lock, u32 had)
-{
-	u32 me = hosted_lock_me;
-
-	while ((had & HOSTED_LOCK_OWNER) == me) {
-		u32 next = had >> HOSTED_LOCK_NEXT;
-		u32 seen = hosted_lock_exchange(lock, had, next | (had & HOSTED_LOCK_SLEEPS));
-
-		if (seen == had) {
-			wake(&lock->val, next ?: HOSTED_KICK_LONGEST);
-			return;
-		}
-		had = seen;
-	}
-	/*
-	 * It was let go of before, by a thread that ended and may not have woken anybody. Whoever is
-	 * woken for nothing looks at the word and sleeps again.
-	 */
-	wake(&lock->val, HOSTED_KICK_ALL);
-}
-EXPORT_SYMBOL(hosted_spin_unlock_slow);
 
 /*
  * The locks this processor reads, for a writer that waits: the word counts readers and names none. A
@@ -208,7 +97,7 @@ static u32 __lockfunc rw_wait(arch_rwlock_t *lock, u32 bits)
 
 		if (!(seen & bits))
 			return seen;
-		if (looks < LOOKS) {
+		if (looks < HOSTED_LOCK_LOOKS) {
 			looks++;
 			cpu_relax();
 			continue;
@@ -217,7 +106,7 @@ static u32 __lockfunc rw_wait(arch_rwlock_t *lock, u32 bits)
 		if (wants != seen && atomic_cmpxchg(&lock->cnts, seen, wants) != seen)
 			continue;
 		owner = (seen & HOSTED_LOCK_OWNER) ?: reader_of(lock);
-		sleep_for(&lock->cnts, wants, owner, 0);
+		hosted_lock_sleep((u32 *)&lock->cnts.counter, wants, owner, 0);
 	}
 }
 
@@ -227,7 +116,7 @@ static __always_inline void reader_leaves(arch_rwlock_t *lock)
 	u32 now = atomic_sub_return_release(RW_READER, &lock->cnts);
 
 	if (unlikely(now & HOSTED_LOCK_SLEEPS))
-		wake(&lock->cnts, HOSTED_KICK_ALL);
+		hosted_lock_wake((u32 *)&lock->cnts.counter, HOSTED_KICK_ALL);
 }
 
 int __lockfunc arch_read_trylock(arch_rwlock_t *lock)
@@ -305,7 +194,7 @@ void __lockfunc arch_write_unlock(arch_rwlock_t *lock)
 	u32 had = atomic_fetch_andnot_release(HOSTED_LOCK_OWNER | HOSTED_LOCK_SLEEPS, &lock->cnts);
 
 	if (unlikely(had & HOSTED_LOCK_SLEEPS))
-		wake(&lock->cnts, HOSTED_KICK_ALL);
+		hosted_lock_wake((u32 *)&lock->cnts.counter, HOSTED_KICK_ALL);
 }
 EXPORT_SYMBOL(arch_write_unlock);
 

@@ -98,7 +98,7 @@ numbers="$src/osfmk/hosted/host_numbers.h"
     echo '#ifndef _HOSTED_HOST_NUMBERS_H_'
     echo '#define _HOSTED_HOST_NUMBERS_H_'
     grep -hE '^#define HOSTED_(IRQ|ACCESS|READY|COUNTER|QUEUE|PAGE|OWNERS)_[A-Z_]+[[:space:]]+[(0-9]' \
-        "$here"/../linux/arch/hosted/include/asm/{host,mmu}.h
+        "$here"/../linux/arch/hosted/include/asm/{host,change_queue,mmu}.h
     echo '#endif'
 } > "$numbers.new"
 if cmp -s "$numbers.new" "$numbers"; then rm "$numbers.new"; else mv "$numbers.new" "$numbers"; fi

@@ -8,6 +8,10 @@
  * whatever the host's operating system is, so every call here is such a call that the host
  * process answers.
  */
+
+/* Who has a page of the kernel's memory: struct hosted_owner and HOSTED_PAGE_*. */
+#include <asm/change_queue.h>
+
 /* Why a guest thread left its code. */
 struct hosted_left {
 	unsigned long reason;
@@ -142,37 +146,6 @@ struct hosted_name {
 	char name[];
 };
 
-/*
- * Where the bytes of one page of the kernel's memory are. `space` is 0 when they are there, or
- * the host's number for the address space whose process has them in its own memory (which is one
- * less than what the kernel has in mm->context.space, where 0 is no space), or
- * HOSTED_PAGE_NEW when they are zeros that nobody has written anywhere, or HOSTED_PAGE_LOST when
- * they were in the memory of a process that is gone, and nobody has them. No process is shown such
- * a page. The kernel writes HOSTED_PAGE_NEW, for a page it has just taken for a process, and 0
- * once it has put bytes into a page that had lost its own; `guest` is the host's to use.
- */
-struct hosted_owner {
-	unsigned long space;
-	unsigned long guest;
-};
-
-#define HOSTED_PAGE_NEW		(~0UL)
-#define HOSTED_PAGE_LOST	(~1UL)
-/* A bit of `guest`: a driver of the host's may hold the kernel's page (device_holds). */
-#define HOSTED_PAGE_HELD	1UL
-/* Another: the process may have the page, its own, in the kernel's memory. The host marks it. */
-#define HOSTED_PAGE_DOUBLE	2UL
-/*
- * Two more of them. The kernel's page holds nothing: the host has no memory behind it, and it reads as
- * zeros. And it held nothing when the kernel took it for something: whoever has the page and knows that
- * nobody wrote there since may take it for one that holds nothing. A page with neither may hold
- * something.
- */
-#define HOSTED_PAGE_EMPTY	4UL
-#define HOSTED_PAGE_UNWRITTEN	8UL
-/* What page_owners_there says of a part that is not there, of whose pages each may be held so. */
-#define HOSTED_OWNERS_HELD	3
-
 /* An address of the network: four bytes of an IPv4 address, or sixteen. */
 struct hosted_address {
 	unsigned char bytes[16];
@@ -305,7 +278,6 @@ struct hosted_network {
 #define HOSTED_GROUPS_HOPS	32
 #define HOSTED_GROUPS_HERE	(1UL << 40)
 
-#define HOSTED_READY_SHIFT	16	/* a part of memory_ready */
 #define HOSTED_ASKS_TICK	1	/* the word of timer_asks for a tick's length */
 #define HOSTED_ASKS_FIRST	8	/* processor 0's word of timer_asks */
 /* How many words timer_asks has, and where those begin that say whether a processor sleeps. */
@@ -392,6 +364,7 @@ struct hosted_last_lines {
 };
 
 extern const struct hosted_host *hosted_host;
+#define HOSTED_HOST	hosted_host	/* as asm/change_queue.h names it */
 
 /*
  * Stop the kernel at a part of the architecture that is not written yet, and say which. A

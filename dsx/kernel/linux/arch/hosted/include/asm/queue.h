@@ -3,42 +3,14 @@
 #define _ASM_HOSTED_QUEUE_H
 
 /*
- * The queue of what a program's process is to change in its memory (mm->context.queue). The host's
- * part of the kernel's process writes it. Where the kernel's code runs in the program's compartment, it
- * writes the simplest change itself, without leaving (mm/queue_x86_64.c). Both do so under the same
- * lock, and the host has this very structure (dsx/memory/changes.rs).
+ * The queue of what a program's process is to change in its memory (mm->context.queue), as the kernel's
+ * code writes it in the program's compartment (mm/queue_x86_64.c). What it is and how it is written is in
+ * asm/change_queue.h.
  */
 
 #include <linux/types.h>
-#include <linux/spinlock_types.h>
 
-struct hosted_change {
-	unsigned long guest;
-	unsigned long pages;
-	unsigned long at;
-	unsigned long flags;
-};
-
-struct hosted_queue {
-	/* How many changes were queued since the queue was made, and how many of them are applied. */
-	unsigned long written;
-	unsigned long applied;
-	/* Whoever queues has it, on both sides. */
-	arch_spinlock_t turn;
-	/* Whether a change that is queued here is behind every one before, and somebody reads it. */
-	u32 open;
-	/* How many changes there is room for. */
-	unsigned long capacity;
-	struct hosted_change changes[];
-};
-
-/* What a change is: pages that the process gets, as asm/host.h has the access. */
-#define HOSTED_CHANGE_MAP	(1UL << 8)
-/* They are the process's own, at this place of its own memory, in pages. */
-#define HOSTED_CHANGE_OWN	(1UL << 10)
-#define HOSTED_CHANGE_SLOT	32
-/* What is there is not written any more. */
-#define HOSTED_CHANGE_READ_ONLY	(1UL << 16)
+#include <asm/change_queue.h>
 
 struct mm_struct;
 

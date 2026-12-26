@@ -361,13 +361,13 @@ impl Seats {
     }
 }
 
-/// The bits of a lock's word, as the kernel has them (`asm/lock_wait.h`): who has it, whether somebody
+/// The bits of a lock's word, as the kernel has them (`asm/change_queue.h`): who has it, whether somebody
 /// sleeps, and from which bit on who gets it next.
 const OWNER: u32 = 0x3fff;
 const SLEEPS: u32 = 0x8000;
 const NEXT: u32 = 16;
 
-/// How often a waiter looks before it sleeps, as in the kernel (`kernel/lock_wait.c`).
+/// How often a waiter looks before it sleeps, as in the kernel (`asm/change_queue.h`).
 const LOOKS: u32 = if cfg!(target_arch = "aarch64") {
     1024
 } else {
