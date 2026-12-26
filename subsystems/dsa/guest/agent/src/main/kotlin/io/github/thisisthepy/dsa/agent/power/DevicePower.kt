@@ -30,6 +30,12 @@ interface DevicePower {
     /** Ends the cached processes of apps, which start again when something needs them. */
     fun killCachedApps()
 
+    /**
+     * Has Android look at its storage now, not at its next look, up to a minute later: it frees
+     * caches when little is free, and says that storage is low, or no longer is.
+     */
+    fun checkStorage()
+
     /** Whether the device is in Doze's deep idle state now. */
     fun isDeviceIdle(): Boolean
 
@@ -77,6 +83,7 @@ interface DevicePower {
             override fun forceIdle() = Unit
             override fun unforceIdle() = Unit
             override fun killCachedApps() = Unit
+            override fun checkStorage() = Unit
             override fun isDeviceIdle() = false
             override fun listenIdle(onChange: () -> Unit) = Unit
             override fun listenDozeWakeEnded(onEnded: () -> Unit) = Unit

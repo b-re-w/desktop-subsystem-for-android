@@ -104,12 +104,37 @@ void hosted_debug_give(struct task_struct *task)
 	memcpy(words, this_cpu_ptr(&installed)->words, sizeof(words));
 	preempt_enable();
 	/*
-	 * A host thread that does not take them is told nothing more: the run goes on without the
-	 * breakpoints, as a processor that has none would.
+	 * The host said that it gives breakpoints, and a debugger's were given when it set them
+	 * (hosted_debug_try). What is refused here is an event of perf's that the host's kernel has
+	 * no free breakpoint for now, which perf counts nothing for, as for one it could not place.
 	 */
 	if (!hosted_host->guest_debug(thread->guest, words))
-		pr_warn_once("hosted: the host does not set a thread's breakpoints\n");
+		pr_warn_ratelimited("hosted: the host has no free breakpoint for a thread now\n");
 	memcpy(thread->debug_given, words, sizeof(words));
+}
+
+int hosted_debug_try(struct task_struct *task)
+{
+	struct thread_struct *thread = &task->thread;
+	unsigned long words[HOSTED_DEBUG_WORDS] = {};
+	int slot;
+
+	if (!hosted_host->passes || !thread->guest)
+		return 0;
+	for (slot = 0; slot < HBP_NUM; slot++) {
+		struct perf_event *bp = thread->ptrace_bps[slot];
+
+		if (!bp || bp->attr.disabled)
+			continue;
+		words[slot] = counter_arch_bp(bp)->address;
+		words[CONTROL] |= control_of(slot, counter_arch_bp(bp));
+	}
+	if (!words[CONTROL] && !thread->debug_given[CONTROL])
+		return 0;
+	if (!hosted_host->guest_debug(thread->guest, words))
+		return -ENOSPC;
+	memcpy(thread->debug_given, words, sizeof(words));
+	return 0;
 }
 
 /* Only addresses of a guest process: the kernel's own code is host code. */
@@ -123,6 +148,9 @@ int arch_check_bp_in_kernelspace(struct arch_hw_breakpoint *hw)
 int hw_breakpoint_arch_parse(struct perf_event *bp, const struct perf_event_attr *attr,
 			     struct arch_hw_breakpoint *hw)
 {
+	/* A host that gives a thread none is a processor whose breakpoints are all taken. */
+	if (!hosted_host->breakpoints())
+		return -ENOSPC;
 	hw->address = attr->bp_addr;
 	switch (attr->bp_type) {
 	case HW_BREAKPOINT_X:

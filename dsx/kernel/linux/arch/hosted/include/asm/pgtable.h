@@ -44,6 +44,12 @@
 #endif
 #define FIRST_USER_ADDRESS	0UL
 
+/* x86-64 has flags of mmap that say where a mapping goes (mm/places_x86_64.c). */
+#ifndef CONFIG_HOSTED_ARM64
+#define HAVE_ARCH_UNMAPPED_AREA
+#define HAVE_ARCH_UNMAPPED_AREA_TOPDOWN
+#endif
+
 /* A page's entry: the page frame number above the low twelve bits, which are these. */
 #define _PAGE_PRESENT		(_AC(1, UL) << 0)
 #define _PAGE_WRITE		(_AC(1, UL) << 1)
@@ -55,6 +61,12 @@
 #define _PAGE_UFFD_WP		(_AC(1, UL) << 6)
 /* A page that is there and that the process may not touch at all. */
 #define _PAGE_PROTNONE		(_AC(1, UL) << 7)
+/*
+ * In the entry of a page that is there: the host was told of just this entry last, so that nothing is
+ * to be said of it again. Only who tells the host writes it (mm/space.c), beside whoever changes the
+ * entry, and every entry that is written anew comes without it. It is no part of what the entry says.
+ */
+#define _PAGE_TOLD		(_AC(1, UL) << 9)
 /* In an entry that is not present and not empty: the swap entry is held by one owner. */
 #define _PAGE_SWP_EXCLUSIVE	(_AC(1, UL) << 1)
 /* And what _PAGE_UFFD_WP says of a page that is there. */
@@ -96,6 +108,7 @@ extern unsigned long empty_zero_page[PAGE_SIZE / sizeof(unsigned long)];
  * at the start of the range the host gave for the kernel's own mappings.
  */
 extern unsigned long hosted_vmemmap_start;
+extern unsigned long hosted_vmemmap_end;
 
 #define vmemmap			((struct page *)hosted_vmemmap_start)
 
@@ -131,6 +144,14 @@ static inline int pte_special(pte_t pte)	{ return pte_val(pte) & _PAGE_SPECIAL; 
 static inline pte_t pte_wrprotect(pte_t pte)	{ return __pte(pte_val(pte) & ~_PAGE_WRITE); }
 static inline pte_t pte_mkclean(pte_t pte)	{ return __pte(pte_val(pte) & ~_PAGE_DIRTY); }
 static inline pte_t pte_mkold(pte_t pte)	{ return __pte(pte_val(pte) & ~_PAGE_ACCESSED); }
+/*
+ * A page that mremap moved is attached nowhere at its new address, whatever was done with it at the
+ * old one. Its entry says so, and the first touch near it attaches it with the others
+ * (hosted_space_around): each would be a fault of its own else. An entry of a page that is on the
+ * swap or on its way elsewhere has other things in these bits.
+ */
+#define __HAVE_ARCH_MOVE_PTE
+#define move_pte(pte, old_addr, new_addr)	(pte_present(pte) ? pte_mkold(pte) : (pte))
 static inline pte_t pte_mkwrite_novma(pte_t pte) { return __pte(pte_val(pte) | _PAGE_WRITE); }
 static inline pte_t pte_mkdirty(pte_t pte)	{ return __pte(pte_val(pte) | _PAGE_DIRTY); }
 static inline pte_t pte_mkyoung(pte_t pte)	{ return __pte(pte_val(pte) | _PAGE_ACCESSED); }
@@ -189,9 +210,21 @@ static inline pte_t pte_modify(pte_t pte, pgprot_t prot)
 	return __pte((pte_val(pte) & _PAGE_CHG_MASK) | pgprot_val(prot));
 }
 
+/* The bit is a part of the place of an entry that is in swap. */
+static inline pte_t pte_untold(pte_t pte)
+{
+	return pte_val(pte) & _PAGE_PRESENT ? __pte(pte_val(pte) & ~_PAGE_TOLD) : pte;
+}
+
 static inline void set_pte(pte_t *ptep, pte_t pte)
 {
-	*ptep = pte;
+	WRITE_ONCE(*ptep, pte_untold(pte));
+}
+
+#define __HAVE_ARCH_PTE_SAME
+static inline int pte_same(pte_t one, pte_t other)
+{
+	return pte_val(pte_untold(one)) == pte_val(pte_untold(other));
 }
 
 static inline void pte_clear(struct mm_struct *mm, unsigned long address, pte_t *ptep)
@@ -289,6 +322,17 @@ static inline pmd_t pmd_mkinvalid(pmd_t pmd)
 static inline int pmd_write(pmd_t pmd)		{ return pte_write(pmd_pte(pmd)); }
 #define pmd_dirty pmd_dirty
 static inline int pmd_dirty(pmd_t pmd)		{ return pte_dirty(pmd_pte(pmd)); }
+/*
+ * A page the kernel holds for a device or for a call the host makes with its address
+ * (pin_user_pages) is in use for as long: it does not grow old, so the process keeps it attached.
+ */
+#define __HAVE_ARCH_PTEP_TEST_AND_CLEAR_YOUNG
+int ptep_test_and_clear_young(struct vm_area_struct *vma, unsigned long address, pte_t *ptep);
+#ifdef CONFIG_TRANSPARENT_HUGEPAGE
+#define __HAVE_ARCH_PMDP_TEST_AND_CLEAR_YOUNG
+int pmdp_test_and_clear_young(struct vm_area_struct *vma, unsigned long address, pmd_t *pmdp);
+#endif
+
 #define pmd_young pmd_young
 static inline int pmd_young(pmd_t pmd)		{ return pte_young(pmd_pte(pmd)); }
 static inline pmd_t pmd_mkold(pmd_t pmd)	{ return pte_pmd(pte_mkold(pmd_pte(pmd))); }
@@ -391,7 +435,20 @@ void update_mmu_cache_pmd(struct vm_area_struct *vma, unsigned long address, pmd
  * one in place of another is the whole of it.
  */
 #define pmdp_establish generic_pmdp_establish
+
+/*
+ * A huge page is taken out of the table, which whoever looks without the lock may find at once: that
+ * the host does not know yet is there to be found before it (hosted_gather_add()).
+ */
+#define __HAVE_ARCH_PMDP_HUGE_GET_AND_CLEAR_FULL
+pmd_t pmdp_huge_get_and_clear_full(struct vm_area_struct *vma, unsigned long address, pmd_t *pmdp,
+				   int full);
 #endif
+
+/* As the generic one, but others can find that the host is yet to hear of it (hosted_gather_add()). */
+#define modify_prot_commit_ptes modify_prot_commit_ptes
+void modify_prot_commit_ptes(struct vm_area_struct *vma, unsigned long address, pte_t *ptep,
+			     pte_t was, pte_t is, unsigned int count);
 
 /*
  * A fault on a page the tables already hold takes nothing away: whoever handles the fault

@@ -122,46 +122,81 @@ public enum RenderGpuKind: Equatable, Sendable {
     case named
 }
 
-/// How Android reaches the network.
-public enum NetworkMode: Equatable, Sendable {
+/// What connects this Mac to the network, which is the network Android's apps use.
+public enum NetworkConnection: Equatable, Sendable {
     /// The service did not say.
     case unknown
-    /// Behind a NAT network of its own.
-    case nat
-    /// On this computer's network as a device of its own.
-    case advanced
-    /// Android is not running, so it has no network yet.
+    /// Android is not running.
     case off
+    /// Nothing connects this Mac now.
+    case none
+    case wired
+    case wifi
+    case cellular
 }
 
-/// Who answers Android's DNS queries.
-public enum DnsResolver: Equatable, Sendable {
-    /// The service did not say: Android is still starting, or the service is older.
-    case unknown
-    /// This Mac's resolver, so its hosts file, VPN and DNS filters apply.
-    case host
-    /// This Mac's resolver does not answer, so Android asks the network's DNS servers itself.
-    case network
-}
+/// A port of an Android app, and whether programs of this Mac reach it at localhost.
+public struct PortInfo: Equatable, Sendable, Identifiable {
+    public var port: Int
+    /// The app's package; empty when it is not known whose port it is.
+    public var owner: String
+    public var name: String
+    /// Whether the app listens there now.
+    public var listening: Bool
+    /// Whether the user opened it.
+    public var open: Bool
+    /// The port of this Mac it is reached at.
+    public var hostPort: Int
+    /// Whether something else has that one.
+    public var taken: Bool
+    /// Whether the user can open and close it.
+    public var changeable: Bool
+    /// Whether several apps, all named, have it together.
+    public var shared: Bool
+    /// Whether it is of UDP, and not of TCP.
+    public var udp: Bool
 
-/// Android's network as the service reports it.
-public struct NetworkInfo: Equatable, Sendable {
-    public var mode: NetworkMode
-    public var addresses: [String]
-    public var dnsServers: [String]
-    public var gateway: String
-    public var problem: String?
-    public var dnsResolver: DnsResolver
+    public var id: String { "\(owner):\(port)\(udp ? "/udp" : "")" }
 
-    public init(mode: NetworkMode, addresses: [String] = [], dnsServers: [String] = [], gateway: String = "", problem: String? = nil,
-                dnsResolver: DnsResolver = .unknown) {
-        self.mode = mode
-        self.addresses = addresses
-        self.dnsServers = dnsServers
-        self.gateway = gateway
-        self.problem = problem
-        self.dnsResolver = dnsResolver
+    public init(port: Int, owner: String, name: String, listening: Bool, open: Bool, hostPort: Int, taken: Bool,
+                changeable: Bool, shared: Bool, udp: Bool) {
+        self.port = port
+        self.owner = owner
+        self.name = name
+        self.listening = listening
+        self.open = open
+        self.hostPort = hostPort
+        self.taken = taken
+        self.changeable = changeable
+        self.shared = shared
+        self.udp = udp
     }
+}
+
+/// The network Android's apps are on, as the service reports it.
+public struct NetworkInfo: Equatable, Sendable {
+    public var connection: NetworkConnection
+    /// The DNS servers this Mac asks, which answer Android's apps too.
+    public var dnsServers: [String]
+    /// The ports of Android's apps.
+    public var ports: [PortInfo]
+
+    public init(connection: NetworkConnection, dnsServers: [String] = [], ports: [PortInfo] = []) {
+        self.connection = connection
+        self.dnsServers = dnsServers
+        self.ports = ports
+    }
+}
+
+/// What became of a folder the user shares, on a Mac, which asks them before a program opens it.
+public enum SharedFolderState: String, Equatable, Sendable {
+    /// Android shows it.
+    case shared
+    /// Whether it may be opened is not known yet: the user has not answered, or what opens it has
+    /// not started.
+    case waiting
+    /// The user's privacy settings keep it from being opened.
+    case refused
 }
 
 /// Where attaching developer mode's port to this Mac's adb server stands.
@@ -249,10 +284,11 @@ public struct SettingsInfo: Equatable, Sendable {
     public var memoryLimitMb = 0
     public var armTranslation = true
     public var stopWithoutAsking = false
-    public var advancedNetworking = false
     public var network: NetworkInfo?
     public var fileSharing = true
     public var sharedFolders: [String]?
+    /// What became of each of them, by its name. A folder the user does not have is not in it.
+    public var sharedFolderStates: [String: SharedFolderState] = [:]
     /// Whether developer mode's port is attached to this Mac's adb server by itself.
     public var adbAutoConnect = true
     /// Where that stands, as the service last said.
@@ -350,99 +386,37 @@ public struct ArmTranslationInfo: Equatable, Sendable {
     public var translator: ArmTranslatorInfo? = nil
 }
 
-/// What a host process does for the user's Android.
-public enum HostRole: String, CaseIterable, Sendable {
-    case vm = "Vm"
-    case windowManager = "WindowManager"
-    /// The graphics renderer (dsa-gfx), which the window manager starts.
-    case renderer = "Renderer"
-    case appWindow = "AppWindow"
-    /// The service that runs the VM (dsa-hostd), shared by every user of the Mac.
-    case service = "Service"
-
-    static func parse(_ role: String?) -> HostRole? {
-        switch role {
-        case "vm": return .vm
-        case "window manager": return .windowManager
-        case "graphics renderer": return .renderer
-        case "app window": return .appWindow
-        case "service": return .service
-        default: return nil
-        }
-    }
+/// One thing that holds memory. `about` is the word its description goes by, empty when nobody
+/// described it; `title` is an app's own name, a process's name in Android, or the thing's name in
+/// English, and `text` its description in English. `presence` is how an app is in use: `front`,
+/// `background`, `cached` or empty. Memory that processes share has none in `processes`.
+public struct MemoryUse: Equatable, Sendable {
+    public var about: String
+    public var title: String
+    public var text: String
+    public var package: String
+    public var presence: String
+    public var processes: Int
+    public var sizeKb: UInt64
 }
 
-/// One host process the Memory page shows. `role` is nil for a role this app does not know.
-/// `mappedKb` is the part of the working set that is pages of the disk files the VM maps
-/// directly, which the host drops without writing, so `ownKb` is what the process holds for
-/// itself.
-public struct HostProcess: Equatable, Sendable {
-    public var role: HostRole?
-    public var pid: UInt32
-    public var workingSetKb: UInt64
-    public var privateKb: UInt64
-    public var mappedKb: UInt64 = 0
-
-    public var ownKb: UInt64 { workingSetKb - min(mappedKb, workingSetKb) }
+/// A part of the memory, its rows largest first: `apps`, `system`, `kernel` or `programs`.
+public struct MemoryPart: Equatable, Sendable {
+    public var part: String
+    public var sizeKb: UInt64
+    public var rows: [MemoryUse]
 }
 
-/// What some of Android's processes cost, in KiB: their pages in memory, and their share of
-/// compressed memory (zram) at the compression zram measures. PSS counts what is swapped out
-/// at its size before compression, two or three times this. `compressedKb` is nil when the
-/// compression could not be measured.
-public struct MemoryShare: Equatable, Sendable {
-    public var residentKb: UInt64
-    public var compressedKb: UInt64?
-
-    public var totalKb: UInt64 { residentKb + (compressedKb ?? 0) }
-}
-
-public struct GuestProcess: Equatable, Sendable {
-    public var pid: Int
-    public var name: String
-    public var pssKb: UInt64
-    public var swapPssKb: UInt64
-    /// It belongs to Google Play services.
-    public var googlePlay: Bool = false
-    /// What it costs; nil from a service that does not say.
-    public var cost: MemoryShare? = nil
-}
-
-/// Every process of Google Play services together: how many, and what they cost.
-public struct GooglePlayMemory: Equatable, Sendable {
-    public var processes: UInt64
-    public var cost: MemoryShare
-}
-
-/// What the guest kernel holds for itself, in KiB.
-public struct GuestKernelInfo: Equatable, Sendable {
-    public var slabUnreclaimableKb, kernelStackKb, pageTablesKb, vmallocUsedKb, percpuKb: UInt64
-    public var cmaTotalKb, memOnlineKb, unaccountedKb: UInt64
-    /// Nil when the guest could not count its memory.
-    public var reservedAtBootKb: UInt64?
-}
-
-public struct GuestMemoryInfo: Equatable, Sendable {
-    public var totalKb, freeKb, availableKb, buffersKb, cachedKb, anonPagesKb, shmemKb: UInt64
-    public var slabReclaimableKb, swapTotalKb, swapFreeKb, zramOriginalKb, zramUsedKb, totalPssKb: UInt64
-    public var topProcesses: [GuestProcess]
-    public var ageSeconds: UInt64
-    public var kernel: GuestKernelInfo?
-    /// What the processes cost together; nil from a service that does not say.
-    public var apps: MemoryShare? = nil
-    /// Nil while none of Google Play services' processes runs.
-    public var googlePlay: GooglePlayMemory? = nil
-}
-
-/// The memory of the user's Android. `host` holds the processes the Memory page shows, as dsa
-/// decides them, and `pageTotalKb` is the page's total, which dsa works out from exactly those
-/// processes. `vmBeyondGuestKb` is what the VM holds on the host beyond what Android uses, nil
-/// until Android has reported.
+/// The memory of the user's Android and of DSA on this Mac, each page once. `totalKb` is
+/// `privateKb` (what each process has alone) and `sharedKb` (what processes share, nil when it
+/// could not be counted) together, and the parts together. `filesKb` is beside it: macOS drops
+/// those pages when it needs the room.
 public struct MemoryReport: Equatable, Sendable {
-    public var guest: GuestMemoryInfo?
-    public var host: [HostProcess]
-    public var pageTotalKb: UInt64
-    public var vmBeyondGuestKb: UInt64?
+    public var totalKb: UInt64
+    public var privateKb: UInt64
+    public var sharedKb: UInt64?
+    public var filesKb: UInt64
+    public var parts: [MemoryPart]
 }
 
 public struct GpuInfo: Equatable, Sendable {

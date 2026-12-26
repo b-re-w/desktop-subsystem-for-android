@@ -16,6 +16,7 @@ use dsx_transport::{Connector, FrameSender, TransportError};
 
 use super::window::{self, Presenters, UiSetup};
 use crate::compositor::log::{input_trace, input_trace_on, note, trace_forget, CompositorLogger};
+use crate::compositor::next_frame::NextFrames;
 use crate::compositor::present::SurfaceLink;
 use crate::compositor::window_hosts::{
     connect_window_host, report_to_wire, to_host_from_wire, FromHost, ToHost,
@@ -25,6 +26,7 @@ use crate::compositor::window_reconnect::{
 };
 use crate::compositor::window_tasks::WindowTasks;
 use crate::input::InputEvent;
+use crate::screenshot::WindowPicture;
 use crate::window_names::WindowNames;
 use dsx_base::resize_trace::millis;
 
@@ -120,6 +122,7 @@ pub fn run_host(host: HostRun) -> Result<(), String> {
         .spawn(move || serve_input(input_rx, input_tasks))
         .map_err(|e| format!("could not start the window input: {e}"))?;
     let presenters: Presenters = Arc::default();
+    let present_report = Arc::clone(&report);
     let ui = window::start(make_ui(UiLinks {
         report,
         input: input_tx,
@@ -130,7 +133,12 @@ pub fn run_host(host: HostRun) -> Result<(), String> {
 
     // Frames are shown on a thread of their own, which the renderer waits for: showing one
     // waits for the window manager's answer, which this thread reads.
-    let (frames_tx, frames_rx) = std::sync::mpsc::channel::<(Frame, bool, u64)>();
+    let (frames_tx, frames_rx) = std::sync::mpsc::channel::<Work>();
+    let to_frames = frames_tx.clone();
+    surfaces.on_frame_thread(Some(Box::new(move |task_id| {
+        // Refused only once the thread has ended, with the windows.
+        let _ = to_frames.send(Work::Left(task_id));
+    })));
     // Which window manager a frame came from: frames of one that is gone are neither shown nor
     // answered, since the new window manager numbers its frames from the start.
     let epoch = Arc::new(AtomicU64::new(0));
@@ -147,12 +155,16 @@ pub fn run_host(host: HostRun) -> Result<(), String> {
                 present_presenters,
                 present_sender,
                 present_epoch,
+                present_report,
                 present_log,
             )
         })
         .map_err(|e| format!("could not start the frames' thread: {e}"))?;
     // The windows asked for whose presenter may not be there yet.
     let mut opening: HashSet<i32> = HashSet::new();
+    // The pictures of minimized windows, each answered from its window's next frame. They are
+    // kept here, where the frames come, so which frame is the next one is never in doubt.
+    let mut next_frames = NextFrames::default();
     // The windows that are open, and which of them a new window manager still wants.
     let mut kept = KeptWindows::new();
     // What the window host says to a new window manager: the same app, never started by the
@@ -240,6 +252,24 @@ pub fn run_host(host: HostRun) -> Result<(), String> {
                         opening.remove(task_id);
                         kept.closed(*task_id);
                         trace_forget(*task_id);
+                        // The window manager answers the pictures the window owed.
+                        next_frames.take(*task_id);
+                    }
+                    ToHost::Capture {
+                        task_id,
+                        capture_id,
+                        picture: WindowPicture::Next,
+                    } => {
+                        next_frames.wait(*task_id, *capture_id, ());
+                        continue;
+                    }
+                    ToHost::Capture {
+                        capture_id,
+                        picture: WindowPicture::Ended,
+                        ..
+                    } => {
+                        next_frames.ended(*capture_id);
+                        continue;
                     }
                     ToHost::Show { task_id, .. } => {
                         opening.insert(*task_id);
@@ -262,8 +292,13 @@ pub fn run_host(host: HostRun) -> Result<(), String> {
                 Body::SurfaceAnswer(answer) => surfaces.answered(answer),
                 Body::Frame(frame) => {
                     let opening = opening.remove(&frame.task_id);
-                    let from = epoch.load(Ordering::SeqCst);
-                    if frames_tx.send((frame, opening, from)).is_err() {
+                    let show = FrameToShow {
+                        pictures: next_frames.take_ids(frame.task_id),
+                        frame,
+                        opening,
+                        from: epoch.load(Ordering::SeqCst),
+                    };
+                    if frames_tx.send(Work::Frame(show)).is_err() {
                         break 'connected;
                     }
                 }
@@ -324,6 +359,8 @@ pub fn run_host(host: HostRun) -> Result<(), String> {
         outage = Some(lost);
         reattached = true;
         opening.clear();
+        // Whoever asked for them asked the window manager that is gone.
+        next_frames = NextFrames::default();
         kept.reattached(Instant::now());
         for presenter in presenters
             .lock()
@@ -346,6 +383,7 @@ pub fn run_host(host: HostRun) -> Result<(), String> {
     }
     // Nothing waits on the window manager any more.
     surfaces.close();
+    surfaces.on_frame_thread(None);
     drop(frames_tx);
     // A frame still waiting for its window's presenter waits no more.
     presenters.stop();
@@ -356,16 +394,56 @@ pub fn run_host(host: HostRun) -> Result<(), String> {
     Ok(())
 }
 
+/// What the thread that shows the frames does next.
+enum Work {
+    /// Show this frame.
+    Frame(FrameToShow),
+    /// Do what the window of this task left to it: wait until its size is composed, and send
+    /// its title bar.
+    Left(i32),
+}
+
+/// A frame on its way to its window.
+struct FrameToShow {
+    frame: Frame,
+    /// Whether the window was asked for, and its presenter may not be there yet.
+    opening: bool,
+    /// The window manager it came from.
+    from: u64,
+    /// The pictures of the window, which is minimized, that this frame answers.
+    pictures: Vec<u64>,
+}
+
 /// Shows each frame `frames` brings in its window, and tells the window manager once it has
 /// been copied out, until the connection ends.
 fn show_frames(
-    frames: std::sync::mpsc::Receiver<(Frame, bool, u64)>,
+    frames: std::sync::mpsc::Receiver<Work>,
     presenters: Presenters,
     sender: Arc<Mutex<Box<dyn FrameSender>>>,
     epoch: Arc<AtomicU64>,
+    report: window::Report,
     log: Option<Arc<CompositorLogger>>,
 ) {
-    for (frame, opening, from) in frames {
+    for work in frames {
+        let FrameToShow {
+            frame,
+            opening,
+            from,
+            pictures,
+        } = match work {
+            Work::Frame(show) => show,
+            Work::Left(task_id) => {
+                let presenter = presenters
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .get(&task_id)
+                    .cloned();
+                if let Some(Err(why)) = presenter.map(|presenter| presenter.carry_out_left()) {
+                    note(log.as_deref(), &why);
+                }
+                continue;
+            }
+        };
         // A frame of a window manager that is gone: its texture is gone with it, and the new
         // window manager sends the window's next frame itself.
         if epoch.load(Ordering::SeqCst) != from {
@@ -381,6 +459,15 @@ fn show_frames(
                 .cloned()
         };
         if let Some(presenter) = presenter {
+            if !pictures.is_empty() {
+                super::screenshot::capture_next(
+                    &presenter,
+                    frame.task_id,
+                    pictures,
+                    (frame.texture_id, (frame.width, frame.height)),
+                    Arc::clone(&report),
+                );
+            }
             let started = std::time::Instant::now();
             // A failure (a GPU reset among them) is logged and the window stays.
             let damage = frame.has_damage.then_some([

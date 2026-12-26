@@ -18,7 +18,7 @@ question or wait copies it again. A question waits for no work, since that work 
 the thread that asks: the lock the copies are made under is no longer held while a thread waits for
 the device.
 
-Applies after 0026 in patches/mesa/guest, on Mesa 224e91e39836d3ca31f80df2e0379e55c70574f8.
+Applies after 0028 in patches/mesa/guest, on Mesa 224e91e39836d3ca31f80df2e0379e55c70574f8.
 ---
 diff --git a/src/gfxstream/guest/vulkan_enc/ResourceTracker.cpp b/src/gfxstream/guest/vulkan_enc/ResourceTracker.cpp
 --- a/src/gfxstream/guest/vulkan_enc/ResourceTracker.cpp
@@ -75,7 +75,7 @@ diff --git a/src/gfxstream/guest/vulkan_enc/ResourceTracker.cpp b/src/gfxstream/
      if (usingDirectMapping()) return;
      {
          std::lock_guard<std::recursive_mutex> lock(mLock);
-@@ -1887,43 +1911,47 @@ void ResourceTracker::readBackAfterSemaphoreValue(VkEncoder* enc, VkDevice devic
+@@ -1887,49 +1911,47 @@ void ResourceTracker::readBackAfterSemaphoreValue(VkEncoder* enc, VkDevice devic
      }
  }
  
@@ -109,7 +109,13 @@ diff --git a/src/gfxstream/guest/vulkan_enc/ResourceTracker.cpp b/src/gfxstream/
      }
      if (buffers.empty()) return;
 -    // The host answers once the device's work is done, so the ColorBuffers hold the drawing.
--    if (enc->vkDeviceWaitIdle(device, true /* do lock */) == VK_SUCCESS) {
+-    const VkResult idle = enc->vkDeviceWaitIdle(device, true /* do lock */);
+-    if (idle != VK_SUCCESS) {
+-        mesa_loge("readBackForCpu: the device's work did not finish (%d); %zu buffers a CPU reads "
+-                  "are not read back",
+-                  idle, buffers.size());
+-    }
+-    if (idle == VK_SUCCESS) {
 -        uint64_t largest = 0;
 -        AHardwareBuffer* largestBuffer = nullptr;
 -        for (AHardwareBuffer* ahb : buffers) {
@@ -143,7 +149,7 @@ diff --git a/src/gfxstream/guest/vulkan_enc/ResourceTracker.cpp b/src/gfxstream/
          // Into the process's staging grant of the graphics memory the host shares, where it
          // has one, rather than through the stream.
          std::lock_guard<std::mutex> stagingLock(mSharedStagingMutex);
-@@ -1937,9 +1965,105 @@ void ResourceTracker::readBackForCpu(VkEncoder* enc, VkDevice device) {
+@@ -1951,9 +1973,113 @@ void ResourceTracker::readBackForCpu(VkEncoder* enc, VkDevice device) {
      for (AHardwareBuffer* ahb : buffers) {
          AHardwareBuffer_release(ahb);
      }
@@ -170,7 +176,15 @@ diff --git a/src/gfxstream/guest/vulkan_enc/ResourceTracker.cpp b/src/gfxstream/
 +        pending = mCpuReadback.pending((uint64_t)device);
 +    }
 +    // The host answers once the device's work is done, so the ColorBuffers hold the drawing.
-+    if (pending && enc->vkDeviceWaitIdle(device, true /* do lock */) != VK_SUCCESS) return;
++    if (pending) {
++        const VkResult idle = enc->vkDeviceWaitIdle(device, true /* do lock */);
++        if (idle != VK_SUCCESS) {
++            mesa_loge("readBackForCpu: the device's work did not finish (%d); the buffers a CPU "
++                      "reads are not read back",
++                      idle);
++            return;
++        }
++    }
 +    readBackForCpuUpTo(enc, device, upTo);
 +#else
 +    (void)enc;
@@ -182,9 +196,9 @@ diff --git a/src/gfxstream/guest/vulkan_enc/ResourceTracker.cpp b/src/gfxstream/
 +#ifdef VK_USE_PLATFORM_ANDROID_KHR
 +    readBackTaken(enc, device,
 +                  [&] { return mCpuReadback.takeFinished((uint64_t)device, upTo); });
- #else
-     (void)enc;
-     (void)device;
++#else
++    (void)enc;
++    (void)device;
 +    (void)upTo;
 +#endif
 +}
@@ -197,9 +211,9 @@ diff --git a/src/gfxstream/guest/vulkan_enc/ResourceTracker.cpp b/src/gfxstream/
 +        return mCpuReadback.takeFinished((uint64_t)device, (uint64_t)it->second.workQueue,
 +                                         it->second.work);
 +    });
-+#else
-+    (void)enc;
-+    (void)device;
+ #else
+     (void)enc;
+     (void)device;
 +    (void)fence;
 +#endif
 +}
@@ -249,7 +263,7 @@ diff --git a/src/gfxstream/guest/vulkan_enc/ResourceTracker.cpp b/src/gfxstream/
  #endif
  }
  
-@@ -7316,12 +7440,30 @@ VkResult ResourceTracker::on_vkQueueSubmitTemplate(void* context, VkResult input
+@@ -7343,12 +7469,30 @@ VkResult ResourceTracker::on_vkQueueSubmitTemplate(void* context, VkResult input
      }
      lock.lock();
  #ifdef VK_USE_PLATFORM_ANDROID_KHR

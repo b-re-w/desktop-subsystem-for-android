@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  *
  * Where a display's frame differs from the frame posted to that display before it, from the
- * guest's composition (the hwcomposer's damage trailer, gfxstream patch 0058) to the embedder.
+ * guest's composition (the hwcomposer's damage trailer, gfxstream patch 0060) to the embedder.
  * The embedder hands it to its desktop's compositor as the region that changed; nothing is
  * copied for it. A frame posted while an older one still waits replaces it, and the two
  * regions are united, so a frame never claims less than changed since the last one shown.

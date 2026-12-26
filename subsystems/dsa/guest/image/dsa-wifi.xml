@@ -1,0 +1,9 @@
+<!-- The Wi-Fi HAL the published build declares in the APEX the image leaves out. Android's Wi-Fi
+     follows the host's network and never opens the HAL; it only asks whether one is declared. -->
+<manifest version="1.0" type="device">
+    <hal format="aidl">
+        <name>android.hardware.wifi</name>
+        <version>4</version>
+        <fqname>IWifi/default</fqname>
+    </hal>
+</manifest>

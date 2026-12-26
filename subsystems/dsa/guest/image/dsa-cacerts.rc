@@ -16,14 +16,28 @@
 # read it (sepolicy/cacerts.cil). Setup gives a folder its name only once the whole copy is in
 # it, so a copy that failed is not there and its bind fails, leaving Android's folder in use.
 #
+# The copy is some hundred files and takes about 0.2 seconds, in which nothing else waits for it, so
+# it is started at post-fs-data and waited for at dsa-before-zygote, the trigger make-image.py puts
+# into init.rc's late-init right before zygote-start.
+#
+# The wait ends in every case. init says "running" once the service has started and "stopped" once
+# it has ended, whether or not it could copy; a service init cannot start at all (no program, no
+# label, no process) gets neither. So the script says "stopped" first, which is what is true
+# before a start: a start that fails leaves it at that, the wait is over at once, the binds fail
+# for want of a copy, and Android's own folders stay in use.
+#
 # On Android 17 init logs "enter_default_mount_ns ... Failed to switch to default mount
 # namespace" at post-fs-data, and binds from the namespace it stays in. The binds still reach
 # the apps: /apex is private to each mount namespace, yet adb's shell, which init starts later
 # by the same rule as the zygote, has the bind under /apex in its mount table, so the zygote's
 # namespace is the one init binds in. Apps therefore read the copy under /apex as Android
-# chooses, and the VM needs no option to read the folder under /system instead.
+# chooses, and the guest needs no option to read the folder under /system instead.
 on post-fs-data
     mkdir /dev/dsa_cacerts 0755 system system
-    exec_start dsa_cacerts_setup
+    setprop init.svc.dsa_cacerts_setup stopped
+    start dsa_cacerts_setup
+
+on dsa-before-zygote
+    wait_for_prop init.svc.dsa_cacerts_setup stopped
     mount none /dev/dsa_cacerts/conscrypt /apex/com.android.conscrypt/cacerts bind
     mount none /dev/dsa_cacerts/system /system/etc/security/cacerts bind

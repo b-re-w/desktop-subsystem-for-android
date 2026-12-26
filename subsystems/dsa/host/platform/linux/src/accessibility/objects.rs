@@ -380,6 +380,10 @@ pub struct WindowFacts {
     pub scale: u32,
     /// The window's size in pixels.
     pub shown: (u32, u32),
+    /// Where the window shows the task's frame when that is not the whole window, from its top
+    /// left corner: a window that keeps the size the desktop gave it. The frame's top left, and
+    /// how much of it is seen.
+    pub frame: Option<((u32, u32), (u32, u32))>,
     /// The task's size in Android's pixels.
     pub task: (u32, u32),
     /// How large the window shows each of the task's pixels (window pixels per task pixels):
@@ -451,10 +455,11 @@ pub fn window_facts(
     });
     WindowFacts {
         title: model.title.clone(),
-        scale: model.scale.max(1),
+        scale: model.whole_scale(),
         shown: model.shown,
+        frame: (model.placed()).map(|layout| (layout.visible.origin, layout.visible.size)),
         task: model.task,
-        frame_scale: model.frame_scale,
+        frame_scale: model.geometry().scale,
         active: model.states.activated,
         maximized: model.states.maximized,
         resizable: model.resizable,
@@ -474,6 +479,7 @@ pub fn widget_facts(window: &dsa_host_core::widget_windows::desk::DeskWindow) ->
         title: menu_name(&menu_text(lang), &window.widget.provider),
         scale: (window.dpi / 96).max(1),
         shown: size,
+        frame: None,
         task: size,
         frame_scale: (1, 1),
         active: false,
@@ -553,14 +559,20 @@ impl WindowAccess {
     /// at its frame scale.
     fn geometry(&self) -> WindowGeometry {
         WindowGeometry {
-            client: self.facts.shown,
+            client: self.facts.frame.map_or(self.facts.shown, |(_, size)| size),
             task: self.facts.task,
             scale: self.facts.frame_scale,
         }
     }
 
+    /// Where the task's frame begins in the window.
+    fn frame_origin(&self) -> (i32, i32) {
+        let ((x, y), _) = self.facts.frame.unwrap_or_default();
+        (x as i32, y as i32)
+    }
+
     fn node_rect(&self, bounds: Bounds) -> Rect {
-        let rect = to_screen(bounds, self.geometry(), (0, 0));
+        let rect = to_screen(bounds, self.geometry(), self.frame_origin());
         logical(
             rect.left,
             rect.top,
@@ -1139,7 +1151,7 @@ impl Access {
         let (tx, ty) = from_screen(
             ((f64::from(wx) + 0.5) * scale, (f64::from(wy) + 0.5) * scale),
             window.geometry(),
-            (0, 0),
+            window.frame_origin(),
         );
         let hit = window.tree.hit(tx, ty)?;
         let found = window.node_object(task_id, hit)?;
@@ -1397,8 +1409,10 @@ impl Access {
                 }
             }
         }
-        // A new scale moves every node on the screen without the task changing.
-        if before.scale != after.scale || before.frame_scale != after.frame_scale {
+        // A new scale, or another place of the frame, moves every node on the screen without the
+        // task changing.
+        let place = |facts: &WindowFacts| (facts.scale, facts.frame_scale, facts.frame);
+        if place(&before) != place(after) {
             let mut ids: Vec<u32> = window.tree.roots().to_vec();
             let mut at = 0;
             while at < ids.len() && ids.len() <= window.tree.len() {

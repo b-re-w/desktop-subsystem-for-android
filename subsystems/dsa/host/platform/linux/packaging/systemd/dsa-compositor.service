@@ -2,7 +2,7 @@
 # clipboard, notifications and the app menu entries. A user unit, so it runs in the desktop
 # session, on its Wayland display.
 [Unit]
-Description=Desktop Subsystem for Android windows
+Description=Desktop Subsystem for Android™ windows
 Documentation=https://github.com/thisisthepy/desktop-subsystem-for-android
 PartOf=graphical-session.target
 After=graphical-session.target

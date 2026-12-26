@@ -10,11 +10,15 @@
 //! `/etc/pki/trust/anchors`. A certificate there that is also in the distribution's Mozilla bundle
 //! ([`BUNDLE_FOLDERS`]) is left out, so the bundle's roots are never given twice.
 //!
-//! The folders are followed with inotify: a certificate added or removed wakes the watcher. A
-//! folder that does not exist yet is followed through its nearest parent that does.
+//! The folders and the bundles are followed with inotify: a certificate added, rewritten or
+//! removed wakes the watcher. A folder that does not exist yet is followed through its nearest
+//! parent that does, and a file that is a link through the file it names.
 
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+
+use dsx_transport::{Closer, Stop};
 
 use crate::host_certificates::{self, source, FoundCertificate, HostRootStore};
 
@@ -74,9 +78,37 @@ impl HostRootStore for LinuxRootStore {
         }))
     }
 
-    fn wait_for_change(&self, timeout: Duration) {
-        let folders: Vec<PathBuf> = ADDED_FOLDERS.iter().map(|f| self.folder(f)).collect();
-        wait_for_folder_change(&folders, timeout);
+    fn follow(&self, stop: &Stop, changed: &mut dyn FnMut()) -> Result<(), String> {
+        let folders: Vec<PathBuf> = ADDED_FOLDERS
+            .iter()
+            .chain(BUNDLE_FOLDERS)
+            .map(|f| self.folder(f))
+            .collect();
+        // A stop writes to the one end, which wakes the wait on the other.
+        let (woken, wake) = UnixStream::pair().map_err(|e| e.to_string())?;
+        let _stopping = stop.close_on_stop(Closer::new(move || {
+            let _ = std::io::Write::write(&mut &wake, &[1]);
+        }));
+        while !stop.is_stopped() {
+            // The folders are watched anew before each read: one made since is among them, and
+            // what comes after the read is in the new watch.
+            let watch = watch_folders(&folders)?;
+            changed();
+            let entry = |fd| libc::pollfd {
+                fd,
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            let mut waits = [entry(watch.as_raw_fd()), entry(woken.as_raw_fd())];
+            // SAFETY: two entries of this frame's own, for descriptors that stay open.
+            while unsafe { libc::poll(waits.as_mut_ptr(), 2, -1) } < 0 {
+                let error = std::io::Error::last_os_error();
+                if error.kind() != std::io::ErrorKind::Interrupted {
+                    return Err(format!("waiting for a change: {error}"));
+                }
+            }
+        }
+        Ok(())
     }
 }
 
@@ -113,65 +145,77 @@ fn certificates_under(folder: &Path, depth: usize) -> Vec<(PathBuf, Vec<u8>)> {
     found
 }
 
-/// Waits until a file in `folders` (or below them) is added, changed, moved or removed, or
-/// `timeout` passes.
-fn wait_for_folder_change(folders: &[PathBuf], timeout: Duration) {
-    use std::os::unix::ffi::OsStrExt;
-    // SAFETY: a new inotify descriptor, closed below.
+/// An inotify descriptor that hears of each file in `folders`, or below them as deep as they are
+/// read, that is added, rewritten, moved or removed.
+fn watch_folders(folders: &[PathBuf]) -> Result<OwnedFd, String> {
+    // SAFETY: a new inotify descriptor, owned below.
     let fd = unsafe { libc::inotify_init1(libc::IN_CLOEXEC | libc::IN_NONBLOCK) };
     if fd < 0 {
-        std::thread::sleep(timeout);
-        return;
+        return Err(format!("inotify: {}", std::io::Error::last_os_error()));
     }
+    // SAFETY: the descriptor made above, which nothing else owns.
+    let watch = unsafe { OwnedFd::from_raw_fd(fd) };
+    for folder in folders {
+        loop {
+            if folder.is_dir() {
+                watch_folder(&watch, folder, 0)?;
+                break;
+            }
+            let Some(parent) = folder.ancestors().skip(1).find(|p| p.is_dir()) else {
+                break;
+            };
+            add_watch(&watch, parent)?;
+            // Made between the look and the watch, nothing would tell of it.
+            let next = folder.ancestors().take_while(|p| *p != parent).last();
+            if !next.is_some_and(Path::is_dir) {
+                break;
+            }
+        }
+    }
+    Ok(watch)
+}
+
+/// Watches `folder`, its subfolders and the files its links name.
+fn watch_folder(watch: &OwnedFd, folder: &Path, depth: usize) -> Result<(), String> {
+    add_watch(watch, folder)?;
+    let Ok(entries) = std::fs::read_dir(folder) else {
+        return Ok(());
+    };
+    for path in entries.flatten().map(|entry| entry.path()) {
+        if path.is_dir() {
+            if depth + 1 < MAX_DEPTH {
+                watch_folder(watch, &path, depth + 1)?;
+            }
+        } else if path.is_symlink() && path.exists() {
+            add_watch(watch, &path)?;
+        }
+    }
+    Ok(())
+}
+
+/// Watches `path`, unless it has gone: whatever holds it is watched and tells that.
+fn add_watch(watch: &OwnedFd, path: &Path) -> Result<(), String> {
+    use std::os::unix::ffi::OsStrExt;
     let mask = libc::IN_CREATE
         | libc::IN_DELETE
-        | libc::IN_MODIFY
         | libc::IN_CLOSE_WRITE
         | libc::IN_MOVED_FROM
         | libc::IN_MOVED_TO
         | libc::IN_ATTRIB
         | libc::IN_DELETE_SELF
         | libc::IN_MOVE_SELF;
-    let mut watching = 0;
-    for folder in folders {
-        // The folder, its subfolders, or the nearest parent that exists.
-        let mut targets: Vec<PathBuf> = Vec::new();
-        if folder.is_dir() {
-            targets.push(folder.clone());
-            if let Ok(entries) = std::fs::read_dir(folder) {
-                targets.extend(entries.flatten().map(|e| e.path()).filter(|p| p.is_dir()));
-            }
-        } else if let Some(parent) = folder.ancestors().skip(1).find(|p| p.is_dir()) {
-            targets.push(parent.to_path_buf());
-        }
-        for target in targets {
-            let Ok(path) = std::ffi::CString::new(target.as_os_str().as_bytes()) else {
-                continue;
-            };
-            // SAFETY: an open inotify descriptor and a NUL-terminated path.
-            if unsafe { libc::inotify_add_watch(fd, path.as_ptr(), mask) } >= 0 {
-                watching += 1;
-            }
+    let name = std::ffi::CString::new(path.as_os_str().as_bytes()).map_err(|e| e.to_string())?;
+    // SAFETY: an open inotify descriptor and a NUL-terminated path.
+    if unsafe { libc::inotify_add_watch(watch.as_raw_fd(), name.as_ptr(), mask) } < 0 {
+        let error = std::io::Error::last_os_error();
+        if !matches!(
+            error.kind(),
+            std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied
+        ) {
+            return Err(format!("{} cannot be watched: {error}", path.display()));
         }
     }
-    if watching > 0 {
-        let mut poll = libc::pollfd {
-            fd,
-            events: libc::POLLIN,
-            revents: 0,
-        };
-        let millis = i32::try_from(timeout.as_millis()).unwrap_or(i32::MAX);
-        // SAFETY: one pollfd for the open descriptor.
-        let ready = unsafe { libc::poll(&mut poll, 1, millis) };
-        if ready > 0 {
-            // A tool writes several files at once; the rest of them land before the read.
-            std::thread::sleep(Duration::from_millis(500));
-        }
-    } else {
-        std::thread::sleep(timeout);
-    }
-    // SAFETY: the descriptor opened above.
-    unsafe { libc::close(fd) };
+    Ok(())
 }
 
 #[cfg(test)]
@@ -233,6 +277,42 @@ mod tests {
             .concat(),
         );
         der(0x30, &[tbs, algorithm, der(0x03, &[0, 1])].concat())
+    }
+
+    #[test]
+    fn nfr3_a_certificate_added_later_is_heard_of_without_reading_on_a_clock() {
+        use std::sync::mpsc;
+        const LONG: std::time::Duration = std::time::Duration::from_secs(30);
+        let root = scratch("followed");
+        let store = LinuxRootStore::under(&root);
+        // Below a folder that does not exist yet, in subfolders made one by one.
+        let deep = store.folder("/usr/local/share/ca-certificates/company/2026");
+        let stop = Stop::new();
+        let (tell, heard) = mpsc::channel();
+        let follower = {
+            let (root, stop) = (root.clone(), stop.clone());
+            std::thread::spawn(move || {
+                let store = LinuxRootStore::under(root);
+                let mut look = || {
+                    let _ = tell.send(store.added_roots().unwrap().len());
+                };
+                LinuxRootStore::follow(&store, &stop, &mut look)
+            })
+        };
+        assert_eq!(heard.recv_timeout(LONG).unwrap(), 0);
+        std::fs::create_dir_all(&deep).unwrap();
+        std::fs::write(deep.join("company.crt"), certificate("Company Root")).unwrap();
+        while heard
+            .recv_timeout(LONG)
+            .expect("the certificate went unheard")
+            != 1
+        {}
+        std::fs::remove_file(deep.join("company.crt")).unwrap();
+        while heard.recv_timeout(LONG).expect("its removal went unheard") != 0 {}
+        // It ends when it is told to, with nothing changing.
+        stop.stop();
+        follower.join().unwrap().unwrap();
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

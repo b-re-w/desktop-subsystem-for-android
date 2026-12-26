@@ -7,8 +7,8 @@
 //! 1. creates a one-off pipe, `\\.\pipe\dsa-root-approval-<random>`, that only SYSTEM and an
 //!    elevated administrator may open (a token UAC filtered has the Administrators group for
 //!    deny only, so it is refused);
-//! 2. starts the app's window program (`%LOCALAPPDATA%\DSA\apps\<package>\<Label>.exe`, whose
-//!    version information names the app and whose icon is the app's) in the user's session, as
+//! 2. starts the app's window program (`apps\<user>\<package>\<Label>.exe` in DSA's folder,
+//!    which shows the app's name and icon; see [`crate::app_programs`]) in the user's session, as
 //!    the user, with [`APPROVAL_ARGUMENT`] and the pipe's name. The developer shell
 //!    (`adb shell`), Android's own services and apps that share a user ID ask under a program
 //!    of their own instead ([`prompt_program`]), named in the user's language;
@@ -146,6 +146,11 @@ pub const SYSTEM_PROGRAM_KEY: &str = "io.github.thisisthepy.dsa.root.system";
 
 /// The folder of the program apps that share one user ID ask under, named after all of them.
 pub const SHARED_PROGRAM_KEY: &str = "io.github.thisisthepy.dsa.root.shared";
+
+/// Whether `package` is the key of a program that is no app's.
+pub fn is_program_key(package: &str) -> bool {
+    [SHELL_PROGRAM_KEY, SYSTEM_PROGRAM_KEY, SHARED_PROGRAM_KEY].contains(&package)
+}
 
 /// What the UAC prompt is shown under for `request`: the folder of the program it runs, and
 /// the app that program is made for, whose name is the program's name in the prompt and
@@ -681,6 +686,7 @@ pub use self::os::{
 #[cfg(windows)]
 mod os {
     use std::path::{Path, PathBuf};
+    use std::sync::Arc;
     use std::time::Duration;
 
     use dsa_host_core::owner_proof::{
@@ -704,6 +710,9 @@ mod os {
     use crate::stop_event::CloseOnSignal;
     use dsa_host_core::root_approval::ui_text::owner_check_text_for;
 
+    use crate::app_programs::window::{installed_window_host, TEMPLATE_NAME};
+    use crate::app_programs::Keeper;
+
     /// How long the elevated copy tries to reach the service.
     const DELIVER_WAIT: Duration = Duration::from_secs(5);
 
@@ -713,22 +722,14 @@ mod os {
     /// and the question counts as not answered.
     const SESSION_QUESTION_WAIT: Duration = Duration::from_secs(5);
 
-    /// The installed window host, which every app's program is a copy of.
+    /// The installed window host, which every app's window program is a further name of.
     fn window_host() -> Result<PathBuf, String> {
         let service = std::env::current_exe().ok();
         crate::app_window::launch::window_manager_path(service.as_deref())
-            .and_then(|wm| {
-                wm.parent()
-                    .map(|dir| dir.join(crate::app_exe::TEMPLATE_NAME))
-            })
+            .and_then(|wm| wm.parent().map(|dir| dir.join(TEMPLATE_NAME)))
             .filter(|path| path.is_file())
-            .or_else(|| crate::app_exe::default_template().filter(|path| path.is_file()))
-            .ok_or_else(|| {
-                format!(
-                    "{} is not installed; repair the installation",
-                    crate::app_exe::TEMPLATE_NAME
-                )
-            })
+            .or_else(|| installed_window_host().filter(|path| path.is_file()))
+            .ok_or_else(|| format!("{TEMPLATE_NAME} is not installed; repair the installation"))
     }
 
     /// Whether a screen reader runs in the session of the user with SID `sid`, as Windows'
@@ -806,11 +807,13 @@ mod os {
     /// The UAC prompt for the su calls of the user with SID `sid`.
     pub struct UacPrompt {
         sid: String,
+        programs: Arc<Keeper>,
     }
 
     impl UacPrompt {
-        pub fn new(sid: &str) -> UacPrompt {
+        pub fn new(sid: &str, programs: Arc<Keeper>) -> UacPrompt {
             UacPrompt {
+                programs,
                 sid: sid.to_string(),
             }
         }
@@ -827,39 +830,13 @@ mod os {
                 return Ok(template);
             }
             let (package, app) = prompt_program(request);
-            let package = &package;
-            let apps_dir = crate::paths::user_root_of(&self.sid).map(|root| root.apps());
-            let apps_dir = match apps_dir {
-                Ok(dir) => dir,
-                Err(why) => {
-                    eprintln!("root: asking under DSA's own name, as {package}'s program has no folder: {why}");
-                    return Ok(template);
-                }
-            };
-            let label = match app.label.trim() {
-                "" => package.as_str(),
-                label => label,
-            };
-            let existing = crate::app_exe::program_path(&apps_dir, package, label);
-            // The app's program lives in the user's own folder, so it is checked and made
-            // with the user's own rights.
-            let made = crate::safe_fs::as_user(&self.sid, || -> Result<PathBuf, String> {
-                if existing.is_file() {
-                    return Ok(existing);
-                }
-                crate::app_exe::ensure(&template, &apps_dir, package, Some(&app))
-                    .map(|(program, _)| program)
-            });
-            match made {
-                Ok(Ok(program)) => Ok(program),
-                Ok(Err(why)) | Err(why) => {
-                    eprintln!(
-                        "root: asking under DSA's own name, as {package}'s program cannot be \
-                         made: {why}"
-                    );
-                    Ok(template)
-                }
-            }
+            self.programs.program_to_ask_under(&app).or_else(|why| {
+                eprintln!(
+                    "root: asking under DSA's own name, as {package}'s program cannot be made: \
+                     {why}"
+                );
+                Ok(template)
+            })
         }
     }
 
@@ -980,6 +957,22 @@ mod os {
             );
             proof.unwrap_or_else(OwnerProof::Failed)
         }
+
+        /// Windows gives the owner check as proof alone ([`Self::prove_owner`]): a bare word that
+        /// it passed could come from any program of the session.
+        fn check_owner(&self, _request: &ApprovalRequest, _timeout: Duration) -> PromptAnswer {
+            PromptAnswer::Unavailable(
+                "on Windows who is at the computer is checked with proof only".to_string(),
+            )
+        }
+
+        /// The wait for the answer has the same time as the request, and ends the program that
+        /// asks when it is up ([`wait_for_delivery`]), so there is nothing left to take down.
+        /// Windows' own dialog is on its secure desktop, which no program reaches.
+        fn withdraw(&self, _request: &ApprovalRequest) {}
+
+        /// As [`Self::withdraw`]: [`wait_for_owner_proof`] ends the program with its windows.
+        fn withdraw_owner_check(&self, _request: &ApprovalRequest) {}
 
         fn owner(&self) -> Option<Account> {
             Some(Account::new(&self.sid, &account_name(&self.sid)))

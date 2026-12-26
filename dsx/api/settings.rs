@@ -28,7 +28,6 @@
 //!                              "stop_without_asking": false,
 //!                              "file_sharing": true,
 //!                              "shared_folders": ["Documents", "Pictures"],
-//!                              "advanced_networking": false,
 //!                              "touch_gestures_off": true,
 //!                              "image_auto_restart": true,
 //!                              "start_at_sign_in": true,
@@ -58,6 +57,7 @@
 //! ([`FileSettings::keep_first_channel`]), so an upgrade, whichever installer it comes from,
 //! keeps what the computer had.
 
+use dsx_window::compositor::{overlay_windows, window_monitor};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -66,7 +66,7 @@ use serde::de::{self, DeserializeSeed, MapAccess, SeqAccess, Visitor};
 use serde::ser::SerializeStruct;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use dsx_files::file_share;
+use dsx_files::{file_share, file_write};
 use dsx_window::app_windows::{AppWindowSettings, FullScreenDefaults};
 
 use crate::update::program::ReleaseChannel;
@@ -90,10 +90,6 @@ pub struct Settings {
     /// Whether stopping an app that runs in the background skips the question that confirms
     /// it. Off by default, so the first stop asks.
     pub stop_without_asking: bool,
-    /// Whether the user's guest joins the host's LAN as a device of its own, rather than
-    /// sitting behind the NAT network the service makes for it. Off by default; it applies
-    /// from the next start of the guest.
-    pub advanced_networking: bool,
     /// Whether the service updates the program itself.
     pub program_updates: bool,
     /// Whether the program is updated to pre-releases as well as stable releases (the
@@ -147,7 +143,6 @@ impl Default for Settings {
             memory_limit_mb: 0,
             clipboard: true,
             stop_without_asking: false,
-            advanced_networking: false,
             program_updates: true,
             prerelease_updates: false,
             image_updates: true,
@@ -372,7 +367,6 @@ pub struct UserSettings {
     pub stop_without_asking: bool,
     pub file_sharing: bool,
     pub shared_folders: Vec<String>,
-    pub advanced_networking: bool,
     pub touch_gestures_off: bool,
     pub image_auto_restart: bool,
     pub start_at_sign_in: bool,
@@ -394,7 +388,6 @@ impl Default for UserSettings {
             stop_without_asking: false,
             file_sharing: true,
             shared_folders: file_share::all_folders(),
-            advanced_networking: false,
             touch_gestures_off: true,
             image_auto_restart: true,
             start_at_sign_in: true,
@@ -421,7 +414,6 @@ impl UserSettings {
             stop_without_asking: settings.stop_without_asking,
             file_sharing: settings.file_sharing,
             shared_folders,
-            advanced_networking: settings.advanced_networking,
             touch_gestures_off: settings.touch_gestures_off,
             image_auto_restart: settings.image_auto_restart,
             start_at_sign_in: settings.start_at_sign_in,
@@ -615,7 +607,6 @@ impl SharedFields for UserSettings {
         "stop_without_asking",
         "file_sharing",
         "shared_folders",
-        "advanced_networking",
         "touch_gestures_off",
         "image_auto_restart",
         "start_at_sign_in",
@@ -637,7 +628,6 @@ impl SharedFields for UserSettings {
             "stop_without_asking" => out.serialize_field(key, &self.stop_without_asking),
             "file_sharing" => out.serialize_field(key, &self.file_sharing),
             "shared_folders" => out.serialize_field(key, &self.shared_folders),
-            "advanced_networking" => out.serialize_field(key, &self.advanced_networking),
             "touch_gestures_off" => out.serialize_field(key, &self.touch_gestures_off),
             "image_auto_restart" => out.serialize_field(key, &self.image_auto_restart),
             "start_at_sign_in" => out.serialize_field(key, &self.start_at_sign_in),
@@ -661,7 +651,6 @@ impl SharedFields for UserSettings {
             "stop_without_asking" => self.stop_without_asking = Deserialize::deserialize(value)?,
             "file_sharing" => self.file_sharing = Deserialize::deserialize(value)?,
             "shared_folders" => self.shared_folders = Deserialize::deserialize(value)?,
-            "advanced_networking" => self.advanced_networking = Deserialize::deserialize(value)?,
             "touch_gestures_off" => self.touch_gestures_off = Deserialize::deserialize(value)?,
             "image_auto_restart" => self.image_auto_restart = Deserialize::deserialize(value)?,
             "start_at_sign_in" => self.start_at_sign_in = Deserialize::deserialize(value)?,
@@ -829,6 +818,9 @@ pub trait SettingsStore: Send + Sync {
     /// Replaces the machine's settings alone, as the service does itself (bringing over a
     /// choice an earlier release kept elsewhere), with no user to act for.
     fn set_machine(&self, machine: MachineSettings) -> Result<(), String>;
+    /// Rings `bell` each time the machine's settings may have changed, for the service's own
+    /// work that follows them. A closed bell is let go.
+    fn ring_on_machine_change(&self, bell: &dsx_protocol::queue::Bell);
     /// The window settings of `user` for every app that has any, by package name.
     fn app_windows(&self, user: &str) -> Result<Vec<AppWindowSettings>, String> {
         let _ = user;
@@ -955,6 +947,8 @@ pub struct FileSettings {
     previous_render_gpu: Option<PreviousRenderGpu>,
     first_channel: ReleaseChannel,
     lock: Mutex<()>,
+    /// Rung when the machine's settings were written.
+    machine_changed: dsx_protocol::queue::Bells,
 }
 
 /// The settings of a service, in its own folder `dir`, with the guest's own keys in `layout`: with `first_channel`, the channel of
@@ -1003,6 +997,7 @@ impl FileSettings {
             previous_render_gpu: None,
             first_channel: ReleaseChannel::Stable,
             lock: Mutex::new(()),
+            machine_changed: dsx_protocol::queue::Bells::default(),
         }
     }
 
@@ -1179,7 +1174,8 @@ pub fn user_from_text(text: &str, layout: &GuestLayout) -> Result<UserSettings, 
 }
 
 /// The shared core window layer's records of an app, as files named after each record in a
-/// folder (`.0`), read and written as the settings files are.
+/// folder (`.0`). They are written as windows close and move, and are made again the next time one
+/// does, so they do not wait for the disk as the settings files do.
 pub struct RecordsIn<'a>(pub &'a Path);
 
 impl dsx_window::records::RecordStore for RecordsIn<'_> {
@@ -1188,11 +1184,58 @@ impl dsx_window::records::RecordStore for RecordsIn<'_> {
     }
 
     fn write<T: Serialize>(&self, name: &str, value: &T) -> Result<(), String> {
-        write_json(&self.0.join(name), value)
+        let path = self.0.join(name);
+        let text = serde_json::to_string_pretty(value).expect("a record serialises");
+        file_write::replace_in_new_folder(&path, text.as_bytes(), "json.partial")
+            .map_err(|e| format!("writing {}: {e}", path.display()))
     }
 }
 
-/// Writes `value` to `path` through a file beside it, so a reader never sees half a file.
+/// What a window program remembers of its app's windows, as files in `dir` (a folder of the
+/// user's folder of the subsystem), for every host's window code.
+pub struct PlacesIn {
+    pub dir: PathBuf,
+    /// What the guest says about its apps: its rule for their names.
+    pub apps: &'static dsx_window::guest_model::AppModel,
+}
+
+impl dsx_window::records::AppPlaces for PlacesIn {
+    fn closed_size(&self, package: &str) -> Option<window_monitor::ClosedSize> {
+        window_monitor::remembered_closed_size(&RecordsIn(&self.dir), self.apps, package)
+    }
+
+    fn remember_closed_size(
+        &self,
+        package: &str,
+        closed: window_monitor::ClosedSize,
+    ) -> Result<(), String> {
+        window_monitor::remember_closed_size(&RecordsIn(&self.dir), self.apps, package, closed)
+    }
+
+    fn monitor(&self, package: &str) -> Option<String> {
+        window_monitor::remembered_monitor(&RecordsIn(&self.dir), self.apps, package)
+    }
+
+    fn remember_monitor(&self, package: &str, id: &str) -> Result<(), String> {
+        window_monitor::remember_monitor(&RecordsIn(&self.dir), self.apps, package, id)
+    }
+
+    fn overlay_plane(&self, package: &str) -> Option<overlay_windows::Anchor> {
+        overlay_windows::remembered(&RecordsIn(&self.dir), self.apps, package)
+    }
+
+    fn remember_overlay_plane(
+        &self,
+        package: &str,
+        anchor: overlay_windows::Anchor,
+    ) -> Result<(), String> {
+        overlay_windows::remember(&RecordsIn(&self.dir), self.apps, package, anchor)
+    }
+}
+
+/// Writes `value` to `path` for what a user chose: a reader never sees half a file, and it is on
+/// the disk when this returns, so a computer that loses its power has the old choice or the new
+/// one.
 pub fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
     write_text(
         path,
@@ -1200,14 +1243,10 @@ pub fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
     )
 }
 
-/// Writes `text` to `path` through a file beside it, so a reader never sees half a file.
+/// Writes `text` to `path` as [`write_json`] does.
 fn write_text(path: &Path, text: &str) -> Result<(), String> {
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| format!("creating {}: {e}", dir.display()))?;
-    }
-    let partial = path.with_extension("json.partial");
-    std::fs::write(&partial, text).map_err(|e| format!("writing {}: {e}", partial.display()))?;
-    std::fs::rename(&partial, path).map_err(|e| format!("replacing {}: {e}", path.display()))
+    file_write::replace_on_disk(path, text.as_bytes(), "json.partial")
+        .map_err(|e| format!("writing {}: {e}", path.display()))
 }
 
 /// A user's settings and the machine's, as a client sees them together.
@@ -1218,7 +1257,6 @@ fn combine(mine: UserSettings, machine: MachineSettings) -> Settings {
         memory_limit_mb: mine.memory_limit_mb,
         clipboard: mine.clipboard,
         stop_without_asking: mine.stop_without_asking,
-        advanced_networking: mine.advanced_networking,
         program_updates: machine.program_updates,
         prerelease_updates: machine.prerelease_updates,
         image_updates: machine.image_updates,
@@ -1284,6 +1322,7 @@ impl SettingsStore for FileSettings {
             &self.machine_file(),
             &self.kept_machine(&machine_part(settings)),
         )?;
+        self.machine_changed.ring();
         Ok(Settings {
             render_gpu,
             vulkan_driver,
@@ -1304,9 +1343,15 @@ impl SettingsStore for FileSettings {
         })
     }
 
+    fn ring_on_machine_change(&self, bell: &dsx_protocol::queue::Bell) {
+        self.machine_changed.add(bell.clone());
+    }
+
     fn set_machine(&self, machine: MachineSettings) -> Result<(), String> {
         let _held = self.lock.lock().unwrap_or_else(|e| e.into_inner());
-        write_json(&self.machine_file(), &self.kept_machine(&machine))
+        write_json(&self.machine_file(), &self.kept_machine(&machine))?;
+        self.machine_changed.ring();
+        Ok(())
     }
 
     fn app_windows(&self, user: &str) -> Result<Vec<AppWindowSettings>, String> {
@@ -1388,7 +1433,9 @@ fn keep_text(path: &Path, text: Option<&str>) -> Result<(), String> {
     match text {
         Some(text) => write_text(path, text),
         None => match std::fs::remove_file(path) {
-            Ok(()) => Ok(()),
+            // What the user took back does not return after a loss of power.
+            Ok(()) => file_write::sync_folder(path.parent().unwrap_or(Path::new("")))
+                .map_err(|e| format!("removing {}: {e}", path.display())),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
             Err(e) => Err(format!("removing {}: {e}", path.display())),
         },
@@ -1404,6 +1451,8 @@ pub struct MemorySettings {
     last_apps: Mutex<std::collections::HashMap<String, Vec<u8>>>,
     /// Each section's text, by its user (`None` for the machine's) and its name.
     sections: Mutex<std::collections::HashMap<(Option<String>, &'static str), String>>,
+    /// Rung when the machine's settings were set.
+    machine_changed: dsx_protocol::queue::Bells,
 }
 
 impl MemorySettings {
@@ -1443,6 +1492,7 @@ impl SettingsStore for MemorySettings {
             UserSettings::from_settings(settings, render_gpu.clone(), shared_folders.clone()),
         );
         *self.machine.lock().unwrap_or_else(|e| e.into_inner()) = machine_part(settings);
+        self.machine_changed.ring();
         Ok(Settings {
             render_gpu,
             vulkan_driver,
@@ -1459,8 +1509,13 @@ impl SettingsStore for MemorySettings {
             .clone()
     }
 
+    fn ring_on_machine_change(&self, bell: &dsx_protocol::queue::Bell) {
+        self.machine_changed.add(bell.clone());
+    }
+
     fn set_machine(&self, machine: MachineSettings) -> Result<(), String> {
         *self.machine.lock().unwrap_or_else(|e| e.into_inner()) = machine;
+        self.machine_changed.ring();
         Ok(())
     }
 
@@ -1560,6 +1615,40 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The flush opens the folder to read it, and nothing else of a write does: in a folder that
+    /// can be written and not listed, a write that waits for the disk cannot say it is done.
+    #[cfg(unix)]
+    #[test]
+    fn fr17_a_choice_is_kept_only_once_its_name_is_on_the_disk() {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |folder: &Path, mode: u32| {
+            std::fs::set_permissions(folder, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        let dir = scratch("on-disk");
+        let user = "S-1-5-21-1-2-3-1001";
+        let store = FileSettings::new(&dir, &GuestLayout::NONE);
+        store.set(user, &Settings::default()).unwrap();
+        store
+            .put_section(Section::User(user, "one"), Some("1"))
+            .unwrap();
+        let file = store.section_file(Section::User(user, "one")).unwrap();
+        let folder = file.parent().unwrap().to_path_buf();
+        mode(&folder, 0o300);
+        // An administrator lists every folder, so there is nothing to see here as one.
+        if std::fs::read_dir(&folder).is_err() {
+            assert!(store.set(user, &Settings::default()).is_err());
+            assert!(store
+                .put_section(Section::User(user, "one"), Some("2"))
+                .is_err());
+            assert!(store.put_section(Section::User(user, "one"), None).is_err());
+            // A window's record is made again, so it does not wait.
+            use dsx_window::records::RecordStore;
+            RecordsIn(&folder).write("window.json", &1).unwrap();
+        }
+        mode(&folder, 0o700);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn fr23_the_last_list_of_apps_outlives_the_service() {
         let dir = scratch("last-apps");
@@ -1635,7 +1724,6 @@ mod tests {
                     memory_limit_mb: 0,
                     clipboard: false,
                     stop_without_asking: false,
-                    advanced_networking: false,
                     program_updates: false,
                     prerelease_updates: true,
                     image_updates: true,
@@ -1821,30 +1909,26 @@ mod tests {
     }
 
     #[test]
-    fn fr28_advanced_networking_is_off_by_default_and_kept_per_user() {
+    fn fr28_a_file_that_still_chooses_a_network_is_read_without_it() {
         let dir = scratch("network");
-        let store = FileSettings::new(&dir, &GuestLayout::NONE);
-        assert!(!store.get("uid:1000").unwrap().advanced_networking);
-        // A file saved before the setting existed stays on NAT.
         std::fs::create_dir_all(dir.join("users")).unwrap();
-        std::fs::write(
-            dir.join("users").join("uid_1001.json"),
-            r#"{"render_gpu": "display"}"#,
-        )
-        .unwrap();
-        assert!(!store.get("uid:1001").unwrap().advanced_networking);
-        store
-            .set(
-                "uid:1000",
-                &Settings {
-                    advanced_networking: true,
-                    ..Settings::default()
-                },
-            )
-            .unwrap();
-        let again = FileSettings::new(&dir, &GuestLayout::NONE);
-        assert!(again.get("uid:1000").unwrap().advanced_networking);
-        assert!(!again.get("uid:1001").unwrap().advanced_networking);
+        let file = dir.join("users").join("uid_1000.json");
+        // From before the guest used the computer's own network, whatever was kept there.
+        for kept in ["true", "false", "\"lan\""] {
+            let text = format!(r#"{{"freeze": true, "advanced_networking": {kept}}}"#);
+            std::fs::write(&file, text).unwrap();
+            let store = FileSettings::new(&dir, &GuestLayout::NONE);
+            let read = store.get("uid:1000").unwrap();
+            let expected = Settings {
+                freeze: true,
+                ..Settings::default()
+            };
+            assert_eq!(read, expected, "the rest of the file holds");
+            // The next change writes the file without it.
+            store.set("uid:1000", &read).unwrap();
+            let text = std::fs::read_to_string(&file).unwrap();
+            assert!(!text.contains("advanced_networking"), "{text}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2416,7 +2500,6 @@ mod tests {
   "shared_folders": [
     "Pictures"
   ],
-  "advanced_networking": false,
   "touch_gestures_off": true,
   "image_auto_restart": true,
   "start_at_sign_in": true,

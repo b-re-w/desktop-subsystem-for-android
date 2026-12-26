@@ -129,6 +129,39 @@ pub enum Edge {
     BottomRight = 10,
 }
 
+/// How deep the edges of a desktop app's window are, and how far along them a corner reaches, in
+/// the desktop's units.
+const EDGE: f64 = 6.0;
+const CORNER: f64 = 16.0;
+
+/// The edge of a desktop app's window, `size` units large, that a press at (`x`, `y`) takes hold
+/// of; `None` inside it.
+pub fn window_edge((width, height): (f64, f64), (x, y): (f64, f64)) -> Option<Edge> {
+    let within = |reach: f64| {
+        (
+            x < reach,
+            x >= width - reach,
+            y < reach,
+            y >= height - reach,
+        )
+    };
+    let (left, right, top, bottom) = within(EDGE);
+    if !(left || right || top || bottom) {
+        return None;
+    }
+    let (near_left, near_right, near_top, near_bottom) = within(CORNER);
+    Some(match (near_left, near_right, near_top, near_bottom) {
+        (true, _, true, _) => Edge::TopLeft,
+        (_, true, true, _) => Edge::TopRight,
+        (true, _, _, true) => Edge::BottomLeft,
+        (_, true, _, true) => Edge::BottomRight,
+        _ if left => Edge::Left,
+        _ if right => Edge::Right,
+        _ if top => Edge::Top,
+        _ => Edge::Bottom,
+    })
+}
+
 /// What a press at (`x`, `y`) of a window `size` pixels large does when the window draws its
 /// own frame: resize it by an edge within `border` pixels of it, or act on the title bar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -213,6 +246,17 @@ pub fn kept_to_corners(
 mod tests {
     use super::*;
     use crate::compositor::caption::CaptionButton;
+
+    #[test]
+    fn lfr4_a_window_is_sized_by_its_edges_and_corners() {
+        let at = |x, y| window_edge((400.0, 300.0), (x, y));
+        assert_eq!(at(200.0, 150.0), None);
+        assert_eq!(at(1.0, 150.0), Some(Edge::Left));
+        assert_eq!(at(200.0, 299.0), Some(Edge::Bottom));
+        assert_eq!(at(399.0, 290.0), Some(Edge::BottomRight));
+        assert_eq!(at(12.0, 2.0), Some(Edge::TopLeft));
+        assert_eq!(at(12.0, 12.0), None);
+    }
 
     #[test]
     fn fr57_a_window_that_keeps_its_shape_resizes_only_from_its_corners() {

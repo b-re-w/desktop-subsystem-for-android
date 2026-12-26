@@ -47,7 +47,8 @@ use dsx_protocol::handshake::{host_accept_open, local_hello};
 use dsx_protocol::{decode, encode, encode_parts, with_borrowed};
 use dsx_transport::{Connection, FrameSender, Listener, Stop, TransportError};
 
-/// The vsock port the guest's camera provider HAL connects to.
+/// The number the guest's camera provider HAL is known by,
+/// where one is told that the host serves it.
 pub const CAMERA_PORT: u32 = 5572;
 
 /// How long the host waits for the guest's Hello.
@@ -251,9 +252,7 @@ pub trait CameraStream: Send {
     /// when the camera goes only when the stream is dropped.
     ///
     /// [`next`]: CameraStream::next
-    fn releaser(&self) -> Option<Box<dyn Fn() + Send>> {
-        None
-    }
+    fn releaser(&self) -> Option<Box<dyn Fn() + Send>>;
 }
 
 /// What keeps a platform's watch of the cameras running; dropping it ends the watch, and the
@@ -448,34 +447,48 @@ pub fn pack_nv12(
     timestamp_ns: u64,
 ) -> Option<Frame> {
     let stride = stride(width);
-    let len = Frame::nv12_len(width, height, stride)?;
-    let mut nv12 = vec![0u8; len];
-    let (w, h, s) = (width as usize, height as usize, stride as usize);
-    let chroma_rows = h.div_ceil(2);
-    if luma.bytes_per_row < w || chroma.bytes_per_row < stride as usize {
-        return None;
-    }
-    if luma.bytes.len() < luma.bytes_per_row * (h - 1) + w
-        || chroma.bytes.len() < chroma.bytes_per_row * (chroma_rows - 1) + s
-    {
-        return None;
-    }
-    for row in 0..h {
-        let from = &luma.bytes[row * luma.bytes_per_row..][..w];
-        nv12[row * s..][..w].copy_from_slice(from);
-    }
-    let base = s * h;
-    for row in 0..chroma_rows {
-        let from = &chroma.bytes[row * chroma.bytes_per_row..][..s];
-        nv12[base + row * s..][..s].copy_from_slice(from);
-    }
-    Some(Frame {
+    let mut nv12 = vec![0u8; Frame::nv12_len(width, height, stride)?];
+    pack_nv12_into(&mut nv12, width, height, luma, chroma).then_some(Frame {
         width,
         height,
         stride,
         nv12,
         timestamp_ns,
     })
+}
+
+/// [`pack_nv12`] into `out`, whose rows are [`stride`] bytes. False when a plane, or `out`, is
+/// shorter than the size says.
+pub fn pack_nv12_into(
+    out: &mut [u8],
+    width: u32,
+    height: u32,
+    luma: Plane<'_>,
+    chroma: Plane<'_>,
+) -> bool {
+    let stride = stride(width);
+    if Frame::nv12_len(width, height, stride).is_none_or(|len| out.len() < len) {
+        return false;
+    }
+    let (w, h, s) = (width as usize, height as usize, stride as usize);
+    let chroma_rows = h.div_ceil(2);
+    if luma.bytes_per_row < w
+        || chroma.bytes_per_row < s
+        || luma.bytes.len() < luma.bytes_per_row * (h - 1) + w
+        || chroma.bytes.len() < chroma.bytes_per_row * (chroma_rows - 1) + s
+    {
+        return false;
+    }
+    for row in 0..h {
+        let from = &luma.bytes[row * luma.bytes_per_row..][..w];
+        out[row * s..][..w].copy_from_slice(from);
+    }
+    let base = s * h;
+    for row in 0..chroma_rows {
+        let from = &chroma.bytes[row * chroma.bytes_per_row..][..s];
+        out[base + row * s..][..s].copy_from_slice(from);
+    }
+    true
 }
 
 /// `frame` as 8-bit RGB, three bytes a pixel, from BT.601 video range.
@@ -1132,7 +1145,7 @@ fn still_of(
 /// Accepts connections on `listener` until `stop` is set, and runs each on a thread of its
 /// own, at most [`MAX_CONNECTIONS`] at once. `log` takes a line for each connection that ends
 /// on an error. A listener that fails sleeps until it can accept again
-/// ([`dsx_transport::accept_wait::accept_until_stopped`]): for the guest's VM, until the VM changes;
+/// ([`dsx_transport::accept_wait::accept_until_stopped`]): for the guest, until the guest changes;
 /// otherwise until one of its connections ends.
 ///
 /// The platform's watch ([`Cameras::watch`]) runs as long as this does. Each change it

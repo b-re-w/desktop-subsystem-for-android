@@ -240,7 +240,7 @@ bool present_iosurface(PixelPresenter& presenter, uint32_t display_id, const Pen
     if (width == 0 || height == 0 || width > kMaxSide || height > kMaxSide) {
         return true;
     }
-    void* surface = presenter.iosurface_cb(presenter.context, display_id, width, height);
+    void* surface = presenter.iosurface_cb(presenter.context, frame.shown_as, width, height);
     if (!surface) {
         /* Shown nowhere: what was imported for the display goes. */
         forget_display(presenter, display_id);
@@ -287,7 +287,7 @@ bool present_iosurface(PixelPresenter& presenter, uint32_t display_id, const Pen
         return true;
     }
     presenter.delivered++;
-    presenter.iosurface_frame_cb(presenter.context, display_id, content_width, content_height);
+    presenter.iosurface_frame_cb(presenter.context, frame.shown_as, content_width, content_height);
     return true;
 }
 

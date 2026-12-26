@@ -1,0 +1,67 @@
+Subject: Keep a window's accessibility ID while the window lives
+
+An app's window registers with the accessibility manager when an accessibility service is
+turned on and gives that up when the last one is turned off (ViewRootImpl's
+AccessibilityInteractionConnectionManager), and AccessibilityWindowManager numbers it anew each
+time it registers. DSA's agent has its accessibility service on only while a host client reads
+an app, so the same button of the same window had another node ID (window ID and view ID) each
+time a client looked.
+
+The manager now keeps the ID it gave a window by the window's token, in a map that holds the
+token weakly: the window manager holds the token for as long as the window exists, so the entry
+goes with the window, with no timer and nothing to clean up. It costs one map entry for each
+living window that was ever read, in the system server.
+
+The IDs start from the time the system server started, in seconds, instead of from 0, so an ID
+a client kept from before a restart of Android names no window of the new start.
+
+Applies to frameworks/base at 94b4c163b7dfe5ce3607f7bb8456f9573f7de57d (Android 17), after 0041.
+---
+diff --git a/services/accessibility/java/com/android/server/accessibility/AccessibilityWindowManager.java b/services/accessibility/java/com/android/server/accessibility/AccessibilityWindowManager.java
+index 6693475..4ce7859 100644
+--- a/services/accessibility/java/com/android/server/accessibility/AccessibilityWindowManager.java
++++ b/services/accessibility/java/com/android/server/accessibility/AccessibilityWindowManager.java
+@@ -67,6 +67,7 @@ import java.util.Arrays;
+ import java.util.Collections;
+ import java.util.List;
+ import java.util.Set;
++import java.util.WeakHashMap;
+ import java.util.stream.Collectors;
+ 
+ /**
+@@ -78,7 +79,21 @@ public class AccessibilityWindowManager {
+     private static final boolean DEBUG = AccessibilityLogUtil.isDebugEnabled(LOG_TAG);
+     private static final boolean VERBOSE = false;
+ 
+-    private static int sNextWindowId;
++    /**
++     * DSA: IDs start from the time the system server started, in seconds, so a window of an
++     * earlier start (before a restart of Android) never had one that is given now.
++     */
++    private static int sNextWindowId =
++            (int) (System.currentTimeMillis() / 1000) & 0x3fffffff;
++
++    /**
++     * DSA: the ID of each window that has had one, by the window's token, for as long as the
++     * window manager holds the token, which is as long as the window lives. An app's window gives
++     * its connection up when the last accessibility service is turned off and adds it again when
++     * one is turned on; it is still the same window then, so it keeps its ID, and with it the
++     * node IDs a client read. Guarded by mLock, as sNextWindowId is.
++     */
++    private static final WeakHashMap<IBinder, Integer> sDsaWindowIds = new WeakHashMap<>();
+ 
+     private final Region mTmpRegion = new Region();
+ 
+@@ -1332,7 +1347,11 @@ public class AccessibilityWindowManager {
+                     packageName, UserHandle.getCallingAppId(), resolvedUserId,
+                     Binder.getCallingPid());
+ 
+-            windowId = sNextWindowId++;
++            final Integer dsaKnownId = sDsaWindowIds.get(token);
++            windowId = dsaKnownId != null ? dsaKnownId : sNextWindowId++;
++            if (dsaKnownId == null) {
++                sDsaWindowIds.put(token, windowId);
++            }
+             // If the window is from a process that runs across users such as
+             // the system UI or the system we add it to the global state that
+             // is shared across users.

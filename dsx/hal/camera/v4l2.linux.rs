@@ -8,6 +8,7 @@ use std::mem::{size_of, zeroed};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 
 /// `V4L2_BUF_TYPE_VIDEO_CAPTURE`.
@@ -251,7 +252,7 @@ pub fn text(bytes: &[u8]) -> String {
 
 /// An open V4L2 device.
 pub struct Device {
-    pub file: File,
+    file: Arc<File>,
 }
 
 impl Device {
@@ -261,7 +262,9 @@ impl Device {
             .write(true)
             .custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC)
             .open(path)?;
-        Ok(Device { file })
+        Ok(Device {
+            file: Arc::new(file),
+        })
     }
 
     pub fn fd(&self) -> libc::c_int {
@@ -486,6 +489,18 @@ impl Capture {
         })
     }
 
+    /// Lets the camera go from any thread: the driver stops it at once, and ends the wait of a
+    /// [`Capture::next`] with an error. It holds nothing of the device, which closes with the
+    /// capture.
+    pub fn stopper(&self) -> impl Fn() + Send + 'static {
+        let file = Arc::downgrade(&self.device.file);
+        move || {
+            if let Some(file) = file.upgrade() {
+                stream_off(file.as_raw_fd());
+            }
+        }
+    }
+
     /// Waits at most `timeout` for the next picture and hands its bytes and its time in
     /// nanoseconds to `take`.
     pub fn next<R>(
@@ -541,11 +556,16 @@ impl Capture {
 
 impl Drop for Capture {
     fn drop(&mut self) {
-        let mut kind: libc::c_int = BUF_TYPE_VIDEO_CAPTURE as libc::c_int;
-        // SAFETY: VIDIOC_STREAMOFF takes the buffer type.
-        let _ = unsafe { xioctl(self.device.fd(), VIDIOC_STREAMOFF, &mut kind) };
+        stream_off(self.device.fd());
         self.buffers.clear();
     }
+}
+
+/// Stops the camera. One that is stopped already stays so.
+fn stream_off(fd: libc::c_int) {
+    let mut kind: libc::c_int = BUF_TYPE_VIDEO_CAPTURE as libc::c_int;
+    // SAFETY: VIDIOC_STREAMOFF takes the buffer type.
+    let _ = unsafe { xioctl(fd, VIDIOC_STREAMOFF, &mut kind) };
 }
 
 #[cfg(all(test, target_pointer_width = "64"))]

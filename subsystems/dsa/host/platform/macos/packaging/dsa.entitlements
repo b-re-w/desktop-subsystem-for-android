@@ -2,10 +2,6 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-	<!-- The Android VM runs on Virtualization.framework, which only a program carrying this
-	     entitlement may use. -->
-	<key>com.apple.security.virtualization</key>
-	<true/>
 	<!-- Under the hardened runtime, a program reaches the camera, the microphone and the
 	     location only with these; the user still allows each one in the privacy settings. -->
 	<key>com.apple.security.device.camera</key>

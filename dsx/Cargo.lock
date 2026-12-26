@@ -483,6 +483,7 @@ dependencies = [
  "dsx-hal",
  "dsx-process",
  "dsx-protocol",
+ "dsx-proxy",
  "dsx-transport",
  "dsx-window",
  "ed25519-dalek",
@@ -497,10 +498,15 @@ name = "dsx-base"
 version = "0.1.0"
 dependencies = [
  "block2",
+ "libc",
  "objc2",
  "windows-sys 0.61.2",
  "zbus",
 ]
+
+[[package]]
+name = "dsx-exe-resources"
+version = "0.1.0"
 
 [[package]]
 name = "dsx-files"
@@ -543,7 +549,6 @@ dependencies = [
  "dsx-base",
  "dsx-kernel",
  "dsx-memory",
- "dsx-names",
  "dsx-protocol",
  "dsx-proxy",
  "dsx-transport",
@@ -598,6 +603,7 @@ name = "dsx-process"
 version = "0.1.0"
 dependencies = [
  "dsx-base",
+ "dsx-files",
  "dsx-hal",
  "dsx-kernel",
  "dsx-memory",
@@ -644,6 +650,22 @@ dependencies = [
  "libc",
  "windows-sys 0.61.2",
  "zbus",
+]
+
+[[package]]
+name = "dsx-setup"
+version = "0.1.0"
+dependencies = [
+ "dsx-base",
+ "windows",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "dsx-shell"
+version = "0.1.0"
+dependencies = [
+ "libc",
 ]
 
 [[package]]

@@ -1,0 +1,95 @@
+/* SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0 */
+#ifndef _ASM_HOSTED_LOCK_WAIT_H
+#define _ASM_HOSTED_LOCK_WAIT_H
+
+/*
+ * Locks whose waiters sleep on the host (CONFIG_HOSTED_LOCK_WAIT, kernel/lock_wait.c). The word of a
+ * spinlock, and all that is done to it, is that of asm/change_queue.h, which the host and every other
+ * kernel of the core have as well. Taking it and letting go of it are full barriers, so nothing is
+ * needed for smp_mb__after_spinlock().
+ */
+
+#include <linux/atomic.h>
+#include <linux/types.h>
+#include <asm-generic/spinlock_types.h>
+#include <asm/stack.h>
+
+/* What asm/change_queue.h asks of the kernel for a lock. */
+#define HOSTED_THIS_CPU	hosted_this_cpu
+#define HOSTED_IRQS_ON	hosted_irqs_on
+#define HOSTED_PAUSE()	cpu_relax()
+#ifdef CONFIG_HOSTED_ARM64
+/* The kernel puts a barrier on each side of raw_cmpxchg(). */
+#define HOSTED_LOCK_EXCHANGE(word, old, new)	raw_cmpxchg(word, old, new)
+#define HOSTED_LOCK_SET_SLEEPS(word)						\
+do {										\
+	smp_mb__before_atomic();						\
+	arch_atomic_or(HOSTED_LOCK_SLEEPS, (atomic_t *)(word));			\
+	smp_mb__after_atomic();							\
+} while (0)
+#endif
+
+#include <asm/change_queue.h>
+
+/* The word of a spinlock. */
+#define hosted_lock_word(lock)	((u32 *)&(lock)->val.counter)
+
+static __always_inline int arch_spin_trylock(arch_spinlock_t *lock)
+{
+	return hosted_lock_try(hosted_lock_word(lock), hosted_lock_me);
+}
+
+static __always_inline void arch_spin_lock(arch_spinlock_t *lock)
+{
+	hosted_lock_take(hosted_lock_word(lock), hosted_lock_me);
+}
+
+static __always_inline void arch_spin_unlock(arch_spinlock_t *lock)
+{
+	hosted_lock_let_go(hosted_lock_word(lock), hosted_lock_me);
+}
+
+static __always_inline int arch_spin_value_unlocked(arch_spinlock_t lock)
+{
+	return !lock.val.counter;
+}
+
+static __always_inline int arch_spin_is_locked(arch_spinlock_t *lock)
+{
+	return (hosted_lock_seen(hosted_lock_word(lock)) & HOSTED_LOCK_OWNER) != 0;
+}
+
+/* One that waits awake is not in the word yet. It is for a moment only. */
+static __always_inline int arch_spin_is_contended(arch_spinlock_t *lock)
+{
+	return hosted_lock_seen(hosted_lock_word(lock)) > HOSTED_LOCK_OWNER;
+}
+
+#define arch_spin_trylock	arch_spin_trylock
+#define arch_spin_lock		arch_spin_lock
+#define arch_spin_unlock	arch_spin_unlock
+#define arch_spin_is_locked	arch_spin_is_locked
+#define arch_spin_is_contended	arch_spin_is_contended
+
+/*
+ * The lock of one writer or many readers, of the same type as the generic one:
+ *
+ *   bits 0 to 13   the processor that writes, plus 1
+ *   bit 14         a writer waits: no reader comes in but in an interrupt
+ *   bit 15         somebody sleeps, or may
+ *   from bit 16    how many read
+ *
+ * All but one of those that wait are in the queue of `wait_lock`, so they come in its order. Which
+ * processors read is in a word of each processor's own (kernel/lock_wait.c), where a writer that
+ * waits finds whom to have run.
+ */
+void arch_read_lock(arch_rwlock_t *lock);
+int arch_read_trylock(arch_rwlock_t *lock);
+void arch_read_unlock(arch_rwlock_t *lock);
+void arch_write_lock(arch_rwlock_t *lock);
+int arch_write_trylock(arch_rwlock_t *lock);
+void arch_write_unlock(arch_rwlock_t *lock);
+
+#define arch_rwlock_is_contended(lock)	arch_spin_is_locked(&(lock)->wait_lock)
+
+#endif

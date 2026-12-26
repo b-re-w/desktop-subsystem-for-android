@@ -11,7 +11,7 @@
 //! scale from the Wayland compositor and records the main one's DPI in the user's `tmp` folder
 //! whenever it changes ([`DensityRecorder`]). Wayland names no main output, so the main one is
 //! the first the compositor announced, which is the primary one on the desktops that have one.
-//! The service reads the record when it starts the VM ([`boot_density`]). Without a record
+//! The service reads the record when it starts Android ([`boot_density`]). Without a record
 //! Android starts at the density of a 100% monitor.
 
 use std::path::{Path, PathBuf};
@@ -67,7 +67,12 @@ pub fn main_output_dpi(outputs: impl IntoIterator<Item = (u32, i32)>) -> Option<
     outputs
         .into_iter()
         .min_by_key(|(name, _)| *name)
-        .map(|(_, scale)| BASE_DPI * scale.max(1) as u32)
+        .map(|(_, scale)| dpi_of_scale(scale))
+}
+
+/// The DPI of an output of scale `scale`.
+pub fn dpi_of_scale(scale: i32) -> u32 {
+    BASE_DPI.saturating_mul(scale.max(1) as u32)
 }
 
 /// Keeps the record up to date from the window manager's outputs.

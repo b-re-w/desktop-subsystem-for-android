@@ -1,0 +1,76 @@
+//! What Windows refuses a guest process's host process from its first instruction on: it is said
+//! where the process is made, Windows' own kernel keeps to it, and nothing in the process can take
+//! it back.
+//!
+//! The process runs a program of ours, Windows' own libraries and nothing else. It starts no
+//! program, shows no window, makes no code of its own and changes none: a guest's code is in its
+//! compartment, whose pages this process maps as data.
+//!
+//! Control flow guard is not among these. Windows checks only programs that were built with it,
+//! which these are not, and it adds a check to every indirect call.
+
+use std::io::{Error, Result};
+use std::ptr::{null, null_mut};
+use windows_sys::Win32::System::Threading::{
+    UpdateProcThreadAttribute, LPPROC_THREAD_ATTRIBUTE_LIST,
+    PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY, PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY,
+};
+use windows_sys::Win32::System::WindowsProgramming::PROCESS_CREATION_CHILD_PROCESS_RESTRICTED;
+
+/// How many entries of a start's list [`add`] takes.
+pub(crate) const ENTRIES: u32 = 2;
+
+// Windows' own headers name these, and the crate its other calls come from does not. Each is the
+// policy's "always on".
+/// A call with a handle that is none raises an exception.
+const STRICT_HANDLE_CHECKS: u64 = 1 << 24;
+/// No call reaches win32k, the part of Windows' kernel for windows and drawing.
+const NO_WIN32K: u64 = 1 << 28;
+/// None of the libraries that other programs have Windows load everywhere: AppInit libraries,
+/// layered socket providers, global hooks, old input methods.
+const NO_EXTENSION_POINTS: u64 = 1 << 32;
+/// No memory becomes code, and no code is changed.
+const NO_DYNAMIC_CODE: u64 = 1 << 36;
+/// No library from another computer.
+const NO_REMOTE_IMAGES: u64 = 1 << 52;
+/// No library that a program of low integrity could have written.
+const NO_LOW_IMAGES: u64 = 1 << 56;
+
+// A start's list names both by where they are.
+static CHILDREN: u32 = PROCESS_CREATION_CHILD_PROCESS_RESTRICTED;
+static MITIGATIONS: u64 = STRICT_HANDLE_CHECKS
+    | NO_WIN32K
+    | NO_EXTENSION_POINTS
+    | NO_DYNAMIC_CODE
+    | NO_REMOTE_IMAGES
+    | NO_LOW_IMAGES;
+
+/// Has the start that `list` is for refuse its process all of this.
+///
+/// # Safety
+///
+/// `list` was begun with room for [`ENTRIES`] more entries.
+pub(crate) unsafe fn add(list: LPPROC_THREAD_ATTRIBUTE_LIST) -> Result<()> {
+    let entries = [
+        (
+            PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY,
+            (&raw const CHILDREN).cast(),
+            size_of_val(&CHILDREN),
+        ),
+        (
+            PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY,
+            (&raw const MITIGATIONS).cast(),
+            size_of_val(&MITIGATIONS),
+        ),
+    ];
+    for (which, value, size) in entries {
+        // SAFETY: the caller's contract, and the values are there for good.
+        let added = unsafe {
+            UpdateProcThreadAttribute(list, 0, which as usize, value, size, null_mut(), null())
+        };
+        if added == 0 {
+            return Err(Error::last_os_error());
+        }
+    }
+    Ok(())
+}

@@ -27,6 +27,9 @@ use dsa_transport::stream::{
 };
 use dsa_transport::{Closer, Connection, Listener, TransportError};
 
+pub use dsx_process::link_listener::peer_process;
+
+use crate::user_link::Said;
 use crate::wake::ListenWake;
 
 /// What a device's connections carry.
@@ -94,53 +97,6 @@ impl KernelProcess {
     }
 }
 
-/// The process at the other end of `stream`.
-pub fn peer_process(stream: &UnixStream) -> io::Result<u32> {
-    let fd = stream.as_raw_fd();
-    #[cfg(target_os = "linux")]
-    {
-        // SAFETY: zero is a valid ucred; getsockopt fills it in.
-        let mut cred: libc::ucred = unsafe { std::mem::zeroed() };
-        let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
-        // SAFETY: SO_PEERCRED writes one ucred into a buffer of the size given.
-        let result = unsafe {
-            libc::getsockopt(
-                fd,
-                libc::SOL_SOCKET,
-                libc::SO_PEERCRED,
-                std::ptr::from_mut(&mut cred).cast(),
-                &mut len,
-            )
-        };
-        if result != 0 {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(cred.pid as u32)
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        /// `SOL_LOCAL` and `LOCAL_PEERPID`, which macOS's headers give.
-        const SOL_LOCAL: libc::c_int = 0;
-        const LOCAL_PEERPID: libc::c_int = 2;
-        let mut pid: libc::pid_t = 0;
-        let mut len = std::mem::size_of::<libc::pid_t>() as libc::socklen_t;
-        // SAFETY: the option writes one pid into a buffer of the size given.
-        let result = unsafe {
-            libc::getsockopt(
-                fd,
-                SOL_LOCAL,
-                LOCAL_PEERPID,
-                std::ptr::from_mut(&mut pid).cast(),
-                &mut len,
-            )
-        };
-        if result != 0 {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(pid as u32)
-    }
-}
-
 struct Socket(UnixStream);
 
 impl Read for Socket {
@@ -178,9 +134,8 @@ pub struct KernelLinkListener {
     form: Form,
     kernel: KernelProcess,
     wake: ListenWake,
-    /// The connection over which the kernel's process heard that this listens, kept while it
-    /// listens, so a connection that found the queue full waits for room.
-    listening: Option<dsx_kernel::links::Listening>,
+    /// What the kernel's process heard: that this listens.
+    said: Said,
 }
 
 impl KernelLinkListener {
@@ -208,7 +163,7 @@ impl KernelLinkListener {
             fs::create_dir_all(folder)?;
             fs::set_permissions(folder, fs::Permissions::from_mode(0o700))?;
         }
-        let listener = UnixListener::bind(path)?;
+        let listener = dsa_transport::socket_path::bind(path)?;
         fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
         listener.set_nonblocking(true)?;
         Ok(KernelLinkListener {
@@ -217,9 +172,7 @@ impl KernelLinkListener {
             form,
             kernel,
             wake: ListenWake::new()?,
-            // A kernel that runs already hears that this listens again; one that starts later
-            // connects when it starts.
-            listening: dsx_kernel::links::listening_again(&path.to_string_lossy()).ok(),
+            said: Said::listens(path),
         })
     }
 }
@@ -247,16 +200,7 @@ impl Listener for KernelLinkListener {
             },
             |timeout| self.wake.wait(fd, timeout),
         )?;
-        // The kernel that connected listens for this program's word that it has room, from the
-        // first connection after this program or the kernel started.
-        let place = self.path.to_string_lossy().into_owned();
-        let said = match &self.listening {
-            Some(listening) => listening.has_room().is_ok(),
-            None => false,
-        };
-        if !said {
-            self.listening = dsx_kernel::links::listening_again(&place).ok();
-        }
+        self.said.took_one();
         Ok(match self.form {
             Form::Messages => Box::new(FramedConnection::new(Socket(stream))),
             Form::Bytes => Box::new(RawStreamConnection::new(Socket(stream))),
@@ -310,6 +254,24 @@ mod tests {
         let _client = UnixStream::connect(&path).unwrap();
         assert!(listener.accept(Some(Duration::from_secs(5))).is_ok());
         drop(listener);
+        let _ = fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn fr48_a_devices_socket_and_its_folder_are_the_users_alone() {
+        let folder = std::env::temp_dir().join(format!("dsa-kernel-mode-{}", std::process::id()));
+        let path = place(&folder, "control");
+        let bind = || KernelLinkListener::bind(&path, Form::Messages, KernelProcess::default());
+        let listener = bind().unwrap();
+        let mode = |path: &Path| fs::symlink_metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&folder), 0o700);
+        assert_eq!(mode(&path), 0o600);
+        drop(listener);
+        assert!(!path.exists(), "the socket outlived its listener");
+        // A file that is no socket is somebody's: it is never replaced.
+        fs::write(&path, b"keep").unwrap();
+        assert!(bind().is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"keep");
         let _ = fs::remove_dir_all(&folder);
     }
 }

@@ -1,8 +1,8 @@
-# What the kernel runs when it is asked to power the VM off, as the host's shutdown request does
-# through the kernel's Hyper-V shutdown driver (orderly_poweroff). It is /sbin/poweroff unless it
-# is set, which Android does not have, and the kernel then turns the VM off where it is, with
+# What the kernel runs when it is asked to power off, as it is when the host
+# asks its process to end (orderly_poweroff). It is /sbin/poweroff unless it
+# is set, which Android does not have, and the kernel then ends where it is, with
 # /data mounted and what was only just written not on the disk. This has init shut Android down
-# instead: it ends every process, unmounts /data and /metadata and powers the VM off.
+# instead: it ends every process, unmounts /data and /metadata and powers off.
 #
 # The host mostly asks the agent first (the control channel's PowerOff), which lets apps and the
 # system's services save what they hold. This is for when nothing in Android answers: it is still

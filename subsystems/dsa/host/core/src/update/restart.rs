@@ -42,6 +42,10 @@ struct State {
     booted: Option<String>,
     /// The image the latest boot ran, kept after it stopped: what a stop is about.
     last_booted: Option<String>,
+    /// The image the latest boot was made from, as the boot itself said.
+    launched: Option<String>,
+    /// The image the start being made was decided to boot, until its boot takes it.
+    decided: Option<String>,
     /// The question asked of the user about the image that waits, while it waits.
     asked: Option<UpdateAlert>,
     /// The news that a restart applied an image which had already passed its trial on
@@ -60,6 +64,8 @@ impl Default for ImageRestart {
                 auto: true,
                 booted: None,
                 last_booted: None,
+                launched: None,
+                decided: None,
                 asked: None,
                 applied: None,
                 restart_now: None,
@@ -117,15 +123,36 @@ impl ImageRestart {
         self.state().last_booted.clone()
     }
 
-    /// The Android runs, and it booted from `current` unless the image it booted from is
-    /// known already. A start that did not come through the updating Android boots the
-    /// current image too, so that is what it runs.
+    /// The Android runs. Unless the image it booted from is known already, that is the one its
+    /// boot said ([`launching`](Self::launching)), or `current` for a boot that said none.
     pub fn learn_booted(&self, current: &str) {
         let mut state = self.state();
         if state.booted.is_none() {
-            state.booted = Some(current.to_string());
-            state.last_booted = Some(current.to_string());
+            let version = state.launched.clone().unwrap_or_else(|| current.into());
+            state.booted = Some(version.clone());
+            state.last_booted = Some(version);
         }
+    }
+
+    /// A start was decided to boot `version`, whatever the image store says once its boot is
+    /// made. A new image is given up only by the trial its start decided on, so the two have to
+    /// be of the same image.
+    pub fn decide(&self, version: &str) {
+        self.state().decided = Some(version.to_string());
+    }
+
+    /// The image the start being made was decided to boot; `None` for one the session makes by
+    /// itself.
+    pub fn take_decided(&self) -> Option<String> {
+        self.state().decided.take()
+    }
+
+    /// Android is being booted from `version`.
+    pub fn launching(&self, version: &str) {
+        let mut state = self.state();
+        state.launched = Some(version.to_string());
+        state.booted = Some(version.to_string());
+        state.last_booted = Some(version.to_string());
     }
 
     /// Whether a restart into a new image runs now.
@@ -149,14 +176,18 @@ impl ImageRestart {
     /// about another image is dropped: it is not news any more.
     pub fn waiting(&self, version: Option<&str>) {
         let mut state = self.state();
+        let mut dropped = false;
         if state.asked.as_ref().map(|asked| asked.version.as_str()) != version {
-            state.asked = None;
+            dropped |= state.asked.take().is_some();
         }
         if state.restart_now.as_deref() != version {
-            state.restart_now = None;
+            dropped |= state.restart_now.take().is_some();
         }
         drop(state);
-        self.bells.ring();
+        // Whoever follows this calls it at each change, so it rings only for one.
+        if dropped {
+            self.bells.ring();
+        }
     }
 
     /// Asks the user whether the Android restarts into `version` now, once for each version.
@@ -191,6 +222,12 @@ impl ImageRestart {
     /// The user asked to restart into `version` now.
     pub fn ask_restart_now(&self, version: &str) {
         self.state().restart_now = Some(version.to_string());
+        self.bells.ring();
+    }
+
+    /// Wakes whoever follows this, for something it does not keep itself.
+    pub(crate) fn wake(&self) {
+        self.bells.ring();
     }
 
     /// Whether the user asked to restart into `version` now; the request is taken.
@@ -267,5 +304,19 @@ mod tests {
             None,
             "off, the image waits for the next start"
         );
+    }
+
+    #[test]
+    fn fr14_what_a_boot_says_it_runs_stands_above_what_the_store_names() {
+        let restart = ImageRestart::default();
+        restart.decide("16.0.1");
+        assert_eq!(restart.take_decided().as_deref(), Some("16.0.1"));
+        assert_eq!(restart.take_decided(), None, "it was for one start");
+        restart.launching("16.0.1");
+        assert_eq!(restart.booted().as_deref(), Some("16.0.1"));
+        // The news that the boot before it stopped comes late.
+        restart.set_booted(None);
+        restart.learn_booted("16.0.2");
+        assert_eq!(restart.booted().as_deref(), Some("16.0.1"));
     }
 }

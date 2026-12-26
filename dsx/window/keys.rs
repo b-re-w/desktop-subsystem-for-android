@@ -490,6 +490,11 @@ impl KeyMapper {
         }
     }
 
+    /// The task the keys are for.
+    pub fn task_id(&self) -> i32 {
+        self.task_id
+    }
+
     /// The keys held now, in the order they went down.
     pub fn held(&self) -> Vec<u32> {
         self.held.iter().map(|(key, _)| *key).collect()

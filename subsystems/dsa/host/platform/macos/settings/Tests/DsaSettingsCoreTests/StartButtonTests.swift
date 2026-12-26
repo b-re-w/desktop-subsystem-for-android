@@ -3,6 +3,9 @@ import XCTest
 
 /// A dsa whose `status --json` answers with what the test sets, and whose restart waits until
 /// the test lets it finish, so the test sees the button while the restart runs.
+/// It runs where the tests run: they look at what it holds while the request is still going, and
+/// two threads in it at once ended the test program.
+@MainActor
 final class HeldRestartCli: DsaCli {
     static let restart = "android restart --wait --timeout 360 --json"
     var status = ""

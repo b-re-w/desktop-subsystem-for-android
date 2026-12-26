@@ -105,6 +105,19 @@ pub enum Typed {
     Nothing,
 }
 
+pub use super::seat_keys::LayoutKey;
+
+/// The combining character of the dead key `sym` (a keysym); `None` for any other key.
+fn dead_character(sym: u32) -> Option<u32> {
+    const FIRST: u32 = 0xfe50;
+    const DEAD: [u32; 20] = [
+        0x300, 0x301, 0x302, 0x303, 0x304, 0x306, 0x307, 0x308, 0x30a, 0x30b, 0x30c, 0x327, 0x328,
+        0x345, 0, 0, 0x323, 0x309, 0x31b, 0x338,
+    ];
+    let character = *DEAD.get(sym.checked_sub(FIRST)? as usize)?;
+    (character != 0).then_some(character)
+}
+
 /// The keyboard's layout and state.
 pub struct Keyboard {
     api: Api,
@@ -210,6 +223,59 @@ impl Keyboard {
             };
             self.num_mask = if num == XKB_MOD_INVALID { 0 } else { 1 << num };
         }
+    }
+
+    /// What the keys of the layout's `group` type, for a guest whose own keyboard is to type
+    /// the same. Keys that type nothing are left out.
+    pub fn layout_keys(&self, group: u32) -> Vec<LayoutKey> {
+        if self.keymap.is_null() {
+            return Vec::new();
+        }
+        // SAFETY: a valid keymap; the state is released below.
+        let state = unsafe { (self.api.state_new)(self.keymap) };
+        if state.is_null() {
+            return Vec::new();
+        }
+        let mask = |name: &CStr| {
+            // SAFETY: a valid keymap and a NUL-terminated name.
+            match unsafe { (self.api.keymap_mod_get_index)(self.keymap, name.as_ptr()) } {
+                XKB_MOD_INVALID => 0,
+                index => 1 << index,
+            }
+        };
+        let (shift, alt_gr) = (mask(c"Shift"), mask(c"Mod5"));
+        // The character a key types with these modifiers, and whether it is a dead key.
+        let types = |code: u32, held: u32, locked: u32| {
+            // SAFETY: a valid state, and keys the keymap may not have type nothing.
+            let (sym, unit) = unsafe {
+                (self.api.state_update_mask)(state, held, 0, locked, 0, 0, group);
+                (
+                    (self.api.state_key_get_one_sym)(state, code + 8),
+                    (self.api.state_key_get_utf32)(state, code + 8),
+                )
+            };
+            match dead_character(sym) {
+                Some(character) => (character, true),
+                None => {
+                    let shown = char::from_u32(unit).filter(|c| !c.is_control());
+                    (shown.map_or(0, u32::from), false)
+                }
+            }
+        };
+        let mut keys = Vec::new();
+        for code in 1..=247 {
+            let held = |on: bool, mask: u32| if on { mask } else { 0 };
+            keys.extend(super::seat_keys::layout_key(code, |s, a, caps| {
+                types(
+                    code,
+                    held(s, shift) | held(a, alt_gr),
+                    held(caps, self.caps_mask),
+                )
+            }));
+        }
+        // SAFETY: made above, and used no more.
+        unsafe { (self.api.state_unref)(state) };
+        keys
     }
 
     /// `wl_keyboard.modifiers`.
@@ -338,5 +404,18 @@ impl Drop for Keyboard {
         self.release();
         // The context and the compose state live as long as the process; libxkbcommon frees
         // them with it.
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lfr5_a_dead_key_is_known_by_its_combining_character() {
+        assert_eq!(dead_character(0xfe51), Some(0x301));
+        assert_eq!(dead_character(0xfe63), Some(0x338));
+        assert_eq!(dead_character(0xfe5e), None);
+        assert_eq!(dead_character(u32::from('a')), None);
     }
 }

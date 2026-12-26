@@ -13,13 +13,14 @@ use dsa_host_core::handshake::ControlHandshake;
 use dsa_host_core::host_certificates::{
     self, added_roots, facts, source, FoundCertificate, HostRootStore,
 };
-use dsa_host_core::session::{GuestLauncher, Session, SessionConfig, SessionState};
+use dsa_host_core::session::{Session, SessionConfig, SessionState};
+use dsa_host_core::test_guest::TestGuest;
 use dsa_protocol::auth::BootSecret;
 use dsa_protocol::control::{self, envelope::Body, Envelope, Role};
 use dsa_protocol::encode;
 use dsa_protocol::handshake::{guest_connect, local_hello};
 use dsa_transport::memory::{self, MemoryConnector};
-use dsa_transport::{Connection, Connector};
+use dsa_transport::{Closer, Connection, Connector, Stop};
 
 const WAIT: Duration = Duration::from_secs(10);
 
@@ -96,7 +97,7 @@ impl FakeLauncher {
     }
 }
 
-impl GuestLauncher for FakeLauncher {
+impl TestGuest for FakeLauncher {
     fn start(&mut self, secret: &BootSecret) -> Result<(), String> {
         self.0.set(Some(secret.clone()));
         Ok(())
@@ -112,11 +113,14 @@ impl GuestLauncher for FakeLauncher {
 /// [`added_roots`].
 #[derive(Default)]
 struct FakeHostStore {
-    state: Mutex<(Vec<FoundCertificate>, u64)>,
-    changed: Condvar,
+    state: Mutex<Vec<FoundCertificate>>,
+    /// Counts the changes, and wakes who follows them.
+    changes: Arc<(Mutex<u64>, Condvar)>,
     built_in: Vec<Vec<u8>>,
-    /// Counts each read of the stores and each wait for their change that begins.
+    /// Counts each read of the stores, when whoever read them has done with what it read.
     looked: Waited<u64>,
+    /// Whether whoever followed the stores has ended.
+    ended: Waited<bool>,
 }
 
 impl FakeHostStore {
@@ -128,39 +132,51 @@ impl FakeHostStore {
     }
 
     fn add(&self, der: Vec<u8>, source: &str) {
-        let mut state = self.state.lock().unwrap();
-        state
-            .0
+        self.state
+            .lock()
+            .unwrap()
             .push(FoundCertificate::new(der, source, "fake store"));
-        state.1 += 1;
-        self.changed.notify_all();
+        self.tell();
     }
 
     fn remove(&self, der: &[u8]) {
-        let mut state = self.state.lock().unwrap();
-        state.0.retain(|found| found.der != der);
-        state.1 += 1;
-        self.changed.notify_all();
+        self.state.lock().unwrap().retain(|found| found.der != der);
+        self.tell();
+    }
+
+    fn tell(&self) {
+        *self.changes.0.lock().unwrap() += 1;
+        self.changes.1.notify_all();
     }
 }
 
 impl HostRootStore for FakeHostStore {
     fn added_roots(&self) -> Result<Vec<FoundCertificate>, String> {
-        let found = self.state.lock().unwrap().0.clone();
+        let found = self.state.lock().unwrap().clone();
         let roots = added_roots(found, |found| self.built_in.contains(&found.der));
-        self.looked.change(|looks| *looks += 1);
         Ok(roots)
     }
 
-    fn wait_for_change(&self, timeout: Duration) {
-        // Whoever read the stores has done with what it read by now.
-        self.looked.change(|looks| *looks += 1);
-        let state = self.state.lock().unwrap();
-        let seen = state.1;
-        let _ = self
-            .changed
-            .wait_timeout_while(state, timeout.min(WAIT), |state| state.1 == seen)
-            .unwrap();
+    fn follow(&self, stop: &Stop, changed: &mut dyn FnMut()) -> Result<(), String> {
+        let changes = Arc::clone(&self.changes);
+        let _stopping = stop.close_on_stop(Closer::new(move || {
+            *changes.0.lock().unwrap() += 1;
+            changes.1.notify_all();
+        }));
+        while !stop.is_stopped() {
+            let seen = *self.changes.0.lock().unwrap();
+            changed();
+            self.looked.change(|looks| *looks += 1);
+            let count = self.changes.0.lock().unwrap();
+            drop(
+                self.changes
+                    .1
+                    .wait_while(count, |count| *count == seen)
+                    .unwrap(),
+            );
+        }
+        self.ended.change(|ended| *ended = true);
+        Ok(())
     }
 }
 
@@ -285,7 +301,7 @@ fn install_until(
 fn wait_until(store: &FakeHostStore, what: &str, check: impl Fn() -> bool) {
     let deadline = Instant::now() + WAIT;
     loop {
-        // Counted before the look, so a read or wait after it is not missed.
+        // Counted before the look, so a read after it is not missed.
         let seen = *store.looked.lock();
         if check() {
             return;
@@ -387,6 +403,21 @@ fn fr28_android_trusts_the_root_certificates_the_host_added() {
         guest.app_connects_to(&proxied_server)
     });
     session.stop();
+}
+
+#[test]
+fn nfr3_the_trust_stores_are_followed_no_longer_than_the_session_is_there() {
+    let store = Arc::new(FakeHostStore::default());
+    let (session, _connector) = session_with(FakeLauncher::default());
+    session.serve_host_certificates(Arc::clone(&store) as Arc<dyn HostRootStore>);
+    wait_until(&store, "the store was read", || *store.looked.lock() == 1);
+    // Nothing changes in the store from here: the session's end is what ends the wait.
+    drop(session);
+    assert!(store
+        .ended
+        .wait_for(WAIT, |ended| ended.then_some(()))
+        .is_some());
+    assert_eq!(*store.looked.lock(), 1, "nothing changed, nothing was read");
 }
 
 #[test]

@@ -1,0 +1,46 @@
+Use the tables that the host was told of for the window
+Each gibibyte of the host's window has a table from the start where
+programs' compartments have the kernel's memory, and they lead to it. The
+kernel puts those very pages into its own tables, in both places that make
+one, so a mapping that it makes is there for all of them.
+
+diff --git a/osfmk/x86_64/pmap.c b/osfmk/x86_64/pmap.c
+index e1d83b3b2d0f..0a3d3f90585f 100644
+--- a/osfmk/x86_64/pmap.c
++++ b/osfmk/x86_64/pmap.c
+@@ -2313,6 +2313,21 @@ pmap_expand_pdpt(pmap_t map, vm_map_offset_t vaddr, unsigned int options)
+ 		}
+ 	}
+ 
++#if CONFIG_HOSTED
++	/* The table is there from the start where programs' compartments lead to it. */
++	if (map == kernel_pmap && (pa = hosted_shared_table(vaddr)) != 0) {
++		PMAP_LOCK_EXCLUSIVE(map);
++		if (pmap_pde(map, vaddr) == PD_ENTRY_NULL) {
++			OSAddAtomic(1, &inuse_ptepages_count);
++			OSAddAtomic64(1, &alloc_ptepages_count);
++			pmap_store_pte(is_ept, pdptp, pa_to_pte(pa) |
++			    INTEL_PTE_VALID | INTEL_PTE_WRITE | INTEL_PTE_USER);
++		}
++		PMAP_UNLOCK_EXCLUSIVE(map);
++		return KERN_SUCCESS;
++	}
++#endif /* CONFIG_HOSTED */
++
+ 	/*
+ 	 *	Allocate a VM page for the pdpt page
+ 	 */
+@@ -2595,6 +2610,13 @@ pmap_pre_expand_large_internal(
+ 	}
+ 
+ 	if (pmap_pde(pmap, vaddr) == PD_ENTRY_NULL) {
++#if CONFIG_HOSTED
++		pmap_paddr_t shared = pmap == kernel_pmap ? hosted_shared_table(vaddr) : 0;
++
++		if (shared != 0) {
++			pn = (ppnum_t)i386_btop(shared);
++		} else
++#endif
+ 		if (!pmap_next_page_hi(&pn, FALSE)) {
+ 			panic("pmap_pre_expand_large no PDE");
+ 		}

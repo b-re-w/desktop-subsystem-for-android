@@ -10,6 +10,7 @@
 #include <linux/initrd.h>
 #include <linux/jump_label.h>
 #include <linux/linkage.h>
+#include <linux/log2.h>
 #include <linux/memblock.h>
 #include <linux/panic.h>
 #include <linux/pfn.h>
@@ -27,15 +28,19 @@
 #include <linux/uaccess.h>
 
 #include <asm/archrandom.h>
+#include <asm/door.h>
 #include <asm/host.h>
 #include <asm/pgtable.h>
+#include <asm/records.h>
 #include <asm/sections.h>
 #include <asm/setup.h>
+#include <asm/shown.h>
 
 const struct hosted_host *hosted_host;
 
 unsigned long hosted_memory_base;
 unsigned long hosted_vmemmap_start;
+unsigned long hosted_vmemmap_end;
 unsigned long hosted_vmalloc_start;
 unsigned long hosted_vmalloc_end;
 unsigned long hosted_user_start;
@@ -60,6 +65,23 @@ static const struct {
 	u64 block;
 } hosted_note __used __section(".hosted.note") = {
 	.name_size = 4, .said_size = 8, .kind = 1, .name = "DSX", .block = HOSTED_BLOCK,
+};
+
+/*
+ * Another: where the kernel's stacks are, for the host to find the one a processor is on from its
+ * stack pointer (asm/stack.h). How long each is, how far it begins after a multiple of that, how
+ * far below its end the words for interrupts and for the processor are, and that the stacks are in
+ * the kernel's memory as it lies (0).
+ */
+static const struct {
+	u32 name_size, said_size, kind;
+	char name[4];
+	u64 size, after, irqs_on, cpu, mapped;
+} hosted_stacks_note __used __section(".hosted.note") = {
+	.name_size = 4, .said_size = 40, .kind = 2, .name = "DSX",
+	.size = THREAD_SIZE, .after = 0,
+	.irqs_on = HOSTED_STACK_IRQS_ON * sizeof(long), .cpu = HOSTED_STACK_CPU * sizeof(long),
+	.mapped = 0,
 };
 
 void hosted_not_yet(const char *what)
@@ -117,6 +139,23 @@ size_t hosted_random(unsigned long *words, size_t count)
 	return hosted_host->random(words, count) ? count : 0;
 }
 
+/*
+ * Settings of the memory manager (vm.*) that this kernel starts with, which a guest can change.
+ *
+ * Each processor keeps free pages on lists of its own. Those pages are free to the kernel, but the
+ * host is not told of them (mm/report.c), so it keeps memory behind them. Left to itself the
+ * kernel lets the lists hold as much as the zone's low watermark between them at any time, which
+ * Android raises by 192 MiB for a large display, and up to an eighth of all memory while programs
+ * allocate. A share this small gives each list its least size, four batches: 1 MiB at most.
+ *
+ * kcompactd looks twice a second whether free memory is in pieces, and wakes an idle kernel for
+ * it. It would act when the pieces are most of the zone. The zone here is as large as the host's
+ * memory and most of it is whole blocks that nobody used, so it never would. Compaction for an
+ * allocation that finds no block of its size does not need this.
+ */
+static const char hosted_defaults[] __initconst =
+	"sysctl.vm.percpu_pagelist_high_fraction=1048576 sysctl.vm.compaction_proactiveness=0 ";
+
 void __init setup_arch(char **command_line)
 {
 	unsigned long max_zone_pfn[MAX_NR_ZONES] = { 0 };
@@ -136,6 +175,13 @@ void __init setup_arch(char **command_line)
 	/* A process is given no address below the first one its compartment has. */
 	if (dac_mmap_min_addr < hosted_user_start)
 		dac_mmap_min_addr = hosted_user_start;
+
+	/*
+	 * A host may give a process fewer addresses than the most of its processor. As many bits
+	 * chosen at random as the processor's own Linux has for that many: an eighth of them.
+	 */
+	mmap_rnd_bits_max = min(mmap_rnd_bits_max, ilog2(TASK_SIZE - 1) + 1 - PAGE_SHIFT - 3);
+	mmap_rnd_bits = min(mmap_rnd_bits, mmap_rnd_bits_max);
 
 	/*
 	 * Physical memory is the one range the host process gave, from address 0, all of it from
@@ -159,6 +205,14 @@ void __init setup_arch(char **command_line)
 	 */
 	memblock_reserve(0, PAGE_ALIGN((unsigned long)_end - hosted_memory_base));
 
+	/* So are the words of waiting interrupts, in pages that the host took for nothing else. */
+	memblock_reserve((unsigned long)hosted_host->pending - hosted_memory_base,
+			 PAGE_ALIGN(hosted_host->processors * sizeof(*hosted_host->pending)));
+	if (hosted_host->timer_asks)
+		memblock_reserve((unsigned long)hosted_host->timer_asks - hosted_memory_base,
+				 PAGE_ALIGN(HOSTED_ASKS_COUNT(hosted_host->processors) *
+					    sizeof(*hosted_host->timer_asks)));
+
 	/* The guest's first files are in memory as well, until the kernel has unpacked them. */
 	phys_initrd_start = hosted_host->first_files;
 	phys_initrd_size = hosted_host->first_files_size;
@@ -166,16 +220,19 @@ void __init setup_arch(char **command_line)
 
 	/*
 	 * What is allocated before the page allocator runs comes from right after the image, where
-	 * the host makes enough ready for it: the records of the pages, which are a 64th of the
-	 * memory, the tables that grow with it, which are less than a 256th, and what every kernel
-	 * has. arch_alloc_page() does it for everything after that.
+	 * the host makes enough ready for it: what every kernel has, the tables that grow with the
+	 * memory up to 2 GiB of it (mm/init.c), which are less than a 256th, and what each
+	 * processor has. arch_alloc_page() does it for everything after that.
 	 */
 	memblock_set_bottom_up(true);
 	if (hosted_host->memory_ready) {
 		unsigned long image = PAGE_ALIGN((unsigned long)_end - hosted_memory_base);
 
-		hosted_host->memory_commit(image, min(memory - image,
-						      memory / 64 + memory / 256 + SZ_8M));
+		if (!hosted_host->memory_commit(image,
+						min(memory - image,
+						    SZ_8M + min(memory, SZ_2G) / 256 +
+						    hosted_host->processors * SZ_256K)))
+			panic("hosted: the host refuses the memory the kernel starts with\n");
 	}
 
 	/*
@@ -199,7 +256,11 @@ void __init setup_arch(char **command_line)
 		panic("hosted: the host's range for the kernel's mappings is too small");
 
 	/* The records of the pages, before anything looks at one. */
+	if (hosted_records_start(max_pfn))
+		panic("hosted: the host has no room for the records of the kernel's pages");
 	sparse_init();
+	if (hosted_shown_start())
+		panic("hosted: no memory for the tables of the kernel's own mappings\n");
 
 	/* One zone: no device here needs its memory below some address. */
 	max_zone_pfn[ZONE_NORMAL] = max_low_pfn;
@@ -208,7 +269,7 @@ void __init setup_arch(char **command_line)
 
 void machine_restart(char *command)
 {
-	hosted_halt(0);
+	hosted_halt(HOSTED_HALT_RESTART);
 }
 
 void machine_halt(void)
@@ -233,14 +294,23 @@ asmlinkage __visible void __init hosted_begin(const struct hosted_host *host)
 		"hosted: the kernel's memory does not begin at a multiple of its largest block\n";
 
 	hosted_host = host;
+	hosted_inside_begins(host);
+	hosted_clock_begins();
 	hosted_memory_base = host->memory_base;
 	hosted_vmemmap_start = host->vmalloc_start;
 	/* Records for all of physical memory and for the pages of files that follow it. */
-	hosted_vmalloc_start = host->vmalloc_start +
-			       ALIGN(PHYS_PFN(ALIGN(host->memory_size + host->file_room,
-						    1UL << SECTION_SIZE_BITS)) *
-				     sizeof(struct page), PMD_SIZE);
-	hosted_vmalloc_end = host->vmalloc_end;
+	hosted_vmemmap_end = host->vmalloc_start +
+			     ALIGN(PHYS_PFN(ALIGN(host->memory_size + host->file_room,
+						  1UL << SECTION_SIZE_BITS)) *
+				   sizeof(struct page), PMD_SIZE);
+	/*
+	 * The compartments share the tables of whole GiB (mm/shown_x86_64.c). What is before and behind
+	 * them there, the records and the host's tables, each has by its own.
+	 */
+	hosted_vmalloc_start = hosted_host->inside ? ALIGN(hosted_vmemmap_end, PUD_SIZE) :
+						     hosted_vmemmap_end;
+	hosted_vmalloc_end = hosted_host->inside ? ALIGN_DOWN(host->vmalloc_end, PUD_SIZE) :
+						   host->vmalloc_end;
 	hosted_irq_pending = host->pending;
 	hosted_user_start = host->user_start;
 	hosted_user_end = host->user_end;
@@ -251,13 +321,18 @@ asmlinkage __visible void __init hosted_begin(const struct hosted_host *host)
 	/* A host that does not read the note must not get as far as a disk. */
 	if (!IS_ALIGNED(host->memory_base, HOSTED_BLOCK)) {
 		host->print(astray, sizeof(astray) - 1);
-		host->halt(1);
+		/* The kernel that tests its memory shows what goes wrong there (mm/folio_test.c). */
+		if (!IS_ENABLED(CONFIG_HOSTED_TEST_MEMORY) ||
+		    !strstr(host->command_line, "hosted_folio.astray"))
+			host->halt(1);
 	}
 
 	host->fault_continue((unsigned long)hosted_try_begin, (unsigned long)hosted_try_end,
 			     (unsigned long)hosted_try_failed);
 
-	if (strscpy(boot_command_line, host->command_line, COMMAND_LINE_SIZE) < 0)
+	/* The defaults first: a setting the host's line gives as well is the one that counts. */
+	if (strscpy(boot_command_line, hosted_defaults, COMMAND_LINE_SIZE) < 0 ||
+	    strlcat(boot_command_line, host->command_line, COMMAND_LINE_SIZE) >= COMMAND_LINE_SIZE)
 		host->print(cut, sizeof(cut) - 1);
 
 	start_kernel();

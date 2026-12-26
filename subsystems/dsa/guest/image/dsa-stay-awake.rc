@@ -1,0 +1,13 @@
+# Keeps Android from suspending the guest, for as long as it runs. When the screen is off and no
+# app holds a wake lock, Android's suspend service asks the kernel to suspend. The host decides
+# when the machine sleeps, and nothing would wake a guest that suspended by itself. A kernel that
+# cannot suspend refuses, and the service then asks again and again.
+#
+# The wake lock is the kernel's own and has no program behind it. While it is held, the suspend
+# service waits in its read of /sys/power/wakeup_count and does not run at all. Doze does not
+# depend on it: apps still lose their wake locks and rest as Android decides.
+#
+# A system script, because only init itself may write the file. "on init" comes before the suspend
+# service starts.
+on init
+    write /sys/power/wake_lock dsa_stay_awake

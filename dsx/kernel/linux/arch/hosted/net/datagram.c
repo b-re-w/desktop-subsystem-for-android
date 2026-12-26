@@ -9,8 +9,16 @@
  * device had brought it, so whoever reads the socket finds everything in one place, with the
  * kernel's limits and the filters a program or a policy set.
  *
+ * A rule may lead who comes to a port on to somewhere else, as Docker's does for a port that a
+ * container published. Such a datagram is no matter of the socket's: it goes on as a packet
+ * (forward.c), and what is answered goes out by the host's socket that it came to.
+ *
  * The host interrupts when something came. It is taken after the interrupt, until there is no
  * more or other sockets had to wait long enough.
+ *
+ * Where a rule of the host's says which servers its programs reach at localhost (hosted_host->localhost),
+ * the host is told of each socket whose program chose the port, as of one that listens for connections
+ * (socket.c), also when it is at 127.0.0.1 or ::1 alone.
  */
 
 #include <linux/bpf-cgroup.h>
@@ -23,6 +31,7 @@
 #include <linux/skbuff.h>
 #include <linux/udp.h>
 #include <linux/workqueue.h>
+#include <linux/xarray.h>
 #include <net/inet_common.h>
 #include <net/ipv6.h>
 #include <net/sock.h>
@@ -31,6 +40,7 @@
 
 #include <asm/host.h>
 
+#include "forward.h"
 #include "groups.h"
 #include "link.h"
 #include "names.h"
@@ -47,6 +57,9 @@ struct beside {
 	bool connected;		/* to somewhere outside */
 	bool whole;		/* what the host was told of HOSTED_SOCKET_WHOLE */
 	struct hosted_groups groups;
+	struct xarray itself;	/* heard from at this computer's loopback (note_loopback()) */
+	struct sk_buff_head held;	/* answers to them and others that wait for the host */
+	unsigned int held_bytes;
 	unsigned long listed;	/* bit 0: it is in `came` */
 	struct llist_node node;
 	struct sock *sk;
@@ -57,6 +70,7 @@ struct beside {
 
 static struct proto_ops datagram_ops[2];	/* for IPv4 and for IPv6 */
 static int (*kernel_init[2])(struct sock *sk);
+static void (*kernel_destruct[2])(struct sock *sk);
 
 /* The sockets something came for, and room for one datagram, which one work at a time uses. */
 static LLIST_HEAD(came);
@@ -78,17 +92,24 @@ static const struct proto_ops *own(struct socket *sock)
 	return sock->ops->family == PF_INET6 ? &inet6_dgram_ops : &inet_dgram_ops;
 }
 
-/* The datagram as the kernel has it from a device, less what a device would check. */
+/*
+ * The datagram as the kernel has it from a device, less what a device would check. `skb` is it when the
+ * rules have seen it, and NULL before.
+ */
 static struct sk_buff *as_packet(struct sock *sk, const struct hosted_address *from,
-				 const void *bytes, int length)
+				 struct sk_buff *skb, const void *bytes, int length)
 {
-	struct sk_buff *skb = hosted_packet(sk, from, false, length, length);
-
-	if (!skb)
-		return NULL;
-	skb_put_data(skb, bytes, length);
-	if (hosted_packet_enters(sk, skb))
-		return NULL;
+	if (skb) {
+		if (hosted_packet_stays(sk, skb, from))
+			return NULL;
+	} else {
+		skb = hosted_packet(sk, from, false, length, length);
+		if (!skb)
+			return NULL;
+		skb_put_data(skb, bytes, length);
+		if (hosted_packet_enters(sk, skb))
+			return NULL;
+	}
 	/* Whoever reads it is told the network of an address that needs one. */
 	if (from->ipv6)
 		IP6CB(skb)->iif = hosted_network_number(from->scope);
@@ -101,12 +122,12 @@ static struct sk_buff *as_packet(struct sock *sk, const struct hosted_address *f
 	return skb;
 }
 
-void hosted_datagram_put(struct sock *sk, const struct hosted_address *from, const void *bytes,
-			 int length)
+static void put(struct sock *sk, const struct hosted_address *from, struct sk_buff *skb,
+		const void *bytes, int length)
 {
-	struct sk_buff *skb = as_packet(sk, from, bytes, length);
 	enum skb_drop_reason reason;
 
+	skb = as_packet(sk, from, skb, bytes, length);
 	if (!skb || sk_filter_trim_cap(sk, skb, sizeof(struct udphdr), &reason)) {
 		udp_drops_inc(sk);
 		kfree_skb(skb);
@@ -117,6 +138,255 @@ void hosted_datagram_put(struct sock *sk, const struct hosted_address *from, con
 		kfree_skb(skb);
 }
 
+void hosted_datagram_put(struct sock *sk, const struct hosted_address *from, const void *bytes,
+			 int length)
+{
+	put(sk, from, NULL, bytes, length);
+}
+
+/* Whether the address is the one that this computer's own programs have for a container. */
+static bool is_own(const void *address, bool ipv6)
+{
+	struct in6_addr own;
+
+	return hosted_network_address(&own, ipv6) &&
+	       !memcmp(&own, address, ipv6 ? sizeof(own) : sizeof(__be32));
+}
+
+/* Where in `itself` a program with that port is, for IPv4 and for IPv6. */
+static unsigned long place_of(u16 port, bool ipv6)
+{
+	return port | (ipv6 ? 1UL << 16 : 0);
+}
+
+/* What is kept there of the loopback's address `at`. */
+static void *at_loopback(const struct hosted_address *at)
+{
+	__be32 v4;
+
+	memcpy(&v4, at->bytes, sizeof(v4));
+	return xa_mk_value(at->ipv6 ? 1 : ntohl(v4));
+}
+
+/*
+ * A program of this computer comes from its loopback, which the guest has one of its own of, and a
+ * container knows it by the computer's own address. So it is kept which ports there are the
+ * loopback's, and at which address of that, for the answers. Another program may have the same port at
+ * the computer's own address: the last that came has a container's answers. Whether it is known.
+ */
+static bool note_loopback(struct sock *sk, const struct hosted_address *from, bool itself)
+{
+	struct xarray *ports = &beside(sk)->itself;
+	unsigned long at = place_of(from->port, from->ipv6);
+	void *is;
+
+	if (itself) {
+		is = at_loopback(from);
+		return xa_load(ports, at) == is ||
+		       !xa_is_err(xa_store_bh(ports, at, is, GFP_ATOMIC | __GFP_NOWARN));
+	}
+	if (!xa_empty(ports) && xa_load(ports, at) && is_own(from->bytes, from->ipv6))
+		xa_erase_bh(ports, at);
+	return true;
+}
+
+/* The other side of an answer, which may be a program at this computer's loopback. */
+static struct hosted_address other_side(struct sock *sk, const struct hosted_ends *ends)
+{
+	struct hosted_address to = hosted_forward_there(ends);
+	void *is;
+
+	if (xa_empty(&beside(sk)->itself) || !is_own(to.bytes, to.ipv6))
+		return to;
+	is = xa_load(&beside(sk)->itself, place_of(to.port, to.ipv6));
+	if (!is)
+		return to;
+	if (to.ipv6)
+		memcpy(to.bytes, &in6addr_loopback, sizeof(in6addr_loopback));
+	else
+		*(__be32 *)to.bytes = htonl(xa_to_value(is));
+	return to;
+}
+
+/*
+ * Whether a rule leads the datagram on, or takes it away: then it is no matter of the socket's. One that
+ * stays is in `skb` when the rules have seen it. Under rcu_read_lock(), with bottom halves off as from a
+ * device.
+ */
+static bool goes_on(struct sock *sk, const struct hosted_address *from, struct sk_buff **skb,
+		    int length)
+{
+	bool itself = hosted_is_loopback(from);
+	struct hosted_ends ends;
+	struct sk_buff *it;
+
+	if (!hosted_forward_comes(sk, from, IPPROTO_UDP, &ends))
+		return false;
+	it = hosted_forward_datagram(&ends, itself, room, length);
+	if (IS_ERR(it))
+		return false;
+	if (it && !skb_dst(it)) {
+		*skb = it;
+		return false;
+	}
+	if (it && note_loopback(sk, from, itself))
+		hosted_forward_goes(it);
+	else
+		kfree_skb(it);
+	return true;
+}
+
+/*
+ * What came from outside. The rules that may lead it on see it first, when the guest forwards at all. A
+ * socket whose program did not say its port has none that a rule could know.
+ */
+static void comes(struct sock *sk, const struct hosted_address *from, int length)
+{
+	struct sk_buff *skb = NULL;
+	bool gone = false;
+
+	if (hosted_forwards(from->ipv6) && !READ_ONCE(beside(sk)->connected) &&
+	    (READ_ONCE(sk->sk_userlocks) & SOCK_BINDPORT_LOCK)) {
+		local_bh_disable();
+		rcu_read_lock();
+		gone = goes_on(sk, from, &skb, length);
+		rcu_read_unlock();
+		local_bh_enable();
+	}
+	if (gone)
+		return;
+	/* Without room for it the program has no answer, as when that is lost on the way. */
+	if (hosted_is_loopback(from))
+		note_loopback(sk, from, true);
+	put(sk, from, skb, room, length);
+}
+
+/* The socket that has the port an answer is from. Under rcu_read_lock(). */
+static struct sock *with_port(const struct hosted_ends *ends)
+{
+	struct udp_table *table = init_net.ipv4.udp_table;
+
+#if IS_ENABLED(CONFIG_IPV6)
+	if (ends->ipv6)
+		return __udp6_lib_lookup(&init_net, &ends->there, ends->there_port, &ends->here,
+					 ends->here_port, 0, 0, table, NULL);
+#endif
+	return __udp4_lib_lookup(&init_net, ends->there.s6_addr32[0], ends->there_port,
+				 ends->here.s6_addr32[0], ends->here_port, 0, 0, table, NULL);
+}
+
+/*
+ * Whether `to` is a program at this computer's loopback that the socket heard from, and none of the
+ * guest's at its own: one of those that has the same port is who the guest's programs mean.
+ */
+static bool was_heard(struct sock *sk, const struct hosted_address *to)
+{
+	struct hosted_ends ends = {
+		.here_port = htons(to->port),
+		.there_port = inet_sk(sk)->inet_sport,
+		.ipv6 = to->ipv6,
+	};
+	struct sock *found;
+
+	if (xa_empty(&beside(sk)->itself) || !hosted_is_loopback(to) ||
+	    xa_load(&beside(sk)->itself, place_of(to->port, to->ipv6)) != at_loopback(to))
+		return false;
+	memcpy(&ends.here, to->bytes, sizeof(ends.here));
+	if (to->ipv6)
+		ends.there = in6addr_loopback;
+	else
+		ends.there.s6_addr32[0] = htonl(INADDR_LOOPBACK);
+	guard(rcu)();
+	found = with_port(&ends);
+	return !found || found == sk;
+}
+
+/* Whether the address is outside, and it as the host has it. */
+static bool is_outside(struct sock *sk, struct sockaddr *uaddr, int length,
+		       struct hosted_address *to)
+{
+	return hosted_leaves(sk, uaddr, length, to) || was_heard(sk, to);
+}
+
+void hosted_datagram_answers(struct sk_buff *skb, const struct hosted_ends *ends)
+{
+	struct hosted_address to;
+	struct beside *it;
+	struct sock *sk;
+	int error;
+
+	guard(rcu)();
+	sk = with_port(ends);
+	if (!sk || !link_of(sk))
+		goto drop;
+	it = beside(sk);
+	to = other_side(sk, ends);
+	HOSTED_SENT_OF(skb) = 0;
+	spin_lock_bh(&it->held.lock);
+	error = skb_queue_empty(&it->held) ? hosted_forward_send(link_of(sk), skb, &to) : -EAGAIN;
+	/* What has no room to wait is lost, as on any device. */
+	if (error == -EAGAIN && it->held_bytes + skb->len <= HOSTED_HELD_MOST) {
+		skb_dst_drop(skb);
+		nf_reset_ct(skb);
+		__skb_queue_tail(&it->held, skb);
+		it->held_bytes += skb->len;
+		skb = NULL;
+	}
+	spin_unlock_bh(&it->held.lock);
+	if (!error) {
+		consume_skb(skb);
+		return;
+	}
+	if (error != -EAGAIN)
+		hosted_forward_refuse(ends, -error, skb_transport_header(skb));
+drop:
+	kfree_skb(skb);
+}
+
+/* Whose an answer that waits is. */
+static void ends_of(const struct sk_buff *skb, struct hosted_ends *ends)
+{
+	*ends = (struct hosted_ends){
+		.here_port = udp_hdr(skb)->source,
+		.there_port = udp_hdr(skb)->dest,
+		.protocol = IPPROTO_UDP,
+		.ipv6 = skb->protocol == htons(ETH_P_IPV6),
+	};
+	if (ends->ipv6) {
+		ends->here = ipv6_hdr(skb)->saddr;
+		ends->there = ipv6_hdr(skb)->daddr;
+	} else {
+		ends->here.s6_addr32[0] = ip_hdr(skb)->saddr;
+		ends->there.s6_addr32[0] = ip_hdr(skb)->daddr;
+	}
+}
+
+/* Sends the answers that waited. The host tells of the socket when it takes more. */
+static void send_held(struct sock *sk)
+{
+	struct beside *it = beside(sk);
+	struct hosted_address to;
+	struct hosted_ends ends;
+	struct sk_buff *skb;
+	int error;
+
+	/* The lock is taken in any case: one that is just told to wait is there afterwards. */
+	spin_lock_bh(&it->held.lock);
+	while ((skb = skb_peek(&it->held))) {
+		ends_of(skb, &ends);
+		to = other_side(sk, &ends);
+		error = hosted_forward_send(link_of(sk), skb, &to);
+		if (error == -EAGAIN)
+			break;
+		__skb_unlink(skb, &it->held);
+		it->held_bytes -= skb->len;
+		if (error)
+			hosted_forward_refuse(&ends, -error, skb_transport_header(skb));
+		kfree_skb(skb);
+	}
+	spin_unlock_bh(&it->held.lock);
+}
+
 /* Takes what came for the socket. Whether there may be more. */
 static bool take_datagrams(struct sock *sk)
 {
@@ -125,6 +395,7 @@ static bool take_datagrams(struct sock *sk)
 	long length;
 	int i;
 
+	send_held(sk);
 	for (i = 0; i < AT_A_TIME; i++) {
 		link = link_of(sk);
 		if (!link)
@@ -140,7 +411,7 @@ static bool take_datagrams(struct sock *sk)
 			}
 			continue;
 		}
-		hosted_datagram_put(sk, &from, room, length);
+		comes(sk, &from, length);
 	}
 	return true;
 }
@@ -206,14 +477,24 @@ static int take_port(struct sock *sk, unsigned long link)
 }
 
 /*
- * Has a socket of the host's beside this one, and this one a port. Socket locked. Others are told
+ * Whether others are to know the port, by which the host's programs may reach the socket at localhost: its
+ * program chose it. One that the kernel chose is for what is answered to that program.
+ */
+static bool serves(struct sock *sk)
+{
+	return hosted_host->localhost && (READ_ONCE(sk->sk_userlocks) & SOCK_BINDPORT_LOCK);
+}
+
+/*
+ * Has a socket of the host's beside this one, and this one a port. Socket locked, but not all the
+ * time (hosted_socket_get): another thread may have done this first. Others are told
  * the port a socket is bound to, so the host is to have that very one. Only one that is bound
  * within the guest may have another outside, which nobody is told.
  */
 static int reach_out(struct sock *sk)
 {
 	struct hosted_address at;
-	unsigned long wanted = 0;
+	unsigned long wanted;
 	void *pages;
 	long link;
 	int error;
@@ -227,8 +508,12 @@ static int reach_out(struct sock *sk)
 		if (cmpxchg(&room, NULL, pages))
 			free_pages((unsigned long)pages, get_order(LONGEST));
 	}
-	if (hosted_is_for_others(sk, &at)) {
+again:
+	wanted = 0;
+	if (hosted_is_for_others(sk, &at) || (serves(sk) && hosted_is_at_localhost(sk, &at))) {
 		wanted = HOSTED_DATAGRAM_EXACT;
+		if (serves(sk))
+			wanted |= HOSTED_DATAGRAM_SERVES;
 		/* At the address of a group, it hears what comes to the group at any of the host's. */
 		if (at.ipv6 ? ipv6_addr_is_multicast(&sk->sk_v6_rcv_saddr) :
 			      ipv4_is_multicast(inet_sk(sk)->inet_rcv_saddr))
@@ -242,6 +527,14 @@ static int reach_out(struct sock *sk)
 	if (ipv6_only_sock(sk))
 		wanted |= HOSTED_DATAGRAM_V6ONLY;
 	link = hosted_host->datagram_open(current->thread.guest, &at, wanted);
+	if (hosted_socket_wanted(link)) {
+		error = hosted_socket_get(sk, link);
+		if (error)
+			return error;
+		if (link_of(sk))
+			return take_port(sk, link_of(sk));
+		goto again;
+	}
 	if (link < 0)
 		return link;
 	error = take_port(sk, link) ?: hosted_link_join(sk, link);
@@ -250,7 +543,11 @@ static int reach_out(struct sock *sk)
 		return error;
 	}
 	WRITE_ONCE(beside(sk)->link, link);
-	hosted_groups_join(&beside(sk)->groups, link);
+	hosted_groups_join(sk, &beside(sk)->groups, link);
+	if (wanted & HOSTED_DATAGRAM_SERVES) {
+		hosted_say_program(sk, link);
+		hosted_host->socket_listen(current->thread.guest, link, 0);
+	}
 	/* The host tells of what comes once it was asked in vain. */
 	list_again(sk);
 	return 0;
@@ -273,16 +570,20 @@ static void pass_whole(struct sock *sk)
 static int send_one(struct sock *sk, const struct hosted_address *to, const void *bytes,
 		    size_t length, long *timeo)
 {
-	unsigned long link = link_of(sk);
+	unsigned long link = link_of(sk), thread = current->thread.guest;
 	int error = hosted_packet_sends(sk, to, length);
 
 	if (error)
 		return error;
 	for (;;) {
-		error = hosted_host->datagram_send(link, to, bytes, length);
-		if (error != -EAGAIN)
+		error = hosted_host->datagram_send(thread, link, to, bytes, length);
+		if (hosted_socket_wanted(error))
+			error = hosted_socket_try(sk, error, &thread);
+		else if (error == -EAGAIN)
+			error = hosted_link_wait(sk, link, timeo,
+						 HOSTED_LINK_SPACE | HOSTED_LINK_BROKEN, 0);
+		else
 			return error;
-		error = hosted_link_wait(sk, link, timeo, HOSTED_LINK_SPACE | HOSTED_LINK_BROKEN, 0);
 		if (error)
 			return error;
 	}
@@ -355,7 +656,7 @@ static int ask_policy(struct sock *sk, struct msghdr *msg, struct hosted_address
 	}
 	if (error)
 		return error;
-	if (!hosted_leaves(sk, msg->msg_name, msg->msg_namelen, to) &&
+	if (!is_outside(sk, msg->msg_name, msg->msg_namelen, to) &&
 	    !hosted_asks_names(sk, msg->msg_name, msg->msg_namelen, false, to))
 		return -EADDRNOTAVAIL;
 	if (!to->port)
@@ -372,7 +673,7 @@ static int datagram_sendmsg(struct socket *sock, struct msghdr *msg, size_t size
 	bool outside, names;
 	int error;
 
-	outside = name ? hosted_leaves(sk, name, msg->msg_namelen, &to) :
+	outside = name ? is_outside(sk, name, msg->msg_namelen, &to) :
 			 READ_ONCE(beside(sk)->connected);
 	names = hosted_asks_names(sk, name, msg->msg_namelen, outside, &to);
 	if ((!outside && !names) || !current->thread.guest)
@@ -398,13 +699,23 @@ static int datagram_sendmsg(struct socket *sock, struct msghdr *msg, size_t size
 	return send_out(sk, msg, size, name ? &to : NULL, piece);
 }
 
-/* The socket is for one other side that is outside, or not any more. Socket locked. */
+/*
+ * The socket is for one other side that is outside, or not any more. Socket locked, but not all the
+ * time (hosted_socket_get).
+ */
 static int set_peer(struct sock *sk, const struct hosted_address *to)
 {
+	unsigned long thread = current->thread.guest;
 	int error = 0;
 
-	if (link_of(sk) && (to || beside(sk)->connected))
-		error = hosted_host->datagram_peer(link_of(sk), to);
+	while (link_of(sk) && (to || beside(sk)->connected)) {
+		error = hosted_host->datagram_peer(thread, link_of(sk), to);
+		if (!hosted_socket_wanted(error))
+			break;
+		error = hosted_socket_try(sk, error, &thread);
+		if (error)
+			break;
+	}
 	if (error && to)
 		return error;
 	/* This side's address was the host's for that one other side. */
@@ -438,7 +749,7 @@ static int datagram_connect(struct socket *sock, struct sockaddr *uaddr, int len
 	struct hosted_address to;
 	int error;
 
-	if (!current->thread.guest || !hosted_leaves(sk, uaddr, length, &to)) {
+	if (!current->thread.guest || !is_outside(sk, uaddr, length, &to)) {
 		lock_sock(sk);
 		set_peer(sk, NULL);
 		release_sock(sk);
@@ -453,7 +764,7 @@ static int datagram_connect(struct socket *sock, struct sockaddr *uaddr, int len
 		if (error)
 			return error;
 		/* Such a program may send it elsewhere, but not back into the guest. */
-		if (!hosted_leaves(sk, uaddr, length, &to))
+		if (!is_outside(sk, uaddr, length, &to))
 			return -EADDRNOTAVAIL;
 	}
 	lock_sock(sk);
@@ -476,10 +787,13 @@ static int datagram_bind(struct socket *sock, struct sockaddr *uaddr, int length
 		lock_sock(sk);
 		if (!link_of(sk) && hosted_is_for_others(sk, &at)) {
 			error = reach_out(sk);
-			if (error) {
+			if (error && !link_of(sk)) {
 				sk->sk_prot->unhash(sk);
 				hosted_unbind(sk);
 			}
+		} else if (!link_of(sk) && serves(sk) && hosted_is_at_localhost(sk, &at)) {
+			/* That no program of the host's reaches it is no news to this one. */
+			reach_out(sk);
 		}
 		release_sock(sk);
 	} while (error == -EADDRINUSE &&
@@ -564,18 +878,47 @@ static int datagram_setsockopt(struct socket *sock, int level, int name, sockptr
 	return error;
 }
 
+/* Nobody has the socket any more. */
+static void let_go(struct sock *sk, int which)
+{
+	xa_destroy(&beside(sk)->itself);
+	__skb_queue_purge(&beside(sk)->held);
+	kernel_destruct[which](sk);
+}
+
+static void destruct_v4(struct sock *sk)
+{
+	let_go(sk, 0);
+}
+
+static void destruct_v6(struct sock *sk)
+{
+	let_go(sk, 1);
+}
+
+static int init(struct sock *sk, int which, void (*destruct)(struct sock *sk))
+{
+	int error;
+
+	if (sk->sk_socket)
+		sk->sk_socket->ops = &datagram_ops[which];
+	xa_init_flags(&beside(sk)->itself, XA_FLAGS_LOCK_BH);
+	skb_queue_head_init(&beside(sk)->held);
+	error = kernel_init[which](sk);
+	/* It is the same function for every socket of the kind. */
+	WRITE_ONCE(kernel_destruct[which], sk->sk_destruct);
+	sk->sk_destruct = destruct;
+	return error;
+}
+
 static int init_v4(struct sock *sk)
 {
-	if (sk->sk_socket)
-		sk->sk_socket->ops = &datagram_ops[0];
-	return kernel_init[0](sk);
+	return init(sk, 0, destruct_v4);
 }
 
 static int init_v6(struct sock *sk)
 {
-	if (sk->sk_socket)
-		sk->sk_socket->ops = &datagram_ops[1];
-	return kernel_init[1](sk);
+	return init(sk, 1, destruct_v6);
 }
 
 static void __init take(int which, struct proto *proto, const struct proto_ops *ops,

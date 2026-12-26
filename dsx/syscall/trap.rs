@@ -8,16 +8,20 @@
 //!
 //! On Linux, `trap.linux.rs` catches the calls as SIGSYS and runs this from the signal's handler.
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[path = "trap.linux.rs"]
 mod host;
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 pub use host::{
-    enter, kick_signal, own_descriptors, prepare, Memory, Process, Setup, SIGNAL_STACK,
+    allow_descriptors, enter, files_most, guests_from, host_socket, kick_signal, prepare, Memory,
+    Process, Setup, SIGNAL_STACK,
 };
 
 use crate::channel::{Call, Channel, Frame, Reply, Request, Socket};
 use crate::pass::Narrowed;
+
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+pub use host::sve_length;
 
 /// What the kernel's answers need of a guest thread that waits for them, and of its process.
 pub trait Thread {
@@ -27,13 +31,17 @@ pub trait Thread {
     fn before(&mut self) -> bool;
     /// The call ends with `result`, as the host's kernel returns it.
     fn set_result(&mut self, result: u64);
-    /// The registers a thread's code can see, in [`crate::x86_64::FRAME`]'s order.
+    /// The registers a thread's code can see, in the order of the processor's frame
+    /// ([`crate::x86_64::FRAME`], [`crate::aarch64::FRAME`]).
     fn frame(&self) -> Frame;
     /// Runs on with exactly these registers.
     fn set_frame(&mut self, frame: &Frame);
     /// Makes `call` on the host, from the process's own code, and returns what the host's kernel
     /// returned: a value, or an error's number negated.
     fn host(&mut self, call: &Call) -> u64;
+    /// Makes the futex call `call` on the host ([`Reply::Wait`]) and returns as [`Thread::host`]
+    /// does, with EINTR when the kernel wanted the thread meanwhile.
+    fn wait(&mut self, call: &Call, place: u64, until: [u64; 2]) -> u64;
     /// Takes the descriptor that comes next over the process's socket to the kernel's process
     /// and puts it at `number`, as [`Thread::host`] returns.
     fn take_descriptor(&mut self, number: u64) -> u64;
@@ -99,20 +107,27 @@ pub fn carry_out(channel: &Channel, thread: &mut dyn Thread, mut request: Reques
             Reply::SetExtended { at, len } => Request::ExtendedSet {
                 taken: thread.set_extended(at, len),
             },
-            // A program of the host cannot give its threads the processor's debug registers on
-            // its own; the kernel hears that the processor did not take them.
+            // A thread with no compartment reads and writes the pool itself.
+            Reply::WantState | Reply::SetState { .. } => {
+                return After::Lost("the kernel asked for the state of a compartment's thread")
+            }
+            // A program of the host cannot give its own threads the processor's debug registers:
+            // the kernel's process gives them from outside.
             Reply::SetDebug(_) | Reply::SetDebugPairs(_) => Request::DebugSet { taken: false },
             // Nor its pointer authentication keys, which the host's kernel chooses for it.
             Reply::SetKeys { .. } => Request::KeysSet { taken: false },
             Reply::Renew {
                 changes_at,
                 changes_pages,
+                ..
             } => {
                 if !thread.renew(changes_at, changes_pages) {
                     return After::Lost("the process could not let go of its old program");
                 }
                 Request::Renewed
             }
+            // Its process has no compartment to empty, and is made anew for each program.
+            Reply::Empty => return After::Lost("the kernel asked for an empty process"),
             Reply::Word {
                 address,
                 op,
@@ -126,15 +141,31 @@ pub fn carry_out(channel: &Channel, thread: &mut dyn Thread, mut request: Reques
                 return After::Run;
             }
             Reply::Host(call) => Request::Done(thread.host(&call)),
+            Reply::Wait { call, place, until } => Request::Done(thread.wait(&call, place, until)),
             Reply::TakeDescriptor { number } => Request::Done(thread.take_descriptor(number)),
             Reply::Narrow {
                 calls,
                 all,
+                monotonic,
                 all_threads,
-            } => Request::Done(thread.narrow(&Narrowed::from_words(calls, all), all_threads)),
-            // Threads start, and names and proxies are answered, through the process's control
-            // channel, never through a thread's own.
-            Reply::Spawn(_) | Reply::Names(_) | Reply::Proxy(_) | Reply::Release(_) => {
+            } => {
+                let mut narrowed = Narrowed::from_words(calls, all);
+                if monotonic {
+                    narrowed.add_monotonic();
+                }
+                Request::Done(thread.narrow(&narrowed, all_threads))
+            }
+            // Threads start, and names, proxies and what the process holds are answered, through the
+            // process's control channel, never through a thread's own.
+            Reply::Spawn(_)
+            | Reply::Names(_)
+            | Reply::Proxy(_)
+            | Reply::Files(_)
+            | Reply::LetGo(_)
+            | Reply::Release(_)
+            // Nor has it a compartment that the kernel's code could be in.
+            | Reply::Enter { .. }
+            | Reply::GoOutside => {
                 return After::Lost("the kernel asked a thread what only the process does")
             }
             Reply::End => return After::End,

@@ -78,7 +78,7 @@ public class LiveFollowTests
     public async Task Nfr3_the_memory_page_reads_each_line_of_one_dsa_memory_watch()
     {
         var stream = new FakeLogStream();
-        stream.Output.Add("{\"event\":\"memory\",\"host\":[],\"guest\":null,\"memory_page_total_kb\":2048}");
+        stream.Output.Add("{\"event\":\"memory\",\"breakdown\":{\"total_kb\":2048,\"private_kb\":2048,\"shared_kb\":0,\"parts\":[]}}");
         stream.Output.Add("not a line of the watch");
         stream.Output.Add("{\"event\":\"error\",\"reason\":\"the DSA service: no Android\"}");
         stream.Output.Add("{\"event\":\"unreachable\",\"reason\":\"the service is not listening\"}");
@@ -87,7 +87,7 @@ public class LiveFollowTests
 
         Assert.Equal(new[] { "memory --watch" }, stream.Calls);
         Assert.Equal(MemoryNewsKind.Memory, news[0].Kind);
-        Assert.Equal(2048UL, news[0].Report!.PageTotalKb);
+        Assert.Equal(2048UL, news[0].Report!.TotalKb);
         Assert.Equal(new MemoryNews(MemoryNewsKind.Error, Reason: "the DSA service: no Android"), news[1]);
         Assert.Equal(new MemoryNews(MemoryNewsKind.Unreachable, Reason: "the service is not listening"), news[2]);
         // The process ended on its own, which is said too.

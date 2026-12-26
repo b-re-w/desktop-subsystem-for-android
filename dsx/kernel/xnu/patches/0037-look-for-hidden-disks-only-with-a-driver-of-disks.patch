@@ -1,0 +1,27 @@
+Look for hidden disks only with a driver of disks
+
+diff --git a/iokit/Kernel/IOService.cpp b/iokit/Kernel/IOService.cpp
+index 6824ed8c349f..0c6134dcfea3 100644
+--- a/iokit/Kernel/IOService.cpp
++++ b/iokit/Kernel/IOService.cpp
+@@ -5396,7 +5396,11 @@ IOService::publishHiddenMedia(IOService * parent)
+ 	bool                wasHiding;
+ 
+ 	iomediaClass = OSMetaClass::getMetaClassWithName(gIOMediaKey);
++#if CONFIG_HOSTED
++	/* The class is a driver's, which a hosted kernel may go without. Nothing is hidden then. */
++#else
+ 	assert(iomediaClass);
++#endif /* CONFIG_HOSTED */
+ 
+ 	LOCKWRITENOTIFY();
+ 	wasHiding = gIOServiceHideIOMedia;
+@@ -5407,7 +5411,7 @@ IOService::publishHiddenMedia(IOService * parent)
+ 
+ 	FindRootMediaContext ctx = { .services = NULL, .parent = parent };
+ 
+-	if (wasHiding) {
++	if (wasHiding && iomediaClass) {
+ 		iomediaClass->applyToInstances(publishHiddenMediaApplier, &ctx);
+ 	}
+ 	if (ctx.services) {

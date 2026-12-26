@@ -16,11 +16,34 @@ fn fr48_the_places_the_kernel_marks_reach_the_process_each_once() {
     // A place the line has no mark for is nobody's.
     stops.stop(PLACES);
     stops.stop(usize::MAX);
-    assert_eq!(stops.next().collect::<Vec<_>>(), [3, 64, 200]);
+    let (places, apply) = stops.next();
+    assert_eq!(places.collect::<Vec<_>>(), [3, 64, 200]);
+    assert!(!apply);
 
     // Asked again, a place comes again; what was taken does not.
     stops.stop(3);
-    assert_eq!(stops.next().collect::<Vec<_>>(), [3]);
+    assert_eq!(stops.next().0.collect::<Vec<_>>(), [3]);
+}
+
+#[test]
+fn nfr1_a_process_is_told_once_to_apply_what_is_queued_beside_its_stops() {
+    let stops = Arc::new(Stops::create().unwrap());
+    stops.apply();
+    stops.apply();
+    stops.stop(5);
+    let (places, apply) = stops.next();
+    assert_eq!(places.collect::<Vec<_>>(), [5]);
+    assert!(apply);
+
+    // It is all that a side that sleeps is woken for, and does not come again.
+    let waits = stops.clone();
+    let waiter = std::thread::spawn(move || waits.next());
+    std::thread::sleep(Duration::from_millis(10));
+    stops.apply();
+    let (places, apply) = waiter.join().unwrap();
+    assert_eq!((places.count(), apply), (0, true));
+    stops.stop(1);
+    assert!(!stops.next().1);
 }
 
 #[test]
@@ -28,7 +51,7 @@ fn fr48_a_process_that_sleeps_on_its_stops_is_woken_by_the_kernel() {
     let stops = Arc::new(Stops::create().unwrap());
     for place in [0, 239, 1, 63, 64] {
         let waits = stops.clone();
-        let waiter = std::thread::spawn(move || waits.next().collect::<Vec<_>>());
+        let waiter = std::thread::spawn(move || waits.next().0.collect::<Vec<_>>());
         // Long enough for the other thread to be asleep; the stop is found either way.
         std::thread::sleep(Duration::from_millis(10));
         stops.stop(place);

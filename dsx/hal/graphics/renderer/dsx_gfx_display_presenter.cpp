@@ -65,6 +65,7 @@ int hooked_set_display_color_buffer(uint32_t display_id, uint32_t color_buffer) 
     }
     PendingFrame frame;
     frame.color_buffer = color_buffer;
+    frame.shown_as = display_id;
     if (s_get_display_pose) {
         int32_t x = 0;
         int32_t y = 0;
@@ -75,6 +76,7 @@ int hooked_set_display_color_buffer(uint32_t display_id, uint32_t color_buffer) 
             frame.height = h;
         }
     }
+    display_id = DSX_TASK_DISPLAY(display_id);
     if (FrameBuffer* fb = FrameBuffer::getFB()) {
         frame.damage.known = fb->dsaTakeComposeDamage(color_buffer, frame.damage.rect);
     }
@@ -116,7 +118,7 @@ void destroy_slot(VkEmulation& emu, Slot& slot) {
 }
 
 /* Makes a linear image the copy can write and the compositor can read, and exports its
- * memory as a dmabuf to the embedder. */
+ * memory as a dmabuf to the embedder, for the frames shown as `display_id`. */
 bool export_slot(VkEmulation& emu, PixelPresenter& presenter, uint32_t display_id,
                  uint32_t index, uint32_t width, uint32_t height, Slot* out) {
     VulkanDispatch* vk = emu.getDeviceDispatch();
@@ -424,11 +426,18 @@ bool present_dmabuf(PixelPresenter& presenter, uint32_t display_id, const Pendin
         return true;
     }
     Display& display = presenter.displays[display_id];
+    if (display.shown_as != frame.shown_as) {
+        /* The task turned secure, or no longer is: its frames go into images of their own. */
+        for (Slot& old : display.slots) {
+            destroy_slot(*emu, old);
+        }
+        display.shown_as = frame.shown_as;
+    }
     const uint32_t index = display.next;
     Slot& slot = display.slots[index];
     if (slot.width != width || slot.height != height) {
         destroy_slot(*emu, slot);
-        if (!export_slot(*emu, presenter, display_id, index, width, height, &slot)) {
+        if (!export_slot(*emu, presenter, frame.shown_as, index, width, height, &slot)) {
             return false;
         }
     }
@@ -469,7 +478,7 @@ bool present_dmabuf(PixelPresenter& presenter, uint32_t display_id, const Pendin
     }
     display.next = (index + 1) % kSlots;
     presenter.delivered++;
-    presenter.dmabuf_frame_cb(presenter.context, display_id, index, content_width,
+    presenter.dmabuf_frame_cb(presenter.context, frame.shown_as, index, content_width,
                               content_height);
     return true;
 }
@@ -484,7 +493,7 @@ void present_pixels(PixelPresenter& presenter, uint32_t display_id, const Pendin
         return;
     }
     presenter.delivered++;
-    presenter.pixels_cb(presenter.context, display_id, shown.width, shown.height,
+    presenter.pixels_cb(presenter.context, frame.shown_as, shown.width, shown.height,
                         presenter.buffer.data());
 }
 
@@ -674,6 +683,7 @@ extern "C" DSX_GFX_EXPORT int dsx_gfx_set_display_dmabuf_callbacks(
 }
 
 extern "C" DSX_GFX_EXPORT void dsx_gfx_forget_display(uint32_t display_id) {
+    display_id = DSX_TASK_DISPLAY(display_id);
     std::lock_guard<std::mutex> lock(s_presenter_mutex);
     if (s_presenter) {
         std::lock_guard<std::mutex> pending_lock(s_presenter->mutex);
@@ -682,6 +692,9 @@ extern "C" DSX_GFX_EXPORT void dsx_gfx_forget_display(uint32_t display_id) {
         s_presenter->wake.notify_one();
     }
 }
+
+/* Direct3D textures are imported on Windows only. */
+extern "C" DSX_GFX_EXPORT void dsx_gfx_let_go_texture(uint32_t, void*) {}
 
 extern "C" DSX_GFX_EXPORT int dsx_gfx_get_adapter_luid(uint8_t*) { return -1; }
 

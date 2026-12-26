@@ -2,20 +2,31 @@
 //!
 //! The host says which folders it shares (`FileSharing`); the daemon writes that to the
 //! property [`PROPERTY`] ([`property_value`]), and init runs `dsa-channeld --share-mount` as
-//! root, which mounts each folder with the kernel's 9p file system at
-//! `/data/media/0/<location>/<folder>` (the location is [`LOCATION`]) and takes away the ones no longer shared ([`plan`]).
+//! root, which mounts each folder with the kernel's file system for the host's folders at
+//! `/data/media/0/<location>/<folder>` (the location is [`LOCATION`]) and takes away the ones no
+//! longer shared ([`plan`]).
 //! Android's shared storage (`/storage/emulated/0`) is served from `/data/media/0` by the
 //! media provider, so a mounted folder shows there for every app, under the storage
 //! permissions Android gives each app. Mounts made under `/data/media` reach the media
 //! provider's view of it because the mount is shared with its namespace.
 //!
-//! Each mount is one connection to the host's file server: the daemon connects, proves it
-//! knows the boot's secret, and hands the socket to the kernel (`trans=fd`), which speaks
-//! 9P2000.L on it from then on. The folder names and the location come from the host, and
-//! are checked here as well: each is one plain name, so a mount never lands outside the
-//! storage.
+//! The kernel is a program of the host: each folder is one of its own folders of the host,
+//! mounted with its file system for them (`hosted`) by the name [`kernel_folder`] gives. The
+//! folder names and the location come from the host, and are checked here as well: each is one
+//! plain name, so a mount never lands outside the storage.
 
 use dsa_protocol::control::FileSharing;
+
+/// The name the kernel gives the host's shared folder `folder`, as the host names it.
+pub fn kernel_folder(folder: &str) -> String {
+    format!("share-{folder}")
+}
+
+/// The mount options of one of the kernel's own folders: its files are `media_rw`'s, as the
+/// rest of the storage is.
+pub fn kernel_folder_options() -> String {
+    format!("uid={MEDIA_RW},gid={MEDIA_RW}")
+}
 
 /// The property that carries what the host shares: [`property_value`].
 pub const PROPERTY: &str = "vendor.dsa.shares";
@@ -46,7 +57,6 @@ const FOLDER_NAMES: [&str; 6] = [
 /// What the host shares, as the property carries it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Wanted {
-    pub port: u32,
     pub location: String,
     pub folders: Vec<String>,
 }
@@ -62,7 +72,7 @@ pub fn plain_name(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == ' ' || c == '-' || c == '_')
 }
 
-/// The property's value for `sharing`: `off`, or `<port> <location> <folder>,<folder>...`.
+/// The property's value for `sharing`: `off`, or `<location> <folder>,<folder>...`.
 /// Names that are not plain are left out.
 pub fn property_value(sharing: &FileSharing) -> String {
     let folders: Vec<&str> = sharing
@@ -78,18 +88,12 @@ pub fn property_value(sharing: &FileSharing) -> String {
     {
         return "off".into();
     }
-    format!(
-        "{} {} {}",
-        sharing.port,
-        sharing.location,
-        folders.join(",")
-    )
+    format!("{} {}", sharing.location, folders.join(","))
 }
 
 /// What a property value asks for; `None` for `off` or a value that is not well formed.
 pub fn parse(value: &str) -> Option<Wanted> {
     let mut parts = value.split_whitespace();
-    let port = parts.next()?.parse::<u32>().ok()?;
     let location = parts.next()?.to_string();
     let folders: Vec<String> = parts
         .next()?
@@ -97,14 +101,12 @@ pub fn parse(value: &str) -> Option<Wanted> {
         .filter(|name| plain_name(name))
         .map(str::to_string)
         .collect();
-    (plain_name(&location) && !folders.is_empty() && parts.next().is_none()).then_some(Wanted {
-        port,
-        location,
-        folders,
-    })
+    (plain_name(&location) && !folders.is_empty() && parts.next().is_none())
+        .then_some(Wanted { location, folders })
 }
 
-/// The 9p mount points under `storage` in `mounts` (as `/proc/mounts` lists them).
+/// The mount points of the host's folders under `storage` in `mounts` (as `/proc/mounts` lists
+/// them).
 pub fn mounted(mounts: &str, storage: &str) -> Vec<String> {
     let prefix = format!("{}/", storage.trim_end_matches('/'));
     mounts
@@ -114,7 +116,7 @@ pub fn mounted(mounts: &str, storage: &str) -> Vec<String> {
             let (_source, target, kind) = (fields.next()?, fields.next()?, fields.next()?);
             // /proc/mounts writes a space in a path as \040.
             let target = target.replace("\\040", " ");
-            (kind == "9p" && target.starts_with(&prefix)).then_some(target)
+            (kind == "hosted" && target.starts_with(&prefix)).then_some(target)
         })
         .collect()
 }
@@ -126,8 +128,23 @@ pub struct Plan {
     pub mount: Vec<(String, String)>,
 }
 
-/// What brings `mounted` (the 9p mount points under `storage`) to `wanted`.
-pub fn plan(wanted: Option<&Wanted>, mounted: &[String], storage: &str) -> Plan {
+/// Whether what `looked` says of a mount point is that the folder mounted there is gone on the
+/// host. A folder the host stopped sharing and shares again is another one to the kernel, and the
+/// two changes may come so close together that only the last is seen here: the mount of the
+/// first is still there, and answers nothing any more.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub fn is_gone<T>(looked: &std::io::Result<T>) -> bool {
+    looked.as_ref().is_err_and(|why| {
+        matches!(
+            why.raw_os_error(),
+            Some(libc::ESTALE | libc::EIO | libc::ENOTCONN)
+        )
+    })
+}
+
+/// What brings `mounted` (the mount points under `storage`) to `wanted`. Those of `gone` answer
+/// nothing any more ([`is_gone`]), and are mounted again where they are wanted.
+pub fn plan(wanted: Option<&Wanted>, mounted: &[String], gone: &[String], storage: &str) -> Plan {
     let target = |location: &str, folder: &str| {
         format!("{}/{location}/{folder}", storage.trim_end_matches('/'))
     };
@@ -143,12 +160,14 @@ pub fn plan(wanted: Option<&Wanted>, mounted: &[String], storage: &str) -> Plan 
     Plan {
         unmount: mounted
             .iter()
-            .filter(|path| !targets.iter().any(|(_, target)| target == *path))
+            .filter(|path| {
+                gone.contains(path) || !targets.iter().any(|(_, target)| target == *path)
+            })
             .cloned()
             .collect(),
         mount: targets
             .into_iter()
-            .filter(|(_, target)| !mounted.contains(target))
+            .filter(|(_, target)| !mounted.contains(target) || gone.contains(target))
             .collect(),
     }
 }
@@ -169,14 +188,6 @@ pub fn leftovers(storage: &str, location: &str) -> Vec<String> {
                 .chain(std::iter::once(format!("{storage}/{old}")))
         })
         .collect()
-}
-
-/// The mount options for a folder on the socket `fd`.
-pub fn mount_options(fd: i32, folder: &str) -> String {
-    format!(
-        "trans=fd,rfdno={fd},wfdno={fd},version=9p2000.L,aname={folder},msize=524288,\
-         access=client,cache=none,dfltuid={MEDIA_RW},dfltgid={MEDIA_RW}"
-    )
 }
 
 /// Runs the mounts: `dsa-channeld --share-mount`, as init starts it. Returns the exit status.
@@ -214,7 +225,11 @@ pub fn run_unmount(say: &dyn Fn(&str)) -> i32 {
 fn apply(wanted: Option<&Wanted>, say: &dyn Fn(&str)) {
     let mounts = std::fs::read_to_string("/proc/self/mounts").unwrap_or_default();
     let now = mounted(&mounts, STORAGE);
-    let plan = plan(wanted, &now, STORAGE);
+    let gone: Vec<String> = (now.iter())
+        .filter(|target| is_gone(&std::fs::metadata(target)))
+        .cloned()
+        .collect();
+    let plan = plan(wanted, &now, &gone, STORAGE);
     for target in &plan.unmount {
         match sys::unmount(target) {
             Ok(()) => {
@@ -241,21 +256,8 @@ fn apply(wanted: Option<&Wanted>, say: &dyn Fn(&str)) {
             say(&format!("took away the old folder {old}"));
         }
     }
-    let Some(wanted) = wanted else {
-        return;
-    };
-    let secret = match std::fs::read_to_string("/proc/bootconfig")
-        .ok()
-        .and_then(|text| dsa_protocol::auth::secret_from_bootconfig(&text))
-    {
-        Some(secret) => secret,
-        None => {
-            say("the boot has no secret, so no host folder can be mounted");
-            return;
-        }
-    };
     for (folder, target) in &plan.mount {
-        match sys::mount_share(wanted.port, folder, target, &secret) {
+        match sys::mount_kernel_folder(folder, target) {
             Ok(()) => say(&format!("mounted the host's {folder} at {target}")),
             Err(error) => say(&format!("could not mount the host's {folder}: {error}")),
         }
@@ -265,14 +267,8 @@ fn apply(wanted: Option<&Wanted>, say: &dyn Fn(&str)) {
 #[cfg(any(target_os = "linux", target_os = "android"))]
 mod sys {
     use std::ffi::CString;
-    use std::io::{self, Read, Write};
-    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::io;
     use std::os::unix::fs::{chown, DirBuilderExt};
-
-    use dsa_protocol::auth::BootSecret;
-
-    /// The host, as a VM sees it.
-    const HOST: u32 = 2;
 
     pub fn unmount(target: &str) -> io::Result<()> {
         let path = CString::new(target).map_err(|_| io::ErrorKind::InvalidInput)?;
@@ -290,58 +286,21 @@ mod sys {
         chown(path, Some(super::MEDIA_RW), Some(super::MEDIA_RW))
     }
 
-    fn connect(port: u32) -> io::Result<OwnedFd> {
-        // SAFETY: plain socket creation; the result is checked.
-        let fd = unsafe { libc::socket(libc::AF_VSOCK, libc::SOCK_STREAM, 0) };
-        if fd < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        // SAFETY: fd was just made and nothing else owns it.
-        let socket = unsafe { OwnedFd::from_raw_fd(fd) };
-        // SAFETY: sockaddr_vm is plain data; zero is a valid start.
-        let mut address: libc::sockaddr_vm = unsafe { std::mem::zeroed() };
-        address.svm_family = libc::AF_VSOCK as libc::sa_family_t;
-        address.svm_cid = HOST;
-        address.svm_port = port;
-        // SAFETY: a valid address of the size passed.
-        let connected = unsafe {
-            libc::connect(
-                socket.as_raw_fd(),
-                (&address as *const libc::sockaddr_vm).cast(),
-                std::mem::size_of::<libc::sockaddr_vm>() as libc::socklen_t,
-            )
-        };
-        if connected != 0 {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(socket)
-    }
-
-    pub fn mount_share(
-        port: u32,
-        folder: &str,
-        target: &str,
-        secret: &BootSecret,
-    ) -> io::Result<()> {
+    /// Mounts the kernel's own folder of the host's `folder` at `target`. The kernel uses the
+    /// host's file with the host's own calls, so there is nothing to connect to and nothing to
+    /// prove: only the kernel's own folders can be mounted so.
+    pub fn mount_kernel_folder(folder: &str, target: &str) -> io::Result<()> {
         let target_path = std::path::Path::new(target);
         if let Some(location) = target_path.parent() {
             make_dir(location)?;
         }
         make_dir(target_path)?;
-        let socket = connect(port)?;
-        // The proof: the host's nonce, answered with the boot's secret.
-        let mut stream = std::fs::File::from(socket.try_clone()?);
-        let mut nonce = [0u8; 32];
-        stream.read_exact(&mut nonce)?;
-        stream.write_all(&dsa_host_proof(secret, &nonce))?;
-        drop(stream);
         let source =
-            CString::new(format!("dsa-{folder}")).map_err(|_| io::ErrorKind::InvalidInput)?;
+            CString::new(super::kernel_folder(folder)).map_err(|_| io::ErrorKind::InvalidInput)?;
         let target_c = CString::new(target).map_err(|_| io::ErrorKind::InvalidInput)?;
-        let kind = CString::new("9p").expect("no NUL");
-        let options = CString::new(super::mount_options(socket.as_raw_fd(), folder))
-            .map_err(|_| io::ErrorKind::InvalidInput)?;
-        // SAFETY: NUL-terminated strings; the kernel takes its own reference to the socket.
+        let kind = CString::new("hosted").expect("no NUL");
+        let options = CString::new(super::kernel_folder_options()).expect("no NUL");
+        // SAFETY: NUL-terminated strings.
         let mounted = unsafe {
             libc::mount(
                 source.as_ptr(),
@@ -356,11 +315,6 @@ mod sys {
         }
         Ok(())
     }
-
-    /// The proof the host's file server checks, as the host computes it.
-    fn dsa_host_proof(secret: &BootSecret, nonce: &[u8]) -> [u8; 32] {
-        secret.proof(&[b"file-share:".as_slice(), nonce].concat())
-    }
 }
 
 #[cfg(test)]
@@ -370,7 +324,7 @@ mod tests {
     fn sharing(on: bool, folders: &[&str]) -> FileSharing {
         FileSharing {
             on,
-            port: 5590,
+            port: 0,
             location: "Host".into(),
             folders: folders.iter().map(|f| f.to_string()).collect(),
         }
@@ -379,11 +333,10 @@ mod tests {
     #[test]
     fn fr29_the_host_sharing_becomes_a_property_and_back() {
         let value = property_value(&sharing(true, &["Documents", "Pictures"]));
-        assert_eq!(value, "5590 Host Documents,Pictures");
+        assert_eq!(value, "Host Documents,Pictures");
         assert_eq!(
             parse(&value),
             Some(Wanted {
-                port: 5590,
                 location: "Host".into(),
                 folders: vec!["Documents".into(), "Pictures".into()],
             })
@@ -397,31 +350,31 @@ mod tests {
     fn fr29_a_folder_name_that_leaves_the_storage_is_never_mounted() {
         assert_eq!(
             property_value(&sharing(true, &["..", "a/b", "Pictures"])),
-            "5590 Host Pictures"
+            "Host Pictures"
         );
         let mut outside = sharing(true, &["Pictures"]);
         outside.location = "../../system".into();
         assert_eq!(property_value(&outside), "off");
-        assert_eq!(parse("5590 .. Pictures"), None);
+        assert_eq!(parse(".. Pictures"), None);
         assert_eq!(
-            parse("5590 Host ..,Pictures").map(|w| w.folders),
+            parse("Host ..,Pictures").map(|w| w.folders),
             Some(vec!["Pictures".to_string()])
         );
     }
 
     #[test]
     fn fr29_turning_sharing_off_takes_every_mount_away() {
-        let mounts = "dsa-Documents /data/media/0/Host/Documents 9p rw 0 0\n\
-                      dsa-Pictures /data/media/0/Host/Pictures 9p rw 0 0\n\
+        let mounts = "share-Documents /data/media/0/Host/Documents hosted rw 0 0\n\
+                      share-Pictures /data/media/0/Host/Pictures hosted rw 0 0\n\
                       /dev/block/dm-5 /data ext4 rw 0 0\n";
         let now = mounted(mounts, STORAGE);
         assert_eq!(now.len(), 2);
-        let off = plan(None, &now, STORAGE);
+        let off = plan(None, &now, &[], STORAGE);
         assert_eq!(off.unmount, now);
         assert!(off.mount.is_empty());
 
-        let wanted = parse("5590 Host Pictures,Music").unwrap();
-        let changed = plan(Some(&wanted), &now, STORAGE);
+        let wanted = parse("Host Pictures,Music").unwrap();
+        let changed = plan(Some(&wanted), &now, &[], STORAGE);
         assert_eq!(
             changed.unmount,
             vec!["/data/media/0/Host/Documents".to_string()]
@@ -433,21 +386,29 @@ mod tests {
     }
 
     #[test]
-    fn fr29_the_mount_hands_the_socket_to_the_kernel() {
-        let options = mount_options(7, "Pictures");
-        assert!(options.contains("trans=fd,rfdno=7,wfdno=7"), "{options}");
-        assert!(options.contains("version=9p2000.L"), "{options}");
-        assert!(options.contains("aname=Pictures"), "{options}");
+    fn fr29_the_kernels_own_folders_are_mounted_by_their_names() {
+        let wanted = parse(&property_value(&sharing(true, &["Pictures"]))).unwrap();
+        assert_eq!(kernel_folder("Pictures"), "share-Pictures");
+        assert_eq!(kernel_folder_options(), "uid=1023,gid=1023");
+        let mounts = "share-Pictures /data/media/0/Host/Pictures hosted rw 0 0\n\
+                      user /data/media/0/other hosted rw 0 0\n";
+        let now = mounted(mounts, STORAGE);
+        assert_eq!(now.len(), 2);
+        assert_eq!(
+            plan(Some(&wanted), &now, &[], STORAGE).unmount,
+            ["/data/media/0/other"]
+        );
+        assert_eq!(plan(None, &now, &[], STORAGE).unmount, now);
     }
 
     #[test]
     fn fr29_the_old_windows_folder_is_moved_to_host() {
         // A guest that mounted the host's folders under Windows/ before: those mounts are taken
         // away, the new ones go under Host/, and the empty old folders go too.
-        let mounts = "dsa-Documents /data/media/0/Windows/Documents 9p rw 0 0\n";
+        let mounts = "share-Documents /data/media/0/Windows/Documents hosted rw 0 0\n";
         let now = mounted(mounts, STORAGE);
-        let wanted = parse("5590 Host Documents").unwrap();
-        let moved = plan(Some(&wanted), &now, STORAGE);
+        let wanted = parse("Host Documents").unwrap();
+        let moved = plan(Some(&wanted), &now, &[], STORAGE);
         assert_eq!(
             moved.unmount,
             vec!["/data/media/0/Windows/Documents".to_string()]
@@ -472,5 +433,37 @@ mod tests {
             .unwrap();
         assert!(documents < windows, "a folder goes before the one it is in");
         assert!(old.iter().all(|p| !p.starts_with("/data/media/0/Host")));
+    }
+
+    /// Off and on again, seen here as one change: the folder is still mounted, and the kernel
+    /// answers nothing for the one that went.
+    #[test]
+    fn fr29_a_folder_shared_again_is_mounted_again_where_its_mount_is_gone() {
+        let wanted = parse("Host Documents,Pictures").unwrap();
+        let documents = "/data/media/0/Host/Documents".to_string();
+        let now = [documents.clone(), "/data/media/0/Host/Pictures".to_string()];
+        let again = plan(
+            Some(&wanted),
+            &now,
+            std::slice::from_ref(&documents),
+            STORAGE,
+        );
+        assert_eq!(again.unmount, std::slice::from_ref(&documents));
+        assert_eq!(again.mount, [("Documents".to_string(), documents.clone())]);
+        // Taken away for good, it is only unmounted.
+        let off = plan(None, &now, std::slice::from_ref(&documents), STORAGE);
+        assert_eq!(off.unmount, now);
+        assert!(off.mount.is_empty());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn fr29_only_a_mount_that_answers_nothing_is_gone() {
+        use std::io::Error;
+        for number in [libc::ESTALE, libc::EIO, libc::ENOTCONN] {
+            assert!(is_gone::<()>(&Err(Error::from_raw_os_error(number))));
+        }
+        assert!(!is_gone(&Ok(())));
+        assert!(!is_gone::<()>(&Err(Error::from_raw_os_error(libc::EACCES))));
     }
 }

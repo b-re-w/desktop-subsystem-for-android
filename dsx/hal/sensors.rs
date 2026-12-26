@@ -64,7 +64,8 @@ use dsx_protocol::handshake::{host_accept_open, local_hello};
 use dsx_protocol::{decode, encode};
 use dsx_transport::{Connection, FrameSender, Listener, Stop, TransportError};
 
-/// The vsock port the guest's sensors HAL connects to.
+/// The number the guest's sensors HAL is known by,
+/// where one is told that the host serves it.
 pub const SENSOR_PORT: u32 = 5580;
 
 /// How long the host waits for the guest's Hello.
@@ -519,10 +520,8 @@ pub trait HostSensors: Send + Sync {
     /// read from the display system, and again each time the display system announces a
     /// change, never by asking on a timer. Called once, when the sensor port starts serving,
     /// before any connection. A host whose screen never turns, or that cannot tell, leaves
-    /// the cell at not turned, which is what this default does.
-    fn follow_screen(&self, screen: ScreenOrientationCell) {
-        let _ = screen;
-    }
+    /// the cell at not turned.
+    fn follow_screen(&self, screen: ScreenOrientationCell);
 }
 
 /// Why a connection ended.
@@ -881,7 +880,7 @@ impl HostSensors for Tilted {
 /// screen's orientation ([`HostSensors::follow_screen`]); every connection shares what it
 /// says. `log` takes a line for each connection that ends on an error. A listener that fails
 /// sleeps until it can accept again ([`dsx_transport::accept_wait::accept_until_stopped`]): for the
-/// guest's VM, until the VM changes; otherwise until one of its connections ends.
+/// guest, until the guest changes; otherwise until one of its connections ends.
 pub fn serve(
     mut listener: Box<dyn Listener>,
     sensors: Arc<dyn HostSensors>,

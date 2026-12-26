@@ -18,6 +18,8 @@ mod host;
 pub struct Window {
     host: host::Range,
     len: u64,
+    /// The part that is memory of this process's own, once there is one.
+    own: std::sync::OnceLock<std::ops::Range<u64>>,
 }
 
 impl Window {
@@ -33,7 +35,27 @@ impl Window {
         Ok(Self {
             host: host::Range::reserve(len)?,
             len,
+            own: std::sync::OnceLock::new(),
         })
+    }
+
+    /// The window in the placeholder at `base`, which lies right behind a pool that knows the
+    /// window's own memory by `behind`.
+    ///
+    /// # Safety
+    ///
+    /// `base` is a placeholder of `behind`'s length that nothing else uses or frees.
+    #[cfg(windows)]
+    pub(crate) unsafe fn behind(
+        base: *mut u8,
+        behind: std::sync::Arc<crate::pool::Behind>,
+    ) -> Self {
+        let len = behind.len();
+        Self {
+            host: host::Range::over(base, len, Some(behind)),
+            len,
+            own: std::sync::OnceLock::new(),
+        }
     }
 
     /// Where the window begins in this process.
@@ -61,13 +83,28 @@ impl Window {
         }
     }
 
+    /// Whether some of the `len` bytes from `at` are the window's own memory, which shows nothing
+    /// of a pool.
+    fn check_shown(&self, at: u64, len: u64) -> Result<()> {
+        self.check(at, len)?;
+        match self.own.get() {
+            Some(own) if at < own.end && own.start < at + len => Err(Error::new(
+                ErrorKind::InvalidInput,
+                "the range is in the window's own memory",
+            )),
+            _ => Ok(()),
+        }
+    }
+
     /// Shows the `len` bytes of `pool` from `from` at `at` in the window, for what
     /// `access` says. All three are whole pages. Whatever those addresses
     /// showed before, they show these pages now. One that already showed its page that way is
-    /// left as it is, so a thread may go on using it meanwhile. The pool's pages are committed ones, and the
-    /// pool outlives what is shown of it.
+    /// left as it is, so a thread may go on using it meanwhile. One that showed the same page for less
+    /// or more changes in place: a thread may go on with what both let it do. Only a page that is to be
+    /// run, or no longer, may go for a moment. The pool's pages are committed ones, and the pool
+    /// outlives what is shown of it.
     pub fn show(&self, at: u64, pool: &Pool, from: u64, len: u64, access: Access) -> Result<()> {
-        self.check(at, len)?;
+        self.check_shown(at, len)?;
         match from.checked_add(len) {
             Some(end) if end <= pool.len() && from % PAGE == 0 => {}
             _ => {
@@ -92,17 +129,122 @@ impl Window {
                 .collect::<Result<Vec<_>>>()?;
             self.host.show(at, &pieces, access)
         }
+        // Each run is shown from the file that holds it: the pool's, or the file of a piece
+        // the pool lent.
         #[cfg(target_os = "linux")]
-        return self.host.show(at, pool.handle(), from, len, access);
-        // The pool is entries one after the other, which the window maps from.
+        {
+            let mut place = at;
+            for (count, file, start) in pool.sources(from, len) {
+                let file = file.map_or(pool.handle(), |file| file as usize);
+                self.host.show(place, file, start, count, access)?;
+                place += count;
+            }
+            Ok(())
+        }
+        // The pages are mapped a second time from where the pool has them, whichever pieces they
+        // are in, or the file of one the pool lent. A piece that goes later stays for as long as
+        // the window shows a page of it.
         #[cfg(target_os = "macos")]
-        self.host.show(at, pool.entries(), from, len, access)
+        self.host.show(at, pool.address(from), len, access)
+    }
+
+    /// Makes the `len` bytes of addresses from `at`, which show nothing, memory of this process's
+    /// own that is in no pool: for what the kernel uses at these addresses alone. It takes no
+    /// memory, and nothing the host counts as promised, until a page is committed. Once in a
+    /// window, for whole blocks of 64 KiB.
+    ///
+    /// In a window that lies behind its pool ([`Pool::for_kernel_with_window`]) each block is a
+    /// section of its own, which another process can be given ([`Pool::piece`]).
+    pub fn own(&self, at: u64, len: u64) -> Result<()> {
+        self.check(at, len)?;
+        if len == 0 || at % crate::VIEW != 0 || len % crate::VIEW != 0 {
+            return Err(Error::new(
+                ErrorKind::InvalidInput,
+                "a window's own memory is whole blocks of it",
+            ));
+        }
+        let mut made = Ok(());
+        let own = self.own.get_or_init(|| {
+            made = self.host.own(at, len);
+            match made {
+                Ok(()) => at..at + len,
+                Err(_) => 0..0,
+            }
+        });
+        made?;
+        match *own == (at..at + len) {
+            true => Ok(()),
+            false => Err(Error::new(
+                ErrorKind::AlreadyExists,
+                "the window has other memory of its own",
+            )),
+        }
+    }
+
+    fn check_own(&self, at: u64, len: u64) -> Result<()> {
+        self.check(at, len)?;
+        match self.own.get() {
+            Some(own) if own.start <= at && at + len <= own.end => Ok(()),
+            _ => Err(Error::new(
+                ErrorKind::InvalidInput,
+                "the range is not in the window's own memory",
+            )),
+        }
+    }
+
+    /// Has the `len` bytes from `at` of the window's own memory ([`Window::own`]) be there to be
+    /// used: zeros, or what is in them already. Linux has them there at once. What is around them in
+    /// their blocks of 64 KiB may be there afterwards too.
+    pub fn commit(&self, at: u64, len: u64) -> Result<()> {
+        self.check_own(at, len)?;
+        #[cfg(any(windows, target_os = "macos"))]
+        self.host.commit(at, len)?;
+        Ok(())
+    }
+
+    /// Has the page that holds the byte at `address` be there after the host refused a read or a
+    /// write of it. `true` when the same read or write is to be done again, `false` when the
+    /// address is not in the window's own memory. An error when the host has no memory to give
+    /// for it.
+    #[cfg(windows)]
+    pub fn touched(&self, address: u64) -> Result<bool> {
+        let at = address.checked_sub(self.host.base() as u64);
+        match at.map(|at| at - at % PAGE) {
+            Some(page) if self.check_own(page, PAGE).is_ok() => {
+                self.commit(page, PAGE).map(|()| true)
+            }
+            _ => Ok(false),
+        }
+    }
+
+    /// Gives the host back the memory of the `len` bytes from `at` of the window's own memory, which
+    /// are committed. What was in them is lost: they read as zeros then, or as they were, and take
+    /// memory again once they are written. Where the host counts what it promised, it still does:
+    /// taking that back would have a thread that reads them at that moment fail.
+    pub fn discard(&self, at: u64, len: u64) -> Result<()> {
+        self.check_own(at, len)?;
+        self.host.discard(at, len)?;
+        Ok(())
+    }
+
+    /// As [`Window::discard`], and says which pieces that other processes may have been given are to
+    /// be let go of ([`Pool::take`]), by their places in the pool and with their numbers, as
+    /// [`Pool::give_back`] does. A block that is given back whole goes, with what the host promised
+    /// for it: nobody may look at it any more. One of which a part stays has another number after it.
+    /// None in a window whose own memory is this process's alone.
+    #[cfg(windows)]
+    pub fn give_back(&self, pool: &Pool, at: u64, len: u64) -> Result<Vec<(u64, u64)>> {
+        self.check_own(at, len)?;
+        let mut gone = self.host.discard(at, len)?;
+        let from = pool.window_at();
+        gone.iter_mut().for_each(|(place, _)| *place += from);
+        Ok(gone)
     }
 
     /// Makes the `len` bytes of addresses from `at` show nothing again. Addresses that showed
     /// nothing stay so.
     pub fn hide(&self, at: u64, len: u64) -> Result<()> {
-        self.check(at, len)?;
+        self.check_shown(at, len)?;
         self.host.hide(at, len)
     }
 }

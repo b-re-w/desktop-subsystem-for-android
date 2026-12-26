@@ -33,6 +33,17 @@
 	<true/>
 	<key>NSHighResolutionCapable</key>
 	<true/>
+	<!-- What macOS shows when it asks the user about each of the folders their Android shows. -->
+	<key>NSDocumentsFolderUsageDescription</key>
+	<string>Android shows the files in your Documents folder, as you chose in the DSA settings.</string>
+	<key>NSDownloadsFolderUsageDescription</key>
+	<string>Android shows the files in your Downloads folder, as you chose in the DSA settings.</string>
+	<key>NSDesktopFolderUsageDescription</key>
+	<string>Android shows the files on your Desktop, as you chose in the DSA settings.</string>
+	<key>NSRemovableVolumesUsageDescription</key>
+	<string>Android shows the files in the folders you chose in the DSA settings, which are on this drive.</string>
+	<key>NSNetworkVolumesUsageDescription</key>
+	<string>Android shows the files in the folders you chose in the DSA settings, which are on this network drive.</string>
 	<key>NSHumanReadableCopyright</key>
 	<string>Apache License 2.0. Android is a trademark of Google LLC.</string>
 </dict>

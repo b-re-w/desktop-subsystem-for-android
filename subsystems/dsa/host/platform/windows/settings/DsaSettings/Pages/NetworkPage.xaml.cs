@@ -4,9 +4,8 @@ using Dsa.Settings.Core;
 
 namespace Dsa.Settings.Pages;
 
-/// <summary>How Android reaches the network, the root certificates added to this PC that
-/// Android trusts, and developer mode: how adb reaches Android through this PC's loopback
-/// address.</summary>
+/// <summary>The network Android's apps are on, their ports that programs of this PC reach, the root certificates added to this PC that
+/// Android trusts, and developer mode: how adb reaches Android through this PC's loopback address.</summary>
 public partial class NetworkPage : Page
 {
     private static SettingsViewModel ViewModel => App.Settings;
@@ -15,21 +14,36 @@ public partial class NetworkPage : Page
     {
         InitializeComponent();
         DataContext = ViewModel;
-        // Where adb auto-connect stands, and whether the organization's policy decides developer
+        // The network, where adb auto-connect stands, and whether the organization's policy decides developer
         // mode, are read again when the watch says the settings changed.
         StatusFollow.Attach(this, StatusFollow.Once(news =>
             news.Kind == StatusNewsKind.Settings ? ViewModel.FollowSettingsAsync() : Task.CompletedTask));
-        Loaded += async (_, _) =>
-        {
-            await ViewModel.LoadAsync();
-            await ViewModel.RefreshNetworkAsync();
-        };
+        Loaded += async (_, _) => await ViewModel.LoadAsync();
     }
 
-    private async void OnRefresh(object sender, RoutedEventArgs e) => await ViewModel.RefreshNetworkAsync();
+    private async void OnPortToggled(object sender, RoutedEventArgs e)
+    {
+        if (sender is SettingSwitch { DataContext: PortRow row } toggle)
+        {
+            await ViewModel.SetPortOpenAsync(row, toggle.IsChecked == true);
+        }
+    }
 
-    private async void OnAdvancedNetworkingToggled(object sender, RoutedEventArgs e) =>
-        await ViewModel.SetAdvancedNetworkingAsync(AdvancedNetworkingSwitch.IsChecked == true);
+    private async void OnHostPortChanged(object sender, RoutedEventArgs e)
+    {
+        if (sender is TextBox { DataContext: PortRow row } box)
+        {
+            await ViewModel.SetHostPortAsync(row, box.Text);
+        }
+    }
+
+    private async void OnHostPortKeyDown(object sender, System.Windows.Input.KeyEventArgs e)
+    {
+        if (e.Key == System.Windows.Input.Key.Enter && sender is TextBox { DataContext: PortRow row } box)
+        {
+            await ViewModel.SetHostPortAsync(row, box.Text);
+        }
+    }
 
     private async void OnHostCertificatesToggled(object sender, RoutedEventArgs e) =>
         await ViewModel.SetHostCertificatesAsync(HostCertificatesSwitch.IsChecked == true);

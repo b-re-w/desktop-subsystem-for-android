@@ -204,7 +204,8 @@ pub struct Status<S> {
 }
 
 /// The caller's guest as a watch of the status reports it ([`Client::watch_status`]): what
-/// [`Status`] says, and the runtime ID of its VM while one runs.
+/// [`Status`] says, and the runtime ID of its VM while one that has an ID runs. Whether the guest
+/// runs is what `state` says.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StatusNow<S> {
     pub state: SessionState,

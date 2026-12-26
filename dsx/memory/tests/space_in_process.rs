@@ -34,6 +34,7 @@ struct Guest {
     pool: Arc<Pool>,
     file: Arc<PoolFile>,
     space: AddressSpace,
+    room: u64,
     at: u64,
 }
 
@@ -45,6 +46,7 @@ fn guest() -> Guest {
     // SAFETY: the descriptor was made above and nothing else uses it.
     let file = Arc::new(unsafe { PoolFile::open(copy as usize, POOL) });
     let room = Room::new(reserve(Room::len_for(POOL)), POOL);
+    let room_at = room.at();
     let at = reserve(GUEST);
     // SAFETY: the room and the guest's addresses were set aside above for this alone.
     let space = unsafe { AddressSpace::new(file.clone(), room) }.unwrap();
@@ -52,6 +54,7 @@ fn guest() -> Guest {
         pool,
         file,
         space,
+        room: room_at,
         at,
     }
 }
@@ -133,6 +136,29 @@ fn fr49_a_page_of_the_pool_is_the_pools_file_at_the_guest_address() {
     assert_eq!(access_at(g.at).as_deref(), Some("rw-s"));
 }
 
+/// A guest process has addresses for books of every page of the pool, and writes few of them. On a
+/// host that uses huge pages everywhere each book would take one with its first entry.
+#[test]
+fn nfr1_the_books_of_a_guest_process_never_take_huge_pages() {
+    let g = guest();
+    let room = g.room..g.room + Room::len_for(POOL);
+    let maps = std::fs::read_to_string("/proc/self/smaps").unwrap();
+    let (mut writable, mut within) = (0, false);
+    for line in maps.lines() {
+        let mut words = line.split(' ');
+        let range = words.next().and_then(|range| range.split_once('-'));
+        let range = range.map(|(a, b)| (u64::from_str_radix(a, 16), u64::from_str_radix(b, 16)));
+        if let Some((Ok(from), Ok(to))) = range {
+            within = room.start < to && from < room.end && words.next() == Some("rw-p");
+            writable += u32::from(within);
+        }
+        if let Some(flags) = line.strip_prefix("VmFlags:").filter(|_| within) {
+            assert!(flags.split(' ').any(|flag| flag == "nh"), "{flags}");
+        }
+    }
+    assert_ne!(writable, 0, "the books are not in the room");
+}
+
 #[test]
 fn fr49_another_access_changes_only_the_access() {
     let mut g = guest();
@@ -143,8 +169,50 @@ fn fr49_another_access_changes_only_the_access() {
     g.space.apply([map(g.at, 2, 0, Access::READ)]).unwrap();
     assert_eq!(access_at(g.at).as_deref(), Some("r--s"));
     assert_eq!(read(g.at), page(4));
-    assert_eq!(g.space.word(g.at), None);
+    assert_eq!(g.space.word(g.at, true), None);
+    // Read, it is there: what the process sees of a page it may only read.
+    assert_eq!(g.space.word(g.at, false), Some(g.at as *mut u32));
     assert_eq!(g.space.lookup(g.at + PAGE), Some((PAGE, Access::READ)));
+}
+
+/// A process that forks may write none of its pages until the kernel says so again: those of the
+/// pool and its own, which stay where they are with what is in them. What it could only read, and
+/// what is beside the range, is as it was.
+#[test]
+fn nfr4_a_range_is_read_only_at_once_however_its_pages_lie() {
+    let mut g = guest();
+    let at = |page: u64| g.at + page * PAGE;
+    let (first, second, third, code, hole, beside) = (at(0), at(1), at(2), at(3), at(4), at(5));
+    g.space
+        .apply([
+            map(first, 1, 6 * PAGE, Access::READ_WRITE),
+            own(second, 1, 2 * PAGE),
+            map(third, 1, PAGE, Access::READ_WRITE),
+            map(code, 1, 7 * PAGE, Access::READ_EXECUTE),
+            map(beside, 1, 5 * PAGE, Access::READ_WRITE),
+        ])
+        .unwrap();
+    for (byte, page) in (1..).zip([first, second, third]) {
+        fill(page, byte);
+    }
+    g.space
+        .apply([Change::ReadOnly {
+            guest: first,
+            pages: 5,
+        }])
+        .unwrap();
+    for (byte, address, access) in [(1, first, "r--s"), (2, second, "r--p"), (3, third, "r--s")] {
+        assert_eq!(access_at(address).as_deref(), Some(access));
+        assert_eq!(read(address), page(byte));
+        assert_eq!(g.space.word(address, true), None);
+    }
+    assert_eq!(access_at(code).as_deref(), Some("r-xs"));
+    assert_eq!(g.space.lookup(hole), None);
+    assert_eq!(access_at(beside).as_deref(), Some("rw-s"));
+    // The page is its own again to write, as it was.
+    g.space.apply([own(second, 1, 2 * PAGE)]).unwrap();
+    assert_eq!(read(second), page(2));
+    fill(second, 9);
 }
 
 #[test]
@@ -158,7 +226,7 @@ fn fr49_a_page_of_its_own_is_private_memory_at_the_guest_address() {
     let mut pooled = page(1);
     g.pool.read(5 * PAGE, &mut pooled).unwrap();
     assert_eq!(pooled, page(0));
-    assert_eq!(g.space.word(g.at), Some(g.at as *mut u32));
+    assert_eq!(g.space.word(g.at, true), Some(g.at as *mut u32));
 }
 
 #[test]
@@ -302,6 +370,57 @@ fn fr49_a_page_of_its_own_that_something_is_mapped_over_keeps_its_bytes_on_the_s
 }
 
 #[test]
+fn fr49_a_page_the_kernel_still_keeps_makes_way_for_what_the_host_maps_there() {
+    let mut g = guest();
+    let room = g.space.room();
+    g.space.apply([own(g.at, 3, 5 * PAGE)]).unwrap();
+    for (index, byte) in [(0, 4), (1, 5), (2, 6)] {
+        fill(g.at + index * PAGE, byte);
+    }
+    let unmap = Change::Unmap {
+        guest: g.at,
+        pages: 3,
+    };
+    g.space.apply([unmap]).unwrap();
+    // The last two pages of the three become a thread's own pages of the host's.
+    let theirs = g.at + PAGE;
+    g.space.make_way(theirs, 2).unwrap();
+    assert!(nothing_at(theirs) && nothing_at(theirs + PAGE));
+    // The kernel finds the pages on their places, and the one beside them where it was.
+    assert_eq!(read(room.shelf(6 * PAGE)), page(5));
+    assert_eq!(read(room.shelf(7 * PAGE)), page(6));
+    assert_eq!(peek(g.at).unwrap(), page(4));
+    // SAFETY: the addresses are the test's, and nothing is there.
+    let mapped = unsafe {
+        libc::mmap(
+            theirs as *mut libc::c_void,
+            2 * PAGE as usize,
+            libc::PROT_READ | libc::PROT_WRITE,
+            libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_FIXED,
+            -1,
+            0,
+        )
+    };
+    assert_eq!(mapped as u64, theirs);
+    fill(theirs, 8);
+    fill(theirs + PAGE, 9);
+    // The kernel lets go of its pages only now, which leaves what is mapped there.
+    let dropped = Change::Drop {
+        pages: 3,
+        at: 5 * PAGE,
+        own: 5 * PAGE,
+    };
+    g.space.apply([dropped]).unwrap();
+    assert_eq!(
+        (read(theirs), read(theirs + PAGE)),
+        (page(8), page(9)),
+        "a page the kernel dropped took what the host had mapped there"
+    );
+    assert!(nothing_at(g.at));
+    assert!(peek(room.shelf(6 * PAGE)).is_err());
+}
+
+#[test]
 fn fr49_a_page_of_its_own_brought_into_the_pool_keeps_its_bytes_where_the_code_has_it() {
     let mut g = guest();
     g.space.apply([own(g.at, 2, 4 * PAGE)]).unwrap();
@@ -378,6 +497,98 @@ fn fr49_a_page_that_goes_home_keeps_its_bytes_and_is_the_processs_own() {
     assert_eq!(read(g.space.room().shelf(9 * PAGE)), page(5));
     g.space.apply([own(g.at + PAGE, 1, 9 * PAGE)]).unwrap();
     assert_eq!(read(g.at + PAGE), page(5));
+}
+
+/// How a collector of garbage moves what it keeps: a copy, and the change that maps it. Each holds
+/// what the page held at that point among the changes, whatever happens to the page after.
+#[test]
+fn fr49_a_copy_of_its_own_page_is_mapped_with_what_the_page_held_then() {
+    let mut g = guest();
+    let copy = |at: u64, from: u64| Change::Copy {
+        at: at * PAGE,
+        from: from * PAGE,
+    };
+    let (from, to) = (g.at, g.at + 32 * PAGE);
+    g.space.apply([own(from, 1, 0)]).unwrap();
+    // More of them than the process makes copies in at once.
+    for page in 1..=20u64 {
+        fill(from, page as u8);
+        g.space
+            .apply([copy(page, 0), own(to + page * PAGE, 1, page * PAGE)])
+            .unwrap();
+    }
+    fill(from, 99);
+    for page in 1..=20u64 {
+        assert_eq!(read(to + page * PAGE), self::page(page as u8));
+        assert_eq!(access_at(to + page * PAGE).as_deref(), Some("rw-p"));
+    }
+    // The page goes right after it was copied, and the copy may only be read.
+    let read_only = Change::MapOwn {
+        guest: to,
+        pages: 1,
+        at: 21 * PAGE,
+        own: 21 * PAGE,
+        access: Access::READ,
+    };
+    let gone = [
+        Change::Unmap {
+            guest: from,
+            pages: 1,
+        },
+        Change::Drop {
+            pages: 1,
+            at: 0,
+            own: 0,
+        },
+    ];
+    g.space.apply([copy(21, 0), read_only]).unwrap();
+    g.space.apply(gone).unwrap();
+    assert_eq!(read(to), self::page(99));
+    assert_eq!(access_at(to).as_deref(), Some("r--p"));
+    // One that the kernel took away and keeps, and one the process never had.
+    g.space
+        .apply([
+            Change::Unmap {
+                guest: to,
+                pages: 1,
+            },
+            copy(22, 21),
+            own(from, 1, 22 * PAGE),
+            copy(23, 40),
+            own(from + PAGE, 1, 23 * PAGE),
+        ])
+        .unwrap();
+    assert_eq!(read(from), self::page(99));
+    assert_eq!(read(from + PAGE), self::page(0));
+    fill(from + PAGE, 5);
+    assert_eq!(read(from + PAGE), self::page(5));
+}
+
+/// The kernel did not map the copy after all, or not yet: it is on its place, where the kernel's
+/// process finds it, and is mapped from there.
+#[test]
+fn fr49_a_copy_that_is_not_mapped_next_is_on_its_place() {
+    let mut g = guest();
+    let room = g.space.room();
+    g.space.apply([own(g.at, 1, 0)]).unwrap();
+    fill(g.at, 7);
+    let copies = [1, 2].map(|at| Change::Copy {
+        at: at * PAGE,
+        from: 0,
+    });
+    g.space.apply(copies).unwrap();
+    assert_eq!(read(room.shelf(PAGE)), page(7));
+    assert_eq!(read(room.shelf(2 * PAGE)), page(7));
+    g.space.apply([own(g.at + PAGE, 1, PAGE)]).unwrap();
+    assert_eq!(read(g.at + PAGE), page(7));
+    g.space
+        .apply([Change::Drop {
+            pages: 1,
+            at: 2 * PAGE,
+            own: 2 * PAGE,
+        }])
+        .unwrap();
+    assert!(peek(room.shelf(2 * PAGE)).is_err());
 }
 
 #[test]

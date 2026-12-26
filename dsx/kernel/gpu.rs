@@ -13,8 +13,14 @@
 //! `poll`; one thread waits on the objects a guest process waits on, from the first such wait,
 //! and nothing is read on a timer.
 //!
+//! Where the host has NVIDIA's own driver, whose GPUs compute through nodes of their own and not
+//! through a render node, those are shown and opened as well ([`crate::nvidia`]). No request of
+//! theirs passes: many hold descriptors or addresses that the guest's kernel answers for, and
+//! the driver's library makes them as a program starts and allocates, not for the work it gives.
+//!
 //! How the host is asked is its own (`gpu.linux.rs`).
 
+use crate::nvidia;
 use std::collections::HashMap;
 use std::fs::File;
 use std::io;
@@ -34,6 +40,18 @@ mod host {
     use std::io;
 
     pub(super) fn nodes() -> Vec<u32> {
+        Vec::new()
+    }
+
+    pub(super) fn others() -> Vec<(String, u32)> {
+        Vec::new()
+    }
+
+    pub(super) fn open_other(_name: &str) -> io::Result<File> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
+    pub(super) fn notes() -> Vec<(String, String)> {
         Vec::new()
     }
 
@@ -57,6 +75,20 @@ mod host {
         Err(io::ErrorKind::Unsupported.into())
     }
 
+    pub(super) fn window(
+        _file: &File,
+        _offset: u64,
+        _length: u64,
+        _write: bool,
+    ) -> io::Result<*mut u8> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
+    /// # Safety
+    ///
+    /// None is ever made.
+    pub(super) unsafe fn close_window(_at: *mut u8, _length: u64) {}
+
     pub(super) fn ready(_file: &File, _events: u32) -> u32 {
         0
     }
@@ -69,7 +101,7 @@ mod host {
         Err(io::ErrorKind::Unsupported.into())
     }
 
-    pub(super) fn is_sync_file(_file: &File) -> bool {
+    pub(super) fn is_shared(_file: &File) -> bool {
         false
     }
 
@@ -80,7 +112,7 @@ mod host {
     pub(super) struct Waiter;
 
     impl Waiter {
-        pub(super) fn new(_: Box<dyn Fn(u64) + Send + Sync>) -> io::Result<Self> {
+        pub(super) fn new(_: Box<dyn Fn(u64, u32) + Send + Sync>) -> io::Result<Self> {
             Err(io::ErrorKind::Unsupported.into())
         }
 
@@ -102,7 +134,7 @@ const MOST: u64 = i32::MAX as u64;
 
 /// The guest's open render nodes and shared objects, by number.
 pub struct Gpu {
-    objects: Mutex<Objects>,
+    objects: Arc<Mutex<Objects>>,
     fired: Arc<dyn Fn() + Send + Sync>,
     news: Arc<Mutex<Vec<u64>>>,
     waiter: Mutex<Option<host::Waiter>>,
@@ -113,6 +145,9 @@ struct Objects {
     files: HashMap<u64, Arc<File>>,
     /// The driver of each open render node, where its requests carry fences' descriptors.
     drivers: HashMap<u64, &'static str>,
+    /// The open nodes that forget an event once somebody was told of it, and the events the
+    /// waiter was told of that the guest's kernel has yet to ask for.
+    forgetful: HashMap<u64, u32>,
     next: u64,
 }
 
@@ -120,11 +155,12 @@ impl Gpu {
     /// The objects; `fired` is called, from the waiter, when an object watched is ready.
     pub fn new(fired: impl Fn() + Send + Sync + 'static) -> Self {
         Self {
-            objects: Mutex::new(Objects {
+            objects: Arc::new(Mutex::new(Objects {
                 files: HashMap::new(),
                 drivers: HashMap::new(),
+                forgetful: HashMap::new(),
                 next: 1,
-            }),
+            })),
             fired: Arc::new(fired),
             news: Arc::new(Mutex::new(Vec::new())),
             waiter: Mutex::new(None),
@@ -134,6 +170,49 @@ impl Gpu {
     /// The minor numbers of the host's render nodes.
     pub fn nodes(&self) -> Vec<u32> {
         host::nodes()
+    }
+
+    /// The nodes of the host's that are no render nodes, as lines for the guest's kernel: the
+    /// major version of the driver that makes them, then for each node its number for
+    /// [`Gpu::open`], its module, its minor number, its access as `/dev` has it (octal) and its
+    /// name under `/dev`. Nothing where the host has no such driver.
+    pub fn others(&self) -> String {
+        let nodes = host::others();
+        let version = (host::notes().iter())
+            .find(|(name, _)| name == "version")
+            .and_then(|(_, text)| nvidia::version(text));
+        let Some(version) = version.filter(|_| !nodes.is_empty()) else {
+            return String::new();
+        };
+        let mut lines = format!("{version}\n");
+        for (name, access) in nodes {
+            let Some(number) = nvidia::number(&name) else {
+                continue;
+            };
+            if let Some((module, minor)) = nvidia::node(number) {
+                lines += &format!("{number} {module} {minor} {access:o} {name}\n");
+            }
+        }
+        lines
+    }
+
+    /// What that driver says of itself, file by file, as the guest shows it under
+    /// `/proc/driver/nvidia`: the file's path there and its text.
+    pub fn note(&self, index: usize) -> Option<(String, String)> {
+        let (name, text) = host::notes().into_iter().nth(index)?;
+        let text = match name.as_str() {
+            "params" => nvidia::settings(&text),
+            _ => text,
+        };
+        Some((name, text))
+    }
+
+    fn open_other(&self, number: u32) -> io::Result<u64> {
+        let name = nvidia::name(number).ok_or(io::Error::from_raw_os_error(19))?;
+        let object = self.keep(host::open_other(&name)?)?;
+        let mut objects = self.objects.lock().unwrap_or_else(PoisonError::into_inner);
+        objects.forgetful.insert(object, 0);
+        Ok(object)
     }
 
     fn keep(&self, file: File) -> io::Result<u64> {
@@ -161,8 +240,12 @@ impl Gpu {
             .cloned()
     }
 
-    /// Opens the host's render node `minor`, which the host has, by a number of its own.
+    /// Opens the host's render node `minor`, or the node of a number that [`Gpu::others`]
+    /// says, which the host has. The open file's own number.
     pub fn open(&self, minor: u32) -> io::Result<u64> {
+        if minor >= nvidia::FIRST {
+            return self.open_other(minor);
+        }
         if !self.nodes().contains(&minor) {
             return Err(io::Error::from_raw_os_error(19));
         }
@@ -205,10 +288,10 @@ impl Gpu {
         self.keep(host::eventfd()?)
     }
 
-    /// `file`, which a guest process's request made, as an object, when it is the fence the
-    /// request makes (a sync file).
-    pub fn adopt_fence(&self, file: File) -> io::Result<u64> {
-        if !host::is_sync_file(&file) {
+    /// `file`, which a guest process's request made, as an object, when it is what such a
+    /// request makes: a fence (a sync file) or a buffer (a dmabuf).
+    pub fn adopt_made(&self, file: File) -> io::Result<u64> {
+        if !host::is_shared(&file) {
             return Err(io::Error::from_raw_os_error(9));
         }
         self.keep(file)
@@ -230,6 +313,7 @@ impl Gpu {
         let file = {
             let mut objects = self.objects.lock().unwrap_or_else(PoisonError::into_inner);
             objects.drivers.remove(&object);
+            objects.forgetful.remove(&object);
             objects.files.remove(&object)
         };
         if let (Some(file), Some(waiter)) = (
@@ -298,13 +382,37 @@ impl Gpu {
         host::seek(&file, offset, whence)
     }
 
+    /// `length` bytes of the object from `offset` on, mapped in this process to read, or with
+    /// `write` to write as well, until [`Gpu::close_window`]. A touch may fault: the device
+    /// may take its memory away.
+    pub fn window(
+        &self,
+        object: u64,
+        offset: u64,
+        length: u64,
+        write: bool,
+    ) -> io::Result<*mut u8> {
+        let file = self.file(object).ok_or(io::Error::from_raw_os_error(9))?;
+        host::window(&file, offset, length, write)
+    }
+
+    /// Takes away what [`Gpu::window`] mapped.
+    ///
+    /// # Safety
+    ///
+    /// `at` is what [`Gpu::window`] returned for `length` bytes, and nothing uses it any more.
+    pub unsafe fn close_window(&self, at: *mut u8, length: u64) {
+        // SAFETY: the caller's contract.
+        unsafe { host::close_window(at, length) };
+    }
+
     /// What of `events` the object is ready for now; with `watch`, the waiter also says once
     /// when it is ready for one of them.
     pub fn ready(&self, object: u64, events: u32, watch: bool) -> u32 {
         let Some(file) = self.file(object) else {
             return 0;
         };
-        let now = host::ready(&file, events);
+        let now = host::ready(&file, events) | self.told(object, events);
         if now != 0 || !watch {
             return now;
         }
@@ -312,7 +420,14 @@ impl Gpu {
         if waiter.is_none() {
             let news = Arc::clone(&self.news);
             let fired = Arc::clone(&self.fired);
-            *waiter = host::Waiter::new(Box::new(move |object| {
+            let objects = Arc::clone(&self.objects);
+            *waiter = host::Waiter::new(Box::new(move |object, events| {
+                // The waiter was told, so a node that forgets will not say it again.
+                let mut held = objects.lock().unwrap_or_else(PoisonError::into_inner);
+                if let Some(told) = held.forgetful.get_mut(&object) {
+                    *told |= events;
+                }
+                drop(held);
                 let mut news = news.lock().unwrap_or_else(PoisonError::into_inner);
                 let first = news.is_empty();
                 if !news.contains(&object) {
@@ -330,7 +445,18 @@ impl Gpu {
         }
         drop(waiter);
         // Ready between the look and the watch: the watch fires as well, which costs a look.
-        host::ready(&file, events)
+        host::ready(&file, events) | self.told(object, events)
+    }
+
+    /// Which of `events` the waiter was told of since they were last asked for here.
+    fn told(&self, object: u64, events: u32) -> u32 {
+        let mut objects = self.objects.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(told) = objects.forgetful.get_mut(&object) else {
+            return 0;
+        };
+        let now = *told & events;
+        *told &= !events;
+        now
     }
 
     /// Writes the objects that became ready since the last call into `into`. How many; those
@@ -579,10 +705,42 @@ mod tests {
         gpu.close(7);
     }
 
+    /// A file stands for the object, which the host's kernel maps as it maps a device's memory.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn fr49_the_kernels_process_reaches_an_objects_memory_for_one_copy() {
+        let path = std::env::temp_dir().join(format!("dsx-gpu-window-{}", std::process::id()));
+        std::fs::write(&path, vec![7u8; 8192]).unwrap();
+        let file = File::options().read(true).write(true).open(&path).unwrap();
+        let gpu = Gpu::new(|| {});
+        let object = gpu.keep(file).unwrap();
+        let at = gpu.window(object, 4096, 4096, true).unwrap();
+        // SAFETY: the page is mapped to read and write until it is closed, and only used here.
+        unsafe {
+            assert_eq!(at.read(), 7);
+            at.add(1).write(9);
+            gpu.close_window(at, 4096);
+        }
+        assert!(gpu.window(object + 1, 0, 4096, false).is_err());
+        let left = std::fs::read(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(left[4096..4099], [7, 9, 7]);
+    }
+
     #[test]
     fn fr49_a_node_the_host_does_not_have_is_not_opened() {
         let gpu = Gpu::new(|| {});
         assert!(gpu.open(u32::MAX).is_err());
+    }
+
+    #[test]
+    fn lfr8_an_event_the_waiter_was_told_of_is_there_until_it_is_asked_for() {
+        let gpu = Gpu::new(|| {});
+        gpu.objects.lock().unwrap().forgetful.insert(3, READABLE);
+        assert_eq!(gpu.told(3, URGENT), 0);
+        assert_eq!(gpu.told(3, READABLE | URGENT), READABLE);
+        assert_eq!(gpu.told(3, READABLE), 0);
+        assert_eq!(gpu.told(4, READABLE), 0, "it says it again itself");
     }
 
     #[test]

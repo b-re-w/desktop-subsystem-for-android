@@ -1,0 +1,138 @@
+Go on when the host has no memory for a piece
+What is away counts as free no more then, so the kernel frees pages of its own and who needs one
+waits. It counts again when the host says that it may have memory, or takes a piece back.
+
+diff --git a/osfmk/vm/vm_page.h b/osfmk/vm/vm_page.h
+index 67bfd3558f7c..177c418fd2e5 100644
+--- a/osfmk/vm/vm_page.h
++++ b/osfmk/vm/vm_page.h
+@@ -1716,6 +1716,7 @@ extern void             vm_pages_array_finalize(void);
+ 
+ #if CONFIG_HOSTED
+ extern bool             vm_page_give_back(void);
++extern void             vm_page_room_came(void);
+ #endif /* CONFIG_HOSTED */
+ 
+ extern void             vm_page_reactivate_all_throttled(void);
+diff --git a/osfmk/vm/vm_resident.c b/osfmk/vm/vm_resident.c
+index b07e48695d2f..d4dd91761487 100644
+--- a/osfmk/vm/vm_resident.c
++++ b/osfmk/vm/vm_resident.c
+@@ -114,6 +114,7 @@
+ #if defined (__x86_64__)
+ #include <i386/misc_protos.h>
+ #if CONFIG_HOSTED
++#include <hosted/hosted.h>
+ #include <hosted/hosted_pages.h>
+ #include <hosted/hosted_pmap.h>
+ #endif
+@@ -1402,16 +1403,31 @@ vm_page_piece_enter(ppnum_t first, bool new_records)
+ 
+ /*
+  * Brings a piece that is away. Its pages do not count as free until they are on the free queue:
+- * nobody could have them.
++ * nobody could have them. When the host has no memory for it, none that is away counts as free
++ * from then on, and the kernel does what it does when it runs out of pages. Returns whether it came.
+  */
+-static void
++static bool
+ vm_page_piece_bring(ppnum_t first)
+ {
++	uint32_t rooms = hosted_pages_rooms();
++	uint32_t lost;
++
+ 	vm_free_page_lock();
+ 	VM_COUNTER_SUB(&vm_page_free_count, HOSTED_PIECE_PAGES);
+ 	vm_free_page_unlock();
+-	hosted_piece_bring(first);
++	if (!hosted_piece_bring(first)) {
++		vm_free_page_lock();
++		VM_COUNTER_ADD(&vm_page_free_count, HOSTED_PIECE_PAGES);
++		lost = hosted_pages_refused(rooms);
++		VM_COUNTER_SUB(&vm_page_free_count, lost);
++		vm_free_page_unlock();
++		if (lost != 0) {
++			hosted_print("dsx: the host has no more memory now, and the kernel goes on with what it has\n");
++		}
++		return false;
++	}
+ 	vm_page_piece_enter(first, true);
++	return true;
+ }
+ 
+ /*
+@@ -1432,7 +1448,7 @@ vm_page_free_more(vm_grab_options_t options)
+ 	may = may && (more || vm_page_queue_free.vmpfq_count != 0);
+ 	vm_free_page_unlock();
+ 	if (more) {
+-		vm_page_piece_bring(first);
++		(void)vm_page_piece_bring(first);
+ 	}
+ 	hosted_pages_unlock();
+ 	return may;
+@@ -1457,15 +1473,50 @@ vm_page_free_more_contig(uint_t npages, ppnum_t max_pnum, ppnum_t pnum_mask, uns
+ 	if (from != 0) {
+ 		for (ppnum_t pnum = from - from % HOSTED_PIECE_PAGES; pnum < from + npages;
+ 		    pnum += HOSTED_PIECE_PAGES) {
+-			if (!hosted_page_there(pnum)) {
+-				vm_page_piece_bring(pnum);
++			if (!hosted_page_there(pnum) && !vm_page_piece_bring(pnum)) {
++				from = 0;
++				break;
+ 			}
+ 		}
++	}
++	if (from != 0) {
+ 		*begin = from - vm_pages_first;
+ 	}
+ 	hosted_pages_unlock();
+ }
+ 
++/*
++ * The host may have memory again that it had not: what is away counts as free again, and whoever
++ * waits for pages looks. If the host still has none, the first who asks for a piece finds out.
++ */
++void
++vm_page_room_came(void)
++{
++	uint32_t pages, waiting;
++
++	hosted_pages_lock();
++	vm_free_page_lock();
++	pages = hosted_pages_counted_again();
++	VM_COUNTER_ADD(&vm_page_free_count, pages);
++	waiting = vm_page_free_wanted + vm_page_free_wanted_privileged;
++	vm_free_page_unlock();
++	hosted_pages_unlock();
++
++	/* One turn wakes as many as its counter holds. */
++	for (uint32_t turn = 0; pages != 0 && turn <= waiting / UINT8_MAX; turn++) {
++		vmp_free_list_result_t result = {
++			.vmpr_regular = (uint8_t)MIN(pages, UINT8_MAX),
++		};
++
++		vm_free_page_lock();
++		if (!vm_page_free_queue_has_any_waiters()) {
++			vm_free_page_unlock();
++			break;
++		}
++		vm_page_free_queue_handle_wakeups_and_unlock(result);
++	}
++}
++
+ /*
+  * Gives the host the memory of every piece whose pages are all on the free queue. They stay free.
+  * False when the host did not take one.
+@@ -1496,6 +1547,12 @@ vm_page_give_back(void)
+ 			hosted_pages_unlock();
+ 			return false;
+ 		}
++		if (hosted_pages_are_refused()) {
++			/* The host has memory for one piece again, which is this one's. */
++			hosted_pages_unlock();
++			vm_page_room_came();
++			continue;
++		}
+ 		vm_free_page_lock();
+ 		VM_COUNTER_ADD(&vm_page_free_count, HOSTED_PIECE_PAGES);
+ 		if (vm_page_free_queue_has_any_waiters()) {

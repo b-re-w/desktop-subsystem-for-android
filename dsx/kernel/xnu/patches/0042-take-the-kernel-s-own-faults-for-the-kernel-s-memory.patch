@@ -1,0 +1,68 @@
+Take the kernel's own faults for the kernel's memory
+kernel_trap() took an address below VM_MAX_USER_PAGE_ADDRESS for one of
+the running program and looked in the thread's own map. The addresses of
+a hosted kernel are all below it, so a thread of a program could not touch
+memory that the kernel pages out: execve() stopped at the first byte of
+its arguments' buffer. A hosted kernel never touches a program's memory by
+address, so every address its own code used is the kernel's.
+
+diff --git a/osfmk/i386/trap.c b/osfmk/i386/trap.c
+index f0f332c53cf1..547c07e0f89c 100644
+--- a/osfmk/i386/trap.c
++++ b/osfmk/i386/trap.c
+@@ -654,6 +654,19 @@ find_recovery_entry(vm_offset_t kern_ip)
+ 	return NULL;
+ }
+ 
++/*
++ * Whether an address that the kernel's own code used is a program's.
++ */
++#if CONFIG_HOSTED
++/*
++ * It never is. The kernel is a host program, so its own addresses are as low as a program's, and it
++ * reaches a program's memory by the program's page tables and not by address.
++ */
++#define KERNEL_USED_USER_ADDRESS(address)       ((void)(address), FALSE)
++#else
++#define KERNEL_USED_USER_ADDRESS(address)       ((address) < VM_MAX_USER_PAGE_ADDRESS)
++#endif
++
+ /*
+  * Trap from kernel mode.  Only page-fault errors are recoverable,
+  * and then only in special circumstances.  All other errors are
+@@ -699,7 +712,7 @@ kernel_trap(
+ 	intr  = (saved_state->isf.rflags & EFL_IF) != 0;        /* state of ints at trap */
+ 	kern_ip = (vm_offset_t)saved_state->isf.rip;
+ 
+-	is_user = (vaddr < VM_MAX_USER_PAGE_ADDRESS);
++	is_user = KERNEL_USED_USER_ADDRESS(vaddr);
+ 
+ #if DEVELOPMENT || DEBUG
+ 	uint32_t traptrace_index = traptrace_start(type, kern_ip, mach_absolute_time(), saved_state->rbp);
+@@ -756,7 +769,7 @@ kernel_trap(
+ 		map = kernel_map;
+ 
+ 		if (__probable((thread != THREAD_NULL) && (thread->map != kernel_map) &&
+-		    (vaddr < VM_MAX_USER_PAGE_ADDRESS))) {
++		    is_user)) {
+ 			/* fault occurred in userspace */
+ 			map = thread->map;
+ 
+@@ -999,7 +1012,7 @@ panic_trap(
+ 	    cr0, cr2, cr3, cr4);
+ 
+ 	if ((regs->isf.trapno == T_PAGE_FAULT) && (regs->isf.err == (T_PF_PROT | T_PF_EXECUTE)) && (regs->isf.rip == regs->cr2)) {
+-		if (pmap_smep_enabled && (regs->isf.rip < VM_MAX_USER_PAGE_ADDRESS)) {
++		if (pmap_smep_enabled && KERNEL_USED_USER_ADDRESS(regs->isf.rip)) {
+ 			potential_smep_fault = TRUE;
+ 		} else if (regs->isf.rip >= VM_MIN_KERNEL_AND_KEXT_ADDRESS) {
+ 			potential_kernel_NX_fault = TRUE;
+@@ -1007,7 +1020,7 @@ panic_trap(
+ 	} else if (pmap_smap_enabled &&
+ 	    regs->isf.trapno == T_PAGE_FAULT &&
+ 	    regs->isf.err & T_PF_PROT &&
+-	    regs->cr2 < VM_MAX_USER_PAGE_ADDRESS &&
++	    KERNEL_USED_USER_ADDRESS(regs->cr2) &&
+ 	    regs->isf.rip >= VM_MIN_KERNEL_AND_KEXT_ADDRESS) {
+ 		potential_smap_fault = TRUE;
+ 	}

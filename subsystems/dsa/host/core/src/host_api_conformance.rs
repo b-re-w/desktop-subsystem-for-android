@@ -12,6 +12,7 @@
 
 use crate::queue::Sender;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -48,6 +49,7 @@ use crate::notifications::{
 use crate::print::{
     Duplex, PageRange, PrintDocument, PrintEvent, PrintLayout, PrintOutcome, PrintRequest,
 };
+use crate::screenshot::CaptureAsk;
 use crate::session::{BackgroundRequest, SessionState};
 use crate::settings::{
     GuestKey, GuestSettings, GuestValue, MemorySettings, Settings, SettingsStore,
@@ -80,8 +82,13 @@ type FakeWidgets = (
 /// guest implements for `FakeGuest<P>`. [`PlainGuest`] has none.
 pub struct FakeGuest<P> {
     state: Mutex<SessionState>,
+    /// How many times it left [`SessionState::Stopped`]: the number of the boot that runs.
+    boots: AtomicU64,
+    /// The runtime ID it has while it is active; `None` on a host whose guests have none.
+    pub runtime_id: Mutex<Option<String>>,
     /// Rung at each change of `state`.
     state_bells: crate::queue::Bells,
+    network: Mutex<Option<crate::host_api::NetworkStatus>>,
     /// Rung after it takes something a test waits for ([`FakeGuest::ring_when_told`]).
     /// Shared with the ends of its accessibility watches, which ring it from the service's
     /// thread.
@@ -100,6 +107,9 @@ pub struct FakeGuest<P> {
     pub pointers: Mutex<Vec<PointerEvent>>,
     /// How many pointer events it refused because it was not running.
     pub pointers_refused: Mutex<usize>,
+    /// Whether a start leaves it `Stalled`, as an Android whose boot outlasts the host's limit
+    /// is, until the test makes it `Active`.
+    pub starts_stalled: Mutex<bool>,
     /// The key events it was given, in order.
     pub keys: Mutex<Vec<KeyEvent>>,
     /// The text input it was given, in order.
@@ -108,19 +118,25 @@ pub struct FakeGuest<P> {
     pub captured: Mutex<Vec<CaptureInput>>,
     /// The keys `dsa key` handed to its windows, pressed or released, with when, in order.
     pub window_keys: Mutex<Vec<(WindowKeys, Instant)>>,
+    /// The tasks programs were about to use, in order.
+    pub readied: Mutex<Vec<i32>>,
     /// Each word on whether any task window is shown, in order. Taken in every state, as a
     /// session takes it.
     pub shown: Mutex<Vec<bool>>,
     /// Each word on which tasks have their window shown, in order. Taken in every state too.
     pub tasks_shown: Mutex<Vec<Vec<i32>>>,
+    /// Each word on which processes the graphics renderer waits for, in order.
+    pub graphics_waits: Mutex<Vec<Vec<u32>>>,
     /// Each word on whether it may be frozen when idle, in order.
     pub freeze_when_idle: Mutex<Vec<bool>>,
     /// Each word that a window manager began (`true`) or stopped watching the tasks, in order.
     pub window_manager_watching: Waited<Vec<bool>>,
-    /// Whether it says the host's resolver answers its DNS queries.
-    pub dns_answered_by_host: Mutex<Option<bool>>,
     /// Each word on file sharing (on, and the folders), in order.
     pub shared_folders: Mutex<Vec<(bool, Vec<String>)>>,
+    /// The folders a program of the user's holds for it, once a test says that one does, and how
+    /// many times it was told that they changed.
+    pub held_folders: Mutex<Option<Arc<crate::held_folders::HeldFolders>>>,
+    pub held_folders_changes: Waited<usize>,
     /// The drags the host ended, and whether each was dropped.
     pub ended_drags: Mutex<Vec<(u32, bool)>>,
     link_watchers: Mutex<Vec<Sender<String>>>,
@@ -144,7 +160,6 @@ pub struct FakeGuest<P> {
     pub print_layouts: Mutex<Vec<(u32, u32, PrintLayout)>>,
     /// The documents in its shared memory that a client said it reads no more: the job and the
     /// layout's number, in order.
-    pub print_releases: Mutex<Vec<(u32, u32)>>,
     /// The apps that run in the background in it, and who watches them.
     background: Mutex<BackgroundHub>,
     /// What the user did with its apps that run in the background, in order.
@@ -251,8 +266,24 @@ impl<P: Send + Sync + 'static> FakeGuest<P> {
         if *now == state {
             return;
         }
+        if *now == SessionState::Stopped {
+            self.boots.fetch_add(1, Ordering::SeqCst);
+        }
         *now = state;
         drop(now);
+        self.state_bells.ring();
+    }
+
+    /// The number of the boot that runs, if one does.
+    pub fn boot(&self) -> Option<u64> {
+        let stopped = *self.state.lock().unwrap() == SessionState::Stopped;
+        (!stopped).then(|| self.boots.load(Ordering::SeqCst))
+    }
+
+    /// Has the guest be on the host's network as `network` says, and rings the watches of the
+    /// status, as a session does when the host's network changes.
+    pub fn set_network(&self, network: crate::host_api::NetworkStatus) {
+        *self.network.lock().unwrap() = Some(network);
         self.state_bells.ring();
     }
 
@@ -463,7 +494,10 @@ impl<P: Default> FakeGuest<P> {
     pub fn new() -> Self {
         FakeGuest {
             state: Mutex::new(SessionState::Stopped),
+            boots: AtomicU64::new(0),
+            runtime_id: Mutex::new(Some("fake-vm-id-1234".into())),
             state_bells: crate::queue::Bells::default(),
+            network: Mutex::new(None),
             told_bells: Arc::default(),
             state_looks: Mutex::new(0),
             tasks: Mutex::new((TaskTable::new(), Vec::new())),
@@ -472,16 +506,20 @@ impl<P: Default> FakeGuest<P> {
             requests: Mutex::new(Vec::new()),
             pointers: Mutex::new(Vec::new()),
             pointers_refused: Mutex::new(0),
+            starts_stalled: Mutex::new(false),
             keys: Mutex::new(Vec::new()),
             text: Mutex::new(Vec::new()),
             captured: Mutex::new(Vec::new()),
             window_keys: Mutex::new(Vec::new()),
+            readied: Mutex::new(Vec::new()),
             shown: Mutex::new(Vec::new()),
             tasks_shown: Mutex::new(Vec::new()),
+            graphics_waits: Mutex::new(Vec::new()),
             freeze_when_idle: Mutex::new(Vec::new()),
             window_manager_watching: Waited::default(),
-            dns_answered_by_host: Mutex::new(None),
             shared_folders: Mutex::new(Vec::new()),
+            held_folders: Mutex::new(None),
+            held_folders_changes: Waited::default(),
             ended_drags: Mutex::new(Vec::new()),
             link_watchers: Mutex::new(Vec::new()),
             files: Mutex::new(Vec::new()),
@@ -495,7 +533,6 @@ impl<P: Default> FakeGuest<P> {
             print_results: Mutex::new(Vec::new()),
             print_watchers: Mutex::new(Vec::new()),
             print_layouts: Mutex::new(Vec::new()),
-            print_releases: Mutex::new(Vec::new()),
             background: Mutex::new(BackgroundHub::default()),
             background_requests: Mutex::new(Vec::new()),
             app_audio: Mutex::new(AppAudioHub::default()),
@@ -622,7 +659,12 @@ impl<P: Send + Sync + 'static> UserGuest for FakeGuest<P> {
     }
 
     fn start(&self) {
-        self.set_state(SessionState::Active);
+        let stalls = *self.starts_stalled.lock().unwrap();
+        self.set_state(if stalls {
+            SessionState::Stalled
+        } else {
+            SessionState::Active
+        });
     }
 
     fn stop(&self) {
@@ -630,7 +672,8 @@ impl<P: Send + Sync + 'static> UserGuest for FakeGuest<P> {
     }
 
     fn vm_id(&self) -> Option<String> {
-        (self.state() == SessionState::Active).then(|| "fake-vm-id-1234".into())
+        let id = self.runtime_id.lock().unwrap().clone();
+        id.filter(|_| self.state() == SessionState::Active)
     }
 
     fn ring_on_status_change(&self, bell: &crate::queue::Bell) {
@@ -688,8 +731,8 @@ impl<P: Send + Sync + 'static> UserGuest for FakeGuest<P> {
         self.image_auto_restart.lock().unwrap().push(on);
     }
 
-    fn dns_answered_by_host(&self) -> Option<bool> {
-        *self.dns_answered_by_host.lock().unwrap()
+    fn network(&self) -> Option<crate::host_api::NetworkStatus> {
+        self.network.lock().unwrap().clone()
     }
 
     fn watch_links(&self) -> Option<crate::queue::Receiver<String>> {
@@ -700,7 +743,19 @@ impl<P: Send + Sync + 'static> UserGuest for FakeGuest<P> {
     }
 
     fn share_folders(&self, on: bool, folders: Vec<String>) {
+        if let Some(held) = &*self.held_folders.lock().unwrap() {
+            held.want(if on { folders.clone() } else { Vec::new() });
+        }
         self.shared_folders.lock().unwrap().push((on, folders));
+    }
+
+    fn held_folders(&self) -> Option<Arc<crate::held_folders::HeldFolders>> {
+        self.held_folders.lock().unwrap().clone()
+    }
+
+    fn held_folders_changed(&self) {
+        self.held_folders_changes.change(|changes| *changes += 1);
+        self.state_bells.ring();
     }
 
     fn drag_out(
@@ -820,14 +875,6 @@ impl<P: Send + Sync + 'static> UserGuest for FakeGuest<P> {
             .push((job_id, layout_id, layout.clone()));
         self.told();
         Ok(())
-    }
-
-    fn release_print_document(&self, job_id: u32, layout_id: u32) {
-        self.print_releases
-            .lock()
-            .unwrap()
-            .push((job_id, layout_id));
-        self.told();
     }
 
     fn print_result(&self, job_id: u32, outcome: &PrintOutcome) -> Result<(), TaskRequestError> {
@@ -1036,6 +1083,14 @@ impl<P: Send + Sync + 'static> UserGuest for FakeGuest<P> {
             self.told();
             return Ok(());
         }
+        if let TaskRequest::GraphicsWaits { process_ids } = &request {
+            self.graphics_waits
+                .lock()
+                .unwrap()
+                .push(process_ids.clone());
+            self.told();
+            return Ok(());
+        }
         if self.state() != SessionState::Active {
             return Err(TaskRequestError::NotRunning(format!(
                 "Android is {}, not running",
@@ -1071,6 +1126,32 @@ impl<P: Send + Sync + 'static> UserGuest for FakeGuest<P> {
         self.keys.lock().unwrap().push(*event);
         self.told();
         Ok(())
+    }
+
+    fn ready_task(&self, task_id: i32) {
+        self.readied.lock().unwrap().push(task_id);
+    }
+
+    fn capture_frame(
+        &self,
+        task_id: i32,
+        capture_id: u64,
+        ask: CaptureAsk,
+    ) -> Result<bool, TaskRequestError> {
+        // As a session does: through the watches of the tasks.
+        let event = TaskEvent::CaptureFrame {
+            task_id,
+            capture_id,
+            ask,
+        };
+        let mut tasks = self.tasks.lock().unwrap();
+        if !tasks.0.apply(&event) {
+            return Ok(false);
+        }
+        tasks
+            .1
+            .retain(|watcher| watcher.send(event.clone()).is_ok());
+        Ok(true)
     }
 
     fn ime(&self, event: &ImeEvent) -> Result<(), TaskRequestError> {
@@ -1273,6 +1354,8 @@ pub struct FakeGuests<P> {
     /// another crate can still write `PlainGuests { refused, ..PlainGuests::default() }`,
     /// which a private field refuses.
     pub made: crate::queue::Bells,
+    /// The bells of [`UserGuests::ring_on_change`], given to each Android as it is made.
+    pub followers: Mutex<Vec<crate::queue::Bell>>,
 }
 
 /// One [`PlainGuest`] per user.
@@ -1325,6 +1408,10 @@ impl<P: Default + Send + Sync + 'static> UserGuests<dyn UserAndroid> for FakeGue
         let android: Arc<FakeGuest<P>> = Arc::clone(androids.entry(user.to_string()).or_default());
         drop(androids);
         if made {
+            for bell in self.followers.lock().unwrap().iter() {
+                android.ring_on_status_change(bell);
+                bell.ring();
+            }
             self.made.ring();
         }
         Ok(android)
@@ -1335,6 +1422,12 @@ impl<P: Default + Send + Sync + 'static> UserGuests<dyn UserAndroid> for FakeGue
     }
     fn stop_all(&self, timeout: Duration) -> Vec<(String, SessionState)> {
         stop_every(self.all(), timeout)
+    }
+    fn ring_on_change(&self, bell: &crate::queue::Bell) {
+        self.followers.lock().unwrap().push(bell.clone());
+        for (_, android) in self.all() {
+            android.ring_on_status_change(bell);
+        }
     }
 }
 
@@ -1496,6 +1589,10 @@ macro_rules! host_api_conformance {
             $crate::host_api_conformance::tasks_shown_reaches_the_caller(&mut || $make);
         }
         #[test]
+        fn nfr1_the_processes_the_renderer_waits_for_reach_the_callers_android() {
+            $crate::host_api_conformance::graphics_waits_reach_the_caller(&mut || $make);
+        }
+        #[test]
         fn fr10_freezing_reaches_the_callers_android_only_while_it_runs() {
             $crate::host_api_conformance::freeze_reaches_the_caller(&mut || $make);
         }
@@ -1554,6 +1651,16 @@ macro_rules! host_api_conformance {
         #[test]
         fn fr44_dsa_key_needs_an_open_window() {
             $crate::host_api_conformance::press_keys_needs_an_open_window(&mut || $make);
+        }
+        #[test]
+        fn fr45_a_picture_is_refused_at_once_without_a_window_manager() {
+            $crate::host_api_conformance::a_picture_needs_a_window_manager_that_stays(
+                &mut || $make,
+            );
+        }
+        #[test]
+        fn fr45_a_picture_nobody_gives_is_taken_back_from_the_window_manager() {
+            $crate::host_api_conformance::a_picture_nobody_gives_is_taken_back(&mut || $make);
         }
         #[test]
         fn fr44_dsa_key_reaches_the_window_of_the_apps_focused_task_and_releases_after_the_hold() {
@@ -1638,6 +1745,10 @@ macro_rules! host_api_conformance {
         #[test]
         fn fr29_the_file_sharing_setting_reaches_the_callers_android() {
             $crate::host_api_conformance::file_sharing_setting_reaches_the_caller(&mut || $make);
+        }
+        #[test]
+        fn fr29_what_became_of_a_shared_folder_reaches_the_settings() {
+            $crate::host_api_conformance::held_folders_reach_the_settings(&mut || $make);
         }
         #[test]
         fn fr29_a_file_dragged_out_of_a_window_reaches_the_caller() {
@@ -2231,6 +2342,28 @@ pub fn windows_shown_reaches_the_caller(make: MakeLocal<'_>) {
         .expect("the word while running");
     let android = androids.of(&user).unwrap();
     assert_eq!(*android.shown.lock().unwrap(), vec![false, true]);
+    assert!(android.requests.lock().unwrap().is_empty());
+}
+
+pub fn graphics_waits_reach_the_caller(make: MakeLocal<'_>) {
+    let (listener, mut connector, user) = make();
+    let androids = Arc::new(PlainGuests::default());
+    let _service = RunningService::start(listener, androids.clone());
+    let mut client = connect(&mut *connector);
+    client.start().unwrap();
+    client
+        .request(&TaskRequest::GraphicsWaits {
+            process_ids: vec![40, 41],
+        })
+        .expect("the processes waited for");
+    client
+        .set_graphics_waits(&[])
+        .expect("nothing is waited for");
+    let android = androids.of(&user).unwrap();
+    assert_eq!(
+        *android.graphics_waits.lock().unwrap(),
+        vec![vec![40, 41], vec![]]
+    );
     assert!(android.requests.lock().unwrap().is_empty());
 }
 
@@ -2861,6 +2994,84 @@ pub fn press_keys_refused_when_the_window_manager_goes(make: MakeLocal<'_>) {
     assert!(detail.contains("went away"), "{detail}");
 }
 
+pub fn a_picture_needs_a_window_manager_that_stays(make: MakeLocal<'_>) {
+    use dsx_window::screenshot::ScreenshotSize;
+    let (listener, mut connector, user) = make();
+    let androids = Arc::new(PlainGuests::default());
+    let _service = RunningService::start(listener, androids.clone());
+    connect(&mut *connector).start().unwrap();
+    let android = androids.of(&user).unwrap();
+    android.publish(TaskEvent::Updated(sample_task(4, "Game")));
+    let refused = |connector: &mut dyn Connector| {
+        let started = Instant::now();
+        let error = connect(connector)
+            .take_screenshot(4, ScreenshotSize::Android, false)
+            .expect_err("no window gives a picture");
+        // Said at once, not once the wait for a window manager that hangs is over.
+        assert!(started.elapsed() < dsx_api::screenshots::CAPTURE_WAIT);
+        match error {
+            ClientError::Service { code, detail } => {
+                assert_eq!(code, ErrorCode::NoWindow, "{detail}");
+                detail
+            }
+            other => panic!("expected a refusal, got {other:?}"),
+        }
+    };
+    let detail = refused(&mut *connector);
+    assert!(detail.contains("no window manager"), "{detail}");
+    // A guest that rested is woken for the task first.
+    assert_eq!(*android.readied.lock().unwrap(), [4]);
+
+    // A window manager that goes when it is asked.
+    let mut manager = connect(&mut *connector)
+        .watch_tasks_as_window_manager()
+        .expect("watching as the window manager");
+    let gone = thread::spawn(move || {
+        while !matches!(
+            manager.next(WAIT),
+            Ok(Some(TaskEvent::CaptureFrame { .. })) | Err(_)
+        ) {}
+    });
+    let detail = refused(&mut *connector);
+    assert!(detail.contains("went away"), "{detail}");
+    gone.join().unwrap();
+}
+
+pub fn a_picture_nobody_gives_is_taken_back(make: MakeLocal<'_>) {
+    use dsx_window::screenshot::ScreenshotSize;
+    let (listener, mut connector, user) = make();
+    let androids = Arc::new(PlainGuests::default());
+    let _service = RunningService::start(listener, androids.clone());
+    connect(&mut *connector).start().unwrap();
+    let android = androids.of(&user).unwrap();
+    android.publish(TaskEvent::Updated(sample_task(4, "Game")));
+    // A window manager that never answers: it would hold a minimized window's frames for the
+    // picture, so it hears when nobody waits for it any more.
+    let mut manager = silent_window_manager(&mut *connector);
+    let refused = connect(&mut *connector).take_screenshot(4, ScreenshotSize::Android, false);
+    assert!(refused.is_err());
+    let mut asked = Vec::new();
+    while asked.len() < 2 {
+        match manager.next(WAIT).expect("watching") {
+            Some(TaskEvent::CaptureFrame {
+                task_id,
+                capture_id,
+                ask,
+            }) => asked.push((task_id, capture_id, ask)),
+            Some(_) => {}
+            None => panic!("only {asked:?} came"),
+        }
+    }
+    let capture_id = asked[0].1;
+    assert_eq!(
+        asked,
+        [
+            (4, capture_id, CaptureAsk::Frame),
+            (4, capture_id, CaptureAsk::Ended)
+        ]
+    );
+}
+
 pub fn press_keys_reach_the_apps_window(make: MakeLocal<'_>) {
     let (listener, mut connector, user) = make();
     let androids = Arc::new(PlainGuests::default());
@@ -2887,6 +3098,8 @@ pub fn press_keys_reach_the_apps_window(make: MakeLocal<'_>) {
         .expect("pressed");
     // The window's answer comes back, once the keys are released after the hold.
     assert_eq!(pressed, taken);
+    // A guest that rested is woken for the task first.
+    assert_eq!(*android.readied.lock().unwrap(), [6]);
     assert!(started.elapsed() >= Duration::from_millis(300));
     let given = android.window_keys.lock().unwrap().clone();
     assert_eq!(given.len(), 2);
@@ -3953,6 +4166,85 @@ pub fn file_sharing_setting_reaches_the_caller(make: MakeLocal<'_>) {
     );
 }
 
+/// A program of the user's holds the shared folders: it hears of each save of the settings, what
+/// it says of each folder is in the settings, and whoever follows those hears of each change.
+pub fn held_folders_reach_the_settings(make: MakeLocal<'_>) {
+    use crate::held_folders::{FolderState, HeldFolders};
+    use crate::host_api::StatusNews;
+    let (listener, mut connector, user) = make();
+    let store = Arc::new(MemorySettings::default());
+    let androids = Arc::new(PlainGuests::default());
+    let service =
+        HostApiService::new(androids.clone(), "test service").with_settings(store.clone(), facts());
+    let _service = RunningService::start_service(listener, service);
+    let mut client = connect(&mut *connector);
+    let states = |client: &mut HostApiClient| {
+        let read = client.settings(&NoGuestSettings);
+        read.expect("the settings").folder_states
+    };
+    assert!(states(&mut client).is_empty());
+    assert!(!client.is_kernel_process(41).unwrap());
+    // Where the service opens the folders itself, no program is to hold them.
+    let refused = connect(&mut *connector).serve_shared_folders();
+    assert!(matches!(refused, Err(ClientError::Service { .. })));
+
+    let android = androids.of(&user).expect("the caller's Android");
+    let held = Arc::new(HeldFolders::new(|process| process == 41));
+    held.want(vec!["Documents".into(), "Music".into()]);
+    *android.held_folders.lock().unwrap() = Some(held);
+    let of = |states: &[(&str, FolderState)]| -> Vec<(String, FolderState)> {
+        let state = |(name, state): &(&str, FolderState)| (name.to_string(), *state);
+        states.iter().map(state).collect()
+    };
+    let waiting = of(&[
+        ("Documents", FolderState::Waiting),
+        ("Music", FolderState::Waiting),
+    ]);
+    assert_eq!(states(&mut client), waiting);
+    assert!(client.is_kernel_process(41).unwrap());
+    assert!(!client.is_kernel_process(42).unwrap());
+
+    let mut stream = connect(&mut *connector).serve_shared_folders().unwrap();
+    let mut sender = stream.sender().unwrap();
+    assert_eq!(
+        stream.next(WAIT).unwrap().unwrap(),
+        ["Documents", "Music"].map(String::from)
+    );
+    let mut watch = connect(&mut *connector).watch_status().unwrap();
+    assert!(matches!(
+        watch.next(WAIT).unwrap(),
+        Some(StatusNews::Status(_))
+    ));
+    let said = of(&[
+        ("Documents", FolderState::Refused),
+        ("Music", FolderState::Shared),
+    ]);
+    sender.send_folder_states(&said).unwrap();
+    assert!(matches!(
+        watch.next(WAIT).unwrap(),
+        Some(StatusNews::SettingsChanged)
+    ));
+    assert_eq!(states(&mut client), said);
+
+    // A save is told also when it changes nothing, and its answer has what is known.
+    let same = Settings {
+        shared_folders: vec!["Documents".into(), "Music".into()],
+        ..Settings::default()
+    };
+    let saved = client.set_settings(&same, &NoGuestSettings).unwrap();
+    assert_eq!(saved.folder_states, said);
+    assert_eq!(stream.next(WAIT).unwrap().unwrap(), same.shared_folders);
+
+    // They go with the program that held them.
+    let changes = &android.held_folders_changes;
+    let before = *changes.lock();
+    drop(sender);
+    drop(stream);
+    let gone = changes.wait_for(WAIT, |now| (*now > before).then_some(()));
+    assert!(gone.is_some(), "the service did not see its client go");
+    assert_eq!(states(&mut client), waiting);
+}
+
 /// The task [`PlainGuest`] has an app dragging out of.
 const DRAGGING_TASK: i32 = 7;
 /// The ID of [`PlainGuest`]'s drag.
@@ -4309,6 +4601,7 @@ pub fn sample_app_stream(stream: &str, package: &str, volume: f32) -> AppStream 
         },
         volume,
         muted: false,
+        icon: String::new(),
     }
 }
 
@@ -4655,9 +4948,8 @@ pub fn print_job_reaches_one_watcher(make: MakeLocal<'_>) {
     );
 }
 
-/// A document that lies in the memory Android shares for print documents reaches the watcher as
-/// its place there, with no piece: nothing of it crosses the local API. The client's release
-/// reaches the caller's Android, and a watch that ends releases every such document it gave.
+/// A document that lies in the memory of its own link reaches the watcher as its place there,
+/// with no piece: nothing of it crosses the local API.
 pub fn print_document_in_shared_memory_crosses_without_pieces(make: MakeLocal<'_>) {
     use crate::print::PrintPdf;
     let (listener, mut connector, user) = make();
@@ -4688,19 +4980,6 @@ pub fn print_document_in_shared_memory_crosses_without_pieces(make: MakeLocal<'_
     assert_eq!(
         watch.next(WAIT).unwrap(),
         Some(PrintEvent::Withdrawn { job_id: 5 })
-    );
-    connect(&mut *connector)
-        .release_print_job_document(5, 2)
-        .expect("released");
-    assert_eq!(*android.print_releases.lock().unwrap(), vec![(5, 2)]);
-    // The watch ends: the service releases what it gave, a second time changing nothing.
-    drop(watch);
-    android.wait_until(WAIT, |android| {
-        (android.print_releases.lock().unwrap().len() >= 2).then_some(())
-    });
-    assert_eq!(
-        *android.print_releases.lock().unwrap(),
-        vec![(5, 2), (5, 2)]
     );
 }
 

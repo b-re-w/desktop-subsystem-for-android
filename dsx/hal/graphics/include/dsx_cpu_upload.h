@@ -4,7 +4,7 @@
 // Copying what a CPU wrote into a gralloc buffer up to the buffer's host ColorBuffer, for the
 // GPU that samples it or the host that composes it.
 //
-// A Hyper-V VM has no virtio-gpu device, so a gralloc buffer has two copies: the guest memory
+// The guest has no virtio-gpu device, so a gralloc buffer has two copies: the guest memory
 // minigbm allocated, which a CPU lock maps, and the host ColorBuffer every GPU use of the
 // buffer goes to. On a virtio-gpu device the kernel moves a CPU's writes across when the lock
 // ends. Here nothing did: a video decoder's pictures, a camera's frames and a layer an app

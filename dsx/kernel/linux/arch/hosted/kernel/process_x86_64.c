@@ -66,5 +66,6 @@ void show_regs(struct pt_regs *regs)
 		regs->si, regs->di, regs->bp, regs->r8);
 	pr_info("r9 %016lx r10 %016lx r11 %016lx r12 %016lx\n",
 		regs->r9, regs->r10, regs->r11, regs->r12);
-	pr_info("r13 %016lx r14 %016lx r15 %016lx\n", regs->r13, regs->r14, regs->r15);
+	pr_info("r13 %016lx r14 %016lx r15 %016lx fs %016lx\n", regs->r13, regs->r14, regs->r15,
+		user_mode(regs) ? current->thread.fsbase : 0);
 }

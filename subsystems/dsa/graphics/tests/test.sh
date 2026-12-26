@@ -59,9 +59,21 @@ mkdir -p "$out"
     "$here/memory_types_test.cpp" -o "$out/memory_types_test"
 "$out/memory_types_test"
 
-"$cxx" -std=c++17 -O2 -Wall -Wextra -Werror -I"$include" \
+# What the guest driver does when its streams to the renderer end (guest/mesa 0001 and 0031),
+# with several threads taking sequence numbers while the process starts over.
+"$cxx" -std=c++17 -O2 -Wall -Wextra -Werror -pthread -I"$include" \
     "$here/lost_stream_test.cpp" -o "$out/lost_stream_test"
 "$out/lost_stream_test"
+
+# The connections of the streams that ended (guest/gfxstream 0006).
+"$cxx" -std=c++17 -O2 -Wall -Wextra -Werror -pthread -I"$include" \
+    "$here/open_streams_test.cpp" -o "$out/open_streams_test"
+"$out/open_streams_test"
+
+# The order the renderer runs a process's calls in, and when it stops waiting (host patch 0062).
+"$cxx" -std=c++17 -O2 -Wall -Wextra -Werror -pthread -I"$include" \
+    "$here/sequence_number_test.cpp" -o "$out/sequence_number_test"
+"$out/sequence_number_test"
 
 "$cxx" -std=c++17 -O2 -Wall -Wextra -Werror -I"$include" \
     "$here/cpu_readback_test.cpp" -o "$out/cpu_readback_test"
@@ -99,6 +111,11 @@ mkdir -p "$out"
 "$out/window_import_test"
 "$out/frame_crop_test"
 
+# The textures a task window's frames take turns between are imported once each.
+"$cxx" -std=c++17 -O2 -Wall -Wextra -Werror -I"$host" \
+    "$here/window_textures_test.cpp" -o "$out/window_textures_test"
+"$out/window_textures_test"
+
 "$cxx" -std=c++17 -O2 -Wall -Wextra -Werror -I"$host" \
     "$here/copy_wait_test.cpp" -o "$out/copy_wait_test"
 "$out/copy_wait_test"
@@ -133,6 +150,11 @@ mkdir -p "$out"
     "$here/graphics_memory_test.cpp" -o "$out/graphics_memory_test"
 "$out/graphics_memory_test"
 
+# A guest process's files of the device for it, over a kernel whose renderer comes and goes.
+"$cxx" -std=c++17 -O2 -Wall -Wextra -Werror -pthread -I"$include" \
+    "$here/graphics_memory_device_test.cpp" -o "$out/graphics_memory_device_test"
+"$out/graphics_memory_device_test"
+
 # How a guest's buffer is made where its memory may be a grant of the shared graphics memory:
 # with the host-allocation handle type only where that costs it no memory type (patch 0055).
 "$cxx" -std=c++17 -O2 -Wall -Wextra -Werror -I"$include" \
@@ -159,6 +181,12 @@ mkdir -p "$out"
 "$cxx" -std=c++17 -O2 -Wall -Wextra -Werror -pthread -I"$include" \
     "$here/trim_wake_test.cpp" -o "$out/trim_wake_test"
 "$out/trim_wake_test"
+
+# Which guest processes have something in the renderer, so an idle one does not end under them
+# (host patch 0061).
+"$cxx" -std=c++17 -O2 -Wall -Wextra -Werror -I"$include" \
+    "$here/graphics_holders_test.cpp" -o "$out/graphics_holders_test"
+"$out/graphics_holders_test"
 
 # The memory heaps and types the host renderer reports to the guest (patch 0051).
 "$cxx" -std=c++17 -O2 -Wall -Wextra -Werror -I"$include" \
@@ -198,6 +226,21 @@ upstream=(
 
 "$cxx" -std=c++17 "${upstream[@]}" -I"$root/subsystems/dsa/guest/device_ports" -I"$include" -c \
     "$scratch/gfxstream/guest/OpenglSystemCommon/HvSocketStream.cpp" -o "$out/HvSocketStream.o"
-"$cxx" -std=c++17 -Wall -Wextra -Werror "${upstream[@]}" \
+"$cxx" -std=c++17 -Wall -Wextra -Werror -pthread "${upstream[@]}" -I"$include" \
     "$here/hvsocket_stream_test.cpp" "$out/HvSocketStream.o" -o "$out/hvsocket_stream_test"
 "$out/hvsocket_stream_test"
+
+# A guest thread's connection from its first call until the thread ends (guest/mesa 0032 and 0033):
+# Mesa's connection manager, with fake_transports.h in the place of each transport it includes.
+manager="$out/connection-manager"
+mkdir -p "$manager/util"
+cp "$scratch"/mesa3d/src/gfxstream/guest/connection-manager/GfxStreamConnection{,Manager}.{cpp,h} \
+    "$here/fake_transports.h" "$manager/"
+for header in GoldfishAddressSpaceStream QemuPipeStream VirtGpu HvSocketStream \
+    VirtioGpuAddressSpaceStream VirtioGpuPipeStream util/log; do
+    echo '#include "fake_transports.h"' > "$manager/$header.h"
+done
+"$cxx" -std=c++17 -O2 -Wall -Wextra -pthread "${upstream[@]:2:2}" -I"$manager" -I"$include" \
+    "$manager/GfxStreamConnection.cpp" "$manager/GfxStreamConnectionManager.cpp" \
+    "$here/connection_manager_test.cpp" -o "$out/connection_manager_test"
+"$out/connection_manager_test"

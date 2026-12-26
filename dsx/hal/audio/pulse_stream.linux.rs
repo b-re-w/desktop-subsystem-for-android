@@ -1054,6 +1054,7 @@ mod tests {
             app_label: "Music".into(),
             volume: 1.0,
             muted: false,
+            icon: String::new(),
         };
         let properties = properties(&music, None, &NAMES);
         assert!(properties.contains(&("application.name", "Music".to_string())));

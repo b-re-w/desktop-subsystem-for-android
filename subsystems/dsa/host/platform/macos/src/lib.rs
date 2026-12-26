@@ -1,16 +1,13 @@
-//! The macOS host: the Android VM on Apple's Virtualization framework.
+//! The macOS host: Android with its kernel as a program of the Mac.
 //!
-//! On macOS no privilege is needed to run a VM: a process signed with the
-//! `com.apple.security.virtualization` entitlement may create one. So the host is a per-user
-//! launchd agent, `dsa-hostd`, which runs as the user, owns that user's VM, and serves the
-//! local API on a Unix socket in the user's own folder (`dsa-host-unix`). There is no system
-//! service between the user and their Android.
+//! The host is a per-user launchd agent, `dsa-hostd`, which runs as the user, starts that user's
+//! Android (`dsa_host_unix::kernel_process`), and serves the local API on a Unix socket in the user's own
+//! folder (`dsa-host-unix`). There is no system service between the user and their Android, and no
+//! VM: the kernel is a process in the Mac's sandbox, and so is each of Android's processes.
 //!
-//! The VM boots the same image as the Windows host: the kernel (`Image` on Apple silicon,
-//! `bzImage` on Intel Macs) with the image's initrd and a bootconfig carrying each boot's
-//! secret, the image's system disk read only and the user's disk writable. The image ships
-//! its disks as VHDX; the framework reads raw images, so the host converts them once
-//! ([`vhdx`]) and keeps the result.
+//! It boots the same image as the Windows host, with the kernel this package carries: the image's
+//! initrd with a bootconfig carrying each boot's secret, the image's system disk read only and the
+//! user's disk writable. The image ships its system disk as VHDX, which the host unpacks once.
 //!
 //! The desktop side:
 //!
@@ -37,14 +34,13 @@
 //! - `host_certificates`: the root certificates the administrator's and the user's trust
 //!   settings added, which the user's Android trusts beside its own.
 //!
-//! What can be checked anywhere (the kernel command line, the disk formats, the
+//! What can be checked anywhere (the
 //! configuration, the launchd agent, key tables, sizes, bundle layouts, value conversions) is
 //! platform neutral and tested on every build host. The parts that call the frameworks are
 //! compiled on macOS only.
 
 pub mod app_layout;
 pub mod app_service;
-pub use dsa_host_vm_macos::cmdline;
 pub mod compositor;
 pub mod computer_identity;
 pub mod devices;
@@ -57,24 +53,16 @@ pub mod menu_bar;
 pub mod org_policy;
 #[cfg(target_os = "macos")]
 pub mod power;
-pub use dsa_host_vm_macos::print_region;
 pub mod program_names;
 pub mod root_approval;
 pub mod secure_enclave;
 pub mod shell;
 pub mod ui_language;
-/// The image's VHDX disks read into raw images, shared with the Linux host.
-pub use dsa_host_unix::vhdx;
-pub use dsa_host_vm_macos::user_disk;
-pub use dsa_host_vm_macos::vm_config;
 pub mod wm;
 
 #[cfg(target_os = "macos")]
 pub mod adb_discovery;
 #[cfg(target_os = "macos")]
-pub use dsa_host_vm_macos::android_vm;
-#[cfg(target_os = "macos")]
-pub mod fetch;
 #[cfg(target_os = "macos")]
 pub mod gfx;
 #[cfg(target_os = "macos")]
@@ -86,15 +74,11 @@ pub mod host_memory;
 #[cfg(target_os = "macos")]
 pub mod host_services;
 #[cfg(target_os = "macos")]
-pub mod kernel_process;
-#[cfg(target_os = "macos")]
 pub mod objc;
 #[cfg(target_os = "macos")]
 pub use dsx_base::security;
 #[cfg(target_os = "macos")]
 pub mod service;
-#[cfg(target_os = "macos")]
-pub use dsa_host_vm_macos::{vm_working_set, vsock, vz};
 
 /// This program's version.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

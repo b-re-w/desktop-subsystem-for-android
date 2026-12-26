@@ -51,107 +51,8 @@ msgstr "Đang dừng"
 msgid "Not ready"
 msgstr "Chưa sẵn sàng"
 
-msgid "Virtual machine (crosvm)"
-msgstr "Máy ảo (crosvm)"
-
-msgid "Window manager"
-msgstr "Trình quản lý cửa sổ"
-
-msgid "Graphics renderer"
-msgstr "Trình kết xuất đồ họa"
-
-msgid "App window"
-msgstr "Cửa sổ ứng dụng"
-
-msgid "Service"
-msgstr "Dịch vụ"
-
-msgid "Other process"
-msgstr "Tiến trình khác"
-
-msgid "Process {0}, {1} private"
-msgstr "Tiến trình {0}, {1} riêng"
-
-msgid "Process {0}, {1} private. Shared by every user of this computer."
-msgstr "Tiến trình {0}, {1} riêng. Dùng chung cho mọi người dùng của máy tính này."
-
-msgid "Apps and system"
-msgstr "Ứng dụng và hệ thống"
-
-msgid "{0} in memory, {1} compressed"
-msgstr "{0} trong bộ nhớ, {1} nén"
-
-msgid "Google Play services"
-msgstr "Google Play services"
-
-msgid "The Google apps you installed, {0} processes: {1}"
-msgstr "Các ứng dụng Google bạn đã cài, {0} tiến trình: {1}"
-
 msgid "unknown"
 msgstr "không rõ"
-
-msgid "Cache"
-msgstr "Bộ nhớ đệm"
-
-msgid "File contents kept in memory. Android drops them when it needs the memory."
-msgstr "Nội dung tệp được giữ trong bộ nhớ. Android giải phóng chúng khi cần bộ nhớ."
-
-msgid "Kernel caches"
-msgstr "Bộ nhớ đệm của kernel"
-
-msgid "Kernel caches the kernel can free on demand."
-msgstr "Bộ nhớ đệm mà kernel có thể giải phóng khi cần."
-
-msgid "Shared memory"
-msgstr "Bộ nhớ dùng chung"
-
-msgid "Compressed memory"
-msgstr "Bộ nhớ nén"
-
-msgid "Holds {0} of pages, compressed"
-msgstr "Giữ {0} trang ở dạng nén"
-
-msgid "Free"
-msgstr "Trống"
-
-msgid "Kernel objects"
-msgstr "Đối tượng kernel"
-
-msgid "Memory the kernel keeps for its own data and cannot reclaim"
-msgstr "Bộ nhớ kernel giữ cho dữ liệu riêng và không thể thu hồi"
-
-msgid "Thread stacks"
-msgstr "Ngăn xếp luồng"
-
-msgid "Page tables"
-msgstr "Bảng trang"
-
-msgid "Kernel mappings (vmalloc)"
-msgstr "Ánh xạ kernel (vmalloc)"
-
-msgid "Per-CPU data"
-msgstr "Dữ liệu theo từng CPU"
-
-msgid "Drivers"
-msgstr "Trình điều khiển"
-
-msgid "What no counter names, such as GPU and DMA buffers"
-msgstr "Những gì không bộ đếm nào ghi nhận, chẳng hạn bộ đệm GPU và DMA"
-
-msgid "Reserved at boot"
-msgstr "Dành riêng khi khởi động"
-
-msgid "Kernel code, page structures and buffers, of {0} given; contiguous area {1}"
-msgstr "Mã kernel, cấu trúc trang và bộ đệm, trong {0} được cấp; vùng liên tục {1}"
-
-msgid "Process {0}"
-msgstr "Tiến trình {0}"
-
-msgid "Process {0}, Google Play services"
-msgstr "Tiến trình {0}, Google Play services"
-
-msgid "Automatic"
-msgstr "Tự động"
 
 msgid "The GPU of the primary monitor (recommended)"
 msgstr "GPU của màn hình chính (khuyên dùng)"
@@ -279,14 +180,20 @@ msgstr "Android cài ứng dụng cho: {0}"
 msgid "Android is not running, so what it supports now is not known."
 msgstr "Android không chạy nên chưa biết hiện nó hỗ trợ những gì."
 
-msgid "Connected through this computer (NAT). Android apps see it as Wi-Fi, with no data charges."
-msgstr "Kết nối qua máy tính này (NAT). Ứng dụng Android thấy đây là Wi-Fi, không tính phí dữ liệu."
-
-msgid "Connected to this computer's network as a device of its own (advanced networking)."
-msgstr "Kết nối với mạng của máy tính này như một thiết bị riêng (mạng nâng cao)."
-
 msgid "Android is not running, so it has no network yet."
 msgstr "Android không chạy nên chưa có mạng."
+
+msgid "Ethernet"
+msgstr "Ethernet"
+
+msgid "Wi-Fi"
+msgstr "Wi-Fi"
+
+msgid "Mobile data"
+msgstr "Dữ liệu di động"
+
+msgid "Not connected"
+msgstr "Chưa kết nối"
 
 msgid "The DSA service does not report the network. Update DSA to see it."
 msgstr "Dịch vụ DSA không báo cáo mạng. Hãy cập nhật DSA để xem."
@@ -627,8 +534,8 @@ msgstr "{0} không đến được Android. {1}"
 msgid "State"
 msgstr "Trạng thái"
 
-msgid "Desktop Subsystem for Android™ runs Android in its own lightweight virtual machine and shows each app in its own window."
-msgstr "Desktop Subsystem for Android™ chạy Android trong máy ảo nhẹ riêng và hiển thị mỗi ứng dụng trong cửa sổ riêng."
+msgid "Desktop Subsystem for Android™ runs Android's kernel as a program of this computer and shows each app in its own window."
+msgstr "Desktop Subsystem for Android™ chạy nhân Android như một chương trình của máy tính này và hiển thị mỗi ứng dụng trong cửa sổ riêng."
 
 msgid "Android"
 msgstr "Android"
@@ -675,56 +582,230 @@ msgstr "Hỏi lại dịch vụ DSA về trạng thái."
 msgid "Something went wrong"
 msgstr "Đã xảy ra lỗi"
 
-msgid "On this computer"
-msgstr "Trên máy tính này"
-
-msgid "In use on this computer"
-msgstr "Đang dùng trên máy tính này"
-
-msgid "The RAM the virtual machine, the window manager, the graphics renderer, the app windows and the service hold now."
-msgstr "RAM mà máy ảo, trình quản lý cửa sổ, trình kết xuất đồ họa, các cửa sổ ứng dụng và dịch vụ đang giữ."
-
-msgid "Android's VM now"
-msgstr "VM của Android hiện tại"
-
-msgid "The memory the VM holds on this computer, and how much of it Android uses"
-msgstr "Bộ nhớ VM giữ trên máy tính này, và bao nhiêu trong đó Android dùng"
-
-msgid "Inside Android"
-msgstr "Bên trong Android"
-
-msgid "Available to Android"
-msgstr "Dành cho Android"
-
 msgid "Android's kernel"
 msgstr "Kernel của Android"
-
-msgid "Largest processes"
-msgstr "Tiến trình lớn nhất"
 
 msgid "Memory limit"
 msgstr "Giới hạn bộ nhớ"
 
-msgid "The most memory Android may grow to. Android takes only what it needs and returns the rest at once. Automatic sets no fixed limit: up to this computer's memory less what Linux keeps. Takes effect the next time Android starts."
-msgstr "Mức bộ nhớ tối đa Android có thể dùng. Android chỉ lấy những gì cần và trả lại phần còn lại ngay. Tự động không đặt giới hạn cố định: tối đa bằng bộ nhớ của máy tính này trừ phần Linux giữ lại. Có hiệu lực ở lần khởi động Android tiếp theo."
+msgid "In use by Android and DSA"
+msgstr "Android và DSA đang dùng"
+
+msgid "{0} private + {1} shared"
+msgstr "{0} riêng + {1} dùng chung"
+
+msgid "{0} private. What processes share could not be counted."
+msgstr "{0} riêng. Không đếm được phần các tiến trình dùng chung."
+
+msgid "Private is what each process has alone. Shared is what several processes use together; a list of processes leaves it out or counts it for each."
+msgstr "Riêng là phần chỉ một tiến trình có. Dùng chung là phần nhiều tiến trình cùng dùng; danh sách tiến trình bỏ qua phần này hoặc tính ở từng tiến trình."
+
+msgid "Android's system"
+msgstr "Hệ thống của Android"
+
+msgid "DSA's programs on this computer"
+msgstr "Chương trình của DSA trên máy tính này"
+
+msgid "In front"
+msgstr "Đang ở phía trước"
+
+msgid "In the background"
+msgstr "Trong nền"
+
+msgid "Cached"
+msgstr "Đã lưu đệm"
+
+msgid "{0} processes"
+msgstr "{0} tiến trình"
+
+msgid "Show {0} more"
+msgstr "Hiện thêm {0}"
+
+msgid "Show fewer"
+msgstr "Thu gọn"
+
+msgid "The most memory Android may use, if you want to set one. Nothing is reserved: Android takes only what it needs and gives the rest back. Applies from the next start of Android."
+msgstr "Bộ nhớ tối đa Android được dùng, nếu bạn muốn đặt giới hạn. Không có gì được giữ trước: Android chỉ lấy phần cần dùng và trả lại phần còn lại. Áp dụng từ lần khởi động Android tiếp theo."
+
+msgid "No limit"
+msgstr "Không giới hạn"
+
+msgid "Runs Android's programs and decides what each may reach"
+msgstr "Chạy các chương trình của Android và quyết định mỗi chương trình được truy cập gì"
+
+msgid "Memory programs share"
+msgstr "Bộ nhớ các chương trình dùng chung"
+
+msgid "Pictures and data that Android's programs hand to each other without copying"
+msgstr "Hình ảnh và dữ liệu mà các chương trình của Android đưa cho nhau không cần sao chép"
+
+msgid "Contents of files"
+msgstr "Nội dung tệp"
+
+msgid "Parts of Android's files kept so they open at once"
+msgstr "Các phần tệp của Android được giữ lại để mở ngay"
+
+msgid "File names"
+msgstr "Tên tệp"
+
+msgid "Names of files and folders the kernel remembers, given back when room is needed"
+msgstr "Tên tệp và thư mục mà nhân ghi nhớ, được trả lại khi cần chỗ"
+
+msgid "The kernel's records"
+msgstr "Ghi chép của nhân"
+
+msgid "What it notes about programs, connections and open files"
+msgstr "Những gì nhân ghi về chương trình, kết nối và tệp đang mở"
+
+msgid "Memory maps"
+msgstr "Bản đồ bộ nhớ"
+
+msgid "Where the memory of each program is"
+msgstr "Bộ nhớ của từng chương trình nằm ở đâu"
+
+msgid "Kernel stacks"
+msgstr "Ngăn xếp của nhân"
+
+msgid "What the kernel needs for each thread while it works for it"
+msgstr "Phần nhân cần cho mỗi luồng khi làm việc cho luồng đó"
+
+msgid "Lent to the graphics renderer"
+msgstr "Cho trình kết xuất đồ họa mượn"
+
+msgid "Pictures and commands that Android and DSA's own programs both use"
+msgstr "Hình ảnh và lệnh mà cả Android và các chương trình của DSA cùng dùng"
+
+msgid "Held, not in use"
+msgstr "Đang giữ, không dùng"
+
+msgid "Free pieces that are too small to give back to this computer"
+msgstr "Các mảnh trống quá nhỏ để trả lại cho máy tính này"
+
+msgid "Everything else in the kernel"
+msgstr "Mọi thứ khác trong nhân"
+
+msgid "Its code and what no counter names"
+msgstr "Mã của nhân và phần không bộ đếm nào nêu tên"
+
+msgid "Memory Android's programs and its kernel share"
+msgstr "Bộ nhớ chương trình và nhân dùng chung"
+
+msgid "The kernel has not said yet what it is used for"
+msgstr "Nhân chưa cho biết dùng vào việc gì"
+
+msgid "Android system"
+msgstr "Hệ thống Android"
+
+msgid "Keeps apps, windows, notifications and permissions working"
+msgstr "Giữ cho ứng dụng, cửa sổ, thông báo và quyền hoạt động"
+
+msgid "Screen composer"
+msgstr "Bộ ghép màn hình"
+
+msgid "Puts together what each window shows"
+msgstr "Ghép lại những gì mỗi cửa sổ hiển thị"
+
+msgid "App starter"
+msgstr "Trình khởi động ứng dụng"
+
+msgid "Starts every app from a prepared copy, so it opens fast"
+msgstr "Khởi động mỗi ứng dụng từ một bản chuẩn bị sẵn để mở nhanh"
+
+msgid "Sound, video and camera"
+msgstr "Âm thanh, video và máy ảnh"
+
+msgid "Plays and records for the apps"
+msgstr "Phát và ghi cho các ứng dụng"
+
+msgid "Connects the apps to the network, Wi-Fi and Bluetooth"
+msgstr "Kết nối ứng dụng với mạng, Wi-Fi và Bluetooth"
+
+msgid "Hardware services"
+msgstr "Dịch vụ phần cứng"
+
+msgid "Lets Android use this computer's screen, sensors, sound and other devices"
+msgstr "Cho Android dùng màn hình, cảm biến, âm thanh và các thiết bị khác của máy tính này"
+
+msgid "Storage"
+msgstr "Lưu trữ"
+
+msgid "Looks after files, app installs and shared folders"
+msgstr "Lo việc tệp, cài ứng dụng và thư mục dùng chung"
+
+msgid "Keys and locks"
+msgstr "Khóa và bảo vệ"
+
+msgid "Keeps the apps' keys and checks the screen lock"
+msgstr "Giữ khóa của các ứng dụng và kiểm tra khóa màn hình"
+
+msgid "Notes what happens, to find faults"
+msgstr "Ghi lại những gì xảy ra để tìm lỗi"
+
+msgid "Basic services"
+msgstr "Dịch vụ cơ bản"
+
+msgid "Starts Android's services and lets them find each other"
+msgstr "Khởi động các dịch vụ của Android và giúp chúng tìm thấy nhau"
+
+msgid "Contacts, calendar and downloads"
+msgstr "Danh bạ, lịch và tải xuống"
+
+msgid "Data that several apps use"
+msgstr "Dữ liệu mà nhiều ứng dụng dùng"
+
+msgid "Web content"
+msgstr "Nội dung web"
+
+msgid "Shows web pages inside apps"
+msgstr "Hiển thị trang web bên trong ứng dụng"
+
+msgid "DSA in Android"
+msgstr "DSA trong Android"
+
+msgid "Connects Android with this computer: windows, clipboard and files"
+msgstr "Nối Android với máy tính này: cửa sổ, bảng nhớ tạm và tệp"
+
+msgid "Google Play services"
+msgstr "Dịch vụ Google Play"
+
+msgid "What Google apps need: accounts, messages and updates"
+msgstr "Những gì ứng dụng Google cần: tài khoản, tin nhắn và bản cập nhật"
+
+msgid "Processes without a name yet"
+msgstr "Tiến trình chưa có tên"
+
+msgid "They have just started, or Android's kernel has not said what they are"
+msgstr "Chúng vừa khởi động, hoặc nhân của Android chưa cho biết chúng là gì"
+
+msgid "Window manager"
+msgstr "Trình quản lý cửa sổ"
+
+msgid "Shows each Android app as a window of this computer"
+msgstr "Hiển thị mỗi ứng dụng Android thành một cửa sổ của máy tính này"
+
+msgid "Graphics renderer"
+msgstr "Trình kết xuất đồ họa"
+
+msgid "Draws the apps' pictures on the graphics card"
+msgstr "Vẽ hình ảnh của ứng dụng trên card đồ họa"
+
+msgid "App windows"
+msgstr "Cửa sổ ứng dụng"
+
+msgid "A program for each open app window"
+msgstr "Một chương trình cho mỗi cửa sổ ứng dụng đang mở"
+
+msgid "DSA service"
+msgstr "Dịch vụ DSA"
+
+msgid "Starts and stops Android for every user of this computer and answers the settings app"
+msgstr "Khởi động và dừng Android cho mọi người dùng của máy tính này và trả lời ứng dụng cài đặt"
 
 msgid "The memory could not be measured"
 msgstr "Không thể đo bộ nhớ"
 
-msgid "{0}: used by Android {1}, free, not yet returned {2}"
-msgstr "{0}: Android dùng {1}, trống nhưng chưa trả lại {2}"
-
 msgid "Android is not running, so it takes no memory on this computer."
 msgstr "Android không chạy nên không chiếm bộ nhớ trên máy tính này."
-
-msgid "No report yet. Android reports how it uses its memory a few minutes after it starts."
-msgstr "Chưa có báo cáo. Android báo cáo cách dùng bộ nhớ vài phút sau khi khởi động."
-
-msgid "Reported {0} seconds ago"
-msgstr "Đã báo cáo {0} giây trước"
-
-msgid "{0} available of {1}"
-msgstr "{0} khả dụng trong {1}"
 
 msgid "Render GPU"
 msgstr "GPU kết xuất"
@@ -975,41 +1056,53 @@ msgstr "Đã trở về mặc định. Hãy khởi động lại Android để d
 msgid "Android started again with this identity."
 msgstr "Android đã khởi động lại với danh tính này."
 
-msgid "Android's network"
-msgstr "Mạng của Android"
-
 msgid "Connection"
 msgstr "Kết nối"
-
-msgid "Address"
-msgstr "Địa chỉ"
 
 msgid "DNS"
 msgstr "DNS"
 
-msgid "Answered by this computer's resolver, so its hosts file, VPN and DNS filters apply to Android apps."
-msgstr "Được trình phân giải của máy tính này trả lời, nên tệp hosts, VPN và bộ lọc DNS của nó áp dụng cho ứng dụng Android."
+msgid "Ports apps are listening on"
+msgstr "Các cổng mà ứng dụng đang lắng nghe"
 
-msgid "This computer's resolver does not answer, so Android asks the network's DNS servers: {0}"
-msgstr "Trình phân giải của máy tính này không trả lời, nên Android hỏi các máy chủ DNS của mạng: {0}"
+msgid "Programs outside Android reach an open port at localhost. Each port is closed until you open it, and your choice is kept until the app is uninstalled. Closing a port refuses new connections; connections that are already open go on."
+msgstr "Các chương trình bên ngoài Android truy cập cổng đang mở tại localhost. Mỗi cổng đều đóng cho đến khi bạn mở, và lựa chọn của bạn được giữ cho đến khi gỡ cài đặt ứng dụng. Khi đóng cổng, các kết nối mới bị từ chối; những kết nối đang mở vẫn tiếp tục."
 
-msgid "Gateway"
-msgstr "Cổng mạng"
+msgid "No app listens on a port now."
+msgstr "Hiện không có ứng dụng nào lắng nghe trên cổng."
 
-msgid "Advanced networking is not in use"
-msgstr "Mạng nâng cao không được sử dụng"
+msgid "{0}, port {1}"
+msgstr "{0}, cổng {1}"
+
+msgid "Unknown Android program"
+msgstr "Chương trình Android không xác định"
+
+msgid "Open at {0}"
+msgstr "Đang mở tại {0}"
+
+msgid "Closed"
+msgstr "Đã đóng"
+
+msgid "Not open: something else uses {0}. Choose another port."
+msgstr "Chưa mở: {0} đang được sử dụng. Hãy chọn cổng khác."
+
+msgid "Opens at {0} when the app listens again"
+msgstr "Sẽ mở tại {0} khi ứng dụng lắng nghe trở lại"
+
+msgid "The app does not listen at localhost, so this port cannot be opened."
+msgstr "Ứng dụng không lắng nghe tại localhost nên không thể mở cổng này."
+
+msgid "It is not known which app this is, so its port cannot be opened."
+msgstr "Không xác định được đây là ứng dụng nào nên không thể mở cổng của nó."
+
+msgid "The switch is for all of these apps, as they share one Android user."
+msgstr "Công tắc áp dụng cho tất cả các ứng dụng này vì chúng dùng chung một người dùng Android."
+
+msgid "Port at localhost"
+msgstr "Cổng tại localhost"
 
 msgid "Restart Android to apply"
 msgstr "Khởi động lại Android để áp dụng"
-
-msgid "The change applies the next time Android starts. Stop Android on the General page, then open an app."
-msgstr "Thay đổi có hiệu lực ở lần khởi động Android tiếp theo. Hãy dừng Android ở trang Chung, rồi mở một ứng dụng."
-
-msgid "Advanced networking"
-msgstr "Mạng nâng cao"
-
-msgid "Off by default. When on, Android joins this computer's network as a device of its own. Other devices on the network and Android apps can then reach each other directly. Programs on this computer can always reach a server in Android at the address above."
-msgstr "Tắt theo mặc định. Khi bật, Android tham gia mạng của máy tính này như một thiết bị riêng. Khi đó các thiết bị khác trong mạng và ứng dụng Android có thể kết nối trực tiếp với nhau. Các chương trình trên máy tính này luôn kết nối được tới máy chủ trong Android qua địa chỉ ở trên."
 
 msgid "Trusted certificates"
 msgstr "Chứng chỉ tin cậy"
@@ -1901,24 +1994,6 @@ msgstr "Đang tải và cài đặt…"
 
 msgid "Not installed: {0}"
 msgstr "Chưa cài đặt: {0}"
-
-msgid "Memory that several processes use together, such as window images and graphics buffers. It is freed when the apps using it close."
-msgstr "Bộ nhớ nhiều tiến trình dùng chung, như hình ảnh cửa sổ và bộ đệm đồ họa. Được giải phóng khi các ứng dụng dùng nó đóng lại."
-
-msgid "Memory nothing uses right now. Android hands it back to the PC, so it does not take up the PC's RAM."
-msgstr "Bộ nhớ hiện không có gì dùng. Android trả lại cho PC, nên nó không chiếm RAM của PC."
-
-msgid "Working space the kernel keeps for every running thread. It shrinks as apps close."
-msgstr "Vùng làm việc kernel giữ cho mỗi luồng đang chạy. Giảm khi đóng ứng dụng."
-
-msgid "The maps that tell the processor where each app's memory is in RAM. They shrink as apps close."
-msgstr "Các bảng cho bộ xử lý biết bộ nhớ của mỗi ứng dụng nằm ở đâu trong RAM. Giảm khi đóng ứng dụng."
-
-msgid "Large buffers the kernel and its drivers set aside, for graphics among others. They are freed when no longer needed."
-msgstr "Các bộ đệm lớn kernel và trình điều khiển dành riêng, trong đó có cho đồ họa. Được giải phóng khi không còn cần."
-
-msgid "Data the kernel keeps once for each processor core. Its size is fixed when Android starts."
-msgstr "Dữ liệu kernel giữ một bản cho mỗi lõi bộ xử lý. Kích thước được cố định khi Android khởi động."
 
 msgid "Games"
 msgstr "Trò chơi"

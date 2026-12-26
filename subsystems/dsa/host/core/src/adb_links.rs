@@ -20,10 +20,6 @@ use crate::adb_bridge::BridgeStream;
 /// What the host sends when a client of adb takes the connection.
 pub const TAKEN: u8 = 1;
 
-/// The bootconfig line for a guest that opens the connections: its adbd listens inside the guest
-/// only.
-pub const BOOTCONFIG: &str = "androidboot.dsa.adb = \"device\"\n";
-
 /// The connections the guest opened for adb and no client took yet.
 pub struct AdbLinks {
     waiting: Arc<Waiting>,

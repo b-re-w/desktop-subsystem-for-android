@@ -18,9 +18,10 @@ void dsx_gfx_memory_uninstall(void);
 /* A guest process connected its process pipe, or it closed. */
 void dsx_gfx_memory_process_started(void);
 void dsx_gfx_memory_process_ended(void);
-/* A guest process said who it is on its process pipe: its pid and name, which the memory
- * report shows for its device and its ColorBuffers. Forgotten when its pipe closes. */
-void dsx_gfx_memory_process_identified(uint64_t puid, uint32_t pid, const char* name);
+/* A guest process said who it is on its process pipe: its pid, the user it runs as and its name,
+ * which the memory report shows for its device and its ColorBuffers, and the list of the
+ * processes that have something in the renderer. Forgotten when its pipe closes. */
+void dsx_gfx_memory_process_identified(uint64_t puid, uint32_t pid, uint32_t uid, const char* name);
 void dsx_gfx_memory_process_forget(uint64_t puid);
 
 /* Something happened that may leave the trim work: a guest's graphics stream carried commands,
@@ -36,8 +37,9 @@ void dsx_gfx_name_thread(const char* name);
 /* The program's name dsx_gfx_set_program_name gave, or "dsx-gfx" (dsx_gfx_backend.cpp). */
 const char* dsx_gfx_program_name(void);
 
-/* The process's heaps (dsx_gfx_heap_trim.<host>.cpp): gives the free memory they keep committed back
- * to the system, as far as each allocator can without moving anything. */
+/* The process's heap (dsx_gfx_heap_trim.<host>.cpp): gives the free memory it keeps committed back
+ * to the system, as far as each allocator can without moving anything. A heap that a library or
+ * the GPU driver made for itself on Windows is left alone. */
 void dsx_gfx_compact_heaps(void);
 /* The process's private committed bytes, or 0 where the system does not say. */
 uint64_t dsx_gfx_private_bytes(void);

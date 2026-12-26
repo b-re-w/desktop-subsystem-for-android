@@ -40,8 +40,11 @@
 
 #include "dsx_allocation_note.h"
 #include "dsx_device_gone_trim.h"
+#include "dsx_device_remake.h"
+#include "dsx_display_id.h"
 #include "dsx_gfx_backend.h"
 #include "dsx_gfx_memory.h"
+#include "dsx_graphics_holders.h"
 #include "dsx_graphics_memory.h"
 #include "dsx_pipeline_failure.h"
 #include "dsx_stencil_format.h"
@@ -161,6 +164,16 @@ bool s_counting = false;
  * a guest's device is made. */
 bool s_fetch_without_samplers = false;
 std::atomic<int32_t> s_processes{0};
+/* Which guest processes have a device or a ColorBuffer here. It has a lock of its own, as the
+ * ColorBuffers' word comes under FrameBuffer's. */
+dsx::GraphicsHolders s_holders;
+
+/* What s_holders lists changed: the embedder's thread that follows the device's state reads it. */
+void holders_changed(bool changed) {
+    if (changed) {
+        dsx::DeviceStateListener::changed();
+    }
+}
 /* The guest process each guest device serves: the process of the render thread that made its
  * first allocation. Under s_mutex. */
 std::map<VkDevice, uint64_t> s_device_process;
@@ -689,6 +702,7 @@ VKAPI_ATTR VkResult VKAPI_CALL fetching_create_shader(VkDevice device,
 }
 
 void forget_device(VkDevice device) {
+    holders_changed(s_holders.deviceGone(device));
     std::lock_guard<std::mutex> lock(s_mutex);
     for (auto it = s_live.lower_bound({device, VkDeviceMemory{}});
          it != s_live.end() && it->first.first == device;) {
@@ -767,6 +781,7 @@ void wrap_device_table(VkDevice device, VulkanDispatch* dispatch) {
             }
         }
     }
+    holders_changed(s_holders.deviceMade(process, device));
     dispatch->vkAllocateMemory = counted_allocate;
     dispatch->vkFreeMemory = counted_free;
     if (dispatch->vkCreateGraphicsPipelines) {
@@ -1019,6 +1034,11 @@ void dsx_gfx_memory_install(void) {
     /* The renderer's own device was made before the hook was set. */
     wrap_device_table(emu->getDevice(), emu->getDeviceDispatch());
     gfxstream::vk::setDeviceDispatchHook(wrap_device_table);
+    if (FrameBuffer* fb = FrameBuffer::getFB()) {
+        fb->dsaSetColorBuffersHeldHook([](uint64_t puid, bool holds) {
+            holders_changed(s_holders.colorBuffers(puid, holds));
+        });
+    }
     start_trim();
     /* A revoke of shared graphics memory wakes the trim after it: the guest's stream woke it
      * before the command that freed the memory was decoded. */
@@ -1029,6 +1049,9 @@ void dsx_gfx_memory_uninstall(void) {
     dsx::graphicsMemory().setRevokeWake(nullptr);
     /* Before the renderer is torn down, which the trim must not reach into. */
     stop_trim();
+    if (FrameBuffer* fb = FrameBuffer::getFB()) {
+        fb->dsaSetColorBuffersHeldHook(nullptr);
+    }
     /* The wrapped entries stay: they forward to the driver, and the teardown still calls
      * them. Only the count stops. */
     std::lock_guard<std::mutex> lock(s_mutex);
@@ -1117,7 +1140,9 @@ extern "C" DSX_GFX_EXPORT int dsx_gfx_get_memory_owners(dsx_gfx_memory_owners* o
     return 0;
 }
 
-void dsx_gfx_memory_process_identified(uint64_t puid, uint32_t pid, const char* name) {
+void dsx_gfx_memory_process_identified(uint64_t puid, uint32_t pid, uint32_t uid,
+                                       const char* name) {
+    holders_changed(s_holders.identified(puid, pid, uid, name ? name : ""));
     Identity identity;
     identity.pid = pid;
     identity.name = name ? name : "";
@@ -1131,6 +1156,7 @@ void dsx_gfx_memory_process_identified(uint64_t puid, uint32_t pid, const char* 
 }
 
 void dsx_gfx_memory_process_forget(uint64_t puid) {
+    holders_changed(s_holders.ended(puid));
     std::lock_guard<std::mutex> lock(s_mutex);
     s_identities.erase(puid);
     s_costs.erase(puid);
@@ -1160,6 +1186,25 @@ std::string process_label_locked(uint64_t puid) {
 }
 
 }  // namespace
+
+extern "C" DSX_GFX_EXPORT int dsx_gfx_get_guest_holders(dsx_gfx_guest_holder* out,
+                                                        uint32_t capacity,
+                                                        uint32_t* total) {
+    const std::vector<dsx::GraphicsHolders::Holder> list = s_holders.list();
+    if (total) {
+        *total = static_cast<uint32_t>(list.size());
+    }
+    for (size_t i = 0; out && i < list.size() && i < capacity; i++) {
+        dsx_gfx_guest_holder& holder = out[i];
+        holder = {};
+        holder.pid = list[i].pid;
+        holder.uid = list[i].uid;
+        holder.device = list[i].device ? 1 : 0;
+        holder.color_buffers = list[i].colorBuffers ? 1 : 0;
+        copy_name(holder.name, sizeof(holder.name), list[i].name);
+    }
+    return 0;
+}
 
 extern "C" DSX_GFX_EXPORT int dsx_gfx_get_guest_devices(dsx_gfx_guest_device* out,
                                                         uint32_t capacity,
@@ -1258,7 +1303,7 @@ extern "C" DSX_GFX_EXPORT size_t dsx_gfx_describe_color_buffers(char* out, size_
             const std::string creator = b.createdUs ? process_label_locked(b.creatorPuid) : "?";
             std::string role;
             if (b.displayId >= 0) {
-                role = "task frame (display " + std::to_string(b.displayId) + ")";
+                role = "task frame (display " + std::to_string(DSX_TASK_DISPLAY(b.displayId)) + ")";
             } else if (creator.find("surfaceflinger") != std::string::npos) {
                 role = "client target";
             } else if (creator.find("composer") != std::string::npos) {

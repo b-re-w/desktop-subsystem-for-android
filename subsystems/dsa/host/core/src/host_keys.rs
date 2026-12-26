@@ -173,18 +173,10 @@ pub trait HostKeyStore: Send + Sync {
     fn store(&self, purpose: KeyPurpose, secret: &Secret) -> Result<(), KeyError>;
     /// Removes the secret kept for `purpose`, if any: the backup key when the user deletes
     /// their backups, the KeyMint root key when their Android's data is reset.
-    fn remove(&self, purpose: KeyPurpose) -> Result<(), KeyError> {
-        Err(KeyError::Failed(format!(
-            "this computer's credential store cannot remove the {}",
-            purpose.description()
-        )))
-    }
+    fn remove(&self, purpose: KeyPurpose) -> Result<(), KeyError>;
     /// How the secret kept for `purpose` is protected; `Ok(None)` when none is kept, or the
     /// store cannot tell without opening it. It never opens the secret, so it never prompts.
-    fn protection(&self, purpose: KeyPurpose) -> Result<Option<KeyProtection>, KeyError> {
-        let _ = purpose;
-        Ok(None)
-    }
+    fn protection(&self, purpose: KeyPurpose) -> Result<Option<KeyProtection>, KeyError>;
 }
 
 /// The secret kept for `purpose`, made and kept first when there is none yet. A secret that is
@@ -404,7 +396,8 @@ fn remove_sealed(
 }
 
 /// Writes `data` to `path` through a file beside it, so a crash leaves the old file or the new
-/// one, never half of either.
+/// one, never half of either, and the new one is on the disk under its name when this returns. The
+/// file beside it is always a new one: whatever is there under that name goes first.
 pub fn write_replacing(path: &Path, data: &[u8]) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
@@ -414,11 +407,16 @@ pub fn write_replacing(path: &Path, data: &[u8]) -> std::io::Result<()> {
     let temporary = path.with_file_name(name);
     {
         use std::io::Write;
-        let mut file = std::fs::File::create(&temporary)?;
+        match std::fs::remove_file(&temporary) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+            _ => {}
+        }
+        let mut file = std::fs::File::create_new(&temporary)?;
         file.write_all(data)?;
         file.sync_all()?;
     }
-    std::fs::rename(&temporary, path)
+    std::fs::rename(&temporary, path)?;
+    crate::file_write::sync_folder(path.parent().unwrap_or(Path::new("")))
 }
 
 /// A [`HostKeyStore`] for a host that has no credential store: every secret is unavailable,
@@ -434,6 +432,10 @@ impl HostKeyStore for NoKeyStore {
     }
     fn remove(&self, _: KeyPurpose) -> Result<(), KeyError> {
         Ok(())
+    }
+    /// Nothing is kept, so nothing protects it.
+    fn protection(&self, _: KeyPurpose) -> Result<Option<KeyProtection>, KeyError> {
+        Ok(None)
     }
 }
 
@@ -865,6 +867,21 @@ mod tests {
         dir
     }
 
+    #[test]
+    fn nfr5_a_replacement_is_made_in_a_new_file() {
+        let dir = scratch("replacement");
+        std::fs::create_dir_all(&dir).unwrap();
+        let other = dir.join("other");
+        std::fs::write(&other, b"kept").unwrap();
+        // Another name of that file, where the replacement is made.
+        std::fs::hard_link(&other, dir.join("key.new")).unwrap();
+        write_replacing(&dir.join("key"), b"first").unwrap();
+        write_replacing(&dir.join("key"), b"second").unwrap();
+        assert_eq!(std::fs::read(dir.join("key")).unwrap(), b"second");
+        assert_eq!(std::fs::read(&other).unwrap(), b"kept");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     fn keys(dir: &Path, hardware: bool) -> (SealedKeys, Arc<FakeComputer>) {
         let computer = Arc::new(FakeComputer::default());
         computer.hardware.store(hardware, Ordering::SeqCst);
@@ -1003,6 +1020,13 @@ mod tests {
         fn remove(&self, purpose: KeyPurpose) -> Result<(), KeyError> {
             self.0.lock().unwrap().remove(purpose.name());
             Ok(())
+        }
+
+        fn protection(
+            &self,
+            _: crate::host_keys::KeyPurpose,
+        ) -> Result<Option<crate::host_keys::KeyProtection>, crate::host_keys::KeyError> {
+            Ok(None)
         }
     }
 

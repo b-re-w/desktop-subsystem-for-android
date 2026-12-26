@@ -5,7 +5,7 @@
 //! through [`ManagerSide`]. [`run_loop`] runs the manager until the window manager stops.
 
 use std::collections::{BTreeSet, HashMap};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::Arc;
 use std::thread;
 use std::time::Instant;
@@ -60,7 +60,7 @@ pub struct MacPlatform<A, P> {
     /// The window hosts' connections, by host.
     links: HashMap<HostId, Arc<HostLink>>,
     presenter: Arc<Presenter>,
-    requests: Sender<TaskRequest>,
+    requests: dsx_protocol::queue::Sender<TaskRequest>,
     side: Box<dyn ManagerSide<A, P>>,
     /// Wakes the manager to look, when a watched window's frames turn one colour.
     look: Wakes<A, P>,
@@ -79,7 +79,7 @@ impl<A, P> MacPlatform<A, P> {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         presenter: Arc<Presenter>,
-        requests: Sender<TaskRequest>,
+        requests: dsx_protocol::queue::Sender<TaskRequest>,
         side: Box<dyn ManagerSide<A, P>>,
         look: Wakes<A, P>,
         covers_wake: Wakes<A, P>,
@@ -361,6 +361,29 @@ impl<A: HostedApp + Send + 'static, P: Send + 'static> Platform for MacPlatform<
 
     /// Nothing waits for it on a Mac: on Windows it is for that host's tests.
     fn sized(&mut self, _task_id: i32, _size: (u32, u32), _requests: &[TaskRequest]) {}
+
+    /// Every app has a window program of its own, which connects by itself.
+    fn own_host(&mut self, _package: &str) -> Option<(HostId, Self::Link)> {
+        None
+    }
+
+    /// A window program is a bundle with the app's name and icon.
+    fn programs_take_app_names(&self) -> bool {
+        true
+    }
+
+    /// The window program reports its display.
+    fn opened_dpi(&mut self, _window: i32) -> Option<u32> {
+        None
+    }
+
+    /// AppKit windows are placed before they are shown.
+    fn knows_opening_monitor(&self) -> bool {
+        true
+    }
+
+    /// The bundle takes the app's name and icon when its program starts.
+    fn app_changed(&mut self, _app: &Self::App) {}
 }
 
 /// Makes the app of process `process_id` the active app

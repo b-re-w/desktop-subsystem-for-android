@@ -98,11 +98,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { version: "2022", arch: x64, kernel: bzImage, target: x86_64-pc-windows-msvc }
-          - { version: "2025", arch: x64, kernel: bzImage, target: x86_64-pc-windows-msvc }
-          - { version: 11-arm, arch: arm64, kernel: Image, target: aarch64-pc-windows-msvc }
+          - { version: "2022", arch: x64, target: x86_64-pc-windows-msvc }
+          - { version: "2025", arch: x64, target: x86_64-pc-windows-msvc }
+          - { version: 11-arm, arch: arm64, target: aarch64-pc-windows-msvc }
     runs-on: windows-${{ matrix.version }}
-    timeout-minutes: 60
+    timeout-minutes: 75
     defaults:
       run:
         shell: pwsh
@@ -112,7 +112,6 @@ jobs:
       PROGRAM_DIR: 'C:\DSA Test\Program'
       DATA_DIR: 'C:\DSA Test\Data'
       DSA_ARCH: ${{ matrix.arch }}
-      KERNEL_NAME: ${{ matrix.kernel }}
       RUST_TARGET: ${{ matrix.target }}
     steps:
       - uses: actions/checkout@v4
@@ -141,7 +140,9 @@ jobs:
       - name: Keep the Rust build between runs
         uses: Swatinem/rust-cache@v2.9.3
         with:
-          workspaces: subsystems/dsa -> target
+          workspaces: |
+            subsystems/dsa -> target
+            dsx -> target
           key: installer-${{ matrix.version }}-${{ matrix.arch }}
           save-if: ${{ github.ref == 'refs/heads/develop' }}
 
@@ -160,12 +161,12 @@ jobs:
       - name: Make a stand-in image
         run: |
           $dir = New-Item -ItemType Directory -Force .scratch\stand-in-image
-          Set-Content -Path "$dir\disk.vhdx" -Value "a disk" -NoNewline
+          Set-Content -Path "$dir\system.vhdx" -Value "a disk" -NoNewline
           Set-Content -Path "$dir\initrd.img" -Value "a ramdisk" -NoNewline
-          Set-Content -Path "$dir\$env:KERNEL_NAME" -Value "a kernel" -NoNewline
+          Set-Content -Path "$dir\apps.zip" -Value "a list of apps" -NoNewline
           Set-Content -Path "$dir\NOTICE.txt" -Value "AOSP stand-in notice" -NoNewline
-          @{ version = "17.0.0-1"; android_major = 17; build = 1; kernel_cmdline = "console=ttyS0";
-             files = @{ "disk.vhdx" = @{}; "initrd.img" = @{}; "$env:KERNEL_NAME" = @{}; "NOTICE.txt" = @{} } } |
+          @{ version = "17.0.0-1"; android_major = 17; build = 1; kernel_cmdline = "init=/init";
+             files = @{ "system.vhdx" = @{}; "initrd.img" = @{}; "apps.zip" = @{}; "NOTICE.txt" = @{} } } |
             ConvertTo-Json -Depth 4 | Set-Content -Path "$dir\image.json"
 
       # The lists the installed service reads are files in this folder, signed with a key
@@ -173,7 +174,7 @@ jobs:
       - name: Make a signing key and a folder for the lists
         run: |
           Push-Location subsystems\dsa
-          cargo build -q --release -p dsa-host-vm --bin dsa-release
+          cargo build -q --release -p dsa-host-core --bin dsa-release
           if ($LASTEXITCODE -ne 0) { throw "building dsa-release failed" }
           Pop-Location
           $mirror = (New-Item -ItemType Directory -Force .scratch\update-mirror).FullName
@@ -189,7 +190,7 @@ jobs:
           subsystems/dsa/host/platform/windows/installer/build.ps1 -Version 0.0.9 -PlaceholderKernel -Arch $env:DSA_ARCH
           -ImageDir .scratch\stand-in-image -AndroidMajor 17
           -PipeSddl "D:P(A;;GA;;;SY)(A;;GRGW;;;IU)(A;;GRGW;;;AU)"
-          -ListUrl "$env:MIRROR\images.json" -TrustedKey $env:TEST_PUBLIC_KEY
+          -ListUrl "$env:MIRROR\hosted-images.json" -TrustedKey $env:TEST_PUBLIC_KEY
           -ProgramListUrl "$env:MIRROR\program.json"
 
       # The arm64 package's settings app and APK Installer are ARM64 .NET Framework programs,
@@ -279,37 +280,6 @@ jobs:
           cargo test --release --target $env:RUST_TARGET -p dsa-host-windows --test task_windows -- --ignored --test-threads 1 --nocapture real_input --skip fr5_real_touch_gestures
           if ($LASTEXITCODE -ne 0) { throw "touch or pen input on a task window did not reach its task" }
 
-      # The Android VM's network made through this machine's Host Compute Network, as the
-      # service makes it: the NAT network and its endpoint are removed when the VM stops,
-      # when its start fails and when the service lets go of it; a network left by a service
-      # that ended uncleanly is used again, and one left from moving the VM is removed. No
-      # guest boots here, so the routes are checked from the host's side: the guest's default
-      # route is an address of this computer on its adapter for the network (so the guest's
-      # traffic follows this computer's routes, a VPN's included), and this computer sends to
-      # the guest's address through that adapter. HCN needs the Host Network Service; a runner
-      # image without it says so in a warning.
-      - name: fr28_the_vms_network_is_removed_when_it_stops_and_the_host_reaches_the_guest
-        working-directory: subsystems/dsa
-        run: |
-          $hns = Get-Service hns -ErrorAction SilentlyContinue
-          if (-not $hns) {
-            Write-Host "::warning::this runner has no Host Network Service, so the VM's network is not checked here"
-            exit 0
-          }
-          Write-Host "Host Network Service: $($hns.Status)"
-          cargo test --release --target $env:RUST_TARGET -p dsa-host-vm-windows --test hcn_network -- --ignored --test-threads 1 --nocapture
-          if ($LASTEXITCODE -ne 0) { throw "the VM's network was not made, removed or routed as it must be" }
-          # Windows takes the host's adapter of a removed network away shortly after. It names
-          # the adapter after the network cut short ("vEthernet (DSA dsa-test-fr)" for
-          # "DSA dsa-test-fr28-routes"), so the pattern matches that shortened start.
-          $deadline = (Get-Date).AddSeconds(20)
-          do {
-            $left = Get-NetAdapter -IncludeHidden -ErrorAction SilentlyContinue | Where-Object Name -like 'vEthernet (DSA dsa-test-fr*'
-            if (-not $left) { break }
-            Start-Sleep -Seconds 2
-          } while ((Get-Date) -lt $deadline)
-          if ($left) { throw "host adapters of the test networks are left: $($left.Name -join ', ')" }
-
       # Nothing is installed yet, so setup.exe opens on its first screen. Pictures of it in
       # the light and the dark theme, of Change, and of the command line help.
       - name: Take pictures of setup.exe's first screens
@@ -384,7 +354,7 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or -not ($out -match '^Android: (Stopped|Starting|Active|Dozing)')) { throw "dsa status: $out" }
           $acl = (Get-Acl $env:DATA_DIR).Sddl
           Write-Host $acl
-          if ($acl -notmatch 'S-1-5-83-0') { throw "the VMs cannot read the data folder" }
+          if ($acl -match 'S-1-5-83-0') { throw "Hyper-V's virtual machines can still open the data folder" }
           if ($acl -match ';;;BU\)') { throw "users can open the service's data folder" }
           $log = Get-Content "$env:DATA_DIR\logs\dsa-hostd.log"
           $log
@@ -407,7 +377,7 @@ jobs:
           $info = (Get-Item $exe).VersionInfo
           Write-Host "DsaSettings.exe: $($info.FileDescription) | $($info.ProductName) | $($info.CompanyName) | $($info.ProductVersion)"
           if ($info.FileDescription -cne 'DSA Settings') { throw "DsaSettings.exe calls itself '$($info.FileDescription)'" }
-          if ($info.ProductName -cne 'Desktop Subsystem for Android') { throw "DsaSettings.exe names its product '$($info.ProductName)'" }
+          if ($info.ProductName -cne 'Desktop Subsystem for Android™') { throw "DsaSettings.exe names its product '$($info.ProductName)'" }
           if ($info.ProductVersion -notlike '0.0.9*') { throw "DsaSettings.exe says it is version '$($info.ProductVersion)', not 0.0.9" }
           $shortcut = "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\DSA Settings.lnk"
           if (-not (Test-Path $shortcut)) { throw "there is no Start menu shortcut $shortcut" }
@@ -583,9 +553,9 @@ jobs:
             }
           }
 
-      # The memory limit, the VM's size and the kernel's breakdown (Memory), freezing now
+      # The memory limit and what holds memory, part by part (Memory), freezing now
       # (General) and the trace switches (Advanced), in both themes and both languages. A
-      # stand-in dsa answers `dsa memory`, since no guest here reports its memory
+      # stand-in dsa answers `dsa memory`, since no Android runs here
       # (memory-fixture.ps1); the settings come from the real service.
       - name: Take pictures of the settings app's memory limit, freeze and trace controls
         run: |
@@ -673,7 +643,7 @@ jobs:
               Open-SettingsPage $window 'network' 'en-US'
               Start-Sleep -Seconds 5
               # An unknown page name opens General, so this card's title proves the page opened.
-              Assert-RowsShown $window "Android's network"
+              Assert-RowsShown $window "Trusted certificates"
               Save-WindowScreen $window "$PWD\screens\settings-$theme-network.png"
               Stop-Process -Id $app.Id -Force
               $app.WaitForExit(10000) | Out-Null
@@ -1329,14 +1299,19 @@ jobs:
             Open-AppEntry $window 'Notes' 'Apps'
             $box = Find-RowControl $window 'Notes' 'Window size when it opens'
             $box.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
-            Start-Sleep -Seconds 1
-            $items = $box.FindAll($Scope::Descendants, (New-Object System.Windows.Automation.PropertyCondition($Auto::ControlTypeProperty, $types::ListItem)))
+            # The list opens when the page has time for it, which on a slow computer takes a while.
+            $listed = New-Object System.Windows.Automation.PropertyCondition($Auto::ControlTypeProperty, $types::ListItem)
+            $until = (Get-Date).AddSeconds(20)
+            do {
+              Start-Sleep -Milliseconds 200
+              $items = $box.FindAll($Scope::Descendants, $listed)
+            } while ($items.Count -lt 2 -and (Get-Date) -lt $until)
             if ($items.Count -lt 2) { throw "the start size list offers $($items.Count) sizes" }
             $items[1].GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
             Wait-Call 'app-window com.example.notes*--start-size 412x915*'
             Wait-AppsIdle $window
             # Turning Resizable off keeps the app's windows at one size.
-            # Automation's toggle raises no Click, which is what the row listens to: the mouse.
+            # The mouse turns this one, and UI Automation the next.
             $switch = Find-RowControl $window 'Notes' 'Resizable'
             $on = $switch.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Current.ToggleState
             if ($on -ne [System.Windows.Automation.ToggleState]::On) { throw "the Notes row says its windows cannot be resized before anybody said so ($on)" }
@@ -1348,6 +1323,13 @@ jobs:
             [Dsa.RowInput]::mouse_event(4, 0, 0, 0, [System.UIntPtr]::Zero)
             Wait-Call 'app-window com.example.notes*--fixed-size on*'
             Wait-AppsIdle $window
+            # A screen reader turns a switch through UI Automation: that saves it too, and once.
+            $below = Find-RowControl $window 'Notes' 'Start below the title bar'
+            $below.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
+            Wait-Call 'app-window com.example.notes*--below-title-bar on*'
+            Wait-AppsIdle $window
+            $saved = @(Get-Content $calls | Where-Object { $_ -like 'app-window com.example.notes*--below-title-bar*' })
+            if ($saved.Count -ne 1) { throw "turning a switch through UI Automation saved $($saved.Count) times: $($saved -join '; ')" }
 
             # Uninstall asks first, then runs; an app that is part of Android cannot be removed.
             Set-Search $window ''
@@ -1398,22 +1380,41 @@ jobs:
       - name: fr3_every_program_carries_its_name_and_version
         run: |
           $expected = [ordered]@{
-            'dsa-hostd.exe' = 'Desktop Subsystem for Android Service'
+            'dsa-hostd.exe' = 'Desktop Subsystem for Android™ Service'
             'dsa-wm.exe' = 'DSA Window Manager'
-            'dsa-gfx.exe' = 'Graphics renderer for Android'
-            'dsa.exe' = 'Desktop Subsystem for Android command line'
+            'dsa-gfx.exe' = 'Graphics renderer for Android™'
+            'dsa.exe' = 'Desktop Subsystem for Android™ command line'
             'dsa-app-window.exe' = 'DSA app window'
+            'dsa-kernel.exe' = 'Kernel for Android™'
+            'dsa-process.exe' = 'Process host for Android™'
+            'dsa-app.exe' = 'DSA app group'
           }
           foreach ($name in $expected.Keys) {
             $info = (Get-Item "$env:PROGRAM_DIR\$name").VersionInfo
             Write-Host "$name : $($info.FileDescription) | $($info.ProductName) | $($info.CompanyName) | $($info.ProductVersion)"
             if ($info.FileDescription -cne $expected[$name]) { throw "$name calls itself '$($info.FileDescription)', not '$($expected[$name])'" }
-            if ($info.ProductName -cne 'Desktop Subsystem for Android') { throw "$name names its product '$($info.ProductName)'" }
+            if ($info.ProductName -cne 'Desktop Subsystem for Android™') { throw "$name names its product '$($info.ProductName)'" }
             if ($info.CompanyName -cne 'ThisIsThePy') { throw "$name names its company '$($info.CompanyName)'" }
             if ($info.ProductVersion -cne '0.0.9') { throw "$name says it is version '$($info.ProductVersion)', not 0.0.9" }
           }
           $display = (Get-Service DsaHost).DisplayName
-          if ($display -cne 'Desktop Subsystem for Android Service') { throw "the service is called '$display'" }
+          if ($display -cne 'Desktop Subsystem for Android™ Service') { throw "the service is called '$display'" }
+
+      # The program each running app has one of, as it ships: it waits for the end of its input.
+      - name: fr37_the_parent_of_an_apps_processes_is_small_and_ends_with_its_input
+        run: |
+          $start = [System.Diagnostics.ProcessStartInfo]::new("$env:PROGRAM_DIR\dsa-app.exe")
+          $start.RedirectStandardInput = $true
+          $start.UseShellExecute = $false
+          $parent = [System.Diagnostics.Process]::Start($start)
+          if ($parent.WaitForExit(2000)) { throw "it ended with $($parent.ExitCode) while its input was open" }
+          $parent.Refresh()
+          $kib = [math]::Round($parent.PrivateMemorySize64 / 1KB)
+          Write-Host "it commits $kib KiB, and has $($parent.Threads.Count) threads"
+          if ($kib -gt 1024) { throw "it commits $kib KiB, more than the 1024 an app's may" }
+          $parent.StandardInput.Close()
+          if (-not $parent.WaitForExit(10000)) { $parent.Kill(); throw 'it did not end with its input' }
+          if ($parent.ExitCode -ne 0) { throw "it ended with $($parent.ExitCode)" }
 
       - name: fr3_window_manager_installed_and_registered
         run: |
@@ -1616,7 +1617,7 @@ jobs:
       - name: Check the first image and the configuration that names it
         run: |
           $image = "$env:DATA_DIR\images\images\17.0.0-1"
-          foreach ($name in 'image.json', 'disk.vhdx', 'initrd.img', $env:KERNEL_NAME, 'NOTICE.txt') {
+          foreach ($name in 'image.json', 'system.vhdx', 'initrd.img', 'apps.zip', 'NOTICE.txt') {
             if (-not (Test-Path "$image\$name")) { throw "the first image has no $name" }
           }
           $config = Get-Content -Raw "$env:DATA_DIR\dsa-hostd.json" | ConvertFrom-Json
@@ -1630,6 +1631,22 @@ jobs:
           if ($config.update.program_dir -ne '{data}\updates') {
             throw "the configuration does not name the folder for setup files"
           }
+
+      # The firewall's rules for the program of Android's processes, from a first installation
+      # through repairs and upgrades to uninstalling. The package here has no Android, so
+      # another program listens in dsa-process.exe's place: the core's own test of a program
+      # that listens in the app container Android's processes are in.
+      - name: Build a program that listens
+        working-directory: dsx
+        run: |
+          $built = cargo test -p dsx-process --test reach --no-run --target $env:RUST_TARGET --message-format json
+          if ($LASTEXITCODE -ne 0) { throw "building the program that listens failed" }
+          $listener = $built | ConvertFrom-Json | Where-Object { $_.executable -and $_.target.name -eq 'reach' } | Select-Object -First 1
+          if (-not $listener) { throw "cargo named no program" }
+          "LISTENER=$($listener.executable)" >> $env:GITHUB_ENV
+
+      - name: fr28_the_installer_sets_the_firewall_for_android_apps (installed)
+        run: .github/scripts/installer/firewall-rules.ps1 made $env:PROGRAM_DIR $env:LISTENER
 
       # The same package as a newer version, offered by a signed program list. dsa update
       # makes the installed service download it, run its setup.exe and restart as it. The
@@ -1696,7 +1713,7 @@ jobs:
             subsystems/dsa/host/platform/windows/installer/build.ps1 -Version 0.0.9 -PlaceholderKernel -Arch $env:DSA_ARCH `
               -ImageDir .scratch\stand-in-image -AndroidMajor 17 `
               -PipeSddl "D:P(A;;GA;;;SY)(A;;GRGW;;;IU)(A;;GRGW;;;AU)" `
-              -ListUrl "$env:MIRROR\images.json" -TrustedKey $env:TEST_PUBLIC_KEY `
+              -ListUrl "$env:MIRROR\hosted-images.json" -TrustedKey $env:TEST_PUBLIC_KEY `
               -ProgramListUrl "$env:MIRROR\program.json"
             if (-not $?) { throw "building 0.0.9 again failed" }
           }
@@ -1715,11 +1732,14 @@ jobs:
           if ((Get-Entries)[0].PSChildName -eq $after) { throw "the second rebuild did not replace the first" }
           Remove-Item -Force $userMark, $machineMark
 
+      - name: fr28_the_installer_sets_the_firewall_for_android_apps (repaired and reinstalled)
+        run: .github/scripts/installer/firewall-rules.ps1 kept $env:PROGRAM_DIR
+
       - name: Build version 0.0.10 and offer it in the program list
         run: |
           $newer = (New-Item -ItemType Directory -Force .scratch\stand-in-image-2).FullName
           Copy-Item .scratch\stand-in-image\* $newer
-          Set-Content -Path "$newer\disk.vhdx" -Value "vhdxfile, a newer stand-in disk" -NoNewline
+          Set-Content -Path "$newer\system.vhdx" -Value "vhdxfile, a newer stand-in disk" -NoNewline
           $manifest = Get-Content -Raw "$newer\image.json" | ConvertFrom-Json
           $manifest.version = "17.0.0-2"
           $manifest.build = 2
@@ -1727,7 +1747,7 @@ jobs:
           subsystems/dsa/host/platform/windows/installer/build.ps1 -Version 0.0.10 -PlaceholderKernel -Arch $env:DSA_ARCH `
             -ImageDir .scratch\stand-in-image-2 -AndroidMajor 17 `
             -PipeSddl "D:P(A;;GA;;;SY)(A;;GRGW;;;IU)(A;;GRGW;;;AU)" `
-            -ListUrl "$env:MIRROR\images.json" -TrustedKey $env:TEST_PUBLIC_KEY `
+            -ListUrl "$env:MIRROR\hosted-images.json" -TrustedKey $env:TEST_PUBLIC_KEY `
             -ProgramListUrl "$env:MIRROR\program.json"
           $setup = "$env:MIRROR\setup-0.0.10.exe"
           Copy-Item subsystems\dsa\target\installer\setup-test-0.0.10.exe $setup
@@ -1786,6 +1806,9 @@ jobs:
           # error exit. The upgrade must add it.
           sc.exe failureflag DsaHost 0 | Out-Host
           if ($LASTEXITCODE -ne 0) { throw "clearing the service's failure flag failed" }
+          # The service under the name an earlier package gave it. The upgrade must rename it.
+          sc.exe config DsaHost displayname= "Desktop Subsystem for Android Service" | Out-Host
+          if ($LASTEXITCODE -ne 0) { throw "giving the service its earlier name failed" }
           Copy-Item .scratch\update-staged\program.json, .scratch\update-staged\program.json.sig $env:MIRROR
           $out = & "$env:PROGRAM_DIR\dsa.exe" update --wait --timeout 600 2>&1
           $code = $LASTEXITCODE
@@ -1812,6 +1835,9 @@ jobs:
           if (-not ($out -match 'Update: DSA was updated to 0\.0\.10')) { throw "the user was not told about the update" }
           $service = Get-Service DsaHost
           if ($service.Status -ne 'Running') { throw "DsaHost is $($service.Status) after the update" }
+          if ($service.DisplayName -cne 'Desktop Subsystem for Android™ Service') {
+            throw "after the upgrade the service is called '$($service.DisplayName)'"
+          }
           $log = Get-Content "$env:DATA_DIR\logs\dsa-hostd.log"
           if (-not ($log -match '^dsa-hostd 0\.0\.10:')) { throw "the service did not restart as 0.0.10" }
           $flag = sc.exe qfailureflag DsaHost | Out-String
@@ -1864,6 +1890,9 @@ jobs:
           & "$env:PROGRAM_DIR\dsa.exe" settings set input-trace off | Out-Null
           & "$env:PROGRAM_DIR\dsa.exe" settings set resize-trace off | Out-Null
 
+      - name: fr28_the_installer_sets_the_firewall_for_android_apps (updated)
+        run: .github/scripts/installer/firewall-rules.ps1 kept $env:PROGRAM_DIR
+
       # The update put new executables in place, and the installer made their native images
       # again: NGen knows each at the version installed now.
       - name: fr17_native_images_are_made_again_for_the_updated_apps
@@ -1872,6 +1901,9 @@ jobs:
           foreach ($app in 'DsaSettings', 'DsaApkInstaller') {
             Assert-NativeImage "$env:PROGRAM_DIR\settings\$app.exe"
           }
+
+      - name: fr28_the_installer_sets_the_firewall_for_android_apps (uninstall that fails)
+        run: .github/scripts/installer/firewall-rules.ps1 cancelled $env:PROGRAM_DIR
 
       - name: Uninstall
         run: |
@@ -1916,7 +1948,7 @@ jobs:
           # fr19: everything DSA made in the user's folder goes but the Android disk.
           if ($hadDisk -and -not (Test-Path "$userRoot\android.vhdx")) { throw "the user's Android disk was removed" }
           $left = Get-ChildItem $userRoot -Force -ErrorAction SilentlyContinue |
-            Where-Object { $_.Name -notin 'android.vhdx', 'android.image-version' }
+            Where-Object { $_.Name -notin 'android.vhdx', 'android.image-version', 'kernel-disk' }
           if ($left) { throw "uninstalling left in the user's folder: $($left.Name -join ', ')" }
           if (Test-Path $ours) { throw "uninstalling left an Android app in Windows' list of installed apps" }
           if (-not (Test-Path $theirs)) { throw "uninstalling removed another program's entry in the list of installed apps" }
@@ -1941,6 +1973,9 @@ jobs:
           $ours = 5566, 5567, 5568, 5569, 5572, 5580, 5604, 5605 | ForEach-Object { '{0:x8}-facb-11e6-bd58-64006a7986d3' -f $_ }
           $left = $ours | Where-Object { Test-Path "$base\$_" }
           if ($left) { throw "DSA's service IDs are still registered after uninstall: $($left -join ', ')" }
+
+      - name: fr28_the_installer_sets_the_firewall_for_android_apps (uninstalled)
+        run: .github/scripts/installer/firewall-rules.ps1 removed $env:PROGRAM_DIR
 
       # Removing DSA removed the apps' native images with their files.
       - name: fr17_native_images_are_removed_on_uninstall
@@ -1969,13 +2004,13 @@ jobs:
           # Stale copies: the newer 0.0.10 programs built since, and other files changed by
           # hand, all dated after they were made.
           $program = $env:REPLACE_PROGRAM_DIR
-          New-Item -ItemType Directory -Force "$program\settings", "$program\licenses", "$program\vm" | Out-Null
-          foreach ($name in 'dsa-hostd.exe', 'dsa-wm.exe', 'dsa-gfx.exe', 'dsa-app-window.exe', 'dsa.exe') {
+          New-Item -ItemType Directory -Force "$program\settings", "$program\licenses", "$program\kernel" | Out-Null
+          foreach ($name in 'dsa-hostd.exe', 'dsa-wm.exe', 'dsa-gfx.exe', 'dsa-app-window.exe', 'dsa.exe', 'dsa-kernel.exe', 'dsa-process.exe', 'dsa-app.exe') {
             Copy-Item "subsystems\dsa\target\$env:RUST_TARGET\release\$name" "$program\$name"
           }
           Copy-Item subsystems\dsa\target\installer\settings-app\DsaSettings.exe "$program\settings\DsaSettings.exe"
           Copy-Item subsystems\dsa\target\installer\settings-app\DsaApkInstaller.exe "$program\settings\DsaApkInstaller.exe"
-          foreach ($name in 'NOTICE.txt', 'licenses\NOTICE.txt', 'licenses\gfxstream.txt', "vm\$env:KERNEL_NAME") {
+          foreach ($name in 'NOTICE.txt', 'licenses\NOTICE.txt', 'licenses\gfxstream.txt', 'kernel\vmlinux') {
             Set-Content "$program\$name" 'a stale copy' -NoNewline
           }
           Get-ChildItem -Recurse -File $program | ForEach-Object { $_.LastWriteTime = (Get-Date).AddDays(1) }
@@ -2211,26 +2246,59 @@ jobs:
             arm64-setup.log
 
 
-  # The package a person installs: the real guest kernel and the trust key of the published
+  # The kernel the real installers carry: the shared core's kernel with Android's options,
+  # which dsa-kernel.exe runs, built from this commit for each processor on a runner of that
+  # processor, as the release builds it (.github/actions/hosted-kernel).
+  hosted-kernel:
+    needs: approval
+    if: inputs.part != 'install'
+    name: Build the kernel with Android's options (${{ matrix.runner }}, ${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-latest, arch: x86_64 }
+          - { runner: ubuntu-24.04-arm, arch: arm64 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build the kernel and bundle its source
+        uses: ./.github/actions/hosted-kernel
+        with:
+          arch: ${{ matrix.arch }}
+          out: ${{ github.workspace }}/.scratch/hosted-kernel
+          source: hosted-kernel-source.tar.gz
+
+      - name: Keep the kernel
+        uses: actions/upload-artifact@v4
+        with:
+          name: hosted-kernel-${{ matrix.arch }}
+          path: .scratch/hosted-kernel/vmlinux
+          if-no-files-found: error
+          retention-days: 3
+
+  # The package a person installs: the kernel dsa-kernel.exe runs and the trust key of the published
   # images, the graphics library of the newest graphics build, no Android image (the
   # service downloads the newest supported one), and the published lists for updates. It
   # is built, checked and kept, never installed here: its service would download a whole
   # Android image.
   #
-  # The x64 package takes its kernel from the newest published image and reads images.json
-  # and program.json. The arm64 package takes the arm64 kernel (the artifact kernel-arm64 of
-  # the newest kernel build that passed) and reads the arm64 lists, images-arm64.json and
-  # program-arm64.json, so an ARM64 PC is never offered an x64 image or setup file.
+  # Each package takes the kernel built for its processor by the job above. The x64 package
+  # reads hosted-images.json and program.json; the arm64 package reads the arm64 lists,
+  # hosted-images-arm64.json and program-arm64.json, so an ARM64 PC is never offered an x64 image or
+  # setup file.
   real-installer:
-    needs: approval
+    needs: [approval, hosted-kernel]
     if: inputs.part != 'install'
     name: Build the real installer (windows, ${{ matrix.runner }}, ${{ matrix.arch }})
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { runner: windows-2025, arch: x64, kernel: bzImage, gfxstream: host-gfxstream-windows, renderer_job: "Build the host graphics renderer (windows, x64)", lists: "" }
-          - { runner: windows-11-arm, arch: arm64, kernel: Image, gfxstream: host-gfxstream-windows-arm64, renderer_job: "Build the host graphics renderer (windows, ARM64)", lists: "-arm64" }
+          - { runner: windows-2025, arch: x64, kernel: x86_64, gfxstream: host-gfxstream-windows, renderer_job: "Build the host graphics renderer (windows, x64)", lists: "" }
+          - { runner: windows-11-arm, arch: arm64, kernel: arm64, gfxstream: host-gfxstream-windows-arm64, renderer_job: "Build the host graphics renderer (windows, ARM64)", lists: "-arm64" }
     runs-on: ${{ matrix.runner }}
     permissions:
       contents: read
@@ -2246,7 +2314,7 @@ jobs:
       REPO: ${{ github.repository }}
       PUBLISHED_REPO: thisisthepy/desktop-subsystem-for-android
       DSA_ARCH: ${{ matrix.arch }}
-      KERNEL_NAME: ${{ matrix.kernel }}
+      KERNEL_ARCH: ${{ matrix.kernel }}
       GFXSTREAM_ARTIFACT: ${{ matrix.gfxstream }}
       LISTS: ${{ matrix.lists }}
     steps:
@@ -2308,16 +2376,27 @@ jobs:
           Write-Host "dsx_gfx_backend.lib from graphics run $run ($($lib.Length) bytes)"
           "GFXSTREAM_LIB_DIR=$($lib.DirectoryName)" >> $env:GITHUB_ENV
 
-      - name: Take the kernel and the trust key from the published images
+      - name: Take the kernel built for this processor
+        uses: actions/download-artifact@v4
+        with:
+          name: hosted-kernel-${{ matrix.kernel }}
+          path: .scratch/hosted-kernel
+
+      - name: Take the trust key from the published images
         env:
           SIGNING_KEY: ${{ secrets.DSA_RELEASE_SIGNING_KEY }}
         run: |
           if (-not $env:SIGNING_KEY) { throw "The DSA_RELEASE_SIGNING_KEY secret is not available to this run, so the published list cannot be trusted." }
           $published = (New-Item -ItemType Directory -Force .scratch\published).FullName
-          gh release download images --repo $env:PUBLISHED_REPO --pattern 'images.json*' --dir $published
+          # Until the first release of an image for this DSA, the list of DSA 1.0 to 1.2, signed
+          # with the same key, tells whether this is that key; the package does not name it.
+          $assets = @(gh release view images --repo $env:PUBLISHED_REPO --json assets --jq '.assets[].name')
+          if ($LASTEXITCODE -ne 0) { throw "reading which image lists are published failed" }
+          $signed = if ($assets -contains 'hosted-images.json') { 'hosted-images.json' } else { 'images.json' }
+          gh release download images --repo $env:PUBLISHED_REPO --pattern $signed --pattern "$signed.sig" --dir $published
           if ($LASTEXITCODE -ne 0) { throw "downloading the published image list failed" }
           Push-Location subsystems\dsa
-          cargo build -q --release -p dsa-host-vm --bin dsa-release
+          cargo build -q --release -p dsa-host-core --bin dsa-release
           if ($LASTEXITCODE -ne 0) { throw "building dsa-release failed" }
           Pop-Location
           $tool = "subsystems\dsa\target\release\dsa-release.exe"
@@ -2325,34 +2404,12 @@ jobs:
           Set-Content -Path $key -Value $env:SIGNING_KEY
           $public = & $tool public-key $key
           Remove-Item $key
-          & $tool verify $public "$published\images.json"
+          & $tool verify $public "$published\$signed"
           if ($LASTEXITCODE -ne 0) { throw "the published image list does not verify" }
-          $list = Get-Content -Raw "$published\images.json" | ConvertFrom-Json
-          $newest = $list.images | Sort-Object android_major, build | Select-Object -Last 1
-          if ($env:DSA_ARCH -eq 'x64') {
-            $kernel = $newest.files | Where-Object name -eq 'bzImage'
-            if (-not $kernel) { throw "the newest published image has no bzImage" }
-            Invoke-WebRequest -Uri $kernel.url -OutFile "$published\bzImage"
-            if ((Get-FileHash "$published\bzImage").Hash -ne $kernel.sha256.ToUpperInvariant()) { throw "the kernel does not match the signed list" }
-            $kernelFrom = "the published image $($newest.version)"
-          } else {
-            # The arm64 kernel of the newest kernel build that passed: in this repository, or
-            # in the published one when this is a fork that has run no kernel build itself.
-            $run = $null
-            foreach ($source in $env:REPO, $env:PUBLISHED_REPO) {
-              $run = gh run list --repo $source --workflow test-kernel.yml --status success --limit 20 --json databaseId --jq '.[].databaseId' |
-                Where-Object { gh api "repos/$source/actions/runs/$_/artifacts" --jq '.artifacts[].name' | Select-String -SimpleMatch -Quiet 'kernel-arm64' } |
-                Select-Object -First 1
-              if ($run) { break }
-            }
-            if (-not $run) { throw "no kernel build that passed has a kernel-arm64 artifact, so there is no arm64 kernel to package" }
-            gh run download $run --repo $source --name kernel-arm64 --dir .scratch\kernel-arm64
-            if ($LASTEXITCODE -ne 0) { throw "downloading kernel-arm64 from run $run failed" }
-            $image = Get-ChildItem -Recurse -File .scratch\kernel-arm64 | Where-Object { $_.Name -like 'Image*' -and $_.Extension -notin '.gz', '.config' } | Select-Object -First 1
-            if (-not $image -or $image.Length -eq 0) { throw "kernel-arm64 from run $run has no Image" }
-            Copy-Item $image.FullName "$published\Image"
-            $kernelFrom = "kernel build $run"
-          }
+          $list = Get-Content -Raw "$published\$signed" | ConvertFrom-Json
+          $kernel = (Resolve-Path .scratch\hosted-kernel\vmlinux).Path
+          if ((Get-Item $kernel).Length -eq 0) { throw "the kernel built for $env:KERNEL_ARCH is empty" }
+          $kernelFrom = "this commit, built for $env:KERNEL_ARCH"
           $major = ($list.supported_majors | Measure-Object -Maximum).Maximum
           # One patch above the newest published DSA, so it installs over that one; the
           # release of the same version later replaces it.
@@ -2363,13 +2420,13 @@ jobs:
           "PUBLIC_KEY=$public" >> $env:GITHUB_ENV
           "ANDROID_MAJOR=$major" >> $env:GITHUB_ENV
           "REAL_VERSION=$version" >> $env:GITHUB_ENV
-          "KERNEL=$published\$env:KERNEL_NAME" >> $env:GITHUB_ENV
+          "KERNEL=$kernel" >> $env:GITHUB_ENV
 
       - name: Build the real package and setup.exe
         run: >
           subsystems/dsa/host/platform/windows/installer/build.ps1 -Version $env:REAL_VERSION -Arch $env:DSA_ARCH
           -Kernel $env:KERNEL -GfxstreamBackend $env:GFXSTREAM_LIB_DIR -AndroidMajor $env:ANDROID_MAJOR
-          -ListUrl "https://github.com/$env:PUBLISHED_REPO/releases/download/images/images$env:LISTS.json"
+          -ListUrl "https://github.com/$env:PUBLISHED_REPO/releases/download/images/hosted-images$env:LISTS.json"
           -TrustedKey $env:PUBLIC_KEY
           -ProgramListUrl "https://github.com/$env:PUBLISHED_REPO/releases/download/images/program$env:LISTS.json"
 
@@ -2394,12 +2451,19 @@ jobs:
           # installed beside it.
           python -I subsystems/dsa/graphics/check_packaged_renderer.py real-admin
           if ($LASTEXITCODE -ne 0) { throw "the real package carries a gfxstream library, or its dsa-gfx.exe does not hold the renderer" }
-          $kernel = Get-ChildItem -Recurse -File real-admin -Filter $env:KERNEL_NAME | Select-Object -First 1
-          if ((Get-FileHash $kernel.FullName).Hash -ne (Get-FileHash $env:KERNEL).Hash) { throw "the package's kernel is not the published one" }
+          $kernel = Get-ChildItem -Recurse -File real-admin -Filter vmlinux | Where-Object { $_.Directory.Name -eq 'kernel' } | Select-Object -First 1
+          if (-not $kernel) { throw "the real package has no kernel\vmlinux" }
+          if ((Get-FileHash $kernel.FullName).Hash -ne (Get-FileHash $env:KERNEL).Hash) { throw "the package's kernel is not the one built for it" }
+          foreach ($name in 'dsa-kernel.exe', 'dsa-process.exe', 'dsa-app.exe') {
+            if (-not (Get-ChildItem -Recurse -File real-admin -Filter $name)) { throw "the real package has no $name" }
+          }
+          if (Get-ChildItem -Recurse -File real-admin | Where-Object { $_.Name -in 'bzImage', 'Image' }) { throw "the real package still carries a VM's kernel" }
           if (Get-ChildItem -Recurse -File real-admin -Filter *.vhdx) { throw "the real package carries a disk" }
           $config = Get-Content -Raw (Get-ChildItem -Recurse -File real-admin -Filter dsa-hostd.json | Select-Object -First 1).FullName | ConvertFrom-Json
           Write-Host ($config | ConvertTo-Json -Depth 5)
           if ($config.test_package) { throw "the real package says it is a test package" }
+          if ($config.kernel_process.program -notlike '*\dsa-kernel.exe') { throw "the real package does not run Android on the kernel process" }
+          if ($config.kernel -notlike '*\kernel\vmlinux') { throw "the real package names the kernel $($config.kernel)" }
           if ($config.first_image.version -ne 'none') { throw "the real package names a first image" }
           if ($config.pipe_sddl) { throw "the real package widens the pipe's access" }
           foreach ($url in $config.update.list_url, $config.update.program_list_url) {

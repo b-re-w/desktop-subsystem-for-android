@@ -1,0 +1,17 @@
+Take the crcalc library from the checkout apps.py makes of its repository in .dsa/crcalc, at the
+commit apps.json pins. Upstream has Gradle fetch the same files from raw.githubusercontent.com, which
+refuses when it has too many connections, and from the branch main, which can change.
+
+diff --git a/settings.gradle.kts b/settings.gradle.kts
+index 22c8910..136b81f 100644
+--- a/settings.gradle.kts
++++ b/settings.gradle.kts
+@@ -17,7 +17,7 @@ dependencyResolutionManagement {
+     repositories {
+         google()
+         mavenCentral()
+-        maven("https://raw.githubusercontent.com/lineage-next/crcalc/main/.m2")
++        maven("./.dsa/crcalc/.m2")
+     }
+ }
+ 

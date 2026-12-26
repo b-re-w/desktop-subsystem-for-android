@@ -1,5 +1,5 @@
 //! The graphics path on the real image, end to end, with the host renderer on software Vulkan
-//! (Mesa Lavapipe): the service boots the image under crosvm, and on that one boot the test
+//! (Mesa Lavapipe): on the Android that runs ([`boot_check::host`]) the test
 //! installs an OpenGL ES app (hello-gl2, which draws through ANGLE) and a Vulkan app
 //! (hello-vulkan, through the remoting driver) through the local API, opens each in a task
 //! window, and runs the fixed Vulkan CTS subset.
@@ -8,8 +8,8 @@
 //! task's window shows, read through adb (`screencap`, or a `screenrecord` frame when the
 //! capture comes back empty), must be what the app draws: a triangle of the app's colour, point
 //! up, in the middle of a grey background, and the background must change across three
-//! captures taken two different waits apart, since both apps fade it on every frame. One wait
-//! alone can be a whole fade cycle, which shows the same grey again. A blank, black or garbled
+//! captures taken two different numbers of frames apart, since both apps fade it on every frame.
+//! One number alone can be a whole fade cycle, which shows the same grey again. A blank, black or garbled
 //! window fails.
 //! Neither app may be relaunched after it opens (the events log's `wm_relaunch_activity` and
 //! `wm_relaunch_resume_activity`): Android starts at the density its window asks for, and
@@ -29,39 +29,31 @@
 //! It fails on any case that does not pass, except those the subset file excuses on Lavapipe
 //! with a reason.
 //!
-//! Runs when CI gives it what it needs: `DSA_CROSVM` names the crosvm to run,
-//! `DSA_WIDGET_TEST_IMAGE` the image folder built from the commit under test,
-//! `DSA_WIDGET_TEST_KERNEL` the kernel to boot it with when the folder carries none,
-//! `DSA_GRAPHICS_TEST_APPS` the folder with `hello-gl2.apk` and `hello-vulkan.apk`, and
-//! `DSA_ADB` the adb to read the guest with (`adb` on the path when not set). The Vulkan CTS
+//! `DSA_GRAPHICS_TEST_APPS` names the folder with `hello-gl2.apk` and `hello-vulkan.apk`. The Vulkan CTS
 //! APK must already be where `verify.py fetch-cts` puts it; `uv` (or the one `DSA_UV` names)
-//! runs the script. It needs `/dev/kvm` and `/dev/vhost-vsock`. What it read stays in its
-//! folder (`/tmp/graphics-test-<pid>`) for the job to keep.
+//! runs the script. What it read stays in its folder for the job to keep.
 #![cfg(target_os = "linux")]
 
 mod boot_check;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use boot_check::adb::{empty_picture, Adb};
-use boot_check::{lock, run_bounded, Process as Service, Watchdog};
+use boot_check::host::{Booted, Followed};
+use boot_check::run_bounded;
 
 use dsa_host_core::android_api::AndroidClient;
-use dsa_host_core::android_settings::{AndroidOptions, AndroidOptionsOf};
 use dsa_host_core::apk::ApkFile;
-use dsa_host_core::guest_log::LogFilter;
 use dsa_host_core::host_api::{HostApiClient, TaskStream};
 use dsa_host_core::tasks::{Bounds, Task, TaskEvent};
 
-/// The whole test, boot included, stays under 25 minutes: a boot takes two or three, the apps
-/// one or two, and the CTS subset the rest on software Vulkan.
-const BUDGET: Duration = Duration::from_secs(1500);
-/// How long past its budget the test may run before it stops everything it started and
-/// ends: inside the job step's 28 minutes, so the step never kills it with its VM running.
-const OVERRUN: Duration = Duration::from_secs(60);
+/// The whole check stays under 22 minutes: the apps take one or two, and the CTS subset the
+/// rest on software Vulkan.
+const BUDGET: Duration = Duration::from_secs(1320);
+/// What of it is kept to say how the check went.
+const LAST: Duration = Duration::from_secs(60);
 /// How long an app has to get a task, and its task to get its frames placed in a window.
 const APP_WAIT: Duration = Duration::from_secs(90);
 /// What the CTS needs besides running its cases: installing its APK of 200 MiB and reading
@@ -69,36 +61,6 @@ const APP_WAIT: Duration = Duration::from_secs(90);
 const CTS_SETUP: Duration = Duration::from_secs(300);
 /// The display the guest's whole freeform screen is posted to; a task window never shows it.
 const WHOLE_SCREEN_DISPLAY: u32 = 0;
-
-fn scratch() -> PathBuf {
-    // Short: the service's socket goes inside, and a socket's path has at most 107 bytes.
-    let dir = std::env::temp_dir().join(format!("graphics-test-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
-}
-
-/// Fails the test with what the service and the window manager printed and the guest log's
-/// last lines.
-fn fail(why: String, service: &Service, log: &Mutex<Vec<String>>) -> ! {
-    // The lock is let go before the panic, so the thread that reads the guest log is not
-    // left with a poisoned lock and does not panic on top of this failure.
-    let tail = {
-        let log = lock(log);
-        let _ = std::fs::write(service.log.with_file_name("guest.log"), log.join("\n"));
-        log[log.len().saturating_sub(200)..].join("\n")
-    };
-    let compositor =
-        std::fs::read_to_string(service.log.with_file_name("compositor.log")).unwrap_or_default();
-    panic!(
-        "{why}\n--- the service's output ---\n{}\n--- the window manager's output ---\n{compositor}\n--- the guest log's last lines ---\n{tail}",
-        service.log(),
-    )
-}
-
-fn client(socket: &Path, wait: Duration) -> HostApiClient {
-    boot_check::client(socket, "graphics-test", wait)
-}
 
 // ---------------------------------------------------------------- what a window must show
 
@@ -404,22 +366,67 @@ fn read_window(
     })
 }
 
-/// The guest display's refresh in the job (a headless Weston output at 60 Hz): both apps
-/// present at most once a refresh (hello-gl2's eglSwapBuffers and hello-vulkan's FIFO
-/// swapchain wait for it), so a background cycle takes at least `cycle_frames` refreshes.
-const DISPLAY_HZ: f64 = 60.0;
-/// The waits between the reads of a window once it shows its triangle. Two reads one wait
-/// apart can show the same background while the app presents: the app went round its whole
-/// cycle in between (hello-vulkan's 200 frames are 3.3 s at 60 Hz, and a 3 s wait plus the
-/// time a read takes is about that). Two waits of different lengths cannot both be a whole
-/// number of cycles: see [READ_TIME_SPREAD].
-const READ_WAITS: [Duration; 2] = [Duration::from_millis(3000), Duration::from_millis(2200)];
-/// How much longer one read of a window (screencap's PNG of the whole screen) may take than
-/// another. The time from one read to the next is a wait plus a read, so two intervals differ
-/// by the waits' difference, give or take this. For both to be whole numbers of an app's
-/// background cycle they must differ by nothing or by a whole cycle at least: the waits'
+/// How many frames of the window reach the screen between the reads of it, once it shows its
+/// triangle, as the desktop tells the window manager of each. Two reads can show the same
+/// background while the app presents: the app went round its whole cycle in between. Two
+/// numbers that differ cannot both be a whole number of cycles: see [READ_FRAMES_SPREAD].
+const READ_FRAMES: [u32; 2] = [105, 60];
+/// How many more frames one read of a window (screencap's PNG of the whole screen) may take
+/// than another: half a second's at 60 Hz, which the job's desktop has. The frames from one
+/// read to the next are the ones waited for and the read's own, so two intervals differ by the
+/// numbers' difference, give or take this. For both to be whole numbers of an app's
+/// background cycle they must differ by nothing or by a whole cycle at least: the numbers'
 /// difference is kept above this and, with it, below the shortest cycle.
-const READ_TIME_SPREAD: Duration = Duration::from_millis(500);
+const READ_FRAMES_SPREAD: u32 = 30;
+/// How long the frames between two reads may take to come.
+const FRAMES_WAIT: Duration = Duration::from_secs(60);
+
+/// Waits until the desktop showed `count` more frames of DSA's windows than when `shown` had
+/// `from` lines. The window manager writes down what the desktop tells it.
+fn wait_for_frames(shown: &Followed, from: usize, count: u32) -> Result<(), String> {
+    let mut seen = 0;
+    shown
+        .wait_for(from, FRAMES_WAIT, |line| {
+            seen += u32::from(frame_was_shown(line));
+            (seen >= count).then_some(())
+        })
+        .ok_or_else(|| {
+            format!(
+                "the desktop showed only {seen} more frames within {} s, not {count}",
+                FRAMES_WAIT.as_secs()
+            )
+        })
+}
+
+/// Whether a line of the window manager's says that a frame of a window reached the screen. The
+/// Wayland library in Rust that it speaks with sets what an event carries apart with a comma,
+/// and the one in C does not.
+fn frame_was_shown(line: &str) -> bool {
+    line.contains("wp_presentation_feedback@")
+        && (line.contains(".presented, (") || line.contains(".presented("))
+}
+
+#[test]
+fn pr3_the_desktops_word_on_a_shown_frame_is_known() {
+    assert!(frame_was_shown(
+        "[1203519.021] wp_presentation_feedback@45.presented(0, 1203, 518000000, 16666666, 0, 72, 1)"
+    ));
+    assert!(frame_was_shown(
+        "[2876506.355][rs] <- wp_presentation_feedback@18.presented, (0, 1882, 101241419, 16666666, 0, 0, 0)"
+    ));
+    assert!(!frame_was_shown(
+        "[1203519.021] wp_presentation_feedback@45.discarded()"
+    ));
+    assert!(!frame_was_shown(
+        "[2876506.355][rs] <- wp_presentation_feedback@18.discarded, ()"
+    ));
+    assert!(!frame_was_shown(
+        "[2876506.355][rs] <- wp_presentation_feedback@18.sync_output, (wl_output@7)"
+    ));
+    assert!(!frame_was_shown(
+        "[1203519.021]  -> wp_presentation@9.feedback(wl_surface@31, new id wp_presentation_feedback@45)"
+    ));
+}
 
 /// Whether the backgrounds read from a window one after another show the app presenting
 /// frames: any two of them differ by a grey level or more.
@@ -430,7 +437,7 @@ fn presenting(backgrounds: &[f64]) -> bool {
 }
 
 /// Reads `app`'s window in task `task_id` until it shows the app's triangle, then again after
-/// each of [READ_WAITS], when the background must have faded on: the app keeps presenting
+/// each of [READ_FRAMES], when the background must have faded on: the app keeps presenting
 /// frames. When every read shows the same background, says so with the app's own log and
 /// SurfaceFlinger's layers of the app, read before the app is stopped.
 fn read_frames(
@@ -440,28 +447,28 @@ fn read_frames(
     app: &App,
     task_id: i32,
     display: u32,
+    shown: &Followed,
 ) -> Result<String, String> {
-    // The first frames can still be on their way: up to six reads, 3 s apart.
-    let mut first = Err(String::new());
-    for attempt in 1..=6 {
-        first = read_window(
-            api,
-            adb,
-            dir,
-            &format!("{}-{attempt}", app.key),
-            app,
-            task_id,
-        );
-        if first.is_ok() {
-            break;
+    // The first frames can show less than the app draws, so a read that does not show it is
+    // followed by another once the desktop showed another frame.
+    let until = Instant::now() + APP_WAIT;
+    let mut attempt = 0;
+    let first = loop {
+        attempt += 1;
+        let from = shown.now();
+        let name = format!("{}-{attempt}", app.key);
+        match read_window(api, adb, dir, &name, app, task_id) {
+            Ok(first) => break first,
+            Err(why) if Instant::now() >= until => return Err(why),
+            Err(why) => {
+                wait_for_frames(shown, from, 1).map_err(|frames| format!("{why}; {frames}"))?
+            }
         }
-        std::thread::sleep(Duration::from_secs(3));
-    }
-    let first = first?;
+    };
     let started = Instant::now();
     let mut reads = vec![(Duration::ZERO, first.background)];
-    for (index, wait) in READ_WAITS.iter().enumerate() {
-        std::thread::sleep(*wait);
+    for (index, &frames) in READ_FRAMES.iter().enumerate() {
+        wait_for_frames(shown, shown.now(), frames)?;
         let at = started.elapsed();
         let again = read_window(
             api,
@@ -540,45 +547,40 @@ fn pr3_a_window_whose_background_changes_in_any_read_is_presenting() {
 
 #[test]
 fn pr3_the_reads_of_a_window_cannot_all_be_a_whole_background_cycle_apart() {
-    let [first, second] = READ_WAITS;
-    let difference = first.checked_sub(second).unwrap_or_else(|| second - first);
+    let [first, second] = READ_FRAMES;
+    let difference = first.abs_diff(second);
     // Equal intervals would land on the same point of the cycle whatever its length.
     assert!(
-        difference > READ_TIME_SPREAD,
-        "the waits differ by {difference:?}, not more than a read's time may vary ({READ_TIME_SPREAD:?})"
+        difference > READ_FRAMES_SPREAD,
+        "the numbers differ by {difference}, not more than a read's frames may ({READ_FRAMES_SPREAD})"
     );
     for app in &APPS {
-        let cycle = Duration::from_secs_f64(f64::from(app.cycle_frames) / DISPLAY_HZ);
         assert!(
-            difference + READ_TIME_SPREAD < cycle,
-            "{}'s background comes round every {cycle:?} at the least, so reads {difference:?} \
-             (give or take {READ_TIME_SPREAD:?}) apart can both be whole cycles",
-            app.package
+            difference + READ_FRAMES_SPREAD < app.cycle_frames,
+            "{}'s background comes round every {} frames, so reads {difference} \
+             (give or take {READ_FRAMES_SPREAD}) apart can both be whole cycles",
+            app.package,
+            app.cycle_frames
         );
     }
 }
 
 /// Installs `app` through the local API, opens it in a task window, and checks the window
 /// shows what it draws in three reads, with the background faded on between them.
-fn check_app(
-    socket: &Path,
-    api: &mut HostApiClient,
-    adb: &Adb,
-    dir: &Path,
-    apps: &Path,
-    app: &App,
-) -> Result<String, String> {
+fn check_app(booted: &mut Booted, apps: &Path, app: &App) -> Result<String, String> {
     let path = apps.join(app.apk);
     let mut apk = ApkFile::open(&path)?;
     let (name, size, libraries) = (apk.name.clone(), apk.size, apk.native_libraries.clone());
-    let outcome = client(socket, Duration::from_secs(10))
+    let outcome = booted
+        .client()
         .install_apk_with_libraries(&name, size, &libraries, apk.reader())
         .map_err(|why| format!("{name} was not installed: {why}"))?;
     if !outcome.installed() {
         return Err(format!("{name} was not installed: {outcome}"));
     }
     // Watched before the launch, so the new task and its frames are not missed.
-    let mut watch = client(socket, Duration::from_secs(10))
+    let mut watch = booted
+        .client()
         .watch_tasks()
         .map_err(|why| format!("listing tasks: {why}"))?;
     let before: Vec<i32> = watch
@@ -588,14 +590,33 @@ fn check_app(
         .filter(|task| task.package_name == app.package)
         .map(|task| task.task_id)
         .collect();
-    api.launch_app(app.package)
+    let launched = booted.log.now();
+    let shown = Followed::file_from_now(&booted.logs.join("compositor.log"));
+    booted
+        .api
+        .launch_app(app.package)
         .map_err(|why| format!("opening {}: {why}", app.package))?;
     let deadline = Instant::now() + APP_WAIT;
     let (task, display) = new_task_and_frames(&mut watch, app.package, &before, deadline)?;
     drop(watch);
-    // The app sets up its surface and draws its first frames.
-    std::thread::sleep(Duration::from_secs(5));
-    let result = read_frames(api, adb, dir, app, task.task_id, display);
+    // Android says it once the app's window has drawn.
+    let displayed = format!("Displayed {}/", app.package);
+    booted
+        .log
+        .wait_for(launched, APP_WAIT, |line| {
+            line.contains(&displayed).then_some(())
+        })
+        .ok_or_else(|| format!("Android never said it displayed {}", app.package))?;
+    let result = read_frames(
+        &mut booted.api,
+        &booted.adb,
+        &booted.dir,
+        app,
+        task.task_id,
+        display,
+        &shown,
+    );
+    let adb = &booted.adb;
     // Android started at the density of the main monitor, which the task window asks for, so
     // the app was never given another one right after it opened, and was never relaunched.
     let relaunched = adb
@@ -605,7 +626,7 @@ fn check_app(
     let density = adb
         .shell("getprop ro.sf.lcd_density")
         .map(|value| value.trim().to_string());
-    let _ = api.close_task(task.task_id);
+    let _ = booted.api.close_task(task.task_id);
     let _ = adb.shell(&format!("am force-stop {}", app.package));
     let relaunched = match relaunched {
         Ok(lines) if lines.is_empty() => return result,
@@ -1007,132 +1028,20 @@ fn pr3_a_window_is_cut_from_the_screen_by_its_tasks_bounds() {
 
 #[test]
 fn pr3_the_cts_subset_and_a_gles_and_a_vulkan_app_render_in_task_windows_on_the_real_image() {
-    let (Some(crosvm), Some(image), Some(apps)) = (
-        std::env::var_os("DSA_CROSVM").map(PathBuf::from),
-        std::env::var_os("DSA_WIDGET_TEST_IMAGE").map(PathBuf::from),
-        std::env::var_os("DSA_GRAPHICS_TEST_APPS").map(PathBuf::from),
-    ) else {
-        eprintln!(
-            "skipped: DSA_CROSVM, DSA_WIDGET_TEST_IMAGE and DSA_GRAPHICS_TEST_APPS name no crosvm, image and test apps"
-        );
+    let Some(mut booted) = Booted::attach("graphics", BUDGET) else {
         return;
     };
-    let kernel = std::env::var_os("DSA_WIDGET_TEST_KERNEL").map(PathBuf::from);
-    let adb_program = std::env::var_os("DSA_ADB")
+    let apps = std::env::var_os("DSA_GRAPHICS_TEST_APPS")
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("adb"));
-    let started = Instant::now();
-    let deadline = started + BUDGET;
-    let _watchdog = Watchdog::start("the graphics check", BUDGET + OVERRUN);
-    let dir = scratch();
-    let socket = dir.join("host.sock");
-    let config = dir.join("dsa-hostd.json");
-    let settings = serde_json::json!({
-        "image_dir": image,
-        "kernel": kernel,
-        "crosvm": crosvm,
-        "socket": socket,
-        "machine_dir": dir.join("machine"),
-        "network": false,
-        "memory_mb": 4096,
-        "processors": 2,
-        "data_disk_size_gb": 8,
-    });
-    std::fs::write(&config, settings.to_string()).unwrap();
-    let service = Service::spawn(
-        Command::new(env!("CARGO_BIN_EXE_dsa-linux-hostd"))
-            .arg("--config")
-            .arg(&config),
-        dir.join("hostd.log"),
-    );
-    // Android's renderer is started by the window manager, which shows Android's task windows
-    // in the desktop session the job runs (a headless Wayland compositor), and renders on the
-    // software Vulkan driver the job installs.
-    let _compositor = Service::spawn(
-        Command::new(env!("CARGO_BIN_EXE_dsa-compositor")).env("DSA_SOCKET", &socket),
-        dir.join("compositor.log"),
-    );
-    let _devices = Service::spawn(
-        Command::new(env!("CARGO_BIN_EXE_dsa-devices"))
-            .arg("--socket")
-            .arg(&socket),
-        dir.join("devices.log"),
-    );
-    let mut api = client(&socket, Duration::from_secs(30));
-    let log: Arc<Mutex<Vec<String>>> = Arc::default();
-    {
-        let reader = client(&socket, Duration::from_secs(10))
-            .watch_log(&LogFilter::default(), false)
-            .expect("reading the guest log");
-        let log = Arc::clone(&log);
-        std::thread::spawn(move || {
-            let mut reader = reader;
-            loop {
-                match reader.next(Duration::from_secs(5)) {
-                    Ok(Some(batch)) => {
-                        let mut log = lock(&log);
-                        for entry in batch.entries {
-                            log.push(entry.threadtime());
-                        }
-                    }
-                    Ok(None) => {}
-                    Err(_) => return,
-                }
-            }
-        });
-    }
-    // The boot may take up to ten minutes; the rest is for the apps and the CTS.
-    let boot = Duration::from_secs(600);
-    if let Err(why) = api.ensure_running(
-        boot,
-        || client(&socket, Duration::from_secs(10)).watch_status(),
-        |state| {
-            eprintln!("{} s: Android is {state:?}", started.elapsed().as_secs());
-        },
-    ) {
-        fail(
-            format!("Android did not become ready: {why}"),
-            &service,
-            &log,
-        );
-    }
-    eprintln!(
-        "Android was ready {} s after the start",
-        started.elapsed().as_secs()
-    );
-
-    // Developer mode, so adb reaches the guest through the service's loopback port.
-    let mut wanted = match api.settings(&dsa_host_core::android_api::SETTINGS_WIRE) {
-        Ok(report) => report.settings,
-        Err(why) => fail(format!("reading the settings: {why}"), &service, &log),
-    };
-    wanted.set_android(AndroidOptions {
-        developer_mode: true,
-        adb_auto_connect: false,
-        ..wanted.android()
-    });
-    let port = wanted.android().adb_port;
-    if let Err(why) = api.set_settings(&wanted, &dsa_host_core::android_api::SETTINGS_WIRE) {
-        fail(format!("turning developer mode on: {why}"), &service, &log);
-    }
-    let adb = Adb {
-        program: adb_program,
-        serial: format!("127.0.0.1:{port}"),
-        blank_screencaps: Default::default(),
-    };
-    if let Err(why) = adb.connect(Duration::from_secs(120)) {
-        fail(
-            format!("adb did not reach the guest: {why}"),
-            &service,
-            &log,
-        );
-    }
+        .expect("DSA_GRAPHICS_TEST_APPS names no folder with the test apps");
+    let started = booted.started;
+    let dir = booted.dir.clone();
 
     // Each check that fails is noted and the others still run, so one failure does not hide
     // the next; the test fails at the end with all of them.
     let mut failures: Vec<String> = Vec::new();
     // The memory types and heaps an app's Vulkan sees, as `cmd gpu vkjson` lists them.
-    match check_vulkan_memory(&adb, &dir) {
+    match check_vulkan_memory(&booted.adb, &dir) {
         Ok(said) => eprintln!("{said}"),
         Err(why) => {
             eprintln!("vulkan memory: {why}");
@@ -1140,7 +1049,7 @@ fn pr3_the_cts_subset_and_a_gles_and_a_vulkan_app_render_in_task_windows_on_the_
         }
     }
     for app in &APPS {
-        match check_app(&socket, &mut api, &adb, &dir, &apps, app) {
+        match check_app(&mut booted, &apps, app) {
             Ok(done) => eprintln!("{done}"),
             Err(why) => {
                 eprintln!("{}: {why}", app.key);
@@ -1149,12 +1058,10 @@ fn pr3_the_cts_subset_and_a_gles_and_a_vulkan_app_render_in_task_windows_on_the_
         }
     }
 
-    // The CTS subset gets what is left of the budget, less a minute to stop the VM.
-    let left = deadline
-        .saturating_duration_since(Instant::now())
-        .saturating_sub(Duration::from_secs(60));
+    // The CTS subset gets what is left of the budget.
+    let left = BUDGET.saturating_sub(started.elapsed() + LAST);
     let results = dir.join("cts");
-    match run_cts(&adb, &results, left) {
+    match run_cts(&booted.adb, &results, left) {
         Ok(said) => eprintln!("{said}"),
         Err(why) => {
             eprintln!("{why}");
@@ -1163,11 +1070,9 @@ fn pr3_the_cts_subset_and_a_gles_and_a_vulkan_app_render_in_task_windows_on_the_
     }
 
     if !failures.is_empty() {
-        fail(failures.join("\n\n"), &service, &log);
+        booted.fail(failures.join("\n\n"));
     }
 
-    let _ = api.stop();
-    drop(service);
     eprintln!(
         "the graphics check took {} s; what it read is in {}",
         started.elapsed().as_secs(),

@@ -39,7 +39,7 @@ pub const SURFACE_OP_FILL: u32 = 5;
 pub const SURFACE_OP_RELEASE_FRAME: u32 = 6;
 /// Let every swapchain of the window go: the window closed.
 pub const SURFACE_OP_RELEASE_ALL: u32 = 7;
-/// Read the newest frame back.
+/// Read the newest frame back, or the one in the texture the call names.
 pub const SURFACE_OP_READ_FRAME: u32 = 8;
 /// Read what waits to be read and recover from a GPU reset.
 pub const SURFACE_OP_TICK: u32 = 9;
@@ -116,6 +116,8 @@ pub struct ReadFrame {
     pub width: u32,
     pub height: u32,
     pub rgba: Vec<u8>,
+    /// Whether the frame is known to hold no secure layer.
+    pub no_secure_layer: bool,
 }
 
 /// Puts a frame read back together from the answers of one call. `Ok(None)` when the window
@@ -147,6 +149,7 @@ pub fn assemble_read(answers: &[SurfaceAnswer]) -> Result<Option<ReadFrame>, Str
         width,
         height,
         rgba,
+        no_secure_layer: first.no_secure_layer,
     }))
 }
 
@@ -173,6 +176,8 @@ struct Calls {
     next: u64,
     /// The answers that came for each call still waited on, and whether the last part came.
     waiting: HashMap<u64, (Vec<SurfaceAnswer>, bool)>,
+    /// The last call made over a connection before the present one.
+    ended_with: u64,
     closed: bool,
 }
 
@@ -266,6 +271,17 @@ impl PendingCalls {
         let mut calls = self.calls.lock().unwrap_or_else(|e| e.into_inner());
         calls.closed = false;
         calls.waiting.clear();
+        calls.ended_with = calls.next;
+    }
+
+    /// Whether the call `id` went to a window manager that another has replaced: what it
+    /// answered is gone with it.
+    pub fn outlived(&self, id: u64) -> bool {
+        id <= self
+            .calls
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .ended_with
     }
 
     /// Whether the connection ended and no new one has replaced it.
@@ -280,6 +296,18 @@ impl PendingCalls {
 pub struct SurfaceLink {
     sender: Arc<Mutex<Box<dyn FrameSender>>>,
     calls: PendingCalls,
+    frames: Mutex<Option<FrameThread>>,
+}
+
+/// Has the thread that shows a window host's frames look at what a window (by its task) left
+/// for it, once it has shown the frames that came before.
+pub type FrameThread = Box<dyn Fn(i32) + Send + Sync>;
+
+/// Whether an answer of the devices of `generation` is about surfaces that are gone: another
+/// answer said meanwhile that the window manager made its devices again (the generation known
+/// is `now`, and was `asked` when the call was sent), and this one is of the devices before.
+pub fn answer_is_late(asked: u64, now: u64, generation: u64) -> bool {
+    now != asked && generation == asked
 }
 
 impl SurfaceLink {
@@ -287,16 +315,38 @@ impl SurfaceLink {
         Arc::new(SurfaceLink {
             sender,
             calls: PendingCalls::new(),
+            frames: Mutex::new(None),
         })
+    }
+
+    /// `frames` hands work to the thread that shows the frames from now on (`None`: no thread
+    /// takes any).
+    pub fn on_frame_thread(&self, frames: Option<FrameThread>) {
+        *self.frames.lock().unwrap_or_else(|e| e.into_inner()) = frames;
+    }
+
+    /// Has the thread that shows the frames look at what the window of `task_id` left for it.
+    /// False when there is no such thread, and the caller does it itself.
+    pub fn leave_to_frame_thread(&self, task_id: i32) -> bool {
+        match &*self.frames.lock().unwrap_or_else(|e| e.into_inner()) {
+            Some(frames) => {
+                frames(task_id);
+                true
+            }
+            None => false,
+        }
     }
 
     /// Sends `call` and returns its answers. An error when the connection is gone or the
     /// window manager did not answer in time.
-    pub fn call(
-        &self,
-        mut call: SurfaceCall,
-        wait: Duration,
-    ) -> Result<Vec<SurfaceAnswer>, String> {
+    pub fn call(&self, call: SurfaceCall, wait: Duration) -> Result<Vec<SurfaceAnswer>, String> {
+        let id = self.send(call)?;
+        self.wait(id, wait)
+    }
+
+    /// Sends `call`, whose answers [`SurfaceLink::wait`] returns for the number this returns.
+    /// Calls are carried out in the order they are sent.
+    pub fn send(&self, mut call: SurfaceCall) -> Result<u64, String> {
         let id = self.calls.begin().map_err(|e| e.to_string())?;
         call.call_id = id;
         let frame = encode_body(Body::SurfaceCall(call));
@@ -309,6 +359,16 @@ impl SurfaceLink {
             self.calls.abandon(id);
             return Err(format!("could not ask the window manager: {why}"));
         }
+        Ok(id)
+    }
+
+    /// Whether the call numbered `id` went to a window manager that another has replaced.
+    pub fn outlived(&self, id: u64) -> bool {
+        self.calls.outlived(id)
+    }
+
+    /// Waits for the answers to the call numbered `id`.
+    pub fn wait(&self, id: u64, wait: Duration) -> Result<Vec<SurfaceAnswer>, String> {
         self.calls.wait(id, wait).map_err(|e| e.to_string())
     }
 
@@ -358,6 +418,34 @@ mod tests {
             more,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn fr4_a_title_bars_answer_is_late_once_the_devices_it_is_about_are_gone() {
+        // Nothing changed meanwhile, or this answer is the first to name new devices.
+        assert!(!answer_is_late(3, 3, 3));
+        assert!(!answer_is_late(3, 3, 4));
+        // Another answer named the new devices first: this one is of them, or of the old ones.
+        assert!(!answer_is_late(3, 4, 4));
+        assert!(answer_is_late(3, 4, 3));
+        // The devices were made again twice, and this one is the first of the newest.
+        assert!(!answer_is_late(3, 4, 5));
+        // The first answers of a window.
+        assert!(!answer_is_late(0, 0, 1));
+        assert!(!answer_is_late(0, 1, 1));
+    }
+
+    #[test]
+    fn fr4_only_a_call_to_the_window_manager_before_is_outlived() {
+        let calls = PendingCalls::new();
+        let first = calls.begin().unwrap();
+        assert!(!calls.outlived(first));
+        calls.close();
+        assert!(!calls.outlived(first), "no other has replaced it yet");
+        calls.reopen();
+        let second = calls.begin().unwrap();
+        assert!(calls.outlived(first));
+        assert!(!calls.outlived(second));
     }
 
     #[test]
@@ -416,6 +504,7 @@ mod tests {
                 frame_width: width,
                 frame_height: height,
                 more: range.end < rgba.len(),
+                no_secure_layer: index == 0,
                 rgba: rgba[range].to_vec(),
                 ..answer(7, index == 0)
             })
@@ -423,6 +512,8 @@ mod tests {
         let frame = assemble_read(&answers).unwrap().unwrap();
         assert_eq!((frame.width, frame.height), (width, height));
         assert_eq!(frame.rgba, rgba);
+        // The first part carries what the whole answer says.
+        assert!(frame.no_secure_layer);
         // Parts lost on the way are an error, not a torn screenshot.
         assert!(assemble_read(&answers[..1]).is_err());
         // No frame yet is no screenshot, not an error.

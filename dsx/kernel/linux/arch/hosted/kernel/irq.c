@@ -17,7 +17,10 @@
 #include <asm/host.h>
 #include <asm/irq_regs.h>
 #include <asm/irqflags.h>
+#include <asm/program.h>
 #include <asm/ptrace.h>
+#include <asm/refused.h>
+#include <asm/stack.h>
 
 /*
  * The host's words of waiting interrupts, from its table, one for each processor. Nothing waits
@@ -33,10 +36,12 @@ struct pt_regs hosted_kernel_regs = HOSTED_KERNEL_REGS_INIT;
  * is not on the disks yet. Where there is none, the kernel writes what it can and powers off.
  *
  * That takes devices away, which the kernel can do only once it has all of its own, so a press
- * before then counts then.
+ * before then counts then. So does what the host asks for when the guest's program does not end it: that
+ * the kernel writes and powers off at once (end.c).
  */
 #define HOSTED_POWER_PRESSED	1
 #define HOSTED_POWER_READY	2
+#define HOSTED_POWER_END	4
 static atomic_t hosted_power;
 
 static void hosted_power_button(void)
@@ -45,9 +50,19 @@ static void hosted_power_button(void)
 		orderly_poweroff(true);
 }
 
+static void hosted_power_end(void)
+{
+	if (atomic_fetch_or(HOSTED_POWER_END, &hosted_power) & HOSTED_POWER_READY)
+		hosted_end_now();
+}
+
 static int __init hosted_power_ready(void)
 {
-	if (atomic_fetch_or(HOSTED_POWER_READY, &hosted_power) & HOSTED_POWER_PRESSED)
+	int asked = atomic_fetch_or(HOSTED_POWER_READY, &hosted_power);
+
+	if (asked & HOSTED_POWER_END)
+		hosted_end_now();
+	else if (asked & HOSTED_POWER_PRESSED)
 		orderly_poweroff(true);
 	return 0;
 }
@@ -79,12 +94,28 @@ static void hosted_irq_handle(unsigned long waiting, struct pt_regs *regs)
 		hosted_network_interrupt();
 	if (waiting & HOSTED_IRQ_POWER)
 		hosted_power_button();
+	if (waiting & HOSTED_IRQ_END)
+		hosted_power_end();
 	if (waiting & HOSTED_IRQ_PRESSURE)
 		hosted_pressure_interrupt();
 	if (waiting & HOSTED_IRQ_DEVICE)
 		hosted_device_interrupt();
 	if (waiting & HOSTED_IRQ_GUEST)
 		hosted_guest_interrupt();
+	if (waiting & HOSTED_IRQ_CLOCK)
+		hosted_clock_interrupt();
+	if (waiting & HOSTED_IRQ_CENSUS)
+		hosted_census_interrupt();
+	if (waiting & HOSTED_IRQ_FREEZE)
+		hosted_freeze_interrupt();
+	if (waiting & HOSTED_IRQ_ROOM)
+		hosted_room_came();
+	if (waiting & HOSTED_IRQ_LET_GO)
+		hosted_let_go_interrupt();
+	if (waiting & HOSTED_IRQ_QUEUE)
+		hosted_queue_interrupt();
+	if (waiting & HOSTED_IRQ_PROGRAM)
+		hosted_program_interrupt();
 
 	set_irq_regs(before);
 	irq_exit();
@@ -92,7 +123,14 @@ static void hosted_irq_handle(unsigned long waiting, struct pt_regs *regs)
 
 /*
  * Called when the processor takes interrupts again and some wait. More may arrive meanwhile,
- * so it goes round until none waits.
+ * so it goes round until none waits. Then the task gives way here if another should run, as it
+ * does when a machine's interrupt returns to the kernel: a machine's processor takes what waited
+ * at the instruction that turns interrupts on. Code that has them off for nearly all of its
+ * time, such as a long copy to a process's pages, is interrupted almost only here.
+ *
+ * The word is found and taken with interrupts off. With them on, the task could be preempted
+ * between the two and go on at another processor, where it would take the interrupts of the
+ * one it left: that one, waiting for its timer, would never hear of it.
  */
 void hosted_irq_deliver_pending(void)
 {
@@ -102,11 +140,18 @@ void hosted_irq_deliver_pending(void)
 	/* What a processor was doing is asked when its time is shared out. */
 	if (current->thread.broken_off && !in_interrupt())
 		regs = current_pt_regs();
-	while ((waiting = xchg(hosted_irq_mine, 0)) != 0) {
+	do {
 		hosted_irqs_on = 0;
-		hosted_irq_handle(waiting, regs);
+		barrier();
+		waiting = xchg(hosted_irq_mine, 0);
+		if (waiting)
+			hosted_irq_handle(waiting, regs);
+		barrier();
 		hosted_irqs_on = 1;
-	}
+		barrier();
+		/* Another processor's word, if the task moves here, only makes it look once more. */
+	} while (READ_ONCE(*hosted_irq_mine));
+	preempt_check_resched();
 }
 
 /*
@@ -116,6 +161,27 @@ void hosted_irq_deliver_pending(void)
  * machine's interrupt returns to the kernel. It returns with interrupts off, and the code it
  * came from goes on.
  */
+/*
+ * The way out of an interrupt goes back with the record's stack pointer, and takes the flags
+ * and the address below it: one outside the stack the record is on sends the processor
+ * somewhere else. Said with the whole record before it happens.
+ */
+static void __maybe_unused hosted_interrupt_check(struct pt_regs *regs)
+{
+	unsigned long end = (unsigned long)hosted_stack_end();
+	unsigned long sp = hosted_stack_of(regs);
+	unsigned long *words = (unsigned long *)regs;
+	unsigned int i;
+
+	if (sp > (unsigned long)(regs + 1) && sp <= end)
+		return;
+	pr_emerg("hosted: interrupt record at %px on processor %d holds stack pointer %#lx, outside its stack (%#lx to %#lx)\n",
+		 regs, raw_smp_processor_id(), sp, end - THREAD_SIZE, end);
+	for (i = 0; i < sizeof(*regs) / sizeof(unsigned long); i++)
+		pr_emerg("hosted: interrupt record word %u: %#lx\n", i, words[i]);
+	BUG();
+}
+
 asmlinkage __visible void hosted_interrupt(struct pt_regs *regs)
 {
 	unsigned long waiting;
@@ -124,6 +190,9 @@ asmlinkage __visible void hosted_interrupt(struct pt_regs *regs)
 		hosted_irq_handle(waiting, regs);
 	if (IS_ENABLED(CONFIG_PREEMPTION) && !preempt_count() && need_resched())
 		preempt_schedule_irq();
+#ifdef __x86_64__
+	hosted_interrupt_check(regs);
+#endif
 }
 
 /*

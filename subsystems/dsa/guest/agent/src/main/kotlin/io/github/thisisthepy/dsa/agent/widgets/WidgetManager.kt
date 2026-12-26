@@ -520,6 +520,9 @@ class WidgetManager(
 
     /** The widgets waiting to be shown again after drawing them failed. */
     private val retrying = mutableSetOf<Int>()
+
+    /** How often in a row drawing each widget failed. */
+    private val failures = mutableMapOf<Int, Int>()
     private val shown = mutableMapOf<Int, WidgetSize>()
     private val lastFrame = mutableMapOf<Int, ByteArray>()
 
@@ -554,6 +557,9 @@ class WidgetManager(
     /** Whether a later start is scheduled already. */
     private var startScheduled = false
 
+    /** How often in a row the start was refused since something last said to try. */
+    private var refusals = 0
+
     /** Why the last start was refused, so each new reason is logged once. */
     private var refusal: String? = null
 
@@ -565,8 +571,9 @@ class WidgetManager(
      * starts before the user's storage is unlocked, and Android keeps no widgets until then,
      * so the widget host starts when the platform says the user is unlocked
      * ([WidgetPlatform.whenReady]), at once from there. A start refused all the same runs
-     * again through [later] until it succeeds. Until it has, the host hears nothing about
-     * widgets: an empty list would make it remove the ones placed.
+     * again through [later], [MAX_TRIES] times, and after that when the host connects or asks
+     * something about widgets. Until it succeeds the host hears nothing about widgets: an empty
+     * list would make it remove the ones placed.
      */
     fun start(later: (() -> Unit) -> Unit = {}, post: (() -> Unit) -> Unit) {
         this.post = post
@@ -594,10 +601,14 @@ class WidgetManager(
             )
         } catch (e: Exception) {
             val why = "${e.javaClass.name}: ${e.message}"
-            if (why != refusal) log.warn("the widget host did not start yet; trying again until it does", e)
+            if (why != refusal) log.warn("the widget host did not start yet; trying again", e)
             refusal = why
             waiting = true
-            if (!startScheduled) {
+            if (refusals == MAX_TRIES) {
+                refusals++
+                log.warn("the widget host does not start: $why; it is tried again when the host connects or asks for a widget")
+            } else if (refusals < MAX_TRIES && !startScheduled) {
+                refusals++
                 startScheduled = true
                 later {
                     startScheduled = false
@@ -666,7 +677,15 @@ class WidgetManager(
                 log.info("a widget request waits for the widget host to start: $why")
             }
             held += work
+            startAgain()
         }
+    }
+
+    /** Tries a start again that Android refused, as something asks for it. */
+    private fun startAgain() {
+        if (!waiting || startScheduled) return
+        refusals = 0
+        begin()
     }
 
     private fun placed(): List<Int> = try {
@@ -700,6 +719,7 @@ class WidgetManager(
         attempt("deleting widget $id") { platform.delete(id) }
         store.remove(id)
         shown.remove(id)
+        failures.remove(id)
         lastFrame.remove(id)
         drawn.remove(id)
         needs.remove(id)
@@ -746,7 +766,13 @@ class WidgetManager(
         lastFrame.clear()
         if (!started) {
             missedConnection = true
+            startAgain()
             return
+        }
+        // One that could not be drawn is tried again now that somebody looks.
+        for (id in failures.filterValues { it > MAX_TRIES }.keys) {
+            failures.remove(id)
+            shown[id]?.let { size -> if (id in placed()) show(id, size) }
         }
         announce()
         for ((id, image) in drawn.toList()) {
@@ -793,11 +819,18 @@ class WidgetManager(
     }
 
     /**
-     * A placed widget could not be drawn: it is shown again a little later, until it is, so a
-     * widget never stays without a view listening to its updates.
+     * A placed widget could not be drawn: it is shown again a little later, [MAX_TRIES] times,
+     * since what it needs may only just be starting. One that fails for good is tried again when
+     * the host connects or gives it a size.
      */
     private fun retry(id: Int) {
-        if (id !in shown || !retrying.add(id)) return
+        if (id !in shown || id in retrying) return
+        val failed = failures.merge(id, 1, Int::plus) ?: 1
+        if (failed > MAX_TRIES) {
+            log.warn("widget $id could not be drawn $failed times; it is tried again when the host connects or resizes it")
+            return
+        }
+        retrying += id
         later {
             retrying.remove(id)
             val size = shown[id] ?: return@later
@@ -1113,6 +1146,7 @@ class WidgetManager(
         }
         val size = WidgetSize(resize.width, resize.height, resize.densityDpi, resize.widthDp, resize.heightDp)
         if (shown[id] == size) return
+        failures.remove(id)
         store.save(id, size)
         show(id, size)
     }
@@ -1152,6 +1186,7 @@ class WidgetManager(
             log.warn("widget $id drew an image of ${png.size} bytes, more than $MAX_FRAME_BYTES; not sent")
             return
         }
+        failures.remove(id)
         drawn[id] = Drawn(width, height, png)
         if (!isConnected()) return
         if (lastFrame[id]?.contentEquals(png) == true) return
@@ -1183,6 +1218,9 @@ class WidgetManager(
         const val MAX_PREVIEWS_ASKED = 64
         const val MAX_WIDGETS = 64
         const val MAX_SIDE = 4096
+
+        /** How often what failed is tried again before it waits for something to ask for it. */
+        const val MAX_TRIES = 5
 
         /** How many requests wait for the widget host to start, at most. */
         const val MAX_HELD = 64

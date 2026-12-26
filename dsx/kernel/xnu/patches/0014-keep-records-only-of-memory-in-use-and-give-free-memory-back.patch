@@ -1,0 +1,660 @@
+Keep records only of memory in use, and give free memory back
+Every page counts as free from the start, and its records and its memory come with the 64 KiB it is
+in when the free queue has no page left. When all pages of 64 KiB are free the host gets both back.
+The free queue clumps pages by 64 KiB, gives those of broken clumps first and uses one color.
+Memory of the kernel's image and start that it frees goes to the host for good.
+
+diff --git a/osfmk/conf/files.x86_64 b/osfmk/conf/files.x86_64
+index 9253b32bba92..e5f9cfd0112f 100644
+--- a/osfmk/conf/files.x86_64
++++ b/osfmk/conf/files.x86_64
+@@ -29,6 +29,7 @@ osfmk/hosted/hosted_console.c	optional config_hosted
+ osfmk/hosted/hosted_interrupts.c	optional config_hosted
+ osfmk/hosted/hosted_trustcache.c	optional config_hosted
+ osfmk/hosted/hosted_pmap.c	optional config_hosted
++osfmk/hosted/hosted_pages.c	optional config_hosted
+ 
+ osfmk/x86_64/bcopy.s		standard
+ osfmk/x86_64/bzero.s		standard
+diff --git a/osfmk/i386/AT386/model_dep.c b/osfmk/i386/AT386/model_dep.c
+index 534a5c8a1c25..1ae3c86aef78 100644
+--- a/osfmk/i386/AT386/model_dep.c
++++ b/osfmk/i386/AT386/model_dep.c
+@@ -584,6 +584,8 @@ void
+ machine_init(void)
+ {
+ #if CONFIG_HOSTED
++	/* Nothing comes after this yet, so the host has back what is free. */
++	vm_page_give_back();
+ 	hosted_report_memory();
+ 	hosted_not_yet("the interrupt controller, the timer and the processors");
+ #endif
+diff --git a/osfmk/i386/i386_vm_init.c b/osfmk/i386/i386_vm_init.c
+index 963e61789ca8..5648d5f3f849 100644
+--- a/osfmk/i386/i386_vm_init.c
++++ b/osfmk/i386/i386_vm_init.c
+@@ -826,6 +826,10 @@ i386_vm_init(uint64_t   maxmem,
+ 			max_valid_low_ppnum = (ppnum_t)(max_valid_dma_address / PAGE_SIZE);
+ 		}
+ 	}
++#if CONFIG_HOSTED
++	/* No device takes memory by its number, so nothing is kept for those with short addresses. */
++	max_valid_dma_address = UINT64_MAX;
++#endif /* CONFIG_HOSTED */
+ 	if (avail_end >= max_valid_dma_address) {
+ 		if (!PE_parse_boot_argn("maxloreserve", &maxloreserve, sizeof(maxloreserve))) {
+ 			if (sane_size >= (ONEGIG * 15)) {
+diff --git a/osfmk/i386/machine_routines.c b/osfmk/i386/machine_routines.c
+index 2984334e6c79..17edd9610a3f 100644
+--- a/osfmk/i386/machine_routines.c
++++ b/osfmk/i386/machine_routines.c
+@@ -60,6 +60,7 @@
+ #include <machine/machine_cpc.h>
+ #if CONFIG_HOSTED
+ #include <hosted/hosted.h>
++#include <hosted/hosted_pages.h>
+ #endif
+ #if DEBUG
+ #define DBG(x...)       kprintf("DBG: " x)
+@@ -210,8 +211,17 @@ ml_static_mfree(
+ #if CONFIG_HOSTED
+ 	/*
+ 	 * What the kernel took at its start and the image are in the direct map, which the
+-	 * tables describe in large pages and which is not taken apart. They stay the kernel's.
++	 * tables describe in large pages and which is not taken apart. The host gets the memory, and
++	 * the kernel does without the addresses, so there is no record to make.
+ 	 */
++	freed_pages = hosted_memory_retire(vaddr, size);
++	vm_page_lockspin_queues();
++	vm_page_wire_count -= freed_pages;
++	vm_page_wire_count_initial -= freed_pages;
++	if (vm_page_wire_count_on_boot != 0) {
++		vm_page_wire_count_on_boot -= freed_pages;
++	}
++	vm_page_unlock_queues();
+ 	return;
+ #endif
+ 
+diff --git a/osfmk/i386/pmap_common.c b/osfmk/i386/pmap_common.c
+index 47f209932134..bc9b2691a44c 100644
+--- a/osfmk/i386/pmap_common.c
++++ b/osfmk/i386/pmap_common.c
+@@ -205,7 +205,7 @@ pmap_has_managed_page(ppnum_t first, ppnum_t last)
+ 		if ((pn >= kdata_start) && (pn < kdata_end)) {
+ 			continue;
+ 		}
+-		result = (0 != (pmap_phys_attributes[pn] & PHYS_MANAGED));
++		result = IS_MANAGED_PAGE(pn);
+ 	}
+ 
+ 	return result;
+diff --git a/osfmk/i386/pmap_internal.h b/osfmk/i386/pmap_internal.h
+index b19ce7a71c50..3d4a09f0dfb5 100644
+--- a/osfmk/i386/pmap_internal.h
++++ b/osfmk/i386/pmap_internal.h
+@@ -414,9 +414,17 @@ pmap_pv_throttle(__unused pmap_t p)
+ #define lock_hash_hash(hash)    bit_lock(hash, (void *)pv_hash_lock_table)
+ #define unlock_hash_hash(hash)  bit_unlock(hash, (void *)pv_hash_lock_table)
+ 
++#if CONFIG_HOSTED
++extern ppnum_t hosted_first_page;
++/* All the memory there is, and what is kept of a page in memory the host has is not read. */
++#define IS_MANAGED_PAGE(x)                              \
++	((unsigned int)(x) <= last_managed_page &&      \
++	 (unsigned int)(x) >= hosted_first_page)
++#else
+ #define IS_MANAGED_PAGE(x)                              \
+ 	((unsigned int)(x) <= last_managed_page &&      \
+ 	 ((unsigned long long)pmap_phys_attributes[x] & PHYS_MANAGED))
++#endif
+ #define IS_INTERNAL_PAGE(x)                     \
+ 	(IS_MANAGED_PAGE(x) && ((unsigned long long)pmap_phys_attributes[x] & PHYS_INTERNAL))
+ #define IS_REUSABLE_PAGE(x)                     \
+diff --git a/osfmk/vm/vm_page.h b/osfmk/vm/vm_page.h
+index 08f5e0cd848b..b28ed8fdd4b6 100644
+--- a/osfmk/vm/vm_page.h
++++ b/osfmk/vm/vm_page.h
+@@ -81,7 +81,12 @@
+ #include <sys/kern_memorystatus_xnu.h>
+ 
+ #if __x86_64__
++#if CONFIG_HOSTED
++/* hosted/hosted_pages.c: no page has a record before it is used, and all of them count as free */
++#define XNU_VM_HAS_DELAYED_PAGES        0
++#else
+ #define XNU_VM_HAS_DELAYED_PAGES        1
++#endif
+ #define XNU_VM_HAS_LOPAGE               1
+ #define XNU_VM_HAS_LINEAR_PAGES_ARRAY   0
+ #else
+@@ -882,6 +887,12 @@ MACRO_END
+  *     entry is returned by reference
+  *     end is returned by reference
+  */
++#if CONFIG_HOSTED
++#define VM_PAGE_LEAVES_CLUMP(entry)     hosted_piece_broken(VM_PAGE_GET_PHYS_PAGE(entry))
++#else
++#define VM_PAGE_LEAVES_CLUMP(entry)     ((void)0)
++#endif
++
+ #define vm_page_queue_remove_first_with_clump(head, entry, end)              \
+ MACRO_BEGIN                                                                  \
+ 	vm_page_packed_t __pck_head = VM_PAGE_PACK_PTR(head);                \
+@@ -893,6 +904,7 @@ MACRO_BEGIN                                                                  \
+ 	__next = (vm_page_t)VM_PAGE_UNPACK_PTR(__pck_next);                  \
+                                                                              \
+ 	(end) = 0;                                                           \
++	VM_PAGE_LEAVES_CLUMP(entry);                                         \
+ 	if (__pck_head == __pck_next) {                                      \
+ 	        (head)->prev = __pck_head;                                   \
+ 	        (end) = 1;                                                   \
+@@ -1698,6 +1710,10 @@ extern void             vm_free_delayed_pages(void);
+ 
+ extern void             vm_pages_array_finalize(void);
+ 
++#if CONFIG_HOSTED
++extern void             vm_page_give_back(void);
++#endif /* CONFIG_HOSTED */
++
+ extern void             vm_page_reactivate_all_throttled(void);
+ 
+ extern void vm_pressure_response(void);
+diff --git a/osfmk/vm/vm_page_internal.h b/osfmk/vm/vm_page_internal.h
+index 9ed679441a20..c2be66820d3a 100644
+--- a/osfmk/vm/vm_page_internal.h
++++ b/osfmk/vm/vm_page_internal.h
+@@ -363,6 +363,9 @@ vm_page_remque(
+ }
+ 
+ #if defined(__x86_64__)
++#if CONFIG_HOSTED
++extern void hosted_piece_whole(ppnum_t page);
++#endif /* CONFIG_HOSTED */
+ /*
+  * Insert a new page into a free queue and clump pages within the same 16K boundary together
+  */
+@@ -425,6 +428,12 @@ vm_page_queue_enter_clump(
+ 	}
+ 
+ 	/* if elt is not part of vm_pages or if 1st page in clump, insert at tail */
++#if CONFIG_HOSTED
++	/* or at the head: the clumps at the tail are whole, and are to stay so */
++	if (prev == NULL) {
++		prev = (vm_page_queue_entry_t)head;
++	}
++#endif /* CONFIG_HOSTED */
+ 	if (prev == NULL) {
+ 		prev = (vm_page_queue_entry_t)VM_PAGE_UNPACK_PTR(head->prev);
+ 	}
+@@ -436,6 +445,33 @@ vm_page_queue_enter_clump(
+ 	prev->next = next->prev = VM_PAGE_PACK_PTR(elt);
+ 	__DEBUG_STAT_INCREMENT_INSERTS;
+ 
++#if CONFIG_HOSTED
++	/*
++	 * A clump that is free as a whole goes to the tail. The host gets its memory unless the
++	 * pages before it do not last.
++	 */
++	if (n_free == vm_clump_size) {
++		vm_page_queue_entry_t last_next;
++
++		last_next = (vm_page_queue_entry_t)VM_PAGE_UNPACK_PTR(last->next);
++		if (last_next != head) {
++			vm_page_queue_entry_t first_prev, head_prev;
++
++			first_prev = (vm_page_queue_entry_t)VM_PAGE_UNPACK_PTR(first->prev);
++			first_prev->next = last->next;
++			last_next->prev = first->prev;
++
++			head_prev = (vm_page_queue_entry_t)VM_PAGE_UNPACK_PTR(head->prev);
++			first->prev = head->prev;
++			last->next = VM_PAGE_PACK_PTR(head);
++			head_prev->next = VM_PAGE_PACK_PTR(first);
++			head->prev = VM_PAGE_PACK_PTR(last);
++		}
++		hosted_piece_whole(VM_PAGE_GET_PHYS_PAGE(elt));
++	}
++	return;
++#endif /* CONFIG_HOSTED */
++
+ 	/*
+ 	 * Check if clump needs to be promoted to head.
+ 	 */
+diff --git a/osfmk/vm/vm_resident.c b/osfmk/vm/vm_resident.c
+index a197300503bf..cb9f814cca19 100644
+--- a/osfmk/vm/vm_resident.c
++++ b/osfmk/vm/vm_resident.c
+@@ -114,6 +114,7 @@
+ #if defined (__x86_64__)
+ #include <i386/misc_protos.h>
+ #if CONFIG_HOSTED
++#include <hosted/hosted_pages.h>
+ #include <hosted/hosted_pmap.h>
+ #endif
+ #endif
+@@ -390,6 +391,10 @@ SECURITY_READ_ONLY_LATE(uint32_t)  vm_pages_count;
+ #if XNU_VM_HAS_LINEAR_PAGES_ARRAY
+ SECURITY_READ_ONLY_LATE(ppnum_t)   vm_pages_first_pnum;
+ #endif /* XNU_VM_HAS_LINEAR_PAGES_ARRAY */
++#if CONFIG_HOSTED
++/* The page of vm_pages[0]. The others follow it one by one, for the memory has no hole. */
++static SECURITY_READ_ONLY_LATE(ppnum_t) vm_pages_first;
++#endif /* CONFIG_HOSTED */
+ #if HAS_MTE
+ SECURITY_READ_ONLY_LATE(vm_page_t) vm_pages_tag_storage;
+ SECURITY_READ_ONLY_LATE(vm_page_t) vm_pages_tag_storage_end;
+@@ -684,7 +689,11 @@ vm_page_is_restricted(vm_page_t mem)
+ #ifdef __x86_64__
+ 
+ #define MAX_CLUMP_SIZE      16
++#if CONFIG_HOSTED
++#define DEFAULT_CLUMP_SIZE  HOSTED_PIECE_PAGES  /* what the host takes back at once */
++#else
+ #define DEFAULT_CLUMP_SIZE  4
++#endif
+ 
+ unsigned int vm_clump_size, vm_clump_mask, vm_clump_shift, vm_clump_promote_threshold;
+ 
+@@ -710,9 +719,11 @@ vm_page_setup_clump( void )
+ 	unsigned int override, n;
+ 
+ 	vm_clump_size = DEFAULT_CLUMP_SIZE;
++#if !CONFIG_HOSTED /* the host has one size */
+ 	if (PE_parse_boot_argn("clump_size", &override, sizeof(override))) {
+ 		vm_clump_size = override;
+ 	}
++#endif /* !CONFIG_HOSTED */
+ 
+ 	if (vm_clump_size > MAX_CLUMP_SIZE) {
+ 		panic("vm_page_setup_clump:: clump_size is too large!");
+@@ -1361,6 +1372,141 @@ vm_page_free_queue_handle_wakeups_and_unlock(vmp_free_list_result_t vmpr)
+ #undef DONATE_TO_WAITERS
+ }
+ 
++#if CONFIG_HOSTED
++/*
++ * Puts the pages of a piece, whose memory and records are there, on the free queue, and wakes who
++ * waits for pages. The lock of the pieces is held.
++ */
++static void
++vm_page_piece_enter(ppnum_t first, bool new_records)
++{
++	vmp_free_list_result_t result = { .vmpr_regular = HOSTED_PIECE_PAGES };
++
++	if (new_records) {
++		for (ppnum_t pnum = first; pnum < first + HOSTED_PIECE_PAGES; pnum++) {
++			vm_page_init(vm_page_get(pnum - vm_pages_first), pnum);
++		}
++	}
++	vm_free_page_lock();
++	hosted_piece_came(first);
++	for (ppnum_t pnum = first; pnum < first + HOSTED_PIECE_PAGES; pnum++) {
++		vm_page_free_queue_enter(VM_MEMORY_CLASS_REGULAR,
++		    vm_page_get(pnum - vm_pages_first), pnum);
++	}
++	if (vm_page_free_queue_has_any_waiters()) {
++		vm_page_free_queue_handle_wakeups_and_unlock(result);
++	} else {
++		vm_free_page_unlock();
++	}
++}
++
++/*
++ * Brings a piece that is away. Its pages do not count as free until they are on the free queue:
++ * nobody could have them.
++ */
++static void
++vm_page_piece_bring(ppnum_t first)
++{
++	vm_free_page_lock();
++	VM_COUNTER_SUB(&vm_page_free_count, HOSTED_PIECE_PAGES);
++	vm_free_page_unlock();
++	hosted_piece_bring(first);
++	vm_page_piece_enter(first, true);
++}
++
++/*
++ * Has the free queue have a page, when none is left there and there are free pages all the same.
++ * Returns whether it is worth another look.
++ */
++static bool
++vm_page_free_more(vm_grab_options_t options)
++{
++	ppnum_t first;
++	bool    may, more;
++
++	hosted_pages_lock();
++	vm_free_page_lock();
++	may = vm_page_free_count > vm_page_free_reserved ||
++	    ((options & VM_PAGE_GRAB_VM_PRIV) && vm_page_free_count != 0);
++	more = may && vm_page_queue_free.vmpfq_count == 0 && hosted_piece_to_bring(&first);
++	may = may && (more || vm_page_queue_free.vmpfq_count != 0);
++	vm_free_page_unlock();
++	if (more) {
++		vm_page_piece_bring(first);
++	}
++	hosted_pages_unlock();
++	return may;
++}
++
++/*
++ * Before pages that follow each other are looked for: finds some in pieces that are free as a
++ * whole, brings those that are away, and has the search begin there.
++ */
++static void
++vm_page_free_more_contig(uint_t npages, ppnum_t max_pnum, ppnum_t pnum_mask, unsigned int *begin)
++{
++	ppnum_t from;
++
++	hosted_pages_lock();
++	vm_free_page_lock();
++	from = hosted_pieces_run(npages, max_pnum, pnum_mask);
++	if (vm_page_free_count < npages + vm_page_free_reserved) {
++		from = 0;
++	}
++	vm_free_page_unlock();
++	if (from != 0) {
++		for (ppnum_t pnum = from - from % HOSTED_PIECE_PAGES; pnum < from + npages;
++		    pnum += HOSTED_PIECE_PAGES) {
++			if (!hosted_page_there(pnum)) {
++				vm_page_piece_bring(pnum);
++			}
++		}
++		*begin = from - vm_pages_first;
++	}
++	hosted_pages_unlock();
++}
++
++/*
++ * Gives the host the memory of every piece whose pages are all on the free queue. They stay free.
++ */
++void
++vm_page_give_back(void)
++{
++	for (;;) {
++		vmp_free_list_result_t result = { .vmpr_regular = HOSTED_PIECE_PAGES };
++		ppnum_t first;
++
++		hosted_pages_lock();
++		vm_free_page_lock();
++		if (!hosted_piece_to_give(&first)) {
++			vm_free_page_unlock();
++			hosted_pages_unlock();
++			return;
++		}
++		for (ppnum_t pnum = first; pnum < first + HOSTED_PIECE_PAGES; pnum++) {
++			vm_page_free_queue_remove(VM_MEMORY_CLASS_REGULAR,
++			    vm_page_get(pnum - vm_pages_first), pnum, VM_PAGE_NOT_ON_Q);
++		}
++		hosted_piece_leaves(first);
++		vm_free_page_unlock();
++
++		if (!hosted_piece_give(first)) {
++			vm_page_piece_enter(first, false);
++			hosted_pages_unlock();
++			return;
++		}
++		vm_free_page_lock();
++		VM_COUNTER_ADD(&vm_page_free_count, HOSTED_PIECE_PAGES);
++		if (vm_page_free_queue_has_any_waiters()) {
++			vm_page_free_queue_handle_wakeups_and_unlock(result);
++		} else {
++			vm_free_page_unlock();
++		}
++		hosted_pages_unlock();
++	}
++}
++#endif /* CONFIG_HOSTED */
++
+ /*
+  * @abstract
+  * Given a list of pages, put each page on whichever global free queue is
+@@ -1623,6 +1769,9 @@ vm_page_free_queue_remove(
+ 	} else
+ #endif /* CONFIG_SPTM */
+ 	{
++#if CONFIG_HOSTED
++		hosted_piece_broken(pnum);
++#endif /* CONFIG_HOSTED */
+ 		vm_page_queue_remove(queue, mem, vmp_pageq);
+ 	}
+ 
+@@ -1822,6 +1971,10 @@ vm_page_set_colors( void )
+ 	} else {
+ 		n = DEFAULT_COLORS;                             /* use default if all else fails */
+ 	}
++#if CONFIG_HOSTED
++	/* Where the host's memory is in its caches the kernel does not know. */
++	n = 1;
++#endif /* CONFIG_HOSTED */
+ 	if (n == 0) {
+ 		n = 1;
+ 	}
+@@ -2325,6 +2478,7 @@ vm_page_bootstrap(
+ 	    pmap_steal_memory(vm_page_bucket_lock_count *
+ 	    sizeof(hw_lck_ticket_t), 0);
+ 
++#if !CONFIG_HOSTED /* they are zeros, and take no memory as long as nobody writes them */
+ 	for (i = 0; i < vm_page_bucket_count; i++) {
+ 		vm_page_bucket_t *bucket = &vm_page_buckets[i];
+ 
+@@ -2334,6 +2488,7 @@ vm_page_bootstrap(
+ 		bucket->hi_count = 0;
+ #endif /* MACH_PAGE_HASH_STATS */
+ 	}
++#endif /* !CONFIG_HOSTED */
+ 
+ 	for (i = 0; i < vm_page_bucket_lock_count; i++) {
+ 		hw_lck_ticket_init(&vm_page_bucket_locks[i], &vm_page_lck_grp_bucket);
+@@ -2454,7 +2609,7 @@ pmap_steal_memory_internal(
+ 		pmap_virtual_space(&virtual_space_start, &virtual_space_end);
+ 	}
+ 	if (might_free) {
+-		/* vm_pages[], whose addresses are packed: a page of its own to begin with. */
++		/* vm_pages[], whose addresses are packed, and the like: a page of its own to begin with. */
+ 		alignment = PAGE_SIZE;
+ 	}
+ 	addr = (rest_start + (alignment - 1)) & ~(alignment - 1);
+@@ -2473,9 +2628,12 @@ pmap_steal_memory_internal(
+ 			vm_page_stolen_count++;
+ 		}
+ 		rest_end = addr + map_addr;
+-		hosted_memory_ready(ptoa(phys_page) + PAGE_SIZE - map_addr, map_addr);
+ 	}
+ 	rest_start = addr + size;
++	if (!might_free) {
++		/* The other is addresses, whose memory comes as it is used. */
++		hosted_memory_ready(addr - physmap_base, size);
++	}
+ 	(void)kr;
+ 	(void)end;
+ 	(void)pmap_flags;
+@@ -2690,6 +2848,9 @@ pmap_startup(
+ 		kprintf("Filling vm_pages with pattern: 0x%x\n", fillval);
+ 	}
+ 
++#if CONFIG_HOSTED
++	hosted_pages_tables();
++#endif /* CONFIG_HOSTED */
+ #if XNU_VM_HAS_LINEAR_PAGES_ARRAY
+ 	mem_sz  = ptoa(pmap_free_pages_span());
+ #if HAS_MTE
+@@ -2747,6 +2908,38 @@ pmap_startup(
+ 	}
+ #endif /* CONFIG_SECLUDED_MEMORY */
+ 
++#if CONFIG_HOSTED
++	/*
++	 * All the pages that are left are free, and the host has the memory of all but those in the
++	 * pieces they share with what was taken before.
++	 */
++	while (pmap_next_page(&phys_page)) {
++		if (vm_pages_count == 0) {
++			vm_pages_first = phys_page;
++		} else if (phys_page != vm_pages_first + vm_pages_count) {
++			panic("pmap_startup(): the memory has a hole at page 0x%x", phys_page);
++		}
++		vm_pages_count++;
++	}
++	if (vm_pages_count == 0 || vm_pages_count > npages) {
++		panic("pmap_startup(): %u pages, and records for %u", vm_pages_count, npages);
++	}
++	vm_page_free_count = hosted_pages_start(vm_pages, sizeof(struct vm_page),
++	    npages * sizeof(struct vm_page), vm_pages_first, vm_pages_count);
++
++	vm_free_page_lock();
++	for (uint32_t i = 0; i < vm_pages_count; i++) {
++		i = hosted_page_next_there(vm_pages_first + i) - vm_pages_first;
++		if (i >= vm_pages_count) {
++			break;
++		}
++		vm_page_init(vm_page_get(i), vm_pages_first + i);
++		vm_page_free_queue_enter(VM_MEMORY_CLASS_REGULAR, vm_page_get(i), vm_pages_first + i);
++	}
++	vm_page_pages = vm_pages_count; /* used to report to user space */
++	vm_free_page_unlock();
++#else /* CONFIG_HOSTED */
++
+ #if defined(__x86_64__)
+ 
+ 	/*
+@@ -2835,6 +3028,7 @@ pmap_startup(
+ 	}
+ 
+ 	vm_free_page_unlock();
++#endif /* CONFIG_HOSTED */
+ 
+ 	absolutetime_to_nanoseconds(mach_absolute_time(), &now_ns);
+ 	printf("pmap_startup() init/release time: %lld microsec\n",
+@@ -5185,6 +5379,10 @@ again:
+ 	} else {
+ 		target = MIN(target, vm_page_free_count - vm_page_free_reserved);
+ 	}
++#if CONFIG_HOSTED
++	/* The others are away: vm_page_free_more(). */
++	target = MIN(target, vm_page_queue_free.vmpfq_count);
++#endif /* CONFIG_HOSTED */
+ #if HAS_MTE
+ 	if (grab_options & VM_PAGE_GRAB_MTE) {
+ 		mte_draw = target;
+@@ -5371,6 +5569,11 @@ restart:
+ 	 */
+ 
+ 	mem = vm_page_grab_slow(options);
++#if CONFIG_HOSTED
++	while (mem == VM_PAGE_NULL && vm_page_free_more(options)) {
++		mem = vm_page_grab_slow(options);
++	}
++#endif /* CONFIG_HOSTED */
+ 	if (mem != VM_PAGE_NULL) {
+ 		return vm_page_grab_finalize(options, mem);
+ 	}
+@@ -5452,8 +5655,14 @@ vm_page_grab_prime(void)
+ 	enable_preemption();
+ 
+ 	if (mem == VM_PAGE_NULL) {
++#if CONFIG_HOSTED
++		while (vm_page_grab_slow(VM_PAGE_GRAB_NOPAGEWAIT | VM_PAGE_GRAB_PRIME) ==
++		    VM_PAGE_NULL && vm_page_free_more(VM_PAGE_GRAB_NOPAGEWAIT)) {
++		}
++#else /* CONFIG_HOSTED */
+ 		(void)vm_page_grab_slow(VM_PAGE_GRAB_NOPAGEWAIT |
+ 		    VM_PAGE_GRAB_PRIME);
++#endif /* CONFIG_HOSTED */
+ 	}
+ #if HAS_MTE
+ 	if (tmem == VM_PAGE_NULL) {
+@@ -7966,6 +8175,11 @@ full_scan_again:
+ 		vm_free_delayed_pages_contig(contig_pages, max_pnum, pnum_mask);
+ 	}
+ #endif /* XNU_VM_HAS_DELAYED_PAGES */
++#if CONFIG_HOSTED
++	vm_page_free_more_contig(contig_pages, max_pnum, pnum_mask,
++	    (flags & KMA_LOMEM) ? &vm_page_lomem_find_contiguous_last_idx :
++	    &vm_page_find_contiguous_last_idx);
++#endif /* CONFIG_HOSTED */
+ 
+ 	vm_page_lock_queues();
+ 	vm_free_page_lock();
+@@ -8003,6 +8217,14 @@ retry:
+ 			 */
+ 			break;
+ 		}
++#if CONFIG_HOSTED
++		/* What is away has no records. */
++		if (!hosted_page_there(vm_pages_first + page_idx)) {
++			RESET_STATE_OF_RUN();
++			page_idx = hosted_page_next_there(vm_pages_first + page_idx) - vm_pages_first - 1;
++			continue;
++		}
++#endif /* CONFIG_HOSTED */
+ 		scanned++;
+ 		m = vm_page_get(page_idx);
+ 
+diff --git a/osfmk/x86_64/pmap.c b/osfmk/x86_64/pmap.c
+index 6d2c5e9b89a5..af9f4ccdb688 100644
+--- a/osfmk/x86_64/pmap.c
++++ b/osfmk/x86_64/pmap.c
+@@ -131,6 +131,7 @@
+ #if CONFIG_HOSTED
+ #include <hosted/host_table.h>
+ #include <hosted/hosted.h>
++#include <hosted/hosted_pages.h>
+ #include <hosted/hosted_pmap.h>
+ #endif
+ #include <i386/cpu_capabilities.h>
+@@ -817,11 +818,19 @@ KMEM_RANGE_REGISTER_DYNAMIC(pmap_struct, &pmap_struct_range, ^() {
+ 	vm_map_size_t s;
+ 
+ 	pmap_npages_early = i386_btop(avail_end);
++#if CONFIG_HOSTED
++	/* What is kept of each page is taken with the memory of the page: hosted/hosted_pages.c. */
++	s = (vm_map_size_t) (
++	(sizeof(struct pv_hashed_entry_t *) * (npvhashbuckets)) +
++	pv_lock_table_size(pmap_npages_early) +
++	pv_hash_lock_table_size((npvhashbuckets)));
++#else /* CONFIG_HOSTED */
+ 	s = (vm_map_size_t) (sizeof(struct pv_rooted_entry) * pmap_npages_early +
+ 	(sizeof(struct pv_hashed_entry_t *) * (npvhashbuckets)) +
+ 	pv_lock_table_size(pmap_npages_early) +
+ 	pv_hash_lock_table_size((npvhashbuckets)) +
+ 	pmap_npages_early);
++#endif /* CONFIG_HOSTED */
+ 	pmap_struct_size = round_page(s);
+ 	return pmap_struct_size;
+ });
+@@ -885,8 +894,12 @@ pmap_init(void)
+ 	/*
+ 	 *	Allocate the structures first to preserve word-alignment.
+ 	 */
++#if CONFIG_HOSTED
++	pv_head_table = (pv_rooted_entry_t) hosted_page_heads;
++#else
+ 	pv_head_table = (pv_rooted_entry_t) addr;
+ 	addr = (vm_offset_t) (pv_head_table + npages);
++#endif
+ 
+ 	pv_hash_table = (pv_hashed_entry_t *)addr;
+ 	addr = (vm_offset_t) (pv_hash_table + (npvhashbuckets));
+@@ -897,6 +910,13 @@ pmap_init(void)
+ 	pv_hash_lock_table = (char *) addr;
+ 	addr = (vm_offset_t) (pv_hash_lock_table + pv_hash_lock_table_size((npvhashbuckets)));
+ 
++#if CONFIG_HOSTED
++	pmap_phys_attributes = hosted_page_attributes;
++	last_managed_page = hosted_last_page;
++	(void)vaddr;
++	(void)vsize;
++	(void)ppn;
++#else /* CONFIG_HOSTED */
+ 	pmap_phys_attributes = (char *) addr;
+ 
+ 	ppnum_t  last_pn = i386_btop(avail_end);
+@@ -930,6 +950,7 @@ pmap_init(void)
+ 		vaddr += PAGE_SIZE;
+ 		vsize -= PAGE_SIZE;
+ 	}
++#endif /* CONFIG_HOSTED */
+ 	/*
+ 	 *	Create the zone of physical maps,
+ 	 *	and of the physical-to-virtual entries.

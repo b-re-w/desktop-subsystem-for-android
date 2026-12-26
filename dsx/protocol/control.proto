@@ -218,13 +218,17 @@ message TaskUpdated {
   // the window change size only from its corners, keeping its shape, and turn between portrait
   // and landscape. False when the agent cannot read it.
   bool non_resizeable = 42;
+  // The Linux user ID the task's app runs as (ApplicationInfo.uid), the user's part included.
+  // An app may name its processes as it likes, so the host tells an app's process by it where
+  // the name does not start with the package. 0 when the agent cannot read it.
+  uint32 uid = 43;
 }
 
 // An app overlay window: a window an app adds over other apps with the "display over other
 // apps" permission (SYSTEM_ALERT_WINDOW), such as floating lyrics, a chat head or a screen
 // filter. It is not part of any task, so the agent reports it as a window of its own, in a
 // TaskUpdated with `overlay` set, and the host shows it in a borderless window of its own that
-// stays above the others. The hwcomposer sends its frames as it sends a task's (TaskFrames),
+// stays above the others (a dialog of the system, `system_dialog`, does not). The hwcomposer sends its frames as it sends a task's (TaskFrames),
 // and TaskRemoved ends it: when its app removes or hides it, when the app's process dies.
 //
 // An overlay's ID is in the same space as task IDs and never equals one: the agent numbers
@@ -264,6 +268,11 @@ message OverlayWindow {
   // that window only. 0 for an app's overlay, and for a system dialog about no app or about an
   // app with no task, which the host shows on its own. `package_name` is then that app's.
   int32 owner_task_id = 5;
+  // Whether the window is a dialog of the system rather than an app's overlay, about an app or
+  // about none. The type does not say it: an app built for Android 7.1 or older adds its
+  // overlays with the same types. The host's window of a dialog of the system is an ordinary
+  // one among the user's windows, which others may cover; an app's overlay stays above them.
+  bool system_dialog = 6;
 }
 
 // Host to guest: the apps whose tasks start below the title bar, as the user chose for each
@@ -654,6 +663,32 @@ message InstalledApp {
   // sets the older android:isGame. The host lists games first where it offers settings for
   // games.
   bool game = 15;
+  // The Linux user ID the app runs as (ApplicationInfo.uid), the user's part included. The
+  // host tells by it which app a port of the guest is, as an app may name its processes as it
+  // likes. 0 when the agent cannot read it.
+  uint32 uid = 16;
+}
+
+// An installed app that no launcher lists. Its icon comes in a message of its own
+// (UnlistedAppIcon), as those of the others do.
+message UnlistedApp {
+  string package_name = 1;
+  // The app's own name; its package name when it has none.
+  string label = 2;
+  // As InstalledApp's.
+  uint32 uid = 3;
+}
+
+// Guest to host, from the agent: the icon of an app that no launcher lists, whose processes the
+// host shows by it. The agent sends it on each connection for every such app, and again when the
+// app is updated, before the InstalledApps that names the app.
+message UnlistedAppIcon {
+  string package_name = 1;
+  // As InstalledApp's.
+  bytes icon_png = 2;
+  // When the app was last updated, in milliseconds since the Unix epoch: the host keeps what it
+  // made for an app until this changes.
+  uint64 last_update_time_ms = 3;
 }
 
 // The native libraries of one ABI: the file names under `lib/<abi>/` of an APK, or of an APK
@@ -791,6 +826,14 @@ message UninstallResult {
 // of its own, so no message has to carry every icon at once.
 message InstalledApps {
   repeated string package_names = 1;
+  // The installed apps that no launcher lists, by package name: a turned off app, a keyboard, a
+  // part of the system that runs as an app does. The host shows them only where it names whose a
+  // process or a port of the guest is.
+  repeated UnlistedApp unlisted_apps = 2;
+  // Whether that is every app: false while the user's storage is locked, when only the apps
+  // that run that early can be read. An app that a complete list lacks is not installed any
+  // more, and the host forgets what the user chose for it.
+  bool complete = 3;
 }
 
 // One of an app's launcher shortcuts, as Android's ShortcutManager keeps them: a static one
@@ -1112,6 +1155,19 @@ message TasksShown {
   repeated int32 task_ids = 1;
 }
 
+// Host to guest, to the agent: the guest's processes the host's graphics renderer waits for.
+// While the guest rests with no window shown the host ends its renderer to give its memory
+// back, but never while an app holds pictures that exist only there. These processes hold some
+// and have no window of a task: once each is gone, or let go of what it holds, the renderer
+// ends. The agent ends those that Android keeps only as a cache, by Android's own means, and
+// leaves the others (one that plays, or runs a foreground service); for its own process it
+// lets go of what it drew with. Sent on each change, with the whole list; an empty one takes
+// the last back. The agent takes nothing to be waited for until it is told.
+message GraphicsWaits {
+  // The processes' IDs in the guest.
+  repeated uint32 process_ids = 1;
+}
+
 // Host to guest: the host computer's power. The guest's health HAL reports it as the battery,
 // and the agent follows its battery saver. Sent once after the connection opens, when the host
 // knows it, and on each change.
@@ -1175,6 +1231,16 @@ message HostConnection {
   // proxy on its own address, port 3128, behind which the process of each app finds the way to
   // each destination as the host's settings have it.
   bool proxied = 9;
+  // The address of the Wi-Fi's access point, six bytes in lower case hexadecimal with colons
+  // between them; empty when there is none or the host does not tell it.
+  string bssid = 10;
+  // How strong the Wi-Fi's signal is, in dBm; 0 when the host does not tell it.
+  sint32 rssi_dbm = 11;
+  // The middle of the Wi-Fi's channel, in MHz; 0 when the host does not tell it.
+  uint32 frequency_mhz = 12;
+  // How fast the Wi-Fi's link sends and receives, in Mbit/s; 0 when the host does not tell it.
+  uint32 tx_mbps = 13;
+  uint32 rx_mbps = 14;
 }
 
 // Host to guest: the refresh rate the guest's display runs at, in hertz. It is the user's
@@ -1241,14 +1307,11 @@ enum MemoryReportReason {
   MEMORY_REPORT_REASON_STALL = 2;
   // Tasks no longer wait on memory.
   MEMORY_REPORT_REASON_STALL_ENDED = 3;
-  // The guest reclaimed or trimmed its memory.
-  MEMORY_REPORT_REASON_RECLAIM = 4;
   // An app's processes ended.
   MEMORY_REPORT_REASON_APP_EXIT = 5;
-  // Apps that woke in the background were paged back out to zram.
-  MEMORY_REPORT_REASON_PAGEOUT = 6;
-  // Cold pages in zram were written to its backing disk.
-  MEMORY_REPORT_REASON_WRITEBACK = 7;
+  // The guest's own reclaim, pageout and zram writeback, which it no longer runs.
+  reserved 4, 6, 7;
+  reserved "MEMORY_REPORT_REASON_RECLAIM", "MEMORY_REPORT_REASON_PAGEOUT", "MEMORY_REPORT_REASON_WRITEBACK";
 }
 
 // Host to guest: whether the host computer is short of memory. While it is, the guest gives
@@ -1593,10 +1656,29 @@ message ClipboardSharing {
 // Host to guest: whether the user turned developer mode on. While it is on, the guest's adbd
 // listens on vsock port 5555, which the host bridges to a port on its loopback address;
 // while it is off, adbd is stopped. A guest boots with it off; the host says so when it is on,
-// each time the agent connects, and on every change after that. The control daemon handles it,
-// not the agent.
+// or was, each time the agent connects, and on every change after that. The control daemon has
+// init start or stop adbd; the agent then sets Android's own adb setting to the same.
 message DeveloperMode {
   bool on = 1;
+}
+
+// Host to guest, to the control daemon: the user's adb public key, for adbd to accept. The host
+// reads it from the user's own folder and sends it each time a program connects to developer
+// mode's port, before it lets that connection through to adbd: adb makes the key the first time it
+// runs, which may be after Android started. The daemon has init write it, in place of the one
+// before, and answers with AdbKeyInPlace once adbd finds it.
+message AdbKey {
+  // The base64 of adbkey.pub, without the user and host after it.
+  string public_key = 1;
+}
+
+// Guest to host, from the control daemon: adbd accepts the key of an AdbKey from now on, or why
+// it does not.
+message AdbKeyInPlace {
+  // The key it answers.
+  string public_key = 1;
+  // Why the key is not in place. Empty when it is.
+  string error = 2;
 }
 
 // Host to guest, to the control daemon: remove the ARM translation package's image that a DSA
@@ -1701,6 +1783,22 @@ message GoogleDeviceId {
   string id = 1;
 }
 
+// Host to guest, to the agent: asks for DataChecked. The host asks once Android has booted, and
+// only until Android has opened its data once.
+message CheckData {}
+
+// Guest to host, from the agent: whether Android can use the data it runs on. It answers
+// CheckData once the user's storage is unlocked and the agent has read the start of each
+// installed app's APK from /data.
+message DataChecked {
+  // The ID of the file system /data is on (f_fsid of statvfs).
+  fixed64 file_system = 1;
+  // How many installed apps' files were read.
+  uint32 apps = 2;
+  // Empty when all of them were read; otherwise what could not be, in words.
+  string problem = 3;
+}
+
 // How far an app may elevate to root, as the user set it on the host.
 enum RootLevel {
   // The app cannot ask: su does not exist for it.
@@ -1754,6 +1852,68 @@ message SuDecision {
   // Why it was refused, in words the person can act on, for su to print and the log to keep;
   // empty when approved.
   string reason = 3;
+}
+
+// Host to guest, to the control daemon: opens a shell for the host's terminal, as the shell
+// user, in a terminal of its own when `pty` is set. The daemon answers with ShellOutput while
+// the shell writes, and one ShellExited when it ends (or could not start).
+message ShellOpen {
+  // Chosen by the host, unique among the shells it has open in this guest.
+  uint64 shell_id = 1;
+  // The program and its arguments, run as they are without a shell in between; empty for
+  // the user's interactive shell.
+  repeated string command = 2;
+  // The terminal's size in character cells, when `pty` is set.
+  uint32 rows = 3;
+  uint32 cols = 4;
+  // True for a terminal (an interactive session); false for plain pipes, so a command's
+  // standard output and standard error stay apart and its bytes pass unchanged.
+  bool pty = 5;
+}
+
+// Host to guest: bytes the host's terminal typed or piped into a shell's standard input,
+// control characters included, which the terminal turns into signals as it would locally.
+message ShellInput {
+  uint64 shell_id = 1;
+  bytes data = 2;
+}
+
+// Host to guest: the host's terminal window changed size; the shell's terminal follows.
+message ShellResize {
+  uint64 shell_id = 1;
+  uint32 rows = 2;
+  uint32 cols = 3;
+}
+
+// Host to guest: the shell's standard input ended (`eof`), or the host's terminal went away
+// and the shell is hung up (`hang_up`).
+message ShellClose {
+  uint64 shell_id = 1;
+  bool hang_up = 2;
+}
+
+// Guest to host: what a shell wrote. `stderr` is set for its standard error, which only a
+// shell without a terminal has apart.
+message ShellOutput {
+  uint64 shell_id = 1;
+  bytes data = 2;
+  bool stderr = 3;
+}
+
+// Guest to host: a shell ended, with its exit code (128 plus the signal for one a signal
+// ended), or could not start (`error` says why, and the code is 127).
+message ShellExited {
+  uint64 shell_id = 1;
+  int32 exit_code = 2;
+  string error = 3;
+}
+
+// Guest to host: a shell took this many more bytes of its ShellInput. The host has at most
+// SHELL_INPUT_WINDOW bytes on the way that no such message has answered yet; the guest hangs a
+// shell up whose host sends more.
+message ShellInputTaken {
+  uint64 shell_id = 1;
+  uint32 count = 2;
 }
 
 // Guest to host, from the agent, which is Android's required package verifier: an install
@@ -3375,6 +3535,11 @@ message AccessibilityNode {
   string pane_title = 34;
   // Set for a top-level node: the window it is the root of.
   NodeWindow window = 35;
+  // What names the node for as long as its window and it live, in every tree of the task and
+  // whoever reads it: Android's own ID of the window and of the node in it. Another epoch or
+  // watch gives the node the same one, and no other node ever gets it. Empty when the guest
+  // cannot say.
+  string stable_id = 36;
 }
 
 // Guest to host, from the agent: something a screen reader should say for a watched task: an
@@ -4628,6 +4793,7 @@ message Envelope {
     GuestMemory guest_memory = 21;
     InstalledApp installed_app = 22;
     InstalledApps installed_apps = 23;
+    UnlistedAppIcon unlisted_app_icon = 930;
     AgentConnected agent_connected = 24;
     GuestBoot guest_boot = 25;
     ClipboardText clipboard_text = 26;
@@ -4644,6 +4810,8 @@ message Envelope {
     DisplayVsync display_vsync = 419;
     PowerHint power_hint = 110;
     DeveloperMode developer_mode = 140;
+    AdbKey adb_key = 142;
+    AdbKeyInPlace adb_key_in_place = 143;
     ArmTranslationRemove arm_translation_remove = 152;
     ArmTranslationQuery arm_translation_query = 153;
     ArmTranslationState arm_translation_state = 154;
@@ -4822,6 +4990,7 @@ message Envelope {
     LaunchPlacement launch_placement = 710;
     CaptionCompat caption_compat = 715;
     CaptionGeometry caption_geometry = 716;
+    GraphicsWaits graphics_waits = 717;
     GetWidgetPreviews get_widget_previews = 740;
     WidgetPreviews widget_previews = 741;
     BluetoothUse bluetooth_use = 800;
@@ -4864,5 +5033,14 @@ message Envelope {
     UserAuthRequest user_auth_request = 902;
     UserAuthResult user_auth_result = 903;
     FingerprintTouch fingerprint_touch = 904;
+    CheckData check_data = 905;
+    DataChecked data_checked = 906;
+    ShellOpen shell_open = 920;
+    ShellInput shell_input = 921;
+    ShellResize shell_resize = 922;
+    ShellClose shell_close = 923;
+    ShellOutput shell_output = 924;
+    ShellExited shell_exited = 925;
+    ShellInputTaken shell_input_taken = 926;
   }
 }

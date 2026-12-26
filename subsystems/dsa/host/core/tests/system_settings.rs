@@ -105,6 +105,17 @@ impl UserGuest for Following {
         Ok(())
     }
 
+    fn capture_frame(
+        &self,
+        _: i32,
+        _: u64,
+        _: dsa_host_core::screenshot::CaptureAsk,
+    ) -> Result<bool, dsa_host_core::tasks::TaskRequestError> {
+        Ok(false)
+    }
+
+    fn ready_task(&self, _: i32) {}
+
     fn captured(
         &self,
         _: &dsa_host_core::input::CaptureInput,
@@ -1856,4 +1867,57 @@ fn fr44_the_default_design_reaches_every_window_watching_the_maps() {
     };
     assert!(settings.set_key_map_look(&unknown).is_err());
     assert_eq!(settings.key_map_look().unwrap(), neon);
+}
+
+/// The cases the guest agent's own test reads, so the languages the host gives a boot are the
+/// ones the agent sets when it connects.
+#[test]
+fn fr30_a_boots_languages_are_the_ones_the_agent_would_set() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../guest/agent/src/test/vectors/host-languages.txt");
+    let cases = std::fs::read_to_string(&path).expect("the cases both sides read");
+    let list = |part: &str| -> Vec<String> {
+        part.split(',')
+            .filter(|tag| !tag.is_empty())
+            .map(str::to_owned)
+            .collect()
+    };
+    let mut read = 0;
+    for line in cases.lines() {
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let parts: Vec<&str> = line.split('|').collect();
+        let [locales, format, clock, day, wanted] = parts[..] else {
+            panic!("a case of other parts: {line}");
+        };
+        let settings = SystemSettings {
+            locales: list(locales),
+            regional_format: format.into(),
+            time_24_hour: clock == "24",
+            first_day_of_week: day.parse().expect("a day"),
+            ..SystemSettings::default()
+        };
+        assert_eq!(settings.checked().guest_languages(), list(wanted), "{line}");
+        read += 1;
+    }
+    assert!(read >= 10, "{read} cases");
+}
+
+/// Android keeps its first language in a system property, whose values are at most 91 bytes.
+#[test]
+fn fr30_the_longest_language_fits_the_property_android_keeps_it_in() {
+    let longest = format!("en-{}", ["abcdefgh"; 6].join("-"));
+    let settings = SystemSettings {
+        locales: vec![format!("{longest}-abcdefg")],
+        regional_format: "ko-KR".into(),
+        first_day_of_week: 1,
+        ..SystemSettings::default()
+    }
+    .checked();
+    assert_eq!(settings.locales.len(), 1);
+    assert!(settings.locales[0].len() <= dsa_host_core::system_settings::MAX_NAME);
+    let most = dsa_host_core::system_settings::MAX_NAME + "-u-fw-mon-hc-h23-rg-krzzzz".len();
+    assert!(most <= 91, "{most}");
+    assert!(settings.guest_languages()[0].len() <= most);
 }

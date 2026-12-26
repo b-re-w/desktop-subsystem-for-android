@@ -17,19 +17,18 @@ use std::time::Duration;
 
 use dsa_host_core::portable::{PortableAccount, PortableFile, PortableLayout};
 use dsa_host_core::ui_language::UiLanguage;
+use dsx_api::web::Policy;
 
 use crate::scm;
 
 /// The folders' access list for `configs` and `images`: SYSTEM and Administrators change them,
-/// the VMs read and run, and nothing is inherited from the drive, whose root lets any user
-/// change files. The same list the installer gives its own data folder.
-pub const MACHINE_FOLDER_SDDL: &str =
-    "D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;GRGX;;;S-1-5-83-0)";
+/// and nothing is inherited from the drive, whose root lets any user change files. The same
+/// list the installer gives its own data folder.
+pub const MACHINE_FOLDER_SDDL: &str = "D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)";
 
-/// One account's folder in `datas`: that account, SYSTEM and Administrators, and the VMs read
-/// the disk in it.
+/// One account's folder in `datas`: that account, SYSTEM and Administrators.
 pub fn account_dir_sddl(sid: &str) -> String {
-    format!("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;{sid})(A;OICI;GR;;;S-1-5-83-0)")
+    format!("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;{sid})")
 }
 
 /// `apps`: the account that last ran `dsa-portable.exe` writes its shortcuts there.
@@ -37,8 +36,8 @@ pub fn apps_dir_sddl(sid: &str) -> String {
     format!("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;{sid})")
 }
 
-/// Refuses a folder that is not on NTFS: Hyper-V's virtual disks, which hold Android's data,
-/// work only there, so a FAT or exFAT drive would let DSA install and then fail at Android's
+/// Refuses a folder that is not on NTFS: Android's data disk is a sparse file, which works
+/// only there, so a FAT or exFAT drive would let DSA install and then fail at Android's
 /// first start. Returns the file system's name.
 pub fn check_ntfs(path: &Path) -> Result<String, String> {
     use windows_sys::Win32::Storage::FileSystem::{GetVolumeInformationW, GetVolumePathNameW};
@@ -132,23 +131,23 @@ pub fn download_setup(file: &mut PortableFile, root: &Path, needed: &str) -> Res
         .update
         .clone()
         .ok_or("this folder names no program list to download a newer DSA from")?;
-    let policy = crate::https::Policy {
-        timeout: Duration::from_secs(60),
+    let web = dsa_host_core::update::web(crate::VERSION);
+    let policy = Policy {
         https_only: true,
-        follow_redirects: true,
-        limit: None,
+        ..Policy::DOWNLOAD
     };
     let fetch = |url: &str, out: &mut Vec<u8>| -> Result<(), String> {
-        crate::https::get(url, &policy, out).map(|_| ())
+        web.get(url, &policy, out).map(|_| ())
     };
     let (name, version) = dsa_host_core::portable::download_setup(&source, needed, root, &fetch)?;
-    let old = root.join(&file.setup);
-    if file.setup != name {
-        let _ = std::fs::remove_file(old);
-    }
-    file.setup = name;
+    let old = std::mem::replace(&mut file.setup, name);
     file.setup_version = version;
-    write_file(root, file)
+    write_file(root, file)?;
+    // Only once the file names the new one on the disk, so it never names one that is gone.
+    if file.setup != old {
+        let _ = std::fs::remove_file(root.join(old));
+    }
+    Ok(())
 }
 
 /// Runs the folder's setup program for `layout` and waits for it. The setup program asks
@@ -211,7 +210,7 @@ pub fn prepare(layout: &PortableLayout, old_sid: Option<&str>, sid: &str) -> Res
 /// command line, which names the settings file in `configs`. The service restarts on them
 /// when it was running.
 fn repoint(layout: &PortableLayout) -> Result<(), String> {
-    let set = |name: &str, value: String| set_dsa_value(name, &value);
+    let set = |name: &str, value: String| crate::paths::write_dsa_value(name, &value);
     set("DataFolder", format!("{}\\", folder_text(&layout.configs)))?;
     set(
         "UserDataFolder",
@@ -238,38 +237,12 @@ fn repoint(layout: &PortableLayout) -> Result<(), String> {
     let was_running = scm::stop_and_wait(scm::SERVICE_NAME, Duration::from_secs(60))?;
     scm::register_or_update_service(
         scm::SERVICE_NAME,
-        "Desktop Subsystem for Android Service",
+        dsa_exe_resources::names::SERVICE,
         &binary,
         scm::StartType::Automatic,
     )?;
     if was_running {
         scm::WindowsServiceStarter::new(scm::SERVICE_NAME, Duration::from_secs(60)).start()?;
-    }
-    Ok(())
-}
-
-fn set_dsa_value(name: &str, value: &str) -> Result<(), String> {
-    use windows_sys::Win32::System::Registry::{RegSetKeyValueW, HKEY_LOCAL_MACHINE, REG_SZ};
-    let wide = |text: &str| text.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
-    let key = wide(r"SOFTWARE\thisisthepy\DSA");
-    let value_name = wide(name);
-    let data = wide(value);
-    // SAFETY: NUL-terminated names, and string data of the byte length given.
-    let status = unsafe {
-        RegSetKeyValueW(
-            HKEY_LOCAL_MACHINE,
-            key.as_ptr(),
-            value_name.as_ptr(),
-            REG_SZ,
-            data.as_ptr().cast(),
-            (data.len() * 2) as u32,
-        )
-    };
-    if status != 0 {
-        return Err(format!(
-            "the installation's {name} cannot be recorded: {}",
-            std::io::Error::from_raw_os_error(status as i32)
-        ));
     }
     Ok(())
 }
@@ -348,10 +321,15 @@ pub fn computer_name() -> String {
 /// Rewrites `apps` for the account with SID `sid`, at the paths the folder has now.
 pub fn rewrite_apps(layout: &PortableLayout, sid: &str) -> Vec<String> {
     let root = crate::paths::UserRoot::from_dir(&layout.account_dir(sid));
+    let Some(dsa) = install_folder() else {
+        return vec!["DSA is not installed".into()];
+    };
     crate::start_menu::rewrite_for_account(
         &layout.apps,
         &root.start_menu_note(),
         &root.apps(),
+        &crate::app_programs::user_folder(&dsa, sid),
+        &dsa.join(crate::app_programs::window::TEMPLATE_NAME),
         &crate::start_menu::ShellLinks,
     )
 }
@@ -424,13 +402,12 @@ pub fn read_file(root: &Path) -> Result<PortableFile, String> {
     PortableFile::parse(&text)
 }
 
-/// Writes `portable.json`, through a temporary file so a cut never leaves half of it.
+/// Writes `portable.json`. It is on the disk when this returns: the drive may be pulled out right
+/// after, and the next computer finds the user's accounts and folders in it.
 pub fn write_file(root: &Path, file: &PortableFile) -> Result<(), String> {
     let path = root.join(dsa_host_core::portable::FILE_NAME);
-    let part = root.join(format!("{}.part", dsa_host_core::portable::FILE_NAME));
-    std::fs::write(&part, file.to_json())
-        .map_err(|e| format!("writing {}: {e}", part.display()))?;
-    std::fs::rename(&part, &path).map_err(|e| format!("writing {}: {e}", path.display()))
+    dsx_files::file_write::replace_on_disk(&path, file.to_json().as_bytes(), "json.part")
+        .map_err(|e| format!("writing {}: {e}", path.display()))
 }
 
 /// What `dsa-portable.exe` tells the user.
@@ -662,14 +639,28 @@ mod tests {
     }
 
     #[test]
-    fn fr46_portable_access_lists_name_the_account_and_let_vms_read_its_disk() {
+    fn fr46_portable_file_is_replaced_whole() {
+        let root = std::env::temp_dir().join(format!("dsa-portable-file-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for version in ["1.0.0", "1.0.1"] {
+            let text = format!(r#"{{"setup": "setup.exe", "setupVersion": "{version}"}}"#);
+            let file = PortableFile::parse(&text).unwrap();
+            write_file(&root, &file).unwrap();
+            assert_eq!(read_file(&root).unwrap(), file);
+        }
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 1);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn fr53_portable_access_lists_name_the_account_and_no_one_else() {
         let sid = "S-1-5-21-1-2-3-1001";
         let account = account_dir_sddl(sid);
         assert!(account.starts_with("D:P"));
         assert!(account.contains(&format!("(A;OICI;FA;;;{sid})")));
-        assert!(account.contains("(A;OICI;GR;;;S-1-5-83-0)"));
+        assert!(!account.contains("S-1-5-83-0"));
         assert!(!account.contains(";BU)"));
-        assert!(MACHINE_FOLDER_SDDL.contains("S-1-5-83-0"));
+        assert!(!MACHINE_FOLDER_SDDL.contains("S-1-5-83-0"));
         assert!(!MACHINE_FOLDER_SDDL.contains(";BU)"));
         assert!(apps_dir_sddl(sid).contains(sid));
     }

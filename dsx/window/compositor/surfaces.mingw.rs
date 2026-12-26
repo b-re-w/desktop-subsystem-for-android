@@ -35,6 +35,7 @@ use crate::compositor::frame_buffers::{
     buffers_shrank, copy_extent, image_bytes, sample_points, swapchain_change, uniform_colour,
     upload_problem, SwapchainChange, SAMPLE_GRID,
 };
+use crate::compositor::memory_frames::PixelOrder;
 use crate::compositor::splash;
 use crate::compositor::surface_calls::{
     band_to_answer, known_op, read_parts, READ_PART_BYTES, SURFACE_OP_CAPTION, SURFACE_OP_FILL,
@@ -58,7 +59,7 @@ use windows::Win32::Graphics::DirectComposition::{
 };
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_ALPHA_MODE, DXGI_ALPHA_MODE_IGNORE, DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT,
-    DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_UNKNOWN, DXGI_SAMPLE_DESC,
+    DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_UNKNOWN, DXGI_SAMPLE_DESC,
 };
 use windows::Win32::Graphics::Dxgi::{
     IDXGIFactoryMedia, IDXGISwapChain2, DXGI_ERROR_FRAME_STATISTICS_DISJOINT,
@@ -67,6 +68,7 @@ use windows::Win32::Graphics::Dxgi::{
     DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL, DXGI_USAGE_RENDER_TARGET_OUTPUT,
 };
 
+use super::gpu::format_of;
 use super::log::{
     host_clock, input_trace, input_trace_on, note, trace_detailed, trace_stage, CompositorLogger,
 };
@@ -264,6 +266,8 @@ pub struct WindowSurfaces {
     devices: Arc<super::device_recovery::Held<Devices>>,
     generation: u64,
     frame: Option<Chain>,
+    /// The order of the pixels `frame` has.
+    frame_order: PixelOrder,
     /// The frame surface the host's compositor shows the task's textures on as they are
     /// ([`FrameSurface`]), in place of `frame` where the GPU supports it.
     presentation: Option<FrameSurface>,
@@ -331,6 +335,7 @@ impl WindowSurfaces {
             devices,
             generation,
             frame: None,
+            frame_order: PixelOrder::default(),
             presentation: None,
             no_presentation: false,
             kept: None,
@@ -620,14 +625,30 @@ impl WindowSurfaces {
                 Ok(())
             }
             SURFACE_OP_READ_FRAME => {
-                let Some((texture, region)) = self.newest.clone() else {
-                    return Ok(());
+                let (texture, region) = if call.texture_id != 0 {
+                    // A frame that need not have been presented: a minimized window's.
+                    match texture {
+                        Some((texture, id))
+                            if id == call.texture_id && texture.generation() == self.generation =>
+                        {
+                            let size = texture.size();
+                            let region = copy_extent((call.width, call.height), size, size)
+                                .ok_or("the frame has no pixels")?;
+                            (texture, region)
+                        }
+                        _ => return Err(STALE_FRAME.into()),
+                    }
+                } else {
+                    match self.newest.clone() {
+                        Some((texture, region)) if texture.generation() == self.generation => {
+                            (texture, region)
+                        }
+                        _ => return Ok(()),
+                    }
                 };
-                if texture.generation() != self.generation {
-                    return Ok(());
-                }
                 let rgba = self.read_frame(texture.texture(), region)?;
                 answer.has_frame = true;
+                answer.no_secure_layer = texture.no_secure_layer();
                 answer.frame_width = region.0;
                 answer.frame_height = region.1;
                 for range in read_parts(region.0, region.1, READ_PART_BYTES) {
@@ -736,6 +757,11 @@ impl WindowSurfaces {
             self.after_frame(call, texture, region, answer, parts)?;
             return Ok(());
         }
+        // A swapchain takes a copy only of pixels in its own order.
+        if self.frame_order != texture.order() && self.frame.take().is_some() {
+            self.gpu.let_go();
+        }
+        self.frame_order = texture.order();
         let wanted = call.buffer_count.max(2);
         let mut change = swapchain_change(self.frame.as_ref().map(|f| f.size), texture_size);
         if change == SwapchainChange::Keep && self.frame.as_ref().is_some_and(|f| f.count != wanted)
@@ -748,7 +774,7 @@ impl WindowSurfaces {
                     &devices,
                     size,
                     wanted,
-                    DXGI_FORMAT_R8G8B8A8_UNORM,
+                    format_of(texture.order()),
                     // The guest's buffers are premultiplied, as the desktop's compositor takes
                     // them.
                     if call.see_through {
@@ -974,6 +1000,7 @@ impl WindowSurfaces {
         if call.capture {
             let rgba = self.read_frame(texture.texture(), region)?;
             answer.has_frame = true;
+            answer.no_secure_layer = texture.no_secure_layer();
             answer.frame_width = region.0;
             answer.frame_height = region.1;
             for range in read_parts(region.0, region.1, READ_PART_BYTES) {
@@ -1175,6 +1202,7 @@ impl WindowSurfaces {
         let mut changed = None;
         if self.band_pending {
             let probe = self.band_probe.clone()?;
+            let order = order_of(&probe);
             let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
             let flags = D3D11_MAP_FLAG_DO_NOT_WAIT.0 as u32;
             match context.Map(&probe, 0, D3D11_MAP_READ, flags, Some(&mut mapped)) {
@@ -1185,7 +1213,7 @@ impl WindowSurfaces {
                         (0..BAND_SAMPLES as usize)
                             .map(|column| {
                                 let at = base.add(index * pitch + column * 4);
-                                let pixel = std::slice::from_raw_parts(at, 4);
+                                let pixel = as_rgba(at.cast::<[u8; 4]>().read(), order);
                                 // RGBA bytes, as 0xAARRGGBB.
                                 u32::from_be_bytes([pixel[3], pixel[0], pixel[1], pixel[2]])
                             })
@@ -1255,9 +1283,11 @@ impl WindowSurfaces {
         {
             return changed;
         }
+        let order = order_of(texture);
+        keep_order(&mut self.band_probe, order);
         if self.band_probe.is_none() {
             let made = devices.device.CreateTexture2D(
-                &staging_desc(BAND_SAMPLES, 2),
+                &staging_desc(BAND_SAMPLES, 2, order),
                 None,
                 Some(&mut self.band_probe),
             );
@@ -1312,10 +1342,15 @@ impl WindowSurfaces {
         if width == 0 || height == 0 {
             return Err("the window has no frame to read".into());
         }
+        let order = order_of(texture);
         let mut staging = None;
         self.devices
             .device
-            .CreateTexture2D(&staging_desc(width, height), None, Some(&mut staging))
+            .CreateTexture2D(
+                &staging_desc(width, height, order),
+                None,
+                Some(&mut staging),
+            )
             .map_err(|e| failed("creating the texture a screenshot is read into", e))?;
         let staging = staging.ok_or("creating the texture a screenshot is read into gave none")?;
         let context = self
@@ -1343,6 +1378,11 @@ impl WindowSurfaces {
             pixels.extend_from_slice(std::slice::from_raw_parts(start, row));
         }
         context.Unmap(&staging, 0);
+        if order == PixelOrder::Bgra {
+            for pixel in pixels.chunks_exact_mut(4) {
+                pixel.swap(0, 2);
+            }
+        }
         Ok(pixels)
     }
 
@@ -1371,11 +1411,13 @@ impl WindowSurfaces {
         region: (u32, u32),
     ) -> Result<Option<[u8; 4]>, String> {
         let devices = Arc::clone(&self.devices);
+        let order = order_of(texture);
+        keep_order(&mut self.samples, order);
         if self.samples.is_none() {
             devices
                 .device
                 .CreateTexture2D(
-                    &staging_desc(SAMPLE_GRID, SAMPLE_GRID),
+                    &staging_desc(SAMPLE_GRID, SAMPLE_GRID, order),
                     None,
                     Some(&mut self.samples),
                 )
@@ -1416,7 +1458,7 @@ impl WindowSurfaces {
             for column in 0..SAMPLE_GRID as usize {
                 let mut pixel = [0u8; 4];
                 std::ptr::copy_nonoverlapping(start.add(column * 4), pixel.as_mut_ptr(), 4);
-                pixels.push(pixel);
+                pixels.push(as_rgba(pixel, order));
             }
         }
         context.Unmap(samples, 0);
@@ -1531,13 +1573,14 @@ impl WindowSurfaces {
         if width == 0 || height == 0 {
             return Ok(());
         }
+        let order = order_of(texture);
         if self
             .last_frame
             .as_ref()
-            .is_none_or(|(_, size)| *size != (width, height))
+            .is_none_or(|(last, size)| *size != (width, height) || order_of(last) != order)
         {
             self.last_frame = None;
-            let mut desc = staging_desc(width, height);
+            let mut desc = staging_desc(width, height, order);
             desc.Usage = D3D11_USAGE_DEFAULT;
             desc.CPUAccessFlags = 0;
             let mut made = None;
@@ -1565,18 +1608,20 @@ impl WindowSurfaces {
         Ok(())
     }
 
-    /// The pixels of `area` of `source`, as tightly packed RGBA rows. Waits for the GPU.
+    /// The pixels of `area` of `source`, as tightly packed rows. Waits for the GPU.
     unsafe fn read_area(
         &mut self,
         source: &ID3D11Texture2D,
         area: Area,
     ) -> Result<Vec<u8>, String> {
         let devices = Arc::clone(&self.devices);
+        let order = order_of(source);
+        keep_order(&mut self.readback, order);
         if self.readback.is_none() {
             devices
                 .device
                 .CreateTexture2D(
-                    &staging_desc(visible_change::SIDE, visible_change::SIDE),
+                    &staging_desc(visible_change::SIDE, visible_change::SIDE, order),
                     None,
                     Some(&mut self.readback),
                 )
@@ -1618,14 +1663,49 @@ enum Image {
     Fill,
 }
 
-/// A staging texture's description: `width` x `height` RGBA pixels the CPU reads.
-fn staging_desc(width: u32, height: u32) -> D3D11_TEXTURE2D_DESC {
+/// The order of the bytes of `texture`'s pixels.
+///
+/// # Safety
+///
+/// A plain COM call on a texture the caller holds.
+unsafe fn order_of(texture: &ID3D11Texture2D) -> PixelOrder {
+    let mut desc = D3D11_TEXTURE2D_DESC::default();
+    texture.GetDesc(&mut desc);
+    if desc.Format == format_of(PixelOrder::Bgra) {
+        PixelOrder::Bgra
+    } else {
+        PixelOrder::Rgba
+    }
+}
+
+/// Lets go of a texture kept to read frames into when the frames' pixels are in another order
+/// now, since nothing is copied between the two.
+///
+/// # Safety
+///
+/// As [`order_of`].
+unsafe fn keep_order(kept: &mut Option<ID3D11Texture2D>, order: PixelOrder) {
+    if kept.as_ref().is_some_and(|kept| order_of(kept) != order) {
+        *kept = None;
+    }
+}
+
+/// Four bytes of a pixel read from a texture of `order`, as red, green, blue and alpha.
+fn as_rgba(pixel: [u8; 4], order: PixelOrder) -> [u8; 4] {
+    match order {
+        PixelOrder::Bgra => [pixel[2], pixel[1], pixel[0], pixel[3]],
+        _ => pixel,
+    }
+}
+
+/// A staging texture's description: `width` x `height` pixels in `order` the CPU reads.
+fn staging_desc(width: u32, height: u32, order: PixelOrder) -> D3D11_TEXTURE2D_DESC {
     D3D11_TEXTURE2D_DESC {
         Width: width,
         Height: height,
         MipLevels: 1,
         ArraySize: 1,
-        Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+        Format: format_of(order),
         SampleDesc: DXGI_SAMPLE_DESC {
             Count: 1,
             Quality: 0,

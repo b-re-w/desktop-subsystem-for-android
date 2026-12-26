@@ -51,107 +51,8 @@ msgstr "종료하는 중"
 msgid "Not ready"
 msgstr "준비되지 않음"
 
-msgid "Virtual machine (crosvm)"
-msgstr "가상 머신(crosvm)"
-
-msgid "Window manager"
-msgstr "창 관리자"
-
-msgid "Graphics renderer"
-msgstr "그래픽 렌더러"
-
-msgid "App window"
-msgstr "앱 창"
-
-msgid "Service"
-msgstr "서비스"
-
-msgid "Other process"
-msgstr "기타 프로세스"
-
-msgid "Process {0}, {1} private"
-msgstr "프로세스 {0}, 전용 {1}"
-
-msgid "Process {0}, {1} private. Shared by every user of this computer."
-msgstr "프로세스 {0}, 전용 {1}. 이 컴퓨터의 모든 사용자가 함께 씁니다."
-
-msgid "Apps and system"
-msgstr "앱과 시스템"
-
-msgid "{0} in memory, {1} compressed"
-msgstr "메모리 {0}, 압축 메모리 {1}"
-
-msgid "Google Play services"
-msgstr "Google Play 서비스"
-
-msgid "The Google apps you installed, {0} processes: {1}"
-msgstr "설치한 Google 앱, 프로세스 {0}개: {1}"
-
 msgid "unknown"
 msgstr "알 수 없음"
-
-msgid "Cache"
-msgstr "캐시"
-
-msgid "File contents kept in memory. Android drops them when it needs the memory."
-msgstr "메모리에 올려 둔 파일 내용입니다. 메모리가 필요하면 Android가 비웁니다."
-
-msgid "Kernel caches"
-msgstr "커널 캐시"
-
-msgid "Kernel caches the kernel can free on demand."
-msgstr "커널이 필요할 때 비울 수 있는 캐시입니다."
-
-msgid "Shared memory"
-msgstr "공유 메모리"
-
-msgid "Compressed memory"
-msgstr "압축 메모리"
-
-msgid "Holds {0} of pages, compressed"
-msgstr "페이지 {0}를 압축해 보관합니다"
-
-msgid "Free"
-msgstr "비어 있음"
-
-msgid "Kernel objects"
-msgstr "커널 객체"
-
-msgid "Memory the kernel keeps for its own data and cannot reclaim"
-msgstr "커널이 자기 데이터에 쓰고 회수할 수 없는 메모리"
-
-msgid "Thread stacks"
-msgstr "스레드 스택"
-
-msgid "Page tables"
-msgstr "페이지 테이블"
-
-msgid "Kernel mappings (vmalloc)"
-msgstr "커널 매핑(vmalloc)"
-
-msgid "Per-CPU data"
-msgstr "CPU별 데이터"
-
-msgid "Drivers"
-msgstr "드라이버"
-
-msgid "What no counter names, such as GPU and DMA buffers"
-msgstr "GPU와 DMA 버퍼처럼 어떤 카운터에도 잡히지 않는 메모리"
-
-msgid "Reserved at boot"
-msgstr "부팅 때 예약"
-
-msgid "Kernel code, page structures and buffers, of {0} given; contiguous area {1}"
-msgstr "받은 {0} 중 커널 코드, 페이지 구조체, 버퍼. 연속 영역 {1}"
-
-msgid "Process {0}"
-msgstr "프로세스 {0}"
-
-msgid "Process {0}, Google Play services"
-msgstr "프로세스 {0}, Google Play 서비스"
-
-msgid "Automatic"
-msgstr "자동"
 
 msgid "The GPU of the primary monitor (recommended)"
 msgstr "주 모니터의 GPU(권장)"
@@ -279,14 +180,20 @@ msgstr "Android가 앱을 설치하는 ABI: {0}"
 msgid "Android is not running, so what it supports now is not known."
 msgstr "Android가 실행 중이 아니어서 지금 지원하는 것을 알 수 없습니다."
 
-msgid "Connected through this computer (NAT). Android apps see it as Wi-Fi, with no data charges."
-msgstr "이 컴퓨터를 거쳐 연결되어 있습니다(NAT). Android 앱에는 데이터 요금이 없는 와이파이로 보입니다."
-
-msgid "Connected to this computer's network as a device of its own (advanced networking)."
-msgstr "이 컴퓨터의 네트워크에 독립된 기기로 연결되어 있습니다(고급 네트워킹)."
-
 msgid "Android is not running, so it has no network yet."
 msgstr "Android가 실행 중이 아니어서 아직 네트워크가 없습니다."
+
+msgid "Ethernet"
+msgstr "이더넷"
+
+msgid "Wi-Fi"
+msgstr "Wi-Fi"
+
+msgid "Mobile data"
+msgstr "모바일 데이터"
+
+msgid "Not connected"
+msgstr "연결 안 됨"
 
 msgid "The DSA service does not report the network. Update DSA to see it."
 msgstr "DSA 서비스가 네트워크를 알려 주지 않습니다. DSA를 업데이트하면 볼 수 있습니다."
@@ -627,8 +534,8 @@ msgstr "{0}이(가) Android에 전달되지 않았습니다. {1}"
 msgid "State"
 msgstr "상태"
 
-msgid "Desktop Subsystem for Android™ runs Android in its own lightweight virtual machine and shows each app in its own window."
-msgstr "Desktop Subsystem for Android™는 Android를 전용 경량 가상 머신에서 실행하고, 앱마다 자기 창으로 보여 줍니다."
+msgid "Desktop Subsystem for Android™ runs Android's kernel as a program of this computer and shows each app in its own window."
+msgstr "Desktop Subsystem for Android™는 Android의 커널을 이 컴퓨터의 프로그램으로 실행하고 앱마다 별도의 창으로 보여 줍니다."
 
 msgid "Android"
 msgstr "Android"
@@ -675,56 +582,230 @@ msgstr "DSA 서비스에 상태를 다시 묻습니다."
 msgid "Something went wrong"
 msgstr "문제가 생겼습니다"
 
-msgid "On this computer"
-msgstr "이 컴퓨터에서"
-
-msgid "In use on this computer"
-msgstr "이 컴퓨터에서 사용 중"
-
-msgid "The RAM the virtual machine, the window manager, the graphics renderer, the app windows and the service hold now."
-msgstr "가상 머신, 창 관리자, 그래픽 렌더러, 앱 창, 서비스가 지금 차지한 RAM입니다."
-
-msgid "Android's VM now"
-msgstr "지금 Android VM"
-
-msgid "The memory the VM holds on this computer, and how much of it Android uses"
-msgstr "VM이 이 컴퓨터에서 차지한 메모리와 그중 Android가 쓰는 양"
-
-msgid "Inside Android"
-msgstr "Android 안에서"
-
-msgid "Available to Android"
-msgstr "Android가 쓸 수 있는 메모리"
-
 msgid "Android's kernel"
 msgstr "Android 커널"
-
-msgid "Largest processes"
-msgstr "메모리를 많이 쓰는 프로세스"
 
 msgid "Memory limit"
 msgstr "메모리 한도"
 
-msgid "The most memory Android may grow to. Android takes only what it needs and returns the rest at once. Automatic sets no fixed limit: up to this computer's memory less what Linux keeps. Takes effect the next time Android starts."
-msgstr "Android가 늘어날 수 있는 최대 메모리입니다. Android는 필요한 만큼만 쓰고 나머지는 바로 돌려줍니다. 자동이면 고정된 한도가 없고, 이 컴퓨터의 메모리에서 Linux 몫을 뺀 만큼까지 늘어납니다. 다음에 Android를 시작할 때 적용됩니다."
+msgid "In use by Android and DSA"
+msgstr "Android와 DSA가 사용 중"
+
+msgid "{0} private + {1} shared"
+msgstr "전용 {0} + 공유 {1}"
+
+msgid "{0} private. What processes share could not be counted."
+msgstr "전용 {0}. 프로세스가 함께 쓰는 양은 셀 수 없었습니다."
+
+msgid "Private is what each process has alone. Shared is what several processes use together; a list of processes leaves it out or counts it for each."
+msgstr "전용은 각 프로세스가 혼자 쓰는 메모리입니다. 공유는 여러 프로세스가 함께 쓰는 메모리입니다. 프로세스 목록은 이것을 빼거나 프로세스마다 셉니다."
+
+msgid "Android's system"
+msgstr "Android 시스템"
+
+msgid "DSA's programs on this computer"
+msgstr "이 컴퓨터의 DSA 프로그램"
+
+msgid "In front"
+msgstr "앞에 있음"
+
+msgid "In the background"
+msgstr "백그라운드"
+
+msgid "Cached"
+msgstr "캐시됨"
+
+msgid "{0} processes"
+msgstr "프로세스 {0}개"
+
+msgid "Show {0} more"
+msgstr "{0}개 더 보기"
+
+msgid "Show fewer"
+msgstr "접기"
+
+msgid "The most memory Android may use, if you want to set one. Nothing is reserved: Android takes only what it needs and gives the rest back. Applies from the next start of Android."
+msgstr "한도를 두고 싶을 때 정하는, Android가 쓸 수 있는 최대 메모리입니다. 미리 잡아 두는 메모리는 없습니다. Android는 필요한 만큼만 쓰고 나머지는 돌려줍니다. 다음에 Android를 시작할 때 적용됩니다."
+
+msgid "No limit"
+msgstr "한도 없음"
+
+msgid "Runs Android's programs and decides what each may reach"
+msgstr "Android의 프로그램을 실행하고 각 프로그램이 무엇에 접근할 수 있는지 정합니다"
+
+msgid "Memory programs share"
+msgstr "프로그램이 함께 쓰는 메모리"
+
+msgid "Pictures and data that Android's programs hand to each other without copying"
+msgstr "Android의 프로그램이 복사하지 않고 서로 넘겨주는 화면과 데이터입니다"
+
+msgid "Contents of files"
+msgstr "파일 내용"
+
+msgid "Parts of Android's files kept so they open at once"
+msgstr "바로 열리도록 남겨 둔 Android 파일의 일부입니다"
+
+msgid "File names"
+msgstr "파일 이름"
+
+msgid "Names of files and folders the kernel remembers, given back when room is needed"
+msgstr "커널이 기억하는 파일과 폴더의 이름입니다. 자리가 필요하면 비웁니다"
+
+msgid "The kernel's records"
+msgstr "커널의 기록"
+
+msgid "What it notes about programs, connections and open files"
+msgstr "프로그램, 연결, 열린 파일에 대해 커널이 적어 두는 내용입니다"
+
+msgid "Memory maps"
+msgstr "메모리 지도"
+
+msgid "Where the memory of each program is"
+msgstr "각 프로그램의 메모리가 어디에 있는지 나타냅니다"
+
+msgid "Kernel stacks"
+msgstr "커널 스택"
+
+msgid "What the kernel needs for each thread while it works for it"
+msgstr "커널이 스레드마다 일을 처리하는 동안 쓰는 공간입니다"
+
+msgid "Lent to the graphics renderer"
+msgstr "그래픽 렌더러에 빌려준 메모리"
+
+msgid "Pictures and commands that Android and DSA's own programs both use"
+msgstr "Android와 DSA의 프로그램이 함께 쓰는 화면과 명령입니다"
+
+msgid "Held, not in use"
+msgstr "잡아 두었지만 쓰지 않음"
+
+msgid "Free pieces that are too small to give back to this computer"
+msgstr "너무 작아서 이 컴퓨터에 돌려줄 수 없는 빈 조각입니다"
+
+msgid "Everything else in the kernel"
+msgstr "그 밖의 커널 메모리"
+
+msgid "Its code and what no counter names"
+msgstr "커널의 코드와 어떤 계수기에도 잡히지 않는 부분입니다"
+
+msgid "Memory Android's programs and its kernel share"
+msgstr "프로그램과 커널이 함께 쓰는 메모리"
+
+msgid "The kernel has not said yet what it is used for"
+msgstr "무엇에 쓰는지 커널이 아직 알려 주지 않았습니다"
+
+msgid "Android system"
+msgstr "Android 시스템"
+
+msgid "Keeps apps, windows, notifications and permissions working"
+msgstr "앱, 창, 알림, 권한이 동작하게 합니다"
+
+msgid "Screen composer"
+msgstr "화면 합성"
+
+msgid "Puts together what each window shows"
+msgstr "각 창에 보이는 내용을 모아 그립니다"
+
+msgid "App starter"
+msgstr "앱 시작 도우미"
+
+msgid "Starts every app from a prepared copy, so it opens fast"
+msgstr "준비해 둔 사본에서 앱을 시작해 빨리 열리게 합니다"
+
+msgid "Sound, video and camera"
+msgstr "소리, 동영상, 카메라"
+
+msgid "Plays and records for the apps"
+msgstr "앱을 대신해 재생하고 녹음하고 촬영합니다"
+
+msgid "Connects the apps to the network, Wi-Fi and Bluetooth"
+msgstr "앱을 네트워크, Wi-Fi, Bluetooth에 연결합니다"
+
+msgid "Hardware services"
+msgstr "하드웨어 서비스"
+
+msgid "Lets Android use this computer's screen, sensors, sound and other devices"
+msgstr "Android가 이 컴퓨터의 화면, 센서, 소리와 다른 장치를 쓰게 합니다"
+
+msgid "Storage"
+msgstr "저장소"
+
+msgid "Looks after files, app installs and shared folders"
+msgstr "파일, 앱 설치, 공유 폴더를 맡습니다"
+
+msgid "Keys and locks"
+msgstr "키와 잠금"
+
+msgid "Keeps the apps' keys and checks the screen lock"
+msgstr "앱의 키를 보관하고 화면 잠금을 확인합니다"
+
+msgid "Notes what happens, to find faults"
+msgstr "문제를 찾을 수 있도록 일어난 일을 적습니다"
+
+msgid "Basic services"
+msgstr "기본 서비스"
+
+msgid "Starts Android's services and lets them find each other"
+msgstr "Android의 서비스를 시작하고 서로 찾게 합니다"
+
+msgid "Contacts, calendar and downloads"
+msgstr "연락처, 캘린더, 다운로드"
+
+msgid "Data that several apps use"
+msgstr "여러 앱이 쓰는 데이터입니다"
+
+msgid "Web content"
+msgstr "웹 콘텐츠"
+
+msgid "Shows web pages inside apps"
+msgstr "앱 안에서 웹 페이지를 보여 줍니다"
+
+msgid "DSA in Android"
+msgstr "Android 안의 DSA"
+
+msgid "Connects Android with this computer: windows, clipboard and files"
+msgstr "Android와 이 컴퓨터를 잇습니다: 창, 클립보드, 파일"
+
+msgid "Google Play services"
+msgstr "Google Play 서비스"
+
+msgid "What Google apps need: accounts, messages and updates"
+msgstr "Google 앱에 필요한 것입니다: 계정, 메시지, 업데이트"
+
+msgid "Processes without a name yet"
+msgstr "아직 이름이 없는 프로세스"
+
+msgid "They have just started, or Android's kernel has not said what they are"
+msgstr "방금 시작했거나, 무엇인지 Android의 커널이 아직 알려 주지 않았습니다"
+
+msgid "Window manager"
+msgstr "창 관리자"
+
+msgid "Shows each Android app as a window of this computer"
+msgstr "Android 앱을 각각 이 컴퓨터의 창으로 보여 줍니다"
+
+msgid "Graphics renderer"
+msgstr "그래픽 렌더러"
+
+msgid "Draws the apps' pictures on the graphics card"
+msgstr "앱의 화면을 그래픽 카드로 그립니다"
+
+msgid "App windows"
+msgstr "앱 창"
+
+msgid "A program for each open app window"
+msgstr "열려 있는 앱 창마다 하나씩 있는 프로그램입니다"
+
+msgid "DSA service"
+msgstr "DSA 서비스"
+
+msgid "Starts and stops Android for every user of this computer and answers the settings app"
+msgstr "이 컴퓨터의 모든 사용자를 위해 Android를 시작하고 끝내며 설정 앱에 답합니다"
 
 msgid "The memory could not be measured"
 msgstr "메모리를 측정하지 못했습니다"
 
-msgid "{0}: used by Android {1}, free, not yet returned {2}"
-msgstr "{0}: Android 사용 {1}, 비어 있지만 아직 돌려주지 않음 {2}"
-
 msgid "Android is not running, so it takes no memory on this computer."
 msgstr "Android가 실행 중이 아니므로 이 컴퓨터의 메모리를 쓰지 않습니다."
-
-msgid "No report yet. Android reports how it uses its memory a few minutes after it starts."
-msgstr "아직 보고가 없습니다. Android는 시작하고 몇 분 뒤에 메모리 사용 내역을 보고합니다."
-
-msgid "Reported {0} seconds ago"
-msgstr "{0}초 전에 보고됨"
-
-msgid "{0} available of {1}"
-msgstr "{1} 중 {0} 사용 가능"
 
 msgid "Render GPU"
 msgstr "렌더링 GPU"
@@ -975,41 +1056,53 @@ msgstr "기본값으로 되돌렸습니다. 지금 쓰려면 Android를 다시 �
 msgid "Android started again with this identity."
 msgstr "Android가 이 기기 정보로 다시 시작했습니다."
 
-msgid "Android's network"
-msgstr "Android의 네트워크"
-
 msgid "Connection"
 msgstr "연결"
-
-msgid "Address"
-msgstr "주소"
 
 msgid "DNS"
 msgstr "DNS"
 
-msgid "Answered by this computer's resolver, so its hosts file, VPN and DNS filters apply to Android apps."
-msgstr "이 컴퓨터의 해석기가 응답합니다. 이 컴퓨터의 hosts 파일, VPN, DNS 필터가 Android 앱에도 적용됩니다."
+msgid "Ports apps are listening on"
+msgstr "앱이 듣고 있는 포트"
 
-msgid "This computer's resolver does not answer, so Android asks the network's DNS servers: {0}"
-msgstr "이 컴퓨터의 해석기가 응답하지 않아 Android가 네트워크의 DNS 서버에 직접 묻습니다: {0}"
+msgid "Programs outside Android reach an open port at localhost. Each port is closed until you open it, and your choice is kept until the app is uninstalled. Closing a port refuses new connections; connections that are already open go on."
+msgstr "열린 포트에는 Android 밖의 프로그램이 localhost로 접속합니다. 포트는 직접 열기 전까지 닫혀 있고, 선택은 앱을 제거할 때까지 유지됩니다. 포트를 닫으면 새 연결을 거부하고, 이미 열린 연결은 계속됩니다."
 
-msgid "Gateway"
-msgstr "게이트웨이"
+msgid "No app listens on a port now."
+msgstr "지금 포트에서 듣고 있는 앱이 없습니다."
 
-msgid "Advanced networking is not in use"
-msgstr "고급 네트워킹을 쓰지 못하고 있습니다"
+msgid "{0}, port {1}"
+msgstr "{0}, 포트 {1}"
+
+msgid "Unknown Android program"
+msgstr "알 수 없는 Android 프로그램"
+
+msgid "Open at {0}"
+msgstr "{0}에서 열림"
+
+msgid "Closed"
+msgstr "닫힘"
+
+msgid "Not open: something else uses {0}. Choose another port."
+msgstr "열리지 않음: {0}을(를) 다른 곳에서 쓰고 있습니다. 다른 포트를 고르세요."
+
+msgid "Opens at {0} when the app listens again"
+msgstr "앱이 다시 들으면 {0}에서 열림"
+
+msgid "The app does not listen at localhost, so this port cannot be opened."
+msgstr "앱이 localhost에서 듣지 않아 이 포트를 열 수 없습니다."
+
+msgid "It is not known which app this is, so its port cannot be opened."
+msgstr "어느 앱인지 알 수 없어 포트를 열 수 없습니다."
+
+msgid "The switch is for all of these apps, as they share one Android user."
+msgstr "이 앱들은 하나의 Android 사용자를 함께 쓰므로 스위치가 모든 앱에 적용됩니다."
+
+msgid "Port at localhost"
+msgstr "localhost의 포트"
 
 msgid "Restart Android to apply"
 msgstr "적용하려면 Android를 다시 시작하세요"
-
-msgid "The change applies the next time Android starts. Stop Android on the General page, then open an app."
-msgstr "바뀐 설정은 Android가 다음에 시작할 때 적용됩니다. 일반 페이지에서 Android를 중지한 뒤 앱을 여세요."
-
-msgid "Advanced networking"
-msgstr "고급 네트워킹"
-
-msgid "Off by default. When on, Android joins this computer's network as a device of its own. Other devices on the network and Android apps can then reach each other directly. Programs on this computer can always reach a server in Android at the address above."
-msgstr "기본값은 꺼짐입니다. 켜면 Android가 이 컴퓨터의 네트워크에 독립된 기기로 들어갑니다. 그러면 네트워크의 다른 기기와 Android 앱이 서로 바로 닿습니다. 이 컴퓨터의 프로그램은 언제나 위의 주소로 Android의 서버에 닿을 수 있습니다."
 
 msgid "Trusted certificates"
 msgstr "신뢰할 수 있는 인증서"
@@ -1905,24 +1998,6 @@ msgstr "받아서 설치하는 중…"
 
 msgid "Not installed: {0}"
 msgstr "설치하지 못했습니다: {0}"
-
-msgid "Memory that several processes use together, such as window images and graphics buffers. It is freed when the apps using it close."
-msgstr "여러 프로세스가 함께 쓰는 메모리입니다. 창 화면과 그래픽 버퍼가 여기에 들어갑니다. 쓰던 앱을 닫으면 풀립니다."
-
-msgid "Memory nothing uses right now. Android hands it back to the PC, so it does not take up the PC's RAM."
-msgstr "지금 아무것도 쓰지 않는 메모리입니다. Android가 PC에 돌려주므로 PC의 RAM을 차지하지 않습니다."
-
-msgid "Working space the kernel keeps for every running thread. It shrinks as apps close."
-msgstr "실행 중인 스레드마다 커널이 두는 작업 공간입니다. 앱을 닫으면 줄어듭니다."
-
-msgid "The maps that tell the processor where each app's memory is in RAM. They shrink as apps close."
-msgstr "각 앱의 메모리가 RAM의 어디에 있는지 프로세서에 알려 주는 지도입니다. 앱을 닫으면 줄어듭니다."
-
-msgid "Large buffers the kernel and its drivers set aside, for graphics among others. They are freed when no longer needed."
-msgstr "커널과 드라이버가 따로 잡아 두는 큰 버퍼입니다. 그래픽 등에 씁니다. 필요 없어지면 풀립니다."
-
-msgid "Data the kernel keeps once for each processor core. Its size is fixed when Android starts."
-msgstr "커널이 프로세서 코어마다 하나씩 두는 데이터입니다. 크기는 Android가 시작할 때 정해집니다."
 
 msgid "Games"
 msgstr "게임"

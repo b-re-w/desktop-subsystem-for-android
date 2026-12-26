@@ -47,7 +47,7 @@
     <value>Состояние</value>
   </data>
   <data name="GeneralStateCard.Description" xml:space="preserve">
-    <value>Desktop Subsystem for Android™ запускает Android в собственной лёгкой виртуальной машине и показывает каждое приложение в отдельном окне.</value>
+    <value>Desktop Subsystem for Android™ запускает ядро Android как программу этого компьютера и показывает каждое приложение в отдельном окне.</value>
   </data>
   <data name="StartButton.Content" xml:space="preserve">
     <value>Запустить</value>
@@ -79,7 +79,7 @@
     <value>Этот компьютер не может запустить Android, потому что виртуализация выключена. Используемая версия Android сохраняется. Проверьте три пункта и перезагрузите компьютер:
 1. Включите виртуализацию (Intel VT-x или AMD-V) в настройках UEFI/BIOS компьютера.
 Когда она включена, диспетчер задач показывает «Виртуализация: Включено» в разделе «Производительность», «ЦП».
-2. Включите компонент Windows «Платформа виртуальной машины» (Включение или отключение компонентов Windows).
+2. Включите компонент Windows «Платформа низкоуровневой оболочки Windows» (Включение или отключение компонентов Windows).
 3. Гипервизор не должен быть отключён в конфигурации загрузки.
 Если bcdedit показывает «hypervisorlaunchtype Off», выполните «bcdedit /set hypervisorlaunchtype auto» от имени администратора.</value>
   </data>
@@ -95,13 +95,16 @@
     <value>Виртуализация (Intel VT-x или AMD-V) выключена в настройках UEFI/BIOS компьютера: включите её там. Когда она включена, диспетчер задач показывает «Виртуализация: Включено» в разделе «Производительность», «ЦП».</value>
   </data>
   <data name="LastReason_VirtualizationFeature" xml:space="preserve">
-    <value>Компонент Windows «Платформа виртуальной машины» выключен. Включите его (Включение или отключение компонентов Windows).</value>
+    <value>Компонент Windows «Платформа низкоуровневой оболочки Windows» выключен. Включите его (Включение или отключение компонентов Windows).</value>
   </data>
   <data name="LastReason_VirtualizationLaunchOff" xml:space="preserve">
     <value>Конфигурация загрузки не даёт запуститься гипервизору («hypervisorlaunchtype Off»). Выполните «bcdedit /set hypervisorlaunchtype auto» от имени администратора.</value>
   </data>
+  <data name="LastReason_VirtualizationRestart" xml:space="preserve">
+    <value>Этот компьютер не может запустить Android, потому что виртуализация выключена. Используемая версия Android сохраняется. Всё, что нужно Android, уже включено, но Windows начнёт использовать это только после перезагрузки: перезагрузите компьютер.</value>
+  </data>
   <data name="LastReason_InvalidConfiguration" xml:space="preserve">
-    <value>Windows отклонила параметры виртуальной машины Android. Обновите или переустановите DSA.</value>
+    <value>Параметры, с которыми запускается Android, недопустимы. Обновите или переустановите DSA.</value>
   </data>
   <data name="LastReason_OutOfMemory" xml:space="preserve">
     <value>Недостаточно памяти для запуска Android. Закройте другие приложения и повторите попытку.</value>
@@ -250,113 +253,230 @@
   <data name="MemoryErrorBar.Title" xml:space="preserve">
     <value>Не удалось измерить память</value>
   </data>
-  <data name="MemoryHostHeader.Text" xml:space="preserve">
-    <value>На этом компьютере</value>
-  </data>
   <data name="MemoryHostTotalCard.Header" xml:space="preserve">
-    <value>Используется на этом компьютере</value>
-  </data>
-  <data name="MemoryHostTotalCard.Description" xml:space="preserve">
-    <value>ОЗУ, которое сейчас занимают виртуальная машина, диспетчер окон, графический отрисовщик, окна приложений и служба.</value>
+    <value>Занято Android и DSA</value>
   </data>
   <data name="MemoryHostNone.Text" xml:space="preserve">
     <value>Android не запущен, поэтому не занимает память на этом компьютере.</value>
   </data>
-  <data name="MemoryGuestHeader.Text" xml:space="preserve">
-    <value>Внутри Android</value>
+  <data name="Memory_Split" xml:space="preserve">
+    <value>{0} частной + {1} общей</value>
   </data>
-  <data name="MemoryGuestNoneBar.Title" xml:space="preserve">
-    <value>Отчёта пока нет</value>
+  <data name="Memory_SplitUnknown" xml:space="preserve">
+    <value>{0} частной. Не удалось посчитать, что процессы используют вместе.</value>
   </data>
-  <data name="MemoryGuestNoneBar.Message" xml:space="preserve">
-    <value>Android сообщает, как использует память, через несколько минут после запуска.</value>
+  <data name="Memory_Meaning" xml:space="preserve">
+    <value>Частная память есть только у одного процесса, её и показывает диспетчер задач. Общей пользуются несколько процессов вместе; диспетчер задач её не учитывает.</value>
   </data>
-  <data name="MemoryGuestTotalCard.Header" xml:space="preserve">
-    <value>Доступно для Android</value>
+  <data name="MemoryPart_apps" xml:space="preserve">
+    <value>Приложения</value>
   </data>
-  <data name="MemoryAvailableOf.Text" xml:space="preserve">
-    <value>доступно из</value>
+  <data name="MemoryPart_system" xml:space="preserve">
+    <value>Система Android</value>
   </data>
-  <data name="MemoryTopHeader.Text" xml:space="preserve">
-    <value>Самые крупные процессы</value>
+  <data name="MemoryPart_kernel" xml:space="preserve">
+    <value>Ядро Android</value>
   </data>
-  <data name="Role_Vm" xml:space="preserve">
-    <value>Виртуальная машина (vmmem)</value>
+  <data name="MemoryPart_programs" xml:space="preserve">
+    <value>Программы DSA на этом компьютере</value>
   </data>
-  <data name="Role_WindowManager" xml:space="preserve">
-    <value>Диспетчер окон</value>
+  <data name="Memory_Front" xml:space="preserve">
+    <value>На переднем плане</value>
   </data>
-  <data name="Role_Renderer" xml:space="preserve">
-    <value>Графический отрисовщик</value>
+  <data name="Memory_Background" xml:space="preserve">
+    <value>В фоне</value>
   </data>
-  <data name="Role_AppWindow" xml:space="preserve">
-    <value>Окно приложения</value>
+  <data name="Memory_Cached" xml:space="preserve">
+    <value>В кэше</value>
   </data>
-  <data name="Role_Service" xml:space="preserve">
-    <value>Служба</value>
+  <data name="Memory_Processes" xml:space="preserve">
+    <value>Процессов: {0}</value>
   </data>
-  <data name="Role_Other" xml:space="preserve">
-    <value>Другой процесс</value>
+  <data name="Memory_More" xml:space="preserve">
+    <value>Показать ещё {0}</value>
   </data>
-  <data name="Memory_ProcessDetail" xml:space="preserve">
-    <value>Процесс {0}, личная память {1}</value>
+  <data name="Memory_Fewer" xml:space="preserve">
+    <value>Свернуть</value>
   </data>
-  <data name="Memory_ServiceDetail" xml:space="preserve">
-    <value>Процесс {0}, личная память {1}. Общий для всех пользователей этого компьютера.</value>
+  <data name="MemoryRow_kernel" xml:space="preserve">
+    <value>Ядро Android</value>
   </data>
-  <data name="Memory_ReportAge" xml:space="preserve">
-    <value>Отчёт получен {0} с назад</value>
+  <data name="MemoryRow_kernel_Text" xml:space="preserve">
+    <value>Выполняет программы Android и решает, к чему каждая имеет доступ</value>
   </data>
-  <data name="Memory_Apps" xml:space="preserve">
-    <value>Приложения и система</value>
+  <data name="MemoryRow_shared_memory" xml:space="preserve">
+    <value>Общая память программ</value>
   </data>
-  <data name="Memory_AppsDetail" xml:space="preserve">
-    <value>В памяти {0}, сжато {1}</value>
+  <data name="MemoryRow_shared_memory_Text" xml:space="preserve">
+    <value>Изображения и данные, которые программы Android передают друг другу без копирования</value>
   </data>
-  <data name="Memory_Cache" xml:space="preserve">
-    <value>Кэш</value>
+  <data name="MemoryRow_file_pages" xml:space="preserve">
+    <value>Содержимое файлов</value>
   </data>
-  <data name="Memory_CacheDetail" xml:space="preserve">
-    <value>Содержимое файлов, хранящееся в памяти. Android освобождает его, когда нужна память.</value>
+  <data name="MemoryRow_file_pages_Text" xml:space="preserve">
+    <value>Части файлов Android, оставленные в памяти, чтобы открывались сразу</value>
   </data>
-  <data name="Memory_Kernel" xml:space="preserve">
-    <value>Кэши ядра</value>
+  <data name="MemoryRow_file_names" xml:space="preserve">
+    <value>Имена файлов</value>
   </data>
-  <data name="Memory_KernelDetail" xml:space="preserve">
-    <value>Кэши, которые ядро может освободить по требованию.</value>
+  <data name="MemoryRow_file_names_Text" xml:space="preserve">
+    <value>Имена файлов и папок, которые помнит ядро; освобождаются, когда нужно место</value>
   </data>
-  <data name="Memory_Shared" xml:space="preserve">
-    <value>Общая память</value>
+  <data name="MemoryRow_kernel_records" xml:space="preserve">
+    <value>Записи ядра</value>
   </data>
-  <data name="Memory_SharedDetail" xml:space="preserve">
-    <value>Память, которую используют сразу несколько процессов, например изображения окон и графические буферы. Освобождается, когда использующие её приложения закрываются.</value>
+  <data name="MemoryRow_kernel_records_Text" xml:space="preserve">
+    <value>Что оно отмечает о программах, подключениях и открытых файлах</value>
   </data>
-  <data name="Memory_Zram" xml:space="preserve">
-    <value>Сжатая память</value>
+  <data name="MemoryRow_page_tables" xml:space="preserve">
+    <value>Карты памяти</value>
   </data>
-  <data name="Memory_ZramDetail" xml:space="preserve">
-    <value>Хранит страницы объёмом {0} в сжатом виде</value>
+  <data name="MemoryRow_page_tables_Text" xml:space="preserve">
+    <value>Где находится память каждой программы</value>
   </data>
-  <data name="Memory_Free" xml:space="preserve">
-    <value>Свободно</value>
+  <data name="MemoryRow_thread_stacks" xml:space="preserve">
+    <value>Стеки ядра</value>
   </data>
-  <data name="Memory_FreeDetail" xml:space="preserve">
-    <value>Память, которую сейчас ничто не использует. Android возвращает её компьютеру, поэтому она не занимает его оперативную память.</value>
+  <data name="MemoryRow_thread_stacks_Text" xml:space="preserve">
+    <value>Что нужно ядру для каждого потока, пока оно работает для него</value>
   </data>
-  <data name="Memory_GuestProcessDetail" xml:space="preserve">
-    <value>Процесс {0}</value>
+  <data name="MemoryRow_lent" xml:space="preserve">
+    <value>Отдано модулю отрисовки</value>
   </data>
-  <data name="Memory_GuestProcessGooglePlay" xml:space="preserve">
-    <value>Процесс {0}, сервисы Google Play</value>
+  <data name="MemoryRow_lent_Text" xml:space="preserve">
+    <value>Изображения и команды, которыми пользуются и Android, и программы DSA</value>
   </data>
-  <data name="Memory_GooglePlay" xml:space="preserve">
+  <data name="MemoryRow_held_free" xml:space="preserve">
+    <value>Удерживается, не используется</value>
+  </data>
+  <data name="MemoryRow_held_free_Text" xml:space="preserve">
+    <value>Свободные куски, слишком мелкие, чтобы вернуть их этому компьютеру</value>
+  </data>
+  <data name="MemoryRow_kernel_rest" xml:space="preserve">
+    <value>Всё остальное в ядре</value>
+  </data>
+  <data name="MemoryRow_kernel_rest_Text" xml:space="preserve">
+    <value>Его код и то, что не показывает ни один счётчик</value>
+  </data>
+  <data name="MemoryRow_kernel_all" xml:space="preserve">
+    <value>Общая память программ и ядра</value>
+  </data>
+  <data name="MemoryRow_kernel_all_Text" xml:space="preserve">
+    <value>Ядро ещё не сообщило, на что она идёт</value>
+  </data>
+  <data name="MemoryRow_system_server" xml:space="preserve">
+    <value>Система Android</value>
+  </data>
+  <data name="MemoryRow_system_server_Text" xml:space="preserve">
+    <value>Обеспечивает работу приложений, окон, уведомлений и разрешений</value>
+  </data>
+  <data name="MemoryRow_surfaceflinger" xml:space="preserve">
+    <value>Сборка изображения</value>
+  </data>
+  <data name="MemoryRow_surfaceflinger_Text" xml:space="preserve">
+    <value>Собирает то, что показывает каждое окно</value>
+  </data>
+  <data name="MemoryRow_zygote" xml:space="preserve">
+    <value>Запуск приложений</value>
+  </data>
+  <data name="MemoryRow_zygote_Text" xml:space="preserve">
+    <value>Запускает каждое приложение из готовой копии, чтобы оно открывалось быстро</value>
+  </data>
+  <data name="MemoryRow_media" xml:space="preserve">
+    <value>Звук, видео и камера</value>
+  </data>
+  <data name="MemoryRow_media_Text" xml:space="preserve">
+    <value>Воспроизводит и записывает для приложений</value>
+  </data>
+  <data name="MemoryRow_network" xml:space="preserve">
+    <value>Сеть</value>
+  </data>
+  <data name="MemoryRow_network_Text" xml:space="preserve">
+    <value>Подключает приложения к сети, Wi-Fi и Bluetooth</value>
+  </data>
+  <data name="MemoryRow_hardware" xml:space="preserve">
+    <value>Службы оборудования</value>
+  </data>
+  <data name="MemoryRow_hardware_Text" xml:space="preserve">
+    <value>Дают Android пользоваться экраном, датчиками, звуком и другими устройствами этого компьютера</value>
+  </data>
+  <data name="MemoryRow_storage" xml:space="preserve">
+    <value>Хранилище</value>
+  </data>
+  <data name="MemoryRow_storage_Text" xml:space="preserve">
+    <value>Отвечает за файлы, установку приложений и общие папки</value>
+  </data>
+  <data name="MemoryRow_security" xml:space="preserve">
+    <value>Ключи и блокировка</value>
+  </data>
+  <data name="MemoryRow_security_Text" xml:space="preserve">
+    <value>Хранит ключи приложений и проверяет блокировку экрана</value>
+  </data>
+  <data name="MemoryRow_logging" xml:space="preserve">
+    <value>Журналы</value>
+  </data>
+  <data name="MemoryRow_logging_Text" xml:space="preserve">
+    <value>Записывает происходящее, чтобы находить неполадки</value>
+  </data>
+  <data name="MemoryRow_base" xml:space="preserve">
+    <value>Базовые службы</value>
+  </data>
+  <data name="MemoryRow_base_Text" xml:space="preserve">
+    <value>Запускают службы Android и помогают им находить друг друга</value>
+  </data>
+  <data name="MemoryRow_providers" xml:space="preserve">
+    <value>Контакты, календарь и загрузки</value>
+  </data>
+  <data name="MemoryRow_providers_Text" xml:space="preserve">
+    <value>Данные, которыми пользуются несколько приложений</value>
+  </data>
+  <data name="MemoryRow_web" xml:space="preserve">
+    <value>Веб-содержимое</value>
+  </data>
+  <data name="MemoryRow_web_Text" xml:space="preserve">
+    <value>Показывает веб-страницы внутри приложений</value>
+  </data>
+  <data name="MemoryRow_dsa_agent" xml:space="preserve">
+    <value>DSA в Android</value>
+  </data>
+  <data name="MemoryRow_dsa_agent_Text" xml:space="preserve">
+    <value>Связывает Android с этим компьютером: окна, буфер обмена и файлы</value>
+  </data>
+  <data name="MemoryRow_google_play" xml:space="preserve">
     <value>Сервисы Google Play</value>
   </data>
-  <data name="Memory_GooglePlayDetail" xml:space="preserve">
-    <value>Установленные вами приложения Google (процессов: {0}): {1}</value>
+  <data name="MemoryRow_google_play_Text" xml:space="preserve">
+    <value>Что нужно приложениям Google: аккаунты, сообщения и обновления</value>
   </data>
-  <data name="Memory_Unknown" xml:space="preserve">
-    <value>неизвестно</value>
+  <data name="MemoryRow_unnamed" xml:space="preserve">
+    <value>Процессы пока без имени</value>
+  </data>
+  <data name="MemoryRow_unnamed_Text" xml:space="preserve">
+    <value>Они только что запустились, или ядро Android не сообщило, что это</value>
+  </data>
+  <data name="MemoryRow_window_manager" xml:space="preserve">
+    <value>Диспетчер окон</value>
+  </data>
+  <data name="MemoryRow_window_manager_Text" xml:space="preserve">
+    <value>Показывает каждое приложение Android как окно этого компьютера</value>
+  </data>
+  <data name="MemoryRow_renderer" xml:space="preserve">
+    <value>Модуль отрисовки</value>
+  </data>
+  <data name="MemoryRow_renderer_Text" xml:space="preserve">
+    <value>Рисует изображения приложений на видеокарте</value>
+  </data>
+  <data name="MemoryRow_app_windows" xml:space="preserve">
+    <value>Окна приложений</value>
+  </data>
+  <data name="MemoryRow_app_windows_Text" xml:space="preserve">
+    <value>По одной программе на каждое открытое окно приложения</value>
+  </data>
+  <data name="MemoryRow_service" xml:space="preserve">
+    <value>Служба DSA</value>
+  </data>
+  <data name="MemoryRow_service_Text" xml:space="preserve">
+    <value>Запускает и останавливает Android для всех пользователей этого компьютера и отвечает приложению настроек</value>
   </data>
   <data name="DisplayTitle.Text" xml:space="preserve">
     <value>Экран и GPU</value>
@@ -886,67 +1006,10 @@ DSA не поставляет и не передаёт транслятор.</va
     <value>Ограничение памяти</value>
   </data>
   <data name="MemoryLimitCard.Description" xml:space="preserve">
-    <value>Наибольший объём памяти, до которого может вырасти Android. Android берёт память только по мере необходимости и возвращает её после. Автоматически: вся память компьютера за вычетом того, что оставляет себе Windows. Применяется при следующем запуске Android.</value>
+    <value>Сколько памяти Android может занять самое большее, если вы хотите задать предел. Ничего не резервируется: Android берёт только нужное и возвращает остальное. Действует со следующего запуска Android.</value>
   </data>
   <data name="MemoryLimit_Auto" xml:space="preserve">
-    <value>Автоматически</value>
-  </data>
-  <data name="MemoryVmSizeCard.Header" xml:space="preserve">
-    <value>Виртуальная машина Android сейчас</value>
-  </data>
-  <data name="MemoryVmSizeCard.Description" xml:space="preserve">
-    <value>Память, которую виртуальная машина занимает на этом компьютере, и сколько из неё использует Android</value>
-  </data>
-  <data name="MemoryGuestUsedLabel.Text" xml:space="preserve">
-    <value>Использует Android</value>
-  </data>
-  <data name="MemoryBeyondGuestLabel.Text" xml:space="preserve">
-    <value>Свободно, но ещё не возвращено</value>
-  </data>
-  <data name="MemoryKernelHeader.Text" xml:space="preserve">
-    <value>Ядро Android</value>
-  </data>
-  <data name="Memory_KernelSlab" xml:space="preserve">
-    <value>Объекты ядра</value>
-  </data>
-  <data name="Memory_KernelSlabDetail" xml:space="preserve">
-    <value>Память, которую ядро держит для своих данных и не может освободить</value>
-  </data>
-  <data name="Memory_KernelStacks" xml:space="preserve">
-    <value>Стеки потоков</value>
-  </data>
-  <data name="Memory_KernelStacksDetail" xml:space="preserve">
-    <value>Рабочее место, которое ядро держит для каждого работающего потока. Уменьшается, когда приложения закрываются.</value>
-  </data>
-  <data name="Memory_KernelPageTables" xml:space="preserve">
-    <value>Таблицы страниц</value>
-  </data>
-  <data name="Memory_KernelPageTablesDetail" xml:space="preserve">
-    <value>Таблицы, по которым процессор находит память каждого приложения в ОЗУ. Уменьшаются, когда приложения закрываются.</value>
-  </data>
-  <data name="Memory_KernelVmalloc" xml:space="preserve">
-    <value>Отображения ядра (vmalloc)</value>
-  </data>
-  <data name="Memory_KernelVmallocDetail" xml:space="preserve">
-    <value>Большие буферы, которые выделяют ядро и его драйверы, в том числе для графики. Освобождаются, когда больше не нужны.</value>
-  </data>
-  <data name="Memory_KernelPercpu" xml:space="preserve">
-    <value>Данные для каждого ЦП</value>
-  </data>
-  <data name="Memory_KernelPercpuDetail" xml:space="preserve">
-    <value>Данные, которые ядро держит по одной копии на каждое ядро процессора. Их размер задаётся при запуске Android.</value>
-  </data>
-  <data name="Memory_KernelUnaccounted" xml:space="preserve">
-    <value>Драйверы</value>
-  </data>
-  <data name="Memory_KernelUnaccountedDetail" xml:space="preserve">
-    <value>То, что не учитывает ни один счётчик, например буферы GPU и DMA</value>
-  </data>
-  <data name="Memory_KernelReserved" xml:space="preserve">
-    <value>Зарезервировано при загрузке</value>
-  </data>
-  <data name="Memory_KernelReservedDetail" xml:space="preserve">
-    <value>Код ядра, структуры страниц и буферы из выделенных {0}; непрерывная область {1}</value>
+    <value>Без ограничения</value>
   </data>
   <data name="DiagnosticsHeader.Text" xml:space="preserve">
     <value>Диагностика</value>
@@ -1935,17 +1998,23 @@ DSA не поставляет и не передаёт транслятор.</va
   <data name="NetworkTitle.Text" xml:space="preserve">
     <value>Сеть</value>
   </data>
-  <data name="NetworkStatusCard.Header" xml:space="preserve">
-    <value>Сеть Android</value>
+  <data name="NetworkStatusHeader.Text" xml:space="preserve">
+    <value>Состояние</value>
   </data>
-  <data name="NetworkRefreshButton.Content" xml:space="preserve">
-    <value>Обновить</value>
+  <data name="NetworkConnectionCard.Header" xml:space="preserve">
+    <value>Подключение</value>
   </data>
-  <data name="Network_ModeNat" xml:space="preserve">
-    <value>Подключено через этот компьютер (NAT). Приложения Android видят это как Wi-Fi без оплаты трафика.</value>
+  <data name="Network_ConnectionWired" xml:space="preserve">
+    <value>Ethernet</value>
   </data>
-  <data name="Network_ModeAdvanced" xml:space="preserve">
-    <value>Подключено к сети этого компьютера как отдельное устройство (расширенная сеть).</value>
+  <data name="Network_ConnectionWifi" xml:space="preserve">
+    <value>Wi-Fi</value>
+  </data>
+  <data name="Network_ConnectionCellular" xml:space="preserve">
+    <value>Мобильная сеть</value>
+  </data>
+  <data name="Network_ConnectionNone" xml:space="preserve">
+    <value>Нет подключения</value>
   </data>
   <data name="Network_ModeOff" xml:space="preserve">
     <value>Android не запущен, поэтому у него пока нет сети.</value>
@@ -1953,41 +2022,50 @@ DSA не поставляет и не передаёт транслятор.</va
   <data name="Network_ModeUnknown" xml:space="preserve">
     <value>Служба DSA не сообщает о сети. Обновите DSA, чтобы увидеть сведения.</value>
   </data>
-  <data name="Network_None" xml:space="preserve">
-    <value>Нет</value>
-  </data>
-  <data name="Network_DnsHost" xml:space="preserve">
-    <value>Отвечает резолвер DNS этого компьютера, поэтому его файл hosts, VPN и фильтры DNS действуют для приложений Android.</value>
-  </data>
-  <data name="Network_DnsFallback" xml:space="preserve">
-    <value>Резолвер DNS этого компьютера не отвечает, поэтому Android обращается к DNS-серверам сети: {0}</value>
-  </data>
-  <data name="NetworkAddressLabel.Text" xml:space="preserve">
-    <value>Адрес</value>
-  </data>
-  <data name="NetworkDnsLabel.Text" xml:space="preserve">
+  <data name="NetworkDnsCard.Header" xml:space="preserve">
     <value>DNS</value>
   </data>
-  <data name="NetworkGatewayLabel.Text" xml:space="preserve">
-    <value>Шлюз</value>
+  <data name="NetworkPortsCard.Header" xml:space="preserve">
+    <value>Порты, которые слушают приложения</value>
   </data>
-  <data name="NetworkProblemBar.Title" xml:space="preserve">
-    <value>Расширенная сеть не используется</value>
+  <data name="NetworkPortsNote.Text" xml:space="preserve">
+    <value>Программы вне Android обращаются к открытому порту через localhost. Каждый порт закрыт, пока вы его не откроете, а ваш выбор сохраняется до удаления приложения. После закрытия порта новые подключения отклоняются, а уже открытые продолжают работать.</value>
   </data>
-  <data name="NetworkAdvancedHeader.Text" xml:space="preserve">
-    <value>Дополнительно</value>
+  <data name="NetworkPortsEmpty.Text" xml:space="preserve">
+    <value>Сейчас ни одно приложение не прослушивает порт.</value>
   </data>
-  <data name="AdvancedNetworkingCard.Header" xml:space="preserve">
-    <value>Расширенная сеть</value>
+  <data name="Network_PortTitle" xml:space="preserve">
+    <value>{0}, порт {1}</value>
   </data>
-  <data name="AdvancedNetworkingCard.Description" xml:space="preserve">
-    <value>Android входит в локальную сеть как отдельное устройство: другие устройства и приложения Android видят друг друга. Выключено по умолчанию. Программы на этом компьютере всегда могут обратиться к серверу в Android по адресу выше.</value>
+  <data name="Network_PortUnknownApp" xml:space="preserve">
+    <value>Неизвестная программа Android</value>
   </data>
-  <data name="NetworkRestartBar.Title" xml:space="preserve">
-    <value>Перезапустите Android, чтобы применить</value>
+  <data name="Network_PortOpen" xml:space="preserve">
+    <value>Открыт на {0}</value>
   </data>
-  <data name="NetworkRestartBar.Message" xml:space="preserve">
-    <value>Изменение применится при следующем запуске Android. Остановите Android на странице «Общие», затем откройте приложение.</value>
+  <data name="Network_PortClosed" xml:space="preserve">
+    <value>Закрыт</value>
+  </data>
+  <data name="Network_PortTaken" xml:space="preserve">
+    <value>Не открыт: {0} уже используется. Выберите другой порт.</value>
+  </data>
+  <data name="Network_PortWaiting" xml:space="preserve">
+    <value>Откроется на {0}, когда приложение снова начнёт прослушивание</value>
+  </data>
+  <data name="Network_PortElsewhere" xml:space="preserve">
+    <value>Приложение не прослушивает localhost, поэтому этот порт нельзя открыть.</value>
+  </data>
+  <data name="Network_PortNoApp" xml:space="preserve">
+    <value>Неизвестно, какое это приложение, поэтому его порт нельзя открыть.</value>
+  </data>
+  <data name="Network_PortShared" xml:space="preserve">
+    <value>Переключатель действует для всех этих приложений, так как у них общий пользователь Android.</value>
+  </data>
+  <data name="NetworkPortField.Text" xml:space="preserve">
+    <value>Порт на localhost</value>
+  </data>
+  <data name="Network_None" xml:space="preserve">
+    <value>Нет</value>
   </data>
   <data name="NetworkCertificatesHeader.Text" xml:space="preserve">
     <value>Доверенные сертификаты</value>

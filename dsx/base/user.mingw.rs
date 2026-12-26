@@ -17,6 +17,10 @@ use windows_sys::Win32::System::RemoteDesktop::{
 };
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
+#[path = "ordinary_token.mingw.rs"]
+mod ordinary_token;
+pub use ordinary_token::ordinary_token;
+
 fn last_error() -> io::Error {
     io::Error::last_os_error()
 }

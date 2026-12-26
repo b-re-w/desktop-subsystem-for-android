@@ -14,7 +14,7 @@ fn fr14_a_guest_that_printed_nothing_failed_on_the_host() {
 
 #[test]
 fn fr14_a_boot_whose_console_was_not_kept_does_not_blame_the_image() {
-    // Without a console nothing shows that the guest's kernel ran: a VM worker that died at
+    // Without a console nothing shows that the guest's kernel ran: a kernel process that died at
     // start looks the same as a guest that died later.
     assert_eq!(FailureSide::from_console(None), FailureSide::Host);
     assert_eq!(FailureSide::from_console(Some(false)), FailureSide::Host);
@@ -23,7 +23,7 @@ fn fr14_a_boot_whose_console_was_not_kept_does_not_blame_the_image() {
 
 #[test]
 fn fr14_nfr5_a_vm_the_host_ended_is_the_hosts_failure_whatever_the_guest_printed() {
-    // Hyper-V's worker, crosvm or the Virtualization framework ended the VM under a guest that
+    // The host ended the process of the guest's kernel after it
     // had already printed: the image is not to blame.
     for printed in [None, Some(false), Some(true)] {
         assert_eq!(
@@ -83,7 +83,10 @@ const HYPER_V_NOT_INSTALLED: &str = "HcsCreateComputeSystem failed (HRESULT 0x80
 
 #[test]
 fn fr14_virtualization_off_is_read_from_the_hosts_words_and_codes() {
-    use dsa_host_core::start_failure::{virtualization_off, HYPERVISOR_NOT_RUNNING};
+    use dsa_host_core::start_failure::{
+        cannot_run_programs, virtualization_off, HYPERVISOR_NOT_RUNNING,
+    };
+    use dsx_process::hypervisor::Unusable;
     for reason in [
         HYPER_V_NOT_INSTALLED.to_string(),
         host_problem(HYPER_V_NOT_INSTALLED),
@@ -92,8 +95,17 @@ fn fr14_virtualization_off_is_read_from_the_hosts_words_and_codes() {
         "Cannot create system 'x' since Hyper-V is not installed on the host.".to_string(),
         "opening HCS: the Host Compute System is not available".to_string(),
         host_problem(HYPERVISOR_NOT_RUNNING),
+        cannot_run_programs(Unusable::NotRunning, true),
+        cannot_run_programs(Unusable::NotForPrograms, true),
     ] {
         assert!(virtualization_off(&reason), "{reason}");
+    }
+    // Nothing is named to turn on where no setting is why.
+    for reason in [
+        cannot_run_programs(Unusable::HostTooOld, true),
+        cannot_run_programs(Unusable::NotForPrograms, false),
+    ] {
+        assert!(!virtualization_off(&reason), "{reason}");
     }
     for reason in [
         "HcsStartComputeSystem failed (HRESULT 0x8007000e)",
@@ -249,7 +261,7 @@ fn fr14_every_language_says_virtualization_is_off_with_its_three_fixes() {
         "UEFI/BIOS",
         "Task Manager",
         "\"Virtualization: Enabled\"",
-        "\"Virtual Machine Platform\"",
+        "\"Windows Hypervisor Platform\"",
         "`hypervisorlaunchtype Off`",
         "`bcdedit /set hypervisorlaunchtype auto`",
         "The Android version in use is kept",
@@ -321,6 +333,7 @@ mod found {
             vm_platform_feature: Reading::Known(true),
             hypervisor_launch: Reading::Known(HypervisorLaunch::Auto),
             hypervisor_running: false,
+            restart_pending: false,
         };
         change(&mut reading);
         reading
@@ -390,7 +403,10 @@ mod found {
             assert!(!text.contains("UEFI/BIOS"), "{lang:?}: {text}");
             assert!(!text.contains("VT-x"), "{lang:?}: {text}");
         }
-        assert!(!english.contains("Virtual Machine Platform"), "{english}");
+        assert!(
+            !english.contains("Windows Hypervisor Platform"),
+            "{english}"
+        );
     }
 
     #[test]
@@ -417,8 +433,39 @@ mod found {
         }
         let english = virtualization_text(UiLanguage::English, &refused(&off));
         assert!(
-            english.contains("\"Virtual Machine Platform\""),
+            english.contains("\"Windows Hypervisor Platform\""),
             "{english}"
+        );
+    }
+
+    #[test]
+    fn fr14_a_restart_the_system_waits_for_is_all_the_user_is_told() {
+        // Every setting is on already: naming one would have the user change what is right.
+        let waits = reading(|r| r.restart_pending = true);
+        names_only(waits, VirtualizationCause::RestartPending);
+        for lang in UiLanguage::ALL {
+            let text = virtualization_text(lang, &refused(&waits));
+            for setting in ["UEFI/BIOS", "bcdedit", "hypervisorlaunchtype"] {
+                assert!(!text.contains(setting), "{lang:?}: {text}");
+            }
+        }
+        assert_eq!(
+            virtualization_text(UiLanguage::English, &refused(&waits)),
+            "This computer cannot run Android because virtualization is off. The Android \
+             version in use is kept. What Android needs is turned on already, and Windows uses \
+             it only after a restart: restart the computer."
+        );
+        // It travels with the reason, and there is nothing left for software to change.
+        let reason = refused(&waits);
+        assert_eq!(HostVirtualization::from_reason(&reason), Some(waits));
+        assert!(dsa_host_core::virtualization_fix::fixes_in_reason(&reason).is_empty());
+        // A setting that is off as well is what is named.
+        names_only(
+            reading(|r| {
+                r.restart_pending = true;
+                r.vm_platform_feature = Reading::Known(false);
+            }),
+            VirtualizationCause::PlatformFeatureOff,
         );
     }
 
@@ -501,7 +548,10 @@ mod found {
     #[test]
     fn fr14_every_language_has_each_virtualization_text() {
         for lang in UiLanguage::ALL {
-            for cause in VirtualizationCause::ALL {
+            for cause in VirtualizationCause::ALL
+                .into_iter()
+                .chain([VirtualizationCause::RestartPending])
+            {
                 let text = virtualization_cause_text(lang, cause);
                 assert!(!text.is_empty(), "{lang:?}: {cause:?}");
                 assert!(!text.contains('\n'), "{lang:?}: {cause:?}: one line");
@@ -523,6 +573,7 @@ mod found {
                         "`hypervisorlaunchtype Off`",
                         "`bcdedit /set hypervisorlaunchtype auto`",
                     ],
+                    VirtualizationCause::RestartPending => &["Android", "Windows"],
                 };
                 for words in words {
                     assert!(text.contains(words), "{lang:?}: {words:?} in {text}");
@@ -592,6 +643,7 @@ mod found {
                 vm_platform_feature: Reading::Known(true),
                 hypervisor_launch: launch,
                 hypervisor_running: true,
+                restart_pending: false,
             };
             assert_eq!(
                 HostVirtualization::from_reason(&with_reading("x", &all)),

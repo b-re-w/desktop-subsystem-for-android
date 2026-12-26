@@ -11,18 +11,23 @@
  *   a program that asks for another gets that one, as on a processor that has no other.
  * - The tagged address ABI. The processor ignores the top byte of a program's addresses (TBI),
  *   and a program that says so may pass such addresses to system calls too
- *   (asm/uaccess.h). abi.tagged_addr_disabled turns that off for programs that ask afterwards.
+ *   (asm/uaccess.h), and to those a host's kernel carries out itself (pass_tagged).
+ *   abi.tagged_addr_disabled turns that off for programs that ask afterwards.
  *   Memory tagging (MTE) is not given, so no tag check mode is taken.
+ *
+ * And personality(), which refuses to make a program one of 32 bits: none runs here.
  */
 
 #include <linux/bits.h>
 #include <linux/errno.h>
 #include <linux/init.h>
+#include <linux/personality.h>
 #include <linux/prctl.h>
 #include <linux/printk.h>
 #include <linux/random.h>
 #include <linux/sched.h>
 #include <linux/string.h>
+#include <linux/syscalls.h>
 #include <linux/sysctl.h>
 #include <linux/uaccess.h>
 
@@ -182,9 +187,38 @@ bool hosted_tagged_ok(void)
 	return (current->flags & PF_KTHREAD) || test_thread_flag(TIF_TAGGED_ADDR);
 }
 
+void hosted_tagged_prepare(struct task_struct *task)
+{
+	struct thread_struct *thread = &task->thread;
+	bool wanted = test_tsk_thread_flag(task, TIF_TAGGED_ADDR);
+
+	if (!hosted_host->passes || !thread->guest || thread->tagged_given == wanted)
+		return;
+	thread->tagged_given = wanted;
+	/*
+	 * An administrator of the host may refuse programs this (its own abi.tagged_addr_disabled).
+	 * This kernel still takes such addresses, and the host's kernel refuses those of the calls
+	 * it carries out.
+	 */
+	if (!hosted_host->pass_tagged(thread->guest, wanted))
+		pr_warn_once("hosted: the host's kernel takes no tagged addresses from programs\n");
+}
+
 long hosted_get_tagged_addr_ctrl(struct task_struct *task)
 {
 	return test_tsk_thread_flag(task, TIF_TAGGED_ADDR) ? PR_TAGGED_ADDR_ENABLE : 0;
+}
+
+long hosted_sys_personality(unsigned long wanted, unsigned long unused1, unsigned long unused2,
+			    unsigned long unused3, unsigned long unused4, unsigned long unused5);
+
+/* personality, the table's entry in place of sys_personality. */
+long hosted_sys_personality(unsigned long wanted, unsigned long unused1, unsigned long unused2,
+			    unsigned long unused3, unsigned long unused4, unsigned long unused5)
+{
+	if (personality((unsigned int)wanted) == PER_LINUX32)
+		return -EINVAL;
+	return ksys_personality((unsigned int)wanted);
 }
 
 #ifdef CONFIG_SYSCTL

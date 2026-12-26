@@ -1,17 +1,21 @@
 //! A guest thread's registers on an ARM64 processor: how the kernel's `struct pt_regs` and a
-//! thread's frame in its compartment map to each other, and what the thread's exits and the
+//! thread's frame in its host process map to each other, and what the thread's exits and the
 //! kernel's answers are in them. The rest of the kernel's side ([`crate::guests`]) and of the
 //! guest process ([`crate::guest`]) is the same on every processor.
 //!
 //! The kernel's registers are x0 to x30, sp, pc, pstate, orig_x0 and syscallno, then TPIDR_EL0
 //! and TPIDR2_EL0. orig_x0 and syscallno are the kernel's own to keep: the host never writes
-//! them. A compartment gives its code no SME, so a thread has no TPIDR2_EL0 (its code cannot
-//! reach it: SCTLR_EL1.EnTP2 is off) and it reads 0. TPIDRRO_EL0 is 0 for a 64-bit process, as
-//! ARM64's Linux leaves it, so the frame gives the compartment 0 for it.
+//! them. The guest's kernel shows its programs no SME, and a compartment gives them none
+//! (SCTLR_EL1.EnTP2 is off), so a thread's TPIDR2_EL0 is 0. TPIDRRO_EL0 is 0 for a 64-bit
+//! process, as ARM64's Linux leaves it, so the frame gives the thread 0 for it.
+//!
+//! What a thread has of them depends on what runs it: a compartment on Windows and macOS
+//! (`registers_aarch64_compartment.rs`), the host process itself on Linux
+//! (`registers.linuxArm64.rs`).
 
 use dsx_kernel::spaces::{self, Left, Registers, DEBUG_WORDS, KEY_WORDS};
-use dsx_syscall::aarch64::{self, Reg, FRAME as GUEST_FRAME};
-use dsx_syscall::{Call, Compartment, Exit, Frame, Reply, Request, Thread};
+use dsx_syscall::aarch64::{self, FRAME as GUEST_FRAME};
+use dsx_syscall::{Call, Frame, Reply, Request};
 
 /// Where each register of a guest thread's frame ([`aarch64::FRAME`]) is among the kernel's,
 /// up to its thread pointer; TPIDRRO_EL0 has no place there.
@@ -28,9 +32,6 @@ const IN_KERNEL: [usize; aarch64::FRAME_TPIDRRO] = {
     places[aarch64::FRAME_TPIDR] = spaces::TPIDR;
     places
 };
-
-/// The addresses a guest process has: what its compartment gives.
-pub(crate) const ADDRESSES: (u64, u64) = (aarch64::USER_START, aarch64::USER_END);
 
 /// Where a system call's result is among the kernel's registers: x0.
 pub(crate) const RESULT: usize = 0;
@@ -72,6 +73,11 @@ pub(crate) fn exception(request: &Request) -> Option<Left> {
     }
 }
 
+/// Whether any breakpoint or watchpoint of these debug registers is on.
+pub(crate) fn debug_any(registers: &[u64; DEBUG_WORDS]) -> bool {
+    registers.chunks_exact(2).any(|pair| pair[1] & 1 != 0)
+}
+
 /// What gives a thread the kernel's debug registers.
 pub(crate) fn debug_reply(registers: [u64; DEBUG_WORDS]) -> Reply {
     Reply::SetDebugPairs(registers)
@@ -83,88 +89,13 @@ pub(crate) fn keys_reply(keys: [u64; KEY_WORDS], enabled: u64) -> Option<Reply> 
     Some(Reply::SetKeys { keys, enabled })
 }
 
-/// Gives the thread the kernel's pointer authentication keys. `false`, with the thread as it
-/// was, when its processor has none.
-pub(crate) fn set_keys(thread: &Thread, keys: &[u64; KEY_WORDS], enabled: u64) -> bool {
-    thread.set_keys(keys, enabled).unwrap_or(false)
-}
-
-/// The length in bytes of the SVE vector registers every guest thread has: 0 where the
-/// hypervisor gives them no SVE, or cannot say.
-pub(crate) fn vector_length() -> u64 {
-    Compartment::vector_length()
-        .ok()
-        .flatten()
-        .map_or(0, u64::from)
-}
-
-/// A thread that starts with no registers, which the kernel gives it.
-pub(crate) const START: u64 = aarch64::USER_START;
-
-/// Has the thread go on with `result` as its system call's.
-pub(crate) fn set_result(thread: &Thread, result: u64) -> Result<(), dsx_syscall::Error> {
-    thread.set(&[(Reg::X0, result)])
-}
-
-/// The thread's frame, for the kernel.
-pub(crate) fn frame(thread: &Thread) -> Result<Frame, dsx_syscall::Error> {
-    let mut frame: Frame = [0; dsx_syscall::channel::FRAME];
-    frame[..GUEST_FRAME.len()].copy_from_slice(&thread.frame()?);
-    Ok(frame)
-}
-
-/// Has the thread go on with exactly the kernel's frame.
-pub(crate) fn set_frame(thread: &mut Thread, frame: &Frame) -> Result<(), dsx_syscall::Error> {
-    let mut registers = [0; GUEST_FRAME.len()];
-    registers.copy_from_slice(&frame[..GUEST_FRAME.len()]);
-    registers[aarch64::FRAME_TPIDRRO] = 0;
-    thread.set_frame(&registers)
-}
-
-/// The parts the thread's extended state has: an ARM64 thread's records say it themselves.
-pub(crate) fn features(_thread: &Thread) -> u64 {
-    0
-}
-
-/// Gives the thread an x86-64 kernel's debug registers, which this processor has none of.
-pub(crate) fn set_debug(_thread: &Thread, _registers: [u64; 5]) -> bool {
-    false
-}
-
-/// Gives the thread the kernel's breakpoints and watchpoints. `false`, with the thread as it
-/// was, when its processor refuses them.
-pub(crate) fn set_debug_pairs(thread: &Thread, pairs: &[u64; 64]) -> bool {
-    thread.set_debug_pairs(pairs).unwrap_or(false)
-}
-
-/// What the thread tells the kernel for why it left its compartment. An error when the
-/// hypervisor cannot run the thread any more.
-pub(crate) fn request(thread: &Thread, exit: Exit) -> Result<Request, Box<dyn std::error::Error>> {
-    Ok(match exit {
-        Exit::Syscall => {
-            let registers = thread.get(&aarch64::SYSCALL)?;
-            Request::Syscall(Call {
-                number: registers[0],
-                arguments: std::array::from_fn(|index| registers[index + 1]),
-                next: registers[7],
-            })
-        }
-        Exit::Memory {
-            address,
-            write,
-            execute,
-        } => Request::Memory {
-            address,
-            write,
-            execute,
-        },
-        Exit::Fault { syndrome, address } => Request::Exception { syndrome, address },
-        Exit::Stopped => Request::Stopped,
-        Exit::Broken { reason } => {
-            return Err(format!("the hypervisor cannot run the thread (reason {reason})").into())
-        }
-    })
-}
+#[cfg(any(windows, target_os = "macos"))]
+#[path = "registers_aarch64_compartment.rs"]
+mod host;
+#[cfg(target_os = "linux")]
+#[path = "registers.linuxArm64.rs"]
+mod host;
+pub(crate) use host::*;
 
 const _: () = assert!(aarch64::USER_START % dsx_memory::PAGE == 0);
 const _: () = assert!(aarch64::USER_END % dsx_memory::PAGE == 0);

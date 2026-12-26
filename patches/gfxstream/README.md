@@ -42,12 +42,17 @@ It adds:
 - recovery instead of an abort: a lost device is made again, a guest
   command the renderer cannot carry out ends only that guest's stream,
   and a host without a Vulkan driver fails the start with a reason;
+- a render thread that sleeps, rather than spins, while it waits for a
+  guest call's turn, and stops waiting once the guest process has ended;
 - memory that is returned to the host: retired resources, device
   garbage, staging buffers and render thread buffers are freed once
   their work is done, and host-visible memory can be shared with the
   guest;
 - an optional trailer on a composition request that says where the
   frame changed, which the embedder passes to the desktop's compositor;
+- a hook that tells the embedder which guest processes have a color
+  buffer open, so it never ends an idle renderer under a picture that
+  exists only there;
 - MoltenVK and ARM64 Windows builds.
 
 Each commit stands on its own and keeps the existing transports and

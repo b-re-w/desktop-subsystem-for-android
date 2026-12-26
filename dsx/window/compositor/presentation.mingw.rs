@@ -10,27 +10,89 @@
 //! replaces it on the screen; the buffer's available event says when it lets go, and the
 //! renderer writes only textures it has let go of ([`super::gpu::SharedTexture::is_free`]).
 //!
-//! The device must support it (`IsPresentationSupported`, Windows 10 1903 and later on
-//! drivers that offer it). Where it does not, or a texture cannot be added, the window manager
-//! copies the frame into a swapchain as before.
+//! The device must support it (`IsPresentationSupported`, on drivers that offer it), and so must
+//! the Windows version. Where they do not, or a texture cannot be added, the window manager
+//! copies the frame into a swapchain as before. A Windows version without the API has no such
+//! functions in its DirectComposition library, so they are looked up when they are needed: a
+//! program that names them in its own imports does not start there at all.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Weak};
+use std::ffi::{c_void, CStr};
+use std::sync::{Arc, OnceLock, Weak};
 
-use windows::core::Interface;
+use windows::core::{Interface, GUID, HRESULT};
 use windows::Win32::Foundation::{CloseHandle, HANDLE, RECT};
 use windows::Win32::Graphics::CompositionSwapchain::{
-    CreatePresentationFactory, ICompositionFramePresentStatistics, IPresentationBuffer,
-    IPresentationFactory, IPresentationManager, IPresentationSurface,
-    PresentStatisticsKind_CompositionFrame,
+    ICompositionFramePresentStatistics, IPresentationBuffer, IPresentationFactory,
+    IPresentationManager, IPresentationSurface, PresentStatisticsKind_CompositionFrame,
 };
 use windows::Win32::Graphics::DirectComposition::{
-    DCompositionCreateSurfaceHandle, DCompositionGetStatistics, COMPOSITIONOBJECT_READ,
-    COMPOSITIONOBJECT_WRITE, COMPOSITION_FRAME_STATS,
+    DCompositionCreateSurfaceHandle, COMPOSITIONOBJECT_READ, COMPOSITIONOBJECT_WRITE,
+    COMPOSITION_FRAME_STATS,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_ALPHA_MODE;
 
 use super::gpu::{Devices, SharedTexture};
+
+type CreateFactory =
+    unsafe extern "system" fn(*mut c_void, *const GUID, *mut *mut c_void) -> HRESULT;
+type GetStatistics = unsafe extern "system" fn(
+    frame: u64,
+    statistics: *mut COMPOSITION_FRAME_STATS,
+    targets: u32,
+    ids: *mut c_void,
+    actual: *mut u32,
+) -> HRESULT;
+
+/// The function `name` of the DirectComposition library, or `None` on a Windows version whose
+/// library has none.
+fn composition_function(name: &CStr) -> Option<unsafe extern "system" fn() -> isize> {
+    use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+    // SAFETY: null-terminated names. The library is there as long as the process: the program
+    // imports other functions of it.
+    unsafe {
+        let library = GetModuleHandleW(windows_sys::w!("dcomp.dll"));
+        if library.is_null() {
+            return None;
+        }
+        GetProcAddress(library, name.as_ptr().cast())
+    }
+}
+
+/// The Composition Swapchain API's factory on `device`.
+///
+/// # Safety
+///
+/// A plain COM call on `device`, which the caller keeps alive.
+unsafe fn factory(device: &impl Interface) -> Result<IPresentationFactory, String> {
+    let create = composition_function(c"CreatePresentationFactory")
+        .ok_or("this Windows version has no Composition Swapchain API")?;
+    // SAFETY: the function Windows documents under that name has this signature.
+    let create: CreateFactory = unsafe { std::mem::transmute(create) };
+    let mut made = std::ptr::null_mut();
+    // SAFETY: the device lives through the call, and `made` takes an interface of the ID named.
+    unsafe {
+        create(device.as_raw(), &IPresentationFactory::IID, &mut made)
+            .ok()
+            .map_err(|e| failed("reaching the Composition Swapchain API", e))?;
+        Ok(IPresentationFactory::from_raw(made))
+    }
+}
+
+/// What the host's compositor says of its frame `frame`, if it says anything of it.
+fn frame_statistics(frame: u64) -> Option<COMPOSITION_FRAME_STATS> {
+    static FOUND: OnceLock<Option<GetStatistics>> = OnceLock::new();
+    let read = (*FOUND.get_or_init(|| {
+        composition_function(c"DCompositionGetStatistics")
+            // SAFETY: the function Windows documents under that name has this signature.
+            .map(|found| unsafe { std::mem::transmute::<_, GetStatistics>(found) })
+    }))?;
+    let mut statistics = COMPOSITION_FRAME_STATS::default();
+    let none = std::ptr::null_mut();
+    // SAFETY: the structure takes the answer, and no target is asked for.
+    let done = unsafe { read(frame, &mut statistics, 0, none, std::ptr::null_mut()) };
+    done.is_ok().then_some(statistics)
+}
 
 fn failed(what: &str, error: windows::core::Error) -> String {
     format!("{what}: {error}")
@@ -88,8 +150,7 @@ impl FrameSurface {
     ///
     /// Plain COM calls on `devices`, which the caller keeps alive.
     pub unsafe fn new(devices: &Devices) -> Result<FrameSurface, String> {
-        let factory: IPresentationFactory = CreatePresentationFactory(&devices.device)
-            .map_err(|e| failed("reaching the Composition Swapchain API", e))?;
+        let factory = factory(&devices.device)?;
         if factory.IsPresentationSupported() == 0 {
             return Err("the GPU's driver does not support the Composition Swapchain API".into());
         }
@@ -211,12 +272,9 @@ impl FrameSurface {
             let Ok(frame) = statistics.cast::<ICompositionFramePresentStatistics>() else {
                 continue;
             };
-            let mut stats = COMPOSITION_FRAME_STATS::default();
-            if DCompositionGetStatistics(frame.GetCompositionFrameId(), &mut stats, 0, None, None)
-                .is_err()
-            {
+            let Some(stats) = frame_statistics(frame.GetCompositionFrameId()) else {
                 continue;
-            }
+            };
             newest = Some(ShownAt {
                 present_id: frame.GetPresentId(),
                 target_qpc: stats.targetTime as i64,
@@ -233,5 +291,17 @@ impl FrameSurface {
     /// The region last shown.
     pub fn region(&self) -> Option<(u32, u32)> {
         self.region
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::composition_function;
+
+    /// On a Windows version without a function, a task's frames are copied and the program runs.
+    #[test]
+    fn fr58_a_function_this_windows_version_does_not_have_is_said_to_be_missing() {
+        assert!(composition_function(c"DCompositionCreateSurfaceHandle").is_some());
+        assert!(composition_function(c"NoWindowsVersionHasThis").is_none());
     }
 }

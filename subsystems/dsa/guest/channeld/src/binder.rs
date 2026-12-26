@@ -15,11 +15,12 @@
 //! started again does not know what Android's stack holds through that HAL until it says.
 
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use crate::aidl;
+use crate::held_calls::{HeldCalls, Way};
 use crate::router::{
-    agent_caller, bluetooth_hal_caller, Delivery, Listener, ListenerId, Peer, Router, SendError,
+    agent_caller, bluetooth_hal_caller, Delivery, Listener, ListenerId, Peer, Router,
 };
 
 /// The Bluetooth HAL's instance. servicemanager has it registered from when the HAL starts
@@ -58,7 +59,6 @@ const STATUS_UNKNOWN_TRANSACTION: binder_status_t = -74; // -EBADMSG
 const EX_NONE: binder_exception_t = 0;
 const EX_ILLEGAL_ARGUMENT: binder_exception_t = -3;
 const EX_NULL_POINTER: binder_exception_t = -4;
-const EX_ILLEGAL_STATE: binder_exception_t = -5;
 const FLAG_ONEWAY: u32 = 0x01;
 /// What a vendor process's generated code adds to each call: check the callee's stability
 /// against the vendor's level rather than the system library's own.
@@ -252,6 +252,9 @@ struct Service {
     death: *mut AIBinderDeathRecipient,
     /// Hears the death of the Bluetooth HAL that ran when the daemon started.
     bluetooth_hal_death: *mut AIBinderDeathRecipient,
+    /// Every client's listener with the process that subscribed it, so a call from that
+    /// process can hand the listener what it could not take before.
+    listeners: Mutex<Vec<(Peer, Weak<BinderListener>)>>,
 }
 
 // SAFETY: the class and the death recipients are created once and never freed; libbinder_ndk
@@ -312,6 +315,7 @@ pub fn serve(router: Arc<Router>) -> Result<(), String> {
         listener_class,
         death,
         bluetooth_hal_death,
+        listeners: Mutex::new(Vec::new()),
     };
     if SERVICE.set(service).is_err() {
         return Err("the binder service is already running".to_string());
@@ -529,6 +533,7 @@ unsafe fn transact(
     output: *mut AParcel,
 ) -> binder_status_t {
     let ndk = &service.ndk;
+    take_held(service, Peer((ndk.AIBinder_getCallingPid)()));
     match code {
         aidl::SEND => {
             let mut frame: Option<Vec<u8>> = None;
@@ -566,7 +571,15 @@ unsafe fn transact(
                 return write_status(ndk, output, Some((EX_ILLEGAL_ARGUMENT, &message)));
             }
             let peer = Peer((ndk.AIBinder_getCallingPid)());
-            let listener = Arc::new(BinderListener { binder });
+            let listener = Arc::new(BinderListener {
+                binder,
+                held: HeldCalls::default(),
+            });
+            {
+                let mut listeners = service.listeners.lock().unwrap();
+                listeners.retain(|(_, weak)| weak.strong_count() > 0);
+                listeners.push((peer, Arc::downgrade(&listener)));
+            }
             let id = service.router.subscribe(peer, listener);
             let linked = (ndk.AIBinder_linkToDeath)(binder, service.death, id.0 as *mut c_void);
             if linked != STATUS_OK {
@@ -617,10 +630,6 @@ unsafe fn transact(
                 .mouse(peer, kind, x, y, buttons, wheel, hwheel)
             {
                 Ok(()) => write_status(ndk, output, None),
-                // The agent reads the pointer's place and gives it: an IllegalStateException.
-                Err(error @ SendError::Unplaced(_)) => {
-                    write_status(ndk, output, Some((EX_ILLEGAL_STATE, &error.to_string())))
-                }
                 Err(error) => {
                     write_status(ndk, output, Some((EX_ILLEGAL_ARGUMENT, &error.to_string())))
                 }
@@ -645,9 +654,29 @@ unsafe fn transact(
     }
 }
 
+/// Hands a client's listener what it could not take before: called for every call the
+/// client's process makes, which shows it is taking calls again.
+fn take_held(service: &Service, peer: Peer) {
+    let listeners: Vec<Arc<BinderListener>> = service
+        .listeners
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(owner, _)| *owner == peer)
+        .filter_map(|(_, weak)| weak.upgrade())
+        .collect();
+    for listener in listeners {
+        listener
+            .held
+            .take_held(|way, frame| listener.frame(way, frame));
+    }
+}
+
 /// A client's `IChannelListener`, called one way, or waiting for the call to return.
+/// What it cannot take yet is held ([`crate::held_calls`]).
 struct BinderListener {
     binder: *mut AIBinder,
+    held: HeldCalls,
 }
 
 // SAFETY: an AIBinder may be used and released from any thread.
@@ -655,7 +684,13 @@ unsafe impl Send for BinderListener {}
 unsafe impl Sync for BinderListener {}
 
 impl BinderListener {
-    fn frame(&self, flags: u32, frame: &[u8]) -> Delivery {
+    /// The client's stub answers nothing to a method declared one way, so of a call that waits only
+    /// its own status comes back. The kernel takes no one-way quota for it.
+    fn frame(&self, way: Way, frame: &[u8]) -> Delivery {
+        let flags = match way {
+            Way::OneWay => FLAG_ONEWAY,
+            Way::Waiting => 0,
+        };
         self.call(aidl::ON_FRAME, flags, |ndk, input| {
             // SAFETY: a parcel prepareTransaction made, and a slice that outlives the call.
             unsafe {
@@ -712,28 +747,12 @@ impl BinderListener {
 
 impl Listener for BinderListener {
     fn deliver(&self, frame: &[u8]) -> Delivery {
-        self.frame(FLAG_ONEWAY, frame)
+        self.held.hand(frame, |way, frame| self.frame(way, frame))
     }
 
     fn deliver_waiting(&self, frame: &[u8]) -> Delivery {
-        // The client's stub answers nothing to a method declared one way, so only the call's
-        // own status comes back. The kernel takes no one-way quota for it.
-        self.frame(0, frame)
-    }
-
-    fn property(&self, name: &str, value: &str) -> Delivery {
-        self.call(aidl::ON_PROPERTY, FLAG_ONEWAY, |ndk, input| {
-            // SAFETY: a parcel prepareTransaction made; each string is UTF-8 of the length
-            // given, which libbinder_ndk writes as the String the Java client reads.
-            unsafe {
-                let status =
-                    (ndk.AParcel_writeString)(input, name.as_ptr().cast(), name.len() as i32);
-                if status != STATUS_OK {
-                    return status;
-                }
-                (ndk.AParcel_writeString)(input, value.as_ptr().cast(), value.len() as i32)
-            }
-        })
+        self.held
+            .hand_waiting(frame, |way, frame| self.frame(way, frame))
     }
 }
 

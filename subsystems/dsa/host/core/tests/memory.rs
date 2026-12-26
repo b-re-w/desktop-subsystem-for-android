@@ -10,6 +10,7 @@ use dsa_host_core::android_api::conformance::RunningService;
 use dsa_host_core::android_api::AndroidService;
 use dsa_host_core::handshake::ControlHandshake;
 use dsa_host_core::host_api::{HostApiClient, HostApiService, PerUser, UserAndroid, UserGuests};
+use dsa_host_core::memory::breakdown::{Measured, Shared};
 use dsa_host_core::memory::{
     held_line, snapshot_from_wire, snapshot_json, snapshot_to_wire, summary_lines,
     GooglePlayMemory, GuestMemory, GuestMemoryReport, HeldMemory, HostMemory, HostProcessMemory,
@@ -36,11 +37,13 @@ fn nfr1_a_give_back_logs_what_the_window_manager_still_holds() {
          GPU-mapped system memory ? -> ? MiB"
     );
 }
-use dsa_host_core::session::{GuestLauncher, Session, SessionConfig, SessionState};
+use dsa_host_core::session::{Session, SessionConfig, SessionState};
 use dsa_host_core::tasks::{Task, TaskEvent};
+use dsa_host_core::test_guest::TestGuest;
 use dsa_protocol::auth::BootSecret;
 use dsa_protocol::control::{self, envelope::Body, Envelope, Role};
 use dsa_protocol::handshake::{guest_connect, local_hello};
+use dsa_protocol::host_api::types::{GuestProcess, KernelMemory, KernelMemoryUse};
 use dsa_transport::local;
 use dsa_transport::memory;
 use dsa_transport::{Connection, Connector};
@@ -51,7 +54,7 @@ const MIB: u64 = 1024;
 #[derive(Clone, Default)]
 struct Guest(Arc<dsa_host_core::android_api::conformance::Waited<Option<BootSecret>>>);
 
-impl GuestLauncher for Guest {
+impl TestGuest for Guest {
     fn start(&mut self, secret: &BootSecret) -> Result<(), String> {
         self.0.set(Some(secret.clone()));
         Ok(())
@@ -72,18 +75,22 @@ struct FakeHost {
 }
 
 impl HostMemory for FakeHost {
-    fn processes(&self, user: &str, vm_id: Option<&str>) -> Vec<HostProcessMemory> {
+    fn measure(&self, user: &str, vm_id: Option<&str>) -> (Vec<HostProcessMemory>, Option<Shared>) {
         self.asked
             .lock()
             .unwrap()
             .push((user.to_string(), vm_id.map(str::to_string)));
-        vec![
-            host(HostRole::Vm, 4, 600),
+        let processes = vec![
+            host(HostRole::Kernel, 4, 600),
             host(HostRole::WindowManager, 10, 120),
             host(HostRole::AppWindow, 11, 50),
             host(HostRole::AppWindow, 12, 50),
-        ]
+        ];
+        (processes, None)
     }
+
+    /// The numbers this host's guests are given with are its own.
+    fn number_as_host(&self, _: &[HostProcessMemory], _: &mut Vec<GuestProcess>) {}
 }
 
 fn host(role: HostRole, pid: u32, mib: u64) -> HostProcessMemory {
@@ -92,9 +99,7 @@ fn host(role: HostRole, pid: u32, mib: u64) -> HostProcessMemory {
         pid,
         working_set_kb: mib * MIB,
         private_kb: mib * MIB / 2,
-        mapped_kb: 0,
-        private_working_set_kb: None,
-        section_kb: 0,
+        private_working_set_kb: Some(mib * MIB / 4),
     }
 }
 
@@ -320,7 +325,10 @@ fn nfr1_dsa_memory_asks_the_guest_and_shows_it_beside_the_host_processes() {
     let guest = snapshot.guest.as_ref().expect("the guest's report");
     assert_eq!(guest.memory, GuestMemory::from_control(report()));
     assert_eq!(snapshot.host.len(), 4);
-    assert_eq!(snapshot.host_total_kb(), 820 * MIB);
+    let working_sets: u64 = snapshot.host.iter().map(|p| p.working_set_kb).sum();
+    assert_eq!(working_sets, 820 * MIB);
+    // The service made the page's numbers of the same processes.
+    assert_eq!(snapshot.breakdown.private_kb, 205 * MIB);
     assert_eq!(
         setup.host.asked.lock().unwrap().as_slice(),
         [(
@@ -332,39 +340,59 @@ fn nfr1_dsa_memory_asks_the_guest_and_shows_it_beside_the_host_processes() {
 }
 
 fn snapshot() -> MemorySnapshot {
-    MemorySnapshot {
-        guest: Some(GuestMemoryReport {
-            memory: GuestMemory::from_control(report()),
-            age: Duration::from_secs(42),
-        }),
-        host: vec![
-            host(HostRole::Vm, 4, 600),
+    let guest = GuestMemoryReport {
+        memory: GuestMemory::from_control(report()),
+        age: Duration::from_secs(42),
+    };
+    let measured = Measured {
+        processes: vec![
+            host(HostRole::Kernel, 4, 600),
             host(HostRole::WindowManager, 10, 120),
             host(HostRole::Renderer, 13, 80),
             host(HostRole::AppWindow, 11, 50),
             host(HostRole::AppWindow, 12, 50),
         ],
-    }
+        kernel: Some(KernelMemory {
+            in_use_kb: Some(300 * MIB),
+            used_for: Some(KernelMemoryUse {
+                free_kb: 20 * MIB,
+                ..KernelMemoryUse::default()
+            }),
+            files_in_place_kb: 90 * MIB,
+            processes: Vec::new(),
+        }),
+        shared: None,
+    };
+    MemorySnapshot::new(Some(guest), measured, &[])
+}
+
+/// What the guest alone reported.
+fn of_guest(memory: GuestMemory, age: u64) -> MemorySnapshot {
+    let guest = GuestMemoryReport {
+        memory,
+        age: Duration::from_secs(age),
+    };
+    MemorySnapshot::new(Some(guest), Measured::default(), &[])
 }
 
 #[test]
-fn nfr1_the_log_line_sums_the_host_and_says_where_the_guests_memory_goes() {
+fn nfr1_the_log_line_says_each_part_of_the_sum_and_where_the_guests_memory_goes() {
     assert_eq!(
         snapshot().summary_line(),
-        "memory: host 900 MiB (vm 600, window manager 120, graphics renderer 80, 2 app windows \
-         100, settings app 0, service 0); guest 2048/4096 MiB used, cache 910, apps 700, swap 100 (zram 30), processes 440 \
-         MiB (350 resident, 90 compressed in zram), Google Play services 51 MiB (15 resident, 36 \
-         compressed in zram), 42 s ago; free 2048 MiB, 2000 back on the host, 9000 reported since \
-         boot"
+        "memory: total 615 MiB, private 225 MiB, sections in use 300 MiB, free inside sections \
+         20 MiB, files 90 MiB (apps 0, system 90, kernel 450, programs 75); guest: cache 910, \
+         apps 700, swap 100 (zram 30), processes 440 MiB (350 resident, 90 compressed in zram), \
+         Google Play services 51 MiB (15 resident, 36 compressed in zram), 42 s ago; free 2048 \
+         MiB, 2000 back on the host, 9000 reported since boot"
     );
-    let no_guest = MemorySnapshot {
-        guest: None,
-        host: vec![host(HostRole::Vm, 4, 600)],
+    let measured = Measured {
+        processes: vec![host(HostRole::Kernel, 4, 600)],
+        ..Measured::default()
     };
     assert_eq!(
-        no_guest.summary_line(),
-        "memory: host 600 MiB (vm 600, window manager 0, graphics renderer 0, 0 app windows 0, settings app 0, service 0); \
-         guest has not reported"
+        MemorySnapshot::new(None, measured, &[]).summary_line(),
+        "memory: total 150 MiB, private 150 MiB, sections in use not counted, files 0 MiB (apps \
+         0, system 0, kernel 150, programs 0); guest has not reported"
     );
 }
 
@@ -378,12 +406,16 @@ fn nfr1_the_snapshot_crosses_the_local_api_unchanged() {
 fn nfr1_the_report_dsa_memory_prints_names_every_part() {
     let text = snapshot().to_string();
     for part in [
-        "Host: 900 MiB in all",
-        "vm",
-        "window manager",
-        "graphics renderer pid 13",
-        "app window",
-        "Android (42 s ago): 2048 of 4096 MiB in use",
+        "Memory in use: 615 MiB",
+        "225 MiB private + 390 MiB shared",
+        "Android's system: 90 MiB",
+        "90 MiB  Contents of files: ",
+        "Android's kernel: 450 MiB",
+        "20 MiB  Held, not in use: ",
+        "30 MiB  Window manager (pid 10): ",
+        "20 MiB  Graphics renderer (pid 13): ",
+        "25 MiB  App windows (2 processes): ",
+        "Android's own counters (42 s ago)",
         "page cache 900 MiB",
         "swap 100 of 2048 MiB used; zram holds 100 MiB in 30 MiB",
         "processes: 440 MiB (350 resident, 90 compressed in zram) in all (300 MiB swapped out \
@@ -420,14 +452,7 @@ fn nfr1_unaccounted_memory_leaves_out_what_the_kernel_names_elsewhere() {
     older.memmap_boot_kb = 0;
     let older = GuestMemory::from_control(older);
     assert_eq!(older.unaccounted_kb(), 216 * MIB);
-    let text = MemorySnapshot {
-        guest: Some(GuestMemoryReport {
-            memory: older,
-            age: Duration::from_secs(1),
-        }),
-        host: Vec::new(),
-    }
-    .to_string();
+    let text = of_guest(older, 1).to_string();
     assert!(text.contains("zram store 30, unaccounted"), "{text}");
     assert!(!text.contains("page structures made at boot"), "{text}");
 
@@ -475,14 +500,7 @@ fn nfr2_dsa_memory_says_how_much_free_memory_is_back_on_the_host_and_how_fast_it
         later.page_reporting.unwrap().reported_kb_per_minute,
         Some(300 * MIB)
     );
-    let text = MemorySnapshot {
-        guest: Some(GuestMemoryReport {
-            memory: later.clone(),
-            age: Duration::from_secs(1),
-        }),
-        host: Vec::new(),
-    }
-    .to_string();
+    let text = of_guest(later.clone(), 1).to_string();
     let line = "free page reporting: 2000 of 2048 MiB free is back on the host, 48 MiB not yet; \
                 9600 MiB reported since boot (300 MiB a minute since the report before); 300 MiB \
                 taken back in with a neighbour and reported again";
@@ -496,13 +514,7 @@ fn nfr2_dsa_memory_says_how_much_free_memory_is_back_on_the_host_and_how_fast_it
     );
 
     // The rate crosses the local API.
-    let snapshot = MemorySnapshot {
-        guest: Some(GuestMemoryReport {
-            memory: later,
-            age: Duration::from_secs(3),
-        }),
-        host: Vec::new(),
-    };
+    let snapshot = of_guest(later, 3);
     assert_eq!(snapshot_from_wire(snapshot_to_wire(&snapshot)), snapshot);
 }
 
@@ -515,14 +527,7 @@ fn nfr2_an_older_guest_without_reporting_counts_is_said_to_be_so() {
     let memory = GuestMemory::from_control(older);
     assert_eq!(memory.page_reporting, None);
     assert_eq!(memory.free_not_reported_kb(), None);
-    let text = MemorySnapshot {
-        guest: Some(GuestMemoryReport {
-            memory,
-            age: Duration::from_secs(1),
-        }),
-        host: Vec::new(),
-    }
-    .to_string();
+    let text = of_guest(memory, 1).to_string();
     assert!(
         text.contains("free page reporting: Android does not say what it reported"),
         "{text}"
@@ -583,7 +588,7 @@ fn nfr2_a_guest_that_cannot_measure_zram_says_so_instead_of_counting_full_size()
             memory: guest,
             age: Duration::from_secs(1),
         }),
-        host: Vec::new(),
+        ..MemorySnapshot::default()
     };
     let text = snapshot.to_string();
     assert!(
@@ -642,7 +647,7 @@ fn nfr2_a_swap_total_larger_than_the_pss_does_not_make_every_total_zero_resident
             memory: guest,
             age: Duration::from_secs(1),
         }),
-        host: Vec::new(),
+        ..MemorySnapshot::default()
     };
     let text = snapshot.to_string();
     // The totals read as resident memory. One process can still be wholly swapped out: the
@@ -680,7 +685,7 @@ fn nfr2_google_play_services_has_a_line_of_its_own_that_crosses_the_local_api() 
             memory: GuestMemory::from_control(marked),
             age: Duration::from_secs(1),
         }),
-        host: Vec::new(),
+        ..MemorySnapshot::default()
     };
     assert!(marked.to_string().contains("system [Google Play services]"));
 }
@@ -698,6 +703,9 @@ impl UserGuests<dyn UserAndroid> for OneUser {
     fn stop_all(&self, _timeout: Duration) -> Vec<(String, SessionState)> {
         Vec::new()
     }
+    fn ring_on_change(&self, bell: &dsa_host_core::queue::Bell) {
+        self.0.ring_on_change(bell);
+    }
 }
 
 #[test]
@@ -709,12 +717,12 @@ fn nfr1_the_service_logs_one_memory_line_for_each_running_android() {
     let lines = summary_lines(&OneUser(Arc::clone(&setup.session)), &host);
     assert_eq!(lines.len(), 1);
     assert!(
-        lines[0].starts_with("S-1-5-21-7: memory: host 820 MiB (vm 600,"),
+        lines[0].starts_with("S-1-5-21-7: memory: total 205 MiB, private 205 MiB,"),
         "{}",
         lines[0]
     );
     assert!(
-        lines[0].contains("guest 2048/4096 MiB used"),
+        lines[0].contains("; free 2048 MiB, 2000 back on the host"),
         "{}",
         lines[0]
     );
@@ -861,108 +869,6 @@ fn nfr2_the_window_manager_gives_memory_back_once_no_window_has_been_open_a_whil
     trim.task_event(Some(&opened(3)), at(410));
     trim.task_event(None, at(420));
     assert!(trim.due(at(450)));
-}
-
-/// The snapshot with the VM mapping its disks directly: 600 MiB resident, 450 of them pages
-/// of the disk files.
-fn mapped_snapshot() -> MemorySnapshot {
-    let mut snapshot = snapshot();
-    snapshot.host[0].mapped_kb = 450 * MIB;
-    snapshot
-}
-
-#[test]
-fn nfr1_the_log_line_tells_the_mapped_disk_pages_from_what_the_vm_holds() {
-    let snapshot = mapped_snapshot();
-    assert_eq!(snapshot.host_total_kb(), 900 * MIB);
-    assert_eq!(snapshot.host_mapped_kb(), 450 * MIB);
-    assert_eq!(snapshot.host_own_kb(), 450 * MIB);
-    let line = snapshot.summary_line();
-    assert!(
-        line.starts_with(
-            "memory: host 900 MiB (vm 600, window manager 120, graphics renderer 80, 2 app \
-             windows 100, settings app 0, service 0); 450 MiB of the vm's are pages of the disk files it maps, which the \
-             host drops without writing: 450 MiB without them; guest 2048/4096 MiB used"
-        ),
-        "{line}"
-    );
-}
-
-#[test]
-fn nfr1_dsa_memory_shows_the_mapped_disk_pages_apart_from_private_memory() {
-    let text = mapped_snapshot().to_string();
-    for part in [
-        "Host: 900 MiB in all",
-        "450 MiB without the 450 MiB of the disk files the VM maps",
-        "600 MiB resident,      ? MiB private working set,    300 MiB committed, 450 MiB of it disk file pages",
-    ] {
-        assert!(text.contains(part), "{part:?} missing from:\n{text}");
-    }
-    // Without mapped disks the report is as before.
-    let plain = snapshot().to_string();
-    assert!(!plain.contains("disk files"), "{plain}");
-}
-
-#[test]
-fn nfr1_the_mapped_disk_pages_cross_the_local_api() {
-    let snapshot = mapped_snapshot();
-    let wire = snapshot_to_wire(&snapshot);
-    assert_eq!(wire.host[0].mapped_kb, 450 * MIB);
-    assert_eq!(snapshot_from_wire(wire), snapshot);
-    // A service that does not send them, and one whose counters disagreed for a moment.
-    let mut wire = snapshot_to_wire(&snapshot);
-    wire.host[0].mapped_kb = 0;
-    assert_eq!(snapshot_from_wire(wire).host[0].mapped_kb, 0);
-    let mut wire = snapshot_to_wire(&snapshot);
-    wire.host[0].mapped_kb = 9000 * MIB;
-    assert_eq!(snapshot_from_wire(wire).host[0].mapped_kb, 600 * MIB);
-}
-
-#[test]
-fn nfr2_the_mapped_disk_pages_are_not_counted_as_free_memory_held() {
-    // The guest holds 2152 MiB (as below); the VM's 2160 MiB resident plus 450 MiB of the disk
-    // files it read are not memory it failed to return.
-    let mut snapshot = mapped_snapshot();
-    snapshot.host[0].working_set_kb = 2610 * MIB;
-    assert_eq!(snapshot.vm_beyond_guest_kb(), Some(8 * MIB));
-}
-
-#[test]
-fn nfr2_memory_the_kernel_reserved_at_boot_is_not_counted_as_free_memory_held() {
-    // The guest uses 2048 MiB of its 4096 MiB total, and reserved 104 MiB of the 4200 MiB it
-    // was given at boot: 2152 MiB the host cannot take back while the VM runs.
-    let mut snapshot = snapshot();
-    snapshot.host[0].working_set_kb = 2160 * MIB;
-    assert_eq!(snapshot.vm_beyond_guest_kb(), Some(8 * MIB));
-    // A VM that has returned every free page holds nothing beyond.
-    snapshot.host[0].working_set_kb = 2152 * MIB;
-    assert_eq!(snapshot.vm_beyond_guest_kb(), Some(0));
-    // A guest that could not count what it was given still reports what it uses.
-    let mut uncounted = report();
-    uncounted.mem_online_kb = 0;
-    snapshot.guest = Some(GuestMemoryReport {
-        memory: GuestMemory::from_control(uncounted),
-        age: Duration::ZERO,
-    });
-    assert_eq!(snapshot.vm_beyond_guest_kb(), Some(104 * MIB));
-}
-
-#[test]
-fn nfr2_memory_given_is_the_vms_size_when_the_host_set_it_below_the_online_blocks() {
-    // Hot-added and since ballooned back: the blocks stay online, the VM is smaller.
-    // As on the owner's PC: grown to 3840 MiB, shrunk back to 2560 MiB, 2483 MiB in MemTotal.
-    let mut grown = report();
-    grown.mem_online_kb = 3840 * MIB;
-    grown.mem_total_kb = 2483 * MIB;
-    let memory = GuestMemory::from_control(grown);
-    assert_eq!(memory.reserved_at_boot_kb(), Some(1357 * MIB));
-    let given = memory.given(Some(2560));
-    assert_eq!(given.kernel.mem_online_kb, 2560 * MIB);
-    assert_eq!(given.reserved_at_boot_kb(), Some(77 * MIB));
-    // Without a size from the host, or with more online than the VM was set to (memory
-    // hot-added but not yet onlined), the guest's own count stands.
-    assert_eq!(memory.given(None), memory);
-    assert_eq!(memory.given(Some(8192)), memory);
 }
 
 #[test]
@@ -1464,57 +1370,6 @@ fn nfr5_the_renderers_memory_is_logged_under_its_own_process() {
 }
 
 #[test]
-fn nfr2_the_balloon_is_the_online_memory_beyond_the_vms_size() {
-    let guest = GuestMemory {
-        kernel: dsa_host_core::memory::KernelMemory {
-            mem_online_kb: 4224 * MIB,
-            ..Default::default()
-        },
-        ..GuestMemory::default()
-    };
-    let given = guest.given(Some(3584));
-    assert_eq!(given.ballooned_kb, 640 * MIB);
-    assert_eq!(given.kernel.mem_online_kb, 3584 * MIB);
-    // No balloon when the VM is as big as the guest's blocks, or its size is unknown.
-    assert_eq!(guest.given(Some(4224)).ballooned_kb, 0);
-    assert_eq!(guest.given(None).ballooned_kb, 0);
-}
-
-#[test]
-fn nfr1_the_vms_section_pages_are_counted_once_and_survive_the_local_api() {
-    let mut vm = host(HostRole::Vm, 4, 2278);
-    vm.mapped_kb = 115 * MIB;
-    vm.section_kb = 200 * MIB;
-    vm.private_working_set_kb = Some(1963 * MIB);
-    let mut settings = host(HostRole::Settings, 40, 324);
-    settings.private_working_set_kb = Some(250 * MIB);
-    let snapshot = MemorySnapshot {
-        guest: Some(GuestMemoryReport {
-            memory: GuestMemory {
-                ballooned_kb: 640 * MIB,
-                ..GuestMemory::default()
-            },
-            age: Duration::from_secs(3),
-        }),
-        host: vec![vm, settings, host(HostRole::Service, 2, 31)],
-    };
-    assert_eq!(snapshot.host_section_kb(), 200 * MIB);
-    assert_eq!(snapshot.host_own_kb(), (2278 - 315 + 324 + 31) * MIB);
-    assert_eq!(snapshot.host_private_working_set_kb(), Some(2213 * MIB));
-    let back = snapshot_from_wire(snapshot_to_wire(&snapshot));
-    assert_eq!(back, snapshot);
-    let text = snapshot.to_string();
-    assert!(text.contains("settings app"), "{text}");
-    assert!(text.contains("service"), "{text}");
-    assert!(
-        text.contains("200 MiB of it graphics and video sections"),
-        "{text}"
-    );
-    assert!(text.contains("2213 MiB private working sets"), "{text}");
-    assert!(text.contains("balloon 640 MiB"), "{text}");
-}
-
-#[test]
 fn nfr1_the_renderers_largest_guest_devices_are_named_and_their_imports_split() {
     use dsa_host_core::renderer::{renderer_owners_line, Allocations, GuestDevice, RendererOwners};
     let owners = RendererOwners {
@@ -1556,7 +1411,7 @@ fn nfr1_the_renderers_largest_guest_devices_are_named_and_their_imports_split() 
 fn nfr1_each_process_line_says_how_much_of_it_is_the_system_disk_mapped_in_place() {
     // dev.40, one minute after Settings opened: system_server's 145 MiB held about 80 MiB of
     // code on the system disk, which the guest maps in place, so those pages are the host's
-    // file cache and not the VM's memory.
+    // file cache and not the guest's memory.
     let mut control = report();
     control.top_processes = vec![
         control::ProcessMemory {
@@ -1578,7 +1433,7 @@ fn nfr1_each_process_line_says_how_much_of_it_is_the_system_disk_mapped_in_place
             memory: GuestMemory::from_control(control),
             age: Duration::from_secs(1),
         }),
-        host: Vec::new(),
+        ..MemorySnapshot::default()
     };
     let text = snapshot.to_string();
     let system = text
@@ -1615,7 +1470,7 @@ fn nfr1_each_process_line_says_how_much_of_it_is_the_system_disk_mapped_in_place
             memory: GuestMemory::from_control(report()),
             age: Duration::from_secs(1),
         }),
-        host: Vec::new(),
+        ..MemorySnapshot::default()
     }
     .to_string();
     assert!(!without.contains("system disk"), "{without}");
@@ -1676,66 +1531,17 @@ fn nfr3_the_trim_knows_when_it_is_next_due_and_waits_for_nothing_else() {
 }
 
 #[test]
-fn fr17_memory_page_total_is_the_sum_of_its_rows_without_the_settings_app() {
-    let mut vm = host(HostRole::Vm, 4, 600);
-    vm.mapped_kb = 200 * MIB;
-    // Sections are counted by the renderer too, but the page's rows only take out the mapped
-    // disk pages, so the page's total does the same.
-    vm.section_kb = 50 * MIB;
-    let snapshot = MemorySnapshot {
-        guest: None,
-        host: vec![
-            vm,
-            host(HostRole::WindowManager, 10, 28),
-            host(HostRole::Renderer, 13, 28),
-            host(HostRole::AppWindow, 11, 50),
-            host(HostRole::Settings, 40, 209),
-            host(HostRole::Service, 2, 31),
-        ],
-    };
-    let rows: Vec<&HostProcessMemory> = snapshot
-        .host
-        .iter()
-        .filter(|p| p.role.on_memory_page())
-        .collect();
-    assert!(rows.iter().all(|p| p.role != HostRole::Settings));
-    assert!(rows.iter().any(|p| p.role == HostRole::Service));
-    let rows_kb: u64 = rows.iter().map(|p| p.without_mapped_kb()).sum();
-    assert_eq!(snapshot.memory_page_total_kb(), rows_kb);
-    assert_eq!(rows_kb, (400 + 28 + 28 + 50 + 31) * MIB);
-    // `dsa memory` itself still counts the whole of DSA, the settings app included.
-    assert_eq!(
-        snapshot.host_total_kb(),
-        (600 + 28 + 28 + 50 + 209 + 31) * MIB
-    );
-
-    let json = snapshot_json(&snapshot);
-    assert_eq!(json["memory_page_total_kb"], rows_kb);
-    assert_eq!(json["host_total_kb"], snapshot.host_total_kb());
-    let shown: u64 = json["host"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|p| p["on_memory_page"] == true)
-        .map(|p| p["working_set_kb"].as_u64().unwrap() - p["mapped_kb"].as_u64().unwrap())
-        .sum();
-    assert_eq!(shown, rows_kb);
-    assert_eq!(json["host"][4]["role"], "settings app");
-    assert_eq!(json["host"][4]["on_memory_page"], false);
-    assert_eq!(json["host"][5]["role"], "service");
-    assert_eq!(json["host"][5]["on_memory_page"], true);
-}
-
-#[test]
 fn fr17_every_host_role_is_placed_on_the_memory_page_or_left_out() {
     // The match names every role, so a new role fails to build here until the test says
     // where it goes on the page, and that has to agree with what the page does.
     fn placed(role: HostRole) -> bool {
         match role {
-            HostRole::Vm => true,
+            HostRole::Kernel => true,
+            HostRole::GuestProcess => true,
             HostRole::WindowManager => true,
             HostRole::Renderer => true,
             HostRole::AppWindow => true,
+            HostRole::AppGroup => true,
             HostRole::Service => true,
             HostRole::Settings => false,
         }
@@ -1750,42 +1556,48 @@ fn fr17_every_host_role_is_placed_on_the_memory_page_or_left_out() {
 }
 
 #[test]
-fn nfr1_only_a_report_of_something_that_frees_memory_says_any_was_given_back() {
-    use dsa_host_core::memory::GivenBack;
-    use dsa_protocol::control::{GuestMemoryPressure, MemoryReportReason as Reason};
-    let given = |reason: i32, given_back_kb: u64| {
-        GivenBack::from_control(&GuestMemoryPressure {
-            mem_total_kb: 2 * 1024 * 1024,
-            mem_available_kb: 1024 * 1024,
-            stall_centipercent: 0,
-            reason,
-            given_back_kb,
-            stalled: false,
-        })
-    };
-    for (reason, said) in [
-        (Reason::Reclaim, "reclaim 9 MiB"),
-        (Reason::AppExit, "ended apps 9 MiB"),
-        (Reason::Pageout, "pageout 9 MiB"),
-        (Reason::Writeback, "zram writeback 9 MiB"),
-    ] {
-        assert_eq!(given(reason as i32, 9 * 1024).to_string(), said);
-        // It ran and freed nothing.
-        assert!(given(reason as i32, 0).is_empty(), "{reason:?}");
-    }
-    // The rest free nothing, whatever they say, and so does a reason this host does not know.
-    for reason in [
-        Reason::Unspecified,
-        Reason::Started,
-        Reason::Stall,
-        Reason::StallEnded,
-    ] {
-        assert!(given(reason as i32, 9 * 1024).is_empty(), "{reason:?}");
-    }
-    assert!(given(99, 9 * 1024).is_empty());
+fn nfr1_the_service_asks_the_kernel_of_each_users_android() {
+    use dsa_host_core::memory::Kernels;
+    use dsa_protocol::kernel_memory::{accept, answer};
+    use dsa_transport::memory::connection_pair;
 
-    let mut both = given(Reason::Pageout as i32, 700);
-    both.add(given(Reason::Reclaim as i32, 634 * 1024));
-    both.add(given(Reason::Pageout as i32, 200));
-    assert_eq!(both.to_string(), "reclaim 634 MiB, pageout 900 KiB");
+    const BUILD: &str = "test";
+    const USER: &str = "S-1-5-21-1";
+    let kernels = Kernels::new();
+    assert_eq!(kernels.ask(USER), None, "none runs yet");
+    let of = |in_use_kb: u64| KernelMemory {
+        in_use_kb: Some(in_use_kb),
+        ..KernelMemory::default()
+    };
+    let start = |in_use_kb: u64| {
+        let (process, mut service) = connection_pair();
+        let memory = of(in_use_kb);
+        let thread = thread::spawn(move || {
+            answer(
+                Box::new(process),
+                BUILD,
+                &|| memory.clone(),
+                &|_| {},
+                &|_| {},
+            )
+        });
+        accept(&mut service, BUILD).unwrap();
+        kernels.set(USER, Box::new(service));
+        thread
+    };
+    let first = start(100);
+    assert_eq!(kernels.ask(USER), Some(of(100)));
+    // Android started again: its new kernel is asked, and the old one no more.
+    let second = start(200);
+    first.join().unwrap();
+    assert_eq!(kernels.ask(USER), Some(of(200)));
+    // Another user's Android has nobody to ask.
+    assert_eq!(kernels.ask("S-1-5-21-2"), None);
+    // A kernel that ended is let go of.
+    let (gone, service) = connection_pair();
+    drop(gone);
+    kernels.set(USER, Box::new(service));
+    second.join().unwrap();
+    assert_eq!(kernels.ask(USER), None);
+    assert_eq!(kernels.ask(USER), None);
 }

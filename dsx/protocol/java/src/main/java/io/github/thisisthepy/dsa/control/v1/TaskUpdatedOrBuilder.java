@@ -428,4 +428,16 @@ public interface TaskUpdatedOrBuilder extends
    * @return The nonResizeable.
    */
   boolean getNonResizeable();
+
+  /**
+   * <pre>
+   * The Linux user ID the task's app runs as (ApplicationInfo.uid), the user's part included.
+   * An app may name its processes as it likes, so the host tells an app's process by it where
+   * the name does not start with the package. 0 when the agent cannot read it.
+   * </pre>
+   *
+   * <code>uint32 uid = 43;</code>
+   * @return The uid.
+   */
+  int getUid();
 }

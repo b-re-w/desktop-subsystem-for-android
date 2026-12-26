@@ -10,6 +10,10 @@ publish.workspace = true
 [lib]
 path = "lib.rs"
 
+[features]
+# Says how often the kernel asks for what a boot is measured by. For builds made to be tested.
+counts = []
+
 [dependencies]
 # The connections the host's programs in this process take from the guest, and the memory both
 # sides of one map.
@@ -29,6 +33,7 @@ getrandom = "0.2"
 # The guest's connections to programs of the host are named pipes, and those that leave the
 # computer are sockets.
 # An ARM64 processor's ID registers are in the registry.
+# Windows' word of the computer's sleep comes through a library that is looked up.
 # The host's processors are in groups, and each of the kernel's threads is placed in one.
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
@@ -36,15 +41,18 @@ windows-sys = { version = "0.61", features = [
     "Win32_NetworkManagement_Ndis",
     "Win32_Networking_WinSock",
     "Win32_Security",
+    "Win32_Security_Authorization",
     "Win32_Storage_FileSystem",
     "Win32_System_Diagnostics_Debug",
     "Win32_System_IO",
     "Win32_System_Kernel",
+    "Win32_System_LibraryLoader",
     "Win32_System_Memory",
     "Win32_System_Pipes",
     "Win32_System_Registry",
     "Win32_System_SystemInformation",
     "Win32_System_Threading",
+    "Win32_System_WindowsProgramming",
 ] }
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]

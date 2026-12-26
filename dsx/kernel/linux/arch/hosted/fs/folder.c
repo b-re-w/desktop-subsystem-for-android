@@ -13,10 +13,18 @@
  *
  * A write is the host's write in the same way: nothing waits here to be written later. Whose a
  * file is and its mode are the mount's, except that the host knows whether it may be written.
+ * With "records=<folder>" the guest may change them, and give files extended attributes: they
+ * are kept in that folder of the guest's own (records.c). A mode the guest gave a file is the
+ * guest's alone then, and the host's own mark is only taken away, when the file is to be written.
+ *
+ * A folder can be taken away while it is mounted (FOLDER_IOC_SHUTDOWN on a folder of it, as other
+ * file systems have it). Every call then gives EIO, also of files that are open, a page of a
+ * file in a program's memory is SIGBUS when it is touched, and only to unmount it is left.
  *
  * Files in a process's memory are in pages.c.
  */
 
+#include <linux/capability.h>
 #include <linux/cred.h>
 #include <linux/dcache.h>
 #include <linux/fs.h>
@@ -33,7 +41,9 @@
 #include <linux/statfs.h>
 #include <linux/string.h>
 #include <linux/time64.h>
+#include <linux/uaccess.h>
 #include <linux/uio.h>
+#include <linux/xattr.h>
 
 #include <asm/host.h>
 #include <asm/pass.h>
@@ -47,12 +57,27 @@
 #define WRITE_MOST	(64UL << 10)
 #define LIST_ROOM	(16UL << 10)
 
+/*
+ * The call that shuts a mounted file system down, and the most it says of what is written first:
+ * ext4, XFS and F2FS each have it under a name of their own, with the same number.
+ */
+#define FOLDER_IOC_SHUTDOWN	_IOR('X', 125, __u32)
+#define FOLDER_SHUTDOWN_MOST	2
+
 struct folder {
 	/* The host's number for the folder. */
 	unsigned long number;
 	/* Whose the files are, for the guest: the host has no owners the guest knows. */
 	kuid_t uid;
 	kgid_t gid;
+	/* The modes of a file and a folder that have no record. */
+	umode_t file_mode;
+	umode_t folder_mode;
+	/* What the guest says of files, or NULL, and where the mount said it is. */
+	struct records *records;
+	char *records_path;
+	/* It was taken away: the host is asked nothing of it any more. */
+	bool gone;
 };
 
 static const struct inode_operations folder_inode_operations;
@@ -65,6 +90,11 @@ static struct folder *folder_of(struct super_block *sb)
 	return sb->s_fs_info;
 }
 
+static bool folder_is_gone(struct inode *inode)
+{
+	return READ_ONCE(folder_of(inode->i_sb)->gone);
+}
+
 /*
  * Puts in `answer` what `call` of the host answers, a call about the file `dentry` names: it
  * has the folder's number and the path with its length as `folder`, `path` and `length`.
@@ -72,9 +102,11 @@ static struct folder *folder_of(struct super_block *sb)
 #define ASK(answer, dentry, call)						\
 do {										\
 	unsigned long folder = folder_of((dentry)->d_sb)->number;		\
-	char *room = __getname();						\
+	char *room = NULL;							\
 										\
-	if (room) {								\
+	if (READ_ONCE(folder_of((dentry)->d_sb)->gone)) {			\
+		answer = -EIO;							\
+	} else if ((room = __getname())) {					\
 		char *path = dentry_path_raw(dentry, room, PATH_MAX);		\
 										\
 		if (IS_ERR(path)) {						\
@@ -112,9 +144,11 @@ static int is_spelled(struct dentry *dentry)
 	return answer;
 }
 
-static umode_t mode_of(const struct hosted_about *about)
+static umode_t mode_of(struct super_block *sb, const struct hosted_about *about)
 {
-	umode_t mode = about->kind == HOSTED_FOLDER ? S_IFDIR | 0770 : S_IFREG | 0660;
+	struct folder *folder = folder_of(sb);
+	umode_t mode = about->kind == HOSTED_FOLDER ? S_IFDIR | folder->folder_mode :
+						      S_IFREG | folder->file_mode;
 
 	return about->read_only ? mode & ~0222 : mode;
 }
@@ -129,8 +163,17 @@ static bool is_same(struct inode *inode, const struct hosted_about *about)
 
 static void learn(struct inode *inode, const struct hosted_about *about)
 {
+	struct folder_inode *known = folder_inode(inode);
+
 	spin_lock(&inode->i_lock);
-	inode->i_mode = mode_of(about);
+	known->read_only = about->read_only;
+	if (known->recorded) {
+		inode->i_mode = (inode->i_mode & S_IFMT) | known->record.mode;
+		if (about->read_only)
+			inode->i_mode &= ~0222;
+	} else {
+		inode->i_mode = mode_of(inode->i_sb, about);
+	}
 	i_size_write(inode, about->size);
 	inode->i_blocks = DIV_ROUND_UP_ULL(about->size, 512);
 	set_nlink(inode, about->links);
@@ -171,21 +214,76 @@ static int set_inode(struct inode *inode, void *data)
 
 	inode->i_ino = about->id;
 	inode->i_private = (void *)about->born;
-	inode->i_mode = mode_of(about);
+	inode->i_mode = mode_of(inode->i_sb, about);
 	return 0;
 }
 
-static struct inode *inode_for(struct super_block *sb, struct hosted_about *about)
+/* Takes `record` for what the guest says of `inode`, or without one the mount's own values. */
+static void take_record(struct inode *inode, const struct record *record)
+{
+	struct folder_inode *known = folder_inode(inode);
+	struct folder *folder = folder_of(inode->i_sb);
+	umode_t mode = S_ISDIR(inode->i_mode) ? folder->folder_mode : folder->file_mode;
+
+	spin_lock(&inode->i_lock);
+	known->recorded = record;
+	if (record) {
+		known->record = *record;
+		mode = record->mode;
+	}
+	if (known->read_only)
+		mode &= ~0222;
+	inode->i_mode = (inode->i_mode & S_IFMT) | mode;
+	inode->i_uid = record ? record->uid : folder->uid;
+	inode->i_gid = record ? record->gid : folder->gid;
+	spin_unlock(&inode->i_lock);
+}
+
+/* Reads what the guest says of the new `inode`, which `dentry` names. */
+static int read_record(struct inode *inode, struct dentry *dentry,
+		       const struct hosted_about *about)
+{
+	struct folder *folder = folder_of(inode->i_sb);
+	struct record record;
+	int found = RECORD_NONE;
+
+	if (folder->records)
+		found = records_find(folder->records, dentry, about, &record);
+	if (found < 0)
+		return found;
+	/* Another file is in the place of the one the record is of: whose it is, the mount says. */
+	if (found == RECORD_MODE_ONLY) {
+		record.uid = folder->uid;
+		record.gid = folder->gid;
+	}
+	take_record(inode, found ? &record : NULL);
+	return 0;
+}
+
+/* The inode of the file that `about` is of. `dentry` names it, or is NULL for the mount's own. */
+static struct inode *inode_for(struct super_block *sb, struct dentry *dentry,
+			       struct hosted_about *about)
 {
 	struct inode *inode = iget5_locked(sb, about->id, test_inode, set_inode, about);
 
 	if (!inode)
 		return ERR_PTR(-ENOMEM);
+	if (inode->i_state & I_NEW) {
+		int error = 0;
+
+		folder_inode(inode)->read_only = about->read_only;
+		if (dentry)
+			error = read_record(inode, dentry, about);
+		else
+			take_record(inode, NULL);
+		if (error) {
+			iget_failed(inode);
+			return ERR_PTR(error);
+		}
+	}
 	learn(inode, about);
 	if (inode->i_state & I_NEW) {
-		inode->i_mapping->a_ops = &folder_pages_operations;
-		inode->i_uid = folder_of(sb)->uid;
-		inode->i_gid = folder_of(sb)->gid;
+		inode->i_mapping->a_ops = &shown_pages_operations;
 		if (S_ISDIR(inode->i_mode)) {
 			inode->i_op = &folder_inode_operations;
 			inode->i_fop = &folder_operations;
@@ -214,7 +312,7 @@ static struct dentry *folder_lookup(struct inode *dir, struct dentry *dentry, un
 			answer = spelled ?: -ENOENT;
 	}
 	if (!answer) {
-		inode = inode_for(dir->i_sb, &about);
+		inode = inode_for(dir->i_sb, dentry, &about);
 		if (!IS_ERR(inode))
 			remember_told(inode);
 	} else if (answer != -ENOENT) {
@@ -243,6 +341,9 @@ static int still_there(struct dentry *dentry, unsigned int flags)
 	answer = ask(dentry, &about);
 	if (answer == -ENOMEM)
 		return answer;
+	/* The folder itself is what is mounted, also when the host has it no more. */
+	if (answer == -EIO && IS_ROOT(dentry))
+		return 1;
 	if (answer || !is_same(inode, &about))
 		return 0;
 	if ((flags & LOOKUP_RENAME_TARGET) && !is_spelled(dentry))
@@ -308,6 +409,11 @@ static int host_open(struct inode *inode, struct file *file)
 	if (file->f_mode & FMODE_WRITE)
 		how |= HOSTED_WRITE;
 	answer = open_by_name(file->f_path.dentry, how, &open);
+	/* So that one that the host has no more can be shut down. It has no names: 0 is no file. */
+	if (answer == -EIO && IS_ROOT(file->f_path.dentry)) {
+		open = 0;
+		answer = 0;
+	}
 	if (!answer)
 		file->private_data = (void *)open;
 	return answer;
@@ -329,6 +435,8 @@ static ssize_t file_read_iter(struct kiocb *iocb, struct iov_iter *to)
 
 	if (!room)
 		return 0;
+	if (folder_is_gone(file_inode(iocb->ki_filp)))
+		return -EIO;
 	bytes = kvmalloc(room, GFP_KERNEL);
 	if (!bytes)
 		return -ENOMEM;
@@ -360,18 +468,21 @@ static ssize_t file_read_iter(struct kiocb *iocb, struct iov_iter *to)
 
 bool hosted_folder_open(struct file *file, unsigned long *open)
 {
-	if (file->f_op != &file_operations)
+	if (file->f_op != &file_operations || folder_is_gone(file_inode(file)))
 		return false;
 	*open = (unsigned long)file->private_data;
 	return true;
 }
 
 /* Asks the host what an open file is now, which it knows also when the file's name is gone. */
-int folder_refresh(struct file *file)
+static int folder_refresh(struct file *file)
 {
 	struct hosted_about about;
-	long answer = hosted_host->file_about((unsigned long)file->private_data, &about);
+	long answer;
 
+	if (folder_is_gone(file_inode(file)))
+		return -EIO;
+	answer = hosted_host->file_about((unsigned long)file->private_data, &about);
 	if (!answer)
 		learn(file_inode(file), &about);
 	return answer;
@@ -389,8 +500,10 @@ static ssize_t file_write_iter(struct kiocb *iocb, struct iov_iter *from)
 	size_t room;
 
 	inode_lock(inode);
+	if (folder_is_gone(inode))
+		answer = -EIO;
 	/* Another program of the host may have moved the end, which the limits count from. */
-	if (at_end)
+	else if (at_end)
 		answer = folder_refresh(file);
 	if (!answer)
 		answer = generic_write_checks(iocb, from);
@@ -446,7 +559,7 @@ static long file_fallocate(struct file *file, int mode, loff_t offset, loff_t le
 	if (mode)
 		return -EOPNOTSUPP;
 	inode_lock(inode);
-	answer = inode_newsize_ok(inode, offset + length);
+	answer = folder_is_gone(inode) ? -EIO : inode_newsize_ok(inode, offset + length);
 	if (!answer)
 		answer = hosted_host->file_reserve((unsigned long)file->private_data, offset,
 						   length);
@@ -461,10 +574,12 @@ static int host_fsync(struct file *file, loff_t from, loff_t to, int datasync)
 	struct inode *inode = file_inode(file);
 	int error = 0;
 
+	if (folder_is_gone(inode))
+		return -EIO;
 	/* The host learns which pages programs wrote when they have them no more. */
-	if (READ_ONCE(folder_inode(inode)->written)) {
+	if (READ_ONCE(folder_inode(inode)->shown.written)) {
 		filemap_invalidate_lock(inode->i_mapping);
-		error = folder_let_go(inode, true);
+		error = shown_let_go(&folder_inode(inode)->shown, inode->i_mapping, true);
 		filemap_invalidate_unlock(inode->i_mapping);
 	}
 	return error ?: hosted_host->file_sync((unsigned long)file->private_data);
@@ -488,6 +603,8 @@ static int folder_iterate(struct file *file, struct dir_context *ctx)
 	long answer;
 	char *names;
 
+	if (folder_is_gone(file_inode(file)))
+		return -EIO;
 	if (!dir_emit_dots(file, ctx))
 		return 0;
 	names = kmalloc(LIST_ROOM, GFP_KERNEL);
@@ -517,10 +634,38 @@ out:
 }
 
 /*
+ * Has the guest say of the new file `inode` that it is the caller's, with `mode`. What an earlier
+ * file of that name left is not the new one's. A file as the mount makes them needs no record.
+ */
+static int record_new(struct dentry *dentry, struct inode *inode, umode_t mode)
+{
+	struct folder *folder = folder_of(inode->i_sb);
+	bool directory = S_ISDIR(inode->i_mode);
+	struct record record = {
+		.uid = current_fsuid(),
+		.gid = current_fsgid(),
+		.mode = mode & RECORD_MODE(directory),
+	};
+	int error;
+
+	if (uid_eq(record.uid, folder->uid) && gid_eq(record.gid, folder->gid) &&
+	    record.mode == (directory ? folder->folder_mode : folder->file_mode)) {
+		error = records_drop(folder->records, dentry);
+		if (!error)
+			take_record(inode, NULL);
+	} else {
+		error = records_keep(folder->records, dentry, inode, &record);
+		if (!error)
+			take_record(inode, &record);
+	}
+	return error;
+}
+
+/*
  * Makes a file or a folder of `kind`. The mode the program asks for is not the host's to keep,
  * and one that forbids writing would be in the way of the open that made the file.
  */
-static int make(struct inode *dir, struct dentry *dentry, unsigned long kind)
+static int make(struct inode *dir, struct dentry *dentry, unsigned long kind, umode_t mode)
 {
 	struct hosted_about about;
 	struct inode *inode;
@@ -529,9 +674,19 @@ static int make(struct inode *dir, struct dentry *dentry, unsigned long kind)
 	ASK(answer, dentry, file_make(folder, path, length, kind, &about));
 	if (answer)
 		return answer;
-	inode = inode_for(dir->i_sb, &about);
+	inode = inode_for(dir->i_sb, dentry, &about);
 	if (IS_ERR(inode))
 		return PTR_ERR(inode);
+	if (folder_of(dir->i_sb)->records) {
+		int error = record_new(dentry, inode, mode);
+
+		/* A file that is open to more than its maker said is not left there. */
+		if (error) {
+			ASK(answer, dentry, file_remove(folder, path, length, kind));
+			iput(inode);
+			return error;
+		}
+	}
 	d_instantiate(dentry, inode);
 	return 0;
 }
@@ -540,7 +695,7 @@ static int folder_create(struct mnt_idmap *idmap, struct inode *dir, struct dent
 			 umode_t mode, bool exclusive)
 {
 	struct hosted_about about;
-	int answer = make(dir, dentry, HOSTED_FILE);
+	int answer = make(dir, dentry, HOSTED_FILE, mode);
 
 	/*
 	 * A program of the host made one just now, which is as good when the program here does
@@ -555,7 +710,17 @@ static int folder_create(struct mnt_idmap *idmap, struct inode *dir, struct dent
 static struct dentry *folder_mkdir(struct mnt_idmap *idmap, struct inode *dir,
 				   struct dentry *dentry, umode_t mode)
 {
-	return ERR_PTR(make(dir, dentry, HOSTED_FOLDER));
+	return ERR_PTR(make(dir, dentry, HOSTED_FOLDER, mode));
+}
+
+/* The record of a file goes with its name, so that the next file of that name begins anew. */
+static void drop_record(struct dentry *dentry)
+{
+	struct records *records = folder_of(dentry->d_sb)->records;
+	int error = records ? records_drop(records, dentry) : 0;
+
+	if (error)
+		pr_warn_ratelimited("hosted: the record of %pd stays: %d\n", dentry, error);
 }
 
 static int folder_unlink(struct inode *dir, struct dentry *dentry)
@@ -564,8 +729,11 @@ static int folder_unlink(struct inode *dir, struct dentry *dentry)
 	long answer;
 
 	ASK(answer, dentry, file_remove(folder, path, length, HOSTED_FILE));
-	if (!answer && inode->i_nlink)
-		drop_nlink(inode);
+	if (!answer) {
+		if (inode->i_nlink)
+			drop_nlink(inode);
+		drop_record(dentry);
+	}
 	return answer;
 }
 
@@ -574,8 +742,10 @@ static int folder_rmdir(struct inode *dir, struct dentry *dentry)
 	long answer;
 
 	ASK(answer, dentry, file_remove(folder, path, length, HOSTED_FOLDER));
-	if (!answer)
+	if (!answer) {
 		clear_nlink(d_inode(dentry));
+		drop_record(dentry);
+	}
 	return answer;
 }
 
@@ -604,6 +774,12 @@ static int folder_rename(struct mnt_idmap *idmap, struct inode *old_dir, struct 
 		else if (gone->i_nlink)
 			drop_nlink(gone);
 	}
+	if (!answer && folder_of(old->d_sb)->records) {
+		int error = records_move(folder_of(old->d_sb)->records, old, new);
+
+		if (error)
+			pr_warn_ratelimited("hosted: the record of %pd stays: %d\n", old, error);
+	}
 	return answer;
 }
 
@@ -616,7 +792,7 @@ static int resize_locked(struct dentry *dentry, const struct iattr *change)
 	long answer;
 
 	/* The host shortens no file that programs have pages of. */
-	answer = folder_let_go(inode, true);
+	answer = shown_let_go(&folder_inode(inode)->shown, inode->i_mapping, true);
 	if (answer)
 		return answer;
 	if (file && (file->f_mode & FMODE_WRITE)) {
@@ -650,18 +826,65 @@ static int resize(struct dentry *dentry, const struct iattr *change)
 	return answer;
 }
 
+/* Changes what the guest says of the file: whose it is and its mode. */
+static int change_record(struct mnt_idmap *idmap, struct dentry *dentry, struct iattr *change)
+{
+	struct inode *inode = d_inode(dentry);
+	struct folder_inode *known = folder_inode(inode);
+	struct folder *folder = folder_of(inode->i_sb);
+	bool directory = S_ISDIR(inode->i_mode);
+	struct record record;
+	long answer;
+
+	spin_lock(&inode->i_lock);
+	record.uid = inode->i_uid;
+	record.gid = inode->i_gid;
+	record.mode = known->recorded ? known->record.mode :
+		      directory ? folder->folder_mode : folder->file_mode;
+	spin_unlock(&inode->i_lock);
+	if (change->ia_valid & ATTR_UID)
+		record.uid = from_vfsuid(idmap, i_user_ns(inode), change->ia_vfsuid);
+	if (change->ia_valid & ATTR_GID)
+		record.gid = from_vfsgid(idmap, i_user_ns(inode), change->ia_vfsgid);
+	if (change->ia_valid & ATTR_MODE)
+		record.mode = change->ia_mode & RECORD_MODE(directory);
+	if ((change->ia_valid & ATTR_MODE) && (record.mode & 0222) && READ_ONCE(known->read_only)) {
+		ASK(answer, dentry,
+		    file_set_read_only(folder, path, length, inode->i_ino, false));
+		if (answer)
+			return answer;
+		WRITE_ONCE(known->read_only, false);
+	}
+	/* A file whose name is gone has nothing a record could be found by again. */
+	if (!d_unlinked(dentry)) {
+		answer = records_keep(folder->records, dentry, inode, &record);
+		if (answer)
+			return answer;
+	}
+	take_record(inode, &record);
+	return 0;
+}
+
 static int host_setattr(struct mnt_idmap *idmap, struct dentry *dentry, struct iattr *change)
 {
 	struct inode *inode = d_inode(dentry);
 	unsigned int valid = change->ia_valid;
 	struct hosted_about about;
-	long answer = setattr_prepare(idmap, dentry, change);
+	long answer = folder_is_gone(inode) ? -EIO : setattr_prepare(idmap, dentry, change);
 
 	if (answer)
 		return answer;
+	if (folder_of(inode->i_sb)->records) {
+		if (valid & (ATTR_UID | ATTR_GID | ATTR_MODE)) {
+			answer = change_record(idmap, dentry, change);
+			if (answer)
+				return answer;
+			valid &= ~(ATTR_UID | ATTR_GID | ATTR_MODE);
+		}
 	/* Whose the files are is the mount's. */
-	if (i_uid_needs_update(idmap, change, inode) || i_gid_needs_update(idmap, change, inode))
+	} else if (i_uid_needs_update(idmap, change, inode) || i_gid_needs_update(idmap, change, inode)) {
 		return -EPERM;
+	}
 	if (valid & ATTR_SIZE) {
 		answer = resize(dentry, change);
 		if (answer)
@@ -704,11 +927,57 @@ static int host_setattr(struct mnt_idmap *idmap, struct dentry *dentry, struct i
 	return 0;
 }
 
+static ssize_t folder_listxattr(struct dentry *dentry, char *names, size_t size)
+{
+	struct records *records = folder_of(dentry->d_sb)->records;
+
+	return records ? records_list(records, dentry, d_inode(dentry), names, size) : 0;
+}
+
+static int user_get(const struct xattr_handler *handler, struct dentry *dentry,
+		    struct inode *inode, const char *name, void *value, size_t size)
+{
+	return records_get(folder_of(inode->i_sb)->records, dentry, inode,
+			   xattr_full_name(handler, name), value, size);
+}
+
+static int user_set(const struct xattr_handler *handler, struct mnt_idmap *idmap,
+		    struct dentry *dentry, struct inode *inode, const char *name,
+		    const void *value, size_t size, int flags)
+{
+	struct folder_inode *known = folder_inode(inode);
+	struct record record = {
+		.uid = inode->i_uid,
+		.gid = inode->i_gid,
+		.mode = known->recorded ? known->record.mode : inode->i_mode & ~S_IFMT,
+	};
+	int error = records_set(folder_of(inode->i_sb)->records, dentry, inode,
+				xattr_full_name(handler, name), value, size, flags);
+
+	/* What was the mount's to say is the file's own now, as it is kept. */
+	if (!error && value)
+		take_record(inode, &record);
+	return error;
+}
+
+static const struct xattr_handler user_attributes = {
+	.prefix	= XATTR_USER_PREFIX,
+	.get	= user_get,
+	.set	= user_set,
+};
+
+/* No others: a program's capabilities would let a file the host changed do more than its user. */
+static const struct xattr_handler * const folder_attributes[] = {
+	&user_attributes,
+	NULL
+};
+
 static int folder_statfs(struct dentry *dentry, struct kstatfs *space)
 {
 	unsigned long total, free;
-	long answer = hosted_host->folder_space(folder_of(dentry->d_sb)->number, &total, &free);
+	long answer;
 
+	ASK(answer, dentry, folder_space(folder, path, length, &total, &free));
 	if (answer)
 		return answer;
 	space->f_type = FOLDER_MAGIC;
@@ -724,9 +993,89 @@ static int folder_show_options(struct seq_file *m, struct dentry *root)
 {
 	struct folder *folder = folder_of(root->d_sb);
 
-	seq_printf(m, ",uid=%u,gid=%u", from_kuid_munged(&init_user_ns, folder->uid),
-		   from_kgid_munged(&init_user_ns, folder->gid));
+	seq_printf(m, ",uid=%u,gid=%u,fmode=%o,dmode=%o",
+		   from_kuid_munged(&init_user_ns, folder->uid),
+		   from_kgid_munged(&init_user_ns, folder->gid), folder->file_mode,
+		   folder->folder_mode);
+	if (folder->records_path)
+		seq_show_option(m, "records", folder->records_path);
 	return 0;
+}
+
+/*
+ * Takes the folder away: no call asks the host about it from now on, no guest process keeps a
+ * right to call the host's kernel on a file of it, and none has a page of one. -EBUSY when
+ * something still holds a page, such as a pipe: that one the host has back when its file ends.
+ */
+static int folder_shut_down(struct super_block *sb)
+{
+	struct inode *inode, *last = NULL;
+	int answer = 0;
+
+	WRITE_ONCE(folder_of(sb)->gone, true);
+	/* A right that is being given now is not: the count of changes went on after `gone`. */
+	hosted_pass_forget(sb);
+
+	spin_lock(&sb->s_inode_list_lock);
+	list_for_each_entry(inode, &sb->s_inodes, i_sb_list) {
+		spin_lock(&inode->i_lock);
+		/* One that ends lets its pages go itself, and a new one has none. */
+		if (!S_ISREG(inode->i_mode) || (inode->i_state & (I_FREEING | I_WILL_FREE | I_NEW))) {
+			spin_unlock(&inode->i_lock);
+			continue;
+		}
+		__iget(inode);
+		spin_unlock(&inode->i_lock);
+		spin_unlock(&sb->s_inode_list_lock);
+		/* The inode held here keeps its place in the list, so the one before goes now. */
+		iput(last);
+		last = inode;
+
+		/* A fault that saw the folder before this has the lock shared, and is waited for. */
+		filemap_invalidate_lock(inode->i_mapping);
+		shown_let_go(&folder_inode(inode)->shown, inode->i_mapping, false);
+		if (!xa_empty(&folder_inode(inode)->shown.pieces))
+			answer = -EBUSY;
+		filemap_invalidate_unlock(inode->i_mapping);
+		cond_resched();
+		spin_lock(&sb->s_inode_list_lock);
+	}
+	spin_unlock(&sb->s_inode_list_lock);
+	iput(last);
+	return answer;
+}
+
+static long folder_ioctl(struct file *file, unsigned int command, unsigned long arg)
+{
+	struct super_block *sb = file_inode(file)->i_sb;
+	u32 how;
+
+	if (command != FOLDER_IOC_SHUTDOWN)
+		return -ENOTTY;
+	if (!capable(CAP_SYS_ADMIN))
+		return -EPERM;
+	/* How much is written first is of no matter: nothing waits here to be written. */
+	if (get_user(how, (u32 __user *)arg))
+		return -EFAULT;
+	if (how > FOLDER_SHUTDOWN_MOST)
+		return -EINVAL;
+	return folder_shut_down(sb);
+}
+
+static long folder_shown_open(struct file *file)
+{
+	return (long)file->private_data;
+}
+
+static const struct shown_operations folder_shown = {
+	.open		= folder_shown_open,
+	.is_gone	= folder_is_gone,
+	.refresh	= folder_refresh,
+};
+
+static int folder_mmap(struct file *file, struct vm_area_struct *vma)
+{
+	return shown_mmap(&folder_inode(file_inode(file))->shown, vma);
 }
 
 static const struct inode_operations folder_inode_operations = {
@@ -738,11 +1087,13 @@ static const struct inode_operations folder_inode_operations = {
 	.rename		= folder_rename,
 	.getattr	= folder_getattr,
 	.setattr	= host_setattr,
+	.listxattr	= folder_listxattr,
 };
 
 static const struct inode_operations file_inode_operations = {
 	.getattr	= folder_getattr,
 	.setattr	= host_setattr,
+	.listxattr	= folder_listxattr,
 };
 
 static const struct file_operations folder_operations = {
@@ -751,6 +1102,7 @@ static const struct file_operations folder_operations = {
 	.iterate_shared	= folder_iterate,
 	.llseek		= generic_file_llseek,
 	.read		= generic_read_dir,
+	.unlocked_ioctl	= folder_ioctl,
 	.fsync		= host_fsync,
 };
 
@@ -774,8 +1126,7 @@ static void folder_inode_once(void *made)
 	struct folder_inode *folder = made;
 
 	inode_init_once(&folder->inode);
-	xa_init(&folder->pieces);
-	mutex_init(&folder->showing);
+	shown_once(&folder->shown);
 }
 
 static struct inode *folder_alloc_inode(struct super_block *sb)
@@ -784,7 +1135,9 @@ static struct inode *folder_alloc_inode(struct super_block *sb)
 
 	if (!folder)
 		return NULL;
-	folder->written = false;
+	shown_begin(&folder->shown, &folder_shown);
+	folder->recorded = false;
+	folder->read_only = false;
 	return &folder->inode;
 }
 
@@ -796,7 +1149,7 @@ static void folder_free_inode(struct inode *inode)
 static void folder_evict_inode(struct inode *inode)
 {
 	truncate_inode_pages_final(inode->i_mapping);
-	folder_let_go_at_end(inode);
+	shown_let_go_at_end(&folder_inode(inode)->shown, inode->i_mapping);
 	clear_inode(inode);
 }
 
@@ -831,18 +1184,31 @@ static int folder_fill_super(struct super_block *sb, struct fs_context *fc)
 		return answer;
 	if (about.kind != HOSTED_FOLDER)
 		return -ENOTDIR;
-	inode = inode_for(sb, &about);
+	if (folder->records) {
+		sb->s_xattr = folder_attributes;
+		sb->s_stack_depth = records_depth(folder->records);
+		if (sb->s_stack_depth > FILESYSTEM_MAX_STACK_DEPTH)
+			return -EINVAL;
+		if (about.folds)
+			records_fold(folder->records);
+	}
+	inode = inode_for(sb, NULL, &about);
 	if (IS_ERR(inode))
 		return PTR_ERR(inode);
 	sb->s_root = d_make_root(inode);
-	return sb->s_root ? 0 : -ENOMEM;
+	if (!sb->s_root)
+		return -ENOMEM;
+	return read_record(inode, sb->s_root, &about);
 }
 
-enum { OPT_UID, OPT_GID };
+enum { OPT_UID, OPT_GID, OPT_FILE_MODE, OPT_FOLDER_MODE, OPT_RECORDS };
 
 static const struct fs_parameter_spec folder_parameters[] = {
 	fsparam_uid("uid", OPT_UID),
 	fsparam_gid("gid", OPT_GID),
+	fsparam_u32oct("fmode", OPT_FILE_MODE),
+	fsparam_u32oct("dmode", OPT_FOLDER_MODE),
+	fsparam_string("records", OPT_RECORDS),
 	{}
 };
 
@@ -854,10 +1220,25 @@ static int folder_parse_param(struct fs_context *fc, struct fs_parameter *param)
 
 	if (option < 0)
 		return option;
-	if (option == OPT_UID)
+	switch (option) {
+	case OPT_UID:
 		folder->uid = result.uid;
-	else
+		break;
+	case OPT_GID:
 		folder->gid = result.gid;
+		break;
+	case OPT_FILE_MODE:
+		folder->file_mode = result.uint_32 & 0777;
+		break;
+	case OPT_FOLDER_MODE:
+		folder->folder_mode = result.uint_32 & 0777;
+		break;
+	case OPT_RECORDS:
+		kfree(folder->records_path);
+		folder->records_path = param->string;
+		param->string = NULL;
+		break;
+	}
 	return 0;
 }
 
@@ -865,8 +1246,10 @@ static int folder_is_same(struct super_block *sb, struct fs_context *fc)
 {
 	struct folder *have = folder_of(sb), *want = fc->s_fs_info;
 
-	return have->number == want->number && uid_eq(have->uid, want->uid) &&
-	       gid_eq(have->gid, want->gid);
+	return !READ_ONCE(have->gone) && have->number == want->number && uid_eq(have->uid, want->uid) &&
+	       gid_eq(have->gid, want->gid) && have->file_mode == want->file_mode &&
+	       have->folder_mode == want->folder_mode &&
+	       records_are_same(have->records, want->records);
 }
 
 /*
@@ -887,6 +1270,14 @@ static int folder_get_tree(struct fs_context *fc)
 	if (answer < 0)
 		return answer;
 	folder->number = answer;
+	if (folder->records_path && !folder->records) {
+		struct records *records = records_open(folder->records_path);
+
+		if (IS_ERR(records))
+			return invalf(fc, "the folder for the records cannot be used: %ld",
+				      PTR_ERR(records));
+		folder->records = records;
+	}
 
 	sb = sget_fc(fc, folder_is_same, set_anon_super_fc);
 	if (IS_ERR(sb))
@@ -906,9 +1297,18 @@ static int folder_get_tree(struct fs_context *fc)
 	return 0;
 }
 
+static void folder_free(struct folder *folder)
+{
+	if (!folder)
+		return;
+	records_close(folder->records);
+	kfree(folder->records_path);
+	kfree(folder);
+}
+
 static void folder_free_context(struct fs_context *fc)
 {
-	kfree(fc->s_fs_info);
+	folder_free(fc->s_fs_info);
 }
 
 static const struct fs_context_operations folder_context_operations = {
@@ -925,6 +1325,8 @@ static int folder_init_context(struct fs_context *fc)
 		return -ENOMEM;
 	folder->uid = GLOBAL_ROOT_UID;
 	folder->gid = GLOBAL_ROOT_GID;
+	folder->file_mode = 0660;
+	folder->folder_mode = 0770;
 	fc->s_fs_info = folder;
 	fc->ops = &folder_context_operations;
 	return 0;
@@ -935,7 +1337,7 @@ static void folder_kill_sb(struct super_block *sb)
 	struct folder *folder = folder_of(sb);
 
 	kill_anon_super(sb);
-	kfree(folder);
+	folder_free(folder);
 }
 
 static struct file_system_type folder_type = {

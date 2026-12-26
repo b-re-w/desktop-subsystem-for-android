@@ -45,7 +45,6 @@ fn main() -> std::process::ExitCode {
 
 #[cfg(target_os = "macos")]
 mod mac {
-    use std::os::unix::net::UnixStream;
     use std::path::PathBuf;
     use std::sync::{Arc, OnceLock};
 
@@ -78,7 +77,7 @@ mod mac {
 
     impl WindowManagerControl for WindowManager {
         fn runs(&mut self) -> bool {
-            UnixStream::connect(&self.socket).is_ok()
+            dsa_transport::socket_path::connect(&self.socket).is_ok()
         }
 
         fn end(&mut self) -> Result<(), String> {
@@ -129,7 +128,9 @@ mod mac {
         item: Retained<AnyObject>,
         menu: Retained<AnyObject>,
         /// The menu's delegate and its items' target, which AppKit holds weakly.
-        _target: Retained<AnyObject>,
+        target: Retained<AnyObject>,
+        /// The terminal profiles the menu lists, by its items' order.
+        terminals: std::cell::RefCell<Vec<(String, PathBuf)>>,
         /// The state badge the item's image shows.
         shown: std::cell::Cell<stack_tray::TrayBadge>,
     }
@@ -204,7 +205,69 @@ mod mac {
                     let _: () = msg_send![menu_item, setState: state];
                 }
             }
+            if let Err(why) = list_terminals(item) {
+                eprintln!("dsa-tray: the terminal profiles are not in the menu: {why}");
+            }
         });
+    }
+
+    /// Puts one item for each Android version's terminal profile above [Open settings]. The
+    /// Terminal app takes a profile only when the user opens or imports it, so this is where
+    /// DSA offers them. The service writes the files; they are read as the menu opens.
+    unsafe fn list_terminals(item: &Item) -> Result<(), String> {
+        let home = std::env::var_os("HOME").ok_or("HOME is not set")?;
+        let folder = dsa_host_macos::service::terminal_profiles_folder(std::path::Path::new(&home));
+        let profiles = dsa_host_core::terminal::host::written_in(&folder);
+        let mut listed = item.terminals.borrow_mut();
+        if *listed == profiles {
+            return Ok(());
+        }
+        for index in 0..listed.len() {
+            let tag = stack_tray::OPEN_TERMINAL as isize + index as isize;
+            let entry: *mut AnyObject = msg_send![&*item.menu, itemWithTag: tag];
+            if !entry.is_null() {
+                let _: () = msg_send![&*item.menu, removeItem: entry];
+            }
+        }
+        // The Terminal app's name in the user's language, as the Finder shows it.
+        let files: *mut AnyObject = msg_send![class(c"NSFileManager")?, defaultManager];
+        let terminal: Retained<AnyObject> = msg_send![
+            files,
+            displayNameAtPath: &*ns_string("/System/Applications/Utilities/Terminal.app")
+        ];
+        let settings: isize =
+            msg_send![&*item.menu, indexOfItemWithTag: stack_tray::OPEN_SETTINGS as isize];
+        for (index, (name, _)) in profiles.iter().enumerate() {
+            let entry: Retained<AnyObject> = msg_send![class(c"NSMenuItem")?, new];
+            let title: Retained<AnyObject> =
+                msg_send![&*terminal, stringByAppendingString: &*ns_string(&format!(": {name}"))];
+            let _: () = msg_send![&*entry, setTitle: &*title];
+            let _: () = msg_send![&*entry, setAction: sel!(chooseTrayItem:)];
+            let _: () = msg_send![&*entry, setTarget: &*item.target];
+            let tag = stack_tray::OPEN_TERMINAL as isize + index as isize;
+            let _: () = msg_send![&*entry, setTag: tag];
+            let at = settings.max(0) + index as isize;
+            let _: () = msg_send![&*item.menu, insertItem: &*entry, atIndex: at];
+        }
+        *listed = profiles;
+        Ok(())
+    }
+
+    /// Opens the terminal profile of the menu's item `id`; false when it is another item's.
+    fn open_terminal(id: u32) -> bool {
+        let chosen = ITEM.with(|cell| {
+            let cell = cell.borrow();
+            let listed = cell.as_ref()?.terminals.borrow();
+            let index = stack_tray::terminal_profile(id, listed.len())?;
+            Some(listed[index].1.clone())
+        });
+        let Some(path) = chosen else {
+            return false;
+        };
+        if let Err(why) = dsa_host_core::terminal::host::open(&path) {
+            eprintln!("dsa-tray: {why}");
+        }
+        true
     }
 
     /// Asks before [Stop all] closes `open` app windows; called on the worker's thread, it
@@ -258,6 +321,9 @@ mod mac {
         let id = tag as u32;
         if id == stack_tray::OPEN_SETTINGS {
             open_settings();
+            return;
+        }
+        if open_terminal(id) {
             return;
         }
         if id == stack_tray::START_AT_SIGN_IN {
@@ -370,7 +436,8 @@ mod mac {
         Ok(Item {
             item,
             menu,
-            _target: target,
+            target,
+            terminals: std::cell::RefCell::new(Vec::new()),
             shown: std::cell::Cell::new(stack_tray::TrayBadge::None),
         })
     }

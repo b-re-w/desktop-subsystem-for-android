@@ -16,13 +16,17 @@
 //! current user's `TextScaleFactor` under `Software\Microsoft\Accessibility`. Windows tells
 //! running apps of a change through WinRT, not with a broadcast every window hears, so that
 //! key is watched for changes too ([`TextSizeWatch`]).
+//!
+//! The languages a boot starts Android in are read by the service itself, from the registry hive
+//! of the user ([`SignedInUser`]).
 
 use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 
-use dsa_host_core::system_settings::{self, SystemSettings, SystemSettingsSource};
+use dsa_host_core::system_settings::{self, SystemSettings, SystemSettingsSource, UserLanguages};
 use dsa_transport::{Closer, Connector, Stop};
-use windows_sys::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, WPARAM};
+use dsx_window::window_monitors::{monitors_may_have_changed, MonitorWindows};
+use windows_sys::Win32::Foundation::{HANDLE, WPARAM};
 
 use super::log::{note, CompositorLogger};
 
@@ -42,8 +46,6 @@ thread_local! {
     /// Where the hidden window hands a change of the monitors: the record the service sizes
     /// the guest's display from.
     static MONITORS: RefCell<Option<Box<dyn FnMut()>>> = const { RefCell::new(None) };
-    /// Set by a display change: the hidden windows are put on the monitors there are now.
-    static PLACE_AGAIN: Cell<bool> = const { Cell::new(false) };
 }
 
 pub use super::fluent::{accent_color, accent_from_dwm};
@@ -167,6 +169,26 @@ fn ui_languages() -> Vec<String> {
     multi_string(&buffer)
 }
 
+/// The display languages of the computer, which a user who chose none has.
+fn computer_languages() -> Vec<String> {
+    use windows_sys::Win32::Globalization::{GetSystemPreferredUILanguages, MUI_LANGUAGE_NAME};
+    let mut buffer = [0u16; 1024];
+    let (mut count, mut length) = (0u32, buffer.len() as u32);
+    // SAFETY: a buffer of the length passed.
+    let read = unsafe {
+        GetSystemPreferredUILanguages(
+            MUI_LANGUAGE_NAME,
+            &mut count,
+            buffer.as_mut_ptr(),
+            &mut length,
+        )
+    };
+    if read == 0 {
+        return Vec::new();
+    }
+    multi_string(&buffer)
+}
+
 /// The locale the user formats dates, times and numbers by.
 fn regional_format() -> String {
     use windows_sys::Win32::Globalization::GetUserDefaultLocaleName;
@@ -274,6 +296,116 @@ pub fn read() -> SystemSettings {
     }
 }
 
+/// A user who is signed in, by their SID. Windows keeps what [`read`] asks it for in the hive of
+/// each user, which is loaded while they are signed in, so the service reads it there as it
+/// starts their Android.
+pub struct SignedInUser(pub String);
+
+/// The key of the user's regional format, under the root of their hive.
+const INTERNATIONAL: &str = "Control Panel\\International";
+
+/// Where the display languages of a user are, the first that has any holding: what an
+/// administrator set for the user, then what the user chose.
+const DISPLAY_LANGUAGES: [&str; 2] = [
+    "Software\\Policies\\Microsoft\\Control Panel\\Desktop",
+    "Control Panel\\Desktop",
+];
+
+impl SignedInUser {
+    /// The strings of the value `name` of `key` in the user's hive: one of a plain string, and
+    /// none of a value that is not there.
+    fn strings(&self, key: &str, name: &str) -> Result<Vec<String>, String> {
+        use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA};
+        use windows_sys::Win32::System::Registry::{
+            RegGetValueW, HKEY_USERS, RRF_RT_REG_MULTI_SZ, RRF_RT_REG_SZ,
+        };
+        let (path, value) = (wide(&format!("{}\\{key}", self.0)), wide(name));
+        let mut units = vec![0u16; 256];
+        loop {
+            let mut size = (units.len() * 2) as u32;
+            // SAFETY: null-terminated names and a buffer of the size passed.
+            let status = unsafe {
+                RegGetValueW(
+                    HKEY_USERS,
+                    path.as_ptr(),
+                    value.as_ptr(),
+                    RRF_RT_REG_SZ | RRF_RT_REG_MULTI_SZ,
+                    std::ptr::null_mut(),
+                    units.as_mut_ptr().cast(),
+                    &mut size,
+                )
+            };
+            match status {
+                0 => return Ok(multi_string(&units[..size as usize / 2])),
+                ERROR_FILE_NOT_FOUND => return Ok(Vec::new()),
+                ERROR_MORE_DATA => units.resize(size as usize / 2 + 1, 0),
+                _ => {
+                    return Err(format!(
+                        "{key}\\{name} of the user: {}",
+                        std::io::Error::from_raw_os_error(status as i32)
+                    ))
+                }
+            }
+        }
+    }
+
+    /// What Windows says for `kind` in `locale` when the user changed nothing.
+    fn unchanged(locale: &str, kind: u32) -> Option<String> {
+        use windows_sys::Win32::Globalization::{GetLocaleInfoEx, LOCALE_NOUSEROVERRIDE};
+        let (name, mut buffer) = (wide(locale), [0u16; 128]);
+        // SAFETY: a null-terminated name and a buffer of the length passed.
+        let length = unsafe {
+            GetLocaleInfoEx(
+                name.as_ptr(),
+                kind | LOCALE_NOUSEROVERRIDE,
+                buffer.as_mut_ptr(),
+                buffer.len() as i32,
+            )
+        };
+        (length > 0).then(|| from_wide(&buffer))
+    }
+
+    /// The settings of the user that Android's languages are made of.
+    fn settings(&self) -> Result<SystemSettings, String> {
+        use windows_sys::Win32::Globalization::{LOCALE_IFIRSTDAYOFWEEK, LOCALE_SSHORTTIME};
+        let one = |name| {
+            self.strings(INTERNATIONAL, name)
+                .map(|found| found.into_iter().next())
+        };
+        // Every hive has the regional format: without it the user is not signed in, or this is
+        // no user's SID.
+        let regional_format = one("LocaleName")?
+            .ok_or("Windows has no regional format of the user, who must be signed in")?;
+        let clock =
+            one("sShortTime")?.or_else(|| Self::unchanged(&regional_format, LOCALE_SSHORTTIME));
+        let week = one("iFirstDayOfWeek")?
+            .or_else(|| Self::unchanged(&regional_format, LOCALE_IFIRSTDAYOFWEEK));
+        let mut locales = Vec::new();
+        for key in DISPLAY_LANGUAGES {
+            if locales.is_empty() {
+                locales = self.strings(key, "PreferredUILanguages")?;
+            }
+        }
+        if locales.is_empty() {
+            locales = computer_languages();
+        }
+        Ok(SystemSettings {
+            locales,
+            time_24_hour: clock.is_some_and(|format| is_24_hour(&format)),
+            first_day_of_week: week.map_or(0, |day| first_day_from_windows(&day)),
+            regional_format,
+            ..SystemSettings::default()
+        }
+        .checked())
+    }
+}
+
+impl UserLanguages for SignedInUser {
+    fn read(&self) -> Result<Vec<String>, String> {
+        self.settings().map(|settings| settings.guest_languages())
+    }
+}
+
 /// A watch on the key that holds the text size: its event is signalled when a value under it
 /// is written. It belongs to the thread that armed it, as Windows ties the notification to
 /// that thread.
@@ -330,29 +462,12 @@ impl Drop for TextSizeWatch {
     }
 }
 
-/// Whether a message a hidden window hears says the monitors may have changed, so they are
-/// read and recorded again then and never otherwise: `WM_DISPLAYCHANGE` (a monitor came, went,
-/// or changed its mode or refresh rate), `WM_DPICHANGED` (the scale of the monitor the window
-/// sits on changed: there is one hidden window on each monitor, since Windows sends it only to
-/// the windows on the monitor whose scale changed), and `WM_SETTINGCHANGE` for the work area
-/// (the taskbar moved or changed size).
-pub fn monitors_may_have_changed(message: u32, wparam: WPARAM) -> bool {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{
-        SPI_SETWORKAREA, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_SETTINGCHANGE,
-    };
-    match message {
-        WM_DISPLAYCHANGE | WM_DPICHANGED => true,
-        WM_SETTINGCHANGE => wparam == SPI_SETWORKAREA as WPARAM,
-        _ => false,
-    }
-}
-
 /// What the hidden window does with a message it hears, before Windows' own handling: hands
 /// a display change to the record of the monitors, and notes a change of
 /// the settings.
 fn heard(message: u32, wparam: WPARAM) {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        WM_DISPLAYCHANGE, WM_SETTINGCHANGE, WM_SYSCOLORCHANGE, WM_THEMECHANGED, WM_TIMECHANGE,
+        WM_SETTINGCHANGE, WM_SYSCOLORCHANGE, WM_THEMECHANGED, WM_TIMECHANGE,
     };
     if monitors_may_have_changed(message, wparam) {
         // The window manager tells the guest the title bar band at each monitor's density.
@@ -365,11 +480,6 @@ fn heard(message: u32, wparam: WPARAM) {
             }
         });
     }
-    if message == WM_DISPLAYCHANGE {
-        // Monitors may have come or gone: one hidden window for each, put in place once the
-        // messages are answered.
-        PLACE_AGAIN.with(|again| again.set(true));
-    }
     if matches!(
         message,
         WM_SETTINGCHANGE
@@ -380,16 +490,6 @@ fn heard(message: u32, wparam: WPARAM) {
     ) {
         CHANGED.with(|changed| changed.set(true));
     }
-}
-
-unsafe extern "system" fn window_proc(
-    hwnd: HWND,
-    message: u32,
-    wparam: WPARAM,
-    lparam: LPARAM,
-) -> LRESULT {
-    heard(message, wparam);
-    windows_sys::Win32::UI::WindowsAndMessaging::DefWindowProcW(hwnd, message, wparam, lparam)
 }
 
 /// An auto-reset event another thread sets to end the settings thread's wait
@@ -419,65 +519,9 @@ impl Drop for WakeEvent {
 /// The user's settings, with the hidden window that hears of their changes. It belongs to
 /// the thread that made it, which must also wait on it.
 pub struct WindowsSettings {
-    window: HWND,
-    /// One hidden window on each monitor but the main one, where `window` sits, so a change
-    /// of any monitor's scale reaches one of them as `WM_DPICHANGED`.
-    on_monitors: Vec<HWND>,
+    windows: Option<MonitorWindows>,
     text_size: Option<TextSizeWatch>,
     wake: Option<Arc<WakeEvent>>,
-}
-
-/// A hidden top-level window of this thread at (`x`, `y`) on the desktop, which hears the
-/// broadcasts every top-level window hears and, being per-monitor aware, the change of scale
-/// of the monitor it sits on. Null when it could not be made.
-fn hidden_window(x: i32, y: i32) -> HWND {
-    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-    use windows_sys::Win32::UI::HiDpi::{
-        SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
-    };
-    use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, RegisterClassExW, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_OVERLAPPED,
-    };
-    let class = wide(CLASS);
-    // SAFETY: this module's handle, a class whose procedure lives as long as the program, and
-    // a hidden window of this thread, destroyed by its owner. The window is made per-monitor
-    // aware, the only kind Windows tells of a change of scale (WM_DPICHANGED); a window keeps
-    // the awareness it was made with, and the thread goes back to its own after.
-    unsafe {
-        let previous = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-        let instance = GetModuleHandleW(std::ptr::null());
-        let mut description: WNDCLASSEXW = std::mem::zeroed();
-        description.cbSize = std::mem::size_of::<WNDCLASSEXW>() as u32;
-        description.lpfnWndProc = Some(window_proc);
-        description.hInstance = instance;
-        description.lpszClassName = class.as_ptr();
-        // A second registration fails harmlessly: the class is the same.
-        RegisterClassExW(&description);
-        // A top-level window, never shown: message-only windows hear no broadcasts.
-        let window = CreateWindowExW(
-            WS_EX_TOOLWINDOW,
-            class.as_ptr(),
-            class.as_ptr(),
-            WS_OVERLAPPED,
-            x,
-            y,
-            0,
-            0,
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            instance,
-            std::ptr::null(),
-        );
-        if !previous.is_null() {
-            SetThreadDpiAwarenessContext(previous);
-        }
-        window
-    }
-}
-
-fn destroy(window: HWND) {
-    // SAFETY: a window this thread made.
-    unsafe { windows_sys::Win32::UI::WindowsAndMessaging::DestroyWindow(window) };
 }
 
 impl WindowsSettings {
@@ -485,53 +529,17 @@ impl WindowsSettings {
     /// well. Without the window, only the text size's changes are heard, and the monitors are
     /// recorded as each app starts Android.
     pub fn open(mut monitors: Box<dyn FnMut()>) -> WindowsSettings {
-        // On the main monitor, whose top left corner is the desktop's origin.
-        let window = hidden_window(0, 0);
+        let windows = MonitorWindows::open(CLASS, heard);
         // The monitors as they are now: a change before the window was there was heard by no
         // one.
         monitors();
-        if !window.is_null() {
+        if windows.is_some() {
             MONITORS.with(|slot| *slot.borrow_mut() = Some(monitors));
         }
-        let mut settings = WindowsSettings {
-            window,
-            on_monitors: Vec::new(),
+        WindowsSettings {
+            windows,
             text_size: TextSizeWatch::open(),
             wake: WakeEvent::new(),
-        };
-        if !window.is_null() {
-            settings.place_on_monitors();
-        }
-        settings
-    }
-
-    /// Puts one hidden window on each monitor but the main one, in place of those there were:
-    /// at the top left corner of its work area, which is on that monitor alone. The main
-    /// monitor has `window`.
-    fn place_on_monitors(&mut self) {
-        for window in self.on_monitors.drain(..) {
-            destroy(window);
-        }
-        for monitor in crate::window_monitors::desktop_monitors() {
-            if monitor.main {
-                continue;
-            }
-            let (left, top, _, _) = monitor.work;
-            let window = hidden_window(left, top);
-            if !window.is_null() {
-                self.on_monitors.push(window);
-            }
-        }
-    }
-}
-
-impl Drop for WindowsSettings {
-    fn drop(&mut self) {
-        for window in self.on_monitors.drain(..) {
-            destroy(window);
-        }
-        if !self.window.is_null() {
-            destroy(self.window);
         }
     }
 }
@@ -589,8 +597,8 @@ impl SystemSettingsSource for WindowsSettings {
                     DispatchMessageW(&message);
                 }
             }
-            if PLACE_AGAIN.with(|again| again.replace(false)) && !self.window.is_null() {
-                self.place_on_monitors();
+            if let Some(windows) = &mut self.windows {
+                windows.follow_monitors();
             }
             let changed = CHANGED.with(|changed| changed.replace(false)) || text_size_changed;
             if changed || woken {
@@ -672,22 +680,6 @@ mod tests {
     }
 
     #[test]
-    fn fr4_a_display_change_puts_a_hidden_window_on_each_monitor_again_and_nothing_else_does() {
-        use windows_sys::Win32::UI::WindowsAndMessaging::{
-            SPI_SETWORKAREA, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_SETTINGCHANGE,
-        };
-        PLACE_AGAIN.with(|again| again.set(false));
-        // A change of a monitor's scale or of the work area keeps the monitors as they are.
-        heard(WM_DPICHANGED, 0x0090_0090);
-        heard(WM_SETTINGCHANGE, SPI_SETWORKAREA as WPARAM);
-        assert!(!PLACE_AGAIN.with(Cell::get));
-        // Monitors come and go only with a display change.
-        heard(WM_DISPLAYCHANGE, 32);
-        assert!(PLACE_AGAIN.with(|again| again.replace(false)));
-        CHANGED.with(|changed| changed.set(false));
-    }
-
-    #[test]
     fn fr30_the_accent_color_is_read_as_rgb() {
         // DWM keeps it as 0xAABBGGRR.
         assert_eq!(accent_from_dwm(0xffd4_7800), 0xff00_78d4);
@@ -719,6 +711,23 @@ mod tests {
         let units: Vec<u16> = "ko-KR\0en-US\0\0".encode_utf16().collect();
         assert_eq!(multi_string(&units), vec!["ko-KR", "en-US"]);
         assert!(multi_string(&[0, 0]).is_empty());
+    }
+
+    /// The service reads the user's hive and the window manager asks Windows: both must give
+    /// Android the same languages, or it changes them again once the agent connects.
+    #[test]
+    fn fr30_the_service_reads_the_languages_the_window_manager_does() {
+        let sid = crate::account::current_user_sid().expect("the SID of this user");
+        assert_eq!(
+            SignedInUser(sid).read().expect("this user is signed in"),
+            read().checked().guest_languages()
+        );
+    }
+
+    #[test]
+    fn fr30_a_user_who_is_not_signed_in_has_no_languages_to_read() {
+        let nobody = SignedInUser("S-1-5-21-1-2-3-4".into());
+        assert!(nobody.read().is_err());
     }
 
     #[test]

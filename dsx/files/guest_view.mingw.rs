@@ -38,9 +38,6 @@ use crate::winfsp::{
 /// Where the file view is, as a program opens it.
 pub const LOCATION: &str = r"\\dsx\Android";
 
-/// The same, as WinFsp's volume prefix.
-const PREFIX: &str = r"\dsx\Android";
-
 /// Everyone may do everything: the guest decides.
 const SECURITY: &str = "O:WDG:WDD:P(A;;FA;;;WD)";
 
@@ -170,9 +167,48 @@ struct State {
     guests: Arc<Guests>,
     api: &'static Api,
     security: Vec<u8>,
+    /// What the file system calls itself: the guest's name.
+    label: String,
 }
 
-/// The file system at [`LOCATION`], until dropped.
+/// The name after `\\dsx\` that a guest's files are shown under. A subsystem with several guests
+/// (Linux distributions, say) gives each a file system of its own name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShownAs(String);
+
+impl ShownAs {
+    /// `name` is one part of a path; it is refused when it could not be, or is too long for
+    /// WinFsp's volume prefix.
+    pub fn new(name: &str) -> Result<ShownAs, String> {
+        let fits = (1..=64).contains(&name.len())
+            && !name.starts_with('.')
+            && (name.bytes()).all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte));
+        if fits {
+            Ok(ShownAs(name.to_string()))
+        } else {
+            Err(format!("{name:?} cannot be the name of a guest's files"))
+        }
+    }
+
+    /// Where the files are, for the user to open.
+    pub fn location(&self) -> String {
+        format!(r"\\dsx\{}", self.0)
+    }
+
+    fn prefix(&self) -> String {
+        format!(r"\dsx\{}", self.0)
+    }
+
+    /// The first guest a computer had under `\\dsx`.
+    fn first() -> ShownAs {
+        ShownAs(FIRST.to_string())
+    }
+}
+
+/// The name in [`LOCATION`].
+const FIRST: &str = "Android";
+
+/// The file system at one name under `\\dsx`, until dropped.
 pub struct GuestDrive {
     api: &'static Api,
     fs: *mut FileSystem,
@@ -270,6 +306,11 @@ fn account_of(pid: u32) -> Option<String> {
 impl GuestDrive {
     /// Puts the file system at [`LOCATION`]; requests reach the guests in `guests`.
     pub fn start(guests: Arc<Guests>) -> Result<GuestDrive, String> {
+        GuestDrive::start_as(&ShownAs::first(), guests)
+    }
+
+    /// Puts the file system at `shown`'s name.
+    pub fn start_as(shown: &ShownAs, guests: Arc<Guests>) -> Result<GuestDrive, String> {
         let api = winfsp::api()?;
         let security = security_descriptor()
             .map_err(|why| format!("the file view's security cannot be made: {why}"))?;
@@ -288,7 +329,7 @@ impl GuestDrive {
             | volume_flag::PERSISTENT_ACLS
             | volume_flag::UM_FILE_CONTEXT_IS_USER_CONTEXT2
             | volume_flag::FLUSH_AND_PURGE_ON_CLEANUP;
-        for (slot, unit) in params.prefix.iter_mut().zip(PREFIX.encode_utf16()) {
+        for (slot, unit) in params.prefix.iter_mut().zip(shown.prefix().encode_utf16()) {
             *slot = unit;
         }
         for (slot, unit) in params.file_system_name.iter_mut().zip("dsx".encode_utf16()) {
@@ -328,6 +369,7 @@ impl GuestDrive {
             guests,
             api,
             security,
+            label: shown.0.clone(),
         }));
         // SAFETY: the file system was just made, and the state lives until it is deleted.
         unsafe {
@@ -367,18 +409,29 @@ pub struct ShownDrive {
 
 impl ShownDrive {
     pub fn start(guests: Arc<Guests>, say: Arc<dyn Fn(&str) + Send + Sync>) -> ShownDrive {
+        ShownDrive::start_as(ShownAs::first(), guests, say)
+    }
+
+    /// The file view at `shown`'s name.
+    pub fn start_as(
+        shown: ShownAs,
+        guests: Arc<Guests>,
+        say: Arc<dyn Fn(&str) + Send + Sync>,
+    ) -> ShownDrive {
+        let (name, location) = (shown.0.clone(), shown.location());
         let drive: Arc<Mutex<Option<GuestDrive>>> = Arc::default();
         let show = {
             let (drive, say) = (Arc::clone(&drive), Arc::clone(&say));
+            let (name, location) = (name.clone(), location.clone());
             move || {
-                let mut shown = lock(&drive);
-                if shown.is_some() || !winfsp::installed() {
+                let mut on = lock(&drive);
+                if on.is_some() || !winfsp::installed() {
                     return;
                 }
-                match GuestDrive::start(Arc::clone(&guests)) {
-                    Ok(started) => *shown = Some(started),
+                match GuestDrive::start_as(&shown, Arc::clone(&guests)) {
+                    Ok(started) => *on = Some(started),
                     Err(why) => say(&format!(
-                        "Android's files cannot be shown at {LOCATION}: {why}"
+                        "{name}'s files cannot be shown at {location}: {why}"
                     )),
                 }
             }
@@ -387,9 +440,12 @@ impl ShownDrive {
         let watch = if lock(&drive).is_some() {
             None
         } else {
-            say(&format!(
-                "Android's files are shown at {LOCATION} once WinFsp is installed"
-            ));
+            // With WinFsp there, `show` has said why it could not.
+            if !winfsp::installed() {
+                say(&format!(
+                    "{name}'s files are shown at {location} once WinFsp is installed"
+                ));
+            }
             winfsp::InstallWatch::start(Box::new(show))
                 .inspect_err(|why| say(&format!("WinFsp's installation cannot be watched: {why}")))
                 .ok()
@@ -475,7 +531,9 @@ unsafe extern "system" fn get_volume_info(fs: *mut FileSystem, info: *mut Volume
     let info = &mut *info;
     info.total_size = space.blocks * block;
     info.free_size = space.available * block;
-    let label: Vec<u16> = "Android".encode_utf16().collect();
+    let label: Vec<u16> = (state.label.encode_utf16())
+        .take(info.volume_label.len())
+        .collect();
     info.volume_label[..label.len()].copy_from_slice(&label);
     info.volume_label_length = (label.len() * 2) as u16;
     status::SUCCESS
@@ -509,7 +567,13 @@ unsafe extern "system" fn get_security_by_name(
     let state = state(fs);
     let found = names_of(&text(name)).and_then(|names| {
         let (user, server) = caller(state)?;
-        ask(state, &user, &server, |client| attr_of(client, &names))
+        let attr = ask(state, &user, &server, |client| attr_of(client, &names));
+        if attr.is_err() {
+            // No open follows, so no close says that the server is not needed.
+            drop(server);
+            state.guests.unused(&user);
+        }
+        attr
     });
     match found {
         Ok(attr) => {
@@ -741,6 +805,9 @@ unsafe extern "system" fn close(fs: *mut FileSystem, context: *mut c_void) {
     let _ = ask(state, &opened.user, &opened.server, |client| {
         client.clunk(opened.fid)
     });
+    let user = opened.user.clone();
+    drop(opened);
+    state.guests.unused(&user);
 }
 
 unsafe extern "system" fn read(
@@ -1088,6 +1155,17 @@ mod tests {
         };
         assert_eq!(guest_time(file_time(time)), time);
         assert_eq!(file_time(Time::default()), FROM_1601 * 10_000_000);
+    }
+
+    #[test]
+    fn x_fr22_each_guest_has_a_name_of_its_own() {
+        let shown = ShownAs::new("ubuntu-26.04").unwrap();
+        assert_eq!(shown.location(), r"\\dsx\ubuntu-26.04");
+        assert_eq!(shown.prefix(), r"\dsx\ubuntu-26.04");
+        assert_eq!(ShownAs::first().location(), LOCATION);
+        for name in ["", "..", ".x", r"a\b", "a/b", "a b"] {
+            assert!(ShownAs::new(name).is_err(), "{name}");
+        }
     }
 
     #[test]

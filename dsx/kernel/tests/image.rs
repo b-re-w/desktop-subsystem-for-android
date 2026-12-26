@@ -1,6 +1,6 @@
 //! The kernel's image is read from a file and placed in memory with its addresses filled in.
 
-use dsx_kernel::image::{Access, Image, ImageError, Machine};
+use dsx_kernel::image::{Access, Image, ImageError, Machine, Stacks};
 
 const HEADER: usize = 64;
 const SEGMENT: usize = 56;
@@ -366,13 +366,19 @@ fn nfr1_an_image_placed_on_new_memory_leaves_its_zero_pages_untouched() {
 
 /// An image that says in a note what its memory has to begin at a multiple of.
 fn with_block(name: &[u8; 4], block: u64) -> Vec<u8> {
+    with_note(name, 1, &[block])
+}
+
+/// An image with a note of the kind `kind` that says `words`.
+fn with_note(name: &[u8; 4], kind: u32, words: &[u64]) -> Vec<u8> {
+    let words: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
     // No dynamic table: that segment becomes the notes, which are at the end of the file.
     let mut bytes = Sample::new().bytes;
     let (notes, at) = (HEADER + SEGMENT, bytes.len());
     // Another's note first, whose name and words are no whole four bytes.
     for (name, kind, said) in [
         (&b"GNU"[..], 3u32, &[1u8, 2, 3, 4, 5][..]),
-        (&name[..], 1, &block.to_le_bytes()[..]),
+        (&name[..], kind, &words[..]),
     ] {
         bytes.extend((name.len() as u32).to_le_bytes());
         bytes.extend((said.len() as u32).to_le_bytes());
@@ -406,4 +412,27 @@ fn fr51_an_image_says_what_its_memory_begins_at_a_multiple_of() {
     let mut cut = with_block(b"DSX\0", 32 << 20);
     cut.pop();
     assert_eq!(block(&cut), Err(ImageError::Truncated("notes")));
+}
+
+#[test]
+fn gfr1_an_image_says_where_its_stacks_are() {
+    let stacks = |bytes: &[u8]| Image::parse(bytes).map(|image| image.stacks());
+    let said = [16 << 10, 4096, 16, 24, 1];
+    let mapped = Stacks {
+        size: 16 << 10,
+        after: 4096,
+        interrupts_on: 16,
+        processor: 24,
+        mapped: true,
+    };
+    assert_eq!(stacks(&with_note(b"DSX\0", 2, &said)), Ok(mapped));
+    // Those of an image that says nothing, or whose note is another's or says less.
+    for silent in [
+        Sample::new().bytes,
+        with_note(b"XSD\0", 2, &said),
+        with_note(b"DSX\0", 2, &said[..4]),
+        with_block(b"DSX\0", 32 << 20),
+    ] {
+        assert_eq!(stacks(&silent), Ok(Stacks::LINUX));
+    }
 }

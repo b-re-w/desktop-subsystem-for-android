@@ -1,0 +1,196 @@
+Keep the host's thread of a program's thread beside its registers
+The host runs a program's thread by a number of its own, and the kernel's code comes in through a page
+that the thread keeps for that. It ends with the program's thread, and one that runs another program gets
+another. What sets the thread's TLS or its breakpoints says so, as the host has to be told.
+
+diff --git a/osfmk/conf/files.x86_64 b/osfmk/conf/files.x86_64
+index 258df48d6206..a4011e7cadab 100644
+--- a/osfmk/conf/files.x86_64
++++ b/osfmk/conf/files.x86_64
+@@ -23,6 +23,8 @@ osfmk/x86_64/boot_pt.c		standard
+ osfmk/i386/mp_desc.c		standard
+ osfmk/i386/gdt.c		standard
+ osfmk/hosted/hosted_entry.s	optional config_hosted
++osfmk/hosted/hosted_way_in.s	optional config_hosted
++osfmk/hosted/hosted_door.c	optional config_hosted
+ osfmk/hosted/hosted_start.c	optional config_hosted
+ osfmk/hosted/hosted_crypto.c	optional config_hosted
+ osfmk/hosted/hosted_console.c	optional config_hosted
+diff --git a/osfmk/i386/genassym.c b/osfmk/i386/genassym.c
+index 2e2b8cfb9871..5c799f3aec7c 100644
+--- a/osfmk/i386/genassym.c
++++ b/osfmk/i386/genassym.c
+@@ -85,6 +85,9 @@
+ #include <mach/i386/thread_status.h>
+ #include <machine/commpage.h>
+ #include <pexpert/i386/boot.h>
++#if CONFIG_HOSTED
++#include <hosted/hosted_door.h>
++#endif
+ 
+ /*
+  * genassym.c is used to produce an
+@@ -349,6 +352,12 @@ main(
+ #if CONFIG_HOSTED
+ 	DECLARE("CPU_HOSTED_PENDING",
+ 	    offsetof(cpu_data_t, cpu_hosted_pending));
++	DECLARE("CPU_HOSTED_INSIDE",
++	    offsetof(cpu_data_t, cpu_hosted_inside));
++	DECLARE("HT_REGISTERS", offsetof(struct hosted_thread, registers));
++	DECLARE("HT_STACK", offsetof(struct hosted_thread, stack));
++	DECLARE("HT_PROCESSOR", offsetof(struct hosted_thread, processor));
++	DECLARE("HOSTED_LOOP_ROOM", HOSTED_LOOP_ROOM);
+ #endif
+ 
+ 	DECLARE("CPU_TASK_CR3",
+diff --git a/osfmk/i386/pal_native.h b/osfmk/i386/pal_native.h
+index 7bb4ced9129d..daed70ceca2d 100644
+--- a/osfmk/i386/pal_native.h
++++ b/osfmk/i386/pal_native.h
+@@ -70,7 +70,14 @@ pal_stop_cpu(boolean_t cli)
+ #define pal_register_cache_state(t, v)
+ 
+ #define pal_execve_return(t)
++#if CONFIG_HOSTED
++/* The host's thread ends with the program's, and not when the kernel's is collected. */
++struct thread;
++extern void hosted_thread_close(struct thread *thread);
++#define pal_thread_terminate_self(t)    hosted_thread_close(t)
++#else
+ #define pal_thread_terminate_self(t)
++#endif
+ #define pal_ast_check(t)
+ 
+ #define panic_display_pal_info() do { } while(0)
+diff --git a/osfmk/i386/pcb.c b/osfmk/i386/pcb.c
+index 12b4c95a18c2..9dbe9d852e16 100644
+--- a/osfmk/i386/pcb.c
++++ b/osfmk/i386/pcb.c
+@@ -95,6 +95,7 @@
+ #include <i386/seg.h>
+ #if CONFIG_HOSTED
+ #include <hosted/hosted.h>
++#include <hosted/hosted_door.h>
+ #endif
+ 
+ #if HYPERVISOR
+@@ -313,6 +314,9 @@ set_debug_state32(thread_t thread, x86_debug_state32_t *ds)
+ 
+ 
+ 	copy_debug_state32(ds, pcb->ids, FALSE);
++#if CONFIG_HOSTED
++	hosted_thread_debug_changed(thread);
++#endif
+ 
+ 	return KERN_SUCCESS;
+ }
+@@ -351,6 +355,9 @@ set_debug_state64(thread_t thread, x86_debug_state64_t *ds)
+ 	}
+ 
+ 	copy_debug_state64(ds, pcb->ids, FALSE);
++#if CONFIG_HOSTED
++	hosted_thread_debug_changed(thread);
++#endif
+ 
+ 	return KERN_SUCCESS;
+ }
+@@ -572,6 +579,10 @@ void
+ machine_thread_state_initialize(
+ 	thread_t thread)
+ {
++#if CONFIG_HOSTED
++	/* The next one of the host's begins with the registers of a new thread. */
++	hosted_thread_close(thread);
++#endif
+ 	/*
+ 	 * If there's an fpu save area, free it.
+ 	 * The initialized state will then be lazily faulted-in, if required.
+diff --git a/osfmk/i386/pcb_native.c b/osfmk/i386/pcb_native.c
+index 1042e3e962b0..75f8de4aa185 100644
+--- a/osfmk/i386/pcb_native.c
++++ b/osfmk/i386/pcb_native.c
+@@ -95,6 +95,10 @@
+ #include <i386/machine_routines.h>
+ #include <i386/lbr.h>
+ 
++#if CONFIG_HOSTED
++#include <hosted/hosted_door.h>
++#endif
++
+ #if HYPERVISOR
+ #include <kern/hv_support.h>
+ #endif
+@@ -841,6 +845,9 @@ machine_thread_create(
+ 	pcb->cthread_self = 0;
+ 	pcb->uldt_selector = 0;
+ 	pcb->thread_gpu_ns = 0;
++#if CONFIG_HOSTED
++	pcb->hosted = NULL;
++#endif
+ 	/* Ensure that the "cthread" descriptor describes a valid
+ 	 * segment.
+ 	 */
+@@ -874,6 +881,9 @@ machine_thread_destroy(
+ 	}
+ #endif
+ 
++#if CONFIG_HOSTED
++	hosted_thread_free(thread);
++#endif
+ 	if (pcb->ifps != 0) {
+ 		fpu_free(thread, pcb->ifps);
+ 	}
+@@ -933,6 +943,9 @@ machine_thread_set_tsd_base(
+ 
+ 	pcb_t pcb = THREAD_TO_PCB(thread);
+ 	pcb->cthread_self = tsd_base;
++#if CONFIG_HOSTED
++	hosted_thread_changed(thread);
++#endif
+ 
+ 	if (!thread_is_64bit_addr(thread)) {
+ 		/* Set up descriptor for later use */
+diff --git a/osfmk/i386/thread.h b/osfmk/i386/thread.h
+index 82d3dbe81b8e..1a0403f7be55 100644
+--- a/osfmk/i386/thread.h
++++ b/osfmk/i386/thread.h
+@@ -165,6 +165,10 @@ struct machine_thread {
+ #endif
+ 	x86_lbrs_t              lbrs;
+ 	bool                    insn_copy_optout;
++#if CONFIG_HOSTED
++	/* The host's thread that runs this one's program, once there is one: hosted/hosted_door.h */
++	struct hosted_thread    *hosted;
++#endif
+ };
+ typedef struct machine_thread *pcb_t;
+ 
+diff --git a/osfmk/i386/trap.c b/osfmk/i386/trap.c
+index 547c07e0f89c..3d7b7034d748 100644
+--- a/osfmk/i386/trap.c
++++ b/osfmk/i386/trap.c
+@@ -66,6 +66,9 @@
+ #include <types.h>
+ #include <i386/eflags.h>
+ #include <i386/trap_internal.h>
++#if CONFIG_HOSTED
++#include <hosted/hosted_door.h>
++#endif
+ #include <i386/pmap.h>
+ #include <i386/fpu.h>
+ #include <i386/panic_notify.h>
+@@ -1163,8 +1166,14 @@ user_trap(
+ 			/* Stash and clear this processor's DR6 value, in the event
+ 			 * this was a debug register match
+ 			 */
++#if CONFIG_HOSTED
++			/* The host read it as the program was stopped. */
++			(void)clear;
++			dr6 = hosted_thread_debug(thread);
++#else
+ 			__asm__ volatile ("mov %%db6, %0" : "=r" (dr6));
+ 			__asm__ volatile ("mov %0, %%db6" : : "r" (clear));
++#endif
+ 		}
+ 		/* [Re]Enable LBRs *BEFORE* enabling interrupts to ensure we hit the right CPU */
+ 		i386_lbr_enable();

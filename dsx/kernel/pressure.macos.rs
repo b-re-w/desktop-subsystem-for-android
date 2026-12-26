@@ -1,49 +1,63 @@
-//! The host's memory on macOS: its figures from the Mach host's statistics, and its pressure from
-//! the event the system sends every program when memory runs short.
+//! What macOS says of its memory: its figures from the Mach host's statistics, and its pressure
+//! from its memory pressure dispatch source, which says when the pressure becomes normal, a
+//! warning or critical, for `/proc/pressure/memory` and the watches of the guest's programs.
 //!
-//! macOS keeps no record of how long programs stalled for memory, so there is no
-//! `/proc/pressure/memory` of its own to show (`stalls` says none, and the guest's kernel keeps
-//! its own). What it has is the event: the system says its pressure is "normal", "warn" (programs
-//! are to give memory back) or "critical" (it is about to end them) each time the level changes.
-//! Which watches a level fires is the core's rule ([`Stall::met_by`]); a watch added while the
-//! level already meets it fires at once, and each one fires again when the level comes back
-//! after it went down. Nothing is read on a timer.
+//! macOS counts no stall time a program can read. The source's events bound each stretch in which
+//! the guest's programs stall for memory, and the stall is counted from their times
+//! ([`super::Tracker`]): a warning is `some` (macOS compresses and pages out some memory), and
+//! critical is `full` (every program that runs waits for its pages).
+//!
+//! The level itself says what programs are to do, so which watches it fires is the core's rule
+//! ([`super::Stall::met_by`]), and they fire at once: at the event, or when they are added while
+//! the level already meets them. While the level lasts they fire again as their stall reaches what
+//! they asked for, by a dispatch timer that is set once for that moment, and only while the
+//! pressure is not normal.
 
-use super::{Figures, Level, Stall};
-use std::collections::HashMap;
+use super::{Figures, Level, Stall, Tracker, SHORT};
 use std::ffi::c_void;
 use std::io;
-use std::sync::atomic::{AtomicPtr, AtomicU8, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Instant;
 
-/// The levels of the system's memory pressure (`DISPATCH_MEMORYPRESSURE_*`).
-const NORMAL: usize = 0x1;
-const WARN: usize = 0x2;
-const CRITICAL: usize = 0x4;
-/// The Mach host's statistics of its memory (`HOST_VM_INFO64`) and how many words they are.
-const HOST_VM_INFO64: libc::c_int = 4;
+pub(super) fn stalls() -> Option<String> {
+    super::tracker().text(Instant::now())
+}
 
 #[allow(non_camel_case_types)]
-type dispatch_object = *mut c_void;
+type dispatch_object_t = *mut c_void;
+
+#[repr(C)]
+struct DispatchSourceType {
+    _private: [u8; 0],
+}
+
+const DISPATCH_MEMORYPRESSURE_NORMAL: usize = 0x01;
+const DISPATCH_MEMORYPRESSURE_WARN: usize = 0x02;
+const DISPATCH_MEMORYPRESSURE_CRITICAL: usize = 0x04;
+const DISPATCH_TIME_NOW: u64 = 0;
+const DISPATCH_TIME_FOREVER: u64 = !0;
+const DISPATCH_QUEUE_PRIORITY_DEFAULT: isize = 0;
 
 extern "C" {
-    static _dispatch_source_type_memorypressure: c_void;
-    fn dispatch_get_global_queue(identifier: isize, flags: usize) -> dispatch_object;
+    static _dispatch_source_type_memorypressure: DispatchSourceType;
+    static _dispatch_source_type_timer: DispatchSourceType;
+    fn dispatch_get_global_queue(identifier: isize, flags: usize) -> dispatch_object_t;
     fn dispatch_source_create(
-        kind: *const c_void,
+        kind: *const DispatchSourceType,
         handle: usize,
         mask: usize,
-        queue: dispatch_object,
-    ) -> dispatch_object;
-    fn dispatch_set_context(object: dispatch_object, context: *mut c_void);
+        queue: dispatch_object_t,
+    ) -> dispatch_object_t;
+    fn dispatch_set_context(object: dispatch_object_t, context: *mut c_void);
     fn dispatch_source_set_event_handler_f(
-        source: dispatch_object,
+        source: dispatch_object_t,
         handler: extern "C" fn(*mut c_void),
     );
-    fn dispatch_source_get_data(source: dispatch_object) -> usize;
-    fn dispatch_resume(object: dispatch_object);
-    fn dispatch_source_cancel(source: dispatch_object);
-    fn dispatch_release(object: dispatch_object);
+    fn dispatch_source_get_data(source: dispatch_object_t) -> usize;
+    fn dispatch_source_set_timer(source: dispatch_object_t, start: u64, interval: u64, leeway: u64);
+    fn dispatch_time(when: u64, delta: i64) -> u64;
+    fn dispatch_resume(object: dispatch_object_t);
+    fn dispatch_source_cancel(source: dispatch_object_t);
+    fn dispatch_release(object: dispatch_object_t);
     fn mach_host_self() -> libc::mach_port_t;
     fn host_statistics64(
         host: libc::mach_port_t,
@@ -52,6 +66,9 @@ extern "C" {
         count: *mut libc::mach_msg_type_number_t,
     ) -> libc::kern_return_t;
 }
+
+/// The Mach host's statistics of its memory (`HOST_VM_INFO64`).
+const HOST_VM_INFO64: libc::c_int = 4;
 
 /// What the Mach host says of its pages, and how many bytes all of the memory is.
 fn statistics() -> Option<(libc::vm_statistics64, u64, u64)> {
@@ -115,169 +132,156 @@ pub(super) fn figures() -> Option<Figures> {
     Some(figures_of(&stats, total, page))
 }
 
-/// macOS keeps no record of stalls: the guest's kernel keeps its own.
-pub(super) fn stalls() -> Option<String> {
-    None
+struct Shared {
+    fired: Box<dyn Fn(u64) + Send + Sync>,
+    pressure: dispatch_object_t,
+    timer: dispatch_object_t,
 }
+
+// SAFETY: dispatch objects may be used from any thread.
+unsafe impl Send for Shared {}
+// SAFETY: as above.
+unsafe impl Sync for Shared {}
 
 /// The level the system's event says, as the core takes it.
 fn level_of(data: usize) -> Level {
-    if data & CRITICAL != 0 {
+    if data & DISPATCH_MEMORYPRESSURE_CRITICAL != 0 {
         Level::Critical
-    } else if data & WARN != 0 {
+    } else if data & DISPATCH_MEMORYPRESSURE_WARN != 0 {
         Level::Warn
     } else {
         Level::Normal
     }
 }
 
-fn level_code(level: Level) -> u8 {
-    match level {
-        Level::Normal => 0,
-        Level::Warn => 1,
-        Level::Critical => 2,
-    }
-}
-
-fn level_from(code: u8) -> Level {
-    match code {
-        2 => Level::Critical,
-        1 => Level::Warn,
-        _ => Level::Normal,
-    }
-}
-
-/// What the system's event reaches: the watches and what each waits for, and the level the
-/// system said last (normal until it says otherwise).
-struct Heard {
-    fired: Box<dyn Fn(u64) + Send + Sync>,
-    watches: Mutex<HashMap<u64, Stall>>,
-    now: AtomicU8,
-    /// The source whose handler is given this, once it is made.
-    source: AtomicPtr<c_void>,
-}
-
-/// The system's event source, while a watch waits.
-struct Source(dispatch_object);
-
-// SAFETY: a dispatch object may be used from any thread.
-unsafe impl Send for Source {}
-
-impl Drop for Source {
-    fn drop(&mut self) {
-        // SAFETY: the source made in `Watches::add`; its handler runs no more after it is
-        // cancelled, and its context is the `Heard` that the watches keep for as long.
-        unsafe {
-            dispatch_source_cancel(self.0);
-            dispatch_release(self.0);
+impl Shared {
+    /// Has `change` change what the tracker knows and say which watches fire for it, tells their
+    /// waiters and those of the watches due at `now`, and sets the timer for the next one.
+    fn wake(&self, now: Instant, change: impl FnOnce(&mut Tracker) -> Vec<u64>) {
+        let (due, next) = {
+            let mut tracker = super::tracker();
+            let mut due = change(&mut tracker);
+            due.extend(tracker.due(now));
+            (due, tracker.next())
+        };
+        let start = match next {
+            Some(at) => {
+                let wait = at.saturating_duration_since(Instant::now()).as_nanos();
+                // SAFETY: a plain value.
+                unsafe { dispatch_time(DISPATCH_TIME_NOW, i64::try_from(wait).unwrap_or(i64::MAX)) }
+            }
+            None => DISPATCH_TIME_FOREVER,
+        };
+        // SAFETY: the timer source of this module's; it goes off once at `start`, or never.
+        unsafe { dispatch_source_set_timer(self.timer, start, DISPATCH_TIME_FOREVER, 0) };
+        for watch in due {
+            (self.fired)(watch);
         }
     }
 }
 
-pub(super) struct Watches {
-    heard: Arc<Heard>,
-    source: Mutex<Option<Source>>,
-}
-
-extern "C" fn level(context: *mut c_void) {
-    // SAFETY: the context is the `Heard` that lives as long as the source.
-    let heard = unsafe { &*context.cast::<Heard>() };
-    let source = heard.source.load(Ordering::Acquire);
-    // SAFETY: the source that calls this handler.
-    let level = level_of(unsafe { dispatch_source_get_data(source) });
-    heard.now.store(level_code(level), Ordering::Release);
-    let firing: Vec<u64> = (heard.watches.lock().unwrap_or_else(PoisonError::into_inner))
-        .iter()
-        .filter(|(_, stall)| stall.met_by(level))
-        .map(|(watch, _)| *watch)
-        .collect();
-    for watch in firing {
-        (heard.fired)(watch);
-    }
-}
+pub(super) struct Watches(Box<Shared>);
 
 impl Watches {
     pub(super) fn new(fired: Box<dyn Fn(u64) + Send + Sync>) -> Self {
-        Self {
-            heard: Arc::new(Heard {
-                fired,
-                watches: Mutex::default(),
-                now: AtomicU8::new(0),
-                source: AtomicPtr::new(std::ptr::null_mut()),
-            }),
-            source: Mutex::new(None),
+        // SAFETY: the global queue and two sources of the kinds libdispatch exports.
+        let (pressure, timer) = unsafe {
+            let queue = dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0);
+            (
+                dispatch_source_create(
+                    &_dispatch_source_type_memorypressure,
+                    0,
+                    DISPATCH_MEMORYPRESSURE_NORMAL
+                        | DISPATCH_MEMORYPRESSURE_WARN
+                        | DISPATCH_MEMORYPRESSURE_CRITICAL,
+                    queue,
+                ),
+                dispatch_source_create(&_dispatch_source_type_timer, 0, 0, queue),
+            )
+        };
+        let shared = Box::new(Shared {
+            fired,
+            pressure,
+            timer,
+        });
+        if pressure.is_null() || timer.is_null() {
+            eprintln!("the guest is not told when the host's memory runs short");
+            return Self(shared);
         }
+        super::tracker().listening(Instant::now());
+        let context = std::ptr::from_ref::<Shared>(&shared).cast_mut().cast();
+        // SAFETY: the sources of this module's, with the boxed `Shared` as their context, which
+        // `Drop` keeps until both are cancelled.
+        unsafe {
+            dispatch_set_context(pressure, context);
+            dispatch_source_set_event_handler_f(pressure, pressure_changed);
+            dispatch_set_context(timer, context);
+            dispatch_source_set_event_handler_f(timer, deadline);
+            dispatch_source_set_timer(timer, DISPATCH_TIME_FOREVER, DISPATCH_TIME_FOREVER, 0);
+            dispatch_resume(pressure);
+            dispatch_resume(timer);
+        }
+        Self(shared)
     }
 
     pub(super) fn add(&self, watch: u64, stall: Stall) -> io::Result<()> {
-        (self
-            .heard
-            .watches
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner))
-        .insert(watch, stall);
-        let mut source = self.source.lock().unwrap_or_else(PoisonError::into_inner);
-        if source.is_some() {
-            drop(source);
-            if stall.met_by(level_from(self.heard.now.load(Ordering::Acquire))) {
-                (self.heard.fired)(watch);
-            }
-            return Ok(());
-        }
-        // SAFETY: the system's type of source and queue; the source is released when dropped.
-        let made = unsafe {
-            dispatch_source_create(
-                &raw const _dispatch_source_type_memorypressure,
-                0,
-                NORMAL | WARN | CRITICAL,
-                dispatch_get_global_queue(0, 0),
-            )
-        };
-        if made.is_null() {
+        if self.0.pressure.is_null() || self.0.timer.is_null() {
             return Err(io::ErrorKind::Unsupported.into());
         }
-        self.heard.source.store(made, Ordering::Release);
-        // SAFETY: the context is the `Heard` the watches keep as long as the source lives.
-        unsafe {
-            dispatch_set_context(made, Arc::as_ptr(&self.heard).cast_mut().cast());
-            dispatch_source_set_event_handler_f(made, level);
-            dispatch_resume(made);
-        }
-        *source = Some(Source(made));
-        drop(source);
-        // The level is not known until the system first says one; a source made while memory is
-        // already short says so at once, and the handler fires the watch then.
+        let now = Instant::now();
+        self.0.wake(now, |tracker| {
+            tracker.add(watch, stall, now);
+            tracker.met(Some(watch), now)
+        });
         Ok(())
     }
 
     pub(super) fn remove(&self, watch: u64) {
-        let mut watches = self
-            .heard
-            .watches
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        watches.remove(&watch);
-        if watches.is_empty() {
-            drop(watches);
-            let gone = self
-                .source
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .take();
-            drop(gone);
+        if self.0.timer.is_null() {
+            return;
         }
+        self.0.wake(Instant::now(), |tracker| {
+            tracker.remove(watch);
+            Vec::new()
+        });
     }
 }
 
 impl Drop for Watches {
     fn drop(&mut self) {
-        let gone = self
-            .source
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
-        drop(gone);
+        for source in [self.0.pressure, self.0.timer] {
+            if !source.is_null() {
+                // SAFETY: a source of this module's, cancelled and released once.
+                unsafe {
+                    dispatch_source_cancel(source);
+                    dispatch_release(source);
+                }
+            }
+        }
     }
+}
+
+extern "C" fn pressure_changed(context: *mut c_void) {
+    // SAFETY: the context is the `Shared` the source was made with, which outlives it.
+    let shared = unsafe { &*(context as *const Shared) };
+    let now = Instant::now();
+    // SAFETY: the source this handler belongs to.
+    let data = unsafe { dispatch_source_get_data(shared.pressure) };
+    crate::start::memory_low(level_of(data) != Level::Normal);
+    shared.wake(now, |tracker| {
+        let began = tracker.level(level_of(data), now);
+        let mut due = tracker.met(None, now);
+        if began {
+            due.insert(0, SHORT);
+        }
+        due
+    });
+}
+
+extern "C" fn deadline(context: *mut c_void) {
+    // SAFETY: as above.
+    let shared = unsafe { &*(context as *const Shared) };
+    shared.wake(Instant::now(), |_| Vec::new());
 }
 
 #[cfg(test)]
@@ -294,11 +298,13 @@ mod tests {
 
     #[test]
     fn fr49_the_macos_pressure_levels_map_to_the_cores() {
-        assert_eq!(level_of(NORMAL), Level::Normal);
-        assert_eq!(level_of(WARN), Level::Warn);
-        assert_eq!(level_of(CRITICAL), Level::Critical);
+        assert_eq!(level_of(DISPATCH_MEMORYPRESSURE_NORMAL), Level::Normal);
+        assert_eq!(level_of(DISPATCH_MEMORYPRESSURE_WARN), Level::Warn);
+        assert_eq!(level_of(DISPATCH_MEMORYPRESSURE_CRITICAL), Level::Critical);
         for level in [Level::Normal, Level::Warn, Level::Critical] {
-            assert_eq!(level_from(level_code(level)), level);
+            let mut tracker = Tracker::new();
+            tracker.level(level, Instant::now());
+            assert_eq!(tracker.said(), level);
         }
     }
 

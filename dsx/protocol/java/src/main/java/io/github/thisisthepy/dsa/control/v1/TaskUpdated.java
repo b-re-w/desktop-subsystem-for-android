@@ -1546,6 +1546,50 @@ public  final class TaskUpdated extends
     nonResizeable_ = false;
   }
 
+  public static final int UID_FIELD_NUMBER = 43;
+  private int uid_;
+  /**
+   * <pre>
+   * The Linux user ID the task's app runs as (ApplicationInfo.uid), the user's part included.
+   * An app may name its processes as it likes, so the host tells an app's process by it where
+   * the name does not start with the package. 0 when the agent cannot read it.
+   * </pre>
+   *
+   * <code>uint32 uid = 43;</code>
+   * @return The uid.
+   */
+  @java.lang.Override
+  public int getUid() {
+    return uid_;
+  }
+  /**
+   * <pre>
+   * The Linux user ID the task's app runs as (ApplicationInfo.uid), the user's part included.
+   * An app may name its processes as it likes, so the host tells an app's process by it where
+   * the name does not start with the package. 0 when the agent cannot read it.
+   * </pre>
+   *
+   * <code>uint32 uid = 43;</code>
+   * @param value The uid to set.
+   */
+  private void setUid(int value) {
+    
+    uid_ = value;
+  }
+  /**
+   * <pre>
+   * The Linux user ID the task's app runs as (ApplicationInfo.uid), the user's part included.
+   * An app may name its processes as it likes, so the host tells an app's process by it where
+   * the name does not start with the package. 0 when the agent cannot read it.
+   * </pre>
+   *
+   * <code>uint32 uid = 43;</code>
+   */
+  private void clearUid() {
+    
+    uid_ = 0;
+  }
+
   public static io.github.thisisthepy.dsa.control.v1.TaskUpdated parseFrom(
       java.nio.ByteBuffer data)
       throws com.google.protobuf.InvalidProtocolBufferException {
@@ -3258,6 +3302,52 @@ public  final class TaskUpdated extends
       return this;
     }
 
+    /**
+     * <pre>
+     * The Linux user ID the task's app runs as (ApplicationInfo.uid), the user's part included.
+     * An app may name its processes as it likes, so the host tells an app's process by it where
+     * the name does not start with the package. 0 when the agent cannot read it.
+     * </pre>
+     *
+     * <code>uint32 uid = 43;</code>
+     * @return The uid.
+     */
+    @java.lang.Override
+    public int getUid() {
+      return instance.getUid();
+    }
+    /**
+     * <pre>
+     * The Linux user ID the task's app runs as (ApplicationInfo.uid), the user's part included.
+     * An app may name its processes as it likes, so the host tells an app's process by it where
+     * the name does not start with the package. 0 when the agent cannot read it.
+     * </pre>
+     *
+     * <code>uint32 uid = 43;</code>
+     * @param value The uid to set.
+     * @return This builder for chaining.
+     */
+    public Builder setUid(int value) {
+      copyOnWrite();
+      instance.setUid(value);
+      return this;
+    }
+    /**
+     * <pre>
+     * The Linux user ID the task's app runs as (ApplicationInfo.uid), the user's part included.
+     * An app may name its processes as it likes, so the host tells an app's process by it where
+     * the name does not start with the package. 0 when the agent cannot read it.
+     * </pre>
+     *
+     * <code>uint32 uid = 43;</code>
+     * @return This builder for chaining.
+     */
+    public Builder clearUid() {
+      copyOnWrite();
+      instance.clearUid();
+      return this;
+    }
+
     // @@protoc_insertion_point(builder_scope:dsa.control.v1.TaskUpdated)
   }
   @java.lang.Override
@@ -3301,12 +3391,13 @@ public  final class TaskUpdated extends
             "belowTitleBar_",
             "titleBarContractForced_",
             "nonResizeable_",
+            "uid_",
           };
           java.lang.String info =
-              "\u0000\u001a\u0000\u0000\u0001*\u001a\u0000\u0001\u0000\u0001\u0004\u0002\t\u0003" +
+              "\u0000\u001b\u0000\u0000\u0001+\u001b\u0000\u0001\u0000\u0001\u0004\u0002\t\u0003" +
               "\u0208\u0004\u0208\u0005\u0007\u0006\u000b\u0007\u000b\b\u000b\t\u000b\n\u000b\u000b" +
               "\f\f\u0006\u0014\f\u0015\u0007\u0016\u0007\u0017\u0007\u0018\u001b\u0019\u0007\u001a" +
-              "\u0007\u001b\f\u001c\t\u001d\u0007\u001e\u0006(\u0007)\u0007*\u0007";
+              "\u0007\u001b\f\u001c\t\u001d\u0007\u001e\u0006(\u0007)\u0007*\u0007+\u000b";
           return newMessageInfo(DEFAULT_INSTANCE, info, objects);
       }
       // fall through

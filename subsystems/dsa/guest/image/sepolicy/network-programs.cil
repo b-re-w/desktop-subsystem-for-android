@@ -1,0 +1,9 @@
+
+; Desktop Subsystem for Android (DSA)
+; How far the start is with the network's BPF programs. init says so, and system_server, which
+; the zygote may fork before they are in place, waits for them before it runs any of its code.
+(type dsa_network_programs_prop)
+(roletype object_r dsa_network_programs_prop)
+(typeattributeset property_type (dsa_network_programs_prop))
+(typeattributeset vendor_property_type (dsa_network_programs_prop))
+(allow system_server dsa_network_programs_prop (file (read open getattr map)))

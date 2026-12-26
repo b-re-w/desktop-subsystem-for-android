@@ -1,5 +1,5 @@
 //! The user's add-on disk: the images of the add-ons a user installed (the Google apps, an ARM
-//! translation package, Widevine), on a disk the host attaches to their VM read only.
+//! translation package, Widevine), on a disk the host gives their Android read only.
 //!
 //! Each add-on is an erofs image the guest mounts at boot. The images used to live on the
 //! user's Android disk, in `/data`, which is encrypted: ext4 gives an encrypted file no direct
@@ -30,10 +30,10 @@
 //! so its files are mapped from the host and not cached. Every other boot ignores them. The disk
 //! is a whole number of 2 MiB, the sections Linux maps persistent memory in. Installing or removing an add-on writes a
 //! whole new disk beside the attached one (the pending disk), with the images of the other
-//! add-ons copied over, because the running VM keeps the attached disk open. The next start of
-//! Android puts the pending disk in its place before the VM opens it
+//! add-ons copied over, because the running Android keeps the attached disk open. The next start of
+//! Android puts the pending disk in its place before the guest opens it
 //! ([`AddonDisk::prepare_for_boot`]), which is when every change takes effect. A disk with no
-//! add-on on it is removed, and the VM gets none.
+//! add-on on it is removed, and the guest gets none.
 //!
 //! Each disk file has its images' SHA-256 digests beside it (`<disk>.sha256`), recorded when
 //! each image was installed: the digest the package's signed list gave, or for a package
@@ -52,6 +52,7 @@ use sha2::Digest;
 
 use crate::diagnostics::crc32;
 use crate::erofs::Stream;
+use crate::file_write::sync_folder;
 
 /// The partition's name in the partition table, which the guest finds it by
 /// (`/dev/block/by-name/dsa_addons`). Android makes a by-name link for the partitions of every
@@ -159,7 +160,9 @@ fn read_records(disk: &Path) -> io::Result<Option<BTreeMap<Addon, Sha256>>> {
     Ok(Some(records))
 }
 
-/// Records `records` as the digests of the disk file `disk`, whole or not at all.
+/// Records `records` as the digests of the disk file `disk`, whole or not at all. What puts a disk
+/// in place flushes the folder after both have their names: a flush in between would only make
+/// longer the time in which the digests stand beside another disk.
 fn write_records(disk: &Path, records: &BTreeMap<Addon, Sha256>) -> io::Result<()> {
     let text: String = records
         .iter()
@@ -281,16 +284,12 @@ pub fn bootconfig(attached: &[Addon]) -> &'static str {
     }
 }
 
-/// The bootconfig line that tells the guest its read-only disks are persistent memory this
-/// boot (the host's direct-mapped mode).
-pub const DIRECT_MAPPED_BOOTCONFIG: &str = "androidboot.dsa.direct_mapped = \"on\"\n";
-
-/// A boot's bootconfig, `text`, for the host's direct-mapped mode: each add-on image the boot
-/// takes from the disk (`"disk"`) is mounted from its own partition on the persistent memory
-/// instead (`"dax"`), and the guest is told the mode is on. An image still in `/data` stays
-/// where it is.
-pub fn direct_mapped_bootconfig(text: &str) -> String {
-    let mut out = String::with_capacity(text.len() + DIRECT_MAPPED_BOOTCONFIG.len());
+/// A boot's bootconfig, `text`, for a boot that maps the disk's own bytes: each add-on image the
+/// boot takes from the disk (`"disk"`) is mounted from its own partition instead (`"dax"`), so
+/// its files are the host's pages and the guest caches none of them. An image still in `/data`
+/// stays where it is.
+pub fn mapped_bootconfig(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
     for line in text.split_inclusive('\n') {
         let mapped = line
             .strip_prefix("androidboot.dsa.")
@@ -304,8 +303,27 @@ pub fn direct_mapped_bootconfig(text: &str) -> String {
     if !out.is_empty() && !out.ends_with('\n') {
         out.push('\n');
     }
-    out.push_str(DIRECT_MAPPED_BOOTCONFIG);
     out
+}
+
+/// What one boot attaches of the add-ons a user installed.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AttachedAddons {
+    /// The add-ons on the disk the boot attaches. With none, it attaches no disk.
+    pub addons: Vec<Addon>,
+    /// Whether the guest mounts each image from the partition over it, whose bytes it maps from
+    /// the host, and not from its file on the disk ([`mapped_bootconfig`]).
+    pub mapped: bool,
+}
+
+impl From<Vec<Addon>> for AttachedAddons {
+    /// `addons`, each mounted from its file on the disk.
+    fn from(addons: Vec<Addon>) -> AttachedAddons {
+        AttachedAddons {
+            addons,
+            mapped: false,
+        }
+    }
 }
 
 /// One add-on's image on a disk: where its bytes start in the disk file, and how many.
@@ -316,7 +334,7 @@ struct Entry {
     size: u64,
 }
 
-/// A user's add-on disk: the one the VM attaches, at `path`, and the pending one beside it that
+/// A user's add-on disk: the one the guest attaches, at `path`, and the pending one beside it that
 /// the next start puts in its place.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AddonDisk {
@@ -333,7 +351,58 @@ impl AddonDisk {
         }
     }
 
-    /// Where the disk the VM attaches is.
+    /// A user's disk, kept at `path` in `format`, in a folder that holds nothing else: the
+    /// kernel's process is let into that folder, and so into nothing else of the user's. An
+    /// earlier DSA kept the disk beside the folder; it is moved in, with the pending one and
+    /// their digests. A disk that is in the folder already wins, and the earlier one is removed.
+    /// A disk that cannot be moved is logged and stays, and the user has no add-ons until it can.
+    pub fn of_user(path: impl Into<PathBuf>, format: Format) -> AddonDisk {
+        let disk = AddonDisk::new(path, format);
+        let earlier = disk
+            .path
+            .parent()
+            .and_then(Path::parent)
+            .zip(disk.path.file_name())
+            .map(|(beside, name)| AddonDisk::new(beside.join(name), format));
+        if let Some(earlier) = earlier {
+            let _change = lock();
+            if let Err(why) = disk.move_in(&earlier) {
+                eprintln!("add-ons: {why}; Android starts without the add-ons on it");
+            }
+        }
+        disk
+    }
+
+    /// Moves the disk and the pending one of `earlier` to this disk's places.
+    fn move_in(&self, earlier: &AddonDisk) -> Result<(), String> {
+        for (from, to) in [
+            (earlier.path.clone(), self.path.clone()),
+            (earlier.pending_path(), self.pending_path()),
+        ] {
+            if !from.is_file() {
+                continue;
+            }
+            forget_checked(&from);
+            let (records, new_records) = (records_path(&from), records_path(&to));
+            if to.exists() {
+                fs::remove_file(&from).map_err(io_text(&from))?;
+                let _ = fs::remove_file(&records);
+                continue;
+            }
+            if let Some(folder) = to.parent() {
+                fs::create_dir_all(folder).map_err(io_text(folder))?;
+            }
+            // The digests first: a disk is never in place without the ones recorded for it.
+            if records.is_file() {
+                fs::rename(&records, &new_records).map_err(io_text(&records))?;
+            }
+            fs::rename(&from, &to).map_err(io_text(&from))?;
+            eprintln!("add-ons: moved {} to {}", from.display(), to.display());
+        }
+        Ok(())
+    }
+
+    /// Where the disk the guest attaches is.
     pub fn path(&self) -> &Path {
         &self.path
     }
@@ -418,7 +487,7 @@ impl AddonDisk {
         read_at(&mut file, entry.offset, entry.size as usize).ok()
     }
 
-    /// The add-ons on the disk in place, which a running VM has attached.
+    /// The add-ons on the disk in place, which a running Android has attached.
     pub fn attached(&self) -> Vec<Addon> {
         let _change = lock();
         Self::entries_of(&self.path)
@@ -429,7 +498,7 @@ impl AddonDisk {
 
     /// Puts `addon`'s image, `size` bytes read from `content`, on the disk for the next start of
     /// Android, in place of any image of it there was. With `sha256`, the image must have that
-    /// SHA-256 digest. The image must be an erofs image. The disk the running VM has attached
+    /// SHA-256 digest. The image must be an erofs image. The disk a running Android has attached
     /// is not touched.
     pub fn install(
         &self,
@@ -544,7 +613,8 @@ impl AddonDisk {
                 "the new add-on disk cannot be put at {}: {e}",
                 target.display()
             )
-        })
+        })?;
+        sync_folder(target.parent().unwrap_or(Path::new(""))).map_err(io_text(target))
     }
 
     /// Takes over a disk an earlier DSA kept elsewhere, read from `source`, as this disk
@@ -694,9 +764,9 @@ impl AddonDisk {
         self.check(&entries).0
     }
 
-    /// Readies the disk for a start of the VM, which must not be running: the pending disk, if
+    /// Readies the disk for a start of the guest, which must not be running: the pending disk, if
     /// there is one, takes the place of the one before, and a disk that holds no add-on is
-    /// removed. Returns the add-ons on the disk the VM is to attach; none means the VM gets no
+    /// removed. Returns the add-ons on the disk the guest is to attach; none means the guest gets no
     /// add-on disk. A disk that cannot be read is logged and not attached, so Android still
     /// starts.
     pub fn prepare_for_boot(&self) -> Vec<Addon> {
@@ -797,7 +867,7 @@ impl AddonDisk {
     }
 
     /// Writes the disk in place again in the layout the direct-mapped mode maps, with the same
-    /// images, when it is not in it already. For a start of the VM, which must not be running,
+    /// images, when it is not in it already. For a start of the guest, which must not be running,
     /// after [`prepare_for_boot`](Self::prepare_for_boot). A disk that cannot be written again
     /// is left as it was, and the error says why.
     pub fn bring_to_mappable_layout(&self) -> Result<(), String> {
@@ -819,6 +889,29 @@ impl AddonDisk {
                 .expect("every add-on written is on the disk");
             copy_kept(stream, entry, &base, records.as_ref())
         })
+    }
+
+    /// Readies the disk for a start of a kernel that is a program of the host
+    /// ([`prepare_for_boot`](Self::prepare_for_boot)), and says what the start attaches of it.
+    /// That kernel maps the disk's bytes from the host's file cache, so each image is mounted
+    /// from its own partition: a disk an earlier DSA wrote without them is written again. When
+    /// it cannot be, that is logged and the images are mounted from their files.
+    pub fn attach_to_kernel(&self) -> AttachedAddons {
+        let addons = self.prepare_for_boot();
+        if addons.is_empty() {
+            return AttachedAddons::default();
+        }
+        if let Err(why) = self.bring_to_mappable_layout() {
+            eprintln!(
+                "add-ons: the add-on disk {} cannot be written again with a partition for each \
+                 image ({why}); Android keeps a cache of its own of them this time",
+                self.path.display()
+            );
+        }
+        AttachedAddons {
+            addons,
+            mapped: self.is_mappable(),
+        }
     }
 
     /// Removes the disk, the pending one and any half-written one, with their digests, as
@@ -1097,7 +1190,7 @@ fn partition_table(sectors: u64, partition_sectors: u64, images: &[Entry]) -> Ve
 }
 
 /// The VHD disk geometry for `sectors`, by the algorithm of the VHD format.
-pub fn geometry(sectors: u64) -> (u16, u8, u8) {
+fn geometry(sectors: u64) -> (u16, u8, u8) {
     let total = sectors.min(65535 * 16 * 255);
     let (mut spt, mut heads, mut cth);
     if total >= 65535 * 16 * 63 {
@@ -1538,7 +1631,7 @@ mod tests {
         disk.prepare_for_boot();
         assert_eq!(disk.attached(), [Addon::Gapps, Addon::ArmTranslation]);
 
-        // While the VM runs, a change goes to the pending disk only.
+        // While the guest runs, a change goes to the pending disk only.
         let newer = image("a", b"google, newer");
         install(&disk, Addon::Gapps, &newer).unwrap();
         assert!(disk.remove(Addon::ArmTranslation).unwrap());
@@ -1902,20 +1995,19 @@ mod tests {
     }
 
     #[test]
-    fn nfr1_a_direct_mapped_boot_mounts_each_image_from_its_partition() {
+    fn nfr1_a_boot_that_maps_the_disk_mounts_each_image_from_its_partition() {
         let normal = format!(
             "{BOOTCONFIG_ON}androidboot.dsa.gapps = \"on\"\n{}{}",
             image_bootconfig("gapps_image", true),
             image_bootconfig("arm_translation_image", false)
         );
         assert_eq!(
-            direct_mapped_bootconfig(&normal),
+            mapped_bootconfig(&normal),
             "androidboot.dsa.addon_disk = \"on\"\nandroidboot.dsa.gapps = \"on\"\n\
              androidboot.dsa.gapps_image = \"dax\"\n\
-             androidboot.dsa.arm_translation_image = \"data\"\n\
-             androidboot.dsa.direct_mapped = \"on\"\n"
+             androidboot.dsa.arm_translation_image = \"data\"\n"
         );
-        assert_eq!(direct_mapped_bootconfig(""), DIRECT_MAPPED_BOOTCONFIG);
+        assert_eq!(mapped_bootconfig(""), "");
     }
 
     #[test]
@@ -1939,6 +2031,39 @@ mod tests {
         assert!(why.contains("refused"), "{why}");
         assert!(!disk.pending_path().exists());
         assert!(!disk.partial_path().exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fr32_a_users_disk_moves_into_its_own_folder_once_with_its_digests() {
+        let dir = scratch("own-folder");
+        let earlier = AddonDisk::new(dir.join("addons.img"), Format::Raw);
+        let (gapps, translator) = (image("a", b"google"), image("b", b"translator"));
+        install(&earlier, Addon::Gapps, &gapps).unwrap();
+        earlier.prepare_for_boot();
+        install(&earlier, Addon::ArmTranslation, &translator).unwrap();
+
+        let place = dir.join("addons").join("addons.img");
+        let disk = AddonDisk::of_user(&place, Format::Raw);
+        assert_eq!(disk.attached(), [Addon::Gapps]);
+        assert!(records_path(disk.path()).is_file());
+        assert_eq!(disk.contents(), [Addon::Gapps, Addon::ArmTranslation]);
+        let left: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(left, ["addons"], "nothing of the earlier disk stays");
+
+        // A disk in the folder is never replaced by one an earlier DSA left.
+        install(&earlier, Addon::Widevine, &image("c", b"old")).unwrap();
+        earlier.prepare_for_boot();
+        let disk = AddonDisk::of_user(&place, Format::Raw);
+        assert_eq!(disk.attached(), [Addon::Gapps]);
+        assert!(!earlier.path().exists());
+        // With none anywhere, nothing is made.
+        let none = AddonDisk::of_user(dir.join("other").join("addons.img"), Format::Raw);
+        assert!(none.contents().is_empty());
+        assert!(!dir.join("other").exists());
         let _ = fs::remove_dir_all(&dir);
     }
 

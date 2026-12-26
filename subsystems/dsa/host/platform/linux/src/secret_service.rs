@@ -428,7 +428,7 @@ mod linux {
     use std::thread;
     use std::time::Duration;
 
-    use dsa_host_core::host_keys::{HostKeyStore, KeyError, KeyPurpose, Secret};
+    use dsa_host_core::host_keys::{HostKeyStore, KeyError, KeyProtection, KeyPurpose, Secret};
     use zbus::blocking::{Connection, Proxy};
     use zbus::zvariant::{ObjectPath, OwnedObjectPath, OwnedValue, Value};
 
@@ -816,6 +816,13 @@ mod linux {
             self.known().remove(&purpose);
             self.ask(&HelperRequest::Remove(purpose))?;
             Ok(())
+        }
+
+        /// Told by the store around this one ([`dsa_host_core::host_keys::SealedKeys`]), whose
+        /// file names what sealed each key: the keyring keeps a key and cannot say so without being
+        /// asked for it, which may prompt.
+        fn protection(&self, _: KeyPurpose) -> Result<Option<KeyProtection>, KeyError> {
+            Ok(None)
         }
     }
 }

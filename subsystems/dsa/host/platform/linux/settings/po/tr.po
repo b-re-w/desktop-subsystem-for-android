@@ -51,107 +51,8 @@ msgstr "Durduruluyor"
 msgid "Not ready"
 msgstr "Hazır değil"
 
-msgid "Virtual machine (crosvm)"
-msgstr "Sanal makine (crosvm)"
-
-msgid "Window manager"
-msgstr "Pencere yöneticisi"
-
-msgid "Graphics renderer"
-msgstr "Grafik işleyici"
-
-msgid "App window"
-msgstr "Uygulama penceresi"
-
-msgid "Service"
-msgstr "Hizmet"
-
-msgid "Other process"
-msgstr "Diğer işlem"
-
-msgid "Process {0}, {1} private"
-msgstr "İşlem {0}, {1} özel"
-
-msgid "Process {0}, {1} private. Shared by every user of this computer."
-msgstr "İşlem {0}, {1} özel. Bu bilgisayarın tüm kullanıcıları tarafından paylaşılır."
-
-msgid "Apps and system"
-msgstr "Uygulamalar ve sistem"
-
-msgid "{0} in memory, {1} compressed"
-msgstr "Bellekte {0}, sıkıştırılmış {1}"
-
-msgid "Google Play services"
-msgstr "Google Play hizmetleri"
-
-msgid "The Google apps you installed, {0} processes: {1}"
-msgstr "Yüklediğiniz Google uygulamaları, {0} işlem: {1}"
-
 msgid "unknown"
 msgstr "bilinmiyor"
-
-msgid "Cache"
-msgstr "Önbellek"
-
-msgid "File contents kept in memory. Android drops them when it needs the memory."
-msgstr "Bellekte tutulan dosya içerikleri. Android belleğe ihtiyaç duyduğunda bunları boşaltır."
-
-msgid "Kernel caches"
-msgstr "Çekirdek önbellekleri"
-
-msgid "Kernel caches the kernel can free on demand."
-msgstr "Çekirdeğin gerektiğinde boşaltabildiği önbellekler."
-
-msgid "Shared memory"
-msgstr "Paylaşılan bellek"
-
-msgid "Compressed memory"
-msgstr "Sıkıştırılmış bellek"
-
-msgid "Holds {0} of pages, compressed"
-msgstr "{0} sayfa verisini sıkıştırılmış olarak tutar"
-
-msgid "Free"
-msgstr "Boş"
-
-msgid "Kernel objects"
-msgstr "Çekirdek nesneleri"
-
-msgid "Memory the kernel keeps for its own data and cannot reclaim"
-msgstr "Çekirdeğin kendi verileri için ayırdığı ve geri alamadığı bellek"
-
-msgid "Thread stacks"
-msgstr "İş parçacığı yığınları"
-
-msgid "Page tables"
-msgstr "Sayfa tabloları"
-
-msgid "Kernel mappings (vmalloc)"
-msgstr "Çekirdek eşlemeleri (vmalloc)"
-
-msgid "Per-CPU data"
-msgstr "CPU başına veriler"
-
-msgid "Drivers"
-msgstr "Sürücüler"
-
-msgid "What no counter names, such as GPU and DMA buffers"
-msgstr "GPU ve DMA arabellekleri gibi hiçbir sayacın adlandırmadığı bellek"
-
-msgid "Reserved at boot"
-msgstr "Önyüklemede ayrılan"
-
-msgid "Kernel code, page structures and buffers, of {0} given; contiguous area {1}"
-msgstr "Verilen {0} içinden çekirdek kodu, sayfa yapıları ve arabellekler; bitişik alan {1}"
-
-msgid "Process {0}"
-msgstr "İşlem {0}"
-
-msgid "Process {0}, Google Play services"
-msgstr "İşlem {0}, Google Play hizmetleri"
-
-msgid "Automatic"
-msgstr "Otomatik"
 
 msgid "The GPU of the primary monitor (recommended)"
 msgstr "Birincil monitörün GPU'su (önerilen)"
@@ -279,14 +180,20 @@ msgstr "Android uygulamaları şunlar için yükler: {0}"
 msgid "Android is not running, so what it supports now is not known."
 msgstr "Android çalışmıyor, bu yüzden şu anda neyi desteklediği bilinmiyor."
 
-msgid "Connected through this computer (NAT). Android apps see it as Wi-Fi, with no data charges."
-msgstr "Bu bilgisayar üzerinden bağlı (NAT). Android uygulamaları bunu veri ücreti olmayan Wi-Fi olarak görür."
-
-msgid "Connected to this computer's network as a device of its own (advanced networking)."
-msgstr "Bu bilgisayarın ağına ayrı bir cihaz olarak bağlı (gelişmiş ağ)."
-
 msgid "Android is not running, so it has no network yet."
 msgstr "Android çalışmıyor, bu yüzden henüz ağı yok."
+
+msgid "Ethernet"
+msgstr "Ethernet"
+
+msgid "Wi-Fi"
+msgstr "Wi-Fi"
+
+msgid "Mobile data"
+msgstr "Mobil veri"
+
+msgid "Not connected"
+msgstr "Bağlı değil"
 
 msgid "The DSA service does not report the network. Update DSA to see it."
 msgstr "DSA hizmeti ağı bildirmiyor. Görmek için DSA'yı güncelleyin."
@@ -627,8 +534,8 @@ msgstr "{0} Android'e ulaşmadı. {1}"
 msgid "State"
 msgstr "Durum"
 
-msgid "Desktop Subsystem for Android™ runs Android in its own lightweight virtual machine and shows each app in its own window."
-msgstr "Desktop Subsystem for Android™, Android'i kendine ait hafif bir sanal makinede çalıştırır ve her uygulamayı kendi penceresinde gösterir."
+msgid "Desktop Subsystem for Android™ runs Android's kernel as a program of this computer and shows each app in its own window."
+msgstr "Desktop Subsystem for Android™, Android çekirdeğini bu bilgisayarın bir programı olarak çalıştırır ve her uygulamayı kendi penceresinde gösterir."
 
 msgid "Android"
 msgstr "Android"
@@ -675,56 +582,230 @@ msgstr "DSA hizmetinden durumu yeniden iste."
 msgid "Something went wrong"
 msgstr "Bir sorun oluştu"
 
-msgid "On this computer"
-msgstr "Bu bilgisayarda"
-
-msgid "In use on this computer"
-msgstr "Bu bilgisayarda kullanımda"
-
-msgid "The RAM the virtual machine, the window manager, the graphics renderer, the app windows and the service hold now."
-msgstr "Sanal makinenin, pencere yöneticisinin, grafik işleyicinin, uygulama pencerelerinin ve hizmetin şu anda tuttuğu RAM."
-
-msgid "Android's VM now"
-msgstr "Şu anki Android VM'si"
-
-msgid "The memory the VM holds on this computer, and how much of it Android uses"
-msgstr "VM'nin bu bilgisayarda tuttuğu bellek ve bunun ne kadarını Android'in kullandığı"
-
-msgid "Inside Android"
-msgstr "Android'in içinde"
-
-msgid "Available to Android"
-msgstr "Android'in kullanabileceği"
-
 msgid "Android's kernel"
 msgstr "Android'in çekirdeği"
-
-msgid "Largest processes"
-msgstr "En büyük işlemler"
 
 msgid "Memory limit"
 msgstr "Bellek sınırı"
 
-msgid "The most memory Android may grow to. Android takes only what it needs and returns the rest at once. Automatic sets no fixed limit: up to this computer's memory less what Linux keeps. Takes effect the next time Android starts."
-msgstr "Android'in büyüyebileceği en fazla bellek. Android yalnızca ihtiyacı kadarını alır ve gerisini hemen geri verir. Otomatik, sabit bir sınır koymaz: en fazla bu bilgisayarın belleği eksi Linux'un ayırdığı kısım. Android bir sonraki başladığında geçerli olur."
+msgid "In use by Android and DSA"
+msgstr "Android ve DSA'nın kullandığı"
+
+msgid "{0} private + {1} shared"
+msgstr "{0} özel + {1} paylaşılan"
+
+msgid "{0} private. What processes share could not be counted."
+msgstr "{0} özel. İşlemlerin paylaştığı bellek sayılamadı."
+
+msgid "Private is what each process has alone. Shared is what several processes use together; a list of processes leaves it out or counts it for each."
+msgstr "Özel, her işlemin yalnız kendisinin olan bellektir. Paylaşılan, birkaç işlemin birlikte kullandığı bellektir; işlem listeleri onu atlar ya da her işlemde sayar."
+
+msgid "Android's system"
+msgstr "Android'in sistemi"
+
+msgid "DSA's programs on this computer"
+msgstr "Bu bilgisayardaki DSA programları"
+
+msgid "In front"
+msgstr "Önde"
+
+msgid "In the background"
+msgstr "Arka planda"
+
+msgid "Cached"
+msgstr "Önbellekte"
+
+msgid "{0} processes"
+msgstr "{0} işlem"
+
+msgid "Show {0} more"
+msgstr "{0} tane daha göster"
+
+msgid "Show fewer"
+msgstr "Daha az göster"
+
+msgid "The most memory Android may use, if you want to set one. Nothing is reserved: Android takes only what it needs and gives the rest back. Applies from the next start of Android."
+msgstr "Bir sınır koymak isterseniz Android'in en çok kullanabileceği bellek. Hiçbir şey ayrılmaz: Android yalnız gerekeni alır, kalanı geri verir. Android'in bir sonraki başlangıcından itibaren geçerlidir."
+
+msgid "No limit"
+msgstr "Sınır yok"
+
+msgid "Runs Android's programs and decides what each may reach"
+msgstr "Android programlarını çalıştırır ve her birinin neye erişebileceğine karar verir"
+
+msgid "Memory programs share"
+msgstr "Programların paylaştığı bellek"
+
+msgid "Pictures and data that Android's programs hand to each other without copying"
+msgstr "Android programlarının birbirine kopyalamadan verdiği görüntüler ve veriler"
+
+msgid "Contents of files"
+msgstr "Dosya içerikleri"
+
+msgid "Parts of Android's files kept so they open at once"
+msgstr "Hemen açılsın diye tutulan Android dosyalarının parçaları"
+
+msgid "File names"
+msgstr "Dosya adları"
+
+msgid "Names of files and folders the kernel remembers, given back when room is needed"
+msgstr "Çekirdeğin hatırladığı dosya ve klasör adları; yer gerekince bırakılır"
+
+msgid "The kernel's records"
+msgstr "Çekirdeğin kayıtları"
+
+msgid "What it notes about programs, connections and open files"
+msgstr "Programlar, bağlantılar ve açık dosyalar hakkında tuttuğu notlar"
+
+msgid "Memory maps"
+msgstr "Bellek haritaları"
+
+msgid "Where the memory of each program is"
+msgstr "Her programın belleğinin nerede olduğu"
+
+msgid "Kernel stacks"
+msgstr "Çekirdek yığınları"
+
+msgid "What the kernel needs for each thread while it works for it"
+msgstr "Çekirdeğin her iş parçacığı için çalışırken gereksindiği alan"
+
+msgid "Lent to the graphics renderer"
+msgstr "Grafik işleyiciye ödünç verilen"
+
+msgid "Pictures and commands that Android and DSA's own programs both use"
+msgstr "Hem Android'in hem DSA programlarının kullandığı görüntüler ve komutlar"
+
+msgid "Held, not in use"
+msgstr "Tutuluyor, kullanılmıyor"
+
+msgid "Free pieces that are too small to give back to this computer"
+msgstr "Bu bilgisayara geri verilemeyecek kadar küçük boş parçalar"
+
+msgid "Everything else in the kernel"
+msgstr "Çekirdekteki diğer her şey"
+
+msgid "Its code and what no counter names"
+msgstr "Kodu ve hiçbir sayacın adını vermediği kısım"
+
+msgid "Memory Android's programs and its kernel share"
+msgstr "Programların ve çekirdeğin paylaştığı bellek"
+
+msgid "The kernel has not said yet what it is used for"
+msgstr "Çekirdek ne için kullanıldığını henüz söylemedi"
+
+msgid "Android system"
+msgstr "Android sistemi"
+
+msgid "Keeps apps, windows, notifications and permissions working"
+msgstr "Uygulamaların, pencerelerin, bildirimlerin ve izinlerin çalışmasını sağlar"
+
+msgid "Screen composer"
+msgstr "Ekran birleştirici"
+
+msgid "Puts together what each window shows"
+msgstr "Her pencerenin gösterdiğini bir araya getirir"
+
+msgid "App starter"
+msgstr "Uygulama başlatıcı"
+
+msgid "Starts every app from a prepared copy, so it opens fast"
+msgstr "Her uygulamayı hazır bir kopyadan başlatır, böylece hızlı açılır"
+
+msgid "Sound, video and camera"
+msgstr "Ses, video ve kamera"
+
+msgid "Plays and records for the apps"
+msgstr "Uygulamalar için oynatır ve kaydeder"
+
+msgid "Connects the apps to the network, Wi-Fi and Bluetooth"
+msgstr "Uygulamaları ağa, Wi-Fi'ye ve Bluetooth'a bağlar"
+
+msgid "Hardware services"
+msgstr "Donanım hizmetleri"
+
+msgid "Lets Android use this computer's screen, sensors, sound and other devices"
+msgstr "Android'in bu bilgisayarın ekranını, sensörlerini, sesini ve diğer aygıtlarını kullanmasını sağlar"
+
+msgid "Storage"
+msgstr "Depolama"
+
+msgid "Looks after files, app installs and shared folders"
+msgstr "Dosyalara, uygulama kurulumlarına ve paylaşılan klasörlere bakar"
+
+msgid "Keys and locks"
+msgstr "Anahtarlar ve kilitler"
+
+msgid "Keeps the apps' keys and checks the screen lock"
+msgstr "Uygulamaların anahtarlarını saklar ve ekran kilidini denetler"
+
+msgid "Notes what happens, to find faults"
+msgstr "Hataları bulmak için olanları not eder"
+
+msgid "Basic services"
+msgstr "Temel hizmetler"
+
+msgid "Starts Android's services and lets them find each other"
+msgstr "Android'in hizmetlerini başlatır ve birbirlerini bulmalarını sağlar"
+
+msgid "Contacts, calendar and downloads"
+msgstr "Kişiler, takvim ve indirmeler"
+
+msgid "Data that several apps use"
+msgstr "Birkaç uygulamanın kullandığı veriler"
+
+msgid "Web content"
+msgstr "Web içeriği"
+
+msgid "Shows web pages inside apps"
+msgstr "Uygulamaların içinde web sayfalarını gösterir"
+
+msgid "DSA in Android"
+msgstr "Android'deki DSA"
+
+msgid "Connects Android with this computer: windows, clipboard and files"
+msgstr "Android'i bu bilgisayara bağlar: pencereler, pano ve dosyalar"
+
+msgid "Google Play services"
+msgstr "Google Play hizmetleri"
+
+msgid "What Google apps need: accounts, messages and updates"
+msgstr "Google uygulamalarının gereksindikleri: hesaplar, iletiler ve güncellemeler"
+
+msgid "Processes without a name yet"
+msgstr "Henüz adı olmayan işlemler"
+
+msgid "They have just started, or Android's kernel has not said what they are"
+msgstr "Yeni başladılar ya da Android'in çekirdeği ne olduklarını henüz söylemedi"
+
+msgid "Window manager"
+msgstr "Pencere yöneticisi"
+
+msgid "Shows each Android app as a window of this computer"
+msgstr "Her Android uygulamasını bu bilgisayarın bir penceresi olarak gösterir"
+
+msgid "Graphics renderer"
+msgstr "Grafik işleyici"
+
+msgid "Draws the apps' pictures on the graphics card"
+msgstr "Uygulamaların görüntülerini ekran kartında çizer"
+
+msgid "App windows"
+msgstr "Uygulama pencereleri"
+
+msgid "A program for each open app window"
+msgstr "Açık her uygulama penceresi için bir program"
+
+msgid "DSA service"
+msgstr "DSA hizmeti"
+
+msgid "Starts and stops Android for every user of this computer and answers the settings app"
+msgstr "Bu bilgisayarın tüm kullanıcıları için Android'i başlatır ve durdurur, ayarlar uygulamasını yanıtlar"
 
 msgid "The memory could not be measured"
 msgstr "Bellek ölçülemedi"
 
-msgid "{0}: used by Android {1}, free, not yet returned {2}"
-msgstr "{0}: Android'in kullandığı {1}, boş ama henüz geri verilmemiş {2}"
-
 msgid "Android is not running, so it takes no memory on this computer."
 msgstr "Android çalışmıyor, bu yüzden bu bilgisayarda bellek kullanmıyor."
-
-msgid "No report yet. Android reports how it uses its memory a few minutes after it starts."
-msgstr "Henüz rapor yok. Android, başladıktan birkaç dakika sonra belleğini nasıl kullandığını bildirir."
-
-msgid "Reported {0} seconds ago"
-msgstr "{0} saniye önce bildirildi"
-
-msgid "{0} available of {1}"
-msgstr "{1} içinden {0} kullanılabilir"
 
 msgid "Render GPU"
 msgstr "İşleme GPU'su"
@@ -975,41 +1056,53 @@ msgstr "Varsayılanlara dönüldü. Şimdi kullanmak için Android'i yeniden ba�
 msgid "Android started again with this identity."
 msgstr "Android bu kimlikle yeniden başladı."
 
-msgid "Android's network"
-msgstr "Android'in ağı"
-
 msgid "Connection"
 msgstr "Bağlantı"
-
-msgid "Address"
-msgstr "Adres"
 
 msgid "DNS"
 msgstr "DNS"
 
-msgid "Answered by this computer's resolver, so its hosts file, VPN and DNS filters apply to Android apps."
-msgstr "Bu bilgisayarın çözümleyicisi yanıtlar, bu yüzden hosts dosyası, VPN ve DNS filtreleri Android uygulamalarına da uygulanır."
+msgid "Ports apps are listening on"
+msgstr "Uygulamaların dinlediği bağlantı noktaları"
 
-msgid "This computer's resolver does not answer, so Android asks the network's DNS servers: {0}"
-msgstr "Bu bilgisayarın çözümleyicisi yanıt vermiyor, bu yüzden Android ağın DNS sunucularına soruyor: {0}"
+msgid "Programs outside Android reach an open port at localhost. Each port is closed until you open it, and your choice is kept until the app is uninstalled. Closing a port refuses new connections; connections that are already open go on."
+msgstr "Android dışındaki programlar açık bir bağlantı noktasına localhost üzerinden ulaşır. Her bağlantı noktası siz açana kadar kapalıdır ve seçiminiz uygulama kaldırılana kadar saklanır. Bir bağlantı noktasını kapatmak yeni bağlantıları reddeder; zaten açık olan bağlantılar sürer."
 
-msgid "Gateway"
-msgstr "Ağ geçidi"
+msgid "No app listens on a port now."
+msgstr "Şu anda bağlantı noktası dinleyen uygulama yok."
 
-msgid "Advanced networking is not in use"
-msgstr "Gelişmiş ağ kullanılmıyor"
+msgid "{0}, port {1}"
+msgstr "{0}, bağlantı noktası {1}"
+
+msgid "Unknown Android program"
+msgstr "Bilinmeyen Android programı"
+
+msgid "Open at {0}"
+msgstr "{0} adresinde açık"
+
+msgid "Closed"
+msgstr "Kapalı"
+
+msgid "Not open: something else uses {0}. Choose another port."
+msgstr "Açık değil: {0} zaten kullanılıyor. Başka bir bağlantı noktası seçin."
+
+msgid "Opens at {0} when the app listens again"
+msgstr "Uygulama yeniden dinlediğinde {0} adresinde açılır"
+
+msgid "The app does not listen at localhost, so this port cannot be opened."
+msgstr "Uygulama localhost üzerinde dinlemiyor, bu yüzden bu bağlantı noktası açılamaz."
+
+msgid "It is not known which app this is, so its port cannot be opened."
+msgstr "Hangi uygulama olduğu bilinmiyor, bu yüzden bağlantı noktası açılamaz."
+
+msgid "The switch is for all of these apps, as they share one Android user."
+msgstr "Bu uygulamalar tek bir Android kullanıcısını paylaştığından anahtar hepsi için geçerlidir."
+
+msgid "Port at localhost"
+msgstr "localhost bağlantı noktası"
 
 msgid "Restart Android to apply"
 msgstr "Uygulamak için Android'i yeniden başlatın"
-
-msgid "The change applies the next time Android starts. Stop Android on the General page, then open an app."
-msgstr "Değişiklik Android bir sonraki başladığında uygulanır. Genel sayfasında Android'i durdurun, ardından bir uygulama açın."
-
-msgid "Advanced networking"
-msgstr "Gelişmiş ağ"
-
-msgid "Off by default. When on, Android joins this computer's network as a device of its own. Other devices on the network and Android apps can then reach each other directly. Programs on this computer can always reach a server in Android at the address above."
-msgstr "Varsayılan olarak kapalı. Açıkken Android, bu bilgisayarın ağına ayrı bir cihaz olarak katılır. Böylece ağdaki diğer cihazlar ve Android uygulamaları birbirine doğrudan erişebilir. Bu bilgisayardaki programlar, Android'deki bir sunucuya her zaman yukarıdaki adresten erişebilir."
 
 msgid "Trusted certificates"
 msgstr "Güvenilen sertifikalar"
@@ -1901,24 +1994,6 @@ msgstr "İndiriliyor ve yükleniyor…"
 
 msgid "Not installed: {0}"
 msgstr "Yüklenmedi: {0}"
-
-msgid "Memory that several processes use together, such as window images and graphics buffers. It is freed when the apps using it close."
-msgstr "Pencere görüntüleri ve grafik arabellekleri gibi birkaç işlemin birlikte kullandığı bellek. Onu kullanan uygulamalar kapanınca serbest kalır."
-
-msgid "Memory nothing uses right now. Android hands it back to the PC, so it does not take up the PC's RAM."
-msgstr "Şu anda hiçbir şeyin kullanmadığı bellek. Android onu bilgisayara geri verir, bu yüzden bilgisayarın RAM'ini kaplamaz."
-
-msgid "Working space the kernel keeps for every running thread. It shrinks as apps close."
-msgstr "Çekirdeğin çalışan her iş parçacığı için tuttuğu çalışma alanı. Uygulamalar kapandıkça küçülür."
-
-msgid "The maps that tell the processor where each app's memory is in RAM. They shrink as apps close."
-msgstr "İşlemciye her uygulamanın belleğinin RAM'de nerede olduğunu söyleyen tablolar. Uygulamalar kapandıkça küçülür."
-
-msgid "Large buffers the kernel and its drivers set aside, for graphics among others. They are freed when no longer needed."
-msgstr "Çekirdeğin ve sürücülerinin ayırdığı büyük arabellekler; grafik bunlardan biri. Artık gerekmediğinde serbest kalır."
-
-msgid "Data the kernel keeps once for each processor core. Its size is fixed when Android starts."
-msgstr "Çekirdeğin her işlemci çekirdeği için birer tane tuttuğu veriler. Boyutu Android başlarken belirlenir."
 
 msgid "Games"
 msgstr "Oyunlar"

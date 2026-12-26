@@ -8,10 +8,12 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use dsa_host_core::device_names as device;
 use dsa_host_core::print::{PrintDocument, PrintLayout, PrintOutcome, PrintRequest};
 use dsa_host_core::print_follower::{
-    follow_print_jobs, PrintConnect, PrintFollowing, PrintJobLink, PrintRegions, PrintRun,
+    follow_print_jobs, PrintConnect, PrintFollowing, PrintJobLink, PrintRun,
 };
+use dsa_host_core::print_link::PrintLinks;
 use dsa_transport::{Connector, Stop};
 
 pub use dsx_hal::print::host::*;
@@ -67,7 +69,8 @@ pub fn desktop_printer() -> DesktopPrinter {
 }
 
 /// Shows the print dialog for the jobs of the user's Android until `stop`, reconnecting to the
-/// service whenever the connection ends. Each dialog runs on a thread of its own.
+/// service whenever the connection ends. Each dialog runs on a thread of its own. The memory a
+/// guest's kernel lends for a document comes on a socket in the user's own folder.
 pub fn serve(
     connector: Box<dyn Connector>,
     mut starts: Box<dyn dsa_host_core::follower::ServiceStarts>,
@@ -75,6 +78,15 @@ pub fn serve(
     stop: Stop,
     log: Log,
 ) {
+    let documents = PrintLinks::new();
+    let listens = crate::kernel_android::own_links().and_then(|links| {
+        let place = dsa_host_unix::kernel_link::place(&links, device::PRINT);
+        let (documents, log) = (Arc::clone(&documents), Arc::clone(&log));
+        dsa_host_unix::print_documents_link::serve(&place, documents, log)
+    });
+    if let Err(why) = listens {
+        log(&format!("printed documents come in pieces: {why}"));
+    }
     let run: PrintRun = Arc::new(move |link| printer.print(link));
     let connect: PrintConnect = Arc::new(Mutex::new(connector));
     follow_print_jobs(
@@ -84,18 +96,6 @@ pub fn serve(
         &run,
         &stop,
         &log,
-        print_regions(),
+        &documents,
     );
-}
-
-/// This user's view of the memory the service made for print documents.
-fn print_regions() -> PrintRegions {
-    use dsa_host_unix::shared_region::{RegionPlace, SharedFileRegion};
-    PrintRegions::new(Arc::new(|| {
-        // SAFETY: no arguments.
-        let uid = unsafe { libc::geteuid() };
-        let region = SharedFileRegion::open(&RegionPlace::print_documents(uid))
-            .map_err(|e| format!("the service made no memory for print documents ({e})"))?;
-        Ok(Arc::new(region) as Arc<dyn dsa_host_core::video_slots::SharedRegion>)
-    }))
 }

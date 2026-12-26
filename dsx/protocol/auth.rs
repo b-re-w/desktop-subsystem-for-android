@@ -1,12 +1,11 @@
 //! The boot secret that tells the guest's own control daemon apart from any other process
 //! in the guest.
 //!
-//! Every app in the guest can open a vsock connection to the host, because the graphics
-//! path needs that. The host therefore makes a new secret for each boot and hands it to the
-//! guest's kernel as a bootconfig entry, which apps cannot read. On each connection the host
-//! sends a fresh nonce, and the guest answers with HMAC-SHA256 of it keyed with the secret.
-//! The secret itself never crosses the connection, and an answer seen once is of no use
-//! again.
+//! A connection does not say which of the guest's processes opened it. The host
+//! therefore makes a new secret for each boot and hands it to the guest's kernel as a
+//! bootconfig entry, which apps cannot read. On each connection the host sends a fresh nonce,
+//! and the guest answers with HMAC-SHA256 of it keyed with the secret. The secret itself never
+//! crosses the connection, and an answer seen once is of no use again.
 
 use std::fmt;
 

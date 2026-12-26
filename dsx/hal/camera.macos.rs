@@ -516,26 +516,67 @@ unsafe fn open(
         );
     let _: () = msg_send![&*session, startRunning];
     Ok(Box::new(Stream {
-        session,
-        output,
-        delegate,
-        queue,
+        running: Arc::new(Running {
+            session,
+            output,
+            delegate,
+            queue,
+            stopped: Mutex::new(false),
+        }),
         frames: receiver,
     }))
 }
 
 struct Stream {
+    running: Arc<Running>,
+    frames: Receiver<Frame>,
+}
+
+/// The camera's session, until it is stopped.
+struct Running {
     session: Retained<AnyObject>,
     output: Retained<AnyObject>,
     delegate: Retained<AnyObject>,
     queue: *mut AnyObject,
-    frames: Receiver<Frame>,
+    stopped: Mutex<bool>,
 }
 
-// The session and its output may be stopped from any thread.
-unsafe impl Send for Stream {}
+// SAFETY: the session and its output may be stopped from any thread, one at a time, which
+// `stopped` sees to; nothing else of them is used once they run.
+unsafe impl Send for Running {}
+// SAFETY: as above.
+unsafe impl Sync for Running {}
+
+impl Running {
+    /// Lets the camera go. The end of its sink ends the wait for a picture.
+    fn stop(&self) {
+        let mut stopped = self.stopped.lock().unwrap_or_else(|held| held.into_inner());
+        if std::mem::replace(&mut *stopped, true) {
+            return;
+        }
+        // SAFETY: messages the session and the output answer on any thread.
+        autoreleasepool(|_| unsafe {
+            let _: () = msg_send![&*self.session, stopRunning];
+            let _: () = msg_send![
+                &*self.output,
+                setSampleBufferDelegate: std::ptr::null::<AnyObject>(),
+                queue: std::ptr::null::<AnyObject>()
+            ];
+        });
+        if let Ok(mut sinks) = SINKS.lock() {
+            if let Some(sinks) = sinks.as_mut() {
+                sinks.remove(&(Retained::as_ptr(&self.delegate) as usize));
+            }
+        }
+    }
+}
 
 impl CameraStream for Stream {
+    fn releaser(&self) -> Option<Box<dyn Fn() + Send>> {
+        let running = Arc::clone(&self.running);
+        Some(Box::new(move || running.stop()))
+    }
+
     fn next(&mut self) -> Result<Frame, String> {
         self.frames
             .recv_timeout(FRAME_WAIT)
@@ -545,20 +586,15 @@ impl CameraStream for Stream {
 
 impl Drop for Stream {
     fn drop(&mut self) {
-        unsafe {
-            let _: () = msg_send![&*self.session, stopRunning];
-            let _: () = msg_send![
-                &*self.output,
-                setSampleBufferDelegate: std::ptr::null::<AnyObject>(),
-                queue: std::ptr::null::<AnyObject>()
-            ];
-            if let Ok(mut sinks) = SINKS.lock() {
-                if let Some(sinks) = sinks.as_mut() {
-                    sinks.remove(&(Retained::as_ptr(&self.delegate) as usize));
-                }
-            }
-            dispatch_release(self.queue.cast());
-        }
+        self.running.stop();
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.stop();
+        // SAFETY: the queue this made, which the stopped output no longer uses.
+        unsafe { dispatch_release(self.queue.cast()) };
     }
 }
 

@@ -24,7 +24,9 @@
 //! - [`host_paths`]: where the host keeps its files, a port each platform fills in.
 //! - [`host_virtualization`]: what keeps the computer's hypervisor from running, as the host
 //!   read it, and the words that name only those causes.
+//! - [`first_boot`]: whether Android has ever opened the data in a user's disk.
 //! - [`tasks`]: the guest's app tasks, which the session keeps and hands on.
+//! - [`localhost_ports`]: the ports of Android's apps the user opened at the host's localhost.
 //! - [`input`]: pointer input in a task's window, as the guest task receives it.
 //! - [`keys`]: key input in a task's window.
 //! - [`power`]: the host computer's power, which each guest's battery state follows.
@@ -35,14 +37,14 @@
 //!   administrative boundaries it keeps ([`boundaries`]).
 //! - [`share`]: what the guest's apps share with the host's share UI ("Share on PC").
 //! - [`links`]: web links apps in the guest open, which the host opens in its browser.
+//! - [`image_apps`]: the apps an Android image comes with, as a list beside its disks says them
+//!   before Android runs.
 //! - [`apk_info`]: what an APK on the host says about itself (its name, icon, version,
 //!   permissions and signer), read from the file before Android sees it, and
 //!   [`apk_bundle`]: split-APK bundles (`.xapk`, `.apks`, `.apkm`) and the splits a device
 //!   takes from them.
 //! - [`guest_log`]: the guest's log, streamed only while someone reads it, and
 //!   [`diagnostics`]: the archive a problem report carries.
-//! - [`device_crash`]: a device that ended the process running the VM, left out of every start
-//!   until a new build is installed.
 //! - [`files`]: host files the user opens or shares in an app in the guest.
 //! - [`clipboard`]: the clipboard the host and the guest share, text and images.
 //! - [`notifications`]: the notifications of the guest, which the host shows.
@@ -58,14 +60,21 @@
 //!   Bluetooth HAL while they use it.
 //! - [`ime`]: text input through the host's input method in a task's window.
 //! - [`file_share`]: the user's host folders in the guest's shared storage, and the guest's
-//!   shared storage on the host.
+//!   shared storage on the host; [`kernel_shares`]: those folders where Android's kernel is a
+//!   program of the host, whose files the service opens for it with the user's rights;
+//!   [`folder_keeper`]: a program of the user's session opening them instead, where the host asks
+//!   the user first.
 //! - [`direct_mapped`] and [`direct_mapped_disk`]: the image's system disk as the host keeps it,
 //!   uncompressed, so the guest maps its read-only files from the host's cache instead of keeping
 //!   a copy of its own; [`vhdx`]: the disks inside the image's dynamic VHDX files, which that copy
-//!   is made from.
+//!   is made from; [`gpt`]: the GUID partition tables on those disks.
+//! - [`boot_initrd`]: the initrd written for one boot, with that boot's bootconfig.
+//! - [`verified_boot`]: the host's check of the image's signed disks before each boot, as a
+//!   phone's bootloader checks them; [`bootconfig`]: the kernel bootconfig appended to the
+//!   initrd, which carries each boot's secret and the host's facts to the guest.
 //! - [`erofs`]: erofs images, the read-only file systems the host hands the guest as one file.
 //! - [`erofs_read`]: reading the erofs file systems of Android's image, through [`read_at`].
-//! - [`disk_room`]: the room `/data` has on the host volume, which the session follows.
+//! - [`host_volume`]: when Android has to hear that the host volume of its data changed.
 //! - [`settings`]: the settings a user changes from the settings app, kept by the service.
 //! - [`system_settings`]: the host's time zone, languages, regional format, theme and accent
 //!   color, which each user's Android follows.
@@ -75,9 +84,11 @@
 //! - [`gapps`]: Google Play for a user who asks for it, downloaded and laid over the guest's
 //!   system as an erofs image.
 //! - [`memory`]: how much memory a user's Android takes, in the guest and on the host.
-//! - [`host_memory`]: the computer's physical memory, which Google Play sees as the device's.
+//! - [`host_memory`]: the memory the computer is installed with, which Android advertises.
 //! - [`hosted_boot`]: the disks and kernel command line Android boots with when its kernel is a
 //!   program of the host.
+//! - [`service_trees`]: the accessibility trees of a user's tasks, as a window reads them through
+//!   the service.
 //! - [`window_manager`]: keeping a user's window manager running while their Android runs.
 //! - [`compositor`]: platform-neutral graphics stream bookkeeping, renderer interfaces, and
 //!   which window each task and each frame goes to.
@@ -92,10 +103,10 @@
 //! - [`ui_language`]: the fourteen languages DSA's own user interface is shown in, and how the
 //!   system's display language picks one (the shared core's).
 //! - [`ui_text`]: the words the host shows itself, kept with the policy they belong to.
-//! - [`vsock_ports`]: every vsock port of the guest's VM, and whether the service, the user's
-//!   session or the guest listens on it and dials it.
+//! - [`vm_leftovers`]: removing what only Android's VM of earlier releases used.
+//! - [`device_names`]: the names the guest finds the programs of the host by.
 //! - [`accept_wait`]: what an accept loop waits for after its listener failed for itself: what
-//!   the listener knows ends the failure (another VM), or one of the connections it handed out
+//!   the listener knows ends the failure, or one of the connections it handed out
 //!   ending, never a timer.
 
 // These moved to the shared core and keep their old paths here until their users name it.
@@ -103,15 +114,15 @@ pub use dsa_protocol::queue;
 pub use dsa_transport::accept_wait;
 pub use dsx_base::{clock_trace, color, hex, loaded_modules, percent, png};
 pub use dsx_files::paths as host_paths;
-pub use dsx_files::{file_share, file_write};
+pub use dsx_files::{file_share, file_write, held_folders};
 // The settings store moved to the shared core; it keeps its old path here.
 pub use dsx_api::settings;
 // The organization's policy moved to the shared core; it keeps its old path here.
 pub use dsx_api::org_policy;
 pub use dsx_hal::{
-    audio, boundaries, connection, dns, graphics_memory, graphics_state, host_certificates, print,
-    print_region, render_gpu, sensors, video, video_keyframe, video_layout, video_restore,
-    video_slots,
+    audio, boundaries, connection, graphics_link, graphics_memory, graphics_state,
+    host_certificates, print, print_link, print_region, render_gpu, sensors, video, video_keyframe,
+    video_layout, video_restore, video_slots,
 };
 pub use dsx_memory::host_facts;
 pub use dsx_window::{
@@ -208,8 +219,19 @@ pub const APP_MODEL: dsx_window::guest_model::AppModel = dsx_window::guest_model
 /// and what it says of its apps.
 pub const GUEST_MODEL: dsx_window::guest_model::GuestModel = dsx_window::guest_model::GuestModel {
     name: IDENTITY.guest,
+    // As a window's title shows it, with the trademark sign.
+    product: "Desktop Subsystem for Android\u{2122}",
+    system_app: compositor::window_hosts::SYSTEM_PACKAGE,
     display: DISPLAY_MODEL,
     apps: APP_MODEL,
+    // Android knows a task's size and nothing of where its window is.
+    follows_windows: false,
+    fractional_scales: false,
+    apps_own_buffers: false,
+    gives_icons: false,
+    types_itself: false,
+    apps_decide_to_close: false,
+    menu: compositor::window_menu::GuestMenu::WHOLE,
 };
 
 pub use dsx_process::awake;
@@ -236,35 +258,42 @@ pub mod apk;
 pub mod apk_bundle;
 pub mod apk_info;
 pub mod app_audio;
+pub mod app_programs;
 pub mod app_windows;
 pub mod apps;
 pub mod arm_translation;
 pub mod background;
 pub mod backup;
 pub mod bluetooth;
+pub mod boot_initrd;
 pub mod boot_signs;
+pub mod bootconfig;
 pub mod camera;
 pub mod clipboard;
 pub mod compositor;
 pub mod computer_identity;
 pub mod console_log;
 pub mod console_record;
+pub mod crash_record;
 pub mod data_disk;
 pub mod data_reset;
-pub mod device_crash;
 pub mod device_identity;
+pub mod device_names;
 pub mod diagnostics;
 pub mod direct_mapped;
 pub mod direct_mapped_disk;
-pub mod disk_room;
 pub mod erofs;
 pub mod erofs_read;
 pub mod files;
+pub mod first_boot;
+pub mod folder_keeper;
+pub mod host_volume;
 pub use dsx_window::flyout;
 pub mod gamepads;
 pub mod games;
 pub mod gapps;
 pub mod geocode;
+pub mod gpt;
 pub mod guest_crash;
 pub mod guest_display;
 pub mod guest_log;
@@ -280,12 +309,18 @@ pub mod host_lock;
 pub mod host_memory;
 pub mod host_virtualization;
 pub mod hosted_boot;
+pub mod image_apps;
 pub mod image_files;
 pub mod input_relay;
 pub mod install_policy;
+pub mod kernel_boot;
 pub mod kernel_launch;
+pub mod kernel_record;
+pub mod kernel_shares;
 pub mod key_map;
 pub mod key_map_follow;
+#[cfg(feature = "conformance")]
+pub mod test_guest;
 // How the key map's HUD, icons and designs look, and how a host paints it on the CPU, are the
 // shared core's as they are.
 pub use dsx_window::{key_map_hud, key_map_icons, key_map_overlay, key_map_theme};
@@ -297,12 +332,14 @@ pub mod links;
 pub mod location;
 pub mod lz4;
 pub use dsx_base::log_file;
+pub mod localhost_ports;
 pub mod memory;
 pub mod native_abi;
 pub mod notifications;
 pub mod owner_proof;
 pub mod passkeys;
 pub mod pin_questions;
+pub mod pmsg;
 pub mod portable;
 pub mod power;
 pub mod power_hints;
@@ -312,6 +349,7 @@ pub mod renderer;
 pub mod root_approval;
 pub mod root_elevation;
 pub mod root_requester;
+pub mod service_trees;
 pub mod session;
 pub mod share;
 pub mod stack_tray;
@@ -319,12 +357,15 @@ pub mod start_button;
 pub mod start_failure;
 pub mod system_settings;
 pub mod tasks;
+pub mod terminal;
 pub use dsx_base::ui_language;
 pub mod ui_text;
+pub mod unverified_boot;
 pub mod update;
+pub mod verified_boot;
 pub mod vhdx;
 pub mod virtualization_fix;
-pub mod vsock_ports;
+pub mod vm_leftovers;
 pub mod widevine;
 pub mod widget_stacks;
 pub mod widget_windows;

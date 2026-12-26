@@ -71,6 +71,16 @@ impl VideoDecoder for FakeDecoder {
         self.log.lock().unwrap().push("flush".into());
         self.held = None;
     }
+
+    fn take_report(&mut self) -> dsx_hal::video::DecoderReport {
+        dsx_hal::video::DecoderReport::default()
+    }
+
+    fn use_slots(&mut self, _: std::sync::Arc<dsx_hal::video_slots::StreamSlots>) {}
+
+    fn release(&mut self) -> Option<String> {
+        None
+    }
 }
 
 struct FakeDecoders {
@@ -95,6 +105,14 @@ impl VideoDecoders for FakeDecoders {
             held: None,
             log: Arc::clone(&self.log),
         }))
+    }
+
+    fn all_closed(&self) {}
+
+    fn decoder_closed(&self) {}
+
+    fn picture_slots(&self) -> Result<std::sync::Arc<dsx_hal::video_slots::PictureSlots>, String> {
+        Err("this test shares no memory with the guest".into())
     }
 }
 
@@ -329,6 +347,16 @@ impl VideoDecoder for TimedDecoder {
         Ok(Vec::new())
     }
     fn flush(&mut self) {}
+
+    fn take_report(&mut self) -> dsx_hal::video::DecoderReport {
+        dsx_hal::video::DecoderReport::default()
+    }
+
+    fn use_slots(&mut self, _: std::sync::Arc<dsx_hal::video_slots::StreamSlots>) {}
+
+    fn release(&mut self) -> Option<String> {
+        None
+    }
 }
 
 impl VideoDecoders for TimedDecoders {
@@ -342,6 +370,14 @@ impl VideoDecoders for TimedDecoders {
         Ok(Box::new(TimedDecoder {
             times: Arc::clone(&self.times),
         }))
+    }
+
+    fn all_closed(&self) {}
+
+    fn decoder_closed(&self) {}
+
+    fn picture_slots(&self) -> Result<std::sync::Arc<dsx_hal::video_slots::PictureSlots>, String> {
+        Err("this test shares no memory with the guest".into())
     }
 }
 
@@ -391,6 +427,16 @@ impl VideoDecoder for ReleasedDecoder {
         Ok(Vec::new())
     }
     fn flush(&mut self) {}
+
+    fn take_report(&mut self) -> dsx_hal::video::DecoderReport {
+        dsx_hal::video::DecoderReport::default()
+    }
+
+    fn use_slots(&mut self, _: std::sync::Arc<dsx_hal::video_slots::StreamSlots>) {}
+
+    fn release(&mut self) -> Option<String> {
+        None
+    }
 }
 
 impl Drop for ReleasedDecoder {
@@ -417,6 +463,12 @@ impl VideoDecoders for ReleasedDecoders {
     fn all_closed(&self) {
         self.events.lock().unwrap().push("all closed".into());
         changed().ring();
+    }
+
+    fn decoder_closed(&self) {}
+
+    fn picture_slots(&self) -> Result<std::sync::Arc<dsx_hal::video_slots::PictureSlots>, String> {
+        Err("this test shares no memory with the guest".into())
     }
 }
 
@@ -508,6 +560,12 @@ impl VideoDecoder for FreeingDecoder {
         changed().ring();
         Some("its 3840x2880 NV12 staging texture (15.8 MiB)".into())
     }
+
+    fn take_report(&mut self) -> dsx_hal::video::DecoderReport {
+        dsx_hal::video::DecoderReport::default()
+    }
+
+    fn use_slots(&mut self, _: std::sync::Arc<dsx_hal::video_slots::StreamSlots>) {}
 }
 
 impl Drop for FreeingDecoder {
@@ -538,6 +596,12 @@ impl VideoDecoders for FreeingDecoders {
     fn decoder_closed(&self) {
         self.events.lock().unwrap().push("decoder closed".into());
         changed().ring();
+    }
+
+    fn all_closed(&self) {}
+
+    fn picture_slots(&self) -> Result<std::sync::Arc<dsx_hal::video_slots::PictureSlots>, String> {
+        Err("this test shares no memory with the guest".into())
     }
 }
 

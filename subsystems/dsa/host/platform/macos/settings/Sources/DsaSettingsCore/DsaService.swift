@@ -98,10 +98,12 @@ public final class DsaService {
         s.memoryLimitMb = json.int("memory_limit_mb")
         s.armTranslation = json.bool("arm_translation", missing: true)
         s.stopWithoutAsking = json.bool("stop_without_asking")
-        s.advancedNetworking = json.bool("advanced_networking")
         s.network = json["network"].isObject ? readNetwork(json["network"]) : nil
         s.fileSharing = json.bool("file_sharing", missing: true)
         s.sharedFolders = json["shared_folders"].isArray ? json.strings("shared_folders") : nil
+        for folder in json["shared_folder_states"].items {
+            s.sharedFolderStates[folder.string("folder")] = SharedFolderState(rawValue: folder.string("state"))
+        }
         s.adbAutoConnect = json.bool("adb_auto_connect", missing: true)
         s.adbAutoConnectState = AdbAutoConnectState.read(json.optionalString("adb_auto_connect_state"))
         s.rootElevation = json.bool("root_elevation")
@@ -127,25 +129,29 @@ public final class DsaService {
             location: json.string("location"), sha256: json.string("sha256"), notAfter: json.int64("not_after"))
     }
 
-    /// The network as `dsa network --json` and the settings print it.
+    /// The network as the settings print it. A connection this app does not know, as a newer
+    /// service may name, is unknown.
     public static func readNetwork(_ json: Json) -> NetworkInfo {
-        let mode: NetworkMode
-        switch json.optionalString("mode") {
-        case "nat": mode = .nat
-        case "advanced": mode = .advanced
-        case "off": mode = .off
-        default: mode = .unknown
-        }
-        let problem = json.string("problem")
-        let dnsResolver: DnsResolver
-        switch json.optionalString("dns_resolver") {
-        case "host": dnsResolver = .host
-        case "network": dnsResolver = .network
-        default: dnsResolver = .unknown
+        let connection: NetworkConnection
+        switch (json.optionalString("mode"), json.optionalString("connection")) {
+        case ("off", _): connection = .off
+        case (_, "none"): connection = .none
+        case (_, "ethernet"): connection = .wired
+        case (_, "wifi"): connection = .wifi
+        case (_, "cellular"): connection = .cellular
+        default: connection = .unknown
         }
         return NetworkInfo(
-            mode: mode, addresses: json.strings("addresses"), dnsServers: json.strings("dns_servers"),
-            gateway: json.string("gateway"), problem: problem.isEmpty ? nil : problem, dnsResolver: dnsResolver)
+            connection: connection, dnsServers: json.strings("dns_servers"),
+            ports: json["ports"].items.map(readPort))
+    }
+
+    private static func readPort(_ json: Json) -> PortInfo {
+        PortInfo(
+            port: json["port"].number?.intValue ?? 0, owner: json.string("owner"), name: json.string("name"),
+            listening: json.bool("listening"), open: json.bool("open"),
+            hostPort: json["host_port"].number?.intValue ?? 0, taken: json.bool("taken"),
+            changeable: json.bool("changeable"), shared: json.bool("shared"), udp: json.bool("udp"))
     }
 
     public func settings() async throws -> SettingsInfo { DsaService.readSettings(try await runJson(["settings"])) }
@@ -156,8 +162,6 @@ public final class DsaService {
 
     private func onOff(_ on: Bool) -> String { on ? "on" : "off" }
 
-    public func network() async throws -> NetworkInfo { DsaService.readNetwork(try await runJson(["network"])) }
-    public func setAdvancedNetworking(_ on: Bool) async throws -> SettingsInfo { try await set("advanced-networking", onOff(on)) }
     /// Whether Android trusts the root certificates a user or an administrator added to this
     /// Mac. It applies at once, without restarting Android.
     public func setHostCertificates(_ on: Bool) async throws -> SettingsInfo { try await set("host-certificates", onOff(on)) }
@@ -168,6 +172,11 @@ public final class DsaService {
     public func setDeveloperMode(_ on: Bool) async throws -> SettingsInfo { try await set("developer-mode", onOff(on)) }
     /// Whether stopping an app from the menu bar skips the question that confirms it.
     public func setStopWithoutAsking(_ on: Bool) async throws -> SettingsInfo { try await set("stop-without-asking", onOff(on)) }
+    /// Opens or closes a port of an app at this Mac's localhost, reached there at `hostPort`. It
+    /// applies at once.
+    public func setLocalhostPort(_ port: PortInfo, open: Bool, hostPort: Int) async throws -> SettingsInfo {
+        try await set("localhost-port", "\(port.owner):\(port.port)\(port.udp ? "/udp" : "")=\(onOff(open)):\(hostPort)")
+    }
     public func setAdbPort(_ port: Int) async throws -> SettingsInfo { try await set("adb-port", String(port)) }
     /// Whether developer mode's port is attached to this Mac's adb server by itself.
     public func setAdbAutoConnect(_ on: Bool) async throws -> SettingsInfo { try await set("adb-auto-connect", onOff(on)) }
@@ -285,49 +294,16 @@ public final class DsaService {
     // MARK: Memory and GPUs
 
     static func readMemory(_ json: Json) -> MemoryReport {
-        // dsa decides which processes the page shows and adds exactly those into
-        // memory_page_total_kb, so every one of them gets a row, its role known here or not,
-        // and no other process does.
-        let host = json["host"].items.filter { $0.bool("on_memory_page") }.map { p in
-            HostProcess(role: HostRole.parse(p.optionalString("role")), pid: UInt32(truncatingIfNeeded: p.uint("pid")),
-                        workingSetKb: p.uint("working_set_kb"), privateKb: p.uint("private_kb"),
-                        mappedKb: p.uint("mapped_kb"))
+        let memory = json["breakdown"]
+        let parts = memory["parts"].items.map { part in
+            MemoryPart(part: part.string("part"), sizeKb: part.uint("size_kb"), rows: part["rows"].items.map { row in
+                MemoryUse(about: row.string("about"), title: row.string("title"), text: row.string("text"),
+                          package: row.string("package_name"), presence: row.string("presence"),
+                          processes: row["pids"].items.count, sizeKb: row.uint("size_kb"))
+            })
         }
-        var guest: GuestMemoryInfo?
-        let g = json["guest"]
-        if g.isObject {
-            // What processes cost: resident_kb, and compressed_kb, null when zram's compression
-            // is unknown.
-            func share(_ s: Json) -> MemoryShare {
-                MemoryShare(residentKb: s.uint("resident_kb"), compressedKb: s.optionalUInt("compressed_kb"))
-            }
-            let top = g["top_processes"].items.map {
-                GuestProcess(pid: $0.int("pid"), name: $0.string("name"), pssKb: $0.uint("pss_kb"), swapPssKb: $0.uint("swap_pss_kb"),
-                             googlePlay: $0.bool("google_play"), cost: $0.has("resident_kb") ? share($0) : nil)
-            }
-            let k = g["kernel"]
-            let kernel = k.isObject
-                ? GuestKernelInfo(
-                    slabUnreclaimableKb: k.uint("slab_unreclaimable_kb"), kernelStackKb: k.uint("kernel_stack_kb"),
-                    pageTablesKb: k.uint("page_tables_kb"), vmallocUsedKb: k.uint("vmalloc_used_kb"),
-                    percpuKb: k.uint("percpu_kb"), cmaTotalKb: k.uint("cma_total_kb"),
-                    memOnlineKb: k.uint("mem_online_kb"), unaccountedKb: k.uint("unaccounted_kb"),
-                    reservedAtBootKb: k.optionalUInt("reserved_at_boot_kb"))
-                : nil
-            guest = GuestMemoryInfo(
-                totalKb: g.uint("mem_total_kb"), freeKb: g.uint("mem_free_kb"), availableKb: g.uint("mem_available_kb"),
-                buffersKb: g.uint("buffers_kb"), cachedKb: g.uint("cached_kb"), anonPagesKb: g.uint("anon_pages_kb"),
-                shmemKb: g.uint("shmem_kb"), slabReclaimableKb: g.uint("slab_reclaimable_kb"),
-                swapTotalKb: g.uint("swap_total_kb"), swapFreeKb: g.uint("swap_free_kb"),
-                zramOriginalKb: g.uint("zram_original_kb"), zramUsedKb: g.uint("zram_used_kb"),
-                totalPssKb: g.uint("total_pss_kb"), topProcesses: top, ageSeconds: g.uint("age_seconds"), kernel: kernel,
-                apps: g["apps"].isObject ? share(g["apps"]) : nil,
-                googlePlay: g["google_play"].isObject
-                    ? GooglePlayMemory(processes: g["google_play"].uint("processes"), cost: share(g["google_play"]))
-                    : nil)
-        }
-        return MemoryReport(guest: guest, host: host, pageTotalKb: json.uint("memory_page_total_kb"),
-                            vmBeyondGuestKb: json.optionalUInt("vm_beyond_guest_kb"))
+        return MemoryReport(totalKb: memory.uint("total_kb"), privateKb: memory.uint("private_kb"),
+                            sharedKb: memory.optionalUInt("shared_kb"), filesKb: memory.uint("files_kb"), parts: parts)
     }
 
     public func memory() async throws -> MemoryReport { DsaService.readMemory(try await runJson(["memory"])) }

@@ -1,0 +1,102 @@
+Subject: SurfaceFlinger: stop the display's ticks while nothing is drawn
+
+SurfaceFlinger takes each display tick (HW vsync) only until its model of the ticks is good, and
+then goes by the present fences. A display whose present fences are not reliable
+(Capability::PRESENT_FENCE_IS_NOT_RELIABLE, which DSA's composer declares, since a present only
+hands the frame to the host) has no such fences, so SurfaceFlinger left the ticks on for ever:
+60 or more wakeups a second in the composer and in SurfaceFlinger while no window changes.
+
+The tick itself now looks how long ago the last frame was presented or a tick was asked for, and
+the ticks stop after 750 ms. No timer is involved. They come back with the next request for a
+vsync (Scheduler::resync turns them on when the last request is more than 750 ms ago) and with
+every frame presented.
+
+SurfaceFlinger forgets its model as the ticks come back, and predicted the next ticks with the
+ideal period from the last tick it had heard. For a 59.94 Hz screen shown as 60 Hz that is wrong by
+a whole tick after 17 s. So it now goes on from the display's last tick as the model predicts it.
+The composer counts the ticks on the same grid while they are off, so the first frame after a
+still time is shown at the tick it would have been shown at with the ticks on.
+
+An app that draws every 700 to 800 ms, or once a second, is asked for its frames by the same
+prediction, whether the ticks are on as it asks or not.
+
+Applies to frameworks/native at fcbde2bcff56ca1d7bec9cabf8bdca5e288bf103 (Android 16), after 0009.
+---
+diff --git a/services/surfaceflinger/Scheduler/VSyncPredictor.cpp b/services/surfaceflinger/Scheduler/VSyncPredictor.cpp
+index 96d734b..6ea3c66 100644
+--- a/services/surfaceflinger/Scheduler/VSyncPredictor.cpp
++++ b/services/surfaceflinger/Scheduler/VSyncPredictor.cpp
+@@ -666,6 +666,14 @@ bool VSyncPredictor::needsMoreSamples() const {
+ void VSyncPredictor::resetModel() {
+     SFTRACE_CALL();
+     std::lock_guard lock(mMutex);
++    // The display ticked on while SurfaceFlinger did not listen. Go on from its last tick as the
++    // samples predict it, not from the last one heard: after a still time the ideal period, which
++    // is what remains below, would have drifted from it, and the first frames would be late.
++    if (!mTimestamps.empty()) {
++        const auto lastTick =
++                snapToVsync(mClock->now()) - getVSyncPredictionModelLocked().slope;
++        mKnownTimestamp = std::max(mKnownTimestamp.value_or(lastTick), lastTick);
++    }
+     mRateMap[idealPeriod()] = {idealPeriod(), 0};
+     clearTimestamps(/* clearTimelines */ true);
+ }
+diff --git a/services/surfaceflinger/Scheduler/VSyncReactor.cpp b/services/surfaceflinger/Scheduler/VSyncReactor.cpp
+index d54fb87..67b4229 100644
+--- a/services/surfaceflinger/Scheduler/VSyncReactor.cpp
++++ b/services/surfaceflinger/Scheduler/VSyncReactor.cpp
+@@ -76,12 +76,14 @@ bool VSyncReactor::addPresentFence(std::shared_ptr<FenceTime> fence) {
+         return false;
+     }
+ 
++    std::lock_guard lock(mMutex);
++    mLastUse = mClock->now();
++
+     nsecs_t const signalTime = fence->getCachedSignalTime();
+     if (signalTime == Fence::SIGNAL_TIME_INVALID) {
+         return true;
+     }
+ 
+-    std::lock_guard lock(mMutex);
+     if (mExternalIgnoreFences || mInternalIgnoreFences) {
+         SFTRACE_FORMAT_INSTANT("mExternalIgnoreFences=%d mInternalIgnoreFences=%d",
+                                mExternalIgnoreFences, mInternalIgnoreFences);
+@@ -147,6 +149,7 @@ void VSyncReactor::onDisplayModeChanged(ftl::NonNull<DisplayModePtr> modePtr, bo
+                   modePtr->getVsyncRate().getPeriodNsecs());
+     std::lock_guard lock(mMutex);
+     mLastHwVsync.reset();
++    mLastUse = mClock->now();
+ 
+     // kernel idle timer is not applicable for VRR
+     const bool supportKernelIdleTimer = mSupportKernelIdleTimer && !modePtr->getVrrConfig();
+@@ -231,8 +234,8 @@ bool VSyncReactor::addHwVsyncTimestamp(nsecs_t timestamp, std::optional<nsecs_t>
+     }
+ 
+     if (mExternalIgnoreFences) {
+-      // keep HWVSync on as long as we ignore present fences.
+-      mMoreSamplesNeeded = true;
++      // keep HWVSync on as long as we ignore present fences and frames come.
++      mMoreSamplesNeeded |= timestamp - mLastUse < kHwVsyncAfterUse;
+     }
+ 
+     if (!mMoreSamplesNeeded) {
+diff --git a/services/surfaceflinger/Scheduler/VSyncReactor.h b/services/surfaceflinger/Scheduler/VSyncReactor.h
+index 3ffba57..bc5cabd 100644
+--- a/services/surfaceflinger/Scheduler/VSyncReactor.h
++++ b/services/surfaceflinger/Scheduler/VSyncReactor.h
+@@ -71,7 +71,15 @@ private:
+     VSyncTracker& mTracker;
+     size_t const mPendingLimit;
+ 
++    // How long HW vsync stays on after the last frame when present fences are not used, which
++    // would say when to stop. It is what Scheduler::resync waits before it turns HW vsync on again
++    // for the next request: a frame is presented after it was requested, so any request that finds
++    // HW vsync off also turns it on.
++    static constexpr nsecs_t kHwVsyncAfterUse = 750'000'000; // 750 ms
++
+     mutable std::mutex mMutex;
++    // When a frame was last presented, or HW vsync last asked for.
++    nsecs_t mLastUse GUARDED_BY(mMutex) = 0;
+     bool mInternalIgnoreFences GUARDED_BY(mMutex) = false;
+     bool mExternalIgnoreFences GUARDED_BY(mMutex) = false;
+     std::vector<std::shared_ptr<android::FenceTime>> mUnfiredFences GUARDED_BY(mMutex);

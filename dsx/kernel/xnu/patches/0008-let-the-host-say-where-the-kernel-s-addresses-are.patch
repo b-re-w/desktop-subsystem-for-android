@@ -1,0 +1,384 @@
+Let the host say where the kernel's addresses are
+
+diff --git a/bsd/kern/kern_event.c b/bsd/kern/kern_event.c
+index a7b2742c197c..3fe9f623809b 100644
+--- a/bsd/kern/kern_event.c
++++ b/bsd/kern/kern_event.c
+@@ -140,8 +140,10 @@ SYSCTL_INT(_kern_kern_event, OID_AUTO, thread_bound_kqwl_support_enabled,
+     "Whether thread bound kqwl support is enabled");
+ 
+ static LCK_GRP_DECLARE(kq_lck_grp, "kqueue");
++#if !CONFIG_HOSTED /* the base is known when the kernel starts, not when it is compiled */
+ SECURITY_READ_ONLY_EARLY(vm_packing_params_t) kn_kq_packing_params =
+     VM_PACKING_PARAMS(KNOTE_KQ_PACKED);
++#endif
+ 
+ extern mach_port_name_t ipc_entry_name_mask(mach_port_name_t name); /* osfmk/ipc/ipc_entry.h */
+ extern bool cansignal(struct proc *, kauth_cred_t, struct proc *, int); /* bsd/kern/kern_sig.c */
+diff --git a/bsd/sys/event_private.h b/bsd/sys/event_private.h
+index 31dc0a48f145..5e8ab4535491 100644
+--- a/bsd/sys/event_private.h
++++ b/bsd/sys/event_private.h
+@@ -411,7 +411,12 @@ __options_decl(kn_status_t, uint16_t /* 12 bits really */, {
+ struct exclaves_resource;
+ #endif /* CONFIG_EXCLAVES */
+ 
+-#if __LP64__
++#if CONFIG_HOSTED
++/* 42 bits do not hold an address of a host process, but they hold how far in the kernel it is. */
++#define KNOTE_KQ_PACKED_BITS   42
++#define KNOTE_KQ_PACKED_SHIFT   0
++#define KNOTE_KQ_PACKED_BASE    ((uintptr_t)VM_MIN_KERNEL_AND_KEXT_ADDRESS)
++#elif __LP64__
+ #define KNOTE_KQ_PACKED_BITS   42
+ #define KNOTE_KQ_PACKED_SHIFT   0
+ #define KNOTE_KQ_PACKED_BASE    0
+@@ -421,8 +426,13 @@ struct exclaves_resource;
+ #define KNOTE_KQ_PACKED_BASE    0
+ #endif
+ 
++#if CONFIG_HOSTED
++_Static_assert(VM_PACKING_IS_BASE_RELATIVE(KNOTE_KQ_PACKED),
++    "Make sure the knote pointer packing is relative to where the kernel is");
++#else
+ _Static_assert(!VM_PACKING_IS_BASE_RELATIVE(KNOTE_KQ_PACKED),
+     "Make sure the knote pointer packing is based on arithmetic shifts");
++#endif
+ 
+ struct kqueue;
+ struct knote {
+diff --git a/osfmk/i386/genassym.c b/osfmk/i386/genassym.c
+index 42e9ae1dceef..a3777ac8b8f8 100644
+--- a/osfmk/i386/genassym.c
++++ b/osfmk/i386/genassym.c
+@@ -268,7 +268,9 @@ main(
+ 	DECLARE("NKPT", NKPT);
+ 	DECLARE("VM_MIN_ADDRESS", VM_MIN_ADDRESS);
+ 	DECLARE("VM_MAX_ADDRESS", VM_MAX_ADDRESS);
++#if !CONFIG_HOSTED
+ 	DECLARE("KERNELBASE", VM_MIN_KERNEL_ADDRESS);
++#endif
+ 	DECLARE("LINEAR_KERNELBASE", LINEAR_KERNEL_ADDRESS);
+ 	DECLARE("KERNEL_STACK_SIZE", KERNEL_STACK_SIZE);
+ 
+diff --git a/osfmk/kern/kalloc.c b/osfmk/kern/kalloc.c
+index 74b028f038fd..6e19a41df299 100644
+--- a/osfmk/kern/kalloc.c
++++ b/osfmk/kern/kalloc.c
+@@ -2208,7 +2208,12 @@ SECURITY_READ_ONLY_LATE(uint32_t) kalloc_array_type_shift = 0;
+  */
+ 
+ #define KALLOC_ARRAY_TYPE_BIT   47
++#if CONFIG_HOSTED
++/* The addresses of a host process are positive, so none of the bits is a sign. */
++static_assert(KALLOC_ARRAY_TYPE_BIT >= VM_KERNEL_POINTER_SIGNIFICANT_BITS);
++#else
+ static_assert(KALLOC_ARRAY_TYPE_BIT > VM_KERNEL_POINTER_SIGNIFICANT_BITS + 1);
++#endif
+ static_assert(__builtin_clzll(KHEAP_MAX_SIZE) > KALLOC_ARRAY_TYPE_BIT);
+ 
+ __always_inline_testable __mockable
+@@ -2216,14 +2221,20 @@ struct kalloc_result
+ __kalloc_array_decode(vm_address_t ptr)
+ {
+ 	struct kalloc_result kr;
++#if !CONFIG_HOSTED
+ 	uint32_t shift = 64 - KALLOC_ARRAY_TYPE_BIT;
++#endif
+ 
+ 	kr.size = ptr >> (KALLOC_ARRAY_TYPE_BIT + 1);
+ 	if (ptr & (1ull << KALLOC_ARRAY_TYPE_BIT)) {
+ 		kr.size <<= PAGE_SHIFT;
+ 	}
++#if CONFIG_HOSTED
++	kr.addr = (void *)(ptr & ((1ull << KALLOC_ARRAY_TYPE_BIT) - 1));
++#else
+ 	/* sign extend, so that it also works with NULL */
+ 	kr.addr = (void *)((long)(ptr << shift) >> shift);
++#endif
+ 
+ 	return kr;
+ }
+@@ -2244,6 +2255,9 @@ __static_testable __inline_testable __mockable
+ vm_address_t
+ __kalloc_array_encode_vm(vm_address_t addr, vm_size_t size)
+ {
++#if CONFIG_HOSTED
++	addr |= 1ull << KALLOC_ARRAY_TYPE_BIT; /* no address has it */
++#endif
+ 	addr &= (2ull << KALLOC_ARRAY_TYPE_BIT) - 1; /* keep bit */
+ 	addr |= size << (KALLOC_ARRAY_TYPE_BIT + 1 - PAGE_SHIFT);
+ 
+diff --git a/osfmk/kern/kext_alloc.c b/osfmk/kern/kext_alloc.c
+index 119c6c79fa7a..f989adbac40d 100644
+--- a/osfmk/kern/kext_alloc.c
++++ b/osfmk/kern/kext_alloc.c
+@@ -54,7 +54,7 @@ SECURITY_READ_ONLY_LATE(mach_vm_offset_t) kext_alloc_max = 0;
+ #else
+ static SECURITY_READ_ONLY_LATE(mach_vm_offset_t) kext_alloc_base = 0;
+ static SECURITY_READ_ONLY_LATE(mach_vm_offset_t) kext_alloc_max = 0;
+-#if CONFIG_KEXT_BASEMENT
++#if CONFIG_KEXT_BASEMENT && !CONFIG_HOSTED
+ static SECURITY_READ_ONLY_LATE(mach_vm_offset_t) kext_post_boot_base = 0;
+ #endif
+ #endif
+@@ -68,7 +68,7 @@ __startup_func
+ void
+ kext_alloc_init(void)
+ {
+-#if CONFIG_KEXT_BASEMENT
++#if CONFIG_KEXT_BASEMENT && !CONFIG_HOSTED
+ 	kernel_segment_command_t *text = NULL;
+ 	kernel_segment_command_t *prelinkTextSegment = NULL;
+ 	mach_vm_offset_t text_end, text_start;
+@@ -161,7 +161,7 @@ kern_return_t
+ kext_alloc(vm_offset_t *_addr, vm_size_t size, boolean_t fixed)
+ {
+ 	kern_return_t rval = 0;
+-#if CONFIG_KEXT_BASEMENT
++#if CONFIG_KEXT_BASEMENT && !CONFIG_HOSTED
+ 	mach_vm_offset_t addr = (fixed) ? *_addr : kext_post_boot_base;
+ #else
+ 	mach_vm_offset_t addr = (fixed) ? *_addr : kext_alloc_base;
+@@ -171,7 +171,7 @@ kext_alloc(vm_offset_t *_addr, vm_size_t size, boolean_t fixed)
+ 		.vm_tag    = VM_KERN_MEMORY_KEXT,
+ 	};
+ 
+-#if CONFIG_KEXT_BASEMENT
++#if CONFIG_KEXT_BASEMENT && !CONFIG_HOSTED
+ 	kc_format_t kcformat;
+ 	if (PE_get_primary_kc_format(&kcformat) && kcformat == KCFormatFileset) {
+ 		/*
+diff --git a/osfmk/kern/lock_ptr.c b/osfmk/kern/lock_ptr.c
+index bc8d2aa7411f..b592384c214b 100644
+--- a/osfmk/kern/lock_ptr.c
++++ b/osfmk/kern/lock_ptr.c
+@@ -41,8 +41,13 @@
+ 
+ #pragma mark hw_lck_ptr_t: helpers
+ 
++#if CONFIG_HOSTED
++static_assert(VM_KERNEL_POINTER_SIGNIFICANT_BITS == HW_LCK_PTR_BITS + 1,
++    "one bit is the same for every address of the kernel");
++#else
+ static_assert(VM_KERNEL_POINTER_SIGNIFICANT_BITS < HW_LCK_PTR_BITS,
+     "sign extension of lck_ptr_bits does the right thing");
++#endif
+ 
+ static inline void
+ __hw_lck_ptr_encode(hw_lck_ptr_t *lck, const void *ptr)
+diff --git a/osfmk/kern/lock_ptr.h b/osfmk/kern/lock_ptr.h
+index 9707f8ed0a14..dab20aa9ee62 100644
+--- a/osfmk/kern/lock_ptr.h
++++ b/osfmk/kern/lock_ptr.h
+@@ -34,6 +34,9 @@
+ #include <kern/lock_group.h>
+ #include <kern/lock_attr.h>
+ #include <vm/vm_memtag.h>
++#if CONFIG_HOSTED
++#include <mach/machine/vm_param.h>
++#endif
+ 
+ __BEGIN_DECLS
+ #pragma GCC visibility push(hidden)
+@@ -239,6 +242,17 @@ __hw_lck_ptr_value(hw_lck_ptr_t val)
+ {
+ 	vm_offset_t ptr = val.lck_ptr_bits;
+ 
++#if CONFIG_HOSTED
++	/*
++	 * An address of a host process has 47 bits. The kernel lies whole on one side of 2^46, so
++	 * the bits above those kept here are those of its first address. A value in the first page
++	 * is not an address.
++	 */
++	ptr &= (1ul << HW_LCK_PTR_BITS) - 1;
++	if (ptr >= I386_PGBYTES) {
++		ptr |= VM_MIN_KERNEL_ADDRESS & ~((1ul << HW_LCK_PTR_BITS) - 1);
++	}
++#endif /* CONFIG_HOSTED */
+ #if CONFIG_KERNEL_TAGGING
+ 	if (ptr) {
+ 		ptr = vm_memtag_insert_tag(ptr, val.lck_ptr_tag);
+diff --git a/osfmk/kern/socd_client_kern.h b/osfmk/kern/socd_client_kern.h
+index 2a20e6f5f74b..ff76d77e80c7 100644
+--- a/osfmk/kern/socd_client_kern.h
++++ b/osfmk/kern/socd_client_kern.h
+@@ -90,10 +90,11 @@ do { \
+ #define SOCD_PACK_LSB(h, lsb) ((((uint64_t)(SOCD_##h)) & 0xfffffffffffffffe) | ((uint64_t)(SOCD_##lsb) & 0x1))
+ 
+ /* Test macros for proper functionality locally before nominating. */
+-#if !defined(__arm64__)
++/* A hosted kernel learns its own addresses when it starts, as an arm64 one does. */
++#if !defined(__arm64__) && !CONFIG_HOSTED
+ static_assert(SOCD_PACK_2X32(VALUE(0xffff1000), VALUE(0xffff1200)) == 0xffff1000ffff1200, "PACK_2X32 failed to return expected output.");
+ static_assert(SOCD_PACK_LSB(VALUE(0xffff), VALUE(0x0)) == 0xfffe, "PACK_LSB failed to return expected output.");
+-#endif // !defined(__arm64__)
++#endif // !defined(__arm64__) && !CONFIG_HOSTED
+ 
+ #define _SOCD_TRACE_XNU(cls, mode, func, ...) \
+    SOCD_TRACE(KDBG_EVENTID(DBG_DRIVERS, DBG_SOCDIAGS, SOCD_TRACE_EVENTID(SOCD_TRACE_CLASS_XNU, mode, SOCD_TRACE_CODE_XNU_##cls)) | (func), ## __VA_ARGS__)
+diff --git a/osfmk/kern/zalloc.c b/osfmk/kern/zalloc.c
+index 9edf8c5c0c01..afb582d82978 100644
+--- a/osfmk/kern/zalloc.c
++++ b/osfmk/kern/zalloc.c
+@@ -903,15 +903,24 @@ zone_queue_encode(zone_pva_t *headp)
+ __header_always_inline zone_pva_t
+ zone_pva_from_addr(vm_address_t addr)
+ {
++#if CONFIG_HOSTED
++	/* Which page of the kernel's it is, with the top bit that every address has here. */
++	return (zone_pva_t){ (uint32_t)((addr - VM_MIN_KERNEL_ADDRESS) >> PAGE_SHIFT) | 0x80000000u };
++#else
+ 	// cannot use atop() because we want to maintain the sign bit
+ 	return (zone_pva_t){ (uint32_t)((intptr_t)addr >> PAGE_SHIFT) };
++#endif
+ }
+ 
+ __header_always_inline vm_address_t
+ zone_pva_to_addr(zone_pva_t page)
+ {
++#if CONFIG_HOSTED
++	return VM_MIN_KERNEL_ADDRESS + ((vm_offset_t)(page.packed_address & 0x7fffffffu) << PAGE_SHIFT);
++#else
+ 	// cause sign extension so that we end up with the right address
+ 	return (vm_offset_t)(int32_t)page.packed_address << PAGE_SHIFT;
++#endif
+ }
+ 
+ __header_always_inline struct zone_page_metadata *
+@@ -942,7 +951,11 @@ zone_index_from_ptr(const void *ptr)
+ __header_always_inline vm_offset_t
+ zone_meta_to_addr(struct zone_page_metadata *meta)
+ {
++#if CONFIG_HOSTED
++	return zone_pva_to_addr(zone_pva_from_meta(meta));
++#else
+ 	return ptoa((int32_t)(meta - zone_info.zi_meta_base));
++#endif
+ }
+ 
+ __attribute__((overloadable))
+@@ -9550,12 +9563,18 @@ zone_bootstrap(void)
+ #endif /* DEBUG || DEVELOPMENT */
+ 
+ 	/* Validate struct zone_packed_virtual_address expectations */
++#if CONFIG_HOSTED
++	if ((VM_MAX_KERNEL_ADDRESS - VM_MIN_KERNEL_ADDRESS) >> PAGE_SHIFT >> 31) {
++		panic("zone_pva_t can't pack a kernel page address in 31 bits");
++	}
++#else /* CONFIG_HOSTED */
+ #ifndef __BUILDING_XNU_LIBRARY__ /* user-mode addresses are low*/
+ 	static_assert((intptr_t)VM_MIN_KERNEL_ADDRESS < 0, "the top bit must be 1");
+ #endif /* __BUILDING_XNU_LIBRARY__ */
+ 	if (VM_KERNEL_POINTER_SIGNIFICANT_BITS - PAGE_SHIFT > 31) {
+ 		panic("zone_pva_t can't pack a kernel page address in 31 bits");
+ 	}
++#endif /* CONFIG_HOSTED */
+ 
+ 	zpercpu_early_count = ml_early_cpu_max_number() + 1;
+ 	if (!PE_parse_boot_argn("zc_mag_size", NULL, 0)) {
+diff --git a/osfmk/mach/i386/vm_param.h b/osfmk/mach/i386/vm_param.h
+index 4936fe4ceac1..2e79ff502f4a 100644
+--- a/osfmk/mach/i386/vm_param.h
++++ b/osfmk/mach/i386/vm_param.h
+@@ -223,11 +223,35 @@
+  */
+ 
+ #define KERNEL_IMAGE_TO_PHYS(x) (x)
++#if CONFIG_HOSTED
++/*
++ * The kernel is where the host process put it, below 2^47, and learns where that is when it
++ * starts: VM_MIN_KERNEL_ADDRESS is less than any address of the kernel's, and
++ * VM_MAX_KERNEL_ADDRESS is its last one.
++ */
++#if !defined(ASSEMBLER) && !defined(__ASSEMBLER__)
++#include <mach/vm_types.h>
++#ifdef __cplusplus
++extern "C" {
++#endif
++extern vm_offset_t      vm_min_kernel_address;
++extern vm_offset_t      vm_max_kernel_address;
++#ifdef __cplusplus
++}
++#endif
++#endif /* !ASSEMBLER && !__ASSEMBLER__ */
++#define VM_KERNEL_POINTER_SIGNIFICANT_BITS 47
++#define VM_MIN_KERNEL_ADDRESS           vm_min_kernel_address
++#define VM_MIN_KERNEL_PAGE              ((ppnum_t)0)
++#define VM_MIN_KERNEL_AND_KEXT_ADDRESS  VM_MIN_KERNEL_ADDRESS
++#define VM_MAX_KERNEL_ADDRESS           vm_max_kernel_address
++#else /* CONFIG_HOSTED */
+ #define VM_KERNEL_POINTER_SIGNIFICANT_BITS 39
+ #define VM_MIN_KERNEL_ADDRESS           ((vm_offset_t) 0xFFFFFF8000000000UL)
+ #define VM_MIN_KERNEL_PAGE              ((ppnum_t)0)
+ #define VM_MIN_KERNEL_AND_KEXT_ADDRESS  (VM_MIN_KERNEL_ADDRESS - 0x80000000ULL)
+ #define VM_MAX_KERNEL_ADDRESS           ((vm_offset_t) 0xFFFFFFFFFFFFEFFFUL)
++#endif /* CONFIG_HOSTED */
+ #define VM_MAX_KERNEL_ADDRESS_EFI32     ((vm_offset_t) 0xFFFFFF80FFFFEFFFUL)
+ #define KEXT_ALLOC_MAX_OFFSET           (2 * 1024 * 1024 * 1024UL)
+ #define KEXT_ALLOC_BASE(x)              ((x) - KEXT_ALLOC_MAX_OFFSET)
+diff --git a/osfmk/mach/vm_param.h b/osfmk/mach/vm_param.h
+index 7164c494d2cd..dd6b43f90a63 100644
+--- a/osfmk/mach/vm_param.h
++++ b/osfmk/mach/vm_param.h
+@@ -275,8 +275,10 @@ extern uint64_t         max_mem_actual;         /* Size of physical memory adjus
+ extern addr64_t         vm_last_addr;           /* Highest kernel virtual address known to the VM system */
+ extern addr64_t         first_avail_phys;       /* First available physical address */
+ 
++#if !CONFIG_HOSTED
+ extern const vm_offset_t        vm_min_kernel_address;
+ extern const vm_offset_t        vm_max_kernel_address;
++#endif
+ 
+ extern vm_offset_t              vm_kernel_stext;
+ extern vm_offset_t              vm_kernel_etext;
+diff --git a/osfmk/vm/vm_compressor.c b/osfmk/vm/vm_compressor.c
+index 147488f36ea4..94209303c790 100644
+--- a/osfmk/vm/vm_compressor.c
++++ b/osfmk/vm/vm_compressor.c
+@@ -240,9 +240,11 @@ union c_segu {
+ #define C_SLOT_UNPACK_PTR(cslot) \
+ 	(c_slot_mapping_t)VM_UNPACK_POINTER((cslot)->c_packed_ptr, C_SLOT_PACKED_PTR)
+ 
++#if !CONFIG_HOSTED /* the base is known when the kernel starts, not when it is compiled */
+ /* for debugging purposes */
+ SECURITY_READ_ONLY_EARLY(vm_packing_params_t) c_slot_packing_params =
+     VM_PACKING_PARAMS(C_SLOT_PACKED_PTR);
++#endif
+ 
+ uint32_t        c_segment_count = 0;       /* count all allocated c_segments in all queues */
+ uint32_t        c_segment_count_max = 0;   /* maximum c_segment_count has ever been */
+diff --git a/osfmk/vm/vm_init.c b/osfmk/vm/vm_init.c
+index 1a332c031063..407365227226 100644
+--- a/osfmk/vm/vm_init.c
++++ b/osfmk/vm/vm_init.c
+@@ -84,8 +84,10 @@
+ 
+ #include <vm/vm_protos.h>
+ 
++#if !CONFIG_HOSTED
+ const vm_offset_t vm_min_kernel_address = VM_MIN_KERNEL_AND_KEXT_ADDRESS;
+ const vm_offset_t vm_max_kernel_address = VM_MAX_KERNEL_ADDRESS;
++#endif
+ 
+ TUNABLE(bool, iokit_iomd_setownership_enabled,
+     "iokit_iomd_setownership_enabled", true);
+diff --git a/osfmk/vm/vm_resident.c b/osfmk/vm/vm_resident.c
+index 8bebebb4043c..2a1cd6417240 100644
+--- a/osfmk/vm/vm_resident.c
++++ b/osfmk/vm/vm_resident.c
+@@ -241,12 +241,14 @@ static void vm_tag_init(void);
+ /* for debugging purposes */
+ SECURITY_READ_ONLY_EARLY(uint32_t) vm_packed_from_vm_pages_array_mask =
+     VM_PAGE_PACKED_FROM_ARRAY;
++#if !CONFIG_HOSTED /* the base is known when the kernel starts, not when it is compiled */
+ SECURITY_READ_ONLY_EARLY(vm_packing_params_t) vm_page_packing_params =
+     VM_PACKING_PARAMS(VM_PAGE_PACKED_PTR);
+ SECURITY_READ_ONLY_EARLY(vm_packing_params_t) vme_packing_params =
+     VM_PACKING_PARAMS(VME_PACKED_PTR);
+ SECURITY_READ_ONLY_EARLY(vm_packing_params_t) vmn_packing_params =
+     VM_PACKING_PARAMS(VMN_PACKED_PTR);
++#endif /* !CONFIG_HOSTED */
+ 
+ 
+ /*

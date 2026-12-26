@@ -4,6 +4,7 @@
 #include "task_composer.h"
 
 #include <algorithm>
+#include <cerrno>
 #include <chrono>
 #include <cstring>
 #include <iterator>
@@ -11,13 +12,12 @@
 #include <utility>
 #include <unordered_map>
 
-#include <fcntl.h>
-#include <poll.h>
 #include <sys/eventfd.h>
 #include <sys/system_properties.h>
 #include <unistd.h>
 
 #include "log.h"
+#include "renderer_watch.h"
 
 namespace dsa::hwc {
 
@@ -85,7 +85,7 @@ constexpr const char* kRendererDevices[] = {"/dev/host-graphics-process", "/dev/
 
 TaskComposer::TaskComposer(std::function<void()> onPresentStart)
     : mTrace(traceDetailRequested()),
-      mStopWake(eventfd(0, EFD_CLOEXEC)),
+      mAsked(eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK)),
       mReconnector([this] { reconnectLoop(); }),
       mPipeline(std::move(onPresentStart)) {}
 
@@ -97,10 +97,7 @@ TaskComposer::~TaskComposer() {
     }
     mReconnectWake.notify_all();
     // It may wait for the host's programs to come back instead.
-    if (mStopWake.ok()) {
-        const uint64_t one = 1;
-        (void)TEMP_FAILURE_RETRY(write(mStopWake.get(), &one, sizeof(one)));
-    }
+    askWatch(mAsked.get());
     mReconnector.join();
 }
 
@@ -111,6 +108,8 @@ void TaskComposer::hostLost() {
         mDisconnected = true;
     }
     mReconnectWake.notify_all();
+    // It may wait for a renderer that refused it instead: a frame is a reason to try once more.
+    askWatch(mAsked.get());
 }
 
 void TaskComposer::setSender(Sender send) {
@@ -169,8 +168,7 @@ void TaskComposer::frameRequested(int32_t task) {
             if (last != 0) {
                 // The host shows a display's frames in the window its task has now: the frame
                 // the window missed goes to it as it is, whatever SurfaceFlinger does next.
-                mHost.post(output.display, last);
-                sent = true;
+                sent = postLocked(output, last, output.notSecure[output.lastPosted]);
             }
         }
     }
@@ -208,6 +206,21 @@ void TaskComposer::channelConnected() {
     send(outbox);
 }
 
+bool TaskComposer::postLocked(Output& output, uint32_t colorBuffer, bool noSecureLayer) {
+    const uint32_t display = displayOfFrame(output.display, noSecureLayer);
+    if (output.shownOn != display) {
+        // The task turned secure, or no longer is: its frames go to its other display.
+        if (!mHost.createDisplay(display, static_cast<uint32_t>(output.width),
+                                 static_cast<uint32_t>(output.height))) {
+            return false;
+        }
+        mHost.destroyDisplay(output.shownOn);
+        output.shownOn = display;
+    }
+    mHost.post(display, colorBuffer);
+    return true;
+}
+
 void TaskComposer::releaseOutputLocked(Output& output) {
     if (!output.onHost || !mHost.connected()) {
         return;
@@ -217,7 +230,7 @@ void TaskComposer::releaseOutputLocked(Output& output) {
         target = 0;
     }
     output.buffers = BufferSize{};
-    mHost.destroyDisplay(output.display);
+    mHost.destroyDisplay(output.shownOn);
     output.onHost = false;
     output.posted = false;
 }
@@ -303,6 +316,21 @@ void TaskComposer::uploadCpuWritten(std::vector<CpuLayer>& layers) {
 void TaskComposer::forgetLayer(int64_t id) {
     std::lock_guard<std::mutex> lock(mMutex);
     mUploads.forgetLayer(id);
+}
+
+void TaskComposer::clientConnected() {
+    // The last client's frame names its layers until it is composed.
+    mPipeline.drain();
+    std::lock_guard<std::mutex> lock(mMutex);
+    mUploads.forgetLayers();
+    for (auto& entry : mOutputs) {
+        entry.second.damage = FrameDamage{};
+    }
+}
+
+void TaskComposer::displayOff() {
+    std::lock_guard<std::mutex> lock(mMutex);
+    mHost.releaseStaging();
 }
 
 void TaskComposer::drain() { mPipeline.drain(); }
@@ -437,8 +465,27 @@ void TaskComposer::compose(Frame& frame, double presentedMs) {
                 continue;
             }
 
+            // Whether this frame may be read by anyone but the window's user: it says so by the
+            // display it is posted to.
+            std::vector<LayerSecrecy> secrecy;
+            secrecy.reserve(frame.layers.size());
+            for (const FrameLayer& layer : frame.layers) {
+                LayerSecrecy one;
+                one.frame = layer.frame;
+                one.client = layer.client;
+                one.notSecure = layer.notSecure;
+                one.inTask = std::find(task.layers.begin(), task.layers.end(), layer.id) !=
+                                 task.layers.end() ||
+                             (std::find(layout.screen.begin(), layout.screen.end(), layer.id) !=
+                                  layout.screen.end() &&
+                              !layer.frame.intersect(task.bounds).empty());
+                secrecy.push_back(one);
+            }
+            const bool noSecureLayer = holdsNoSecureLayer(task.bounds, secrecy);
+
             if (!output.onHost) {
-                if (!mHost.createDisplay(output.display, static_cast<uint32_t>(width),
+                output.shownOn = displayOfFrame(output.display, noSecureLayer);
+                if (!mHost.createDisplay(output.shownOn, static_cast<uint32_t>(width),
                                          static_cast<uint32_t>(height))) {
                     continue;
                 }
@@ -449,7 +496,7 @@ void TaskComposer::compose(Frame& frame, double presentedMs) {
                 // The window was resized: its frames are composed at the new size, into the
                 // same buffers. The display's size tells the host how much of them the frame
                 // fills, and setting it makes nothing on the host.
-                mHost.resizeDisplay(output.display, static_cast<uint32_t>(width),
+                mHost.resizeDisplay(output.shownOn, static_cast<uint32_t>(width),
                                     static_cast<uint32_t>(height));
                 output.width = width;
                 output.height = height;
@@ -499,10 +546,12 @@ void TaskComposer::compose(Frame& frame, double presentedMs) {
                             output.lastPosted = -1;
                             output.secondUntilMs = 0;
                         }
-                        mHost.post(output.display, own);
+                        if (!postLocked(output, own, noSecureLayer)) {
+                            continue;
+                        }
                         // Answered only once the host has taken the post, so it has read the
                         // app's buffer before SurfaceFlinger hands it back to the app.
-                        mHost.resizeDisplay(output.display, static_cast<uint32_t>(width),
+                        mHost.resizeDisplay(output.shownOn, static_cast<uint32_t>(width),
                                             static_cast<uint32_t>(height));
                         if (!output.posted) {
                             HWC_LOGI("overlay %d (%lldx%lld) is shown from its own buffer on "
@@ -689,6 +738,8 @@ void TaskComposer::compose(Frame& frame, double presentedMs) {
             // it, and the window would show each frame one late. The frame goes to the
             // task's display only once it is whole (post).
             const double composeStart = traceMonoMs();
+            // Until the frame is whole in it, what the target holds is nobody's to read.
+            output.notSecure[slot] = false;
             ComposeResult composed =
                 mHost.compose(buildComposeRequest(kNoDisplay, target, task.bounds, inputs, &damage));
             if (composed == ComposeResult::TargetBusy) {
@@ -705,6 +756,7 @@ void TaskComposer::compose(Frame& frame, double presentedMs) {
                 output.secondUntilMs = now + kSecondTargetKeepMs;
                 slot ^= 1;
                 target = targetIn(slot);
+                output.notSecure[slot] = false;
                 composed = target != 0 ? mHost.compose(buildComposeRequest(kNoDisplay, target,
                                                                            task.bounds, inputs, &damage))
                                        : ComposeResult::Failed;
@@ -716,7 +768,12 @@ void TaskComposer::compose(Frame& frame, double presentedMs) {
             }
             if (composed == ComposeResult::Composed) {
                 const double postStart = traceMonoMs();
-                mHost.post(output.display, target);
+                output.notSecure[slot] = noSecureLayer;
+                if (!postLocked(output, target, noSecureLayer)) {
+                    // What the window shows is no longer in the target.
+                    output.posted = false;
+                    continue;
+                }
                 output.posted = true;
                 output.damage.posted();
                 if (inputTraceRequested()) {
@@ -878,6 +935,29 @@ void TaskComposer::reconnectLoop() {
             continue;
         }
         wait.unlock();
+        // Opened before the connection is tried, so that it tells of all that happens after.
+        std::optional<RendererWatch> watch;
+        if (mAsked.ok()) {
+            watch = RendererWatch::open(kRendererDevices, std::size(kRendererDevices));
+        }
+        if (watch) {
+            const RendererWatch::Said said = watch->untilReady(mAsked.get());
+            if (said == RendererWatch::Said::kFailed) {
+                HWC_LOGE("cannot wait for the host's renderer to come back: %s", strerror(errno));
+                watch.reset();
+            } else if (said != RendererWatch::Said::kReady) {
+                wait.lock();
+                continue;
+            }
+            // Frames dropped until now are no reason to try twice. The composer that stops says so
+            // before it asks, so its asking is not lost here.
+            forgetAsked(mAsked.get());
+            wait.lock();
+            if (mStopping) {
+                break;
+            }
+            wait.unlock();
+        }
         // Connecting can take a while; frames go on being dropped meanwhile.
         auto connection = HostRenderer::open();
         bool reconnected = false;
@@ -890,63 +970,19 @@ void TaskComposer::reconnectLoop() {
         if (reconnected) {
             mDisconnected = false;
             refreshNow();
-        } else if (waitForRendererDevices()) {
-            wait.lock();
-            continue;
+        } else if (watch) {
+            HWC_LOGE("the host's renderer is there and cannot be connected to: tried again when it "
+                     "starts again or a frame comes");
+            if (watch->untilGone(mAsked.get()) != RendererWatch::Said::kFailed) {
+                wait.lock();
+                continue;
+            }
         }
         wait.lock();
         if (!reconnected && !mStopping) {
-            // A guest in a VM: nothing says when the host's renderer listens again.
-            mReconnectWake.wait_for(wait, std::chrono::seconds(1));
+            // Its devices cannot be waited for: the next dropped frame tries again.
+            mReconnectWake.wait(wait);
         }
-    }
-}
-
-bool TaskComposer::waitForRendererDevices() {
-    if (!mStopWake.ok()) {
-        return false;
-    }
-    for (;;) {
-        UniqueFd devices[std::size(kRendererDevices)];
-        for (size_t i = 0; i < std::size(kRendererDevices); i++) {
-            devices[i].reset(TEMP_FAILURE_RETRY(open(kRendererDevices[i], O_RDWR | O_CLOEXEC)));
-            if (!devices[i].ok()) {
-                // No such device: the guest is in a VM.
-                return false;
-            }
-        }
-        pollfd waits[std::size(kRendererDevices) + 1];
-        for (size_t i = 0; i < std::size(kRendererDevices); i++) {
-            waits[i] = pollfd{devices[i].get(), POLLIN, 0};
-        }
-        waits[std::size(kRendererDevices)] = pollfd{mStopWake.get(), POLLIN, 0};
-        size_t there = 0;
-        bool hungUp = false;
-        while (!hungUp && there < std::size(kRendererDevices)) {
-            if (poll(waits, std::size(waits), -1) < 0) {
-                if (errno == EINTR) {
-                    continue;
-                }
-                HWC_LOGE("cannot wait for the host's renderer to come back: %s", strerror(errno));
-                return false;
-            }
-            if (waits[std::size(kRendererDevices)].revents != 0) {
-                return true;
-            }
-            for (size_t i = 0; i < std::size(kRendererDevices); i++) {
-                if (waits[i].revents & (POLLHUP | POLLERR | POLLNVAL)) {
-                    hungUp = true;
-                } else if (waits[i].revents & POLLIN) {
-                    // There: the rest are waited for.
-                    waits[i].fd = -1;
-                    there++;
-                }
-            }
-        }
-        if (!hungUp) {
-            return true;
-        }
-        // It went away again meanwhile: what it does from now on is asked of new openings.
     }
 }
 

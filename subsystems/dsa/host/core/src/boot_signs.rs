@@ -6,9 +6,8 @@
 
 use std::path::Path;
 use std::sync::{Arc, Mutex, Weak};
-use std::time::Duration;
 
-use crate::guest_log::{LogFilter, LogWatch, DEFAULT_BUFFERS, WARN};
+use crate::guest_log::{LogFilter, LogTap, DEFAULT_BUFFERS, WARN};
 use crate::session::{Session, SessionState};
 
 /// What a boot has shown that explains a guest that is late, counted line by line.
@@ -20,7 +19,21 @@ pub struct BootSigns {
     pub denied_domain: Option<String>,
     /// Lines where the hwcomposer could not reach the host's renderer.
     pub renderer_unreachable: u64,
+    /// Whether the kernel itself has run, where it is a program of the host: its first words
+    /// (`arch/hosted/kernel/setup.c`) are not those of the program that runs it.
+    pub kernel_entered: bool,
+    /// Whether that kernel said, as it ended by itself, that all its disks have what was written.
+    pub ended_clean: bool,
+    /// The disks that it said then still have a file system to be written.
+    pub left_unwritten: Vec<String>,
 }
+
+/// The first words of a kernel that is a program of the host.
+const KERNEL_ENTERED: &str = "hosted: the kernel is in the host process";
+
+/// Its last words of its disks (`arch/hosted/kernel/end.c`).
+const ENDED_CLEAN: &str = "hosted: ended with every file system written";
+const LEFT_UNWRITTEN: &str = "hosted: ended with a file system to be written on ";
 
 impl BootSigns {
     /// Whether the agent was refused the channel for running as `priv_app`, which is what the
@@ -34,19 +47,12 @@ impl BootSigns {
     pub fn merge(&mut self, other: &BootSigns) {
         self.channel_denials += other.channel_denials;
         self.renderer_unreachable += other.renderer_unreachable;
+        self.kernel_entered |= other.kernel_entered;
+        self.ended_clean |= other.ended_clean;
+        (self.left_unwritten).extend(other.left_unwritten.iter().cloned());
         if other.denied_domain.is_some() {
             self.denied_domain = other.denied_domain.clone();
         }
-    }
-
-    /// What a console kept as text shows, for a host whose console is a file the hypervisor
-    /// writes rather than a stream the host reads.
-    pub fn from_console(text: &str) -> BootSigns {
-        let mut signs = BootSigns::default();
-        for line in text.lines() {
-            signs.read_line(line);
-        }
-        signs
     }
 
     /// Reads one line of the boot's console or of Android's log.
@@ -58,6 +64,12 @@ impl BootSigns {
             }
         } else if line.contains("cannot reach the host renderer") {
             self.renderer_unreachable += 1;
+        } else if line.contains(KERNEL_ENTERED) {
+            self.kernel_entered = true;
+        } else if line.contains(ENDED_CLEAN) {
+            self.ended_clean = true;
+        } else if let Some((_, disk)) = line.split_once(LEFT_UNWRITTEN) {
+            self.left_unwritten.push(disk.trim().to_owned());
         }
     }
 }
@@ -103,7 +115,7 @@ pub fn explain_unreachable_agent(
         .unwrap_or_else(|| "the Android data disk".to_string());
     let remedy = format!(
         "To start over, {} {disk} somewhere else: Android makes a new disk at its next start, \
-         without your apps and their data, which stay in the file you moved.",
+         without your apps and their data, which stay in what you moved.",
         words.start_over
     );
     if signs.channel_denials > 0 {
@@ -131,11 +143,17 @@ pub fn explain_unreachable_agent(
 /// Reads Android's log while it boots (`Starting` or `Stalled`), and only then, for what
 /// explains a boot that stalls: SELinux refusing the agent the channel, or the hwcomposer
 /// not reaching the renderer. Once Android is up, or stopped, the log is no longer read.
+///
+/// Each record is counted as it arrives, and this thread wakes only when the session's state
+/// changes.
 pub fn watch_boot_signs(session: Weak<Session>, signs: Arc<Mutex<BootSigns>>) {
-    let Some(events) = session.upgrade().map(|s| s.events()) else {
-        return;
-    };
-    let mut watch: Option<LogWatch> = None;
+    let changed = crate::queue::Bell::new();
+    match session.upgrade() {
+        Some(session) => session.ring_on_change(&changed),
+        None => return,
+    }
+    let mut seen = 0;
+    let mut reading: Option<LogTap> = None;
     loop {
         let Some(running) = session.upgrade() else {
             return;
@@ -144,29 +162,23 @@ pub fn watch_boot_signs(session: Weak<Session>, signs: Arc<Mutex<BootSigns>>) {
             running.state(),
             SessionState::Starting | SessionState::Stalled
         );
-        if booting && watch.is_none() {
-            watch = Some(running.watch_log(LogFilter {
+        if !booting {
+            reading = None;
+        } else if reading.is_none() {
+            let signs = Arc::clone(&signs);
+            let filter = LogFilter {
                 buffers: DEFAULT_BUFFERS,
                 tags: vec![("*".into(), WARN)],
+            };
+            reading = Some(running.tap_log(filter, move |entry| {
+                signs
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .read_line(&format!("{}: {}", entry.tag, entry.message));
             }));
-        } else if !booting {
-            watch = None;
         }
         drop(running);
-        match &watch {
-            Some(log) => {
-                if let Ok(entry) = log.entries.recv_timeout(Duration::from_millis(500)) {
-                    let mut signs = signs.lock().unwrap_or_else(|e| e.into_inner());
-                    for entry in std::iter::once(entry).chain(log.entries.try_iter()) {
-                        signs.read_line(&format!("{}: {}", entry.tag, entry.message));
-                    }
-                }
-            }
-            None => match events.recv_timeout(Duration::from_secs(1)) {
-                Ok(_) | Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
-                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
-            },
-        }
+        changed.wait_until(&mut seen, None);
     }
 }
 
@@ -215,7 +227,7 @@ mod tests {
         assert!(said.contains("priv_app"), "{said}");
         assert!(said.contains("signed with other keys"), "{said}");
         assert!(said.contains("move android.vhdx"), "{said}");
-        assert!(said.contains("which stay in the file you moved"), "{said}");
+        assert!(said.contains("which stay in what you moved"), "{said}");
     }
 
     #[test]
@@ -236,7 +248,7 @@ mod tests {
     #[test]
     fn fr2_an_unreachable_renderer_is_named_as_the_cause_of_an_unfinished_boot() {
         let mut signs = BootSigns::default();
-        signs.read_line("HWC W cannot reach the host renderer on vsock port 5567: No such device");
+        signs.read_line("HWC W cannot reach the host renderer (graphics-process): No such device");
         let said = explain_unfinished_boot(&signs, Path::new("android.log"), &WORDS);
         assert!(said.contains("1 times"), "{said}");
         assert!(
@@ -259,12 +271,15 @@ mod tests {
     }
 
     #[test]
-    fn fr21_a_console_kept_as_text_is_read_line_by_line() {
+    fn fr21_a_console_is_read_line_by_line() {
         let text = format!(
             "kernel up\r\n{}\nhwcomposer: cannot reach the host renderer\nhwcomposer: cannot reach the host renderer\n",
             refusal("priv_app")
         );
-        let signs = BootSigns::from_console(&text);
+        let mut signs = BootSigns::default();
+        for line in text.lines() {
+            signs.read_line(line);
+        }
         assert_eq!(signs.channel_denials, 1);
         assert_eq!(signs.renderer_unreachable, 2);
         assert!(signs.agent_refused_for_keys());

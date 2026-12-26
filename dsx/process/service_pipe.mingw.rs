@@ -4,7 +4,7 @@
 //! ends both at once. Nothing here waits on a timer; a read sleeps until bytes come, the pipe
 //! closes or the closer is used.
 
-use dsx_kernel::links::{open_own, Keeper};
+use dsx_kernel::links::{open_made_by, open_own, Keeper};
 use dsx_transport::stream::{FramedConnection, StreamSocket};
 use dsx_transport::{Closer, Connection};
 use std::io::{self, Read, Write};
@@ -22,7 +22,16 @@ use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED
 
 /// A connection over the pipe at `place`, which must be the service's.
 pub fn connect(place: &str) -> io::Result<Box<dyn Connection>> {
-    let pipe = Arc::new(open_own(place, Keeper::Service)?);
+    over(open_own(place, Keeper::Service)?)
+}
+
+/// [`connect`], to a service that is a program of the user `user` (an `S-1-...` string).
+pub fn connect_to_users(place: &str, user: &str) -> io::Result<Box<dyn Connection>> {
+    over(open_made_by(place, user)?)
+}
+
+fn over(pipe: OwnedHandle) -> io::Result<Box<dyn Connection>> {
+    let pipe = Arc::new(pipe);
     let stop = Arc::new(event()?);
     let stream = ServicePipe::new(pipe, stop)?;
     Ok(Box::new(FramedConnection::new(stream)))
@@ -56,6 +65,11 @@ impl ServicePipe {
             stop,
             read_timeout: None,
         })
+    }
+
+    /// The stream over an end of a pipe that another program is connected to.
+    pub(crate) fn served(pipe: OwnedHandle) -> io::Result<ServicePipe> {
+        ServicePipe::new(Arc::new(pipe), Arc::new(event()?))
     }
 
     fn stopped(&self) -> bool {

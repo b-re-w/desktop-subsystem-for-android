@@ -1,0 +1,51 @@
+Leave the descriptor tables to the host
+The first step of machine_init() moves the processor's data and names the
+fault stacks in the task state segment by their double mapped addresses. A
+hosted kernel makes no double map, so the bounds check panicked. No task
+state segment is loaded in the host's process, and the lines go with the
+writes to the registers after them.
+The descriptor tables of a processor were read through pointers that only
+the setup of those tables fills, so the first thread made after it would
+have read address 0. What is asked is what a program's segment may be, and
+the first tables say that.
+
+diff --git a/osfmk/i386/mp_desc.c b/osfmk/i386/mp_desc.c
+index 4bd5557f4dcc..e5ae17004306 100644
+--- a/osfmk/i386/mp_desc.c
++++ b/osfmk/i386/mp_desc.c
+@@ -841,9 +841,10 @@ cpu_data_realloc(void)
+ 	/* The stack this runs on led to the old area. */
+ 	hosted_stack_end()->cpu_data = cdp;
+ #endif
++#if !CONFIG_HOSTED
++	/* The stacks a task state segment names are taken by a processor. The host has its own. */
+ 	master_ktss64.ist2 = DBLMAP((uintptr_t) cfstk);
+ 	master_ktss64.ist1 = DBLMAP((uintptr_t) cfstk - sizeof(x86_64_intr_stack_frame_t));
+-#if !CONFIG_HOSTED
+ 	wrmsr64(MSR_IA32_GS_BASE, (uintptr_t) cdp);
+ 	wrmsr64(MSR_IA32_KERNEL_GS_BASE, (uintptr_t) cdp);
+ #endif
+diff --git a/osfmk/i386/mp_desc.h b/osfmk/i386/mp_desc.h
+index aeca023a574e..297e501aa51a 100644
+--- a/osfmk/i386/mp_desc.h
++++ b/osfmk/i386/mp_desc.h
+@@ -92,9 +92,18 @@ typedef struct {
+ 	uint8_t                 fstk[FSTK_SZ]  __attribute__ ((aligned(16)));
+ } cpu_fault_stack_t;
+ 
++#if CONFIG_HOSTED
++/*
++ * No descriptor table of the kernel's is loaded in the host's process, so a processor has none of
++ * its own. What is asked here is what a segment of a program may be, and the first tables say it.
++ */
++#define current_gdt()   (&master_gdt[0])
++#define current_ldt()   (&master_ldt[0])
++#else /* CONFIG_HOSTED */
+ #define current_gdt()   (current_cpu_datap()->cpu_desc_index.cdi_gdtb.ptr)
+-#define current_idt()   (current_cpu_datap()->cpu_desc_index.cdi_idtb.ptr)
+ #define current_ldt()   (current_cpu_datap()->cpu_desc_index.cdi_ldtb)
++#endif /* CONFIG_HOSTED */
++#define current_idt()   (current_cpu_datap()->cpu_desc_index.cdi_idtb.ptr)
+ #define current_ktss()  (current_cpu_datap()->cpu_desc_index.cdi_ktssb)
+ #define current_sstk()  (current_cpu_datap()->cpu_desc_index.cdi_sstkb)
+ 

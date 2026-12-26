@@ -7,7 +7,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Instant;
@@ -18,7 +18,7 @@ use dsa_host_core::compositor::frame_stall::{restart_in_background, Stall, Stall
 use dsa_host_core::compositor::resize_queue::{DrawnFrames, ResizeQueue};
 use dsa_host_core::compositor::task_watch::{follow_tasks, next_batch, send_request, TaskFeed};
 use dsa_host_core::compositor::window_manager::{Manager, ManagerEvent};
-use dsa_host_core::compositor::window_monitor::PlacesIn;
+use dsa_host_core::compositor::window_monitor::places_in;
 use dsa_host_core::compositor::GraphicsStreamKind;
 use dsa_host_core::guest_display::{display_for_area, display_or_smallest};
 use dsa_host_core::host_api::HostApiClient;
@@ -240,7 +240,7 @@ fn app_windows(host_api: &Path) -> Result<AppWindows, String> {
 /// through opens the task's window again.
 fn serve_requests(
     host_api: PathBuf,
-    requests: Receiver<TaskRequest>,
+    requests: dsa_host_core::queue::Receiver<TaskRequest>,
     events: Sender<Wake>,
     drawn: DrawnFrames,
 ) {
@@ -248,10 +248,10 @@ fn serve_requests(
         .name("dsa-wm-requests".into())
         .spawn(move || {
             let mut client: Option<HostApiClient> = None;
-            let mut queue = ResizeQueue::new(drawn);
-            // Sizes held for a frame are looked at again every few milliseconds; with none
-            // held, the next request is waited for.
-            while let Some(incoming) = next_batch(&requests, queue.waiting()) {
+            // The frame a held size waits for wakes this thread; with none held, the next
+            // request is waited for.
+            let mut queue = ResizeQueue::new(drawn).woken_through(&requests);
+            while let Some(incoming) = next_batch(&requests, queue.patience_left(Instant::now())) {
                 for request in queue.step(incoming, Instant::now()) {
                     let result = send_request(&mut client, &request, || connect(&host_api));
                     if let Err(why) = result {
@@ -273,7 +273,7 @@ fn serve_requests(
 /// runs on a thread of its own.
 pub fn run(places: Places, stop: Stop) -> Result<(), String> {
     // One window manager per user: a second one leaves the first in charge.
-    if std::os::unix::net::UnixStream::connect(&places.window_manager).is_ok() {
+    if dsa_transport::socket_path::connect(&places.window_manager).is_ok() {
         log("another window manager is running for this user; this one ends");
         return Ok(());
     }
@@ -394,7 +394,7 @@ fn serve(places: Places, stop: Stop) -> Result<(), String> {
         Arc::clone(&covers),
         stop.clone(),
     )?;
-    let (requests, to_send) = channel();
+    let (requests, to_send) = dsa_host_core::queue::channel();
     serve_requests(
         places.host_api.clone(),
         to_send,
@@ -448,6 +448,15 @@ fn serve(places: Places, stop: Stop) -> Result<(), String> {
         Arc::clone(&launcher),
     );
     super::clipboard::share(places.host_api.clone(), stop.clone());
+    match std::env::var_os("HOME") {
+        Some(home) => super::shared_folders::hold(
+            home.into(),
+            places.user.shared_folders(),
+            places.host_api.clone(),
+            stop.clone(),
+        ),
+        None => log("Android shows no shared folder: the user's home folder is not known"),
+    }
     // Android that crashes is said in the Notification Center, as DSA's own news.
     {
         let news = Mutex::new(news.clone());
@@ -487,11 +496,13 @@ fn serve(places: Places, stop: Stop) -> Result<(), String> {
         look.clone(),
         covers_wake.clone(),
         covers,
-        Arc::new(PlacesIn(places.user.apps())),
+        Arc::new(places_in(places.user.apps())),
     );
     let mut manager = Manager::new(platform);
     // A window that opens with no frame asks the guest for its task's frame until one arrives.
-    manager.watch_frames(drawn);
+    // The frame a task given a size outside a drag waits for wakes the loop.
+    let frame_wake = look.clone();
+    manager.watch_frames(drawn, move || frame_wake.ring());
     // The title bar band on each screen, as measured so far: a measure before the wake was
     // in place was heard by no one.
     manager.caption_geometry();

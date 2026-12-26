@@ -1,18 +1,20 @@
 //! The guest's log stream and the diagnostics, through the session's public API and the
 //! local API, over the in-memory transport.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
 use dsa_host_core::android_api::AndroidService;
+use dsa_host_core::boot_signs::{watch_boot_signs, BootSigns};
 use dsa_host_core::diagnostics::{crc32, lines_of_user, write_archive, HostFile, ZipWriter};
 use dsa_host_core::guest_log::{
     read_log_frame, DiagnosticsEvent, LogBuffer, LogDumpEvent, LogEntry, LogFilter, LogHub,
     LogPortMessage, LogRing, DEFAULT_BUFFERS, ERROR, INFO, SILENT, VERBOSE, WARN,
 };
 use dsa_host_core::handshake::ControlHandshake;
-use dsa_host_core::session::{GuestLauncher, Session, SessionConfig, SessionState};
+use dsa_host_core::session::{Session, SessionConfig, SessionState};
+use dsa_host_core::test_guest::TestGuest;
 use dsa_protocol::auth::BootSecret;
 use dsa_protocol::control::{self, envelope::Body, Envelope, Role};
 use dsa_protocol::handshake::{guest_connect, local_hello};
@@ -266,16 +268,8 @@ fn fr21_the_archive_is_a_zip_of_the_guest_and_host_files() {
         None,
         vec![("host/android-recent.log".into(), b"recent".to_vec())],
         &[
-            HostFile {
-                name: "host/dsa-hostd.log".into(),
-                path: host_log,
-                only_user: None,
-            },
-            HostFile {
-                name: "host/missing.log".into(),
-                path: folder.join("missing.log"),
-                only_user: None,
-            },
+            HostFile::open("host/dsa-hostd.log", &host_log, None),
+            HostFile::open("host/missing.log", &folder.join("missing.log"), None),
         ],
         SystemTime::now(),
     )
@@ -317,7 +311,7 @@ impl Launcher {
     }
 }
 
-impl GuestLauncher for Launcher {
+impl TestGuest for Launcher {
     fn start(&mut self, secret: &BootSecret) -> Result<(), String> {
         self.0.set(Some(secret.clone()));
         Ok(())
@@ -336,6 +330,18 @@ struct Guest {
 }
 
 fn running_guest() -> Guest {
+    let mut guest = booting_guest();
+    guest.boot();
+    guest
+}
+
+/// A guest whose agent is connected, and which has not finished booting.
+fn booting_guest() -> Guest {
+    booting_guest_showing(None)
+}
+
+/// [`booting_guest`], of a host that already knows which tasks are shown, where given.
+fn booting_guest_showing(tasks: Option<Vec<i32>>) -> Guest {
     let (listener, mut connector) = memory::pair();
     let (log_listener, log_port) = memory::pair();
     let launcher = Launcher::default();
@@ -350,6 +356,9 @@ fn running_guest() -> Guest {
         },
     ));
     session.serve_log_port(Box::new(log_listener), "dsa-host test");
+    if let Some(tasks) = tasks {
+        session.tasks_shown(tasks).unwrap();
+    }
     session.start();
     let secret = launcher.secret();
     let mut control = connector.connect(WAIT).unwrap();
@@ -360,15 +369,6 @@ fn running_guest() -> Guest {
         WAIT,
     )
     .unwrap();
-    control
-        .send(&encode(&Envelope {
-            body: Some(Body::GuestBoot(control::GuestBoot {
-                boot_completed: true,
-                agent_connected: true,
-            })),
-        }))
-        .unwrap();
-    assert!(session.wait_for(SessionState::Active, WAIT));
     Guest {
         session,
         launcher,
@@ -378,6 +378,18 @@ fn running_guest() -> Guest {
 }
 
 impl Guest {
+    fn boot(&mut self) {
+        self.control
+            .send(&encode(&Envelope {
+                body: Some(Body::GuestBoot(control::GuestBoot {
+                    boot_completed: true,
+                    agent_connected: true,
+                })),
+            }))
+            .unwrap();
+        assert!(self.session.wait_for(SessionState::Active, WAIT));
+    }
+
     /// The next message of a kind `pick` takes, skipping the others the host sends.
     fn next<T>(&mut self, pick: impl Fn(Body) -> Option<T>) -> T {
         let deadline = Instant::now() + WAIT;
@@ -460,6 +472,59 @@ fn fr21_the_guest_streams_only_while_a_reader_is_attached() {
         .recv_timeout(Duration::from_millis(200))
         .is_err());
 
+    drop(watch);
+    assert!(!guest.next_stream().on);
+}
+
+#[test]
+fn fr2_androids_log_is_read_for_a_late_boots_reason_only_while_it_boots() {
+    let mut guest = booting_guest();
+    let signs = Arc::new(Mutex::new(BootSigns::default()));
+    let watcher = {
+        let (session, signs) = (Arc::downgrade(&guest.session), Arc::clone(&signs));
+        thread::spawn(move || watch_boot_signs(session, signs))
+    };
+    assert!(guest.next_stream().on, "Android sends its log as it boots");
+    let after = guest.session.watch_log(LogFilter::default());
+    let mut log = guest.connect_log();
+    send_records(
+        &mut log,
+        0,
+        &[entry(
+            LogBuffer::Main,
+            ERROR,
+            "servicemanager",
+            "avc:  denied  { find } for pid=812 \
+             name=io.github.thisisthepy.dsa.channel.IChannel/default \
+             scontext=u:r:priv_app:s0",
+        )],
+        false,
+    );
+    // Whoever reads the log is given a record after it was counted.
+    after.entries.recv_timeout(WAIT).unwrap();
+    assert!(signs.lock().unwrap().agent_refused_for_keys());
+    drop(after);
+    guest.boot();
+    while guest.next_stream().on {}
+    drop(guest);
+    watcher.join().expect("the watcher ends with the session");
+}
+
+/// Android's daemon connects long before Android has booted. Whoever reads the log from then on
+/// has the guest asked for it at once, and the guest is told when nobody reads it any more.
+#[test]
+fn fr21_a_reader_that_comes_while_android_boots_has_its_log_asked_for() {
+    let mut guest = booting_guest_showing(Some(vec![7]));
+    // The host says which tasks are shown once it has told the daemon about the log's readers,
+    // of whom there are none.
+    guest.next(|body| match body {
+        Body::LogStream(_) => panic!("nobody reads the log yet"),
+        Body::TasksShown(_) => Some(()),
+        _ => None,
+    });
+    assert_eq!(guest.session.state(), SessionState::Starting);
+    let watch = guest.session.watch_log(LogFilter::default());
+    assert!(guest.next_stream().on);
     drop(watch);
     assert!(!guest.next_stream().on);
 }
@@ -772,26 +837,10 @@ fn nfr1_the_memory_snapshot_keeps_the_latest_memory_lines_and_channelds_kernel_l
     )
     .unwrap();
     let files = memory_files(&[
-        HostFile {
-            name: "host/dsa-wm.log".into(),
-            path: wm,
-            only_user: None,
-        },
-        HostFile {
-            name: "host/android-console.log".into(),
-            path: console,
-            only_user: None,
-        },
-        HostFile {
-            name: "host/dsa-hostd.log".into(),
-            path: hostd,
-            only_user: Some("S-1-5-21-1".into()),
-        },
-        HostFile {
-            name: "host/missing.log".into(),
-            path: dir.join("missing.log"),
-            only_user: None,
-        },
+        HostFile::open("host/dsa-wm.log", &wm, None),
+        HostFile::open("host/android-console.log", &console, None),
+        HostFile::open("host/dsa-hostd.log", &hostd, Some("S-1-5-21-1".into())),
+        HostFile::open("host/missing.log", &dir.join("missing.log"), None),
     ]);
     let text = |name: &str| {
         let (_, data) = files.iter().find(|(n, _)| n == name).unwrap();
@@ -810,6 +859,35 @@ fn nfr1_the_memory_snapshot_keeps_the_latest_memory_lines_and_channelds_kernel_l
     assert!(!memory.contains("host 900 MiB"), "{memory}");
     let channeld = text("host/channeld-kernel-log.txt");
     assert_eq!(channeld, "[  2.0] dsa-channeld: reclaim: trimmed 120 MiB\n");
+}
+
+/// The archive reads a log twice: whole, and for its lines about memory.
+#[test]
+fn fr21_a_host_log_is_read_whole_each_time_from_the_file_that_was_opened() {
+    use dsa_host_core::diagnostics::memory_files;
+    let dir = std::env::temp_dir().join(format!("dsa-host-file-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("dsa-wm.log");
+    std::fs::write(&path, "wm: memory: private 147 MiB\n").unwrap();
+    let log = [HostFile::open("host/dsa-wm.log", &path, None)];
+    for _ in 0..2 {
+        let (_, lines) = &memory_files(&log)[0];
+        let lines = String::from_utf8(lines.clone()).unwrap();
+        assert!(lines.contains("private 147 MiB"), "{lines}");
+    }
+    let (archive, _) = write_archive(
+        Vec::new(),
+        "test archive",
+        None,
+        Some("not running".into()),
+        Vec::new(),
+        &log,
+        SystemTime::now(),
+    )
+    .unwrap();
+    assert_eq!(unzip(&archive)[0].1, b"wm: memory: private 147 MiB\n");
+    drop(log);
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// A session whose guest daemon connected with a protocol definition of another release.

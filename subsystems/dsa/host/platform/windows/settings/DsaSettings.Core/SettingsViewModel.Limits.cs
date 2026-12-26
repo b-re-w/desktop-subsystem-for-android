@@ -3,7 +3,7 @@ using System.Globalization;
 namespace Dsa.Settings.Core;
 
 /// <summary>One choice of memory limit: what the list shows and the size in MiB (0 is
-/// automatic).</summary>
+/// no limit).</summary>
 public sealed record MemoryLimitChoice(string Label, int Mb);
 
 /// <summary>The memory limit and the diagnostic trace switches.</summary>
@@ -14,17 +14,17 @@ public sealed partial class SettingsViewModel
 
     private static readonly int[] OfferedLimitsMb = { 2048, 3072, 4096, 6144, 8192, 12288, 16384 };
 
-    /// <summary>The most memory the user's Android may grow to, in MiB; 0 is automatic.</summary>
+    /// <summary>The most memory the user's Android may use, in MiB; 0 is no limit.</summary>
     public int MemoryLimitMb => _settings?.MemoryLimitMb ?? 0;
 
-    /// <summary>The limit as the page names it: automatic, or its size.</summary>
+    /// <summary>The limit as the page names it: none, or its size.</summary>
     public string MemoryLimitText => MemoryLimitMb == 0 ? _text.Get("MemoryLimit_Auto") : LimitSize(MemoryLimitMb);
 
     private static string LimitSize(int mb) => mb % 1024 == 0
         ? string.Format(CultureInfo.CurrentCulture, "{0} GB", mb / 1024)
         : string.Format(CultureInfo.CurrentCulture, "{0} MB", mb);
 
-    /// <summary>Automatic, then the sizes on offer, then a size set elsewhere (with
+    /// <summary>No limit, then the sizes on offer, then a size set elsewhere (with
     /// <c>dsa settings set memory-limit</c>) that is none of them.</summary>
     public IReadOnlyList<MemoryLimitChoice> MemoryLimitChoices
     {
@@ -57,7 +57,7 @@ public sealed partial class SettingsViewModel
         }
     }
 
-    /// <summary>Sets the limit, in MiB (0 for automatic). A size below the smallest the
+    /// <summary>Sets the limit, in MiB (0 for none). A size below the smallest the
     /// service takes changes nothing.</summary>
     public Task SetMemoryLimitAsync(int mb)
     {

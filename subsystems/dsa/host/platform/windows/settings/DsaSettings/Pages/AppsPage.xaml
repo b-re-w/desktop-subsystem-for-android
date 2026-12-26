@@ -48,7 +48,7 @@
                             IsOpen="{Binding AndroidNotRunning, Mode=OneWay}" />
 
                 <!-- Android's own list of apps, as WSA's "Manage apps" opened it. -->
-                <ui:CardAction Icon="{ui:SymbolIcon AppsList24}" Click="OnManage"
+                <l:SettingCard Icon="{ui:SymbolIcon AppsList24}" Click="OnManage"
                                IsEnabled="{Binding IsIdle, Mode=OneWay}"
                                AutomationProperties.Name="{l:Text AppsManageCard.Title}"
                                AutomationProperties.HelpText="{l:Text AppsManageCard.Description}">
@@ -56,7 +56,7 @@
                         <TextBlock Text="{l:Text AppsManageCard.Title}" Style="{StaticResource CardTitle}" />
                         <TextBlock Text="{l:Text AppsManageCard.Description}" Style="{StaticResource CardDescription}" />
                     </StackPanel>
-                </ui:CardAction>
+                </l:SettingCard>
 
                 <TextBlock Text="{l:Text AppsInstalledHeader.Text}" Style="{StaticResource SectionHeader}" />
                 <!-- Each app's root level is chosen below once root access is on for this PC. -->
@@ -180,7 +180,7 @@
                                                     <TextBlock Text="{l:Text AppsResizable.Content}" Style="{StaticResource CardTitle}" />
                                                     <TextBlock Text="{l:Text AppsResizable.ToolTip}" Style="{StaticResource CardDescription}" />
                                                 </StackPanel>
-                                                <ui:ToggleSwitch Tag="{Binding Package}"
+                                                <l:SettingSwitch Tag="{Binding Package}"
                                                                  IsChecked="{Binding Resizable, Mode=OneWay}" Click="OnResizable"
                                                                  ToolTip="{l:Text AppsResizable.ToolTip}"
                                                                  AutomationProperties.Name="{l:ItemName AppsResizable.Content}"
@@ -195,7 +195,7 @@
                                                     <TextBlock Text="{l:Text AppsBelowTitleBar.Content}" Style="{StaticResource CardTitle}" />
                                                     <TextBlock Text="{l:Text AppsBelowTitleBar.ToolTip, FirstLine=True}" Style="{StaticResource CardDescription}" />
                                                 </StackPanel>
-                                                <ui:ToggleSwitch Tag="{Binding Package}"
+                                                <l:SettingSwitch Tag="{Binding Package}"
                                                                  IsChecked="{Binding BelowTitleBar, Mode=OneWay}" Click="OnBelowTitleBar"
                                                                  ToolTip="{l:Text AppsBelowTitleBar.ToolTip}"
                                                                  AutomationProperties.Name="{l:ItemName AppsBelowTitleBar.Content}"
@@ -210,7 +210,7 @@
                                                     <TextBlock Text="{l:Text AppsTitleBarContract.Content}" Style="{StaticResource CardTitle}" />
                                                     <TextBlock Text="{l:Text AppsTitleBarContract.ToolTip, FirstLine=True}" Style="{StaticResource CardDescription}" />
                                                 </StackPanel>
-                                                <ui:ToggleSwitch Tag="{Binding Package}"
+                                                <l:SettingSwitch Tag="{Binding Package}"
                                                                  IsChecked="{Binding TitleBarContract, Mode=OneWay}" Click="OnTitleBarContract"
                                                                  ToolTip="{l:Text AppsTitleBarContract.ToolTip}"
                                                                  AutomationProperties.Name="{l:ItemName AppsTitleBarContract.Content}"
@@ -316,7 +316,7 @@
                                                     <TextBlock l:Words.Text="{Binding RunAsArmTip}" Style="{StaticResource CardDescription}"
                                                                Visibility="{Binding HasRunAsArmTip, Converter={StaticResource Visible}}" />
                                                 </StackPanel>
-                                                <ui:ToggleSwitch Tag="{Binding Package}"
+                                                <l:SettingSwitch Tag="{Binding Package}"
                                                                  IsChecked="{Binding RunAsArm, Mode=OneWay}" Click="OnRunAsArm"
                                                                  IsEnabled="{Binding CanRunAsArm}"
                                                                  ToolTipService.ShowOnDisabled="True"

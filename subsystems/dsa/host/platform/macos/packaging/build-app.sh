@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# Puts the macOS host's programs together as DSA.app, signs it with the virtualization
-# entitlement, and wraps it in an installer package (.pkg) and a disk image (.dmg) that holds
+# Puts the macOS host's programs together as DSA.app, signs it, and wraps it in an installer package (.pkg) and a disk image (.dmg) that holds
 # that same package, so either file installs the same thing.
 #
 # Usage: build-app.sh <version> <programs folder> <output folder> [with renderer]
@@ -35,12 +34,19 @@
 # so the service takes image updates as it does on every host: each user's agent boots the
 # installed image where it is and downloads newer ones into the user's own DSA folder, which
 # it may write without a password. The image goes in a component package of its own, made
-# once per major and shared by every package of that major.
+# once per major and shared by every package of that major. Without DSA_IMAGES but with those
+# three, each package installs the configuration alone, which names no image yet: the service
+# downloads the first one from the list, as the Windows installer's does.
 #
 # The address data (the administrative boundaries the device lender turns Android's positions
 # into addresses with) goes into Contents/Resources/geodata: from DSA_GEODATA_DIR, a folder
 # dsx/hal/geodata/build-geodata.py filled, or made here by that script, which downloads
 # its pinned sources once into .scratch/geodata in the repository.
+#
+# Android runs with its kernel as a program of the Mac. DSA_HOSTED_KERNEL names that kernel,
+# the vmlinux .github/actions/hosted-kernel builds for macOS; the programs folder holds
+# dsa-kernel, which runs it, and dsa-process, the program of each of Android's processes. A
+# package without any of the three could not start Android, so it is not made.
 set -euo pipefail
 
 version="${1:?the version, such as 0.1.0}"
@@ -92,26 +98,22 @@ for program in dsa dsa-hostd dsa-gfx; do
         cp "$programs/$program" "$app/Contents/MacOS/"
     fi
 done
-# Android with its kernel as a program of the Mac: the kernel's program, the program of each
-# guest process beside it, and the kernel they run (DSA_HOSTED_KERNEL, the vmlinux the kernel
-# workflow builds with DSX_KERNEL_HOST=macos). The three come together or not at all: the
-# configuration names them (kernel_process), so a user never writes it by hand.
-kernel_process=""
-if [[ -f "$programs/dsx-process-kernel" ]]; then
-    [[ -f "$programs/dsx-process-host" ]] || {
-        echo "dsx-process-kernel was built without dsx-process-host, the program of the guest's processes" >&2
+# Android's kernel as a program of the Mac, the program of each of Android's processes beside
+# it, and the kernel they run.
+for program in dsa-kernel dsa-process; do
+    [[ -f "$programs/$program" ]] || {
+        echo "$programs has no $program, and Android cannot start without it (cargo build -p dsa-host-kernel)" >&2
         exit 1
     }
-    [[ -f "${DSA_HOSTED_KERNEL:-}" ]] || {
-        echo "dsx-process-kernel was built: name the macOS kernel it runs with DSA_HOSTED_KERNEL" >&2
-        exit 1
-    }
-    cp "$programs/dsx-process-kernel" "$programs/dsx-process-host" "$app/Contents/MacOS/"
-    mkdir -p "$app/Contents/Resources/kernel"
-    cp "$DSA_HOSTED_KERNEL" "$app/Contents/Resources/kernel/vmlinux"
-    chmod 0644 "$app/Contents/Resources/kernel/vmlinux"
-    kernel_process=yes
-fi
+    cp "$programs/$program" "$app/Contents/MacOS/"
+done
+[[ -f "${DSA_HOSTED_KERNEL:-}" ]] || {
+    echo "name the macOS kernel Android runs with in DSA_HOSTED_KERNEL" >&2
+    exit 1
+}
+mkdir -p "$app/Contents/Resources/kernel"
+cp "$DSA_HOSTED_KERNEL" "$app/Contents/Resources/kernel/vmlinux"
+chmod 0644 "$app/Contents/Resources/kernel/vmlinux"
 # The window manager and the device lender run all session long and talk to the window
 # server, so each gets a helper bundle of its own, with its own bundle identifier, like the
 # window host. Run from DSA.app's Contents/MacOS, either would make macOS take DSA.app for
@@ -219,6 +221,17 @@ JSON
     fi
 fi
 cp "$root/LICENSE" "$app/Contents/Resources/licenses/DSA.txt"
+# The kernel is GPL-2.0: its licence, and where the release has its source.
+notice=(--kernel-notice arm64-macos --out-dir "$app/Contents/Resources/licenses")
+if [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    notice+=(--release-tag "v$version")
+fi
+licenses="$root/subsystems/dsa/host/platform/windows/installer/generate-licenses.py"
+if command -v uv >/dev/null; then
+    uv run "$licenses" "${notice[@]}"
+else
+    python3 "$licenses" "${notice[@]}"
+fi
 
 geodata="${DSA_GEODATA_DIR:-}"
 if [[ -z "$geodata" ]]; then
@@ -313,7 +326,7 @@ for program in "$app/Contents/MacOS"/*; do
         dsa-settings) continue ;;
         # The kernel's process and the guest's processes have entitlements of their own
         # (dsa-kernel.entitlements says which and why).
-        dsx-process-kernel | dsx-process-host)
+        dsa-kernel | dsa-process)
             codesign --force --timestamp=none --options runtime \
                 --entitlements "$here/dsa-kernel.entitlements" --sign "$identity" "$program"
             ;;
@@ -352,20 +365,23 @@ if [[ -n "$images_root" ]]; then
         echo "DSA_IMAGES needs DSA_ANDROID_MAJOR, the Android major the default package installs" >&2
         exit 1
     fi
+fi
+# The configuration, with or without an image in the packages.
+if [[ -n "$images_root" || -n "${DSA_IMAGE_LIST_URL:-}" ]]; then
     # The installed agent updates its image from the list, as on every host.
     if [[ ! "${DSA_IMAGE_LIST_URL:-}" =~ ^https://[^[:space:]\"]+$ ]]; then
-        echo "DSA_IMAGES needs DSA_IMAGE_LIST_URL, the https address of the signed image list for ARM64 hosts" >&2
+        echo "the packages need DSA_IMAGE_LIST_URL, the https address of the signed image list for ARM64 hosts" >&2
         exit 1
     fi
     if [[ ! "${DSA_TRUSTED_KEY:-}" =~ ^[0-9a-fA-F]{64}$ ]]; then
-        echo "DSA_IMAGES needs DSA_TRUSTED_KEY, the list's public key in hexadecimal" >&2
+        echo "the packages need DSA_TRUSTED_KEY, the list's public key in hexadecimal" >&2
         exit 1
     fi
     case "${DSA_CHANNEL:-}" in
         stable | prerelease) ;;
-        *) echo "DSA_IMAGES needs DSA_CHANNEL, stable or prerelease, not \"${DSA_CHANNEL:-}\"" >&2; exit 1 ;;
+        *) echo "the packages need DSA_CHANNEL, stable or prerelease, not \"${DSA_CHANNEL:-}\"" >&2; exit 1 ;;
     esac
-    command -v jq >/dev/null || { echo "jq reads the images' image.json and is not installed" >&2; exit 1; }
+    command -v jq >/dev/null || { echo "jq reads and checks the packages' JSON files and is not installed" >&2; exit 1; }
     rm -rf "$out/components"
 fi
 # image_for <major>: the image folder under DSA_IMAGES whose image.json names that major.
@@ -383,8 +399,8 @@ image_for() {
     return 1
 }
 # image_component <major>: the component package that puts Android <major>'s image and the
-# service's configuration in the computer's DSA folder. Made once per major; its path is
-# printed.
+# service's configuration in the computer's DSA folder, or the configuration alone without
+# DSA_IMAGES. Made once per major; its path is printed.
 image_component() {
     local major="$1"
     local component="$out/components/DSA-image-a$major.pkg"
@@ -392,24 +408,28 @@ image_component() {
         printf '%s\n' "$component"
         return
     fi
-    local dir image_version build root
-    dir="$(image_for "$major")" || return 1
-    image_version="$(jq -r .version "$dir/image.json")"
-    build="$(jq -r .build "$dir/image.json")"
+    # No image: the first one is only a name, which the service replaces with one it downloads.
+    local dir file root image_version=none image_major=0 build=0
     root="$out/image-root-a$major"
     rm -rf "$root"
-    mkdir -p "$root/images/$image_version" "$out/components"
-    # Hard links where the image is on the same disk, as it is gigabytes.
-    local file
-    for file in "$dir"/*; do
-        ln -f "$file" "$root/images/$image_version/" 2>/dev/null \
-            || cp "$file" "$root/images/$image_version/"
-        chmod 0644 "$root/images/$image_version/$(basename "$file")"
-    done
+    mkdir -p "$root" "$out/components"
+    if [[ -n "$images_root" ]]; then
+        dir="$(image_for "$major")" || return 1
+        image_version="$(jq -r .version "$dir/image.json")"
+        image_major="$major"
+        build="$(jq -r .build "$dir/image.json")"
+        mkdir -p "$root/images/$image_version"
+        # Hard links where the image is on the same disk, as it is gigabytes.
+        for file in "$dir"/*; do
+            ln -f "$file" "$root/images/$image_version/" 2>/dev/null \
+                || cp "$file" "$root/images/$image_version/"
+            chmod 0644 "$root/images/$image_version/$(basename "$file")"
+        done
+    fi
     # The configuration the macOS host's tests read too (installer/dsa-hostd.json.in). The
     # image stays in this folder, which only an administrator may change; each user's agent
     # boots it from here and keeps the images it downloads in the user's own DSA folder.
-    sed -e "s|@IMAGE_VERSION@|$image_version|g" -e "s|@ANDROID_MAJOR@|$major|g" \
+    sed -e "s|@IMAGE_VERSION@|$image_version|g" -e "s|@ANDROID_MAJOR@|$image_major|g" \
         -e "s|@BUILD@|$build|g" -e "s|@IMAGE_LIST_URL@|$DSA_IMAGE_LIST_URL|g" \
         -e "s|@TRUSTED_KEY@|$DSA_TRUSTED_KEY|g" -e "s|@CHANNEL@|$DSA_CHANNEL|g" \
         "$here/installer/dsa-hostd.json.in" > "$root/dsa-hostd.json"
@@ -417,18 +437,8 @@ image_component() {
         echo "dsa-hostd.json.in has a placeholder build-app.sh does not fill" >&2
         exit 1
     fi
-    jq -e '.first_image and .update.list_url' "$root/dsa-hostd.json" >/dev/null
-    # A package with the kernel's programs runs Android with them: the configuration says
-    # where the installed app has them.
-    if [[ -n "$kernel_process" ]]; then
-        local installed="/Applications/DSA.app/Contents"
-        jq --arg program "$installed/MacOS/dsx-process-kernel" \
-            --arg kernel "$installed/Resources/kernel/vmlinux" \
-            '. + {kernel_process: {program: $program, kernel: $kernel}}' \
-            "$root/dsa-hostd.json" > "$root/dsa-hostd.json.new"
-        mv "$root/dsa-hostd.json.new" "$root/dsa-hostd.json"
-        jq -e '.kernel_process.program and .kernel_process.kernel' "$root/dsa-hostd.json" >/dev/null
-    fi
+    jq -e '.first_image and .update.list_url and .kernel_process.program and .kernel_process.kernel' \
+        "$root/dsa-hostd.json" >/dev/null
     pkgbuild --root "$root" --install-location "/Library/Application Support/DSA" \
         --identifier org.thisisthepy.dsa.image --version "$version" "$component" >&2
     rm -rf "$root"
@@ -520,8 +530,8 @@ make_image() {
 }
 
 default_image_pkg=""
-if [[ -n "$images_root" ]]; then
-    default_image_pkg="$(image_component "$DSA_ANDROID_MAJOR")"
+if [[ -n "${DSA_IMAGE_LIST_URL:-}" ]]; then
+    default_image_pkg="$(image_component "${DSA_ANDROID_MAJOR:-0}")"
 fi
 package="$out/DSA-$version.pkg"
 make_package "$app" "$package" "$default_image_pkg"
@@ -546,7 +556,7 @@ for major in ${DSA_PRESET_MAJORS:-}; do
     sign "$preset_app"
     codesign --verify --strict --verbose=2 "$preset_app"
     preset_image_pkg=""
-    if [[ -n "$images_root" ]]; then
+    if [[ -n "${DSA_IMAGE_LIST_URL:-}" ]]; then
         preset_image_pkg="$(image_component "$major")"
     fi
     preset_package="$out/DSA-$version-a$major.pkg"

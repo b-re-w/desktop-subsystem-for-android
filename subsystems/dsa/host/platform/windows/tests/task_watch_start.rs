@@ -13,8 +13,9 @@ use dsa_host_core::android_api::conformance::RunningService;
 use dsa_host_core::compositor::FakeRenderer;
 use dsa_host_core::handshake::ControlHandshake;
 use dsa_host_core::host_api::{PerUser, UserAndroid};
-use dsa_host_core::session::{GuestLauncher, Session, SessionConfig, SessionState};
+use dsa_host_core::session::{Session, SessionConfig, SessionState};
 use dsa_host_core::tasks::AppInfo;
+use dsa_host_core::test_guest::TestGuest;
 use dsa_host_windows::compositor::hosts::HostLauncher;
 use dsa_host_windows::compositor::{Compositor, CompositorConfig};
 use dsa_host_windows::pipe::{NamedPipeConnector, NamedPipeListener};
@@ -49,7 +50,7 @@ fn changed() -> &'static dsa_host_core::queue::Bell {
 #[derive(Clone, Default)]
 struct Guest(Arc<Mutex<Option<BootSecret>>>);
 
-impl GuestLauncher for Guest {
+impl TestGuest for Guest {
     fn start(&mut self, secret: &BootSecret) -> Result<(), String> {
         *self.0.lock().unwrap() = Some(secret.clone());
         changed().ring();
@@ -75,6 +76,19 @@ impl HostLauncher<dsa_host_core::tasks::AppInfo> for RecordingHosts {
         changed().ring();
         Ok(())
     }
+
+    fn start_showing(
+        &mut self,
+        package: &str,
+        app: Option<&dsa_host_core::tasks::AppInfo>,
+    ) -> Result<dsa_host_windows::compositor::hosts::ProgramIcon, String> {
+        self.start(package, app)
+            .map(|()| dsa_host_windows::compositor::hosts::ProgramIcon::AsGiven)
+    }
+
+    fn ended(&mut self, _package: &str, _app: Option<&dsa_host_core::tasks::AppInfo>) {}
+
+    fn exited(&mut self, _package: &str) {}
 }
 
 fn wait_for<T>(what: &str, mut check: impl FnMut() -> Option<T>) -> T {

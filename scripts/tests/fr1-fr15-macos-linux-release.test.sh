@@ -37,14 +37,14 @@ DSA-v1.2.0-a17-macos-arm64.pkg
 DSA-v1.2.0-a17-macos-arm64.dmg
 DSA-v1.2.0-a16-macos-arm64.pkg
 DSA-v1.2.0-a16-macos-arm64.dmg
-kernel-source-arm64.tar.gz"
-[[ "$out" == "$expected" ]] || fail "the macOS files are not named DSA-v<version>[-a<major>]-macos-arm64.pkg and .dmg with the arm64 kernel's source: $out"
+hosted-kernel-source-arm64-macos.tar.gz"
+[[ "$out" == "$expected" ]] || fail "the macOS files are not named DSA-v<version>[-a<major>]-macos-arm64.pkg and .dmg with their kernel's source: $out"
 # When 18 ships, the names follow the majors given, with no edit here.
 bash "$assets" names --version 1.3.0 --macos "18 17" | grep -qx 'DSA-v1.3.0-a18-macos-arm64.pkg' \
     || fail "a preset for a new major is not named"
 [[ "$(bash "$assets" names --version 1.2.1-dev.7 --macos "")" == "DSA-v1.2.1-dev.7-macos-arm64.pkg
 DSA-v1.2.1-dev.7-macos-arm64.dmg
-kernel-source-arm64.tar.gz" ]] || fail "a Development build's default macOS pair is not named as a release's"
+hosted-kernel-source-arm64-macos.tar.gz" ]] || fail "a Development build's default macOS pair is not named as a release's"
 
 # fr15_a_release_names_the_linux_packages_per_architecture
 out="$(bash "$assets" names --version 1.2.0 --linux "x64 arm64")"
@@ -52,10 +52,10 @@ expected="DSA-v1.2.0-linux-x64.deb
 DSA-v1.2.0-linux-x64.rpm
 DSA-v1.2.0-linux-arm64.deb
 DSA-v1.2.0-linux-arm64.rpm
-kernel-source-arm64.tar.gz"
-[[ "$out" == "$expected" ]] || fail "the Linux files are not named DSA-v<version>-linux-<arch>.deb and .rpm with the arm64 kernel's source: $out"
-# The x86_64 packages alone ship no arm64 kernel; their kernel's source is the Windows
-# installer's kernel-source.tar.gz.
+hosted-kernel-source-arm64.tar.gz"
+[[ "$out" == "$expected" ]] || fail "the Linux files are not named DSA-v<version>-linux-<arch>.deb and .rpm with their kernel's source: $out"
+# The x86_64 packages alone ship no arm64 kernel; the source of theirs is the Windows
+# installer's hosted-kernel-source.tar.gz.
 [[ "$(bash "$assets" names --version 1.2.0 --linux x64)" == "DSA-v1.2.0-linux-x64.deb
 DSA-v1.2.0-linux-x64.rpm" ]] || fail "the x86_64 Linux packages alone are named with an arm64 kernel source"
 if bash "$assets" names --version 1.2.0 --linux amd64 >/dev/null 2>&1; then
@@ -88,46 +88,124 @@ fi
 printf 'x' > "$dir/DSA-v1.2.0-linux-x64.deb"
 
 # fr1_a_release_with_an_arm64_kernel_and_no_arm64_source_fails
-# The macOS files and the arm64 Linux packages carry the arm64 kernel, so each set alone needs
-# its source too.
-for set in "--macos 17" "--linux arm64" "--macos 17 --linux x64"; do
-    read -r -a flags <<<"$set"
-    mv "$dir/kernel-source-arm64.tar.gz" "$scratch/held"
+# The macOS files and the arm64 Linux packages each carry the arm64 kernel Android runs with, so
+# each set alone needs the source of its own.
+for set in "hosted-kernel-source-arm64-macos.tar.gz --macos 17" \
+    "hosted-kernel-source-arm64.tar.gz --linux arm64" \
+    "hosted-kernel-source-arm64-macos.tar.gz --macos 17 --linux x64"; do
+    read -r source flags_text <<<"$set"
+    read -r -a flags <<<"$flags_text"
+    mv "$dir/$source" "$scratch/held"
     if out="$(bash "$assets" check --version 1.2.0 "${flags[@]}" "$dir" 2>&1)"; then
-        mv "$scratch/held" "$dir/kernel-source-arm64.tar.gz"
-        fail "a release with the arm64 kernel and no arm64 source was accepted ($set)"
+        mv "$scratch/held" "$dir/$source"
+        fail "a release with an arm64 kernel and no source of it was accepted ($set)"
     fi
-    [[ "$out" == *"kernel-source-arm64.tar.gz is missing"* ]] || fail "the missing arm64 source is not named ($set): $out"
-    mv "$scratch/held" "$dir/kernel-source-arm64.tar.gz"
+    [[ "$out" == *"$source is missing"* ]] || fail "the missing arm64 source is not named ($set): $out"
+    : > "$dir/$source"
+    if bash "$assets" check --version 1.2.0 "${flags[@]}" "$dir" >/dev/null 2>&1; then
+        fail "an empty arm64 kernel source was accepted ($set)"
+    fi
+    mv "$scratch/held" "$dir/$source"
 done
-mv "$dir/kernel-source-arm64.tar.gz" "$scratch/held"
 x64="$scratch/x64"
 mkdir -p "$x64"
 cp "$dir/DSA-v1.2.0-linux-x64.deb" "$dir/DSA-v1.2.0-linux-x64.rpm" "$x64/"
 bash "$assets" check --version 1.2.0 --linux x64 "$x64" >/dev/null \
     || fail "the x86_64 Linux packages alone were asked for an arm64 kernel source"
-mv "$scratch/held" "$dir/kernel-source-arm64.tar.gz"
-: > "$dir/kernel-source-arm64.tar.gz"
-if bash "$assets" check "${full[@]}" "$dir" >/dev/null 2>&1; then
-    fail "an empty arm64 kernel source was accepted"
-fi
-printf 'x' > "$dir/kernel-source-arm64.tar.gz"
-# Every job that ships the arm64 kernel takes the source the kernel build made, from the image
-# that carries the kernel, and publishes it through one script.
-grep -Fq -- '--kernel-source .scratch/kernel-source/kernel-source-arm64.tar.gz' <<<"$(job macos-package)" \
-    || fail "the macOS packages are built without their kernel's source"
-grep -Fq -- '--kernel-source .scratch/kernel-source/kernel-source-arm64.tar.gz' <<<"$(job linux-packages)" \
-    || fail "the arm64 Linux packages are built without their kernel's source"
+
+# fr1_the_packages_carry_no_image_with_a_kernel_of_its_own
+# The images of DSA 1.0 to 1.2 hold a kernel of their own and are on lists of their own, which
+# no package's image comes from. A Development build may come before the first release of an
+# image for this DSA, and then carries none.
+lists="$scratch/lists"
+served="$scratch/served"
+mkdir -p "$lists" "$served" "$scratch/bin"
+cat > "$scratch/bin/curl" <<'STUB'
+#!/usr/bin/env bash
+# Serves https://images.test/<file> from $SERVED/<file>.
+set -euo pipefail
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        -o) out="$2"; shift 2 ;;
+        --retry) shift 2 ;;
+        -*) shift ;;
+        *) url="$1"; shift ;;
+    esac
+done
+cp "$SERVED/${url#https://images.test/}" "$out"
+STUB
+chmod +x "$scratch/bin/curl"
+sum_of() { (sha256sum "$1" 2>/dev/null || shasum -a 256 "$1") | cut -d' ' -f1; }
+# list_of <file>...: the list of one Android 17 image for arm64 with these files.
+list_of() {
+    local name files="[]"
+    for name in "$@"; do
+        files="$(jq -c --arg name "$name" --arg sha "$(sum_of "$served/$name")" \
+            --argjson size "$(wc -c < "$served/$name")" \
+            '. + [{name: $name, url: ("https://images.test/" + $name), size: $size, sha256: $sha}]' <<<"$files")"
+    done
+    jq -n --argjson files "$files" '{images: [{android_major: 17, build: 1, version: "17.0.0-1-1", files: $files}]}' \
+        > "$lists/hosted-images-arm64.json"
+}
+take() {
+    SERVED="$served" PATH="$scratch/bin:$PATH" bash "$release/take-image.sh" --lists "$lists" \
+        --channel stable --major 17 --arch arm64 --out "$scratch/taken" "$@"
+}
+echo '{"version": "17.0.0-1-1", "android_major": 17, "arch": "arm64", "files": {"system.vhdx": {}}}' > "$served/image.json"
+printf 'the system' > "$served/system.vhdx"
+printf 'the kernel' > "$served/Image"
+list_of image.json system.vhdx
+[[ "$(take)" == 17.0.0-1-1 ]] || fail "an image without a kernel was not taken"
+[[ "$(take --if-published)" == 17.0.0-1-1 ]] || fail "a Development build does not take the published image"
+list_of image.json system.vhdx Image
+for flag in "" --if-published; do
+    if out="$(take $flag 2>&1)"; then fail "an image that holds a kernel was taken"; fi
+    [[ "$out" == *"holds a kernel (Image) of its own"* ]] || fail "the image's kernel is not named: $out"
+done
+# A list of DSA 1.0 to 1.2 in the folder is not read, and no image is an error for a release only.
+mv "$lists/hosted-images-arm64.json" "$lists/images-arm64.json"
+if out="$(take 2>&1)"; then fail "an image was taken from a list of DSA 1.0 to 1.2"; fi
+[[ "$out" == *"no image list for arm64 (hosted-images-arm64.json)"* ]] || fail "the missing list is not named: $out"
+[[ -z "$(take --if-published 2>/dev/null)" ]] || fail "an image was taken from a list of DSA 1.0 to 1.2"
+rm "$lists/images-arm64.json"
+sed -i.bak 's/"arm64"/"x86_64"/' "$served/image.json"
+list_of image.json system.vhdx
+if out="$(take 2>&1)"; then fail "an x86_64 image was taken for arm64"; fi
+[[ "$out" == *"is for x86_64, not arm64"* ]] || fail "the other architecture is not named: $out"
+for job_name in macos-package linux-packages; do
+    text="$(job "$job_name")"
+    [[ "$(grep -Fc -- '--if-published' <<<"$text")" == 1 ]] \
+        || fail "the $job_name job goes without an image in more than one place"
+    grep -Fq 'if [[ "${{ inputs.dev_build }}" == true ]]; then optional=(--if-published); fi' <<<"$text" \
+        || fail "the $job_name job of a release may go without an image"
+done
+# fr1_the_release_carries_the_source_of_each_kernel
+# The macOS packages run Android with a kernel of their own, built by this run, and the release
+# carries its source.
+grep -Fq 'name: hosted-kernel-arm64-macos' <<<"$(job macos-package)" || fail "the macOS packages do not carry the kernel this run built for them"
+grep -Fq 'hosted-kernel-source-arm64-macos.tar.gz' <<<"$(job macos-package)" || fail "the macOS packages do not take the source of their kernel"
+grep -Fq 'publish-kernel-source.sh" --hosted-macos' "$publish" || fail "the macOS packages are published without their kernel's source"
+# The Linux packages run Android with the kernel this run built for their processor, and the
+# release carries its source: the x86_64 one's from the Windows installer job.
+linux_text="$(job linux-packages)"
+grep -Fq 'name: hosted-kernel-${{ matrix.image_arch }}' <<<"$linux_text" || fail "the Linux packages do not carry the kernel this run built for them"
+grep -Fq 'hosted-kernel: .scratch/hosted-kernel/vmlinux' <<<"$linux_text" || fail "the Linux packages are built without the kernel Android runs with"
+grep -Fq "needs.hosted-kernel.result == 'success'" <<<"$linux_text" || fail "the Linux packages do not wait for their kernel"
+grep -Fq 'mv .scratch/hosted-kernel/hosted-kernel-source-arm64.tar.gz "$out/"' <<<"$linux_text" || fail "the arm64 Linux packages do not take the source of their kernel"
+grep -Fq -- '-name hosted-kernel-source-arm64.tar.gz' <<<"$(job unix-publish)" || fail "the arm64 Linux packages are published without the source of their kernel"
+grep -Fq 'publish-kernel-source.sh" --hosted --version' "$publish" || fail "the arm64 Linux packages are published without their kernel's source"
+grep -Fq 'hosted-kernel/hosted-kernel-source.tar.gz' <<<"$(job installer)" || fail "the release has no source of the x86_64 Linux packages' kernel"
+# The ARM64 installers carry the kernel dsa-kernel.exe runs, built for arm64, and the release
+# carries its source under its own name.
 installer_arm64="$(job installer-arm64)"
-grep -Fq 'publish-kernel-source.sh --version $version --arch arm64' <<<"$installer_arm64" \
-    || fail "the ARM64 installer ships the arm64 kernel without its source"
-grep -Fq 'kernel-source.tar.gz' <<<"$installer_arm64" || fail "the ARM64 installer does not take the source of its kernel"
+grep -Fq 'publish-kernel-source.sh --hosted --version $version --arch arm64' <<<"$installer_arm64" \
+    || fail "the ARM64 installer ships its kernel without its source"
+grep -Fq 'hosted-kernel-source-arm64.tar.gz' <<<"$installer_arm64" || fail "the ARM64 installer does not take the source of its kernel"
+grep -Fq 'name: hosted-kernel-arm64' <<<"$installer_arm64" || fail "the ARM64 installer does not carry the arm64 kernel this run built"
 grep -Fq 'publish-kernel-source.sh' "$publish" || fail "the macOS and Linux files are published without the arm64 kernel's source"
 for text in 'SHA256SUMS.txt' 'gh release edit "$tag" --notes-file' 'kernel-source-$arch.tar.gz' 'cmp -s'; do
     grep -Fq "$text" "$release/publish-kernel-source.sh" || fail "publish-kernel-source.sh does not use $text"
 done
-grep -Fq 'carries another $arch kernel than the images taken before it' "$release/take-image.sh" \
-    || fail "images with different arm64 kernels could share one source file"
 
 # fr1_a_file_named_otherwise_fails
 for stray in DSA-1.2.0.pkg DSA-1.2.0-a17.dmg desktop-subsystem-for-android_1.2.0_amd64.deb DSA-v1.2.0-a15-macos-arm64.pkg; do
@@ -220,8 +298,8 @@ macos_job="$(job macos-package)"
 grep -Fq 'name: Build the macOS packages (macos-latest, arm64)' <<<"$macos_job" || fail "the macOS job is not named in sentence case with its runner"
 grep -Fq 'preset_majors' <<<"$macos_job" || fail "the macOS presets are not taken from the image list"
 grep -Fq 'take-image.sh' <<<"$macos_job" || fail "the macOS packages carry no image from the signed lists"
-grep -Fq 'images: .scratch/macos-images' <<<"$macos_job" || fail "the macOS packages are built without their images"
-grep -Fq 'releases/download/images/images-arm64.json' <<<"$macos_job" || fail "the macOS service does not read the ARM64 image list"
+grep -Fq 'images: ${{ env.IMAGES }}' <<<"$macos_job" || fail "the macOS packages are built without their images"
+grep -Fq 'releases/download/images/hosted-images-arm64.json' <<<"$macos_job" || fail "the macOS service does not read the ARM64 image list"
 if grep -Eq '(a1[0-9]|"1[0-9] 1[0-9]"|--major 1[0-9])' <<<"$macos_job"; then
     fail "the macOS job writes an Android major by hand"
 fi
@@ -242,14 +320,13 @@ grep -Fq 'fromJSON(needs.channel.outputs.linux_matrix)' <<<"$linux_job" || fail 
 grep -Fq '"asset_arch":"x64"' "$workflow" && grep -Fq '"asset_arch":"arm64"' "$workflow" \
     || fail "a release does not build Linux for x64 and arm64"
 grep -Fq 'take-image.sh' <<<"$linux_job" || fail "the Linux packages carry no image from the signed lists"
-grep -Fq 'kernel: ${{ env.KERNEL }}' <<<"$linux_job" || fail "the Linux packages carry no real kernel"
 grep -Fq 'secrets.DSA_REPO_GPG_KEY' <<<"$linux_job" || fail "the Linux packages never register the signed repository"
 grep -Fq -- '--no-repo' "$root/.github/actions/linux-packages/action.yml" \
     || fail "without the repository key the Linux packages are not built at all"
 
 # fr15_the_linux_packages_service_updates_the_image_from_its_architectures_list
 packaging="$root/subsystems/dsa/host/platform/linux/packaging"
-grep -Fq '"$here/dsa-hostd.json.in"' "$packaging/build-packages.sh" || fail "the Linux package does not write its configuration from dsa-hostd.json.in"
+grep -Fq 'fill_in dsa-hostd.json.in "$stage/etc/dsa/dsa-hostd.json"' "$packaging/build-packages.sh" || fail "the Linux package does not write its configuration from dsa-hostd.json.in"
 for key in '"images_dir": "/var/lib/dsa"' '"first_image"' '"list_url": "@IMAGE_LIST_URL@"' '"trusted_keys": ["@TRUSTED_KEY@"]' '"channel": "@CHANNEL@"'; do
     grep -Fq "$key" "$packaging/dsa-hostd.json.in" || fail "the Linux package's configuration lacks $key"
 done
@@ -258,7 +335,7 @@ if grep -Eq '"image_dir"|"system_image"' "$packaging/dsa-hostd.json.in"; then
 fi
 grep -Fq 'store_image="$stage/var/lib/dsa/images/$image_version"' "$packaging/build-packages.sh" \
     || fail "the Linux package does not put its image in the service's update store"
-grep -Fq 'image-list-url: https://github.com/${{ env.OFFICIAL_REPOSITORY }}/releases/download/images/images${{ matrix.image_arch == '"'arm64'"' && '"'-arm64'"' || '"''"' }}.json' <<<"$linux_job" \
+grep -Fq 'image-list-url: https://github.com/${{ env.OFFICIAL_REPOSITORY }}/releases/download/images/hosted-images${{ matrix.image_arch == '"'arm64'"' && '"'-arm64'"' || '"''"' }}.json' <<<"$linux_job" \
     || fail "the release's Linux packages do not name their architecture's image list"
 grep -Fq 'trusted-key: ${{ needs.list.outputs.public_key || needs.published.outputs.public_key }}' <<<"$linux_job" \
     || fail "the release's Linux packages do not name the image lists' key"

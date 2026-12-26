@@ -47,7 +47,7 @@
     <value>Status</value>
   </data>
   <data name="GeneralStateCard.Description" xml:space="preserve">
-    <value>Desktop Subsystem for Android™ menjalankan Android di VM ringan tersendiri dan menampilkan setiap aplikasi di jendelanya sendiri.</value>
+    <value>Desktop Subsystem for Android™ menjalankan kernel Android sebagai program di komputer ini dan menampilkan setiap aplikasi di jendelanya sendiri.</value>
   </data>
   <data name="StartButton.Content" xml:space="preserve">
     <value>Mulai</value>
@@ -79,7 +79,7 @@ Jendela aplikasinya ditutup. Buka aplikasi lagi setelah Android selesai dimulai.
     <value>Komputer ini tidak dapat menjalankan Android karena virtualisasi mati. Versi Android yang digunakan tetap dipertahankan. Periksa tiga hal ini, lalu mulai ulang komputer:
 1. Aktifkan virtualisasi (Intel VT-x atau AMD-V) di pengaturan UEFI/BIOS komputer.
 Jika sudah aktif, Pengelola Tugas menampilkan "Virtualisasi: Diaktifkan" di Kinerja, CPU.
-2. Aktifkan fitur Windows "Platform Mesin Virtual" (Aktifkan atau nonaktifkan fitur Windows).
+2. Aktifkan fitur Windows "Platform Hypervisor Windows" (Aktifkan atau nonaktifkan fitur Windows).
 3. Hypervisor tidak boleh dimatikan di konfigurasi boot.
 Jika bcdedit menampilkan "hypervisorlaunchtype Off", jalankan "bcdedit /set hypervisorlaunchtype auto" sebagai administrator.</value>
   </data>
@@ -95,13 +95,16 @@ Jika bcdedit menampilkan "hypervisorlaunchtype Off", jalankan "bcdedit /set hype
     <value>Virtualisasi (Intel VT-x atau AMD-V) mati di pengaturan UEFI/BIOS komputer: aktifkan di sana. Jika sudah aktif, Pengelola Tugas menampilkan "Virtualisasi: Diaktifkan" di Kinerja, CPU.</value>
   </data>
   <data name="LastReason_VirtualizationFeature" xml:space="preserve">
-    <value>Fitur Windows "Platform Mesin Virtual" mati. Aktifkan (Aktifkan atau nonaktifkan fitur Windows).</value>
+    <value>Fitur Windows "Platform Hypervisor Windows" mati. Aktifkan (Aktifkan atau nonaktifkan fitur Windows).</value>
   </data>
   <data name="LastReason_VirtualizationLaunchOff" xml:space="preserve">
     <value>Konfigurasi boot mencegah hypervisor berjalan ("hypervisorlaunchtype Off"). Jalankan "bcdedit /set hypervisorlaunchtype auto" sebagai administrator.</value>
   </data>
+  <data name="LastReason_VirtualizationRestart" xml:space="preserve">
+    <value>Komputer ini tidak dapat menjalankan Android karena virtualisasi mati. Versi Android yang digunakan tetap dipertahankan. Yang dibutuhkan Android sudah aktif, dan Windows baru memakainya setelah mulai ulang: mulai ulang komputer.</value>
+  </data>
   <data name="LastReason_InvalidConfiguration" xml:space="preserve">
-    <value>Windows menolak pengaturan untuk mesin virtual Android. Perbarui atau instal ulang DSA.</value>
+    <value>Pengaturan yang dipakai Android untuk mulai tidak valid. Perbarui atau instal ulang DSA.</value>
   </data>
   <data name="LastReason_OutOfMemory" xml:space="preserve">
     <value>Memori tidak cukup untuk memulai Android. Tutup aplikasi lain, lalu coba lagi.</value>
@@ -250,113 +253,230 @@ Jika bcdedit menampilkan "hypervisorlaunchtype Off", jalankan "bcdedit /set hype
   <data name="MemoryErrorBar.Title" xml:space="preserve">
     <value>Memori tidak dapat diukur</value>
   </data>
-  <data name="MemoryHostHeader.Text" xml:space="preserve">
-    <value>Di PC ini</value>
-  </data>
   <data name="MemoryHostTotalCard.Header" xml:space="preserve">
-    <value>Digunakan di PC ini</value>
-  </data>
-  <data name="MemoryHostTotalCard.Description" xml:space="preserve">
-    <value>RAM yang saat ini dipakai mesin virtual, pengelola jendela, perender grafis, jendela aplikasi, dan layanan.</value>
+    <value>Dipakai Android dan DSA</value>
   </data>
   <data name="MemoryHostNone.Text" xml:space="preserve">
     <value>Android tidak berjalan, jadi tidak memakai memori di PC ini.</value>
   </data>
-  <data name="MemoryGuestHeader.Text" xml:space="preserve">
-    <value>Di dalam Android</value>
+  <data name="Memory_Split" xml:space="preserve">
+    <value>{0} pribadi + {1} bersama</value>
   </data>
-  <data name="MemoryGuestNoneBar.Title" xml:space="preserve">
-    <value>Belum ada laporan</value>
+  <data name="Memory_SplitUnknown" xml:space="preserve">
+    <value>{0} pribadi. Yang dipakai bersama proses tidak dapat dihitung.</value>
   </data>
-  <data name="MemoryGuestNoneBar.Message" xml:space="preserve">
-    <value>Android melaporkan penggunaan memorinya beberapa menit setelah dimulai.</value>
+  <data name="Memory_Meaning" xml:space="preserve">
+    <value>Pribadi adalah milik satu proses saja, yang ditampilkan Task Manager. Bersama adalah yang dipakai beberapa proses; Task Manager melewatkannya.</value>
   </data>
-  <data name="MemoryGuestTotalCard.Header" xml:space="preserve">
-    <value>Tersedia untuk Android</value>
+  <data name="MemoryPart_apps" xml:space="preserve">
+    <value>Aplikasi</value>
   </data>
-  <data name="MemoryAvailableOf.Text" xml:space="preserve">
-    <value>tersedia dari</value>
+  <data name="MemoryPart_system" xml:space="preserve">
+    <value>Sistem Android</value>
   </data>
-  <data name="MemoryTopHeader.Text" xml:space="preserve">
-    <value>Proses terbesar</value>
+  <data name="MemoryPart_kernel" xml:space="preserve">
+    <value>Kernel Android</value>
   </data>
-  <data name="Role_Vm" xml:space="preserve">
-    <value>Mesin virtual (vmmem)</value>
+  <data name="MemoryPart_programs" xml:space="preserve">
+    <value>Program DSA di komputer ini</value>
   </data>
-  <data name="Role_WindowManager" xml:space="preserve">
-    <value>Pengelola jendela</value>
+  <data name="Memory_Front" xml:space="preserve">
+    <value>Di depan</value>
   </data>
-  <data name="Role_Renderer" xml:space="preserve">
-    <value>Perender grafis</value>
+  <data name="Memory_Background" xml:space="preserve">
+    <value>Di latar belakang</value>
   </data>
-  <data name="Role_AppWindow" xml:space="preserve">
-    <value>Jendela aplikasi</value>
+  <data name="Memory_Cached" xml:space="preserve">
+    <value>Di cache</value>
   </data>
-  <data name="Role_Service" xml:space="preserve">
-    <value>Layanan</value>
+  <data name="Memory_Processes" xml:space="preserve">
+    <value>{0} proses</value>
   </data>
-  <data name="Role_Other" xml:space="preserve">
-    <value>Proses lain</value>
+  <data name="Memory_More" xml:space="preserve">
+    <value>Tampilkan {0} lagi</value>
   </data>
-  <data name="Memory_ProcessDetail" xml:space="preserve">
-    <value>Proses {0}, {1} privat</value>
+  <data name="Memory_Fewer" xml:space="preserve">
+    <value>Tampilkan lebih sedikit</value>
   </data>
-  <data name="Memory_ServiceDetail" xml:space="preserve">
-    <value>Proses {0}, {1} privat. Dipakai bersama oleh semua pengguna PC ini.</value>
+  <data name="MemoryRow_kernel" xml:space="preserve">
+    <value>Kernel Android</value>
   </data>
-  <data name="Memory_ReportAge" xml:space="preserve">
-    <value>Dilaporkan {0} detik yang lalu</value>
+  <data name="MemoryRow_kernel_Text" xml:space="preserve">
+    <value>Menjalankan program Android dan menentukan apa yang boleh dijangkau masing-masing</value>
   </data>
-  <data name="Memory_Apps" xml:space="preserve">
-    <value>Aplikasi dan sistem</value>
+  <data name="MemoryRow_shared_memory" xml:space="preserve">
+    <value>Memori yang dipakai bersama program</value>
   </data>
-  <data name="Memory_AppsDetail" xml:space="preserve">
-    <value>{0} di memori, {1} terkompresi</value>
+  <data name="MemoryRow_shared_memory_Text" xml:space="preserve">
+    <value>Gambar dan data yang saling diberikan program Android tanpa menyalin</value>
   </data>
-  <data name="Memory_Cache" xml:space="preserve">
-    <value>Cache</value>
+  <data name="MemoryRow_file_pages" xml:space="preserve">
+    <value>Isi file</value>
   </data>
-  <data name="Memory_CacheDetail" xml:space="preserve">
-    <value>Isi file yang disimpan di memori. Android membuangnya saat membutuhkan memori.</value>
+  <data name="MemoryRow_file_pages_Text" xml:space="preserve">
+    <value>Bagian file Android yang disimpan agar langsung terbuka</value>
   </data>
-  <data name="Memory_Kernel" xml:space="preserve">
-    <value>Cache kernel</value>
+  <data name="MemoryRow_file_names" xml:space="preserve">
+    <value>Nama file</value>
   </data>
-  <data name="Memory_KernelDetail" xml:space="preserve">
-    <value>Cache kernel yang dapat dibebaskan kernel saat dibutuhkan.</value>
+  <data name="MemoryRow_file_names_Text" xml:space="preserve">
+    <value>Nama file dan folder yang diingat kernel, dilepas saat ruang diperlukan</value>
   </data>
-  <data name="Memory_Shared" xml:space="preserve">
-    <value>Memori bersama</value>
+  <data name="MemoryRow_kernel_records" xml:space="preserve">
+    <value>Catatan kernel</value>
   </data>
-  <data name="Memory_SharedDetail" xml:space="preserve">
-    <value>Memori yang dipakai bersama oleh beberapa proses, seperti gambar jendela dan buffer grafis. Dilepas saat aplikasi yang memakainya ditutup.</value>
+  <data name="MemoryRow_kernel_records_Text" xml:space="preserve">
+    <value>Yang dicatatnya tentang program, koneksi, dan file yang terbuka</value>
   </data>
-  <data name="Memory_Zram" xml:space="preserve">
-    <value>Memori terkompresi</value>
+  <data name="MemoryRow_page_tables" xml:space="preserve">
+    <value>Peta memori</value>
   </data>
-  <data name="Memory_ZramDetail" xml:space="preserve">
-    <value>Menyimpan halaman sebesar {0}, terkompresi</value>
+  <data name="MemoryRow_page_tables_Text" xml:space="preserve">
+    <value>Letak memori setiap program</value>
   </data>
-  <data name="Memory_Free" xml:space="preserve">
-    <value>Kosong</value>
+  <data name="MemoryRow_thread_stacks" xml:space="preserve">
+    <value>Tumpukan kernel</value>
   </data>
-  <data name="Memory_FreeDetail" xml:space="preserve">
-    <value>Memori yang saat ini tidak dipakai apa pun. Android mengembalikannya ke PC, jadi tidak memakan RAM PC.</value>
+  <data name="MemoryRow_thread_stacks_Text" xml:space="preserve">
+    <value>Yang diperlukan kernel untuk setiap thread selama bekerja untuknya</value>
   </data>
-  <data name="Memory_GuestProcessDetail" xml:space="preserve">
-    <value>Proses {0}</value>
+  <data name="MemoryRow_lent" xml:space="preserve">
+    <value>Dipinjamkan ke perender grafis</value>
   </data>
-  <data name="Memory_GuestProcessGooglePlay" xml:space="preserve">
-    <value>Proses {0}, layanan Google Play</value>
+  <data name="MemoryRow_lent_Text" xml:space="preserve">
+    <value>Gambar dan perintah yang dipakai Android dan program DSA</value>
   </data>
-  <data name="Memory_GooglePlay" xml:space="preserve">
+  <data name="MemoryRow_held_free" xml:space="preserve">
+    <value>Ditahan, tidak dipakai</value>
+  </data>
+  <data name="MemoryRow_held_free_Text" xml:space="preserve">
+    <value>Potongan kosong yang terlalu kecil untuk dikembalikan ke komputer ini</value>
+  </data>
+  <data name="MemoryRow_kernel_rest" xml:space="preserve">
+    <value>Selebihnya di kernel</value>
+  </data>
+  <data name="MemoryRow_kernel_rest_Text" xml:space="preserve">
+    <value>Kodenya dan yang tidak disebut penghitung mana pun</value>
+  </data>
+  <data name="MemoryRow_kernel_all" xml:space="preserve">
+    <value>Memori bersama program dan kernel</value>
+  </data>
+  <data name="MemoryRow_kernel_all_Text" xml:space="preserve">
+    <value>Kernel belum mengatakan dipakai untuk apa</value>
+  </data>
+  <data name="MemoryRow_system_server" xml:space="preserve">
+    <value>Sistem Android</value>
+  </data>
+  <data name="MemoryRow_system_server_Text" xml:space="preserve">
+    <value>Menjaga aplikasi, jendela, notifikasi, dan izin tetap berjalan</value>
+  </data>
+  <data name="MemoryRow_surfaceflinger" xml:space="preserve">
+    <value>Penyusun layar</value>
+  </data>
+  <data name="MemoryRow_surfaceflinger_Text" xml:space="preserve">
+    <value>Menyatukan yang ditampilkan setiap jendela</value>
+  </data>
+  <data name="MemoryRow_zygote" xml:space="preserve">
+    <value>Pemulai aplikasi</value>
+  </data>
+  <data name="MemoryRow_zygote_Text" xml:space="preserve">
+    <value>Memulai setiap aplikasi dari salinan siap pakai agar cepat terbuka</value>
+  </data>
+  <data name="MemoryRow_media" xml:space="preserve">
+    <value>Suara, video, dan kamera</value>
+  </data>
+  <data name="MemoryRow_media_Text" xml:space="preserve">
+    <value>Memutar dan merekam untuk aplikasi</value>
+  </data>
+  <data name="MemoryRow_network" xml:space="preserve">
+    <value>Jaringan</value>
+  </data>
+  <data name="MemoryRow_network_Text" xml:space="preserve">
+    <value>Menghubungkan aplikasi ke jaringan, Wi-Fi, dan Bluetooth</value>
+  </data>
+  <data name="MemoryRow_hardware" xml:space="preserve">
+    <value>Layanan perangkat keras</value>
+  </data>
+  <data name="MemoryRow_hardware_Text" xml:space="preserve">
+    <value>Membuat Android dapat memakai layar, sensor, suara, dan perangkat lain komputer ini</value>
+  </data>
+  <data name="MemoryRow_storage" xml:space="preserve">
+    <value>Penyimpanan</value>
+  </data>
+  <data name="MemoryRow_storage_Text" xml:space="preserve">
+    <value>Mengurus file, pemasangan aplikasi, dan folder bersama</value>
+  </data>
+  <data name="MemoryRow_security" xml:space="preserve">
+    <value>Kunci dan penguncian</value>
+  </data>
+  <data name="MemoryRow_security_Text" xml:space="preserve">
+    <value>Menyimpan kunci aplikasi dan memeriksa kunci layar</value>
+  </data>
+  <data name="MemoryRow_logging" xml:space="preserve">
+    <value>Log</value>
+  </data>
+  <data name="MemoryRow_logging_Text" xml:space="preserve">
+    <value>Mencatat yang terjadi untuk menemukan kesalahan</value>
+  </data>
+  <data name="MemoryRow_base" xml:space="preserve">
+    <value>Layanan dasar</value>
+  </data>
+  <data name="MemoryRow_base_Text" xml:space="preserve">
+    <value>Memulai layanan Android dan membuatnya saling menemukan</value>
+  </data>
+  <data name="MemoryRow_providers" xml:space="preserve">
+    <value>Kontak, kalender, dan unduhan</value>
+  </data>
+  <data name="MemoryRow_providers_Text" xml:space="preserve">
+    <value>Data yang dipakai beberapa aplikasi</value>
+  </data>
+  <data name="MemoryRow_web" xml:space="preserve">
+    <value>Konten web</value>
+  </data>
+  <data name="MemoryRow_web_Text" xml:space="preserve">
+    <value>Menampilkan halaman web di dalam aplikasi</value>
+  </data>
+  <data name="MemoryRow_dsa_agent" xml:space="preserve">
+    <value>DSA di Android</value>
+  </data>
+  <data name="MemoryRow_dsa_agent_Text" xml:space="preserve">
+    <value>Menghubungkan Android dengan komputer ini: jendela, papan klip, dan file</value>
+  </data>
+  <data name="MemoryRow_google_play" xml:space="preserve">
     <value>Layanan Google Play</value>
   </data>
-  <data name="Memory_GooglePlayDetail" xml:space="preserve">
-    <value>Aplikasi Google yang Anda instal, {0} proses: {1}</value>
+  <data name="MemoryRow_google_play_Text" xml:space="preserve">
+    <value>Yang diperlukan aplikasi Google: akun, pesan, dan pembaruan</value>
   </data>
-  <data name="Memory_Unknown" xml:space="preserve">
-    <value>tidak diketahui</value>
+  <data name="MemoryRow_unnamed" xml:space="preserve">
+    <value>Proses yang belum bernama</value>
+  </data>
+  <data name="MemoryRow_unnamed_Text" xml:space="preserve">
+    <value>Baru saja dimulai, atau kernel Android belum mengatakan apa itu</value>
+  </data>
+  <data name="MemoryRow_window_manager" xml:space="preserve">
+    <value>Pengelola jendela</value>
+  </data>
+  <data name="MemoryRow_window_manager_Text" xml:space="preserve">
+    <value>Menampilkan setiap aplikasi Android sebagai jendela komputer ini</value>
+  </data>
+  <data name="MemoryRow_renderer" xml:space="preserve">
+    <value>Perender grafis</value>
+  </data>
+  <data name="MemoryRow_renderer_Text" xml:space="preserve">
+    <value>Menggambar tampilan aplikasi di kartu grafis</value>
+  </data>
+  <data name="MemoryRow_app_windows" xml:space="preserve">
+    <value>Jendela aplikasi</value>
+  </data>
+  <data name="MemoryRow_app_windows_Text" xml:space="preserve">
+    <value>Satu program untuk setiap jendela aplikasi yang terbuka</value>
+  </data>
+  <data name="MemoryRow_service" xml:space="preserve">
+    <value>Layanan DSA</value>
+  </data>
+  <data name="MemoryRow_service_Text" xml:space="preserve">
+    <value>Memulai dan menghentikan Android untuk semua pengguna komputer ini dan menjawab aplikasi pengaturan</value>
   </data>
   <data name="DisplayTitle.Text" xml:space="preserve">
     <value>Layar &amp; GPU</value>
@@ -886,67 +1006,10 @@ DSA tidak menyertakan atau meneruskan penerjemah ini.</value>
     <value>Batas memori</value>
   </data>
   <data name="MemoryLimitCard.Description" xml:space="preserve">
-    <value>Memori terbanyak yang boleh dipakai Android. Android hanya mengambil memori sesuai kebutuhan dan mengembalikannya setelah selesai. Otomatis: hingga memori PC ini dikurangi bagian yang disimpan Windows. Berlaku saat Android dimulai berikutnya.</value>
+    <value>Memori paling banyak yang boleh dipakai Android, jika Anda ingin menetapkannya. Tidak ada yang dicadangkan: Android hanya mengambil yang diperlukan dan mengembalikan sisanya. Berlaku mulai Android dinyalakan berikutnya.</value>
   </data>
   <data name="MemoryLimit_Auto" xml:space="preserve">
-    <value>Otomatis</value>
-  </data>
-  <data name="MemoryVmSizeCard.Header" xml:space="preserve">
-    <value>VM Android saat ini</value>
-  </data>
-  <data name="MemoryVmSizeCard.Description" xml:space="preserve">
-    <value>Memori yang dipakai VM di PC ini, dan berapa banyak yang digunakan Android</value>
-  </data>
-  <data name="MemoryGuestUsedLabel.Text" xml:space="preserve">
-    <value>Digunakan oleh Android</value>
-  </data>
-  <data name="MemoryBeyondGuestLabel.Text" xml:space="preserve">
-    <value>Kosong, belum dikembalikan</value>
-  </data>
-  <data name="MemoryKernelHeader.Text" xml:space="preserve">
-    <value>Kernel Android</value>
-  </data>
-  <data name="Memory_KernelSlab" xml:space="preserve">
-    <value>Objek kernel</value>
-  </data>
-  <data name="Memory_KernelSlabDetail" xml:space="preserve">
-    <value>Memori yang disimpan kernel untuk datanya sendiri dan tidak dapat diambil kembali</value>
-  </data>
-  <data name="Memory_KernelStacks" xml:space="preserve">
-    <value>Stack thread</value>
-  </data>
-  <data name="Memory_KernelStacksDetail" xml:space="preserve">
-    <value>Ruang kerja yang disimpan kernel untuk setiap thread yang berjalan. Mengecil saat aplikasi ditutup.</value>
-  </data>
-  <data name="Memory_KernelPageTables" xml:space="preserve">
-    <value>Tabel halaman</value>
-  </data>
-  <data name="Memory_KernelPageTablesDetail" xml:space="preserve">
-    <value>Peta yang memberi tahu prosesor letak memori setiap aplikasi di RAM. Mengecil saat aplikasi ditutup.</value>
-  </data>
-  <data name="Memory_KernelVmalloc" xml:space="preserve">
-    <value>Pemetaan kernel (vmalloc)</value>
-  </data>
-  <data name="Memory_KernelVmallocDetail" xml:space="preserve">
-    <value>Buffer besar yang disisihkan kernel dan drivernya, antara lain untuk grafis. Dilepas saat tidak diperlukan lagi.</value>
-  </data>
-  <data name="Memory_KernelPercpu" xml:space="preserve">
-    <value>Data per CPU</value>
-  </data>
-  <data name="Memory_KernelPercpuDetail" xml:space="preserve">
-    <value>Data yang disimpan kernel satu untuk setiap inti prosesor. Ukurannya ditetapkan saat Android mulai.</value>
-  </data>
-  <data name="Memory_KernelUnaccounted" xml:space="preserve">
-    <value>Driver</value>
-  </data>
-  <data name="Memory_KernelUnaccountedDetail" xml:space="preserve">
-    <value>Yang tidak disebut penghitung mana pun, seperti buffer GPU dan DMA</value>
-  </data>
-  <data name="Memory_KernelReserved" xml:space="preserve">
-    <value>Dicadangkan saat boot</value>
-  </data>
-  <data name="Memory_KernelReservedDetail" xml:space="preserve">
-    <value>Kode kernel, struktur halaman, dan buffer, dari {0} yang diberikan; area berurutan {1}</value>
+    <value>Tanpa batas</value>
   </data>
   <data name="DiagnosticsHeader.Text" xml:space="preserve">
     <value>Diagnostik</value>
@@ -1935,17 +1998,23 @@ Untuk aplikasi yang tidak menyatakan menangani ini, Android membuat ulang layarn
   <data name="NetworkTitle.Text" xml:space="preserve">
     <value>Jaringan</value>
   </data>
-  <data name="NetworkStatusCard.Header" xml:space="preserve">
-    <value>Jaringan Android</value>
+  <data name="NetworkStatusHeader.Text" xml:space="preserve">
+    <value>Status</value>
   </data>
-  <data name="NetworkRefreshButton.Content" xml:space="preserve">
-    <value>Refresh</value>
+  <data name="NetworkConnectionCard.Header" xml:space="preserve">
+    <value>Koneksi</value>
   </data>
-  <data name="Network_ModeNat" xml:space="preserve">
-    <value>Terhubung melalui PC ini (NAT). Aplikasi Android melihatnya sebagai Wi-Fi, tanpa biaya data.</value>
+  <data name="Network_ConnectionWired" xml:space="preserve">
+    <value>Ethernet</value>
   </data>
-  <data name="Network_ModeAdvanced" xml:space="preserve">
-    <value>Terhubung ke jaringan PC ini sebagai perangkat tersendiri (jaringan lanjutan).</value>
+  <data name="Network_ConnectionWifi" xml:space="preserve">
+    <value>Wi-Fi</value>
+  </data>
+  <data name="Network_ConnectionCellular" xml:space="preserve">
+    <value>Data seluler</value>
+  </data>
+  <data name="Network_ConnectionNone" xml:space="preserve">
+    <value>Tidak terhubung</value>
   </data>
   <data name="Network_ModeOff" xml:space="preserve">
     <value>Android tidak berjalan, jadi belum memiliki jaringan.</value>
@@ -1953,41 +2022,50 @@ Untuk aplikasi yang tidak menyatakan menangani ini, Android membuat ulang layarn
   <data name="Network_ModeUnknown" xml:space="preserve">
     <value>Layanan DSA tidak melaporkan jaringan. Perbarui DSA untuk melihatnya.</value>
   </data>
-  <data name="Network_None" xml:space="preserve">
-    <value>Tidak ada</value>
-  </data>
-  <data name="Network_DnsHost" xml:space="preserve">
-    <value>Dijawab oleh resolver PC ini, jadi file hosts, VPN, dan filter DNS-nya berlaku untuk aplikasi Android.</value>
-  </data>
-  <data name="Network_DnsFallback" xml:space="preserve">
-    <value>Resolver PC ini tidak menjawab, jadi Android bertanya ke server DNS jaringan: {0}</value>
-  </data>
-  <data name="NetworkAddressLabel.Text" xml:space="preserve">
-    <value>Alamat</value>
-  </data>
-  <data name="NetworkDnsLabel.Text" xml:space="preserve">
+  <data name="NetworkDnsCard.Header" xml:space="preserve">
     <value>DNS</value>
   </data>
-  <data name="NetworkGatewayLabel.Text" xml:space="preserve">
-    <value>Gateway</value>
+  <data name="NetworkPortsCard.Header" xml:space="preserve">
+    <value>Port yang didengarkan aplikasi</value>
   </data>
-  <data name="NetworkProblemBar.Title" xml:space="preserve">
-    <value>Jaringan lanjutan tidak digunakan</value>
+  <data name="NetworkPortsNote.Text" xml:space="preserve">
+    <value>Program di luar Android menjangkau port yang terbuka di localhost. Setiap port tertutup sampai Anda membukanya, dan pilihan Anda disimpan sampai aplikasi dihapus instalannya. Menutup port akan menolak koneksi baru; koneksi yang sudah terbuka tetap berjalan.</value>
   </data>
-  <data name="NetworkAdvancedHeader.Text" xml:space="preserve">
-    <value>Lanjutan</value>
+  <data name="NetworkPortsEmpty.Text" xml:space="preserve">
+    <value>Tidak ada aplikasi yang mendengarkan di port saat ini.</value>
   </data>
-  <data name="AdvancedNetworkingCard.Header" xml:space="preserve">
-    <value>Jaringan lanjutan</value>
+  <data name="Network_PortTitle" xml:space="preserve">
+    <value>{0}, port {1}</value>
   </data>
-  <data name="AdvancedNetworkingCard.Description" xml:space="preserve">
-    <value>Android masuk ke jaringan PC ini sebagai perangkat sendiri: perangkat lain dan aplikasi Android saling menjangkau. Nonaktif secara bawaan. Program di PC ini selalu dapat menjangkau server di Android pada alamat di atas.</value>
+  <data name="Network_PortUnknownApp" xml:space="preserve">
+    <value>Program Android tidak dikenal</value>
   </data>
-  <data name="NetworkRestartBar.Title" xml:space="preserve">
-    <value>Mulai ulang Android untuk menerapkan</value>
+  <data name="Network_PortOpen" xml:space="preserve">
+    <value>Terbuka di {0}</value>
   </data>
-  <data name="NetworkRestartBar.Message" xml:space="preserve">
-    <value>Perubahan berlaku saat Android dimulai berikutnya. Hentikan Android di halaman Umum, lalu buka aplikasi.</value>
+  <data name="Network_PortClosed" xml:space="preserve">
+    <value>Tertutup</value>
+  </data>
+  <data name="Network_PortTaken" xml:space="preserve">
+    <value>Tidak terbuka: {0} sudah digunakan. Pilih port lain.</value>
+  </data>
+  <data name="Network_PortWaiting" xml:space="preserve">
+    <value>Terbuka di {0} saat aplikasi mendengarkan lagi</value>
+  </data>
+  <data name="Network_PortElsewhere" xml:space="preserve">
+    <value>Aplikasi tidak mendengarkan di localhost, jadi port ini tidak dapat dibuka.</value>
+  </data>
+  <data name="Network_PortNoApp" xml:space="preserve">
+    <value>Tidak diketahui aplikasi apa ini, jadi portnya tidak dapat dibuka.</value>
+  </data>
+  <data name="Network_PortShared" xml:space="preserve">
+    <value>Sakelar ini berlaku untuk semua aplikasi ini karena berbagi satu pengguna Android.</value>
+  </data>
+  <data name="NetworkPortField.Text" xml:space="preserve">
+    <value>Port di localhost</value>
+  </data>
+  <data name="Network_None" xml:space="preserve">
+    <value>Tidak ada</value>
   </data>
   <data name="NetworkCertificatesHeader.Text" xml:space="preserve">
     <value>Sertifikat tepercaya</value>

@@ -199,17 +199,41 @@ unsafe fn network(
     })
 }
 
-pub(super) fn now() -> io::Result<Vec<Network>> {
-    let room = adapters()?;
-    let mut found = Vec::new();
-    let mut next = if room.is_empty() {
+/// The adapters of the host's list in `room`.
+fn each_adapter(room: &[u64]) -> impl Iterator<Item = &IP_ADAPTER_ADDRESSES_LH> {
+    let first = if room.is_empty() {
         std::ptr::null()
     } else {
         room.as_ptr().cast::<IP_ADAPTER_ADDRESSES_LH>()
     };
     // SAFETY: the host's list ends with no address, and all of it is in `room`.
-    while let Some(adapter) = unsafe { next.as_ref() } {
-        next = adapter.Next;
+    let first = unsafe { first.as_ref() };
+    // SAFETY: as above.
+    std::iter::successors(first, |it| unsafe { it.Next.as_ref() })
+}
+
+/// The addresses of an adapter of the host's list.
+fn each_address(
+    adapter: &IP_ADAPTER_ADDRESSES_LH,
+) -> impl Iterator<Item = &IP_ADAPTER_UNICAST_ADDRESS_LH> {
+    // SAFETY: the adapter's own list ends with no address, and is there as long as the adapter.
+    let first = unsafe { adapter.FirstUnicastAddress.as_ref() };
+    // SAFETY: as above.
+    std::iter::successors(first, |it| unsafe { it.Next.as_ref() })
+}
+
+pub(super) fn own_addresses() -> io::Result<Vec<IpAddr>> {
+    Ok(each_adapter(&adapters()?)
+        .flat_map(each_address)
+        // SAFETY: an address of the list's.
+        .filter_map(|it| unsafe { read(&it.Address) })
+        .collect())
+}
+
+pub(super) fn now() -> io::Result<Vec<Network>> {
+    let room = adapters()?;
+    let mut found = Vec::new();
+    for adapter in each_adapter(&room) {
         if adapter.OperStatus != IfOperStatusUp || adapter.IfType == IF_TYPE_SOFTWARE_LOOPBACK {
             continue;
         }
@@ -219,11 +243,8 @@ pub(super) fn now() -> io::Result<Vec<Network>> {
             adapter.Ipv4Metric.min(adapter.Ipv6Metric),
             adapter.Ipv6IfIndex,
         );
-        let mut at = adapter.FirstUnicastAddress.cast_const();
-        // SAFETY: as above.
-        while let Some(address) = unsafe { at.as_ref() } {
-            at = address.Next;
-            // SAFETY: as above.
+        for address in each_address(adapter) {
+            // SAFETY: both are the list's.
             if let Some(network) = unsafe { network(adapter, address) } {
                 found.push((order, network));
             }

@@ -12,6 +12,7 @@ use std::sync::mpsc::{channel, Receiver};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use dsa_host_core::accessibility::GuestRole;
 use dsa_host_core::compositor::window_tasks::WindowTasks;
 use dsa_host_core::drag::{DragOffer, DragOut};
 use dsa_host_core::files::{FileAction, FileTransfer};
@@ -19,6 +20,7 @@ use dsa_host_core::host_api::HostApiClient;
 use dsa_host_core::input::InputEvent;
 use dsa_host_core::input_relay::InputRelay;
 use dsa_host_core::key_map_follow::KeyMapFeed;
+use dsa_host_core::service_trees::ServiceTaskTrees;
 use dsa_host_unix::socket::UnixLocalConnector;
 use dsa_protocol::window_host::types::Attach;
 use dsa_transport::Connector;
@@ -189,7 +191,7 @@ impl Drop for WakeMainOnDrop {
 /// a stopped Android is started and waited for, so the launch reaches a running Android and
 /// the app's window opens once it is ready.
 fn prepare_launch(setup: &HostSetup) -> Result<(), String> {
-    std::os::unix::net::UnixStream::connect(&setup.window_manager)
+    dsa_transport::socket_path::connect(&setup.window_manager)
         .map_err(|e| format!("the window manager is not running: {e}"))?;
     let mut api = UnixLocalConnector {
         path: setup.host_api.clone(),
@@ -326,8 +328,25 @@ pub fn run(setup: HostSetup) -> Result<(), String> {
             }
         })));
     });
+    // What an accessibility client reads of the windows: the tasks' trees from the service,
+    // waited for as the key maps are.
+    let trees = {
+        let (dialled, awaited) = (setup.host_api.clone(), setup.host_api.clone());
+        Arc::new(ServiceTaskTrees::new(
+            Arc::new(move || {
+                Box::new(UnixLocalConnector {
+                    path: dialled.clone(),
+                })
+            }),
+            Arc::new(move || {
+                Box::new(dsa_host_unix::socket_starts::SocketStarts::new(
+                    awaited.clone(),
+                ))
+            }),
+        ))
+    };
     let records = setup.records.clone().map(|dir| {
-        Arc::new(dsa_host_core::compositor::window_monitor::PlacesIn(dir)) as Arc<dyn AppPlaces>
+        Arc::new(dsa_host_core::compositor::window_monitor::places_in(dir)) as Arc<dyn AppPlaces>
     });
     run_window_host(MacHostRun {
         connector: Box::new(UnixLocalConnector {
@@ -347,6 +366,8 @@ pub fn run(setup: HostSetup) -> Result<(), String> {
             // The window shown while Android started fades out over the first task window,
             // in the same turn of the main thread that put it on screen.
             window_opened: super::starting_splash::dismiss,
+            guest_model: &dsa_host_core::GUEST_MODEL,
+            product_icon: include_bytes!("../../packaging/icon/DSA.icns"),
         },
         records,
         serve_input: serve,
@@ -355,6 +376,8 @@ pub fn run(setup: HostSetup) -> Result<(), String> {
         key_maps: Some(key_maps),
         key_map_model: &dsa_host_core::key_map::KEY_MAPS,
         listen_to_pads,
+        trees,
+        node_role: GuestRole::role,
         dock_shortcuts: Box::new(super::dock_menu::ServiceShortcuts {
             package: setup.package.clone(),
             host_api: setup.host_api.clone(),

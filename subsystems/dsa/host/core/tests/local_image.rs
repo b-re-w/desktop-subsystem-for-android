@@ -235,8 +235,8 @@ fn fr15_a_setup_file_in_a_folder_is_checked_against_its_signed_program_list() {
     // The same length, other bytes.
     std::fs::write(path, b"Setup").unwrap();
     let why = check_setup_in_folder(&dir, &trusted()).unwrap_err();
-    assert!(matches!(why, ProgramError::Download(_)), "{why}");
-    assert!(why.to_string().contains("SHA-256"), "{why}");
+    assert!(matches!(why, ProgramError::Download(_)), "{why:?}");
+    assert!(why.text(program::PRODUCT).contains("SHA-256"), "{why:?}");
 }
 
 #[test]

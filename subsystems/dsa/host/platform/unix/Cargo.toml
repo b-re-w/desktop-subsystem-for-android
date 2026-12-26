@@ -10,13 +10,16 @@ publish.workspace = true
 [dependencies]
 dsa-transport.workspace = true
 dsa-host-core.workspace = true
-dsa-host-vm.workspace = true
 dsx-hal.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 # Telling the kernel's process that a program of the host listens for its guest.
 dsx-kernel.workspace = true
+# Starting the guest's kernel in its container, with its first files in a folder of a new name.
+dsa-protocol.workspace = true
+dsx-process.workspace = true
+getrandom = "0.2"
 
 [dev-dependencies]
 dsa-transport = { workspace = true, features = ["conformance"] }

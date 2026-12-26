@@ -1,41 +1,33 @@
 //! The host's resolver on Linux, which answers the guest's DNS queries ([`crate`]):
-//! `getaddrinfo` through the name service switch, and `res_query` from libc (glibc 2.34 and
-//! later) or libresolv. What their answers become is [`crate::system`]'s.
+//! `getaddrinfo` through the name service switch, and `res_query` from libc. What their answers
+//! become is [`crate::system`]'s.
 
 use std::ffi::{c_int, CStr};
 use std::net::IpAddr;
-use std::sync::OnceLock;
 
-use crate::system::{self, Entry, Lookup, ResQuery, SystemCalls};
+use crate::system::{self, Entry, Lookup, SystemCalls};
 use crate::wire::{Question, CLASS_IN};
 use crate::{HostResolver, Resolution};
-
-/// The names `res_query` goes by in glibc.
-const NAMES: [&CStr; 2] = [c"res_query", c"__res_query"];
-
-/// The library that holds `res_query` before glibc 2.34.
-const LIBRARIES: [&CStr; 1] = [c"libresolv.so.2"];
 
 /// glibc's code for a name that has addresses, but none of the family asked for. The libc
 /// crate does not export it, so its value comes from glibc's `netdb.h`; musl gives no -9.
 const EAI_ADDRFAMILY: c_int = -9;
 
-fn res_query_fn() -> Option<ResQuery> {
-    static FOUND: OnceLock<Option<usize>> = OnceLock::new();
-    let address = *FOUND.get_or_init(|| {
-        system::find_symbol(
-            &NAMES,
-            &LIBRARIES,
-            // SAFETY: looks a symbol up among the libraries already loaded.
-            |name| unsafe { libc::dlsym(libc::RTLD_DEFAULT, name.as_ptr()) } as usize,
-            // SAFETY: loads a system library, which stays loaded for the process's life.
-            |library| unsafe { libc::dlopen(library.as_ptr(), libc::RTLD_NOW) } as usize,
-            // SAFETY: a symbol of the library just loaded.
-            |handle, name| unsafe { libc::dlsym(handle as *mut _, name.as_ptr()) } as usize,
-        )
-    });
-    // SAFETY: the address of res_query, whose signature resolv.h gives and ResQuery repeats.
-    address.map(|address| unsafe { std::mem::transmute::<usize, ResQuery>(address) })
+extern "C" {
+    /// libc's own, linked as any other of its functions: glibc has it since 2.34, and so has musl.
+    ///
+    /// It is never looked up in a library of the host while this runs. The program of a guest's
+    /// process is linked statically, and such a library brings a second glibc that made none of its
+    /// threads. That one keeps nothing apart for them: of two that ask at once each takes the other's
+    /// answer from the one socket they share, and one that reads the host's settings first finds no
+    /// table of characters and ends the program.
+    fn res_query(
+        name: *const libc::c_char,
+        class: c_int,
+        kind: c_int,
+        answer: *mut u8,
+        room: c_int,
+    ) -> c_int;
 }
 
 /// One entry of `getaddrinfo`'s list.
@@ -69,14 +61,13 @@ pub struct SystemResolver;
 
 impl SystemCalls for SystemResolver {
     fn has_res_query(&self) -> bool {
-        res_query_fn().is_some()
+        true
     }
 
     fn res_query(&self, name: &CStr, qtype: u16, answer: &mut [u8]) -> Option<c_int> {
-        let query = res_query_fn()?;
         // SAFETY: a NUL-terminated name and a buffer of the length given.
         Some(unsafe {
-            query(
+            res_query(
                 name.as_ptr(),
                 CLASS_IN as c_int,
                 qtype as c_int,

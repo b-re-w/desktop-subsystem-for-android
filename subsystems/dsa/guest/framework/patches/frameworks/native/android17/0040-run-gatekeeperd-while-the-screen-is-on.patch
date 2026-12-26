@@ -1,0 +1,106 @@
+Subject: servicemanager: run gatekeeperd while the screen is on
+
+gatekeeperd checks the screen lock and keeps nothing between two calls that is not on the disk. It
+joins the services that run only while they are used. The system server also says when the screen
+goes on (kDsaScreenOn), and servicemanager starts it then, so that the screen lock does not wait
+for it. With the screen off, whoever asks has it started like the others.
+
+Applies to frameworks/native at ae266dcb706d083868578cfedce381ef44488a07 (Android 17), after 0039.
+---
+--- a/cmds/servicemanager/ServiceManager.cpp
++++ b/cmds/servicemanager/ServiceManager.cpp
+@@ -363,13 +363,16 @@ struct OnCallService {
+     const char* initName;
+     // The one service that holds this one for as long as it runs, and no other may, or none.
+     const char* heldBy;
++    // Whether it starts with the screen, so that nobody at the screen waits for its start.
++    bool withScreen;
+ };
+ 
+ static constexpr OnCallService kOnCallServices[] = {
+-        {"android.security.identity", "credstore", nullptr},
++        {"android.security.identity", "credstore", nullptr, false},
+         {"android.hardware.identity.IIdentityCredentialStore/default", "vendor.identity-remote",
+-         "android.security.identity"},
+-        {"android.hardware.boot.IBootControl/default", "vendor.boot-default", nullptr},
++         "android.security.identity", false},
++        {"android.hardware.boot.IBootControl/default", "vendor.boot-default", nullptr, false},
++        {"android.service.gatekeeper.IGateKeeperService", "gatekeeperd", nullptr, true},
+ };
+ 
+ static const OnCallService* findOnCallService(const std::string& name) {
+@@ -904,6 +907,7 @@ void ServiceManager::binderDied(const wp<IBinder>& who) {
+     }
+ 
+     for (const std::string& name : startNow) {
++        // The one that died is out of the list by now.
+         startOnCallService(name);
+     }
+ 
+@@ -918,10 +922,18 @@ void ServiceManager::binderDied(const wp<IBinder>& who) {
+ 
+ status_t ServiceManager::onTransact(uint32_t code, const Parcel& data, Parcel* reply,
+                                     uint32_t flags) {
+-    if (code != kDsaDeviceRests) return BnServiceManager::onTransact(code, data, reply, flags);
++    if (code != kDsaDeviceRests && code != kDsaScreenOn) {
++        return BnServiceManager::onTransact(code, data, reply, flags);
++    }
+     if (!data.checkInterface(this)) return PERMISSION_DENIED;
+     if (mAccess->getCallingContext().sid != "u:r:system_server:s0") return PERMISSION_DENIED;
+-    restOnCallServices();
++    if (code == kDsaDeviceRests) {
++        restOnCallServices();
++        return OK;
++    }
++    for (const OnCallService& onCall : kOnCallServices) {
++        if (onCall.withScreen) startOnCallService(onCall.name);
++    }
+     return OK;
+ }
+ 
+@@ -979,6 +991,11 @@ void ServiceManager::restOnCallServices() {
+ void ServiceManager::startOnCallService(const std::string& name) {
+     const OnCallService* onCall = findOnCallService(name);
+     if (onCall == nullptr) return;
++    if (auto it = mNameToService.find(name); it != mNameToService.end()) {
++        // It runs, or it is ending. Started now, init could still be about to end it.
++        if (it->second.isEnding()) mStartOnceEnded.insert(name);
++        return;
++    }
+     // init cannot answer on this thread: it may ask servicemanager for something itself.
+     std::thread([initName = onCall->initName] {
+         if (!base::SetProperty("ctl.start", initName)) {
+@@ -989,12 +1006,7 @@ void ServiceManager::startOnCallService(const std::string& name) {
+ 
+ void ServiceManager::tryStartService(const Access::CallingContext& ctx, const std::string& name) {
+     if (findOnCallService(name) != nullptr) {
+-        if (auto it = mNameToService.find(name); it != mNameToService.end()) {
+-            // It is ending. Started now, init could still be about to end it.
+-            mStartOnceEnded.insert(name);
+-        } else {
+-            startOnCallService(name);
+-        }
++        startOnCallService(name);
+         return;
+     }
+ 
+--- a/cmds/servicemanager/ServiceManager.h
++++ b/cmds/servicemanager/ServiceManager.h
+@@ -86,6 +86,8 @@ public:
+     // DSA: the system server says with it that the device rests, one way, with nothing but the
+     // interface's token ("\0DSA").
+     static constexpr uint32_t kDsaDeviceRests = 0x00445341;
++    // And with this that the screen has gone on.
++    static constexpr uint32_t kDsaScreenOn = 0x00445342;
+     status_t onTransact(uint32_t code, const Parcel& data, Parcel* reply,
+                         uint32_t flags) override;
+ 
+@@ -159,7 +161,7 @@ private:
+ 
+     // Ends each of kOnCallServices that nobody but servicemanager holds.
+     void restOnCallServices();
+-    // Starts one of kOnCallServices.
++    // Starts one of kOnCallServices that does not run, once it has ended if it is ending.
+     void startOnCallService(const std::string& name);
+     // Those of kOnCallServices that somebody asked for while they were ending.
+     std::set<std::string> mStartOnceEnded;

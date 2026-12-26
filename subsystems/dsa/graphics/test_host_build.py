@@ -258,7 +258,24 @@ class HostGraphicsBuildTests(unittest.TestCase):
         self.assertNotIn("dsx_gfx_forget_display(uint32_t) {}", windows)
         self.assertIn("dsx_gfx_forget_display(uint32_t display_id)", windows)
         self.assertIn("presenter->forget.empty()", windows)
-        self.assertIn("presenter->targets.erase(it);", windows)
+        self.assertIn("presenter->targets.forget(", windows)
+
+    def test_fr58_each_texture_of_a_window_is_imported_once(self):
+        source = (RENDERER / "dsx_gfx_display.mingw.cpp").read_text(encoding="utf-8")
+        present = source[source.index("Copied present("):source.index("void present_read_back(")]
+        # The window's textures take turns, and one is imported only when it is not held yet.
+        # A handle the window manager let go of is dropped before its value is looked up again.
+        answer = present.index("presenter.target_cb(")
+        dropped = present.index("drop_let_go(*emu, presenter);")
+        found = present.index("presenter.targets.find(display_id, handle)")
+        imported = present.index("import_target(")
+        said = present.index("frames go to a new")
+        self.assertTrue(answer < dropped < found < imported < said)
+        self.assertEqual(present.count("import_target("), 1)
+        self.assertIn("presenter.targets.device_lost();", source)
+        # How many a window has is the window manager's to say: no number stands here.
+        textures = (RENDERER / "dsx_window_textures.h").read_text(encoding="utf-8")
+        self.assertNotIn("constexpr", textures)
 
     def test_nfr2_the_renderer_says_what_its_vulkan_memory_holds(self):
         header = (RENDERER / "dsx_gfx_backend.h").read_text(encoding="utf-8")
@@ -298,8 +315,10 @@ class HostGraphicsBuildTests(unittest.TestCase):
         self.assertIn("dsx::copy_bands(content_width, content_height);", source)
         self.assertIn("region.srcOffsets[1] = {copy_width, bottom, 1};", source)
         self.assertIn("region.dstOffsets[1] = {copy_width, bottom, 1};", source)
+        # The frame goes to the window as the guest named its display, which also says whether it
+        # holds a secure layer.
         self.assertIn(
-            "presenter.frame_cb(presenter.context, display_id, content_width, content_height);",
+            "presenter.frame_cb(presenter.context, frame.shown_as, content_width, content_height);",
             source,
         )
 

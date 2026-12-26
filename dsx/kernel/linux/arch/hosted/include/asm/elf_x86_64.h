@@ -13,7 +13,6 @@
 #define elf_check_arch(header)	((header)->e_machine == EM_X86_64)
 
 #define ELF_EXEC_PAGESIZE	4096
-#define ELF_ET_DYN_BASE		(TASK_SIZE / 3 * 2)
 
 /*
  * How many pages below the top of the addresses a stack may begin: anywhere in 16 GiB, as for

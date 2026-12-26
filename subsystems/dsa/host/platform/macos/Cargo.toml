@@ -1,7 +1,7 @@
 [package]
 name = "dsa-host-macos"
 version = "0.1.0"
-description = "The macOS host: the Android VM on Apple's Virtualization framework, its vsock transport, the per-user agent, task windows, input, shell integration and host devices"
+description = "The macOS host: the per-user agent and Android's kernel as a program of the Mac, task windows, input, shell integration and host devices"
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
@@ -16,17 +16,14 @@ gfxstream = ["dsx-gfx-sys/link"]
 [dependencies]
 dsa-transport.workspace = true
 dsa-host-core.workspace = true
-# What only the VM structure needs: the boot plan, the boot files, the idle VM trim.
-dsa-host-vm.workspace = true
-dsa-host-vm-macos.workspace = true
 dsx-base.workspace = true
 dsx-files.workspace = true
 dsx-hal.workspace = true
 dsx-memory.workspace = true
-# Android's kernel as a program of this Mac: its container and the count of its processors.
-dsx-kernel.workspace = true
+# Where Android's kernel comes for the user's folders, which the window manager opens.
 dsx-process.workspace = true
-getrandom = "0.2"
+# The count of the processors of Android's kernel as a program of this Mac.
+dsx-kernel.workspace = true
 # The frame surfaces shared with the window hosts, and their Mach messages.
 dsx-window.workspace = true
 dsa-protocol.workspace = true
@@ -36,17 +33,14 @@ dsx-gfx-sys.workspace = true
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
-# The Virtualization framework through objc2's generated bindings, so the whole host is one
-# Rust program built by cargo, with no Swift toolchain or helper process between the
-# service and its VM. The windows, input, shell and devices reach the other framework
-# classes through the Objective-C runtime by name.
+# The windows, input, shell and devices reach the framework classes through the Objective-C
+# runtime by name, so the whole host is Rust programs built by cargo.
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = "0.2"
 objc2 = "0.6"
 block2 = "0.6"
 dispatch2 = "0.3"
 objc2-foundation = "0.3"
-objc2-virtualization = "0.3"
 
 [dev-dependencies]
 dsa-transport = { workspace = true, features = ["conformance"] }

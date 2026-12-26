@@ -1,6 +1,7 @@
 //! A socket of Windows that others connect to, which a guest process made.
 
 use super::Place;
+use crate::apart::How;
 use crate::links::host::Busy;
 use crate::links::sockets::{self, last, number_of};
 use std::cell::UnsafeCell;
@@ -36,7 +37,8 @@ impl Socket {
         socket: usize,
         at: SocketAddr,
         ipv6_alone: bool,
-    ) -> Result<(Self, SocketAddr), i32> {
+        how: How,
+    ) -> Result<(Self, SocketAddr, bool), i32> {
         sockets::ready();
         // SAFETY: the caller gives the socket away.
         let busy = unsafe { Busy::new(socket as HANDLE, sockets::close_socket) };
@@ -44,12 +46,25 @@ impl Socket {
         if at.is_ipv6() {
             sockets::set(socket, IPPROTO_IPV6, IPV6_V6ONLY, &u32::from(ipv6_alone));
         }
-        sockets::have(socket, at)?;
-        let here = sockets::here(socket).ok_or_else(last)?;
+        let nobody_has_all = sockets::own(socket, at, how)?;
+        let (this, here) = Self::of(busy, socket, ipv6_alone)?;
+        Ok((this, here, nobody_has_all))
+    }
+
+    /// One that has its address, at which it stands for no other, and listens already.
+    pub(super) fn listening(socket: usize) -> Result<(Self, SocketAddr), i32> {
+        sockets::ready();
+        // SAFETY: the caller gives the socket away.
+        let busy = unsafe { Busy::new(socket as HANDLE, sockets::close_socket) };
+        Self::of(busy.map_err(number_of)?, socket, true)
+    }
+
+    fn of(busy: Busy, number: SOCKET, ipv6_alone: bool) -> Result<(Self, SocketAddr), i32> {
+        let here = sockets::here(number).ok_or_else(last)?;
         let this = Self {
             busy,
-            number: socket,
-            ipv6: at.is_ipv6(),
+            number,
+            ipv6: here.is_ipv6(),
             ipv6_alone,
             told: Told(UnsafeCell::new([0; 2 * ADDRESS])),
         };
@@ -57,12 +72,15 @@ impl Socket {
     }
 
     pub(super) fn listen(&self, backlog: i32) -> Result<(), i32> {
-        let socket = self.busy.handle().ok_or(super::GONE)? as SOCKET;
-        // SAFETY: the socket is open.
-        match unsafe { listen(socket, backlog) } {
-            0 => Ok(()),
-            _ => Err(last()),
-        }
+        self.busy
+            // SAFETY: the socket is open.
+            .with(
+                |socket| match unsafe { listen(socket as SOCKET, backlog) } {
+                    0 => Ok(()),
+                    _ => Err(last()),
+                },
+            )
+            .unwrap_or(Err(super::GONE))
     }
 
     /// Has the host tell `place` when it gave `next` to somebody.

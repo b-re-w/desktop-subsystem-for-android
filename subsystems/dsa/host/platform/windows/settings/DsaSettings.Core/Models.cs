@@ -101,8 +101,6 @@ public sealed record SettingsInfo(
     int MemoryLimitMb = 0,
     bool ArmTranslation = true,
     bool StopWithoutAsking = false,
-    bool AdvancedNetworking = false,
-    NetworkInfo? Network = null,
     bool FileSharing = true,
     IReadOnlyList<string>? SharedFolders = null,
     bool AdbAutoConnect = true,
@@ -128,7 +126,8 @@ public sealed record SettingsInfo(
     IReadOnlyList<string>? Managed = null,
     bool AlternativeStoresAllowed = true,
     bool GooglePlayAllowed = true,
-    bool StartAtSignIn = true)
+    bool StartAtSignIn = true,
+    NetworkInfo? Network = null)
 {
     /// <summary>The allowlist's entries, each "&lt;sha256&gt;" or "&lt;sha256&gt; &lt;package&gt;";
     /// none from a service that does not report it.</summary>
@@ -210,42 +209,6 @@ public enum GraphicsState
     Unavailable,
 }
 
-/// <summary>How Android reaches the network.</summary>
-public enum NetworkMode
-{
-    /// <summary>The service did not say.</summary>
-    Unknown,
-    /// <summary>Behind a NAT network of its own.</summary>
-    Nat,
-    /// <summary>On this computer's network as a device of its own.</summary>
-    Advanced,
-    /// <summary>Android is not running, so it has no network yet.</summary>
-    Off,
-}
-
-/// <summary>Who answers Android's DNS queries.</summary>
-public enum DnsResolver
-{
-    /// <summary>The service did not say: Android is still starting, or the service is older.</summary>
-    Unknown,
-    /// <summary>This PC's resolver, so its hosts file, VPN and DNS filters apply.</summary>
-    Host,
-    /// <summary>This PC's resolver does not answer, so Android asks the network's DNS servers
-    /// itself.</summary>
-    Network,
-}
-
-/// <summary>Android's network as the service reports it: the mode, the addresses (IPv4
-/// first), the DNS servers, the gateway, a problem when the network is not what the
-/// setting asks for, and who answers Android's DNS queries.</summary>
-public sealed record NetworkInfo(
-    NetworkMode Mode,
-    IReadOnlyList<string> Addresses,
-    IReadOnlyList<string> DnsServers,
-    string Gateway,
-    string? Problem,
-    DnsResolver DnsResolver = DnsResolver.Unknown);
-
 /// <summary>A root certificate a user or an administrator added to this computer, as the service
 /// found it: who it is for and who signed it (distinguished names), the store it was found in
 /// (<c>machine</c>, <c>user</c>, <c>machine_group_policy</c> and so on), that store's registry
@@ -289,85 +252,25 @@ public sealed record ArmTranslationInfo(
     ArmPackageInfo? Default = null,
     ArmTranslatorInfo? Translator = null);
 
-/// <summary>What a host process does for the user's Android.</summary>
-public enum HostRole
-{
-    Vm,
-    WindowManager,
-    /// <summary>The graphics renderer (dsa-gfx.exe), which the window manager starts.</summary>
-    Renderer,
-    AppWindow,
-    /// <summary>The service that runs the VM (dsa-hostd.exe), shared by every user of the
-    /// PC.</summary>
-    Service,
-}
+/// <summary>One thing that holds memory. <see cref="About"/> is the word its description goes by,
+/// empty when nobody described it; <see cref="Title"/> is an app's own name, a process's name in
+/// Android, or the thing's name in English, and <see cref="Text"/> its description in English.
+/// <see cref="Presence"/> is how an app is in use: <c>front</c>, <c>background</c>,
+/// <c>cached</c> or empty. Memory that processes share has none in <see cref="Processes"/>.</summary>
+public sealed record MemoryUse(string About, string Title, string Text, string Package, string Presence,
+    int Processes, ulong SizeKb);
 
-/// <summary>One host process the Memory page shows. <see cref="MappedKb"/> is the part of the
-/// working set that is pages of the disk files the VM maps directly: clean file pages Windows
-/// drops without writing, so <see cref="OwnKb"/> is what the process holds for itself.
-/// <see cref="Role"/> is null for a role this app does not know.</summary>
-public sealed record HostProcess(HostRole? Role, uint Pid, ulong WorkingSetKb, ulong PrivateKb, ulong MappedKb = 0)
-{
-    public ulong OwnKb => WorkingSetKb - Math.Min(MappedKb, WorkingSetKb);
-}
+/// <summary>A part of the memory, its rows largest first: <c>apps</c>, <c>system</c>,
+/// <c>kernel</c> or <c>programs</c>.</summary>
+public sealed record MemoryPart(string Part, ulong SizeKb, IReadOnlyList<MemoryUse> Rows);
 
-/// <summary>What some of Android's processes cost, in KiB: their pages in memory, and their
-/// share of compressed memory (zram) at the compression zram measures. PSS counts what is
-/// swapped out at its size before compression, which is two or three times this.
-/// <see cref="CompressedKb"/> is null when the compression could not be measured.</summary>
-public sealed record MemoryShare(ulong ResidentKb, ulong? CompressedKb)
-{
-    public ulong TotalKb => ResidentKb + (CompressedKb ?? 0);
-}
-
-/// <summary>One of Android's largest processes. <see cref="Cost"/> is what it costs, null from
-/// a service that does not say; <see cref="GooglePlay"/> says it belongs to Google Play
-/// services.</summary>
-public sealed record GuestProcess(int Pid, string Name, ulong PssKb, ulong SwapPssKb,
-    bool GooglePlay = false, MemoryShare? Cost = null);
-
-/// <summary>Every process of Google Play services together: how many, and what they cost.</summary>
-public sealed record GooglePlayMemory(uint Processes, MemoryShare Cost);
-
-public sealed record GuestMemoryInfo(
-    ulong TotalKb,
-    ulong FreeKb,
-    ulong AvailableKb,
-    ulong BuffersKb,
-    ulong CachedKb,
-    ulong AnonPagesKb,
-    ulong ShmemKb,
-    ulong SlabReclaimableKb,
-    ulong SwapTotalKb,
-    ulong SwapFreeKb,
-    ulong ZramOriginalKb,
-    ulong ZramUsedKb,
-    ulong TotalPssKb,
-    IReadOnlyList<GuestProcess> TopProcesses,
-    ulong AgeSeconds,
-    GuestKernelInfo? Kernel = null,
-    MemoryShare? Apps = null,
-    GooglePlayMemory? GooglePlay = null);
-
-/// <summary>What the guest kernel holds for itself, as <c>dsa memory</c> reports it, in KiB.
-/// <see cref="ReservedAtBootKb"/> is null when the guest could not count its memory.</summary>
-public sealed record GuestKernelInfo(
-    ulong SlabUnreclaimableKb,
-    ulong KernelStackKb,
-    ulong PageTablesKb,
-    ulong VmallocUsedKb,
-    ulong PercpuKb,
-    ulong CmaTotalKb,
-    ulong MemOnlineKb,
-    ulong UnaccountedKb,
-    ulong? ReservedAtBootKb);
-
-/// <summary>The memory of the user's Android. <see cref="Host"/> holds the processes the Memory
-/// page shows, as dsa decides them, and <see cref="PageTotalKb"/> is the page's total, which dsa
-/// works out from exactly those processes. <see cref="VmBeyondGuestKb"/> is what the VM holds on
-/// the host beyond what Android uses, null until Android has reported.</summary>
-public sealed record MemoryReport(GuestMemoryInfo? Guest, IReadOnlyList<HostProcess> Host, ulong PageTotalKb,
-    ulong? VmBeyondGuestKb = null);
+/// <summary>The memory of the user's Android and of DSA on this PC, each page once.
+/// <see cref="TotalKb"/> is <see cref="PrivateKb"/> (what each process has alone) and
+/// <see cref="SharedKb"/> (what processes share, null when it could not be counted) together, and
+/// the parts together. <see cref="FilesKb"/> is beside it: Windows drops those pages when it
+/// needs the room.</summary>
+public sealed record MemoryReport(ulong TotalKb, ulong PrivateKb, ulong? SharedKb, ulong FilesKb,
+    IReadOnlyList<MemoryPart> Parts);
 
 public sealed record GpuInfo(string Name, string Luid, bool PrimaryDisplay);
 
@@ -412,3 +315,28 @@ public sealed record MediaInfo(string Package, string Label, string Title, strin
 
 /// <summary>The apps that run in the background, and the media sessions.</summary>
 public sealed record BackgroundList(IReadOnlyList<BackgroundApp> Apps, IReadOnlyList<MediaInfo> Media);
+
+/// <summary>What connects this PC to the network, which is the network Android's apps use.</summary>
+public enum NetworkConnection
+{
+    /// <summary>The service did not say.</summary>
+    Unknown,
+    /// <summary>Nothing connects this PC now.</summary>
+    None,
+    Wired,
+    Wifi,
+    Cellular,
+}
+
+/// <summary>The network Android's apps are on as the service reports it: what connects this PC,
+/// the DNS servers it asks, and the ports of the apps. Off while Android does not run.</summary>
+public sealed record NetworkInfo(bool Off, NetworkConnection Connection, IReadOnlyList<string> DnsServers,
+    IReadOnlyList<PortInfo> Ports);
+
+/// <summary>A port of an Android app, and whether programs of this PC reach it at localhost: whose
+/// it is (a package; empty when that is not known), the name to show, whether the app listens
+/// there now, whether the user opened it, the port of this PC it is reached at, whether that one is
+/// another's, whether the user can open and close it, whether several apps, all named, have it
+/// together, and whether it is of UDP and not of TCP.</summary>
+public sealed record PortInfo(int Port, string Owner, string Name, bool Listening, bool Open, int HostPort,
+    bool Taken, bool Changeable, bool Shared, bool Udp);

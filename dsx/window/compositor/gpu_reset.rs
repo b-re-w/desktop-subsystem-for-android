@@ -240,7 +240,9 @@ impl GpuResetWindows {
             Some(task_id) => Report::Task(with_task_id(report, task_id)),
             None => match report {
                 // The answer to a key press names the press, not the task: it is never lost.
-                FromHost::KeysAnswered { .. } => Report::Task(report),
+                FromHost::KeysAnswered { .. } | FromHost::FrameCaptured { .. } => {
+                    Report::Task(report)
+                }
                 FromHost::Closed { .. } => {
                     self.forget_window(window);
                     Report::CloseKept(WindowChange::Close { task_id: window })
@@ -374,6 +376,10 @@ impl GpuResetWindows {
                 task_id: window(task_id),
                 editor,
             },
+            WindowChange::Word { task_id, word } => WindowChange::Word {
+                task_id: window(task_id),
+                word,
+            },
             WindowChange::PointerCapture { task_id, captured } => WindowChange::PointerCapture {
                 task_id: window(task_id),
                 captured,
@@ -388,6 +394,15 @@ impl GpuResetWindows {
                 key_codes,
                 down,
                 press_id,
+            },
+            WindowChange::Capture {
+                task_id,
+                capture_id,
+                picture,
+            } => WindowChange::Capture {
+                task_id: window(task_id),
+                capture_id,
+                picture,
             },
             WindowChange::CaptionTone { task_id, tone } => WindowChange::CaptionTone {
                 task_id: window(task_id),
@@ -439,6 +454,7 @@ impl GpuResetWindows {
                 focusable,
                 touchable,
                 owner_task_id,
+                system_dialog,
             } => WindowChange::Overlay {
                 task_id: window(task_id),
                 left,
@@ -453,6 +469,7 @@ impl GpuResetWindows {
                 } else {
                     window(owner_task_id)
                 },
+                system_dialog,
             },
         }
     }
@@ -477,6 +494,7 @@ fn with_task_id(report: FromHost, task_id: i32) -> FromHost {
             width,
             height,
         },
+        FromHost::Placed { place, .. } => FromHost::Placed { task_id, place },
         FromHost::Caption { band, .. } => FromHost::Caption { task_id, band },
         FromHost::MenuChosen { action, .. } => FromHost::MenuChosen { task_id, action },
         FromHost::MediaButton { button, .. } => FromHost::MediaButton { task_id, button },
@@ -496,5 +514,6 @@ fn with_task_id(report: FromHost, task_id: i32) -> FromHost {
             press_id,
             outcome,
         },
+        FromHost::FrameCaptured { capture, .. } => FromHost::FrameCaptured { task_id, capture },
     }
 }

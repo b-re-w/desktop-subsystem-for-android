@@ -432,7 +432,12 @@ public final class VectorsTest {
                                 .setPrefix(24)
                                 .setGateway(ByteString.copyFrom(new byte[] {10, 0, 0, 1})))
                         .setMtu(1500)
-                        .setProxied(true))
+                        .setProxied(true)
+                        .setBssid("02:1a:2b:3c:4d:5e")
+                        .setRssiDbm(-57)
+                        .setFrequencyMhz(5180)
+                        .setTxMbps(866)
+                        .setRxMbps(780))
                 .build());
         cases.put("host_connection_none", Envelope.newBuilder()
                 .setHostConnection(HostConnection.getDefaultInstance())
@@ -703,6 +708,16 @@ public final class VectorsTest {
         cases.put("uninstall_result", Envelope.newBuilder()
                 .setUninstallResult(UninstallResult.newBuilder().setRequestId(7).setPackageName("com.example.notes")
                         .setStatus(UninstallStatus.UNINSTALL_STATUS_SYSTEM_APP).setMessage("system"))
+                .build());
+        cases.put("installed_app", Envelope.newBuilder()
+                .setInstalledApp(InstalledApp.newBuilder().setPackageName("com.example.notes").setLabel("Notes")
+                        .setUid(10123))
+                .build());
+        cases.put("installed_apps", Envelope.newBuilder()
+                .setInstalledApps(InstalledApps.newBuilder().addPackageNames("com.example.notes")
+                        .addUnlistedApps(UnlistedApp.newBuilder().setPackageName("com.example.server")
+                                .setLabel("Server").setUid(10124))
+                        .setComplete(true))
                 .build());
         cases.put("package_state_installed", Envelope.newBuilder()
                 .setPackageState(PackageState.newBuilder().setRequestId(7).setInstalled(true)

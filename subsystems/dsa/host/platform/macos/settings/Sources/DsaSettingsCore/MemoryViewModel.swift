@@ -1,14 +1,31 @@
 import Foundation
 
-/// One line of the memory page: what it is, a detail, and its size.
+/// One line of the memory page: what it is, what it is for, its size, and an app's icon.
 public struct MemoryRow: Equatable, Hashable, Sendable {
     public var label: String
     public var detail: String
     public var size: String
+    public var icon: Data?
 }
 
-/// The Memory page: the host processes that run Android, the VM's size, and Android's own
-/// breakdown down to its kernel.
+/// A part of the memory as the page shows it: its sum, its largest rows, and the others once the
+/// user asks for them.
+public struct MemoryPartView: Equatable, Sendable, Identifiable {
+    /// How many rows show until the user asks for the others.
+    public static let largest = 3
+
+    public var part: String
+    public var title: String
+    public var size: String
+    public var rows: [MemoryRow]
+    public var moreText: String?
+
+    public var id: String { part }
+    public var isApps: Bool { part == "apps" }
+}
+
+/// The Memory page: what Android and DSA hold of this Mac's memory, each page once, by app, by
+/// service of Android's, by what the kernel uses it for and by program.
 @MainActor
 public final class MemoryViewModel: ObservableObject {
     private let service: DsaService
@@ -18,130 +35,104 @@ public final class MemoryViewModel: ObservableObject {
     @Published public private(set) var report: MemoryReport?
     @Published public private(set) var error: String?
 
+    /// The parts whose every row shows.
+    @Published private var opened: Set<String> = []
+
+    /// The icon of each app on the page, empty for one that has none. An app is asked for once,
+    /// when it first shows.
+    @Published private var icons: [String: Data] = [:]
+
     public init(service: DsaService, text: TextSource, stream: LogStream? = nil) {
         self.service = service
         self.text = text
         self.stream = stream
     }
 
-    /// The page's total: the processes it shows as rows, each as its row shows it. dsa adds it
-    /// up from the same processes.
-    public var hostTotal: String { Format.size(report?.pageTotalKb ?? 0) }
-    /// Whether a process of the user's Android runs: the service, which runs for the whole
-    /// Mac, does not count.
-    public var hostRunning: Bool { (report?.host ?? []).contains { $0.role != .service } }
-    /// Whether the report says no host process of the user's Android runs.
-    public var hostNotRunning: Bool { report != nil && !hostRunning }
-    public var guestReported: Bool { report?.guest != nil }
-    public var guestTotal: String { report?.guest.map { Format.size($0.totalKb) } ?? "" }
-    public var guestAvailable: String { report?.guest.map { Format.size($0.availableKb) } ?? "" }
+    public var total: String { Format.size(report?.totalKb ?? 0) }
 
-    private func used(_ guest: GuestMemoryInfo) -> UInt64 {
-        guest.totalKb - min(guest.availableKb, guest.totalKb)
-    }
-
-    /// How full the guest's memory is, from 0 to 1.
-    public var guestUsedFraction: Double {
-        guard let guest = report?.guest, guest.totalKb > 0 else {
-            return 0
+    /// What the total is made of.
+    public var split: String {
+        guard let report else {
+            return ""
         }
-        return Double(used(guest)) / Double(guest.totalKb)
+        guard let shared = report.sharedKb else {
+            return text.format("Memory_SplitUnknown", Format.size(report.privateKb))
+        }
+        return text.format("Memory_Split", Format.size(report.privateKb), Format.size(shared))
     }
 
-    public var guestAge: String {
-        report?.guest.map { text.format("Memory_ReportAge", $0.ageSeconds) } ?? ""
+
+    /// Whether the report says nothing of the user's Android runs: the service, which runs for
+    /// the whole Mac, does not count.
+    public var notRunning: Bool {
+        guard let report else {
+            return false
+        }
+        return report.parts.flatMap(\.rows).allSatisfy { $0.about == "service" }
     }
 
-    /// What the VM holds on the host now, or empty without a VM.
-    public var vmSize: String {
-        let vm = (report?.host ?? []).filter { $0.role == .vm }
-        return vm.isEmpty ? "" : Format.size(vm.reduce(0) { $0 + $1.ownKb })
-    }
-
-    public var hasVmSize: Bool { !vmSize.isEmpty }
-
-    /// What Android uses of its memory: all of it but what is free for the taking.
-    public var guestUsed: String { report?.guest.map { Format.size(used($0)) } ?? "" }
-
-    /// Free guest memory the VM still holds on the host, which the host has not taken back yet.
-    public var vmBeyondGuest: String { report?.vmBeyondGuestKb.map { Format.size($0) } ?? "" }
-    public var hasVmBeyondGuest: Bool { report?.vmBeyondGuestKb != nil }
-    public var kernelReported: Bool { report?.guest?.kernel != nil }
-
-    /// A row for every process the report puts on the page, so the rows add up to `hostTotal`.
-    /// A role this app does not know still gets its row, under a general label.
-    public var hostRows: [MemoryRow] {
-        (report?.host ?? []).map { p in
-            MemoryRow(label: text.get(p.role.map { role in "Role_\(role.rawValue)" } ?? "Role_Other"),
-                      detail: text.format(p.role == .service ? "Memory_ServiceDetail" : "Memory_ProcessDetail",
-                                          p.pid, Format.size(p.privateKb)),
-                      size: Format.size(p.ownKb))
+    public var parts: [MemoryPartView] {
+        (report?.parts ?? []).filter { !$0.rows.isEmpty }.map { part in
+            let isOpen = opened.contains(part.part)
+            let hidden = part.rows.count - MemoryPartView.largest
+            return MemoryPartView(
+                part: part.part, title: text.get("MemoryPart_\(part.part)"), size: Format.size(part.sizeKb),
+                rows: part.rows.prefix(isOpen ? part.rows.count : MemoryPartView.largest).map(row),
+                moreText: hidden <= 0 ? nil : isOpen ? text.get("Memory_Fewer") : text.format("Memory_More", hidden))
         }
     }
 
-    /// Android's breakdown: the apps and the system, the caches, the kernel's reclaimable
-    /// caches, shared memory and compressed swap, and what is free.
-    public var guestRows: [MemoryRow] {
-        guard let g = report?.guest else {
-            return []
+    /// Shows the other rows of a part, or only the largest again.
+    public func toggle(_ part: String) {
+        if opened.remove(part) == nil {
+            opened.insert(part)
         }
-        // What the processes cost: in memory, plus their compressed share of zram. A service that
-        // does not say counts their PSS as in memory.
-        let apps = g.apps ?? MemoryShare(residentKb: g.totalPssKb, compressedKb: 0)
-        var rows = [
-            MemoryRow(label: text.get("Memory_Apps"), detail: shareDetail(apps), size: Format.size(apps.totalKb)),
-            MemoryRow(label: text.get("Memory_Cache"), detail: text.get("Memory_CacheDetail"), size: Format.size(g.cachedKb + g.buffersKb)),
-            MemoryRow(label: text.get("Memory_Kernel"), detail: text.get("Memory_KernelDetail"), size: Format.size(g.slabReclaimableKb)),
-            MemoryRow(label: text.get("Memory_Shared"), detail: text.get("Memory_SharedDetail"), size: Format.size(g.shmemKb)),
-            MemoryRow(label: text.get("Memory_Zram"), detail: text.format("Memory_ZramDetail", Format.size(g.zramOriginalKb)),
-                      size: Format.size(g.zramUsedKb)),
-            MemoryRow(label: text.get("Memory_Free"), detail: text.get("Memory_FreeDetail"), size: Format.size(g.freeKb)),
-        ]
-        // Google Play services, which the user chose to install, on a row of its own, so what
-        // it costs is not taken for what Android and DSA cost.
-        if let play = g.googlePlay {
-            rows.insert(MemoryRow(label: text.get("Memory_GooglePlay"),
-                                  detail: text.format("Memory_GooglePlayDetail", play.processes, shareDetail(play.cost)),
-                                  size: Format.size(play.cost.totalKb)), at: 1)
-        }
-        return rows
     }
 
-    /// "N in memory, M compressed", the compressed part unknown when zram could not measure it.
-    private func shareDetail(_ share: MemoryShare) -> String {
-        text.format("Memory_AppsDetail", Format.size(share.residentKb),
-                    share.compressedKb.map { Format.size($0) } ?? text.get("Memory_Unknown"))
+    private func row(_ use: MemoryUse) -> MemoryRow {
+        // An app and a process nobody described have a name of their own.
+        let described = !use.about.isEmpty
+        var details: [String] = []
+        switch use.presence {
+        case "front": details.append(text.get("Memory_Front"))
+        case "background": details.append(text.get("Memory_Background"))
+        case "cached": details.append(text.get("Memory_Cached"))
+        default: break
+        }
+        if described {
+            details.append(word("MemoryRow_\(use.about)_Text", use.text))
+        }
+        if use.processes > 1 {
+            details.append(text.format("Memory_Processes", use.processes))
+        }
+        return MemoryRow(label: described ? word("MemoryRow_\(use.about)", use.title) : use.title,
+                         detail: details.joined(separator: " · "), size: Format.size(use.sizeKb),
+                         icon: icons[use.package].flatMap { $0.isEmpty ? nil : $0 })
     }
 
-    /// The kernel's own memory, part by part, as `dsa memory` shows it.
-    public var kernelRows: [MemoryRow] {
-        guard let k = report?.guest?.kernel else {
-            return []
-        }
-        var rows = [
-            MemoryRow(label: text.get("Memory_KernelSlab"), detail: text.get("Memory_KernelSlabDetail"), size: Format.size(k.slabUnreclaimableKb)),
-            MemoryRow(label: text.get("Memory_KernelStacks"), detail: text.get("Memory_KernelStacksDetail"), size: Format.size(k.kernelStackKb)),
-            MemoryRow(label: text.get("Memory_KernelPageTables"), detail: text.get("Memory_KernelPageTablesDetail"), size: Format.size(k.pageTablesKb)),
-            MemoryRow(label: text.get("Memory_KernelVmalloc"), detail: text.get("Memory_KernelVmallocDetail"), size: Format.size(k.vmallocUsedKb)),
-            MemoryRow(label: text.get("Memory_KernelPercpu"), detail: text.get("Memory_KernelPercpuDetail"), size: Format.size(k.percpuKb)),
-            MemoryRow(label: text.get("Memory_KernelUnaccounted"), detail: text.get("Memory_KernelUnaccountedDetail"), size: Format.size(k.unaccountedKb)),
-        ]
-        if let reserved = k.reservedAtBootKb {
-            rows.append(MemoryRow(
-                label: text.get("Memory_KernelReserved"),
-                detail: text.format("Memory_KernelReservedDetail", Format.size(k.memOnlineKb), Format.size(k.cmaTotalKb)),
-                size: Format.size(reserved)))
-        }
-        return rows
+    /// The text of `key`, or what dsa calls it for a thing this app does not know.
+    private func word(_ key: String, _ english: String) -> String {
+        let word = text.get(key)
+        return word == key ? english : word
     }
 
-    public var guestProcessRows: [MemoryRow] {
-        (report?.guest?.topProcesses ?? []).map {
-            MemoryRow(label: $0.name,
-                      detail: $0.googlePlay
-                          ? text.format("Memory_GuestProcessGooglePlay", $0.pid)
-                          : text.format("Memory_GuestProcessDetail", $0.pid),
-                      size: Format.size($0.cost?.totalKb ?? $0.pssKb))
+    /// Reads the icons of the apps on the page that were not asked for yet, from the list the
+    /// Apps page shows.
+    private func readIcons() async {
+        let missing = Set((report?.parts ?? []).flatMap(\.rows).map(\.package))
+            .filter { !$0.isEmpty && icons[$0] == nil }
+        guard !missing.isEmpty else {
+            return
+        }
+        for package in missing {
+            icons[package] = Data()
+        }
+        // The rows stand without their icons when Android cannot be asked.
+        guard let list = try? await AppsService(cli: service.cli).listIfRunning() else {
+            return
+        }
+        for app in list.apps where icons[app.package] != nil && !app.iconPng.isEmpty {
+            icons[app.package] = app.iconPng
         }
     }
 
@@ -150,6 +141,7 @@ public final class MemoryViewModel: ObservableObject {
         do {
             report = try await service.memory()
             error = nil
+            await readIcons()
         } catch {
             self.error = Format.problem(text, error)
         }
@@ -168,6 +160,7 @@ public final class MemoryViewModel: ObservableObject {
                 case .memory(let now):
                     report = now
                     error = nil
+                    await readIcons()
                 case .error(let why):
                     error = Format.problem(text, DsaError(.refused, why))
                 case .unreachable(let why):

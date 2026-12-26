@@ -5,6 +5,7 @@
 //! one made before: the loop says when somebody is there, and the socket is taken then.
 
 use super::Place;
+use crate::apart::How;
 use crate::links::host::{checked, Busy};
 use crate::links::sockets::{self, last, number_of};
 use crate::poll::{self, errno};
@@ -24,19 +25,29 @@ impl Socket {
         socket: usize,
         at: SocketAddr,
         ipv6_alone: bool,
-    ) -> Result<(Self, SocketAddr), i32> {
+        how: How,
+    ) -> Result<(Self, SocketAddr, bool), i32> {
         // SAFETY: the caller gives the socket away.
         let busy = unsafe { Busy::of(socket) }.map_err(number_of)?;
-        let here = busy
+        let (here, nobody_has_all) = busy
             .with(|socket| {
                 if at.is_ipv6() {
                     let alone = libc::c_int::from(ipv6_alone);
                     sockets::set(socket, libc::IPPROTO_IPV6, libc::IPV6_V6ONLY, &alone);
                 }
-                sockets::have(socket, at)?;
-                sockets::here(socket).ok_or_else(last)
+                let nobody_has_all = sockets::own(socket, at, how)?;
+                Ok::<_, i32>((sockets::here(socket).ok_or_else(last)?, nobody_has_all))
             })
             .ok_or(super::GONE)??;
+        Ok((Self { busy }, here, nobody_has_all))
+    }
+
+    /// One that has its address and listens already.
+    pub(super) fn listening(socket: usize) -> Result<(Self, SocketAddr), i32> {
+        // SAFETY: the caller gives the socket away.
+        let busy = unsafe { Busy::of(socket) }.map_err(number_of)?;
+        let here = busy.with(|socket| sockets::here(socket).ok_or_else(last));
+        let here = here.ok_or(super::GONE)??;
         Ok((Self { busy }, here))
     }
 

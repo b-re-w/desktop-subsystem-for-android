@@ -16,7 +16,8 @@
 use std::collections::HashSet;
 use std::sync::{Arc, Weak};
 use std::thread;
-use std::time::Duration;
+
+use dsx_transport::Stop;
 
 // Each host's `HostRootStore`: how it reads its trust stores and waits for them to change.
 #[cfg(windows)]
@@ -37,11 +38,6 @@ pub const MAX_CERTIFICATES: usize = 500;
 
 /// The largest certificate the guest is given, in bytes. A root certificate is a few KiB.
 pub const MAX_CERTIFICATE_LEN: usize = 64 * 1024;
-
-/// How long the watcher waits for the store to say it changed before it reads it again anyway.
-/// A store that cannot say (a folder made after the watch began, a key that did not exist) is
-/// still followed, at this pace.
-pub const RESCAN: Duration = Duration::from_secs(60);
 
 /// Where a certificate was found, as the local API names it.
 pub mod source {
@@ -105,9 +101,11 @@ pub trait HostRootStore: Send + Sync {
     /// left out. The order is the stores' order; [`added_roots`] drops the repeats.
     fn added_roots(&self) -> Result<Vec<FoundCertificate>, String>;
 
-    /// Waits until a store may have changed, or `timeout` has passed. It may return early for
-    /// no reason: the watcher reads the stores again and sends only what changed.
-    fn wait_for_change(&self, timeout: Duration);
+    /// Calls `changed` once the operating system tells of the stores' changes, and again each
+    /// time one of them may have changed, until `stop`: what changes while `changed` runs calls
+    /// it once more, so whoever reads the stores in it misses nothing. It sleeps in between,
+    /// and may call `changed` for no reason. An error says why the stores are followed no more.
+    fn follow(&self, stop: &Stop, changed: &mut dyn FnMut()) -> Result<(), String>;
 }
 
 /// What a certificate says of itself, read from its DER encoding.
@@ -288,21 +286,34 @@ pub fn imported(certificate: &FoundCertificate) -> ImportedCertificate {
     }
 }
 
-/// Follows `store` on a thread of its own until `alive` returns `None`: reads it now, and again
-/// each time it may have changed, and hands each new set of added roots to `changed`. A read that
-/// fails is logged and the last set kept, so a store that cannot be read for a moment does not
-/// take the guest's certificates away.
+/// Follows a store ([`watch`]) for as long as it is kept.
+pub struct Watch(Stop);
+
+impl Drop for Watch {
+    fn drop(&mut self) {
+        self.0.stop();
+    }
+}
+
+/// Follows `store` on a thread of its own while the returned value is kept and `owner` lives:
+/// reads it now, and again each time it may have changed, and hands each new set of added roots
+/// to `changed`. A read that fails is logged and the last set kept, so a store that cannot be
+/// read for a moment does not take the guest's certificates away.
 pub fn watch<T: Send + Sync + 'static>(
     store: Arc<dyn HostRootStore>,
     owner: Weak<T>,
     changed: impl Fn(&T, Vec<FoundCertificate>) + Send + 'static,
-) {
+) -> Watch {
+    let stop = Stop::new();
+    let watch = Watch(stop.clone());
     let spawned = thread::Builder::new()
         .name("host-certificates".into())
         .spawn(move || {
             let mut last: Option<Vec<FoundCertificate>> = None;
             let mut reported = false;
-            loop {
+            let looked = std::cell::Cell::new(false);
+            let mut look = || {
+                looked.set(true);
                 let found =
                     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| store.added_roots()))
                         .unwrap_or_else(|_| Err("reading the trust stores panicked".into()));
@@ -329,18 +340,21 @@ pub fn watch<T: Send + Sync + 'static>(
                         }
                     }
                 }
-                if owner.strong_count() == 0 {
-                    return;
-                }
-                store.wait_for_change(RESCAN);
-                if owner.strong_count() == 0 {
-                    return;
+            };
+            if let Err(why) = store.follow(&stop, &mut look) {
+                eprintln!(
+                    "host certificates: Android hears of a certificate added or removed on this \
+                     computer only when it is started again: {why}"
+                );
+                if !looked.get() {
+                    look();
                 }
             }
         });
     if let Err(error) = spawned {
         eprintln!("host certificates: the trust stores cannot be followed: {error}");
     }
+    watch
 }
 
 // ---------------------------------------------------------------------------------------------

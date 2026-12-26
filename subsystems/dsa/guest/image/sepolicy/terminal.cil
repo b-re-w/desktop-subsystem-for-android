@@ -1,0 +1,38 @@
+; Desktop Subsystem for Android (DSA)
+; The host's terminal: `dsa shell` on the host asks for a shell here over the control channel,
+; never through adb, and the shell has a connection to the host of its own. init starts the
+; shell host (dsa-channeld --shell-host) only while the host has a shell open (vendor.dsa.shell,
+; dsa-channeld.rc), as the shell user in Android's own shell
+; domain, and the shells it starts stay in that domain. A shell may therefore do exactly what
+; adb shell may, enforced by the platform's own rules, and asks for root through su as adb shell
+; does (su.cil). The platform lets init enter that domain through /system/bin/sh alone, so the
+; service is a shell that runs the daemon's program in its place.
+
+(type dsa_shell_prop)
+(roletype object_r dsa_shell_prop)
+(typeattributeset property_type (dsa_shell_prop))
+(typeattributeset vendor_property_type (dsa_shell_prop))
+(allow dsa_channeld dsa_shell_prop (property_service (set)))
+(allow dsa_channeld dsa_shell_prop (file (read open getattr map)))
+(allow vendor_init dsa_shell_prop (file (read open getattr map)))
+
+; The daemon's program, run in the shell domain with no change of domain.
+(allow shell dsa_channeld_exec (file (read open getattr map execute execute_no_trans)))
+; It reaches the daemon on /dev/socket/dsa_shell. The platform lets none of its own domains
+; connect to a socket of a vendor's domain, nor a vendor's domain to one of its own, and lets
+; either use a socket that is connected already. So init, which makes the socket for the daemon
+; (dsa-channeld.rc), gives it the label of the shell domain: the shell host connects to its own
+; domain, as every domain may, and the daemon takes the connection. The file is of a type of
+; ours, which the shell domain may write, as connecting asks. The daemon refuses whoever is not
+; the shell user.
+(type dsa_shell_socket)
+(roletype object_r dsa_shell_socket)
+(typeattributeset file_type (dsa_shell_socket))
+(allow shell dsa_shell_socket (sock_file (write)))
+(allow dsa_channeld shell (unix_stream_socket (read write getattr setopt getopt shutdown listen accept)))
+; The daemon hands it each shell's connection to the host, which the daemon opened: a socket of
+; the device the kernel has for the host's program, or a vsock socket in a VM. The shell domain
+; still opens neither itself.
+(allow shell dsa_channeld (fd (use)))
+(allow shell dsa_channeld (unix_stream_socket (read write getattr setopt getopt shutdown)))
+(allow shell dsa_channeld (vsock_socket (read write getattr setopt getopt shutdown)))

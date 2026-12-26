@@ -11,10 +11,39 @@
 
 use std::io;
 use std::sync::{Condvar, Mutex, MutexGuard};
-use std::time::Instant;
+use std::time::{Duration, Instant};
+
+/// What one of the kernel's processors sleeps on while it has nothing to do.
+pub(super) struct Ring(Condvar);
+
+impl Ring {
+    pub(super) fn new() -> io::Result<Ring> {
+        Ok(Ring(Condvar::new()))
+    }
+
+    /// Wakes who sleeps on it. The caller has the lock that whoever sleeps waits with.
+    pub(super) fn ring(&self) {
+        self.0.notify_one();
+    }
+
+    /// No other process rings it: no kernel's code runs in a compartment on these hosts.
+    pub(super) fn number(&self) -> Option<usize> {
+        None
+    }
+
+    /// Lets go of `held`, sleeps until [`Ring::ring`], and takes the lock again. It may also return
+    /// earlier.
+    pub(super) fn wait<'a, T>(
+        &self,
+        held: MutexGuard<'a, T>,
+        _lock: &'a Mutex<T>,
+    ) -> MutexGuard<'a, T> {
+        self.0.wait(held).unwrap_or_else(|held| held.into_inner())
+    }
+}
 
 /// What the kernel's timer thread sleeps on until the first time a processor asked for, or
-/// until a processor asks for another.
+/// until a processor asks for one before it.
 pub(super) struct Alarm {
     rung: Condvar,
 }
@@ -26,7 +55,7 @@ impl Alarm {
         })
     }
 
-    /// Wakes the timer thread: a processor asked for another time, or the kernel is gone. The
+    /// Wakes the timer thread: a processor asked for an earlier time, or the kernel is gone. The
     /// change it tells of was made under the lock the timer thread waits with, so a timer thread
     /// that has not begun to wait yet finds it.
     pub(super) fn ring(&self) {
@@ -74,6 +103,11 @@ pub(super) fn monotonic() -> u64 {
     // SAFETY: `now` is a whole timespec of this frame's; the clock always exists.
     unsafe { libc::clock_gettime(CLOCK, &mut now) };
     now.tv_sec as u64 * 1_000_000_000 + now.tv_nsec as u64
+}
+
+/// How long the computer was awake: this clock stops while it sleeps.
+pub(super) fn awake() -> Duration {
+    Duration::from_nanos(monotonic())
 }
 
 #[cfg(test)]

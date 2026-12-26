@@ -5,6 +5,7 @@ import os
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 SPEC = importlib.util.spec_from_file_location("make_package", Path(__file__).with_name("make-package.py"))
@@ -79,6 +80,14 @@ class MakePackageTests(unittest.TestCase):
         for bad in [":a:M::\\x7f::/vendor/bin/runner:P\n", ":a:M::\\x7f::/system/bin/x/runner:P\n", "a:b"]:
             with self.assertRaises(SystemExit, msg=bad):
                 make_package.bound_rule(bad)
+
+    def test_fr51_the_image_keeps_every_file_as_whole_pages_the_host_can_show(self):
+        with unittest.mock.patch.object(make_package.subprocess, "run") as run:
+            make_package.make_image("mkfs.erofs", "staging", "system.img")
+        command = run.call_args.args[0]
+        self.assertFalse([word for word in command if word.startswith(("-z", "-C"))],
+                         "a compressed file is unpacked into the guest's own cache")
+        self.assertIn("--chunksize=4096", command)
 
     def test_fr25_a_bundle_without_the_library_is_refused(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -7,10 +7,14 @@
 //! applies it to the processes that run the guest's processors. Nothing here names an
 //! operating system.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
 use dsa_protocol::control::{self, PowerHintKind};
+
+use crate::resize_trace::{utc_stamp, wall_now};
+use crate::session::GuestPower;
 
 /// android.hardware.power's Mode values the host acts on.
 pub mod mode {
@@ -100,10 +104,21 @@ pub enum Performance {
     /// Slowly, on the host's efficient cores and clocks: the guest's display is off, it is in
     /// Doze, or low power is on, no performance mode or boost is, and no task window is shown.
     Efficient,
-    /// As the host schedules any program.
+    /// As a program the user works with: not before the others, and never slowed to save power.
     Normal,
     /// At full speed, never throttled: a performance mode or a boost is on.
     Full,
+}
+
+impl Performance {
+    /// Words for the log.
+    pub fn describe(self) -> &'static str {
+        match self {
+            Performance::Full => "at full speed",
+            Performance::Normal => "as any program",
+            Performance::Efficient => "frugally",
+        }
+    }
 }
 
 /// One power hint, as the guest's power HAL sent it.
@@ -256,5 +271,66 @@ impl PowerHints {
             .copied()
             .filter(|until| *until > now)
             .min()
+    }
+}
+
+/// Follows the power hints of a user's Android until its session is gone, and has the host run
+/// Android's processes as they ask: `apply` is called once for each change, and again after a
+/// failure only when the next hint comes. It waits for the next hint, or for the end of the boost
+/// under way when there is one, and for nothing else. `user` names the user in the log.
+pub fn follow(
+    hints: Receiver<GuestPower>,
+    user: &str,
+    mut apply: impl FnMut(Performance) -> Result<(), String>,
+) {
+    let mut policy = PowerHints::new();
+    // A new guest runs as any program until it asks for more or less.
+    let mut applied = Performance::Normal;
+    let mut failed: HashSet<Performance> = HashSet::new();
+    loop {
+        let now = Instant::now();
+        let event = match policy.next_change(now) {
+            Some(at) => hints.recv_timeout(at.saturating_duration_since(now)),
+            None => hints.recv().map_err(|_| RecvTimeoutError::Disconnected),
+        };
+        match event {
+            Ok(GuestPower::Hint(hint)) => policy.hint(hint, Instant::now()),
+            Ok(GuestPower::WindowsShown(shown)) => policy.windows_shown(shown),
+            Ok(GuestPower::HostInput) => policy.host_input(Instant::now()),
+            Ok(GuestPower::Stopped) => {
+                policy.clear();
+                applied = Performance::Normal;
+                failed.clear();
+                continue;
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return,
+        }
+        let received = Instant::now();
+        let wanted = policy.performance(received);
+        if applied == wanted {
+            continue;
+        }
+        match apply(wanted) {
+            Ok(()) => {
+                applied = wanted;
+                let now = Instant::now();
+                eprintln!(
+                    "{user}: power: {} running Android {} ({}; took {} us)",
+                    utc_stamp(wall_now()),
+                    wanted.describe(),
+                    policy.explain(now),
+                    now.saturating_duration_since(received).as_micros()
+                );
+            }
+            Err(why) => {
+                if failed.insert(wanted) {
+                    eprintln!(
+                        "{user}: power: could not run Android {}: {why}",
+                        wanted.describe()
+                    );
+                }
+            }
+        }
     }
 }

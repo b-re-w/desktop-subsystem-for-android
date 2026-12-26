@@ -201,12 +201,17 @@ pub struct TaskUpdated {
     /// and landscape. False when the agent cannot read it.
     #[prost(bool, tag = "42")]
     pub non_resizeable: bool,
+    /// The Linux user ID the task's app runs as (ApplicationInfo.uid), the user's part included.
+    /// An app may name its processes as it likes, so the host tells an app's process by it where
+    /// the name does not start with the package. 0 when the agent cannot read it.
+    #[prost(uint32, tag = "43")]
+    pub uid: u32,
 }
 /// An app overlay window: a window an app adds over other apps with the "display over other
 /// apps" permission (SYSTEM_ALERT_WINDOW), such as floating lyrics, a chat head or a screen
 /// filter. It is not part of any task, so the agent reports it as a window of its own, in a
 /// TaskUpdated with `overlay` set, and the host shows it in a borderless window of its own that
-/// stays above the others. The hwcomposer sends its frames as it sends a task's (TaskFrames),
+/// stays above the others (a dialog of the system, `system_dialog`, does not). The hwcomposer sends its frames as it sends a task's (TaskFrames),
 /// and TaskRemoved ends it: when its app removes or hides it, when the app's process dies.
 ///
 /// An overlay's ID is in the same space as task IDs and never equals one: the agent numbers
@@ -252,6 +257,12 @@ pub struct OverlayWindow {
     /// app with no task, which the host shows on its own. `package_name` is then that app's.
     #[prost(int32, tag = "5")]
     pub owner_task_id: i32,
+    /// Whether the window is a dialog of the system rather than an app's overlay, about an app or
+    /// about none. The type does not say it: an app built for Android 7.1 or older adds its
+    /// overlays with the same types. The host's window of a dialog of the system is an ordinary
+    /// one among the user's windows, which others may cover; an app's overlay stays above them.
+    #[prost(bool, tag = "6")]
+    pub system_dialog: bool,
 }
 /// Host to guest: the apps whose tasks start below the title bar, as the user chose for each
 /// (the per-app window setting). A task of one of these packages gets no status bar inset,
@@ -673,6 +684,39 @@ pub struct InstalledApp {
     /// games.
     #[prost(bool, tag = "15")]
     pub game: bool,
+    /// The Linux user ID the app runs as (ApplicationInfo.uid), the user's part included. The
+    /// host tells by it which app a port of the guest is, as an app may name its processes as it
+    /// likes. 0 when the agent cannot read it.
+    #[prost(uint32, tag = "16")]
+    pub uid: u32,
+}
+/// An installed app that no launcher lists. Its icon comes in a message of its own
+/// (UnlistedAppIcon), as those of the others do.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct UnlistedApp {
+    #[prost(string, tag = "1")]
+    pub package_name: ::prost::alloc::string::String,
+    /// The app's own name; its package name when it has none.
+    #[prost(string, tag = "2")]
+    pub label: ::prost::alloc::string::String,
+    /// As InstalledApp's.
+    #[prost(uint32, tag = "3")]
+    pub uid: u32,
+}
+/// Guest to host, from the agent: the icon of an app that no launcher lists, whose processes the
+/// host shows by it. The agent sends it on each connection for every such app, and again when the
+/// app is updated, before the InstalledApps that names the app.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct UnlistedAppIcon {
+    #[prost(string, tag = "1")]
+    pub package_name: ::prost::alloc::string::String,
+    /// As InstalledApp's.
+    #[prost(bytes = "vec", tag = "2")]
+    pub icon_png: ::prost::alloc::vec::Vec<u8>,
+    /// When the app was last updated, in milliseconds since the Unix epoch: the host keeps what it
+    /// made for an app until this changes.
+    #[prost(uint64, tag = "3")]
+    pub last_update_time_ms: u64,
 }
 /// The native libraries of one ABI: the file names under `lib/<abi>/` of an APK, or of an APK
 /// and its splits together.
@@ -780,10 +824,20 @@ pub struct UninstallResult {
 /// this connection. The agent sends it on each connection and whenever an app is installed,
 /// updated or removed; an app it no longer names has been removed. Each app goes in a message
 /// of its own, so no message has to carry every icon at once.
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+#[derive(Clone, PartialEq, ::prost::Message)]
 pub struct InstalledApps {
     #[prost(string, repeated, tag = "1")]
     pub package_names: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
+    /// The installed apps that no launcher lists, by package name: a turned off app, a keyboard, a
+    /// part of the system that runs as an app does. The host shows them only where it names whose a
+    /// process or a port of the guest is.
+    #[prost(message, repeated, tag = "2")]
+    pub unlisted_apps: ::prost::alloc::vec::Vec<UnlistedApp>,
+    /// Whether that is every app: false while the user's storage is locked, when only the apps
+    /// that run that early can be read. An app that a complete list lacks is not installed any
+    /// more, and the host forgets what the user chose for it.
+    #[prost(bool, tag = "3")]
+    pub complete: bool,
 }
 /// One of an app's launcher shortcuts, as Android's ShortcutManager keeps them: a static one
 /// from the app's manifest, a dynamic one the app published, or one pinned at the app's
@@ -1110,6 +1164,20 @@ pub struct TasksShown {
     #[prost(int32, repeated, tag = "1")]
     pub task_ids: ::prost::alloc::vec::Vec<i32>,
 }
+/// Host to guest, to the agent: the guest's processes the host's graphics renderer waits for.
+/// While the guest rests with no window shown the host ends its renderer to give its memory
+/// back, but never while an app holds pictures that exist only there. These processes hold some
+/// and have no window of a task: once each is gone, or let go of what it holds, the renderer
+/// ends. The agent ends those that Android keeps only as a cache, by Android's own means, and
+/// leaves the others (one that plays, or runs a foreground service); for its own process it
+/// lets go of what it drew with. Sent on each change, with the whole list; an empty one takes
+/// the last back. The agent takes nothing to be waited for until it is told.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct GraphicsWaits {
+    /// The processes' IDs in the guest.
+    #[prost(uint32, repeated, tag = "1")]
+    pub process_ids: ::prost::alloc::vec::Vec<u32>,
+}
 /// Host to guest: the host computer's power. The guest's health HAL reports it as the battery,
 /// and the agent follows its battery saver. Sent once after the connection opens, when the host
 /// knows it, and on each change.
@@ -1182,6 +1250,21 @@ pub struct HostConnection {
     /// each destination as the host's settings have it.
     #[prost(bool, tag = "9")]
     pub proxied: bool,
+    /// The address of the Wi-Fi's access point, six bytes in lower case hexadecimal with colons
+    /// between them; empty when there is none or the host does not tell it.
+    #[prost(string, tag = "10")]
+    pub bssid: ::prost::alloc::string::String,
+    /// How strong the Wi-Fi's signal is, in dBm; 0 when the host does not tell it.
+    #[prost(sint32, tag = "11")]
+    pub rssi_dbm: i32,
+    /// The middle of the Wi-Fi's channel, in MHz; 0 when the host does not tell it.
+    #[prost(uint32, tag = "12")]
+    pub frequency_mhz: u32,
+    /// How fast the Wi-Fi's link sends and receives, in Mbit/s; 0 when the host does not tell it.
+    #[prost(uint32, tag = "13")]
+    pub tx_mbps: u32,
+    #[prost(uint32, tag = "14")]
+    pub rx_mbps: u32,
 }
 /// Host to guest: the refresh rate the guest's display runs at, in hertz. It is the user's
 /// fastest monitor, lowered to one of the rates the guest's display offers, and at most 60
@@ -1621,12 +1704,34 @@ pub struct ClipboardSharing {
 /// Host to guest: whether the user turned developer mode on. While it is on, the guest's adbd
 /// listens on vsock port 5555, which the host bridges to a port on its loopback address;
 /// while it is off, adbd is stopped. A guest boots with it off; the host says so when it is on,
-/// each time the agent connects, and on every change after that. The control daemon handles it,
-/// not the agent.
+/// or was, each time the agent connects, and on every change after that. The control daemon has
+/// init start or stop adbd; the agent then sets Android's own adb setting to the same.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct DeveloperMode {
     #[prost(bool, tag = "1")]
     pub on: bool,
+}
+/// Host to guest, to the control daemon: the user's adb public key, for adbd to accept. The host
+/// reads it from the user's own folder and sends it each time a program connects to developer
+/// mode's port, before it lets that connection through to adbd: adb makes the key the first time it
+/// runs, which may be after Android started. The daemon has init write it, in place of the one
+/// before, and answers with AdbKeyInPlace once adbd finds it.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct AdbKey {
+    /// The base64 of adbkey.pub, without the user and host after it.
+    #[prost(string, tag = "1")]
+    pub public_key: ::prost::alloc::string::String,
+}
+/// Guest to host, from the control daemon: adbd accepts the key of an AdbKey from now on, or why
+/// it does not.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct AdbKeyInPlace {
+    /// The key it answers.
+    #[prost(string, tag = "1")]
+    pub public_key: ::prost::alloc::string::String,
+    /// Why the key is not in place. Empty when it is.
+    #[prost(string, tag = "2")]
+    pub error: ::prost::alloc::string::String,
 }
 /// Host to guest, to the control daemon: remove the ARM translation package's image that a DSA
 /// from before the add-on disk left on the user's disk (/data/vendor/dsa/arm-translation). The
@@ -1742,6 +1847,25 @@ pub struct GoogleDeviceId {
     #[prost(string, tag = "1")]
     pub id: ::prost::alloc::string::String,
 }
+/// Host to guest, to the agent: asks for DataChecked. The host asks once Android has booted, and
+/// only until Android has opened its data once.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct CheckData {}
+/// Guest to host, from the agent: whether Android can use the data it runs on. It answers
+/// CheckData once the user's storage is unlocked and the agent has read the start of each
+/// installed app's APK from /data.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct DataChecked {
+    /// The ID of the file system /data is on (f_fsid of statvfs).
+    #[prost(fixed64, tag = "1")]
+    pub file_system: u64,
+    /// How many installed apps' files were read.
+    #[prost(uint32, tag = "2")]
+    pub apps: u32,
+    /// Empty when all of them were read; otherwise what could not be, in words.
+    #[prost(string, tag = "3")]
+    pub problem: ::prost::alloc::string::String,
+}
 /// One app's root elevation level, with the Android uid the kernel keys su visibility on.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct RootApp {
@@ -1799,6 +1923,88 @@ pub struct SuDecision {
     /// empty when approved.
     #[prost(string, tag = "3")]
     pub reason: ::prost::alloc::string::String,
+}
+/// Host to guest, to the control daemon: opens a shell for the host's terminal, as the shell
+/// user, in a terminal of its own when `pty` is set. The daemon answers with ShellOutput while
+/// the shell writes, and one ShellExited when it ends (or could not start).
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ShellOpen {
+    /// Chosen by the host, unique among the shells it has open in this guest.
+    #[prost(uint64, tag = "1")]
+    pub shell_id: u64,
+    /// The program and its arguments, run as they are without a shell in between; empty for
+    /// the user's interactive shell.
+    #[prost(string, repeated, tag = "2")]
+    pub command: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
+    /// The terminal's size in character cells, when `pty` is set.
+    #[prost(uint32, tag = "3")]
+    pub rows: u32,
+    #[prost(uint32, tag = "4")]
+    pub cols: u32,
+    /// True for a terminal (an interactive session); false for plain pipes, so a command's
+    /// standard output and standard error stay apart and its bytes pass unchanged.
+    #[prost(bool, tag = "5")]
+    pub pty: bool,
+}
+/// Host to guest: bytes the host's terminal typed or piped into a shell's standard input,
+/// control characters included, which the terminal turns into signals as it would locally.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ShellInput {
+    #[prost(uint64, tag = "1")]
+    pub shell_id: u64,
+    #[prost(bytes = "vec", tag = "2")]
+    pub data: ::prost::alloc::vec::Vec<u8>,
+}
+/// Host to guest: the host's terminal window changed size; the shell's terminal follows.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ShellResize {
+    #[prost(uint64, tag = "1")]
+    pub shell_id: u64,
+    #[prost(uint32, tag = "2")]
+    pub rows: u32,
+    #[prost(uint32, tag = "3")]
+    pub cols: u32,
+}
+/// Host to guest: the shell's standard input ended (`eof`), or the host's terminal went away
+/// and the shell is hung up (`hang_up`).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ShellClose {
+    #[prost(uint64, tag = "1")]
+    pub shell_id: u64,
+    #[prost(bool, tag = "2")]
+    pub hang_up: bool,
+}
+/// Guest to host: what a shell wrote. `stderr` is set for its standard error, which only a
+/// shell without a terminal has apart.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ShellOutput {
+    #[prost(uint64, tag = "1")]
+    pub shell_id: u64,
+    #[prost(bytes = "vec", tag = "2")]
+    pub data: ::prost::alloc::vec::Vec<u8>,
+    #[prost(bool, tag = "3")]
+    pub stderr: bool,
+}
+/// Guest to host: a shell ended, with its exit code (128 plus the signal for one a signal
+/// ended), or could not start (`error` says why, and the code is 127).
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ShellExited {
+    #[prost(uint64, tag = "1")]
+    pub shell_id: u64,
+    #[prost(int32, tag = "2")]
+    pub exit_code: i32,
+    #[prost(string, tag = "3")]
+    pub error: ::prost::alloc::string::String,
+}
+/// Guest to host: a shell took this many more bytes of its ShellInput. The host has at most
+/// SHELL_INPUT_WINDOW bytes on the way that no such message has answered yet; the guest hangs a
+/// shell up whose host sends more.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ShellInputTaken {
+    #[prost(uint64, tag = "1")]
+    pub shell_id: u64,
+    #[prost(uint32, tag = "2")]
+    pub count: u32,
 }
 /// Guest to host, from the agent, which is Android's required package verifier: an install
 /// (by any path: a store, a browser or file app, the host, adb) waits for the host's answer,
@@ -3634,6 +3840,12 @@ pub struct AccessibilityNode {
     /// Set for a top-level node: the window it is the root of.
     #[prost(message, optional, tag = "35")]
     pub window: ::core::option::Option<NodeWindow>,
+    /// What names the node for as long as its window and it live, in every tree of the task and
+    /// whoever reads it: Android's own ID of the window and of the node in it. Another epoch or
+    /// watch gives the node the same one, and no other node ever gets it. Empty when the guest
+    /// cannot say.
+    #[prost(string, tag = "36")]
+    pub stable_id: ::prost::alloc::string::String,
 }
 /// Guest to host, from the agent: something a screen reader should say for a watched task: an
 /// app's announcement or a toast it showed. Sent only while a screen reader listens.
@@ -4937,7 +5149,7 @@ pub struct SpellingResult {
 pub struct Envelope {
     #[prost(
         oneof = "envelope::Body",
-        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 377, 19, 408, 409, 410, 417, 418, 20, 21, 22, 23, 24, 25, 26, 27, 31, 28, 29, 40, 46, 41, 48, 407, 416, 419, 110, 140, 152, 153, 154, 402, 403, 404, 405, 406, 411, 412, 413, 450, 451, 452, 414, 415, 42, 47, 43, 44, 45, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 30, 50, 51, 52, 53, 54, 70, 71, 72, 73, 730, 731, 74, 75, 76, 77, 78, 79, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 80, 81, 82, 83, 84, 85, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 220, 221, 222, 223, 224, 225, 226, 141, 200, 201, 202, 240, 241, 242, 260, 261, 262, 263, 264, 265, 266, 267, 155, 156, 834, 835, 340, 383, 341, 342, 343, 344, 290, 350, 351, 352, 353, 354, 380, 381, 382, 620, 621, 622, 623, 624, 625, 626, 627, 628, 629, 630, 631, 470, 471, 472, 473, 640, 641, 642, 643, 644, 645, 646, 647, 648, 649, 650, 651, 652, 653, 654, 655, 656, 657, 658, 680, 681, 682, 683, 684, 690, 691, 710, 715, 716, 740, 741, 800, 801, 802, 803, 804, 805, 806, 807, 808, 809, 810, 811, 812, 813, 814, 815, 816, 817, 818, 819, 820, 821, 822, 823, 824, 825, 826, 827, 828, 829, 830, 831, 832, 833, 836, 900, 901, 902, 903, 904"
+        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 377, 19, 408, 409, 410, 417, 418, 20, 21, 22, 23, 930, 24, 25, 26, 27, 31, 28, 29, 40, 46, 41, 48, 407, 416, 419, 110, 140, 142, 143, 152, 153, 154, 402, 403, 404, 405, 406, 411, 412, 413, 450, 451, 452, 414, 415, 42, 47, 43, 44, 45, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 30, 50, 51, 52, 53, 54, 70, 71, 72, 73, 730, 731, 74, 75, 76, 77, 78, 79, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 80, 81, 82, 83, 84, 85, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 220, 221, 222, 223, 224, 225, 226, 141, 200, 201, 202, 240, 241, 242, 260, 261, 262, 263, 264, 265, 266, 267, 155, 156, 834, 835, 340, 383, 341, 342, 343, 344, 290, 350, 351, 352, 353, 354, 380, 381, 382, 620, 621, 622, 623, 624, 625, 626, 627, 628, 629, 630, 631, 470, 471, 472, 473, 640, 641, 642, 643, 644, 645, 646, 647, 648, 649, 650, 651, 652, 653, 654, 655, 656, 657, 658, 680, 681, 682, 683, 684, 690, 691, 710, 715, 716, 717, 740, 741, 800, 801, 802, 803, 804, 805, 806, 807, 808, 809, 810, 811, 812, 813, 814, 815, 816, 817, 818, 819, 820, 821, 822, 823, 824, 825, 826, 827, 828, 829, 830, 831, 832, 833, 836, 900, 901, 902, 903, 904, 905, 906, 920, 921, 922, 923, 924, 925, 926"
     )]
     pub body: ::core::option::Option<envelope::Body>,
 }
@@ -5003,6 +5215,8 @@ pub mod envelope {
         InstalledApp(super::InstalledApp),
         #[prost(message, tag = "23")]
         InstalledApps(super::InstalledApps),
+        #[prost(message, tag = "930")]
+        UnlistedAppIcon(super::UnlistedAppIcon),
         #[prost(message, tag = "24")]
         AgentConnected(super::AgentConnected),
         #[prost(message, tag = "25")]
@@ -5035,6 +5249,10 @@ pub mod envelope {
         PowerHint(super::PowerHint),
         #[prost(message, tag = "140")]
         DeveloperMode(super::DeveloperMode),
+        #[prost(message, tag = "142")]
+        AdbKey(super::AdbKey),
+        #[prost(message, tag = "143")]
+        AdbKeyInPlace(super::AdbKeyInPlace),
         #[prost(message, tag = "152")]
         ArmTranslationRemove(super::ArmTranslationRemove),
         #[prost(message, tag = "153")]
@@ -5391,6 +5609,8 @@ pub mod envelope {
         CaptionCompat(super::CaptionCompat),
         #[prost(message, tag = "716")]
         CaptionGeometry(super::CaptionGeometry),
+        #[prost(message, tag = "717")]
+        GraphicsWaits(super::GraphicsWaits),
         #[prost(message, tag = "740")]
         GetWidgetPreviews(super::GetWidgetPreviews),
         #[prost(message, tag = "741")]
@@ -5475,6 +5695,24 @@ pub mod envelope {
         UserAuthResult(super::UserAuthResult),
         #[prost(message, tag = "904")]
         FingerprintTouch(super::FingerprintTouch),
+        #[prost(message, tag = "905")]
+        CheckData(super::CheckData),
+        #[prost(message, tag = "906")]
+        DataChecked(super::DataChecked),
+        #[prost(message, tag = "920")]
+        ShellOpen(super::ShellOpen),
+        #[prost(message, tag = "921")]
+        ShellInput(super::ShellInput),
+        #[prost(message, tag = "922")]
+        ShellResize(super::ShellResize),
+        #[prost(message, tag = "923")]
+        ShellClose(super::ShellClose),
+        #[prost(message, tag = "924")]
+        ShellOutput(super::ShellOutput),
+        #[prost(message, tag = "925")]
+        ShellExited(super::ShellExited),
+        #[prost(message, tag = "926")]
+        ShellInputTaken(super::ShellInputTaken),
     }
 }
 /// The protocol version. CURRENT goes up when the meaning of existing messages changes.
@@ -6071,14 +6309,8 @@ pub enum MemoryReportReason {
     Stall = 2,
     /// Tasks no longer wait on memory.
     StallEnded = 3,
-    /// The guest reclaimed or trimmed its memory.
-    Reclaim = 4,
     /// An app's processes ended.
     AppExit = 5,
-    /// Apps that woke in the background were paged back out to zram.
-    Pageout = 6,
-    /// Cold pages in zram were written to its backing disk.
-    Writeback = 7,
 }
 impl MemoryReportReason {
     /// String value of the enum field names used in the ProtoBuf definition.
@@ -6091,10 +6323,7 @@ impl MemoryReportReason {
             Self::Started => "MEMORY_REPORT_REASON_STARTED",
             Self::Stall => "MEMORY_REPORT_REASON_STALL",
             Self::StallEnded => "MEMORY_REPORT_REASON_STALL_ENDED",
-            Self::Reclaim => "MEMORY_REPORT_REASON_RECLAIM",
             Self::AppExit => "MEMORY_REPORT_REASON_APP_EXIT",
-            Self::Pageout => "MEMORY_REPORT_REASON_PAGEOUT",
-            Self::Writeback => "MEMORY_REPORT_REASON_WRITEBACK",
         }
     }
     /// Creates an enum from field names used in the ProtoBuf definition.
@@ -6104,10 +6333,7 @@ impl MemoryReportReason {
             "MEMORY_REPORT_REASON_STARTED" => Some(Self::Started),
             "MEMORY_REPORT_REASON_STALL" => Some(Self::Stall),
             "MEMORY_REPORT_REASON_STALL_ENDED" => Some(Self::StallEnded),
-            "MEMORY_REPORT_REASON_RECLAIM" => Some(Self::Reclaim),
             "MEMORY_REPORT_REASON_APP_EXIT" => Some(Self::AppExit),
-            "MEMORY_REPORT_REASON_PAGEOUT" => Some(Self::Pageout),
-            "MEMORY_REPORT_REASON_WRITEBACK" => Some(Self::Writeback),
             _ => None,
         }
     }

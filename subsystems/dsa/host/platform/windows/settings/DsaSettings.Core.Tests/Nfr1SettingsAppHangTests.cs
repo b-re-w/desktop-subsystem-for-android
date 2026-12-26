@@ -13,26 +13,27 @@ namespace Dsa.Settings.Core.Tests;
 /// trim.</summary>
 public class Nfr1SettingsAppHangTests
 {
-    private static string Report(ulong vmKb, int processes)
+    private static string Report(ulong kernelKb, int services)
     {
-        var top = string.Join(",", Enumerable.Range(0, processes)
-            .Select(i => $"{{\"name\":\"p{i}\",\"pid\":{100 + i},\"pss_kb\":{1024 * (i + 1)}}}"));
-        return "{\"host\":[{\"role\":\"vm\",\"pid\":10,\"working_set_kb\":" + vmKb + ",\"private_kb\":900000,\"on_memory_page\":true}," +
-            "{\"role\":\"window manager\",\"pid\":20,\"working_set_kb\":40960,\"private_kb\":30000,\"on_memory_page\":true}]," +
-            "\"host_total_kb\":" + (vmKb + 40960) + ",\"memory_page_total_kb\":" + (vmKb + 40960) + ",\"guest\":{\"mem_total_kb\":2097152," +
-            "\"mem_available_kb\":1048576,\"top_processes\":[" + top + "]}}";
+        var rows = string.Join(",", Enumerable.Range(0, services)
+            .Select(i => $"{{\"about\":\"\",\"title\":\"p{i}\",\"pids\":[{100 + i}],\"size_kb\":{1024 * (10 - i)}}}"));
+        return "{\"breakdown\":{\"total_kb\":2097152,\"private_kb\":1048576,\"shared_kb\":1048576,\"parts\":[" +
+            "{\"part\":\"system\",\"size_kb\":51200,\"rows\":[" + rows + "]}," +
+            "{\"part\":\"kernel\",\"size_kb\":" + kernelKb + ",\"rows\":[" +
+            "{\"about\":\"shared_memory\",\"title\":\"Shared\",\"pids\":[],\"size_kb\":" + kernelKb + "}]}]}}";
     }
 
     [Fact]
     public async Task Nfr1_memory_page_keeps_its_rows_across_refreshes()
     {
         var cli = new FakeCli().Answer("memory --json", Report(921600, 3));
-        var vm = new MemoryViewModel(new DsaService(cli), new KeyText());
+        var vm = new MemoryViewModel(new DsaService(cli), new AppsService(cli), new KeyText());
         await vm.RefreshAsync();
-        var hostList = vm.HostRows;
-        var processList = vm.GuestProcessRows;
-        var vmRow = vm.HostRows[0];
-        var guestRows = vm.GuestRows.ToList();
+        var parts = vm.Parts;
+        var kernel = vm.Parts[2].Rows;
+        var system = vm.Parts[1].Rows;
+        var kernelRow = kernel[0];
+        var systemRows = system.ToList();
         var reset = 0;
         var replaced = 0;
         NotifyCollectionChangedEventHandler count = (_, e) =>
@@ -46,36 +47,36 @@ public class Nfr1SettingsAppHangTests
                 replaced++;
             }
         };
-        ((INotifyCollectionChanged)vm.HostRows).CollectionChanged += count;
-        ((INotifyCollectionChanged)vm.GuestRows).CollectionChanged += count;
+        ((INotifyCollectionChanged)kernel).CollectionChanged += count;
+        ((INotifyCollectionChanged)system).CollectionChanged += count;
         var told = new List<string?>();
-        vmRow.PropertyChanged += (_, e) => told.Add(e.PropertyName);
-        var listsTold = new List<string?>();
-        vm.PropertyChanged += (_, e) => listsTold.Add(e.PropertyName);
+        kernelRow.PropertyChanged += (_, e) => told.Add(e.PropertyName);
 
-        // The VM grows by 100 MiB: one size changes, nothing else.
+        // What programs share grows by 100 MiB: one size changes, nothing else.
         cli.Answer("memory --json", Report(1024000, 3));
         await vm.RefreshAsync();
 
-        Assert.Same(hostList, vm.HostRows);
-        Assert.Same(processList, vm.GuestProcessRows);
-        Assert.Same(vmRow, vm.HostRows[0]);
-        Assert.Equal(guestRows, vm.GuestRows.ToList());
+        Assert.Same(parts, vm.Parts);
+        Assert.Same(kernel, vm.Parts[2].Rows);
+        Assert.Same(system, vm.Parts[1].Rows);
+        Assert.Same(kernelRow, kernel[0]);
+        Assert.Equal(systemRows, system.ToList());
         Assert.Equal(0, reset);
         Assert.Equal(0, replaced);
         Assert.Equal(new[] { nameof(LiveRow.Size) }, told);
-        Assert.Equal("1000.0 MB", vmRow.Size);
+        Assert.Equal("1000.0 MB", kernelRow.Size);
 
-        // A process more and then fewer: rows come and go at the end, the rest stay.
-        var first = vm.GuestProcessRows[0];
+        // Two processes more and then fewer: rows come and go at the end, the rest stay.
+        vm.Parts[1].Toggle();
+        var first = system[0];
         cli.Answer("memory --json", Report(1024000, 5));
         await vm.RefreshAsync();
-        Assert.Equal(5, vm.GuestProcessRows.Count);
-        Assert.Same(first, vm.GuestProcessRows[0]);
+        Assert.Equal(5, system.Count);
+        Assert.Same(first, system[0]);
         cli.Answer("memory --json", Report(1024000, 1));
         await vm.RefreshAsync();
-        Assert.Single(vm.GuestProcessRows);
-        Assert.Same(first, vm.GuestProcessRows[0]);
+        Assert.Single(system);
+        Assert.Same(first, system[0]);
     }
 
     /// <summary>Answers <c>memory --json</c> only when the test lets it, counting the calls.</summary>
@@ -102,13 +103,13 @@ public class Nfr1SettingsAppHangTests
     public async Task Nfr1_a_memory_refresh_asked_for_while_one_runs_joins_it()
     {
         var cli = new HeldCli();
-        var vm = new MemoryViewModel(new DsaService(cli), new KeyText());
+        var vm = new MemoryViewModel(new DsaService(cli), new AppsService(cli), new KeyText());
         // The page's first showing, its timer and its Refresh button, all before the answer.
         var refreshes = Enumerable.Range(0, 24).Select(_ => vm.RefreshAsync()).ToList();
         Assert.Equal(1, cli.Calls);
         cli.Release(Report(921600, 2));
         await Task.WhenAll(refreshes);
-        Assert.Equal(2, vm.HostRows.Count);
+        Assert.Equal(2, vm.Parts[1].Rows.Count);
         // Once it is done, the next refresh asks again.
         var next = vm.RefreshAsync();
         Assert.Equal(2, cli.Calls);
@@ -170,16 +171,15 @@ public class Nfr1SettingsAppHangTests
     public async Task Nfr1_the_memory_page_lets_go_of_its_report_when_left()
     {
         var cli = new FakeCli().Answer("memory --json", Report(921600, 3));
-        var vm = new MemoryViewModel(new DsaService(cli), new KeyText());
+        var vm = new MemoryViewModel(new DsaService(cli), new AppsService(cli), new KeyText());
         await vm.RefreshAsync();
-        var hostList = vm.HostRows;
+        var rows = vm.Parts[1].Rows;
         vm.Release();
         Assert.Null(vm.Report);
-        Assert.Empty(vm.HostRows);
-        Assert.Empty(vm.GuestProcessRows);
+        Assert.All(vm.Parts, part => Assert.Empty(part.Rows));
         await vm.RefreshAsync();
-        Assert.Same(hostList, vm.HostRows);
-        Assert.Equal(2, vm.HostRows.Count);
+        Assert.Same(rows, vm.Parts[1].Rows);
+        Assert.Equal(3, rows.Count);
     }
 
     [Fact]

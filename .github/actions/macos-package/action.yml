@@ -17,6 +17,9 @@ inputs:
   cache-key:
     description: The Rust build cache's key
     required: true
+  kernel:
+    description: The kernel Android runs with (vmlinux), which .github/actions/hosted-kernel builds with host macos, relative to the repository's root
+    required: true
   renderer:
     description: The folder with the host graphics renderer's static library (libdsx_gfx_backend.a and dsx_gfx_backend.link), which dsa-gfx links; empty for a dsa-gfx without the renderer
     required: false
@@ -34,7 +37,7 @@ inputs:
     required: false
     default: ""
   image-list-url:
-    description: The signed image list for ARM64 hosts the installed service reads, with images
+    description: The signed image list for ARM64 hosts the installed service reads; empty for packages that install no configuration, which need it with images
     required: false
     default: ""
   trusted-key:
@@ -75,9 +78,9 @@ runs:
         if [[ -n "$RENDERER" ]]; then
           renderer="$(cd "$GITHUB_WORKSPACE" && cd "$RENDERER" && pwd)"
           DSX_GFX_BACKEND_DIR="$renderer" \
-            cargo build --release -p dsa-host-macos -p dsa-cli --features dsa-host-macos/gfxstream
+            cargo build --release -p dsa-host-macos -p dsa-host-kernel -p dsa-cli --features dsa-host-macos/gfxstream
         else
-          cargo build --release -p dsa-host-macos -p dsa-cli
+          cargo build --release -p dsa-host-macos -p dsa-host-kernel -p dsa-cli
         fi
 
     - name: Package DSA.app, the installer package and the disk image
@@ -86,6 +89,7 @@ runs:
         VERSION: ${{ inputs.version }}
         OUT: ${{ inputs.out }}
         RENDERER: ${{ inputs.renderer }}
+        DSA_HOSTED_KERNEL: ${{ inputs.kernel }}
         DSA_PRESET_MAJORS: ${{ inputs.preset-majors }}
         DSA_IMAGES: ${{ inputs.images }}
         DSA_ANDROID_MAJOR: ${{ inputs.android-major }}

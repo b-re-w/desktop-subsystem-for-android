@@ -11,12 +11,13 @@ use dsa_host_unix::process::end_now;
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::os::fd::RawFd;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use dsa_host_core::compositor::GraphicsStreamKind;
+use dsa_host_core::device_names as device;
 use dsa_host_core::renderer::{
     address_from, follow_device_state, open_renderer, RendererProcessMemory, WindowManagerLink,
     TEXTURES_PER_DISPLAY,
@@ -26,6 +27,7 @@ use dsa_protocol::renderer::types::{
     envelope::Body, FrameDone, FramePath as Wire, Started, Target,
 };
 use dsa_transport::{Connection, TransportError};
+use dsx_window::compositor::frame_display::task_display;
 
 use crate::compositor::renderer::{FramePath, FrameSink, Renderer};
 use crate::compositor::surface::Surface;
@@ -88,18 +90,19 @@ struct RemoteSink {
 impl RemoteSink {
     /// The surface for display `display_id`'s next frame, asked of the window manager.
     fn surface(&self, display_id: u32, width: u32, height: u32, exact: bool) -> *mut c_void {
+        let display = task_display(display_id);
         let held: Vec<u64> = self
             .held
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .get(&display_id)
+            .get(&display)
             .map(|held| held.surfaces.iter().map(|(id, _)| *id).collect())
             .unwrap_or_default();
         // No answer in time: this frame is dropped, and the surfaces held stay for the next.
         let Some(target) = self.link.target(display_id, width, height, exact, held) else {
             return std::ptr::null_mut();
         };
-        self.take(display_id, &target)
+        self.take(display, &target)
     }
 
     fn take(&self, display_id: u32, target: &Target) -> *mut c_void {
@@ -136,6 +139,7 @@ impl RemoteSink {
 
     /// The display's last frame is in its surface: the window manager is told.
     fn done(&self, display_id: u32, width: u32, height: u32) {
+        let display_id = task_display(display_id);
         let texture_id = self
             .held
             .lock()
@@ -168,7 +172,7 @@ impl FrameSink for RemoteSink {
         }
         let written = {
             let all = self.held.lock().unwrap_or_else(|e| e.into_inner());
-            all.get(&display_id).and_then(|held| {
+            all.get(&task_display(display_id)).and_then(|held| {
                 let last = held.last?;
                 held.surfaces
                     .iter()
@@ -263,6 +267,7 @@ pub fn run(args: &[String], renderer: Option<&'static EntryPoints>) -> ! {
         held: Mutex::new(HashMap::new()),
     });
     let display = (start.display_width.max(1), start.display_height.max(1));
+    let set_shared_memory = renderer.map(|entry| entry.set_shared_graphics_memory);
     let started_renderer = match renderer {
         Some(entry) => Renderer::start(
             entry,
@@ -296,9 +301,11 @@ pub fn run(args: &[String], renderer: Option<&'static EntryPoints>) -> ! {
     // while the renderer makes its device again.
     if let Some(renderer) = &renderer {
         let watched = Arc::clone(renderer);
+        let holding = Arc::clone(renderer);
         if let Err(why) = follow_device_state(
             Arc::clone(&link),
             Box::new(move || (watched.device_losses(), watched.device_generation())),
+            Box::new(move || holding.guest_holders()),
             |changed| renderer.on_device_state(changed),
         ) {
             link.note(&format!(
@@ -322,6 +329,22 @@ pub fn run(args: &[String], renderer: Option<&'static EntryPoints>) -> ! {
             Arc::clone(&stop),
         ) {
             link.note(&why);
+        }
+    }
+    // A guest whose kernel is a program of this Mac lends the renderer its graphics memory, on a
+    // socket beside the streams'.
+    if let (Some(set), true, Some(folder)) = (
+        set_shared_memory,
+        renderer.is_some(),
+        Path::new(&start.command_socket).parent(),
+    ) {
+        let place = dsa_host_unix::kernel_link::place(folder, device::GRAPHICS_MEMORY);
+        let notes = Arc::clone(&link);
+        let log = Arc::new(move |line: &str| notes.note(line));
+        if let Err(why) = dsa_host_unix::graphics_memory_link::serve(&place, set, 0, log) {
+            link.note(&format!(
+                "graphics memory: host-visible memory goes through the stream: {why}"
+            ));
         }
     }
 

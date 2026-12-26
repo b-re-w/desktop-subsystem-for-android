@@ -18,23 +18,42 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use crate::screenshot::PixelOrder;
+use crate::screenshot::{FrameCapture, Part, PixelOrder};
 
 use crate::compositor::log::{note, CompositorLogger};
 use crate::compositor::present::{CapturedFrame, WindowPresenter};
+use crate::compositor::window_hosts::FromHost;
 
 pub use crate::screenshot::Shot;
 
-/// The app's content of `frame`: the rows under the title bar's band, every pixel opaque.
-/// `None` when nothing is left under the band.
-pub fn app_content(frame: &CapturedFrame) -> Option<Shot> {
+/// The rows of `frame` that `part` names, every pixel opaque. `None` when nothing is left.
+pub fn app_content(frame: &CapturedFrame, part: Part) -> Option<Shot> {
     crate::screenshot::app_content(
         &frame.rgba,
         frame.width as usize * 4,
         (frame.width, frame.height),
-        frame.band,
+        part.rows_cut(frame.band),
         PixelOrder::Rgba,
     )
+}
+
+/// Reads the frame the window shows: `part` of it, and whether it is known to hold no secure
+/// layer. The window is neither activated nor shown for it, so a covered or minimized window
+/// gives its app's frame all the same. The menu's Screenshot and [`capture`] both take it here.
+fn read(presenter: &WindowPresenter, part: Part) -> Result<(Shot, bool), String> {
+    shot_of(presenter.capture()?, part)
+}
+
+/// `part` of a frame that was read, and whether it is known to hold no secure layer.
+fn shot_of(frame: Option<CapturedFrame>, part: Part) -> Result<(Shot, bool), String> {
+    let frame = frame.ok_or("the app has not drawn its window yet")?;
+    let shot = app_content(&frame, part).ok_or("the window shows nothing under its title bar")?;
+    Ok((shot, frame.no_secure_layer))
+}
+
+/// The PNG of `shot`, on a thread that has not started COM.
+fn png(shot: &Shot) -> Result<Vec<u8>, String> {
+    crate::compositor::png::with_com(|| encode_png(shot))
 }
 
 pub use crate::screenshot::{file_name, free_path, LocalTime};
@@ -97,12 +116,90 @@ pub fn take(
     }
 }
 
-fn shoot(presenter: &WindowPresenter, hwnd: isize, prefix: &str) -> Result<(), String> {
+/// Reads the whole frame the window shows for the picture `capture_id` of the app and reports it
+/// ([`FromHost::FrameCaptured`]) as a PNG in the task's pixels, with the scale the window shows
+/// it at. It runs on a thread of its own, as the menu's Screenshot does.
+pub fn capture(
+    presenter: Arc<WindowPresenter>,
+    task_id: i32,
+    capture_id: u64,
+    report: super::window::Report,
+) {
+    let scale = presenter.scale();
+    answer(
+        presenter.looks().names.thread("app-window-screenshot"),
+        task_id,
+        vec![capture_id],
+        scale,
+        report,
+        move || read(&presenter, Part::Whole),
+    );
+}
+
+/// Answers the pictures `capture_ids` of the app with `frame`, the next frame of its minimized
+/// window, in texture `texture_id`. The frame is read before this returns, so the window manager
+/// may then be told that it was shown; it is encoded on a thread of its own.
+pub fn capture_next(
+    presenter: &WindowPresenter,
+    task_id: i32,
+    capture_ids: Vec<u64>,
+    (texture_id, content): (u64, (u32, u32)),
+    report: super::window::Report,
+) {
     let frame = presenter
-        .capture()?
-        .ok_or("the app has not drawn its window yet")?;
-    let shot = app_content(&frame).ok_or("the window shows nothing under its title bar")?;
-    let png = crate::compositor::png::with_com(|| encode_png(&shot))?;
+        .capture_frame(texture_id, content)
+        .and_then(|frame| shot_of(frame, Part::Whole));
+    answer(
+        presenter.looks().names.thread("app-window-screenshot"),
+        task_id,
+        capture_ids,
+        presenter.scale(),
+        report,
+        move || frame,
+    );
+}
+
+/// Reports the picture `read` gives, as a PNG with the `scale` its window shows it at, for each
+/// of `capture_ids`, on a thread named `thread`.
+fn answer(
+    thread: String,
+    task_id: i32,
+    capture_ids: Vec<u64>,
+    scale: (u32, u32),
+    report: super::window::Report,
+    read: impl FnOnce() -> Result<(Shot, bool), String> + Send + 'static,
+) {
+    let send = move |capture: FrameCapture| {
+        capture.answer_all(&capture_ids, |capture| {
+            (report)(FromHost::FrameCaptured { task_id, capture })
+        })
+    };
+    // Each answer takes the name of its own picture.
+    let capture_id = 0;
+    let fallback = send.clone();
+    let spawned = std::thread::Builder::new().name(thread).spawn(move || {
+        send(match read() {
+            Ok((shot, no_secure_layer)) => FrameCapture::of(
+                capture_id,
+                (shot.width, shot.height),
+                scale,
+                no_secure_layer,
+                || png(&shot),
+            ),
+            Err(why) => FrameCapture::failed(capture_id, why),
+        });
+    });
+    if let Err(e) = spawned {
+        fallback(FrameCapture::failed(
+            capture_id,
+            format!("could not start reading the frame: {e}"),
+        ));
+    }
+}
+
+fn shoot(presenter: &WindowPresenter, hwnd: isize, prefix: &str) -> Result<(), String> {
+    let (shot, _) = read(presenter, Part::UnderTitleBar)?;
+    let png = png(&shot)?;
     // The clipboard first: a folder that cannot be written still leaves the picture to paste.
     let copied = put_on_clipboard(hwnd, &shot, &png);
     let saved = save(&png, prefix);
@@ -250,23 +347,31 @@ fn save(png: &[u8], prefix: &str) -> Result<(), String> {
     crate::screenshot::save_new(&folder, prefix, &local_time(), png).map(|_| ())
 }
 
-/// The user's Screenshots folder, made when it is missing: the known folder Windows keeps for
-/// screenshots, else Pictures\Screenshots.
+/// The user's Screenshots folder, made when it is missing.
 fn screenshots_folder() -> Result<PathBuf, String> {
-    use windows_sys::Win32::UI::Shell::{FOLDERID_Pictures, FOLDERID_Screenshots, KF_FLAG_CREATE};
-    if let Some(folder) = known_folder(&FOLDERID_Screenshots, KF_FLAG_CREATE) {
+    use dsx_base::user_folders::{own_folder, UserFolder};
+    use windows_sys::Win32::UI::Shell::{
+        FOLDERID_Screenshots, KF_FLAG_CREATE, KF_FLAG_DONT_VERIFY,
+    };
+    let folder = own_folder(UserFolder::Screenshots)?;
+    if folder.is_dir() {
         return Ok(folder);
     }
-    let pictures = known_folder(&FOLDERID_Pictures, KF_FLAG_CREATE)
-        .ok_or("the user has no Pictures folder")?;
-    let folder = pictures.join("Screenshots");
+    // Windows makes it with its icon and its name in the user's language, if it has the same
+    // folder in mind: it goes by this process's environment.
+    let windows = known_folder(&FOLDERID_Screenshots, KF_FLAG_DONT_VERIFY);
+    if windows.as_ref() == Some(&folder)
+        && known_folder(&FOLDERID_Screenshots, KF_FLAG_CREATE).is_some()
+    {
+        return Ok(folder);
+    }
     std::fs::create_dir_all(&folder)
         .map_err(|e| format!("could not make {}: {e}", folder.display()))?;
     Ok(folder)
 }
 
-/// The path of the known folder `id`, for this process's user.
-pub fn known_folder(id: &windows_sys::core::GUID, flags: i32) -> Option<PathBuf> {
+/// The path of the known folder `id`, as Windows finds it for this process.
+fn known_folder(id: &windows_sys::core::GUID, flags: i32) -> Option<PathBuf> {
     use windows_sys::Win32::System::Com::CoTaskMemFree;
     use windows_sys::Win32::UI::Shell::SHGetKnownFolderPath;
     let mut path = std::ptr::null_mut();
@@ -330,28 +435,29 @@ mod tests {
             height,
             rgba,
             band,
+            no_secure_layer: false,
         }
     }
 
     #[test]
     fn fr22_a_screenshot_leaves_out_the_title_bar() {
-        let shot = app_content(&frame(2, 5, 2)).unwrap();
+        let shot = app_content(&frame(2, 5, 2), Part::UnderTitleBar).unwrap();
         assert_eq!((shot.width, shot.height), (2, 3));
         // The first row is the one right under the band, and every pixel is opaque.
         assert_eq!(&shot.rgba[..4], &[2, 0, 0, 0xFF]);
         assert_eq!(&shot.rgba[shot.rgba.len() - 4..], &[4, 0, 0, 0xFF]);
         // A window that fills its monitor has no band, so all of it is the app's.
-        let whole = app_content(&frame(2, 5, 0)).unwrap();
+        let whole = app_content(&frame(2, 5, 0), Part::UnderTitleBar).unwrap();
         assert_eq!(whole.height, 5);
         assert_eq!(&whole.rgba[..4], &[0, 0, 0, 0xFF]);
         // Nothing under the band, or a frame shorter than it says, is no screenshot.
-        assert_eq!(app_content(&frame(2, 2, 2)), None);
-        assert_eq!(app_content(&frame(2, 2, 9)), None);
+        assert_eq!(app_content(&frame(2, 2, 2), Part::UnderTitleBar), None);
+        assert_eq!(app_content(&frame(2, 2, 9), Part::UnderTitleBar), None);
         let short = CapturedFrame {
             rgba: vec![0; 4],
             ..frame(2, 2, 0)
         };
-        assert_eq!(app_content(&short), None);
+        assert_eq!(app_content(&short, Part::UnderTitleBar), None);
     }
 
     #[test]

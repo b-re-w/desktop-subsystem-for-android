@@ -193,7 +193,7 @@ final class AccessibilityTests: XCTestCase {
                 quiet.append(file)
             }
         }
-        XCTAssertEqual(quiet.sorted(), ["AndroidPages.swift", "SystemPages.swift", "SystemPages.swift"])
+        XCTAssertEqual(quiet.sorted(), ["AndroidPages.swift", "SystemPages.swift"])
 
         let english = try catalog("en")
         XCTAssertEqual(AccessibleText.notice(english, title: "Problem", message: ""), "Problem")

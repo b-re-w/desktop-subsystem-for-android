@@ -99,11 +99,7 @@ void StreamOut::work() {
     format.bufferFrames = static_cast<uint32_t>(mBufferFrames);
     format.frameBytes = frameBytes(mChannelMask);
     OutputStreamLogic logic(*mHost, clock, format);
-    while (!mClosed.load()) {
-        if (mCommands.availableToRead() < sizeof(StreamDescriptor::Command)) {
-            mCommands.wait(kQueueNotEmpty, kCommandWaitNs);
-            continue;
-        }
+    while (mCommands.waitToRead(sizeof(StreamDescriptor::Command), mClosed)) {
         StreamDescriptor::Command command;
         uint8_t raw[sizeof(StreamDescriptor::Command)];
         mCommands.read(raw, sizeof(raw));

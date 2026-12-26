@@ -12,6 +12,37 @@ use crate::compositor::aspect::Aspect;
 use crate::compositor::window_hosts::MenuAction;
 use dsx_base::ui_text::window_menu::MenuText;
 
+/// What a guest's windows offer in their menu beside the desktop's own items. The words are
+/// here, in every language; the guest only says which of them mean something for its apps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GuestMenu {
+    /// The items offered, in any order.
+    pub items: &'static [GuestItem],
+    /// Whether the key map's editor is offered, for games that take touches alone.
+    pub key_map: bool,
+}
+
+impl GuestMenu {
+    /// Every item there is.
+    pub const WHOLE: GuestMenu = GuestMenu {
+        items: &[
+            GuestItem::FullScreen,
+            GuestItem::NewWindow,
+            GuestItem::Screenshot,
+            GuestItem::AspectRatio,
+            GuestItem::OpenByDefault,
+            GuestItem::AppInfo,
+        ],
+        key_map: true,
+    };
+
+    /// Those of `items` the guest offers, in the order they came.
+    pub fn offered(&self, mut items: Vec<GuestItem>) -> Vec<GuestItem> {
+        items.retain(|item| self.items.contains(item));
+        items
+    }
+}
+
 /// An item the subsystem adds to a task window's menu.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum GuestItem {
@@ -135,6 +166,21 @@ mod tests {
             guest_items(false, true),
             [NewWindow, Screenshot, AspectRatio, OpenByDefault, AppInfo]
         );
+    }
+
+    #[test]
+    fn l_fr4_a_guest_offers_its_own_items_in_the_order_every_desktop_has() {
+        use GuestItem::*;
+        for (full_screen, new_window) in [(true, true), (true, false), (false, true)] {
+            let all = guest_items(full_screen, new_window);
+            assert_eq!(GuestMenu::WHOLE.offered(all.clone()), all);
+        }
+        let desktop_apps = GuestMenu {
+            items: &[Screenshot, FullScreen],
+            key_map: false,
+        };
+        let offered = desktop_apps.offered(guest_items(true, true));
+        assert_eq!(offered, [FullScreen, Screenshot]);
     }
 
     #[test]

@@ -10,6 +10,8 @@
 //!   point) is refused, and the folder's real path must be the one the service expected. The
 //!   folders stay open, without the right to move or remove them, for as long as the service
 //!   works in them, so they stay the folders that were checked;
+//! - a folder the service writes in by path holds a file of its own meanwhile ([`make_below`],
+//!   [`guard_files`]);
 //! - a file is opened the same way ([`check_plain_file`], [`open_existing`]): one that is a
 //!   reparse point, or has more than one name (a hard link), is refused;
 //! - a small file the service keeps there is read and written through the one handle it checked
@@ -31,13 +33,15 @@ use windows_sys::Win32::Security::{ImpersonateLoggedOnUser, TOKEN_IMPERSONATE, T
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, FileDispositionInfo, GetFileInformationByHandle, GetFinalPathNameByHandleW,
     GetLongPathNameW, SetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, DELETE,
-    FILE_ADD_FILE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_DISPOSITION_INFO,
-    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_LIST_DIRECTORY,
-    FILE_NAME_NORMALIZED, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
-    FILE_SHARE_WRITE, FILE_TRAVERSE, OPEN_ALWAYS, OPEN_EXISTING, SYNCHRONIZE, VOLUME_NAME_DOS,
+    FILE_ADD_FILE, FILE_APPEND_DATA, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
+    FILE_DISPOSITION_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+    FILE_LIST_DIRECTORY, FILE_NAME_NORMALIZED, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE,
+    FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE, OPEN_ALWAYS, OPEN_EXISTING, SYNCHRONIZE,
+    VOLUME_NAME_DOS,
 };
 use windows_sys::Win32::System::Threading::{GetCurrentThread, OpenThreadToken, SetThreadToken};
 
+use crate::held_folder::{keep, Keeper};
 pub use crate::safe_paths::{is_below, same_path};
 
 fn wide(path: &Path) -> Vec<u16> {
@@ -49,7 +53,7 @@ fn wide(path: &Path) -> Vec<u16> {
 }
 
 /// Opens `path` itself, never what a reparse point at it leads to.
-fn open_itself(path: &Path, access: u32, share: u32) -> io::Result<File> {
+pub(crate) fn open_itself(path: &Path, access: u32, share: u32) -> io::Result<File> {
     open_itself_as(path, access, share, OPEN_EXISTING)
 }
 
@@ -75,7 +79,7 @@ fn open_itself_as(path: &Path, access: u32, share: u32, disposition: u32) -> io:
     Ok(unsafe { File::from_raw_handle(handle as _) })
 }
 
-fn information(file: &File) -> io::Result<BY_HANDLE_FILE_INFORMATION> {
+pub(crate) fn information(file: &File) -> io::Result<BY_HANDLE_FILE_INFORMATION> {
     let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
     // SAFETY: an open handle and a structure the call fills.
     if unsafe { GetFileInformationByHandle(file.as_raw_handle() as HANDLE, &mut info) } == 0 {
@@ -110,7 +114,7 @@ pub fn final_path(file: &File) -> io::Result<PathBuf> {
 /// `path` with any 8.3 short names (`RUNNER~1`) spelled out in full, as the final path of a
 /// handle spells them. It only rewrites names; it follows no link. When the path cannot be
 /// expanded it is returned as it is.
-fn with_long_names(path: &Path) -> PathBuf {
+pub(crate) fn with_long_names(path: &Path) -> PathBuf {
     use std::os::windows::ffi::{OsStrExt, OsStringExt};
     let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
     let mut buffer = vec![0u16; 1024];
@@ -130,8 +134,8 @@ fn with_long_names(path: &Path) -> PathBuf {
 }
 
 /// Refuses `file`, opened at `path`, unless it is a plain folder (`folder`) or a plain file
-/// with one name, at the path the service asked for.
-fn check(file: &File, path: &Path, folder: bool) -> Result<(), String> {
+/// with one name.
+fn check_kind(file: &File, path: &Path, folder: bool) -> Result<(), String> {
     let info = information(file).map_err(|e| format!("reading {}: {e}", path.display()))?;
     if info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
         return Err(format!(
@@ -154,6 +158,12 @@ fn check(file: &File, path: &Path, folder: bool) -> Result<(), String> {
             path.display()
         ));
     }
+    Ok(())
+}
+
+/// [`check_kind`], and that `file` is at the path the service asked for, with no link on the way.
+fn check(file: &File, path: &Path, folder: bool) -> Result<(), String> {
+    check_kind(file, path, folder)?;
     let real = final_path(file).map_err(|e| format!("reading {}: {e}", path.display()))?;
     if !same_path(&real, path) && !same_path(&real, &with_long_names(path)) {
         return Err(format!(
@@ -169,6 +179,9 @@ fn check(file: &File, path: &Path, folder: bool) -> Result<(), String> {
 /// replaced while the service works in it.
 #[derive(Debug)]
 pub struct GuardedDir {
+    path: PathBuf,
+    /// Keeps the folder from being empty, where the service works in it by path.
+    keeper: Option<Keeper>,
     _folder: File,
 }
 
@@ -184,13 +197,33 @@ impl GuardedDir {
         )
         .map_err(|e| format!("opening {}: {e}", path.display()))?;
         check(&folder, path, true)?;
-        Ok(GuardedDir { _folder: folder })
+        Ok(GuardedDir {
+            path: path.to_path_buf(),
+            keeper: None,
+            _folder: folder,
+        })
+    }
+
+    /// Keeps the folder from being empty for as long as this is held.
+    fn keep(&mut self) -> Result<(), String> {
+        if self.keeper.is_none() {
+            self.keeper = Some(keep(&self.path)?);
+        }
+        Ok(())
     }
 }
 
 /// Guards `root` and every folder below it down to `inner`, which must be `root` or inside it.
 /// Each must exist.
 pub fn guard_below(root: &Path, inner: &Path) -> Result<Vec<GuardedDir>, String> {
+    folders_below(root, inner)?
+        .iter()
+        .map(|dir| GuardedDir::open(dir))
+        .collect()
+}
+
+/// `root` and every folder below it down to `inner`, in that order.
+fn folders_below(root: &Path, inner: &Path) -> Result<Vec<PathBuf>, String> {
     if !is_below(inner, root) {
         return Err(format!(
             "{} is not inside {}",
@@ -207,18 +240,65 @@ pub fn guard_below(root: &Path, inner: &Path) -> Result<Vec<GuardedDir>, String>
         chain.push(at.to_path_buf());
     }
     chain.reverse();
-    chain.iter().map(|dir| GuardedDir::open(dir)).collect()
+    Ok(chain)
+}
+
+/// [`guard_below`], making each folder below `root` that is not there once the one it goes in is
+/// guarded. The last one can be worked in by path, and holds a file of ours meanwhile.
+pub fn make_below(root: &Path, inner: &Path) -> Result<Vec<GuardedDir>, String> {
+    let mut guards: Vec<GuardedDir> = Vec::new();
+    for dir in folders_below(root, inner)? {
+        if let Some(above) = guards.last_mut() {
+            if std::fs::symlink_metadata(&dir).is_err() {
+                above.keep()?;
+                match std::fs::create_dir(&dir) {
+                    Err(e) if e.kind() != io::ErrorKind::AlreadyExists => {
+                        return Err(format!("making {}: {e}", dir.display()));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        guards.push(GuardedDir::open(&dir)?);
+        // With a folder in it, the one above is not empty.
+        if let Some(above) = guards.iter_mut().rev().nth(1) {
+            above.keeper = None;
+        }
+    }
+    if let Some(last) = guards.last_mut() {
+        last.keep()?;
+    }
+    Ok(guards)
+}
+
+/// [`make_below`] for a folder of which the ones above may not be there either: made from the
+/// nearest one that is.
+pub fn make_folder(folder: &Path) -> Result<Vec<GuardedDir>, String> {
+    let root = folder
+        .ancestors()
+        .skip(1)
+        .find(|above| std::fs::symlink_metadata(above).is_ok())
+        .ok_or_else(|| format!("{} is in no folder that is there", folder.display()))?;
+    make_below(root, folder)
 }
 
 /// Guards the folders from `root` down to the folder of each of `files` (see [`guard_below`]),
 /// and checks each file there is a plain file with one name. A file that is not there passes.
+/// The files' folders can be worked in by path, as after [`make_below`].
 pub fn guard_files(root: &Path, files: &[&Path]) -> Result<Vec<GuardedDir>, String> {
     let mut guards = Vec::new();
+    let mut held: Vec<&Path> = Vec::new();
     for file in files {
         let folder = file
             .parent()
             .ok_or_else(|| format!("{} has no folder", file.display()))?;
-        guards.extend(guard_below(root, folder)?);
+        if !held.contains(&folder) {
+            guards.extend(guard_below(root, folder)?);
+            if let Some(last) = guards.last_mut() {
+                last.keep()?;
+            }
+            held.push(folder);
+        }
         check_plain_file(file)?;
     }
     Ok(guards)
@@ -234,6 +314,61 @@ pub fn check_plain_file(path: &Path) -> Result<bool, String> {
     ) {
         Ok(file) => check(&file, path, false).map(|()| true),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(format!("opening {}: {e}", path.display())),
+    }
+}
+
+/// Refuses what is at `path` unless it is a plain file with one name, or nothing. The folders on
+/// the way are the caller's to check ([`guard_below`]).
+pub fn check_itself(path: &Path) -> Result<(), String> {
+    match open_itself(
+        path,
+        FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+    ) {
+        Ok(file) => check_kind(&file, path, false),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("opening {}: {e}", path.display())),
+    }
+}
+
+/// Opens the plain file at `path` to write on at its end, making it when nothing is there,
+/// checked as [`check_itself`] checks through the handle it is written with.
+pub fn append_itself(path: &Path) -> Result<File, String> {
+    let file = open_itself_as(
+        path,
+        FILE_APPEND_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        OPEN_ALWAYS,
+    )
+    .map_err(|e| format!("opening {}: {e}", path.display()))?;
+    check_kind(&file, path, false)?;
+    Ok(file)
+}
+
+/// Opens the plain file at `path` to read it, checked as [`check_itself`] checks through the
+/// handle it is read with.
+pub fn read_itself(path: &Path) -> Result<File, String> {
+    let file = open_itself(
+        path,
+        GENERIC_READ | SYNCHRONIZE,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+    )
+    .map_err(|e| format!("opening {}: {e}", path.display()))?;
+    check_kind(&file, path, false)?;
+    Ok(file)
+}
+
+/// Opens the plain file at `path` to read it, checked as [`check_plain_file`] checks through the
+/// handle it is read with, while others may go on using it. `None` when it is not there.
+pub fn open_to_read(path: &Path) -> Result<Option<File>, String> {
+    match open_itself(
+        path,
+        GENERIC_READ | SYNCHRONIZE,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+    ) {
+        Ok(file) => check(&file, path, false).map(|()| Some(file)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(format!("opening {}: {e}", path.display())),
     }
 }
@@ -535,6 +670,56 @@ mod tests {
         assert!(write_plain_file(&junction.join("record"), b"1").is_err());
         assert_eq!(fs::read(real.join("record")).unwrap(), b"kept");
         let _ = fs::remove_dir(&junction);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn junction(link: &Path, to: &Path) {
+        let made = Command::new("cmd")
+            .args(["/D", "/C", "mklink", "/J"])
+            .arg(link)
+            .arg(to)
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{made:?}");
+    }
+
+    #[test]
+    fn nfr5_a_folder_worked_in_by_path_holds_a_file_and_is_as_it_was_afterwards() {
+        let dir = scratch("kept");
+        let names = |folder: &Path| fs::read_dir(folder).unwrap().count();
+        let inner = dir.join("DSA").join("keys");
+        let guards = make_folder(&inner).unwrap();
+        assert_eq!(names(&inner), 1);
+        assert_eq!(names(&dir.join("DSA")), 1, "only the folder made in it");
+        assert!(fs::remove_dir_all(&inner).is_err());
+        drop(guards);
+        assert_eq!(names(&inner), 0);
+
+        let files = [inner.join("a"), inner.join("b")];
+        let guards = guard_files(&dir, &[&files[0], &files[1]]).unwrap();
+        assert_eq!(names(&inner), 1);
+        drop(guards);
+        assert_eq!(names(&inner), 0);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn nfr5_a_link_is_refused_where_a_folder_is_made_or_a_file_is_read() {
+        let dir = scratch("through");
+        let other = dir.join("other");
+        fs::create_dir(&other).unwrap();
+        fs::write(other.join("record"), b"not the user's").unwrap();
+        junction(&dir.join("DSA"), &other);
+        assert!(make_folder(&dir.join("DSA").join("keys")).is_err());
+        assert!(make_folder(&dir.join("DSA")).is_err());
+        assert_eq!(fs::read_dir(&other).unwrap().count(), 1);
+        assert!(open_to_read(&dir.join("DSA").join("record")).is_err());
+        assert!(open_to_read(&dir.join("nothing")).unwrap().is_none());
+        let mut text = String::new();
+        let file = open_to_read(&other.join("record")).unwrap();
+        file.unwrap().read_to_string(&mut text).unwrap();
+        assert_eq!(text, "not the user's");
+        let _ = fs::remove_dir(dir.join("DSA"));
         let _ = fs::remove_dir_all(&dir);
     }
 

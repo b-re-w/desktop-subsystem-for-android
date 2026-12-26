@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use dsa_host_core::host_config::UpdateSettings;
@@ -13,9 +13,9 @@ use dsa_host_core::update::manifest::{FileEntry, ImageEntry, Manifest, FORMAT};
 use dsa_host_core::update::policy::InstalledImage;
 use dsa_host_core::update::service::{
     open_updates, open_updates_or_disable, Download, DownloadAnnouncer, UpdateCheck, UpdateChecker,
-    UpdateNotices, Updates, UpdatesConfig, FIRST_CHECK_DELAY, FIRST_IMAGE_RETRY, SETTINGS_RECHECK,
+    UpdateNotices, Updates, UpdatesConfig, FIRST_CHECK_DELAY, FIRST_IMAGE_RETRY,
 };
-use dsa_host_core::update::store::Fetch;
+use dsa_host_core::update::store::{Fetch, ImageStore};
 use dsa_host_core::update::versions::{AndroidVersions, Channel};
 use ed25519_dalek::{Signer, SigningKey};
 use sha2::{Digest, Sha256};
@@ -336,7 +336,6 @@ struct Rig {
     updates: Updates,
     settings: Arc<FileSettings>,
     base: Instant,
-    made: Arc<AtomicUsize>,
 }
 
 /// A checker over a store that has its first image (`with_image`) or has none yet.
@@ -355,8 +354,6 @@ fn rig(with_image: bool) -> Rig {
         scratch("rig-settings"),
         &dsa_host_core::android_settings::LAYOUT,
     ));
-    let made = Arc::new(AtomicUsize::new(0));
-    let counted = Arc::clone(&made);
     let base = Instant::now();
     let checker = UpdateChecker::new(
         UpdateCheck {
@@ -364,9 +361,6 @@ fn rig(with_image: bool) -> Rig {
             updates: updates.clone(),
             store: Arc::clone(&settings) as Arc<dyn SettingsStore>,
             build: "t".into(),
-            on_new_image: Some(Box::new(move || {
-                counted.fetch_add(1, Ordering::Relaxed);
-            })),
         },
         base,
     )
@@ -376,7 +370,6 @@ fn rig(with_image: bool) -> Rig {
         updates,
         settings,
         base,
-        made,
     }
 }
 
@@ -403,7 +396,7 @@ fn fr14_an_image_in_place_is_checked_after_a_minute() {
 }
 
 #[test]
-fn fr14_turned_off_updates_are_rechecked_after_a_minute() {
+fn fr14_nfr3_turned_off_updates_are_checked_once_turned_on_and_not_on_a_clock() {
     let mut rig = rig(true);
     // The image is of the one major the release list supports, so no switch of Android version
     // is waiting; only then is the list left unread (the built-in majors are newer than the
@@ -420,13 +413,52 @@ fn fr14_turned_off_updates_are_rechecked_after_a_minute() {
         0,
         "the list is not read"
     );
-    assert_eq!(rig.checker.next_check(), due + SETTINGS_RECHECK);
+    // Nothing looks at the settings again by itself: whoever waits is told of a change.
+    assert!(rig.checker.next_check() >= due + Duration::from_secs(3600));
     assert!(!rig.checker.tick(due + Duration::from_secs(1), &fetch));
-    // Turned on again, the next look reads the list.
+    let changed = dsa_host_core::queue::Bell::new();
+    rig.checker.ring_on_change(&changed);
+    let (told, tell) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = told.send(changed.wait(&mut 0));
+    });
+    // Turned on again, the list is read at once.
     machine.image_updates = true;
     rig.settings.set_machine(machine).unwrap();
-    assert!(rig.checker.tick(due + SETTINGS_RECHECK, &fetch));
+    assert_eq!(tell.recv_timeout(Duration::from_secs(10)), Ok(true));
+    assert!(rig.checker.tick(due + Duration::from_secs(2), &fetch));
     assert!(fetch.calls.load(Ordering::Relaxed) > 0);
+}
+
+/// `dsa android install-image` writes the store from a program of its own while the service runs.
+#[test]
+fn fr14_nfr3_an_image_another_program_installs_is_heard() {
+    let root = scratch("another-program");
+    put_image(&root, "16.0.1");
+    let first = image("16.0.1", 16, 1);
+    let updates = open_updates(config(&root, &first, None), "t")
+        .unwrap()
+        .unwrap();
+    let changed = dsa_host_core::queue::Bell::new();
+    updates.store.ring_on_change(&changed);
+    let other = ImageStore::open(&root, &first).unwrap();
+    let mut seen = 0;
+    for build in [2, 3] {
+        // What was written before has been told once nothing more comes.
+        loop {
+            let before = seen;
+            changed.wait_until(&mut seen, Some(Instant::now() + Duration::from_millis(500)));
+            if seen == before {
+                break;
+            }
+        }
+        let version = format!("16.0.{build}");
+        put_image(&root, &version);
+        assert!(other.adopt_bundled(&image(&version, 16, build)).unwrap());
+        let before = seen;
+        changed.wait_until(&mut seen, Some(Instant::now() + Duration::from_secs(20)));
+        assert_ne!(seen, before, "{version} was not heard");
+    }
 }
 
 #[test]
@@ -468,11 +500,39 @@ fn fr14_first_image_failure_tells_when_it_retries() {
 }
 
 #[test]
+fn fr46_the_profiles_follow_the_versions_the_store_records() {
+    let rig = rig(true);
+    let store = &rig.updates.store;
+    store.follow_supported(&[16]).unwrap();
+    let told = Arc::new(Mutex::new(Vec::new()));
+    let tell = Arc::clone(&told);
+    store
+        .follow_versions(move |majors| tell.lock().unwrap().push(majors.to_vec()))
+        .unwrap();
+    let take = || std::mem::take(&mut *told.lock().unwrap());
+    assert_eq!(take(), [vec![16]], "told at once");
+    // A release list adds a version, and one that changes nothing says nothing.
+    store.follow_supported(&[16, 17]).unwrap();
+    store.follow_supported(&[17, 16]).unwrap();
+    assert_eq!(take(), [vec![16, 17]]);
+    // A write that moves no version says nothing either.
+    store.choose_retrying(Channel::Major(16), false).unwrap();
+    assert!(take().is_empty());
+    // The version that runs keeps its profile once it is supported no longer.
+    store.follow_supported(&[17, 18]).unwrap();
+    assert_eq!(take(), [vec![16, 17, 18]]);
+}
+
+#[test]
 fn fr14_a_new_image_is_announced_and_the_host_told() {
     let mut rig = rig(true);
     let fetch = server_of_a_newer_image();
+    let changed = dsa_host_core::queue::Bell::new();
+    rig.updates.store.ring_on_change(&changed);
     assert!(rig.checker.tick(rig.base + FIRST_CHECK_DELAY, &fetch));
-    assert_eq!(rig.made.load(Ordering::Relaxed), 1);
+    let mut rung = 0;
+    changed.wait_until(&mut rung, Some(Instant::now()));
+    assert_ne!(rung, 0, "who follows the store was not told");
     assert!(rig
         .updates
         .notices
@@ -527,4 +587,204 @@ fn fr14_a_failed_trial_with_no_way_back_is_checked_even_with_updates_off() {
     assert_eq!(state.current.version, "16.0.2");
     assert!(state.on_trial);
     assert_eq!(state.failed, ["16.0.1"]);
+}
+
+/// A whole image as DSA 1.0 to 1.2 published them: it holds the VM's kernel (`Image` on ARM64).
+fn put_vm_image(root: &std::path::Path, image: &InstalledImage, kernel: &str) {
+    let dir = root.join("images").join(&image.version);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("system.vhdx"), b"vhdxfile and more").unwrap();
+    std::fs::write(dir.join(kernel), b"a kernel").unwrap();
+    let manifest = serde_json::json!({
+        "version": image.version,
+        "android_major": image.android_major,
+        "build": image.build,
+        "files": {"system.vhdx": {"size": 17}, kernel: {"size": 8}},
+        "direct_mapped": {"fstab_suffix": "dsa_dax"},
+    });
+    std::fs::write(dir.join("image.json"), manifest.to_string()).unwrap();
+}
+
+/// A store as DSA 1.2 left it, its image `image` current and `on_trial` or not.
+fn store_of_dsa_1(name: &str, image: &InstalledImage, on_trial: bool) -> PathBuf {
+    let root = scratch(name);
+    put_vm_image(&root, image, "bzImage");
+    let state = serde_json::json!({
+        "current": image,
+        "previous": null,
+        "on_trial": on_trial,
+        "channel": "latest",
+        "supported_majors": [16, 17],
+    });
+    std::fs::write(root.join("state.json"), state.to_string()).unwrap();
+    root
+}
+
+/// A server whose signed list offers `offered`, each an image of one file.
+fn server_offering(offered: &[&InstalledImage]) -> Counting {
+    let mut files = HashMap::new();
+    let images = offered
+        .iter()
+        .map(|image| {
+            let contents = format!("image {}", image.version).into_bytes();
+            let url = format!("mem://images/{}/system.vhdx", image.version);
+            files.insert(url.clone(), contents.clone());
+            ImageEntry {
+                version: image.version.clone(),
+                android_major: image.android_major,
+                build: image.build,
+                files: vec![FileEntry {
+                    name: "system.vhdx".into(),
+                    url,
+                    size: contents.len() as u64,
+                    sha256: hex(&Sha256::digest(&contents)),
+                }],
+            }
+        })
+        .collect();
+    let list = serde_json::to_vec(&Manifest {
+        format: FORMAT,
+        supported_majors: vec![16, 17],
+        images,
+    })
+    .unwrap();
+    files.insert(
+        "mem://list.json.sig".into(),
+        hex(&signer().sign(&list).to_bytes()).into_bytes(),
+    );
+    files.insert("mem://list.json".into(), list);
+    Counting {
+        calls: AtomicUsize::new(0),
+        files,
+    }
+}
+
+/// The checker of a service over the store at `root`, with image updates turned off by the user.
+fn checker_with_updates_off(updates: &Updates, base: Instant) -> UpdateChecker {
+    let settings = Arc::new(FileSettings::new(
+        scratch("vm-settings"),
+        &dsa_host_core::android_settings::LAYOUT,
+    ));
+    let mut machine = settings.machine();
+    machine.image_updates = false;
+    settings.set_machine(machine).unwrap();
+    UpdateChecker::new(
+        UpdateCheck {
+            settings: settings_for_test(),
+            updates: updates.clone(),
+            store: settings as Arc<dyn SettingsStore>,
+            build: "t".into(),
+        },
+        base,
+    )
+    .unwrap()
+}
+
+#[test]
+fn fr14_an_image_dsa_1_ran_in_a_vm_is_replaced_by_the_newest_one_for_this_dsa() {
+    use dsa_host_core::update::store::image_is_usable;
+    let none = image("none", 0, 0);
+    // The last image of DSA 1.2 has a higher revision than the newest one for this DSA.
+    let old = image("17.0.0-16373615-30.2", 17, 1637361530);
+    let new = image("17.0.0-16373615-25", 17, 1637361525);
+    for on_trial in [false, true] {
+        let root = store_of_dsa_1("from-dsa-1", &old, on_trial);
+        let updates = open_updates(config(&root, &none, None), "t")
+            .unwrap()
+            .unwrap();
+        let store = &updates.store;
+        let old_dir = root.join("images").join(&old.version);
+        assert!(!image_is_usable(&old_dir));
+        assert!(!store.has_image(&old.version));
+        assert_eq!(store.installed_version(), None);
+        // The user is told from the start, before anything is downloaded.
+        let notice = updates.notices.get().unwrap();
+        assert!(
+            notice.contains(&old.version) && notice.contains("cannot start it"),
+            "{notice}"
+        );
+        // Without an image to start, the list is read at once, also with image updates off.
+        let base = Instant::now();
+        let mut checker = checker_with_updates_off(&updates, base);
+        assert_eq!(checker.next_check(), base);
+        assert!(checker.tick(base, &server_offering(&[&new])));
+        let state = store.state().unwrap();
+        assert_eq!(state.current, new);
+        assert!(state.on_trial);
+        // The old files go once the new image has booted, and not before.
+        assert!(old_dir.is_dir());
+        store.confirm().unwrap();
+        assert!(!old_dir.exists());
+    }
+}
+
+#[test]
+fn fr14_an_image_dsa_1_ran_in_a_vm_is_never_replaced_by_one_of_an_older_major() {
+    // Android 16 cannot read the data Android 17 wrote, and a start of it would erase that data.
+    let none = image("none", 0, 0);
+    let old = image("17.0.0-16373615-30", 17, 1637361530);
+    let older_major = image("16.0.0-14159265-40", 16, 1415926540);
+    let root = store_of_dsa_1("older-major", &old, false);
+    put_image(&root, "16.0.0-14159265-40");
+    let updates = open_updates(config(&root, &none, Some(&older_major)), "t")
+        .unwrap()
+        .unwrap();
+    assert_eq!(updates.store.state().unwrap().current, old);
+    let base = Instant::now();
+    let mut checker = checker_with_updates_off(&updates, base);
+    assert!(checker.tick(base, &server_offering(&[&older_major])));
+    assert_eq!(updates.store.state().unwrap().current, old);
+    // It goes on asking every few minutes.
+    assert!(checker.next_check() <= Instant::now() + FIRST_IMAGE_RETRY);
+}
+
+#[test]
+fn fr14_the_packages_image_replaces_one_dsa_1_ran_in_a_vm_whatever_its_revision() {
+    let old = image("17.0.0-16373615-30", 17, 1637361530);
+    let bundled = image("17.0.0-16373615-25", 17, 1637361525);
+    let root = store_of_dsa_1("bundled-over-dsa-1", &old, false);
+    put_image(&root, "17.0.0-16373615-25");
+    let updates = open_updates(config(&root, &old, Some(&bundled)), "t")
+        .unwrap()
+        .unwrap();
+    let state = updates.store.state().unwrap();
+    assert_eq!(state.current, bundled);
+    assert!(state.on_trial);
+    assert_eq!(
+        state.previous, None,
+        "nothing here goes back to a VM's image"
+    );
+}
+
+#[test]
+fn fr14_a_failed_first_image_after_dsa_1_leaves_the_data_to_no_older_major() {
+    let none = image("none", 0, 0);
+    let old = image("17.0.0-16373615-30", 17, 1637361530);
+    let new = image("17.0.0-16373615-25", 17, 1637361525);
+    let newer = image("17.0.0-16373615-26", 17, 1637361526);
+    let older_major = image("16.0.0-14159265-40", 16, 1415926540);
+    let root = store_of_dsa_1("failed-after-dsa-1", &old, false);
+    let updates = open_updates(config(&root, &none, None), "t")
+        .unwrap()
+        .unwrap();
+    let store = &updates.store;
+    let mut checker = checker_with_updates_off(&updates, Instant::now());
+    assert!(checker.tick(Instant::now(), &server_offering(&[&new])));
+    // The trial fails, and there is nothing to go back to that starts.
+    assert_eq!(
+        store
+            .way_back_problem(dsa_protocol::SCHEMA_HASH_HEX)
+            .unwrap(),
+        None
+    );
+    store.roll_back_because("the kernel stopped").unwrap();
+    assert_eq!(store.state().unwrap().current, old);
+    assert_eq!(store.installed_version(), None);
+    // The next check takes a newer build of the same major, and never the older major.
+    let later = Instant::now() + FIRST_IMAGE_RETRY;
+    assert!(checker.tick(later, &server_offering(&[&new, &older_major])));
+    assert_eq!(store.state().unwrap().current, old);
+    let later = later + FIRST_IMAGE_RETRY * 2;
+    assert!(checker.tick(later, &server_offering(&[&new, &older_major, &newer])));
+    assert_eq!(store.state().unwrap().current, newer);
 }

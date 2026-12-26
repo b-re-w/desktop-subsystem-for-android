@@ -1176,6 +1176,48 @@ class WidgetManagerTest {
     }
 
     @Test
+    fun nfr3_a_widget_that_never_draws_is_not_tried_for_ever() {
+        platform.offered += clock()
+        platform.bound[3] = "com.example.clock/.ClockWidget"
+        platform.failingShows = Int.MAX_VALUE
+        manager.start(later = { work -> scheduler.postDelayed(1000, work) }) { work -> scheduler.post(work) }
+        scheduler.advance(60 * 60 * 1000L)
+        scheduler.runDue()
+        assertEquals("work is left on the agent's thread", 0, scheduler.waiting)
+        assertTrue(3 !in platform.listening)
+        // The host connects: somebody looks at it now, and by now it can be drawn.
+        platform.failingShows = 0
+        manager.connected()
+        scheduler.runDue()
+        assertTrue(3 in platform.listening)
+    }
+
+    @Test
+    fun nfr3_a_widget_host_that_is_refused_is_tried_again_when_the_host_asks() {
+        var ready = false
+        val refusing = object : WidgetPlatform by platform {
+            override fun start(frame: (Int, Int, Int, ByteArray) -> Unit, changed: () -> Unit, failed: (Int) -> Unit) {
+                check(ready) { "the widget service is not there" }
+                platform.start(frame, changed, failed)
+            }
+        }
+        platform.offered += clock()
+        platform.bound[3] = "com.example.clock/.ClockWidget"
+        val retries = ArrayDeque<() -> Unit>()
+        val manager = WidgetManager(refusing, store, { frame -> sent += decode(frame); true }, log, { connected })
+        manager.start(later = { retries += it }) { it() }
+        var tries = 0
+        while (retries.isNotEmpty()) {
+            retries.removeFirst()()
+            assertTrue("it is tried for ever", ++tries < 100)
+        }
+        assertTrue(platform.shown.isEmpty())
+        ready = true
+        manager.connected()
+        assertEquals(listOf(3), platform.shown.map { it.first })
+    }
+
+    @Test
     fun fr12_a_click_reaches_a_widget_restored_after_a_restart() {
         platform.offered += clock()
         platform.bound[5] = "com.example.clock/.ClockWidget"

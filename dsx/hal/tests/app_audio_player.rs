@@ -24,6 +24,7 @@ fn playing(stream: &str, package: &str, volume: f32) -> AppStream {
         app_label: package.into(),
         volume,
         muted: false,
+        icon: String::new(),
     }
 }
 
@@ -53,6 +54,9 @@ fn fr26_the_kernels_process_plays_each_app_as_the_guest_says_and_gives_back_the_
                 "service",
                 watch,
                 app_name,
+                &|package: &str, label: &str| {
+                    (package == "com.example.music").then(|| format!("{label}.exe,-1"))
+                },
                 &|change: &VolumeChange| {
                     let _ = set_tx.lock().unwrap().send(change.clone());
                 },
@@ -65,7 +69,10 @@ fn fr26_the_kernels_process_plays_each_app_as_the_guest_says_and_gives_back_the_
 
         // The list the guest had when the player came.
         heard_rx.recv_timeout(SOON).unwrap();
-        assert_eq!(volumes.app_of("app 0").0.package_name, "com.example.music");
+        let music = volumes.app_of("app 0").0;
+        assert_eq!(music.package_name, "com.example.music");
+        // The service names its icon: the player may not read the programs the icons are in.
+        assert_eq!(music.icon, "com.example.music.exe,-1");
 
         // A new list from the guest reaches it as it comes.
         hub.lock().unwrap().apply(vec![
@@ -75,6 +82,8 @@ fn fr26_the_kernels_process_plays_each_app_as_the_guest_says_and_gives_back_the_
         while volumes.app_of("app 1").0.package_name != "com.example.video" {
             heard_rx.recv_timeout(SOON).unwrap();
         }
+        // An app that has none is played without one.
+        assert_eq!(volumes.app_of("app 1").0.icon, "");
 
         // The user turns an app down in the host's mixer: the guest is told.
         assert!(volumes.host_changed("app 1", 0.25, false));

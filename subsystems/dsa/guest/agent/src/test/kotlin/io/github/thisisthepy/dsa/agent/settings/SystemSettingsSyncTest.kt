@@ -63,6 +63,25 @@ class SystemSettingsSyncTest {
             .build()
             .toByteArray()
 
+    /** The cases the host's own test reads: a boot carries the languages the agent would set. */
+    @Test
+    fun fr30_the_languages_are_the_ones_the_host_gives_the_boot() {
+        val cases = java.io.File("src/test/vectors/host-languages.txt").readLines()
+            .filter { it.isNotEmpty() && !it.startsWith("#") }
+        assertTrue("${cases.size} cases", cases.size >= 10)
+        fun list(part: String) = part.split(",").filter { it.isNotEmpty() }
+        for (case in cases) {
+            val (locales, format, clock, day, wanted) = case.split("|")
+            val settings = SystemSettings.newBuilder()
+                .addAllLocales(list(locales))
+                .setRegionalFormat(format)
+                .setTime24Hour(clock == "24")
+                .setFirstDayOfWeek(day.toInt())
+                .build()
+            assertEquals(case, list(wanted), SystemSettingsSync.localeTags(settings))
+        }
+    }
+
     @Test
     fun fr30_the_hosts_settings_become_the_guests() {
         assertTrue(sync.handle(seoul()))

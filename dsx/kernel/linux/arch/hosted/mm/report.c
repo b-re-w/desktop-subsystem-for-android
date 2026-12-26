@@ -13,6 +13,12 @@
  * kernel down to its last reserve. An allocation that may not fail and finds no memory then waits
  * for those blocks to come back, as it would wait for memory being reclaimed, instead of the
  * kernel being out of memory with most of it free.
+ *
+ * What a process has in memory of its own does not come here: it goes back as the process lets go
+ * of it (arch_free_page()). This is for the kernel's own memory. Telling the host of each block at
+ * once would have it take memory away that the kernel is about to use again, and give and clear it
+ * anew. What waiting and the smallest size leave with the host's memory behind it can be read in
+ * /proc/hosted_free.
  */
 
 #include <linux/atomic.h>
@@ -23,14 +29,18 @@
 #include <linux/notifier.h>
 #include <linux/oom.h>
 #include <linux/page_reporting.h>
+#include <linux/proc_fs.h>
 #include <linux/sched.h>
 #include <linux/scatterlist.h>
+#include <linux/seq_file.h>
 #include <linux/sizes.h>
 #include <linux/wait.h>
 #include <linux/workqueue.h>
 
 #include <asm/host.h>
+#include <asm/own.h>
 #include <asm/records.h>
+#include <asm/refused.h>
 #include <asm/report.h>
 
 static int give_back(struct page_reporting_dev_info *info, struct scatterlist *list,
@@ -47,18 +57,22 @@ static atomic_long_t held = ATOMIC_LONG_INIT(0);
 /* Every page it put back so far, which wakes who waits for them. */
 static atomic_long_t returned = ATOMIC_LONG_INIT(0);
 static DECLARE_WAIT_QUEUE_HEAD(back);
+/* How often the host was told of free memory, and of how many pages since the start. */
+static atomic_long_t calls = ATOMIC_LONG_INIT(0);
+static atomic_long_t given = ATOMIC_LONG_INIT(0);
 /* What of `returned` an allocation that found no memory was told of. Under the OOM lock. */
 static long told;
 
 #ifdef CONFIG_HOSTED_TEST_MEMORY
 static DECLARE_COMPLETION(holding);
-static bool hold_done;
+static bool hold_asked, hold_done;
 static bool waited;
 static DECLARE_WAIT_QUEUE_HEAD(waited_for);
 
 /*
- * The test (report_test.c) has the first report of at least this much keep its blocks until an
- * allocation waits for them, so that the allocation needs them. Less would not do: once the test
+ * The test (report_test.c) has its first report of at least this much keep its blocks until an
+ * allocation waits for them, so that the allocation needs them. One before the test began would keep
+ * them for nobody, and whoever waits for that round forever. Less would not do: once the test
  * has taken every other page, the zone is below its reserve (8 MiB at 4 GiB) by what the CPUs'
  * lists of free pages took past it, some MiB, and blocks that do not make up for both cannot let
  * the allocation through, whether it waits for them or not. Reports before it go on as usual.
@@ -71,7 +85,7 @@ static void hold_first(struct scatterlist *list, unsigned int count)
 	unsigned long length = 0;
 	unsigned int at;
 
-	if (READ_ONCE(hold_done))
+	if (!READ_ONCE(hold_asked) || READ_ONCE(hold_done))
 		return;
 	for_each_sg(list, one, count, at)
 		length += one->length;
@@ -86,6 +100,11 @@ static void someone_waits(void)
 {
 	WRITE_ONCE(waited, true);
 	wake_up_all(&waited_for);
+}
+
+void hosted_report_test_begins(void)
+{
+	WRITE_ONCE(hold_asked, true);
 }
 
 bool hosted_report_test_holding(unsigned long timeout)
@@ -127,10 +146,27 @@ static int give_back(struct page_reporting_dev_info *info, struct scatterlist *l
 	/* Pages the host kept are offered again when more are freed. */
 	for_each_sg(list, one, count, at) {
 		if (!hosted_host->memory_free(sg_phys(one), one->length))
-			return -EIO;
+			break;
 		hosted_records_give_back(sg_page(one), get_order(one->length));
+		atomic_long_inc(&calls);
+		atomic_long_add(one->length >> PAGE_SHIFT, &given);
 	}
-	return 0;
+	hosted_owners_give_back(list, at);
+	if (at)
+		hosted_room_came();
+	return at == count ? 0 : -EIO;
+}
+
+/* It waits two seconds for more to be freed, which is no use to who has no memory. */
+bool hosted_report_now(void)
+{
+	/* The round itself allocates, and would wait for the one after it. */
+	if (current_work() == &reporting.work.work)
+		return false;
+	if (!delayed_work_pending(&reporting.work))
+		return false;
+	mod_delayed_work(system_wq, &reporting.work, 0);
+	return true;
 }
 
 /*
@@ -158,6 +194,9 @@ int __wrap___isolate_free_page(struct page *page, unsigned int order)
 
 	if (pages && reporting_now())
 		atomic_long_add(pages, &held);
+	else if (pages)
+		/* Compaction splits the block itself, to move pages into it. */
+		hosted_records_commit(page_to_pfn(page), 1UL << order);
 	return pages;
 }
 
@@ -166,6 +205,7 @@ void __wrap___putback_isolated_page(struct page *page, unsigned int order, int m
 	__real___putback_isolated_page(page, order, mt);
 	if (!reporting_now())
 		return;
+	hosted_records_put_back(page);
 	atomic_long_sub(1L << order, &held);
 	/* Whoever sees the block in `returned` sees it gone from `held` (wait_for_reported()). */
 	smp_mb__after_atomic();
@@ -199,6 +239,8 @@ static int wait_for_reported(struct notifier_block *block, unsigned long event, 
 	start = atomic_long_read(&returned);
 	*(unsigned long *)freed += start - told;
 	told = start;
+	/* So is memory that only waited for the host to have some for its records. */
+	*(unsigned long *)freed += hosted_records_again();
 	return NOTIFY_OK;
 }
 
@@ -206,15 +248,101 @@ static struct notifier_block reported_back = {
 	.notifier_call = wait_for_reported,
 };
 
+/* A round as reporting does it, which `round` calls. NULL until there can be one. */
+static work_func_t reports;
+
+/* A round of reports, and what is done once its blocks are back on the allocator's lists. */
+static void round(struct work_struct *work)
+{
+	reports(work);
+	hosted_lists_bound();
+	hosted_small_give_back(reporting.order);
+	hosted_lists_give_back();
+	/* Also when nothing went: who waited for the round goes on. */
+	hosted_room_came();
+}
+
+/* As when a large block is freed: two seconds from now, or with the round that comes already. */
+void hosted_report_round(void)
+{
+	if (smp_load_acquire(&reports))
+		schedule_delayed_work(&reporting.work, 2 * HZ);
+}
+
+#ifdef CONFIG_HOSTED_TEST_MEMORY
+void hosted_report_round_now(void)
+{
+	mod_delayed_work(system_wq, &reporting.work, 0);
+	flush_delayed_work(&reporting.work);
+}
+#endif
+
+void hosted_report_free(struct hosted_reported *free)
+{
+	struct hosted_free small;
+	struct zone *zone;
+	unsigned int order, kind;
+	struct page *page;
+
+	/* Of smaller blocks there may be too many to go through with the zone's lock held. */
+	hosted_free_count(&small);
+	*free = (struct hosted_reported){ .small = small.held, .told = small.told };
+	for_each_populated_zone(zone) {
+		for (order = reporting.order; order < NR_PAGE_ORDERS; order++) {
+			struct free_area *area = &zone->free_area[order];
+
+			spin_lock_irq(&zone->lock);
+			for (kind = 0; kind < MIGRATE_TYPES; kind++)
+				list_for_each_entry(page, &area->free_list[kind], buddy_list)
+					*(PageReported(page) ? &free->told : &free->waiting) +=
+						1UL << order;
+			spin_unlock_irq(&zone->lock);
+		}
+	}
+	/* Out of the lists while the host is told of them. */
+	free->waiting += atomic_long_read(&held);
+}
+
+/*
+ * What of the kernel's free memory the host has back, and what not. Counted when somebody reads it.
+ *
+ * small	free in blocks under 64 KiB, of which the host was not told yet (small.c)
+ * waiting	free in larger blocks, of which it will be within two seconds
+ * told		the host has it back
+ * calls, given	how often the host was told of a larger block, and of how much, since the start. What
+ *		of `given` is not in `told` any more was used again, or joined a block of which the
+ *		host was told anew.
+ */
+static int free_show(struct seq_file *file, void *unused)
+{
+	struct hosted_reported free;
+
+	hosted_report_free(&free);
+	seq_printf(file, "small: %lu kB\nwaiting: %lu kB\ntold: %lu kB\ncalls: %ld\ngiven: %ld kB\n",
+		   free.small << (PAGE_SHIFT - 10), free.waiting << (PAGE_SHIFT - 10),
+		   free.told << (PAGE_SHIFT - 10), atomic_long_read(&calls),
+		   atomic_long_read(&given) << (PAGE_SHIFT - 10));
+	return 0;
+}
+
 static int __init reporting_start(void)
 {
 	int error = register_oom_notifier(&reported_back);
 
+	if (!proc_create_single("hosted_free", 0444, NULL, free_show))
+		pr_warn("hosted_report: there is no /proc/hosted_free\n");
+
 	if (error)
 		return error;
 	error = page_reporting_register(&reporting);
-	if (error)
+	if (error) {
 		unregister_oom_notifier(&reported_back);
-	return error;
+		return error;
+	}
+	/* The first round is two seconds away. */
+	smp_store_release(&reports, reporting.work.work.func);
+	WRITE_ONCE(reporting.work.work.func, round);
+	hosted_records_unused_told();
+	return 0;
 }
 late_initcall(reporting_start);

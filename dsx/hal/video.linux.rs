@@ -27,6 +27,7 @@ use std::os::fd::AsRawFd;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Instant;
 
 use crate::camera::host::v4l2::{
     fourcc, xioctl, zeroed_value, Buffer, Capability, FmtDesc, Format, FrmSizeEnum, RequestBuffers,
@@ -34,7 +35,10 @@ use crate::camera::host::v4l2::{
     VIDIOC_ENUM_FRAMESIZES, VIDIOC_QBUF, VIDIOC_QUERYBUF, VIDIOC_QUERYCAP, VIDIOC_REQBUFS,
     VIDIOC_STREAMOFF, VIDIOC_STREAMON, VIDIOC_S_FMT,
 };
-use crate::video::{Codec, CodecSupport, Packet, Picture, VideoDecoder, VideoDecoders};
+use crate::video::{
+    place_picture, Codec, CodecSupport, DecoderReport, Packet, Picture, VideoDecoder, VideoDecoders,
+};
+use crate::video_slots::{PictureSlots, StreamSlots};
 
 /// Where the decoders write what the user should know.
 pub type Log = Arc<dyn Fn(&str) + Send + Sync>;
@@ -397,6 +401,18 @@ impl VideoDecoders for V4l2Decoders {
         found
     }
 
+    /// The decoders share nothing: each decoder has a descriptor and buffers of its own, and lets them go itself.
+    fn all_closed(&self) {}
+
+    /// As [`Self::all_closed`].
+    fn decoder_closed(&self) {}
+
+    /// The memory for pictures is that of the stream's own connection, which is asked first; no
+    /// other is shared with the guest here.
+    fn picture_slots(&self) -> Result<Arc<PictureSlots>, String> {
+        Err("this host shares memory for pictures only through the stream's connection".into())
+    }
+
     fn open(&self, codec: Codec, width: u32, height: u32) -> Result<Box<dyn VideoDecoder>, String> {
         let mut why = format!("this computer has no hardware decoder for {}", codec.name());
         for (path, decodes) in self.nodes() {
@@ -533,6 +549,9 @@ struct Decoder {
     visible: Option<(u32, u32)>,
     /// The capture queue streams.
     capturing: bool,
+    /// Where the stream's pictures go, when it shares memory with the guest.
+    slots: Option<Arc<StreamSlots>>,
+    report: DecoderReport,
 }
 
 // SAFETY: the mappings belong to this decoder alone, which one thread uses at a time.
@@ -579,6 +598,8 @@ impl Decoder {
             free,
             visible: None,
             capturing: false,
+            slots: None,
+            report: DecoderReport::default(),
         })
     }
 
@@ -746,9 +767,10 @@ impl Decoder {
                 *last = true;
             }
             if buffer.flags & BUF_FLAG_ERROR == 0 && used.iter().any(|used| *used > 0) {
-                if let Some(picture) = self.picture(&buffer, &used) {
-                    pictures.push(picture);
-                }
+                let started = Instant::now();
+                pictures.extend(self.picture(&buffer, &used));
+                self.report.readback += started.elapsed();
+                self.report.readbacks += 1;
             }
             if *last {
                 return Ok(pictures);
@@ -757,7 +779,7 @@ impl Decoder {
         }
     }
 
-    /// The NV12 picture in the decoder's buffer, copied out.
+    /// The NV12 picture in the decoder's buffer, copied to where the guest reads it.
     fn picture(&self, buffer: &Buffer, used: &[usize]) -> Option<Picture> {
         let (width, height) = self.visible?;
         let mapped = self.capture.buffers.get(buffer.index as usize)?;
@@ -785,20 +807,22 @@ impl Decoder {
             }
             [] => return None,
         };
-        let rows = height as usize;
-        let chroma_rows = rows.div_ceil(2);
         let line = stride as usize;
-        let mut nv12 = Vec::with_capacity(Picture::nv12_len(width, height, stride)?);
-        nv12.extend_from_slice(luma.get(..line * rows)?);
-        nv12.extend_from_slice(chroma.get(..line * chroma_rows)?);
-        Some(Picture {
-            id: timestamp_id(&buffer.timestamp),
-            width,
-            height,
+        let rows = height as usize;
+        let luma = luma.get(..line * rows)?;
+        let chroma = chroma.get(..line * rows.div_ceil(2))?;
+        place_picture(
+            self.slots.as_deref(),
+            timestamp_id(&buffer.timestamp),
+            (width, height),
             stride,
-            nv12,
-            slot: None,
-        })
+            |out| {
+                let (above, below) = out.split_at_mut(luma.len());
+                above.copy_from_slice(luma);
+                below.copy_from_slice(chroma);
+                true
+            },
+        )
     }
 
     fn command(&self, cmd: u32) -> io::Result<()> {
@@ -919,6 +943,25 @@ impl VideoDecoder for Decoder {
                 let _ = self.give_picture_buffer(index);
             }
         }
+    }
+
+    fn take_report(&mut self) -> DecoderReport {
+        let mut report = std::mem::take(&mut self.report);
+        if let Some((width, height)) = self.visible {
+            let format = &self.capture.format;
+            report.surface = Some(format!(
+                "{}x{} in {} buffers, pitch {}; picture {width}x{height}",
+                word(format, Layout::WIDTH),
+                word(format, Layout::HEIGHT),
+                self.capture.buffers.len(),
+                word(format, self.capture.layout.bytesperline(0)),
+            ));
+        }
+        report
+    }
+
+    fn use_slots(&mut self, slots: Arc<StreamSlots>) {
+        self.slots = Some(slots);
     }
 
     fn release(&mut self) -> Option<String> {

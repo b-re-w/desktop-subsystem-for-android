@@ -83,11 +83,33 @@ class LockTests(unittest.TestCase):
             "art": ["build/apex/Android.bp", "build/boot/Android.bp", "build/sdk/Android.bp"],
             "hardware/interfaces": ["power/aidl/default/apex/Android.bp"],
             "system/apex": ["libs/libapexsupport/tests/Android.bp"],
+            "system/libvintf": ["Android.bp"],
         }
         for version in self.lock["versions"]:
             projects = {p["path"]: p for p in version["projects"]}
             for path, files in wanted.items():
                 self.assertEqual(projects[path].get("exclude"), files, f"{version['android']} {path}")
+
+    def test_nfr1_servicemanager_links_a_stand_in_for_the_libvintf_the_image_has(self):
+        # libvintf reads the list of APEXes with a parser xsdc generates, a Java tool whose
+        # libraries the tree does not have. The image keeps the published libvintf, so the one in
+        # the tree is linked against only, and that file's functions have stand-ins.
+        for version in self.lock["versions"]:
+            projects = {p["path"]: p for p in version["projects"]}
+            self.assertIn("cmds/servicemanager", projects["frameworks/native"]["cone"], version["android"])
+            self.assertEqual(projects["packages/modules/Gki"]["cone"], ["libkver"], version["android"])
+        folder = STAND_INS / "common/system/libvintf"
+        build = (folder / "Android.bp").read_text()
+        code = "\n".join(line for line in build.splitlines() if not line.startswith("//"))
+        self.assertRegex(code, r'cc_library \{\s*name: "libvintf"')
+        self.assertRegex(code, r'cc_library_static \{\s*name: "libkernelconfigs"')
+        for gone in ("apex-info-list-tinyxml", "libapexd_flags", '"Apex.cpp"'):
+            self.assertNotIn(gone, code)
+        self.assertIn('"dsa_apex.cpp"', code)
+        stand_in = (folder / "dsa_apex.cpp").read_text()
+        for name in ("GetModifiedTime", "GetVendorVintfDirs", "GetOdmVintfDirs", "GetFrameworkVintfDirs"):
+            self.assertIn(name + "(", stand_in)
+        self.assertNotIn("system/lib64/libvintf.so", framework_lock.OUTPUTS.values())
 
     def test_nfr5_the_sdk_project_gives_only_its_flag_lists_under_a_stand_in_build_file(self):
         # The real prebuilts/sdk/Android.bp declares the prebuilt SDKs, whose API files the tree
@@ -175,7 +197,8 @@ class LockTests(unittest.TestCase):
 
     def test_nfr5_every_stand_in_replaces_a_file_the_lock_leaves_out(self):
         # build.sh stops when the checkout brings the file a stand-in replaces, so each stand-in
-        # must name a file its version's lock excludes or does not fetch.
+        # must name a file its version's lock excludes or does not fetch, or say that upstream has
+        # none: the lock then may not name it either, since the fetch stops at one it cannot take out.
         for version in self.lock["versions"]:
             projects = sorted(version["projects"], key=lambda p: -len(p["path"]))
             for root in (STAND_INS / "common", STAND_INS / version["android"]):
@@ -186,6 +209,9 @@ class LockTests(unittest.TestCase):
                     self.assertTrue(file.read_text().startswith("// Stands in for " + rel), rel)
                     project = next(p for p in projects if rel.startswith(p["path"] + "/"))
                     inside = rel[len(project["path"]) + 1:]
+                    if file.read_text().startswith(f"// Stands in for {rel}, which upstream does not have"):
+                        self.assertNotIn(inside, project.get("exclude", []), rel)
+                        continue
                     left_out = inside in project.get("exclude", []) or (
                         "patterns" in project and "/" + inside not in project["patterns"])
                     self.assertTrue(left_out, f"{version['android']} {rel}")
@@ -376,6 +402,33 @@ class LockTests(unittest.TestCase):
         moved = copy.deepcopy(version)
         moved["projects"][0]["commit"] = OTHER
         self.assertNotEqual(framework_lock.build_version(moved), before)
+
+
+    def test_fr28_a_project_only_the_services_build_changes_is_pinned_and_not_fetched_natively(self):
+        for version in self.lock["versions"]:
+            wifi, = version["services_projects"]
+            self.assertEqual(wifi["path"], "packages/modules/Wifi")
+            self.assertNotIn(wifi["path"], [p["path"] for p in version["projects"]])
+            # The pin is part of what names the build.
+            moved = copy.deepcopy(version)
+            moved["services_projects"][0]["commit"] = OTHER
+            self.assertNotEqual(framework_lock.build_version(moved), framework_lock.build_version(version))
+        lock = copy.deepcopy(self.lock)
+        lock["versions"][0]["services_projects"].append(dict(lock["versions"][0]["projects"][0]))
+        with self.assertRaisesRegex(framework_lock.LockError, "twice"):
+            framework_lock.check(lock, self.images)
+        del lock["versions"][0]["services_projects"]
+        with self.assertRaisesRegex(framework_lock.LockError, "patches for packages/modules/Wifi, which it does not"):
+            framework_lock.check(lock, self.images)
+        # A patch to native code there would never be built.
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp, "packages/modules/Wifi/android16")
+            folder.mkdir(parents=True)
+            (folder / "0001-native.patch").write_text("--- a/service/a.cpp\n+++ b/service/a.cpp\n")
+            with self.assertRaisesRegex(framework_lock.LockError, "changes more than Java"):
+                framework_lock.check(self.lock, self.images, Path(tmp))
+        script = (REPO / ".github/scripts/framework/check-patches.sh").read_text()
+        self.assertEqual(script.count("(.projects + (.services_projects // []))[]"), 2)
 
 
 class ManifestTests(unittest.TestCase):
@@ -575,6 +628,31 @@ class NinjaInputsTests(unittest.TestCase):
             self.assertNotIn("cone", gemmlowp)
             self.assertNotIn("patterns", gemmlowp)
 
+    def test_fr5_what_libinputflinger_is_built_from_is_fetched(self):
+        # Worked out from every Android.bp of both releases before the first build: the modules
+        # libinputflinger reaches that nothing else in the tree did.
+        both = {
+            "frameworks/native": ["libs/attestation", "services/batteryservice", "services/inputflinger"],
+            "hardware/interfaces": ["input/common/aidl",
+                                    "input/processor/aidl/aidl_api/android.hardware.input.processor",
+                                    "input/processor/aidl/android"],
+            "packages/modules/StatsD": ["aidl", "flags", "lib/libkll", "lib/libstatsd_shared_definitions"],
+            "system/core": ["libstats/expresslog"],
+        }
+        only = {"android16": {}, "android17": {"frameworks/native": ["libs/attention"],
+                                               "frameworks/base": ["core/java/android/attention"]}}
+        for version in framework_lock.load()["versions"]:
+            projects = {p["path"]: p for p in version["projects"]}
+            for wanted in (both, only[version["android"]]):
+                for path, folders in wanted.items():
+                    for folder in folders:
+                        self.assertIn(folder, projects[path]["cone"], f"{version['android']} {path}")
+            for whole in ("external/libchrome", "external/libchrome-gestures", "external/libevent",
+                          "external/libpalmrejection"):
+                self.assertNotIn("cone", projects[whole], whole)
+        core = (STAND_INS / "android17/frameworks/base/core/java/Android.bp").read_text()
+        self.assertIn('name: "attentionmanager_native_aidl"', core)
+
     def test_nfr5_boringssls_go_build_tools_are_fetched(self):
         # bssl_inject_hash and the Go packages it uses, which the fifth run stopped on.
         lock = framework_lock.load()
@@ -766,9 +844,9 @@ def removed_lines(patch):
 
 
 def write_java_outputs(folder):
-    """Leaves in `folder` every jar the services build makes (framework_lock.JAVA_OUTPUTS), each a
-    jar with a dex file of its own, under its target_files name."""
-    for i, name in enumerate(framework_lock.JAVA_OUTPUTS):
+    """Leaves in `folder` every jar the services build makes (framework_lock.JAVA_FILES), each a
+    jar with a dex file of its own, under its name in the build's files."""
+    for i, name in enumerate(framework_lock.JAVA_FILES):
         jar = Path(folder) / name
         jar.parent.mkdir(parents=True, exist_ok=True)
         with zipfile.ZipFile(jar, "w", zipfile.ZIP_DEFLATED) as z:
@@ -778,8 +856,7 @@ def write_java_outputs(folder):
 class ServicesTests(unittest.TestCase):
     """services.jar, built from the published build's source with DSA's patches to the window
     manager (a dialog gets no caption bar inset), the package manager, the WebView service, the
-    display manager (Google Play is shown a phone's density) and the activity manager (Google
-    Play is given the computer's installed memory as advertisedMem)."""
+    display manager (Google Play is shown a phone's density) and the activity manager."""
 
     def test_fr32_google_play_is_shown_a_phones_density_by_the_display_manager(self):
         for android in ("android16", "android17"):
@@ -835,7 +912,7 @@ class ServicesTests(unittest.TestCase):
         java_names = {}
         for android in ("android16", "android17"):
             java = [p for _, p in framework_lock.patch_files(android) if framework_lock.java_only(p)]
-            self.assertEqual(len(java), 27, android)
+            self.assertEqual(len(java), 39, android)
             java_names[android] = [p.name for p in java]
             native = [p for _, p in framework_lock.patch_files(android) if not framework_lock.java_only(p)]
             self.assertTrue(native, android)
@@ -991,6 +1068,52 @@ class ServicesTests(unittest.TestCase):
         # The analysis swap goes back to the disk before the Java build.
         self.assertLess(script.index('build "the analysis of the tree"'), script.index('sudo swapoff "$DSA_ANALYSIS_SWAP"'))
         self.assertLess(script.index('sudo rm -f "$DSA_ANALYSIS_SWAP"'), script.index('build "the services.jar build"'))
+
+    def test_fr28_the_wifi_service_built_is_the_one_its_apex_is_packed_with(self):
+        # A jar inside an APEX has no install path, and its module has a variant for each user.
+        folder = "out/soong/.intermediates/packages/modules/Wifi"
+        packed = f"{folder}/apex/com.android.wifi/android_common_com.android.wifi/com.android.wifi.apex.unsigned"
+        jar = f"{folder}/service/service-wifi/android_common_apex30/dex/service-wifi.jar"
+        targets = [f"{packed}: g.android.apexRule\n", f"{packed[:-len('.unsigned')]}: g.android.signapk\n",
+                   f"{folder}/tests/test_com.android.wifi/android_common/test_com.android.wifi.apex.unsigned: g.x\n"]
+        self.assertEqual(framework_lock.apex_target(targets, "com.android.wifi"), packed)
+        with self.assertRaisesRegex(framework_lock.LockError, "found none"):
+            framework_lock.apex_target(targets[1:], "com.android.wifi")
+        query = (f"{packed}:\n  input: g.android.apexRule\n"
+                 f"    {folder}/apex/com.android.wifi/manifest.pb\n"
+                 f"    | {jar}\n    | {folder}/framework/framework-wifi.jar\n"
+                 f"    || out/order/only\n  outputs:\n    out/elsewhere/service-wifi.jar\n")
+        self.assertEqual(framework_lock.apex_source(query, "service-wifi.jar"), jar)
+        with self.assertRaisesRegex(framework_lock.LockError, "no service-wifi.jar"):
+            framework_lock.apex_source(query.replace(jar, "a.jar"), "service-wifi.jar")
+        with self.assertRaisesRegex(framework_lock.LockError, "not with one"):
+            framework_lock.apex_source(query.replace(f"    | {jar}\n", f"    | {jar}\n    | b/service-wifi.jar\n"),
+                                       "service-wifi.jar")
+        script = (REPO / ".github/scripts/framework/build-services.sh").read_text()
+        for command in ("apex-java-outputs", "apex-target", "apex-source"):
+            self.assertIn(f'framework_lock.py" {command}', script)
+        self.assertLess(script.index("apex-source"), script.index('build "the services.jar build" "${jars[@]}"'))
+
+    def test_fr28_the_services_tree_takes_the_wifi_module_at_the_pinned_commit(self):
+        manifest = (f'<manifest><project path="packages/modules/Wifi" name="platform/packages/modules/Wifi" '
+                    f'revision="{COMMIT}"/></manifest>').encode()
+        version = {
+            "android": "android17", "android_major": 17, "build_id": "1", "release": "cp2a",
+            "manifest": {"url": "", "sha256": hashlib.sha256(manifest).hexdigest()}, "projects": [],
+            "services_projects": [{"path": "packages/modules/Wifi", "commit": COMMIT,
+                                   "url": "https://android.googlesource.com/platform/packages/modules/Wifi"}],
+        }
+        (entry,) = framework_lock.services_lock(version, manifest)["versions"]
+        self.assertEqual([p["path"] for p in entry["projects"]], ["packages/modules/Wifi"])
+        self.assertNotIn("services_projects", entry)
+        self.assertEqual(framework_lock.manifest_problems(version, manifest), [])
+        version["services_projects"][0]["commit"] = OTHER
+        with self.assertRaisesRegex(framework_lock.LockError, "another commit"):
+            framework_lock.services_lock(version, manifest)
+        self.assertTrue(framework_lock.manifest_problems(version, manifest))
+        version["services_projects"][0]["path"] = "packages/modules/Gone"
+        with self.assertRaisesRegex(framework_lock.LockError, "does not sync packages/modules/Gone"):
+            framework_lock.services_lock(version, manifest)
 
     def test_fr42_the_services_tree_builds_the_patched_documentsui_apk(self):
         # DocumentsUI builds only in an Android tree; the services build's tree is the published
@@ -1279,9 +1402,9 @@ class ServicesTests(unittest.TestCase):
             collect.collect(version, "x86_64", product, root / "once", sources, patches, top, services)
             collect.collect(version, "x86_64", product, root / "later", sources, patches, top)
             description = collect.add_services(root / "later", services)
-            for name in framework_lock.JAVA_OUTPUTS:
+            for name in framework_lock.JAVA_FILES:
                 self.assertIn(name, description["files"])
-            for name in [collect.MANIFEST, *framework_lock.OUTPUTS, *framework_lock.JAVA_OUTPUTS]:
+            for name in [collect.MANIFEST, *framework_lock.OUTPUTS, *framework_lock.JAVA_FILES]:
                 self.assertEqual((root / "later" / name).read_bytes(), (root / "once" / name).read_bytes(), name)
             with self.assertRaisesRegex(SystemExit, "already holds"):
                 collect.add_services(root / "later", services)
@@ -1298,7 +1421,7 @@ class ServicesTests(unittest.TestCase):
             jar = services / framework_lock.SERVICES_JAR
             description = collect.collect(version, "x86_64", collect_tests._product(root, 62), root / "out",
                                           top=collect_tests._tree(root), services=services)
-            for name in framework_lock.JAVA_OUTPUTS:
+            for name in framework_lock.JAVA_FILES:
                 self.assertIn(name, description["files"])
                 self.assertEqual((root / "out" / name).read_bytes(), (services / name).read_bytes(), name)
             # Without the services build's folder there is no services.jar, as before.
@@ -1445,7 +1568,7 @@ class KeyMintLockTests(unittest.TestCase):
             self.assertIn("+    fn upgrades_unlocked_boot_keys(&self) -> Result<bool, Error> {", patch)
         channeld = (REPO / "subsystems/dsa/guest/channeld/src/keymint_key.rs").read_text(encoding="utf-8")
         self.assertIn('pub const UNLOCKED_BOOT_KEYS_FILE_NAME: &str = "upgrade_unlocked_boot_keys";', channeld)
-        host = (REPO / "dsa/host/vm/src/verified_boot/mod.rs").read_text(encoding="utf-8")
+        host = (REPO / "subsystems/dsa/host/core/src/verified_boot/mod.rs").read_text(encoding="utf-8")
         key = 'pub const UNLOCKED_BOOT_KEYS_BOOTCONFIG: &str = "androidboot.dsa.keymint.unlocked_boot_keys";'
         self.assertIn(key, host)
         self.assertIn(key, channeld)

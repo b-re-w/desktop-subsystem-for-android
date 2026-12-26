@@ -1,7 +1,7 @@
 //! How many processors the kernel has, and where each runs among the host's groups.
 #![cfg(any(windows, target_os = "linux", target_os = "macos"))]
 
-use dsx_kernel::processors::{count, groups, place_of, Place};
+use dsx_kernel::processors::{count, group_of, groups, place_of, Place};
 
 #[test]
 fn nfr10_the_kernels_processors_are_spread_over_every_group_of_the_host() {
@@ -32,6 +32,16 @@ fn nfr10_the_kernels_processors_are_spread_over_every_group_of_the_host() {
         (0, 0),
         "processors past the host's wrap around"
     );
+}
+
+#[test]
+fn nfr1_the_kernel_is_told_the_group_of_each_processor() {
+    let host = [u64::MAX, 0xffff];
+    assert_eq!(
+        [0, 63, 64, 79, 80].map(|processor| group_of(&host, processor)),
+        [0, 0, 1, 1, 0]
+    );
+    assert_eq!(group_of(&[], 5), 0, "a host with no groups is one");
 }
 
 #[test]

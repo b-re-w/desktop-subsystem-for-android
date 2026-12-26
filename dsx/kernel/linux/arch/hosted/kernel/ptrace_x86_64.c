@@ -356,7 +356,7 @@ static int debug_address(struct task_struct *task, unsigned int number, unsigned
 	if (bp) {
 		attr = bp->attr;
 		attr.bp_addr = address;
-		return modify_user_hw_breakpoint(bp, &attr);
+		return modify_user_hw_breakpoint(bp, &attr) ?: hosted_debug_try(task);
 	}
 	ptrace_breakpoint_init(&attr);
 	attr.bp_addr = address;
@@ -398,6 +398,24 @@ static bool debug_kind(unsigned long control, unsigned int slot, u32 *type, u64 
 	return false;
 }
 
+/* The debugger's breakpoints are all off. */
+static void debug_off(struct task_struct *task)
+{
+	struct thread_struct *thread = &task->thread;
+	unsigned int slot;
+
+	for (slot = 0; slot < HBP_NUM; slot++) {
+		struct perf_event_attr attr;
+
+		if (!thread->ptrace_bps[slot])
+			continue;
+		attr = thread->ptrace_bps[slot]->attr;
+		attr.disabled = 1;
+		modify_user_hw_breakpoint(thread->ptrace_bps[slot], &attr);
+	}
+	thread->ptrace_dr7 = 0;
+}
+
 static int debug_control(struct task_struct *task, unsigned long control)
 {
 	struct thread_struct *thread = &task->thread;
@@ -424,7 +442,10 @@ static int debug_control(struct task_struct *task, unsigned long control)
 			return error;
 	}
 	thread->ptrace_dr7 = control;
-	return 0;
+	error = hosted_debug_try(task);
+	if (error)
+		debug_off(task);
+	return error;
 }
 
 static int debug_write(struct task_struct *task, unsigned int number, unsigned long value)

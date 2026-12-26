@@ -15,3 +15,6 @@ ro.oem.build.fingerprint=DSA/gapps/on:user/release-keys
 # nothing should be missing; "log" makes a miss a line in the log, with the permission granted,
 # instead of a boot that never ends. Only a boot with the Google apps laid over sets it.
 ro.control_privapp_permissions=log
+# The image has a first boot compile nothing, as the build compiled every app of its own. The
+# Google apps come from the user's package, so a first boot goes through the apps again.
+pm.dexopt.first-boot=verify

@@ -34,9 +34,10 @@ use crate::compositor::caption::CaptionBand;
 use crate::compositor::early_frames::EarlyFrames;
 use crate::compositor::frame_buffers::{pixel_texture_fits, texture_fits};
 use crate::compositor::frame_damage::{DamageRect, FrameDamage};
-use crate::compositor::frame_ring::{choose, RingChoice, RingSlot};
+use crate::compositor::frame_ring::{choose, next_set, RingChoice, RingSlot};
 use crate::compositor::frame_stall::Stall;
 use crate::compositor::idle_device::IdleDevice;
+use crate::compositor::memory_frames::{MemoryFrame, PixelOrder};
 use crate::compositor::program_exit::{describe_exit, ended_by_crash, EXIT_WAIT};
 use crate::compositor::resize_queue::DrawnFrames;
 use crate::compositor::window_hosts::HostedApp;
@@ -59,7 +60,8 @@ use windows_sys::Win32::System::Threading::{
     PROCESS_SYNCHRONIZE,
 };
 
-use super::frames::{FrameRouter, FrameTarget};
+use super::frames::{FrameRouter, FrameTarget, MemoryTarget};
+use super::layer_canvas::LayerCanvas;
 use super::log::{
     input_trace, input_trace_on, note, trace_detailed, trace_forget, trace_stage, trace_summary,
     CompositorLogger,
@@ -214,19 +216,17 @@ pub trait HostLauncher<A>: Send {
     /// window host then connects by itself.
     fn start(&mut self, package: &str, app: Option<&A>) -> Result<(), String>;
 
-    /// [`start`](Self::start), and which icon the program it ran shows. A launcher whose
-    /// programs always hold the app's icon has nothing to add.
-    fn start_showing(&mut self, package: &str, app: Option<&A>) -> Result<ProgramIcon, String> {
-        self.start(package, app).map(|()| ProgramIcon::AsGiven)
-    }
+    /// [`start`](Self::start), and which icon the program it ran shows: [`ProgramIcon::AsGiven`]
+    /// from a launcher whose programs always hold the app's icon.
+    fn start_showing(&mut self, package: &str, app: Option<&A>) -> Result<ProgramIcon, String>;
 
     /// The window host of `package` ended, and `app` is the app's name and icon as the guest
     /// last gave them. A program that could not take them while it ran takes them now.
-    fn ended(&mut self, _package: &str, _app: Option<&A>) {}
+    fn ended(&mut self, package: &str, app: Option<&A>);
 
     /// The process of `package`'s last window program has ended, after its connection: what
     /// [`ended`](Self::ended) could not do while the process held its file is done now.
-    fn exited(&mut self, _package: &str) {}
+    fn exited(&mut self, package: &str);
 }
 
 /// The window manager's end of one window host's connection.
@@ -488,6 +488,11 @@ impl Drop for OwnedEvent {
 pub struct HostTexture {
     shared: Arc<SharedTexture>,
     id: u64,
+    /// The set it belongs to: that of the other textures in the window's ring.
+    set: u32,
+    /// What it lacks of the window's newest frame, while its frames come from memory: another
+    /// texture of the window may have been written since.
+    missing: Mutex<FrameDamage>,
 }
 
 struct RemoteState {
@@ -502,6 +507,8 @@ struct RemoteState {
     sequence: u64,
     /// Where the frames changed since the window host was last sent one.
     damage: FrameDamage,
+    /// The size of the last frame that came from memory.
+    memory_frame: (u32, u32),
     closed: bool,
 }
 
@@ -519,6 +526,9 @@ pub struct RemoteWindow {
     drawn: DrawnFrames,
     gpu: Arc<Gpu>,
     state: Mutex<RemoteState>,
+    /// What draws the frames that are several pictures in memory. Locked for a frame's length,
+    /// by the one thread that hands the window its frames.
+    canvas: Mutex<Option<LayerCanvas>>,
     logger: Option<Arc<CompositorLogger>>,
 }
 
@@ -571,8 +581,10 @@ impl RemoteWindow {
                 early,
                 sequence: 0,
                 damage: FrameDamage::new(),
+                memory_frame: (0, 0),
                 closed: false,
             }),
+            canvas: Mutex::new(None),
             logger,
         })
     }
@@ -662,6 +674,8 @@ impl RemoteWindow {
         if let Some(link) = &state.link {
             link.forget(self.task_id);
         }
+        drop(state);
+        *self.canvas.lock().unwrap_or_else(|e| e.into_inner()) = None;
         trace_forget(self.task_id);
     }
 }
@@ -693,11 +707,14 @@ static EARLY_TEXTURE: AtomicU64 = AtomicU64::new(1 << 48);
 
 impl RemoteWindow {
     /// The window's texture for a frame of `width` x `height` pixels: the one it has while
-    /// `fits` says the frame fits it, otherwise a new one of that size.
+    /// `fits` says the frame fits it, otherwise a new one of that size. A texture holds either
+    /// frames with `no_secure_layer` or frames not known to be so, never both.
     fn texture_where(
         &self,
         width: u32,
         height: u32,
+        order: PixelOrder,
+        no_secure_layer: bool,
         fits: fn((u32, u32), (u32, u32)) -> bool,
     ) -> Option<Arc<HostTexture>> {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -721,12 +738,26 @@ impl RemoteWindow {
                 .ring
                 .iter()
                 .map(|texture| RingSlot {
-                    size: texture.shared.size(),
+                    // One whose pixels are in another order fits no frame.
+                    size: if texture.shared.order() == order {
+                        texture.shared.size()
+                    } else {
+                        (0, 0)
+                    },
                     generation: texture.shared.generation(),
                     free: texture.shared.is_free(),
                 })
                 .collect();
-            match choose(&slots, (width, height), generation, fits) {
+            let other_kind = state
+                .ring
+                .first()
+                .is_some_and(|texture| texture.shared.no_secure_layer() != no_secure_layer);
+            let choice = if other_kind {
+                RingChoice::Replace
+            } else {
+                choose(&slots, (width, height), generation, fits)
+            };
+            match choice {
                 RingChoice::Use(index) => {
                     let texture = Arc::clone(&state.ring[index]);
                     state.texture = Some(Arc::clone(&texture));
@@ -787,8 +818,8 @@ impl RemoteWindow {
         // The renderer has the first frame for this window, or the guest's buffers changed
         // size, which they do only when its display does.
         let started = Instant::now();
-        let shared = match self.gpu.shared_texture(width, height) {
-            Ok(shared) => shared,
+        let shared = match self.gpu.shared_texture_of(width, height, order) {
+            Ok(shared) => shared.for_frames(no_secure_layer),
             Err(why) => {
                 note(self.logger.as_deref(), &why);
                 return None;
@@ -803,6 +834,9 @@ impl RemoteWindow {
         let texture = Arc::new(HostTexture {
             shared: Arc::new(shared),
             id,
+            // One more of those the window has, or the first of a new set.
+            set: state.ring.first().map_or_else(next_set, |first| first.set),
+            missing: Mutex::new(FrameDamage::new()),
         });
         let now = state.early.texture_made();
         let announced = match (&link, now) {
@@ -859,12 +893,29 @@ impl RemoteWindow {
 impl FrameTarget for RemoteWindow {
     type Texture = HostTexture;
 
-    fn texture(&self, width: u32, height: u32) -> Option<Arc<HostTexture>> {
-        self.texture_where(width, height, texture_fits)
+    fn texture(&self, width: u32, height: u32, no_secure_layer: bool) -> Option<Arc<HostTexture>> {
+        self.texture_where(
+            width,
+            height,
+            PixelOrder::Rgba,
+            no_secure_layer,
+            texture_fits,
+        )
     }
 
-    fn pixel_texture(&self, width: u32, height: u32) -> Option<Arc<HostTexture>> {
-        self.texture_where(width, height, pixel_texture_fits)
+    fn pixel_texture(
+        &self,
+        width: u32,
+        height: u32,
+        no_secure_layer: bool,
+    ) -> Option<Arc<HostTexture>> {
+        self.texture_where(
+            width,
+            height,
+            PixelOrder::Rgba,
+            no_secure_layer,
+            pixel_texture_fits,
+        )
     }
 
     fn upload(&self, texture: &HostTexture, rgba: &[u8], size: (u32, u32)) -> bool {
@@ -887,6 +938,10 @@ impl FrameTarget for RemoteWindow {
         texture.shared.handle()
     }
 
+    fn set(texture: &HostTexture) -> u32 {
+        texture.set
+    }
+
     fn present(&self, texture: &HostTexture, size: (u32, u32)) {
         self.present_damaged(texture, size, None);
     }
@@ -905,7 +960,7 @@ impl FrameTarget for RemoteWindow {
                 // No window host yet: the frame stays in the texture until one connects, and
                 // is shown then, so the window need not ask the guest for one.
                 self.drawn
-                    .frame_arrived(self.drawing.load(Ordering::Relaxed));
+                    .frame_arrived(self.drawing.load(Ordering::Relaxed), (width, height));
                 return;
             }
             let Some(link) = state.link.clone() else {
@@ -975,6 +1030,51 @@ impl FrameTarget for RemoteWindow {
                 ),
             );
         }
+    }
+}
+
+impl MemoryTarget for RemoteWindow {
+    unsafe fn draw(&self, frame: &MemoryFrame) -> bool {
+        {
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            // A frame of another size lies elsewhere in the texture.
+            let same = std::mem::replace(&mut state.memory_frame, frame.size) == frame.size;
+            let changed = frame.changed.filter(|_| same);
+            for texture in &state.ring {
+                let mut missing = texture.missing.lock().unwrap_or_else(|e| e.into_inner());
+                missing.add(changed);
+            }
+        }
+        let (width, height) = frame.size;
+        // A guest that writes its frames into memory has no secure layers.
+        let order = PixelOrder::Bgra;
+        let Some(texture) = self.texture_where(width, height, order, true, pixel_texture_fits)
+        else {
+            return false;
+        };
+        let stale = {
+            let mut missing = texture.missing.lock().unwrap_or_else(|e| e.into_inner());
+            missing.take(frame.size)
+        };
+        let written = {
+            let mut canvas = self.canvas.lock().unwrap_or_else(|e| e.into_inner());
+            let written = texture.shared.write(frame, stale, &mut canvas);
+            if written.is_err() {
+                *canvas = None;
+            }
+            written
+        };
+        if let Err(why) = written {
+            let mut missing = texture.missing.lock().unwrap_or_else(|e| e.into_inner());
+            missing.forget();
+            note(
+                self.logger.as_deref(),
+                &format!("task {}'s frame was not shown: {why}", self.task_id),
+            );
+            return false;
+        }
+        self.present_damaged(&texture, frame.size, frame.changed);
+        true
     }
 }
 
@@ -1241,7 +1341,7 @@ pub type WindowSized = Arc<dyn Fn(i32, (u32, u32), &[TaskRequest]) + Send + Sync
 pub struct ManagerSetup<A: HostedApp> {
     pub events: Receiver<ManagerEventOf<A>>,
     /// Where the requests to the guest go.
-    pub requests: Sender<TaskRequest>,
+    pub requests: dsx_protocol::queue::Sender<TaskRequest>,
     pub router: Arc<FrameRouter<RemoteWindow>>,
     /// The GPU the frames are on, or `None` when frames cannot be shown (the windows still
     /// open and close with their tasks).
@@ -1307,7 +1407,7 @@ pub struct ManagerSetup<A: HostedApp> {
 /// connections, each task window's frame target, the Direct3D device, the monitors, the
 /// desktop's other windows and the files that remember an app's last window.
 struct Desktop<A: HostedApp> {
-    requests: Sender<TaskRequest>,
+    requests: dsx_protocol::queue::Sender<TaskRequest>,
     router: Arc<FrameRouter<RemoteWindow>>,
     gpu: Option<Arc<Gpu>>,
     launcher: Box<dyn HostLauncher<A>>,
@@ -1399,7 +1499,9 @@ pub fn manage<A: HostedApp + Send + 'static>(setup: ManagerSetup<A>) {
     };
     let mut manager = Manager::new(desktop);
     // A window that opens with no frame asks the guest for its task's frame until one arrives.
-    manager.watch_frames(drawn);
+    // The frame a task given a size outside a drag waits for wakes the manager.
+    let frame_wake = look.clone();
+    manager.watch_frames(drawn, move || frame_wake.ring());
     // The title bar band at each monitor's density, now and whenever Windows says the monitors
     // changed: a change before the wake was in place was heard by no one.
     if let Ok(mut wake) = MONITORS_WAKE.lock() {
@@ -1841,6 +1943,29 @@ impl<A: HostedApp + Send + 'static> Platform for Desktop<A> {
             sized(task_id, size, requests);
         }
     }
+
+    /// Every app has a window program of its own, which connects by itself.
+    fn own_host(&mut self, _package: &str) -> Option<(HostId, Self::Link)> {
+        None
+    }
+
+    /// A window program is a copy with the app's name and icon.
+    fn programs_take_app_names(&self) -> bool {
+        true
+    }
+
+    /// The window program reports its monitor.
+    fn opened_dpi(&mut self, _window: i32) -> Option<u32> {
+        None
+    }
+
+    /// Win32 windows are placed before they are shown.
+    fn knows_opening_monitor(&self) -> bool {
+        true
+    }
+
+    /// The launcher hears of the app when its program starts and when it ends.
+    fn app_changed(&mut self, _app: &Self::App) {}
 }
 
 #[cfg(test)]

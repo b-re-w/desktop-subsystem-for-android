@@ -1,0 +1,49 @@
+Take the hosted machine layer into the build
+
+diff --git a/config/MASTER.x86_64 b/config/MASTER.x86_64
+index e27d6d0199bd..26a064ca788e 100644
+--- a/config/MASTER.x86_64
++++ b/config/MASTER.x86_64
+@@ -20,7 +20,7 @@
+ #  KERNEL_RELEASE = [ KERNEL_BASE release ]
+ #  KERNEL_DEV =     [ KERNEL_BASE development mach_assert config_xnupost proc_ref_debug config_proc_resource_limits ]
+ #  KERNEL_DEBUG =   [ KERNEL_BASE debug mach_assert config_xnupost config_waitq_stats config_workloop_debug config_proc_resource_limits ]
+-#  BSD_BASE =       [ mach_bsd sysv_sem sysv_msg sysv_shm config_netboot config_imageboot config_imageboot_chunklist psynch config_proc_uuid_policy config_coredump config_ucoredump pgo config_personas ]
++#  BSD_BASE =       [ mach_bsd sysv_sem sysv_msg sysv_shm config_netboot config_imageboot config_imageboot_chunklist psynch config_proc_uuid_policy config_coredump config_ucoredump config_personas ]
+ #  BSD_RELEASE =    [ BSD_BASE ]
+ #  BSD_DEV =        [ BSD_BASE config_vnguard ]
+ #  BSD_DEBUG =      [ BSD_BASE config_vnguard ]
+@@ -80,6 +80,7 @@ machine		"x86_64"						# <intel>
+ makeoptions	OSFMK_MACHINE = "x86_64"				# <mach>
+ 
+ options		PAL_I386
++options		CONFIG_HOSTED		# the kernel is an ordinary host program
+ 
+ options	    CONFIG_MCA			    # Machine Check Architecture	# <config_mca>
+ options	    CONFIG_VMX			    # Virtual Machine Extensions	# <config_vmx>
+diff --git a/osfmk/conf/files.x86_64 b/osfmk/conf/files.x86_64
+index c95fc525711d..1ba8add4be0a 100644
+--- a/osfmk/conf/files.x86_64
++++ b/osfmk/conf/files.x86_64
+@@ -22,7 +22,11 @@ osfmk/i386/machdep_call.c	optional mach_bsd
+ osfmk/x86_64/boot_pt.c		standard
+ osfmk/i386/mp_desc.c		standard
+ osfmk/i386/gdt.c		standard
+-osfmk/x86_64/start.s		standard
++osfmk/hosted/hosted_entry.s	optional config_hosted
++osfmk/hosted/hosted_start.c	optional config_hosted
++osfmk/hosted/hosted_console.c	optional config_hosted
++osfmk/hosted/hosted_interrupts.c	optional config_hosted
++osfmk/hosted/hosted_trustcache.c	optional config_hosted
+ 
+ osfmk/x86_64/bcopy.s		standard
+ osfmk/x86_64/bzero.s		standard
+diff --git a/pexpert/conf/files.x86_64 b/pexpert/conf/files.x86_64
+index d0c246e7c708..09e376472265 100644
+--- a/pexpert/conf/files.x86_64
++++ b/pexpert/conf/files.x86_64
+@@ -3,4 +3,3 @@ pexpert/i386/pe_bootargs.c            standard
+ pexpert/i386/pe_identify_machine.c    standard
+ pexpert/i386/pe_kprintf.c             standard
+ pexpert/i386/pe_interrupt.c           standard
+-pexpert/i386/pe_serial.c              standard

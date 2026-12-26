@@ -328,28 +328,12 @@ impl Message {
         self.flags & FLAG_RD != 0
     }
 
-    pub fn checking_disabled(&self) -> bool {
-        self.flags & FLAG_CD != 0
-    }
-
     pub fn authentic_data(&self) -> bool {
         self.flags & FLAG_AD != 0
     }
 
     pub fn truncated(&self) -> bool {
         self.flags & FLAG_TC != 0
-    }
-
-    /// Every record's TTL less `seconds`, at 0 at least, as a cached answer ages.
-    pub fn age(&mut self, seconds: u32) {
-        for record in self
-            .answers
-            .iter_mut()
-            .chain(self.authority.iter_mut())
-            .chain(self.additional.iter_mut())
-        {
-            record.ttl = record.ttl.saturating_sub(seconds);
-        }
     }
 }
 

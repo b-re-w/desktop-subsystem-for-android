@@ -65,6 +65,8 @@
 //! A tree that breaks the rules is dropped and logged, and the watch starts over; nothing a
 //! tree holds can end the window host.
 //!
+//! [`ClientDemand`]: crate::accessibility::ClientDemand
+//! [`TaskTrees::watch`]: crate::ui_automation::TaskTrees::watch
 //! [`PRESENCE_GRACE`]: crate::accessibility::PRESENCE_GRACE
 //! [`SNAPSHOT_INTERVAL`]: crate::accessibility::SNAPSHOT_INTERVAL
 
@@ -74,19 +76,17 @@
 #[path = "accessibility_patterns.mingw.rs"]
 mod patterns;
 
-use std::cell::Cell;
 use std::collections::HashSet;
 use std::mem::ManuallyDrop;
-use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::ops::{Deref, DerefMut};
+use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::thread::{self, JoinHandle};
 use std::time::Instant;
 
 use crate::accessibility::{
     focus_trace_line, from_screen, to_screen, wall_millis, AccessibilityTarget, ActionRequest,
-    Announcement, Changes, ClientDemand, Demand, DemandReason, GuestAccessibility, Node,
-    NodeAction, PresenceChange, Tree, TreeError,
+    Changes, Node, NodeAction, Tree,
 };
 #[cfg(test)]
 use crate::compositor::caption::{CaptionButton, CaptionLayout};
@@ -95,12 +95,10 @@ use crate::compositor::caption_names::caption_name;
 use crate::compositor::window_sizing::{frame_placement, FramePlacement};
 use crate::compositor::window_tasks::WindowTasks;
 use crate::input::{InputEvent, WindowGeometry};
-use crate::ui_automation::{AppTrees, TreeLooks, TreeTurn};
+use crate::tree_watch::{TreeHost, TreeReader, TreeSignals, TreeState};
+use crate::ui_automation::{AppTrees, TreeLooks};
 use dsx_base::ui_language::UiLanguage;
 use dsx_base::ui_text::caption::{loading_name, loading_status};
-use dsx_process::follower::Reconnect;
-use dsx_protocol::queue::Bell;
-use dsx_transport::Stop;
 use windows::core::{
     implement, Error, IUnknown, IUnknownImpl, Interface, BOOL, BSTR, HRESULT, PCWSTR,
 };
@@ -308,9 +306,6 @@ fn caption_changes(
 
 pub use crate::ui_automation::{ACTION_LINGER, SNAPSHOT_TIMEOUT};
 
-/// The most actions that wait for a watch at once.
-const MAX_QUEUED_ACTIONS: usize = 32;
-
 /// The most property change events one batch of changes raises; past it the window says its
 /// whole tree changed instead, which costs a client one read.
 const MAX_PROPERTY_EVENTS: usize = 64;
@@ -361,7 +356,8 @@ impl State {
 
 /// What the window's providers share with its watch thread.
 struct State {
-    tree: Tree,
+    /// The tree, and what waits between the watch and the window.
+    watched: TreeState,
     /// The task's size in the guest, which node bounds are measured in.
     task_size: (u32, u32),
     /// How large the window shows each task pixel (window pixels per task pixels).
@@ -369,20 +365,6 @@ struct State {
     /// Whether the window holds the size the desktop gave it (maximised, snapped, full
     /// screen), and so shows a frame of another size in its middle.
     held: bool,
-    /// Actions waiting for the watch to send them to the guest.
-    queued: Vec<ActionRequest>,
-    /// Whether a watch thread runs, continuous or for one read.
-    watching: bool,
-    /// A client read the tree, or asked for an action, while no watch ran: the window reads
-    /// the tree once for it ([`AccessibilityWindow::serve`]).
-    wants_read: bool,
-    wants_action: bool,
-    /// What the app asked a screen reader to say, waiting for the UI thread to raise it.
-    announcements: Vec<Announcement>,
-    next_request: u32,
-    /// Changes waiting for the UI thread to raise their events, each with the tree's names
-    /// from before it.
-    pending: Vec<(Changes, Vec<(u32, String)>)>,
     /// The title bar's buttons as the window draws them now.
     caption: CaptionCells,
     /// Changes to the title bar's buttons waiting for the UI thread to raise their events.
@@ -404,31 +386,40 @@ pub struct Shared {
     /// How many event subscriptions clients hold on the window, of any event (AdviseEventAdded
     /// less AdviseEventRemoved): while any does, a client listens, which keeps the watch.
     listeners: AtomicI32,
-    /// Whether the watch should tell the guest a screen reader listens, set by the UI thread.
-    fast: AtomicBool,
-    /// What the running watch sleeps on: rung when a client queues an action, when `fast`
-    /// changes and when a read for one client becomes a watch for good. `None` while no
-    /// watch runs.
-    bell: Mutex<Option<Bell>>,
+    signals: TreeSignals,
+}
+
+impl Deref for State {
+    type Target = TreeState;
+
+    fn deref(&self) -> &TreeState {
+        &self.watched
+    }
+}
+
+impl DerefMut for State {
+    fn deref_mut(&mut self) -> &mut TreeState {
+        &mut self.watched
+    }
+}
+
+impl TreeHost for Shared {
+    fn with_state(&self, run: &mut dyn FnMut(&mut TreeState)) {
+        run(&mut self.lock());
+    }
+
+    fn signals(&self) -> &TreeSignals {
+        &self.signals
+    }
+
+    fn post(&self) {
+        post_events(self.hwnd);
+    }
 }
 
 impl Shared {
     fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
-    /// Wakes the running watch, if one runs, for what changed.
-    fn ring(&self) {
-        if let Some(bell) = self.bell.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
-            bell.ring();
-        }
-    }
-
-    /// Has the watch tell the guest whether a screen reader listens, waking it when that changed.
-    fn set_fast(&self, fast: bool) {
-        if self.fast.swap(fast, Ordering::Relaxed) != fast {
-            self.ring();
-        }
     }
 
     /// A client read the tree. With no watch running, the window is asked to read it once.
@@ -482,24 +473,9 @@ impl Shared {
     /// Asks the guest to do `request`'s action on its node. The watch sends it; with no watch
     /// running the window starts one for it. An error when the node is gone, or the window
     /// watches nothing at all.
-    fn perform(&self, mut request: ActionRequest) -> windows::core::Result<()> {
-        let mut state = self.lock();
-        if state.tree.epoch() != Some(request.epoch) || state.tree.node(request.node_id).is_none() {
-            return Err(not_available());
-        }
-        // A client that piles actions up on a window nobody watches is not let to grow it.
-        if state.queued.len() >= MAX_QUEUED_ACTIONS {
-            return Err(not_available());
-        }
-        state.next_request = state.next_request.wrapping_add(1);
-        request.request_id = state.next_request;
-        state.queued.push(request);
-        let start = !state.watching && !state.wants_action;
-        if start {
-            state.wants_action = true;
-        }
-        drop(state);
-        self.ring();
+    fn perform(&self, request: ActionRequest) -> windows::core::Result<()> {
+        let start = self.lock().queue(request).map_err(|_| not_available())?;
+        self.signals.ring();
         if start {
             post_events(self.hwnd);
         }
@@ -1345,15 +1321,6 @@ impl IScrollProvider_Impl for NodeProvider_Impl {
     }
 }
 
-/// The watch thread of a window, while it runs.
-struct Watch {
-    stop: Stop,
-    /// Whether the watch is for one read and ends by itself; cleared when an assistive
-    /// technology comes while it runs, which keeps it.
-    once: Arc<AtomicBool>,
-    thread: JoinHandle<()>,
-}
-
 /// Whether an assistive technology uses the window: Windows says a screen reader is on, or a
 /// client subscribed to the window's focus changes.
 fn assistive(shared: &Shared) -> bool {
@@ -1367,9 +1334,8 @@ pub struct AccessibilityWindow {
     task_id: i32,
     shared: Option<Arc<Shared>>,
     root: Option<IRawElementProviderSimple>,
-    demand: ClientDemand,
-    watch: Option<Watch>,
-    trees: Option<AppTrees>,
+    /// When the tree is read, and the watch that reads it.
+    reader: TreeReader,
     /// What the tree says of the guest.
     looks: &'static TreeLooks,
     logger: Option<Arc<CompositorLogger>>,
@@ -1382,15 +1348,9 @@ pub struct AccessibilityWindow {
     caption: CaptionCells,
     /// Where the back button's Back goes.
     input: Sender<InputEvent>,
-    /// The task the window shows, whose tree is watched: another than `task_id` once a task
-    /// took the window over after a GPU reset.
-    tasks: WindowTasks,
     /// Whether the window still says it is opening its app, until the tick that sees the
     /// first frame tells clients it no longer is.
     opening: bool,
-    /// Whether a client listened when the tree last looked, so that its going starts the
-    /// grace from then.
-    was_listening: bool,
 }
 
 impl AccessibilityWindow {
@@ -1406,14 +1366,16 @@ impl AccessibilityWindow {
         logger: Option<Arc<CompositorLogger>>,
         looks: &'static TreeLooks,
     ) -> AccessibilityWindow {
+        let log = {
+            let logger = logger.clone();
+            Arc::new(move |line: &str| note(logger.as_deref(), line))
+        };
+        let thread = looks.names.thread("app-window-accessibility");
         AccessibilityWindow {
-            tasks,
             task_id,
             shared: None,
             root: None,
-            demand: ClientDemand::default(),
-            watch: None,
-            trees,
+            reader: TreeReader::new(task_id, tasks, trees, thread, log),
             looks,
             logger,
             task_size,
@@ -1422,7 +1384,6 @@ impl AccessibilityWindow {
             caption: CaptionCells::default(),
             input,
             opening: true,
-            was_listening: false,
         }
     }
 
@@ -1481,25 +1442,17 @@ impl AccessibilityWindow {
             looks: self.looks,
             task_id: self.task_id,
             state: Mutex::new(State {
-                tree: Tree::new(),
+                watched: TreeState::default(),
                 task_size,
                 scale: self.scale,
                 held: self.held,
-                queued: Vec::new(),
-                watching: false,
-                wants_read: false,
-                wants_action: false,
-                announcements: Vec::new(),
-                next_request: 0,
-                pending: Vec::new(),
                 caption: self.caption,
                 caption_changes: Vec::new(),
                 input: self.input.clone(),
             }),
             focus_listeners: AtomicI32::new(0),
             listeners: AtomicI32::new(0),
-            fast: AtomicBool::new(false),
-            bell: Mutex::new(None),
+            signals: TreeSignals::default(),
         });
         self.shared = Some(Arc::clone(&shared));
         shared
@@ -1521,13 +1474,7 @@ impl AccessibilityWindow {
             return None;
         }
         let shared = self.shared(hwnd);
-        let reading = self.watch.is_some();
-        if let Some((demand, why)) = self
-            .demand
-            .asked(Instant::now(), assistive(&shared), reading)
-        {
-            self.start_watch(&shared, demand, why);
-        }
+        self.reader.asked(&shared, assistive(&shared));
         let root: IRawElementProviderSimple = match &self.root {
             Some(root) => root.clone(),
             None => {
@@ -1547,105 +1494,6 @@ impl AccessibilityWindow {
         )
     }
 
-    /// Starts the watch `demand` asks for, saying `why` in the log. A watch for one read that
-    /// runs already becomes continuous when an assistive technology came.
-    fn start_watch(&mut self, shared: &Arc<Shared>, demand: Demand, why: DemandReason) {
-        let window = self.task_id;
-        let task_id = self.tasks.task_of(window);
-        if let Some(watch) = &self.watch {
-            if demand == Demand::Continuous && watch.once.swap(false, Ordering::Relaxed) {
-                // The read's time limit is gone: the watch waits with none from now on.
-                shared.ring();
-                note(
-                    self.logger.as_deref(),
-                    &format!("task {task_id}: {why}; watching its accessibility tree from now on"),
-                );
-            }
-            return;
-        }
-        let Some(trees) = self.trees.clone() else {
-            return;
-        };
-        shared.lock().watching = true;
-        let stop = Stop::new();
-        let once = Arc::new(AtomicBool::new(demand == Demand::Snapshot));
-        let tasks = self.tasks.clone();
-        let thread_shared = Arc::clone(shared);
-        let thread_stop = stop.clone();
-        let thread_once = Arc::clone(&once);
-        let logger = self.logger.clone();
-        note(
-            self.logger.as_deref(),
-            &format!(
-                "task {task_id}: {why}; {}",
-                match demand {
-                    Demand::Continuous => "watching its accessibility tree",
-                    Demand::Snapshot => "reading its accessibility tree once",
-                }
-            ),
-        );
-        let hwnd = shared.hwnd;
-        let spawned = thread::Builder::new()
-            .name(self.looks.names.thread("app-window-accessibility"))
-            .spawn(move || {
-                watch(
-                    window,
-                    tasks,
-                    trees,
-                    thread_shared,
-                    thread_stop,
-                    thread_once,
-                    logger,
-                );
-                // A watch that ended by itself is let go when the window hears of it, and a
-                // later request starts a new one.
-                post_events(hwnd);
-            });
-        match spawned {
-            Ok(thread) => self.watch = Some(Watch { stop, once, thread }),
-            Err(error) => {
-                note(
-                    self.logger.as_deref(),
-                    &format!("could not watch the accessibility tree: {error}"),
-                );
-                shared.lock().watching = false;
-                self.demand.end();
-            }
-        }
-    }
-
-    /// Ends the watch. A continuous watch forgets the tree, since nothing keeps it current
-    /// any more; one that read the tree once leaves it for the next read to replace.
-    fn stop_watch(&mut self, why: Option<DemandReason>) {
-        let mut once = false;
-        if let Some(watch) = self.watch.take() {
-            watch.stop.stop();
-            once = watch.once.load(Ordering::Relaxed);
-            let _ = watch.thread.join();
-            if let Some(why) = why {
-                note(
-                    self.logger.as_deref(),
-                    &format!(
-                        "task {}: {why}; stopped watching its accessibility tree",
-                        self.task_id
-                    ),
-                );
-            }
-        }
-        if let Some(shared) = &self.shared {
-            let mut state = shared.lock();
-            state.watching = false;
-            shared.fast.store(false, Ordering::Relaxed);
-            *shared.bell.lock().unwrap_or_else(|e| e.into_inner()) = None;
-            if !once {
-                state.queued.clear();
-                let names = names_of(&state.tree);
-                let changes = state.tree.clear();
-                state.pending.push((changes, names));
-            }
-        }
-    }
-
     /// Reads the tree once for a client that is no assistive technology, which read the
     /// window or asked for an action while no watch ran. Called on the UI thread when the
     /// window hears of it.
@@ -1653,24 +1501,7 @@ impl AccessibilityWindow {
         let Some(shared) = self.shared.clone() else {
             return;
         };
-        let (read, action) = {
-            let mut state = shared.lock();
-            (
-                std::mem::take(&mut state.wants_read),
-                std::mem::take(&mut state.wants_action),
-            )
-        };
-        let now = Instant::now();
-        let reading = self.watch.is_some();
-        let wanted = if action {
-            self.demand.acted(now, reading)
-        } else if read {
-            self.demand.asked(now, assistive(&shared), reading)
-        } else {
-            None
-        };
-        if let Some((demand, why)) = wanted {
-            self.start_watch(&shared, demand, why);
+        if self.reader.serve(&shared, assistive(&shared)) {
             post_events(hwnd);
         }
     }
@@ -1687,48 +1518,9 @@ impl AccessibilityWindow {
             .as_deref()
             .is_some_and(|shared| shared.listeners.load(Ordering::Relaxed) > 0);
         let assistive = self.shared.as_deref().is_some_and(assistive);
-        let now = Instant::now();
-        if self.was_listening && !listening {
-            // The last listener went just now: the grace starts from here.
-            let _ = self.demand.poll(now, true, assistive);
-        }
-        self.was_listening = listening;
-        if let Some((PresenceChange::Stop, why)) = self.demand.poll(now, listening, assistive) {
-            self.stop_watch(Some(why));
-            post_events(hwnd);
-        }
-        if let Some(shared) = &self.shared {
-            shared.set_fast(self.demand.continuous() && assistive && listening);
-        }
-        // A watch that ended by itself (one read done, or the service went away for good)
-        // lets a later request start a new one.
-        if self
-            .watch
-            .as_ref()
-            .is_some_and(|watch| watch.thread.is_finished())
-        {
-            let once = self
-                .watch
-                .as_ref()
-                .is_some_and(|watch| watch.once.load(Ordering::Relaxed));
-            self.stop_watch(None);
-            if !once {
-                self.demand.end();
-            }
-            // Actions that came as the read ended start the next one.
-            let waiting = self
-                .shared
-                .as_ref()
-                .is_some_and(|shared| !shared.lock().queued.is_empty());
-            if waiting {
-                if let Some(shared) = &self.shared {
-                    shared.lock().wants_action = true;
-                }
-                self.serve(hwnd);
-            }
-        }
+        let due = self.reader.tick(self.shared.as_ref(), listening, assistive);
         self.opened(hwnd);
-        self.demand.due(listening)
+        due
     }
 
     /// Once the app's first frame is up, tells a client that read the window while it opened
@@ -1855,8 +1647,7 @@ impl EventTarget {
 impl AccessibilityWindow {
     /// The window is closing: stops the watch and lets clients go.
     pub fn close(&mut self, hwnd: isize) {
-        self.stop_watch(None);
-        self.demand.end();
+        self.reader.close(self.shared.as_ref());
         // SAFETY: the documented way for a window that answered WM_GETOBJECT to say it is
         // going, and to let go of its providers.
         unsafe {
@@ -1871,18 +1662,6 @@ impl AccessibilityWindow {
             }
         }
     }
-}
-
-fn names_of(tree: &Tree) -> Vec<(u32, String)> {
-    let mut names = Vec::new();
-    let mut stack: Vec<u32> = tree.roots().to_vec();
-    while let Some(id) = stack.pop() {
-        if let Some(node) = tree.node(id) {
-            names.push((id, tree.name(id)));
-            stack.extend(node.children.iter().copied());
-        }
-    }
-    names
 }
 
 /// What a batch raises first: the structure of a replaced tree, so the node a client is sent
@@ -2134,194 +1913,6 @@ fn free_variant(mut variant: VARIANT) {
     }
 }
 
-/// The watch thread: watches the tree of the task window `window` shows (as `tasks` says)
-/// through the service until told to stop, and starts over when the connection ends, a tree
-/// cannot be taken, or another task takes the window over after a GPU reset, whose tree is
-/// then the one watched and acted on. It sends the actions clients queued, and tells the
-/// service whether a screen reader listens (`shared.fast`).
-///
-/// While `once` holds, the watch is for one read: it ends once a tree has come and no action
-/// it sent is younger than [`ACTION_LINGER`], or after [`SNAPSHOT_TIMEOUT`] without a tree.
-///
-/// It sleeps on a bell ([`TreeWatch::follow`]) that rings when
-/// the guest sends something, a client queues an action, a screen reader comes or goes, the window
-/// comes to show another task, or the stop comes. Only a read for one client has a time limit, the
-/// one above; nothing else wakes it.
-pub fn watch(
-    window: i32,
-    tasks: WindowTasks,
-    trees: AppTrees,
-    shared: Arc<Shared>,
-    stop: Stop,
-    once: Arc<AtomicBool>,
-    logger: Option<Arc<CompositorLogger>>,
-) {
-    let started = Instant::now();
-    let got_tree = Cell::new(false);
-    let last_action: Cell<Option<Instant>> = Cell::new(None);
-    // When a read for one client is over; a watch for good has no such time.
-    let due = || -> Option<Instant> {
-        if !once.load(Ordering::Relaxed) {
-            return None;
-        }
-        Some(if got_tree.get() {
-            last_action
-                .get()
-                .map_or_else(Instant::now, |at| at + ACTION_LINGER)
-        } else {
-            started + SNAPSHOT_TIMEOUT
-        })
-    };
-    let done = || due().is_some_and(|due| Instant::now() >= due);
-    let post = |shared: &Shared| {
-        use windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW;
-        // SAFETY: posting to the window; a stale handle only fails.
-        unsafe {
-            PostMessageW(
-                shared.hwnd as windows_sys::Win32::Foundation::HWND,
-                WM_APP_ACCESSIBILITY,
-                0,
-                0,
-            );
-        }
-    };
-    let reset = |shared: &Shared| {
-        let mut state = shared.lock();
-        let names = names_of(&state.tree);
-        let changes = state.tree.clear();
-        state.pending.push((changes, names));
-        drop(state);
-        post(shared);
-    };
-    let mut failures = 0u32;
-    let mut starts = trees.starts();
-    let mut reach = Reconnect::new(&mut *starts);
-    while reach.next(&stop) {
-        if done() {
-            return;
-        }
-        let task_id = tasks.task_of(window);
-        let stream = match trees.watch(task_id) {
-            Ok(stream) => stream,
-            Err(why) => {
-                failures += 1;
-                if failures == 1 {
-                    note(
-                        logger.as_deref(),
-                        &format!("task {task_id}: could not watch the accessibility tree: {why}"),
-                    );
-                }
-                continue;
-            }
-        };
-        failures = 0;
-        reach.ended();
-        let bell = Bell::new();
-        *shared.bell.lock().unwrap_or_else(|e| e.into_inner()) = Some(bell.clone());
-        tasks.ring_on_change(&bell);
-        // A new watch starts as not listening.
-        let mut told_fast = false;
-        let turned = stream.follow(&stop, &bell, &mut &due, &mut |sender, event| {
-            let Some(event) = event else {
-                let shown = tasks.task_of(window);
-                if shown != task_id {
-                    // The task that ended has no tree; the one that took the window over has.
-                    // Actions asked on the old tree are for nodes the new one does not have.
-                    note(
-                        logger.as_deref(),
-                        &format!(
-                            "task {shown} took the window of task {task_id} over; watching its \
-                             accessibility tree"
-                        ),
-                    );
-                    shared.lock().queued.clear();
-                    reset(&shared);
-                    return TreeTurn::Again;
-                }
-                if done() {
-                    return TreeTurn::End;
-                }
-                let fast = shared.fast.load(Ordering::Relaxed);
-                if fast != told_fast {
-                    if sender.set_listening(fast).is_err() {
-                        return TreeTurn::Again;
-                    }
-                    told_fast = fast;
-                }
-                let queued = std::mem::take(&mut shared.lock().queued);
-                for action in &queued {
-                    if sender.perform(action).is_err() {
-                        return TreeTurn::Again;
-                    }
-                    last_action.set(Some(Instant::now()));
-                }
-                return TreeTurn::Wait;
-            };
-            match event {
-                Ok(GuestAccessibility::Announcement(announcement)) => {
-                    shared.lock().announcements.push(announcement);
-                    post(&shared);
-                    TreeTurn::Wait
-                }
-                Ok(GuestAccessibility::Tree(update)) => {
-                    got_tree.set(true);
-                    let mut state = shared.lock();
-                    let names = names_of(&state.tree);
-                    match state.tree.apply(update) {
-                        Ok(changes) => {
-                            if !changes.is_empty() {
-                                state.pending.push((changes, names));
-                                drop(state);
-                                post(&shared);
-                            }
-                            TreeTurn::Wait
-                        }
-                        // A change that missed its tree: watch again, for a full tree.
-                        Err(TreeError::Epoch { .. }) => TreeTurn::Again,
-                        Err(TreeError::Malformed(why)) => {
-                            drop(state);
-                            note(
-                                logger.as_deref(),
-                                &format!("task {task_id}: dropped an accessibility tree: {why}"),
-                            );
-                            reset(&shared);
-                            TreeTurn::Again
-                        }
-                    }
-                }
-                Ok(GuestAccessibility::ActionResult(result)) => {
-                    if let Err(why) = result.outcome {
-                        note(
-                            logger.as_deref(),
-                            &format!("task {task_id}: an accessibility action was not done: {why}"),
-                        );
-                    }
-                    TreeTurn::Wait
-                }
-                Err(why) => {
-                    note(
-                        logger.as_deref(),
-                        &format!("task {task_id}: the accessibility watch ended: {why}"),
-                    );
-                    reset(&shared);
-                    TreeTurn::Again
-                }
-            }
-        });
-        match turned {
-            Ok(TreeTurn::Again) | Ok(TreeTurn::Wait) => {}
-            Ok(TreeTurn::End) => return,
-            Err(why) => {
-                note(
-                    logger.as_deref(),
-                    &format!("task {task_id}: could not follow the accessibility tree: {why}"),
-                );
-                return;
-            }
-        }
-    }
-}
-
 /// UI Automation's own numbers for what [`crate::ui_automation`] names, checked here against
 /// the Windows headers.
 /// The user's display language now, which the buttons are named in.
@@ -2332,9 +1923,15 @@ fn display_language() -> UiLanguage {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui_automation::{TaskTrees, TreeSender, TreeTurnFn, TreeWatch};
+    use crate::accessibility::GuestAccessibility;
+    use crate::tree_watch::watch;
+    use crate::ui_automation::{TaskTrees, TreeSender, TreeTurn, TreeTurnFn, TreeWatch};
     use dsx_process::follower::ServiceStarts;
+    use dsx_protocol::queue::Bell;
+    use dsx_transport::Stop;
+    use std::sync::atomic::AtomicBool;
     use std::sync::mpsc;
+    use std::thread;
     use std::time::Duration;
     use windows::Win32::System::Variant::{VT_BOOL, VT_I4};
 
@@ -3051,7 +2648,7 @@ mod tests {
         let thread = {
             let (tasks, shared, stop) = (tasks.clone(), Arc::clone(&shared), stop.clone());
             let once = Arc::new(AtomicBool::new(false));
-            thread::spawn(move || watch(9, tasks, connect, shared, stop, once, None))
+            thread::spawn(move || watch(9, tasks, connect, &*shared, stop, once, &|_| {}))
         };
         let watches = Arc::clone(&guest.accessibility_watches);
         wait_until("task 9's tree to be watched", || {
@@ -3078,7 +2675,7 @@ mod tests {
             request_id: 77,
             ..ActionRequest::default()
         });
-        shared.ring();
+        shared.signals.ring();
         wait_until("the action to reach the guest", || {
             !guest.accessibility_actions.lock().unwrap().is_empty()
         });
@@ -3117,11 +2714,9 @@ mod tests {
         );
         let shared = window.shared(0);
         // A client that is no screen reader reads the window: the tree is read once.
-        let started = window
-            .demand
-            .asked(Instant::now(), false, window.watch.is_some());
-        assert_eq!(started, Some((Demand::Snapshot, DemandReason::Read)));
-        window.start_watch(&shared, Demand::Snapshot, DemandReason::Read);
+        window.reader.asked(&shared, false);
+        assert!(window.reader.watching());
+        assert!(!window.reader.continuous());
         let watches = Arc::clone(&guest.accessibility_watches);
         wait_until("task 9's tree to be read", || {
             watches.lock().unwrap().contains(&(9, true))
@@ -3145,19 +2740,15 @@ mod tests {
         wait_until("the read to end", || {
             watches.lock().unwrap().contains(&(9, false))
         });
-        wait_until("the watch thread to finish", || {
-            window
-                .watch
-                .as_ref()
-                .is_some_and(|watch| watch.thread.is_finished())
-        });
+        wait_until("the watch thread to finish", || window.reader.finished());
         window.tick(0);
-        assert!(window.watch.is_none());
-        assert!(!window.demand.continuous());
+        assert!(!window.reader.watching());
+        assert!(!window.reader.continuous());
         // The tree it read stays for the client.
         assert_eq!(shared.lock().tree.roots(), &[1]);
         // Another read soon after reads nothing more.
-        assert_eq!(window.demand.asked(Instant::now(), false, false), None);
+        window.reader.asked(&shared, false);
+        assert!(!window.reader.watching());
         // It never said a screen reader listens.
         assert!(guest.accessibility_listening.lock().unwrap().is_empty());
     }
@@ -3225,35 +2816,21 @@ mod tests {
         // A client subscribed to focus changes: an assistive technology.
         shared.focus_listeners.store(1, Ordering::Relaxed);
         assert!(assistive(&shared));
-        let started = window.demand.asked(Instant::now(), true, false);
-        assert_eq!(
-            started,
-            Some((Demand::Continuous, DemandReason::AssistiveTechnology))
-        );
-        window.start_watch(
-            &shared,
-            Demand::Continuous,
-            DemandReason::AssistiveTechnology,
-        );
+        window.reader.asked(&shared, true);
+        assert!(window.reader.watching());
+        assert!(window.reader.continuous());
         // It listens: the watch tells the guest to send the focus at once.
-        shared.set_fast(true);
+        shared.signals.set_fast(true);
         let listening = Arc::clone(&guest.accessibility_listening);
         wait_until("the guest to hear a screen reader listens", || {
             listening.lock().unwrap().contains(&(9, true))
         });
         // It goes: the watch ends.
         shared.focus_listeners.store(0, Ordering::Relaxed);
-        let stop = window.demand.poll(Instant::now(), true, assistive(&shared));
-        if assistive(&shared) {
-            // This machine runs a screen reader of its own; the watch rightly stays.
-            assert_eq!(stop, None);
-        } else {
-            assert_eq!(
-                stop,
-                Some((PresenceChange::Stop, DemandReason::AssistiveTechnologyGone))
-            );
-        }
-        window.stop_watch(None);
+        window.reader.tick(Some(&shared), true, assistive(&shared));
+        // Where this machine runs a screen reader of its own, the watch rightly stays.
+        assert_eq!(window.reader.continuous(), assistive(&shared));
+        window.reader.close(Some(&shared));
         let watches = Arc::clone(&guest.accessibility_watches);
         wait_until("the watch to end", || {
             watches.lock().unwrap().contains(&(9, false))

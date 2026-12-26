@@ -22,8 +22,8 @@ using namespace dsx;
 
 namespace dsa::hwc {
 
-HostStream::HostStream(size_t bufferSize, const char* name, uint32_t port)
-    : IOStream(bufferSize), mName(name), mPort(port), mBufferSize(bufferSize) {}
+HostStream::HostStream(size_t bufferSize, const char* name)
+    : IOStream(bufferSize), mName(name), mBufferSize(bufferSize) {}
 
 HostStream::~HostStream() {
     if (mFd >= 0) {
@@ -33,10 +33,9 @@ HostStream::~HostStream() {
 }
 
 bool HostStream::open() {
-    const int fd = device_ports::connectToHost(mName, mPort);
+    const int fd = device_ports::connectToHost(mName);
     if (fd < 0) {
-        HWC_LOGW("cannot reach the host renderer (%s, port %u): %s", mName, mPort,
-                 strerror(errno));
+        HWC_LOGW("cannot reach the host renderer (%s): %s", mName, strerror(errno));
         return false;
     }
     mFd = fd;

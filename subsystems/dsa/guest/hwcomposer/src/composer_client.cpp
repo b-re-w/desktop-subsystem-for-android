@@ -537,6 +537,9 @@ ndk::ScopedAStatus ComposerClient::setPowerMode(int64_t display, composer3::Powe
     }
     std::lock_guard<std::mutex> lock(mMutex);
     mDisplay.setPowerMode(mode);
+    if (mode == composer3::PowerMode::OFF) {
+        mTasks->displayOff();
+    }
     return ndk::ScopedAStatus::ok();
 }
 

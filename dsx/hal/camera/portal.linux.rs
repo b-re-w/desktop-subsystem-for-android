@@ -17,7 +17,7 @@ use std::io::Read;
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::process::CommandExt;
 use std::process::{Child, ChildStdout, Command, Stdio};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Instant;
 
@@ -250,9 +250,21 @@ pub fn pipeline(mode: Mode, fps: u32) -> Vec<String> {
     .collect()
 }
 
+/// The program that has the camera and writes its pictures. The camera goes when it ends.
+struct Reader(Mutex<Child>);
+
+impl Reader {
+    /// Ends the program, which ends the reading of its output too. One that ended stays so.
+    fn end(&self) {
+        let mut child = self.0.lock().unwrap_or_else(|held| held.into_inner());
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+}
+
 /// The portal's camera, running.
 struct PortalStream {
-    child: Child,
+    reader: Arc<Reader>,
     output: ChildStdout,
     mode: Mode,
     started: Instant,
@@ -290,7 +302,7 @@ impl PortalStream {
             .take()
             .ok_or("the camera's reader gave no output")?;
         Ok(PortalStream {
-            child,
+            reader: Arc::new(Reader(Mutex::new(child))),
             output,
             mode,
             started: Instant::now(),
@@ -299,6 +311,11 @@ impl PortalStream {
 }
 
 impl CameraStream for PortalStream {
+    fn releaser(&self) -> Option<Box<dyn Fn() + Send>> {
+        let reader = Arc::clone(&self.reader);
+        Some(Box::new(move || reader.end()))
+    }
+
     fn next(&mut self) -> Result<Frame, String> {
         let (width, height) = (self.mode.width, self.mode.height);
         let len = Frame::nv12_len(width, height, width).ok_or("the camera's size is not valid")?;
@@ -318,8 +335,7 @@ impl CameraStream for PortalStream {
 
 impl Drop for PortalStream {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        self.reader.end();
     }
 }
 
@@ -334,6 +350,32 @@ mod tests {
         assert_eq!(offered.len(), SIZES.len());
         assert!(!camera.blocked);
         assert_eq!(camera.facing, Facing::External);
+    }
+
+    #[test]
+    fn fr26_the_portals_camera_is_let_go_while_a_picture_is_waited_for() {
+        // A camera that sends no picture, and would hold it for as long as nobody ends it.
+        let mut child = Command::new("cat")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let output = child.stdout.take().unwrap();
+        let mut stream = PortalStream {
+            reader: Arc::new(Reader(Mutex::new(child))),
+            output,
+            mode: Mode {
+                width: 640,
+                height: 480,
+                min_fps: 1,
+                max_fps: 30,
+            },
+            started: Instant::now(),
+        };
+        let release = stream.releaser().expect("a way to let the camera go");
+        let waiting = std::thread::spawn(move || stream.next());
+        release();
+        assert!(waiting.join().unwrap().is_err());
     }
 
     #[test]

@@ -13,7 +13,9 @@
 
 use std::ffi::{c_char, c_int, c_void};
 
-use dsx_hal::renderer_memory::{Allocations, GuestDevice, RendererMemory, RendererOwners};
+use dsx_hal::renderer_memory::{
+    Allocations, GuestDevice, GuestHolder, RendererMemory, RendererOwners,
+};
 
 /// `dsx_stream_read_fn`: reads up to `count` bytes of a guest stream; -1 once it has ended.
 pub type StreamReadFn = unsafe extern "C" fn(*mut c_void, *mut c_void, usize) -> c_int;
@@ -163,6 +165,32 @@ impl Default for GuestDeviceCounts {
     }
 }
 
+/// `dsx_gfx_guest_holder`: a guest process that has something in the renderer.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct GuestHolderEntry {
+    pub pid: u32,
+    pub uid: u32,
+    pub device: i32,
+    pub color_buffers: i32,
+    pub name: [u8; 52],
+}
+
+impl Default for GuestHolderEntry {
+    fn default() -> Self {
+        GuestHolderEntry {
+            pid: 0,
+            uid: 0,
+            device: 0,
+            color_buffers: 0,
+            name: [0; 52],
+        }
+    }
+}
+
+/// `dsx_gfx_get_guest_holders`.
+pub type GuestHoldersFn = unsafe extern "C" fn(*mut GuestHolderEntry, u32, *mut u32) -> c_int;
+
 /// `dsx_gfx_set_shared_graphics_memory4`: the grants table's and the release slots'
 /// reservations, how many units of them are backed now, the window's reservation, the cap the
 /// settings set on what the window holds (0 for none), the pieces backed now (offsets and
@@ -221,10 +249,13 @@ pub struct EntryPoints {
         *mut c_void,
     ) -> c_int,
     pub forget_display: unsafe extern "C" fn(u32),
+    /// The embedder is about to close a texture's handle it gave for a display.
+    pub let_go_texture: unsafe extern "C" fn(u32, *mut c_void),
     pub get_adapter_luid: unsafe extern "C" fn(*mut u8) -> c_int,
     pub get_memory_stats: unsafe extern "C" fn(*mut MemoryStats) -> c_int,
     pub get_memory_owners: unsafe extern "C" fn(*mut MemoryOwners) -> c_int,
     pub get_guest_devices: unsafe extern "C" fn(*mut GuestDeviceCounts, u32, *mut u32) -> c_int,
+    pub get_guest_holders: GuestHoldersFn,
     pub describe_color_buffers: DescribeFn,
     pub describe_guest_allocations: DescribeFn,
     pub describe_device_costs: DescribeFn,
@@ -266,8 +297,9 @@ impl EntryPoints {
         unsafe { (self.set_program_name)(program.as_ptr()) }
     }
 
-    /// Calls `changed` each time the renderer finds its device lost or has made it again, on
-    /// the renderer thread that did; `changed` must return at once. Replaces the call given
+    /// Calls `changed` each time the renderer finds its device lost or has made it again, or
+    /// [`guest_holders`](Self::guest_holders) lists something else, on the renderer thread that
+    /// changed it; `changed` must return at once. Replaces the call given
     /// before.
     pub fn on_device_state(&self, changed: Box<dyn Fn() + Send + Sync>) {
         *DEVICE_STATE_CHANGED
@@ -309,6 +341,11 @@ impl EntryPoints {
                 .collect();
         }
         Some(read)
+    }
+
+    /// The guest's processes that have something in the renderer.
+    pub fn guest_holders(&self) -> Vec<GuestHolder> {
+        guest_holders(self.get_guest_holders)
     }
 
     /// Every live color buffer as text, followed by each allocation on the guests' devices
@@ -396,11 +433,17 @@ macro_rules! linked {
                 context: *mut c_void,
             ) -> c_int;
             fn dsx_gfx_forget_display(display_id: u32);
+            fn dsx_gfx_let_go_texture(display_id: u32, texture: *mut c_void);
             fn dsx_gfx_get_adapter_luid(luid: *mut u8) -> c_int;
             fn dsx_gfx_get_memory_stats(stats: *mut $crate::MemoryStats) -> c_int;
             fn dsx_gfx_get_memory_owners(owners: *mut $crate::MemoryOwners) -> c_int;
             fn dsx_gfx_get_guest_devices(
                 devices: *mut $crate::GuestDeviceCounts,
+                capacity: u32,
+                total: *mut u32,
+            ) -> c_int;
+            fn dsx_gfx_get_guest_holders(
+                holders: *mut $crate::GuestHolderEntry,
                 capacity: u32,
                 total: *mut u32,
             ) -> c_int;
@@ -451,10 +494,12 @@ macro_rules! linked {
             set_display_dmabuf_callbacks: dsx_gfx_set_display_dmabuf_callbacks,
             set_display_iosurface_callbacks: dsx_gfx_set_display_iosurface_callbacks,
             forget_display: dsx_gfx_forget_display,
+            let_go_texture: dsx_gfx_let_go_texture,
             get_adapter_luid: dsx_gfx_get_adapter_luid,
             get_memory_stats: dsx_gfx_get_memory_stats,
             get_memory_owners: dsx_gfx_get_memory_owners,
             get_guest_devices: dsx_gfx_get_guest_devices,
+            get_guest_holders: dsx_gfx_get_guest_holders,
             describe_color_buffers: dsx_gfx_describe_color_buffers,
             describe_guest_allocations: dsx_gfx_describe_guest_allocations,
             describe_device_costs: dsx_gfx_describe_device_costs,
@@ -498,15 +543,43 @@ pub fn color_buffers_with_allocations(colors: String, allocations: Option<String
     }
 }
 
+/// A process's name in a fixed field, which ends at its first 0.
+fn name_in(field: &[u8]) -> String {
+    let end = field.iter().position(|b| *b == 0).unwrap_or(field.len());
+    String::from_utf8_lossy(&field[..end]).into_owned()
+}
+
+/// Every process `list` lists, asked again with room for more while there are more.
+fn guest_holders(list: GuestHoldersFn) -> Vec<GuestHolder> {
+    let mut entries = vec![GuestHolderEntry::default(); 32];
+    loop {
+        let mut total = 0u32;
+        // SAFETY: `entries` holds as many entries as the call is told it may fill.
+        if unsafe { list(entries.as_mut_ptr(), entries.len() as u32, &mut total) } != 0 {
+            return Vec::new();
+        }
+        let total = total as usize;
+        if total > entries.len() {
+            entries.resize(total, GuestHolderEntry::default());
+            continue;
+        }
+        return entries[..total]
+            .iter()
+            .map(|entry| GuestHolder {
+                name: name_in(&entry.name),
+                pid: entry.pid,
+                uid: entry.uid,
+                device: entry.device != 0,
+                color_buffers: entry.color_buffers != 0,
+            })
+            .collect();
+    }
+}
+
 /// One guest device as the host's memory report names it.
 pub fn guest_device(raw: &GuestDeviceCounts) -> GuestDevice {
-    let end = raw
-        .name
-        .iter()
-        .position(|b| *b == 0)
-        .unwrap_or(raw.name.len());
     GuestDevice {
-        name: String::from_utf8_lossy(&raw.name[..end]).into_owned(),
+        name: name_in(&raw.name),
         pid: raw.pid,
         kb: raw.bytes.iter().sum::<u64>() / 1024,
         color_buffers: Allocations {
@@ -592,6 +665,47 @@ mod tests {
             color_buffers_with_allocations("# 3 ColorBuffers\n".into(), None),
             "# 3 ColorBuffers\n"
         );
+    }
+
+    /// A renderer with 40 processes that have something in it.
+    unsafe extern "C" fn fake_holders(
+        out: *mut GuestHolderEntry,
+        capacity: u32,
+        total: *mut u32,
+    ) -> c_int {
+        for i in 0..capacity.min(40) {
+            let mut entry = GuestHolderEntry {
+                pid: 100 + i,
+                uid: 10_000 + i,
+                device: 1,
+                color_buffers: (i % 2) as i32,
+                ..Default::default()
+            };
+            entry.name[..5].copy_from_slice(b"a.b.c");
+            // SAFETY: `out` holds `capacity` entries, and `total` is one number.
+            unsafe { out.add(i as usize).write(entry) };
+        }
+        // SAFETY: as above.
+        unsafe { total.write(40) };
+        0
+    }
+
+    #[test]
+    fn nfr5_every_process_with_something_in_the_renderer_is_listed() {
+        let holders = guest_holders(fake_holders);
+        assert_eq!(holders.len(), 40);
+        assert_eq!(
+            holders[39],
+            GuestHolder {
+                name: "a.b.c".into(),
+                pid: 139,
+                uid: 10_039,
+                device: true,
+                color_buffers: true,
+            }
+        );
+        assert!(!holders[38].color_buffers);
+        assert_eq!(std::mem::size_of::<GuestHolderEntry>(), 68);
     }
 
     #[test]
