@@ -547,6 +547,10 @@ pub trait Process: Send + Sync + 'static {
         false
     }
 
+    /// Keeps the piece at `piece` with the process, whatever it says of it and whatever program it
+    /// goes on with, until the piece goes: the kernel's code in its compartment uses it.
+    fn piece_kept(&self, _piece: u64) {}
+
     /// Forgets the piece at `piece` if it is the one numbered `made`, and says whether it was:
     /// the process is then to let go of it.
     fn piece_gone(&self, _piece: u64, _made: u64) -> bool {
@@ -2289,7 +2293,14 @@ impl<H: Host> Guests<H> {
         if !follow(&space, false, |_| true, |_| apply()) {
             return false;
         }
-        let has = (locked(&space).guest.as_ref()).is_some_and(|it| it.holds_piece(memory, from));
+        let guest = locked(&space).guest.clone();
+        let has = guest.is_some_and(|it| {
+            let has = it.holds_piece(memory, from);
+            if has {
+                it.piece_kept(from);
+            }
+            has
+        });
         // One that went meanwhile is no fault of anybody's.
         if !has && made() == Some(piece) {
             self.not_found(from);
@@ -6275,6 +6286,14 @@ mod tests {
             locked(&self.pieces).release(piece)
         }
 
+        fn piece_kept(&self, piece: u64) {
+            locked(&self.pieces).keep(piece)
+        }
+
+        fn renewed(&self) {
+            locked(&self.pieces).renew()
+        }
+
         fn piece_gone(&self, piece: u64, made: u64) -> bool {
             locked(&self.pieces).gone(piece, made)
         }
@@ -6753,6 +6772,26 @@ mod tests {
         assert_eq!(guests.pieces_not_found(), 1);
         // Its code left the compartment since, and the process has the piece.
         assert!(guests.gives_piece(1, 0, &mut BTreeMap::new(), || true));
+    }
+
+    /// Once its last program is gone the process says of every piece that it has no page of it.
+    #[test]
+    #[cfg(windows)]
+    fn x_fr33_what_the_kernels_code_was_given_stays_when_the_process_takes_a_new_program() {
+        let guests = Guests::with_host(PieceHost);
+        let (mut space, guest) = space_with_pieces();
+        space.memory.commit(VIEW, VIEW).unwrap();
+        space.change(pools(2 * VIEW));
+        let _ = guests.memory.set(space.memory.clone());
+        (guests.held().spaces).insert(1, Arc::new(Mutex::new(space)));
+        assert!(guests.gives_piece(1, VIEW, &mut BTreeMap::new(), || true));
+        guest.renewed();
+        assert!(!guest.piece_idle(VIEW, 0));
+        assert!(
+            guest.piece_idle(2 * VIEW, 0),
+            "only the last program had it"
+        );
+        assert_eq!(guest.given(), [VIEW]);
     }
 
     #[test]

@@ -915,6 +915,10 @@ impl crate::guests::Process for Guest {
         self.pieces().release(piece)
     }
 
+    fn piece_kept(&self, piece: u64) {
+        self.pieces().keep(piece)
+    }
+
     fn renewed(&self) {
         self.pieces().renew()
     }

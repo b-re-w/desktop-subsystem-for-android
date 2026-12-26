@@ -14,6 +14,8 @@ struct Given {
     named: u64,
     /// How often the piece is held for the process ([`Pieces::hold`]).
     held: u32,
+    /// The kernel's code in the process's compartment uses the piece ([`Pieces::keep`]).
+    kept: bool,
     /// The process said that it is done with the piece, after the change numbered `named`.
     idle: bool,
 }
@@ -24,6 +26,7 @@ impl Given {
             made,
             named: 0,
             held: 0,
+            kept: false,
             idle: false,
         }
     }
@@ -79,6 +82,15 @@ impl Pieces {
         }
     }
 
+    /// Keeps the piece at `at` with the process until it is another one or gone, whatever the process
+    /// says of it and whatever program it goes on with: the kernel's code runs in its compartment with
+    /// every one of them, and uses the same memory.
+    pub(crate) fn keep(&mut self, at: u64) {
+        if let Some(given) = self.0.get_mut(&at) {
+            given.kept = true;
+        }
+    }
+
     /// Undoes one [`Pieces::hold`]. Forgets the piece when the process said meanwhile that it is
     /// done with it, and says whether it did.
     pub(crate) fn release(&mut self, at: u64) -> bool {
@@ -86,7 +98,7 @@ impl Pieces {
             return false;
         };
         given.held = given.held.saturating_sub(1);
-        let done = given.held == 0 && given.idle;
+        let done = given.held == 0 && !given.kept && given.idle;
         if done {
             self.forget(at);
         }
@@ -104,7 +116,7 @@ impl Pieces {
             return false;
         }
         given.idle = true;
-        let done = given.held == 0;
+        let done = given.held == 0 && !given.kept;
         if done {
             self.forget(at);
         }
@@ -115,7 +127,10 @@ impl Pieces {
     /// says anew which pieces it has no page of, and never the one it reads the queue in.
     pub(crate) fn renew(&mut self) {
         for given in self.0.values_mut() {
-            *given = Given::new(given.made);
+            *given = Given {
+                kept: given.kept,
+                ..Given::new(given.made)
+            };
         }
     }
 }
@@ -160,6 +175,26 @@ mod tests {
         pieces.give(0, 7);
         pieces.name(0, 500);
         pieces.renew();
+        assert!(pieces.idle(0, 0));
+    }
+
+    #[test]
+    fn x_fr33_a_piece_the_kernels_code_uses_stays_with_the_next_program_until_it_is_gone() {
+        let mut pieces = Pieces::default();
+        for at in [0, 1] {
+            pieces.give(at, 7);
+            pieces.hold(at);
+        }
+        pieces.keep(0);
+        pieces.renew();
+        assert!(!pieces.idle(0, 0));
+        assert!(pieces.idle(1, 0), "it was for the last program alone");
+        pieces.hold(0);
+        assert!(!pieces.release(0));
+        assert_eq!(pieces.made(0), Some(7));
+        assert!(pieces.gone(0, 7), "the kernel freed it");
+        // What comes there next is not the one that was used.
+        pieces.give(0, 8);
         assert!(pieces.idle(0, 0));
     }
 }
