@@ -54,7 +54,7 @@ grep -Fq "'is in memory twice'" "$script"
 grep -Fq "the kernel keeps a copy of what is read of .* of /\S+/apex/\S+:" "$script"
 
 # Through the service, with the kernel process set, and the window manager on software Vulkan.
-grep -Fq 'kernel_process      = @{ program = $KernelProgram }' "$script"
+grep -Fq 'kernel_process      = @{ program = $KernelProgram; inside = [bool]$KernelInside }' "$script"
 grep -Fq 'New-Service -Name DsaHost' "$script"
 grep -Fq 'register-vulkan-driver.ps1' <<<"$boot"
 # Waits on events: Active, then an app's first frame; never a sleep.
@@ -98,7 +98,7 @@ for name in netstats netpolicy pac_proxy connectivity connectivity_native ipsec 
 done
 # The logs are kept when the boot fails.
 grep -Fq 'name: kernel-boot-logs-android-${{ matrix.android }}' <<<"$boot"
-grep -Fq 'if: failure()' <<<"$boot"
+grep -Eq 'if: (failure\(\)|\$\{\{ failure\(\) \|\|)' <<<"$boot"
 
 # The same on Linux: the service with the unit and the profile the package installs, so that it has
 # the capabilities of an installed one, and the kernel process, not a VM.
