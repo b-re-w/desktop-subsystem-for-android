@@ -57,7 +57,9 @@ for (const name of option("browsers", "chrome").split(","))
       answer.took = performance.now() - start;
       memory = browser.memory().own - before.own;
     } catch (error) {
-      answer = { error: error.message, said: "" };
+      // What the kernel said until then is still in the page, if the page is there.
+      const said = await browser?.script("arguments[0](window.said ?? '');").catch(() => undefined);
+      answer = { error: error.message, said: said ?? "(the page does not answer, so what the kernel said is lost)" };
     }
     console.log(`\n--- ${browser?.version ?? name}: ${what}\n${answer.said}`);
     const wrong = answer.error && !answer.seen ? answer.error : check(answer);

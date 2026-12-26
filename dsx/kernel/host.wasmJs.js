@@ -107,6 +107,9 @@ export async function runKernel({ module: url, memory, deadline, commandLine, fi
       Atomics.notify(words, word);
     },
 
+    /** Nothing here runs a guest's program yet, so there is room for none: the kernel says it cannot start it. */
+    space_open: () => 0n,
+
     // What there is none of yet: each answers so, as the table has it.
     input: () => 0n,
     folder_find: () => -ENOENT,
@@ -117,6 +120,8 @@ export async function runKernel({ module: url, memory, deadline, commandLine, fi
     link_presence_news: () => 0n,
     link_shares_gone: () => 0n,
     networks: () => 0n,
+    /** No socket of the guest's has one of the host's here, so none lacks another for a new address. */
+    sockets_wanted: () => 0n,
     memory_figures: () => 0n,
     device_find: () => 0n,
     device_others: () => 0n,

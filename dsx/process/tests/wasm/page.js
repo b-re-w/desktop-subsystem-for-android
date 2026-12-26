@@ -98,7 +98,7 @@ window.measure = async (step, options) => {
   try {
     return { value: await steps[step](options) };
   } catch (error) {
-    return { error: String(error.stack ?? error) };
+    return { error: `${error}\n${error.stack ?? ""}` };
   }
 };
 window.ready = true;
