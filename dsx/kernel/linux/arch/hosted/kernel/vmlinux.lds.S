@@ -145,5 +145,9 @@ SECTIONS
 	DISCARDS
 	/DISCARD/ : {
 		*(.dynsym .dynstr .hash .gnu.hash .interp .eh_frame)
+#ifdef CONFIG_HOSTED_WASM
+		/* What modules are built with. The other kernels' own link takes it out at its end. */
+		*(.modinfo)
+#endif
 	}
 }
