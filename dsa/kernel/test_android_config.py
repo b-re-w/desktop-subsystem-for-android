@@ -394,8 +394,8 @@ class AndroidKernelConfigTests(unittest.TestCase):
         check = build[build.index("check_kept() {"):build.index("\n}\n", build.index("check_kept() {"))]
         self.assertIn('grep -qxF "$option" "$out/.config" && continue', check)
         self.assertIn("|| exit 1", check)
-        for fragment in ["$here/arch/hosted/configs/hosted.config",
-                         "$here/$DSX_KERNEL_HOST/$DSX_KERNEL_HOST.config", "$DSX_KERNEL_CONFIG"]:
+        self.assertIn('own="$here/$DSX_KERNEL_HOST/$DSX_KERNEL_HOST.config"', build)
+        for fragment in ["$here/arch/hosted/configs/hosted.config", "$own", "$DSX_KERNEL_CONFIG"]:
             self.assertIn(f'check_kept "{fragment}"', build)
 
     def test_pr7_the_kernel_says_a_grant_is_held_before_it_reads_its_key_again(self):
