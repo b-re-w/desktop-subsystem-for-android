@@ -46,6 +46,8 @@ def fail(message):
 # --- WebAssembly's objects -------------------------------------------------------------------
 
 TYPE_CUSTOM, TYPE_CODE, TYPE_DATA, TYPE_DATA_COUNT = 0, 10, 11, 12
+# The part of the section "name" that names the data segments.
+NAMES_OF_SEGMENTS = 9
 SEGMENT_INFO, SYMBOL_TABLE, COMDAT_INFO = 5, 8, 7
 KIND_DATA, KIND_SECTION = 1, 3
 WEAK, LOCAL, UNDEFINED, EXPLICIT_NAME = 1, 2, 0x10, 0x40
@@ -227,6 +229,18 @@ class Object:
         for section in self.sections:
             if section[0] == TYPE_DATA_COUNT:
                 section[2] = unsigned(len(self.segments))
+
+        # The names of the segments are of those there were. The functions' names stay as they are.
+        for section in self.sections:
+            if section[0] == TYPE_CUSTOM and section[1] == "name":
+                reader = Reader(section[2])
+                reader.name()
+                kept = bytearray(text("name"))
+                while reader.at < len(section[2]):
+                    kind, part = reader.byte(), reader.take(reader.unsigned())
+                    if kind != NAMES_OF_SEGMENTS:
+                        kept += bytes([kind]) + unsigned(len(part)) + part
+                section[2] = bytes(kept)
 
         info = unsigned(len(self.segments))
         for segment in self.segments:
