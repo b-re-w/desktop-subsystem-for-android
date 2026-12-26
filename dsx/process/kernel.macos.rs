@@ -949,6 +949,15 @@ impl crate::guests::Process for Guest {
         self.stops.leave();
     }
 
+    fn end_now(&self) {
+        // Nobody goes on with what a thread of it was at: that is none of the kernel's work here.
+        super::over(self.watch.child())
+    }
+
+    fn on_thread_end(&self, _thread: u32) -> Option<Box<dyn Send + Sync>> {
+        None
+    }
+
     fn doing(&self) -> String {
         self.control.doing()
     }

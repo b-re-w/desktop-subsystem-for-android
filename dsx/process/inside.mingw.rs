@@ -27,6 +27,12 @@ pub(super) unsafe fn pool(
     Pool::open(len)
 }
 
+/// Another host thread hands over what a thread was at that is gone: no thread is at the kernel's work, and
+/// what else it held of this process nobody knows.
+pub(super) fn takes_over(_process: &Process, _place: usize, _door: u64) -> Result<bool, Failure> {
+    Ok(false)
+}
+
 /// Why a thread that left its compartment asks the kernel for something, or does not.
 #[allow(dead_code)]
 pub(super) enum Next {

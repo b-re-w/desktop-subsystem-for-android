@@ -433,6 +433,16 @@ pub trait Process: Send + Sync + 'static {
     /// code reads or writes its queue of changes, whose pages the kernel uses for something else.
     fn over(&self);
 
+    /// Ends the process and returns once it has ended, so that none of its threads runs any more: the kernel's
+    /// process goes on with what one of them was at, on that thread's own kernel stack.
+    fn end_now(&self);
+
+    /// Has the process look for what its thread of the host's number `thread` was at, when something of
+    /// the host's ends that ([`crate::ending`]). The thread enters the kernel's code. What this returns goes
+    /// before the thread is told to end. `None` when there is no such thread, and on a host in whose
+    /// guest processes the kernel's code never runs.
+    fn on_thread_end(&self, thread: u32) -> Option<Box<dyn Send + Sync>>;
+
     /// Asks the thread that said `place` in its [`Request::Start`] to leave its code. Its
     /// request is the news that it did.
     fn stop(&self, place: u32);
@@ -950,6 +960,8 @@ struct Thread<P> {
     /// The host's number of the thread, as it says it, once its calls enter the kernel's code in its
     /// compartment ([`Spaces::enters`]).
     inside: Option<u32>,
+    /// What tells the process of the thread's end, from then on ([`Process::on_thread_end`]).
+    end: Option<Box<dyn Send + Sync>>,
     /// Where the kernel's `struct hosted_door` of the thread is, from then on.
     door: u64,
 }
@@ -1001,7 +1013,12 @@ impl<P: Process> Thread<P> {
     /// had: that the kernel's process goes on with it, where the process still said where. This ends the
     /// kernel's process when nobody can.
     fn left_behind(&self) -> Option<Request> {
-        match Work::left(self.door_word(spaces::Entrance::STATE)) {
+        let left = Work::left(self.door_word(spaces::Entrance::STATE));
+        if left != Work::None {
+            // It has ended already, unless it closed its channel by itself, as no guest process does.
+            self.guest.end_now();
+        }
+        match left {
             Work::None => None,
             Work::HandedOver => Some(Request::Outside),
             Work::Cut => ending::cut(self.guest.host_id()),
@@ -3899,6 +3916,7 @@ impl<H: Host> Spaces for Guests<H> {
                 .and_then(|it| u32::try_from(it).ok())
                 .filter(|&it| it != 0);
             known.door = door;
+            known.end = (known.inside).and_then(|it| known.guest.on_thread_end(it));
             known.inside.is_some()
         })
     }
@@ -5040,6 +5058,7 @@ impl<H: Host> Spaces for Guests<H> {
             made: Vec::new(),
             renewed: false,
             inside: None,
+            end: None,
             door: 0,
         };
         if self.host.host_thread_pages() == 0 {
@@ -5065,7 +5084,7 @@ impl<H: Host> Spaces for Guests<H> {
         // The kernel's task closes its thread itself, so it does not wait for it meanwhile.
         let gone = self.held().threads.remove(&thread);
         if let Some((space, whose)) = gone {
-            let known = locked(&whose);
+            let mut known = locked(&whose);
             if let Some(space) = self.space(space) {
                 let mut space = locked(&space);
                 // The next child's process has it, once the space is closed.
@@ -5076,6 +5095,8 @@ impl<H: Host> Spaces for Guests<H> {
             }
             #[cfg(feature = "settle-dump")]
             self.spent_by(&known);
+            // It ends by itself.
+            known.end = None;
             // Not before the thread is held: whoever holds it asks one that was not let go.
             if !self.aways.end(thread, &known) {
                 // It uses its pages until it says something, and nobody waits for that.
@@ -5913,6 +5934,12 @@ mod tests {
 
         fn leave(&self) {}
 
+        fn end_now(&self) {}
+
+        fn on_thread_end(&self, _thread: u32) -> Option<Box<dyn Send + Sync>> {
+            None
+        }
+
         fn over(&self) {}
 
         fn stop(&self, _place: u32) {}
@@ -6027,6 +6054,7 @@ mod tests {
             made: Vec::new(),
             renewed: false,
             inside: None,
+            end: None,
             door: 0,
         }));
         guests.held().threads.insert(5, (9, known.clone()));
@@ -6385,6 +6413,12 @@ mod tests {
 
         fn leave(&self) {}
 
+        fn end_now(&self) {}
+
+        fn on_thread_end(&self, _thread: u32) -> Option<Box<dyn Send + Sync>> {
+            None
+        }
+
         fn over(&self) {
             *locked(&self.over) += 1;
         }
@@ -6617,6 +6651,12 @@ mod tests {
         fn end(&self, _why: &str) {}
 
         fn leave(&self) {}
+
+        fn end_now(&self) {}
+
+        fn on_thread_end(&self, _thread: u32) -> Option<Box<dyn Send + Sync>> {
+            None
+        }
 
         fn over(&self) {}
 
@@ -7851,6 +7891,12 @@ mod tests {
         fn end(&self, _why: &str) {}
 
         fn leave(&self) {}
+
+        fn end_now(&self) {}
+
+        fn on_thread_end(&self, _thread: u32) -> Option<Box<dyn Send + Sync>> {
+            None
+        }
 
         fn over(&self) {}
 

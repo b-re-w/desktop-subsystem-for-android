@@ -14,6 +14,7 @@ mod spent;
 
 use super::{end_with, live_ahead, word_op, Failure, FAILED};
 use crate::aside::Aside;
+use crate::ending::host::{all_see, has_ended};
 use crate::ending::{Leaving, Within};
 use crate::priority::Ahead;
 use crate::registers;
@@ -31,7 +32,7 @@ use spent::{clock, Applying, Asked, Passed, Spent, Timed};
 use std::collections::BTreeMap;
 use std::io::BufRead;
 use std::os::windows::io::{AsHandle, BorrowedHandle, FromRawHandle, OwnedHandle};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -319,7 +320,11 @@ struct Seated {
     /// It was made to run ahead ([`Ahead::other`]), until the kernel's answer to its request.
     ahead: Arc<AtomicBool>,
     within: Arc<Within>,
+    door: Arc<AtomicU64>,
 }
+
+/// What [`Seat::door`] is before the thread's calls enter the kernel's code.
+const NO_DOOR: u64 = u64::MAX;
 
 /// A thread's place among the [`Process::seated`] ones, until the thread is done.
 struct Seat<'a> {
@@ -329,6 +334,10 @@ struct Seat<'a> {
     /// Whether it is in the compartment, or left it for a piece of the kernel's memory that the kernel's
     /// work there needs.
     within: Arc<Within>,
+    /// Where in the kernel's memory the word is that says where the thread is, or [`NO_DOOR`]: for whoever
+    /// hands over what it was at once it is gone.
+    #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
+    door: Arc<AtomicU64>,
 }
 
 impl Seat<'_> {
@@ -363,10 +372,12 @@ impl Process {
         };
         let ahead = Arc::new(AtomicBool::new(false));
         let within = Arc::new(Within::default());
+        let door = Arc::new(AtomicU64::new(NO_DOOR));
         let seated = Seated {
             thread: current.try_clone_to_owned()?,
             ahead: ahead.clone(),
             within: within.clone(),
+            door: door.clone(),
         };
         self.seated().insert(place, seated);
         Ok(Seat {
@@ -374,13 +385,14 @@ impl Process {
             place,
             ahead,
             within,
+            door,
         })
     }
 
     /// Has every thread be done with what it does of the kernel's work, and lets none begin more. A
     /// thread that is not among the seated ones calls this, and ends the process then.
     fn finish(&self) {
-        if !self.leaving.begin() {
+        if !self.leaving.begin(all_see) {
             self.stays_out();
         }
         let seated: Vec<_> = (self.seated().iter())
@@ -398,6 +410,32 @@ impl Process {
             }
         }
         self.leaving.wait(&threads);
+    }
+
+    /// A thread of the process ended. Unless it did so by itself, this hands over what it was at in the
+    /// kernel's code, and the process leaves: its program cannot go on without the thread.
+    fn lost(&self) {
+        let gone: Vec<_> = (self.seated().iter())
+            .filter(|(_, seated)| has_ended(&seated.thread))
+            .map(|(&place, seated)| (place, seated.within.clone(), seated.door.clone()))
+            .collect();
+        if gone.is_empty() {
+            return;
+        }
+        for (place, within, door) in gone {
+            eprintln!("a thread of a guest process was ended by something of the host's");
+            // One that was not in its compartment may have had what every other thread here needs, the
+            // heap too. The kernel's process sees what each of them was at.
+            if !matches!(
+                inside::takes_over(self, place, door.load(Ordering::Acquire)),
+                Ok(true)
+            ) {
+                crate::ended::now(ENDED);
+            }
+            self.leaving.is_out(&within);
+        }
+        self.finish();
+        crate::ended::now(ENDED)
     }
 
     /// Ends the process for `error`, once the threads that did not fail finished the kernel's work. A panic
@@ -787,7 +825,11 @@ fn run(
                     places,
                     apply,
                     leave,
+                    lost,
                 } = stops.next();
+                if lost {
+                    asked.lost();
+                }
                 if leave {
                     asked.finish();
                     crate::ended::now(ENDED);
@@ -1097,6 +1139,10 @@ fn program(life: &mut Life<'_>, mut request: Request) -> Result<Over, Failure> {
                     enter,
                 };
                 let entered = inside.enter(thread, &process.kernel, door, compartment)?;
+                if entered != 0 {
+                    let at = door.state - process.kernel[0];
+                    place.door.store(at, Ordering::Release);
+                }
                 request = Request::Done(entered);
                 continue;
             }
