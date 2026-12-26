@@ -189,10 +189,22 @@ static const struct file_operations data_file_fops;
 static const struct address_space_operations data_aops;
 static const struct xattr_handler * const data_xattr_handlers[];
 
-/* ext4's dentry of `inode`, held: dput() lets go. */
+/*
+ * ext4's dentry of `inode`, held: dput() lets go. The kernel lets go of names that nobody uses, whether or not
+ * something of the file is still to go to ext4, so there may be none. The inode gets one without a name then,
+ * as a file has that is opened by its handle. NULL only when there is no memory for it, and no file system is
+ * asked for some: this is on the way of what they write.
+ */
 struct dentry *data_lower_alias(struct inode *inode)
 {
-	return d_find_any_alias(DI(inode)->lower);
+	struct inode *lower = DI(inode)->lower;
+	unsigned int flags = memalloc_nofs_save();
+	struct dentry *alias;
+
+	ihold(lower);
+	alias = d_obtain_alias(lower);
+	memalloc_nofs_restore(flags);
+	return IS_ERR(alias) ? NULL : alias;
 }
 
 /* -------- what ext4 says of a file, here too -------- */
