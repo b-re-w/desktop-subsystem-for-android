@@ -5360,12 +5360,20 @@ outsider:
 	e_say	echoed_line
 	b	far_away
 
-	/* Without that program, to the two addresses that the host says answer: IPv4, then IPv6. */
+	/*
+	 * Without that program, to the two addresses that the host says answer: IPv4, then IPv6. One
+	 * more byte behind them says that they are the host's own, which it keeps from the guest.
+	 */
 echo_elsewhere:
 	addr	x0, echo_path
 	bl	read_whole
 	b.mi	far_away
-	cmp	x25, #44
+	cmp	x25, #45
+	cset	w0, eq
+	addr	x1, ping_kept
+	strb	w0, [x1]
+	mov	x9, #44
+	ccmp	x25, x9, #4, ne
 	mov	w21, #0x7b			/* '{' */
 	b.ne	not_outside
 	ldr_at	w0, text+4
@@ -5377,10 +5385,17 @@ echo_elsewhere:
 	bl	let_all_ping
 	addr	x23, ping_to
 	bl	ping
+	addr	x0, ping_kept
+	ldrb	w0, [x0]
+	cbnz	w0, 2f
 	e_say	echoed_line
 	addr	x23, ping_to6
 	bl	ping
 	e_say	echoed6_line
+	b	far_away
+2:	addr	x23, ping_to6
+	bl	ping
+	e_say	echo_kept_line
 
 	/* Another computer, for a host whose container keeps its programs from each other. */
 far_away:
@@ -5493,6 +5508,9 @@ ping:
 	mov	x4, x23
 	mov	x5, x26
 	call_kernel sendto
+	addr	x1, ping_kept
+	ldrb	w1, [x1]
+	cbnz	w1, 4f
 	cmp	x0, #16
 	b.ne	not_outside
 	mov	w21, #0x7c			/* '|' */
@@ -5543,6 +5561,9 @@ ping:
 3:	e_close	x22
 	ldp	x29, x30, [sp], #16
 	ret
+4:	cmn	x0, #EPERM
+	b.ne	not_outside
+	b	3b
 
 /*
  * Asks for this computer's addresses as a C library does: all there are, and then what the network
@@ -13443,6 +13464,9 @@ echoed_line_end:
 echoed6_line:
 	.ascii	"init: the host answered an echo request of ICMPv6\n"
 echoed6_line_end:
+echo_kept_line:
+	.ascii	"init: an echo request to the host itself was refused\n"
+echo_kept_line_end:
 rules_line:
 	.ascii	"init: a rule of the guest's own forbids a way, and its last rule leaves the host's\n"
 rules_line_end:
@@ -13716,6 +13740,9 @@ names_here:
 	.short	AF_INET, 0x3500
 	.byte	127, 0, 0, 1
 	.quad	0
+/* Whether the host is to refuse the echo requests. */
+ping_kept:
+	.byte	0
 step_line:
 	.ascii	"init: outside, this step failed: "
 step_failed:

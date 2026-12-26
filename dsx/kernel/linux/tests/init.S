@@ -9012,13 +9012,19 @@ outsider:
 	syscall
 	jmp	far_away
 
-	/* Without that program, to the two addresses that the host says answer: IPv4, then IPv6. */
+	/*
+	 * Without that program, to the two addresses that the host says answer: IPv4, then IPv6. One
+	 * more byte behind them says that they are the host's own, which it keeps from the guest.
+	 */
 echo_elsewhere:
 	leaq	echo_path(%rip), %rdi
 	call	read_whole
 	js	far_away
+	cmpq	$45, %r15
+	sete	ping_kept(%rip)
+	je	2f
 	cmpq	$44, %r15
-	movb	$'{', %r15b
+2:	movb	$'{', %r15b
 	jne	not_outside
 	movl	text + 4(%rip), %eax
 	movl	%eax, ping_to + 4(%rip)
@@ -9029,6 +9035,8 @@ echo_elsewhere:
 	call	let_all_ping
 	leaq	ping_to(%rip), %rbx
 	call	ping
+	cmpb	$0, ping_kept(%rip)
+	jne	2f
 	movl	$1, %eax		/* write */
 	movl	$1, %edi
 	leaq	echoed_line(%rip), %rsi
@@ -9040,6 +9048,14 @@ echo_elsewhere:
 	movl	$1, %edi
 	leaq	echoed6_line(%rip), %rsi
 	movl	$(echoed6_line_end - echoed6_line), %edx
+	syscall
+	jmp	far_away
+2:	leaq	ping_to6(%rip), %rbx
+	call	ping
+	movl	$1, %eax		/* write */
+	movl	$1, %edi
+	leaq	echo_kept_line(%rip), %rsi
+	movl	$(echo_kept_line_end - echo_kept_line), %edx
 	syscall
 
 	/* Another computer, for a host whose container keeps its programs from each other. */
@@ -9134,7 +9150,7 @@ let_all_ping:
 
 /*
  * Sends an echo request of ICMP to the address at rbx, of IPv4 or of IPv6, as ping does without
- * privileges, and has its answer.
+ * privileges, and has its answer. Or it is refused at once, where `ping_kept` says so.
  */
 ping:
 	movb	$')', %r15b
@@ -9162,6 +9178,8 @@ ping:
 	movq	%rbx, %r8
 	movl	%r14d, %r9d
 	syscall
+	cmpb	$0, ping_kept(%rip)
+	jne	4f
 	cmpq	$16, %rax
 	jne	not_outside
 	movb	$'|', %r15b
@@ -9213,6 +9231,9 @@ ping:
 	movq	%r12, %rdi
 	syscall
 	ret
+4:	cmpq	$-EPERM, %rax
+	jne	not_outside
+	jmp	3b
 
 /*
  * Asks for this computer's addresses as a C library does: all there are, and then what the network
@@ -13614,6 +13635,9 @@ echoed_line_end:
 echoed6_line:
 	.ascii	"init: the host answered an echo request of ICMPv6\n"
 echoed6_line_end:
+echo_kept_line:
+	.ascii	"init: an echo request to the host itself was refused\n"
+echo_kept_line_end:
 rules_line:
 	.ascii	"init: a rule of the guest's own forbids a way, and its last rule leaves the host's\n"
 rules_line_end:
@@ -13886,6 +13910,9 @@ names_here:
 	.short	AF_INET, 0x3500
 	.byte	127, 0, 0, 1
 	.quad	0
+/* Whether the host is to refuse the echo requests. */
+ping_kept:
+	.byte	0
 step_line:
 	.ascii	"init: outside, this step failed: "
 step_failed:
