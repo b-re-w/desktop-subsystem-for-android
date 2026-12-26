@@ -25,6 +25,7 @@ typedef unsigned int half;
 #define AT_CWD (-100)
 #define READ_WRITE 2
 #define MADE 0100
+#define EMPTIED 01000
 #define ENOENT 2
 #define ENODATA 61
 #define ENXIO 6
@@ -51,7 +52,7 @@ typedef unsigned int half;
 enum { WRITE = 1, CLOSE = 3, FSTAT = 5, LSEEK = 8, MMAP = 9, MUNMAP = 11, IOCTL = 16, PREAD = 17, PWRITE = 18,
        FSYNC = 74, FTRUNCATE = 77, STATFS = 137, GETDENTS = 217, MOUNT = 165, UMOUNT = 166, REBOOT = 169,
        SETXATTR = 188, GETXATTR = 191, EXIT_ALL = 231, OPENAT = 257, MKDIRAT = 258, MKNODAT = 259,
-       UNLINKAT = 263, UTIMENSAT = 280, FALLOCATE = 285, NAME_TO_HANDLE = 303, OPEN_BY_HANDLE = 304, RENAMEAT = 316 };
+       UNLINKAT = 263, SPLICE = 275, TEE = 276, PIPE2 = 293, UTIMENSAT = 280, FALLOCATE = 285, NAME_TO_HANDLE = 303, OPEN_BY_HANDLE = 304, RENAMEAT = 316 };
 
 /* struct stat */
 struct about {
@@ -85,7 +86,7 @@ __asm__(
 #elif defined(__aarch64__)
 
 enum { IOCTL = 29, SETXATTR = 5, GETXATTR = 8, MKNODAT = 33, MKDIRAT = 34, UNLINKAT = 35, UMOUNT = 39, MOUNT = 40, STATFS = 43,
-       FTRUNCATE = 46, FALLOCATE = 47, OPENAT = 56, CLOSE = 57, GETDENTS = 61, LSEEK = 62, WRITE = 64, PREAD = 67,
+       FTRUNCATE = 46, FALLOCATE = 47, OPENAT = 56, CLOSE = 57, PIPE2 = 59, SPLICE = 76, TEE = 77, GETDENTS = 61, LSEEK = 62, WRITE = 64, PREAD = 67,
        PWRITE = 68, FSTAT = 80, FSYNC = 82, UTIMENSAT = 88, EXIT_ALL = 94, REBOOT = 142, MUNMAP = 215,
        MMAP = 222, NAME_TO_HANDLE = 264, OPEN_BY_HANDLE = 265, RENAMEAT = 276 };
 
@@ -504,6 +505,45 @@ static void check_verity(void)
 	MUST(call(UNLINKAT, AT_CWD, (long)"/data/verity", 0, 0, 0, 0));
 }
 
+/*
+ * What goes through pipes into a file without a program's memory (splice, tee) is in the file, as the tee of
+ * newer distributions writes. `path` is given its text and is looked at again once it was closed.
+ */
+static void put_through_pipes(const char *path, long length)
+{
+	int from[2], once[2], again[2];
+	long file = MUST(open_file(path, READ_WRITE | MADE | EMPTIED)), null = MUST(open_file("/null", READ_WRITE));
+
+	MUST(call(PIPE2, (long)from, 02000000, 0, 0, 0, 0));
+	MUST(call(PIPE2, (long)once, 02000000, 0, 0, 0, 0));
+	MUST(call(PIPE2, (long)again, 02000000, 0, 0, 0, 0));
+	memset(bytes, 's', (word)length);
+	GIVES(call(WRITE, from[1], (long)bytes, length, 0, 0, 0), length);
+	GIVES(call(SPLICE, from[0], 0, once[1], 0, MIB, 0), length);
+	GIVES(call(TEE, once[0], again[1], length, 0, 0, 0), length);
+	GIVES(call(SPLICE, again[0], 0, null, 0, length, 0), length);
+	GIVES(call(SPLICE, once[0], 0, file, 0, length, 0), length);
+	GIVES(about(file).size, length);
+	CHECK(holds(file, 0, 's', length));
+	close_file(file);
+	close_file(null);
+	file = MUST(open_file(path, 0));
+	CHECK(about(file).size == length && holds(file, 0, 's', length));
+	close_file(file);
+	for (int at = 0; at < 2; at++) {
+		close_file(from[at]);
+		close_file(once[at]);
+		close_file(again[at]);
+	}
+}
+
+static void check_pipes(const char *path)
+{
+	put_through_pipes(path, 150);
+	put_through_pipes(path, 2 * PAGE + 7);
+	put_through_pipes(path, 150);
+}
+
 static void check_overlay(void)
 {
 	long file;
@@ -547,7 +587,11 @@ static void check_overlay(void)
 	make_folder("/over/folder");
 	GIVES(open_file("/over/folder/inside", 0), -ENOENT);
 	GIVES(call(GETXATTR, (long)"/data/upper/folder", (long)"trusted.overlay.opaque", (long)value, 8, 0, 0), 1);
+	check_pipes("/over/through");
 	MUST(call(UMOUNT, (long)"/over", 0, 0, 0, 0, 0));
+	file = MUST(open_file("/data/upper/through", 0));
+	CHECK(about(file).size == 150 && holds(file, 0, 's', 150));
+	close_file(file);
 	/* What is the file system's own is no program's. */
 	GIVES(call(GETXATTR, (long)"/data/holes", (long)"trusted.dsx.room", (long)value, 8, 0, 0), -ENODATA);
 }
@@ -668,6 +712,8 @@ void begin(void)
 	check_space();
 	check_handles();
 	check_verity();
+	MUST(call(MKNODAT, AT_CWD, (long)"/null", 0020666, 0x103, 0, 0));
+	check_pipes("/data/through");
 	check_overlay();
 	check_growth();
 	/* For plain.sh, which looks for it among the host's files. */
@@ -676,6 +722,9 @@ void begin(void)
 	close_file(file);
 	unmount_it();
 	mount_it();
+	file = MUST(open_file("/data/upper/through", 0));
+	CHECK(about(file).size == 150 && holds(file, 0, 's', 150));
+	close_file(file);
 	check_again();
 	unmount_it();
 	mount_with("contents=shared/plain,plain,limit=8388608,used=2097152");
