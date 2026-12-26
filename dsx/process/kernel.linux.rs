@@ -85,6 +85,7 @@ pub fn start_line(
         own_at: host_at,
         barriers,
         pool_at: 0,
+        empties: false,
         kernel: [0; crate::start::KERNEL],
         rings: Vec::new(),
         platform: Vec::new(),

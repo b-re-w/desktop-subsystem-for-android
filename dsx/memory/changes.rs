@@ -183,6 +183,16 @@ impl Changes {
         .counted()
     }
 
+    /// A queue that nobody queues anything in: that of a process which has none of the kernel's.
+    #[cfg(windows)]
+    pub fn none() -> Self {
+        #[repr(C, align(4096))]
+        struct Nothing([AtomicU64; PAGE as usize / 8]);
+        static NOTHING: Nothing = Nothing([const { AtomicU64::new(0) }; PAGE as usize / 8]);
+        // SAFETY: the page is there for as long as the process, and is only reached through atomics.
+        unsafe { Self::over(NOTHING.0.as_ptr().cast_mut().cast(), 1) }
+    }
+
     /// The queue in `pages` pages of the pool from `at`, mapped from the pool's file `pool` at
     /// `place` in this process and nowhere else: the guest process of a host whose processes
     /// have no view of the whole pool. `place` is among the host's own pages of the process, and

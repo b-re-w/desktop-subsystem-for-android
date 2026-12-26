@@ -137,6 +137,9 @@ pub enum Request {
     /// The process has nothing in its address space any more and takes its changes from the
     /// queue that [`Reply::Renew`] named.
     Renewed,
+    /// Nothing of the program that ended is left in the process, and it waits for the next one's
+    /// ([`Reply::Empty`]).
+    Emptied,
     /// The socket the kernel asked for, as a handle of the process, or the host's error number
     /// when it has none. The process closes its handle when it has the next reply.
     Socket(Result<usize, i32>),
@@ -212,7 +215,20 @@ pub enum Reply {
     /// of everything attached, take changes from the empty queue in `changes_pages` pages of
     /// the pool from `changes_at`, and say [`Request::Renewed`]. The thread is the process's
     /// only one, and is as a new one from then on: nothing of the old program's registers is left.
-    Renew { changes_at: u64, changes_pages: u64 },
+    ///
+    /// After [`Reply::Empty`] the process has no memory of the pool's, and `piece` is its own handle
+    /// of the file with the queue's piece. It is 0 for a process that has the piece already.
+    Renew {
+        changes_at: u64,
+        changes_pages: u64,
+        piece: u64,
+    },
+    /// The program ended by itself, and the process is to wait for the next child of the same parent:
+    /// let go of all that was the program's, its memory, its registers, the files' handles, and what
+    /// this side of the channel and the process's own memory still say of them, and then say
+    /// [`Request::Emptied`]. The kernel's work for the program is all done. [`Reply::Renew`] or the end
+    /// of the process comes next. A process that cannot ends itself.
+    Empty,
     /// Start another thread of the process on the channel these handles open (the process's
     /// own, from [`Channel::handles`] as the kernel's side gave them to it). Sent on the
     /// process's control channel only, which then says [`Request::Spawned`] again. The new
@@ -333,6 +349,7 @@ impl Reply {
             Self::SetDebugPairs(..) => "SetDebugPairs",
             Self::SetKeys { .. } => "SetKeys",
             Self::Renew { .. } => "Renew",
+            Self::Empty => "Empty",
             Self::Spawn(..) => "Spawn",
             Self::Socket(..) => "Socket",
             Self::Names(..) => "Names",
@@ -427,6 +444,7 @@ const KEYS_SET: u32 = 21;
 const REFUSED: u32 = 22;
 const PIECE: u32 = 23;
 const OUTSIDE: u32 = 24;
+const EMPTIED: u32 = 25;
 
 const RETURN: u32 = 1;
 const RESUME: u32 = 2;
@@ -456,6 +474,7 @@ const FILES: u32 = 27;
 const LET_GO: u32 = 28;
 const ENTER: u32 = 29;
 const GO_OUTSIDE: u32 = 30;
+const EMPTY: u32 = 31;
 
 const IDLE: u32 = 0;
 const CALLED: u32 = 1;
@@ -788,6 +807,25 @@ impl Channel {
         Some(area)
     }
 
+    /// Forgets all that the thread and the kernel said here for a program that ended, before the
+    /// thread asks again: what a request or an answer held, and what was left beside them. What says
+    /// how the channel is used stays. For a thread that has just had [`Reply::Empty`].
+    pub fn forget(&self) {
+        let slot = self.slot();
+        slot.frame_there.store(0, Ordering::Relaxed);
+        slot.inputs_there.store(0, Ordering::Relaxed);
+        let words = slot.words.iter().chain(&slot.frame_of);
+        for word in words.chain(&slot.waits_in) {
+            word.store(0, Ordering::Relaxed);
+        }
+        // Most of it was never touched, and to write there would have it take memory.
+        for word in &slot.state_of {
+            if word.load(Ordering::Relaxed) != 0 {
+                word.store(0, Ordering::Relaxed);
+            }
+        }
+    }
+
     /// Leaves words of the thread's memory beside the call it makes next, each piece with its address:
     /// what the kernel reads for that call in any case, which then does not have to be read out of this
     /// process. They lie where the thread's extended state goes, which nobody needs until the kernel
@@ -932,6 +970,7 @@ impl Channel {
             Request::Spawned => self.put(SPAWNED, &[]),
             Request::Stopped => self.put(STOPPED, &[]),
             Request::Renewed => self.put(RENEWED, &[]),
+            Request::Emptied => self.put(EMPTIED, &[]),
             Request::Extended { len, features } => self.put(EXTENDED, &[*len, *features]),
             Request::ExtendedSet { taken } => self.put(EXTENDED_SET, &[*taken as u64]),
             Request::Socket(Ok(socket)) => self.put(SOCKET_MADE, &[*socket as u64]),
@@ -1024,7 +1063,9 @@ impl Channel {
             RENEW => Reply::Renew {
                 changes_at: self.word(0),
                 changes_pages: self.word(1),
+                piece: self.word(2),
             },
+            EMPTY => Reply::Empty,
             SOCKET => Reply::Socket(Socket {
                 ipv6: self.word(0) != 0,
                 datagrams: self.word(1) != 0,
@@ -1149,6 +1190,7 @@ impl Channel {
             WANT_STATE => "WantState",
             SET_STATE => "SetState",
             RENEW => "Renew",
+            EMPTY => "Empty",
             SOCKET => "Socket",
             NAMES => "Names",
             PROXY => "Proxy",
@@ -1242,6 +1284,7 @@ impl Channel {
             SPAWNED => Request::Spawned,
             STOPPED => Request::Stopped,
             RENEWED => Request::Renewed,
+            EMPTIED => Request::Emptied,
             EXTENDED => Request::Extended {
                 len: self.word(0),
                 features: self.word(1),
@@ -1359,7 +1402,9 @@ impl Channel {
             Reply::Renew {
                 changes_at,
                 changes_pages,
-            } => self.put(RENEW, &[*changes_at, *changes_pages]),
+                piece,
+            } => self.put(RENEW, &[*changes_at, *changes_pages, *piece]),
+            Reply::Empty => self.put(EMPTY, &[]),
             Reply::Pass(call) => self.put_call(PASS, call),
             Reply::Host(call) => self.put_call(HOST, call),
             Reply::Wait { call, place, until } => {
@@ -1737,6 +1782,30 @@ mod tests {
 
     pub(super) fn looked() {
         HOLD.with_borrow_mut(|hold| hold.as_mut().map(|hold| hold()));
+    }
+
+    /// What a program and the kernel said here is not there for the next program of the process, and the
+    /// channel works on.
+    #[test]
+    fn x_fr23_a_channel_says_nothing_of_a_program_that_ended() {
+        const MARK: u64 = 0x5EC4_E7DA_7A5E_C4E7;
+        let channel = Channel::create(Duration::ZERO).unwrap();
+        let slot = channel.slot();
+        let words = || {
+            let said = slot.words.iter().chain(&slot.frame_of);
+            said.chain(&slot.waits_in).chain(&slot.state_of)
+        };
+        words().for_each(|word| word.store(MARK, Ordering::Relaxed));
+        channel.forget();
+        assert!(words().all(|word| word.load(Ordering::Relaxed) == 0));
+        assert_eq!(slot.frame_there.load(Ordering::Relaxed), 0);
+        assert_eq!(slot.inputs_there.load(Ordering::Relaxed), 0);
+        std::thread::scope(|scope| {
+            let asks = scope.spawn(|| channel.request(Request::Emptied));
+            assert_eq!(channel.next(), Some(Request::Emptied));
+            channel.reply(Reply::Resume);
+            assert_eq!(asks.join().unwrap(), Some(Reply::Resume));
+        });
     }
 
     /// The kernel's side lets a thread go just after its request looked whether it did. The request

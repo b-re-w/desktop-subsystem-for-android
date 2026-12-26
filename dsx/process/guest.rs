@@ -194,6 +194,7 @@ mod tests {
             own_at: 0,
             barriers: 0,
             pool_at: 0,
+            empties: false,
             kernel: [0; crate::start::KERNEL],
             rings: vec![10, 11],
             platform: vec![5, 6],

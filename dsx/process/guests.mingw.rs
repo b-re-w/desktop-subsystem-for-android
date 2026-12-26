@@ -12,6 +12,7 @@ use dsx_kernel::spaces::{KernelMaps, KernelPlace};
 use dsx_memory::file::Held;
 use dsx_memory::Pool;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 
 /// The Windows host: guest processes that are each a run of `program`.
@@ -28,6 +29,8 @@ pub struct ThisHost {
     maps: OnceLock<KernelMaps>,
     /// What the kernel's processors sleep on ([`dsx_kernel::spaces::Spaces::kernel_rings`]).
     rings: OnceLock<Vec<usize>>,
+    /// Whether the processes may be another child's once their program ended.
+    empties: AtomicBool,
 }
 
 impl ThisHost {
@@ -66,6 +69,7 @@ impl Host for ThisHost {
                 self.rings(),
                 false,
             )?
+            .empties(self.empties.load(Ordering::Relaxed))
             .begin(queue_at, queue_pages)
         };
         // Without the process it is to be a child of it would be shown apart from the others. It
@@ -149,13 +153,18 @@ impl Host for ThisHost {
             self.place(),
             self.rings(),
             true,
-        )?;
+        )?
+        .empties(self.empties.load(Ordering::Relaxed));
         // Also one that nobody takes runs from the program until it ended.
         waiting.keep(Box::new(running));
         let ends = self.ends.clone();
         Ok(Box::new(move |queue_at, queue_pages, _begins| {
             Ok(waiting.begin(queue_at, queue_pages)?.counted(&ends))
         }))
+    }
+
+    fn processes_empty(&self) {
+        self.empties.store(true, Ordering::Relaxed);
     }
 
     fn leaving(&self) -> bool {
@@ -221,6 +230,7 @@ impl Guests<ThisHost> {
             kernel: OnceLock::new(),
             maps: OnceLock::new(),
             rings: OnceLock::new(),
+            empties: AtomicBool::new(false),
         })
     }
 }

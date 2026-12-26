@@ -10,6 +10,7 @@ use dsx_kernel::spaces::{
     Entrance, KernelMaps, KernelPlace, Left, Registers, Spaces, FLAGS, IP, REGISTERS,
 };
 use dsx_memory::{Access, Change, Pool, PAGE, VIEW};
+use dsx_process::ahead::Mode;
 use dsx_process::guests::Guests;
 use dsx_process::kernel::{Asked, Guest, Waiting};
 use dsx_syscall::channel::LEFT_WORDS;
@@ -619,4 +620,95 @@ fn x_fr33_the_kernels_code_does_not_find_a_piece_that_the_kernel_freed() {
         assert_eq!((gone.len(), first, then), (1, Some(OLD), Some(NEW)));
     });
     guests.close(space, false);
+}
+
+/// The process of a child that ended goes on as the next one's, in which the kernel's code runs too. The
+/// kernel is done with the child on the host by then, and its code finds what the kernel's memory holds
+/// now, by pieces that the process is given anew.
+#[test]
+fn x_fr23_the_next_child_has_the_kernels_code_in_the_process_of_the_last_one() {
+    if !Compartment::available() {
+        eprintln!("skipped: this computer's hypervisor is off");
+        return;
+    }
+    const RESULTS_AT: u64 = 0x60_0000;
+    const MAKER: u64 = u64::MAX;
+    let (text, results) = (2 * PAGE, 3 * PAGE);
+    let (code, data) = (VIEW, 2 * VIEW);
+    let read = data + 0x40;
+    let pool = Arc::new(Pool::create(4 * VIEW).unwrap());
+    pool.commit(0, 3 * VIEW).unwrap();
+    // The call's number is the address to read, and its result what is there.
+    // mov rax, [rdi + 120]; mov rax, [rax]; mov [rdi + 80], rax; ret
+    let kernel_code = [
+        0x48, 0x8B, 0x47, 0x78, 0x48, 0x8B, 0x00, 0x48, 0x89, 0x47, 0x50, 0xC3,
+    ];
+    pool.write(code, &kernel_code).unwrap();
+    let base = pool.address(0) as u64;
+    // mov rax, read; syscall; mov [RESULTS_AT], rax; mov rax, a word of this process alone; syscall
+    let mut program = vec![0x48, 0xB8];
+    program.extend((base + read).to_le_bytes());
+    program.extend([0x0F, 0x05, 0x48, 0x89, 0x04, 0x25]);
+    program.extend((RESULTS_AT as u32).to_le_bytes());
+    program.extend([0x48, 0xB8]);
+    program.extend((&raw const OUTSIDE_ONLY as u64).to_le_bytes());
+    program.extend([0x0F, 0x05]);
+    pool.write(text, &program).unwrap();
+
+    let guests = Guests::new(HOST.into()).with_ahead(Mode::TakenOver);
+    guests.begin(&pool);
+    guests.on_wake(Box::new(|| {}));
+    assert!(guests.kernel_inside(&KernelPlace {
+        base,
+        len: pool.inside_len(),
+        code: code..code + PAGE,
+        constants: 0..0,
+    }));
+    let word = |at: u64| {
+        let mut bytes = [0; 8];
+        pool.read(at, &mut bytes).unwrap();
+        u64::from_le_bytes(bytes)
+    };
+    let mut last = None;
+    for child in 0..6u64 {
+        let queue = (4 + child % 4 * 2) * PAGE;
+        pool.write(queue, &[0; 2 * PAGE as usize]).unwrap();
+        pool.write(results, &[0; 8]).unwrap();
+        pool.write(read, &(0xB000 + child).to_le_bytes()).unwrap();
+        let space = guests.open(queue, 2).unwrap();
+        guests.begins(space, MAKER, None);
+        guests.map(space, CODE_AT, 1, text, Access::READ_EXECUTE);
+        guests.map(space, RESULTS_AT, 1, results, Access::READ_WRITE);
+        let thread = guests.thread_open(space).unwrap();
+        let pid = guests.host_ids()[&space];
+        assert!(
+            last.is_none_or(|last| last == pid),
+            "it has another process"
+        );
+        // Each thread of the kernel's has a stack of its own.
+        let entrance = Entrance {
+            stack: base + data + 0x2008 + child * PAGE,
+            door: base + data + 0x9000,
+            enter: base + code,
+        };
+        if !guests.enters(thread, entrance) {
+            eprintln!("skipped: this processor has too few addresses");
+            guests.close(space, false);
+            return;
+        }
+        let mut registers: Registers = [0; REGISTERS];
+        (registers[IP], registers[FLAGS]) = (CODE_AT, 0x202);
+        let left = guests.run(1, thread, &mut registers, true, &AtomicU64::new(0));
+        assert_eq!(left, Left::Inside);
+        assert_eq!(word(results), 0xB000 + child);
+        last = guests.leaves(space, MAKER).then_some(pid);
+        assert_eq!(last.is_some(), child > 0);
+        guests.thread_close(thread);
+        guests.close(space, false);
+        while guests.leaving() {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+    let counts = guests.made_ahead();
+    assert_eq!((counts.kept, counts.used), (5, 4), "{counts:?}");
 }

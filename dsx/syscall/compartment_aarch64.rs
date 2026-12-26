@@ -151,6 +151,12 @@ impl Compartment {
         self.host.release(memory)
     }
 
+    /// Gives the host back the page tables, once nothing is attached at any address of the process
+    /// and what it was attached from is released. They are made again as something is attached.
+    pub fn shed(&self) -> Result<(), Error> {
+        self.host.shed()
+    }
+
     /// Asks the thread in `place` (its [`Thread::place`]) to leave the compartment, from any
     /// host thread. If its code runs, [`Thread::run`] returns [`Exit::Stopped`] with the
     /// thread between two instructions, as it would stand before the next one. If the thread
@@ -318,6 +324,13 @@ impl Thread<'_> {
         self.host.set(&start)?;
         let zero = aarch64::Vectors::zero(host::Vm::sve_length()?);
         self.host.set_area(&zero.records())
+    }
+
+    /// As [`Thread::begin`], for a thread that is another process's next: nothing that only the kernel
+    /// sees is left either.
+    pub fn begin_anew(&mut self, entry: u64, stack: u64) -> Result<(), Error> {
+        self.begin(entry, stack)?;
+        self.set(&[(Reg::EsrEl1, 0), (Reg::FarEl1, 0)])
     }
 
     /// Runs the thread until it leaves the compartment, and says why it left.

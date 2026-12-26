@@ -8,7 +8,8 @@
 //! The notes are in memory of their own that is there for as long as the program, since whoever
 //! notes a block may not ask for one.
 
-use std::alloc::{GlobalAlloc, Layout, System};
+use dsx_base::wiped_heap::Wipes;
+use std::alloc::{GlobalAlloc, Layout};
 use std::fmt::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard};
@@ -33,30 +34,30 @@ struct Noting;
 #[global_allocator]
 static NOTING: Noting = Noting;
 
-// SAFETY: every call is the system allocator's, with what the caller gave; the notes beside it touch
+// SAFETY: every call is that of what the heap is without this, with what the caller gave; the notes beside it touch
 // no block.
 unsafe impl GlobalAlloc for Noting {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         // SAFETY: the caller's contract.
-        came(unsafe { System.alloc(layout) }, layout.size())
+        came(unsafe { Wipes.alloc(layout) }, layout.size())
     }
 
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
         // SAFETY: the caller's contract.
-        came(unsafe { System.alloc_zeroed(layout) }, layout.size())
+        came(unsafe { Wipes.alloc_zeroed(layout) }, layout.size())
     }
 
     unsafe fn dealloc(&self, at: *mut u8, layout: Layout) {
         // First: once it is freed another thread may have the same place.
         goes(at, layout.size());
         // SAFETY: the caller's contract.
-        unsafe { System.dealloc(at, layout) }
+        unsafe { Wipes.dealloc(at, layout) }
     }
 
     unsafe fn realloc(&self, at: *mut u8, layout: Layout, size: usize) -> *mut u8 {
         let before = goes(at, layout.size());
         // SAFETY: the caller's contract.
-        let now = unsafe { System.realloc(at, layout, size) };
+        let now = unsafe { Wipes.realloc(at, layout, size) };
         if now.is_null() {
             // The block is where it was.
             if let Some(note) = before {

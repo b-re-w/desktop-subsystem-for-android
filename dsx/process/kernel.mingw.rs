@@ -464,6 +464,7 @@ impl Waiting {
                 // As much as it opens (`inside::pool`).
                 len => peer.reserve_pool(len.max(pool.len()))?,
             },
+            empties: false,
             barriers: 0,
             kernel,
             rings: (rings.iter())
@@ -490,6 +491,12 @@ impl Waiting {
             pid,
             steps,
         })
+    }
+
+    /// The process may be another child's once its program ended ([`Start::empties`]).
+    pub fn empties(mut self, empties: bool) -> Self {
+        self.start.empties = empties;
+        self
     }
 
     /// Keeps `held` until the process has ended.
@@ -910,6 +917,10 @@ impl crate::guests::Process for Guest {
 
     fn renewed(&self) {
         self.pieces().renew()
+    }
+
+    fn emptied(&self) {
+        *self.pieces() = Pieces::default();
     }
 
     fn piece_gone(&self, piece: u64, made: u64) -> bool {

@@ -1157,6 +1157,14 @@ struct hosted_host {
 	 */
 	unsigned long (*space_begins)(unsigned long space, unsigned long maker, const char *name, unsigned long length);
 	/*
+	 * The program of `space` ended by itself, its maker's space is `maker`, and what it could do and saw is
+	 * what the maker can and does. The kernel is done with it but for guest_close of its only thread and then
+	 * space_close, which follow in this order. 1 when the host keeps the process for the maker's next child,
+	 * with nothing of this one left in it. Before a next child that is not like this one the kernel calls
+	 * space_waits, and then space_begins.
+	 */
+	unsigned long (*space_leaves)(unsigned long space, unsigned long maker);
+	/*
 	 * The program of the space `maker` waits for something and has no child: the host lets go of what it
 	 * has for the next one, if it still has it. Called with interrupts off, from the scheduler. It waits
 	 * for nothing.

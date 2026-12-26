@@ -56,6 +56,7 @@ pub(crate) fn wait_of(reply: &Reply) -> Wait {
         Reply::End | Reply::Exit(_) => Wait::Code,
         Reply::Apply => Wait::Changes,
         Reply::Renew { .. } => Wait::Program,
+        Reply::Empty => Wait::Empty,
         Reply::WantFrame => Wait::Registers,
         Reply::WantExtended { .. } | Reply::SetExtended { .. } => Wait::State,
         Reply::WantState | Reply::SetState { .. } => Wait::State,

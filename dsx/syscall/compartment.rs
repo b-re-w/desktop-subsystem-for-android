@@ -399,6 +399,12 @@ impl Compartment {
         self.host.release(memory)
     }
 
+    /// Gives the host back the page tables, once nothing is attached at any address of the process
+    /// and what it was attached from is released. They are made again as something is attached.
+    pub fn shed(&self) -> Result<(), Error> {
+        self.host.shed()
+    }
+
     /// Asks the thread in `place` (its [`Thread::place`]) to leave the compartment, from any
     /// host thread. If its code runs, [`Thread::run`] returns [`Exit::Stopped`] with the
     /// thread between two instructions, as it would stand before the next one. If the thread
@@ -697,6 +703,20 @@ impl Thread<'_> {
         self.set(&start)?;
         self.set(&cleared)?;
         self.arm()
+    }
+
+    /// As [`Thread::begin`], for a thread that is another process's next: its calls leave the
+    /// compartment again too ([`Thread::open`]), and nothing that only the kernel sees is left either.
+    pub fn begin_anew(&mut self, entry: u64, stack: u64) -> Result<(), Error> {
+        self.enters = false;
+        self.parked.set(None);
+        #[cfg(feature = "counts")]
+        self.repeats.set(None);
+        self.begin(entry, stack)?;
+        self.set(&[
+            (Reg::KernelGsBase, Value::Word(0)),
+            (Reg::Dr6, Value::Word(x86_64::DR6_FIXED)),
+        ])
     }
 
     /// From here on a `syscall` of the thread's code enters the kernel's own code in the

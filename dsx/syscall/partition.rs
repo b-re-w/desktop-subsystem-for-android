@@ -794,6 +794,23 @@ impl<H: Hypervisor> Compartment<H> {
         Ok(())
     }
 
+    /// Gives the host back the page tables of a compartment that nothing is attached in any more. They
+    /// are made again with the next entry.
+    pub fn shed(&self) -> Result<(), Error> {
+        self.settle()?;
+        let mut ways = self.ways();
+        let gone = ways.tables.shed();
+        for (at, pages) in &gone {
+            self.detach(*at, pages.len() as u64)?;
+        }
+        if !gone.is_empty() {
+            // The next tables are at the same places.
+            self.forget_ways(&|| ())?;
+        }
+        ways.given = Vec::new();
+        Ok(())
+    }
+
     pub fn thread(&self) -> Result<Thread<'_, H>, Error> {
         Ok(Thread {
             compartment: self,
