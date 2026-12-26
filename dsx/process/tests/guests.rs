@@ -1533,10 +1533,10 @@ impl Children {
         let owners = self.guests.owners().unwrap();
         for page in 0..CHILD_PAGES {
             let at = Self::DATA + page * PAGE;
-            if own {
-                assert!(owners.ready(at));
-                owners.set(at, Owner::New);
-            }
+            assert!(owners.ready(at));
+            // The kernel says whose a page is whenever it hands one out. What the last child had is
+            // lost until then.
+            owners.set(at, if own { Owner::New } else { Owner::Kernel });
             self.guests.map(
                 child.space,
                 DATA_AT + page * PAGE,
@@ -1724,9 +1724,11 @@ fn x_fr23_nothing_of_the_last_child_is_anywhere_in_its_process() {
         let pid = second.pid;
         assert!(children.ends(second, true));
         // The first piece has the code too, so the next child is given it. Those behind it still have the
-        // mark in the kernel's memory.
-        let first_piece = vec![0; (VIEW - Children::DATA) as usize];
-        children.pool.write(Children::DATA, &first_piece).unwrap();
+        // mark in the kernel's memory, which never had what the child kept as its own.
+        if !own {
+            let first_piece = vec![0; (VIEW - Children::DATA) as usize];
+            children.pool.write(Children::DATA, &first_piece).unwrap();
+        }
         // Nobody is told when it is empty but the next child, which has it from then on.
         let third = children.begins(MAKER);
         assert_eq!(third.pid, pid, "it has another process");
