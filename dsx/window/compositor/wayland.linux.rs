@@ -154,7 +154,7 @@ pub enum Event {
     BufferReleased { display_id: u32, slot: u32 },
     /// The files of what another program offers are known.
     FilesListed(offers::Listed),
-    /// The user has a dark desktop, or a light one ([`State::follow_scheme`]).
+    /// The user has a dark desktop, or a light one (`scheme.linux.rs`).
     Dark(bool),
 }
 
@@ -313,6 +313,8 @@ pub struct State {
     pub(crate) output_records: Box<dyn OutputRecords>,
     /// Whether the desktop's theme is dark, as last said.
     pub(crate) dark: bool,
+    /// The desktop's portal is asked whether it is.
+    pub(crate) follows_scheme: bool,
     pub(crate) windows: BTreeMap<i32, Window>,
     pub(crate) seat_state: seat::SeatState,
     pub(crate) looks: looks::Looks,
@@ -395,7 +397,10 @@ impl Desktop {
         let subcompositor = globals.bind(&qh, 1..=1, ()).ok();
         let presentation = globals.bind(&qh, 1..=1, ()).ok();
         let layer_shell: Option<ZwlrLayerShellV1> = globals.bind(&qh, 1..=4, ()).ok();
-        let x11 = if layer_shell.is_none() {
+        // For windows that float over the others, which no desktop app has: it takes them from the
+        // desktop as any other. An X server that nothing uses is not started.
+        let floats = !setup.names.guest_model.follows_windows;
+        let x11 = if floats && layer_shell.is_none() {
             crate::compositor::x11_pip::X11Pip::connect(events.clone())
         } else {
             None
@@ -454,6 +459,7 @@ impl Desktop {
             output_places,
             output_records: setup.outputs,
             dark: false,
+            follows_scheme: false,
             windows: BTreeMap::new(),
             seat_state: seat::SeatState::default(),
             looks: looks::Looks::default(),

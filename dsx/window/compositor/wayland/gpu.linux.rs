@@ -554,6 +554,7 @@ impl State {
         // The band's fill and lightness, and the color beside a frame that does not cover its
         // window, from two rows of the frame read back, now and then.
         let now = Instant::now();
+        let draws_apps_bar = window.model.desktop_app && window.model.has_caption() && !in_pip;
         if window.model.desktop_app {
             window.gpu_band = super::framed::plain_band(self.dark);
         }
@@ -569,6 +570,9 @@ impl State {
                 window.gpu_band = sample;
                 window.band_probed = Some(now);
             }
+        }
+        if draws_apps_bar {
+            self.follow_scheme();
         }
         let Some(gpu) = self.gpu_buffers.get(&(display_id, frame.slot)) else {
             return;

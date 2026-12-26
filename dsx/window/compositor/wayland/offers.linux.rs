@@ -33,7 +33,7 @@ use wayland_protocols::wp::primary_selection::zv1::client::{
 use super::data::{pipe, OfferTypes};
 use super::dropped_files::{paths, URI_LIST};
 use super::looks::Picture;
-use super::{desktop_names, drag_files, task_of, Event, State};
+use super::{desktop_names, drag_files, task_of, Event, State, Wake};
 use crate::program_names::names;
 use crate::window_words::PointerImage;
 
@@ -170,7 +170,8 @@ pub struct Listed {
 pub(crate) struct Offers {
     primaries: Option<ZwpPrimarySelectionDeviceManagerV1>,
     primary: Option<ZwpPrimarySelectionDeviceV1>,
-    hearer: Option<mpsc::Sender<OfferEvent>>,
+    /// Who hears of the desktop's offers, and what wakes its loop for them.
+    hearer: Option<(mpsc::Sender<OfferEvent>, Arc<dyn Wake>)>,
     /// The format that marks this process's own offers.
     mark: String,
     /// What the desktop holds, by kind.
@@ -209,8 +210,10 @@ impl Offers {
     }
 
     fn tell(&self, event: OfferEvent) {
-        if let Some(hearer) = &self.hearer {
-            let _ = hearer.send(event);
+        if let Some((hearer, bell)) = &self.hearer {
+            if hearer.send(event).is_ok() {
+                bell.wake();
+            }
         }
     }
 }
@@ -277,11 +280,11 @@ impl Given {
 }
 
 impl State {
-    /// Has `hearer` hear of the desktop's offers, before the loop first waits. A guest whose apps
-    /// are desktop apps has no other way to the clipboard.
+    /// Has `hearer` hear of the desktop's offers, before the loop first waits: each wakes it as the
+    /// other events do. A guest whose apps are desktop apps has no other way to the clipboard.
     pub fn hear_offers(&mut self, hearer: mpsc::Sender<OfferEvent>) {
         if let Some(offers) = &mut self.offers {
-            offers.hearer = Some(hearer);
+            offers.hearer = Some((hearer, Arc::clone(&self.events.waker)));
         }
     }
 

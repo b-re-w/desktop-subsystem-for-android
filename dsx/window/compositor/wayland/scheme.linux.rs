@@ -42,10 +42,13 @@ fn follow(events: &Events) -> Result<(), String> {
 }
 
 impl State {
-    /// Has the title bars follow the desktop's light or dark, for a subsystem that is not told it
-    /// another way ([`State::widget_look`]). A desktop without the portal's setting is taken to be
-    /// light, as apps take it.
-    pub fn follow_scheme(&self) {
+    /// Has the title bars of desktop apps follow the desktop's light or dark, from the first one
+    /// this process draws. A desktop without the portal's setting is taken to be light, as apps
+    /// take it.
+    pub(crate) fn follow_scheme(&mut self) {
+        if std::mem::replace(&mut self.follows_scheme, true) {
+            return;
+        }
         let events = self.events.clone();
         let started = std::thread::Builder::new()
             .name("dsx-scheme".into())
