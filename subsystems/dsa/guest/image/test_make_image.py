@@ -8769,8 +8769,8 @@ class CellularImageTests(unittest.TestCase):
                 for app in ["TeleService", "MmsService", "messaging", "Telecom", "ONS"]).encode(),
             "PRODUCT/etc/build.prop": b"ro.product.product.name=dsa\n",
             "SYSTEM/priv-app/TeleService/TeleService.apk": b"phone",
-            f"SYSTEM/priv-app/TeleService/oat/{isa}/TeleService.odex": b"odex",
-            f"SYSTEM/priv-app/TeleService/oat/{isa}/TeleService.vdex": b"vdex",
+            f"SYSTEM/priv-app/TeleService/oat/{isa}/TeleService.odex": fake_odex(**{"compiler-filter": "speed-profile"}),
+            f"SYSTEM/priv-app/TeleService/oat/{isa}/TeleService.vdex": fake_vdex([1]),
             "SYSTEM/priv-app/MmsService/MmsService.apk": b"mms",
             "SYSTEM/priv-app/ONS/ONS.apk": b"ons",
             "SYSTEM/priv-app/Telecom/Telecom.apk": b"telecom",
@@ -9518,11 +9518,20 @@ class ArmTranslationImageTests(unittest.TestCase):
     def test_fr32_the_product_props_import_the_google_play_properties_before_the_arm_ones(self):
         with tempfile.TemporaryDirectory() as tmp, self._modify(Path(tmp)) as archive:
             product = archive.read("PRODUCT/etc/build.prop").decode().splitlines()
-            self.assertEqual(product[-2:], [
+            # The SIM's fingerprint replaces the Google apps' in a boot with both, so its import is
+            # read after theirs.
+            imports = [
                 "import /system/etc/dsa/gapps-${ro.boot.dsa.gapps:-off}.prop",
+                "import /system/etc/dsa/cellular-${ro.boot.dsa.cellular:-off}-gapps-${ro.boot.dsa.gapps:-off}.prop",
                 "import /system/etc/dsa/arm-translation-${ro.boot.dsa.arm_translation:-off}.prop",
-            ])
-            self.assertEqual(product.count(product[-2]), 1)
+            ]
+            self.assertEqual(product[-3:], imports)
+            for line in imports:
+                self.assertEqual(product.count(line), 1)
+            # An image made from one that has them keeps the order, and each once.
+            again = make_image.add_arm_translation_import(make_image.add_cellular_import(
+                make_image.add_gapps_import("\n".join(product) + "\n"))).splitlines()
+            self.assertEqual(again, product)
             on = archive.read("SYSTEM/etc/dsa/gapps-on.prop").decode().splitlines()
             props = [line for line in on if line and not line.startswith("#")]
             self.assertEqual([line.split("=", 1)[0] for line in props],

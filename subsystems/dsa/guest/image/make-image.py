@@ -6050,7 +6050,8 @@ GAPPS_PROPS = {
 GAPPS_IMPORT = "import /system/etc/dsa/gapps-${ro.boot.dsa.gapps:-off}.prop"
 # What the "on" file sets so that a privileged permission no list names is logged and granted
 # rather than stopping system_server at every boot. The product build.prop imports the file
-# last (before only the ARM translation import, which sets no such property), and the product
+# last (before only the import for the computer's SIM, which sets the fingerprint alone, and the
+# ARM translation import, which sets no such property), and the product
 # partition's properties are read after every other partition's, so this wins over an
 # "enforce" set anywhere else.
 GAPPS_PRIVAPP_LOG = "ro.control_privapp_permissions=log"
@@ -6128,8 +6129,9 @@ def gapps_folder_problems(names):
 
 
 def add_gapps_import(text):
-    """Returns the product build.prop ending with the Google Play import. The ARM translation
-    import goes after it (add_arm_translation_import), as the last line."""
+    """Returns the product build.prop ending with the Google Play import. The import for the
+    computer's SIM goes after it (add_cellular_import), and ARM translation's
+    (add_arm_translation_import) after that, as the last line."""
     lines = [line for line in text.splitlines() if line.strip() != GAPPS_IMPORT]
     return "\n".join(lines + [GAPPS_IMPORT]) + "\n"
 # The daemon's properties get the types its policy lets it set in vendor_property_contexts.
