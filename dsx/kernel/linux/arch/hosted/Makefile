@@ -40,6 +40,13 @@ KBUILD_AFLAGS += -m64
 KBUILD_LDFLAGS += -m elf_x86_64
 endif
 
+# A kernel that counts what each process has it touch has the compiler call mm/touched.c for every
+# access. The calls for the entry and the end of each function say nothing more.
+ifdef CONFIG_HOSTED_TOUCHED
+KBUILD_CFLAGS += -fsanitize=thread -mllvm -tsan-instrument-func-entry-exit=0 \
+		 -mllvm -tsan-distinguish-volatile=1
+endif
+
 # The host shows the kernel's code and read-only data from the image file in pieces of 64 KiB,
 # so each part lies in the file where it lies in the image, counted in such pieces
 # (kernel/vmlinux.lds.S).
@@ -64,6 +71,14 @@ LDFLAGS_vmlinux += --wrap=dev_ifconf
 # in functions of its own. The call that begins such an answer, and the one that goes through what
 # a program sent it, come to net/network.c first, which adds the host's networks to the answer.
 LDFLAGS_vmlinux += --wrap=__netlink_dump_start --wrap=netlink_rcv_skb
+
+# Where a packet goes that came to the guest is the kernel's to say. What it has no way for goes on
+# over the host, and who asks for the way gets that then (net/forward.c).
+LDFLAGS_vmlinux += --wrap=ip_route_input_noref --wrap=ip6_route_input
+
+# Rules about packets ask the kernel whether an address is this computer's own. The host's are, and
+# the kernel has them on no device (net/network.c).
+LDFLAGS_vmlinux += --wrap=inet_dev_addr_type --wrap=inet_addr_type_dev_table --wrap=__nf_ip6_route
 
 # Reading and writing another process's memory reaches a page that is that process's own where it
 # is, in mm/uaccess.c, rather than bringing it into the kernel's memory for good.
@@ -119,6 +134,14 @@ endif
 # the kernel's, in kernel/ptrace.c.
 LDFLAGS_vmlinux += --wrap=task_current_syscall
 
+# A kernel made to be measured counts what these are called for, in kernel/spent.c.
+ifdef CONFIG_HOSTED_TEST_SPENT
+LDFLAGS_vmlinux += --wrap=memcpy --wrap=memset --wrap=memmove
+endif
+
+# The pages of one folio go to and from a program in one copy, in mm/iter.c.
+LDFLAGS_vmlinux += --wrap=copy_page_to_iter --wrap=copy_page_from_iter
+
 # A page that a plain get_user_pages() brought goes home when the task that took it returns to its
 # program, in mm/own.c.
 LDFLAGS_vmlinux += --wrap=iov_iter_get_pages2 --wrap=iov_iter_get_pages_alloc2
@@ -127,6 +150,15 @@ LDFLAGS_vmlinux += --wrap=iov_iter_get_pages2 --wrap=iov_iter_get_pages_alloc2
 # memory: its copy of a page of a file, or one userfaultfd brings it. In mm/own.c.
 LDFLAGS_vmlinux += --wrap=folio_add_new_anon_rmap
 
+# What userfaultfd copies from one page of a process to another stays in that process's memory, but
+# for shared memory's, in mm/own.c.
+ifdef CONFIG_USERFAULTFD
+LDFLAGS_vmlinux += --wrap=mfill_atomic_copy
+ifdef CONFIG_SHMEM
+LDFLAGS_vmlinux += --wrap=shmem_mfill_atomic_pte
+endif
+endif
+
 # The host's process ends as nobody uses its address space any more, not as the last hold on what the
 # kernel keeps of it goes, in mm/space.c.
 LDFLAGS_vmlinux += --wrap=exit_mmap
@@ -134,10 +166,15 @@ LDFLAGS_vmlinux += --wrap=exit_mmap
 # Who a fault is for, for the copy of a page that it makes, in mm/own.c.
 LDFLAGS_vmlinux += --wrap=handle_mm_fault
 
-# A hash table of BPF's with a value for each processor takes memory for the elements it has, and who
-# asks for its flags is told those it was made with, in net/bpf_maps.c.
+# A hash table of BPF's takes memory for the elements it has, and who asks for its flags is told those
+# it was made with, in net/bpf_maps.c.
 ifdef CONFIG_BPF_SYSCALL
-LDFLAGS_vmlinux += --wrap=htab_percpu_map_ops --wrap=sys_bpf
+LDFLAGS_vmlinux += --wrap=htab_percpu_map_ops --wrap=htab_map_ops --wrap=sys_bpf
+endif
+
+# The counters of a firewall's rules take memory for the rules there are, in net/counters.c.
+ifdef CONFIG_NETFILTER_XTABLES
+LDFLAGS_vmlinux += --wrap=xt_percpu_counter_alloc --wrap=xt_percpu_counter_free
 endif
 
 # The trace of the graphics devices is made when its parameter is set, in kernel/drm_trace.c.
@@ -173,14 +210,16 @@ endif
 ifeq ($(CONFIG_BLK_DEV_LOOP)$(CONFIG_EROFS_FS)$(CONFIG_EXT4_FS),yyy)
 LDFLAGS_vmlinux += --wrap=get_tree_bdev --wrap=get_tree_bdev_flags --wrap=get_tree_nodev \
 		   --wrap=fs_dax_get_by_bdev --wrap=fs_put_dax
-# And one that nobody can write has no thread of its own for its writes, in fs/queue.c.
+# And one that nobody can write has no thread of its own for its writes, and all loop devices have
+# one queue, in fs/queue.c.
 LDFLAGS_vmlinux += --wrap=alloc_workqueue_noprof --wrap=destroy_workqueue
 endif
 endif
 
 # What ext4's journal wrote of its own is let go of as its commit is over, in fs/journal.c.
 ifeq ($(CONFIG_JBD2),y)
-LDFLAGS_vmlinux += --wrap=jbd2_journal_commit_transaction
+LDFLAGS_vmlinux += --wrap=jbd2_journal_commit_transaction \
+		   --wrap=jbd2_journal_get_descriptor_buffer
 endif
 
 # The tables whose size follows the memory are sized for what the kernel uses, in mm/init.c.

@@ -39,7 +39,8 @@ public sealed partial class SettingsViewModel
             for (var at = 0; at < now.Count; at++)
             {
                 var port = now[at];
-                var row = _ports.Skip(at).FirstOrDefault(each => each.Info.Owner == port.Owner && each.Info.Port == port.Port);
+                var row = _ports.Skip(at).FirstOrDefault(each => each.Info.Owner == port.Owner
+                    && each.Info.Port == port.Port && each.Info.Udp == port.Udp);
                 if (row is null)
                 {
                     _ports.Insert(at, new PortRow(_text, port));
@@ -164,11 +165,11 @@ public sealed class PortRow : ObservableObject
     /// <summary>The port as the service listed it last.</summary>
     public PortInfo Info { get; private set; }
 
-    /// <summary>The app and the port, such as "Notes, port 8080". Apps that share an Android user
+    /// <summary>The app and the port, such as "Notes, port 8080 (TCP)". Apps that share an Android user
     /// are all named, as the port is open for all of them.</summary>
     public string Title => string.Format(CultureInfo.CurrentCulture, _text.Get("Network_PortTitle"),
         Info.Name.Length > 0 ? Info.Name : _text.Get("Network_PortUnknownApp"),
-        Info.Port.ToString(CultureInfo.InvariantCulture));
+        Info.Port.ToString(CultureInfo.InvariantCulture) + (Info.Udp ? " (UDP)" : " (TCP)"));
 
     /// <summary>Where the port is reached, or why it is not, and whether the switch is for several
     /// apps.</summary>

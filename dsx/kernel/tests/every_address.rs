@@ -177,6 +177,7 @@ fn opens(links: &Links, kind: Kind, port: u16, exact: bool, shared: bool) -> Res
         exact,
         shared,
         ipv6_alone: kind == Kind::Ipv6Alone,
+        ..Wanted::default()
     };
     let first = host::socket(kind != Kind::Ipv4, true);
     links.datagrams_with(first, kind.at(port), wanted, || make(true))

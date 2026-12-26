@@ -44,7 +44,6 @@ pub mod computer_identity;
 pub mod config;
 #[cfg(target_os = "linux")]
 pub mod devices;
-pub mod fetch;
 #[cfg(target_os = "linux")]
 pub use dsx_hal::host_certificates::host as host_certificates;
 pub mod host_lock;

@@ -9,7 +9,8 @@ use dsa_host_core::android_api::conformance::{
 use dsa_host_core::android_api::{AndroidClient, AndroidService};
 use dsa_host_core::android_settings::{AndroidMachineOptions, AndroidOptionsOf, AndroidSettings};
 use dsa_host_core::host_api::{
-    HostApiClient, PerUser, UserAndroid, UserAndroids, UserGuest, UserGuests,
+    GivenLogReader, HostApiClient, LogReader, PerUser, UserAndroid, UserAndroids, UserGuest,
+    UserGuests,
 };
 use dsa_host_core::ime::ImeEvent;
 use dsa_host_core::input::PointerEvent;
@@ -237,7 +238,17 @@ fn fr28_a_user_opens_a_port_of_their_app_and_it_is_kept_for_them_alone() {
     for user in ["alice", "bob"] {
         androids.guest(user).unwrap();
         (androids.of(user).unwrap()).set_network(NetworkStatus {
-            ports: vec![row("com.example.notes", true), row("", false)],
+            ports: vec![
+                row("com.example.notes", true),
+                row("", false),
+                // Its server for datagrams at another number.
+                GuestPort {
+                    port: 5353,
+                    udp: true,
+                    host_port: 5353,
+                    ..row("com.example.notes", true)
+                },
+            ],
             ..on_the_hosts_network()
         });
     }
@@ -248,13 +259,14 @@ fn fr28_a_user_opens_a_port_of_their_app_and_it_is_kept_for_them_alone() {
     let mut alice =
         HostApiClient::connect(&mut AsAdmin(connector.clone(), "alice", false), "a", WAIT).unwrap();
     let report = alice.settings(&dsa_host_core::android_api::SETTINGS_WIRE);
-    assert_eq!(report.unwrap().network.unwrap().ports.len(), 2);
+    assert_eq!(report.unwrap().network.unwrap().ports.len(), 3);
 
     let set = |owner: &str, port, open, host_port| SetGuestPort {
         owner: owner.into(),
         port,
         open,
         host_port,
+        udp: false,
     };
     alice
         .set_guest_port(set("com.example.notes", 8080, true, 9090))
@@ -275,6 +287,12 @@ fn fr28_a_user_opens_a_port_of_their_app_and_it_is_kept_for_them_alone() {
         set("com.example.notes", 9999, true, 0),
         set("", 8080, true, 0),
         set("com.example.notes", 0, true, 0),
+        // It listens there for datagrams, and for connections at the other.
+        set("com.example.notes", 5353, true, 0),
+        SetGuestPort {
+            udp: true,
+            ..set("com.example.notes", 8080, true, 0)
+        },
         set("com.example.notes", 8080, true, 70_000),
     ] {
         let refused = alice.set_guest_port(wrong.clone()).unwrap_err();
@@ -288,6 +306,17 @@ fn fr28_a_user_opens_a_port_of_their_app_and_it_is_kept_for_them_alone() {
         .unwrap();
     assert!(store.localhost_ports("alice").unwrap().is_empty());
     assert!(told("alice").is_empty());
+    alice
+        .set_guest_port(SetGuestPort {
+            udp: true,
+            ..set("com.example.notes", 5353, true, 0)
+        })
+        .unwrap();
+    let port = "5353/udp".parse::<dsx_api::guest_ports::Port>().unwrap();
+    let kept = store.localhost_ports("alice").unwrap();
+    assert!(kept.get("com.example.notes", port).unwrap().open);
+    assert!(kept.get("com.example.notes", 5353).is_none());
+    assert_eq!(told("alice"), kept);
 }
 
 #[test]
@@ -299,7 +328,7 @@ fn fr28_what_was_chosen_is_followed_after_a_restart_and_forgotten_with_the_app()
     let store: Arc<dyn SettingsStore> = Arc::new(MemorySettings::default());
     let open = Choice::default_of(true);
     for app in ["com.example.maps", "com.example.notes"] {
-        store.set_localhost_port("alice", app, 8080, open).unwrap();
+        (store.set_localhost_port("alice", app, 8080.into(), open)).unwrap();
     }
     let android = FakeAndroid::default();
     dsa_host_core::localhost_ports::follow(&android, &store, "alice");
@@ -510,6 +539,17 @@ impl UserGuest for Notifying {
         Err(TaskRequestError::Failed("no input here".into()))
     }
 
+    fn capture_frame(
+        &self,
+        _: i32,
+        _: u64,
+        _: dsa_host_core::screenshot::CaptureAsk,
+    ) -> Result<bool, dsa_host_core::tasks::TaskRequestError> {
+        Ok(false)
+    }
+
+    fn ready_task(&self, _: i32) {}
+
     fn captured(
         &self,
         _: &dsa_host_core::input::CaptureInput,
@@ -581,6 +621,17 @@ impl UserGuest for CrashedAndroid {
     fn ime(&self, _: &ImeEvent) -> Result<(), TaskRequestError> {
         Err(TaskRequestError::Failed("no input here".into()))
     }
+
+    fn capture_frame(
+        &self,
+        _: i32,
+        _: u64,
+        _: dsa_host_core::screenshot::CaptureAsk,
+    ) -> Result<bool, dsa_host_core::tasks::TaskRequestError> {
+        Ok(false)
+    }
+
+    fn ready_task(&self, _: i32) {}
 
     fn captured(
         &self,
@@ -720,6 +771,17 @@ impl UserGuest for Booting {
     fn ime(&self, _: &ImeEvent) -> Result<(), TaskRequestError> {
         Err(TaskRequestError::Failed("no input here".into()))
     }
+
+    fn capture_frame(
+        &self,
+        _: i32,
+        _: u64,
+        _: dsa_host_core::screenshot::CaptureAsk,
+    ) -> Result<bool, dsa_host_core::tasks::TaskRequestError> {
+        Ok(false)
+    }
+
+    fn ready_task(&self, _: i32) {}
 
     fn captured(
         &self,
@@ -867,6 +929,17 @@ impl UserGuest for Stalled {
     fn ime(&self, _: &ImeEvent) -> Result<(), TaskRequestError> {
         Err(TaskRequestError::Failed("no input here".into()))
     }
+
+    fn capture_frame(
+        &self,
+        _: i32,
+        _: u64,
+        _: dsa_host_core::screenshot::CaptureAsk,
+    ) -> Result<bool, dsa_host_core::tasks::TaskRequestError> {
+        Ok(false)
+    }
+
+    fn ready_task(&self, _: i32) {}
 
     fn captured(
         &self,
@@ -1181,6 +1254,7 @@ struct RootRecorder {
     /// packages it was shown for.
     keep_root_answers: std::sync::Mutex<Vec<Result<(), String>>>,
     keep_root_asked: std::sync::Mutex<Vec<String>>,
+    programs: Option<Arc<dyn dsa_host_core::app_programs::AppPrograms>>,
 }
 
 impl RootRecorder {
@@ -1220,6 +1294,17 @@ impl UserGuest for RootRecorder {
         Err(TaskRequestError::Failed("no input here".into()))
     }
 
+    fn capture_frame(
+        &self,
+        _: i32,
+        _: u64,
+        _: dsa_host_core::screenshot::CaptureAsk,
+    ) -> Result<bool, dsa_host_core::tasks::TaskRequestError> {
+        Ok(false)
+    }
+
+    fn ready_task(&self, _: i32) {}
+
     fn captured(
         &self,
         _: &dsa_host_core::input::CaptureInput,
@@ -1239,6 +1324,12 @@ impl UserAndroid for RootRecorder {
 }
 
 impl dsa_host_core::android_api::AndroidUser for RootRecorder {
+    fn open_shell(
+        &self,
+        _: &dsa_host_core::terminal::ShellSpec,
+    ) -> Result<dsa_host_core::terminal::ShellLink, String> {
+        Err("no shell here".into())
+    }
     fn running_boot(&self) -> Option<u64> {
         Some(1)
     }
@@ -1262,6 +1353,9 @@ impl dsa_host_core::android_api::AndroidUser for RootRecorder {
         }
     }
     fn set_localhost_ports(&self, _choices: dsx_api::guest_ports::Choices) {}
+    fn app_programs(&self) -> Option<std::sync::Arc<dyn dsa_host_core::app_programs::AppPrograms>> {
+        self.programs.clone()
+    }
     fn forget_localhost_ports_by(&self, _forget: dsa_host_core::localhost_ports::ForgetPorts) {}
 }
 
@@ -1444,6 +1538,17 @@ impl UserGuest for StaysStarting {
         Err(TaskRequestError::Failed("no input here".into()))
     }
 
+    fn capture_frame(
+        &self,
+        _: i32,
+        _: u64,
+        _: dsa_host_core::screenshot::CaptureAsk,
+    ) -> Result<bool, dsa_host_core::tasks::TaskRequestError> {
+        Ok(false)
+    }
+
+    fn ready_task(&self, _: i32) {}
+
     fn captured(
         &self,
         _: &dsa_host_core::input::CaptureInput,
@@ -1541,6 +1646,17 @@ impl UserGuest for Reporting {
     fn ime(&self, _: &ImeEvent) -> Result<(), TaskRequestError> {
         Err(TaskRequestError::Failed("no input here".into()))
     }
+
+    fn capture_frame(
+        &self,
+        _: i32,
+        _: u64,
+        _: dsa_host_core::screenshot::CaptureAsk,
+    ) -> Result<bool, dsa_host_core::tasks::TaskRequestError> {
+        Ok(false)
+    }
+
+    fn ready_task(&self, _: i32) {}
 
     fn captured(
         &self,
@@ -1807,4 +1923,204 @@ fn nfr12_a_service_without_a_guests_own_part_answers_those_requests_as_unknown()
         }
     ));
     assert!(client.status().is_ok());
+}
+
+/// Programs of apps that write down what is asked of them, in order.
+#[derive(Clone, Default)]
+struct Shown(Arc<(std::sync::Mutex<Vec<String>>, std::sync::Condvar)>);
+
+impl Shown {
+    fn say(&self, what: String) {
+        self.0 .0.lock().unwrap().push(what);
+        self.0 .1.notify_all();
+    }
+
+    /// Waits until as much was said as `all`, which is then compared.
+    fn said(&self, all: &[&str]) {
+        let said = self.0 .0.lock().unwrap();
+        let (said, late) = (self.0 .1)
+            .wait_timeout_while(said, WAIT, |said| said.len() < all.len())
+            .unwrap();
+        assert!(!late.timed_out(), "{said:?}");
+        assert_eq!(*said, all);
+    }
+}
+
+impl dsa_host_core::app_programs::AppPrograms for Shown {
+    fn window_described(&self, _: &dsa_host_core::tasks::AppInfo) {}
+    fn listed(&self, _: &dsa_host_core::tasks::AppInfo) {}
+    fn unlisted_icon(&self, _: &str, _: Vec<u8>) {}
+    fn installed_are(&self, _: &[String], _: &[dsa_host_core::app_programs::Unlisted], _: bool) {}
+    fn window_program(
+        &self,
+        _: &str,
+    ) -> Result<dsa_host_core::app_programs::WindowProgram, String> {
+        self.say("asked".into());
+        Ok(Default::default())
+    }
+    fn window_opens(&self, package: &str) -> Result<dsa_host_core::app_programs::Opening, String> {
+        struct Kept(Shown);
+        impl Drop for Kept {
+            fn drop(&mut self) {
+                self.0.say("let go".into());
+            }
+        }
+        if package != "org.example" {
+            return Err("no installed app".into());
+        }
+        self.say(format!("{package} opens"));
+        Ok(dsa_host_core::app_programs::Opening {
+            program: dsa_host_core::app_programs::WindowProgram {
+                program: "Example.exe".into(),
+                icon: "one".into(),
+            },
+            parent: 40,
+            why: String::new(),
+            kept: Box::new(Kept(self.clone())),
+        })
+    }
+    fn window_runs(&self, package: &str, process: u32) -> Result<bool, String> {
+        self.say(format!("{package} is {process}"));
+        Ok(process == 41)
+    }
+    fn shortcuts_followed(&self, _: &str) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+/// The handle logd's reader was put in this process by, if it was.
+fn handle(given: Option<GivenLogReader>) -> Option<u64> {
+    match given {
+        None => None,
+        Some(GivenLogReader::Handle(handle)) => Some(handle),
+        Some(GivenLogReader::Passed(_)) => panic!("expected a handle, and something was passed"),
+    }
+}
+
+/// Connects as a chosen user from a chosen process, as if the OS had reported both.
+struct FromProcess(MemoryLocalConnector, &'static str, u32);
+
+impl Connector for FromProcess {
+    fn connect(&mut self, _: Duration) -> Result<Box<dyn Connection>, TransportError> {
+        self.0.connect_as_process(
+            Peer {
+                user: self.1.into(),
+                administrator: false,
+            },
+            self.2,
+        )
+    }
+}
+
+#[test]
+fn fr37_the_process_a_window_opens_under_stays_until_the_window_is_said_or_the_asker_goes() {
+    use dsa_host_core::host_api::HostApiService;
+    let (listener, connector) = local::pair();
+    let shown = Shown::default();
+    let programs = shown.clone();
+    let androids = Arc::new(PerUser::new(move |_: &str| {
+        Ok(Arc::new(RootRecorder {
+            programs: Some(Arc::new(programs.clone())),
+            ..Default::default()
+        }) as Arc<dyn UserAndroid>)
+    }));
+    let service = HostApiService::new(androids, "test service").with_android_part::<RootRecorder>();
+    let _service = RunningService::start_service(Box::new(listener), service);
+    let client = || HostApiClient::connect(&mut As(connector.clone(), "alice"), "a", WAIT).unwrap();
+
+    let mut asker = client();
+    let none = asker.open_app_window("org.none").unwrap();
+    assert_eq!(
+        (&*none.program, &*none.why, none.parent),
+        ("", "no installed app", 0)
+    );
+    let opened = asker.open_app_window("org.example").unwrap();
+    assert_eq!((&*opened.program, opened.parent), ("Example.exe", 40));
+    // The window's process is there before the one above it may go.
+    assert!(asker.join_app("org.example", 41).unwrap());
+    let so_far = ["org.example opens", "org.example is 41", "let go"];
+    shown.said(&so_far);
+    // The connection goes on, and a window that the user opened is said on any.
+    assert!(!asker.join_app("org.example", 42).unwrap());
+    // Who goes away while a window opens lets go too.
+    asker.open_app_window("org.example").unwrap();
+    drop(asker);
+    let all = [
+        &so_far[..],
+        &["org.example is 42", "org.example opens", "let go"],
+    ]
+    .concat();
+    shown.said(&all);
+}
+
+#[test]
+fn pr1_the_local_api_gives_a_user_only_their_own_androids_log_reader() {
+    use dsa_host_core::host_api::ClientError;
+    use dsa_protocol::host_api::types::ErrorCode;
+    let (listener, connector) = local::pair();
+    let androids = Arc::new(FakeAndroids::default());
+    // Stands in for the host's side: it records whose connection it was asked to open and into
+    // which process, and names the handle after them.
+    let asked = Arc::new(std::sync::Mutex::new(Vec::<(String, String, u32)>::new()));
+    let readers: dsa_host_core::host_api::LogReaders = {
+        let asked = asked.clone();
+        Arc::new(move |vm_id: &str, user: &str, process: Option<u32>| {
+            // As on Windows, the connection goes only into a process the system named.
+            let process = process.ok_or("no process was named")?;
+            asked
+                .lock()
+                .unwrap()
+                .push((vm_id.to_owned(), user.to_owned(), process));
+            Ok(Some(LogReader::Put(u64::from(process) * 4)))
+        })
+    };
+    let service = dsa_host_core::android_api::service(androids.clone(), "test service")
+        .with_log_readers(readers);
+    let _service = RunningService::start_service(Box::new(listener), service);
+
+    let mut alice =
+        HostApiClient::connect(&mut FromProcess(connector.clone(), "alice", 11), "a", WAIT)
+            .unwrap();
+    let mut bob =
+        HostApiClient::connect(&mut FromProcess(connector.clone(), "bob", 22), "b", WAIT).unwrap();
+
+    // An Android that does not run has no logd to reach: nothing is opened, and the caller
+    // reads through the service.
+    assert_eq!(handle(alice.open_log_reader().unwrap()), None);
+    assert!(asked.lock().unwrap().is_empty());
+
+    alice.start().unwrap();
+    assert_eq!(handle(alice.open_log_reader().unwrap()), Some(44));
+    // Bob's Android does not run, so alice's running one is not opened for him.
+    assert_eq!(handle(bob.open_log_reader().unwrap()), None);
+    bob.start().unwrap();
+    assert_eq!(handle(bob.open_log_reader().unwrap()), Some(88));
+    // Each connection went to its caller's own Android, as its caller, into its caller's
+    // process; nothing a message says chooses any of the three.
+    assert_eq!(
+        *asked.lock().unwrap(),
+        [
+            ("fake-vm-id-1234".to_owned(), "alice".to_owned(), 11),
+            ("fake-vm-id-1234".to_owned(), "bob".to_owned(), 22),
+        ]
+    );
+
+    // A connection whose process the operating system does not name is given nothing.
+    let mut unnamed = HostApiClient::connect(&mut As(connector, "alice"), "a", WAIT).unwrap();
+    match unnamed.open_log_reader() {
+        Err(ClientError::Service { code, .. }) => assert_eq!(code, ErrorCode::Unavailable),
+        other => panic!("expected the service to refuse, got {other:?}"),
+    }
+    assert_eq!(asked.lock().unwrap().len(), 2);
+}
+
+#[test]
+fn pr1_without_a_way_to_hand_logd_over_the_log_comes_through_the_service() {
+    let (listener, connector) = local::pair();
+    let androids = Arc::new(FakeAndroids::default());
+    let _service = RunningService::start(Box::new(listener), androids);
+    let mut alice =
+        HostApiClient::connect(&mut FromProcess(connector, "alice", 11), "a", WAIT).unwrap();
+    alice.start().unwrap();
+    assert_eq!(handle(alice.open_log_reader().unwrap()), None);
 }

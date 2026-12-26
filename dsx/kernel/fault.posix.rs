@@ -7,7 +7,7 @@ use std::io;
 use std::mem;
 use std::ptr;
 
-use super::{going_on, hosts_flags, leaves, note, FaultKind, Last};
+use super::{going_on, hosts_flags, leaves, note, FaultKind, Goes, Last};
 
 /// The last two are the end of a program that stops itself: an instruction made for that, which
 /// also fills the room between functions, and a library's abort.
@@ -113,6 +113,14 @@ extern "C" fn taken(signal: c_int, info: *mut libc::siginfo_t, context: *mut c_v
     if signal == libc::SIGBUS && cut && touched().is_some_and(crate::start::zero_cut_page) {
         return;
     }
+    // The host makes no piece of the kernel's memory by itself where none is.
+    #[cfg(target_os = "macos")]
+    if matches!(signal, libc::SIGSEGV | libc::SIGBUS)
+        && nothing_there(context)
+        && touched().is_some_and(crate::start::touched)
+    {
+        return;
+    }
     let (kind, address) = match signal {
         // The kernel's memory is a file of the host's memory, as long as all of it from the start:
         // a page the host has none for is refused as one past a file's end is.
@@ -136,11 +144,13 @@ extern "C" fn taken(signal: c_int, info: *mut libc::siginfo_t, context: *mut c_v
                 address,
                 flags(context),
                 true,
+                |entry, address| ask(signal, context, entry, address),
             )
         })
         .flatten()
     {
-        Some(leave) => {
+        Some(Goes::Asked) => {}
+        Some(Goes::To(leave)) => {
             if leaves(leave) {
                 let hosts = hosts_flags(flags(context));
                 set_flags(context, hosts);
@@ -170,6 +180,128 @@ extern "C" fn taken(signal: c_int, info: *mut libc::siginfo_t, context: *mut c_v
             }
         }
     }
+}
+
+/// Has the thread go on at the kernel's `entry` for its touch of `address`, as `note` asks. What the host
+/// could not read from a file is no memory that is missing: the kernel would have the instruction run
+/// again and again.
+fn ask(signal: c_int, context: &mut libc::ucontext_t, entry: u64, address: u64) -> Option<bool> {
+    // macOS says SIGBUS for an address that is taken and may not be touched, as the addresses of the
+    // kernel's mappings are, and Linux only for a file.
+    if signal != libc::SIGSEGV && !cfg!(target_os = "macos") {
+        return None;
+    }
+    let written = written(context)?;
+    let mut state = crate::interrupt::frame(context);
+    let goes = crate::interrupt::enter(&mut state, entry, address, written);
+    if goes {
+        restore(context, &state);
+    }
+    Some(goes)
+}
+
+/// Whether the instruction that made the fault wrote (`true`) or read. `None` when it was fetched from
+/// there, or the host does not say.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn written(context: &libc::ucontext_t) -> Option<bool> {
+    // The processor's error of a page fault.
+    const WRITE: i64 = 1 << 1;
+    const FETCH: i64 = 1 << 4;
+    let error = context.uc_mcontext.gregs[libc::REG_ERR as usize];
+    (error & FETCH == 0).then_some(error & WRITE != 0)
+}
+
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+fn written(context: &libc::ucontext_t) -> Option<bool> {
+    // The records behind the registers (the host kernel's `asm/sigcontext.h`): each begins with what it
+    // is and how long, and one of nothing ends them. They begin at a multiple of 16 bytes.
+    const ESR: u32 = 0x4553_5201;
+    const RECORDS: usize = 4096;
+    let last = std::ptr::from_ref(&context.uc_mcontext.pstate) as usize;
+    let mut at = (last + 8).next_multiple_of(16);
+    let end = at + RECORDS;
+    while at + 16 <= end {
+        // SAFETY: the words are in the context, whose records are as long as they say.
+        let (what, length, word) = unsafe {
+            (
+                *(at as *const u32),
+                *((at + 4) as *const u32) as usize,
+                *((at + 8) as *const u64),
+            )
+        };
+        if what == ESR {
+            return wrote(word);
+        }
+        if what == 0 || length < 16 {
+            return None;
+        }
+        at += length;
+    }
+    None
+}
+
+#[cfg(target_os = "macos")]
+fn written(context: &libc::ucontext_t) -> Option<bool> {
+    // SAFETY: as in pc.
+    wrote(unsafe { (*context.uc_mcontext).__es.__esr }.into())
+}
+
+/// What an ARM64 processor's syndrome of a fault says: only one of data says whether it was a write.
+#[cfg(target_arch = "aarch64")]
+fn wrote(syndrome: u64) -> Option<bool> {
+    // The class without its lowest bit, which says whether the host's kernel made the touch.
+    const DATA: u64 = 0b10010;
+    const WRITE: u64 = 1 << 6;
+    (syndrome >> 27 & 0b11111 == DATA).then_some(syndrome & WRITE != 0)
+}
+
+/// Gives the thread the registers of `state`.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn restore(context: &mut libc::ucontext_t, state: &crate::interrupt::Frame) {
+    use crate::interrupt::*;
+    for (register, index) in [
+        (libc::REG_R15, R15),
+        (libc::REG_R14, R14),
+        (libc::REG_R13, R13),
+        (libc::REG_R12, R12),
+        (libc::REG_RBP, BP),
+        (libc::REG_RBX, BX),
+        (libc::REG_R11, R11),
+        (libc::REG_R10, R10),
+        (libc::REG_R9, R9),
+        (libc::REG_R8, R8),
+        (libc::REG_RAX, AX),
+        (libc::REG_RCX, CX),
+        (libc::REG_RDX, DX),
+        (libc::REG_RSI, SI),
+        (libc::REG_RDI, DI),
+        (libc::REG_RIP, IP),
+        (libc::REG_RSP, SP),
+    ] {
+        context.uc_mcontext.gregs[register as usize] = state[index] as i64;
+    }
+    set_flags(context, state[FLAGS]);
+}
+
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+fn restore(context: &mut libc::ucontext_t, state: &crate::interrupt::Frame) {
+    use crate::interrupt::{PC, SP};
+    let registers = &mut context.uc_mcontext;
+    registers.regs.copy_from_slice(&state[..31]);
+    registers.sp = state[SP];
+    registers.pc = state[PC];
+}
+
+#[cfg(target_os = "macos")]
+fn restore(context: &mut libc::ucontext_t, state: &crate::interrupt::Frame) {
+    use crate::interrupt::{PC, SP};
+    // SAFETY: as in pc.
+    let registers = unsafe { &mut (*context.uc_mcontext).__ss };
+    registers.__x.copy_from_slice(&state[..29]);
+    registers.__fp = state[29];
+    registers.__lr = state[30];
+    registers.__sp = state[SP];
+    registers.__pc = state[PC];
 }
 
 /// The code of a signal that the host's kernel sends for an instruction made to stop the program
@@ -278,7 +410,7 @@ const PAGE: u64 = 4096;
 /// thread's stack may be the page that keeps the next one apart, which nobody can read. The host's
 /// kernel reads it here, for which such a page is an error and no signal.
 #[cfg(target_os = "linux")]
-fn is_there(page: u64) -> bool {
+pub(super) fn is_there(page: u64) -> bool {
     let mut byte = 0u8;
     let to = libc::iovec {
         iov_base: (&raw mut byte).cast(),
@@ -293,7 +425,7 @@ fn is_there(page: u64) -> bool {
 }
 
 #[cfg(target_os = "macos")]
-fn is_there(page: u64) -> bool {
+pub(super) fn is_there(page: u64) -> bool {
     extern "C" {
         static mach_task_self_: u32;
         fn mach_vm_read_overwrite(task: u32, from: u64, size: u64, to: u64, read: *mut u64) -> i32;
@@ -408,6 +540,17 @@ pub(super) fn name(last: &mut Last, at: u64) -> bool {
     let file = std::str::from_utf8(file).unwrap_or("the program");
     let _ = write!(last, "{file}+{:#x}", at - about.dli_fbase as u64);
     true
+}
+
+/// Whether the fault was a read or a write where the processor found no page at all. Another
+/// kind of fault (a page that may not be touched so, an address that is not aligned) would come
+/// again however often the touch is done.
+#[cfg(target_os = "macos")]
+fn nothing_there(context: &libc::ucontext_t) -> bool {
+    // SAFETY: the system's context of a signal points at its registers.
+    let syndrome = u64::from(unsafe { (*context.uc_mcontext).__es.__esr });
+    // A data abort taken from code at the same level or below, a translation fault at any level.
+    matches!(syndrome >> 26, 0x24 | 0x25) && syndrome & 0x3c == 0x04
 }
 
 /// The address a fault touched.
@@ -562,5 +705,13 @@ mod tests {
         let hosts = hosts_flags(flags(&context));
         set_flags(&mut context, hosts);
         assert_eq!(flags(&context), OWN, "only the thread's own is left");
+    }
+
+    #[test]
+    fn nfr5_arm64_only_a_touch_of_data_is_a_read_or_a_write() {
+        // Aborts of data and of code from a program, for a page that is not there.
+        assert_eq!(wrote(0x9200_0007), Some(false));
+        assert_eq!(wrote(0x9200_0047), Some(true));
+        assert_eq!(wrote(0x8200_0007), None);
     }
 }

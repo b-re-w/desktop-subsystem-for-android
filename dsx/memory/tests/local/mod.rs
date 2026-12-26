@@ -127,6 +127,18 @@ impl Calls for Local {
         })
     }
 
+    fn read(&mut self, from: u64, into: &mut [u8]) -> Result<()> {
+        File::open("/proc/self/mem")?.read_exact_at(into, from)
+    }
+
+    fn copy(&mut self, from: u64, to: u64) -> Result<()> {
+        let mut bytes = [0; PAGE as usize];
+        self.read(from, &mut bytes)?;
+        // SAFETY: the contract of `Local::new`; the page may be written.
+        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), to as *mut u8, bytes.len()) };
+        Ok(())
+    }
+
     fn zero(&mut self, at: u64, len: u64) -> Result<()> {
         assert!(at % PAGE == 0 && len % PAGE == 0);
         self.pool.zero(at, len)

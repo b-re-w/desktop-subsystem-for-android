@@ -167,6 +167,12 @@ DSX_GFX_EXPORT int dsx_gfx_set_color_buffer_post_callback(dsx_color_buffer_post_
  * not remake them. It sets the display's size (rcSetDisplayPose) to the frame's size before
  * it sets the frame, and only that region is copied and shown.
  *
+ * The display a frame comes on also says whether the frame holds a secure layer
+ * (dsx_display_id.h): `display_id` is the task's display, with DSX_DISPLAY_NO_SECURE_LAYER
+ * added for a frame known to hold none. The callbacks below are given the ID as it came, for
+ * the target as for the frame, so the embedder can keep the two kinds in different memory.
+ * Both are one display to the backend: only the newest frame of either waits.
+ *
  * The frame must be complete when it is set: the backend copies it on the renderer's queue
  * right away. A composition the host runs for the guest (rcCompose with a display ID) sets
  * the display's color buffer before it composes, so its result shows one frame late.
@@ -176,8 +182,9 @@ DSX_GFX_EXPORT int dsx_gfx_set_color_buffer_post_callback(dsx_color_buffer_post_
  * buffer of `width` x `height` pixels. Returns a Windows NT handle to a Direct3D 11 texture
  * of exactly that size, in DXGI_FORMAT_R8G8B8A8_UNORM, made with D3D11_RESOURCE_MISC_SHARED_NTHANDLE on
  * the GPU dsx_gfx_get_adapter_luid names, to copy the frame into; or NULL to drop the frame.
- * The handle and its texture stay the embedder's, and stay valid until the next call for the
- * same display returns something else. */
+ * The handle and its texture stay the embedder's. The renderer imports each handle once and
+ * finds it again by its value, so the embedder keeps it open until dsx_gfx_let_go_texture or
+ * dsx_gfx_forget_display. */
 typedef void* (*dsx_display_target_fn)(void* context,
                                        uint32_t display_id,
                                        uint32_t width,
@@ -278,6 +285,14 @@ DSX_GFX_EXPORT int dsx_gfx_set_display_iosurface_callbacks(dsx_display_iosurface
  * import, and the embedder's texture behind it, would stay until the backend stops. Does
  * nothing when there is nothing to let go of. */
 DSX_GFX_EXPORT void dsx_gfx_forget_display(uint32_t display_id);
+
+/* The embedder is about to close `texture`, a handle dsx_display_target_fn gave for
+ * `display_id` (Windows): the window it belongs to has other textures now. The renderer keeps
+ * each texture it was given imported, so that a window's frames can take turns between several
+ * without importing them again, until this or dsx_gfx_forget_display says otherwise. Called
+ * before the handle is closed, from any thread, also from inside the target callback, whose
+ * answer is looked up only after what it let go of is gone. */
+DSX_GFX_EXPORT void dsx_gfx_let_go_texture(uint32_t display_id, void* texture);
 
 /* Writes the LUID of the GPU the renderer runs on (8 bytes, as a Windows LUID). Returns 0 on
  * success, -1 when the renderer is not initialised or the driver does not report one. */

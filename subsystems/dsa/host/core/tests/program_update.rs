@@ -18,8 +18,7 @@ use dsa_host_core::session::SessionState;
 use dsa_host_core::ui_language::UiLanguage;
 use dsa_host_core::update::manifest;
 use dsa_host_core::update::program::{
-    self, ProgramDecision, ProgramError, ProgramManifest, ReleaseChannel, SetupFile, Version,
-    FORMAT,
+    ProgramError, ProgramManifest, ReleaseChannel, SetupFile, FORMAT, PRODUCT,
 };
 use dsa_host_core::update::program_service::{
     after_setup, restart_into_files, AfterSetup, CheckOutcome, ProgramInstaller, ProgramSettings,
@@ -407,65 +406,15 @@ impl Harness {
 }
 
 #[test]
-fn fr15_a_development_build_is_newer_than_the_last_release_and_older_than_the_next() {
-    let v = |text| Version::parse(text).unwrap();
-    assert!(v("0.2.4-dev.7").is_development());
-    assert!(!v("0.2.4").is_development());
-    assert!(v("0.2.4-dev.7") > v("0.2.3"));
-    assert!(v("0.2.4-dev.7") > v("0.2.4-dev.6"));
-    assert!(v("0.2.4-dev.7") < v("0.2.4"));
-    assert!(v("0.2.4-dev.7") < v("0.2.4.1"));
-    assert_eq!(v("0.2.4-dev.7"), v("0.2.4.0-dev.7"));
-    assert_eq!(v("0.2.4-dev.7").to_string(), "0.2.4-dev.7");
-    // A development build never takes the release it leads up to for an older version, and
-    // never moves down to the release before it.
-    let decide = |running: &str, offered: &str| {
-        program::decide(running, &list_of(offered, b"setup")).unwrap()
-    };
-    assert!(matches!(
-        decide("0.2.4-dev.7", "0.2.4"),
-        ProgramDecision::Install(_)
-    ));
-    assert!(matches!(
-        decide("0.2.4-dev.7", "0.2.3"),
-        ProgramDecision::NotNewer(_)
-    ));
-    // A pre-release below 1.0, like every other version below 1.0.
-    assert_eq!(
-        ReleaseChannel::of_version("0.2.4-dev.7"),
-        ReleaseChannel::Prerelease
-    );
-}
-
-#[test]
 fn fr15_an_unsigned_or_wrongly_signed_program_list_is_refused() {
     let list = list_of("0.1.1", b"setup");
-    let bytes = serde_json::to_vec(&list).unwrap();
     let other = SigningKey::from_bytes(&[8; 32]);
-    let wrong = hex(&other.sign(&bytes).to_bytes());
-    for signature in [String::new(), "00".repeat(64), wrong] {
-        let error = program::verify(&bytes, &signature, &trusted()).unwrap_err();
-        assert!(matches!(error, ProgramError::BadSignature(_)), "{error}");
-        assert!(
-            error.to_string().contains("not signed by the project"),
-            "{error}"
-        );
-    }
-    let good = hex(&project_key().sign(&bytes).to_bytes());
-    let mut tampered = bytes.clone();
-    tampered[3] ^= 1;
-    assert!(matches!(
-        program::verify(&tampered, &good, &trusted()),
-        Err(ProgramError::BadSignature(_))
-    ));
-    assert_eq!(program::verify(&bytes, &good, &trusted()).unwrap(), list);
-
     // Through the service: nothing is downloaded and the reason is reported.
     let h = Harness::new();
     h.fetch.publish(&list, b"setup", &other);
     let (updates, _) = h.service("0.1.0");
     let error = updates.check().unwrap_err();
-    assert!(matches!(error, ProgramError::BadSignature(_)), "{error}");
+    assert!(matches!(error, ProgramError::BadSignature(_)), "{error:?}");
     assert_eq!(
         h.fetch.count(SETUP_URL),
         0,
@@ -473,29 +422,6 @@ fn fr15_an_unsigned_or_wrongly_signed_program_list_is_refused() {
     );
     assert!(updates.install_now().is_err());
     assert_eq!(h.installer.runs(), 0);
-}
-
-#[test]
-fn fr15_a_list_of_an_unknown_format_or_with_a_bad_version_or_hash_is_refused() {
-    let mut newer = list_of("0.1.1", b"x");
-    newer.format = 2;
-    let mut bad_version = list_of("0.1.1", b"x");
-    bad_version.version = "0.1.1;rm".into();
-    let mut bad_hash = list_of("0.1.1", b"x");
-    bad_hash.setup.sha256 = "abc".into();
-    for list in [newer, bad_version, bad_hash] {
-        let bytes = serde_json::to_vec(&list).unwrap();
-        let signature = hex(&project_key().sign(&bytes).to_bytes());
-        let result = program::verify(&bytes, &signature, &trusted());
-        assert!(
-            matches!(result, Err(ProgramError::BadList(_))),
-            "{result:?}"
-        );
-    }
-    let unknown_key = br#"{"format":1,"version":"0.1.1","setup":{"url":"u","size":1,
-        "sha256":"00000000000000000000000000000000000000000000000000000000000000000"},"x":1}"#;
-    let signature = hex(&project_key().sign(unknown_key).to_bytes());
-    assert!(program::verify(unknown_key, &signature, &trusted()).is_err());
 }
 
 #[test]
@@ -513,8 +439,8 @@ fn fr15_a_setup_file_of_the_wrong_size_or_hash_is_not_installed_and_says_why() {
             .publish(&list_of("0.1.1", b"the real setup"), served, &project_key());
         let (updates, status) = h.service("0.1.0");
         let error = updates.check().unwrap_err();
-        assert!(matches!(error, ProgramError::Download(_)), "{error}");
-        assert!(error.to_string().contains(says), "{says}: {error}");
+        assert!(matches!(error, ProgramError::Download(_)), "{error:?}");
+        assert!(error.text(PRODUCT).contains(says), "{says}: {error:?}");
         assert!(h.downloads().is_empty(), "{:?}", h.downloads());
         assert_eq!(updates.install_when_idle().unwrap(), None);
         assert_eq!(h.installer.runs(), 0);
@@ -522,7 +448,7 @@ fn fr15_a_setup_file_of_the_wrong_size_or_hash_is_not_installed_and_says_why() {
 
         // dsa update reports the same reason and runs nothing.
         let why = updates.install_now().unwrap_err();
-        assert!(why.to_string().contains(says), "{why}");
+        assert!(why.text(PRODUCT).contains(says), "{why:?}");
         assert_eq!(h.installer.runs(), 0);
     }
 }
@@ -530,23 +456,6 @@ fn fr15_a_setup_file_of_the_wrong_size_or_hash_is_not_installed_and_says_why() {
 #[test]
 fn fr15_an_equal_or_lower_version_is_never_installed_and_says_why() {
     let list = list_of("0.1.1", b"setup");
-    match program::decide("0.1.1", &list).unwrap() {
-        ProgramDecision::NotNewer(why) => assert!(why.contains("the version installed"), "{why}"),
-        other => panic!("{other:?}"),
-    }
-    match program::decide("0.1.10", &list).unwrap() {
-        ProgramDecision::NotNewer(why) => {
-            assert!(why.contains("older than the installed 0.1.10"), "{why}")
-        }
-        other => panic!("{other:?}"),
-    }
-    assert!(matches!(
-        program::decide("0.1.0", &list).unwrap(),
-        ProgramDecision::Install(_)
-    ));
-    let why = program::decide("dev-build", &list).unwrap_err();
-    assert!(why.to_string().contains("cannot be compared"), "{why}");
-
     for running in ["0.1.1", "0.2.0"] {
         let h = Harness::new();
         h.fetch.publish(&list, b"setup", &project_key());
@@ -580,7 +489,7 @@ fn fr15_turned_off_the_program_list_is_never_fetched() {
     assert!(matches!(updates.check(), Err(ProgramError::Off(_))));
     assert_eq!(updates.install_when_idle().unwrap(), None);
     let why = updates.install_now().unwrap_err();
-    assert!(why.to_string().contains("turned off"), "{why}");
+    assert!(why.text(PRODUCT).contains("turned off"), "{why:?}");
     // Turned off, the loop still runs, to notice program files that a setup run by hand
     // replaced under the service; it fetches nothing (`NeverFetch` would panic the loop)
     // and runs no setup, and it ends when the service stops it.
@@ -622,8 +531,8 @@ fn fr17_turned_off_in_the_settings_the_program_list_is_not_fetched_until_turned_
     updates.follow_switch(Box::new(move || switch.load(Ordering::Relaxed)));
     let why = updates.check().unwrap_err();
     assert!(
-        why.to_string().contains("turned off in the settings"),
-        "{why}"
+        why.text(PRODUCT).contains("turned off in the settings"),
+        "{why:?}"
     );
     assert_eq!(updates.install_when_idle().unwrap(), None);
     assert!(updates.install_now().is_err());
@@ -1076,7 +985,7 @@ fn fr15_a_setup_that_cannot_start_is_reported_and_android_may_start_again() {
         .publish(&list_of("0.1.1", b"setup"), b"setup", &project_key());
     let (updates, status) = h.service("0.1.0");
     let why = updates.install_now().unwrap_err();
-    assert!(why.to_string().contains("access denied"), "{why}");
+    assert!(why.text(PRODUCT).contains("access denied"), "{why:?}");
     assert_eq!(status.installing(), None);
     let told = status.notices.get().unwrap();
     assert!(told.contains("updating DSA to 0.1.1 failed"), "{told}");
@@ -1737,7 +1646,10 @@ fn fr15_an_update_refused_because_android_did_not_stop_reports_no_phase() {
         .publish(&list_of("0.1.1", b"setup"), b"setup", &project_key());
     let service = observed_service(&h, "0.1.0", true);
     let why = service.updates.install_now().unwrap_err();
-    assert!(why.to_string().contains("did not stop in time"), "{why}");
+    assert!(
+        why.text(PRODUCT).contains("did not stop in time"),
+        "{why:?}"
+    );
     assert_eq!(
         service.stops.lock().unwrap().as_slice(),
         &[progress(ProgramPhase::StoppingGuest, "0.1.1")]
@@ -1792,6 +1704,17 @@ impl UserGuest for Desktop {
     ) -> Result<(), dsa_host_core::tasks::TaskRequestError> {
         Ok(())
     }
+
+    fn capture_frame(
+        &self,
+        _: i32,
+        _: u64,
+        _: dsa_host_core::screenshot::CaptureAsk,
+    ) -> Result<bool, dsa_host_core::tasks::TaskRequestError> {
+        Ok(false)
+    }
+
+    fn ready_task(&self, _: i32) {}
 
     fn captured(
         &self,

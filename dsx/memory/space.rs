@@ -28,8 +28,8 @@
 //!   kernel's process, and the guest process only makes the calls ([`crate::Calls`]).
 
 pub use crate::attach::{Attach, Memory, Step};
+use crate::leaves::Leaves;
 use crate::{Access, PAGE, VIEW};
-use std::collections::BTreeMap;
 
 #[cfg_attr(any(windows, target_os = "macos"), path = "space_compartment.rs")]
 #[cfg_attr(target_os = "linux", path = "space.linux.rs")]
@@ -100,9 +100,14 @@ pub enum Change {
         at: u64,
         own: u64,
     },
+    /// The process's own page that the kernel has at `at`, which is new, holds what its own page at
+    /// `from` holds now. The process copies it itself, in its turn among the changes, and nobody
+    /// waits for that. The page is mapped by a change after this one, if at all.
+    Copy { at: u64, from: u64 },
     /// The process is given the piece of the pool that holds `at` ([`crate::Pool::piece`]):
-    /// `handle` is its own handle of it, which it is to close. It comes before any change that has
-    /// the process reach a page of that piece.
+    /// `handle` is its own handle of it, which it is to close, or on macOS the number it was sent
+    /// as ([`crate::Peer::send_piece`]). It comes before any change that has the process reach a
+    /// page of that piece.
     Give { at: u64, handle: u64 },
     /// The process lets go of the piece of the pool that holds `at`. Nothing of it is attached
     /// any more.
@@ -166,6 +171,7 @@ impl Change {
                 guest % PAGE == 0 && in_pool(at, pages) && in_pool(own, pages) && fits(guest, pages)
             }
             Change::Drop { pages, at, own } => in_pool(at, pages) && in_pool(own, pages),
+            Change::Copy { at, from } => in_pool(at, 1) && in_pool(from, 1) && at != from,
             Change::Give { at, .. } | Change::Take { at } => at % VIEW == 0 && at < pool_len,
             Change::Unmap { guest, pages } | Change::ReadOnly { guest, pages } => {
                 guest % PAGE == 0 && pages > 0 && fits(guest, pages)
@@ -191,23 +197,16 @@ pub(crate) struct Run {
     pub(crate) access: Access,
 }
 
-/// The entry of `map` with the greatest key at or below `key`.
-pub(crate) fn floor<V: Copy>(map: &BTreeMap<u64, V>, key: u64) -> Option<(u64, V)> {
-    (map.range(..=key).next_back()).map(|(&key, &value)| (key, value))
-}
-
-/// The entry of `map` with the least key at or above `key`.
-pub(crate) fn ceiling<V: Copy>(map: &BTreeMap<u64, V>, key: u64) -> Option<(u64, V)> {
-    map.range(key..).next().map(|(&key, &value)| (key, value))
-}
-
 /// By guest address, the ranges that are attached now.
 ///
 /// What goes through the ranges a change names is had one part at a time, each from where the
 /// last ended (`*_from`), so that the caller can change the runs between two parts and nothing
 /// is collected for it.
 #[derive(Default)]
-pub(crate) struct Runs(BTreeMap<u64, Run>);
+pub(crate) struct Runs(Leaves);
+
+/// The most pages of a run in the map: 16 TiB of them. [`Leaves`] has 32 bits for them.
+const LONGEST: u64 = u32::MAX as u64;
 
 /// `run` from `start`, cut to the bytes from `from` to `to`, with where the part starts.
 fn part_of(start: u64, run: Run, from: u64, to: u64) -> (u64, Run) {
@@ -219,9 +218,51 @@ fn part_of(start: u64, run: Run, from: u64, to: u64) -> (u64, Run) {
     (from, part)
 }
 
+/// Whether `next` at `after` goes on where `run` at `start` ends, at the guest's addresses and in
+/// what both come from.
+fn goes_on(start: u64, run: &Run, after: u64, next: &Run) -> bool {
+    let len = run.pages * PAGE;
+    start + len == after
+        && (run.from, run.access) == (next.from, next.access)
+        && run.at + len == next.at
+        && run.pages + next.pages <= LONGEST
+}
+
 impl Runs {
     /// Writes down `run` as attached at `start`, where nothing is now.
+    ///
+    /// It is one run with those beside it that it goes on from, or that go on from it. The kernel
+    /// maps most pages one touch at a time, and a run is memory of this process's own: with them
+    /// joined it has one for each piece of what is mapped, however many touches that took.
     pub(crate) fn add(&mut self, start: u64, run: Run) {
+        let mut done = 0;
+        while done < run.pages {
+            let pages = (run.pages - done).min(LONGEST);
+            let at = run.at + done * PAGE;
+            self.add_one(start + done * PAGE, Run { pages, at, ..run });
+            done += pages;
+        }
+    }
+
+    /// As [`Runs::add`], for a run no longer than [`LONGEST`].
+    fn add_one(&mut self, mut start: u64, mut run: Run) {
+        if let Some((before, was)) = self.0.floor(start) {
+            if goes_on(before, &was, start, &run) {
+                run = Run {
+                    pages: was.pages + run.pages,
+                    ..was
+                };
+                // It takes the place of the one before in the map.
+                start = before;
+            }
+        }
+        let end = start + run.pages * PAGE;
+        if let Some((after, next)) = self.0.ceiling(end) {
+            if goes_on(start, &run, after, &next) {
+                self.0.remove(after);
+                run.pages += next.pages;
+            }
+        }
         self.0.insert(start, run);
     }
 
@@ -236,13 +277,13 @@ impl Runs {
 
     /// Every run, by where it starts.
     pub(crate) fn all(&self) -> impl Iterator<Item = (u64, Run)> + '_ {
-        self.0.iter().map(|(&start, &run)| (start, run))
+        self.0.all()
     }
 
     /// The run that holds the page at `guest`, with where it starts.
     pub(crate) fn holding(&self, guest: u64) -> Option<(u64, Run)> {
         let page = guest - guest % PAGE;
-        let (start, run) = floor(&self.0, page)?;
+        let (start, run) = self.0.floor(page)?;
         (page < start + run.pages * PAGE).then_some((start, run))
     }
 
@@ -258,9 +299,15 @@ impl Runs {
     #[cfg(target_os = "linux")]
     pub(crate) fn beside(&self, at: u64) -> (u64, u64) {
         (
-            floor(&self.0, at).map_or(0, |(start, run)| start + run.pages * PAGE),
-            ceiling(&self.0, at).map_or(u64::MAX, |(start, _)| start),
+            (self.0.floor(at)).map_or(0, |(start, run)| start + run.pages * PAGE),
+            (self.0.ceiling(at)).map_or(u64::MAX, |(start, _)| start),
         )
+    }
+
+    /// How many runs there are.
+    #[cfg_attr(target_os = "linux", allow(dead_code))]
+    pub(crate) fn count(&self) -> usize {
+        self.all().count()
     }
 
     /// How many pages are attached.
@@ -273,12 +320,12 @@ impl Runs {
         if from >= end {
             return None;
         }
-        if let Some((start, run)) = floor(&self.0, from) {
+        if let Some((start, run)) = self.0.floor(from) {
             if start + run.pages * PAGE > from {
                 return Some((start, run));
             }
         }
-        let (start, run) = ceiling(&self.0, from)?;
+        let (start, run) = self.0.ceiling(from)?;
         (start < end).then_some((start, run))
     }
 
@@ -353,7 +400,7 @@ impl Runs {
         let end = guest + pages * PAGE;
         let from = from.max(guest);
         let (start, run) = self.first_in(from, end)?;
-        self.0.remove(&start);
+        self.0.remove(start);
         let run_end = start + run.pages * PAGE;
         if start < from {
             let (_, left) = part_of(start, run, start, from);
@@ -371,8 +418,13 @@ impl Runs {
 #[cfg_attr(target_os = "linux", allow(dead_code))]
 impl Runs {
     /// Takes every run, and leaves none.
-    pub(crate) fn take_all(&mut self) -> BTreeMap<u64, Run> {
-        std::mem::take(&mut self.0)
+    pub(crate) fn take_all(&mut self) -> Runs {
+        std::mem::take(self)
+    }
+
+    /// How many bytes of this process's memory they take.
+    pub(crate) fn bytes(&self) -> usize {
+        self.0.bytes()
     }
 
     /// Forgets what is attached in `pages` pages from `guest`, and returns the pieces that

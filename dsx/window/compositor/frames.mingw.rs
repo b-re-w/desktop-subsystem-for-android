@@ -23,7 +23,10 @@ use windows_sys::Win32::System::Threading::{
 };
 
 use crate::compositor::frame_buffers::image_bytes;
+use crate::compositor::frame_display::{holds_no_secure_layer, task_display};
+use crate::compositor::memory_frames::MemoryFrame;
 
+use super::frame_ring::next_set;
 use super::frame_section::FrameSection;
 
 /// The frames' clock and when the last came, shared by the frame path and the alarm's
@@ -127,15 +130,28 @@ pub trait FrameTarget: Send + Sync {
 
     /// A texture of exactly `width` x `height` pixels for the next frame, or `None` when
     /// the window cannot show one. The size is the guest buffer's, the largest a frame of
-    /// the task can be, so it stays the same while the window is resized.
-    fn texture(&self, width: u32, height: u32) -> Option<Arc<Self::Texture>>;
+    /// the task can be, so it stays the same while the window is resized. A texture is for
+    /// frames that all hold `no_secure_layer`, or for frames none of which is known to.
+    fn texture(&self, width: u32, height: u32, no_secure_layer: bool)
+        -> Option<Arc<Self::Texture>>;
 
     /// The shared handle the renderer opens `texture` by.
     fn handle(texture: &Self::Texture) -> isize;
 
+    /// The set of the window's textures `texture` belongs to
+    /// ([`next_set`](super::frame_ring::next_set)): the same for all the window has at one
+    /// time, and another once they are replaced.
+    fn set(texture: &Self::Texture) -> u32;
+
     /// A texture at least `width` x `height` pixels for the next frame read back to memory,
-    /// or `None` when the window cannot show one. The texture is kept while such frames fit.
-    fn pixel_texture(&self, width: u32, height: u32) -> Option<Arc<Self::Texture>>;
+    /// or `None` when the window cannot show one. The texture is kept while such frames fit
+    /// and `no_secure_layer` stays, as for [`FrameTarget::texture`].
+    fn pixel_texture(
+        &self,
+        width: u32,
+        height: u32,
+        no_secure_layer: bool,
+    ) -> Option<Arc<Self::Texture>>;
 
     /// Writes a frame of `size` pixels, RGBA rows from the top with no padding, into the
     /// top-left corner of `texture`. False when it could not.
@@ -156,6 +172,18 @@ pub trait FrameTarget: Send + Sync {
         let _ = damage;
         self.present(texture, content);
     }
+}
+
+/// A window that takes frames whose pixels are in memory this process reads
+/// ([`memory_frames`](crate::compositor::memory_frames)).
+pub trait MemoryTarget: FrameTarget {
+    /// Writes `frame` into one of the window's textures and shows it. False when it could not;
+    /// the frame's memory is not read any more once this returns.
+    ///
+    /// # Safety
+    ///
+    /// The memory of the frame's layers is readable for the call.
+    unsafe fn draw(&self, frame: &MemoryFrame) -> bool;
 }
 
 /// Where the frame whose callback runs on this thread differs from the frame before it, as the
@@ -182,7 +210,8 @@ pub struct FrameRouter<T: FrameTarget> {
     given: Mutex<HashMap<u32, Given<T>>>,
     /// The section each display's read-back frames come in, for a renderer whose driver
     /// refused the textures; reused while a frame fits, and dropped with the display's route.
-    sections: Mutex<HashMap<u32, FrameSection>>,
+    /// Each is a set of its own ([`FrameTarget::set`]): the one before it is not used again.
+    sections: Mutex<HashMap<u32, (u32, FrameSection)>>,
     /// Makes a section of the given size: `FrameSection::new`, or a failing one in a test.
     make_section: fn(usize) -> Result<FrameSection, String>,
     /// The displays whose section could not be made, said once until one is made again.
@@ -270,6 +299,28 @@ impl<T: FrameTarget> FrameRouter<T> {
         self.still.get().is_some()
     }
 
+    /// A frame came for some display: the quiet is over.
+    fn frame_came(&self) {
+        // Only the first frame after the alarm rang arms its timer; the others note their time.
+        if self.clock.still.frame(self.clock.now_ms()) {
+            if let Some(alarm) = self.still.get() {
+                set_timer(alarm.timer, self.clock.still.after());
+            }
+        }
+        if self.next_frame_wanted.load(Ordering::Relaxed)
+            && self.next_frame_wanted.swap(false, Ordering::SeqCst)
+        {
+            if let Some(bell) = self
+                .next_frame
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take()
+            {
+                bell.ring();
+            }
+        }
+    }
+
     /// How many frames have been shown in a window so far.
     pub fn frames_shown(&self) -> u64 {
         self.frames_shown.load(Ordering::Relaxed)
@@ -347,6 +398,8 @@ impl<T: FrameTarget> FrameRouter<T> {
     /// The window of `display_id` and a texture of it a read-back frame of `width` x `height`
     /// pixels fits, kept as the one the display's frames go to; `None` drops the frame.
     fn give_pixel_texture(&self, display_id: u32, width: u32, height: u32) -> Option<Given<T>> {
+        let no_secure_layer = holds_no_secure_layer(display_id);
+        let display_id = task_display(display_id);
         let window = self
             .routes
             .lock()
@@ -354,7 +407,7 @@ impl<T: FrameTarget> FrameRouter<T> {
             .get(&display_id)
             .cloned();
         let given = window.and_then(|window| {
-            let texture = window.pixel_texture(width, height)?;
+            let texture = window.pixel_texture(width, height, no_secure_layer)?;
             Some((window, texture))
         });
         let mut all = self.given.lock().unwrap_or_else(|e| e.into_inner());
@@ -370,11 +423,36 @@ impl<T: FrameTarget> FrameRouter<T> {
     }
 }
 
+impl<T: MemoryTarget> FrameRouter<T> {
+    /// The display's new frame, whose pixels are in memory this process reads. False when its
+    /// window did not show it, or it has none.
+    ///
+    /// # Safety
+    ///
+    /// The memory of the frame's layers is readable for the call.
+    pub unsafe fn draw(&self, display_id: u32, frame: &MemoryFrame) -> bool {
+        self.frame_came();
+        let window = self
+            .routes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&display_id)
+            .cloned();
+        // SAFETY: as the caller keeps it.
+        let shown = window.is_some_and(|window| unsafe { window.draw(frame) });
+        if shown {
+            self.frames_shown.fetch_add(1, Ordering::Relaxed);
+        }
+        shown
+    }
+}
+
 /// Where each display's frames go.
 ///
 /// Both calls come from the renderer's presentation thread, one display at a time: first
 /// [`DisplaySink::target`] for a frame, then, once the frame has been copied,
-/// [`DisplaySink::frame`].
+/// [`DisplaySink::frame`]. The display is the one the frame came on, which also says whether it
+/// holds a secure layer (`frame_display`).
 pub trait DisplaySink: Send + Sync {
     /// The shared NT handle of a Direct3D 11 texture of exactly `width` x `height` pixels in
     /// `DXGI_FORMAT_R8G8B8A8_UNORM` to copy the display's new frame into, or `None` to drop
@@ -382,6 +460,11 @@ pub trait DisplaySink: Send + Sync {
     /// can have while its window is resized. The handle must stay open until a later call
     /// for the same display returns something else.
     fn target(&self, display_id: u32, width: u32, height: u32) -> Option<isize>;
+
+    /// The set the handle last given for the display belongs to ([`FrameTarget::set`]). A
+    /// renderer keeps every handle of the set, since frames take turns between them, and lets
+    /// go of those of the set before. 0 while none is given.
+    fn set(&self, display_id: u32) -> u32;
 
     /// The frame is in the texture, filling its top-left `content` pixels, and the GPU has
     /// finished copying it. The texture is not written again for this display until this
@@ -403,6 +486,8 @@ pub trait DisplaySink: Send + Sync {
 
 impl<T: FrameTarget + 'static> DisplaySink for FrameRouter<T> {
     fn target(&self, display_id: u32, width: u32, height: u32) -> Option<isize> {
+        let no_secure_layer = holds_no_secure_layer(display_id);
+        let display_id = task_display(display_id);
         let window = self
             .routes
             .lock()
@@ -410,7 +495,7 @@ impl<T: FrameTarget + 'static> DisplaySink for FrameRouter<T> {
             .get(&display_id)
             .cloned();
         let given = window.and_then(|window| {
-            let texture = window.texture(width, height)?;
+            let texture = window.texture(width, height, no_secure_layer)?;
             Some((window, texture))
         });
         let handle = given.as_ref().map(|(_, texture)| T::handle(texture));
@@ -430,25 +515,27 @@ impl<T: FrameTarget + 'static> DisplaySink for FrameRouter<T> {
         handle
     }
 
-    fn frame(&self, display_id: u32, content: (u32, u32)) {
-        // Only the first frame after the alarm rang arms its timer; the others note their time.
-        if self.clock.still.frame(self.clock.now_ms()) {
-            if let Some(alarm) = self.still.get() {
-                set_timer(alarm.timer, self.clock.still.after());
-            }
-        }
-        if self.next_frame_wanted.load(Ordering::Relaxed)
-            && self.next_frame_wanted.swap(false, Ordering::SeqCst)
+    fn set(&self, display_id: u32) -> u32 {
+        let display_id = task_display(display_id);
+        // While frames are read back the handle given is the section's, not the texture's.
+        if let Some((set, _)) = self
+            .sections
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&display_id)
         {
-            if let Some(bell) = self
-                .next_frame
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .take()
-            {
-                bell.ring();
-            }
+            return *set;
         }
+        self.given
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&display_id)
+            .map_or(0, |(_, texture)| T::set(texture))
+    }
+
+    fn frame(&self, display_id: u32, content: (u32, u32)) {
+        let display_id = task_display(display_id);
+        self.frame_came();
         let given = self
             .given
             .lock()
@@ -460,7 +547,7 @@ impl<T: FrameTarget + 'static> DisplaySink for FrameRouter<T> {
             // window's texture first.
             {
                 let sections = self.sections.lock().unwrap_or_else(|e| e.into_inner());
-                if let Some(section) = sections.get(&display_id) {
+                if let Some((_, section)) = sections.get(&display_id) {
                     let len = image_bytes(content) as usize;
                     let Some(rgba) = section.read(len) else {
                         return;
@@ -488,6 +575,7 @@ impl<T: FrameTarget + 'static> DisplaySink for FrameRouter<T> {
 
     fn pixel_target(&self, display_id: u32, width: u32, height: u32) -> Option<isize> {
         let given = self.give_pixel_texture(display_id, width, height);
+        let display_id = task_display(display_id);
         let mut sections = self.sections.lock().unwrap_or_else(|e| e.into_inner());
         if given.is_none() {
             sections.remove(&display_id);
@@ -496,13 +584,13 @@ impl<T: FrameTarget + 'static> DisplaySink for FrameRouter<T> {
         let bytes = image_bytes((width, height)) as usize;
         if sections
             .get(&display_id)
-            .is_none_or(|section| section.bytes() < bytes)
+            .is_none_or(|(_, section)| section.bytes() < bytes)
         {
             // Made at the frame's size; a larger frame makes a larger one. The renderer keeps
             // its view of the old one until it is handed the new one.
             match (self.make_section)(bytes) {
                 Ok(section) => {
-                    sections.insert(display_id, section);
+                    sections.insert(display_id, (next_set(), section));
                     self.section_refused
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
@@ -527,7 +615,9 @@ impl<T: FrameTarget + 'static> DisplaySink for FrameRouter<T> {
                 }
             }
         }
-        sections.get(&display_id).map(FrameSection::handle)
+        sections
+            .get(&display_id)
+            .map(|(_, section)| section.handle())
     }
 }
 
@@ -542,6 +632,7 @@ mod tests {
     struct Texture {
         handle: isize,
         size: (u32, u32),
+        no_secure_layer: bool,
         dropped: Arc<AtomicUsize>,
     }
 
@@ -579,26 +670,31 @@ mod tests {
 
     impl FrameTarget for Window {
         type Texture = Texture;
-        fn texture(&self, width: u32, height: u32) -> Option<Arc<Texture>> {
+        fn texture(&self, width: u32, height: u32, open: bool) -> Option<Arc<Texture>> {
             let mut current = self.current.lock().unwrap();
-            if current.as_ref().map(|t| t.size) != Some((width, height)) {
+            if current.as_ref().map(|t| (t.size, t.no_secure_layer))
+                != Some(((width, height), open))
+            {
                 *current = Some(Arc::new(Texture {
                     handle: self.base + width as isize,
                     size: (width, height),
+                    no_secure_layer: open,
                     dropped: Arc::clone(&self.dropped),
                 }));
             }
             current.clone()
         }
-        fn pixel_texture(&self, width: u32, height: u32) -> Option<Arc<Texture>> {
+        fn pixel_texture(&self, width: u32, height: u32, open: bool) -> Option<Arc<Texture>> {
             let mut current = self.current.lock().unwrap();
             let fits = current.as_ref().is_some_and(|t| {
-                crate::compositor::frame_buffers::pixel_texture_fits(t.size, (width, height))
+                t.no_secure_layer == open
+                    && crate::compositor::frame_buffers::pixel_texture_fits(t.size, (width, height))
             });
             if !fits {
                 *current = Some(Arc::new(Texture {
                     handle: self.base + width as isize,
                     size: (width, height),
+                    no_secure_layer: open,
                     dropped: Arc::clone(&self.dropped),
                 }));
             }
@@ -614,12 +710,41 @@ mod tests {
         fn handle(texture: &Texture) -> isize {
             texture.handle
         }
+        fn set(texture: &Texture) -> u32 {
+            texture.size.0
+        }
         fn present(&self, texture: &Texture, content: (u32, u32)) {
             self.shown
                 .lock()
                 .unwrap()
                 .push((texture.handle, texture.size, content));
         }
+    }
+
+    impl MemoryTarget for Window {
+        unsafe fn draw(&self, frame: &MemoryFrame) -> bool {
+            (self.shown.lock().unwrap()).push((0, frame.size, frame.size));
+            !frame.layers.is_empty()
+        }
+    }
+
+    #[test]
+    fn l_fr4_a_frame_in_memory_goes_to_the_window_of_its_display() {
+        let router = FrameRouter::new(QUIET);
+        let editor = Window::new(1000);
+        router.set_routes([(3, Arc::clone(&editor))]);
+        let frame = MemoryFrame {
+            size: (10, 20),
+            background: 0,
+            layers: &[],
+            changed: None,
+        };
+        // SAFETY: the frame names no memory.
+        let (told, dropped) = unsafe { (router.draw(3, &frame), router.draw(4, &frame)) };
+        assert!(!told, "the window said that it did not show it");
+        assert!(!dropped, "no window has the display");
+        assert_eq!(*editor.shown.lock().unwrap(), [(0, (10, 20), (10, 20))]);
+        assert_eq!(router.frames_shown(), 0);
     }
 
     #[test]
@@ -641,6 +766,53 @@ mod tests {
             *maps.shown.lock().unwrap(),
             vec![(2030, (30, 40), (30, 40))]
         );
+    }
+
+    #[test]
+    fn fr58_the_router_says_which_set_the_handle_it_gave_belongs_to() {
+        let router = FrameRouter::new(QUIET);
+        let clock = Window::new(1000);
+        router.set_routes([(3, Arc::clone(&clock))]);
+        assert_eq!(router.set(3), 0, "nothing was given yet");
+        router.target(3, 10, 20);
+        assert_eq!(router.set(3), 10);
+        router.target(3, 30, 20);
+        assert_eq!(router.set(3), 30, "another size is another set");
+        // Frames read back come in a section, which is a set of its own while it is reused.
+        assert!(router.pixel_target(3, 8, 8).is_some());
+        let section = router.set(3);
+        assert_ne!(section, 30);
+        assert!(router.pixel_target(3, 8, 8).is_some());
+        assert_eq!(router.set(3), section);
+        assert!(router.pixel_target(3, 64, 64).is_some());
+        assert_ne!(router.set(3), section, "a larger frame made another");
+    }
+
+    #[test]
+    fn fr45_a_texture_never_holds_frames_of_both_kinds() {
+        use crate::compositor::frame_display::NO_SECURE_LAYER;
+        let router = FrameRouter::new(QUIET);
+        let clock = Window::new(1000);
+        router.set_routes([(3, Arc::clone(&clock))]);
+        let kind = || {
+            let current = clock.current.lock().unwrap();
+            current.as_ref().map(|texture| texture.no_secure_layer)
+        };
+        // The display that says so and the plain one are the same task's.
+        assert_eq!(router.target(3 | NO_SECURE_LAYER, 10, 20), Some(1010));
+        router.frame(3 | NO_SECURE_LAYER, (10, 20));
+        assert_eq!(kind(), Some(true));
+        // Its window turned secure: the frame goes into another texture.
+        assert_eq!(router.target(3, 10, 20), Some(1010));
+        router.frame(3, (10, 20));
+        assert_eq!(kind(), Some(false));
+        assert_eq!(clock.shown.lock().unwrap().len(), 2);
+        // Frames read back to memory are told apart too.
+        router.pixels(3 | NO_SECURE_LAYER, 1, 1, &[0; 4]);
+        assert_eq!(kind(), Some(true));
+        router.pixels(3, 1, 1, &[0; 4]);
+        assert_eq!(kind(), Some(false));
+        assert_eq!(router.routed_displays(), vec![3]);
     }
 
     #[test]

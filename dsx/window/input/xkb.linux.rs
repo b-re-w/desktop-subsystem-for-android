@@ -105,19 +105,7 @@ pub enum Typed {
     Nothing,
 }
 
-/// What one key of a layout types.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct LayoutKey {
-    /// The key's place on the keyboard, as evdev numbers it.
-    pub code: u32,
-    /// What it types alone, with Shift, with AltGr and with both, as Unicode; 0 for nothing.
-    pub levels: [u32; 4],
-    /// Which of the levels are dead keys (bit n for level n), whose character is then the
-    /// combining one.
-    pub dead: u32,
-    /// Whether Caps Lock acts as Shift on it.
-    pub caps: bool,
-}
+pub use super::seat_keys::LayoutKey;
 
 /// The combining character of the dead key `sym` (a keysym); `None` for any other key.
 fn dead_character(sym: u32) -> Option<u32> {
@@ -276,19 +264,14 @@ impl Keyboard {
         };
         let mut keys = Vec::new();
         for code in 1..=247 {
-            let all = [0, shift, alt_gr, shift | alt_gr].map(|held| types(code, held, 0));
-            if all.iter().all(|(character, _)| *character == 0) {
-                continue;
-            }
-            keys.push(LayoutKey {
-                code,
-                levels: all.map(|(character, _)| character),
-                dead: (0..4)
-                    .filter(|level| all[*level].1)
-                    .map(|level| 1 << level)
-                    .sum(),
-                caps: all[0] != all[1] && types(code, 0, self.caps_mask) == all[1],
-            });
+            let held = |on: bool, mask: u32| if on { mask } else { 0 };
+            keys.extend(super::seat_keys::layout_key(code, |s, a, caps| {
+                types(
+                    code,
+                    held(s, shift) | held(a, alt_gr),
+                    held(caps, self.caps_mask),
+                )
+            }));
         }
         // SAFETY: made above, and used no more.
         unsafe { (self.api.state_unref)(state) };

@@ -1,0 +1,95 @@
+Start the BSD side with the first program as the root
+The host may give the kernel files at the end of its memory. They become
+the memory device md0, and mockfs shows the one program in it as
+/sbin/launchd. A thread goes to its program through the machine layer,
+which has no registers to load yet. Before the first program is read the
+kernel writes to pageable memory of its own, and stops there: a fault of
+its own code does not come to it in the host process.
+
+diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
+index 2467b24045cd..640851479ea1 100644
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -8329,6 +8329,14 @@ execargs_alloc(struct image_params *imgp)
+ 		return ENOMEM;
+ 	}
+ 
++#if CONFIG_HOSTED
++	/*
++	 * This memory is pageable. The kernel writes to it itself, and a page that is not there has to
++	 * come by a fault of the kernel's own code, which the host does not hand to it yet.
++	 */
++	extern void hosted_not_yet(const char *what);
++	hosted_not_yet("a fault of the kernel's own code");
++#endif
+ 	/* last page used to read in file headers */
+ 	imgp->ip_vdata = imgp->ip_strings + (NCARGS + PAGE_SIZE);
+ 	imgp->ip_strendp = imgp->ip_strings;
+diff --git a/config/MASTER.x86_64 b/config/MASTER.x86_64
+index 6ea83f639651..db0b91bd1e45 100644
+--- a/config/MASTER.x86_64
++++ b/config/MASTER.x86_64
+@@ -25,7 +25,7 @@
+ #  BSD_DEV =        [ BSD_BASE config_vnguard ]
+ #  BSD_DEBUG =      [ BSD_BASE config_vnguard ]
+ #  FILESYS_BASE =   [ devfs fdesc config_dev_kmem config_fse quota namedstreams config_mnt_rootsnap config_rosv_startup config_mount_vm config_mount_prebootrecovery config_basesystemroot config_keypage_wp config_protect fifo config_volfs fs_compression config_imgsrc_access config_triggers config_ext_resolver config_searchfs config_appledouble nullfs config_mnt_suid config_firmlinks config_dataless_files config_union_mounts bindfs config_file_leases]
+-#  FILESYS_RELEASE= [ FILESYS_BASE ]
++#  FILESYS_RELEASE= [ FILESYS_BASE mockfs ]
+ #  FILESYS_DEV =    [ FILESYS_BASE config_iocount_trace ]
+ #  FILESYS_DEBUG =  [ FILESYS_BASE config_iocount_trace ]
+ #  NFS =            [ ]
+diff --git a/osfmk/conf/files.x86_64 b/osfmk/conf/files.x86_64
+index e7e954827c79..4c49b62d696d 100644
+--- a/osfmk/conf/files.x86_64
++++ b/osfmk/conf/files.x86_64
+@@ -33,6 +33,7 @@ osfmk/hosted/hosted_pages.c	optional config_hosted
+ osfmk/hosted/hosted_space.c	optional config_hosted
+ osfmk/hosted/hosted_copy.c	optional config_hosted
+ osfmk/hosted/hosted_processors.c	optional config_hosted
++osfmk/hosted/hosted_program.c	optional config_hosted
+ osfmk/hosted/hosted_time.c	optional config_hosted
+ 
+ osfmk/x86_64/bcopy.s		standard
+diff --git a/osfmk/kern/startup.c b/osfmk/kern/startup.c
+index 73f4d6bb3e0e..4db854294185 100644
+--- a/osfmk/kern/startup.c
++++ b/osfmk/kern/startup.c
+@@ -92,6 +92,7 @@
+ #endif
+ #include <kern/smr.h>
+ #if CONFIG_HOSTED
++#include <hosted/host_table.h>
+ #include <hosted/hosted.h>
+ #include <hosted/hosted_pages.h>
+ #endif
+@@ -930,7 +931,9 @@ kernel_bootstrap_thread(void)
+ 	 */
+ #if CONFIG_HOSTED
+ 	hosted_report();
+-	hosted_not_yet("the BSD side of the kernel");
++	if (hosted_table->first_files_size == 0) {
++		panic("there is no root: the kernel was started without a first program");
++	}
+ #endif
+ #ifdef  MACH_BSD
+ 	bsd_init();
+diff --git a/osfmk/x86_64/locore.s b/osfmk/x86_64/locore.s
+index 9aef121feffd..87af0a969418 100644
+--- a/osfmk/x86_64/locore.s
++++ b/osfmk/x86_64/locore.s
+@@ -159,6 +159,7 @@ wrmsr_fail:
+ 	movl	$1, %eax
+ 	ret
+ 
++#if !CONFIG_HOSTED	/* hosted/hosted_entry.s has them */
+ #if DEBUG
+ #ifndef TERI
+ #define TERI 1
+@@ -184,6 +185,7 @@ LEXT(thread_exception_return)
+ 	cli
+ 	xorl	%ecx, %ecx		/* don't check if we're in the PFZ */
+ 	jmp	EXT(return_from_trap)
++#endif /* !CONFIG_HOSTED */
+ 
+ /*
+  * Copyin/out from user/kernel address space.

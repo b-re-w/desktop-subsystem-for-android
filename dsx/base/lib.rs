@@ -15,6 +15,8 @@
 //! - `com_apartment` (Windows): COM for as long as the process runs.
 //! - `dbus` (Linux): D-Bus proxies, the desktop portal's requests, and what a failed call means.
 //! - [`desktop_entry`]: the text of a freedesktop.org desktop entry.
+//! - `folder_access` (Windows): the access lists of folders.
+//! - `heap` (Windows, Linux, macOS): giving the host back what this process's heap keeps.
 //! - [`hex`]: bytes as lower-case hexadecimal text.
 //! - [`hour_format`]: whether the host's time format shows a 24-hour clock.
 //! - [`icon_files`]: Windows' and macOS' icon files, made from PNG images.
@@ -27,6 +29,7 @@
 //! - [`number`]: a number for a text that every build gives alike.
 //! - `objc` (macOS): the part of the Objective-C runtime, Foundation and libdispatch the
 //!   host calls.
+//! - [`own_folder`]: folders that nobody but this user looks into.
 //! - [`percent`]: percent-encoded text.
 //! - `permissions` (macOS): the user's permission for the camera and the microphone.
 //! - [`png`]: PNG images in and out.
@@ -38,7 +41,9 @@
 //!   how the system's display language picks one.
 //! - [`ui_text`]: the words every host shows itself, in each of those languages.
 //! - `user` (Windows): the host's users, their tokens and the sessions they are signed in to.
+//! - `user_folders` (Windows): where a user's own folders are, whoever started the program.
 //! - `wait` (Windows): timed waits on kernel objects that never end before their deadline.
+//! - [`wiped_heap`]: a program's heap whose blocks are overwritten as they are let go of.
 
 pub mod app_bundle;
 pub mod background_process;
@@ -53,6 +58,14 @@ pub mod crc32;
 #[path = "dbus.linux.rs"]
 pub mod dbus;
 pub mod desktop_entry;
+#[cfg(windows)]
+#[path = "folder_access.mingw.rs"]
+pub mod folder_access;
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+#[cfg_attr(windows, path = "heap.mingw.rs")]
+#[cfg_attr(target_os = "linux", path = "heap.linux.rs")]
+#[cfg_attr(target_os = "macos", path = "heap.macos.rs")]
+pub mod heap;
 pub mod hex;
 pub mod hour_format;
 pub mod icon_files;
@@ -65,6 +78,7 @@ pub mod number;
 #[cfg(target_os = "macos")]
 #[path = "objc.macos.rs"]
 pub mod objc;
+pub mod own_folder;
 pub mod percent;
 #[cfg(target_os = "macos")]
 #[path = "permissions.macos.rs"]
@@ -81,8 +95,12 @@ pub mod ui_text;
 #[path = "user.mingw.rs"]
 pub mod user;
 #[cfg(windows)]
+#[path = "user_folders.mingw.rs"]
+pub mod user_folders;
+#[cfg(windows)]
 #[path = "wait.mingw.rs"]
 pub mod wait;
 #[cfg(windows)]
 #[path = "windows_build.mingw.rs"]
 pub mod windows_build;
+pub mod wiped_heap;

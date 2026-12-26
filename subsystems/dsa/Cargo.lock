@@ -493,13 +493,21 @@ dependencies = [
  "dsa-host-macos",
  "dsa-host-unix",
  "dsa-host-windows",
+ "dsx-base",
+ "dsx-files",
+ "dsx-process",
  "dsx-transport",
+ "dsx-window",
+ "libc",
  "serde_json",
 ]
 
 [[package]]
 name = "dsa-exe-resources"
 version = "0.1.0"
+dependencies = [
+ "dsx-exe-resources",
+]
 
 [[package]]
 name = "dsa-ext4"
@@ -510,9 +518,13 @@ name = "dsa-guest-channeld"
 version = "0.1.0"
 dependencies = [
  "dsa-ext4",
+ "dsa-host-core",
+ "dsa-logd",
  "dsx-files",
+ "dsx-process",
  "dsx-protocol",
  "dsx-protocol-schema",
+ "dsx-shell",
  "dsx-transport",
  "libc",
 ]
@@ -523,22 +535,31 @@ version = "0.1.0"
 dependencies = [
  "chacha20poly1305",
  "dsa-host-core",
+ "dsa-logd",
  "dsx-api",
  "dsx-base",
  "dsx-files",
  "dsx-hal",
+ "dsx-kernel",
  "dsx-memory",
  "dsx-process",
  "dsx-protocol",
+ "dsx-setup",
  "dsx-transport",
  "dsx-window",
  "ed25519-dalek",
  "getrandom 0.2.17",
- "png",
  "prost",
  "serde",
  "serde_json",
  "sha2 0.11.1",
+]
+
+[[package]]
+name = "dsa-host-group"
+version = "0.1.0"
+dependencies = [
+ "dsa-exe-resources",
 ]
 
 [[package]]
@@ -590,6 +611,7 @@ dependencies = [
  "dsx-hal",
  "dsx-kernel",
  "dsx-memory",
+ "dsx-process",
  "dsx-protocol",
  "dsx-transport",
  "dsx-window",
@@ -621,6 +643,7 @@ dependencies = [
  "dsa-exe-resources",
  "dsa-host-core",
  "dsa-host-windows-base",
+ "dsx-api",
  "dsx-base",
  "dsx-files",
  "dsx-gfx-sys",
@@ -629,6 +652,7 @@ dependencies = [
  "dsx-memory",
  "dsx-process",
  "dsx-protocol",
+ "dsx-setup",
  "dsx-transport",
  "dsx-window",
  "ed25519-dalek",
@@ -660,6 +684,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "dsa-logd"
+version = "0.1.0"
+dependencies = [
+ "dsx-protocol",
+]
+
+[[package]]
 name = "dsa-settings-linux"
 version = "0.1.0"
 dependencies = [
@@ -680,12 +711,14 @@ dependencies = [
  "dsx-hal",
  "dsx-process",
  "dsx-protocol",
+ "dsx-proxy",
  "dsx-transport",
  "dsx-window",
  "ed25519-dalek",
  "prost",
  "serde",
  "serde_json",
+ "sha2 0.11.1",
 ]
 
 [[package]]
@@ -693,10 +726,15 @@ name = "dsx-base"
 version = "0.1.0"
 dependencies = [
  "block2",
+ "libc",
  "objc2",
  "windows-sys 0.61.2",
  "zbus",
 ]
+
+[[package]]
+name = "dsx-exe-resources"
+version = "0.1.0"
 
 [[package]]
 name = "dsx-files"
@@ -815,6 +853,22 @@ dependencies = [
  "libc",
  "windows-sys 0.61.2",
  "zbus",
+]
+
+[[package]]
+name = "dsx-setup"
+version = "0.1.0"
+dependencies = [
+ "dsx-base",
+ "windows",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "dsx-shell"
+version = "0.1.0"
+dependencies = [
+ "libc",
 ]
 
 [[package]]

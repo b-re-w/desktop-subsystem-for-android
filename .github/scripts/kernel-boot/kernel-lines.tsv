@@ -10,7 +10,14 @@ forbidden	failed to create temporary tombstone	a program that hung or crashed le
 forbidden	Unable to write to file '/sys/kernel/security/dsa_su/control'	the su guard was not told where su is, so every app finds it
 forbidden	controller cpuset is not found	the cpuset controller Android mounts is missing
 forbidden	swapon_all	init started a swap on the kernel process
-forbidden	zram0	init touched zram on the kernel process
+forbidden	Added device: zram	the kernel process has a zram
+forbidden	k swap on 	the kernel process has a swap
 forbidden	cppreopts took	the first boot copied compiled apps to /data
 forbidden	--compilation-reason=first-boot	the first boot compiled an app of the image
 forbidden	is kOatContextOutOfDate	an app of the image is compiled for other shared libraries than Android loads it with
+forbidden	No service published for: netstats	a part of Android asked for netstats before it was there
+forbidden	No service published for: netpolicy	a part of Android asked for netpolicy before it was there
+forbidden	No service published for: connectivity	a part of Android asked for connectivity before it was there
+forbidden	No service published for: servicediscovery	a part of Android asked for servicediscovery before it was there
+forbidden	No service published for: ipsec	a part of Android asked for ipsec before it was there
+forbidden	No service published for: wifi]	a part of Android asked for wifi before it was there

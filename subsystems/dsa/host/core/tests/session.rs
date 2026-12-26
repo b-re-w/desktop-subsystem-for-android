@@ -87,6 +87,7 @@ struct Guest {
     volume_watch: Option<VolumeChanged>,
     /// How many times the guest was to let go of what it does not use.
     let_go_of_unused: usize,
+    opened: Vec<String>,
     /// Whether the guest can power itself off, and why its launcher cannot ask
     /// it, if it cannot.
     can_power_off: bool,
@@ -326,6 +327,10 @@ impl TestGuest for FakeLauncher {
     fn let_go_of_unused(&mut self) {
         self.0.lock().unwrap().let_go_of_unused += 1;
         changed().ring();
+    }
+
+    fn app_opens(&mut self, package: &str) {
+        self.0.lock().unwrap().opened.push(package.to_owned());
     }
 
     fn explain_stall(&mut self, _stall: GuestStall) -> Option<String> {
@@ -2215,6 +2220,29 @@ fn fr3_closing_a_task_and_launching_an_app_reach_the_guest() {
 }
 
 #[test]
+fn x_fr23_the_launcher_hears_of_each_app_the_user_opens_and_of_nothing_else() {
+    let (session, mut agent, launcher) = active_session();
+    let requests = [
+        TaskRequest::Launch {
+            package_name: "com.example.clock".into(),
+        },
+        TaskRequest::Close { task_id: 7 },
+        TaskRequest::LaunchShortcut {
+            package_name: "com.example.chat".into(),
+            shortcut_id: "new-chat".into(),
+        },
+    ];
+    for request in requests {
+        session.request(request).expect("the request is sent");
+        agent
+            .recv(Some(WAIT))
+            .expect("the request reaches the guest");
+    }
+    let opened = launcher.0.lock().unwrap().opened.clone();
+    assert_eq!(opened, ["com.example.clock", "com.example.chat"]);
+}
+
+#[test]
 fn fr7_the_window_manager_hears_that_an_app_was_opened() {
     // `dsa launch` and the APK Installer's Open bring a task the app has forward in Android,
     // which no task event says; a window of it that never showed opens when this is heard.
@@ -3440,6 +3468,33 @@ fn fr28_the_kernel_is_told_to_open_an_apps_port_and_no_other_apps() {
     let shown = wait_for_network(&with.session, |it| it.ports.iter().any(|row| row.taken));
     assert_eq!(shown.ports.len(), 1);
     assert_eq!(shown.ports[0].host_port, 9090);
+
+    // One for datagrams at the same number is another port, which stays closed.
+    let datagrams = dsa_protocol::host_api::types::ListeningPort {
+        udp: true,
+        ..at_localhost(8080, 10_123)
+    };
+    (with.listening).set(vec![at_localhost(8080, 10_123), datagrams]);
+    let shown = wait_for_network(&with.session, |it| it.ports.len() == 2);
+    let open: Vec<_> = shown.ports.iter().map(|it| (it.udp, it.open)).collect();
+    assert_eq!(open, [(false, true), (true, false)]);
+    assert_eq!(shown.listening_ports, [8080]);
+    let mut choices = dsx_api::guest_ports::Choices::default();
+    let port = dsx_api::guest_ports::Port {
+        number: 8080,
+        udp: true,
+    };
+    let choice = dsx_api::guest_ports::Choice::default_of(true);
+    choices.set("com.example.notes", port, choice, false);
+    with.session.set_localhost_ports(choices);
+    let udp = dsa_protocol::host_api::types::LocalhostPort {
+        udp: true,
+        ..opened(8080, 10_123, 8080)
+    };
+    assert_eq!(with.next_rule().ports, [udp]);
+    with.session
+        .set_localhost_ports(chosen(&[("com.example.notes", 8080, Some(9090))]));
+    with.next_rule();
 
     // The server ends, and the port stays listed to be changed back.
     with.listening.set(Vec::new());
@@ -5102,6 +5157,164 @@ fn fr29_the_kernel_is_let_into_a_shared_folder_before_the_guest_mounts_it() {
         Some(&(false, vec!["Pictures".to_string()]))
     );
     assert_eq!(shared_folder("Pictures"), "share-Pictures");
+}
+
+/// The user refuses Documents, and answers for Pictures only later: Android starts and runs
+/// meanwhile, the guest is shown the folders that may be opened and no others, and what became of
+/// each is there for the settings. One allowed later appears in the Android that runs.
+#[test]
+fn fr29_macos_folder_denied_by_privacy_consent_is_reported() {
+    use dsa_host_core::file_share::PlainShareHost;
+    use dsa_host_core::folder_keeper::FolderKeeper;
+    use dsa_host_core::held_folders::FolderState::{self, Refused, Shared, Waiting};
+    use dsa_host_core::queue::Bell;
+    use std::sync::mpsc::channel;
+    use std::sync::Mutex;
+
+    let folder = |name: &str| (name.to_string(), std::path::PathBuf::from(name));
+    let host = PlainShareHost {
+        folders: ["Documents", "Pictures", "Music"].map(folder).into(),
+    };
+    // What the user allows, and the question for Pictures they have not answered yet.
+    let allows = Arc::new(Mutex::new(vec!["Music"]));
+    let (answer, answers) = channel::<()>();
+    let look = {
+        let (allows, answers) = (Arc::clone(&allows), Mutex::new(answers));
+        Arc::new(move |path: &std::path::Path| {
+            if path.ends_with("Pictures") {
+                let _ = answers.lock().unwrap().recv();
+            }
+            let allows = allows.lock().unwrap();
+            allows.iter().any(|name| path.ends_with(name))
+        })
+    };
+    let keeper = FolderKeeper::new(Arc::new(host), look);
+    keeper.ready();
+
+    let (session, mut agent, _launcher) = active_session();
+    session.share_held_folders("Host".into(), |_| true);
+    let held = session.held_folders().unwrap();
+    let bell = Bell::new();
+    let holder = held.hold(&bell);
+    session.share_folders(
+        true,
+        ["Documents", "Pictures", "Music", "Videos"]
+            .map(String::from)
+            .into(),
+    );
+    let shown = |names: &[&str]| {
+        Body::FileSharing(dsa_protocol::control::FileSharing {
+            on: true,
+            port: 0,
+            location: "Host".into(),
+            folders: names.iter().map(|name| name.to_string()).collect(),
+        })
+    };
+    // Android runs, with none of them yet.
+    assert_eq!(next_body(&mut agent), shown(&[]));
+
+    keeper.want(held.wanted(holder).unwrap().1);
+    let states = |states: &[(&str, FolderState)]| -> Vec<(String, FolderState)> {
+        let state = |(name, state): &(&str, FolderState)| (name.to_string(), *state);
+        states.iter().map(state).collect()
+    };
+    let until = |wanted: Vec<(String, FolderState)>| {
+        let deadline = std::time::Instant::now() + WAIT;
+        while keeper.states() != wanted {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "{:?} did not become {wanted:?}",
+                keeper.states()
+            );
+            thread::yield_now();
+        }
+        if held.told(holder, wanted.clone()) {
+            session.held_folders_changed();
+        }
+        assert_eq!(held.states(), wanted);
+    };
+    // The user has no Videos. The question for Pictures holds up neither of the others.
+    let said = [
+        ("Documents", Refused),
+        ("Pictures", Waiting),
+        ("Music", Shared),
+    ];
+    until(states(&said));
+    assert_eq!(next_body(&mut agent), shown(&["Music"]));
+
+    // They answer for Pictures, and allow Documents in the host's settings.
+    allows.lock().unwrap().extend(["Documents", "Pictures"]);
+    drop(answer);
+    let said = [
+        ("Documents", Refused),
+        ("Pictures", Shared),
+        ("Music", Shared),
+    ];
+    until(states(&said));
+    assert_eq!(next_body(&mut agent), shown(&["Pictures", "Music"]));
+    keeper.look_again();
+    let said = [
+        ("Documents", Shared),
+        ("Pictures", Shared),
+        ("Music", Shared),
+    ];
+    until(states(&said));
+    assert_eq!(
+        next_body(&mut agent),
+        shown(&["Documents", "Pictures", "Music"])
+    );
+
+    // The program that holds them ends, and Android shows none.
+    assert!(held.gone(holder));
+    session.held_folders_changed();
+    assert_eq!(next_body(&mut agent), shown(&[]));
+}
+
+/// Each save of the settings is answered by the program that holds the folders, also one that is
+/// about something else. The guest hears of its folders only when they are others than before:
+/// with none shared, nothing at all.
+#[test]
+fn fr29_a_save_that_leaves_the_shared_folders_as_they_are_tells_the_guest_nothing() {
+    use dsa_host_core::held_folders::FolderState::Shared;
+    use dsa_host_core::queue::Bell;
+
+    let launcher = FakeLauncher::default();
+    let (session, mut connector) = session_with(launcher.clone(), WAIT);
+    session.share_held_folders("Host".into(), |_| true);
+    let documents = || vec!["Documents".to_string()];
+    session.share_folders(false, documents());
+    session.start();
+    let mut agent = connect_agent(&mut connector, &launcher);
+    assert!(session.wait_for(SessionState::Active, WAIT));
+
+    let held = session.held_folders().unwrap();
+    let holder = held.hold(&Bell::new());
+    session.held_folders_changed();
+    let save = |on: bool| {
+        session.share_folders(on, documents());
+        let (_, wanted) = held.wanted(holder).unwrap();
+        let states = wanted.into_iter().map(|name| (name, Shared)).collect();
+        if held.told(holder, states) {
+            session.held_folders_changed();
+        }
+    };
+    save(false);
+    save(false);
+    nothing_for_the_guest(&mut agent);
+
+    let shown = |folders: Vec<String>| {
+        Body::FileSharing(dsa_protocol::control::FileSharing {
+            on: true,
+            port: 0,
+            location: "Host".into(),
+            folders,
+        })
+    };
+    save(true);
+    assert_eq!(next_body(&mut agent), shown(Vec::new()));
+    assert_eq!(next_body(&mut agent), shown(documents()));
+    save(true);
+    nothing_for_the_guest(&mut agent);
 }
 
 #[test]
@@ -7702,6 +7915,97 @@ fn fr12_a_widget_keeps_showing_while_dozing_and_a_press_wakes_the_guest_first() 
 }
 
 #[test]
+fn fr45_a_program_that_uses_a_task_wakes_a_dozing_guest_and_waits_for_the_task() {
+    let (session, mut agent, _launcher) = lifecycle_session(None);
+    dozing(&session, &mut agent);
+    let session = Arc::new(session);
+    let (done, ready) = std::sync::mpsc::channel();
+    let user = Arc::clone(&session);
+    let using = std::thread::spawn(move || {
+        user.ready_task(7);
+        done.send(()).unwrap();
+    });
+    assert_eq!(next_body(&mut agent), screen(true));
+    assert_eq!(next_body(&mut agent), accessibility_watch(7, true));
+    // Android has no window of the task to show yet, so it takes no input either.
+    let empty = dsa_protocol::control::AccessibilityTree {
+        task_id: 7,
+        epoch: 1,
+        full: true,
+        ..Default::default()
+    };
+    send_body(&mut agent, Body::AccessibilityTree(empty));
+    assert!(ready.recv_timeout(DOZE_DELAY / 4).is_err());
+    send_body(&mut agent, accessibility_tree(7, 2, 3));
+    ready.recv_timeout(WAIT).expect("the task is ready");
+    using.join().unwrap();
+    assert_eq!(session.state(), SessionState::Active);
+    // Nothing of it stays: the tree is read no more, and the screen goes off again after the
+    // doze delay, as no window is shown.
+    let mut after = [next_body(&mut agent), next_body(&mut agent)];
+    after.sort_by_key(|body| matches!(body, Body::ScreenState(_)));
+    assert_eq!(after, [accessibility_watch(7, false), screen(false)]);
+}
+
+#[test]
+fn fr45_a_finger_held_in_a_task_keeps_the_screen_on_until_it_lifts() {
+    let (session, mut agent, _launcher) = lifecycle_session(None);
+    let down = pointer_down(7);
+    let mut up = down;
+    up.action = PointerAction::Up;
+    session.pointer(&down).expect("the down is sent");
+    assert!(matches!(next_body(&mut agent), Body::PointerEvent(_)));
+    // No window is shown, and nothing more comes of the finger.
+    assert!(agent.recv(Some(DOZE_DELAY * 3)).is_err());
+    let lifted = std::time::Instant::now();
+    session.pointer(&up).expect("the up is sent");
+    assert!(matches!(next_body(&mut agent), Body::PointerEvent(_)));
+    assert_eq!(next_body(&mut agent), screen(false));
+    assert!(lifted.elapsed() >= DOZE_DELAY / 2);
+}
+
+#[test]
+fn fr45_an_action_on_a_node_wakes_a_dozing_guest_first() {
+    use dsa_host_core::accessibility::{ActionRequest, NodeAction};
+    let (session, mut agent, _launcher) = lifecycle_session(None);
+    dozing(&session, &mut agent);
+    std::thread::scope(|scope| {
+        let acting = scope.spawn(|| {
+            let click = ActionRequest {
+                epoch: 1,
+                node_id: 1,
+                action: NodeAction::Click,
+                request_id: 5,
+                ..ActionRequest::default()
+            };
+            session.accessibility_action(7, &click)
+        });
+        assert_eq!(next_body(&mut agent), screen(true));
+        assert_eq!(next_body(&mut agent), accessibility_watch(7, true));
+        send_body(&mut agent, accessibility_tree(7, 1, 3));
+        assert_eq!(next_body(&mut agent), accessibility_watch(7, false));
+        assert!(matches!(
+            next_body(&mut agent),
+            Body::AccessibilityAction(action) if action.request_id == 5
+        ));
+        acting.join().unwrap().unwrap();
+    });
+}
+
+#[test]
+fn fr45_a_program_that_uses_a_task_of_an_awake_guest_reads_nothing() {
+    let (session, mut agent, _launcher) = active_session();
+    session.ready_task(7);
+    let watch = session.watch_accessibility(9);
+    // The next word the agent has is the watch made after it.
+    assert_eq!(next_body(&mut agent), accessibility_watch(9, true));
+    drop(watch);
+    session.stop();
+    assert!(session.wait_for(SessionState::Stopped, WAIT));
+    session.ready_task(7);
+}
+
+#[test]
 fn fr12_widgets_stay_while_the_guest_is_stopped() {
     let (session, mut agent, _launcher) = active_session();
     // A watch of the widgets rings the file's bell for each change.
@@ -10097,4 +10401,153 @@ fn nfr9_android_looks_at_its_storage_once_when_it_thaws_after_the_host_volume_ch
         .expect("input thaws the guest");
     assert_eq!(session.state(), SessionState::Active);
     assert_eq!(storage_looks(&mut daemon, Duration::from_secs(1)), 1);
+}
+
+/// A running guest whose daemon can connect for the shells it is asked for.
+fn session_with_shells() -> (Session, Box<dyn Connection>, MemoryConnector, FakeLauncher) {
+    let (session, agent, launcher) = active_session();
+    let (listener, shells) = memory::pair();
+    session.serve_shells(Box::new(listener), "dsa-host test");
+    (session, agent, shells, launcher)
+}
+
+/// The guest's connection for the shell `asked` for.
+fn connect_shell(
+    shells: &mut MemoryConnector,
+    secret: &BootSecret,
+    asked: dsa_protocol::control::ShellOpen,
+) -> Box<dyn Connection> {
+    let mut shell = shells.connect(WAIT).expect("the port is served");
+    let hello = local_hello(Role::Guest, "dsa-channeld test");
+    guest_connect(shell.as_mut(), &hello, secret, WAIT).expect("the host accepts it");
+    send_body(&mut shell, Body::ShellOpen(asked));
+    shell
+}
+
+fn next_shell(agent: &mut Box<dyn Connection>) -> dsa_protocol::control::ShellOpen {
+    loop {
+        if let Body::ShellOpen(open) = next_body(agent) {
+            return open;
+        }
+    }
+}
+
+fn plain(command: &str) -> dsa_host_core::terminal::ShellSpec {
+    dsa_host_core::terminal::ShellSpec {
+        command: vec![command.into()],
+        rows: 24,
+        cols: 80,
+        pty: true,
+    }
+}
+
+/// The guest is asked over the control channel, with what to run and in which size, and the
+/// connection it opens for that shell carries the shell both ways.
+#[test]
+fn fr46_a_shell_is_asked_for_over_the_control_channel_and_has_a_connection_of_its_own() {
+    use dsa_protocol::control;
+    let (session, mut agent, mut shells, launcher) = session_with_shells();
+    let secret = launcher.secret();
+    let (program, client) = memory::connection_pair();
+    let guest = thread::spawn(move || {
+        let asked = next_shell(&mut agent);
+        assert_eq!((asked.rows, asked.cols, asked.pty), (24, 80, true));
+        assert_eq!(asked.command, ["false"]);
+        let id = asked.shell_id;
+        // One that nobody asked for changes nothing.
+        let stranger = control::ShellOpen {
+            shell_id: id + 7,
+            ..asked.clone()
+        };
+        let mut stranger = connect_shell(&mut shells, &secret, stranger);
+        assert_eq!(stranger.recv(Some(WAIT)), Err(TransportError::Closed));
+        let mut shell = connect_shell(&mut shells, &secret, asked);
+        assert_eq!(
+            next_body(&mut shell),
+            Body::ShellInput(control::ShellInput {
+                shell_id: id,
+                data: b"\x03".to_vec(),
+            })
+        );
+        send_body(
+            &mut shell,
+            Body::ShellExited(control::ShellExited {
+                shell_id: id,
+                exit_code: 1,
+                error: String::new(),
+            }),
+        );
+        // The host closes it once it has the shell's end.
+        assert_eq!(shell.recv(Some(WAIT)), Err(TransportError::Closed));
+        agent
+    });
+    let link = session.open_shell(&plain("false")).unwrap();
+    let passing = thread::spawn(move || dsa_host_core::terminal::pass(Box::new(client), link));
+    let mut input = dsx_process::shell_client::ShellStream::new(Box::new(program));
+    let keys = input.input().unwrap();
+    dsx_process::console::TerminalInput::write(&keys, b"\x03").unwrap();
+    assert_eq!(
+        input.reply(),
+        Ok(dsx_process::shell_client::ShellReply::Exited {
+            code: 1,
+            error: None
+        })
+    );
+    drop((keys, input));
+    passing.join().unwrap().unwrap();
+    drop(guest.join().unwrap());
+}
+
+/// What cannot start says why, over the control channel, and a guest that stops answers for
+/// every shell it was asked for: nobody waits for one that never comes.
+#[test]
+fn fr46_a_shell_that_does_not_open_says_why() {
+    let (session, mut agent, _shells, _launcher) = session_with_shells();
+    let session = Arc::new(session);
+    let opening = {
+        let session = Arc::clone(&session);
+        thread::spawn(move || session.open_shell(&plain("ls")).map(drop))
+    };
+    let shell_id = next_shell(&mut agent).shell_id;
+    send_body(
+        &mut agent,
+        Body::ShellExited(dsa_protocol::control::ShellExited {
+            shell_id,
+            exit_code: 127,
+            error: "no room".into(),
+        }),
+    );
+    assert_eq!(opening.join().unwrap(), Err("no room".into()));
+    let opening = {
+        let session = Arc::clone(&session);
+        thread::spawn(move || session.open_shell(&plain("ls")).map(drop))
+    };
+    next_shell(&mut agent);
+    session.stop();
+    assert!(opening.join().unwrap().is_err());
+    assert!(session.open_shell(&plain("ls")).map(drop).is_err());
+}
+
+/// A guest that was frozen while its shell was open is thawed by what the terminal sends it.
+#[test]
+fn fr46_a_key_for_an_open_shell_wakes_a_frozen_guest() {
+    let (session, mut agent, mut shells, launcher) = session_with_shells();
+    let secret = launcher.secret();
+    let guest = thread::spawn(move || {
+        let asked = next_shell(&mut agent);
+        let shell = connect_shell(&mut shells, &secret, asked);
+        (agent, shell)
+    });
+    let link = session.open_shell(&plain("cat")).unwrap();
+    let kept = guest.join().unwrap();
+    let (program, client) = memory::connection_pair();
+    let passing = thread::spawn(move || dsa_host_core::terminal::pass(Box::new(client), link));
+    session.freeze().expect("the guest is frozen");
+    let stream = dsx_process::shell_client::ShellStream::new(Box::new(program));
+    let keys = stream.input().unwrap();
+    dsx_process::console::TerminalInput::write(&keys, b"a").unwrap();
+    assert!(session.wait_for(SessionState::Active, WAIT));
+    drop((keys, stream));
+    passing.join().unwrap().unwrap();
+    drop(kept);
 }

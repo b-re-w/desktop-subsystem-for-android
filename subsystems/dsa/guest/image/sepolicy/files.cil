@@ -14,6 +14,16 @@
 (allow dsa_channeld dsa_shares_prop (file (read open getattr map)))
 (allow vendor_init dsa_shares_prop (file (read open getattr map)))
 
+; vendor.dsa.file_server (vendor_property_contexts): the daemon changes it each time the host waits
+; for the server of Android's files, and init starts the server. Only the daemon sets it.
+(type dsa_file_server_prop)
+(roletype object_r dsa_file_server_prop)
+(typeattributeset property_type (dsa_file_server_prop))
+(typeattributeset vendor_property_type (dsa_file_server_prop))
+(allow dsa_channeld dsa_file_server_prop (property_service (set)))
+(allow dsa_channeld dsa_file_server_prop (file (read open getattr map)))
+(allow vendor_init dsa_file_server_prop (file (read open getattr map)))
+
 ; The mounts, made while the host shares folders and taken away as Android shuts down.
 (type dsa_sharemount)
 (roletype object_r dsa_sharemount)

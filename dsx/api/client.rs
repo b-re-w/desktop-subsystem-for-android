@@ -533,6 +533,24 @@ impl<S> Client<S> {
         }
     }
 
+    /// Holds the caller's shared folders for their guest: the client hears which they are, each
+    /// time the settings are saved, and says what became of each. The connection carries nothing
+    /// else from here on, so the client is used up.
+    pub fn serve_shared_folders(mut self) -> Result<SharedFoldersStream<S>, ClientError<S>> {
+        match self.exchange(
+            request::Body::ServeSharedFolders(types::ServeSharedFolders {}),
+            self.timeout,
+        )? {
+            response::Body::Done(_) => Ok(SharedFoldersStream {
+                connection: self.connection,
+                names: PhantomData,
+            }),
+            _ => Err(ClientError::Malformed(
+                "expected the answer that the shared folders are served".into(),
+            )),
+        }
+    }
+
     /// Receives the web links the caller's guest opens, for the host's browser. The
     /// connection carries nothing else from here on, so the client is used up.
     pub fn watch_links(mut self) -> Result<LinkStream<S>, ClientError<S>> {
@@ -726,12 +744,12 @@ impl<S> Client<S> {
         self.answer(id, timeout)
     }
 
-    /// Waits at most `timeout` for the answer to request `id` and returns its body; an error
-    /// answer is an error.
+    /// Waits at most `timeout` ([`UNTIL_CLOSED`]: with no limit) for the answer to request `id`
+    /// and returns its body; an error answer is an error.
     pub fn answer(&mut self, id: u64, timeout: Duration) -> Result<response::Body, ClientError<S>> {
         let frame = self
             .connection
-            .recv(Some(timeout))
+            .recv(wait_limit(timeout))
             .map_err(ClientError::Transport)?;
         let response = match decode(&frame) {
             Ok(Envelope {
@@ -842,6 +860,34 @@ impl<S> BluetoothServiceStream<S> {
             control: dsx_protocol::encode(message),
         });
         send(&mut *self.connection, frame).map_err(ClientError::Transport)
+    }
+}
+
+/// A connection that holds the caller's shared folders for their guest, from
+/// [`Client::serve_shared_folders`].
+pub struct SharedFoldersStream<S> {
+    connection: Box<dyn Connection>,
+    names: PhantomData<fn() -> S>,
+}
+
+impl<S> SharedFoldersStream<S> {
+    /// The folders the settings share, after each save of them, waiting at most `timeout`.
+    /// `Ok(None)` means none came in time; an error means the connection has ended.
+    pub fn next(&mut self, timeout: Duration) -> Result<Option<Vec<String>>, ClientError<S>> {
+        let frame = match self.connection.recv(wait_limit(timeout)) {
+            Ok(frame) => frame,
+            Err(TransportError::Timeout) => return Ok(None),
+            Err(error) => return Err(ClientError::Transport(error)),
+        };
+        match decode(&frame) {
+            Ok(Envelope {
+                body: Some(Body::SharedFoldersWanted(wanted)),
+            }) => Ok(Some(wanted.folders)),
+            Ok(_) => Err(ClientError::Malformed(
+                "expected the folders that are shared".into(),
+            )),
+            Err(error) => Err(ClientError::Malformed(error.to_string())),
+        }
     }
 }
 
@@ -1110,6 +1156,16 @@ impl<S> StreamSender<S> {
         }))
     }
 
+    /// Says what became of each shared folder, on a stream of [`Client::serve_shared_folders`].
+    pub fn send_folder_states(
+        &mut self,
+        states: &[(String, dsx_files::held_folders::FolderState)],
+    ) -> Result<(), ClientError<S>> {
+        self.send(Body::SharedFolderStates(types::SharedFolderStates {
+            folders: dsx_files::held_folders::states_to_wire(states),
+        }))
+    }
+
     /// Sends a Bluetooth message of the host, as [`BluetoothServiceStream::send`] does.
     pub fn send_bluetooth(&mut self, message: &control::Envelope) -> Result<(), ClientError<S>> {
         self.send(Body::BluetoothServiceFrame(types::BluetoothServiceFrame {
@@ -1160,6 +1216,7 @@ macro_rules! stream_handles {
 stream_handles!(
     LanguageServiceStream,
     BluetoothServiceStream,
+    SharedFoldersStream,
     LocationStream,
     GeocodeStream,
     PrintStream,

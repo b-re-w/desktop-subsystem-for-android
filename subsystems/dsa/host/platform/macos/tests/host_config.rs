@@ -9,7 +9,7 @@ use dsa_host_macos::host_config::MacHostConfig;
 const STORE: &str = r#"{
   "images_dir": "/Library/Application Support/DSA",
   "first_image": { "version": "16.0.0-1", "android_major": 16, "build": 1 },
-  "update": { "list_url": "https://example.invalid/images.json", "trusted_keys": [],
+  "update": { "list_url": "https://example.invalid/hosted-images.json", "trusted_keys": [],
               "boot_timeout_secs": 90 }
 }"#;
 

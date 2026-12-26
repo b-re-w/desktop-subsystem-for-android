@@ -3,9 +3,9 @@
  * nfr2_memory_a_report_holds_comes_back_to_an_allocation_that_needs_it
  *
  * While the host is told of free blocks, they are off the allocator's lists (report.c). Here the
- * first report of 64 MiB or more keeps them, everything else that is free is taken, and an
- * allocation that may not fail then needs those blocks: it waits for them and gets one. Without
- * that it finds no memory, and as nothing can be killed to make some, the kernel stops: "System
+ * first report of 64 MiB or more since the test began keeps them, everything else that is free is
+ * taken, and an allocation that may not fail then needs those blocks: it waits for them and gets one.
+ * Without that it finds no memory, and as nothing can be killed to make some, the kernel stops: "System
  * is deadlocked on memory".
  *
  * nfr2_what_of_the_free_memory_the_host_has_not_back_is_counted
@@ -45,6 +45,7 @@ static int __init report_test(void)
 	for (i = 0; i < ARRAY_SIZE(blocks); i++)
 		blocks[i] = alloc_pages(GFP_KERNEL | __GFP_NOWARN, MAX_PAGE_ORDER);
 	current->thread.leaves_page = false;
+	hosted_report_test_begins();
 	hosted_report_free(&before);
 	for (i = 0; i < ARRAY_SIZE(blocks); i++) {
 		if (!blocks[i])

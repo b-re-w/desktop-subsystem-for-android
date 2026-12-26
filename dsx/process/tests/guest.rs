@@ -9,7 +9,7 @@
 use dsx_memory::file::POOL;
 use dsx_memory::{Access, Change, FileMemory, Pool, PAGE};
 use dsx_process::guests::{Handing, Process};
-use dsx_process::kernel::{Asked, Ends, Guest};
+use dsx_process::kernel::{Asked, Ends, Guest, Waiting};
 use dsx_syscall::channel::STATE;
 use dsx_syscall::x86_64::{FRAME_FS_BASE, FRAME_RFLAGS, FRAME_RIP};
 use dsx_syscall::{Call, Compartment, Frame, Reply, Request};
@@ -54,7 +54,7 @@ fn two_threads_of(program: &Path) -> (Guest, Arc<dsx_syscall::Channel>, Arc<Pool
     pool.write(text, &first).unwrap();
     pool.write(text + (SECOND_AT - CODE_AT), &second).unwrap();
     pool.write(data, &MARK.to_le_bytes()).unwrap();
-    let guest = Guest::start(program, &pool, queue, 2, &Asked::default()).unwrap();
+    let guest = Guest::start(program, &pool, queue, 2, [0; 9], &Asked::default()).unwrap();
     let channel = guest.channel.clone();
 
     started(channel.next());
@@ -147,7 +147,7 @@ fn fr48_a_thread_starts_while_every_other_thread_of_the_process_runs_its_code() 
     pool.commit(0, 3 * PAGE).unwrap();
     pool.write(text, &spin).unwrap();
     pool.write(text + (SECOND_AT - CODE_AT), &second).unwrap();
-    let guest = Guest::start(Path::new(HOST), &pool, queue, 2, &Asked::default()).unwrap();
+    let guest = Guest::start(Path::new(HOST), &pool, queue, 2, [0; 9], &Asked::default()).unwrap();
     let channel = guest.channel.clone();
     started(channel.next());
     assert!(guest.changes.push(map(CODE_AT, text, Access::READ_EXECUTE)));
@@ -179,7 +179,7 @@ fn fr48_a_guest_process_runs_code_whose_calls_and_faults_reach_the_kernel_proces
     let pool = Arc::new(Pool::create(16 * PAGE).unwrap());
     pool.commit(0, 3 * PAGE).unwrap();
     pool.write(text, &code).unwrap();
-    let guest = Guest::start(Path::new(HOST), &pool, queue, 2, &Asked::default()).unwrap();
+    let guest = Guest::start(Path::new(HOST), &pool, queue, 2, [0; 9], &Asked::default()).unwrap();
     let (channel, changes) = (guest.channel.clone(), &guest.changes);
 
     // The thread asks for its registers; the kernel maps the code and gives them.
@@ -242,7 +242,7 @@ fn fr44_a_process_writes_to_a_page_of_its_own_and_the_kernel_has_it_brought() {
     let pool = Arc::new(Pool::create(16 * PAGE).unwrap());
     pool.commit(0, 4 * PAGE).unwrap();
     pool.write(text, &code).unwrap();
-    let guest = Guest::start(Path::new(HOST), &pool, queue, 2, &Asked::default()).unwrap();
+    let guest = Guest::start(Path::new(HOST), &pool, queue, 2, [0; 9], &Asked::default()).unwrap();
     let (channel, changes) = (guest.channel.clone(), &guest.changes);
     started(channel.next());
     assert!(changes.push(map(CODE_AT, text, Access::READ_EXECUTE)));
@@ -299,7 +299,9 @@ fn fr48_two_guest_processes_share_a_page_until_each_writes_to_it() {
     // As after a fork: both processes have the same pages, the data read-only.
     let guests: Vec<Guest> = [0, 2 * PAGE]
         .into_iter()
-        .map(|queue| Guest::start(Path::new(HOST), &pool, queue, 2, &Asked::default()).unwrap())
+        .map(|queue| {
+            Guest::start(Path::new(HOST), &pool, queue, 2, [0; 9], &Asked::default()).unwrap()
+        })
         .collect();
     for guest in &guests {
         started(guest.channel.next());
@@ -342,46 +344,83 @@ fn fr48_two_guest_processes_share_a_page_until_each_writes_to_it() {
     assert_eq!(byte(shared), 40, "the shared page is as it was");
 }
 
-/// The names of the libraries in the host processes this process started, in lower case.
-fn libraries_of_guests() -> Vec<String> {
-    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+/// The names of the libraries in the host process of `guest`, in lower case.
+fn libraries_of(guest: &Guest) -> Vec<String> {
+    modules_of(guest)
+        .into_iter()
+        .map(|(name, _)| name)
+        .collect()
+}
+
+/// The program of `guest`'s host process, which is the first, and its libraries: their names in
+/// lower case and where they are.
+fn modules_of(guest: &Guest) -> Vec<(String, usize)> {
+    use windows_sys::Win32::Foundation::{CloseHandle, ERROR_BAD_LENGTH, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
-        CreateToolhelp32Snapshot, Module32FirstW, Module32NextW, Process32FirstW, Process32NextW,
-        MODULEENTRY32W, PROCESSENTRY32W, TH32CS_SNAPMODULE, TH32CS_SNAPPROCESS,
+        CreateToolhelp32Snapshot, Module32FirstW, Module32NextW, MODULEENTRY32W, TH32CS_SNAPMODULE,
     };
-    let (mut started, mut libraries) = (Vec::new(), Vec::new());
-    // SAFETY: each entry says its own size, and each list is closed once it was read.
+    let mut libraries = Vec::new();
+    // SAFETY: each entry says its own size, and the list is closed once it was read.
     unsafe {
-        let list = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-        assert_ne!(list, INVALID_HANDLE_VALUE);
-        let mut entry: PROCESSENTRY32W = std::mem::zeroed();
-        entry.dwSize = size_of::<PROCESSENTRY32W>() as u32;
-        let mut more = Process32FirstW(list, &mut entry);
-        while more != 0 {
-            if entry.th32ParentProcessID == std::process::id() {
-                started.push(entry.th32ProcessID);
+        let list = loop {
+            let list = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE, guest.host_id());
+            if list != INVALID_HANDLE_VALUE {
+                break list;
             }
-            more = Process32NextW(list, &mut entry);
+            // What the host says when the process loads a library just then: ask again.
+            let error = std::io::Error::last_os_error();
+            assert_eq!(error.raw_os_error(), Some(ERROR_BAD_LENGTH as i32));
+        };
+        let mut entry: MODULEENTRY32W = std::mem::zeroed();
+        entry.dwSize = size_of::<MODULEENTRY32W>() as u32;
+        let mut more = Module32FirstW(list, &mut entry);
+        while more != 0 {
+            let name = entry.szModule.split(|&unit| unit == 0).next().unwrap();
+            let name = String::from_utf16_lossy(name).to_lowercase();
+            libraries.push((name, entry.modBaseAddr as usize));
+            more = Module32NextW(list, &mut entry);
         }
         CloseHandle(list);
-        for process in started {
-            let list = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE, process);
-            // One of another test that begins or ends right now has no list.
-            if list == INVALID_HANDLE_VALUE {
-                continue;
-            }
-            let mut entry: MODULEENTRY32W = std::mem::zeroed();
-            entry.dwSize = size_of::<MODULEENTRY32W>() as u32;
-            let mut more = Module32FirstW(list, &mut entry);
-            while more != 0 {
-                let name = entry.szModule.split(|&unit| unit == 0).next().unwrap();
-                libraries.push(String::from_utf16_lossy(name).to_lowercase());
-                more = Module32NextW(list, &mut entry);
-            }
-            CloseHandle(list);
-        }
     }
     libraries
+}
+
+/// Whether the code of the program of `guest` itself has asked for `library`, which it loads when it
+/// first does. The library may be there without that: another one of the host's may have loaded it.
+fn asked_itself(guest: &Guest, library: &str) -> bool {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_VM_READ};
+    let base = modules_of(guest)[0].1;
+    // SAFETY: a plain call. The handle it makes is closed below.
+    let process = unsafe { OpenProcess(PROCESS_VM_READ, 0, guest.host_id()) };
+    assert!(!process.is_null());
+    let read = |at: usize, len: usize| {
+        let mut bytes = vec![0u8; len];
+        // SAFETY: the bytes are as many as the length says, and the call only reads the other's.
+        let told = unsafe {
+            let to = bytes.as_mut_ptr().cast();
+            ReadProcessMemory(process, (base + at) as _, to, len, std::ptr::null_mut())
+        };
+        assert_ne!(told, 0, "{}", std::io::Error::last_os_error());
+        bytes
+    };
+    let word = |at: usize| u32::from_le_bytes(read(at, 4).try_into().unwrap()) as usize;
+    // The fourteenth of the tables that the program's header names is of the libraries that are
+    // loaded later. The second word of a record there says where the name is, the third where the
+    // library's address goes once it is loaded.
+    let table = word(word(0x3C) + 24 + 112 + 13 * 8);
+    let asked = (table..)
+        .step_by(32)
+        .take_while(|&record| word(record + 4) != 0)
+        .find(|&record| {
+            let name = read(word(record + 4), library.len() + 1);
+            name.eq_ignore_ascii_case(format!("{library}\0").as_bytes())
+        })
+        .map(|record| read(word(record + 8), 8) != [0; 8]);
+    // SAFETY: as above.
+    unsafe { CloseHandle(process) };
+    asked.expect("the program loads it later")
 }
 
 /// The processes this process started.
@@ -438,9 +477,13 @@ fn nfr1_a_guest_process_loads_what_reaches_the_network_when_it_first_does() {
         return;
     }
     let (guest, second, _pool) = two_threads();
-    let has = |library: &str| libraries_of_guests().iter().any(|name| name == library);
+    let has = |library: &str| libraries_of(&guest).iter().any(|name| name == library);
     assert!(has("winhvplatform.dll"), "the process runs its code");
     assert!(!has("ws2_32.dll"), "it has asked for no socket");
+    // Windows itself takes a random number for each compartment, in some of its versions.
+    let asked = |library: &str| asked_itself(&guest, library);
+    assert!(!asked("bcryptprimitives.dll"), "nothing in it is random");
+    assert!(!asked("ws2_32.dll"));
     let kind = dsx_syscall::channel::Socket {
         ipv6: false,
         datagrams: false,
@@ -448,7 +491,7 @@ fn nfr1_a_guest_process_loads_what_reaches_the_network_when_it_first_does() {
     };
     let socket = socket_of(&guest, &second, kind).unwrap();
     assert_ne!(socket, 0);
-    assert!(has("ws2_32.dll"));
+    assert!(has("ws2_32.dll") && asked("ws2_32.dll"));
     assert!(!has("dnsapi.dll"), "it has asked for no name");
 }
 
@@ -703,7 +746,7 @@ fn nfr1_a_guest_process_says_which_pages_of_files_it_holds_and_lets_go_of_them()
         files
     };
     assert_eq!(held(), []);
-    let theirs = (files.each_ref()).map(|file| guest.give_file(file.handle()).unwrap());
+    let theirs = (files.each_ref()).map(|file| guest.give_file(file.handle(), false).unwrap());
     assert!(guest.changes.push(Change::MapFile {
         guest: 0x80_0000,
         pages: 16,
@@ -778,7 +821,7 @@ fn fr48_a_guest_process_runs_another_program_with_nothing_of_the_first_left() {
     pool.commit(0, 8 * PAGE).unwrap();
     pool.write(2 * PAGE, &first).unwrap();
     pool.write(4 * PAGE, &second).unwrap();
-    let guest = Guest::start(Path::new(HOST), &pool, 0, 2, &Asked::default()).unwrap();
+    let guest = Guest::start(Path::new(HOST), &pool, 0, 2, [0; 9], &Asked::default()).unwrap();
     let channel = guest.channel.clone();
     started(channel.next());
     // Three pages side by side, each from elsewhere: they go together.
@@ -797,6 +840,7 @@ fn fr48_a_guest_process_runs_another_program_with_nothing_of_the_first_left() {
     channel.reply(Reply::Renew {
         changes_at: 6 * PAGE,
         changes_pages: 2,
+        piece: 0,
     });
     assert_eq!(channel.next(), Some(Request::Renewed));
     pool.write(0, &[0xFF; 64]).unwrap();
@@ -821,6 +865,65 @@ fn fr48_a_guest_process_runs_another_program_with_nothing_of_the_first_left() {
     assert_eq!(guest.wait().unwrap().code(), Some(6));
 }
 
+/// The thread that takes the process on to another program is the new one's first. Its registers are a
+/// new thread's, and a breakpoint of the old program stops it no more.
+#[test]
+fn fr48_the_thread_that_brings_another_program_has_nothing_of_the_first_left() {
+    if !hypervisor() {
+        return;
+    }
+    // mov rax, 0x1122334455667788; movq xmm0, rax; mov rbx, rax; mov eax, 39; syscall
+    let code = [
+        0x48, 0xB8, 0x88, 0x77, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11, 0x66, 0x48, 0x0F, 0x6E, 0xC0,
+        0x48, 0x89, 0xC3, 0xB8, 0x27, 0x00, 0x00, 0x00, 0x0F, 0x05,
+    ];
+    let pool = Arc::new(Pool::create(16 * PAGE).unwrap());
+    pool.commit(0, 8 * PAGE).unwrap();
+    pool.write(4 * PAGE, &code).unwrap();
+    let guest = Guest::start(Path::new(HOST), &pool, 0, 2, [0; 9], &Asked::default()).unwrap();
+    let channel = guest.channel.clone();
+    let has = || {
+        channel.reply(Reply::WantFrame);
+        let Some(Request::Frame(frame)) = channel.next() else {
+            panic!("the thread's registers were expected");
+        };
+        channel.reply(Reply::WantState);
+        let Some(Request::Extended { len, .. }) = channel.next() else {
+            panic!("the thread's extended state was expected");
+        };
+        let mut state = channel.state_left(len).unwrap();
+        // Which parts hold values, in the area's header, is not compared: one that holds none has those
+        // it starts with written out, and it may be said of them either way.
+        state[512..520].fill(0);
+        (frame, state)
+    };
+    started(channel.next());
+    let new = has();
+    let text = map(CODE_AT, 4 * PAGE, Access::READ_EXECUTE);
+    assert!(guest.changes.push(text));
+    channel.reply(Reply::SetFrame(entry()));
+    assert_eq!(number_and_first(channel.next()).0, GETPID);
+    assert!(has() != new);
+    // A breakpoint at the code's first instruction: DR0 has it, and DR7 turns it on. The bit of DR7
+    // that is always 1 is no breakpoint's, and a thread takes none that has it.
+    channel.reply(Reply::SetDebug([CODE_AT, 0, 0, 0, 1]));
+    assert_eq!(channel.next(), Some(Request::DebugSet { taken: true }));
+
+    channel.reply(Reply::Renew {
+        changes_at: 6 * PAGE,
+        changes_pages: 2,
+        piece: 0,
+    });
+    assert_eq!(channel.next(), Some(Request::Renewed));
+    assert!(has() == new, "something of the first program is left");
+    let changes = dsx_memory::Changes::new(pool.clone(), 6 * PAGE, 2);
+    assert!(changes.push(text));
+    channel.reply(Reply::SetFrame(entry()));
+    assert_eq!(number_and_first(channel.next()).0, GETPID);
+    channel.reply(Reply::Exit(6));
+    assert_eq!(guest.wait().unwrap().code(), Some(6));
+}
+
 #[test]
 fn fr48_a_guest_process_ends_when_one_thread_is_told_so_whatever_the_others_do() {
     if !hypervisor() {
@@ -841,7 +944,7 @@ fn fr48_the_kernel_side_stops_waiting_when_a_guest_process_ends() {
     }
     let pool = Arc::new(Pool::create(4 * PAGE).unwrap());
     pool.commit(0, 2 * PAGE).unwrap();
-    let guest = Guest::start(Path::new(HOST), &pool, 0, 2, &Asked::default()).unwrap();
+    let guest = Guest::start(Path::new(HOST), &pool, 0, 2, [0; 9], &Asked::default()).unwrap();
     let channel = guest.channel.clone();
     started(channel.next());
     channel.reply(Reply::Exit(3));
@@ -859,7 +962,8 @@ fn nfr5_whoever_waits_for_a_guest_process_that_panics_is_told_by_its_end() {
     }
     let pool = Arc::new(Pool::create(16 * PAGE).unwrap());
     pool.commit(0, 2 * PAGE).unwrap();
-    let guest = Arc::new(Guest::start(Path::new(HOST), &pool, 0, 2, &Asked::default()).unwrap());
+    let guest =
+        Arc::new(Guest::start(Path::new(HOST), &pool, 0, 2, [0; 9], &Asked::default()).unwrap());
     started(guest.channel.next());
     // The count of a change whose record is all zeros.
     pool.write(0, &1u64.to_le_bytes()).unwrap();
@@ -885,7 +989,7 @@ fn fr48_a_guest_process_ends_when_the_kernel_side_lets_go_of_it() {
     let pool = Arc::new(Pool::create(16 * PAGE).unwrap());
     pool.commit(0, 3 * PAGE).unwrap();
     pool.write(text, &[0xEB, 0xFE]).unwrap();
-    let guest = Guest::start(Path::new(HOST), &pool, queue, 2, &Asked::default()).unwrap();
+    let guest = Guest::start(Path::new(HOST), &pool, queue, 2, [0; 9], &Asked::default()).unwrap();
     let channel = guest.channel.clone();
     started(channel.next());
     assert!(guest.changes.push(map(CODE_AT, text, Access::READ_EXECUTE)));
@@ -922,7 +1026,7 @@ fn nfr2_the_kernel_hears_when_a_process_it_let_go_of_has_ended() {
     let start = || {
         let pool = Arc::new(Pool::create(4 * PAGE).unwrap());
         pool.commit(0, 2 * PAGE).unwrap();
-        let guest = Guest::start(Path::new(HOST), &pool, 0, 2, &Asked::default()).unwrap();
+        let guest = Guest::start(Path::new(HOST), &pool, 0, 2, [0; 9], &Asked::default()).unwrap();
         let guest = guest.counted(&ends);
         started(guest.channel.next());
         guest
@@ -977,6 +1081,7 @@ fn fr48_a_program_that_cannot_be_started_is_an_error_not_a_wait() {
         &pool,
         0,
         2,
+        [0; 9],
         &Asked::default()
     )
     .is_err());
@@ -994,7 +1099,7 @@ fn fr48_the_kernel_stops_a_thread_whose_code_asks_for_nothing_and_sends_it_elsew
     pool.commit(0, 3 * PAGE).unwrap();
     pool.write(text, &spins).unwrap();
     pool.write(text + (SECOND_AT - CODE_AT), &leaves).unwrap();
-    let guest = Guest::start(Path::new(HOST), &pool, queue, 2, &Asked::default()).unwrap();
+    let guest = Guest::start(Path::new(HOST), &pool, queue, 2, [0; 9], &Asked::default()).unwrap();
     let channel = guest.channel.clone();
 
     let place = started(channel.next());
@@ -1018,6 +1123,44 @@ fn fr48_the_kernel_stops_a_thread_whose_code_asks_for_nothing_and_sends_it_elsew
 }
 
 #[test]
+fn nfr4_a_call_that_needs_every_register_brings_them() {
+    if !hypervisor() {
+        return;
+    }
+    // mov ebx, 77; mov eax, 39; syscall; mov eax, 15; syscall; jmp to itself
+    let code = [
+        0xBB, 0x4D, 0x00, 0x00, 0x00, 0xB8, 0x27, 0x00, 0x00, 0x00, 0x0F, 0x05, 0xB8, 0x0F, 0x00,
+        0x00, 0x00, 0x0F, 0x05, 0xEB, 0xFE,
+    ];
+    let (queue, text) = (0, 2 * PAGE);
+    let pool = Arc::new(Pool::create(16 * PAGE).unwrap());
+    pool.commit(0, 3 * PAGE).unwrap();
+    pool.write(text, &code).unwrap();
+    let guest = Guest::start(Path::new(HOST), &pool, queue, 2, [0; 9], &Asked::default()).unwrap();
+    let channel = guest.channel.clone();
+
+    started(channel.next());
+    assert!(guest.changes.push(map(CODE_AT, text, Access::READ_EXECUTE)));
+    channel.reply(Reply::SetFrame(entry()));
+    // An ordinary call costs no more than it has to.
+    assert_eq!(number_and_first(channel.next()).0, GETPID);
+    assert_eq!(channel.frame_left(), None);
+    channel.reply(Reply::Return(0));
+
+    // The return from a signal's handler: what came with it is what the thread says when asked.
+    assert_eq!(number_and_first(channel.next()).0, 15);
+    let left = channel.frame_left().expect("the thread's registers");
+    assert_eq!(left[FRAME_RIP], CODE_AT + 19);
+    assert!(left.contains(&77));
+    channel.reply(Reply::WantFrame);
+    assert_eq!(channel.next(), Some(Request::Frame(left)));
+    // They were for that request alone.
+    assert_eq!(channel.frame_left(), None);
+    channel.reply(Reply::Exit(0));
+    assert_eq!(guest.wait().unwrap().code(), Some(0));
+}
+
+#[test]
 fn fr48_the_kernel_reads_and_replaces_a_threads_vector_registers() {
     if !hypervisor() {
         return;
@@ -1035,7 +1178,7 @@ fn fr48_the_kernel_reads_and_replaces_a_threads_vector_registers() {
     let pool = Arc::new(Pool::create(16 * PAGE).unwrap());
     pool.commit(0, 3 * PAGE).unwrap();
     pool.write(text, &code).unwrap();
-    let guest = Guest::start(Path::new(HOST), &pool, queue, 2, &Asked::default()).unwrap();
+    let guest = Guest::start(Path::new(HOST), &pool, queue, 2, [0; 9], &Asked::default()).unwrap();
     let channel = guest.channel.clone();
 
     started(channel.next());
@@ -1087,7 +1230,7 @@ fn fr48_a_stop_asked_of_a_thread_that_waits_in_the_kernel_is_not_lost() {
     let pool = Arc::new(Pool::create(16 * PAGE).unwrap());
     pool.commit(0, 3 * PAGE).unwrap();
     pool.write(text, &code).unwrap();
-    let guest = Guest::start(Path::new(HOST), &pool, queue, 2, &Asked::default()).unwrap();
+    let guest = Guest::start(Path::new(HOST), &pool, queue, 2, [0; 9], &Asked::default()).unwrap();
     let channel = guest.channel.clone();
 
     let place = started(channel.next());
@@ -1112,4 +1255,153 @@ fn fr48_a_stop_asked_of_a_thread_that_waits_in_the_kernel_is_not_lost() {
     assert_eq!(channel.next(), Some(Request::Stopped));
     channel.reply(Reply::Exit(0));
     assert_eq!(guest.wait().unwrap().code(), Some(0));
+}
+
+/// The kernel's side hands the thread its answer and sleeps with the same call. An interrupt stops the
+/// thread all the same, whether it comes while that call is made, or while the code runs.
+#[test]
+fn nfr4_an_interrupt_reaches_a_thread_that_was_handed_its_answer() {
+    if !hypervisor() {
+        return;
+    }
+    // jmp to itself
+    let code = [0xEB, 0xFE];
+    let pool = Arc::new(Pool::create(8 * PAGE).unwrap());
+    pool.commit(0, 3 * PAGE).unwrap();
+    pool.write(2 * PAGE, &code).unwrap();
+    let guest = Guest::start(Path::new(HOST), &pool, 0, 2, [0; 9], &Asked::default()).unwrap();
+    let channel = guest.channel.clone();
+    let place = started(channel.next());
+    assert!(guest
+        .changes
+        .push(map(CODE_AT, 2 * PAGE, Access::READ_EXECUTE)));
+    let mut reply = Reply::SetFrame(entry());
+    for round in 0..200u64 {
+        // Each stop comes a little later than the one before.
+        let stopped = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let from = std::time::Instant::now();
+                while from.elapsed().as_micros() < u128::from(round) {
+                    std::hint::spin_loop();
+                }
+                guest.stop(place);
+            });
+            let next = std::mem::replace(&mut reply, Reply::Resume);
+            channel.reply_and_next(next)
+        });
+        assert_eq!(stopped, Some(Request::Stopped));
+    }
+    channel.reply(Reply::Exit(0));
+    assert_eq!(guest.wait().unwrap().code(), Some(0));
+}
+
+/// A process that can empty itself, or without `empties` one that cannot.
+fn for_children(pool: &Arc<Pool>, empties: bool) -> Guest {
+    Waiting::start(
+        None,
+        Path::new(HOST),
+        pool,
+        &Asked::default(),
+        [0; 9],
+        &[],
+        false,
+    )
+    .and_then(|waiting| waiting.empties(empties).begin(0, 2))
+    .unwrap()
+}
+
+/// The program of a child ended, and the process empties itself for the next one: that one has the
+/// registers of a new thread, no breakpoint of the old program, nothing at its addresses, and a channel
+/// that says nothing of it.
+#[test]
+fn x_fr23_a_process_that_emptied_itself_runs_the_next_child_as_a_new_one() {
+    if !hypervisor() {
+        return;
+    }
+    // mov rax, MARK; movq xmm0, rax; mov rbx, rax; mov rdi, rax; mov eax, 39; syscall;
+    // mov al, [DATA_AT]
+    let mut code = vec![0x48, 0xB8];
+    code.extend(MARK.to_le_bytes());
+    code.extend([
+        0x66, 0x48, 0x0F, 0x6E, 0xC0, 0x48, 0x89, 0xC3, 0x48, 0x89, 0xC7, 0xB8, 0x27, 0, 0, 0,
+        0x0F, 0x05, 0x8A, 0x04, 0x25, 0, 0, 0x60, 0,
+    ]);
+    let pool = Arc::new(Pool::create(16 * PAGE).unwrap());
+    pool.commit(0, 8 * PAGE).unwrap();
+    pool.write(4 * PAGE, &code).unwrap();
+    let guest = for_children(&pool, true);
+    let channel = guest.channel.clone();
+    let has = || {
+        channel.reply(Reply::WantFrame);
+        let Some(Request::Frame(frame)) = channel.next() else {
+            panic!("the thread's registers were expected");
+        };
+        channel.reply(Reply::WantState);
+        let Some(Request::Extended { len, .. }) = channel.next() else {
+            panic!("the thread's extended state was expected");
+        };
+        let mut state = channel.state_left(len).unwrap();
+        // As in the test above: which parts hold values is not compared.
+        state[512..520].fill(0);
+        (frame, state)
+    };
+    started(channel.next());
+    let new = has();
+    let text = map(CODE_AT, 4 * PAGE, Access::READ_EXECUTE);
+    let data = map(DATA_AT, 3 * PAGE, Access::READ_WRITE);
+    assert!(guest.changes.push(text) && guest.changes.push(data));
+    channel.reply(Reply::SetFrame(entry()));
+    assert_eq!(number_and_first(channel.next()), (GETPID, MARK));
+    channel.reply(Reply::SetDebug([CODE_AT, 0, 0, 0, 1]));
+    assert_eq!(channel.next(), Some(Request::DebugSet { taken: true }));
+
+    channel.reply(Reply::Empty);
+    assert_eq!(channel.next(), Some(Request::Emptied));
+    guest.emptied();
+    // The old queue is something else by now, and the process reads it no more.
+    pool.write(0, &[0xFF; 64]).unwrap();
+    let (handle, made) = pool.piece(0).unwrap();
+    let piece = guest.give_piece(0, handle, made).unwrap();
+    channel.reply(Reply::Renew {
+        changes_at: 6 * PAGE,
+        changes_pages: 2,
+        piece,
+    });
+    assert_eq!(channel.next(), Some(Request::Renewed));
+    assert!(has() == new, "something of the last program is left");
+    let changes = dsx_memory::Changes::new(pool.clone(), 6 * PAGE, 2);
+    // The page is not there before it is the new program's, and no breakpoint stops it there.
+    channel.reply(Reply::SetFrame(entry()));
+    let Some(Request::Memory { address, .. }) = channel.next() else {
+        panic!("the last program's code is still there");
+    };
+    assert_eq!(address, CODE_AT);
+    assert!(changes.push(text));
+    channel.reply(Reply::Resume);
+    assert_eq!(number_and_first(channel.next()), (GETPID, MARK));
+    channel.reply(Reply::Return(0));
+    assert!(matches!(
+        channel.next(),
+        Some(Request::Memory {
+            address: DATA_AT,
+            ..
+        })
+    ));
+    channel.reply(Reply::Exit(6));
+    assert_eq!(guest.wait().unwrap().code(), Some(6));
+}
+
+/// One that kept what it let go of as it was may not have a next program: it ends itself.
+#[test]
+fn x_fr23_a_process_that_was_not_to_empty_itself_ends_when_it_is_asked_to() {
+    if !hypervisor() {
+        return;
+    }
+    let pool = Arc::new(Pool::create(16 * PAGE).unwrap());
+    pool.commit(0, 8 * PAGE).unwrap();
+    let guest = for_children(&pool, false);
+    started(guest.channel.next());
+    guest.channel.reply(Reply::Empty);
+    assert_eq!(guest.channel.next(), None);
+    assert_ne!(guest.wait().unwrap().code(), Some(0));
 }

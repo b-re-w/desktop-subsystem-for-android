@@ -26,7 +26,6 @@ use dsa_host_core::host_keys::{HardwareOrStore, HostKeyStore, SealedKeys, Stored
 use dsa_host_core::passkeys::PasskeyService;
 use dsa_host_core::session::Session;
 use dsa_host_unix::backup_folder::own_rights;
-use dsa_host_unix::https_get::CurlHttpsGet;
 use dsa_transport::Listener;
 
 use crate::keychain::KeychainKeys;
@@ -96,7 +95,7 @@ pub fn serve(
     )));
     session.serve_keymint_port(keymint, build);
 
-    let fetch = CurlHttpsGet::new("/usr/bin/curl");
+    let fetch = dsa_host_core::update::web(crate::VERSION);
     session.serve_passkeys(Arc::new(
         PasskeyService::new(Arc::new(fetch)).with_no_authenticator_reason(NO_DEVICE_LENDER),
     ));

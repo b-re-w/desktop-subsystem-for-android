@@ -211,7 +211,7 @@ pub struct TaskUpdated {
 /// apps" permission (SYSTEM_ALERT_WINDOW), such as floating lyrics, a chat head or a screen
 /// filter. It is not part of any task, so the agent reports it as a window of its own, in a
 /// TaskUpdated with `overlay` set, and the host shows it in a borderless window of its own that
-/// stays above the others. The hwcomposer sends its frames as it sends a task's (TaskFrames),
+/// stays above the others (a dialog of the system, `system_dialog`, does not). The hwcomposer sends its frames as it sends a task's (TaskFrames),
 /// and TaskRemoved ends it: when its app removes or hides it, when the app's process dies.
 ///
 /// An overlay's ID is in the same space as task IDs and never equals one: the agent numbers
@@ -257,6 +257,12 @@ pub struct OverlayWindow {
     /// app with no task, which the host shows on its own. `package_name` is then that app's.
     #[prost(int32, tag = "5")]
     pub owner_task_id: i32,
+    /// Whether the window is a dialog of the system rather than an app's overlay, about an app or
+    /// about none. The type does not say it: an app built for Android 7.1 or older adds its
+    /// overlays with the same types. The host's window of a dialog of the system is an ordinary
+    /// one among the user's windows, which others may cover; an app's overlay stays above them.
+    #[prost(bool, tag = "6")]
+    pub system_dialog: bool,
 }
 /// Host to guest: the apps whose tasks start below the title bar, as the user chose for each
 /// (the per-app window setting). A task of one of these packages gets no status bar inset,
@@ -684,7 +690,8 @@ pub struct InstalledApp {
     #[prost(uint32, tag = "16")]
     pub uid: u32,
 }
-/// An installed app that no launcher lists.
+/// An installed app that no launcher lists. Its icon comes in a message of its own
+/// (UnlistedAppIcon), as those of the others do.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct UnlistedApp {
     #[prost(string, tag = "1")]
@@ -695,6 +702,21 @@ pub struct UnlistedApp {
     /// As InstalledApp's.
     #[prost(uint32, tag = "3")]
     pub uid: u32,
+}
+/// Guest to host, from the agent: the icon of an app that no launcher lists, whose processes the
+/// host shows by it. The agent sends it on each connection for every such app, and again when the
+/// app is updated, before the InstalledApps that names the app.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct UnlistedAppIcon {
+    #[prost(string, tag = "1")]
+    pub package_name: ::prost::alloc::string::String,
+    /// As InstalledApp's.
+    #[prost(bytes = "vec", tag = "2")]
+    pub icon_png: ::prost::alloc::vec::Vec<u8>,
+    /// When the app was last updated, in milliseconds since the Unix epoch: the host keeps what it
+    /// made for an app until this changes.
+    #[prost(uint64, tag = "3")]
+    pub last_update_time_ms: u64,
 }
 /// The native libraries of one ABI: the file names under `lib/<abi>/` of an APK, or of an APK
 /// and its splits together.
@@ -806,9 +828,9 @@ pub struct UninstallResult {
 pub struct InstalledApps {
     #[prost(string, repeated, tag = "1")]
     pub package_names: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
-    /// The installed apps that no launcher lists and that may use the network, by package name: a
-    /// turned off app, a keyboard, a part of the system that runs as an app does. The host shows
-    /// them only where it names whose a port of the guest is.
+    /// The installed apps that no launcher lists, by package name: a turned off app, a keyboard, a
+    /// part of the system that runs as an app does. The host shows them only where it names whose a
+    /// process or a port of the guest is.
     #[prost(message, repeated, tag = "2")]
     pub unlisted_apps: ::prost::alloc::vec::Vec<UnlistedApp>,
     /// Whether that is every app: false while the user's storage is locked, when only the apps
@@ -1825,6 +1847,25 @@ pub struct GoogleDeviceId {
     #[prost(string, tag = "1")]
     pub id: ::prost::alloc::string::String,
 }
+/// Host to guest, to the agent: asks for DataChecked. The host asks once Android has booted, and
+/// only until Android has opened its data once.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct CheckData {}
+/// Guest to host, from the agent: whether Android can use the data it runs on. It answers
+/// CheckData once the user's storage is unlocked and the agent has read the start of each
+/// installed app's APK from /data.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct DataChecked {
+    /// The ID of the file system /data is on (f_fsid of statvfs).
+    #[prost(fixed64, tag = "1")]
+    pub file_system: u64,
+    /// How many installed apps' files were read.
+    #[prost(uint32, tag = "2")]
+    pub apps: u32,
+    /// Empty when all of them were read; otherwise what could not be, in words.
+    #[prost(string, tag = "3")]
+    pub problem: ::prost::alloc::string::String,
+}
 /// One app's root elevation level, with the Android uid the kernel keys su visibility on.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct RootApp {
@@ -1954,6 +1995,16 @@ pub struct ShellExited {
     pub exit_code: i32,
     #[prost(string, tag = "3")]
     pub error: ::prost::alloc::string::String,
+}
+/// Guest to host: a shell took this many more bytes of its ShellInput. The host has at most
+/// SHELL_INPUT_WINDOW bytes on the way that no such message has answered yet; the guest hangs a
+/// shell up whose host sends more.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ShellInputTaken {
+    #[prost(uint64, tag = "1")]
+    pub shell_id: u64,
+    #[prost(uint32, tag = "2")]
+    pub count: u32,
 }
 /// Guest to host, from the agent, which is Android's required package verifier: an install
 /// (by any path: a store, a browser or file app, the host, adb) waits for the host's answer,
@@ -3789,6 +3840,12 @@ pub struct AccessibilityNode {
     /// Set for a top-level node: the window it is the root of.
     #[prost(message, optional, tag = "35")]
     pub window: ::core::option::Option<NodeWindow>,
+    /// What names the node for as long as its window and it live, in every tree of the task and
+    /// whoever reads it: Android's own ID of the window and of the node in it. Another epoch or
+    /// watch gives the node the same one, and no other node ever gets it. Empty when the guest
+    /// cannot say.
+    #[prost(string, tag = "36")]
+    pub stable_id: ::prost::alloc::string::String,
 }
 /// Guest to host, from the agent: something a screen reader should say for a watched task: an
 /// app's announcement or a toast it showed. Sent only while a screen reader listens.
@@ -5092,7 +5149,7 @@ pub struct SpellingResult {
 pub struct Envelope {
     #[prost(
         oneof = "envelope::Body",
-        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 377, 19, 408, 409, 410, 417, 418, 20, 21, 22, 23, 24, 25, 26, 27, 31, 28, 29, 40, 46, 41, 48, 407, 416, 419, 110, 140, 142, 143, 152, 153, 154, 402, 403, 404, 405, 406, 411, 412, 413, 450, 451, 452, 414, 415, 42, 47, 43, 44, 45, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 30, 50, 51, 52, 53, 54, 70, 71, 72, 73, 730, 731, 74, 75, 76, 77, 78, 79, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 80, 81, 82, 83, 84, 85, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 220, 221, 222, 223, 224, 225, 226, 141, 200, 201, 202, 240, 241, 242, 260, 261, 262, 263, 264, 265, 266, 267, 155, 156, 834, 835, 340, 383, 341, 342, 343, 344, 290, 350, 351, 352, 353, 354, 380, 381, 382, 620, 621, 622, 623, 624, 625, 626, 627, 628, 629, 630, 631, 470, 471, 472, 473, 640, 641, 642, 643, 644, 645, 646, 647, 648, 649, 650, 651, 652, 653, 654, 655, 656, 657, 658, 680, 681, 682, 683, 684, 690, 691, 710, 715, 716, 717, 740, 741, 800, 801, 802, 803, 804, 805, 806, 807, 808, 809, 810, 811, 812, 813, 814, 815, 816, 817, 818, 819, 820, 821, 822, 823, 824, 825, 826, 827, 828, 829, 830, 831, 832, 833, 836, 900, 901, 902, 903, 904, 920, 921, 922, 923, 924, 925"
+        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 377, 19, 408, 409, 410, 417, 418, 20, 21, 22, 23, 930, 24, 25, 26, 27, 31, 28, 29, 40, 46, 41, 48, 407, 416, 419, 110, 140, 142, 143, 152, 153, 154, 402, 403, 404, 405, 406, 411, 412, 413, 450, 451, 452, 414, 415, 42, 47, 43, 44, 45, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 30, 50, 51, 52, 53, 54, 70, 71, 72, 73, 730, 731, 74, 75, 76, 77, 78, 79, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 80, 81, 82, 83, 84, 85, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 220, 221, 222, 223, 224, 225, 226, 141, 200, 201, 202, 240, 241, 242, 260, 261, 262, 263, 264, 265, 266, 267, 155, 156, 834, 835, 340, 383, 341, 342, 343, 344, 290, 350, 351, 352, 353, 354, 380, 381, 382, 620, 621, 622, 623, 624, 625, 626, 627, 628, 629, 630, 631, 470, 471, 472, 473, 640, 641, 642, 643, 644, 645, 646, 647, 648, 649, 650, 651, 652, 653, 654, 655, 656, 657, 658, 680, 681, 682, 683, 684, 690, 691, 710, 715, 716, 717, 740, 741, 800, 801, 802, 803, 804, 805, 806, 807, 808, 809, 810, 811, 812, 813, 814, 815, 816, 817, 818, 819, 820, 821, 822, 823, 824, 825, 826, 827, 828, 829, 830, 831, 832, 833, 836, 900, 901, 902, 903, 904, 905, 906, 920, 921, 922, 923, 924, 925, 926"
     )]
     pub body: ::core::option::Option<envelope::Body>,
 }
@@ -5158,6 +5215,8 @@ pub mod envelope {
         InstalledApp(super::InstalledApp),
         #[prost(message, tag = "23")]
         InstalledApps(super::InstalledApps),
+        #[prost(message, tag = "930")]
+        UnlistedAppIcon(super::UnlistedAppIcon),
         #[prost(message, tag = "24")]
         AgentConnected(super::AgentConnected),
         #[prost(message, tag = "25")]
@@ -5636,6 +5695,10 @@ pub mod envelope {
         UserAuthResult(super::UserAuthResult),
         #[prost(message, tag = "904")]
         FingerprintTouch(super::FingerprintTouch),
+        #[prost(message, tag = "905")]
+        CheckData(super::CheckData),
+        #[prost(message, tag = "906")]
+        DataChecked(super::DataChecked),
         #[prost(message, tag = "920")]
         ShellOpen(super::ShellOpen),
         #[prost(message, tag = "921")]
@@ -5648,6 +5711,8 @@ pub mod envelope {
         ShellOutput(super::ShellOutput),
         #[prost(message, tag = "925")]
         ShellExited(super::ShellExited),
+        #[prost(message, tag = "926")]
+        ShellInputTaken(super::ShellInputTaken),
     }
 }
 /// The protocol version. CURRENT goes up when the meaning of existing messages changes.

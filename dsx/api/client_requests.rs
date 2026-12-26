@@ -13,7 +13,7 @@ use dsx_window::touch_gestures::TouchGesturesState;
 use dsx_window::widget_stacks;
 use dsx_window::widgets::{Placement, Widget, WidgetGallery, WidgetPreview, WidgetProvider};
 
-use crate::client::{Client, ClientError, Subsystem};
+use crate::client::{Client, ClientError, Subsystem, UNTIL_CLOSED};
 use crate::dispatch::{
     app_icon_from_wire, placement_to_wire, preview_from_wire, provider_from_wire, widget_from_wire,
 };
@@ -56,6 +56,52 @@ impl<S: Subsystem> Client<S> {
         }))
     }
 
+    /// Takes a picture of the window of task `task_id` in `size`, or, with `scale_only`, asks
+    /// only for the scale the window shows the task at.
+    pub fn take_screenshot(
+        &mut self,
+        task_id: i32,
+        size: dsx_window::screenshot::ScreenshotSize,
+        scale_only: bool,
+    ) -> Result<types::Screenshot, ClientError<S>> {
+        use dsx_window::screenshot::ScreenshotSize;
+        let size = match size {
+            ScreenshotSize::Android => types::ScreenshotSize::Android,
+            ScreenshotSize::Window => types::ScreenshotSize::Window,
+        };
+        let take = types::TakeScreenshot {
+            task_id,
+            size: size as i32,
+            scale_only,
+        };
+        match self.exchange(request::Body::TakeScreenshot(take), self.timeout())? {
+            response::Body::Screenshot(screenshot) => Ok(screenshot),
+            _ => Err(ClientError::Malformed(
+                "expected a picture of the app".into(),
+            )),
+        }
+    }
+
+    /// Gives the service the frame a task's window showed, for a picture of the app
+    /// ([`TaskRequest::AnswerCapture`]).
+    pub fn answer_capture_frame(
+        &mut self,
+        capture: &dsx_window::screenshot::FrameCapture,
+    ) -> Result<(), ClientError<S>> {
+        self.done(request::Body::AnswerCaptureFrame(
+            types::AnswerCaptureFrame {
+                capture_id: capture.capture_id,
+                png: capture.png.clone(),
+                width: capture.width,
+                height: capture.height,
+                scale: capture.scale_factor(),
+                no_window: capture.no_window,
+                error: capture.error.clone(),
+                no_secure_layer: capture.no_secure_layer,
+            },
+        ))
+    }
+
     /// Tells the service whether the caller's window manager can turn the host's touch
     /// gestures off, which the settings then report.
     pub fn report_touch_gestures(
@@ -68,6 +114,18 @@ impl<S: Subsystem> Client<S> {
                 problem: state.problem().to_string(),
             },
         ))
+    }
+
+    /// Whether the process `process_id` is the one the caller's guest's kernel runs in. While a
+    /// start is under way the answer waits for it.
+    pub fn is_kernel_process(&mut self, process_id: u32) -> Result<bool, ClientError<S>> {
+        let asked = types::IsKernelProcess { process_id };
+        match self.exchange(request::Body::IsKernelProcess(asked), UNTIL_CLOSED)? {
+            response::Body::KernelProcess(answer) => Ok(answer.is_kernel),
+            _ => Err(ClientError::Malformed(
+                "expected whether a process is the kernel's".into(),
+            )),
+        }
     }
 
     /// The app tasks of the caller's guest.
@@ -259,6 +317,7 @@ impl<S: Subsystem> Client<S> {
             TaskRequest::AnswerKeys { press_id, outcome } => {
                 self.answer_window_keys(*press_id, *outcome)
             }
+            TaskRequest::AnswerCapture(capture) => self.answer_capture_frame(capture),
             TaskRequest::CaptionCompat {
                 below_title_bar,
                 keep_focus,
@@ -287,6 +346,14 @@ impl<S: Subsystem> Client<S> {
                 request_id,
                 accepted,
             } => self.answer_pin_shortcut(*request_id, *accepted),
+            // No subsystem of this API has a guest that follows its windows; the windows of one
+            // that has none never say where they are or which is active.
+            TaskRequest::WindowPlaced { .. } | TaskRequest::ActiveWindow { .. } => {
+                Err(ClientError::Service {
+                    code: types::ErrorCode::UnknownRequest,
+                    detail: format!("{} does not follow its windows", S::GUEST_MODEL.name),
+                })
+            }
         }
     }
 

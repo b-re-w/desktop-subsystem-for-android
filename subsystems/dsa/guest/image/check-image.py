@@ -21,10 +21,12 @@ app users open is not compiled for the guest's boot image and its own dex, when 
 published build shipped compiled lost its odex, vdex or app image, or has one made for
 other dex, another boot image or another compiler filter, when a first boot would copy an odex
 to /data or compile an app, when the files
-do not match image.json, when an arm64 image carries an ARM translation package or an x86_64
+do not match image.json, when the list of apps beside the disks lacks an app of the image, or
+the icon or the languages of one that starts before Android can list it, when an arm64 image carries an ARM translation package or an x86_64
 image's default one does not match image.json or would be refused by the host, when the patched
 framework image.json names (SurfaceFlinger, libhwui and libEGL from the Framework build) is not
-in the image as built, when DSA's KeyMint from the same build, when image.json names it, is not
+in the image as built, when only one of dsa-channeld and libinputflinger has the mouse that says
+where the pointer is, when DSA's KeyMint from the same build, when image.json names it, is not
 in the image as built, would not start in the KeyMint HAL's domain or lacks a library, or runs
 beside a KeyMint APEX the kernel command line still selects, when the kernel or a DSA guest
 binary is built for another
@@ -32,7 +34,9 @@ architecture than the image's, when the ramdisk lacks the directories and links 
 first stage init needs, when the network adapter is not shown to Android as Wi-Fi with its
 address and DNS servers from DHCP, when the kernel command line, a mount table or an init script
 names a disk by its kernel name (/dev/block/sda), which follows the order the disks were
-probed in.
+probed in, when one of the example programs the image leaves out is still there or a file still
+needs it, when nothing keeps the guest from suspending, or when a property file would have
+audioserver wait for a parameter parser the image does not have.
 
 The signatures are read from the apps themselves. sign_target_files_apks copies
 META/apkcerts.txt over unchanged, so that file still names AOSP's keys after signing.
@@ -56,6 +60,7 @@ from pathlib import Path
 SPEC = importlib.util.spec_from_file_location("make_image", Path(__file__).with_name("make-image.py"))
 make_image = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(make_image)
+app_list = make_image.app_list
 
 image = Path(sys.argv[1])
 keys = Path(sys.argv[2])
@@ -96,6 +101,16 @@ for name, expected in manifest["files"].items():
 
 with zipfile.ZipFile(image / "signed-target_files.zip") as z:
     names = z.namelist()
+    apps = []
+    for name in filter(make_image.PARTITION_APK.fullmatch, names):
+        try:
+            app = app_list.app_of(z.read(name))
+        except app_list.UNREADABLE as why:
+            problems.append(f"{name}: what app it is cannot be read: {why!r}")
+            continue
+        if app is not None:
+            apps.append(app.package)
+    problems += app_list.list_problems(image / app_list.LIST_NAME, apps)
     # Mount tables, init scripts and shell scripts find disks by partition name or UUID; a
     # kernel disk name (sda) points at whichever disk the kernel found first.
     for name in names:
@@ -201,6 +216,11 @@ with zipfile.ZipFile(image / "signed-target_files.zip") as z:
     # that waits behind every tracefs write made at the same time. Wi-Fi's trace
     # instance setup made enough of them to hold lmkd's main loop past its watchdog, which
     # then killed the app just opened.
+    if make_image.CUTTLEFISH_RC in names:
+        loads = make_image.module_loads(z.read(make_image.CUTTLEFISH_RC).decode())
+        if loads:
+            problems.append(f"{make_image.CUTTLEFISH_RC} still loads kernel modules ({'; '.join(loads)}), "
+                            "which the guest's kernel takes none of, and init waits for each")
     if "SYSTEM/etc/init/wifi.rc" in names and re.search(
             r"^on property:sys\.boot_completed=1 && property:sys\.wifitracing\.started=0\s*$",
             z.read("SYSTEM/etc/init/wifi.rc").decode(), re.MULTILINE):
@@ -302,8 +322,6 @@ with zipfile.ZipFile(image / "signed-target_files.zip") as z:
     # from the Framework build among them), and every odex against those boot images, or ART
     # throws them away and the framework and the apps run interpreted.
     problems += make_image.boot_image_problems(z)
-    if "VENDOR/etc/fstab.dsa" not in names:
-        problems.append("the mount table fstab.dsa is missing")
     problems += make_image.direct_mapped_problems(names, z.read, manifest.get("direct_mapped"))
     if "SYSTEM/etc/selinux/plat_sepolicy.cil" not in names:
         problems.append("plat_sepolicy.cil is missing from the image")
@@ -340,6 +358,9 @@ with zipfile.ZipFile(image / "signed-target_files.zip") as z:
         if "VENDOR/bin/hw/dsa-sensors" in names:
             problems += make_image.memfd_sharing_problems(
                 plat_sepolicy, sharing=make_image.MEMFD_SHARING_SENSORS, to_apps=[])
+
+    # The example programs the image leaves out, and what took over from them.
+    problems += make_image.example_service_problems(names, z.read)
 
     # One declaration of each HAL instance across the vendor manifest, its fragments and the
     # active vendor APEXes, and one for every instance a DSA service registers.
@@ -380,6 +401,10 @@ with zipfile.ZipFile(image / "signed-target_files.zip") as z:
     if "META/file_contexts.bin" in names and b"dsa_channeld_exec" not in z.read("META/file_contexts.bin"):
         problems.append("META/file_contexts.bin does not label dsa-channeld, so the vendor image leaves it "
                         "vendor_file and init refuses to start it")
+    # Which app each process is of, as the zygotes alone may say.
+    if "SYSTEM/etc/selinux/plat_sepolicy.cil" in names:
+        problems += make_image.app_program_policy_problems(
+            z.read("SYSTEM/etc/selinux/plat_sepolicy.cil").decode())
     # Root elevation: the su client apps run, the elevation helper only it reaches, and the su
     # guard that hides su from every app the host did not allow.
     if "VENDOR/bin/dsa-channeld" in names:
@@ -388,6 +413,8 @@ with zipfile.ZipFile(image / "signed-target_files.zip") as z:
         problems += make_image.keymint_key_problems(names, z.read)
         # The host's root certificates among Android's system certificates.
         problems += make_image.cacerts_problems(names, z.read)
+        # The mouse's two halves, the daemon's device and the framework's input reader, of one source.
+        problems += make_image.pointer_place_problems(names, z.read)
         # A trigger of the daemon's script that init drops.
         problems += make_image.vendor_trigger_problems(names, z.read)
 
@@ -477,6 +504,9 @@ with zipfile.ZipFile(image / "signed-target_files.zip") as z:
     problems += make_image.display_rotation_problems(names, z.read)
     if "SYSTEM/etc/init/dsa-trace.rc" not in names:
         problems.append("SYSTEM/etc/init/dsa-trace.rc is missing, so the input trace has no main thread timing")
+    for needed in ["SYSTEM/etc/dsa/boot-record.sh", "SYSTEM/bin/awk"]:
+        if needed not in names:
+            problems.append(f"{needed} is missing, so the record of Android's start stays empty")
 
     # ARM app translation: an installed package is mounted and its properties imported only
     # when the host says so at boot; without one, nothing in the image may turn a bridge on.
@@ -551,6 +581,10 @@ with zipfile.ZipFile(image / "signed-target_files.zip") as z:
     # The add-on disk the Google apps and a user's ARM translation package are mounted from.
     problems += make_image.addon_disk_problems(names, z.read)
     problems += make_image.widevine_problems(names, z.read)
+    # A zygote started before the network's BPF programs, and the system_server that waits for them.
+    problems += make_image.zygote_first_problems(names, z.read)
+    # The programs init starts beside the rest of the start, and where it waits for them.
+    problems += make_image.work_beside_problems(names, z.read)
     if "SYSTEM/etc/dsa/gapps-on.prop" in names:
         on = [line.strip() for line in
               z.read("SYSTEM/etc/dsa/gapps-on.prop").decode(errors="replace").splitlines()]
@@ -840,11 +874,9 @@ identity = manifest.get("identity") or {}
 if not all(identity.get(k) for k in ("release", "id", "incremental", "tags")):
     problems.append(f"image.json does not name the build's release, ID, incremental version and tags: {identity}")
 
-disks_to_check = [d for d in ["system.vhdx", "data.vhdx"] if (image / d).exists()]
-if not disks_to_check and (image / "disk.vhdx").exists():
-    disks_to_check = ["disk.vhdx"]
+disks_to_check = [d for d in ["system.vhdx"] if (image / d).exists()]
 if not disks_to_check:
-    problems.append("no guest disk image found")
+    problems.append("system.vhdx is missing")
 for disk_file in disks_to_check:
     try:
         qemu_img = shutil.which("qemu-img") or "qemu-img"
@@ -854,12 +886,11 @@ for disk_file in disks_to_check:
         print(f"{disk_file}: {info['virtual-size'] >> 30} GiB virtual, {info.get('actual-size', 0) >> 20} MiB on disk")
     except Exception as e:
         problems.append(f"could not inspect {disk_file}: {e}")
-if "system.vhdx" in disks_to_check:
-    if "androidboot.boot_devices=" not in manifest["kernel_cmdline"]:
-        problems.append("the kernel command line does not name the boot devices")
-else:
-    if "androidboot.boot_part_uuid=" not in manifest["kernel_cmdline"]:
-        problems.append("the kernel command line does not name the disk")
+# The host is the guest's bootloader: at each boot it says where the disks are, which table mounts
+# them and how it verified the image, so the image says none of it.
+for word in manifest["kernel_cmdline"].split():
+    if word.startswith(make_image.HOST_GIVEN_WORDS):
+        problems.append(f"the kernel command line says {word}, which is the host's to give")
 if f"blkdevparts={make_image.SYSTEM_DISK_GUID}:" not in manifest["kernel_cmdline"]:
     problems.append("the kernel command line does not name the partitions of the "
                     f"system disk by its GUID {make_image.SYSTEM_DISK_GUID}")
@@ -868,15 +899,7 @@ for reference in make_image.kernel_disk_names(manifest["kernel_cmdline"]):
                     "which changes when the host attaches another disk")
 if "androidboot.selinux=permissive" in manifest["kernel_cmdline"]:
     problems.append("the kernel command line sets SELinux to permissive")
-# The host is the guest's bootloader: it verifies the image at each boot and says how it was
-# booted, so the image says only the unlocked state a host from before that needs, which a
-# verifying host removes, and signs image.json so the host can trust what it records.
-boot_words = [word for word in manifest["kernel_cmdline"].split()
-              if word.startswith(("androidboot.verifiedbootstate=", "androidboot.vbmeta.", "androidboot.veritymode="))]
-if sorted(boot_words) != sorted(make_image.OLD_HOST_BOOT_STATE):
-    problems.append(f"the kernel command line's verified boot words are {boot_words}, not "
-                    f"{list(make_image.OLD_HOST_BOOT_STATE)}: a host from before it verified the boot "
-                    "needs those to start the image, and anything more is the verifying host's to give")
+# The host trusts what image.json records by its signature.
 problems += make_image.manifest_signature_problems(image, keys)
 for boot_arg in [
     "androidboot.hardware.gltransport=hvsocket",

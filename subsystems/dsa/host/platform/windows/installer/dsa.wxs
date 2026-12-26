@@ -32,9 +32,9 @@
   SettingsDir (the built settings app and APK Installer: their executables, .exe.config
   files and language folders), and,
   when an image is bundled, ImageDir and ImageVersion, plus ImageManifest when the image
-  is one make-image.py made (image.json, initrd.img, disk.vhdx) and ImageKernel, the file
-  name of its own kernel, when it carries one. KernelName is the kernel's file name,
-  vmlinux.
+  is one make-image.py made (image.json, initrd.img, system.vhdx), and
+  ImageApps is defined when it carries the list of its apps (apps.zip). KernelName is the
+  kernel's file name, vmlinux.
 
   Arch is the package's platform, x64 or arm64, as passed to `wix build -arch`. An arm64
   package installs only on ARM64 Windows; the x64 one installs wherever it did before.
@@ -322,6 +322,10 @@
                 <File Id="DsaExe" Source="$(SourceDir)\dsa.exe" KeyPath="yes" />
                 <Environment Id="Path" Name="PATH" Value="[INSTALLFOLDER]" Part="last" Action="set" System="yes" Permanent="no" />
             </Component>
+            <!-- The picture of DSA's profiles in Windows Terminal, which takes a picture file. -->
+            <Component Id="DsaIcon" Guid="*">
+                <File Id="DsaIcon" Source="$(SourceDir)\dsa.ico" KeyPath="yes" />
+            </Component>
             <!-- DSA's own notification area icon, with [Stop all] and [Start]. It is a program
                  of its own because [Stop all] ends the window manager. -->
             <Component Id="TrayExe" Guid="*">
@@ -345,8 +349,15 @@
             <Component Id="ProcessExe" Guid="*">
                 <File Id="ProcessExe" Source="$(SourceDir)\dsa-process.exe" KeyPath="yes" />
             </Component>
-            <!-- The app window host. The window manager copies it for each Android app into
-                 the user's profile (%LOCALAPPDATA%\DSA\apps\<package>\<Label>.exe), named and drawn as the app. -->
+            <!-- What an Android app's window and processes are children of while it runs, so that
+                 Task Manager shows them in one row. -->
+            <Component Id="AppGroupExe" Guid="*">
+                <File Id="AppGroupExe" Source="$(SourceDir)\dsa-app.exe" KeyPath="yes" />
+            </Component>
+            <!-- The app window host. Each Android app runs it, and the two programs above, under the
+                 app's own name: further names of the same files, which the service makes in the
+                 apps folder here (apps\<user>\<package>\<Label>.exe), with the app's name and
+                 icon beside them. -->
             <Component Id="AppWindowExe" Guid="*">
                 <File Id="AppWindowExe" Source="$(SourceDir)\dsa-app-window.exe" KeyPath="yes" />
                 <!-- Android's files are only in Explorer's navigation pane, so Windows search
@@ -693,24 +704,15 @@
             <Component Id="FirstImageManifest" Guid="*">
                 <File Id="FirstImageManifest" Source="$(ImageDir)\image.json" KeyPath="yes" DiskId="2" />
             </Component>
-            <?ifdef ImageSplitDisks ?>
             <Component Id="FirstImageSystem" Guid="*">
                 <File Id="FirstImageSystem" Source="$(ImageDir)\system.vhdx" KeyPath="yes" DiskId="2" />
             </Component>
-            <Component Id="FirstImageData" Guid="*">
-                <File Id="FirstImageData" Source="$(ImageDir)\data.vhdx" KeyPath="yes" DiskId="2" />
-            </Component>
-            <?else?>
-            <Component Id="FirstImageDisk" Guid="*">
-                <File Id="FirstImageDisk" Source="$(ImageDir)\disk.vhdx" KeyPath="yes" DiskId="2" />
-            </Component>
-            <?endif?>
             <Component Id="FirstImageInitrd" Guid="*">
                 <File Id="FirstImageInitrd" Source="$(ImageDir)\initrd.img" KeyPath="yes" DiskId="2" />
             </Component>
-            <?ifdef ImageKernel ?>
-            <Component Id="FirstImageKernel" Guid="*">
-                <File Id="FirstImageKernel" Source="$(ImageDir)\$(ImageKernel)" KeyPath="yes" DiskId="2" />
+            <?ifdef ImageApps ?>
+            <Component Id="FirstImageApps" Guid="*">
+                <File Id="FirstImageApps" Source="$(ImageDir)\apps.zip" KeyPath="yes" DiskId="2" />
             </Component>
             <?endif?>
             <?ifdef ImageNotice ?>
@@ -733,6 +735,24 @@
         <CustomAction Id="RemoveImages"
                       FileRef="HostdExe"
                       ExeCommand="remove-images &quot;[IMAGESFOLDER]&quot;"
+                      Execute="deferred"
+                      Impersonate="no"
+                      Return="ignore" />
+        <!-- The terminal's profiles (a JSON fragment in %ProgramData%\Microsoft\Windows Terminal\Fragments\DSA),
+             which the service writes at each start. Not a file of this package either. -->
+        <CustomAction Id="RemoveTerminalProfiles"
+                      FileRef="HostdExe"
+                      ExeCommand="remove-terminal-profiles"
+                      Execute="deferred"
+                      Impersonate="no"
+                      Return="ignore" />
+        <!-- An image comes with its system disk compressed, and Android runs from the uncompressed
+             one: it is made here, before the service starts, so no start of Android waits for it, and
+             the compressed one goes. After a repair, which brings the compressed one back, the disk
+             is checked, and made again when it is damaged. What fails here the service does. -->
+        <CustomAction Id="ReadyImage"
+                      FileRef="HostdExe"
+                      ExeCommand="ready-image &quot;[DATAFOLDER]dsa-hostd.json&quot;"
                       Execute="deferred"
                       Impersonate="no"
                       Return="ignore" />
@@ -765,10 +785,11 @@
              names, which the user may change. Where the firewall's service does not answer, the
              installation goes on: nothing is recorded, and the next update tries again. If an
              installation that made the rules rolls back, UndoFirewallRules takes them back.
-             A real uninstall removes every rule of the program, as a commit action: only once it
-             can no longer be cancelled or fail, so one that is leaves the rules as the user has
-             them. With rollback disabled no commit action runs, and RemoveFirewallRulesNow does
-             it as a deferred action instead. -->
+             A real uninstall removes every rule of the program, and the apps' own programs, which
+             the service made in the apps folder, with theirs, as a commit action: only once it can
+             no longer be cancelled or fail, so one that is leaves the rules as the user has them.
+             With rollback disabled no commit action runs, and RemoveFirewallRulesNow does it as a
+             deferred action instead. -->
         <CustomAction Id="SetFirewallRules"
                       BinaryRef="StopProgramsHost"
                       ExeCommand="set-firewall-rules &quot;[INSTALLFOLDER]&quot;"
@@ -811,6 +832,13 @@
              already removed. Not on an upgrade or repair, whose data belongs to the version that
              stays. -->
         <CustomAction Id="RollbackMachineData"
+                      BinaryRef="StopProgramsHost"
+                      ExeCommand="remove-machine-data &quot;[DATAFOLDER]&quot;"
+                      Execute="rollback"
+                      Impersonate="no"
+                      Return="ignore" />
+        <!-- The same for the system disk ReadyImage makes, before RollbackMachineData is due. -->
+        <CustomAction Id="RollbackReadyImage"
                       BinaryRef="StopProgramsHost"
                       ExeCommand="remove-machine-data &quot;[DATAFOLDER]&quot;"
                       Execute="rollback"
@@ -999,6 +1027,7 @@
             <Custom Action="RemoveMachineData" Before="RemoveFiles" Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE AND NOT REINSTALL AND ?HostdExe=3 AND $HostdExe=2" />
             <Custom Action="RemoveImages" Before="RemoveFiles" Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE AND NOT REINSTALL AND ?HostdExe=3 AND $HostdExe=2" />
             <Custom Action="RemoveUpdates" Before="RemoveFiles" Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE AND NOT REINSTALL AND ?HostdExe=3 AND $HostdExe=2" />
+            <Custom Action="RemoveTerminalProfiles" Before="RemoveFiles" Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE AND NOT REINSTALL AND ?HostdExe=3 AND $HostdExe=2" />
             <!-- Native images: made once the executables are in place (installation, upgrade,
                  repair), removed before the files on a real uninstall. An upgrade removing the
                  version before it leaves them, as the new version has just made its own. -->
@@ -1023,6 +1052,10 @@
                  installation ends with 3010 and setup.exe asks. -->
             <Custom Action="EnableVirtualization" After="WriteRegistryValues" Condition="DSA_ENABLE_VIRTUALIZATION AND DSA_ENABLE_VIRTUALIZATION &lt;&gt; &quot;0&quot; AND NOT UPGRADINGPRODUCTCODE AND $DsaExe=3 AND NOT RollbackDisabled" />
             <Custom Action="EnableVirtualizationNow" After="EnableVirtualization" Condition="DSA_ENABLE_VIRTUALIZATION AND DSA_ENABLE_VIRTUALIZATION &lt;&gt; &quot;0&quot; AND NOT UPGRADINGPRODUCTCODE AND $DsaExe=3 AND RollbackDisabled" />
+            <?ifdef ImageVersion ?>
+            <Custom Action="ReadyImage" Before="RollbackMachineData" Condition="$HostdExe=3" />
+            <Custom Action="RollbackReadyImage" Before="ReadyImage" Condition="NOT Installed AND NOT WIX_UPGRADE_DETECTED AND $HostdExe=3" />
+            <?endif?>
             <!-- A first installation that rolls back removes what the service it started wrote.
                  Scheduled just before StartServices, so in the rollback they run after the
                  service has been stopped and before it is removed. -->

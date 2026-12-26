@@ -12,7 +12,9 @@
  *   closed, whatever else is still open;
  * - Android lets go of a wake lock, which it does each time the screen goes off;
  * - the host says that nobody looks at the guest any more (HOSTED_IRQ_LET_GO), as it does when it
- *   has the guest's processes let go of what they only keep.
+ *   has the guest's processes let go of what they only keep;
+ * - the host's memory ran short, and the kernel dropped pages of files (shortage.c). This one does not
+ *   wait for the two seconds below.
  *
  * The pass is part of the round of reports that follows, which comes two seconds after memory was
  * freed, so what ends together makes one pass. A block that was told is marked as reporting marks
@@ -23,6 +25,7 @@
  */
 
 #include <linux/atomic.h>
+#include <linux/bitops.h>
 #include <linux/errno.h>
 #include <linux/ktime.h>
 #include <linux/list.h>
@@ -59,8 +62,9 @@ static bool wanted;
 static atomic_long_t asked_by_ends = ATOMIC_LONG_INIT(0);
 static atomic_long_t asked_by_rest = ATOMIC_LONG_INIT(0);
 static atomic_long_t asked_by_host = ATOMIC_LONG_INIT(0);
+static atomic_long_t asked_by_shortage = ATOMIC_LONG_INIT(0);
 static struct {
-	unsigned long passes, blocks, pages, looked, last_us, longest_us, closed, close_us;
+	unsigned long passes, blocks, pages, refused, looked, last_us, longest_us, closed, close_us;
 } done;
 
 static void ask(atomic_long_t *by)
@@ -91,10 +95,17 @@ void hosted_small_ended(struct mm_struct *mm)
 		ask(&asked_by_ends);
 }
 
-/* The host says that nobody looks at the guest. With the wake lock of then it makes one pass. */
-void hosted_let_go_interrupt(void)
+/* Nobody looks at the guest any more (let_go.c). With the wake lock of then it makes one pass. */
+void hosted_small_let_go(void)
 {
 	ask(&asked_by_host);
+}
+
+/* The kernel dropped what it could, and the host waits for the memory. */
+void hosted_small_shortage(void)
+{
+	ask(&asked_by_shortage);
+	hosted_report_now();
 }
 
 #ifdef CONFIG_PM_WAKELOCKS
@@ -151,8 +162,9 @@ out:
 	return count;
 }
 
+/* `told` has a bit for each block that the host took. */
 static void put_back(struct zone *zone, unsigned int order, struct page **blocks,
-		     unsigned int count, unsigned int told)
+		     unsigned int count, unsigned long told)
 {
 	unsigned int at;
 
@@ -160,36 +172,70 @@ static void put_back(struct zone *zone, unsigned int order, struct page **blocks
 	for (at = 0; at < count; at++) {
 		__putback_isolated_page(blocks[at], order, get_pageblock_migratetype(blocks[at]));
 		/* One that joined another is a block the host was not told of as a whole. */
-		if (at < told && PageBuddy(blocks[at]) && buddy_order(blocks[at]) == order)
+		if (test_bit(at, &told) && PageBuddy(blocks[at]) && buddy_order(blocks[at]) == order)
 			__SetPageReported(blocks[at]);
 	}
 	spin_unlock_irq(&zone->lock);
 }
 
-/* Whether the host took all that it was told of. */
-static bool list_told(struct zone *zone, unsigned int order, int type)
+#ifdef CONFIG_HOSTED_TEST_MEMORY
+/* The 2 MiB that the test has the host refuse to take blocks of, and how many it refused. */
+static struct page *test_refused;
+static unsigned long test_refusals;
+
+unsigned long hosted_small_test_refuse(struct page *block)
+{
+	unsigned long before = test_refusals;
+
+	test_refusals = 0;
+	WRITE_ONCE(test_refused, block);
+	return before;
+}
+
+static bool test_refuses(struct page *page)
+{
+	struct page *block = READ_ONCE(test_refused);
+
+	if (!block || page < block || page >= block + (SZ_2M >> PAGE_SHIFT))
+		return false;
+	test_refusals++;
+	return true;
+}
+#else
+static inline bool test_refuses(struct page *page)
+{
+	return false;
+}
+#endif
+
+/*
+ * Tells the host of each block on one list. One that it refuses stays as it is until the next pass,
+ * and says nothing of the others.
+ */
+static void tell_list(struct zone *zone, unsigned int order, int type)
 {
 	unsigned long left = READ_ONCE(zone->free_area[order].nr_free);
 	struct page *blocks[AT_ONCE];
-	unsigned int count, told;
+	unsigned int count, at;
+	unsigned long told;
 
 	while (left) {
 		count = take(zone, order, type, blocks, &left);
-		for (told = 0; told < count; told++)
-			if (!hosted_host->memory_free(page_to_phys(blocks[told]),
-						      PAGE_SIZE << order))
-				break;
+		told = 0;
+		for (at = 0; at < count; at++)
+			if (!test_refuses(blocks[at]) &&
+			    hosted_host->memory_free(page_to_phys(blocks[at]), PAGE_SIZE << order))
+				__set_bit(at, &told);
 		if (count)
 			put_back(zone, order, blocks, count, told);
 		if (told)
 			hosted_room_came();
-		done.blocks += told;
-		done.pages += (unsigned long)told << order;
-		if (told < count)
-			return false;
+		at = hweight_long(told);
+		done.blocks += at;
+		done.pages += (unsigned long)at << order;
+		done.refused += count - at;
 		cond_resched();
 	}
-	return true;
 }
 
 /* A round of reports is over, and `order` is the smallest it told of. */
@@ -213,12 +259,11 @@ void hosted_small_give_back(unsigned int order)
 	for_each_populated_zone(zone)
 		for (at = 0; at < order; at++)
 			for (type = 0; type < MIGRATE_TYPES; type++)
-				if (!is_migrate_isolate(type) && !list_told(zone, at, type))
-					goto out;
+				if (!is_migrate_isolate(type))
+					tell_list(zone, at, type);
 	closing = ktime_get();
 	done.closed += hosted_away_give_back();
 	done.close_us = ktime_us_delta(ktime_get(), closing);
-out:
 	took = ktime_us_delta(ktime_get(), start);
 	done.passes++;
 	done.last_us = took;
@@ -246,11 +291,12 @@ void hosted_small_test(void)
 static int small_show(struct seq_file *out, void *unused)
 {
 	/* The host is asked once for each block. */
-	seq_printf(out, "passes %lu\nasked_by_ends %lu\nasked_by_rest %lu\nasked_by_host %lu\nblocks %lu\npages %lu\nlooked_at %lu\nlast_us %lu\nlongest_us %lu\nstack_pages %lu\nclosed %lu\nclose_us %lu\nmade_again %lu\n",
+	seq_printf(out, "passes %lu\nasked_by_ends %lu\nasked_by_rest %lu\nasked_by_host %lu\nasked_by_shortage %lu\nblocks %lu\npages %lu\nlooked_at %lu\nlast_us %lu\nlongest_us %lu\nstack_pages %lu\nclosed %lu\nclose_us %lu\nmade_again %lu\nstacks_us %lu\nstack_longest_ns %lu\nrefused %lu\n",
 		   done.passes, atomic_long_read(&asked_by_ends), atomic_long_read(&asked_by_rest),
-		   atomic_long_read(&asked_by_host), done.blocks, done.pages, done.looked,
-		   done.last_us, done.longest_us, hosted_stacks_given(), done.closed, done.close_us,
-		   hosted_pieces_again());
+		   atomic_long_read(&asked_by_host), atomic_long_read(&asked_by_shortage),
+		   done.blocks, done.pages, done.looked, done.last_us, done.longest_us,
+		   hosted_stacks_given(), done.closed, done.close_us, hosted_pieces_again(),
+		   hosted_stacks_us(), hosted_stacks_longest_ns(), done.refused);
 	return 0;
 }
 

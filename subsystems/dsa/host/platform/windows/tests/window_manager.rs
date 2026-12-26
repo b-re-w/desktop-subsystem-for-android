@@ -109,6 +109,17 @@ impl UserGuest for MockAndroid {
         Err(TaskRequestError::Failed("no input here".into()))
     }
 
+    fn capture_frame(
+        &self,
+        _: i32,
+        _: u64,
+        _: dsa_host_core::screenshot::CaptureAsk,
+    ) -> Result<bool, dsa_host_core::tasks::TaskRequestError> {
+        Ok(false)
+    }
+
+    fn ready_task(&self, _: i32) {}
+
     fn captured(
         &self,
         _: &dsa_host_core::input::CaptureInput,
@@ -596,6 +607,10 @@ fn pr3_compositor_serves_a_gfxstream_client() {
     impl DisplaySink for NoWindows {
         fn target(&self, _: u32, _: u32, _: u32) -> Option<isize> {
             None
+        }
+        fn set(&self, _: u32) -> u32 {
+            // No window, so no texture is given.
+            0
         }
         fn frame(&self, _: u32, _: (u32, u32)) {}
 

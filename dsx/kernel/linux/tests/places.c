@@ -8,6 +8,13 @@
  * translator of ARM apps does. It is so until that gigabyte is full, around a mapping that has its
  * fixed place in the middle of it, and then there is none, while other memory still has a place.
  *
+ * It changes memory it has as well: pages that may not be written any more keep what they hold and refuse
+ * a write, also those that were never touched, and may be written again. What takes the place of others,
+ * what was let go of and what the program's break left and came back to holds zeros.
+ *
+ * On x86-64 a signal's own stack is the one the program gave, and none may be given while the program is
+ * on it, which the kernel tells by the program's stack pointer.
+ *
  * Then it runs itself again with a stack that has no limit, no random places, and a personality that
  * has what is read made executable. The new program keeps the personality but for that last part.
  * Its memory still grows down on x86-64, and grows up from a quarter of the addresses on ARM64. A
@@ -27,6 +34,9 @@ typedef unsigned long word;
 #define ANSWER 7
 #define ENOMEM 12
 #define EINVAL 22
+#define EPERM 1
+#define SS_ONSTACK 1
+#define SS_DISABLE 2
 #define RLIMIT_STACK 3
 #define PER_LINUX32 8
 #define ADDR_NO_RANDOMIZE 0x0040000
@@ -45,7 +55,9 @@ typedef unsigned long word;
 
 #if defined(__x86_64__)
 
-enum { READ = 0, WRITE = 1, MMAP = 9, MUNMAP = 11, MREMAP = 25, EXECVE = 59, UNAME = 63, FTRUNCATE = 77,
+enum { READ = 0, WRITE = 1, MMAP = 9, MPROTECT = 10, MUNMAP = 11, BRK = 12,
+       RT_SIGACTION = 13, MREMAP = 25, MADVISE = 28, EXECVE = 59, UNAME = 63, FTRUNCATE = 77,
+       SIGALTSTACK = 131,
        PERSONALITY = 135, EXIT_ALL = 231, OPENAT = 257, PRLIMIT = 302, MEMFD_CREATE = 319 };
 
 static long call(long number, long a, long b, long c, long d, long e, long f)
@@ -324,8 +336,160 @@ static void check_full(void)
 	low(PIECE, 0, MAP_OWN | MAP_NORESERVE, -1, "a piece that was let go of");
 }
 
+#define SIGSEGV 11
+#define SA_SIGINFO 4
+#define SA_RESTORER 0x04000000
+#define MADV_DONTNEED 4
+#define PAGES 40
+
+static volatile word *memory;
+static volatile word refusals;
+
+/* A write that is refused counts, and then may be made: the program goes on with the same one. */
+static void on_refusal(int signal, char *info, char *context)
+{
+	word at = *(word *)(info + 16);
+
+	(void)signal;
+	(void)context;
+	if (at < (word)memory || at >= (word)memory + PAGES * PAGE)
+		wrong("a signal for other memory", (long)at);
+	refusals++;
+	must(call(MPROTECT, (long)(at & -PAGE), PAGE, PROT_READ | PROT_WRITE, 0, 0, 0),
+	     "a page that may be written again");
+}
+
+void restorer(void);
+__asm__(
+"	.globl restorer\n"
+"restorer:	movl $15, %eax\n"
+"	syscall\n");
+
+static volatile word *page(word number)
+{
+	return memory + number * (PAGE / sizeof(word));
+}
+
+/* `length` pages from `first` hold their number and `more`, or zeros where that is 0. */
+static void hold(word first, word length, word more, const char *what)
+{
+	word at;
+
+	for (at = first; at < first + length; at++)
+		if (*page(at) != (more ? at + more : 0))
+			wrong(what, (long)*page(at));
+}
+
+static void check_changes(void)
+{
+	static struct { void (*handler)(int, char *, char *); word flags; void (*restorer)(void); word mask; }
+		action = { on_refusal, SA_SIGINFO | SA_RESTORER, restorer, 0 };
+	word at, brk, round;
+
+	must(call(RT_SIGACTION, SIGSEGV, (long)&action, 0, 8, 0, 0), "sigaction");
+	memory = (word *)map(0, PAGES * PAGE, PROT_READ | PROT_WRITE, MAP_OWN, -1, "memory to change");
+	/* The last four stay as they are: nobody touches them. */
+	for (at = 0; at < PAGES - 4; at++)
+		*page(at) = at + 1;
+	for (round = 1; round <= 3; round++) {
+		must(call(MPROTECT, (long)memory, PAGES * PAGE, PROT_READ, 0, 0, 0), "memory to be read");
+		hold(0, PAGES - 4, round, "what a page holds that is only read");
+		refusals = 0;
+		*page(3) = 3 + round;
+		*page(PAGES - 5) = PAGES - 5 + round;
+		*page(PAGES - 1) = 0;
+		if (refusals != 3)
+			wrong("the writes that were refused, of 3", (long)refusals);
+		must(call(MPROTECT, (long)memory, PAGES * PAGE, PROT_READ | PROT_WRITE, 0, 0, 0),
+		     "memory to be written");
+		for (at = 0; at < PAGES - 4; at++)
+			*page(at) = at + round + 1;
+		if (refusals != 3)
+			wrong("the refusals after memory may be written", (long)refusals);
+	}
+	hold(PAGES - 4, 4, 0, "what a page holds that nobody wrote");
+	/* Closed and opened: they keep what they hold. */
+	must(call(MPROTECT, (long)memory, 4 * PAGE, 0, 0, 0, 0), "closed memory");
+	must(call(MPROTECT, (long)memory, 4 * PAGE, PROT_READ, 0, 0, 0), "memory that is opened");
+	hold(0, PAGES - 4, round, "what a page holds that was closed");
+	must(call(MADVISE, (long)page(4), 4 * PAGE, MADV_DONTNEED, 0, 0, 0), "madvise");
+	hold(4, 4, 0, "what a page holds that was let go of");
+	map((long)page(8), 4 * PAGE, PROT_READ | PROT_WRITE, MAP_OWN | MAP_FIXED, -1, "memory in place of other");
+	hold(8, 4, 0, "what a page holds that took the place of another");
+	hold(12, PAGES - 16, round, "what a page holds beside those that changed");
+	must(call(MUNMAP, (long)memory, PAGES * PAGE, 0, 0, 0, 0), "munmap");
+
+	brk = (word)must(call(BRK, 0, 0, 0, 0, 0, 0), "the break");
+	brk = (brk + PAGE - 1) & -PAGE;
+	for (round = 0; round < 2; round++) {
+		if ((word)call(BRK, (long)(brk + 4 * PAGE), 0, 0, 0, 0, 0) != brk + 4 * PAGE)
+			wrong("the break did not grow, from", (long)brk);
+		for (at = 0; at < 4; at++) {
+			volatile word *there = (word *)(brk + at * PAGE);
+
+			if (*there)
+				wrong("what memory behind the break holds at first", (long)*there);
+			*there = ANSWER;
+		}
+		if ((word)call(BRK, (long)brk, 0, 0, 0, 0, 0) != brk)
+			wrong("the break did not go back, to", (long)brk);
+	}
+	action.handler = 0;
+	must(call(RT_SIGACTION, SIGSEGV, (long)&action, 0, 8, 0, 0), "sigaction");
+	say("places: memory that changes keeps what it holds, or holds zeros\n");
+}
+
+/* What sigaltstack() takes and gives. */
+struct signal_stack {
+	word at;
+	word flags;	/* 32 bits, and as many of nothing */
+	word length;
+};
+
+/* sigaltstack(give, had) with the stack pointer at `at`. */
+static long stack_from(word at, struct signal_stack *give, struct signal_stack *had)
+{
+	long result;
+
+	__asm__ volatile("movq %%rsp, %%rbx\n\tmovq %[at], %%rsp\n\tsyscall\n\tmovq %%rbx, %%rsp"
+			 : "=a" (result)
+			 : "a" ((long)SIGALTSTACK), "D" (give), "S" (had), [at] "r" (at)
+			 : "rbx", "rcx", "r11", "memory");
+	return result;
+}
+
+static void check_signal_stack(void)
+{
+	word at = (word)map(0, 16 * PAGE, PROT_READ | PROT_WRITE, MAP_OWN, -1, "a signal's stack");
+	struct signal_stack give = { at, 0, 16 * PAGE }, had = { 1, 1, 1 };
+	word round;
+
+	must(call(SIGALTSTACK, 0, (long)&had, 0, 0, 0, 0), "the signal's stack of a new program");
+	if ((unsigned int)had.flags != SS_DISABLE)
+		wrong("a new program has a stack for signals", (long)had.flags);
+	for (round = 0; round < 100; round++) {
+		give.at = at + round % 2 * PAGE;
+		give.length = 8 * PAGE;
+		must(call(SIGALTSTACK, (long)&give, 0, 0, 0, 0, 0), "a stack for signals");
+		must(stack_from(give.at + 4 * PAGE, 0, &had), "the signal's stack, asked for on it");
+		if (had.at != give.at || had.length != give.length || (unsigned int)had.flags != SS_ONSTACK)
+			wrong("what is said of the signal's stack on it", (long)had.flags);
+		if (stack_from(give.at + 4 * PAGE, &give, 0) != -EPERM)
+			wrong("a signal's stack that is in use was replaced", (long)round);
+		must(stack_from(at + 12 * PAGE, 0, &had), "the signal's stack, asked for beside it");
+		if ((unsigned int)had.flags)
+			wrong("what is said of the signal's stack beside it", (long)had.flags);
+	}
+	give.flags = SS_DISABLE;
+	must(call(SIGALTSTACK, (long)&give, 0, 0, 0, 0, 0), "no stack for signals");
+	must(call(MUNMAP, (long)at, 16 * PAGE, 0, 0, 0, 0), "munmap");
+	say("places: a signal's stack is known by where the program stands\n");
+}
+
 static void check_flags(void)
 {
+	check_changes();
+	check_signal_stack();
 	check_code();
 	check_named();
 	check_full();

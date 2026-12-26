@@ -40,7 +40,6 @@
 #include <linux/blkdev.h>
 #include <linux/buffer_head.h>
 #include <linux/err.h>
-#include <linux/init.h>
 #include <linux/jbd2.h>
 #include <linux/mutex.h>
 #include <linux/pagemap.h>
@@ -433,6 +432,12 @@ static void room_piece(struct room *room, struct block_device *bdev, u64 at)
 	__free_pages(pages, order);
 }
 
+bool room_has_piece(struct room *room, u64 at, u64 length)
+{
+	return READ_ONCE(room->clears) <= PAGE_SIZE ||
+	       round_up(at, (u64)PIECE) + PIECE <= at + length;
+}
+
 void room_rest(struct room *room, struct block_device *bdev, u64 at, u64 length)
 {
 	u64 end = at + length, first = round_down(at, (u64)PIECE);
@@ -702,7 +707,7 @@ int __wrap_jbd2_journal_load(journal_t *journal)
 
 /* -------- the disk's -------- */
 
-struct room * __init room_start(const char *name, const char *path, unsigned long open)
+struct room *room_start(const char *name, const char *path, unsigned long open)
 {
 	struct room *room = kzalloc(sizeof(*room), GFP_KERNEL);
 	int error = -ENOMEM;

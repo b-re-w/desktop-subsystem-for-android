@@ -49,6 +49,8 @@
 //!   ([`Router::on_adb_key`]), and the host hears when it is there.
 //! - The host's `DevicePortListening` stops here: it goes to the platform's count of the
 //!   host's device ports ([`Router::on_device_port`]), which the guest's HALs wait on.
+//!   The number of the host's file view goes to the switch that has init start the server of
+//!   Android's files again ([`Router::on_file_view`]) instead.
 //! - The host's `PowerOff` goes to the agent alone, which has Android shut down. With
 //!   `at_once`, while no agent is connected, and when the agent that was told goes away, the
 //!   platform's switch ([`Router::on_power_off`]) has init power the guest off instead.
@@ -95,7 +97,7 @@ use dsa_protocol::control::{
 use crate::arm_translation::ArmTranslation;
 use crate::gamepad::GamepadDevices;
 use crate::gapps::Gapps;
-use crate::guest_mouse::{GuestMouse, MouseCall, MouseError};
+use crate::guest_mouse::{GuestMouse, MouseCall};
 use crate::key_map_touch::{KeyMapTouchscreen, TouchAction};
 
 /// The agent's package, which is the name of its process.
@@ -215,17 +217,12 @@ pub enum SendError {
     Malformed(String),
     /// It is a message only the daemon itself may send, or carries no message at all.
     NotAllowed(String),
-    /// A move of the guest's mouse to a place, before the pointer's place is known: the caller
-    /// reads the place from the framework, gives it, and moves again.
-    Unplaced(String),
 }
 
 impl std::fmt::Display for SendError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            SendError::Malformed(why) | SendError::NotAllowed(why) | SendError::Unplaced(why) => {
-                f.write_str(why)
-            }
+            SendError::Malformed(why) | SendError::NotAllowed(why) => f.write_str(why),
         }
     }
 }
@@ -448,6 +445,8 @@ pub struct Router {
     adb_keys: Option<Arc<AdbKeys>>,
     /// Counts the device ports the host starts listening on, for the HALs that wait on it.
     device_port: Option<DevicePortSwitch>,
+    /// Has the server of Android's files start, which the host's file view waits for.
+    file_view: Option<FileViewSwitch>,
     /// Powers the guest off through init, as the host asks.
     power_off: Option<PowerOffSwitch>,
     /// Mounts or takes away the host's folders, as the host says.
@@ -475,6 +474,8 @@ pub struct Router {
     root_elevation: Option<RootElevationSwitch>,
     /// The su relay, which the host's su decisions answer.
     su_relay: Option<Arc<crate::su_relay::SuRelay>>,
+    /// Takes the host's requests for a shell of its terminal.
+    shells: Option<ShellRequests>,
     /// Where the agent's diagnostics go instead of the host's control channel.
     diagnostics: Mutex<Option<Sender<Vec<u8>>>>,
 }
@@ -484,6 +485,12 @@ type DeveloperModeSwitch = Box<dyn Fn(bool) + Send + Sync>;
 
 /// Counts a device port the host has just started listening on.
 type DevicePortSwitch = Box<dyn Fn(u32) + Send + Sync>;
+
+/// Takes a request for a shell of the host's terminal, and says whether it was one.
+type ShellRequests = Box<dyn Fn(&Body) -> bool + Send + Sync>;
+
+/// Has init start the server of Android's files.
+type FileViewSwitch = Box<dyn Fn() + Send + Sync>;
 
 /// Has init end every process, unmount /data and power the guest off.
 type PowerOffSwitch = Box<dyn Fn() + Send + Sync>;
@@ -526,6 +533,7 @@ impl Router {
             developer_mode: None,
             adb_keys: None,
             device_port: None,
+            file_view: None,
             power_off: None,
             file_sharing: None,
             host_certificates: None,
@@ -538,6 +546,7 @@ impl Router {
             guest_mouse: None,
             root_elevation: None,
             su_relay: None,
+            shells: None,
             diagnostics: Mutex::new(None),
         }
     }
@@ -564,6 +573,13 @@ impl Router {
     /// the guest's HALs wait for it.
     pub fn on_device_port(mut self, switch: impl Fn(u32) + Send + Sync + 'static) -> Router {
         self.device_port = Some(Box::new(switch));
+        self
+    }
+
+    /// Has `switch` start the server of Android's files (`--guest-files`) again, which ended when
+    /// Android came to rest, each time the host waits for it.
+    pub fn on_file_view(mut self, switch: impl Fn() + Send + Sync + 'static) -> Router {
+        self.file_view = Some(Box::new(switch));
         self
     }
 
@@ -640,6 +656,12 @@ impl Router {
         self
     }
 
+    /// Hands the host's requests for a shell to `shells`, which says whether it took one.
+    pub fn on_shells(mut self, shells: impl Fn(&Body) -> bool + Send + Sync + 'static) -> Router {
+        self.shells = Some(Box::new(shells));
+        self
+    }
+
     /// Hands the host's game controller messages to `devices`.
     pub fn on_gamepads(mut self, devices: Arc<GamepadDevices>) -> Router {
         self.gamepads = Some(devices);
@@ -686,9 +708,9 @@ impl Router {
     }
 
     /// The agent passes on the host's mouse: `kind` 0 moves the pointer to (`x`, `y`), pixels of
-    /// the display, 1 says the pointer is there, 2 moves it by (`x`, `y`) under pointer capture;
-    /// `buttons` are the buttons down after it, in Android's numbering, and `wheel` and `hwheel`
-    /// the wheels' turn in 120ths of a notch. Only the agent may.
+    /// the display, 2 moves it by (`x`, `y`) under pointer capture; `buttons` are the buttons
+    /// down after it, in Android's numbering, and `wheel` and `hwheel` the wheels' turn in
+    /// 120ths of a notch. Only the agent may.
     #[allow(clippy::too_many_arguments)]
     pub fn mouse(
         &self,
@@ -712,10 +734,7 @@ impl Router {
             .ok_or_else(|| SendError::NotAllowed("this guest has no mouse".to_string()))?;
         mouse
             .report(call, buttons, wheel, hwheel)
-            .map_err(|error| match error {
-                MouseError::Unplaced => SendError::Unplaced(error.to_string()),
-                MouseError::Device(why) => SendError::NotAllowed(why),
-            })
+            .map_err(SendError::NotAllowed)
     }
 
     /// The host went away: no window it showed lifts the key map's touches or releases the
@@ -976,9 +995,9 @@ impl Router {
             if let Some(touchscreen) = &self.key_map_touches {
                 touchscreen.cancel_all("the agent is gone");
             }
-            // So are the mouse buttons it held, and the pointer's place it gave.
+            // So are the mouse buttons it held.
             if let Some(mouse) = &self.guest_mouse {
-                mouse.agent_gone();
+                mouse.release_all("the agent is gone");
             }
             // The shutdown it had begun may have died with the framework, as when the zygote
             // restarts. One that got as far as init goes on unchanged.
@@ -1064,6 +1083,12 @@ impl Router {
         }
         if let Some(Body::DevicePortListening(listening)) = &body {
             // For the daemon alone: the HALs hear of it through the count.
+            if listening.port == dsx_files::guest_view::SERVER_PORT {
+                if let Some(switch) = &self.file_view {
+                    switch();
+                }
+                return;
+            }
             if let Some(switch) = &self.device_port {
                 switch(listening.port);
             }
@@ -1092,6 +1117,12 @@ impl Router {
                 switch(config);
             }
             return;
+        }
+        if let (Some(shells), Some(body)) = (&self.shells, &body) {
+            // For the daemon alone: it has the shell host run them.
+            if shells(body) {
+                return;
+            }
         }
         if let Some(Body::SuDecision(decision)) = &body {
             // For the daemon alone: it answers a waiting su call.
@@ -1353,6 +1384,13 @@ impl Router {
                         });
                     }
                 }
+            }
+            Some(Body::DataChecked(_)) => {
+                (self.agent_check)(sender).map_err(|why| {
+                    SendError::NotAllowed(format!(
+                        "only the agent says whether Android can use its data: {why}"
+                    ))
+                })?;
             }
             // The host stores what the backup transport sends as the user's app data, and
             // trusts a passkey request to name the app Android's credential manager says

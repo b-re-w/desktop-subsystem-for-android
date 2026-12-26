@@ -33,7 +33,7 @@ fn other_process() {
         return;
     };
     let len: u64 = len.to_str().unwrap().parse().unwrap();
-    let (_pool, own) = dsx_memory::peer::meet().unwrap();
+    let (_pieces, own) = dsx_memory::peer::meet().unwrap();
     let _pages = OwnPages::of(own, len).unwrap();
     let say = |what: String| println!("## {what}");
     say(footprint().to_string());
@@ -61,7 +61,8 @@ fn nfr5_a_guest_process_cannot_take_its_own_pages_from_the_kernels_mapping() {
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
-    let peer = Peer::meet(&child, pool.entries(), pool.len()).unwrap();
+    pool.commit(0, VIEW).unwrap();
+    let (peer, _) = Peer::meet(child.id(), &pool, 0).unwrap();
     let mut asks = child.stdin.take().unwrap();
     let mut says = BufReader::new(child.stdout.take().unwrap());
     let mut hear = || loop {

@@ -197,7 +197,7 @@ impl Mapper {
 
     /// What the process's address space has its calls made by: this, and the kernel's process itself for
     /// what the process lets it do from outside.
-    pub(crate) fn calls(self: &Arc<Self>) -> Box<dyn Calls> {
+    pub(crate) fn calls(self: &Arc<Self>, peer: &Arc<Peer>) -> Box<dyn Calls> {
         // The host refuses every mapping below its own first address, also one with nothing in it. It is
         // the same for each process.
         static LOWEST: OnceLock<u64> = OnceLock::new();
@@ -205,7 +205,7 @@ impl Mapper {
         let (from, to) = crate::registers::addresses();
         let it = self.clone();
         Box::new(Looked::new(
-            Box::new(Maps(self.clone())),
+            Box::new(Maps(self.clone(), peer.clone())),
             from.max(lowest)..to,
             Box::new(move || it.offered().take()),
         ))
@@ -329,8 +329,9 @@ impl Mapper {
     }
 }
 
-/// The [`Mapper`] as the process's address space asks it.
-pub(crate) struct Maps(pub(crate) Arc<Mapper>);
+/// The [`Mapper`] as the process's address space asks it, and the process, whose memory is read and
+/// written from here.
+struct Maps(Arc<Mapper>, Arc<Peer>);
 
 impl Calls for Maps {
     fn map(&mut self, address: u64, len: u64, access: Access, shows: Shows) -> Result<()> {
@@ -382,6 +383,17 @@ impl Calls for Maps {
 
     fn load(&mut self, at: u64, len: u64, to: u64) -> Result<()> {
         self.0.copy(libc::SYS_pread64, to, len, at)
+    }
+
+    fn read(&mut self, from: u64, into: &mut [u8]) -> Result<()> {
+        self.finish()?;
+        self.1.read(from, into)
+    }
+
+    fn copy(&mut self, from: u64, to: u64) -> Result<()> {
+        let mut bytes = [0; PAGE as usize];
+        self.read(from, &mut bytes)?;
+        self.1.write(to, &bytes)
     }
 
     fn zero(&mut self, at: u64, len: u64) -> Result<()> {
@@ -831,6 +843,11 @@ mod tests {
         pages_at: u64,
     }
 
+    /// This process, whose memory the mapper of a test changes.
+    fn itself() -> Arc<Peer> {
+        Arc::new(Peer::numbered(std::process::id()).unwrap())
+    }
+
     /// This process's memory is not changed from outside.
     fn mapped() -> Mapped {
         mapped_with(false)
@@ -858,7 +875,7 @@ mod tests {
         let at = room(POOL_LEN);
         let it = mapper.clone();
         let calls = Looked::new(
-            Box::new(Maps(mapper.clone())),
+            Box::new(Maps(mapper.clone(), itself())),
             at..at + POOL_LEN,
             Box::new(move || it.offered().take()),
         );
@@ -934,6 +951,40 @@ mod tests {
     fn first_and_last(address: u64, pages: u64) -> [u8; 2] {
         // SAFETY: the test mapped readable pages there.
         [0, pages * PAGE - 1].map(|at| unsafe { ((address + at) as *const u8).read_volatile() })
+    }
+
+    /// The kernel's process reads and writes the bytes, whatever the page's rights are, and the mapper has
+    /// no order for them that the process could answer wrongly.
+    #[test]
+    fn fr49_a_copy_of_a_page_has_what_the_page_held_whoever_maps_it() {
+        for offers in [false, true] {
+            let mut it = mapped_with(offers);
+            let own = |guest, at, access| Change::MapOwn {
+                guest,
+                pages: 1,
+                at,
+                own: at,
+                access,
+            };
+            let (first, second) = (it.at, it.at + PAGE);
+            it.wakes(&[own(first, 0, Access::READ_WRITE)]);
+            fill(first, 1, 6);
+            let nothing = Access {
+                read: false,
+                ..Access::READ
+            };
+            let copy = Change::Copy { at: PAGE, from: 0 };
+            it.wakes(&[
+                own(first, 0, nothing),
+                copy,
+                own(second, PAGE, Access::READ_WRITE),
+            ]);
+            assert_eq!(first_and_last(second, 1), [6, 6]);
+            fill(second, 1, 7);
+            it.wakes(&[own(first, 0, Access::READ)]);
+            assert_eq!(first_and_last(first, 1), [6, 6]);
+            it.end();
+        }
     }
 
     /// While a thread of the guest waits, each time the mapper is woken costs as much as all it is told
@@ -1032,7 +1083,7 @@ mod tests {
             "this test's own program is at {first:#x}"
         );
         let own = Room::new(room(Room::len_for(POOL_LEN)), POOL_LEN);
-        let mut space = AddressSpace::new(it.mapper.calls(), own).unwrap();
+        let mut space = AddressSpace::new(it.mapper.calls(&itself()), own).unwrap();
         space
             .apply([Change::MapOwn {
                 guest: at,

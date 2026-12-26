@@ -4,6 +4,7 @@
 //! program has the name already.
 
 use super::Carries;
+use crate::contain::host::guests::kernel_of;
 use crate::service_pipe::ServicePipe;
 use dsx_base::user::current_user_sid;
 use dsx_base::wait::{deadline_after, new_event, wait_until_deadline};
@@ -114,8 +115,8 @@ fn instance(place: &[u16], who: &[u16], first: bool) -> io::Result<OwnedHandle> 
 
 impl LinkListener {
     /// Listens at `place` (`\\.\pipe\<name>`), which no other program may have. `inside` is the
-    /// container whose programs may connect too, as [`crate::contain::Container::identity`]
-    /// says it.
+    /// container whose kernel's process may connect too, as [`crate::contain::Container::identity`]
+    /// says it. Its guest processes may not.
     pub fn bind(place: &str, carries: Carries, inside: Option<&str>) -> io::Result<LinkListener> {
         let place = wide(place);
         let user = current_user_sid()?;
@@ -123,7 +124,8 @@ impl LinkListener {
         // Of a program in a container Windows asks both: that its user may, and that its
         // container may. So this lets in no other user.
         if let Some(container) = inside {
-            who.push_str(&format!("(A;;{USE_PIPE:#x};;;{container})"));
+            let kernel = kernel_of(container)?;
+            who.push_str(&format!("(A;;{USE_PIPE:#x};;;{kernel})"));
         }
         let who = wide(&who);
         Ok(LinkListener {
@@ -196,25 +198,30 @@ impl LinkListener {
         }
     }
 
-    /// Waits for a program to connect, and gives a connection that takes open files to it.
-    pub fn accept_passing(&mut self) -> Result<Passing, TransportError> {
+    /// Waits for a program to connect, and gives the connected pipe itself and the number of the
+    /// program's process, for a service that hands the pipe to another program or that serves one
+    /// program alone. Windows gives a number out again once the process ended, so whoever must
+    /// know the program compares it with a process it holds open.
+    pub fn accept_pipe(&mut self) -> Result<(OwnedHandle, u32), TransportError> {
         let pipe = self.pipe(None)?;
         let mut client = 0;
         // SAFETY: a connected pipe, and a number the call fills.
         if unsafe { GetNamedPipeClientProcessId(pipe.as_raw_handle(), &mut client) } == 0 {
             return Err(io::Error::last_os_error().into());
         }
+        Ok((pipe, client))
+    }
+
+    /// Waits for a program to connect, and gives a connection that takes open files to it.
+    pub fn accept_passing(&mut self) -> Result<Passing, TransportError> {
+        let (pipe, client) = self.accept_pipe()?;
         Ok(Passing::served(ServicePipe::served(pipe)?, client)?)
     }
 }
 
 impl Listener for LinkListener {
     fn accept(&mut self, timeout: Option<Duration>) -> Result<Box<dyn Connection>, TransportError> {
-        let stream = ServicePipe::served(self.pipe(timeout)?)?;
-        Ok(match self.carries {
-            Carries::Frames => Box::new(FramedConnection::new(stream)),
-            Carries::Bytes => Box::new(RawStreamConnection::new(stream)),
-        })
+        Ok(handed(self.pipe(timeout)?, self.carries)?)
     }
 
     fn closer(&self) -> Closer {
@@ -224,6 +231,16 @@ impl Listener for LinkListener {
             unsafe { SetEvent(stop.as_raw_handle()) };
         })
     }
+}
+
+/// The connection over `pipe`, which a listener connected ([`LinkListener::accept_pipe`]) in this
+/// process or in the one that handed it over.
+pub fn handed(pipe: OwnedHandle, carries: Carries) -> io::Result<Box<dyn Connection>> {
+    let stream = ServicePipe::served(pipe)?;
+    Ok(match carries {
+        Carries::Frames => Box::new(FramedConnection::new(stream)),
+        Carries::Bytes => Box::new(RawStreamConnection::new(stream)),
+    })
 }
 
 /// Connects a program of the user to the place, which must be one of the user's own.
@@ -263,6 +280,18 @@ mod tests {
         ours.send(b"ports").unwrap();
         let mut theirs = listener.accept(None).unwrap();
         assert_eq!(theirs.recv(None).unwrap(), b"ports");
+    }
+
+    #[test]
+    fn l_fr4_a_connected_pipe_comes_with_the_process_that_connected() {
+        let place = place("pipe");
+        let mut listener = LinkListener::bind(&place, Carries::Bytes, None).unwrap();
+        let mut ours = connect_to_users(&place, &current_user_sid().unwrap()).unwrap();
+        let (pipe, client) = listener.accept_pipe().unwrap();
+        assert_eq!(client, std::process::id());
+        ours.send(b"window").unwrap();
+        let mut theirs = handed(pipe, Carries::Frames).unwrap();
+        assert_eq!(theirs.recv(None).unwrap(), b"window");
     }
 
     /// Whoever takes the name first has the pipe: it is not the service's for that.

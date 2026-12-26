@@ -1,14 +1,12 @@
 //! The host's file calls behind [`super::Folders`], on Windows.
 
 use std::ffi::OsString;
-use std::fs::{File, Metadata, OpenOptions};
+use std::fs::{File, OpenOptions};
 use std::io::{Error, Result};
-use std::ops::Range;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
-use std::os::windows::fs::{FileExt, MetadataExt, OpenOptionsExt};
+use std::os::windows::fs::{FileExt, OpenOptionsExt};
 use std::os::windows::io::{AsRawHandle, FromRawHandle};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use windows_sys::Wdk::Foundation::OBJECT_ATTRIBUTES;
 use windows_sys::Wdk::Storage::FileSystem::{
@@ -20,11 +18,10 @@ use windows_sys::Wdk::Storage::FileSystem::{
     NTCREATEFILE_CREATE_OPTIONS,
 };
 use windows_sys::Win32::Foundation::{
-    RtlNtStatusToDosError, ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_DISK_FULL,
-    ERROR_INVALID_FUNCTION, ERROR_INVALID_PARAMETER, ERROR_LOCK_VIOLATION, ERROR_MORE_DATA,
-    ERROR_NOT_SAME_DEVICE, ERROR_NOT_SUPPORTED, ERROR_NO_MORE_FILES, ERROR_SHARING_VIOLATION,
-    ERROR_USER_MAPPED_FILE, FILETIME, GENERIC_READ, GENERIC_WRITE, INVALID_HANDLE_VALUE,
-    OBJ_CASE_INSENSITIVE, UNICODE_STRING,
+    RtlNtStatusToDosError, ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_INVALID_FUNCTION,
+    ERROR_INVALID_PARAMETER, ERROR_LOCK_VIOLATION, ERROR_NOT_SAME_DEVICE, ERROR_NOT_SUPPORTED,
+    ERROR_NO_MORE_FILES, ERROR_SHARING_VIOLATION, ERROR_USER_MAPPED_FILE, FILETIME, GENERIC_READ,
+    GENERIC_WRITE, INVALID_HANDLE_VALUE, OBJ_CASE_INSENSITIVE, UNICODE_STRING,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     FileAllocationInfo, FileBasicInfo, FileIdBothDirectoryInfo, FileIdBothDirectoryRestartInfo,
@@ -32,22 +29,24 @@ use windows_sys::Win32::Storage::FileSystem::{
     GetFileInformationByHandleEx, GetFinalPathNameByHandleW, GetLogicalDrives,
     SetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, DELETE, FILE_ALLOCATION_INFO,
     FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_READONLY,
-    FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_SPARSE_FILE, FILE_BASIC_INFO,
-    FILE_DISPOSITION_FLAG_DELETE, FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE,
-    FILE_DISPOSITION_FLAG_POSIX_SEMANTICS, FILE_DISPOSITION_INFO_EX, FILE_FLAG_BACKUP_SEMANTICS,
-    FILE_FLAG_NO_BUFFERING, FILE_ID_BOTH_DIR_INFO, FILE_NAME_OPENED, FILE_READ_ATTRIBUTES,
-    FILE_RENAME_INFO, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_STANDARD_INFO,
+    FILE_ATTRIBUTE_REPARSE_POINT, FILE_BASIC_INFO, FILE_DISPOSITION_FLAG_DELETE,
+    FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE, FILE_DISPOSITION_FLAG_POSIX_SEMANTICS,
+    FILE_DISPOSITION_INFO_EX, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_NO_BUFFERING,
+    FILE_ID_BOTH_DIR_INFO, FILE_NAME_OPENED, FILE_READ_ATTRIBUTES, FILE_RENAME_INFO,
+    FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_STANDARD_INFO,
     FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA, SYNCHRONIZE, VOLUME_NAME_NT, WIN32_FIND_DATAW,
-};
-use windows_sys::Win32::System::Ioctl::{
-    FILE_ALLOCATED_RANGE_BUFFER, FILE_SET_SPARSE_BUFFER, FILE_ZERO_DATA_INFORMATION,
-    FSCTL_QUERY_ALLOCATED_RANGES, FSCTL_SET_SPARSE, FSCTL_SET_ZERO_DATA,
 };
 use windows_sys::Win32::System::IO::{DeviceIoControl, IO_STATUS_BLOCK};
 
 use super::{About, Errno, FILE, FOLDER};
 use crate::errno;
 pub(super) use crate::safe_paths::is_below;
+
+#[path = "folder_holes.mingw.rs"]
+mod holes;
+pub(super) use holes::{
+    clear, emptied, fill, hole, keep_holes, skip, write_at, Holes, CLEARED_AS_ONE,
+};
 
 /// What a file is opened for.
 #[derive(Clone, Copy)]
@@ -158,11 +157,6 @@ pub(super) fn read_at(file: &File, at: u64, into: &mut [u8]) -> Result<usize> {
     file.seek_read(into, at)
 }
 
-/// `at` may be [`super::END`], which is also what the host calls the end.
-pub(super) fn write_at(file: &File, at: u64, bytes: &[u8]) -> Result<usize> {
-    file.seek_write(bytes, at)
-}
-
 pub(super) fn sync(file: &File) -> Result<()> {
     match file.sync_all() {
         Err(why) if is(&why, ERROR_ACCESS_DENIED) => {}
@@ -228,128 +222,6 @@ pub(super) fn cut(file: &File, size: u64) {
     if let Ok(size) = i64::try_from(size) {
         let _ = allocate(file, size);
     }
-}
-
-/// A file that may have holes has one there, and one stays on either side of what is written in it.
-pub(super) fn keep_holes(_file: &File, _from: u64) -> Result<()> {
-    Ok(())
-}
-
-/// The host leaves out whole pieces of this size, at multiples of it, of a file that may have holes.
-const PIECE: u64 = 64 << 10;
-
-/// The host gives room to all that is before a write, but in a file that may have holes. A file
-/// becomes one only when there is a piece to leave out: the host finds room for such a file a piece
-/// at a time, so it may lie in more places on the disk than others do.
-pub(super) fn skip(file: &File, holes: &AtomicBool, from: u64, at: u64, _: u64) -> Result<()> {
-    let left_out = (from.checked_next_multiple_of(PIECE))
-        .and_then(|first| first.checked_add(PIECE))
-        .is_some_and(|past| past <= at);
-    if !left_out || holes.load(Ordering::Relaxed) {
-        return Ok(());
-    }
-    match control(file, FSCTL_SET_SPARSE, None::<&()>) {
-        Ok(()) => holes.store(true, Ordering::Relaxed),
-        // A volume whose files have no holes.
-        Err(why) if is(&why, ERROR_INVALID_FUNCTION) || is(&why, ERROR_NOT_SUPPORTED) => {}
-        Err(why) => return Err(why),
-    }
-    Ok(())
-}
-
-/// An empty file has no holes, and what is written to it next may have none either: it is a file
-/// like any other again. One that the host leaves as it is only stays what it was.
-pub(super) fn emptied(file: &File, holes: &AtomicBool, before: &Metadata) {
-    if before.file_attributes() & FILE_ATTRIBUTE_SPARSE_FILE != 0 {
-        holes.store(false, Ordering::Relaxed);
-        let _ = control(
-            file,
-            FSCTL_SET_SPARSE,
-            Some(&FILE_SET_SPARSE_BUFFER { SetSparse: false }),
-        );
-    }
-}
-
-pub(super) fn fill(file: &File, at: u64, length: u64) -> Result<()> {
-    let end = at
-        .checked_add(length)
-        .ok_or_else(|| Error::from_raw_os_error(ERROR_INVALID_PARAMETER as i32))?;
-    super::fill_holes(file, at..end, |at, zeros| {
-        match file.seek_write(zeros, at)? {
-            written if written == zeros.len() => Ok(()),
-            // The disk was full after some of them.
-            _ => Err(Error::from_raw_os_error(ERROR_DISK_FULL as i32)),
-        }
-    })
-}
-
-/// The first hole in `range`, which is within the file.
-pub(super) fn hole(file: &File, range: Range<u64>) -> Result<Option<Range<u64>>> {
-    let (Ok(first), Ok(end)) = (i64::try_from(range.start), i64::try_from(range.end)) else {
-        return Err(Error::from_raw_os_error(ERROR_INVALID_PARAMETER as i32));
-    };
-    let mut from = first;
-    while from < end {
-        let asked = FILE_ALLOCATED_RANGE_BUFFER {
-            FileOffset: from,
-            Length: end - from,
-        };
-        let mut next = FILE_ALLOCATED_RANGE_BUFFER::default();
-        let mut told = 0;
-        // SAFETY: an open handle that waits for what it is asked, and two structures of the
-        // sizes given, of which the call reads one and fills the other.
-        let done = unsafe {
-            DeviceIoControl(
-                file.as_raw_handle(),
-                FSCTL_QUERY_ALLOCATED_RANGES,
-                (&raw const asked).cast(),
-                size_of_val(&asked) as u32,
-                (&raw mut next).cast(),
-                size_of_val(&next) as u32,
-                &mut told,
-                std::ptr::null_mut(),
-            )
-        };
-        if done == 0 {
-            match Error::last_os_error() {
-                // There are more after the first, which are asked for next.
-                why if is(&why, ERROR_MORE_DATA) => {}
-                // A volume whose files have no holes.
-                why if is(&why, ERROR_INVALID_FUNCTION) => return Ok(None),
-                why => return Err(why),
-            }
-        }
-        if told == 0 {
-            return Ok(Some(from as u64..range.end));
-        }
-        let start = next.FileOffset.clamp(from, end);
-        if start > from {
-            return Ok(Some(from as u64..start as u64));
-        }
-        from = next.FileOffset.saturating_add(next.Length).clamp(from, end);
-    }
-    Ok(None)
-}
-
-/// NTFS gives the room of a file back in pieces of 64 KiB, and only for a call that covers the
-/// whole piece: many calls that clear it bit by bit leave it its room.
-pub(super) const CLEARED_AS_ONE: u64 = 64 << 10;
-
-pub(super) fn clear(file: &File, holes: &AtomicBool, at: u64, length: u64) -> Result<()> {
-    let end = at.checked_add(length);
-    let (Ok(at), Some(Ok(end))) = (i64::try_from(at), end.map(i64::try_from)) else {
-        return Err(Error::from_raw_os_error(ERROR_INVALID_PARAMETER as i32));
-    };
-    // Zeros are written to a file that may have no holes, and then take as long as any bytes.
-    if !holes.load(Ordering::Relaxed) {
-        control(file, FSCTL_SET_SPARSE, None::<&()>)?;
-        holes.store(true, Ordering::Relaxed);
-    }
-    let range = FILE_ZERO_DATA_INFORMATION {
-        FileOffset: at,
-        BeyondFinalZero: end,
-    };
-    control(file, FSCTL_SET_ZERO_DATA, Some(&range))
 }
 
 fn control<T>(file: &File, code: u32, what: Option<&T>) -> Result<()> {

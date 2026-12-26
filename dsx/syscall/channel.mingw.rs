@@ -6,21 +6,21 @@ use std::io::{Error, Result};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{
-    CloseHandle, FILETIME, HANDLE, INVALID_HANDLE_VALUE, WAIT_TIMEOUT,
+    CloseHandle, FILETIME, HANDLE, INVALID_HANDLE_VALUE, WAIT_FAILED, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::System::Memory::{
-    CreateFileMappingW, MapViewOfFile, UnmapViewOfFile, FILE_MAP_ALL_ACCESS,
+    CreateFileMappingW, MapViewOfFile, UnmapViewOfFile, FILE_MAP_READ, FILE_MAP_WRITE,
     MEMORY_MAPPED_VIEW_ADDRESS, PAGE_READWRITE,
 };
 use windows_sys::Win32::System::Threading::{
-    CreateEventW, GetCurrentThread, GetThreadTimes, SetEvent, WaitForSingleObject, INFINITE,
+    CreateEventW, GetCurrentThread, GetThreadTimes, SetEvent, SignalObjectAndWait,
+    WaitForSingleObject, INFINITE,
 };
 
 const LEN: usize = crate::pass::CHANNEL_LEN;
 const _: () = assert!(std::mem::size_of::<Slot>() <= LEN);
 
 /// The host's clock, which both processes of a channel read alike, in nanoseconds.
-#[cfg(feature = "counts")]
 pub(crate) fn now() -> u64 {
     use windows_sys::Win32::System::Performance::{
         QueryPerformanceCounter, QueryPerformanceFrequency,
@@ -35,7 +35,11 @@ pub(crate) fn now() -> u64 {
     let mut counts = 0;
     // SAFETY: as above.
     unsafe { QueryPerformanceCounter(&mut counts) };
-    (counts as u128 * 1_000_000_000 / rate as u128) as u64
+    // Ten million counts a second is what Windows has on nearly every computer.
+    match rate {
+        10_000_000 => counts as u64 * 100,
+        _ => (counts as u128 * 1_000_000_000 / rate as u128) as u64,
+    }
 }
 
 /// The host's number of the calling thread.
@@ -51,6 +55,11 @@ pub(crate) fn processor() -> usize {
     // SAFETY: a plain question.
     unsafe { windows_sys::Win32::System::Threading::GetCurrentProcessorNumber() as usize }
 }
+
+/// Whether one call of the host's wakes the other side and has this one sleep ([`Shared::hand_over`]).
+/// The host gives the woken thread the processor that the other one leaves, or another at once, and none
+/// of the two waits awake for the other.
+pub(crate) const HANDS_OVER: bool = true;
 
 /// Whether the kernel lets a thread go while its code runs ([`super::Channel::let_go`]).
 pub(crate) const LETS_GO: bool = false;
@@ -134,7 +143,7 @@ impl Shared {
     pub(crate) unsafe fn open(handles: [usize; 3]) -> Result<Self> {
         let [section, kernel, caller] = handles.map(|handle| handle as HANDLE);
         // SAFETY: `section` is a section handle by the caller's contract.
-        let view = unsafe { MapViewOfFile(section, FILE_MAP_ALL_ACCESS, 0, 0, LEN) };
+        let view = unsafe { MapViewOfFile(section, FILE_MAP_READ | FILE_MAP_WRITE, 0, 0, LEN) };
         if view.Value.is_null() {
             return Err(Error::last_os_error());
         }
@@ -147,6 +156,8 @@ impl Shared {
         })
     }
 
+    /// The section, which each side reads and writes, the event the kernel sleeps on, which the
+    /// other process only sets, and the one that process sleeps on.
     pub(crate) fn handles(&self) -> [usize; 3] {
         [self.section, self.kernel, self.caller].map(|handle| handle as usize)
     }
@@ -201,6 +212,23 @@ impl Shared {
         // SAFETY: the event is open for as long as `self` lives.
         let ended = unsafe { WaitForSingleObject(self.event(side), most) };
         ended != WAIT_TIMEOUT
+    }
+
+    /// [`Shared::wake`] of the other side and [`Shared::sleep`] as `side`, in one call. A wake that comes
+    /// before this side sleeps is kept in its event, as one that comes before [`Shared::sleep`].
+    pub(crate) fn hand_over(&self, side: Side, most: Option<Duration>) -> bool {
+        let [other, own] = [side.other(), side].map(|side| self.event(side));
+        let time = most.map_or(INFINITE, |most| most.as_millis() as u32);
+        // SAFETY: both events are open for as long as `self` lives.
+        match unsafe { SignalObjectAndWait(other, own, time, 0) } {
+            WAIT_TIMEOUT => false,
+            WAIT_FAILED => {
+                // Whether the other side was woken is not said. Once too often changes nothing.
+                self.wake(side.other());
+                self.sleep(side, most)
+            }
+            _ => true,
+        }
     }
 }
 

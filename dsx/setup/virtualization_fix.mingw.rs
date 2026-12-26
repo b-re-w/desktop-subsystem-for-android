@@ -1,0 +1,412 @@
+//! Turns on what keeps the hypervisor off on Windows, for the causes the user approved in a
+//! settings app ([Fix and restart]) or in setup, and only those it reads as off now
+//! ([`super::decide`]).
+//!
+//! It runs as an administrator: a settings app starts its subsystem's helper through the
+//! administrator prompt (`runas`), and setup runs it as the system after the user agreed. A
+//! service never runs it on a user's click: the boot configuration is the whole computer's, so an
+//! ordinary user must not change it through a service that runs as the system.
+//!
+//! The changes:
+//!
+//! - Windows Hypervisor Platform: `DismEnableFeature` on the running Windows, with the features it
+//!   needs (`EnableAll`), the way `Enable-WindowsOptionalFeature` does it. The DISM API never
+//!   restarts the computer itself; it only says a restart is needed.
+//! - `hypervisorlaunchtype`: the BCD WMI provider sets element `0x250000f0` of the boot entry
+//!   the running system started from (`{current}`) to 1 (Auto), the same provider and entry the
+//!   reading uses ([`crate::virtualization`]). `bcdedit /set {current} hypervisorlaunchtype
+//!   auto` would do the same, but through a process whose answer is localized text, and its
+//!   `{current}` would be resolved apart from the reading this change is decided on.
+//!
+//! Neither takes effect before the computer restarts, and nothing here restarts it.
+
+use super::{decide, log_line, outcome, ChangeResult, Decision, FixOutcome};
+use crate::virtualization::{
+    self, VirtualizationCause, CURRENT_BOOT_ENTRY, HYPERVISOR_FEATURES, HYPERVISOR_LAUNCH_AUTO,
+    HYPERVISOR_LAUNCH_TYPE_ELEMENT,
+};
+
+/// One change the helper makes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FixStep {
+    /// `DismEnableFeature` of the feature `name` on the running Windows, with the features it
+    /// needs when `enable_all`.
+    EnableFeature {
+        name: &'static str,
+        enable_all: bool,
+    },
+    /// `BcdObject.SetIntegerElement(element, value)` on the boot entry `object`.
+    SetBootInteger {
+        object: &'static str,
+        element: u32,
+        value: u64,
+    },
+}
+
+impl FixStep {
+    /// The step for `cause`; `None` for the firmware's virtualization, which software cannot
+    /// change.
+    pub fn for_cause(cause: VirtualizationCause) -> Option<FixStep> {
+        match cause {
+            VirtualizationCause::FirmwareOff | VirtualizationCause::RestartPending => None,
+            VirtualizationCause::PlatformFeatureOff => Some(FixStep::EnableFeature {
+                // Windows Hypervisor Platform, not Hyper-V's own hypervisor.
+                name: HYPERVISOR_FEATURES[0],
+                enable_all: true,
+            }),
+            VirtualizationCause::HypervisorLaunchOff => Some(FixStep::SetBootInteger {
+                object: CURRENT_BOOT_ENTRY,
+                element: HYPERVISOR_LAUNCH_TYPE_ELEMENT,
+                value: HYPERVISOR_LAUNCH_AUTO,
+            }),
+        }
+    }
+
+    /// The step as the log says it.
+    pub fn describe(&self) -> String {
+        match self {
+            FixStep::EnableFeature { name, enable_all } => format!(
+                "DismEnableFeature {name} on the running Windows{}, without a restart",
+                if *enable_all {
+                    ", with the features it needs"
+                } else {
+                    ""
+                }
+            ),
+            FixStep::SetBootInteger {
+                object,
+                element,
+                value,
+            } => format!(
+                "BcdObject.SetIntegerElement(0x{element:08x}, {value}) on the boot entry {object} \
+                 (hypervisorlaunchtype Auto for the running Windows)"
+            ),
+        }
+    }
+}
+
+/// Turns on the causes `asked` (each one software can change): reads the computer again, changes
+/// only what both was asked for and reads as off now, and says how it went. `by` is who asked, for
+/// the log. Returns the outcome, and the lines for the subsystem's log.
+pub fn run(asked: &[VirtualizationCause], by: &str) -> (FixOutcome, Vec<String>) {
+    let mut lines = vec![format!(
+        "virtualization fix: asked by {by} for {}",
+        asked
+            .iter()
+            .map(|cause| cause.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
+    )];
+    if !runs_as_administrator() {
+        let result = FixOutcome::NotAdministrator;
+        lines.push(format!(
+            "virtualization fix: not run as an administrator, so nothing was read or changed; {}",
+            log_line(&[], result)
+        ));
+        return (result, lines);
+    }
+    let raw = virtualization::read_raw();
+    let now = virtualization::interpret(&raw);
+    lines.push(virtualization::log_line(&raw, &now));
+    let mut results = Vec::new();
+    for (cause, decision) in decide(asked, &now) {
+        let result = match decision {
+            Decision::AlreadyOn => ChangeResult::AlreadyOn,
+            Decision::NotRead => ChangeResult::NotRead,
+            Decision::Change => match FixStep::for_cause(cause) {
+                None => ChangeResult::NotRead,
+                Some(step) => {
+                    lines.push(format!("virtualization fix: {}", step.describe()));
+                    match apply(step) {
+                        Ok(notes) => {
+                            lines.extend(
+                                notes
+                                    .into_iter()
+                                    .map(|note| format!("virtualization fix: {note}")),
+                            );
+                            ChangeResult::Changed
+                        }
+                        Err(why) => ChangeResult::Failed(why),
+                    }
+                }
+            },
+        };
+        results.push((cause, result));
+    }
+    let result = outcome(&results);
+    lines.push(log_line(&results, result));
+    (result, lines)
+}
+
+/// `DismStateInstallPending`: the feature is turned on, and works once the computer restarts.
+const FEATURE_INSTALL_PENDING: i32 = 5;
+
+/// Whether Windows says that the optional feature `name` is turned on and waits for a restart.
+/// It asks DISM, which only an administrator or the system may.
+pub fn feature_waits_for_restart(name: &str) -> Result<bool, String> {
+    dism::feature_state(name).map(|state| state == FEATURE_INSTALL_PENDING)
+}
+
+/// Makes the change `step`. Returns notes for the log, or why it failed.
+fn apply(step: FixStep) -> Result<Vec<String>, String> {
+    match step {
+        FixStep::EnableFeature { name, enable_all } => {
+            dism::enable_feature(name, enable_all).map(|restart| {
+                vec![if restart {
+                    format!("{name} is on once the computer restarts")
+                } else {
+                    format!("{name} is on")
+                }]
+            })
+        }
+        FixStep::SetBootInteger { value, .. } if value == HYPERVISOR_LAUNCH_AUTO => {
+            virtualization::set_hypervisor_launch_auto()
+        }
+        FixStep::SetBootInteger { value, .. } => Err(format!(
+            "hypervisorlaunchtype is only ever set to Auto, not {value}"
+        )),
+    }
+}
+
+/// Whether this process runs as an administrator: its token has BUILTIN\Administrators enabled,
+/// which a token that UAC filtered has for deny only. SYSTEM, as which setup runs, has it.
+fn runs_as_administrator() -> bool {
+    use windows_sys::Win32::Security::{
+        CheckTokenMembership, CreateWellKnownSid, WinBuiltinAdministratorsSid,
+    };
+    let mut sid = [0u8; 68];
+    let mut size = sid.len() as u32;
+    // SAFETY: the buffer holds `size` bytes, enough for any SID.
+    if unsafe {
+        CreateWellKnownSid(
+            WinBuiltinAdministratorsSid,
+            std::ptr::null_mut(),
+            sid.as_mut_ptr().cast(),
+            &mut size,
+        )
+    } == 0
+    {
+        return false;
+    }
+    let mut member = 0;
+    // SAFETY: no token means this thread's (or process's) own; a valid SID.
+    let checked =
+        unsafe { CheckTokenMembership(std::ptr::null_mut(), sid.as_mut_ptr().cast(), &mut member) };
+    checked != 0 && member != 0
+}
+
+/// The DISM API, loaded from System32 when it is used.
+mod dism {
+    use std::ffi::c_void;
+    use windows_sys::Win32::Foundation::FreeLibrary;
+    use windows_sys::Win32::System::LibraryLoader::{
+        GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32,
+    };
+
+    /// The image path that names the running Windows (`DISM_ONLINE_IMAGE`).
+    const ONLINE_IMAGE: &str = "DISM_{53BFAE52-B167-4E2F-A258-0A37B57FF845}";
+    /// `DismLogErrorsWarnings`: DISM's own log (`%WINDIR%\Logs\DISM\dism.log`) gets errors and
+    /// warnings.
+    const LOG_ERRORS_WARNINGS: i32 = 1;
+    /// `DismPackageNone`: the feature is not looked up in a named package.
+    const PACKAGE_NONE: i32 = 0;
+    /// What DISM answers when the change needs a restart (`ERROR_SUCCESS_REBOOT_REQUIRED`).
+    const REBOOT_REQUIRED: i32 = 3010;
+
+    type Initialize = unsafe extern "system" fn(i32, *const u16, *const u16) -> i32;
+    type OpenSession =
+        unsafe extern "system" fn(*const u16, *const u16, *const u16, *mut u32) -> i32;
+    type EnableFeature = unsafe extern "system" fn(
+        u32,
+        *const u16,
+        *const u16,
+        i32,
+        i32,
+        *const *const u16,
+        u32,
+        i32,
+        *mut c_void,
+        *const c_void,
+        *const c_void,
+    ) -> i32;
+    type GetFeatureInfo =
+        unsafe extern "system" fn(u32, *const u16, *const u16, i32, *mut *mut FeatureInfo) -> i32;
+    type Delete = unsafe extern "system" fn(*mut c_void) -> i32;
+    type CloseSession = unsafe extern "system" fn(u32) -> i32;
+    type Shutdown = unsafe extern "system" fn() -> i32;
+    /// The start of `DismFeatureInfo`, which dismapi.h lays out without gaps.
+    #[repr(C, packed)]
+    struct FeatureInfo {
+        name: *const u16,
+        /// `DismPackageFeatureState`.
+        state: i32,
+    }
+
+    /// What GetProcAddress gives, before it is turned into the export's own type.
+    type Farproc = unsafe extern "system" fn() -> isize;
+
+    fn wide(text: &str) -> Vec<u16> {
+        text.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    /// Held by who uses the DISM API: it is started once for a process, and a second start of it
+    /// is refused.
+    static IN_USE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// Turns on the optional feature `name` of the running Windows, with the features it needs
+    /// when `enable_all`. Returns whether a restart is needed for it to take effect.
+    pub(super) fn enable_feature(name: &str, enable_all: bool) -> Result<bool, String> {
+        on_running_windows(|session, find| {
+            // SAFETY: the export of that name, whose signature is the one dismapi.h declares.
+            let enable = unsafe {
+                std::mem::transmute::<Farproc, EnableFeature>(find(b"DismEnableFeature\0")?)
+            };
+            let feature = wide(name);
+            // SAFETY: an open session, a NUL-terminated feature name, no sources, no cancel
+            // event and no progress callback.
+            let enabled = unsafe {
+                enable(
+                    session,
+                    feature.as_ptr(),
+                    std::ptr::null(),
+                    PACKAGE_NONE,
+                    0,
+                    std::ptr::null(),
+                    0,
+                    i32::from(enable_all),
+                    std::ptr::null_mut(),
+                    std::ptr::null(),
+                    std::ptr::null(),
+                )
+            };
+            if enabled < 0 {
+                Err(format!(
+                    "DismEnableFeature {name} failed (0x{:08x}); DISM's own log, \
+                     %WINDIR%\\Logs\\DISM\\dism.log, says more",
+                    enabled as u32
+                ))
+            } else {
+                Ok(enabled == REBOOT_REQUIRED)
+            }
+        })
+    }
+
+    /// The state of the optional feature `name` of the running Windows
+    /// (`DismPackageFeatureState`).
+    pub(super) fn feature_state(name: &str) -> Result<i32, String> {
+        on_running_windows(|session, find| {
+            // SAFETY: the exports of those names, whose signatures are the ones dismapi.h declares.
+            let (info_of, delete) = unsafe {
+                (
+                    std::mem::transmute::<Farproc, GetFeatureInfo>(find(b"DismGetFeatureInfo\0")?),
+                    std::mem::transmute::<Farproc, Delete>(find(b"DismDelete\0")?),
+                )
+            };
+            let feature = wide(name);
+            let mut info: *mut FeatureInfo = std::ptr::null_mut();
+            // SAFETY: an open session, a NUL-terminated feature name, no package, and a place for
+            // the answer.
+            let answer = unsafe {
+                info_of(
+                    session,
+                    feature.as_ptr(),
+                    std::ptr::null(),
+                    PACKAGE_NONE,
+                    &mut info,
+                )
+            };
+            if answer < 0 || info.is_null() {
+                return Err(format!(
+                    "DismGetFeatureInfo {name} failed (0x{:08x})",
+                    answer as u32
+                ));
+            }
+            // SAFETY: DISM's own structure, read once and then given back.
+            unsafe {
+                let state = (*info).state;
+                delete(info.cast());
+                Ok(state)
+            }
+        })
+    }
+
+    /// Finds an export of the DISM API by its NUL-terminated name.
+    type Find<'a> = &'a dyn Fn(&[u8]) -> Result<Farproc, String>;
+
+    /// Runs `act` with a session on the running Windows.
+    fn on_running_windows<T>(
+        act: impl FnOnce(u32, Find<'_>) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let _turn = IN_USE.lock().unwrap_or_else(|held| held.into_inner());
+        let library = wide("dismapi.dll");
+        // SAFETY: a NUL-terminated name, looked up in System32 only.
+        let module = unsafe {
+            LoadLibraryExW(
+                library.as_ptr(),
+                std::ptr::null_mut(),
+                LOAD_LIBRARY_SEARCH_SYSTEM32,
+            )
+        };
+        if module.is_null() {
+            return Err(format!(
+                "the DISM API is not available (dismapi.dll: {})",
+                std::io::Error::last_os_error()
+            ));
+        }
+        let find = |symbol: &[u8]| -> Result<Farproc, String> {
+            // SAFETY: a loaded module and a NUL-terminated symbol name.
+            unsafe { GetProcAddress(module, symbol.as_ptr()) }.ok_or_else(|| {
+                format!(
+                    "dismapi.dll has no {}",
+                    String::from_utf8_lossy(&symbol[..symbol.len() - 1])
+                )
+            })
+        };
+        let result = (|| {
+            // SAFETY: each pointer is the export of that name, whose signature is the one
+            // dismapi.h declares and the type it is turned into.
+            let (initialize, open, close, shutdown) = unsafe {
+                (
+                    std::mem::transmute::<Farproc, Initialize>(find(b"DismInitialize\0")?),
+                    std::mem::transmute::<Farproc, OpenSession>(find(b"DismOpenSession\0")?),
+                    std::mem::transmute::<Farproc, CloseSession>(find(b"DismCloseSession\0")?),
+                    std::mem::transmute::<Farproc, Shutdown>(find(b"DismShutdown\0")?),
+                )
+            };
+            // SAFETY: no log path or scratch folder, so DISM uses its own.
+            let started =
+                unsafe { initialize(LOG_ERRORS_WARNINGS, std::ptr::null(), std::ptr::null()) };
+            if started < 0 {
+                return Err(format!("DismInitialize failed (0x{:08x})", started as u32));
+            }
+            let image = wide(ONLINE_IMAGE);
+            let mut session = 0u32;
+            // SAFETY: the online image's NUL-terminated name and a session to write.
+            let opened = unsafe {
+                open(
+                    image.as_ptr(),
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    &mut session,
+                )
+            };
+            let answer = if opened < 0 {
+                Err(format!(
+                    "DismOpenSession on the running Windows failed (0x{:08x})",
+                    opened as u32
+                ))
+            } else {
+                let answer = act(session, &find);
+                // SAFETY: the session opened above, closed once.
+                unsafe { close(session) };
+                answer
+            };
+            // SAFETY: matches the DismInitialize above, after the session is closed.
+            unsafe { shutdown() };
+            answer
+        })();
+        // SAFETY: loaded above, freed once, after every call into it.
+        unsafe { FreeLibrary(module) };
+        result
+    }
+}

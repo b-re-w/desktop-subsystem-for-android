@@ -41,10 +41,16 @@
 //!   copied, the page is read-only: a thread that writes it meanwhile waits for the kernel, as
 //!   one that touches a page in the middle of a change does on every host.
 //!
+//! - A copy of one of the process's own pages is made by the kernel's process, which reads the one and
+//!   has the other come with those bytes at the guest address where the next change maps it, which is
+//!   nearly always so: a collector of garbage moves what it keeps that way, page after page. One that
+//!   is not mapped next goes onto its place on the shelf. Where the host lets nobody put a page into
+//!   the process from outside, the copy is made in the scratch area and moved from there.
+//!
 //! The host's own page tables are the truth for every thread of the process, so no thread has
 //! anything to forget, and applying changes needs nothing more once the calls were made.
 
-use super::{ceiling, floor, Change, Run, Runs, Source};
+use super::{Change, Run, Runs, Source};
 use crate::calls::{Calls, Shows, NO_ACCESS};
 use crate::{Access, PAGE};
 use std::borrow::Borrow;
@@ -119,6 +125,16 @@ enum Place {
     Shelf,
     /// In the pool, at its own place there, and shown on its place on the shelf.
     Pool,
+}
+
+/// The entry of `map` with the greatest key at or below `key`.
+fn floor<V: Copy>(map: &BTreeMap<u64, V>, key: u64) -> Option<(u64, V)> {
+    (map.range(..=key).next_back()).map(|(&key, &value)| (key, value))
+}
+
+/// The entry of `map` with the least key at or above `key`.
+fn ceiling<V: Copy>(map: &BTreeMap<u64, V>, key: u64) -> Option<(u64, V)> {
+    map.range(key..).next().map(|(&key, &value)| (key, value))
 }
 
 /// A value that goes on page by page with the run it is of.
@@ -280,6 +296,9 @@ pub struct AddressSpace {
     apart: Ranges<()>,
     // The pool's page that the kernel shows a process where it reads what it never wrote.
     zeros: Option<u64>,
+    // A copy that the last change asked for and that is not made yet: its place in the pool, and that of
+    // the page it is of. Only between two changes of one pass.
+    copied: Option<(u64, u64)>,
 }
 
 impl AddressSpace {
@@ -299,6 +318,7 @@ impl AddressSpace {
             kept: BTreeMap::new(),
             apart: Ranges::default(),
             zeros: None,
+            copied: None,
         };
         // The scratch area takes no memory until it is filled.
         space.unmap(room.scratch(), SCRATCH)?;
@@ -335,7 +355,10 @@ impl AddressSpace {
             | Change::ReadOnly { guest, pages }
             | Change::Bring { guest, pages, .. }
             | Change::Home { guest, pages, .. } => (guest, pages),
-            Change::Drop { .. } | Change::Give { .. } | Change::Take { .. } => return Ok(()),
+            Change::Drop { .. }
+            | Change::Copy { .. }
+            | Change::Give { .. }
+            | Change::Take { .. } => return Ok(()),
         };
         // No run of the host's overlaps another, so the last that begins before the end reaches
         // furthest.
@@ -444,6 +467,11 @@ impl AddressSpace {
                 return Err(Error::new(ErrorKind::InvalidData, format!("{change:?}")));
             }
             self.check_kept(&change)?;
+            let mapped = matches!(change, Change::MapOwn { pages: 1, at, .. }
+                if self.copied.is_some_and(|(copied, _)| copied == at));
+            if !mapped {
+                self.shelve_copied()?;
+            }
             match change {
                 Change::Map {
                     guest,
@@ -478,10 +506,13 @@ impl AddressSpace {
                     guest, pages, at, ..
                 } => self.home(guest, pages, at)?,
                 Change::Drop { pages, at, .. } => self.drop_own(at, pages)?,
+                Change::Copy { at, from } => self.copy_own(at, from)?,
                 // Every page of the pool is reached through the pool's file: there are no pieces.
                 Change::Give { .. } | Change::Take { .. } => {}
             }
         }
+        // The kernel's process looks for it on the shelf from here on.
+        self.shelve_copied()?;
         self.calls.finish()
     }
 
@@ -646,6 +677,15 @@ impl AddressSpace {
 
     /// Has the process's own pages of `run` be at `start`, where nothing else of its own is.
     fn place_own(&mut self, start: u64, run: Run) -> Result<()> {
+        if let Some((at, from)) = (self.copied).take_if(|(at, _)| *at == run.at && run.pages == 1) {
+            self.copy_to(from, start, run.access)?;
+            let place = Place::Guest {
+                guest: start,
+                parked: false,
+            };
+            self.owned.put(at, 1, place);
+            return Ok(());
+        }
         let mut next = run.at;
         while let Some((at, pages, place)) = self.owned.part_from(run.at, run.pages, next) {
             next = at + pages * PAGE;
@@ -918,6 +958,61 @@ impl AddressSpace {
         }
         self.owned.cut(at, pages);
         Ok(())
+    }
+
+    /// The process's own page at `at` of the pool, which is new, is to have what the one at `from` has.
+    /// The change that maps it comes next, nearly always, and has the copy made where it goes.
+    fn copy_own(&mut self, at: u64, from: u64) -> Result<()> {
+        // A page the process has of its own there already has the other's bytes after.
+        self.drop_own(at, 1)?;
+        self.copied = Some((at, from));
+        Ok(())
+    }
+
+    /// Has a copy that no change mapped made on its place on the shelf.
+    fn shelve_copied(&mut self) -> Result<()> {
+        let Some((at, from)) = self.copied.take() else {
+            return Ok(());
+        };
+        let place = self.room.shelf(at);
+        self.calls
+            .map(place, PAGE, Access::READ_WRITE, Shows::Fresh)?;
+        if let Some(from) = self.address_of(from) {
+            self.calls.copy(from, place)?;
+        }
+        self.owned.put(at, 1, Place::Shelf);
+        Ok(())
+    }
+
+    /// Where the process has its own page at `at` of the pool. `None` when it was told of the page and
+    /// never had it: it is zeros, as a fresh page is.
+    fn address_of(&self, at: u64) -> Option<u64> {
+        let (.., place) = self.owned.within_from(at, 1, at)?;
+        Some(match place {
+            Place::Guest { guest, .. } => guest,
+            Place::Shelf | Place::Pool => self.room.shelf(at),
+        })
+    }
+
+    /// Has a page of the process's own come at the guest's address `to`, where none of its own is, with
+    /// what is in the one that is at `from` of the pool.
+    fn copy_to(&mut self, from: u64, to: u64, access: Access) -> Result<()> {
+        self.look_after(to, PAGE, to, PAGE)?;
+        let Some(from) = self.address_of(from) else {
+            return self.calls.map(to, PAGE, access, Shows::Fresh);
+        };
+        if self.calls.come_as(from, to, access)? {
+            return Ok(());
+        }
+        // Made where nobody looks, so no thread sees another thing at `to` than nothing or the copy.
+        let scratch = self.room.scratch();
+        self.calls
+            .map(scratch, PAGE, Access::READ_WRITE, Shows::Fresh)?;
+        self.calls.copy(from, scratch)?;
+        if access != Access::READ_WRITE {
+            self.calls.protect(scratch, PAGE, access)?;
+        }
+        self.calls.move_pages(scratch, PAGE, to)
     }
 
     /// Moves the pool's pages from `at` into the process's own memory, with what is in them.

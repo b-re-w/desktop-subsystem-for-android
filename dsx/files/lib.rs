@@ -13,10 +13,15 @@
 //!   which runs as a host process and calls the host for each file.
 //! - [`folder_watch`] (Windows, Linux and macOS): hears what comes, goes or is replaced in a
 //!   folder, from the host, with no timer.
+//! - [`image`]: disk images and tarballs of a guest's files, made and read without the host's programs.
+//! - [`passing`]: a connection between two processes that carries open files beside bytes.
 //! - [`plain_file`]: writing on at the end of a file without following a link in its place.
+//! - `held_folder` (Windows): a folder held open from the root of its drive down while a service
+//!   works in it.
 //! - `safe_fs` (Windows): file operations a service running as SYSTEM makes in a folder its
 //!   user can change, and [`safe_paths`], the path comparisons they check with and the names no
 //!   file can take on some hosts.
+//! - `user_rights` (Windows): what a user may do to a file, who need not be signed in.
 
 pub mod errno;
 pub mod file_names;
@@ -27,12 +32,27 @@ pub mod folder;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod folder_watch;
 pub mod guest_view;
+#[cfg(windows)]
+#[path = "held_folder.mingw.rs"]
+pub mod held_folder;
+pub mod held_folders;
+pub mod image;
+#[cfg(any(
+    windows,
+    target_os = "linux",
+    target_os = "macos",
+    target_os = "android"
+))]
+pub mod passing;
 pub mod paths;
 pub mod plain_file;
 #[cfg(windows)]
 #[path = "safe_fs.mingw.rs"]
 pub mod safe_fs;
 pub mod safe_paths;
+#[cfg(windows)]
+#[path = "user_rights.mingw.rs"]
+pub mod user_rights;
 #[cfg(windows)]
 #[path = "winfsp.mingw.rs"]
 pub mod winfsp;

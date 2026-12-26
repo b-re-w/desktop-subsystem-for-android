@@ -56,6 +56,13 @@ impl Calls for Counted {
     fn load(&mut self, at: u64, len: u64, to: u64) -> Result<()> {
         self.one().load(at, len, to)
     }
+    // The process is not asked for these.
+    fn read(&mut self, from: u64, into: &mut [u8]) -> Result<()> {
+        self.inner.read(from, into)
+    }
+    fn copy(&mut self, from: u64, to: u64) -> Result<()> {
+        self.inner.copy(from, to)
+    }
     fn zero(&mut self, at: u64, len: u64) -> Result<()> {
         self.inner.zero(at, len)
     }
@@ -324,6 +331,56 @@ fn nfr1_memory_that_is_read_before_it_is_written_asks_nothing_of_the_process() {
     let mut pool = [1; 8];
     g.pool.read(ZEROS, &mut pool).unwrap();
     assert_eq!(pool, [0; 8]);
+}
+
+/// A collector of garbage moves what it keeps: each copy is there with what its page held, wherever that
+/// was, and the process is asked for nothing where its memory is changed from outside.
+#[test]
+fn nfr4_a_copy_of_a_page_asks_nothing_of_the_process() {
+    let lets = host_lets();
+    for looked in [false, true] {
+        let mut g = guest(looked);
+        let copy = |at: u64, from: u64| Change::Copy {
+            at: at * PAGE,
+            from: from * PAGE,
+        };
+        let (from, to) = (g.page(3), g.page(4));
+        g.asks(&[own(from, 1, 0, BOTH)]);
+        assert!(g.write(from, [7; 8]));
+        // One that is made goes on to be copied before anything of the process's ran.
+        let copies = [
+            copy(1, 0),
+            own(to, 1, PAGE, BOTH),
+            copy(2, 1),
+            own(g.page(5), 1, 2 * PAGE, BOTH),
+        ];
+        let asked = g.asks(&copies);
+        assert!(asked == 0 || !looked || lets.is_none(), "{asked} calls");
+        assert!(g.write(from, [8; 8]));
+        assert_eq!([g.read(to), g.read(g.page(5))], [Some([7; 8]); 2]);
+        assert!(g.write(to, [9; 8]));
+        assert_eq!(g.read(g.page(5)), Some([7; 8]));
+
+        // The copy takes the place of the page itself, and may only be read.
+        g.asks(&[copy(6, 0), own(from, 1, 6 * PAGE, Access::READ)]);
+        assert_eq!(g.read(from), Some([8; 8]));
+        assert!(!g.write(from, [1; 8]));
+        // That sent the page onto its place, where it is copied from. What the page has goes after.
+        let drop = Change::Drop {
+            pages: 1,
+            at: 0,
+            own: 0,
+        };
+        g.asks(&[copy(8, 0), own(g.page(8), 1, 8 * PAGE, BOTH), drop]);
+        assert_eq!(g.read(g.page(8)), Some([8; 8]));
+        // One that is not mapped is on its place too, and one of a page that never was is zeros.
+        g.asks(&[copy(9, 8), copy(10, 40)]);
+        assert!(g.write(g.page(8), [1; 8]));
+        let nine = own(g.page(9), 1, 9 * PAGE, BOTH);
+        g.asks(&[nine, own(g.page(10), 1, 10 * PAGE, BOTH)]);
+        assert_eq!(g.read(g.page(9)), Some([8; 8]));
+        assert_eq!(g.read(g.page(10)), Some([0; 8]));
+    }
 }
 
 /// A page that something else takes the place of, and one that goes for good, take one call to the host.

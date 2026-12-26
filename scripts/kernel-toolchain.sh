@@ -178,7 +178,7 @@ arch_of_file() {
 }
 
 check() {
-    local worktree="$1" all=0 wanted=all file targets own headers others status=0 log arch owner
+    local worktree="$1" all=0 wanted=all file targets own headers others status=0 log arch owner made linked
     local checked=()
     shift
     while (($#)); do
@@ -234,7 +234,8 @@ check() {
                         # Each test program is one processor's: init.S is x86_64's.
                         [[ "$owner" == "$arch" || ("$owner" == all && "$arch" == x86_64) ]] &&
                             others+=("$file") ;;
-                    # A program without a library, for both.
+                    # A program for both. A folder whose program includes a file that has to be made
+                    # first has a prepare.sh, which makes it in the folder it is given.
                     tests/*.c)
                         others+=("$file") ;;
                 esac
@@ -266,8 +267,24 @@ check() {
             say "compiling $file for $arch"
             own=()
             [[ "$file" == *.c ]] && own=(-O2 -ffreestanding -fno-stack-protector -Wall)
-            nice -n 19 clang "--target=$(target_of_arch "$arch")" "${own[@]}" -c -o /dev/null "$mirror/$file" 2>&1 |
+            # A program without a library is linked as well: only that shows a call to one.
+            linked=(-c)
+            if [[ "$file" == *.c ]] && grep -q '_start' "$mirror/$file"; then
+                linked=(-nostdlib -static -fuse-ld=lld)
+                [[ "$arch" != arm64 ]] || linked+=(-mno-outline-atomics)
+            fi
+            made=
+            if [[ "$file" == *.c && -e "$mirror/${file%/*}/prepare.sh" ]]; then
+                made="$(mktemp -d)"
+                own+=("-I$made")
+                if ! "$mirror/${file%/*}/prepare.sh" "$made"; then
+                    echo "[$arch] $file: error: its prepare.sh failed" | tee -a "$log"
+                    status=1
+                fi
+            fi
+            nice -n 19 clang "--target=$(target_of_arch "$arch")" "${own[@]}" "${linked[@]}" -o /dev/null "$mirror/$file" 2>&1 |
                 sed "s#^#[$arch] #" | tee -a "$log" || status=${PIPESTATUS[0]}
+            [[ -z "$made" ]] || rm -rf "$made"
         done
         if ((${#targets[@]} + ${#others[@]} == 0)); then
             say "no kernel C, assembly or header file of $arch changed; nothing to compile for it"

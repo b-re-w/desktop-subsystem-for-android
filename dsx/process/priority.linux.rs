@@ -14,6 +14,10 @@
 //! They have a short slice ([`SHORT`]), and those two the level of the kernel's process, whatever that
 //! of the guest process is: were they behind the user's other programs with it, the kernel would wait
 //! there with them.
+//!
+//! A guest whose kernel runs in its apps' own processes (`compartment-on-linux`) gives an app's level
+//! to a control group of the app's own instead (`group.linux.rs`): such an app may hold a lock of
+//! that kernel's, and has to come forward again until it let go.
 
 use super::Level;
 use std::io::{Error, Result};
@@ -120,13 +124,23 @@ pub(crate) fn own(level: Level) -> Result<()> {
 /// The nice value for `level`, if there is one to set where a process may go down to `least`, and
 /// the most of a processor's speed.
 fn wanted(level: Level, least: i32) -> (Option<i32>, u32) {
-    let (nice, speed) = match level {
-        Level::Raised => (-5, WHOLE_SPEED),
-        Level::Usual => (0, WHOLE_SPEED),
-        Level::Low => (10, SAVING_SPEED),
-        Level::Lowest => (19, SAVING_SPEED),
-    };
+    let (nice, speed) = values(level);
     ((least <= 0).then_some(nice.max(least)), speed)
+}
+
+/// The nice value of `level` where a process may have any, and the most of a processor's speed.
+pub(crate) fn values(level: Level) -> (i32, u32) {
+    let nice = match level {
+        Level::Raised => -5,
+        Level::Usual => 0,
+        Level::Low => 10,
+        Level::Lowest => 19,
+    };
+    let speed = match level.saves_power() {
+        false => WHOLE_SPEED,
+        true => SAVING_SPEED,
+    };
+    (nice, speed)
 }
 
 /// The lowest nice value the host lets this process, and those it starts, go to.

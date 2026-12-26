@@ -1,10 +1,12 @@
 //! The kernel's process: enters the kernel in a file and runs the guest's processes.
 //!
 //! `<kernel program> [--inside <container> [--as <user>]] [--guest-program <path>]
-//! [--folder <name>=<path>]...
+//! [--folder <name>=<path>]... [--own-folder <name>=<path>]... [--own-folders-in <folder>]
+//! [--admissions <place>]
 //! [--offered <place> | --service-offered <place>] [--link <name>=<place>]...
-//! [--service-link <name>=<place>]... [--link-memory <name>=<read|write>]... [--memory <MiB>]
-//! [--power-button] [--orders] [--localhost] [--crash-watch] [--first-files <archive>] [<the devices' names>]...
+//! [--service-link <name>=<place>]... [--link-memory <name>=<read|write>]...
+//! [--reach <place>=<path>[,drops][,service]]... [--memory <MiB>]
+//! [--power-button] [--orders] [--localhost] [--kernel-inside] [--crash-watch] [--first-files <archive>] [<the devices' names>]...
 //! [--disk-key <disk>]... [--last-lines <file>] <kernel image> [command line]`. The process ends with the code the kernel
 //! halted with, or with another of [`code`]'s after saying why. Each subsystem ships this program under its
 //! own name ([`crate::programs::kernel`]).
@@ -16,6 +18,18 @@
 //! `--folder` gives the kernel a folder of the host, which it mounts by that name
 //! (`mount -t hosted <name> <where>`). The path `*` is every drive the host has at the moment it
 //! is asked, each a folder there, for a kernel outside a container.
+//!
+//! `--own-folder` is a `--folder` that holds files of the guest's own and nothing else of the user's,
+//! which may be many. A container is let into it for good: on Windows, which keeps who is let in on
+//! each file, that is written once for the folder and stays when this program ends, for the container
+//! of that name alone. Each start looks at the folder's own list and writes only one that is not as it
+//! should be. Whoever removes the guest takes it back (`dsx_process::contain::Container::dismiss`).
+//!
+//! `--admissions` is where the program of the user's that started this one answers
+//! ([`crate::admissions`]), to have the container let into such folders and out of them while the
+//! kernel runs, with `--inside`. The run inside does not hear of the place. `--own-folders-in` is the
+//! folder that those which come and go are in, for a host that shows a container that runs no folder
+//! from elsewhere.
 //!
 //! `--offered` is where a program of the user's answers that offers more folders, which come and
 //! go while the kernel runs (`dsx_files::folder::Offered`): that program opens their files, so a
@@ -36,9 +50,19 @@
 //! `--link-memory` says that the program given by that name (with `--link` or `--service-link`)
 //! takes the memory a program of the guest makes for its connection, for reading alone or for
 //! writing too: it is given those pieces of memory and nothing else (`dsx_kernel::links::lent`).
+//! `--reach` lets this program's user and the host's service connect to the guest's Unix socket at
+//! `path` through this process: the kernel connects each connection that comes to `place` (a
+//! named pipe of this process's on Windows, by its name under `\\.\pipe\LOCAL\`; a Unix socket at
+//! that path on Linux) to that socket itself, and nothing stands between the two
+//! (`dsx_kernel::links::Reach`). With `,drops`, a connection to a socket that keeps its messages
+//! apart drops the oldest messages rather than hold the guest's program back, once what waits for
+//! the host is full, and tells the host how many. With `,service`, only the host's service may
+//! connect, which hands the connection on to whom it may; this program's user cannot.
 //!
 //! `--memory` says how much memory the kernel has, 64 MiB when it is not given. The host computer
-//! gives a page when it is first used. On Linux `--memory-in` names a folder of a file system in
+//! gives a page when it is first used. `--map-range` says how many addresses the kernel may map
+//! other memory in, 1024 MiB when it is not given: XNU gives each kind of object addresses of its
+//! own and asks for more. They take no memory. On Linux `--memory-in` names a folder of a file system in
 //! memory to have it in, which `--inside` gives by itself where there is a `--device`; without one
 //! the guest has no such device. `--first-files` names an archive of the guest's first
 //! files, which the kernel unpacks before it starts its first program.
@@ -66,9 +90,13 @@
 //! With `--kernel-memory` the host's service says which servers those are ([`crate::localhost_ports`]):
 //! until it does, all are with `--localhost` and none is without it.
 //!
+//! With `--kernel-inside` the kernel's code also runs in the compartments of the guest's programs, for
+//! their own system calls. Without it every call leaves its compartment for this program.
+//!
 //! With `--orders` the input is not the console's: each line of it is an order of whoever started
-//! this program ([`crate::orders`]), to have the guest's programs rest and go on, to have them
-//! work faster or save power, and to have the guest, or the kernel alone, write everything and end.
+//! this program ([`crate::orders`]), to have the guest's programs rest and go on, to have them work
+//! faster or save power, to have the guest let go of what it does not use, to say which app the user
+//! opens, and to have the guest, or the kernel alone, write everything and end.
 //!
 //! The guest's sound, microphone, video codecs, cameras and sensors are this program's own: the
 //! guest reaches them as `audio`, `video`, `camera` and `sensors`, and this program uses the
@@ -80,6 +108,12 @@
 //! `--system-folder <name>=<path>` names a folder of the host's own system for the guest to mount,
 //! which the guest only reads, such as the one a driver's libraries are in; `--device <path>`
 //! names a node of the host's driver that the kernel serves a device of the guest's from.
+//!
+//! Host processes are made before the guest asks for them where that saves it a wait
+//! ([`crate::ahead`]). The variable `DSX_PROCESS_AHEAD` in this program's environment turns that off,
+//! to measure what it brings: `off` for all of it, `begun` for those that are guesses. With
+//! `take-over` the process of a program's child that ended is its next child's, once nothing of the
+//! first is left in it, instead of one that is made for that.
 //!
 //! With `--inside` it starts itself again in the host's container of that name, which lets
 //! the kernel and its guest processes read the folders of this program, of the guest program
@@ -102,10 +136,11 @@ use crate::devices::{self, Names};
 use crate::orders::{code, Order};
 use crate::programs::Kernel;
 use dsx_kernel::fault::{Fault, FaultKind};
-use dsx_kernel::links::{Keeper, Program};
-use dsx_kernel::start::EVERY_DRIVE;
+use dsx_kernel::links::{Keeper, Program, Reach};
+use dsx_kernel::start::{Connect, EVERY_DRIVE};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// What the kernel's program was started with.
 pub struct Command {
@@ -118,6 +153,12 @@ pub struct Command {
     pub guest_program: Option<PathBuf>,
     /// The host's folders the kernel mounts, by name.
     pub folders: Vec<(String, PathBuf)>,
+    /// Those of them that the container stays let into, with `--own-folder`.
+    pub own_folders: Vec<PathBuf>,
+    /// The folder such ones come to and go from while the kernel runs.
+    pub own_folders_in: Option<PathBuf>,
+    /// Where the program answers that says which come and go.
+    pub admissions: Option<String>,
     /// Folders of the host's own system for the guest to mount, by name, which it only reads.
     pub system: Vec<(String, PathBuf)>,
     /// Nodes of the host's drivers that the kernel serves devices of the guest's from.
@@ -126,8 +167,12 @@ pub struct Command {
     pub offered: Option<(String, Keeper)>,
     /// The host's programs the guest connects to.
     pub links: Vec<Program>,
+    /// The guest's sockets that programs of the host connect to.
+    pub reaches: Vec<Reach>,
     /// The kernel's memory, in MiB.
     pub memory: usize,
+    /// The addresses the kernel may map other memory in, in MiB.
+    pub map_range: usize,
     /// The folder of a file system in memory to have it in, on a host that needs one.
     pub memory_in: Option<PathBuf>,
     pub power_button: bool,
@@ -135,6 +180,8 @@ pub struct Command {
     pub orders: bool,
     /// The host's programs reach the guest's servers at the host's localhost.
     pub localhost: bool,
+    /// The kernel's code also runs in its programs' compartments.
+    pub kernel_inside: bool,
     /// The program that started this one keeps a record when it ends wrongly: the word it is to
     /// say comes first on the input ([`crate::crash`]).
     pub crash_watch: bool,
@@ -163,15 +210,21 @@ impl Command {
             user: None,
             guest_program: None,
             folders: Vec::new(),
+            own_folders: Vec::new(),
+            own_folders_in: None,
+            admissions: None,
             system: Vec::new(),
             nodes: Vec::new(),
             offered: None,
             links: Vec::new(),
+            reaches: Vec::new(),
             memory: 64,
+            map_range: 1024,
             memory_in: None,
             power_button: false,
             orders: false,
             localhost: false,
+            kernel_inside: false,
             crash_watch: false,
             last_lines: None,
             first_files: None,
@@ -198,6 +251,11 @@ impl Command {
                     .and_then(|size| size.to_str()?.parse().ok())
                     .filter(|size| (1..=1 << 20).contains(size))
                     .map(|size| command.memory = size),
+                Some("--map-range") => arguments
+                    .next()
+                    .and_then(|size| size.to_str()?.parse().ok())
+                    .filter(|size| (1..=1 << 20).contains(size))
+                    .map(|size| command.map_range = size),
                 Some("--memory-in") => arguments
                     .next()
                     .map(|folder| command.memory_in = Some(folder.into())),
@@ -207,6 +265,10 @@ impl Command {
                 }
                 Some("--orders") => {
                     command.orders = true;
+                    Some(())
+                }
+                Some("--kernel-inside") => {
+                    command.kernel_inside = true;
                     Some(())
                 }
                 Some("--localhost") => {
@@ -267,11 +329,24 @@ impl Command {
                         lent.push((name.to_owned(), access));
                         Some(())
                     }),
+                Some("--reach") => arguments
+                    .next()
+                    .as_deref()
+                    .and_then(|reach| Reach::from_argument(reach.to_str()?))
+                    .map(|reach| command.reaches.push(reach)),
                 Some("--device") => arguments
                     .next()
                     .and_then(|node| std::path::absolute(node).ok())
                     .map(|node| command.nodes.push(node)),
-                Some(kind @ ("--folder" | "--system-folder")) => arguments
+                Some("--own-folders-in") => arguments
+                    .next()
+                    .and_then(|folder| std::path::absolute(folder).ok())
+                    .map(|folder| command.own_folders_in = Some(folder)),
+                Some("--admissions") => arguments
+                    .next()
+                    .and_then(|place| place.into_string().ok())
+                    .map(|place| command.admissions = Some(place)),
+                Some(kind @ ("--folder" | "--own-folder" | "--system-folder")) => arguments
                     .next()
                     .as_deref()
                     .and_then(|folder| folder.to_str()?.split_once('='))
@@ -282,9 +357,12 @@ impl Command {
                             std::path::absolute(path).ok()?
                         };
                         let of_its_kind = match kind {
-                            "--folder" => &mut command.folders,
-                            _ => &mut command.system,
+                            "--system-folder" => &mut command.system,
+                            _ => &mut command.folders,
                         };
+                        if kind == "--own-folder" {
+                            command.own_folders.push(path.clone());
+                        }
                         of_its_kind.push((name.to_owned(), path));
                         Some(())
                     }),
@@ -302,6 +380,10 @@ impl Command {
         }
         // Without a container this program is whoever started it.
         if command.user.is_some() && command.inside.is_none() {
+            return None;
+        }
+        // Nor is there anything to let in.
+        if command.admissions.is_some() && command.inside.is_none() {
             return None;
         }
         // Each program that takes memory is one the host gives.
@@ -329,11 +411,13 @@ impl Command {
 pub fn usage(name: &str) -> String {
     format!(
         "usage: {name} [--inside <container> [--as <user>]] [--guest-program <path>] \
-         [--folder <name>=<path>]... [--system-folder <name>=<path>]... [--device <path>]... \
+         [--folder <name>=<path>]... [--own-folder <name>=<path>]... [--own-folders-in <folder>] \
+         [--admissions <place>] [--system-folder <name>=<path>]... [--device <path>]... \
          [--offered <place> | --service-offered <place>] \
          [--link <name>=<place>]... \
          [--service-link <name>=<place>]... [--link-memory <name>=<read|write>]... \
-         [--memory <MiB>] [--memory-in <folder>] [--power-button] [--orders] [--localhost] [--crash-watch] \
+         [--reach <place>=<path>[,drops][,service]]... [--memory <MiB>] [--map-range <MiB>] [--memory-in <folder>] [--power-button] [--orders] [--localhost] \
+         [--kernel-inside] [--crash-watch] \
          [--first-files <archive>] {} [--disk-key <disk>]... [--last-lines <file>] <kernel image> [command line]",
         host::NAME_USAGE
     )
@@ -347,17 +431,27 @@ struct Reaches<'a> {
     first_files: Option<&'a Path>,
     /// What the devices read of the host's ([`host::read_by_devices`]).
     devices: Option<&'a Path>,
+    /// The guest's sockets that programs of the host connect to.
+    sockets: &'a [Reach],
     /// Folders of the host's system for the guest to mount.
     system: &'a [(String, PathBuf)],
     /// Nodes of the host's drivers.
     nodes: &'a [PathBuf],
     /// Where the host's service answers that says which app each output plays, that is told where
-    /// the guest's programs listen, and that says which of their ports are at localhost.
-    services: [Option<&'a str>; 3],
+    /// the guest's programs listen, that says which of their ports are at localhost, and that says
+    /// which program the guest's processes of a name run from.
+    services: [Option<&'a str>; 4],
     /// Where the host's program that offers folders answers, and who runs it.
     offered: Option<(&'a str, Keeper)>,
-    /// Whether the host's programs reach the guest's servers at localhost.
+    /// Whether the host's programs reach the guest's servers at localhost, every one of them.
     localhost: bool,
+    /// Whether they reach any, so that this process is asked for listeners.
+    listeners: bool,
+    /// The folders the container stays let into, what those that come and go are in, and where the
+    /// program answers that says which do.
+    own_folders: &'a [PathBuf],
+    own_folders_in: Option<&'a Path>,
+    admissions: Option<&'a str>,
 }
 
 fn inside(
@@ -374,10 +468,15 @@ fn inside(
         first_files,
         devices,
         system,
+        sockets,
         nodes,
         services,
         offered,
         localhost,
+        listeners,
+        own_folders,
+        own_folders_in,
+        admissions,
     } = reaches;
     use crate::contain::Container;
 
@@ -423,15 +522,33 @@ fn inside(
             "a container has the drives only from the program that offers them",
         ));
     }
-    let folders: Vec<_> = programs.clone().chain(shared_paths.clone()).collect();
+    // What is taken back when the kernel ended.
+    let folders: Vec<_> = (programs.clone().chain(shared_paths.clone()))
+        .filter(|path| !own_folders.iter().any(|own| own == path))
+        .collect();
     let places: Vec<&str> = (links.iter().map(|link| link.place.as_str()))
         .chain(offered.map(|(place, _)| place))
         .chain(services.into_iter().flatten())
         .collect();
-    let container = match user {
+    // A container with files of its own is shown the whole folder of each socket it connects to.
+    let folder_of = |place: &str| Path::new(place).parent().map(Path::to_owned);
+    if host::OWN_FILES
+        && admissions.is_some_and(|told| places.iter().any(|at| folder_of(at) == folder_of(told)))
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "what says which folders are let in listens where the container could reach it",
+        ));
+    }
+    // Shared with the thread that hears which folders come and go.
+    let container = std::sync::Arc::new(match user {
         Some(user) => Container::open_for(name, user)?,
         None => Container::open(name)?,
-    };
+    });
+    if let Some(above) = own_folders_in {
+        container.comes_and_goes(above)?;
+    }
+    let told = (admissions.map(crate::link_listener::connect)).transpose()?;
     // The run inside starts the same guest program, wherever it is.
     let mut arguments = vec![
         "--guest-program".to_owned(),
@@ -463,6 +580,10 @@ fn inside(
         };
         arguments.extend([option.to_owned(), place.to_owned()]);
     }
+    for reach in sockets {
+        arguments.push("--reach".to_owned());
+        arguments.push(reach.argument());
+    }
     if localhost {
         arguments.push("--localhost".to_owned());
     }
@@ -480,7 +601,11 @@ fn inside(
     let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
     let ended = programs
         .clone()
-        .try_for_each(|folder| container.admit(folder))
+        .try_for_each(|folder| match Some(folder) == guest_program.parent() {
+            true => container.admit(folder),
+            // Of what is here the guest processes read nothing.
+            false => container.admit_kernel(folder),
+        })
         .and_then(|()| {
             shared_paths
                 .clone()
@@ -489,11 +614,20 @@ fn inside(
         .and_then(|()| host::let_connect(&container, &places))
         .and_then(|()| container.guests_run(guest_program))
         .and_then(|()| {
-            // Whether this process is asked for listeners: for every server, or for those that the
-            // service names.
-            let [.., rule] = services;
-            host::while_inside(&container, localhost || rule.is_some(), || {
-                container.start(&own, &arguments)?.wait()
+            host::while_inside(&container, listeners, || {
+                let run = container.start(&own, &arguments)?;
+                if let Some(told) = told {
+                    let container = std::sync::Arc::clone(&container);
+                    // It ends with the service, or with this program.
+                    let change = move |folder: &Path, comes| match comes {
+                        true => container.let_in_now(folder),
+                        false => container.let_out_now(folder),
+                    };
+                    std::thread::Builder::new()
+                        .name("kernel admissions".into())
+                        .spawn(move || crate::admissions::serve(told, change))?;
+                }
+                run.wait()
             })
         });
     // The folders and the host are left as they were, however the run went.
@@ -601,6 +735,79 @@ fn answer_kernel_memory(
     }
 }
 
+/// Has the service at `place` say which program the guest's processes of a name run from
+/// ([`crate::named`]), and hear when the last of them ended. The thread sleeps until a process of a
+/// name starts that has no other, or ended.
+fn ask_guest_programs(
+    place: String,
+    connect: devices::ConnectService,
+    build: String,
+    named: &Arc<crate::named::Named>,
+) {
+    use crate::named::{Program, Running};
+    use dsx_protocol::guest_programs::{ask, Said, Sayings};
+    let log = |line: &str| eprintln!("{line}");
+    let sayings = Sayings::default();
+    named.asks({
+        let sayings = sayings.clone();
+        move |name| sayings.say(Said::Wants(name.to_owned()))
+    });
+    let answers = named.clone();
+    let says = sayings.clone();
+    let spawned = std::thread::Builder::new()
+        .name("kernel guest programs".into())
+        .stack_size(256 << 10)
+        .spawn(move || {
+            match connect(&place) {
+                Ok(connection) => {
+                    let mut answered = |answer: dsx_protocol::host_api::types::GuestProgram| {
+                        if !answer.why.is_empty() {
+                            let how = match answer.program.is_empty() {
+                                true => "runs from the program of every other process",
+                                false => "is shown one process at a time",
+                            };
+                            log(&format!("{} {how}: {}", answer.name, answer.why));
+                        }
+                        let running = (!answer.program.is_empty()).then(|| {
+                            let above = (answer.parent != 0).then(|| {
+                                let id = u32::try_from(answer.parent).unwrap_or_default();
+                                crate::above::Above::open(id).inspect_err(|why| {
+                                    log(&format!(
+                                        "{}: its processes are shown one by one: {why}",
+                                        answer.name
+                                    ))
+                                })
+                            });
+                            let program = Program {
+                                file: answer.program.into(),
+                                above: above.and_then(Result::ok).map(Arc::new),
+                            };
+                            let says = says.clone();
+                            Running::new(program, move || {
+                                says.say(Said::Ended(answer.number));
+                            })
+                        });
+                        answers.answered(&answer.name, running);
+                    };
+                    ask(connection, &build, &says, &mut answered, &log);
+                }
+                Err(why) => {
+                    log(&format!(
+                        "guest programs: the service cannot be reached, so every process runs from \
+                         the one program: {why}"
+                    ));
+                    says.end();
+                }
+            }
+            answers.unanswered();
+        });
+    if let Err(why) = spawned {
+        log(&format!("guest programs: no thread to ask for them: {why}"));
+        sayings.end();
+        named.unanswered();
+    }
+}
+
 /// Tells the service at `place` where the guest's programs listen for connections: what the
 /// returned function is given, now and each time it changed. It runs on a thread of the kernel's,
 /// so it only leaves the news for a thread that sleeps until there is any.
@@ -636,6 +843,36 @@ fn tell_listening_ports(
     }))
 }
 
+/// Which of the guest's servers are at the host's localhost until the service says it, or `None` where
+/// none ever is. The program outside a container and the one inside both go by this: that one makes
+/// the listeners which this one asks for.
+fn rules_at_first(every: bool, names: &Names) -> Option<dsx_kernel::localhost::Rules> {
+    crate::localhost_ports::at_first(every, names.kernel_memory.is_some())
+}
+
+/// How this process reaches the program at `place`, which is `keeper`'s and offers it folders.
+#[cfg(unix)]
+fn offers(place: String, keeper: Keeper) -> Connect {
+    // The user's program may start after this process, and start again while it runs. What it says
+    // is heard from before the first connect, so none of its starts is missed.
+    let again = dsx_kernel::links::hear_again(&place, keeper);
+    let connect = Connect::new(move || crate::link_listener::connect_passing(&place, keeper));
+    match again {
+        Ok(again) => connect.with_returns(move || again.wait()),
+        Err(why) => {
+            eprintln!("the shared folders are had only from a program that listens now: {why}");
+            connect
+        }
+    }
+}
+
+/// How this process reaches the program at `place`, which is `keeper`'s and offers it folders. That
+/// is the host's service, which started this process and is there as long as it.
+#[cfg(not(unix))]
+fn offers(place: String, keeper: Keeper) -> Connect {
+    Connect::new(move || crate::link_listener::connect_passing(&place, keeper))
+}
+
 /// Gives the kernel's console what comes on the input, until the input ends.
 fn type_input() {
     use std::io::Read;
@@ -662,6 +899,7 @@ fn take_orders(guests: &'static crate::guests::Guests) {
                 guests.rest();
             }
             Some(Order::Work(speed)) => guests.work(speed),
+            Some(Order::Opens(name)) => guests.opens(name.as_deref()),
             Some(Order::PowerOff) => dsx_kernel::start::ask_power_off(),
             Some(Order::End) => dsx_kernel::start::ask_end(),
             None => eprintln!("an order this program does not know: {}", line.trim_end()),
@@ -670,9 +908,9 @@ fn take_orders(guests: &'static crate::guests::Guests) {
 }
 
 /// The whole life of the kernel's process that `program` names: the code it is to end with.
-pub fn run(program: &Kernel<'_>) -> u32 {
+pub fn run(program: &Kernel<'_>, test_words: &str) -> u32 {
     use crate::guests::Guests;
-    use dsx_kernel::start::{host_refused, run_image, Connect, Ended, Options, StartError};
+    use dsx_kernel::start::{host_refused, run_image, Ended, Options, StartError};
     use std::io::Write;
 
     let given: Vec<OsString> = std::env::args_os().skip(1).collect();
@@ -698,15 +936,21 @@ pub fn run(program: &Kernel<'_>) -> u32 {
         inside: container,
         user,
         mut folders,
+        own_folders,
+        own_folders_in,
+        admissions,
         mut system,
         nodes,
         offered,
         links,
+        reaches,
         memory,
+        map_range,
         memory_in,
         power_button,
         orders,
         localhost,
+        kernel_inside,
         crash_watch,
         last_lines,
         first_files,
@@ -721,12 +965,20 @@ pub fn run(program: &Kernel<'_>) -> u32 {
             .iter()
             .map(|argument| argument.to_string_lossy().into_owned())
             .collect();
-        let mut machine = vec!["--memory".to_owned(), memory.to_string()];
+        let mut machine = vec![
+            "--memory".to_owned(),
+            memory.to_string(),
+            "--map-range".to_owned(),
+            map_range.to_string(),
+        ];
         if power_button {
             machine.push("--power-button".to_owned());
         }
         if orders {
             machine.push("--orders".to_owned());
+        }
+        if kernel_inside {
+            machine.push("--kernel-inside".to_owned());
         }
         machine.extend(host::name_arguments(&names));
         // The program in the container reads the keys from the input, which it is given.
@@ -742,15 +994,22 @@ pub fn run(program: &Kernel<'_>) -> u32 {
                 guest_program: &guest_program,
                 first_files: first_files.as_deref().map(Path::new),
                 devices: host::read_by_devices(&names),
+                sockets: &reaches,
                 system: &system,
                 nodes: &nodes,
                 services: [
                     names.app_audio.as_deref(),
                     names.listening_ports.as_deref(),
                     names.kernel_memory.as_deref(),
+                    host::guest_programs(&names),
                 ],
                 offered: (offered.as_ref()).map(|(place, keeper)| (place.as_str(), *keeper)),
                 localhost,
+                // The kernel's process inside has its rule by the same words.
+                listeners: rules_at_first(localhost, &names).is_some(),
+                own_folders: &own_folders,
+                own_folders_in: own_folders_in.as_deref(),
+                admissions: admissions.as_deref(),
             },
             path.as_ref(),
             &rest,
@@ -773,6 +1032,10 @@ pub fn run(program: &Kernel<'_>) -> u32 {
         .first()
         .map(|line| line.to_string_lossy().into_owned())
         .unwrap_or_default();
+    let command_line = match cfg!(feature = "settle-dump") {
+        true => format!("{command_line} {test_words}"),
+        false => command_line,
+    };
     let read = |path: &std::ffi::OsStr| {
         std::fs::read(path).map_err(|why| format!("{}: {why}", path.to_string_lossy()))
     };
@@ -811,26 +1074,26 @@ pub fn run(program: &Kernel<'_>) -> u32 {
     let connect = host::service_connector(&names);
     let listening = (names.listening_ports.clone())
         .and_then(|place| tell_listening_ports(place, connect.clone(), build.clone()));
-    let rules = crate::localhost_ports::at_first(localhost, names.kernel_memory.is_some());
+    let rules = rules_at_first(localhost, &names);
     let options = Options {
         memory: memory << 20,
-        map_range: 1 << 30,
-        // The kernel's records of so many pages take a quarter of the range above.
+        map_range: map_range << 20,
+        // Linux's records of so many pages take 256 MiB of the range above.
         file_room: 16 << 30,
         memory_in,
+        inside: kernel_inside,
         command_line,
         // As many processors as the host has, in all its groups, each a thread of this process.
         processors: dsx_kernel::processors::count(),
         folders,
-        offered: offered.map(|(place, keeper)| {
-            Connect::new(move || crate::link_listener::connect_passing(&place, keeper))
-        }),
+        offered: offered.map(|(place, keeper)| offers(place, keeper)),
         links,
         served: devices.served(),
         listening,
         localhost: (rules.clone())
             .map(|rules| dsx_kernel::localhost::Localhost::new(rules, host::opens())),
-        own_addresses: host::own_addresses(),
+        keeps: host::keeps(),
+        reaches,
         first_files,
         // Its other processors may wait for ever for the one that is gone.
         on_fault: Some(|fault| {
@@ -841,6 +1104,9 @@ pub fn run(program: &Kernel<'_>) -> u32 {
         }),
         // A kernel that panicked said why on its console; its memory goes when this returns.
         on_halt: Some(|halted, stack| {
+            // A kernel made to be tested may stop before anybody can ask it.
+            #[cfg(feature = "settle-dump")]
+            say_what_the_host_holds();
             if halted == code::PANICKED.into() {
                 let ended = halt_code(code::PANICKED.into(), host_refused());
                 crate::crash::fall(ended, 0, stack);
@@ -848,17 +1114,28 @@ pub fn run(program: &Kernel<'_>) -> u32 {
         }),
         last_lines,
     };
+    #[cfg(feature = "settle-dump")]
+    let mut marks = crate::spent_since::Marks::default();
+    #[cfg(feature = "settle-dump")]
+    let (marked, spent_at) = std::sync::mpsc::channel::<String>();
     // Each piece is written through at once, so what the kernel said last is not lost if it
     // takes the process down.
     let mut show = |text: &[u8]| {
+        // The kernel writes this and has to go on, so another thread looks.
+        #[cfg(feature = "settle-dump")]
+        for mark in marks.of(text) {
+            let _ = marked.send(mark);
+        }
         let mut out = std::io::stdout().lock();
         let _ = out.write_all(text);
         let _ = out.flush();
     };
     let memory_place = names.kernel_memory.clone();
+    let programs_place = host::guest_programs(&names).map(str::to_owned);
     devices.serve(&build, names);
     // The guests live as long as the process, as does what tells of their memory.
-    let guests: &'static Guests = Box::leak(Box::new(Guests::new(guest_program)));
+    let guests = Guests::new(guest_program).with_ahead(crate::ahead::Mode::asked());
+    let guests: &'static Guests = Box::leak(Box::new(guests));
     guests.begin_work();
     // What is typed for this process goes to the kernel's console, as it comes, or is an order.
     // The thread waits in the read and ends with the input; the process does not wait for it.
@@ -874,17 +1151,34 @@ pub fn run(program: &Kernel<'_>) -> u32 {
             }
         })
         .ok();
+    if let Some(place) = programs_place {
+        ask_guest_programs(place, connect.clone(), build.clone(), guests.named());
+    }
     if let Some(place) = memory_place {
         answer_kernel_memory(place, connect, build, move || kernel_memory(guests), rules);
     }
-    host::tell_memory_when_asked(Box::new(move || {
-        #[cfg(feature = "settle-dump")]
+    #[cfg(feature = "settle-dump")]
+    let say_spent = move || {
         guests.say_spent(|| {
             let told = dsx_kernel::start::census(CENSUS_WAIT).unwrap_or_default();
             (told.processes.into_iter())
                 .map(|process| (process.space, (process.pid, process.name)))
                 .collect()
-        });
+        })
+    };
+    #[cfg(feature = "settle-dump")]
+    std::thread::Builder::new()
+        .name("kernel spent marks".into())
+        .spawn(move || {
+            for mark in spent_at {
+                eprintln!("spent: until {mark}");
+                say_spent();
+            }
+        })
+        .ok();
+    host::tell_memory_when_asked(Box::new(move || {
+        #[cfg(feature = "settle-dump")]
+        say_spent();
         let held = guests.memory();
         eprintln!(
             "memory: the kernel's own {} KiB, shared with guest processes {} KiB, \
@@ -893,6 +1187,7 @@ pub fn run(program: &Kernel<'_>) -> u32 {
             held.shared >> 10,
             held.own >> 10
         );
+        say_what_the_host_holds();
     }));
     match run_image(&file, options, &mut show, guests) {
         Ok(Ended::Halted(code)) => halt_code(code as u32, host_refused()),
@@ -908,6 +1203,13 @@ pub fn run(program: &Kernel<'_>) -> u32 {
             }
         }
     }
+}
+
+/// Says what the host holds for this process: its own memory for the kernel's mappings is in no
+/// other number.
+fn say_what_the_host_holds() {
+    let held = dsx_memory::host_facts::host::held_for_this_process();
+    eprintln!("memory: the host holds for the kernel's process: {held}");
 }
 
 /// What the program ends with when the kernel halted with `halted`; `host_refused` says that the
@@ -941,6 +1243,35 @@ mod tests {
         assert!(!opened(&[]));
         assert!(!opened(&["--memory", "1024", "--power-button", "--orders"]));
         assert!(opened(&["--memory", "1024", "--localhost"]));
+    }
+
+    /// Also when a service says which ports there are, whatever else the kernel's process is told of.
+    #[test]
+    fn l_fr20_a_container_has_listeners_at_localhost_when_a_service_names_the_ports() {
+        let has = |options: &[&str]| {
+            let given = options.iter().chain(&["image"]).map(OsString::from);
+            let command = Command::parse(given).unwrap();
+            rules_at_first(command.localhost, &command.names).is_some()
+        };
+        assert!(has(&["--inside", "a", "--kernel-memory", "place"]));
+        assert!(has(&["--inside", "a", "--localhost"]));
+        assert!(!has(&["--inside", "a", "--listening-ports", "place"]));
+    }
+
+    #[test]
+    fn x_fr21_a_folder_of_the_guests_own_is_one_that_the_container_stays_let_into() {
+        let parse = |given: &[&str]| Command::parse(given.iter().map(OsString::from));
+        let command = parse(&["--folder", "a=a", "--own-folder", "b=b", "image"]).unwrap();
+        let of = |name: &str| std::path::absolute(name).unwrap();
+        // The kernel mounts both alike.
+        assert_eq!(
+            command.folders,
+            [("a".into(), of("a")), ("b".into(), of("b"))]
+        );
+        assert_eq!(command.own_folders, [of("b")]);
+        // Without a container nobody is let in anywhere.
+        assert!(parse(&["--admissions", "place", "image"]).is_none());
+        assert!(parse(&["--inside", "c", "--admissions", "place", "image"]).is_some());
     }
 
     #[test]

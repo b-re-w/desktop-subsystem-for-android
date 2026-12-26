@@ -1,0 +1,663 @@
+Close the pieces whose pages are in programs' processes
+A piece of 64 KiB whose pages are all free or in a program's process holds
+nothing. The host has its memory, and the piece's free pages are kept apart
+from the free queue, for programs. A program's page comes from there, and when
+there is none, a piece comes with its records only.
+The kernel's own allocations get such pages when nothing else is left: the
+piece has memory again then. The search for contiguous pages passes them by.
+
+diff --git a/osfmk/vm/vm_page.h b/osfmk/vm/vm_page.h
+index ddcef96fcef3..0ec8c455981e 100644
+--- a/osfmk/vm/vm_page.h
++++ b/osfmk/vm/vm_page.h
+@@ -262,6 +262,9 @@ __enum_closed_decl(vm_page_q_state_t, uint8_t, {
+ 	VM_PAGE_ON_INACTIVE_EXTERNAL_Q  = 12,   /* page in on the inactive external queue a.k.a.  file backed queue */
+ 	VM_PAGE_ON_INACTIVE_CLEANED_Q   = 13,   /* page has been cleaned to a backing file and is ready to be stolen */
+ 	VM_PAGE_IS_IOPL_WIRED           = 14,   /* page has been wired for an I/O UPL; object lock must be held when transitioning into/out of this state. */
++#if CONFIG_HOSTED
++	VM_PAGE_KEPT                    = 15,   /* page is free and in a closed piece: only a program gets it */
++#endif /* CONFIG_HOSTED */
+ 	VM_PAGE_NUM_Q_STATES
+ });
+ 
+@@ -1723,6 +1726,9 @@ extern void             vm_pages_array_finalize(void);
+ 
+ #if CONFIG_HOSTED
+ extern bool             vm_page_give_back(void);
++extern void             vm_page_close_pieces(void);
++extern void             vm_page_piece_look(ppnum_t page);
++extern uint32_t         vm_page_kept_count;
+ extern void             vm_page_room_came(void);
+ extern void             vm_page_host_refused(uint32_t rooms);
+ #endif /* CONFIG_HOSTED */
+diff --git a/osfmk/vm/vm_page_internal.h b/osfmk/vm/vm_page_internal.h
+index 3203eab5f385..37b0ee8c37b1 100644
+--- a/osfmk/vm/vm_page_internal.h
++++ b/osfmk/vm/vm_page_internal.h
+@@ -81,6 +81,9 @@ typedef struct vm_page_pcpu {
+ #endif
+ 	vm_page_t              free_zero_page;
+ 	vm_page_t              free_pages;
++#if CONFIG_HOSTED
++	vm_page_t              kept_pages;      /* for programs, out of closed pieces */
++#endif /* CONFIG_HOSTED */
+ 	unsigned int           start_color;
+ } *vm_page_pcpu_t;
+ PERCPU_DECL(struct vm_page_pcpu, vm_page_pcpu);
+diff --git a/osfmk/vm/vm_resident.c b/osfmk/vm/vm_resident.c
+index 6addb48f49dd..922d7b99b4b9 100644
+--- a/osfmk/vm/vm_resident.c
++++ b/osfmk/vm/vm_resident.c
+@@ -207,6 +207,11 @@ extern struct memory_object_pager_ops shared_region_pager_ops;
+ 
+ struct vm_page_pcpu PERCPU_DATA(vm_page_pcpu);
+ SCALABLE_COUNTER_DEFINE(vm_cpu_free_count);
++#if CONFIG_HOSTED
++/* The free pages of closed pieces. They count as free as long as the host has memory. */
++static vm_page_queue_head_t vm_page_queue_kept VM_PAGE_PACKED_ALIGNED;
++uint32_t        vm_page_kept_count;
++#endif /* CONFIG_HOSTED */
+ boolean_t       hibernate_cleaning_in_progress = FALSE;
+ 
+ atomic_counter_t vm_guard_count;
+@@ -972,6 +977,107 @@ vm_pages_free_mask_clear(uint32_t index, int8_t bit)
+ 
+ #endif /* CONFIG_SPTM */
+ 
++#if CONFIG_HOSTED
++/*
++ * Whether the piece from page `first` on holds nothing though it is in use: each of its pages is free or
++ * has its bytes elsewhere, and some do. `elsewhere` gets a bit for each of the latter.
++ */
++static bool
++vm_page_piece_empty(ppnum_t first, uint32_t *elsewhere)
++{
++	uint32_t found = 0;
++
++	if (first < vm_pages_first || first + HOSTED_PIECE_PAGES > vm_pages_first + vm_pages_count) {
++		return false;
++	}
++	for (uint32_t i = 0; i < HOSTED_PIECE_PAGES; i++) {
++		vm_page_t mem = vm_page_get(first + i - vm_pages_first);
++
++		if (mem->vmp_q_state == VM_PAGE_ON_FREE_Q || mem->vmp_q_state == VM_PAGE_KEPT) {
++			continue;
++		}
++		if (!hosted_page_away(ptoa((pmap_paddr_t)first + i))) {
++			return false;
++		}
++		found |= 1u << i;
++	}
++	*elsewhere = found;
++	return found != 0;
++}
++
++/* A piece is made to be for anybody, and is not closed for the pages it gets by that. With the same lock. */
++static bool vm_page_piece_opens;
++
++/* A page of the piece came free or has its bytes elsewhere now. With the free queue's lock. */
++static void
++vm_page_piece_look_locked(ppnum_t page)
++{
++	ppnum_t  first = page - page % HOSTED_PIECE_PAGES;
++	uint32_t elsewhere;
++
++	if (!vm_page_piece_opens && hosted_pieces_can_close() && hosted_piece_ready(first) &&
++	    vm_page_piece_empty(first, &elsewhere)) {
++		hosted_piece_closes(first);
++	}
++}
++
++/*
++ * The same without the lock, after the bytes of a page went elsewhere. Of two that do this at once for
++ * one piece, one sees what the other did.
++ */
++void
++vm_page_piece_look(ppnum_t page)
++{
++	ppnum_t  first = page - page % HOSTED_PIECE_PAGES;
++	uint32_t elsewhere;
++
++	if (!hosted_pieces_can_close() || !hosted_piece_ready(first)) {
++		return;
++	}
++	os_atomic_thread_fence(seq_cst);
++	if (vm_page_piece_empty(first, &elsewhere)) {
++		vm_free_page_lock();
++		vm_page_piece_look_locked(page);
++		vm_free_page_unlock();
++	}
++}
++
++/* A page of a closed piece is free. The lock of the free queue is held for this and the next. */
++static void
++vm_page_kept_enter(vm_page_t mem, ppnum_t pnum)
++{
++	ppnum_t  first = pnum - pnum % HOSTED_PIECE_PAGES;
++	uint32_t kept = 0;
++
++	mem->vmp_q_state = VM_PAGE_KEPT;
++	vm_page_queue_enter_first(&vm_page_queue_kept, mem, vmp_pageq);
++	VM_COUNTER_INC(&vm_page_kept_count);
++	if (!hosted_pages_are_refused()) {
++		VM_COUNTER_INC(&vm_page_free_count);
++	}
++	for (uint32_t i = 0; i < HOSTED_PIECE_PAGES; i++) {
++		kept += vm_page_get(first + i - vm_pages_first)->vmp_q_state == VM_PAGE_KEPT;
++	}
++	if (kept == HOSTED_PIECE_PAGES) {
++		hosted_piece_whole(pnum);
++	} else {
++		vm_page_piece_look_locked(pnum);
++	}
++}
++
++static void
++vm_page_kept_remove(vm_page_t mem, ppnum_t pnum, vm_page_q_state_t q_state)
++{
++	hosted_piece_broken(pnum);
++	vm_page_queue_remove(&vm_page_queue_kept, mem, vmp_pageq);
++	mem->vmp_q_state = q_state;
++	VM_COUNTER_DEC(&vm_page_kept_count);
++	if (!hosted_pages_are_refused()) {
++		VM_COUNTER_DEC(&vm_page_free_count);
++	}
++}
++#endif /* CONFIG_HOSTED */
++
+ __attribute__((always_inline))
+ void
+ vm_page_free_queue_enter(vm_memory_class_t class, vm_page_t mem, ppnum_t pnum)
+@@ -1047,6 +1153,13 @@ vm_page_free_queue_enter(vm_memory_class_t class, vm_page_t mem, ppnum_t pnum)
+ 	}
+ #endif /* HAS_MTE */
+ 
++#if CONFIG_HOSTED
++	if (class == VM_MEMORY_CLASS_REGULAR && hosted_piece_closed(pnum)) {
++		vm_page_kept_enter(mem, pnum);
++		return;
++	}
++#endif /* CONFIG_HOSTED */
++
+ 	color = VM_PAGE_GET_COLOR_PNUM(pnum);
+ 	queue = vm_page_free_queue_for_class(class, color);
+ #if CONFIG_SPTM
+@@ -1075,6 +1188,9 @@ vm_page_free_queue_enter(vm_memory_class_t class, vm_page_t mem, ppnum_t pnum)
+ 	case VM_MEMORY_CLASS_REGULAR:
+ 		VM_COUNTER_INC(&vm_page_queue_free.vmpfq_count);
+ 		VM_COUNTER_INC(&vm_page_free_count);
++#if CONFIG_HOSTED
++		vm_page_piece_look_locked(pnum);
++#endif /* CONFIG_HOSTED */
+ 		break;
+ #if HAS_MTE
+ 	case VM_MEMORY_CLASS_DEAD_TAG_STORAGE:
+@@ -1375,26 +1491,70 @@ vm_page_free_queue_handle_wakeups_and_unlock(vmp_free_list_result_t vmpr)
+ }
+ 
+ #if CONFIG_HOSTED
++/* Takes a page off the free queue, or from those of the closed pieces. With the free queue's lock. */
++static void
++vm_page_free_take(vm_page_t mem, ppnum_t pnum)
++{
++	if (mem->vmp_q_state == VM_PAGE_KEPT) {
++		vm_page_kept_remove(mem, pnum, VM_PAGE_NOT_ON_Q);
++	} else {
++		vm_page_free_queue_remove(VM_MEMORY_CLASS_REGULAR, mem, pnum, VM_PAGE_NOT_ON_Q);
++	}
++}
++
++/* Puts free pages of the piece, one for each bit of `pages`, where those of the piece are. With the lock. */
++static void
++vm_page_free_put(ppnum_t first, uint32_t pages)
++{
++	for (uint32_t i = 0; i < HOSTED_PIECE_PAGES; i++) {
++		if (pages & 1u << i) {
++			vm_page_free_queue_enter(VM_MEMORY_CLASS_REGULAR,
++			    vm_page_get(first + i - vm_pages_first), first + i);
++		}
++	}
++}
++
++/* The same, wakes who waits for pages, and lets go of the free queue's lock. */
++static void
++vm_page_free_put_and_unlock(ppnum_t first, uint32_t pages)
++{
++	vmp_free_list_result_t result = { .vmpr_regular = (uint8_t)__builtin_popcount(pages) };
++
++	vm_page_free_put(first, pages);
++	if (vm_page_free_queue_has_any_waiters()) {
++		vm_page_free_queue_handle_wakeups_and_unlock(result);
++	} else {
++		vm_free_page_unlock();
++	}
++}
++
+ /*
+- * Puts the pages of a piece, whose memory and records are there, on the free queue, and wakes who
+- * waits for pages. The lock of the pieces is held.
++ * The piece is closed no more: its free pages and those of `pages` go to the free queue. As the function
++ * above. When the host did not take it with the pages `asked` elsewhere, it is asked again only once other
++ * pages are: nothing else says that it would take it now.
+  */
+ static void
+-vm_page_piece_enter(ppnum_t first, bool new_records)
++vm_page_piece_open_and_unlock(ppnum_t first, uint32_t pages, uint32_t asked)
+ {
+-	vmp_free_list_result_t result = { .vmpr_regular = HOSTED_PIECE_PAGES };
++	vmp_free_list_result_t result = { };
++	uint32_t elsewhere;
+ 
+-	if (new_records) {
+-		for (ppnum_t pnum = first; pnum < first + HOSTED_PIECE_PAGES; pnum++) {
+-			vm_page_init(vm_page_get(pnum - vm_pages_first), pnum);
++	for (uint32_t i = 0; i < HOSTED_PIECE_PAGES; i++) {
++		vm_page_t mem = vm_page_get(first + i - vm_pages_first);
++
++		if (mem->vmp_q_state == VM_PAGE_KEPT) {
++			vm_page_kept_remove(mem, first + i, VM_PAGE_NOT_ON_Q);
++			pages |= 1u << i;
+ 		}
+ 	}
+-	vm_free_page_lock();
+-	hosted_piece_came(first);
+-	for (ppnum_t pnum = first; pnum < first + HOSTED_PIECE_PAGES; pnum++) {
+-		vm_page_free_queue_enter(VM_MEMORY_CLASS_REGULAR,
+-		    vm_page_get(pnum - vm_pages_first), pnum);
++	hosted_piece_opened(first);
++	vm_page_piece_opens = true;
++	vm_page_free_put(first, pages);
++	vm_page_piece_opens = false;
++	if (asked != 0 && vm_page_piece_empty(first, &elsewhere) && elsewhere != asked) {
++		hosted_piece_closes(first);
+ 	}
++	result.vmpr_regular = (uint8_t)__builtin_popcount(pages);
+ 	if (vm_page_free_queue_has_any_waiters()) {
+ 		vm_page_free_queue_handle_wakeups_and_unlock(result);
+ 	} else {
+@@ -1402,13 +1562,44 @@ vm_page_piece_enter(ppnum_t first, bool new_records)
+ 	}
+ }
+ 
++/*
++ * The host refused memory after hosted_pages_rooms() was `rooms`. Returns how many pages count as free
++ * no more, 0 when it said meanwhile that it may have some. With both locks, and not when it refused before.
++ */
++static uint32_t
++vm_page_refused(uint32_t rooms)
++{
++	uint32_t lost = hosted_pages_refused(rooms);
++
++	return hosted_pages_are_refused() ? lost + vm_page_kept_count : 0;
++}
++
++/*
++ * Puts the pages of a piece, whose memory and records are there, on the free queue, and wakes who
++ * waits for pages. The lock of the pieces is held. With `closed` only the records are there, and the
++ * pages are for programs.
++ */
++static void
++vm_page_piece_enter(ppnum_t first, bool new_records, bool closed)
++{
++	if (new_records) {
++		for (ppnum_t pnum = first; pnum < first + HOSTED_PIECE_PAGES; pnum++) {
++			vm_page_init(vm_page_get(pnum - vm_pages_first), pnum);
++		}
++	}
++	vm_free_page_lock();
++	hosted_piece_came(first, closed);
++	vm_page_free_put_and_unlock(first, (1u << HOSTED_PIECE_PAGES) - 1);
++}
++
+ /*
+  * Brings a piece that is away. Its pages do not count as free until they are on the free queue:
+  * nobody could have them. When the host has no memory for it, none that is away counts as free
+  * from then on, and the kernel does what it does when it runs out of pages. Returns whether it came.
++ * With `closed` it comes without memory of its own, for programs' pages.
+  */
+ static bool
+-vm_page_piece_bring(ppnum_t first)
++vm_page_piece_bring(ppnum_t first, bool closed)
+ {
+ 	uint32_t rooms = hosted_pages_rooms();
+ 	uint32_t lost;
+@@ -1416,10 +1607,10 @@ vm_page_piece_bring(ppnum_t first)
+ 	vm_free_page_lock();
+ 	VM_COUNTER_SUB(&vm_page_free_count, HOSTED_PIECE_PAGES);
+ 	vm_free_page_unlock();
+-	if (!hosted_piece_bring(first)) {
++	if (!hosted_piece_bring(first, !closed)) {
+ 		vm_free_page_lock();
+ 		VM_COUNTER_ADD(&vm_page_free_count, HOSTED_PIECE_PAGES);
+-		lost = hosted_pages_refused(rooms);
++		lost = vm_page_refused(rooms);
+ 		VM_COUNTER_SUB(&vm_page_free_count, lost);
+ 		vm_free_page_unlock();
+ 		if (lost != 0) {
+@@ -1427,10 +1618,26 @@ vm_page_piece_bring(ppnum_t first)
+ 		}
+ 		return false;
+ 	}
+-	vm_page_piece_enter(first, true);
++	vm_page_piece_enter(first, true, closed);
+ 	return true;
+ }
+ 
++/* Has memory be behind a closed piece, and its free pages be for anybody. With the lock of the pieces. */
++static void
++vm_page_piece_open(ppnum_t first)
++{
++	uint32_t rooms = hosted_pages_rooms();
++	bool     there = hosted_piece_memory(first);
++
++	vm_free_page_lock();
++	if (there) {
++		vm_page_piece_open_and_unlock(first, 0, 0);
++	} else {
++		VM_COUNTER_SUB(&vm_page_free_count, vm_page_refused(rooms));
++		vm_free_page_unlock();
++	}
++}
++
+ /*
+  * Has the free queue have a page, when none is left there and there are free pages all the same.
+  * Returns whether it is worth another look.
+@@ -1439,17 +1646,26 @@ static bool
+ vm_page_free_more(vm_grab_options_t options)
+ {
+ 	ppnum_t first;
+-	bool    may, more;
++	bool    may, more, open = false;
+ 
+ 	hosted_pages_lock();
+ 	vm_free_page_lock();
+ 	may = vm_page_free_count > vm_page_free_reserved ||
+ 	    ((options & VM_PAGE_GRAB_VM_PRIV) && vm_page_free_count != 0);
+ 	more = may && vm_page_queue_free.vmpfq_count == 0 && hosted_piece_to_bring(&first);
+-	may = may && (more || vm_page_queue_free.vmpfq_count != 0);
++	if (may && !more && vm_page_queue_free.vmpfq_count == 0 && vm_page_kept_count != 0 &&
++	    !hosted_pages_are_refused()) {
++		/* Nothing is away any more. */
++		first = VM_PAGE_GET_PHYS_PAGE((vm_page_t)vm_page_queue_first(&vm_page_queue_kept));
++		first -= first % HOSTED_PIECE_PAGES;
++		open = true;
++	}
++	may = may && (more || open || vm_page_queue_free.vmpfq_count != 0);
+ 	vm_free_page_unlock();
+ 	if (more) {
+-		(void)vm_page_piece_bring(first);
++		(void)vm_page_piece_bring(first, false);
++	} else if (open) {
++		vm_page_piece_open(first);
+ 	}
+ 	hosted_pages_unlock();
+ 	return may;
+@@ -1474,7 +1690,7 @@ vm_page_free_more_contig(uint_t npages, ppnum_t max_pnum, ppnum_t pnum_mask, uns
+ 	if (from != 0) {
+ 		for (ppnum_t pnum = from - from % HOSTED_PIECE_PAGES; pnum < from + npages;
+ 		    pnum += HOSTED_PIECE_PAGES) {
+-			if (!hosted_page_there(pnum) && !vm_page_piece_bring(pnum)) {
++			if (!hosted_page_there(pnum) && !vm_page_piece_bring(pnum, false)) {
+ 				from = 0;
+ 				break;
+ 			}
+@@ -1494,10 +1710,15 @@ void
+ vm_page_room_came(void)
+ {
+ 	uint32_t pages, waiting;
++	bool     refused;
+ 
+ 	hosted_pages_lock();
+ 	vm_free_page_lock();
++	refused = hosted_pages_are_refused();
+ 	pages = hosted_pages_counted_again();
++	if (refused) {
++		pages += vm_page_kept_count;
++	}
+ 	VM_COUNTER_ADD(&vm_page_free_count, pages);
+ 	waiting = vm_page_free_wanted + vm_page_free_wanted_privileged;
+ 	vm_free_page_unlock();
+@@ -1531,7 +1752,7 @@ vm_page_host_refused(uint32_t rooms)
+ 	hosted_pages_lock();
+ 	vm_free_page_lock();
+ 	if (!hosted_pages_are_refused()) {
+-		VM_COUNTER_SUB(&vm_page_free_count, hosted_pages_refused(rooms));
++		VM_COUNTER_SUB(&vm_page_free_count, vm_page_refused(rooms));
+ 	}
+ 	short_of_pages = vm_page_free_count < vm_page_free_min && !vm_pageout_running;
+ 	vm_free_page_unlock();
+@@ -1552,6 +1773,7 @@ vm_page_give_back(void)
+ 	for (;;) {
+ 		vmp_free_list_result_t result = { .vmpr_regular = HOSTED_PIECE_PAGES };
+ 		ppnum_t first;
++		bool    room;
+ 
+ 		hosted_pages_lock();
+ 		vm_free_page_lock();
+@@ -1561,21 +1783,22 @@ vm_page_give_back(void)
+ 			return true;
+ 		}
+ 		for (ppnum_t pnum = first; pnum < first + HOSTED_PIECE_PAGES; pnum++) {
+-			vm_page_free_queue_remove(VM_MEMORY_CLASS_REGULAR,
+-			    vm_page_get(pnum - vm_pages_first), pnum, VM_PAGE_NOT_ON_Q);
++			vm_page_free_take(vm_page_get(pnum - vm_pages_first), pnum);
+ 		}
+ 		hosted_piece_leaves(first);
+ 		vm_free_page_unlock();
+ 
+-		if (!hosted_piece_give(first)) {
+-			vm_page_piece_enter(first, false);
++		if (!hosted_piece_give(first, &room)) {
++			vm_page_piece_enter(first, false, false);
+ 			hosted_pages_unlock();
+ 			return false;
+ 		}
+ 		if (hosted_pages_are_refused()) {
+-			/* The host has memory for one piece again, which is this one's. */
+ 			hosted_pages_unlock();
+-			vm_page_room_came();
++			if (room) {
++				/* The host has memory again, which was this piece's. */
++				vm_page_room_came();
++			}
+ 			continue;
+ 		}
+ 		vm_free_page_lock();
+@@ -1588,6 +1811,141 @@ vm_page_give_back(void)
+ 		hosted_pages_unlock();
+ 	}
+ }
++
++/* Pieces that are closed at once, for one call of the host. */
++#define PIECES_AT_ONCE  32
++
++/*
++ * Closes each piece that holds nothing though pages of it are in use: the host has back what it set aside
++ * for it. The pages stay whose they are, and its free ones are for programs from then on.
++ */
++void
++vm_page_close_pieces(void)
++{
++	/* With the lock of the pieces. */
++	static struct hosted_piece_asked asked[PIECES_AT_ONCE];
++	static uint32_t mine[PIECES_AT_ONCE];
++	uint32_t count;
++
++	do {
++		count = 0;
++		hosted_pages_lock();
++		while (count < PIECES_AT_ONCE) {
++			ppnum_t  first;
++			uint32_t elsewhere;
++
++			vm_free_page_lock();
++			if (!hosted_piece_to_close(&first)) {
++				vm_free_page_unlock();
++				break;
++			}
++			if (hosted_piece_ready(first) && vm_page_piece_empty(first, &elsewhere)) {
++				/*
++				 * Its free pages are nobody's meanwhile. One that comes free now is for a
++				 * program at most, and the host looks at the others itself.
++				 */
++				hosted_piece_closed_now(first);
++				mine[count] = ~elsewhere & ((1u << HOSTED_PIECE_PAGES) - 1);
++				for (uint32_t i = 0; i < HOSTED_PIECE_PAGES; i++) {
++					if (mine[count] & 1u << i) {
++						vm_page_free_take(vm_page_get(first + i - vm_pages_first),
++						    first + i);
++					}
++				}
++				asked[count++] = (struct hosted_piece_asked){
++					.first = first, .elsewhere = elsewhere,
++				};
++			}
++			vm_free_page_unlock();
++		}
++		if (count != 0) {
++			hosted_pieces_close(asked, count);
++		}
++		for (uint32_t at = 0; at < count; at++) {
++			vm_free_page_lock();
++			if (asked[at].went) {
++				vm_page_free_put_and_unlock(asked[at].first, mine[at]);
++			} else {
++				vm_page_piece_open_and_unlock(asked[at].first, mine[at],
++				    asked[at].elsewhere);
++			}
++		}
++		hosted_pages_unlock();
++	} while (count != 0);
++}
++
++/*
++ * A page for a program, out of a piece that has none of the host's memory. NULL where the host sets no
++ * memory aside, has none, or is short of pages: the program gets one as anybody does then.
++ */
++static vm_page_t
++vm_page_grab_kept(void)
++{
++	vm_page_t mem, list = VM_PAGE_NULL;
++	uint32_t  count = 0;
++	ppnum_t   first;
++	bool      came;
++
++	if (!hosted_pieces_can_close()) {
++		return VM_PAGE_NULL;
++	}
++	disable_preemption();
++	mem = _vm_page_list_pop(&PERCPU_GET(vm_page_pcpu)->kept_pages);
++	if (mem != VM_PAGE_NULL) {
++		counter_dec_preemption_disabled(&vm_cpu_free_count);
++	}
++	enable_preemption();
++	if (mem != VM_PAGE_NULL) {
++		return mem;
++	}
++
++	for (;;) {
++		vm_free_page_lock();
++		if (hosted_pages_are_refused() || vm_page_free_count <= vm_page_free_reserved) {
++			vm_free_page_unlock();
++			return VM_PAGE_NULL;
++		}
++		if (vm_page_kept_count != 0) {
++			break;
++		}
++		vm_free_page_unlock();
++
++		hosted_pages_lock();
++		vm_free_page_lock();
++		came = vm_page_kept_count != 0;
++		if (!came) {
++			came = hosted_piece_to_bring(&first);
++			vm_free_page_unlock();
++			came = came && vm_page_piece_bring(first, true);
++		} else {
++			vm_free_page_unlock();
++		}
++		hosted_pages_unlock();
++		if (!came) {
++			return VM_PAGE_NULL;
++		}
++	}
++	for (uint32_t most = MIN(HOSTED_PIECE_PAGES, MIN(vm_page_kept_count,
++	    vm_page_free_count - vm_page_free_reserved)); count < most; count++) {
++		mem = (vm_page_t)vm_page_queue_first(&vm_page_queue_kept);
++		vm_page_kept_remove(mem, VM_PAGE_GET_PHYS_PAGE(mem), VM_PAGE_ON_FREE_LOCAL_Q);
++		_vm_page_list_push(&list, mem);
++	}
++	if (vm_page_free_count < vm_page_free_min && !vm_pageout_running) {
++		thread_wakeup(&vm_page_free_wanted);
++	}
++	vm_free_page_unlock();
++	VM_CHECK_MEMORYSTATUS;
++
++	mem = _vm_page_list_pop(&list);
++	disable_preemption();
++	for (vm_page_t other; (other = _vm_page_list_pop(&list)) != VM_PAGE_NULL;) {
++		_vm_page_list_push(&PERCPU_GET(vm_page_pcpu)->kept_pages, other);
++	}
++	counter_add_preemption_disabled(&vm_cpu_free_count, count - 1);
++	enable_preemption();
++	return mem;
++}
+ #endif /* CONFIG_HOSTED */
+ 
+ /*
+@@ -2411,6 +2769,9 @@ vm_page_bootstrap(
+ #if XNU_VM_HAS_LOPAGE
+ 	vm_page_queue_init(&vm_lopage_queue_free);
+ #endif /* XNU_VM_HAS_LOPAGE */
++#if CONFIG_HOSTED
++	vm_page_queue_init(&vm_page_queue_kept);
++#endif /* CONFIG_HOSTED */
+ 	vm_page_queue_init(&vm_page_queue_active);
+ 	vm_page_queue_init(&vm_page_queue_inactive);
+ #if CONFIG_SECLUDED_MEMORY
+@@ -5623,6 +5984,11 @@ vm_page_grab_options(vm_grab_options_t options)
+ 		options |= VM_PAGE_GRAB_VM_PRIV;
+ 	}
+ 
++#if CONFIG_HOSTED
++	if ((options & VM_PAGE_GRAB_PROGRAM) && (mem = vm_page_grab_kept()) != VM_PAGE_NULL) {
++		return vm_page_grab_finalize(options, mem);
++	}
++#endif /* CONFIG_HOSTED */
+ restart:
+ 	/*
+ 	 *	Step 1: look at the CPU magazines.
+@@ -8383,6 +8749,11 @@ retry:
+ 			page_idx = hosted_page_next_there(vm_pages_first + page_idx) - vm_pages_first - 1;
+ 			continue;
+ 		}
++		/* What is closed is for programs. */
++		if (hosted_piece_closed(vm_pages_first + page_idx)) {
++			RESET_STATE_OF_RUN();
++			continue;
++		}
+ #endif /* CONFIG_HOSTED */
+ 		scanned++;
+ 		m = vm_page_get(page_idx);
+@@ -8628,6 +8999,8 @@ did_consider:
+ 			hosted_page_freed(&freed, VM_PAGE_GET_PHYS_PAGE(m1));
+ 			hosted_pages_freed(&freed);
+ 			hosted_page_taken(VM_PAGE_GET_PHYS_PAGE(m1));
++			/* Its piece may have been closed since the scan. */
++			bool there = hosted_memory_take(ptoa((pmap_paddr_t)VM_PAGE_GET_PHYS_PAGE(m1)), PAGE_SIZE);
+ #endif /* CONFIG_HOSTED */
+ 
+ 			if (m1->vmp_q_state != VM_PAGE_USED_BY_COMPRESSOR) {
+@@ -8639,6 +9012,12 @@ did_consider:
+ 			}
+ 			VM_PAGE_ZERO_PAGEQ_ENTRY(m1);
+ 			vm_page_list_push(&list, m1);
++#if CONFIG_HOSTED
++			if (!there && !abort_run) {
++				tmp_start_idx = cur_idx;
++				abort_run = true;
++			}
++#endif /* CONFIG_HOSTED */
+ 		}
+ 
+ 		if (locked_object) {

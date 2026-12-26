@@ -4,7 +4,8 @@
 
 use dsx_kernel::datagrams::{Wanted, AGAIN as NO_DATAGRAM};
 use dsx_kernel::links::{
-    lent, listening_again, Keeper, Links, Listening, Program, BROKEN, BYTES, ENDED, MADE, SPACE,
+    lent, listening_again, Keeper, Links, Listening, Program, Reach, BROKEN, BYTES, ENDED, MADE,
+    SPACE,
 };
 use dsx_kernel::listens::AGAIN as NOBODY;
 use std::io::{Read, Write};
@@ -601,4 +602,73 @@ fn xfr16_a_program_that_takes_memory_hears_the_kernel_before_a_buffer() {
     assert!(given.is_some(), "no descriptor came");
     guest.links.close(link);
     std::fs::remove_dir_all(&folder).unwrap();
+}
+
+#[test]
+fn fr21_a_program_of_the_host_reaches_a_socket_of_the_guest_through_the_kernel() {
+    let at = place("reach");
+    let guest = Guest::new(&[]);
+    let guest = Guest {
+        links: guest.links.with_reaches(&[Reach {
+            place: at.to_str().unwrap().to_owned(),
+            path: "/dev/socket/logdr".to_owned(),
+            drops: false,
+            keeper: Keeper::User,
+        }]),
+        raised: guest.raised,
+    };
+    assert_eq!(guest.links.reach_path(0), Some("/dev/socket/logdr"));
+    // Only this process's user (and the host's service) may connect.
+    let mode = std::fs::metadata(&at).unwrap();
+    assert_eq!(
+        std::os::unix::fs::PermissionsExt::mode(&mode.permissions()) & 0o777,
+        0o600
+    );
+    let mut host = UnixStream::connect(&at).unwrap();
+    host.write_all(b"stream lids=0").unwrap();
+    let (mut links, mut places) = ([0; 4], [0; 4]);
+    guest.until(|| guest.links.reached(&mut links, &mut places) > 0);
+    let link = links[0];
+    assert_eq!(places[0], 0);
+    assert_eq!(guest.wait(link, MADE | ENDED) & (MADE | ENDED), MADE);
+    assert_eq!(guest.receive(link, 13), b"stream lids=0");
+    guest.send(link, b"entries");
+    let mut bytes = [0; 7];
+    host.read_exact(&mut bytes).unwrap();
+    assert_eq!(&bytes, b"entries");
+    // The program's end is the connection's.
+    drop(host);
+    assert_ne!(guest.wait(link, ENDED) & ENDED, 0);
+    guest.links.close(link);
+    // The place goes with the kernel.
+    drop(guest);
+    assert!(!at.exists());
+}
+
+#[test]
+fn pr1_a_user_process_cannot_open_the_logs_pipe() {
+    // Root is the host's service here; this test speaks for any other program.
+    // SAFETY: the call only answers.
+    if unsafe { libc::geteuid() } == 0 {
+        return;
+    }
+    let at = place("reach-service");
+    let guest = Guest::new(&[]);
+    let guest = Guest {
+        links: guest.links.with_reaches(&[Reach {
+            place: at.to_str().unwrap().to_owned(),
+            path: "/dev/socket/logdr".to_owned(),
+            drops: false,
+            keeper: Keeper::Service,
+        }]),
+        raised: guest.raised,
+    };
+    // The socket's file lets this process's user connect, and the kernel's process ends the
+    // connection at once: nothing the user sends reaches the guest, and nothing comes back.
+    let mut host = UnixStream::connect(&at).unwrap();
+    let _ = host.write_all(b"stream lids=0");
+    let mut byte = [0; 1];
+    assert_eq!(host.read(&mut byte).unwrap_or(0), 0);
+    let (mut links, mut places) = ([0; 4], [0; 4]);
+    assert_eq!(guest.links.reached(&mut links, &mut places), 0);
 }

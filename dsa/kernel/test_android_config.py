@@ -42,6 +42,11 @@ class AndroidKernelConfigTests(unittest.TestCase):
                        "VIRT_WIFI", "VIRTIO_NET", "HYPERV_NET"]:
             self.assertNotIn(f"CONFIG_{device}=y", options)
 
+    def test_nfr4_the_kernel_that_is_a_host_process_says_when_each_message_was_made(self):
+        # A logcat of a start has init's first steps only from the kernel's messages, which the
+        # log daemon reads after them: without their own time all of them carry one.
+        self.assertIn("CONFIG_PRINTK_TIME=y", fragment_lines(HOSTED_CONFIG))
+
     def test_nfr1_the_kernel_that_is_a_host_process_keeps_no_second_copy_of_memory_in_zram(self):
         # Its memory is the host's, which the host compresses and pages out; the image's mount
         # table for this kernel has no swap either (fstab.dsa_hosted). A page of shared memory is
@@ -153,6 +158,22 @@ class AndroidKernelConfigTests(unittest.TestCase):
         # Android's ProcessList: PERCEPTIBLE_APP_ADJ and CACHED_APP_MIN_ADJ.
         self.assertIn("#define NOTICED_MOST\t200", state)
         self.assertIn("#define CACHED_LEAST\t900", state)
+
+    def test_nfr10_the_hosted_kernel_tells_the_host_of_a_process_one_in_front_waits_for(self):
+        # binder says when a call begins and when it is over, however it ends: no list of
+        # processes, and nothing that looks at them.
+        makefile = (HOSTED_ARCH / "mm" / "Makefile").read_text()
+        self.assertIn("obj-$(CONFIG_HOSTED_PROCESS_STATES) += calls.o", makefile)
+        calls = (HOSTED_ARCH / "mm" / "calls.c").read_text()
+        self.assertIn("register_trace_binder_transaction(call_begins, NULL)", calls)
+        self.assertIn("register_trace_binder_txn_latency_free(call_ends, NULL)", calls)
+        # A call that nobody waits for raises nobody.
+        self.assertIn("call->flags & TF_ONE_WAY", calls)
+        self.assertIn("atomic_read(&mm->context.callers)", (HOSTED_ARCH / "mm" / "state.c").read_text())
+        # A call to a process that is in front by itself, as nearly all are, only reads.
+        begins = calls[calls.index("static void call_begins"):]
+        self.assertLess(begins.index("called->context.own) == HOSTED_STATE_FRONT"),
+                        begins.index("kmalloc("))
 
     def test_fr1_memfds_of_the_hosted_kernel_answer_the_ashmem_ioctls_too(self):
         # The kernel that runs as a host process has no ashmem driver either: without this,

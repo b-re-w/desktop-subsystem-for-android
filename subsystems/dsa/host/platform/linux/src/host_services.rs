@@ -29,7 +29,6 @@ use dsa_host_core::host_keys::{HardwareOrStore, HostKeyStore, SealedKeys, Stored
 use dsa_host_core::passkeys::PasskeyService;
 use dsa_host_core::session::Session;
 use dsa_host_unix::backup_folder::keep_private;
-use dsa_host_unix::https_get::CurlHttpsGet;
 use dsa_transport::Listener;
 
 use crate::devices::file_share::UserFolders;
@@ -143,10 +142,8 @@ pub fn serve(
     session.serve_keymint_port(keymint, build);
 
     // The asset links are read with the user's rights, not root's.
-    let curl = dsa_host_unix::programs::find_program("curl")
-        .unwrap_or_else(|| std::path::PathBuf::from("/usr/bin/curl"));
     let reader = account.clone();
-    let fetch = CurlHttpsGet::new(curl).with_prepare(Box::new(move |command| {
+    let fetch = dsa_host_core::update::web(crate::VERSION).with_prepare(Box::new(move |command| {
         reader.run_as(command, None);
     }));
     session.serve_passkeys(Arc::new(

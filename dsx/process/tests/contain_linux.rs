@@ -299,6 +299,9 @@ fn own_address() -> IpAddr {
     socket.local_addr().unwrap().ip()
 }
 
+/// How many programs of the host ask one socket of the guest's at each address before any is answered.
+const AT_ONCE: usize = 40;
+
 /// The host's own addresses the guest is kept from: its loopback in IPv4 and IPv6, where the
 /// host has IPv6, and the address it reaches the network from.
 fn host_addresses(own: IpAddr) -> Vec<IpAddr> {
@@ -554,7 +557,7 @@ fn fr28_the_guest_reaches_the_network_and_none_of_the_hosts_own_services() {
                 });
                 connections.push(reached);
             }
-            for port in &datagrams {
+            for port in (datagrams.iter()).flat_map(|port| std::iter::repeat_n(port, AT_ONCE)) {
                 let socket = UdpSocket::bind((at, 0)).unwrap();
                 let to = SocketAddr::new(at, port.port());
                 socket.send_to(FROM_THE_HOST, to).unwrap_or_else(|why| {
@@ -563,8 +566,8 @@ fn fr28_the_guest_reaches_the_network_and_none_of_the_hosts_own_services() {
                 senders.push((socket, to));
             }
         }
-        // The run inside counts what came, answers each datagram, and ends.
-        let count = format!("{}\n", hosts.len());
+        // The run inside counts what came, answers each datagram once all are there, and ends.
+        let count = format!("{} {}\n", hosts.len(), senders.len());
         let _ = to_inside
             .take()
             .map(|mut it| it.write_all(count.as_bytes()));
@@ -698,16 +701,25 @@ fn inside_network() {
     waiting("the host to say how many it sent");
     let mut count = String::new();
     std::io::stdin().read_line(&mut count).unwrap();
-    let count: usize = count.trim().parse().expect("how many the host sent");
+    let (connections, asked) = count.trim().split_once(' ').expect("two counts");
+    let connections: usize = connections.parse().expect("how often the host connected");
+    let asked: usize = asked.parse().expect("how many the host sent");
     datagram.set_read_timeout(Some(REACHED)).unwrap();
     accepts_within(&stream, REACHED);
     waiting("the host's connections and datagrams");
-    for _ in 0..count {
+    for _ in 0..connections {
         let _ = stream.accept().expect("the host's connection");
+    }
+    let mut all = Vec::new();
+    for _ in 0..asked {
         let mut room = [0u8; 64];
         let (got, from) = datagram.recv_from(&mut room).expect("the host's datagram");
         assert_eq!(&room[..got], FROM_THE_HOST);
-        // The host's program that sent it is answered, at its loopback or its own address.
+        all.push(from);
+    }
+    // Each of the host's programs is answered, at its loopback or its own address, also the first
+    // of many that asked at the same time.
+    for from in all {
         datagram
             .send_to(FROM_THE_GUEST, from)
             .unwrap_or_else(|why| panic!("the guest could not answer the host's {from}: {why}"));
@@ -719,6 +731,136 @@ const NUMBER_TEST: &str = "fr49_a_contained_programs_number_is_the_one_its_conne
 /// Whether this is the run inside a container: the first process of its PID namespace.
 fn is_inside() -> bool {
     std::process::id() == 1
+}
+
+const FOLDERS_TEST: &str =
+    "x_fr21_a_running_container_is_let_into_a_folder_and_nobody_through_what_holds_it";
+/// The folder whose folders come and go, for the run inside.
+const ABOVE: &str = "DSX_TEST_FOLDERS_ABOVE";
+/// How a line of the run inside begins that answers.
+const ANSWERS: &str = "dsx-test-answers";
+
+/// Whether the folder's file can be read and one made there.
+fn reaches(folder: &Path) -> bool {
+    std::fs::read(folder.join("theirs")).is_ok() && std::fs::write(folder.join("ours"), "x").is_ok()
+}
+
+/// Says of each folder that is asked whether it is reached, and tries every other way there.
+fn inside_folders(above: &Path) {
+    // Nothing leads to what holds the host's folder: it cannot be opened, listed, looked at or
+    // entered, by a path or by way of a process's root or mounts.
+    for held in ["/.held-folders", "/proc/self/root/.held-folders"].map(PathBuf::from) {
+        assert!(std::fs::read_dir(&held).is_err(), "what is held was listed");
+        for part in [
+            "host",
+            "host/a",
+            "host/a/theirs",
+            "host/hidden/theirs",
+            "places",
+        ] {
+            let part = held.join(part);
+            assert!(std::fs::metadata(&part).is_err(), "{part:?} was seen");
+            assert!(std::fs::File::open(&part).is_err(), "{part:?} was opened");
+        }
+        let at = CString::new(held.to_str().unwrap()).unwrap();
+        // SAFETY: a string that ends in a zero byte, and plain values.
+        unsafe {
+            assert_ne!(libc::chdir(at.as_ptr()), 0, "what is held was entered");
+            // It is the owner's own folder here, whose mode is more than the owner may change.
+            libc::chmod(at.as_ptr(), 0o700);
+        }
+        assert!(std::fs::metadata(held.join("host/hidden")).is_err());
+    }
+    // Nor is what is shown there changed from inside.
+    assert!(std::fs::create_dir(above.join("own")).is_err());
+    for name in std::io::stdin().lines() {
+        let names: Vec<String> = std::fs::read_dir(above)
+            .map(|found| found.map(|one| one.unwrap().file_name().into_string().unwrap()))
+            .unwrap()
+            .collect();
+        let reached = reaches(&above.join(name.unwrap()));
+        println!("{ANSWERS} {reached} {}", names.join(","));
+    }
+}
+
+/// What a container is let into while it runs, and that the folder its folders come from leads the
+/// programs inside nowhere: they reach what is let in, and no other container has any of it.
+#[test]
+fn x_fr21_a_running_container_is_let_into_a_folder_and_nobody_through_what_holds_it() {
+    if is_inside() {
+        return match std::env::var_os(ABOVE) {
+            Some(above) => inside_folders(Path::new(&above)),
+            None => assert!(std::fs::symlink_metadata("/.held-folders").is_err()),
+        };
+    }
+    let _bound = bound(LOCAL_LIMIT);
+    let above = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("contain-above");
+    let _ = std::fs::remove_dir_all(&above);
+    let folder = |name: &str| above.join(name);
+    for name in ["first", "a", "hidden"] {
+        std::fs::create_dir_all(folder(name)).unwrap();
+        std::fs::write(folder(name).join("theirs"), "the user's").unwrap();
+    }
+    let above = std::fs::canonicalize(&above).unwrap();
+    let program = std::env::current_exe().unwrap();
+    let arguments = [FOLDERS_TEST, "--exact", "--nocapture", "--test-threads=1"];
+    // Another container, as another user's is one, has no part of it.
+    let other = Container::open("dsx-test-other").unwrap();
+    waiting("the other container to start and end");
+    assert_eq!(
+        other.start(&program, &arguments).unwrap().wait().unwrap(),
+        0
+    );
+
+    let container = Container::open("dsx-test-folders").unwrap();
+    container.comes_and_goes(&above).unwrap();
+    container.admit_writing(&above.join("first")).unwrap();
+    std::env::set_var(ABOVE, &above);
+    let ((input, mut asks), (output, written)) = (pipe(), pipe());
+    waiting("the container to start");
+    let run = (container.start_into(&program, &arguments, &input, &written))
+        .unwrap_or_else(|why| panic!("the container did not start: {why}"));
+    std::env::remove_var(ABOVE);
+    drop((input, written));
+    let mut lines = BufReader::new(output).lines().map(Result::unwrap);
+    let mut said = Vec::new();
+    let mut answers = |name: &str| {
+        waiting("the run inside to answer");
+        writeln!(asks, "{name}").unwrap();
+        for line in lines.by_ref() {
+            if let Some((_, answer)) = line.split_once(ANSWERS) {
+                let (reached, names) = answer.trim().split_once(' ').unwrap_or((answer.trim(), ""));
+                let mut names: Vec<String> = names.split(',').map(str::to_owned).collect();
+                names.sort();
+                return (reached == "true", names.join(","));
+            }
+            said.push(line);
+        }
+        panic!("the run inside ended: {said:#?}");
+    };
+    let is = |reached: bool, names: &str| (reached, names.to_owned());
+    assert_eq!(answers("first"), is(true, "first"));
+    assert_eq!(answers("a"), is(false, "first"));
+    container.let_in_now(&above.join("a")).unwrap();
+    assert_eq!(answers("a"), is(true, "a,first"));
+    // What it writes is the host's.
+    assert_eq!(std::fs::read(above.join("a/ours")).unwrap(), b"x");
+    assert_eq!(answers("hidden"), is(false, "a,first"));
+    // One of the start goes as well, and a folder comes again under its name.
+    container.let_out_now(&above.join("first")).unwrap();
+    assert_eq!(answers("first"), is(false, "a"));
+    container.let_out_now(&above.join("a")).unwrap();
+    assert_eq!(answers("a"), is(false, ""));
+    std::fs::rename(above.join("a"), above.join("moved")).unwrap();
+    container.let_in_now(&above.join("moved")).unwrap();
+    assert_eq!(answers("moved"), is(true, "moved"));
+    // The host shows nothing from elsewhere in a container that runs, and says so.
+    let elsewhere = container.let_in_now(above.parent().unwrap()).unwrap_err();
+    assert_eq!(elsewhere.kind(), ErrorKind::Unsupported);
+    drop(asks);
+    waiting("the run inside to end");
+    assert_eq!(run.wait().unwrap(), 0, "{said:#?}");
+    std::fs::remove_dir_all(&above).unwrap();
 }
 
 /// The number of the process at the other end of `stream`, as this process sees it.

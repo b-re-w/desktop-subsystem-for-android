@@ -8,6 +8,8 @@ License:        Apache-2.0
 URL:            https://github.com/thisisthepy/desktop-subsystem-for-android
 Requires:       systemd
 Requires:       systemd-udev
+# Android's images, updates and add-ons are downloaded with it.
+Requires:       /usr/bin/curl
 # What the graphics renderer links and loads from the system.
 Requires:       libstdc++
 Requires:       vulkan-loader

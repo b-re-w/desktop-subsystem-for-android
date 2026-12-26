@@ -23,8 +23,13 @@
 //! This is the one place that rule lives; every port's accept loop comes here.
 
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::time::Duration;
 
-use crate::{AcceptAgain, Closer, Connection, Listener, Stop, TransportError};
+use bytes::Bytes;
+
+use crate::{
+    AcceptAgain, Closer, Connection, FrameSender, Listener, SharedMemory, Stop, TransportError,
+};
 
 /// Accepts on `listener` until `stop` is set, and hands each connection to `serve` with the
 /// [`Hold`] that counts it, which goes with the connection and is dropped after it. `failed`
@@ -80,6 +85,33 @@ pub fn accept_each<L: Listener + ?Sized, C>(
         }
     }
     Ok(())
+}
+
+/// [`accept_each`], with each connection served on a thread of its own called `name`, so one that says
+/// nothing holds up no other. `serve` is given the [`Hold`] that counts the connection, and drops it
+/// after the connection, or has it go with one that outlives the thread ([`Hold::with`]). `failed`
+/// hears of a thread that could not be started too, which loses its connection alone.
+pub fn serve_each<L: Listener + ?Sized, C: Send + 'static>(
+    listener: &mut L,
+    accept: impl FnMut(&mut L) -> Result<C, TransportError>,
+    stop: &Stop,
+    name: &str,
+    failed: impl Fn(&TransportError),
+    serve: impl Fn(Hold, C) + Send + Sync + 'static,
+) -> Result<(), TransportError> {
+    let serve = Arc::new(serve);
+    accept_each(listener, accept, stop, &failed, |connection, hold| {
+        let serve = Arc::clone(&serve);
+        let started = std::thread::Builder::new()
+            .name(name.to_owned())
+            .spawn(move || serve(hold, connection));
+        if let Err(why) = started {
+            failed(&TransportError::Io {
+                kind: why.kind(),
+                message: format!("no thread for the connection: {why}"),
+            });
+        }
+    })
 }
 
 /// What an accept loop waits for after `listener` failed to accept with an error other than
@@ -146,6 +178,60 @@ pub enum Release {
 /// One connection counted as held, until it is dropped.
 #[derive(Debug)]
 pub struct Hold(Arc<Held>);
+
+impl Hold {
+    /// `connection`, counted until it is dropped.
+    pub fn with(self, connection: Box<dyn Connection>) -> Box<dyn Connection> {
+        Box::new(HeldConnection {
+            connection,
+            _hold: self,
+        })
+    }
+}
+
+/// A connection with its [`Hold`], which is dropped after it.
+struct HeldConnection {
+    connection: Box<dyn Connection>,
+    _hold: Hold,
+}
+
+impl Connection for HeldConnection {
+    fn send(&mut self, frame: &[u8]) -> Result<(), TransportError> {
+        self.connection.send(frame)
+    }
+
+    fn send_parts(&mut self, parts: &[&[u8]]) -> Result<(), TransportError> {
+        self.connection.send_parts(parts)
+    }
+
+    fn recv(&mut self, timeout: Option<Duration>) -> Result<Vec<u8>, TransportError> {
+        self.connection.recv(timeout)
+    }
+
+    fn recv_bytes(&mut self, timeout: Option<Duration>) -> Result<Bytes, TransportError> {
+        self.connection.recv_bytes(timeout)
+    }
+
+    fn recv_into(&mut self, buffer: &mut [u8]) -> Option<Result<usize, TransportError>> {
+        self.connection.recv_into(buffer)
+    }
+
+    fn close(&mut self) {
+        self.connection.close();
+    }
+
+    fn try_clone_sender(&self) -> Option<Box<dyn FrameSender>> {
+        self.connection.try_clone_sender()
+    }
+
+    fn closer(&self) -> Result<Closer, TransportError> {
+        self.connection.closer()
+    }
+
+    fn shared_memory(&self) -> Option<Arc<dyn SharedMemory>> {
+        self.connection.shared_memory()
+    }
+}
 
 impl Held {
     pub fn new() -> Arc<Held> {
@@ -467,6 +553,46 @@ mod tests {
         script.answer.send(Err(TransportError::Closed)).unwrap();
         assert_eq!(run.ended.recv_timeout(WAIT), Ok(Ok(())));
         assert_eq!(script.accepts.load(Ordering::SeqCst), 3);
+    }
+
+    #[test]
+    fn nfr3_a_connection_served_apart_is_counted_until_it_is_dropped_wherever_it_went() {
+        let (mut listener, script) = scripted(false);
+        let stop = Stop::new();
+        let (given, taken) = mpsc::channel();
+        let (done, ended) = mpsc::channel();
+        let given = Mutex::new(given);
+        thread::spawn(move || {
+            let accept = |one: &mut Scripted| one.accept(None);
+            // It outlives the thread it was served on.
+            let serve = move |hold: Hold, connection| {
+                let _ = given.lock().unwrap().send(hold.with(connection));
+            };
+            let _ = done.send(serve_each(
+                &mut listener,
+                accept,
+                &stop,
+                "test",
+                |_| {},
+                serve,
+            ));
+        });
+
+        let (mut client, served) = memory::connection_pair();
+        script.answer.send(Ok(Box::new(served))).unwrap();
+        let mut connection = taken.recv_timeout(WAIT).unwrap();
+        script.answer.send(Err(failure())).unwrap();
+        accepted(&script, 2);
+        assert!(ended.recv_timeout(QUIET).is_err());
+        assert_eq!(script.accepts.load(Ordering::SeqCst), 2);
+        connection.send(b"still there").unwrap();
+        assert_eq!(client.recv(Some(WAIT)).unwrap(), b"still there");
+
+        drop(connection);
+        assert_eq!(client.recv(Some(WAIT)), Err(TransportError::Closed));
+        accepted(&script, 3);
+        script.answer.send(Err(TransportError::Closed)).unwrap();
+        assert_eq!(ended.recv_timeout(WAIT), Ok(Ok(())));
     }
 
     #[test]

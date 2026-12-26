@@ -30,6 +30,7 @@ type text const char * | *const u8
 type text_out char * | *mut u8
 type bytes const void * | *const u8
 type bytes_out void * | *mut u8
+type word const unsigned int * | *const AtomicU32
 type words const unsigned long * | *const u64
 type words_out unsigned long * | *mut u64
 type about_out struct hosted_about * | *mut About
@@ -344,6 +345,9 @@ call link_set(link: u64, which: u64, value: u64)
 /// Datagrams that leave the computer. datagram_open gets a socket as socket_connect does,
 /// at the address `at`, and returns a number as for a connection, or a negative error
 /// number. The host chooses the port when `at` has none. `wanted` is of HOSTED_DATAGRAM_*.
+/// With HOSTED_DATAGRAM_SERVES a rule may say who reaches it at localhost (localhost): then
+/// socket_user, socket_program and socket_listen are called for it once, in that order, and `at`
+/// may be an address of localhost.
 /// socket_here says its address, link_state says HOSTED_LINK_SPACE while the host takes datagrams, link_set and
 /// link_close are as for a connection, and the same interrupt tells of news.
 ///
@@ -406,12 +410,13 @@ call echo_send(link: u64, thread: u64, echo: echo, bytes: bytes, length: u64) ->
 call echo_receive(link: u64, echo: echo_out, to: bytes_out, room: u64) -> i64
 /// The bytes of a page that one process alone uses, where the host keeps them: in that
 /// process's memory (page_owners). page_reach reads (`write` 0) or writes `length` bytes
-/// at `bytes`, of the kernel's own, from byte `at` of the kernel's memory, inside one page.
+/// at `bytes`, of the kernel's own, from byte `at` of the kernel's memory. It says how many it
+/// did, the first ones, which end with a page when they are not all of them.
 /// page_copy puts a copy of the page at `from` into the page at `to`, which the kernel just
 /// took for the process of the guest thread `thread` alone, in that process's memory: `to` is
 /// its own from then on. With `thread` 0 the copy is for the process whose own page `from`
-/// is (the kernel moves the page). Both return 0 when the host did not, and the kernel
-/// brings the page and does it itself. Either may be called with any lock held.
+/// is (the kernel moves the page), and it returns 1. Both return 0 when the host did not, and the
+/// kernel brings the page and does it itself. Either may be called with any lock held.
 call page_reach(at: u64, bytes: bytes_out, length: u64, write: u64) -> u64
 call page_copy(to: u64, from: u64, thread: u64) -> u64
 /// page_copy_for is page_copy for the address space `space` (mm->context.space), whose
@@ -543,7 +548,8 @@ call pressure_read(to: text_out, room: u64) -> u64
 call pressure_watch(full: u64, stall: u64, window: u64) -> i64
 call pressure_unwatch(watch: u64)
 /// The watches that fired since the kernel last asked, as many as `capacity` at `watches`. How
-/// many; those left over come with the next call.
+/// many; those left over come with the next call. HOSTED_PRESSURE_SHORT among them is no program's:
+/// the host's memory began to be short, which it says once each time.
 call pressure_news(watches: words_out, capacity: u64) -> u64
 /// The host's GPU render nodes that guest processes may use: the minor number of each, as many
 /// as `capacity` at `minors`. How many there are; none where the host's kernel does not carry
@@ -913,13 +919,30 @@ call socket_adopt(thread: u64, process: u64, link: u64) -> i64
 /// Whether a rule of the host's says which of the guest's servers its programs reach at localhost: 1
 /// or 0. With 1 the kernel calls socket_bind, socket_user and socket_listen also for a socket that
 /// listens at 127.0.0.1 or ::1 alone, one after the other. When one of them returns an error for such
-/// a socket, it listens for the guest alone.
+/// a socket, it listens for the guest alone. The same goes for a socket for datagrams whose program
+/// chose the port, with datagram_open and HOSTED_DATAGRAM_SERVES in place of socket_bind.
 value localhost u64
 /// The program that listens at `place` is called `program`, `length` bytes, by the kernel, and is in
 /// the control group `group`, `group_length` bytes, right below the root: none of them for one in the
 /// root itself. Where the guest is several systems that share the kernel, each has such a group, and
 /// the user alone (socket_user) does not tell them apart. The kernel calls it before socket_listen.
 call socket_program(place: u64, group: text, group_length: u64, program: text, length: u64)
+/// The process of `space`, which has no process on the host yet, goes by `name`, `length` bytes that
+/// whoever made it gave. 0 when the host knows which program it runs such a process from, and
+/// guest_open does so then. 1 while it asks for that: it sets HOSTED_IRQ_PROGRAM in the first
+/// processor's word once it knows, and this is called again. A name the host has no program for is no
+/// error: the process runs from the program every other one runs from.
+call space_program(space: u64, name: text, length: u64) -> u64
+/// The process of the new `space` is to have a process of its own on the host, which guest_open asks
+/// for later. The program of the space `maker` makes it, and it goes by `name`, `length` bytes, none
+/// for one without a name. The host may start that process from now on, while the kernel does the
+/// rest. 1 when it also has one for the next that `maker` makes: the kernel calls space_waits then.
+/// `maker` is 0 for a new program of a process that is there already and cannot go on in the host's.
+call space_begins(space: u64, maker: u64, name: text, length: u64) -> u64
+/// The program of the space `maker` waits for something and has no child: the host lets go of what it
+/// has for the next one, if it still has it. Called with interrupts off, from the scheduler. It waits
+/// for nothing.
+call space_waits(maker: u64)
 /// The pieces of 64 KiB of the kernel's memory that hold nothing: `count` pairs of words, where one
 /// begins and a bit for each of its pages whose bytes are not the kernel's (page_owners). The kernel
 /// holds those pages, and has the others, which are free, to itself. Each piece of which that is still
@@ -943,3 +966,100 @@ call space_wait_over(task: u64) -> u64
 /// process, to be read, where it reads memory that it never wrote. A host may show it a page of zeros of
 /// its own there. Said once, before any guest process runs.
 call page_of_zeros(at: u64)
+/// What is in the kernel's `length` bytes from byte `at` is lost, whole pages of its own that no
+/// address space has: the host uses their memory for something else until the kernel touches them
+/// again, and they are zeroes then. The kernel goes on using the pages, so a part of 64 KiB stays
+/// ready (memory_ready), and no guest process is told. It waits for no process and for no lock of
+/// one, so that the kernel can call it while it holds a spinlock. 0 when the host kept them.
+call memory_empty(at: u64, length: u64) -> u64
+/// Reads `length` bytes from `address` of the process of the guest thread `thread` into `bytes`, when the
+/// thread left all of them with the call it is in, as they were when it made it: 1. 0 when they are not
+/// among those it left, and 2 when it left nothing, or has had a word from the host since. It is for a
+/// page that is the process's own (page_owners) and that the kernel knows may be read. It may be called
+/// with any lock held.
+call guest_input(thread: u64, address: u64, bytes: bytes_out, length: u64) -> u64
+/// 1 when the kernel's code may run in a program's compartment (guest_inside), with the kernel's
+/// memory at the addresses it has here, and 0 otherwise.
+value inside u64
+/// From here on the system calls of the guest thread `thread`, which waits for the calling task, enter
+/// the kernel's code at `enter` in the thread's compartment, with its registers (struct pt_regs) right
+/// below `stack`. `door` is its struct hosted_door. guest_run returns with HOSTED_LEFT_INSIDE when that
+/// code leaves the compartment before it is through. 1, or 0 when the thread's calls go on leaving the
+/// compartment.
+call guest_inside(thread: u64, stack: u64, door: u64, enter: u64) -> u64
+/// The kernel's processor that calls sleeps for as long as the word at `word` has `value`: a lock that
+/// the processor `holder`, plus 1, has, and 0 when it is not known which. It may return before, and does
+/// for an interrupt, when `how` has 1: the processor takes them. With 2 in `how` it has a place among
+/// those that wait for the lock, from the first call until lock_got. The host has a holder run that is in
+/// a guest process and that the host keeps from it.
+call lock_wait(word: word, value: u32, holder: u64, how: u64)
+/// Wakes who sleeps for the word at `word` (lock_wait), which was changed: of those that have a place the
+/// one that has waited longest for `who` 0, all that sleep for ~0, and else the processor `who`, minus 1.
+call lock_kick(word: word, who: u64)
+/// The kernel's processor that calls waits awake for something, and cannot say of whom. The host has all
+/// those run that are in guest processes and that the host keeps from it, and may run them first.
+call lock_spun()
+/// Kernel code in a compartment finds the kernel's own mappings by the tables that begin at byte `tables`
+/// of the kernel's memory: one page for each of the `count` GiB of addresses from `start` on, as the
+/// processor reads tables of that level. Called once, before the first guest process. Where the kernel's
+/// memory begins in every compartment, which the tables name it by, or 0 when no compartment has them.
+call inside_maps(start: u64, count: u64, tables: u64) -> u64
+/// Where a processor asks for its timer's interrupt with a word, or NULL: processor n's is the eighth and
+/// n further. It writes when, by the processor's counter (counter_frequency), or 1 for no interrupt, and
+/// then reads the first word: with a time there that is no later it is done, and otherwise it calls
+/// timer. The last thing it asked for, in either way, counts. Behind the processors' words are as many
+/// again, where a processor writes before it asks, in either way, when the tick after that time is, or 0:
+/// the host sleeps no longer than until then once the time found the processor's thread in a program. The
+/// second word is how many counts a tick is. Behind those are as many once more: a processor's is 1 while
+/// it sleeps until an interrupt comes, and the program's process rings it (hosted_ring) once the
+/// interrupt is in `pending`. The words are pages of the kernel's memory that hold nothing else.
+value timer_asks pending
+/// The kernel's processor that calls has the lock at `word`: it has no place among those that wait for it
+/// any more. The processor that has waited longest, plus 1, whether it sleeps or not, or 0 when none has a
+/// place.
+call lock_got(word: word) -> u64
+/// Where a processor goes on when an instruction of the kernel's own code, with interrupts on, reads or
+/// writes an address from vmalloc_start up to vmalloc_end that has no memory yet: the kernel brings it, or
+/// ends. The host turns its interrupts off and writes the same record as for an interrupt, at the same
+/// place on the stack the code was on (interrupt_entry). The entry gets what a function of three arguments
+/// does: where the record is, which is the stack pointer too, the address, and 1 for a write or 0 for a
+/// read. It goes back as from an interrupt, and the instruction runs again. The stretch of
+/// fault_continue still goes on where that says. Interrupts off, any other address and an address that the
+/// kernel's code runs at are faults that end the kernel, and so is a stack without room for the record or
+/// for what the host itself writes there. A kernel that has all of its memory there does not call this, and
+/// one that does says it once, before the first such touch.
+call fault_entry(at: u64)
+/// A socket of the host's for packets that the guest forwards for others: a container's, which has no
+/// socket here. `what` is one of HOSTED_FORWARD_*: a TCP connection to `to`, or a socket that sends
+/// datagrams or echo requests to any address of the kind `to` is. The process of the guest thread
+/// `thread`, any one there is, makes it as for socket_connect. Nothing waits: the number is returned
+/// at once, and link_state says HOSTED_LINK_MADE once the socket is there, or connected, and
+/// HOSTED_LINK_ENDED without that when there is none, with link_error as for socket_connect. The number
+/// is used as those of socket_connect, datagram_open and echo_open, with 0 for the thread of a call
+/// that takes one. The socket is the kernel's process's from then on, whatever becomes of the process
+/// that made it, until link_close. A negative error number at once where `to` is the host's own.
+call forward_open(thread: u64, to: address, what: u64) -> i64
+/// The program of `space` ended by itself, its maker's space is `maker`, and what it could do and saw is
+/// what the maker can and does. The kernel is done with it but for guest_close of its only thread and then
+/// space_close, which follow in this order. 1 when the host keeps the process for the maker's next child,
+/// with nothing of this one left in it. Before a next child that is not like this one the kernel calls
+/// space_waits, and then space_begins.
+call space_leaves(space: u64, maker: u64) -> u64
+/// The guest's sockets that programs of the host connect to through this process. reach_path
+/// puts the path in the guest of socket `index`, counted from 0, at `path`, as much as
+/// `capacity` holds, and returns how many bytes it put; 0 when there is no such socket. reach_came
+/// takes the connections that came to them, up to `capacity`: each one's number in `links`, as
+/// link_open returns one, and its socket's index in `places`. Returns how many. Such a
+/// connection is HOSTED_LINK_MADE already, and what its program sent waits; the kernel connects
+/// it to the guest's socket and closes it with link_close. The host sets HOSTED_IRQ_LINK when
+/// there are any. Over one to a socket that keeps its messages apart, each message goes behind
+/// its length in four bytes, lowest byte first, both ways.
+call reach_path(index: u64, path: text_out, capacity: u64) -> u64
+call reach_came(links: words_out, places: words_out, capacity: u64) -> u64
+/// Whether a connection to the guest's socket `index`, counted as reach_path counts, drops
+/// messages for the host rather than hold the guest's program back: 1 when it does. Once the
+/// host has no room and the guest's socket has none either, the oldest message that waits goes,
+/// and before the next one the host is given a length whose top bit is set and whose other
+/// bits count the messages that went. 0 for one that drops nothing, and for one that is not
+/// there.
+call reach_drops(index: u64) -> u64

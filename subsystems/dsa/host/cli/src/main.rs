@@ -5,6 +5,13 @@ use std::process::ExitCode;
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // A shell ends with its own exit code, which the host's pipelines read, and takes its
+    // command's words as they are, so neither goes through the other commands' parsing.
+    match args.first().map(String::as_str) {
+        Some("shell") => std::process::exit(dsa_cli::shell::run_shell(&args[1..])),
+        Some("path") => std::process::exit(dsa_cli::shell::run_path(&args[1..])),
+        _ => {}
+    }
     let invocation = match dsa_cli::parse(&args) {
         Ok(invocation) => invocation,
         Err(error) => {

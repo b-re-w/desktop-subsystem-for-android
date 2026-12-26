@@ -1,0 +1,74 @@
+Allocate whole nodes for a mockfs root
+mockfs_fsnode_t is a pointer to a node, so kalloc_type() of it gave eight
+bytes for a node of 56. The nodes of one mount lay over each other, the
+mount failed, and taking it apart read the mount's data, which was not
+there yet.
+The nodes are allocated and freed whole. A mount that fails says with what
+error, and is taken apart without the data it never got.
+
+diff --git a/bsd/miscfs/mockfs/mockfs_fsnode.c b/bsd/miscfs/mockfs/mockfs_fsnode.c
+index e00012622e77..eeed7027a9e3 100644
+--- a/bsd/miscfs/mockfs/mockfs_fsnode.c
++++ b/bsd/miscfs/mockfs/mockfs_fsnode.c
+@@ -85,7 +85,7 @@ mockfs_fsnode_create(mount_t mp, uint8_t type, mockfs_fsnode_t * fsnpp)
+ 		goto done;
+ 	}
+ 
+-	*fsnpp = kalloc_type(mockfs_fsnode_t, Z_WAITOK | Z_ZERO | Z_NOFAIL);
++	*fsnpp = kalloc_type(struct mockfs_fsnode, Z_WAITOK | Z_ZERO | Z_NOFAIL);
+ 	(*fsnpp)->size = new_size;
+ 	(*fsnpp)->type = type;
+ 	(*fsnpp)->mnt = mp;
+@@ -110,9 +110,10 @@ mockfs_fsnode_destroy(mockfs_fsnode_t fsnp)
+ 
+ 	/*
+ 	 * We will not destroy a root node that is actively pointed to by the mount structure; the
+-	 *   mount must drop the reference to the mockfs tree before we can deallocate it.
++	 *   mount must drop the reference to the mockfs tree before we can deallocate it.  A mount that
++	 *   failed has no mockfs data yet, and so points to none.
+ 	 */
+-	if (!fsnp || (((mockfs_mount_t)fsnp->mnt->mnt_data)->mockfs_root == fsnp)) {
++	if (!fsnp || (fsnp->mnt->mnt_data && ((mockfs_mount_t)fsnp->mnt->mnt_data)->mockfs_root == fsnp)) {
+ 		rvalue = EINVAL;
+ 		goto done;
+ 	}
+@@ -154,7 +155,7 @@ mockfs_fsnode_destroy(mockfs_fsnode_t fsnp)
+ 		}
+ 	}
+ 
+-	kfree_type(mockfs_fsnode_t, fsnp);
++	kfree_type(struct mockfs_fsnode, fsnp);
+ done:
+ 	return rvalue;
+ }
+diff --git a/bsd/miscfs/mockfs/mockfs_vfsops.c b/bsd/miscfs/mockfs/mockfs_vfsops.c
+index 325bb060bf1e..cc6153790695 100644
+--- a/bsd/miscfs/mockfs/mockfs_vfsops.c
++++ b/bsd/miscfs/mockfs/mockfs_vfsops.c
+@@ -80,7 +80,8 @@ mockfs_mountroot(mount_t mp, vnode_t rvp, __unused vfs_context_t ctx)
+ 	 * There are no M_MOCKFS* definitions at the moment, just use M_TEMP.
+ 	 */
+ 
+-	mockfs_mount_data = kalloc_type(struct mockfs_mount, Z_WAITOK | Z_ZERO);
++	mockfs_mount_data = kalloc_type(struct mockfs_mount, Z_WAITOK | Z_ZERO | Z_NOFAIL);
++	lck_mtx_init(&mockfs_mount_data->mockfs_mnt_mtx, &mockfs_mtx_grp, LCK_ATTR_NULL);
+ 	mockfs_fsnode_create(mp, MOCKFS_ROOT, &root_fsnode);
+ 	mockfs_fsnode_create(mp, MOCKFS_DEV, &dev_fsnode);
+ 	mockfs_fsnode_create(mp, MOCKFS_FILE, &file_fsnode);
+@@ -109,8 +110,6 @@ mockfs_mountroot(mount_t mp, vnode_t rvp, __unused vfs_context_t ctx)
+ 		}
+ 	}
+ 
+-	lck_mtx_init(&mockfs_mount_data->mockfs_mnt_mtx, &mockfs_mtx_grp, LCK_ATTR_NULL);
+-
+ 	/*
+ 	 * All of the needed nodes/structures have been set up; now we just need to establish the relationships
+ 	 *   between the various mockfs nodes.
+@@ -128,6 +127,7 @@ mockfs_mountroot(mount_t mp, vnode_t rvp, __unused vfs_context_t ctx)
+ 
+ done:
+ 	if (rvalue) {
++		printf("mockfs_mountroot: error %d\n", rvalue);
+ 		if (file_fsnode) {
+ 			mockfs_fsnode_destroy(file_fsnode);
+ 		}

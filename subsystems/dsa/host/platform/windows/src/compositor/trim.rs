@@ -143,7 +143,7 @@ pub fn empty_working_set() {
 /// working set alone only pages memory out: the heap decommit is what takes private commit
 /// down.
 pub fn give_back_minimized() {
-    committed::compact_heaps();
+    dsx_base::heap::compact();
     empty_working_set();
 }
 
@@ -195,7 +195,7 @@ fn give_back_because(
     if let Some(gpu) = gpu {
         gpu.trim();
     }
-    committed::compact_heaps();
+    dsx_base::heap::compact();
     let pictures = give_back_unused_pictures();
     // SAFETY: our own process's pseudo handle.
     let emptied = unsafe { K32EmptyWorkingSet(GetCurrentProcess()) } != 0;
@@ -263,7 +263,7 @@ fn give_back_spare(
     if let Some(gpu) = gpu {
         gpu.trim();
     }
-    committed::compact_heaps();
+    dsx_base::heap::compact();
     let pictures = give_back_unused_pictures();
     let after = held(gpu);
     note(
@@ -334,7 +334,7 @@ fn release_idle_device(device: &Mutex<IdleDevice>, gpu: &Gpu, logger: Option<&Co
     let idle_for = device.idle_for(now);
     // The device is gone: a window that appears from here makes a new one.
     drop(device);
-    committed::compact_heaps();
+    dsx_base::heap::compact();
     // SAFETY: our own process's pseudo handle.
     unsafe {
         K32EmptyWorkingSet(GetCurrentProcess());

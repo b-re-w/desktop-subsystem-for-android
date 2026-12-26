@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use dsa_protocol::host_api::types::{ErrorCode, GuestPort, SetGuestPort};
 use dsx_api::guest_ports::asked;
+pub use dsx_api::guest_ports::Port;
 
 use crate::android_api::AndroidUser;
 use crate::android_settings::AndroidSettings;
@@ -53,7 +54,10 @@ pub fn change(
 ) -> Result<(), (ErrorCode, String)> {
     let (port, choice) = asked(set).map_err(|why| (ErrorCode::InvalidSetting, why))?;
     let known = (listed.iter()).any(|it| {
-        it.port == set.port && it.changeable && !set.owner.is_empty() && it.owner == set.owner
+        (it.port, it.udp) == (set.port, set.udp)
+            && it.changeable
+            && !set.owner.is_empty()
+            && it.owner == set.owner
     });
     if !known {
         return Err((

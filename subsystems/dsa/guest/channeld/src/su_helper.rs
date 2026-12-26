@@ -73,7 +73,7 @@ fn guard(control: &Path, config: &RootElevationConfig) -> io::Result<()> {
     })
 }
 
-fn init_fd(name: &str) -> io::Result<i32> {
+pub(crate) fn init_fd(name: &str) -> io::Result<i32> {
     let value = std::env::var(format!("ANDROID_SOCKET_{name}"))
         .map_err(|_| io::Error::new(io::ErrorKind::NotFound, "init did not pass a socket"))?;
     value

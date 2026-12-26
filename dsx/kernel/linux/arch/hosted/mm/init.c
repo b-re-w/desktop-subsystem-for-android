@@ -9,6 +9,7 @@
 #include <linux/mm.h>
 #include <linux/pgtable.h>
 #include <linux/sizes.h>
+#include <linux/string.h>
 
 #include <asm/host.h>
 #include <asm/records.h>
@@ -47,9 +48,24 @@ DECLARE_VM_GET_PAGE_PROT
  * bytes), and none is longer than 512 KiB. That is 65536 buckets each for names and for files, of
  * which Android at rest has about 36000 and 25000, so most are found with one look as in a longer
  * table. A size that the command line names, or that the caller asks for, is kept.
+ *
+ * Two callers ask for one that goes by something else than what will be in the table, and those are
+ * shorter here. A program finds as much in them with one look as long as no more than their length
+ * is there, and more of it is only found more slowly:
+ *
+ *   the timers that programs make (timer_create)	512 for each processor, however few timers
+ *   the ports that TCP sockets have			one for each place in the table of connections
  */
 #define TABLES_FOR	SZ_2G
 #define LONGEST_TABLE	SZ_512K
+
+static const struct {
+	const char *name;
+	unsigned long entries;
+} asked_for_less[] __initconst = {
+	{ "posixtimers", 1024 },
+	{ "TCP bind", 1024 },
+};
 
 unsigned long hosted_tables_size __initdata;
 
@@ -65,8 +81,15 @@ void *__init __wrap_alloc_large_system_hash(const char *name, unsigned long buck
 					    unsigned long low, unsigned long high)
 {
 	unsigned int made_shift = 0;
+	unsigned int at;
 	void *table;
 
+	for (at = 0; at < ARRAY_SIZE(asked_for_less); at++) {
+		if (entries <= asked_for_less[at].entries || strcmp(name, asked_for_less[at].name))
+			continue;
+		entries = asked_for_less[at].entries;
+		low = min(low, entries);
+	}
 	if (!entries && hosted_host->memory_size > TABLES_FOR)
 		entries = clamp(TABLES_FOR >> scale, PAGE_SIZE / bucket, LONGEST_TABLE / bucket);
 	table = __real_alloc_large_system_hash(name, bucket, entries, scale, flags,

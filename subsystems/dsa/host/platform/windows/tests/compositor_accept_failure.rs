@@ -92,6 +92,17 @@ impl UserGuest for FakeAndroid {
         Err(TaskRequestError::Failed("no input here".into()))
     }
 
+    fn capture_frame(
+        &self,
+        _: i32,
+        _: u64,
+        _: dsa_host_core::screenshot::CaptureAsk,
+    ) -> Result<bool, dsa_host_core::tasks::TaskRequestError> {
+        Ok(false)
+    }
+
+    fn ready_task(&self, _: i32) {}
+
     fn captured(
         &self,
         _: &dsa_host_core::input::CaptureInput,

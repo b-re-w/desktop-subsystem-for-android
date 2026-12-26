@@ -5,10 +5,45 @@ use std::os::fd::{AsFd, FromRawFd, OwnedFd};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
+use wayland_client::protocol::wl_surface::WlSurface;
 use wayland_client::protocol::{wl_buffer::WlBuffer, wl_shm, wl_shm_pool::WlShmPool};
 use wayland_client::QueueHandle;
+use wayland_protocols::wp::viewporter::client::{
+    wp_viewport::WpViewport, wp_viewporter::WpViewporter,
+};
 
 use super::State;
+use crate::compositor::toplevel::Toplevel;
+
+/// Says at which scale the buffer of `size` pixels is that `surface` shows next, one drawn at
+/// the scale of the window `model`. A buffer names a whole scale itself; one between two whole
+/// ones is said by the size it has on the desktop (`viewport`).
+pub(crate) fn set_scale(
+    surface: &WlSurface,
+    viewport: &mut Option<WpViewport>,
+    viewporter: Option<&WpViewporter>,
+    qh: &QueueHandle<State>,
+    model: &Toplevel,
+    size: (u32, u32),
+) {
+    if model.has_whole_scale() {
+        surface.set_buffer_scale(model.whole_scale() as i32);
+        if let Some(viewport) = viewport {
+            viewport.set_source(-1.0, -1.0, -1.0, -1.0);
+            viewport.set_destination(-1, -1);
+        }
+        return;
+    }
+    // A window has such a scale only where the desktop has this too ([`State::open_window`]).
+    let Some(viewporter) = viewporter else {
+        return;
+    };
+    surface.set_buffer_scale(1);
+    let viewport = viewport.get_or_insert_with(|| viewporter.get_viewport(surface, qh, ()));
+    let (width, height) = model.to_logical(size);
+    viewport.set_source(-1.0, -1.0, -1.0, -1.0);
+    viewport.set_destination(width.max(1), height.max(1));
+}
 
 /// One `XRGB8888` buffer, mapped into this process.
 pub struct ShmBuffer {

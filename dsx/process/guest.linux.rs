@@ -760,7 +760,6 @@ fn run(start: Start) -> std::result::Result<Infallible, Failure> {
         let socket = unsafe { OwnedFd::from_raw_fd(MAPPER[2]) };
         hands::offer(&ManuallyDrop::new(socket))?
     };
-
     trap::prepare(Setup {
         list: List::first(),
         // Not the host's function for the time, which the guest's code runs.

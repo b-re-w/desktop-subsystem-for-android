@@ -416,6 +416,22 @@ mod daemon {
     #[cfg(not(target_os = "android"))]
     fn start_device_port_count() {}
 
+    /// Has init start the server of Android's files again. Until Android has booted there is
+    /// nothing to do: init starts it then.
+    #[cfg(target_os = "android")]
+    fn start_file_server() {
+        use dsa_guest_channeld::{device_ports::next_count, guest_files::PROPERTY};
+        if read_property("vendor.dsa.boot_completed") != "1" {
+            return;
+        }
+        if let Err(why) = set_property(PROPERTY, &next_count(&read_property(PROPERTY))) {
+            say!("could not have the server of Android's files start: {why}");
+        }
+    }
+
+    #[cfg(not(target_os = "android"))]
+    fn start_file_server() {}
+
     /// A Linux system other than Android has no such property.
     #[cfg(not(target_os = "android"))]
     fn watch_boot(_router: Arc<Router>) {}
@@ -668,6 +684,17 @@ mod daemon {
                 }
             };
         }
+        if std::env::args().nth(1).as_deref() == Some("--shell-host") {
+            let socket = std::env::args_os().nth(2);
+            let socket = socket.unwrap_or(dsa_guest_channeld::shell_host::SOCKET.into());
+            return match dsa_guest_channeld::shell_host::run(socket.as_ref()) {
+                Ok(()) => 0,
+                Err(error) => {
+                    say!("shell host failed: {error}");
+                    1
+                }
+            };
+        }
         if std::env::args().nth(1).as_deref() == Some("--share-mount") {
             return dsa_guest_channeld::share_mount::run(&read_property, &say_line);
         }
@@ -771,6 +798,37 @@ mod daemon {
         );
         // Until the host says otherwise, su exists for no app, whatever the image holds.
         su_config.hide_all();
+        // The host's terminal: its shells run in the shell host, which init starts while one
+        // is open, each on a connection of its own past the control channel's handshake.
+        let terminals = dsa_guest_channeld::shell_host::Terminals::new(
+            to_host.clone(),
+            Box::new(|on| {
+                set_property(
+                    dsa_guest_channeld::shell_host::PROPERTY,
+                    if on { "1" } else { "0" },
+                )
+            }),
+            {
+                let credentials = credentials.clone();
+                Box::new(move || {
+                    let limit = std::time::Duration::from_secs(10);
+                    let socket = host_link::link("shell")
+                        .map_err(|e| e.to_string())?
+                        .ok_or("the kernel has no device for the host's shells")?;
+                    let mut connection = host_link::borrowed(&socket).map_err(|e| e.to_string())?;
+                    guest_connect(
+                        &mut *connection,
+                        &credentials.hello,
+                        &credentials.secret,
+                        limit,
+                    )
+                    .map_err(|e| e.to_string())?;
+                    Ok(socket)
+                })
+            },
+            dsa_guest_channeld::shell_host::listener(),
+            dsa_guest_channeld::shell_host::SHELL_UID,
+        );
         // The host's key map touches on a touchscreen of their own, made now, before Android's
         // framework starts: one that came later would change every app's configuration.
         let key_map_touches = match dsa_guest_channeld::key_map_touch::uinput::make() {
@@ -809,6 +867,7 @@ mod daemon {
                     put_adb_key,
                 )))
                 .on_device_port(count_device_port)
+                .on_file_view(start_file_server)
                 .on_power_off(power_off)
                 .on_file_sharing(switch_shares)
                 .on_host_certificates(install_host_certificates)
@@ -835,6 +894,7 @@ mod daemon {
                 .on_gamepads(gamepads)
                 .on_key_map_touches(key_map_touches)
                 .on_guest_mouse(guest_mouse)
+                .on_shells(move |body| terminals.from_host(body))
                 .on_root_elevation(Arc::clone(&su_relay), move |config| {
                     su_config.apply(config);
                 }),

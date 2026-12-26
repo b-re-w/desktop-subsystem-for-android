@@ -8,7 +8,7 @@ and the .NET SDK, build tools that are not shipped with DSA.
 dotnet tool install --global wix --version 5.0.2
 pwsh subsystems/dsa/host/platform/windows/installer/build.ps1 -Version 0.1.0 -Kernel vmlinux `
     -GfxstreamBackend .scratch/build-host/dist/lib `
-    -ListUrl https://.../images.json -TrustedKey <public key> -AndroidMajor 17 `
+    -ListUrl https://.../hosted-images.json -TrustedKey <public key> -AndroidMajor 17 `
     -ProgramListUrl https://.../program-stable.json `
     -PrereleaseProgramListUrl https://.../program-prerelease.json -Channel prerelease
 ```
@@ -185,7 +185,9 @@ licence to build with it. WiX 5 is under the Microsoft Reciprocal License only.
 
 ## The setup screens
 
-`setup-ui/` is the program behind `setup.exe`'s window: a managed bootstrapper application
+`setup-ui/` is the program behind `setup.exe`'s window. The window itself, the run and the question
+about virtualization are every subsystem's (`dsx/setup/window.mingw/`); `setup-ui/` holds DSA's
+names, words, accent colour and folders page. It is a managed bootstrapper application
 for WiX 5's engine, written in C# with WPF. The engine starts it as its own process
 (`DsaSetup.exe`) and drives it through `WixToolset.BootstrapperApplicationApi`. It runs on
 .NET Framework 4.7.2, which every supported Windows 10 and 11 already has, so setup

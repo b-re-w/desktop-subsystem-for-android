@@ -465,6 +465,36 @@ fn fr48_a_threads_vector_registers_are_read_and_written_from_outside() {
     assert_eq!(thread.get(&[Reg::Rax]).unwrap(), [0x1234_5678]);
 }
 
+/// A signal's handler may leave a frame that holds the first registers alone. What the handler had in
+/// the others does not stay.
+#[test]
+fn fr48_an_extended_state_leaves_nothing_of_the_one_before_it() {
+    let Some(_turn) = hypervisor() else { return };
+    let (compartment, _text, _page) = with_code(SyscallTrap::Target, VECTORS, Access::READ_WRITE);
+    let mut thread = compartment.thread(CODE_AT, DATA_AT + 0x1000).unwrap();
+    if thread.features() & AVX == 0 {
+        eprintln!("skipped: this computer's hypervisor gives a thread no AVX");
+        return;
+    }
+    assert_eq!(thread.run().unwrap(), Exit::Syscall);
+    let mut area = thread.extended().unwrap();
+    assert_eq!(area[YMM2_UPPER..YMM2_UPPER + 16], [0xFF; 16]);
+    // The x87 and SSE parts hold values, and no other does.
+    area[512..520].copy_from_slice(&3u64.to_le_bytes());
+    assert!(thread.set_extended(&area).unwrap());
+    let given = thread.extended().unwrap();
+    let (valued, xmm1) = words(&given);
+    assert_eq!(xmm1, 0x42);
+    assert!(valued & AVX == 0 || given[YMM2_UPPER..YMM2_UPPER + 16] == [0; 16]);
+
+    // And one with nothing in it has the thread start anew.
+    area[512..520].fill(0);
+    assert!(thread.set_extended(&area).unwrap());
+    assert!(vectors_are_clear(&thread.extended().unwrap()));
+    assert_eq!(thread.run().unwrap(), Exit::Syscall);
+    assert_eq!(thread.get(&[Reg::Rax]).unwrap(), [0]);
+}
+
 #[test]
 fn fr48_an_extended_state_the_thread_cannot_take_is_refused_and_leaves_it_as_it_was() {
     let Some(_turn) = hypervisor() else { return };
@@ -784,6 +814,10 @@ fn fr49_every_processor_of_every_compartment_counts_with_the_host() {
                     .expect("a thread")
             })
             .collect();
+        // A processor says nothing of its counter before the code asked for the time.
+        assert_eq!(threads[0].run().unwrap(), Exit::Syscall);
+        assert_eq!(threads[0].get(&[Reg::Rbx]).unwrap(), [0]);
+        threads[0].wants_clock();
         for _ in 0..1000 {
             for thread in &mut threads {
                 let before = (counter.now)();
@@ -829,6 +863,12 @@ fn nfr1_a_compartment_that_rests_goes_on_where_it_was() {
     assert!(compartment.rest(Duration::ZERO).unwrap());
     assert!(compartment.rests());
     assert_eq!(compartment.processors(), 0);
+    // Each thread has its registers now, of which most are zeros, and what was in the tables is
+    // folded: neither takes what the hypervisor gave and was given for them.
+    let takes = compartment.takes();
+    assert_eq!((takes.waiting, takes.tables), (5, 0));
+    assert!((1..5 * 1536).contains(&takes.registers), "{takes:?}");
+    assert!((1..256).contains(&takes.folded), "{takes:?}");
     assert!(
         !compartment.rest(Duration::ZERO).unwrap(),
         "it rests already"
@@ -931,9 +971,8 @@ fn nfr1_a_compartment_rests_between_the_runs_of_many_threads() {
     let code = [0x48, 0xFF, 0xC3, 0x48, 0x8B, 0x07, 0x0F, 0x05, 0xEB, 0xF6];
     let (compartment, _text, mut page) = with_code(SyscallTrap::Target, &code, Access::READ_WRITE);
     page.bytes_mut()[..8].copy_from_slice(&7u64.to_le_bytes());
-    let over = std::sync::atomic::AtomicU32::new(0);
     let rested = std::thread::scope(|scope| {
-        for _ in 0..8 {
+        let threads = [(); 8].map(|()| {
             scope.spawn(|| {
                 let mut thread = compartment
                     .thread(CODE_AT, DATA_AT + 0x1000)
@@ -945,11 +984,11 @@ fn nfr1_a_compartment_rests_between_the_runs_of_many_threads() {
                     assert_eq!(now, [round, 7]);
                     std::thread::sleep(Duration::from_millis(2));
                 }
-                over.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            });
-        }
+            })
+        });
         let mut rested = 0;
-        while over.load(std::sync::atomic::Ordering::SeqCst) < 8 {
+        // One that fails is over too, and the test fails with it.
+        while !threads.iter().all(|thread| thread.is_finished()) {
             rested += u32::from(compartment.rest(Duration::ZERO).unwrap());
             std::thread::yield_now();
         }

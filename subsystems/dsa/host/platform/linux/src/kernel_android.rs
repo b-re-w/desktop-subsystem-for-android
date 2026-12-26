@@ -31,6 +31,7 @@ use dsa_host_core::input_trace::guest_traces_input;
 use dsa_host_core::kernel_boot::{prepare_data_disk, sparse_already, HostedBoot};
 use dsa_host_core::power::PowerHub;
 use dsa_host_core::session::Session;
+use dsa_host_core::update::restart::ImageRestart;
 use dsa_host_core::update::service::Updates;
 use dsa_host_core::verified_boot::Verifier;
 use dsa_host_core::window_manager::WindowManagerKeeper;
@@ -39,9 +40,11 @@ use dsa_host_unix::kernel_process::{
     links, names, with_rights, KernelBoot, KernelLauncher, KernelSetup, KernelShares, APP_AUDIO,
     KERNEL_MEMORY, LISTENING_PORTS, SERVICE_DEVICES,
 };
+use dsa_host_unix::log_reader::LogReaderPlace;
 use dsa_host_unix::paths::volume_bytes;
 use dsa_host_unix::users::is_root;
 use dsa_transport::Listener;
+use dsx_kernel::links::Keeper;
 use dsx_memory::host_facts::HostFacts;
 
 use crate::config::{HostConfig, KernelProcess};
@@ -139,9 +142,11 @@ pub(crate) fn create(
     // only such a one is known to the kernel as the host's service.
     let by_service = is_root() && uid != 0;
 
+    let image_restart = Arc::<ImageRestart>::default();
     let next_boot = HostedBoot {
         id: user.to_owned(),
         store: updates.map(|updates| Arc::clone(&updates.store)),
+        image_restart: Arc::clone(&image_restart),
         configured: config.image_dir.clone(),
         rules: image_rules(config, process),
         images: Arc::clone(images),
@@ -261,6 +266,14 @@ pub(crate) fn create(
             ),
             link_folders: vec![served.clone(), user_links.clone()],
             names: device_names,
+            log_reader: LogReaderPlace {
+                folder: served.clone(),
+                // As for the service's own sockets above.
+                keeper: match by_service {
+                    true => Keeper::Service,
+                    false => Keeper::User,
+                },
+            },
             reads: vec![programs],
             sockets: vec![sensor_buffers],
             as_user: Some(Arc::clone(&access)),
@@ -306,6 +319,8 @@ pub(crate) fn create(
     let handshake = ControlHandshake::new(build, session_config.connect_timeout);
     let session = Session::new(launcher, take(device::CONTROL), handshake, session_config);
     session.serve_log_port(take(device::LOG), build);
+    // The shells of the user's terminal, each on a connection of its own.
+    session.serve_shells(take(device::SHELL), build);
     // The computer's name becomes the guest's device name.
     session.set_device_name_source(Arc::new(move || identity.device_name()));
     crate::host_services::serve(
@@ -359,7 +374,9 @@ pub(crate) fn create(
     if let Err(error) = std::thread::Builder::new()
         .name("dsa-guest-power".into())
         .spawn(move || {
-            dsa_host_core::power_hints::follow(hints, &hint_user, |wanted| orders.perform(wanted))
+            dsa_host_core::power_hints::follow(hints, &hint_user, |wanted| {
+                orders.work(wanted.into())
+            })
         })
     {
         eprintln!("{user}: power: cannot follow Android's power hints: {error}");
@@ -381,7 +398,7 @@ pub(crate) fn create(
         power.attach(&session);
     }
     follow_monitors(&session, user);
-    Ok(as_user_android(session, updates))
+    Ok(as_user_android(session, updates, image_restart))
 }
 
 /// What a start reads from an image folder: the kernel is this host's own, and the system disk is

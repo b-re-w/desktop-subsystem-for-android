@@ -47,6 +47,14 @@ long hosted_names_open(struct sock *sk, bool datagrams);
 int hosted_names_ask(struct sock *sk, struct msghdr *msg, size_t size,
 		     const struct hosted_address *to);
 
+/*
+ * Asks the `size` bytes at `bytes` as of the guest thread `thread`, for who is no socket. `answered` is
+ * called once, with bottom halves off: with the answer, or with NULL when there is none. Not when this
+ * returns an error. May sleep.
+ */
+int hosted_names_ask_for(unsigned long thread, const void *bytes, size_t size,
+			 void (*answered)(void *who, const void *answer, size_t length), void *who);
+
 /* There is news of the connection, which may be one of a question. Called in an interrupt. */
 void hosted_names_came(unsigned long link);
 

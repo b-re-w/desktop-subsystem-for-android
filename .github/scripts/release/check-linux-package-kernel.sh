@@ -8,6 +8,10 @@
 #   - dsa-kernel, which runs Android's kernel as a program of the computer, and dsa-process beside
 #     it, the program of each of Android's processes, both executable and for the processor
 #   - dsa-process loads no library: Android's processes have none of the computer's
+#   - the C library inside dsa-process is glibc 2.36 or newer: the program moves itself into the
+#     few addresses an Android process leaves it, where the kernel cannot extend its data (brk).
+#     An older glibc takes the first thread's memory there without looking whether it got any, and
+#     the program ends with SIGSEGV; since 2.36 it takes it with mmap
 #   - the kernel, for the processor
 #   - the service's configuration and the package's own record, which name exactly those files
 #   - no program links a library that is not in what the package asks for
@@ -79,6 +83,10 @@ for package in "$@"; do
     if LC_ALL=C readelf -lW "$files$process" | grep -q INTERP; then
         die "$process of $name loads the computer's libraries; it is built with -C target-feature=+crt-static"
     fi
+    library="$(LC_ALL=C grep -aoE 'GNU C Library [^,]* version [0-9]+\.[0-9]+' "$files$process" \
+        | head -n 1 | grep -oE '[0-9]+\.[0-9]+$' || true)"
+    [[ -n "$library" && "$(printf '%s\n' 2.36 "$library" | sort -V | head -n 1)" == 2.36 ]] \
+        || die "$process of $name has the C library ${library:-of no known version} inside it, and starts only with glibc 2.36 or newer"
     for path in /etc/dsa/dsa-hostd.json /usr/lib/dsa/installed-package.json; do
         [[ -f "$files$path" ]] || die "$name has no $path"
         jq -e --arg program "$program" --arg kernel "$kernel" \

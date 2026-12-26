@@ -2,7 +2,7 @@
 # Usage: ./.github/scripts/release/installer-majors.sh <image list>
 #
 # Prints, as GITHUB_OUTPUT lines, the Android majors the installers of a release name, read
-# from the image list the release's installers use (images.json):
+# from the image list the release's installers use (hosted-images.json):
 #
 #   newest_major=<n>      the major of the newest image on the list, which the default
 #                         setup's first screen names and the default installation runs;

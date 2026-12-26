@@ -939,13 +939,26 @@ fn nfr1_a_partial_system_disk_copy_resumes_and_a_corrupt_one_is_made_again() {
 #[test]
 fn nfr1_a_copy_with_another_hash_than_the_images_is_never_used() {
     let dir = scratch("mismatch");
-    let (source, mut expected) = image(&dir);
-    expected.sha256 = "ab".repeat(32);
+    let (source, described) = image(&dir);
     let store = Store::new(dir.join("copies"));
-    let result = store.produce("1", &source, &expected, &keep(), &mut nothing, &|| false);
-    assert!(matches!(result, Err(Failure::Mismatch(_))), "{result:?}");
-    assert!(!store.path("1").exists());
-    assert!(!store.part_path("1").exists());
+    let other = "ab".repeat(32);
+    // The hash of its pieces is what a copy is checked with, and the whole one for an image from
+    // before that.
+    let by_pieces = SystemDisk {
+        pieces_sha256: Some(other.clone()),
+        ..described.clone()
+    };
+    let whole = SystemDisk {
+        sha256: other,
+        pieces_sha256: None,
+        ..described
+    };
+    for expected in [by_pieces, whole] {
+        let result = store.produce("1", &source, &expected, &keep(), &mut nothing, &|| false);
+        assert!(matches!(result, Err(Failure::Mismatch(_))), "{result:?}");
+        assert!(!store.path("1").exists());
+        assert!(!store.part_path("1").exists());
+    }
     // Another format is not made at all.
     let (_, mut other) = image(&dir);
     other.format = FORMAT + 1;
@@ -982,6 +995,12 @@ fn nfr1_a_replaced_image_takes_its_system_disk_copy_with_it() {
             &|| false,
         )
         .unwrap();
+    assert!(new.path.exists());
+    // Making the new one leaves the old one, which is what starts until then.
+    assert!(old.path.exists());
+    store.remove_others(&["17.0.0-1-2", "17.0.0-1-1"]);
+    assert!(old.path.exists() && new.path.exists());
+    store.remove_others(&["17.0.0-1-2"]);
     assert!(new.path.exists());
     assert!(!old.path.exists());
     assert_eq!(store.ready("17.0.0-1-1", &expected), None);
@@ -1021,14 +1040,21 @@ fn image_folder(root: &Path, version: &str) -> PathBuf {
         "version": version,
         "files": { "system.img": {} },
         "direct_mapped": {
-            "fstab_suffix": "dsa_dax",
-            "uncompressed_erofs": false,
+            "hosted_fstab_suffix": "dsa_hosted",
             "verified_partitions": ["odm"],
             "system_disk": expected,
         },
     });
     fs::write(dir.join("image.json"), manifest.to_string()).unwrap();
     dir
+}
+
+/// The image `current` with none before it to start from.
+fn alone(current: (String, PathBuf)) -> super::worker::Wanted {
+    super::worker::Wanted {
+        current,
+        before: None,
+    }
 }
 
 #[test]
@@ -1044,7 +1070,7 @@ fn nfr1_no_boot_uses_the_copy_before_it_is_made_and_checked() {
         let (gate, gate_open) = (Arc::clone(&gate), Arc::clone(&gate_open));
         DirectMappedImages::start(
             Store::new(root.join("direct-mapped")),
-            Box::new(move || Some(current.lock().unwrap().clone())),
+            Box::new(move || Some(alone(current.lock().unwrap().clone()))),
             // The thread waits until the test has seen that a boot gets no copy.
             Box::new(move || {
                 let mut open = gate.lock().unwrap();
@@ -1080,7 +1106,7 @@ fn nfr1_no_boot_uses_the_copy_before_it_is_made_and_checked() {
     // A service started again checks the copy before a boot uses it.
     let again = DirectMappedImages::start(
         Store::new(root.join("direct-mapped")),
-        Box::new(move || Some((String::from("17.0.0-1-2"), second.clone()))),
+        Box::new(move || Some(alone((String::from("17.0.0-1-2"), second.clone())))),
         Box::new(|| Ok(())),
         Arc::new(|_: &str| {}),
     );
@@ -1148,7 +1174,7 @@ fn fr14_a_boot_waiting_for_the_background_copy_neither_makes_nor_reads_it_again(
         let release = Arc::clone(&release);
         DirectMappedImages::start(
             Store::new(root.join("direct-mapped")),
-            Box::new(move || Some((String::from("17.0.0-1-1"), dir.clone()))),
+            Box::new(move || Some(alone((String::from("17.0.0-1-1"), dir.clone())))),
             Box::new(|| Ok(())),
             Arc::new(move |line: &str| {
                 lines.lock().unwrap().push(line.to_string());
@@ -1212,6 +1238,300 @@ fn fr14_a_boot_waiting_for_the_background_copy_neither_makes_nor_reads_it_again(
     let _ = fs::remove_dir_all(&root);
 }
 
+/// The copy is hashed in pieces beside each other, and that hash finds what the hash of the whole
+/// disk finds; an image from before it is checked with that one.
+#[test]
+fn nfr4_the_copy_is_checked_in_pieces_and_every_byte_still_counts() {
+    let dir = scratch("pieces");
+    let (source, expected) = image(&dir);
+    let pieces = expected.pieces_sha256.clone().unwrap();
+    assert_eq!(expected.hash(), pieces);
+    let store = Store::new(dir.join("copies"));
+    let ready = store
+        .produce("1", &source, &expected, &keep(), &mut nothing, &|| false)
+        .unwrap();
+    let data = fs::read(&ready.path).unwrap();
+    let one_by_one: Vec<u8> = data
+        .chunks(4 * MIB)
+        .flat_map(|piece| Sha256::digest(piece).to_vec())
+        .collect();
+    assert_eq!(pieces, hex(&Sha256::digest(&one_by_one)));
+    let hash = |expected: &SystemDisk| expected.hash_of(&ready.path, &mut nothing, &|| false);
+    assert_eq!(hash(&expected), Ok(pieces.clone()));
+    let mut before = expected.clone();
+    before.pieces_sha256 = None;
+    assert!(before.is_usable());
+    assert_eq!(hash(&before), Ok(expected.sha256.clone()));
+    // A byte of the first piece, of the last one, and a disk that is shorter.
+    for at in [0, data.len() - 1] {
+        let mut other = data.clone();
+        other[at] ^= 1;
+        fs::write(&ready.path, &other).unwrap();
+        assert_ne!(hash(&expected), Ok(pieces.clone()));
+    }
+    fs::write(&ready.path, &data[..data.len() - 1]).unwrap();
+    assert!(matches!(hash(&expected), Err(Failure::Mismatch(_))));
+    // An image that names something else than a hash describes no disk this host makes.
+    let mut wrong = expected.clone();
+    wrong.pieces_sha256 = Some("ab".into());
+    assert!(!wrong.is_usable());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// However a file system's copy is cut into stretches, they are the same bytes.
+#[test]
+fn nfr4_the_stretches_of_a_copy_are_the_copy() {
+    let mut dev = RawDisk::new(Cursor::new(source_erofs())).unwrap();
+    let mut reader = Reader::new(&mut dev).unwrap();
+    let plan = erofs_write::plan(&mut reader).unwrap();
+    let mut whole = Vec::new();
+    erofs_write::write(&mut reader, &plan, &mut whole, &|| false).unwrap();
+    let stretches = plan.stretches(1);
+    assert!(stretches.len() > 2);
+    // Written in any order, each where it says it is.
+    let mut apart = vec![0xffu8; whole.len()];
+    for stretch in stretches.iter().rev() {
+        let mut bytes = Vec::new();
+        erofs_write::write_stretch(&mut reader, &plan, stretch, &mut bytes, &|| false).unwrap();
+        assert_eq!(bytes.len() as u64, stretch.len);
+        put(&mut apart, stretch.offset as usize, &bytes);
+    }
+    assert!(apart == whole);
+}
+
+/// A boot that needs the copy does not wait behind the thread that makes it at the lowest
+/// priority: the thread leaves the store, and the boot goes on where it was.
+#[test]
+fn nfr4_a_boot_goes_on_with_the_copy_the_background_began() {
+    let dir = scratch("goes-on");
+    let (source, expected) = image(&dir);
+    let store = Store::new(dir.join("copies"));
+    let asked = AtomicUsize::new(0);
+    let awaited = || asked.fetch_add(1, Ordering::Relaxed) > 3;
+    let never = || false;
+    let begun = store.produce_then(
+        "1",
+        &source,
+        &expected,
+        &keep(),
+        &mut nothing,
+        &never,
+        &awaited,
+        &|| {},
+    );
+    assert_eq!(begun, Err(Failure::Stopped));
+    let resume = fs::read_to_string(store.resume_path("1")).unwrap();
+    let resume: Resume = serde_json::from_str(&resume).unwrap();
+    assert!(resume.stretches_done > 0);
+    let mut first = None;
+    let (ready, made) = store
+        .make_unless_there(
+            "1",
+            &source,
+            &expected,
+            &keep(),
+            &mut |progress| {
+                first.get_or_insert(progress.done);
+            },
+            &never,
+            &never,
+            &|| {},
+        )
+        .unwrap();
+    assert!(made);
+    // What was done is not made again: the first it hears of is past it.
+    assert!(first.unwrap() > 2 * MIB as u64);
+    assert_eq!(sha256_of(&ready.path, expected.bytes), expected.sha256);
+    assert!(!store.part_path("1").exists());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// The copy of a downloaded image is made while the image before it is still the current one,
+/// whose copy stays until then, so no start waits for it.
+#[test]
+fn nfr4_a_downloaded_image_has_its_copy_before_it_is_current() {
+    let root = scratch("ahead");
+    let first = image_folder(&root.join("images"), "17.0.0-1-1");
+    let second = image_folder(&root.join("images"), "17.0.0-1-2");
+    let current = Arc::new(Mutex::new((String::from("17.0.0-1-1"), first.clone())));
+    let images = {
+        let current = Arc::clone(&current);
+        DirectMappedImages::start(
+            Store::new(root.join("direct-mapped")),
+            Box::new(move || Some(alone(current.lock().unwrap().clone()))),
+            Box::new(|| Ok(())),
+            Arc::new(|_: &str| {}),
+        )
+    };
+    assert!(images.wait_checked("17.0.0-1-1", Duration::from_secs(60)));
+    images.make_ahead("17.0.0-1-2", &second);
+    let (old, _) = images.boot_disk("17.0.0-1-1", &first).unwrap();
+    let (new, _) = images.boot_disk("17.0.0-1-2", &second).unwrap();
+    assert!(old.path.exists() && new.path.exists());
+    // It becomes the current one: the other's copy goes, its own stays.
+    *current.lock().unwrap() = (String::from("17.0.0-1-2"), second.clone());
+    images.kick();
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    while old.path.exists() && std::time::Instant::now() < deadline {
+        std::thread::yield_now();
+    }
+    assert!(!old.path.exists() && new.path.exists());
+    // An image whose copy cannot be made keeps nobody waiting.
+    let empty = root.join("images").join("17.0.0-1-3");
+    fs::create_dir_all(&empty).unwrap();
+    images.make_ahead("17.0.0-1-3", &empty);
+    images.stop();
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// Waits until `done`, which another thread brings about, for at most a minute.
+fn wait_until(done: impl Fn() -> bool) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    while !done() {
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::yield_now();
+    }
+}
+
+/// The service of a host whose Android runs from the copies alone, over the images in `root`.
+fn one_disk_service(
+    root: &Path,
+    first: &crate::update::policy::InstalledImage,
+) -> (
+    Arc<crate::update::store::ImageStore>,
+    Arc<DirectMappedImages>,
+) {
+    let store = Arc::new(crate::update::store::ImageStore::open(root, first).unwrap());
+    let images = DirectMappedImages::start(
+        Store::new(root.join("disks")),
+        super::worker::current_image(Some(Arc::clone(&store)), None),
+        Box::new(|| Ok(())),
+        Arc::new(|_: &str| {}),
+    );
+    images.keep_only_copies(&store);
+    (store, images)
+}
+
+fn installed_image(root: &Path, build: u64) -> (crate::update::policy::InstalledImage, PathBuf) {
+    let version = format!("17.0.0-1-{build}");
+    let dir = image_folder(&root.join("images"), &version);
+    let image = crate::update::policy::InstalledImage {
+        version,
+        android_major: 17,
+        build,
+    };
+    (image, dir)
+}
+
+/// An image has one system disk on this computer, the one Android runs from. The image before it
+/// keeps its own for as long as it may be gone back to, and both go with their image.
+#[test]
+fn nfr4_an_image_has_one_system_disk_from_when_it_is_ready_until_it_goes() {
+    use crate::update::store::image_is_usable;
+    let root = scratch("one-disk");
+    let (first, first_dir) = installed_image(&root, 1);
+    let (store, images) = one_disk_service(&root, &first);
+    wait_until(|| !first_dir.join("system.img").exists());
+    assert!(image_is_usable(&first_dir));
+    let (first_disk, _) = images.boot_disk_made(&first.version, &first_dir).unwrap();
+
+    let (second, second_dir) = installed_image(&root, 2);
+    assert!(store.adopt_bundled(&second).unwrap());
+    wait_until(|| !second_dir.join("system.img").exists());
+    let (second_disk, _) = images.boot_disk_made(&second.version, &second_dir).unwrap();
+    // The way back needs nothing made.
+    assert!(image_is_usable(&first_dir) && first_disk.path.exists());
+    images.stop();
+    drop((store, images));
+
+    // Another run of the service checks the disk that is there, and boots it.
+    let (store, images) = one_disk_service(&root, &first);
+    images.boot_disk_made(&second.version, &second_dir).unwrap();
+    // The one before an image that booted can still be gone back to.
+    store.confirm().unwrap();
+    assert!(image_is_usable(&first_dir) && first_disk.path.exists());
+
+    // It goes with its disk once another image has its place.
+    let (third, third_dir) = installed_image(&root, 3);
+    assert!(store.adopt_bundled(&third).unwrap());
+    wait_until(|| !third_dir.join("system.img").exists());
+    let (third_disk, _) = images.boot_disk_made(&third.version, &third_dir).unwrap();
+    assert!(first_disk.path.exists());
+    store.confirm().unwrap();
+    wait_until(|| !first_disk.path.exists());
+    assert!(!first_dir.exists());
+    for (dir, disk) in [(&second_dir, &second_disk), (&third_dir, &third_disk)] {
+        assert!(disk.path.exists() && image_is_usable(dir));
+    }
+    // A repair brings the compressed disk back: it goes again, and the one there stays.
+    image_folder(&root.join("images"), &third.version);
+    images.kick();
+    wait_until(|| !third_dir.join("system.img").exists());
+    assert!(third_disk.path.exists());
+    // An image whose disk is gone is not a whole one.
+    images.stop();
+    fs::remove_file(&third_disk.path).unwrap();
+    assert!(!image_is_usable(&third_dir));
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// A changed byte in the one system disk: it is not booted, the reason says so, and the image is
+/// given up, to be downloaded again.
+#[test]
+fn nfr4_a_changed_system_disk_is_refused_and_its_image_given_up() {
+    let root = scratch("one-disk-changed");
+    let (first, dir) = installed_image(&root, 1);
+    let (store, images) = one_disk_service(&root, &first);
+    wait_until(|| !dir.join("system.img").exists());
+    let (disk, _) = images.boot_disk_made(&first.version, &dir).unwrap();
+    images.stop();
+    drop((store, images));
+    let mut bytes = fs::read(&disk.path).unwrap();
+    let middle = bytes.len() / 2;
+    bytes[middle] ^= 1;
+    fs::write(&disk.path, bytes).unwrap();
+
+    let store = Arc::new(crate::update::store::ImageStore::open(&root, &first).unwrap());
+    // Nobody looks at the images but the boot.
+    let images = DirectMappedImages::start(
+        Store::new(root.join("disks")),
+        Box::new(|| None),
+        Box::new(|| Ok(())),
+        Arc::new(|_: &str| {}),
+    );
+    images.keep_only_copies(&store);
+    let why = images.boot_disk_made(&first.version, &dir).unwrap_err();
+    assert!(crate::start_failure::is_not_verified(&why), "{why}");
+    assert!(why.contains("changed or damaged"), "{why}");
+    assert!(!disk.path.exists() && !store.has_image(&first.version));
+    assert!(store
+        .lost_because()
+        .unwrap()
+        .contains("downloads this Android again"));
+    images.stop();
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// The image an installer brought is ready before the service starts, and an older one than the
+/// computer runs is left alone.
+#[test]
+fn nfr4_an_installer_readies_the_image_it_brought() {
+    use super::worker::ready_installed_image;
+    let root = scratch("installer");
+    let disks = Store::new(root.join("disks"));
+    let (first, first_dir) = installed_image(&root, 1);
+    ready_installed_image(&disks, &root, &first, &|_| {}).unwrap();
+    assert!(disks.path(&first.version).exists() && !first_dir.join("system.img").exists());
+    // Again, as a repair runs it: nothing to do.
+    ready_installed_image(&disks, &root, &first, &|_| {}).unwrap();
+    let (newer, _) = installed_image(&root, 3);
+    crate::update::store::ImageStore::open(&root, &newer).unwrap();
+    let (older, older_dir) = installed_image(&root, 2);
+    ready_installed_image(&disks, &root, &older, &|_| {}).unwrap();
+    assert!(!disks.path(&older.version).exists() && older_dir.join("system.img").exists());
+    let _ = fs::remove_dir_all(&root);
+}
+
 /// A copy that could not be made for a cause on this computer (here a file where the copies'
 /// folder should be) stops the start with that cause, and is made by the first start after the
 /// cause is gone, without the service having to restart.
@@ -1254,6 +1574,151 @@ fn fr14_an_image_without_a_direct_mapped_disk_is_the_images_problem() {
     );
     let why = images.boot_disk_made("16.0.2", &dir).unwrap_err();
     assert!(crate::start_failure::is_image_problem(&why), "{why}");
+    images.stop();
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn fr14_a_copy_without_room_says_how_much_is_missing_and_keeps_none_of_it() {
+    use std::sync::atomic::AtomicU64;
+    let dir = scratch("room");
+    let (source, expected) = image(&dir);
+    let room = Arc::new(AtomicU64::new(u64::MAX));
+    let store = {
+        let room = Arc::clone(&room);
+        Store::new(dir.join("copies")).with_free_room(move |_| Ok(room.load(Ordering::Relaxed)))
+    };
+    // A run that stopped midway, and then the disk filled up: what it wrote goes too.
+    let asked = AtomicUsize::new(0);
+    let stop = || asked.fetch_add(1, Ordering::Relaxed) > 3;
+    assert_eq!(
+        store.produce("1", &source, &expected, &keep(), &mut nothing, &stop),
+        Err(Failure::Stopped)
+    );
+    assert!(store.part_path("1").exists());
+    room.store(4096, Ordering::Relaxed);
+    let failed = store.produce("1", &source, &expected, &keep(), &mut nothing, &|| false);
+    let Err(Failure::NoRoom(missing)) = failed else {
+        panic!("{failed:?}");
+    };
+    assert_eq!(missing.bytes, expected.bytes - 4096);
+    assert_eq!(missing.folder, store.folder());
+    assert!(
+        missing.to_string().starts_with(&format!(
+            "{} MiB more room in ",
+            missing.bytes.div_ceil(1 << 20)
+        )),
+        "{missing}"
+    );
+    assert!(!store.part_path("1").exists());
+    assert!(!store.resume_path("1").exists());
+    // As much as it needs is enough.
+    room.store(expected.bytes, Ordering::Relaxed);
+    store
+        .produce("1", &source, &expected, &keep(), &mut nothing, &|| false)
+        .unwrap();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// A new image whose copy the disk has no room for does not take the place of the one before it:
+/// starts boot that one, whose copy stays, until there is room and the next start asks again.
+#[test]
+fn fr14_android_starts_from_the_image_before_until_the_new_ones_copy_is_there() {
+    use crate::update::current::current_image;
+    use crate::update::policy::InstalledImage;
+    use crate::update::store::ImageStore;
+    use std::sync::atomic::AtomicU64;
+    let root = scratch("instead");
+    let image_of = |build: u64| {
+        let version = format!("17.0.0-1-{build}");
+        image_folder(&root.join("images"), &version);
+        InstalledImage {
+            version,
+            android_major: 17,
+            build,
+        }
+    };
+    let first = image_of(1);
+    let store = Arc::new(ImageStore::open(&root, &first).unwrap());
+    store
+        .record_schema(&first.version, dsa_protocol::SCHEMA_HASH_HEX)
+        .unwrap();
+    let room = Arc::new(AtomicU64::new(u64::MAX));
+    let copies = {
+        let room = Arc::clone(&room);
+        Store::new(root.join("direct-mapped"))
+            .with_free_room(move |_| Ok(room.load(Ordering::Relaxed)))
+    };
+    let images = DirectMappedImages::start(
+        copies.clone(),
+        super::worker::current_image(Some(Arc::clone(&store)), None),
+        Box::new(|| Ok(())),
+        Arc::new(|_: &str| {}),
+    );
+    images.follow(&store);
+    assert!(images.wait_checked(&first.version, Duration::from_secs(60)));
+    let boots = || {
+        current_image(Some(&store), None)
+            .map(|image| (image.version.unwrap(), image.instead_of))
+            .unwrap()
+    };
+    assert_eq!(boots(), (first.version.clone(), None));
+
+    room.store(0, Ordering::Relaxed);
+    let second = image_of(2);
+    assert!(store.adopt_bundled(&second).unwrap());
+    assert!(!images.wait_checked(&second.version, Duration::from_secs(60)));
+    assert!(store.missing_room(&second.version).is_some());
+    assert_eq!(
+        boots(),
+        (first.version.clone(), Some(second.version.clone()))
+    );
+    assert!(copies.path(&first.version).exists());
+    // The new image is not blamed, and stays the one to come.
+    let state = store.state().unwrap();
+    assert_eq!(state.current, second);
+    assert!(state.on_trial && state.failed.is_empty());
+
+    // There is room, and the next start asks for the copy again.
+    room.store(u64::MAX, Ordering::Relaxed);
+    store.make_copy_again(&second.version);
+    assert!(images.wait_checked(&second.version, Duration::from_secs(60)));
+    assert_eq!(store.missing_room(&second.version), None);
+    assert_eq!(boots(), (second.version.clone(), None));
+    // A start decided before that still boots what it was decided to.
+    let decided = store.start_image_as(&first.version).unwrap();
+    assert_eq!(decided.image, first);
+    // The one before stays to go back to until the new one has started.
+    assert!(copies.path(&first.version).exists());
+    store.confirm().unwrap();
+    // The thread takes away what no start uses any more at its next look.
+    images.stop();
+    let looked = DirectMappedImages::start(
+        copies.clone(),
+        super::worker::current_image(Some(Arc::clone(&store)), None),
+        Box::new(|| Ok(())),
+        Arc::new(|_: &str| {}),
+    );
+    assert!(looked.wait_checked(&second.version, Duration::from_secs(60)));
+    assert!(!copies.path(&first.version).exists());
+    looked.stop();
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// With no image before it to start from, a start of the current image says what room it lacks.
+#[test]
+fn fr14_a_first_image_without_room_says_how_much_is_missing() {
+    let root = scratch("first-room");
+    let dir = image_folder(&root.join("images"), "17.0.0-1-1");
+    let images = DirectMappedImages::start(
+        Store::new(root.join("direct-mapped")).with_free_room(|_| Ok(0)),
+        Box::new(|| None),
+        Box::new(|| Ok(())),
+        Arc::new(|_: &str| {}),
+    );
+    let why = images.boot_disk_made("17.0.0-1-1", &dir).unwrap_err();
+    assert!(why.contains("MiB more room in"), "{why}");
+    assert!(!crate::start_failure::is_image_problem(&why), "{why}");
     images.stop();
     let _ = fs::remove_dir_all(&root);
 }

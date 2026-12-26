@@ -1,0 +1,432 @@
+Leave the processor's registers and its counter to the host
+What a register would hold reads as what a 64 bit host has turned on, and what is written to it goes
+nowhere. A tick of the counter is a nanosecond, so a wait ends in time when the counter rests.
+
+diff --git a/osfmk/i386/commpage/commpage.c b/osfmk/i386/commpage/commpage.c
+index 5386f2b81b17..17755e26c784 100644
+--- a/osfmk/i386/commpage/commpage.c
++++ b/osfmk/i386/commpage/commpage.c
+@@ -327,7 +327,12 @@ commpage_init_cpu_capabilities( void )
+ 
+ 	setif(bits, kUP, cpus == 1);
+ 	setif(bits, k64Bit, cpu_mode_is64bit());
++#if CONFIG_HOSTED
++	/* What the counter's ticks are worth says it, and not the processor's frequency. */
++	setif(bits, kSlow, pal_rtc_nanotime_info.shift != 0);
++#else
+ 	setif(bits, kSlow, tscFreq <= SLOW_TSC_THRESHOLD);
++#endif
+ 
+ 	setif(bits, kHasAES, cpuid_features() &
+ 	    CPUID_FEATURE_AES);
+@@ -391,8 +396,13 @@ commpage_init_cpu_capabilities( void )
+ 	}
+ 
+ 	if (cpuid_leaf7_features() & CPUID_LEAF7_FEATURE_ERMS) {
++#if CONFIG_HOSTED
++		/* CPUID says it only while it is turned on. */
++		setif(bits, kHasENFSTRG, 1);
++#else
+ 		uint64_t misc_enable = rdmsr64(MSR_IA32_MISC_ENABLE);
+ 		setif(bits, kHasENFSTRG, (misc_enable & 1ULL));
++#endif
+ 	}
+ 
+ 	_cpu_capabilities = bits;               // set kernel version for use by drivers etc
+diff --git a/osfmk/i386/fpu.c b/osfmk/i386/fpu.c
+index b4f4778bc2bb..0dd89041564f 100644
+--- a/osfmk/i386/fpu.c
++++ b/osfmk/i386/fpu.c
+@@ -238,7 +238,9 @@ static const char *const xstate_name[] = {
+  * Note the initial state value is an AVX512 object but that the AVX initial
+  * value is a subset of it.
+  */
++#if !CONFIG_HOSTED
+ static uint32_t cpuid_reevaluated = 0;
++#endif
+ 
+ static void fpu_store_registers(void *, boolean_t);
+ static void fpu_load_registers(void *);
+@@ -451,6 +453,38 @@ configure_mxcsr_capability_mask(x86_ext_thread_state_t *fps)
+ int fpsimd_fault_popc = 1;
+ #endif
+ 
++#if CONFIG_HOSTED
++/*
++ * The host turned on what its processor has and its programs may use, and that stays. A thread
++ * has room for all of it from the start: no trap tells of the first use of AVX-512.
++ */
++void
++init_fpu(void)
++{
++	uint64_t on = 0;
++
++	if (cpuid_features() & CPUID_FEATURE_OSXSAVE) {
++		on = xgetbv(XCR0);
++	}
++	if ((on & AVX512_XMASK) == AVX512_XMASK) {
++		fpu_capability = AVX512;
++	} else if ((on & AVX_XMASK) == AVX_XMASK) {
++		fpu_capability = AVX;
++	} else {
++		fpu_capability = FP;
++	}
++	fpu_default = fpu_capability;
++
++	if (cpu_number() == boot_cpu_id) {
++		kprintf("fpu_state: %s, state_size: %d\n",
++		    xstate_name[fpu_capability],
++		    fp_state_size(fpu_capability));
++	}
++
++	fpinit();
++	current_cpu_datap()->cpu_xstate = fpu_default;
++}
++#else /* CONFIG_HOSTED */
+ /*
+  * Look for FPU and initialize it.
+  * Called on each CPU.
+@@ -552,6 +586,7 @@ init_fpu(void)
+ 	 */
+ 	set_cr0(get_cr0() | CR0_TS | CR0_MP);
+ }
++#endif /* CONFIG_HOSTED */
+ 
+ /*
+  * Allocate and initialize FP state for specified xstate.
+@@ -696,7 +731,7 @@ fpu_module_init(void)
+ 	/*
+ 	 * If AVX512 is supported, create a separate savearea zone.
+ 	 */
+-	if (fpu_ZMM_capable) {
++	if (fpu_ZMM_capable && fpu_default != AVX512) {
+ 		ifps_zone[AVX512] = zone_create("x86 avx512 save state",
+ 		    fp_state_size(AVX512), ZC_ALIGNMENT_REQUIRED | ZC_ZFREE_CLEARMEM);
+ 	}
+@@ -757,11 +792,15 @@ fpu_switch_context(thread_t old, thread_t new)
+ 		}
+ 	}
+ 
++#if !CONFIG_HOSTED
+ 	assertf(fpu_YMM_capable ? (xgetbv(XCR0) == xstate_xmask[cdp->cpu_xstate]) : TRUE, "XCR0 mismatch: 0x%llx 0x%x 0x%x", xgetbv(XCR0), cdp->cpu_xstate, xstate_xmask[cdp->cpu_xstate]);
++#endif
+ 	if (new_xstate != (xstate_t) cdp->cpu_xstate) {
+ 		DBG("fpu_switch_context(%p,%p) new xstate: %s\n",
+ 		    old, new, xstate_name[new_xstate]);
++#if !CONFIG_HOSTED
+ 		xsetbv(0, xstate_xmask[new_xstate]);
++#endif
+ 		cdp->cpu_xstate = new_xstate;
+ 	}
+ 	set_ts();
+diff --git a/osfmk/i386/machine_routines.c b/osfmk/i386/machine_routines.c
+index 17edd9610a3f..2c3d951bf90a 100644
+--- a/osfmk/i386/machine_routines.c
++++ b/osfmk/i386/machine_routines.c
+@@ -1074,7 +1074,12 @@ ml_init_lock_timeout(void)
+ 	}
+ 
+ 	virtualized = ((cpuid_features() & CPUID_FEATURE_VMM) != 0);
++#if CONFIG_HOSTED
++	/* The host runs other programs too, so what is said below holds with a VM or without. */
++	{
++#else
+ 	if (virtualized) {
++#endif
+ 		unsigned int vti;
+ 
+ 		if (!PE_parse_boot_argn("vti", &vti, sizeof(vti))) {
+@@ -1216,7 +1221,9 @@ ml_cpu_set_ldt(int selector)
+ 		return;
+ 	}
+ 
++#if !CONFIG_HOSTED
+ 	lldt(selector);
++#endif
+ 	current_cpu_datap()->cpu_ldt = selector;
+ }
+ 
+diff --git a/osfmk/i386/pcb_native.c b/osfmk/i386/pcb_native.c
+index 1cbb63075c5a..1042e3e962b0 100644
+--- a/osfmk/i386/pcb_native.c
++++ b/osfmk/i386/pcb_native.c
+@@ -463,6 +463,7 @@ i386_lbr_synch(thread_t thr)
+ 	old_pcb->lbrs.lbr_tos = rdmsr64(MSR_IA32_LASTBRANCH_TOS);
+ }
+ 
++#if !CONFIG_HOSTED
+ static void
+ i386_switch_lbrs(thread_t old, thread_t new)
+ {
+@@ -523,6 +524,29 @@ i386_switch_lbrs(thread_t old, thread_t new)
+ 	i386_lbr_enable();
+ }
+ 
++#endif
++
++#if CONFIG_HOSTED
++/*
++ * What a program sees of the processor beside its registers (segments, their bases and its
++ * descriptor tables) is not in the host's process, where only the kernel's code runs.
++ */
++void
++act_machine_switch_pcb(__unused thread_t old, thread_t new)
++{
++	pcb_t                   pcb = THREAD_TO_PCB(new);
++	cpu_data_t              *cdp = current_cpu_datap();
++
++	assert(new->kernel_stack != 0);
++	assert(ml_get_interrupts_enabled() == FALSE);
++
++	cdp->cpu_uber.cu_isf = (vm_offset_t)&pcb->iss->ss_64.isf;
++	cdp->cpu_uber.cu_user_gs_base = pcb->cthread_self;
++	cdp->cpu_task_map = is_saved_state64(pcb->iss) ? new->map->pmap->pm_task_map : TASK_MAP_32BIT;
++	cdp->cpu_curthread_do_segchk = new->machine.mthr_do_segchk;
++	cdp->cpu_curtask_has_ldt = 0;
++}
++#else /* CONFIG_HOSTED */
+ void
+ act_machine_switch_pcb(thread_t old, thread_t new)
+ {
+@@ -659,6 +683,7 @@ act_machine_switch_pcb(thread_t old, thread_t new)
+ 		cdp->cpu_curtask_has_ldt = 1;
+ 	}
+ }
++#endif /* CONFIG_HOSTED */
+ 
+ kern_return_t
+ thread_set_wq_state32(thread_t thread, thread_state_t tstate)
+@@ -932,10 +957,12 @@ machine_thread_set_tsd_base(
+ 
+ 			mp_disable_preemption();
+ 			cdp = current_cpu_datap();
++#if !CONFIG_HOSTED
+ 			if ((cdp->cpu_uber.cu_user_gs_base != pcb->cthread_self) ||
+ 			    (pcb->cthread_self != rdmsr64(MSR_IA32_KERNEL_GS_BASE))) {
+ 				wrmsr64(MSR_IA32_KERNEL_GS_BASE, tsd_base);
+ 			}
++#endif
+ 			cdp->cpu_uber.cu_user_gs_base = tsd_base;
+ 			mp_enable_preemption();
+ 		} else {
+diff --git a/osfmk/i386/proc_reg.h b/osfmk/i386/proc_reg.h
+index 62cd9b2fa57a..b14696a3ee33 100644
+--- a/osfmk/i386/proc_reg.h
++++ b/osfmk/i386/proc_reg.h
+@@ -208,7 +208,11 @@
+ 
+ __BEGIN_DECLS
+ 
++#if CONFIG_HOSTED
++#define set_ts() ((void)0)
++#else
+ #define set_ts() set_cr0(get_cr0() | CR0_TS)
++#endif
+ 
+ static inline uint16_t
+ get_es(void)
+@@ -280,6 +284,67 @@ set_ss(uint16_t ss)
+ 	__asm__ volatile ("mov %0, %%ss" : : "r" (ss));
+ }
+ 
++#if CONFIG_HOSTED
++/*
++ * The control registers are the host's. No processor walks the kernel's tables in the host process
++ * and nothing traps the use of floating point, so writes have nothing to change, and the
++ * registers read as if nothing was in them but what each 64 bit host has turned on.
++ */
++static inline uintptr_t
++get_cr0(void)
++{
++	return 0;
++}
++
++static inline void
++set_cr0(__unused uintptr_t value)
++{
++}
++
++static inline uintptr_t
++get_cr2(void)
++{
++	return 0;
++}
++
++static inline uintptr_t
++get_cr3_raw(void)
++{
++	return 0;
++}
++
++static inline void
++set_cr3_raw(__unused uintptr_t value)
++{
++}
++
++static inline uintptr_t
++get_cr3_base(void)
++{
++	return 0;
++}
++
++static inline void
++set_cr3_composed(__unused uintptr_t base, __unused uint16_t pcid, __unused uint64_t preserve)
++{
++}
++
++static inline uintptr_t
++get_cr4(void)
++{
++	return CR4_OSFXS | CR4_OSXMM;
++}
++
++static inline void
++set_cr4(__unused uintptr_t value)
++{
++}
++
++static inline void
++clear_ts(void)
++{
++}
++#else /* CONFIG_HOSTED */
+ static inline uintptr_t
+ get_cr0(void)
+ {
+@@ -344,6 +409,13 @@ set_cr4(uintptr_t value)
+ 	__asm__ volatile ("mov %0, %%cr4" : : "r" (value));
+ }
+ 
++static inline void
++clear_ts(void)
++{
++	__asm__ volatile ("clts");
++}
++#endif /* CONFIG_HOSTED */
++
+ static inline uintptr_t
+ x86_get_flags(void)
+ {
+@@ -352,12 +424,6 @@ x86_get_flags(void)
+ 	return erflags;
+ }
+ 
+-static inline void
+-clear_ts(void)
+-{
+-	__asm__ volatile ("clts");
+-}
+-
+ static inline unsigned short
+ get_tr(void)
+ {
+@@ -511,6 +577,25 @@ wrmsr64(uint32_t msr, uint64_t val)
+ 	wrmsr(msr, (val & 0xFFFFFFFFUL), ((val >> 32) & 0xFFFFFFFFUL));
+ }
+ 
++#if CONFIG_HOSTED
++/*
++ * The host's counter may rest or start again, and then the host has another clock. Who asks how
++ * long something takes gets nanoseconds, which is what a tick is here.
++ */
++extern uint64_t hosted_time(void);
++
++static inline uint64_t
++rdtsc64(void)
++{
++	return hosted_time();
++}
++
++static inline uint64_t
++rdtsc64_nofence(void)
++{
++	return hosted_time();
++}
++#else
+ static inline uint64_t
+ rdtsc64(void)
+ {
+@@ -526,6 +611,7 @@ rdtsc64_nofence(void)
+ 	rdtsc_nofence(lo, hi);
+ 	return ((hi) << 32) | (lo);
+ }
++#endif
+ 
+ static inline uint64_t
+ rdtscp64(uint32_t *aux)
+diff --git a/osfmk/i386/rtclock.c b/osfmk/i386/rtclock.c
+index 09fdf5938f7e..f38ed3df7574 100644
+--- a/osfmk/i386/rtclock.c
++++ b/osfmk/i386/rtclock.c
+@@ -145,9 +145,15 @@ rtc_nanotime_set_commpage(pal_rtc_nanotime_t *rntp)
+ static inline void
+ _rtc_nanotime_init(pal_rtc_nanotime_t *rntp, uint64_t base)
+ {
++#if CONFIG_HOSTED
++	/* The time is what hosted/hosted_time.c makes of the host's. */
++	(void)rntp;
++	(void)base;
++#else
+ 	uint64_t        tsc = rdtsc64();
+ 
+ 	_pal_rtc_nanotime_store(tsc, base, rntp->scale, rntp->shift, rntp);
++#endif
+ }
+ 
+ void
+@@ -207,6 +213,10 @@ rtc_clock_napped(uint64_t base, uint64_t tsc_base)
+ 	uint64_t        newnsecs;
+ 	uint64_t        tsc;
+ 
++#if CONFIG_HOSTED
++	/* The time is what hosted/hosted_time.c makes of the host's. */
++	return;
++#endif
+ 	assert(!ml_get_interrupts_enabled());
+ 	tsc = rdtsc64();
+ 	oldnsecs = rntp->ns_base + _rtc_tsc_to_nanoseconds(tsc - rntp->tsc_base, rntp);
+@@ -233,6 +243,10 @@ rtc_clock_adjust(uint64_t tsc_base_delta)
+ {
+ 	pal_rtc_nanotime_t  *rntp = &pal_rtc_nanotime_info;
+ 
++#if CONFIG_HOSTED
++	/* The time is what hosted/hosted_time.c makes of the host's. */
++	return;
++#endif
+ 	assert(!ml_get_interrupts_enabled());
+ 	assert(tsc_base_delta < 100ULL); /* i.e. it's small */
+ 	_rtc_nanotime_adjust(tsc_base_delta, rntp);
+diff --git a/osfmk/x86_64/machine_routines_asm.s b/osfmk/x86_64/machine_routines_asm.s
+index 7d3ef6742086..2aadd0a199cf 100644
+--- a/osfmk/x86_64/machine_routines_asm.s
++++ b/osfmk/x86_64/machine_routines_asm.s
+@@ -43,6 +43,7 @@
+ **      Returns TSC in RAX
+ **
+ */
++#if !CONFIG_HOSTED	/* hosted/hosted_time.c */
+ ENTRY(ml_get_timebase)
+ 
+ 	lfence
+@@ -52,6 +53,7 @@ ENTRY(ml_get_timebase)
+         orq	%rdx,%rax
+ 			
+ 	ret
++#endif
+ 
+ /*
+  *  	Convert between various timer units 
+@@ -150,11 +152,13 @@ ENTRY(_rtc_nanotime_adjust)
+  *			rtc_nanotime_t *rntp);		// %rdi
+  *
+  */
++#if !CONFIG_HOSTED	/* hosted/hosted_time.c */
+ ENTRY(_rtc_nanotime_read)
+ 
+ 	PAL_RTC_NANOTIME_READ_FAST()
+ 
+ 	ret
++#endif
+     
+ /*
+  * extern uint64_t _rtc_tsc_to_nanoseconds(

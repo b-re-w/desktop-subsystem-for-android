@@ -1,0 +1,426 @@
+Take interrupts between any two instructions
+A hosted kernel's thread can now be stopped by the host anywhere with
+interrupts on, and go on at another processor. What the GS base reaches
+in one instruction on a PC, the pointer in the stack reaches in two, and
+between them the thread may move. So the thread, the preemption and
+interrupt levels, the number of the processor and the interrupt flag are
+in the stack that runs, beside the pointer. A switch of stacks hands the
+level on. The host reads the number and the flag there as well.
+
+diff --git a/osfmk/i386/cpu.c b/osfmk/i386/cpu.c
+index 27075d2a82b6..f5b93d211c96 100644
+--- a/osfmk/i386/cpu.c
++++ b/osfmk/i386/cpu.c
+@@ -269,6 +269,15 @@ processor_to_datastring(const char *prefix, processor_t target_processor)
+ 	act = ml_validate_nofault((vm_offset_t)cpup->cpu_active_thread,
+ 	    sizeof(struct thread)) ? cpup->cpu_active_thread : NULL;
+ 
++#if CONFIG_HOSTED
++	/* The level is in the stack that runs. That may be gone by now, as the thread may. */
++	const struct hosted_stack_end *end = HOSTED_STACK_END(cpup->cpu_kernel_stack);
++	int level = cpup->cpu_kernel_stack != 0 && ml_validate_nofault((vm_offset_t)end, sizeof(*end)) ?
++	    end->preemption_level : -1;
++#else
++	int level = cpup->cpu_preemption_level;
++#endif
++
+ 	snprintf(printBuf, sizeof(printBuf),
+ 	    "%s: tCPU %u (%d) [tid=0x%llx(bp=%d sp=%d) s=0x%x ps=0x%x cpa=0x%x spa=0x%llx pl=%d il=%d r=%d]",
+ 	    prefix,
+@@ -281,7 +290,7 @@ processor_to_datastring(const char *prefix, processor_t target_processor)
+ 	    cpup->cpu_prior_signals,
+ 	    cpup->cpu_pending_ast,
+ 	    target_processor->processor_set->pending_AST_URGENT_cpu_mask,
+-	    cpup->cpu_preemption_level,
++	    level,
+ 	    cpup->cpu_interrupt_level,
+ 	    cpup->cpu_running);
+ 
+diff --git a/osfmk/i386/cpu_data.h b/osfmk/i386/cpu_data.h
+index b4a0fe1b1be7..c777cd3b471d 100644
+--- a/osfmk/i386/cpu_data.h
++++ b/osfmk/i386/cpu_data.h
+@@ -335,8 +335,6 @@ typedef struct cpu_data {
+ 	kcov_cpu_data_t         cpu_kcov_data;
+ #endif
+ #if CONFIG_HOSTED
+-	/* The interrupt flag. The host's own one is not the kernel's to change. */
+-	bool                    cpu_interrupts_enabled;
+ 	/* The word the host sets a bit in for each interrupt. */
+ 	unsigned long           *cpu_hosted_pending;
+ #endif
+@@ -365,28 +363,45 @@ extern cpu_data_t *__single cpu_data_ptr[MAX_CPUS];
+  * one page after a multiple of that, which is how stack_alloc() lays one out with its guard
+  * pages. Whoever switches to a stack writes the pointer before.
+  *
+- * Interrupts are taken only where the kernel turns them on, so a thread never moves to
+- * another processor between the read of the pointer and the use of it.
++ * The host interrupts the kernel between any two instructions, and the thread may go on at
++ * another processor. What a thread reads or changes with preemption allowed, in one instruction
++ * with the GS base, takes two with the pointer. So the thread, the levels, the number of the
++ * processor and the interrupt flag are in the stack beside the pointer, where one is enough and
++ * nobody else is. The host reads the last two there as well, to interrupt the kernel, and is told
++ * where they are in a note of the image (dsx/kernel/xnu/tools/macho_to_elf.py).
+  */
+ #define HOSTED_STACK_MASK               0x3fffUL
+ #define HOSTED_STACK_SHIFTED_BY         0x1000UL
+-#define HOSTED_CPU_DATA_BELOW_TOP       16
+-
+-#define HOSTED_CPU_DATA_SLOT(sp) \
+-	((cpu_data_t *volatile *)((((uintptr_t)(sp) - HOSTED_STACK_SHIFTED_BY) | HOSTED_STACK_MASK) + \
+-	1 + HOSTED_STACK_SHIFTED_BY - HOSTED_CPU_DATA_BELOW_TOP))
+-
+-static inline __attribute__((always_inline)) cpu_data_t *
+-hosted_cpu_data(void)
++#define HOSTED_STACK_END_BELOW_TOP      48
++
++/* The same words as the last ones of struct x86_kernel_state (genassym.c sees to it). */
++struct hosted_stack_end {
++	cpu_data_t *volatile    cpu_data;               /* the processor this stack runs on */
++	volatile thread_t       active_thread;          /* the thread that runs on it */
++	volatile int            preemption_level;
++	volatile int            interrupt_level;
++	volatile uint64_t       number;                 /* of the processor */
++	volatile uint64_t       interrupts_on;          /* 0 on a stack that does not run */
++};
++
++#define HOSTED_STACK_END(sp) \
++	((struct hosted_stack_end *)((((uintptr_t)(sp) - HOSTED_STACK_SHIFTED_BY) | HOSTED_STACK_MASK) + \
++	1 + HOSTED_STACK_SHIFTED_BY - HOSTED_STACK_END_BELOW_TOP))
++
++static inline __attribute__((always_inline)) struct hosted_stack_end *
++hosted_stack_end(void)
+ {
+ 	uintptr_t sp;
+ 
+ 	__asm__ volatile ("movq %%rsp, %0" : "=r" (sp));
+-	return *HOSTED_CPU_DATA_SLOT(sp);
++	return HOSTED_STACK_END(sp);
+ }
+ 
+-#define CPU_DATA()            hosted_cpu_data()
++#define CPU_DATA()            (hosted_stack_end()->cpu_data)
++/* A field of the processor's data that is the running stack's in a hosted kernel. */
++#define CPU_OWN(field)        (hosted_stack_end()->field)
+ #else
++#define CPU_OWN(field)        (CPU_DATA()->cpu_##field)
+ #define CPU_DATA()            ((cpu_data_t __seg_gs *)0UL)
+ #endif
+ 
+@@ -415,13 +430,13 @@ hosted_cpu_data(void)
+ static inline thread_t
+ get_active_thread_volatile(void)
+ {
+-	return CPU_DATA()->cpu_active_thread;
++	return CPU_OWN(active_thread);
+ }
+ 
+ static inline __attribute__((const)) thread_t
+ get_active_thread(void)
+ {
+-	return CPU_DATA()->cpu_active_thread;
++	return CPU_OWN(active_thread);
+ }
+ 
+ #define current_thread_fast()           get_active_thread()
+@@ -432,17 +447,17 @@ get_active_thread(void)
+ static inline int
+ get_preemption_level(void)
+ {
+-	return CPU_DATA()->cpu_preemption_level;
++	return CPU_OWN(preemption_level);
+ }
+ static inline int
+ get_interrupt_level(void)
+ {
+-	return CPU_DATA()->cpu_interrupt_level;
++	return CPU_OWN(interrupt_level);
+ }
+ static inline int
+ get_cpu_number(void)
+ {
+-	return CPU_DATA()->cpu_number;
++	return (int)CPU_OWN(number);
+ }
+ static inline vm_offset_t
+ get_current_percpu_base(void)
+@@ -558,7 +573,7 @@ static inline void
+ pltrace_internal(boolean_t enable)
+ {
+ 	cpu_data_t *cdata = current_cpu_datap();
+-	int cpli = cdata->cpu_preemption_level;
++	int cpli = get_preemption_level();
+ 	int cplrecord = cdata->cpu_plri;
+ 	uint64_t *plbts;
+ 
+@@ -606,8 +621,8 @@ traptrace_start(int vecnum, uint64_t ipc, uint64_t sabs, uint64_t frameptr)
+ 	cur_traptrace_ring[nextidx].vector = vecnum;
+ 	cur_traptrace_ring[nextidx].curthread = current_thread_fast();
+ 	cur_traptrace_ring[nextidx].interrupted_pc = ipc;
+-	cur_traptrace_ring[nextidx].curpl = cdata->cpu_preemption_level;
+-	cur_traptrace_ring[nextidx].curil = cdata->cpu_interrupt_level;
++	cur_traptrace_ring[nextidx].curpl = get_preemption_level();
++	cur_traptrace_ring[nextidx].curil = get_interrupt_level();
+ 	cur_traptrace_ring[nextidx].start_time_abs = sabs;
+ 	cur_traptrace_ring[nextidx].duration = ~0ULL;
+ 
+@@ -656,7 +671,7 @@ disable_preemption_internal(void)
+ 	assert(get_preemption_level() >= 0);
+ 
+ 	os_compiler_barrier();
+-	CPU_DATA()->cpu_preemption_level++;
++	CPU_OWN(preemption_level)++;
+ 	os_compiler_barrier();
+ 	pltrace(FALSE);
+ }
+@@ -667,7 +682,7 @@ enable_preemption_internal(void)
+ 	assert(get_preemption_level() > 0);
+ 	pltrace(TRUE);
+ 	os_compiler_barrier();
+-	if (0 == --CPU_DATA()->cpu_preemption_level) {
++	if (0 == --CPU_OWN(preemption_level)) {
+ 		kernel_preempt_check();
+ 	}
+ 	os_compiler_barrier();
+@@ -680,7 +695,7 @@ enable_preemption_no_check(void)
+ 
+ 	pltrace(TRUE);
+ 	os_compiler_barrier();
+-	CPU_DATA()->cpu_preemption_level--;
++	CPU_OWN(preemption_level)--;
+ 	os_compiler_barrier();
+ }
+ 
+diff --git a/osfmk/i386/genassym.c b/osfmk/i386/genassym.c
+index f82153cec816..2e2b8cfb9871 100644
+--- a/osfmk/i386/genassym.c
++++ b/osfmk/i386/genassym.c
+@@ -165,9 +165,26 @@ main(
+ 	DECLARE("KSS_RIP", offsetof(struct thread_kernel_state, machine.k_rip));
+ #if CONFIG_HOSTED
+ 	DECLARE("KSS_CPU_DATA", offsetof(struct thread_kernel_state, machine.k_cpu_data));
++	DECLARE("KSS_THREAD", offsetof(struct thread_kernel_state, machine.k_thread));
++	DECLARE("KSS_PREEMPTION_LEVEL",
++	    offsetof(struct thread_kernel_state, machine.k_preemption_level));
++	DECLARE("KSS_CPU_NUMBER", offsetof(struct thread_kernel_state, machine.k_cpu_number));
++	DECLARE("KSS_INTERRUPTS_ON", offsetof(struct thread_kernel_state, machine.k_interrupts_on));
+ 	_Static_assert(sizeof(struct thread_kernel_state) -
+-	    offsetof(struct thread_kernel_state, machine.k_cpu_data) == HOSTED_CPU_DATA_BELOW_TOP,
+-	    "CPU_DATA() reads k_cpu_data at a fixed distance from the top of the stack");
++	    offsetof(struct thread_kernel_state, machine.k_cpu_data) == HOSTED_STACK_END_BELOW_TOP,
++	    "HOSTED_STACK_END() finds k_cpu_data at a fixed distance from the top of the stack");
++#define THE_SAME_WORD(in_state, in_end) \
++	_Static_assert(offsetof(struct x86_kernel_state, in_state) - \
++	    offsetof(struct x86_kernel_state, k_cpu_data) == offsetof(struct hosted_stack_end, in_end), \
++	    "struct hosted_stack_end is the end of struct x86_kernel_state")
++	THE_SAME_WORD(k_thread, active_thread);
++	THE_SAME_WORD(k_preemption_level, preemption_level);
++	THE_SAME_WORD(k_interrupt_level, interrupt_level);
++	THE_SAME_WORD(k_cpu_number, number);
++	THE_SAME_WORD(k_interrupts_on, interrupts_on);
++	_Static_assert(HOSTED_STACK_END_BELOW_TOP - offsetof(struct hosted_stack_end, interrupts_on) == 16 &&
++	    HOSTED_STACK_END_BELOW_TOP - offsetof(struct hosted_stack_end, number) == 24,
++	    "the host reads these two where the image's note says (STACKS in macho_to_elf.py)");
+ 	_Static_assert(KERNEL_STACK_SIZE == HOSTED_STACK_MASK + 1 && INTSTACK_SIZE == HOSTED_STACK_MASK + 1,
+ 	    "CPU_DATA() finds the top of a stack from its size");
+ #endif
+diff --git a/osfmk/i386/i386_lock.s b/osfmk/i386/i386_lock.s
+index 7a9c1e15046b..272d3e237f6c 100644
+--- a/osfmk/i386/i386_lock.s
++++ b/osfmk/i386/i386_lock.s
+@@ -65,18 +65,19 @@
+ 
+ #if CONFIG_HOSTED
+ /*
+- * There is no preemption trap, and no interrupt comes by itself: kernel_preempt_check() asks
+- * whether either waits and may be taken, and takes it.
++ * There is no preemption trap: kernel_preempt_check() asks whether a preemption or an interrupt
++ * waits and may be taken, and takes it. The level is in the stack that runs (cpu_data.h).
+  */
+ #define PREEMPTION_DISABLE				\
+-	LOAD_CPU_DATA(%r11)			;	\
+-	incl	CPU_PREEMPTION_LEVEL(%r11)
++	LOAD_STACK(%r11)			;	\
++	incl	STACK_FIELD(KSS_PREEMPTION_LEVEL, %r11)
+ 
+ #define	PREEMPTION_ENABLE				\
+-	LOAD_CPU_DATA(%r11)			;	\
+-	decl	CPU_PREEMPTION_LEVEL(%r11)	;	\
++	LOAD_STACK(%r11)			;	\
++	decl	STACK_FIELD(KSS_PREEMPTION_LEVEL, %r11) ; \
+ 	js	17f				;	\
+ 	jnz	19f				;	\
++	movq	STACK_FIELD(KSS_CPU_DATA, %r11),%r11 ;	\
+ 	testl	$AST_URGENT,CPU_PENDING_AST(%r11) ;	\
+ 	jnz	18f				;	\
+ 	movq	CPU_HOSTED_PENDING(%r11),%r11	;	\
+@@ -183,8 +184,12 @@ LEAF_ENTRY(hw_lock_byte_unlock)
+ 
+ LEAF_ENTRY(preemption_underflow_panic)
+ 	FRAME
+-	LOAD_CPU_DATA(%r11)
+-	incl	CPU_FIELD(CPU_PREEMPTION_LEVEL, %r11)
++#if CONFIG_HOSTED
++	LOAD_STACK(%r11)
++	incl	STACK_FIELD(KSS_PREEMPTION_LEVEL, %r11)
++#else
++	incl	%gs:CPU_PREEMPTION_LEVEL
++#endif
+ 	ALIGN_STACK()
+ 	LOAD_STRING_ARG0(16f)
+ 	CALL_PANIC()
+diff --git a/osfmk/i386/mp_desc.c b/osfmk/i386/mp_desc.c
+index 20231d9250eb..4bd5557f4dcc 100644
+--- a/osfmk/i386/mp_desc.c
++++ b/osfmk/i386/mp_desc.c
+@@ -578,7 +578,8 @@ hosted_intstack_alloc(cpu_data_t *cdp)
+ 	    KMA_NOFAIL | KMA_PERMANENT | KMA_ZERO | KMA_GUARD_FIRST | KMA_GUARD_LAST |
+ 	    KMA_GUARD_STACK | KMA_KOBJECT, VM_KERN_MEMORY_CPU);
+ 	stack += ptoa(2) + INTSTACK_SIZE - sizeof(struct thread_kernel_state);
+-	*HOSTED_CPU_DATA_SLOT(stack) = cdp;
++	HOSTED_STACK_END(stack)->cpu_data = cdp;
++	HOSTED_STACK_END(stack)->number = (uint64_t)cdp->cpu_number;
+ 	return stack;
+ }
+ #endif
+@@ -838,7 +839,7 @@ cpu_data_realloc(void)
+ 	cpu_data_ptr[0] = cdp;
+ #if CONFIG_HOSTED
+ 	/* The stack this runs on led to the old area. */
+-	*HOSTED_CPU_DATA_SLOT((uintptr_t)__builtin_frame_address(0)) = cdp;
++	hosted_stack_end()->cpu_data = cdp;
+ #endif
+ 	master_ktss64.ist2 = DBLMAP((uintptr_t) cfstk);
+ 	master_ktss64.ist1 = DBLMAP((uintptr_t) cfstk - sizeof(x86_64_intr_stack_frame_t));
+diff --git a/osfmk/i386/pcb.c b/osfmk/i386/pcb.c
+index 1fcb2ebaeeaf..12b4c95a18c2 100644
+--- a/osfmk/i386/pcb.c
++++ b/osfmk/i386/pcb.c
+@@ -2066,6 +2066,9 @@ void
+ machine_set_current_thread(thread_t thread)
+ {
+ 	current_cpu_datap()->cpu_active_thread = thread;
++#if CONFIG_HOSTED
++	hosted_stack_end()->active_thread = thread;
++#endif
+ }
+ 
+ 
+@@ -2166,6 +2169,11 @@ machine_stack_attach(
+ 	statep->k_rip = (uint64_t) Thread_continue;
+ 	statep->k_rbx = (uint64_t) thread_continue;
+ 	statep->k_rsp = (uint64_t) STACK_IKS(stack);
++#if CONFIG_HOSTED
++	/* The rest of the stack's end is written by whoever switches to it, with interrupts off. */
++	statep->k_interrupts_on = 0;
++	statep->k_interrupt_level = 0;
++#endif
+ 
+ 	return;
+ }
+diff --git a/osfmk/i386/thread.h b/osfmk/i386/thread.h
+index 3bacca60d98d..82d3dbe81b8e 100644
+--- a/osfmk/i386/thread.h
++++ b/osfmk/i386/thread.h
+@@ -101,7 +101,13 @@ struct x86_kernel_state {
+ 	uint64_t        k_r15;
+ 	uint64_t        k_rip;
+ #if CONFIG_HOSTED
+-	uint64_t        k_cpu_data;     /* the processor this stack runs on (CPU_DATA()) */
++	/* What belongs to the stack that runs: struct hosted_stack_end in cpu_data.h. */
++	uint64_t        k_cpu_data;
++	uint64_t        k_thread;
++	int             k_preemption_level;
++	int             k_interrupt_level;
++	uint64_t        k_cpu_number;
++	uint64_t        k_interrupts_on;
+ #endif
+ };
+ 
+diff --git a/osfmk/x86_64/cswitch.s b/osfmk/x86_64/cswitch.s
+index 302d39c09d3a..34f11c2fc4e5 100644
+--- a/osfmk/x86_64/cswitch.s
++++ b/osfmk/x86_64/cswitch.s
+@@ -74,6 +74,7 @@
+ Entry(Load_context)
+ 	movq    %rdi, %rdx                      /* move thread arg to rdx */
+ 	LOAD_CPU_DATA(%r11)
++	LOAD_LEVEL_AND_THREAD(%r10d, %r9, %rdx)
+ 
+ 	movq    %rdx,CPU_FIELD(CPU_ACTIVE_THREAD, %r11)      /* new thread is active */
+ 	movq    TH_KERNEL_STACK(%rdx),%rdx      /* get its kernel stack */
+@@ -83,9 +84,7 @@ Entry(Load_context)
+ 	movq    %rdx,CPU_FIELD(CPU_ACTIVE_STACK, %r11)       /* set current stack */
+ 	movq    %rcx,CPU_FIELD(CPU_KERNEL_STACK, %r11)       /* set stack top */
+ 
+-#if CONFIG_HOSTED
+-	movq	%r11,KSS_CPU_DATA(%rcx)		/* the new stack runs on this processor */
+-#endif
++	STORE_STACK_END(%rcx, %r11, %r10d, %r9, %r8) /* the new stack runs on this processor */
+ 	movq    KSS_RSP(%rcx),%rsp              /* switch stacks */
+ 	movq    KSS_RBX(%rcx),%rbx              /* restore registers */
+ 	movq    KSS_RBP(%rcx),%rbp
+@@ -125,6 +124,7 @@ Entry(Switch_context)
+ 5:
+ 	movq	%rdi,%rax			/* return old thread */
+ 	/* new thread in %rdx */
++	LOAD_LEVEL_AND_THREAD(%r10d, %r9, %rdx)
+ 	movq    %rdx,CPU_FIELD(CPU_ACTIVE_THREAD, %r11)      /* new thread is active */
+ 	movq	TH_KERNEL_STACK(%rdx),%rdx	/* get its kernel stack */
+ 	lea	-IKS_SIZE(%rdx),%rcx
+@@ -133,9 +133,7 @@ Entry(Switch_context)
+ 	movq	%rdx,CPU_FIELD(CPU_ACTIVE_STACK, %r11)	/* set current stack */
+ 	movq	%rcx,CPU_FIELD(CPU_KERNEL_STACK, %r11)	/* set stack top */
+ 
+-#if CONFIG_HOSTED
+-	movq	%r11,KSS_CPU_DATA(%rcx)		/* the new stack runs on this processor */
+-#endif
++	STORE_STACK_END(%rcx, %r11, %r10d, %r9, %r8) /* the new stack runs on this processor */
+ 	movq	KSS_RSP(%rcx),%rsp		/* switch stacks */
+ 	movq	KSS_RBX(%rcx),%rbx		/* restore registers */
+ 	movq	KSS_RBP(%rcx),%rbp
+@@ -186,7 +184,9 @@ Entry(Shutdown_context)
+ 	movq	%rdi,%rax			/* get old thread */
+ 	movq	%rcx,TH_KERNEL_STACK(%rax)	/* save old stack */
+ 
++	LOAD_LEVEL_AND_THREAD(%r10d, %r9, %rdi)
+ 	movq	CPU_FIELD(CPU_INT_STACK_TOP, %r11),%rsp 	/* switch to interrupt stack */
++	STORE_STACK_END(%rsp, %r11, %r10d, %r9, %rcx)
+ 
+ 	movq	%rsp, CPU_FIELD(CPU_ACTIVE_STACK, %r11)
+ 	movq	EXT(kernel_stack_size)(%rip),%rcx /* point to stack top */
+diff --git a/osfmk/x86_64/machine_routines_asm.s b/osfmk/x86_64/machine_routines_asm.s
+index 2aadd0a199cf..67259158d44d 100644
+--- a/osfmk/x86_64/machine_routines_asm.s
++++ b/osfmk/x86_64/machine_routines_asm.s
+@@ -196,8 +196,13 @@ Entry(call_continuation)
+     movq    %rsi, %r13  /* continuation param */
+     movq    %rdx, %r14  /* wait result */
+ 
+-	LOAD_CPU_DATA(%r11)
+-	movq	CPU_FIELD(CPU_KERNEL_STACK, %r11),%rsp	/* set the stack */
++#if CONFIG_HOSTED
++	/* The top of this very stack. The processor's data may be another one's by the time it is read. */
++	LOAD_STACK(%r11)
++	leaq	STACK_FIELD(0, %r11),%rsp
++#else
++	movq	%gs:CPU_KERNEL_STACK,%rsp	/* set the stack */
++#endif
+ 	xorq	%rbp,%rbp			/* zero frame pointer */
+ 
+     test    %ecx, %ecx
+@@ -211,8 +216,12 @@ Entry(call_continuation)
+ 	movq	%r14,%rsi			/* wait result */
+ 
+ 	call	*%rcx				/* call continuation */
+-	LOAD_CPU_DATA(%r11)
+-	movq	CPU_FIELD(CPU_ACTIVE_THREAD, %r11),%rdi
++#if CONFIG_HOSTED
++	LOAD_STACK(%r11)
++	movq	STACK_FIELD(KSS_THREAD, %r11),%rdi
++#else
++	movq	%gs:CPU_ACTIVE_THREAD,%rdi
++#endif
+ 	call	EXT(thread_terminate)
+ 
+ 

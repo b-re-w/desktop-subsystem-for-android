@@ -90,6 +90,8 @@ void hosted_ran_away(u64 own, u64 host)
 	/* Nobody else counts for this absence any more. */
 	WRITE_ONCE(thread->absence, thread->absence + 1);
 	count_rest(current, own, host);
+	/* All of it: what somebody looked at meanwhile was not taken from anything then. */
+	hosted_quota_ran(rq, own + host);
 	thread->counted[0] = 0;
 	thread->counted[1] = 0;
 	task_rq_unlock(rq, current, &flags);

@@ -3,6 +3,12 @@
  * What the kernel's answers cost a program, timed one by one with the processor's own counter: a
  * system call, a byte read and written, a wake of another thread, a page's first touch, a process
  * made and ended, and a program run in it, in a small process and in one as large as an app's.
+ * It says of a process where the time from its making to its end goes, what its maker's pages cost
+ * both of them after a fork, and what the kernel takes to copy much at once to a program.
+ *
+ * Where the kernel counts what it has the host do (/proc/hosted_data_calls, in a kernel that is
+ * made to be tested), it says that too for what costs more than a call: how often the program was
+ * answered, how long the kernel and the way to it took, and each thing that the host was asked for.
  *
  * It uses no library, so the same file runs as a check of the kernel's first program and in a
  * guest that is up, as an ordinary user:
@@ -11,9 +17,11 @@
  *     -fuse-ld=lld -o cost cost.c
  *   cost          the whole table, in well under a minute
  *   cost check    a tenth of the rounds, and status 7 when nothing took far too long
+ *   cost write <folder>   what a file of that folder takes to write and read 4 KiB at a time
  *
  * It also checks that limits on the time on a processor hold for a program that makes no calls, and
- * that whoever reads how long it ran finds what it ran until then.
+ * that whoever reads how long it ran finds what it ran until then. Threads that let go of the same memory
+ * at once each find nothing there when their own call is over.
  *
  * On x86-64 the first two lines tell where a call's time goes. `cpuid` leaves the compartment and is
  * answered in the program's own host process, so it costs the way out and back alone. A system
@@ -34,6 +42,7 @@ typedef unsigned int half;
 #define READ_WRITE 3
 #define READ_ONLY 1
 #define MAP_OWN 0x22		/* MAP_PRIVATE | MAP_ANONYMOUS */
+#define MAP_BOTH 0x21		/* MAP_SHARED | MAP_ANONYMOUS */
 #define SIGKILL 9
 #define SIGUSR1 10
 #define SIGCHLD 17
@@ -49,19 +58,32 @@ typedef unsigned int half;
 #define FUTEX_WAIT_OWN 128
 #define FUTEX_WAKE_OWN 129
 #define AT_CWD (-100)
+#define DO_NOT_WAIT 0x800	/* O_NONBLOCK */
 #define ENOENT 2
+#define EFAULT 14
 #define EBUSY 16
+#define EEXIST 17
+#define ENOMEM 12
+#define ENAMETOOLONG 36
+#define MAP_JUST_THERE 0x100022	/* MAP_FIXED_NOREPLACE | MAP_PRIVATE | MAP_ANONYMOUS */
+/* O_TMPFILE | O_RDWR, whose O_DIRECTORY has another number on ARM64 */
+#ifdef __aarch64__
+#define UNNAMED 0x404002
+#else
+#define UNNAMED 0x410002
+#endif
 #define DEVICE 0x2180		/* S_IFCHR, for its owner to read and write */
 
 #if defined(__x86_64__)
 
-enum { READ = 0, WRITE = 1, MMAP = 9, MPROTECT = 10, MUNMAP = 11, GETPPID = 110, CLONE = 56,
+enum { READ = 0, WRITE = 1, MREMAP = 25, MMAP = 9, MPROTECT = 10, MUNMAP = 11, GETPPID = 110, CLONE = 56,
        EXECVE = 59, EXIT = 60, WAIT4 = 61, FUTEX = 202, SETAFFINITY = 203, GETAFFINITY = 204,
-       CLOCK = 228, EXIT_ALL = 231, OPENAT = 257, GETPID = 39, KILL = 62, SIGACTION = 13,
+       SOCKETPAIR = 53, CLOCK = 228, EXIT_ALL = 231, OPENAT = 257, GETPID = 39, KILL = 62, SIGACTION = 13,
        PIPE = 293, GETRUSAGE = 98, MKNODAT = 259, UNLINKAT = 263, MKDIRAT = 258,
        PRLIMIT = 302, SETITIMER = 38, NANOSLEEP = 35, MOUNT = 165, UMOUNT = 166, CLOSE = 3,
        GETITIMER = 36, TIMES = 100, TIMER_CREATE = 222, TIMER_SETTIME = 223, TIMER_GETTIME = 224,
-       SOCKET = 41, SENDTO = 44, RECVFROM = 45, GETUID = 102, PPOLL = 271 };
+       SOCKET = 41, SENDTO = 44, RECVFROM = 45, SENDMSG = 46, GETUID = 102, PPOLL = 271,
+       PREAD = 17, PWRITE = 18, MEMFD = 319, MADVISE = 28 };
 
 static long call(long number, long a, long b, long c, long d, long e, long f)
 {
@@ -123,6 +145,27 @@ __asm__(
 "	call other\n"
 "	ud2\n"
 "1:	ret\n"
+/* What a clone that sets no word of the thread's ignores keeps what the child needs. */
+"	.globl start_program\n"
+"start_program:	movq %rsi, %r9\n"
+"	movq %rcx, %r10\n"
+"	movq %rdi, %rsi\n"
+"	movl $0x4111, %edi\n"
+"	xorl %r8d, %r8d\n"
+"	movl $56, %eax\n"
+"	syscall\n"
+"	testq %rax, %rax\n"
+"	jnz 1f\n"
+"	movq %r9, %rdi\n"
+"	movq %rdx, %rsi\n"
+"	movq %r10, %rdx\n"
+"	movl $59, %eax\n"
+"	syscall\n"
+"	movl $1, %edi\n"
+"	movl $231, %eax\n"
+"	syscall\n"
+"	ud2\n"
+"1:	ret\n"
 "	.globl handled\n"
 "handled:	movl $15, %eax\n"
 "	syscall\n"
@@ -130,13 +173,14 @@ __asm__(
 
 #elif defined(__aarch64__)
 
-enum { READ = 63, WRITE = 64, MMAP = 222, MPROTECT = 226, MUNMAP = 215, GETPPID = 173, CLONE = 220,
+enum { READ = 63, WRITE = 64, MREMAP = 216, MMAP = 222, MPROTECT = 226, MUNMAP = 215, GETPPID = 173, CLONE = 220,
        EXECVE = 221, EXIT = 93, WAIT4 = 260, FUTEX = 98, SETAFFINITY = 122, GETAFFINITY = 123,
-       CLOCK = 113, EXIT_ALL = 94, OPENAT = 56, GETPID = 172, KILL = 129, SIGACTION = 134,
+       SOCKETPAIR = 199, CLOCK = 113, EXIT_ALL = 94, OPENAT = 56, GETPID = 172, KILL = 129, SIGACTION = 134,
        PIPE = 59, GETRUSAGE = 165, MKNODAT = 33, UNLINKAT = 35, MKDIRAT = 34,
        PRLIMIT = 261, SETITIMER = 103, NANOSLEEP = 101, MOUNT = 40, UMOUNT = 39, CLOSE = 57,
        GETITIMER = 102, TIMES = 153, TIMER_CREATE = 107, TIMER_SETTIME = 110, TIMER_GETTIME = 108,
-       SOCKET = 198, SENDTO = 206, RECVFROM = 207, GETUID = 174, PPOLL = 73 };
+       SOCKET = 198, SENDTO = 206, RECVFROM = 207, SENDMSG = 211, GETUID = 174, PPOLL = 73,
+       PREAD = 67, PWRITE = 68, MEMFD = 279, MADVISE = 233 };
 
 static long call(long number, long a, long b, long c, long d, long e, long f)
 {
@@ -194,6 +238,28 @@ __asm__(
 "	bl other\n"
 "	brk #1\n"
 "1:	ret\n"
+"	.globl start_program\n"
+"start_program:	mov x9, x1\n"
+"	mov x10, x2\n"
+"	mov x11, x3\n"
+"	mov x1, x0\n"
+"	mov x0, #0x4111\n"
+"	mov x2, #0\n"
+"	mov x3, #0\n"
+"	mov x4, #0\n"
+"	mov x8, #220\n"
+"	svc #0\n"
+"	cbnz x0, 1f\n"
+"	mov x0, x9\n"
+"	mov x1, x10\n"
+"	mov x2, x11\n"
+"	mov x8, #221\n"
+"	svc #0\n"
+"	mov x0, #1\n"
+"	mov x8, #94\n"
+"	svc #0\n"
+"	brk #1\n"
+"1:	ret\n"
 "	.globl handled\n"
 "handled:	mov x8, #139\n"
 "	svc #0\n"
@@ -202,6 +268,12 @@ __asm__(
 #else
 #error "this processor has no calls here"
 #endif
+
+/*
+ * Runs the program at `path` in a new process, as vfork and exec do: the maker waits until the program
+ * is there. The process begins on the stack that ends at `top`.
+ */
+long start_program(word top, const char *path, char **arguments, char **environment);
 
 /* The compiler may make calls of these for loops and copies, library or not. */
 void *memset(void *to, int value, word length);
@@ -226,7 +298,7 @@ void *memcpy(void *to, const void *from, word length)
 
 static word took[ROUNDS];
 static char stack[16384] __attribute__((aligned(16)));
-static char line[256];
+static char line[512];
 static word filled;
 
 /* Counts in 2^20 ns: a slow counter has few in one. */
@@ -310,6 +382,57 @@ static void sort(word *of, word count)
 /* Whether something took so long that it is no longer a question of a slow or busy computer. */
 static int far_too_long;
 
+/* What the kernel counts its calls to the host with, once it was opened: a negative number for none. */
+static long calls;
+
+/* Has the kernel count from here on. The answer to this is the first that is counted. */
+static void count_calls(void)
+{
+	if (!calls)
+		calls = call(OPENAT, AT_CWD, (long)"/proc/hosted_data_calls", 2, 0, 0, 0);
+	if (calls > 0)
+		must(call(WRITE, calls, (long)"7", 1, 0, 0, 0), "the count of the calls");
+}
+
+/* Whether `text` begins with `words`. */
+static int begins(const char *text, const char *words)
+{
+	while (*words && *text == *words)
+		text++, words++;
+	return !*words;
+}
+
+/* Ends the count, and says what was counted, `times` times what the line before is about. */
+static void say_calls(word times)
+{
+	static char text[16384];
+	static const char *const said[] = { ", memory:", ", program:" };
+	word at, which;
+	long length;
+
+	if (calls <= 0)
+		return;
+	must(call(WRITE, calls, (long)"x", 1, 0, 0, 0), "the count of the calls");
+	length = must(call(PREAD, calls, (long)text, sizeof(text) - 1, 0, 0, 0), "the calls");
+	text[length] = 0;
+	for (at = 0; text[at] && !begins(text + at, "\n7: "); at++)
+		;
+	for (which = 0; which < 2; which++) {
+		for (; text[at] && !begins(text + at, said[which]); at++)
+			;
+		if (!text[at])
+			return;
+		put("cost: ... for ");
+		put_number(times, 0);
+		for (at++; text[at] && text[at] != ',' && text[at] != '\n'; at++) {
+			char one[2] = { text[at], 0 };
+
+			put(one);
+		}
+		say();
+	}
+}
+
 /*
  * One line of the table for the first `count` of `took`. `far` is the median, in microseconds, past
  * which the check fails. Returns the median in nanoseconds.
@@ -373,6 +496,7 @@ static void time_signals(word rounds)
 	word at, from;
 
 	must(call(SIGACTION, SIGUSR1, (long)&action, 0, sizeof(action.held), 0, 0), "rt_sigaction");
+	count_calls();
 	for (at = 0; at < rounds; at++) {
 		from = counter();
 		must(call(KILL, self, SIGUSR1, 0, 0, 0, 0), "kill");
@@ -381,6 +505,7 @@ static void time_signals(word rounds)
 	if (signals != rounds)
 		must(-1, "a signal was not handled");
 	tell("a signal of its own, handled", rounds, 2000);
+	say_calls(rounds);
 }
 
 /*
@@ -432,10 +557,21 @@ static void time_calls(word rounds)
 		took[at] = counter() - from;
 	}
 	tell("a byte written (/dev/null)", rounds, 2000);
+	/* By the call itself. The kernel reads the processor's counter for it. */
+	for (at = 0; at < rounds; at++) {
+		from = counter();
+		clock_now();
+		took[at] = counter() - from;
+	}
+	tell("the time asked of the kernel", rounds, 2000);
 }
 
-/* Whose turn it is: 0 the first thread's, 1 the other's, 2 the other's to end, 3 to only compute. */
+/* Whose turn it is: 0 the first thread's, 1 the other's, 2 the other's to end, 3 to only compute,
+ * 4 to read a word of each of the RUN_PAGES pages from `meanwhile`, from the last to the first.
+ */
 static half turn;
+#define RUN_PAGES 40UL
+static char *volatile meanwhile;
 
 static void pass_turn(half to)
 {
@@ -452,9 +588,14 @@ static void await_turn(half mine)
 		call(FUTEX, (long)&turn, FUTEX_WAIT_OWN, now, 0, 0, 0);
 }
 
+/* What the other threads do instead of taking turns, NULL when they do that. */
+static void (*others_do)(void);
+
 void other(void);
 void other(void)
 {
+	if (others_do)
+		others_do();
 	for (;;) {
 		half now;
 
@@ -466,6 +607,12 @@ void other(void)
 			pass_turn(0);
 		while (__atomic_load_n(&turn, __ATOMIC_SEQ_CST) == 3)
 			steps(1000);
+		while (__atomic_load_n(&turn, __ATOMIC_SEQ_CST) == 4) {
+			word at = RUN_PAGES;
+
+			while (at--)
+				(void)*(volatile char *)(meanwhile + at * PAGE);
+		}
 	}
 	for (;;)
 		call(EXIT, 0, 0, 0, 0, 0, 0);
@@ -482,8 +629,17 @@ static void time_wakes(word rounds)
 		await_turn(0);
 		took[at] = counter() - from;
 	}
-	pass_turn(2);
 	tell("another thread woken, and its wake back", rounds, 10000);
+	/* The other thread sleeps again by then, and the caller has more to do. */
+	for (at = 0; at < rounds; at++) {
+		steps(50000);
+		from = counter();
+		pass_turn(1);
+		took[at] = counter() - from;
+		await_turn(0);
+	}
+	pass_turn(2);
+	tell("a sleeping thread woken, the call alone", rounds, 10000);
 }
 
 static void time_pages(word rounds)
@@ -594,6 +750,474 @@ static void time_processes(char *own, char **environment, word rounds, const cha
 	}
 }
 
+static void ends_with(half status, half wanted, const char *what);
+static half child_that(void (*does)(void));
+
+/*
+ * nfr4_a_string_is_read_to_its_end_and_no_further
+ *
+ * A path or an argument of a program may end with the last byte of a page after which there is
+ * nothing, begin in one page and end in the next, or in one that was never touched, and is refused
+ * where the program's memory or its addresses end before it does.
+ */
+#define LONG_STRING 1000
+static char *own_name;
+
+/* What comes of opening the path at `path`, which is the file system's root if it is any. */
+static long opens(const char *path)
+{
+	long file = call(OPENAT, AT_CWD, (long)path, 0, 0, 0, 0);
+
+	if (file < 0)
+		return file;
+	call(CLOSE, file, 0, 0, 0, 0, 0);
+	return 0;
+}
+
+static void path_is(const char *path, long wanted, const char *what)
+{
+	long came = opens(path);
+
+	if (came == wanted)
+		return;
+	put("cost: a path ");
+	put(what);
+	put(": ");
+	put_number((word)-came, 0);
+	say();
+	must(-1, "a path was not read to its end alone");
+}
+
+/* The program goes on as itself, with two arguments that end where its pages do. */
+static void runs_with_long(void)
+{
+	char *pages = map(3, READ_WRITE), *last = pages + 2 * PAGE - LONG_STRING - 1;
+	char *arguments[] = { own_name, last - 2, last, 0 };
+	word at;
+
+	must(call(MUNMAP, (long)(pages + 2 * PAGE), PAGE, 0, 0, 0, 0), "munmap");
+	last[-2] = '~';
+	for (at = 0; at < LONG_STRING; at++)
+		last[at] = '~';
+	call(EXECVE, (long)own_name, (long)arguments, (long)(arguments + 3), 0, 0, 0);
+	leave(1);
+}
+
+/* An argument that never ends before the program's memory does: there is nothing to run. */
+static void runs_without_end(void)
+{
+	char *pages = map(2, READ_WRITE);
+	char *arguments[] = { own_name, pages + PAGE - 100, 0 };
+	word at;
+
+	must(call(MUNMAP, (long)(pages + PAGE), PAGE, 0, 0, 0, 0), "munmap");
+	for (at = PAGE - 100; at < PAGE; at++)
+		pages[at] = '=';
+	leave(call(EXECVE, (long)own_name, (long)arguments, (long)(arguments + 2), 0, 0, 0) ==
+		      -EFAULT ? ANSWER : 1);
+}
+
+static void check_strings(char *own)
+{
+	char *pages = map(4, READ_WRITE), *end = pages + 2 * PAGE;
+	word at, below = 1UL << 30, above = 1UL << 56;
+	long there;
+
+	/* Into a page that was never touched, whose first byte is the string's end. */
+	for (at = 1; at <= 40; at++)
+		end[-(long)at] = '/';
+	path_is(end - 40, 0, "that ends in a page never touched");
+	for (at = 0; at < 40; at++)
+		end[at] = '/';
+	path_is(end - 40, 0, "in two pages");
+	must(call(MUNMAP, (long)end, PAGE, 0, 0, 0, 0), "munmap");
+	path_is(end - 40, -EFAULT, "without an end before its memory ends");
+	end[-1] = 0;
+	path_is(end - 40, 0, "that ends with its memory");
+	path_is(end - 1, -ENOENT, "of no letter");
+	path_is(end, -EFAULT, "where nothing is");
+	/* The longest there may be, and one more. */
+	for (at = 0; at < 2 * PAGE - 1; at++)
+		pages[at] = '/';
+	path_is(end - PAGE, 0, "of 4095 letters");
+	path_is(end - PAGE - 1, -ENAMETOOLONG, "of 4096 letters");
+	must(call(MUNMAP, (long)pages, 4 * PAGE, 0, 0, 0, 0), "munmap");
+
+	/* The last page a program may have: one more is refused, whatever is there. */
+	while (above - below > PAGE) {
+		word middle = (below + (above - below) / 2) & ~(PAGE - 1);
+
+		there = call(MMAP, (long)middle, PAGE, READ_WRITE, MAP_JUST_THERE, -1, 0);
+		if (there == (long)middle)
+			must(call(MUNMAP, there, PAGE, 0, 0, 0, 0), "munmap");
+		if (there == -ENOMEM)
+			above = middle;
+		else
+			below = middle;
+	}
+	path_is((char *)above, -EFAULT, "past the program's addresses");
+	path_is((char *)-8L, -EFAULT, "at the kernel's addresses");
+	there = call(MMAP, (long)below, PAGE, READ_WRITE, MAP_JUST_THERE, -1, 0);
+	if (there == (long)below) {
+		pages = (char *)below;
+		for (at = 0; at < PAGE; at++)
+			pages[at] = '/';
+		path_is(pages + PAGE - 40, -EFAULT, "without an end before the addresses end");
+		pages[PAGE - 1] = 0;
+		path_is(pages + PAGE - 40, 0, "that ends with the addresses");
+		must(call(MUNMAP, there, PAGE, 0, 0, 0, 0), "munmap");
+	} else if (there != -EEXIST) {
+		must(there, "the last page of the addresses");
+	}
+
+	own_name = own;
+	ends_with(child_that(runs_with_long), ANSWER << 8, "a program with a long argument");
+	ends_with(child_that(runs_without_end), ANSWER << 8, "a program with an argument without an end");
+}
+
+/* The line of the table for `count` times in nanoseconds of the monotonic clock. */
+static void tell_times(const char *what, const word *times, word count)
+{
+	word at;
+
+	/* tell() takes counts of the processor's counter. */
+	for (at = 0; at < count; at++)
+		took[at] = (times[at] * rate) >> 20;
+	tell(what, count, 5000000);
+}
+
+/* The time on a processor of this process, or of its children that it waited for. */
+static void used(long whose, word *own, word *kernel)
+{
+	static word usage[18];
+
+	must(call(GETRUSAGE, whose, (long)usage, 0, 0, 0, 0), "getrusage");
+	*own = usage[0] * SECOND + usage[1] * 1000;
+	*kernel = usage[2] * SECOND + usage[3] * 1000;
+}
+
+/*
+ * Where the time from a process's making to its end goes: until its maker goes on, until the first
+ * instruction of the process or of the program it runs, and from its last one until its maker hears.
+ * All by the monotonic clock, which every process reads alike. The processes are made by fork, by fork
+ * and exec, and by vfork and exec.
+ */
+#define MOST_STEPS 32
+static void time_steps(char *own, char **environment, word rounds)
+{
+	static const char *const lines[3][4] = {
+		{ "fork, until the maker goes on", "... until the child's first instruction",
+		  "... its last, until the maker hears of its end", "... all of it" },
+		{ "fork and exec, until the maker goes on", "... until the program's first instruction",
+		  "... its last, until the maker hears of its end", "... all of it" },
+		{ "vfork and exec, until the maker goes on",
+		  "... until the program's first instruction",
+		  "... its last, until the maker hears of its end", "... all of it" },
+	};
+	static word times[4][MOST_STEPS];
+	char place[2] = { 0, 0 };
+	char *arguments[] = { own, "+", place, 0 };
+	half pipe[2];
+	word way, at, line_of;
+
+	must(call(PIPE, (long)pipe, 0, 0, 0, 0, 0), "pipe2");
+	/* As one sign, from '0' on, whatever number it is. */
+	if (pipe[1] > '~' - '0')
+		must(-1, "the pipe's number is too large to be handed on");
+	place[0] = (char)('0' + pipe[1]);
+	for (way = 0; way < 3; way++) {
+		word before[4], after[4], processor;
+
+		used(0, &before[0], &before[1]);
+		used(-1, &before[2], &before[3]);
+		for (at = 0; at < rounds; at++) {
+			word from = clock_now(), goes_on, began, heard;
+			half status = 0;
+			long child;
+
+			if (way == 2) {
+				child = must(start_program((word)(stack + sizeof(stack)), own, arguments,
+							   environment), "vfork");
+			} else {
+				child = must(call(CLONE, SIGCHLD, 0, 0, 0, 0, 0), "fork");
+				if (!child && way) {
+					call(EXECVE, (long)own, (long)arguments, (long)environment,
+					     0, 0, 0);
+					leave(1);
+				}
+				if (!child) {
+					word now = clock_now();
+
+					call(WRITE, pipe[1], (long)&now, sizeof(now), 0, 0, 0);
+					leave(ANSWER);
+				}
+			}
+			goes_on = clock_now();
+			must(call(WAIT4, child, (long)&status, 0, 0, 0, 0), "wait4");
+			heard = clock_now();
+			if (status != ANSWER << 8)
+				must(-1, "a process did not end as it should");
+			must(call(READ, pipe[0], (long)&began, sizeof(began), 0, 0, 0), "read");
+			times[0][at] = goes_on - from;
+			times[1][at] = began - from;
+			times[2][at] = heard - began;
+			times[3][at] = heard - from;
+		}
+		used(0, &after[0], &after[1]);
+		used(-1, &after[2], &after[3]);
+		for (line_of = 0; line_of < 4; line_of++)
+			tell_times(lines[way][line_of], times[line_of], rounds);
+		put("cost: ... on a processor (ns), the maker's code and kernel, the child's:");
+		for (processor = 0; processor < 4; processor++)
+			put_number((after[processor] - before[processor]) / rounds, 11);
+		say();
+	}
+	call(CLOSE, pipe[0], 0, 0, 0, 0, 0);
+	call(CLOSE, pipe[1], 0, 0, 0, 0, 0);
+}
+
+static word faults(void);
+
+/* Touches each of `count` pages of one's own, which hold `count` pages of data, and says what it cost. */
+static void time_touches(const char *what, char *pages, word count, int write)
+{
+	word at, from, asked = faults();
+
+	count_calls();
+	for (at = 0; at < count; at++) {
+		volatile word *there = (volatile word *)(pages + at * PAGE);
+
+		from = counter();
+		if (write)
+			*there = at + 1;
+		else if (*there != at + 1)
+			must(-1, "a page after a fork holds something else");
+		took[at] = counter() - from;
+	}
+	asked = faults() - asked;
+	tell(what, count, 20000);
+	put("cost: ... pages asked for in the ");
+	put_number(count, 0);
+	put(" touches:");
+	put_number(asked, 6);
+	say();
+	say_calls(count);
+}
+
+/*
+ * What a fork costs afterwards. The maker reads its pages, and writes to them while its child has them
+ * too, so that each is copied. The child reads and writes them then. After a child that ended at once
+ * they are the maker's alone again: it writes to them with nothing to copy, and that is what every
+ * program does that starts others.
+ */
+static void time_after_fork(word count)
+{
+	char *pages = map(count, READ_WRITE);
+	half pipe[2], status = 0;
+	char byte = 0;
+	long child;
+	word at;
+
+	/* What a program maps to share with its children, as Python does unless told otherwise. */
+	char *both = (char *)must(call(MMAP, 0, (long)(count * PAGE), READ_WRITE, MAP_BOTH, -1, 0), "mmap");
+
+	time_touches("the first touch of a page to share", both, count, 1);
+	must(call(MUNMAP, (long)both, (long)(count * PAGE), 0, 0, 0, 0), "munmap");
+	for (at = 0; at < count; at++)
+		*(volatile word *)(pages + at * PAGE) = at + 1;
+	child = must(call(CLONE, SIGCHLD, 0, 0, 0, 0, 0), "fork");
+	if (!child)
+		leave(ANSWER);
+	must(call(WAIT4, child, (long)&status, 0, 0, 0, 0), "wait4");
+	time_touches("a page written once a forked child has ended", pages, count, 1);
+
+	must(call(PIPE, (long)pipe, 0, 0, 0, 0, 0), "pipe2");
+	child = must(call(CLONE, SIGCHLD, 0, 0, 0, 0, 0), "fork");
+	if (!child) {
+		must(call(READ, pipe[0], (long)&byte, 1, 0, 0, 0), "a byte of the maker's");
+		time_touches("... read by the child", pages, count, 0);
+		time_touches("... written by the child", pages, count, 1);
+		leave(far_too_long ? 2 : ANSWER);
+	}
+	time_touches("a page read while a forked child has it", pages, count, 0);
+	time_touches("... written, and copied for that", pages, count, 1);
+	must(call(WRITE, pipe[1], (long)&byte, 1, 0, 0, 0), "a byte for the child");
+	must(call(WAIT4, child, (long)&status, 0, 0, 0, 0), "wait4");
+	ends_with(status, ANSWER << 8, "a child that touches its maker's pages");
+	call(CLOSE, pipe[0], 0, 0, 0, 0, 0);
+	call(CLOSE, pipe[1], 0, 0, 0, 0, 0);
+	must(call(MUNMAP, (long)pages, (long)(count * PAGE), 0, 0, 0, 0), "munmap");
+}
+
+/*
+ * The write end of a pipe that only a message still holds, which goes with the socket it waits at. The
+ * kernel puts the close off to the end of the call, and has done it before the program goes on: a read
+ * that does not wait then finds the pipe's end.
+ */
+static void time_close_put_off(word rounds)
+{
+	struct { word length; half level, type; int file; } right = { 20, 1, 1, 0 };
+	char byte = 1;
+	struct { char *at; word length; } bytes = { &byte, 1 };
+	struct {
+		void *name; word name_length;
+		void *bytes; word bytes_count;
+		void *control; word control_length;
+		word flags;
+	} message = { 0, 0, &bytes, 1, &right, sizeof(right), 0 };
+	word at, from;
+
+	for (at = 0; at < rounds; at++) {
+		int pair[2], pipe[2];
+
+		must(call(PIPE, (long)pipe, DO_NOT_WAIT, 0, 0, 0, 0), "pipe2");
+		must(call(SOCKETPAIR, 1, 2, 0, (long)pair, 0, 0), "socketpair");
+		right.file = pipe[1];
+		must(call(SENDMSG, pair[0], (long)&message, 0, 0, 0, 0), "a file sent");
+		call(CLOSE, pipe[1], 0, 0, 0, 0, 0);
+		from = counter();
+		call(CLOSE, pair[1], 0, 0, 0, 0, 0);
+		took[at] = counter() - from;
+		if (must(call(READ, pipe[0], (long)&byte, 1, 0, 0, 0), "a pipe closed with a socket"))
+			must(-1, "a pipe that nobody writes to gave a byte");
+		call(CLOSE, pair[0], 0, 0, 0, 0, 0);
+		call(CLOSE, pipe[0], 0, 0, 0, 0, 0);
+	}
+	tell("a socket closed, and a file sent to it", rounds, 50000);
+}
+
+/* Much at once, which the kernel brings to a program or takes from it page by page. */
+#define MUCH 256UL
+#define PIPED 16UL
+static void time_copies(char *own, word rounds)
+{
+	long zero = device("/dev/zero", 0, 0x105);
+	char *pages = map(MUCH, READ_WRITE);
+	half pipe[2];
+	word at, from, page;
+	long file;
+
+	for (page = 0; page < MUCH; page++)
+		*(volatile char *)(pages + page * PAGE) = 1;
+	count_calls();
+	for (at = 0; at < rounds; at++) {
+		from = counter();
+		if (must(call(READ, zero, (long)pages, MUCH * PAGE, 0, 0, 0), "read") != MUCH * PAGE)
+			must(-1, "a read gave less than was asked for");
+		took[at] = counter() - from;
+	}
+	tell("1 MiB read (/dev/zero), to pages that are there", rounds, 200000);
+	say_calls(rounds);
+	/* As a file that the kernel has in its cache: its pages are the kernel's. */
+	file = must(call(MEMFD, (long)"cost", 0, 0, 0, 0, 0), "memfd_create");
+	*(volatile word *)(pages + (MUCH - 1) * PAGE) = ANSWER;
+	if (must(call(WRITE, file, (long)pages, MUCH * PAGE, 0, 0, 0), "write") != MUCH * PAGE)
+		must(-1, "a file took less than was written");
+	count_calls();
+	for (at = 0; at < rounds; at++) {
+		*(volatile word *)(pages + (MUCH - 1) * PAGE) = 0;
+		from = counter();
+		if (must(call(PREAD, file, (long)pages, MUCH * PAGE, 0, 0, 0), "pread") != MUCH * PAGE)
+			must(-1, "a read gave less than was asked for");
+		took[at] = counter() - from;
+		if (*(volatile word *)(pages + (MUCH - 1) * PAGE) != ANSWER)
+			must(-1, "a file gave other bytes than it took");
+	}
+	tell("1 MiB read (a file that is cached)", rounds, 200000);
+	say_calls(rounds);
+	call(CLOSE, file, 0, 0, 0, 0, 0);
+	must(call(PIPE, (long)pipe, 0, 0, 0, 0, 0), "pipe2");
+	count_calls();
+	for (at = 0; at < rounds; at++) {
+		*(volatile word *)pages = at;
+		*(volatile word *)(pages + (PIPED - 1) * PAGE) = at + 1;
+		from = counter();
+		if (must(call(WRITE, pipe[1], (long)pages, PIPED * PAGE, 0, 0, 0), "write") !=
+		    PIPED * PAGE)
+			must(-1, "a pipe took less than it has room for");
+		if (must(call(READ, pipe[0], (long)(pages + PIPED * PAGE), PIPED * PAGE, 0, 0, 0),
+			 "read") != PIPED * PAGE)
+			must(-1, "a pipe gave less than it had");
+		took[at] = counter() - from;
+		if (*(volatile word *)(pages + PIPED * PAGE) != at ||
+		    *(volatile word *)(pages + (2 * PIPED - 1) * PAGE) != at + 1)
+			must(-1, "a pipe gave other bytes than it took");
+	}
+	tell("64 KiB into a pipe and out of it", rounds, 100000);
+	say_calls(rounds);
+	call(CLOSE, pipe[0], 0, 0, 0, 0, 0);
+	call(CLOSE, pipe[1], 0, 0, 0, 0, 0);
+	must(call(MUNMAP, (long)pages, (long)(MUCH * PAGE), 0, 0, 0, 0), "munmap");
+	count_calls();
+	for (at = 0; at < rounds; at++) {
+		from = counter();
+		pages = map(MUCH, READ_WRITE);
+		if (must(call(READ, zero, (long)pages, MUCH * PAGE, 0, 0, 0), "read") != MUCH * PAGE)
+			must(-1, "a read gave less than was asked for");
+		took[at] = counter() - from;
+		must(call(MUNMAP, (long)pages, (long)(MUCH * PAGE), 0, 0, 0, 0), "munmap");
+	}
+	tell("1 MiB read (/dev/zero), to pages not there yet", rounds, 200000);
+	say_calls(rounds);
+	call(CLOSE, zero, 0, 0, 0, 0, 0);
+	for (at = 0; at < rounds; at++) {
+		long file = must(call(OPENAT, AT_CWD, (long)own, 0, 0, 0, 0), own);
+
+		from = counter();
+		call(CLOSE, file, 0, 0, 0, 0, 0);
+		took[at] = counter() - from;
+	}
+	tell("a file closed", rounds, 20000);
+	time_close_put_off(rounds);
+}
+
+/* One pass over the first `count` pages of `file`, a page at a time, each call timed. */
+static void time_pass(const char *what, long number, long file, char *page, word count)
+{
+	word at, from;
+
+	count_calls();
+	for (at = 0; at < count; at++) {
+		if (number == PWRITE)
+			*(volatile word *)page = at + 1;
+		from = counter();
+		if (must(call(number, file, (long)page, PAGE, (long)(at * PAGE), 0, 0), what) != PAGE)
+			must(-1, "a file took or gave less than a page");
+		took[at] = counter() - from;
+		if (number == PREAD && *(volatile word *)page != at + 1)
+			must(-1, "a page of a file came with other bytes");
+	}
+	tell(what, count, 20000);
+	say_calls(count);
+}
+
+/*
+ * A file written and read 4 KiB at a time, as most programs do: to pages it does not have yet, to those it
+ * has, and out of them. One in memory costs the call, the copy and the page. What a file of a folder costs
+ * more is its file system's.
+ */
+static void time_file(const char *folder, word count)
+{
+	static const char *const what[2][3] = {
+		{ "4 KiB written to a file in memory, a new page", "... to a page that it has",
+		  "... read from it" },
+		{ "4 KiB written to a file of the folder, a new page", "... to a page that it has",
+		  "... read from it" },
+	};
+	char *page = map(1, READ_WRITE);
+	long file;
+
+	*(volatile char *)page = 1;
+	/* A file without a name (O_TMPFILE), so that nothing is left of it. */
+	file = folder ? must(call(OPENAT, AT_CWD, (long)folder, UNNAMED, 0600, 0, 0), folder) :
+			must(call(MEMFD, (long)"cost", 0, 0, 0, 0, 0), "memfd_create");
+	time_pass(what[!!folder][0], PWRITE, file, page, count);
+	time_pass(what[!!folder][1], PWRITE, file, page, count);
+	time_pass(what[!!folder][2], PREAD, file, page, count);
+	call(CLOSE, file, 0, 0, 0, 0, 0);
+	must(call(MUNMAP, (long)page, PAGE, 0, 0, 0, 0), "munmap");
+}
+
 /*
  * A process made by fork has what its maker had when it was made, whatever the maker writes next,
  * and the maker goes on with its own. The pages are in many maps that lie together, some of which
@@ -691,6 +1315,422 @@ static void check_neighbours(void)
 		say();
 		must(-1, "a page did not bring the ones around it");
 	}
+}
+
+/*
+ * Once a child of a fork has ended, the pages it had with its maker are the maker's alone again. The
+ * maker writes to one, and may write to those around it. What a next child has stays as it was.
+ */
+#define ALONE 128
+static void check_alone(void)
+{
+	char *pages = map(ALONE, READ_WRITE);
+	half pipe[2], status = 0;
+	word at, asked;
+	char byte = 0;
+	long child;
+
+	for (at = 0; at < ALONE; at++)
+		*(volatile word *)(pages + at * PAGE) = at + 1;
+	child = must(call(CLONE, SIGCHLD, 0, 0, 0, 0, 0), "fork");
+	if (!child)
+		leave(ANSWER);
+	must(call(WAIT4, child, (long)&status, 0, 0, 0, 0), "wait4");
+	asked = faults();
+	for (at = 0; at < ALONE; at++)
+		*(volatile word *)(pages + at * PAGE) = at + 1000;
+	asked = faults() - asked;
+	/* Another processor may still hold the last of the new ones, up to 31. */
+	if (asked > ALONE / 2) {
+		put("cost: pages asked for:");
+		put_number(asked, 6);
+		say();
+		must(-1, "a page that is a process's alone again did not bring those around it");
+	}
+
+	must(call(PIPE, (long)pipe, 0, 0, 0, 0, 0), "pipe2");
+	child = must(call(CLONE, SIGCHLD, 0, 0, 0, 0, 0), "fork");
+	if (!child) {
+		must(call(READ, pipe[0], (long)&byte, 1, 0, 0, 0), "a byte of the maker's");
+		for (at = 0; at < ALONE; at++)
+			if (*(volatile word *)(pages + at * PAGE) != at + 1000)
+				leave(1);
+		leave(ANSWER);
+	}
+	/* While both have them, one that is written brings none. */
+	for (at = 0; at < ALONE; at += 3)
+		*(volatile word *)(pages + at * PAGE) = 1;
+	must(call(WRITE, pipe[1], (long)&byte, 1, 0, 0, 0), "a byte for the child");
+	must(call(WAIT4, child, (long)&status, 0, 0, 0, 0), "wait4");
+	ends_with(status, ANSWER << 8, "a child whose maker wrote to pages of both");
+	for (at = 0; at < ALONE; at++)
+		if (*(volatile word *)(pages + at * PAGE) != (at % 3 ? at + 1000 : 1))
+			must(-1, "a page that was a process's alone again lost what it held");
+	call(CLOSE, pipe[0], 0, 0, 0, 0, 0);
+	call(CLOSE, pipe[1], 0, 0, 0, 0, 0);
+	must(call(MUNMAP, (long)pages, ALONE * PAGE, 0, 0, 0, 0), "munmap");
+}
+
+/*
+ * A message of some pages, which the kernel copies in one go, is the same at the other end, whether
+ * its pages were there or not, and one that a child has too keeps for the child what it held. With a
+ * page gone in the middle the call fails, and the bytes before that page are there.
+ */
+#define MESSAGE 14000
+static void check_copies(void)
+{
+	char *from = map(5, READ_WRITE), *to = map(5, READ_WRITE);
+	half pair[2], pipe[2], status = 0;
+	word at, turn_of;
+	char byte = 0;
+	long child;
+
+	/* AF_UNIX, SOCK_DGRAM */
+	must(call(SOCKETPAIR, 1, 2, 0, (long)pair, 0, 0), "socketpair");
+	from += 100;
+	to += 300;
+	for (turn_of = 0; turn_of < 3; turn_of++) {
+		for (at = 0; at < MESSAGE; at++)
+			from[at] = (char)(at / 7 + turn_of);
+		if (must(call(WRITE, pair[0], (long)from, MESSAGE, 0, 0, 0), "a message") != MESSAGE ||
+		    must(call(READ, pair[1], (long)to, MESSAGE, 0, 0, 0), "a message") != MESSAGE)
+			must(-1, "a message was cut short");
+		for (at = 0; at < MESSAGE; at++)
+			if (to[at] != (char)(at / 7 + turn_of))
+				must(-1, "a message of some pages came with other bytes");
+	}
+
+	must(call(PIPE, (long)pipe, 0, 0, 0, 0, 0), "pipe2");
+	child = must(call(CLONE, SIGCHLD, 0, 0, 0, 0, 0), "fork");
+	if (!child) {
+		must(call(READ, pipe[0], (long)&byte, 1, 0, 0, 0), "a byte of the maker's");
+		for (at = 0; at < MESSAGE; at++)
+			if (to[at] != (char)(at / 7 + 2))
+				leave(1);
+		leave(ANSWER);
+	}
+	for (at = 0; at < MESSAGE; at++)
+		from[at] = (char)(at / 5);
+	must(call(WRITE, pair[0], (long)from, MESSAGE, 0, 0, 0), "a message");
+	must(call(READ, pair[1], (long)to, MESSAGE, 0, 0, 0), "a message");
+	must(call(WRITE, pipe[1], (long)&byte, 1, 0, 0, 0), "a byte for the child");
+	must(call(WAIT4, child, (long)&status, 0, 0, 0, 0), "wait4");
+	ends_with(status, ANSWER << 8, "a child whose maker was sent a message into pages of both");
+	for (at = 0; at < MESSAGE; at++)
+		if (to[at] != (char)(at / 5))
+			must(-1, "a message into pages that a child had came with other bytes");
+
+	must(call(WRITE, pair[0], (long)from, MESSAGE, 0, 0, 0), "a message");
+	for (at = 0; at < 2 * PAGE - 300; at++)
+		to[at] = 0;
+	must(call(MUNMAP, (long)(to - 300 + 2 * PAGE), PAGE, 0, 0, 0, 0), "munmap");
+	if (call(READ, pair[1], (long)to, MESSAGE, 0, 0, 0) != -EFAULT)
+		must(-1, "a message went into a page that is not there");
+	for (at = 0; at < 2 * PAGE - 300; at++)
+		if (to[at] != (char)(at / 5))
+			must(-1, "the bytes before a page that is not there did not come");
+	must(call(MUNMAP, (long)(from - 100 + 2 * PAGE), PAGE, 0, 0, 0, 0), "munmap");
+	if (call(WRITE, pair[0], (long)from, MESSAGE, 0, 0, 0) != -EFAULT)
+		must(-1, "a message was sent out of a page that is not there");
+	for (at = 0; at < 2; at++) {
+		call(CLOSE, pair[at], 0, 0, 0, 0, 0);
+		call(CLOSE, pipe[at], 0, 0, 0, 0, 0);
+	}
+	must(call(MUNMAP, (long)(from - 100), 5 * PAGE, 0, 0, 0, 0), "munmap");
+	must(call(MUNMAP, (long)(to - 300), 5 * PAGE, 0, 0, 0, 0), "munmap");
+}
+
+/* What byte `at` of the file is that check_runs() reads. */
+static char of_run(word at)
+{
+	return (char)(at / 5 + at / PAGE);
+}
+
+/*
+ * A read of many pages finds some of them there, others not, and others that a child has too. What it
+ * brings is the file's, the bytes around it stay, the child keeps what it had, and the pages after a gone
+ * one are not touched.
+ */
+#define RUN_AT 1000UL
+#define RUN_LONG (36 * PAGE + 77)
+
+static long runs_file;
+
+static void check_run(const char *pages, word length, const char *what)
+{
+	word at;
+
+	for (at = 0; at < length; at++)
+		if (pages[RUN_AT + at] != of_run(at)) {
+			put("cost: a read of many pages, ");
+			put(what);
+			put(", brought another byte at ");
+			put_number(at, 0);
+			say();
+			must(-1, "a read of many pages came with other bytes");
+		}
+}
+
+/* As check_runs(), while another thread reads the pages as they come. */
+static void reads_beside_a_thread(void)
+{
+	char *pages = map(RUN_PAGES, READ_WRITE);
+	word round;
+
+	meanwhile = pages;
+	turn = 4;
+	must(start_thread((word)(stack + sizeof(stack))), "a thread");
+	for (round = 0; round < 50; round++) {
+		/* MADV_DONTNEED: they are not there again. */
+		must(call(MADVISE, (long)pages, RUN_PAGES * PAGE, 4, 0, 0, 0), "madvise");
+		if (must(call(PREAD, runs_file, (long)(pages + RUN_AT), RUN_LONG, 0, 0, 0), "pread") !=
+		    RUN_LONG)
+			must(-1, "a read of many pages was cut short");
+		check_run(pages, RUN_LONG, "that another thread reads");
+	}
+	leave(ANSWER);
+}
+
+static void check_runs(void)
+{
+	char *pages = map(RUN_PAGES, READ_WRITE), byte = 0;
+	half pipe[2], status = 0;
+	word at;
+	long file, child;
+
+	for (at = 0; at < RUN_LONG; at++)
+		pages[at] = of_run(at);
+	file = must(call(MEMFD, (long)"runs", 0, 0, 0, 0, 0), "memfd_create");
+	runs_file = file;
+	if (must(call(WRITE, file, (long)pages, RUN_LONG, 0, 0, 0), "write") != RUN_LONG)
+		must(-1, "a file took less than was written");
+	must(call(MUNMAP, (long)pages, RUN_PAGES * PAGE, 0, 0, 0, 0), "munmap");
+
+	pages = map(RUN_PAGES, READ_WRITE);
+	for (at = 0; at < RUN_PAGES; at += 3)
+		*(volatile word *)(pages + at * PAGE) = 7;
+	if (must(call(PREAD, file, (long)(pages + RUN_AT), RUN_LONG, 0, 0, 0), "pread") != RUN_LONG)
+		must(-1, "a read of many pages was cut short");
+	check_run(pages, RUN_LONG, "with some there");
+	if (*(volatile word *)pages != 7 || pages[RUN_AT - 1] || pages[RUN_AT + RUN_LONG])
+		must(-1, "a read of many pages changed what is beside it");
+
+	must(call(PIPE, (long)pipe, 0, 0, 0, 0, 0), "pipe2");
+	child = must(call(CLONE, SIGCHLD, 0, 0, 0, 0, 0), "fork");
+	if (!child) {
+		must(call(READ, pipe[0], (long)&byte, 1, 0, 0, 0), "a byte of the maker's");
+		check_run(pages, RUN_LONG, "that a child has");
+		leave(ANSWER);
+	}
+	if (must(call(PREAD, file, (long)(pages + RUN_AT + 8), RUN_LONG - 8, 0, 0, 0), "pread") !=
+	    RUN_LONG - 8)
+		must(-1, "a read of many pages was cut short");
+	must(call(WRITE, pipe[1], (long)&byte, 1, 0, 0, 0), "a byte for the child");
+	must(call(WAIT4, child, (long)&status, 0, 0, 0, 0), "wait4");
+	ends_with(status, ANSWER << 8, "a child whose maker read into pages of both");
+	check_run(pages + 8, RUN_LONG - 8, "that a child had");
+
+	must(call(MUNMAP, (long)pages, RUN_PAGES * PAGE, 0, 0, 0, 0), "munmap");
+	pages = map(RUN_PAGES, READ_WRITE);
+	must(call(MUNMAP, (long)(pages + 9 * PAGE), PAGE, 0, 0, 0, 0), "munmap");
+	if (must(call(PREAD, file, (long)(pages + RUN_AT), RUN_LONG, 0, 0, 0), "pread") !=
+	    (long)(9 * PAGE - RUN_AT))
+		must(-1, "a read of many pages went on past one that is gone");
+	check_run(pages, 9 * PAGE - RUN_AT, "with one gone");
+	for (at = 10 * PAGE; at < RUN_PAGES * PAGE; at += PAGE)
+		if (pages[at])
+			must(-1, "a read wrote past a page that is gone");
+	must(call(MUNMAP, (long)pages, RUN_PAGES * PAGE, 0, 0, 0, 0), "munmap");
+
+	ends_with(child_that(reads_beside_a_thread), ANSWER << 8, "reads of many pages beside a thread");
+	for (at = 0; at < 2; at++)
+		call(CLOSE, pipe[at], 0, 0, 0, 0, 0);
+	call(CLOSE, file, 0, 0, 0, 0, 0);
+}
+
+static void does_nothing(void)
+{
+	leave(ANSWER);
+}
+
+/*
+ * nfr4_a_page_handed_out_as_zeros_is_zeros
+ *
+ * The same pages go around between programs that write them, the kernel that fills them with a file's
+ * bytes, and copies that a fork makes, and whoever has one as new memory finds zeros in all of it.
+ */
+#define COPIED 64UL
+static char *around;
+
+static void writes_its_copies(void)
+{
+	word page;
+
+	for (page = 0; page < COPIED; page++) {
+		if (around[page * PAGE] != 1)
+			leave(1);
+		around[page * PAGE + 8] = 3;
+	}
+	leave(ANSWER);
+}
+
+static void check_zeros(void)
+{
+	word turn_of, at;
+	char *pages;
+	long file;
+
+	for (turn_of = 0; turn_of < 16; turn_of++) {
+		around = pages = map(COPIED, READ_WRITE);
+		for (at = 0; at < COPIED * PAGE / sizeof(word); at++) {
+			if (((word *)pages)[at])
+				must(-1, "new memory holds what somebody wrote");
+		}
+		for (at = 0; at < COPIED; at++)
+			pages[at * PAGE] = 1;
+		file = must(call(MEMFD, (long)"around", 0, 0, 0, 0, 0), "memfd_create");
+		if (must(call(WRITE, file, (long)pages, COPIED * PAGE, 0, 0, 0), "write") != COPIED * PAGE)
+			must(-1, "a file took less than was written");
+		ends_with(child_that(writes_its_copies), ANSWER << 8, "a program that writes copies");
+		for (at = 0; at < COPIED; at++)
+			if (pages[at * PAGE] != 1 || pages[at * PAGE + 8])
+				must(-1, "a page has what another program wrote to its copy");
+		must(call(MUNMAP, (long)pages, COPIED * PAGE, 0, 0, 0, 0), "munmap");
+		call(CLOSE, file, 0, 0, 0, 0, 0);
+	}
+}
+
+/*
+ * nfr4_a_change_of_a_few_pages_is_told_whatever_the_host_knows
+ *
+ * What the host was told of a page before does not keep a later change from it: a page may be written
+ * or not as the program asked last, whether the pages around it changed or not, and one that was moved
+ * is where it was moved to and nowhere else.
+ */
+#define KNOWN 48UL
+#define SIGSEGV 11
+#define MOVED_THERE 3		/* MREMAP_MAYMOVE | MREMAP_FIXED */
+/* The page that is written, or read, in vain. */
+static word forbidden;
+
+static void protect(char *pages, word count, long how)
+{
+	must(call(MPROTECT, (long)pages, count * PAGE, how, 0, 0, 0), "mprotect");
+}
+
+static char *known_pages(void)
+{
+	char *pages = map(KNOWN, READ_WRITE);
+	word at, turn_of;
+
+	for (turn_of = 0; turn_of < 3; turn_of++) {
+		for (at = 0; at < KNOWN; at++)
+			*(volatile word *)(pages + at * PAGE) = at + turn_of;
+		protect(pages, KNOWN, READ_ONLY);
+		for (at = 0; at < KNOWN; at++)
+			if (*(volatile word *)(pages + at * PAGE) != at + turn_of)
+				leave(2);
+		protect(pages, KNOWN, READ_WRITE);
+		/* A child is made and ends, and the pages are the program's alone again. */
+		if (child_that(does_nothing) != ANSWER << 8)
+			leave(3);
+	}
+	for (at = 0; at < KNOWN; at++)
+		*(volatile word *)(pages + at * PAGE) = at;
+	return pages;
+}
+
+static void writes_one_of_many(void)
+{
+	char *pages = known_pages();
+	word at;
+
+	protect(pages + forbidden * PAGE, 1, READ_ONLY);
+	for (at = 0; at < KNOWN; at++)
+		if (at != forbidden)
+			*(volatile word *)(pages + at * PAGE) = at + 1;
+	*(volatile word *)(pages + forbidden * PAGE) = 1;
+	leave(1);
+}
+
+static void reads_where_it_was(void)
+{
+	char *pages = known_pages(), *to = map(KNOWN, READ_WRITE);
+	word at;
+
+	*(volatile word *)(to + forbidden * PAGE) = 1;
+	must(call(MREMAP, (long)pages, KNOWN * PAGE, KNOWN * PAGE, MOVED_THERE, (long)to, 0), "mremap");
+	for (at = 0; at < KNOWN; at++)
+		if (*(volatile word *)(to + at * PAGE) != at)
+			leave(1);
+	leave(*(volatile word *)(pages + forbidden * PAGE) ? 4 : 5);
+}
+
+static void check_known(void)
+{
+	for (forbidden = 0; forbidden < KNOWN; forbidden += 11) {
+		ends_with(child_that(writes_one_of_many) & 0x7f, SIGSEGV,
+			  "a write to the one page that may not be written");
+		ends_with(child_that(reads_where_it_was) & 0x7f, SIGSEGV,
+			  "a read where moved pages were");
+	}
+}
+
+/*
+ * Much of a file read at once: to where the program's pages begin, and 32 bytes after, where each of
+ * the file's pages is in two of the program's.
+ */
+#define MIB (256 * PAGE)
+static void time_much(const char *folder, word rounds)
+{
+	static const char *const what[2][3] = {
+		{ "1 MiB read from a file in memory", "... to 32 bytes past where a page begins",
+		  "... written to it" },
+		{ "1 MiB read from a file of the folder", "... to 32 bytes past where a page begins",
+		  "... written to it" },
+	};
+	char *pages = map(MIB / PAGE + 1, READ_WRITE);
+	word at, turn_of, from;
+	long file;
+
+	for (at = 0; at < MIB; at++)
+		pages[at] = of_run(at);
+	file = folder ? must(call(OPENAT, AT_CWD, (long)folder, UNNAMED, 0600, 0, 0), folder) :
+			must(call(MEMFD, (long)"much", 0, 0, 0, 0, 0), "memfd_create");
+	if (must(call(WRITE, file, (long)pages, MIB, 0, 0, 0), "write") != MIB)
+		must(-1, "a file took less than was written");
+	for (turn_of = 0; turn_of < 2; turn_of++) {
+		char *to = pages + turn_of * 32;
+
+		for (at = 0; at < rounds; at++) {
+			from = counter();
+			if (must(call(PREAD, file, (long)to, MIB, 0, 0, 0), "pread") != MIB)
+				must(-1, "a read of much was cut short");
+			took[at] = counter() - from;
+		}
+		for (at = 0; at < MIB; at++)
+			if (to[at] != of_run(at))
+				must(-1, "a read of much came with other bytes");
+		tell(what[!!folder][turn_of], rounds, 100000);
+	}
+	for (at = 0; at < MIB; at++)
+		pages[at] = of_run(at + 1);
+	for (at = 0; at < rounds; at++) {
+		from = counter();
+		if (must(call(PWRITE, file, (long)pages, MIB, 0, 0, 0), "pwrite") != MIB)
+			must(-1, "a write of much was cut short");
+		took[at] = counter() - from;
+	}
+	tell(what[!!folder][2], rounds, 100000);
+	for (at = 0; at < MIB; at++)
+		pages[at] = 0;
+	if (must(call(PREAD, file, (long)pages, MIB, 0, 0, 0), "pread") != MIB)
+		must(-1, "a read of much was cut short");
+	for (at = 0; at < MIB; at++)
+		if (pages[at] != of_run(at + 1))
+			must(-1, "a write of much left other bytes");
+	call(CLOSE, file, 0, 0, 0, 0, 0);
+	must(call(MUNMAP, (long)pages, MIB + PAGE, 0, 0, 0, 0), "munmap");
 }
 
 /* The process's own time on a processor. */
@@ -1520,6 +2560,73 @@ static void pressure_beside_a_loop(void)
 	leave(ANSWER);
 }
 
+static void loops_for_ever(void)
+{
+	for (;;)
+		steps(1000);
+}
+
+/*
+ * A loop that asks the kernel for nothing runs no more than the share its cgroup may have, a fifth
+ * of a processor, whichever comes first: the share, the loop in the cgroup, or the loop.
+ */
+static void check_quotas(void)
+{
+	static const char *const orders[] = {
+		"a loop in a cgroup with a share", "a loop whose cgroup gets a share",
+		"a loop that comes to a cgroup with a share",
+	};
+	static const char share[] = "20000 100000", all[] = "max 100000";
+	word order, at, had, ran, held;
+
+	if (!has_file("/cg/cgroup.controllers") || !after(0, "cpu"))
+		return;
+	write_file("/cg/cgroup.subtree_control", "+cpu");
+	must(call(MKDIRAT, AT_CWD, (long)"/cg/q", 0700, 0, 0, 0), "a cgroup with a share");
+	for (order = 0; order < 3 && has_file("/cg/q/cpu.max"); order++) {
+		long loop;
+
+		write_file("/cg/q/cpu.max", order == 1 ? all : share);
+		loop = must(call(CLONE, SIGCHLD, 0, 0, 0, 0, 0), "fork");
+		if (!loop) {
+			timer(ITIMER_REAL, 30000000, 0);
+			if (order < 2)
+				write_file("/cg/q/cgroup.procs", "0");
+			loops_for_ever();
+		}
+		rest(200);
+		if (order == 1)
+			write_file("/cg/q/cpu.max", share);
+		if (order == 2) {
+			char pid[21];
+			word left = (word)loop;
+
+			pid[at = 20] = 0;
+			do {
+				pid[--at] = (char)('0' + left % 10);
+				left /= 10;
+			} while (left);
+			write_file("/cg/q/cgroup.procs", pid + at);
+		}
+		has_file("/cg/q/cpu.stat");
+		at = after(0, "usage_usec");
+		had = number(&at);
+		at = after(0, "nr_throttled");
+		held = number(&at);
+		rest(2000);
+		has_file("/cg/q/cpu.stat");
+		at = after(0, "usage_usec");
+		ran = number(&at) - had;
+		at = after(0, "nr_throttled");
+		held = number(&at) - held;
+		call(KILL, loop, SIGKILL, 0, 0, 0, 0);
+		must(call(WAIT4, loop, 0, 0, 0, 0, 0), "wait4");
+		if (ran < 100000 || ran > 600000 || !held)
+			told_wrong(orders[order], ran * 1000, 2 * SECOND);
+	}
+	remove_cgroup("/cg/q");
+}
+
 static void check_reads(void)
 {
 	if (alone) {
@@ -1542,6 +2649,7 @@ static void check_reads(void)
 	if (alone) {
 		/* All of the guest: nobody else is to work, and the first cgroup is there to ask. */
 		ends_with(child_that(pressure_beside_a_loop), ANSWER << 8, "the pressure beside a loop");
+		check_quotas();
 		remove_cgroup("/ca/a");
 		remove_cgroup("/cg/a");
 		must(call(UMOUNT, (long)"/ca", 0, 0, 0, 0, 0), "umount");
@@ -1589,6 +2697,89 @@ static void time_reads_of_threads(void)
 	time_read("... /proc/stat beside it", read_processors);
 	time_read("... /proc/pressure/io beside it", read_pressure);
 	leave(far_too_long ? 2 : ANSWER);
+}
+
+/*
+ * x_fr33_threads_that_let_go_of_memory_at_once_find_none_of_it
+ *
+ * Threads let go of the same pages at the same time. Each finds only some of them still there to take, and
+ * the rest taken by others that may not be done. When the call of one is over it reads zeros all the same,
+ * whoever took the page and wherever that one is. So it is with madvise(), over the same pages and over
+ * parts that overlap, and with memory that each unmaps beside the others and maps again.
+ */
+#define LET_GO 64UL
+#define NOT_NEEDED 4		/* MADV_DONTNEED */
+static char *let_go;
+static word let_go_rounds;
+static half members, arrived, passed;
+
+/* Waits until every thread is here. */
+static void all_here(void)
+{
+	half mine = __atomic_load_n(&passed, __ATOMIC_SEQ_CST);
+	word at;
+
+	if (__atomic_add_fetch(&arrived, 1, __ATOMIC_SEQ_CST) == THREADS) {
+		__atomic_store_n(&arrived, 0, __ATOMIC_SEQ_CST);
+		__atomic_add_fetch(&passed, 1, __ATOMIC_SEQ_CST);
+		call(FUTEX, (long)&passed, FUTEX_WAKE_OWN, THREADS, 0, 0, 0);
+		return;
+	}
+	/* Most are here soon, and go on together then. */
+	for (at = 0; at < 100 && __atomic_load_n(&passed, __ATOMIC_SEQ_CST) == mine; at++)
+		steps(100);
+	while (__atomic_load_n(&passed, __ATOMIC_SEQ_CST) == mine)
+		call(FUTEX, (long)&passed, FUTEX_WAIT_OWN, mine, 0, 0, 0);
+}
+
+static void let_go_beside(void)
+{
+	word member = __atomic_fetch_add(&members, 1, __ATOMIC_SEQ_CST);
+	word part = LET_GO / THREADS, round, at;
+
+	for (round = 0; round < let_go_rounds; round++) {
+		word from = 0, count = LET_GO;
+
+		/* Each writes pages all over them, so that every processor has some. */
+		for (at = member; at < LET_GO; at += THREADS)
+			*(volatile word *)(let_go + at * PAGE) = round + 1;
+		all_here();
+		if (round % 3 == 1) {
+			from = member * part / 2;
+			count = LET_GO / 2;
+		} else if (round % 3 == 2) {
+			from = member * part;
+			count = part;
+		}
+		if (round % 3 == 2) {
+			char *at_its_place = let_go + from * PAGE;
+
+			must(call(MUNMAP, (long)at_its_place, (long)(count * PAGE), 0, 0, 0, 0),
+			     "munmap beside others");
+			must(call(MMAP, (long)at_its_place, (long)(count * PAGE), READ_WRITE,
+				  MAP_JUST_THERE, -1, 0), "mmap beside others");
+		} else {
+			must(call(MADVISE, (long)(let_go + from * PAGE), (long)(count * PAGE),
+				  NOT_NEEDED, 0, 0, 0), "madvise beside others");
+		}
+		for (at = from; at < from + count; at++)
+			if (*(volatile word *)(let_go + at * PAGE))
+				must(-1, "a thread found a page that it had let go of beside others");
+		all_here();
+	}
+	all_here();
+	leave(ANSWER);
+}
+
+static void lets_go_beside_others(void)
+{
+	word at;
+
+	let_go = map(LET_GO, READ_WRITE);
+	others_do = let_go_beside;
+	for (at = 1; at < THREADS; at++)
+		must(start_thread((word)(stack + at * sizeof(stack) / THREADS)), "a thread");
+	let_go_beside();
 }
 
 /* An app's process has some thousands of pages of its own in a thousand maps or more. */
@@ -1686,6 +2877,19 @@ void begin(word *start)
 	/* The program that a process of time_processes() runs. */
 	if (count > 1 && same(arguments[1], "="))
 		leave(ANSWER);
+	/* The one that a process of time_steps() runs, with the number of a pipe for when it began. */
+	if (count > 2 && same(arguments[1], "+")) {
+		word now = clock_now();
+
+		call(WRITE, arguments[2][0] - '0', (long)&now, sizeof(now), 0, 0, 0);
+		leave(ANSWER);
+	}
+	/* The one that runs_with_long() runs. */
+	if (count > 2 && same(arguments[1], "~")) {
+		for (at = 0; arguments[2][at] == '~'; at++)
+			;
+		leave(at == LONG_STRING && !arguments[2][at] ? ANSWER : 1);
+	}
 	if (count > 1 && same(arguments[1], "check"))
 		part = 10;
 	/* The pages of the results are there before the first is written. */
@@ -1702,22 +2906,41 @@ void begin(word *start)
 	put("cost: nanoseconds                                 ");
 	put("  10th/100     median   90th/100       mean  >20us");
 	say();
+	if (count > 2 && same(arguments[1], "write")) {
+		time_file(0, ROUNDS);
+		time_file(arguments[2], ROUNDS);
+		time_much(arguments[2], 200);
+		leave(far_too_long ? 2 : ANSWER);
+	}
 	time_work(ROUNDS / part, part == 1 ? 65536 : 512);
 	time_calls(ROUNDS / part);
 	time_signals(ROUNDS / part);
 	time_wakes(ROUNDS / 2 / part);
 	time_pages(2000 / part);
+	time_copies(arguments[0], 200 / part);
+	time_file(0, ROUNDS / part);
+	time_much(0, 200 / part);
+	time_after_fork(512 / part);
+	check_strings(arguments[0]);
+	check_zeros();
+	check_known();
 	check_shared();
 	check_neighbours();
+	check_alone();
+	check_copies();
+	check_runs();
 	check_short_runs();
 	/* The kernel's first program made this one, or a shell did. */
 	alone = call(GETPPID, 0, 0, 0, 0, 0, 0) == 1;
 	check_limits(alone);
 	check_reads();
+	let_go_rounds = 3000 / part;
+	ends_with(child_that(lets_go_beside_others), ANSWER << 8, "threads that let go of the same memory");
 	read_rounds = 500 / part;
 	ends_with(child_that(time_reads_of_threads), ANSWER << 8, "the reads of a time");
 	time_processes(arguments[0], environment, part == 1 ? 20 : 4, "a process made, until its maker goes on",
 		       "a process made, ended and waited for", "the same with a program run in it");
+	time_steps(arguments[0], environment, part == 1 ? 20 : 4);
 	grow();
 	time_processes(arguments[0], environment, part == 1 ? 10 : 3, "as large as an app: made",
 		       "as large as an app: ended and waited for",

@@ -35,6 +35,7 @@ fn fr48_the_kernel_starts_the_guest_program_it_is_given() {
         elsewhere.to_str().unwrap(),
         "--power-button",
         "--orders",
+        "--kernel-inside",
         "vmlinux",
         "console=hvc0",
     ]))
@@ -44,6 +45,7 @@ fn fr48_the_kernel_starts_the_guest_program_it_is_given() {
     assert_eq!(command.memory, 96);
     assert!(command.power_button);
     assert!(command.orders);
+    assert!(command.kernel_inside);
     assert_eq!(command.image, "vmlinux");
     assert_eq!(command.rest, given(&["console=hvc0"]));
 }
@@ -54,6 +56,17 @@ fn fr48_a_relative_guest_program_is_taken_from_where_the_kernel_was_started() {
     let path = command.guest_program.unwrap();
     assert!(path.is_absolute(), "{}", path.display());
     assert_eq!(path, std::env::current_dir().unwrap().join("sub-process"));
+}
+
+#[test]
+fn x_fr1_the_kernel_is_given_the_addresses_that_are_asked_for() {
+    let range = |options: &[&str]| {
+        let words = [options, &["image"]].concat();
+        Command::parse(given(&words)).map(|command| command.map_range)
+    };
+    assert_eq!(range(&[]), Some(1024));
+    assert_eq!(range(&["--map-range", "49152"]), Some(49152));
+    assert_eq!(range(&["--map-range", "0"]), None);
 }
 
 #[test]
@@ -111,4 +124,19 @@ fn fr48_a_guest_program_option_without_a_path_is_not_the_programs() {
     let line = usage(SUBSYSTEM.name);
     assert!(line.starts_with("usage: sub-kernel "), "{line}");
     assert!(line.contains("[--guest-program <path>]"), "{line}");
+}
+
+#[test]
+fn fr21_the_kernel_is_given_the_guests_sockets_that_host_programs_reach() {
+    let command = Command::parse(given(&[
+        "--reach",
+        "place=/dev/socket/logdr,drops,service",
+        "vmlinux",
+    ]))
+    .expect("the options are the program's");
+    let reaches: Vec<String> = command.reaches.iter().map(|r| r.argument()).collect();
+    assert_eq!(reaches, ["place=/dev/socket/logdr,drops,service"]);
+    // No path from the guest's root, and no place at all.
+    assert!(Command::parse(given(&["--reach", "place=logdr", "vmlinux"])).is_none());
+    assert!(Command::parse(given(&["--reach", "vmlinux"])).is_none());
 }

@@ -1,0 +1,23 @@
+Go on where a program's arguments are written
+The host hands the kernel the faults of its own code now, so the pageable
+memory they are written to comes when it is touched.
+
+diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
+index 640851479ea1..2467b24045cd 100644
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -8329,14 +8329,6 @@ execargs_alloc(struct image_params *imgp)
+ 		return ENOMEM;
+ 	}
+ 
+-#if CONFIG_HOSTED
+-	/*
+-	 * This memory is pageable. The kernel writes to it itself, and a page that is not there has to
+-	 * come by a fault of the kernel's own code, which the host does not hand to it yet.
+-	 */
+-	extern void hosted_not_yet(const char *what);
+-	hosted_not_yet("a fault of the kernel's own code");
+-#endif
+ 	/* last page used to read in file headers */
+ 	imgp->ip_vdata = imgp->ip_strings + (NCARGS + PAGE_SIZE);
+ 	imgp->ip_strendp = imgp->ip_strings;

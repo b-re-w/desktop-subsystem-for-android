@@ -42,6 +42,8 @@ It adds:
 - recovery instead of an abort: a lost device is made again, a guest
   command the renderer cannot carry out ends only that guest's stream,
   and a host without a Vulkan driver fails the start with a reason;
+- a render thread that sleeps, rather than spins, while it waits for a
+  guest call's turn, and stops waiting once the guest process has ended;
 - memory that is returned to the host: retired resources, device
   garbage, staging buffers and render thread buffers are freed once
   their work is done, and host-visible memory can be shared with the

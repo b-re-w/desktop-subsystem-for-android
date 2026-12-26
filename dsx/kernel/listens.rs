@@ -8,12 +8,13 @@
 //! process makes while it asks for the one that came.
 
 use crate::apart::{
-    self, locked, Asks, At, Follower, How, Later, Need, Now, Owned, Parts, Several, IN_USE,
-    NO_SOCKET, WANTED,
+    self, locked, Asks, At, Follower, How, Later, Need, Now, Owned, Parts, Several, NO_SOCKET,
+    WANTED,
 };
 use crate::links::{Shared, BROKEN, BYTES, ENDED};
-use crate::localhost::{self, Applies, Localhost, Opens, Owner, Rule};
+use crate::localhost::{self, Applies, Localhost, Opens, Owner, Protocol};
 use crate::networks::Network;
+use crate::ruled::{self, Part, Ruled, Ruler, Says, Serves};
 use std::collections::{BTreeMap, VecDeque};
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
@@ -99,10 +100,12 @@ pub enum AtLocalhost {
     Taken(u16),
 }
 
-/// Where a program of the guest listens for connections, on the host as in the guest.
+/// Where a program of the guest listens for connections, or serves with datagrams, on the host as in
+/// the guest. One for datagrams is told of when a rule says who reaches it at localhost alone.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Listening {
     pub port: u16,
+    pub protocol: Protocol,
     /// The guest's number for the user the program is one of. Each app of Android's has its own.
     pub user: u32,
     /// Whether localhost is among its addresses, so that a rule may open it there. It is not when it
@@ -129,6 +132,10 @@ pub struct Told(Arc<dyn Fn(Vec<Listening>) + Send + Sync>);
 impl Told {
     pub fn new(hears: impl Fn(Vec<Listening>) + Send + Sync + 'static) -> Told {
         Told(Arc::new(hears))
+    }
+
+    pub(crate) fn hears(&self, all: Vec<Listening>) {
+        (self.0)(all);
     }
 }
 
@@ -305,6 +312,16 @@ impl Place {
     }
 }
 
+impl Part for Place {
+    fn is_over(&self) -> bool {
+        self.state().over
+    }
+
+    fn end(self: &Arc<Self>) {
+        Place::end(self);
+    }
+}
+
 /// Who came to any of several sockets, in the order in which the host said so.
 #[derive(Default)]
 struct Queue {
@@ -347,11 +364,42 @@ struct Apart {
     ruled: Option<Mutex<Ruled>>,
 }
 
-/// What the rule said last, and what the host did.
-#[derive(Default)]
-struct Ruled {
-    port: Option<u16>,
-    refused: Vec<(SocketAddr, i32)>,
+impl Serves for Apart {
+    type Part = Place;
+
+    const PROTOCOL: Protocol = Protocol::Tcp;
+
+    fn parts(&self) -> &Mutex<Parts<Arc<Place>>> {
+        &self.parts
+    }
+
+    fn ruled(&self) -> Option<&Mutex<Ruled>> {
+        self.ruled.as_ref()
+    }
+
+    fn owner(&self) -> Option<Owner> {
+        let queue = locked(&self.queue);
+        queue.backlog?;
+        Some(Owner {
+            user: queue.user?,
+            group: queue.program.group.clone(),
+        })
+    }
+
+    fn come(&self, at: At, alone: bool, opens: &dyn Opens) -> Result<(), i32> {
+        let socket = opens.open(at.at, alone)?;
+        let place = Place::at_localhost(&self.asks, socket, self.this.clone())?;
+        let mut parts = locked(&self.parts);
+        if locked(&self.queue).backlog.is_none() {
+            // The guest gave it up meanwhile.
+            place.end();
+            return Ok(());
+        }
+        parts.push(at, place.clone());
+        drop(parts);
+        self.wait(&place);
+        Ok(())
+    }
 }
 
 impl Several for Apart {
@@ -370,11 +418,7 @@ impl Several for Apart {
         }
         parts.keep(|_, place| !place.state().over, |_| {});
         let mut wanted = self.asks.addresses(networks);
-        if self.ruled.is_some() {
-            wanted.retain(|it| !it.at.ip().is_loopback());
-            let there = parts.iter().map(|it| it.0);
-            wanted.extend(there.filter(|it| it.need == Need::Localhost));
-        }
+        ruled::leave_to_the_rule(self, &parts, &mut wanted);
         parts.missing(wanted, |place| place.end())
     }
 
@@ -436,109 +480,6 @@ impl Apart {
             queue: Mutex::default(),
             ruled: ruled.then(Mutex::default),
         })
-    }
-
-    /// Whose it is and the port `rule` has it at, when it is one that listens and has a rule.
-    fn ruled_by(&self, rule: &dyn Rule) -> Option<(Owner, Option<u16>)> {
-        self.ruled.as_ref()?;
-        let owner = {
-            let queue = locked(&self.queue);
-            queue.backlog?;
-            let group = queue.program.group.clone();
-            Owner {
-                user: queue.user?,
-                group,
-            }
-        };
-        let port = rule.port(&owner, self.asks.at).filter(|&port| port != 0);
-        Some((owner, port))
-    }
-
-    /// Whether the host's programs reach it at an address of localhost.
-    fn is_at_localhost(&self) -> bool {
-        let parts = locked(&self.parts);
-        let mut there = parts.iter().filter(|it| it.0.need == Need::Localhost);
-        there.any(|it| !it.1.state().over)
-    }
-
-    fn localhost(&self) -> AtLocalhost {
-        let Some(ruled) = &self.ruled else {
-            return AtLocalhost::Not;
-        };
-        let (port, taken) = {
-            let ruled = locked(ruled);
-            let taken = ruled.refused.iter().any(|it| it.1 == IN_USE);
-            (ruled.port, taken)
-        };
-        match port {
-            Some(port) if taken => AtLocalhost::Taken(port),
-            Some(port) if self.is_at_localhost() => AtLocalhost::At(port),
-            _ => AtLocalhost::Not,
-        }
-    }
-
-    /// Nobody comes at localhost any more but to `port`.
-    fn leave_localhost(&self, port: Option<u16>) {
-        locked(&self.parts).keep(
-            |at, place| {
-                let stays = Some(at.at.port()) == port && !place.state().over;
-                at.need != Need::Localhost || stays
-            },
-            |place| place.end(),
-        );
-        if let (Some(ruled), None) = (&self.ruled, port) {
-            *locked(ruled) = Ruled::default();
-        }
-    }
-
-    /// Has the host's programs come to `port` at localhost, unless it is `taken` by another of the
-    /// guest's.
-    fn come_to_localhost(&self, port: u16, taken: bool, opens: &dyn Opens) {
-        let here = self.asks.at;
-        let alone = here.ip().to_canonical().is_loopback() || here.port() != port;
-        let mut refused = Vec::new();
-        for ip in self.asks.localhost() {
-            let at = At {
-                at: SocketAddr::new(*ip, port),
-                need: Need::Localhost,
-                network: 0,
-            };
-            if locked(&self.parts).has(&at) {
-                continue;
-            }
-            let socket = match taken {
-                true => Err(IN_USE),
-                false => opens.open(at.at, alone),
-            };
-            if let Err(error) = socket.and_then(|socket| self.has_at_localhost(at, socket)) {
-                refused.push((at.at, error));
-            }
-        }
-        let Some(ruled) = &self.ruled else {
-            return;
-        };
-        let mut ruled = locked(ruled);
-        for it in refused.iter().filter(|it| !ruled.refused.contains(it)) {
-            localhost::say_refused(here.port(), it.0, it.1);
-        }
-        *ruled = Ruled {
-            port: Some(port),
-            refused,
-        };
-    }
-
-    fn has_at_localhost(&self, at: At, socket: usize) -> Result<(), i32> {
-        let place = Place::at_localhost(&self.asks, socket, self.this.clone())?;
-        let mut parts = locked(&self.parts);
-        if locked(&self.queue).backlog.is_none() {
-            // The guest gave it up meanwhile.
-            place.end();
-            return Ok(());
-        }
-        parts.push(at, place.clone());
-        drop(parts);
-        self.wait(&place);
-        Ok(())
     }
 
     fn places(&self) -> Vec<Arc<Place>> {
@@ -776,11 +717,12 @@ impl Held {
                     let user = queue.user.filter(|_| queue.backlog.is_some());
                     (user?, queue.program.clone())
                 };
-                (user, program, apart.localhost())
+                (user, program, ruled::at_localhost(&**apart))
             }
         };
         Some(Listening {
             port: self.here().port(),
+            protocol: Protocol::Tcp,
             user,
             for_localhost: !localhost::addresses(self.here().ip(), false).is_empty(),
             localhost: there,
@@ -801,11 +743,8 @@ impl Held {
 #[derive(Default)]
 pub(crate) struct Listens {
     places: Mutex<BTreeMap<u64, Held>>,
-    /// Held while it is told, so that whoever changed something last is heard last.
-    told: OnceLock<Mutex<Told>>,
-    localhost: OnceLock<Localhost>,
-    /// Held while the rule is applied, so that the last one is what holds.
-    applying: Mutex<()>,
+    says: OnceLock<Arc<Says>>,
+    ruler: Ruler,
 }
 
 impl Applies for Listens {
@@ -821,69 +760,40 @@ impl Listens {
         locked(&self.places)
     }
 
-    pub(crate) fn tell(&self, told: Told) {
-        let _ = self.told.set(Mutex::new(told));
+    pub(crate) fn tell(&self, says: Arc<Says>) {
+        let _ = self.says.set(says);
     }
 
     /// Has the host's programs reach those that listen at localhost as `localhost` says.
     pub(crate) fn at_localhost(self: &Arc<Self>, localhost: Localhost) {
         let who: Weak<Self> = Arc::downgrade(self);
-        localhost.rules.follow(who);
-        let _ = self.localhost.set(localhost);
+        self.ruler.begin(localhost, who);
     }
 
     /// Whether a rule says who reaches a listener at `at` at localhost.
     pub(crate) fn is_ruled(&self, at: SocketAddr, ipv6_alone: bool) -> bool {
-        let there = localhost::addresses(at.ip(), ipv6_alone);
-        self.localhost.get().is_some() && at.port() != 0 && !there.is_empty()
+        self.ruler.is_ruled(at, ipv6_alone)
     }
 
     /// Has each that listens be at localhost where the rule says now. Whether that changed anything.
-    /// The first to have a port keeps it from those of others, and the oldest of those has it next.
     fn open(&self) -> bool {
-        let Some(localhost) = self.localhost.get() else {
-            return false;
-        };
-        let _one = locked(&self.applying);
-        let rule = localhost.rules.now();
-        let aparts: Vec<_> = (self.places().values())
-            .filter_map(|it| match it {
-                Held::Apart(apart) => Some(apart.clone()),
-                Held::One(_) => None,
-            })
-            .collect();
-        let ruled: Vec<_> = (aparts.iter())
-            .filter_map(|it| Some((it, it.ruled_by(&*rule)?)))
-            .map(|(it, (owner, port))| (it, owner, port, it.localhost()))
-            .collect();
-        for (it, _, port, _) in &ruled {
-            it.leave_localhost(*port);
-        }
-        let mut has: Vec<_> = (ruled.iter())
-            .filter(|it| it.0.is_at_localhost())
-            .map(|it| (it.2, &it.1))
-            .collect();
-        for (it, owner, port, _) in &ruled {
-            let Some(wanted) = *port else {
-                continue;
-            };
-            let taken = has.iter().any(|had| had.0 == *port && had.1 != owner);
-            it.come_to_localhost(wanted, taken, &*localhost.opens);
-            if it.is_at_localhost() {
-                has.push((*port, owner));
-            }
-        }
-        ruled.iter().any(|it| it.0.localhost() != it.3)
+        self.ruler.open(|| {
+            (self.places().values())
+                .filter_map(|it| match it {
+                    Held::Apart(apart) => Some(apart.clone()),
+                    Held::One(_) => None,
+                })
+                .collect()
+        })
     }
 
     /// Says where programs listen now.
     fn say(&self) {
-        let Some(told) = self.told.get() else {
-            return;
-        };
-        let told = locked(told);
-        let listening = self.places().values().filter_map(Held::listening).collect();
-        (told.0)(listening);
+        if let Some(says) = self.says.get() {
+            says.say(Protocol::Tcp, || {
+                (self.places().values().filter_map(Held::listening)).collect()
+            });
+        }
     }
 
     pub(crate) fn of_user(&self, number: u64, user: u32) {
@@ -904,6 +814,16 @@ impl Listens {
             Some(Held::Apart(apart)) => locked(&apart.queue).program = program,
             None => {}
         }
+    }
+
+    /// Whether a program of the guest's listens at `to`, by that address or for all.
+    pub(crate) fn at(&self, to: SocketAddr) -> bool {
+        self.places().values().any(|it| {
+            let here = it.here();
+            here.port() == to.port()
+                && (here.ip().is_unspecified() || here.ip() == to.ip())
+                && it.listens()
+        })
     }
 
     fn place(&self, number: u64) -> Option<Held> {

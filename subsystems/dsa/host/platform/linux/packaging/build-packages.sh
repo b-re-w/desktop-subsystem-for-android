@@ -98,7 +98,7 @@
 # packaged image as the store's first image, which the package puts in the store itself
 # (images/<version>), so the service boots it and writes the copy of its disk Android starts from;
 # and --image-list-url and --trusted-key, the signed image list of the package's architecture
-# (images.json, images-arm64.json) and the key that signs it, with the package's channel. A
+# (hosted-images.json, hosted-images-arm64.json) and the key that signs it, with the package's channel. A
 # newer image from the list goes into the same store, and a later package's image is taken up
 # when it is newer than the one the store boots. Without --image-dir the package carries no
 # image and names none: the service downloads the newest supported image from the list.
@@ -502,6 +502,10 @@ rm -f /usr/lib/dsa/vm/image/system.img /usr/lib/dsa/vm/image/disk.img
 rmdir /usr/lib/dsa/vm/image /usr/lib/dsa/vm 2>/dev/null || true
 EOF
 read -r -d '' after_install <<EOF || true
+# The system disk Android runs from is made of the packaged image's compressed one, which goes,
+# before the service starts with that image: no start of Android waits for it. The service does it
+# when this does not.
+/usr/lib/dsa/bin/dsa-linux-hostd ready-image /etc/dsa/dsa-hostd.json || true
 if [ -d /run/systemd/system ]; then
     systemctl daemon-reload || true
     for unit in $system_units_text; do
@@ -581,7 +585,7 @@ if [[ "$make_deb" -eq 1 ]]; then
         echo "Architecture: $arch"
         echo "Maintainer: thisisthepy <noreply@github.com>"
         echo "Installed-Size: $size_kb"
-        echo "Depends: libc6, libstdc++6, libvulkan1, libgtk-4-1, libadwaita-1-0, systemd, udev"
+        echo "Depends: libc6, libstdc++6, libvulkan1, libgtk-4-1, libadwaita-1-0, systemd, udev, curl"
         echo "Recommends: pipewire-pulse | pulseaudio, libpulse0, geoclue-2.0, xdg-desktop-portal, cups-client, upower, power-profiles-daemon, iio-sensor-proxy, xdg-utils, polkitd | policykit-1, speech-dispatcher, libenchant-2-2"
         echo "Section: otherosfs"
         echo "Priority: optional"

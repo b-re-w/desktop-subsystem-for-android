@@ -5,12 +5,14 @@
 resolver = "2"
 members = [
     "guest/ext4",
+    "guest/logd",
     "guest/channeld",
     "host/core",
     "host/kernel",
     "host/platform/windows",
     "host/platform/windows/resources",
     "host/platform/windows/base",
+    "host/platform/windows/group",
     "host/platform/unix",
     "host/platform/linux",
     "host/platform/linux/settings",
@@ -28,11 +30,14 @@ publish = false
 # The shared core, which is not part of this workspace: it has its own in `dsx/`.
 dsx-api = { path = "../../dsx/api" }
 dsx-base = { path = "../../dsx/base" }
+dsx-exe-resources = { path = "../../dsx/base/exe-resources" }
 dsx-files = { path = "../../dsx/files" }
 dsx-hal = { path = "../../dsx/hal" }
 dsx-kernel = { path = "../../dsx/kernel" }
 dsx-memory = { path = "../../dsx/memory" }
 dsx-process = { path = "../../dsx/process" }
+dsx-setup = { path = "../../dsx/setup" }
+dsx-shell = { path = "../../dsx/process/shell" }
 dsx-window = { path = "../../dsx/window" }
 dsx-gfx-sys = { path = "../../dsx/hal/graphics/renderer/sys" }
 # The protocol moved to the shared core. These keep their old names here, so the code that
@@ -41,6 +46,7 @@ dsa-transport = { path = "../../dsx/protocol/transport", package = "dsx-transpor
 dsa-protocol-schema = { path = "../../dsx/protocol/schema", package = "dsx-protocol-schema" }
 dsa-protocol = { path = "../../dsx/protocol", package = "dsx-protocol" }
 dsa-ext4 = { path = "guest/ext4" }
+dsa-logd = { path = "guest/logd" }
 dsa-host-core = { path = "host/core" }
 dsa-host-windows-base = { path = "host/platform/windows/base" }
 prost = "0.14"

@@ -1,4 +1,4 @@
-//! The guest's TCP ports the host's programs reach at the host's localhost: what the user chose
+//! The guest's ports, TCP and UDP, the host's programs reach at the host's localhost: what the user chose
 //! for each, by whose port it is and its number, and the list the settings show.
 //!
 //! The subsystem says whether a port is open until the user says otherwise, who a port belongs to
@@ -6,9 +6,64 @@
 //! and closes the ports, by the rule made here ([`rule`]).
 
 use std::collections::BTreeMap;
+use std::fmt;
+use std::str::FromStr;
 
 use dsx_protocol::host_api::types::{GuestPort, LocalhostPort, LocalhostPorts, SetGuestPort};
-use serde::{Deserialize, Serialize};
+use serde::{de, Deserialize, Deserializer, Serialize, Serializer};
+
+/// A port of the guest. A number alone is a TCP port's, and so is one that was kept before there were
+/// others.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Port {
+    pub number: u16,
+    pub udp: bool,
+}
+
+impl From<u16> for Port {
+    fn from(number: u16) -> Port {
+        Port { number, udp: false }
+    }
+}
+
+/// `3000`, and `3000/udp` for one of UDP.
+impl fmt::Display for Port {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}{}", self.number, if self.udp { "/udp" } else { "" })
+    }
+}
+
+/// As it is shown, or with `/tcp`.
+impl FromStr for Port {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Port, String> {
+        let (number, udp) = match text.split_once('/') {
+            None => (text, false),
+            Some((number, "tcp")) => (number, false),
+            Some((number, "udp")) => (number, true),
+            Some(_) => return Err(format!("a port is of tcp or of udp, not {text}")),
+        };
+        match number.parse() {
+            Ok(number) if number != 0 => Ok(Port { number, udp }),
+            _ => Err(format!("a port is a number from 1 to 65535, not {text}")),
+        }
+    }
+}
+
+impl Serialize for Port {
+    fn serialize<S: Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        to.collect_str(self)
+    }
+}
+
+impl<'de> Deserialize<'de> for Port {
+    fn deserialize<D: Deserializer<'de>>(from: D) -> Result<Port, D::Error> {
+        String::deserialize(from)?
+            .parse()
+            .map_err(de::Error::custom)
+    }
+}
 
 /// What the user chose for one port.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -35,17 +90,20 @@ impl Choice {
 }
 
 /// The port and the choice `set` asks for, or why it asks for none.
-pub fn asked(set: &SetGuestPort) -> Result<(u16, Choice), String> {
+pub fn asked(set: &SetGuestPort) -> Result<(Port, Choice), String> {
     let number = |it: u32| {
-        u16::try_from(it).map_err(|_| format!("a TCP port is a number from 1 to 65535, not {it}"))
+        u16::try_from(it).map_err(|_| format!("a port is a number from 1 to 65535, not {it}"))
     };
     let port = number(set.port)?;
     if port == 0 {
-        return Err("a TCP port is a number from 1 to 65535, not 0".into());
+        return Err("a port is a number from 1 to 65535, not 0".into());
     }
     let host_port = number(set.host_port)?;
     Ok((
-        port,
+        Port {
+            number: port,
+            udp: set.udp,
+        },
         Choice {
             open: set.open,
             host_port: (host_port != 0 && host_port != port).then_some(host_port),
@@ -57,20 +115,27 @@ pub fn asked(set: &SetGuestPort) -> Result<(u16, Choice), String> {
 /// subsystem has it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
-pub struct Choices(BTreeMap<String, BTreeMap<u16, Choice>>);
+pub struct Choices(BTreeMap<String, BTreeMap<Port, Choice>>);
 
 impl Choices {
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
 
-    pub fn get(&self, owner: &str, port: u16) -> Option<Choice> {
-        self.0.get(owner)?.get(&port).copied()
+    pub fn get(&self, owner: &str, port: impl Into<Port>) -> Option<Choice> {
+        self.0.get(owner)?.get(&port.into()).copied()
     }
 
     /// Keeps `choice` for the port `port` of `owner`. One that is as the port is without it is
     /// forgotten instead.
-    pub fn set(&mut self, owner: &str, port: u16, choice: Choice, open_by_default: bool) {
+    pub fn set(
+        &mut self,
+        owner: &str,
+        port: impl Into<Port>,
+        choice: Choice,
+        open_by_default: bool,
+    ) {
+        let port = port.into();
         if choice != Choice::default_of(open_by_default) {
             self.0.entry(owner.into()).or_default().insert(port, choice);
         } else if let Some(ports) = self.0.get_mut(owner) {
@@ -92,12 +157,12 @@ impl Choices {
     }
 
     /// The ports of `owner` there is a choice for, in order.
-    pub fn of(&self, owner: &str) -> impl Iterator<Item = (u16, Choice)> + '_ {
+    pub fn of(&self, owner: &str) -> impl Iterator<Item = (Port, Choice)> + '_ {
         (self.0.get(owner).into_iter().flatten()).map(|(port, choice)| (*port, *choice))
     }
 
     /// Every choice, by owner and then by port.
-    pub fn iter(&self) -> impl Iterator<Item = (&str, u16, Choice)> {
+    pub fn iter(&self) -> impl Iterator<Item = (&str, Port, Choice)> {
         (self.0.iter()).flat_map(|(owner, ports)| {
             (ports.iter()).map(move |(port, choice)| (owner.as_str(), *port, *choice))
         })
@@ -108,6 +173,8 @@ impl Choices {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Listener {
     pub port: u16,
+    /// Whether it takes datagrams, by UDP; connections by TCP otherwise.
+    pub udp: bool,
     /// Whose it is; empty when that cannot be told, so that the user cannot open it.
     pub owner: String,
     /// The name to show; empty for none.
@@ -127,16 +194,17 @@ pub fn rows(
     open_by_default: bool,
     name_of: impl Fn(&str) -> String,
 ) -> Vec<GuestPort> {
-    let mut rows: BTreeMap<(String, u16), GuestPort> = BTreeMap::new();
-    let row = |owner: &str, port: u16, name: String| {
+    let mut rows: BTreeMap<(String, Port), GuestPort> = BTreeMap::new();
+    let row = |owner: &str, port: Port, name: String| {
         let choice = (choices.get(owner, port)).unwrap_or(Choice::default_of(open_by_default));
         GuestPort {
-            port: port.into(),
+            port: port.number.into(),
+            udp: port.udp,
             owner: owner.into(),
             name,
             listening: false,
             open: choice.open,
-            host_port: choice.at_host(port).into(),
+            host_port: choice.at_host(port.number).into(),
             taken: false,
             changeable: false,
             // For the subsystem to say, which knows whose the names are.
@@ -144,8 +212,12 @@ pub fn rows(
         }
     };
     for one in listening {
-        let shown = (rows.entry((one.owner.clone(), one.port)))
-            .or_insert_with(|| row(&one.owner, one.port, one.name));
+        let port = Port {
+            number: one.port,
+            udp: one.udp,
+        };
+        let shown = (rows.entry((one.owner.clone(), port)))
+            .or_insert_with(|| row(&one.owner, port, one.name));
         shown.listening = true;
         shown.changeable |= one.at_localhost && !one.owner.is_empty();
         shown.taken |= one.taken;
@@ -161,7 +233,7 @@ pub fn rows(
         shown.open &= shown.changeable;
         shown.taken &= shown.open;
     }
-    rows.sort_by_cached_key(|it| (it.name.is_empty(), it.name.to_lowercase(), it.port));
+    rows.sort_by_cached_key(|it| (it.name.is_empty(), it.name.to_lowercase(), it.port, it.udp));
     rows
 }
 
@@ -176,13 +248,13 @@ pub enum Whose {
 
 /// The rule the kernel's process follows: what was chosen for each port, the first where there are
 /// two for one, and `open_by_default` for the others.
-pub fn rule(
-    chosen: impl IntoIterator<Item = (Whose, u16, Choice)>,
+pub fn rule<P: Into<Port>>(
+    chosen: impl IntoIterator<Item = (Whose, P, Choice)>,
     open_by_default: bool,
 ) -> LocalhostPorts {
-    let mut ports: BTreeMap<(Whose, u16), Choice> = BTreeMap::new();
+    let mut ports: BTreeMap<(Whose, Port), Choice> = BTreeMap::new();
     for (whose, port, choice) in chosen {
-        ports.entry((whose, port)).or_insert(choice);
+        ports.entry((whose, port.into())).or_insert(choice);
     }
     LocalhostPorts {
         open_by_default,
@@ -195,9 +267,10 @@ pub fn rule(
                 LocalhostPort {
                     uid,
                     group,
-                    port: port.into(),
+                    port: port.number.into(),
                     open: choice.open,
-                    host_port: choice.at_host(port).into(),
+                    host_port: choice.at_host(port.number).into(),
+                    udp: port.udp,
                 }
             })
             .collect(),

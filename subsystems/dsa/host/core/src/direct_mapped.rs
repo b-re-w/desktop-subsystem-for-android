@@ -8,7 +8,7 @@
 //!   ([`crate::direct_mapped_disk`]) and checks against the hash given here. Its super partition
 //!   is smaller than the image's, so the kernel command line's partition list gives the copy's
 //!   size for it ([`crate::hosted_boot::kernel_cmdline`]);
-//! - the mount table for it (`fstab.<suffix>`): the logical partitions mount with `dax=always`
+//! - the mount table for it (`fstab.<hosted_fstab_suffix>`): the logical partitions mount with `dax=always`
 //!   and without dm-verity, which cannot pass DAX through, all but those named as verified
 //!   (`verified_partitions`). The copy keeps those as the image has them, and they keep
 //!   dm-verity, so the guest's first stage still checks the verified boot data (vbmeta and the
@@ -37,17 +37,14 @@ pub const SUPER_PARTITION: &str = "super";
 /// What an image says about the copy of its system disk in `image.json` (`"direct_mapped"`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImageSupport {
-    /// The mount table for the copy, `fstab.<fstab_suffix>`.
-    pub fstab_suffix: String,
     /// The copy of the system disk, as the image build made it.
     pub system_disk: SystemDisk,
     /// The logical partitions the copy keeps as they are, which the mount table still
     /// verifies with dm-verity (names without their slot suffix).
     pub verified_partitions: Vec<String>,
-    /// The mount table a start names, `fstab.<hosted_fstab_suffix>`: the same partitions as
-    /// `fstab_suffix`'s, with no swap, since the guest's memory is the host's. `None` for an image
-    /// from before the table.
-    pub hosted_fstab_suffix: Option<String>,
+    /// The mount table a start names, `fstab.<hosted_fstab_suffix>`. It has no swap, since the
+    /// guest's memory is the host's.
+    pub hosted_fstab_suffix: String,
 }
 
 /// Whether `suffix` can name a mount table on the kernel command line, or a partition.
@@ -60,11 +57,12 @@ fn is_plain_suffix(suffix: &str) -> bool {
 
 impl ImageSupport {
     /// What the image's `image.json`, `manifest`, says of the copy; `None` for an image that says
-    /// nothing of one, or with a copy of its system disk this host does not make.
+    /// nothing of one or names no mount table for it, or with a copy of its system disk this host
+    /// does not make.
     pub fn from_manifest(manifest: &Value) -> Option<ImageSupport> {
         let entry = manifest.get("direct_mapped")?;
-        let fstab_suffix = entry.get("fstab_suffix")?.as_str()?;
-        if !is_plain_suffix(fstab_suffix) {
+        let hosted_fstab_suffix = entry.get("hosted_fstab_suffix")?.as_str()?;
+        if !is_plain_suffix(hosted_fstab_suffix) {
             return None;
         }
         let system_disk: SystemDisk =
@@ -84,24 +82,11 @@ impl ImageSupport {
                 })
                 .collect::<Option<Vec<_>>>()?,
         };
-        let hosted_fstab_suffix = match entry.get("hosted_fstab_suffix") {
-            None => None,
-            Some(name) => Some(name.as_str().filter(|n| is_plain_suffix(n))?.to_string()),
-        };
         Some(ImageSupport {
-            fstab_suffix: fstab_suffix.to_string(),
             system_disk,
             verified_partitions,
-            hosted_fstab_suffix,
+            hosted_fstab_suffix: hosted_fstab_suffix.to_string(),
         })
-    }
-
-    /// The mount table a start names: the image's own table for it, or, for an image from before
-    /// that table, the copy's other one.
-    pub fn hosted_fstab(&self) -> &str {
-        self.hosted_fstab_suffix
-            .as_deref()
-            .unwrap_or(&self.fstab_suffix)
     }
 
     /// The support of the image in the folder `dir`, from its `image.json`.
@@ -152,66 +137,48 @@ mod tests {
             bytes: 2304 << 20,
             sha256: "ab".repeat(32),
             super_bytes: 2048 << 20,
+            pieces_sha256: None,
         }
     }
 
     fn support() -> ImageSupport {
         ImageSupport {
-            fstab_suffix: "dsa_dax".into(),
             system_disk: disk(),
             verified_partitions: vec!["odm".into()],
-            hosted_fstab_suffix: None,
+            hosted_fstab_suffix: "dsa_hosted".into(),
         }
     }
 
     #[test]
-    fn nfr1_an_image_says_which_mount_table_and_disk_its_direct_mapped_mode_boots_with() {
+    fn fr51_an_image_says_which_mount_table_and_disk_a_start_boots_with() {
         let manifest = serde_json::json!({
             "version": "17.0.0-1-1",
             "direct_mapped": {
-                "fstab_suffix": "dsa_dax",
+                "hosted_fstab_suffix": "dsa_hosted",
                 "verified_partitions": ["odm"],
                 "system_disk": serde_json::to_value(disk()).unwrap(),
             },
         });
         assert_eq!(ImageSupport::from_manifest(&manifest), Some(support()));
-        // An image from before the mode, one whose table cannot be named, and one without a
-        // copy of its system disk this host makes all have none to boot from.
+        // An image that says nothing of a copy, one whose table cannot be named, one that names
+        // none (an image DSA 1.0 to 1.2 ran in a VM), and one without a copy of its system disk
+        // this host makes all have none to boot from.
         assert_eq!(
             ImageSupport::from_manifest(&serde_json::json!({"version": "1"})),
             None
         );
-        let odd = serde_json::json!({"direct_mapped": {"fstab_suffix": "dsa dax=1",
+        let odd = serde_json::json!({"direct_mapped": {"hosted_fstab_suffix": "dsa hosted=1",
             "system_disk": serde_json::to_value(disk()).unwrap()}});
         assert_eq!(ImageSupport::from_manifest(&odd), None);
-        let compressed = serde_json::json!({"direct_mapped": {"fstab_suffix": "dsa_dax",
-            "uncompressed_erofs": false}});
-        assert_eq!(ImageSupport::from_manifest(&compressed), None);
+        let for_a_vm = serde_json::json!({"direct_mapped": {"fstab_suffix": "dsa_dax",
+            "system_disk": serde_json::to_value(disk()).unwrap()}});
+        assert_eq!(ImageSupport::from_manifest(&for_a_vm), None);
+        let no_disk = serde_json::json!({"direct_mapped": {"hosted_fstab_suffix": "dsa_hosted"}});
+        assert_eq!(ImageSupport::from_manifest(&no_disk), None);
         let mut newer = disk();
         newer.format += 1;
-        let newer = serde_json::json!({"direct_mapped": {"fstab_suffix": "dsa_dax",
+        let newer = serde_json::json!({"direct_mapped": {"hosted_fstab_suffix": "dsa_hosted",
             "system_disk": serde_json::to_value(newer).unwrap()}});
         assert_eq!(ImageSupport::from_manifest(&newer), None);
-    }
-
-    #[test]
-    fn fr51_an_image_names_the_table_a_boot_on_the_kernel_process_mounts_with() {
-        let manifest = serde_json::json!({
-            "direct_mapped": {
-                "fstab_suffix": "dsa_dax",
-                "verified_partitions": ["odm"],
-                "hosted_fstab_suffix": "dsa_hosted",
-                "system_disk": serde_json::to_value(disk()).unwrap(),
-            },
-        });
-        let parsed = ImageSupport::from_manifest(&manifest).unwrap();
-        assert_eq!(parsed.hosted_fstab_suffix.as_deref(), Some("dsa_hosted"));
-        assert_eq!(parsed.hosted_fstab(), "dsa_hosted");
-        // An image from before the table boots with the copy's other one.
-        assert_eq!(support().hosted_fstab(), "dsa_dax");
-        // A name the command line cannot carry is not an image this host boots.
-        let odd = serde_json::json!({"direct_mapped": {"fstab_suffix": "dsa_dax",
-            "hosted_fstab_suffix": "dsa hosted", "system_disk": serde_json::to_value(disk()).unwrap()}});
-        assert_eq!(ImageSupport::from_manifest(&odd), None);
     }
 }

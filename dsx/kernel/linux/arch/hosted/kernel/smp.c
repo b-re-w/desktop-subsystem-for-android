@@ -11,7 +11,10 @@
 #include <linux/cpumask.h>
 #include <linux/init.h>
 #include <linux/jiffies.h>
+#include <linux/mm.h>
 #include <linux/nmi.h>
+#include <linux/percpu.h>
+#include <linux/pfn.h>
 #include <linux/printk.h>
 #include <linux/sched.h>
 #include <linux/sched/debug.h>
@@ -19,12 +22,16 @@
 #include <linux/sched/task_stack.h>
 #include <linux/slab.h>
 #include <linux/smp.h>
+#include <linux/string.h>
 #include <linux/time64.h>
 #include <linux/topology.h>
 
+#include <asm/door.h>
 #include <asm/host.h>
 #include <asm/processor.h>
+#include <asm/sections.h>
 #include <asm/stack.h>
+#include <asm/vmalloc.h>
 
 /*
  * The stack a processor that is starting takes first: the end of its idle task's, as
@@ -85,6 +92,37 @@ static void __init find_groups(void)
 		per_cpu(group_mask, cpu) = mask;
 	}
 	kfree(group);
+}
+
+/* How many pages of the processors' areas went back to the host at the start. */
+static unsigned long areas_given __initdata;
+
+/*
+ * The kernel has just copied its variables that each processor has its own of into an area for each.
+ * Some of them are large and seldom used: the stacks that a trace is put together on are 32 KiB for
+ * each processor, and nobody touches them until somebody traces. Pages there that hold nothing but
+ * zeroes go back to the host, which has them there again, as zeroes, when they are first touched.
+ * No other processor runs yet and this one takes no interrupts, so nobody writes to them meanwhile.
+ */
+void __init smp_prepare_boot_cpu(void)
+{
+	unsigned long length = __per_cpu_end - __per_cpu_start;
+	unsigned int cpu;
+
+	for_each_possible_cpu(cpu) {
+		unsigned long at = __pa(__per_cpu_start + per_cpu_offset(cpu));
+		unsigned long end = (at + length) & HOSTED_GRANULE_MASK, from;
+
+		at = HOSTED_GRANULE_ALIGN(at);
+		while (at < end) {
+			for (from = at; at < end; at += HOSTED_GRANULE)
+				if (memchr_inv(__va(at), 0, HOSTED_GRANULE))
+					break;
+			if (at > from && hosted_host->memory_empty(from, at - from))
+				areas_given += PFN_DOWN(at - from);
+			at += HOSTED_GRANULE;
+		}
+	}
 }
 
 void __init smp_prepare_cpus(unsigned int max_cpus)
@@ -156,6 +194,40 @@ static int __init groups_test(void)
 	return 0;
 }
 late_initcall(groups_test);
+
+/*
+ * nfr1_what_a_processor_has_of_its_own_takes_no_memory_before_it_is_used
+ *
+ * The pages that went back at the start and that nobody touched since are still the host's, and are
+ * zeroes when they are read.
+ */
+static int __init areas_test(void)
+{
+	unsigned long pages = PFN_DOWN(__per_cpu_end - __per_cpu_start), at, away = 0, wrong = 0;
+	u8 *held = kmalloc(pages, GFP_KERNEL);
+	unsigned int cpu;
+
+	for_each_possible_cpu(cpu) {
+		char *area = __per_cpu_start + per_cpu_offset(cpu);
+
+		if (!held)
+			break;
+		hosted_host->memory_held(__pa(area), pages, held);
+		for (at = 0; at < pages; at++) {
+			if (held[at])
+				continue;
+			away++;
+			if (memchr_inv(area + (at << PAGE_SHIFT), 0, PAGE_SIZE))
+				wrong++;
+		}
+	}
+	kfree(held);
+	pr_info("hosted_areas: %s: %lu pages of %u processors went back at the start, %lu of %lu are not there now, %lu wrong\n",
+		areas_given && away >= areas_given / 2 && !wrong ? "PASSED" : "FAILED",
+		areas_given, num_possible_cpus(), away, pages * num_possible_cpus(), wrong);
+	return 0;
+}
+late_initcall(areas_test);
 #endif
 
 void __init smp_cpus_done(unsigned int max_cpus)
@@ -209,7 +281,8 @@ asmlinkage __visible void hosted_secondary_begin(void)
 
 static void hosted_send(unsigned int cpu, unsigned long interrupt)
 {
-	hosted_host->interrupt_send(cpu, interrupt);
+	if (!hosted_inside_send(cpu, interrupt))
+		hosted_host->interrupt_send(cpu, interrupt);
 }
 
 void arch_smp_send_reschedule(int cpu)

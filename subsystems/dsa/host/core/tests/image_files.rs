@@ -47,8 +47,8 @@ fn d9_a_start_takes_the_images_system_disk_initrd_and_words() {
     let dir = folder(
         "listed",
         Some(
-            r#"{"version": "17.0.0-1", "kernel_cmdline": "init=/init androidboot.fstab_suffix=dsa",
-                "files": {"system.vhdx": {}, "data.vhdx": {}}}"#,
+            r#"{"version": "17.0.0-1", "kernel_cmdline": "init=/init androidboot.slot_suffix=_a",
+                "files": {"system.vhdx": {}, "initrd.img": {}}}"#,
         ),
         &[],
     );
@@ -58,13 +58,13 @@ fn d9_a_start_takes_the_images_system_disk_initrd_and_words() {
     assert_eq!(files.initrd, Some(dir.join("initrd.img")));
     assert_eq!(
         files.kernel_cmdline,
-        "init=/init androidboot.fstab_suffix=dsa"
+        "init=/init androidboot.slot_suffix=_a"
     );
     // The words of the host's configuration follow the image's.
     let files = read_image(&dir, &published("androidboot.dsa.x=1")).unwrap();
     assert_eq!(
         files.kernel_cmdline,
-        "init=/init androidboot.fstab_suffix=dsa androidboot.dsa.x=1"
+        "init=/init androidboot.slot_suffix=_a androidboot.dsa.x=1"
     );
 }
 

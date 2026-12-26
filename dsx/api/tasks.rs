@@ -5,6 +5,7 @@ use std::fmt::Debug;
 use dsx_protocol::host_api::types;
 use dsx_window::ime::{ImeCursor, ImeEditor};
 use dsx_window::keys::WindowKeys;
+use dsx_window::screenshot::CaptureAsk;
 use dsx_window::tasks::{
     AppShortcut, Bounds, FullScreenRequest, OverlayWindow, PinShortcutRequest, StatusBarAppearance,
     TableApp, Task, TaskOrientation,
@@ -112,6 +113,7 @@ pub fn task_to_wire(task: Task) -> types::Task {
             touchable: overlay.touchable,
             density_dpi: overlay.density_dpi,
             owner_task_id: overlay.owner_task_id,
+            system_dialog: overlay.system_dialog,
         }),
         below_title_bar: task.below_title_bar,
         title_bar_contract_forced: task.title_bar_contract_forced,
@@ -179,6 +181,7 @@ pub fn task_from_wire(task: types::Task) -> Task {
             touchable: overlay.touchable,
             density_dpi: overlay.density_dpi,
             owner_task_id: overlay.owner_task_id,
+            system_dialog: overlay.system_dialog,
         }),
         below_title_bar: task.below_title_bar,
         title_bar_contract_forced: task.title_bar_contract_forced,
@@ -242,6 +245,16 @@ pub fn event_to_wire<A: GuestApp>(event: TaskEventOf<A>) -> types::TaskEvent {
         GuestTaskEvent::Launched { package_name } => {
             Event::AppLaunched(types::AppLaunched { package_name })
         }
+        GuestTaskEvent::CaptureFrame {
+            task_id,
+            capture_id,
+            ask,
+        } => Event::CaptureFrame(types::CaptureFrame {
+            task_id,
+            capture_id,
+            scale_only: ask == CaptureAsk::Scale,
+            ended: ask == CaptureAsk::Ended,
+        }),
     };
     types::TaskEvent { body: Some(body) }
 }
@@ -290,6 +303,15 @@ pub fn event_from_wire<A: GuestApp>(event: types::TaskEvent) -> Option<TaskEvent
         Event::AppLaunched(launched) => GuestTaskEvent::Launched {
             package_name: launched.package_name,
         },
+        Event::CaptureFrame(capture) => GuestTaskEvent::CaptureFrame {
+            task_id: capture.task_id,
+            capture_id: capture.capture_id,
+            ask: match (capture.ended, capture.scale_only) {
+                (true, _) => CaptureAsk::Ended,
+                (false, true) => CaptureAsk::Scale,
+                (false, false) => CaptureAsk::Frame,
+            },
+        },
     })
 }
 
@@ -317,7 +339,8 @@ pub fn tasks_to_wire<A: GuestApp>(events: Vec<TaskEventOf<A>>) -> types::Tasks {
             | GuestTaskEvent::PinShortcut(_)
             | GuestTaskEvent::PointerCapture { .. }
             | GuestTaskEvent::WindowKeys(_)
-            | GuestTaskEvent::Launched { .. } => {}
+            | GuestTaskEvent::Launched { .. }
+            | GuestTaskEvent::CaptureFrame { .. } => {}
         }
     }
     tasks

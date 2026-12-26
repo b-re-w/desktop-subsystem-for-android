@@ -27,6 +27,8 @@ use dsa_transport::stream::{
 };
 use dsa_transport::{Closer, Connection, Listener, TransportError};
 
+pub use dsx_process::link_listener::peer_process;
+
 use crate::user_link::Said;
 use crate::wake::ListenWake;
 
@@ -92,53 +94,6 @@ impl KernelProcess {
             .wait_while(self.lock(), |kernel| kernel.starting)
             .unwrap_or_else(|e| e.into_inner());
         kernel.process == Some(process)
-    }
-}
-
-/// The process at the other end of `stream`.
-pub fn peer_process(stream: &UnixStream) -> io::Result<u32> {
-    let fd = stream.as_raw_fd();
-    #[cfg(target_os = "linux")]
-    {
-        // SAFETY: zero is a valid ucred; getsockopt fills it in.
-        let mut cred: libc::ucred = unsafe { std::mem::zeroed() };
-        let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
-        // SAFETY: SO_PEERCRED writes one ucred into a buffer of the size given.
-        let result = unsafe {
-            libc::getsockopt(
-                fd,
-                libc::SOL_SOCKET,
-                libc::SO_PEERCRED,
-                std::ptr::from_mut(&mut cred).cast(),
-                &mut len,
-            )
-        };
-        if result != 0 {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(cred.pid as u32)
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        /// `SOL_LOCAL` and `LOCAL_PEERPID`, which macOS's headers give.
-        const SOL_LOCAL: libc::c_int = 0;
-        const LOCAL_PEERPID: libc::c_int = 2;
-        let mut pid: libc::pid_t = 0;
-        let mut len = std::mem::size_of::<libc::pid_t>() as libc::socklen_t;
-        // SAFETY: the option writes one pid into a buffer of the size given.
-        let result = unsafe {
-            libc::getsockopt(
-                fd,
-                SOL_LOCAL,
-                LOCAL_PEERPID,
-                std::ptr::from_mut(&mut pid).cast(),
-                &mut len,
-            )
-        };
-        if result != 0 {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(pid as u32)
     }
 }
 

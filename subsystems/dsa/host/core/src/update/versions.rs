@@ -196,22 +196,49 @@ pub fn channel_takes_image(release: ReleaseChannel, version: &str) -> bool {
     }
 }
 
+/// The names of the signed image lists, for each processor: the ones DSA 1.0 to 1.2 read, whose
+/// images run in a VM with a kernel of their own, and the ones for DSA with its kernel process.
+/// The two never share a file, so neither is offered an image it cannot start.
+const LIST_NAMES: [(&str, &str); 4] = [
+    ("images.json", "hosted-images.json"),
+    ("images-arm64.json", "hosted-images-arm64.json"),
+    ("images-prerelease.json", "hosted-images-prerelease.json"),
+    (
+        "images-prerelease-arm64.json",
+        "hosted-images-prerelease-arm64.json",
+    ),
+];
+
+/// `url` with its last path component `from` replaced by `to`; `None` when it has another one.
+fn with_list_name(url: &str, from: &str, to: &str) -> Option<String> {
+    let base = url.strip_suffix(from)?;
+    (base.is_empty() || base.ends_with(['/', '\\'])).then(|| format!("{base}{to}"))
+}
+
+/// The image list this DSA reads where its configuration names the one at `url`. A configuration
+/// kept from DSA 1.0 to 1.2 names a list whose images run in a VM; the list for this DSA is beside
+/// it. Any other address is read as it is.
+pub fn hosted_image_list_url(url: &str) -> String {
+    LIST_NAMES
+        .iter()
+        .find_map(|(old, new)| with_list_name(url, old, new))
+        .unwrap_or_else(|| url.to_string())
+}
+
 /// The address of the pre-release image list beside the stable one at `stable`: the release
-/// publishes `images-prerelease.json` beside `images.json`, and
-/// `images-prerelease-arm64.json` beside `images-arm64.json`. `None` for a list of another
-/// name, such as a folder a development build left, which has no pre-release list.
+/// publishes `hosted-images-prerelease.json` beside `hosted-images.json`, and
+/// `hosted-images-prerelease-arm64.json` beside `hosted-images-arm64.json`. `None` for a list of
+/// another name, such as a folder a development build left, which has no pre-release list.
 pub fn prerelease_image_list_url(stable: &str) -> Option<String> {
-    for (name, prerelease) in [
-        ("images-arm64.json", "images-prerelease-arm64.json"),
-        ("images.json", "images-prerelease.json"),
-    ] {
-        if let Some(base) = stable.strip_suffix(name) {
-            if base.is_empty() || base.ends_with(['/', '\\']) {
-                return Some(format!("{base}{prerelease}"));
-            }
-        }
-    }
-    None
+    [
+        (
+            "hosted-images-arm64.json",
+            "hosted-images-prerelease-arm64.json",
+        ),
+        ("hosted-images.json", "hosted-images-prerelease.json"),
+    ]
+    .iter()
+    .find_map(|(name, prerelease)| with_list_name(stable, name, prerelease))
 }
 
 /// How images are ordered, newest last: by major version, then build (which carries the

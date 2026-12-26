@@ -26,7 +26,24 @@ on post-fs-data && property:ro.boot.dsa.widevine=on
 # empty, for any other DRM module. The vendor's toybox removes it, as root, in a domain that may
 # touch nothing else (sepolicy/widevine.cil). A boot whose host says nothing either way (the
 # host could not read its record) leaves it as it is.
+#
+# The host says "off" at every boot without the module, so the removal, which nearly always finds
+# nothing, runs beside the rest of the start. The folder is there again before the first program
+# that could want it: DRM services are started at boot (class hal), and early-boot, the trigger
+# before it, waits for the removal, which has long ended by then, and makes the folder. The
+# property says "stopped" before the start, so a removal init could not start is not waited for.
+service dsa_widevine_reset /vendor/bin/toybox_vendor rm -rf /data/vendor/mediadrm
+    user root
+    group root
+    seclabel u:r:dsa_widevine_reset:s0
+    disabled
+    oneshot
+
 on post-fs-data && property:ro.boot.dsa.widevine=off
-    exec u:r:dsa_widevine_reset:s0 root root -- /vendor/bin/toybox_vendor rm -rf /data/vendor/mediadrm
+    setprop init.svc.dsa_widevine_reset stopped
+    start dsa_widevine_reset
+
+on early-boot && property:ro.boot.dsa.widevine=off
+    wait_for_prop init.svc.dsa_widevine_reset stopped
     mkdir /data/vendor/mediadrm 0770 media mediadrm
     restorecon_recursive /data/vendor/mediadrm

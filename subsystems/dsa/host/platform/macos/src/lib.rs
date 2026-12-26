@@ -63,7 +63,6 @@ pub mod wm;
 #[cfg(target_os = "macos")]
 pub mod adb_discovery;
 #[cfg(target_os = "macos")]
-pub mod fetch;
 #[cfg(target_os = "macos")]
 pub mod gfx;
 #[cfg(target_os = "macos")]

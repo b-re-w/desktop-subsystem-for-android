@@ -4,7 +4,7 @@
 //! reads no clock for it and says nothing.
 
 use dsx_memory::{Access, Attach, Memory, Step};
-use dsx_syscall::{Channel, Compartment, Request, Thread};
+use dsx_syscall::{Channel, Compartment, Exit, Request, Thread};
 use std::cell::{Cell, RefCell};
 use std::io::Write;
 use std::time::{Duration, Instant};
@@ -60,7 +60,7 @@ pub struct Applying {
 
 /// The compartment's calls that are counted, and the kinds of [`Step`] after them.
 const CALLS: usize = 4;
-const STEPS: usize = 7;
+const STEPS: usize = 8;
 
 impl Applying {
     /// A pass asked for the lock at `asked`, had it at `from`, and applied `changes` changes
@@ -100,6 +100,8 @@ impl Applying {
             took,
             calls: one,
             slow: to.slow.into_inner(),
+            #[cfg(feature = "settle-dump")]
+            settling: to.to.settling(),
             slow_views: to.slow_views.into_inner(),
             ..Passed::default()
         }
@@ -116,10 +118,13 @@ pub struct Passed {
     took: Duration,
     calls: [Count; CALLS + STEPS],
     slow: Count,
-    /// The slow ones that made a view or let go of one, and their cycles on a processor.
-    slow_views: (Count, u64),
+    #[cfg(feature = "settle-dump")]
+    settling: dsx_syscall::Settling,
+    /// The slow ones that made a view or let go of one.
+    slow_views: SlowViews,
     named: u64,
     let_go: u64,
+    own: Given,
 }
 
 impl Passed {
@@ -130,6 +135,11 @@ impl Passed {
             let_go,
             ..self
         }
+    }
+
+    /// The pass gave the process pages of its own, as `own` counted them.
+    pub fn with_own(self, own: Given) -> Self {
+        Self { own, ..self }
     }
 
     /// Counts the pass for the thread of `channel`, which made it, in a build that counts.
@@ -154,7 +164,20 @@ impl Passed {
                 _channel.did(times, count.0);
                 _channel.did(took, ns(count.1));
             }
+            if self.locked >= SLOW {
+                _channel.did(Work::LockedLong, 1);
+                _channel.did(Work::LockedLongly, ns(self.locked));
+            }
             for (work, more) in [
+                (Work::Same, self.calls[CALLS + SAME].0),
+                (Work::Filled, self.settling.filled),
+                (Work::Filling, self.settling.filling),
+                (Work::Forgot, self.settling.forgot),
+                (Work::Forgetting, self.settling.forgetting),
+                (Work::Canceled, self.settling.canceled),
+                (Work::Owned, self.own.times),
+                (Work::OwnedNext, self.own.next),
+                (Work::OwnedNear, self.own.near),
                 (Work::Passes, 1),
                 (Work::Changes, self.changes),
                 (Work::Applied, ns(self.took)),
@@ -171,9 +194,11 @@ impl Passed {
                 (Work::LetGo, self.let_go),
                 (Work::Slow, self.slow.0),
                 (Work::Slowly, ns(self.slow.1)),
-                (Work::SlowViews, self.slow_views.0 .0),
-                (Work::SlowViewing, ns(self.slow_views.0 .1)),
-                (Work::SlowViewCycles, self.slow_views.1),
+                (Work::SlowViews, self.slow_views.all.0),
+                (Work::SlowViewing, ns(self.slow_views.all.1)),
+                (Work::SlowViewCycles, self.slow_views.cycles),
+                (Work::SlowViewingUnmade, ns(self.slow_views.unmade)),
+                (Work::SlowViewingLow, ns(self.slow_views.low)),
             ] {
                 _channel.did(work, more);
             }
@@ -186,21 +211,256 @@ pub fn ran(_channel: &Channel, _thread: &Thread<'_>, _from: Option<Instant>) {
     #[cfg(feature = "settle-dump")]
     {
         use dsx_syscall::channel::counts::Work;
+        /// A run this long is no call's and no touch's.
+        const LONG_RUN: Duration = Duration::from_millis(100);
+        cycled(_channel, On::Running);
+        let on = IN_RUN.take();
+        let took = since(_from);
+        if took >= LONG_RUN {
+            _channel.did(Work::LongRuns, 1);
+            _channel.did(Work::LongRan, took.as_nanos() as u64);
+            _channel.did(Work::LongRanCycles, on);
+        }
         _channel.did(Work::Runs, 1);
-        _channel.did(Work::Ran, since(_from).as_nanos() as u64);
+        _channel.did(Work::Ran, took.as_nanos() as u64);
         _channel.did(Work::LeftForHost, _thread.left_for_host());
     }
 }
 
+/// What a thread did until now.
+// Attaching pieces is counted where the kernel's code runs in a compartment, and in a build that counts.
+#[cfg_attr(
+    not(all(feature = "settle-dump", target_arch = "x86_64")),
+    allow(dead_code)
+)]
+#[derive(Clone, Copy, PartialEq)]
+pub enum On {
+    Waiting,
+    Applying,
+    Attaching,
+    Running,
+}
+
+#[cfg(feature = "settle-dump")]
+thread_local! {
+    /// The thread's cycles when they were counted last, 0 before the first time.
+    static COUNTED: Cell<u64> = const { Cell::new(0) };
+    /// Those since its last answer, which its run is made of.
+    static IN_RUN: Cell<u64> = const { Cell::new(0) };
+}
+
+/// Counts for the thread of `channel`, which calls, the cycles it was on a processor for since this was
+/// called last, as `on`, in a build that counts.
+pub fn cycled(_channel: &Channel, _on: On) {
+    #[cfg(feature = "settle-dump")]
+    {
+        use dsx_syscall::channel::counts::Work;
+        let now = cycles();
+        let before = COUNTED.replace(now);
+        let more = now.saturating_sub(before);
+        let work = match _on {
+            On::Waiting if before == 0 => Work::CyclesFirst,
+            On::Waiting => Work::CyclesWaiting,
+            On::Applying => Work::CyclesApplying,
+            On::Attaching => Work::CyclesAttaching,
+            On::Running => Work::CyclesRunning,
+        };
+        _channel.did(work, more);
+        IN_RUN.set(match _on {
+            On::Waiting => 0,
+            _ => IN_RUN.get() + more,
+        });
+    }
+}
+
+/// Counts for the thread of `channel` that the kernel's code in the compartment reached for the piece
+/// from byte `from`, which the process `has` or the kernel is asked for, in a build that counts.
+/// `constant` says that it is of the kernel's code or constants.
+#[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
+pub fn reached(_channel: &Channel, _from: u64, _has: bool, _constant: bool) {
+    #[cfg(feature = "settle-dump")]
+    {
+        use dsx_syscall::channel::counts::Work;
+        use std::sync::Mutex;
+        /// The pieces that this process asked for.
+        static ASKED: Mutex<std::collections::BTreeSet<u64>> =
+            Mutex::new(std::collections::BTreeSet::new());
+        if _has {
+            return _channel.did(Work::PieceFound, 1);
+        }
+        _channel.did(Work::PieceAsked, 1);
+        let mut asked = ASKED.lock().unwrap_or_else(|held| held.into_inner());
+        let again = !asked.insert(_from);
+        if _constant {
+            _channel.did(Work::PieceConstant, 1);
+        } else if again {
+            _channel.did(Work::PieceAgain, 1);
+        }
+    }
+}
+
+/// Counts for the thread of `channel` that it attached a piece of the kernel's memory since `from`, in a
+/// build that counts.
+#[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
+pub fn attached(_channel: &Channel, _from: Option<Instant>) {
+    #[cfg(feature = "settle-dump")]
+    {
+        use dsx_syscall::channel::counts::Work;
+        cycled(_channel, On::Attaching);
+        _channel.did(Work::PieceAttached, 1);
+        _channel.did(Work::PieceAttaching, since(_from).as_nanos() as u64);
+    }
+}
+
+/// Why a thread left the kernel's code in the middle.
+#[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
+#[derive(Clone, Copy)]
+pub enum Leaves {
+    Fault,
+    Stopped,
+    WithoutPiece,
+}
+
+/// Counts for the thread of `channel` that it left the kernel's code for `why`, in a build that counts.
+/// `call` is what the kernel's registers have for the call's number, which is none for a touch.
+#[cfg_attr(
+    not(all(feature = "settle-dump", target_arch = "x86_64")),
+    allow(dead_code)
+)]
+pub fn leaves(_channel: &Channel, _why: Leaves, _call: Option<u64>) {
+    #[cfg(feature = "settle-dump")]
+    {
+        use dsx_syscall::channel::counts::Work;
+        /// No call has a number like this.
+        const NO_CALL: u64 = 1024;
+        let work = match _why {
+            Leaves::Fault => Work::LeftAtFault,
+            Leaves::Stopped => Work::LeftStopped,
+            Leaves::WithoutPiece => Work::LeftWithoutPiece,
+        };
+        _channel.did(work, 1);
+        match _call.filter(|&call| call < NO_CALL) {
+            Some(call) => _channel.leaves_in(call),
+            None => _channel.did(Work::LeftNoCall, 1),
+        }
+    }
+}
+
+/// Which way a touch of memory went that the process does not have.
+// None goes to the kernel's code on a processor for which that is not written.
+#[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
+pub enum Touch {
+    /// The kernel's code in the compartment hears of it.
+    Heard,
+    /// It is done with it there.
+    There,
+    /// What was queued for the process already may be all there is to it.
+    Given,
+    /// It is none: the thread was stopped, and the kernel's code in the compartment hears of that.
+    Stopped,
+}
+
+/// Counts for the thread of `channel` what comes of a touch, in a build that counts.
+#[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
+pub fn touched(_channel: &Channel, _way: Touch) {
+    #[cfg(feature = "settle-dump")]
+    {
+        use dsx_syscall::channel::counts::Work;
+        let work = match _way {
+            Touch::Heard => Work::Touched,
+            Touch::There => Work::TouchedThere,
+            Touch::Given => Work::TouchedGiven,
+            Touch::Stopped => Work::StoppedThere,
+        };
+        _channel.did(work, 1);
+    }
+}
+
+/// Counts for the thread of `channel` which instruction touched memory, where `exit` says that one
+/// did and it is one that repeats, in a build that counts.
+pub fn repeated(_channel: &Channel, _thread: &Thread<'_>, _exit: &Exit) {
+    #[cfg(all(feature = "settle-dump", target_arch = "x86_64"))]
+    {
+        use dsx_syscall::channel::counts::Work;
+        if !matches!(_exit, Exit::Memory { write: true, .. } | Exit::Touched) {
+            return;
+        }
+        if let Ok(Some((copies, left))) = _thread.left_to_repeat() {
+            let (work, bytes) = match copies {
+                false => (Work::Filler, Work::FillerLeft),
+                true => (Work::Copier, Work::CopierLeft),
+            };
+            _channel.did(work, 1);
+            _channel.did(bytes, left);
+        }
+    }
+}
+
+/// Where [`Step::Same`] is among the steps.
+const SAME: usize = 7;
+
+/// How often a thread was given pages of the process's own, and where they came to be beside those
+/// it was given before: whether one answer for several pages would have been for pages it uses.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct Given {
+    times: u64,
+    next: u64,
+    near: u64,
+}
+
+/// The pages of the process's own a thread was given last, each run by where it begins and ends.
+/// A thread goes on in a few places at once, such as what it copies to and what it notes of it.
+#[derive(Clone, Copy, Default)]
+struct Lately {
+    runs: [(u64, u64); 8],
+    oldest: usize,
+}
+
+impl Lately {
+    fn given(&mut self, guest: u64, pages: u64, counted: &mut Given) {
+        let (from, to) = (guest, guest + pages * dsx_memory::PAGE);
+        let block = |at: u64| at / dsx_memory::VIEW;
+        let mut runs = self.runs.iter().filter(|(start, end)| start != end);
+        counted.times += 1;
+        if (runs.clone()).any(|&(start, end)| end == from || start == to) {
+            counted.next += 1;
+        } else if runs
+            .any(|&(start, end)| block(start) <= block(from) && block(from) <= block(end - 1))
+        {
+            counted.near += 1;
+        }
+        self.runs[self.oldest] = (from, to);
+        self.oldest = (self.oldest + 1) % self.runs.len();
+    }
+}
+
+/// Counts in `counted` that the calling thread was given `pages` pages of the process's own at
+/// `guest`.
+pub fn given(guest: u64, pages: u64, counted: &mut Given) {
+    thread_local!(static LATELY: RefCell<Lately> = RefCell::default());
+    LATELY.with_borrow_mut(|lately| lately.given(guest, pages, counted));
+}
+
 /// A call in a pass that took longer waited for something: no such call has that much to do.
 const SLOW: Duration = Duration::from_micros(200);
+
+/// The slow calls that made a view of a file or let go of one, and what tells why.
+#[derive(Clone, Copy, Default)]
+struct SlowViews {
+    all: Count,
+    /// How many cycles the thread was on a processor for in them.
+    cycles: u64,
+    /// Their time while the process had no partition yet, and in a low process.
+    unmade: Duration,
+    low: Duration,
+}
 
 /// A compartment whose calls are counted, and what is asked of the host beside it.
 pub struct Timed<'a> {
     to: &'a Compartment,
     took: RefCell<[Count; CALLS + STEPS]>,
     slow: RefCell<Count>,
-    slow_views: RefCell<(Count, u64)>,
+    slow_views: RefCell<SlowViews>,
     /// The call that took longest, and how long.
     longest: Cell<(usize, Duration)>,
 }
@@ -218,9 +478,20 @@ const NAMES: [&str; CALLS + STEPS] = [
     "dropping pages",
     "making a view",
     "letting go of a view",
+    "nothing new",
 ];
 /// The first of the two that are of views.
 const VIEWS: usize = 9;
+
+/// How many cycles all threads of this process were on a processor for until now.
+fn all_cycles() -> u64 {
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    use windows_sys::Win32::System::WindowsProgramming::QueryProcessCycleTime;
+    let mut cycles = 0;
+    // SAFETY: the call fills the value, for this process. It leaves 0 when it fails.
+    unsafe { QueryProcessCycleTime(GetCurrentProcess(), &mut cycles) };
+    cycles
+}
 
 /// How many cycles the calling thread was on a processor for until now.
 fn cycles() -> u64 {
@@ -250,17 +521,24 @@ impl<'a> Timed<'a> {
     }
 
     fn count<T>(&self, which: usize, call: impl FnOnce() -> T) -> T {
-        let on = (cfg!(feature = "settle-dump") && which >= VIEWS).then(cycles);
+        let on =
+            (cfg!(feature = "settle-dump") && which >= VIEWS).then(|| (self.to.rests(), cycles()));
         let from = clock();
         let answer = call();
         let one = Count(1, since(from));
         self.took.borrow_mut()[which].join(one);
         if one.1 >= SLOW {
             self.slow.borrow_mut().join(one);
-            if let Some(on) = on {
+            if let Some((unmade, on)) = on {
                 let mut views = self.slow_views.borrow_mut();
-                views.0.join(one);
-                views.1 += cycles().saturating_sub(on);
+                views.cycles += cycles().saturating_sub(on);
+                views.all.join(one);
+                if unmade {
+                    views.unmade += one.1;
+                }
+                if crate::priority::low() {
+                    views.low += one.1;
+                }
             }
         }
         if one.1 > self.longest.get().1 {
@@ -295,6 +573,10 @@ impl Attach for Timed<'_> {
         self.count(2, || Attach::settle(self.to))
     }
 
+    fn settle_after(&self, asked: &dyn Fn()) -> Result<(), Self::Error> {
+        self.count(2, || Attach::settle_after(self.to, asked))
+    }
+
     fn release(&self, memory: Memory) -> Result<(), Self::Error> {
         self.count(3, || Attach::release(self.to, memory))
     }
@@ -308,6 +590,7 @@ impl Attach for Timed<'_> {
             Step::Drop => 4,
             Step::View => 5,
             Step::Unview => 6,
+            Step::Same => SAME,
         };
         self.count(CALLS + which, work)
     }
@@ -479,7 +762,8 @@ impl Spent {
              us), {} other ({} us), {} us applying changes, {} us in their own code over {} runs \
              (longest {} us); {} pieces, {} changes in {} passes, waited for the lock {}, \
              attached {}, detached {}, settled {}, released {}; pieces mapped {}, unmapped {}, \
-             let go of {}, own pages made {}, dropped {}, views made {}, gone {}\n",
+             let go of {}, own pages made {}, dropped {}, views made {}, gone {}; {} million \
+             cycles on a processor in all\n",
             std::process::id(),
             self.ended.0,
             self.ended.1.as_micros(),
@@ -508,6 +792,7 @@ impl Spent {
             applying.host[4],
             applying.host[5],
             applying.host[6],
+            all_cycles() / 1_000_000,
         );
         // Nobody may listen any more; the process ends all the same.
         let _ = std::io::stderr().write_all(line.as_bytes());
@@ -517,6 +802,53 @@ impl Spent {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nfr4_pages_given_beside_or_near_the_last_ones_are_told_from_others() {
+        let (page, block) = (dsx_memory::PAGE, dsx_memory::VIEW);
+        let (mut lately, mut counted) = (Lately::default(), Given::default());
+        let of = |times, next, near| Given { times, next, near };
+        let mut given = |at, pages| {
+            lately.given(at, pages, &mut counted);
+            counted
+        };
+        assert_eq!(given(16 * block, 2), of(1, 0, 0));
+        // Right after them, right before them, and in their 64 KiB.
+        assert_eq!(given(16 * block + 2 * page, 1), of(2, 1, 0));
+        assert_eq!(given(16 * block - page, 1), of(3, 2, 0));
+        assert_eq!(given(16 * block + 9 * page, 1), of(4, 2, 1));
+        // Elsewhere, and in the first place again after that.
+        assert_eq!(given(90 * block, 1), of(5, 2, 1));
+        assert_eq!(given(16 * block + 3 * page, 1), of(6, 3, 1));
+        // Eight others later the first is forgotten.
+        for other in 0..8 {
+            given((200 + 2 * other) * block, 1);
+        }
+        assert_eq!(given(90 * block + page, 1), of(15, 3, 1));
+    }
+
+    /// A thread that works is on a processor, and one that waits is not: the clock says the same of both.
+    #[cfg(feature = "settle-dump")]
+    #[test]
+    fn x_nfr2_a_run_that_waits_is_told_from_one_that_works_by_its_cycles() {
+        use dsx_syscall::channel::counts::Work;
+        let spent = |works: bool| {
+            let channel = Channel::create(Channel::SPIN).unwrap();
+            cycled(&channel, On::Waiting);
+            let began = Instant::now();
+            while began.elapsed() < Duration::from_millis(30) {
+                match works {
+                    true => std::hint::spin_loop(),
+                    false => std::thread::sleep(Duration::from_millis(30)),
+                }
+            }
+            cycled(&channel, On::Running);
+            assert_eq!(channel.work(Work::CyclesApplying), 0);
+            channel.work(Work::CyclesRunning)
+        };
+        let (works, waits) = (spent(true), spent(false));
+        assert!(works > 4 * waits, "{works} and {waits}");
+    }
 
     #[test]
     fn nfr1_a_process_counts_the_calls_and_the_clocks_of_every_thread_that_ended() {

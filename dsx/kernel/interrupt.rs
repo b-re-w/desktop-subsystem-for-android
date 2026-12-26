@@ -23,7 +23,9 @@
 use std::io;
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering};
-use std::sync::{Mutex, MutexGuard, RwLock};
+use std::sync::{Mutex, MutexGuard, OnceLock, RwLock};
+
+use crate::image::Stacks;
 
 #[cfg_attr(windows, path = "interrupt.mingw.rs")]
 #[cfg_attr(unix, path = "interrupt.posix.rs")]
@@ -33,16 +35,19 @@ mod host;
 #[cfg_attr(target_arch = "aarch64", path = "interrupt_aarch64.rs")]
 mod processor;
 
+pub(crate) use host::frame;
 pub(crate) use processor::{bring, dsx_kernel_back, resume, Frame};
-#[cfg(all(windows, target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 pub(crate) use processor::{
     AX, BP, BX, CX, DI, DX, FLAGS, IP, R10, R11, R12, R13, R14, R15, R8, R9, SI, SP,
 };
 #[cfg(target_arch = "aarch64")]
 pub(crate) use processor::{FRAME, PC, PSTATE, SP, X15};
 
-/// A kernel stack is this long, at a multiple of it in the kernel's memory, and its last words
-/// say whether its processor takes interrupts and which processor that is (`asm/stack.h`).
+/// A kernel stack is this long, and its last words say whether its processor takes interrupts and
+/// which processor that is. The way back into the kernel's code has these numbers in its
+/// instructions, so a kernel that says others in its image is not started ([`stacks_in`]). Where
+/// the stacks are is the kernel's to say.
 const STACK: u64 = 16 << 10;
 const IRQS_ON_AT: u64 = 2 * 8;
 const PROCESSOR_AT: u64 = 3 * 8;
@@ -54,8 +59,9 @@ static OUT: AtomicU64 = AtomicU64::new(0);
 static OUT_FLAGS: AtomicU64 = AtomicU64::new(0);
 static OUT_RETURN: AtomicU64 = AtomicU64::new(0);
 
-// The kernel's memory, its image's code and the range of the code it makes, while it runs.
-// [`dsx_kernel_back`] reads the memory's place and size, and the next three words, itself.
+// The memory the kernel's stacks are in, from where one may begin, its image's code and the range
+// of the code it makes, while it runs. [`dsx_kernel_back`] reads the memory's place and size, and
+// the next three words, itself.
 static MEMORY: AtomicU64 = AtomicU64::new(0);
 static MEMORY_SIZE: AtomicU64 = AtomicU64::new(0);
 static CODE: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
@@ -81,15 +87,41 @@ pub(crate) struct Interrupts {
     /// stack pointer: on x86-64 [`resume`] has the thread find them there.
     #[cfg(target_arch = "x86_64")]
     resumes: Box<[[AtomicU64; 2]]>,
+    /// For each processor, the record of a touch on its way to the kernel's stack ([`enter`]). Only
+    /// a kernel that takes its touches itself has any.
+    touches: OnceLock<Box<[processor::Kept]>>,
     _host: host::Installed,
 }
 
+/// Where the kernel's stacks are, one after the other: in its `memory`, or among its mappings, for
+/// which it has the addresses `window`. `None` for stacks whose words this host does not look for
+/// where the kernel has them.
+pub(crate) fn stacks_in(
+    stacks: Stacks,
+    memory: Range<u64>,
+    window: Range<u64>,
+) -> Option<Range<u64>> {
+    let read = Stacks {
+        size: STACK,
+        interrupts_on: IRQS_ON_AT,
+        processor: PROCESSOR_AT,
+        ..stacks
+    };
+    if stacks != read || stacks.after >= STACK {
+        return None;
+    }
+    let all = if stacks.mapped { window } else { memory };
+    let start = all.start.checked_add(stacks.after)?;
+    let length = all.end.checked_sub(start)?;
+    Some(start..start + (length - length % STACK))
+}
+
 impl Interrupts {
-    /// Brings `processors` processors of a kernel in `memory`, whose image's code is `code`
-    /// and which makes code in `made`, to the interrupts in their words at `pending`, from now
-    /// until this is dropped.
+    /// Brings `processors` processors of a kernel, whose stacks are in `stacks` ([`stacks_in`]),
+    /// whose image's code is `code` and which makes code in `made`, to the interrupts in their
+    /// words at `pending`, from now until this is dropped.
     pub(crate) fn new(
-        memory: Range<u64>,
+        stacks: Range<u64>,
         code: Range<u64>,
         made: Range<u64>,
         pending: *const AtomicU64,
@@ -102,6 +134,7 @@ impl Interrupts {
             resumes: (0..processors)
                 .map(|_| [AtomicU64::new(0), AtomicU64::new(0)])
                 .collect(),
+            touches: OnceLock::new(),
             _host: host::Installed::new()?,
         });
         CODE[0].store(code.start, Ordering::Release);
@@ -111,8 +144,8 @@ impl Interrupts {
         IN_HOST.store(interrupts.in_host.as_ptr().cast_mut(), Ordering::Release);
         PENDING.store(pending.cast_mut(), Ordering::Release);
         COUNT.store(processors as u64, Ordering::Release);
-        MEMORY.store(memory.start, Ordering::Release);
-        MEMORY_SIZE.store(memory.end - memory.start, Ordering::Release);
+        MEMORY.store(stacks.start, Ordering::Release);
+        MEMORY_SIZE.store(stacks.end - stacks.start, Ordering::Release);
         INTERRUPTS.store(
             std::ptr::from_ref(&*interrupts).cast_mut(),
             Ordering::Release,
@@ -153,6 +186,40 @@ pub(crate) fn told(entry: u64, on: u64, out: u64, flags: u64, ret: u64) {
     OUT_FLAGS.store(flags, Ordering::Release);
     OUT_RETURN.store(ret, Ordering::Release);
     ENTRY.store(entry, Ordering::Release);
+}
+
+/// The kernel takes touches of its mappings itself from now on: its host call `fault_entry`.
+pub(crate) fn take_touches() {
+    if let Some(interrupts) = interrupts() {
+        interrupts.touches.get_or_init(|| {
+            (0..interrupts.in_host.len())
+                .map(|_| std::array::from_fn(|_| AtomicU64::new(0)))
+                .collect()
+        });
+    }
+}
+
+/// Has the thread of the kernel's code that `state` are the registers of go on at the kernel's `entry`
+/// for a touch of `address`, which was a write if `written`: `state` is what the thread is given for
+/// that, and its processor's interrupts are off. `false`, with everything as it was, when the stack has
+/// no room for the record.
+///
+/// The thread is in the host's handler of the fault, which on Windows is on the kernel's stack, right
+/// below what the code has there. So the record waits in memory of the host's, and the thread writes it
+/// to the stack itself once it is out of the handler, on its way to the entry. With its interrupts off
+/// nothing makes another record meanwhile.
+pub(crate) fn enter(state: &mut Frame, entry: u64, address: u64, written: bool) -> bool {
+    interrupts()
+        .and_then(|interrupts| interrupts.touches.get()?.get(crate::time::processor()))
+        .and_then(|kept| processor::enter(state, kept, entry, address, written))
+        .is_some()
+}
+
+/// Where the kernel keeps, for its code with its stack pointer at `sp`, whether the processor takes
+/// interrupts: any word but 0 there says that it does. A stack pointer that a fault left may be
+/// anywhere, so whoever reads the word looks first whether it is there.
+pub(crate) fn takes_at(sp: u64) -> Option<u64> {
+    stack_end(sp)?.checked_sub(IRQS_ON_AT)
 }
 
 /// The calling thread is the kernel's processor `processor` until this is dropped.
@@ -219,7 +286,7 @@ pub(crate) fn kernel_code(ip: u64) -> bool {
     within(&CODE) || within(&MADE)
 }
 
-/// The end of the kernel stack that `sp` is on, if it is in the kernel's memory.
+/// The end of the kernel stack that `sp` is on, if it is in the memory of the kernel's stacks.
 pub(crate) fn stack_end(sp: u64) -> Option<u64> {
     let base = MEMORY.load(Ordering::Acquire);
     let offset = sp.checked_sub(base)?;
@@ -229,7 +296,14 @@ pub(crate) fn stack_end(sp: u64) -> Option<u64> {
     Some(base + (offset | (STACK - 1)) + 1)
 }
 
-/// The word of the kernel's memory at `at`.
+/// Where the kernel stack that `sp` is on begins, below which is something else's memory.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn stack_start(sp: u64) -> Option<u64> {
+    stack_end(sp).map(|end| end - STACK)
+}
+
+/// The word at `at` of the memory of the kernel's stacks. A kernel that maps its stacks has nothing at
+/// some addresses there, so only a word of a stack that is in use is asked for.
 pub(crate) fn word(at: u64) -> Option<u64> {
     let base = MEMORY.load(Ordering::Acquire);
     let offset = at.checked_sub(base)?;
@@ -260,6 +334,17 @@ fn set_word(at: u64, value: u64) {
     }
 }
 
+/// Turns off the interrupts of the task whose kernel stack `sp` is on, and says whether they were
+/// on. The task's code ran in its program's compartment, and its processor waits in the host.
+pub(crate) fn turn_off(sp: u64) -> bool {
+    let Some(at) = stack_end(sp).map(|end| end - IRQS_ON_AT) else {
+        return false;
+    };
+    let on = word(at).is_some_and(|word| word != 0);
+    set_word(at, 0);
+    on
+}
+
 /// What a thread had before it was sent to the kernel's entry for interrupts, when the host
 /// reports a fault of the thread at the entry itself, with its stack pointer at `sp`: the
 /// record there, and its processor takes interrupts again as it did. `None` for a fault
@@ -285,4 +370,64 @@ pub(crate) fn before_entry(ip: u64, sp: u64) -> Option<Frame> {
     }
     set_word(end - IRQS_ON_AT, 1);
     Some(frame)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What the Linux kernel's own header gives `name`, in words.
+    fn linux(name: &str) -> u64 {
+        let header = include_str!("linux/arch/hosted/include/asm/stack.h");
+        let line = (header.lines())
+            .find_map(|line| line.strip_prefix("#define ")?.strip_prefix(name))
+            .expect("the header has it");
+        line.trim().parse().expect("a number")
+    }
+
+    #[test]
+    fn fr48_the_words_of_a_linux_stack_are_where_they_were() {
+        assert_eq!((STACK, IRQS_ON_AT, PROCESSOR_AT), (16384, 16, 24));
+        assert_eq!(linux("HOSTED_STACK_IRQS_ON") * 8, IRQS_ON_AT);
+        assert_eq!(linux("HOSTED_STACK_CPU") * 8, PROCESSOR_AT);
+        assert_eq!(4096 << linux("THREAD_SIZE_ORDER"), STACK);
+        let (memory, window) = (0x4000_0000..0x8000_0000, 0x10_0000_0000..0x20_0000_0000);
+        // The whole of the memory, as before the kernel said it.
+        assert_eq!(
+            stacks_in(Stacks::LINUX, memory.clone(), window),
+            Some(memory)
+        );
+    }
+
+    #[test]
+    fn gfr1_a_kernel_says_where_its_stacks_are() {
+        let (memory, window) = (0x4000_0000..0x8000_0000, 0x10_0000_0000..0x10_0010_0000);
+        let stacks = Stacks {
+            after: 4096,
+            mapped: true,
+            ..Stacks::LINUX
+        };
+        let within = |stacks| stacks_in(stacks, memory.clone(), window.clone());
+        assert_eq!(within(stacks), Some(0x10_0000_1000..0x10_000f_d000));
+        for wrong in [
+            Stacks {
+                size: 32 << 10,
+                ..stacks
+            },
+            Stacks {
+                interrupts_on: 8,
+                ..stacks
+            },
+            Stacks {
+                processor: 32,
+                ..stacks
+            },
+            Stacks {
+                after: 16 << 10,
+                ..stacks
+            },
+        ] {
+            assert_eq!(within(wrong), None);
+        }
+    }
 }

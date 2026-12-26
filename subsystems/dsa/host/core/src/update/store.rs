@@ -14,46 +14,20 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::{self, Read, Write};
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
+use dsx_api::update::download::{download_checked, DownloadFailure, Expected};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 use super::manifest::{is_plain_name, ImageEntry, Manifest};
 use super::policy::{check_for, InstalledImage};
 use super::versions::{self, Channel, ChooseError, VersionReport};
-use super::{from_hex, to_hex, UpdateError};
+use super::UpdateError;
+use crate::direct_mapped_disk::MissingRoom;
 
-/// Downloads a URL.
-pub trait Fetch {
-    /// Writes the body of `url` to `out`, returning how many bytes were written.
-    fn fetch(&self, url: &str, out: &mut dyn Write) -> Result<u64, String>;
-
-    /// As [`Fetch::fetch`], asking with `user_agent` when one is given, for a server that
-    /// serves a file to some browsers only. A fetcher that cannot set one fetches as usual.
-    fn fetch_as(
-        &self,
-        url: &str,
-        user_agent: Option<&str>,
-        out: &mut dyn Write,
-    ) -> Result<u64, String> {
-        let _ = user_agent;
-        self.fetch(url, out)
-    }
-}
-
-/// Fetches `file:` URLs and plain paths, for a local mirror and for tests.
-pub struct FileFetch;
-
-impl Fetch for FileFetch {
-    fn fetch(&self, url: &str, out: &mut dyn Write) -> Result<u64, String> {
-        let path = url.strip_prefix("file://").unwrap_or(url);
-        let mut file = fs::File::open(path).map_err(|e| format!("opening {path}: {e}"))?;
-        io::copy(&mut file, out).map_err(|e| format!("reading {path}: {e}"))
-    }
-}
+pub use dsx_api::update::download::{Fetch, FileFetch};
 
 /// The file beside `state.json` that records which control protocol each image's Android
 /// talked to a host with ([`ImageStore::record_schema`]).
@@ -229,6 +203,8 @@ pub enum Recovery {
         broken: InstalledImage,
         current: InstalledImage,
     },
+    /// The current image is one DSA 1.0 to 1.2 ran in a VM, and there is no other here yet.
+    ForAVm { image: InstalledImage },
     /// The current image is broken and no other image is usable or named.
     NothingBetter { broken: InstalledImage },
 }
@@ -253,13 +229,36 @@ pub fn guest_arch() -> &'static str {
     }
 }
 
+/// Whether an image's `image.json`, `manifest`, says the image was made for a VM, as those of DSA
+/// 1.0 to 1.2 were: it holds the VM's own kernel, and names no mount table for a start on the
+/// kernel process.
+fn made_for_a_vm(manifest: &serde_json::Value) -> bool {
+    manifest["files"]
+        .as_object()
+        .is_some_and(|files| files.contains_key("bzImage") || files.contains_key("Image"))
+        && manifest["direct_mapped"]
+            .get("hosted_fstab_suffix")
+            .is_none()
+}
+
+/// Whether the image folder `dir` holds an image of DSA 1.0 to 1.2, which ran Android in a VM.
+/// This DSA cannot start one.
+pub fn image_is_for_a_vm(dir: &Path) -> bool {
+    fs::read(dir.join("image.json"))
+        .ok()
+        .and_then(|text| serde_json::from_slice(&text).ok())
+        .is_some_and(|manifest| made_for_a_vm(&manifest))
+}
+
 /// Whether the image folder `dir` holds files Android can boot from. An image with an
-/// `image.json` has every file it names, at the size it names, and its disks are VHDX files;
+/// `image.json` has every file it names, at the size it names, and its disks are VHDX files (a
+/// system disk of which the host keeps only the uncompressed one is there with that,
+/// [`crate::direct_mapped_disk::is_elsewhere`]);
 /// when it names its `arch`, that is the host's ([`guest_arch`]). An image from before
 /// images named their architecture is taken as it is: each architecture reads its own
 /// image list, so it only ever downloaded images of its own architecture.
 /// An older image without an `image.json` has at least one disk, and every disk in it is a
-/// VHDX file.
+/// VHDX file. An image made for a VM ([`image_is_for_a_vm`]) is not one this DSA boots.
 pub fn image_is_usable(dir: &Path) -> bool {
     let is_disk = |name: &str| name.to_ascii_lowercase().ends_with(".vhdx");
     match fs::read(dir.join("image.json")) {
@@ -270,6 +269,9 @@ pub fn image_is_usable(dir: &Path) -> bool {
             let Some(files) = manifest["files"].as_object() else {
                 return false;
             };
+            if made_for_a_vm(&manifest) {
+                return false;
+            }
             if manifest
                 .get("arch")
                 .is_some_and(|arch| arch.as_str() != Some(guest_arch()))
@@ -280,7 +282,8 @@ pub fn image_is_usable(dir: &Path) -> bool {
                 && files.iter().all(|(name, entry)| {
                     let path = dir.join(name);
                     let Ok(meta) = fs::metadata(&path) else {
-                        return false;
+                        return is_plain_name(name)
+                            && crate::direct_mapped_disk::is_elsewhere(dir, name);
                     };
                     is_plain_name(name)
                         && meta.is_file()
@@ -312,14 +315,71 @@ pub struct ImageStore {
     /// The version of the image the package installed last brought with this DSA
     /// ([`ImageStore::knowing_package_image`]).
     package_image: Option<String>,
+    /// Who follows the Android versions ([`ImageStore::follow_versions`]).
+    follower: Mutex<Option<VersionsFollower>>,
     /// Rung each time the store's state was written ([`ImageStore::ring_on_change`]).
     changed: Arc<crate::queue::Bells>,
     /// Hears what other programs write there ([`ImageStore::hearing_other_programs`]).
     others: Option<dsx_files::folder_watch::FolderWatch>,
+    /// What a downloaded image needs done before it is the current one
+    /// ([`ImageStore::before_current`]).
+    before_current: OnceLock<BeforeCurrent>,
+    /// The current image that was given up because its files were damaged, and why
+    /// ([`ImageStore::lose`]).
+    lost: Mutex<Option<(String, String)>>,
+    /// What knows which images have the copy a start needs ([`ImageStore::start_with`]).
+    copies: Mutex<Option<Weak<dyn StartCopies>>>,
 }
+
+/// Knows which images have the copy of their system disk that a start boots, and makes them.
+pub trait StartCopies: Send + Sync {
+    /// Whether the copy of the image `version` in `dir` is made.
+    fn is_there(&self, version: &str, dir: &Path) -> bool;
+    /// The room the copy of `version` lacked when it was last to be made, if that is why it is
+    /// not there.
+    fn missing_room(&self, version: &str) -> Option<MissingRoom>;
+    /// Makes the current image's copy, `version`'s, in the background when it could not be made
+    /// before.
+    fn try_again(&self, version: &str);
+}
+
+/// The image a start of Android boots ([`ImageStore::start_image`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StartImage {
+    pub image: InstalledImage,
+    /// The current image, when that is not the one booted: a new one that waits for its copy.
+    pub waiting: Option<InstalledImage>,
+}
+
+/// Told the Android versions a store offers.
+type VersionsFollower = Box<dyn Fn(&[u32]) + Send + Sync>;
+
+/// Readies a downloaded image, by its version and folder, before it is the current one.
+pub type BeforeCurrent = Box<dyn Fn(&str, &Path) + Send + Sync>;
 
 fn store_error(what: &str, path: &Path, error: impl std::fmt::Display) -> UpdateError {
     UpdateError::Store(format!("{what} {}: {error}", path.display()))
+}
+
+/// The supported majors `state` names, or this build's own.
+fn supported_by(state: &State) -> Vec<u32> {
+    if state.supported_majors.is_empty() {
+        versions::supported_majors()
+    } else {
+        state.supported_majors.clone()
+    }
+}
+
+/// The majors a user can open here: the supported ones, and the current image's, which runs
+/// even once it is supported no longer. An installation without an image records major 0.
+fn offered_majors(state: &State) -> Vec<u32> {
+    let mut majors = supported_by(state);
+    if state.current.android_major != 0 {
+        majors.push(state.current.android_major);
+    }
+    majors.sort_unstable();
+    majors.dedup();
+    majors
 }
 
 impl ImageStore {
@@ -357,8 +417,12 @@ impl ImageStore {
             build,
             installed: None,
             package_image: None,
+            follower: Mutex::new(None),
             changed: Arc::default(),
             others: None,
+            before_current: OnceLock::new(),
+            lost: Mutex::default(),
+            copies: Mutex::new(None),
         };
         if !store.state_path().exists() {
             if !is_plain_name(&installed.version) {
@@ -432,10 +496,90 @@ impl ImageStore {
         self.root.join("images").join(version)
     }
 
-    /// Whether the image named `version` has its files here. An installer that bundles no
-    /// image records a first image by name only, and nothing can boot from that.
+    /// Whether `dir` is the folder of an image in the store's own folder, where it may write and
+    /// remove.
+    pub fn is_own_folder(&self, dir: &Path) -> bool {
+        dir.parent()
+            .is_some_and(|images| images == self.root.join("images"))
+    }
+
+    /// Gives up the files of the image named `version`, which are damaged: they are removed. When
+    /// it is the current image, the state still names it, so the next check downloads the same
+    /// image again if nothing newer is offered, whatever the settings say of updates, as for a
+    /// computer without an image. `why` is what the user is told until then.
+    pub fn lose(&self, version: &str, why: &str) {
+        if self
+            .state()
+            .is_ok_and(|state| state.current.version == version)
+        {
+            *self.lost.lock().unwrap_or_else(|e| e.into_inner()) =
+                Some((version.to_string(), why.to_string()));
+        }
+        self.remove_image(version);
+    }
+
+    /// Why the current image has no files here, when they were given up as damaged
+    /// ([`lose`](Self::lose)) and it was not downloaded again yet.
+    pub fn lost_because(&self) -> Option<String> {
+        let current = self.state().ok()?.current.version;
+        let lost = self.lost.lock().unwrap_or_else(|e| e.into_inner());
+        lost.as_ref()
+            .filter(|(version, _)| *version == current && !self.has_image(version))
+            .map(|(_, why)| why.clone())
+    }
+
+    /// Whether `image` is the current image, whose files are not here (any more).
+    pub fn is_current_without_files(&self, state: &State, image: &ImageEntry) -> bool {
+        image.version == state.current.version
+            && image.android_major == state.current.android_major
+            && !self.image_dir(&image.version).is_dir()
+    }
+
+    /// Removes the store's own folder of the image named `version`, and rings the bells of
+    /// [`ring_on_change`](Self::ring_on_change): what else is kept for the image goes too.
+    fn remove_image(&self, version: &str) {
+        // A guest that still runs from it may hold its files; whatever stays is removed once an
+        // image is kept.
+        let _ = fs::remove_dir_all(self.own_image_dir(version));
+        self.changed.ring();
+    }
+
+    /// Whether the image named `version` is here for a start to boot. An installer that bundles no
+    /// image records a first image by name only, and nothing can boot from that; nor does this DSA
+    /// boot an image an earlier one ran in a VM ([`image_is_for_a_vm`]).
     pub fn has_image(&self, version: &str) -> bool {
-        self.image_dir(version).is_dir()
+        let dir = self.image_dir(version);
+        dir.is_dir() && !image_is_for_a_vm(&dir)
+    }
+
+    /// The current image, when it is one DSA 1.0 to 1.2 ran in a VM: this DSA was installed over
+    /// that one, and has no image of its own yet. It stays current, with its files, until an image
+    /// this DSA can start takes its place, so going back to the DSA before still finds it.
+    pub fn image_for_a_vm(&self) -> Option<InstalledImage> {
+        let current = self.state().ok()?.current;
+        image_is_for_a_vm(&self.image_dir(&current.version)).then_some(current)
+    }
+
+    /// What a new image has to be newer than: the current image, or, while that one is not here for
+    /// a start to boot ([`has_image`](Self::has_image)), only its Android major. Its revision then
+    /// says nothing: an image of DSA 1.2 can carry a higher one than the newest image for this DSA.
+    /// The major still counts, since the user's data was written by it and Android cannot read data
+    /// of a newer major.
+    pub(super) fn to_be_newer_than(&self, state: &State) -> InstalledImage {
+        if self.has_image(&state.current.version) {
+            return state.current.clone();
+        }
+        InstalledImage {
+            build: 0,
+            ..state.current.clone()
+        }
+    }
+
+    /// Whether a new image has to wait for the current one's trial
+    /// ([`State::trial_holds_updates`]). The trial of an image that no start boots here never ends,
+    /// so it holds nothing.
+    pub(super) fn trial_holds_updates(&self, state: &State) -> bool {
+        state.trial_holds_updates() && self.has_image(&state.current.version)
     }
 
     fn schemas_path(&self) -> PathBuf {
@@ -521,10 +665,99 @@ impl ImageStore {
     /// the current image is only a name (`none`, from an installer without an image), whose
     /// files are not here.
     pub fn installed_version(&self) -> Option<String> {
-        self.state()
+        self.start_image()
             .ok()
-            .map(|state| state.current.version)
+            .map(|start| start.image.version)
             .filter(|version| self.has_image(version))
+    }
+
+    /// Asks `copies` from now on which images have the copy a start needs. Returns the bells that
+    /// it rings when that changed. Without this every image counts as having it.
+    pub fn start_with(&self, copies: Weak<dyn StartCopies>) -> Arc<crate::queue::Bells> {
+        *self.copies.lock().unwrap_or_else(|e| e.into_inner()) = Some(copies);
+        Arc::clone(&self.changed)
+    }
+
+    fn copies(&self) -> Option<Arc<dyn StartCopies>> {
+        let copies = self.copies.lock().unwrap_or_else(|e| e.into_inner());
+        copies.as_ref()?.upgrade()
+    }
+
+    /// Whether the image `version` has the copy a start needs.
+    pub fn has_copy(&self, version: &str) -> bool {
+        self.copies()
+            .is_none_or(|copies| copies.is_there(version, &self.image_dir(version)))
+    }
+
+    /// The image before the current one, while the current one is on trial and this DSA can start
+    /// Android from the one before: it is here, and talks to this DSA.
+    pub fn image_before(&self, state: &State) -> Result<Option<InstalledImage>, UpdateError> {
+        let before = state.previous.as_ref().filter(|before| {
+            state.on_trial
+                && before.version != state.current.version
+                && self.has_image(&before.version)
+        });
+        let Some(before) = before else {
+            return Ok(None);
+        };
+        let problem = self.way_back_problem(dsa_protocol::SCHEMA_HASH_HEX)?;
+        Ok(problem.is_none().then(|| before.clone()))
+    }
+
+    /// The image a start boots now: the current one, or, while a new one on trial has no copy to
+    /// start from yet, the one before it, whose copy is there. With no such image it is the
+    /// current one, whose copy the start then makes, or says why it cannot.
+    pub fn start_image(&self) -> Result<StartImage, UpdateError> {
+        let state = self.state()?;
+        let before = if self.has_copy(&state.current.version) {
+            None
+        } else {
+            (self.image_before(&state)?).filter(|before| self.has_copy(&before.version))
+        };
+        Ok(match before {
+            Some(image) => StartImage {
+                image,
+                waiting: Some(state.current),
+            },
+            None => StartImage {
+                image: state.current,
+                waiting: None,
+            },
+        })
+    }
+
+    /// [`start_image`](Self::start_image) for a start that was already decided to boot `version`:
+    /// that image, while it is one of the two a start may boot. A copy made in between does not
+    /// change what a start boots.
+    pub fn start_image_as(&self, version: &str) -> Result<StartImage, UpdateError> {
+        let state = self.state()?;
+        if state.current.version == version {
+            return Ok(StartImage {
+                image: state.current,
+                waiting: None,
+            });
+        }
+        match self.image_before(&state)? {
+            Some(image) if image.version == version => Ok(StartImage {
+                image,
+                waiting: Some(state.current),
+            }),
+            _ => self.start_image(),
+        }
+    }
+
+    /// The room the copy of `version` lacks, when that is what keeps Android from starting from
+    /// it.
+    pub fn missing_room(&self, version: &str) -> Option<MissingRoom> {
+        self.copies()?.missing_room(version)
+    }
+
+    /// Has the copy of `version`, the current image, made in the background if it is not there,
+    /// also when it could not be made before.
+    pub fn make_copy_again(&self, version: &str) {
+        if let Some(copies) = self.copies() {
+            copies.try_again(version);
+        }
     }
 
     pub fn state(&self) -> Result<State, UpdateError> {
@@ -534,18 +767,37 @@ impl ImageStore {
     }
 
     fn write_state(&self, state: &State) -> Result<(), UpdateError> {
-        fs::create_dir_all(&self.root).map_err(|e| store_error("creating", &self.root, e))?;
+        let follower = self.follower.lock().unwrap_or_else(|e| e.into_inner());
+        // The state on disk, which another process may have written since this one last did.
+        let before = follower
+            .as_ref()
+            .and_then(|_| self.state().ok())
+            .map(|state| offered_majors(&state));
         let path = self.state_path();
-        let temporary = self.root.join("state.json.new");
         let text = serde_json::to_vec_pretty(state).expect("the state serialises");
-        let mut file =
-            fs::File::create(&temporary).map_err(|e| store_error("writing", &temporary, e))?;
-        file.write_all(&text)
-            .and_then(|()| file.sync_all())
-            .map_err(|e| store_error("writing", &temporary, e))?;
-        drop(file);
-        fs::rename(&temporary, &path).map_err(|e| store_error("replacing", &path, e))?;
+        // On the disk before the files of an image it no longer names go.
+        dsx_files::file_write::replace_on_disk(&path, &text, "json.new")
+            .map_err(|e| store_error("replacing", &path, e))?;
+        if let Some(tell) = &*follower {
+            let majors = offered_majors(state);
+            if before.as_ref() != Some(&majors) {
+                tell(&majors);
+            }
+        }
         self.changed.ring();
+        Ok(())
+    }
+
+    /// Tells `tell` the major versions this computer offers (those supported, and the current
+    /// image's) now, and again each time this store's state changes them: a release list that
+    /// adds or drops a version, or another version's image put in place. It is called where the
+    /// state is written, so nothing looks for a change. `tell` does not use the store.
+    pub fn follow_versions(
+        &self,
+        tell: impl Fn(&[u32]) + Send + Sync + 'static,
+    ) -> Result<(), UpdateError> {
+        tell(&offered_majors(&self.state()?));
+        *self.follower.lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(tell));
         Ok(())
     }
 
@@ -570,6 +822,13 @@ impl ImageStore {
         self.changed.add(bell.clone());
     }
 
+    /// Has `ready` called for each image this store downloads, once its files are checked and in
+    /// place and before it is the current one, so the start that applies it finds everything made.
+    /// What it cannot do the start does. The first caller's stays.
+    pub fn before_current(&self, ready: BeforeCurrent) {
+        let _ = self.before_current.set(ready);
+    }
+
     /// Downloads `image`, checks every file, and makes it current on trial. Refuses an
     /// image the rules do not allow, with the rule's reason.
     pub fn stage(
@@ -586,7 +845,7 @@ impl ImageStore {
     /// with no image to go back to ([`State::failed_trial`]), which a newer image replaces.
     pub fn trial_in_the_way(&self) -> Result<Option<String>, UpdateError> {
         let state = self.state()?;
-        Ok(state.trial_holds_updates().then(|| {
+        Ok(self.trial_holds_updates(&state).then(|| {
             format!(
                 "{} is still on trial: it is kept once Android has finished starting from it",
                 state.current.version
@@ -614,14 +873,17 @@ impl ImageStore {
             return Err(UpdateError::Refused(why));
         }
         let failed_trial = state.failed_trial().map(str::to_string);
-        check_for(
-            &state.current,
-            image,
-            manifest,
-            &state.failed,
-            state.older_allowed,
-        )
-        .map_err(UpdateError::Refused)?;
+        let again = self.is_current_without_files(&state, image);
+        if !again {
+            check_for(
+                &self.to_be_newer_than(&state),
+                image,
+                manifest,
+                &state.failed,
+                state.older_allowed,
+            )
+            .map_err(UpdateError::Refused)?;
+        }
         let staging = self
             .root
             .join("images")
@@ -643,6 +905,14 @@ impl ImageStore {
         let target = self.own_image_dir(&image.version);
         let _ = fs::remove_dir_all(&target);
         fs::rename(&staging, &target).map_err(|e| store_error("placing", &target, e))?;
+        if let Some(ready) = self.before_current.get() {
+            ready(&image.version, &target);
+        }
+        if again {
+            // The image it was before, whose trial goes on or was passed already.
+            self.changed.ring();
+            return Ok(());
+        }
         let replaced = std::mem::replace(&mut state.current, InstalledImage::of(image));
         let given_up = match failed_trial {
             Some(reason) => {
@@ -687,12 +957,7 @@ impl ImageStore {
 
     /// The supported majors: those the last release list named, or this build's own.
     pub fn supported_majors(&self) -> Result<Vec<u32>, UpdateError> {
-        let state = self.state()?;
-        Ok(if state.supported_majors.is_empty() {
-            versions::supported_majors()
-        } else {
-            state.supported_majors
-        })
+        Ok(supported_by(&self.state()?))
     }
 
     /// Records the supported majors a verified release list names. A chosen major that is not
@@ -1006,13 +1271,15 @@ impl ImageStore {
     /// ([`State::failed_trial`]) is replaced by the installer's image even when that one is
     /// older, as long as it is not of a lower major: it comes with this DSA, so this DSA can
     /// talk to it, and installing DSA again is then a way out. The failed image is recorded as
-    /// failed, and the previous image stays, as the last one that started here. The failed
-    /// image's files are removed unless it is newer than the installer's image, which keeps it
+    /// failed, and the previous image stays, as the last one that started here. An image of DSA 1.0
+    /// to 1.2 ([`image_for_a_vm`](Self::image_for_a_vm)) is replaced the same way, whatever its
+    /// revision, since this DSA cannot start it; its files stay until the new image has booted. The
+    /// failed image's files are removed unless it is newer than the installer's image, which keeps it
     /// to be tried again by the next build ([`retry_kept_image`](Self::retry_kept_image)).
     pub fn adopt_bundled(&self, bundled: &InstalledImage) -> Result<bool, UpdateError> {
         let mut state = self.state()?;
         let failed_trial = state.failed_trial().map(str::to_string);
-        let newer = bundled.order() > state.current.order();
+        let newer = bundled.order() > self.to_be_newer_than(&state).order();
         let instead_of_failed =
             failed_trial.is_some() && bundled.android_major >= state.current.android_major;
         if !(newer || instead_of_failed)
@@ -1058,12 +1325,23 @@ impl ImageStore {
     /// (the newest), or the image the installer put there. With none of those usable, it goes
     /// back to the installer's image by name, so that an installation without an image
     /// downloads its first one rather than waiting on files that will never boot.
+    ///
+    /// An image of DSA 1.0 to 1.2 ([`image_for_a_vm`](Self::image_for_a_vm)) is whole, but no start
+    /// here boots it. Another image takes its place only when it is not of an older major, which
+    /// could not read the user's data; with none, it stays current until the service has downloaded
+    /// one.
     pub fn recover(&self, installed: &InstalledImage) -> Result<Recovery, UpdateError> {
         let mut state = self.state()?;
         if image_is_usable(&self.image_dir(&state.current.version)) {
             return Ok(Recovery::Usable);
         }
         let broken = state.current.clone();
+        let for_a_vm = image_is_for_a_vm(&self.image_dir(&broken.version));
+        let oldest_major = if for_a_vm && !state.older_allowed {
+            broken.android_major
+        } else {
+            0
+        };
         let mut candidates: Vec<InstalledImage> = state.previous.iter().cloned().collect();
         let mut others = self.complete_images();
         others.sort_by_key(|image| std::cmp::Reverse(image.order()));
@@ -1073,12 +1351,14 @@ impl ImageStore {
         // tried again ([`retry_kept_image`](Self::retry_kept_image)).
         let usable = candidates.into_iter().find(|image| {
             image.version != broken.version
+                && image.android_major >= oldest_major
                 && !state.failed.contains(&image.version)
                 && is_plain_name(&image.version)
                 && image_is_usable(&self.image_dir(&image.version))
         });
         let next = match usable {
             Some(image) => image,
+            None if for_a_vm => return Ok(Recovery::ForAVm { image: broken }),
             None if broken.version != installed.version && is_plain_name(&installed.version) => {
                 installed.clone()
             }
@@ -1130,7 +1410,7 @@ impl ImageStore {
     /// not newer, would never be moved to, so none is kept for that.
     fn retry_candidate(&self, state: &State) -> Option<InstalledImage> {
         let target = target_of(state, &supported_of(state))?;
-        let current = state.current.order();
+        let current = self.to_be_newer_than(state).order();
         self.complete_images()
             .into_iter()
             .filter(|image| {
@@ -1160,9 +1440,7 @@ impl ImageStore {
                 .as_ref()
                 .is_some_and(|p| p.version == version);
         if !in_use && !self.kept_for_retry(state, version) {
-            // A guest still stalled on it may hold its files; whatever stays is removed once
-            // an image is kept.
-            let _ = fs::remove_dir_all(self.own_image_dir(version));
+            self.remove_image(version);
         }
     }
 
@@ -1173,7 +1451,7 @@ impl ImageStore {
         let Some(kept) = self.retry_candidate(state) else {
             return;
         };
-        let current = state.current.order();
+        let current = self.to_be_newer_than(state).order();
         for image in Self::complete_images_in(&self.root.join("images")) {
             if image.version != kept.version
                 && image.android_major == kept.android_major
@@ -1183,131 +1461,36 @@ impl ImageStore {
                     .as_ref()
                     .is_none_or(|p| p.version != image.version)
             {
-                let _ = fs::remove_dir_all(self.own_image_dir(&image.version));
+                self.remove_image(&image.version);
             }
         }
     }
 
     /// Removes the images other than the current one, the previous one and the one kept to be
-    /// tried again ([`retry_candidate`](Self::retry_candidate)).
+    /// tried again ([`retry_candidate`](Self::retry_candidate)). A previous image that DSA 1.0 to
+    /// 1.2 ran in a VM goes too: nothing here goes back to it.
     fn remove_others(&self, state: &State) {
         let Ok(entries) = fs::read_dir(self.root.join("images")) else {
             return;
         };
         let kept = self.retry_candidate(state);
         let keep: Vec<&str> = std::iter::once(state.current.version.as_str())
-            .chain(state.previous.as_ref().map(|p| p.version.as_str()))
+            .chain(
+                state
+                    .previous
+                    .as_ref()
+                    .map(|p| p.version.as_str())
+                    .filter(|version| !image_is_for_a_vm(&self.image_dir(version))),
+            )
             .chain(kept.as_ref().map(|image| image.version.as_str()))
             .collect();
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
             if !keep.contains(&name.as_str()) && !name.starts_with(".staging-") {
-                let _ = fs::remove_dir_all(entry.path());
+                self.remove_image(&name);
             }
         }
     }
-}
-
-/// A writer that hashes and counts what passes through it.
-struct Hashing<'a, W> {
-    inner: W,
-    hash: Sha256,
-    written: u64,
-    limit: u64,
-    /// The list the expected size comes from, for the error.
-    list: &'a str,
-    /// Told the bytes written so far, after every write.
-    progress: &'a mut dyn FnMut(u64),
-}
-
-impl<W: Write> Write for Hashing<'_, W> {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        if self.written + buf.len() as u64 > self.limit {
-            return Err(io::Error::other(format!(
-                "longer than the {} says",
-                self.list
-            )));
-        }
-        let n = self.inner.write(buf)?;
-        self.hash.update(&buf[..n]);
-        self.written += n as u64;
-        (self.progress)(self.written);
-        Ok(n)
-    }
-    fn flush(&mut self) -> io::Result<()> {
-        self.inner.flush()
-    }
-}
-
-/// Why [`download_checked`] failed.
-pub(crate) enum DownloadFailure {
-    /// The download failed, or what arrived is not what the list describes.
-    Download(String),
-    /// Writing the file failed.
-    Store(String),
-}
-
-/// What a signed list says about one file: where it is, its size and its SHA-256.
-pub(crate) struct Expected<'a> {
-    /// The file's name in messages.
-    pub name: &'a str,
-    pub url: &'a str,
-    pub size: u64,
-    /// SHA-256 in hexadecimal, already checked to be well formed.
-    pub sha256: &'a str,
-    /// The list that describes the file, for messages: "release list", "program list".
-    pub list: &'a str,
-}
-
-/// Downloads `file` to `path`, refusing it as soon as it is longer than the list says and
-/// at the end when its size or SHA-256 differs. The file is left behind on failure; the
-/// caller removes it.
-pub(crate) fn download_checked(
-    file: &Expected,
-    path: &Path,
-    fetch: &dyn Fetch,
-    progress: &mut dyn FnMut(u64),
-) -> Result<(), DownloadFailure> {
-    let stored = |what: &str, e: &dyn std::fmt::Display| {
-        DownloadFailure::Store(format!("{what} {}: {e}", path.display()))
-    };
-    let out = fs::File::create(path).map_err(|e| stored("creating", &e))?;
-    let mut writer = Hashing {
-        inner: io::BufWriter::new(out),
-        hash: Sha256::new(),
-        written: 0,
-        limit: file.size,
-        list: file.list,
-        progress,
-    };
-    fetch
-        .fetch(file.url, &mut writer)
-        .map_err(|e| DownloadFailure::Download(format!("{}: {e}", file.name)))?;
-    writer.flush().map_err(|e| stored("writing", &e))?;
-    let written = writer.written;
-    let actual: [u8; 32] = writer.hash.finalize().into();
-    let file_handle = writer
-        .inner
-        .into_inner()
-        .map_err(|e| stored("writing", &e.into_error()))?;
-    file_handle.sync_all().map_err(|e| stored("writing", &e))?;
-    if written != file.size {
-        return Err(DownloadFailure::Download(format!(
-            "{} is {written} bytes; the {} says {}",
-            file.name, file.list, file.size
-        )));
-    }
-    let expected = from_hex::<32>(file.sha256).expect("checked when the list was verified");
-    if actual != expected {
-        return Err(DownloadFailure::Download(format!(
-            "{} has SHA-256 {}; the {} says {}",
-            file.name,
-            to_hex(&actual),
-            file.list,
-            file.sha256
-        )));
-    }
-    Ok(())
 }
 
 fn download(

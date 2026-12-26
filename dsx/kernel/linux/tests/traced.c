@@ -18,10 +18,18 @@
  * thread's write has the page copied. A copy of the process has the pages as they were, whatever is
  * written meanwhile.
  *
+ * Then threads write to a page all the time, some of them with calls in between, while the first
+ * thread puts another page in its place or has nobody write to it. Once its call returned, no thread
+ * writes to the page that was there, and none finds what it held.
+ *
  * Then a process reads and writes the memory of another (process_vm_readv and process_vm_writev):
  * pages both have, pages the other has alone, one nobody touched yet, shared memory, pages that may
  * not be read or written, and parts of which some are not there. What is done and what is said are
  * as on any Linux, and reading leaves the other's pages in the other's memory.
+ *
+ * Then a program gives calls lists of places in its memory: at the end of a page, across two, in one
+ * that may not be read, and one that the call before wrote. A debugger that has the thread at the start
+ * of its call changes the list, and the call goes by what the debugger wrote.
  *
  * Last, as many threads as a large Android process has wait while another process stops them and
  * reads their registers and memory, and it says how long each of that took. No time is wrong here.
@@ -41,6 +49,7 @@ typedef unsigned int half;
 #define TOUCHERS 6		/* the threads from this one on touch address 0 */
 #define STACK 32768
 #define COUNTERS 4
+#define TAKES 2000
 #define COPIES 100
 #define MANY 160
 #define SMALL_STACK 8192
@@ -68,7 +77,11 @@ typedef unsigned int half;
 
 #define NO_WAIT 1			/* WNOHANG */
 #define ANY_KIND 0x40000000		/* __WALL */
+#define TRACE_ME 0
 #define PEEK 2
+#define POKE 5
+#define TO_NEXT_CALL 24			/* PTRACE_SYSCALL */
+#define SIGSTOP 19
 #define DETACH 17
 #define GET_SET 0x4204
 #define SEIZE 0x4206
@@ -127,7 +140,7 @@ static long call(long number, long a, long b, long c, long d)
 enum { READ = 0, WRITE = 1, SIGACTION = 13, NUMBER = 39, FORK = 57, EXIT = 60, WAIT4 = 61,
        PTRACE = 101, USAGE = 98, READ_AT = 17, FUTEX = 202, CLOCK = 228, EXIT_ALL = 231, PIPE = 293,
        READ_OTHER = 310, WRITE_OTHER = 311, OPEN = 257, CLOSE = 3, MAP = 9,
-       PROTECT = 10, UNMAP = 11 };
+       PROTECT = 10, UNMAP = 11, MEMORY_FILE = 319, TRUNCATE = 77, KILL = 62, READ_LIST = 19, WRITE_LIST = 20 };
 
 static long call_with(long number, long a, long b, long c, long d, long e, long f)
 {
@@ -271,7 +284,7 @@ WITH_REGISTERS("touch", "	xorl %eax, %eax\n	movq (%rax), %rax\n"));
 enum { READ = 63, WRITE = 64, SIGACTION = 134, NUMBER = 172, EXIT = 93, WAIT4 = 260,
        PTRACE = 117, USAGE = 165, READ_AT = 67, FUTEX = 98, EXIT_ALL = 94, PIPE = 59, CLONE = 220, CLOCK = 113,
        READ_OTHER = 270, WRITE_OTHER = 271, OPEN = 56, CLOSE = 57, MAP = 222,
-       PROTECT = 226, UNMAP = 215 };
+       PROTECT = 226, UNMAP = 215, MEMORY_FILE = 279, TRUNCATE = 46, KILL = 129, READ_LIST = 65, WRITE_LIST = 66 };
 
 static long call_with(long number, long a, long b, long c, long d, long e, long f)
 {
@@ -433,7 +446,15 @@ static volatile half done;
 
 /* The threads that count, and the page they share, a word each. */
 static struct own counting[COUNTERS];
+/* Those that write to a page that is taken from them, how often it was, and whether they are to end. */
+static struct own taken[COUNTERS];
+static volatile word *taken_page;
+/* A page of the process alone that they write to as well. */
+static volatile word *taken_own;
+static word takes;
+static half took_all;
 static char counting_stacks[COUNTERS][STACK] __attribute__((aligned(PAGE)));
+static char taken_stacks[COUNTERS][STACK] __attribute__((aligned(PAGE)));
 static volatile word together[PAGE / sizeof(word)] __attribute__((aligned(PAGE)));
 static volatile half counted;
 
@@ -514,6 +535,13 @@ static void on_fault(int signal, char *info, char *context)
 	word bad;
 
 	(void)signal;
+	/* A page that may not be written for now. The thread writes again until it may. */
+	if (own >= taken && own < taken + COUNTERS &&
+	    (address - (word)taken_page < PAGE || address - (word)taken_own < PAGE)) {
+		own->touched++;
+		call(NUMBER, 0, 0, 0, 0);
+		return;
+	}
 	/* The process's first thread has no pointer of its own, and touches nothing. */
 	if (own < owns || own >= owns + THREADS || !own->touching)
 		wrong("a thread touched, at address and code:", address, frame[FRAME_PC]);
@@ -660,11 +688,36 @@ static void count_on(struct own *own, word side)
 	}
 }
 
+/*
+ * Writes to the page how often it was taken, as far as the thread knows, on its own word, and reads the
+ * first, which says so of the page that is there now.
+ */
+static void write_taken(struct own *own, word side)
+{
+	while (!__atomic_load_n(&took_all, __ATOMIC_ACQUIRE)) {
+		word known = __atomic_load_n(&takes, __ATOMIC_ACQUIRE);
+		word has;
+
+		__atomic_store_n(&taken_page[side + 1], known, __ATOMIC_RELEASE);
+		__atomic_store_n(&taken_own[side + 1], known, __ATOMIC_RELEASE);
+		has = __atomic_load_n(&taken_page[0], __ATOMIC_ACQUIRE);
+		if (has < known)
+			wrong("a thread read a page that was taken before, its number and the one after:",
+			      has, known);
+		own->count++;
+		if (side & 1)
+			call(NUMBER, 0, 0, 0, 0);
+	}
+}
+
 void work(struct own *own)
 {
 	half number = (half)(own - owns);
 
-	if (own >= counting && own < counting + COUNTERS) {
+	if (own >= taken && own < taken + COUNTERS) {
+		write_taken(own, own - taken);
+		number = ~0U;
+	} else if (own >= counting && own < counting + COUNTERS) {
 		count_on(own, own - counting);
 		number = ~0U;
 	} else if (own >= many && own < many + MANY) {
@@ -904,6 +957,70 @@ static void count_while_copied(void)
 	for (at = 0; at < COUNTERS; at++)
 		if (!counting[at].count)
 			wrong("a thread did not count:", at, 0);
+}
+
+static void take_pages(void)
+{
+	static const char name[] = "taken";
+	long file = must(call(MEMORY_FILE, (long)name, 0, 0, 0), "a file of memory failed:");
+	volatile word *seen;
+	word at, side;
+
+	must(call(TRUNCATE, file, 2 * PAGE, 0, 0), "a file's length failed:");
+	/* Both pages, where no thread writes: MAP_SHARED, to be read and written. */
+	seen = (word *)must(call_with(MAP, 0, 2 * PAGE, 3, 1, file, 0), "mapping a file failed:");
+	taken_page = (word *)must(call_with(MAP, 0, PAGE, 3, 1, file, 0), "mapping a file failed:");
+	/* MAP_PRIVATE | MAP_ANONYMOUS */
+	taken_own = (word *)must(call(MAP, 0, PAGE, 3, 0x22), "mapping memory failed:");
+	for (side = 0; side < COUNTERS; side++) {
+		taken[side].self = (word)&taken[side];
+		must(start_thread((word)taken_stacks[side] + STACK, &taken[side]),
+		     "starting a thread that writes failed:");
+	}
+	for (at = 1; at <= TAKES; at++) {
+		volatile word *old = seen + (at - 1) % 2 * (PAGE / sizeof(word));
+		volatile word *new = seen + at % 2 * (PAGE / sizeof(word));
+		word was[COUNTERS], own_was[COUNTERS];
+
+		/* In place of the other one, in one step: MAP_SHARED | MAP_FIXED. */
+		new[0] = 2 * at;
+		must(call_with(MAP, (long)taken_page, PAGE, 3, 0x11, file, at % 2 * PAGE),
+		     "taking a page failed:");
+		__atomic_store_n(&takes, 2 * at, __ATOMIC_RELEASE);
+		call(NUMBER, 0, 0, 0, 0);
+		for (side = 0; side < COUNTERS; side++)
+			if (old[side + 1] >= 2 * at)
+				wrong("a thread wrote to a page after it was taken, thread and number:",
+				      side, at);
+		if (at % 8)
+			continue;
+		/* Nobody writes to it once the call returned, however long that is. */
+		must(call(PROTECT, (long)taken_page, PAGE, 1, 0), "closing a page failed:");
+		for (side = 0; side < COUNTERS; side++)
+			was[side] = new[side + 1];
+		must(call(PROTECT, (long)taken_own, PAGE, 1, 0), "closing a page failed:");
+		for (side = 0; side < COUNTERS; side++)
+			own_was[side] = taken_own[side + 1];
+		__atomic_store_n(&takes, 2 * at + 1, __ATOMIC_RELEASE);
+		for (side = 0; side < 64; side++)
+			call(NUMBER, 0, 0, 0, 0);
+		for (side = 0; side < COUNTERS; side++)
+			if (new[side + 1] != was[side] || taken_own[side + 1] != own_was[side])
+				wrong("a thread wrote to a page that was closed, thread and number:",
+				      side, at);
+		new[0] = 2 * at + 1;
+		must(call(PROTECT, (long)taken_own, PAGE, 3, 0), "opening a page failed:");
+		must(call(PROTECT, (long)taken_page, PAGE, 3, 0), "opening a page failed:");
+	}
+	__atomic_store_n(&took_all, 1, __ATOMIC_RELEASE);
+	all_gone(taken, COUNTERS);
+	for (side = 0; side < COUNTERS; side++)
+		if (!taken[side].count)
+			wrong("a thread did not write:", side, 0);
+	must(call(UNMAP, (long)taken_page, PAGE, 0, 0), "unmapping a page failed:");
+	must(call(UNMAP, (long)taken_own, PAGE, 0, 0), "unmapping a page failed:");
+	must(call(UNMAP, (long)seen, 2 * PAGE, 0, 0), "unmapping pages failed:");
+	must(call(CLOSE, file, 0, 0, 0), "closing a file failed:");
 }
 
 /* The pages that one process reads and writes in another, by their number in `area`. */
@@ -1161,6 +1278,96 @@ static void reach_another(long own_number)
 	must(call(UNMAP, (long)shared, PAGE, 0, 0), "unmapping shared memory failed:");
 }
 
+/* What a call that takes a list writes to the pipe has to be `wanted`, of 4 bytes. */
+static void list_writes(const int *pipe, const struct piece *list, word count, const char *wanted,
+			const char *what)
+{
+	half found = 0, right;
+
+	memcpy(&right, wanted, sizeof(right));
+	comes_to(call(WRITE_LIST, pipe[1], (long)list, count, 0), sizeof(right), what);
+	comes_to(call(READ, pipe[0], (long)&found, sizeof(found), 0), sizeof(right), what);
+	if (found != right)
+		wrong(what, found, right);
+}
+
+/* Has the traced `process` go on to where its next call begins or ends. */
+static void to_next_call(long process)
+{
+	int status = 0;
+
+	must(call(PTRACE, TO_NEXT_CALL, process, 0, 0), "having a process go on failed:");
+	must(call(WAIT4, process, (long)&status, ANY_KIND, 0), "waiting for a call failed:");
+	if (status != (SIGTRAP << 8 | 0x7f))
+		wrong("a process did not stop at its call:", status, 0);
+}
+
+static void read_lists(void)
+{
+	static char one[] = "ONE.", other[] = "TWO.";
+	char *area = (char *)must(call(MAP, 0, 3 * PAGE, 3, 0x22), "mapping memory failed:");
+	struct piece *list = (struct piece *)(area + PAGE) - 1;
+	struct piece into;
+	int pipe[2], status = 0;
+	long process;
+	word at;
+
+	must(call(PIPE, (long)pipe, 0, 0, 0), "a pipe failed:");
+	list[0] = (struct piece){ one, 2 };
+	list[1] = (struct piece){ other + 2, 2 };
+	list_writes(pipe, list, 2, "ONO.", "a list across two pages:");
+	/* Its second place is at an address that is no multiple of anything. */
+	memcpy(area + 1, list, 2 * sizeof(*list));
+	list_writes(pipe, (struct piece *)(area + 1), 2, "ONO.", "a list at an odd address:");
+	/* As many places as the kernel has to ask for memory for. */
+	for (at = 0; at < 12; at++)
+		((struct piece *)area)[at] = (struct piece){ one + at / 3, at % 3 == 1 };
+	list_writes(pipe, (struct piece *)area, 12, one, "a long list:");
+
+	/* The list is what a call before wrote there, and at once what the next one goes by. */
+	into = (struct piece){ list, sizeof(*list) };
+	for (at = 0; at < 8; at++) {
+		char *from = at % 2 ? other : one;
+		struct piece next = { from, 4 };
+
+		must(call(WRITE, pipe[1], (long)&next, sizeof(next), 0), "writing to a pipe failed:");
+		comes_to(call(READ_LIST, pipe[0], (long)&into, 1, 0), sizeof(next), "reading a list:");
+		list_writes(pipe, list, 1, from, "a list that a call wrote:");
+	}
+
+	/* The thread reads the first place of a list whose rest is in a page it may not read. */
+	must(call(PROTECT, (long)area + PAGE, PAGE, 0, 0), "closing a page failed:");
+	comes_to(call(WRITE_LIST, pipe[1], (long)list, 2, 0), BAD_ADDRESS, "half a list was read:");
+	list_writes(pipe, list, 1, other, "a list at the end of a page:");
+	must(call(PROTECT, (long)area, PAGE, 0, 0), "closing a page failed:");
+	comes_to(call(WRITE_LIST, pipe[1], (long)list, 1, 0), BAD_ADDRESS, "a closed list was read:");
+	must(call(PROTECT, (long)area, 2 * PAGE, 3, 0), "opening pages failed:");
+
+	process = must(copy_process(), "copying the process failed:");
+	if (!process) {
+		must(call(PTRACE, TRACE_ME, 0, 0, 0), "being traced failed:");
+		must(call(KILL, call(NUMBER, 0, 0, 0, 0), SIGSTOP, 0, 0), "stopping failed:");
+		list[0] = (struct piece){ one, 4 };
+		call(WRITE_LIST, pipe[1], (long)list, 1, 0);
+		leave(ANSWER);
+	}
+	must(call(WAIT4, process, (long)&status, ANY_KIND, 0), "waiting for a process failed:");
+	if (status != (SIGSTOP << 8 | 0x7f))
+		wrong("a process that is to be traced did not stop:", status, 0);
+	to_next_call(process);
+	must(call(PTRACE, POKE, process, (long)&list->at, (long)other), "changing a list failed:");
+	to_next_call(process);
+	must(call(PTRACE, DETACH, process, 0, 0), "letting a process go failed:");
+	ends_well(process, "the process with the changed list ended with:");
+	comes_to(call(READ, pipe[0], (long)area, 4, 0), 4, "a call with a changed list:");
+	if (*(half *)area != *(half *)other)
+		wrong("a call went by the list from before the debugger:", *(half *)area, 0);
+
+	must(call(CLOSE, pipe[0], 0, 0, 0), "closing a pipe failed:");
+	must(call(CLOSE, pipe[1], 0, 0, 0), "closing a pipe failed:");
+	must(call(UNMAP, (long)area, 3 * PAGE, 0, 0), "unmapping memory failed:");
+}
+
 static word now(void)
 {
 	word time[2] = { 0, 0 };
@@ -1401,6 +1608,61 @@ static void read_while_waiting(long own_number)
 	all_gone(many, MANY);
 }
 
+#if defined(__x86_64__)
+/* The control words a processor starts with, and others that a handler puts in their place. */
+#define X87_CONTROL 0x37f
+#define SSE_CONTROL 0x1f80
+#define X87_OTHER 0x27f
+#define SSE_OTHER 0x9f80
+#define FRAME_STATE 23			/* struct sigcontext's fpstate, in words */
+#define STATE_SSE 24			/* MXCSR in it */
+#define STATE_PARTS 512			/* which parts hold values */
+#define USER_SIGNAL 10
+
+static word x87_shown, sse_shown, parts_shown;
+
+static void on_control(int signal, char *info, char *context)
+{
+	char *state = (char *)((word *)(context + FRAME_AT))[FRAME_STATE];
+
+	x87_shown = *(unsigned short *)state;
+	sse_shown = *(unsigned int *)(state + STATE_SSE);
+	parts_shown = *(word *)(state + STATE_PARTS);
+	*(unsigned short *)state = X87_OTHER;
+	*(unsigned int *)(state + STATE_SSE) = SSE_OTHER;
+}
+
+/*
+ * A program that never used the x87 registers finds the control words of a new processor in the frame
+ * of a signal, not zeros, and goes on with what the handler writes there.
+ */
+static void control_words(void)
+{
+	struct { void (*handler)(int, char *, char *); word flags; void (*restorer)(void);
+		 word held; } action = { on_control, SIGNAL_INFO, handled, 0 };
+	unsigned int sse = SSE_CONTROL;
+	unsigned short x87 = X87_CONTROL;
+
+	must(call(SIGACTION, USER_SIGNAL, (long)&action, 0, sizeof(action.held)),
+	     "a handler failed:");
+	must(call(KILL, call(NUMBER, 0, 0, 0, 0), USER_SIGNAL, 0, 0), "a signal failed:");
+	if (x87_shown != X87_CONTROL || sse_shown != SSE_CONTROL)
+		wrong("a signal's frame shows other control words:", x87_shown, sse_shown);
+	if ((parts_shown & 3) != 3)
+		wrong("a signal's frame says its first parts hold nothing:", parts_shown, 0);
+	__asm__ volatile("fnstcw %0\n\tstmxcsr %1" : "=m" (x87), "=m" (sse));
+	if (x87 != X87_OTHER || sse != SSE_OTHER)
+		wrong("what a handler wrote into its frame did not stay:", x87, sse);
+	x87 = X87_CONTROL;
+	sse = SSE_CONTROL;
+	__asm__ volatile("fldcw %0\n\tldmxcsr %1" : : "m" (x87), "m" (sse));
+}
+#else
+static void control_words(void)
+{
+}
+#endif
+
 void begin(void)
 {
 	struct { void (*handler)(int, char *, char *); word flags; void (*restorer)(void);
@@ -1411,6 +1673,7 @@ void begin(void)
 	word at;
 
 	must(call(SIGACTION, SIGSEGV, (long)&action, 0, sizeof(action.held)), "a handler failed:");
+	control_words();
 	must(call(PIPE, (long)pipes[0], 0, 0, 0), "a pipe failed:");
 	must(call(PIPE, (long)pipes[1], 0, 0, 0), "a pipe failed:");
 	for (at = 0; at < THREADS; at++) {
@@ -1438,7 +1701,9 @@ void begin(void)
 		if (!owns[at].count)
 			wrong("a thread did nothing:", at, 0);
 	count_while_copied();
+	take_pages();
 	reach_another(call(NUMBER, 0, 0, 0, 0));
+	read_lists();
 	read_while_waiting(call(NUMBER, 0, 0, 0, 0));
 	call(WRITE, 1, (long)well, sizeof(well) - 1, 0);
 	leave(ANSWER);

@@ -286,6 +286,13 @@ jobs:
         working-directory: dsx
         run: cargo test --no-fail-fast --workspace
 
+      # The builds that measure count more than the product does, and only their feature brings
+      # those tests.
+      - name: Run the tests of a build that counts
+        if: ${{ !cancelled() }}
+        working-directory: dsx
+        run: cargo test --no-fail-fast -p dsx-process --lib --test inside --features settle-dump
+
       # The container's guard against the host's own services is attached by the program that
       # starts it with the host's administrator's rights, as DSA's service is on users'
       # computers, so the test of the container's network runs under sudo, for the runner's
@@ -626,12 +633,12 @@ jobs:
       - name: Lint the shared core on macOS
         if: ${{ !cancelled() && needs.changes.outputs.macos == 'true' }}
         working-directory: dsx
-        run: cargo clippy -p dsx-api -p dsx-base -p dsx-files -p dsx-hal -p dsx-kernel -p dsx-memory -p dsx-process -p dsx-proxy -p dsx-syscall -p dsx-window --all-targets -- -D warnings
+        run: cargo clippy -p dsx-api -p dsx-base -p dsx-files -p dsx-hal -p dsx-kernel -p dsx-memory -p dsx-process -p dsx-proxy -p dsx-setup -p dsx-syscall -p dsx-window --all-targets -- -D warnings
 
       - name: Test the shared core on macOS
         if: ${{ !cancelled() && needs.changes.outputs.macos == 'true' }}
         working-directory: dsx
-        run: cargo test --no-fail-fast -p dsx-api -p dsx-base -p dsx-files -p dsx-hal -p dsx-kernel -p dsx-memory -p dsx-process -p dsx-proxy -p dsx-syscall -p dsx-window
+        run: cargo test --no-fail-fast -p dsx-api -p dsx-base -p dsx-files -p dsx-hal -p dsx-kernel -p dsx-memory -p dsx-process -p dsx-proxy -p dsx-setup -p dsx-syscall -p dsx-window
 
       # macOS keeps programs from the local network until their user allows them, except those of
       # the administrator, and a runner has no user to ask. The one test that sends to everybody
@@ -697,11 +704,11 @@ jobs:
         run: |
           image="$RUNNER_TEMP/image"
           mkdir -p "$image"
-          for file in initrd.img system.vhdx data.vhdx; do
+          for file in initrd.img system.vhdx; do
             head -c 4096 /dev/zero > "$image/$file"
           done
           head -c 4096 /dev/zero > "$RUNNER_TEMP/vmlinux"
-          echo '{"version": "0-ci", "arch": "arm64", "kernel_cmdline": "init=/init", "files": {"system.vhdx": {}, "data.vhdx": {}}}' > "$image/image.json"
+          echo '{"version": "0-ci", "arch": "arm64", "kernel_cmdline": "init=/init", "files": {"system.vhdx": {}}}' > "$image/image.json"
           config="$RUNNER_TEMP/dsa-hostd.json"
           echo "{\"image_dir\": \"$image\", \"kernel_process\": {\"program\": \"$PWD/target/release/dsa-kernel\", \"kernel\": \"$RUNNER_TEMP/vmlinux\"}}" > "$config"
           target/release/dsa-hostd check "$config" | tee "$RUNNER_TEMP/check"
@@ -883,6 +890,11 @@ jobs:
       - name: Test the guest hwcomposer's task rules
         if: ${{ !cancelled() && needs.changes.outputs.hwcomposer == 'true' }}
         run: subsystems/dsa/guest/hwcomposer/test.sh
+
+      # The driver's own code over a renderer that comes and goes, without a kernel.
+      - name: Test the hosted kernel's graphics memory device
+        if: ${{ !cancelled() }}
+        run: dsx/kernel/linux/tests/graphics_memory/test.sh "$RUNNER_TEMP"
 
       # On every run, as when it had a job of its own.
       - name: Test the guest audio module

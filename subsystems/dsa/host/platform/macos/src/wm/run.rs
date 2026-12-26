@@ -18,7 +18,7 @@ use dsa_host_core::compositor::frame_stall::{restart_in_background, Stall, Stall
 use dsa_host_core::compositor::resize_queue::{DrawnFrames, ResizeQueue};
 use dsa_host_core::compositor::task_watch::{follow_tasks, next_batch, send_request, TaskFeed};
 use dsa_host_core::compositor::window_manager::{Manager, ManagerEvent};
-use dsa_host_core::compositor::window_monitor::PlacesIn;
+use dsa_host_core::compositor::window_monitor::places_in;
 use dsa_host_core::compositor::GraphicsStreamKind;
 use dsa_host_core::guest_display::{display_for_area, display_or_smallest};
 use dsa_host_core::host_api::HostApiClient;
@@ -448,6 +448,15 @@ fn serve(places: Places, stop: Stop) -> Result<(), String> {
         Arc::clone(&launcher),
     );
     super::clipboard::share(places.host_api.clone(), stop.clone());
+    match std::env::var_os("HOME") {
+        Some(home) => super::shared_folders::hold(
+            home.into(),
+            places.user.shared_folders(),
+            places.host_api.clone(),
+            stop.clone(),
+        ),
+        None => log("Android shows no shared folder: the user's home folder is not known"),
+    }
     // Android that crashes is said in the Notification Center, as DSA's own news.
     {
         let news = Mutex::new(news.clone());
@@ -487,11 +496,13 @@ fn serve(places: Places, stop: Stop) -> Result<(), String> {
         look.clone(),
         covers_wake.clone(),
         covers,
-        Arc::new(PlacesIn(places.user.apps())),
+        Arc::new(places_in(places.user.apps())),
     );
     let mut manager = Manager::new(platform);
     // A window that opens with no frame asks the guest for its task's frame until one arrives.
-    manager.watch_frames(drawn);
+    // The frame a task given a size outside a drag waits for wakes the loop.
+    let frame_wake = look.clone();
+    manager.watch_frames(drawn, move || frame_wake.ring());
     // The title bar band on each screen, as measured so far: a measure before the wake was
     // in place was heard by no one.
     manager.caption_geometry();

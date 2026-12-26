@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 use dsa_host_core::memory::RendererMemory;
 use dsa_host_core::renderer::GuestHolder;
 use dsx_gfx_sys::EntryPoints;
+use dsx_window::compositor::frame_display::{holds_no_secure_layer, task_display};
 
 use super::frames::{Frame, GpuFrame, GpuImage, LatestFrames};
 use crate::compositor::wayland::Wake;
@@ -73,16 +74,18 @@ impl RendererFrames for FrameSink {
     }
 
     fn dmabuf_frame(&self, display_id: u32, frame: GpuFrame) {
+        // Whether it holds a secure layer is what the image it is in says.
         if let Ok(mut frames) = self.frames.lock() {
-            frames.put_gpu(display_id, frame);
+            frames.put_gpu(task_display(display_id), frame);
         }
         self.waker.wake();
     }
 
     fn pixels(&self, display_id: u32, width: u32, height: u32, rgba: &[u8]) {
-        if let Some(frame) = Frame::from_rgba(width, height, rgba) {
+        if let Some(mut frame) = Frame::from_rgba(width, height, rgba) {
+            frame.no_secure_layer = holds_no_secure_layer(display_id);
             if let Ok(mut frames) = self.frames.lock() {
-                frames.put(display_id, frame);
+                frames.put(task_display(display_id), frame);
             }
             self.waker.wake();
         }

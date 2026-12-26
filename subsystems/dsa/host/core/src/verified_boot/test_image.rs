@@ -391,6 +391,7 @@ pub fn mapped_description(disk: &[u8]) -> SystemDisk {
         bytes: disk.len() as u64,
         sha256: hex_sha256(disk),
         super_bytes: PART as u64,
+        pieces_sha256: None,
     }
 }
 
@@ -414,7 +415,7 @@ pub fn fixture_for(version: &str) -> Fixture {
             "initrd.img": {"size": initrd.len(), "sha256": hex_sha256(&initrd)},
         },
         "direct_mapped": {
-            "fstab_suffix": "dsa_dax",
+            "hosted_fstab_suffix": "dsa_hosted",
             "system_disk": mapped_description(&disk),
         },
     });

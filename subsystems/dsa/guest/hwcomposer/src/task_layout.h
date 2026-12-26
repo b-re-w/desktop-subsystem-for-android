@@ -369,6 +369,25 @@ constexpr int64_t kMaxDisplaySide = 16384;
 // leaves that side as it is.
 BufferSize grownDisplaySize(BufferSize current, int64_t width, int64_t height);
 
+// A layer of a frame, for whether the frame holds something secure.
+struct LayerSecrecy {
+    Rect frame;
+    // SurfaceFlinger drew it into the client target.
+    bool client = false;
+    // It is one of the task's own layers, or lies over the task from a screen-wide overlay.
+    bool inTask = false;
+    // SurfaceFlinger said the layer is not secure. False when it said nothing.
+    bool notSecure = false;
+};
+
+// Whether the frame of the task at `bounds` holds no secure layer, as far as every layer in it
+// says so. A task with a layer SurfaceFlinger drew itself is given its part of the client target,
+// where any client layer over the task may have drawn too.
+bool holdsNoSecureLayer(const Rect& bounds, const std::vector<LayerSecrecy>& layers);
+
+// The host display a frame of the task on `display` is posted to (dsx_display_id.h).
+uint32_t displayOfFrame(uint32_t display, bool noSecureLayer);
+
 // Which host display carries each task's frames. A task keeps its display from its first
 // frame until it ends, so the host sees one stable pairing per window.
 class TaskDisplays {

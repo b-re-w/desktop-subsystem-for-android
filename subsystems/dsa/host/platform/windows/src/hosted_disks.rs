@@ -1,9 +1,10 @@
 //! The disks Android reads when its kernel is a program of this host, on Windows
 //! (`dsa_host_core::hosted_boot` says what they hold and how the kernel is told of them).
 //!
-//! - The system disk is the uncompressed copy of the image's, which the service makes from the
-//!   image's `system.vhdx` at the lowest priority Windows has, after the image was installed or
-//!   downloaded, and checks against the hash the image's signed `image.json` gives. It is a raw
+//! - The system disk is the image's, uncompressed, which the service makes from the image's
+//!   `system.vhdx` at the lowest priority Windows has before a downloaded image is started, and the
+//!   installer for the image it brings, and checks against the hash the image's signed `image.json`
+//!   gives. The `system.vhdx` is removed then: an image has one system disk here. It is a raw
 //!   disk (`<version>.img`) in the machine's `kernel-disks` folder, where only SYSTEM writes and
 //!   users read ([`KERNEL_DISKS_SDDL`]): the kernel runs as the user, and reads it through
 //!   Windows' file cache, which is then the only copy of Android's system files.
@@ -26,13 +27,9 @@ pub const KERNEL_DISKS_SDDL: &str =
 /// The folder in the user's Android folder that holds the user's disk.
 pub const USER_DISK_FOLDER: &str = "kernel-disk";
 
-/// Starts the service's maker of the system disk copies over `folder`, made and closed to all
-/// but SYSTEM's writing first ([`KERNEL_DISKS_SDDL`]), for the image `current` names.
-pub fn start(
-    folder: &Path,
-    current: CurrentImage,
-    log: dsa_host_core::direct_mapped_disk::worker::Log,
-) -> Arc<DirectMappedImages> {
+/// The system disks in `folder`, made and closed to all but SYSTEM's writing first
+/// ([`KERNEL_DISKS_SDDL`]).
+pub fn open(folder: &Path, log: &dyn Fn(&str)) -> Store {
     if let Err(why) = fs::create_dir_all(folder) {
         log(&format!(
             "kernel disks: creating {}: {why}",
@@ -42,8 +39,19 @@ pub fn start(
     if let Err(why) = crate::folder_access::protect_folder_as(folder, KERNEL_DISKS_SDDL) {
         log(&format!("kernel disks: {why}"));
     }
+    Store::new(folder)
+}
+
+/// Starts the service's maker of the system disk copies over `folder`, made and closed to all
+/// but SYSTEM's writing first ([`KERNEL_DISKS_SDDL`]), for the image `current` names.
+pub fn start(
+    folder: &Path,
+    current: CurrentImage,
+    log: dsa_host_core::direct_mapped_disk::worker::Log,
+) -> Arc<DirectMappedImages> {
+    let store = open(folder, &*log);
     DirectMappedImages::start(
-        Store::new(folder),
+        store,
         current,
         Box::new(crate::background_thread::lower_this_thread),
         log,

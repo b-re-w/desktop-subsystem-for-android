@@ -10,6 +10,9 @@ service dsa_channeld /vendor/bin/dsa-channeld
     # SYS_PTRACE: the daemon reads the smaps of another user's process for the memory report.
     # The user is system, not root, so init raises it in the ambient set for the exec.
     capabilities SYS_PTRACE
+    # Where the shell host connects (dsa_shell below). The socket has the label of the shell
+    # domain, so the shell host stays within its own domain when it connects (terminal.cil).
+    socket dsa_shell stream 0660 root shell u:r:shell:s0
     stdio_to_kmsg
     # Every pointer event passes through here on its way to the agent; it must not wait
     # behind apps. Only the framework's display and input threads go ahead of it.
@@ -39,7 +42,7 @@ on post-fs
 # inodes, 29 GiB on a 933 GiB /data, as a disk from an older build has it), but ext4 writes only
 # the part that holds used inodes. The rest was written with zeros after mount by the kernel's lazy init thread, or by an
 # online resize for the groups it added, and those zeros took room in the host's disk file.
-# /data is mounted with noinit_itable (fstab.dsa), so nothing zeroes them any more. Before /data is
+# /data is mounted with noinit_itable (fstab.dsa_hosted), so nothing zeroes them any more. Before /data is
 # mounted, dsa-channeld --data-itable gives back what an older disk already zeroed: it discards
 # the blocks past each group's used inodes and takes the group's zeroed mark off, then logs what
 # it gave back. A disk with nothing zeroed costs it a read of the group descriptors. It runs as
@@ -115,9 +118,11 @@ on property:sys.usb.config=none && property:vendor.dsa.adb=1
 # File sharing: the user's host folders in the shared storage. dsa-channeld sets
 # vendor.dsa.shares as the host says ("off", or the location and the folders), and
 # dsa-channeld --share-mount mounts each folder at /data/media/0/<location>/<folder>, as one of
-# the kernel's own folders of the host, and takes away the ones no longer shared. It runs as root, which mounting needs, in a domain
-# of its own (files.cil), and only once Android has finished booting, when the storage is
-# there.
+# the kernel's own folders of the host, and takes away the ones no longer shared. It runs as
+# root, which mounting needs, in a domain of its own (files.cil), and only once Android has
+# finished booting and user 0's storage is open: while a screen lock keeps it encrypted, no
+# folder can be made in it. The framework sets sys.user.0.ce_available when it opens, which a
+# boot without a lock does by itself, and vendor_init may read that property on Android 16 and 17.
 service dsa_sharemount /vendor/bin/dsa-channeld --share-mount
     user root
     group root media_rw
@@ -126,7 +131,7 @@ service dsa_sharemount /vendor/bin/dsa-channeld --share-mount
     disabled
     stdio_to_kmsg
 
-on property:vendor.dsa.shares=* && property:sys.boot_completed=1
+on property:vendor.dsa.shares=* && property:sys.boot_completed=1 && property:sys.user.0.ce_available=true
     start dsa_sharemount
 
 # As Android shuts down, the shared folders go before init unmounts /data: they are mounted inside
@@ -145,7 +150,9 @@ on shutdown
 
 # Android's whole file tree, shown to the host's programs by path (\\dsx\Android on Windows):
 # dsa-channeld --guest-files reaches the host's program for it through the kernel's device
-# (/dev/host-files) and answers it until Android ends. It runs as media_rw, the storage's owner,
+# (/dev/host-files) and answers it. The host ends it when Android comes to rest with nothing of it
+# open; dsa-channeld changes vendor.dsa.file_server when a program of the host asks for a file
+# after that. One that is still ending then is started once it has. It runs as media_rw, the storage's owner,
 # in a domain of its own (files.cil), so the guest's kernel refuses the host what that user may
 # not do, and what the host saves in the storage belongs where Android's own files do. A kernel
 # without the device ends it at once.
@@ -159,6 +166,9 @@ service dsa_files /vendor/bin/dsa-channeld --guest-files
 
 on property:sys.boot_completed=1
     start dsa_files
+
+on property:vendor.dsa.file_server=*
+    restart dsa_files
 
 # The elevation helper, while the host's config has root elevation on for this boot:
 # dsa-channeld sets vendor.dsa.root_elevation to 1 or 0. It runs as root, which starting a
@@ -182,6 +192,24 @@ on property:vendor.dsa.root_elevation=1
 
 on property:vendor.dsa.root_elevation=0
     stop dsa_su
+
+# The shell host, while the host's terminal has a shell open: dsa-channeld sets
+# vendor.dsa.shell to 1 when the first shell opens and to 0 once the last one has ended. It
+# is what adb shell is from its first instruction: the shell user, adb shell's groups and
+# Android's own shell domain, which init may enter only through /system/bin/sh. It connects
+# back to the daemon, which hands it a connection to the host for each shell, and opens none
+# itself.
+service dsa_shell /system/bin/sh -c "exec /vendor/bin/dsa-channeld --shell-host"
+    user shell
+    group shell adb log input inet net_bt net_bt_admin sdcard_r sdcard_rw net_bw_stats readproc uhid ext_data_rw ext_obb_rw readtracefs
+    seclabel u:r:shell:s0
+    disabled
+
+on property:vendor.dsa.shell=1
+    start dsa_shell
+
+on property:vendor.dsa.shell=0
+    stop dsa_shell
 
 # The Google Services Framework Android ID, which Google's page for uncertified devices asks
 # for. Google Play services keep it in a file of their own app user that no other domain may

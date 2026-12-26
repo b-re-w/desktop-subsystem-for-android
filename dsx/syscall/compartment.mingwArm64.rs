@@ -21,6 +21,7 @@ mod whp;
 
 use crate::aarch64::{self, Arm64, Left, Reg};
 use crate::compartment::Compartment;
+use crate::packed::{bytes_of, bytes_of_mut, Packed};
 use crate::partition::{self, Error, Ran};
 use crate::steps::Steps;
 use crate::SyscallTrap;
@@ -347,12 +348,18 @@ fn place(register: Reg) -> Place {
     })
 }
 
-/// A thread's registers while another thread has its processor.
-pub struct Registers {
-    /// The values of [`Shape::kept`], in its order.
-    values: Vec<Value>,
-    /// The processor's SVE state, where the code has SVE.
-    sve: Option<Vec<u8>>,
+/// A thread's registers while another thread has its processor: the values of [`Shape::kept`], in
+/// its order, and the processor's SVE state, where the code has SVE.
+pub struct Registers(Packed);
+
+impl Registers {
+    fn parts(&self, shape: &Shape) -> (Vec<Value>, Vec<u8>) {
+        let mut values = vec![Value::default(); shape.kept.len()];
+        let mut sve = vec![0; self.0.len() - size_of_val(&values[..])];
+        // SAFETY: a value is two words, and any bytes are one.
+        (self.0).put_into(&mut [unsafe { bytes_of_mut(&mut values) }, &mut sve]);
+        (values, sve)
+    }
 }
 
 impl Vm {
@@ -747,20 +754,26 @@ unsafe impl partition::Hypervisor for Vm {
         let shape = shape()?;
         let values = self.get_names(index, &shape.kept)?;
         let sve = match shape.sve {
-            Some(_) => Some(self.sve_state(index)?),
-            None => None,
+            Some(_) => self.sve_state(index)?,
+            None => Vec::new(),
         };
-        Ok(Registers { values, sve })
+        // SAFETY: a value is two words.
+        Ok(Registers(Packed::of(&[unsafe { bytes_of(&values) }, &sve])))
     }
 
     fn put(&self, index: u32, saved: &Registers) -> Result<(), Error> {
         let shape = shape()?;
-        self.set_names(index, &shape.kept, &saved.values)?;
+        let (values, sve) = saved.parts(shape);
+        self.set_names(index, &shape.kept, &values)?;
         // After Q0 to Q31, which are the low bits of the Z registers.
-        match &saved.sve {
-            Some(state) => self.set_sve_state(index, state),
+        match shape.sve {
+            Some(_) => self.set_sve_state(index, &sve),
             None => Ok(()),
         }
+    }
+
+    fn kept(saved: &Registers) -> usize {
+        saved.0.bytes()
     }
 
     fn run(&self, index: u32) -> Result<Ran<Left>, Error> {
@@ -962,7 +975,8 @@ mod tests {
             partition::Hypervisor::save(vm, held.index)
         });
         let saved = saved.expect("sat").expect("saved");
-        assert_eq!(saved.values[19].0[0], 0x1234_5678);
+        let (values, _) = saved.parts(shape().expect("a shape"));
+        assert_eq!(values[19].0[0], 0x1234_5678);
         assert_eq!(thread.run().expect("ran"), Exit::Syscall);
         assert_eq!(thread.get(&[Reg::X19]).expect("read"), [0x1234_5678]);
     }

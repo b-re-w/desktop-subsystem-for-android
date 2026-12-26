@@ -16,19 +16,24 @@
 //!
 //! [`Store`] keeps the copies in a folder of the host's: making one in the background,
 //! resuming where an interrupted run stopped, checking it, and removing the copy of an image
-//! that is no longer the current one.
+//! that is no longer the current one. Where Android runs from the copy alone, the copy is the
+//! image's one system disk ([`Store::keep_only`]): the compressed one goes, and the copy stays for
+//! as long as the image does.
 
 pub mod disk;
 pub use crate::{erofs_read, lz4};
 pub mod erofs_write;
+mod only;
+mod pieces;
 pub mod worker;
 
+pub use only::{is_elsewhere, PLACE_FILE};
 pub use worker::DirectMappedImages;
 
 use std::fs;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -51,18 +56,45 @@ pub struct SystemDisk {
     /// The size of its super partition, which the kernel command line's partition list
     /// gives for it.
     pub super_bytes: u64,
+    /// The SHA-256 of the SHA-256s of the disk's pieces of 4 MiB, one after the other, in
+    /// hexadecimal: it says as much of every byte as `sha256`, and the pieces are read and
+    /// hashed beside each other. `None` for an image from before it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pieces_sha256: Option<String>,
 }
 
 impl SystemDisk {
     /// Whether this host can make the copy: its format, and a plausible description.
     pub fn is_usable(&self) -> bool {
+        let is_hash = |text: &str| text.len() == 64 && text.bytes().all(|b| b.is_ascii_hexdigit());
         self.format == FORMAT
             && self.bytes > 0
             && self.bytes % disk::DISK_ALIGNMENT == 0
             && self.super_bytes > 0
             && self.super_bytes < self.bytes
-            && self.sha256.len() == 64
-            && self.sha256.bytes().all(|b| b.is_ascii_hexdigit())
+            && is_hash(&self.sha256)
+            && self.pieces_sha256.as_deref().is_none_or(is_hash)
+    }
+
+    /// The hash a disk is checked with, which [`SystemDisk::hash_of`] makes of it: the one of its
+    /// pieces when the image names it.
+    pub fn hash(&self) -> &str {
+        self.pieces_sha256.as_deref().unwrap_or(&self.sha256)
+    }
+
+    /// The [`hash`](Self::hash) of the disk in the file at `path`, of all its bytes. `progress` is
+    /// told how far it is, and `stop` asked whether to end.
+    pub fn hash_of(
+        &self,
+        path: &Path,
+        progress: &mut dyn FnMut(&Progress),
+        stop: &dyn Fn() -> bool,
+    ) -> Result<String, Failure> {
+        if self.pieces_sha256.is_some() {
+            pieces::hash_file(path, self.bytes, progress, stop)
+        } else {
+            hash_file(path, self.bytes, progress, stop)
+        }
     }
 }
 
@@ -71,7 +103,7 @@ impl SystemDisk {
 /// through the hash only.
 pub fn describe(source: &mut dyn ReadAt, keep: &[String]) -> Result<SystemDisk, String> {
     let plan = disk::plan(source, keep)?;
-    let mut hash = HashingSink(Sha256::new());
+    let mut hash = HashingSink(Sha256::new(), pieces::Pieces::default());
     for index in 0..plan.units().len() {
         plan.write_unit(source, index, &mut hash, &|| false)?;
     }
@@ -80,14 +112,16 @@ pub fn describe(source: &mut dyn ReadAt, keep: &[String]) -> Result<SystemDisk, 
         bytes: plan.disk_bytes,
         sha256: hex(&hash.0.finalize()),
         super_bytes: plan.super_bytes,
+        pieces_sha256: Some(hash.1.finish()),
     })
 }
 
-struct HashingSink(Sha256);
+struct HashingSink(Sha256, pieces::Pieces);
 
 impl Write for HashingSink {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         self.0.update(buf);
+        self.1.update(buf);
         Ok(buf.len())
     }
     fn flush(&mut self) -> io::Result<()> {
@@ -141,13 +175,29 @@ struct Record {
     /// The file as it was when it was checked: a copy changed since is not used.
     file_bytes: u64,
     modified_ns: u128,
+    /// The folder of the image whose one system disk this is ([`Store::keep_only`]), from the
+    /// store's folder on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    only_of: Option<PathBuf>,
 }
 
 /// What a run in progress records, so the next one resumes after the last whole stretch.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Resume {
     disk: SystemDisk,
-    units_done: usize,
+    /// How many of the copy's stretches ([`disk::DiskPlan::units`]) are done, from its start on.
+    stretches_done: usize,
+}
+
+/// How a run writes the copy.
+#[derive(Clone, Copy)]
+enum Pace<'a> {
+    /// One stretch after the other, so the rest of the computer goes first. It ends as one that was
+    /// asked to stop does once the function says that a boot waits for the copy, which then goes on
+    /// where it was.
+    Behind(&'a dyn Fn() -> bool),
+    /// Several stretches beside each other: a boot waits for it.
+    Awaited,
 }
 
 /// Only one run at a time touches a store's folder in this process, whoever starts it.
@@ -156,10 +206,15 @@ static RUNS: Mutex<()> = Mutex::new(());
 /// The folder that keeps the copies, one per image version: `<version>.img` and its record
 /// `<version>.img.json` once checked, `<version>.part.img` and `<version>.part.json` while
 /// it is being made.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone)]
 pub struct Store {
     folder: PathBuf,
+    /// The bytes free for this program on the disk that holds a folder.
+    free: FreeBytes,
 }
+
+/// Says how many bytes are free for this program on the disk that holds the folder it is given.
+type FreeBytes = Arc<dyn Fn(&Path) -> io::Result<u64> + Send + Sync>;
 
 fn modified_ns(meta: &fs::Metadata) -> u128 {
     meta.modified()
@@ -168,6 +223,8 @@ fn modified_ns(meta: &fs::Metadata) -> u128 {
         .map_or(0, |d| d.as_nanos())
 }
 
+/// Writes `value` to `path`, whole or not at all. Its name may come to the disk later: this runs
+/// after each stretch of a copy, which is only made again from the stretch before.
 fn write_json(path: &Path, value: &impl Serialize) -> Result<(), String> {
     let temporary = path.with_extension("json.new");
     let text = serde_json::to_vec_pretty(value).expect("serialises");
@@ -191,14 +248,33 @@ pub enum Failure {
     Stopped,
     /// What it made does not have the hash the image names; it was removed.
     Mismatch(String),
+    /// The disk has too little room for it. What was written of it was removed, so that it keeps
+    /// no room either.
+    NoRoom(MissingRoom),
     /// The copy cannot be made: the image, the disk, or this host's format.
     Failed(String),
+}
+
+/// How much more room a copy needs, and where.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MissingRoom {
+    pub bytes: u64,
+    pub folder: PathBuf,
+}
+
+/// "812 MiB more room in <folder>".
+impl std::fmt::Display for MissingRoom {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mebibytes = self.bytes.div_ceil(1 << 20).max(1);
+        write!(f, "{mebibytes} MiB more room in {}", self.folder.display())
+    }
 }
 
 impl std::fmt::Display for Failure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Failure::Stopped => write!(f, "stopped before it was done"),
+            Failure::NoRoom(room) => write!(f, "it needs {room}"),
             Failure::Mismatch(why) | Failure::Failed(why) => write!(f, "{why}"),
         }
     }
@@ -209,7 +285,18 @@ impl Store {
     pub fn new(folder: impl Into<PathBuf>) -> Store {
         Store {
             folder: folder.into(),
+            free: Arc::new(|folder| Ok(dsx_files::folder::disk_space(folder)?.1)),
         }
+    }
+
+    /// The store on a disk whose free room `free` says, for tests.
+    #[cfg(test)]
+    fn with_free_room(
+        mut self,
+        free: impl Fn(&Path) -> io::Result<u64> + Send + Sync + 'static,
+    ) -> Store {
+        self.free = Arc::new(free);
+        self
     }
 
     pub fn folder(&self) -> &Path {
@@ -249,27 +336,33 @@ impl Store {
         })
     }
 
-    /// Removes every copy, finished or not, of an image other than `version`: an image that
-    /// was replaced takes its copy with it.
-    pub fn remove_others(&self, version: &str) -> Vec<PathBuf> {
+    /// Removes every copy, finished or not, of an image other than those `kept`: an image that
+    /// was replaced takes its copy with it. One that is the only system disk of an image still on
+    /// this computer stays ([`Store::keep_only`]).
+    pub fn remove_others(&self, kept: &[&str]) -> Vec<PathBuf> {
         let _run = RUNS.lock().unwrap_or_else(|e| e.into_inner());
-        self.remove_others_locked(version)
-    }
-
-    fn remove_others_locked(&self, version: &str) -> Vec<PathBuf> {
         let Ok(entries) = fs::read_dir(&self.folder) else {
             return Vec::new();
         };
-        let mine = [
-            self.path(version),
-            self.record_path(version),
-            self.part_path(version),
-            self.resume_path(version),
-        ]
-        .map(|path| path.file_name().map(|n| n.to_string_lossy().into_owned()));
+        let mine: Vec<_> = kept
+            .iter()
+            .flat_map(|version| {
+                [
+                    self.path(version),
+                    self.record_path(version),
+                    self.part_path(version),
+                    self.resume_path(version),
+                ]
+            })
+            .map(|path| path.file_name().map(|n| n.to_string_lossy().into_owned()))
+            .collect();
         let mut removed = Vec::new();
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
+            let beside = self.folder.join(format!("{name}.json"));
+            if self.is_an_images_only(&entry.path()) || self.is_an_images_only(&beside) {
+                continue;
+            }
             if !mine.contains(&Some(name)) && fs::remove_file(entry.path()).is_ok() {
                 removed.push(entry.path());
             }
@@ -286,36 +379,6 @@ impl Store {
         ] {
             let _ = fs::remove_file(path);
         }
-    }
-
-    /// Hashes the disk bytes of the file at `path` (its first `bytes`).
-    fn hash_file(
-        path: &Path,
-        bytes: u64,
-        progress: &mut dyn FnMut(&Progress),
-        stop: &dyn Fn() -> bool,
-    ) -> Result<String, Failure> {
-        let mut file = fs::File::open(path)
-            .map_err(|e| Failure::Failed(format!("opening {}: {e}", path.display())))?;
-        let mut hash = Sha256::new();
-        let mut buf = vec![0u8; 4 << 20];
-        let mut done = 0u64;
-        while done < bytes {
-            if stop() {
-                return Err(Failure::Stopped);
-            }
-            let take = (bytes - done).min(buf.len() as u64) as usize;
-            file.read_exact(&mut buf[..take])
-                .map_err(|e| Failure::Mismatch(format!("reading {}: {e}", path.display())))?;
-            hash.update(&buf[..take]);
-            done += take as u64;
-            progress(&Progress {
-                phase: "checking",
-                done,
-                total: bytes,
-            });
-        }
-        Ok(hex(&hash.finalize()))
     }
 
     /// Checks the copy of `version` byte by byte against `expected`, as the service does when
@@ -369,8 +432,8 @@ impl Store {
             return Ok(false);
         };
         let matches = meta.len() == expected.bytes
-            && match Self::hash_file(&path, expected.bytes, progress, stop) {
-                Ok(actual) => actual.eq_ignore_ascii_case(&expected.sha256),
+            && match expected.hash_of(&path, progress, stop) {
+                Ok(actual) => actual.eq_ignore_ascii_case(expected.hash()),
                 Err(Failure::Stopped) => return Err(Failure::Stopped),
                 Err(_) => false,
             };
@@ -381,12 +444,15 @@ impl Store {
         }
         let meta = fs::metadata(&path)
             .map_err(|e| Failure::Failed(format!("reading {}: {e}", path.display())))?;
+        let only_of =
+            read_json::<Record>(&self.record_path(version)).and_then(|record| record.only_of);
         write_json(
             &self.record_path(version),
             &Record {
                 disk: expected.clone(),
                 file_bytes: meta.len(),
                 modified_ns: modified_ns(&meta),
+                only_of,
             },
         )
         .map_err(Failure::Failed)?;
@@ -397,7 +463,7 @@ impl Store {
     /// already checked against the signed list), leaving the partitions in `keep` as they
     /// are, unless a checked one is there; resumes a run that stopped. The copy is synced and
     /// then checked against `expected` before it takes its name; one that does not match is
-    /// removed and made once more from the start. Copies of other images are removed first.
+    /// removed and made once more from the start. Copies of other images are left as they are.
     pub fn produce(
         &self,
         version: &str,
@@ -407,11 +473,23 @@ impl Store {
         progress: &mut dyn FnMut(&Progress),
         stop: &dyn Fn() -> bool,
     ) -> Result<Ready, Failure> {
-        self.produce_then(version, source, expected, keep, progress, stop, &|| {})
+        let nobody_waits = || false;
+        self.produce_then(
+            version,
+            source,
+            expected,
+            keep,
+            progress,
+            stop,
+            &nobody_waits,
+            &|| {},
+        )
     }
 
     /// As [`produce`](Self::produce), with `mark` called once a checked copy is there, before
     /// anyone else gets the store: whoever waited for it then knows not to read the copy again.
+    /// Once `awaited` says that a boot waits for a copy, the run stops, and that boot goes on with
+    /// it ([`make_unless_there`](Self::make_unless_there)).
     #[allow(clippy::too_many_arguments)]
     pub fn produce_then(
         &self,
@@ -421,18 +499,19 @@ impl Store {
         keep: &[String],
         progress: &mut dyn FnMut(&Progress),
         stop: &dyn Fn() -> bool,
+        awaited: &dyn Fn() -> bool,
         mark: &dyn Fn(),
     ) -> Result<Ready, Failure> {
         let _run = RUNS.lock().unwrap_or_else(|e| e.into_inner());
         self.prepare(expected)?;
-        self.remove_others_locked(version);
         if let Some(ready) = self.ready(version, expected) {
             mark();
             return Ok(ready);
         }
         let mut last = None;
         for _ in 0..2 {
-            match self.attempt(version, source, expected, keep, progress, stop) {
+            let pace = Pace::Behind(awaited);
+            match self.attempt(version, source, expected, keep, progress, stop, pace) {
                 Ok(ready) => {
                     mark();
                     return Ok(ready);
@@ -447,11 +526,41 @@ impl Store {
         Err(Failure::Mismatch(last.unwrap_or_default()))
     }
 
+    /// Makes the copy of the image `version`, which is not the current one yet, as
+    /// [`produce_then`](Self::produce_then) does, and leaves the copies of others alone: Android may
+    /// run from one of them.
+    #[allow(clippy::too_many_arguments)]
+    pub fn make_ahead(
+        &self,
+        version: &str,
+        source: &Path,
+        expected: &SystemDisk,
+        keep: &[String],
+        progress: &mut dyn FnMut(&Progress),
+        stop: &dyn Fn() -> bool,
+        awaited: &dyn Fn() -> bool,
+    ) -> Result<Ready, Failure> {
+        let _run = RUNS.lock().unwrap_or_else(|e| e.into_inner());
+        self.prepare(expected)?;
+        if self.path(version).exists() && self.verify_locked(version, expected, progress, stop)? {
+            if let Some(ready) = self.ready(version, expected) {
+                return Ok(ready);
+            }
+        }
+        let pace = Pace::Behind(awaited);
+        let made = self.attempt(version, source, expected, keep, progress, stop, pace);
+        if let Err(Failure::Mismatch(_)) = made {
+            self.remove(version);
+        }
+        made
+    }
+
     /// Makes the copy of `version` for a boot that cannot start without it, unless it is
     /// there by the time the store is free: `checked` says, with the store held, whether this
     /// run of the service already checked it (another thread made it while the boot waited),
     /// and a copy found but not checked is checked against `expected` rather than made again.
-    /// Otherwise it is made as [`Store::produce`] makes it. `mark` is called once a checked copy is
+    /// Otherwise it is made as [`Store::produce`] makes it, from where a run that stopped was, but
+    /// with several stretches written beside each other. `mark` is called once a checked copy is
     /// there, before anyone else gets the store.
     #[allow(clippy::too_many_arguments)]
     pub fn make_unless_there(
@@ -480,7 +589,8 @@ impl Store {
         }
         let mut last = None;
         for _ in 0..2 {
-            match self.attempt(version, source, expected, keep, progress, stop) {
+            let pace = Pace::Awaited;
+            match self.attempt(version, source, expected, keep, progress, stop, pace) {
                 Ok(ready) => {
                     mark();
                     return Ok((ready, true));
@@ -512,7 +622,15 @@ impl Store {
         let _run = RUNS.lock().unwrap_or_else(|e| e.into_inner());
         self.prepare(expected)?;
         self.remove(version);
-        let made = self.attempt(version, source, expected, keep, progress, stop);
+        let made = self.attempt(
+            version,
+            source,
+            expected,
+            keep,
+            progress,
+            stop,
+            Pace::Awaited,
+        );
         if let Err(Failure::Mismatch(_)) = made {
             self.remove(version);
         }
@@ -533,6 +651,37 @@ impl Store {
             .map_err(|e| Failure::Failed(format!("creating {}: {e}", self.folder.display())))
     }
 
+    /// Whether the disk has room for what is left of the copy of `version`, which is written to
+    /// `file` and whose `units` are written up to `done`. When it has not, what is written goes: a
+    /// copy that cannot be finished would only keep that room from everything else.
+    fn need_room(
+        &self,
+        file: &fs::File,
+        units: &[disk::Unit],
+        done: usize,
+        version: &str,
+    ) -> Result<(), Failure> {
+        let bytes = |units: &[disk::Unit]| units.iter().map(|unit| unit.len).sum::<u64>();
+        // A disk that does not say what it has free says so when it is written to.
+        let Ok(free) = (self.free)(&self.folder) else {
+            return Ok(());
+        };
+        if free >= bytes(&units[done..]) {
+            return Ok(());
+        }
+        // The room is free as soon as the file is empty, on a host that keeps an open file too.
+        let _ = file.set_len(0);
+        for path in [self.part_path(version), self.resume_path(version)] {
+            let _ = fs::remove_file(path);
+        }
+        let free = (self.free)(&self.folder).unwrap_or(free);
+        Err(Failure::NoRoom(MissingRoom {
+            bytes: bytes(units).saturating_sub(free),
+            folder: self.folder.clone(),
+        }))
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn attempt(
         &self,
         version: &str,
@@ -541,6 +690,7 @@ impl Store {
         keep: &[String],
         progress: &mut dyn FnMut(&Progress),
         stop: &dyn Fn() -> bool,
+        pace: Pace<'_>,
     ) -> Result<Ready, Failure> {
         let mut dev = crate::vhdx::open_disk(source)
             .map_err(|e| Failure::Failed(format!("opening {}: {e}", source.display())))?;
@@ -557,8 +707,8 @@ impl Store {
         let resume_path = self.resume_path(version);
         let resumed: Option<Resume> = read_json(&resume_path);
         let mut done = match resumed {
-            Some(r) if r.disk == *expected && part.exists() && r.units_done <= units.len() => {
-                r.units_done
+            Some(r) if r.disk == *expected && part.exists() && r.stretches_done <= units.len() => {
+                r.stretches_done
             }
             _ => {
                 let _ = fs::remove_file(&part);
@@ -573,55 +723,92 @@ impl Store {
             .open(&part)
             .map_err(|e| Failure::Failed(format!("opening {}: {e}", part.display())))?;
         let total = plan.disk_bytes;
-        while done < units.len() {
-            if stop() {
-                return Err(Failure::Stopped);
+        // A boot's run that ended may have written stretches past the ones it recorded: they are
+        // written again, so they hold no room that the copy still needs.
+        let let_go_past = |file: &fs::File, done: usize| {
+            if let Some(next) = units.get(done) {
+                if file.metadata().is_ok_and(|meta| meta.len() > next.offset) {
+                    let _ = file.set_len(next.offset);
+                }
             }
-            let unit = &units[done];
-            file.seek(SeekFrom::Start(unit.offset))
-                .map_err(|e| Failure::Failed(format!("writing {}: {e}", part.display())))?;
-            {
-                let mut out = io::BufWriter::with_capacity(4 << 20, &mut file);
-                let mut reporting = Reporting {
-                    inner: &mut out,
-                    at: unit.offset,
-                    total,
-                    progress: &mut *progress,
-                    last: 0,
-                };
-                plan.write_unit(dev.as_mut(), done, &mut reporting, stop)
-                    .map_err(|e| {
-                        if e == "stopped" || e.ends_with(": stopped") {
-                            Failure::Stopped
-                        } else {
-                            Failure::Failed(e)
-                        }
-                    })?;
-                out.flush()
-                    .map_err(|e| Failure::Failed(format!("writing {}: {e}", part.display())))?;
-            }
-            file.sync_data()
-                .map_err(|e| Failure::Failed(format!("writing {}: {e}", part.display())))?;
-            done += 1;
+        };
+        let_go_past(&file, done);
+        self.need_room(&file, &units, done, version)?;
+        let record = |stretches_done: usize| {
+            let disk = expected.clone();
             write_json(
                 &resume_path,
                 &Resume {
-                    disk: expected.clone(),
-                    units_done: done,
+                    disk,
+                    stretches_done,
                 },
             )
-            .map_err(Failure::Failed)?;
+            .map_err(Failure::Failed)
+        };
+        if let Pace::Awaited = pace {
+            let written = pieces::write_beside(&plan, source, &part, done, progress, stop);
+            if let Err((from_start, why)) = written {
+                // Something else may have filled the disk meanwhile.
+                if let Failure::Failed(_) = &why {
+                    let_go_past(&file, from_start);
+                    self.need_room(&file, &units, from_start, version)?;
+                }
+                // What is written up to there is on the disk before the record says so.
+                if from_start > done && file.sync_data().is_ok() {
+                    let _ = record(from_start);
+                }
+                return Err(why);
+            }
+            done = units.len();
+        }
+        let give_way = || match pace {
+            Pace::Behind(awaited) => stop() || awaited(),
+            Pace::Awaited => stop(),
+        };
+        while done < units.len() {
+            if give_way() {
+                return Err(Failure::Stopped);
+            }
+            let unit = &units[done];
+            let written = (|| {
+                file.seek(SeekFrom::Start(unit.offset))
+                    .map_err(|e| Failure::Failed(format!("writing {}: {e}", part.display())))?;
+                {
+                    let mut out = io::BufWriter::with_capacity(4 << 20, &mut file);
+                    let mut reporting = Reporting {
+                        inner: &mut out,
+                        at: unit.offset,
+                        total,
+                        progress: &mut *progress,
+                        last: 0,
+                    };
+                    plan.write_unit(dev.as_mut(), done, &mut reporting, &give_way)
+                        .map_err(why_not_written)?;
+                    out.flush()
+                        .map_err(|e| Failure::Failed(format!("writing {}: {e}", part.display())))?;
+                }
+                file.sync_data()
+                    .map_err(|e| Failure::Failed(format!("writing {}: {e}", part.display())))?;
+                record(done + 1)
+            })();
+            if let Err(why @ Failure::Failed(_)) = written {
+                // Something else may have filled the disk meanwhile.
+                self.need_room(&file, &units, done, version)?;
+                return Err(why);
+            }
+            written?;
+            done += 1;
         }
         file.set_len(plan.disk_bytes)
             .and_then(|()| file.sync_all())
             .map_err(|e| Failure::Failed(format!("writing {}: {e}", part.display())))?;
         drop(file);
-        let actual = Self::hash_file(&part, plan.disk_bytes, progress, stop)?;
-        if !actual.eq_ignore_ascii_case(&expected.sha256) {
+        let actual = expected.hash_of(&part, progress, stop)?;
+        if !actual.eq_ignore_ascii_case(expected.hash()) {
             return Err(Failure::Mismatch(format!(
                 "the disk made from {} has SHA-256 {actual}; the image says {}",
                 source.display(),
-                expected.sha256
+                expected.hash()
             )));
         }
         let path = self.path(version);
@@ -636,6 +823,7 @@ impl Store {
                 disk: expected.clone(),
                 file_bytes: meta.len(),
                 modified_ns: modified_ns(&meta),
+                only_of: None,
             },
         )
         .map_err(Failure::Failed)?;
@@ -646,6 +834,45 @@ impl Store {
             super_bytes: plan.super_bytes,
         })
     }
+}
+
+/// What an error of writing a stretch of the copy says of the run.
+fn why_not_written(why: String) -> Failure {
+    if why == "stopped" || why.ends_with(": stopped") {
+        Failure::Stopped
+    } else {
+        Failure::Failed(why)
+    }
+}
+
+/// The SHA-256 of the disk bytes of the file at `path` (its first `bytes`), in hexadecimal.
+fn hash_file(
+    path: &Path,
+    bytes: u64,
+    progress: &mut dyn FnMut(&Progress),
+    stop: &dyn Fn() -> bool,
+) -> Result<String, Failure> {
+    let mut file = fs::File::open(path)
+        .map_err(|e| Failure::Failed(format!("opening {}: {e}", path.display())))?;
+    let mut hash = Sha256::new();
+    let mut buf = vec![0u8; 4 << 20];
+    let mut done = 0u64;
+    while done < bytes {
+        if stop() {
+            return Err(Failure::Stopped);
+        }
+        let take = (bytes - done).min(buf.len() as u64) as usize;
+        file.read_exact(&mut buf[..take])
+            .map_err(|e| Failure::Mismatch(format!("reading {}: {e}", path.display())))?;
+        hash.update(&buf[..take]);
+        done += take as u64;
+        progress(&Progress {
+            phase: "checking",
+            done,
+            total: bytes,
+        });
+    }
+    Ok(hex(&hash.finalize()))
 }
 
 /// Passes writes on and tells `progress` where the copy is, every 64 MiB.

@@ -98,6 +98,48 @@ fn x_fr21_a_folder_comes_and_goes_while_the_kernel_runs() {
     assert_eq!(folders.look(shared, b"/a.txt"), Err(errno::EIO));
 }
 
+#[test]
+fn x_fr21_a_folder_the_kernel_opens_itself_comes_and_goes_too() {
+    let scratch = Scratch::new("lent");
+    let (work, moved) = (scratch.0.join("work"), scratch.0.join("moved"));
+    std::fs::create_dir(&work).unwrap();
+    std::fs::write(work.join("a.txt"), "the host's").unwrap();
+    let offered = Arc::new(Offered::new());
+    // One that was lent before the kernel started.
+    offered.lend("early", &work).unwrap();
+    let folders = followed(&offered, &scratch);
+    assert!(folders.find("early").is_ok());
+
+    offered.lend("work", &work).unwrap();
+    let busy = std::io::ErrorKind::ResourceBusy;
+    let known = offered.lend("work", &work).unwrap_err();
+    assert_eq!(known.kind(), std::io::ErrorKind::AlreadyExists);
+    let shared = folders.find("work").unwrap();
+    // This process has the file open itself, and a folder too: nothing asks the other program.
+    let (open, _) = folders.open(shared, b"/a.txt", READ | WRITE).unwrap();
+    assert!(folders.open(shared, b"/../a.txt", READ).is_err());
+    let (root, _) = folders.open(shared, b"/", READ).unwrap();
+    assert!(folders.with_file(root, |_| Ok(())).is_ok());
+
+    // It goes when nothing of it is open, and stays as it is before that.
+    assert_eq!(offered.take_back("work").unwrap_err().kind(), busy);
+    folders.close(root);
+    assert_eq!(offered.take_back("work").unwrap_err().kind(), busy);
+    assert_eq!(folders.write(open, 0, b"The"), Ok(3));
+    folders.close(open);
+    offered.take_back("early").unwrap();
+    offered.take_back("work").unwrap();
+    assert_eq!(folders.find("work"), Err(errno::ENOENT));
+    assert_eq!(folders.look(shared, b"/a.txt"), Err(errno::EIO));
+    // Nothing of it is held: the host moves it, and it comes back from there as another one.
+    std::fs::rename(&work, &moved).unwrap();
+    offered.lend("work", &moved).unwrap();
+    assert_ne!(folders.find("work"), Ok(shared));
+    // One that is not there is not lent, and its name stays free.
+    assert!(offered.lend("other", &work).is_err());
+    offered.lend("other", &moved).unwrap();
+}
+
 /// The names in the folder that `open` stands for, with what each is.
 fn names(folders: &Folders, open: u64) -> Vec<(String, u32)> {
     let mut found: Vec<(String, u32)> = Vec::new();
@@ -170,4 +212,121 @@ fn x_fr21_the_drives_are_offered_as_one_folder() {
     assert!(listed > 0 || !cfg!(windows));
     assert_eq!(folders.space(drives, b"/"), Ok((0, 0)));
     assert!(folders.make(drives, b"/x", FOLDER).is_err());
+}
+
+/// A program that offers folders, for as long as this is kept.
+#[cfg(unix)]
+struct Offering {
+    offered: Arc<Offered>,
+    closer: dsx_transport::Closer,
+    accepting: Option<std::thread::JoinHandle<()>>,
+}
+
+#[cfg(unix)]
+impl Offering {
+    fn new(place: &str, offered: Offered) -> Offering {
+        use dsx_transport::Listener;
+        let mut listener = LinkListener::bind(place, Carries::Bytes, None).unwrap();
+        let closer = listener.closer();
+        let offered = Arc::new(offered);
+        let serving = Arc::clone(&offered);
+        let accepting = std::thread::spawn(move || {
+            while let Ok(connection) = listener.accept_passing() {
+                let serving = Arc::clone(&serving);
+                std::thread::spawn(move || serving.serve(connection));
+            }
+        });
+        Offering {
+            offered,
+            closer,
+            accepting: Some(accepting),
+        }
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Offering {
+    fn drop(&mut self) {
+        self.closer.close();
+        let _ = self.accepting.take().unwrap().join();
+        self.offered.end();
+    }
+}
+
+/// The kernel's process starts without the program that offers the folders, has them once that
+/// says it listens, loses them with it, and has them of the next one.
+#[cfg(unix)]
+#[test]
+fn x_fr21_the_program_that_offers_the_folders_may_come_late_and_again() {
+    use dsx_kernel::links::{hear_again, listening_again};
+    use std::sync::mpsc::channel;
+
+    let scratch = Scratch::new("again");
+    let work = scratch.0.join("work");
+    std::fs::create_dir(&work).unwrap();
+    std::fs::write(work.join("a.txt"), "the host's").unwrap();
+    let place = scratch.place();
+
+    let again = hear_again(&place, Keeper::User).unwrap();
+    let (gone, went) = channel();
+    let folders = Folders::new(&[]).unwrap();
+    let connect = {
+        let place = place.clone();
+        Connect::new(move || connect_passing(&place, Keeper::User)).with_returns(move || {
+            // Waited for only once nothing of the one before is left.
+            let _ = gone.send(());
+            again.wait()
+        })
+    };
+    folders.follow(connect).unwrap();
+    went.recv().unwrap();
+    assert_eq!(folders.find("work"), Err(errno::ENOENT));
+
+    let mut before = None;
+    for _ in 0..2 {
+        let offered = Offered::new();
+        offered.add("work", &work).unwrap();
+        let (followed, has) = channel();
+        offered.when_followed(move || {
+            let _ = followed.send(());
+        });
+        let offering = Offering::new(&place, offered);
+        let _listens = listening_again(&place).unwrap();
+        has.recv().unwrap();
+        let shared = folders.find("work").unwrap();
+        assert_ne!(before, Some(shared));
+        let (open, _) = folders.open(shared, b"/a.txt", READ).unwrap();
+        // Whoever asks late is told at once.
+        let (late, told) = channel();
+        offering.offered.when_followed(move || {
+            let _ = late.send(());
+        });
+        told.try_recv().unwrap();
+        drop(offering);
+        went.recv().unwrap();
+        assert_eq!(folders.find("work"), Err(errno::ENOENT));
+        assert_eq!(folders.read(open, 0, &mut [0; 8]), Err(errno::EIO));
+        before = Some(shared);
+    }
+}
+
+/// A program that offers folders to one process gives nothing to another of the same user.
+#[cfg(unix)]
+#[test]
+fn x_fr21_only_the_process_that_is_meant_is_answered() {
+    let scratch = Scratch::new("meant");
+    let place = scratch.place();
+    let mut listener = LinkListener::bind(&place, Carries::Bytes, None).unwrap();
+    let (first, second) = (
+        connect_passing(&place, Keeper::User).unwrap(),
+        connect_passing(&place, Keeper::User).unwrap(),
+    );
+    let mut asked = Vec::new();
+    let taken = listener.accept_passing_of(&mut |process| {
+        asked.push(process);
+        asked.len() == 2
+    });
+    assert!(taken.is_ok());
+    assert_eq!(asked, [std::process::id(); 2]);
+    drop((first, second));
 }

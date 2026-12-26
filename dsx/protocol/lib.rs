@@ -24,6 +24,7 @@ mod schema {
 }
 
 pub mod auth;
+pub mod guest_programs;
 pub mod handshake;
 pub mod host_api;
 pub mod kernel_memory;
@@ -40,6 +41,14 @@ use prost::Message;
 
 /// The protocol version of this build, from the definition's `ProtocolVersion` enum.
 pub const PROTOCOL_VERSION: u32 = control::ProtocolVersion::Current as u32;
+
+/// The most input of the host's terminal that is on its way to a shell in the guest: the client
+/// (`dsa shell`, `dsl shell`) sends no more until the guest says that the shell took some
+/// (`ShellInputTaken`), so nothing between the two holds more than this, whatever the shell does.
+///
+/// It is what a Linux pipe holds. Less would leave a program that reads as fast as it can without
+/// input while the answer comes back. More would only wait in the guest instead of in the client.
+pub const SHELL_INPUT_WINDOW: usize = 64 << 10;
 
 /// A frame that is not a valid `Envelope`.
 #[derive(Debug, Clone, PartialEq, Eq)]

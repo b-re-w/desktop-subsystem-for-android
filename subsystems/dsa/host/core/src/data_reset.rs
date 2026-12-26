@@ -100,15 +100,20 @@ impl TemplateDataDisk {
     }
 }
 
+/// The Android major that wrote the data disk whose image version `version_file` records.
+pub fn held_major(version_file: &Path) -> Option<u32> {
+    std::fs::read_to_string(version_file)
+        .ok()
+        .and_then(|version| crate::update::versions::major_of_version(&version))
+}
+
 /// Removes a user's data disk (and `version_file`, the image version recorded beside it)
 /// when it holds data of a newer Android major than `image_major`. That happens once a user
 /// moved to an older major and agreed to erase the data: Android cannot read data a newer
 /// major wrote. The platform then makes a fresh disk from the image, as for a new user.
 /// Returns whether the disk was removed. Call it only while the user's Android is stopped.
 pub fn erase_if_newer(disk: &Path, version_file: &Path, image_major: u32) -> Result<bool, String> {
-    let held = std::fs::read_to_string(version_file)
-        .ok()
-        .and_then(|version| crate::update::versions::major_of_version(&version));
+    let held = held_major(version_file);
     match held {
         Some(major) if major > image_major && disk.exists() => {
             std::fs::remove_file(disk).map_err(|e| {
@@ -251,6 +256,17 @@ mod tests {
         fn ime(&self, _: &ImeEvent) -> Result<(), TaskRequestError> {
             Ok(())
         }
+
+        fn capture_frame(
+            &self,
+            _: i32,
+            _: u64,
+            _: crate::screenshot::CaptureAsk,
+        ) -> Result<bool, TaskRequestError> {
+            Ok(false)
+        }
+
+        fn ready_task(&self, _: i32) {}
 
         fn captured(&self, _: &CaptureInput) -> Result<(), TaskRequestError> {
             Ok(())

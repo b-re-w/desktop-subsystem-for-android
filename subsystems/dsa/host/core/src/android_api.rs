@@ -60,7 +60,7 @@ pub use dsa_protocol::host_api::types::{GuestPort, SetGuestPort};
 
 /// What the local API asks of one user's Android beyond [`UserAndroid`]. Each method has a
 /// default that says this Android cannot do it, which is what a guest without an Android part
-/// answers.
+/// answers, except those that say they have none.
 pub trait AndroidUser: Send + Sync {
     /// Lets the web links apps in this Android open go to apps in it (`on`), or to the host,
     /// as the user's setting says.
@@ -220,6 +220,10 @@ pub trait AndroidUser: Send + Sync {
     /// now on, and tries again those whose port another program of the host had. What cannot
     /// open a port would leave the user's switch without effect, so this has no default.
     fn set_localhost_ports(&self, choices: dsx_api::guest_ports::Choices);
+
+    /// Who makes the programs of this Android's apps, on a host whose apps have programs of their
+    /// own ([`crate::app_programs`]).
+    fn app_programs(&self) -> Option<std::sync::Arc<dyn crate::app_programs::AppPrograms>>;
     /// Has `forget` told the packages of the choices whose apps are not installed any more, each
     /// time this Android finds some.
     fn forget_localhost_ports_by(&self, forget: crate::localhost_ports::ForgetPorts);
@@ -235,14 +239,30 @@ pub trait AndroidUser: Send + Sync {
             "this Android cannot say which apps it has installed".into(),
         ))
     }
+    /// Opens a shell in this Android, which must be running, for the host's terminal. It has no
+    /// default: a guest that cannot says so itself.
+    fn open_shell(
+        &self,
+        spec: &crate::terminal::ShellSpec,
+    ) -> Result<crate::terminal::ShellLink, String>;
 }
 
 /// An Android part that does nothing: what a guest without one answers through.
 struct NoAndroid;
 
 impl AndroidUser for NoAndroid {
+    fn open_shell(
+        &self,
+        _: &crate::terminal::ShellSpec,
+    ) -> Result<crate::terminal::ShellLink, String> {
+        Err("this guest is no Android, so it has no shell of one".into())
+    }
     // It has no apps, so there are no ports and none is ever forgotten.
     fn set_localhost_ports(&self, _: dsx_api::guest_ports::Choices) {}
+
+    fn app_programs(&self) -> Option<std::sync::Arc<dyn crate::app_programs::AppPrograms>> {
+        None
+    }
     fn forget_localhost_ports_by(&self, _: crate::localhost_ports::ForgetPorts) {}
     fn running_boot(&self) -> Option<u64> {
         None
@@ -468,6 +488,12 @@ impl AndroidUser for Session {
     fn package_state(&self, package: &str) -> Result<Option<InstalledPackage>, TaskRequestError> {
         Session::package_state(self, package, PACKAGE_QUERY_WAIT).map_err(request_error)
     }
+    fn open_shell(
+        &self,
+        spec: &crate::terminal::ShellSpec,
+    ) -> Result<crate::terminal::ShellLink, String> {
+        Session::open_shell(self, spec)
+    }
     fn read_addon_image(
         &self,
         addon: Addon,
@@ -502,6 +528,10 @@ impl AndroidUser for Session {
     fn gapps(&self) -> Option<GuestGapps> {
         Session::gapps(self).ok()
     }
+    fn app_programs(&self) -> Option<std::sync::Arc<dyn crate::app_programs::AppPrograms>> {
+        Session::app_programs(self)
+    }
+
     fn set_localhost_ports(&self, choices: dsx_api::guest_ports::Choices) {
         Session::set_localhost_ports(self, choices)
     }

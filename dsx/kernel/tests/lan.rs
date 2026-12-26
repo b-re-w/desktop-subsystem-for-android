@@ -190,7 +190,7 @@ impl Guest {
         let wanted = Wanted {
             exact: true,
             shared: true,
-            ipv6_alone: false,
+            ..Default::default()
         };
         let link = (self.links)
             .datagrams(socket(libc::SOCK_DGRAM), at, wanted)

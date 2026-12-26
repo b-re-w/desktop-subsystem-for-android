@@ -32,6 +32,18 @@ function Check-Throws([string]$Name, [scriptblock]$Block, [string]$Says) {
 $fork = 'someone/desktop-subsystem-for-android'
 $official = 'thisisthepy/desktop-subsystem-for-android'
 
+$lists = Join-Path ([IO.Path]::GetTempPath()) "dsa-image-lists-$PID"
+New-Item -ItemType Directory -Force $lists | Out-Null
+try {
+    Check-Throws 'fr14_a_folder_without_a_signed_image_list_is_refused' { Get-ImageListName $lists } 'no signed image list'
+    Set-Content (Join-Path $lists 'images.json') '{}'
+    Check 'fr14_a_build_of_dsa_1_is_read_from_its_own_list' (Get-ImageListName $lists) 'images.json'
+    Set-Content (Join-Path $lists 'hosted-images.json') '{}'
+    Check 'fr14_this_dsas_list_is_read_first' (Get-ImageListName $lists) 'hosted-images.json'
+} finally {
+    Remove-Item -Recurse -Force $lists
+}
+
 Check 'repo_is_taken_from_the_repo_parameter' (Resolve-DevBuildRepo $fork 'https://github.com/thisisthepy/desktop-subsystem-for-android.git') $fork
 Check 'repo_defaults_to_the_https_origin_of_a_forks_clone' (Resolve-DevBuildRepo '' "https://github.com/$fork.git") $fork
 Check 'repo_defaults_to_the_ssh_origin_of_a_forks_clone' (Resolve-DevBuildRepo '' "git@github.com:$fork.git") $fork

@@ -25,6 +25,7 @@ from unittest.mock import patch
 SPEC = importlib.util.spec_from_file_location("make_image", Path(__file__).with_name("make-image.py"))
 make_image = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(make_image)
+import android_resources  # noqa: E402  (beside make-image.py, which finds it there)
 
 
 def disabled_angle_features(props):
@@ -101,10 +102,15 @@ class ImageLayoutTests(unittest.TestCase):
         self.assertIn("discard", metadata[3].split(","))
         # statfs counts every block in use on both, their own metadata too.
         self.assertIn("minixdf", metadata[3].split(","))
-        # The direct-mapped mode's table keeps the same options.
-        mapped = make_image.direct_mapped_fstab(fstab)
-        self.assertIn(" ".join(data), mapped)
-        self.assertIn(" ".join(metadata), mapped)
+        # The boot's table keeps the same options, /data's on the ext4 under the kernel's /data.
+        hosted = make_image.hosted_fstab(fstab)
+        self.assertIn(self._lower(data), hosted)
+        self.assertIn(" ".join(metadata), hosted)
+
+    @staticmethod
+    def _lower(data):
+        """The entry of userdata's ext4 in the boot's table, for /data's fields in fstab.dsa."""
+        return " ".join([data[0], make_image.HOSTED_DATA_LOWER, *data[2:]])
 
     # The fstab flag by which each release's fs_mgr sets /data's reserved blocks at each mount
     # (tune_reserved_size: tune2fs -r and -g reserved_disk, at most 2% of the file system), as
@@ -121,7 +127,7 @@ class ImageLayoutTests(unittest.TestCase):
                          "say how every supported Android release's fs_mgr spells the reserved size")
         fstab = Path(__file__).with_name("fstab.dsa").read_text()
         data = next(line.split() for line in fstab.splitlines() if " /data " in line and not line.startswith("#"))
-        self.assertIn(" ".join(data), make_image.direct_mapped_fstab(fstab))
+        self.assertIn(" ".join([data[0], make_image.HOSTED_DATA_LOWER, *data[2:]]), make_image.hosted_fstab(fstab))
         for android, flag in self.RESERVED_SIZE_BY_ANDROID.items():
             with self.subTest(android=android):
                 self.assertIn(f"{flag}128M", data[4].split(","), f"Android {android}'s fs_mgr reserves 1% of /data")
@@ -144,7 +150,7 @@ class ImageLayoutTests(unittest.TestCase):
         fstab = Path(__file__).with_name("fstab.dsa").read_text()
         data = next(line.split() for line in fstab.splitlines() if " /data " in line and not line.startswith("#"))
         self.assertIn("noinit_itable", data[3].split(","))
-        self.assertIn(" ".join(data), make_image.direct_mapped_fstab(fstab))
+        self.assertIn(" ".join([data[0], make_image.HOSTED_DATA_LOWER, *data[2:]]), make_image.hosted_fstab(fstab))
         rc = (here / "dsa-channeld.rc").read_text()
         helper = rc[rc.index("service dsa_data_itable"):]
         helper = helper[:helper.index("\n\n")]
@@ -330,7 +336,7 @@ class ImageLayoutTests(unittest.TestCase):
         fstab = Path(__file__).with_name("fstab.dsa").read_text()
         data = next(line.split() for line in fstab.splitlines() if " /data " in line and not line.startswith("#"))
         self.assertIn("minixdf", data[3].split(","))
-        self.assertIn(" ".join(data), make_image.direct_mapped_fstab(fstab))
+        self.assertIn(" ".join([data[0], make_image.HOSTED_DATA_LOWER, *data[2:]]), make_image.hosted_fstab(fstab))
 
     def test_fr32_a_root_helper_reads_the_android_id_google_play_services_keep(self):
         # Google Play services refuse their gservices provider to the agent and keep the ID in a
@@ -668,7 +674,9 @@ class ImageLayoutTests(unittest.TestCase):
 
     def test_fr1_selects_vendor_apexes_without_the_cuttlefish_launcher(self):
         cmdline = make_image.kernel_cmdline(f"blkdevparts={make_image.SYSTEM_DISK_GUID}:1@0(misc)")
-        self.assertIn("androidboot.boot_devices=vmbus", cmdline)
+        # Where the disks are, their table, the boot's verified state and the console are the
+        # host's to say at each boot.
+        self.assertEqual([w for w in cmdline.split() if w.startswith(make_image.HOST_GIVEN_WORDS)], [])
         self.assertNotIn("androidboot.boot_part_uuid", cmdline)
         self.assertIn(
             "androidboot.vendor.apex.com.android.hardware.gatekeeper=com.android.hardware.gatekeeper.nonsecure",
@@ -700,7 +708,7 @@ class ImageLayoutTests(unittest.TestCase):
             "super": (100 << 20, 1536 << 20),
         }
         self.assertEqual(
-            make_image.command_line_partitions(layout, {"misc": make_image.MISC_UUID}),
+            make_image.command_line_partitions(layout, {"misc": "811d3bbb-a7ff-437a-857f-f54af996b190"}),
             f"blkdevparts={make_image.SYSTEM_DISK_GUID}:1048576@1048576(misc:811d3bbb-a7ff-437a-857f-f54af996b190),"
             "1048576@69206016(vbmeta_a),1610612736@104857600(super)",
         )
@@ -713,7 +721,7 @@ class ImageLayoutTests(unittest.TestCase):
         self.assertEqual(make_image.kernel_disk_names(cmdline), [])
         self.assertRegex(make_image.SYSTEM_DISK_GUID,
                          r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
-        self.assertNotIn(make_image.SYSTEM_DISK_GUID, (make_image.SUPER_UUID, make_image.MISC_UUID))
+        self.assertNotEqual(make_image.SYSTEM_DISK_GUID, make_image.SUPER_UUID)
 
     def test_fr1_the_system_disk_gpt_carries_the_guid_the_command_line_names(self):
         calls = []
@@ -1208,23 +1216,19 @@ class ImageLayoutTests(unittest.TestCase):
             )
 
 
-    def test_fr1_two_disk_layout_separates_system_and_data_partitions(self):
+    def test_fr1_the_system_disk_holds_no_partition_android_writes(self):
+        # The system disk is read only. misc (into which the boot control HAL writes the boot state,
+        # and aborts when it cannot), metadata and userdata are on the user's disk, which the host
+        # makes: the image carries no template of one.
         system_partitions = [name for name, _ in make_image.SYSTEM_SMALL_PARTITIONS]
         self.assertIn("vbmeta_a", system_partitions)
         self.assertIn("boot_a", system_partitions)
-        self.assertNotIn("metadata", system_partitions)
-        self.assertNotIn("userdata", system_partitions)
-
-        data_partitions = [name for name, _ in make_image.DATA_PARTITIONS]
-        self.assertEqual(data_partitions, ["misc", "metadata", "userdata"])
-
-    def test_fr1_misc_is_on_the_writable_data_disk(self):
-        # The boot control HAL writes the boot state into misc and aborts when it cannot,
-        # and the system disk is attached read-only.
-        system_partitions = [name for name, _ in make_image.SYSTEM_SMALL_PARTITIONS]
-        self.assertNotIn("misc", system_partitions)
-        self.assertIn("misc", [name for name, _ in make_image.DATA_PARTITIONS])
-
+        for name in ("misc", "metadata", "userdata"):
+            self.assertNotIn(name, system_partitions)
+        boot = (Path(make_image.__file__).parents[2] / "host" / "core" / "src" / "hosted_boot.rs").read_text()
+        for name in ("(misc)", "(metadata)", "(userdata)"):
+            self.assertIn(name, boot)
+        self.assertIn('files = ["system.vhdx", "initrd.img"]', Path(make_image.__file__).read_text())
 
     def test_pr3_kernel_cmdline_selects_guest_graphics_stack(self):
         cmdline = make_image.kernel_cmdline(f"blkdevparts={make_image.SYSTEM_DISK_GUID}:1@0(misc)")
@@ -1292,9 +1296,12 @@ class ImageLayoutTests(unittest.TestCase):
                 "com.android.hardware.tetheroffload", "com.android.hardware.neuralnetworks",
                 "com.android.hardware.secure_element", "com.android.hardware.usb",
                 "com.android.hardware.vibrator",
+                # Their users ask whether a manifest declares one first, and none does then.
+                "com.android.hardware.security.authgraph", "com.android.hardware.security.secretkeeper",
             ]
+            # The Wi-Fi HAL stays here: this image has the published Wi-Fi service, which waits for it.
             kept = ["com.android.hardware.boot", "com.android.hardware.wifi", "com.android.hardware.thermal",
-                    "com.android.hardware.security.secretkeeper", "com.android.hardware.drm.clearkey"]
+                    "com.android.hardware.drm.clearkey"]
             with zipfile.ZipFile(source, "w") as archive:
                 for apex in removed + kept:
                     archive.writestr(f"VENDOR/apex/{apex}.apex", b"apex")
@@ -1304,7 +1311,6 @@ class ImageLayoutTests(unittest.TestCase):
                 ))
                 for name in make_image.REMOVED_VENDOR_FILES:
                     archive.writestr(name, b"file")
-                archive.writestr("VENDOR/etc/init/motioncontext-service-default.rc", b"service")
             modified = root / "modified.zip"
             make_image.modify(source, modified)
             with zipfile.ZipFile(modified) as archive:
@@ -1316,12 +1322,181 @@ class ImageLayoutTests(unittest.TestCase):
                 self.assertIn(f"VENDOR/apex/{apex}.apex", names)
             for name in make_image.REMOVED_VENDOR_FILES:
                 self.assertNotIn(name, names)
-            self.assertIn("VENDOR/etc/init/motioncontext-service-default.rc", names)
             # Without these, system_server does not start the services that would wait for the
             # removed HALs, and the consumer IR service does not refuse to start.
             for feature in ["android.hardware.biometrics.face", "android.hardware.fingerprint",
                             "android.hardware.consumerir", "android.hardware.context_hub"]:
                 self.assertIn(f'<unavailable-feature name="{feature}" />', xml)
+
+    # The two scripts of the published build that hold an example program's service, as Android 16
+    # and 17 have them on both processors (their other sections shortened).
+    EXAMPLES_RC = """on early-init
+    start metrics_helper
+
+on boot
+    chmod 0770 /dev/cpuctl
+    start socket_vsock_proxy
+    setprop ro.hardware.audio.primary goldfish
+
+on sys-boot-completed-set && property:persist.sys.zram_enabled=1
+    swapon_all
+
+service metrics_helper /vendor/bin/metrics_helper
+    group system
+    user root
+
+service socket_vsock_proxy /vendor/bin/socket_vsock_proxy -server_type=vsock -server_vsock_port=6520 -client_type=tcp -client_tcp_host=0.0.0.0 -client_tcp_port=5555
+    user root
+
+service bugreport /system/bin/dumpstate -d -p -z
+    class main
+    user root
+    disabled
+    oneshot
+    keycodes 30 48
+
+# TODO: disable this service once cuttlefish implements system suspend
+service suspend_blocker /vendor/bin/suspend_blocker
+    class early_hal # Start together with system_suspend HAL
+    group system
+    user root
+
+on early-init
+    setprop ro.setupwizard.mode ${ro.boot.setupwizard_mode}
+"""
+    TOMBSTONE_RC = """service tombstone_transmit /product/bin/tombstone_transmit
+    # Start tombstone_transmit after /data is mounted.
+    class late_start
+    group system
+    user root
+"""
+    AUDIO_PROPS = "ro.audio.usb.period_us=1000\nro.audio.ihaladaptervendorextension_enabled=true\n"
+
+    def published_examples(self, android):
+        """The members of an Android release's published build that hold its example programs, and
+        their neighbours that stay."""
+        members = {name: b"file" for name in make_image.EXAMPLE_FILES[android]}
+        members |= {f"VENDOR/apex/{apex}.apex": b"apex" for apex in make_image.EXAMPLE_APEXES}
+        members |= {
+            "VENDOR/etc/init/init.cutf_cvm.rc": (self.CUTTLEFISH_RC + "\n" + self.EXAMPLES_RC).encode(),
+            "PRODUCT/etc/init/init.rc": self.TOMBSTONE_RC.encode(),
+            "SYSTEM/bin/tombstoned": b"file",
+            "SYSTEM_EXT/bin/rpmb_dev.system": b"file",
+            "SYSTEM_EXT/etc/init/rpmb_dev.system.rc": b"service rpmb_dev /system_ext/bin/rpmb_dev.system\n",
+            "SYSTEM_EXT/etc/build.prop": self.AUDIO_PROPS.encode(),
+        }
+        return members
+
+    def test_nfr1_example_programs_nothing_uses_are_not_in_the_image_of_any_android_release(self):
+        supported = json.loads((Path(make_image.__file__).parents[2] / "android-versions.json").read_text())
+        self.assertEqual(sorted(make_image.EXAMPLE_FILES), sorted(supported["supported_majors"]),
+                         "say which example programs every supported Android release has")
+        for android in make_image.EXAMPLE_FILES:
+            with self.subTest(android=android), tempfile.TemporaryDirectory() as tmp:
+                members = self.published_examples(android)
+                source, modified = Path(tmp) / "target-files.zip", Path(tmp) / "modified.zip"
+                with zipfile.ZipFile(source, "w") as archive:
+                    for name, data in members.items():
+                        archive.writestr(name, data)
+                    archive.writestr("META/filesystem_config.txt", "system/etc 0 0 755 capabilities=0x0\n")
+                    archive.writestr("META/apexkeys.txt", "".join(
+                        f'name="{apex}.apex" partition="vendor"\n' for apex in make_image.EXAMPLE_APEXES))
+                make_image.modify(source, modified)
+                with zipfile.ZipFile(modified) as archive:
+                    names = archive.namelist()
+                    self.assertEqual(make_image.example_service_problems(names, archive.read), [])
+                    for name in make_image.EXAMPLE_FILES[android]:
+                        self.assertNotIn(name, names)
+                    for apex in make_image.EXAMPLE_APEXES:
+                        self.assertNotIn(f"VENDOR/apex/{apex}.apex", names)
+                        self.assertNotIn(apex, archive.read("META/apexkeys.txt").decode())
+                    # Its only service went, so the script did.
+                    self.assertNotIn("PRODUCT/etc/init/init.rc", names)
+                    for name in ["SYSTEM/bin/tombstoned", "SYSTEM_EXT/bin/rpmb_dev.system",
+                                 "SYSTEM_EXT/etc/init/rpmb_dev.system.rc"]:
+                        self.assertIn(name, names)
+                    # audioserver would wait for the parser that went while this is set.
+                    props = archive.read("SYSTEM_EXT/etc/build.prop").decode()
+                    self.assertNotIn("ihaladaptervendorextension", props)
+                    self.assertIn("ro.audio.usb.period_us=1000\n", props)
+
+    def test_nfr1_a_script_shared_with_an_example_program_loses_only_its_service(self):
+        services = make_image.EXAMPLE_SERVICES["VENDOR/etc/init/init.cutf_cvm.rc"]
+        expected = self.EXAMPLES_RC.replace("    start socket_vsock_proxy\n", "")
+        start = expected.index("service socket_vsock_proxy")
+        expected = expected[:start] + expected[expected.index("service bugreport"):]
+        start = expected.index("# TODO: disable this service")
+        expected = expected[:start] + expected[expected.index("on early-init\n    setprop ro.setupwizard"):]
+        self.assertEqual(make_image.without_services(self.EXAMPLES_RC, services), expected)
+        self.assertEqual(make_image.without_services(expected, services), expected)
+        # A comment that belongs to the section after the service stays with it.
+        self.assertEqual(make_image.without_services(
+            "service a /a\n    user root\n# About b.\nservice b /b\n    onrestart restart a\n    user root\n", ["a"]),
+            "# About b.\nservice b /b\n    user root\n")
+        self.assertEqual(make_image.without_services(self.TOMBSTONE_RC, ["tombstone_transmit"]), "")
+
+    def test_nfr1_an_example_program_a_release_should_have_and_lacks_stops_the_image(self):
+        for android in make_image.EXAMPLE_FILES:
+            members = self.published_examples(android)
+            self.assertEqual(make_image.missing_example_parts(members, members.get, android), [])
+            for name in [*make_image.EXAMPLE_FILES[android], *make_image.EXAMPLE_SERVICES,
+                         *(f"VENDOR/apex/{apex}.apex" for apex in make_image.EXAMPLE_APEXES)]:
+                with self.subTest(android=android, name=name):
+                    fewer = {n: data for n, data in members.items() if n != name}
+                    problems = make_image.missing_example_parts(fewer, fewer.get, android)
+                    self.assertTrue(problems)
+                    self.assertTrue(all(name in problem for problem in problems), problems)
+        # Android 16 never had pmgd or the motion context HAL, which is no fault of its build.
+        self.assertFalse([name for name in make_image.EXAMPLE_FILES[16] if "pmgd" in name or "motioncontext" in name])
+        self.assertIn("SYSTEM/bin/pmgd", make_image.EXAMPLE_FILES[17])
+        self.assertTrue(make_image.missing_example_parts([], None, 99))
+
+    def test_nfr1_what_is_left_of_an_example_program_is_found_in_the_image(self):
+        image = {
+            make_image.STAY_AWAKE_RC: make_image.STAY_AWAKE_COMMAND.encode(),
+        }
+
+        def problems(change):
+            files = {name: data for name, data in {**image, **change}.items() if data is not None}
+            return make_image.example_service_problems(files, files.get)
+
+        self.assertEqual(problems({}), [])
+        for name in [*make_image.REMOVED_EXAMPLE_FILES,
+                     *(f"VENDOR/apex/{apex}.capex" for apex in make_image.EXAMPLE_APEXES)]:
+            self.assertEqual(len(problems({name: b""})), 1, name)
+        self.assertEqual(len(problems({"VENDOR/etc/init/init.cutf_cvm.rc": self.EXAMPLES_RC.encode()})), 3)
+        with unittest.mock.patch.object(make_image, "elf_needed", lambda data: data.decode().split()):
+            found = problems({"VENDOR/bin/other": b"libc.so android.hardware.motioncontext-V1-ndk.so"})
+        self.assertEqual(len(found), 1, found)
+        self.assertIn("VENDOR/bin/other needs android.hardware.motioncontext-V1-ndk.so", found[0])
+
+    def test_fr10_the_guest_is_kept_from_suspending_by_a_wake_lock_with_no_program(self):
+        # suspend_blocker held it before. Both kernels must have the file it is written to.
+        rc = (Path(__file__).parent / "dsa-stay-awake.rc").read_text()
+        commands = [line for line in rc.splitlines() if line.strip() and not line.startswith("#")]
+        self.assertEqual(commands, ["on init", "    write /sys/power/wake_lock dsa_stay_awake"])
+        self.assertTrue(make_image.STAY_AWAKE_RC.startswith("SYSTEM/"))
+        self.assertIn("system/etc/init/dsa-stay-awake.rc 0 0 644 capabilities=0x0", make_image.TRACE_FS_CONFIG)
+        kernel = Path(__file__).resolve().parents[4] / "dsa" / "kernel"
+        for config in ["android.config", "hosted.config"]:
+            self.assertIn("CONFIG_PM_WAKELOCKS=y", (kernel / config).read_text().splitlines(), config)
+        for lost in [{}, {make_image.STAY_AWAKE_RC: b"on init\n"}]:
+            found = make_image.example_service_problems(lost, lost.get)
+            self.assertEqual(len(found), 1, found)
+            self.assertIn("keeps the guest from suspending", found[0])
+
+    def test_fr5_audioserver_never_waits_for_a_parameter_parser_the_image_lacks(self):
+        # It waits without end while the property is true, and no app has sound meanwhile.
+        self.assertIn(make_image.AUDIO_EXTENSION_PROPERTY, make_image.DROPPED_PROPS)
+        self.assertEqual(make_image.AUDIO_EXTENSION_PROPERTY, "ro.audio.ihaladaptervendorextension_enabled")
+        for prop_file in make_image.PROP_FILES:
+            image = {make_image.STAY_AWAKE_RC: make_image.STAY_AWAKE_COMMAND.encode(),
+                     prop_file: self.AUDIO_PROPS.encode()}
+            found = make_image.example_service_problems(image, image.get)
+            self.assertEqual(len(found), 1, found)
+            self.assertIn(prop_file, found[0])
+            image[prop_file] = make_image.edit_props(self.AUDIO_PROPS).encode()
+            self.assertEqual(make_image.example_service_problems(image, image.get), [])
 
     def test_nfr1_the_biometric_hals_go_with_their_init_scripts_manifests_and_features(self):
         for name in ["VENDOR/bin/hw/android.hardware.biometrics.fingerprint-service.default",
@@ -1584,6 +1759,70 @@ class ImageLayoutTests(unittest.TestCase):
             self.assertNotIn("sys.wifitracing.started=0", rc)
             self.assertIn("on post-fs-data\n", rc)
 
+    # The first two actions of Cuttlefish's init script, the same in Android 16 and 17.
+    CUTTLEFISH_RC = (
+        "on early-init\n"
+        "    setprop ro.hw_timeout_multiplier ${ro.boot.hw_timeout_multiplier}\n"
+        "\n"
+        "    start metrics_helper\n"
+        "    # start module load in the background\n"
+        "    start vendor.dlkm_loader\n"
+        "    # specially load zram as it is a \"leaf\" GKI module\n"
+        "    exec u:r:modprobe:s0 -- /system/bin/modprobe -a -d /system/lib/modules zram.ko\n"
+        "    # only load vkms after virtio_gpu has been loaded\n"
+        "    wait /dev/dri/card0\n"
+        "    exec u:r:vendor_modprobe:s0 -- /vendor/bin/modprobe -d /vendor/lib/modules vkms.ko "
+        "create_default_dev=0\n"
+        "\n"
+        "on init\n"
+        "    # ZRAM setup\n"
+        "    write /sys/block/zram0/comp_algorithm lz4\n"
+        "\n"
+        "service vendor.dlkm_loader /vendor/bin/dlkm_loader\n"
+        "    class main\n"
+        "    disabled\n"
+        "    oneshot\n"
+    )
+
+    def test_nfr4_init_waits_for_no_kernel_module_the_guests_kernel_takes_none_of(self):
+        self.assertEqual(len(make_image.module_loads(self.CUTTLEFISH_RC)), 4)
+        rc = make_image.edit_cuttlefish_rc(self.CUTTLEFISH_RC)
+        self.assertEqual(make_image.module_loads(rc), [])
+        self.assertNotIn("modprobe", rc)
+        self.assertNotIn("wait /dev/dri/card0", rc)
+        # Everything else of the script stays.
+        for line in ["    setprop ro.hw_timeout_multiplier ${ro.boot.hw_timeout_multiplier}\n",
+                     "    start metrics_helper\n",
+                     "on init\n    # ZRAM setup\n    write /sys/block/zram0/comp_algorithm lz4\n",
+                     "service vendor.dlkm_loader /vendor/bin/dlkm_loader\n"]:
+            self.assertIn(line, rc)
+        # A build that loads them another way is looked at before an image is made of it.
+        with self.assertRaisesRegex(ValueError, "zram"):
+            make_image.edit_cuttlefish_rc("on early-init\n    start vendor.dlkm_loader\n")
+        # The modules the kernel's command line names are loaded by a script of their own.
+        self.assertTrue(make_image.removed("SYSTEM/etc/init/kcmdlinemodprobe.rc"))
+        # The kernel takes none: it is made from tinyconfig, which has no loadable modules, and
+        # neither list of options turns them on.
+        repository = Path(make_image.__file__).resolve().parents[4]
+        core = repository / "dsx" / "kernel" / "linux"
+        self.assertIn(" tinyconfig hosted.config", (core / "build.sh").read_text())
+        for options in [core / "arch" / "hosted" / "configs" / "hosted.config",
+                        repository / "dsa" / "kernel" / "hosted.config"]:
+            self.assertNotIn("CONFIG_MODULES=y", options.read_text())
+
+    def test_nfr4_modify_takes_the_module_loads_out_of_the_vendor_image(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "target-files.zip"
+            with zipfile.ZipFile(source, "w") as archive:
+                archive.writestr(make_image.CUTTLEFISH_RC, self.CUTTLEFISH_RC)
+                archive.writestr("SYSTEM/etc/init/kcmdlinemodprobe.rc", "on early-init\n")
+            modified = Path(tmp) / "modified.zip"
+            make_image.modify(source, modified)
+            with zipfile.ZipFile(modified) as archive:
+                self.assertEqual(archive.read(make_image.CUTTLEFISH_RC).decode(),
+                                 make_image.edit_cuttlefish_rc(self.CUTTLEFISH_RC))
+                self.assertNotIn("SYSTEM/etc/init/kcmdlinemodprobe.rc", archive.namelist())
+
     def test_pr3_graphics_clients_can_open_the_drm_card_minigbm_uses(self):
         # Every process that maps a graphics buffer runs minigbm's mapper, which opens the
         # vkms card. Labelled graphics_device, as Cuttlefish labels its composer's cards,
@@ -1644,10 +1883,9 @@ class ImageLayoutTests(unittest.TestCase):
             self.assertNotIn("ro.opengles.version=196608", props)
         self.assertIn("ro.opengles.version=196610\n",
                       make_image.edit_props("ro.debuggable=1\n", vendor=True, network=True))
-        for arch in sorted(make_image.ARCHES):
-            for hwcomposer in [False, True]:
-                cmdline = make_image.kernel_cmdline("", hwcomposer=hwcomposer, arch=arch)
-                self.assertIn("androidboot.opengles.version=196610", cmdline.split())
+        for hwcomposer in [False, True]:
+            cmdline = make_image.kernel_cmdline("", hwcomposer=hwcomposer)
+            self.assertIn("androidboot.opengles.version=196610", cmdline.split())
 
     def test_fr4_android_starts_at_the_main_monitors_density(self):
         # Image test run 42562909966: without ro.sf.lcd_density SurfaceFlinger fell back to
@@ -2477,7 +2715,7 @@ class ImageLayoutTests(unittest.TestCase):
         self.assertEqual(make_image.SERVICES_JAR, "SYSTEM/framework/services.jar")
         self.assertIn('SERVICES_JAR: "system/framework/services.jar"', lock)
         self.assertIn('FRAMEWORK_JAR: "system/framework/framework.jar"', lock)
-        self.assertIn('FRAMEWORK_JAR: ["core/java", "graphics/java"]', lock)
+        self.assertIn('FRAMEWORK_JAR: ["core/java", "graphics/java", ', lock)
         self.assertIn('SERVICES_JAR: ["services"]', lock)
         for major in supported["supported_majors"]:
             with self.subTest(android=major):
@@ -3434,6 +3672,8 @@ class ImageLayoutTests(unittest.TestCase):
                 text=True,
             )
             self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("the kernel command line says console=ttyS0, which is the host's to give", proc.stdout)
+            self.assertIn("system.vhdx is missing", proc.stdout)
             self.assertIn("vulkan.ranchu.so is missing", proc.stdout)
             self.assertIn("libOpenglSystemCommon.so is missing", proc.stdout)
             self.assertIn("androidboot.hardware.gltransport=hvsocket", proc.stdout)
@@ -3679,17 +3919,20 @@ class GuestMemoryTests(unittest.TestCase):
         # Wi-Fi itself stays: apps see the host's network as a Wi-Fi network.
         self.assertNotIn('<unavailable-feature name="android.hardware.wifi" />', xml)
 
-    def test_nfr1_the_direct_mapped_table_maps_the_logical_partitions_without_verity(self):
-        # The host's direct-mapped mode attaches the system disk as persistent memory; erofs maps
-        # the files with dax=always, which dm-verity cannot pass through, so those entries lose
-        # their verity flags and nothing else changes.
+    def test_nfr1_a_boot_maps_the_logical_partitions_without_verity_and_swaps_nothing(self):
+        # The kernel maps the system disk's files from the host's cache; erofs does so with
+        # dax=always, which dm-verity cannot pass through, so those entries lose their verity flags
+        # and nothing else changes. /data is the kernel's hosted_data over userdata's ext4
+        # (test_fr51_...hosted_data below).
         fstab = (Path(make_image.__file__).with_name("fstab.dsa")).read_text()
-        mapped = make_image.direct_mapped_fstab(fstab)
-        normal = [line.split() for line in fstab.splitlines() if line and not line.startswith("#")]
-        changed = [line.split() for line in mapped.splitlines() if line and not line.startswith("#")]
-        self.assertEqual(len(normal), len(changed))
+        hosted = make_image.hosted_fstab(fstab)
+        entries = [line.split() for line in hosted.splitlines() if line and not line.startswith("#")]
+        normal = [line.split() for line in fstab.splitlines()
+                  if line and not line.startswith("#") and line.split()[1] != "/data"]
+        others = [e for e in entries if make_image.HOSTED_DATA_LOWER not in e[:2]]
+        self.assertEqual(len(normal), len(others))
         logical = 0
-        for before, after in zip(normal, changed):
+        for before, after in zip(normal, others):
             self.assertEqual(before[:3], after[:3])
             if before[0] in make_image.DIRECT_MAPPED_VERIFIED:
                 # odm keeps dm-verity, so first stage init still checks the verified boot data.
@@ -3697,55 +3940,44 @@ class GuestMemoryTests(unittest.TestCase):
             elif "logical" in before[4].split(","):
                 logical += 1
                 self.assertEqual(after[3].split(","), before[3].split(",") + ["dax=always"], before[1])
-                self.assertFalse([f for f in after[4].split(",") if f.split("=")[0] in ("avb", "avb_keys")],
-                                 before[1])
                 self.assertEqual([f for f in before[4].split(",") if f.split("=")[0] not in ("avb", "avb_keys")],
                                  after[4].split(","), before[1])
             else:
-                # /data, /metadata, misc and the verified boot data of the boot partitions.
+                # /metadata, misc and the verified boot data of the boot partitions.
                 self.assertEqual(before, after)
         self.assertGreaterEqual(logical, 6)
-        # Every image carries it beside fstab.dsa, in the partition and the first stage ramdisk.
-        with tempfile.TemporaryDirectory() as tmp, self._modify(Path(tmp)) as archive:
-            names = set(archive.namelist())
-            for directory in make_image.FSTAB_DIRS:
-                self.assertEqual(archive.read(directory + "fstab.dsa_dax").decode(), mapped)
-            self.assertIn("vendor/etc/fstab.dsa_dax 0 0 644 capabilities=0x0",
-                          archive.read("META/vendor_filesystem_config.txt").decode())
-            self.assertEqual(make_image.direct_mapped_problems(names, archive.read,
-                                                               make_image.direct_mapped_entry(False)), [])
-        self.assertEqual(make_image.direct_mapped_entry(True),
-                         {"fstab_suffix": "dsa_dax", "uncompressed_erofs": True,
-                          "verified_partitions": ["odm"], "hosted_fstab_suffix": "dsa_hosted"})
-
-    def test_nfr1_a_boot_on_the_kernel_process_mounts_as_the_direct_mapped_mode_without_swap(self):
-        # The kernel that is a program of the host reads the same uncompressed copy of the system
-        # disk, so its table is the direct-mapped mode's: odm still verified. Its memory is the
-        # host's, so there is no zram swap to keep a second, compressed copy of it. /data is the
-        # kernel's hosted_data over userdata's ext4 (test_fr51_...hosted_data below).
-        fstab = (Path(make_image.__file__).with_name("fstab.dsa")).read_text()
-        mapped = make_image.direct_mapped_fstab(fstab)
-        hosted = make_image.hosted_fstab(fstab)
-        entries = [line.split() for line in hosted.splitlines() if line and not line.startswith("#")]
+        # The guest's memory is the host's, so there is no zram swap to keep a second, compressed
+        # copy of it.
         self.assertEqual([e for e in entries if e[2] == "swap"], [])
-        others = [e for e in entries if make_image.HOSTED_DATA_LOWER not in e[:2]]
-        self.assertEqual(others, [line.split() for line in mapped.splitlines()
-                                  if line and not line.startswith("#") and line.split()[2] != "swap"
-                                  and line.split()[1] != "/data"])
-        odm = [e for e in entries if e[0] == "odm"]
-        self.assertTrue(odm and all("avb" in e[4].split(",") for e in odm))
+        swapping = make_image.hosted_fstab(fstab + "/dev/block/zram0 none swap defaults zramsize=50%\n")
+        self.assertNotIn("zram0", swapping)
+        # Every image carries it in the partition and the first stage ramdisk, and no other table of
+        # DSA's: fstab.dsa and fstab.dsa_dax were a VM's.
         with tempfile.TemporaryDirectory() as tmp, self._modify(Path(tmp)) as archive:
             names = set(archive.namelist())
             for directory in make_image.FSTAB_DIRS:
                 self.assertEqual(archive.read(directory + "fstab.dsa_hosted").decode(), hosted)
-            self.assertIn("vendor/etc/fstab.dsa_hosted 0 0 644 capabilities=0x0",
-                          archive.read("META/vendor_filesystem_config.txt").decode())
+            self.assertEqual({n.rsplit("/", 1)[-1] for n in names if "/fstab.dsa" in n}, {"fstab.dsa_hosted"})
+            config = archive.read("META/vendor_filesystem_config.txt").decode()
+            self.assertEqual([line for line in config.splitlines() if "fstab.dsa" in line],
+                             ["vendor/etc/fstab.dsa_hosted 0 0 644 capabilities=0x0"])
             self.assertEqual(make_image.direct_mapped_problems(names, archive.read,
-                                                               make_image.direct_mapped_entry(False)), [])
+                                                               make_image.direct_mapped_entry()), [])
             # No table swaps: the guest has no zram.
             rc = archive.read("VENDOR/etc/init/dsa-memory.rc").decode()
         commands = [line.strip() for line in rc.splitlines() if line.strip() and not line.lstrip().startswith("#")]
         self.assertFalse([c for c in commands if "zram0" in c or c.startswith("swapon_all")], commands)
+        self.assertEqual(make_image.direct_mapped_entry(),
+                         {"verified_partitions": ["odm"], "hosted_fstab_suffix": "dsa_hosted"})
+
+    @staticmethod
+    def _tables(hosted):
+        """An image's files with `hosted` as its mount table, in both places a boot reads it."""
+        return {directory + "fstab.dsa_hosted": hosted.encode() for directory in make_image.FSTAB_DIRS}
+
+    def _table_problems(self, files, entry=None):
+        return make_image.direct_mapped_problems(set(files), files.__getitem__,
+                                                 entry or make_image.direct_mapped_entry())
 
     def test_fr51_the_kernels_data_is_told_when_androids_checkpoint_is_committed(self):
         # After an update Android can go back to the /data of before (checkpoint=block): the kernel
@@ -3774,6 +4006,19 @@ class GuestMemoryTests(unittest.TestCase):
         self.assertEqual(command[:5], ["mount", "hosted_data", data[0], "/data", "remount"])
         self.assertEqual(sorted(command[5:-1]), sorted(flags))
         self.assertEqual(command[-1], "checkpoint=commit")
+
+    def test_nfr1_a_mount_of_data_reads_nothing_about_groups_nobody_used(self):
+        # A mount of an ext4 otherwise has the kernel read the bitmap of every group and keep three
+        # pages of each. fs_mgr hands ext4 every option it has no name for, on Android 16 and 17
+        # alike, so the mount table is the one place that says it. hosted_data has no such option.
+        fstab = (Path(make_image.__file__).with_name("fstab.dsa")).read_text()
+        option = "no_prefetch_block_bitmaps"
+        for name, table, mounts in (
+                ("the source's", fstab, "/data"),
+                ("the kernel process's", make_image.hosted_fstab(fstab), make_image.HOSTED_DATA_LOWER)):
+            with self.subTest(table=name):
+                entries = [line.split() for line in table.splitlines() if line and not line.startswith("#")]
+                self.assertEqual([e[1] for e in entries if option in e[3].split(",")], [mounts])
 
     def test_fr51_data_on_the_kernel_process_is_hosted_data_over_userdatas_ext4(self):
         # The kernel's /data keeps names and attributes in userdata's ext4 and what each file
@@ -3823,103 +4068,73 @@ class GuestMemoryTests(unittest.TestCase):
         source = Path(make_image.__file__).read_text()
         self.assertIn('plat_patched += "\\n" + HOSTED_DATA_POLICY.read_text()', source)
         # check-image's guard: a table for the kernel whose /data is not hosted_data.
-        files = {"VENDOR/etc/fstab.dsa": fstab.encode(),
-                 "VENDOR/etc/fstab.dsa_dax": make_image.direct_mapped_fstab(fstab).encode(),
-                 "VENDOR/etc/fstab.dsa_hosted": make_image.hosted_fstab(fstab).encode()}
-        self.assertEqual(make_image.direct_mapped_problems(set(files), files.__getitem__,
-                                                           make_image.direct_mapped_entry(False)), [])
+        hosted = make_image.hosted_fstab(fstab)
+        self.assertEqual(self._table_problems(self._tables(hosted)), [])
+        problems = self._table_problems(self._tables(hosted.replace("/data hosted_data", "/data ext4")))
+        self.assertTrue(any("does not mount /data as hosted_data" in p for p in problems), problems)
 
-    def test_nfr1_check_image_refuses_a_kernel_process_table_that_swaps(self):
-        fstab = (Path(make_image.__file__).with_name("fstab.dsa")).read_text()
-        files = {"VENDOR/etc/fstab.dsa": fstab.encode(),
-                 "VENDOR/etc/fstab.dsa_dax": make_image.direct_mapped_fstab(fstab).encode(),
-                 "VENDOR/etc/fstab.dsa_hosted": make_image.direct_mapped_fstab(fstab).encode()}
-        problems = make_image.direct_mapped_problems(set(files), files.__getitem__,
-                                                     make_image.direct_mapped_entry(False))
-        self.assertTrue(any("fstab.dsa_hosted is not the kernel process's table" in p for p in problems), problems)
+    def test_nfr1_check_image_refuses_a_table_that_is_not_the_boots(self):
+        hosted = make_image.hosted_fstab((Path(make_image.__file__).with_name("fstab.dsa")).read_text())
+        for broken, says in [
+            (hosted + "/dev/block/zram0 none swap defaults zramsize=50%\n", "swaps"),
+            (hosted.replace("ro,dax=always", "ro", 1), "without dax=always"),
+            (hosted.replace("dax=always wait,logical", "dax=always wait,avb,logical", 1), "sets up dm-verity"),
+            # First stage init opens verified boot only for an entry it mounts with dm-verity; odm
+            # keeps its own, so the vbmeta images and the boot images' hashes are checked, and
+            # ro.boot.avb_version is set.
+            (hosted.replace("odm /odm erofs ro wait,logical,first_stage_mount,slotselect,avb,nofail",
+                            "odm /odm erofs ro wait,logical,first_stage_mount,slotselect,nofail"),
+             "does not verify /odm"),
+        ]:
+            with self.subTest(says=says):
+                self.assertNotEqual(broken, hosted)
+                problems = self._table_problems(self._tables(broken))
+                self.assertTrue(any("is not the table made from fstab.dsa" in p for p in problems), problems)
+                self.assertTrue(any(says in p for p in problems), problems)
+        files = self._tables(hosted)
         del files["VENDOR/etc/fstab.dsa_hosted"]
-        problems = make_image.direct_mapped_problems(set(files), files.__getitem__,
-                                                     make_image.direct_mapped_entry(False))
-        self.assertTrue(any("fstab.dsa_hosted is missing" in p for p in problems), problems)
+        self.assertEqual(self._table_problems(files),
+                         ["VENDOR/etc/fstab.dsa_hosted is missing, so a boot finds no mount table"])
 
-    def test_nfr1_the_direct_mapped_table_still_verifies_odm_so_vbmeta_is_checked(self):
-        # First stage init opens verified boot only for an entry it mounts with dm-verity; odm
-        # keeps its entry as it is, so the vbmeta images and the boot images' hashes are
-        # checked, and ro.boot.avb_version is set, as in a normal boot.
-        fstab = (Path(make_image.__file__).with_name("fstab.dsa")).read_text()
-        mapped = make_image.direct_mapped_fstab(fstab)
-        odm = [line.split() for line in mapped.splitlines() if line.startswith("odm ")]
-        self.assertEqual(len(odm), 2)
-        for fields in odm:
-            self.assertIn("avb", fields[4].split(","))
-            self.assertIn("first_stage_mount", fields[4].split(","))
-            self.assertNotIn("dax=always", fields[3].split(","))
-        broken = mapped.replace("odm /odm erofs ro wait,logical,first_stage_mount,slotselect,avb,nofail",
-                                "odm /odm erofs ro,dax=always wait,logical,first_stage_mount,slotselect,nofail")
-        files = {"VENDOR/etc/fstab.dsa": fstab.encode(), "VENDOR/etc/fstab.dsa_dax": broken.encode()}
-        problems = make_image.direct_mapped_problems(set(files), files.__getitem__,
-                                                     make_image.direct_mapped_entry(False))
-        self.assertTrue(any("does not verify /odm" in p for p in problems), problems)
+    def test_nfr1_check_image_refuses_the_mount_tables_of_a_vm(self):
+        # DSA 1.0 to 1.2 booted with fstab.dsa or fstab.dsa_dax and read their name in image.json.
+        hosted = make_image.hosted_fstab((Path(make_image.__file__).with_name("fstab.dsa")).read_text())
+        for name in ("fstab.dsa", "fstab.dsa_dax"):
+            files = {**self._tables(hosted), f"VENDOR/etc/{name}": b""}
+            self.assertEqual(self._table_problems(files), [f"VENDOR/etc/{name} is a mount table no boot uses"])
+        for entry in (None, {}, {**make_image.direct_mapped_entry(), "fstab_suffix": "dsa_dax"}):
+            files = self._tables(hosted)
+            self.assertEqual(len(make_image.direct_mapped_problems(set(files), files.__getitem__, entry)), 1)
 
     def test_nfr1_image_json_may_describe_the_hosts_copy_of_the_system_disk(self):
-        fstab = (Path(make_image.__file__).with_name("fstab.dsa")).read_text()
-        files = {"VENDOR/etc/fstab.dsa": fstab.encode(),
-                 "VENDOR/etc/fstab.dsa_dax": make_image.direct_mapped_fstab(fstab).encode(),
-                 "VENDOR/etc/fstab.dsa_hosted": make_image.hosted_fstab(fstab).encode()}
-        entry = make_image.direct_mapped_entry(False)
+        files = self._tables(make_image.hosted_fstab((Path(make_image.__file__).with_name("fstab.dsa")).read_text()))
+        entry = make_image.direct_mapped_entry()
         entry["system_disk"] = {"format": 1, "bytes": 2304 << 20, "sha256": "ab" * 32, "super_bytes": 2048 << 20}
-        self.assertEqual(make_image.direct_mapped_problems(set(files), files.__getitem__, entry), [])
+        self.assertEqual(self._table_problems(files, entry), [])
         entry["system_disk"]["bytes"] += 4096
         self.assertEqual(len(make_image.direct_mapped_problems(set(files), files.__getitem__, entry)), 1)
 
-    def test_nfr1_check_image_refuses_a_direct_mapped_table_that_still_verifies(self):
-        fstab = (Path(make_image.__file__).with_name("fstab.dsa")).read_text().encode()
-        files = {"VENDOR/etc/fstab.dsa": fstab, "VENDOR/etc/fstab.dsa_dax": fstab,
-                 "VENDOR/etc/fstab.dsa_hosted": make_image.hosted_fstab(fstab.decode()).encode()}
-        problems = make_image.direct_mapped_problems(set(files), files.__getitem__,
-                                                     make_image.direct_mapped_entry(False))
-        self.assertTrue(any("is not the direct-mapped table" in p for p in problems), problems)
-        self.assertTrue(any("without dax=always" in p for p in problems), problems)
-        self.assertTrue(any("sets up dm-verity" in p for p in problems), problems)
-        del files["VENDOR/etc/fstab.dsa_dax"]
-        self.assertEqual(make_image.direct_mapped_problems(set(files), files.__getitem__,
-                                                           make_image.direct_mapped_entry(False)),
-                         ["VENDOR/etc/fstab.dsa_dax is missing, so a direct-mapped boot finds no mount table"])
-        self.assertEqual(len(make_image.direct_mapped_problems(set(files), files.__getitem__, None)), 1)
+    def test_nfr1_check_image_takes_the_system_disk_as_the_release_tool_writes_it(self):
+        files = self._tables(make_image.hosted_fstab((Path(make_image.__file__).with_name("fstab.dsa")).read_text()))
+        # What dsa-release writes is this structure, each field by its name.
+        source = (Path(make_image.__file__).parents[2] / "host" / "core" / "src" / "direct_mapped_disk"
+                  / "mod.rs").read_text(encoding="utf-8")
+        body = source.split("pub struct SystemDisk {\n", 1)[1].split("\n}\n", 1)[0]
+        fields = dict(re.findall(r"^    pub (\w+): (.+),$", body, re.MULTILINE))
+        optional = {name for name, kind in fields.items() if kind.startswith("Option<")}
+        self.assertEqual(set(make_image.SYSTEM_DISK_KEYS), set(fields) - optional)
+        self.assertEqual(set(make_image.SYSTEM_DISK_OPTIONAL_KEYS), optional)
+        disk = {name: "ab" * 32 if "String" in kind else 1 for name, kind in fields.items()}
+        disk.update(bytes=2304 << 20, super_bytes=2048 << 20)
 
-    def test_nfr1_uncompressed_erofs_builds_every_read_only_partition_whole(self):
-        # erofs maps only files stored whole (FLAT_PLAIN or chunk-based); the published build
-        # compresses with lz4hc and keeps APEXes whole through its hints.
-        published = ("erofs_default_compress_hints=device/google/cuttlefish/shared/erofs_compress_hints.txt\n"
-                     "erofs_default_compressor=lz4hc,9\n"
-                     "erofs_sparse_flag=-s\n"
-                     "system_erofs_compressor=lz4\n"
-                     "vendor_erofs_pcluster_size=262144\n"
-                     "system_fs_type=erofs\n")
-        info = make_image.uncompressed_erofs_misc_info(published)
-        settings = dict(line.split("=", 1) for line in info.splitlines())
-        self.assertEqual(settings["erofs_default_compressor"], "none")
-        self.assertEqual(settings["erofs_share_dup_blocks"], "true")
-        self.assertEqual(settings["erofs_sparse_flag"], "-s")
-        self.assertEqual(settings["system_fs_type"], "erofs")
-        for key in ("erofs_default_compress_hints", "system_erofs_compressor", "vendor_erofs_pcluster_size"):
-            self.assertNotIn(key, settings)
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            source = root / "target-files.zip"
-            with zipfile.ZipFile(source, "w") as archive:
-                archive.writestr("SYSTEM/etc/selinux/plat_sepolicy.cil", "(type init)\n")
-                archive.writestr("META/vendor_filesystem_config.txt", "vendor/bin/sh 0 2000 755 capabilities=0x0\n")
-                archive.writestr("META/misc_info.txt", published)
-            for uncompressed in (False, True):
-                modified = root / f"modified-{uncompressed}.zip"
-                make_image.modify(source, modified, uncompressed_erofs=uncompressed)
-                with zipfile.ZipFile(modified) as archive:
-                    text = archive.read("META/misc_info.txt").decode()
-                    self.assertEqual(text, info if uncompressed else published)
-                    problems = make_image.direct_mapped_problems(
-                        set(archive.namelist()), archive.read, make_image.direct_mapped_entry(True))
-                    self.assertEqual(problems == [], uncompressed, problems)
+        def problems(changed):
+            return self._table_problems(files, {**make_image.direct_mapped_entry(), "system_disk": changed})
+
+        self.assertEqual(problems(disk), [])
+        self.assertEqual(problems({k: v for k, v in disk.items() if k not in optional}), [])
+        for wrong in ("ab", "zz" * 32, None, 1):
+            self.assertEqual(len(problems({**disk, "pieces_sha256": wrong})), 1, wrong)
+        self.assertEqual(len(problems({**disk, "another": 1})), 1)
 
     def test_nfr1_the_system_disk_is_a_whole_number_of_persistent_memory_sections(self):
         self.assertEqual(make_image.SYSTEM_DISK_ALIGNMENT, 2 << 20)
@@ -4020,6 +4235,28 @@ class GuestMemoryTests(unittest.TestCase):
         # control HAL still use the slot they describe.
         self.assertFalse(make_image.removed("SYSTEM/bin/update_verifier"))
         self.assertFalse(make_image.removed("SYSTEM/etc/init/update_verifier.rc"))
+
+    def test_nfr1_the_service_that_gathers_media_statistics_is_removed_and_nothing_waits_for_it(self):
+        # Nothing in Android reads what it gathers.
+        self.assertTrue(make_image.removed("SYSTEM/etc/init/mediametrics.rc"))
+        self.assertTrue(make_image.removed("SYSTEM/bin/mediametrics"))
+        # The media services that play and record stay.
+        for name in ["SYSTEM/bin/mediaserver", "SYSTEM/bin/audioserver", "SYSTEM/etc/init/mediaserver.rc"]:
+            self.assertFalse(make_image.removed(name), name)
+        # The media libraries read this before they look for the service, and would otherwise wait
+        # for it in every program that plays a sound.
+        off = "persist.media.metrics.enabled=0"
+        self.assertIn(off, make_image.edit_props("persist.media.metrics.enabled=1\n").splitlines())
+        self.assertNotIn("media.metrics", make_image.edit_props("a=b\n", vendor=True))
+        # Every program may read it, a vendor one too.
+        self.assertIn("persist.media.metrics.enabled u:object_r:exported_config_prop:s0 exact bool",
+                      make_image.update_vendor_property_contexts("").splitlines())
+
+    def test_nfr1_no_diagnostics_ask_the_service_that_gathers_media_statistics(self):
+        collector = (make_image.REPO / "subsystems/dsa/guest/agent/src/main/kotlin/io/github/thisisthepy/dsa/agent")
+        sources = [path for path in collector.rglob("DiagnosticsCollector.kt")]
+        self.assertEqual(len(sources), 1)
+        self.assertNotIn("media.metrics", sources[0].read_text(encoding="utf-8"))
 
     def test_fr29_the_policy_of_the_file_sharing_jobs_goes_into_the_image_with_the_daemon(self):
         with tempfile.TemporaryDirectory() as tmp, self._modify(Path(tmp), channeld=True) as archive:
@@ -4174,12 +4411,16 @@ class GuestMemoryTests(unittest.TestCase):
             + make_image.BOOT_PROPERTY_CONTEXT + "\n"
             + make_image.ADB_PROPERTY_CONTEXT + "\n"
             + make_image.SHARES_PROPERTY_CONTEXT + "\n"
+            + make_image.FILE_SERVER_PROPERTY_CONTEXT + "\n"
             + make_image.ROOT_ELEVATION_PROPERTY_CONTEXT + "\n"
             + make_image.DEVICE_PORTS_PROPERTY_CONTEXT + "\n"
             + make_image.GOOGLE_DEVICE_ID_PROPERTY_CONTEXT + "\n"
+            + make_image.SHELL_PROPERTY_CONTEXT + "\n"
+            + make_image.NETWORK_PROGRAMS_PROPERTY_CONTEXT + "\n"
             + "".join(context + "\n" for context in make_image.GAPPS_COMPILE_PROPERTY_CONTEXTS.values())
             + "".join(context + "\n" for context in make_image.APP_MEMORY_PROPERTY_CONTEXTS.values())
             + "".join(context + "\n" for context in make_image.ADB_KEY_PROPERTY_CONTEXTS.values())
+            + "".join(context + "\n" for context in make_image.MEDIA_METRICS_PROPERTY_CONTEXTS.values())
         )
         self.assertEqual(make_image.update_vendor_property_contexts(all_of_them), all_of_them)
 
@@ -5448,6 +5689,36 @@ class TouchLatencyTests(unittest.TestCase):
             self.assertIn("system/etc/init/dsa-trace.rc 0 0 644 capabilities=0x0",
                           archive.read("META/filesystem_config.txt").decode())
 
+    def test_nfr4_the_record_of_a_start_runs_only_when_asked_for(self):
+        rc = (Path(make_image.__file__).with_name("dsa-trace.rc")).read_text()
+        sections = make_image.rc_sections(rc)
+        service = next(line for line in rc.splitlines() if line.startswith("service dsa_boot_trace "))
+        self.assertTrue(service.endswith("/" + make_image.BOOT_RECORD.lower().replace("system/", "", 1)), service)
+        lines = dict(sections)[service]
+        self.assertIn("disabled", lines)
+        # Without this group /proc shows no process of another user.
+        self.assertIn("readproc", next(line for line in lines if line.startswith("group ")).split())
+        flag = "property:ro.boot.hardware.dsa_boot_trace=1"
+        using = [head for head, lines in sections if head.startswith("on ")
+                 and any("dsa_boot_trace" in line or "spent at" in line for line in lines)]
+        self.assertTrue(using)
+        for head in using:
+            self.assertIn(flag, head)
+        script = Path(make_image.__file__).with_name("boot-record.sh").read_text()
+        for step in ("start", "preload_end", "system_run", "pms_start", "pms_ready", "ams_ready", "enable_screen"):
+            self.assertIn(f" boot_progress_{step} ", script)
+        # The kernel program names the same word, and finds the same mark.
+        root = Path(make_image.__file__).resolve().parents[4]
+        program = (root / "subsystems/dsa/host/kernel/src/bin/dsa-kernel.rs").read_text(encoding="utf-8")
+        self.assertIn('"androidboot.hardware.dsa_boot_trace=1"', program)
+        marks = (root / "dsx/process/spent_since.rs").read_text(encoding="utf-8")
+        self.assertIn('const MARK: &str = "spent at ";', marks)
+        self.assertIn("spent at ", script)
+        with tempfile.TemporaryDirectory() as tmp, self._modify(Path(tmp)) as archive:
+            self.assertEqual(archive.read(make_image.BOOT_RECORD).decode().replace("\r\n", "\n"), script)
+            self.assertIn("system/etc/dsa/boot-record.sh 0 0 644 capabilities=0x0",
+                          archive.read("META/filesystem_config.txt").decode())
+
     def test_fr5_check_image_rejects_an_image_without_them(self):
         check_script = Path(__file__).with_name("check-image.py")
         with tempfile.TemporaryDirectory() as tmp:
@@ -5467,13 +5738,15 @@ class TouchLatencyTests(unittest.TestCase):
                         archive.writestr("VENDOR/overlay/DsaFrameworkOverlay.apk", b"overlay")
                         archive.writestr("VENDOR/overlay/DsaSettingsOverlay.apk", b"overlay")
                         archive.writestr("SYSTEM/etc/init/dsa-trace.rc", b"rc")
+                        archive.writestr("SYSTEM/etc/dsa/boot-record.sh", b"sh")
+                        archive.writestr("SYSTEM/bin/awk", b"awk")
                     archive.writestr("SYSTEM/build.prop", props)
                 outputs.append(subprocess.run(
                     [sys.executable, str(check_script), str(img_dir), str(keys_dir)],
                     capture_output=True, text=True,
                 ).stdout)
         for missing in ["DsaFrameworkOverlay.apk is missing", "DsaSettingsOverlay.apk is missing",
-                        "dsa-trace.rc is missing"]:
+                        "dsa-trace.rc is missing", "boot-record.sh is missing", "bin/awk is missing"]:
             self.assertIn(missing, outputs[0])
             self.assertNotIn(missing, outputs[1])
 
@@ -5567,19 +5840,20 @@ class BootLogTests(unittest.TestCase):
         # syscall records, and overflow its queue for auditd before logd started.
         self.assertNotIn("audit=1", make_image.kernel_cmdline(f"blkdevparts={make_image.SYSTEM_DISK_GUID}:1@0(misc)").split())
 
-    def test_fr36_the_image_says_only_the_unlocked_state_a_host_from_before_needs(self):
-        # A verifying host removes every verified boot word and passes the state and the vbmeta
-        # digest in the bootconfig. A host from before passes the command line as it is, and
-        # Android without these two words takes the boot as locked and cannot mount.
-        self.assertEqual(make_image.OLD_HOST_BOOT_STATE,
-                         ("androidboot.verifiedbootstate=orange", "androidboot.vbmeta.device_state=unlocked"))
-        prefixes = ("androidboot.verifiedbootstate=", "androidboot.vbmeta.", "androidboot.veritymode=")
-        for arch in sorted(make_image.ARCHES):
-            for hwcomposer in (False, True):
-                cmdline = make_image.kernel_cmdline(f"blkdevparts={make_image.SYSTEM_DISK_GUID}:1@0(misc)",
-                                                    hwcomposer=hwcomposer, arch=arch)
-                words = [word for word in cmdline.split() if word.startswith(prefixes)]
-                self.assertEqual(sorted(words), sorted(make_image.OLD_HOST_BOOT_STATE))
+    def test_fr36_the_image_leaves_the_hosts_words_to_the_host(self):
+        # The host is the bootloader: it passes the verified state and the vbmeta digest in the
+        # bootconfig, and gives the disks, their table and the console on the command line. The
+        # same word in the image could only be the wrong one.
+        host = Path(make_image.__file__).parents[2] / "host" / "core" / "src"
+        verified = (host / "verified_boot" / "mod.rs").read_text()
+        for word in ("androidboot.verifiedbootstate=", "androidboot.vbmeta.", "androidboot.veritymode="):
+            self.assertIn(f'"{word}",', verified)
+            self.assertIn(word, make_image.HOST_GIVEN_WORDS)
+        for hwcomposer in (False, True):
+            cmdline = make_image.kernel_cmdline(f"blkdevparts={make_image.SYSTEM_DISK_GUID}:1@0(misc)",
+                                                hwcomposer=hwcomposer)
+            self.assertEqual([w for w in cmdline.split() if w.startswith(make_image.HOST_GIVEN_WORDS)], [])
+            self.assertIn("init=/init", cmdline.split())
 
     def test_fr36_image_json_is_signed_with_the_verified_boot_key_after_it_is_written(self):
         source = Path(make_image.__file__).read_text()
@@ -5592,9 +5866,57 @@ class BootLogTests(unittest.TestCase):
     def test_fr1_unused_devtmpfs_nodes_are_not_logged_as_denials(self):
         policy = make_image.KERNEL_POLICY.read_text()
         self.assertIn("(dontaudit kernel device (dir (write add_name create search)))", policy)
-        self.assertNotIn("(allow ", policy)
+        # The nodes stay refused: nothing lets the kernel write devtmpfs.
+        self.assertNotIn("(allow kernel device ", policy)
         source = Path(make_image.__file__).read_text()
         self.assertIn('plat_patched += "\\n" + KERNEL_POLICY.read_text()', source)
+
+    # The platform's types these rules name, which zygote.te, webview_zygote.te and file.te declare
+    # in the sepolicy of both android16-release and android17-release.
+    APP_PROGRAM_TYPES = {"zygote", "webview_zygote", "securityfs", "fs_type"}
+
+    def test_fr37_only_the_zygotes_say_which_app_a_process_is_of(self):
+        policy = make_image.APP_PROGRAMS_POLICY.read_text()
+        rules = "\n".join(line.split(";")[0] for line in policy.splitlines())
+        allowed = re.findall(r"\(allow (\S+) (\S+) \((\S+) \(([^)]*)\)\)\)", rules)
+        self.assertEqual({source for source, target, _, _ in allowed if target == "dsa_app_program_file"},
+                         {"zygote", "webview_zygote"})
+        # No more than to find the file and write it.
+        for _, target, kind, permissions in allowed:
+            expected = {"file": {"write", "open"}, "dir": {"search"}}[kind]
+            self.assertEqual(set(permissions.split()), expected, target)
+        named = {word for source, target, _, _ in allowed for word in (source, target)}
+        named |= set(re.findall(r"\(typeattributeset (\S+)", rules))
+        self.assertEqual(named - {"dsa_app_program_file"}, self.APP_PROGRAM_TYPES)
+        self.assertEqual(make_image.app_program_policy_problems(policy), [])
+        source = Path(make_image.__file__).read_text()
+        self.assertIn('plat_patched += "\\n" + APP_PROGRAMS_POLICY.read_text()', source)
+
+    def test_fr37_the_image_check_finds_who_else_could_name_a_process(self):
+        policy = make_image.APP_PROGRAMS_POLICY.read_text()
+        other = "\n(allow untrusted_app dsa_app_program_file (file (append open)))"
+        self.assertEqual(make_image.app_program_policy_problems(policy + other), [
+            "untrusted_app may say which app a process is of, which only the zygotes may"])
+        lacking = policy.replace("(allow zygote dsa_app_program_file (file (write open)))", "")
+        self.assertEqual(len(make_image.app_program_policy_problems(lacking)), 1)
+
+    # The platform's types the kernel's connection to logd names, and what declares them in each
+    # release's sepolicy (android16-release and android17-release): logd.te, file.te, kernel.te.
+    LOG_READER_TYPES_BY_ANDROID = {
+        "16": {"kernel", "logd", "logdr_socket"},
+        "17": {"kernel", "logd", "logdr_socket"},
+    }
+
+    def test_fr21_the_kernel_may_connect_the_hosts_log_readers_to_logd(self):
+        policy = make_image.KERNEL_POLICY.read_text()
+        self.assertIn("(allow kernel logdr_socket (sock_file (write)))", policy)
+        self.assertIn("(allow kernel logd (unix_stream_socket (connectto)))", policy)
+        # Only what the connection needs: the kernel reads nothing else of logd's.
+        allowed = [line for line in policy.splitlines() if line.startswith("(allow ")]
+        self.assertEqual(len(allowed), 2)
+        named = {"kernel", "logd", "logdr_socket"}
+        for android, types in self.LOG_READER_TYPES_BY_ANDROID.items():
+            self.assertLessEqual(named, types, f"Android {android}")
 
     # The platform's types the stop's rules name, and what declares them in each release's
     # sepolicy (android16-release and android17-release): toolbox.te, property.te, file.te.
@@ -5848,7 +6170,11 @@ class DeveloperModeTests(unittest.TestCase):
 
     def test_fr29_the_host_folders_are_mounted_through_a_property_only_the_daemon_sets(self):
         rc = (Path(__file__).with_name("dsa-channeld.rc")).read_text()
-        self.assertIn("on property:vendor.dsa.shares=* && property:sys.boot_completed=1\n    start dsa_sharemount", rc)
+        # A folder is made inside user 0's storage, which a screen lock keeps encrypted after the
+        # boot: the mounts are made when it opens, and never tried before.
+        triggers = [block.splitlines()[0] for block in rc.split("\n\n") if "\n    start dsa_sharemount" in block]
+        self.assertEqual(triggers, ["on property:vendor.dsa.shares=* && property:sys.boot_completed=1"
+                                    " && property:sys.user.0.ce_available=true"])
         self.assertIn("service dsa_sharemount /vendor/bin/dsa-channeld --share-mount", rc)
         self.assertIn("seclabel u:r:dsa_sharemount:s0", rc)
         contexts = make_image.update_vendor_property_contexts("")
@@ -5887,6 +6213,18 @@ class DeveloperModeTests(unittest.TestCase):
                                  & set(permissions.split()), (label, kind, permissions))
         memory = (Path(__file__).parent / "sepolicy/memory.cil").read_text()
         self.assertIn("(typeattributeset dev_type (dsa_host_files_device))", memory)
+
+    def test_nfr1_the_server_of_androids_files_starts_again_when_the_host_waits_for_it(self):
+        rc = (Path(__file__).with_name("dsa-channeld.rc")).read_text()
+        # restart, not start: one that is still ending would count as running, and end.
+        self.assertIn("on property:vendor.dsa.file_server=*\n    restart dsa_files\n", rc)
+        contexts = make_image.update_vendor_property_contexts("")
+        self.assertIn("vendor.dsa.file_server u:object_r:dsa_file_server_prop:s0 exact uint", contexts)
+        files = (Path(__file__).parent / "sepolicy/files.cil").read_text()
+        self.assertEqual(re.findall(r"\(allow (\S+) dsa_file_server_prop \(property_service \(set\)\)\)", files),
+                         ["dsa_channeld"])
+        source = (Path(__file__).parent.parent / "channeld/src/guest_files.rs").read_text(encoding="utf-8")
+        self.assertIn(f'PROPERTY: &str = "{make_image.FILE_SERVER_PROPERTY}"', source)
 
     def test_fr20_the_image_has_adbd_listen_inside_android_and_the_property_that_starts_it(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -7120,11 +7458,11 @@ def resource_table(resources, layout="full", public=(), overlayable=None):
             else:
                 entries += struct.pack("<HHI", keys.index(name), make_image.ARSC_ENTRY_COMPACT, 0)
         if layout == "sparse":
-            flags = make_image.ARSC_TYPE_SPARSE
+            flags = android_resources.ARSC_TYPE_SPARSE
             array = b"".join(struct.pack("<HH", i, offset // 4) for i, offset in enumerate(offsets))
             count = len(offsets)
         elif layout == "compact":
-            flags = make_image.ARSC_TYPE_OFFSET16
+            flags = android_resources.ARSC_TYPE_OFFSET16
             array = b"".join(struct.pack("<H", offset // 4) for offset in offsets) + struct.pack("<H", 0xFFFF)
             count = len(offsets) + 1
         else:
@@ -7239,7 +7577,7 @@ def dimens_table(configs, booleans=None):
         entries, offsets = b"", []
         for i, name in enumerate(names):
             if name not in values:
-                offsets.append(make_image.ARSC_NO_ENTRY)
+                offsets.append(android_resources.ARSC_NO_ENTRY)
                 continue
             offsets.append(len(entries))
             entries += struct.pack("<HHI", 8, 0, i) + struct.pack("<HBBI", 8, 0, 0x05, complex_dp(values[name]))
@@ -8372,17 +8710,6 @@ class Arm64GuestTests(unittest.TestCase):
                          {"VENDOR/bin/dsa-channeld": fake_elf(183)})
         self.assertIn("VENDOR/bin/dsa-channeld is built for ELF machine 183, not x86_64", out)
 
-    def test_fr27_the_arm64_kernel_command_line_uses_the_pl011_console(self):
-        arm = make_image.kernel_cmdline("blkdevparts=sda:1@0(misc)", arch="arm64").split()
-        self.assertIn("console=ttyAMA0", arm)
-        self.assertNotIn("console=ttyS0", arm)
-        self.assertNotIn("8250.nr_uarts=1", arm)
-        x86 = make_image.kernel_cmdline("blkdevparts=sda:1@0(misc)").split()
-        self.assertIn("console=ttyS0", x86)
-        # Everything but the console is the same on both.
-        self.assertEqual([a for a in arm if "console=" not in a],
-                         [a for a in x86 if "console=" not in a and a != "8250.nr_uarts=1"])
-
     def test_fr27_every_dsa_guest_binary_builds_for_arm64(self):
         guest = Path(make_image.__file__).resolve().parents[1]
         for script in ["hwcomposer/build.sh", "codec2/build.sh", "power/build.sh"]:
@@ -8405,7 +8732,7 @@ class Arm64GuestTests(unittest.TestCase):
             self.assertIn("--arch ${{ matrix.arch }}", text, name)
             self.assertIn("fetch.sh ${{ matrix.android }} ${{ matrix.arch }}", text, name)
         release = (workflows / "release-image.yml").read_text()
-        self.assertIn("images-arm64.json", release)
+        self.assertIn("hosted-images-arm64.json", release)
         # The kernel comes with each package: the release builds one for arm64, and one for a Mac,
         # and the installer and the packages for arm64 take that one and carry it.
         jobs = {}
@@ -9181,7 +9508,202 @@ on init
 
 on post-fs-data
     exec_start apexd
+
+on late-init
+    trigger late-fs
+
+    # Now we can mount /data.
+    trigger post-fs-data
+
+    # Should be before netd, but after apex, properties and logging is available.
+    trigger load-bpf-programs
+
+    # Now we can start zygote.
+    trigger zygote-start
+
+    trigger early-boot
+    trigger boot
 """
+
+    # The lines of Android 17's init.rc around the programs it waits for, and the ones Android 16
+    # has in their place.
+    WAITED_17 = """\
+service boringssl_self_test64 /system/bin/boringssl_self_test64
+    reboot_on_failure reboot,boringssl-self-check-failed
+    user nobody
+
+on post-fs
+    exec - system system -- /system/bin/vdc checkpoint markBootAttempt
+    mount rootfs rootfs / remount bind ro nodev
+
+on late-fs
+    class_start early_hal
+
+on late-fs
+    setprop bootreceiver.enable ${bootreceiver.enable:-1}
+
+on post-fs-data
+    exec - system system -- /system/bin/vdc checkpoint prepareCheckpoint
+    exec - system system -- /system/bin/vdc keymaster earlyBootEnded
+    load_persist_props
+    restart apexd
+    exec - virtualizationservice system -- /bin/rm -rf /data/misc/virtualizationservice
+    mkdir /data/misc/virtualizationservice 0771 system system
+    start casefolding_remover
+    wait_for_prop ro.casefolding.adjusted 1
+    mount tmpfs tmpfs /data_mirror nodev noexec nosuid mode=0700,uid=0,gid=1000
+    wait_for_prop apexd.status activated
+    wait_for_prop keystore.module_hash.sent true
+    perform_apex_config
+    start system_aconfigd_socket_service
+    exec_start mainline_aconfigd_init
+    start mainline_aconfigd_socket_service
+    mkdir /data/misc/bootanim 0755 system system
+    exec_start derive_sdk
+    init_user0
+    restorecon --recursive --skip-ce /data
+    exec_start derive_classpath
+    load_exports /data/system/environ/classpath
+    exec_start art_boot
+    start odsign
+    wait_for_prop odsign.key.done 1
+    setprop keystore.boot_level 1000000000
+    exec_start apexd-snapshotde
+    setprop persist.sys.fuse true
+"""
+    WAITED_16 = WAITED_17.replace(
+        "    start casefolding_remover\n    wait_for_prop ro.casefolding.adjusted 1\n",
+        "    exec - media_rw media_rw -- /system/bin/chattr +F /data/media\n").replace(
+        "    start system_aconfigd_socket_service\n",
+        "    exec_start system_aconfigd_mainline_init\n    start system_aconfigd_socket_service\n")
+
+    def test_nfr4_init_waits_for_a_program_only_where_its_work_is_needed(self):
+        for android, rc in {"17": self.WAITED_17, "16": self.WAITED_16}.items():
+            with self.subTest(android=android):
+                sections = make_image.rc_sections(make_image.with_work_beside(rc))
+                self.assertEqual(sections[1], ("on post-fs", [
+                    "setprop init.svc.dsa_mark_boot_attempt stopped", "start dsa_mark_boot_attempt",
+                    "mount rootfs rootfs / remount bind ro nodev"]))
+                # /data mounts in a vendor script's late-fs, which runs after init.rc's own.
+                self.assertEqual(sections[2], ("on late-fs", [
+                    "wait_for_prop init.svc.dsa_mark_boot_attempt stopped", "class_start early_hal"]))
+                early = ["setprop init.svc.dsa_early_boot_ended stopped", "start dsa_early_boot_ended",
+                         "load_persist_props", "restart apexd",
+                         "exec_background - virtualizationservice system -- /bin/rm -rf "
+                         "/data/misc/virtualizationservice",
+                         "mkdir /data/misc/virtualizationservice 0771 system system"]
+                fold = {"17": ["start casefolding_remover"],
+                        "16": ["exec - media_rw media_rw -- /system/bin/chattr +F /data/media"]}
+                flags = {"17": [], "16": ["exec_start system_aconfigd_mainline_init"]}
+                folded = {"17": ["wait_for_prop ro.casefolding.adjusted 1"], "16": []}
+                self.assertEqual(sections[4][1], [
+                    "exec - system system -- /system/bin/vdc checkpoint prepareCheckpoint", *early, *fold[android],
+                    "mount tmpfs tmpfs /data_mirror nodev noexec nosuid mode=0700,uid=0,gid=1000",
+                    # No code of an updatable APEX runs before the keystore knows.
+                    "wait_for_prop init.svc.dsa_early_boot_ended stopped",
+                    "wait_for_prop apexd.status activated", "wait_for_prop keystore.module_hash.sent true",
+                    "perform_apex_config", *flags[android], "start system_aconfigd_socket_service",
+                    "setprop init.svc.mainline_aconfigd_init stopped", "start mainline_aconfigd_init",
+                    "mkdir /data/misc/bootanim 0755 system system",
+                    "setprop init.svc.derive_sdk stopped", "start derive_sdk",
+                    "restorecon_recursive /data/system/environ", "restorecon_recursive /data/misc/odsign",
+                    "restorecon_recursive /data/misc/odrefresh",
+                    "restorecon_recursive /data/misc/apexdata/com.android.art",
+                    "wait_for_prop init.svc.mainline_aconfigd_init stopped", "start mainline_aconfigd_socket_service",
+                    "wait_for_prop init.svc.derive_sdk stopped",
+                    "setprop init.svc.art_boot stopped", "start art_boot",
+                    "exec_start derive_classpath", "load_exports /data/system/environ/classpath",
+                    "wait_for_prop init.svc.art_boot stopped", "start odsign",
+                    # vold's work on user 0's storage goes on beside odsign.
+                    *folded[android], "init_user0", "restorecon --recursive --skip-ce /data",
+                    "setprop init.svc.apexd-snapshotde stopped", "start apexd-snapshotde",
+                    "wait_for_prop init.svc.apexd-snapshotde stopped", "setprop persist.sys.fuse true"])
+                self.assertEqual(sections[5:], [
+                    # No zygote starts before odsign is done with its key and nobody can use it any more.
+                    ("on dsa-before-zygote", ["wait_for_prop odsign.key.done 1",
+                                              "setprop keystore.boot_level 1000000000"]),
+                    ("service dsa_mark_boot_attempt /system/bin/vdc checkpoint markBootAttempt",
+                     ["user system", "group system", "oneshot", "disabled"]),
+                    ("service dsa_early_boot_ended /system/bin/vdc keymaster earlyBootEnded",
+                     ["user system", "group system", "oneshot", "disabled"])])
+                made = make_image.with_self_tests_beside(make_image.with_work_beside(rc)).encode()
+                self.assertEqual(make_image.work_beside_problems([make_image.INIT_RC], lambda _: made), [])
+                self.assertEqual(len(make_image.work_beside_problems([make_image.INIT_RC], lambda _: rc.encode())),
+                                 len(make_image.WORK_BESIDE) + 2)
+                unlocked = made.replace(b"    setprop keystore.boot_level 1000000000\n", b"")
+                self.assertEqual(make_image.work_beside_problems([make_image.INIT_RC], lambda _: unlocked),
+                                 ["init.rc does not wait for odsign to be done with its key, and lock it, before "
+                                  "the zygote starts"])
+        for needed in ["start odsign", "init_user0", "wait_for_prop odsign.key.done 1"]:
+            with self.assertRaises(ValueError):
+                make_image.with_work_beside(self.WAITED_17.replace(f"    {needed}\n", ""))
+
+    def test_nfr4_boringssls_self_tests_hold_nothing_up_and_still_restart_a_failing_device(self):
+        vendor = ("on early-init && property:ro.product.cpu.abilist64=*\n"
+                  "    exec_start boringssl_self_test64_vendor\n"
+                  "service boringssl_self_test64_vendor /vendor/bin/boringssl_self_test64\n"
+                  "    reboot_on_failure reboot,boringssl-self-check-failed\n")
+        self.assertEqual(make_image.rc_sections(make_image.with_self_tests_beside(vendor)), [
+            ("on early-init && property:ro.product.cpu.abilist64=*", ["start boringssl_self_test64_vendor"]),
+            # Without oneshot init would start it again for ever: exec_start used to add it.
+            ("service boringssl_self_test64_vendor /vendor/bin/boringssl_self_test64",
+             ["oneshot", "reboot_on_failure reboot,boringssl-self-check-failed"])])
+        for name in ["SYSTEM/etc/init/hw/init.boringssl.zygote64.rc",
+                     "VENDOR/etc/boringssl_self_test.zygote64.rc", "VENDOR/etc/init/boringssl_self_test.rc"]:
+            self.assertTrue(make_image.SELF_TEST_RC.match(name), name)
+
+    def test_nfr4_the_zygote_starts_beside_the_networks_programs(self):
+        android_16 = self.ANDROID_17_INIT_RC.replace(
+            "    trigger load-bpf-programs\n", "    trigger load-bpf-programs\n    trigger bpf-progs-loaded\n")
+        loads = {"17": ["trigger load-bpf-programs"],
+                 "16": ["trigger load-bpf-programs", "trigger bpf-progs-loaded"]}
+        for android, init_rc in {"17": self.ANDROID_17_INIT_RC, "16": android_16}.items():
+            with self.subTest(android=android):
+                before = make_image.rc_sections(init_rc)
+                sections = make_image.rc_sections(make_image.with_zygote_first(init_rc, True))
+                late = next(commands for trigger, commands in sections if trigger == "on late-init")
+                self.assertEqual(late, ["trigger late-fs", "trigger post-fs-data", "trigger dsa-before-zygote",
+                                        "trigger zygote-start", *loads[android], "trigger dsa-network-programs",
+                                        "trigger early-boot", "trigger boot"])
+                # Everything else is as it was, and the two sections that say how far it is follow.
+                same = [s for s in sections[:len(before)] if s[0] != "on late-init"]
+                self.assertEqual(same, [s for s in before if s[0] != "on late-init"])
+                self.assertEqual(sections[len(before):], [
+                    ("on early-init", ["setprop vendor.dsa.network_programs loading"]),
+                    ("on dsa-network-programs", ["setprop vendor.dsa.network_programs loaded"])])
+                # A libandroid_runtime without the wait: the programs come first, as Android has it.
+                late = dict(make_image.rc_sections(make_image.with_zygote_first(init_rc, False)))["on late-init"]
+                self.assertEqual(late, ["trigger late-fs", "trigger post-fs-data", *loads[android],
+                                        "trigger dsa-before-zygote", "trigger zygote-start",
+                                        "trigger early-boot", "trigger boot"])
+                once = make_image.with_zygote_first(init_rc, True)
+                self.assertEqual(make_image.with_zygote_first(once, True), once)
+        self.assertTrue(make_image.waits_for_network_programs(b"\0vendor.dsa.network_programs\0loading\0"))
+        self.assertFalse(make_image.waits_for_network_programs(b"\0loading\0"))
+        self.assertFalse(make_image.waits_for_network_programs(None))
+        with self.assertRaises(ValueError):
+            make_image.with_zygote_first("on late-init\n    trigger boot\n", True)
+
+    def test_nfr5_no_zygote_starts_before_the_networks_programs_without_the_wait(self):
+        policy = make_image.NETWORK_PROGRAMS_POLICY.read_bytes()
+        files = {
+            make_image.INIT_RC: make_image.with_zygote_first(self.ANDROID_17_INIT_RC, True).encode(),
+            "SYSTEM/lib64/libandroid_runtime.so": b"\0vendor.dsa.network_programs\0",
+            "SYSTEM/etc/selinux/plat_sepolicy.cil": policy,
+            make_image.VENDOR_PROPERTY_CONTEXTS: make_image.update_vendor_property_contexts("").encode(),
+        }
+        problems = lambda changed: make_image.zygote_first_problems(list(changed), changed.__getitem__)  # noqa: E731
+        self.assertEqual(problems(files), [])
+        for name, data in [("SYSTEM/lib64/libandroid_runtime.so", b"published"),
+                           ("SYSTEM/etc/selinux/plat_sepolicy.cil", b"(type a)"),
+                           (make_image.VENDOR_PROPERTY_CONTEXTS, b"\n"),
+                           (make_image.INIT_RC, files[make_image.INIT_RC].replace(
+                               b"    trigger dsa-network-programs\n", b"")),
+                           (make_image.INIT_RC, files[make_image.INIT_RC].replace(
+                               b"    setprop vendor.dsa.network_programs loaded\n", b""))]:
+            self.assertEqual(len(problems(dict(files, **{name: data}))), 1, (name, problems(dict(files, **{name: data}))))
+        # The published build's order needs none of it.
+        self.assertEqual(problems({make_image.INIT_RC: self.ANDROID_17_INIT_RC.encode()}), [])
 
     def test_fr37_widevine_is_laid_over_vendor_apex_only_when_the_host_says_it_is_installed(self):
         rc = make_image.WIDEVINE_EARLY_RC.read_text()
@@ -9224,7 +9746,16 @@ on post-fs-data
         # /vendor/apex. A boot after removal removes the certificates.
         late = self._sections((Path(make_image.__file__).with_name("dsa-widevine.rc")).read_text())
         self.assertFalse([c for _, commands in late for c in commands if c.startswith("mount ")])
-        self.assertIn(make_image.WIDEVINE_RESET, dict(late)[make_image.WIDEVINE_OFF_TRIGGER])
+        # The host says "off" at every boot without the module, so the removal runs beside the
+        # rest of the start; the folder is there again, labelled, before class hal.
+        script = make_image.rc_sections((Path(make_image.__file__).with_name("dsa-widevine.rc")).read_text())
+        self.assertEqual(dict(script)[make_image.WIDEVINE_OFF_TRIGGER], make_image.WIDEVINE_RESET_START)
+        self.assertEqual(dict(script)[make_image.WIDEVINE_RESET], make_image.WIDEVINE_RESET_OPTIONS)
+        self.assertEqual(dict(script)["on early-boot && property:ro.boot.dsa.widevine=off"],
+                         ["wait_for_prop init.svc.dsa_widevine_reset stopped",
+                          "mkdir /data/vendor/mediadrm 0770 media mediadrm",
+                          "restorecon_recursive /data/vendor/mediadrm"])
+        self.assertFalse([c for _, commands in script for c in commands if c.startswith("exec")])
 
     def test_fr37_vold_leaves_widevines_mounts_alone_when_it_starts(self):
         # Image test run 47263986256 (develop 1ffe2179d, Android 17, x86_64): with the module at
@@ -9320,7 +9851,8 @@ on post-fs-data
     def test_fr37_the_image_splices_widevine_into_init_rc(self):
         with tempfile.TemporaryDirectory() as tmp, self._modify(Path(tmp)) as archive:
             init_rc = archive.read(make_image.INIT_RC).decode()
-        self.assertEqual(init_rc, make_image.with_widevine_early(self.ANDROID_17_INIT_RC))
+        self.assertEqual(init_rc, make_image.with_zygote_first(make_image.with_work_beside(
+            make_image.with_self_tests_beside(make_image.with_widevine_early(self.ANDROID_17_INIT_RC))), False))
         self.assertIn(make_image.WIDEVINE_OVERLAY, init_rc)
 
     def test_fr37_the_image_carries_widevines_policy_ahead_of_any_install(self):
@@ -10000,7 +10532,10 @@ class FrameworkImageTests(unittest.TestCase):
             root = Path(tmp)
             payloads, description = make_image.checked_framework(self._framework(root), "16373615", 17, "x86_64")
             self.assertEqual(sorted(payloads), sorted(["SYSTEM/bin/surfaceflinger", "SYSTEM/lib64/libhwui.so",
-                                                       "SYSTEM/lib64/libEGL.so"]))
+                                                       "SYSTEM/lib64/libEGL.so", "SYSTEM/bin/servicemanager",
+                                                       "SYSTEM/lib64/libcamera2ndk.so",
+                                                       "SYSTEM/lib64/libandroid_runtime.so",
+                                                       "SYSTEM/lib64/libinputflinger.so"]))
             modified = root / "modified.zip"
             make_image.modify(self._source(root), modified, framework=payloads)
             with zipfile.ZipFile(modified) as archive:
@@ -10008,6 +10543,8 @@ class FrameworkImageTests(unittest.TestCase):
                     self.assertEqual(archive.read(name), data)
                 policy = archive.read("SYSTEM/etc/selinux/plat_sepolicy.cil").decode()
                 self.assertIn(make_image.GPU_RESET_RULE, policy)
+                for rule in make_image.ON_CALL_RULES:
+                    self.assertIn(rule, policy)
             entry = make_image.framework_entry(description)
             self.assertEqual(entry["build_id"], "16373615")
             self.assertEqual(entry["files"], {n: hashlib.sha256(d).hexdigest() for n, d in payloads.items()})
@@ -10021,14 +10558,19 @@ class FrameworkImageTests(unittest.TestCase):
                 self.assertIn(b"published", archive.read("SYSTEM/lib64/libhwui.so"))
                 policy = archive.read("SYSTEM/etc/selinux/plat_sepolicy.cil").decode()
                 self.assertNotIn(make_image.GPU_RESET_RULE, policy)
+                for rule in make_image.ON_CALL_RULES:
+                    self.assertNotIn(rule, policy)
 
     def test_nfr5_the_framework_must_replace_files_the_build_has(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             payloads, _ = make_image.checked_framework(self._framework(root), "16373615", 17, "x86_64")
             source = self._source(root, names=["SYSTEM/bin/surfaceflinger"])
-            with self.assertRaisesRegex(ValueError, "libEGL.so, SYSTEM/lib64/libhwui.so, which the "
-                                                    "patched"):
+            with self.assertRaisesRegex(ValueError, "SYSTEM/bin/servicemanager, SYSTEM/lib64/"
+                                                    "libEGL.so, SYSTEM/lib64/libandroid_runtime.so, "
+                                                    "SYSTEM/lib64/libcamera2ndk.so, "
+                                                    "SYSTEM/lib64/libhwui.so, SYSTEM/lib64/libinputflinger.so, "
+                                                    "which the patched"):
                 make_image.modify(source, root / "modified.zip", framework=payloads)
 
     def test_nfr5_a_framework_built_for_another_build_or_architecture_is_refused(self):
@@ -10061,11 +10603,46 @@ class FrameworkImageTests(unittest.TestCase):
             # The build's own files, or a policy without the rule, are found.
             with zipfile.ZipFile(self._source(root)) as archive:
                 problems = make_image.check_framework(manifest, archive.namelist(), archive.read)
+            self.assertEqual(len([p for p in problems if "servicemanager cannot end and start" in p]),
+                             len(make_image.ON_CALL_RULES))
             self.assertEqual(len([p for p in problems if "not the framework build's file" in p]),
                              len(make_image.FRAMEWORK_FILES))
             self.assertTrue(any("never hear of a GPU reset" in p for p in problems), problems)
             # An image without a framework has nothing to check.
             self.assertEqual(make_image.check_framework({"arch": "x86_64"}, [], None), [])
+
+    def _pointer_place(self, daemon, library):
+        files = {"VENDOR/bin/dsa-channeld": b"\x7fELF" + daemon, make_image.INPUT_LIBRARY: b"\x7fELF" + library}
+        return make_image.pointer_place_problems(list(files), files.__getitem__)
+
+    def test_fr5_an_image_with_both_halves_of_the_mouse_passes(self):
+        self.assertEqual(self._pointer_place(make_image.PLACE_MARK_DAEMON, make_image.PLACE_MARK_LIBRARY), [])
+
+    def test_fr5_an_old_input_library_beside_the_new_daemon_is_refused(self):
+        problems = self._pointer_place(make_image.PLACE_MARK_DAEMON, b"published")
+        self.assertEqual(len(problems), 1)
+        self.assertIn("the pointer never moves", problems[0])
+
+    def test_fr5_an_old_daemon_beside_the_new_input_library_is_refused(self):
+        problems = self._pointer_place(b"old", make_image.PLACE_MARK_LIBRARY)
+        self.assertEqual(len(problems), 1)
+        self.assertIn("dsa-channeld's mouse says no place", problems[0])
+
+    def test_fr5_an_image_with_neither_half_or_without_a_file_is_refused(self):
+        self.assertEqual(len(self._pointer_place(b"old", b"published")), 1)
+        self.assertEqual(len(make_image.pointer_place_problems([], None)), 2)
+
+    def test_fr5_the_marks_are_the_texts_the_two_sources_have(self):
+        repo = Path(make_image.__file__).resolve().parents[4]
+        daemon = (repo / "subsystems/dsa/guest/channeld/src/guest_mouse.rs").read_text(encoding="utf-8")
+        self.assertIn(make_image.PLACE_MARK_DAEMON.decode(), daemon)
+        patches = list((repo / "subsystems/dsa/guest/framework/patches/frameworks/native").glob(
+            "android*/*-put-the-guests-mouse-pointer-where-it-says.patch"))
+        self.assertEqual(len(patches), 2)
+        for patch in patches:
+            self.assertIn(make_image.PLACE_MARK_LIBRARY.decode(), patch.read_text(encoding="utf-8"))
+        check = Path(make_image.__file__).with_name("check-image.py").read_text(encoding="utf-8")
+        self.assertIn("make_image.pointer_place_problems(names, z.read)", check)
 
 
 class ServicesJarImageTests(unittest.TestCase):
@@ -10178,6 +10755,46 @@ class ServicesJarImageTests(unittest.TestCase):
                 archive.writestr(make_image.FRAMEWORK_JAR, self._jar(hidden_api_dex(b"published")))
             with self.assertRaisesRegex(ValueError, "does not contain .*service-wifi.jar"):
                 make_image.modify(source, root / "modified.zip", framework=payloads)
+
+    def test_nfr1_the_wifi_hal_goes_when_wifi_follows_the_hosts_and_its_declaration_stays(self):
+        hal = "VENDOR/apex/com.android.hardware.wifi.apex"
+        config = "META/vendor_filesystem_config.txt"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = self._source(root)
+            with zipfile.ZipFile(source, "a") as archive:
+                archive.writestr(hal, b"apex")
+                archive.writestr("VENDOR/etc/permissions/android.hardware.wifi.xml", b"<permissions/>")
+                archive.writestr(config, "vendor/etc/permissions 0 2000 755 capabilities=0x0\n")
+            payloads, _ = make_image.checked_framework(self._framework(root), "16373615", 17, "x86_64")
+            modified = root / "modified.zip"
+            make_image.modify(source, modified, framework=payloads)
+            with zipfile.ZipFile(modified) as archive:
+                names = archive.namelist()
+                self.assertNotIn(hal, names)
+                # Apps still find a device with Wi-Fi, and Wi-Fi still finds a HAL declared.
+                self.assertIn("VENDOR/etc/permissions/android.hardware.wifi.xml", names)
+                self.assertIn(make_image.WIFI_HAL_INSTANCE,
+                              make_image.vintf_instances(archive.read(make_image.WIFI_HAL_MANIFEST)))
+                self.assertIn(make_image.WIFI_HAL_MANIFEST_FS_CONFIG, archive.read(config).decode().splitlines())
+            # The published Wi-Fi service waits for the HAL as it starts, so an image with it
+            # keeps the HAL, and with it the APEX's own declaration. The published services.jar is
+            # edited, which needs a real one.
+            source = FrameworkImageTests()._source(root)
+            with zipfile.ZipFile(source, "a") as archive:
+                archive.writestr(hal, b"apex")
+                archive.writestr("SYSTEM/apex/com.android.wifi.apex", self._wifi_apex())
+            make_image.modify(source, modified)
+            with zipfile.ZipFile(modified) as archive:
+                self.assertIn(hal, archive.namelist())
+                self.assertNotIn(make_image.WIFI_HAL_MANIFEST, archive.namelist())
+
+    def test_nfr1_a_wifi_manifest_that_declares_no_hal_is_a_problem(self):
+        name = make_image.WIFI_HAL_MANIFEST
+        files = {name: (make_image.HERE / "dsa-wifi.xml").read_bytes()}
+        self.assertEqual(make_image.vendor_vintf_problems(list(files), files.__getitem__, ""), [])
+        files[name] = b'<manifest version="1.0" type="device"></manifest>'
+        self.assertEqual(len(make_image.vendor_vintf_problems(list(files), files.__getitem__, "")), 1)
 
     def test_fr22_a_dialog_gets_no_caption_inset_from_the_framework_services_jar(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -11246,6 +11863,161 @@ class RootElevationImageTests(unittest.TestCase):
             )
 
 
+class TerminalImageTests(unittest.TestCase):
+    """The guest image's side of the host's terminal: the shell host init starts while the host
+    has a shell open, and the policy it runs under."""
+
+    HERE = Path(__file__).parent
+    POLICY = (Path(__file__).parent / "sepolicy" / "terminal.cil").read_text()
+
+    @staticmethod
+    def _allowed(policy, source, target, kind):
+        """What the policy's allow rules let `source` do with `target` as a `kind`."""
+        rules = re.findall(rf"\(allow\s+{source}\s+{target}\s+\({kind}\s+\(([^()]*)\)\)\)", policy)
+        return {word for rule in rules for word in rule.split()}
+
+    def test_fr46_the_shell_host_is_the_shell_user_from_its_start(self):
+        rc = (self.HERE / "dsa-channeld.rc").read_text()
+        start = rc.index("service dsa_shell ")
+        service = [line.strip() for line in rc[start:rc.index("\n\n", start)].splitlines()]
+        # Through /system/bin/sh, the one program init may enter the shell domain by.
+        self.assertEqual(service[0],
+                         'service dsa_shell /system/bin/sh -c "exec /vendor/bin/dsa-channeld --shell-host"')
+        self.assertIn("user shell", service)
+        self.assertIn("seclabel u:r:shell:s0", service)
+        self.assertIn("disabled", service)
+        self.assertIn(f"on property:{make_image.SHELL_PROPERTY}=1\n    start dsa_shell\n", rc)
+        self.assertIn(f"on property:{make_image.SHELL_PROPERTY}=0\n    stop dsa_shell\n", rc)
+        self.assertEqual(rc.count("start dsa_shell\n"), 1)
+
+    def test_fr46_the_shell_stays_in_androids_own_enforcing_domain(self):
+        rules = [line for line in self.POLICY.splitlines() if line and not line.startswith(";")]
+        self.assertFalse([line for line in rules if "typepermissive" in line or "typetransition" in line])
+        self.assertEqual(re.findall(r"\(type\s+(\S+)\)", "\n".join(rules)),
+                         ["dsa_shell_prop", "dsa_shell_socket"])
+
+    # What each release's own sources say of what the shell host rests on, read at the commits
+    # framework-lock.json pins: the names of the groups (system/core's
+    # android_filesystem_config.h), the policy's types and attributes (system/sepolicy's public
+    # folder), and the one program init enters the shell domain by (private/init.te's
+    # domain_trans(init, shell_exec, shell)). None of it differs between the processors.
+    PLATFORM_BY_ANDROID = {
+        release: {
+            "groups": {"shell", "adb", "log", "input", "inet", "net_bt", "net_bt_admin", "sdcard_r",
+                       "sdcard_rw", "net_bw_stats", "readproc", "uhid", "ext_data_rw", "ext_obb_rw",
+                       "readtracefs"},
+            # adb shell's groups, from the adb daemon's main.cpp.
+            "adb_shell": ["adb", "log", "input", "inet", "net_bt", "net_bt_admin", "sdcard_r", "sdcard_rw",
+                          "net_bw_stats", "readproc", "uhid", "ext_data_rw", "ext_obb_rw", "readtracefs"],
+            "policy": {"shell", "vendor_init", "property_type", "vendor_property_type", "file_type"},
+            "shell_entry": "/system/bin/sh",
+        }
+        for release in ("16", "17")
+    }
+
+    def test_fr46_the_shell_host_fits_every_android_release_and_processor(self):
+        # init refuses a service that names a group the release does not have, and a rule naming
+        # a type it does not declare stops its whole policy compiling.
+        supported = json.loads((self.HERE.parents[1] / "android-versions.json").read_text())
+        self.assertEqual(sorted(self.PLATFORM_BY_ANDROID),
+                         sorted(str(m) for m in supported["supported_majors"]),
+                         "give every supported Android release its names here")
+        rc = (self.HERE / "dsa-channeld.rc").read_text()
+        start = rc.index("service dsa_shell ")
+        service = [line.split() for line in rc[start:rc.index("\n\n", start)].splitlines()]
+        groups = next(words[1:] for words in service if words[0] == "group")
+        rules = "\n".join(line for line in self.POLICY.splitlines() if not line.startswith(";"))
+        own = "\n".join(path.read_text() for path in (self.HERE / "sepolicy").glob("*.cil"))
+        declared = set(re.findall(r"\(type\s+(\S+)\)", own))
+        named = {name for rule in re.findall(r"\(allow\s+(\S+)\s+(\S+)", rules) for name in rule}
+        named |= set(re.findall(r"\(typeattributeset\s+(\S+)", rules))
+        for release, platform in self.PLATFORM_BY_ANDROID.items():
+            for arch in make_image.ARCHES:
+                with self.subTest(android=release, arch=arch):
+                    self.assertLessEqual(set(groups), platform["groups"])
+                    self.assertEqual(groups, ["shell"] + platform["adb_shell"])
+                    self.assertLessEqual(named - declared, platform["policy"])
+                    self.assertEqual(service[0][2], platform["shell_entry"])
+                    # The service and its policy name no processor: both images carry the same.
+                    for name in make_image.ARCHES:
+                        self.assertNotIn(name, " ".join(sum(service, [])) + rules)
+
+    def test_fr46_every_release_and_processors_image_carries_the_shell_host(self):
+        for release in self.PLATFORM_BY_ANDROID:
+            for arch in make_image.ARCHES:
+                with self.subTest(android=release, arch=arch), tempfile.TemporaryDirectory() as tmp:
+                    source = Path(tmp) / "target-files.zip"
+                    with zipfile.ZipFile(source, "w") as archive:
+                        archive.writestr("SYSTEM/build.prop", f"ro.build.version.release={release}\n")
+                        archive.writestr("SYSTEM/etc/selinux/plat_sepolicy.cil",
+                                         "(type init)\n(type shell)\n(type vendor_init)\n")
+                        archive.writestr("SYSTEM/etc/selinux/plat_file_contexts",
+                                         "/system/bin/sh u:object_r:shell_exec:s0\n")
+                        archive.writestr("VENDOR/etc/selinux/vendor_file_contexts",
+                                         "/vendor/bin/sh u:object_r:vendor_shell_exec:s0\n")
+                        archive.writestr("META/file_contexts.bin", b"\x8a\xff\x7c\xf9 compiled")
+                        archive.writestr("META/filesystem_config.txt", "system/bin/sh 0 0 755 capabilities=0x0\n")
+                        archive.writestr("META/vendor_filesystem_config.txt",
+                                         "vendor/bin/sh 0 2000 755 capabilities=0x0\n")
+                    daemon = Path(tmp) / "dsa-channeld"
+                    daemon.write_bytes(b"\x7fELF\x02\x01" + bytes(12)
+                                       + struct.pack("<H", make_image.ARCHES[arch]["elf_machine"]) + bytes(44))
+                    modified = Path(tmp) / "modified.zip"
+                    make_image.modify(source, modified, channeld=daemon, arch=arch)
+                    with zipfile.ZipFile(modified) as image:
+                        policy = image.read("SYSTEM/etc/selinux/plat_sepolicy.cil").decode()
+                        scripts = "".join(image.read(name).decode() for name in image.namelist()
+                                          if name.endswith("dsa-channeld.rc"))
+                        self.assertEqual(image.read("VENDOR/bin/dsa-channeld"), daemon.read_bytes())
+                        contexts = image.read("VENDOR/etc/selinux/vendor_file_contexts")
+                    self.assertIn("service dsa_shell /system/bin/sh ", scripts)
+                    self.assertEqual(policy.count("(type dsa_shell_prop)"), 1)
+                    self.assertIn("accept", self._allowed(policy, "dsa_channeld", "shell",
+                                                          "unix_stream_socket"))
+                    self.assertIn(b"/dev/socket/dsa_shell u:object_r:dsa_shell_socket:s0", contexts.splitlines())
+
+    def test_fr46_the_shell_is_handed_its_connection_and_opens_none(self):
+        # What the platform's neverallows of both releases keep to a few domains is to connect a
+        # vsock socket, not to use one that was handed over.
+        for kind in ("unix_stream_socket", "vsock_socket"):
+            allowed = self._allowed(self.POLICY, "shell", "dsa_channeld", kind)
+            self.assertLessEqual({"read", "write", "shutdown"}, allowed, kind)
+            self.assertFalse({"create", "connect", "accept", "bind"} & allowed, kind)
+        self.assertIn("use", self._allowed(self.POLICY, "shell", "dsa_channeld", "fd"))
+        self.assertNotIn("(allow shell dsa_host", self.POLICY)
+        self.assertEqual(make_image.HOST_PROGRAM_DEVICES["shell"],
+                         ("dsa_host_control_device", "0600 system system"))
+
+    def test_fr46_neither_side_connects_to_a_socket_of_the_others_domain(self):
+        # system/sepolicy's private/domain.te of Android 16 (android-16.0.0_r2) and 17
+        # (android-17.0.0_r1) refuses both ways (neverallow_establish_socket_comms between
+        # coredomain, which shell is, and every domain that is not, as the daemon's), and lets
+        # a domain use a socket that is connected already.
+        for source, target in (("shell", "dsa_channeld"), ("dsa_channeld", "shell")):
+            for kind in ("unix_stream_socket", "vsock_socket"):
+                allowed = self._allowed(self.POLICY, source, target, kind)
+                self.assertFalse({"connectto", "connect", "sendto"} & allowed, (source, kind))
+        # The shell host connects within its own domain, which every domain may: the socket init
+        # makes for the daemon has that label. Its file is no type of the platform's.
+        rc = (self.HERE / "dsa-channeld.rc").read_text()
+        start = rc.index("service dsa_channeld ")
+        daemon = [line.strip() for line in rc[start:rc.index("\n\n", start)].splitlines()]
+        self.assertIn("socket dsa_shell stream 0660 root shell u:r:shell:s0", daemon)
+        self.assertEqual(self._allowed(self.POLICY, "shell", "dsa_shell_socket", "sock_file"), {"write"})
+        self.assertEqual(re.findall(r"\(typeattributeset\s+(\S+)\s+\(dsa_shell_socket\)\)", self.POLICY),
+                         ["file_type"])
+        contexts = make_image.update_vendor_file_contexts("", channeld=True).splitlines()
+        self.assertIn("/dev/socket/dsa_shell u:object_r:dsa_shell_socket:s0", contexts)
+        source = (self.HERE.parent / "channeld" / "src" / "shell_host.rs").read_text()
+        self.assertIn(f'pub const SOCKET: &str = "{make_image.SHELL_SOCKET}";', source)
+
+    def test_fr46_only_the_daemon_starts_the_shell_host(self):
+        setters = re.findall(r"\(allow\s+(\S+)\s+dsa_shell_prop\s+\(property_service", self.POLICY)
+        self.assertEqual(setters, ["dsa_channeld"])
+        self.assertIn(make_image.SHELL_PROPERTY_CONTEXT,
+                      make_image.update_vendor_property_contexts("").splitlines())
+
+
 class KeyMintKeyImageTests(unittest.TestCase):
     """The guest image's side of KeyMint's root key from the host: the daemon's mode that
     fetches it once each boot, the tmpfs folder it goes to, and the policy that lets only
@@ -11473,10 +12245,15 @@ class HostCertificatesImageTests(KeyMintKeyImageTests):
         for option in ["user system", "group system", "oneshot", "disabled"]:
             self.assertIn(option, service)
         script = (self.HERE / "dsa-cacerts.rc").read_text()
-        block = self._block(script, "on post-fs-data\n")
-        self.assertEqual(block, [line.strip() for line in make_image.CACERTS_SCRIPT])
-        # The copy is made before either bind, so the binds find whole folders.
-        self.assertLess(script.index("exec_start dsa_cacerts_setup"), script.index("    mount none"))
+        # init goes on while the certificates are copied, and waits for the copy, which ends in
+        # "stopped" whatever came of it, before either bind, so the binds find whole folders.
+        early = self._block(script, "on post-fs-data\n")
+        late = self._block(script, "on dsa-before-zygote\n")
+        self.assertEqual(early + late, [line.strip() for line in make_image.CACERTS_SCRIPT])
+        self.assertEqual(early[-1], "start dsa_cacerts_setup")
+        self.assertNotIn("exec_start", script)
+        self.assertEqual(late[1], "wait_for_prop init.svc.dsa_cacerts_setup stopped")
+        self.assertTrue(all(line.startswith("mount none ") for line in late[2:]), late)
         with tempfile.TemporaryDirectory() as tmp, self._modify(Path(tmp)) as archive:
             names = archive.namelist()
             self.assertEqual(make_image.cacerts_problems(names, archive.read), [])
@@ -11485,6 +12262,44 @@ class HostCertificatesImageTests(KeyMintKeyImageTests):
                           archive.read(make_image.SYSTEM_FS_CONFIG).decode().splitlines())
             self.assertIn(make_image.CACERTS_CONTEXT,
                           archive.read("VENDOR/etc/selinux/vendor_file_contexts").decode().splitlines())
+
+    # What late-init does from /data on, in Android 16 and in Android 17.
+    LATE_INIT_BY_ANDROID = {
+        "16": "on late-init\n    trigger late-fs\n    trigger post-fs-data\n    trigger load-bpf-programs\n"
+              "    trigger bpf-progs-loaded\n    trigger zygote-start\n    trigger boot\n",
+        "17": "on late-init\n    trigger late-fs\n    trigger post-fs-data\n    trigger load-bpf-programs\n"
+              "    trigger zygote-start\n    trigger boot\n",
+    }
+
+    def test_fr28_the_binds_come_before_the_zygote_in_every_android_release(self):
+        supported = json.loads((Path(make_image.__file__).parents[2] / "android-versions.json").read_text())
+        self.assertEqual(sorted(self.LATE_INIT_BY_ANDROID), sorted(str(m) for m in supported["supported_majors"]))
+        with tempfile.TemporaryDirectory() as tmp, self._modify(Path(tmp)) as archive:
+            files = {name: archive.read(name) for name in archive.namelist()}
+        for android, late_init in self.LATE_INIT_BY_ANDROID.items():
+            with self.subTest(android=android):
+                files[make_image.INIT_RC] = make_image.with_zygote_first(late_init, True).encode()
+                self.assertEqual(make_image.cacerts_problems(list(files), files.__getitem__), [])
+                files[make_image.INIT_RC] = late_init.encode()
+                self.assertTrue(any("in that order" in p for p in
+                                    make_image.cacerts_problems(list(files), files.__getitem__)))
+
+    def test_nfr5_a_service_init_cannot_start_holds_no_boot(self):
+        # init says "running" and "stopped" of a service it started and nothing of one it could
+        # not, so each wait for a service of ours follows a "stopped" the script said itself.
+        folder = Path(make_image.__file__).parent
+        waits = 0
+        for script in sorted(folder.glob("*.rc")):
+            sections = make_image.rc_sections(script.read_text())
+            waits += sum(c.startswith("wait_for_prop init.svc.dsa_") for _, commands in sections for c in commands)
+            self.assertEqual(make_image.endless_waits(script.name, sections), [])
+        self.assertEqual(waits, 2)
+        for text in ["on a\n    start dsa_x\non b\n    wait_for_prop init.svc.dsa_x stopped\n",
+                     "on a\n    start dsa_x\n    setprop init.svc.dsa_x stopped\n"
+                     "on b\n    wait_for_prop init.svc.dsa_x stopped\n"]:
+            problems = make_image.endless_waits("x.rc", make_image.rc_sections(text))
+            self.assertEqual(len(problems), 1, problems)
+            self.assertIn("for ever", problems[0])
 
     def test_fr28_apps_read_the_certificate_folder_android_chooses(self):
         # The bind under /apex reaches the zygote's mount namespace, so apps read the copy there
@@ -12041,6 +12856,12 @@ class SlimSystemServerTests(unittest.TestCase):
         # The agent stays the home app; only its pages are no longer locked.
         agent = (Path(__file__).parent.parent / "agent/src/main/AndroidManifest.xml").read_text()
         self.assertIn("android.intent.category.HOME", agent)
+
+    def test_nfr4_no_boot_animation_is_drawn_on_a_screen_no_window_shows(self):
+        for vendor in (False, True):
+            props = make_image.edit_props("debug.sf.nobootanimation=0\n", vendor=vendor).splitlines()
+            self.assertEqual([p for p in props if p.startswith("debug.sf.nobootanimation=")],
+                             ["debug.sf.nobootanimation=1"])
 
     def test_nfr1_foreground_heaps_keep_less_free_space_without_lowering_their_limits(self):
         # ART multiplies a foreground heap's free space by this plus one: 3 by default, 2 here.

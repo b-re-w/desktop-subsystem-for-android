@@ -53,6 +53,19 @@ pub trait LocalListener: Send {
     fn closer(&self) -> Closer;
 }
 
+impl<L: LocalListener + ?Sized> LocalListener for Box<L> {
+    fn accept(
+        &mut self,
+        timeout: Option<Duration>,
+    ) -> Result<(Box<dyn Connection>, Peer), TransportError> {
+        (**self).accept(timeout)
+    }
+
+    fn closer(&self) -> Closer {
+        (**self).closer()
+    }
+}
+
 /// Uses a [`LocalListener`] where a plain [`Listener`] is expected, dropping the peer. For
 /// running the transport conformance suite over local transports.
 pub struct PeerIgnoringListener<L: LocalListener>(pub L);
@@ -127,6 +140,63 @@ impl MemoryLocalConnector {
             .put((theirs, peer))
             .map_err(|_| TransportError::Closed)?;
         Ok(ours)
+    }
+
+    /// Connects as `peer`, from the process `process`, as the operating system would name it
+    /// to the service ([`Connection::peer_process`]).
+    pub fn connect_as_process(
+        &mut self,
+        peer: Peer,
+        process: u32,
+    ) -> Result<Box<dyn Connection>, TransportError> {
+        let (mut listener, mut connector) = memory::pair();
+        let ours = connector.connect(Duration::ZERO)?;
+        let theirs = listener.accept(Some(Duration::ZERO))?;
+        self.listener
+            .put((Box::new(FromProcess(theirs, process)), peer))
+            .map_err(|_| TransportError::Closed)?;
+        Ok(ours)
+    }
+}
+
+/// The service's end of an in-memory connection, which says what process the client is.
+struct FromProcess(Box<dyn Connection>, u32);
+
+impl Connection for FromProcess {
+    fn send(&mut self, frame: &[u8]) -> Result<(), TransportError> {
+        self.0.send(frame)
+    }
+
+    fn send_parts(&mut self, parts: &[&[u8]]) -> Result<(), TransportError> {
+        self.0.send_parts(parts)
+    }
+
+    fn recv(&mut self, timeout: Option<Duration>) -> Result<Vec<u8>, TransportError> {
+        self.0.recv(timeout)
+    }
+
+    fn close(&mut self) {
+        self.0.close();
+    }
+
+    fn try_clone_sender(&self) -> Option<Box<dyn crate::FrameSender>> {
+        self.0.try_clone_sender()
+    }
+
+    fn closer(&self) -> Result<Closer, TransportError> {
+        self.0.closer()
+    }
+
+    fn peer_process(&self) -> Option<u32> {
+        Some(self.1)
+    }
+
+    fn send_passing(&mut self, frame: &[u8], passed: crate::Passed) -> Result<(), TransportError> {
+        self.0.send_passing(frame, passed)
+    }
+
+    fn take_passed(&mut self) -> Option<crate::Passed> {
+        self.0.take_passed()
     }
 }
 

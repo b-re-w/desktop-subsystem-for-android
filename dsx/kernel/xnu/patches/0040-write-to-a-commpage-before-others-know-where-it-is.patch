@@ -1,0 +1,49 @@
+Write to a commpage before others know where it is
+vm_protect() leaves the kernel's own mapping of a commpage read-only until
+the next write to it faults. The address was given out first. A thread
+switch finds it and writes the time there with interrupts off, when
+kernel_trap() takes no page fault any more.
+A hosted kernel says whether it can write to the page as it gives it out.
+
+diff --git a/osfmk/i386/commpage/commpage.c b/osfmk/i386/commpage/commpage.c
+index 17755e26c784..b484283d10bc 100644
+--- a/osfmk/i386/commpage/commpage.c
++++ b/osfmk/i386/commpage/commpage.c
+@@ -73,6 +73,10 @@
+ 
+ #include <sys/kdebug.h>
+ #include <sys/random.h>
++#if CONFIG_HOSTED
++#include <kern/misc_protos.h>
++#include <hosted/hosted_pmap.h>
++#endif
+ 
+ #if CONFIG_ATM
+ #include <atm/atm_internal.h>
+@@ -217,6 +221,15 @@ commpage_allocate(
+ 	kr = vm_protect(kernel_map, kernel_addr, area_used, FALSE, VM_PROT_READ | VM_PROT_WRITE);
+ 	assert(kr == KERN_SUCCESS);
+ 
++	/*
++	 * vm_protect() leaves the kernel's mapping read-only until the next write to it faults. A
++	 * thread switch writes to the commpage with interrupts off, when a fault cannot be taken, as
++	 * soon as it finds the address. So the first write is made here, before anybody has that.
++	 */
++	for (mach_vm_offset_t page = 0; page < area_used; page += PAGE_SIZE) {
++		*(volatile char *)(uintptr_t)(kernel_addr + page) = 0;
++	}
++
+ 	return (void*)(intptr_t)kernel_addr;                     // return address in kernel map
+ }
+ 
+@@ -529,6 +542,10 @@ commpage_populate_one(
+ 
+ 	next = 0;
+ 	commPagePtr = (char *)commpage_allocate( submap, (vm_size_t) area_used, uperm );
++#if CONFIG_HOSTED
++	printf("dsx: the kernel %s write to the %s before a thread switch finds it\n",
++	    hosted_views_write((vm_map_offset_t)commPagePtr, area_used) ? "can" : "cannot", signature);
++#endif
+ 	*kernAddressPtr = commPagePtr;                          // save address either in commPagePtr32 or 64
+ 	commPageBaseOffset = base_offset;
+ 

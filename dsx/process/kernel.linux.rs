@@ -88,6 +88,10 @@ pub fn start_line(pool_len: u64, host_at: u64, barriers: u64) -> Start {
         changes_pages: 0,
         own_at: host_at,
         barriers,
+        pool_at: 0,
+        empties: false,
+        kernel: [0; crate::start::KERNEL],
+        rings: Vec::new(),
         platform: Vec::new(),
     }
 }
@@ -342,6 +346,10 @@ struct Held {
     over: bool,
     /// The process has ended: the queue may be another's.
     ended: bool,
+    /// How often the queue was gone through, how many changes there were, and how long it took in
+    /// nanoseconds.
+    #[cfg(feature = "settle-dump")]
+    passes: [u64; 3],
 }
 
 /// A guest thread that was told to end, with its channel and where its pages of the host's are.
@@ -650,9 +658,10 @@ impl Guest {
                 (child.stdin.take()).ok_or_else(|| Error::other("the new process has no input"))?;
             input.write_all(start.to_line().as_bytes())?;
             let room = Room::new(start.own_at + layout.room, pool.len());
-            let mut space = AddressSpace::new(mapper.calls(), room)?;
+            let peer = Arc::new(peer);
+            let mut space = AddressSpace::new(mapper.calls(&peer), room)?;
             space.keep(start.own_at, layout.len);
-            Ok((Arc::new(peer), space, room))
+            Ok((peer, space, room))
         });
         let (peer, space, room) = match ready {
             Ok(ready) => ready,
@@ -918,7 +927,17 @@ impl Guest {
             return false;
         }
         let Held { space, changes, .. } = held;
-        match changes.apply(|taken| space.apply_where(taken, still)) {
+        #[cfg(feature = "settle-dump")]
+        let (began, before) = (std::time::Instant::now(), changes.applied());
+        let applied = changes.apply(|taken| space.apply_where(taken, still));
+        #[cfg(feature = "settle-dump")]
+        {
+            let [passes, all, took] = &mut held.passes;
+            *passes += 1;
+            *all += changes.applied().wrapping_sub(before);
+            *took += began.elapsed().as_nanos() as u64;
+        }
+        match applied {
             Ok(()) => true,
             Err(error) => {
                 self.cannot("follow the kernel's changes of its memory", &error);
@@ -1147,6 +1166,11 @@ impl crate::guests::Process for Guest {
         self.waiting(thread, pages, |it| it.set_extended(state))
     }
 
+    #[cfg(feature = "settle-dump")]
+    fn passes(&self) -> [u64; 3] {
+        self.memory.hold(Wait::Changes).passes
+    }
+
     fn keep(&self, held: Box<dyn Send + Sync>) {
         Guest::keep(self, held)
     }
@@ -1283,7 +1307,7 @@ impl crate::guests::Process for Guest {
         self.peer.write(address, bytes)
     }
 
-    fn give_file(&self, file: u32) -> Result<u32> {
+    fn give_file(&self, file: u32, _write: bool) -> Result<u32> {
         Guest::give_file(self, file)
     }
 

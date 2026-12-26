@@ -149,6 +149,10 @@ git -C $GfxstreamDir clean -fdx
 # and the desktop's compositor is told the whole window changed on every frame.
 # Without 0061 the host does not learn which guest processes still have a ColorBuffer, and an idle
 # renderer that ends leaves the pictures of the apps that go on empty.
+# Without 0062 a render thread whose guest process never sends the number it waits for keeps a
+# whole core busy for ever, and what any guest process leaves behind is not freed any more.
+# Without 0063 the renderer makes no display for a task's frames that hold no secure layer, and
+# the window of every such task stays empty.
 # A patch that does not apply stops the fetch.
 $PatchDir = Join-Path $RepoRoot "patches/gfxstream"
 $Patches = @(Get-ChildItem -Path $PatchDir -Filter "0001-*.patch") +
@@ -208,7 +212,9 @@ $Patches = @(Get-ChildItem -Path $PatchDir -Filter "0001-*.patch") +
     @(Get-ChildItem -Path $PatchDir -Filter "0058-*.patch") +
     @(Get-ChildItem -Path $PatchDir -Filter "0059-*.patch") +
     @(Get-ChildItem -Path $PatchDir -Filter "0060-*.patch") +
-    @(Get-ChildItem -Path $PatchDir -Filter "0061-*.patch")
+    @(Get-ChildItem -Path $PatchDir -Filter "0061-*.patch") +
+    @(Get-ChildItem -Path $PatchDir -Filter "0062-*.patch") +
+    @(Get-ChildItem -Path $PatchDir -Filter "0063-*.patch")
 foreach ($Patch in $Patches) {
     Write-Host "Applying patch: $($Patch.Name)"
     git -C $GfxstreamDir apply --recount $Patch.FullName

@@ -42,6 +42,13 @@ interface DevicePower {
     /** Calls [onChange], on any thread, whenever the device enters or leaves deep idle. */
     fun listenIdle(onChange: () -> Unit)
 
+    /**
+     * Calls [onEnded], on any thread, each time a wake that began while the device was in deep
+     * idle ends there: the power manager let go of the last wake lock that kept the CPU up. It is
+     * called once per such wake, never while the device sleeps.
+     */
+    fun listenDozeWakeEnded(onEnded: () -> Unit)
+
     /** Turns battery saver on or off. */
     fun setPowerSaver(on: Boolean)
 
@@ -79,6 +86,7 @@ interface DevicePower {
             override fun checkStorage() = Unit
             override fun isDeviceIdle() = false
             override fun listenIdle(onChange: () -> Unit) = Unit
+            override fun listenDozeWakeEnded(onEnded: () -> Unit) = Unit
             override fun setPowerSaver(on: Boolean) = Unit
             override fun holdBatterySaverToHost() = Unit
             override fun setRefreshRate(hz: Int) = Unit

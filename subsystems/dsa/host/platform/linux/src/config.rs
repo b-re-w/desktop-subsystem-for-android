@@ -399,7 +399,7 @@ mod tests {
             r#"{
                 "images_dir": "/var/lib/dsa",
                 "first_image": { "version": "16.0.0-1", "android_major": 16, "build": 1 },
-                "update": { "list_url": "https://example.invalid/images.json",
+                "update": { "list_url": "https://example.invalid/hosted-images.json",
                             "trusted_keys": [], "boot_timeout_secs": 90 }
             }"#,
         )
@@ -469,7 +469,7 @@ mod tests {
             .replace("@BUILD@", build)
             .replace(
                 "@IMAGE_LIST_URL@",
-                "https://github.com/thisisthepy/desktop-subsystem-for-android/releases/download/images/images.json",
+                "https://github.com/thisisthepy/desktop-subsystem-for-android/releases/download/images/hosted-images.json",
             )
             // The public key of RFC 8032's first test vector.
             .replace(
@@ -496,7 +496,7 @@ mod tests {
         assert_eq!(first.version, "17.0.0-16373615-15");
         assert_eq!(first.android_major, 17);
         let update = config.update.as_ref().unwrap();
-        assert!(update.list_url.ends_with("/images.json"));
+        assert!(update.list_url.ends_with("/hosted-images.json"));
         assert_eq!(update.keys().unwrap().len(), 1);
         assert!(config.image_updates_available());
         let store = dsa_host_core::host_config::updates_config(&config);

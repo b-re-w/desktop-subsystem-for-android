@@ -13,11 +13,14 @@
  */
 
 #include <linux/kernel.h>
+#include <linux/ktime.h>
 #include <linux/minmax.h>
 #include <linux/mm.h>
+#include <linux/pid.h>
+#include <linux/pid_namespace.h>
 #include <linux/rcupdate.h>
 #include <linux/sched.h>
-#include <linux/sched/signal.h>
+#include <linux/sched/task.h>
 #include <linux/sched/task_stack.h>
 #include <linux/wait.h>
 
@@ -26,21 +29,29 @@
 #include <asm/stack.h>
 #include <asm/vmalloc.h>
 
-/* The pages the host was given. Only the round of reports writes it, one at a time. */
+/* Only the round of reports writes them, one at a time: the pages the host was given. */
 static unsigned long given;
+/* How long the last pass took, and the longest that a wake-up could have waited for one. */
+static unsigned long took_us, longest_ns;
 
 /*
- * The task neither starts nor stops running meanwhile (task_call_func()). One that is on a processor
- * uses its stack. One that is not left its stack pointer in thread.sp before on_cpu said so, so that
- * is read first: a stack pointer from before the switch may be above what is in use.
+ * The task neither starts nor stops running meanwhile (task_call_func()): it must not wake while the
+ * host takes what is below its stack pointer, as it would use that then. Its wake-up waits for this,
+ * with interrupts off, so there is one call to the host in it, which waits for nobody.
+ *
+ * One that is to run has nothing to give for long, and the lock of its whole processor is held for it
+ * here. One that is not left its stack pointer in thread.sp before on_cpu said so, so that is read
+ * first: a stack pointer from before the switch may be above what is in use.
  */
 static int give_unused(struct task_struct *task, void *unused)
 {
 	unsigned long switches = task->nvcsw + task->nivcsw;
 	unsigned long low = (unsigned long)task_stack_page(task);
-	unsigned long sp, end;
+	unsigned long sp, end, went;
+	ktime_t start;
 
-	if (smp_load_acquire(&task->on_cpu) || task->thread.stack_given == switches)
+	if (READ_ONCE(task->on_rq) || smp_load_acquire(&task->on_cpu) ||
+	    task->thread.stack_given == switches)
 		return 0;
 	sp = task->thread.sp;
 	if (sp < low || sp >= low + THREAD_SIZE)
@@ -51,28 +62,66 @@ static int give_unused(struct task_struct *task, void *unused)
 	/* A host with larger pages has a stack in one of them, so all of it is in use. */
 	low = HOSTED_GRANULE_ALIGN(low);
 	end = sp & HOSTED_GRANULE_MASK;
-	if (low < end && !hosted_host->memory_free(__pa(low), end - low))
-		return 0;
+	if (low < end) {
+		start = ktime_get();
+		went = hosted_host->memory_empty(__pa(low), end - low);
+		longest_ns = max_t(unsigned long, longest_ns, ktime_to_ns(ktime_sub(ktime_get(), start)));
+		if (!went)
+			return 0;
+	}
 	task->thread.stack_given = switches;
 	return low < end ? (end - low) >> PAGE_SHIFT : 0;
 }
 
-void hosted_stacks_give_back(void)
+/* The thread with the lowest number from `*number` on, held, or NULL after the last. */
+static struct task_struct *next_thread_from(int *number)
 {
-	struct task_struct *process, *task;
+	struct task_struct *task = NULL;
+	struct pid *pid;
 
 	rcu_read_lock();
-	for_each_process_thread(process, task) {
-		/* The stack of one that ended may be gone already. */
-		if (!try_get_task_stack(task))
-			continue;
-		WRITE_ONCE(given, given + task_call_func(task, give_unused, NULL));
-		put_task_stack(task);
+	while (!task) {
+		pid = find_ge_pid(*number, &init_pid_ns);
+		if (!pid)
+			break;
+		*number = pid_nr(pid) + 1;
+		/* A number may be only a group's still, whose first thread has ended. */
+		task = get_pid_task(pid, PIDTYPE_PID);
 	}
 	rcu_read_unlock();
+	return task;
+}
+
+/* Between two threads nothing is held, so nobody waits for the whole walk. */
+void hosted_stacks_give_back(void)
+{
+	ktime_t start = ktime_get();
+	struct task_struct *task;
+	int number = 1;
+
+	while ((task = next_thread_from(&number))) {
+		/* The stack of one that ended may be gone already. */
+		if (try_get_task_stack(task)) {
+			WRITE_ONCE(given, given + task_call_func(task, give_unused, NULL));
+			put_task_stack(task);
+		}
+		put_task_struct(task);
+		cond_resched();
+	}
+	took_us = ktime_us_delta(ktime_get(), start);
 }
 
 unsigned long hosted_stacks_given(void)
 {
 	return READ_ONCE(given);
+}
+
+unsigned long hosted_stacks_us(void)
+{
+	return READ_ONCE(took_us);
+}
+
+unsigned long hosted_stacks_longest_ns(void)
+{
+	return READ_ONCE(longest_ns);
 }

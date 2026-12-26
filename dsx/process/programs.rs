@@ -34,6 +34,12 @@ impl Kernel<'_> {
 /// The kernel's process, as `program` names it. It ends the process, with all of the code that
 /// the host keeps.
 pub fn kernel(program: &Kernel<'_>) -> ! {
+    kernel_with(program, "")
+}
+
+/// [`kernel`], which adds `test_words` to the kernel's command line when it was made to be tested
+/// (the feature `settle-dump`), and to no other: what has the guest say how far its start is.
+pub fn kernel_with(program: &Kernel<'_>, test_words: &str) -> ! {
     #[cfg(any(
         all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
         all(
@@ -42,7 +48,7 @@ pub fn kernel(program: &Kernel<'_>) -> ! {
         ),
         all(target_os = "macos", target_arch = "aarch64")
     ))]
-    crate::ended::end(crate::kernel_main::run(program));
+    crate::ended::end(crate::kernel_main::run(program, test_words));
     #[cfg(not(any(
         all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
         all(
@@ -52,11 +58,34 @@ pub fn kernel(program: &Kernel<'_>) -> ! {
         all(target_os = "macos", target_arch = "aarch64")
     )))]
     {
-        let _ = program;
+        let _ = (program, test_words);
         eprintln!("this host has no compartments to run a guest's processes in yet");
-        std::process::exit(2)
+        std::process::exit(crate::exit_code::NOT_RUN.into())
     }
 }
+
+/// What the program of a guest process says beside its `fn main`, once: its heap is the one whose blocks
+/// are overwritten as they are let go of ([`dsx_base::wiped_heap`]). Without it no process of that
+/// program is ever the next child's ([`crate::ahead::Mode::TakenOver`]).
+#[cfg(not(all(windows, feature = "settle-dump")))]
+#[macro_export]
+macro_rules! guest_heap {
+    () => {
+        #[cfg(windows)]
+        #[global_allocator]
+        static HEAP: $crate::programs::Wipes = $crate::programs::Wipes;
+    };
+}
+
+/// In a kernel made to be tested every program that has this package has that heap already, with the
+/// notes of who holds it (`heap_sites.mingw.rs`).
+#[cfg(all(windows, feature = "settle-dump"))]
+#[macro_export]
+macro_rules! guest_heap {
+    () => {};
+}
+
+pub use dsx_base::wiped_heap::Wipes;
 
 /// The host process of one guest process: the status it ends with.
 ///
@@ -72,7 +101,12 @@ pub fn guest() -> i32 {
         ),
         all(target_os = "macos", target_arch = "aarch64")
     ))]
-    return crate::guest::main(std::io::stdin().lock());
+    {
+        // Not `std::io::stdin`: it keeps 8 KiB for as long as the process runs, and all that ever
+        // comes is one line.
+        let input = crate::input::standard();
+        crate::guest::main(std::io::BufReader::with_capacity(512, &*input))
+    }
     #[cfg(not(any(
         all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
         all(

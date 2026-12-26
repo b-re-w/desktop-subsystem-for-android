@@ -29,6 +29,7 @@ class FakeNode(
     override val key: Any,
     var info: NodeInfo,
     var children: List<FakeNode> = emptyList(),
+    override val stableId: String = "w1-$key",
 ) : NodeHandle {
     val performed = mutableListOf<Pair<NodeAction, String>>()
     var reads = 0
@@ -335,6 +336,24 @@ class AccessibilityExportTest {
             ).build(),
         )
         assertEquals(listOf(NodeAction.NODE_ACTION_CLICK to ""), row.performed)
+    }
+
+    @Test
+    fun fr45_a_node_keeps_its_name_however_long_after_the_last_watch_it_is_read_again() {
+        started()
+        title.info = title.info.copy(links = listOf(TextLink("Learn more", "https://example.com")))
+        watch(3, true)
+        scheduler.advance(10)
+        fun names(tree: AccessibilityTree) = tree.nodesList.associate { (it.className to it.text) to it.stableId }
+        val first = names(trees().single())
+        assertTrue(first.values.none { it.isEmpty() })
+        assertEquals(first.size, first.values.toSet().size)
+        // Well past the time the guest keeps an ended watch's own numbers.
+        watch(3, false)
+        scheduler.advance(10 * 60_000)
+        watch(3, true)
+        scheduler.advance(10)
+        assertEquals(first, names(trees().last()))
     }
 
     @Test

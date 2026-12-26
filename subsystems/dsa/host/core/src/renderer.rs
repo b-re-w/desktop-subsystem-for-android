@@ -47,6 +47,7 @@ use crate::android_presence::SharedPresence;
 use crate::compositor::GraphicsStreamKind;
 use crate::memory::{floor_line, mib, FloorMemory, HeldMemory, RendererMemory};
 use crate::queue::Bell;
+use dsx_window::compositor::frame_ring::RING_MAX;
 
 // What the renderer counts is the shared core's; the paths here stay as they were.
 pub use dsx_hal::renderer_memory::{Allocations, GuestDevice, GuestHolder, RendererOwners};
@@ -1277,13 +1278,28 @@ impl<H> GuestStreams<H> {
     }
 }
 
-/// How many textures one display keeps on each side: a display may take turns between two
-/// (one shown while the next is written), and a resize brings new ones.
-pub const TEXTURES_PER_DISPLAY: usize = 4;
+/// The most textures one display keeps on each side: as many as a window's frames take turns
+/// between ([`RING_MAX`]), and one more, for a host that does not say when a window's textures
+/// are replaced ([`TextureBook::give`]) and whose resizes bring new ones.
+///
+/// Both sides take it from the ring's own number. A side that kept fewer than the ring has
+/// would let go of a texture its next frames come back to, and import it again each time.
+pub const TEXTURES_PER_DISPLAY: usize = RING_MAX + 1;
+
+/// The set of a window's textures the texture `texture_id` belongs to
+/// ([`TextureBook::give_of_set`]): the upper half of its ID. 0 when its host does not say.
+fn set_of(texture_id: u64) -> u32 {
+    (texture_id >> 32) as u32
+}
 
 /// Which textures each display was given, on the window manager's side: a texture crosses
 /// to the renderer once, and a frame into the same texture names it by its ID. `H` is the
 /// platform's texture handle in the window manager's process.
+///
+/// The textures a window has at one time are a set, and its frames take turns between them.
+/// The upper 32 bits of an ID name the set, so the renderer reads from the first ID of a new
+/// one that the window replaced its textures, and lets go of those it held
+/// ([`HeldTargets::take`]) with that very frame.
 #[derive(Debug)]
 pub struct TextureBook<H> {
     given: HashMap<u32, Vec<(H, u64)>>,
@@ -1320,12 +1336,29 @@ impl<H: PartialEq + Copy> TextureBook<H> {
     /// `display_id`'s next frame goes into `handle` (`None`: nowhere). `held` are the
     /// textures the renderer says it holds for the display: one it does not hold goes over
     /// again, under a new ID.
+    ///
+    /// For a host that does not say which set the texture is of: the oldest goes once a display
+    /// has more than [`TEXTURES_PER_DISPLAY`].
     pub fn give(&mut self, display_id: u32, handle: Option<H>, held: &[u64]) -> Given {
+        self.give_of_set(display_id, 0, handle, held)
+    }
+
+    /// [`give`](Self::give) for a texture of the window's set `set`. A handle given before in
+    /// another set is not the same texture: that one was closed, and the system gave its
+    /// handle's value to this one.
+    pub fn give_of_set(
+        &mut self,
+        display_id: u32,
+        set: u32,
+        handle: Option<H>,
+        held: &[u64],
+    ) -> Given {
         let Some(handle) = handle else {
             self.withdraw(display_id);
             return Given::Drop;
         };
         let list = self.given.entry(display_id).or_default();
+        list.retain(|(_, given)| set_of(*given) == set);
         if let Some(at) = list.iter().position(|(given, _)| *given == handle) {
             let texture_id = list[at].1;
             if held.contains(&texture_id) {
@@ -1334,8 +1367,8 @@ impl<H: PartialEq + Copy> TextureBook<H> {
             }
             list.remove(at);
         }
-        let texture_id = self.next;
-        self.next += 1;
+        let texture_id = (u64::from(set) << 32) | self.next;
+        self.next = self.next % u64::from(u32::MAX) + 1;
         list.push((handle, texture_id));
         if list.len() > TEXTURES_PER_DISPLAY {
             list.remove(0);
@@ -1368,7 +1401,6 @@ impl<H: PartialEq + Copy> TextureBook<H> {
 pub struct HeldTargets<H> {
     held: HashMap<u32, Vec<(u64, H)>>,
     last: HashMap<u32, u64>,
-    keep: usize,
 }
 
 impl<H> Default for HeldTargets<H> {
@@ -1376,7 +1408,6 @@ impl<H> Default for HeldTargets<H> {
         HeldTargets {
             held: HashMap::new(),
             last: HashMap::new(),
-            keep: TEXTURES_PER_DISPLAY,
         }
     }
 }
@@ -1384,17 +1415,6 @@ impl<H> Default for HeldTargets<H> {
 impl<H: Copy> HeldTargets<H> {
     pub fn new() -> HeldTargets<H> {
         HeldTargets::default()
-    }
-
-    /// Holds at most `keep` textures per display (at least one). A window manager that gives
-    /// each display one texture at a time, and a new one only when the display outgrows it,
-    /// has the renderer keep one: an older texture it holds would stay alive in the renderer
-    /// with nothing to use it, a whole buffer of the window's last size for every resize.
-    pub fn keeping(keep: usize) -> HeldTargets<H> {
-        HeldTargets {
-            keep: keep.max(1),
-            ..HeldTargets::default()
-        }
     }
 
     /// The IDs of the textures held for `display_id`, for the next request.
@@ -1408,7 +1428,9 @@ impl<H: Copy> HeldTargets<H> {
     /// Takes the window manager's answer for `display_id`'s next frame. `open` opens a
     /// texture the renderer does not hold yet. Returns the texture to write into, if any, and
     /// those to let go of now (after the new one was opened, so two never share a handle
-    /// value).
+    /// value): every texture of another set, since the window replaced those. An older texture
+    /// kept here would stay alive with nothing to use it, a whole buffer of the window's last
+    /// size for every resize.
     pub fn take(
         &mut self,
         display_id: u32,
@@ -1427,9 +1449,14 @@ impl<H: Copy> HeldTargets<H> {
         let Some(opened) = open(target) else {
             return (None, Vec::new());
         };
+        let set = set_of(target.texture_id);
+        let (kept, replaced): (Vec<_>, Vec<_>) = std::mem::take(list)
+            .into_iter()
+            .partition(|(held, _)| set_of(*held) == set);
+        *list = kept;
         list.push((target.texture_id, opened));
-        let mut released = Vec::new();
-        while list.len() > self.keep {
+        let mut released: Vec<H> = replaced.into_iter().map(|(_, held)| held).collect();
+        while list.len() > TEXTURES_PER_DISPLAY {
             released.push(list.remove(0).1);
         }
         self.last.insert(display_id, target.texture_id);
@@ -1444,6 +1471,11 @@ impl<H: Copy> HeldTargets<H> {
             .iter()
             .find(|(texture_id, _)| *texture_id == last)
             .copied()
+    }
+
+    /// The set the texture of `display_id`'s last frame belongs to, 0 when it has none.
+    pub fn set(&self, display_id: u32) -> u32 {
+        self.last.get(&display_id).copied().map_or(0, set_of)
     }
 
     /// `display_id` is shown nowhere now: its textures, to let go of.

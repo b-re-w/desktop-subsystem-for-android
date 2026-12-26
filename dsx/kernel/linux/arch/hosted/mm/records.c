@@ -12,8 +12,8 @@
  * addresses of their own (vmemmap) that the host puts memory behind as the kernel asks
  * (kernel_commit), and that take nothing before:
  *
- * - A block of the largest size that is free as a whole, and was so from the start, has only its
- *   first record there.
+ * - A block of the largest size that is free as a whole, and was so from the start, has none of its
+ *   records there. A bit for each block says that it is one (`unused`).
  * - When a part of such a block is used, or it is taken off the allocator's lists, all its records
  *   come, in one call of the host. A page of records that is there and was never touched takes no
  *   memory; the host only promises it.
@@ -25,8 +25,9 @@
  * lock, between a look at the page and a look at its neighbour: nothing says when nobody does.
  *
  * So there is one rule: the records of a block of the largest size are all there, or the block is
- * one free block that is on no list of the allocator, and only its first record is. The step from
- * the second to the first is under the zone's lock, before the block goes on the allocator's lists.
+ * one free block that is on no list of the allocator, and none of them is. The step from the second
+ * to the first is under the zone's lock, before the block goes on the allocator's lists. The records
+ * of a block of 4 MiB are 64 KiB, which is what a host gives or takes at once.
  * There is no step back. Whoever looks at a record comes to it in one of four ways:
  *
  * - From a page that is or was used, or from a smaller free block. Everything the allocator does
@@ -54,8 +55,9 @@
  * at all: the lists are not without one meanwhile. The rest are free memory by every count. When the
  * host refuses the records of the next one, the rest are not counted any more: the allocator then
  * finds no more memory than the kernel can use, and goes on as it does when memory runs out. They
- * come back once the host has some (hosted_records_again()). It does not matter in which order the
- * lists are, which reporting and others change as they like.
+ * come back once the host has some (hosted_records_again()). The next one is always the one at the
+ * lowest address, so it does not matter in which order the lists are, which reporting and others
+ * change as they like.
  *
  * A host that has all of it there from the start (memory_ready is NULL) is only told what goes back.
  *
@@ -102,8 +104,8 @@ static unsigned long *walked __ro_after_init;
 
 #define NO_BLOCK	ULONG_MAX
 
-/* The free blocks that nobody used and whose records are not there, but the first of each. */
-static LIST_HEAD(unused);
+/* A bit for each free block that nobody used and whose records are not there. */
+static unsigned long *unused __ro_after_init;
 /* How many there are. All that is said of them here is under the lock of their zone. */
 static long unused_blocks;
 /* The zone they are of: all memory is of one. NULL when there never were any. */
@@ -169,13 +171,6 @@ static bool bring(unsigned long pfn, unsigned long count)
 	return bring_pages(page_of(start), page_of(end - 1) + 1);
 }
 
-/* Has the first record of the free block of the largest size at page `pfn` be there. */
-static void bring_first(unsigned long pfn)
-{
-	if (there && pfn < covered)
-		bring_pages(page_of(pfn), page_of(pfn) + 1);
-}
-
 /* Whether all records of the page block that page `pfn` is in are there. */
 static bool block_there(unsigned long pfn)
 {
@@ -192,7 +187,7 @@ static bool block_there(unsigned long pfn)
 /*
  * The records of `blocks` more page blocks are in use, or of less than none. /proc/vmstat
  * (nr_memmap_boot_pages) says what they take, not what those of all memory would. The one page of
- * records that each free block keeps for its first is not in it.
+ * records that each free block that went back keeps for its first is not in it.
  */
 static void records_in_use(long blocks)
 {
@@ -244,7 +239,7 @@ int __init hosted_records_start(unsigned long pages)
 {
 	unsigned long start = (unsigned long)vmemmap;
 
-	if (!hosted_host->kernel_own(start, VMALLOC_START - start))
+	if (!hosted_host->kernel_own(start, hosted_vmemmap_end - start))
 		return -ENOMEM;
 	covered = ALIGN(pages, PAGES_PER_SECTION);
 	walked = memblock_alloc(BITS_TO_LONGS(covered >> pageblock_order) * sizeof(long),
@@ -254,7 +249,9 @@ int __init hosted_records_start(unsigned long pages)
 	if (hosted_host->memory_ready) {
 		there = memblock_alloc(BITS_TO_LONGS(page_of(covered)) * sizeof(long),
 				       SMP_CACHE_BYTES);
-		if (!there)
+		unused = memblock_alloc(BITS_TO_LONGS(covered >> MAX_PAGE_ORDER) * sizeof(long),
+					SMP_CACHE_BYTES);
+		if (!there || !unused)
 			return -ENOMEM;
 	}
 	/* The kernel counts those of all memory as it lays them out (sparse_init()). */
@@ -347,13 +344,10 @@ static void count_blocks(long blocks)
 	__real___mod_zone_page_state(unused_in, NR_FREE_PAGES_BLOCKS, blocks * MAX_ORDER_NR_PAGES);
 }
 
-/* Whether the block of the largest size at page `pfn` is one of `unused`. */
-static bool is_unused(unsigned long pfn)
+/* The first page of the block of `unused` that is the next to be used. There is one. */
+static unsigned long next_unused(void)
 {
-	struct page *page = pfn_to_page(pfn);
-
-	return test_bit(page_of(pfn), there) && !block_there(pfn) && PageBuddy(page) &&
-	       buddy_order(page) == MAX_PAGE_ORDER;
+	return find_first_bit(unused, covered >> MAX_PAGE_ORDER) << MAX_PAGE_ORDER;
 }
 
 /* Whether the host has memory behind some of the block of the largest size at page `pfn`. */
@@ -366,19 +360,24 @@ static bool something_behind(unsigned long pfn)
 }
 
 /*
- * Has the records of the block of `unused` at `page` be there and gives it to the allocator, last
- * on its list. False when the host has no memory for them.
+ * Has the records of the block of `unused` at page `pfn` be there and gives it to the allocator,
+ * last on its list. False when the host has no memory for them.
  */
-static bool hand_over(struct page *page)
+static bool hand_over(unsigned long pfn)
 {
-	if (!bring(page_to_pfn(page), 1))
+	struct page *page = pfn_to_page(pfn);
+
+	if (!bring(pfn, 1))
 		return false;
-	list_move_tail(&page->buddy_list,
-		       &unused_in->free_area[MAX_PAGE_ORDER]
-				.free_list[get_pageblock_migratetype(page)]);
+	__clear_bit(pfn >> MAX_PAGE_ORDER, unused);
 	unused_blocks--;
+	/* It counted as free already, and does so again as it goes on the list. */
+	count_blocks(-1);
+	/* All its records are zeros, as the host has just made them. */
+	atomic_set(&page->_mapcount, -1);
+	__putback_isolated_page(page, MAX_PAGE_ORDER, get_pageblock_migratetype(page));
 	/* Nobody touched it, so reporting has nothing to tell of it. */
-	if (all_told && !something_behind(page_to_pfn(page)))
+	if (all_told && !something_behind(pfn))
 		__SetPageReported(page);
 	return true;
 }
@@ -386,7 +385,7 @@ static bool hand_over(struct page *page)
 /* Others come for the blocks of `ahead` that left the allocator's lists. */
 static void fill_ahead(void)
 {
-	struct page *page;
+	unsigned long pfn;
 	unsigned int at;
 
 	for (at = 0; at < ARRAY_SIZE(ahead); at++)
@@ -397,17 +396,17 @@ static void fill_ahead(void)
 	for (at = 0; at < ARRAY_SIZE(ahead); at++) {
 		if (ahead[at] != NO_BLOCK)
 			continue;
-		if (withheld || list_empty(&unused))
+		if (withheld || !unused_blocks)
 			return;
-		page = list_first_entry(&unused, struct page, buddy_list);
-		if (!hand_over(page)) {
+		pfn = next_unused();
+		if (!hand_over(pfn)) {
 			WRITE_ONCE(withheld, true);
 			count_blocks(-unused_blocks);
 			pr_warn_ratelimited("hosted: the host has no memory for the records of %ld more blocks\n",
 					    unused_blocks);
 			return;
 		}
-		ahead[at] = page_to_pfn(page);
+		ahead[at] = pfn;
 	}
 }
 
@@ -440,7 +439,7 @@ unsigned long hosted_records_again(void)
 	if (!READ_ONCE(withheld))
 		return 0;
 	spin_lock_irqsave(&unused_in->lock, flags);
-	if (withheld && bring(page_to_pfn(list_first_entry(&unused, struct page, buddy_list)), 1)) {
+	if (withheld && bring(next_unused(), 1)) {
 		blocks = unused_blocks;
 		count_blocks(blocks);
 		WRITE_ONCE(withheld, false);
@@ -472,8 +471,8 @@ static bool commit_around(unsigned long start, unsigned long end)
 		spin_lock_irqsave(&unused_in->lock, flags);
 		all = !withheld;
 		for (pfn = start; all && pfn < min(end, covered); pfn += MAX_ORDER_NR_PAGES)
-			if (is_unused(pfn))
-				all = hand_over(pfn_to_page(pfn));
+			if (test_bit(pfn >> MAX_PAGE_ORDER, unused))
+				all = hand_over(pfn);
 		for (at = 0; all && at < ARRAY_SIZE(ahead); at++)
 			if (ahead[at] >= start && ahead[at] < end)
 				ahead[at] = NO_BLOCK;
@@ -567,9 +566,33 @@ void __init __wrap_reserve_bootmem_region(phys_addr_t start, phys_addr_t end, in
 }
 
 /*
+ * The free block of the largest size at page `pfn` is one that nobody used, and has no records. It
+ * is free and counts as such, but the allocator gets it when it is the next.
+ */
+static void __init leave_unused(unsigned long pfn, int nid)
+{
+	struct zone *zone = NODE_DATA(nid)->node_zones;
+	unsigned long flags, at;
+
+	while (!zone_spans_pfn(zone, pfn))
+		zone++;
+	/* What the type of a page block is, is not in the records. */
+	for (at = 0; at < MAX_ORDER_NR_PAGES; at += pageblock_nr_pages)
+		init_pageblock_migratetype(pfn_to_page(pfn + at), MIGRATE_MOVABLE, false);
+	atomic_long_add(MAX_ORDER_NR_PAGES, &zone->managed_pages);
+	spin_lock_irqsave(&zone->lock, flags);
+	unused_in = zone;
+	__set_bit(pfn >> MAX_PAGE_ORDER, unused);
+	unused_blocks++;
+	count_blocks(1);
+	spin_unlock_irqrestore(&zone->lock, flags);
+}
+
+/*
  * A free block becomes the allocator's as the kernel starts. The kernel would write the records
  * of all its pages first. Past the first section only its first record is written: the rest
- * are zeros, as those of a block whose memory the host took are.
+ * are zeros, as those of a block whose memory the host took are. Of a block of the largest size not
+ * even that one is, until it is about to be used.
  */
 void __real_memblock_free_pages(struct page *page, unsigned long pfn, unsigned int order);
 void __wrap_memblock_free_pages(struct page *page, unsigned long pfn, unsigned int order);
@@ -593,10 +616,12 @@ void __init __wrap_memblock_free_pages(struct page *page, unsigned long pfn, uns
 	}
 	if (order < pageblock_order)
 		commit_block(pfn);
-	else if (order < MAX_PAGE_ORDER)
+	else if (order < MAX_PAGE_ORDER || !there || block_there(pfn))
 		bring(pfn, count);
-	else
-		bring_first(pfn);
+	else {
+		leave_unused(pfn, nid);
+		return;
+	}
 	init_deferred_page(pfn, nid);
 	set_page_count(page, 0);
 	for (at = pageblock_nr_pages; at < count; at += pageblock_nr_pages)
@@ -605,12 +630,6 @@ void __init __wrap_memblock_free_pages(struct page *page, unsigned long pfn, uns
 	atomic_long_add(count, &zone->managed_pages);
 	spin_lock_irqsave(&zone->lock, flags);
 	__putback_isolated_page(page, order, get_pageblock_migratetype(page));
-	/* It is free and counts as such, but the allocator gets it when it is the next. */
-	if (there && order == MAX_PAGE_ORDER && !block_there(pfn)) {
-		unused_in = zone;
-		list_move_tail(&page->buddy_list, &unused);
-		unused_blocks++;
-	}
 	spin_unlock_irqrestore(&zone->lock, flags);
 }
 
@@ -640,8 +659,7 @@ void __init __wrap_memblock_free_all(void)
  */
 void hosted_records_unused_told(void)
 {
-	struct page *page, *next;
-	unsigned long flags;
+	unsigned long flags, block;
 	unsigned int at;
 
 	if (!unused_in)
@@ -651,9 +669,9 @@ void hosted_records_unused_told(void)
 	for (at = 0; at < ARRAY_SIZE(ahead); at++)
 		if (ahead[at] != NO_BLOCK && !something_behind(ahead[at]))
 			__SetPageReported(pfn_to_page(ahead[at]));
-	list_for_each_entry_safe(page, next, &unused, buddy_list)
-		if (!withheld && something_behind(page_to_pfn(page)))
-			hand_over(page);
+	for_each_set_bit(block, unused, covered >> MAX_PAGE_ORDER)
+		if (!withheld && something_behind(block << MAX_PAGE_ORDER))
+			hand_over(block << MAX_PAGE_ORDER);
 	spin_unlock_irqrestore(&unused_in->lock, flags);
 }
 
@@ -694,8 +712,9 @@ void hosted_records_ready(struct page *page, unsigned int order)
 
 #ifdef CONFIG_HOSTED_TEST_MEMORY
 /*
- * How many blocks of the largest size lack a record although they are not one free block, or are on
- * the allocator's lists, where any of them can be the next that is used.
+ * How many blocks of the largest size lack a record although somebody used them, or they are on the
+ * allocator's lists, where any of them can be the next that is used. A block that nobody used and
+ * that has one of its records but not all counts too: that one takes the host's memory for nothing.
  */
 unsigned long hosted_records_test_missing(void)
 {
@@ -717,12 +736,11 @@ unsigned long hosted_records_test_missing(void)
 		for (pfn = ALIGN(zone->zone_start_pfn, MAX_ORDER_NR_PAGES);
 		     pfn + MAX_ORDER_NR_PAGES <= min(zone_end_pfn(zone), covered);
 		     pfn += MAX_ORDER_NR_PAGES) {
-			page = pfn_to_page(pfn);
 			end = page_of(pfn + MAX_ORDER_NR_PAGES - 1) + 1;
 			spin_lock_irqsave(&zone->lock, flags);
 			if (find_next_zero_bit(there, end, page_of(pfn)) < end &&
-			    !(test_bit(page_of(pfn), there) && PageBuddy(page) &&
-			      buddy_order(page) == MAX_PAGE_ORDER))
+			    (!test_bit(pfn >> MAX_PAGE_ORDER, unused) ||
+			     find_next_bit(there, end, page_of(pfn)) < end))
 				missing++;
 			spin_unlock_irqrestore(&zone->lock, flags);
 		}

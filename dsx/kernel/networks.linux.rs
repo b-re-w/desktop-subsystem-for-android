@@ -290,6 +290,21 @@ fn default_route(body: &[u8]) -> Option<(u32, Option<IpAddr>, u32)> {
     ))
 }
 
+/// The address a message is about, on this side.
+fn local(found: &HashMap<u16, &[u8]>) -> Option<IpAddr> {
+    // IPv4 names this side as the local address; IPv6 has only the one.
+    ip(found.get(&IFA_LOCAL).or(found.get(&IFA_ADDRESS))?)
+}
+
+pub(super) fn own_addresses() -> io::Result<Vec<IpAddr>> {
+    let fd = routing(0, false)?;
+    Ok(dump(fd.as_raw_fd(), RTM_GETADDR, ADDRESS, 1)?
+        .into_iter()
+        .filter(|(kind, _)| *kind == RTM_NEWADDR)
+        .filter_map(|(_, body)| local(&attributes(&body, ADDRESS)))
+        .collect())
+}
+
 /// An address of a network: the address, how long its prefix is, its network, and what Linux
 /// says of it. `None` for one that programs cannot use yet, or never.
 fn address(body: &[u8]) -> Option<(IpAddr, u8, u32, u32)> {
@@ -301,9 +316,7 @@ fn address(body: &[u8]) -> Option<(IpAddr, u8, u32, u32)> {
     if flags & (IFA_F_TENTATIVE | IFA_F_DADFAILED) != 0 {
         return None;
     }
-    // IPv4 names this side as the local address; IPv6 has only the one.
-    let at = found.get(&IFA_LOCAL).or(found.get(&IFA_ADDRESS))?;
-    Some((ip(at)?, prefix, index, flags))
+    Some((local(&found)?, prefix, index, flags))
 }
 
 pub(super) fn now() -> io::Result<Vec<Network>> {

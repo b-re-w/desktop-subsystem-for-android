@@ -123,6 +123,12 @@ pub struct FrameTexture {
     pub width: u32,
     #[prost(uint32, tag = "5")]
     pub height: u32,
+    /// Every frame in this texture is known to hold no secure layer (a FLAG_SECURE window or a
+    /// secure surface). A window whose frames change in that gets another texture, so a texture
+    /// never holds frames of both kinds. Unset: they may hold one, and a picture TakeScreenshot
+    /// takes of the window is black.
+    #[prost(bool, tag = "6")]
+    pub no_secure_layer: bool,
 }
 /// Window manager to window host: a new frame of the task is in the texture. The window
 /// manager does not write the texture again until the window host answers FramePresented.
@@ -334,6 +340,57 @@ pub struct PadInput {
     pub right_x: i32,
     #[prost(int32, tag = "8")]
     pub right_y: i32,
+}
+/// Window manager to window host: read the frame the task's window shows, for a picture of the
+/// app (TakeScreenshot), and answer with WindowFrameCaptured naming `capture_id`. The window is
+/// not activated, shown or moved; a covered or minimized window is read all the same. With
+/// `next_frame` (the window is minimized), the picture is the next frame that comes for the window
+/// after this message, which the window manager has the guest draw. With `ended`, the picture is no
+/// longer waited for: nothing is answered.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct CaptureWindowFrame {
+    #[prost(int32, tag = "1")]
+    pub task_id: i32,
+    #[prost(uint64, tag = "2")]
+    pub capture_id: u64,
+    #[prost(bool, tag = "3")]
+    pub next_frame: bool,
+    #[prost(bool, tag = "4")]
+    pub ended: bool,
+}
+/// Window manager to window host: the task's window takes no frames for now (it is minimized and
+/// no picture of it is asked for), and the window manager let go of every texture announced for it
+/// before this message. The window host lets go of them too; the next frame comes in new ones.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct FramesReleased {
+    #[prost(int32, tag = "1")]
+    pub task_id: i32,
+}
+/// Window host to window manager: the whole frame the task's window shows, as a PNG in the task's
+/// pixels, and the scale the window shows it at (`scale_num` window pixels per `scale_den` task
+/// pixels); or why there is none (`error`), or that the window shows no frame yet (no size and no
+/// `error`). A frame that is not known to hold no secure layer comes as its size and scale alone,
+/// without `png`.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct WindowFrameCaptured {
+    #[prost(int32, tag = "1")]
+    pub task_id: i32,
+    #[prost(uint64, tag = "2")]
+    pub capture_id: u64,
+    #[prost(bytes = "vec", tag = "3")]
+    pub png: ::prost::alloc::vec::Vec<u8>,
+    #[prost(uint32, tag = "4")]
+    pub width: u32,
+    #[prost(uint32, tag = "5")]
+    pub height: u32,
+    #[prost(uint32, tag = "6")]
+    pub scale_num: u32,
+    #[prost(uint32, tag = "7")]
+    pub scale_den: u32,
+    #[prost(string, tag = "8")]
+    pub error: ::prost::alloc::string::String,
+    #[prost(bool, tag = "9")]
+    pub no_secure_layer: bool,
 }
 /// Window host to window manager: how the task's window took the keys of PressWindowKeys
 /// `press_id`.
@@ -612,6 +669,11 @@ pub struct SetOverlay {
     /// dialog is open. 0 for any other overlay.
     #[prost(int32, tag = "8")]
     pub owner_task_id: i32,
+    /// Whether the overlay is a dialog of the system rather than an app's overlay. Its window
+    /// appears in front without taking the focus, and is then an ordinary window that others may
+    /// cover; the window of an app's overlay stays above every other.
+    #[prost(bool, tag = "9")]
+    pub system_dialog: bool,
 }
 /// Window manager to window host: how the task's window is shown, as the app asks and the
 /// user's settings for the app say. Sent when the window opens unless the window is an
@@ -683,7 +745,8 @@ pub struct SetShownTask {
 ///    5 fill: fill the one-pixel fill swapchain with `colour` (0xAARRGGBB, opaque).
 ///    6 release frame: let the frame swapchain go (the window was minimized).
 ///    7 release all: let every swapchain of the window go (the window closed).
-///    8 read frame: read the newest frame back.
+///    8 read frame: read the newest frame back, or, with `texture_id`, the `width` x `height`
+///      frame in that texture, which need not have been presented.
 ///    9 tick: read what waits to be read (the band's copy, the frame statistics) and recover
 ///      from a GPU reset.
 ///    10 release splash: let the splash swapchain go (the first frame is shown).
@@ -848,13 +911,135 @@ pub struct SurfaceAnswer {
     pub has_sync_refresh: bool,
     #[prost(uint32, tag = "37")]
     pub statistics_sync_refresh: u32,
+    /// The frame read back is known to hold no secure layer (FrameTexture's `no_secure_layer`).
+    #[prost(bool, tag = "38")]
+    pub no_secure_layer: bool,
+}
+/// Window host to window manager, for a guest that follows its windows: where the task's window
+/// is on the host's desktop and how it is shown. Sent when the window opens and whenever that
+/// changes, before the size that comes with it, and at the end of a move rather than during it.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct WindowPlaced {
+    #[prost(int32, tag = "1")]
+    pub task_id: i32,
+    /// The client area's top left corner on the desktop, and its size, in pixels.
+    #[prost(int32, tag = "2")]
+    pub left: i32,
+    #[prost(int32, tag = "3")]
+    pub top: i32,
+    #[prost(uint32, tag = "4")]
+    pub width: u32,
+    #[prost(uint32, tag = "5")]
+    pub height: u32,
+    #[prost(bool, tag = "6")]
+    pub maximized: bool,
+    /// The desktop gave the window a part of its monitor.
+    #[prost(bool, tag = "7")]
+    pub snapped: bool,
+    #[prost(bool, tag = "8")]
+    pub full_screen: bool,
+    /// The user drags an edge of the window now.
+    #[prost(bool, tag = "9")]
+    pub resizing: bool,
+}
+/// Window manager to window host: the app asks this of the task's window now. Only a guest whose
+/// apps know windows as a desktop has them sends it.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct CallWindow {
+    #[prost(int32, tag = "1")]
+    pub task_id: i32,
+    #[prost(enumeration = "WindowCall", tag = "2")]
+    pub call: i32,
+    /// For WINDOW_CALL_RESIZE: the edges, one or two that meet in a corner.
+    #[prost(bool, tag = "3")]
+    pub left: bool,
+    #[prost(bool, tag = "4")]
+    pub top: bool,
+    #[prost(bool, tag = "5")]
+    pub right: bool,
+    #[prost(bool, tag = "6")]
+    pub bottom: bool,
+    /// For WINDOW_CALL_MENU: the point of the client area, in its pixels.
+    #[prost(int32, tag = "7")]
+    pub x: i32,
+    #[prost(int32, tag = "8")]
+    pub y: i32,
+}
+/// Window manager to window host: whether the task's app draws the whole of its window, title bar
+/// and buttons (`own`). The window host then draws no title bar over it and keeps the edges the
+/// window is sized by. Sent when it changes, and after ShowWindow for a window that has it.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct SetOwnFrame {
+    #[prost(int32, tag = "1")]
+    pub task_id: i32,
+    #[prost(bool, tag = "2")]
+    pub own: bool,
+    /// Where the app has its maximise button in the client area, in its pixels, when it said so:
+    /// the desktop offers its window layouts there, as over any window's maximise button.
+    #[prost(bool, tag = "3")]
+    pub has_maximize: bool,
+    #[prost(int32, tag = "4")]
+    pub left: i32,
+    #[prost(int32, tag = "5")]
+    pub top: i32,
+    #[prost(int32, tag = "6")]
+    pub right: i32,
+    #[prost(int32, tag = "7")]
+    pub bottom: i32,
+}
+/// Window manager to window host: how the pointer looks over the task's window, as its app asks.
+/// One of the three: a shape, none at all, or a picture. Sent when it changes, and after
+/// ShowWindow for a window whose pointer is not the arrow.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct SetPointerLook {
+    #[prost(int32, tag = "1")]
+    pub task_id: i32,
+    /// The desktop's own pointer of this meaning, numbered from 1 as cursor-shape-v1 does: 1 is
+    /// the arrow, 4 the hand, 9 the text bar. 0 when it is not a shape.
+    #[prost(uint32, tag = "2")]
+    pub shape: u32,
+    #[prost(bool, tag = "3")]
+    pub hidden: bool,
+    /// The app's picture, the pixel that points, and its pixels: premultiplied RGBA, 4 bytes a
+    /// pixel, row by row.
+    #[prost(uint32, tag = "4")]
+    pub width: u32,
+    #[prost(uint32, tag = "5")]
+    pub height: u32,
+    #[prost(uint32, tag = "6")]
+    pub hot_x: u32,
+    #[prost(uint32, tag = "7")]
+    pub hot_y: u32,
+    #[prost(bytes = "vec", tag = "8")]
+    pub rgba: ::prost::alloc::vec::Vec<u8>,
+}
+/// Window manager to window host: the window of the overlay `task_id` is a popup of the window
+/// `owner_id` (a task's or another popup's), such as a menu. SetOverlay then places it from the
+/// top left corner of that window's client area, and it moves with it. Sent before the overlay's
+/// first SetOverlay.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct SetPopup {
+    #[prost(int32, tag = "1")]
+    pub task_id: i32,
+    #[prost(int32, tag = "2")]
+    pub owner_id: i32,
+}
+/// Window manager to window host: the window of the task `task_id` is a dialog of the window of the
+/// task `owner_id`, or (0) of no window. It stays above that window while both are open, and is out
+/// of the taskbar.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct SetOwner {
+    #[prost(int32, tag = "1")]
+    pub task_id: i32,
+    #[prost(int32, tag = "2")]
+    pub owner_id: i32,
 }
 /// The one message type on the wire. Each frame carries exactly one.
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct Envelope {
     #[prost(
         oneof = "envelope::Body",
-        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 30, 31, 32, 33, 34, 35, 36, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78"
+        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 30, 31, 32, 33, 34, 35, 36, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87"
     )]
     pub body: ::core::option::Option<envelope::Body>,
 }
@@ -952,6 +1137,24 @@ pub mod envelope {
         SetAppColor(super::SetAppColor),
         #[prost(message, tag = "78")]
         WindowPresented(super::WindowPresented),
+        #[prost(message, tag = "79")]
+        WindowPlaced(super::WindowPlaced),
+        #[prost(message, tag = "80")]
+        CallWindow(super::CallWindow),
+        #[prost(message, tag = "81")]
+        SetOwnFrame(super::SetOwnFrame),
+        #[prost(message, tag = "82")]
+        SetPointerLook(super::SetPointerLook),
+        #[prost(message, tag = "83")]
+        SetPopup(super::SetPopup),
+        #[prost(message, tag = "84")]
+        SetOwner(super::SetOwner),
+        #[prost(message, tag = "85")]
+        CaptureWindowFrame(super::CaptureWindowFrame),
+        #[prost(message, tag = "86")]
+        WindowFrameCaptured(super::WindowFrameCaptured),
+        #[prost(message, tag = "87")]
+        FramesReleased(super::FramesReleased),
     }
 }
 /// The protocol version. CURRENT goes up when the meaning of existing messages changes.
@@ -1298,6 +1501,55 @@ impl WindowMode {
             "WINDOW_MODE_FULLSCREEN" => Some(Self::Fullscreen),
             "WINDOW_MODE_PICTURE_IN_PICTURE" => Some(Self::PictureInPicture),
             "WINDOW_MODE_OVERLAY" => Some(Self::Overlay),
+            _ => None,
+        }
+    }
+}
+/// What an app asks of its window, as its own title bar, menu or edges let the user.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum WindowCall {
+    Unspecified = 0,
+    /// The user drags the window from where the pointer or the finger is down.
+    Move = 1,
+    /// The user drags the edges the message names with the button that is down.
+    Resize = 2,
+    Maximize = 3,
+    Restore = 4,
+    Minimize = 5,
+    /// The window's menu opens at the point the message names.
+    Menu = 6,
+    /// The window comes to the front and takes the keyboard.
+    Activate = 7,
+}
+impl WindowCall {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "WINDOW_CALL_UNSPECIFIED",
+            Self::Move => "WINDOW_CALL_MOVE",
+            Self::Resize => "WINDOW_CALL_RESIZE",
+            Self::Maximize => "WINDOW_CALL_MAXIMIZE",
+            Self::Restore => "WINDOW_CALL_RESTORE",
+            Self::Minimize => "WINDOW_CALL_MINIMIZE",
+            Self::Menu => "WINDOW_CALL_MENU",
+            Self::Activate => "WINDOW_CALL_ACTIVATE",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "WINDOW_CALL_UNSPECIFIED" => Some(Self::Unspecified),
+            "WINDOW_CALL_MOVE" => Some(Self::Move),
+            "WINDOW_CALL_RESIZE" => Some(Self::Resize),
+            "WINDOW_CALL_MAXIMIZE" => Some(Self::Maximize),
+            "WINDOW_CALL_RESTORE" => Some(Self::Restore),
+            "WINDOW_CALL_MINIMIZE" => Some(Self::Minimize),
+            "WINDOW_CALL_MENU" => Some(Self::Menu),
+            "WINDOW_CALL_ACTIVATE" => Some(Self::Activate),
             _ => None,
         }
     }

@@ -1,0 +1,106 @@
+Subject: SurfaceFlinger: tell the composer which layers are secure
+
+DSA's local API gives a picture of an app's window, taken from the frame the host shows, and a
+window with FLAG_SECURE gives a black one, as in Android's own screenshots. Only SurfaceFlinger
+knows, for the very frame it presents, whether a layer in it is secure: the window manager's flag
+reaches the host by another way than the frames, before or after them, and does not cover a secure
+SurfaceView.
+
+SurfaceFlinger now tells the composer of each layer, with the state of the first frame it is in
+and again when it changes, whether it is secure. The composer interface has no field for that, so
+it goes as a per-frame metadata entry with a key of DSA's own (0x44534101: 1 secure, 0 not), which
+only DSA's hwcomposer reads. The hwcomposer takes a layer it was told nothing of as secure. A
+buffer of layers flattened together counts as secure, since one of them may be.
+
+The entry shares its field with the HDR metadata, which SurfaceFlinger sends first. DSA's
+hwcomposer lists no HDR key, so that list is always empty and nothing is lost.
+
+Applies to frameworks/native at ae266dcb706d083868578cfedce381ef44488a07 (Android 17), after 0041.
+---
+diff --git a/services/surfaceflinger/CompositionEngine/src/OutputLayer.cpp b/services/surfaceflinger/CompositionEngine/src/OutputLayer.cpp
+index b242956..59b5aa6 100644
+--- a/services/surfaceflinger/CompositionEngine/src/OutputLayer.cpp
++++ b/services/surfaceflinger/CompositionEngine/src/OutputLayer.cpp
+@@ -701,6 +701,14 @@ void OutputLayer::writeStateToHWC(bool includeGeometry, bool skipLayer, uint32_t
+     writeOutputIndependentPerFrameStateToHWC(hwcLayer.get(), *outputIndependentState,
+                                              requestedCompositionType, skipLayer);
+ 
++    // The buffer of layers flattened together may hold a secure one of them.
++    if (auto error = hwcLayer->setSecure(outputIndependentState->isSecure ||
++                                         state.overrideInfo.buffer != nullptr);
++        error != hal::Error::NONE) {
++        ALOGE("[%s] Failed to say whether the layer is secure: %s (%d)",
++              getLayerFE().getDebugName(), to_string(error).c_str(), static_cast<int32_t>(error));
++    }
++
+     writeCompositionTypeToHWC(hwcLayer.get(), requestedCompositionType, isPeekingThrough,
+                               skipLayer);
+     if (hasLutsProperties) {
+diff --git a/services/surfaceflinger/DisplayHardware/HWC2.cpp b/services/surfaceflinger/DisplayHardware/HWC2.cpp
+index ebbcf9c..376a56d 100644
+--- a/services/surfaceflinger/DisplayHardware/HWC2.cpp
++++ b/services/surfaceflinger/DisplayHardware/HWC2.cpp
+@@ -990,6 +990,25 @@ Error Layer::setPerFrameMetadata(const int32_t supportedPerFrameMetadata,
+             mComposer.setLayerPerFrameMetadataBlobs(mDisplay->getId(), mId, perFrameMetadataBlobs));
+ }
+ 
++Error Layer::setSecure(bool secure) {
++    if (CC_UNLIKELY(!mDisplay)) {
++        return Error::BAD_DISPLAY;
++    }
++    if (mSecure == secure) {
++        return Error::NONE;
++    }
++    // DSA's hwcomposer reads this key (kSecureLayerKey in its display.h) and supports none of the
++    // HDR keys, whose list setPerFrameMetadata sends in the same field.
++    constexpr auto kSecureLayerKey = static_cast<Hwc2::PerFrameMetadataKey>(0x44534101);
++    const Error error = static_cast<Error>(
++            mComposer.setLayerPerFrameMetadata(mDisplay->getId(), mId,
++                                               {{kSecureLayerKey, secure ? 1.0f : 0.0f}}));
++    if (error == Error::NONE) {
++        mSecure = secure;
++    }
++    return error;
++}
++
+ Error Layer::setDisplayFrame(const Rect& frame)
+ {
+     if (CC_UNLIKELY(!mDisplay)) {
+diff --git a/services/surfaceflinger/DisplayHardware/HWC2.h b/services/surfaceflinger/DisplayHardware/HWC2.h
+index b0fc214..b53f2fd 100644
+--- a/services/surfaceflinger/DisplayHardware/HWC2.h
++++ b/services/surfaceflinger/DisplayHardware/HWC2.h
+@@ -32,6 +32,7 @@
+ #include <utils/Timers.h>
+ 
+ #include <functional>
++#include <optional>
+ #include <string>
+ #include <unordered_map>
+ #include <unordered_set>
+@@ -382,6 +383,8 @@ public:
+     [[nodiscard]] virtual hal::Error setDataspace(hal::Dataspace dataspace) = 0;
+     [[nodiscard]] virtual hal::Error setPerFrameMetadata(const int32_t supportedPerFrameMetadata,
+                                                          const android::HdrMetadata& metadata) = 0;
++    // Says whether the layer shows secure content (a window with FLAG_SECURE, a secure surface).
++    [[nodiscard]] virtual hal::Error setSecure(bool /*secure*/) { return hal::Error::NONE; }
+     [[nodiscard]] virtual hal::Error setDisplayFrame(const android::Rect& frame) = 0;
+     [[nodiscard]] virtual hal::Error setPlaneAlpha(float alpha) = 0;
+     [[nodiscard]] virtual hal::Error setSidebandStream(const native_handle_t* stream) = 0;
+@@ -434,6 +437,7 @@ public:
+     hal::Error setDataspace(hal::Dataspace dataspace) override;
+     hal::Error setPerFrameMetadata(const int32_t supportedPerFrameMetadata,
+                                    const android::HdrMetadata& metadata) override;
++    hal::Error setSecure(bool secure) override;
+     hal::Error setDisplayFrame(const android::Rect& frame) override;
+     hal::Error setPlaneAlpha(float alpha) override;
+     hal::Error setSidebandStream(const native_handle_t* stream) override;
+@@ -472,6 +476,8 @@ private:
+     android::Region mBlockingRegion = android::Region::INVALID_REGION;
+     hal::Dataspace mDataSpace = hal::Dataspace::UNKNOWN;
+     android::HdrMetadata mHdrMetadata;
++    // What the HWC was last told of the layer's secrecy; nothing yet when empty.
++    std::optional<bool> mSecure;
+     android::mat4 mColorMatrix;
+     uint32_t mBufferSlot;
+     android::PictureProfileHandle profile;

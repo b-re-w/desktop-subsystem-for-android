@@ -25,6 +25,10 @@ use std::time::Duration;
 pub use bytes::Bytes;
 
 pub mod accept_wait;
+// Frames that carry descriptors, which only a Unix socket can.
+#[cfg(unix)]
+#[path = "fd_frames.posix.rs"]
+pub mod fd_frames;
 // A guest's way to a program of the host, where its kernel is a program of the host too.
 #[cfg(any(target_os = "linux", target_os = "android"))]
 #[path = "host_link.linux.rs"]
@@ -180,6 +184,55 @@ pub trait Connection: Send {
     /// before the peer has made it.
     fn shared_memory(&self) -> Option<std::sync::Arc<dyn SharedMemory>> {
         None
+    }
+
+    /// The process at the other end, as the operating system names it, for a transport whose
+    /// system says: something this end gives that process goes to it and nowhere else. `None`
+    /// for a transport that cannot say.
+    fn peer_process(&self) -> Option<u32> {
+        None
+    }
+
+    /// Sends `frame` with `passed`, which the process at the other end gets as its own (a
+    /// descriptor over a Unix socket, `SCM_RIGHTS`) with that frame. A transport that cannot
+    /// pass anything says so and sends nothing.
+    fn send_passing(&mut self, frame: &[u8], passed: Passed) -> Result<(), TransportError> {
+        let _ = (frame, passed);
+        Err(TransportError::Unsupported(
+            "this connection cannot pass anything to the other end".into(),
+        ))
+    }
+
+    /// The oldest of what came passed with the frames received so far
+    /// ([`Connection::send_passing`]) and was not taken yet.
+    fn take_passed(&mut self) -> Option<Passed> {
+        None
+    }
+}
+
+/// Something of the operating system's that goes with a frame to the process at the other end
+/// ([`Connection::send_passing`]), such as a descriptor on Unix. The code in between carries it
+/// without knowing what it is; the host's own code puts it in and takes it out.
+pub struct Passed(Box<dyn std::any::Any + Send>);
+
+impl Passed {
+    /// `thing`, to be passed.
+    pub fn new<T: std::any::Any + Send>(thing: T) -> Passed {
+        Passed(Box::new(thing))
+    }
+
+    /// What was passed, when it is a `T`; else itself again.
+    pub fn take<T: std::any::Any>(self) -> Result<T, Passed> {
+        match self.0.downcast::<T>() {
+            Ok(thing) => Ok(*thing),
+            Err(other) => Err(Passed(other)),
+        }
+    }
+}
+
+impl fmt::Debug for Passed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Passed(..)")
     }
 }
 

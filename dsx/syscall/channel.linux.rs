@@ -29,8 +29,8 @@ const CHANNELS_MOST: u64 = 1 << 16;
 
 /// The page's end holds what the thread's side says last ([`super::Channel::last_words`]): how long
 /// it is, and the text.
-const LAST: usize = LEN - 512;
-const LAST_MOST: usize = 512 - 8;
+const LAST: usize = LEN - 248;
+const LAST_MOST: usize = 248 - 8;
 const _: () = assert!(std::mem::size_of::<Slot>() <= LEFT);
 
 /// The word before it is 1 once the thread that has the channel uses its pages no more
@@ -99,6 +99,7 @@ impl Channels {
             Ok(view) => Ok(super::Channel {
                 shared: Shared::new(Page::Part(self.clone(), at), view),
                 spin,
+                pace: super::Pace::default(),
             }),
             Err(error) => {
                 self.places().back.push(at);
@@ -158,7 +159,6 @@ unsafe fn asked<T>(call: libc::c_long, of: u64, answer: &mut T) {
 }
 
 /// The host's clock, which both processes of a channel read alike, in nanoseconds.
-#[cfg(feature = "counts")]
 pub(crate) fn now() -> u64 {
     let mut now = libc::timespec {
         tv_sec: 0,
@@ -192,6 +192,10 @@ pub(crate) fn processor() -> usize {
     unsafe { crate::own_call::own(libc::SYS_getcpu, [at, 0, 0, 0, 0, 0]) };
     processor as usize
 }
+
+/// Whether one call of the host's wakes the other side and has this one sleep. The futex has no such
+/// call: a wake and a wait are two, and the woken thread may be given any processor.
+pub(crate) const HANDS_OVER: bool = false;
 
 /// Whether the kernel lets a thread go while its code runs ([`super::Channel::let_go`]).
 pub(crate) const LETS_GO: bool = true;
@@ -400,6 +404,12 @@ impl Shared {
         }
     }
 
+    /// [`Shared::wake`] of the other side, and then [`Shared::sleep`] as `side`.
+    pub(crate) fn hand_over(&self, side: Side, most: Option<Duration>) -> bool {
+        self.wake(side.other());
+        self.sleep(side, most)
+    }
+
     /// Sleeps until `side` is woken, or for `most` if that is shorter. Returns whether it was
     /// woken.
     pub(crate) fn sleep(&self, side: Side, most: Option<Duration>) -> bool {
@@ -453,6 +463,7 @@ impl super::Channel {
             // SAFETY: the caller's contract.
             shared: unsafe { Shared::mapped(at) },
             spin,
+            pace: super::Pace::default(),
         }
     }
 

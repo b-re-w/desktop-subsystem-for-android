@@ -9,6 +9,7 @@
 #     again
 #   linux-guest.sh end <kernel out>: the host has the kernel write what it holds and end (clean-end.sh)
 #   linux-guest.sh mounts <kernel out>: what mounts of an ext4 take (mounts.sh)
+#   linux-guest.sh plain <kernel out>: files that are the host's files as they are (plain.sh)
 #   linux-guest.sh inside <kernel out>: a run in the host's container, after `first`
 #   linux-guest.sh full <kernel out>: the guest's data on a volume of the host that is full
 #   linux-guest.sh near <kernel out>: the last of the host's volume is left to the host
@@ -218,12 +219,28 @@ end)
 mounts)
   bash "$here/mounts.sh" "$out" "$RUNNER_TEMP/mounts" timeout 120 "$kernel"
   ;;
+plain)
+  bash "$here/plain.sh" "$out" "$RUNNER_TEMP/plain" timeout 120 "$kernel"
+  ;;
 inside)
   said=$RUNNER_TEMP/inside.txt shared=$RUNNER_TEMP/shared status=0
   # The container keeps its programs from the host's own addresses, so the one to reach is
   # elsewhere.
   rm -f "$shared/peer.addr"
   python3 -I -c 'import socket, struct, sys; open(sys.argv[1], "wb").write(struct.pack("<H", 2) + struct.pack(">H", 443) + socket.inet_aton(socket.gethostbyname("github.com")) + bytes(8) + struct.pack("<H", 2) + struct.pack(">H", 123) + socket.inet_aton(socket.gethostbyname("time.cloudflare.com")) + bytes(8))' "$shared/far.addr"
+  # Another computer for it to ping: a network of its own, whose addresses are not this host's.
+  sudo sysctl -q -w net.ipv4.ping_group_range="0 2147483647"
+  sudo ip netns add dsx-echo
+  sudo ip link add dsx-echo type veth peer name echo netns dsx-echo
+  sudo ip addr add 10.213.0.1/24 dev dsx-echo
+  sudo ip addr add fd00:64f3::1/64 dev dsx-echo nodad
+  sudo ip link set dsx-echo up
+  sudo ip -n dsx-echo addr add 10.213.0.2/24 dev echo
+  sudo ip -n dsx-echo addr add fd00:64f3::2/64 dev echo nodad
+  sudo ip -n dsx-echo link set echo up
+  ping -c 1 -w 10 10.213.0.2
+  ping -c 1 -w 10 fd00:64f3::2
+  python3 -I "$here/echo-address.py" "$shared/echo.addr" 10.213.0.2 fd00:64f3::2
   # The host's administrator starts it for this user, as the package's service does: only it can
   # attach the guard that keeps the guest from the host's own services, and without the guard the
   # container is not on the host's network, which the program asks for.
@@ -231,6 +248,7 @@ inside)
   typed | timed "$echo_program" "$link/echo" sudo "$kernel" --inside dsx.test.kernel --as "$(id -un)" --disk-key data \
     --link "echo=$link/echo" --folder "shared=$shared" --folder "link=$link" --memory 8192 \
     --first-files "$out/first.cpio" "$out/vmlinux" "$disks" > "$said" 2>&1 || status=$?
+  sudo ip netns del dsx-echo
   shown "$said" "$status"
   bash "$here/first-program.sh" inside "$said"
   ;;
@@ -333,7 +351,7 @@ near)
   sudo umount "$near"
   ;;
 *)
-  echo "usage: linux-guest.sh off|first|ended|end|mounts|inside|full|near <kernel out>" >&2
+  echo "usage: linux-guest.sh off|first|ended|end|mounts|plain|inside|full|near <kernel out>" >&2
   exit 2
   ;;
 esac

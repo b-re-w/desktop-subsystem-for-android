@@ -4,6 +4,8 @@
 
 pub const CONTROL: &str = "control";
 pub const LOG: &str = "log";
+/// A connection for each shell of the host's terminal (`crate::terminal`).
+pub const SHELL: &str = "shell";
 pub const KEYMINT: &str = "keymint";
 pub const ADB: &str = "adb";
 pub const GRAPHICS: &str = "graphics";

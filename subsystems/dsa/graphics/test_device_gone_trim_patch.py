@@ -4,7 +4,7 @@ The renderer compacted its heaps only when no task window was left, so with any 
 an app's device left behind stayed: about 18 MiB after one app opened and closed (the dev.37
 report). Now a guest device destroyed through the decoder schedules one trim on the renderer's
 trim thread, once no other device has gone for a moment: the renderer's command pool is trimmed
-(patch 0049) and every heap compacted, and a note says how much private memory came back."""
+(patch 0049) and the process's heap compacted, and a note says how much private memory came back."""
 
 import unittest
 from pathlib import Path
@@ -60,9 +60,12 @@ class DeviceGoneTrimTests(unittest.TestCase):
         # Windows are open: the working set is not emptied.
         self.assertNotIn("EmptyWorkingSet", trim)
 
-    def test_nfr1_every_heap_is_compacted_on_each_host(self):
+    def test_nfr1_the_process_heap_is_compacted_on_each_host(self):
         windows = read(HOST / "dsx_gfx_heap_trim.mingw.cpp")
-        self.assertIn("HeapCompact(heaps[i], 0);", windows)
+        self.assertIn("HeapCompact(GetProcessHeap(), 0);", windows)
+        # A driver's heap may have no lock, and another thread may be in it.
+        self.assertEqual(windows.count("HeapCompact("), 1)
+        self.assertNotIn("GetProcessHeaps(", windows)
         self.assertIn("K32GetProcessMemoryInfo", windows)
         self.assertIn("malloc_trim(0);", read(HOST / "dsx_gfx_heap_trim.linux.cpp"))
         self.assertIn("malloc_zone_pressure_relief(nullptr, 0);",

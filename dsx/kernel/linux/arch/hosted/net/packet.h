@@ -34,4 +34,10 @@ int hosted_packet_comes(struct sock *sk, const struct hosted_address *from, size
  */
 int hosted_packet_enters(struct sock *sk, struct sk_buff *skb);
 
+/*
+ * The same for a packet that came to a port of the guest's and that the rules let stay there: they
+ * had their first say of it, and may have seen other addresses. It is from `peer` to the socket.
+ */
+int hosted_packet_stays(struct sock *sk, struct sk_buff *skb, const struct hosted_address *peer);
+
 #endif

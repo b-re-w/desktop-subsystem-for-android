@@ -1541,6 +1541,7 @@ fn fr17_every_host_role_is_placed_on_the_memory_page_or_left_out() {
             HostRole::WindowManager => true,
             HostRole::Renderer => true,
             HostRole::AppWindow => true,
+            HostRole::AppGroup => true,
             HostRole::Service => true,
             HostRole::Settings => false,
         }

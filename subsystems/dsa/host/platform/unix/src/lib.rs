@@ -13,13 +13,9 @@
 //! process, whose frames can carry file descriptors, and [`renderer_launch`] starts that
 //! process.
 //!
-//! [`fetch`] downloads the image updates through `curl`.
-//!
 //! [`programs`] finds the programs the service starts.
 //!
-//! [`https_get`] is the HTTPS fetch, through `curl`, that the passkey check reads a website's
-//! Digital Asset Links with: certificate checked, no redirect followed. [`backup_folder`]
-//! keeps the user's backup folder to its owner alone.
+//! [`backup_folder`] keeps the user's backup folder to its owner alone.
 //!
 //! [`kernel_link`] is where a program of the host serves a guest whose kernel is a program of this
 //! host, and takes that kernel's connections alone, and [`kernel_process`] starts and stops that
@@ -34,18 +30,21 @@
 //! socket appearing in its folder.
 //!
 //! [`user_languages`] reads the languages a user's Android starts in, as that user.
+//!
+//! [`log_reader`] connects to logd's reader socket through Android's kernel and passes the
+//! connection to `dsa logcat` over the local API's socket.
 
 pub mod backup_folder;
 #[cfg(unix)]
-pub mod fd_frames;
-pub mod fetch;
+pub use dsa_transport::fd_frames;
 #[cfg(unix)]
 pub mod graphics_memory_link;
-pub mod https_get;
 #[cfg(unix)]
 pub mod kernel_link;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod kernel_process;
+#[cfg(unix)]
+pub mod log_reader;
 pub mod paths;
 #[cfg(unix)]
 pub mod print_documents_link;

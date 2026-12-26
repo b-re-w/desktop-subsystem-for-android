@@ -68,6 +68,8 @@ enum Due {
     Zeros { write: bool },
     /// The host's page of zeros comes, to be read.
     Shown,
+    /// A page comes with what is in the one at `from` by then, to be written or not.
+    As { from: u64, write: bool },
     /// The pages may be written, or not any more. Others in between are not there or are so already.
     Rights { write: bool },
 }
@@ -155,6 +157,11 @@ impl Looked {
                 // By the host's mapping no write is refused before the second request.
                 Due::Shown => whole_or_by_page(at, len, |at, len| outside.zeros(at, len))
                     .and_then(|()| self.change_rights(outside, at, len, false)),
+                Due::As { from, write } => {
+                    let mut bytes = [0; PAGE as usize];
+                    (self.inner.read(from, &mut bytes))
+                        .and_then(|()| outside.put(at, &bytes, write))
+                }
                 Due::Rights { write } => self.change_rights(outside, at, len, write),
             };
             done.map_err(|error| failed(error, &format!("{what:?}"), at, len))?;
@@ -164,7 +171,12 @@ impl Looked {
 
     /// Nothing is due any more for the pages from `at`, which something else is done to next.
     fn settle_for(&mut self, at: u64, len: u64) -> Result<()> {
-        match (self.due.iter()).any(|&(due, due_len, _)| meet(at, len, due, due_len)) {
+        let has = |&(due, due_len, what): &(u64, u64, Due)| {
+            // What a copy is of stays as it is until the copy is made.
+            let from = matches!(what, Due::As { from, .. } if meet(at, len, from, PAGE));
+            from || meet(at, len, due, due_len)
+        };
+        match self.due.iter().any(has) {
             true => self.settle(),
             false => Ok(()),
         }
@@ -433,6 +445,16 @@ impl Calls for Looked {
         self.inner.load(at, len, to)
     }
 
+    fn read(&mut self, from: u64, into: &mut [u8]) -> Result<()> {
+        self.settle()?;
+        self.inner.read(from, into)
+    }
+
+    fn copy(&mut self, from: u64, to: u64) -> Result<()> {
+        self.settle()?;
+        self.inner.copy(from, to)
+    }
+
     fn zero(&mut self, at: u64, len: u64) -> Result<()> {
         self.inner.zero(at, len)
     }
@@ -518,6 +540,21 @@ impl Calls for Looked {
         Ok(true)
     }
 
+    fn come_as(&mut self, from: u64, to: u64, access: Access) -> Result<bool> {
+        let Some((.., Some(how))) = self.part(to, PAGE, to) else {
+            return Ok(false);
+        };
+        if !self.usual(access) {
+            return Ok(false);
+        }
+        self.settle_for(to, PAGE)?;
+        self.vacate(to, PAGE, how)?;
+        let write = access.write;
+        self.due(to, PAGE, Due::As { from, write });
+        self.mark(to, PAGE, if write { How::Open } else { How::Closed });
+        Ok(true)
+    }
+
     fn leave_alone(&mut self, at: u64, len: u64) -> Result<()> {
         self.settle_for(at, len)?;
         self.pages.cut(at, len / PAGE);
@@ -558,6 +595,12 @@ mod tests {
             Ok(())
         }
         fn load(&mut self, _: u64, _: u64, _: u64) -> Result<()> {
+            Ok(())
+        }
+        fn read(&mut self, _: u64, _: &mut [u8]) -> Result<()> {
+            Ok(())
+        }
+        fn copy(&mut self, _: u64, _: u64) -> Result<()> {
             Ok(())
         }
         fn zero(&mut self, _: u64, _: u64) -> Result<()> {

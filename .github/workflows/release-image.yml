@@ -2,11 +2,17 @@
 # subsystems/dsa/guest/image/inputs.json with the project's keys, publishes each one as the GitHub
 # release android-<version> (never GitHub's latest release, and a GitHub pre-release for a
 # pre-release image), and publishes the signed release lists the service reads as the
-# release "images": images.json and images.json.sig for x86_64 hosts, and
-# images-arm64.json and images-arm64.json.sig for ARM64 hosts, whose image is 64-bit only.
-# Those name stable images only, as every installed DSA reads them; images-prerelease.json
-# and images-prerelease-arm64.json name the stable and the pre-release images, and only
-# computers on the pre-release channel read them. With an installer version it
+# release "images": hosted-images.json and hosted-images.json.sig for x86_64 hosts, and
+# hosted-images-arm64.json and hosted-images-arm64.json.sig for ARM64 hosts, whose image is
+# 64-bit only. Those name stable images only; hosted-images-prerelease.json
+# and hosted-images-prerelease-arm64.json name the stable and the pre-release images, and only
+# computers on the pre-release channel read them.
+#
+# These images run on the kernel process of this DSA. DSA 1.0 to 1.2 runs Android in a VM and
+# reads lists of its own in the same release: images.json, images-prerelease.json,
+# images-arm64.json and images-prerelease-arm64.json, with the last images it can start. This
+# workflow never writes, uploads or removes those, so an installed DSA 1.0 to 1.2 is offered no
+# image from here and keeps the ones it has. With an installer version a run
 # also publishes the installer as the release v<version>, and the signed program list the
 # service updates DSA itself from, in "images" too, and the ARM64 installer beside it with
 # its own program list.
@@ -65,7 +71,7 @@
 # carry one, as ARM apps run on them without translation.
 #
 # Each image carries the patched SurfaceFlinger, libhwui and libEGL that recover from a GPU
-# device loss (described in its image.json under "framework"): the files the newest passing
+# device loss, and libinputflinger, whose mouse pointer is where dsa-channeld says (described in its image.json under "framework"): the files the newest passing
 # "Framework build" run on preview (a Development build: on its own branch) made for that Android version and architecture from the
 # pinned lock and patches. Run that workflow first when subsystems/dsa/guest/framework changes. A
 # development build needs only the newest Android's files of its architecture, so it takes
@@ -1336,15 +1342,15 @@ jobs:
       # One list per host architecture, so a host never picks an image it cannot boot, and
       # per release channel, so a computer on the stable channel never gets a pre-release
       # image:
-      #   images.json, images-arm64.json          stable images only: every installed DSA
-      #                                           reads these, the stable computers alone
-      #   images-prerelease.json,                 the stable images and the pre-release ones,
-      #   images-prerelease-arm64.json            which computers on the pre-release channel
+      #   hosted-images.json,                     stable images only, which computers on the
+      #   hosted-images-arm64.json                stable channel read
+      #   hosted-images-prerelease.json,          the stable images and the pre-release ones,
+      #   hosted-images-prerelease-arm64.json     which computers on the pre-release channel
       #                                           read instead
       # A stable release writes both lists of each architecture with its images. A pre-release
       # writes the pre-release lists only, with its images and the published stable ones, and
-      # leaves the stable lists as they are. A development build writes images.json (or
-      # images-arm64.json for the arm64 one), which is kept as an artifact and never published.
+      # leaves the stable lists as they are. A development build writes hosted-images.json (or
+      # hosted-images-arm64.json for the arm64 one), which is kept as an artifact and never published.
       - name: Write the lists
         id: write
         env:
@@ -1361,10 +1367,10 @@ jobs:
               prerelease)
                 # The stable images already published go on the pre-release list beside this
                 # run's; the list job checks their signature before it signs the list.
-                stable_list=".scratch/published-lists/images$suffix.json"
-                if gh release download images --repo "$OFFICIAL_REPOSITORY" --pattern "images$suffix.json" \
+                stable_list=".scratch/published-lists/hosted-images$suffix.json"
+                if gh release download images --repo "$OFFICIAL_REPOSITORY" --pattern "hosted-images$suffix.json" \
                      --dir .scratch/published-lists >/dev/null 2>&1; then
-                  gh release download images --repo "$OFFICIAL_REPOSITORY" --pattern "images$suffix.json.sig" \
+                  gh release download images --repo "$OFFICIAL_REPOSITORY" --pattern "hosted-images$suffix.json.sig" \
                     --dir .scratch/published-lists
                   jq '.images' "$stable_list" > ".scratch/stable-$arch.json"
                 else
@@ -1373,15 +1379,15 @@ jobs:
                 jq -n --slurpfile stable ".scratch/stable-$arch.json" --slurpfile run ".scratch/run-$arch.json" \
                   '$run[0] + [$stable[0][] | select(.version as $v | $run[0] | map(.version) | index($v) | not)]' \
                   > ".scratch/images-$arch.json"
-                lists=("images-prerelease$suffix.json")
+                lists=("hosted-images-prerelease$suffix.json")
                 ;;
               stable)
                 cp ".scratch/run-$arch.json" ".scratch/images-$arch.json"
-                lists=("images$suffix.json" "images-prerelease$suffix.json")
+                lists=("hosted-images$suffix.json" "hosted-images-prerelease$suffix.json")
                 ;;
               development)
                 cp ".scratch/run-$arch.json" ".scratch/images-$arch.json"
-                lists=("images$suffix.json")
+                lists=("hosted-images$suffix.json")
                 ;;
               *)
                 echo "::error::the image channel is stable, prerelease or development, not $IMAGE_CHANNEL"
@@ -1406,7 +1412,7 @@ jobs:
           # A published stable list names stable images only: a revision -<n>, never -<n>.<m>
           # or -dev.<k>. Installed computers on the stable channel take what it names.
           if [[ "$IMAGE_CHANNEL" != development ]]; then
-            for list in images.json images-arm64.json; do
+            for list in hosted-images.json hosted-images-arm64.json; do
               [[ -f "$list" ]] || continue
               unstable="$(jq '[.images[].version | select((split("-")[2] // "" | contains(".")) or contains("-dev."))]' "$list")"
               if [[ "$unstable" != "[]" ]]; then
@@ -1421,7 +1427,7 @@ jobs:
           # A run for arm64 alone writes only the arm64 lists, so those are read when no x64
           # list was written.
           majors_list=""
-          for candidate in images.json images-prerelease.json images-arm64.json images-prerelease-arm64.json; do
+          for candidate in hosted-images.json hosted-images-prerelease.json hosted-images-arm64.json hosted-images-prerelease-arm64.json; do
             if [[ -f "$candidate" ]]; then majors_list="$candidate"; break; fi
           done
           [[ -n "$majors_list" ]] || { echo "::error::no image list was written"; exit 1; }
@@ -1444,7 +1450,7 @@ jobs:
           public="$(target/release/dsa-release public-key "$key")"
           # The published stable lists a pre-release list takes its stable images from were
           # signed with this key, or their images are not taken into a list it signs.
-          for published in ../../.scratch/published-lists/images*.json; do
+          for published in ../../.scratch/published-lists/hosted-images*.json; do
             [[ -f "$published" ]] || continue
             if ! target/release/dsa-release verify "$public" "$published"; then
               rm -f "$key"
@@ -1452,9 +1458,9 @@ jobs:
               exit 1
             fi
           done
-          # Every list the step before wrote: images.json and images-arm64.json (stable),
-          # images-prerelease.json and images-prerelease-arm64.json.
-          lists=(../../images*.json)
+          # Every list the step before wrote: hosted-images.json and hosted-images-arm64.json
+          # (stable), hosted-images-prerelease.json and hosted-images-prerelease-arm64.json.
+          lists=(../../hosted-images*.json)
           for list in "${lists[@]}"; do
             target/release/dsa-release sign "$key" "$list"
           done
@@ -1474,8 +1480,8 @@ jobs:
         with:
           name: image-lists
           path: |
-            images*.json
-            images*.json.sig
+            hosted-images*.json
+            hosted-images*.json.sig
           if-no-files-found: error
 
       # The signed list is what the install script hands the service with the image, which
@@ -1486,13 +1492,15 @@ jobs:
         with:
           name: development-image-list${{ inputs.dev_arch == 'arm64' && '-arm64' || '' }}
           path: |
-            images${{ inputs.dev_arch == 'arm64' && '-arm64' || '' }}.json
-            images${{ inputs.dev_arch == 'arm64' && '-arm64' || '' }}.json.sig
+            hosted-images${{ inputs.dev_arch == 'arm64' && '-arm64' || '' }}.json
+            hosted-images${{ inputs.dev_arch == 'arm64' && '-arm64' || '' }}.json.sig
           if-no-files-found: error
           retention-days: 3
 
       # A stable release publishes all four lists; a pre-release the pre-release lists only, so
       # the stable lists that installed stable computers read never name a pre-release image.
+      # The lists of DSA 1.0 to 1.2 lie in the same release and are left as they are: their
+      # computers cannot start these images, and still install from those lists.
       - name: Publish the lists
         if: ${{ !inputs.dev_build && github.repository == 'thisisthepy/desktop-subsystem-for-android' }}
         env:
@@ -1500,9 +1508,9 @@ jobs:
         run: |
           case "$IMAGE_CHANNEL" in
             stable)
-              lists=(images.json images-arm64.json images-prerelease.json images-prerelease-arm64.json) ;;
+              lists=(hosted-images.json hosted-images-arm64.json hosted-images-prerelease.json hosted-images-prerelease-arm64.json) ;;
             prerelease)
-              lists=(images-prerelease.json images-prerelease-arm64.json) ;;
+              lists=(hosted-images-prerelease.json hosted-images-prerelease-arm64.json) ;;
             *)
               echo "::error::the image channel $IMAGE_CHANNEL publishes no list" >&2
               exit 1 ;;
@@ -1512,8 +1520,8 @@ jobs:
             [[ -f "$list" && -f "$list.sig" ]] || { echo "::error::$list was not written and signed" >&2; exit 1; }
             uploads+=("$list" "$list.sig")
           done
-          if [[ "$IMAGE_CHANNEL" == prerelease && -e images.json ]]; then
-            echo "::error::a pre-release wrote images.json, which installed stable computers read" >&2
+          if [[ "$IMAGE_CHANNEL" == prerelease && -e hosted-images.json ]]; then
+            echo "::error::a pre-release wrote hosted-images.json, which installed stable computers read" >&2
             exit 1
           fi
           if gh release view images >/dev/null 2>&1; then
@@ -1537,9 +1545,12 @@ jobs:
       public_key: ${{ steps.list.outputs.public_key }}
       newest_major: ${{ steps.list.outputs.newest_major }}
       preset_majors: ${{ steps.list.outputs.preset_majors }}
+      # Whether any list was published and checked, so that the packages have one to read.
+      lists: ${{ steps.list.outputs.lists }}
     env:
       GH_TOKEN: ${{ github.token }}
       CHANNEL: ${{ needs.channel.outputs.channel }}
+      DEV_BUILD: ${{ inputs.dev_build }}
     steps:
       - uses: actions/checkout@v4
 
@@ -1562,58 +1573,81 @@ jobs:
             echo "::error::The DSA_RELEASE_SIGNING_KEY secret is not set; see the top of this workflow." >&2
             exit 1
           fi
-          # The official repository's list, which every installed DSA reads, also when this
-          # is a Development build in a fork. A pre-release's packages take their image
-          # from the pre-release list, which names the newest images, once one is published.
-          gh release download images --repo "$OFFICIAL_REPOSITORY" --pattern 'images.json*' --dir ..
-          if [[ "$CHANNEL" == prerelease ]]; then
-            gh release download images --repo "$OFFICIAL_REPOSITORY" --pattern 'images-prerelease.json*' --dir .. \
-              || echo "no pre-release image list is published yet; the packages' image comes from images.json"
-          fi
           cargo build -q --release -p dsa-host-core --bin dsa-release
           umask 077
           key="$RUNNER_TEMP/release.key"
           printf '%s\n' "$SIGNING_KEY" > "$key"
           public="$(target/release/dsa-release public-key "$key")"
           rm -f "$key"
-          if ! target/release/dsa-release verify "$public" ../../images.json; then
-            echo "::error::The image list $OFFICIAL_REPOSITORY published is not signed by the DSA_RELEASE_SIGNING_KEY secret of ${GITHUB_REPOSITORY}. The installer trusts that key and reads that list, so it would take no image and no update; a fork needs the official repository's DSA_RELEASE_SIGNING_KEY." >&2
+          # The official repository's lists, which every installed DSA of this kind reads, also
+          # when this is a Development build in a fork. Which of them are published is read first,
+          # so that a download that fails is not taken for a list that is not there.
+          published="$(gh release view images --repo "$OFFICIAL_REPOSITORY" --json assets --jq '.assets[].name')"
+          has() { grep -Fxq "$1" <<<"$published"; }
+          # Until the first release of an image for this DSA there are none, and the lists of DSA
+          # 1.0 to 1.2, signed with the same key, tell whether this is that key. They are only
+          # looked at: no package names them or takes an image from them.
+          signed=hosted-images.json
+          has "$signed" || signed=hosted-images-prerelease.json
+          has "$signed" || signed=images.json
+          mkdir -p ../../.scratch/signed-lists
+          gh release download images --repo "$OFFICIAL_REPOSITORY" --pattern "$signed" --pattern "$signed.sig" \
+            --dir ../../.scratch/signed-lists
+          if ! target/release/dsa-release verify "$public" "../../.scratch/signed-lists/$signed"; then
+            echo "::error::The image list $signed $OFFICIAL_REPOSITORY published is not signed by the DSA_RELEASE_SIGNING_KEY secret of ${GITHUB_REPOSITORY}. The installer trusts that key and reads the lists it signs, so it would take no image and no update; a fork needs the official repository's DSA_RELEASE_SIGNING_KEY." >&2
             exit 1
           fi
-          if [[ -f ../../images-prerelease.json ]] && ! target/release/dsa-release verify "$public" ../../images-prerelease.json; then
-            echo "::error::The pre-release image list $OFFICIAL_REPOSITORY published is not signed by the DSA_RELEASE_SIGNING_KEY secret of ${GITHUB_REPOSITORY}." >&2
-            exit 1
-          fi
-          # The arm64 lists, which only the macOS packages and the ARM64 Linux packages take
-          # their image from, checked the same way. The Windows installers wait for this job, so
+          # A pre-release's packages take their image from the pre-release list, which names the
+          # newest images, once one is published. The Windows installers wait for this job, so
           # a list that is missing or does not verify is left out with a warning rather than
           # failing it; the package jobs then name the list they lack.
-          arm64_lists=(images-arm64.json)
-          [[ "$CHANNEL" == prerelease ]] && arm64_lists+=(images-prerelease-arm64.json)
-          for name in "${arm64_lists[@]}"; do
-            if ! gh release download images --repo "$OFFICIAL_REPOSITORY" --pattern "$name*" --dir ..; then
-              echo "::warning::$OFFICIAL_REPOSITORY publishes no $name, so the arm64 packages cannot take an image from it"
-            elif ! target/release/dsa-release verify "$public" "../../$name"; then
+          names=(hosted-images.json hosted-images-arm64.json)
+          [[ "$CHANNEL" == prerelease ]] && names+=(hosted-images-prerelease.json hosted-images-prerelease-arm64.json)
+          lists=false
+          for name in "${names[@]}"; do
+            if ! has "$name"; then
+              echo "::warning::$OFFICIAL_REPOSITORY publishes no $name yet, so no package takes an image from it"
+              continue
+            fi
+            gh release download images --repo "$OFFICIAL_REPOSITORY" --pattern "$name" --pattern "$name.sig" --dir ../..
+            if ! target/release/dsa-release verify "$public" "../../$name"; then
               rm -f "../../$name" "../../$name.sig"
               echo "::warning::The image list $name $OFFICIAL_REPOSITORY published is not signed by the DSA_RELEASE_SIGNING_KEY secret of ${GITHUB_REPOSITORY}, so no package takes an image from it"
+              continue
             fi
+            lists=true
           done
           echo "public_key=$public" >> "$GITHUB_OUTPUT"
+          echo "lists=$lists" >> "$GITHUB_OUTPUT"
           # The default installer names the newest image's major; one preset installer per
           # supported major with an image.
-          ../../.github/scripts/release/installer-majors.sh ../../images.json >> "$GITHUB_OUTPUT"
+          majors_list=""
+          for candidate in hosted-images.json hosted-images-prerelease.json; do
+            if [[ -f "../../$candidate" ]]; then majors_list="../../$candidate"; break; fi
+          done
+          if [[ -n "$majors_list" ]]; then
+            ../../.github/scripts/release/installer-majors.sh "$majors_list" >> "$GITHUB_OUTPUT"
+          elif [[ "$DEV_BUILD" == true ]]; then
+            # A Development build can come before the first release of an image. The list its
+            # installer reads then has no Android to name, so it names none and builds no preset.
+            echo "newest_major=" >> "$GITHUB_OUTPUT"
+            echo "preset_majors=" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::no image for this DSA is published yet, so a release without its images would install a DSA with no Android to start; release with rebuild_images on" >&2
+            exit 1
+          fi
 
       # The published lists, checked above, which the macOS and Linux packages take their image
       # from (.github/scripts/release/take-image.sh) when this run rebuilt none, or only a
       # development build's.
       - name: Keep the checked lists for the macOS and Linux packages
-        if: ${{ inputs.installer_version != '' }}
+        if: ${{ inputs.installer_version != '' && steps.list.outputs.lists == 'true' }}
         uses: actions/upload-artifact@v4
         with:
           name: image-lists
           path: |
-            images*.json
-            images*.json.sig
+            hosted-images*.json
+            hosted-images*.json.sig
           if-no-files-found: error
 
   installer:
@@ -1649,7 +1683,7 @@ jobs:
         with:
           version: ${{ inputs.installer_version }}
           release-tag: v${{ inputs.installer_version }}
-          list-url: https://github.com/${{ env.OFFICIAL_REPOSITORY }}/releases/download/images/images.json
+          list-url: https://github.com/${{ env.OFFICIAL_REPOSITORY }}/releases/download/images/hosted-images.json
           trusted-key: ${{ needs.list.outputs.public_key || needs.published.outputs.public_key }}
           android-major: ${{ needs.list.outputs.newest_major || needs.published.outputs.newest_major }}
           preset-majors: ${{ needs.list.outputs.preset_majors || needs.published.outputs.preset_majors }}
@@ -1821,7 +1855,7 @@ jobs:
         uses: ./.github/actions/windows-installer
         with:
           version: ${{ inputs.installer_version }}
-          list-url: https://github.com/${{ env.OFFICIAL_REPOSITORY }}/releases/download/images/images.json
+          list-url: https://github.com/${{ env.OFFICIAL_REPOSITORY }}/releases/download/images/hosted-images.json
           trusted-key: ${{ needs.published.outputs.public_key }}
           android-major: ${{ needs.published.outputs.newest_major }}
           program-list-url: https://github.com/${{ env.OFFICIAL_REPOSITORY }}/releases/download/images/program-stable.json
@@ -1891,7 +1925,7 @@ jobs:
   # The ARM64 installer, built natively on an ARM64 runner after the x64 one has made the
   # release v<version>: its setup.exe joins that release, its hash joins SHA256SUMS.txt, and
   # its own signed program list (program-<channel>-arm64.json) lets ARM64 services update to it. It
-  # reads the arm64 image list (images-arm64.json), so an ARM64 PC is only offered arm64
+  # reads the arm64 image list (hosted-images-arm64.json), so an ARM64 PC is only offered arm64
   # images. The kernel is the one dsa-kernel.exe runs, built for arm64 by this run
   # (hosted-kernel-arm64).
   installer-arm64:
@@ -1993,7 +2027,7 @@ jobs:
           subsystems/dsa/host/platform/windows/installer/build.ps1 -Version ${{ inputs.installer_version }} -Arch arm64
           -AvbKey $env:AVB_KEY -RequireAvbKey
           -Kernel $env:KERNEL -GfxstreamBackend $env:GFXSTREAM_LIB_DIR
-          -ListUrl https://github.com/${{ env.OFFICIAL_REPOSITORY }}/releases/download/images/images-arm64.json
+          -ListUrl https://github.com/${{ env.OFFICIAL_REPOSITORY }}/releases/download/images/hosted-images-arm64.json
           -TrustedKey $env:PUBLIC_KEY
           -AndroidMajor ${{ needs.list.outputs.newest_major || needs.published.outputs.newest_major }}
           -PresetMajors ([int[]]@($env:PRESET_MAJORS -split ' ' | Where-Object { $_ }))
@@ -2108,27 +2142,39 @@ jobs:
           df -h "$GITHUB_WORKSPACE"
 
       - name: Download the checked image lists
+        if: ${{ (!inputs.dev_build && needs.list.result == 'success') || needs.published.outputs.lists == 'true' }}
         uses: actions/download-artifact@v4
         with:
           name: image-lists
           path: .scratch/image-lists
 
-      # A release takes no image from before the program carried the kernel, whose files hold one
-      # of their own (take-image.sh says so). A development build may, since it takes the newest
-      # published image: that kernel's source then goes into the artifact with the packages.
+      # A release fails without an image of each major. A Development build made before the first
+      # release of an image for this DSA has no list to take one from: its package then installs
+      # the service's configuration alone, and the service downloads the image once there is one.
       - name: Take the arm64 image of each Android major the packages install
         run: |
-          source=()
-          if [[ "${{ inputs.dev_build }}" == true ]]; then
-            source=(--kernel-source .scratch/kernel-source/kernel-source.tar.gz)
+          optional=()
+          if [[ "${{ inputs.dev_build }}" == true ]]; then optional=(--if-published); fi
+          images=.scratch/macos-images
+          majors="$(printf '%s\n' $NEWEST_MAJOR $PRESET_MAJORS | sort -urn)"
+          if [[ -z "$majors" ]]; then
+            [[ "${{ inputs.dev_build }}" == true ]] || { echo "::error::a release's package carries an Android image, and none was named" >&2; exit 1; }
+            echo "::warning::no image for this DSA is published yet, so the package carries none"
+            images=""
           fi
-          for major in $(printf '%s\n' "$NEWEST_MAJOR" $PRESET_MAJORS | sort -urn); do
+          for major in $majors; do
             version="$(.github/scripts/release/take-image.sh --lists .scratch/image-lists \
-              --channel "$CHANNEL" --major "$major" --arch arm64 --out ".scratch/macos-images/a$major" \
-              "${source[@]}")"
+              --channel "$CHANNEL" --major "$major" --arch arm64 --out "$images/a$major" \
+              ${optional[@]+"${optional[@]}"})"
+            if [[ -z "$version" ]]; then
+              echo "::warning::no arm64 image for this DSA is published yet, so the package carries none"
+              images=""
+              break
+            fi
             echo "Android $major: $version"
           done
-          du -sh .scratch/macos-images/*
+          echo "IMAGES=$images" >> "$GITHUB_ENV"
+          if [[ -n "$images" ]]; then du -sh "$images"/*; fi
 
       # The renderer's static library, which dsa-gfx links, from a Graphics test run of this
       # commit's renderer sources, never merely the newest
@@ -2164,9 +2210,9 @@ jobs:
           kernel: .scratch/hosted-kernel/vmlinux
           renderer: ${{ env.RENDERER }}
           preset-majors: ${{ env.PRESET_MAJORS }}
-          images: .scratch/macos-images
+          images: ${{ env.IMAGES }}
           android-major: ${{ env.NEWEST_MAJOR }}
-          image-list-url: https://github.com/${{ env.OFFICIAL_REPOSITORY }}/releases/download/images/images-arm64.json
+          image-list-url: https://github.com/${{ env.OFFICIAL_REPOSITORY }}/releases/download/images/hosted-images-arm64.json
           trusted-key: ${{ needs.list.outputs.public_key || needs.published.outputs.public_key }}
           channel: ${{ needs.channel.outputs.channel }}
           avb-key: ${{ needs.channel.outputs.avb_key }}
@@ -2183,12 +2229,8 @@ jobs:
               mv ".scratch/macos-package/DSA-$VERSION-a$major.$kind" "$out/DSA-v$VERSION-a$major-macos-arm64.$kind"
             done
           done
-          # The packages ship the kernel Android runs with, so its source goes with them, and the
-          # source of a kernel in the image when it holds one.
+          # The packages ship the kernel Android runs with, so its source goes with them.
           mv .scratch/hosted-kernel/hosted-kernel-source-arm64-macos.tar.gz "$out/"
-          if [[ -f .scratch/kernel-source/kernel-source.tar.gz ]]; then
-            mv .scratch/kernel-source/kernel-source.tar.gz "$out/"
-          fi
           .github/scripts/release/unix-assets.sh check --version "$VERSION" --macos "$PRESET_MAJORS" "$out"
           # Each disk image holds the package of its name, so the two install the same thing.
           .github/scripts/release/macos-dmg.sh pairs "$out"
@@ -2247,6 +2289,7 @@ jobs:
         uses: astral-sh/setup-uv@v5
 
       - name: Download the checked image lists
+        if: ${{ (!inputs.dev_build && needs.list.result == 'success') || needs.published.outputs.lists == 'true' }}
         uses: actions/download-artifact@v4
         with:
           name: image-lists
@@ -2259,18 +2302,27 @@ jobs:
           name: development-image${{ inputs.dev_arch == 'arm64' && '-arm64' || '' }}
           path: .scratch/development-image
 
-      # As the macOS packages: only a development build takes a published image that holds a
-      # kernel of its own, and then carries that kernel's source.
+      # As the macOS packages: only a development build goes without an image, when it made none
+      # and none is published for its architecture yet.
       - name: Take the image
         run: |
-          source=()
-          if [[ "${{ inputs.dev_build }}" == true ]]; then
-            source=(--kernel-source .scratch/kernel-source/kernel-source.tar.gz)
+          optional=()
+          if [[ "${{ inputs.dev_build }}" == true ]]; then optional=(--if-published); fi
+          version=""
+          # Without a major neither this run nor a published list has an image, which only a
+          # Development build may come before: take-image.sh refuses it for a release.
+          if [[ -n "$NEWEST_MAJOR" || "${{ inputs.dev_build }}" != true ]]; then
+            version="$(.github/scripts/release/take-image.sh --lists .scratch/image-lists --channel "$CHANNEL" \
+              --major "$NEWEST_MAJOR" --arch "${{ matrix.image_arch }}" --out .scratch/linux-image \
+              --local .scratch/development-image "${optional[@]}")"
           fi
-          version="$(.github/scripts/release/take-image.sh --lists .scratch/image-lists --channel "$CHANNEL" \
-            --major "$NEWEST_MAJOR" --arch "${{ matrix.image_arch }}" --out .scratch/linux-image \
-            --local .scratch/development-image "${source[@]}")"
-          echo "the packages carry Android image $version"
+          if [[ -n "$version" ]]; then
+            echo "the packages carry Android image $version"
+            echo "IMAGE_DIR=.scratch/linux-image" >> "$GITHUB_ENV"
+          else
+            echo "::warning::no ${{ matrix.image_arch }} image for this DSA is published yet, so the packages carry none"
+            echo "IMAGE_DIR=" >> "$GITHUB_ENV"
+          fi
 
       # The kernel Android runs with, built by this run for the packages' processor, with its source.
       - name: Take the kernel this run built
@@ -2307,9 +2359,9 @@ jobs:
           arch: ${{ matrix.arch }}
           out: .scratch/linux-packages
           hosted-kernel: .scratch/hosted-kernel/vmlinux
-          image-dir: .scratch/linux-image
+          image-dir: ${{ env.IMAGE_DIR }}
           # The installed service updates the image from its architecture's signed list.
-          image-list-url: https://github.com/${{ env.OFFICIAL_REPOSITORY }}/releases/download/images/images${{ matrix.image_arch == 'arm64' && '-arm64' || '' }}.json
+          image-list-url: https://github.com/${{ env.OFFICIAL_REPOSITORY }}/releases/download/images/hosted-images${{ matrix.image_arch == 'arm64' && '-arm64' || '' }}.json
           trusted-key: ${{ needs.list.outputs.public_key || needs.published.outputs.public_key }}
           repo-key: ${{ env.REPO_KEY }}
           channel: ${{ needs.channel.outputs.channel }}
@@ -2324,9 +2376,6 @@ jobs:
             [[ ${#built[@]} -eq 1 && -f "${built[0]}" ]] || { echo "::error::the build made no single .$kind" >&2; exit 1; }
             mv "${built[0]}" "$out/DSA-v$VERSION-linux-${{ matrix.asset_arch }}.$kind"
           done
-          if [[ -f .scratch/kernel-source/kernel-source.tar.gz ]]; then
-            mv .scratch/kernel-source/kernel-source.tar.gz "$out/"
-          fi
           # The x86_64 packages' is hosted-kernel-source.tar.gz, which the Windows installer job
           # publishes with the release itself.
           if [[ "${{ matrix.image_arch }}" == arm64 ]]; then

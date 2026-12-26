@@ -27,6 +27,7 @@ use dsa_protocol::renderer::{decode_body, send};
 use dsa_transport::{
     memory, Closer, Connection, Connector, FrameSender, Listener, Stop, TransportError,
 };
+use dsx_window::compositor::frame_ring::RING_MAX;
 
 const WAIT: Duration = Duration::from_secs(10);
 
@@ -727,11 +728,77 @@ fn nfr5_the_renderer_lets_go_of_a_texture_only_after_it_has_the_next() {
     assert!(held.forget(3).is_empty());
 }
 
-#[test]
-fn nfr1_a_renderer_keeping_one_texture_closes_the_last_size_once_the_next_is_open() {
-    let mut held: HeldTargets<isize> = HeldTargets::keeping(1);
-    let target = |texture_id, handle| Target {
+/// Hands `handle` of the window's set `set` over from one side to the other, as the two
+/// processes do for one frame, and says whether it crossed (and was imported) and which
+/// handles the renderer let go of. The renderer's own handle has the same value here.
+fn frame_into(
+    book: &mut TextureBook<isize>,
+    held: &mut HeldTargets<isize>,
+    set: u32,
+    handle: isize,
+) -> (bool, Vec<isize>) {
+    let given = book.give_of_set(3, set, Some(handle), &held.held(3));
+    let (texture_id, crosses) = match given {
+        Given::New(id) => (id, true),
+        Given::Same(id) => (id, false),
+        Given::Drop => panic!("the display has a window"),
+    };
+    let target = Target {
         texture_id,
+        handle: if crosses { handle as u64 } else { 0 },
+        ..Target::default()
+    };
+    let (write, released) = held.take(3, &target, |t| (t.handle != 0).then_some(t.handle as isize));
+    assert_eq!(write, Some(handle), "the frame goes where the window said");
+    (crosses, released)
+}
+
+#[test]
+fn fr58_the_textures_a_window_takes_turns_between_cross_once_each() {
+    let mut book = TextureBook::new();
+    let mut held = HeldTargets::new();
+    let ring: Vec<isize> = (0..RING_MAX as isize).map(|at| 0x40 + at).collect();
+    let mut crossed = 0;
+    for _ in 0..100 {
+        for handle in &ring {
+            let (crosses, released) = frame_into(&mut book, &mut held, 7, *handle);
+            crossed += usize::from(crosses);
+            assert!(released.is_empty(), "the window still has every one");
+        }
+    }
+    assert_eq!(crossed, RING_MAX);
+    assert_eq!(held.held(3).len(), RING_MAX);
+}
+
+#[test]
+fn fr58_a_resize_lets_go_of_every_texture_of_the_old_size_with_its_first_frame() {
+    let mut book = TextureBook::new();
+    let mut held = HeldTargets::new();
+    for handle in [0x40, 0x41, 0x42] {
+        frame_into(&mut book, &mut held, 7, handle);
+    }
+    // The window closed its old textures before it made the new one, and the system gave the
+    // new one a closed one's value: it is another texture all the same.
+    assert_eq!(
+        frame_into(&mut book, &mut held, 8, 0x41),
+        (true, vec![0x40, 0x41, 0x42])
+    );
+    assert_eq!(held.held(3).len(), 1);
+    assert_eq!(held.set(3), 8);
+    assert_eq!(frame_into(&mut book, &mut held, 8, 0x41), (false, vec![]));
+    // The window closed: what it had goes, and a window that comes back starts over.
+    book.withdraw(3);
+    assert_eq!(held.forget(3), vec![0x41]);
+    assert_eq!(held.set(3), 0);
+    assert_eq!(frame_into(&mut book, &mut held, 9, 0x41), (true, vec![]));
+}
+
+#[test]
+fn nfr1_a_renderer_closes_the_last_size_once_the_next_is_open() {
+    let mut held: HeldTargets<isize> = HeldTargets::new();
+    let target = |texture_id: u64, handle| Target {
+        // Each size is a set of its own.
+        texture_id: texture_id << 32,
         handle,
         ..Target::default()
     };
@@ -742,17 +809,13 @@ fn nfr1_a_renderer_keeping_one_texture_closes_the_last_size_once_the_next_is_ope
         held.take(3, &target(2, 0x41), open),
         (Some(0x41), vec![0x40])
     );
-    assert_eq!(held.held(3), vec![2]);
+    assert_eq!(held.held(3), vec![2 << 32]);
     // A texture that could not be opened takes nothing away.
     assert_eq!(held.take(3, &target(3, 0), open), (None, vec![]));
-    assert_eq!(held.held(3), vec![2]);
+    assert_eq!(held.held(3), vec![2 << 32]);
     // Another display keeps its own.
     assert_eq!(held.take(4, &target(4, 0x50), open), (Some(0x50), vec![]));
-    assert_eq!(held.held(3), vec![2]);
-    // Asking for none still keeps the one being written.
-    let mut least: HeldTargets<isize> = HeldTargets::keeping(0);
-    least.take(3, &target(1, 0x40), open);
-    assert_eq!(least.held(3), vec![1]);
+    assert_eq!(held.held(3), vec![2 << 32]);
 }
 
 #[test]
@@ -1004,7 +1067,7 @@ fn nfr5_a_service_that_does_not_answer_does_not_end_the_renderer_of_a_running_vm
 
 #[test]
 fn nfr5_a_taken_over_renderer_lets_go_of_every_texture_the_lost_window_manager_gave() {
-    let mut held: HeldTargets<isize> = HeldTargets::keeping(1);
+    let mut held: HeldTargets<isize> = HeldTargets::new();
     let target = |texture_id, handle| Target {
         texture_id,
         handle,

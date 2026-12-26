@@ -2,7 +2,7 @@
 //! on Linux.
 #![cfg(target_os = "linux")]
 
-use dsx_memory::{fixed_file, Pool, PAGE};
+use dsx_memory::{fixed_file, Pool, PAGE, VIEW};
 use dsx_syscall::channel::Channels;
 use dsx_syscall::Channel;
 use std::os::fd::{AsRawFd, RawFd};
@@ -65,4 +65,19 @@ fn nfr5_a_file_the_two_processes_share_keeps_its_length() {
     let seals = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GET_SEALS) };
     let wanted = libc::F_SEAL_SHRINK | libc::F_SEAL_GROW | libc::F_SEAL_SEAL;
     assert_eq!(seals & wanted, wanted);
+}
+
+#[test]
+fn nfr5_a_guest_process_cannot_cut_a_lent_piece_short_under_the_kernel() {
+    let pool = Pool::create(4 * VIEW).unwrap();
+    pool.commit(0, pool.len()).unwrap();
+    for write in [true, false] {
+        let lent = pool.lend(&[VIEW, 2 * VIEW], write).unwrap();
+        let last = 3 * VIEW - 1;
+        pool.write(last, &[7]).unwrap();
+        assert!(another_cannot_resize(lent.as_raw_fd()));
+        // SAFETY: the last lent byte, inside the pool's view.
+        assert_eq!(unsafe { pool.address(last).read_volatile() }, 7);
+        pool.retire(VIEW, 2 * VIEW).unwrap();
+    }
 }

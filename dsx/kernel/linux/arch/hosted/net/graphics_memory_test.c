@@ -89,12 +89,14 @@ static int __init make_table(void)
 		return -ENOMEM;
 	xa_init(&table->units);
 	xa_init(&table->window);
+	xa_init(&table->bound_slots);
+	table->number = ida_alloc_max(&gfx_numbers, DSA_TABLES_MOST - 1, GFP_KERNEL);
 	table->window_length = WINDOW;
 	table->units_most = 2;
 	table->first = part_of(0, DSA_UNIT_BYTES);
 	first = part_of(FIRST, FIRST_LENGTH);
 	second = part_of(SECOND, SECOND_LENGTH);
-	if (!table->first || !first || !second || gfx_window_insert(table, first)) {
+	if (table->number < 0 || !table->first || !first || !second || gfx_window_insert(table, first)) {
 		gfx_part_free(first);
 		gfx_part_free(second);
 		goto fail;
@@ -169,6 +171,9 @@ static int __init map_refused(struct file *program, u64 offset, u64 length, vm_f
 	return gfx_mmap(program, &vma);
 }
 
+/* Where the programs' mappings of the device would be. */
+static struct address_space mappings;
+
 /* A program that opened the device. */
 static int __init open_as(struct file *program)
 {
@@ -177,6 +182,9 @@ static int __init open_as(struct file *program)
 	if (!file)
 		return -ENOMEM;
 	xa_init(&file->grants);
+	file->table = gfx;
+	file->table->files++;
+	file->mapping = &mappings;
 	program->private_data = file;
 	return 0;
 }
@@ -282,21 +290,32 @@ static bool __init nfr3_the_renderer_is_told_when_memory_it_took_back_is_let_go(
 
 static bool __init nfr3_memory_stays_with_its_program_when_the_renderer_goes(struct file *one)
 {
+	struct gfx_table *table = gfx;
+	int number = table->number, next;
 	bool right;
 
 	right = is(bind(one, SECOND_KEY, SECOND, SECOND_LENGTH), 0, "its own memory");
 	/* As the renderer's reader leaves it. */
 	mutex_lock(&gfx_lock);
-	gfx->gone = true;
-	gfx_table_done();
+	gfx_table_gone(table);
 	mutex_unlock(&gfx_lock);
-	right &= is(!!gfx, true, "the table while a program holds memory of it");
-	if (!gfx)
-		return false;
+	right &= is(!!gfx, false, "a renderer that is there once it went");
 	right &= is(has(one, SECOND, SECOND_LENGTH), true, "held after the renderer went");
-	/* Closing the device lets go of all it held, the last of the table's. */
+	right &= is(!!xa_load(&table->window, SECOND / DSA_GRAPHICS_GRANULE), true,
+		    "the memory a program holds");
+	right &= is(!!xa_load(&table->window, FIRST / DSA_GRAPHICS_GRANULE), false,
+		    "the memory nobody held");
+	right &= is(bind(one, FIRST_KEY, FIRST, FIRST_LENGTH), -ENODEV,
+		    "memory of a renderer that is gone");
+	right &= is(let_go(one, SECOND), 0, "letting go after the renderer went");
+	right &= is(!!xa_load(&table->window, SECOND / DSA_GRAPHICS_GRANULE), false,
+		    "the memory once nobody holds it");
+	/* The last program to close the device takes the table with it, and its number is free. */
 	gfx_release(NULL, one);
-	right &= is(!!gfx, false, "the table once nobody holds memory of it");
+	next = ida_alloc_max(&gfx_numbers, DSA_TABLES_MOST - 1, GFP_KERNEL);
+	right &= is(next, number, "the number of a table that is gone");
+	if (next >= 0)
+		ida_free(&gfx_numbers, next);
 	return right;
 }
 
@@ -306,6 +325,7 @@ static int __init graphics_memory_test(void)
 {
 	bool right;
 
+	address_space_init_once(&mappings);
 	if (gfx || make_table() || open_as(&one) || open_as(&other)) {
 		pr_err("FAILED: no table to look at\n");
 		return 0;

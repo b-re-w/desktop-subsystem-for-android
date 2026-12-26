@@ -65,6 +65,9 @@ static_program() {
     printf '\x40\x00\x38\x00\x00\x00\x40\x00\x00\x00\x00\x00'
 }
 
+# The line a C library $1 leaves in a program it is inside of.
+c_library() { printf 'GNU C Library (Ubuntu GLIBC %s-0ubuntu8.6) stable release version %s.\n' "$1" "$1"; }
+
 bin="$scratch/bin"
 geodata="$scratch/geodata"
 mkdir "$bin" "$geodata"
@@ -72,7 +75,7 @@ mkdir "$bin" "$geodata"
 loading="$(readlink -f "$(type -P true)")"
 restore() {
     while read -r program; do install -m 0755 "$loading" "$bin/$program"; done < "$packaging/programs"
-    static_program "$own" > "$bin/dsa-process"
+    { static_program "$own"; c_library 2.39; } > "$bin/dsa-process"
     chmod 0755 "$bin/dsa-process"
     static_program "$own" > "$scratch/vmlinux"
 }
@@ -88,7 +91,7 @@ package() {
     rm -rf "$scratch/out"
     "$build" --bin-dir "$bin" --version 1.3.0 --out "$scratch/out" --arch "$arch" --no-rpm --no-repo \
         --hosted-kernel "$scratch/vmlinux" \
-        --geodata-dir "$geodata" --image-list-url https://example.invalid/images.json \
+        --geodata-dir "$geodata" --image-list-url https://example.invalid/hosted-images.json \
         --trusted-key "$(printf '0%.0s' {1..64})" > "$scratch/log" 2>&1
 }
 deb="$scratch/out/desktop-subsystem-for-android_1.3.0_$arch.deb"
@@ -161,6 +164,14 @@ refused "the kernel of another processor" "vmlinux of $(basename "$deb") is not 
 restore
 install -m 0755 "$loading" "$bin/dsa-process"
 refused "a dsa-process that loads libraries" "loads the computer's libraries"
+for library in 2.35 2.4; do
+    restore
+    { static_program "$own"; c_library "$library"; } > "$bin/dsa-process"
+    refused "a dsa-process with glibc $library" "has the C library $library inside it"
+done
+restore
+static_program "$own" > "$bin/dsa-process"
+refused "a dsa-process whose C library is not known" "of no known version"
 # nfr7_a_program_that_links_a_library_the_package_does_not_name_is_refused
 # Such a library would have to be shipped, under its own licence, or be missing on the user's computer.
 restore

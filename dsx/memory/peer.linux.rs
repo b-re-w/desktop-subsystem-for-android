@@ -39,7 +39,11 @@ pub(crate) struct Peer {
 
 impl Peer {
     pub(crate) fn of(child: &Child) -> Result<Self> {
-        let pid = child.id() as libc::pid_t;
+        Self::numbered(child.id())
+    }
+
+    pub(crate) fn numbered(id: u32) -> Result<Self> {
+        let pid = id as libc::pid_t;
         // SAFETY: plain values; the call makes a descriptor of the process.
         let process = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) };
         if process < 0 {

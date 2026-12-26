@@ -86,6 +86,8 @@ import io.github.thisisthepy.dsa.agent.settings.DeviceNamePort
 import io.github.thisisthepy.dsa.agent.settings.DeviceNameSync
 import io.github.thisisthepy.dsa.agent.settings.SystemSettingsPort
 import io.github.thisisthepy.dsa.agent.settings.SystemSettingsSync
+import io.github.thisisthepy.dsa.agent.storage.AppData
+import io.github.thisisthepy.dsa.agent.storage.DataCheck
 import io.github.thisisthepy.dsa.agent.tasks.AppInfoSource
 import io.github.thisisthepy.dsa.agent.tasks.AppList
 import io.github.thisisthepy.dsa.agent.tasks.BackStacks
@@ -125,6 +127,7 @@ import io.github.thisisthepy.dsa.agent.windowing.WindowingControl
 import io.github.thisisthepy.dsa.agent.backup.BackupManagerPort
 import io.github.thisisthepy.dsa.agent.backup.BackupRuns
 import io.github.thisisthepy.dsa.agent.backup.HostBackup
+import io.github.thisisthepy.dsa.agent.channel.AnyThreadSend
 import io.github.thisisthepy.dsa.agent.channel.HostCalls
 import io.github.thisisthepy.dsa.agent.passkeys.HostPasskeys
 import io.github.thisisthepy.dsa.control.v1.AgentConnected
@@ -229,6 +232,7 @@ class Agent(
         io.github.thisisthepy.dsa.agent.install.ExpansionFiles.NONE,
     packages: PackageInfoPort = PackageInfoPort.NONE,
     googleDeviceId: GoogleDeviceIdPort = GoogleDeviceIdPort.NONE,
+    appData: AppData = AppData.NONE,
     packageUninstaller: PackageUninstallerPort = PackageUninstallerPort.NONE,
     packageReinstaller: PackageReinstallerPort = PackageReinstallerPort.NONE,
     private val crashRecords: CrashRecordSource = CrashRecordSource.NONE,
@@ -291,12 +295,12 @@ class Agent(
     /** The framework's pointer capture: which window holds it, and ending it for the host. */
     pointerCaptureWindows: io.github.thisisthepy.dsa.agent.input.PointerCaptureWindows =
         io.github.thisisthepy.dsa.agent.input.PointerCaptureWindows.NONE,
-    /** Where the framework's mouse pointer is, which the guest's mouse starts from. */
-    cursorPosition: io.github.thisisthepy.dsa.agent.input.CursorPosition =
-        io.github.thisisthepy.dsa.agent.input.CursorPosition { null },
     /** User 0's lock, which follows the host's sign-in ([HostLock]). */
     lockSettings: io.github.thisisthepy.dsa.agent.lock.LockCalls =
         io.github.thisisthepy.dsa.agent.lock.LockCalls.NONE,
+    /** When Android has booted, and when the user's storage opens, which that lock keeps shut. */
+    private val userStorage: io.github.thisisthepy.dsa.agent.lock.UserStorage =
+        io.github.thisisthepy.dsa.agent.lock.UserStorage.OPEN,
 ) {
     private val network = NetworkSetup(privateDns, log)
     private val hostConnection = io.github.thisisthepy.dsa.agent.network.HostConnection(deviceNetwork, log)
@@ -375,7 +379,6 @@ class Agent(
     /** The control daemon's mouse, which the host's mouse moves, on the input thread. */
     private val guestMouse = io.github.thisisthepy.dsa.agent.input.GuestMouse(
         { kind, x, y, buttons, wheel, hwheel -> channel.mouse(kind, x, y, buttons, wheel, hwheel) },
-        cursorPosition,
         ::displaySizeForInput,
         log,
     )
@@ -558,7 +561,15 @@ class Agent(
      * The backup transport's and the credential provider's requests to the host, which they
      * make on Android's binder threads and wait for ([HostCalls]).
      */
-    private val hostCalls = HostCalls(::sendFromAnyThread, log)
+    private val hostCalls = HostCalls(
+        AnyThreadSend(
+            onAgentThread = { Thread.currentThread() === agentThread },
+            post = { work -> scheduler.post(work) },
+            sendNow = { frame -> channel.send(frame) },
+            waitMillis = SEND_WAIT_MILLIS,
+        )::send,
+        log,
+    )
 
     /** The required package verifier's side of the agent: every install asks the host. */
     private val installVerification = io.github.thisisthepy.dsa.agent.install.InstallVerification(
@@ -601,6 +612,7 @@ class Agent(
     )
     private val packageQueries = PackageQueries(packages, { frame -> channel.send(frame) }, log)
     private val googleDeviceIds = GoogleDeviceIds(googleDeviceId, { frame -> channel.send(frame) }, log)
+    private val dataCheck = DataCheck(appData, { frame -> channel.send(frame) }, log)
     private val appUninstaller = AppUninstaller(
         ownPackage,
         packageUninstaller,
@@ -707,7 +719,7 @@ class Agent(
     private val changedShortcuts = HashSet<String>()
     private val links = Links(browserRole, guestBrowser, { frame -> channel.send(frame) }, log)
     private val files = FileReceiver(fileStore, fileOpener, { frame -> channel.send(frame) }, log)
-    private val sharedFolders = SharedFolders(sharedStorage, mediaScan, scheduler, log)
+    private val sharedFolders = SharedFolders(sharedStorage, mediaScan, scheduler, log, whenStorageOpen = ::whenStorageOpen)
     private val hostCertificates = io.github.thisisthepy.dsa.agent.network.HostCertificates(trustStoreNotice, log)
     private val dragThread by lazy {
         java.util.concurrent.Executors.newSingleThreadExecutor { work -> Thread(work, "dsa-drag-out") }
@@ -850,6 +862,11 @@ class Agent(
             listenToUnhandledKeys()
             listenToOverlays()
             listenToDisplay()
+            try {
+                userStorage.whenBooted { scheduler.post { hostLock.booted() } }
+            } catch (e: Exception) {
+                log.warn("could not hear when Android has booted; the host is asked for Android's lock when it connects only", e)
+            }
             channel.start()
             requestRefresh()
         }
@@ -863,10 +880,8 @@ class Agent(
     private fun listenToDisplay() {
         try {
             windowing.listenToDisplay {
-                // The mouse's display is read again, and the framework may have moved its
-                // pointer with the display: the daemon is told where it is now.
+                // The mouse's display is read again with its next event, which says its place.
                 inputDisplaySize = null
-                inputScheduler.post { guestMouse.displayChanged() }
                 scheduler.post {
                     requestRefresh()
                     // After the refresh, which reads the display's new size.
@@ -1052,9 +1067,10 @@ class Agent(
     private fun refreshApps(force: Boolean) {
         if (!channel.connected) return
         appsReading = true
+        val icons = installed.icons()
         val started = try {
             reads {
-                val read: Pair<AppList?, Map<String, List<LauncherShortcut>?>> =
+                val read: AppsRead? =
                     try {
                         val apps = launcherApps.list()
                         val shortcutsOf = apps?.apps.orEmpty()
@@ -1062,12 +1078,12 @@ class Agent(
                             .filter { it.isNotEmpty() && it != ownPackage }
                             .distinct()
                             .associateWith { packageName -> readShortcuts(packageName) }
-                        apps to shortcutsOf
+                        apps?.let { AppsRead(it, it.missingIcons(icons, ownPackage), shortcutsOf) }
                     } catch (e: Throwable) {
                         log.warn("reading the installed apps failed", e)
-                        null to emptyMap()
+                        null
                     }
-                scheduler.post { appsRead(read.first, read.second, force) }
+                scheduler.post { appsRead(read, force) }
             }
             true
         } catch (e: Exception) {
@@ -1077,17 +1093,21 @@ class Agent(
         if (!started) appsReading = false
     }
 
-    /** The apps and shortcuts [refreshApps] read, on the scheduler's thread. */
-    private fun appsRead(
-        apps: AppList?,
-        shortcutsOf: Map<String, List<LauncherShortcut>?>,
-        force: Boolean,
-    ) {
+    /** What [refreshApps] reads. */
+    private class AppsRead(
+        val apps: AppList,
+        /** The icons the host lacked, of the apps no launcher lists. */
+        val icons: Map<String, ByteArray>,
+        val shortcutsOf: Map<String, List<LauncherShortcut>?>,
+    )
+
+    /** What [refreshApps] read, on the scheduler's thread; null when it could not. */
+    private fun appsRead(read: AppsRead?, force: Boolean) {
         appsReading = false
-        if (apps != null && channel.connected) {
-            installed.update(apps, force)
-            listedPackages = apps.apps.map { it.packageName }
-            shortcutReporter.update(listedPackages) { packageName -> shortcutsOf[packageName] }
+        if (read != null && channel.connected) {
+            installed.update(read.apps, read.icons, force)
+            listedPackages = read.apps.apps.map { it.packageName }
+            shortcutReporter.update(listedPackages) { packageName -> read.shortcutsOf[packageName] }
         }
         if (appsAgain) {
             appsAgain = false
@@ -1162,8 +1182,7 @@ class Agent(
         printer.connected()
         hostCalls.connected()
         // Android's lock follows the host's sign-in, which opens the user's storage at boot.
-        // The host answers on this thread, so the wait for it runs on a thread of its own.
-        Thread({ hostLock.follow() }, "dsa-host-lock").apply { isDaemon = true }.start()
+        hostLock.follow()
         installVerification.connected()
         language.connected()
         networkLocation.connected()
@@ -1238,7 +1257,10 @@ class Agent(
         when (result) {
             is RequestResult.Launched ->
                 log.info(if (result.newWindow) "opened a new window of ${result.packageName}" else "launched ${result.packageName}")
-            is RequestResult.LaunchFailed -> log.warn("could not launch ${result.packageName}: ${result.reason}")
+            is RequestResult.LaunchFailed -> {
+                log.warn("could not launch ${result.packageName}: ${result.reason}")
+                hostLock.appDidNotStart()
+            }
             is RequestResult.ShortcutLaunched -> log.info(
                 if (result.appInstead) {
                     "the shortcut ${result.shortcutId} of ${result.packageName} did not start; launched the app instead"
@@ -1480,6 +1502,7 @@ class Agent(
         if (apkInstaller.handle(envelope)) return true
         if (packageQueries.handle(envelope)) return true
         if (googleDeviceIds.handle(envelope)) return true
+        if (dataCheck.handle(envelope)) return true
         if (dragOut.handle(envelope)) return true
         if (printer.handle(envelope)) return true
         if (language.handle(envelope)) return true
@@ -1611,20 +1634,11 @@ class Agent(
         dragOut.share(drag, title, packageName, appLabel) { channel.connected }
     }
 
-    /**
-     * Sends a frame from any thread: on the agent's thread at once, from another through the
-     * scheduler, waiting for it to go. False when it did not go.
-     */
-    private fun sendFromAnyThread(frame: ByteArray): Boolean {
-        if (Thread.currentThread() === agentThread) return channel.send(frame)
-        val sent = java.util.concurrent.ArrayBlockingQueue<Boolean>(1)
-        scheduler.post { sent.offer(channel.send(frame)) }
-        return try {
-            sent.poll(SEND_WAIT_MILLIS, java.util.concurrent.TimeUnit.MILLISECONDS) ?: false
-        } catch (e: InterruptedException) {
-            Thread.currentThread().interrupt()
-            false
-        }
+    /** Runs [work] on the agent's thread once the user's storage is open, at once when it is. */
+    private fun whenStorageOpen(work: () -> Unit) {
+        // Open already: it runs as part of this call, which is on the agent's thread.
+        val calling = Thread.currentThread()
+        userStorage.whenOpen { if (Thread.currentThread() === calling) work() else scheduler.post(work) }
     }
 
     /** Reports the guest's memory if the frame asks for it. False for any other frame. */

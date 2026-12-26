@@ -17,6 +17,7 @@ use std::sync::mpsc::TryRecvError;
 use std::sync::{Arc, Mutex};
 use std::thread;
 
+use dsx_files::held_folders::{states_from_wire, FolderStates};
 use dsx_hal::graphics_state::GraphicsState;
 use dsx_hal::host_certificates::ImportedCertificate;
 use dsx_protocol::host_api::types::{
@@ -210,6 +211,9 @@ pub struct ServiceSettings {
     /// The root certificates added to the computer that the caller's guest is given while
     /// `settings.host_certificates` is on. Empty from a service that does not report them.
     pub imported_certificates: Vec<ImportedCertificate>,
+    /// What became of each folder in `settings.shared_folders`, on a host that asks the user for
+    /// each. Empty on the others, and from a service that does not report it.
+    pub folder_states: FolderStates,
 }
 
 impl ServiceSettings {
@@ -262,6 +266,7 @@ impl ServiceSettings {
                 &settings.touch_gestures_problem,
             ),
             graphics: GraphicsState::from_wire(&settings.graphics_state, &settings.graphics_detail),
+            folder_states: states_from_wire(settings.shared_folder_states),
             imported_certificates: settings
                 .imported_certificates
                 .into_iter()
@@ -437,6 +442,7 @@ pub fn settings_to_wire(
         app_immersive: settings.app_full_screen.resolved().immersive.to_wire(),
         app_top_edge_reveal: settings.app_full_screen.top_edge_reveal,
         imported_certificates: Vec::new(),
+        shared_folder_states: Vec::new(),
         touch_gestures_state: String::new(),
         touch_gestures_problem: String::new(),
         vulkan_driver: settings.vulkan_driver.clone(),

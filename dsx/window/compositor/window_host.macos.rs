@@ -14,9 +14,12 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
+use crate::accessibility::{Node, Role};
 use crate::compositor::caption::CaptionBand;
 use crate::compositor::display_model::DisplayModel;
 use crate::compositor::dock_menu::DockShortcuts;
+use crate::compositor::next_frame::NextFrames;
+use crate::compositor::overlay_windows::in_window_lists;
 use crate::compositor::window_hosts::{
     connect_window_host, report_to_wire, to_host_from_wire, FromHost, ToHost,
 };
@@ -24,6 +27,7 @@ use crate::compositor::window_mode::WindowMode;
 use crate::compositor::window_tasks::WindowTasks;
 use crate::drag::DragConnection;
 use crate::drag::{DragOffer, DragOut};
+use crate::guest_model::GuestModel;
 use crate::ime::ImeCursor;
 use crate::input::InputEvent;
 use crate::key_map::KeyMapModel;
@@ -31,6 +35,9 @@ use crate::key_map::MapEnd;
 use crate::key_map_follow::KeyMapFeed;
 use crate::program_names::names;
 use crate::records::AppPlaces;
+use crate::screenshot::{FrameCapture, Part, WindowPicture};
+use crate::tasks::OVERLAY_ID_BASE;
+use crate::ui_automation::AppTrees;
 use crate::wm::frame_slots::{replaces, SLOTS};
 use dsx_protocol::window_host::types::{envelope::Body, Attach, FramePresented, WindowCovered};
 use dsx_protocol::window_host::{decode, encode_body};
@@ -141,18 +148,8 @@ impl WindowEvents for Events {
     fn shown(&mut self, shown: bool) {
         // The key map's overlay goes with the window into the Dock, and comes back with it.
         super::key_map::window_changed(self.task_id);
-        if !shown {
-            // A window in the Dock shows no frames: its surfaces go, and the window manager
-            // stops sending frames until it comes back.
-            let task_id = self.task_id;
-            on_main(move || {
-                STATE.with(|state| {
-                    if let Ok(mut state) = state.try_borrow_mut() {
-                        state.textures.retain(|_, (task, _)| *task != task_id);
-                    }
-                })
-            });
-        }
+        // A window in the Dock shows no frames: the window manager stops sending them until it
+        // comes back, and says when its surfaces go ([`frames_released`]).
         report(
             &self.reports,
             FromHost::Shown {
@@ -280,15 +277,29 @@ impl InputSink for Input {
     }
 }
 
+/// A surface the window manager puts a task's frames in.
+struct FrameSurface {
+    task_id: i32,
+    /// Whether every frame in it is known to hold no secure layer.
+    no_secure_layer: bool,
+    surface: Surface,
+}
+
 #[derive(Default)]
 struct State {
     windows: HashMap<i32, TaskWindow>,
-    /// Each frame texture, by its ID: the task it is for and its surface.
-    textures: HashMap<u64, (i32, Surface)>,
+    /// Each frame texture, by its ID.
+    textures: HashMap<u64, FrameSurface>,
     /// Surfaces that came as Mach ports before their `FrameTexture`, by texture ID.
     arrived: HashMap<u64, Surface>,
-    /// Textures announced before their surface's Mach port came: the task of each.
-    awaited: HashMap<u64, i32>,
+    /// Textures announced before their surface's Mach port came: the task of each, and whether
+    /// its frames are known to hold no secure layer.
+    awaited: HashMap<u64, (i32, bool)>,
+    /// The pictures of minimized windows, each answered from its window's next frame.
+    next: NextFrames,
+    /// The frame that came for a window such a picture waits for, by window, while its surface's
+    /// Mach port is still on the way: its texture and the pixels it fills.
+    early: HashMap<i32, (u64, (u32, u32))>,
     reports: Option<Reports>,
     input: Option<Sender<InputEvent>>,
     files: Option<Sender<PathBuf>>,
@@ -299,6 +310,147 @@ struct State {
     records: Option<(Arc<dyn AppPlaces>, String)>,
     /// The shape each window keeps while its app cannot be resized, as the window manager said.
     aspects: HashMap<i32, Option<crate::compositor::aspect::Aspect>>,
+    /// The app's package.
+    package: String,
+    /// What the window manager last said of each overlay's window.
+    overlays: HashMap<i32, OverlayAt>,
+    /// Whether the program was taken out of the Dock, as while it has only app overlays.
+    out_of_dock: bool,
+    /// The app's icon as the window manager last sent it, and whether the Dock shows the
+    /// product's in its place, for a dialog about no app.
+    icon: Option<Vec<u8>>,
+    product_icon: bool,
+}
+
+/// What the window manager last said of an overlay's window.
+#[derive(Clone, Copy)]
+struct OverlayAt {
+    /// The overlay's top left corner on the guest's display, and the display's size.
+    at: (i32, i32),
+    display: (u32, u32),
+    focusable: bool,
+    touchable: bool,
+    /// The task a dialog of the system is about, whether or not it has a window; 0 for none.
+    about: i32,
+    system_dialog: bool,
+    /// Whether the window is in the app's Window menu, once that was decided.
+    listed: Option<bool>,
+}
+
+/// Whether the program is in the Dock and the app switcher while its windows are `windows`: for
+/// each, what it shows when it is an overlay's (a dialog of the system or not, owned or not), and
+/// `None` for a task's. An app's overlays alone keep it in neither ([`in_window_lists`]).
+fn in_dock(windows: impl IntoIterator<Item = Option<(bool, bool)>>) -> bool {
+    windows
+        .into_iter()
+        .any(|overlay| overlay.is_none_or(|(system, owned)| in_window_lists(system, owned)))
+}
+
+/// Shows the overlay's window as what it is now: a dialog of the system about one of the app's
+/// tasks goes over that task's window while there is one, and any other overlay where its app
+/// has it.
+fn follow_overlay(state: &mut State, task_id: i32) {
+    let Some(overlay) = state.overlays.get(&task_id).copied() else {
+        return;
+    };
+    let owner = (overlay.about != 0)
+        .then(|| state.windows.get(&overlay.about))
+        .flatten()
+        .map(|owner| owner.ns_window() as *const AnyObject);
+    let alone = (state.overlays.len() == 1).then_some(overlay.at);
+    let Some(window) = state.windows.get_mut(&task_id) else {
+        return;
+    };
+    let (focusable, touchable) = (overlay.focusable, overlay.touchable);
+    match owner {
+        // SAFETY: the owner's window stays in the state on this thread meanwhile.
+        Some(owner) => unsafe {
+            window.own_dialog(overlay.about, &*owner, focusable, touchable);
+        },
+        None => {
+            window.disown_dialog(alone);
+            window.place_overlay(
+                overlay.at,
+                overlay.display,
+                touchable,
+                overlay.system_dialog,
+            );
+        }
+    }
+    let listed = in_window_lists(overlay.system_dialog, owner.is_some());
+    if overlay.listed != Some(listed) {
+        window.list_in_window_menu(listed);
+        if let Some(overlay) = state.overlays.get_mut(&task_id) {
+            overlay.listed = Some(listed);
+        }
+    }
+    block_owners(&state.windows);
+}
+
+/// The window of task `about` opened, or is no longer among the windows and closes: the dialogs
+/// of the system about it that are open go over it, or stand alone.
+fn follow_dialogs(state: &mut State, about: i32) {
+    let dialogs: Vec<i32> = state
+        .overlays
+        .iter()
+        .filter(|(_, overlay)| overlay.about == about)
+        .map(|(task_id, _)| *task_id)
+        .collect();
+    for task_id in dialogs {
+        follow_overlay(state, task_id);
+    }
+}
+
+/// Puts the program in the Dock and the app switcher, or takes it out, for the windows it has
+/// now, and gives the Dock the product's icon while a dialog about no app is listed there.
+fn follow_dock(state: &mut State) {
+    let shown = in_dock(state.windows.iter().map(|(task_id, window)| {
+        state
+            .overlays
+            .get(task_id)
+            .map(|overlay| (overlay.system_dialog, window.dialog_owner().is_some()))
+    }));
+    set_in_dock(state, shown);
+    let Some(guest) = guest() else {
+        return;
+    };
+    let product = guest.guest_model.dialog_shows_product(&state.package)
+        && state
+            .overlays
+            .values()
+            .any(|overlay| overlay.listed == Some(true));
+    if std::mem::replace(&mut state.product_icon, product) != product {
+        set_dock_icon(if product {
+            Some(guest.product_icon)
+        } else {
+            state.icon.as_deref()
+        });
+    }
+}
+
+/// Makes the program an app of the Dock and the app switcher, or one that is in neither. Its
+/// windows stay as they are.
+fn set_in_dock(state: &mut State, shown: bool) {
+    if std::mem::replace(&mut state.out_of_dock, !shown) != shown {
+        return;
+    }
+    // SAFETY: AppKit calls on the main thread, where the window host handles its messages.
+    unsafe {
+        let Ok(app_class) = class(c"NSApplication") else {
+            return;
+        };
+        let app: *mut AnyObject = msg_send![app_class, sharedApplication];
+        if app.is_null() {
+            return;
+        }
+        // A regular app, or an accessory one.
+        let policy: isize = if shown { 0 } else { 1 };
+        let _: bool = msg_send![app, setActivationPolicy: policy];
+        if !shown {
+            // macOS may hide the windows of a program that leaves the Dock.
+            let _: () = msg_send![app, unhideWithoutActivation];
+        }
+    }
 }
 
 thread_local! {
@@ -391,6 +543,7 @@ fn show(task_id: i32, title: &str, size: (u32, u32), focused: bool) {
                     window.activate();
                 }
                 super::key_map::window_opened(task_id, window.view());
+                super::accessibility::opened(task_id, window.view());
                 state.windows.insert(task_id, window);
             }
             Err(why) => names().log(&format!("the window of task {task_id} did not open: {why}")),
@@ -407,7 +560,7 @@ fn window_view_changed(state: &mut State, task_id: i32) {
         ..
     } = state;
     if let Some(window) = windows.get_mut(&task_id) {
-        window.view_changed(&|texture_id| textures.get(&texture_id).map(|(_, surface)| surface));
+        window.view_changed(&|texture_id| textures.get(&texture_id).map(|t| &t.surface));
         report_held(reports.as_ref(), task_id, window);
         report_room(reports.as_ref(), task_id, window);
     }
@@ -556,10 +709,29 @@ fn handle(message: ToHost) {
             width,
             height,
             focused,
-        } => show(task_id, &title, (width, height), focused),
+        } => {
+            if task_id < OVERLAY_ID_BASE {
+                // Before a task's window opens, so it opens in a program of the Dock.
+                STATE.with(|state| set_in_dock(&mut state.borrow_mut(), true));
+            }
+            show(task_id, &title, (width, height), focused);
+            // A dialog of the system about the task that was there first is this window's now.
+            STATE.with(|state| {
+                let mut state = state.borrow_mut();
+                follow_dialogs(&mut state, task_id);
+                if task_id < OVERLAY_ID_BASE {
+                    follow_dock(&mut state);
+                }
+            });
+        }
         ToHost::Retitle { task_id, title } => STATE.with(|state| {
-            if let Some(window) = state.borrow().windows.get(&task_id) {
+            let state = state.borrow();
+            if let Some(window) = state.windows.get(&task_id) {
                 window.set_title(&title);
+                let overlay = state.overlays.get(&task_id);
+                if overlay.is_some_and(|overlay| overlay.listed == Some(true)) {
+                    window.list_in_window_menu(true);
+                }
             }
         }),
         ToHost::Resize {
@@ -586,6 +758,7 @@ fn handle(message: ToHost) {
         }),
         ToHost::Close { task_id } => STATE.with(|state| {
             super::key_map::window_closed(task_id);
+            super::accessibility::closed(task_id);
             let mut state = state.borrow_mut();
             state.aspects.remove(&task_id);
             // The app's next window opens on the screen this one closes on.
@@ -598,14 +771,26 @@ fn handle(message: ToHost) {
                     }
                 }
             }
-            state.windows.remove(&task_id);
+            state.overlays.remove(&task_id);
+            let closed = state.windows.remove(&task_id);
+            // A dialog of the system about the task leaves the window before it closes, which
+            // would take it along.
+            follow_dialogs(&mut state, task_id);
+            drop(closed);
             // A dialog of the system that went gives its owner's input back.
             block_owners(&state.windows);
-            state.textures.retain(|_, (task, _)| *task != task_id);
-            state.awaited.retain(|_, task| *task != task_id);
+            state
+                .textures
+                .retain(|_, texture| texture.task_id != task_id);
+            state.awaited.retain(|_, (task, _)| *task != task_id);
+            // The window manager answers the pictures a window that went owed.
+            state.next.take(task_id);
+            state.early.remove(&task_id);
             if state.windows.is_empty() {
                 // The app has no window left: its Dock icon goes with this process.
                 quit();
+            } else {
+                follow_dock(&mut state);
             }
         }),
         ToHost::TaskSize {
@@ -690,24 +875,25 @@ fn handle(message: ToHost) {
             focusable,
             touchable,
             owner_task_id,
+            system_dialog,
         } => STATE.with(|state| {
             let mut state = state.borrow_mut();
-            // A dialog of the system about one of the app's tasks goes over that task's window;
-            // any other overlay where its app has it.
-            let owner = (owner_task_id != 0)
-                .then(|| state.windows.get(&owner_task_id))
-                .flatten()
-                .map(|owner| owner.ns_window() as *const AnyObject);
-            if let Some(window) = state.windows.get_mut(&task_id) {
-                match owner {
-                    // SAFETY: the owner's window stays in the state on this thread meanwhile.
-                    Some(owner) => unsafe {
-                        window.own_dialog(owner_task_id, &*owner, focusable, touchable)
-                    },
-                    None => window.place_overlay((left, top), display, touchable),
-                }
+            if !state.windows.contains_key(&task_id) {
+                return;
             }
-            block_owners(&state.windows);
+            let listed = state.overlays.get(&task_id).and_then(|known| known.listed);
+            let overlay = OverlayAt {
+                at: (left, top),
+                display,
+                focusable,
+                touchable,
+                about: owner_task_id,
+                system_dialog,
+                listed,
+            };
+            state.overlays.insert(task_id, overlay);
+            follow_overlay(&mut state, task_id);
+            follow_dock(&mut state);
         }),
         // An app that starts below the title bar gets the standard one; every other window
         // has the unified title bar, whose name is hidden while the app draws its own. A forced
@@ -744,6 +930,9 @@ fn handle(message: ToHost) {
                 crate::input::view::pointer_capture(view, captured);
             }
         }
+        ToHost::Word { task_id, word } => names().log(&format!(
+            "task {task_id}'s window does not carry out {word:?} on this host"
+        )),
         // `dsa key`: the window's key map takes the keys as the keyboard's; the window is not
         // made the key window or brought forward for them.
         ToHost::Keys {
@@ -780,23 +969,59 @@ fn handle(message: ToHost) {
                 );
             }
         }
+        // A picture of the app: the frame the window shows, read here while its
+        // surface holds it and encoded on a thread of its own. The window is not made the key
+        // window or brought forward for it.
+        ToHost::Capture {
+            task_id,
+            capture_id,
+            picture: WindowPicture::Next,
+        } => STATE.with(|state| state.borrow_mut().next.wait(task_id, capture_id, ())),
+        ToHost::Capture {
+            capture_id,
+            picture: WindowPicture::Ended,
+            ..
+        } => STATE.with(|state| state.borrow_mut().next.ended(capture_id)),
+        ToHost::Capture {
+            task_id,
+            capture_id,
+            picture: WindowPicture::Shown,
+        } => {
+            let (frame, reports) = STATE.with(|state| {
+                let state = state.borrow();
+                (
+                    read_frame(&state, task_id, Part::Whole),
+                    state.reports.clone(),
+                )
+            });
+            if let Some(reports) = reports {
+                answer_captures(reports, task_id, vec![capture_id], frame);
+            }
+        }
         // The window host's `WindowTasks` took it before it reached this thread, so the
         // window's input goes to the task it shows; the window itself shows the same.
         ToHost::ShownTask { .. } => {}
         ToHost::AppMenu { new_window } => menu_bar::set_new_window(new_window),
-        ToHost::AppIcon { icon_png, .. } => set_dock_icon(&icon_png),
+        ToHost::AppIcon { icon_png, .. } => STATE.with(|state| {
+            let mut state = state.borrow_mut();
+            if !state.product_icon {
+                set_dock_icon(Some(&icon_png));
+            }
+            state.icon = Some(icon_png);
+        }),
         // The media buttons are a Windows taskbar preview's; macOS has no such preview.
         ToHost::AppMedia { .. } => {}
     }
 }
 
-/// Shows `png` as the app's icon in the Dock and the app switcher at once, when the guest
-/// gives a new one while the app's windows are open. The bundle's own icon takes it the next
-/// time the bundle is made.
-fn set_dock_icon(png: &[u8]) {
+/// Shows `image` as the app's icon in the Dock and the app switcher at once, when the guest
+/// gives a new one while the app's windows are open, or the bundle's own with `None`. The
+/// bundle's own icon takes the app's new one the next time the bundle is made.
+fn set_dock_icon(image: Option<&[u8]>) {
     use objc2::rc::{Allocated, Retained};
-    let Ok(data) = crate::objc::ns_data(png) else {
-        return;
+    let data = match image.map(crate::objc::ns_data).transpose() {
+        Ok(data) => data,
+        Err(_) => return,
     };
     // SAFETY: AppKit calls on the main thread, where the window host handles its messages,
     // on objects that live through them.
@@ -804,17 +1029,23 @@ fn set_dock_icon(png: &[u8]) {
         let Ok(image_class) = class(c"NSImage") else {
             return;
         };
-        let image: Allocated<AnyObject> = msg_send![image_class, alloc];
-        let image: Option<Retained<AnyObject>> = msg_send![image, initWithData: &*data];
-        let Some(image) = image else {
-            return;
-        };
+        let mut icon: Option<Retained<AnyObject>> = None;
+        if let Some(data) = &data {
+            let image: Allocated<AnyObject> = msg_send![image_class, alloc];
+            icon = msg_send![image, initWithData: &**data];
+            if icon.is_none() {
+                return;
+            }
+        }
+        let icon = icon
+            .as_deref()
+            .map_or(std::ptr::null(), |icon| icon as *const AnyObject);
         let Ok(app_class) = class(c"NSApplication") else {
             return;
         };
         let app: *mut AnyObject = msg_send![app_class, sharedApplication];
         if !app.is_null() {
-            let _: () = msg_send![app, setApplicationIconImage: &*image];
+            let _: () = msg_send![app, setApplicationIconImage: icon];
         }
     }
 }
@@ -888,49 +1119,180 @@ fn menu_chosen(item: WindowMenuItem) {
 /// app's own title bar. The frame is read here, while its surface holds it; it is encoded and
 /// saved on a thread of its own.
 fn screenshot(state: &State, task_id: i32) -> Result<(), String> {
-    let window = state.windows.get(&task_id).ok_or("the window has closed")?;
-    let (texture_id, content) = window
-        .shown_frame()
-        .ok_or("the app has not drawn its window yet")?;
-    let (_, surface) = state
-        .textures
-        .get(&texture_id)
-        .ok_or("the window's frame is gone")?;
-    let band = window.band_rows_in_frame();
-    let shot = surface
-        .read(|pixels, stride| screenshot::app_content(pixels, stride, content, band))?
-        .ok_or("the window shows nothing under its title bar")?;
-    screenshot::take(shot);
+    let frame =
+        read_frame(state, task_id, Part::UnderTitleBar).ok_or("the window has closed")??;
+    screenshot::take(frame.shot);
     Ok(())
 }
 
-/// Takes `surface` as texture `texture_id` of task `task_id`, letting go of its task's surface the
-/// window manager made it in place of. The task's other surfaces still take frames.
-fn keep_texture(state: &mut State, task_id: i32, texture_id: u64, surface: Surface) {
+/// A frame read for a picture.
+struct ReadFrame {
+    shot: crate::screenshot::Shot,
+    /// The scale the window shows it at.
+    scale: (u32, u32),
+    /// Whether it is known to hold no secure layer.
+    no_secure_layer: bool,
+}
+
+/// Reads `part` of the frame task `task_id`'s window shows. `None` when no window shows the
+/// task. The menu's Screenshot and the pictures the window manager asks for both take it here.
+fn read_frame(state: &State, task_id: i32, part: Part) -> Option<Result<ReadFrame, String>> {
+    let window = state.windows.get(&task_id)?;
+    let read = || -> Result<ReadFrame, String> {
+        let (texture_id, content) = window
+            .shown_frame()
+            .ok_or("the app has not drawn its window yet")?;
+        let frame = state
+            .textures
+            .get(&texture_id)
+            .ok_or("the window's frame is gone")?;
+        let cut = part.rows_cut(window.band_rows_in_frame());
+        read_surface(frame, content, cut, window.frame_scale())
+    };
+    Some(read())
+}
+
+/// Reads the frame that fills `content` of `frame`'s surface, less its top `cut` rows, for a
+/// window that shows it at `scale`.
+fn read_surface(
+    frame: &FrameSurface,
+    content: (u32, u32),
+    cut: u32,
+    scale: (u32, u32),
+) -> Result<ReadFrame, String> {
+    let shot = frame
+        .surface
+        .read(|pixels, stride| screenshot::app_content(pixels, stride, content, cut))?
+        .ok_or("the window shows nothing under its title bar")?;
+    Ok(ReadFrame {
+        shot,
+        scale,
+        no_secure_layer: frame.no_secure_layer,
+    })
+}
+
+/// A frame for task `task_id`'s window is in texture `texture_id`: the pictures that waited for
+/// it, while its window was minimized, are answered from it, whether or not the window takes it.
+/// A frame whose surface is still on the way answers them when that comes; the window manager
+/// writes nothing else into the surface until a later frame came.
+fn frame_for_pictures(state: &mut State, task_id: i32, texture_id: u64, content: (u32, u32)) {
+    if !state.next.wait_for(task_id) {
+        return;
+    }
+    let (Some(reports), Some(scale)) = (
+        state.reports.clone(),
+        state.windows.get(&task_id).map(TaskWindow::frame_scale),
+    ) else {
+        return;
+    };
+    if let Some((capture_ids, read)) = next_picture(state, task_id, texture_id, content, scale) {
+        answer_captures(reports, task_id, capture_ids, Some(read));
+    }
+}
+
+/// The pictures that waited for the frame of task `task_id` in texture `texture_id`, and the
+/// frame, which its window shows at `scale`; `None` while its surface is not here, which it is
+/// then remembered for.
+fn next_picture(
+    state: &mut State,
+    task_id: i32,
+    texture_id: u64,
+    content: (u32, u32),
+    scale: (u32, u32),
+) -> Option<(Vec<u64>, Result<ReadFrame, String>)> {
+    let Some(frame) = state.textures.get(&texture_id) else {
+        state.early.insert(task_id, (texture_id, content));
+        return None;
+    };
+    let read = read_surface(frame, content, 0, scale);
+    state.early.remove(&task_id);
+    Some((state.next.take_ids(task_id), read))
+}
+
+/// The window manager let go of task `task_id`'s surfaces: they go here too. The next frame
+/// comes in new ones.
+fn frames_released(state: &mut State, task_id: i32) {
+    state
+        .textures
+        .retain(|_, texture| texture.task_id != task_id);
+    state.awaited.retain(|_, (task, _)| *task != task_id);
+    state.early.remove(&task_id);
+}
+
+/// Answers the pictures `capture_ids` of the app with `frame`, encoded as a PNG on a thread of
+/// its own so the windows keep answering.
+fn answer_captures(
+    reports: Reports,
+    task_id: i32,
+    capture_ids: Vec<u64>,
+    frame: Option<Result<ReadFrame, String>>,
+) {
+    let send = move |capture: FrameCapture| {
+        capture.answer_all(&capture_ids, |capture| {
+            report(&reports, FromHost::FrameCaptured { task_id, capture })
+        })
+    };
+    // Each answer takes the name of its own picture.
+    let capture_id = 0;
+    let frame = match frame {
+        None => return send(FrameCapture::no_window(capture_id)),
+        Some(Err(why)) => return send(FrameCapture::failed(capture_id, why)),
+        Some(Ok(frame)) => frame,
+    };
+    let send_from_thread = send.clone();
+    if let Err(e) = std::thread::Builder::new()
+        .name(names().thread("screenshot"))
+        .spawn(move || {
+            send_from_thread(FrameCapture::of(
+                capture_id,
+                (frame.shot.width, frame.shot.height),
+                frame.scale,
+                frame.no_secure_layer,
+                || screenshot::png(&frame.shot),
+            ))
+        })
+    {
+        send(FrameCapture::failed(
+            capture_id,
+            format!("could not start encoding the frame: {e}"),
+        ));
+    }
+}
+
+/// Takes `texture` as texture `texture_id`, letting go of its task's surface the window manager
+/// made it in place of. The task's other surfaces still take frames.
+fn keep_texture(state: &mut State, texture_id: u64, texture: FrameSurface) {
+    let task_id = texture.task_id;
     // Its Mach port may have come after that of the surface that replaced it.
     let replaced = state
         .textures
         .iter()
-        .any(|(id, (task, _))| *task == task_id && replaces(*id, texture_id));
+        .any(|(id, kept)| kept.task_id == task_id && replaces(*id, texture_id));
     if replaced {
         return;
     }
     state
         .textures
-        .retain(|id, (task, _)| *task != task_id || !replaces(texture_id, *id));
-    state.textures.insert(texture_id, (task_id, surface));
+        .retain(|id, kept| kept.task_id != task_id || !replaces(texture_id, *id));
+    state.textures.insert(texture_id, texture);
 }
 
 /// From now on task `task_id`'s frames may arrive in texture `texture_id`: the surface with
-/// global ID `handle`, or, when `handle` is 0, the surface sent as a Mach port.
-fn texture(task_id: i32, texture_id: u64, handle: u64) {
+/// global ID `handle`, or, when `handle` is 0, the surface sent as a Mach port. Every frame in
+/// it is known to hold no secure layer when `no_secure_layer` says so.
+fn texture(task_id: i32, texture_id: u64, handle: u64, no_secure_layer: bool) {
+    let of = move |surface| FrameSurface {
+        task_id,
+        no_secure_layer,
+        surface,
+    };
     if handle == 0 {
         STATE.with(|state| {
             let mut state = state.borrow_mut();
             match state.arrived.remove(&texture_id) {
-                Some(surface) => keep_texture(&mut state, task_id, texture_id, surface),
+                Some(surface) => keep_texture(&mut state, texture_id, of(surface)),
                 None => {
-                    state.awaited.insert(texture_id, task_id);
+                    state.awaited.insert(texture_id, (task_id, no_secure_layer));
                 }
             }
         });
@@ -941,7 +1303,7 @@ fn texture(task_id: i32, texture_id: u64, handle: u64) {
         .and_then(Surface::lookup)
     {
         Ok(surface) => STATE.with(|state| {
-            keep_texture(&mut state.borrow_mut(), task_id, texture_id, surface);
+            keep_texture(&mut state.borrow_mut(), texture_id, of(surface));
         }),
         Err(why) => names().log(&format!("task {task_id}'s frames cannot be shown: {why}")),
     }
@@ -952,7 +1314,22 @@ fn surface_arrived(texture_id: u64, surface: Surface) {
     STATE.with(|state| {
         let mut state = state.borrow_mut();
         match state.awaited.remove(&texture_id) {
-            Some(task_id) => keep_texture(&mut state, task_id, texture_id, surface),
+            Some((task_id, no_secure_layer)) => {
+                keep_texture(
+                    &mut state,
+                    texture_id,
+                    FrameSurface {
+                        task_id,
+                        no_secure_layer,
+                        surface,
+                    },
+                );
+                if let Some((early, content)) = state.early.get(&task_id).copied() {
+                    if early == texture_id {
+                        frame_for_pictures(&mut state, task_id, texture_id, content);
+                    }
+                }
+            }
             None => {
                 // Its FrameTexture is still on the way. Only the newest few are kept, so a
                 // surface whose announcement never comes is not held for long.
@@ -968,13 +1345,14 @@ fn surface_arrived(texture_id: u64, surface: Surface) {
 fn frame(task_id: i32, texture_id: u64, sequence: u64, content: (u32, u32)) {
     STATE.with(|state| {
         let mut state = state.borrow_mut();
+        frame_for_pictures(&mut state, task_id, texture_id, content);
         let State {
             windows,
             textures,
             reports,
             ..
         } = &mut *state;
-        if let (Some(window), Some((_, surface))) =
+        if let (Some(window), Some(FrameSurface { surface, .. })) =
             (windows.get_mut(&task_id), textures.get(&texture_id))
         {
             if let Err(why) = window.present_surface(texture_id, surface, content) {
@@ -1021,6 +1399,11 @@ pub struct HostGuest {
     pub model: &'static DisplayModel,
     pub name: &'static str,
     pub window_opened: fn(),
+    /// What the guest says of itself, for the dialogs of its system.
+    pub guest_model: &'static GuestModel,
+    /// The product's own icon, as an image file AppKit reads, which the Dock shows for a dialog
+    /// about no app.
+    pub product_icon: &'static [u8],
 }
 
 static GUEST: OnceLock<HostGuest> = OnceLock::new();
@@ -1054,6 +1437,10 @@ pub struct MacHostRun {
     pub key_map_model: &'static KeyMapModel,
     /// Listens to the game controllers, once the key maps run.
     pub listen_to_pads: Box<dyn FnOnce()>,
+    /// The way to the tasks' accessibility trees.
+    pub trees: AppTrees,
+    /// The guest's role for an accessibility node.
+    pub node_role: fn(&Node) -> Role,
     /// The app's shortcuts in its Dock menu.
     pub dock_shortcuts: Box<dyn DockShortcuts>,
 }
@@ -1144,9 +1531,15 @@ pub fn run_window_host(host: MacHostRun) -> Result<(), String> {
         state.files = Some(files);
         state.drags = Some(drags);
         state.records = host.records.map(|places| (places, package.clone()));
+        state.package = package.clone();
     });
     watch_screen_parameters();
     watch_reduce_motion();
+    super::accessibility::start(super::accessibility::AxGuest {
+        trees: host.trees,
+        role: host.node_role,
+        tasks: tasks.clone(),
+    });
 
     std::thread::Builder::new()
         .name(names().thread("messages"))
@@ -1165,8 +1558,11 @@ pub fn run_window_host(host: MacHostRun) -> Result<(), String> {
             let Some(body) = envelope.body else { continue };
             match body {
                 Body::FrameTexture(t) => {
-                    on_main(move || texture(t.task_id, t.texture_id, t.handle))
+                    on_main(move || texture(t.task_id, t.texture_id, t.handle, t.no_secure_layer))
                 }
+                Body::FramesReleased(released) => on_main(move || {
+                    STATE.with(|state| frames_released(&mut state.borrow_mut(), released.task_id))
+                }),
                 Body::Frame(f) => {
                     on_main(move || frame(f.task_id, f.texture_id, f.sequence, (f.width, f.height)))
                 }
@@ -1212,8 +1608,12 @@ mod tests {
     fn fr58_the_window_host_keeps_every_surface_its_task_still_draws_into() {
         let mut state = State::default();
         let mut keep = |task_id: i32, texture_id: u64| {
-            let surface = Surface::create(16, 16, false).expect("a surface");
-            keep_texture(&mut state, task_id, texture_id, surface);
+            let texture = FrameSurface {
+                task_id,
+                no_secure_layer: false,
+                surface: Surface::create(16, 16, false).expect("a surface"),
+            };
+            keep_texture(&mut state, texture_id, texture);
             let mut kept: Vec<u64> = state.textures.keys().copied().collect();
             kept.sort_unstable();
             kept
@@ -1232,6 +1632,60 @@ mod tests {
         assert_eq!(keep(7, again), [first[0], first[2], other, again]);
         // The one it replaced, coming late, is not kept.
         assert_eq!(keep(7, first[1]), [first[0], first[2], other, again]);
+    }
+
+    #[test]
+    fn fr45_a_minimized_windows_picture_is_the_frame_that_comes_and_its_surface_goes_after() {
+        let mut state = State::default();
+        let surface = |no_secure_layer| {
+            let surface = Surface::create(2, 1, false).expect("a surface");
+            surface
+                .write_rgba(2, 1, &[1, 2, 3, 255, 4, 5, 6, 255])
+                .expect("the frame");
+            FrameSurface {
+                task_id: 7,
+                no_secure_layer,
+                surface,
+            }
+        };
+        let id = surface_id(1, 0);
+        state.next.wait(7, 40, ());
+        state.next.wait(7, 41, ());
+        // The frame came before its surface's Mach port: the pictures wait on.
+        assert!(next_picture(&mut state, 7, id, (2, 1), (1, 1)).is_none());
+        assert_eq!(state.early.get(&7), Some(&(id, (2, 1))));
+        assert!(state.next.wait_for(7));
+        keep_texture(&mut state, id, surface(true));
+        let (ids, read) = next_picture(&mut state, 7, id, (2, 1), (1, 1)).expect("the frame");
+        assert_eq!(ids, [40, 41]);
+        let read = read.expect("read");
+        assert_eq!(read.shot.rgba, [1, 2, 3, 255, 4, 5, 6, 255]);
+        assert!(read.no_secure_layer);
+        assert!(state.early.is_empty());
+        assert!(!state.next.wait_for(7));
+        // A frame that may hold a secure layer says so, and leaves without its pixels.
+        let id = surface_id(2, 0);
+        keep_texture(&mut state, id, surface(false));
+        let (_, read) = next_picture(&mut state, 7, id, (2, 1), (1, 1)).expect("the frame");
+        assert!(!read.expect("read").no_secure_layer);
+        // The window manager let go of them: none is held for the minimized window.
+        state.awaited.insert(surface_id(3, 1), (7, true));
+        frames_released(&mut state, 7);
+        assert!(state.textures.is_empty() && state.awaited.is_empty());
+    }
+
+    #[test]
+    fn fr41_a_system_dialog_without_an_owner_is_in_the_taskbar() {
+        // Its program is in the Dock and the app switcher for it, also beside an app's overlay.
+        assert!(in_dock([Some((true, false))]));
+        assert!(in_dock([Some((false, false)), Some((true, false))]));
+        // An app's overlays alone do not put it there; a task's window does as always, with or
+        // without a dialog over it.
+        assert!(!in_dock([Some((false, false)), Some((false, false))]));
+        assert!(in_dock([None]));
+        assert!(in_dock([None, Some((true, true))]));
+        // A dialog a window owns is not a reason of its own.
+        assert!(!in_dock([Some((true, true))]));
     }
 
     #[test]

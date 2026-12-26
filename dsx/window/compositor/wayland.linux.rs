@@ -12,24 +12,38 @@
 //! The widgets placed on the desktop are surfaces of their own on the desktop's layer
 //! (`widgets`), which the platform-neutral widget desk drives.
 
+#[path = "wayland/asked.linux.rs"]
+mod asked;
 #[path = "wayland/data.linux.rs"]
 mod data;
 #[path = "wayland/drag_files.linux.rs"]
 pub mod drag_files;
 #[path = "wayland/dropped_files.linux.rs"]
 pub mod dropped_files;
+#[path = "wayland/framed.linux.rs"]
+mod framed;
 #[path = "wayland/gpu.linux.rs"]
 mod gpu;
 #[path = "wayland/key_map.linux.rs"]
 mod key_map;
+#[path = "wayland/looks.linux.rs"]
+mod looks;
 #[path = "wayland/menu.linux.rs"]
 mod menu;
+#[path = "wayland/offers.linux.rs"]
+pub mod offers;
+#[path = "wayland/outputs.linux.rs"]
+mod outputs;
 #[path = "wayland/pip.linux.rs"]
 pub mod pip;
 #[path = "wayland/pointer_lock.linux.rs"]
 mod pointer_lock;
+#[path = "wayland/popup.linux.rs"]
+mod popup;
 #[path = "wayland/presented.linux.rs"]
 mod presented;
+#[path = "wayland/scheme.linux.rs"]
+mod scheme;
 #[path = "wayland/screenshot_folder.linux.rs"]
 pub mod screenshot_folder;
 #[path = "wayland/seat.linux.rs"]
@@ -41,7 +55,7 @@ pub mod widgets;
 #[path = "wayland/window.linux.rs"]
 mod window;
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::os::fd::{AsFd, AsRawFd};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -51,10 +65,12 @@ use std::time::{Duration, Instant};
 
 use crate::compositor::display_model::DisplayModel;
 use crate::compositor::window_hosts::FromHost;
+use crate::compositor::window_monitor::MonitorScreen;
+use crate::guest_model::GuestModel;
 use crate::input::InputEvent;
 use crate::key_map::KeyMapModel;
 use dsx_base::ui_language::UiLanguage;
-use wayland_client::globals::{registry_queue_init, GlobalListContents};
+use wayland_client::globals::registry_queue_init;
 use wayland_client::protocol::wl_subcompositor::WlSubcompositor;
 use wayland_client::protocol::{
     wl_buffer::{self, WlBuffer},
@@ -62,9 +78,8 @@ use wayland_client::protocol::{
     wl_data_device::WlDataDevice,
     wl_data_device_manager::WlDataDeviceManager,
     wl_keyboard::WlKeyboard,
-    wl_output,
+    wl_output::WlOutput,
     wl_pointer::WlPointer,
-    wl_registry,
     wl_seat::WlSeat,
     wl_shm::WlShm,
     wl_surface::WlSurface,
@@ -75,17 +90,18 @@ use wayland_protocols::wp::cursor_shape::v1::client::{
     wp_cursor_shape_device_v1::WpCursorShapeDeviceV1,
     wp_cursor_shape_manager_v1::WpCursorShapeManagerV1,
 };
+use wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1;
 use wayland_protocols::wp::linux_dmabuf::zv1::client::zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1;
 use wayland_protocols::wp::tablet::zv2::client::zwp_tablet_manager_v2::ZwpTabletManagerV2;
 use wayland_protocols::wp::text_input::zv3::client::{
     zwp_text_input_manager_v3::ZwpTextInputManagerV3, zwp_text_input_v3::ZwpTextInputV3,
 };
 use wayland_protocols::wp::viewporter::client::wp_viewporter::WpViewporter;
-use wayland_protocols::xdg::decoration::zv1::client::{
-    zxdg_decoration_manager_v1::ZxdgDecorationManagerV1,
-    zxdg_toplevel_decoration_v1::ZxdgToplevelDecorationV1,
-};
+use wayland_protocols::xdg::activation::v1::client::xdg_activation_v1::XdgActivationV1;
+use wayland_protocols::xdg::decoration::zv1::client::zxdg_decoration_manager_v1::ZxdgDecorationManagerV1;
 use wayland_protocols::xdg::shell::client::xdg_wm_base::{self, XdgWmBase};
+use wayland_protocols::xdg::toplevel_icon::v1::client::xdg_toplevel_icon_manager_v1::XdgToplevelIconManagerV1;
+use wayland_protocols::xdg::xdg_output::zv1::client::zxdg_output_manager_v1::ZxdgOutputManagerV1;
 use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::ZwlrLayerShellV1;
 
 use crate::input::xkb::Keyboard;
@@ -130,6 +146,16 @@ pub enum Event {
     /// The outputs came, went or changed their scale: the scale of each now, so the guest is
     /// told the title bar band a window shows at each.
     Outputs(Vec<u32>),
+    /// The outputs as a guest whose apps are told of the monitors hears of them
+    /// ([`GuestModel::follows_windows`]): each one's name, place, size, scale and refresh rate.
+    Screens(Vec<MonitorScreen>),
+    /// The desktop is done with this image of an app's ([`State::add_app_image`]), which the app
+    /// may draw in again.
+    BufferReleased { display_id: u32, slot: u32 },
+    /// The files of what another program offers are known.
+    FilesListed(offers::Listed),
+    /// The user has a dark desktop, or a light one (`scheme.linux.rs`).
+    Dark(bool),
 }
 
 /// Wakes the session's loop when another thread has something for it.
@@ -186,6 +212,9 @@ pub struct DesktopNames {
     pub app_id: fn(&str) -> String,
     /// The `app_id` of a widget's window.
     pub widget_app_id: &'static str,
+    /// The `app_id` of a dialog of the system about no app, whose entry has the product's name
+    /// and icon.
+    pub dialog_app_id: &'static str,
     /// The name of the subsystem's settings, where a widget is removed when its menu cannot be
     /// drawn.
     pub settings: &'static str,
@@ -195,6 +224,8 @@ pub struct DesktopNames {
     pub key_maps: &'static KeyMapModel,
     /// The guest's name, for what is read of a dragged file.
     pub guest: &'static str,
+    /// The guest, which says which dialogs of the system go by the product.
+    pub guest_model: &'static GuestModel,
     /// Opens the widget picker to stack a widget on the widget `stack_with`.
     pub open_widget_picker: fn(i32) -> Result<(), String>,
 }
@@ -239,6 +270,13 @@ pub struct State {
     pub(crate) tablet_manager: Option<ZwpTabletManagerV2>,
     pub(crate) dmabuf: Option<ZwpLinuxDmabufV1>,
     pub(crate) viewporter: Option<WpViewporter>,
+    /// What says a window's scale between two whole ones; only for a guest that draws at one.
+    pub(crate) fractional_scales: Option<WpFractionalScaleManagerV1>,
+    /// What brings a window to the front when its app asks.
+    pub(crate) activation: Option<XdgActivationV1>,
+    /// What takes a window's icon, for a guest that gives them, and the side the desktop wants.
+    pub(crate) icons: Option<XdgToplevelIconManagerV1>,
+    pub(crate) icon_side: Option<u32>,
     pub(crate) subcompositor: Option<WlSubcompositor>,
     /// The desktop's presentation-time protocol, which says when a frame reached the screen,
     /// and the clock its times are on (`wp_presentation`).
@@ -246,6 +284,9 @@ pub struct State {
         wayland_protocols::wp::presentation_time::client::wp_presentation::WpPresentation,
     >,
     pub(crate) presentation_clock: Option<u32>,
+    /// The formats and modifiers of the GPU buffers the desktop shows, for a guest whose apps
+    /// draw in buffers of their own ([`GuestModel::apps_own_buffers`]).
+    pub(crate) gpu_formats: BTreeSet<(u32, u64)>,
     /// Each display's GPU images, as the desktop's buffers, by display and slot.
     pub(crate) gpu_buffers: HashMap<(u32, u32), gpu::GpuBuffer>,
     /// What reads GPU frames back in a layout the CPU cannot read, made the first time one
@@ -264,17 +305,22 @@ pub struct State {
     /// Whether the input method is on for the window that has the keyboard: off where the
     /// guest's focused view takes no text.
     pub(crate) text_input_enabled: bool,
-    /// Each output's scale and size in pixels.
-    pub(crate) outputs: HashMap<u32, (i32, (i32, i32))>,
-    /// Each output's current refresh rate, in millihertz.
-    pub(crate) output_refresh: HashMap<u32, i32>,
+    /// The outputs, by global name.
+    pub(crate) outputs: BTreeMap<u32, outputs::Known>,
+    /// What says where each output is; only for a guest whose apps are told of the monitors.
+    pub(crate) output_places: Option<ZxdgOutputManagerV1>,
     /// Records the outputs' rates, scales and sizes for the subsystem's service.
     pub(crate) output_records: Box<dyn OutputRecords>,
     /// Whether the desktop's theme is dark, as last said.
     pub(crate) dark: bool,
+    /// The desktop's portal is asked whether it is.
+    pub(crate) follows_scheme: bool,
     pub(crate) windows: BTreeMap<i32, Window>,
     pub(crate) seat_state: seat::SeatState,
+    pub(crate) looks: looks::Looks,
     pub(crate) data_state: data::DataState,
+    /// The offers in every format, for a guest whose apps are desktop apps.
+    pub(crate) offers: Option<offers::Offers>,
     pub(crate) xkb: Option<Keyboard>,
     pub(crate) events: Events,
     /// The serial of the user's last input, which moving a window or setting the clipboard
@@ -286,10 +332,15 @@ pub struct State {
     pub(crate) text: Option<crate::compositor::text::Text>,
     /// The window menu while it is open.
     pub(crate) menu: Option<menu::Menu>,
+    /// The pictures of the windows the desktop does not show, each answered from its window's
+    /// next frame.
+    pub(crate) next: crate::compositor::next_frame::NextFrames,
     /// The widget windows on the desktop.
     pub(crate) widgets: widgets::Widgets,
     /// The session's interface language, for the window menu's words.
     pub(crate) language: UiLanguage,
+    /// How the apps want their popups placed, by the popup's task.
+    pub(crate) popup_places: BTreeMap<i32, crate::compositor::popup_place::PopupPlace>,
     /// Where each app's overlay windows lie on the desktop, by package.
     pub(crate) overlay_planes:
         HashMap<String, crate::compositor::overlay_windows::OverlayPlane>,
@@ -312,7 +363,7 @@ impl Desktop {
         let _ = NAMES.set(setup.names);
         let connection = Connection::connect_to_env()
             .map_err(|error| format!("cannot reach the Wayland display: {error}"))?;
-        let (globals, queue) = registry_queue_init::<State>(&connection)
+        let (globals, mut queue) = registry_queue_init::<State>(&connection)
             .map_err(|error| format!("the Wayland display did not list its globals: {error}"))?;
         let qh = queue.handle();
         let missing = |what: &str| format!("the Wayland display has no {what}");
@@ -333,26 +384,33 @@ impl Desktop {
         let pointer_constraints = globals.bind(&qh, 1..=1, ()).ok();
         let relative_pointers = globals.bind(&qh, 1..=1, ()).ok();
         let tablet_manager = globals.bind(&qh, 1..=1, ()).ok();
-        let dmabuf = globals.bind(&qh, 3..=4, ()).ok();
-        let viewporter = globals.bind(&qh, 1..=1, ()).ok();
+        let icons = (setup.names.guest_model.gives_icons)
+            .then(|| globals.bind(&qh, 1..=1, ()).ok())
+            .flatten();
+        // Version 3 says its formats one by one, for apps that are told of them, and later ones
+        // in a table.
+        let apps_own_buffers = setup.names.guest_model.apps_own_buffers;
+        let versions = 3..=if apps_own_buffers { 3 } else { 4 };
+        let dmabuf = globals.bind(&qh, versions, ()).ok();
+        let viewporter: Option<WpViewporter> = globals.bind(&qh, 1..=1, ()).ok();
+        // Shown through the viewporter.
+        let fractional_scales = (setup.names.guest_model.fractional_scales && viewporter.is_some())
+            .then(|| globals.bind(&qh, 1..=1, ()).ok())
+            .flatten();
         let subcompositor = globals.bind(&qh, 1..=1, ()).ok();
         let presentation = globals.bind(&qh, 1..=1, ()).ok();
         let layer_shell: Option<ZwlrLayerShellV1> = globals.bind(&qh, 1..=4, ()).ok();
-        let x11 = if layer_shell.is_none() {
+        // For windows that float over the others, which no desktop app has: it takes them from the
+        // desktop as any other. An X server that nothing uses is not started.
+        let floats = !setup.names.guest_model.follows_windows;
+        let x11 = if floats && layer_shell.is_none() {
             crate::compositor::x11_pip::X11Pip::connect(events.clone())
         } else {
             None
         };
-        for global in globals.contents().clone_list() {
-            if global.interface == wl_output::WlOutput::interface().name {
-                let _ = globals.registry().bind::<wl_output::WlOutput, _, _>(
-                    global.name,
-                    global.version.min(4),
-                    &qh,
-                    global.name,
-                );
-            }
-        }
+        let output_places = (setup.names.guest_model.follows_windows)
+            .then(|| globals.bind(&qh, 2..=3, ()).ok())
+            .flatten();
         let xkb = Keyboard::new().ok();
         let text = match crate::compositor::text::Text::load() {
             Ok(text) => Some(text),
@@ -380,9 +438,14 @@ impl Desktop {
             tablet_manager,
             dmabuf,
             viewporter,
+            fractional_scales,
+            activation: globals.bind(&qh, 1..=1, ()).ok(),
+            icons,
+            icon_side: None,
             subcompositor,
             presentation,
             presentation_clock: None,
+            gpu_formats: BTreeSet::new(),
             gpu_buffers: HashMap::new(),
             dmabuf_reader: gpu::Reader::default(),
             layer_shell,
@@ -395,27 +458,43 @@ impl Desktop {
             data_device: None,
             text_input: None,
             text_input_enabled: false,
-            outputs: HashMap::new(),
-            output_refresh: HashMap::new(),
+            outputs: BTreeMap::new(),
+            output_places,
             output_records: setup.outputs,
             dark: false,
+            follows_scheme: false,
             windows: BTreeMap::new(),
             seat_state: seat::SeatState::default(),
+            looks: looks::Looks::default(),
             data_state: data::DataState::default(),
+            offers: (setup.names.guest_model.follows_windows)
+                .then(|| offers::Offers::new(globals.bind(&qh, 1..=1, ()).ok())),
             xkb,
             events,
             serial: 0,
             app_looks: HashMap::new(),
             text,
             menu: None,
+            next: Default::default(),
             widgets,
             language,
+            popup_places: BTreeMap::new(),
             overlay_planes: HashMap::new(),
             key_maps: key_map::KeyMaps::new(language),
             blocked: HashSet::new(),
         };
+        for global in globals.contents().clone_list() {
+            if global.interface == WlOutput::interface().name {
+                state.add_output(globals.registry(), global.name, global.version);
+            }
+        }
         if let Some(seat) = seat {
             state.seat_ready(seat);
+        }
+        if apps_own_buffers {
+            // The first app is told the formats before it draws.
+            (queue.roundtrip(&mut state))
+                .map_err(|error| format!("the Wayland display does not answer: {error}"))?;
         }
         Ok(Desktop { queue, state })
     }
@@ -519,119 +598,6 @@ impl State {
         }
         self.events.send(Event::Input(input));
     }
-
-    /// The scale of the output with global name `name`.
-    pub(crate) fn output_scale(&self, name: u32) -> u32 {
-        self.outputs
-            .get(&name)
-            .map(|(scale, _)| (*scale).max(1) as u32)
-            .unwrap_or(1)
-    }
-
-    /// The size of the first output, in logical units: the area a picture-in-picture
-    /// window is placed against.
-    pub(crate) fn work_area(&self) -> (i32, i32) {
-        self.outputs
-            .values()
-            .next()
-            .map(|(scale, (width, height))| {
-                let scale = (*scale).max(1);
-                (width / scale, height / scale)
-            })
-            .unwrap_or((1920, 1080))
-    }
-}
-
-impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for State {
-    fn event(
-        state: &mut Self,
-        registry: &wl_registry::WlRegistry,
-        event: wl_registry::Event,
-        _: &GlobalListContents,
-        _: &Connection,
-        qh: &QueueHandle<Self>,
-    ) {
-        match event {
-            wl_registry::Event::Global {
-                name,
-                interface,
-                version,
-            } if interface == wl_output::WlOutput::interface().name => {
-                let _ = registry.bind::<wl_output::WlOutput, _, _>(name, version.min(4), qh, name);
-            }
-            wl_registry::Event::GlobalRemove { name } => {
-                if state.outputs.remove(&name).is_some() {
-                    state.record_outputs();
-                }
-                if state.output_refresh.remove(&name).is_some() {
-                    state.record_refresh();
-                }
-            }
-            _ => {}
-        }
-    }
-}
-
-impl Dispatch<wl_output::WlOutput, u32> for State {
-    fn event(
-        state: &mut Self,
-        _: &wl_output::WlOutput,
-        event: wl_output::Event,
-        name: &u32,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
-        let entry = state.outputs.entry(*name).or_insert((1, (0, 0)));
-        match event {
-            wl_output::Event::Scale { factor } => {
-                entry.0 = factor;
-                state.record_outputs();
-            }
-            wl_output::Event::Mode {
-                flags: wayland_client::WEnum::Value(flags),
-                width,
-                height,
-                refresh,
-            } if flags.contains(wl_output::Mode::Current) => {
-                entry.1 = (width, height);
-                // An output that sends no scale has a scale of 1, known once it has a mode.
-                state.record_outputs();
-                if state.output_refresh.insert(*name, refresh) != Some(refresh) {
-                    state.record_refresh();
-                }
-            }
-            _ => {}
-        }
-    }
-}
-
-impl State {
-    /// Records the fastest output's refresh rate for the service.
-    fn record_refresh(&mut self) {
-        let rates: Vec<i32> = self.output_refresh.values().copied().collect();
-        if let Err(why) = self.output_records.refresh(rates) {
-            names().log(&why);
-        }
-    }
-
-    /// Records the outputs' scales and sizes for the service, and tells the session the scale
-    /// of each, for the title bar band at each.
-    fn record_outputs(&mut self) {
-        let scales: Vec<u32> = self
-            .outputs
-            .values()
-            .map(|(scale, _)| (*scale).max(1) as u32)
-            .collect();
-        self.events.send(Event::Outputs(scales));
-        let outputs: Vec<Output> = self
-            .outputs
-            .iter()
-            .map(|(&name, &(scale, size))| Output { name, scale, size })
-            .collect();
-        if let Err(why) = self.output_records.outputs(outputs) {
-            names().log(&why);
-        }
-    }
 }
 
 impl Dispatch<XdgWmBase, ()> for State {
@@ -652,8 +618,8 @@ impl Dispatch<XdgWmBase, ()> for State {
 delegate_noop!(State: ignore WlCompositor);
 delegate_noop!(State: ignore WlShm);
 delegate_noop!(State: ignore wayland_client::protocol::wl_shm_pool::WlShmPool);
+delegate_noop!(State: ignore WpFractionalScaleManagerV1);
 delegate_noop!(State: ignore ZxdgDecorationManagerV1);
-delegate_noop!(State: ignore ZxdgToplevelDecorationV1);
 delegate_noop!(State: ignore WlDataDeviceManager);
 delegate_noop!(State: ignore ZwpTextInputManagerV3);
 delegate_noop!(State: ignore WpCursorShapeManagerV1);

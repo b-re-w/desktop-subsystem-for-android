@@ -558,6 +558,98 @@ fn fr49_a_page_that_goes_home_keeps_its_bytes_and_is_the_processs_own() {
     assert_eq!(read(g.at + PAGE), page(5));
 }
 
+/// How a collector of garbage moves what it keeps: a copy, and the change that maps it. Each holds
+/// what the page held at that point among the changes, whatever happens to the page after.
+#[test]
+fn fr49_a_copy_of_its_own_page_is_mapped_with_what_the_page_held_then() {
+    let mut g = guest();
+    let copy = |at: u64, from: u64| Change::Copy {
+        at: at * PAGE,
+        from: from * PAGE,
+    };
+    let (from, to) = (g.at, g.at + 32 * PAGE);
+    g.space.apply([own(from, 1, 0)]).unwrap();
+    // More of them than the process makes copies in at once.
+    for page in 1..=20u64 {
+        fill(from, page as u8);
+        g.space
+            .apply([copy(page, 0), own(to + page * PAGE, 1, page * PAGE)])
+            .unwrap();
+    }
+    fill(from, 99);
+    for page in 1..=20u64 {
+        assert_eq!(read(to + page * PAGE), self::page(page as u8));
+        assert_eq!(access_at(to + page * PAGE).as_deref(), Some("rw-p"));
+    }
+    // The page goes right after it was copied, and the copy may only be read.
+    let read_only = Change::MapOwn {
+        guest: to,
+        pages: 1,
+        at: 21 * PAGE,
+        own: 21 * PAGE,
+        access: Access::READ,
+    };
+    let gone = [
+        Change::Unmap {
+            guest: from,
+            pages: 1,
+        },
+        Change::Drop {
+            pages: 1,
+            at: 0,
+            own: 0,
+        },
+    ];
+    g.space.apply([copy(21, 0), read_only]).unwrap();
+    g.space.apply(gone).unwrap();
+    assert_eq!(read(to), self::page(99));
+    assert_eq!(access_at(to).as_deref(), Some("r--p"));
+    // One that the kernel took away and keeps, and one the process never had.
+    g.space
+        .apply([
+            Change::Unmap {
+                guest: to,
+                pages: 1,
+            },
+            copy(22, 21),
+            own(from, 1, 22 * PAGE),
+            copy(23, 40),
+            own(from + PAGE, 1, 23 * PAGE),
+        ])
+        .unwrap();
+    assert_eq!(read(from), self::page(99));
+    assert_eq!(read(from + PAGE), self::page(0));
+    fill(from + PAGE, 5);
+    assert_eq!(read(from + PAGE), self::page(5));
+}
+
+/// The kernel did not map the copy after all, or not yet: it is on its place, where the kernel's
+/// process finds it, and is mapped from there.
+#[test]
+fn fr49_a_copy_that_is_not_mapped_next_is_on_its_place() {
+    let mut g = guest();
+    let room = g.space.room();
+    g.space.apply([own(g.at, 1, 0)]).unwrap();
+    fill(g.at, 7);
+    let copies = [1, 2].map(|at| Change::Copy {
+        at: at * PAGE,
+        from: 0,
+    });
+    g.space.apply(copies).unwrap();
+    assert_eq!(read(room.shelf(PAGE)), page(7));
+    assert_eq!(read(room.shelf(2 * PAGE)), page(7));
+    g.space.apply([own(g.at + PAGE, 1, PAGE)]).unwrap();
+    assert_eq!(read(g.at + PAGE), page(7));
+    g.space
+        .apply([Change::Drop {
+            pages: 1,
+            at: 2 * PAGE,
+            own: 2 * PAGE,
+        }])
+        .unwrap();
+    assert!(peek(room.shelf(2 * PAGE)).is_err());
+}
+
 #[test]
 fn fr49_a_dropped_page_goes_and_comes_back_as_zeros() {
     let mut g = guest();

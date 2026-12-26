@@ -36,10 +36,12 @@ use dsa_host_core::root_approval::RootApproval;
 use dsa_host_core::session::Session;
 use dsa_host_core::settings::SettingsStore;
 use dsa_host_core::update::current::{current_image, CurrentImage};
+use dsa_host_core::update::restart::ImageRestart;
 use dsa_host_core::update::service::{
     follow_waiting_image, open_updates_or_disable, run_update_checks, StoreVersions, UpdateCheck,
     Updates, UpdatingAndroid,
 };
+use dsa_host_core::update::web;
 use dsa_host_unix::paths::{Layout, UnixHostPaths};
 use dsa_host_unix::socket::UnixLocalListener;
 use dsa_transport::Stop;
@@ -234,6 +236,21 @@ fn start_direct_mapped(
     updates: Option<&Updates>,
     build: &str,
 ) -> Arc<DirectMappedImages> {
+    let store = open_system_disks(config, build);
+    let log_build = build.to_string();
+    DirectMappedImages::start(
+        store,
+        dsa_host_core::direct_mapped_disk::worker::current_image(
+            updates.map(|u| Arc::clone(&u.store)),
+            config.image_dir.clone(),
+        ),
+        Box::new(lower_this_thread),
+        Arc::new(move |line: &str| eprintln!("{log_build}: {line}")),
+    )
+}
+
+/// The uncompressed system disks, in the machine's folder.
+fn open_system_disks(config: &HostConfig, build: &str) -> Store {
     let folder = config.machine_dir.join("direct-mapped");
     if let Err(why) = std::fs::create_dir_all(&folder) {
         eprintln!(
@@ -245,21 +262,24 @@ fn start_direct_mapped(
         use std::os::unix::fs::PermissionsExt;
         let _ = std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755));
     }
-    let (config, updates, log_build) = (config.clone(), updates.cloned(), build.to_string());
-    DirectMappedImages::start(
-        Store::new(folder),
-        Box::new(move || {
-            let CurrentImage { dir, version, .. } = current_image(
-                updates.as_ref().map(|u| u.store.as_ref()),
-                config.image_dir.as_deref(),
-            )
-            .ok()?;
-            let version = version
-                .or_else(|| dsa_host_core::direct_mapped_disk::worker::image_version(&dir))?;
-            Some((version, dir))
-        }),
-        Box::new(lower_this_thread),
-        Arc::new(move |line: &str| eprintln!("{log_build}: {line}")),
+    Store::new(folder)
+}
+
+/// Makes the system disk of the image the installed package brought, before the service is started
+/// with it (`dsa_host_core::direct_mapped_disk::worker::ready_installed_image`).
+pub fn ready_image(config: &HostConfig, build: &str) -> Result<(), String> {
+    let (Some(root), Some(image), Some(_)) = (
+        &config.images_dir,
+        &config.first_image,
+        &config.kernel_process,
+    ) else {
+        return Ok(());
+    };
+    dsa_host_core::direct_mapped_disk::worker::ready_installed_image(
+        &open_system_disks(config, build),
+        root,
+        image,
+        &|line: &str| eprintln!("{build}: {line}"),
     )
 }
 
@@ -371,9 +391,11 @@ pub(crate) fn follow_monitors(session: &Arc<Session>, user: &str) {
 }
 
 /// `session` as the user's Android, which follows the image updates where the service has them.
+/// `image_restart` is the one its boots say their image to.
 pub(crate) fn as_user_android(
     session: Arc<Session>,
     updates: Option<&Updates>,
+    image_restart: Arc<ImageRestart>,
 ) -> Arc<dyn UserAndroid> {
     match updates {
         None => session as Arc<dyn UserAndroid>,
@@ -385,7 +407,7 @@ pub(crate) fn as_user_android(
                 boot_timeout: updates.boot_timeout,
                 trial_running: Arc::clone(&updates.trial_running),
                 rollback: Default::default(),
-                image_restart: Default::default(),
+                image_restart,
                 check_now: Arc::clone(&updates.check_now),
             });
             // An image downloaded while the user's Android runs is applied by restarting it.
@@ -404,15 +426,27 @@ pub fn host_logs_of(user: &str) -> Vec<HostFile> {
     let rights = uid_of(user)
         .and_then(crate::kernel_android::folders_of)
         .map(|folders| crate::kernel_android::rights_of(&folders));
-    dsa_host_core::console_log::diagnostic_files(&files.console_log)
-        .into_iter()
-        .map(|(name, path)| HostFile {
-            name: name.into(),
-            path,
-            only_user: None,
+    let logs = dsa_host_core::console_log::diagnostic_files(&files.console_log);
+    let mut opened = open_logs(&logs, &rights);
+    opened.extend(boot_records(&files.console_log, rights));
+    opened
+}
+
+/// Opens `logs`, each its name in the archive and where it is. They are
+/// opened with the user's `rights`.
+fn open_logs(logs: &[(&str, PathBuf)], rights: &Result<FileAccess, String>) -> Vec<HostFile> {
+    let mut opened = Vec::new();
+    let done = rights.clone().and_then(|as_user| {
+        as_user(&mut || {
+            opened = (logs.iter())
+                .map(|(name, path)| HostFile::open(*name, path, None))
+                .collect();
         })
-        .chain(boot_records(&files.console_log, rights))
-        .collect()
+    });
+    if let Err(why) = done {
+        eprintln!("the logs of the user's Android are left out: {why}");
+    }
+    opened
 }
 
 /// What is kept of the boots whose console is in `console_log`. The folder is the user's, so it is
@@ -497,7 +531,7 @@ pub fn serve(config: HostConfig, build: &str, stop_signal: Stop) -> Result<(), S
     // The direct-mapped system disk of a new image is made as soon as the image is there, in
     // the background, before the next start of Android needs it.
     if let Some(updates) = &updates {
-        direct_mapped.follow(&updates.store);
+        direct_mapped.keep_only_copies(&updates.store);
     }
     if let Some(store) = &config.images_dir {
         let leftovers = crate::vm_leftovers::of_machine(store);
@@ -515,7 +549,7 @@ pub fn serve(config: HostConfig, build: &str, stop_signal: Stop) -> Result<(), S
         let stop = stop_signal.clone();
         if let Err(error) = thread::Builder::new()
             .name("dsa-updates".into())
-            .spawn(move || run_update_checks(check, &crate::fetch::CurlFetch, &stop))
+            .spawn(move || run_update_checks(check, &web(crate::VERSION), &stop))
         {
             eprintln!("{build}: starting the update check failed: {error}");
         }
@@ -656,6 +690,9 @@ pub fn serve(config: HostConfig, build: &str, stop_signal: Stop) -> Result<(), S
             config.settings_dir(),
         )))
         .with_host_logs(Arc::new(host_logs_of))
+        // `dsa logcat` reads logd through Android's kernel where it is a program of this host:
+        // the service connects, which no user's program may, and passes the connection on.
+        .with_log_readers(Arc::new(dsa_host_unix::log_reader::pass_log_reader))
         .with_device_identities(
             Arc::new(FileDeviceIdentities::new(config.settings_dir())),
             Arc::new(move |_: &str| {
@@ -688,7 +725,7 @@ pub fn serve(config: HostConfig, build: &str, stop_signal: Stop) -> Result<(), S
     // Google Play, for a user who asks: downloaded from LiteGapps, or the mirror the
     // configuration names, and made ready in the service's own folder.
     let mut gapps = dsa_host_core::gapps::Source::new(
-        Arc::new(crate::fetch::CurlFetch),
+        Arc::new(web(crate::VERSION)),
         config.settings_dir().with_file_name("gapps"),
     );
     if let Some(project) = config.gapps_project.as_deref().filter(|p| !p.is_empty()) {
@@ -831,6 +868,33 @@ mod tests {
         assert!(boot_records(&console, Err("no such user".into())).is_empty());
         let refused: FileAccess = Arc::new(|_: &mut dyn FnMut()| Err("signed out".into()));
         assert!(boot_records(&console, Ok(refused)).is_empty());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn nfr5_a_users_logs_are_opened_with_the_users_rights_and_read_from_what_was_opened() {
+        let root = std::env::temp_dir().join(format!("dsa-user-logs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let log = root.join("android-console.log");
+        std::fs::write(&log, "the user's").unwrap();
+        let logs = [("host/android-console.log", log.clone())];
+        let theirs = Arc::new(Mutex::new(false));
+        let now = Arc::clone(&theirs);
+        let access: FileAccess = Arc::new(move |work: &mut dyn FnMut()| {
+            *now.lock().unwrap() = true;
+            work();
+            Ok(())
+        });
+        let opened = open_logs(&logs, &Ok(access));
+        assert!(*theirs.lock().unwrap());
+        std::fs::remove_file(&log).unwrap();
+        std::fs::write(&log, "another's").unwrap();
+        let text = std::io::read_to_string(opened[0].file.as_ref().unwrap()).unwrap();
+        assert_eq!(text, "the user's");
+        let refused: FileAccess = Arc::new(|_: &mut dyn FnMut()| Err("signed out".into()));
+        assert!(open_logs(&logs, &Ok(refused)).is_empty());
+        assert!(open_logs(&logs, &Err("no such user".into())).is_empty());
         std::fs::remove_dir_all(&root).unwrap();
     }
 

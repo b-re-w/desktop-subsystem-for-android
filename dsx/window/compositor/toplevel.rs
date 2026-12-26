@@ -37,6 +37,9 @@ pub const CAPTION_AT_100: u32 = 32;
 /// How deep the resize edges a window draws itself are, at 100%.
 pub const RESIZE_BORDER_AT_100: u32 = 6;
 
+/// A scale of 1, in the 120ths a scale is counted in.
+const WHOLE: u32 = 120;
+
 /// The states `xdg_toplevel.configure` carries that the window rules use.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct States {
@@ -138,8 +141,9 @@ pub struct Toplevel {
     pub task_id: i32,
     pub package: String,
     pub title: String,
-    /// The output scale the window is on: one logical unit is this many pixels.
-    pub scale: u32,
+    /// The scale the window has on its output, in 120ths, as the desktop counts it: 120 when
+    /// one logical unit is one pixel.
+    scale_120: u32,
     /// The window's size now, in pixels: its frame's, or the one the desktop gave it.
     pub shown: (u32, u32),
     /// The task's size in the guest, which pointer input is measured in.
@@ -186,6 +190,11 @@ pub struct Toplevel {
     /// band's height, and whether it has the title bar contract forced, which leaves out the
     /// icon's cell ([`CaptionLayout::for_app`]).
     pub app: AppTitleBar,
+    /// Whether it is the window of a desktop app, whose pixels are all the app's: the title bar
+    /// stands above them, and a full screen window shows none.
+    pub desktop_app: bool,
+    /// Whether this process draws the title bar, and neither the app nor the desktop.
+    pub own_bar: bool,
 }
 
 impl Toplevel {
@@ -201,7 +210,7 @@ impl Toplevel {
             task_id,
             package: package.into(),
             title: title.into(),
-            scale: 1,
+            scale_120: WHOLE,
             shown: size,
             task: size,
             frame_scale: (1, 1),
@@ -224,29 +233,71 @@ impl Toplevel {
             held: false,
             edge_swipe: EdgeSwipe::new(),
             app: AppTitleBar::default(),
+            desktop_app: false,
+            own_bar: true,
         }
     }
 
     /// The window's DPI: 96 at a scale of 1.
     pub fn dpi(&self) -> u32 {
-        BASE_DPI * self.scale.max(1)
+        (BASE_DPI * self.scale_120 + WHOLE / 2) / WHOLE
+    }
+
+    /// The scale in 120ths.
+    pub fn scale_120(&self) -> u32 {
+        self.scale_120
+    }
+
+    /// How many pixels a logical unit is.
+    pub fn scale_factor(&self) -> f64 {
+        f64::from(self.scale_120) / f64::from(WHOLE)
+    }
+
+    /// Whether a logical unit is a whole number of pixels, so a buffer says its scale itself.
+    pub fn has_whole_scale(&self) -> bool {
+        self.scale_120 % WHOLE == 0
+    }
+
+    /// The whole scale that is at least the window's: what a menu of it is drawn at, which the
+    /// desktop scales down.
+    pub fn whole_scale(&self) -> u32 {
+        self.scale_120.div_ceil(WHOLE)
     }
 
     /// A size in logical units as pixels.
     pub fn to_pixels(&self, (width, height): (i32, i32)) -> (u32, u32) {
-        let scale = self.scale.max(1);
-        (width.max(0) as u32 * scale, height.max(0) as u32 * scale)
+        let pixels = |units: i32| {
+            let parts = units.max(0) as u64 * u64::from(self.scale_120);
+            ((parts + u64::from(WHOLE / 2)) / u64::from(WHOLE)) as u32
+        };
+        (pixels(width), pixels(height))
     }
 
-    /// A size in pixels as logical units, rounded up so no pixel is lost.
+    /// A size in pixels as logical units: rounded up at a whole scale, so no pixel is lost, and
+    /// to the nearest between two, where a size the desktop gave comes back as it was.
     pub fn to_logical(&self, (width, height): (u32, u32)) -> (i32, i32) {
-        let scale = self.scale.max(1);
-        (width.div_ceil(scale) as i32, height.div_ceil(scale) as i32)
+        let over = if self.has_whole_scale() {
+            self.scale_120 - 1
+        } else {
+            self.scale_120 / 2
+        };
+        let units = |pixels: u32| {
+            let parts = u64::from(pixels) * u64::from(WHOLE) + u64::from(over);
+            (parts / u64::from(self.scale_120)) as i32
+        };
+        (units(width), units(height))
+    }
+
+    /// A place in the window in pixels as logical units, the unit it is in.
+    pub fn place_to_logical(&self, (x, y): (i32, i32)) -> (i32, i32) {
+        let units =
+            |pixels: i32| (i64::from(pixels) * i64::from(WHOLE) / i64::from(self.scale_120)) as i32;
+        (units(x), units(y))
     }
 
     /// A point in logical units as pixels of the window.
     pub fn point_to_pixels(&self, (x, y): (f64, f64)) -> (f64, f64) {
-        let scale = f64::from(self.scale.max(1));
+        let scale = self.scale_factor();
         (x * scale, y * scale)
     }
 
@@ -289,7 +340,7 @@ impl Toplevel {
     /// ([`Self::pointer_at`]), so its minimize and close stay in reach.
     pub fn has_caption(&self) -> bool {
         match self.mode.effective() {
-            WindowMode::Normal => true,
+            WindowMode::Normal => self.own_bar,
             WindowMode::Fullscreen => self.revealed,
             // An app overlay window shows only what its app drew.
             WindowMode::PictureInPicture | WindowMode::Overlay => false,
@@ -312,7 +363,7 @@ impl Toplevel {
     /// again.
     pub fn pointer_at(&mut self, y: Option<f64>) -> bool {
         // A title bar a touch brought out stays until a press in the app.
-        if self.held {
+        if self.held || self.desktop_app {
             return false;
         }
         let now = self.is_full_screen()
@@ -332,7 +383,7 @@ impl Toplevel {
     /// window draws again: in a full screen window with the bar hidden, a contact dragged
     /// down from the top edge brings it out and is cancelled in the app.
     pub fn touch(&mut self, input: WindowInput, time: u32) -> (SwipeStep, bool) {
-        let armed = self.is_full_screen() && !self.revealed;
+        let armed = self.is_full_screen() && !self.revealed && !self.desktop_app;
         let step = self.edge_swipe.input(input, self.dpi(), time, armed);
         let revealed = matches!(step, SwipeStep::Reveal(_));
         if revealed {
@@ -400,10 +451,25 @@ impl Toplevel {
         to_task_length(self.band_height(), self.frame_scale)
     }
 
+    /// The rows the title bar stands above a desktop app's frame, in the frame's pixels: the
+    /// window is as much higher than what its app draws. The title bar of any other app is over
+    /// the frame.
+    pub fn rows_above_frame(&self) -> u32 {
+        if self.desktop_app {
+            self.caption_rows_in_frame()
+        } else {
+            0
+        }
+    }
+
     /// The title bar's layout over the frame shown now. A maximized or full screen window,
     /// or one the user may not resize, has no edges to drag.
     pub fn caption_layout(&self) -> CaptionLayout {
-        let border = if self.states.maximized || self.states.fullscreen || !self.resizable {
+        let fixed = self.states.maximized || self.states.fullscreen || !self.resizable;
+        // The edges of a desktop app's window are not its title bar's ([`window_edge`]).
+        //
+        // [`window_edge`]: crate::input::seat_pointer::window_edge
+        let border = if fixed || self.desktop_app {
             0
         } else {
             scaled(RESIZE_BORDER_AT_100, self.dpi()).min(self.caption_height())
@@ -413,11 +479,17 @@ impl Toplevel {
         } else {
             0
         };
-        CaptionLayout::new(self.shown.0, height, self.dpi(), border).for_app(
+        let layout = CaptionLayout::new(self.shown.0, height, self.dpi(), border).for_app(
             self.app,
             self.dpi(),
             self.model,
-        )
+        );
+        if self.desktop_app && !self.resizable {
+            // A window of one size has nothing to maximize.
+            layout.without_maximize()
+        } else {
+            layout
+        }
     }
 
     /// The title bar's band when the guest has not been told it yet: its height, which is the
@@ -658,11 +730,19 @@ impl Toplevel {
     /// The output scale changed (`wl_surface.preferred_buffer_scale`, or the output the
     /// window entered). Returns the new DPI when it changed.
     pub fn rescale(&mut self, scale: u32) -> Option<u32> {
-        let scale = scale.max(1);
-        if scale == self.scale {
+        self.rescale_120(scale.max(1).saturating_mul(WHOLE))
+    }
+
+    /// The scale changed to this many 120ths (`wp_fractional_scale_v1.preferred_scale`), as
+    /// [`Self::rescale`] says it. A desktop that shows a pixel smaller than its own scales the
+    /// window down itself: a window of fewer pixels than units could not be exactly as large as
+    /// the desktop wants it.
+    pub fn rescale_120(&mut self, scale: u32) -> Option<u32> {
+        let scale = scale.clamp(WHOLE, 16 * WHOLE);
+        if scale == self.scale_120 {
             return None;
         }
-        self.scale = scale;
+        self.scale_120 = scale;
         self.proposed = None;
         // The size the desktop gave is in its units: it is another number of pixels now.
         if let Some(given) = self.kept {
@@ -718,6 +798,97 @@ mod tests {
             "Example",
             (400, 600),
         )
+    }
+
+    #[test]
+    fn lfr4_a_size_goes_to_pixels_and_back_unchanged() {
+        let mut window = window();
+        for (scale, dpi) in [(150, 120), (160, 128), (180, 144), (210, 168), (300, 240)] {
+            assert_eq!(window.rescale_120(scale), Some(dpi));
+            assert!(!window.has_whole_scale());
+            for side in 1..2_000 {
+                let pixels = window.to_pixels((side, side));
+                assert_eq!(window.to_logical(pixels), (side, side), "at {scale}");
+            }
+        }
+        // A maximised window is exactly as large as the desktop gave it.
+        window.rescale_120(150);
+        let states = States {
+            maximized: true,
+            ..States::default()
+        };
+        window.configure((1537, 863), states);
+        window.acknowledged();
+        assert_eq!(window.shown, (1921, 1079));
+        assert_eq!(window.to_logical(window.shown), (1537, 863));
+    }
+
+    #[test]
+    fn lfr4_a_drawn_title_bar_has_the_hosts_buttons() {
+        use crate::compositor::caption::{CaptionButton, CaptionHit, TitleBarHit};
+        use crate::compositor::drawn_title_bar::TitleBar;
+        let part = |window: &Toplevel, x: f64| {
+            let (x, y) = window.point_to_pixels((x, 10.0));
+            TitleBar::default().hit(&window.caption_layout(), x as i32, y as i32)
+        };
+        let button = |button| TitleBarHit::Window(CaptionHit::Button(button));
+        for scale in [120, 180, 240] {
+            let mut window = window();
+            window.desktop_app = true;
+            window.rescale_120(scale);
+            window.shown = window.to_pixels((800, 600));
+            assert_eq!(part(&window, 790.0), button(CaptionButton::Close));
+            assert_eq!(part(&window, 740.0), button(CaptionButton::Maximize));
+            assert_eq!(part(&window, 690.0), button(CaptionButton::Minimize));
+            assert_eq!(
+                part(&window, 400.0),
+                TitleBarHit::Window(CaptionHit::Caption)
+            );
+            // A window of one size has nothing to maximize.
+            window.resizable = false;
+            assert_eq!(part(&window, 740.0), button(CaptionButton::Minimize));
+        }
+    }
+
+    #[test]
+    fn lfr4_the_title_bar_is_above_a_desktop_apps_frame_and_never_over_it() {
+        let mut window = window();
+        assert_eq!(window.rows_above_frame(), 0);
+        window.desktop_app = true;
+        window.rescale(2);
+        assert_eq!(window.rows_above_frame(), 64);
+        // The app draws it, or the desktop does.
+        window.own_bar = false;
+        assert_eq!((window.rows_above_frame(), window.caption_height()), (0, 0));
+        window.own_bar = true;
+        window.mode.app_asks(WindowMode::Fullscreen);
+        window.mode_changed();
+        assert_eq!(window.rows_above_frame(), 0);
+        // Not even while the pointer is at the top edge: it would move the app's pixels.
+        assert!(!window.pointer_at(Some(0.0)));
+        assert_eq!(window.rows_above_frame(), 0);
+    }
+
+    #[test]
+    fn lfr4_a_whole_scale_has_the_numbers_it_had_before_there_were_others() {
+        let mut window = window();
+        assert_eq!(window.rescale_120(120), None);
+        for scale in 1..=4u32 {
+            window.rescale(scale);
+            assert!(window.has_whole_scale());
+            assert_eq!((window.dpi(), window.whole_scale()), (96 * scale, scale));
+            for side in 0..1_000 {
+                let pixels = side * scale;
+                assert_eq!(window.to_pixels((side as i32, 0)), (pixels, 0));
+                assert_eq!(window.to_logical((side, 0)).0, side.div_ceil(scale) as i32);
+                let place = side as i32 / scale as i32;
+                assert_eq!(window.place_to_logical((side as i32, 0)).0, place);
+            }
+            assert_eq!(window.point_to_pixels((1.5, 0.0)).0, 1.5 * f64::from(scale));
+        }
+        // Nothing smaller than the desktop's own pixel, and nothing absurd.
+        assert_eq!(window.rescale_120(60), Some(96));
+        assert_eq!(window.rescale_120(u32::MAX), Some(96 * 16));
     }
 
     #[test]

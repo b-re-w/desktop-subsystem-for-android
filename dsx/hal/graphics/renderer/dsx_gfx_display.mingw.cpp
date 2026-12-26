@@ -19,6 +19,7 @@
 #include "dsx_frame_damage.h"
 #include "dsx_gfx_display_common.h"
 #include "dsx_window_import.h"
+#include "dsx_window_textures.h"
 
 #include <set>
 
@@ -35,7 +36,6 @@ using dsx::display::slow_copy_may_log;
 
 /* A texture of the embedder's, imported into Vulkan. */
 struct Target {
-    void* handle = nullptr;
     uint32_t width = 0;
     uint32_t height = 0;
     VkImage image = VK_NULL_HANDLE;
@@ -50,6 +50,9 @@ struct PendingFrame {
     uint32_t height = 0;
     /* Where it differs from the frame posted to the display before it. */
     dsx::FrameDamage damage;
+    /* The display as the guest named it, with its word on secure layers (dsx_display_id.h),
+     * which is what the embedder is given. Everything here goes by the task's display. */
+    uint32_t shown_as = 0;
 };
 
 /* A ColorBuffer posted as a display's frame, and when it last was (steady clock). */
@@ -76,6 +79,9 @@ struct Presenter {
     std::map<uint32_t, PendingFrame> pending;
     /* Displays that lost their window: their imported textures go on the next pass. */
     std::vector<uint32_t> forget;
+    /* Handles the embedder let go of, with their displays: their imports go before a handle is
+     * looked up again, since the system may give its value to another texture. */
+    std::vector<std::pair<uint32_t, void*>> let_go;
     bool stopping = false;
     std::thread thread;
 
@@ -92,7 +98,8 @@ struct Presenter {
      * reached it, which its next frame carries too. */
     uint64_t delivered = 0;
     std::map<uint32_t, dsx::FrameDamage> undelivered;
-    std::map<uint32_t, Target> targets;
+    /* Every texture of a window's that frames take turns between, imported once each. */
+    dsx::WindowTextures<Target> targets;
     /* Whether frames are read back, decided at the first refused import. */
     dsx::ImportFallback fallback;
     /* The read-back frame, one buffer reused by every display, and the displays that had
@@ -222,6 +229,7 @@ int hooked_set_display_color_buffer(uint32_t display_id, uint32_t color_buffer) 
      * guest set just before this frame. */
     PendingFrame frame;
     frame.color_buffer = color_buffer;
+    frame.shown_as = display_id;
     if (s_get_display_pose) {
         int32_t x = 0;
         int32_t y = 0;
@@ -232,6 +240,7 @@ int hooked_set_display_color_buffer(uint32_t display_id, uint32_t color_buffer) 
             frame.height = h;
         }
     }
+    display_id = DSX_TASK_DISPLAY(display_id);
     if (FrameBuffer* fb = FrameBuffer::getFB()) {
         frame.damage.known = fb->dsaTakeComposeDamage(color_buffer, frame.damage.rect);
     }
@@ -316,7 +325,6 @@ bool import_target(VkEmulation& emu, void* handle, uint32_t width, uint32_t heig
     image_info.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
 
     Target target;
-    target.handle = handle;
     target.width = width;
     target.height = height;
     VkResult result = vk->vkCreateImage(device, &image_info, nullptr, &target.image);
@@ -400,7 +408,7 @@ void follow_device(VkEmulation& emu, Presenter& presenter) {
         return;
     }
     presenter.generation = generation;
-    presenter.targets.clear();
+    presenter.targets.device_lost();
     presenter.buffers.clear();
     presenter.pool = VK_NULL_HANDLE;
     presenter.commands = VK_NULL_HANDLE;
@@ -512,6 +520,19 @@ void report_buffers(Presenter& presenter, uint32_t display_id, uint32_t color_bu
     }
 }
 
+/* Destroys the imports of the handles the embedder let go of. */
+void drop_let_go(VkEmulation& emu, Presenter& presenter) {
+    std::vector<std::pair<uint32_t, void*>> let_go;
+    {
+        std::lock_guard<std::mutex> lock(presenter.mutex);
+        let_go.swap(presenter.let_go);
+    }
+    for (const auto& [display_id, handle] : let_go) {
+        presenter.targets.let_go(display_id, handle,
+                                 [&](Target& target) { destroy_target(emu, target); });
+    }
+}
+
 /* What became of a frame given to the GPU copy. */
 enum class Copied {
     /* Copied and shown, or dropped. */
@@ -554,39 +575,44 @@ Copied present(Presenter& presenter, uint32_t display_id, const PendingFrame& fr
         return Copied::Done;
     }
 
-    void* handle = presenter.target_cb(presenter.context, display_id, width, height);
-    Target& target = presenter.targets[display_id];
-    if (handle != target.handle || width != target.width || height != target.height) {
-        destroy_target(*emu, target);
-    }
+    void* handle = presenter.target_cb(presenter.context, frame.shown_as, width, height);
+    const auto destroy = [&](Target& each) { destroy_target(*emu, each); };
+    /* The answer may have let go of others: the last size's, once the window has a new one. */
+    drop_let_go(*emu, presenter);
     if (!handle) {
+        /* This frame goes nowhere. What the embedder still holds for the display stays imported:
+         * an answer that came too late takes nothing away. */
         log_once("a task window's frame was dropped: no window gave a texture for its display");
-        presenter.targets.erase(display_id);
         return Copied::Done;
     }
-    if (target.image == VK_NULL_HANDLE) {
+    Target* held = presenter.targets.find(display_id, handle);
+    if (held && (held->width != width || held->height != height)) {
+        /* The embedder's textures keep their size, so this handle names another one now. */
+        presenter.targets.let_go(display_id, handle, destroy);
+        held = nullptr;
+    }
+    if (!held) {
+        Target imported;
         std::string reason;
-        if (!import_target(*emu, handle, width, height, &target, &reason)) {
-            presenter.targets.erase(display_id);
+        if (!import_target(*emu, handle, width, height, &imported, &reason)) {
             if (!presenter.fallback.refused()) {
                 return Copied::ReadBack;
             }
             /* The driver will not take the windows' textures: no frame is copied into one
-             * again, so the ones imported for other windows go now. */
-            for (auto& [each, imported] : presenter.targets) {
-                destroy_target(*emu, imported);
-            }
-            presenter.targets.clear();
+             * again, so the ones imported before go now. */
+            presenter.targets.clear(destroy);
             WARN("%s. Task windows show their frames read back to memory from now on, "
                  "written into their textures by the CPU.",
                  reason.c_str());
             return Copied::ReadBack;
         }
+        held = presenter.targets.keep(display_id, handle, imported);
         /* Once per texture: a resize that remakes the guest's buffers remakes it, so the log
          * shows each size a window's frames were copied at. */
         WARN("Display %u's frames go to a new %ux%u task window texture (frame %ux%u).",
              display_id, width, height, frame.width, frame.height);
     }
+    const Target& target = *held;
     if (!ensure_commands(*emu, presenter)) {
         log_once("could not set up the Vulkan commands that copy frames into task windows");
         return Copied::Done;
@@ -747,7 +773,7 @@ Copied present(Presenter& presenter, uint32_t display_id, const PendingFrame& fr
     hold.release();
     report_buffers(presenter, display_id, color_buffer, width, height, target);
     presenter.delivered++;
-    presenter.frame_cb(presenter.context, display_id, content_width, content_height);
+    presenter.frame_cb(presenter.context, frame.shown_as, content_width, content_height);
     return Copied::Done;
 }
 
@@ -777,35 +803,45 @@ void present_read_back(Presenter& presenter, uint32_t display_id, const PendingF
     hold.release();
     presenter.read_displays.insert(display_id);
     presenter.delivered++;
-    pixels(context, display_id, shown.width, shown.height, presenter.read_buffer.data());
+    pixels(context, frame.shown_as, shown.width, shown.height, presenter.read_buffer.data());
 }
 
 void run(Presenter* presenter) {
     for (;;) {
         std::map<uint32_t, PendingFrame> frames;
         std::vector<uint32_t> forget;
+        bool let_go = false;
         {
             std::unique_lock<std::mutex> lock(presenter->mutex);
             presenter->wake.wait(lock, [presenter] {
                 return presenter->stopping || !presenter->pending.empty() ||
-                       !presenter->forget.empty();
+                       !presenter->forget.empty() || !presenter->let_go.empty();
             });
             if (presenter->stopping) {
                 break;
             }
             frames.swap(presenter->pending);
             forget.swap(presenter->forget);
+            let_go = !presenter->let_go.empty();
+        }
+        if (let_go) {
+            if (VkEmulation* emu = emulation()) {
+                auto device_use = emu->useDevice();
+                follow_device(*emu, *presenter);
+                drop_let_go(*emu, *presenter);
+            } else {
+                /* No device: nothing was imported. */
+                std::lock_guard<std::mutex> lock(presenter->mutex);
+                presenter->let_go.clear();
+            }
         }
         if (!forget.empty()) {
             if (VkEmulation* emu = emulation()) {
                 auto device_use = emu->useDevice();
                 follow_device(*emu, *presenter);
                 for (uint32_t display_id : forget) {
-                    auto it = presenter->targets.find(display_id);
-                    if (it != presenter->targets.end()) {
-                        destroy_target(*emu, it->second);
-                        presenter->targets.erase(it);
-                    }
+                    presenter->targets.forget(
+                        display_id, [&](Target& target) { destroy_target(*emu, target); });
                     presenter->buffers.erase(display_id);
                     presenter->undelivered.erase(display_id);
                 }
@@ -847,10 +883,7 @@ void run(Presenter* presenter) {
     }
     auto device_use = emu->useDevice();
     follow_device(*emu, *presenter);
-    for (auto& [display_id, target] : presenter->targets) {
-        destroy_target(*emu, target);
-    }
-    presenter->targets.clear();
+    presenter->targets.clear([&](Target& target) { destroy_target(*emu, target); });
     VulkanDispatch* vk = emu->getDeviceDispatch();
     if (presenter->fence != VK_NULL_HANDLE) {
         vk->vkDestroyFence(emu->getDevice(), presenter->fence, nullptr);
@@ -912,6 +945,7 @@ extern "C" DSX_GFX_EXPORT int dsx_gfx_set_display_callbacks2(dsx_display_target_
 }
 
 extern "C" DSX_GFX_EXPORT void dsx_gfx_forget_display(uint32_t display_id) {
+    display_id = DSX_TASK_DISPLAY(display_id);
     std::lock_guard<std::mutex> lock(s_presenter_mutex);
     Presenter* presenter = s_presenter;
     if (!presenter) {
@@ -924,6 +958,18 @@ extern "C" DSX_GFX_EXPORT void dsx_gfx_forget_display(uint32_t display_id) {
         presenter->pending.erase(pending);
     }
     presenter->forget.push_back(display_id);
+    presenter->wake.notify_one();
+}
+
+extern "C" DSX_GFX_EXPORT void dsx_gfx_let_go_texture(uint32_t display_id, void* texture) {
+    display_id = DSX_TASK_DISPLAY(display_id);
+    std::lock_guard<std::mutex> lock(s_presenter_mutex);
+    Presenter* presenter = s_presenter;
+    if (!presenter || !texture) {
+        return;
+    }
+    std::lock_guard<std::mutex> frames(presenter->mutex);
+    presenter->let_go.emplace_back(display_id, texture);
     presenter->wake.notify_one();
 }
 

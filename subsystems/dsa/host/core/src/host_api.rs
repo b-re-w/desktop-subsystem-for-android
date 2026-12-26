@@ -55,7 +55,7 @@ use std::time::{Duration, Instant};
 use dsa_protocol::host_api::types::{self, envelope::Body, request, response, Envelope};
 use dsa_protocol::host_api::{decode, send};
 use dsa_transport::local::Peer;
-use dsa_transport::{Closer, Connection, Connector, Stop, TransportError};
+use dsa_transport::{Closer, Connection, Connector, Passed, Stop, TransportError};
 pub(crate) use dsx_api::client::wait_limit;
 use dsx_api::client::{Client, IntoClient, Subsystem};
 pub use dsx_api::client::{ProgramUpdate, UNTIL_CLOSED};
@@ -106,6 +106,7 @@ use crate::notifications::{
 };
 use crate::print::{PrintEvent, PrintLayout, PrintOutcome};
 use crate::resize_trace;
+use crate::screenshot::CaptureAsk;
 use crate::session::{BackgroundRequest, Session, SessionError, SessionState};
 use crate::share::{ShareOutcome, ShareRequest};
 use crate::system_settings::SystemSettings;
@@ -474,6 +475,19 @@ impl UserGuest for Session {
         Session::key(self, event).map_err(request_error)
     }
 
+    fn capture_frame(
+        &self,
+        task_id: i32,
+        capture_id: u64,
+        ask: CaptureAsk,
+    ) -> Result<bool, TaskRequestError> {
+        Ok(Session::capture_frame(self, task_id, capture_id, ask))
+    }
+
+    fn ready_task(&self, task_id: i32) {
+        Session::ready_task(self, task_id)
+    }
+
     fn ime(&self, event: &ImeEvent) -> Result<(), TaskRequestError> {
         Session::ime(self, event).map_err(request_error)
     }
@@ -540,6 +554,14 @@ impl UserGuest for Session {
 
     fn watch_links(&self) -> Option<Receiver<String>> {
         Some(Session::watch_links(self))
+    }
+
+    fn held_folders(&self) -> Option<Arc<crate::held_folders::HeldFolders>> {
+        Session::held_folders(self)
+    }
+
+    fn held_folders_changed(&self) {
+        Session::held_folders_changed(self)
     }
 
     fn share_folders(&self, on: bool, folders: Vec<String>) {
@@ -1065,6 +1087,34 @@ pub type ImageBuildSource = Arc<dyn Fn(&str) -> Option<ImageBuild> + Send + Sync
 /// those of the processes in that user's session, never another user's.
 pub type HostLogs = Arc<dyn Fn(&str) -> Vec<HostFile> + Send + Sync>;
 
+/// Gives a caller of the local API logd's reader connection of its Android: called with the
+/// Android's runtime ID ([`UserGuest::vm_id`]), the caller's user, and the process the operating
+/// system named for the caller's connection, where it names one. It opens the connection where
+/// only the service and the kernel's process may, and either puts it into that process, after it
+/// checked that the process runs as that user ([`LogReader::Put`]), or has it go with the answer
+/// over the caller's own connection ([`LogReader::Passed`]). The service neither reads nor keeps
+/// what goes over it. `None` for an Android whose log comes through the service instead.
+pub type LogReaders =
+    Arc<dyn Fn(&str, &str, Option<u32>) -> Result<Option<LogReader>, String> + Send + Sync>;
+
+/// How logd's reader connection reaches the caller of the local API ([`LogReaders`]).
+#[derive(Debug)]
+pub enum LogReader {
+    /// Already in the caller's process, by this value there (a handle on Windows).
+    Put(u64),
+    /// To go with the answer over the caller's connection (a descriptor over a Unix socket).
+    Passed(Passed),
+}
+
+/// logd's reader connection, as the service gave it ([`HostApiClient::open_log_reader`]).
+#[derive(Debug)]
+pub enum GivenLogReader {
+    /// In this process by this value (a handle on Windows), which this process owns now.
+    Handle(u64),
+    /// What came with the answer (a descriptor on Unix), which this process owns now.
+    Passed(Passed),
+}
+
 /// Now as an ISO 8601 UTC stamp, as the root approval log writes times.
 pub(crate) fn now_stamp() -> String {
     resize_trace::utc_stamp(
@@ -1150,6 +1200,9 @@ pub type ClientError = dsx_api::client::ClientError<Dsa>;
 pub type LanguageServiceStream = dsx_api::client::LanguageServiceStream<Dsa>;
 /// The Bluetooth messages of the caller's Android, from [`HostApiClient::serve_bluetooth`].
 pub type BluetoothServiceStream = dsx_api::client::BluetoothServiceStream<Dsa>;
+/// The caller's shared folders, held for their Android, from
+/// [`HostApiClient::serve_shared_folders`].
+pub type SharedFoldersStream = dsx_api::client::SharedFoldersStream<Dsa>;
 /// The location between the host and the caller's Android, from
 /// [`HostApiClient::watch_location`].
 pub type LocationStream = dsx_api::client::LocationStream<Dsa>;
@@ -1242,6 +1295,11 @@ impl HostApiClient {
     /// As [`Client::serve_bluetooth`]: the client is used up.
     pub fn serve_bluetooth(self) -> Result<BluetoothServiceStream, ClientError> {
         self.0.serve_bluetooth()
+    }
+
+    /// As [`Client::serve_shared_folders`]: the client is used up.
+    pub fn serve_shared_folders(self) -> Result<SharedFoldersStream, ClientError> {
+        self.0.serve_shared_folders()
     }
 
     /// As [`Client::watch_links`]: the client is used up.
@@ -1406,6 +1464,30 @@ impl HostApiClient {
         identity_report(self.exchange(body, self.timeout())?)
     }
 
+    /// Asks for logd's reader connection of the caller's Android, to read its log from logd
+    /// itself ([`crate::guest_log::read_logd`]), which this process owns from then on. `None`
+    /// when the caller's Android sends its log through the service, to be read with
+    /// [`HostApiClient::watch_log`]. The service ends this connection after it passed one.
+    pub fn open_log_reader(&mut self) -> Result<Option<GivenLogReader>, ClientError> {
+        let body = request::Body::OpenLogReader(types::OpenLogReader {});
+        match self.exchange(body, self.timeout())? {
+            response::Body::LogReaderGiven(given) if given.passed => {
+                match self.0.connection().take_passed() {
+                    Some(passed) => Ok(Some(GivenLogReader::Passed(passed))),
+                    None => Err(ClientError::Malformed(
+                        "the service said it passed logd's reader, and nothing came with it".into(),
+                    )),
+                }
+            }
+            response::Body::LogReaderGiven(given) => Ok(Some(given.handle)
+                .filter(|&h| h != 0)
+                .map(GivenLogReader::Handle)),
+            _ => Err(ClientError::Malformed(
+                "expected logd's reader connection".into(),
+            )),
+        }
+    }
+
     /// The path every program of the caller opens their Android's whole file tree at
     /// (`\\dsx\Android` on Windows). The service starts the caller's Android when it is
     /// stopped.
@@ -1512,6 +1594,24 @@ impl HostApiClient {
             }),
             _ => Err(ClientError::Malformed(
                 "expected the answer that input may be sent".into(),
+            )),
+        }
+    }
+
+    /// Opens a shell in the caller's Android, starting it first when it is stopped, which can
+    /// take as long as a boot. Gives the connection, which carries the shell from here on
+    /// ([`dsx_process::shell_client::run`]), so the client is used up.
+    pub fn open_shell(
+        mut self,
+        spec: &crate::terminal::ShellSpec,
+    ) -> Result<Box<dyn Connection>, ClientError> {
+        match self.exchange(
+            dsx_process::shell_client::open(spec),
+            self.timeout() + Duration::from_secs(6 * 60),
+        )? {
+            response::Body::Done(_) => Ok(self.0.into_connection()),
+            _ => Err(ClientError::Malformed(
+                "expected the answer that the shell is open".into(),
             )),
         }
     }
@@ -2445,6 +2545,10 @@ impl InputStream {
             InputEvent::Capture(event) => {
                 send(&mut *self.connection, event.to_wire()).map_err(ClientError::Transport)
             }
+            // Android's windows send key events, so none of these is made for it.
+            InputEvent::Seat(_) => Err(ClientError::Malformed(
+                "a key by its place is for a guest that types with the keyboard itself".into(),
+            )),
         }
     }
 }
@@ -2463,5 +2567,20 @@ mod task_event_tests {
             event_from_wire(event_to_wire(launched.clone())),
             Some(launched)
         );
+    }
+
+    #[test]
+    fn fr45_what_is_asked_of_a_picture_reaches_the_window_manager_as_it_was_said() {
+        for ask in [CaptureAsk::Frame, CaptureAsk::Scale, CaptureAsk::Ended] {
+            let capture = TaskEvent::CaptureFrame {
+                task_id: 7,
+                capture_id: 40,
+                ask,
+            };
+            assert_eq!(
+                event_from_wire(event_to_wire(capture.clone())),
+                Some(capture)
+            );
+        }
     }
 }

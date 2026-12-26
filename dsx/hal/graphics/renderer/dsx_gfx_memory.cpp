@@ -41,6 +41,7 @@
 #include "dsx_allocation_note.h"
 #include "dsx_device_gone_trim.h"
 #include "dsx_device_remake.h"
+#include "dsx_display_id.h"
 #include "dsx_gfx_backend.h"
 #include "dsx_gfx_memory.h"
 #include "dsx_graphics_holders.h"
@@ -1302,7 +1303,7 @@ extern "C" DSX_GFX_EXPORT size_t dsx_gfx_describe_color_buffers(char* out, size_
             const std::string creator = b.createdUs ? process_label_locked(b.creatorPuid) : "?";
             std::string role;
             if (b.displayId >= 0) {
-                role = "task frame (display " + std::to_string(b.displayId) + ")";
+                role = "task frame (display " + std::to_string(DSX_TASK_DISPLAY(b.displayId)) + ")";
             } else if (creator.find("surfaceflinger") != std::string::npos) {
                 role = "client target";
             } else if (creator.find("composer") != std::string::npos) {

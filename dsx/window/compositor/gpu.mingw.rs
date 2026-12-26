@@ -18,12 +18,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
+use crate::compositor::frame_damage::DamageRect;
 use crate::compositor::idle_device::remade_line;
+use crate::compositor::memory_frames::{MemoryFrame, PixelOrder};
 use dsx_protocol::queue::{Bell, Bells};
 
 use windows::core::{Interface, PCWSTR};
 use windows::Win32::Foundation::{CloseHandle, E_FAIL, HANDLE, HMODULE, LUID};
 use windows::Win32::Graphics::CompositionSwapchain::IPresentationBuffer;
+use windows::Win32::Graphics::Direct2D::ID2D1Device;
 use windows::Win32::Graphics::Direct3D::{
     D3D_DRIVER_TYPE, D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_UNKNOWN, D3D_DRIVER_TYPE_WARP,
 };
@@ -34,7 +37,10 @@ use windows::Win32::Graphics::Direct3D11::{
     D3D11_RESOURCE_MISC_SHARED_NTHANDLE, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC,
     D3D11_USAGE_DEFAULT,
 };
-use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_SAMPLE_DESC};
+use windows::Win32::Graphics::Dxgi::Common::{
+    DXGI_FORMAT, DXGI_FORMAT_B5G6R5_UNORM, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM,
+    DXGI_SAMPLE_DESC,
+};
 use windows::Win32::Graphics::Dxgi::{
     CreateDXGIFactory2, IDXGIAdapter, IDXGIAdapter3, IDXGIDevice, IDXGIDevice3, IDXGIFactory2,
     IDXGIFactory4, IDXGIResource1, DXGI_CREATE_FACTORY_FLAGS, DXGI_MEMORY_SEGMENT_GROUP_LOCAL,
@@ -43,6 +49,16 @@ use windows::Win32::Graphics::Dxgi::{
 };
 
 use super::device_recovery::{Held, MakeDevices, Recovering, Removable};
+use super::layer_canvas::{copy_rows, drawing_device, LayerCanvas};
+
+/// The format of a texture whose pixels are in `order`.
+pub(super) fn format_of(order: PixelOrder) -> DXGI_FORMAT {
+    match order {
+        PixelOrder::Rgba => DXGI_FORMAT_R8G8B8A8_UNORM,
+        PixelOrder::Bgra => DXGI_FORMAT_B8G8R8A8_UNORM,
+        PixelOrder::Rgb565 => DXGI_FORMAT_B5G6R5_UNORM,
+    }
+}
 
 thread_local! {
     /// Set on a thread that makes the devices ahead of a window's first frame
@@ -227,6 +243,9 @@ pub struct Devices {
     pub(super) device: ID3D11Device,
     pub(super) context: Mutex<ID3D11DeviceContext>,
     pub(super) factory: IDXGIFactory2,
+    /// What draws the frames that are several pictures in memory, once a window has one. Used
+    /// under the context's lock.
+    drawing: Mutex<Option<ID2D1Device>>,
     /// Whether the device is on the GPU the renderer named; frames cannot cross GPUs.
     on_renderer_gpu: bool,
     /// Tells the window manager when the driver removes the device.
@@ -459,11 +478,22 @@ impl Gpu {
     /// devices when a GPU reset removed the current ones. When it goes, it says so
     /// ([`let_go`](Self::let_go)).
     pub fn shared_texture(&self, width: u32, height: u32) -> Result<SharedTexture, String> {
+        self.shared_texture_of(width, height, PixelOrder::Rgba)
+    }
+
+    /// As [`shared_texture`](Self::shared_texture), with its pixels in `order`: what is
+    /// written into it from memory goes in without a change of its bytes.
+    pub fn shared_texture_of(
+        &self,
+        width: u32,
+        height: u32,
+        order: PixelOrder,
+    ) -> Result<SharedTexture, String> {
         let ((mut texture, devices), generation) = self
             .devices
             .with_held(|devices| {
                 devices
-                    .shared_texture(width, height)
+                    .shared_texture(width, height, order)
                     .map(|texture| (texture, Arc::clone(devices)))
             })
             .map_err(|e| failed("creating a shared texture for a task window", e))?;
@@ -530,6 +560,7 @@ impl Devices {
                             device,
                             context: Mutex::new(context),
                             factory,
+                            drawing: Mutex::new(None),
                             on_renderer_gpu,
                             _removed: removed,
                         });
@@ -544,8 +575,25 @@ impl Devices {
         }
     }
 
+    /// What draws the frames that are several pictures in memory, made at the first.
+    ///
+    /// # Safety
+    ///
+    /// Called under the context's lock.
+    pub(super) unsafe fn drawing_device(&self) -> Result<ID2D1Device, String> {
+        let mut drawing = self.drawing.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(device) = drawing.as_ref() {
+            return Ok(device.clone());
+        }
+        let device = drawing_device(self)?;
+        *drawing = Some(device.clone());
+        Ok(device)
+    }
+
     fn trim(&self) {
         let context = self.context.lock().unwrap_or_else(|e| e.into_inner());
+        // Whoever still draws with it holds it.
+        *self.drawing.lock().unwrap_or_else(|e| e.into_inner()) = None;
         // SAFETY: plain COM calls under the context's lock. Every copy binds nothing, so
         // clearing the context's state loses nothing a later copy needs.
         unsafe {
@@ -584,13 +632,14 @@ impl Devices {
         &self,
         width: u32,
         height: u32,
+        order: PixelOrder,
     ) -> Result<SharedTexture, windows::core::Error> {
         let desc = D3D11_TEXTURE2D_DESC {
             Width: width,
             Height: height,
             MipLevels: 1,
             ArraySize: 1,
-            Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+            Format: format_of(order),
             SampleDesc: DXGI_SAMPLE_DESC {
                 Count: 1,
                 Quality: 0,
@@ -618,7 +667,9 @@ impl Devices {
                 _texture: texture,
                 handle,
                 size: (width, height),
+                order,
                 generation: 0,
+                no_secure_layer: false,
                 _devices: None,
                 let_go: None,
                 shown: Mutex::new(None),
@@ -637,8 +688,11 @@ pub struct SharedTexture {
     _texture: ID3D11Texture2D,
     handle: HANDLE,
     size: (u32, u32),
+    order: PixelOrder,
     /// The generation of the devices it was made on: after a GPU reset it is made again.
     generation: u64,
+    /// Whether every frame it holds is known to have no secure layer (`frame_display`).
+    no_secure_layer: bool,
     /// The devices it was made on, held so they are not let go of while no window exists
     /// but this texture does; dropped after the texture.
     _devices: Option<Arc<Held<Devices>>>,
@@ -667,9 +721,25 @@ impl SharedTexture {
         self.size
     }
 
+    /// The order of its pixels' bytes.
+    pub fn order(&self) -> PixelOrder {
+        self.order
+    }
+
     /// The generation of the devices it was made on ([`Gpu::generation`]).
     pub fn generation(&self) -> u64 {
         self.generation
+    }
+
+    /// This texture, for frames that all are `no_secure_layer` or none of which is known to be.
+    pub(super) fn for_frames(mut self, no_secure_layer: bool) -> SharedTexture {
+        self.no_secure_layer = no_secure_layer;
+        self
+    }
+
+    /// Whether every frame it holds is known to have no secure layer.
+    pub fn no_secure_layer(&self) -> bool {
+        self.no_secure_layer
     }
 
     /// The texture itself, on the window manager's devices.
@@ -712,6 +782,71 @@ impl SharedTexture {
         let buffer = self.shown_buffer()?;
         // SAFETY: a plain COM call on a buffer this texture keeps.
         unsafe { buffer.GetAvailableEvent() }.ok()
+    }
+
+    /// Writes a frame that is in memory into the texture's top-left corner, where the texture
+    /// lacks `stale` of it (`None`: everywhere). A frame that is one picture as it is goes
+    /// from its memory into the texture; any other is drawn by the GPU, for which `canvas`
+    /// keeps what it needs from one such frame to the next.
+    ///
+    /// # Safety
+    ///
+    /// The memory of the frame's layers is readable for the call.
+    pub(super) unsafe fn write(
+        &self,
+        frame: &MemoryFrame,
+        stale: Option<DamageRect>,
+        canvas: &mut Option<LayerCanvas>,
+    ) -> Result<(), String> {
+        if !frame.fits() {
+            return Err("a frame in memory ends before its last pixel".into());
+        }
+        if frame.size.0 > self.size.0 || frame.size.1 > self.size.1 {
+            return Err(format!(
+                "a frame of {}x{} does not fit a texture of {}x{}",
+                frame.size.0, frame.size.1, self.size.0, self.size.1
+            ));
+        }
+        let Some(devices) = &self._devices else {
+            return Err("a task window's texture has no device to write it on".into());
+        };
+        let direct = frame.direct().filter(|layer| layer.order == self.order);
+        let Some(layer) = direct else {
+            if !canvas.as_ref().is_some_and(|canvas| canvas.is_on(devices)) {
+                *canvas = Some(LayerCanvas::new(Arc::clone(devices))?);
+            }
+            let Some(drawn) = canvas.as_mut() else {
+                return Err("nothing to draw a window with".into());
+            };
+            return drawn.draw(&self._texture, self.order, frame, stale);
+        };
+        // What it kept of the pictures is not followed any more.
+        *canvas = None;
+        let context = devices.context.lock().unwrap_or_else(|e| e.into_inner());
+        if frame.is_whole(stale) && frame.has_background() {
+            let mut view = None;
+            devices
+                .device
+                .CreateRenderTargetView(&self._texture, None, Some(&mut view))
+                .map_err(|e| failed("reaching a task window's texture", e))?;
+            let view = view.ok_or("a task window's texture cannot be drawn into")?;
+            let [blue, green, red, alpha] = frame
+                .background
+                .to_le_bytes()
+                .map(|channel| f32::from(channel) / 255.0);
+            context.ClearRenderTargetView(&view, &[red, green, blue, alpha]);
+        }
+        if let Some(upload) = frame.direct_upload(layer, stale) {
+            let from = layer.pixels.add(upload.from);
+            copy_rows(
+                &context,
+                &self._texture,
+                &upload.to,
+                from,
+                layer.stride as u32,
+            );
+        }
+        Ok(())
     }
 
     /// Writes a frame of `size` pixels, RGBA rows from the top with no padding, into the

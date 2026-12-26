@@ -1,11 +1,12 @@
 //! The guest's processes on macOS: each is a run of the program that holds a compartment
-//! ([`crate::kernel::Guest`]), maps the whole pool, and keeps its own pages side by side in a
-//! memory entry of its own. A host page there is 16 KiB and holds four of the guest's: a page of
+//! ([`crate::kernel::Guest`]), maps the pieces of the pool it was given, and keeps its own pages
+//! side by side in a memory entry of its own. A host page there is 16 KiB and holds four of the guest's: a page of
 //! the guest's own among the pool's would take a whole page of the host's, so the kernel's
 //! process chooses where each goes among the process's own.
 
 use super::{Begins, Guests, Host};
 use crate::kernel::{Asked, Guest};
+use crate::named::Program;
 use dsx_memory::Pool;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -24,6 +25,9 @@ impl Host for ThisHost {
     const OWN_UNPLACED: bool = false;
     const OWN_SLOTS: bool = true;
 
+    /// How long a process takes this host was not measured yet. Until it is, none is made ahead.
+    const MAKES_AHEAD: bool = false;
+
     fn start(
         &self,
         pool: &Arc<Pool>,
@@ -32,6 +36,8 @@ impl Host for ThisHost {
         // A compartment's process has no pages of the host's among the guest's, and the guest's
         // kernel makes its barriers.
         _begins: Begins,
+        // Every process of this host is a run of the one program.
+        _program: Option<&Program>,
     ) -> std::io::Result<Guest> {
         Guest::start(&self.program, pool, queue_at, queue_pages, &self.asked)
     }

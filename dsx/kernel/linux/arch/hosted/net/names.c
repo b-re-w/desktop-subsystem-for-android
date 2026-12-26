@@ -43,12 +43,15 @@
 /* One datagram that asks, until it is answered. */
 struct question {
 	struct work_struct work;
-	struct sock *sk;
+	struct sock *sk;	/* who asks, */
 	struct hosted_address to;
+	void (*answered)(void *who, const void *answer, size_t length);	/* or without a socket */
+	void *who;
 	unsigned long link;
 	u8 length[2];		/* the answer's, as it comes */
 	u8 *answer;
 	size_t got;		/* of both */
+	bool whole;		/* that is all of it */
 	bool over;
 };
 
@@ -227,8 +230,7 @@ static bool take_answer(struct question *it)
 	for (;;) {
 		whole = head + (it->answer ? get_unaligned_be16(it->length) : 0);
 		if (it->answer && it->got == whole) {
-			if (!sock_flag(it->sk, SOCK_DEAD))
-				hosted_datagram_put(it->sk, &it->to, it->answer, whole - head);
+			it->whole = true;
 			return true;
 		}
 		from = hosted_host->link_waiting(it->link, &came);
@@ -258,6 +260,20 @@ static bool take_answer(struct question *it)
 	}
 }
 
+/* Who asked has the answer, or hears that there is none. */
+static void give_answer(struct question *it)
+{
+	size_t length = it->whole ? get_unaligned_be16(it->length) : 0;
+
+	if (!it->sk) {
+		it->answered(it->who, it->whole ? it->answer : NULL, length);
+		return;
+	}
+	if (it->whole && !sock_flag(it->sk, SOCK_DEAD))
+		hosted_datagram_put(it->sk, &it->to, it->answer, length);
+	sock_put(it->sk);
+}
+
 static void look(struct work_struct *work)
 {
 	struct question *it = container_of(work, struct question, work);
@@ -268,7 +284,7 @@ static void look(struct work_struct *work)
 		it->over = true;
 		xa_erase_irq(&questions, it->link);
 		hosted_host->link_close(it->link);
-		sock_put(it->sk);
+		give_answer(it);
 	}
 	/* Nothing has it look again from here on. What already did is the last to have it. */
 	if (work_pending(work))
@@ -289,14 +305,66 @@ void hosted_names_came(unsigned long link)
 	xa_unlock_irqrestore(&questions, flags);
 }
 
+/* Asks what `from` has over `link`. The link and `it` are let go of also after an error. */
+static int ask(struct question *it, long link, struct iov_iter *from, size_t size)
+{
+	unsigned long room;
+	int error;
+	u8 *bytes;
+
+	if (link < 0) {
+		kfree(it);
+		return link;
+	}
+	INIT_WORK(&it->work, look);
+	it->link = link;
+	error = -EMSGSIZE;
+	bytes = hosted_host->link_space(link, &room);
+	if (room < sizeof(it->length) + size)
+		goto close;
+	error = -EFAULT;
+	if (!copy_from_iter_full(bytes + sizeof(it->length), size, from))
+		goto close;
+	put_unaligned_be16(size, bytes);
+	error = xa_err(xa_store_irq(&questions, link, it, GFP_KERNEL));
+	if (error)
+		goto close;
+	hosted_host->link_sent(link, sizeof(it->length) + size);
+	/* It may have ended before anybody heard of it. From here on it is the interrupt's. */
+	hosted_names_came(link);
+	return size;
+close:
+	hosted_host->link_sent(link, 0);
+	hosted_host->link_close(link);
+	kfree(it);
+	return error;
+}
+
+int hosted_names_ask_for(unsigned long thread, const void *bytes, size_t size,
+			 void (*answered)(void *who, const void *answer, size_t length), void *who)
+{
+	struct kvec piece = { .iov_base = (void *)bytes, .iov_len = size };
+	struct question *it;
+	struct iov_iter from;
+	int asked;
+
+	if (size > U16_MAX)
+		return -EMSGSIZE;
+	it = kzalloc(sizeof(*it), GFP_KERNEL);
+	if (!it)
+		return -ENOBUFS;
+	it->answered = answered;
+	it->who = who;
+	iov_iter_kvec(&from, ITER_SOURCE, &piece, 1, size);
+	asked = ask(it, hosted_host->names_open(thread, true), &from, size);
+	return asked < 0 ? asked : 0;
+}
+
 int hosted_names_ask(struct sock *sk, struct msghdr *msg, size_t size,
 		     const struct hosted_address *to)
 {
 	struct question *it;
-	unsigned long room;
-	long link;
 	int error;
-	u8 *bytes;
 
 	if (size > U16_MAX)
 		return -EMSGSIZE;
@@ -310,37 +378,11 @@ int hosted_names_ask(struct sock *sk, struct msghdr *msg, size_t size,
 	it = kzalloc(sizeof(*it), GFP_KERNEL);
 	if (!it)
 		return -ENOBUFS;
-	INIT_WORK(&it->work, look);
 	it->to = *to;
-	link = hosted_names_open(sk, true);
-	if (link < 0) {
-		error = link;
-		goto free;
-	}
-	it->link = link;
-	error = -EMSGSIZE;
-	bytes = hosted_host->link_space(link, &room);
-	if (room < sizeof(it->length) + size)
-		goto close;
-	error = -EFAULT;
-	if (!copy_from_iter_full(bytes + sizeof(it->length), size, &msg->msg_iter))
-		goto close;
-	put_unaligned_be16(size, bytes);
 	it->sk = sk;
 	sock_hold(sk);
-	error = xa_err(xa_store_irq(&questions, link, it, GFP_KERNEL));
-	if (error) {
+	error = ask(it, hosted_names_open(sk, true), &msg->msg_iter, size);
+	if (error < 0)
 		sock_put(sk);
-		goto close;
-	}
-	hosted_host->link_sent(link, sizeof(it->length) + size);
-	/* It may have ended before anybody heard of it. From here on it is the interrupt's. */
-	hosted_names_came(link);
-	return size;
-close:
-	hosted_host->link_sent(link, 0);
-	hosted_host->link_close(link);
-free:
-	kfree(it);
 	return error;
 }

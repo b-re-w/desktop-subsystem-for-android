@@ -80,6 +80,14 @@ pub trait Calls: Send {
     /// Copies the pool's bytes at `at` to `to` in the process.
     fn load(&mut self, at: u64, len: u64, to: u64) -> Result<()>;
 
+    /// Reads the process's bytes from `from` on into `into`, whatever the guest's code may do with them,
+    /// as every call asked for so far leaves them.
+    fn read(&mut self, from: u64, into: &mut [u8]) -> Result<()>;
+
+    /// Copies the page of the process's at `from`, whatever the guest's code may do with it, to the one
+    /// at `to`, which it may write.
+    fn copy(&mut self, from: u64, to: u64) -> Result<()>;
+
     /// Has the pool's bytes at `at` read as zeros, with no memory behind them.
     fn zero(&mut self, at: u64, len: u64) -> Result<()>;
 
@@ -109,6 +117,13 @@ pub trait Calls: Send {
     /// asked of the process. `false` when that is not possible here: nothing changed then. None of the
     /// process's code runs until [`Calls::finish`] returns.
     fn show_zeros(&mut self, _at: u64, _len: u64) -> Result<bool> {
+        Ok(false)
+    }
+
+    /// Has a page of the process's own come at `to`, where none is, with `access` and what is in the one
+    /// at `from`, whatever may be done with that, with nothing asked of the process. `false` when that is
+    /// not possible here: nothing changed then.
+    fn come_as(&mut self, _from: u64, _to: u64, _access: Access) -> Result<bool> {
         Ok(false)
     }
 

@@ -8,7 +8,8 @@
  * only computes never does. So the host is asked to ring once the process ran for long enough
  * (guest_alarm), on the clock it has of the process. The threads are taken back then, their time is
  * counted, and Linux's own code finds what is due. Nothing is asked of the host for a process
- * without a limit, and nothing here looks on a timer.
+ * without a limit, and nothing here looks on a timer. The share of the processors that a cgroup may
+ * use (kernel/quota.c) has the host ring the same way.
  *
  * When to ring, for a process: everything it ran until `from`, on the host's clock of it, is
  * counted. What is left to its limit then, less what the kernel ran for it since, is the soonest
@@ -252,6 +253,32 @@ bool hosted_limits_enter(void)
 	}
 	spin_unlock(&current->sighand->siglock);
 	return false;
+}
+
+void hosted_limits_call_back(struct task_struct *task)
+{
+	if (!(task->flags & PF_KTHREAD))
+		take_back(task);
+}
+
+void hosted_quota_prepare(void)
+{
+	limits_of(current);
+}
+
+bool hosted_quota_enter(void)
+{
+	struct hosted_limits *limits;
+
+	if (likely(!hosted_quota()))
+		return true;
+	limits = smp_load_acquire(&current->group_leader->thread.limits);
+	if (!limits)
+		return false;
+	spin_lock(&current->sighand->siglock);
+	ring_at(current, limits, hosted_host->guest_clock(current->thread.guest) + TICK_NSEC);
+	spin_unlock(&current->sighand->siglock);
+	return true;
 }
 
 void hosted_limits_ran(struct task_struct *task, u64 ran)

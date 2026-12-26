@@ -101,6 +101,9 @@ typedef unsigned int half;
 #define ONCE_TOUCHED 1		/* MLOCK_ONFAULT */
 #define SIGBUS 7
 #define SIGKILL 9
+#define SIGSTOP 19
+/* wait4() also tells of a child that stopped. */
+#define STOPPED_TOO 2
 #define SIGCHLD 17
 
 #if defined(__x86_64__)
@@ -1920,6 +1923,47 @@ static void run_renames(void)
 	close_file(calls);
 }
 
+/* -------- a file with a hole that is written -------- */
+
+/*
+ * nfr4_a_write_to_blocks_that_a_file_with_holes_has_asks_the_ext4_for_none: the ext4 keeps room for what is
+ * written first, and once.
+ */
+#define HOLED "/data/cp-holed"
+#define PAST_HOLE 64UL
+#define EACH_ONCE 16UL
+static void run_holed(void)
+{
+	static const char *const asked[] = { "7: ", "ext4:", " kept ", 0 };
+	long calls = open_calls(), file = MUST(open_file(HOLED, READ_WRITE | MADE | EMPTIED));
+	word at;
+
+	/* The pages before these are a hole. */
+	write_all(file, PAST_HOLE * PAGE, (PAST_HOLE + EACH_ONCE) * PAGE);
+	MUST(call(FSYNC, file, 0, 0, 0, 0, 0));
+	tell_calls(calls, "7");
+	for (at = 0; at < EACH_ONCE; at++)
+		write_changed(file, (PAST_HOLE + at) * PAGE, PAGE);
+	tell_calls(calls, "-");
+	CHECK(counted(calls, asked) == 0);
+	tell_calls(calls, "7");
+	for (at = 0; at < EACH_ONCE; at++)
+		write_changed(file, at * PAGE, PAGE);
+	tell_calls(calls, "-");
+	CHECK(counted(calls, asked) == EACH_ONCE);
+	MUST(call(FSYNC, file, 0, 0, 0, 0, 0));
+	CHECK(starts_zero(file, EACH_ONCE * PAGE, PAGE));
+	CHECK(call(PREAD, file, (long)bytes, EACH_ONCE * PAGE, 0, 0, 0) == (long)(EACH_ONCE * PAGE));
+	for (at = 0; at < EACH_ONCE * PAGE; at++)
+		CHECK(bytes[at] == CHANGED);
+	CHECK(call(PREAD, file, (long)bytes, EACH_ONCE * PAGE, PAST_HOLE * PAGE, 0, 0) == (long)(EACH_ONCE * PAGE));
+	for (at = 0; at < EACH_ONCE * PAGE; at++)
+		CHECK(bytes[at] == CHANGED);
+	close_file(file);
+	MUST(remove(HOLED));
+	close_file(calls);
+}
+
 /* -------- what waits for the journal -------- */
 
 /* How many commits the kernel counted since it was told of the sixth part first. */
@@ -1928,6 +1972,101 @@ static word commits(long calls)
 	static const char *const after[] = { "6: ", "commits ", 0 };
 
 	return counted(calls, after);
+}
+
+/*
+ * Whether ext4's disk was asked for `kind`, a word between two spaces, since the seventh part began. What the
+ * files of /data were asked for comes after it in the same line.
+ */
+static int asked_of_disk(long calls, const char *kind)
+{
+	long length = MUST(call(PREAD, calls, (long)bytes, sizeof(bytes) - 1, 0, 0, 0));
+	const char *at = bytes;
+	word i;
+
+	bytes[length] = 0;
+	while (*at && !(at[0] == '7' && at[1] == ':' && (at == bytes || at[-1] == '\n')))
+		at++;
+	while (*at && !(at[0] == 'd' && at[1] == 'i' && at[2] == 's' && at[3] == 'k' && at[4] == ':'))
+		at++;
+	for (; *at && *at != ','; at++) {
+		for (i = 0; kind[i] && at[i] == kind[i]; i++)
+			;
+		if (!kind[i])
+			return 1;
+	}
+	return 0;
+}
+
+/*
+ * nfr4_what_ext4s_disk_never_had_is_not_cleared_there: the bytes of a file of /data are in a file of the host's.
+ * ext4 lets go of the blocks it kept for them on its own disk, where nothing was ever written, so the host is
+ * asked whether there is anything and clears nothing.
+ */
+#define NEVER_THERE "/data/cp-never"
+#define NEVER_SIZE (8 * PAGE)
+#define DISCARDS_TIME 15000000UL
+static void run_never_there(void)
+{
+	static const word short_time[2] = { 0, 50000000 };
+	long calls = open_calls(), file = MUST(open_file(NEVER_THERE, READ_WRITE | MADE | EMPTIED));
+	word began;
+
+	write_all(file, 0, NEVER_SIZE);
+	done_with(file);
+	call(SYNC, 0, 0, 0, 0, 0, 0);
+	tell_calls(calls, "7");
+	MUST(remove(NEVER_THERE));
+	call(SYNC, 0, 0, 0, 0, 0, 0);
+	/* ext4 lets go of them some time after its journal has the removal, and tells nobody. */
+	began = microseconds();
+	while (!asked_of_disk(calls, " hole ") && microseconds() - began < DISCARDS_TIME)
+		call(NANOSLEEP, (long)short_time, 0, 0, 0, 0, 0);
+	tell_calls(calls, "-");
+	CHECK(asked_of_disk(calls, " hole "));
+	CHECK(!asked_of_disk(calls, " clear "));
+	close_file(calls);
+	say("init: what ext4's disk never had of a file of /data was not cleared there\n");
+}
+
+/*
+ * nfr4_a_transaction_is_not_written_block_by_block: each write to ext4's disk waits for the host's. The blocks of
+ * a transaction of the journal follow each other there, and the host has them in far fewer writes.
+ */
+#define TOGETHER "/data/cp-together"
+#define TOGETHER_MADE 64UL
+static void run_together(void)
+{
+	static const char *const of_blocks[] = { "7: ", " of ", 0 };
+	static const char *const of_writes[] = { "7: ", "disk:", " write ", 0 };
+	static char name[] = "/data/cp-together-00";
+	word i, blocks, writes;
+	long calls = open_calls(), file;
+
+	call(SYNC, 0, 0, 0, 0, 0, 0);
+	tell_calls(calls, "7");
+	/* Each folder has a block of its own. */
+	for (i = 0; i < TOGETHER_MADE; i++) {
+		name[sizeof(name) - 3] = (char)('0' + i / 10);
+		name[sizeof(name) - 2] = (char)('0' + i % 10);
+		MUST(call(MKDIRAT, AT_CWD, (long)name, 0755, 0, 0, 0));
+	}
+	file = MUST(open_file(TOGETHER, READ_WRITE | MADE | EMPTIED));
+	done_with(file);
+	tell_calls(calls, "-");
+	blocks = counted(calls, of_blocks);
+	writes = counted(calls, of_writes);
+	say_number("init: blocks the journal of /data wrote: ", blocks);
+	say_number(", with writes: ", writes);
+	say("\n");
+	CHECK(blocks >= TOGETHER_MADE && writes && writes < blocks / 2);
+	for (i = 0; i < TOGETHER_MADE; i++) {
+		name[sizeof(name) - 3] = (char)('0' + i / 10);
+		name[sizeof(name) - 2] = (char)('0' + i % 10);
+		MUST(call(UNLINKAT, AT_CWD, (long)name, 0x200 /* AT_REMOVEDIR */, 0, 0, 0));
+	}
+	MUST(remove(TOGETHER));
+	close_file(calls);
 }
 
 /*
@@ -2728,8 +2867,8 @@ static word faults(void)
  * nfr4_a_mapped_file_is_there_with_a_fault_for_many_pages: `pages` pages in memory, of `file` or of nothing, each
  * touched once in order, as a program reads the files it maps when it starts. Says what each asks of the
  * kernel and of the host, which is to show the program each page once, and with `together` many at once. With
- * BY_ANOTHER another program has the pages in its own memory: each is brought from there as it is touched, with a fault
- * for it alone. That is once for a page, whoever maps it after that. With WRITTEN the program reads a word
+ * BY_ANOTHER another program has the pages in its own memory: those around a page that is touched are brought from
+ * there with it. That is once for a page, whoever maps it after that. With WRITTEN the program reads a word
  * of each page and writes it, as the linker does with what a library has relocations in: it gets a page of its own
  * for each, and the file's page is copied where it is. The kernel has none of them in its memory for that.
  */
@@ -2780,8 +2919,10 @@ static void touch(long calls, const char *what, long file, word pages, int toget
 	if (file < 0)
 		return;
 	CHECK(sum);
-	if (together == BY_ANOTHER)
+	if (together == BY_ANOTHER) {
+		CHECK(after[FAULTS] - before[FAULTS] <= pages / 8 + 4);
 		return;
+	}
 	if (together >= WRITTEN) {
 		CHECK(after[BRINGS] == before[BRINGS]);
 		CHECK(after[COPIES] - before[COPIES] >= pages);
@@ -3007,6 +3148,16 @@ static void inherit(long file, char *pages, int go, int ready, int by_call)
 }
 
 /*
+ * The program does nothing from here on but wait for its end, in the kernel. It stops itself, and does not sleep in
+ * a call: whoever made it hears of a stop, and not of when a sleep begins.
+ */
+static void stay_stopped(void)
+{
+	for (;;)
+		MUST(call(KILL, MUST(call(GETPID, 0, 0, 0, 0, 0, 0)), SIGSTOP, 0, 0, 0, 0));
+}
+
+/*
  * Maps `file` and touches all of it, so that it is in this program's memory, and never comes back. The pages are
  * locked there: the kernel may let go of a page of a file that nobody wrote when it is short of memory, and whoever
  * comes to that one reads it as any page that is not in the cache. It went with no program.
@@ -3014,7 +3165,6 @@ static void inherit(long file, char *pages, int go, int ready, int by_call)
 static void have_all(long file, int go, int ready, int how)
 {
 	char *pages = (char *)MUST(call(MMAP, 0, BOTH_PAGES * PAGE, 3, 2, file, 0));
-	int never[2];
 	char done = 0;
 
 	/* Each as it is touched: to have them all now would write to them, and each would be a copy. */
@@ -3026,20 +3176,24 @@ static void have_all(long file, int go, int ready, int how)
 		if (!MUST(call(CLONE, SIGCHLD, 0, 0, 0, 0, 0)))
 			inherit(file, pages, go, ready, how == INHERITED_CALL);
 	}
-	MUST(call(PIPE, (long)never, 0, 0, 0, 0, 0));
 	CHECK(call(WRITE, ready, (long)&done, 1, 0, 0, 0) == 1);
 	/* The child alone has it from here, so whoever waits for the child hears when it failed. */
 	close_file(ready);
-	for (;;)
-		call(READ, never[0], (long)&done, 1, 0, 0, 0);
+	stay_stopped();
 }
 
-/* Has the host end `process`. Nothing in the kernel is told: see calls_test.c. */
+/*
+ * Has the host end `process`, a child that is at stay_stopped(). Nothing in the kernel is told: see calls_test.c.
+ * One whose code still ran would have the kernel find that its process is gone, and what it had would go with it.
+ */
 static void end_on_host(long calls, long process)
 {
 	char what[24] = "e";
 	word length = 1;
+	int status;
 
+	CHECK(call(WAIT, process, (long)&status, STOPPED_TOO, 0, 0, 0) == process &&
+	      status == (SIGSTOP << 8 | 0x7f));
 	put_number(what + 1, (word)process);
 	while (what[length])
 		length++;
@@ -3120,7 +3274,9 @@ static void run_ended(void)
 		say_number("init: a program that mapped a file of /data was ended by the host, way ", how);
 		say_number(" to its pages, read again: ", count);
 		say("\n");
-		/* It had them, and nobody else did. */
+		/* It had them, and nobody else did. When not, this says how else they came. */
+		if (count < BOTH_PAGES - 1)
+			say_counted(calls, "0:");
 		CHECK(count >= BOTH_PAGES - 1);
 		MUST(call(KILL, first, SIGKILL, 0, 0, 0, 0));
 		CHECK(call(WAIT, first, (long)&status, 0, 0, 0, 0) == first);
@@ -3223,19 +3379,16 @@ static void have_own(int go, int ready)
 {
 	char *pages = (char *)MUST(call(MMAP, 0, LOST_PAGES * PAGE, 3, 0x22, -1, 0));
 	char done = 0;
-	int never[2];
 	word at;
 
 	for (at = 0; at < LOST_PAGES * PAGE; at++)
 		pages[at] = before(MAPPED, at);
 	if (!MUST(call(CLONE, SIGCHLD, 0, 0, 0, 0, 0)))
 		miss(pages, go, ready);
-	MUST(call(PIPE, (long)never, 0, 0, 0, 0, 0));
 	CHECK(call(WRITE, ready, (long)&done, 1, 0, 0, 0) == 1);
 	/* As in have_all(). */
 	close_file(ready);
-	for (;;)
-		call(READ, never[0], (long)&done, 1, 0, 0, 0);
+	stay_stopped();
 }
 
 /*
@@ -3711,6 +3864,7 @@ void begin(word *start)
 		run_under_fuse();
 	}
 	run_rewrites();
+	run_holed();
 	run_renames();
 	run_no_room();
 	run_locked();
@@ -3735,6 +3889,8 @@ void begin(word *start)
 	if (has)
 		MUST(map(DM_DEV_REMOVE, 0));
 	mount_both("/cp-disk");
+	run_never_there();
+	run_together();
 	run_waiting();
 	if (!has)
 		leave(ANSWER);

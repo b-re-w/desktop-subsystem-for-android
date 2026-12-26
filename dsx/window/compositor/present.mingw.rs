@@ -360,6 +360,9 @@ struct State {
     /// Whether that image is on its way to the window manager or shown by it.
     caption_handed: bool,
     caption_turns: CaptionTurns,
+    /// Whether the thread that shows the frames has yet to wait for the desktop to compose the
+    /// size the window took last.
+    compose_owed: bool,
     /// Where its visuals are, and for which width and middle button ([`CaptionFollow`]).
     caption_follow: CaptionFollow,
     caption_hidden: bool,
@@ -443,6 +446,8 @@ pub struct CapturedFrame {
     pub height: u32,
     pub rgba: Vec<u8>,
     pub band: u32,
+    /// Whether it is known to hold no secure layer: only then may it go to anyone but the user.
+    pub no_secure_layer: bool,
 }
 
 /// How long a screenshot of a window whose app is drawing waits for the app's next frame.
@@ -645,6 +650,7 @@ impl WindowPresenter {
                 answered_call: 0,
                 caption_handed: false,
                 caption_turns: CaptionTurns::default(),
+                compose_owed: false,
                 caption_follow: CaptionFollow::new(),
                 caption_hidden: false,
                 caption_full_screen: false,
@@ -1153,9 +1159,10 @@ impl WindowPresenter {
         }
     }
 
+    /// The size of a frame the window may take now.
     pub fn kept_size(&self) -> Option<(u32, u32)> {
         let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        state.follow.kept()
+        state.follow.ready()
     }
 
     pub fn size_for(&self, proposed: (u32, u32)) -> Option<(u32, u32)> {
@@ -1183,6 +1190,11 @@ impl WindowPresenter {
         }
         drop(state);
         self.claim_released.notify_all();
+    }
+
+    /// How large the window shows each of the task's pixels (window pixels per task pixels).
+    pub fn scale(&self) -> Scale {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).scale
     }
 
     pub fn set_scale(&self, scale: Scale) {
@@ -1224,8 +1236,19 @@ impl WindowPresenter {
                 return;
             }
         }
-        if let Err(why) = self.present_locked(&mut state, texture, region, false, false) {
-            note(self.logger.as_deref(), &why);
+        let started = Instant::now();
+        match self.present_locked(&mut state, texture, region, false, false) {
+            // The frame the window waited for may have come before the scale it is measured
+            // at: it is of the window's size only now, and the wait ends here. The app may
+            // draw no other one.
+            Ok(done) => self.frame_shown(
+                &mut state,
+                shown,
+                done.new_size,
+                done.resize_buffers,
+                started,
+            ),
+            Err(why) => note(self.logger.as_deref(), &why),
         }
     }
 
@@ -1348,14 +1371,23 @@ impl WindowPresenter {
         // Not while the window moves onto a monitor of another scale: this runs inside the
         // desktop's SetWindowPos of the suggested rectangle, which the wait held up.
         let wait = committed && state.follow.waits_for_commit();
+        // In a drag of the window's edge the thread that shows the frames waits instead, once,
+        // and announces no frame until then: this one goes on with the pointer.
+        let later = took_frame
+            && self.edge_drag.load(Ordering::Relaxed)
+            && self.link.leave_to_frame_thread(self.task_id);
+        if later {
+            state.follow.composes();
+            state.compose_owed = true;
+        }
         let device = state.tree.as_ref().map(|tree| tree.device.clone());
         // A frame kept for the new size may have been taken.
         self.unblocked(&mut state);
         drop(state);
         self.claim_released.notify_all();
         SizeWaits {
-            commit: device.filter(|_| wait),
-            compose: took_frame,
+            commit: device.filter(|_| wait && !later),
+            compose: took_frame && !later,
         }
     }
 
@@ -1652,17 +1684,67 @@ impl WindowPresenter {
     }
 
     /// The window's edge is dragged by the user from now on, or not any more. While it is, a
-    /// title bar drawn again never holds the window's thread up.
+    /// title bar drawn again never holds the window's thread up, nor does the wait for the
+    /// desktop to compose each size.
     pub fn set_edge_drag(&self, dragged: bool) {
-        self.edge_drag.store(dragged, Ordering::Relaxed);
+        let before = self.edge_drag.swap(dragged, Ordering::Relaxed);
+        if before && !dragged {
+            // The window waits for its sizes itself again, and may take a frame kept
+            // meanwhile at once.
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            state.compose_owed = false;
+            let announce = state.follow.composed();
+            drop(state);
+            if announce {
+                self.tell_frame_ready();
+            }
+        }
+    }
+
+    /// Does what the window's thread left to the thread that shows the frames, on that thread:
+    /// the wait for the desktop to compose the size the window took, which the next frame is
+    /// announced after, then the title bar of that size.
+    pub fn carry_out_left(&self) -> Result<(), String> {
+        self.wait_until_composed();
+        self.send_owed_caption()
+    }
+
+    fn wait_until_composed(&self) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if state.closed || !std::mem::take(&mut state.compose_owed) {
+            return;
+        }
+        let view = state.follow.view();
+        drop(state);
+        let traced = trace_detailed().then(Instant::now);
+        // SAFETY: a plain call with no arguments.
+        let composed = unsafe { windows_sys::Win32::Graphics::Dwm::DwmFlush() };
+        if let Some(started) = traced {
+            trace_stage(
+                self.logger.as_deref(),
+                self.task_id,
+                "app.composed",
+                view,
+                &format!("wait_ms={} result={composed:#x}", millis(started.elapsed())),
+            );
+        }
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        // A size taken meanwhile, in another drag, has a wait of its own coming.
+        if state.closed || state.compose_owed {
+            return;
+        }
+        let announce = state.follow.composed();
+        drop(state);
+        if announce {
+            self.tell_frame_ready();
+        }
     }
 
     /// Sends the title bar that a drag of the window's edge left to the thread that shows the
-    /// frames, and commits where its visuals go. Called on that thread. The state's lock is
-    /// held while the call is sent, so title bars reach the window manager in the order they
-    /// were drawn, and not while the answer is waited for, so the window takes its next size
-    /// meanwhile.
-    pub fn send_owed_caption(&self) -> Result<(), String> {
+    /// frames, and commits where its visuals go. The state's lock is held while the call is
+    /// sent, so title bars reach the window manager in the order they were drawn, and not
+    /// while the answer is waited for, so the window takes its next size meanwhile.
+    fn send_owed_caption(&self) -> Result<(), String> {
         let traced = trace_detailed().then(Instant::now);
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if state.closed {
@@ -1872,7 +1954,8 @@ impl WindowPresenter {
 
     /// The frame the window shows, read back for a screenshot, or `None` before the app's
     /// first frame. While the app draws, the screenshot takes the next frame as it is shown,
-    /// waiting [`CAPTURE_WAIT`] at most; a still app's newest frame is read at once.
+    /// waiting [`CAPTURE_WAIT`] at most; a still app's newest frame is read at once, and so is
+    /// that of a minimized window, which shows none.
     pub fn capture(&self) -> Result<Option<CapturedFrame>, String> {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if state.closed {
@@ -1881,7 +1964,7 @@ impl WindowPresenter {
         let drawing = state
             .last_frame_at
             .is_some_and(|at| at.elapsed() < CAPTURE_STILL_FOR);
-        if drawing {
+        if drawing && !state.hidden.hidden() {
             state.capture_wanted = true;
             state.captured = None;
             let deadline = Instant::now() + CAPTURE_WAIT;
@@ -1904,20 +1987,54 @@ impl WindowPresenter {
                 return Ok(None);
             }
         }
-        if state.newest.is_none() {
+        let Some((texture_id, region)) = state.newest else {
+            return Ok(None);
+        };
+        if state.hidden.hidden() {
+            // The window manager presented none of the frames since the window was minimized.
+            return self.read_frame(&mut state, texture_id, region);
+        }
+        self.read_frame(&mut state, 0, (0, 0))
+    }
+
+    /// The frame that fills `content` of texture `texture_id`, read back for a picture of the
+    /// app, whether or not the window shows it: a minimized window's next frame. The window
+    /// manager keeps it there until it is told that the frame was shown.
+    pub fn capture_frame(
+        &self,
+        texture_id: u64,
+        content: (u32, u32),
+    ) -> Result<Option<CapturedFrame>, String> {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if state.closed {
             return Ok(None);
         }
+        self.read_frame(&mut state, texture_id, content)
+    }
+
+    /// Reads back the frame that fills `region` of texture `texture_id`, or, for texture 0, the
+    /// one the window manager presented last.
+    fn read_frame(
+        &self,
+        state: &mut State,
+        texture_id: u64,
+        region: (u32, u32),
+    ) -> Result<Option<CapturedFrame>, String> {
         let band = to_task_length(state.band, state.scale);
         let call = SurfaceCall {
             op: SURFACE_OP_READ_FRAME,
+            texture_id,
+            width: region.0,
+            height: region.1,
             ..Default::default()
         };
-        let answers = self.ask(&mut state, call, READ_WAIT)?;
+        let answers = self.ask(state, call, READ_WAIT)?;
         Ok(assemble_read(&answers)?.map(|frame| CapturedFrame {
             width: frame.width,
             height: frame.height,
             rgba: frame.rgba,
             band,
+            no_secure_layer: frame.no_secure_layer,
         }))
     }
 
@@ -2048,9 +2165,10 @@ impl WindowPresenter {
                 started,
             );
         }
+        let ready = keep && state.follow.ready().is_some();
         drop(state);
         self.tell_band(band_changed);
-        if keep {
+        if ready {
             self.tell_frame_ready();
         }
         Ok(())
@@ -2599,6 +2717,7 @@ impl WindowPresenter {
                         height: frame.height,
                         rgba: frame.rgba,
                         band,
+                        no_secure_layer: frame.no_secure_layer,
                     })
                     .ok_or_else(|| "the window manager had no frame to read".to_string())
             }));

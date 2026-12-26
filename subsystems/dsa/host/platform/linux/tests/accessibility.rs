@@ -128,7 +128,7 @@ fn model(scale: u32) -> Toplevel {
         "Settings",
         (400, 600),
     );
-    model.scale = scale;
+    model.rescale(scale);
     model
 }
 

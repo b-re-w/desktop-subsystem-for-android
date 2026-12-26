@@ -11,9 +11,9 @@ use windows_sys::Win32::Security::Authorization::{GetNamedSecurityInfoW, SE_FILE
 use windows_sys::Win32::Security::{
     AccessCheck, DuplicateTokenEx, EqualSid, GetAce, SecurityIdentification, TokenImpersonation,
     ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, DACL_SECURITY_INFORMATION, GENERIC_MAPPING,
-    GROUP_SECURITY_INFORMATION, LABEL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION,
-    PRIVILEGE_SET, PSECURITY_DESCRIPTOR, PSID, SECURITY_CAPABILITIES, TOKEN_ALL_ACCESS,
-    TOKEN_QUERY,
+    GROUP_SECURITY_INFORMATION, INHERITED_ACE, LABEL_SECURITY_INFORMATION,
+    OWNER_SECURITY_INFORMATION, PRIVILEGE_SET, PSECURITY_DESCRIPTOR, PSID, SECURITY_CAPABILITIES,
+    TOKEN_ALL_ACCESS, TOKEN_QUERY,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     FILE_ALL_ACCESS, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_GENERIC_WRITE,
@@ -31,9 +31,9 @@ extern "system" {
     ) -> i32;
 }
 
-/// The token of a program that `user`'s token starts in the container `inside`, for questions
-/// only. A null `user` is this process's.
-pub(super) fn token(user: HANDLE, inside: &SECURITY_CAPABILITIES) -> Result<OwnedHandle> {
+/// The token of a program that `user`'s token starts in the container `inside`. A null `user` is
+/// this process's.
+pub(super) fn made(user: HANDLE, inside: &SECURITY_CAPABILITIES) -> Result<OwnedHandle> {
     let own;
     let user = if user.is_null() {
         let mut opened = null_mut();
@@ -51,9 +51,13 @@ pub(super) fn token(user: HANDLE, inside: &SECURITY_CAPABILITIES) -> Result<Owne
     if unsafe { CreateAppContainerToken(user, inside, &mut started) } == 0 {
         return Err(Error::last_os_error());
     }
-    let started = OwnedHandle(started);
+    Ok(OwnedHandle(started))
+}
+
+/// `started` for questions only.
+pub(super) fn to_ask(started: &OwnedHandle) -> Result<OwnedHandle> {
     let mut asked = null_mut();
-    // SAFETY: the token made above, and an out pointer that outlives the call.
+    // SAFETY: an open token, and an out pointer that outlives the call.
     let copied = unsafe {
         DuplicateTokenEx(
             started.0,
@@ -93,8 +97,9 @@ pub(super) fn reads(token: &OwnedHandle, folder: &Path) -> Result<Option<PathBuf
     Ok(None)
 }
 
-/// Whether the access list of `folder` has an entry for `container`.
-pub(super) fn names(folder: &Path, container: PSID) -> Result<bool> {
+/// Whether the access list of `folder` has an entry for `container`, or one of its own, which it
+/// has not from the folder it is in.
+pub(super) fn names(folder: &Path, container: PSID, its_own: bool) -> Result<bool> {
     let kept = Kept::of(folder, DACL_SECURITY_INFORMATION)?;
     if kept.list.is_null() {
         return Ok(false);
@@ -109,8 +114,10 @@ pub(super) fn names(folder: &Path, container: PSID) -> Result<bool> {
             if GetAce(kept.list, u32::from(number), &mut entry) == 0 {
                 return Err(Error::last_os_error());
             }
-            let kind = u32::from((*entry.cast::<ACE_HEADER>()).AceType);
-            (kind == ACCESS_ALLOWED_ACE_TYPE || kind == ACCESS_DENIED_ACE_TYPE) && {
+            let header = *entry.cast::<ACE_HEADER>();
+            let kind = u32::from(header.AceType);
+            let counts = !its_own || u32::from(header.AceFlags) & INHERITED_ACE == 0;
+            counts && (kind == ACCESS_ALLOWED_ACE_TYPE || kind == ACCESS_DENIED_ACE_TYPE) && {
                 let who = &raw mut (*entry.cast::<ACCESS_ALLOWED_ACE>()).SidStart;
                 EqualSid(who.cast(), container) != 0
             }
@@ -123,19 +130,39 @@ pub(super) fn names(folder: &Path, container: PSID) -> Result<bool> {
 }
 
 fn may_read(token: &OwnedHandle, path: &Path) -> Result<bool> {
-    let kept = Kept::of(
-        path,
-        OWNER_SECURITY_INFORMATION
-            | GROUP_SECURITY_INFORMATION
-            | DACL_SECURITY_INFORMATION
-            | LABEL_SECURITY_INFORMATION,
-    )?;
+    may(token, path, FILE_GENERIC_READ | FILE_GENERIC_EXECUTE)
+}
+
+/// What a question needs to know of who may use something.
+pub(super) const ASKED: u32 = OWNER_SECURITY_INFORMATION
+    | GROUP_SECURITY_INFORMATION
+    | DACL_SECURITY_INFORMATION
+    | LABEL_SECURITY_INFORMATION;
+
+/// Whether `token` has every one of `rights` to the file or folder at `path`.
+pub(super) fn may(token: &OwnedHandle, path: &Path, rights: u32) -> Result<bool> {
+    let kept = Kept::of(path, ASKED)?;
     let files = GENERIC_MAPPING {
         GenericRead: FILE_GENERIC_READ,
         GenericWrite: FILE_GENERIC_WRITE,
         GenericExecute: FILE_GENERIC_EXECUTE,
         GenericAll: FILE_ALL_ACCESS,
     };
+    // SAFETY: a whole descriptor, which `kept` holds.
+    unsafe { allows(token, kept.descriptor, rights, &files) }
+}
+
+/// Whether `descriptor` gives `token` every one of `rights`.
+///
+/// # Safety
+///
+/// `descriptor` is a whole one, with what [`ASKED`] names.
+pub(super) unsafe fn allows(
+    token: &OwnedHandle,
+    descriptor: PSECURITY_DESCRIPTOR,
+    rights: u32,
+    generic: &GENERIC_MAPPING,
+) -> Result<bool> {
     // SAFETY: plain data, which the call fills.
     let mut privileges: PRIVILEGE_SET = unsafe { std::mem::zeroed() };
     let mut room = size_of::<PRIVILEGE_SET>() as u32;
@@ -144,10 +171,10 @@ fn may_read(token: &OwnedHandle, path: &Path) -> Result<bool> {
     // this function's for the answer.
     let answered = unsafe {
         AccessCheck(
-            kept.descriptor,
+            descriptor,
             token.0,
-            FILE_GENERIC_READ | FILE_GENERIC_EXECUTE,
-            &files,
+            rights,
+            generic,
             &mut privileges,
             &mut room,
             &mut granted,

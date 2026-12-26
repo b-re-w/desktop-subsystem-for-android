@@ -27,6 +27,10 @@ void destroy_context(struct mm_struct *mm);
  */
 void hosted_space_need(struct mm_struct *mm);
 void hosted_space_let_go(struct mm_struct *mm);
+/* Whether the host's process of `mm` can be no other program's than this one's. */
+bool hosted_space_stays(const struct mm_struct *mm);
+/* The processor leaves `from`, for whose program the host has a process ready (mm/space.c). */
+void hosted_space_waits(struct task_struct *from);
 
 static inline void switch_mm(struct mm_struct *prev, struct mm_struct *next,
 			     struct task_struct *task)

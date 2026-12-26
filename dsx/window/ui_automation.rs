@@ -8,10 +8,11 @@
 //! What only Windows has (the COM values a provider answers with, the tree's looks and whether
 //! a screen reader is on) is in the `.mingw.rs` adapter.
 
-use crate::accessibility::{ActionRequest, GuestAccessibility, Node, NodeAction, Role};
+use crate::accessibility::{ActionRequest, GuestAccessibility, Node, NodeAction, Role, Tree};
 use dsx_process::follower::ServiceStarts;
 use dsx_protocol::queue::Bell;
 use dsx_transport::Stop;
+use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
 // Windows' COM values, the tree's looks and the screen reader.
@@ -237,6 +238,47 @@ pub fn scroll_percent(rows: i32, first: i32, visible: i32) -> Option<(f64, f64)>
     Some((percent, view))
 }
 
+/// The items of a list or a grid on the screen: its children, or theirs for a list that
+/// wraps its rows.
+pub fn items_of<'a>(tree: &'a Tree, node: &Node) -> Vec<&'a Node> {
+    let mut items = Vec::new();
+    for child in &node.children {
+        let Some(child) = tree.node(*child) else {
+            continue;
+        };
+        if child.collection_item.is_some() {
+            items.push(child);
+        } else {
+            items.extend(
+                child
+                    .children
+                    .iter()
+                    .filter_map(|id| tree.node(*id))
+                    .filter(|grandchild| grandchild.collection_item.is_some()),
+            );
+        }
+    }
+    items
+}
+
+/// Where a list is scrolled to, from the items it shows ([`scroll_percent`]).
+pub fn list_scroll(tree: &Tree, node: &Node) -> Option<(f64, f64)> {
+    let collection = node.collection?;
+    let horizontal = collection.rows <= 1 && collection.columns > 1;
+    let places: HashSet<i32> = items_of(tree, node)
+        .iter()
+        .filter_map(|item| item.collection_item)
+        .map(|item| if horizontal { item.column } else { item.row })
+        .collect();
+    let first = places.iter().copied().min()?;
+    let count = if horizontal {
+        collection.columns
+    } else {
+        collection.rows
+    };
+    scroll_percent(count, first, places.len() as i32)
+}
+
 /// How many items a list or grid of `rows` and `columns` has: a list that says no columns
 /// has one.
 pub fn item_count(rows: i32, columns: i32) -> i32 {
@@ -447,7 +489,6 @@ pub const ACTION_LINGER: Duration = Duration::from_secs(3);
 /// How long a watch for one read waits for the guest's tree before it gives up.
 pub const SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// What a window's UI Automation tree says of the guest it shows: the role the guest gives a
 /// What a watch of a tree says after each turn ([`TreeWatch::follow`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TreeTurn {

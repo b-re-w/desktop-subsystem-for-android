@@ -1,0 +1,17 @@
+Leave the NFS server out
+Nobody asks a guest to serve files over NFS, and its Kerberos needs ciphertext stealing that no
+free implementation has here. The hooks a client registers stay.
+
+diff --git a/config/MASTER.x86_64 b/config/MASTER.x86_64
+index 26a064ca788e..58c9a41864f4 100644
+--- a/config/MASTER.x86_64
++++ b/config/MASTER.x86_64
+@@ -28,7 +28,7 @@
+ #  FILESYS_RELEASE= [ FILESYS_BASE ]
+ #  FILESYS_DEV =    [ FILESYS_BASE config_iocount_trace ]
+ #  FILESYS_DEBUG =  [ FILESYS_BASE config_iocount_trace ]
+-#  NFS =            [ nfsserver ]
++#  NFS =            [ ]
+ #  SKYWALK_BASE =   [ skywalk config_nexus_user_pipe config_nexus_kernel_pipe config_nexus_flowswitch config_nexus_netif ]
+ #  SKYWALK_RELEASE = [ SKYWALK_BASE ]
+ #  SKYWALK_DEV =    [ SKYWALK_BASE ]

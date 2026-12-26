@@ -30,6 +30,15 @@ fn fr29_a_running_program_is_let_into_a_folder_and_out_of_it() {
     let own = std::env::current_exe().unwrap();
     let container = Container::open("dsx-test-folders").unwrap();
     container.admit(own.parent().unwrap()).unwrap();
+    // The folders in this one come and go, also the one the program is started with.
+    let above = std::env::temp_dir().join(format!("dsx-above-{}", std::process::id()));
+    let (first, second) = (above.join("first"), above.join("second"));
+    for folder in [&first, &second] {
+        std::fs::create_dir_all(folder).unwrap();
+        std::fs::write(folder.join("theirs"), "the user's").unwrap();
+    }
+    container.comes_and_goes(&above).unwrap();
+    container.admit_writing(&first).unwrap();
     std::env::set_var(FOLDER, &folder);
     let (input, asks) = std::io::pipe().unwrap();
     let (output, written) = std::io::pipe().unwrap();
@@ -41,8 +50,8 @@ fn fr29_a_running_program_is_let_into_a_folder_and_out_of_it() {
     drop((input, written));
     let mut lines = BufReader::new(output).lines().map(Result::unwrap);
     let mut said = Vec::new();
-    let mut opens = |asks: &mut File| {
-        asks.write_all(b"?\n").unwrap();
+    let mut opens_in = |asks: &mut File, folder: &std::path::Path| {
+        writeln!(asks, "{}", folder.display()).unwrap();
         for line in lines.by_ref() {
             if let Some((_, found)) = line.split_once(FOUND) {
                 return found.trim() == "open";
@@ -51,6 +60,15 @@ fn fr29_a_running_program_is_let_into_a_folder_and_out_of_it() {
         }
         panic!("the run inside ended: {said:#?}");
     };
+    // One of the start, one that comes later, and both go: at once, with nothing to wait for.
+    assert!(opens_in(&mut asks, &first) && !opens_in(&mut asks, &second));
+    container.let_in_now(&second).unwrap();
+    assert!(opens_in(&mut asks, &second));
+    container.let_out_now(&first).unwrap();
+    assert!(!opens_in(&mut asks, &first) && opens_in(&mut asks, &second));
+    container.let_out_now(&second).unwrap();
+    assert!(!opens_in(&mut asks, &second));
+    let mut opens = |asks: &mut File| opens_in(asks, &folder);
     // The word goes over a pipe of its own, so it may come after the question does.
     let mut becomes = |open: bool| {
         let until = Instant::now() + SOON;
@@ -74,13 +92,15 @@ fn fr29_a_running_program_is_let_into_a_folder_and_out_of_it() {
     let theirs = std::fs::read_to_string(folder.join("theirs")).unwrap();
     assert_eq!(theirs, "from inside", "it wrote there while it was let in");
     std::fs::remove_dir_all(&folder).unwrap();
+    std::fs::remove_dir_all(&above).unwrap();
 }
 
-/// Says for each line it reads whether it can read and write the user's file.
-fn inside(folder: PathBuf) {
+/// Says for each folder it reads whether it can read and write the user's file there.
+fn inside(first: PathBuf) {
     dsx_process::contain::follow_starter().unwrap();
-    let file = folder.join("theirs");
-    for _ in std::io::stdin().lines() {
+    assert!(first.is_absolute());
+    for folder in std::io::stdin().lines() {
+        let file = PathBuf::from(folder.unwrap()).join("theirs");
         let open = std::fs::read(&file).is_ok() && std::fs::write(&file, "from inside").is_ok();
         println!("{FOUND} {}", if open { "open" } else { "shut" });
     }

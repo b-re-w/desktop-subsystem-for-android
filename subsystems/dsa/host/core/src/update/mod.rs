@@ -32,11 +32,12 @@
 //! Both tell the user on the desktop through [`alerts`]: an update that is ready, one that was
 //! applied, and one that failed.
 //!
-//! Downloading is behind [`store::Fetch`]; the platform crates supply HTTPS.
+//! Downloading is behind [`store::Fetch`], and [`web`] is what does it on every host.
 //!
 //! What every subsystem's updates share is in the shared core ([`dsx_api::update`]): the
-//! signature check of a list, [`UpdateError`], and the program list's format, versions and
-//! channels.
+//! signature check of a list, [`UpdateError`], the program list's format, versions and channels,
+//! reading the lists and choosing one, the download of a file a list names, and what setup's
+//! exit code says.
 
 pub mod alerts;
 pub mod current;
@@ -53,3 +54,9 @@ pub mod versions;
 
 pub use dsx_api::update::UpdateError;
 pub(crate) use dsx_api::update::{check_signature, from_hex, to_hex};
+
+/// What reads addresses in the name of DSA `version`: an update's files from the web or from a
+/// mirror on a drive, and the documents a passkey check goes by.
+pub fn web(version: &str) -> dsx_api::web::Web {
+    dsx_api::web::Web::new(format!("DSA/{version}"))
+}

@@ -32,7 +32,7 @@ jobs:
   list:
     steps:
       - name: Publish the list
-        run: gh release upload images images.json
+        run: gh release upload images hosted-images.json
 """
 
 

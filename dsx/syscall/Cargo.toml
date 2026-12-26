@@ -15,6 +15,9 @@ path = "lib.rs"
 # went, beside the request, for the kernel's process to read (counts.rs). Both processes of a
 # channel are built with it, or neither. Never in a build that ships.
 counts = []
+# On a Linux host, a compartment of KVM's for a guest whose kernel is not Linux. The programs of the
+# guests whose kernel is Linux are built without it: they open none.
+compartment-on-linux = []
 
 [dependencies]
 dsx-memory.workspace = true
@@ -43,5 +46,9 @@ windows-sys = { version = "0.61", features = [
 libc = "0.2"
 
 [target.'cfg(windows)'.dev-dependencies]
-# Which of the computer's processors are fast and which share a core, for examples/cost.rs.
-windows-sys = { version = "0.61", features = ["Win32_System_SystemInformation"] }
+# Which of the computer's processors are fast and which share a core, for examples/cost.rs, and the
+# host's clock that a process's creation is told by and the time a thread ran, for examples/start.rs.
+windows-sys = { version = "0.61", features = [
+    "Win32_System_SystemInformation",
+    "Win32_System_WindowsProgramming",
+] }

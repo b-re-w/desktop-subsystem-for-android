@@ -129,7 +129,7 @@ jobs:
           hosted-kernel: .scratch/hosted-kernel/vmlinux
           image-dir: .scratch/stand-in-image
           # Nothing serves this list here; the installed configuration only has to name it.
-          image-list-url: http://127.0.0.1:8080/images.json
+          image-list-url: http://127.0.0.1:8080/hosted-images.json
           # The public key of RFC 8032's first test vector.
           trusted-key: d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a
           repo-key: .scratch/repo-key.asc
@@ -143,7 +143,7 @@ jobs:
           config=.scratch/packages/stage/etc/dsa/dsa-hostd.json
           jq -e '.images_dir == "/var/lib/dsa"' "$config"
           jq -e '.first_image.version == "17.0.0-1" and .first_image.android_major == 17' "$config"
-          jq -e '.update.list_url == "http://127.0.0.1:8080/images.json" and (.update.trusted_keys | length) == 1' "$config"
+          jq -e '.update.list_url == "http://127.0.0.1:8080/hosted-images.json" and (.update.trusted_keys | length) == 1' "$config"
           jq -e '.update.channel == "stable"' "$config"
           jq -e 'has("image_dir") | not' "$config"
           test -f .scratch/packages/stage/var/lib/dsa/images/17.0.0-1/image.json
@@ -188,6 +188,9 @@ jobs:
               /usr/lib/dsa/kernel/vmlinux /usr/lib/dsa/installed-package.json \
               /etc/apparmor.d/dsa-container \
               /usr/share/polkit-1/actions/io.github.thisisthepy.DSA.policy \
+              /usr/share/doc/desktop-subsystem-for-android/licenses/glibc.txt \
+              /usr/share/doc/desktop-subsystem-for-android/licenses/lgpl-2.1.txt \
+              /usr/share/doc/desktop-subsystem-for-android/licenses/glibc-source.tar \
               /usr/share/doc/desktop-subsystem-for-android/licenses/NOTICE.txt \
               /usr/share/metainfo/io.github.thisisthepy.DSA.metainfo.xml \
               /usr/lib/dsa/bin/dsa-settings \

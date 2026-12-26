@@ -28,7 +28,7 @@ use crate::device_identity::{ComputerSource, DeviceIdentityStore};
 use crate::gapps::{self, GappsPackage, GuestGapps};
 use crate::host_api::{
     error, installed_of, not_a_package, now_stamp, on_off, GuestApi, GuestSettingsWire,
-    HostApiService, HostLogs, ImageBuildSource, PolicyFollower, UserAndroid,
+    HostApiService, HostLogs, ImageBuildSource, LogReaders, PolicyFollower, UserAndroid,
 };
 use crate::memory::HostMemory;
 
@@ -50,7 +50,7 @@ use super::{AndroidParts, AndroidUser, InstallError, LeftImage};
 /// up.
 pub struct AndroidApi {
     /// Finds the Android part of each user's guest.
-    android_parts: AndroidParts,
+    pub(super) android_parts: AndroidParts,
     /// Says whether the computer's authorization service keeps no record of the approving
     /// administrator at its default settings; reported with the settings.
     root_approver_unrecorded: Option<ApproverRecordSource>,
@@ -91,6 +91,9 @@ pub struct AndroidApi {
     pub(super) memory_wait: Duration,
     /// The host's logs that go in a user's diagnostics, by user.
     pub(super) host_logs: Option<HostLogs>,
+    /// Gives a caller logd's reader connection of its Android, where its kernel is a program of
+    /// this host. Without it every Android's log comes through the service.
+    pub(super) log_readers: Option<LogReaders>,
     /// Where each user's device identity is kept, and what the image's build says.
     pub(super) identities: Option<(Arc<dyn DeviceIdentityStore>, ImageBuildSource)>,
     /// Reads what the computer says it is, for the identity's defaults; without it they are
@@ -179,6 +182,7 @@ impl Default for AndroidApi {
             host_memory: None,
             memory_wait: MEMORY_WAIT,
             host_logs: None,
+            log_readers: None,
             identities: None,
             computer: None,
             data_reset: None,
@@ -260,6 +264,10 @@ pub trait AndroidService {
 
     /// Puts the host log files `host_logs` names for a user in that user's diagnostics.
     fn with_host_logs(self, host_logs: HostLogs) -> HostApiService;
+
+    /// Gives a caller logd's reader connection of its Android through `log_readers`, so the
+    /// caller reads the log from logd itself.
+    fn with_log_readers(self, log_readers: LogReaders) -> HostApiService;
 
     /// Measures the host processes of each user's Android with `host_memory`, for
     /// `dsa memory`.
@@ -348,6 +356,10 @@ impl AndroidService for HostApiService {
         with_android(self, |android| android.host_logs = Some(host_logs))
     }
 
+    fn with_log_readers(self, log_readers: LogReaders) -> HostApiService {
+        with_android(self, |android| android.log_readers = Some(log_readers))
+    }
+
     fn with_host_memory(self, host_memory: Arc<dyn HostMemory>) -> HostApiService {
         with_android(self, |android| android.host_memory = Some(host_memory))
     }
@@ -413,6 +425,33 @@ impl GuestApi<dyn UserAndroid> for AndroidApi {
             Some(request::Body::SetRunAsArm(set)) => self.set_run_as_arm(service, peer, set),
             Some(request::Body::SetAppRoot(set)) => self.set_app_root(service, peer, set),
             Some(request::Body::SetGuestPort(set)) => self.set_guest_port(service, peer, set),
+            Some(request::Body::OpenAppProgram(open)) if open.for_window => {
+                return self.open_window(service, connection, peer, id, &open.package_name);
+            }
+            Some(request::Body::JoinApp(join)) => self.join_app(service, peer, &join),
+            Some(request::Body::OpenAppProgram(open)) => {
+                self.with_programs(service, peer, |programs| {
+                    let made = programs.window_program(&open.package_name);
+                    let (program, why) = match made {
+                        Ok(program) => (program, String::new()),
+                        Err(why) => (Default::default(), why),
+                    };
+                    response::Body::OpenedAppProgram(types::OpenedAppProgram {
+                        program: program.program,
+                        icon: program.icon,
+                        why,
+                        ..Default::default()
+                    })
+                })
+            }
+            Some(request::Body::AppShortcutsFollowed(followed)) => {
+                self.with_programs(service, peer, |programs| {
+                    match programs.shortcuts_followed(&followed.package_name) {
+                        Ok(()) => response::Body::Done(types::Done {}),
+                        Err(why) => error(ErrorCode::Unavailable, why),
+                    }
+                })
+            }
             Some(request::Body::SetRootApproval(set)) => self.set_root_approval(service, peer, set),
             Some(request::Body::SetInstallPolicy(set)) => {
                 self.set_install_policy(service, peer, set)
@@ -639,6 +678,95 @@ impl AndroidApi {
             Ok(outcome) => response::Body::RunAsArmResult(outcome.to_wire()),
             Err(TaskRequestError::NotRunning(why)) => error(ErrorCode::NotRunning, why),
             Err(TaskRequestError::Failed(why)) => error(ErrorCode::Unavailable, why),
+        }
+    }
+
+    /// Answers with the program of a window that opens now and the process it is to be a child of,
+    /// which stays there until the caller said which process it started ([`Self::join_app`]) or
+    /// went away.
+    fn open_window(
+        &self,
+        service: &HostApiService,
+        mut connection: Box<dyn Connection>,
+        peer: &Peer,
+        id: u64,
+        package: &str,
+    ) -> Option<(Box<dyn Connection>, Response)> {
+        let mut kept = None;
+        let body = self.with_programs(service, peer, |programs| {
+            response::Body::OpenedAppProgram(match programs.window_opens(package) {
+                Ok(opening) => {
+                    kept = Some(opening.kept);
+                    types::OpenedAppProgram {
+                        program: opening.program.program,
+                        icon: opening.program.icon,
+                        parent: opening.parent.into(),
+                        why: opening.why,
+                    }
+                }
+                Err(why) => types::OpenedAppProgram {
+                    why,
+                    ..Default::default()
+                },
+            })
+        });
+        let answer = |id, body| Response {
+            id,
+            body: Some(body),
+        };
+        if kept.is_none() {
+            return Some((connection, answer(id, body)));
+        }
+        send(&mut *connection, Body::Response(answer(id, body))).ok()?;
+        let Ok(Envelope {
+            body: Some(Body::Request(next)),
+        }) = decode(&connection.recv(None).ok()?)
+        else {
+            connection.close();
+            return None;
+        };
+        let body = match &next.body {
+            Some(request::Body::JoinApp(join)) => self.join_app(service, peer, join),
+            _ => error(
+                ErrorCode::UnknownRequest,
+                "a window opens on this connection: say first which process it is of".into(),
+            ),
+        };
+        Some((connection, answer(next.id, body)))
+    }
+
+    /// Answers whether the app's processes are shown with the caller's window.
+    fn join_app(
+        &self,
+        service: &HostApiService,
+        peer: &Peer,
+        join: &types::JoinApp,
+    ) -> response::Body {
+        self.with_programs(service, peer, |programs| {
+            match programs.window_runs(&join.package_name, join.process_id) {
+                Ok(together) => response::Body::JoinedApp(types::JoinedApp { together }),
+                Err(why) => error(ErrorCode::Unavailable, why),
+            }
+        })
+    }
+
+    /// Has `answer` answer with who makes the programs of the caller's apps.
+    fn with_programs(
+        &self,
+        service: &HostApiService,
+        peer: &Peer,
+        answer: impl FnOnce(&dyn crate::app_programs::AppPrograms) -> response::Body,
+    ) -> response::Body {
+        let android = match service.guests().guest(&peer.user) {
+            Ok(android) => android,
+            Err(why) => return error(ErrorCode::Unavailable, why),
+        };
+        match self.android_parts.of(android.as_ref()).app_programs() {
+            Some(programs) => answer(&*programs),
+            None => error(
+                ErrorCode::Unavailable,
+                "apps have no programs of their own here".into(),
+            ),
         }
     }
 

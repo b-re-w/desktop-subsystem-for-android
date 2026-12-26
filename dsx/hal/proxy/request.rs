@@ -19,7 +19,14 @@ pub(crate) struct Request<'a> {
 impl<'a> Request<'a> {
     /// `None` for what is no request to a proxy.
     pub(crate) fn read(head: &'a [u8]) -> Option<Self> {
-        let mut lines = std::str::from_utf8(head).ok()?.split("\r\n");
+        let head = std::str::from_utf8(head).ok()?;
+        let head = head.split("\r\n\r\n").next()?;
+        // A line ends with both of its bytes, and has no other character that is no text.
+        if (head.split("\r\n")).any(|line| line.contains(|it: char| it != '\t' && it.is_control()))
+        {
+            return None;
+        }
+        let mut lines = head.split("\r\n");
         let mut first = lines.next()?.split(' ');
         let (method, target, version) = (first.next()?, first.next()?, first.next()?);
         if first.next().is_some() || !version.starts_with("HTTP/1.") || method.is_empty() {
