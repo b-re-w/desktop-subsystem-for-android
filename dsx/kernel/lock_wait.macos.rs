@@ -123,7 +123,9 @@ impl Drop for Driven {
 }
 
 #[cfg(test)]
-pub(super) use testing::{ahead, put_all_behind, suspend, suspended, this_thread};
+pub(super) use testing::{
+    ahead, put_all_behind, put_beside_others, suspend, suspended, this_thread,
+};
 
 #[cfg(test)]
 mod testing {
@@ -155,5 +157,9 @@ mod testing {
 
     pub(in super::super) fn put_all_behind(process: u32) {
         put_behind(process as libc::pid_t, true).unwrap();
+    }
+
+    pub(in super::super) fn put_beside_others(process: u32) {
+        put_behind(process as libc::pid_t, false).unwrap();
     }
 }

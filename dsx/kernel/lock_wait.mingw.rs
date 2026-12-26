@@ -148,13 +148,16 @@ impl Drop for Driven {
 }
 
 #[cfg(test)]
-pub(super) use testing::{ahead, put_all_behind, suspend, suspended, this_thread};
+pub(super) use testing::{
+    ahead, put_all_behind, put_beside_others, suspend, suspended, this_thread,
+};
 
 #[cfg(test)]
 mod testing {
     use super::*;
     use windows_sys::Win32::System::Threading::{
-        GetCurrentThreadId, SetPriorityClass, PROCESS_SET_INFORMATION,
+        GetCurrentThreadId, SetPriorityClass, NORMAL_PRIORITY_CLASS, PROCESS_CREATION_FLAGS,
+        PROCESS_SET_INFORMATION,
     };
 
     pub(in super::super) fn this_thread() -> u32 {
@@ -188,10 +191,19 @@ mod testing {
     }
 
     pub(in super::super) fn put_all_behind(process: u32) {
+        put(process, IDLE_PRIORITY_CLASS);
+    }
+
+    /// The process has the class that programs usually have, and not that of the one that made it.
+    pub(in super::super) fn put_beside_others(process: u32) {
+        put(process, NORMAL_PRIORITY_CLASS);
+    }
+
+    fn put(process: u32, class: PROCESS_CREATION_FLAGS) {
         // SAFETY: plain calls, and the handle is closed once.
         unsafe {
             let process = OpenProcess(PROCESS_SET_INFORMATION, 0, process);
-            assert_ne!(SetPriorityClass(process, IDLE_PRIORITY_CLASS), 0);
+            assert_ne!(SetPriorityClass(process, class), 0);
             CloseHandle(process);
         }
     }

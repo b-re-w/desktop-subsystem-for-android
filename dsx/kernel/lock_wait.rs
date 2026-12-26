@@ -972,6 +972,8 @@ mod tests {
             "lock_wait::tests::xfr33_a_holder_that_a_task_sleeps_for_runs_until_it_comes_out",
         );
         let (process, thread) = (holder.child.id(), holder.thread);
+        // It has the class of the tests, which may be run behind all others.
+        host::put_beside_others(process);
         let seats = seats(2);
         let seat = seats.seat(1).unwrap();
         assert!(!seats.runs(1), "nobody is inside");
