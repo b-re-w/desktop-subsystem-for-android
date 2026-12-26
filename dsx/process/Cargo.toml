@@ -24,6 +24,12 @@ path = "bin/host.rs"
 name = "dsx-process-kernel"
 path = "bin/kernel.rs"
 
+# What Windows starts before a guest process is ended, for this package's own tests. A subsystem ships its
+# own around `dsx_process::programs::notice`.
+[[bin]]
+name = "dsx-process-notice"
+path = "bin/notice.rs"
+
 [features]
 # For a kernel made to be tested: a settle that a guest process has not answered for ten
 # seconds says which process, how many of its threads were counted running, and where its
@@ -138,6 +144,8 @@ dsx-hal.workspace = true
 libc = "0.2"
 
 [target.'cfg(windows)'.dev-dependencies]
+# What setup has Windows do before a guest process is ended.
+dsx-setup = { path = "../setup" }
 # The test of what a guest process loads lists its libraries. The test of the container tries the user's settings from inside it. The example `echo` is a program behind a pipe.
 # The test of a guest's connections asks the host whose they are (IpHelper).
 windows-sys = { version = "0.61", features = [

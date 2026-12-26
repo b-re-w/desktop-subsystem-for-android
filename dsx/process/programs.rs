@@ -87,6 +87,14 @@ macro_rules! guest_heap {
 
 pub use dsx_base::wiped_heap::Wipes;
 
+/// The program that a host starts before a guest process is ended, where a host has such a thing: Windows.
+/// It ends once the guest process has. It has no console and no window, as Windows has whoever waits for the
+/// end wait for those too. Its file is where only administrators write.
+pub fn notice() {
+    #[cfg(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")))]
+    crate::told_ends::notice();
+}
+
 /// The host process of one guest process: the status it ends with.
 ///
 /// On Linux the program is built static and position-independent, as it moves itself where the

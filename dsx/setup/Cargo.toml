@@ -23,6 +23,8 @@ windows-sys = { version = "0.61", features = [
     # The DISM API, loaded when it is used.
     "Win32_System_LibraryLoader",
     "Win32_System_Registry",
+    # Whether the service that tells of the ends of programs may run.
+    "Win32_System_Services",
     "Win32_System_Threading",
 ] }
 # The firewall's rules and WMI are COM objects, which windows-sys does not describe.

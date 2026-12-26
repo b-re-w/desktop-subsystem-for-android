@@ -167,6 +167,19 @@ pub fn name_option(names: &mut Names, option: &str, value: OsString) -> Option<(
     Some(())
 }
 
+/// What the kernel's process is told of the ends of guest processes from outside: nothing.
+pub fn hear_of_ends(
+    _by: Option<&str>,
+    _guests: &'static crate::guests::Guests,
+) -> Result<(), String> {
+    Err("none of the kernel's code runs in a guest process on this host".into())
+}
+
+/// Nobody says of them.
+pub fn told_of_ends(_names: &Names) -> Option<String> {
+    None
+}
+
 /// Nobody says which programs the guest's processes run from: all run from the one.
 pub fn guest_programs(_names: &Names) -> Option<&str> {
     None
