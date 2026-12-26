@@ -1341,8 +1341,45 @@ impl Thread<'_> {
                 unsafe { asked.write_volatile(asked.read_volatile() | door::ASKED_STOP) };
                 None
             }
-            left => Some(left),
+            left => {
+                #[cfg(feature = "counts")]
+                self.say_refused(slot, &left);
+                Some(left)
+            }
         })
+    }
+
+    /// Says what an instruction of the way in or out had when the processor refused it, for a build that
+    /// counts: that is no fault of the thread's own code, and only the slot tells what it was given.
+    #[cfg(feature = "counts")]
+    fn say_refused(&self, slot: *mut Slot, left: &Left) {
+        let way = Doorway::get();
+        let Left::Exception {
+            vector,
+            at,
+            flags,
+            ring0,
+            code,
+            address,
+            ..
+        } = *left
+        else {
+            return;
+        };
+        if !(way.begin..way.end).contains(&at) {
+            return;
+        }
+        // SAFETY: the slot is there as long as the compartment, and the thread's code does not run.
+        let held = unsafe { slot.read_volatile() };
+        let tables = self.get(&[Reg::Cr3]);
+        eprintln!(
+            "the way in or out was refused at {:#x} of its code, exception {vector:#x} ({code:#x}, {address:#x}), \
+             ring 0 {ring0}, flags {flags:#x}: place {}, \
+             enters {}, tables {tables:x?}, {held:x?}",
+            at - way.begin,
+            self.place(),
+            self.enters,
+        );
     }
 
     /// The thread stands behind a page fault, whose place is in the slot. Returns what that says.
