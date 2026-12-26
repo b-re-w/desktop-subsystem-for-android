@@ -7,7 +7,7 @@ use dsa_host_core::guest_crash::{
 use dsa_host_core::session::SessionState;
 use dsa_host_core::ui_language::UiLanguage;
 
-/// A kernel panic in binder, then the fresh boot the VM reset into, as the macOS guest's
+/// A kernel panic in binder, then the fresh boot the guest reset into, as the macOS guest's
 /// console showed it with `panic=-1`.
 const RESET_CONSOLE: &str = "\
 [    0.000000] Booting Linux on physical CPU 0x0000000000 [0x610f0000]

@@ -20,7 +20,8 @@ use crate::hosted_boot::{
     DATA_SPARE_FILE, IMAGE_FOLDER, USER_FOLDER,
 };
 use crate::kernel_launch::KernelFolder;
-use crate::verified_boot::{BootImage, CheckedBoot, MappedCopy, VerifiedBoot, Verifier};
+use crate::update::current::{image_to_boot, CurrentImage};
+use crate::verified_boot::{BootImage, MappedCopy, VerifiedBoot, Verifier};
 use dsx_files::folder::set_length;
 
 /// Makes the file at the path a sparse one, before it has a size: the host's own call.
@@ -50,6 +51,9 @@ pub struct HostedBoot {
     /// The user's name for their Android, which the log goes by.
     pub id: String,
     pub store: Option<Arc<crate::update::store::ImageStore>>,
+    /// What this user's start was decided to boot, and where each boot says what it boots. It is
+    /// the one their [`UpdatingAndroid`](crate::update::service::UpdatingAndroid) has.
+    pub image_restart: Arc<crate::update::restart::ImageRestart>,
     /// The image folder the configuration names, without an update store.
     pub configured: Option<PathBuf>,
     pub rules: crate::image_files::ImageRulesOwned,
@@ -65,8 +69,10 @@ pub struct HostedBoot {
 }
 
 impl HostedBoot {
-    /// What the next start boots: the image current now, its checked copy of the system disk
-    /// (made now if it is not yet), and the user's disk (made empty the first time).
+    /// What the next start boots: the image the store names now
+    /// ([`ImageStore::start_image`](crate::update::store::ImageStore::start_image)), its checked
+    /// copy of the system disk (made now if it is not yet), and the user's disk (made empty the
+    /// first time).
     pub fn boot(&self) -> Result<KernelImage, String> {
         self.boot_as(None)
     }
@@ -75,20 +81,20 @@ impl HostedBoot {
     /// user's own rights, so its files are theirs and nothing in their folder leads this process
     /// anywhere they could not go. The image and the checks of it are this process's own.
     pub fn boot_as(&self, as_user: Option<&FileAccess>) -> Result<KernelImage, String> {
-        let current = crate::update::current::current_image(
-            self.store.as_deref(),
-            self.configured.as_deref(),
-        )?;
+        let current = self.image_for(as_user)?;
         let version = current
             .version
             .clone()
             .ok_or_else(|| format!("the image in {} names no version", current.dir.display()))?;
+        self.image_restart.launching(&version);
+        if let Some(waiting) = &current.instead_of {
+            eprintln!(
+                "{}: booting Android {version}, as {waiting} has no copy of its system disk yet",
+                self.id
+            );
+        }
         let files = self.rules.read(&current.dir)?;
         let (copy, support) = self.images.boot_disk_made(&version, &current.dir)?;
-        let system_disk = files
-            .system_disk
-            .clone()
-            .unwrap_or_else(|| current.dir.join("system.vhdx"));
         // The host is the guest's bootloader: it checks the image's first files and the copy of
         // its system disk it is about to boot, and tells the guest how it was booted. An image
         // that fails is not booted.
@@ -96,14 +102,14 @@ impl HostedBoot {
             image_dir: &current.dir,
             kernel: &files.kernel,
             initrd: files.initrd.as_deref(),
-            system_disk: &system_disk,
+            system_disk: &files.system_disk,
             mapped_copy: Some(MappedCopy {
                 path: &copy.path,
                 disk: &support.system_disk,
             }),
         };
         let remake = || self.images.remake(&version, &current.dir);
-        let checked = self
+        let verified = self
             .verifier
             .verify_remaking(&image, &remake)
             .map_err(|why| {
@@ -113,14 +119,6 @@ impl HostedBoot {
                     None => why,
                 }
             })?;
-        let verified = match checked {
-            CheckedBoot::AsGiven(verified) => verified,
-            // The kernel reads nothing but the copy, so a copy that does not pass stops the start.
-            CheckedBoot::OwnDisk { copy_problem, .. } => {
-                self.images.give_up(&version, &copy_problem);
-                return Err(copy_problem);
-            }
-        };
         eprintln!("{}: {}", self.id, verified.describe());
         let mut prepared = None;
         let mut prepare =
@@ -167,6 +165,31 @@ impl HostedBoot {
             bootconfig,
             addons,
         })
+    }
+
+    /// The image this start boots. The one before a new image stands in for it only while it can
+    /// read the user's data: a new image of a newer Android that ran here has made that data its
+    /// own, and then only the new image will do.
+    fn image_for(&self, as_user: Option<&FileAccess>) -> Result<CurrentImage, String> {
+        let decided = self.image_restart.take_decided();
+        let image = |decided: Option<&str>| {
+            image_to_boot(self.store.as_deref(), self.configured.as_deref(), decided)
+        };
+        let found = image(decided.as_deref())?;
+        let (Some(waiting), Some(major)) = (&found.instead_of, found.android_major) else {
+            return Ok(found);
+        };
+        let version_file = hosted_boot::version_file(&self.user_disks.join(DATA_FILE));
+        let mut held = None;
+        let mut read = || held = crate::data_reset::held_major(&version_file);
+        match as_user {
+            Some(as_user) => as_user(&mut read)?,
+            None => read(),
+        }
+        if held.is_some_and(|held| held > major) {
+            return image(Some(waiting));
+        }
+        Ok(found)
     }
 
     /// Makes the user's disk ready for a boot of the image `version` of Android `major`, checked
@@ -357,6 +380,95 @@ mod tests {
             assert!(folder.join("addons").join(name).is_file());
         }
         fs::remove_dir_all(&folder).unwrap();
+    }
+
+    /// Knows no copy but the one of the image it names.
+    struct OnlyCopy(&'static str);
+
+    impl crate::update::store::StartCopies for OnlyCopy {
+        fn is_there(&self, version: &str, _: &Path) -> bool {
+            version == self.0
+        }
+        fn missing_room(&self, _: &str) -> Option<crate::direct_mapped_disk::MissingRoom> {
+            None
+        }
+        fn try_again(&self, _: &str) {}
+    }
+
+    #[test]
+    fn fr14_the_image_before_stands_in_only_while_it_can_read_the_users_data() {
+        use crate::update::policy::InstalledImage;
+        use crate::update::store::{ImageStore, StartCopies};
+        let root =
+            std::env::temp_dir().join(format!("dsa-kernel-boot-stand-in-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let image_of = |version: &str, android_major: u32, build: u64| {
+            let dir = root.join("images").join(version);
+            fs::create_dir_all(&dir).unwrap();
+            // As make-image.py lays one out: a new image is only taken with the files it names.
+            fs::write(dir.join("system.vhdx"), b"vhdxfile and the rest").unwrap();
+            fs::write(dir.join("initrd.img"), b"a ramdisk").unwrap();
+            let manifest = serde_json::json!({
+                "version": version,
+                "arch": crate::update::store::guest_arch(),
+                "android_major": android_major,
+                "build": build,
+                "files": {"system.vhdx": {"size": 21}, "initrd.img": {"size": 9}},
+                "direct_mapped": {"verified_partitions": ["odm"], "hosted_fstab_suffix": "dsa_hosted"},
+            });
+            fs::write(dir.join("image.json"), manifest.to_string()).unwrap();
+            InstalledImage {
+                version: version.into(),
+                android_major,
+                build,
+            }
+        };
+        let (old, new) = (image_of("16.0.0-1", 16, 1), image_of("17.0.0-1", 17, 1));
+        let store = ImageStore::open(&root, &old).unwrap();
+        store
+            .record_schema(&old.version, dsa_protocol::SCHEMA_HASH_HEX)
+            .unwrap();
+        assert!(store.adopt_bundled(&new).unwrap());
+        let copies = Arc::new(OnlyCopy("16.0.0-1"));
+        store.start_with(Arc::downgrade(&copies) as std::sync::Weak<dyn StartCopies>);
+        let boot = HostedBoot {
+            id: "test".into(),
+            store: Some(Arc::new(store)),
+            image_restart: Arc::default(),
+            configured: None,
+            rules: crate::image_files::ImageRulesOwned {
+                kernel: PathBuf::new(),
+                disk_extensions: Vec::new(),
+                arch: None,
+                extra_cmdline: String::new(),
+            },
+            images: DirectMappedImages::start(
+                crate::direct_mapped_disk::Store::new(root.join("copies")),
+                Box::new(|| None),
+                Box::new(|| Ok(())),
+                Arc::new(|_: &str| {}),
+            ),
+            verifier: Verifier::built_in(None),
+            user_disks: root.join("user"),
+            addon_disk: AddonDisk::of_user(root.join("addons.img"), crate::addon_disk::Format::Raw),
+            data_disk_size_gb: 0,
+            make_sparse: sparse_already,
+            volume_bytes: |_| Ok(0),
+        };
+        fs::create_dir_all(&boot.user_disks).unwrap();
+        let version_file = hosted_boot::version_file(&boot.user_disks.join(DATA_FILE));
+        // The new image never ran on this user's data: the one before it stands in.
+        fs::write(&version_file, &old.version).unwrap();
+        let image = boot.image_for(None).unwrap();
+        assert_eq!(image.version.as_deref(), Some("16.0.0-1"));
+        assert_eq!(image.instead_of.as_deref(), Some("17.0.0-1"));
+        // It did: Android 16 cannot read that data and must not get it, or it would be erased.
+        fs::write(&version_file, &new.version).unwrap();
+        let image = boot.image_for(None).unwrap();
+        assert_eq!(image.version.as_deref(), Some("17.0.0-1"));
+        assert_eq!(image.instead_of, None);
+        boot.images.stop();
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

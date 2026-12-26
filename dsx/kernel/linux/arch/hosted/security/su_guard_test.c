@@ -182,6 +182,28 @@ static bool __init fr35_turning_the_feature_off_hides_su_at_once(const struct pa
 	return right;
 }
 
+static bool __init fr35_a_missing_su_path_does_not_stop_the_rest_of_a_write(const struct path *su)
+{
+	char wrong[] = "reset\npath " SU "\nenable\nallow nobody\n";
+	bool right;
+	int err;
+
+	/* The daemon names each place a su may be in: not all of them are there. */
+	right = told("reset\npath /dsa-no-such\npath " PLAIN "/su\npath " SU
+		     "\nallow " __stringify(ALLOWED) "\nenable\n");
+	right &= answers(OTHER, SU, su, -ENOENT, "after a path that is not there");
+	right &= answers(ALLOWED, SU, su, 0, "allowed after a path that is not there");
+	/* A write with a wrong command changes nothing, not even by the commands before it. */
+	err = su_guard_obey(wrong);
+	if (err != -EINVAL) {
+		pr_err("a wrong command gives %d, not %d\n", err, -EINVAL);
+		right = false;
+	}
+	right &= answers(ALLOWED, SU, su, 0, "after a wrong command");
+	right &= answers(OTHER, SU, su, -ENOENT, "after a wrong command");
+	return right;
+}
+
 /* Makes a file any user may read and run, and finds it. */
 static int __init make(const char *name, struct path *path)
 {
@@ -202,7 +224,7 @@ static int __init make(const char *name, struct path *path)
 static int __init su_guard_test(void)
 {
 	struct path su, plain;
-	bool hidden, off;
+	bool hidden, off, whole;
 	int err;
 
 	wait_for_initramfs();
@@ -215,9 +237,12 @@ static int __init su_guard_test(void)
 
 	hidden = fr35_an_app_not_allowed_sees_no_su(&su, &plain);
 	off = fr35_turning_the_feature_off_hides_su_at_once(&su);
+	whole = fr35_a_missing_su_path_does_not_stop_the_rest_of_a_write(&su);
 	pr_info("%s: su is not there for an app that is not allowed\n",
 		hidden ? "PASSED" : "FAILED");
 	pr_info("%s: su is gone at once when root is turned off\n", off ? "PASSED" : "FAILED");
+	pr_info("%s: a write to the guard is carried out as a whole or not at all\n",
+		whole ? "PASSED" : "FAILED");
 
 	told("reset\n");
 	path_put(&plain);

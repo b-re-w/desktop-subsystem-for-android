@@ -246,7 +246,7 @@ const UPDATING: &str = r#"{
   "first_image": {"version": "16.0.1", "android_major": 16, "build": 1},
   "data_dir": "C:\\ProgramData\\DSA\\users",
   "update": {
-    "list_url": "https://example.invalid/dsa/images.json",
+    "list_url": "https://example.invalid/dsa/hosted-images.json",
     "trusted_keys": ["17cb79fb2b4120f2b1ec65e4198d6e08b28e813feb01e4a400839b85e18080ce"]
   }
 }"#;
@@ -269,7 +269,7 @@ fn fr14_android_boots_the_image_folder_it_is_given_with_the_installed_kernel() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let files = config.image_files(&dir).unwrap();
-    assert_eq!(files.system_disk, Some(dir.join("system.vhdx")));
+    assert_eq!(files.system_disk, dir.join("system.vhdx"));
     assert_eq!(
         files.kernel,
         PathBuf::from(r"C:\Program Files\DSA\vm\bzImage")
@@ -334,7 +334,7 @@ const SELF_UPDATING: &str = r#"{
   "first_image": {"version": "16.0.1", "android_major": 16, "build": 1},
   "log_file": "C:\\ProgramData\\DSA\\logs\\dsa-hostd.log",
   "update": {
-    "list_url": "https://example.invalid/dsa/images.json",
+    "list_url": "https://example.invalid/dsa/hosted-images.json",
     "program_list_url": "https://example.invalid/dsa/program.json",
     "program_dir": "C:\\ProgramData\\DSA\\updates",
     "trusted_keys": ["17cb79fb2b4120f2b1ec65e4198d6e08b28e813feb01e4a400839b85e18080ce"]
@@ -494,7 +494,7 @@ const LEFT_BY_A_TEST_PACKAGE: &str = r#"{
 const REAL_PACKAGE: &str = r#"{
   "first_image": {"version": "17.0.0-5", "android_major": 17, "build": 5},
   "update": {
-    "list_url": "https://example.invalid/dsa/images.json",
+    "list_url": "https://example.invalid/dsa/hosted-images.json",
     "program_list_url": "https://example.invalid/dsa/program.json",
     "program_dir": "C:\\ProgramData\\DSA\\updates",
     "trusted_keys": ["8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c"]
@@ -530,7 +530,10 @@ fn fr15_a_test_packages_configuration_does_not_survive_a_real_upgrade_silently()
     let mut config = HostConfig::parse(LEFT_BY_A_TEST_PACKAGE).unwrap();
     let notes = config.apply_package(&InstalledPackage::parse(REAL_PACKAGE).unwrap());
     let update = config.update.as_ref().unwrap();
-    assert_eq!(update.list_url, "https://example.invalid/dsa/images.json");
+    assert_eq!(
+        update.list_url,
+        "https://example.invalid/dsa/hosted-images.json"
+    );
     assert_eq!(
         update.program_list_url.as_deref(),
         Some("https://example.invalid/dsa/program.json")
@@ -552,6 +555,29 @@ fn fr15_a_test_packages_configuration_does_not_survive_a_real_upgrade_silently()
         "{notes:?}"
     );
     assert_eq!(config.package_notes, notes);
+}
+
+#[test]
+fn fr14_an_upgrade_from_dsa_1_takes_the_installed_packages_image_list() {
+    use dsa_host_windows::host_config::InstalledPackage;
+    let kept = REAL_PACKAGE
+        .replace("hosted-images.json", "images.json")
+        .replace(
+            r#""update": {"#,
+            r#""kernel": "C:\\k", "images_dir": "C:\\i", "data_dir": "C:\\d", "update": {"#,
+        );
+    let mut config = HostConfig::parse(&kept).unwrap();
+    let notes = config.apply_package(&InstalledPackage::parse(REAL_PACKAGE).unwrap());
+    let update = config.update.as_ref().unwrap();
+    assert_eq!(
+        update.list_url,
+        "https://example.invalid/dsa/hosted-images.json"
+    );
+    assert!(
+        notes.iter().any(|n| n.contains("DSA 1.0 to 1.2")),
+        "{notes:?}"
+    );
+    assert!(notes.iter().all(|n| !n.contains("keeping")), "{notes:?}");
 }
 
 #[test]
@@ -640,7 +666,7 @@ fn fr15_the_service_boots_the_newer_image_an_upgrade_bundled() {
 const CHANNEL_PACKAGE: &str = r#"{
   "first_image": {"version": "17.0.0-9", "android_major": 17, "build": 9},
   "update": {
-    "list_url": "https://example.invalid/dsa/images.json",
+    "list_url": "https://example.invalid/dsa/hosted-images.json",
     "program_list_url": "https://example.invalid/dsa/program-stable.json",
     "prerelease_program_list_url": "https://example.invalid/dsa/program-prerelease.json",
     "channel": "prerelease",
@@ -756,7 +782,7 @@ fn fr15_an_upgrade_from_the_vm_runs_android_on_the_installed_kernel_process() {
     // The user's own choices in the configuration stay.
     assert_eq!(
         config.update.as_ref().unwrap().list_url,
-        "https://example.invalid/dsa/images.json"
+        "https://example.invalid/dsa/hosted-images.json"
     );
 
     // Read again after the upgrade, nothing more changes.

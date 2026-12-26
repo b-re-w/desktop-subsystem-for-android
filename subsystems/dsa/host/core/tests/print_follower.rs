@@ -11,8 +11,9 @@ use dsa_host_core::android_api::conformance::{
 };
 use dsa_host_core::print::{PrintEvent, PrintOutcome};
 use dsa_host_core::print_follower::{
-    follow_print_jobs, PrintConnect, PrintFollowing, PrintLog, PrintRegions, PrintRun,
+    follow_print_jobs, PrintConnect, PrintFollowing, PrintLog, PrintRun,
 };
+use dsa_host_core::print_link::PrintLinks;
 use dsa_host_core::queue::Bell;
 use dsa_transport::{local, Closer, Connection, Connector, FrameSender, Stop, TransportError};
 
@@ -116,7 +117,7 @@ fn fr26_the_print_follower_does_not_wake_while_no_job_comes() {
                 &run,
                 &stop,
                 &log,
-                PrintRegions::none(),
+                &PrintLinks::new(),
             );
         })
     };

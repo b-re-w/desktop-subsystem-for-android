@@ -51,8 +51,8 @@ use dsx_window::widgets::{
 use crate::client::{ranges_from_wire, ranges_to_wire, Subsystem};
 use crate::service::{
     app_full_screen_from_wire, carry_stream, error, nothing_expected, pass_on, settings_to_wire,
-    unknown_request, GuestSettingsWire, NetworkSource, NetworkStatus, NoGuestSettings, Outbox,
-    ServiceFacts, UpdateProgram,
+    unknown_request, GuestSettingsWire, NetworkStatus, NoGuestSettings, Outbox, ServiceFacts,
+    UpdateProgram,
 };
 use crate::serving::{answer_requests, serve_clients};
 use crate::settings::{MachineSettings, Settings, SettingsStore};
@@ -174,22 +174,9 @@ pub trait UserGuest: Send + Sync {
     fn device_port_listening(&self, port: u32) {
         let _ = port;
     }
-    /// The graphics memory window of this guest's running VM, through which its renderer
-    /// backs and drops the pieces it grants: `None` by default, and while the VM runs without
-    /// one.
-    fn graphics_memory(&self) -> Option<Arc<dyn dsx_hal::graphics_memory::GraphicsMemoryHost>> {
-        None
-    }
-    /// Why this guest's running VM has no graphics memory window although one was
-    /// configured: what refused it this boot. `None` by default, while the window is there,
-    /// while the VM is not running, and when the settings turn it off.
-    fn graphics_memory_unavailable(&self) -> Option<String> {
-        None
-    }
-    /// The data window this guest's running VM's graphics memory was configured with, when it
-    /// goes through fixed regions instead of a window: `None` by default, while the VM has a
-    /// window, while it has neither, and while it is not running.
-    fn fixed_graphics_memory(&self) -> Option<dsx_hal::graphics_memory::DataWindow> {
+    /// The window this guest's running boot has its graphics memory in, whose cap its renderer
+    /// keeps to: `None` by default, and while the guest does not run.
+    fn graphics_window(&self) -> Option<dsx_hal::graphics_memory::DataWindow> {
         None
     }
     /// The http and https links this guest opens from now on, while they go to the host.
@@ -197,15 +184,8 @@ pub trait UserGuest: Send + Sync {
     fn watch_links(&self) -> Option<Receiver<String>> {
         None
     }
-    /// Whether this host's resolver answers this guest's DNS queries now: `Some(false)` when
-    /// the guest runs but asks its network's DNS servers itself, `None` when it cannot be said
-    /// (the guest is not running, or this host does not answer DNS queries at all).
-    fn dns_answered_by_host(&self) -> Option<bool> {
-        None
-    }
     /// How this guest reaches the network, for one that is on the host's own and follows it.
-    /// `None` for a guest on a network that the platform's network service made, which
-    /// [`ApiService::with_network`] tells of.
+    /// `None` for one that cannot say.
     fn network(&self) -> Option<NetworkStatus> {
         None
     }
@@ -250,11 +230,6 @@ pub trait UserGuest: Send + Sync {
             "this {} does not print on the host",
             Self::Subsystem::IDENTITY.guest
         )))
-    }
-    /// The client reads a document of one of this guest's print jobs no more, where it lies in
-    /// the memory the guest shares for print documents: that memory may carry the next document.
-    fn release_print_document(&self, job_id: u32, layout_id: u32) {
-        let _ = (job_id, layout_id);
     }
     /// The address lookups of this guest's apps from now on. `None` when the host does not
     /// answer them.
@@ -930,7 +905,6 @@ pub struct ApiService<U: ?Sized + UserGuest + 'static> {
     org_policy: Option<Arc<crate::org_policy::OrganizationPolicy>>,
     guest_version: Option<GuestVersionSource>,
     /// Reports each user's network with the settings.
-    network: Option<NetworkSource>,
     hello: types::Hello,
     handshake_timeout: Duration,
     /// Logs when each resize was handed to the guest, and how long that took.
@@ -975,7 +949,6 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
             settings: None,
             org_policy: None,
             guest_version: None,
-            network: None,
             hello: local_hello(Role::Service, build),
             handshake_timeout: Duration::from_secs(5),
             resize_trace: Mutex::new(ResizeTrace::new(
@@ -1120,12 +1093,6 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
             .as_ref()
             .map(|policy| policy.current())
             .unwrap_or_default()
-    }
-
-    /// Reports each user's network, as `source` gives it, with the settings.
-    pub fn with_network(mut self, source: NetworkSource) -> ApiService<U> {
-        self.network = Some(source);
-        self
     }
 
     /// The facts as they stand now.
@@ -1950,7 +1917,6 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
         }
         let bell = Bell::new();
         watch.ring(&bell);
-        let shared: Mutex<Vec<(u32, u32)>> = Mutex::new(Vec::new());
         carry_stream::<U::Subsystem>(
             connection,
             peer,
@@ -1959,14 +1925,6 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
             |out| {
                 pass_on(&watch, |event| {
                     let job_id = event.job_id();
-                    if let PrintEvent::Document(document) = &event {
-                        if document.pdf.is_shared() {
-                            shared
-                                .lock()
-                                .unwrap_or_else(|e| e.into_inner())
-                                .push((document.job_id, document.layout_id));
-                        }
-                    }
                     let sent = match event {
                         PrintEvent::Job(request) => {
                             out.send(Body::PrintJobOffer(types::PrintJobOffer {
@@ -2004,9 +1962,6 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
             },
             |frame, _| nothing_expected(&frame, peer, "watches print jobs"),
         );
-        for (job_id, layout_id) in shared.into_inner().unwrap_or_else(|e| e.into_inner()) {
-            android.release_print_document(job_id, layout_id);
-        }
     }
 
     /// Answers a WatchGeocoding request, then passes the address lookups of the client's
@@ -2103,22 +2058,6 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
             Ok(()) => response::Body::Done(types::Done {}),
             Err(TaskRequestError::NotRunning(why)) => error(ErrorCode::NotRunning, why),
             Err(TaskRequestError::Failed(why)) => error(ErrorCode::Unavailable, why),
-        }
-    }
-
-    /// Releases a document the client read in the memory the caller's guest shares for print
-    /// documents. Answered with Done, also for a document it no longer holds.
-    fn release_print_job_document(
-        &self,
-        peer: &Peer,
-        release: types::ReleasePrintJobDocument,
-    ) -> response::Body {
-        match self.guests.guest(&peer.user) {
-            Ok(android) => {
-                android.release_print_document(release.job_id, release.layout_id);
-                response::Body::Done(types::Done {})
-            }
-            Err(why) => error(ErrorCode::Unavailable, why),
         }
     }
 
@@ -3254,25 +3193,24 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
                 self.report_touch_gestures(peer, report)
             }
             Some(request::Body::ReportGraphics(report)) => self.report_graphics(peer, report),
-            Some(request::Body::GrowGraphicsMemory(grow)) => {
-                self.grow_graphics_memory(peer, grow.offset, grow.length)
+            // The renderer has every piece from the guest's kernel, on a link of its own: the
+            // service backs none, and has none to drop.
+            Some(request::Body::GrowGraphicsMemory(_) | request::Body::GrowGraphicsTable(_)) => {
+                response::Body::GraphicsMemoryGrowth(types::GraphicsMemoryGrowth {
+                    piece: None,
+                    refused: types::GraphicsMemoryRefusal::NoWindow as i32,
+                    detail: "the guest's kernel lends its graphics memory to the renderer; the \
+                             service has none to give"
+                        .into(),
+                })
             }
-            Some(request::Body::ShrinkGraphicsMemory(shrink)) => {
-                if let Some(memory) = self.graphics_memory_of(peer) {
-                    memory.shrink(shrink.offset);
-                }
-                response::Body::Done(types::Done {})
-            }
+            Some(
+                request::Body::ShrinkGraphicsMemory(_) | request::Body::ShrinkGraphicsTable(_),
+            ) => response::Body::Done(types::Done {}),
             Some(request::Body::ListGraphicsMemory(_)) => self.list_graphics_memory(peer),
-            Some(request::Body::GrowGraphicsTable(grow)) => {
-                self.grow_graphics_table(peer, grow.unit)
-            }
-            Some(request::Body::ShrinkGraphicsTable(shrink)) => {
-                if let Some(memory) = self.graphics_memory_of(peer) {
-                    memory.shrink_table(shrink.unit);
-                }
-                response::Body::Done(types::Done {})
-            }
+            // The memory of a document goes back with the last reference to it, which the
+            // service has no part in.
+            Some(request::Body::ReleasePrintJobDocument(_)) => response::Body::Done(types::Done {}),
             Some(request::Body::ReportDevicePort(report)) => match self.guests.guest(&peer.user) {
                 Err(why) => error(ErrorCode::Unavailable, why),
                 Ok(android) => {
@@ -3301,9 +3239,6 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
             }
             Some(request::Body::ReportPrintJob(report)) => self.report_print_job(peer, report),
             Some(request::Body::LayOutPrintJob(layout)) => self.lay_out_print_job(peer, layout),
-            Some(request::Body::ReleasePrintJobDocument(release)) => {
-                self.release_print_job_document(peer, release)
-            }
             Some(request::Body::ReportGeocode(report)) => self.report_geocode(peer, report),
             Some(request::Body::ListWidgetProviders(list)) => self.widget_providers(peer, list),
             Some(request::Body::GetWidgetPreviews(get)) => self.widget_previews(peer, get),
@@ -3521,7 +3456,7 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
                     &self.facts_now(facts),
                     self.guest.settings_wire(),
                 );
-                wire.network = self.network_now(&peer.user, &settings);
+                wire.network = self.network_now(&peer.user);
                 self.guest
                     .settings_into(self, &peer.user, &settings, store.as_ref(), &mut wire);
                 self.touch_gestures_now(&peer.user, &mut wire);
@@ -3550,113 +3485,18 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
             .unwrap_or_default()
     }
 
-    /// The graphics memory window of the caller's running guest, when it has one.
-    fn graphics_memory_of(
-        &self,
-        peer: &Peer,
-    ) -> Option<Arc<dyn dsx_hal::graphics_memory::GraphicsMemoryHost>> {
-        self.guests
-            .guest(&peer.user)
-            .ok()
-            .and_then(|android| android.graphics_memory())
-    }
-
-    /// Backs a piece of the caller's graphics memory window for its renderer, which hands it
-    /// to a guest process as a grant; or says why not, and the renderer copies instead.
-    fn grow_graphics_memory(&self, peer: &Peer, offset: u64, length: u64) -> response::Body {
-        let grown = match self.graphics_memory_of(peer) {
-            Some(memory) => memory.grow(offset, length),
-            None => Err(dsx_hal::graphics_memory::PieceRefusal::NoWindow),
-        };
-        self.graphics_growth(peer, grown)
-    }
-
-    /// Backs the next unit of the caller's grants table for its renderer, which found every
-    /// entry in use; or says why not, and the renderer copies instead.
-    fn grow_graphics_table(&self, peer: &Peer, unit: u64) -> response::Body {
-        let grown = match self.graphics_memory_of(peer) {
-            Some(memory) => memory.grow_table(unit),
-            None => Err(dsx_hal::graphics_memory::PieceRefusal::NoWindow),
-        };
-        self.graphics_growth(peer, grown)
-    }
-
-    /// The answer to a request to back graphics memory.
-    fn graphics_growth(
-        &self,
-        peer: &Peer,
-        grown: Result<dsx_hal::graphics_memory::Piece, dsx_hal::graphics_memory::PieceRefusal>,
-    ) -> response::Body {
-        use dsx_hal::graphics_memory::PieceRefusal;
-        use types::GraphicsMemoryRefusal as Refusal;
-        // Without a window, the detail says what refused it this boot, when something did.
-        let unavailable = match &grown {
-            Err(PieceRefusal::NoWindow) => self.graphics_memory_unavailable_of(peer),
-            _ => None,
-        };
-        let growth = match grown {
-            Ok(piece) => types::GraphicsMemoryGrowth {
-                piece: Some(graphics_piece_to_wire(&piece)),
-                refused: Refusal::Unspecified as i32,
-                detail: String::new(),
-            },
-            Err(why) => types::GraphicsMemoryGrowth {
-                piece: None,
-                refused: match why {
-                    PieceRefusal::Outside | PieceRefusal::Overlaps => Refusal::Outside,
-                    PieceRefusal::CapReached => Refusal::CapReached,
-                    PieceRefusal::CommitRefused(_) => Refusal::CommitRefused,
-                    PieceRefusal::NoWindow => Refusal::NoWindow,
-                    PieceRefusal::Failed(_) => Refusal::Failed,
-                } as i32,
-                detail: match unavailable {
-                    Some(reason) => format!("{}: {reason}", why.text()),
-                    None => why.text(),
-                },
-            },
-        };
-        response::Body::GraphicsMemoryGrowth(growth)
-    }
-
-    /// The caller's graphics memory window and the pieces backed in it now. Without a window,
-    /// the cap the settings set still goes to the renderer when the memory goes through fixed
-    /// regions: it hands them out without asking the service, so the cap is its to keep to.
+    /// The cap the settings put on the graphics memory of the caller's guest, which its renderer
+    /// keeps to; 0 for none.
     fn list_graphics_memory(&self, peer: &Peer) -> response::Body {
-        let Some(memory) = self.graphics_memory_of(peer) else {
-            let fixed = self
-                .guests
-                .guest(&peer.user)
-                .ok()
-                .and_then(|android| android.fixed_graphics_memory());
-            return response::Body::GraphicsMemoryPieces(types::GraphicsMemoryPieces {
-                cap: fixed.and_then(|window| window.cap_bytes).unwrap_or(0),
-                unavailable: self
-                    .graphics_memory_unavailable_of(peer)
-                    .unwrap_or_default(),
-                ..types::GraphicsMemoryPieces::default()
-            });
-        };
-        let window = memory.window();
-        response::Body::GraphicsMemoryPieces(types::GraphicsMemoryPieces {
-            window: window.window_bytes,
-            cap: window.cap_bytes.unwrap_or(0),
-            pieces: memory.pieces().iter().map(graphics_piece_to_wire).collect(),
-            unavailable: String::new(),
-            table_units: memory
-                .table_pieces()
-                .iter()
-                .map(graphics_piece_to_wire)
-                .collect(),
-        })
-    }
-
-    /// Why the caller's running guest has no graphics memory window, when something refused
-    /// it this boot.
-    fn graphics_memory_unavailable_of(&self, peer: &Peer) -> Option<String> {
-        self.guests
+        let window = self
+            .guests
             .guest(&peer.user)
             .ok()
-            .and_then(|android| android.graphics_memory_unavailable())
+            .and_then(|android| android.graphics_window());
+        response::Body::GraphicsMemoryPieces(types::GraphicsMemoryPieces {
+            cap: window.and_then(|window| window.cap_bytes).unwrap_or(0),
+            ..types::GraphicsMemoryPieces::default()
+        })
     }
 
     /// Keeps what the caller's window manager says its graphics renderer runs on: for the
@@ -3748,27 +3588,10 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
         response::Body::Done(types::Done {})
     }
 
-    /// The caller's network as the platform reports it, or "off" when it cannot say (no
-    /// the guest is running, so there is no network yet), with who answers its DNS queries.
-    fn network_now(&self, user: &str, settings: &Settings) -> Option<types::NetworkStatus> {
-        let own = self.guests.guest(user).ok().and_then(|it| it.network());
-        let mut status = match own {
-            Some(status) => status,
-            None => self.network.as_ref()?(user, settings).unwrap_or_else(NetworkStatus::off),
-        };
-        if status.mode != NetworkStatus::OFF && status.dns_resolver.is_empty() {
-            let answered = self
-                .guests
-                .guest(user)
-                .ok()
-                .and_then(|android| android.dns_answered_by_host());
-            status.dns_resolver = match answered {
-                Some(true) => NetworkStatus::DNS_HOST.into(),
-                Some(false) => NetworkStatus::DNS_NETWORK.into(),
-                None => String::new(),
-            };
-        }
-        Some(status.to_wire())
+    /// The caller's network, as their guest reports it.
+    fn network_now(&self, user: &str) -> Option<types::NetworkStatus> {
+        let network = self.guests.guest(user).ok()?.network()?;
+        Some(network.to_wire())
     }
 
     fn set_settings(&self, peer: &Peer, set: types::SetSettings) -> response::Body {
@@ -3991,7 +3814,7 @@ impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
                     &self.facts_now(facts),
                     self.guest.settings_wire(),
                 );
-                wire.network = self.network_now(&peer.user, &settings);
+                wire.network = self.network_now(&peer.user);
                 self.guest
                     .settings_into(self, &peer.user, &settings, store.as_ref(), &mut wire);
                 self.touch_gestures_now(&peer.user, &mut wire);
@@ -4041,16 +3864,6 @@ fn status_now<U: ?Sized + UserGuest>(android: &U) -> crate::status::StatusNow<U:
         update_notice: android.update_notice(),
         problem: android.problem(),
         program_update: android.program_update(),
-    }
-}
-
-pub fn graphics_piece_to_wire(
-    piece: &dsx_hal::graphics_memory::Piece,
-) -> types::GraphicsMemoryPiece {
-    types::GraphicsMemoryPiece {
-        offset: piece.offset,
-        length: piece.length,
-        section_name: piece.name.clone(),
     }
 }
 

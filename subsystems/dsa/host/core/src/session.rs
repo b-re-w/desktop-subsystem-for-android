@@ -162,7 +162,7 @@ use crate::bluetooth;
 use crate::clipboard;
 use crate::clock_trace::ClockTrace;
 use crate::drag::{self, DragChunk, DragItem, DragOffer, DragOut, DragRead};
-use crate::file_share::{self, ShareHost, Sharing, SharingNow};
+use crate::file_share::Sharing;
 use crate::files::{self, FileAction, FileTransfer};
 use crate::gamepads::{GamepadEvent, GamepadRumble, GamepadTable};
 use crate::gapps::GuestGapps;
@@ -177,9 +177,7 @@ use crate::keys::{KeyEvent, WindowKeys};
 use crate::language;
 use crate::links::{self, LinkGate};
 use crate::location::{LocationEvent, LocationHub, Wanted};
-use crate::memory::{
-    GivenBack, GrowthAction, GuestMemory, GuestMemoryGrowth, GuestMemoryReport, GuestPressure,
-};
+use crate::memory::{GuestMemory, GuestMemoryReport};
 use crate::native_abi::{self, NativeLibraries, RunAsArmOutcome, RunAsArmStatus};
 use crate::notifications::{self, Notification, NotificationAction, NotificationEvent, RateLimit};
 use crate::power::PowerState;
@@ -201,7 +199,6 @@ use crate::widgets::{
 use dsx_hal::connection::Connection as HostConnection;
 
 mod app_programs;
-mod dns_port;
 mod host_services;
 mod network_now;
 mod power_off;
@@ -212,46 +209,6 @@ use dsx_process::session::{Act, BootCheck, Lifecycle, Overdue, Timing};
 /// core's; this session interprets the guest's messages for them and carries out what they
 /// say.
 pub use dsx_process::session::{GuestStall, SessionState};
-
-/// What the guest says that tells whether it has settled after touching its memory, for
-/// whoever empties an idle VM's working set ([`Session::watch_guest_idle`]).
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum GuestIdleEvent {
-    /// Whether the guest's device is in deep idle (Doze), as its agent says. It goes into it
-    /// once its screen is off, leaves it for each maintenance window while it dozes (deferred
-    /// jobs and syncs run then) and goes back into it when the window ends. It is out of it
-    /// once the screen comes on, the agent goes, or the guest starts again.
-    DeepIdle(bool),
-    /// The guest's control daemon reported its memory. It does so after each thing that gave
-    /// memory back (its reclaims and trims, an app's processes ending, an app woken in the
-    /// background paged back out, a zram writeback run), and when tasks begin or cease to wait
-    /// on memory. `stalled` is whether they wait on it now, in which case a report that says
-    /// they no longer do follows, and `given_back` what the report says came free: nothing for
-    /// most reports.
-    MemoryReported {
-        stalled: bool,
-        given_back: GivenBack,
-    },
-    /// A wake that began while the guest's device was in deep idle (an alarm, a push) ended
-    /// there: its power manager let go of the last wake lock, as its agent says. Said once per
-    /// such wake, at its end; not for a wake that began outside deep idle or ended in a
-    /// maintenance window, whose end is a `DeepIdle(true)`.
-    DozeWakeEnded,
-}
-
-/// Whether the guest's device is in deep idle now, and what the guest says from now on
-/// ([`Session::watch_guest_idle`]).
-pub struct GuestIdleWatch {
-    pub deep_idle: bool,
-    pub events: crate::queue::Receiver<GuestIdleEvent>,
-}
-
-/// Who hears what the guest says about its idleness, and whether its device is in deep idle.
-#[derive(Default)]
-struct GuestIdleHub {
-    deep_idle: bool,
-    watchers: Vec<crate::queue::Sender<GuestIdleEvent>>,
-}
 
 /// Why a session is not running, or why stopping it went wrong.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -290,7 +247,7 @@ pub enum StopReason {
     ListenerFailed(String),
     /// The control channel was lost while the session was active.
     ChannelLost(String),
-    /// The guest's kernel crashed while it ran: it panicked, or its VM was reset without
+    /// The guest's kernel crashed while it ran: it panicked, or was reset without
     /// being asked. `why` is a short account of the crash from the guest's console, such as
     /// `kernel panic in binder_transaction`, and `diagnostics` the console around it and
     /// what else the launcher could tell. Its English account starts with
@@ -531,12 +488,12 @@ pub trait GuestLauncher: Send + 'static {
 
     /// Whether a guest runs now that can power itself off when the host asks it, which is what
     /// puts everything it wrote on its disk. The session then asks, and calls
-    /// [`GuestLauncher::stop`] once the VM has ended or has had its time. A launcher that says
+    /// [`GuestLauncher::stop`] once the guest has ended or has had its time. A launcher that says
     /// so also says when the guest ends ([`GuestLauncher::notify_exit`],
     /// [`GuestLauncher::exited`]).
     fn can_power_off(&self) -> bool;
 
-    /// Asks the running VM to power itself off, with whatever its hypervisor has for that, and
+    /// Asks the running guest to power itself off, with whatever its launcher has for that, and
     /// does not wait until it has. It is for a guest whose control daemon does not answer, or
     /// did not get Android to shut down in its time: one way to have the guest's file systems
     /// written and unmounted, with no word to its apps. It may take up to `within` to ask.
@@ -598,55 +555,19 @@ pub trait GuestLauncher: Send + 'static {
     /// ran, and reads the crash from it; without it, from [`GuestLauncher::diagnostics`].
     fn crash_console(&mut self) -> Option<String>;
 
-    /// The runtime ID of the guest, if it runs and its host's programs reach it by one (such as
-    /// the VM GUID on Windows). `None` does not say that no guest runs.
+    /// The runtime ID of the guest, if it runs and its host's programs reach it by one. `None` does not say that no guest runs.
     fn vm_id(&self) -> Option<String>;
-
-    /// The regions of host memory the running guest sees as physical memory of its own, where
-    /// it is: each boot's control daemon is told them after its handshake, so its kernel can
-    /// map them (see `crate::video_slots` for the one that carries decoded video pictures).
-    /// None for a launcher whose guest has none.
-    fn shared_memory(&self) -> Vec<control::GuestSharedMemory>;
-
-    /// The service's own view of the region of [`GuestLauncher::shared_memory`] that carries the
-    /// PDFs apps print (`crate::print_region`), through which the session lends each print
-    /// layout a slot. None for a launcher whose guest has no such region: the
-    /// documents then come in pieces.
-    fn print_region(&self) -> Option<Arc<dyn crate::video_slots::SharedRegion>>;
 
     /// Whether each PDF an app prints goes through a link of its own (`crate::print_link`): the
     /// guest's agent makes the document's memory on the `print` link, the window manager takes
-    /// it, and nothing is shared beforehand. True for a launcher whose guest's kernel is a program
+    /// it. Otherwise it comes in pieces. True for a launcher whose guest's kernel is a program
     /// of the host and lends a link's memory to the window manager.
     fn prints_through_links(&self) -> bool;
 
-    /// The running guest's graphics memory window (`crate::graphics_memory`), whose pieces the
-    /// renderer backs and drops through the local API while the guest runs. None
-    /// for a launcher whose guest has no such window: host-visible memory is then copied
-    /// through the graphics stream.
-    fn graphics_memory(&self) -> Option<Arc<dyn crate::graphics_memory::GraphicsMemoryHost>>;
-
-    /// Why the running guest has no graphics memory window although one was configured: what
-    /// refused it this boot (the host would not take the device it comes through, say), in
-    /// which case the guest started without it and host-visible memory is copied through the
-    /// graphics stream. None while the window is there, and when the settings turn
-    /// it off.
-    fn graphics_memory_unavailable(&self) -> Option<String>;
-
-    /// The data window the running guest's graphics memory was configured with, when the renderer
-    /// hands it out itself, without asking the service: the guest lends each piece on a link of
-    /// its own, or it goes through fixed regions (`crate::graphics_memory::fixed_regions`). The
-    /// renderer is told the cap the settings set from this. None while the guest has a window
-    /// the service backs, and while its graphics memory goes through neither.
-    fn fixed_graphics_memory(&self) -> Option<crate::graphics_memory::DataWindow>;
-
-    /// What the launcher left out of the last start while Android still started, and why, as a
-    /// sentence the status shows until a start no longer leaves it out: a device a crash record
-    /// holds out of every boot (see `crate::device_crash`), or a direct-mapped copy of the system
-    /// disk that could not be made sound again, so the boot attached the image's own disk (the VM
-    /// structure's verified boot). The session asks after each start. None
-    /// while nothing is left out.
-    fn left_out(&self) -> Option<String>;
+    /// The window the running guest has its graphics memory in, which its kernel lends the
+    /// renderer piece by piece: the renderer is told the cap the settings set from this. None
+    /// when the settings turn the memory off, and for a launcher that tells the renderer no cap.
+    fn graphics_window(&self) -> Option<crate::graphics_memory::DataWindow>;
 
     /// What the guest cannot run without and is missing now, as a sentence saying so and what
     /// to do; `None` when nothing is. The launcher tries to provide it each time it is asked.
@@ -685,25 +606,6 @@ pub trait GuestLauncher: Send + 'static {
 
     /// Lets a frozen guest's processes run again.
     fn thaw(&mut self) -> Result<(), String>;
-
-    /// The rules the running guest's memory grows and shrinks by, from the memory it started
-    /// with, when the launcher can change it while the guest runs; `None` when its memory is
-    /// fixed.
-    fn memory_growth(&self) -> Option<Box<dyn crate::memory::GuestMemoryGrowth>>;
-
-    /// Sets the running guest's memory to `mb` MiB: more is added to it, less is taken back.
-    fn set_memory_mb(&mut self, mb: u64) -> Result<(), String>;
-
-    /// A handle that resizes the running guest's memory from a thread of its own, for a
-    /// platform whose resize can take long (Hyper-V answered one after 45 s). The session's
-    /// thread then keeps serving windows, input and requests meanwhile. `None`
-    /// has the session call [`GuestLauncher::set_memory_mb`] on its own thread, for a resize
-    /// that returns at once.
-    fn memory_resizer(&mut self) -> Option<Box<dyn MemoryResizer>>;
-
-    /// Growing the guest's memory did not work, for the reason given. The launcher starts the
-    /// next guest at a fixed size instead.
-    fn memory_growth_failed(&mut self, why: &str);
 
     /// Calls `changed` each time the host's system says the volume that holds the running guest's
     /// data changed by enough to matter ([`crate::host_volume::volume_moved`]), until the guest
@@ -957,8 +859,6 @@ enum Command {
     HostWoke(SystemTime),
     /// The host's clock was set while it was awake, with its wall clock then.
     HostClockSet(SystemTime),
-    /// A resize of the guest's memory, run on a thread of its own, finished.
-    MemoryResized(ResizeOutcome),
     /// The guest's control daemon connected; the handshake is still to come.
     GuestConnected(Box<dyn Connection>),
     /// The control channel's listener failed; it accepts again at the next start.
@@ -978,28 +878,6 @@ enum Command {
     Recheck,
 }
 
-/// How a resize of the guest's memory went, for the session to take in.
-struct ResizeOutcome {
-    /// Which boot of the guest asked for it.
-    generation: u64,
-    before: u64,
-    mb: u64,
-    /// The guest's memory when it was asked for, for the log.
-    available_mb: u64,
-    stall_percent: f64,
-    /// Why a growth was asked for, for the log; `None` for a shrink.
-    reason: Option<String>,
-    result: Result<(), String>,
-}
-
-/// Resizes the running guest's memory from a thread other than the session's
-/// ([`GuestLauncher::memory_resizer`]).
-pub trait MemoryResizer: Send + 'static {
-    /// Sets the guest's memory to `mb` MiB, as [`GuestLauncher::set_memory_mb`] does. It may
-    /// take as long as the platform takes; the session goes on meanwhile.
-    fn set_memory_mb(&mut self, mb: u64) -> Result<(), String>;
-}
-
 /// Keeps the list of installed Android apps, so the next start of the host can show it before
 /// the guest lists its apps again: the shared core's.
 pub type InstalledKeeper = dsx_window::tasks::InstalledKeeper<AppInfo>;
@@ -1010,16 +888,6 @@ pub type KeptApps = dsx_window::tasks::KeptApps<AppInfo>;
 
 /// Says the device name a guest is given: the computer's name, as its last boot found it.
 pub type DeviceNameSource = Arc<dyn Fn() -> Option<String> + Send + Sync>;
-
-/// The running VM's graphics memory: its window when it has one, and why not when something
-/// refused it this boot; and, when it goes through fixed regions instead, the data window those
-/// were made for, whose cap the renderer keeps to.
-#[derive(Default)]
-struct RunningGraphicsMemory {
-    window: Option<Arc<dyn crate::graphics_memory::GraphicsMemoryHost>>,
-    unavailable: Option<String>,
-    fixed: Option<crate::graphics_memory::DataWindow>,
-}
 
 /// The boot that runs, from its launcher's word that it started until the guest is ended.
 #[derive(Debug, Clone)]
@@ -1033,10 +901,8 @@ struct RunningBoot {
 struct Shared {
     status: Mutex<(SessionState, Option<StopReason>)>,
     boot: Mutex<Option<RunningBoot>>,
-    /// The running VM's graphics memory window, through which its renderer backs and drops
-    /// the pieces it grants, set while the VM runs with one; and, while it runs without one
-    /// that something refused, why.
-    graphics_memory: Mutex<RunningGraphicsMemory>,
+    /// The window the running guest has its graphics memory in, set while it runs with one.
+    graphics_window: Mutex<Option<crate::graphics_memory::DataWindow>>,
     changed: Condvar,
     subscribers: Mutex<Vec<Sender<SessionEvent>>>,
     /// Rung at every change of state ([`Session::ring_on_change`]).
@@ -1047,7 +913,7 @@ struct Shared {
     /// Taken before `network_now` where both are.
     ports_link: Mutex<network_now::PortsLink>,
     /// Rung at each change the memory report shows besides the state: a new report of the
-    /// guest's memory, the VM's memory set anew, a task opening or ending
+    /// guest's memory, a task opening or ending
     /// ([`Session::ring_on_memory_change`]).
     memory_bells: crate::queue::Bells,
     tasks: Mutex<TaskHub>,
@@ -1070,15 +936,10 @@ struct Shared {
     memory_moments: Mutex<Option<crate::power::MemoryMomentHook>>,
     /// The guest's last memory report, and when it arrived. Cleared when the guest stops.
     guest_memory: Mutex<Option<(GuestMemory, Instant)>>,
-    /// The VM's memory as the host last set it, in MiB, while the platform resizes it (see
-    /// [`GuestMemoryGrowth`]); `None` when it does not, and while the guest is stopped.
-    vm_memory_mb: Mutex<Option<u64>>,
     /// What keeps the guest from being ready, while something does, and since when the time it
     /// counts runs: the time is worked out when it is read, so the session need not wake to
     /// keep it current.
     problem: Mutex<Option<(BootProblem, Instant)>>,
-    /// What the launcher left out of the last start, and why ([`GuestLauncher::left_out`]).
-    left_out: Mutex<Option<String>>,
     /// Whether the launcher has failed the start and its reason is still being found out
     /// ([`Session::start_failed`]).
     start_failed: AtomicBool,
@@ -1103,8 +964,6 @@ struct Shared {
     clip_watchers: Mutex<Vec<crate::queue::Sender<clipboard::Clip>>>,
     /// Who plays the rumble effects the guest's apps play on the host's controllers.
     rumble_watchers: Mutex<Vec<crate::queue::Sender<GamepadRumble>>>,
-    /// Who hears whether the guest dozes and what it reports of its memory.
-    guest_idle: Mutex<GuestIdleHub>,
     /// Who hears of the guest's notifications.
     notification_watchers: Mutex<Vec<crate::queue::Sender<NotificationEvent>>>,
     /// Who prints the documents the guest prints.
@@ -1201,27 +1060,17 @@ struct Shared {
     boot_secret: Mutex<Option<BootSecret>>,
     /// Set when the session ends, so the log port's threads end with it.
     log_port_stop: Stop,
-    /// The guest's connections on the DNS port that passed the handshake and are still open:
-    /// while there is one, the host's resolver answers the guest's names.
-    dns_connections: AtomicUsize,
-    /// Rung after `dns_connections` changes ([`Session::ring_when_dns_changed`]).
-    dns_changed: crate::queue::Bells,
     /// Rung after the session took the guest's word that its agent came or went
     /// ([`Session::ring_when_agent_changed`]).
     agent_changed: crate::queue::Bells,
-    /// Whether the platform serves the DNS port, so the guest's names can be answered here.
-    dns_port_served: AtomicBool,
-    /// Whether each program's own host process has the host answer its names
-    /// ([`Session::names_are_the_processes`]).
-    dns_by_processes: AtomicBool,
     /// Which of the user's host folders their Android shows, which each agent that connects
     /// is told.
-    file_sharing: SharingNow,
-    /// The host's file server once the platform serves one: its port, and the folder in the
-    /// guest's shared storage the shared folders go under.
-    share_server: Mutex<Option<(u32, String)>>,
-    /// Offers the kernel the user's folders that are shared, where its process is a program of
-    /// the host ([`Session::share_through_the_kernel`]).
+    file_sharing: Mutex<Sharing>,
+    /// The folder in the guest's shared storage the shared folders go under, once the kernel
+    /// has them ([`Session::share_through_the_kernel`]).
+    shares_at: Mutex<Option<String>>,
+    /// Offers the kernel the user's folders that are shared
+    /// ([`Session::share_through_the_kernel`]).
     kernel_shares: Mutex<Option<FollowSharing>>,
     /// The token in the address of the guest's shared storage on the host, while the host
     /// serves it.
@@ -1435,8 +1284,8 @@ pub type FollowSharing = Arc<dyn Fn(&Sharing) + Send + Sync>;
 impl Shared {
     /// What the guest is told of the shared folders, once the host serves them.
     fn file_sharing_body(&self) -> Option<Body> {
-        let (port, location) = self
-            .share_server
+        let location = self
+            .shares_at
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone()?;
@@ -1447,7 +1296,8 @@ impl Shared {
             .clone();
         Some(Body::FileSharing(control::FileSharing {
             on: sharing.on,
-            port,
+            // No port of the host's serves the folders: they are the kernel's own.
+            port: 0,
             location,
             folders: if sharing.on {
                 sharing.folders
@@ -1502,7 +1352,7 @@ impl Shared {
         subscribers.retain(|subscriber| subscriber.send(event.clone()).is_ok());
         drop(subscribers);
         self.state_bells.ring();
-        // Doze and the VM's start and stop change how much memory the guest holds.
+        // Doze and the guest's start and stop change how much memory the guest holds.
         if let Some(moment) = crate::power::memory_moment_of_change(previous, state) {
             self.memory_moment(moment);
         }
@@ -1522,7 +1372,7 @@ impl Shared {
     }
 
     /// Records that a guest runs from now on, with its runtime ID where it has one, and rings the
-    /// bells that follow the state: a window manager binds its ports to a VM and hears of a new
+    /// bells that follow the state: a window manager binds its ports to a guest and hears of a new
     /// one at once.
     fn boot_runs(&self, vm_id: Option<String>) {
         static BOOTS: AtomicU64 = AtomicU64::new(0);
@@ -1542,11 +1392,11 @@ impl Shared {
 
     /// Records that no guest runs any more.
     fn boot_ended(&self) {
-        // The window goes with the VM; a renderer that asks now is refused.
+        // The window goes with the guest.
         *self
-            .graphics_memory
+            .graphics_window
             .lock()
-            .unwrap_or_else(|e| e.into_inner()) = RunningGraphicsMemory::default();
+            .unwrap_or_else(|e| e.into_inner()) = None;
         let ended = self.boot.lock().unwrap_or_else(|e| e.into_inner()).take();
         if ended.is_some() {
             self.state_bells.ring();
@@ -1587,17 +1437,6 @@ impl Shared {
         self.state_bells.ring();
     }
 
-    /// Keeps what the launcher left out of the start just made; a watch of the state hears of a
-    /// change.
-    fn set_left_out(&self, left_out: Option<String>) {
-        let mut kept = self.left_out.lock().unwrap_or_else(|e| e.into_inner());
-        if *kept != left_out {
-            *kept = left_out;
-            drop(kept);
-            self.state_bells.ring();
-        }
-    }
-
     fn problem(&self) -> Option<BootProblem> {
         let kept = self
             .problem
@@ -1623,16 +1462,6 @@ impl Shared {
         };
         drop(kept);
         self.memory_bells.ring();
-    }
-
-    fn set_vm_memory_mb(&self, mb: Option<u64>) {
-        let mut kept = self.vm_memory_mb.lock().unwrap_or_else(|e| e.into_inner());
-        let changed = *kept != mb;
-        *kept = mb;
-        drop(kept);
-        if changed {
-            self.memory_bells.ring();
-        }
     }
 
     /// Records a task message and hands it to the watchers, unless it changes nothing.
@@ -1966,16 +1795,6 @@ impl Shared {
             .retain(|watcher| watcher.send(rumble).is_ok());
     }
 
-    /// Hands what the guest said about its idleness to every watcher still listening, and keeps
-    /// whether its device is in deep idle for the watches that begin later.
-    fn publish_guest_idle(&self, event: GuestIdleEvent) {
-        let mut hub = self.guest_idle.lock().unwrap_or_else(|e| e.into_inner());
-        if let GuestIdleEvent::DeepIdle(idle) = event {
-            hub.deep_idle = idle;
-        }
-        hub.watchers.retain(|watcher| watcher.send(event).is_ok());
-    }
-
     /// Hands what the guest copied to every clipboard watcher still listening: text to the
     /// watchers of text and of clips, an image to the watchers of clips.
     fn publish_clipboard(&self, clip: &clipboard::Clip) {
@@ -2189,7 +2008,7 @@ impl Session {
         let shared = Arc::new(Shared {
             status: Mutex::new((SessionState::Stopped, None)),
             boot: Mutex::new(None),
-            graphics_memory: Mutex::new(RunningGraphicsMemory::default()),
+            graphics_window: Mutex::new(None),
             changed: Condvar::new(),
             subscribers: Mutex::new(Vec::new()),
             state_bells: crate::queue::Bells::default(),
@@ -2204,9 +2023,7 @@ impl Session {
             stops_asked: Mutex::new(Vec::new()),
             memory_moments: Mutex::new(None),
             guest_memory: Mutex::new(None),
-            vm_memory_mb: Mutex::new(None),
             problem: Mutex::new(None),
-            left_out: Mutex::new(None),
             start_failed: AtomicBool::new(false),
             turns: AtomicUsize::new(0),
             link_watchers: Mutex::new(Vec::new()),
@@ -2218,7 +2035,6 @@ impl Session {
             clipboard_watchers: Mutex::new(Vec::new()),
             clip_watchers: Mutex::new(Vec::new()),
             rumble_watchers: Mutex::new(Vec::new()),
-            guest_idle: Mutex::new(GuestIdleHub::default()),
             notification_watchers: Mutex::new(Vec::new()),
             print_watchers: Mutex::new(Vec::new()),
             print_owners: Mutex::new(HashMap::new()),
@@ -2264,13 +2080,9 @@ impl Session {
             logs: Mutex::new(LogHub::default()),
             boot_secret: Mutex::new(None),
             log_port_stop: Stop::new(),
-            dns_connections: AtomicUsize::new(0),
-            dns_changed: crate::queue::Bells::default(),
             agent_changed: crate::queue::Bells::default(),
-            dns_port_served: AtomicBool::new(false),
-            dns_by_processes: AtomicBool::new(false),
-            file_sharing: Arc::new(Mutex::new(Sharing::default())),
-            share_server: Mutex::new(None),
+            file_sharing: Mutex::new(Sharing::default()),
+            shares_at: Mutex::new(None),
             kernel_shares: Mutex::new(None),
             device_name: Mutex::new(None),
             display_monitors: Mutex::new(None),
@@ -2295,7 +2107,6 @@ impl Session {
             .expect("spawning the session's accept thread");
         let worker = Worker {
             own_commands: commands.clone(),
-            memory_generation: 0,
             launcher: Box::new(launcher),
             listener_closer,
             accept_retry,
@@ -2340,7 +2151,6 @@ impl Session {
             system_settings: None,
             gamepads: GamepadTable::new(),
             system_pending: false,
-            memory_growth: None,
             next_prerequisite_check: Instant::now(),
             prerequisite_notified: false,
             prerequisite_told: false,
@@ -2629,20 +2439,17 @@ impl Session {
         }
     }
 
-    /// Shares the user's folders through the guest's kernel, where its process is a program of
-    /// the host: the kernel uses each folder with the host's own file calls, as the user, and
-    /// the guest mounts it with the kernel's file system for the host's folders
-    /// ([`crate::hosted_boot::shared_folder`]). No file server and no connection carries the
-    /// files. `follow` offers the kernel the folders shared now and no others, now
+    /// Shares the user's folders through the guest's kernel: the kernel uses each folder with
+    /// the host's own file calls, as the user, and the guest mounts it with the kernel's file
+    /// system for the host's folders ([`crate::hosted_boot::shared_folder`]). `follow` offers the kernel the folders shared now and no others, now
     /// and after each change of the setting, before the guest is told; `location` is the folder
     /// in the guest's shared storage they go under.
     pub fn share_through_the_kernel(&self, location: String, follow: FollowSharing) {
         *self
             .shared
-            .share_server
+            .shares_at
             .lock()
-            .unwrap_or_else(|e| e.into_inner()) =
-            Some((crate::hosted_boot::KERNEL_FOLDERS, location));
+            .unwrap_or_else(|e| e.into_inner()) = Some(location);
         *self
             .shared
             .kernel_shares
@@ -2731,40 +2538,6 @@ impl Session {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone()
-    }
-
-    /// Serves the user's host folders to the guest on `listener` for the life of the session,
-    /// with `host` saying where each folder is and running the server with the user's rights.
-    /// Only a connection that proves it knows the running boot's secret gets in.
-    pub fn serve_file_shares(&self, listener: Box<dyn Listener>, host: Arc<dyn ShareHost>) {
-        *self
-            .shared
-            .share_server
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()) = Some((file_share::SHARE_PORT, host.location()));
-        let sharing = Arc::clone(&self.shared.file_sharing);
-        let secret_of = Arc::clone(&self.shared);
-        let stop_of = self.shared.log_port_stop.clone();
-        let spawned = thread::Builder::new()
-            .name("dsa-file-shares".into())
-            .spawn(move || {
-                file_share::serve_shares(
-                    listener,
-                    host,
-                    sharing,
-                    Arc::new(move || {
-                        secret_of
-                            .boot_secret
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .clone()
-                    }),
-                    stop_of,
-                )
-            });
-        if let Err(error) = spawned {
-            eprintln!("file sharing: the file server cannot be served: {error}");
-        }
     }
 
     /// Has the host's programs open the guest's whole file tree at `location`, a path every
@@ -2875,15 +2648,6 @@ impl Session {
         self.shared.start_failed.load(Ordering::SeqCst)
     }
 
-    /// What the launcher left out of the last start, and why ([`GuestLauncher::left_out`]).
-    pub fn left_out(&self) -> Option<String> {
-        self.shared
-            .left_out
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
-    }
-
     /// How many times the session's thread has woken while the guest ran: once for each
     /// request, each message from the guest and each deadline of the lifecycle, never on a
     /// timer of its own. For tests that show a session sleeps while nothing happens.
@@ -2943,8 +2707,8 @@ impl Session {
     }
 
     /// Rings `bell` at every change the memory report shows from now on: each change of
-    /// state (Doze among them), each report of the guest's memory, each time the VM's memory
-    /// grows or is given back, and each task that opens or ends. A closed bell is let go.
+    /// state (Doze among them), each report of the guest's memory, and each task that opens or
+    /// ends. A closed bell is let go.
     pub fn ring_on_memory_change(&self, bell: &crate::queue::Bell) {
         self.shared.state_bells.add(bell.clone());
         self.shared.memory_bells.add(bell.clone());
@@ -2974,26 +2738,14 @@ impl Session {
 
     /// The guest's last memory report and how old it is. `None` until the agent has sent one
     /// since the guest started.
-    ///
-    /// The memory the guest was given is the VM's size as the host last set it, when the
-    /// platform resizes the VM. The guest counts its online memory blocks, and memory that was
-    /// hot-added and then ballooned back to the host stays online in the guest, so its count
-    /// alone takes that memory for the kernel's own: on the owner's PC, a VM grown to 3840 MiB
-    /// and shrunk back to 2560 MiB showed 1357 MiB "reserved by the kernel at boot", where the
-    /// kernel had kept 77 MiB and the host had the other 1280 MiB back.
     pub fn guest_memory(&self) -> Option<GuestMemoryReport> {
-        let vm_mb = *self
-            .shared
-            .vm_memory_mb
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
         self.shared
             .guest_memory
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .as_ref()
             .map(|(memory, at)| GuestMemoryReport {
-                memory: memory.given(vm_mb),
+                memory: memory.clone(),
                 age: at.elapsed(),
             })
     }
@@ -3595,7 +3347,7 @@ impl Session {
 
     /// What to do each time this session changes how much of the host's memory it uses (an
     /// app's window opens or closes, the guest grows or gives memory back, reports its memory,
-    /// enters or leaves Doze, its VM starts or stops): the power hub asks the platform for a
+    /// enters or leaves Doze, it starts or stops): the power hub asks the platform for a
     /// reading of the host's memory then.
     pub(crate) fn on_memory_moment(&self, hook: crate::power::MemoryMomentHook) {
         *self
@@ -3612,39 +3364,14 @@ impl Session {
         let _ = self.commands.send(Command::DevicePortListening(port));
     }
 
-    /// The running VM's graphics memory window, when it has one: the renderer's requests to
-    /// back and drop pieces go straight to it, without waiting on the session's worker.
-    pub fn graphics_memory(&self) -> Option<Arc<dyn crate::graphics_memory::GraphicsMemoryHost>> {
-        self.shared
-            .graphics_memory
+    /// The window the running guest has its graphics memory in, whose cap the renderer keeps to.
+    /// None while the guest has none and while it is not running.
+    pub fn graphics_window(&self) -> Option<crate::graphics_memory::DataWindow> {
+        *self
+            .shared
+            .graphics_window
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .window
-            .clone()
-    }
-
-    /// Why the running VM has no graphics memory window although one was configured: what
-    /// refused it this boot. Android started without it, and host-visible memory is copied
-    /// through the graphics stream. None while the window is there, while the VM is not
-    /// running, and when the settings turn it off.
-    pub fn graphics_memory_unavailable(&self) -> Option<String> {
-        self.shared
-            .graphics_memory
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .unavailable
-            .clone()
-    }
-
-    /// The data window the running VM's graphics memory was configured with, when it goes
-    /// through fixed regions instead of a window: the renderer keeps to its cap there itself.
-    /// None while the VM has a window, while it has neither, and while it is not running.
-    pub fn fixed_graphics_memory(&self) -> Option<crate::graphics_memory::DataWindow> {
-        self.shared
-            .graphics_memory
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .fixed
     }
 
     /// Records the host's system settings (time zone, languages, regional format, theme and
@@ -3759,24 +3486,6 @@ impl Session {
             .unwrap_or_else(|e| e.into_inner())
             .push(tx);
         rx
-    }
-
-    /// Whether the guest's device is in deep idle now, and from now on each change of that, each
-    /// report of the guest's memory and each wake in deep idle that ended
-    /// ([`GuestIdleEvent`]). The watch lasts across restarts
-    /// of the guest; a guest that starts again is out of deep idle until its agent says.
-    pub fn watch_guest_idle(&self) -> GuestIdleWatch {
-        let (tx, events) = crate::queue::channel();
-        let mut hub = self
-            .shared
-            .guest_idle
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        hub.watchers.push(tx);
-        GuestIdleWatch {
-            deep_idle: hub.deep_idle,
-            events,
-        }
     }
 
     /// Says that the host is about to sleep (sleep, hibernate or modern standby). A running
@@ -3965,17 +3674,6 @@ impl Session {
         self.send(dsa_protocol::encode(&control::Envelope {
             body: Some(Body::PrintLayout(message)),
         }))
-    }
-
-    /// The watcher reads the job's document for the layout no more, where it lies in the memory
-    /// the guest shares for print documents: its slot may be lent again. A document it no longer
-    /// holds changes nothing.
-    pub fn release_print_document(&self, job_id: u32, layout_id: u32) {
-        self.shared
-            .prints
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .release(job_id, layout_id);
     }
 
     /// Tells the guest what became of a print job a watcher was given, so it ends the job with
@@ -5766,8 +5464,8 @@ impl Connection for HeldConnection {
 const LOG_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Accepts on the log port until the session's port stop. A listener that fails sleeps until it
-/// can accept again ([`crate::accept_wait::accept_until_stopped`]): for the guest's VM, until
-/// the VM changes; otherwise until one of its connections ends.
+/// can accept again ([`crate::accept_wait::accept_until_stopped`]): for the guest, until
+/// the guest changes; otherwise until one of its connections ends.
 fn accept_log_connections(
     mut listener: Box<dyn Listener>,
     shared: Arc<Shared>,
@@ -6258,15 +5956,14 @@ const PROGRESS_TIMEOUT: Duration = Duration::from_secs(30);
 /// window manager watches, or the launcher cannot say when the answer changes.
 const PREREQUISITE_POLL: Duration = Duration::from_secs(1);
 
-/// How often a running session asks the launcher whether the guest has ended by itself. A VM
-/// can end without its control channel closing (the Virtualization framework keeps the
-/// host's end of a vsock connection open after the guest is gone), so the channel alone does
-/// not tell the session.
+/// How often a running session asks the launcher whether the guest has ended by itself, when
+/// the launcher does not tell the session of it. The control channel alone is not enough: the
+/// host's end of a connection can stay open after the guest is gone.
 const EXIT_POLL: Duration = Duration::from_secs(1);
 
 /// How long a session whose control channel was lost while it ran waits for the launcher to
 /// see that the guest ended or was reset, so that a crash is reported as one. A kernel panic
-/// resets the VM within a moment of closing the channel.
+/// resets the guest within a moment of closing the channel.
 const GONE_WAIT: Duration = Duration::from_secs(2);
 
 /// How often a reported problem's detail is read again, as the counts in it grow.
@@ -6357,8 +6054,6 @@ fn read_channel(
 struct Worker {
     /// Where work the session hands to other threads posts its outcome.
     own_commands: Sender<Command>,
-    /// Counts the guest's boots, so a resize from an earlier one is not taken for this one's.
-    memory_generation: u64,
     launcher: Box<dyn GuestLauncher>,
     /// Ends the thread that accepts the control channel ([`accept_guests`]).
     listener_closer: Closer,
@@ -6452,8 +6147,6 @@ struct Worker {
     /// Set when the system settings or a controller changed while the guest was frozen, so
     /// it is given them all after the thaw.
     system_pending: bool,
-    /// Grows and shrinks the guest's memory while it runs, when the launcher can.
-    memory_growth: Option<Box<dyn GuestMemoryGrowth>>,
     /// When the launcher is next asked on the clock, which it is only while
     /// [`Worker::prerequisite_on_clock`] says so.
     next_prerequisite_check: Instant,
@@ -6534,9 +6227,6 @@ impl Worker {
                         self.launcher.let_go_of_unused();
                     }
                 }
-                Act::DeepIdle(idle) => self
-                    .shared
-                    .publish_guest_idle(GuestIdleEvent::DeepIdle(idle)),
             }
         }
     }
@@ -6636,7 +6326,6 @@ impl Worker {
             // A stopped guest's clock is set when it next boots.
             Command::HostWoke(_) => self.lifecycle.forget_sleep(),
             Command::HostClockSet(_) => {}
-            Command::MemoryResized(outcome) => self.memory_resized(outcome),
             command => self.not_running(command),
         }
     }
@@ -6879,10 +6568,6 @@ impl Worker {
                 self.host_clock_set(wall_clock);
                 true
             }
-            Command::MemoryResized(outcome) => {
-                self.memory_resized(outcome);
-                self.running()
-            }
             Command::Frame(generation, frame) => {
                 if generation != self.channel_generation {
                     return true;
@@ -7042,7 +6727,7 @@ impl Worker {
             print::Step::Document(document) => {
                 let job_id = document.job_id;
                 let bytes = document.pdf.size();
-                let place = if document.pdf.is_shared() {
+                let place = if matches!(document.pdf, print::PrintPdf::InRegion { .. }) {
                     "in the memory it shares with the host"
                 } else {
                     "in pieces"
@@ -8472,130 +8157,10 @@ impl Worker {
         }
     }
 
-    /// The guest's control daemon says how much memory it has: the VM grows when the guest is
-    /// short and gives memory back once it is not (see [`GuestMemoryGrowth`]). A resize the
-    /// launcher refuses or that times out is tried again in smaller steps; only memory that
-    /// was added and never reached the guest stops the growing.
-    ///
-    /// The resize itself runs on a thread of its own when the launcher gives a
-    /// [`MemoryResizer`]: Hyper-V took 45 s to answer one, and the session's thread, which
-    /// serves windows, input and the apps' requests, must not wait for it. Its outcome comes
-    /// back as a command ([`Worker::memory_resized`]). [`GuestMemoryGrowth`] asks for no other
-    /// resize while one is in flight.
-    fn guest_memory_pressure(&mut self, pressure: GuestPressure) {
-        let Some(growth) = self.memory_growth.as_mut() else {
-            return;
-        };
-        let before = growth.current_mb();
-        let mb = match growth.on_pressure(&pressure, Instant::now()) {
-            None => return,
-            Some(GrowthAction::GiveUp(why)) => {
-                eprintln!("memory: Android's memory no longer grows: {why}");
-                self.launcher.memory_growth_failed(&why);
-                return;
-            }
-            Some(GrowthAction::Wait(line)) => {
-                eprintln!("{line}");
-                return;
-            }
-            Some(GrowthAction::Resize(mb)) => mb,
-        };
-        // A growth says why it was asked for; a shrink needs no reason.
-        let reason = (mb > before).then(|| growth.last_reason()).flatten();
-        let outcome = |result| ResizeOutcome {
-            generation: 0,
-            before,
-            mb,
-            available_mb: pressure.mem_available_kb / 1024,
-            stall_percent: pressure.stall_percent,
-            reason: reason.clone(),
-            result,
-        };
-        let generation = self.memory_generation;
-        let Some(mut resizer) = self.launcher.memory_resizer() else {
-            let result = self.launcher.set_memory_mb(mb);
-            self.memory_resized(ResizeOutcome {
-                generation,
-                ..outcome(result)
-            });
-            return;
-        };
-        let commands = self.own_commands.clone();
-        let mut done = ResizeOutcome {
-            generation,
-            ..outcome(Ok(()))
-        };
-        let spawned = thread::Builder::new()
-            .name("dsa-memory-resize".into())
-            .spawn(move || {
-                done.result = resizer.set_memory_mb(done.mb);
-                let _ = commands.send(Command::MemoryResized(done));
-            });
-        if let Err(error) = spawned {
-            self.memory_resized(ResizeOutcome {
-                generation,
-                ..outcome(Err(format!("the resize could not be started: {error}")))
-            });
-        }
-    }
-
-    /// A resize asked for by [`Worker::guest_memory_pressure`] finished. One from an earlier
-    /// boot of the guest says nothing about this one and is dropped.
-    fn memory_resized(&mut self, outcome: ResizeOutcome) {
-        if outcome.generation != self.memory_generation {
-            return;
-        }
-        let Some(growth) = self.memory_growth.as_mut() else {
-            return;
-        };
-        let ResizeOutcome {
-            before,
-            mb,
-            result,
-            reason,
-            ..
-        } = outcome;
-        match result {
-            Ok(()) => {
-                growth.applied();
-                self.shared.set_vm_memory_mb(Some(mb));
-                self.shared.memory_moment(if mb > before {
-                    crate::power::MemoryMoment::GuestGrew
-                } else {
-                    crate::power::MemoryMoment::GuestShrank
-                });
-                // The growth's reason after a colon, so a line that starts as before still
-                // reads as before.
-                let reason = reason.map(|why| format!(": {why}")).unwrap_or_default();
-                eprintln!(
-                    "memory: Android's memory {} from {before} to {mb} MiB ({} MiB available, \
-                     {:.1}% stalled){reason}",
-                    if mb > before { "grows" } else { "shrinks" },
-                    outcome.available_mb,
-                    outcome.stall_percent
-                )
-            }
-            Err(why) => {
-                // A refused or timed-out resize is tried again in a smaller step; it never
-                // stops later ones (see GuestMemoryGrowth::refused).
-                let now = Instant::now();
-                growth.refused(now);
-                let wait = growth.retry_in(now).unwrap_or_default().as_secs();
-                eprintln!(
-                    "memory: Android's memory could not be set from {before} to {mb} MiB \
-                     ({why}); it stays at {before} MiB and is resized again in smaller steps \
-                     in {wait} s"
-                );
-            }
-        }
-    }
-
     /// The agent says whether the guest is in Doze. The session becomes `Dozing` once the
     /// guest is in Doze with its screen off. The guest leaves deep idle for short maintenance
     /// windows while it dozes; the session stays `Dozing` through them, and leaves it only
     /// when the screen comes on.
-    /// Each change of whether the guest's device is in deep idle goes to the watchers of
-    /// [`Session::watch_guest_idle`].
     fn guest_idle(&mut self, idle: bool) {
         // It dozed before this, so it goes back into deep idle from a maintenance window.
         let window_ended =
@@ -8932,8 +8497,6 @@ impl Worker {
         // The boot takes the root elevation switch as it stands now.
         self.shared.root_elevation_boot(true);
         let started = self.launcher.start(&secret);
-        // What the launcher left out of this start shows in the status until the next one.
-        self.shared.set_left_out(self.launcher.left_out());
         *self
             .shared
             .boot_secret
@@ -8960,7 +8523,7 @@ impl Worker {
                 // update on trial is rolled back, as for one that fails to boot.
                 (crate::start_failure::FailureSide::Guest, why)
             } else if crate::start_failure::is_image_problem(&why) {
-                // The image does not bring a file its boot needs: no VM was made, but no host
+                // The image does not bring a file its boot needs: no guest was made, but no host
                 // boots it, so an update on trial is rolled back.
                 (crate::start_failure::FailureSide::Guest, why)
             } else {
@@ -8989,31 +8552,14 @@ impl Worker {
             return;
         }
         // The guest renders while it boots, before the agent connects, and the compositor
-        // binds its sockets to this ID, so it is known from the moment the guest runs. Its
-        // graphics memory window is there from then on too, for the renderer's first grant.
+        // binds its sockets to this ID, so it is known from the moment the guest runs. The
+        // graphics memory's window is known from then on too, for the renderer's first grant.
         *self
             .shared
-            .graphics_memory
+            .graphics_window
             .lock()
-            .unwrap_or_else(|e| e.into_inner()) = RunningGraphicsMemory {
-            window: self.launcher.graphics_memory(),
-            unavailable: self.launcher.graphics_memory_unavailable(),
-            fixed: self.launcher.fixed_graphics_memory(),
-        };
+            .unwrap_or_else(|e| e.into_inner()) = self.launcher.graphics_window();
         self.shared.boot_runs(self.launcher.vm_id());
-        self.memory_generation = self.memory_generation.wrapping_add(1);
-        self.memory_growth = self.launcher.memory_growth().inspect(|growth| {
-            eprintln!(
-                "memory: Android starts with {} MiB and may grow to {} MiB",
-                growth.current_mb(),
-                growth.max_mb()
-            );
-        });
-        self.shared.set_vm_memory_mb(
-            self.memory_growth
-                .as_ref()
-                .map(|growth| growth.current_mb()),
-        );
         let started = Instant::now();
         self.lifecycle.launched(started);
         // A new boot of Android: the root policy is read again and no app keeps a grace.
@@ -9059,7 +8605,7 @@ impl Worker {
                     crate::start_failure::FailureSide::Host => {
                         let why = never_ran(waited);
                         // The first such boot is tried once more at once, with the same image
-                        // and no download: the VM's end is the event that starts the retry, and
+                        // and no download: the guest's end is the event that starts the retry, and
                         // nobody sees a stop between the two. The second is reported.
                         self.retry_boot = !std::mem::replace(&mut self.silent_retried, true);
                         if self.retry_boot {
@@ -9221,11 +8767,6 @@ impl Worker {
         // told them, before any app reaches the network.
         let body = self.shared.host_certificates_body();
         self.send_body(body);
-        // The memory this VM shares with the host, which its kernel maps only once the daemon
-        // has been told where it is.
-        for region in self.launcher.shared_memory() {
-            self.send_body(Body::GuestSharedMemory(region));
-        }
         // A HAL that found no host on a device port before the daemon connected tries again
         // when the daemon hears the host listens there.
         self.device_ports_pending.clear();
@@ -9235,12 +8776,8 @@ impl Worker {
             }));
         }
         self.ask_for_file_server();
-        // The slots of the memory this boot shares for print documents, which each print layout
-        // is lent one of.
-        let region = self.launcher.print_region();
         let links = self.launcher.prints_through_links();
         self.prints().set_links(links);
-        self.prints().set_region(region, crate::IDENTITY.guest);
         Taken::Connected
     }
 
@@ -9335,10 +8872,6 @@ impl Worker {
                 self.clock_pending = Some((wall_clock, Instant::now()));
                 true
             }
-            Command::MemoryResized(outcome) => {
-                self.memory_resized(outcome);
-                true
-            }
             Command::Stop => {
                 self.stop(StopReason::Requested);
                 false
@@ -9400,7 +8933,7 @@ impl Worker {
             return;
         }
         // A guest that crashed takes its channel with it; the launcher may need a moment to
-        // see that the VM ended or was reset.
+        // see that the guest ended or was reset.
         let deadline = Instant::now() + GONE_WAIT;
         let mut exited = self.launcher.exited();
         if self.exit_notified {
@@ -9776,22 +9309,8 @@ impl Worker {
                 self.shared
                     .memory_moment(crate::power::MemoryMoment::GuestMemoryReport);
             }
-            Some(Body::GuestMemoryPressure(pressure)) => {
-                let (stalled, given_back) = (pressure.stalled, GivenBack::from_control(&pressure));
-                let pressure = GuestPressure::from_control(&pressure);
-                self.shared
-                    .publish_guest_idle(GuestIdleEvent::MemoryReported {
-                        stalled,
-                        given_back,
-                    });
-                self.guest_memory_pressure(pressure)
-            }
             Some(Body::DeviceIdle(idle)) => self.guest_idle(idle.idle),
-            Some(Body::DozeWakeEnded(_)) => {
-                self.shared
-                    .publish_guest_idle(GuestIdleEvent::DozeWakeEnded);
-                self.done_in_doze();
-            }
+            Some(Body::DozeWakeEnded(_)) => self.done_in_doze(),
             Some(Body::GuestSleepReady(_)) => self.guest_sleep_ready(),
             Some(Body::OpenLink(link)) => self.guest_link(link.url),
             Some(Body::FileProgress(progress)) => self.shared.file_progress(progress),
@@ -10037,7 +9556,7 @@ impl Worker {
                 );
             }
             Some(Body::DnsQuery(_) | Body::DnsAnswer(_)) => {
-                eprintln!("control channel: dropping a DNS message, which belongs on the DNS port");
+                eprintln!("control channel: dropping a DNS message, which no guest of this host sends");
             }
             Some(
                 body @ (Body::ListSpeechVoices(_)
@@ -10074,6 +9593,9 @@ impl Worker {
             | Some(Body::DevicePortListening(_))
             | Some(Body::PowerOff(_))
             | Some(Body::GuestDiskSpaceQuery(_))
+            // What a guest told a host that gave it memory of a fixed size: Android's memory is
+            // that of its processes, which the host's system gives and takes itself.
+            | Some(Body::GuestMemoryPressure(_))
             // What a guest answers whose kernel does not ask the host itself.
             | Some(Body::GuestDiskSpace(_))
             | Some(Body::GuestDiskRoom(_))
@@ -10296,7 +9818,7 @@ impl Worker {
     ///
     /// A guest that ended before it finished booting, after its agent had connected, is still
     /// a failed start: the launcher says which side it failed on, as for a guest that ended
-    /// before its agent connected. The process that runs the VM can die under a guest at any
+    /// before its agent connected. The process that runs the guest can die under a guest at any
     /// point of its boot, and that says nothing about the image it was booting.
     fn stop_guest_gone(&mut self, exited: Option<String>, lost: Option<String>) {
         if exited.is_some()
@@ -10314,12 +9836,12 @@ impl Worker {
                 .as_deref()
                 .or(diagnostics.as_deref())
                 .and_then(crate::guest_crash::summary)
-                // A launcher that kept the console of a crash saw the VM reset even when the
+                // A launcher that kept the console of a crash saw the guest reset even when the
                 // console does not say why.
                 .or_else(|| {
                     console
                         .as_ref()
-                        .map(|_| "the VM restarted by itself".to_string())
+                        .map(|_| "Android restarted by itself".to_string())
                 });
             if let Some(why) = crash {
                 eprintln!("lifecycle: Android crashed ({why}); it starts again when asked");
@@ -10397,7 +9919,6 @@ impl Worker {
         // And its Bluetooth, so the host lets go of what it ran for it.
         self.shared.bluetooth().guest_gone();
         self.shared.set_guest_memory(None);
-        self.shared.set_vm_memory_mb(None);
         // A dump or diagnostics under way gets no more from this guest.
         self.shared
             .logs
@@ -10410,13 +9931,10 @@ impl Worker {
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = None;
         self.shared.root_elevation_boot(false);
-        // The VM stays known to the programs that draw and play for it until it has ended: an
+        // The guest stays known to the programs that draw and play for it until it has ended: an
         // Android whose screen went away while it shuts down would start again instead.
         self.power_off(runs, limit);
         self.shared.boot_ended();
-        // The guest writes no slot any more: the session lets the print documents' memory go,
-        // so the launcher's section closes with the VM and its commit goes back.
-        self.prints().set_region(None, crate::IDENTITY.guest);
         match self.launcher.stop(self.config.stop_timeout) {
             Ok(()) => {
                 let reason = reason(self.launcher.as_mut());

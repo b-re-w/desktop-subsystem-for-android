@@ -653,7 +653,7 @@ impl Session {
 
 /// Accepts on the root key port until the session's port stop, and serves each connection on
 /// this thread. A listener that fails sleeps until it can accept again
-/// ([`crate::accept_wait::accept_until_stopped`]): for the guest's VM, until the VM changes.
+/// ([`crate::accept_wait::accept_until_stopped`]): for the guest, until the guest changes.
 fn accept_keymint(mut listener: Box<dyn Listener>, shared: Arc<Shared>, hello: control::Hello) {
     // A failure is said once, until a connection comes again.
     let reported = std::cell::Cell::new(false);

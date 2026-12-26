@@ -9,7 +9,7 @@ use dsa_host_macos::host_config::MacHostConfig;
 const STORE: &str = r#"{
   "images_dir": "/Library/Application Support/DSA",
   "first_image": { "version": "16.0.0-1", "android_major": 16, "build": 1 },
-  "update": { "list_url": "https://example.invalid/images.json", "trusted_keys": [],
+  "update": { "list_url": "https://example.invalid/hosted-images.json", "trusted_keys": [],
               "boot_timeout_secs": 90 }
 }"#;
 
@@ -123,11 +123,7 @@ fn fr48_android_runs_only_with_a_kernel_process() {
     assert_eq!(process.program, Path::new("/a/dsa-kernel"));
     // The image's own kernel is a VM's: the one this Mac runs comes with the program.
     let rules = with.image_rules(process);
-    assert!(rules.kernel_names.is_empty());
-    assert_eq!(
-        rules.fallback_kernel.as_deref(),
-        Some(Path::new("/a/vmlinux"))
-    );
+    assert_eq!(rules.kernel, Path::new("/a/vmlinux"));
 }
 
 #[test]

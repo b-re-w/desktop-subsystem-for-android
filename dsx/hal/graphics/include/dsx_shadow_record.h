@@ -4,12 +4,12 @@
 // What the guest's copy of each host-visible allocation holds, as the host renderer last
 // exchanged it, so that a read back sends only what the device changed since.
 //
-// A Hyper-V VM has no memory the guest and the host share. The guest driver keeps a copy of
+// Where the guest and the host share no memory, the guest driver keeps a copy of
 // host-visible memory, sends what the app wrote at each submit, and reads the device's writes
 // back whenever the app learns that the device finished (a fence, a semaphore, a wait). The
 // app's mapped memory adds up to tens of megabytes, while a frame's work writes into a few
 // kilobytes of it or none, so sending all of it back at every fence made every frame wait for
-// tens of megabytes to cross the socket: an app drew at 5 to 10 frames a second, and a resized
+// tens of megabytes to cross the stream: an app drew at 5 to 10 frames a second, and a resized
 // window waited a third of a second or more for its first frame at the new size.
 //
 // So the host keeps, for each 4 KiB block of an allocation, the hash of what the guest's copy

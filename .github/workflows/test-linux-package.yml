@@ -1,10 +1,10 @@
 # Builds the Linux packages (.deb and .rpm) and checks them on real systems: the files and
 # the systemd units are where they belong and valid, the package installs and removes on
-# Ubuntu (the .deb) and Fedora (the .rpm), and the programs run, crosvm and passt among them,
-# built from their pinned revisions with the licence check of everything crosvm links. The
-# packages carry the kernel Android runs with, built here for each processor. The VM's kernel and
-# the Android image are built elsewhere, so a placeholder kernel and a small stand-in image laid
-# out like a real one take their places. The signed apt and dnf repositories the packages
+# Ubuntu (the .deb) and Fedora (the .rpm), and the programs run. A released package that ran
+# Android in a VM is upgraded to each, to see that everything of the VM goes and what is the
+# user's stays. The packages carry the kernel Android runs with, built here for each processor.
+# The Android image is built elsewhere, so a small stand-in laid out like a real one takes its
+# place. The signed apt and dnf repositories the packages
 # register are built too, with a throwaway key, and served locally, so the package manager
 # is seen reading them.
 
@@ -21,7 +21,6 @@ on:
   #     - "dsa/**"
   #     - ".github/workflows/test-linux-package.yml"
   #     - ".github/scripts/release/build-linux-repo.sh"
-  #     - ".github/scripts/linux-vm/**"
   #     - ".github/scripts/graphics/build-linux-renderer.sh"
   #     - ".github/actions/linux-packages/**"
   workflow_dispatch:
@@ -119,21 +118,18 @@ jobs:
           path: .scratch/hosted-kernel
 
       # The build steps the image release runs too (.github/actions/linux-packages), with the
-      # placeholder for the VM's kernel, the stand-in image and the throwaway key.
-      - name: Read the version
-        id: version
-        run: echo "version=$(grep -m1 '^version' subsystems/dsa/host/platform/linux/Cargo.toml | cut -d'"' -f2)" >> "$GITHUB_OUTPUT"
-
+      # stand-in image and the throwaway key. The version is above every release's, as the next
+      # release's is above the one that is upgraded from below.
       - name: Build the host programs and the packages
         uses: ./.github/actions/linux-packages
         with:
-          version: ${{ steps.version.outputs.version }}
+          version: 99.0.0
           arch: ${{ matrix.arch }}
           out: .scratch/packages
           hosted-kernel: .scratch/hosted-kernel/vmlinux
           image-dir: .scratch/stand-in-image
           # Nothing serves this list here; the installed configuration only has to name it.
-          image-list-url: http://127.0.0.1:8080/images.json
+          image-list-url: http://127.0.0.1:8080/hosted-images.json
           # The public key of RFC 8032's first test vector.
           trusted-key: d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a
           repo-key: .scratch/repo-key.asc
@@ -147,7 +143,7 @@ jobs:
           config=.scratch/packages/stage/etc/dsa/dsa-hostd.json
           jq -e '.images_dir == "/var/lib/dsa"' "$config"
           jq -e '.first_image.version == "17.0.0-1" and .first_image.android_major == 17' "$config"
-          jq -e '.update.list_url == "http://127.0.0.1:8080/images.json" and (.update.trusted_keys | length) == 1' "$config"
+          jq -e '.update.list_url == "http://127.0.0.1:8080/hosted-images.json" and (.update.trusted_keys | length) == 1' "$config"
           jq -e '.update.channel == "stable"' "$config"
           jq -e 'has("image_dir") | not' "$config"
           test -f .scratch/packages/stage/var/lib/dsa/images/17.0.0-1/image.json
@@ -184,21 +180,18 @@ jobs:
           for path in /usr/bin/dsa /usr/lib/dsa/bin/dsa /usr/lib/dsa/bin/dsa-devices \
               /usr/lib/dsa/bin/dsa-compositor /usr/lib/dsa/bin/dsa-gfx \
               /usr/lib/systemd/user/dsa-devices.service /usr/lib/udev/rules.d/70-dsa.rules \
-              /usr/lib/modules-load.d/dsa.conf /usr/share/applications/dsa-open.desktop \
+              /usr/share/applications/dsa-open.desktop \
               /usr/share/applications/dsa-apk.desktop /etc/geoclue/conf.d/90-dsa.conf \
               /usr/share/mime/packages/io.github.thisisthepy.DSA.apk-bundles.xml \
               /etc/dsa/dsa-hostd.json /var/lib/dsa/images/17.0.0-1/image.json \
               /usr/lib/dsa/bin/dsa-kernel /usr/lib/dsa/bin/dsa-process \
               /usr/lib/dsa/kernel/vmlinux /usr/lib/dsa/installed-package.json \
-              /usr/lib/dsa/bin/crosvm /usr/lib/dsa/bin/passt \
-              /etc/apparmor.d/dsa-vm /etc/apparmor.d/dsa-container \
+              /etc/apparmor.d/dsa-container \
               /usr/share/polkit-1/actions/io.github.thisisthepy.DSA.policy \
-              /usr/share/doc/desktop-subsystem-for-android/crosvm-crates.txt \
-              /usr/share/doc/desktop-subsystem-for-android/passt-source.tar.gz \
-              /usr/share/doc/desktop-subsystem-for-android/licenses/crosvm-crates.txt \
               /usr/share/doc/desktop-subsystem-for-android/licenses/glibc.txt \
               /usr/share/doc/desktop-subsystem-for-android/licenses/lgpl-2.1.txt \
               /usr/share/doc/desktop-subsystem-for-android/licenses/glibc-source.tar \
+              /usr/share/doc/desktop-subsystem-for-android/licenses/NOTICE.txt \
               /usr/share/metainfo/io.github.thisisthepy.DSA.metainfo.xml \
               /usr/lib/dsa/bin/dsa-settings \
               /usr/share/applications/io.github.thisisthepy.DSA.Settings.desktop \
@@ -233,11 +226,11 @@ jobs:
             echo "a package carries a gfxstream library"; exit 1
           fi
           uv run subsystems/dsa/graphics/check_packaged_renderer.py .scratch/packages/stage
-          case "${{ matrix.arch }}" in
-            amd64) kernel=/usr/lib/dsa/vm/bzImage ;;
-            arm64) kernel=/usr/lib/dsa/vm/Image ;;
-          esac
-          grep -qx "$kernel" .scratch/rpm-contents
+          # Nothing of the VM earlier packages ran Android in is in either package.
+          for path in $(.github/scripts/release/check-linux-package-upgrade.sh files); do
+            if grep -Eq "\.$path/?\$" .scratch/deb-contents; then echo "the .deb has $path"; exit 1; fi
+            if grep -Eq "^$path(/|\$)" .scratch/rpm-contents; then echo "the .rpm has $path"; exit 1; fi
+          done
           grep -q '\./usr/share/keyrings/dsa-archive-keyring.gpg$' .scratch/deb-contents
           grep -qx /etc/pki/rpm-gpg/RPM-GPG-KEY-dsa .scratch/rpm-contents
           # The repository entry is written by the scripts, not shipped as a file, so a
@@ -311,8 +304,6 @@ jobs:
           dsa --version || dsa --help || true
           test -x /usr/lib/dsa/bin/dsa-devices
           /usr/lib/dsa/bin/dsa-devices --version
-          /usr/lib/dsa/bin/crosvm version
-          /usr/lib/dsa/bin/passt --version
           # The kernel's program finds every library it links on a system with the package alone.
           ldd /usr/lib/dsa/bin/dsa-kernel | tee .scratch/kernel-links
           if grep -q 'not found' .scratch/kernel-links; then exit 1; fi
@@ -335,6 +326,41 @@ jobs:
           test ! -e /usr/bin/dsa
           test ! -e /etc/apt/sources.list.d/dsa.sources
           test ! -e /usr/share/keyrings/dsa-archive-keyring.gpg
+
+      # The last release that ran Android in a VM, as its users have it installed.
+      - name: Take the released packages an upgrade starts from
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          case "$ARCH" in
+            amd64)
+              arch=x64
+              deb=992d179afb459536ef0f51fbcdf0b63783b3635ded24532465947b1fb5d986c6
+              rpm=dcb78d073b1a836fe03945f01cbcc6ddb71336ec699fae561bdc39f65577c46e ;;
+            arm64)
+              arch=arm64
+              deb=74280f85bc0c1839b7924665083ea62951fa9d8cef2303593b260af27b0e75b5
+              rpm=944e951c211c14d7e4024187015b5447638daa04d1ed45cf0a5d867e25f3ff26 ;;
+          esac
+          gh release download v1.1.2 --repo thisisthepy/desktop-subsystem-for-android \
+            --dir .scratch/released --pattern "DSA-v1.1.2-linux-$arch.deb" --pattern "DSA-v1.1.2-linux-$arch.rpm"
+          mv ".scratch/released/DSA-v1.1.2-linux-$arch.deb" .scratch/released/old.deb
+          mv ".scratch/released/DSA-v1.1.2-linux-$arch.rpm" .scratch/released/old.rpm
+          printf '%s\n' "$deb  .scratch/released/old.deb" "$rpm  .scratch/released/old.rpm" | sha256sum --check
+
+      - name: Upgrade the released .deb to the new one
+        run: |
+          sudo .github/scripts/release/check-linux-package-upgrade.sh deb \
+            .scratch/released/old.deb "$(ls .scratch/packages/*.deb)"
+
+      - name: Upgrade the released .rpm to the new one (fedora 41)
+        run: |
+          docker run --rm -w / \
+            -v "$PWD/.scratch/released:/released:ro" \
+            -v "$PWD/.scratch/packages:/packages:ro" \
+            -v "$PWD/.github/scripts/release/check-linux-package-upgrade.sh:/upgrade.sh:ro" \
+            fedora:41 bash -c 'bash /upgrade.sh rpm /released/old.rpm /packages/*.rpm'
 
       - name: Keep the packages
         uses: actions/upload-artifact@v4
@@ -382,8 +408,6 @@ jobs:
           dnf -y reinstall --repo=dsa desktop-subsystem-for-android
           grep -q '/rpm-prerelease/' /etc/yum.repos.d/dsa.repo
           /usr/lib/dsa/bin/dsa-devices --version
-          /usr/lib/dsa/bin/crosvm version
-          /usr/lib/dsa/bin/passt --version
           ldd /usr/lib/dsa/bin/dsa-kernel | tee kernel-links
           if grep -q 'not found' kernel-links; then exit 1; fi
           test -L /usr/bin/dsa

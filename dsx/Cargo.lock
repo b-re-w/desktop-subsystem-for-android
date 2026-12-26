@@ -461,7 +461,6 @@ dependencies = [
  "dsx-base",
  "dsx-kernel",
  "dsx-memory",
- "dsx-names",
  "dsx-protocol",
  "dsx-proxy",
  "dsx-transport",

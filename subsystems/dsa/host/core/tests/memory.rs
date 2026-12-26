@@ -872,24 +872,6 @@ fn nfr2_the_window_manager_gives_memory_back_once_no_window_has_been_open_a_whil
 }
 
 #[test]
-fn nfr2_memory_given_is_the_vms_size_when_the_host_set_it_below_the_online_blocks() {
-    // Hot-added and since ballooned back: the blocks stay online, the VM is smaller.
-    // As on the owner's PC: grown to 3840 MiB, shrunk back to 2560 MiB, 2483 MiB in MemTotal.
-    let mut grown = report();
-    grown.mem_online_kb = 3840 * MIB;
-    grown.mem_total_kb = 2483 * MIB;
-    let memory = GuestMemory::from_control(grown);
-    assert_eq!(memory.reserved_at_boot_kb(), Some(1357 * MIB));
-    let given = memory.given(Some(2560));
-    assert_eq!(given.kernel.mem_online_kb, 2560 * MIB);
-    assert_eq!(given.reserved_at_boot_kb(), Some(77 * MIB));
-    // Without a size from the host, or with more online than the VM was set to (memory
-    // hot-added but not yet onlined), the guest's own count stands.
-    assert_eq!(memory.given(None), memory);
-    assert_eq!(memory.given(Some(8192)), memory);
-}
-
-#[test]
 fn nfr3_the_idle_give_back_runs_on_an_event_and_not_again_without_one() {
     use dsa_host_core::memory::{IDLE_TRIM_DELAY, LET_GO_TRIM_DELAY};
     let start = Instant::now();
@@ -1388,23 +1370,6 @@ fn nfr5_the_renderers_memory_is_logged_under_its_own_process() {
 }
 
 #[test]
-fn nfr2_the_balloon_is_the_online_memory_beyond_the_vms_size() {
-    let guest = GuestMemory {
-        kernel: dsa_host_core::memory::KernelMemory {
-            mem_online_kb: 4224 * MIB,
-            ..Default::default()
-        },
-        ..GuestMemory::default()
-    };
-    let given = guest.given(Some(3584));
-    assert_eq!(given.ballooned_kb, 640 * MIB);
-    assert_eq!(given.kernel.mem_online_kb, 3584 * MIB);
-    // No balloon when the VM is as big as the guest's blocks, or its size is unknown.
-    assert_eq!(guest.given(Some(4224)).ballooned_kb, 0);
-    assert_eq!(guest.given(None).ballooned_kb, 0);
-}
-
-#[test]
 fn nfr1_the_renderers_largest_guest_devices_are_named_and_their_imports_split() {
     use dsa_host_core::renderer::{renderer_owners_line, Allocations, GuestDevice, RendererOwners};
     let owners = RendererOwners {
@@ -1446,7 +1411,7 @@ fn nfr1_the_renderers_largest_guest_devices_are_named_and_their_imports_split() 
 fn nfr1_each_process_line_says_how_much_of_it_is_the_system_disk_mapped_in_place() {
     // dev.40, one minute after Settings opened: system_server's 145 MiB held about 80 MiB of
     // code on the system disk, which the guest maps in place, so those pages are the host's
-    // file cache and not the VM's memory.
+    // file cache and not the guest's memory.
     let mut control = report();
     control.top_processes = vec![
         control::ProcessMemory {
@@ -1588,40 +1553,6 @@ fn fr17_every_host_role_is_placed_on_the_memory_page_or_left_out() {
     let mut ranks: Vec<u8> = HostRole::ALL.iter().map(|r| r.rank()).collect();
     ranks.dedup();
     assert_eq!(ranks, (0..HostRole::ALL.len() as u8).collect::<Vec<_>>());
-}
-
-#[test]
-fn nfr1_only_a_report_of_something_that_frees_memory_says_any_was_given_back() {
-    use dsa_host_core::memory::GivenBack;
-    use dsa_protocol::control::{GuestMemoryPressure, MemoryReportReason as Reason};
-    let given = |reason: i32, given_back_kb: u64| {
-        GivenBack::from_control(&GuestMemoryPressure {
-            mem_total_kb: 2 * 1024 * 1024,
-            mem_available_kb: 1024 * 1024,
-            stall_centipercent: 0,
-            reason,
-            given_back_kb,
-            stalled: false,
-        })
-    };
-    let app_exit = Reason::AppExit as i32;
-    assert_eq!(given(app_exit, 9 * 1024).to_string(), "ended apps 9 MiB");
-    // It ran and freed nothing.
-    assert!(given(app_exit, 0).is_empty());
-    // The rest free nothing, whatever they say, and so does a reason this host does not know.
-    for reason in [
-        Reason::Unspecified,
-        Reason::Started,
-        Reason::Stall,
-        Reason::StallEnded,
-    ] {
-        assert!(given(reason as i32, 9 * 1024).is_empty(), "{reason:?}");
-    }
-    assert!(given(99, 9 * 1024).is_empty());
-
-    let mut both = given(Reason::AppExit as i32, 700);
-    both.add(given(Reason::AppExit as i32, 200));
-    assert_eq!(both.to_string(), "ended apps 900 KiB");
 }
 
 #[test]

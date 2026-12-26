@@ -44,8 +44,6 @@
 //!   takes from them.
 //! - [`guest_log`]: the guest's log, streamed only while someone reads it, and
 //!   [`diagnostics`]: the archive a problem report carries.
-//! - [`device_crash`]: a device that ended the process running the VM, left out of every start
-//!   until a new build is installed.
 //! - [`files`]: host files the user opens or shares in an app in the guest.
 //! - [`clipboard`]: the clipboard the host and the guest share, text and images.
 //! - [`notifications`]: the notifications of the guest, which the host shows.
@@ -83,7 +81,7 @@
 //! - [`gapps`]: Google Play for a user who asks for it, downloaded and laid over the guest's
 //!   system as an erofs image.
 //! - [`memory`]: how much memory a user's Android takes, in the guest and on the host.
-//! - [`host_memory`]: the computer's physical memory, which Google Play sees as the device's.
+//! - [`host_memory`]: the memory the computer is installed with, which Android advertises.
 //! - [`hosted_boot`]: the disks and kernel command line Android boots with when its kernel is a
 //!   program of the host.
 //! - [`window_manager`]: keeping a user's window manager running while their Android runs.
@@ -101,10 +99,9 @@
 //!   system's display language picks one (the shared core's).
 //! - [`ui_text`]: the words the host shows itself, kept with the policy they belong to.
 //! - [`vm_leftovers`]: removing what only Android's VM of earlier releases used.
-//! - [`vsock_ports`]: every vsock port of the guest's VM, and whether the service, the user's
-//!   session or the guest listens on it and dials it.
+//! - [`device_names`]: the names the guest finds the programs of the host by.
 //! - [`accept_wait`]: what an accept loop waits for after its listener failed for itself: what
-//!   the listener knows ends the failure (another VM), or one of the connections it handed out
+//!   the listener knows ends the failure, or one of the connections it handed out
 //!   ending, never a timer.
 
 // These moved to the shared core and keep their old paths here until their users name it.
@@ -118,7 +115,7 @@ pub use dsx_api::settings;
 // The organization's policy moved to the shared core; it keeps its old path here.
 pub use dsx_api::org_policy;
 pub use dsx_hal::{
-    audio, boundaries, connection, dns, graphics_link, graphics_memory, graphics_state,
+    audio, boundaries, connection, graphics_link, graphics_memory, graphics_state,
     host_certificates, print, print_link, print_region, render_gpu, sensors, video, video_keyframe,
     video_layout, video_restore, video_slots,
 };
@@ -275,8 +272,8 @@ pub mod console_record;
 pub mod crash_record;
 pub mod data_disk;
 pub mod data_reset;
-pub mod device_crash;
 pub mod device_identity;
+pub mod device_names;
 pub mod diagnostics;
 pub mod direct_mapped;
 pub mod direct_mapped_disk;
@@ -361,7 +358,6 @@ pub mod verified_boot;
 pub mod vhdx;
 pub mod virtualization_fix;
 pub mod vm_leftovers;
-pub mod vsock_ports;
 pub mod widevine;
 pub mod widget_stacks;
 pub mod widget_windows;

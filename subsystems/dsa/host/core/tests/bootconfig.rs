@@ -48,35 +48,20 @@ fn pr6_padding_keeps_the_trailer_aligned_for_any_length() {
 }
 
 #[test]
-fn fr32_a_boots_bootconfig_names_the_computers_memory_and_no_add_ons_when_none_are_attached() {
+fn fr32_a_boots_bootconfig_has_no_add_ons_when_none_are_attached_and_no_memory_nobody_can_read() {
     use dsa_host_core::addon_disk::AttachedAddons;
     use dsa_host_core::bootconfig::for_boot;
     use dsa_host_core::settings::MemorySettings;
-    let store = MemorySettings::default();
     let text = for_boot(
-        &store,
-        "user",
-        None,
-        &AttachedAddons::default(),
-        &Facts(Some(16 * 1024 * 1024), None),
-        Some(16 * 1024),
-        &InKorean,
-    );
-    assert!(
-        text.contains("kernel.dsa_host_memory.total_kb = \"16777216\"\n"),
-        "{text}"
-    );
-    assert!(!text.contains("androidboot.dsa.addon_disk"), "{text}");
-    let unknown = for_boot(
-        &store,
+        &MemorySettings::default(),
         "user",
         None,
         &AttachedAddons::default(),
         &Facts(None, None),
-        None,
         &InKorean,
     );
-    assert!(!unknown.contains("total_kb"), "{unknown}");
+    assert!(!text.contains("androidboot.dsa.addon_disk"), "{text}");
+    assert!(!text.contains("ddr_size"), "{text}");
 }
 
 #[test]
@@ -85,21 +70,26 @@ fn fr32_a_boots_bootconfig_names_the_memory_the_computer_is_installed_with() {
     use dsa_host_core::bootconfig::for_boot;
     use dsa_host_core::settings::MemorySettings;
     let store = MemorySettings::default();
-    let text = for_boot(
-        &store,
-        "user",
-        None,
-        &AttachedAddons::default(),
-        &Facts(Some(33_043_084), Some(32 * 1024 * 1024)),
-        None,
-        &InKorean,
-    );
+    let text = |facts: Facts| {
+        for_boot(
+            &store,
+            "user",
+            None,
+            &AttachedAddons::default(),
+            &facts,
+            &InKorean,
+        )
+    };
+    let installed = text(Facts(Some(33_043_084), Some(32 * 1024 * 1024)));
     assert!(
-        text.contains(
-            "androidboot.dsa.host_installed_kb = \"33554432\"
-"
-        ),
-        "{text}"
+        installed.contains("androidboot.ddr_size = \"32GB\"\n"),
+        "{installed}"
+    );
+    // Without that figure, the memory the system can use says the same to the nearest GiB.
+    let total = text(Facts(Some(33_043_084), None));
+    assert!(
+        total.contains("androidboot.ddr_size = \"32GB\"\n"),
+        "{total}"
     );
 }
 
@@ -129,7 +119,6 @@ fn fr32_a_boot_that_maps_the_add_on_disk_mounts_each_image_from_its_own_partitio
                 mapped,
             },
             &Facts(None, None),
-            None,
             &InKorean,
         )
     };
@@ -173,7 +162,6 @@ fn fr30_a_start_reads_the_users_languages_and_goes_on_when_it_cannot() {
             None,
             &AttachedAddons::default(),
             &facts,
-            None,
             languages,
         )
     };

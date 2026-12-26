@@ -6,8 +6,8 @@
 use std::io;
 use std::sync::Arc;
 
+use dsa_host_core::device_names as device;
 use dsa_host_core::graphics_memory::DataWindow;
-use dsa_host_core::vsock_ports::device;
 use dsa_transport::accept_wait::accept_until_stopped;
 use dsa_transport::stream::StreamSocket;
 use dsa_transport::{Stop, TransportError};
