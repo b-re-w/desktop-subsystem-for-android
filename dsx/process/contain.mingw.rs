@@ -1108,6 +1108,12 @@ impl Contained {
     }
 }
 
+/// Whether this process runs in a container. One that cannot tell keeps to what holds in one.
+pub(crate) fn contained() -> bool {
+    // SAFETY: the pseudo handle of this process, which needs no closing.
+    container_of(unsafe { GetCurrentProcess() }).map_or(true, |container| container.is_some())
+}
+
 /// The identifier of the container that the open `process` runs in, if it is in one.
 fn container_of(process: HANDLE) -> Result<Option<String>> {
     let mut token = null_mut();

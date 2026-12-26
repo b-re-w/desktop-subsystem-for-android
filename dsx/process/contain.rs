@@ -269,10 +269,10 @@ pub fn follow_starter() -> Result<()> {
     host::follow_starter()
 }
 
-/// Whether this process runs in a container, on a host where its programs themselves keep the
-/// guest from some of the host's own services: macOS, whose sandbox cannot name the host's
-/// addresses, and Linux, whose container does not see an echo request.
-#[cfg(unix)]
+/// Whether this process runs in a container, whose programs themselves keep the guest from some of
+/// the host's own services: on macOS, whose sandbox cannot name the host's addresses, on Linux, whose
+/// container does not see an echo request, and on Windows, whose container says nothing of a
+/// connection it refused.
 pub fn contained() -> bool {
     host::contained()
 }
