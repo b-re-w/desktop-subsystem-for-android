@@ -11,7 +11,6 @@
 #define elf_check_arch(header)	((header)->e_machine == EM_AARCH64)
 
 #define ELF_EXEC_PAGESIZE	4096
-#define ELF_ET_DYN_BASE		(TASK_SIZE / 3 * 2)
 
 /*
  * How many pages below the top of the addresses a stack may begin: anywhere in 1 GiB, as for
@@ -45,12 +44,13 @@ typedef struct user_fpsimd_state elf_fpregset_t;
 	*(struct user_pt_regs *)&(dest) = (regs)->user_regs;
 
 /*
- * The least stack a signal's handler needs (AT_MINSIGSTKSZ), as ARM64's Linux tells its programs.
- * The kernel has no vDSO, so there is no AT_SYSINFO_EHDR.
+ * Where the vDSO is (asm/elf.h), and the least stack a signal's handler needs (AT_MINSIGSTKSZ),
+ * as ARM64's Linux tells its programs.
  */
 extern unsigned long hosted_signal_minsigstksz;
 #define ARCH_DLINFO							\
 do {									\
+	VDSO_AUX_ENT;							\
 	if (hosted_signal_minsigstksz)					\
 		NEW_AUX_ENT(AT_MINSIGSTKSZ, hosted_signal_minsigstksz);	\
 	else								\

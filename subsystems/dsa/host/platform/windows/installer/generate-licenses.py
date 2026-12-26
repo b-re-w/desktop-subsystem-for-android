@@ -7,7 +7,7 @@ the licence bundle for all shipped components:
 - Rust host binaries and crate dependencies
 - Setup UI (.NET) and its dependencies
 - WiX runtime pieces shipped in setup.exe
-- Guest kernel (GPL-2.0)
+- The kernel Android runs with (GPL-2.0)
 - Gfxstream graphics transport
 - AOSP guest image notices
 """
@@ -16,6 +16,7 @@ import argparse
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tomllib
@@ -706,8 +707,8 @@ PART_TITLES = {
     "setup": "Setup program (setup.exe, DsaSetup.exe)",
     "settings": "Settings app and APK Installer (settings\\DsaSettings.exe, DsaApkInstaller.exe)",
     "graphics": "Graphics path (gfxstream, linked into dsa-gfx; the guest's graphics libraries)",
-    "guest": "Guest image (vm\\bzImage and the Android image)",
-    "linux": "Linux host's VM (/usr/lib/dsa/bin/crosvm and passt)",
+    "guest": "The Android image and the kernel it runs with",
+    "linux-process": "Program of each of Android's processes on Linux (/usr/lib/dsa/bin/dsa-process)",
     "data": "Address data (geodata\\address-boundaries.bin, /usr/lib/dsa/geodata, "
             "DSA.app/Contents/Resources/geodata)",
     "art": "Artwork the window shown while Android starts carries (drawn by dsa-app-window and "
@@ -734,7 +735,9 @@ def component_problems(component: dict, policy: dict) -> list:
 
     A licence from the allow list is always fine. A weak copyleft licence is fine for a
     component shipped unmodified. A GPL licence is fine only for a separate program with a
-    source shipped beside it in the same release. A data licence (policy.data: attribution
+    source shipped beside it in the same release. An LGPL licence (policy.relinkable) is fine
+    for a library shipped unmodified inside a program, with its source beside it and how to
+    link the program with a changed one (`relink`). A data licence (policy.data: attribution
     licences for map data) is fine only for data that no program links (distribution =
     "data"), and only with the attribution it asks for (`notice`).
     """
@@ -751,6 +754,7 @@ def component_problems(component: dict, policy: dict) -> list:
     allow = set(policy.get("allow", []))
     weak = set(policy.get("weak_copyleft", []))
     separate = set(policy.get("separate_program", []))
+    relinkable = set(policy.get("relinkable", []))
     data = set(policy.get("data", []))
 
     def ok(token: str) -> bool:
@@ -760,6 +764,9 @@ def component_problems(component: dict, policy: dict) -> list:
             return component.get("modified") is False
         if token in separate:
             return component["distribution"] == "separate-program" and bool(component.get("shipped_source"))
+        if token in relinkable:
+            return (component.get("modified") is False and bool(component.get("shipped_source"))
+                    and bool(component.get("relink")))
         if token in data:
             return component["distribution"] == "data" and bool(component.get("notice"))
         return False
@@ -777,6 +784,11 @@ def component_problems(component: dict, policy: dict) -> list:
             problems.append(
                 f"{name}: '{expr}' is allowed only for a separate program whose source is shipped beside it "
                 "(distribution = \"separate-program\" and shipped_source)")
+        elif any(t in relinkable for t in ids):
+            problems.append(
+                f"{name}: '{expr}' is allowed only for a library shipped unmodified (modified = false), with "
+                "its source shipped beside it (shipped_source) and how to link the program with a changed "
+                "one (relink)")
         elif any(t in data for t in ids):
             problems.append(f"{name}: '{expr}' is allowed only for data (distribution = \"data\") "
                             "with its attribution (notice)")
@@ -871,39 +883,61 @@ def components_notice(workspace_dir: Path) -> str:
                 lines.append(f"  {c['notice']}")
             if c.get("shipped_source"):
                 lines.append(f"  Its source is shipped beside it: see {c['shipped_source']}")
+            if c.get("relink"):
+                lines.append(f"  To link the program with a changed library: {c['relink']}")
         lines.append("")
     return "\n".join(lines) + "\n"
 
 
-# The release asset that holds the kernel's corresponding source. The release workflow
-# publishes it beside every kernel it publishes (dsa/kernel/source-bundle.sh makes it).
-KERNEL_SOURCE_ASSET = "kernel-source.tar.gz"
+# The release assets that hold the corresponding source of the kernel the Windows installers and
+# the Linux packages carry (the shared core's kernel with Android's options, which dsa-kernel
+# runs), by the processor it is built for. The release workflow publishes them beside it.
+HOSTED_KERNEL_SOURCE_ASSETS = {
+    "x86_64": "hosted-kernel-source.tar.gz",
+    "arm64": "hosted-kernel-source-arm64.tar.gz",
+}
+# The macOS package's kernel, built with its own patches (dsx/kernel/linux/macos), so with a
+# source of its own.
+MACOS_KERNEL_SOURCE_ASSETS = {"arm64-macos": "hosted-kernel-source-arm64-macos.tar.gz"}
 
 
-def kernel_source_notice(workspace_dir: Path, release_tag: str | None = None) -> str:
-    """Where the shipped kernel's source is: an asset of the release that ships it."""
-    # The guest kernel stays in dsa/, two folders above the workspace (subsystems/dsa/).
-    tag_file = workspace_dir.parent.parent / "dsa" / "kernel" / "wsl-kernel.tag"
-    tag = tag_file.read_text(encoding="utf-8").strip() if tag_file.exists() else "named in dsa/kernel/wsl-kernel.tag"
+def hosted_kernel_source_notice(workspace_dir: Path, arch: str, release_tag: str | None = None,
+                                linux: bool = False) -> str:
+    """Where the source of the kernel dsa-kernel.exe runs is: an asset of the release. The Linux
+    packages (linux) carry the same kernel as the Windows installers, elsewhere."""
+    macos = arch in MACOS_KERNEL_SOURCE_ASSETS
+    asset = (MACOS_KERNEL_SOURCE_ASSETS if macos else HOSTED_KERNEL_SOURCE_ASSETS)[arch]
+    kernel, program = (("Contents/Resources/kernel/vmlinux in DSA.app", "dsa-kernel") if macos
+                       else ("/usr/lib/dsa/kernel/vmlinux", "dsa-kernel") if linux
+                       else ("kernel\\vmlinux", "dsa-kernel.exe"))
+    patches = ", the patches it takes for macOS" if macos else ""
+    # The kernel's revision is the shared core's, two folders above the workspace.
+    revision_file = workspace_dir.parent.parent / "dsx" / "kernel" / "linux" / "revision"
+    revision = "named in dsx/kernel/linux/revision"
+    if revision_file.exists():
+        lines = [l.strip() for l in revision_file.read_text(encoding="utf-8").splitlines()
+                 if l.strip() and not l.startswith("#")]
+        revision = lines[0] if lines else revision
     if release_tag:
-        where = (f"the asset {KERNEL_SOURCE_ASSET} of release {release_tag}:\n"
-                 f"  {REPO_URL}/releases/download/{release_tag}/{KERNEL_SOURCE_ASSET}\n"
+        where = (f"the asset {asset} of release {release_tag}:\n"
+                 f"  {REPO_URL}/releases/download/{release_tag}/{asset}\n"
                  f"  (release page: {REPO_URL}/releases/tag/{release_tag})")
     else:
-        where = (f"the asset {KERNEL_SOURCE_ASSET} of the release this build was published as,\n"
+        where = (f"the asset {asset} of the release this build was published as,\n"
                  f"  on {REPO_URL}/releases")
-    return f"""Guest kernel: where its source is
+    return f"""Kernel: where its source is
 
-The guest kernel (vm\\bzImage) is a separate program licensed under the GNU General Public
-License, version 2 (see kernel-GPL-2.0.txt). It runs in its own virtual machine; no DSA
-program links with it.
+The kernel ({kernel}, for {arch.removesuffix('-macos')}) is a separate program licensed under the GNU General
+Public License, version 2 (see kernel-GPL-2.0.txt). {program} loads and runs it as a
+program of this computer; no DSA program is linked with it.
 
 Its complete corresponding source is published beside it, as
 {where}
 
-The bundle holds the WSL2 Linux kernel at tag {tag}, DSA's patches, configuration fragment
-and build script, the merged configuration the kernel was built with, and how to rebuild
-it. Every Android image release that carries this kernel has the same asset.
+The bundle holds Android's common kernel at commit {revision}
+(https://android.googlesource.com/kernel/common), the architecture it runs on{patches} and the script
+that builds it (dsx/kernel/linux in the source repository), the options Android adds to it,
+the merged configuration the kernel was built with, and how to build it again.
 """
 
 
@@ -923,7 +957,13 @@ def parse_cargo_lock(lock_path: Path):
 
 
 def generate_bundle(workspace_dir: Path, out_dir: Path, master_notice: Path | None = None,
-                    release_tag: str | None = None, crosvm_crates: Path | None = None):
+                    release_tag: str | None = None, *, hosted_kernel: str, linux: bool = False,
+                    glibc: Path | None = None):
+    """hosted_kernel names the processor of the kernel the package carries, which dsa-kernel
+    runs; linux says that it is a Linux package, which has that kernel elsewhere. It also has
+    dsa-process with the C library inside it, which the folder glibc tells of: "source" (its
+    source package and version), "copyright" (its own notices), "LGPL-2.1" and
+    "glibc-source.tar"."""
     allow_list = load_deny_allow_list(workspace_dir)
     lock_path = workspace_dir / "Cargo.lock"
     if not lock_path.exists():
@@ -987,10 +1027,17 @@ def generate_bundle(workspace_dir: Path, out_dir: Path, master_notice: Path | No
     (out_dir / "apache-2.0.txt").write_text(APACHE_2_0_TEXT, encoding="utf-8")
     (out_dir / "mit.txt").write_text(MIT_TEXT, encoding="utf-8")
     (out_dir / "third-party-components.txt").write_text(components_notice(workspace_dir), encoding="utf-8")
-    (out_dir / "kernel-source-offer.txt").write_text(kernel_source_notice(workspace_dir, release_tag), encoding="utf-8")
-    if crosvm_crates:
-        # The Linux packages' crosvm: every crate and library it links, from its own build.
-        (out_dir / "crosvm-crates.txt").write_text(crosvm_crates.read_text(encoding="utf-8"), encoding="utf-8")
+    (out_dir / "kernel-source-offer.txt").write_text(
+        hosted_kernel_source_notice(workspace_dir, hosted_kernel, release_tag, linux), encoding="utf-8")
+
+    if glibc:
+        name, version = (glibc / "source").read_text(encoding="utf-8").split()
+        (out_dir / "glibc.txt").write_text(
+            "The GNU C Library inside /usr/lib/dsa/bin/dsa-process is Ubuntu's, unchanged, made from the\n"
+            f"source package {name} {version}, which is glibc-source.tar beside this file.\n"
+            "Its own notices:\n\n" + (glibc / "copyright").read_text(encoding="utf-8"), encoding="utf-8")
+        (out_dir / "lgpl-2.1.txt").write_text((glibc / "LGPL-2.1").read_text(encoding="utf-8"), encoding="utf-8")
+        shutil.copyfile(glibc / "glibc-source.tar", out_dir / "glibc-source.tar")
 
     # 3. Master NOTICE.txt
     master_lines = [
@@ -1023,12 +1070,17 @@ def generate_bundle(workspace_dir: Path, out_dir: Path, master_notice: Path | No
         "",
         "This package includes or distributes the following third-party components:",
         "",
-        "1. Guest Kernel (bzImage)",
-        "   - Source: Microsoft WSL2 Linux Kernel with DSA binder and partition patches",
+    ]
+    master_lines.extend([
+        (f"1. Kernel (/usr/lib/dsa/kernel/vmlinux, run by dsa-kernel, {hosted_kernel})" if linux
+         else f"1. Kernel (kernel\\vmlinux, run by dsa-kernel.exe, {hosted_kernel})"),
+        "   - Source: Android's common kernel with the shared core's architecture and Android's options",
+    ])
+    master_lines.extend([
         "   - License: GNU General Public License v2.0 (GPL-2.0-only)",
         "   - Full license text: see licenses/kernel-GPL-2.0.txt",
         "   - Where its source is: see licenses/kernel-source-offer.txt",
-        "   - Kernel configurations and build scripts: dsa/kernel/ in the source repository",
+        "   - Kernel configurations and build scripts: dsx/kernel/linux/ and dsa/kernel/hosted.config in the source repository",
         "",
         "2. Windows Setup Program and WiX Runtime (setup.exe, DsaSetup.exe)",
         "   - WixToolset.BootstrapperApplicationApi, mbanative.dll, WiX 5 Burn engine",
@@ -1054,12 +1106,25 @@ def generate_bundle(workspace_dir: Path, out_dir: Path, master_notice: Path | No
         "6. Rust Host Binaries and Crate Dependencies",
         "   - Full list of all Rust dependencies, versions and licenses:",
         "",
-    ]
+    ])
     for c in crates_info:
         item = f"   * {c['name']} {c['version']}: {c['license']}"
         if c["repository"]:
             item += f" ({c['repository']})"
         master_lines.append(item)
+
+    if glibc:
+        master_lines.extend([
+            "",
+            "7. The GNU C Library (glibc), inside /usr/lib/dsa/bin/dsa-process",
+            "   - dsa-process uses the library, which is covered by the GNU Lesser General Public",
+            "     License, version 2.1 or later",
+            "   - Full license text: see licenses/lgpl-2.1.txt",
+            "   - Its version, own notices and source: see licenses/glibc.txt and",
+            "     licenses/glibc-source.tar",
+            "   - How to link dsa-process with a changed library: see",
+            "     licenses/third-party-components.txt",
+        ])
 
     master_lines.extend([
         "",
@@ -1079,48 +1144,66 @@ def generate_bundle(workspace_dir: Path, out_dir: Path, master_notice: Path | No
     print(f"Generated licence bundle in {out_dir} with {len(crates_info)} Rust crates.")
 
 
+def crate_problems(lock_packages: list, metadata: dict, allow_list: set) -> list:
+    """What stands against shipping the crates of Cargo.lock, whichever host they are built for."""
+    pkg_by_key = {(p["name"], p["version"]): p for p in metadata["packages"]}
+    problems = []
+    for name, version in lock_packages:
+        pkg = pkg_by_key.get((name, version))
+        if not pkg:
+            problems.append(f"Package {name} {version} in Cargo.lock not found in metadata")
+            continue
+        license_expr = pkg.get("license") or "UNKNOWN"
+        if not is_allowed_expression(license_expr, allow_list):
+            problems.append(f"{name} {version} has license '{license_expr}' which is not allowed by policy")
+    return problems
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--workspace", type=Path, default=Path(__file__).resolve().parents[4])
     parser.add_argument("--out-dir", type=Path, default=Path(__file__).resolve().parents[4] / "target/installer/stage/licenses")
     parser.add_argument("--master-notice", type=Path, default=None)
     parser.add_argument("--check-only", action="store_true")
-    parser.add_argument("--crosvm-crates", type=Path, default=None,
-                        help="the crate list subsystems/dsa/host/platform/linux/crosvm/check-licenses.py wrote for the shipped crosvm")
+    parser.add_argument("--linux", action="store_true", help="the bundle is a Linux package's")
+    parser.add_argument("--glibc", type=Path, default=None,
+                        help="with --linux: the folder that tells of the C library inside dsa-process")
     parser.add_argument("--release-tag", default=None,
                         help="the GitHub release this build is published as; the kernel source notice names its asset")
+    parser.add_argument("--hosted-kernel", choices=sorted(HOSTED_KERNEL_SOURCE_ASSETS), default=None,
+                        help="the processor of the kernel the package carries, which a bundle needs")
+    parser.add_argument("--kernel-notice", choices=sorted(MACOS_KERNEL_SOURCE_ASSETS), default=None,
+                        help="write only this kernel's licence and where its source is into --out-dir")
     args = parser.parse_args()
+    if args.linux != (args.glibc is not None):
+        parser.error("a Linux package needs both --linux and --glibc, and no other package has either")
+    if not (args.check_only or args.kernel_notice or args.hosted_kernel):
+        parser.error("name the processor of the package's kernel with --hosted-kernel")
+
+    if args.kernel_notice:
+        args.out_dir.mkdir(parents=True, exist_ok=True)
+        (args.out_dir / "kernel-GPL-2.0.txt").write_text(KERNEL_GPL_TEXT, encoding="utf-8")
+        (args.out_dir / "kernel-source-offer.txt").write_text(
+            hosted_kernel_source_notice(args.workspace, args.kernel_notice, args.release_tag), encoding="utf-8")
+        return
 
     allow_list = load_deny_allow_list(args.workspace)
     metadata = get_packages_metadata(args.workspace)
     lock_path = args.workspace / "Cargo.lock"
     lock_packages = parse_cargo_lock(lock_path)
-    pkg_by_key = {(p["name"], p["version"]): p for p in metadata["packages"]}
 
-    violating = []
-    for name, version in lock_packages:
-        pkg = pkg_by_key.get((name, version))
-        if not pkg:
-            sys.exit(f"Package {name} {version} in Cargo.lock not found in metadata")
-        license_expr = pkg.get("license") or "UNKNOWN"
-        if not is_allowed_expression(license_expr, allow_list):
-            violating.append((name, version, license_expr))
-
-    component_errors = check_components(args.workspace)
-    for problem in component_errors:
+    problems = check_components(args.workspace) + crate_problems(lock_packages, metadata, allow_list)
+    for problem in problems:
         print(f"Error: {problem}", file=sys.stderr)
-
-    if violating:
-        for n, v, lic in violating:
-            print(f"Error: {n} {v} has license '{lic}' which is not allowed by policy", file=sys.stderr)
-    if violating or component_errors:
+    if problems:
         sys.exit(1)
 
     if args.check_only:
         print(f"All {len(lock_packages)} Rust dependencies comply with the licence policy.")
         return
 
-    generate_bundle(args.workspace, args.out_dir, args.master_notice, args.release_tag, args.crosvm_crates)
+    generate_bundle(args.workspace, args.out_dir, args.master_notice, args.release_tag,
+                    hosted_kernel=args.hosted_kernel, linux=args.linux, glibc=args.glibc)
 
 
 if __name__ == "__main__":

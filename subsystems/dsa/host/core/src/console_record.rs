@@ -12,12 +12,13 @@
 //! boot and a panic; Android's log is read on demand, never kept here.
 
 use std::collections::VecDeque;
-use std::fs::{File, OpenOptions};
-use std::io::{self, Write};
+use std::fs::File;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use crate::boot_signs::BootSigns;
-use crate::console_log::rotate_if_large;
+use crate::console_log::{old_copy_path, rotate_if_large};
+use dsx_files::plain_file;
 
 /// A log over this size at the start of a boot is moved aside to `<name>.1`.
 pub const ROTATE_AT_BYTES: u64 = 4 * 1024 * 1024;
@@ -132,6 +133,55 @@ impl ConsoleTail {
     }
 }
 
+/// The file a user's console is kept in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConsoleFile {
+    pub path: PathBuf,
+    /// The folder on the way to it that the user can change, when the host writes the file with
+    /// more rights than theirs: no folder from there on may be a link. `None` when no folder on
+    /// the way is the user's, or the host writes with the user's own rights.
+    pub user_folder: Option<PathBuf>,
+}
+
+impl ConsoleFile {
+    /// Makes the file's folder, and refuses the file and its older copy when either is a link or
+    /// has another name on the disk: writing it would write what the link leads to. The user's
+    /// folders stay as they are for as long as the answer is kept, where the host can see to it.
+    fn guard(&self) -> Result<Option<plain_file::Folders>, String> {
+        let folder = (self.path.parent()).filter(|folder| !folder.as_os_str().is_empty());
+        let mut folders = None;
+        match (&self.user_folder, folder) {
+            (Some(root), Some(folder)) => folders = Some(plain_file::folders(root, folder)?),
+            (None, Some(folder)) => std::fs::create_dir_all(folder)
+                .map_err(|why| format!("making {}: {why}", folder.display()))?,
+            (_, None) => {}
+        }
+        plain_file::check(&self.path)?;
+        plain_file::check(&old_copy_path(&self.path))?;
+        Ok(folders)
+    }
+
+    /// Opens the file to read what the boots before left, guarded as for writing.
+    pub fn read(&self) -> Result<File, String> {
+        let _folders = self.guard()?;
+        plain_file::read(&self.path)
+    }
+
+    /// Opens the file for a boot that `header` begins, moving a large one aside first.
+    fn open(&self, header: &str) -> Result<File, String> {
+        let _folders = self.guard()?;
+        rotate_if_large(&self.path, ROTATE_AT_BYTES).map_err(|why| why.to_string())?;
+        let mut file = plain_file::append(&self.path)?;
+        // A boot that ended in the middle of a line still starts the header on its own.
+        let ends_open =
+            file.metadata().is_ok_and(|it| it.len() > 0) && !last_byte_is_newline(&self.path);
+        let begins = if ends_open { "\n" } else { "" };
+        file.write_all(format!("{begins}{header}").as_bytes())
+            .map_err(|why| why.to_string())?;
+        Ok(file)
+    }
+}
+
 /// One boot's console: appended to the log file, and its last lines kept in memory.
 ///
 /// Writing is best effort. A log that cannot be opened or written is reported once, in
@@ -150,46 +200,30 @@ pub struct ConsoleLog {
 }
 
 impl ConsoleLog {
-    /// Starts a boot in the log at `path`: moves a large log aside, then appends `header`.
-    pub fn begin_boot(path: &Path, header: &str) -> ConsoleLog {
-        Self::begin_boot_with_limit(path, header, BOOT_LIMIT_BYTES)
+    /// Starts a boot in the log `kept`: moves a large log aside, then appends `header`. A
+    /// link in the log's place is not followed, and this boot's console is then not in the log.
+    pub fn begin_boot(kept: &ConsoleFile, header: &str) -> ConsoleLog {
+        Self::begin_boot_with_limit(kept, header, BOOT_LIMIT_BYTES)
     }
 
     /// [`begin_boot`](Self::begin_boot) writing at most `limit` bytes of this boot's console.
-    pub fn begin_boot_with_limit(path: &Path, header: &str, limit: u64) -> ConsoleLog {
+    pub fn begin_boot_with_limit(kept: &ConsoleFile, header: &str, limit: u64) -> ConsoleLog {
         let mut log = ConsoleLog {
-            path: path.to_path_buf(),
+            path: kept.path.clone(),
             file: None,
             tail: ConsoleTail::new(TAIL_LINES),
             write_error: None,
             written: 0,
             limit,
         };
-        let opened = (|| {
-            if let Some(folder) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-                std::fs::create_dir_all(folder)?;
-            }
-            rotate_if_large(path, ROTATE_AT_BYTES)?;
-            let mut file = OpenOptions::new().create(true).append(true).open(path)?;
-            // A boot that ended in the middle of a line still starts the header on its own.
-            let ends_open = std::fs::metadata(path)
-                .map(|m| m.len() > 0)
-                .unwrap_or(false)
-                && !last_byte_is_newline(path);
-            if ends_open {
-                file.write_all(b"\n")?;
-            }
-            file.write_all(header.as_bytes())?;
-            Ok::<File, io::Error>(file)
-        })();
-        match opened {
+        match kept.open(header) {
             Ok(file) => log.file = Some(file),
-            Err(error) => log.fail(&error),
+            Err(why) => log.fail(&why),
         }
         log
     }
 
-    fn fail(&mut self, error: &io::Error) {
+    fn fail(&mut self, error: &dyn std::fmt::Display) {
         self.file = None;
         if self.write_error.is_none() {
             let why = format!(

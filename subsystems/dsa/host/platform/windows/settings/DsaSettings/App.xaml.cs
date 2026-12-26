@@ -28,7 +28,7 @@ public partial class App : Application
     internal static GeneralViewModel General => _general ??= new(Service, Text);
     internal static SettingsViewModel Settings => _settings ??= new(Service, Text);
     internal static ProgramUpdateViewModel ProgramUpdate => _programUpdate ??= new(Service, Text);
-    internal static MemoryViewModel Memory => _memory ??= new(Service, Text);
+    internal static MemoryViewModel Memory => _memory ??= new(Service, new AppsService(Cli), Text);
     internal static InstallViewModel Install => _install ??= new(Service, Text);
     internal static AppsViewModel Apps => _apps ??= new(new AppsService(Cli), Text);
     internal static WidgetsViewModel Widgets => _widgets ??= new(Service, Text, Cli);

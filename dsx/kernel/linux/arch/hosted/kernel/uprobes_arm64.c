@@ -239,10 +239,14 @@ int arch_uprobe_post_xol(struct arch_uprobe *probe, struct pt_regs *regs)
 	return 0;
 }
 
-/* The instruction had an exception of its own: the thread is at the probe again, not past it. */
+/*
+ * The instruction had an exception of its own, or the thread ends: it is at the probe again, not
+ * past it. What the processor said of the exception stays, as the signal's handler reads it.
+ */
 void arch_uprobe_abort_xol(struct arch_uprobe *probe, struct pt_regs *regs)
 {
-	current->thread.fault_code = current->utask->autask.fault_code;
+	if (current->thread.fault_code == NO_FAULT)
+		current->thread.fault_code = current->utask->autask.fault_code;
 	regs->pc = current->utask->vaddr;
 }
 

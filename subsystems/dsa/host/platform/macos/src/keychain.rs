@@ -75,7 +75,9 @@ pub use mac::KeychainKeys;
 
 #[cfg(target_os = "macos")]
 mod mac {
-    use dsa_host_core::host_keys::{HostKeyStore, KeyError, KeyPurpose, Secret, SECRET_LEN};
+    use dsa_host_core::host_keys::{
+        HostKeyStore, KeyError, KeyProtection, KeyPurpose, Secret, SECRET_LEN,
+    };
 
     use super::*;
     use crate::security::*;
@@ -217,6 +219,13 @@ mod mac {
                 OK | ITEM_NOT_FOUND => Ok(()),
                 status => Err(fail(status, purpose, "removed")),
             }
+        }
+
+        /// Told by the store around this one ([`dsa_host_core::host_keys::SealedKeys`]), whose
+        /// file names what sealed each key: the keychain keeps a key and cannot say so without being
+        /// asked for it, which may prompt.
+        fn protection(&self, _: KeyPurpose) -> Result<Option<KeyProtection>, KeyError> {
+            Ok(None)
         }
     }
 }

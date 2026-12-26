@@ -1,0 +1,55 @@
+Subject: ActivityManager: let go of free heap when the screen goes off
+
+A process keeps the pages its heaps have freed. The activity manager asks a process to collect
+its garbage and give them back (processInBackground, which ends in mallopt(M_PURGE)) only when it
+goes to the background, one at a time with a minute between two of the same one, and never the
+system's own process or a service that runs on. With the last window closed nothing goes to the
+background any more, so what the work before it had freed stayed.
+
+It now asks every process once as the screen goes off. Each does it when it is idle, on its own
+thread, and nobody waits. One that is frozen is left alone.
+
+Applies to frameworks/base of Android 16, after 0034.
+---
+--- a/services/core/java/com/android/server/am/ActivityManagerService.java
++++ b/services/core/java/com/android/server/am/ActivityManagerService.java
+@@ -7539,6 +7539,12 @@ public class ActivityManagerService extends IActivityManager.Stub
+                 mCachedAppOptimizer.onWakefulnessChanged(wakefulness);
+ 
+                 updateOomAdjLocked(OOM_ADJ_REASON_UI_VISIBILITY);
++
++                // DSA: nobody looks at a window from here on, so what the heaps have free goes
++                // back to the host.
++                if (!isAwake && mBooted) {
++                    mAppProfiler.dsaLetGoOfFreeHeapLocked();
++                }
+             }
+         }
+     }
+--- a/services/core/java/com/android/server/am/AppProfiler.java
++++ b/services/core/java/com/android/server/am/AppProfiler.java
+@@ -1509,6 +1509,24 @@ public class AppProfiler {
+         scheduleAppGcsLPf();
+     }
+ 
++    /**
++     * DSA: asks every process to collect its garbage and give back what its heap has free. They
++     * do it as soon as they are idle (ActivityThread.GcIdler). A frozen one is left alone: it
++     * would do it only once somebody uses it again.
++     */
++    @GuardedBy("mService")
++    final void dsaLetGoOfFreeHeapLocked() {
++        synchronized (mProcLock) {
++            synchronized (mProfilerLock) {
++                mService.mProcessList.forEachLruProcessesLOSP(false, app -> {
++                    if (!app.isFrozen()) {
++                        performAppGcLPf(app);
++                    }
++                });
++            }
++        }
++    }
++
+     /**
+      * If all looks good, perform GCs on all processes waiting for them.
+      */

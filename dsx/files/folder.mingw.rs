@@ -7,7 +7,6 @@ use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::fs::{FileExt, OpenOptionsExt};
 use std::os::windows::io::{AsRawHandle, FromRawHandle};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use windows_sys::Wdk::Foundation::OBJECT_ATTRIBUTES;
 use windows_sys::Wdk::Storage::FileSystem::{
@@ -27,23 +26,27 @@ use windows_sys::Win32::Foundation::{
 use windows_sys::Win32::Storage::FileSystem::{
     FileAllocationInfo, FileBasicInfo, FileIdBothDirectoryInfo, FileIdBothDirectoryRestartInfo,
     FileStandardInfo, FindClose, FindFirstFileW, GetDiskFreeSpaceExW, GetFileInformationByHandle,
-    GetFileInformationByHandleEx, GetFinalPathNameByHandleW, SetFileInformationByHandle,
-    BY_HANDLE_FILE_INFORMATION, DELETE, FILE_ALLOCATION_INFO, FILE_ATTRIBUTE_DIRECTORY,
-    FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_BASIC_INFO,
-    FILE_DISPOSITION_FLAG_DELETE, FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE,
-    FILE_DISPOSITION_FLAG_POSIX_SEMANTICS, FILE_DISPOSITION_INFO_EX, FILE_FLAG_BACKUP_SEMANTICS,
-    FILE_FLAG_NO_BUFFERING, FILE_ID_BOTH_DIR_INFO, FILE_NAME_OPENED, FILE_READ_ATTRIBUTES,
-    FILE_RENAME_INFO, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_STANDARD_INFO,
+    GetFileInformationByHandleEx, GetFinalPathNameByHandleW, GetLogicalDrives,
+    SetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, DELETE, FILE_ALLOCATION_INFO,
+    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_READONLY,
+    FILE_ATTRIBUTE_REPARSE_POINT, FILE_BASIC_INFO, FILE_DISPOSITION_FLAG_DELETE,
+    FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE, FILE_DISPOSITION_FLAG_POSIX_SEMANTICS,
+    FILE_DISPOSITION_INFO_EX, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_NO_BUFFERING,
+    FILE_ID_BOTH_DIR_INFO, FILE_NAME_OPENED, FILE_READ_ATTRIBUTES, FILE_RENAME_INFO,
+    FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_STANDARD_INFO,
     FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA, SYNCHRONIZE, VOLUME_NAME_NT, WIN32_FIND_DATAW,
-};
-use windows_sys::Win32::System::Ioctl::{
-    FILE_ZERO_DATA_INFORMATION, FSCTL_SET_SPARSE, FSCTL_SET_ZERO_DATA,
 };
 use windows_sys::Win32::System::IO::{DeviceIoControl, IO_STATUS_BLOCK};
 
 use super::{About, Errno, FILE, FOLDER};
-use crate::file_share::ninep::errno;
+use crate::errno;
 pub(super) use crate::safe_paths::is_below;
+
+#[path = "folder_holes.mingw.rs"]
+mod holes;
+pub(super) use holes::{
+    clear, emptied, fill, hole, keep_holes, skip, write_at, Holes, CLEARED_AS_ONE,
+};
 
 /// What a file is opened for.
 #[derive(Clone, Copy)]
@@ -59,6 +62,15 @@ pub(super) enum For {
 }
 
 const SHARED: u32 = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+
+/// Whether names are found by other spellings ([`About::folds`]).
+pub(super) const FOLDS: u32 = 1;
+
+/// Whether the time of the last write is noted when the file it was made through is closed.
+pub(super) const NOTES_LATE: bool = true;
+
+/// Whether a process in a container changes a file it was given as whoever gave it can.
+pub(super) const GIVEN_WHOLE: bool = true;
 
 pub(super) fn open(path: &Path, purpose: For) -> Result<File> {
     OpenOptions::new()
@@ -123,7 +135,7 @@ pub(super) fn about(file: &File) -> Result<About> {
         links: info.nNumberOfLinks,
         // On a folder the attribute says something else: that the shell shows it its own way.
         read_only: (!folder && is(FILE_ATTRIBUTE_READONLY)).into(),
-        unused: 0,
+        folds: FOLDS,
     })
 }
 
@@ -143,11 +155,6 @@ pub(super) fn refuses_direct(_at: u64, _length: usize) -> bool {
 
 pub(super) fn read_at(file: &File, at: u64, into: &mut [u8]) -> Result<usize> {
     file.seek_read(into, at)
-}
-
-/// `at` may be [`super::END`], which is also what the host calls the end.
-pub(super) fn write_at(file: &File, at: u64, bytes: &[u8]) -> Result<usize> {
-    file.seek_write(bytes, at)
 }
 
 pub(super) fn sync(file: &File) -> Result<()> {
@@ -180,21 +187,7 @@ pub(super) fn reserve(file: &File, at: u64, length: u64) -> Result<()> {
     }
     // Less room than the file has would cut it.
     if end > now.AllocationSize {
-        let room = FILE_ALLOCATION_INFO {
-            AllocationSize: end,
-        };
-        // SAFETY: an open handle and a structure of the size given.
-        let done = unsafe {
-            SetFileInformationByHandle(
-                file.as_raw_handle(),
-                FileAllocationInfo,
-                (&raw const room).cast(),
-                size_of::<FILE_ALLOCATION_INFO>() as u32,
-            )
-        };
-        if done == 0 {
-            return Err(Error::last_os_error());
-        }
+        allocate(file, end)?;
     }
     if end > now.EndOfFile {
         file.set_len(end as u64)?;
@@ -202,25 +195,37 @@ pub(super) fn reserve(file: &File, at: u64, length: u64) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn clear(file: &File, holes: &AtomicBool, at: u64, length: u64) -> Result<()> {
-    let end = at.checked_add(length);
-    let (Ok(at), Some(Ok(end))) = (i64::try_from(at), end.map(i64::try_from)) else {
-        return Err(Error::from_raw_os_error(ERROR_INVALID_PARAMETER as i32));
+/// Gives the file room for `size` bytes and no more, which also cuts one that is longer.
+fn allocate(file: &File, size: i64) -> Result<()> {
+    let room = FILE_ALLOCATION_INFO {
+        AllocationSize: size,
     };
-    // Zeros are written to a file that may have no holes, and then take as long as any bytes.
-    if !holes.load(Ordering::Relaxed) {
-        control(file, FSCTL_SET_SPARSE, None)?;
-        holes.store(true, Ordering::Relaxed);
+    // SAFETY: an open handle and a structure of the size given.
+    let done = unsafe {
+        SetFileInformationByHandle(
+            file.as_raw_handle(),
+            FileAllocationInfo,
+            (&raw const room).cast(),
+            size_of::<FILE_ALLOCATION_INFO>() as u32,
+        )
+    };
+    if done == 0 {
+        return Err(Error::last_os_error());
     }
-    let range = FILE_ZERO_DATA_INFORMATION {
-        FileOffset: at,
-        BeyondFinalZero: end,
-    };
-    control(file, FSCTL_SET_ZERO_DATA, Some(&range))
+    Ok(())
 }
 
-fn control(file: &File, code: u32, range: Option<&FILE_ZERO_DATA_INFORMATION>) -> Result<()> {
-    let size = range.map_or(0, |_| size_of::<FILE_ZERO_DATA_INFORMATION>());
+/// NTFS lets a file that is cut keep all the room it had for as long as anyone has it open, so
+/// that room is taken from it here. The file is as long as asked either way: when the host refuses
+/// this, the room comes back as the file is closed.
+pub(super) fn cut(file: &File, size: u64) {
+    if let Ok(size) = i64::try_from(size) {
+        let _ = allocate(file, size);
+    }
+}
+
+fn control<T>(file: &File, code: u32, what: Option<&T>) -> Result<()> {
+    let size = what.map_or(0, size_of_val);
     let mut told = 0;
     // SAFETY: an open handle that waits for what it is asked, and a structure of the size given
     // or none, which the call only reads.
@@ -228,7 +233,7 @@ fn control(file: &File, code: u32, range: Option<&FILE_ZERO_DATA_INFORMATION>) -
         DeviceIoControl(
             file.as_raw_handle(),
             code,
-            range.map_or(std::ptr::null(), |range| std::ptr::from_ref(range).cast()),
+            what.map_or(std::ptr::null(), |what| std::ptr::from_ref(what).cast()),
             size as u32,
             std::ptr::null_mut(),
             0,
@@ -531,7 +536,7 @@ pub(super) struct Found {
     pub(super) is: Option<(u64, u32)>,
 }
 
-pub(super) fn names(folder: &File, _path: &Path) -> Result<Vec<Found>> {
+pub(super) fn names(folder: &File) -> Result<Vec<Found>> {
     let mut found = Vec::new();
     // Of 8 byte words, since the structures the host writes begin at multiples of 8.
     let mut buffer = vec![0u64; 8 << 10];
@@ -585,6 +590,27 @@ pub(super) fn names(folder: &File, _path: &Path) -> Result<Vec<Found>> {
             // SAFETY: as above.
             at = unsafe { at.add(next as usize) };
         }
+    }
+}
+
+/// The drives of the host, each by its letter.
+pub(super) fn drives() -> Vec<(String, PathBuf)> {
+    // SAFETY: it takes nothing and returns a bit for each letter.
+    let letters = unsafe { GetLogicalDrives() };
+    ('a'..='z')
+        .enumerate()
+        .filter(|(bit, _)| letters >> bit & 1 != 0)
+        .filter_map(|(_, letter)| Some((letter.to_string(), drive(&letter.to_string())?)))
+        .collect()
+}
+
+/// Where the drive called `name` is, if the host has one.
+pub(super) fn drive(name: &str) -> Option<PathBuf> {
+    match name.as_bytes() {
+        [letter @ b'a'..=b'z'] => {
+            Some(format!("{}:\\", letter.to_ascii_uppercase() as char).into())
+        }
+        _ => None,
     }
 }
 

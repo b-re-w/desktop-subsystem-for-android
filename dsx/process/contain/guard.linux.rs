@@ -14,28 +14,26 @@
 //! makes to a listener of the guest's is not the guest's to ask for, so it is let in, and a
 //! datagram the host sends to a socket of the guest's arrives. That socket may answer: each
 //! address and port of the host's that it receives a datagram from is kept with the socket
-//! itself (a socket's own storage, which the host's kernel frees with the socket), a few at
-//! once, and a datagram to one of them, or a connection of that socket to one, is let go. Any
-//! other socket of the guest's, and that one to any other port of the host's, is refused as
-//! before.
+//! itself (a socket's own storage, which the host's kernel frees with the socket), as many as
+//! there may be questions waiting in it, and a datagram to one of them, or a connection of that
+//! socket to one, is let go. Any other socket of the guest's, and that one to any other port of
+//! the host's, is refused as before.
 //!
 //! One service of the host's stays reachable: its resolver (port 53, such as systemd-resolved's
 //! stub at 127.0.0.53, or dnsmasq's at 127.0.1.1), which `getaddrinfo` asks for the guest's
 //! names, as an app container on Windows still has the host's DNS client.
 //!
 //! The programs run in the host's kernel only when a socket connects, sends a datagram to an
-//! address it names, or receives one on a socket not connected: nothing runs for each packet,
-//! no packet is copied, held or sent again, and nothing outside the kernel takes part.
-//! Attaching them needs the host's administrator (`CAP_NET_ADMIN`, and `CAP_BPF`); a program
-//! inside cannot take them away, as it has no privilege of the host's and no control group of
-//! its own to move to.
+//! address it names, or receives one on a socket not connected. Nothing runs for each packet, no
+//! packet is copied, held or sent again, and nothing outside the kernel takes part.
+//! Attaching them needs the host's administrator (`CAP_NET_ADMIN`, and `CAP_BPF`), or the
+//! program that was given those two alone (`guard_main.rs`); a program inside cannot take them
+//! away, as it has no privilege of the host's and no control group of its own to move to.
 
-use dsx_kernel::links::{hear, Hearing};
 use std::collections::{BTreeSet, HashMap};
 use std::fs::File;
 use std::io::{Error, Result};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
-use std::path::Path;
 
 /// `bpf()`'s commands (`BPF_MAP_CREATE`, `BPF_MAP_UPDATE_ELEM`, `BPF_MAP_DELETE_ELEM`,
 /// `BPF_PROG_LOAD`, `BPF_PROG_ATTACH`, `BPF_BTF_LOAD`).
@@ -160,6 +158,7 @@ enum Label {
     Lookup,
     Host,
     NotPeer(usize),
+    Unknown,
     Pass,
     Refuse,
 }
@@ -216,20 +215,37 @@ impl Writing {
     }
 
     /// Jumps to `to` where one of the peers in the storage that `storage` points at is the
-    /// address on the stack's last 16 bytes with the port in register 8.
+    /// address on the stack's last 16 bytes with the port in register 8, and goes on where none is.
+    ///
+    /// It looks at the places in their order and ends at an empty one, as those after it are. Each
+    /// place has its own instructions. A loop would be a few instead, but the host's kernel does
+    /// not take one from a program without `CAP_PERFMON`, which may read all of its memory: there
+    /// it also follows what a processor may run by a wrong guess, forgets the count at the loop's
+    /// end, and finds that it does not end.
     fn find_peer(&mut self, storage: u8, to: Label) {
+        let words = [3, 4, 5, 9];
+        for (word, register) in (0..).zip(words) {
+            self.op(op::LOAD_WORD, register, 10, -16 + 4 * word, 0);
+        }
         for peer in 0..PEERS {
             let base = (4 * (1 + peer * PEER_WORDS)) as i16;
             self.op(op::LOAD_WORD, 2, storage, base + 16, 0);
+            self.jump(op::JUMP_EQUAL, 2, 0, Label::Unknown);
             self.jump_registers(op::JUMP_NOT_EQUAL_REGISTER, 2, 8, Label::NotPeer(peer));
-            for word in 0..4 {
+            for (word, register) in (0..).zip(words).take(3) {
                 self.op(op::LOAD_WORD, 2, storage, base + 4 * word, 0);
-                self.op(op::LOAD_WORD, 3, 10, -16 + 4 * word, 0);
-                self.jump_registers(op::JUMP_NOT_EQUAL_REGISTER, 2, 3, Label::NotPeer(peer));
+                self.jump_registers(
+                    op::JUMP_NOT_EQUAL_REGISTER,
+                    2,
+                    register,
+                    Label::NotPeer(peer),
+                );
             }
-            self.jump(op::JUMP, 0, 0, to);
+            self.op(op::LOAD_WORD, 2, storage, base + 12, 0);
+            self.jump_registers(op::JUMP_EQUAL_REGISTER, 2, words[3], to);
             self.here(Label::NotPeer(peer));
         }
+        self.here(Label::Unknown);
     }
 
     fn here(&mut self, label: Label) {
@@ -313,7 +329,9 @@ pub(super) fn program(ipv6: bool, heard: bool, table: RawFd, peers: RawFd) -> Ve
 
     it.here(Label::Host);
     if heard {
-        // Kept once, in the place of the oldest.
+        // Kept once, in the place of the oldest. A port of zero is nobody's, and an empty
+        // place of the storage is zero.
+        it.jump(op::JUMP_EQUAL, 8, 0, Label::Pass);
         it.storage(peers, true);
         it.jump(op::JUMP_EQUAL, 0, 0, Label::Pass);
         it.op(op::MOVE_REGISTER, 7, 0, 0, 0);
@@ -353,45 +371,6 @@ pub(super) fn program(ipv6: bool, heard: bool, table: RawFd, peers: RawFd) -> Ve
     it.finish()
 }
 
-/// Whether this process may attach the programs: it has the host's privilege over networks
-/// (`CAP_NET_ADMIN`) and over BPF (`CAP_BPF`, or `CAP_SYS_ADMIN` before Linux 5.8).
-pub(super) fn may_attach() -> bool {
-    #[repr(C)]
-    struct Header {
-        version: u32,
-        pid: i32,
-    }
-    #[repr(C)]
-    #[derive(Clone, Copy, Default)]
-    struct Set {
-        effective: u32,
-        permitted: u32,
-        inheritable: u32,
-    }
-    // The third version of the capabilities' layout, of two words of 32 bits.
-    let mut header = Header {
-        version: 0x2008_0522,
-        pid: 0,
-    };
-    let mut sets = [Set::default(); 2];
-    // SAFETY: the header and two sets, as the third version's layout has them.
-    let asked = unsafe {
-        libc::syscall(
-            libc::SYS_capget,
-            std::ptr::from_mut(&mut header),
-            sets.as_mut_ptr(),
-        )
-    };
-    if asked != 0 {
-        return false;
-    }
-    let has = |bit: usize| sets[bit / 32].effective & (1 << (bit % 32)) != 0;
-    const NET_ADMIN: usize = 12;
-    const SYS_ADMIN: usize = 21;
-    const BPF: usize = 39;
-    has(NET_ADMIN) && (has(BPF) || has(SYS_ADMIN))
-}
-
 /// The guard of one container: the table of the host's own addresses its programs read, and the
 /// host's news of its addresses, which keep the table as the host's.
 pub(super) struct Guard {
@@ -400,10 +379,9 @@ pub(super) struct Guard {
     addresses: Addresses,
 }
 
-/// Attaches the programs to the control group whose folder is `group`, with the table of the
+/// Attaches the programs to the control group whose folder is open as `folder`, with the table of the
 /// host's own addresses filled first.
-pub(super) fn attach(group: &Path) -> Result<Guard> {
-    let folder = File::open(group)?;
+pub(super) fn attach(folder: &File) -> Result<Guard> {
     let table = table()?;
     // The news is heard from before the host is asked for its addresses, so none it gains
     // meanwhile is missed.
@@ -452,23 +430,36 @@ pub(super) fn attach(group: &Path) -> Result<Guard> {
 }
 
 impl Guard {
-    /// Keeps the table as the host's own addresses for as long as the result is kept: each time
-    /// the host tells of an address it gained or lost.
-    pub(super) fn follow(self) -> Result<Hearing> {
+    /// The socket the host tells of its addresses over, and the table that is to follow it.
+    pub(super) fn apart(self) -> (OwnedFd, Table) {
         let Guard {
             table,
             news,
-            mut addresses,
+            addresses,
         } = self;
-        hear(news, move |fd| loop {
-            match addresses.read(fd, table.as_raw_fd()) {
+        (news, Table { table, addresses })
+    }
+}
+
+/// The table of the host's own addresses, which is kept as the host tells of them.
+pub(super) struct Table {
+    table: OwnedFd,
+    addresses: Addresses,
+}
+
+impl Table {
+    /// Takes all the host told over `news`. `false` when nothing more comes from there.
+    pub(super) fn read(&mut self, news: RawFd) -> bool {
+        let Table { table, addresses } = self;
+        loop {
+            match addresses.read(news, table.as_raw_fd()) {
                 Ok(_) => {}
                 Err(why) if why.raw_os_error() == Some(libc::EAGAIN) => return true,
                 Err(why) if why.raw_os_error() == Some(libc::ENOBUFS) => {
                     // The host told of more than there was room for: it is asked again.
                     addresses.asked = true;
                     addresses.fresh.clear();
-                    if let Err(why) = ask_addresses(fd) {
+                    if let Err(why) = ask_addresses(news) {
                         eprintln!("the guard does not follow the host's addresses any more: {why}");
                         return false;
                     }
@@ -478,7 +469,7 @@ impl Guard {
                     return false;
                 }
             }
-        })
+        }
     }
 }
 
@@ -1036,7 +1027,7 @@ mod tests {
             place: u64,
             length: usize,
         ) -> &'a mut [u8] {
-            if (STORAGE_PLACE..STORAGE_PLACE + 4096).contains(&place) {
+            if (STORAGE_PLACE..STORAGE_PLACE + (4 * STORAGE_WORDS) as u64).contains(&place) {
                 let from = (place - STORAGE_PLACE) as usize;
                 let storage = socket.storage.as_mut().expect("the socket has storage");
                 assert!(from + length <= storage.len(), "past the storage's end");
@@ -1265,7 +1256,7 @@ mod tests {
         // Another socket heard from none of them.
         let other = &mut Socket::default();
         assert_eq!(run(&ask4, (loopback, 40001), &own, other), REFUSE);
-        // A few are kept: the newest, each in the place of the oldest.
+        // The newest are kept, each in the place of the oldest.
         for port in 40004..40004 + PEERS as u16 {
             assert_eq!(run(&heard4, (loopback, port), &own, socket), PASS);
         }
@@ -1371,6 +1362,38 @@ mod tests {
         assert_eq!(std::mem::size_of::<Load>(), 72);
         assert_eq!(std::mem::size_of::<Element>(), 32);
         assert_eq!(std::mem::size_of::<Create>(), 60);
+    }
+
+    /// `dsx-process-guard` has these two rights and no other. The host's kernel is stricter with it
+    /// than with its administrator, who has them all.
+    #[test]
+    fn fr28_the_hosts_kernel_takes_the_guard_from_a_program_with_its_two_rights() {
+        const NET_ADMIN: u32 = 12;
+        const BPF: u32 = 39;
+        // SAFETY: asks who runs this.
+        if unsafe { libc::geteuid() } != 0 {
+            eprintln!("it needs the host's administrator (sudo): not run");
+            return;
+        }
+        // The rights are each thread's own, and this one ends with the test.
+        let taken = std::thread::spawn(|| {
+            // `struct __user_cap_header_struct` of its third version, and two of the data's: what
+            // is effective, permitted and inherited, 32 rights in each.
+            let header = [0x2008_0522u32, 0];
+            let (low, high) = (1u32 << NET_ADMIN, 1u32 << (BPF - 32));
+            let rights = [[low, low, 0], [high, high, 0]];
+            // SAFETY: both are as the kernel reads them, and outlive the call.
+            let set = unsafe { libc::syscall(libc::SYS_capset, &header, &rights) };
+            assert_eq!(set, 0, "{}", Error::last_os_error());
+            let (table, peers) = (table().unwrap(), peers().unwrap());
+            for (place, ipv6, heard) in PLACES {
+                let code = program(ipv6, heard, table.as_raw_fd(), peers.as_raw_fd());
+                if let Err(why) = load(&code, place) {
+                    panic!("place {place}: {why}");
+                }
+            }
+        });
+        taken.join().unwrap();
     }
 
     #[test]

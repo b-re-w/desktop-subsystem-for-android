@@ -408,6 +408,14 @@ message SetTasksShown {
   repeated int32 task_ids = 1;
 }
 
+// Says which processes of the caller's guest the window manager's graphics renderer waits for
+// before it ends while Android rests (see the control protocol's GraphicsWaits). The window
+// manager sends it on each change, with the whole list. The service passes it to a guest that
+// is up, and to one that connects again.
+message SetGraphicsWaits {
+  repeated uint32 process_ids = 1;
+}
+
 // Says whether the caller's window manager can turn the host's three- and four-finger touch
 // gestures off (Settings.touch_gestures_off): `state` is "unsupported", "available" or
 // "failed", and `problem` says why while it is "failed". The window manager sends it when
@@ -657,6 +665,112 @@ message EndDrag {
 // the host's latest text and gives it to the Android when it is next ready.
 message WatchClipboard {}
 
+// Asks for the program an app's window runs from (OpenedAppProgram). The window manager asks for
+// each installed app, for its shortcuts, and before it opens a window of an app that has none.
+message OpenAppProgram {
+  string package_name = 1;
+  // A window opens now: the process it is to be a child of is wanted too, and stays while the
+  // connection does.
+  bool for_window = 2;
+}
+
+// The answer to OpenAppProgram.
+message OpenedAppProgram {
+  // The program's file. Empty when the app has none of its own: its window runs from the installed
+  // window program.
+  string program = 1;
+  // The process the window is to be a child of, by the host's number. It is there while the
+  // connection is, and from then on while the app has a window or a process, unless somebody ends
+  // it. 0 for none.
+  uint64 parent = 2;
+  // Why there is no program or no parent, for the log.
+  string why = 3;
+  // Names the icon the program shows. The host's shell, which keeps icons by the program's file, is
+  // told when it is another than before.
+  string icon = 4;
+}
+
+// A window program that the user started says which app it is of, before it shows anything
+// (JoinedApp). The window manager says it of one it started itself, on the connection that opened
+// the app's program (OpenAppProgram).
+message JoinApp {
+  string package_name = 1;
+  // The window program's process: the caller's own, or the one it started.
+  uint32 process_id = 2;
+}
+
+// The answer to JoinApp.
+message JoinedApp {
+  // Whether the app's other processes are shown with that one. False when they run under another
+  // process already: the caller starts itself again under that one (OpenAppProgram, for_window),
+  // says so on the same connection, and ends.
+  bool together = 1;
+}
+
+// Every shortcut of the user's to the app runs the program of its present name. The service then
+// removes those of its earlier names (Done).
+message AppShortcutsFollowed {
+  string package_name = 1;
+}
+
+// Turns the connection into a shell in the caller's Android, for the host's terminal. The
+// service starts the Android first when it is stopped, and wakes it when it is frozen. After
+// the answer (Done), the client sends ShellInput, ShellResize and ShellInputEnd, and the
+// service sends ShellOutput while the shell writes and one ShellExited when it ends, after
+// which the connection closes. A client that goes away hangs the shell up.
+message OpenShell {
+  // The program and its arguments, run without a shell in between; empty for an
+  // interactive shell.
+  repeated string command = 1;
+  // The terminal's size in character cells, when `pty` is set.
+  uint32 rows = 2;
+  uint32 cols = 3;
+  // True when the client is a terminal: the shell gets a terminal of its own. False keeps
+  // standard output and standard error apart and passes bytes unchanged, for pipelines.
+  bool pty = 4;
+  // The folder of the guest the shell starts in: a path there, `~` or `~/...` for the user's
+  // home, or what else the guest's program knows a folder by. Empty for the home.
+  string folder = 5;
+  // What a folder that is not there does: with this the shell starts in the home and says so,
+  // and without it no shell starts.
+  bool folder_or_home = 6;
+}
+
+// On a shell connection (OpenShell), client to service: bytes for the shell's standard input.
+message ShellInput {
+  bytes data = 1;
+}
+
+// On a shell connection, client to service: the terminal changed size.
+message ShellResize {
+  uint32 rows = 1;
+  uint32 cols = 2;
+}
+
+// On a shell connection, client to service: the client's standard input ended.
+message ShellInputEnd {}
+
+// On a shell connection, service to client: what the shell wrote; `stderr` for its standard
+// error.
+message ShellOutput {
+  bytes data = 1;
+  bool stderr = 2;
+}
+
+// On a shell connection, service to client: the shell ended with `exit_code`, or could not
+// start or lost its Android (`error` says why).
+message ShellExited {
+  int32 exit_code = 1;
+  string error = 2;
+}
+
+// On a shell connection, service to client: the shell took this many more bytes of what the
+// client sent it. The client has at most SHELL_INPUT_WINDOW bytes on the way that no such
+// message has answered yet.
+message ShellInputTaken {
+  uint32 count = 1;
+}
+
 // Text on a clipboard, on a connection that carries the clipboard (WatchClipboard).
 message ClipboardText {
   string text = 1;
@@ -758,6 +872,48 @@ message LanguageServiceFrame {
 // had not answered fails in the Android, and its links and RFCOMM connections are lost. The
 // connection lasts across restarts of the Android.
 message ServeBluetooth {}
+
+// Opens the caller's shared folders for their guest, on a host whose service may not open them
+// itself (macOS: the user's privacy consent is a program's of their own session). The connection
+// stays for that: after the answer (Done) the service sends SharedFoldersWanted at once, and
+// again each time the user's settings are saved, and the client answers each with
+// SharedFolderStates and sends that again whenever a state changes. The guest is shown the
+// folders the client says are shared, and none once its connection ends. Of two clients the
+// later one serves, and the connection of the other is closed.
+message ServeSharedFolders {}
+
+// The folders the caller's settings share, by name, on a connection that serves them
+// (ServeSharedFolders). None while file sharing is off.
+message SharedFoldersWanted {
+  repeated string folders = 1;
+}
+
+// What became of each folder last wanted, on a connection that serves them
+// (ServeSharedFolders). A folder the user does not have is left out.
+message SharedFolderStates {
+  repeated SharedFolderState folders = 1;
+}
+
+// One of the user's shared folders.
+message SharedFolderState {
+  // Its name, as Settings.shared_folders has it.
+  string folder = 1;
+  // "shared" (the guest shows it), "waiting" (the host asks the user, or the program that opens
+  // the folders does not run) or "refused" (the user or their organization does not let the
+  // subsystem into the folder).
+  string state = 2;
+}
+
+// Asks whether the process with this number is the one the caller's guest's kernel runs in, so
+// a program of the user's answers no other. While a start is under way the answer waits for it.
+message IsKernelProcess {
+  uint32 process_id = 1;
+}
+
+// The answer to IsKernelProcess.
+message KernelProcess {
+  bool is_kernel = 1;
+}
 
 // The sensor buffer lender (Linux): a socket of its own beside the local API's
 // (/run/dsa/sensors.sock), whose frames can carry file descriptors (SCM_RIGHTS). The kernel's
@@ -1245,6 +1401,10 @@ message AppAudioStream {
   // From 0 (silent) to 1 (full).
   float volume = 4;
   bool muted = 5;
+  // The icon of the app's line in the host's volume mixer, as the host names an icon (on
+  // Windows a program and its resource, "path,-id"). Only the service says it, and only to the
+  // process that plays the guest's sound; empty when the app has none of its own.
+  string icon = 6;
 }
 
 // The outputs of the caller's Android's sound, the whole list.
@@ -1848,6 +2008,9 @@ message Task {
   // TaskUpdated.non_resizeable): its window changes size only from its corners, keeping its
   // shape, and turns between portrait and landscape.
   bool non_resizeable = 42;
+  // The user ID the task's app runs as in Android (see the control protocol's
+  // TaskUpdated.uid); 0 when not known.
+  uint32 uid = 43;
 }
 
 // An app overlay window: a window an app adds over other apps with Android's "display over
@@ -1871,6 +2034,9 @@ message OverlayWindow {
   // For a dialog of the system about one app's task (an app not responding): that task, whose
   // window owns the overlay's window, which is modal to it. 0 for any other.
   int32 owner_task_id = 5;
+  // Whether the window is a dialog of the system rather than an app's overlay. Its window is an
+  // ordinary one that others may cover, not one that stays above them.
+  bool system_dialog = 6;
 }
 
 // How a task's app asks to fill the screen.
@@ -2142,6 +2308,9 @@ message TaskEvent {
     // An app was asked to open (LaunchApp, LaunchShortcut). It is passed on as it comes and is
     // not part of the tasks a late watcher starts from.
     AppLaunched app_launched = 11;
+    // Read the frame a task's window shows, for TakeScreenshot. It is passed on as it
+    // comes and is not part of the tasks a late watcher starts from.
+    CaptureFrame capture_frame = 12;
   }
 }
 
@@ -2259,38 +2428,187 @@ message GuestMemory {
   uint64 memmap_boot_kb = 36;
 }
 
-// One host process that runs the caller's Android: its VM's memory process, the window
-// manager, the graphics renderer, an app window, the settings app, the service.
+// One host process that runs the caller's Android: its kernel, one of Android's processes, the
+// window manager, the graphics renderer, an app window, the settings app, the service.
 message HostProcessMemory {
-  // What it is: "vm", "window manager", "graphics renderer", "app window", "settings app" or
-  // "service".
+  // What it is: "kernel", "android process", "window manager", "graphics renderer",
+  // "app window", "settings app" or "service".
   string role = 1;
   uint32 pid = 2;
-  // The memory of it resident in RAM now, in KiB.
+  // The memory of it resident in RAM now, in KiB, with the pages it shares: they are in the
+  // working set of every process that has them, so these do not add up.
   uint64 working_set_kb = 3;
   // The memory committed to it alone, in KiB.
   uint64 private_kb = 4;
-  // Of working_set_kb, the pages of the disk files the VM maps directly (the host's
-  // direct-mapped mode), in KiB: clean file pages the host drops without writing anything.
-  // 0 for every other process, and from a service that does not count them.
-  uint64 mapped_kb = 5;
   // Of working_set_kb, the pages no other process shares, in KiB, when
   // private_working_set_known is set: the figure Task Manager's Memory column shows.
   uint64 private_working_set_kb = 6;
   bool private_working_set_known = 7;
-  // Of working_set_kb, the VM's pages of the graphics and video sections it shares with the
-  // renderer and the window manager, in KiB. Those processes count the same pages, so a total
-  // leaves them out here. 0 for every other process.
-  uint64 section_kb = 8;
+  // Were pages counted by walking each working set.
+  reserved 5, 8;
+  reserved "mapped_kb", "section_kb";
+}
+
+// The kernel's process asks which program the guest's processes known by a name run from
+// (GuestProgram). It asks as the first of them starts, and again for the next one once it said
+// that they ended.
+message GuestProgramQuery {
+  // What whoever made the process called it.
+  string name = 1;
+}
+
+// The service's answer to GuestProgramQuery, sent in every case.
+message GuestProgram {
+  string name = 1;
+  // The program's file. Empty when there is none of that name: the process runs from the program
+  // every other process of the guest runs from.
+  string program = 2;
+  // The process the others are to be children of, by the host's number. It is there until the last
+  // of them ended, unless somebody ends it. 0 for none.
+  uint64 parent = 3;
+  // Names this answer in GuestProgramEnded.
+  uint64 number = 4;
+  // Why there is no program, or no parent, for the log. Empty when there are both.
+  string why = 5;
+}
+
+// The kernel's process says that the last process that ran from an answer's program ended.
+message GuestProgramEnded {
+  uint64 number = 1;
+}
+
+// Asks the guest's kernel's process what the guest's memory is (KernelMemory). The process
+// connects to a channel of its own of the service and waits there; the service asks only when
+// a memory report is asked for.
+message KernelMemoryQuery {}
+
+// What a host process that runs a process of the guest runs, as the guest's kernel knows it when
+// it is asked.
+message GuestProcess {
+  // The host process.
+  uint32 pid = 1;
+  // The process's number and user in the guest.
+  uint32 guest_pid = 2;
+  uint32 uid = 3;
+  // The guest's name for it: the first word of its command line, as the program last set it.
+  string name = 4;
+  // How readily the guest ends it for its memory (oom_score_adj).
+  sint32 oom_score_adj = 5;
+}
+
+// What the guest's kernel uses its memory for, by its own counters, in KiB. A page that lives in
+// the memory of the one process that uses it is in none of them.
+message KernelMemoryUse {
+  // Memory that programs of the guest made to share.
+  uint64 shared_memory_kb = 1;
+  // Contents of files.
+  uint64 files_kb = 2;
+  // Names of files and folders, and what it knows of them, which it can drop.
+  uint64 names_kb = 3;
+  // Records of processes, connections, open files and the like.
+  uint64 records_kb = 4;
+  // Where each process's memory is.
+  uint64 page_tables_kb = 5;
+  // What each thread uses while the kernel works for it.
+  uint64 stacks_kb = 6;
+  // What it keeps once for each processor.
+  uint64 per_processor_kb = 7;
+  // What programs of the host are lent, such as the graphics renderer.
+  uint64 lent_kb = 8;
+  // Free pieces too small for the host to take back.
+  uint64 free_kb = 9;
+}
+
+// The guest's memory as its kernel's process counts it, each page once however many processes
+// show it.
+message KernelMemory {
+  // The kernel's memory that takes room of the host's. All of it is memory the host shares
+  // between processes, also what the kernel alone uses, so no process's private memory has it.
+  // Unset where the host itself counts what processes share, and when a process did not say in
+  // time which pages of files it holds: what is shared is then not known.
+  optional uint64 in_use_kb = 1;
+  // Unset when the kernel did not say in time.
+  KernelMemoryUse used_for = 2;
+  // The pages of files of the host that processes of the guest hold in its RAM, each once. They
+  // are the host's file cache, which it drops without writing them. 0 where the host itself
+  // counts them.
+  uint64 files_in_place_kb = 3;
+  repeated GuestProcess processes = 4;
+}
+
+// The parts a MemoryBreakdown has.
+enum MemoryPart {
+  MEMORY_PART_UNSPECIFIED = 0;
+  // Apps, a row for each with all its processes.
+  MEMORY_PART_APPS = 1;
+  // Android's own processes.
+  MEMORY_PART_SYSTEM = 2;
+  // Android's kernel: its process, and the memory it shares with the others by what it is for.
+  MEMORY_PART_KERNEL = 3;
+  // DSA's programs on the host.
+  MEMORY_PART_PROGRAMS = 4;
+}
+
+// How an app is in use.
+enum AppPresence {
+  APP_PRESENCE_UNSPECIFIED = 0;
+  // The user sees it.
+  APP_PRESENCE_FRONT = 1;
+  // It works without a window the user sees.
+  APP_PRESENCE_BACKGROUND = 2;
+  // It does nothing and is kept to open again sooner.
+  APP_PRESENCE_CACHED = 3;
+}
+
+// One thing that holds memory.
+message MemoryRow {
+  // Which description it has: a word a client has a text for ("system_server", "renderer").
+  // Empty when nobody described it: `name` is then all there is to say.
+  string about = 1;
+  // An app's own name, or a process's name in Android. Empty where `about` says all.
+  string name = 2;
+  // The app's package, whose icon the list of installed apps has. Empty for no app.
+  string package_name = 3;
+  AppPresence presence = 4;
+  // Its processes on the host. None for memory that processes share.
+  repeated uint32 pids = 5;
+  uint64 size_kb = 6;
+}
+
+// A part of the memory, its rows largest first.
+message MemoryPartUse {
+  MemoryPart part = 1;
+  // Its rows together.
+  uint64 size_kb = 2;
+  repeated MemoryRow rows = 3;
+}
+
+// The memory of the caller's Android and all of DSA's programs on the host, each page once.
+message MemoryBreakdown {
+  // private_kb and shared_kb together, and the parts together.
+  uint64 total_kb = 1;
+  // What each process has alone, over all the parts: what the host's own task list shows.
+  uint64 private_kb = 2;
+  // What processes share, each page once, which the host's task list leaves out. Unset when
+  // nobody could count it: the total is then without it.
+  optional uint64 shared_kb = 3;
+  // Of shared_kb, the pages of Android's files that its processes hold: the host drops them when
+  // something else needs the room, and reads them again.
+  uint64 files_kb = 4;
+  // Of shared_kb, what the kernel holds and does not use.
+  uint64 free_kb = 5;
+  repeated MemoryPartUse parts = 6;
 }
 
 // The answer to GetMemory.
 message Memory {
   // Absent until Android has sent its first report since it started.
   GuestMemory guest = 1;
-  // In the order: the VM, the window manager, the graphics renderer, the app windows, the
-  // settings app, the service.
+  // In the order: the kernel, Android's processes, the window manager, the graphics renderer,
+  // the app windows, the settings app, the service.
   repeated HostProcessMemory host = 2;
+  // The same processes by what they are, as a page shows them.
+  MemoryBreakdown breakdown = 3;
 }
 
 // The answer to a request that has nothing to report but that it was carried out.
@@ -2342,6 +2660,29 @@ message LogEntries {
   bool end = 2;
   // Why the log could not be read, or why a dump ended early.
   string error = 3;
+}
+
+// Asks for a connection to logd's reader socket of the caller's Android, where its kernel is a
+// program of this host and carries the connection. Only the service and the kernel's process may
+// open that connection, so the service opens it and gives it to the calling process, which the
+// operating system names (on Windows), or passes it with its answer over the local connection
+// (on Unix sockets); the service then neither reads nor keeps what goes over it. The caller
+// reads logd over it itself: it sends logd's request, and gets logd's records, each message
+// behind its length in four bytes, lowest byte first. A length whose top bit is set is no
+// message: its other bits count the records the kernel dropped there because the caller did not
+// take them in time. The service answers LogReaderGiven.
+message OpenLogReader {}
+
+// The answer to OpenLogReader.
+message LogReaderGiven {
+  // The connection's handle in the calling process (Windows), which the caller now owns. 0 when
+  // it is passed instead, or when the caller's Android sends its log through the service (one
+  // that does not run now, or a host without this way): the caller then reads it with WatchLog.
+  uint64 handle = 1;
+  // The connection came with this answer over the local connection, as a descriptor of the
+  // caller's own (SCM_RIGHTS over a Unix socket). The service ends the local connection after
+  // it.
+  bool passed = 2;
 }
 
 // Gathers the diagnostics of the caller's Android and of DSA on this computer into one zip
@@ -2504,11 +2845,10 @@ message Settings {
   // "Pictures", "Music", "Videos" and "Desktop". All of them unless the user chose fewer; a
   // client sends back the list it read. A name the service does not know is refused.
   repeated string shared_folders = 31;
-  // Whether the caller's Android joins the host's LAN as a device of its own (advanced
-  // networking), so other devices on the LAN reach it and it reaches them directly. Off by
-  // default: Android is behind a NAT network the service makes for its VM. It applies from the
-  // next start of Android.
-  bool advanced_networking = 19;
+  // Was whether Android joined the host's LAN as a device of its own, behind a virtual network
+  // card. Android uses the host's own network, so there is nothing to choose.
+  reserved 19;
+  reserved "advanced_networking";
   // The caller's network as it stands now. Absent when the service cannot say. A client cannot
   // change it.
   NetworkStatus network = 20;
@@ -2620,6 +2960,10 @@ message Settings {
   // Whether Google Play may be installed and used: true unless the organization's policy does
   // not allow it. A client cannot change it.
   bool google_play_allowed = 94;
+  // What became of each folder in shared_folders, on a host where the user is asked for each
+  // (macOS). Empty while file sharing is off, and on every other host, where the folders need
+  // no consent. A client cannot change it.
+  repeated SharedFolderState shared_folder_states = 100;
   // A run mode setting (run_mode, a RunMode enum, stop_after_secs and keep_for_notifications)
   // was here and is gone: an idle Android stays in Doze. Its numbers and names are never
   // used again, so an older peer that still sends them is read without them. The enum name
@@ -2647,26 +2991,153 @@ message ImportedCertificate {
   int64 not_after = 6;
 }
 
+// What connects the host to its network.
+enum HostConnectionKind {
+  // The service cannot say.
+  HOST_CONNECTION_KIND_UNSPECIFIED = 0;
+  // The host has no connection.
+  HOST_CONNECTION_KIND_NONE = 1;
+  HOST_CONNECTION_KIND_WIRED = 2;
+  HOST_CONNECTION_KIND_WIFI = 3;
+  HOST_CONNECTION_KIND_CELLULAR = 4;
+}
+
 // How the caller's Android reaches the network.
 message NetworkStatus {
-  // "nat" (behind the NAT network the service makes for the VM), "advanced" (on the host's
-  // LAN) or "off" (Android is not running, so there is no network yet).
+  // "host" (Android uses the host's own network, as any program of the host does), "nat"
+  // (behind the NAT network the service makes for the VM) or "off" (Android is not running, so
+  // there is no network yet).
   string mode = 1;
   // The guest's addresses, IPv4 and IPv6, as the host's network service gave them out. A host
   // program reaches a server in Android at any of them.
   repeated string addresses = 2;
-  // The DNS servers the guest is given.
+  // The DNS servers the guest is given. With mode "host", those the host's own resolver asks,
+  // the first one it asks first.
   repeated string dns_servers = 3;
   // The guest's default gateway.
   string gateway = 4;
-  // Why advanced networking is not in use although it is on, or another problem with the
-  // network. Empty when there is none.
+  // What is wrong with the network. Empty when nothing is.
   string problem = 5;
   // Who answers the guest's DNS queries: "host" while this host's resolver answers them (so
   // the host's hosts file, VPN and DNS filters apply to Android's apps), "network" while the
   // host's resolver does not answer and Android asks `dns_servers` itself. Empty while Android
   // is not running or still booting, and from a service that cannot say.
   string dns_resolver = 6;
+  // What connects the host, with mode "host".
+  HostConnectionKind connection = 7;
+  // The TCP ports Android's apps listen on, with mode "host": the same ports of the host, each
+  // once and in order.
+  repeated uint32 listening_ports = 8;
+  // The ports of the guest that the user can open at the host's localhost, by owner and port,
+  // each with what the user chose.
+  repeated GuestPort ports = 9;
+}
+
+// A port of the guest, and whether the host's programs reach it at the host's localhost. It is
+// one server's however many addresses that listens at.
+message GuestPort {
+  uint32 port = 1;
+  // Whose port it is, as the subsystem names those the user chooses for: an Android app's
+  // package name, a distribution's identifier. Together with `port` it says which one is
+  // meant: two owners may have the same port. Empty when it cannot be told.
+  string owner = 2;
+  // The name to show: the app's, or that of the program that listens. Empty when it is not
+  // known, or the program does not run.
+  string name = 3;
+  // Whether something listens there now. A port whose server is off is listed while the user
+  // has changed it, so that it can be changed back.
+  bool listening = 4;
+  // Whether it is to be open, by the user's choice or by the subsystem's default.
+  bool open = 5;
+  // The host's port at localhost it is reached at while it is open: `port`, or the one the user
+  // chose instead.
+  uint32 host_port = 6;
+  // Whether it is to be open and is not, because a program of the host, or another port of the
+  // guest that was opened before, has `host_port`.
+  bool taken = 7;
+  // Whether the user can open and close it: not when it has no owner to remember that for, or
+  // listens at an address that localhost is not among.
+  bool changeable = 8;
+  // Whether several owners have it together, as Android apps that share one user do: `name`
+  // names them all, and what is chosen for `owner` holds for each.
+  bool shared = 9;
+  // Whether it is a UDP port, and a TCP port otherwise: each has its own numbers.
+  bool udp = 10;
+}
+
+// Opens or closes a port of the guest at the host's localhost, at once and from then on. The
+// choice is kept for `owner`, `port` and `udp`. The answer is Done, or
+// ERROR_CODE_INVALID_SETTING for an owner that is not there or a port that is none.
+message SetGuestPort {
+  string owner = 1;
+  uint32 port = 2;
+  bool open = 3;
+  // The host's port to reach it at; 0 for the same one. What equals the subsystem's default,
+  // with the same port, is forgotten.
+  uint32 host_port = 4;
+  // As in GuestPort.
+  bool udp = 5;
+}
+
+// Watches the ports of the caller's guest. The service answers Done, then the connection
+// carries GuestPorts frames alone: all ports at once, and again each time any of them changed.
+message WatchGuestPorts {}
+
+message GuestPorts {
+  repeated GuestPort ports = 1;
+}
+
+// A port of the host that a program of the guest listens on, or takes datagrams at.
+message ListeningPort {
+  uint32 port = 1;
+  // The guest's number for the user the program is one of.
+  uint32 uid = 2;
+  // The control group right below the root that the program is in, by its name, where the guest
+  // is several systems that share a kernel; `uid` alone does not tell those apart. Empty where
+  // it is one system.
+  string group = 3;
+  // The name the kernel has for the program, read when it began to listen. The program chooses
+  // it, so it is for showing alone. Empty where nobody needs it.
+  string program = 4;
+  // Whether localhost is among the addresses it listens at.
+  bool at_localhost = 5;
+  // The host's port at which the host's programs reach it at localhost; 0 when they do not.
+  uint32 localhost_port = 6;
+  // Whether they were to, and a program of the host or an earlier one of the guest has the
+  // port.
+  bool localhost_taken = 7;
+  // As in GuestPort.
+  bool udp = 8;
+}
+
+// Which of the guest's ports the host's programs reach at the host's localhost: the whole rule,
+// which replaces the one before. The service sends it to the kernel's process when that
+// connects, and each time the rule changed. Until the first has come nothing is open; the last
+// one stays in force when the connection ends.
+message LocalhostPorts {
+  // Whether a port that `ports` does not name is open, at the host's port of the same number.
+  bool open_by_default = 1;
+  repeated LocalhostPort ports = 2;
+}
+
+// What the rule says of one port.
+message LocalhostPort {
+  // Whose: the control group where that is not empty, whatever the user, and otherwise the
+  // user. As in ListeningPort.
+  uint32 uid = 1;
+  string group = 2;
+  uint32 port = 3;
+  bool open = 4;
+  // The host's port to reach it at; never 0 while it is open.
+  uint32 host_port = 5;
+  // As in GuestPort.
+  bool udp = 6;
+}
+
+// Where the guest's programs listen for connections from outside the guest: all of them. The
+// kernel's process sends it on a channel of its own when it connects and each time it changed.
+message ListeningPorts {
+  repeated ListeningPort ports = 1;
 }
 
 // Erases the caller's Android data: the apps they installed, their accounts and every app's
@@ -3366,6 +3837,11 @@ message AccessibilityNode {
   int32 live_region = 33;
   string pane_title = 34;
   NodeWindow window = 35;
+  // What names the node for as long as its window and it live, in every tree of the task and
+  // whoever reads it: Android's own ID of the window and of the node in it. Another epoch or
+  // watch gives the node the same one, and no other node ever gets it. Empty when the guest
+  // cannot say.
+  string stable_id = 36;
 }
 
 // A task's accessibility tree, or what changed in it, on a connection that watches it
@@ -3415,6 +3891,74 @@ message AccessibilityActionResult {
   uint32 request_id = 1;
   bool done = 2;
   string error = 3;
+}
+
+// The size a picture of an app's window comes in.
+enum ScreenshotSize {
+  // The guest's pixels as they are.
+  SCREENSHOT_SIZE_ANDROID = 0;
+  // Fitted to the size the window shows the app at.
+  SCREENSHOT_SIZE_WINDOW = 1;
+}
+
+// Takes a picture of the window of `task_id`: the frame of its task alone, whole and read from
+// the task's own buffer, so a window that is covered, minimized or on another monitor gives the
+// app and nothing else, and a point of the picture is the same point of the task. The window is
+// not activated, shown or moved. A task that shows a secure screen (a window with FLAG_SECURE,
+// such as a payment or a password) gives a black picture, as the guest's own screenshots do.
+// With `scale_only` no picture is taken: the answer gives only `scale`, for a caller that maps
+// the window's pixels to the task's. Android rests while no window is shown, as when every one is
+// minimized: this request wakes it, and is answered once the task can be read and takes input
+// again, so a program that reads a task's tree or sends it input asks this first. Answered with
+// Screenshot; ERROR_CODE_NO_WINDOW when no window shows the task.
+message TakeScreenshot {
+  int32 task_id = 1;
+  ScreenshotSize size = 2;
+  bool scale_only = 3;
+}
+
+// A picture of an app's window, as a PNG.
+message Screenshot {
+  bytes png = 1;
+  uint32 width = 2;
+  uint32 height = 3;
+  // The task's size in the guest's pixels.
+  uint32 android_width = 4;
+  uint32 android_height = 5;
+  // Window pixels per guest pixel: how the window's pixels and the task's map.
+  float scale = 6;
+  // Whether the task showed a secure screen, so the picture is black.
+  bool secure = 7;
+}
+
+// Service to the window manager, in a TaskEvent: read the frame the window of `task_id` shows
+// from the task's buffer, and answer with AnswerCaptureFrame naming `capture_id`.
+// With `scale_only`, no frame is read: the answer gives only the scale the window shows the
+// task at. With `ended`, the picture `capture_id` is no longer waited for: nothing is answered,
+// and what the window manager holds for it goes.
+message CaptureFrame {
+  int32 task_id = 1;
+  uint64 capture_id = 2;
+  bool scale_only = 3;
+  bool ended = 4;
+}
+
+// The window manager's answer to CaptureFrame: the task's whole frame as a PNG in the task's
+// pixels, and the scale its window shows it at; or why there is none. The service answers Done.
+message AnswerCaptureFrame {
+  uint64 capture_id = 1;
+  bytes png = 2;
+  uint32 width = 3;
+  uint32 height = 4;
+  // Window pixels per guest pixel.
+  float scale = 5;
+  // No window shows the task.
+  bool no_window = 6;
+  // Why the frame could not be read, when it could not.
+  string error = 7;
+  // The frame is known to hold no secure layer (a FLAG_SECURE window or a secure surface). When
+  // unset the answer has the frame's size and no `png`, and the picture is black.
+  bool no_secure_layer = 8;
 }
 
 // What went wrong with a request.
@@ -4017,6 +4561,7 @@ message Request {
     SetWindowsShown set_windows_shown = 20;
     SetTasksShown set_tasks_shown = 47;
     SetDisplayVsync set_display_vsync = 845;
+    SetGraphicsWaits set_graphics_waits = 846;
     FreezeSession freeze_session = 21;
     WatchLinks watch_links = 25;
     OpenFile open_file = 26;
@@ -4043,6 +4588,7 @@ message Request {
     RequestTaskFrame request_task_frame = 716;
     WatchLog watch_log = 70;
     CollectDiagnostics collect_diagnostics = 71;
+    OpenLogReader open_log_reader = 75;
     StopApp stop_app = 37;
     WatchPrintJobs watch_print_jobs = 120;
     ReportPrintJob report_print_job = 121;
@@ -4126,6 +4672,16 @@ message Request {
     ListGraphicsMemory list_graphics_memory = 842;
     GrowGraphicsTable grow_graphics_table = 843;
     ShrinkGraphicsTable shrink_graphics_table = 844;
+    OpenShell open_shell = 870;
+    SetGuestPort set_guest_port = 880;
+    WatchGuestPorts watch_guest_ports = 881;
+    OpenAppProgram open_app_program = 890;
+    JoinApp join_app = 891;
+    AppShortcutsFollowed app_shortcuts_followed = 892;
+    ServeSharedFolders serve_shared_folders = 893;
+    IsKernelProcess is_kernel_process = 894;
+    TakeScreenshot take_screenshot = 895;
+    AnswerCaptureFrame answer_capture_frame = 896;
   }
 }
 
@@ -4172,6 +4728,11 @@ message Response {
     KeysPressed keys_pressed = 767;
     GraphicsMemoryGrowth graphics_memory_growth = 840;
     GraphicsMemoryPieces graphics_memory_pieces = 841;
+    OpenedAppProgram opened_app_program = 890;
+    JoinedApp joined_app = 891;
+    KernelProcess kernel_process = 894;
+    Screenshot screenshot = 895;
+    LogReaderGiven log_reader_given = 75;
   }
 }
 
@@ -4235,5 +4796,21 @@ message Envelope {
     SettingsChanged settings_changed = 831;
     AndroidVersionsChanged android_versions_changed = 832;
     MemoryChanged memory_changed = 833;
+    KernelMemoryQuery kernel_memory_query = 850;
+    KernelMemory kernel_memory = 851;
+    ListeningPorts listening_ports = 852;
+    LocalhostPorts localhost_ports = 853;
+    GuestPorts guest_ports = 854;
+    GuestProgramQuery guest_program_query = 855;
+    GuestProgram guest_program = 856;
+    GuestProgramEnded guest_program_ended = 857;
+    ShellInput shell_input = 870;
+    ShellResize shell_resize = 871;
+    ShellInputEnd shell_input_end = 872;
+    ShellOutput shell_output = 873;
+    ShellExited shell_exited = 874;
+    ShellInputTaken shell_input_taken = 875;
+    SharedFoldersWanted shared_folders_wanted = 893;
+    SharedFolderStates shared_folder_states = 894;
   }
 }

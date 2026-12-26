@@ -27,9 +27,9 @@ class HvSocketPatchTests(unittest.TestCase):
         self.assertIn('transport == "hvsocket"', patch)
         self.assertIn("HvSocketStream.cpp", patch)
 
-    def test_pr3_the_stream_asks_the_kernels_device_before_a_vms_port(self):
+    def test_pr3_the_stream_connects_through_the_kernels_device(self):
         patch = next((PATCH_0001.parent / "guest").glob("0004-*.patch")).read_text()
-        self.assertIn('connectToHost(port_ == 5567 ? "graphics-process" : "graphics", port_)', patch)
+        self.assertIn('connectToHost(port_ == 5567 ? "graphics-process" : "graphics")', patch)
         self.assertIn("-    int socket_fd = socket(AF_VSOCK", patch)
 
     def test_pr3_process_pipe_uses_a_separate_hyper_v_socket(self):

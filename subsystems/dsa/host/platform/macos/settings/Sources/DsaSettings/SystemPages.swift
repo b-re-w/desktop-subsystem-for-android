@@ -80,20 +80,26 @@ struct GeneralPage: View {
     }
 }
 
-/// One line of the memory page.
+/// One line of the memory page. The apps have icons; the page's other rows start at their name.
 struct MemoryRowView: View {
     let row: MemoryRow
+    let isApp: Bool
 
     var body: some View {
         LabeledContent {
             Text(row.size).monospacedDigit()
         } label: {
-            RowLabel(title: row.label, detail: row.detail)
+            HStack(spacing: 10) {
+                if isApp {
+                    PngImage(data: row.icon)
+                }
+                RowLabel(title: row.label, detail: row.detail)
+            }
         }
     }
 }
 
-/// Memory: the limit, the VM's size, the host processes, and Android's breakdown.
+/// Memory: the limit, what Android and DSA hold of this Mac's memory, and each thing that holds it.
 struct MemoryPage: View {
     @ObservedObject var vm: MemoryViewModel
     @ObservedObject var settings: SettingsViewModel
@@ -117,49 +123,23 @@ struct MemoryPage: View {
                 .disabled(!settings.canChange)
                 .accessibilityLabel(T("MemoryLimitCard.Header"))
                 .accessibilityHint(T("MemoryLimitCard.Description"))
-                if vm.hasVmSize {
-                    ValueRow(title: T("MemoryVmSizeCard.Header"), detail: T("MemoryVmSizeCard.Description"), value: vm.vmSize)
-                    if vm.guestReported {
-                        LabeledContent(T("MemoryGuestUsedLabel.Text"), value: vm.guestUsed)
-                    }
-                    if vm.hasVmBeyondGuest {
-                        LabeledContent(T("MemoryBeyondGuestLabel.Text"), value: vm.vmBeyondGuest)
-                    }
-                }
             }
-            Section(heading: T("MemoryHostHeader.Text")) {
-                ValueRow(title: T("MemoryHostTotalCard.Header"), detail: T("MemoryHostTotalCard.Description"), value: vm.hostTotal)
-                ForEach(Array(vm.hostRows.enumerated()), id: \.offset) { MemoryRowView(row: $0.element) }
-                if vm.hostNotRunning {
+            Section {
+                ValueRow(title: T("MemoryHostTotalCard.Header"), value: vm.total, below: vm.split)
+                Note(text: T("Memory_Meaning"))
+                if vm.notRunning {
                     Text(T("MemoryHostNone.Text")).foregroundStyle(.secondary)
                 }
             }
-            Section(heading: T("MemoryGuestHeader.Text")) {
-                if vm.guestReported {
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack {
-                            Text(T("MemoryGuestTotalCard.Header"))
-                            Spacer()
-                            Text("\(vm.guestAvailable) \(T("MemoryAvailableOf.Text")) \(vm.guestTotal)").monospacedDigit()
-                        }
-                        ProgressView(value: vm.guestUsedFraction)
-                            .accessibilityLabel(T("MemoryGuestTotalCard.Header"))
-                        Note(text: vm.guestAge)
+            ForEach(vm.parts) { part in
+                Section(heading: "\(part.title) (\(part.size))") {
+                    ForEach(Array(part.rows.enumerated()), id: \.offset) {
+                        MemoryRowView(row: $0.element, isApp: part.isApps)
                     }
-                    ForEach(Array(vm.guestRows.enumerated()), id: \.offset) { MemoryRowView(row: $0.element) }
-                } else {
-                    Banner(kind: .info, title: T("MemoryGuestNoneBar.Title"), message: T("MemoryGuestNoneBar.Message"),
-                           announces: false)
-                }
-            }
-            if vm.kernelReported {
-                Section(heading: T("MemoryKernelHeader.Text")) {
-                    ForEach(Array(vm.kernelRows.enumerated()), id: \.offset) { MemoryRowView(row: $0.element) }
-                }
-            }
-            if vm.guestReported {
-                Section(heading: T("MemoryTopHeader.Text")) {
-                    ForEach(Array(vm.guestProcessRows.enumerated()), id: \.offset) { MemoryRowView(row: $0.element) }
+                    if let more = part.moreText {
+                        Button(more) { vm.toggle(part.part) }
+                            .accessibilityHint(part.title)
+                    }
                 }
             }
         }
@@ -170,7 +150,7 @@ struct MemoryPage: View {
         // The numbers are live: one `dsa memory --watch` process runs while the page is seen,
         // reads the report once a second over one connection and says it when it changed, and
         // ends the moment the page is left or its window is minimised, hidden or covered.
-        // Nothing tells how much memory a VM uses as it changes.
+        // macOS does not say when the memory a process has changes.
         .background(WindowVisibility { visible in
             windowVisible = visible
             live.update(appeared: appeared, windowVisible: visible) { await vm.follow() }

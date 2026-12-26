@@ -3,6 +3,7 @@
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -65,14 +66,14 @@ impl State {
     }
 }
 
-fn guard(config: &RootElevationConfig) -> io::Result<()> {
+fn guard(control: &Path, config: &RootElevationConfig) -> io::Result<()> {
     update_guard(config, |line| {
-        let mut file = std::fs::OpenOptions::new().write(true).open(GUARD)?;
+        let mut file = std::fs::OpenOptions::new().write(true).open(control)?;
         file.write_all(line.as_bytes())
     })
 }
 
-fn init_fd(name: &str) -> io::Result<i32> {
+pub(crate) fn init_fd(name: &str) -> io::Result<i32> {
     let value = std::env::var(format!("ANDROID_SOCKET_{name}"))
         .map_err(|_| io::Error::new(io::ErrorKind::NotFound, "init did not pass a socket"))?;
     value
@@ -101,6 +102,8 @@ pub fn run() -> io::Result<()> {
     if unsafe { libc::listen(app_fd, 32) } != 0 || unsafe { libc::listen(relay_fd, 4) } != 0 {
         return Err(io::Error::last_os_error());
     }
+    // The daemon waits for this to connect.
+    crate::su_watch::say_listening(std::path::Path::new(crate::su_relay::HELPER_SOCKET))?;
     // SAFETY: app_fd is owned by this process and is a stream socket from init.
     let apps = unsafe { UnixListener::from_raw_fd(app_fd) };
     let mut seed = [0; 8];
@@ -161,51 +164,58 @@ pub fn run() -> io::Result<()> {
         if daemon.peer_uid()? != SYSTEM_UID {
             continue;
         }
-        {
-            let mut state = state.lock().unwrap_or_else(|e| e.into_inner());
-            state.daemon = Some(Arc::clone(&daemon));
-        }
-        while let Ok(bytes) = daemon.recv() {
-            match dsa_protocol::decode(&bytes).ok().and_then(|e| e.body) {
-                Some(Body::RootElevationConfig(config)) => {
-                    relay.apply_config(&config);
-                    let mut state = state.lock().unwrap_or_else(|e| e.into_inner());
-                    state.config = None;
-                    state.generation = state.generation.wrapping_add(1);
-                    if let Err(error) = guard(&config) {
-                        state.terminate_disallowed();
-                        eprintln!("su helper: could not update the guard: {error}");
-                        break;
-                    }
-                    state.config = Some(config.clone());
-                    state.terminate_disallowed();
-                    if daemon
-                        .send(&dsa_protocol::encode(&Envelope {
-                            body: Some(Body::RootElevationConfig(config)),
-                        }))
-                        .is_err()
-                    {
-                        break;
-                    }
-                }
-                Some(Body::SuDecision(decision)) => {
-                    relay.decide(&decision);
-                }
-                _ => break,
-            }
-        }
-        {
-            let mut state = state.lock().unwrap_or_else(|e| e.into_inner());
-            state.config = None;
-            state.daemon = None;
-            state.generation = state.generation.wrapping_add(1);
-            state.terminate_disallowed();
-            if let Err(error) = guard(&RootElevationConfig::default()) {
-                eprintln!("su helper: could not clear the guard: {error}");
-            }
-        }
-        relay.cancel_all();
+        serve_daemon(daemon, &state, &relay, Path::new(GUARD));
     }
+}
+
+/// Follows the control daemon on its connection `daemon` until it ends: each configuration goes
+/// to the kernel's guard at `control` first, then to this helper, and back to the daemon as the
+/// word that it holds.
+fn serve_daemon(daemon: Arc<Packet>, state: &Mutex<State>, relay: &SuRelay, control: &Path) {
+    {
+        let mut state = state.lock().unwrap_or_else(|e| e.into_inner());
+        state.daemon = Some(Arc::clone(&daemon));
+    }
+    while let Ok(bytes) = daemon.recv() {
+        match dsa_protocol::decode(&bytes).ok().and_then(|e| e.body) {
+            Some(Body::RootElevationConfig(config)) => {
+                relay.apply_config(&config);
+                let mut state = state.lock().unwrap_or_else(|e| e.into_inner());
+                state.config = None;
+                state.generation = state.generation.wrapping_add(1);
+                if let Err(error) = guard(control, &config) {
+                    state.terminate_disallowed();
+                    eprintln!("su helper: could not update the guard: {error}");
+                    break;
+                }
+                state.config = Some(config.clone());
+                state.terminate_disallowed();
+                if daemon
+                    .send(&dsa_protocol::encode(&Envelope {
+                        body: Some(Body::RootElevationConfig(config)),
+                    }))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+            Some(Body::SuDecision(decision)) => {
+                relay.decide(&decision);
+            }
+            _ => break,
+        }
+    }
+    {
+        let mut state = state.lock().unwrap_or_else(|e| e.into_inner());
+        state.config = None;
+        state.daemon = None;
+        state.generation = state.generation.wrapping_add(1);
+        state.terminate_disallowed();
+        if let Err(error) = guard(control, &RootElevationConfig::default()) {
+            eprintln!("su helper: could not clear the guard: {error}");
+        }
+    }
+    relay.cancel_all();
 }
 
 fn reply(stream: &mut UnixStream, kind: u8, payload: &[u8]) -> io::Result<()> {
@@ -371,6 +381,223 @@ mod tests {
         assert!(!reserve_call(&active));
         active.fetch_sub(1, Ordering::AcqRel);
         assert!(reserve_call(&active));
+    }
+
+    /// A helper whose control daemon is `host`, with a file for the kernel's guard.
+    struct Served {
+        host: Option<Packet>,
+        state: Arc<Mutex<State>>,
+        relay: Arc<SuRelay>,
+        control: std::path::PathBuf,
+        daemon: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl Served {
+        fn new(name: &str) -> Served {
+            let mut fd = [-1; 2];
+            // SAFETY: fd points to two writable descriptors.
+            let made = unsafe {
+                libc::socketpair(libc::AF_UNIX, libc::SOCK_SEQPACKET, 0, fd.as_mut_ptr())
+            };
+            assert_eq!(made, 0);
+            // SAFETY: socketpair returned distinct owned descriptors.
+            let (helper, host) =
+                unsafe { (Packet::from_raw_fd(fd[0]), Packet::from_raw_fd(fd[1])) };
+            let control =
+                std::env::temp_dir().join(format!("dsa-su-{name}-{}", std::process::id()));
+            std::fs::write(&control, "").unwrap();
+            let state = Arc::new(Mutex::new(State::default()));
+            let relay = Arc::new(SuRelay::new());
+            let daemon = {
+                let (state, relay) = (Arc::clone(&state), Arc::clone(&relay));
+                let control = control.clone();
+                std::thread::spawn(move || serve_daemon(Arc::new(helper), &state, &relay, &control))
+            };
+            Served {
+                host: Some(host),
+                state,
+                relay,
+                control,
+                daemon: Some(daemon),
+            }
+        }
+
+        fn send(&self, body: Body) {
+            let envelope = dsa_protocol::encode(&Envelope { body: Some(body) });
+            self.host.as_ref().unwrap().send(&envelope).unwrap();
+        }
+
+        fn hear(&self) -> Body {
+            let bytes = self.host.as_ref().unwrap().recv().unwrap();
+            dsa_protocol::decode(&bytes).unwrap().body.unwrap()
+        }
+
+        /// Sets the level of the app that runs as this test, once the guard has it, and gives
+        /// what the kernel's guard was last told.
+        fn set(&self, enabled: bool, level: dsa_protocol::control::RootLevel) -> String {
+            std::fs::write(&self.control, "").unwrap();
+            let config = RootElevationConfig {
+                enabled,
+                apps: vec![dsa_protocol::control::RootApp {
+                    package: "com.example.app".into(),
+                    uid: uid(),
+                    level: level.into(),
+                }],
+            };
+            self.send(Body::RootElevationConfig(config.clone()));
+            let Body::RootElevationConfig(held) = self.hear() else {
+                panic!("the helper says which configuration holds")
+            };
+            assert_eq!(held, config);
+            std::fs::read_to_string(&self.control).unwrap()
+        }
+
+        /// The app runs `su -c id`; `approve` is the host's answer. What the app is told, with
+        /// its exit code.
+        fn su(&self, approve: bool) -> (Vec<u8>, i32) {
+            let (mut app, server) = UnixStream::pair().unwrap();
+            let (state, relay) = (Arc::clone(&self.state), Arc::clone(&self.relay));
+            let call = std::thread::spawn(move || {
+                call_with(server, state, relay, |mut stream, command, _, _, _| {
+                    assert_eq!(command.as_deref(), Some("id"));
+                    reply(&mut stream, su_wire::STDOUT, b"uid=0")?;
+                    reply(&mut stream, su_wire::EXIT, &0i32.to_be_bytes())
+                })
+            });
+            let start = Frame {
+                kind: su_wire::START,
+                payload: [vec![0, 1, 0, 0, 0, 0], b"id".to_vec()].concat(),
+            };
+            su_wire::write_frame(&mut app, &start).unwrap();
+            let Body::SuRequest(asked) = self.hear() else {
+                panic!("the host is asked")
+            };
+            assert_eq!(
+                (asked.package.as_str(), asked.uid),
+                ("com.example.app", uid())
+            );
+            self.send(Body::SuDecision(dsa_protocol::control::SuDecision {
+                request_id: asked.request_id,
+                approved: approve,
+                reason: String::from(if approve { "" } else { "the user refused" }),
+            }));
+            let said = su_wire::read_frame(&mut app).unwrap().payload;
+            let exit = su_wire::read_frame(&mut app).unwrap().payload;
+            call.join().unwrap().unwrap();
+            (said, i32::from_be_bytes(exit.try_into().unwrap()))
+        }
+    }
+
+    impl Drop for Served {
+        fn drop(&mut self) {
+            drop(self.host.take());
+            if let Some(daemon) = self.daemon.take() {
+                let _ = daemon.join();
+            }
+            let _ = std::fs::remove_file(&self.control);
+        }
+    }
+
+    fn uid() -> u32 {
+        // SAFETY: geteuid takes no pointers and always succeeds.
+        unsafe { libc::geteuid() }
+    }
+
+    /// The whole way of a su in the guest, from the host's setting to the command: the kernel's
+    /// guard shows su to the app before the helper says the setting holds, and what runs is the
+    /// host's word alone.
+    #[test]
+    fn fr35_an_approved_su_runs_and_a_refused_one_does_not_for_each_level() {
+        use dsa_protocol::control::RootLevel;
+        let served = Served::new("levels");
+        let shown = format!("allow {}\n", uid());
+        // User 0 is never one of Android's apps: run as root, the guard names nobody.
+        let app = uid() != 0;
+        for level in [RootLevel::Ask, RootLevel::Remember] {
+            let guard = served.set(true, level);
+            assert!(guard.starts_with("reset\npath /system/bin/su\n"), "{guard}");
+            assert!(guard.ends_with("enable\n"), "{guard}");
+            assert_eq!(guard.contains(&shown), app, "{guard}");
+            if app {
+                assert_eq!(served.su(true), (b"uid=0".to_vec(), 0), "{level:?}");
+                let (said, exit) = served.su(false);
+                assert_eq!(said, b"su: the user refused\n", "{level:?}");
+                assert_eq!(exit, 1);
+            }
+        }
+        // An app that is off, and every app while root is off, has no su to run at all.
+        for (enabled, level) in [(true, RootLevel::Off), (false, RootLevel::Remember)] {
+            let guard = served.set(enabled, level);
+            assert!(!guard.contains("allow"), "{guard}");
+        }
+    }
+
+    /// The user turns root off while an app has su open and waits for the approval: the guard is
+    /// told to hide su from all, the approval that comes after runs nothing, and whoever still
+    /// reaches the helper is refused without the host being asked.
+    #[test]
+    fn fr35_turning_the_feature_off_hides_su_at_once() {
+        use dsa_protocol::control::RootLevel;
+        if uid() == 0 {
+            // User 0 is never one of Android's apps, so it has no su to lose.
+            return;
+        }
+        let served = Served::new("off");
+        served.set(true, RootLevel::Ask);
+        let start = Frame {
+            kind: su_wire::START,
+            payload: vec![0, 0, 0, 0, 0, 0],
+        };
+        let open = || {
+            let (mut app, server) = UnixStream::pair().unwrap();
+            let (state, relay) = (Arc::clone(&served.state), Arc::clone(&served.relay));
+            let call = std::thread::spawn(move || {
+                call_with(server, state, relay, |_, _, _, _, _| {
+                    panic!("a command ran as root after root was turned off")
+                })
+            });
+            su_wire::write_frame(&mut app, &start).unwrap();
+            (app, call)
+        };
+        let (mut app, call) = open();
+        let Body::SuRequest(asked) = served.hear() else {
+            panic!("the host is asked")
+        };
+
+        let guard = served.set(false, RootLevel::Ask);
+        assert!(guard.starts_with("reset\npath /system/bin/su\n"), "{guard}");
+        assert!(guard.ends_with("disable\n"), "{guard}");
+        assert!(!guard.contains("allow"), "{guard}");
+
+        served.send(Body::SuDecision(dsa_protocol::control::SuDecision {
+            request_id: asked.request_id,
+            approved: true,
+            reason: String::new(),
+        }));
+        let said = su_wire::read_frame(&mut app).unwrap();
+        assert_eq!(said.kind, su_wire::STDERR);
+        let exit = su_wire::read_frame(&mut app).unwrap();
+        assert_eq!(exit.payload, 1i32.to_be_bytes());
+        call.join().unwrap().unwrap();
+
+        let (_app, call) = open();
+        let refused = call.join().unwrap().unwrap_err();
+        assert_eq!(refused.kind(), io::ErrorKind::PermissionDenied);
+    }
+
+    /// A kernel without the guard would show su to every app, so no setting holds there.
+    #[test]
+    fn fr34_no_setting_holds_where_the_kernel_has_no_guard() {
+        let mut served = Served::new("no-guard");
+        std::fs::remove_file(&served.control).unwrap();
+        served.send(Body::RootElevationConfig(RootElevationConfig {
+            enabled: true,
+            apps: Vec::new(),
+        }));
+        served.daemon.take().unwrap().join().unwrap();
+        // The helper let the connection go, and never said the setting holds.
+        assert!(served.host.as_ref().unwrap().recv().is_err());
+        assert!(served.state.lock().unwrap().config.is_none());
     }
 
     #[test]

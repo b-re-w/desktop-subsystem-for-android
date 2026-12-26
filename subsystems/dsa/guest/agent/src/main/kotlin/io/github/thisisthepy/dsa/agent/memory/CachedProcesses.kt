@@ -139,6 +139,10 @@ object ProcessRecords {
  * after it was ended waits twice as long the next time, up to [MAX_IDLE_MILLIS], so work that
  * keeps restarting does not cost a process start every few seconds.
  *
+ * A cached process the host's graphics renderer waits for ([waitedFor]) is ended as soon as it is
+ * cached, without the wait: the renderer cannot end while the process keeps pictures there, and
+ * costs more than any process start. Everything else about whether it may be ended stays.
+ *
  * Never ended: a persistent process, the system's own, the agent, Google Play services' main
  * processes ([KEPT_PROCESSES], which keep push messages arriving), a process whose packages
  * have a task (a shown or minimized window) or run a foreground service, and any process that
@@ -157,8 +161,9 @@ object ProcessRecords {
  * changed ([BackgroundProcesses.follow]: a process started or ended, its foreground activities
  * or services changed, an app's uid crossed the service or the perceptible level, or one
  * process's score changed), when the tasks change, on each connection, and at the moment the
- * first process followed becomes due to end. While nothing changes and nothing is due, nothing wakes. Only when the
- * activity manager's changes cannot be followed does it look every [FALLBACK_INTERVAL_MILLIS].
+ * first process followed becomes due to end. While nothing changes and nothing is due, nothing
+ * wakes. When the activity manager's changes cannot be followed that is an error, and it is said
+ * once: the processes are then looked at for the other reasons alone.
  *
  * Each process ended is logged with its memory: `ended cached <name> (pid N, cached T s, no
  * task window): PSS P MiB, R MiB resident and S MiB swapped out to zram`.
@@ -198,6 +203,9 @@ class CachedProcesses(
     /** Packages with a task, as the agent last read the tasks. */
     private var withTasks: Set<String> = emptySet()
 
+    /** The processes (by pid) the host's renderer waits for before it ends. */
+    private var waited: Set<Int> = emptySet()
+
     /** Since when each cached process (by pid) has been cached, as far as this has seen. */
     private val cached = HashMap<Int, Cached>()
 
@@ -213,9 +221,6 @@ class CachedProcesses(
     private val blocked = HashMap<Int, Long>()
 
     private var unreadable = false
-
-    /** Whether the activity manager tells of the processes' changes. */
-    private var following = false
 
     /** Whether boot has settled, after which changes are looked at. */
     private var settled = false
@@ -235,7 +240,7 @@ class CachedProcesses(
      * falls due.
      */
     fun start(firstDelayMillis: Long = FIRST_DELAY_MILLIS) {
-        following = try {
+        val following = try {
             processes.follow { uid -> scheduler.post { changed(uid) } }
         } catch (e: Exception) {
             log.warn("could not follow the activity manager's process changes", e)
@@ -244,7 +249,9 @@ class CachedProcesses(
         val looks = if (following) {
             "a look at each change of the processes and when one falls due"
         } else {
-            "a look every ${FALLBACK_INTERVAL_MILLIS / 1000} s, since the processes' changes cannot be followed"
+            // Said as the error it is: nothing takes the changes' place.
+            log.warn("the activity manager does not tell of its processes' changes; idle ones stay until a window opens or closes or the host connects")
+            "a look when a window opens or closes, when the host connects and when one falls due"
         }
         log.info(
             "ending app processes left cached (after ${idleMillis / 1000} s) or running only services " +
@@ -273,7 +280,7 @@ class CachedProcesses(
 
     /** Looks once, right after whatever else is waiting; changes in a burst share one look. */
     private fun lookSoon() {
-        if (!settled || !following || lookPosted) return
+        if (!settled || lookPosted) return
         lookPosted = true
         scheduler.post {
             lookPosted = false
@@ -289,7 +296,7 @@ class CachedProcesses(
             log.warn("looking for idle cached processes failed", e)
         }
         val now = clock()
-        val next = if (following) nextDue(now) else now + FALLBACK_INTERVAL_MILLIS
+        val next = nextDue(now)
         val posted = dueAt
         if (next == null) {
             // A look posted for a process that is gone does nothing when its time comes.
@@ -317,7 +324,7 @@ class CachedProcesses(
         for (process in lastRunning) {
             if ((blocked[process.pid] ?: Long.MIN_VALUE) > now) continue
             val at = when {
-                endable(process) -> cached[process.pid]?.let { it.since + idleFor(process.name, now) }
+                endable(process) -> cached[process.pid]?.let { it.since + cachedIdleFor(process, now) }
                 serviceEndable(process) -> serving[process.pid]?.let {
                     it.since + idleFor(process.name, now, serviceIdleMillis, MAX_SERVICE_IDLE_MILLIS)
                 }
@@ -335,6 +342,15 @@ class CachedProcesses(
         lookSoon()
     }
 
+    /** The host's renderer waits for the processes [pids] now, and for no other. */
+    fun waitedFor(pids: Set<Int>) {
+        val new = pids - waited
+        waited = pids
+        if (new.isEmpty()) return
+        blocked.keys.removeAll(new)
+        lookSoon()
+    }
+
     /** Looks at the processes once, and ends those that have been cached long enough. */
     fun check() {
         // Without the host the agent does not hear of the tasks, so which processes have a
@@ -349,7 +365,7 @@ class CachedProcesses(
         }
         lastRunning = running
         follow(running, now)
-        val idleCached = running.filter { endable(it) && cachedFor(it, now) >= idleFor(it.name, now) }
+        val idleCached = running.filter { endable(it) && cachedFor(it, now) >= cachedIdleFor(it, now) }
         val idleServing = running.filter {
             serviceEndable(it) && servingFor(it, now) >= idleFor(it.name, now, serviceIdleMillis, MAX_SERVICE_IDLE_MILLIS)
         }
@@ -542,6 +558,10 @@ class CachedProcesses(
     private fun cachedFor(process: AppProcess, now: Long): Long =
         cached[process.pid]?.let { now - it.since } ?: 0L
 
+    /** How long [process] must stay cached before it is ended: not at all while waited for. */
+    private fun cachedIdleFor(process: AppProcess, now: Long): Long =
+        if (process.pid in waited) 0L else idleFor(process.name, now)
+
     /** How long [name] must stay cached before it is ended: longer when it keeps coming back. */
     private fun idleFor(
         name: String,
@@ -599,12 +619,6 @@ class CachedProcesses(
     }
 
     companion object {
-        /**
-         * How often the processes are looked at when the activity manager's changes cannot be
-         * followed: with nothing to wake on, a look on the clock is all that finds an idle one.
-         */
-        const val FALLBACK_INTERVAL_MILLIS = 15_000L
-
         /**
          * How long a process stays cached before it is ended: past the quiet spell after a
          * job or a bound call ends, in which the same work often comes back.

@@ -96,7 +96,7 @@ git -C $GfxstreamDir clean -fdx
 # AMD desktop GPUs, Intel Arc), even though the renderer decodes ASTC on the GPU for Vulkan apps
 # there, and the log does not say whether ASTC is native, decoded on the GPU or unavailable.
 # Without 0037 every byte of a guest's host-visible memory and of a gralloc buffer's CPU upload
-# or read back crosses the stream, even where the service shares graphics memory with the VM.
+# or read back crosses the stream, even where the service shares graphics memory with the guest.
 # Without 0038 the renderer does not compile with GCC 15 (Ubuntu 26.04): four headers use
 # uint32_t and friends but leave <cstdint> to what libstdc++'s <memory>, <string> or
 # <functional> used to include, and GCC 15's no longer do.
@@ -140,8 +140,19 @@ git -C $GfxstreamDir clean -fdx
 # memory handle type leaves the renderer no format, and it stops itself at every start.
 # Without 0057 a renderer whose instance has no device UUID (Dozen) shows a guest no device, and
 # ANGLE fails every display.
-# Without 0058 the host does not learn where a composed frame differs from the one before it,
+# Without 0058 a guest that asks whether a hardware buffer format is supported without asking
+# for its external memory properties, as Android's swapchain does, ends the renderer on Dozen,
+# which writes those properties through a null pointer.
+# Without 0059 a read of a ColorBuffer that found nothing to read answers as if it read, and the
+# guest copies untouched memory, zeros, into the buffer a CPU reads.
+# Without 0060 the host does not learn where a composed frame differs from the one before it,
 # and the desktop's compositor is told the whole window changed on every frame.
+# Without 0061 the host does not learn which guest processes still have a ColorBuffer, and an idle
+# renderer that ends leaves the pictures of the apps that go on empty.
+# Without 0062 a render thread whose guest process never sends the number it waits for keeps a
+# whole core busy for ever, and what any guest process leaves behind is not freed any more.
+# Without 0063 the renderer makes no display for a task's frames that hold no secure layer, and
+# the window of every such task stays empty.
 # A patch that does not apply stops the fetch.
 $PatchDir = Join-Path $RepoRoot "patches/gfxstream"
 $Patches = @(Get-ChildItem -Path $PatchDir -Filter "0001-*.patch") +
@@ -198,7 +209,12 @@ $Patches = @(Get-ChildItem -Path $PatchDir -Filter "0001-*.patch") +
     @(Get-ChildItem -Path $PatchDir -Filter "0055-*.patch") +
     @(Get-ChildItem -Path $PatchDir -Filter "0056-*.patch") +
     @(Get-ChildItem -Path $PatchDir -Filter "0057-*.patch") +
-    @(Get-ChildItem -Path $PatchDir -Filter "0058-*.patch")
+    @(Get-ChildItem -Path $PatchDir -Filter "0058-*.patch") +
+    @(Get-ChildItem -Path $PatchDir -Filter "0059-*.patch") +
+    @(Get-ChildItem -Path $PatchDir -Filter "0060-*.patch") +
+    @(Get-ChildItem -Path $PatchDir -Filter "0061-*.patch") +
+    @(Get-ChildItem -Path $PatchDir -Filter "0062-*.patch") +
+    @(Get-ChildItem -Path $PatchDir -Filter "0063-*.patch")
 foreach ($Patch in $Patches) {
     Write-Host "Applying patch: $($Patch.Name)"
     git -C $GfxstreamDir apply --recount $Patch.FullName

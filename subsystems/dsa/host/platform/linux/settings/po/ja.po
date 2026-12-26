@@ -51,107 +51,8 @@ msgstr "停止中"
 msgid "Not ready"
 msgstr "準備ができていません"
 
-msgid "Virtual machine (crosvm)"
-msgstr "仮想マシン (crosvm)"
-
-msgid "Window manager"
-msgstr "ウィンドウマネージャー"
-
-msgid "Graphics renderer"
-msgstr "グラフィックスレンダラー"
-
-msgid "App window"
-msgstr "アプリウィンドウ"
-
-msgid "Service"
-msgstr "サービス"
-
-msgid "Other process"
-msgstr "その他のプロセス"
-
-msgid "Process {0}, {1} private"
-msgstr "プロセス {0}、プライベート {1}"
-
-msgid "Process {0}, {1} private. Shared by every user of this computer."
-msgstr "プロセス {0}、プライベート {1}。このコンピューターのすべてのユーザーが共有します。"
-
-msgid "Apps and system"
-msgstr "アプリとシステム"
-
-msgid "{0} in memory, {1} compressed"
-msgstr "メモリ上 {0}、圧縮 {1}"
-
-msgid "Google Play services"
-msgstr "Google Play 開発者サービス"
-
-msgid "The Google apps you installed, {0} processes: {1}"
-msgstr "インストールした Google アプリ、{0} 個のプロセス: {1}"
-
 msgid "unknown"
 msgstr "不明"
-
-msgid "Cache"
-msgstr "キャッシュ"
-
-msgid "File contents kept in memory. Android drops them when it needs the memory."
-msgstr "メモリに保持されたファイルの内容です。メモリが必要になると Android が解放します。"
-
-msgid "Kernel caches"
-msgstr "カーネルキャッシュ"
-
-msgid "Kernel caches the kernel can free on demand."
-msgstr "カーネルが必要に応じて解放できるキャッシュです。"
-
-msgid "Shared memory"
-msgstr "共有メモリ"
-
-msgid "Compressed memory"
-msgstr "圧縮メモリ"
-
-msgid "Holds {0} of pages, compressed"
-msgstr "{0} 分のページを圧縮して保持しています"
-
-msgid "Free"
-msgstr "空き"
-
-msgid "Kernel objects"
-msgstr "カーネルオブジェクト"
-
-msgid "Memory the kernel keeps for its own data and cannot reclaim"
-msgstr "カーネルが自身のデータ用に確保し、回収できないメモリ"
-
-msgid "Thread stacks"
-msgstr "スレッドスタック"
-
-msgid "Page tables"
-msgstr "ページテーブル"
-
-msgid "Kernel mappings (vmalloc)"
-msgstr "カーネルマッピング (vmalloc)"
-
-msgid "Per-CPU data"
-msgstr "CPU ごとのデータ"
-
-msgid "Drivers"
-msgstr "ドライバー"
-
-msgid "What no counter names, such as GPU and DMA buffers"
-msgstr "GPU や DMA バッファーなど、どのカウンターにも表れないメモリ"
-
-msgid "Reserved at boot"
-msgstr "起動時に予約"
-
-msgid "Kernel code, page structures and buffers, of {0} given; contiguous area {1}"
-msgstr "割り当てられた {0} のうち、カーネルコード、ページ構造体、バッファー。連続領域 {1}"
-
-msgid "Process {0}"
-msgstr "プロセス {0}"
-
-msgid "Process {0}, Google Play services"
-msgstr "プロセス {0}、Google Play 開発者サービス"
-
-msgid "Automatic"
-msgstr "自動"
 
 msgid "The GPU of the primary monitor (recommended)"
 msgstr "プライマリモニターの GPU (推奨)"
@@ -279,14 +180,20 @@ msgstr "Android がアプリをインストールする対象: {0}"
 msgid "Android is not running, so what it supports now is not known."
 msgstr "Android が実行されていないため、現在の対応状況はわかりません。"
 
-msgid "Connected through this computer (NAT). Android apps see it as Wi-Fi, with no data charges."
-msgstr "このコンピューターを経由して接続しています (NAT)。Android アプリからは、通信料のかからない Wi-Fi として見えます。"
-
-msgid "Connected to this computer's network as a device of its own (advanced networking)."
-msgstr "このコンピューターのネットワークに独立したデバイスとして接続しています (高度なネットワーク)。"
-
 msgid "Android is not running, so it has no network yet."
 msgstr "Android が実行されていないため、まだネットワークはありません。"
+
+msgid "Ethernet"
+msgstr "イーサネット"
+
+msgid "Wi-Fi"
+msgstr "Wi-Fi"
+
+msgid "Mobile data"
+msgstr "モバイル データ"
+
+msgid "Not connected"
+msgstr "接続されていません"
 
 msgid "The DSA service does not report the network. Update DSA to see it."
 msgstr "DSA サービスがネットワークの情報を返しません。表示するには DSA をアップデートしてください。"
@@ -627,8 +534,8 @@ msgstr "{0} は Android に届きませんでした。{1}"
 msgid "State"
 msgstr "状態"
 
-msgid "Desktop Subsystem for Android™ runs Android in its own lightweight virtual machine and shows each app in its own window."
-msgstr "Desktop Subsystem for Android™ は Android を専用の軽量仮想マシンで実行し、アプリをそれぞれ専用のウィンドウで表示します。"
+msgid "Desktop Subsystem for Android™ runs Android's kernel as a program of this computer and shows each app in its own window."
+msgstr "Desktop Subsystem for Android™ は Android のカーネルをこのコンピューターのプログラムとして実行し、各アプリを独自のウィンドウに表示します。"
 
 msgid "Android"
 msgstr "Android"
@@ -675,56 +582,230 @@ msgstr "DSA サービスに状態をもう一度問い合わせます。"
 msgid "Something went wrong"
 msgstr "問題が発生しました"
 
-msgid "On this computer"
-msgstr "このコンピューター上"
-
-msgid "In use on this computer"
-msgstr "このコンピューターで使用中"
-
-msgid "The RAM the virtual machine, the window manager, the graphics renderer, the app windows and the service hold now."
-msgstr "仮想マシン、ウィンドウマネージャー、グラフィックスレンダラー、アプリウィンドウ、サービスが現在使用している RAM です。"
-
-msgid "Android's VM now"
-msgstr "現在の Android の VM"
-
-msgid "The memory the VM holds on this computer, and how much of it Android uses"
-msgstr "VM がこのコンピューターで確保しているメモリと、そのうち Android が使用している量"
-
-msgid "Inside Android"
-msgstr "Android の内部"
-
-msgid "Available to Android"
-msgstr "Android が使用可能"
-
 msgid "Android's kernel"
 msgstr "Android のカーネル"
-
-msgid "Largest processes"
-msgstr "メモリ使用量の多いプロセス"
 
 msgid "Memory limit"
 msgstr "メモリの上限"
 
-msgid "The most memory Android may grow to. Android takes only what it needs and returns the rest at once. Automatic sets no fixed limit: up to this computer's memory less what Linux keeps. Takes effect the next time Android starts."
-msgstr "Android が使えるメモリの最大量です。Android は必要な分だけ使い、残りはすぐに返します。「自動」では固定の上限はなく、このコンピューターのメモリから Linux が確保する分を除いた量まで使えます。次回の Android 起動時に反映されます。"
+msgid "In use by Android and DSA"
+msgstr "Android と DSA が使用中"
+
+msgid "{0} private + {1} shared"
+msgstr "専用 {0} + 共有 {1}"
+
+msgid "{0} private. What processes share could not be counted."
+msgstr "専用 {0}。プロセスが共有している量は計算できませんでした。"
+
+msgid "Private is what each process has alone. Shared is what several processes use together; a list of processes leaves it out or counts it for each."
+msgstr "専用は各プロセスだけが持つ分です。共有は複数のプロセスが一緒に使う分です。プロセスの一覧はこれを省くか、プロセスごとに数えます。"
+
+msgid "Android's system"
+msgstr "Android のシステム"
+
+msgid "DSA's programs on this computer"
+msgstr "このコンピューターの DSA のプログラム"
+
+msgid "In front"
+msgstr "前面"
+
+msgid "In the background"
+msgstr "バックグラウンド"
+
+msgid "Cached"
+msgstr "キャッシュ済み"
+
+msgid "{0} processes"
+msgstr "{0} 個のプロセス"
+
+msgid "Show {0} more"
+msgstr "あと {0} 件を表示"
+
+msgid "Show fewer"
+msgstr "折りたたむ"
+
+msgid "The most memory Android may use, if you want to set one. Nothing is reserved: Android takes only what it needs and gives the rest back. Applies from the next start of Android."
+msgstr "上限を決めたいときに選ぶ、Android が使える最大のメモリです。予約はしません。Android は必要な分だけ使い、残りは返します。次に Android を開始したときから有効です。"
+
+msgid "No limit"
+msgstr "上限なし"
+
+msgid "Runs Android's programs and decides what each may reach"
+msgstr "Android のプログラムを動かし、それぞれが何に触れてよいかを決めます"
+
+msgid "Memory programs share"
+msgstr "プログラムが共有するメモリ"
+
+msgid "Pictures and data that Android's programs hand to each other without copying"
+msgstr "Android のプログラムがコピーせずに渡し合う画像とデータ"
+
+msgid "Contents of files"
+msgstr "ファイルの内容"
+
+msgid "Parts of Android's files kept so they open at once"
+msgstr "すぐ開けるように残してある Android のファイルの一部"
+
+msgid "File names"
+msgstr "ファイル名"
+
+msgid "Names of files and folders the kernel remembers, given back when room is needed"
+msgstr "カーネルが覚えているファイルとフォルダーの名前。場所が必要になると手放します"
+
+msgid "The kernel's records"
+msgstr "カーネルの記録"
+
+msgid "What it notes about programs, connections and open files"
+msgstr "プログラム、接続、開いているファイルについての覚え書き"
+
+msgid "Memory maps"
+msgstr "メモリの地図"
+
+msgid "Where the memory of each program is"
+msgstr "各プログラムのメモリがどこにあるか"
+
+msgid "Kernel stacks"
+msgstr "カーネルのスタック"
+
+msgid "What the kernel needs for each thread while it works for it"
+msgstr "カーネルが各スレッドのために働く間に使う場所"
+
+msgid "Lent to the graphics renderer"
+msgstr "グラフィックス レンダラーに貸したメモリ"
+
+msgid "Pictures and commands that Android and DSA's own programs both use"
+msgstr "Android と DSA のプログラムの両方が使う画像と命令"
+
+msgid "Held, not in use"
+msgstr "確保中、未使用"
+
+msgid "Free pieces that are too small to give back to this computer"
+msgstr "小さすぎてこのコンピューターに返せない空き"
+
+msgid "Everything else in the kernel"
+msgstr "カーネルのその他すべて"
+
+msgid "Its code and what no counter names"
+msgstr "カーネルのコードと、どのカウンターにも出ないもの"
+
+msgid "Memory Android's programs and its kernel share"
+msgstr "プログラムとカーネルが共有するメモリ"
+
+msgid "The kernel has not said yet what it is used for"
+msgstr "何に使っているか、カーネルがまだ答えていません"
+
+msgid "Android system"
+msgstr "Android システム"
+
+msgid "Keeps apps, windows, notifications and permissions working"
+msgstr "アプリ、ウィンドウ、通知、権限を動かし続けます"
+
+msgid "Screen composer"
+msgstr "画面の合成"
+
+msgid "Puts together what each window shows"
+msgstr "各ウィンドウに映るものをまとめます"
+
+msgid "App starter"
+msgstr "アプリの起動役"
+
+msgid "Starts every app from a prepared copy, so it opens fast"
+msgstr "用意しておいた写しから各アプリを始め、速く開くようにします"
+
+msgid "Sound, video and camera"
+msgstr "音声、動画、カメラ"
+
+msgid "Plays and records for the apps"
+msgstr "アプリのために再生と録音・録画をします"
+
+msgid "Connects the apps to the network, Wi-Fi and Bluetooth"
+msgstr "アプリをネットワーク、Wi-Fi、Bluetooth につなぎます"
+
+msgid "Hardware services"
+msgstr "ハードウェア サービス"
+
+msgid "Lets Android use this computer's screen, sensors, sound and other devices"
+msgstr "Android がこのコンピューターの画面、センサー、音声などを使えるようにします"
+
+msgid "Storage"
+msgstr "ストレージ"
+
+msgid "Looks after files, app installs and shared folders"
+msgstr "ファイル、アプリのインストール、共有フォルダーを受け持ちます"
+
+msgid "Keys and locks"
+msgstr "鍵とロック"
+
+msgid "Keeps the apps' keys and checks the screen lock"
+msgstr "アプリの鍵を保管し、画面ロックを確かめます"
+
+msgid "Notes what happens, to find faults"
+msgstr "不具合を見つけるために出来事を書き留めます"
+
+msgid "Basic services"
+msgstr "基本サービス"
+
+msgid "Starts Android's services and lets them find each other"
+msgstr "Android のサービスを始め、互いを見つけられるようにします"
+
+msgid "Contacts, calendar and downloads"
+msgstr "連絡先、カレンダー、ダウンロード"
+
+msgid "Data that several apps use"
+msgstr "複数のアプリが使うデータ"
+
+msgid "Web content"
+msgstr "ウェブの内容"
+
+msgid "Shows web pages inside apps"
+msgstr "アプリの中でウェブページを表示します"
+
+msgid "DSA in Android"
+msgstr "Android の中の DSA"
+
+msgid "Connects Android with this computer: windows, clipboard and files"
+msgstr "Android とこのコンピューターをつなぎます: ウィンドウ、クリップボード、ファイル"
+
+msgid "Google Play services"
+msgstr "Google Play 開発者サービス"
+
+msgid "What Google apps need: accounts, messages and updates"
+msgstr "Google アプリに必要なもの: アカウント、メッセージ、更新"
+
+msgid "Processes without a name yet"
+msgstr "まだ名前のないプロセス"
+
+msgid "They have just started, or Android's kernel has not said what they are"
+msgstr "始まったばかりか、何であるかを Android のカーネルがまだ答えていません"
+
+msgid "Window manager"
+msgstr "ウィンドウ マネージャー"
+
+msgid "Shows each Android app as a window of this computer"
+msgstr "Android アプリをそれぞれこのコンピューターのウィンドウとして表示します"
+
+msgid "Graphics renderer"
+msgstr "グラフィックス レンダラー"
+
+msgid "Draws the apps' pictures on the graphics card"
+msgstr "アプリの画像をグラフィックス カードで描きます"
+
+msgid "App windows"
+msgstr "アプリのウィンドウ"
+
+msgid "A program for each open app window"
+msgstr "開いているアプリのウィンドウごとに 1 つのプログラム"
+
+msgid "DSA service"
+msgstr "DSA サービス"
+
+msgid "Starts and stops Android for every user of this computer and answers the settings app"
+msgstr "このコンピューターの全ユーザーのために Android を開始・停止し、設定アプリに答えます"
 
 msgid "The memory could not be measured"
 msgstr "メモリを計測できませんでした"
 
-msgid "{0}: used by Android {1}, free, not yet returned {2}"
-msgstr "{0}: Android が使用 {1}、空きだが未返却 {2}"
-
 msgid "Android is not running, so it takes no memory on this computer."
 msgstr "Android が実行されていないため、このコンピューターのメモリを使っていません。"
-
-msgid "No report yet. Android reports how it uses its memory a few minutes after it starts."
-msgstr "まだ報告がありません。Android は起動して数分後に、メモリの使用状況を報告します。"
-
-msgid "Reported {0} seconds ago"
-msgstr "{0} 秒前に報告"
-
-msgid "{0} available of {1}"
-msgstr "{1} 中 {0} 使用可能"
 
 msgid "Render GPU"
 msgstr "レンダリング GPU"
@@ -975,41 +1056,53 @@ msgstr "既定値に戻しました。今すぐ使うには Android を再起動
 msgid "Android started again with this identity."
 msgstr "Android がこの ID で再起動しました。"
 
-msgid "Android's network"
-msgstr "Android のネットワーク"
-
 msgid "Connection"
 msgstr "接続"
-
-msgid "Address"
-msgstr "アドレス"
 
 msgid "DNS"
 msgstr "DNS"
 
-msgid "Answered by this computer's resolver, so its hosts file, VPN and DNS filters apply to Android apps."
-msgstr "このコンピューターのリゾルバーが応答するため、hosts ファイル、VPN、DNS フィルターが Android アプリにも適用されます。"
+msgid "Ports apps are listening on"
+msgstr "アプリが待ち受けているポート"
 
-msgid "This computer's resolver does not answer, so Android asks the network's DNS servers: {0}"
-msgstr "このコンピューターのリゾルバーが応答しないため、Android はネットワークの DNS サーバーに問い合わせます: {0}"
+msgid "Programs outside Android reach an open port at localhost. Each port is closed until you open it, and your choice is kept until the app is uninstalled. Closing a port refuses new connections; connections that are already open go on."
+msgstr "開いているポートには、Android の外のプログラムが localhost で接続できます。ポートは自分で開くまで閉じていて、選択はアプリをアンインストールするまで保存されます。ポートを閉じると新しい接続は拒否され、すでに開いている接続は続きます。"
 
-msgid "Gateway"
-msgstr "ゲートウェイ"
+msgid "No app listens on a port now."
+msgstr "現在、ポートで待ち受けているアプリはありません。"
 
-msgid "Advanced networking is not in use"
-msgstr "高度なネットワークは使用されていません"
+msgid "{0}, port {1}"
+msgstr "{0}、ポート {1}"
+
+msgid "Unknown Android program"
+msgstr "不明な Android プログラム"
+
+msgid "Open at {0}"
+msgstr "{0} で開いています"
+
+msgid "Closed"
+msgstr "閉じています"
+
+msgid "Not open: something else uses {0}. Choose another port."
+msgstr "開いていません。{0} はほかで使用中です。別のポートを選んでください。"
+
+msgid "Opens at {0} when the app listens again"
+msgstr "アプリが再び待ち受けると {0} で開きます"
+
+msgid "The app does not listen at localhost, so this port cannot be opened."
+msgstr "アプリが localhost で待ち受けていないため、このポートは開けません。"
+
+msgid "It is not known which app this is, so its port cannot be opened."
+msgstr "どのアプリか分からないため、このポートは開けません。"
+
+msgid "The switch is for all of these apps, as they share one Android user."
+msgstr "これらのアプリは 1 つの Android ユーザーを共有しているため、スイッチはすべてのアプリに適用されます。"
+
+msgid "Port at localhost"
+msgstr "localhost のポート"
 
 msgid "Restart Android to apply"
 msgstr "適用するには Android を再起動してください"
-
-msgid "The change applies the next time Android starts. Stop Android on the General page, then open an app."
-msgstr "変更は次回の Android 起動時に適用されます。「全般」ページで Android を停止してから、アプリを開いてください。"
-
-msgid "Advanced networking"
-msgstr "高度なネットワーク"
-
-msgid "Off by default. When on, Android joins this computer's network as a device of its own. Other devices on the network and Android apps can then reach each other directly. Programs on this computer can always reach a server in Android at the address above."
-msgstr "既定ではオフです。オンにすると、Android はこのコンピューターのネットワークに独立したデバイスとして参加します。ネットワーク上のほかのデバイスと Android アプリが、互いに直接通信できるようになります。このコンピューター上のプログラムからは、いつでも上のアドレスで Android 内のサーバーに接続できます。"
 
 msgid "Trusted certificates"
 msgstr "信頼する証明書"
@@ -1901,24 +1994,6 @@ msgstr "ダウンロードしてインストールしています…"
 
 msgid "Not installed: {0}"
 msgstr "インストールできませんでした: {0}"
-
-msgid "Memory that several processes use together, such as window images and graphics buffers. It is freed when the apps using it close."
-msgstr "複数のプロセスが共有するメモリです。ウィンドウの画像やグラフィックスのバッファが含まれます。使っているアプリを閉じると解放されます。"
-
-msgid "Memory nothing uses right now. Android hands it back to the PC, so it does not take up the PC's RAM."
-msgstr "今は何も使っていないメモリです。Android が PC に返すので、PC の RAM を占めません。"
-
-msgid "Working space the kernel keeps for every running thread. It shrinks as apps close."
-msgstr "実行中のスレッドごとにカーネルが持つ作業領域です。アプリを閉じると減ります。"
-
-msgid "The maps that tell the processor where each app's memory is in RAM. They shrink as apps close."
-msgstr "各アプリのメモリが RAM のどこにあるかをプロセッサーに伝える対応表です。アプリを閉じると減ります。"
-
-msgid "Large buffers the kernel and its drivers set aside, for graphics among others. They are freed when no longer needed."
-msgstr "カーネルとドライバーが確保する大きなバッファです。グラフィックスなどに使います。不要になると解放されます。"
-
-msgid "Data the kernel keeps once for each processor core. Its size is fixed when Android starts."
-msgstr "カーネルがプロセッサーのコアごとに 1 つずつ持つデータです。サイズは Android の起動時に決まります。"
 
 msgid "Games"
 msgstr "ゲーム"

@@ -43,6 +43,21 @@ final class StringCatalogTests: XCTestCase {
         return keys
     }
 
+    /// What core calls each thing on the Memory page that it describes, from its own table: the
+    /// word, the title and the description.
+    private func memoryDescriptions() throws -> [(about: String, title: String, text: String)] {
+        let host = package.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let source = try String(contentsOf: host.appendingPathComponent("core/src/memory/breakdown.rs"), encoding: .utf8)
+        let start = try XCTUnwrap(source.range(of: "= descriptions! {")).upperBound
+        let end = try XCTUnwrap(source.range(of: "\n}", range: start..<source.endIndex)).lowerBound
+        let table = String(source[start..<end])
+        let row = try NSRegularExpression(pattern: #""([a-z_]+)",\s*"([^"]*)",\s*"([^"]*)";"#)
+        return row.matches(in: table, range: NSRange(table.startIndex..., in: table)).map { match in
+            let part = { (index: Int) in Range(match.range(at: index), in: table).map { String(table[$0]) } ?? "" }
+            return (part(1), part(2), part(3))
+        }
+    }
+
     /// Every language the app is shown in, as the catalog names them.
     private static let languages = InterfaceLanguage.all
 
@@ -89,7 +104,15 @@ final class StringCatalogTests: XCTestCase {
         }
         // The keys made from a value at run time.
         var built = SessionStateKeys.all
-        built += HostRole.allCases.map { "Role_\($0.rawValue)" } + ["Role_Other", "Memory_ServiceDetail"]
+        built += ["apps", "system", "kernel", "programs"].map { "MemoryPart_\($0)" }
+        let described = try memoryDescriptions()
+        XCTAssertEqual(described.count, 30)
+        built += described.flatMap { ["MemoryRow_\($0.about)", "MemoryRow_\($0.about)_Text"] }
+        for row in described {
+            // dsa memory prints the same words.
+            XCTAssertEqual(texts["MemoryRow_\(row.about)"]?["en"], row.title)
+            XCTAssertEqual(texts["MemoryRow_\(row.about)_Text"]?["en"], row.text)
+        }
         built += ["V", "D", "I", "W", "E", "F"].map { "Logs_Priority_\($0)" }
         built += ["incompatible", "conflicting-signature", "invalid-apk", "insufficient-storage", "downgrade", "blocked", "other"]
             .map { "Install_Reason_\($0)" }
@@ -235,20 +258,15 @@ final class StringCatalogTests: XCTestCase {
         XCTAssertFalse(source[page.lowerBound...].contains("monospaced"), "the log page sets a monospaced font instead of the app's own")
     }
 
-    func test_fr17_automatic_memory_limit_names_no_fixed_size() throws {
+    func test_fr32_the_memory_limit_names_no_size_and_says_that_nothing_is_reserved() throws {
         let values = try XCTUnwrap(try catalog()["MemoryLimitCard.Description"])
-        for (language, half) in [("en", "half of this Mac's memory"), ("ko", "이 Mac 메모리의 절반")] {
-            let text = try XCTUnwrap(values[language])
-            XCTAssertNil(
-                text.range(of: #"\d\s*(GB|GiB)"#, options: [.regularExpression, .caseInsensitive]),
-                "\(language) names a size, which reads as a limit on Automatic: \(text)")
-            XCTAssertTrue(text.contains(half), "\(language) should say that Automatic stops at half this Mac's memory: \(text)")
-        }
+        XCTAssertTrue(try XCTUnwrap(values["en"]).contains("Nothing is reserved"))
+        XCTAssertEqual(try catalog()["MemoryLimit_Auto"]?["en"], "No limit")
         for language in StringCatalogTests.languages {
             let text = try XCTUnwrap(values[language], "MemoryLimitCard.Description has no \(language) text")
             XCTAssertNil(
                 text.range(of: #"\d\s*(GB|GiB|ГБ|Go)\b"#, options: [.regularExpression, .caseInsensitive]),
-                "\(language) names a size, which reads as a limit on Automatic: \(text)")
+                "\(language) names a size, which reads as a limit: \(text)")
         }
     }
 

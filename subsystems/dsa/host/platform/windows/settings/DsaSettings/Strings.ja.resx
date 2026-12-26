@@ -47,7 +47,7 @@
     <value>状態</value>
   </data>
   <data name="GeneralStateCard.Description" xml:space="preserve">
-    <value>Desktop Subsystem for Android™ は Android を専用の軽量な仮想マシンで実行し、アプリをそれぞれ専用のウィンドウに表示します。</value>
+    <value>Desktop Subsystem for Android™ は Android のカーネルをこのコンピューターのプログラムとして実行し、各アプリを独自のウィンドウに表示します。</value>
   </data>
   <data name="StartButton.Content" xml:space="preserve">
     <value>開始</value>
@@ -79,7 +79,7 @@
     <value>仮想化がオフになっているため、このコンピューターで Android を実行できません。使用中の Android のバージョンはそのまま保たれます。次の 3 つを確認してから、コンピューターを再起動してください。
 1. コンピューターの UEFI/BIOS 設定で仮想化 (Intel VT-x または AMD-V) をオンにします。
 オンのときは、タスク マネージャーの [パフォーマンス] の CPU に「仮想化: 有効」と表示されます。
-2. Windows の機能「仮想マシン プラットフォーム」をオンにします ([Windows の機能の有効化または無効化])。
+2. Windows の機能「Windows ハイパーバイザー プラットフォーム」をオンにします ([Windows の機能の有効化または無効化])。
 3. ブート構成でハイパーバイザーがオフになっていてはいけません。
 bcdedit に「hypervisorlaunchtype Off」と表示される場合は、管理者として「bcdedit /set hypervisorlaunchtype auto」を実行します。</value>
   </data>
@@ -95,13 +95,16 @@ bcdedit に「hypervisorlaunchtype Off」と表示される場合は、管理者
     <value>コンピューターの UEFI/BIOS 設定で仮想化 (Intel VT-x または AMD-V) がオフになっています。そこでオンにしてください。オンのときは、タスク マネージャーの [パフォーマンス] の CPU に「仮想化: 有効」と表示されます。</value>
   </data>
   <data name="LastReason_VirtualizationFeature" xml:space="preserve">
-    <value>Windows の機能「仮想マシン プラットフォーム」がオフになっています。[Windows の機能の有効化または無効化] でオンにしてください。</value>
+    <value>Windows の機能「Windows ハイパーバイザー プラットフォーム」がオフになっています。[Windows の機能の有効化または無効化] でオンにしてください。</value>
   </data>
   <data name="LastReason_VirtualizationLaunchOff" xml:space="preserve">
     <value>ブート構成でハイパーバイザーが起動しないようになっています (「hypervisorlaunchtype Off」)。管理者として「bcdedit /set hypervisorlaunchtype auto」を実行してください。</value>
   </data>
+  <data name="LastReason_VirtualizationRestart" xml:space="preserve">
+    <value>仮想化がオフになっているため、このコンピューターで Android を実行できません。使用中の Android のバージョンはそのまま保たれます。Android に必要な設定はすでにオンになっており、Windows は再起動後にそれを使います。コンピューターを再起動してください。</value>
+  </data>
   <data name="LastReason_InvalidConfiguration" xml:space="preserve">
-    <value>Windows が Android の仮想マシンの設定を拒否しました。DSA を更新するか、再インストールしてください。</value>
+    <value>Android の起動設定が正しくありません。DSA を更新するか再インストールしてください。</value>
   </data>
   <data name="LastReason_OutOfMemory" xml:space="preserve">
     <value>Android を開始するためのメモリが足りません。ほかのアプリを閉じてから、もう一度お試しください。</value>
@@ -250,113 +253,230 @@ bcdedit に「hypervisorlaunchtype Off」と表示される場合は、管理者
   <data name="MemoryErrorBar.Title" xml:space="preserve">
     <value>メモリを測定できませんでした</value>
   </data>
-  <data name="MemoryHostHeader.Text" xml:space="preserve">
-    <value>この PC</value>
-  </data>
   <data name="MemoryHostTotalCard.Header" xml:space="preserve">
-    <value>この PC での使用量</value>
-  </data>
-  <data name="MemoryHostTotalCard.Description" xml:space="preserve">
-    <value>仮想マシン、ウィンドウ マネージャー、グラフィックス レンダラー、アプリ ウィンドウ、サービスが現在使用している RAM です。</value>
+    <value>Android と DSA が使用中</value>
   </data>
   <data name="MemoryHostNone.Text" xml:space="preserve">
     <value>Android は実行されていないため、この PC のメモリを使用していません。</value>
   </data>
-  <data name="MemoryGuestHeader.Text" xml:space="preserve">
-    <value>Android の内部</value>
+  <data name="Memory_Split" xml:space="preserve">
+    <value>専用 {0} + 共有 {1}</value>
   </data>
-  <data name="MemoryGuestNoneBar.Title" xml:space="preserve">
-    <value>まだ報告がありません</value>
+  <data name="Memory_SplitUnknown" xml:space="preserve">
+    <value>専用 {0}。プロセスが共有している量は計算できませんでした。</value>
   </data>
-  <data name="MemoryGuestNoneBar.Message" xml:space="preserve">
-    <value>Android は開始から数分後に、メモリの使用状況を報告します。</value>
+  <data name="Memory_Meaning" xml:space="preserve">
+    <value>専用は各プロセスだけが持つ分で、タスク マネージャーが示すのはこれです。共有は複数のプロセスが一緒に使う分です。タスク マネージャーはこれを省きます。</value>
   </data>
-  <data name="MemoryGuestTotalCard.Header" xml:space="preserve">
-    <value>Android が使用できるメモリ</value>
+  <data name="MemoryPart_apps" xml:space="preserve">
+    <value>アプリ</value>
   </data>
-  <data name="MemoryAvailableOf.Text" xml:space="preserve">
-    <value>使用可能 / 合計</value>
+  <data name="MemoryPart_system" xml:space="preserve">
+    <value>Android のシステム</value>
   </data>
-  <data name="MemoryTopHeader.Text" xml:space="preserve">
-    <value>メモリ使用量の多いプロセス</value>
+  <data name="MemoryPart_kernel" xml:space="preserve">
+    <value>Android のカーネル</value>
   </data>
-  <data name="Role_Vm" xml:space="preserve">
-    <value>仮想マシン (vmmem)</value>
+  <data name="MemoryPart_programs" xml:space="preserve">
+    <value>このコンピューターの DSA のプログラム</value>
   </data>
-  <data name="Role_WindowManager" xml:space="preserve">
-    <value>ウィンドウ マネージャー</value>
+  <data name="Memory_Front" xml:space="preserve">
+    <value>前面</value>
   </data>
-  <data name="Role_Renderer" xml:space="preserve">
-    <value>グラフィックス レンダラー</value>
+  <data name="Memory_Background" xml:space="preserve">
+    <value>バックグラウンド</value>
   </data>
-  <data name="Role_AppWindow" xml:space="preserve">
-    <value>アプリ ウィンドウ</value>
+  <data name="Memory_Cached" xml:space="preserve">
+    <value>キャッシュ済み</value>
   </data>
-  <data name="Role_Service" xml:space="preserve">
-    <value>サービス</value>
+  <data name="Memory_Processes" xml:space="preserve">
+    <value>{0} 個のプロセス</value>
   </data>
-  <data name="Role_Other" xml:space="preserve">
-    <value>その他のプロセス</value>
+  <data name="Memory_More" xml:space="preserve">
+    <value>あと {0} 件を表示</value>
   </data>
-  <data name="Memory_ProcessDetail" xml:space="preserve">
-    <value>プロセス {0}、専用 {1}</value>
+  <data name="Memory_Fewer" xml:space="preserve">
+    <value>折りたたむ</value>
   </data>
-  <data name="Memory_ServiceDetail" xml:space="preserve">
-    <value>プロセス {0}、専用 {1}。この PC のすべてのユーザーが共有します。</value>
+  <data name="MemoryRow_kernel" xml:space="preserve">
+    <value>Android のカーネル</value>
   </data>
-  <data name="Memory_ReportAge" xml:space="preserve">
-    <value>{0} 秒前に報告</value>
+  <data name="MemoryRow_kernel_Text" xml:space="preserve">
+    <value>Android のプログラムを動かし、それぞれが何に触れてよいかを決めます</value>
   </data>
-  <data name="Memory_Apps" xml:space="preserve">
-    <value>アプリとシステム</value>
+  <data name="MemoryRow_shared_memory" xml:space="preserve">
+    <value>プログラムが共有するメモリ</value>
   </data>
-  <data name="Memory_AppsDetail" xml:space="preserve">
-    <value>メモリ内 {0}、圧縮 {1}</value>
+  <data name="MemoryRow_shared_memory_Text" xml:space="preserve">
+    <value>Android のプログラムがコピーせずに渡し合う画像とデータ</value>
   </data>
-  <data name="Memory_Cache" xml:space="preserve">
-    <value>キャッシュ</value>
+  <data name="MemoryRow_file_pages" xml:space="preserve">
+    <value>ファイルの内容</value>
   </data>
-  <data name="Memory_CacheDetail" xml:space="preserve">
-    <value>メモリに保持されたファイルの内容です。メモリが必要になると Android が解放します。</value>
+  <data name="MemoryRow_file_pages_Text" xml:space="preserve">
+    <value>すぐ開けるように残してある Android のファイルの一部</value>
   </data>
-  <data name="Memory_Kernel" xml:space="preserve">
-    <value>カーネル キャッシュ</value>
+  <data name="MemoryRow_file_names" xml:space="preserve">
+    <value>ファイル名</value>
   </data>
-  <data name="Memory_KernelDetail" xml:space="preserve">
-    <value>カーネルが必要に応じて解放できるキャッシュです。</value>
+  <data name="MemoryRow_file_names_Text" xml:space="preserve">
+    <value>カーネルが覚えているファイルとフォルダーの名前。場所が必要になると手放します</value>
   </data>
-  <data name="Memory_Shared" xml:space="preserve">
-    <value>共有メモリ</value>
+  <data name="MemoryRow_kernel_records" xml:space="preserve">
+    <value>カーネルの記録</value>
   </data>
-  <data name="Memory_SharedDetail" xml:space="preserve">
-    <value>複数のプロセスが共有するメモリです。ウィンドウの画像やグラフィックスのバッファが含まれます。使っているアプリを閉じると解放されます。</value>
+  <data name="MemoryRow_kernel_records_Text" xml:space="preserve">
+    <value>プログラム、接続、開いているファイルについての覚え書き</value>
   </data>
-  <data name="Memory_Zram" xml:space="preserve">
-    <value>圧縮メモリ</value>
+  <data name="MemoryRow_page_tables" xml:space="preserve">
+    <value>メモリの地図</value>
   </data>
-  <data name="Memory_ZramDetail" xml:space="preserve">
-    <value>{0} 分のページを圧縮して保持しています</value>
+  <data name="MemoryRow_page_tables_Text" xml:space="preserve">
+    <value>各プログラムのメモリがどこにあるか</value>
   </data>
-  <data name="Memory_Free" xml:space="preserve">
-    <value>空き</value>
+  <data name="MemoryRow_thread_stacks" xml:space="preserve">
+    <value>カーネルのスタック</value>
   </data>
-  <data name="Memory_FreeDetail" xml:space="preserve">
-    <value>今は何も使っていないメモリです。Android が PC に返すので、PC の RAM を占めません。</value>
+  <data name="MemoryRow_thread_stacks_Text" xml:space="preserve">
+    <value>カーネルが各スレッドのために働く間に使う場所</value>
   </data>
-  <data name="Memory_GuestProcessDetail" xml:space="preserve">
-    <value>プロセス {0}</value>
+  <data name="MemoryRow_lent" xml:space="preserve">
+    <value>グラフィックス レンダラーに貸したメモリ</value>
   </data>
-  <data name="Memory_GuestProcessGooglePlay" xml:space="preserve">
-    <value>プロセス {0}、Google Play 開発者サービス</value>
+  <data name="MemoryRow_lent_Text" xml:space="preserve">
+    <value>Android と DSA のプログラムの両方が使う画像と命令</value>
   </data>
-  <data name="Memory_GooglePlay" xml:space="preserve">
+  <data name="MemoryRow_held_free" xml:space="preserve">
+    <value>確保中、未使用</value>
+  </data>
+  <data name="MemoryRow_held_free_Text" xml:space="preserve">
+    <value>小さすぎてこのコンピューターに返せない空き</value>
+  </data>
+  <data name="MemoryRow_kernel_rest" xml:space="preserve">
+    <value>カーネルのその他すべて</value>
+  </data>
+  <data name="MemoryRow_kernel_rest_Text" xml:space="preserve">
+    <value>カーネルのコードと、どのカウンターにも出ないもの</value>
+  </data>
+  <data name="MemoryRow_kernel_all" xml:space="preserve">
+    <value>プログラムとカーネルが共有するメモリ</value>
+  </data>
+  <data name="MemoryRow_kernel_all_Text" xml:space="preserve">
+    <value>何に使っているか、カーネルがまだ答えていません</value>
+  </data>
+  <data name="MemoryRow_system_server" xml:space="preserve">
+    <value>Android システム</value>
+  </data>
+  <data name="MemoryRow_system_server_Text" xml:space="preserve">
+    <value>アプリ、ウィンドウ、通知、権限を動かし続けます</value>
+  </data>
+  <data name="MemoryRow_surfaceflinger" xml:space="preserve">
+    <value>画面の合成</value>
+  </data>
+  <data name="MemoryRow_surfaceflinger_Text" xml:space="preserve">
+    <value>各ウィンドウに映るものをまとめます</value>
+  </data>
+  <data name="MemoryRow_zygote" xml:space="preserve">
+    <value>アプリの起動役</value>
+  </data>
+  <data name="MemoryRow_zygote_Text" xml:space="preserve">
+    <value>用意しておいた写しから各アプリを始め、速く開くようにします</value>
+  </data>
+  <data name="MemoryRow_media" xml:space="preserve">
+    <value>音声、動画、カメラ</value>
+  </data>
+  <data name="MemoryRow_media_Text" xml:space="preserve">
+    <value>アプリのために再生と録音・録画をします</value>
+  </data>
+  <data name="MemoryRow_network" xml:space="preserve">
+    <value>ネットワーク</value>
+  </data>
+  <data name="MemoryRow_network_Text" xml:space="preserve">
+    <value>アプリをネットワーク、Wi-Fi、Bluetooth につなぎます</value>
+  </data>
+  <data name="MemoryRow_hardware" xml:space="preserve">
+    <value>ハードウェア サービス</value>
+  </data>
+  <data name="MemoryRow_hardware_Text" xml:space="preserve">
+    <value>Android がこのコンピューターの画面、センサー、音声などを使えるようにします</value>
+  </data>
+  <data name="MemoryRow_storage" xml:space="preserve">
+    <value>ストレージ</value>
+  </data>
+  <data name="MemoryRow_storage_Text" xml:space="preserve">
+    <value>ファイル、アプリのインストール、共有フォルダーを受け持ちます</value>
+  </data>
+  <data name="MemoryRow_security" xml:space="preserve">
+    <value>鍵とロック</value>
+  </data>
+  <data name="MemoryRow_security_Text" xml:space="preserve">
+    <value>アプリの鍵を保管し、画面ロックを確かめます</value>
+  </data>
+  <data name="MemoryRow_logging" xml:space="preserve">
+    <value>ログ</value>
+  </data>
+  <data name="MemoryRow_logging_Text" xml:space="preserve">
+    <value>不具合を見つけるために出来事を書き留めます</value>
+  </data>
+  <data name="MemoryRow_base" xml:space="preserve">
+    <value>基本サービス</value>
+  </data>
+  <data name="MemoryRow_base_Text" xml:space="preserve">
+    <value>Android のサービスを始め、互いを見つけられるようにします</value>
+  </data>
+  <data name="MemoryRow_providers" xml:space="preserve">
+    <value>連絡先、カレンダー、ダウンロード</value>
+  </data>
+  <data name="MemoryRow_providers_Text" xml:space="preserve">
+    <value>複数のアプリが使うデータ</value>
+  </data>
+  <data name="MemoryRow_web" xml:space="preserve">
+    <value>ウェブの内容</value>
+  </data>
+  <data name="MemoryRow_web_Text" xml:space="preserve">
+    <value>アプリの中でウェブページを表示します</value>
+  </data>
+  <data name="MemoryRow_dsa_agent" xml:space="preserve">
+    <value>Android の中の DSA</value>
+  </data>
+  <data name="MemoryRow_dsa_agent_Text" xml:space="preserve">
+    <value>Android とこのコンピューターをつなぎます: ウィンドウ、クリップボード、ファイル</value>
+  </data>
+  <data name="MemoryRow_google_play" xml:space="preserve">
     <value>Google Play 開発者サービス</value>
   </data>
-  <data name="Memory_GooglePlayDetail" xml:space="preserve">
-    <value>インストールした Google のアプリ、{0} 個のプロセス: {1}</value>
+  <data name="MemoryRow_google_play_Text" xml:space="preserve">
+    <value>Google アプリに必要なもの: アカウント、メッセージ、更新</value>
   </data>
-  <data name="Memory_Unknown" xml:space="preserve">
-    <value>不明</value>
+  <data name="MemoryRow_unnamed" xml:space="preserve">
+    <value>まだ名前のないプロセス</value>
+  </data>
+  <data name="MemoryRow_unnamed_Text" xml:space="preserve">
+    <value>始まったばかりか、何であるかを Android のカーネルがまだ答えていません</value>
+  </data>
+  <data name="MemoryRow_window_manager" xml:space="preserve">
+    <value>ウィンドウ マネージャー</value>
+  </data>
+  <data name="MemoryRow_window_manager_Text" xml:space="preserve">
+    <value>Android アプリをそれぞれこのコンピューターのウィンドウとして表示します</value>
+  </data>
+  <data name="MemoryRow_renderer" xml:space="preserve">
+    <value>グラフィックス レンダラー</value>
+  </data>
+  <data name="MemoryRow_renderer_Text" xml:space="preserve">
+    <value>アプリの画像をグラフィックス カードで描きます</value>
+  </data>
+  <data name="MemoryRow_app_windows" xml:space="preserve">
+    <value>アプリのウィンドウ</value>
+  </data>
+  <data name="MemoryRow_app_windows_Text" xml:space="preserve">
+    <value>開いているアプリのウィンドウごとに 1 つのプログラム</value>
+  </data>
+  <data name="MemoryRow_service" xml:space="preserve">
+    <value>DSA サービス</value>
+  </data>
+  <data name="MemoryRow_service_Text" xml:space="preserve">
+    <value>このコンピューターの全ユーザーのために Android を開始・停止し、設定アプリに答えます</value>
   </data>
   <data name="DisplayTitle.Text" xml:space="preserve">
     <value>ディスプレイと GPU</value>
@@ -886,67 +1006,10 @@ DSA は変換ツールを同梱も再配布もしません。</value>
     <value>メモリの上限</value>
   </data>
   <data name="MemoryLimitCard.Description" xml:space="preserve">
-    <value>Android が使えるメモリの最大量です。Android は必要な分だけメモリを使い、使い終わると返します。自動: この PC のメモリから Windows の分を除いた量までです。Android の次回起動時から適用されます。</value>
+    <value>上限を決めたいときに選ぶ、Android が使える最大のメモリです。予約はしません。Android は必要な分だけ使い、残りは返します。次に Android を開始したときから有効です。</value>
   </data>
   <data name="MemoryLimit_Auto" xml:space="preserve">
-    <value>自動</value>
-  </data>
-  <data name="MemoryVmSizeCard.Header" xml:space="preserve">
-    <value>現在の Android の VM</value>
-  </data>
-  <data name="MemoryVmSizeCard.Description" xml:space="preserve">
-    <value>この PC で VM が保持しているメモリと、そのうち Android が使っている量</value>
-  </data>
-  <data name="MemoryGuestUsedLabel.Text" xml:space="preserve">
-    <value>Android が使用中</value>
-  </data>
-  <data name="MemoryBeyondGuestLabel.Text" xml:space="preserve">
-    <value>空き (まだ返却されていない)</value>
-  </data>
-  <data name="MemoryKernelHeader.Text" xml:space="preserve">
-    <value>Android のカーネル</value>
-  </data>
-  <data name="Memory_KernelSlab" xml:space="preserve">
-    <value>カーネル オブジェクト</value>
-  </data>
-  <data name="Memory_KernelSlabDetail" xml:space="preserve">
-    <value>カーネルが自身のデータ用に保持し、回収できないメモリ</value>
-  </data>
-  <data name="Memory_KernelStacks" xml:space="preserve">
-    <value>スレッド スタック</value>
-  </data>
-  <data name="Memory_KernelStacksDetail" xml:space="preserve">
-    <value>実行中のスレッドごとにカーネルが持つ作業領域です。アプリを閉じると減ります。</value>
-  </data>
-  <data name="Memory_KernelPageTables" xml:space="preserve">
-    <value>ページ テーブル</value>
-  </data>
-  <data name="Memory_KernelPageTablesDetail" xml:space="preserve">
-    <value>各アプリのメモリが RAM のどこにあるかをプロセッサーに伝える対応表です。アプリを閉じると減ります。</value>
-  </data>
-  <data name="Memory_KernelVmalloc" xml:space="preserve">
-    <value>カーネル マッピング (vmalloc)</value>
-  </data>
-  <data name="Memory_KernelVmallocDetail" xml:space="preserve">
-    <value>カーネルとドライバーが確保する大きなバッファです。グラフィックスなどに使います。不要になると解放されます。</value>
-  </data>
-  <data name="Memory_KernelPercpu" xml:space="preserve">
-    <value>CPU ごとのデータ</value>
-  </data>
-  <data name="Memory_KernelPercpuDetail" xml:space="preserve">
-    <value>カーネルがプロセッサーのコアごとに 1 つずつ持つデータです。サイズは Android の起動時に決まります。</value>
-  </data>
-  <data name="Memory_KernelUnaccounted" xml:space="preserve">
-    <value>ドライバー</value>
-  </data>
-  <data name="Memory_KernelUnaccountedDetail" xml:space="preserve">
-    <value>GPU や DMA のバッファーなど、どのカウンターにも表れないもの</value>
-  </data>
-  <data name="Memory_KernelReserved" xml:space="preserve">
-    <value>起動時に予約</value>
-  </data>
-  <data name="Memory_KernelReservedDetail" xml:space="preserve">
-    <value>割り当てられた {0} のうちのカーネル コード、ページ構造、バッファー。連続領域 {1}</value>
+    <value>上限なし</value>
   </data>
   <data name="DiagnosticsHeader.Text" xml:space="preserve">
     <value>診断</value>
@@ -1935,17 +1998,23 @@ Android の次回起動時から適用されます。</value>
   <data name="NetworkTitle.Text" xml:space="preserve">
     <value>ネットワーク</value>
   </data>
-  <data name="NetworkStatusCard.Header" xml:space="preserve">
-    <value>Android のネットワーク</value>
+  <data name="NetworkStatusHeader.Text" xml:space="preserve">
+    <value>状態</value>
   </data>
-  <data name="NetworkRefreshButton.Content" xml:space="preserve">
-    <value>最新の情報に更新</value>
+  <data name="NetworkConnectionCard.Header" xml:space="preserve">
+    <value>接続</value>
   </data>
-  <data name="Network_ModeNat" xml:space="preserve">
-    <value>この PC 経由で接続しています (NAT)。Android アプリからは、データ料金のかからない Wi-Fi として見えます。</value>
+  <data name="Network_ConnectionWired" xml:space="preserve">
+    <value>イーサネット</value>
   </data>
-  <data name="Network_ModeAdvanced" xml:space="preserve">
-    <value>独立したデバイスとして、この PC のネットワークに接続しています (高度なネットワーク)。</value>
+  <data name="Network_ConnectionWifi" xml:space="preserve">
+    <value>Wi-Fi</value>
+  </data>
+  <data name="Network_ConnectionCellular" xml:space="preserve">
+    <value>モバイル データ</value>
+  </data>
+  <data name="Network_ConnectionNone" xml:space="preserve">
+    <value>接続されていません</value>
   </data>
   <data name="Network_ModeOff" xml:space="preserve">
     <value>Android が実行されていないため、まだネットワークはありません。</value>
@@ -1953,41 +2022,50 @@ Android の次回起動時から適用されます。</value>
   <data name="Network_ModeUnknown" xml:space="preserve">
     <value>DSA サービスはネットワークを報告していません。表示するには DSA を更新してください。</value>
   </data>
-  <data name="Network_None" xml:space="preserve">
-    <value>なし</value>
-  </data>
-  <data name="Network_DnsHost" xml:space="preserve">
-    <value>この PC のリゾルバーが応答するため、この PC の hosts ファイル、VPN、DNS フィルターが Android アプリにも適用されます。</value>
-  </data>
-  <data name="Network_DnsFallback" xml:space="preserve">
-    <value>この PC のリゾルバーが応答しないため、Android はネットワークの DNS サーバーに問い合わせます: {0}</value>
-  </data>
-  <data name="NetworkAddressLabel.Text" xml:space="preserve">
-    <value>アドレス</value>
-  </data>
-  <data name="NetworkDnsLabel.Text" xml:space="preserve">
+  <data name="NetworkDnsCard.Header" xml:space="preserve">
     <value>DNS</value>
   </data>
-  <data name="NetworkGatewayLabel.Text" xml:space="preserve">
-    <value>ゲートウェイ</value>
+  <data name="NetworkPortsCard.Header" xml:space="preserve">
+    <value>アプリが待ち受けているポート</value>
   </data>
-  <data name="NetworkProblemBar.Title" xml:space="preserve">
-    <value>高度なネットワークは使われていません</value>
+  <data name="NetworkPortsNote.Text" xml:space="preserve">
+    <value>開いているポートには、Android の外のプログラムが localhost で接続できます。ポートは自分で開くまで閉じていて、選択はアプリをアンインストールするまで保存されます。ポートを閉じると新しい接続は拒否され、すでに開いている接続は続きます。</value>
   </data>
-  <data name="NetworkAdvancedHeader.Text" xml:space="preserve">
-    <value>詳細設定</value>
+  <data name="NetworkPortsEmpty.Text" xml:space="preserve">
+    <value>現在、ポートで待ち受けているアプリはありません。</value>
   </data>
-  <data name="AdvancedNetworkingCard.Header" xml:space="preserve">
-    <value>高度なネットワーク</value>
+  <data name="Network_PortTitle" xml:space="preserve">
+    <value>{0}、ポート {1}</value>
   </data>
-  <data name="AdvancedNetworkingCard.Description" xml:space="preserve">
-    <value>Android は独立したデバイスとしてこの PC のネットワークに参加し、ほかのデバイスと Android アプリが通信し合えます。既定でオフです。この PC のプログラムは、常に上のアドレスで Android 内のサーバーに接続できます。</value>
+  <data name="Network_PortUnknownApp" xml:space="preserve">
+    <value>不明な Android プログラム</value>
   </data>
-  <data name="NetworkRestartBar.Title" xml:space="preserve">
-    <value>適用するには Android を再起動してください</value>
+  <data name="Network_PortOpen" xml:space="preserve">
+    <value>{0} で開いています</value>
   </data>
-  <data name="NetworkRestartBar.Message" xml:space="preserve">
-    <value>変更は次に Android が開始したときに適用されます。[全般] ページで Android を停止してから、アプリを開いてください。</value>
+  <data name="Network_PortClosed" xml:space="preserve">
+    <value>閉じています</value>
+  </data>
+  <data name="Network_PortTaken" xml:space="preserve">
+    <value>開いていません。{0} はほかで使用中です。別のポートを選んでください。</value>
+  </data>
+  <data name="Network_PortWaiting" xml:space="preserve">
+    <value>アプリが再び待ち受けると {0} で開きます</value>
+  </data>
+  <data name="Network_PortElsewhere" xml:space="preserve">
+    <value>アプリが localhost で待ち受けていないため、このポートは開けません。</value>
+  </data>
+  <data name="Network_PortNoApp" xml:space="preserve">
+    <value>どのアプリか分からないため、このポートは開けません。</value>
+  </data>
+  <data name="Network_PortShared" xml:space="preserve">
+    <value>これらのアプリは 1 つの Android ユーザーを共有しているため、スイッチはすべてのアプリに適用されます。</value>
+  </data>
+  <data name="NetworkPortField.Text" xml:space="preserve">
+    <value>localhost のポート</value>
+  </data>
+  <data name="Network_None" xml:space="preserve">
+    <value>なし</value>
   </data>
   <data name="NetworkCertificatesHeader.Text" xml:space="preserve">
     <value>信頼された証明書</value>

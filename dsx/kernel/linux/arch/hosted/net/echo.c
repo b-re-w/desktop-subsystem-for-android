@@ -175,7 +175,7 @@ static int options(struct sock *sk, struct msghdr *msg, const struct hosted_addr
 
 static void list_again(struct sock *sk);
 
-/* Has the host send requests for the socket. Socket locked. */
+/* Has the host send requests for the socket. Socket locked, but not all the time (hosted_socket_get). */
 static int reach_out(struct sock *sk)
 {
 	void *pages;
@@ -191,7 +191,14 @@ static int reach_out(struct sock *sk)
 		if (cmpxchg(&room, NULL, pages))
 			free_pages((unsigned long)pages, get_order(LONGEST));
 	}
-	link = hosted_host->echo_open(current->thread.guest, which(sk));
+	while (hosted_socket_wanted(link = hosted_host->echo_open(current->thread.guest,
+								  which(sk)))) {
+		error = hosted_socket_get(sk, link);
+		if (error)
+			return error;
+		if (link_of(sk))
+			return 0;
+	}
 	if (link < 0)
 		return link;
 	error = hosted_link_join(sk, link);
@@ -232,9 +239,13 @@ static int send_out(struct sock *sk, struct msghdr *msg, size_t len,
 	error = memcpy_from_msg(bytes, msg, length) ? -EFAULT : 0;
 	lock_sock(sk);
 	error = error ?: reach_out(sk) ?: hosted_packet_sends(sk, &echo.peer, length);
-	if (!error)
+	while (!error) {
 		error = hosted_host->echo_send(link_of(sk), current->thread.guest, &echo, bytes,
 						length);
+		if (!hosted_socket_wanted(error))
+			break;
+		error = hosted_socket_get(sk, error) ?: reach_out(sk);
+	}
 	release_sock(sk);
 	kvfree(bytes);
 	return error ?: len;

@@ -63,16 +63,36 @@ impl FileMemory {
     }
 }
 
-/// A part of a file in this process's memory: [`crate::VIEW`] bytes, or what the file has of
-/// them.
+/// The `file` of a [`Held`] that is of the pool and of no file: no handle is 0.
+pub const POOL: u32 = 0;
+
+/// The pages that a process holds of a part of a file, or of the pool.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Held {
+    /// The file, as the process calls it ([`FileMemory::handle`]), or [`POOL`].
+    pub file: u32,
+    /// Where the part of [`crate::VIEW`] bytes begins in the file.
+    pub at: u64,
+    /// Which of its pages, the first in the lowest bit.
+    pub pages: u16,
+}
+
+/// How much of a file one view of a guest process shows. Making a view, attaching it and letting go
+/// of it are each a call to the host whatever its length, so one serves the pages of a file that
+/// lie near each other. It is no longer because the host has a page of tables for each 2 MiB of
+/// addresses that a process holds a page in: views as long as that would each take one.
+#[cfg(any(windows, target_os = "macos"))]
+pub(crate) const SHOWN: u64 = 4 * crate::VIEW;
+
+/// A part of a file in this process's memory: [`SHOWN`] bytes, or what the file has of them.
 #[cfg(any(windows, target_os = "macos"))]
 pub(crate) struct View(host::View);
 
 #[cfg(any(windows, target_os = "macos"))]
 impl View {
-    /// The view of `file` from byte `at`, a multiple of [`crate::VIEW`].
+    /// The view of `file` from byte `at`, a multiple of [`SHOWN`].
     pub(crate) fn of(file: u32, at: u64, write: bool) -> Result<Self> {
-        debug_assert!(at % crate::VIEW == 0);
+        debug_assert!(at % SHOWN == 0);
         host::View::of(file, at, write).map(Self)
     }
 
@@ -84,6 +104,13 @@ impl View {
     /// How many bytes it shows: whole pages, the last of which may go on past the file's end.
     pub(crate) fn len(&self) -> u64 {
         self.0.len().div_ceil(crate::PAGE) * crate::PAGE
+    }
+
+    /// Has this process hold none of the view's pages. They stay shown and in the host's cache of
+    /// the file, where the next touch finds them.
+    #[cfg(windows)]
+    pub(crate) fn rest(&self) {
+        self.0.rest();
     }
 
     /// How many bytes of this process's memory it is: whole pages of the host's, which may go on

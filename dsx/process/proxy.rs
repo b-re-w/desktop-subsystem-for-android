@@ -11,7 +11,10 @@
 #[cfg_attr(target_os = "macos", path = "proxy.macos.rs")]
 mod host;
 
-use crate::names::open;
+#[cfg(target_os = "macos")]
+pub use host::answer_handed;
+pub(crate) use host::Hand;
+
 use std::io::{Read, Result, Write};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -39,11 +42,10 @@ impl Drop for Finding {
     }
 }
 
-/// Finds the way for the request that comes over `pipe`, on a thread of its own. The kernel's
-/// side sees the end of the pipe at once when there is no thread for it.
-pub(crate) fn answer(pipe: usize) {
-    // SAFETY: the kernel's process gave this process the handle, for this alone.
-    let mut pipe = unsafe { open(pipe) };
+/// Finds the way for the request that comes over `pipe`, on a thread of its own, and has the socket
+/// go to the kernel's process by `hand`. The kernel's side sees the end of the pipe at once when there
+/// is no thread for it.
+pub(crate) fn answer(mut pipe: impl Read + Write + Send + 'static, hand: Hand) {
     let Some(finding) = Finding::new() else {
         return;
     };
@@ -52,11 +54,11 @@ pub(crate) fn answer(pipe: usize) {
         .stack_size(STACK)
         .spawn(move || {
             let _finding = finding;
-            let _ = find(&mut pipe);
+            let _ = find(&mut pipe, hand);
         });
 }
 
-fn find(pipe: &mut (impl Read + Write)) -> Result<()> {
+fn find(pipe: &mut (impl Read + Write), hand: Hand) -> Result<()> {
     let mut length = [0; 4];
     pipe.read_exact(&mut length)?;
     let length = u32::from_le_bytes(length) as usize;
@@ -71,18 +73,24 @@ fn find(pipe: &mut (impl Read + Write)) -> Result<()> {
         &*host::signer(),
         &host::refuses,
     );
-    let socket = reached.stream.as_ref().map_or(0, host::value);
+    let socket = match &reached.stream {
+        Some(stream) => hand.over(stream)?,
+        None => 0,
+    };
     let told = u32::try_from(reached.told.len()).map_err(std::io::Error::other)?;
-    pipe.write_all(
+    let said = pipe.write_all(
         &[
             &socket.to_le_bytes()[..],
             &told.to_le_bytes(),
             &reached.told,
         ]
         .concat(),
-    )?;
-    // The kernel's process has a socket of its own once it lets go of the pipe, and this one's
-    // is let go of then.
-    let _ = pipe.read(&mut [0]);
+    );
+    // The kernel's process has a socket of its own once it lets go of the pipe, or wants this one
+    // to be its alone and says a byte. This one's is let go of then, and the pipe after it.
+    let heard = said.and_then(|()| pipe.read(&mut [0]));
+    if let (Some(stream), Ok(0) | Err(_)) = (&reached.stream, heard) {
+        host::let_go_unasked(stream);
+    }
     Ok(())
 }

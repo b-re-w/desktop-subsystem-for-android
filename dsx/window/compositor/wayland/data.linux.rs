@@ -143,7 +143,7 @@ impl DragOutSource {
 }
 
 /// A pipe for an offer to write into: (read end, write end).
-fn pipe() -> Option<(OwnedFd, OwnedFd)> {
+pub(crate) fn pipe() -> Option<(OwnedFd, OwnedFd)> {
     let mut fds = [0; 2];
     // SAFETY: `fds` takes the two new descriptors, owned from here on.
     unsafe {
@@ -303,6 +303,11 @@ impl Dispatch<WlDataDevice, ()> for State {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
+        // A guest whose apps are desktop apps takes every format.
+        if state.offers.is_some() {
+            state.offers_event(event);
+            return;
+        }
         match event {
             wl_data_device::Event::Selection { id } => {
                 if let Some(old) = std::mem::replace(&mut state.data_state.selection, id) {

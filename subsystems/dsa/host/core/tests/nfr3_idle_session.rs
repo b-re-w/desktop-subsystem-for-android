@@ -11,8 +11,9 @@ use std::time::{Duration, Instant};
 use dsa_host_core::android_api::conformance::Waited;
 use dsa_host_core::handshake::ControlHandshake;
 use dsa_host_core::session::{
-    GuestExit, GuestLauncher, PrerequisiteChange, Session, SessionConfig, SessionState, StopReason,
+    GuestExit, PrerequisiteChange, Session, SessionConfig, SessionState, StopReason,
 };
+use dsa_host_core::test_guest::TestGuest;
 use dsa_protocol::auth::BootSecret;
 use dsa_protocol::control::{envelope::Body, Envelope, GuestBoot, Role};
 use dsa_protocol::encode;
@@ -40,7 +41,7 @@ struct Guest {
     keeps_window_manager: bool,
 }
 
-/// A launcher that says when its guest ends, as Hyper-V and crosvm do, and when what the guest
+/// A launcher that says when its guest ends, as the kernel's process does, and when what the guest
 /// needs may have changed.
 #[derive(Clone, Default)]
 struct TellingLauncher(Arc<Waited<Guest>>);
@@ -77,7 +78,7 @@ impl TellingLauncher {
             .expect("the guest was never started")
     }
 
-    /// Ends the guest as a VM that crashes does, and tells the session.
+    /// Ends the guest as a crash does, and tells the session.
     fn end(&self, why: &str) {
         let notice = {
             let mut guest = self.0.lock();
@@ -95,7 +96,7 @@ impl TellingLauncher {
     }
 }
 
-impl GuestLauncher for TellingLauncher {
+impl TestGuest for TellingLauncher {
     fn start(&mut self, secret: &BootSecret) -> Result<(), String> {
         self.0.change(|guest| {
             guest.secret = Some(secret.clone());
@@ -362,7 +363,7 @@ fn nfr3_a_guest_that_ends_is_stopped_as_soon_as_the_launcher_says() {
     thread::sleep(Duration::from_millis(200));
 
     let ended = Instant::now();
-    launcher.end("the Android VM exited by itself");
+    launcher.end("Android's kernel exited by itself");
     assert!(session.wait_for(SessionState::Stopped, WAIT));
     let after = ended.elapsed();
     assert!(

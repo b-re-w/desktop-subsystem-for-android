@@ -1,15 +1,22 @@
 //! The host's file calls behind [`super::Folders`], on Linux.
 
-use std::ffi::{CString, OsString};
-use std::fs::{File, OpenOptions};
+use std::ffi::CString;
+use std::fs::{File, Metadata, OpenOptions};
 use std::io::{Error, ErrorKind, Result};
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{DirEntryExt, FileExt, MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
 
 use super::{About, Errno, FILE, FOLDER};
+
+#[path = "folder_holes.posix.rs"]
+mod holes;
+/// The names in a folder.
+#[path = "folder_names.posix.rs"]
+mod names;
+pub(super) use holes::{hole, Holes};
+pub(super) use names::{names, Found};
 
 /// What a file is opened for.
 #[derive(Clone, Copy)]
@@ -23,6 +30,15 @@ pub(super) enum For {
     /// Its times and whether it may be written.
     Changing,
 }
+
+/// Whether names are found by other spellings ([`About::folds`]).
+pub(super) const FOLDS: u32 = 0;
+
+/// Whether the time of the last write is noted when the file it was made through is closed.
+pub(super) const NOTES_LATE: bool = false;
+
+/// Whether a process in a container changes a file it was given as whoever gave it can.
+pub(super) const GIVEN_WHOLE: bool = true;
 
 pub(super) fn open(path: &Path, purpose: For) -> Result<File> {
     OpenOptions::new()
@@ -78,7 +94,7 @@ pub(super) fn about(file: &File) -> Result<About> {
         kind,
         links: about.nlink() as u32,
         read_only: (about.mode() & 0o222 == 0).into(),
-        unused: 0,
+        folds: FOLDS,
     })
 }
 
@@ -92,7 +108,7 @@ pub(super) fn read_at(file: &File, at: u64, into: &mut [u8]) -> Result<usize> {
     file.read_at(into, at)
 }
 
-pub(super) fn write_at(file: &File, at: u64, bytes: &[u8]) -> Result<usize> {
+pub(super) fn write_at(file: &File, _: &Holes, at: u64, bytes: &[u8]) -> Result<usize> {
     if at != super::END {
         return file.write_at(bytes, at);
     }
@@ -125,7 +141,33 @@ pub(super) fn reserve(file: &File, at: u64, length: u64) -> Result<()> {
     fallocate(0)
 }
 
-pub(super) fn clear(file: &File, _holes: &AtomicBool, at: u64, length: u64) -> Result<()> {
+/// A file that grew has a hole there, and one stays on either side of what is written in it.
+pub(super) fn keep_holes(_file: &File, _from: u64) -> Result<()> {
+    Ok(())
+}
+
+/// A write past a file's end leaves a hole before it.
+pub(super) fn skip(_: &File, _: &Holes, _from: u64, _at: u64, _length: u64) -> Result<()> {
+    Ok(())
+}
+
+/// The disk has the room of what was cut off already.
+pub(super) fn cut(_file: &File, _size: u64) {}
+
+pub(super) fn emptied(_file: &File, _holes: &Holes, _before: &Metadata) {}
+
+pub(super) fn fill(file: &File, _: &Holes, at: u64, length: u64) -> Result<()> {
+    let [Ok(at), Ok(length)] = [at, length].map(libc::off_t::try_from) else {
+        return Err(Error::from_raw_os_error(libc::EFBIG));
+    };
+    // SAFETY: an open file.
+    said(unsafe { libc::fallocate(file.as_raw_fd(), libc::FALLOC_FL_KEEP_SIZE, at, length) })
+}
+
+/// Each block's room comes back on its own.
+pub(super) const CLEARED_AS_ONE: u64 = 0;
+
+pub(super) fn clear(file: &File, _holes: &Holes, at: u64, length: u64) -> Result<()> {
     let [Ok(at), Ok(length)] = [at, length].map(libc::off_t::try_from) else {
         return Err(Error::from_raw_os_error(libc::EFBIG));
     };
@@ -216,29 +258,31 @@ pub(super) fn set_read_only(file: &File, on: bool) -> Result<()> {
     std::fs::set_permissions(itself(file), std::fs::Permissions::from_mode(mode))
 }
 
-/// A name in a folder, with its id and kind when the host said them with the name.
-pub(super) struct Found {
-    pub(super) name: OsString,
-    pub(super) is: Option<(u64, u32)>,
+/// Where a desktop's service for disks makes a folder for each user, with their drives in it.
+const MEDIA: [&str; 2] = ["/run/media", "/media"];
+
+/// The drives of the host, each by its volume's name.
+pub(super) fn drives() -> Vec<(String, PathBuf)> {
+    // Where udisks mounts what a desktop's user plugs in: a folder of the user's own.
+    // SAFETY: it takes nothing and cannot fail.
+    let user = crate::file_share::host::User::from_uid(unsafe { libc::getuid() });
+    let Ok(user) = user else {
+        return Vec::new();
+    };
+    MEDIA
+        .iter()
+        .filter_map(|media| std::fs::read_dir(Path::new(media).join(&user.name)).ok())
+        .flatten()
+        .flatten()
+        .filter_map(|drive| Some((drive.file_name().into_string().ok()?, drive.path())))
+        .collect()
 }
 
-pub(super) fn names(folder: &File, _path: &Path) -> Result<Vec<Found>> {
-    std::fs::read_dir(itself(folder))?
-        .map(|entry| {
-            let entry = entry?;
-            let kind = entry.file_type()?;
-            Ok(Found {
-                name: entry.file_name(),
-                is: if kind.is_dir() {
-                    Some((entry.ino(), FOLDER))
-                } else if kind.is_file() {
-                    Some((entry.ino(), FILE))
-                } else {
-                    None
-                },
-            })
-        })
-        .collect()
+/// Where the drive called `name` is, if the host has one.
+pub(super) fn drive(name: &str) -> Option<PathBuf> {
+    drives()
+        .into_iter()
+        .find_map(|(known, path)| (known == name).then_some(path))
 }
 
 pub(super) fn space(path: &Path) -> Result<(u64, u64)> {

@@ -493,13 +493,21 @@ dependencies = [
  "dsa-host-macos",
  "dsa-host-unix",
  "dsa-host-windows",
+ "dsx-base",
+ "dsx-files",
+ "dsx-process",
  "dsx-transport",
+ "dsx-window",
+ "libc",
  "serde_json",
 ]
 
 [[package]]
 name = "dsa-exe-resources"
 version = "0.1.0"
+dependencies = [
+ "dsx-exe-resources",
+]
 
 [[package]]
 name = "dsa-ext4"
@@ -510,19 +518,13 @@ name = "dsa-guest-channeld"
 version = "0.1.0"
 dependencies = [
  "dsa-ext4",
- "dsa-guest-transport",
  "dsa-host-core",
+ "dsa-logd",
  "dsx-files",
+ "dsx-process",
  "dsx-protocol",
  "dsx-protocol-schema",
- "dsx-transport",
- "libc",
-]
-
-[[package]]
-name = "dsa-guest-transport"
-version = "0.1.0"
-dependencies = [
+ "dsx-shell",
  "dsx-transport",
  "libc",
 ]
@@ -532,25 +534,40 @@ name = "dsa-host-core"
 version = "0.1.0"
 dependencies = [
  "chacha20poly1305",
- "dsa-ext4",
  "dsa-host-core",
- "dsa-host-vm",
+ "dsa-logd",
  "dsx-api",
  "dsx-base",
  "dsx-files",
  "dsx-hal",
+ "dsx-kernel",
  "dsx-memory",
  "dsx-process",
  "dsx-protocol",
+ "dsx-setup",
  "dsx-transport",
  "dsx-window",
  "ed25519-dalek",
  "getrandom 0.2.17",
- "png",
  "prost",
  "serde",
  "serde_json",
  "sha2 0.11.1",
+]
+
+[[package]]
+name = "dsa-host-group"
+version = "0.1.0"
+dependencies = [
+ "dsa-exe-resources",
+]
+
+[[package]]
+name = "dsa-host-kernel"
+version = "0.1.0"
+dependencies = [
+ "dsa-exe-resources",
+ "dsx-process",
 ]
 
 [[package]]
@@ -559,13 +576,13 @@ version = "0.1.0"
 dependencies = [
  "dsa-host-core",
  "dsa-host-unix",
- "dsa-host-vm",
- "dsa-host-vm-linux",
  "dsx-base",
  "dsx-files",
  "dsx-gfx-sys",
  "dsx-hal",
+ "dsx-kernel",
  "dsx-memory",
+ "dsx-process",
  "dsx-protocol",
  "dsx-transport",
  "dsx-window",
@@ -588,8 +605,6 @@ dependencies = [
  "dispatch2",
  "dsa-host-core",
  "dsa-host-unix",
- "dsa-host-vm",
- "dsa-host-vm-macos",
  "dsx-base",
  "dsx-files",
  "dsx-gfx-sys",
@@ -600,11 +615,9 @@ dependencies = [
  "dsx-protocol",
  "dsx-transport",
  "dsx-window",
- "getrandom 0.2.17",
  "libc",
  "objc2",
  "objc2-foundation",
- "objc2-virtualization",
  "serde",
  "serde_json",
 ]
@@ -614,74 +627,13 @@ name = "dsa-host-unix"
 version = "0.1.0"
 dependencies = [
  "dsa-host-core",
- "dsa-host-vm",
  "dsx-hal",
  "dsx-kernel",
- "dsx-transport",
- "libc",
-]
-
-[[package]]
-name = "dsa-host-vm"
-version = "0.1.0"
-dependencies = [
- "dsa-ext4",
- "dsa-host-core",
- "dsa-host-vm",
+ "dsx-process",
  "dsx-protocol",
  "dsx-transport",
- "ed25519-dalek",
  "getrandom 0.2.17",
- "serde",
- "serde_json",
- "sha2 0.11.1",
-]
-
-[[package]]
-name = "dsa-host-vm-linux"
-version = "0.1.0"
-dependencies = [
- "dsa-host-core",
- "dsa-host-unix",
- "dsa-host-vm",
- "dsx-protocol",
- "dsx-transport",
  "libc",
- "serde_json",
-]
-
-[[package]]
-name = "dsa-host-vm-macos"
-version = "0.1.0"
-dependencies = [
- "block2",
- "dispatch2",
- "dsa-host-core",
- "dsa-host-unix",
- "dsa-host-vm",
- "dsx-protocol",
- "dsx-transport",
- "libc",
- "objc2",
- "objc2-foundation",
- "objc2-virtualization",
- "serde_json",
-]
-
-[[package]]
-name = "dsa-host-vm-windows"
-version = "0.1.0"
-dependencies = [
- "dsa-host-core",
- "dsa-host-vm",
- "dsa-host-windows-base",
- "dsx-base",
- "dsx-files",
- "dsx-protocol",
- "dsx-transport",
- "serde_json",
- "sha2 0.11.1",
- "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -690,9 +642,8 @@ version = "0.1.0"
 dependencies = [
  "dsa-exe-resources",
  "dsa-host-core",
- "dsa-host-vm",
- "dsa-host-vm-windows",
  "dsa-host-windows-base",
+ "dsx-api",
  "dsx-base",
  "dsx-files",
  "dsx-gfx-sys",
@@ -701,6 +652,7 @@ dependencies = [
  "dsx-memory",
  "dsx-process",
  "dsx-protocol",
+ "dsx-setup",
  "dsx-transport",
  "dsx-window",
  "ed25519-dalek",
@@ -732,6 +684,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "dsa-logd"
+version = "0.1.0"
+dependencies = [
+ "dsx-protocol",
+]
+
+[[package]]
 name = "dsa-settings-linux"
 version = "0.1.0"
 dependencies = [
@@ -752,12 +711,14 @@ dependencies = [
  "dsx-hal",
  "dsx-process",
  "dsx-protocol",
+ "dsx-proxy",
  "dsx-transport",
  "dsx-window",
  "ed25519-dalek",
  "prost",
  "serde",
  "serde_json",
+ "sha2 0.11.1",
 ]
 
 [[package]]
@@ -765,10 +726,15 @@ name = "dsx-base"
 version = "0.1.0"
 dependencies = [
  "block2",
+ "libc",
  "objc2",
  "windows-sys 0.61.2",
  "zbus",
 ]
+
+[[package]]
+name = "dsx-exe-resources"
+version = "0.1.0"
 
 [[package]]
 name = "dsx-files"
@@ -796,7 +762,6 @@ dependencies = [
  "dsx-base",
  "dsx-kernel",
  "dsx-memory",
- "dsx-names",
  "dsx-protocol",
  "dsx-proxy",
  "dsx-transport",
@@ -850,6 +815,7 @@ name = "dsx-process"
 version = "0.1.0"
 dependencies = [
  "dsx-base",
+ "dsx-files",
  "dsx-hal",
  "dsx-kernel",
  "dsx-memory",
@@ -887,6 +853,22 @@ dependencies = [
  "libc",
  "windows-sys 0.61.2",
  "zbus",
+]
+
+[[package]]
+name = "dsx-setup"
+version = "0.1.0"
+dependencies = [
+ "dsx-base",
+ "windows",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "dsx-shell"
+version = "0.1.0"
+dependencies = [
+ "libc",
 ]
 
 [[package]]
@@ -1649,17 +1631,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "objc2-app-kit"
-version = "0.3.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d49e936b501e5c5bf01fda3a9452ff86dc3ea98ad5f283e1455153142d97518c"
-dependencies = [
- "bitflags 2.13.2",
- "objc2",
- "objc2-foundation",
-]
-
-[[package]]
 name = "objc2-core-foundation"
 version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1687,21 +1658,6 @@ dependencies = [
  "libc",
  "objc2",
  "objc2-core-foundation",
-]
-
-[[package]]
-name = "objc2-virtualization"
-version = "0.3.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8edb98625ad1f7dea2e82ab54d5bdf3f477e6645b550f4a7cced1818be9ff59d"
-dependencies = [
- "bitflags 2.13.2",
- "block2",
- "dispatch2",
- "objc2",
- "objc2-app-kit",
- "objc2-core-foundation",
- "objc2-foundation",
 ]
 
 [[package]]

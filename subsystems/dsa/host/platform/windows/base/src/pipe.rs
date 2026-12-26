@@ -16,6 +16,9 @@ use dsa_transport::local::{LocalListener, Peer};
 use dsa_transport::stream::{FramedConnection, RawStreamConnection, StreamSocket};
 use dsa_transport::{Closer, Connection, Connector, Listener, TransportError};
 
+use dsx_files::folder::Passing;
+use dsx_process::contain::Container;
+
 use crate::stop_event::{StopEvent, Woken};
 pub use dsx_base::user::current_user_sid;
 pub use dsx_base::user::{token_user_sid, OwnedHandle};
@@ -38,8 +41,9 @@ use windows_sys::Win32::Storage::FileSystem::{
 };
 use windows_sys::Win32::System::Pipes::{
     ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, GetNamedPipeClientProcessId,
-    GetNamedPipeServerProcessId, ImpersonateNamedPipeClient, WaitNamedPipeW, PIPE_READMODE_BYTE,
-    PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
+    GetNamedPipeInfo, GetNamedPipeServerProcessId, ImpersonateNamedPipeClient, WaitNamedPipeW,
+    PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_SERVER_END, PIPE_TYPE_BYTE,
+    PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
 };
 use windows_sys::Win32::System::Threading::{
     CreateEventW, GetCurrentProcess, GetCurrentThread, OpenEventW, OpenProcess, OpenProcessToken,
@@ -182,6 +186,21 @@ impl PipeStream {
     }
 }
 
+/// The pipe, for what asks Windows about the process at its other end, such as taking the
+/// memory a kernel process lends on it (`dsx_kernel::links::lent`). Null once shut down, which
+/// every such call refuses.
+impl std::os::windows::io::AsHandle for PipeStream {
+    fn as_handle(&self) -> std::os::windows::io::BorrowedHandle<'_> {
+        let raw = self
+            .handle
+            .as_ref()
+            .map_or(std::ptr::null_mut(), |handle| handle.0);
+        // SAFETY: the handle is this stream's and stays open while the borrow lasts; a null
+        // handle is a valid borrowed handle that no call accepts.
+        unsafe { std::os::windows::io::BorrowedHandle::borrow_raw(raw as _) }
+    }
+}
+
 impl Read for PipeStream {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         let len = buf.len().min(u32::MAX as usize) as u32;
@@ -267,6 +286,32 @@ impl StreamSocket for PipeStream {
     /// Sets the stream's own stop event, which the read waiting on it wakes for at once.
     fn closer(&self) -> io::Result<Closer> {
         Ok(self.stop.closer())
+    }
+
+    /// The process at the other end, as Windows names it: the one that opened the pipe, from
+    /// the server's end, and the one that serves it, from the client's.
+    fn peer_process(&self) -> Option<u32> {
+        let handle = self.handle.as_ref()?.0;
+        let mut flags = 0;
+        // SAFETY: an open pipe and an out pointer; the rest is not asked for.
+        let known = unsafe {
+            GetNamedPipeInfo(
+                handle,
+                &mut flags,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        };
+        if known == 0 {
+            return None;
+        }
+        if flags & PIPE_SERVER_END != 0 {
+            return self.client_process().ok();
+        }
+        let mut process = 0;
+        // SAFETY: a connected pipe and an out pointer.
+        (unsafe { GetNamedPipeServerProcessId(handle, &mut process) } != 0).then_some(process)
     }
 }
 
@@ -362,7 +407,7 @@ pub fn current_process_is_administrator() -> bool {
 }
 
 /// The user SID of the process `pid`.
-fn process_sid(pid: u32) -> io::Result<String> {
+pub fn process_sid(pid: u32) -> io::Result<String> {
     // SAFETY: opened for query only, closed by OwnedHandle.
     let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
     if process.is_null() {
@@ -806,10 +851,17 @@ impl LinkListener {
     ) -> Result<LinkListener, TransportError> {
         let mut who = format!("O:{own}D:P(A;;GA;;;{own})");
         // Of a program in a container Windows asks both: that its user may, and that its
-        // container may. So this lets in no other user.
+        // container may. So this lets in no other user. The container's kernel alone is let in, and
+        // the processes of its guest are not.
+        let kernel = (inside.map(|inside| Container::kernel_of(inside.container)))
+            .transpose()
+            .map_err(|why| TransportError::Io {
+                kind: why.kind(),
+                message: format!("the container's kernel has no name to let in: {why}"),
+            })?;
         let others = (Some(user).filter(|user| *user != own))
             .into_iter()
-            .chain(inside.map(|inside| inside.container));
+            .chain(kernel.as_deref());
         for other in others {
             who.push_str(&format!("(A;;{USE_PIPE:#x};;;{other})"));
         }
@@ -863,6 +915,23 @@ impl LinkListener {
                 }
             }
             return Ok(pipe);
+        }
+    }
+}
+
+impl LinkListener {
+    /// Waits for the kernel to connect, and gives a connection that open files go to it over.
+    pub fn accept_passing(&mut self) -> Result<Passing, TransportError> {
+        loop {
+            let pipe = self.accept_stream(None)?;
+            let served = (pipe.client_process()).and_then(|client| Passing::served(pipe, client));
+            match served {
+                Ok(connection) => return Ok(connection),
+                // It ended meanwhile, which says nothing about the next one.
+                Err(why) => {
+                    eprintln!("a pipe client was turned away: no file can go to it ({why})")
+                }
+            }
         }
     }
 }

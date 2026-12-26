@@ -7,7 +7,8 @@ use std::time::{Duration, UNIX_EPOCH};
 use dsa_host_core::boot_signs::{explain_unfinished_boot, explain_unreachable_agent, BootSigns};
 use dsa_host_windows::console_log::{
     boot_header, clean_line, failure_report, old_copy_path, rotate_if_large, utc_timestamp,
-    ConsoleLog, ConsoleTail, BOOT_LIMIT_BYTES, BOOT_WORDS, ROTATE_AT_BYTES, TAIL_LINES,
+    ConsoleFile, ConsoleLog, ConsoleTail, BOOT_LIMIT_BYTES, BOOT_WORDS, ROTATE_AT_BYTES,
+    TAIL_LINES,
 };
 
 fn scratch(name: &str) -> PathBuf {
@@ -17,6 +18,13 @@ fn scratch(name: &str) -> PathBuf {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     dir
+}
+
+fn kept(path: &Path) -> ConsoleFile {
+    ConsoleFile {
+        path: path.to_path_buf(),
+        user_folder: None,
+    }
 }
 
 fn read(path: &Path) -> String {
@@ -91,13 +99,13 @@ fn fr2_a_refused_agent_is_counted_with_its_domain_and_gets_a_way_out_that_keeps_
     assert!(said.contains("priv_app"), "{said}");
     assert!(said.contains("signed with other keys"), "{said}");
     assert!(said.contains("move android.vhdx"), "{said}");
-    assert!(said.contains("which stay in the file you moved"), "{said}");
+    assert!(said.contains("which stay in what you moved"), "{said}");
 }
 
 #[test]
 fn fr2_an_unreachable_renderer_is_named_as_the_cause_of_an_unfinished_boot() {
     let mut tail = ConsoleTail::new(2);
-    tail.push(b"HWC W cannot reach the host renderer on vsock port 5567: No such device\n");
+    tail.push(b"HWC W cannot reach the host renderer (graphics-process): No such device\n");
     let said = explain_unfinished_boot(tail.signs(), Path::new("android.log"), &BOOT_WORDS);
     assert!(said.contains("1 times"), "{said}");
     assert!(said.contains("dsa-wm"), "{said}");
@@ -220,13 +228,13 @@ fn fr2_the_console_is_appended_after_a_header_for_each_boot() {
     let dir = scratch("append");
     let path = dir.join("logs").join("android-S-1-5-21-1.log");
 
-    let mut first = ConsoleLog::begin_boot(&path, "==== boot 1\n");
+    let mut first = ConsoleLog::begin_boot(&kept(&path), "==== boot 1\n");
     first.record(b"Linux version 6.18\r\n");
     first.record(b"init: half a line");
     assert_eq!(first.write_error(), None);
     drop(first);
 
-    let mut second = ConsoleLog::begin_boot(&path, "==== boot 2\n");
+    let mut second = ConsoleLog::begin_boot(&kept(&path), "==== boot 2\n");
     second.record(b"Kernel panic\n");
     second.note("the Android VM never opened its console");
     assert_eq!(second.tail(), ["Kernel panic"], "only this boot's lines");
@@ -245,7 +253,7 @@ fn fr2_a_large_log_is_rotated_when_a_boot_starts() {
     let dir = scratch("rotate-on-boot");
     let path = dir.join("android-S-1-5-21-1.log");
     std::fs::write(&path, vec![b'x'; ROTATE_AT_BYTES as usize + 1]).unwrap();
-    let mut log = ConsoleLog::begin_boot(&path, "==== boot\n");
+    let mut log = ConsoleLog::begin_boot(&kept(&path), "==== boot\n");
     log.record(b"fresh\n");
     drop(log);
     assert_eq!(read(&path), "==== boot\nfresh\n");
@@ -261,7 +269,7 @@ fn fr2_a_log_that_cannot_be_written_still_keeps_the_last_lines() {
     // A folder where the file should be: opening it for writing fails on every platform.
     let path = dir.join("android-S-1-5-21-1.log");
     std::fs::create_dir_all(&path).unwrap();
-    let mut log = ConsoleLog::begin_boot(&path, "==== boot\n");
+    let mut log = ConsoleLog::begin_boot(&kept(&path), "==== boot\n");
     log.record(b"Kernel panic\n");
     assert_eq!(log.tail(), ["Kernel panic"]);
     let why = log.write_error().expect("the failure is reported");
@@ -275,7 +283,7 @@ fn fr2_a_log_that_cannot_be_written_still_keeps_the_last_lines() {
 fn fr21_one_boot_writes_at_most_its_limit_to_the_console_log() {
     let dir = scratch("boot-limit");
     let path = dir.join("android-S-1-5-21-1.log");
-    let mut log = ConsoleLog::begin_boot_with_limit(&path, "==== boot\n", 100);
+    let mut log = ConsoleLog::begin_boot_with_limit(&kept(&path), "==== boot\n", 100);
     for _ in 0..50 {
         log.record(b"0123456789\n");
     }
@@ -308,9 +316,46 @@ fn fr21_signs_from_the_guest_log_add_to_the_consoles() {
 #[test]
 fn fr14_a_console_with_only_the_boot_header_shows_the_guest_never_ran() {
     let dir = scratch("guest-printed");
-    let mut log = ConsoleLog::begin_boot(&dir.join("android.log"), "boot header");
+    let mut log = ConsoleLog::begin_boot(&kept(&dir.join("android.log")), "boot header");
     log.note("the Android VM never opened its console");
     assert!(!log.guest_printed(), "a header and notes are the host's");
     log.record(b"Linux version 6.12\n");
     assert!(log.guest_printed());
+}
+
+/// The service writes the log as SYSTEM, so a junction in the user's own folder would have it
+/// write wherever the junction leads.
+#[cfg(windows)]
+#[test]
+fn fr2_a_folder_the_user_made_a_junction_gets_no_console() {
+    let dir = scratch("junction");
+    let (user, elsewhere) = (dir.join("user"), dir.join("elsewhere"));
+    std::fs::create_dir_all(&user).unwrap();
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    let made = std::process::Command::new("cmd")
+        .args(["/c", "mklink", "/J"])
+        .args([user.join("logs"), elsewhere.clone()])
+        .output()
+        .unwrap();
+    assert!(made.status.success(), "{made:?}");
+    for folder in ["logs", "logs\\deeper"] {
+        let file = ConsoleFile {
+            path: user.join(folder).join("android.log"),
+            user_folder: Some(user.clone()),
+        };
+        let mut log = ConsoleLog::begin_boot(&file, "==== boot\n");
+        log.record(b"Kernel panic\n");
+        assert!(log.write_error().is_some());
+        assert_eq!(log.tail(), ["Kernel panic"], "a start still says why");
+    }
+    let through = std::fs::read_dir(&elsewhere).unwrap().count();
+    assert_eq!(through, 0, "nothing is made where the junction leads");
+    // A folder of its own is made and written.
+    let file = ConsoleFile {
+        path: user.join("plain").join("android.log"),
+        user_folder: Some(user),
+    };
+    let log = ConsoleLog::begin_boot(&file, "==== boot\n");
+    assert_eq!(log.write_error(), None);
+    assert_eq!(read(&file.path), "==== boot\n");
 }

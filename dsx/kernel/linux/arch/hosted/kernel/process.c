@@ -13,6 +13,7 @@
 #include <linux/random.h>
 #include <linux/sched.h>
 #include <linux/sched/debug.h>
+#include <linux/sched/signal.h>
 #include <linux/sched/task.h>
 #include <linux/sched/task_stack.h>
 #include <linux/string.h>
@@ -20,7 +21,11 @@
 #include <asm/host.h>
 #include <asm/host_pages.h>
 #include <asm/current.h>
+#include <asm/door.h>
 #include <asm/exec.h>
+#include <asm/leave.h>
+#include <asm/mmu_context.h>
+#include <asm/own.h>
 #include <asm/pass.h>
 #include <asm/processor.h>
 #include <asm/switch_to.h>
@@ -89,26 +94,31 @@ int copy_thread(struct task_struct *task, const struct kernel_clone_args *args)
 		thread->guest = 0;
 		/* The parent's work to send pages home is its own (mm/own.c). */
 		thread->home_armed = false;
+		thread->home_left = false;
 		thread->whole = true;
 		thread->changed = true;
 		thread->in_syscall = false;
+		/* The maker may be in the kernel's code of a compartment: the new thread is not. */
+		memset(&thread->door, 0, sizeof(thread->door));
+#ifdef CONFIG_HOSTED_TEST_SPENT
+		thread->asks = 0;
+#endif
 		/* A new host thread has no breakpoint. */
 		memset(thread->debug_given, 0, sizeof(thread->debug_given));
 		/*
 		 * The calls its seccomp filters may refuse are the maker's, as the filters are, and
 		 * the new host thread is told of them before it runs (kernel/pass.c).
 		 */
-		thread->broke = false;
-		thread->restart_here = false;
 		thread->pass_told = false;
-		thread->pass_tid = 0;
 		thread->pass_filter = NULL;
 		/* The new host thread's own pages are set aside when it first runs (mm/host.c). */
 		thread->host_pages = 0;
 		thread->host_mm = NULL;
+		thread->guest_mm = NULL;
 		hosted_pass_clone(task, args->flags);
 	}
 	thread->sp = (unsigned long)frame;
+	thread->stack_given = 0;
 	return args->fn ? 0 : copy_extended(thread);
 }
 
@@ -121,6 +131,10 @@ __sched struct task_struct *__switch_to(struct task_struct *from, struct task_st
 {
 	unsigned long *end = (unsigned long *)(task_stack_page(to) + THREAD_SIZE);
 
+	if (unlikely(from->mm && READ_ONCE(from->mm->context.ahead)))
+		hosted_space_waits(from);
+	/* A program's compartment runs its own thread alone. */
+	hosted_go_outside();
 	/* The scheduler put the task on this processor, which says so on the task's stack. */
 	end[-HOSTED_STACK_CPU] = task_thread_info(to)->cpu;
 	return hosted_switch_stack(&from->thread.sp, to->thread.sp, from);
@@ -137,11 +151,24 @@ void flush_thread(void)
 /* The host's thread goes with the program it ran: with the task, or with what it ran before. */
 void exit_thread(struct task_struct *task)
 {
-	if (task->thread.guest)
-		hosted_host->guest_close(task->thread.guest);
-	task->thread.guest = 0;
+	bool gone = true;
+
+	if (task == current && (task->flags & PF_EXITING))
+		hosted_look_home_end();
+	/* With a new program, or with the last thread. */
+	if (task == current && (!(task->flags & PF_EXITING) || !atomic_read(&task->signal->live)))
+		hosted_limits_end();
+	/* Last: from here on the host does nothing for the program. */
+	if (task == current && (task->flags & PF_EXITING) && task->thread.guest_mm)
+		hosted_leave_over(task->thread.guest_mm);
 	/* Its pages go once the host thread is gone from them. */
-	hosted_host_thread_pages_gone(task);
+	if (task->thread.guest)
+		gone = hosted_host->guest_close(task->thread.guest);
+	task->thread.guest = 0;
+	hosted_host_thread_pages_gone(task, gone);
+	if (task->thread.guest_mm)
+		hosted_space_let_go(task->thread.guest_mm);
+	task->thread.guest_mm = NULL;
 	/* The next host thread starts with no breakpoint. */
 	memset(task->thread.debug_given, 0, sizeof(task->thread.debug_given));
 	/* A task that ends before it ran still has what it was to start with. */

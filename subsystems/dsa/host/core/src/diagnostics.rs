@@ -7,8 +7,9 @@
 //! [`MAX_FILE_BYTES`].
 
 use std::collections::{BTreeSet, HashMap};
+use std::fs::File;
 use std::io::{self, Read, Write};
-use std::path::PathBuf;
+use std::path::Path;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -168,16 +169,40 @@ impl<W: Write> ZipWriter<W> {
     }
 }
 
-/// A host log to put in the archive: its name there, and where it is.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A host log to put in the archive: its name there, and the file, open. What goes in the archive
+/// is read from the file whoever listed it opened, with the rights that take.
+#[derive(Debug)]
 pub struct HostFile {
     /// Such as `host/dsa-hostd.log`.
     pub name: String,
-    pub path: PathBuf,
+    /// The file, or why there is none. One that is not there is left out without a word.
+    pub file: io::Result<File>,
     /// For a log shared by every user, whose lines about a user start with that user's ID
     /// (`S-1-5-21-...: `): the user whose lines are kept. Lines about any other user are left
     /// out, so one user's diagnostics never carry another's.
     pub only_user: Option<String>,
+}
+
+impl HostFile {
+    /// The file at `path`, opened now with the rights of whoever calls.
+    pub fn open(name: impl Into<String>, path: &Path, only_user: Option<String>) -> HostFile {
+        let file = std::fs::symlink_metadata(path)
+            .map_err(|why| io::Error::new(why.kind(), format!("{}: {why}", path.display())))
+            .and_then(|_| dsx_files::plain_file::read(path).map_err(io::Error::other));
+        HostFile {
+            name: name.into(),
+            file,
+            only_user,
+        }
+    }
+
+    /// Its last [`MAX_FILE_BYTES`].
+    fn read_end(&self) -> io::Result<Vec<u8>> {
+        match &self.file {
+            Ok(file) => read_end(file),
+            Err(why) => Err(io::Error::new(why.kind(), why.to_string())),
+        }
+    }
 }
 
 /// Leaves out the lines of `data` that start with another user's ID than `user`.
@@ -209,10 +234,11 @@ fn bounded(mut data: Vec<u8>) -> Vec<u8> {
 }
 
 /// Reads the last [`MAX_FILE_BYTES`] of a file.
-fn read_end(path: &std::path::Path) -> io::Result<Vec<u8>> {
+fn read_end(mut file: &File) -> io::Result<Vec<u8>> {
     use std::io::{Seek, SeekFrom};
-    let mut file = std::fs::File::open(path)?;
     let len = file.metadata()?.len();
+    // The archive reads a log twice.
+    file.seek(SeekFrom::Start(0))?;
     let mut prefix = Vec::new();
     if len > MAX_FILE_BYTES as u64 {
         let cut = len - MAX_FILE_BYTES as u64;
@@ -250,8 +276,9 @@ pub const CHANNELD_LINES: usize = 400;
 pub fn memory_files(host_files: &[HostFile]) -> Vec<(String, Vec<u8>)> {
     let mut lines = String::new();
     let mut channeld = String::new();
-    for file in host_files {
-        let Ok(data) = read_end(&file.path) else {
+    let logs = (host_files.iter()).filter(|file| !crate::crash_record::is_record(&file.name));
+    for file in logs {
+        let Ok(data) = file.read_end() else {
             continue;
         };
         let data = match &file.only_user {
@@ -407,7 +434,7 @@ pub fn write_archive<W: Write>(
         add(&mut zip, &mut report, &mut names, &name, data)?;
     }
     for file in host_files {
-        match read_end(&file.path) {
+        match file.read_end() {
             Ok(data) => {
                 let data = match &file.only_user {
                     Some(user) => lines_of_user(&data, user),
@@ -416,10 +443,9 @@ pub fn write_archive<W: Write>(
                 add(&mut zip, &mut report, &mut names, &file.name, data)?
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => report.problems.push(format!(
-                "{} could not be read: {error}",
-                file.path.display()
-            )),
+            Err(error) => report
+                .problems
+                .push(format!("{} could not be read: {error}", file.name)),
         }
     }
     let mut summary = format!("{about}\n\nFiles:\n");

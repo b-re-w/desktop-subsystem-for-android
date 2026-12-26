@@ -11,6 +11,19 @@ enum class Carrier { WIRED, WIFI, CELLULAR }
 /** An address of the device's, and the way from it to everywhere else when there is one. */
 data class DeviceAddress(val address: InetAddress, val prefix: Int, val gateway: InetAddress?)
 
+/** What the host tells of the Wi-Fi beside its name; null or 0 is what it does not. */
+data class WifiLink(
+    /** The address of the access point. */
+    val bssid: String? = null,
+    /** How strong the signal is, in dBm. */
+    val dbm: Int = 0,
+    /** The middle of the channel, in MHz. */
+    val mhz: Int = 0,
+    /** How fast it sends and receives, in Mbit/s. */
+    val txMbps: Int = 0,
+    val rxMbps: Int = 0,
+)
+
 /** The device's network as apps see it. */
 data class DeviceNetwork(
     val carrier: Carrier,
@@ -29,7 +42,14 @@ data class DeviceNetwork(
      * destination as the host's settings have it.
      */
     val proxied: Boolean = false,
+    val link: WifiLink = WifiLink(),
 ) {
+    /**
+     * How strong the signal is, in dBm, or null when that is not known. What the host calls a bar
+     * is a fifth of the way from -100 to -50.
+     */
+    val dbm: Int? get() = link.dbm.takeIf { it != 0 } ?: bars?.let { it * 10 - 100 }
+
     /** Whether [other] is this network with something about it changed, not another network. */
     fun isSameNetworkAs(other: DeviceNetwork) = carrier == other.carrier && ssid == other.ssid
 }
@@ -141,6 +161,17 @@ class HostConnection(private val device: DeviceNetworkPort, private val log: Log
             },
             mtu = connection.mtu,
             proxied = connection.proxied,
+            link = if (carrier != Carrier.WIFI) {
+                WifiLink()
+            } else {
+                WifiLink(
+                    bssid = connection.bssid.ifEmpty { null },
+                    dbm = connection.rssiDbm,
+                    mhz = connection.frequencyMhz,
+                    txMbps = connection.txMbps,
+                    rxMbps = connection.rxMbps,
+                )
+            },
         )
     }
 }

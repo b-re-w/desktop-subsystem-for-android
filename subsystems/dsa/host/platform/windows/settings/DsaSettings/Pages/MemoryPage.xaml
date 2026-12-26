@@ -10,13 +10,41 @@
         <DataTemplate x:Key="MemoryRow">
             <ui:CardControl>
                 <ui:CardControl.Header>
-                    <StackPanel>
-                        <TextBlock Text="{Binding Label}" Style="{StaticResource CardTitle}" />
-                        <TextBlock l:Words.Text="{Binding Detail}" Style="{StaticResource CardDescription}" />
-                    </StackPanel>
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <!-- Only the apps have icons; the page's other rows start at their name. -->
+                        <Grid Width="32" Height="32" Margin="0,0,16,0" VerticalAlignment="Center"
+                              Visibility="{Binding DataContext.IsApps, RelativeSource={RelativeSource AncestorType=l:RowList}, Converter={StaticResource Visible}}">
+                            <ui:SymbolIcon Symbol="Apps24" FontSize="24"
+                                           Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                                           Visibility="{Binding NoIcon, Converter={StaticResource Visible}}" />
+                            <Image Source="{Binding Icon, Converter={StaticResource IconImage}, ConverterParameter=32}" Stretch="Uniform"
+                                   RenderOptions.BitmapScalingMode="HighQuality" />
+                        </Grid>
+                        <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                            <TextBlock Text="{Binding Label}" Style="{StaticResource CardTitle}" />
+                            <TextBlock l:Words.Text="{Binding Detail}" Style="{StaticResource CardDescription}"
+                                       Visibility="{Binding HasDetail, Converter={StaticResource Visible}}" />
+                        </StackPanel>
+                    </Grid>
                 </ui:CardControl.Header>
                 <TextBlock Text="{Binding Size}" Style="{StaticResource CardValue}" />
             </ui:CardControl>
+        </DataTemplate>
+        <DataTemplate x:Key="MemoryPart">
+            <StackPanel Visibility="{Binding IsShown, Converter={StaticResource Visible}}">
+                <Grid>
+                    <TextBlock Text="{Binding Title}" Style="{StaticResource SectionHeader}" />
+                    <TextBlock Text="{Binding Size}" HorizontalAlignment="Right" Style="{StaticResource SectionHeader}" />
+                </Grid>
+                <l:RowList ItemsSource="{Binding Rows, Mode=OneWay}" ItemTemplate="{StaticResource MemoryRow}" />
+                <ui:Button Content="{Binding MoreText}" Tag="{Binding}" Click="OnMore"
+                           Visibility="{Binding HasMore, Converter={StaticResource Visible}}"
+                           AutomationProperties.Name="{Binding MoreText}" AutomationProperties.HelpText="{Binding Title}" />
+            </StackPanel>
         </DataTemplate>
     </Page.Resources>
 
@@ -35,7 +63,7 @@
                 <ui:InfoBar Title="{l:Text MemoryErrorBar.Title}" Severity="Error" IsClosable="False"
                             IsOpen="{Binding HasError, Mode=OneWay}" Message="{Binding Error, Mode=OneWay}" />
 
-                <!-- The limit is a setting, so these two cards read the settings, not the report. -->
+                <!-- The limit is a setting, so this card reads the settings, not the report. -->
                 <StackPanel x:Name="LimitSection">
                     <ui:InfoBar Title="{l:Text SettingsErrorBar.Title}" Severity="Error" IsClosable="False"
                                 IsOpen="{Binding HasError, Mode=OneWay}" Message="{Binding Error, Mode=OneWay}" />
@@ -53,78 +81,27 @@
                                   AutomationProperties.Name="{l:Text MemoryLimitCard.Header}" />
                     </ui:CardControl>
                 </StackPanel>
-                <ui:CardControl Icon="{ui:SymbolIcon Server24}"
-                                Visibility="{Binding HasVmSize, Converter={StaticResource Visible}}">
-                    <ui:CardControl.Header>
-                        <StackPanel>
-                            <TextBlock Text="{l:Text MemoryVmSizeCard.Header}" Style="{StaticResource CardTitle}" />
-                            <TextBlock Text="{l:Text MemoryVmSizeCard.Description}" Style="{StaticResource CardDescription}" />
-                        </StackPanel>
-                    </ui:CardControl.Header>
-                    <StackPanel HorizontalAlignment="Right">
-                        <TextBlock Text="{Binding VmSize, Mode=OneWay}" Style="{StaticResource CardValue}" />
-                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right"
-                                    Visibility="{Binding GuestReported, Converter={StaticResource Visible}}">
-                            <TextBlock Text="{l:Text MemoryGuestUsedLabel.Text}" Margin="0,0,6,0" Style="{StaticResource CardValueCaption}" />
-                            <TextBlock Text="{Binding GuestUsed, Mode=OneWay}" Style="{StaticResource CardValueCaption}" />
-                        </StackPanel>
-                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right"
-                                    Visibility="{Binding HasVmBeyondGuest, Converter={StaticResource Visible}}">
-                            <TextBlock Text="{l:Text MemoryBeyondGuestLabel.Text}" Margin="0,0,6,0" Style="{StaticResource CardValueCaption}" />
-                            <TextBlock Text="{Binding VmBeyondGuest, Mode=OneWay}" Style="{StaticResource CardValueCaption}" />
-                        </StackPanel>
-                    </StackPanel>
-                </ui:CardControl>
-
-                <TextBlock Text="{l:Text MemoryHostHeader.Text}" Style="{StaticResource SectionHeader}" />
                 <ui:CardControl Icon="{ui:SymbolIcon Desktop24}">
                     <ui:CardControl.Header>
                         <StackPanel>
                             <TextBlock Text="{l:Text MemoryHostTotalCard.Header}" Style="{StaticResource CardTitle}" />
-                            <TextBlock Text="{l:Text MemoryHostTotalCard.Description}" Style="{StaticResource CardDescription}" />
+                            <TextBlock Text="{l:Text Memory_Meaning}" Style="{StaticResource CardDescription}" />
                         </StackPanel>
                     </ui:CardControl.Header>
-                    <TextBlock Text="{Binding HostTotal, Mode=OneWay}" Style="{StaticResource CardValueSubtitle}" />
+                    <StackPanel>
+                        <TextBlock Text="{Binding Total, Mode=OneWay}" Style="{StaticResource CardValueSubtitle}" />
+                        <TextBlock l:Words.Text="{Binding Split, Mode=OneWay}" Style="{StaticResource CardValueCaption}" />
+                    </StackPanel>
                 </ui:CardControl>
-                <l:RowList ItemsSource="{Binding HostRows, Mode=OneWay}" ItemTemplate="{StaticResource MemoryRow}" />
                 <!-- An empty-list message is a row of the list, like the cards it stands in for. -->
                 <ui:CardControl AutomationProperties.Name="{l:Text MemoryHostNone.Text}"
-                                Visibility="{Binding HostNotRunning, Converter={StaticResource Visible}}">
+                                Visibility="{Binding NotRunning, Converter={StaticResource Visible}}">
                     <ui:CardControl.Header>
                         <TextBlock Text="{l:Text MemoryHostNone.Text}" Style="{StaticResource CardDescription}" />
                     </ui:CardControl.Header>
                 </ui:CardControl>
 
-                <TextBlock Text="{l:Text MemoryGuestHeader.Text}" Style="{StaticResource SectionHeader}" />
-                <ui:InfoBar Title="{l:Text MemoryGuestNoneBar.Title}" Message="{l:Text MemoryGuestNoneBar.Message}"
-                            Severity="Informational" IsClosable="False" IsOpen="{Binding GuestNotReported, Mode=OneWay}" />
-                <StackPanel Visibility="{Binding GuestReported, Converter={StaticResource Visible}}">
-                    <ui:CardControl Icon="{ui:SymbolIcon DataUsage24}">
-                        <ui:CardControl.Header>
-                            <StackPanel>
-                                <TextBlock Text="{l:Text MemoryGuestTotalCard.Header}" Style="{StaticResource CardTitle}" />
-                                <TextBlock l:Words.Text="{Binding GuestAge, Mode=OneWay}" Style="{StaticResource CardDescription}" />
-                            </StackPanel>
-                        </ui:CardControl.Header>
-                        <StackPanel MinWidth="220">
-                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-                                <TextBlock Text="{Binding GuestAvailable, Mode=OneWay}" Style="{StaticResource CardValue}" />
-                                <TextBlock Text="{l:Text MemoryAvailableOf.Text}" Margin="6,0" Style="{StaticResource CardValue}"
-                                           Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
-                                <TextBlock Text="{Binding GuestTotal, Mode=OneWay}" Style="{StaticResource CardValue}" />
-                            </StackPanel>
-                            <ProgressBar Value="{Binding GuestUsedPercent, Mode=OneWay}" Maximum="100" Margin="0,6,0,0"
-                                         AutomationProperties.Name="{l:Text MemoryGuestTotalCard.Header}" />
-                        </StackPanel>
-                    </ui:CardControl>
-                    <l:RowList ItemsSource="{Binding GuestRows, Mode=OneWay}" ItemTemplate="{StaticResource MemoryRow}" />
-                    <StackPanel Visibility="{Binding KernelReported, Converter={StaticResource Visible}}">
-                        <TextBlock Text="{l:Text MemoryKernelHeader.Text}" Style="{StaticResource SectionHeader}" />
-                        <l:RowList ItemsSource="{Binding KernelRows, Mode=OneWay}" ItemTemplate="{StaticResource MemoryRow}" />
-                    </StackPanel>
-                    <TextBlock Text="{l:Text MemoryTopHeader.Text}" Style="{StaticResource SectionHeader}" />
-                    <l:RowList ItemsSource="{Binding GuestProcessRows, Mode=OneWay}" ItemTemplate="{StaticResource MemoryRow}" />
-                </StackPanel>
+                <l:RowList ItemsSource="{Binding Parts, Mode=OneWay}" ItemTemplate="{StaticResource MemoryPart}" />
             </StackPanel>
         </ScrollViewer>
     </Grid>

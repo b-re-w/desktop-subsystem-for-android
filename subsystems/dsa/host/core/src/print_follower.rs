@@ -10,11 +10,10 @@
 //! the watch to the link of its job, which wakes the dialog. What became of the job goes back to
 //! Android through a new connection.
 //!
-//! A document that lies in the memory Android shares for print documents comes as its place
-//! there. The follower maps it in this process's own view of that memory ([`PrintRegions`]) and
-//! hands the dialog the bytes where they lie: nothing copies them. When the last reference to the
-//! document goes (a newer layout's document replaced it, or the job ended), its pages in the view
-//! are given back and the service is told it may lend that memory again.
+//! A document that lies in the memory of its own link comes as its place there. The follower
+//! takes that memory from what the link's server filed ([`PrintLinks`]) and hands the dialog the
+//! bytes where they lie: nothing copies them. When the last reference to the document goes (a newer
+//! layout's document replaced it, or the job ended), the memory goes back.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -26,8 +25,8 @@ use dsa_transport::{Connector, Stop};
 use crate::follower::{Reconnect, ServiceStarts};
 use crate::host_api::{ClientError, HostApiClient, UNTIL_CLOSED};
 use crate::print::{PrintEvent, PrintOutcome, PrintPdf, PrintRequest};
+use crate::print_link::PrintLinks;
 use crate::print_region::RegionPdf;
-use crate::video_slots::SharedRegion;
 
 pub use dsx_hal::print_job::{LinkError, PrintJobLink};
 
@@ -51,89 +50,44 @@ fn client(
     HostApiClient::connect(&mut **connector, following.build, following.answer)
 }
 
-/// Maps this process's view of the memory Android shares for print documents, or says why it
-/// cannot (the platform has none, or the service did not make it). Asked when a document lies
-/// there, and again when the view it gave is of another boot's memory.
-pub type PrintRegionOpen = Arc<dyn Fn() -> Result<Arc<dyn SharedRegion>, String> + Send + Sync>;
-
-/// This process's view of the memory Android shares for print documents, mapped the first time a
-/// document lies there and kept while it is the memory the documents name.
-pub struct PrintRegions {
-    open: PrintRegionOpen,
-    view: Option<Arc<dyn SharedRegion>>,
-}
-
-impl PrintRegions {
-    pub fn new(open: PrintRegionOpen) -> PrintRegions {
-        PrintRegions { open, view: None }
-    }
-
-    /// A platform without such memory: every document comes in pieces.
-    pub fn none() -> PrintRegions {
-        PrintRegions::new(Arc::new(|| {
-            Err("this desktop session shares no memory with Android for print documents".into())
-        }))
-    }
-
-    /// The view whose header carries `region_id`, mapped again when the one held is of another
-    /// boot's memory.
-    fn view(&mut self, region_id: u64) -> Result<Arc<dyn SharedRegion>, String> {
-        let current = |view: &Arc<dyn SharedRegion>| {
-            crate::print_region::region_id(view.as_ref()).ok() == Some(region_id)
-        };
-        if let Some(view) = self.view.as_ref().filter(|view| current(view)) {
-            return Ok(Arc::clone(view));
+/// The event as the dialog reads it: a document that lies in the memory of its own link becomes
+/// its bytes in the memory `documents` took, read where they lie. One that cannot be read here
+/// becomes a failed layout. Any other event is passed on as it is.
+fn read_in_place(documents: &PrintLinks, event: PrintEvent) -> PrintEvent {
+    let PrintEvent::Document(mut document) = event else {
+        return event;
+    };
+    let PrintPdf::InRegion {
+        region_id,
+        offset,
+        size,
+    } = document.pdf
+    else {
+        return PrintEvent::Document(document);
+    };
+    // The memory is this document's alone: the agent wrote the PDF there, which the service did
+    // not look at.
+    let read = documents
+        .take(region_id)
+        .ok_or_else(|| format!("its memory {region_id:x} did not reach this desktop session"))
+        .and_then(|memory| RegionPdf::new(memory, region_id, offset, size))
+        .and_then(|pdf| {
+            if pdf.starts_with(b"%PDF-") {
+                Ok(pdf)
+            } else {
+                Err("it is not a PDF".into())
+            }
+        });
+    match read {
+        Ok(pdf) => {
+            document.pdf = PrintPdf::Mapped(Arc::new(pdf));
+            PrintEvent::Document(document)
         }
-        self.view = None;
-        let view = (self.open)()?;
-        let id = crate::print_region::region_id(view.as_ref())?;
-        if id != region_id {
-            return Err(format!(
-                "the document lies in shared memory {region_id:x}, but this desktop session \
-                 sees {id:x}"
-            ));
-        }
-        self.view = Some(Arc::clone(&view));
-        Ok(view)
-    }
-
-    /// The document as the dialog reads it: a document that lies in the shared memory becomes
-    /// its bytes in this process's view, read where they lie, and `release` runs once the last
-    /// reference to it goes. A document that cannot be read here becomes a failed layout, and
-    /// `release` runs at once. Any other event is passed on as it is.
-    pub fn map(&mut self, event: PrintEvent, release: Box<dyn FnOnce() + Send>) -> PrintEvent {
-        let PrintEvent::Document(mut document) = event else {
-            return event;
-        };
-        let PrintPdf::InRegion {
-            region_id,
-            offset,
-            size,
-        } = document.pdf
-        else {
-            return PrintEvent::Document(document);
-        };
-        let (job_id, layout_id) = (document.job_id, document.layout_id);
-        let failed = |why: String| PrintEvent::LayoutFailed {
-            job_id,
-            layout_id,
+        Err(why) => PrintEvent::LayoutFailed {
+            job_id: document.job_id,
+            layout_id: document.layout_id,
             why: format!("the app's document could not be read: {why}"),
-        };
-        let view = match self.view(region_id) {
-            Ok(view) => view,
-            Err(why) => {
-                // Nothing will read it here: the service may lend its memory again.
-                release();
-                return failed(why);
-            }
-        };
-        match RegionPdf::new(view, region_id, offset, size, release) {
-            Ok(pdf) => {
-                document.pdf = PrintPdf::Mapped(Arc::new(pdf));
-                PrintEvent::Document(document)
-            }
-            Err(why) => failed(why),
-        }
+        },
     }
 }
 
@@ -164,8 +118,8 @@ fn withdraw_all(links: &Links) {
 
 /// Shows the host's print dialog for the jobs of the user's Android until `stop`, reconnecting
 /// to the service whenever the connection ends, as [`Reconnect`] says: a service that is away
-/// wakes nothing until `starts` says it listens. Documents that lie in the memory Android
-/// shares for print documents are read in `regions`.
+/// wakes nothing until `starts` says it listens. Documents that lie in the memory of their own
+/// links are read in what `documents` took.
 pub fn follow_print_jobs(
     connect: PrintConnect,
     starts: &mut dyn ServiceStarts,
@@ -173,9 +127,8 @@ pub fn follow_print_jobs(
     run: &PrintRun,
     stop: &Stop,
     log: &PrintLog,
-    regions: PrintRegions,
+    documents: &PrintLinks,
 ) {
-    let mut regions = regions;
     let links: Links = Arc::new(Mutex::new(HashMap::new()));
     let mut last_error = String::new();
     let mut reach = Reconnect::new(starts);
@@ -210,8 +163,7 @@ pub fn follow_print_jobs(
                     }
                 }
                 Ok(Some(event)) => {
-                    let release = release_document(&event, &connect, following, log);
-                    let event = regions.map(event, release);
+                    let event = read_in_place(documents, event);
                     let link = links_of(&links).get(&event.job_id()).cloned();
                     if let Some(link) = link {
                         link.deliver(event);
@@ -233,31 +185,6 @@ pub fn follow_print_jobs(
         reach.ended();
     }
     withdraw_all(&links);
-}
-
-/// What tells the service that the event's document, when it lies in the shared memory, is read
-/// no more: a new connection that releases it.
-fn release_document(
-    event: &PrintEvent,
-    connect: &PrintConnect,
-    following: &'static PrintFollowing,
-    log: &PrintLog,
-) -> Box<dyn FnOnce() + Send> {
-    let PrintEvent::Document(document) = event else {
-        return Box::new(|| {});
-    };
-    let (job_id, layout_id) = (document.job_id, document.layout_id);
-    let (connect, log) = (Arc::clone(connect), Arc::clone(log));
-    Box::new(move || {
-        let released = client(&connect, following)
-            .and_then(|mut client| client.release_print_job_document(job_id, layout_id));
-        if let Err(error) = released {
-            // The service releases it anyway when the job is answered or the watch ends.
-            log(&format!(
-                "the memory of print job {job_id}'s document was not released: {error}"
-            ));
-        }
-    })
 }
 
 /// The link of a job that asks for its layouts through new connections made with `connect`.
@@ -379,53 +306,100 @@ mod tests {
         })
     }
 
-    fn released() -> (Arc<Mutex<usize>>, Box<dyn FnOnce() + Send>) {
-        let count = Arc::new(Mutex::new(0));
-        let seen = Arc::clone(&count);
-        (count, Box::new(move || *seen.lock().unwrap() += 1))
+    /// The agent's connection to the `print` link: it names the document, hears it filed, and
+    /// stays open until the window manager ends it.
+    struct Agent {
+        said: Vec<u8>,
+        filed: std::sync::mpsc::Sender<u8>,
+        ended: std::sync::mpsc::Receiver<()>,
+    }
+
+    impl std::io::Read for Agent {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if self.said.is_empty() {
+                let _ = self.ended.recv();
+                return Ok(0);
+            }
+            let count = self.said.len().min(buf.len());
+            buf[..count].copy_from_slice(&self.said[..count]);
+            self.said.drain(..count);
+            Ok(count)
+        }
+    }
+
+    impl std::io::Write for Agent {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            buf.iter().for_each(|&byte| {
+                let _ = self.filed.send(byte);
+            });
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// Has the agent write `bytes` as the document `id` in memory of its own link and the window
+    /// manager file it. Where they lie, and the thread that serves the connection, which ends
+    /// once the window manager let the memory go.
+    fn written(links: &Arc<PrintLinks>, id: u64, bytes: &[u8]) -> (usize, thread::JoinHandle<()>) {
+        use crate::print_link::FILED;
+        use crate::print_region::{memory_region, MIN_REGION_BYTES, SLOTS_START};
+        use crate::video_slots::SharedRegion;
+        let memory = memory_region(MIN_REGION_BYTES as usize, id);
+        // SAFETY: inside the memory, which nothing else touches in this test.
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                bytes.as_ptr(),
+                memory.as_ptr().add(SLOTS_START),
+                bytes.len(),
+            )
+        };
+        let start = memory.as_ptr() as usize + SLOTS_START;
+        let (filed, heard) = std::sync::mpsc::channel();
+        let (end, ended) = std::sync::mpsc::channel();
+        let links = Arc::clone(links);
+        let serving = thread::spawn(move || {
+            let mut agent = Agent {
+                said: id.to_le_bytes().to_vec(),
+                filed,
+                ended,
+            };
+            let close = Box::new(move || {
+                let _ = end.send(());
+            });
+            links.serve_taken(memory, &mut agent, close).unwrap();
+        });
+        assert_eq!(heard.recv().unwrap(), FILED);
+        (start, serving)
     }
 
     #[test]
-    fn nfr3_a_document_in_shared_memory_is_read_where_the_agent_wrote_it() {
-        use crate::print_region::{memory_region, SLOTS_START};
-        let region = memory_region(8 << 20, 0x5150);
-        // The agent's one write: the PDF lands in the slot.
-        let pdf = b"%PDF-1.7 the whole document %%EOF";
-        // SAFETY: inside the region, which nothing else touches in this test.
-        unsafe {
-            std::ptr::copy_nonoverlapping(pdf.as_ptr(), region.as_ptr().add(SLOTS_START), pdf.len())
-        };
-        let view: Arc<dyn SharedRegion> = region.clone();
-        let mut regions = PrintRegions::new(Arc::new(move || Ok(Arc::clone(&view))));
-        let (count, release) = released();
-        let event = regions.map(
-            in_region(0x5150, SLOTS_START as u64, pdf.len() as u64),
-            release,
-        );
+    fn fr26_pr7_a_document_of_its_own_link_is_read_in_the_memory_the_window_manager_took() {
+        let links = PrintLinks::new();
+        let pdf = b"%PDF-1.7 written once by the agent";
+        let (start, serving) = written(&links, 0x77, pdf);
+        let event = read_in_place(&links, in_region(0x77, 64 * 1024, pdf.len() as u64));
         let PrintEvent::Document(document) = event else {
-            panic!("the document maps: {event:?}");
+            panic!("the document is read: {event:?}");
         };
-        // The dialog reads the bytes where they lie: the same memory, not a copy of it.
-        assert_eq!(document.pdf.as_ptr(), unsafe {
-            region.as_ptr().add(SLOTS_START) as *const u8
-        });
+        assert_eq!(
+            document.pdf.as_ptr() as usize,
+            start,
+            "the same memory, not a copy"
+        );
         assert_eq!(&document.pdf[..], &pdf[..]);
+        // The dialog holds it until a newer layout's document replaces it and nothing reads it.
         let (link, _) = recording();
-        let id = link.lay_out(&PrintLayout::default()).unwrap();
-        assert_eq!(id, 1);
+        assert_eq!(link.lay_out(&PrintLayout::default()).unwrap(), 1);
         link.deliver(PrintEvent::Document(document));
         let held = link.document(1).unwrap();
-        assert_eq!(
-            *count.lock().unwrap(),
-            0,
-            "released only once nothing reads it"
-        );
-        // A newer document replaces it; the last reference goes with the dialog's.
         link.deliver(document_bytes(2));
-        assert_eq!(*count.lock().unwrap(), 0);
+        assert_eq!(&held.pdf[..], &pdf[..]);
+        assert!(!serving.is_finished(), "let go while it is read");
         drop(held);
-        assert_eq!(*count.lock().unwrap(), 1);
-        assert!(region.discarded().contains(&(SLOTS_START, pdf.len())));
+        // The window manager let go, so the connection ends and the agent lets go too.
+        serving.join().unwrap();
     }
 
     fn document_bytes(layout_id: u32) -> PrintEvent {
@@ -433,22 +407,27 @@ mod tests {
     }
 
     #[test]
-    fn fr26_a_document_in_memory_this_session_cannot_see_fails_its_layout_and_is_released() {
-        let mut regions = PrintRegions::none();
-        let (count, release) = released();
-        let event = regions.map(in_region(0x5150, 65536, 10), release);
-        assert!(matches!(
-            event,
-            PrintEvent::LayoutFailed { layout_id: 1, .. }
-        ));
-        assert_eq!(*count.lock().unwrap(), 1);
-        // Another boot's memory: the view is mapped again, and still not the document's.
-        let region = crate::print_region::memory_region(8 << 20, 0x7777);
-        let view: Arc<dyn SharedRegion> = region;
-        let mut regions = PrintRegions::new(Arc::new(move || Ok(Arc::clone(&view))));
-        let (count, release) = released();
-        let event = regions.map(in_region(0x5150, 65536, 10), release);
-        assert!(matches!(event, PrintEvent::LayoutFailed { .. }));
-        assert_eq!(*count.lock().unwrap(), 1);
+    fn fr26_a_document_that_cannot_be_read_in_its_links_memory_fails_its_layout() {
+        let links = PrintLinks::new();
+        let failed = |event: PrintEvent| match event {
+            PrintEvent::LayoutFailed {
+                job_id: 4,
+                layout_id: 1,
+                why,
+            } => why,
+            other => panic!("the layout fails, not {other:?}"),
+        };
+        // Memory this session never took.
+        let why = failed(read_in_place(&links, in_region(0x5150, 64 * 1024, 10)));
+        assert!(why.contains("5150"), "{why}");
+        // Not a PDF, and longer than its memory. Both let the memory go.
+        let (_, serving) = written(&links, 0x78, b"not a pdf at all");
+        let why = failed(read_in_place(&links, in_region(0x78, 64 * 1024, 16)));
+        assert!(why.contains("not a PDF"), "{why}");
+        serving.join().unwrap();
+        let (_, serving) = written(&links, 0x79, b"%PDF-1.7");
+        let why = failed(read_in_place(&links, in_region(0x79, 64 * 1024, 1 << 30)));
+        assert!(why.contains("outside"), "{why}");
+        serving.join().unwrap();
     }
 }

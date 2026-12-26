@@ -73,6 +73,44 @@ impl Range {
         Ok(())
     }
 
+    /// Makes the `len` bytes from `at` memory of this process's own.
+    pub(crate) fn own(&self, at: u64, len: u64) -> Result<()> {
+        // SAFETY: the range is inside this window, as `Window` checked, and shows nothing.
+        let made = unsafe {
+            libc::mmap(
+                self.base.add(at as usize).cast(),
+                len as usize,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE | libc::MAP_FIXED,
+                -1,
+                0,
+            )
+        };
+        if made == libc::MAP_FAILED {
+            return Err(Error::last_os_error());
+        }
+        // A huge page would hold what lies between the few pages that are used.
+        // SAFETY: the range is the one just mapped.
+        unsafe { crate::own::small_pages(made as u64, len) };
+        Ok(())
+    }
+
+    pub(crate) fn discard(&self, at: u64, len: u64) -> Result<()> {
+        // SAFETY: the range is in the window's own memory, as `Window` checked, and the caller
+        // has no use for what is in it.
+        let gone = unsafe {
+            libc::madvise(
+                self.base.add(at as usize).cast(),
+                len as usize,
+                libc::MADV_DONTNEED,
+            )
+        };
+        match gone {
+            0 => Ok(()),
+            _ => Err(Error::last_os_error()),
+        }
+    }
+
     pub(crate) fn hide(&self, at: u64, len: u64) -> Result<()> {
         // SAFETY: as in `show`: the range is inside this window.
         let hidden = unsafe {

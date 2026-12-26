@@ -13,3 +13,6 @@ The code keeps its `org.lineageos.glimpse` namespace: only the installed package
   shape roles, cards and the large title at `dsa_design.xml`.
 - The settings screen opens with its large title folded in a window lower than 600 dp, and
   groups its preferences into cards, one per category.
+
+`patches/0003-pin-the-generatebp-plugin.patch` asks for version 1.32 of upstream's
+`generatebp` Gradle plugin instead of any version, from the checkout `apps.py` makes of it.

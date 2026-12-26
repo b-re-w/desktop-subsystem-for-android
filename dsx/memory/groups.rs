@@ -19,6 +19,8 @@ pub(crate) struct Groups {
     marks: Vec<u8>,
     // How many guest pages a host page holds, 7 at most.
     each: u64,
+    // Where the last host page ends that a guest page was ever used of.
+    used: u64,
 }
 
 /// What a change of marks asks the host to do with one of its pages, by the page's byte in the
@@ -44,7 +46,14 @@ impl Groups {
             // Zeroed memory from the host, which it gives as it is touched.
             marks: vec![0; len.div_ceil(host_page) as usize],
             each,
+            used: 0,
         }
+    }
+
+    /// How many bytes from the first hold every host page that a guest page was ever used of
+    /// ([`Groups::take`]). Nothing past them was ever written.
+    pub(crate) fn used(&self) -> u64 {
+        self.used
     }
 
     /// How many bytes a host page has.
@@ -58,6 +67,7 @@ impl Groups {
 
     /// Whether the host page at byte `group` of the range waits for its other guest pages, or
     /// went back: something is to be done before all of it may be written.
+    #[cfg(test)]
     pub(crate) fn pending(&self, group: u64) -> bool {
         self.marks[(group / self.host_page()) as usize] != 0
     }
@@ -96,6 +106,7 @@ impl Groups {
     pub(crate) fn take(&mut self, at: u64, len: u64, mut turn: impl FnMut(Turn)) {
         debug_assert!(at % PAGE == 0 && len % PAGE == 0);
         let host_page = self.host_page();
+        self.used = self.used.max((at + len).next_multiple_of(host_page));
         let mut page = at;
         while page < at + len {
             let group = page - page % host_page;
@@ -186,6 +197,23 @@ mod tests {
             [Turn::Reuse(HOST), Turn::Reuse(2 * HOST)]
         );
         assert!(!groups.pending(HOST) && !groups.pending(2 * HOST));
+    }
+
+    #[test]
+    fn nfr1_all_that_was_ever_used_goes_back_without_a_look_at_the_rest() {
+        let mut groups = Groups::new(8 * HOST, HOST);
+        assert_eq!(groups.used(), 0);
+        taken(&mut groups, PAGE, PAGE);
+        taken(&mut groups, HOST + PAGE, PAGE);
+        assert_eq!(groups.used(), 2 * HOST);
+        // A page let go of was used all the same.
+        freed(&mut groups, HOST + PAGE, PAGE);
+        assert_eq!(groups.used(), 2 * HOST);
+        let used = groups.used();
+        assert_eq!(
+            freed(&mut groups, 0, used),
+            [Turn::GiveBack(0), Turn::GiveBack(HOST)]
+        );
     }
 
     #[test]

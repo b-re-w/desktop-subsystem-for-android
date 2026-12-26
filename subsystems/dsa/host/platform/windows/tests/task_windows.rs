@@ -17,19 +17,25 @@ use std::time::{Duration, Instant};
 
 use dsa_host_core::android_api::conformance::{FakeAndroid, FakeAndroids, RunningService};
 use dsa_host_core::android_api::AndroidService;
-use dsa_host_core::compositor::window_sizing::{density_for_dpi, min_client_size, rescale};
+use dsa_host_core::compositor::window_sizing::{
+    density_for_dpi, min_client_size, rescale, scale_between, to_window_size,
+};
 use dsa_host_core::compositor::FakeRenderer;
 use dsa_host_core::host_api::{HostApiService, ServiceFacts, UserAndroids, UserGuest};
 use dsa_host_core::ime::{ImeCursor, ImeEditor, ImeEvent, InputKind};
 use dsa_host_core::input::{buttons, PointerAction, PointerEvent, PointerTool};
 use dsa_host_core::keys::{keycode, meta, KeyAction, KeyEvent};
 use dsa_host_core::queue::Bell;
+use dsa_host_core::renderer::RendererProcessMemory;
 use dsa_host_core::settings::MemorySettings;
-use dsa_host_core::tasks::{AppInfo, Bounds, Task, TaskEvent, TaskRequest};
+use dsa_host_core::tasks::{
+    AppInfo, Bounds, OverlayWindow, Task, TaskEvent, TaskRequest, OVERLAY_ID_BASE,
+};
 use dsa_host_windows::app_window::window::OpenWindow;
 use dsa_host_windows::app_window::{self, HostSetup};
 use dsa_host_windows::compositor::adapter::{DisplayPresenter, DisplaySink};
 use dsa_host_windows::compositor::hosts::HostLauncher;
+use dsa_host_windows::compositor::log::CompositorLogger;
 use dsa_host_windows::compositor::tasks::{serve_input, INPUT_RETRY};
 use dsa_host_windows::compositor::touch_gestures::TouchGestureSetup;
 use dsa_host_windows::compositor::{Compositor, CompositorConfig};
@@ -48,15 +54,17 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     VK_Q, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_TAB,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, GetClientRect, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId,
-    IsWindow, IsWindowVisible, IsZoomed, PostMessageW, SendMessageW, SetWindowPos,
-    SetWindowsHookExW, ShowWindow, UnhookWindowsHookEx, CWPRETSTRUCT, HCBT_SYSCOMMAND, HHOOK, MSG,
-    PM_REMOVE, SC_SIZE, SWP_NOMOVE, SWP_NOZORDER, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE,
-    WH_CALLWNDPROCRET, WH_CBT, WH_GETMESSAGE, WMSZ_BOTTOMRIGHT, WM_CHAR, WM_CLOSE,
-    WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MOUSEWHEEL, WM_NCDESTROY, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCMOUSELEAVE,
-    WM_NCPOINTERDOWN, WM_NCPOINTERUP, WM_POINTERDOWN, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETICON,
-    WM_SETTEXT, WM_SIZE, WM_SIZING, WM_SYSCOMMAND, WM_SYSKEYDOWN, WM_SYSKEYUP,
+    CallNextHookEx, FindWindowW, GetClientRect, GetForegroundWindow, GetWindow, GetWindowLongPtrW,
+    GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsWindow, IsWindowVisible, IsZoomed,
+    PostMessageW, SendMessageW, SetWindowPos, SetWindowsHookExW, ShowWindow, UnhookWindowsHookEx,
+    CWPRETSTRUCT, GWL_EXSTYLE, GW_HWNDNEXT, GW_OWNER, HCBT_SYSCOMMAND, HHOOK, MSG, PM_REMOVE,
+    SC_SIZE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_MAXIMIZE, SW_MINIMIZE,
+    SW_RESTORE, WH_CALLWNDPROCRET, WH_CBT, WH_GETMESSAGE, WMSZ_BOTTOMRIGHT, WM_CHAR, WM_CLOSE,
+    WM_DPICHANGED, WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEWHEEL, WM_NCDESTROY, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP,
+    WM_NCMOUSELEAVE, WM_NCPOINTERDOWN, WM_NCPOINTERUP, WM_POINTERDOWN, WM_RBUTTONDOWN,
+    WM_RBUTTONUP, WM_SETICON, WM_SETTEXT, WM_SIZE, WM_SIZING, WM_SYSCOMMAND, WM_SYSKEYDOWN,
+    WM_SYSKEYUP, WS_EX_TOPMOST,
 };
 
 const WAIT: Duration = Duration::from_secs(10);
@@ -88,6 +96,26 @@ impl DisplayPresenter for CapturingPresenter {
     fn adapter_luid(&self) -> Option<[u8; 8]> {
         None
     }
+
+    fn forget_display(&self, display_id: u32) {
+        let _ = display_id;
+    }
+
+    fn device_generation(&self) -> u64 {
+        0
+    }
+
+    fn on_device_change(&self, changed: Arc<dyn Fn() + Send + Sync>) {
+        let _ = changed;
+    }
+
+    fn memory(&self) -> Option<RendererProcessMemory> {
+        None
+    }
+
+    fn give_back(&self) -> Option<RendererProcessMemory> {
+        self.memory()
+    }
 }
 
 /// The window hosts this test started, by package: each one's open windows.
@@ -116,6 +144,8 @@ struct InProcessHosts {
     bell: Bell,
     /// Rung by each window host after it lists its windows, and by nothing else.
     listed: Bell,
+    /// Where the window hosts log (`None`: the test's output).
+    logger: Option<Arc<CompositorLogger>>,
 }
 
 impl HostLauncher<dsa_host_core::tasks::AppInfo> for InProcessHosts {
@@ -139,7 +169,7 @@ impl HostLauncher<dsa_host_core::tasks::AppInfo> for InProcessHosts {
             connector: Box::new(self.connector.clone()),
             input: Box::new(AsUser(self.api.clone())),
             process_id: std::process::id(),
-            logger: None,
+            logger: self.logger.clone(),
             listing,
             // On the windows' thread, after each listing: the first one hooks the thread's
             // window messages, before any test waits on a window's size.
@@ -164,6 +194,19 @@ impl HostLauncher<dsa_host_core::tasks::AppInfo> for InProcessHosts {
         });
         Ok(())
     }
+
+    fn start_showing(
+        &mut self,
+        package: &str,
+        app: Option<&dsa_host_core::tasks::AppInfo>,
+    ) -> Result<dsa_host_windows::compositor::hosts::ProgramIcon, String> {
+        self.start(package, app)
+            .map(|()| dsa_host_windows::compositor::hosts::ProgramIcon::AsGiven)
+    }
+
+    fn ended(&mut self, _package: &str, _app: Option<&dsa_host_core::tasks::AppInfo>) {}
+
+    fn exited(&mut self, _package: &str) {}
 }
 
 struct Running {
@@ -447,6 +490,11 @@ fn start(presenter: Option<Arc<CapturingPresenter>>) -> Running {
     )
 }
 
+/// [`start`], with the window hosts logging to `logger`.
+fn start_logged(presenter: Arc<CapturingPresenter>, logger: CompositorLogger) -> Running {
+    start_all(Some(presenter), None, Some(Arc::new(logger)))
+}
+
 /// Has a crash that would end this process without a word (an access violation) leave its module,
 /// its address and a minidump in the target folder's `service-logs`, which the Installer test
 /// keeps.
@@ -468,6 +516,14 @@ fn keep_crashes() {
 fn start_with(
     presenter: Option<Arc<dyn DisplayPresenter>>,
     touch_gestures: Option<TouchGestureSetup>,
+) -> Running {
+    start_all(presenter, touch_gestures, None)
+}
+
+fn start_all(
+    presenter: Option<Arc<dyn DisplayPresenter>>,
+    touch_gestures: Option<TouchGestureSetup>,
+    logger: Option<Arc<CompositorLogger>>,
 ) -> Running {
     keep_crashes();
     let (api_listener, api_connector) = local::pair();
@@ -502,6 +558,7 @@ fn start_with(
         first_windows: Arc::clone(&first_windows),
         bell: bell.clone(),
         listed: listed.clone(),
+        logger,
     };
     let kept_api = api_connector.clone();
     let mut compositor = Compositor::with_custom_transport(
@@ -757,6 +814,253 @@ fn fr7_an_open_window_takes_its_apps_new_icon_at_once() {
     running.android.publish(TaskEvent::Updated(second));
     let open = windows_of(&running, 2);
     assert_ne!(window_icon(open[1].hwnd, ICON_BIG), 0);
+}
+
+/// An overlay window of app 1, `overlay` what the guest says of it, at (40, 40) of the guest's
+/// display.
+fn overlay(task_id: i32, label: &str, overlay: OverlayWindow) -> Task {
+    Task {
+        task_id,
+        bounds: Bounds {
+            left: 40,
+            top: 40,
+            right: 340,
+            bottom: 140,
+        },
+        package_name: "com.example.app1".into(),
+        label: label.into(),
+        max_width: 1920,
+        max_height: 1080,
+        overlay: Some(overlay),
+        ..Task::default()
+    }
+}
+
+/// Publishes `task`, then its new name `label`, and returns the window with that name: the
+/// window has then taken everything published before.
+fn settled(running: &Running, task: &mut Task, label: &str) -> HWND {
+    running.android.publish(TaskEvent::Updated(task.clone()));
+    task.label = label.into();
+    running.android.publish(TaskEvent::Updated(task.clone()));
+    let name: Vec<u16> = label.encode_utf16().chain(std::iter::once(0)).collect();
+    running.wait_for(&format!("the window named {label}"), || {
+        // SAFETY: looks a window up by its name.
+        let hwnd = unsafe { FindWindowW(std::ptr::null(), name.as_ptr()) };
+        (!hwnd.is_null()).then_some(hwnd as isize)
+    }) as HWND
+}
+
+fn is_topmost(hwnd: HWND) -> bool {
+    // SAFETY: reads a window's styles.
+    unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST != 0 }
+}
+
+/// Whether `upper` is before `lower` in the desktop's order.
+fn is_above(upper: HWND, lower: HWND) -> bool {
+    let mut next = upper;
+    loop {
+        // SAFETY: walks the top level windows downwards.
+        next = unsafe { GetWindow(next, GW_HWNDNEXT) };
+        if next.is_null() || next == lower {
+            return next == lower;
+        }
+    }
+}
+
+#[test]
+fn fr41_other_windows_cover_a_system_dialog_and_not_an_overlay_or_picture_in_picture() {
+    let running = start(None);
+    running
+        .android
+        .publish(TaskEvent::Updated(task(1, "Clock", 400, 300)));
+    let clock = windows_of(&running, 1)[0].hwnd as HWND;
+
+    // A dialog of the system about no app opens in front, without the focus.
+    let mut dialog = overlay(
+        OVERLAY_ID_BASE,
+        "fr41 dialog",
+        OverlayWindow {
+            window_type: 2010,
+            focusable: true,
+            touchable: true,
+            system_dialog: true,
+            ..OverlayWindow::default()
+        },
+    );
+    let window = settled(&running, &mut dialog, "fr41 dialog opened");
+    assert!(!is_topmost(window));
+    assert!(is_above(window, clock));
+    assert_ne!(unsafe { IsWindowVisible(window) }, 0);
+    assert_ne!(unsafe { GetForegroundWindow() }, window);
+
+    // Under the app's window, it stays there when it moves, changes size and takes no focus.
+    let keep = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+    assert_ne!(unsafe { SetWindowPos(window, clock, 0, 0, 0, 0, keep) }, 0);
+    assert!(is_above(clock, window));
+    let before = client_size(window as isize);
+    dialog.bounds = Bounds {
+        left: 80,
+        top: 90,
+        right: 480,
+        bottom: 240,
+    };
+    if let Some(overlay) = &mut dialog.overlay {
+        overlay.focusable = false;
+    }
+    assert_eq!(settled(&running, &mut dialog, "fr41 dialog moved"), window);
+    assert_ne!(client_size(window as isize), before);
+    assert!(!is_topmost(window));
+    assert!(is_above(clock, window));
+
+    // One about the app's task is above that task's window, and not above every window.
+    let mut about = overlay(
+        OVERLAY_ID_BASE + 1,
+        "fr41 app dialog",
+        OverlayWindow {
+            owner_task_id: 1,
+            ..dialog.overlay.unwrap_or_default()
+        },
+    );
+    let owned = settled(&running, &mut about, "fr41 app dialog opened");
+    assert_eq!(unsafe { GetWindow(owned, GW_OWNER) }, clock);
+    assert!(!is_topmost(owned));
+    assert!(is_above(owned, clock));
+
+    // An app's overlay of the same type stays above every window, and so does a task in
+    // picture in picture.
+    let mut lyrics = overlay(
+        OVERLAY_ID_BASE + 2,
+        "fr41 lyrics",
+        OverlayWindow {
+            window_type: 2010,
+            touchable: true,
+            ..OverlayWindow::default()
+        },
+    );
+    let lyrics = settled(&running, &mut lyrics, "fr41 lyrics opened");
+    assert!(is_topmost(lyrics));
+    let mut video = task(2, "fr41 video", 400, 300);
+    video.package_name = "com.example.app1".into();
+    video.picture_in_picture = true;
+    let video = settled(&running, &mut video, "fr41 video small");
+    assert!(is_topmost(video));
+    assert!(is_above(lyrics, window) && is_above(video, window));
+}
+
+/// Whether the taskbar and Alt+Tab show the window, by its styles.
+fn is_listed(hwnd: HWND) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{WS_EX_APPWINDOW, WS_EX_TOOLWINDOW};
+    // SAFETY: reads a window's styles.
+    let style = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } as u32;
+    style & WS_EX_APPWINDOW != 0 && style & WS_EX_TOOLWINDOW == 0
+}
+
+#[test]
+fn fr41_a_system_dialog_without_an_owner_is_in_the_taskbar() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        IsIconic, ICON_BIG, ICON_SMALL, SC_MINIMIZE, WA_ACTIVE, WM_ACTIVATE, WM_SYSCOMMAND,
+    };
+    let running = start(None);
+    running
+        .android
+        .publish(TaskEvent::Updated(task(2, "Maps", 400, 300)));
+    let maps = windows_of(&running, 1)[0].hwnd as HWND;
+
+    // A dialog about app 1, whose task has no window yet.
+    let about = OverlayWindow {
+        window_type: 2010,
+        touchable: true,
+        owner_task_id: 1,
+        system_dialog: true,
+        ..OverlayWindow::default()
+    };
+    let mut dialog = overlay(OVERLAY_ID_BASE, "fr41 listed", about);
+    let window = settled(&running, &mut dialog, "fr41 listed dialog");
+    assert!(is_listed(window));
+    assert_ne!(unsafe { GetForegroundWindow() }, window);
+
+    // Another window covers it; choosing it in the taskbar or Alt+Tab activates it, which
+    // brings it forward although it takes no focus from a click.
+    let keep = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+    assert_ne!(unsafe { SetWindowPos(window, maps, 0, 0, 0, 0, keep) }, 0);
+    assert!(is_above(maps, window));
+    unsafe { SendMessageW(window, WM_ACTIVATE, WA_ACTIVE as usize, 0) };
+    assert!(is_above(window, maps));
+    // Choosing it again never minimizes it.
+    unsafe { SendMessageW(window, WM_SYSCOMMAND, SC_MINIMIZE as usize, 0) };
+    assert_eq!(unsafe { IsIconic(window) }, 0);
+
+    // The app's task gets a window: it owns the dialog, which is above it and leaves the
+    // taskbar.
+    running
+        .android
+        .publish(TaskEvent::Updated(task(1, "Clock", 400, 300)));
+    let clock = running.wait_for("the dialog to be owned", || {
+        let owner = unsafe { GetWindow(window, GW_OWNER) };
+        (!owner.is_null()).then_some(owner as isize)
+    }) as HWND;
+    settled(&running, &mut dialog, "fr41 owned dialog");
+    assert!(!is_listed(window));
+    assert!(is_above(window, clock));
+
+    // That window closes while the dialog is open: the dialog stays, where it was, in the
+    // taskbar again.
+    let mut before: RECT = unsafe { std::mem::zeroed() };
+    unsafe { GetWindowRect(window, &mut before) };
+    running.android.publish(TaskEvent::Removed { task_id: 1 });
+    running.wait_for("the app's window to go", || {
+        (unsafe { IsWindow(clock) } == 0).then_some(())
+    });
+    if let Some(overlay) = &mut dialog.overlay {
+        overlay.owner_task_id = 0;
+    }
+    assert_eq!(
+        settled(&running, &mut dialog, "fr41 dialog alone again"),
+        window
+    );
+    assert!(is_listed(window));
+    assert!(unsafe { GetWindow(window, GW_OWNER) }.is_null());
+    let mut after: RECT = unsafe { std::mem::zeroed() };
+    unsafe { GetWindowRect(window, &mut after) };
+    assert_eq!((after.left, after.top), (before.left, before.top));
+
+    // One about no app is there too, with an icon of its own.
+    let mut system = overlay(
+        OVERLAY_ID_BASE + 1,
+        "fr41 system",
+        OverlayWindow {
+            owner_task_id: 0,
+            ..about
+        },
+    );
+    system.package_name = "android".into();
+    let system = settled(&running, &mut system, "fr41 system dialog");
+    assert!(is_listed(system));
+    assert_ne!(window_icon(system as isize, ICON_BIG), 0);
+    assert_ne!(window_icon(system as isize, ICON_SMALL), 0);
+
+    // An app's overlay is not there.
+    let mut lyrics = overlay(
+        OVERLAY_ID_BASE + 2,
+        "fr41 words",
+        OverlayWindow {
+            window_type: 2010,
+            touchable: true,
+            ..OverlayWindow::default()
+        },
+    );
+    let lyrics = settled(&running, &mut lyrics, "fr41 words shown");
+    assert!(!is_listed(lyrics));
+
+    // Each goes from the taskbar with its window when it closes.
+    for (overlay, window) in (0..).zip([window, system, lyrics]) {
+        running.android.publish(TaskEvent::Removed {
+            task_id: OVERLAY_ID_BASE + overlay,
+        });
+        running.wait_for("the overlay's window to go", || {
+            (unsafe { IsWindow(window) } == 0).then_some(())
+        });
+    }
 }
 
 #[test]
@@ -1566,6 +1870,87 @@ fn fr4_a_maximised_task_window_shows_its_task_1_to_1_without_a_new_texture_or_a_
 }
 
 #[test]
+fn fr4_the_wait_for_a_frame_ends_with_a_frame_the_windows_new_scale_makes_its_size() {
+    let presenter = Arc::new(CapturingPresenter::default());
+    let path = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("fr4-rescaled-frame-{}.log", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    let logger = CompositorLogger::open(&path).expect("the test's own log opens");
+    let running = start_logged(Arc::clone(&presenter), logger);
+    let Some(sink) = presenter.sink.lock().unwrap().clone() else {
+        eprintln!("skipping: no Direct3D 11 device on this machine");
+        return;
+    };
+    running.android.start();
+    // An app at its monitor's density that has drawn its window's size.
+    let notes = task_at_monitor_density(1, 400, 300);
+    let density = notes.density_dpi;
+    running.android.publish(TaskEvent::Updated(notes));
+    running.android.publish(TaskEvent::Frames {
+        task_id: 1,
+        display_id: 3,
+    });
+    let hwnd = windows_of(&running, 1)[0].hwnd;
+    running.wait_for("display 3 to reach task 1's window", || {
+        sink.target(3, 1280, 720)
+    });
+    let client = client_size(hwnd);
+    let drawn = (client.0 as u32, client.1 as u32);
+    sink.frame(3, drawn);
+    running.wait_for_opening(1, hwnd);
+
+    // The window moves to a monitor of twice the scale, as Windows tells it: it takes the size
+    // suggested for that monitor at once, and waits from then on for a frame of it. (A size
+    // the window holds, as a maximised one does, is not waited for this way.)
+    let dpi = 2 * unsafe { GetDpiForWindow(hwnd as HWND) }.max(96);
+    let view = to_window_size(drawn, scale_between(density_for_dpi(dpi), density));
+    assert_ne!(view, drawn);
+    let (window, _) = window_and_work_area(hwnd);
+    let suggested = RECT {
+        left: window.left,
+        top: window.top,
+        right: window.right - client.0 + view.0 as i32,
+        bottom: window.bottom - client.1 + view.1 as i32,
+    };
+    // SAFETY: a window of this process, which reads the rectangle before the call returns.
+    unsafe {
+        SendMessageW(
+            hwnd as HWND,
+            WM_DPICHANGED,
+            (dpi << 16 | dpi) as usize,
+            std::ptr::from_ref(&suggested) as isize,
+        )
+    };
+    assert_eq!(
+        client_size(hwnd),
+        (view.0 as i32, view.1 as i32),
+        "the window did not take the size suggested for the monitor"
+    );
+
+    // The frame on the screen fills the window once the window hears its new scale, and the
+    // app has no reason to draw another. The window manager says the scale when it hears of the
+    // monitor, which the window tells it before its size.
+    running.wait_for("the window manager to take the size on the monitor", || {
+        let sizes = running.sizes.lock().unwrap();
+        sizes
+            .iter()
+            .any(|(id, size, _)| (*id, *size) == (1, view))
+            .then_some(())
+    });
+
+    // The window takes its messages in order, so it had the scale before it closed. A closing
+    // window says how many of its waits ended.
+    running.android.publish(TaskEvent::Removed { task_id: 1 });
+    windows_of(&running, 0);
+    let log = std::fs::read_to_string(&path).expect("the window host's log");
+    let _ = std::fs::remove_file(&path);
+    assert!(
+        log.contains("a task window closed after 1 resizes"),
+        "the wait for the monitor's size did not end with the frame that fills the window:\n{log}"
+    );
+}
+
+#[test]
 fn fr4_a_window_maximised_with_a_guest_larger_than_its_monitor_fills_the_work_area_and_restores() {
     let presenter = Arc::new(CapturingPresenter::default());
     let running = start(Some(Arc::clone(&presenter)));
@@ -1783,6 +2168,18 @@ impl DisplayPresenter for ResettingPresenter {
     }
     fn on_device_change(&self, changed: Arc<dyn Fn() + Send + Sync>) {
         self.told.lock().unwrap().push(changed);
+    }
+
+    fn forget_display(&self, display_id: u32) {
+        let _ = display_id;
+    }
+
+    fn memory(&self) -> Option<RendererProcessMemory> {
+        None
+    }
+
+    fn give_back(&self) -> Option<RendererProcessMemory> {
+        self.memory()
     }
 }
 

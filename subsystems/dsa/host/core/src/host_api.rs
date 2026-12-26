@@ -55,16 +55,14 @@ use std::time::{Duration, Instant};
 use dsa_protocol::host_api::types::{self, envelope::Body, request, response, Envelope};
 use dsa_protocol::host_api::{decode, send};
 use dsa_transport::local::Peer;
-use dsa_transport::{Closer, Connection, Connector, Stop, TransportError};
+use dsa_transport::{Closer, Connection, Connector, Passed, Stop, TransportError};
 pub(crate) use dsx_api::client::wait_limit;
 use dsx_api::client::{Client, IntoClient, Subsystem};
-pub use dsx_api::client::{
-    GraphicsMemoryList, GraphicsPiece, GraphicsRefusal, ProgramUpdate, UNTIL_CLOSED,
-};
+pub use dsx_api::client::{ProgramUpdate, UNTIL_CLOSED};
 pub(crate) use dsx_api::service::error;
 use dsx_api::service::Outbox;
 pub use dsx_api::service::{
-    unknown_request, GuestSettingsWire, NetworkSource, NetworkStatus, NoGuestSettings,
+    unknown_request, GuestSettingsWire, HostConnectionKind, NetworkStatus, NoGuestSettings,
     ServiceFacts, ServiceSettings, UpdateProgram,
 };
 use dsx_api::tasks::{shortcut_from_wire, shortcut_to_wire, GuestApp};
@@ -108,7 +106,8 @@ use crate::notifications::{
 };
 use crate::print::{PrintEvent, PrintLayout, PrintOutcome};
 use crate::resize_trace;
-use crate::session::{BackgroundRequest, GuestIdleWatch, Session, SessionError, SessionState};
+use crate::screenshot::CaptureAsk;
+use crate::session::{BackgroundRequest, Session, SessionError, SessionState};
 use crate::share::{ShareOutcome, ShareRequest};
 use crate::system_settings::SystemSettings;
 use crate::tasks::{AppInfo, AppSettingsPage, TaskEvent, TaskRequest, TaskRequestError, TaskWatch};
@@ -163,12 +162,6 @@ pub trait UserAndroid: UserGuest<Subsystem = Dsa> {
     fn restart_for_update(&self) -> Result<Option<String>, String> {
         Ok(None)
     }
-    /// Whether this Android's device is in deep idle (Doze) now, and from now on each change of
-    /// that and each report of its memory: what the idle VM trim waits on. `None` when this
-    /// Android does not tell.
-    fn watch_guest_idle(&self) -> Option<GuestIdleWatch> {
-        None
-    }
     /// Hands keys `dsa key` presses (or releases) to the window of their task, which runs them
     /// through its app's key map as the keyboard's keys: through the watches of the tasks, as
     /// the window manager watches them. False when this Android has no such task, so the keys
@@ -184,6 +177,10 @@ pub trait UserAndroid: UserGuest<Subsystem = Dsa> {
     fn guest_memory(&self) -> Option<GuestMemoryReport> {
         None
     }
+    /// The packages and names of the apps installed in this Android, as far as it said them.
+    fn app_names(&self) -> Vec<crate::memory::breakdown::AppName> {
+        Vec::new()
+    }
     /// Asks this Android for a memory report now.
     fn request_guest_memory(&self) -> Result<(), TaskRequestError> {
         Err(TaskRequestError::Failed(
@@ -191,8 +188,8 @@ pub trait UserAndroid: UserGuest<Subsystem = Dsa> {
         ))
     }
     /// Rings `bell` whenever what the memory report says of this Android may have changed:
-    /// a new report of the guest's memory, the VM's memory growing or given back, a change of
-    /// state (Doze among them), an app window opening or closing. The watch of the memory, and
+    /// a new report of the guest's memory, a change of state (Doze
+    /// among them), an app window opening or closing. The watch of the memory, and
     /// a request that waits for a new report, wait on it instead of asking every so often. An
     /// Android that tells nothing more rings it where its state changes.
     fn ring_on_memory_change(&self, bell: &Bell) {
@@ -412,12 +409,9 @@ impl UserGuest for Session {
         Session::last_reason(self).map(|reason| reason.to_string())
     }
 
-    /// What keeps the guest from being ready; while nothing does, what the last start left out
-    /// (a device that ended the VM's host process), so the status says Android runs without it.
+    /// What keeps the guest from being ready.
     fn problem(&self) -> Option<String> {
-        Session::problem(self)
-            .map(|problem| problem.to_string())
-            .or_else(|| Session::left_out(self))
+        Session::problem(self).map(|problem| problem.to_string())
     }
 
     /// On a stopped session, returns once it has moved on, so that what the caller reads
@@ -481,6 +475,19 @@ impl UserGuest for Session {
         Session::key(self, event).map_err(request_error)
     }
 
+    fn capture_frame(
+        &self,
+        task_id: i32,
+        capture_id: u64,
+        ask: CaptureAsk,
+    ) -> Result<bool, TaskRequestError> {
+        Ok(Session::capture_frame(self, task_id, capture_id, ask))
+    }
+
+    fn ready_task(&self, task_id: i32) {
+        Session::ready_task(self, task_id)
+    }
+
     fn ime(&self, event: &ImeEvent) -> Result<(), TaskRequestError> {
         Session::ime(self, event).map_err(request_error)
     }
@@ -537,24 +544,24 @@ impl UserGuest for Session {
         Session::device_port_listening(self, port)
     }
 
-    fn graphics_memory(&self) -> Option<Arc<dyn crate::graphics_memory::GraphicsMemoryHost>> {
-        Session::graphics_memory(self)
+    fn graphics_window(&self) -> Option<crate::graphics_memory::DataWindow> {
+        Session::graphics_window(self)
     }
 
-    fn graphics_memory_unavailable(&self) -> Option<String> {
-        Session::graphics_memory_unavailable(self)
-    }
-
-    fn fixed_graphics_memory(&self) -> Option<crate::graphics_memory::DataWindow> {
-        Session::fixed_graphics_memory(self)
-    }
-
-    fn dns_answered_by_host(&self) -> Option<bool> {
-        Session::dns_answered_by_host(self)
+    fn network(&self) -> Option<NetworkStatus> {
+        Session::network(self)
     }
 
     fn watch_links(&self) -> Option<Receiver<String>> {
         Some(Session::watch_links(self))
+    }
+
+    fn held_folders(&self) -> Option<Arc<crate::held_folders::HeldFolders>> {
+        Session::held_folders(self)
+    }
+
+    fn held_folders_changed(&self) {
+        Session::held_folders_changed(self)
     }
 
     fn share_folders(&self, on: bool, folders: Vec<String>) {
@@ -584,10 +591,6 @@ impl UserGuest for Session {
 
     fn print_result(&self, job_id: u32, outcome: &PrintOutcome) -> Result<(), TaskRequestError> {
         Session::print_result(self, job_id, outcome).map_err(request_error)
-    }
-
-    fn release_print_document(&self, job_id: u32, layout_id: u32) {
-        Session::release_print_document(self, job_id, layout_id)
     }
 
     fn watch_widgets(&self) -> Option<crate::session::WidgetWatch> {
@@ -692,10 +695,6 @@ impl UserGuest for Session {
 }
 
 impl UserAndroid for Session {
-    fn watch_guest_idle(&self) -> Option<GuestIdleWatch> {
-        Some(Session::watch_guest_idle(self))
-    }
-
     fn watch_log(&self, filter: LogFilter) -> Option<LogWatch> {
         Some(Session::watch_log(self, filter))
     }
@@ -727,6 +726,10 @@ impl UserAndroid for Session {
 
     fn guest_memory(&self) -> Option<GuestMemoryReport> {
         Session::guest_memory(self)
+    }
+
+    fn app_names(&self) -> Vec<crate::memory::breakdown::AppName> {
+        Session::app_names(self)
     }
 
     fn request_guest_memory(&self) -> Result<(), TaskRequestError> {
@@ -1084,6 +1087,34 @@ pub type ImageBuildSource = Arc<dyn Fn(&str) -> Option<ImageBuild> + Send + Sync
 /// those of the processes in that user's session, never another user's.
 pub type HostLogs = Arc<dyn Fn(&str) -> Vec<HostFile> + Send + Sync>;
 
+/// Gives a caller of the local API logd's reader connection of its Android: called with the
+/// Android's runtime ID ([`UserGuest::vm_id`]), the caller's user, and the process the operating
+/// system named for the caller's connection, where it names one. It opens the connection where
+/// only the service and the kernel's process may, and either puts it into that process, after it
+/// checked that the process runs as that user ([`LogReader::Put`]), or has it go with the answer
+/// over the caller's own connection ([`LogReader::Passed`]). The service neither reads nor keeps
+/// what goes over it. `None` for an Android whose log comes through the service instead.
+pub type LogReaders =
+    Arc<dyn Fn(&str, &str, Option<u32>) -> Result<Option<LogReader>, String> + Send + Sync>;
+
+/// How logd's reader connection reaches the caller of the local API ([`LogReaders`]).
+#[derive(Debug)]
+pub enum LogReader {
+    /// Already in the caller's process, by this value there (a handle on Windows).
+    Put(u64),
+    /// To go with the answer over the caller's connection (a descriptor over a Unix socket).
+    Passed(Passed),
+}
+
+/// logd's reader connection, as the service gave it ([`HostApiClient::open_log_reader`]).
+#[derive(Debug)]
+pub enum GivenLogReader {
+    /// In this process by this value (a handle on Windows), which this process owns now.
+    Handle(u64),
+    /// What came with the answer (a descriptor on Unix), which this process owns now.
+    Passed(Passed),
+}
+
 /// Now as an ISO 8601 UTC stamp, as the root approval log writes times.
 pub(crate) fn now_stamp() -> String {
     resize_trace::utc_stamp(
@@ -1125,7 +1156,7 @@ fn versions_from_wire(wire: types::AndroidVersions) -> crate::update::versions::
 pub type Status = dsx_api::status::Status<Dsa>;
 
 /// The caller's Android as a watch of the status reports it ([`HostApiClient::watch_status`]):
-/// what [`Status`] says, and the runtime ID of its VM while one runs.
+/// what [`Status`] says, and its guest's runtime ID while one runs.
 pub type StatusNow = dsx_api::status::StatusNow<Dsa>;
 
 /// What a watch of the status says ([`StatusStream::next`]).
@@ -1169,6 +1200,9 @@ pub type ClientError = dsx_api::client::ClientError<Dsa>;
 pub type LanguageServiceStream = dsx_api::client::LanguageServiceStream<Dsa>;
 /// The Bluetooth messages of the caller's Android, from [`HostApiClient::serve_bluetooth`].
 pub type BluetoothServiceStream = dsx_api::client::BluetoothServiceStream<Dsa>;
+/// The caller's shared folders, held for their Android, from
+/// [`HostApiClient::serve_shared_folders`].
+pub type SharedFoldersStream = dsx_api::client::SharedFoldersStream<Dsa>;
 /// The location between the host and the caller's Android, from
 /// [`HostApiClient::watch_location`].
 pub type LocationStream = dsx_api::client::LocationStream<Dsa>;
@@ -1263,6 +1297,11 @@ impl HostApiClient {
         self.0.serve_bluetooth()
     }
 
+    /// As [`Client::serve_shared_folders`]: the client is used up.
+    pub fn serve_shared_folders(self) -> Result<SharedFoldersStream, ClientError> {
+        self.0.serve_shared_folders()
+    }
+
     /// As [`Client::watch_links`]: the client is used up.
     pub fn watch_links(self) -> Result<LinkStream, ClientError> {
         self.0.watch_links()
@@ -1324,7 +1363,7 @@ impl HostApiClient {
     }
 
     /// Watches for changes to what [`HostApiClient::last_memory`] answers: the guest's reports,
-    /// the VM's memory growing or given back, the state, the app windows. Each
+    /// the state, the app windows. Each
     /// [`MemoryStream::next`] waits for the next one. The connection carries nothing else from
     /// here on, so the client is used up.
     pub fn watch_memory(mut self) -> Result<MemoryStream, ClientError> {
@@ -1423,6 +1462,30 @@ impl HostApiClient {
             identity: Some(crate::device_identity::to_wire(identity)),
         });
         identity_report(self.exchange(body, self.timeout())?)
+    }
+
+    /// Asks for logd's reader connection of the caller's Android, to read its log from logd
+    /// itself ([`crate::guest_log::read_logd`]), which this process owns from then on. `None`
+    /// when the caller's Android sends its log through the service, to be read with
+    /// [`HostApiClient::watch_log`]. The service ends this connection after it passed one.
+    pub fn open_log_reader(&mut self) -> Result<Option<GivenLogReader>, ClientError> {
+        let body = request::Body::OpenLogReader(types::OpenLogReader {});
+        match self.exchange(body, self.timeout())? {
+            response::Body::LogReaderGiven(given) if given.passed => {
+                match self.0.connection().take_passed() {
+                    Some(passed) => Ok(Some(GivenLogReader::Passed(passed))),
+                    None => Err(ClientError::Malformed(
+                        "the service said it passed logd's reader, and nothing came with it".into(),
+                    )),
+                }
+            }
+            response::Body::LogReaderGiven(given) => Ok(Some(given.handle)
+                .filter(|&h| h != 0)
+                .map(GivenLogReader::Handle)),
+            _ => Err(ClientError::Malformed(
+                "expected logd's reader connection".into(),
+            )),
+        }
     }
 
     /// The path every program of the caller opens their Android's whole file tree at
@@ -1531,6 +1594,24 @@ impl HostApiClient {
             }),
             _ => Err(ClientError::Malformed(
                 "expected the answer that input may be sent".into(),
+            )),
+        }
+    }
+
+    /// Opens a shell in the caller's Android, starting it first when it is stopped, which can
+    /// take as long as a boot. Gives the connection, which carries the shell from here on
+    /// ([`dsx_process::shell_client::run`]), so the client is used up.
+    pub fn open_shell(
+        mut self,
+        spec: &crate::terminal::ShellSpec,
+    ) -> Result<Box<dyn Connection>, ClientError> {
+        match self.exchange(
+            dsx_process::shell_client::open(spec),
+            self.timeout() + Duration::from_secs(6 * 60),
+        )? {
+            response::Body::Done(_) => Ok(self.0.into_connection()),
+            _ => Err(ClientError::Malformed(
+                "expected the answer that the shell is open".into(),
             )),
         }
     }
@@ -2464,6 +2545,10 @@ impl InputStream {
             InputEvent::Capture(event) => {
                 send(&mut *self.connection, event.to_wire()).map_err(ClientError::Transport)
             }
+            // Android's windows send key events, so none of these is made for it.
+            InputEvent::Seat(_) => Err(ClientError::Malformed(
+                "a key by its place is for a guest that types with the keyboard itself".into(),
+            )),
         }
     }
 }
@@ -2482,5 +2567,20 @@ mod task_event_tests {
             event_from_wire(event_to_wire(launched.clone())),
             Some(launched)
         );
+    }
+
+    #[test]
+    fn fr45_what_is_asked_of_a_picture_reaches_the_window_manager_as_it_was_said() {
+        for ask in [CaptureAsk::Frame, CaptureAsk::Scale, CaptureAsk::Ended] {
+            let capture = TaskEvent::CaptureFrame {
+                task_id: 7,
+                capture_id: 40,
+                ask,
+            };
+            assert_eq!(
+                event_from_wire(event_to_wire(capture.clone())),
+                Some(capture)
+            );
+        }
     }
 }

@@ -168,10 +168,6 @@ public sealed partial class DsaService
         Int(json, "memory_limit_mb"),
         Bool(json, "arm_translation", missing: true),
         Bool(json, "stop_without_asking"),
-        Bool(json, "advanced_networking"),
-        json.TryGetProperty("network", out var network) && network.ValueKind == JsonValueKind.Object
-            ? ReadNetwork(network)
-            : null,
         Bool(json, "file_sharing", missing: true),
         json.TryGetProperty("shared_folders", out var shared) && shared.ValueKind == JsonValueKind.Array
             ? Strings(json, "shared_folders")
@@ -199,7 +195,41 @@ public sealed partial class DsaService
         Strings(json, "managed"),
         Bool(json, "alternative_stores_allowed", missing: true),
         Bool(json, "google_play_allowed", missing: true),
-        Bool(json, "start_at_sign_in", missing: true));
+        Bool(json, "start_at_sign_in", missing: true),
+        json.TryGetProperty("network", out var network) && network.ValueKind == JsonValueKind.Object
+            ? ReadNetwork(network)
+            : null);
+
+    /// <summary>The network as the settings print it. A connection this app does not know, as a
+    /// newer service may name, is unknown.</summary>
+    private static NetworkInfo ReadNetwork(JsonElement json) => new(
+        OptionalString(json, "mode") == "off",
+        OptionalString(json, "connection") switch
+        {
+            "none" => NetworkConnection.None,
+            "ethernet" => NetworkConnection.Wired,
+            "wifi" => NetworkConnection.Wifi,
+            "cellular" => NetworkConnection.Cellular,
+            _ => NetworkConnection.Unknown,
+        },
+        Strings(json, "dns_servers"),
+        json.TryGetProperty("ports", out var ports) && ports.ValueKind == JsonValueKind.Array
+            ? ports.EnumerateArray().Where(port => port.ValueKind == JsonValueKind.Object).Select(ReadPort).ToList()
+            : Array.Empty<PortInfo>());
+
+    private static PortInfo ReadPort(JsonElement json)
+    {
+        int Number(string name) => json.TryGetProperty(name, out var value) && value.TryGetInt32(out var number) ? number : 0;
+        bool Is(string name) => json.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.True;
+        return new PortInfo(Number("port"), String(json, "owner"), String(json, "name"), Is("listening"), Is("open"),
+            Number("host_port"), Is("taken"), Is("changeable"), Is("shared"), Is("udp"));
+    }
+
+    /// <summary>Opens or closes a port of an app at this PC's localhost, reached there at
+    /// <paramref name="hostPort"/>. It applies at once.</summary>
+    public Task<SettingsInfo> SetLocalhostPortAsync(PortInfo port, bool open, int hostPort) =>
+        SetAsync("localhost-port", FormattableString.Invariant(
+            $"{port.Owner}:{port.Port}{(port.Udp ? "/udp" : "")}={(open ? "on" : "off")}:{hostPort}"));
 
     /// <summary>The graphics state a name stands for. An empty or unknown name, as an older
     /// service gives, is unknown.</summary>
@@ -260,35 +290,6 @@ public sealed partial class DsaService
                 .Select(item => item.GetString() ?? "")
                 .ToList()
             : Array.Empty<string>();
-
-    /// <summary>The network as <c>dsa network --json</c> and the settings print it.</summary>
-    public static NetworkInfo ReadNetwork(JsonElement json) => new(
-        OptionalString(json, "mode") switch
-        {
-            "nat" => NetworkMode.Nat,
-            "advanced" => NetworkMode.Advanced,
-            "off" => NetworkMode.Off,
-            _ => NetworkMode.Unknown,
-        },
-        Strings(json, "addresses"),
-        Strings(json, "dns_servers"),
-        String(json, "gateway"),
-        OptionalString(json, "problem") is { Length: > 0 } problem ? problem : null,
-        OptionalString(json, "dns_resolver") switch
-        {
-            "host" => DnsResolver.Host,
-            "network" => DnsResolver.Network,
-            _ => DnsResolver.Unknown,
-        });
-
-    /// <summary>Android's network as it stands now.</summary>
-    public async Task<NetworkInfo> NetworkAsync() =>
-        ReadNetwork(await RunJsonAsync("network").ConfigureAwait(true));
-
-    /// <summary>Puts Android on this computer's network, or back behind NAT, from its next
-    /// start.</summary>
-    public Task<SettingsInfo> SetAdvancedNetworkingAsync(bool on) =>
-        SetAsync("advanced-networking", on ? "on" : "off");
 
     /// <summary>Whether Android trusts the root certificates a user or an administrator added to
     /// this computer. It applies at once.</summary>
@@ -495,87 +496,34 @@ public sealed partial class DsaService
     /// again.</summary>
     public async Task<StatusInfo> FreezeAsync() => ReadStatus(await RunJsonAsync("freeze").ConfigureAwait(true));
 
-    private static HostRole? ParseRole(string? role) => role switch
-    {
-        "vm" => HostRole.Vm,
-        "window manager" => HostRole.WindowManager,
-        "graphics renderer" => HostRole.Renderer,
-        "app window" => HostRole.AppWindow,
-        "service" => HostRole.Service,
-        _ => null,
-    };
-
     public async Task<MemoryReport> MemoryAsync() => ReadMemory(await RunJsonAsync("memory").ConfigureAwait(true));
 
     /// <summary>The report in what <c>dsa memory --json</c> prints, or a line of
     /// <c>dsa memory --watch</c>.</summary>
     public static MemoryReport ReadMemory(JsonElement json)
     {
-        var host = new List<HostProcess>();
-        if (json.TryGetProperty("host", out var list) && list.ValueKind == JsonValueKind.Array)
+        var parts = new List<MemoryPart>();
+        if (!json.TryGetProperty("breakdown", out var memory) || memory.ValueKind != JsonValueKind.Object)
         {
-            foreach (var p in list.EnumerateArray())
-            {
-                // dsa decides which processes the page shows and adds exactly those into
-                // memory_page_total_kb, so every one of them gets a row, its role known here
-                // or not, and no other process does.
-                if (Bool(p, "on_memory_page", false))
-                {
-                    host.Add(new HostProcess(ParseRole(OptionalString(p, "role")), (uint)Number(p, "pid"),
-                        Number(p, "working_set_kb"), Number(p, "private_kb"), Number(p, "mapped_kb")));
-                }
-            }
+            return new MemoryReport(0, 0, null, 0, parts);
         }
-        GuestMemoryInfo? guest = null;
-        if (json.TryGetProperty("guest", out var g) && g.ValueKind == JsonValueKind.Object)
+        foreach (var part in Items(memory, "parts"))
         {
-            var top = new List<GuestProcess>();
-            if (g.TryGetProperty("top_processes", out var processes) && processes.ValueKind == JsonValueKind.Array)
-            {
-                foreach (var p in processes.EnumerateArray())
-                {
-                    var pid = p.TryGetProperty("pid", out var id) && id.ValueKind == JsonValueKind.Number ? id.GetInt32() : 0;
-                    top.Add(new GuestProcess(pid, String(p, "name"), Number(p, "pss_kb"), Number(p, "swap_pss_kb"),
-                        Bool(p, "google_play", false),
-                        p.TryGetProperty("resident_kb", out _) ? ReadShare(p) : null));
-                }
-            }
-            guest = new GuestMemoryInfo(
-                Number(g, "mem_total_kb"), Number(g, "mem_free_kb"), Number(g, "mem_available_kb"),
-                Number(g, "buffers_kb"), Number(g, "cached_kb"), Number(g, "anon_pages_kb"),
-                Number(g, "shmem_kb"), Number(g, "slab_reclaimable_kb"), Number(g, "swap_total_kb"),
-                Number(g, "swap_free_kb"), Number(g, "zram_original_kb"), Number(g, "zram_used_kb"),
-                Number(g, "total_pss_kb"), top, Number(g, "age_seconds"), ReadKernel(g),
-                g.TryGetProperty("apps", out var apps) && apps.ValueKind == JsonValueKind.Object ? ReadShare(apps) : null,
-                g.TryGetProperty("google_play", out var play) && play.ValueKind == JsonValueKind.Object
-                    ? new GooglePlayMemory((uint)Number(play, "processes"), ReadShare(play))
-                    : null);
+            var rows = Items(part, "rows")
+                .Select(row => new MemoryUse(String(row, "about"), String(row, "title"), String(row, "text"),
+                    String(row, "package_name"), String(row, "presence"), Items(row, "pids").Count(),
+                    Number(row, "size_kb")))
+                .ToList();
+            parts.Add(new MemoryPart(String(part, "part"), Number(part, "size_kb"), rows));
         }
-        return new MemoryReport(guest, host, Number(json, "memory_page_total_kb"), OptionalNumber(json, "vm_beyond_guest_kb"));
+        return new MemoryReport(Number(memory, "total_kb"), Number(memory, "private_kb"),
+            OptionalNumber(memory, "shared_kb"), Number(memory, "files_kb"), parts);
     }
 
     private static ulong? OptionalNumber(JsonElement element, string name) =>
         element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.Number
             ? value.GetUInt64()
             : null;
-
-    /// <summary>What processes cost, from an object with <c>resident_kb</c> and
-    /// <c>compressed_kb</c> (null when zram's compression is unknown).</summary>
-    private static MemoryShare ReadShare(JsonElement share) =>
-        new(Number(share, "resident_kb"), OptionalNumber(share, "compressed_kb"));
-
-    /// <summary>The kernel's own memory, or null from a service that does not report it.</summary>
-    private static GuestKernelInfo? ReadKernel(JsonElement guest)
-    {
-        if (!guest.TryGetProperty("kernel", out var k) || k.ValueKind != JsonValueKind.Object)
-        {
-            return null;
-        }
-        return new GuestKernelInfo(
-            Number(k, "slab_unreclaimable_kb"), Number(k, "kernel_stack_kb"), Number(k, "page_tables_kb"),
-            Number(k, "vmalloc_used_kb"), Number(k, "percpu_kb"), Number(k, "cma_total_kb"),
-            Number(k, "mem_online_kb"), Number(k, "unaccounted_kb"), OptionalNumber(k, "reserved_at_boot_kb"));
-    }
 
     public async Task<IReadOnlyList<GpuInfo>> GpusAsync()
     {

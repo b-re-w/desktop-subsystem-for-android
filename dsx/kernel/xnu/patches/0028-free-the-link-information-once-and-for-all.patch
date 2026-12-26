@@ -1,0 +1,24 @@
+Free the link information once and for all
+The kernel copies it, frees it and maps memory at the same address again, for extensions to be linked against. The image of a hosted kernel is not among the addresses the kernel maps, and it links no extensions.
+
+diff --git a/libkern/c++/OSKext.cpp b/libkern/c++/OSKext.cpp
+index 33f1b9e45e75..3351e26184ff 100644
+--- a/libkern/c++/OSKext.cpp
++++ b/libkern/c++/OSKext.cpp
+@@ -1299,7 +1299,15 @@ OSKext::removeKextBootstrap(void)
+ 	 * optimization is also only valid for platforms that support vm
+ 	 * mapped kexts or mapped kext collections (pageable KCs)
+ 	 */
+-#if VM_MAPPED_KEXTS
++#if CONFIG_HOSTED
++	/*
++	 * No extension is ever linked against the kernel here, and the image is not where the kernel
++	 * maps memory, so the segment is not made again: its memory goes to who needs it.
++	 */
++	if (!sKeepSymbols) {
++		ml_static_mfree(seg_linkedit->vmaddr, seg_linkedit->vmsize);
++	}
++#elif VM_MAPPED_KEXTS
+ 	if (!sKeepSymbols && kc_format != KCFormatFileset) {
+ 		kern_return_t mem_result;
+ 		void *seg_copy = NULL;

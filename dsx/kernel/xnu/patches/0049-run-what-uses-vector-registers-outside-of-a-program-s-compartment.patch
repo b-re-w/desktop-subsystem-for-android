@@ -1,0 +1,92 @@
+Run what uses vector registers outside of a program's compartment
+In the compartment those registers are the program's.
+
+diff --git a/bsd/dev/i386/cpu_copy_in_cksum.s b/bsd/dev/i386/cpu_copy_in_cksum.s
+index 4f7124824077..a43a528fab9c 100644
+--- a/bsd/dev/i386/cpu_copy_in_cksum.s
++++ b/bsd/dev/i386/cpu_copy_in_cksum.s
+@@ -66,6 +66,10 @@ L_mask:
+ 	.text
+ 	.align	4
+ _os_cpu_copy_in_cksum:
++#if CONFIG_HOSTED
++	/* In a program's compartment the registers this uses are the program's. */
++	call	_hosted_go_outside_keep
++#endif
+ 
+ #define	src		%rdi
+ #define	dst		%rsi
+diff --git a/bsd/dev/i386/cpu_memcmp_mask.s b/bsd/dev/i386/cpu_memcmp_mask.s
+index 26825cabedf5..385dea0d9677 100644
+--- a/bsd/dev/i386/cpu_memcmp_mask.s
++++ b/bsd/dev/i386/cpu_memcmp_mask.s
+@@ -63,6 +63,10 @@
+ 	.text
+ 	.align	4
+ _os_memcmp_mask_16B:
++#if CONFIG_HOSTED
++	/* In a program's compartment the registers this uses are the program's. */
++	call	_hosted_go_outside_keep
++#endif
+ 
+ 	/* push callee-saved registers and set up base pointer */
+ 	push	%rbp
+@@ -111,6 +115,10 @@ _os_memcmp_mask_16B:
+ 	.text
+ 	.align	4
+ _os_memcmp_mask_32B:
++#if CONFIG_HOSTED
++	/* In a program's compartment the registers this uses are the program's. */
++	call	_hosted_go_outside_keep
++#endif
+ 
+ 	/* push callee-saved registers and set up base pointer */
+ 	push	%rbp
+@@ -167,6 +175,10 @@ _os_memcmp_mask_32B:
+ 	.text
+ 	.align	4
+ _os_memcmp_mask_48B:
++#if CONFIG_HOSTED
++	/* In a program's compartment the registers this uses are the program's. */
++	call	_hosted_go_outside_keep
++#endif
+ 
+ 	/* push callee-saved registers and set up base pointer */
+ 	push	%rbp
+@@ -231,6 +243,10 @@ _os_memcmp_mask_48B:
+ 	.text
+ 	.align	4
+ _os_memcmp_mask_64B:
++#if CONFIG_HOSTED
++	/* In a program's compartment the registers this uses are the program's. */
++	call	_hosted_go_outside_keep
++#endif
+ 
+ 	/* push callee-saved registers and set up base pointer */
+ 	push	%rbp
+@@ -303,6 +319,10 @@ _os_memcmp_mask_64B:
+ 	.text
+ 	.align	4
+ _os_memcmp_mask_80B:
++#if CONFIG_HOSTED
++	/* In a program's compartment the registers this uses are the program's. */
++	call	_hosted_go_outside_keep
++#endif
+ 
+ 	/* push callee-saved registers and set up base pointer */
+ 	push	%rbp
+diff --git a/osfmk/x86_64/lz4_decode_x86_64.s b/osfmk/x86_64/lz4_decode_x86_64.s
+index 953aaff9a084..74e32537a2d8 100644
+--- a/osfmk/x86_64/lz4_decode_x86_64.s
++++ b/osfmk/x86_64/lz4_decode_x86_64.s
+@@ -165,6 +165,10 @@
+ .text
+ .p2align 6
+ _lz4_decode_asm:
++#if CONFIG_HOSTED
++    // In a program's compartment the registers this uses are the program's.
++    call        _hosted_go_outside_keep
++#endif
+     establish_frame
+     push        dst                             // keep uint8_t ** dst on stack
+     mov         (dst),dst                       // load current dst from *dst

@@ -38,17 +38,22 @@ public static partial class StopReasonText
     public const string VirtualizationTwo = "LastReason_VirtualizationTwo";
     /// <summary>The firmware's virtualization is off, and how to turn it on.</summary>
     public const string VirtualizationFirmware = "LastReason_VirtualizationFirmware";
-    /// <summary>The Windows feature Virtual Machine Platform is off, and how to turn it on.</summary>
+    /// <summary>The Windows feature Windows Hypervisor Platform is off, and how to turn it on.</summary>
     public const string VirtualizationFeature = "LastReason_VirtualizationFeature";
     /// <summary>The boot configuration keeps the hypervisor from starting, and the command that
     /// lets it start.</summary>
     public const string VirtualizationLaunchOff = "LastReason_VirtualizationLaunchOff";
+
+    /// <summary>Every setting is on, and Windows uses one of them only after a restart: the user
+    /// is told to restart the computer and nothing else.</summary>
+    public const string VirtualizationRestart = "LastReason_VirtualizationRestart";
 
     /// <summary>The sentences that name only the causes of virtualization being off the
     /// service found.</summary>
     public static readonly IReadOnlyList<string> VirtualizationKeys = new[]
     {
         VirtualizationOne, VirtualizationTwo, VirtualizationFirmware, VirtualizationFeature, VirtualizationLaunchOff,
+        VirtualizationRestart,
     };
 
     /// <summary>What the bar says when virtualization is off: only the causes the service found
@@ -56,6 +61,10 @@ public static partial class StopReasonText
     /// the three causes when it names all three, none, or one this app does not know.</summary>
     public static string VirtualizationText(ITextSource text, IReadOnlyList<string>? causes)
     {
+        if (causes is { Count: 1 } && causes[0] == "restart_pending")
+        {
+            return text.Get(VirtualizationRestart);
+        }
         var keys = (causes ?? Array.Empty<string>()).Select(CauseKey).ToList();
         if (keys.Count is 0 or >= 3 || keys.Any(key => key is null))
         {
@@ -70,7 +79,7 @@ public static partial class StopReasonText
     private static string? CauseKey(string cause) => cause switch
     {
         "firmware_virtualization_off" => VirtualizationFirmware,
-        "vm_platform_feature_off" => VirtualizationFeature,
+        "hypervisor_platform_feature_off" => VirtualizationFeature,
         "hypervisor_launch_off" => VirtualizationLaunchOff,
         _ => null,
     };
@@ -87,6 +96,7 @@ public static partial class StopReasonText
         // at its start, before any start of Android.
         ("hyper-v is not installed", Virtualization),
         ("the hypervisor is not running on this computer", Virtualization),
+        ("does not let programs use its hypervisor", Virtualization),
         ("out of memory", OutOfMemory),
         ("not enough memory", OutOfMemory),
         ("cannot allocate memory", OutOfMemory),

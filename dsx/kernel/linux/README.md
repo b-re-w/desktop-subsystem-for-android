@@ -32,8 +32,8 @@ back what the frame holds. `/dev/console` is a terminal whose output the host pr
 beside the kernel's own messages (`kernel/console.c`); nothing can be read from it yet. The kernel's own mappings (`vmalloc`) are told to the host, which shows the same pages of the
 kernel's memory at the same addresses of the host process (`mm/vmap.c`, `kernel_map`). BPF's
 programs, seccomp's filters among them, are made into x86-64 code (`net/bpf_jit.c`) in pages that are shown there
-to be run and not written; a test kernel (`tests/own-tests.config`) runs the kernel's own tests of them, and of these mappings, as it starts. Memory the kernel frees goes
-back to the host until the kernel uses it again (`mm/report.c`, `memory_free`). A page that one process alone uses is in that process's own memory, and the
+to be run and not written; a test kernel (`tests/own-tests.config`) runs the kernel's own tests of them, of these mappings, of the guard of su (`security/su_guard_test.c`) and of who gets the guest's graphics memory (`net/graphics_memory_test.c`), as it starts. Memory the kernel frees goes
+back to the host until the kernel uses it again (`mm/report.c`, `memory_free`); `/proc/hosted_free` says how much of it has not. A page that one process alone uses is in that process's own memory, and the
 kernel has its bytes brought before it touches them (`mm/own.c`, `page_bring`). The parts still missing (telling every processor of a change to
 the kernel's own page tables at once: `flush_tlb_all`) stop the kernel and name themselves
 through the host's `print` (`hosted_not_yet`) instead of returning as if they had worked. The
@@ -51,6 +51,27 @@ the signal frames and the rest of the user API) has to be x86-64's exactly, beca
 programs are built for x86-64 Linux. The system call table and the headers under `include/uapi/asm/` are x86-64's
 already. The other user API headers still come from the kernel's generic set, and several of
 those differ from x86-64's; each is to be replaced before any program runs.
+
+A program reads the time without a system call, through the vDSO every Linux puts into it (`vdso/`).
+It is the kernel's own generic one (`lib/vdso`), linked by itself, under the names the processor's
+Linux gives its functions. It reads one page that the kernel's timekeeping writes and every process
+maps to read only, and one of three things beside it:
+
+- the processor's counter, where the host vouches for it (`counter_frequency` in
+  `asm/host_table.h`). On Windows on x86-64 a compartment's counter is behind the host's by as
+  much as the processor says beside it (`TSC_AUX`), to within `counter_slack`, so the vDSO adds the
+  one and waits for the other before it gives the time, and nobody who reads after it sees an
+  earlier one. The kernel leaves the counter while the computer sleeps.
+- the host's own function, where the host's kernel runs the guest's code itself (`host_clock`,
+  Linux): the guest process moves the host's vDSO to the end of the host's pages (`mm/host.c`).
+  A host whose kernel seals its vDSO in place (`CONFIG_MSEAL_SYSTEM_MAPPINGS`) runs no guest process.
+- nothing, where neither holds (Windows on ARM64): the vDSO then makes the system call, save for
+  the clocks that need no counter.
+
+A time namespace has a page of its own before that one, as on any Linux. Its futexes are everyone's:
+where the host's kernel holds the queues, a wait until a time of the namespace comes to this kernel
+only to have that time made the host's (`kernel/pass_here.c`). On ARM64 a signal's
+handler that names no way back returns through the vDSO.
 
 It shows folders of the host as file systems (`fs/folder.c`): `mount -t hosted <name> <where>`
 mounts the folder the host process calls `<name>`. Each look at a file, each read and each
@@ -77,11 +98,18 @@ them. For that an EROFS image is not compressed, its blocks are 4096 bytes, and 
 is in a block of its own (`mkfs.erofs -b4096 -Enoinline_data`, as `tests/disk.sh` makes one).
 `hosted_disk_writable=` names a disk the guest may write in the same way. It has no `dax`, and what
 was written is on the host's disk once the guest flushed it. What the guest discards takes no room
-there any more. Its file is read and written past the host's cache, in whole pages, so only the
+there any more, also when it is a few blocks at a time and the host gives room back only in larger
+pieces: on a disk that `hosted_disk_grows=` names, a piece goes back once all of it is zeros.
+Its file is read and written past the host's cache, in whole pages, so only the
 kernel's cache holds it in memory. When the host gives a key for the disk
 (`dsx-process-kernel --disk-key <name>`, the key's 32 bytes first on the process's input), every
 page of it is encrypted on the host's disk with AES-256-XTS, and nothing a file system keeps there,
 names and sizes included, is plain text. `tests/encrypt-disk.py` encrypts a disk the same way.
+With `hosted_disk_later` on the command line, disks also come and go while the kernel runs: a program
+with `CAP_SYS_ADMIN` outside every PID namespace writes `read`, `write` or `grow` and
+`<name>=<folder>/<path>` to `/sys/devices/platform/hosted/add`, and a disk's name to `remove` beside
+it. A disk that something still uses is not removed (`EBUSY`). Once one is, the host has its file
+closed and may move or delete it.
 
 The guest's data is the file system `hosted_data` (`fs/data.c`), laid over a folder of an ext4:
 `mount -t hosted_data -o contents=<folder>/<path> <the ext4's folder> /data`. Names, owners,
@@ -89,12 +117,22 @@ modes, labels, extended attributes, ACLs, quotas and the keys and rules of encry
 ext4, which gets every call about them. What a regular file holds is in a file of the host's folder
 under `<path>`, named after the file's inode (`<number / 4096>/<number>`, in hexadecimal), and
 encrypted as ext4 would keep it on its own disk, with the file's key. Those files are read and
-written past the host's cache. What `read()` returns is decrypted in a page that the call takes for
+written past the host's cache, but for what a rename still has to give the host: that goes through
+it, so that the program waits for no disk. What `read()` returns is decrypted in a page that the call takes for
 its own time; a page a program maps is in that program's memory, and the kernel keeps neither. A
-fault reads ahead as the kernel does for a mapped file, into the faulting program's memory as well,
-and `/proc/self/mountstats` says how many times the host's files were read. The
+page of which only a part was written waits in the kernel's memory for the rest, until the file is
+synced or the kernel writes out what is old, so a program that writes a line at a time has each
+page encrypted and written once. At most 16 pages of a file and 16 MiB in all wait so. A
+fault reads ahead as the kernel does for a mapped file, into the faulting program's memory as well.
+`/proc/self/mountstats` says how many times the host's files were read, how many of them ext4's
+journal had on the host's disk before its own (`fs/order.c`), and how many pages wait. The
 bytes written reach the host's disk before ext4's length points at them, and the host's file of a
-removed file is emptied, for the next file of its number, once ext4's disk has the removal.
+removed file is emptied, for the next file of its number, once ext4's disk has the removal. After a
+crash between the two, the ext4's own list of what is not done names the files, and their host files
+are emptied, or cut, as the ext4 is mounted (`fs/left.c`). Nobody asks ext4's journal for that: it
+writes a transaction out some seconds after the first change, and says so (`fs/order.c`). A write that
+finds no room has it do so at once, for all that waits. Until then `statfs()` counts the room as free, as
+ext4 does with its own: Android removes caches until enough is free, and would remove too many.
 How large `/data` is and how much is free are the host's disk's. The ext4 is mounted without
 `inlinecrypt`, and a guest's policy names the file system `hosted_data` with `fs_use_xattr`.
 
@@ -106,6 +144,20 @@ process's user's, and with `--service-link` the host's service's. The device's
 owner and mode, and its label, say who may. The program opens it and asks for a connection with the
 `ioctl` in `asm/hosted_link.h`, and has the file of a connected stream socket. Its bytes are copied
 once between the program and the host process, and no packet is made of them.
+
+A port that a program of the guest has at every address is the host's port too, so the guest is
+refused one that a program of the host has there, as Linux refuses it. One case differs on Windows and
+macOS. When the guest shares a UDP port at every address (`SO_REUSEADDR`, `SO_REUSEPORT`) and a program
+of the host has that port at one address of a network without sharing it, Linux refuses the guest and
+these hosts give it the port. What is sent to that one address reaches the host's program, and the guest
+hears the rest. It is left so because programs that look for others on the network (mDNS) share a port
+in this way, and a refusal would keep them from finding any.
+
+With `CONFIG_HOSTED_FENCE` the guest has the device `/dev/dsa_sync` (`kernel/fence.c`), for the
+driver of a GPU whose work a program of the host does. The driver gives out a fence as a sync file
+as soon as the work is sent, and signals it with the `ioctl`s in `asm/hosted_fence.h` when the host
+says the work is done. A fence whose program is killed is signalled with an error, so nobody waits
+for it.
 
 The guest's first files can come from the host too (`first_files` in `asm/host.h`): an archive at the
 end of the kernel's memory, which the kernel unpacks beside the files it carries inside itself, as

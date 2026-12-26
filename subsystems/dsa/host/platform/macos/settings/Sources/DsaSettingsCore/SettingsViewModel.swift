@@ -36,8 +36,6 @@ public final class SettingsViewModel: ObservableObject {
     @Published public private(set) var isFetchingGoogleArm = false
     /// Whether the last reset finished, so the page can say the data is gone.
     @Published public private(set) var resetDone = false
-    /// The network as last read from `dsa network`; nil until a refresh, then the settings'.
-    @Published private var readNetwork: NetworkInfo?
     /// Whether the app runs as an administrator (root). The settings that apply to every
     /// user are taken only from one; the pages offer to change them as an administrator.
     @Published public var isAdministrator = false
@@ -65,6 +63,22 @@ public final class SettingsViewModel: ObservableObject {
     public var canChooseFolders: Bool { canChange && fileSharing }
     public func isFolderShared(_ folder: String) -> Bool {
         (settings?.folders ?? SettingsInfo.allFolders).contains(folder)
+    }
+
+    /// The page of System Settings where the user allows a program into their folders.
+    public static let folderPrivacyLink =
+        "x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders"
+
+    /// Says which shared folders macOS keeps from Android, when it keeps any.
+    public var refusedFoldersTitle: String? { foldersTitle("SharedFolderRefused.Title", .refused) }
+    /// Says which shared folders wait to be opened, when any does.
+    public var waitingFoldersTitle: String? { foldersTitle("SharedFolderWaiting.Title", .waiting) }
+
+    private func foldersTitle(_ key: String, _ state: SharedFolderState) -> String? {
+        guard let settings, settings.fileSharing else { return nil }
+        let folders = SettingsInfo.allFolders.filter { settings.sharedFolderStates[$0] == state }
+        guard !folders.isEmpty else { return nil }
+        return text.format(key, folders.map { text.get("Folder_\($0)") }.joined(separator: ", "))
     }
 
     public var developerMode: Bool { settings?.developerMode ?? false }
@@ -431,55 +445,79 @@ public final class SettingsViewModel: ObservableObject {
 
     // MARK: Network
 
-    /// The network as last read: from `dsa network` after a refresh, else with the settings.
-    public var network: NetworkInfo? { readNetwork ?? settings?.network }
-
-    /// Whether Android joins this computer's network as a device of its own. Off by default.
-    public var advancedNetworking: Bool { settings?.advancedNetworking ?? false }
-
-    public var networkModeText: String {
-        switch network?.mode ?? .unknown {
-        case .nat: return text.get("Network_ModeNat")
-        case .advanced: return text.get("Network_ModeAdvanced")
+    /// What connects this Mac, or why there is nothing to say.
+    public var networkConnectionText: String {
+        switch settings?.network?.connection ?? .unknown {
+        case .wired: return text.get("Network_ConnectionWired")
+        case .wifi: return text.get("Network_ConnectionWifi")
+        case .cellular: return text.get("Network_ConnectionCellular")
+        case .none: return text.get("Network_ConnectionNone")
         case .off: return text.get("Network_ModeOff")
-        case .unknown: return text.get("Network_ModeUnknown")
+        case .unknown: return loaded ? text.get("Network_ModeUnknown") : ""
         }
     }
 
-    /// Whether Android has a network whose addresses the page can show.
-    public var hasNetworkDetails: Bool { network?.mode == .nat || network?.mode == .advanced }
-
-    private func joinOrNone(_ items: [String]?) -> String {
-        guard let items, !items.isEmpty else {
-            return text.get("Network_None")
-        }
-        return items.joined(separator: ", ")
+    /// Whether the service told a network, so its DNS servers are shown.
+    public var hasNetworkDetails: Bool {
+        let connection = settings?.network?.connection ?? .unknown
+        return connection != .unknown && connection != .off
     }
 
-    public var networkAddresses: String { joinOrNone(network?.addresses) }
-    /// Who answers Android's DNS queries: this Mac's resolver, or, when that does not answer,
-    /// the network's DNS servers. A service that does not say shows the servers.
-    public var networkDns: String {
-        switch network?.dnsResolver ?? .unknown {
-        case .host: return text.get("Network_DnsHost")
-        case .network: return text.format("Network_DnsFallback", joinOrNone(network?.dnsServers))
-        case .unknown: return joinOrNone(network?.dnsServers)
-        }
+    private func joinOrNone(_ items: [String]) -> String {
+        items.isEmpty ? text.get("Network_None") : items.joined(separator: ", ")
     }
-    public var networkGateway: String {
-        let gateway = network?.gateway ?? ""
-        return gateway.isEmpty ? text.get("Network_None") : gateway
-    }
-    public var networkProblem: String { network?.problem ?? "" }
-    public var hasNetworkProblem: Bool { !(network?.problem ?? "").isEmpty }
 
-    /// Whether the switch differs from the network Android has now, which changes only when
-    /// Android starts again. A problem explains a difference of its own.
-    public var networkRestartNeeded: Bool {
-        guard let network, network.mode == .nat || network.mode == .advanced, network.problem == nil else {
-            return false
+    /// The DNS servers this Mac asks, which answer Android's apps too.
+    public var networkDns: String { joinOrNone(settings?.network?.dnsServers ?? []) }
+    /// The ports of Android's apps.
+    public var networkPorts: [PortInfo] { settings?.network?.ports ?? [] }
+
+    /// Whether the ports are shown: with the network, and while one the user changed is still
+    /// listed though Android does not run.
+    public var showsNetworkPorts: Bool { hasNetworkDetails || !networkPorts.isEmpty }
+
+    /// The app and the port, such as "Notes, port 8080 (TCP)". Apps that share an Android user are all
+    /// named, as the port is open for all of them.
+    public func portTitle(_ port: PortInfo) -> String {
+        text.format("Network_PortTitle", port.name.isEmpty ? text.get("Network_PortUnknownApp") : port.name,
+                    "\(port.port) (\(port.udp ? "UDP" : "TCP"))")
+    }
+
+    /// Where the port is reached, or why it is not, and whether the switch is for several apps.
+    public func portState(_ port: PortInfo) -> String {
+        let state = portReached(port)
+        return port.changeable && port.shared ? state + "\n" + text.get("Network_PortShared") : state
+    }
+
+    private func portReached(_ port: PortInfo) -> String {
+        let at = "localhost:\(port.hostPort)"
+        if !port.changeable {
+            return port.owner.isEmpty ? text.get("Network_PortNoApp") : text.get("Network_PortElsewhere")
         }
-        return advancedNetworking != (network.mode == .advanced)
+        if !port.open { return text.get("Network_PortClosed") }
+        if port.taken { return text.format("Network_PortTaken", at) }
+        return port.listening ? text.format("Network_PortOpen", at) : text.format("Network_PortWaiting", at)
+    }
+
+    /// Opens or closes a port at localhost.
+    public func setPortOpen(_ port: PortInfo, _ open: Bool) async {
+        if open == port.open { return }
+        await change { try await service.setLocalhostPort(port, open: open, hostPort: port.hostPort) }
+    }
+
+    /// Has an open port reached at the typed port of this Mac. Text that is no port changes
+    /// nothing.
+    public func setHostPort(_ port: PortInfo, _ typed: String) async {
+        guard let hostPort = SettingsViewModel.port(typed), hostPort != port.hostPort else { return }
+        await change { try await service.setLocalhostPort(port, open: port.open, hostPort: hostPort) }
+    }
+
+    /// The port `typed` in a field, if it is one.
+    private static func port(_ typed: String) -> Int? {
+        let trimmed = typed.trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty, trimmed.allSatisfy({ $0.isASCII && $0.isNumber }),
+              let port = Int(trimmed), (1...65535).contains(port) else { return nil }
+        return port
     }
 
     // MARK: Trusted certificates
@@ -625,11 +663,7 @@ public final class SettingsViewModel: ObservableObject {
     /// Picks the loopback port adb connects to. Text that is not a port from 1 to 65535
     /// changes nothing.
     public func setAdbPort(_ typed: String) async {
-        let trimmed = typed.trimmingCharacters(in: .whitespaces)
-        guard !trimmed.isEmpty, trimmed.allSatisfy(\.isASCII), trimmed.allSatisfy(\.isNumber),
-              let port = Int(trimmed), (1...65535).contains(port) else {
-            return
-        }
+        guard let port = SettingsViewModel.port(typed) else { return }
         if port == adbPort && loaded { return }
         await change { try await service.setAdbPort(port) }
     }
@@ -729,19 +763,6 @@ public final class SettingsViewModel: ObservableObject {
     public func setResizeTrace(_ on: Bool) async {
         if on == resizeTrace && loaded { return }
         await change { try await service.setResizeTrace(on) }
-    }
-
-    /// Reads Android's network again. A service that cannot say leaves what the settings
-    /// reported.
-    public func refreshNetwork() async {
-        readNetwork = try? await service.network()
-    }
-
-    public func setAdvancedNetworking(_ on: Bool) async {
-        if on == advancedNetworking && loaded { return }
-        // The settings answer carries the network as it stands, which the page shows next.
-        readNetwork = nil
-        await change { try await service.setAdvancedNetworking(on) }
     }
 
     /// Erases Android's data through the service. The page asks the user first, with

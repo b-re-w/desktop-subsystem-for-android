@@ -1,0 +1,670 @@
+Keep a program's pages in its own process
+A page that a program gets by a fault is made in its process: zeros that
+nobody writes, or a copy that the host makes there. One the kernel filled for
+that program alone, as when it was compressed, goes there before it is mapped.
+What the process has of a page is dropped as the page comes free.
+The kernel reaches a page by phystokv(), by the functions that copy physical
+memory and by its own mappings. Each has the bytes brought first, and copies
+that need not touch them have the host read or write them where they are.
+
+diff --git a/osfmk/conf/files.x86_64 b/osfmk/conf/files.x86_64
+index 4c49b62d696d..258df48d6206 100644
+--- a/osfmk/conf/files.x86_64
++++ b/osfmk/conf/files.x86_64
+@@ -30,6 +30,7 @@ osfmk/hosted/hosted_interrupts.c	optional config_hosted
+ osfmk/hosted/hosted_trustcache.c	optional config_hosted
+ osfmk/hosted/hosted_pmap.c	optional config_hosted
+ osfmk/hosted/hosted_pages.c	optional config_hosted
++osfmk/hosted/hosted_owners.c	optional config_hosted
+ osfmk/hosted/hosted_space.c	optional config_hosted
+ osfmk/hosted/hosted_copy.c	optional config_hosted
+ osfmk/hosted/hosted_processors.c	optional config_hosted
+diff --git a/osfmk/i386/phys.c b/osfmk/i386/phys.c
+index da8a8231811a..1474eb787714 100644
+--- a/osfmk/i386/phys.c
++++ b/osfmk/i386/phys.c
+@@ -84,6 +84,9 @@
+ #include <i386/user_ldt.h>
+ #include <i386/fpu.h>
+ #include <i386/misc_protos.h>
++#if CONFIG_HOSTED
++#include <hosted/hosted_owners.h>
++#endif
+ 
+ /*
+  *	pmap_zero_page zeros the specified (machine independent) page.
+@@ -221,6 +224,10 @@ ml_copy_phys(addr64_t src64, addr64_t dst64, vm_size_t bytes)
+ 	 * physical map, establish a physical window onto the target frame.
+ 	 */
+ 	assert(physmap_enclosed(src64) || physmap_enclosed(dst64));
++#if CONFIG_HOSTED
++	hosted_page_here(src64);
++	hosted_page_here(dst64);
++#endif
+ 
+ 	if (physmap_enclosed(src64) == FALSE) {
+ 		src = (void *)(debugger_window_kva | (src64 & INTEL_OFFMASK));
+diff --git a/osfmk/i386/pmap.h b/osfmk/i386/pmap.h
+index 478e5ad46876..df62153626dc 100644
+--- a/osfmk/i386/pmap.h
++++ b/osfmk/i386/pmap.h
+@@ -70,6 +70,7 @@
+ 
+ #ifndef ASSEMBLER
+ 
++#include <sys/cdefs.h>
+ #include <mach/kern_return.h>
+ #include <mach/machine/vm_types.h>
+ #include <mach/vm_prot.h>
+@@ -525,7 +526,15 @@ PHYSMAP_PTOV_check(void *paddr)
+ }
+ 
+ #define PHYSMAP_PTOV(x) (PHYSMAP_PTOV_check((void*) (x)))
++#if CONFIG_HOSTED
++/* The page may be in a program's process, and is brought then: osfmk/hosted/hosted_owners.c. */
++__BEGIN_DECLS
++extern vm_offset_t hosted_page_address(pmap_paddr_t pa);
++__END_DECLS
++#define phystokv(x) hosted_page_address((pmap_paddr_t)(x))
++#else
+ #define phystokv(x) ((vm_offset_t)(PHYSMAP_PTOV(x)))
++#endif
+ #if MACH_KERNEL_PRIVATE
+ extern uint64_t dblmap_base, dblmap_max, dblmap_dist;
+ 
+diff --git a/osfmk/i386/pmap_x86_common.c b/osfmk/i386/pmap_x86_common.c
+index 9622d925f879..b8e91f432ff4 100644
+--- a/osfmk/i386/pmap_x86_common.c
++++ b/osfmk/i386/pmap_x86_common.c
+@@ -37,6 +37,7 @@
+ #include <i386/pmap_internal.h>
+ #include <i386/machine_cpu.h>
+ #if CONFIG_HOSTED
++#include <hosted/hosted_owners.h>
+ #include <hosted/hosted_pmap.h>
+ #include <hosted/hosted_space.h>
+ #endif
+@@ -718,6 +719,12 @@ pmap_enter_options(
+ 	 */
+ 	assert(pn != vm_page_fictitious_addr);
+ 
++#if CONFIG_HOSTED
++	/* The kernel reads and writes it by the address it gets here. */
++	if (pmap == kernel_pmap && !(options & PMAP_EXPAND_OPTIONS_NOENTER)) {
++		hosted_page_here(pa);
++	}
++#endif
+ 
+ 	PMAP_TRACE(PMAP_CODE(PMAP__ENTER) | DBG_FUNC_START,
+ 	    VM_KERNEL_ADDRHIDE(pmap), VM_KERNEL_ADDRHIDE(vaddr), pn,
+@@ -2780,7 +2787,11 @@ void *
+ pmap_map_compressor_page(ppnum_t pn)
+ {
+ 	assertf(IS_MANAGED_PAGE(ppn_to_pai(pn)), "%s called on non-managed page 0x%08x", __func__, pn);
++#if CONFIG_HOSTED
++	return (void *)hosted_page_address((pmap_paddr_t)pn << PAGE_SHIFT);
++#else
+ 	return PHYSMAP_PTOV((uint64_t)pn << (uint64_t)PAGE_SHIFT);
++#endif
+ }
+ 
+ void
+diff --git a/osfmk/vm/vm_fault.c b/osfmk/vm/vm_fault.c
+index 79f983bbf57b..e949f3f5bae2 100644
+--- a/osfmk/vm/vm_fault.c
++++ b/osfmk/vm/vm_fault.c
+@@ -124,6 +124,9 @@
+ 
+ #include <san/kasan.h>
+ #include <libkern/coreanalytics/coreanalytics.h>
++#if CONFIG_HOSTED
++#include <hosted/hosted_owners.h>
++#endif /* CONFIG_HOSTED */
+ 
+ #define VM_FAULT_CLASSIFY       0
+ 
+@@ -1019,6 +1022,35 @@ vm_fault_enqueue_zf_fault(vm_object_t object, vm_page_t m, boolean_t no_zero_fil
+ 	}
+ }
+ 
++#if CONFIG_HOSTED
++/*
++ * A page that the program which faulted is about to have is made in its process, where it can be: the
++ * kernel does not touch it (osfmk/hosted/hosted_owners.c).
++ */
++static inline vm_grab_options_t
++vm_fault_grab_for(vm_object_fault_info_t fault_info)
++{
++	return fault_info->fi_space != 0 ? VM_PAGE_GRAB_PROGRAM : VM_PAGE_GRAB_OPTIONS_NONE;
++}
++
++static inline void
++vm_fault_zero_fill(vm_page_t m, vm_object_fault_info_t fault_info)
++{
++	if (fault_info->fi_space != 0) {
++		vm_page_zero_fill_for(m);
++	} else {
++		vm_page_zero_fill(m);
++	}
++}
++
++#define vm_fault_copy_page(src, dst, fault_info) \
++	vm_page_copy_for((src), (dst), (fault_info)->fi_space)
++#else /* CONFIG_HOSTED */
++#define vm_fault_grab_for(fault_info)                   VM_PAGE_GRAB_OPTIONS_NONE
++#define vm_fault_zero_fill(m, fault_info)               vm_page_zero_fill(m)
++#define vm_fault_copy_page(src, dst, fault_info)        vm_page_copy((src), (dst))
++#endif /* CONFIG_HOSTED */
++
+ /*
+  * Recovery actions for vm_fault_page
+  */
+@@ -1480,7 +1512,7 @@ vm_fault_page(
+ 					if (no_zero_fill) {
+ 						my_fault = DBG_NZF_PAGE_FAULT;
+ 					} else {
+-						vm_page_zero_fill(m);
++						vm_fault_zero_fill(m, fault_info);
+ 						my_fault = DBG_ZERO_FILL_FAULT;
+ 					}
+ 					vm_fault_enqueue_zf_fault(object, m, no_zero_fill);
+@@ -2167,6 +2199,7 @@ dont_look_for_page:
+ 
+ 			if (m == VM_PAGE_NULL) {
+ 				m = vm_page_grab_options(grab_options |
++				    vm_fault_grab_for(fault_info) |
+ 				    (no_zero_fill
+ 				    ? VM_PAGE_GRAB_OPTIONS_NONE
+ 				    : VM_PAGE_GRAB_ZERO_FILL));
+@@ -2179,7 +2212,7 @@ dont_look_for_page:
+ 				}
+ 				vm_page_insert(m, object, vm_object_trunc_page(offset));
+ 			} else if (!no_zero_fill) {
+-				vm_page_zero_fill(m);
++				vm_fault_zero_fill(m, fault_info);
+ 			}
+ 			if (fault_info->mark_zf_absent && no_zero_fill == TRUE) {
+ 				m->vmp_absent = TRUE;
+@@ -2281,7 +2314,8 @@ dont_look_for_page:
+ 			/*
+ 			 * Allocate a page for the copy
+ 			 */
+-			copy_m = vm_page_grab_options(grab_options);
++			copy_m = vm_page_grab_options(grab_options |
++			    vm_fault_grab_for(fault_info));
+ 
+ 			if (copy_m == VM_PAGE_NULL) {
+ 				vm_fault_page_release_page(m, &clear_absent_on_error);
+@@ -2292,7 +2326,7 @@ dont_look_for_page:
+ 				return VM_FAULT_MEMORY_SHORTAGE;
+ 			}
+ 
+-			vm_page_copy(m, copy_m);
++			vm_fault_copy_page(m, copy_m, fault_info);
+ 
+ 			/*
+ 			 * If another map is truly sharing this
+@@ -4176,6 +4210,9 @@ vm_fault_enter(
+ 	bool            page_needs_data_sync;
+ 	vm_prot_t       fault_type;
+ 	int             pmap_options = fault_info->pmap_options;
++#if CONFIG_HOSTED
++	const bool      nowhere = !m->vmp_pmapped;
++#endif /* CONFIG_HOSTED */
+ 
+ 	assert(need_retry != NULL);
+ 
+@@ -4202,6 +4239,18 @@ vm_fault_enter(
+ 			pmap_options |= PMAP_OPTIONS_XNU_USER_DEBUG;
+ 		}
+ 
++#if CONFIG_HOSTED
++		/*
++		 * The kernel filled a page that this program alone is to have, as when it was compressed:
++		 * it goes into the program's process before anything maps it.
++		 */
++		if (nowhere && fault_info->fi_space != 0 && !wired &&
++		    *object_lock_type == OBJECT_LOCK_EXCLUSIVE && object->internal &&
++		    os_ref_get_count_raw(&object->ref_count) == 1 && vm_page_is_canonical(m) &&
++		    !VM_PAGE_WIRED(m) && !m->vmp_cleaning && !m->vmp_laundry) {
++			hosted_page_home(VM_PAGE_GET_PHYS_PAGE(m), fault_info->fi_space);
++		}
++#endif /* CONFIG_HOSTED */
+ 
+ 		kr = vm_fault_pmap_enter_with_object_lock(object, pmap, vaddr,
+ 		    fault_page_size, fault_phys_offset, m,
+@@ -5090,6 +5139,10 @@ RetryFault:
+ 	fault_info->io_sync = FALSE;
+ 	fault_info->mark_zf_absent = FALSE;
+ 	fault_info->batch_pmap_op = FALSE;
++#if CONFIG_HOSTED
++	/* A wired page is one the kernel is to use. */
++	fault_info->fi_space = wired || pmap == PMAP_NULL ? 0 : pmap->pm_space;
++#endif /* CONFIG_HOSTED */
+ 
+ 	/*
+ 	 * If the page is wired, we must fault for the current protection
+@@ -5785,7 +5838,8 @@ FastPmapEnter:
+ 			 */
+ 
+ 			cur_m = m;
+-			m = vm_page_grab_options(grab_options);
++			m = vm_page_grab_options(grab_options |
++			    vm_fault_grab_for(fault_info));
+ 			m_object = NULL;
+ 
+ 			if (m == VM_PAGE_NULL) {
+@@ -5802,7 +5856,7 @@ FastPmapEnter:
+ 			 *	NOTE: This code holds the map lock across
+ 			 *	the page copy.
+ 			 */
+-			vm_page_copy(cur_m, m);
++			vm_fault_copy_page(cur_m, m, fault_info);
+ 			vm_page_insert(m, object, vm_object_trunc_page(offset));
+ 			if (VM_MAP_PAGE_MASK(map) != PAGE_MASK) {
+ 				DEBUG4K_FAULT("map %p vaddr 0x%llx page %p [%p 0x%llx] copied to %p [%p 0x%llx]\n", map, (uint64_t)vaddr, cur_m, VM_PAGE_OBJECT(cur_m), cur_m->vmp_offset, m, VM_PAGE_OBJECT(m), m->vmp_offset);
+@@ -6239,6 +6293,7 @@ FastPmapEnter:
+ 				 * time.
+ 				 */
+ 				m = vm_page_grab_options(grab_options |
++				    vm_fault_grab_for(fault_info) |
+ 				    (map->no_zero_fill
+ 				    ? VM_PAGE_GRAB_OPTIONS_NONE
+ 				    : VM_PAGE_GRAB_ZERO_FILL));
+diff --git a/osfmk/vm/vm_object_xnu.h b/osfmk/vm/vm_object_xnu.h
+index a496f769a542..ebef197a27c4 100644
+--- a/osfmk/vm/vm_object_xnu.h
++++ b/osfmk/vm/vm_object_xnu.h
+@@ -125,6 +125,10 @@ struct vm_object_fault_info {
+ 	/* boolean_t */ fi_no_sleep:1,
+ 	    __vm_object_fault_info_unused_bits:19;
+ 	int             pmap_options;
++#if CONFIG_HOSTED
++	/* The space of the program that is to have the page (pm_space), 0 when it is not one's. */
++	unsigned long   fi_space;
++#endif /* CONFIG_HOSTED */
+ };
+ 
+ #define vo_size                         vo_un1.vou_size
+diff --git a/osfmk/vm/vm_page.h b/osfmk/vm/vm_page.h
+index 177c418fd2e5..ddcef96fcef3 100644
+--- a/osfmk/vm/vm_page.h
++++ b/osfmk/vm/vm_page.h
+@@ -1669,6 +1669,10 @@ extern ppnum_t          max_valid_low_ppnum;
+  *
+  * @const VM_PAGE_GRAB_SECLUDED
+  * The caller is eligible to the secluded pool.
++ *
++ * @const VM_PAGE_GRAB_PROGRAM
++ * The page is for a program whose process the host may put it into, and the kernel does not touch it:
++ * with VM_PAGE_GRAB_ZERO_FILL it is zeros that nobody writes, without it vm_page_copy_for() follows.
+  */
+ #if HAS_MTE
+ /*
+@@ -1691,6 +1695,9 @@ __enum_decl(vm_grab_options_t, uint32_t, {
+ #if CONFIG_SECLUDED_MEMORY
+ 	VM_PAGE_GRAB_SECLUDED           = 0x00010000,
+ #endif /* CONFIG_SECLUDED_MEMORY */
++#if CONFIG_HOSTED
++	VM_PAGE_GRAB_PROGRAM            = 0x00080000,
++#endif /* CONFIG_HOSTED */
+ #if HAS_MTE
+ 	VM_PAGE_GRAB_MTE                = 0x00020000,
+ 	VM_PAGE_GRAB_ALLOW_TAG_STORAGE  = 0x00040000,
+@@ -1717,6 +1724,7 @@ extern void             vm_pages_array_finalize(void);
+ #if CONFIG_HOSTED
+ extern bool             vm_page_give_back(void);
+ extern void             vm_page_room_came(void);
++extern void             vm_page_host_refused(uint32_t rooms);
+ #endif /* CONFIG_HOSTED */
+ 
+ extern void             vm_page_reactivate_all_throttled(void);
+diff --git a/osfmk/vm/vm_page_internal.h b/osfmk/vm/vm_page_internal.h
+index c2be66820d3a..3203eab5f385 100644
+--- a/osfmk/vm/vm_page_internal.h
++++ b/osfmk/vm/vm_page_internal.h
+@@ -989,6 +989,17 @@ extern void             vm_page_copy(
+ 	vm_page_t       src_page,
+ 	vm_page_t       dest_page);
+ 
++#if CONFIG_HOSTED
++/* The same for a page that the program of a space is about to have, made in its process. */
++extern void             vm_page_zero_fill_for(
++	vm_page_t       page);
++
++extern void             vm_page_copy_for(
++	vm_page_t       src_page,
++	vm_page_t       dest_page,
++	unsigned long   space);
++#endif /* CONFIG_HOSTED */
++
+ extern void             vm_page_part_copy(
+ 	vm_page_t       src_m,
+ 	vm_offset_t     src_pa,
+diff --git a/osfmk/vm/vm_resident.c b/osfmk/vm/vm_resident.c
+index d4dd91761487..6addb48f49dd 100644
+--- a/osfmk/vm/vm_resident.c
++++ b/osfmk/vm/vm_resident.c
+@@ -115,6 +115,7 @@
+ #include <i386/misc_protos.h>
+ #if CONFIG_HOSTED
+ #include <hosted/hosted.h>
++#include <hosted/hosted_owners.h>
+ #include <hosted/hosted_pages.h>
+ #include <hosted/hosted_pmap.h>
+ #endif
+@@ -1515,6 +1516,30 @@ vm_page_room_came(void)
+ 		}
+ 		vm_page_free_queue_handle_wakeups_and_unlock(result);
+ 	}
++	hosted_pages_wake();
++}
++
++/*
++ * The host had no memory for a page that is brought, after hosted_pages_rooms() was `rooms`. As when it
++ * has none for a piece, none that is away counts as free from here on, and the kernel frees some.
++ */
++void
++vm_page_host_refused(uint32_t rooms)
++{
++	bool short_of_pages;
++
++	hosted_pages_lock();
++	vm_free_page_lock();
++	if (!hosted_pages_are_refused()) {
++		VM_COUNTER_SUB(&vm_page_free_count, hosted_pages_refused(rooms));
++	}
++	short_of_pages = vm_page_free_count < vm_page_free_min && !vm_pageout_running;
++	vm_free_page_unlock();
++	hosted_pages_unlock();
++	if (short_of_pages) {
++		thread_wakeup(&vm_page_free_wanted);
++	}
++	VM_CHECK_MEMORYSTATUS;
+ }
+ 
+ /*
+@@ -1606,6 +1631,18 @@ vm_page_free_queue_enter_list(vm_page_list_t list, vmp_release_options_t opts)
+ 	    VMP_RELEASE_HIBERNATE |
+ 	    VMP_RELEASE_Q_LOCKED));
+ 
++#if CONFIG_HOSTED
++	if ((opts & VMP_RELEASE_STARTUP) == 0) {
++		struct hosted_freed freed = { };
++
++		/* What a program's process has of them is no more, before anybody can have one again. */
++		vm_page_list_foreach(mem, list) {
++			hosted_page_freed(&freed, VM_PAGE_GET_PHYS_PAGE(mem));
++		}
++		hosted_pages_freed(&freed);
++	}
++#endif /* CONFIG_HOSTED */
++
+ #if CONFIG_SECLUDED_MEMORY
+ 	do_secluded = vm_page_secluded_pool_depleted();
+ #if HAS_MTE
+@@ -5011,6 +5048,15 @@ vm_page_grab_finalize(vm_grab_options_t grab_options __kdebug_only, vm_page_t me
+ 		}
+ 	}
+ 
++#if CONFIG_HOSTED
++	if (grab_options & VM_PAGE_GRAB_PROGRAM) {
++		if (grab_options & VM_PAGE_GRAB_ZERO_FILL) {
++			vm_page_zero_fill_for(mem);
++		}
++		return mem;
++	}
++	hosted_page_taken(VM_PAGE_GET_PHYS_PAGE(mem));
++#endif /* CONFIG_HOSTED */
+ 	if (grab_options & VM_PAGE_GRAB_ZERO_FILL) {
+ 		vm_page_zero_fill(mem);
+ 	}
+@@ -5298,8 +5344,13 @@ vm_page_grab_from_cpu(
+ 	scalable_counter_t     *counter)
+ {
+ 	vm_page_t mem = VM_PAGE_NULL;
++	vm_grab_options_t which = VM_PAGE_GRAB_ZERO_FILL;
+ 
+-	if ((*options & VM_PAGE_GRAB_ZERO_FILL) && (mem = *zf_page)) {
++#if CONFIG_HOSTED
++	/* A page whose zeros are written already is no good for a program: it takes the kernel's memory. */
++	which |= VM_PAGE_GRAB_PROGRAM;
++#endif /* CONFIG_HOSTED */
++	if ((*options & which) == VM_PAGE_GRAB_ZERO_FILL && (mem = *zf_page)) {
+ 		*zf_page = VM_PAGE_NULL;
+ 		*options &= ~VM_PAGE_GRAB_ZERO_FILL;
+ 	} else if ((mem = _vm_page_list_pop(cpu_list)) == VM_PAGE_NULL) {
+@@ -7300,6 +7351,9 @@ vm_page_part_zero_fill(
+ void
+ vm_page_zero_fill(vm_page_t m)
+ {
++#if CONFIG_HOSTED
++	hosted_page_taken(VM_PAGE_GET_PHYS_PAGE(m));
++#endif /* CONFIG_HOSTED */
+ 	pmap_zero_page_with_options(VM_PAGE_GET_PHYS_PAGE(m),
+ #if HAS_MTE
+ 	    m->vmp_using_mte ? cppvZeroPageTags :
+@@ -7314,6 +7368,16 @@ vm_page_zero_fill(vm_page_t m)
+ 	DTRACE_VM2(zfod, int, 1, (uint64_t *), NULL);
+ }
+ 
++#if CONFIG_HOSTED
++void
++vm_page_zero_fill_for(vm_page_t m)
++{
++	hosted_page_new(VM_PAGE_GET_PHYS_PAGE(m));
++	counter_inc(&vm_statistics_zero_fill_count);
++	DTRACE_VM2(zfod, int, 1, (uint64_t *), NULL);
++}
++#endif /* CONFIG_HOSTED */
++
+ /*
+  *	vm_page_part_copy:
+  *
+@@ -7377,10 +7441,26 @@ vm_page_part_copy(
+ int vm_page_copy_cs_validations = 0;
+ int vm_page_copy_cs_tainted = 0;
+ 
++#if CONFIG_HOSTED
++void
++vm_page_copy(
++	vm_page_t       src_m,
++	vm_page_t       dest_m)
++{
++	vm_page_copy_for(src_m, dest_m, 0);
++}
++
++void
++vm_page_copy_for(
++	vm_page_t       src_m,
++	vm_page_t       dest_m,
++	unsigned long   space)
++#else /* CONFIG_HOSTED */
+ void
+ vm_page_copy(
+ 	vm_page_t       src_m,
+ 	vm_page_t       dest_m)
++#endif /* CONFIG_HOSTED */
+ {
+ 	vm_object_t     src_m_object;
+ 	int             options = 0;
+@@ -7463,6 +7543,12 @@ vm_page_copy(
+ #endif /* HAS_MTE */
+ 
+ 	dest_m->vmp_error = VMP_ERROR_GET(src_m); /* sliding src_m might have failed... */
++#if CONFIG_HOSTED
++	if (space != 0 && hosted_page_copied(VM_PAGE_GET_PHYS_PAGE(dest_m),
++	    VM_PAGE_GET_PHYS_PAGE(src_m), space)) {
++		return;
++	}
++#endif /* CONFIG_HOSTED */
+ 	pmap_copy_page(VM_PAGE_GET_PHYS_PAGE(src_m), VM_PAGE_GET_PHYS_PAGE(dest_m), options);
+ }
+ 
+@@ -7933,7 +8019,22 @@ vm_page_relocate(
+ 		}
+ #endif /* HAS_MTE */
+ 		/* copy the page's contents */
++#if CONFIG_HOSTED
++		if (!hosted_page_moved(VM_PAGE_GET_PHYS_PAGE(m2), VM_PAGE_GET_PHYS_PAGE(m1))) {
++			/* What its mappings said of it is not to be lost with them. */
++			if (refmod & VM_MEM_REFERENCED) {
++				m1->vmp_reference = TRUE;
++			}
++			if (refmod & VM_MEM_MODIFIED) {
++				SET_PAGE_DIRTY(m1, TRUE);
++			}
++			vm_page_release(m2, VMP_RELEASE_Q_LOCKED);
++			return KERN_RESOURCE_SHORTAGE;
++		}
++		(void)copy_page_options;
++#else /* CONFIG_HOSTED */
+ 		pmap_copy_page(VM_PAGE_GET_PHYS_PAGE(m1), VM_PAGE_GET_PHYS_PAGE(m2), copy_page_options);
++#endif /* CONFIG_HOSTED */
+ 
+ 		/* copy the page's state */
+ 		assert(!VM_PAGE_WIRED(m1));
+@@ -8521,6 +8622,13 @@ did_consider:
+ 			}
+ 
+ 			/* m1 is ours at this point ... */
++#if CONFIG_HOSTED
++			struct hosted_freed freed = { };
++
++			hosted_page_freed(&freed, VM_PAGE_GET_PHYS_PAGE(m1));
++			hosted_pages_freed(&freed);
++			hosted_page_taken(VM_PAGE_GET_PHYS_PAGE(m1));
++#endif /* CONFIG_HOSTED */
+ 
+ 			if (m1->vmp_q_state != VM_PAGE_USED_BY_COMPRESSOR) {
+ 				/*
+diff --git a/osfmk/x86_64/copyio.c b/osfmk/x86_64/copyio.c
+index e00c74f54c6c..a1c82ce27ce6 100644
+--- a/osfmk/x86_64/copyio.c
++++ b/osfmk/x86_64/copyio.c
+@@ -42,6 +42,7 @@
+ #include <san/kasan.h>
+ #if CONFIG_HOSTED
+ #include <hosted/hosted_copy.h>
++#include <hosted/hosted_owners.h>
+ #endif
+ 
+ #include <sys/kdebug.h>
+@@ -157,9 +158,11 @@ copyio_hosted(int copy_type, vm_map_t map, user_addr_t user_addr, char *kernel_a
+ 	case COPYOUT:
+ 		return hosted_copy_out(map, kernel_addr, user_addr, nbytes);
+ 	case COPYINPHYS:
+-		return hosted_copy_in(map, user_addr, PHYSMAP_PTOV(kernel_addr), nbytes);
++		return hosted_copy_in(map, user_addr,
++		           (void *)hosted_page_address((pmap_paddr_t)kernel_addr), nbytes);
+ 	case COPYOUTPHYS:
+-		return hosted_copy_out(map, PHYSMAP_PTOV(kernel_addr), user_addr, nbytes);
++		return hosted_copy_out(map,
++		           (void *)hosted_page_address((pmap_paddr_t)kernel_addr), user_addr, nbytes);
+ 	case COPYINATOMIC32:
+ 	case COPYINATOMIC64:
+ 		return hosted_word_in(map, user_addr, kernel_addr, nbytes);
+diff --git a/osfmk/x86_64/loose_ends.c b/osfmk/x86_64/loose_ends.c
+index ecf05e5a533d..4cb73dc11873 100644
+--- a/osfmk/x86_64/loose_ends.c
++++ b/osfmk/x86_64/loose_ends.c
+@@ -91,10 +91,11 @@
+ #include <libkern/OSDebug.h>
+ #if CONFIG_DTRACE
+ #include <mach/sdt.h>
++#endif
+ #if CONFIG_HOSTED
++#include <hosted/hosted_owners.h>
+ #include <hosted/hosted_pmap.h>
+ #endif
+-#endif
+ 
+ #if 0
+ 
+@@ -229,6 +230,7 @@ bzero_phys(
+ 	uint32_t bytes)
+ {
+ #if CONFIG_HOSTED
++	hosted_page_here(src64);
+ 	hosted_memory_ready(src64, bytes);
+ #endif
+ 	bzero(PHYSMAP_PTOV(src64), bytes);
+@@ -251,9 +253,10 @@ bcopy_phys(
+ 		panic("bcopy_phys alignment");
+ 	}
+ #if CONFIG_HOSTED
+-	hosted_memory_ready(dst64, bytes);
+-#endif
++	hosted_copy_physical(src64, dst64, bytes);
++#else
+ 	bcopy(PHYSMAP_PTOV(src64), PHYSMAP_PTOV(dst64), bytes);
++#endif
+ }
+ 
+ /*
+@@ -272,6 +275,9 @@ apply_func_phys(
+ 		panic("apply_func_phys alignment");
+ 	}
+ 
++#if CONFIG_HOSTED
++	hosted_page_here(dst64);
++#endif
+ 	return func(PHYSMAP_PTOV(dst64), bytes, arg);
+ }
+ 
+@@ -330,6 +336,9 @@ ml_phys_read_data(uint64_t paddr, int size)
+ 	if (__improbable(!physmap_enclosed(paddr))) {
+ 		panic("%s: 0x%llx out of bounds", __FUNCTION__, paddr);
+ 	}
++#if CONFIG_HOSTED
++	hosted_page_here(paddr);
++#endif
+ 
+ 	if (__improbable(report_phy_read_delay != 0)) {
+ 		istate = ml_set_interrupts_enabled(FALSE);
+@@ -472,6 +481,9 @@ ml_phys_write_data(uint64_t paddr, unsigned long long data, int size)
+ 	if (__improbable(!physmap_enclosed(paddr))) {
+ 		panic("%s: 0x%llx out of bounds", __FUNCTION__, paddr);
+ 	}
++#if CONFIG_HOSTED
++	hosted_page_here(paddr);
++#endif
+ 
+ 	if (__improbable(report_phy_write_delay != 0)) {
+ 		istate = ml_set_interrupts_enabled(FALSE);
+@@ -792,6 +804,9 @@ fillPage(ppnum_t pa, unsigned int fill)
+ 	int             cnt = PAGE_SIZE / sizeof(unsigned int);
+ 
+ 	src = i386_ptob(pa);
++#if CONFIG_HOSTED
++	hosted_page_here(src);
++#endif
+ 	memset_word((int *)PHYSMAP_PTOV(src), fill, cnt);
+ }
+ 
+@@ -810,6 +825,13 @@ dcache_incoherent_io_store64(addr64_t pa, unsigned int count)
+ 	mfence();
+ 
+ 	while (pa < bound) {
++#if CONFIG_HOSTED
++		/* Nothing of it is in the kernel's memory, and in no cache by that address. */
++		if (hosted_page_elsewhere(pa)) {
++			pa += linesize;
++			continue;
++		}
++#endif
+ 		__clflush(PHYSMAP_PTOV(pa));
+ 		pa += linesize;
+ 	}
+@@ -872,6 +894,11 @@ cache_flush_page_phys(ppnum_t pa)
+ 	int             cacheline_size;
+ 	int             cachelines_to_flush;
+ 
++#if CONFIG_HOSTED
++	if (hosted_page_elsewhere(i386_ptob(pa))) {
++		return;
++	}
++#endif
+ 	cacheline_size = cpuid_infop->cache_linesize;
+ 	if (cacheline_size == 0) {
+ 		panic("cacheline_size=0 cpuid_infop=%p", cpuid_infop);

@@ -14,17 +14,22 @@
 //! timer. When it holds none, nothing it can hear of will give anything back, and it ends and
 //! reports the failure instead of waiting for nothing.
 //!
-//! A listener can know more than that: one that follows the guest's VM fails the same way for
-//! as long as the VM stays (a bind the system refuses for that VM), and knows that another VM
-//! ends it. Running out of handles or memory fails the same way too, but another VM does not
+//! A listener can know more than that: one that follows the guest fails the same way for
+//! as long as the guest stays (a bind the system refuses for that guest), and knows that another guest
+//! ends it. Running out of handles or memory fails the same way too, but another guest does not
 //! end that; one of the loop's own connections ending does. So [`after_failure`] has the
 //! listener ring the loop when what it knows of changes ([`Listener::watch_accept_again`]) and
 //! sleeps until the first of the three: that ring, one of its connections ending, or the stop.
 //! This is the one place that rule lives; every port's accept loop comes here.
 
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::time::Duration;
 
-use crate::{AcceptAgain, Closer, Connection, Listener, Stop, TransportError};
+use bytes::Bytes;
+
+use crate::{
+    AcceptAgain, Closer, Connection, FrameSender, Listener, SharedMemory, Stop, TransportError,
+};
 
 /// Accepts on `listener` until `stop` is set, and hands each connection to `serve` with the
 /// [`Hold`] that counts it, which goes with the connection and is dropped after it. `failed`
@@ -37,15 +42,33 @@ use crate::{AcceptAgain, Closer, Connection, Listener, Stop, TransportError};
 pub fn accept_until_stopped(
     listener: &mut dyn Listener,
     stop: &Stop,
+    failed: impl FnMut(&TransportError),
+    serve: impl FnMut(Box<dyn Connection>, Hold),
+) -> Result<(), TransportError> {
+    accept_each(
+        listener,
+        |listener| listener.accept(None),
+        stop,
+        failed,
+        serve,
+    )
+}
+
+/// [`accept_until_stopped`], for a listener whose connections are of a kind of their own, which
+/// `accept` waits for one of. The listener's closer has to end that wait.
+pub fn accept_each<L: Listener + ?Sized, C>(
+    listener: &mut L,
+    mut accept: impl FnMut(&mut L) -> Result<C, TransportError>,
+    stop: &Stop,
     mut failed: impl FnMut(&TransportError),
-    mut serve: impl FnMut(Box<dyn Connection>, Hold),
+    mut serve: impl FnMut(C, Hold),
 ) -> Result<(), TransportError> {
     let held = Held::new();
     let _closing = stop.close_on_stop(listener.closer());
     let _waking = stop.close_on_stop(held.closer());
     while !stop.is_stopped() {
         let since = held.mark();
-        match listener.accept(None) {
+        match accept(listener) {
             Ok(connection) => serve(connection, held.hold()),
             Err(_) if stop.is_stopped() => break,
             Err(error) => {
@@ -64,6 +87,33 @@ pub fn accept_until_stopped(
     Ok(())
 }
 
+/// [`accept_each`], with each connection served on a thread of its own called `name`, so one that says
+/// nothing holds up no other. `serve` is given the [`Hold`] that counts the connection, and drops it
+/// after the connection, or has it go with one that outlives the thread ([`Hold::with`]). `failed`
+/// hears of a thread that could not be started too, which loses its connection alone.
+pub fn serve_each<L: Listener + ?Sized, C: Send + 'static>(
+    listener: &mut L,
+    accept: impl FnMut(&mut L) -> Result<C, TransportError>,
+    stop: &Stop,
+    name: &str,
+    failed: impl Fn(&TransportError),
+    serve: impl Fn(Hold, C) + Send + Sync + 'static,
+) -> Result<(), TransportError> {
+    let serve = Arc::new(serve);
+    accept_each(listener, accept, stop, &failed, |connection, hold| {
+        let serve = Arc::clone(&serve);
+        let started = std::thread::Builder::new()
+            .name(name.to_owned())
+            .spawn(move || serve(hold, connection));
+        if let Err(why) = started {
+            failed(&TransportError::Io {
+                kind: why.kind(),
+                message: format!("no thread for the connection: {why}"),
+            });
+        }
+    })
+}
+
 /// What an accept loop waits for after `listener` failed to accept with an error other than
 /// [`crate::TransportError::Closed`]: whichever comes first of what the listener knows
 /// ends its failure (it rings the loop through [`Listener::watch_accept_again`]), a connection
@@ -72,7 +122,11 @@ pub fn accept_until_stopped(
 /// stopping; [`Release::NothingHeld`] that the listener knows of nothing and no connection is
 /// open, so nothing the loop can hear of could end the failure, and it reports the failure and
 /// stops accepting.
-pub fn after_failure(listener: &mut dyn Listener, held: &Arc<Held>, since: Mark) -> Release {
+pub fn after_failure<L: Listener + ?Sized>(
+    listener: &mut L,
+    held: &Arc<Held>,
+    since: Mark,
+) -> Release {
     let rings = held.ring_mark();
     match listener.watch_accept_again(held.ringer()) {
         AcceptAgain::Watching(watch) => {
@@ -124,6 +178,60 @@ pub enum Release {
 /// One connection counted as held, until it is dropped.
 #[derive(Debug)]
 pub struct Hold(Arc<Held>);
+
+impl Hold {
+    /// `connection`, counted until it is dropped.
+    pub fn with(self, connection: Box<dyn Connection>) -> Box<dyn Connection> {
+        Box::new(HeldConnection {
+            connection,
+            _hold: self,
+        })
+    }
+}
+
+/// A connection with its [`Hold`], which is dropped after it.
+struct HeldConnection {
+    connection: Box<dyn Connection>,
+    _hold: Hold,
+}
+
+impl Connection for HeldConnection {
+    fn send(&mut self, frame: &[u8]) -> Result<(), TransportError> {
+        self.connection.send(frame)
+    }
+
+    fn send_parts(&mut self, parts: &[&[u8]]) -> Result<(), TransportError> {
+        self.connection.send_parts(parts)
+    }
+
+    fn recv(&mut self, timeout: Option<Duration>) -> Result<Vec<u8>, TransportError> {
+        self.connection.recv(timeout)
+    }
+
+    fn recv_bytes(&mut self, timeout: Option<Duration>) -> Result<Bytes, TransportError> {
+        self.connection.recv_bytes(timeout)
+    }
+
+    fn recv_into(&mut self, buffer: &mut [u8]) -> Option<Result<usize, TransportError>> {
+        self.connection.recv_into(buffer)
+    }
+
+    fn close(&mut self) {
+        self.connection.close();
+    }
+
+    fn try_clone_sender(&self) -> Option<Box<dyn FrameSender>> {
+        self.connection.try_clone_sender()
+    }
+
+    fn closer(&self) -> Result<Closer, TransportError> {
+        self.connection.closer()
+    }
+
+    fn shared_memory(&self) -> Option<Arc<dyn SharedMemory>> {
+        self.connection.shared_memory()
+    }
+}
 
 impl Held {
     pub fn new() -> Arc<Held> {
@@ -448,6 +556,46 @@ mod tests {
     }
 
     #[test]
+    fn nfr3_a_connection_served_apart_is_counted_until_it_is_dropped_wherever_it_went() {
+        let (mut listener, script) = scripted(false);
+        let stop = Stop::new();
+        let (given, taken) = mpsc::channel();
+        let (done, ended) = mpsc::channel();
+        let given = Mutex::new(given);
+        thread::spawn(move || {
+            let accept = |one: &mut Scripted| one.accept(None);
+            // It outlives the thread it was served on.
+            let serve = move |hold: Hold, connection| {
+                let _ = given.lock().unwrap().send(hold.with(connection));
+            };
+            let _ = done.send(serve_each(
+                &mut listener,
+                accept,
+                &stop,
+                "test",
+                |_| {},
+                serve,
+            ));
+        });
+
+        let (mut client, served) = memory::connection_pair();
+        script.answer.send(Ok(Box::new(served))).unwrap();
+        let mut connection = taken.recv_timeout(WAIT).unwrap();
+        script.answer.send(Err(failure())).unwrap();
+        accepted(&script, 2);
+        assert!(ended.recv_timeout(QUIET).is_err());
+        assert_eq!(script.accepts.load(Ordering::SeqCst), 2);
+        connection.send(b"still there").unwrap();
+        assert_eq!(client.recv(Some(WAIT)).unwrap(), b"still there");
+
+        drop(connection);
+        assert_eq!(client.recv(Some(WAIT)), Err(TransportError::Closed));
+        accepted(&script, 3);
+        script.answer.send(Err(TransportError::Closed)).unwrap();
+        assert_eq!(ended.recv_timeout(WAIT), Ok(Ok(())));
+    }
+
+    #[test]
     fn nfr3_a_port_waiting_after_a_failure_ends_on_its_stop() {
         let (listener, script) = scripted(true);
         let stop = Stop::new();
@@ -466,8 +614,8 @@ mod tests {
         );
     }
 
-    /// A listener that follows the VM also fails when the process runs out of handles or
-    /// memory, which another VM does not end and one of the port's own connections ending does.
+    /// A listener that follows the guest also fails when the process runs out of handles or
+    /// memory, which another guest does not end and one of the port's own connections ending does.
     #[test]
     fn nfr3_a_port_whose_listener_watches_its_failure_also_tries_again_when_one_of_its_connections_ends(
     ) {
@@ -486,7 +634,7 @@ mod tests {
             "the port tried again while nothing it can hear of had changed"
         );
 
-        // The connection ends and gives back what it held, while the VM stays: the port tries
+        // The connection ends and gives back what it held, while the guest stays: the port tries
         // once more, and takes its ring back from the listener.
         run.taken.lock().unwrap().clear();
         accepted(&script, 3);

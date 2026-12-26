@@ -47,7 +47,7 @@
     <value>State</value>
   </data>
   <data name="GeneralStateCard.Description" xml:space="preserve">
-    <value>Desktop Subsystem for Android™ runs Android in its own lightweight virtual machine and shows each app in its own window.</value>
+    <value>Desktop Subsystem for Android™ runs Android's kernel as a program of this computer and shows each app in its own window.</value>
   </data>
   <data name="StartButton.Content" xml:space="preserve">
     <value>Start</value>
@@ -79,7 +79,7 @@ Its app windows close. Open the apps again once it has started.</value>
     <value>This computer cannot run Android because virtualization is off. The Android version in use is kept. Check these three, then restart the computer:
 1. Turn on virtualization (Intel VT-x or AMD-V) in the computer's UEFI/BIOS settings.
 When it is on, Task Manager shows "Virtualization: Enabled" under Performance, CPU.
-2. Turn on the Windows feature "Virtual Machine Platform" (Turn Windows features on or off).
+2. Turn on the Windows feature "Windows Hypervisor Platform" (Turn Windows features on or off).
 3. The hypervisor must not be turned off in the boot configuration.
 If bcdedit shows "hypervisorlaunchtype Off", run "bcdedit /set hypervisorlaunchtype auto" as an administrator.</value>
   </data>
@@ -95,13 +95,16 @@ If bcdedit shows "hypervisorlaunchtype Off", run "bcdedit /set hypervisorlauncht
     <value>Virtualization (Intel VT-x or AMD-V) is off in the computer's UEFI/BIOS settings: turn it on there. When it is on, Task Manager shows "Virtualization: Enabled" under Performance, CPU.</value>
   </data>
   <data name="LastReason_VirtualizationFeature" xml:space="preserve">
-    <value>The Windows feature "Virtual Machine Platform" is off. Turn it on (Turn Windows features on or off).</value>
+    <value>The Windows feature "Windows Hypervisor Platform" is off. Turn it on (Turn Windows features on or off).</value>
   </data>
   <data name="LastReason_VirtualizationLaunchOff" xml:space="preserve">
     <value>The boot configuration keeps the hypervisor from starting ("hypervisorlaunchtype Off"). Run "bcdedit /set hypervisorlaunchtype auto" as an administrator.</value>
   </data>
+  <data name="LastReason_VirtualizationRestart" xml:space="preserve">
+    <value>This computer cannot run Android because virtualization is off. The Android version in use is kept. What Android needs is turned on already, and Windows uses it only after a restart: restart the computer.</value>
+  </data>
   <data name="LastReason_InvalidConfiguration" xml:space="preserve">
-    <value>Windows refused the settings for Android's virtual machine. Update or reinstall DSA.</value>
+    <value>The settings Android starts with are not valid. Update or reinstall DSA.</value>
   </data>
   <data name="LastReason_OutOfMemory" xml:space="preserve">
     <value>There is not enough memory to start Android. Close other apps and try again.</value>
@@ -250,113 +253,230 @@ If bcdedit shows "hypervisorlaunchtype Off", run "bcdedit /set hypervisorlauncht
   <data name="MemoryErrorBar.Title" xml:space="preserve">
     <value>The memory could not be measured</value>
   </data>
-  <data name="MemoryHostHeader.Text" xml:space="preserve">
-    <value>On this PC</value>
-  </data>
   <data name="MemoryHostTotalCard.Header" xml:space="preserve">
-    <value>In use on this PC</value>
-  </data>
-  <data name="MemoryHostTotalCard.Description" xml:space="preserve">
-    <value>The RAM the virtual machine, the window manager, the graphics renderer, the app windows and the service hold now.</value>
+    <value>In use by Android and DSA</value>
   </data>
   <data name="MemoryHostNone.Text" xml:space="preserve">
     <value>Android is not running, so it takes no memory on this PC.</value>
   </data>
-  <data name="MemoryGuestHeader.Text" xml:space="preserve">
-    <value>Inside Android</value>
+  <data name="Memory_Split" xml:space="preserve">
+    <value>{0} private + {1} shared</value>
   </data>
-  <data name="MemoryGuestNoneBar.Title" xml:space="preserve">
-    <value>No report yet</value>
+  <data name="Memory_SplitUnknown" xml:space="preserve">
+    <value>{0} private. What processes share could not be counted.</value>
   </data>
-  <data name="MemoryGuestNoneBar.Message" xml:space="preserve">
-    <value>Android reports how it uses its memory a few minutes after it starts.</value>
+  <data name="Memory_Meaning" xml:space="preserve">
+    <value>Private is what each process has alone, which is what Task Manager shows. Shared is what several processes use together; Task Manager leaves it out.</value>
   </data>
-  <data name="MemoryGuestTotalCard.Header" xml:space="preserve">
-    <value>Available to Android</value>
+  <data name="MemoryPart_apps" xml:space="preserve">
+    <value>Apps</value>
   </data>
-  <data name="MemoryAvailableOf.Text" xml:space="preserve">
-    <value>available of</value>
+  <data name="MemoryPart_system" xml:space="preserve">
+    <value>Android's system</value>
   </data>
-  <data name="MemoryTopHeader.Text" xml:space="preserve">
-    <value>Largest processes</value>
+  <data name="MemoryPart_kernel" xml:space="preserve">
+    <value>Android's kernel</value>
   </data>
-  <data name="Role_Vm" xml:space="preserve">
-    <value>Virtual machine (vmmem)</value>
+  <data name="MemoryPart_programs" xml:space="preserve">
+    <value>DSA's programs on this computer</value>
   </data>
-  <data name="Role_WindowManager" xml:space="preserve">
-    <value>Window manager</value>
+  <data name="Memory_Front" xml:space="preserve">
+    <value>In front</value>
   </data>
-  <data name="Role_Renderer" xml:space="preserve">
-    <value>Graphics renderer</value>
+  <data name="Memory_Background" xml:space="preserve">
+    <value>In the background</value>
   </data>
-  <data name="Role_AppWindow" xml:space="preserve">
-    <value>App window</value>
+  <data name="Memory_Cached" xml:space="preserve">
+    <value>Cached</value>
   </data>
-  <data name="Role_Service" xml:space="preserve">
-    <value>Service</value>
+  <data name="Memory_Processes" xml:space="preserve">
+    <value>{0} processes</value>
   </data>
-  <data name="Role_Other" xml:space="preserve">
-    <value>Other process</value>
+  <data name="Memory_More" xml:space="preserve">
+    <value>Show {0} more</value>
   </data>
-  <data name="Memory_ProcessDetail" xml:space="preserve">
-    <value>Process {0}, {1} private</value>
+  <data name="Memory_Fewer" xml:space="preserve">
+    <value>Show fewer</value>
   </data>
-  <data name="Memory_ServiceDetail" xml:space="preserve">
-    <value>Process {0}, {1} private. Shared by every user of this PC.</value>
+  <data name="MemoryRow_kernel" xml:space="preserve">
+    <value>Android's kernel</value>
   </data>
-  <data name="Memory_ReportAge" xml:space="preserve">
-    <value>Reported {0} seconds ago</value>
+  <data name="MemoryRow_kernel_Text" xml:space="preserve">
+    <value>Runs Android's programs and decides what each may reach</value>
   </data>
-  <data name="Memory_Apps" xml:space="preserve">
-    <value>Apps and system</value>
+  <data name="MemoryRow_shared_memory" xml:space="preserve">
+    <value>Memory programs share</value>
   </data>
-  <data name="Memory_AppsDetail" xml:space="preserve">
-    <value>{0} in memory, {1} compressed</value>
+  <data name="MemoryRow_shared_memory_Text" xml:space="preserve">
+    <value>Pictures and data that Android's programs hand to each other without copying</value>
   </data>
-  <data name="Memory_Cache" xml:space="preserve">
-    <value>Cache</value>
+  <data name="MemoryRow_file_pages" xml:space="preserve">
+    <value>Contents of files</value>
   </data>
-  <data name="Memory_CacheDetail" xml:space="preserve">
-    <value>File contents kept in memory. Android drops them when it needs the memory.</value>
+  <data name="MemoryRow_file_pages_Text" xml:space="preserve">
+    <value>Parts of Android's files kept so they open at once</value>
   </data>
-  <data name="Memory_Kernel" xml:space="preserve">
-    <value>Kernel caches</value>
+  <data name="MemoryRow_file_names" xml:space="preserve">
+    <value>File names</value>
   </data>
-  <data name="Memory_KernelDetail" xml:space="preserve">
-    <value>Kernel caches the kernel can free on demand.</value>
+  <data name="MemoryRow_file_names_Text" xml:space="preserve">
+    <value>Names of files and folders the kernel remembers, given back when room is needed</value>
   </data>
-  <data name="Memory_Shared" xml:space="preserve">
-    <value>Shared memory</value>
+  <data name="MemoryRow_kernel_records" xml:space="preserve">
+    <value>The kernel's records</value>
   </data>
-  <data name="Memory_SharedDetail" xml:space="preserve">
-    <value>Memory that several processes use together, such as window images and graphics buffers. It is freed when the apps using it close.</value>
+  <data name="MemoryRow_kernel_records_Text" xml:space="preserve">
+    <value>What it notes about programs, connections and open files</value>
   </data>
-  <data name="Memory_Zram" xml:space="preserve">
-    <value>Compressed memory</value>
+  <data name="MemoryRow_page_tables" xml:space="preserve">
+    <value>Memory maps</value>
   </data>
-  <data name="Memory_ZramDetail" xml:space="preserve">
-    <value>Holds {0} of pages, compressed</value>
+  <data name="MemoryRow_page_tables_Text" xml:space="preserve">
+    <value>Where the memory of each program is</value>
   </data>
-  <data name="Memory_Free" xml:space="preserve">
-    <value>Free</value>
+  <data name="MemoryRow_thread_stacks" xml:space="preserve">
+    <value>Kernel stacks</value>
   </data>
-  <data name="Memory_FreeDetail" xml:space="preserve">
-    <value>Memory nothing uses right now. Android hands it back to the PC, so it does not take up the PC's RAM.</value>
+  <data name="MemoryRow_thread_stacks_Text" xml:space="preserve">
+    <value>What the kernel needs for each thread while it works for it</value>
   </data>
-  <data name="Memory_GuestProcessDetail" xml:space="preserve">
-    <value>Process {0}</value>
+  <data name="MemoryRow_lent" xml:space="preserve">
+    <value>Lent to the graphics renderer</value>
   </data>
-  <data name="Memory_GuestProcessGooglePlay" xml:space="preserve">
-    <value>Process {0}, Google Play services</value>
+  <data name="MemoryRow_lent_Text" xml:space="preserve">
+    <value>Pictures and commands that Android and DSA's own programs both use</value>
   </data>
-  <data name="Memory_GooglePlay" xml:space="preserve">
+  <data name="MemoryRow_held_free" xml:space="preserve">
+    <value>Held, not in use</value>
+  </data>
+  <data name="MemoryRow_held_free_Text" xml:space="preserve">
+    <value>Free pieces that are too small to give back to this computer</value>
+  </data>
+  <data name="MemoryRow_kernel_rest" xml:space="preserve">
+    <value>Everything else in the kernel</value>
+  </data>
+  <data name="MemoryRow_kernel_rest_Text" xml:space="preserve">
+    <value>Its code and what no counter names</value>
+  </data>
+  <data name="MemoryRow_kernel_all" xml:space="preserve">
+    <value>Memory Android's programs and its kernel share</value>
+  </data>
+  <data name="MemoryRow_kernel_all_Text" xml:space="preserve">
+    <value>The kernel has not said yet what it is used for</value>
+  </data>
+  <data name="MemoryRow_system_server" xml:space="preserve">
+    <value>Android system</value>
+  </data>
+  <data name="MemoryRow_system_server_Text" xml:space="preserve">
+    <value>Keeps apps, windows, notifications and permissions working</value>
+  </data>
+  <data name="MemoryRow_surfaceflinger" xml:space="preserve">
+    <value>Screen composer</value>
+  </data>
+  <data name="MemoryRow_surfaceflinger_Text" xml:space="preserve">
+    <value>Puts together what each window shows</value>
+  </data>
+  <data name="MemoryRow_zygote" xml:space="preserve">
+    <value>App starter</value>
+  </data>
+  <data name="MemoryRow_zygote_Text" xml:space="preserve">
+    <value>Starts every app from a prepared copy, so it opens fast</value>
+  </data>
+  <data name="MemoryRow_media" xml:space="preserve">
+    <value>Sound, video and camera</value>
+  </data>
+  <data name="MemoryRow_media_Text" xml:space="preserve">
+    <value>Plays and records for the apps</value>
+  </data>
+  <data name="MemoryRow_network" xml:space="preserve">
+    <value>Network</value>
+  </data>
+  <data name="MemoryRow_network_Text" xml:space="preserve">
+    <value>Connects the apps to the network, Wi-Fi and Bluetooth</value>
+  </data>
+  <data name="MemoryRow_hardware" xml:space="preserve">
+    <value>Hardware services</value>
+  </data>
+  <data name="MemoryRow_hardware_Text" xml:space="preserve">
+    <value>Lets Android use this computer's screen, sensors, sound and other devices</value>
+  </data>
+  <data name="MemoryRow_storage" xml:space="preserve">
+    <value>Storage</value>
+  </data>
+  <data name="MemoryRow_storage_Text" xml:space="preserve">
+    <value>Looks after files, app installs and shared folders</value>
+  </data>
+  <data name="MemoryRow_security" xml:space="preserve">
+    <value>Keys and locks</value>
+  </data>
+  <data name="MemoryRow_security_Text" xml:space="preserve">
+    <value>Keeps the apps' keys and checks the screen lock</value>
+  </data>
+  <data name="MemoryRow_logging" xml:space="preserve">
+    <value>Logs</value>
+  </data>
+  <data name="MemoryRow_logging_Text" xml:space="preserve">
+    <value>Notes what happens, to find faults</value>
+  </data>
+  <data name="MemoryRow_base" xml:space="preserve">
+    <value>Basic services</value>
+  </data>
+  <data name="MemoryRow_base_Text" xml:space="preserve">
+    <value>Starts Android's services and lets them find each other</value>
+  </data>
+  <data name="MemoryRow_providers" xml:space="preserve">
+    <value>Contacts, calendar and downloads</value>
+  </data>
+  <data name="MemoryRow_providers_Text" xml:space="preserve">
+    <value>Data that several apps use</value>
+  </data>
+  <data name="MemoryRow_web" xml:space="preserve">
+    <value>Web content</value>
+  </data>
+  <data name="MemoryRow_web_Text" xml:space="preserve">
+    <value>Shows web pages inside apps</value>
+  </data>
+  <data name="MemoryRow_dsa_agent" xml:space="preserve">
+    <value>DSA in Android</value>
+  </data>
+  <data name="MemoryRow_dsa_agent_Text" xml:space="preserve">
+    <value>Connects Android with this computer: windows, clipboard and files</value>
+  </data>
+  <data name="MemoryRow_google_play" xml:space="preserve">
     <value>Google Play services</value>
   </data>
-  <data name="Memory_GooglePlayDetail" xml:space="preserve">
-    <value>The Google apps you installed, {0} processes: {1}</value>
+  <data name="MemoryRow_google_play_Text" xml:space="preserve">
+    <value>What Google apps need: accounts, messages and updates</value>
   </data>
-  <data name="Memory_Unknown" xml:space="preserve">
-    <value>unknown</value>
+  <data name="MemoryRow_unnamed" xml:space="preserve">
+    <value>Processes without a name yet</value>
+  </data>
+  <data name="MemoryRow_unnamed_Text" xml:space="preserve">
+    <value>They have just started, or Android's kernel has not said what they are</value>
+  </data>
+  <data name="MemoryRow_window_manager" xml:space="preserve">
+    <value>Window manager</value>
+  </data>
+  <data name="MemoryRow_window_manager_Text" xml:space="preserve">
+    <value>Shows each Android app as a window of this computer</value>
+  </data>
+  <data name="MemoryRow_renderer" xml:space="preserve">
+    <value>Graphics renderer</value>
+  </data>
+  <data name="MemoryRow_renderer_Text" xml:space="preserve">
+    <value>Draws the apps' pictures on the graphics card</value>
+  </data>
+  <data name="MemoryRow_app_windows" xml:space="preserve">
+    <value>App windows</value>
+  </data>
+  <data name="MemoryRow_app_windows_Text" xml:space="preserve">
+    <value>A program for each open app window</value>
+  </data>
+  <data name="MemoryRow_service" xml:space="preserve">
+    <value>DSA service</value>
+  </data>
+  <data name="MemoryRow_service_Text" xml:space="preserve">
+    <value>Starts and stops Android for every user of this computer and answers the settings app</value>
   </data>
   <data name="DisplayTitle.Text" xml:space="preserve">
     <value>Display &amp; GPU</value>
@@ -886,67 +1006,10 @@ DSA does not ship or pass on the translator.</value>
     <value>Memory limit</value>
   </data>
   <data name="MemoryLimitCard.Description" xml:space="preserve">
-    <value>The most memory Android may grow to. Android takes memory only as needed and returns it when done. Automatic: up to this PC's memory less what Windows keeps. Applies from the next start of Android.</value>
+    <value>The most memory Android may use, if you want to set one. Nothing is reserved: Android takes only what it needs and gives the rest back. Applies from the next start of Android.</value>
   </data>
   <data name="MemoryLimit_Auto" xml:space="preserve">
-    <value>Automatic</value>
-  </data>
-  <data name="MemoryVmSizeCard.Header" xml:space="preserve">
-    <value>Android's VM now</value>
-  </data>
-  <data name="MemoryVmSizeCard.Description" xml:space="preserve">
-    <value>The memory the VM holds on this PC, and how much of it Android uses</value>
-  </data>
-  <data name="MemoryGuestUsedLabel.Text" xml:space="preserve">
-    <value>Used by Android</value>
-  </data>
-  <data name="MemoryBeyondGuestLabel.Text" xml:space="preserve">
-    <value>Free, not yet returned</value>
-  </data>
-  <data name="MemoryKernelHeader.Text" xml:space="preserve">
-    <value>Android's kernel</value>
-  </data>
-  <data name="Memory_KernelSlab" xml:space="preserve">
-    <value>Kernel objects</value>
-  </data>
-  <data name="Memory_KernelSlabDetail" xml:space="preserve">
-    <value>Memory the kernel keeps for its own data and cannot reclaim</value>
-  </data>
-  <data name="Memory_KernelStacks" xml:space="preserve">
-    <value>Thread stacks</value>
-  </data>
-  <data name="Memory_KernelStacksDetail" xml:space="preserve">
-    <value>Working space the kernel keeps for every running thread. It shrinks as apps close.</value>
-  </data>
-  <data name="Memory_KernelPageTables" xml:space="preserve">
-    <value>Page tables</value>
-  </data>
-  <data name="Memory_KernelPageTablesDetail" xml:space="preserve">
-    <value>The maps that tell the processor where each app's memory is in RAM. They shrink as apps close.</value>
-  </data>
-  <data name="Memory_KernelVmalloc" xml:space="preserve">
-    <value>Kernel mappings (vmalloc)</value>
-  </data>
-  <data name="Memory_KernelVmallocDetail" xml:space="preserve">
-    <value>Large buffers the kernel and its drivers set aside, for graphics among others. They are freed when no longer needed.</value>
-  </data>
-  <data name="Memory_KernelPercpu" xml:space="preserve">
-    <value>Per-CPU data</value>
-  </data>
-  <data name="Memory_KernelPercpuDetail" xml:space="preserve">
-    <value>Data the kernel keeps once for each processor core. Its size is fixed when Android starts.</value>
-  </data>
-  <data name="Memory_KernelUnaccounted" xml:space="preserve">
-    <value>Drivers</value>
-  </data>
-  <data name="Memory_KernelUnaccountedDetail" xml:space="preserve">
-    <value>What no counter names, such as GPU and DMA buffers</value>
-  </data>
-  <data name="Memory_KernelReserved" xml:space="preserve">
-    <value>Reserved at boot</value>
-  </data>
-  <data name="Memory_KernelReservedDetail" xml:space="preserve">
-    <value>Kernel code, page structures and buffers, of {0} given; contiguous area {1}</value>
+    <value>No limit</value>
   </data>
   <data name="DiagnosticsHeader.Text" xml:space="preserve">
     <value>Diagnostics</value>
@@ -1935,17 +1998,23 @@ For an app that does not say it handles this, Android recreates its screen and k
   <data name="NetworkTitle.Text" xml:space="preserve">
     <value>Network</value>
   </data>
-  <data name="NetworkStatusCard.Header" xml:space="preserve">
-    <value>Android's network</value>
+  <data name="NetworkStatusHeader.Text" xml:space="preserve">
+    <value>Status</value>
   </data>
-  <data name="NetworkRefreshButton.Content" xml:space="preserve">
-    <value>Refresh</value>
+  <data name="NetworkConnectionCard.Header" xml:space="preserve">
+    <value>Connection</value>
   </data>
-  <data name="Network_ModeNat" xml:space="preserve">
-    <value>Connected through this PC (NAT). Android apps see it as Wi-Fi, with no data charges.</value>
+  <data name="Network_ConnectionWired" xml:space="preserve">
+    <value>Ethernet</value>
   </data>
-  <data name="Network_ModeAdvanced" xml:space="preserve">
-    <value>Connected to this PC's network as a device of its own (advanced networking).</value>
+  <data name="Network_ConnectionWifi" xml:space="preserve">
+    <value>Wi-Fi</value>
+  </data>
+  <data name="Network_ConnectionCellular" xml:space="preserve">
+    <value>Mobile data</value>
+  </data>
+  <data name="Network_ConnectionNone" xml:space="preserve">
+    <value>Not connected</value>
   </data>
   <data name="Network_ModeOff" xml:space="preserve">
     <value>Android is not running, so it has no network yet.</value>
@@ -1953,41 +2022,50 @@ For an app that does not say it handles this, Android recreates its screen and k
   <data name="Network_ModeUnknown" xml:space="preserve">
     <value>The DSA service does not report the network. Update DSA to see it.</value>
   </data>
-  <data name="Network_None" xml:space="preserve">
-    <value>None</value>
-  </data>
-  <data name="Network_DnsHost" xml:space="preserve">
-    <value>Answered by this PC's resolver, so its hosts file, VPN and DNS filters apply to Android apps.</value>
-  </data>
-  <data name="Network_DnsFallback" xml:space="preserve">
-    <value>This PC's resolver does not answer, so Android asks the network's DNS servers: {0}</value>
-  </data>
-  <data name="NetworkAddressLabel.Text" xml:space="preserve">
-    <value>Address</value>
-  </data>
-  <data name="NetworkDnsLabel.Text" xml:space="preserve">
+  <data name="NetworkDnsCard.Header" xml:space="preserve">
     <value>DNS</value>
   </data>
-  <data name="NetworkGatewayLabel.Text" xml:space="preserve">
-    <value>Gateway</value>
+  <data name="NetworkPortsCard.Header" xml:space="preserve">
+    <value>Ports apps are listening on</value>
   </data>
-  <data name="NetworkProblemBar.Title" xml:space="preserve">
-    <value>Advanced networking is not in use</value>
+  <data name="NetworkPortsNote.Text" xml:space="preserve">
+    <value>Programs outside Android reach an open port at localhost. Each port is closed until you open it, and your choice is kept until the app is uninstalled. Closing a port refuses new connections; connections that are already open go on.</value>
   </data>
-  <data name="NetworkAdvancedHeader.Text" xml:space="preserve">
-    <value>Advanced</value>
+  <data name="NetworkPortsEmpty.Text" xml:space="preserve">
+    <value>No app listens on a port now.</value>
   </data>
-  <data name="AdvancedNetworkingCard.Header" xml:space="preserve">
-    <value>Advanced networking</value>
+  <data name="Network_PortTitle" xml:space="preserve">
+    <value>{0}, port {1}</value>
   </data>
-  <data name="AdvancedNetworkingCard.Description" xml:space="preserve">
-    <value>Android joins this PC's network as its own device: other devices reach Android apps, and Android apps reach them. Off by default. Programs on this PC can always reach a server in Android at the address above.</value>
+  <data name="Network_PortUnknownApp" xml:space="preserve">
+    <value>Unknown Android program</value>
   </data>
-  <data name="NetworkRestartBar.Title" xml:space="preserve">
-    <value>Restart Android to apply</value>
+  <data name="Network_PortOpen" xml:space="preserve">
+    <value>Open at {0}</value>
   </data>
-  <data name="NetworkRestartBar.Message" xml:space="preserve">
-    <value>The change applies the next time Android starts. Stop Android on the General page, then open an app.</value>
+  <data name="Network_PortClosed" xml:space="preserve">
+    <value>Closed</value>
+  </data>
+  <data name="Network_PortTaken" xml:space="preserve">
+    <value>Not open: something else uses {0}. Choose another port.</value>
+  </data>
+  <data name="Network_PortWaiting" xml:space="preserve">
+    <value>Opens at {0} when the app listens again</value>
+  </data>
+  <data name="Network_PortElsewhere" xml:space="preserve">
+    <value>The app does not listen at localhost, so this port cannot be opened.</value>
+  </data>
+  <data name="Network_PortNoApp" xml:space="preserve">
+    <value>It is not known which app this is, so its port cannot be opened.</value>
+  </data>
+  <data name="Network_PortShared" xml:space="preserve">
+    <value>The switch is for all of these apps, as they share one Android user.</value>
+  </data>
+  <data name="NetworkPortField.Text" xml:space="preserve">
+    <value>Port at localhost</value>
+  </data>
+  <data name="Network_None" xml:space="preserve">
+    <value>None</value>
   </data>
   <data name="NetworkCertificatesHeader.Text" xml:space="preserve">
     <value>Trusted certificates</value>

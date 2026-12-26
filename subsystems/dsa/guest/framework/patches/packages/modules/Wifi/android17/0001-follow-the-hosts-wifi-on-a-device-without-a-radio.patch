@@ -1,0 +1,472 @@
+Subject: Wi-Fi: follow the host's Wi-Fi on a device without a radio
+
+DSA's guest has no Wi-Fi radio: the agent gives ConnectivityService the host's own network, a
+Wi-Fi with its name, access point, signal and channel when the host is on one. WifiManager knew
+nothing of it. It looked for a radio, found none, and told every app that Wi-Fi was off while
+ConnectivityManager told the same app it was on one.
+
+HostClientModeManager takes the place of the client mode manager of a device whose Wi-Fi is
+off. It follows the Wi-Fi ConnectivityService has and answers from it: the connection info, the
+network, the addresses, the scan result and the saved network of the one the host is on. It sends
+the broadcasts of a radio as they come true (WIFI_STATE_CHANGED once, NETWORK_STATE_CHANGED when
+the host joins or leaves, RSSI_CHANGED when the bars change). WifiServiceImpl still decides who
+may read the name and the access point.
+
+Wi-Fi is on from the start and stays on, joined to nothing while the host is on a cable. The
+mode state machine rests in a state of its own that starts no mode, so nothing starts the Wi-Fi HAL
+or a supplicant, and nothing runs at rest.
+
+Applies to packages/modules/Wifi at 67beff9acf0e91046d2a9a36a68cb06ef263d1f1 (Android 17).
+---
+diff --git a/service/java/com/android/server/wifi/ActiveModeWarden.java b/service/java/com/android/server/wifi/ActiveModeWarden.java
+index 606f151..5c20623 100644
+--- a/service/java/com/android/server/wifi/ActiveModeWarden.java
++++ b/service/java/com/android/server/wifi/ActiveModeWarden.java
+@@ -48,6 +48,7 @@ import android.net.wifi.ISubsystemRestartCallback;
+ import android.net.wifi.IWifiConnectedNetworkScorer;
+ import android.net.wifi.IWifiNetworkStateChangedListener;
+ import android.net.wifi.IWifiStateChangedListener;
++import android.net.wifi.ScanResult;
+ import android.net.wifi.SoftApCapability;
+ import android.net.wifi.SoftApConfiguration;
+ import android.net.wifi.SoftApState;
+@@ -2016,6 +2017,7 @@ public class ActiveModeWarden {
+ 
+         private final EnabledState mEnabledState;
+         private final DisabledState mDisabledState;
++        private final HostState mHostState;
+ 
+         private boolean mIsInEmergencyCall = false;
+         private boolean mIsInEmergencyCallbackMode = false;
+@@ -2028,10 +2030,12 @@ public class ActiveModeWarden {
+             DefaultState defaultState = new DefaultState(threshold);
+             mEnabledState = new EnabledState(threshold);
+             mDisabledState = new DisabledState(threshold);
++            mHostState = new HostState(threshold);
+             addState(defaultState); {
+                 addState(mDisabledState, defaultState);
+                 addState(mEnabledState, defaultState);
+             }
++            addState(mHostState);
+ 
+             setLogRecSize(100);
+             setLogOnlyTransitions(false);
+@@ -2117,6 +2121,16 @@ public class ActiveModeWarden {
+ 
+         @Override
+         public void start() {
++            if (mDefaultClientModeManager instanceof HostClientModeManager) {
++                // Apps read the setting too.
++                if (!mSettingsStore.isAirplaneModeOn() && !mSettingsStore.isWifiToggleEnabled()) {
++                    mSettingsStore.handleWifiToggled(true);
++                }
++                setInitialState(mHostState);
++                super.start();
++                ((HostClientModeManager) mDefaultClientModeManager).start(ActiveModeWarden.this);
++                return;
++            }
+             boolean isAirplaneModeOn = mSettingsStore.isAirplaneModeOn();
+             boolean isWifiEnabled = mSettingsStore.isWifiToggleEnabled();
+             boolean isScanningAlwaysAvailable = mSettingsStore.isScanAlwaysAvailable();
+@@ -2448,6 +2462,49 @@ public class ActiveModeWarden {
+             }
+         }
+ 
++        /**
++         * The state of a device without a radio, on its host's network ({@link
++         * HostClientModeManager}). It never leaves it: there is no mode to start or stop, and who
++         * waits for one is told that there is none.
++         */
++        class HostState extends RunnerState {
++            HostState(int threshold) {
++                super(threshold, mWifiInjector.getWifiHandlerLocalLog());
++            }
++
++            @Override
++            public String getMessageLogRec(int what) {
++                return ActiveModeWarden.class.getSimpleName() + "."
++                        + HostState.class.getSimpleName() + "." + getWhatToString(what);
++            }
++
++            @Override
++            public void enterImpl() {
++            }
++
++            @Override
++            public void exitImpl() {
++            }
++
++            @Override
++            public boolean processMessageImpl(Message msg) {
++                if (msg.what == CMD_REQUEST_ADDITIONAL_CLIENT_MODE_MANAGER) {
++                    ((AdditionalClientModeManagerRequestInfo) msg.obj).listener.onAnswer(null);
++                } else if (msg.what == CMD_SET_AP && msg.arg1 == 1) {
++                    SoftApModeConfiguration softApConfig =
++                            ((Pair<SoftApModeConfiguration, WorkSource>) msg.obj).first;
++                    int mode = softApConfig.getTargetMode();
++                    WifiServiceImpl.SoftApCallbackInternal callback =
++                            mode == IFACE_IP_MODE_LOCAL_ONLY ? mLohsCallback : mSoftApCallback;
++                    callback.onStateChanged(new SoftApState(
++                            WIFI_AP_STATE_FAILED, SAP_START_FAILURE_GENERAL,
++                            softApConfig.getTetheringRequest(), null /* iface */));
++                    clearSoftApRestartingForCcChangeFlag(mode);
++                }
++                return HANDLED;
++            }
++        }
++
+         private boolean shouldEnableScanOnlyMode() {
+             return (mWifiPermissionsUtil.isLocationModeEnabled()
+                     && mSettingsStore.isScanAlwaysAvailable())
+@@ -3108,6 +3165,15 @@ public class ActiveModeWarden {
+      * @return true if supported
+      */
+     public boolean isBandSupportedForSta(@WifiScanner.WifiBand int band) {
++        if (mDefaultClientModeManager instanceof HostClientModeManager) {
++            // The host's radio has the band of the network it is on.
++            int frequency = getConnectionInfo().getFrequency();
++            if (band == WifiScanner.WIFI_BAND_24_GHZ && ScanResult.is24GHz(frequency)
++                    || band == WifiScanner.WIFI_BAND_5_GHZ && ScanResult.is5GHz(frequency)
++                    || band == WifiScanner.WIFI_BAND_6_GHZ && ScanResult.is6GHz(frequency)) {
++                return true;
++            }
++        }
+         return (mBandsSupported.get() & band) != 0;
+     }
+ 
+diff --git a/service/java/com/android/server/wifi/HostClientModeManager.java b/service/java/com/android/server/wifi/HostClientModeManager.java
+new file mode 100644
+index 0000000..dc88a3e
+--- /dev/null
++++ b/service/java/com/android/server/wifi/HostClientModeManager.java
+@@ -0,0 +1,245 @@
++/*
++ * Copyright (C) 2026 The Android Open Source Project
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *      http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++
++package com.android.server.wifi;
++
++import android.annotation.NonNull;
++import android.annotation.Nullable;
++import android.app.BroadcastOptions;
++import android.content.Intent;
++import android.net.ConnectivityManager;
++import android.net.DhcpResultsParcelable;
++import android.net.LinkAddress;
++import android.net.LinkProperties;
++import android.net.Network;
++import android.net.NetworkCapabilities;
++import android.net.NetworkInfo.DetailedState;
++import android.net.NetworkRequest;
++import android.net.RouteInfo;
++import android.net.StaticIpConfiguration;
++import android.net.wifi.ScanResult;
++import android.net.wifi.WifiConfiguration;
++import android.net.wifi.WifiContext;
++import android.net.wifi.WifiInfo;
++import android.net.wifi.WifiManager;
++import android.os.Bundle;
++import android.os.Handler;
++import android.os.SystemClock;
++import android.os.UserHandle;
++import android.util.Log;
++
++import com.android.modules.utils.build.SdkLevel;
++import com.android.server.wifi.util.RssiUtil;
++
++import java.net.Inet4Address;
++import java.util.ArrayList;
++import java.util.List;
++
++/**
++ * The client mode of a device without a radio, whose network is its host's. Something else tells
++ * ConnectivityService of that network, and says when it is a Wi-Fi and which. This hears of it
++ * there, so that WifiManager and ConnectivityManager say the same.
++ *
++ * Wi-Fi is on for as long as the device runs, joined to the host's Wi-Fi or, when the host is on a
++ * cable or on nothing, to none. No client mode manager is ever started, so nothing asks for the
++ * Wi-Fi HAL or a supplicant.
++ *
++ * All of it runs on the Wi-Fi thread.
++ */
++public class HostClientModeManager extends DefaultClientModeManager {
++    private static final String TAG = "HostClientModeManager";
++
++    private final WifiContext mContext;
++    private final Handler mHandler;
++    private ActiveModeWarden mActiveModeWarden;
++
++    /** The host's Wi-Fi, or null while it is on none. */
++    @Nullable private Network mNetwork;
++    @NonNull private WifiInfo mWifiInfo = new WifiInfo();
++    @Nullable private LinkProperties mLinkProperties;
++    private int mSignalLevel = -1;
++    /** When the host last said something of the Wi-Fi, in microseconds since boot. */
++    private long mHeardAtUs;
++
++    HostClientModeManager(@NonNull WifiContext context, @NonNull Handler handler) {
++        mContext = context;
++        mHandler = handler;
++    }
++
++    /** Turns Wi-Fi on and follows the host's from now on. */
++    void start(@NonNull ActiveModeWarden activeModeWarden) {
++        mActiveModeWarden = activeModeWarden;
++        int before = activeModeWarden.getWifiState();
++        activeModeWarden.setWifiStateForApiCalls(WifiManager.WIFI_STATE_ENABLED);
++        Intent intent = new Intent(WifiManager.WIFI_STATE_CHANGED_ACTION);
++        intent.addFlags(Intent.FLAG_RECEIVER_REGISTERED_ONLY_BEFORE_BOOT);
++        intent.putExtra(WifiManager.EXTRA_WIFI_STATE, WifiManager.WIFI_STATE_ENABLED);
++        intent.putExtra(WifiManager.EXTRA_PREVIOUS_WIFI_STATE, before);
++        mContext.sendStickyBroadcastAsUser(intent, UserHandle.ALL);
++
++        // A VPN is on the Wi-Fi too, and is not one.
++        NetworkRequest request = new NetworkRequest.Builder()
++                .clearCapabilities()
++                .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
++                .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
++                .build();
++        mContext.getSystemService(ConnectivityManager.class)
++                .registerNetworkCallback(request, new HostNetworkCallback(), mHandler);
++    }
++
++    private class HostNetworkCallback extends ConnectivityManager.NetworkCallback {
++        HostNetworkCallback() {
++            // The name and the access point. WifiServiceImpl keeps them from an app that may not
++            // have them, as it does with a radio's.
++            super(FLAG_INCLUDE_LOCATION_INFO);
++        }
++
++        @Override
++        public void onCapabilitiesChanged(@NonNull Network network,
++                @NonNull NetworkCapabilities capabilities) {
++            if (!(capabilities.getTransportInfo() instanceof WifiInfo)) return;
++            // The host may tell of the next network before the last one is gone.
++            boolean joined = !network.equals(mNetwork);
++            if (joined && mNetwork != null) leave();
++            mNetwork = network;
++            mWifiInfo = new WifiInfo((WifiInfo) capabilities.getTransportInfo());
++            mHeardAtUs = SystemClock.elapsedRealtimeNanos() / 1000;
++            mActiveModeWarden.updateCurrentConnectionInfo();
++            if (joined) {
++                Log.i(TAG, "on the host's Wi-Fi, network " + network);
++                mActiveModeWarden.setCurrentNetwork(network);
++                tellNetworkState(DetailedState.CONNECTED);
++            }
++            int level = RssiUtil.calculateSignalLevel(mContext, mWifiInfo.getRssi());
++            if (level != mSignalLevel) {
++                mSignalLevel = level;
++                sendRssiChangeBroadcast(mWifiInfo.getRssi());
++            }
++        }
++
++        @Override
++        public void onLinkPropertiesChanged(@NonNull Network network,
++                @NonNull LinkProperties linkProperties) {
++            if (network.equals(mNetwork)) mLinkProperties = linkProperties;
++        }
++
++        @Override
++        public void onLost(@NonNull Network network) {
++            if (network.equals(mNetwork)) leave();
++        }
++    }
++
++    private void leave() {
++        Log.i(TAG, "off the host's Wi-Fi, network " + mNetwork);
++        mNetwork = null;
++        mWifiInfo = new WifiInfo();
++        mLinkProperties = null;
++        mSignalLevel = -1;
++        mActiveModeWarden.updateCurrentConnectionInfo();
++        mActiveModeWarden.setCurrentNetwork(null);
++        tellNetworkState(DetailedState.DISCONNECTED);
++    }
++
++    private void tellNetworkState(DetailedState state) {
++        mActiveModeWarden.onNetworkStateChanged(
++                WifiManager.WifiNetworkStateChangedListener.WIFI_ROLE_CLIENT_PRIMARY,
++                state == DetailedState.CONNECTED
++                        ? WifiManager.WifiNetworkStateChangedListener.WIFI_NETWORK_STATUS_CONNECTED
++                        : WifiManager.WifiNetworkStateChangedListener
++                                .WIFI_NETWORK_STATUS_DISCONNECTED);
++        ClientModeImpl.sendNetworkChangeBroadcast(mContext, state, false);
++    }
++
++    /** As ClientModeImpl sends it when the level a status bar shows is another. */
++    private void sendRssiChangeBroadcast(int rssi) {
++        Intent intent = new Intent(WifiManager.RSSI_CHANGED_ACTION);
++        intent.addFlags(Intent.FLAG_RECEIVER_REGISTERED_ONLY_BEFORE_BOOT);
++        intent.putExtra(WifiManager.EXTRA_NEW_RSSI, rssi);
++        Bundle options = null;
++        if (SdkLevel.isAtLeastU()) {
++            options = BroadcastOptions.makeBasic()
++                    .setDeliveryGroupPolicy(BroadcastOptions.DELIVERY_GROUP_POLICY_MOST_RECENT)
++                    .setDeferralPolicy(BroadcastOptions.DEFERRAL_POLICY_UNTIL_ACTIVE)
++                    .toBundle();
++        }
++        mContext.sendBroadcastAsUser(intent, UserHandle.ALL,
++                android.Manifest.permission.ACCESS_WIFI_STATE, options);
++    }
++
++    @Override
++    public WifiInfo getConnectionInfo() {
++        return new WifiInfo(mWifiInfo);
++    }
++
++    @Override
++    public Network getCurrentNetwork() {
++        return mNetwork;
++    }
++
++    /** What the network's link says, which is where the host's addresses are. */
++    @Override
++    public DhcpResultsParcelable syncGetDhcpResultsParcelable() {
++        DhcpResultsParcelable results = new DhcpResultsParcelable();
++        if (mLinkProperties == null) return results;
++        StaticIpConfiguration.Builder configuration = new StaticIpConfiguration.Builder()
++                .setDnsServers(mLinkProperties.getDnsServers())
++                .setDomains(mLinkProperties.getDomains());
++        for (LinkAddress address : mLinkProperties.getLinkAddresses()) {
++            if (address.getAddress() instanceof Inet4Address) {
++                configuration.setIpAddress(address);
++                break;
++            }
++        }
++        for (RouteInfo route : mLinkProperties.getRoutes()) {
++            if (route.isDefaultRoute() && route.getGateway() instanceof Inet4Address) {
++                configuration.setGateway(route.getGateway());
++                break;
++            }
++        }
++        results.baseConfiguration = configuration.build();
++        results.mtu = mLinkProperties.getMtu();
++        return results;
++    }
++
++    /** What a scan finds: the network the host is on, when the host says which. */
++    @NonNull List<ScanResult> getScanResults() {
++        List<ScanResult> results = new ArrayList<>();
++        if (mNetwork == null || mWifiInfo.getWifiSsid() == null) return results;
++        String bssid = mWifiInfo.getBSSID();
++        ScanResult result = new ScanResult(mWifiInfo.getWifiSsid(),
++                bssid != null ? bssid : WifiInfo.DEFAULT_MAC_ADDRESS, "", mWifiInfo.getRssi(),
++                mWifiInfo.getFrequency(), mHeardAtUs, ScanResult.UNSPECIFIED,
++                ScanResult.UNSPECIFIED);
++        result.informationElements = new ScanResult.InformationElement[0];
++        results.add(result);
++        return results;
++    }
++
++    /** The network the host is on as one of the device's saved ones, when the host says which. */
++    @Nullable WifiConfiguration getConfiguration() {
++        if (mNetwork == null || mWifiInfo.getWifiSsid() == null) return null;
++        WifiConfiguration configuration = new WifiConfiguration();
++        configuration.networkId = mWifiInfo.getNetworkId();
++        configuration.SSID = mWifiInfo.getSSID();
++        configuration.status = WifiConfiguration.Status.CURRENT;
++        return configuration;
++    }
++
++    @Override
++    public String toString() {
++        return "HostClientModeManager{network=" + mNetwork + "}";
++    }
++}
+diff --git a/service/java/com/android/server/wifi/ScanRequestProxy.java b/service/java/com/android/server/wifi/ScanRequestProxy.java
+index 7483498..57ffb3b 100644
+--- a/service/java/com/android/server/wifi/ScanRequestProxy.java
++++ b/service/java/com/android/server/wifi/ScanRequestProxy.java
+@@ -517,7 +517,9 @@ public class ScanRequestProxy {
+      * @return true if the scan request was placed or a scan is already ongoing, false otherwise.
+      */
+     public boolean startScan(int callingUid, String packageName) {
+-        if (!mScanningEnabled || !retrieveWifiScannerIfNecessary()) {
++        final boolean isHostNetwork =
++                mWifiInjector.getDefaultClientModeManager() instanceof HostClientModeManager;
++        if (!isHostNetwork && (!mScanningEnabled || !retrieveWifiScannerIfNecessary())) {
+             Log.e(TAG, "Failed to retrieve wifiscanner");
+             sendScanResultFailureBroadcastToPackage(packageName);
+             return false;
+@@ -536,6 +538,12 @@ public class ScanRequestProxy {
+             sendScanResultFailureBroadcastToPackage(packageName);
+             return false;
+         }
++        if (isHostNetwork) {
++            // The host says which network it is on without a scan.
++            sendScanResultBroadcast(true);
++            sendScanResultsAvailableToCallbacks();
++            return true;
++        }
+         // Create a worksource using the caller's UID.
+         WorkSource workSource = new WorkSource(callingUid, packageName);
+         mWifiMetrics.getScanMetrics().setWorkSource(workSource);
+@@ -577,6 +585,10 @@ public class ScanRequestProxy {
+      */
+     @Keep
+     public List<ScanResult> getScanResults() {
++        DefaultClientModeManager defaultManager = mWifiInjector.getDefaultClientModeManager();
++        if (defaultManager instanceof HostClientModeManager) {
++            return ((HostClientModeManager) defaultManager).getScanResults();
++        }
+         // return a copy to prevent external modification
+         return new ArrayList<>(combineScanResultsCache().values());
+     }
+diff --git a/service/java/com/android/server/wifi/WifiInjector.java b/service/java/com/android/server/wifi/WifiInjector.java
+index f8e9002..ec47d50 100644
+--- a/service/java/com/android/server/wifi/WifiInjector.java
++++ b/service/java/com/android/server/wifi/WifiInjector.java
+@@ -544,7 +544,7 @@ public class WifiInjector {
+         WifiChannelUtilization wifiChannelUtilizationConnected =
+                 new WifiChannelUtilization(mClock, mContext);
+         mWifiMetrics.setWifiChannelUtilization(wifiChannelUtilizationConnected);
+-        mDefaultClientModeManager = new DefaultClientModeManager();
++        mDefaultClientModeManager = new HostClientModeManager(mContext, mWifiHandler);
+         mExternalScoreUpdateObserverProxy =
+                 new ExternalScoreUpdateObserverProxy(mWifiThreadRunner);
+         mDppManager = new DppManager(this, mWifiHandler, mWifiNative,
+diff --git a/service/java/com/android/server/wifi/WifiServiceImpl.java b/service/java/com/android/server/wifi/WifiServiceImpl.java
+index 72f8aa7..f56eff8 100644
+--- a/service/java/com/android/server/wifi/WifiServiceImpl.java
++++ b/service/java/com/android/server/wifi/WifiServiceImpl.java
+@@ -1733,6 +1733,11 @@ public class WifiServiceImpl extends IWifiManager.Stub {
+             Binder.restoreCallingIdentity(ident);
+         }
+ 
++        if (mDefaultClientModeManager instanceof HostClientModeManager) {
++            // Wi-Fi is on for as long as the device runs: only its host can turn it off.
++            return enable;
++        }
++
+         // Show a user-confirmation dialog for legacy third-party apps targeting less than Q.
+         if (enable && isTargetSdkLessThanQ && isThirdParty
+                 && showDialogWhenThirdPartyAppsEnableWifi()) {
+@@ -3951,8 +3956,15 @@ public class WifiServiceImpl extends IWifiManager.Stub {
+                 () -> mWifiConfigManager.getSavedNetworks(finalTargetConfigUid),
+                 Collections.emptyList(), TAG + "#getConfiguredNetworks");
+         if (isTargetSdkLessThanQOrPrivileged && !callerNetworksOnly) {
+-            return new ParceledListSlice<>(
++            List<WifiConfiguration> networks = new ArrayList<>(
+                     WifiConfigurationUtil.convertMultiTypeConfigsToLegacyConfigs(configs, false));
++            if (mDefaultClientModeManager instanceof HostClientModeManager) {
++                WifiConfiguration hostNetwork = mWifiThreadRunner.call(
++                        ((HostClientModeManager) mDefaultClientModeManager)::getConfiguration,
++                        null, TAG + "#getConfiguredNetworks");
++                if (hostNetwork != null) networks.add(0, hostNetwork);
++            }
++            return new ParceledListSlice<>(networks);
+         }
+         // Should only get its own configs
+         List<WifiConfiguration> creatorConfigs = new ArrayList<>();

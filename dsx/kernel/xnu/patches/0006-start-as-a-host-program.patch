@@ -1,0 +1,57 @@
+Start as a host program
+
+diff --git a/osfmk/i386/i386_vm_init.c b/osfmk/i386/i386_vm_init.c
+index ad7eecb04067..f84c6a0bf23f 100644
+--- a/osfmk/i386/i386_vm_init.c
++++ b/osfmk/i386/i386_vm_init.c
+@@ -85,6 +85,9 @@
+ 
+ #include <mach-o/loader.h>
+ #include <libkern/kernel_mach_header.h>
++#if CONFIG_HOSTED
++#include <hosted/hosted.h>
++#endif
+ 
+ #define P2ROUNDUP(x, align)             (-(-(x) & -(align)))
+ 
+@@ -842,6 +845,10 @@ i386_vm_init(uint64_t   maxmem,
+ unsigned int
+ pmap_free_pages(void)
+ {
++#if CONFIG_HOSTED
++	/* The first question to the physical map, which nothing has made yet. */
++	hosted_not_yet("the physical map (pmap)");
++#endif
+ 	return (unsigned int)avail_remaining;
+ }
+ 
+diff --git a/pexpert/i386/pe_init.c b/pexpert/i386/pe_init.c
+index 6c1aa6c93de1..1c864c26467f 100644
+--- a/pexpert/i386/pe_init.c
++++ b/pexpert/i386/pe_init.c
+@@ -51,6 +51,10 @@
+ /* extern references */
+ extern void pe_identify_machine(void * args);
+ extern int kdb_printf(const char *format, ...) __printflike(1, 2);
++#if CONFIG_HOSTED
++extern const uint32_t hosted_device_tree[];
++extern const uint32_t hosted_device_tree_size;
++#endif
+ /* private globals */
+ PE_state_t  PE_state;
+ SECURITY_READ_ONLY_LATE(uint32_t) PE_esdm_fuses = 0;
+@@ -212,8 +216,14 @@ PE_init_platform(boolean_t vm_initialized, void * _args)
+ 
+ 		// New EFI-style
+ 		PE_state.bootArgs           = _args;
++#if CONFIG_HOSTED
++		/* boot_args says where the tree is in 32 bits of a physical address. */
++		PE_state.deviceTreeHead     = (void *)(uintptr_t)hosted_device_tree;
++		PE_state.deviceTreeSize     = hosted_device_tree_size;
++#else
+ 		PE_state.deviceTreeHead     = (void *) ml_static_ptovirt(args->deviceTreeP);
+ 		PE_state.deviceTreeSize     = args->deviceTreeLength;
++#endif
+ 		if (args->Video.v_baseAddr) {
+ 			PE_state.video.v_baseAddr   = args->Video.v_baseAddr;// remains physical address
+ 			PE_state.video.v_rowBytes   = args->Video.v_rowBytes;

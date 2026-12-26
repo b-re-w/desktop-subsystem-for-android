@@ -51,107 +51,8 @@ msgstr "Parando"
 msgid "Not ready"
 msgstr "Não está pronto"
 
-msgid "Virtual machine (crosvm)"
-msgstr "Máquina virtual (crosvm)"
-
-msgid "Window manager"
-msgstr "Gerenciador de janelas"
-
-msgid "Graphics renderer"
-msgstr "Renderizador gráfico"
-
-msgid "App window"
-msgstr "Janela do app"
-
-msgid "Service"
-msgstr "Serviço"
-
-msgid "Other process"
-msgstr "Outro processo"
-
-msgid "Process {0}, {1} private"
-msgstr "Processo {0}, {1} privados"
-
-msgid "Process {0}, {1} private. Shared by every user of this computer."
-msgstr "Processo {0}, {1} privados. Compartilhado por todos os usuários deste computador."
-
-msgid "Apps and system"
-msgstr "Apps e sistema"
-
-msgid "{0} in memory, {1} compressed"
-msgstr "{0} na memória, {1} compactados"
-
-msgid "Google Play services"
-msgstr "Google Play services"
-
-msgid "The Google apps you installed, {0} processes: {1}"
-msgstr "Os apps do Google que você instalou, {0} processos: {1}"
-
 msgid "unknown"
 msgstr "desconhecido"
-
-msgid "Cache"
-msgstr "Cache"
-
-msgid "File contents kept in memory. Android drops them when it needs the memory."
-msgstr "Conteúdo de arquivos mantido na memória. O Android o descarta quando precisa da memória."
-
-msgid "Kernel caches"
-msgstr "Caches do kernel"
-
-msgid "Kernel caches the kernel can free on demand."
-msgstr "Caches que o kernel pode liberar quando necessário."
-
-msgid "Shared memory"
-msgstr "Memória compartilhada"
-
-msgid "Compressed memory"
-msgstr "Memória compactada"
-
-msgid "Holds {0} of pages, compressed"
-msgstr "Guarda {0} de páginas, compactadas"
-
-msgid "Free"
-msgstr "Livre"
-
-msgid "Kernel objects"
-msgstr "Objetos do kernel"
-
-msgid "Memory the kernel keeps for its own data and cannot reclaim"
-msgstr "Memória que o kernel mantém para os próprios dados e não pode recuperar"
-
-msgid "Thread stacks"
-msgstr "Pilhas de threads"
-
-msgid "Page tables"
-msgstr "Tabelas de páginas"
-
-msgid "Kernel mappings (vmalloc)"
-msgstr "Mapeamentos do kernel (vmalloc)"
-
-msgid "Per-CPU data"
-msgstr "Dados por CPU"
-
-msgid "Drivers"
-msgstr "Drivers"
-
-msgid "What no counter names, such as GPU and DMA buffers"
-msgstr "O que nenhum contador registra, como buffers de GPU e DMA"
-
-msgid "Reserved at boot"
-msgstr "Reservado na inicialização"
-
-msgid "Kernel code, page structures and buffers, of {0} given; contiguous area {1}"
-msgstr "Código do kernel, estruturas de páginas e buffers, dos {0} recebidos; área contígua {1}"
-
-msgid "Process {0}"
-msgstr "Processo {0}"
-
-msgid "Process {0}, Google Play services"
-msgstr "Processo {0}, Google Play services"
-
-msgid "Automatic"
-msgstr "Automático"
 
 msgid "The GPU of the primary monitor (recommended)"
 msgstr "A GPU do monitor principal (recomendado)"
@@ -279,14 +180,20 @@ msgstr "O Android instala apps para: {0}"
 msgid "Android is not running, so what it supports now is not known."
 msgstr "O Android não está em execução, então não se sabe o que ele suporta agora."
 
-msgid "Connected through this computer (NAT). Android apps see it as Wi-Fi, with no data charges."
-msgstr "Conectado por meio deste computador (NAT). Os apps Android o veem como Wi-Fi, sem cobrança de dados."
-
-msgid "Connected to this computer's network as a device of its own (advanced networking)."
-msgstr "Conectado à rede deste computador como um dispositivo próprio (rede avançada)."
-
 msgid "Android is not running, so it has no network yet."
 msgstr "O Android não está em execução, então ainda não tem rede."
+
+msgid "Ethernet"
+msgstr "Ethernet"
+
+msgid "Wi-Fi"
+msgstr "Wi-Fi"
+
+msgid "Mobile data"
+msgstr "Dados móveis"
+
+msgid "Not connected"
+msgstr "Não conectado"
 
 msgid "The DSA service does not report the network. Update DSA to see it."
 msgstr "O serviço do DSA não informa a rede. Atualize o DSA para vê-la."
@@ -627,8 +534,8 @@ msgstr "{0} não chegou ao Android. {1}"
 msgid "State"
 msgstr "Estado"
 
-msgid "Desktop Subsystem for Android™ runs Android in its own lightweight virtual machine and shows each app in its own window."
-msgstr "O Desktop Subsystem for Android™ executa o Android em uma máquina virtual leve própria e mostra cada app em sua própria janela."
+msgid "Desktop Subsystem for Android™ runs Android's kernel as a program of this computer and shows each app in its own window."
+msgstr "O Desktop Subsystem for Android™ executa o kernel do Android como um programa deste computador e mostra cada app em sua própria janela."
 
 msgid "Android"
 msgstr "Android"
@@ -675,56 +582,230 @@ msgstr "Pedir o estado ao serviço do DSA de novo."
 msgid "Something went wrong"
 msgstr "Algo deu errado"
 
-msgid "On this computer"
-msgstr "Neste computador"
-
-msgid "In use on this computer"
-msgstr "Em uso neste computador"
-
-msgid "The RAM the virtual machine, the window manager, the graphics renderer, the app windows and the service hold now."
-msgstr "A RAM que a máquina virtual, o gerenciador de janelas, o renderizador gráfico, as janelas dos apps e o serviço ocupam agora."
-
-msgid "Android's VM now"
-msgstr "VM do Android agora"
-
-msgid "The memory the VM holds on this computer, and how much of it Android uses"
-msgstr "A memória que a VM ocupa neste computador e quanto dela o Android usa"
-
-msgid "Inside Android"
-msgstr "Dentro do Android"
-
-msgid "Available to Android"
-msgstr "Disponível para o Android"
-
 msgid "Android's kernel"
 msgstr "Kernel do Android"
-
-msgid "Largest processes"
-msgstr "Maiores processos"
 
 msgid "Memory limit"
 msgstr "Limite de memória"
 
-msgid "The most memory Android may grow to. Android takes only what it needs and returns the rest at once. Automatic sets no fixed limit: up to this computer's memory less what Linux keeps. Takes effect the next time Android starts."
-msgstr "O máximo de memória que o Android pode usar. O Android ocupa só o que precisa e devolve o resto na hora. Automático não define limite fixo: vai até a memória deste computador, menos o que o Linux reserva. Vale na próxima vez que o Android iniciar."
+msgid "In use by Android and DSA"
+msgstr "Em uso pelo Android e pelo DSA"
+
+msgid "{0} private + {1} shared"
+msgstr "{0} privada + {1} compartilhada"
+
+msgid "{0} private. What processes share could not be counted."
+msgstr "{0} privada. Não foi possível contar o que os processos compartilham."
+
+msgid "Private is what each process has alone. Shared is what several processes use together; a list of processes leaves it out or counts it for each."
+msgstr "Privada é a que cada processo tem só para si. Compartilhada é a que vários processos usam juntos; uma lista de processos a deixa de fora ou a conta em cada um."
+
+msgid "Android's system"
+msgstr "Sistema do Android"
+
+msgid "DSA's programs on this computer"
+msgstr "Programas do DSA neste computador"
+
+msgid "In front"
+msgstr "Em primeiro plano"
+
+msgid "In the background"
+msgstr "Em segundo plano"
+
+msgid "Cached"
+msgstr "Em cache"
+
+msgid "{0} processes"
+msgstr "{0} processos"
+
+msgid "Show {0} more"
+msgstr "Mostrar mais {0}"
+
+msgid "Show fewer"
+msgstr "Mostrar menos"
+
+msgid "The most memory Android may use, if you want to set one. Nothing is reserved: Android takes only what it needs and gives the rest back. Applies from the next start of Android."
+msgstr "O máximo de memória que o Android pode usar, se você quiser definir um. Nada é reservado: o Android usa só o que precisa e devolve o resto. Vale a partir da próxima inicialização do Android."
+
+msgid "No limit"
+msgstr "Sem limite"
+
+msgid "Runs Android's programs and decides what each may reach"
+msgstr "Executa os programas do Android e decide o que cada um pode acessar"
+
+msgid "Memory programs share"
+msgstr "Memória compartilhada pelos programas"
+
+msgid "Pictures and data that Android's programs hand to each other without copying"
+msgstr "Imagens e dados que os programas do Android passam uns aos outros sem copiar"
+
+msgid "Contents of files"
+msgstr "Conteúdo de arquivos"
+
+msgid "Parts of Android's files kept so they open at once"
+msgstr "Partes dos arquivos do Android mantidas para abrirem na hora"
+
+msgid "File names"
+msgstr "Nomes de arquivos"
+
+msgid "Names of files and folders the kernel remembers, given back when room is needed"
+msgstr "Nomes de arquivos e pastas que o kernel lembra e libera quando falta espaço"
+
+msgid "The kernel's records"
+msgstr "Registros do kernel"
+
+msgid "What it notes about programs, connections and open files"
+msgstr "O que ele anota sobre programas, conexões e arquivos abertos"
+
+msgid "Memory maps"
+msgstr "Mapas de memória"
+
+msgid "Where the memory of each program is"
+msgstr "Onde está a memória de cada programa"
+
+msgid "Kernel stacks"
+msgstr "Pilhas do kernel"
+
+msgid "What the kernel needs for each thread while it works for it"
+msgstr "O que o kernel precisa para cada thread enquanto trabalha para ela"
+
+msgid "Lent to the graphics renderer"
+msgstr "Emprestada ao renderizador gráfico"
+
+msgid "Pictures and commands that Android and DSA's own programs both use"
+msgstr "Imagens e comandos usados pelo Android e pelos programas do DSA"
+
+msgid "Held, not in use"
+msgstr "Retida, sem uso"
+
+msgid "Free pieces that are too small to give back to this computer"
+msgstr "Pedaços livres pequenos demais para devolver a este computador"
+
+msgid "Everything else in the kernel"
+msgstr "Todo o resto do kernel"
+
+msgid "Its code and what no counter names"
+msgstr "O código dele e o que nenhum contador mostra"
+
+msgid "Memory Android's programs and its kernel share"
+msgstr "Memória compartilhada por programas e kernel"
+
+msgid "The kernel has not said yet what it is used for"
+msgstr "O kernel ainda não disse para que ela é usada"
+
+msgid "Android system"
+msgstr "Sistema Android"
+
+msgid "Keeps apps, windows, notifications and permissions working"
+msgstr "Mantém apps, janelas, notificações e permissões funcionando"
+
+msgid "Screen composer"
+msgstr "Compositor de tela"
+
+msgid "Puts together what each window shows"
+msgstr "Junta o que cada janela mostra"
+
+msgid "App starter"
+msgstr "Iniciador de apps"
+
+msgid "Starts every app from a prepared copy, so it opens fast"
+msgstr "Inicia cada app a partir de uma cópia pronta, para abrir rápido"
+
+msgid "Sound, video and camera"
+msgstr "Som, vídeo e câmera"
+
+msgid "Plays and records for the apps"
+msgstr "Reproduz e grava para os apps"
+
+msgid "Connects the apps to the network, Wi-Fi and Bluetooth"
+msgstr "Conecta os apps à rede, ao Wi-Fi e ao Bluetooth"
+
+msgid "Hardware services"
+msgstr "Serviços de hardware"
+
+msgid "Lets Android use this computer's screen, sensors, sound and other devices"
+msgstr "Permitem que o Android use a tela, os sensores, o som e outros dispositivos deste computador"
+
+msgid "Storage"
+msgstr "Armazenamento"
+
+msgid "Looks after files, app installs and shared folders"
+msgstr "Cuida de arquivos, instalação de apps e pastas compartilhadas"
+
+msgid "Keys and locks"
+msgstr "Chaves e bloqueios"
+
+msgid "Keeps the apps' keys and checks the screen lock"
+msgstr "Guarda as chaves dos apps e confere o bloqueio de tela"
+
+msgid "Notes what happens, to find faults"
+msgstr "Anota o que acontece, para encontrar falhas"
+
+msgid "Basic services"
+msgstr "Serviços básicos"
+
+msgid "Starts Android's services and lets them find each other"
+msgstr "Iniciam os serviços do Android e permitem que se encontrem"
+
+msgid "Contacts, calendar and downloads"
+msgstr "Contatos, agenda e downloads"
+
+msgid "Data that several apps use"
+msgstr "Dados usados por vários apps"
+
+msgid "Web content"
+msgstr "Conteúdo da web"
+
+msgid "Shows web pages inside apps"
+msgstr "Mostra páginas da web dentro dos apps"
+
+msgid "DSA in Android"
+msgstr "DSA no Android"
+
+msgid "Connects Android with this computer: windows, clipboard and files"
+msgstr "Conecta o Android a este computador: janelas, área de transferência e arquivos"
+
+msgid "Google Play services"
+msgstr "Google Play Services"
+
+msgid "What Google apps need: accounts, messages and updates"
+msgstr "O que os apps do Google precisam: contas, mensagens e atualizações"
+
+msgid "Processes without a name yet"
+msgstr "Processos ainda sem nome"
+
+msgid "They have just started, or Android's kernel has not said what they are"
+msgstr "Acabaram de iniciar, ou o kernel do Android não disse o que são"
+
+msgid "Window manager"
+msgstr "Gerenciador de janelas"
+
+msgid "Shows each Android app as a window of this computer"
+msgstr "Mostra cada app Android como uma janela deste computador"
+
+msgid "Graphics renderer"
+msgstr "Renderizador gráfico"
+
+msgid "Draws the apps' pictures on the graphics card"
+msgstr "Desenha as imagens dos apps na placa de vídeo"
+
+msgid "App windows"
+msgstr "Janelas de apps"
+
+msgid "A program for each open app window"
+msgstr "Um programa para cada janela de app aberta"
+
+msgid "DSA service"
+msgstr "Serviço do DSA"
+
+msgid "Starts and stops Android for every user of this computer and answers the settings app"
+msgstr "Inicia e para o Android para todos os usuários deste computador e responde ao app de configurações"
 
 msgid "The memory could not be measured"
 msgstr "Não foi possível medir a memória"
 
-msgid "{0}: used by Android {1}, free, not yet returned {2}"
-msgstr "{0}: usada pelo Android {1}, livre mas ainda não devolvida {2}"
-
 msgid "Android is not running, so it takes no memory on this computer."
 msgstr "O Android não está em execução, então não ocupa memória neste computador."
-
-msgid "No report yet. Android reports how it uses its memory a few minutes after it starts."
-msgstr "Ainda sem relatório. O Android informa como usa a memória alguns minutos depois de iniciar."
-
-msgid "Reported {0} seconds ago"
-msgstr "Informado há {0} segundos"
-
-msgid "{0} available of {1}"
-msgstr "{0} disponíveis de {1}"
 
 msgid "Render GPU"
 msgstr "GPU de renderização"
@@ -975,41 +1056,53 @@ msgstr "Padrões restaurados. Reinicie o Android para usá-los agora."
 msgid "Android started again with this identity."
 msgstr "O Android reiniciou com esta identidade."
 
-msgid "Android's network"
-msgstr "Rede do Android"
-
 msgid "Connection"
 msgstr "Conexão"
-
-msgid "Address"
-msgstr "Endereço"
 
 msgid "DNS"
 msgstr "DNS"
 
-msgid "Answered by this computer's resolver, so its hosts file, VPN and DNS filters apply to Android apps."
-msgstr "Respondido pelo resolvedor deste computador, então o arquivo hosts, a VPN e os filtros de DNS dele valem para os apps Android."
+msgid "Ports apps are listening on"
+msgstr "Portas em que os aplicativos estão escutando"
 
-msgid "This computer's resolver does not answer, so Android asks the network's DNS servers: {0}"
-msgstr "O resolvedor deste computador não responde, então o Android consulta os servidores DNS da rede: {0}"
+msgid "Programs outside Android reach an open port at localhost. Each port is closed until you open it, and your choice is kept until the app is uninstalled. Closing a port refuses new connections; connections that are already open go on."
+msgstr "Programas fora do Android acessam uma porta aberta em localhost. Cada porta fica fechada até você abri-la, e sua escolha é mantida até o app ser desinstalado. Fechar uma porta recusa novas conexões; as que já estão abertas continuam."
 
-msgid "Gateway"
-msgstr "Gateway"
+msgid "No app listens on a port now."
+msgstr "Nenhum app está escutando em uma porta agora."
 
-msgid "Advanced networking is not in use"
-msgstr "A rede avançada não está em uso"
+msgid "{0}, port {1}"
+msgstr "{0}, porta {1}"
+
+msgid "Unknown Android program"
+msgstr "Programa Android desconhecido"
+
+msgid "Open at {0}"
+msgstr "Aberta em {0}"
+
+msgid "Closed"
+msgstr "Fechada"
+
+msgid "Not open: something else uses {0}. Choose another port."
+msgstr "Não está aberta: {0} já está em uso. Escolha outra porta."
+
+msgid "Opens at {0} when the app listens again"
+msgstr "Abre em {0} quando o app voltar a escutar"
+
+msgid "The app does not listen at localhost, so this port cannot be opened."
+msgstr "O app não escuta em localhost, então esta porta não pode ser aberta."
+
+msgid "It is not known which app this is, so its port cannot be opened."
+msgstr "Não se sabe qual app é este, então a porta dele não pode ser aberta."
+
+msgid "The switch is for all of these apps, as they share one Android user."
+msgstr "A chave vale para todos estes apps, pois eles compartilham um mesmo usuário do Android."
+
+msgid "Port at localhost"
+msgstr "Porta em localhost"
 
 msgid "Restart Android to apply"
 msgstr "Reinicie o Android para aplicar"
-
-msgid "The change applies the next time Android starts. Stop Android on the General page, then open an app."
-msgstr "A alteração vale na próxima vez que o Android iniciar. Pare o Android na página Geral e depois abra um app."
-
-msgid "Advanced networking"
-msgstr "Rede avançada"
-
-msgid "Off by default. When on, Android joins this computer's network as a device of its own. Other devices on the network and Android apps can then reach each other directly. Programs on this computer can always reach a server in Android at the address above."
-msgstr "Desativado por padrão. Ativado, o Android entra na rede deste computador como um dispositivo próprio. Assim, outros dispositivos da rede e os apps Android podem se comunicar diretamente. Os programas deste computador sempre alcançam um servidor no Android pelo endereço acima."
 
 msgid "Trusted certificates"
 msgstr "Certificados confiáveis"
@@ -1901,24 +1994,6 @@ msgstr "Baixando e instalando…"
 
 msgid "Not installed: {0}"
 msgstr "Não instalada: {0}"
-
-msgid "Memory that several processes use together, such as window images and graphics buffers. It is freed when the apps using it close."
-msgstr "Memória que vários processos usam juntos, como imagens de janelas e buffers gráficos. É liberada quando os apps que a usam fecham."
-
-msgid "Memory nothing uses right now. Android hands it back to the PC, so it does not take up the PC's RAM."
-msgstr "Memória que nada está usando agora. O Android a devolve ao PC, então ela não ocupa a RAM do PC."
-
-msgid "Working space the kernel keeps for every running thread. It shrinks as apps close."
-msgstr "Espaço de trabalho que o kernel mantém para cada thread em execução. Diminui quando apps fecham."
-
-msgid "The maps that tell the processor where each app's memory is in RAM. They shrink as apps close."
-msgstr "Os mapas que dizem ao processador onde a memória de cada app está na RAM. Diminuem quando apps fecham."
-
-msgid "Large buffers the kernel and its drivers set aside, for graphics among others. They are freed when no longer needed."
-msgstr "Buffers grandes que o kernel e seus drivers reservam, entre outros para gráficos. São liberados quando não são mais necessários."
-
-msgid "Data the kernel keeps once for each processor core. Its size is fixed when Android starts."
-msgstr "Dados que o kernel mantém uma vez para cada núcleo do processador. O tamanho é fixado quando o Android inicia."
 
 msgid "Games"
 msgstr "Jogos"

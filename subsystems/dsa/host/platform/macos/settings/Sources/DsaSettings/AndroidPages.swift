@@ -577,7 +577,40 @@ struct ImportedCertificateRow: View {
     }
 }
 
-/// Network: how Android reaches the network now, the advanced networking switch, the root
+/// One port of an Android app: a switch that opens it at this Mac's localhost, and while it is open
+/// the port of this Mac it is reached at.
+struct AppPortRow: View {
+    @ObservedObject var vm: SettingsViewModel
+    let port: PortInfo
+    @State private var typed = ""
+
+    var body: some View {
+        SwitchRow(title: vm.portTitle(port), detail: vm.portState(port), isOn: port.open,
+                  enabled: vm.canChange && port.changeable, set: { await vm.setPortOpen(port, $0) })
+        if port.open {
+            LabeledContent(T("NetworkPortField.Text")) {
+                TextField("", text: $typed)
+                    .textFieldStyle(.roundedBorder)
+                    .accessibilityLabel(T("NetworkPortField.Text"))
+                    .accessibilityHint(vm.portTitle(port))
+                    .frame(width: 90)
+                    .onSubmit { Task { await submit() } }
+                    .disabled(!vm.canChange)
+            }
+            .onAppear { typed = String(port.hostPort) }
+            .onChange(of: port.hostPort) { now in typed = String(now) }
+        }
+    }
+
+    /// Changes the port, and puts the field back to what the service has when that was refused or
+    /// the text is no port.
+    private func submit() async {
+        await vm.setHostPort(port, typed)
+        typed = String(vm.networkPorts.first { $0.id == port.id }?.hostPort ?? port.hostPort)
+    }
+}
+
+/// Network: what connects this Mac, its DNS servers and the ports apps listen on, the root
 /// certificates Android trusts from this Mac, and developer mode, through which adb on this
 /// Mac reaches Android.
 struct NetworkPage: View {
@@ -588,26 +621,19 @@ struct NetworkPage: View {
     var body: some View {
         Form {
             BannerSection(shown: vm.error != nil, kind: .error, title: T("SettingsErrorBar.Title"), message: vm.error ?? "")
-            Section {
-                HStack {
-                    RowLabel(title: T("NetworkStatusCard.Header"), detail: vm.networkModeText)
-                    Spacer()
-                    Button(T("NetworkRefreshButton.Content")) { Task { await vm.refreshNetwork() } }
-                }
-                if vm.hasNetworkProblem {
-                    Banner(kind: .warning, title: T("NetworkProblemBar.Title"), message: vm.networkProblem)
-                }
+            Section(heading: T("NetworkStatusHeader.Text")) {
+                LabeledContent(T("NetworkConnectionLabel.Text")) { Text(vm.networkConnectionText) }
                 if vm.hasNetworkDetails {
-                    LabeledContent(T("NetworkAddressLabel.Text")) { Text(vm.networkAddresses).textSelection(.enabled) }
                     LabeledContent(T("NetworkDnsLabel.Text")) { Text(vm.networkDns).textSelection(.enabled) }
-                    LabeledContent(T("NetworkGatewayLabel.Text")) { Text(vm.networkGateway).textSelection(.enabled) }
                 }
             }
-            Section(heading: T("NetworkAdvancedHeader.Text")) {
-                SwitchRow(title: T("AdvancedNetworkingCard.Header"), detail: T("AdvancedNetworkingCard.Description"),
-                          isOn: vm.advancedNetworking, enabled: vm.canChange, set: { await vm.setAdvancedNetworking($0) })
-                if vm.networkRestartNeeded {
-                    Banner(kind: .info, title: T("NetworkRestartBar.Title"), message: T("NetworkRestartBar.Message"))
+            if vm.showsNetworkPorts {
+                Section(heading: T("NetworkPortsLabel.Text")) {
+                    Note(text: T("NetworkPortsNote.Text"))
+                    if vm.networkPorts.isEmpty {
+                        Note(text: T("NetworkPortsEmpty.Text"))
+                    }
+                    ForEach(vm.networkPorts) { AppPortRow(vm: vm, port: $0) }
                 }
             }
             Section(heading: T("HostCertificatesHeader.Text")) {
@@ -656,9 +682,8 @@ struct NetworkPage: View {
         .task {
             await vm.load()
             adbPort = String(vm.adbPort)
-            await vm.refreshNetwork()
-            // The settings are read again when the watch says they changed, which a move of
-            // auto-connect and a change of the organization's policy are; the task ends when the
+            // The settings are read again when the watch says they changed, which a change of
+            // the network, a move of auto-connect and a change of the organization's policy are; the task ends when the
             // page goes away.
             for await news in status.news() {
                 if case .settings = news {
@@ -702,6 +727,15 @@ struct AdvancedPage: View {
                         }
                     }
                     .disabled(!vm.canChooseFolders)
+                }
+                if let title = vm.refusedFoldersTitle {
+                    Banner(kind: .warning, title: title, message: T("SharedFolderRefused.Message"))
+                    Button(T("SharedFolderRefused.Action")) {
+                        Shell.open(link: SettingsViewModel.folderPrivacyLink)
+                    }
+                }
+                if let title = vm.waitingFoldersTitle {
+                    Banner(kind: .info, title: title, message: T("SharedFolderWaiting.Message"))
                 }
                 LinkRow(title: T("AndroidFilesCard.Header"), detail: T("AndroidFilesCard.Description")) {
                     Task { await vm.openAndroidFiles() }

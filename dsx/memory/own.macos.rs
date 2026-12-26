@@ -1,5 +1,5 @@
-//! A process's own pages on macOS: a named memory entry that the guest process makes, so the host
-//! counts its pages as that process's, once, also while the kernel's process maps it too.
+//! A process's own pages on macOS: a named memory entry that the kernel's process makes and maps,
+//! and that the guest process takes over, so the host counts its pages as that process's, once.
 //!
 //! The pages lie side by side from the first ([`crate::slots`]), so a host page of 16 KiB holds
 //! four of them. A host page goes back to the host once all four are free
@@ -24,12 +24,12 @@ unsafe impl Send for Reserved {}
 unsafe impl Sync for Reserved {}
 
 impl Reserved {
-    pub(crate) fn new(len: usize) -> Result<Self> {
+    /// The `len` bytes of `entry`, a send right of this process's that is this value's from now on.
+    pub(crate) fn of(entry: Port, len: usize) -> Result<Self> {
         let host_page = mach::host_page();
         let len = (len as u64).next_multiple_of(host_page);
-        let entry = mach::make_entry(len, false)?;
-        let base = match mach::map_anywhere(entry, 0, len, mach::VM_PROT_READ | mach::VM_PROT_WRITE)
-        {
+        let access = mach::VM_PROT_READ | mach::VM_PROT_WRITE;
+        let base = match mach::own(entry).and_then(|()| mach::map_anywhere(entry, 0, len, access)) {
             Ok(base) => base,
             Err(error) => {
                 mach::release(entry);
@@ -48,24 +48,11 @@ impl Reserved {
         self.base
     }
 
-    pub(crate) fn entry(&self) -> Port {
-        self.entry
-    }
-
-    /// Marks the pages used; a host page among them that went back counts in the footprint
-    /// again before anything is written to it.
+    /// Marks the pages used. One whose host page went back takes memory again once it is written.
     pub(crate) fn commit(&self, at: usize, len: usize) -> Result<()> {
         let mut groups = self.groups.lock().unwrap_or_else(|held| held.into_inner());
-        let host_page = groups.host_page();
-        let mut failed = None;
-        groups.take(at as u64, len as u64, |turn| {
-            if let Turn::Reuse(group) = turn {
-                // SAFETY: a whole host page of the addresses.
-                let reused = unsafe { mach::reuse(self.base.add(group as usize), host_page) };
-                failed = failed.take().or(reused.err());
-            }
-        });
-        failed.map_or(Ok(()), Err)
+        groups.take(at as u64, len as u64, |_| {});
+        Ok(())
     }
 
     /// Gives the pages back: whole host pages to the host, the others as zeros in place.
@@ -87,7 +74,8 @@ impl Reserved {
             // SAFETY: the bytes are inside the addresses; the caller detached the pages, and
             // nothing reads what was in them.
             let done = unsafe {
-                match (gone.contains(&group), groups.gone(group)) {
+                // They were found in order.
+                match (gone.binary_search(&group).is_ok(), groups.gone(group)) {
                     (true, _) => mach::give_back(self.base.add(group as usize), host_page),
                     (false, true) => Ok(()),
                     (false, false) => {
@@ -102,6 +90,16 @@ impl Reserved {
             page = end;
         }
         failed.map_or(Ok(()), Err)
+    }
+
+    /// Gives back every page that was ever used, to the end of the last host page that held one:
+    /// the places past it were never touched.
+    pub(crate) fn empty(&self) -> Result<()> {
+        let used = {
+            let groups = self.groups.lock().unwrap_or_else(|held| held.into_inner());
+            groups.used()
+        };
+        self.decommit(0, used as usize)
     }
 }
 

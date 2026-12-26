@@ -39,11 +39,10 @@ import io.github.thisisthepy.dsa.control.v1.PowerState
  * keeps its state, so nothing is ended while any task is open.
  *
  * When the host says it is short of memory, the cached apps are ended whether tasks are open
- * or not, as a phone's low memory killer would end them first. The control daemon then has
- * the guest drop its caches, so the memory goes back to the host.
+ * or not, as a phone's low memory killer would end them first.
  *
  * When the host stops Android, the agent has Android shut itself down, so that apps and the
- * system's services save what they hold and /data is unmounted before the VM powers off.
+ * system's services save what they hold and /data is unmounted before the device powers off.
  *
  * Every method runs on the agent's one thread.
  */
@@ -115,6 +114,7 @@ class Lifecycle(
             Envelope.BodyCase.HOST_MEMORY -> hostMemory(envelope.hostMemory)
             Envelope.BodyCase.HOST_SLEEP -> hostSleep(envelope.hostSleep)
             Envelope.BodyCase.POWER_OFF -> powerOff()
+            Envelope.BodyCase.GUEST_DISK_SPACE_QUERY -> hostVolumeChanged()
             else -> return false
         }
         return true
@@ -149,6 +149,11 @@ class Lifecycle(
         log.info("the host is short of memory: ending cached apps")
         attempt("ending cached apps") { power.killCachedApps() }
         attempt("reporting the guest's memory") { memoryChanged() }
+    }
+
+    /** /data is as large as the host's volume and has free what that has, and that changed. */
+    private fun hostVolumeChanged() {
+        attempt("having Android look at its storage") { power.checkStorage() }
     }
 
     /**

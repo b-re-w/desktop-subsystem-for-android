@@ -1,0 +1,98 @@
+Describe the processor from CPUID alone
+
+diff --git a/osfmk/i386/cpuid.c b/osfmk/i386/cpuid.c
+index 7460cfa5c4c9..3c715e7b2f46 100644
+--- a/osfmk/i386/cpuid.c
++++ b/osfmk/i386/cpuid.c
+@@ -656,10 +656,15 @@ cpuid_set_generic_info(i386_cpu_info_t *info_p)
+ 	 * and bracket this with the approved procedure for reading the
+ 	 * the microcode version number a.k.a. signature a.k.a. BIOS ID
+ 	 */
++#if CONFIG_HOSTED
++	/* The microcode is the host's to know and to update: its version stays 0 here. */
++	cpuid_fn(1, reg);
++#else
+ 	wrmsr64(MSR_IA32_BIOS_SIGN_ID, 0);
+ 	cpuid_fn(1, reg);
+ 	info_p->cpuid_microcode_version =
+ 	    (uint32_t) (rdmsr64(MSR_IA32_BIOS_SIGN_ID) >> 32);
++#endif
+ 	info_p->cpuid_signature = reg[eax];
+ 	info_p->cpuid_stepping  = bitfield32(reg[eax], 3, 0);
+ 	info_p->cpuid_model     = bitfield32(reg[eax], 7, 4);
+@@ -671,7 +676,9 @@ cpuid_set_generic_info(i386_cpu_info_t *info_p)
+ 	info_p->cpuid_features  = quad(reg[ecx], reg[edx]);
+ 
+ 	/* Get "processor flag"; necessary for microcode update matching */
++#if !CONFIG_HOSTED
+ 	info_p->cpuid_processor_flag = (rdmsr64(MSR_IA32_PLATFORM_ID) >> 50) & 0x7;
++#endif
+ 
+ 	/* Fold extensions into family/model */
+ 	if (info_p->cpuid_family == 0x0f || info_p->cpuid_family == 0x06) {
+@@ -956,6 +963,13 @@ cpuid_set_info(void)
+ 
+ 	cpuid_set_generic_info(info_p);
+ 
++#if CONFIG_HOSTED
++	/*
++	 * Any processor the host runs on will do: what the kernel uses of it, it asks for by
++	 * feature. A maker or a model it has no name for stays CPUFAMILY_UNKNOWN.
++	 */
++	cpuid_set_cpufamily(info_p);
++#else
+ 	/* verify we are running on a supported CPU */
+ 	if ((strncmp(CPUID_VID_INTEL, info_p->cpuid_vendor,
+ 	    min(strlen(CPUID_STRING_UNKNOWN) + 1,
+@@ -963,6 +977,7 @@ cpuid_set_info(void)
+ 	    (cpuid_set_cpufamily(info_p) == CPUFAMILY_UNKNOWN)) {
+ 		panic("Unsupported CPU");
+ 	}
++#endif
+ 
+ 	info_p->cpuid_cpu_type = CPU_TYPE_X86;
+ 
+@@ -989,6 +1004,12 @@ cpuid_set_info(void)
+ 	 * (which determines whether SMT/Hyperthreading is active).
+ 	 */
+ 
++#if CONFIG_HOSTED
++	/* From CPUID alone, as for the processors that came before the register. */
++	cpuid_set_cache_info(info_p);
++	info_p->core_count   = info_p->cpuid_cores_per_package;
++	info_p->thread_count = info_p->cpuid_logical_per_package;
++#else
+ 	/*
+ 	 * Not all VMMs emulate MSR_CORE_THREAD_COUNT (0x35).
+ 	 */
+@@ -1034,6 +1055,8 @@ cpuid_set_info(void)
+ 		}
+ 	}
+ 
++#endif /* CONFIG_HOSTED */
++
+ 	DBG("cpuid_set_info():\n");
+ 	DBG("  core_count   : %d\n", info_p->core_count);
+ 	DBG("  thread_count : %d\n", info_p->thread_count);
+@@ -1042,8 +1065,10 @@ cpuid_set_info(void)
+ 
+ 	info_p->cpuid_model_string = ""; /* deprecated */
+ 
++#if !CONFIG_HOSTED
+ 	/* Init CPU LBRs */
+ 	i386_lbr_init(info_p, true);
++#endif
+ 
+ 	do_cwas(info_p, FALSE);
+ }
+@@ -1520,6 +1545,10 @@ cpuid_wa_required(cpu_wa_e wa)
+ 	static int bootargs_overrides_processed = 0;
+ 	uint32_t        reg[4];
+ 
++#if CONFIG_HOSTED
++	/* Each of them is a write to a model specific register, which is the host's to do. */
++	return CWA_OFF;
++#endif
+ 	if (!bootargs_overrides_processed) {
+ 		if (!PE_parse_boot_argn("cwae", &bootarg_cpu_wa_enables, sizeof(bootarg_cpu_wa_enables))) {
+ 			bootarg_cpu_wa_enables = 0;

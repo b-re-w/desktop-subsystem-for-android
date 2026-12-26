@@ -79,6 +79,7 @@ mod link {
             name: "graphics".to_owned(),
             place: dsa_host_windows::pipe::pipe_path(&name),
             keeper: Keeper::User,
+            memory: None,
         };
         let links = Links::new(&[program], move || {
             let _ = raise.lock().unwrap().send(());
@@ -148,15 +149,14 @@ mod link {
     #[test]
     fn pr1_the_services_pipe_lets_in_the_kernels_process_alone() {
         use dsa_host_windows::guest_address::{listen_as_service, pipe_name, Form, GuestAddress};
+        use dsa_host_windows::guest_listener::GuestSlot;
         use dsa_host_windows::guid::Guid;
-        use dsa_host_windows::vm_listener::VmIdSlot;
         use std::io::{Read, Write};
         let user = current_user_sid().unwrap();
         let kernel = Guid::new(std::process::id(), 1, 2, [3; 8]);
         let guest = GuestAddress::Kernel(kernel, dsa_host_windows::compositor::current_session());
-        let slot = VmIdSlot::with(Some(guest));
-        let mut listener =
-            listen_as_service(&slot, &user, guest, 1, "control", Form::Bytes).unwrap();
+        let slot = GuestSlot::with(Some(guest));
+        let mut listener = listen_as_service(&slot, &user, guest, "control", Form::Bytes).unwrap();
         let connect = || {
             std::fs::OpenOptions::new()
                 .read(true)
@@ -265,6 +265,19 @@ fn pr5_the_service_learns_the_clients_user_from_windows() {
     let (_, peer) = listener.accept(Some(Duration::from_secs(5))).unwrap();
     let expected = dsa_host_windows::pipe::current_user_sid().unwrap();
     assert_eq!(peer.user, expected);
+}
+
+#[test]
+fn pr1_the_service_learns_the_clients_process_from_windows() {
+    let name = fresh_name();
+    let mut listener = NamedPipeListener::bind(&name, TEST_SDDL).unwrap();
+    let client = NamedPipeConnector { name }
+        .connect(Duration::from_secs(5))
+        .unwrap();
+    let (connection, _) = listener.accept(Some(Duration::from_secs(5))).unwrap();
+    // Both ends are this process here: each end names the other's process, not its own end.
+    assert_eq!(connection.peer_process(), Some(std::process::id()));
+    assert_eq!(client.peer_process(), Some(std::process::id()));
 }
 
 #[test]

@@ -2,16 +2,26 @@
 //!
 //! Before the package replaces its files, every DSA program still running from them has to
 //! go, in every user's session: the window manager (`dsa-wm.exe`), the graphics renderer it
-//! starts (`dsa-gfx.exe`, with gfxstream linked into it), the app window host and the copies of
-//! it made for each Android app (in each user's `%LOCALAPPDATA%\DSA\apps`), and the settings
-//! app. A program left running keeps its file in use, so Windows Installer cannot
-//! replace it, and an old window manager then holds its single-instance lock against the new
+//! starts (`dsa-gfx.exe`, with gfxstream linked into it), the app window host and its further
+//! names, one for each Android app (`apps\<user>` in the program folder, and in each user's
+//! `%LOCALAPPDATA%\DSA\apps` the copies of earlier releases), and the settings app. A program
+//! left running keeps its file in use, so Windows Installer cannot replace it, and an old window
+//! manager then holds its single-instance lock against the new
 //! one and speaks an older local API to the new service.
 //!
 //! After the files are in place, the window manager starts again for every signed-in user,
 //! as it would at their next sign-in.
 
 use std::path::{Path, PathBuf};
+
+/// The folder in the program folder of the apps' own programs.
+pub const APP_PROGRAMS_FOLDER: &str = "apps";
+
+/// The folder of the program of an app's processes, in the app's.
+pub const PROCESS_FOLDER: &str = "process";
+
+/// The folder of the program that groups an app's processes, in the app's.
+pub const GROUP_FOLDER: &str = "group";
 
 /// The programs in the program folder that run in a user's session and are ended. The
 /// service is stopped by Windows Installer itself, and `dsa.exe` is left alone: it may be
@@ -25,9 +35,9 @@ const SESSION_PROGRAMS: [&str; 6] = [
     "dsasettings.exe",
 ];
 
-/// Whether the program at `image` is one of DSA's that runs in a user's session: the window
-/// manager, the app window host or the settings app in the program folder (or below it), or
-/// any program in one of the users' app window folders. Paths are compared without regard to
+/// Whether the program at `image` is one of DSA's that is ended: the window manager, the app
+/// window host or the settings app in the program folder (or below it), an app's own there, or any
+/// program in one of the users' app window folders. Paths are compared without regard to
 /// case and to the separator, as Windows compares them.
 pub fn is_dsa_program(image: &Path, program_folder: &Path, app_folders: &[PathBuf]) -> bool {
     let image = normalised(image);
@@ -39,7 +49,9 @@ pub fn is_dsa_program(image: &Path, program_folder: &Path, app_folders: &[PathBu
     };
     let name = image.rsplit('\\').next().unwrap_or_default();
     let in_program = below(&normalised(program_folder)) && SESSION_PROGRAMS.contains(&name);
-    in_program || app_folders.iter().any(|folder| below(&normalised(folder)))
+    // An app's own program has the app's name.
+    let of_an_app = below(&normalised(&program_folder.join(APP_PROGRAMS_FOLDER)));
+    in_program || of_an_app || app_folders.iter().any(|folder| below(&normalised(folder)))
 }
 
 fn normalised(path: &Path) -> String {

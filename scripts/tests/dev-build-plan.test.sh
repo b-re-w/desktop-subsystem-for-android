@@ -20,16 +20,22 @@ needs() { printf '%s\n' "${@:2}" | bash "$plan" needs "$1"; }
 # What each part is made from.
 [[ "$(needs image subsystems/dsa/guest/hwcomposer/src/hwc.cpp)" == true ]] || fail "a guest change does not make the image"
 [[ "$(needs installer subsystems/dsa/guest/hwcomposer/src/hwc.cpp)" == false ]] || fail "a guest change makes the installer"
-[[ "$(needs image dsa/kernel/android.config)" == true ]] || fail "a kernel change does not make the image"
+# The image holds no kernel: the program carries it.
+[[ "$(needs image dsa/kernel/hosted.config)" == false ]] || fail "a kernel change makes the image"
 [[ "$(needs installer subsystems/dsa/host/core/src/session.rs)" == true ]] || fail "a host change does not make the installer"
 [[ "$(needs image subsystems/dsa/host/core/src/session.rs)" == false ]] || fail "a host change makes the image"
-[[ "$(needs installer dsa/host/vm/src/boot.rs)" == true ]] || fail "a change to the VM structure's host crate does not make the installer"
 [[ "$(needs installer dsx/files/paths.rs)" == true ]] || fail "a change to the core's files layer does not make the installer"
 [[ "$(needs installer dsx/memory/host_facts.rs)" == true ]] || fail "a change to the core's memory layer does not make the installer"
 [[ "$(needs installer dsx/process/follower.rs)" == true ]] || fail "a change to the core's process layer does not make the installer"
-[[ "$(needs installer dsx/hal/dns.rs)" == true ]] || fail "a change to the core's device layer does not make the installer"
+[[ "$(needs installer dsx/hal/names/lib.rs)" == true ]] || fail "a change to the core's device layer does not make the installer"
 [[ "$(needs installer dsx/api/update.rs)" == true ]] || fail "a change to the core's local API layer does not make the installer"
 [[ "$(needs installer dsx/window/ime.rs)" == true ]] || fail "a change to the core's window layer does not make the installer"
+[[ "$(needs installer dsx/setup/firewall.mingw.rs)" == true ]] || fail "a change to the core's setup does not make the installer"
+# The installer carries the kernel dsa-kernel.exe runs, so what it is built from makes the installer.
+[[ "$(needs installer dsx/kernel/linux/arch/hosted/kernel/setup.c)" == true ]] || fail "a change to the core's kernel does not make the installer"
+[[ "$(needs installer dsx/syscall/lib.rs)" == true ]] || fail "a change to the core's system call layer does not make the installer"
+[[ "$(needs installer dsa/kernel/hosted.config)" == true ]] || fail "a change to Android's kernel options does not make the installer"
+[[ "$(needs installer .github/actions/hosted-kernel/action.yml)" == true ]] || fail "a change to how the installer's kernel is built does not make the installer"
 [[ "$(needs installer subsystems/dsa/host/platform/windows/settings/DsaSettings/App.xaml.cs)" == true ]] \
     || fail "a settings app change does not make the installer"
 for part in image installer; do

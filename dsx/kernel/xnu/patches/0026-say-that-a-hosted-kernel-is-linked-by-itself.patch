@@ -1,0 +1,17 @@
+Say that a hosted kernel is linked by itself
+On x86_64 a kernel is either one of a collection or an extension's target from the days before, and the second has no list of types in it that the heap can read. A hosted kernel is neither. It has its own sections with the types, as a kernel for ARM64 does that is linked without a collection.
+
+diff --git a/pexpert/gen/kcformat.c b/pexpert/gen/kcformat.c
+index a8100f09a6fa..daf431b4a132 100644
+--- a/pexpert/gen/kcformat.c
++++ b/pexpert/gen/kcformat.c
+@@ -202,6 +202,9 @@ PE_get_primary_kc_format(kc_format_t *type)
+ 			} else {
+ 				*type = KCFormatKCGEN;
+ 			}
++#elif CONFIG_HOSTED
++			/* The kernel is linked by itself, and no collection of extensions is around it. */
++			*type = KCFormatKCGEN;
+ #else
+ 			*type = KCFormatDynamic;
+ #endif

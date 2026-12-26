@@ -17,3 +17,6 @@ that name find it. The code keeps its `org.lineageos.recorder` namespace.
 
 The recording screen and the settings dialog have no title area or list, so they keep their
 layout.
+
+`patches/0004-pin-the-generatebp-plugin.patch` asks for version 1.21 of upstream's
+`generatebp` Gradle plugin instead of any version, from the checkout `apps.py` makes of it.

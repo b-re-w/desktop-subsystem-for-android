@@ -29,6 +29,7 @@ use dsx_hal::audio::AudioDevice;
 use dsx_hal::camera::host::portal::HostCameras;
 use dsx_hal::sensors::host::lend::SocketLender;
 use dsx_hal::sensors::host::LinuxSensors;
+#[cfg(not(feature = "pattern-video"))]
 use dsx_hal::video::host::V4l2Decoders;
 use dsx_kernel::links::served::ServedListener;
 use dsx_transport::stream::{shut_down_both_ways, FramedConnection, StreamSocket};
@@ -57,6 +58,12 @@ pub struct Names {
     /// The Unix socket of the host's service that says which app each output of the guest's
     /// sound plays, and takes the volumes the user sets; without it every app plays as one.
     pub app_audio: Option<String>,
+    /// The Unix socket of the host's service that is told where the guest's programs listen for
+    /// connections.
+    pub listening_ports: Option<String>,
+    /// The Unix socket of the host's service that asks what the guest's memory is, when the
+    /// user's memory is counted.
+    pub kernel_memory: Option<String>,
     /// The icon theme folder the apps' icons are installed in (`<folder>/<size>x<size>/apps`),
     /// whose icons the apps' lines show.
     pub app_programs: Option<PathBuf>,
@@ -73,6 +80,8 @@ impl Default for Names {
             sound_identity: "dsx".to_owned(),
             app_prefix: "dsx.".to_owned(),
             app_audio: None,
+            listening_ports: None,
+            kernel_memory: None,
             app_programs: None,
             sensor_buffers: None,
         }
@@ -161,13 +170,16 @@ pub(super) fn serve(
                 volumes,
                 build.clone(),
                 Arc::clone(&log),
-                connect_service,
+                Arc::new(connect_service),
             );
             let listener: &mut dyn Listener = &mut listener;
             dsx_hal::audio::serve_port(listener, device, &build, &stop, log);
         }
         VIDEO => {
+            #[cfg(not(feature = "pattern-video"))]
             let decoders = V4l2Decoders::new(Arc::clone(&log));
+            #[cfg(feature = "pattern-video")]
+            let decoders = dsx_hal::video_pattern::PatternDecoders;
             dsx_hal::video::serve(Box::new(listener), Arc::new(decoders), build, stop, log);
         }
         CAMERA => {
@@ -183,8 +195,8 @@ pub(super) fn serve(
 }
 
 /// A connection to the host's service over its Unix socket at `place`, in the protocol's frames.
-fn connect_service(place: &str) -> io::Result<Box<dyn Connection>> {
-    let stream = UnixStream::connect(place)?;
+pub(crate) fn connect_service(place: &str) -> io::Result<Box<dyn Connection>> {
+    let stream = dsx_transport::socket_path::connect(place)?;
     Ok(Box::new(FramedConnection::new(UnixSocket(stream))))
 }
 

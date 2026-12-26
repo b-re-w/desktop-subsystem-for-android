@@ -1,4 +1,4 @@
-//! The Android guest's console, kept in one log file per user
+//! The console of Android's kernel, kept in one log file per user
 //! ([`dsa_host_core::console_record`]), with what only the Windows host says about it.
 //!
 //! Nothing here touches the pipe the console arrives on (`console_pipe`, Windows only), so

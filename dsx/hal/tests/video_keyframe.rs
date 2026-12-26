@@ -265,6 +265,16 @@ impl VideoDecoder for ConcealingDecoder {
     fn flush(&mut self) {
         self.reference = false;
     }
+
+    fn take_report(&mut self) -> dsx_hal::video::DecoderReport {
+        dsx_hal::video::DecoderReport::default()
+    }
+
+    fn use_slots(&mut self, _: std::sync::Arc<dsx_hal::video_slots::StreamSlots>) {}
+
+    fn release(&mut self) -> Option<String> {
+        None
+    }
 }
 
 struct ConcealingDecoders {
@@ -289,6 +299,14 @@ impl VideoDecoders for ConcealingDecoders {
             reference: false,
             given: Arc::clone(&self.given),
         }))
+    }
+
+    fn all_closed(&self) {}
+
+    fn decoder_closed(&self) {}
+
+    fn picture_slots(&self) -> Result<std::sync::Arc<dsx_hal::video_slots::PictureSlots>, String> {
+        Err("this test shares no memory with the guest".into())
     }
 }
 

@@ -10,8 +10,9 @@
 # (the default) or arm64. DSX_KERNEL_SRC names a checkout to use as it is (nothing is fetched,
 # and only arch/hosted in it is replaced). DSX_KERNEL_OUT names the output folder, by default
 # out for x86_64 and out-arm64 for arm64. DSX_KERNEL_TEST_INIT=1 puts the test program of that
-# processor (tests/init.S, tests/init_arm64.S) into the kernel as its first program, /init, and
-# the name of another such file puts that one in. DSX_KERNEL_CONFIG names a file of options
+# processor (tests/init.S, tests/init_arm64.S) into the kernel as its first program, /init, with
+# the options it needs (tests/first-program.config), and the name of another such file puts that
+# one in. DSX_KERNEL_CONFIG names a file of options
 # that one guest needs on top of the ones every guest has. DSX_KERNEL_HOST=macos builds the kernel
 # for macOS on Apple silicon (arm64 only): the patches in macos/ are applied to a checkout of its
 # own (src-macos), and macos/macos.config is added, so the other hosts' kernels stay as they are.
@@ -145,10 +146,34 @@ fi
 if [[ -n "${DSX_KERNEL_TEST_INIT:-}" ]]; then
     # A kernel carries its first files inside itself. The test kernel's are one program.
     program="$DSX_KERNEL_TEST_INIT"
-    [[ "$program" == 1 ]] && program="$here/tests/$test_init"
+    if [[ "$program" == 1 ]]; then
+        program="$here/tests/$test_init"
+        cat "$here/tests/first-program.config" >> "$out/.config"
+        make -s "${flags[@]}" olddefconfig
+        check_kept "$here/tests/first-program.config" "${own:-}"
+    fi
     mkdir -p "$out/test-init"
     "clang$suffix" --target=${guest_target:-$target} -nostdlib -static -fuse-ld=lld \
         -o "$out/test-init/init" "$program"
+    # The programs in C have no library. For arm64 the compiler would call one for what is atomic.
+    alone=(--target=${guest_target:-$target} -O2 -ffreestanding -fno-stack-protector -nostdlib -static -fuse-ld=lld)
+    [[ "${guest_target:-$target}" != aarch64-* ]] || alone+=(-mno-outline-atomics)
+    # The program on the test program's disk (tests/disk.sh) that times the kernel's answers.
+    "clang$suffix" "${alone[@]}" -o "$out/test-init/cost" "$here/tests/cost.c"
+    # And the one that says whether its memory is where it asked for it.
+    "clang$suffix" "${alone[@]}" -o "$out/test-init/places" "$here/tests/places.c"
+    # And the one that has /data go back to what it was before Android's checkpoint.
+    "clang$suffix" "${alone[@]}" -o "$out/test-init/checkpoint" "$here/tests/checkpoint.c"
+    # And the one whose threads another process stops, reads and lets go of.
+    "clang$suffix" "${alone[@]}" -o "$out/test-init/traced" "$here/tests/traced.c"
+    # And the first program of a kernel that the host has write what it holds and end.
+    "clang$suffix" "${alone[@]}" -o "$out/test-init/end" "$here/tests/end.c"
+    # And of one that counts what mounts of an ext4 take.
+    "clang$suffix" "${alone[@]}" -o "$out/test-init/mounts" "$here/tests/mounts.c"
+    # And of one whose files are files of the host as they are.
+    "clang$suffix" "${alone[@]}" -o "$out/test-init/plain" "$here/tests/plain.c"
+    # And of one that starts many children, one after another.
+    "clang$suffix" "${alone[@]}" -o "$out/test-init/children" "$here/tests/children.c"
     # With the console's node, as a guest's own first files have it: the kernel opens it for
     # the program before running it.
     printf 'dir /dev 0755 0 0\ndir /proc 0755 0 0\ndir /dev/pts 0755 0 0\ndir /host 0755 0 0\nnod /dev/console 0600 0 0 c 5 1\nfile /init %s 0755 0 0\n' \

@@ -71,16 +71,19 @@
 (typeattributeset file_type (dsa_su_relay_socket))
 (allow dsa_channeld dsa_su_relay_socket (sock_file (write)))
 (allow dsa_channeld dsa_su (unix_stream_socket (connectto)))
+; init makes the socket before it starts the helper, and the kernel tells nobody when a socket
+; begins to listen. So the helper touches the socket's file once it listens, and the daemon
+; hears that with an inotify watch on the folder rather than trying again and again. Setting a
+; file's times to now asks write of it.
+(allow dsa_su socket_device (dir (search)))
+(allow dsa_su dsa_su_relay_socket (sock_file (write)))
+(allow dsa_channeld socket_device (dir (search read open getattr watch)))
 ; The host names the apps by package; the daemon finds each one's uid in the package
 ; manager's list (/data/system/packages.list) before it hands the config to the helper, which
 ; writes the su guard. Reading the list is all the daemon gets: it never writes the guard, so
 ; the guard keeps the helper as its only writer after boot.
 (allow dsa_channeld system_data_file (dir (search)))
 (allow dsa_channeld packages_list_file (file (read open getattr)))
-; The daemon also names, from the same list, the apps that see the computer's memory. It
-; watches the list with inotify, so an install or removal is followed when the package manager
-; writes a new list, and nothing reads it in between.
-(allow dsa_channeld packages_list_file (file (watch)))
 
 ; vendor.dsa.root_elevation (vendor_property_contexts): dsa-channeld sets it to 1 when the
 ; host's config turns root elevation on for this boot and to 0 when it is off, and

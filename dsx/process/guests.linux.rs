@@ -3,15 +3,24 @@
 //! ([`crate::kernel::Guest`]). It maps the pool's pages from the pool's file, so it is given no
 //! pieces, and the host's kernel carries out the calls the guest's kernel lets pass.
 
-use super::{Guests, Host};
-use crate::kernel::{Asked, Guest};
+use super::{Begins, Guests, Host};
+use crate::clock::HostClock;
+use crate::debug;
+use crate::kernel::{start_line, Asked, Guest};
 use crate::layout::{self, Layout};
+use crate::named::Program;
 use dsx_kernel::spaces::NARROWED_WORDS;
 use dsx_memory::{Pool, Room};
 use dsx_syscall::pass::{self, Instruction, List, Processor};
 use std::io::{Error, Read, Result};
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
+
+/// The processor whose calls the guest's programs make.
+const THIS: Processor = match Processor::this() {
+    Some(processor) => processor,
+    None => panic!("the calls that pass are not known for this processor"),
+};
 
 /// The Linux host: guest processes that are each a run of `program`.
 pub struct ThisHost {
@@ -22,6 +31,9 @@ pub struct ThisHost {
     /// The calls that pass, as the processes' trap has them.
     list: List,
     asked: Asked,
+    /// How far the host's own function for the time is before the end of the host's pages of a
+    /// process, or 0.
+    clock: u64,
 }
 
 impl ThisHost {
@@ -34,21 +46,40 @@ impl ThisHost {
 impl Host for ThisHost {
     type Process = Guest;
 
+    fn breakpoints(&self) -> Option<(u8, u8)> {
+        static COUNT: OnceLock<(u8, u8)> = OnceLock::new();
+        Some(*COUNT.get_or_init(debug::count))
+    }
+
     // A process holds its own pages only where its guest maps them, or on its shelf.
     const OWN_UNPLACED: bool = false;
+
+    // A page is at the guest's address, or on the shelf when something else is there.
+    const OWN_MOVES: bool = true;
+
+    const OWN_COPIES: bool = true;
+
+    // A process maps the whole pool, and its thread has its state in the frame of a signal.
+    const STATE_IN_POOL: bool = true;
+
+    /// A process takes this host 0.4 to 1.7 ms, which is no more than the kernel's own part of a start:
+    /// one that waits would cost its memory and bring nothing.
+    const MAKES_AHEAD: bool = false;
 
     fn start(
         &self,
         pool: &Arc<Pool>,
         queue_at: u64,
         queue_pages: u64,
-        host_at: Option<u64>,
+        begins: Begins,
+        // Every process of this host is a run of the one program.
+        _program: Option<&Program>,
     ) -> Result<Guest> {
         let image = self
             .image
             .as_ref()
             .map_err(|why| Error::other(why.clone()))?;
-        let host_at = host_at.ok_or_else(|| {
+        let host_at = begins.host_at.ok_or_else(|| {
             Error::other("the guest's kernel did not say where the host's pages of the process are")
         })?;
         if queue_pages > layout::QUEUE_PAGES {
@@ -58,15 +89,8 @@ impl Host for ThisHost {
         }
         let layout = Layout::new(*image, Room::len_for(pool.len()));
         let asked = self.asked.clone();
-        Guest::start(
-            &self.program,
-            pool,
-            queue_at,
-            queue_pages,
-            host_at,
-            layout,
-            asked,
-        )
+        let start = start_line(pool.len(), queue_at, queue_pages, host_at, begins.barriers);
+        Guest::start(&self.program, pool, start, layout, asked)
     }
 
     fn file_at(pool: &Pool, at: u64) -> Option<(u32, u64)> {
@@ -90,9 +114,13 @@ impl Host for ThisHost {
                 }
             })
             .collect();
-        let (words, all) = pass::narrowed_by(&program, &self.list, Processor::X86_64).words();
+        let (words, all) = pass::narrowed_by(&program, &self.list, THIS).words();
         *narrowed = words;
         all
+    }
+
+    fn lowest(&self) -> u64 {
+        crate::guest::lowest()
     }
 
     fn host_pages(&self, pool: &Pool) -> u64 {
@@ -101,6 +129,10 @@ impl Host for ThisHost {
 
     fn host_thread_pages(&self) -> u64 {
         layout::THREAD_PAGES
+    }
+
+    fn host_clock(&self) -> u64 {
+        self.clock
     }
 
     fn runs_free(&self) -> bool {
@@ -127,6 +159,7 @@ impl Guests<ThisHost> {
             image,
             list: List::first(),
             asked: Arc::new(OnceLock::new()),
+            clock: HostClock::find().map_or(0, |clock| clock.before_end()),
         })
     }
 }
@@ -144,4 +177,35 @@ fn read_image(program: &std::path::Path) -> std::result::Result<u64, String> {
         }
     }
     layout::image_len(&headers[..len]).ok_or_else(|| "it is no 64-bit ELF program".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::layout::PAGE;
+
+    /// Whether the host lets this process map a page at `address`, where it has none.
+    fn may_map(address: u64) -> bool {
+        // SAFETY: a new mapping, only where this process has nothing, and gone again at once.
+        unsafe {
+            let at = libc::mmap(
+                address as *mut libc::c_void,
+                PAGE as usize,
+                libc::PROT_NONE,
+                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_FIXED_NOREPLACE,
+                -1,
+                0,
+            );
+            at != libc::MAP_FAILED && libc::munmap(at, PAGE as usize) == 0
+        }
+    }
+
+    #[test]
+    fn fr49_a_guest_process_has_no_address_below_what_the_host_lets_a_program_map() {
+        let lowest = crate::guest::lowest();
+        assert!(may_map(lowest));
+        // SAFETY: a plain question. The rule is not for root.
+        if unsafe { libc::geteuid() } != 0 && lowest > 0 {
+            assert!(!may_map(lowest - PAGE));
+        }
+    }
 }

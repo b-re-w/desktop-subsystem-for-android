@@ -14,13 +14,17 @@
 #define THREAD_SIZE		(PAGE_SIZE << THREAD_SIZE_ORDER)
 
 /*
- * The words below a stack's end: the task it is for, whether interrupts are taken, and the
- * processor the task runs on. A new stack's first frame is below them.
+ * The words below a stack's end: the task it is for, whether interrupts are taken, the processor
+ * the task runs on, how often it waited awake (asm/vdso/processor.h), and where the code last noted
+ * what whoever finishes its work needs (dsx/kernel/kept). A new stack's first frame is below them,
+ * at a multiple of 16.
  */
 #define HOSTED_STACK_TASK	1
 #define HOSTED_STACK_IRQS_ON	2
 #define HOSTED_STACK_CPU	3
-#define HOSTED_STACK_WORDS	4
+#define HOSTED_STACK_RELAXES	4
+#define HOSTED_STACK_NOTE	5
+#define HOSTED_STACK_WORDS	6
 
 #ifndef __ASSEMBLY__
 
@@ -29,7 +33,7 @@ struct task_struct;
 /* Where the kernel's physical memory begins in the host process (asm/page.h). */
 extern unsigned long hosted_memory_base;
 
-#if defined(CONFIG_HOSTED_WASM)
+#if defined(CONFIG_HOSTED_WASM) && !defined(BUILD_VDSO)
 /* The compiler's own stack in memory: WebAssembly has none it can name (switch_wasm.c). */
 #define hosted_stack_pointer ((unsigned long)__builtin_frame_address(0))
 #elif defined(CONFIG_HOSTED_ARM64)

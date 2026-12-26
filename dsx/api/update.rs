@@ -4,12 +4,20 @@
 //!
 //! - [`program`]: the program list's format, the versions it names and how they compare, and
 //!   which list a computer on each release channel follows.
+//! - [`program_lists`]: reading those lists and picking the one that counts.
+//! - [`download`]: a file a signed list names, taken only when it is the one the list
+//!   describes.
+//! - [`setup`]: how the setup program of a new version ended.
 //!
 //! A subsystem keeps what is its own guest's: the list of its guest's images and the rules
-//! for choosing one, the store they are kept in, and the words its errors say. Downloading is
-//! the subsystem's too; the platform supplies HTTPS.
+//! for choosing one, and the store they are kept in. When its setup runs is the subsystem's
+//! too. Its name in a message is given by the subsystem. The platform supplies HTTPS
+//! ([`download::Fetch`]).
 
+pub mod download;
 pub mod program;
+pub mod program_lists;
+pub mod setup;
 
 use std::fmt;
 
@@ -83,14 +91,16 @@ pub fn check_signature(
     Ok(())
 }
 
-/// Whether `name` is safe as a single path component.
+/// Whether `name` is safe as a single path component. A Debian package of a development build
+/// has a `~` in its version; at the start of a name a shell reads one as a home folder.
 pub fn is_plain_name(name: &str) -> bool {
     !name.is_empty()
         && name != "."
         && name != ".."
+        && !name.starts_with('~')
         && name
             .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-' || b == b'_')
+            .all(|b| b.is_ascii_alphanumeric() || b".-_~".contains(&b))
 }
 
 /// Parses a trusted public key: 32 bytes in hexadecimal.

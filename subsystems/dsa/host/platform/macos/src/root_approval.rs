@@ -188,20 +188,12 @@ pub trait Authorization: Send + Sync {
         (self.copy_right(prompt, icon), Authenticated::NotReported)
     }
     /// The account the agent runs as, as macOS says now, and the ID of a named account.
-    fn session_account(&self) -> Option<Account> {
-        None
-    }
+    fn session_account(&self) -> Option<Account>;
     /// The ID (uid) of the account named `name`, when macOS knows it.
-    fn account_id(&self, name: &str) -> Option<String> {
-        let _ = name;
-        None
-    }
+    fn account_id(&self, name: &str) -> Option<String>;
     /// Asks the account's owner to confirm it is them (Touch ID or the login password) with
     /// `reason`, and waits at most `timeout`.
-    fn check_owner(&self, reason: &str, timeout: Duration) -> PromptAnswer {
-        let _ = (reason, timeout);
-        PromptAnswer::Unavailable("this Mac cannot check who is at it".to_string())
-    }
+    fn check_owner(&self, reason: &str, timeout: Duration) -> PromptAnswer;
     /// The owner check as proof: has the account's Secure Enclave key sign `challenge`, which
     /// asks the person with `reason`, and waits at most `timeout`. A round that makes the key
     /// has `gate` check the session owner's password first, and makes the key only once it
@@ -212,14 +204,9 @@ pub trait Authorization: Send + Sync {
         challenge: &OwnerChallenge,
         gate: &CredentialGate,
         timeout: Duration,
-    ) -> OwnerProof {
-        let _ = (reason, challenge, gate, timeout);
-        OwnerProof::Failed(PromptAnswer::Unavailable(
-            "this Mac cannot check who is at it".to_string(),
-        ))
-    }
+    ) -> OwnerProof;
     /// Takes down the owner check's dialog after it timed out.
-    fn withdraw_owner_check(&self) {}
+    fn withdraw_owner_check(&self);
 }
 
 /// The administrator prompt of the user's Android, through Authorization Services.
@@ -326,6 +313,10 @@ impl<A: Authorization> ApprovalPrompt for AuthorizationPrompt<A> {
         self.api
             .prove_owner(&self.owner_reason(request), challenge, gate, timeout)
     }
+
+    /// macOS has no call that takes its administrator dialog down: it stays until the person
+    /// answers it, and that answer is ignored, as the request has failed.
+    fn withdraw(&self, _request: &ApprovalRequest) {}
 
     fn withdraw_owner_check(&self, _request: &ApprovalRequest) {
         self.api.withdraw_owner_check();
@@ -547,6 +538,14 @@ mod security {
     }
 
     impl Authorization for SecurityAuthorization {
+        /// The agent gives the owner check as proof alone ([`Self::prove_owner`]), which the core
+        /// verifies with the account's key.
+        fn check_owner(&self, _reason: &str, _timeout: std::time::Duration) -> PromptAnswer {
+            PromptAnswer::Unavailable(
+                "on a Mac who is at the computer is checked with proof only".to_string(),
+            )
+        }
+
         fn ensure_right(&self) -> Result<(), String> {
             ensure(RIGHT, RULE, DESCRIPTION)
         }
@@ -1136,6 +1135,32 @@ mod tests {
                 .push((prompt.to_string(), icon.map(Path::to_path_buf)));
             self.status
         }
+
+        fn session_account(&self) -> Option<dsa_host_core::root_approval::Account> {
+            None
+        }
+
+        fn account_id(&self, _: &str) -> Option<String> {
+            None
+        }
+
+        fn check_owner(&self, _: &str, _: Duration) -> PromptAnswer {
+            PromptAnswer::Unavailable("this test asks no owner".into())
+        }
+
+        fn prove_owner(
+            &self,
+            _: &str,
+            _: &dsa_host_core::owner_proof::OwnerChallenge,
+            _: &dsa_host_core::owner_proof::CredentialGate,
+            _: Duration,
+        ) -> dsa_host_core::owner_proof::OwnerProof {
+            dsa_host_core::owner_proof::OwnerProof::Failed(PromptAnswer::Unavailable(
+                "this test asks no owner".into(),
+            ))
+        }
+
+        fn withdraw_owner_check(&self) {}
     }
 
     fn fake(status: i32) -> FakeAuthorization {
@@ -1393,6 +1418,28 @@ mod tests {
                 self.0.lock().unwrap().push(reason.to_string());
                 PromptAnswer::Approved
             }
+
+            fn session_account(&self) -> Option<dsa_host_core::root_approval::Account> {
+                None
+            }
+
+            fn account_id(&self, _: &str) -> Option<String> {
+                None
+            }
+
+            fn prove_owner(
+                &self,
+                _: &str,
+                _: &dsa_host_core::owner_proof::OwnerChallenge,
+                _: &dsa_host_core::owner_proof::CredentialGate,
+                _: Duration,
+            ) -> dsa_host_core::owner_proof::OwnerProof {
+                dsa_host_core::owner_proof::OwnerProof::Failed(PromptAnswer::Unavailable(
+                    "this test asks no owner".into(),
+                ))
+            }
+
+            fn withdraw_owner_check(&self) {}
         }
         fn korean() -> UiLanguage {
             UiLanguage::Korean
@@ -1438,6 +1485,18 @@ mod tests {
             }
             fn withdraw_owner_check(&self) {
                 *self.withdrawn.lock().unwrap() = true;
+            }
+
+            fn session_account(&self) -> Option<dsa_host_core::root_approval::Account> {
+                None
+            }
+
+            fn account_id(&self, _: &str) -> Option<String> {
+                None
+            }
+
+            fn check_owner(&self, _: &str, _: Duration) -> PromptAnswer {
+                PromptAnswer::Unavailable("this test asks no owner".into())
             }
         }
         let prompt = AuthorizationPrompt::new(

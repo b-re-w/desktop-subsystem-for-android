@@ -3,7 +3,7 @@
 #define _ASM_HOSTED_BARRIER_H
 
 /* The order of memory accesses between the kernel's processors, as the host's processor has it. */
-#if defined(CONFIG_HOSTED_WASM)
+#if defined(CONFIG_HOSTED_WASM) && !defined(BUILD_VDSO)
 #include <asm/barrier_wasm.h>
 #elif defined(CONFIG_HOSTED_ARM64)
 #include <asm/barrier_arm64.h>

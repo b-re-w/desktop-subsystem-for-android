@@ -19,7 +19,8 @@ use super::restart::ImageRestart;
 use super::store::{Fetch, ImageStore, Recovery};
 use super::trial::{self, Boot, Outcome};
 use super::versions::{
-    prerelease_image_list_url, AndroidVersions, Channel, ChooseError, VersionReport,
+    hosted_image_list_url, prerelease_image_list_url, AndroidVersions, Channel, ChooseError,
+    VersionReport,
 };
 use super::UpdateError;
 use crate::accessibility::{AccessibilityWatch, ActionRequest};
@@ -32,6 +33,7 @@ use crate::input::PointerEvent;
 use crate::keys::KeyEvent;
 use crate::memory::GuestMemoryReport;
 use crate::print::{PrintEvent, PrintOutcome};
+use crate::screenshot::CaptureAsk;
 use crate::session::BackgroundRequest;
 use crate::session::{BootProblem, Session, SessionState, StopReason};
 use crate::settings::SettingsStore;
@@ -78,16 +80,46 @@ impl UpdateNotices {
 /// A request for the update service to check for images now rather than at its next turn,
 /// set when the user chooses another Android version.
 #[derive(Default)]
-pub struct CheckNow(AtomicBool);
+pub struct CheckNow(AtomicBool, crate::queue::Bells);
 
 impl CheckNow {
     pub fn request(&self) {
         self.0.store(true, Ordering::SeqCst);
+        self.1.ring();
+    }
+    /// Rings `bell` each time a check is asked for.
+    fn ring_on_request(&self, bell: &crate::queue::Bell) {
+        self.1.add(bell.clone());
     }
     /// Whether a check was asked for since the last call.
     pub fn take(&self) -> bool {
         self.0.swap(false, Ordering::SeqCst)
     }
+}
+
+/// What the user is told about the image now: that an image waits for room, as long as it does,
+/// else the latest of `notices`.
+fn news(store: &ImageStore, notices: &UpdateNotices) -> Option<String> {
+    room_notice(store).or_else(|| notices.get())
+}
+
+/// The news while the current image has no copy to start from for want of room, and what starts
+/// until then.
+fn room_notice(store: &ImageStore) -> Option<String> {
+    let start = store.start_image().ok()?;
+    let Some(waiting) = start.waiting else {
+        let version = start.image.version;
+        let room = store.missing_room(&version)?;
+        return Some(format!(
+            "Android {version} cannot start yet: it needs {room}. Make room and start Android again"
+        ));
+    };
+    let room = store.missing_room(&waiting.version)?;
+    Some(format!(
+        "Android {} is downloaded and waits for {room}. Android {} is used until then; once there \
+         is room, the next start of Android puts the new one in place",
+        waiting.version, start.image.version
+    ))
 }
 
 /// The Android version of a service that keeps its images in `store`.
@@ -107,7 +139,7 @@ impl AndroidVersions for StoreVersions {
 
     fn report(&self) -> Result<VersionReport, String> {
         self.store
-            .report(self.notices.get())
+            .report(news(&self.store, &self.notices))
             .map_err(|e| e.to_string())
     }
 
@@ -205,10 +237,11 @@ pub fn check_reporting(
 }
 
 /// [`check_reporting`] for a computer on the release channel `release`, as the service's
-/// periodic check runs it. `list_url` is the stable image list (`images.json`). On the
-/// pre-release channel the pre-release list beside it (`images-prerelease.json`) is read
-/// instead, which names the stable images too; while it cannot be fetched (no pre-release
-/// image was published yet) the stable list is read. Whatever list is read, only the images
+/// periodic check runs it. `list_url` is the stable image list (`hosted-images.json`); where a
+/// configuration kept from DSA 1.0 to 1.2 names theirs, the one for this DSA beside it is read
+/// ([`hosted_image_list_url`]). On the pre-release channel the pre-release list beside it
+/// (`hosted-images-prerelease.json`) is read instead, which names the stable images too; while it
+/// cannot be fetched (no pre-release image was published yet) the stable list is read. Whatever list is read, only the images
 /// the channel takes are chosen ([`decide_on_channel`]), so a computer on the stable channel
 /// never moves to a pre-release or development image.
 pub fn check_on_channel(
@@ -219,13 +252,14 @@ pub fn check_on_channel(
     release: ReleaseChannel,
     downloading: &mut dyn FnMut(&Download),
 ) -> Result<Option<String>, UpdateError> {
+    let list_url = hosted_image_list_url(list_url);
     let prerelease = match release {
-        ReleaseChannel::Prerelease => prerelease_image_list_url(list_url),
+        ReleaseChannel::Prerelease => prerelease_image_list_url(&list_url),
         ReleaseChannel::Stable => None,
     };
     let (list, signature) = match prerelease {
-        Some(url) => fetch_list(fetch, &url).or_else(|_| fetch_list(fetch, list_url))?,
-        None => fetch_list(fetch, list_url)?,
+        Some(url) => fetch_list(fetch, &url).or_else(|_| fetch_list(fetch, &list_url))?,
+        None => fetch_list(fetch, &list_url)?,
     };
     apply_list(
         store,
@@ -267,7 +301,7 @@ fn apply_list(
     let state = store.state()?;
     // An image on trial that may still start is waited for; one that failed with no image to
     // go back to is replaced by a newer one, which is the way out of it.
-    if state.trial_holds_updates() {
+    if store.trial_holds_updates(&state) {
         return Ok(moved_up);
     }
     if let Some(pinned) = state.pinned_major() {
@@ -275,9 +309,10 @@ fn apply_list(
             return Ok(Some(super::store::pinned_unsupported(pinned)));
         }
     }
+    let installed = store.to_be_newer_than(&state);
     let decision = match release {
         Some(release) => decide_on_channel(
-            &state.current,
+            &installed,
             &manifest,
             &state.failed,
             state.channel,
@@ -285,12 +320,22 @@ fn apply_list(
             release,
         ),
         None => decide_for(
-            &state.current,
+            &installed,
             &manifest,
             &state.failed,
             state.channel,
             state.older_allowed,
         ),
+    };
+    // The current image whose files were given up is downloaded again, unless a newer one takes
+    // its place.
+    let decision = match decision {
+        Decision::Apply(image) => Decision::Apply(image),
+        other => manifest
+            .images
+            .iter()
+            .find(|image| store.is_current_without_files(&state, image))
+            .map_or(other, |image| Decision::Apply(image.clone())),
     };
     match decision {
         Decision::UpToDate => Ok(moved_up),
@@ -404,7 +449,7 @@ pub fn check_alerting(
 
 /// At a service's start: tries the images again that failed here only because of the host
 /// ([`ImageStore::forget_host_failures`]), when `host_can_run_vms` says that cause is gone.
-/// While the computer still cannot run a VM they stay where they are: a start fails for the
+/// While the computer still cannot run Android they stay where they are: a start fails for the
 /// computer's sake either way, and is not blamed on any image. Returns the line for the
 /// service's log, when there is news.
 pub fn retry_host_failures(store: &ImageStore, host_can_run_vms: bool) -> Option<String> {
@@ -522,7 +567,20 @@ impl Boot for SessionBoot {
             let left = deadline
                 .saturating_duration_since(Instant::now())
                 .min(Duration::from_secs(1));
-            match events.recv_timeout(left) {
+            let event = match events.recv_timeout(left) {
+                // The time to boot is over, but a start that has already failed was never a
+                // boot: its stop says why, and whether the image is to blame.
+                Err(RecvTimeoutError::Timeout) if Instant::now() >= deadline => {
+                    if session.start_failed() {
+                        events.recv().map_err(|_| RecvTimeoutError::Disconnected)
+                    } else {
+                        // The stop is sent before the session says that the start is over.
+                        events.try_recv().map_err(|_| RecvTimeoutError::Timeout)
+                    }
+                }
+                event => event,
+            };
+            match event {
                 Ok(event) if event.state == SessionState::Active => return Ok(()),
                 Ok(event) if event.state == SessionState::Stalled => match session.problem() {
                     // Not the image's fault; the same when it moved on again in between.
@@ -797,10 +855,21 @@ fn failed_trial_notice(
     }
 }
 
+/// The news while Android has no image but the one DSA 1.0 to 1.2 ran in a VM, `image`.
+fn for_a_vm_notice(image: &InstalledImage) -> String {
+    format!(
+        "Android {} is from an earlier DSA, which ran Android in a virtual machine, and this DSA \
+         cannot start it. The service downloads an Android image for this DSA as soon as it can \
+         reach the image list; apps and their data are kept",
+        image.version
+    )
+}
+
 /// The news about the image that holds while nothing newer was said since the service started,
 /// read from the store so that it outlasts a restart of the service: which image is on trial,
-/// or which image failed its trial here, why, and what tries it again. `None` when nothing
-/// is on trial and no failed image waits to be tried again.
+/// or which image failed its trial here, why, and what tries it again; or that the only image is
+/// one an earlier DSA ran in a VM. `None` when nothing is on trial, no failed image waits to be
+/// tried again, and the current image is one this DSA starts.
 pub fn standing_notice(store: &ImageStore) -> Option<String> {
     let state = store.state().ok()?;
     if state.on_trial && store.has_image(&state.current.version) {
@@ -822,7 +891,10 @@ pub fn standing_notice(store: &ImageStore) -> Option<String> {
         .failed
         .iter()
         .rev()
-        .find(|version| store.keeps_failed_image(version))?;
+        .find(|version| store.keeps_failed_image(version));
+    let Some(failed) = failed else {
+        return store.image_for_a_vm().as_ref().map(for_a_vm_notice);
+    };
     let image = InstalledImage {
         version: failed.clone(),
         android_major: super::versions::major_of_version(failed)?,
@@ -881,58 +953,67 @@ pub struct UpdatingAndroid {
     pub check_now: Arc<CheckNow>,
 }
 
-/// How often a user's Android looks whether a downloaded image waits for it.
-pub const WAITING_IMAGE_CHECK: Duration = Duration::from_secs(1);
-
 /// Restarts `android` into each image downloaded while it runs, and keeps a new image once
-/// Android has finished booting from it, from a thread of its own that looks every `every`
-/// ([`UpdatingAndroid::apply_waiting_image`]), until `android` is dropped.
+/// Android has finished booting from it ([`UpdatingAndroid::apply_waiting_image`]), from a
+/// thread of its own that sleeps until the session, the image store, the restart, a rollback or
+/// a trial changes, until `android` is dropped.
 ///
 /// A second thread follows each boot as it begins, so that the image it runs is known
 /// whatever started it: the session reads the current image when it launches the guest, and
-/// reading it here a second later could see an image installed in between.
-pub fn follow_waiting_image(android: &Arc<UpdatingAndroid>, every: Duration) {
+/// reading it here later could see an image installed in between.
+pub fn follow_waiting_image(android: &Arc<UpdatingAndroid>) {
     let events = android.session.events();
     let watched = Arc::downgrade(android);
     let spawned = thread::Builder::new()
         .name("dsa-image-boots".into())
-        .spawn(move || loop {
-            match events.recv_timeout(every) {
-                Ok(event) => {
-                    let Some(android) = watched.upgrade() else {
-                        return;
-                    };
-                    android.follow_boot(event.state);
-                }
-                Err(RecvTimeoutError::Timeout) => {
-                    if watched.strong_count() == 0 {
-                        return;
-                    }
-                }
-                Err(RecvTimeoutError::Disconnected) => return,
+        .spawn(move || {
+            // The queue ends with the session, which its Android keeps.
+            while let Ok(event) = events.recv() {
+                let Some(android) = watched.upgrade() else {
+                    return;
+                };
+                android.follow_boot(event.state);
             }
         });
     if let Err(why) = spawned {
         eprintln!(
-            "update: which image each boot runs is read about once a second, since nothing \
-             can follow the boots as they begin: {why}"
+            "update: which image each boot runs is read once that boot has gone on, since \
+             nothing can follow the boots as they begin: {why}"
         );
     }
+    let changed = crate::queue::Bell::new();
+    android.session.ring_on_change(&changed);
+    android.store.ring_on_change(&changed);
+    android.image_restart.ring_on(&changed);
+    android.rollback.ring_on(&changed);
+    android.notices.ring_on_change(&changed);
     let watched = Arc::downgrade(android);
     let spawned = thread::Builder::new()
         .name("dsa-image-restart".into())
-        .spawn(move || loop {
-            thread::sleep(every);
-            let Some(android) = watched.upgrade() else {
-                return;
-            };
-            android.apply_waiting_image();
+        .spawn(move || {
+            let mut seen = 0;
+            while let Some(android) = watched.upgrade() {
+                android.apply_waiting_image();
+                drop(android);
+                if !changed.wait(&mut seen) {
+                    return;
+                }
+            }
+            // Whatever rings it lets it go at its next change.
+            changed.closer().close();
         });
     if let Err(why) = spawned {
         eprintln!(
             "update: a downloaded Android image waits for the next start, since nothing can \
              follow it: {why}"
         );
+    }
+}
+
+/// Wakes who follows this Android's waiting image, to find it gone.
+impl Drop for UpdatingAndroid {
+    fn drop(&mut self) {
+        self.image_restart.wake();
     }
 }
 
@@ -951,28 +1032,28 @@ impl UpdatingAndroid {
     }
 
     /// Follows which image the running Android booted from: forgotten once it has stopped,
-    /// and, for a start that did not say, the current one.
+    /// and, for a boot that did not say, the one a start boots now.
     fn follow_booted(&self) {
         match self.session.state() {
             SessionState::Stopped => self.image_restart.set_booted(None),
             SessionState::Stopping => {}
             _ => {
-                if let Ok(state) = self.store.state() {
-                    self.image_restart.learn_booted(&state.current.version);
+                if let Ok(start) = self.store.start_image() {
+                    self.image_restart.learn_booted(&start.image.version);
                 }
             }
         }
     }
 
     /// Follows a change of the session as it happens: a guest that stopped runs no image, and
-    /// a guest launched after that runs the image current at its launch. A stalled guest
+    /// a guest launched after that runs the image its launch boots. A stalled guest
     /// that starts again (`Stalled` to `Starting`) is the same boot, so it keeps its image.
     fn follow_boot(&self, state: SessionState) {
         match state {
             SessionState::Stopped => self.image_restart.set_booted(None),
             SessionState::Starting => {
-                if let Ok(store) = self.store.state() {
-                    self.image_restart.learn_booted(&store.current.version);
+                if let Ok(start) = self.store.start_image() {
+                    self.image_restart.learn_booted(&start.image.version);
                 }
             }
             _ => {}
@@ -1031,7 +1112,7 @@ impl UpdatingAndroid {
     }
 
     /// The image the running Android waits to restart into: the current one, when it booted
-    /// from another. A guest stalled on an image that has been given up since (an image on
+    /// from another and the current one has the copy a start needs. A guest stalled on an image that has been given up since (an image on
     /// trial that failed and that a newer image replaced) waits for it too: it cannot finish
     /// starting, so restarting it loses nothing.
     fn waiting_image(&self) -> Option<String> {
@@ -1049,6 +1130,10 @@ impl UpdatingAndroid {
         if booted == current || (stalled && !state.failed.contains(&booted)) {
             return None;
         }
+        // Its copy is being made, or waits for room: the Android that runs goes on until then.
+        if !self.store.has_copy(&current) {
+            return None;
+        }
         Some(current)
     }
 
@@ -1062,6 +1147,7 @@ impl UpdatingAndroid {
         if self.image_restart.restarting() || self.trying_image() {
             return;
         }
+        self.tell_missing_room();
         self.follow_booted();
         self.confirm_completed_boot();
         let waiting = self.waiting_image();
@@ -1086,6 +1172,23 @@ impl UpdatingAndroid {
                  the user to restart Android now"
             ),
             _ => {}
+        }
+    }
+
+    /// Tells every user's desktop, once for each image, that a new image waits for room while
+    /// Android runs from the one before it.
+    fn tell_missing_room(&self) {
+        let Ok(start) = self.store.start_image() else {
+            return;
+        };
+        let Some(waiting) = start.waiting else {
+            return;
+        };
+        if let Some(room) = self.store.missing_room(&waiting.version) {
+            self.notices.raise(UpdateAlert {
+                detail: format!("it needs {room}"),
+                ..UpdateAlert::new(Subject::Android, AlertKind::Waiting, waiting.version)
+            });
         }
     }
 
@@ -1157,7 +1260,19 @@ impl UserGuest for UpdatingAndroid {
             {
                 return Some(own);
             }
-            return Some(NO_IMAGE_YET.into());
+            if let Some(lost) = self.store.lost_because() {
+                return Some(lost);
+            }
+            // What the service does about it is the news it set last: how far a download has got.
+            return Some(match self.store.image_for_a_vm() {
+                Some(image) => match self.notices.get() {
+                    Some(news) if news != for_a_vm_notice(&image) => {
+                        format!("{}\n{news}", for_a_vm_notice(&image))
+                    }
+                    _ => for_a_vm_notice(&image),
+                },
+                None => NO_IMAGE_YET.into(),
+            });
         }
         if let Some(StopReason::GuestFromOtherRelease(why)) = self.session.last_reason() {
             // The boot that still ran the image from before an update cannot talk to the
@@ -1198,7 +1313,7 @@ impl UserGuest for UpdatingAndroid {
                  restart), or it is used once every Android app window is closed"
             ));
         }
-        self.notices.get()
+        news(&self.store, &self.notices)
     }
 
     fn image_auto_restart(&self, on: bool) {
@@ -1227,6 +1342,8 @@ impl UserGuest for UpdatingAndroid {
         self.rollback.ring_on(bell);
         self.image_restart.ring_on(bell);
         self.notices.alerts().ring_on(bell);
+        // An image that waits for room, and one that has it now.
+        self.store.ring_on_change(bell);
     }
 
     fn watch_tasks(&self) -> Option<TaskWatch> {
@@ -1257,26 +1374,24 @@ impl UserGuest for UpdatingAndroid {
         UserGuest::freeze_when_idle(&*self.session, on)
     }
 
-    fn graphics_memory(
-        &self,
-    ) -> Option<std::sync::Arc<dyn crate::graphics_memory::GraphicsMemoryHost>> {
-        UserGuest::graphics_memory(&*self.session)
+    fn graphics_window(&self) -> Option<crate::graphics_memory::DataWindow> {
+        UserGuest::graphics_window(&*self.session)
     }
 
-    fn graphics_memory_unavailable(&self) -> Option<String> {
-        UserGuest::graphics_memory_unavailable(&*self.session)
-    }
-
-    fn fixed_graphics_memory(&self) -> Option<crate::graphics_memory::DataWindow> {
-        UserGuest::fixed_graphics_memory(&*self.session)
-    }
-
-    fn dns_answered_by_host(&self) -> Option<bool> {
-        UserGuest::dns_answered_by_host(&*self.session)
+    fn network(&self) -> Option<crate::host_api::NetworkStatus> {
+        UserGuest::network(&*self.session)
     }
 
     fn watch_links(&self) -> Option<crate::queue::Receiver<String>> {
         UserGuest::watch_links(&*self.session)
+    }
+
+    fn held_folders(&self) -> Option<Arc<crate::held_folders::HeldFolders>> {
+        UserGuest::held_folders(&*self.session)
+    }
+
+    fn held_folders_changed(&self) {
+        UserGuest::held_folders_changed(&*self.session)
     }
 
     fn share_folders(&self, on: bool, folders: Vec<String>) {
@@ -1297,6 +1412,19 @@ impl UserGuest for UpdatingAndroid {
 
     fn key(&self, event: &KeyEvent) -> Result<(), TaskRequestError> {
         UserGuest::key(&*self.session, event)
+    }
+
+    fn capture_frame(
+        &self,
+        task_id: i32,
+        capture_id: u64,
+        ask: CaptureAsk,
+    ) -> Result<bool, TaskRequestError> {
+        UserGuest::capture_frame(&*self.session, task_id, capture_id, ask)
+    }
+
+    fn ready_task(&self, task_id: i32) {
+        UserGuest::ready_task(&*self.session, task_id)
     }
 
     fn ime(&self, event: &ImeEvent) -> Result<(), TaskRequestError> {
@@ -1347,13 +1475,24 @@ impl UserGuest for UpdatingAndroid {
             return;
         }
         let state = self.store.state().ok();
-        let on_trial = state.as_ref().is_some_and(|s| s.on_trial);
+        let start = self.store.start_image().ok();
+        // Only a boot of the new image tries it: while its copy is not there, this start boots the
+        // image before it.
+        let on_trial = state.as_ref().is_some_and(|s| s.on_trial)
+            && start.as_ref().is_some_and(|s| s.waiting.is_none());
         // The first image since an installation without a bundled one has nothing before it.
         let first = state.as_ref().is_some_and(|s| self.first_image(s));
-        // A stopped Android boots the current image, which it runs from now on.
+        // What a stopped Android boots now is what it runs from now on.
         if self.session.state() == SessionState::Stopped {
             self.image_restart
-                .set_booted(state.as_ref().map(|s| s.current.version.clone()));
+                .set_booted(start.as_ref().map(|s| s.image.version.clone()));
+            if let Some(start) = &start {
+                self.image_restart.decide(&start.image.version);
+                if let Some(waiting) = &start.waiting {
+                    // What kept its copy from being made may be gone by now.
+                    self.store.make_copy_again(&waiting.version);
+                }
+            }
         }
         if self.session.state() != SessionState::Stopped
             || !on_trial
@@ -1477,10 +1616,6 @@ impl UserGuest for UpdatingAndroid {
         layout: &crate::print::PrintLayout,
     ) -> Result<(), TaskRequestError> {
         UserGuest::lay_out_print_job(&*self.session, job_id, layout_id, layout)
-    }
-
-    fn release_print_document(&self, job_id: u32, layout_id: u32) {
-        UserGuest::release_print_document(&*self.session, job_id, layout_id)
     }
 
     fn device_port_listening(&self, port: u32) {
@@ -1685,10 +1820,6 @@ impl UserAndroid for UpdatingAndroid {
         Ok(Some(version))
     }
 
-    fn watch_guest_idle(&self) -> Option<crate::session::GuestIdleWatch> {
-        UserAndroid::watch_guest_idle(&*self.session)
-    }
-
     fn watch_log(&self, filter: crate::guest_log::LogFilter) -> Option<crate::guest_log::LogWatch> {
         UserAndroid::watch_log(&*self.session, filter)
     }
@@ -1725,6 +1856,10 @@ impl UserAndroid for UpdatingAndroid {
 
     fn guest_memory(&self) -> Option<GuestMemoryReport> {
         UserAndroid::guest_memory(&*self.session)
+    }
+
+    fn app_names(&self) -> Vec<crate::memory::breakdown::AppName> {
+        UserAndroid::app_names(&*self.session)
     }
 
     fn request_guest_memory(&self) -> Result<(), TaskRequestError> {
@@ -2005,6 +2140,8 @@ pub fn open_updates(config: UpdatesConfig<'_>, build: &str) -> Result<Option<Upd
             "{build}: the image {} has missing or broken files; using {} instead",
             broken.version, current.version
         ),
+        // Told below, with the news that holds from the start.
+        Ok(Recovery::ForAVm { .. }) => {}
         Ok(Recovery::NothingBetter { broken }) => {
             // An installation that bundled no image has none yet, which is not broken.
             if store.has_image(&broken.version) {
@@ -2025,7 +2162,7 @@ pub fn open_updates(config: UpdatesConfig<'_>, build: &str) -> Result<Option<Upd
         notices.set(notice);
     }
     Ok(Some(Updates {
-        store: Arc::new(store),
+        store: Arc::new(store.hearing_other_programs()),
         notices: Arc::new(notices),
         boot_timeout: Duration::from_secs(config.boot_timeout_secs.unwrap_or(300)),
         trial_running: Arc::new(AtomicBool::new(false)),
@@ -2049,9 +2186,6 @@ pub fn open_updates_or_disable(
 /// How soon the service tries again while it has no image to boot.
 pub const FIRST_IMAGE_RETRY: Duration = Duration::from_secs(300);
 
-/// How soon an update check that the settings turned off looks at them again.
-pub const SETTINGS_RECHECK: Duration = Duration::from_secs(60);
-
 /// How long after the service starts the first check runs, when there is an image to boot.
 pub const FIRST_CHECK_DELAY: Duration = Duration::from_secs(60);
 
@@ -2061,9 +2195,6 @@ pub struct UpdateCheck {
     pub updates: Updates,
     pub store: Arc<dyn SettingsStore>,
     pub build: String,
-    /// Called after a new image was downloaded and checked, such as to make the image's
-    /// direct-mapped system disk before the next start of Android needs it.
-    pub on_new_image: Option<Box<dyn Fn() + Send>>,
 }
 
 /// Tells the user how a download goes: the notice changes with every whole percent, and the
@@ -2096,6 +2227,8 @@ pub struct UpdateChecker {
     keys: Vec<VerifyingKey>,
     interval: Duration,
     next: Instant,
+    /// Whether the check that was due waits for the settings to turn updates on again.
+    turned_off: bool,
 }
 
 impl UpdateChecker {
@@ -2109,6 +2242,7 @@ impl UpdateChecker {
             keys,
             interval,
             next: now,
+            turned_off: false,
         };
         if !checker.no_image() {
             checker.next = now + FIRST_CHECK_DELAY;
@@ -2129,14 +2263,26 @@ impl UpdateChecker {
             .unwrap_or(false)
     }
 
-    /// Does what is due at `now`. Returns false when nothing was, so the caller waits a
-    /// moment before asking again.
+    /// Rings `bell` each time something may bring the next check forward: the user asks for one,
+    /// the machine's settings change, or the images on this computer do.
+    pub fn ring_on_change(&self, bell: &crate::queue::Bell) {
+        self.check.updates.check_now.ring_on_request(bell);
+        self.check.updates.store.ring_on_change(bell);
+        self.check.store.ring_on_machine_change(bell);
+    }
+
+    /// Does what is due at `now`. Returns false when nothing was, so the caller waits until
+    /// [`next_check`](Self::next_check) or a change before asking again.
     pub fn tick(&mut self, now: Instant, fetch: &dyn Fetch) -> bool {
         let updates = &self.check.updates;
         let build = &self.check.build;
         self.next = next_image_check(self.next, now, !self.no_image(), FIRST_IMAGE_RETRY);
         // A user who chose another Android version waits for it now, not at the next turn.
         if updates.check_now.take() {
+            self.next = now;
+        }
+        if self.turned_off && self.check.store.machine().image_updates {
+            self.turned_off = false;
             self.next = now;
         }
         if now < self.next {
@@ -2150,14 +2296,15 @@ impl UpdateChecker {
             .state()
             .is_ok_and(|state| state.failed_trial().is_some());
         // Turned off in the settings, the list is not read, except for the first image,
-        // without which no Android can start. A minute later it looks again, so turning
-        // updates back on takes effect soon.
+        // without which no Android can start. Turning updates back on makes the check that was
+        // due then ([`run_update_checks`] wakes for it).
         if !waiting_for_first
             && !trial_failed
             && !updates.store.switch_pending()
             && !self.check.store.machine().image_updates
         {
-            self.next = now + SETTINGS_RECHECK;
+            self.turned_off = true;
+            self.next = now + self.interval;
             return true;
         }
         let mut announcer = DownloadAnnouncer::default();
@@ -2178,9 +2325,6 @@ impl UpdateChecker {
             Ok(Some(notice)) => {
                 eprintln!("{build}: {notice}");
                 updates.notices.set(notice);
-                if let Some(made) = &self.check.on_new_image {
-                    made();
-                }
             }
             Ok(None) => {}
             Err(error) => {
@@ -2209,16 +2353,21 @@ impl UpdateChecker {
 /// Checks the release list a minute after the service starts and then every
 /// `check_interval_hours`, until `stop` is set. Without an image to boot (an installation
 /// that bundled none), it checks at once and again every few minutes until one is in place,
-/// and tells the user what it is downloading.
-pub fn run_update_checks(check: UpdateCheck, fetch: &dyn Fetch, stop: Arc<AtomicBool>) {
+/// and tells the user what it is downloading. It sleeps until the next check is due or
+/// something brings it forward.
+pub fn run_update_checks(check: UpdateCheck, fetch: &dyn Fetch, stop: &dsa_transport::Stop) {
     let build = check.build.clone();
     let mut checker = match UpdateChecker::new(check, Instant::now()) {
         Ok(checker) => checker,
         Err(error) => return eprintln!("{build}: not checking for updates: {error}"),
     };
-    while !stop.load(Ordering::Relaxed) {
+    let changed = crate::queue::Bell::new();
+    checker.ring_on_change(&changed);
+    let _stopping = stop.close_on_stop(changed.closer());
+    let mut seen = 0;
+    while !stop.is_stopped() {
         if !checker.tick(Instant::now(), fetch) {
-            thread::sleep(Duration::from_secs(1));
+            changed.wait_until(&mut seen, Some(checker.next_check()));
         }
     }
 }
@@ -2256,7 +2405,7 @@ mod trial_blame_tests {
             },
             StopReason::Requested,
             StopReason::ListenerFailed("the port is taken".into()),
-            StopReason::StopFailed("the VM did not stop".into()),
+            StopReason::StopFailed("Android did not stop".into()),
             StopReason::PrerequisiteLost("the network service went away".into()),
         ] {
             assert!(!guest_failed(&reason), "{reason}");

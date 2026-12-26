@@ -7,7 +7,7 @@ use dsa_host_core::guest_crash::{
 use dsa_host_core::session::SessionState;
 use dsa_host_core::ui_language::UiLanguage;
 
-/// A kernel panic in binder, then the fresh boot the VM reset into, as the macOS guest's
+/// A kernel panic in binder, then the fresh boot the guest reset into, as the macOS guest's
 /// console showed it with `panic=-1`.
 const RESET_CONSOLE: &str = "\
 [    0.000000] Booting Linux on physical CPU 0x0000000000 [0x610f0000]
@@ -93,6 +93,39 @@ fn nfr5_the_crash_is_summed_up_by_the_caller_of_the_faulting_routine() {
         summary("[ 3.0] BUG: Bad page state in process x"),
         Some("kernel bug: BUG: Bad page state in process x".into())
     );
+}
+
+/// A kernel that is a program of the host has no oops and no panic for a fault in its own code:
+/// it ends, and the program around it says where.
+#[test]
+fn nfr5_a_fault_of_a_kernel_that_is_a_host_program_is_a_crash() {
+    const FAULT: &str = "the kernel touched memory it may not at image offset 0x1a2b30 (address \
+        0x10), stack pointer 0x7ff010 holding 0x0";
+    let console = format!("[   40.1] BUG: Bad page state in process x\n{FAULT}\n");
+    let mut watch = ConsoleWatch::new();
+    assert_eq!(watch.feed(&console), Some(ConsoleEvent::KernelFault));
+    let report = watch.report().unwrap();
+    assert!(report.contains(FAULT), "{report}");
+    let why = summary(&report).unwrap();
+    assert!(
+        why.starts_with("kernel fault: the kernel touched memory it may not at image offset"),
+        "{why}"
+    );
+    assert!(why.contains("; before it: BUG: Bad page state"), "{why}");
+    let made = "code the kernel made faulted, at offset 0x20, stack pointer 0x0\n";
+    assert_eq!(
+        ConsoleWatch::new().feed(made),
+        Some(ConsoleEvent::KernelFault)
+    );
+    // The host's failure, and words of a guest's program, are none.
+    for other in [
+        "the kernel touched its own memory, and the host had none left for it at image offset \
+         0x20, stack pointer 0x0\n",
+        "[   40.1] init: the kernel ran at image offset 0x20\n",
+    ] {
+        assert_eq!(ConsoleWatch::new().feed(other), None, "{other}");
+        assert_eq!(summary(other), None, "{other}");
+    }
 }
 
 #[test]

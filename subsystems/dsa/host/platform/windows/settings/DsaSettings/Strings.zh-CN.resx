@@ -47,7 +47,7 @@
     <value>状态</value>
   </data>
   <data name="GeneralStateCard.Description" xml:space="preserve">
-    <value>Desktop Subsystem for Android™ 在专用的轻量级虚拟机中运行 Android，并在单独的窗口中显示每个应用。</value>
+    <value>Desktop Subsystem for Android™ 将 Android 的内核作为这台电脑的程序运行，并在各自的窗口中显示每个应用。</value>
   </data>
   <data name="StartButton.Content" xml:space="preserve">
     <value>启动</value>
@@ -79,7 +79,7 @@
     <value>此电脑的虚拟化已关闭，因此无法运行 Android。正在使用的 Android 版本会保留。请检查以下三项，然后重新启动电脑：
 1. 在电脑的 UEFI/BIOS 设置中开启虚拟化（Intel VT-x 或 AMD-V）。
 开启后，任务管理器的“性能”&gt;“CPU”中会显示“虚拟化: 已启用”。
-2. 开启 Windows 功能“虚拟机平台”（启用或关闭 Windows 功能）。
+2. 开启 Windows 功能“Windows 虚拟机监控程序平台”（启用或关闭 Windows 功能）。
 3. 启动配置中不能关闭虚拟机监控程序。
 如果 bcdedit 显示“hypervisorlaunchtype Off”，请以管理员身份运行“bcdedit /set hypervisorlaunchtype auto”。</value>
   </data>
@@ -95,13 +95,16 @@
     <value>电脑的 UEFI/BIOS 设置中关闭了虚拟化（Intel VT-x 或 AMD-V）：请在那里开启。开启后，任务管理器的“性能”&gt;“CPU”中会显示“虚拟化: 已启用”。</value>
   </data>
   <data name="LastReason_VirtualizationFeature" xml:space="preserve">
-    <value>Windows 功能“虚拟机平台”已关闭。请开启它（启用或关闭 Windows 功能）。</value>
+    <value>Windows 功能“Windows 虚拟机监控程序平台”已关闭。请开启它（启用或关闭 Windows 功能）。</value>
   </data>
   <data name="LastReason_VirtualizationLaunchOff" xml:space="preserve">
     <value>启动配置阻止了虚拟机监控程序启动（“hypervisorlaunchtype Off”）。请以管理员身份运行“bcdedit /set hypervisorlaunchtype auto”。</value>
   </data>
+  <data name="LastReason_VirtualizationRestart" xml:space="preserve">
+    <value>此电脑的虚拟化已关闭，因此无法运行 Android。正在使用的 Android 版本会保留。Android 所需的设置已经开启，Windows 要在重新启动后才会使用。请重新启动电脑。</value>
+  </data>
   <data name="LastReason_InvalidConfiguration" xml:space="preserve">
-    <value>Windows 拒绝了 Android 虚拟机的设置。请更新或重新安装 DSA。</value>
+    <value>Android 启动所用的设置无效。请更新或重新安装 DSA。</value>
   </data>
   <data name="LastReason_OutOfMemory" xml:space="preserve">
     <value>内存不足，无法启动 Android。请关闭其他应用，然后重试。</value>
@@ -250,113 +253,230 @@
   <data name="MemoryErrorBar.Title" xml:space="preserve">
     <value>无法测量内存</value>
   </data>
-  <data name="MemoryHostHeader.Text" xml:space="preserve">
-    <value>在此电脑上</value>
-  </data>
   <data name="MemoryHostTotalCard.Header" xml:space="preserve">
-    <value>此电脑上的使用量</value>
-  </data>
-  <data name="MemoryHostTotalCard.Description" xml:space="preserve">
-    <value>虚拟机、窗口管理器、图形渲染器、应用窗口和服务当前占用的 RAM。</value>
+    <value>Android 和 DSA 正在使用</value>
   </data>
   <data name="MemoryHostNone.Text" xml:space="preserve">
     <value>Android 未运行，因此不占用此电脑的内存。</value>
   </data>
-  <data name="MemoryGuestHeader.Text" xml:space="preserve">
-    <value>Android 内部</value>
+  <data name="Memory_Split" xml:space="preserve">
+    <value>专用 {0} + 共享 {1}</value>
   </data>
-  <data name="MemoryGuestNoneBar.Title" xml:space="preserve">
-    <value>尚无报告</value>
+  <data name="Memory_SplitUnknown" xml:space="preserve">
+    <value>专用 {0}。无法统计进程共享的内存。</value>
   </data>
-  <data name="MemoryGuestNoneBar.Message" xml:space="preserve">
-    <value>Android 会在启动几分钟后报告其内存使用情况。</value>
+  <data name="Memory_Meaning" xml:space="preserve">
+    <value>专用是每个进程单独拥有的内存，也就是任务管理器显示的数值。共享是多个进程一起使用的内存；任务管理器会略去它。</value>
   </data>
-  <data name="MemoryGuestTotalCard.Header" xml:space="preserve">
-    <value>Android 可用内存</value>
+  <data name="MemoryPart_apps" xml:space="preserve">
+    <value>应用</value>
   </data>
-  <data name="MemoryAvailableOf.Text" xml:space="preserve">
-    <value>可用 / 总计</value>
+  <data name="MemoryPart_system" xml:space="preserve">
+    <value>Android 的系统</value>
   </data>
-  <data name="MemoryTopHeader.Text" xml:space="preserve">
-    <value>占用内存最多的进程</value>
+  <data name="MemoryPart_kernel" xml:space="preserve">
+    <value>Android 的内核</value>
   </data>
-  <data name="Role_Vm" xml:space="preserve">
-    <value>虚拟机（vmmem）</value>
+  <data name="MemoryPart_programs" xml:space="preserve">
+    <value>这台计算机上的 DSA 程序</value>
   </data>
-  <data name="Role_WindowManager" xml:space="preserve">
-    <value>窗口管理器</value>
+  <data name="Memory_Front" xml:space="preserve">
+    <value>前台</value>
   </data>
-  <data name="Role_Renderer" xml:space="preserve">
-    <value>图形渲染器</value>
+  <data name="Memory_Background" xml:space="preserve">
+    <value>后台</value>
   </data>
-  <data name="Role_AppWindow" xml:space="preserve">
-    <value>应用窗口</value>
+  <data name="Memory_Cached" xml:space="preserve">
+    <value>已缓存</value>
   </data>
-  <data name="Role_Service" xml:space="preserve">
-    <value>服务</value>
+  <data name="Memory_Processes" xml:space="preserve">
+    <value>{0} 个进程</value>
   </data>
-  <data name="Role_Other" xml:space="preserve">
-    <value>其他进程</value>
+  <data name="Memory_More" xml:space="preserve">
+    <value>再显示 {0} 项</value>
   </data>
-  <data name="Memory_ProcessDetail" xml:space="preserve">
-    <value>进程 {0}，专用 {1}</value>
+  <data name="Memory_Fewer" xml:space="preserve">
+    <value>收起</value>
   </data>
-  <data name="Memory_ServiceDetail" xml:space="preserve">
-    <value>进程 {0}，专用 {1}。此电脑的所有用户共用。</value>
+  <data name="MemoryRow_kernel" xml:space="preserve">
+    <value>Android 内核</value>
   </data>
-  <data name="Memory_ReportAge" xml:space="preserve">
-    <value>{0} 秒前报告</value>
+  <data name="MemoryRow_kernel_Text" xml:space="preserve">
+    <value>运行 Android 的程序，并决定每个程序可以访问什么</value>
   </data>
-  <data name="Memory_Apps" xml:space="preserve">
-    <value>应用和系统</value>
+  <data name="MemoryRow_shared_memory" xml:space="preserve">
+    <value>程序共享的内存</value>
   </data>
-  <data name="Memory_AppsDetail" xml:space="preserve">
-    <value>内存中 {0}，已压缩 {1}</value>
+  <data name="MemoryRow_shared_memory_Text" xml:space="preserve">
+    <value>Android 的程序之间无需复制就能传递的图像和数据</value>
   </data>
-  <data name="Memory_Cache" xml:space="preserve">
-    <value>缓存</value>
+  <data name="MemoryRow_file_pages" xml:space="preserve">
+    <value>文件内容</value>
   </data>
-  <data name="Memory_CacheDetail" xml:space="preserve">
-    <value>保留在内存中的文件内容。Android 需要内存时会将其释放。</value>
+  <data name="MemoryRow_file_pages_Text" xml:space="preserve">
+    <value>保留在内存中以便立即打开的部分 Android 文件</value>
   </data>
-  <data name="Memory_Kernel" xml:space="preserve">
-    <value>内核缓存</value>
+  <data name="MemoryRow_file_names" xml:space="preserve">
+    <value>文件名</value>
   </data>
-  <data name="Memory_KernelDetail" xml:space="preserve">
-    <value>内核可以按需释放的内核缓存。</value>
+  <data name="MemoryRow_file_names_Text" xml:space="preserve">
+    <value>内核记住的文件和文件夹名称，需要空间时会释放</value>
   </data>
-  <data name="Memory_Shared" xml:space="preserve">
-    <value>共享内存</value>
+  <data name="MemoryRow_kernel_records" xml:space="preserve">
+    <value>内核的记录</value>
   </data>
-  <data name="Memory_SharedDetail" xml:space="preserve">
-    <value>多个进程共用的内存，例如窗口画面和图形缓冲区。使用它的应用关闭后即释放。</value>
+  <data name="MemoryRow_kernel_records_Text" xml:space="preserve">
+    <value>内核对程序、连接和打开的文件所做的记录</value>
   </data>
-  <data name="Memory_Zram" xml:space="preserve">
-    <value>压缩内存</value>
+  <data name="MemoryRow_page_tables" xml:space="preserve">
+    <value>内存映射表</value>
   </data>
-  <data name="Memory_ZramDetail" xml:space="preserve">
-    <value>以压缩形式保存 {0} 的页面</value>
+  <data name="MemoryRow_page_tables_Text" xml:space="preserve">
+    <value>每个程序的内存在哪里</value>
   </data>
-  <data name="Memory_Free" xml:space="preserve">
-    <value>空闲</value>
+  <data name="MemoryRow_thread_stacks" xml:space="preserve">
+    <value>内核栈</value>
   </data>
-  <data name="Memory_FreeDetail" xml:space="preserve">
-    <value>当前没有任何东西在用的内存。Android 会把它还给电脑，因此不占用电脑的内存。</value>
+  <data name="MemoryRow_thread_stacks_Text" xml:space="preserve">
+    <value>内核为每个线程工作时所需的空间</value>
   </data>
-  <data name="Memory_GuestProcessDetail" xml:space="preserve">
-    <value>进程 {0}</value>
+  <data name="MemoryRow_lent" xml:space="preserve">
+    <value>借给图形渲染器的内存</value>
   </data>
-  <data name="Memory_GuestProcessGooglePlay" xml:space="preserve">
-    <value>进程 {0}，Google Play 服务</value>
+  <data name="MemoryRow_lent_Text" xml:space="preserve">
+    <value>Android 和 DSA 的程序共同使用的图像和命令</value>
   </data>
-  <data name="Memory_GooglePlay" xml:space="preserve">
+  <data name="MemoryRow_held_free" xml:space="preserve">
+    <value>占用但未使用</value>
+  </data>
+  <data name="MemoryRow_held_free_Text" xml:space="preserve">
+    <value>太小而无法归还给这台计算机的空闲碎片</value>
+  </data>
+  <data name="MemoryRow_kernel_rest" xml:space="preserve">
+    <value>内核的其余部分</value>
+  </data>
+  <data name="MemoryRow_kernel_rest_Text" xml:space="preserve">
+    <value>内核的代码，以及没有计数器说明的部分</value>
+  </data>
+  <data name="MemoryRow_kernel_all" xml:space="preserve">
+    <value>程序与内核共享的内存</value>
+  </data>
+  <data name="MemoryRow_kernel_all_Text" xml:space="preserve">
+    <value>内核尚未说明其用途</value>
+  </data>
+  <data name="MemoryRow_system_server" xml:space="preserve">
+    <value>Android 系统</value>
+  </data>
+  <data name="MemoryRow_system_server_Text" xml:space="preserve">
+    <value>让应用、窗口、通知和权限正常工作</value>
+  </data>
+  <data name="MemoryRow_surfaceflinger" xml:space="preserve">
+    <value>屏幕合成</value>
+  </data>
+  <data name="MemoryRow_surfaceflinger_Text" xml:space="preserve">
+    <value>把每个窗口显示的内容组合起来</value>
+  </data>
+  <data name="MemoryRow_zygote" xml:space="preserve">
+    <value>应用启动器进程</value>
+  </data>
+  <data name="MemoryRow_zygote_Text" xml:space="preserve">
+    <value>从准备好的副本启动每个应用，使其快速打开</value>
+  </data>
+  <data name="MemoryRow_media" xml:space="preserve">
+    <value>声音、视频和相机</value>
+  </data>
+  <data name="MemoryRow_media_Text" xml:space="preserve">
+    <value>为应用播放和录制</value>
+  </data>
+  <data name="MemoryRow_network" xml:space="preserve">
+    <value>网络</value>
+  </data>
+  <data name="MemoryRow_network_Text" xml:space="preserve">
+    <value>让应用连接到网络、Wi-Fi 和蓝牙</value>
+  </data>
+  <data name="MemoryRow_hardware" xml:space="preserve">
+    <value>硬件服务</value>
+  </data>
+  <data name="MemoryRow_hardware_Text" xml:space="preserve">
+    <value>让 Android 使用这台计算机的屏幕、传感器、声音和其他设备</value>
+  </data>
+  <data name="MemoryRow_storage" xml:space="preserve">
+    <value>存储</value>
+  </data>
+  <data name="MemoryRow_storage_Text" xml:space="preserve">
+    <value>负责文件、应用安装和共享文件夹</value>
+  </data>
+  <data name="MemoryRow_security" xml:space="preserve">
+    <value>密钥和锁</value>
+  </data>
+  <data name="MemoryRow_security_Text" xml:space="preserve">
+    <value>保管应用的密钥并检查屏幕锁</value>
+  </data>
+  <data name="MemoryRow_logging" xml:space="preserve">
+    <value>日志</value>
+  </data>
+  <data name="MemoryRow_logging_Text" xml:space="preserve">
+    <value>记录发生的事情，以便查找故障</value>
+  </data>
+  <data name="MemoryRow_base" xml:space="preserve">
+    <value>基本服务</value>
+  </data>
+  <data name="MemoryRow_base_Text" xml:space="preserve">
+    <value>启动 Android 的服务并让它们互相找到</value>
+  </data>
+  <data name="MemoryRow_providers" xml:space="preserve">
+    <value>联系人、日历和下载</value>
+  </data>
+  <data name="MemoryRow_providers_Text" xml:space="preserve">
+    <value>多个应用使用的数据</value>
+  </data>
+  <data name="MemoryRow_web" xml:space="preserve">
+    <value>网页内容</value>
+  </data>
+  <data name="MemoryRow_web_Text" xml:space="preserve">
+    <value>在应用内显示网页</value>
+  </data>
+  <data name="MemoryRow_dsa_agent" xml:space="preserve">
+    <value>Android 中的 DSA</value>
+  </data>
+  <data name="MemoryRow_dsa_agent_Text" xml:space="preserve">
+    <value>把 Android 与这台计算机连接起来：窗口、剪贴板和文件</value>
+  </data>
+  <data name="MemoryRow_google_play" xml:space="preserve">
     <value>Google Play 服务</value>
   </data>
-  <data name="Memory_GooglePlayDetail" xml:space="preserve">
-    <value>你安装的 Google 应用，{0} 个进程：{1}</value>
+  <data name="MemoryRow_google_play_Text" xml:space="preserve">
+    <value>Google 应用所需的内容：帐号、消息和更新</value>
   </data>
-  <data name="Memory_Unknown" xml:space="preserve">
-    <value>未知</value>
+  <data name="MemoryRow_unnamed" xml:space="preserve">
+    <value>尚无名称的进程</value>
+  </data>
+  <data name="MemoryRow_unnamed_Text" xml:space="preserve">
+    <value>它们刚刚启动，或者 Android 的内核尚未说明它们是什么</value>
+  </data>
+  <data name="MemoryRow_window_manager" xml:space="preserve">
+    <value>窗口管理器</value>
+  </data>
+  <data name="MemoryRow_window_manager_Text" xml:space="preserve">
+    <value>把每个 Android 应用显示为这台计算机的窗口</value>
+  </data>
+  <data name="MemoryRow_renderer" xml:space="preserve">
+    <value>图形渲染器</value>
+  </data>
+  <data name="MemoryRow_renderer_Text" xml:space="preserve">
+    <value>在显卡上绘制应用的图像</value>
+  </data>
+  <data name="MemoryRow_app_windows" xml:space="preserve">
+    <value>应用窗口</value>
+  </data>
+  <data name="MemoryRow_app_windows_Text" xml:space="preserve">
+    <value>每个打开的应用窗口有一个程序</value>
+  </data>
+  <data name="MemoryRow_service" xml:space="preserve">
+    <value>DSA 服务</value>
+  </data>
+  <data name="MemoryRow_service_Text" xml:space="preserve">
+    <value>为这台计算机的所有用户启动和停止 Android，并响应设置应用</value>
   </data>
   <data name="DisplayTitle.Text" xml:space="preserve">
     <value>显示和 GPU</value>
@@ -886,67 +1006,10 @@ DSA 不会附带或转发该转译器。</value>
     <value>内存上限</value>
   </data>
   <data name="MemoryLimitCard.Description" xml:space="preserve">
-    <value>Android 最多可以增长到的内存量。Android 只按需占用内存，用完后会归还。自动：最多为此电脑的内存减去 Windows 保留的部分。从下次启动 Android 时生效。</value>
+    <value>如果想设定上限，这是 Android 最多可以使用的内存。不会预留任何内存：Android 只取所需，其余归还。从下次启动 Android 起生效。</value>
   </data>
   <data name="MemoryLimit_Auto" xml:space="preserve">
-    <value>自动</value>
-  </data>
-  <data name="MemoryVmSizeCard.Header" xml:space="preserve">
-    <value>当前的 Android 虚拟机</value>
-  </data>
-  <data name="MemoryVmSizeCard.Description" xml:space="preserve">
-    <value>虚拟机在此电脑上占用的内存，以及其中 Android 使用的量</value>
-  </data>
-  <data name="MemoryGuestUsedLabel.Text" xml:space="preserve">
-    <value>Android 已使用</value>
-  </data>
-  <data name="MemoryBeyondGuestLabel.Text" xml:space="preserve">
-    <value>空闲，尚未归还</value>
-  </data>
-  <data name="MemoryKernelHeader.Text" xml:space="preserve">
-    <value>Android 的内核</value>
-  </data>
-  <data name="Memory_KernelSlab" xml:space="preserve">
-    <value>内核对象</value>
-  </data>
-  <data name="Memory_KernelSlabDetail" xml:space="preserve">
-    <value>内核为自身数据保留且无法回收的内存</value>
-  </data>
-  <data name="Memory_KernelStacks" xml:space="preserve">
-    <value>线程栈</value>
-  </data>
-  <data name="Memory_KernelStacksDetail" xml:space="preserve">
-    <value>内核为每个运行中的线程保留的工作空间。关闭应用后会减少。</value>
-  </data>
-  <data name="Memory_KernelPageTables" xml:space="preserve">
-    <value>页表</value>
-  </data>
-  <data name="Memory_KernelPageTablesDetail" xml:space="preserve">
-    <value>告诉处理器每个应用的内存位于内存条何处的映射表。关闭应用后会减少。</value>
-  </data>
-  <data name="Memory_KernelVmalloc" xml:space="preserve">
-    <value>内核映射（vmalloc）</value>
-  </data>
-  <data name="Memory_KernelVmallocDetail" xml:space="preserve">
-    <value>内核及其驱动预留的大块缓冲区，用于图形等。不再需要时释放。</value>
-  </data>
-  <data name="Memory_KernelPercpu" xml:space="preserve">
-    <value>每 CPU 数据</value>
-  </data>
-  <data name="Memory_KernelPercpuDetail" xml:space="preserve">
-    <value>内核为每个处理器核心各保留一份的数据。大小在 Android 启动时确定。</value>
-  </data>
-  <data name="Memory_KernelUnaccounted" xml:space="preserve">
-    <value>驱动程序</value>
-  </data>
-  <data name="Memory_KernelUnaccountedDetail" xml:space="preserve">
-    <value>没有任何计数器统计的内存，例如 GPU 和 DMA 缓冲区</value>
-  </data>
-  <data name="Memory_KernelReserved" xml:space="preserve">
-    <value>启动时保留</value>
-  </data>
-  <data name="Memory_KernelReservedDetail" xml:space="preserve">
-    <value>在分配的 {0} 中用于内核代码、页结构和缓冲区；连续区域 {1}</value>
+    <value>无限制</value>
   </data>
   <data name="DiagnosticsHeader.Text" xml:space="preserve">
     <value>诊断</value>
@@ -1935,17 +1998,23 @@ DSA 不会附带或转发该转译器。</value>
   <data name="NetworkTitle.Text" xml:space="preserve">
     <value>网络</value>
   </data>
-  <data name="NetworkStatusCard.Header" xml:space="preserve">
-    <value>Android 的网络</value>
+  <data name="NetworkStatusHeader.Text" xml:space="preserve">
+    <value>状态</value>
   </data>
-  <data name="NetworkRefreshButton.Content" xml:space="preserve">
-    <value>刷新</value>
+  <data name="NetworkConnectionCard.Header" xml:space="preserve">
+    <value>连接</value>
   </data>
-  <data name="Network_ModeNat" xml:space="preserve">
-    <value>通过此电脑连接（NAT）。Android 应用会将其视为不产生流量费用的 Wi-Fi。</value>
+  <data name="Network_ConnectionWired" xml:space="preserve">
+    <value>以太网</value>
   </data>
-  <data name="Network_ModeAdvanced" xml:space="preserve">
-    <value>作为独立设备连接到此电脑的网络（高级网络）。</value>
+  <data name="Network_ConnectionWifi" xml:space="preserve">
+    <value>Wi-Fi</value>
+  </data>
+  <data name="Network_ConnectionCellular" xml:space="preserve">
+    <value>移动数据</value>
+  </data>
+  <data name="Network_ConnectionNone" xml:space="preserve">
+    <value>未连接</value>
   </data>
   <data name="Network_ModeOff" xml:space="preserve">
     <value>Android 未运行，因此还没有网络。</value>
@@ -1953,41 +2022,50 @@ DSA 不会附带或转发该转译器。</value>
   <data name="Network_ModeUnknown" xml:space="preserve">
     <value>DSA 服务未报告网络信息。请更新 DSA 以查看。</value>
   </data>
-  <data name="Network_None" xml:space="preserve">
-    <value>无</value>
-  </data>
-  <data name="Network_DnsHost" xml:space="preserve">
-    <value>由此电脑的解析程序应答，因此其 hosts 文件、VPN 和 DNS 筛选器也适用于 Android 应用。</value>
-  </data>
-  <data name="Network_DnsFallback" xml:space="preserve">
-    <value>此电脑的解析程序没有应答，因此 Android 会询问网络的 DNS 服务器：{0}</value>
-  </data>
-  <data name="NetworkAddressLabel.Text" xml:space="preserve">
-    <value>地址</value>
-  </data>
-  <data name="NetworkDnsLabel.Text" xml:space="preserve">
+  <data name="NetworkDnsCard.Header" xml:space="preserve">
     <value>DNS</value>
   </data>
-  <data name="NetworkGatewayLabel.Text" xml:space="preserve">
-    <value>网关</value>
+  <data name="NetworkPortsCard.Header" xml:space="preserve">
+    <value>应用正在监听的端口</value>
   </data>
-  <data name="NetworkProblemBar.Title" xml:space="preserve">
-    <value>未使用高级网络</value>
+  <data name="NetworkPortsNote.Text" xml:space="preserve">
+    <value>Android 之外的程序可以通过 localhost 访问已打开的端口。每个端口在您打开之前都是关闭的，您的选择会保留到卸载该应用为止。关闭端口后会拒绝新连接，已建立的连接会继续。</value>
   </data>
-  <data name="NetworkAdvancedHeader.Text" xml:space="preserve">
-    <value>高级</value>
+  <data name="NetworkPortsEmpty.Text" xml:space="preserve">
+    <value>目前没有应用在监听端口。</value>
   </data>
-  <data name="AdvancedNetworkingCard.Header" xml:space="preserve">
-    <value>高级网络</value>
+  <data name="Network_PortTitle" xml:space="preserve">
+    <value>{0}，端口 {1}</value>
   </data>
-  <data name="AdvancedNetworkingCard.Description" xml:space="preserve">
-    <value>Android 作为独立设备加入此电脑的网络：其他设备可以访问 Android 应用，Android 应用也可以访问它们。默认关闭。此电脑上的程序始终可以通过上面的地址访问 Android 中的服务器。</value>
+  <data name="Network_PortUnknownApp" xml:space="preserve">
+    <value>未知的 Android 程序</value>
   </data>
-  <data name="NetworkRestartBar.Title" xml:space="preserve">
-    <value>重新启动 Android 以应用更改</value>
+  <data name="Network_PortOpen" xml:space="preserve">
+    <value>已在 {0} 打开</value>
   </data>
-  <data name="NetworkRestartBar.Message" xml:space="preserve">
-    <value>更改将在 Android 下次启动时生效。请在“常规”页面上停止 Android，然后打开一个应用。</value>
+  <data name="Network_PortClosed" xml:space="preserve">
+    <value>已关闭</value>
+  </data>
+  <data name="Network_PortTaken" xml:space="preserve">
+    <value>未打开：{0} 已被占用。请选择其他端口。</value>
+  </data>
+  <data name="Network_PortWaiting" xml:space="preserve">
+    <value>应用再次监听时将在 {0} 打开</value>
+  </data>
+  <data name="Network_PortElsewhere" xml:space="preserve">
+    <value>该应用没有在 localhost 上监听，因此无法打开此端口。</value>
+  </data>
+  <data name="Network_PortNoApp" xml:space="preserve">
+    <value>无法确定这是哪个应用，因此无法打开其端口。</value>
+  </data>
+  <data name="Network_PortShared" xml:space="preserve">
+    <value>这些应用共用一个 Android 用户，因此开关对所有这些应用生效。</value>
+  </data>
+  <data name="NetworkPortField.Text" xml:space="preserve">
+    <value>localhost 上的端口</value>
+  </data>
+  <data name="Network_None" xml:space="preserve">
+    <value>无</value>
   </data>
   <data name="NetworkCertificatesHeader.Text" xml:space="preserve">
     <value>受信任的证书</value>

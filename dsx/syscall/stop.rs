@@ -8,7 +8,11 @@
 //! sleeps on the line and stops the threads in the marked places. The stopped thread then
 //! says so on its own channel, where the kernel tells it what to do.
 //!
-//! Until a stop is asked, nothing runs on either side: the process's thread sleeps, and the
+//! The line has one mark more, for the process as a whole: that it apply what the kernel queued
+//! for it ([`Stops::apply`]). A process whose threads all wait has it so at once, and the
+//! kernel's side does not wait for it.
+//!
+//! Until something is asked, nothing runs on either side: the process's thread sleeps, and the
 //! kernel's side holds no thread for the line at all.
 
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -34,6 +38,7 @@ const _: () = assert!(crate::Compartment::MAX_THREADS <= PLACES);
 pub(crate) struct Marks {
     asked: [AtomicU64; WORDS],
     asleep: AtomicU32,
+    apply: AtomicU32,
 }
 
 /// One end of a guest process's line of stops. The same type serves both ends: the kernel's
@@ -77,14 +82,26 @@ impl Stops {
             return;
         };
         word.fetch_or(1 << (place % 64), Ordering::SeqCst);
-        if marks.asleep.swap(0, Ordering::SeqCst) == 1 {
+        self.asked();
+    }
+
+    /// Asks that the process apply what the kernel's side queued before this call. Asked more than
+    /// once before the process gets to it, it does so once.
+    pub fn apply(&self) {
+        self.shared.marks().apply.store(1, Ordering::SeqCst);
+        self.asked();
+    }
+
+    /// Wakes the process's side if it sleeps, after a mark was set.
+    fn asked(&self) {
+        if self.shared.marks().asleep.swap(0, Ordering::SeqCst) == 1 {
             self.shared.wake();
         }
     }
 
-    /// Waits until a stop is asked and returns the places asked for since the last time,
-    /// each once.
-    pub fn next(&self) -> Places {
+    /// Waits until something is asked and returns the places that a stop was asked for since the
+    /// last time, each once, and whether the process is to apply what is queued for it.
+    pub fn next(&self) -> (Places, bool) {
         let marks = self.shared.marks();
         loop {
             let asked = Places(std::array::from_fn(|word| {
@@ -94,16 +111,15 @@ impl Stops {
                     _ => marks.asked[word].swap(0, Ordering::SeqCst),
                 }
             }));
-            if asked.0.iter().any(|&word| word != 0) {
-                return asked;
+            let apply = marks.apply.swap(0, Ordering::SeqCst) != 0;
+            if apply || asked.0.iter().any(|&word| word != 0) {
+                return (asked, apply);
             }
             // The kernel's side sets a mark and then reads this flag; this side sets the flag
             // and then reads the marks. One of the two always sees the other.
             marks.asleep.store(1, Ordering::SeqCst);
-            if marks
-                .asked
-                .iter()
-                .any(|word| word.load(Ordering::SeqCst) != 0)
+            if marks.apply.load(Ordering::SeqCst) != 0
+                || (marks.asked.iter()).any(|word| word.load(Ordering::SeqCst) != 0)
             {
                 marks.asleep.store(0, Ordering::SeqCst);
                 continue;

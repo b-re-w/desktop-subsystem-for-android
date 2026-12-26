@@ -24,10 +24,17 @@
  *
  * A thread whose calls something follows lets none of them pass: a debugger, the audit of
  * system calls, and its own seccomp filters for the calls they may refuse (pass_judge says
- * which). The descriptor table is the process's, and the futex queues, the monotonic clock and
- * the scheduler are the host's, so no fact has two owners.
+ * which). A process in a time namespace of its own has another monotonic clock than the host, so
+ * its calls that read that clock, and those that wait on a futex until a time on it, come here
+ * too. A call on a futex that came here goes on in the host's queues all the same, so that one
+ * queue holds all who wait (pass_here.c).
+ * The descriptor table is the process's, and the futex queues, the monotonic clock and
+ * the scheduler are the host's, so no fact has two owners. Barriers (membarrier) are the host's
+ * as well; what a process registered itself with for them is kept here for the processes it
+ * makes, which the host cannot know (hosted_pass_barrier).
  */
 
+#include <linux/bitops.h>
 #include <linux/cred.h>
 #include <linux/fdtable.h>
 #include <linux/file.h>
@@ -36,6 +43,7 @@
 #include <linux/init.h>
 #include <linux/mm.h>
 #include <linux/notifier.h>
+#include <linux/nsproxy.h>
 #include <linux/resource.h>
 #include <linux/sched.h>
 #include <linux/sched/mm.h>
@@ -45,9 +53,11 @@
 #include <linux/security.h>
 #include <linux/slab.h>
 #include <linux/spinlock.h>
+#include <linux/time_namespace.h>
 #include <linux/uaccess.h>
 #include <linux/xarray.h>
 #include <uapi/linux/filter.h>
+#include <uapi/linux/membarrier.h>
 #include <uapi/linux/prctl.h>
 
 #include <asm/host.h>
@@ -83,8 +93,8 @@ static LIST_HEAD(passing);
 static DEFINE_SPINLOCK(passing_lock);
 
 /*
- * Counts the changes that take every right away: a new SELinux policy or enforcing, and a new
- * watch of a file system. A right is only given when the count is what it was when the call
+ * Counts the changes that take every right away: a new SELinux policy or enforcing, a new watch
+ * of a file system, and a folder of the host that goes. A right is only given when the count is what it was when the call
  * that showed it began.
  */
 static atomic_long_t changes = ATOMIC_LONG_INIT(0);
@@ -164,6 +174,17 @@ static void take_away_where(bool (*unfit)(struct pass_record *record, unsigned l
 static bool every(struct pass_record *record, unsigned long arg)
 {
 	return true;
+}
+
+static bool in_file_system(struct pass_record *record, unsigned long arg)
+{
+	return file_inode(record->file)->i_sb == (struct super_block *)arg;
+}
+
+void hosted_pass_forget(struct super_block *sb)
+{
+	if (passes())
+		take_away_where(in_file_system, (unsigned long)sb);
 }
 
 static bool watched(struct pass_record *record, unsigned long arg)
@@ -402,8 +423,7 @@ static bool pass_device_again(struct pt_regs *regs, unsigned long number)
 		return false;
 	}
 	fput(file);
-	hosted_syscall_again(regs, false);
-	thread->changed = true;
+	hosted_call_again(false);
 	return true;
 }
 
@@ -493,7 +513,7 @@ static void narrow(unsigned long *narrowed, bool all, bool all_threads)
 		}
 		rcu_read_unlock();
 	}
-	hosted_host->pass_narrow(thread->guest, narrowed, all, all_threads);
+	hosted_host->pass_narrow(thread->guest, narrowed, all ? HOSTED_NARROW_ALL : 0, all_threads);
 }
 
 /*
@@ -600,13 +620,47 @@ void hosted_pass_after(struct pt_regs *regs, unsigned long number)
 	kfree(filter);
 }
 
+/* The commands of membarrier() that register the process. */
+#define REGISTERING	(MEMBARRIER_CMD_REGISTER_GLOBAL_EXPEDITED |		\
+			 MEMBARRIER_CMD_REGISTER_PRIVATE_EXPEDITED |		\
+			 MEMBARRIER_CMD_REGISTER_PRIVATE_EXPEDITED_SYNC_CORE |	\
+			 MEMBARRIER_CMD_REGISTER_PRIVATE_EXPEDITED_RSEQ)
+
+long hosted_pass_barrier(const unsigned long *arguments)
+{
+	unsigned long thread = current->thread.guest;
+	/* The kernel takes the low half of each. */
+	unsigned int command = arguments[0];
+	long result = hosted_host->device_start(thread, __NR_membarrier, arguments);
+
+	if (result >= 0) {
+		/* Let go: the task waits for the thread to ask, holding no processor. */
+		if (result)
+			hosted_guest_away();
+		result = hosted_host->device_called(thread);
+	}
+	/* Threads of the process may register it at once, each for its own command. */
+	if (!result && command && !(command & (command - 1)) && (command & REGISTERING))
+		set_bit(__ffs(command), &current->mm->context.barriers);
+	return result;
+}
+
+static bool in_time_namespace(void)
+{
+#ifdef CONFIG_TIME_NS
+	return current->nsproxy && current->nsproxy->time_ns != &init_time_ns;
+#else
+	return false;
+#endif
+}
+
 /* Each time before the thread runs its code: what it was given still holds, or it goes. */
 void hosted_pass_enter(void)
 {
 	struct thread_struct *thread = &current->thread;
 	struct hosted_passes *given;
 	struct pass_record *record;
-	unsigned long tid, fd;
+	unsigned long fd;
 
 	if (!passes())
 		return;
@@ -619,18 +673,20 @@ void hosted_pass_enter(void)
 		thread->pass_told = true;
 		narrow(none, true, false);
 	}
+	/* Every thread of a process that went into a time namespace is in it, and comes by here. */
+	if (!thread->pass_timed && in_time_namespace()) {
+		thread->pass_timed = true;
+		thread->pass_told = false;
+	}
 	/* A new host thread has none of the narrowing its filters ask for. */
 	if (!thread->pass_told) {
+		unsigned long ways = (thread->pass_all ? HOSTED_NARROW_ALL : 0) |
+				     (thread->pass_timed ? HOSTED_NARROW_MONOTONIC : 0);
+
 		thread->pass_told = true;
-		if (thread->pass_all ||
-		    memchr_inv(thread->pass_narrowed, 0, sizeof(thread->pass_narrowed)))
-			hosted_host->pass_narrow(thread->guest, thread->pass_narrowed,
-						 thread->pass_all, false);
-	}
-	tid = (unsigned long)current->clear_child_tid;
-	if (tid != thread->pass_tid) {
-		thread->pass_tid = tid;
-		hosted_host->guest_clear_tid(thread->guest, tid);
+		if (ways || memchr_inv(thread->pass_narrowed, 0, sizeof(thread->pass_narrowed)))
+			hosted_host->pass_narrow(thread->guest, thread->pass_narrowed, ways,
+						 false);
 	}
 	given = READ_ONCE(current->mm->context.passes);
 	if (!given)

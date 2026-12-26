@@ -13,6 +13,7 @@ use crate::compositor::window_hosts::{
 };
 use crate::compositor::window_monitor::{ClosedSize, DesktopMonitor};
 use crate::keys::KeysOutcome;
+use crate::screenshot::{CaptureAsk, FrameCapture, WindowPicture};
 use crate::tasks::{AppInfo, Bounds, PinShortcutRequest, Task, TaskEvent, TaskRequest};
 
 /// A platform that records what it is asked, with a clock the tests move.
@@ -37,6 +38,9 @@ struct Fake {
     /// How many more requests reach the guest; `None` for all of them.
     requests_reach: Option<usize>,
     tried: usize,
+    /// Each frame the guest was asked for: the task, and how many displays had a route and how
+    /// many messages the window hosts had been sent by then.
+    frames_asked: Vec<(i32, usize, usize)>,
     installed: Vec<String>,
     /// The apps' requests to pin a shortcut, by request.
     pins: Vec<u32>,
@@ -159,6 +163,10 @@ impl Platform for Fake {
             Some(0) => return false,
             Some(left) => *left -= 1,
             None => {}
+        }
+        if let TaskRequest::RequestFrame { task_id } = &request {
+            let asked = (*task_id, self.routes.len(), self.sent.len());
+            self.frames_asked.push(asked);
         }
         self.requests.push(request);
         true
@@ -300,6 +308,24 @@ impl Platform for Fake {
         self.call(format!("sized {task_id}"));
         self.sized.push((task_id, size));
     }
+
+    fn own_host(&mut self, _package: &str) -> Option<(HostId, Self::Link)> {
+        None
+    }
+
+    fn programs_take_app_names(&self) -> bool {
+        true
+    }
+
+    fn opened_dpi(&mut self, _window: i32) -> Option<u32> {
+        None
+    }
+
+    fn knows_opening_monitor(&self) -> bool {
+        true
+    }
+
+    fn app_changed(&mut self, _app: &Self::App) {}
 }
 
 const PACKAGE: &str = "com.example.notes";
@@ -626,6 +652,61 @@ fn fr4_the_end_of_a_drag_that_resized_the_task_asks_once_more() {
 }
 
 #[test]
+fn fr4_the_first_frame_of_a_snapped_windows_size_reconfigures_its_task_without_waiting_for_a_look()
+{
+    use crate::compositor::resize_queue::DrawnFrames;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    let mut manager = with_window();
+    let drawn = DrawnFrames::new();
+    let wakes = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&wakes);
+    manager.watch_frames(drawn.clone(), move || {
+        counted.fetch_add(1, Ordering::SeqCst);
+    });
+    let task = task(7);
+    let bounds = task.bounds;
+    drawn.frame_drawn(
+        7,
+        (
+            (bounds.right - bounds.left) as u32,
+            (bounds.bottom - bounds.top) as u32,
+        ),
+    );
+    let snapped = FromHost::Resized {
+        task_id: 7,
+        width: 800,
+        height: 500,
+    };
+    report(&mut manager, snapped);
+    let taken = Task {
+        bounds: Bounds {
+            right: bounds.left + 800,
+            bottom: bounds.top + 500,
+            ..bounds
+        },
+        ..task
+    };
+    task_event(&mut manager, TaskEvent::Updated(taken));
+    let end = TaskRequest::Resize {
+        task_id: 7,
+        width: 800,
+        height: 500,
+        live: false,
+    };
+    assert!(!asked(&manager, &end), "the app has not drawn the size yet");
+    assert_eq!(wakes.load(Ordering::SeqCst), 0);
+    // The frame wakes the loop, which the clock has not moved for.
+    drawn.frame_drawn(7, (800, 500));
+    assert_eq!(wakes.load(Ordering::SeqCst), 1);
+    step(&mut manager, ManagerEvent::Look);
+    assert_eq!(times_asked(&manager, &end), 1);
+    step(&mut manager, ManagerEvent::Look);
+    assert_eq!(times_asked(&manager, &end), 1);
+}
+
+#[test]
 fn fr4_a_held_window_says_so_in_the_log_both_ways() {
     let mut manager = with_window();
     report(
@@ -665,6 +746,90 @@ fn fr4_the_room_a_window_has_is_kept_for_later_and_asks_nothing_now() {
     report(&mut manager, room);
     assert_eq!(manager.platform().requests.len(), requests);
     assert_eq!(manager.platform().sent.len(), sent);
+}
+
+#[test]
+fn l_fr4_what_an_app_asks_of_its_window_goes_to_the_window_once() {
+    use dsx_window::window_words::{WindowCall, WindowWord};
+    let word = WindowWord::Call(WindowCall::Move);
+    let mut manager = with_window();
+    manager.handle(ManagerEvent::Word {
+        task_id: 7,
+        word: word.clone(),
+    });
+    let of = |task_id| ToHost::Word {
+        task_id,
+        word: word.clone(),
+    };
+    let sent = |manager: &Manager<Fake>, task_id| {
+        let message = of(task_id);
+        let sent = &manager.platform().sent;
+        sent.iter().filter(|(_, sent)| *sent == message).count()
+    };
+    assert_eq!(sent(&manager, 7), 1);
+    // A task without a window has nobody to ask.
+    manager.handle(ManagerEvent::Word {
+        task_id: 99,
+        word: word.clone(),
+    });
+    assert_eq!(sent(&manager, 99), 0);
+}
+
+#[test]
+fn l_fr4_the_place_of_a_window_that_says_it_reaches_the_guest() {
+    let mut manager = with_window();
+    let place = dsx_window::window_words::WindowPlace {
+        left: 100,
+        top: 50,
+        width: 640,
+        height: 480,
+        maximized: true,
+        ..Default::default()
+    };
+    report(&mut manager, FromHost::Placed { task_id: 7, place });
+    assert!(asked(
+        &manager,
+        &TaskRequest::WindowPlaced { task_id: 7, place }
+    ));
+}
+
+/// Android is told a task's size and nothing of where its window is, nor which is the active
+/// one, as in 1.0.0.
+#[test]
+fn fr4_androids_windows_never_say_where_they_are() {
+    const FOLLOWS: bool = crate::GUEST_MODEL.follows_windows;
+    assert!(!std::hint::black_box(FOLLOWS));
+    let mut manager = with_window();
+    report(
+        &mut manager,
+        FromHost::Focus {
+            task_id: 7,
+            focused: true,
+        },
+    );
+    assert!(!(manager.platform().requests.iter())
+        .any(|request| matches!(request, TaskRequest::ActiveWindow { .. })));
+}
+
+/// Android takes characters and key events, and F11 is the window's, as in 1.0.0.
+#[test]
+fn fr16_androids_windows_send_characters_and_key_events_not_places() {
+    const BY_PLACE: bool = crate::GUEST_MODEL.types_itself;
+    assert!(!std::hint::black_box(BY_PLACE));
+}
+
+/// The user's close closes an Android window at once, as in 1.0.0.
+#[test]
+fn fr3_androids_apps_are_not_asked_whether_their_window_may_close() {
+    const ASKED: bool = crate::GUEST_MODEL.apps_decide_to_close;
+    assert!(!std::hint::black_box(ASKED));
+}
+
+/// Every item of 1.0.0 is in Android's window menu, and the key map's.
+#[test]
+fn fr22_androids_windows_offer_the_whole_window_menu() {
+    use crate::compositor::window_menu::GuestMenu;
+    assert_eq!(crate::GUEST_MODEL.menu, GuestMenu::WHOLE);
 }
 
 #[test]
@@ -709,6 +874,169 @@ fn fr10_a_minimized_window_releases_its_frames_and_lets_android_sleep() {
     assert_eq!(manager.platform().routes.len(), 1);
     let last = manager.platform().requests.last();
     assert_eq!(last, Some(&TaskRequest::WindowsShown { shown: true }));
+}
+
+/// A manager whose platform gives a minimized window's frames up, or keeps them, with task 7's
+/// window minimized.
+fn with_minimized_window(drops_minimized: bool) -> Manager<Fake> {
+    let fake = Fake {
+        drops_minimized,
+        ..Fake::new()
+    };
+    let mut manager = with_window_on(fake);
+    minimize(&mut manager);
+    manager
+}
+
+fn minimize(manager: &mut Manager<Fake>) {
+    let hidden = FromHost::Shown {
+        task_id: 7,
+        shown: false,
+    };
+    report(manager, hidden);
+}
+
+/// The service asks for the picture `capture_id` of task 7, or says something else of it.
+fn picture(manager: &mut Manager<Fake>, capture_id: u64, ask: CaptureAsk) {
+    let event = TaskEvent::CaptureFrame {
+        task_id: 7,
+        capture_id,
+        ask,
+    };
+    task_event(manager, event);
+}
+
+/// The window host gives the picture `capture_id` of task 7.
+fn captured(manager: &mut Manager<Fake>, capture_id: u64) {
+    let capture = FrameCapture::of(capture_id, (4, 2), (1, 1), true, || Ok(vec![1]));
+    let captured = FromHost::FrameCaptured {
+        task_id: 7,
+        capture,
+    };
+    report(manager, captured);
+}
+
+/// What the window hosts were asked of pictures, in order.
+fn pictures_asked(manager: &Manager<Fake>) -> Vec<(u64, WindowPicture)> {
+    manager
+        .platform()
+        .sent
+        .iter()
+        .filter_map(|(_, message)| match message {
+            ToHost::Capture {
+                capture_id,
+                picture,
+                ..
+            } => Some((*capture_id, *picture)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn fr45_a_picture_of_a_minimized_window_is_of_a_frame_drawn_for_it() {
+    for drops_minimized in [true, false] {
+        let mut manager = with_minimized_window(drops_minimized);
+        let kept = usize::from(!drops_minimized);
+        assert_eq!(manager.platform().routes.len(), kept);
+        manager.platform_mut().frames_asked.clear();
+        picture(&mut manager, 40, CaptureAsk::Frame);
+        assert_eq!(pictures_asked(&manager), [(40, WindowPicture::Next)]);
+        // The app may be at rest: it is asked to draw once, when its window already waits for
+        // the frame and the frame has a way there.
+        let sent = manager.platform().sent.len();
+        assert_eq!(manager.platform().frames_asked, [(7, 1, sent)]);
+        captured(&mut manager, 40);
+        let last = manager.platform().requests.last();
+        assert!(
+            matches!(last, Some(TaskRequest::AnswerCapture(answer)) if answer.capture_id == 40)
+        );
+        assert_eq!(manager.platform().routes.len(), kept, "nothing is held");
+        assert_eq!(manager.platform().frames_asked.len(), 1);
+    }
+}
+
+#[test]
+fn fr45_a_shown_windows_picture_is_the_frame_it_shows() {
+    let mut manager = with_window_on(Fake {
+        drops_minimized: true,
+        ..Fake::new()
+    });
+    manager.platform_mut().frames_asked.clear();
+    // Covered by another window, or on another screen, it is still shown.
+    manager.platform_mut().covered = [7].into();
+    picture(&mut manager, 40, CaptureAsk::Frame);
+    assert_eq!(pictures_asked(&manager), [(40, WindowPicture::Shown)]);
+    assert!(manager.platform().frames_asked.is_empty());
+}
+
+#[test]
+fn fr45_a_minimized_windows_frames_stop_with_the_last_picture_of_it() {
+    let mut manager = with_minimized_window(true);
+    picture(&mut manager, 40, CaptureAsk::Frame);
+    picture(&mut manager, 41, CaptureAsk::Frame);
+    captured(&mut manager, 40);
+    assert_eq!(manager.platform().routes.len(), 1, "the other still waits");
+    // The service waits for it no longer.
+    picture(&mut manager, 41, CaptureAsk::Ended);
+    assert!(manager.platform().routes.is_empty());
+    assert_eq!(
+        pictures_asked(&manager).last(),
+        Some(&(41, WindowPicture::Ended))
+    );
+    // Its scale alone needs no frame.
+    picture(&mut manager, 42, CaptureAsk::Scale);
+    assert!(manager.platform().routes.is_empty());
+    assert_eq!(pictures_asked(&manager).len(), 3);
+}
+
+#[test]
+fn fr45_a_minimized_windows_frames_stop_when_the_service_that_asked_is_gone() {
+    let mut manager = with_minimized_window(true);
+    picture(&mut manager, 40, CaptureAsk::Frame);
+    let current = vec![
+        TaskEvent::App(app()),
+        TaskEvent::Updated(task(7)),
+        TaskEvent::Frames {
+            task_id: 7,
+            display_id: 3,
+        },
+    ];
+    step(&mut manager, ManagerEvent::Sync(current));
+    assert_eq!(manager.windows(), [7]);
+    assert!(manager.platform().routes.is_empty());
+    assert_eq!(
+        pictures_asked(&manager).last(),
+        Some(&(40, WindowPicture::Ended))
+    );
+}
+
+#[test]
+fn fr45_a_picture_of_a_minimized_window_that_goes_is_answered_so() {
+    let mut manager = with_minimized_window(true);
+    picture(&mut manager, 40, CaptureAsk::Frame);
+    task_event(&mut manager, TaskEvent::Removed { task_id: 7 });
+    assert!(asked(
+        &manager,
+        &TaskRequest::AnswerCapture(FrameCapture::no_window(40))
+    ));
+    assert!(manager.platform().routes.is_empty());
+}
+
+#[test]
+fn fr45_a_window_shown_again_while_its_picture_waits_keeps_its_frames() {
+    let mut manager = with_minimized_window(true);
+    picture(&mut manager, 40, CaptureAsk::Frame);
+    let shown = FromHost::Shown {
+        task_id: 7,
+        shown: true,
+    };
+    report(&mut manager, shown);
+    captured(&mut manager, 40);
+    assert_eq!(manager.platform().routes.len(), 1);
+    // Minimizing alone stops the frames, as before any picture.
+    minimize(&mut manager);
+    assert!(manager.platform().routes.is_empty());
 }
 
 #[test]
@@ -1253,6 +1581,17 @@ fn fr3_a_close_that_did_not_reach_android_opens_the_window_again() {
         "the request to end task 7 did not reach Android; its window opens again"
     ));
     assert_eq!(manager.platform().started.len(), 2);
+    assert_eq!(manager.windows(), vec![7]);
+}
+
+#[test]
+fn nfr1_a_request_from_outside_the_windows_goes_out_as_it_is() {
+    let mut manager = with_window();
+    let request = TaskRequest::GraphicsWaits {
+        process_ids: vec![40],
+    };
+    step(&mut manager, ManagerEvent::Ask(request.clone()));
+    assert_eq!(times_asked(&manager, &request), 1);
     assert_eq!(manager.windows(), vec![7]);
 }
 

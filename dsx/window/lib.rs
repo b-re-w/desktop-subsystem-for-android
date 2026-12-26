@@ -7,6 +7,8 @@
 //!   keys, text input and the pointer lock.
 //! - [`app_windows`]: a user's window settings for each app, and what a task's window does
 //!   with them.
+//! - [`ax`]: what a node of a task's tree is to macOS' accessibility clients, and what their
+//!   actions ask of the guest.
 //! - [`compositor`]: the rules a task window's frames follow on their way to the screen.
 //! - [`drag`]: files and text an app drags out of its window onto the host.
 //! - [`guest_model`]: what one guest gives the window layer, its name, its display's numbers
@@ -34,6 +36,7 @@
 //!   subsystem says.
 //! - [`screenshot`]: the picture a screenshot of a window takes, and the name it is saved
 //!   under.
+//! - `shell_link` (Windows): the shortcuts of the start menu, written and read.
 //! - [`stack_tray`]: the rules of the subsystem's own icon in the notification area: its menu,
 //!   its tooltip, and what [Stop all] and [Start] do.
 //! - [`still_frames`]: when a stream of frames has stopped, with one timer and no cost per
@@ -44,6 +47,10 @@
 //!   what a person typed.
 //! - [`touch_gestures`]: whether the user's window manager can turn the host's own touch
 //!   gestures off while a task window is in front.
+//! - [`window_words`]: what some guests say of their windows and hear of them, beyond a task's
+//!   own words: where a window is on the desktop, and what an app asks of its window.
+//! - [`tree_watch`]: when a task window reads its guest's accessibility tree, and the watch that
+//!   reads it.
 //! - [`window_manager`]: keeping a user's window manager running while their guest runs.
 //! - Windows only: [`foreground`] (passing the right to take the foreground to the window
 //!   manager), [`scheduling`] (keeping the window code off efficiency scheduling),
@@ -61,6 +68,7 @@ pub mod accessibility;
 #[path = "app_window.mingw.rs"]
 pub mod app_window;
 pub mod app_windows;
+pub mod ax;
 pub mod background_apps;
 pub mod compositor;
 pub mod drag;
@@ -68,6 +76,7 @@ pub mod flyout;
 #[cfg(windows)]
 #[path = "foreground.mingw.rs"]
 pub mod foreground;
+pub mod gestures;
 pub mod guest_model;
 pub mod ime;
 pub mod input;
@@ -91,6 +100,9 @@ pub mod records;
 pub mod scheduling;
 pub mod screenshot;
 #[cfg(windows)]
+#[path = "shell_link.mingw.rs"]
+pub mod shell_link;
+#[cfg(windows)]
 #[path = "single_instance.mingw.rs"]
 pub mod single_instance;
 pub mod stack_tray;
@@ -98,6 +110,7 @@ pub mod still_frames;
 pub mod tasks;
 pub mod text_edit;
 pub mod touch_gestures;
+pub mod tree_watch;
 pub mod ui_automation;
 pub mod ui_text;
 pub mod widget_stacks;
@@ -110,4 +123,5 @@ pub mod window_monitors;
 #[cfg(windows)]
 #[path = "window_names.mingw.rs"]
 pub mod window_names;
+pub mod window_words;
 pub mod wm;

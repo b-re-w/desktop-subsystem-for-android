@@ -389,6 +389,10 @@ struct V4l2Stream {
 }
 
 impl CameraStream for V4l2Stream {
+    fn releaser(&self) -> Option<Box<dyn Fn() + Send>> {
+        Some(Box::new(self.capture.stopper()))
+    }
+
     fn next(&mut self) -> Result<Frame, String> {
         let format = self.capture.format;
         self.capture

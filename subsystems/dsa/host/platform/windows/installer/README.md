@@ -6,9 +6,9 @@ and the .NET SDK, build tools that are not shipped with DSA.
 
 ```
 dotnet tool install --global wix --version 5.0.2
-pwsh subsystems/dsa/host/platform/windows/installer/build.ps1 -Version 0.1.0 -Kernel bzImage `
+pwsh subsystems/dsa/host/platform/windows/installer/build.ps1 -Version 0.1.0 -Kernel vmlinux `
     -GfxstreamBackend .scratch/build-host/dist/lib `
-    -ListUrl https://.../images.json -TrustedKey <public key> -AndroidMajor 17 `
+    -ListUrl https://.../hosted-images.json -TrustedKey <public key> -AndroidMajor 17 `
     -ProgramListUrl https://.../program-stable.json `
     -PrereleaseProgramListUrl https://.../program-prerelease.json -Channel prerelease
 ```
@@ -63,6 +63,24 @@ copies only `setup.exe` itself, because the package is embedded in it.)
   list beside the stable one and installs the higher version. `-Channel` (`stable` or
   `prerelease`) records the channel the installer is published on; a first installation
   starts on it, and an upgrade keeps the channel the computer has.
+- Makes three rules in Windows' firewall for `dsa-process.exe`, the program every Android
+  process runs as: connections from private networks are allowed, and those from public
+  networks and from domain networks (a company's) are blocked. So Windows does not ask when an
+  app starts to listen. No other program of DSA's listens for other computers, so none has a
+  rule. The rules are named "Desktop Subsystem for Android apps (private networks)", "(public
+  networks)" and "(domain networks)", and cover every protocol and port.
+  - The package makes them once (`dsa-hostd set-firewall-rules`) and records that as
+    `FirewallRules` under `HKLM\SOFTWARE\thisisthepy\DSA`. An update or a repair changes
+    nothing after that, and does not make a rule again that the user removed. Uninstalling
+    removes every rule of the program, once it can no longer be cancelled, and installing
+    again makes them anew.
+  - Where the program already has rules, because the user answered Windows' question for an
+    earlier build, those stay and none is added.
+  - To let others in on public networks, open the rule for public networks in Windows Defender
+    Firewall with Advanced Security (Inbound Rules) and choose Allow the connection. A second
+    rule that allows it is not enough, because Windows weighs a rule that blocks above one that
+    allows. For one network that is trusted, set that network to private in Windows' settings
+    instead.
 - Keeps each user's Android disk in their own profile, as
   `%LOCALAPPDATA%\DSA\android.vhdx`, the way WSL keeps each user's distributions. The
   service creates it the first time that user starts Android, and gives the VM access to
@@ -110,9 +128,7 @@ copies only `setup.exe` itself, because the package is embedded in it.)
   `C:\Program Files\DSA\NOTICE.txt`.
 - Keeps the image in `image.cab` beside the MSI, because an MSI holds at most 2 GB.
   `setup.exe` carries both.
-- Lets Hyper-V's virtual machines (`S-1-5-83-0`) read the kernel and the images, which a VM
-  needs to boot from them. `C:\ProgramData\DSA` is otherwise for SYSTEM and Administrators
-  only.
+- Keeps `C:\ProgramData\DSA` for SYSTEM and Administrators only.
 - Replaces every program file on every installation, upgrade and repair, even one whose
   version is higher or that was changed after it was installed. Before that it ends every
   DSA program still running from them in every session (the window manager, the app
@@ -123,13 +139,12 @@ copies only `setup.exe` itself, because the package is embedded in it.)
   product to Windows Installer, so it replaces the one before it rather than repairing it.
   `msiexec /i dsa-<version>.msi REINSTALL=ALL REINSTALLMODE=vamus` does the same for a newer
   build, and repairs the build that is installed when it is the same package.
-- Registers nothing for the VMs' Hyper-V sockets under
-  `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Virtualization\GuestCommunicationServices`.
-  The service writes who may use each port into each VM's own document instead, for that
-  VM's user alone. Earlier versions registered their ports there for every user of the
-  computer, so every installation, upgrade, repair and uninstall removes those keys. It
-  removes only DSA's service IDs whose `ElementName` is still the one DSA wrote, so another
-  program's key for the same port stays; a key already gone is not an error.
+- Removes the Hyper-V socket registrations of versions that ran Android in a VM, under
+  `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Virtualization\GuestCommunicationServices`,
+  on every installation, upgrade, repair and uninstall. Those versions registered their ports
+  there for every user of the computer; DSA registers nothing there now. It removes only DSA's
+  service IDs whose `ElementName` is still the one DSA wrote, so another program's key for the
+  same port stays; a key already gone is not an error.
 - Removes the images, the settings and each user's files only on a real uninstall. A repair
   (`msiexec /fa`, or Repair in Installed apps), a reinstall, a change and an upgrade keep
   them.
@@ -170,7 +185,9 @@ licence to build with it. WiX 5 is under the Microsoft Reciprocal License only.
 
 ## The setup screens
 
-`setup-ui/` is the program behind `setup.exe`'s window: a managed bootstrapper application
+`setup-ui/` is the program behind `setup.exe`'s window. The window itself, the run and the question
+about virtualization are every subsystem's (`dsx/setup/window.mingw/`); `setup-ui/` holds DSA's
+names, words, accent colour and folders page. It is a managed bootstrapper application
 for WiX 5's engine, written in C# with WPF. The engine starts it as its own process
 (`DsaSetup.exe`) and drives it through `WixToolset.BootstrapperApplicationApi`. It runs on
 .NET Framework 4.7.2, which every supported Windows 10 and 11 already has, so setup
@@ -233,9 +250,9 @@ component breaks this rule:
 - A component linked into a DSA program must carry a permissive licence from the allow list
   there. A file-level reciprocal licence (MS-RL) is allowed only for a component shipped
   unmodified. A GPL licence is allowed only for a separate program whose corresponding
-  source ships beside it: the guest kernel, which runs in its own virtual machine and is
-  never linked with DSA code. Every release that ships it (the installer and each Android
-  image) carries `kernel-source.tar.gz`, made by `dsa/kernel/source-bundle.sh`, and
+  source ships beside it: the kernel Android runs with, which `dsa-kernel.exe` loads and runs as
+  a program of the computer and which no DSA program is linked with. Every release that ships it
+  carries its source, made by `.github/scripts/kernel/hosted-source-bundle.sh`, and
   `licenses\kernel-source-offer.txt` says where that asset is.
 
 The bundle also has `third-party-components.txt`, which lists those components with their

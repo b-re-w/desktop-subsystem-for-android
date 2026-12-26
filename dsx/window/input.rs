@@ -8,6 +8,8 @@
 //! window must hold on to the mouse while a button is down. Nothing here names a window
 //! system, so the rules run in tests and in whichever process owns the window.
 
+use std::time::Instant;
+
 use dsx_protocol::control;
 use dsx_protocol::host_api::types as wire;
 
@@ -35,6 +37,7 @@ pub mod view;
 // host so their rules run in tests anywhere; the keyboard layout comes from libxkbcommon, Linux
 // only.
 pub mod seat_keys;
+pub mod seat_pen;
 pub mod seat_pointer;
 pub mod text_input_v3;
 #[cfg(target_os = "linux")]
@@ -380,6 +383,10 @@ pub enum InputEvent {
     Ime(crate::ime::ImeEvent),
     /// The mouse of a task that holds pointer capture, or the end of the capture.
     Capture(CaptureInput),
+    /// A key by its place, or the keyboard's layout, for a guest that types with the keyboard
+    /// itself ([`GuestModel::types_itself`](crate::guest_model::GuestModel::types_itself)),
+    /// instead of [`InputEvent::Key`].
+    Seat(seat_keys::SeatInput),
 }
 
 impl InputEvent {
@@ -390,6 +397,7 @@ impl InputEvent {
             InputEvent::Key(event) => event.task_id,
             InputEvent::Ime(event) => event.task_id(),
             InputEvent::Capture(event) => event.task_id(),
+            InputEvent::Seat(event) => event.task_id(),
         }
     }
 
@@ -401,6 +409,7 @@ impl InputEvent {
             InputEvent::Pointer(event) => InputEvent::Pointer(PointerEvent { task_id, ..event }),
             InputEvent::Key(event) => InputEvent::Key(crate::keys::KeyEvent { task_id, ..event }),
             InputEvent::Capture(event) => InputEvent::Capture(event.for_task(task_id)),
+            InputEvent::Seat(event) => InputEvent::Seat(event.for_task(task_id)),
             InputEvent::Ime(event) => InputEvent::Ime(match event {
                 ImeEvent::Composition { text, cursor, .. } => ImeEvent::Composition {
                     task_id,
@@ -611,6 +620,48 @@ pub enum WindowInput {
         /// [`PointerEvent::tilt_x`] and [`PointerEvent::tilt_y`]; (0, 0) when not measured.
         tilt: (f32, f32),
     },
+}
+
+impl WindowInput {
+    /// The input with its position, if it has one, put at `at(position)`.
+    pub fn moved(self, at: impl Fn((f64, f64)) -> (f64, f64)) -> WindowInput {
+        match self {
+            WindowInput::MouseMove { position } => WindowInput::MouseMove {
+                position: at(position),
+            },
+            WindowInput::MouseButton {
+                button,
+                down,
+                position,
+            } => WindowInput::MouseButton {
+                button,
+                down,
+                position: at(position),
+            },
+            WindowInput::Wheel { position, notches } => WindowInput::Wheel {
+                position: at(position),
+                notches,
+            },
+            WindowInput::Contact {
+                tool,
+                pointer_id,
+                phase,
+                position,
+                pressure,
+                buttons,
+                tilt,
+            } => WindowInput::Contact {
+                tool,
+                pointer_id,
+                phase,
+                position: at(position),
+                pressure,
+                buttons,
+                tilt,
+            },
+            WindowInput::MouseLeave | WindowInput::CaptureLost => self,
+        }
+    }
 }
 
 /// Whether the window must take or give up hold of the mouse, so that a drag that leaves
@@ -930,9 +981,90 @@ impl StreamPointers {
     }
 }
 
+/// The pointers and the pressed keys down in any of the guest's tasks, whoever gave them. While
+/// one is down the guest is in use, though no window may be shown and a held finger sends
+/// nothing: its screen stays on, and the doze delay counts from the last release.
+#[derive(Debug, Default)]
+pub struct HeldInput {
+    pointers: Vec<(i32, u8, u32)>,
+    /// The presses whose keys are down, by their ID.
+    presses: Vec<u64>,
+    released: Option<Instant>,
+}
+
+impl HeldInput {
+    /// Notes `event`, which goes to the guest at `now`. Every pointer down is lifted or
+    /// cancelled, by the end of its stream at the latest ([`StreamPointers::ended`]).
+    pub fn saw(&mut self, event: &PointerEvent, now: Instant) {
+        let pointer = (event.task_id, device_of(event.tool), event.pointer_id);
+        match event.action {
+            PointerAction::Down if !self.pointers.contains(&pointer) => self.pointers.push(pointer),
+            PointerAction::Up | PointerAction::Cancel => {
+                let before = self.pointers.len();
+                self.pointers.retain(|held| *held != pointer);
+                if self.pointers.len() < before {
+                    self.released = Some(now);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Notes that the keys of the press `press_id` go down or up at `now`.
+    pub fn pressed(&mut self, press_id: u64, down: bool, now: Instant) {
+        let before = self.presses.len();
+        self.presses.retain(|held| *held != press_id);
+        if down {
+            self.presses.push(press_id);
+        } else if self.presses.len() < before {
+            self.released = Some(now);
+        }
+    }
+
+    /// When something was last down, as of `now`: `now` while something is, and otherwise the
+    /// last release that was not told of yet.
+    pub fn last_held(&mut self, now: Instant) -> Option<Instant> {
+        if self.pointers.is_empty() && self.presses.is_empty() {
+            return self.released.take();
+        }
+        Some(now)
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
+
+    #[test]
+    fn fr45_the_guest_is_in_use_from_a_press_to_its_release() {
+        let start = Instant::now();
+        let after = |ms| start + Duration::from_millis(ms);
+        let mut held = HeldInput::default();
+        assert_eq!(held.last_held(start), None);
+        held.saw(&at(7, PointerAction::Down, PointerTool::Touch, 1), start);
+        held.saw(&at(7, PointerAction::Down, PointerTool::Touch, 2), start);
+        held.pressed(4, true, start);
+        assert_eq!(held.last_held(after(50)), Some(after(50)));
+        held.saw(&at(7, PointerAction::Up, PointerTool::Touch, 1), after(60));
+        held.saw(
+            &at(7, PointerAction::Cancel, PointerTool::Touch, 2),
+            after(70),
+        );
+        // The keys are still down.
+        assert_eq!(held.last_held(after(80)), Some(after(80)));
+        held.pressed(4, false, after(90));
+        assert_eq!(held.last_held(after(100)), Some(after(90)));
+        // The release is told of once, and a hover or a stray lift holds nothing.
+        held.saw(
+            &at(7, PointerAction::HoverMove, PointerTool::Mouse, 0),
+            after(110),
+        );
+        held.saw(&at(7, PointerAction::Up, PointerTool::Touch, 9), after(110));
+        held.pressed(5, false, after(110));
+        assert_eq!(held.last_held(after(120)), None);
+    }
 
     fn at(task_id: i32, action: PointerAction, tool: PointerTool, pointer_id: u32) -> PointerEvent {
         PointerEvent {

@@ -51,107 +51,8 @@ msgstr "正在停止"
 msgid "Not ready"
 msgstr "未就绪"
 
-msgid "Virtual machine (crosvm)"
-msgstr "虚拟机（crosvm）"
-
-msgid "Window manager"
-msgstr "窗口管理器"
-
-msgid "Graphics renderer"
-msgstr "图形渲染器"
-
-msgid "App window"
-msgstr "应用窗口"
-
-msgid "Service"
-msgstr "服务"
-
-msgid "Other process"
-msgstr "其他进程"
-
-msgid "Process {0}, {1} private"
-msgstr "进程 {0}，专用 {1}"
-
-msgid "Process {0}, {1} private. Shared by every user of this computer."
-msgstr "进程 {0}，专用 {1}。此计算机的所有用户共用。"
-
-msgid "Apps and system"
-msgstr "应用和系统"
-
-msgid "{0} in memory, {1} compressed"
-msgstr "内存中 {0}，已压缩 {1}"
-
-msgid "Google Play services"
-msgstr "Google Play 服务"
-
-msgid "The Google apps you installed, {0} processes: {1}"
-msgstr "您安装的 Google 应用，{0} 个进程：{1}"
-
 msgid "unknown"
 msgstr "未知"
-
-msgid "Cache"
-msgstr "缓存"
-
-msgid "File contents kept in memory. Android drops them when it needs the memory."
-msgstr "保存在内存中的文件内容。Android 需要内存时会将其释放。"
-
-msgid "Kernel caches"
-msgstr "内核缓存"
-
-msgid "Kernel caches the kernel can free on demand."
-msgstr "内核可按需释放的缓存。"
-
-msgid "Shared memory"
-msgstr "共享内存"
-
-msgid "Compressed memory"
-msgstr "压缩内存"
-
-msgid "Holds {0} of pages, compressed"
-msgstr "以压缩形式保存 {0} 的页面"
-
-msgid "Free"
-msgstr "可用"
-
-msgid "Kernel objects"
-msgstr "内核对象"
-
-msgid "Memory the kernel keeps for its own data and cannot reclaim"
-msgstr "内核为自身数据保留且无法回收的内存"
-
-msgid "Thread stacks"
-msgstr "线程栈"
-
-msgid "Page tables"
-msgstr "页表"
-
-msgid "Kernel mappings (vmalloc)"
-msgstr "内核映射（vmalloc）"
-
-msgid "Per-CPU data"
-msgstr "每 CPU 数据"
-
-msgid "Drivers"
-msgstr "驱动程序"
-
-msgid "What no counter names, such as GPU and DMA buffers"
-msgstr "没有计数器记录的内存，例如 GPU 和 DMA 缓冲区"
-
-msgid "Reserved at boot"
-msgstr "启动时保留"
-
-msgid "Kernel code, page structures and buffers, of {0} given; contiguous area {1}"
-msgstr "在分配的 {0} 中用于内核代码、页结构和缓冲区；连续区域 {1}"
-
-msgid "Process {0}"
-msgstr "进程 {0}"
-
-msgid "Process {0}, Google Play services"
-msgstr "进程 {0}，Google Play 服务"
-
-msgid "Automatic"
-msgstr "自动"
 
 msgid "The GPU of the primary monitor (recommended)"
 msgstr "主显示器的 GPU（推荐）"
@@ -279,14 +180,20 @@ msgstr "Android 为以下架构安装应用：{0}"
 msgid "Android is not running, so what it supports now is not known."
 msgstr "Android 未在运行，因此目前无法得知它支持什么。"
 
-msgid "Connected through this computer (NAT). Android apps see it as Wi-Fi, with no data charges."
-msgstr "通过此计算机连接（NAT）。Android 应用将其视为 Wi-Fi，不产生流量费用。"
-
-msgid "Connected to this computer's network as a device of its own (advanced networking)."
-msgstr "作为独立设备连接到此计算机的网络（高级网络）。"
-
 msgid "Android is not running, so it has no network yet."
 msgstr "Android 未在运行，因此还没有网络。"
+
+msgid "Ethernet"
+msgstr "以太网"
+
+msgid "Wi-Fi"
+msgstr "Wi-Fi"
+
+msgid "Mobile data"
+msgstr "移动数据"
+
+msgid "Not connected"
+msgstr "未连接"
 
 msgid "The DSA service does not report the network. Update DSA to see it."
 msgstr "DSA 服务不报告网络信息。请更新 DSA 以查看。"
@@ -627,8 +534,8 @@ msgstr "{0} 未能送达 Android。{1}"
 msgid "State"
 msgstr "状态"
 
-msgid "Desktop Subsystem for Android™ runs Android in its own lightweight virtual machine and shows each app in its own window."
-msgstr "Desktop Subsystem for Android™ 在自己的轻量级虚拟机中运行 Android，并在单独的窗口中显示每个应用。"
+msgid "Desktop Subsystem for Android™ runs Android's kernel as a program of this computer and shows each app in its own window."
+msgstr "Desktop Subsystem for Android™ 将 Android 的内核作为这台电脑的程序运行，并在各自的窗口中显示每个应用。"
 
 msgid "Android"
 msgstr "Android"
@@ -675,56 +582,230 @@ msgstr "再次向 DSA 服务查询状态。"
 msgid "Something went wrong"
 msgstr "出现问题"
 
-msgid "On this computer"
-msgstr "在此计算机上"
-
-msgid "In use on this computer"
-msgstr "在此计算机上使用中"
-
-msgid "The RAM the virtual machine, the window manager, the graphics renderer, the app windows and the service hold now."
-msgstr "虚拟机、窗口管理器、图形渲染器、应用窗口和服务当前占用的 RAM。"
-
-msgid "Android's VM now"
-msgstr "当前的 Android 虚拟机"
-
-msgid "The memory the VM holds on this computer, and how much of it Android uses"
-msgstr "虚拟机在此计算机上占用的内存，以及其中 Android 使用的量"
-
-msgid "Inside Android"
-msgstr "Android 内部"
-
-msgid "Available to Android"
-msgstr "Android 可用"
-
 msgid "Android's kernel"
 msgstr "Android 的内核"
-
-msgid "Largest processes"
-msgstr "占用最多的进程"
 
 msgid "Memory limit"
 msgstr "内存限制"
 
-msgid "The most memory Android may grow to. Android takes only what it needs and returns the rest at once. Automatic sets no fixed limit: up to this computer's memory less what Linux keeps. Takes effect the next time Android starts."
-msgstr "Android 可以增长到的最大内存。Android 只占用所需的内存，并立即归还其余部分。“自动”不设固定限制：最多为此计算机的内存减去 Linux 保留的部分。下次启动 Android 时生效。"
+msgid "In use by Android and DSA"
+msgstr "Android 和 DSA 正在使用"
+
+msgid "{0} private + {1} shared"
+msgstr "专用 {0} + 共享 {1}"
+
+msgid "{0} private. What processes share could not be counted."
+msgstr "专用 {0}。无法统计进程共享的内存。"
+
+msgid "Private is what each process has alone. Shared is what several processes use together; a list of processes leaves it out or counts it for each."
+msgstr "专用是每个进程单独拥有的内存。共享是多个进程一起使用的内存；进程列表会略去它，或在每个进程中都计一次。"
+
+msgid "Android's system"
+msgstr "Android 的系统"
+
+msgid "DSA's programs on this computer"
+msgstr "这台计算机上的 DSA 程序"
+
+msgid "In front"
+msgstr "前台"
+
+msgid "In the background"
+msgstr "后台"
+
+msgid "Cached"
+msgstr "已缓存"
+
+msgid "{0} processes"
+msgstr "{0} 个进程"
+
+msgid "Show {0} more"
+msgstr "再显示 {0} 项"
+
+msgid "Show fewer"
+msgstr "收起"
+
+msgid "The most memory Android may use, if you want to set one. Nothing is reserved: Android takes only what it needs and gives the rest back. Applies from the next start of Android."
+msgstr "如果想设定上限，这是 Android 最多可以使用的内存。不会预留任何内存：Android 只取所需，其余归还。从下次启动 Android 起生效。"
+
+msgid "No limit"
+msgstr "无限制"
+
+msgid "Runs Android's programs and decides what each may reach"
+msgstr "运行 Android 的程序，并决定每个程序可以访问什么"
+
+msgid "Memory programs share"
+msgstr "程序共享的内存"
+
+msgid "Pictures and data that Android's programs hand to each other without copying"
+msgstr "Android 的程序之间无需复制就能传递的图像和数据"
+
+msgid "Contents of files"
+msgstr "文件内容"
+
+msgid "Parts of Android's files kept so they open at once"
+msgstr "保留在内存中以便立即打开的部分 Android 文件"
+
+msgid "File names"
+msgstr "文件名"
+
+msgid "Names of files and folders the kernel remembers, given back when room is needed"
+msgstr "内核记住的文件和文件夹名称，需要空间时会释放"
+
+msgid "The kernel's records"
+msgstr "内核的记录"
+
+msgid "What it notes about programs, connections and open files"
+msgstr "内核对程序、连接和打开的文件所做的记录"
+
+msgid "Memory maps"
+msgstr "内存映射表"
+
+msgid "Where the memory of each program is"
+msgstr "每个程序的内存在哪里"
+
+msgid "Kernel stacks"
+msgstr "内核栈"
+
+msgid "What the kernel needs for each thread while it works for it"
+msgstr "内核为每个线程工作时所需的空间"
+
+msgid "Lent to the graphics renderer"
+msgstr "借给图形渲染器的内存"
+
+msgid "Pictures and commands that Android and DSA's own programs both use"
+msgstr "Android 和 DSA 的程序共同使用的图像和命令"
+
+msgid "Held, not in use"
+msgstr "占用但未使用"
+
+msgid "Free pieces that are too small to give back to this computer"
+msgstr "太小而无法归还给这台计算机的空闲碎片"
+
+msgid "Everything else in the kernel"
+msgstr "内核的其余部分"
+
+msgid "Its code and what no counter names"
+msgstr "内核的代码，以及没有计数器说明的部分"
+
+msgid "Memory Android's programs and its kernel share"
+msgstr "程序与内核共享的内存"
+
+msgid "The kernel has not said yet what it is used for"
+msgstr "内核尚未说明其用途"
+
+msgid "Android system"
+msgstr "Android 系统"
+
+msgid "Keeps apps, windows, notifications and permissions working"
+msgstr "让应用、窗口、通知和权限正常工作"
+
+msgid "Screen composer"
+msgstr "屏幕合成"
+
+msgid "Puts together what each window shows"
+msgstr "把每个窗口显示的内容组合起来"
+
+msgid "App starter"
+msgstr "应用启动器进程"
+
+msgid "Starts every app from a prepared copy, so it opens fast"
+msgstr "从准备好的副本启动每个应用，使其快速打开"
+
+msgid "Sound, video and camera"
+msgstr "声音、视频和相机"
+
+msgid "Plays and records for the apps"
+msgstr "为应用播放和录制"
+
+msgid "Connects the apps to the network, Wi-Fi and Bluetooth"
+msgstr "让应用连接到网络、Wi-Fi 和蓝牙"
+
+msgid "Hardware services"
+msgstr "硬件服务"
+
+msgid "Lets Android use this computer's screen, sensors, sound and other devices"
+msgstr "让 Android 使用这台计算机的屏幕、传感器、声音和其他设备"
+
+msgid "Storage"
+msgstr "存储"
+
+msgid "Looks after files, app installs and shared folders"
+msgstr "负责文件、应用安装和共享文件夹"
+
+msgid "Keys and locks"
+msgstr "密钥和锁"
+
+msgid "Keeps the apps' keys and checks the screen lock"
+msgstr "保管应用的密钥并检查屏幕锁"
+
+msgid "Notes what happens, to find faults"
+msgstr "记录发生的事情，以便查找故障"
+
+msgid "Basic services"
+msgstr "基本服务"
+
+msgid "Starts Android's services and lets them find each other"
+msgstr "启动 Android 的服务并让它们互相找到"
+
+msgid "Contacts, calendar and downloads"
+msgstr "联系人、日历和下载"
+
+msgid "Data that several apps use"
+msgstr "多个应用使用的数据"
+
+msgid "Web content"
+msgstr "网页内容"
+
+msgid "Shows web pages inside apps"
+msgstr "在应用内显示网页"
+
+msgid "DSA in Android"
+msgstr "Android 中的 DSA"
+
+msgid "Connects Android with this computer: windows, clipboard and files"
+msgstr "把 Android 与这台计算机连接起来：窗口、剪贴板和文件"
+
+msgid "Google Play services"
+msgstr "Google Play 服务"
+
+msgid "What Google apps need: accounts, messages and updates"
+msgstr "Google 应用所需的内容：帐号、消息和更新"
+
+msgid "Processes without a name yet"
+msgstr "尚无名称的进程"
+
+msgid "They have just started, or Android's kernel has not said what they are"
+msgstr "它们刚刚启动，或者 Android 的内核尚未说明它们是什么"
+
+msgid "Window manager"
+msgstr "窗口管理器"
+
+msgid "Shows each Android app as a window of this computer"
+msgstr "把每个 Android 应用显示为这台计算机的窗口"
+
+msgid "Graphics renderer"
+msgstr "图形渲染器"
+
+msgid "Draws the apps' pictures on the graphics card"
+msgstr "在显卡上绘制应用的图像"
+
+msgid "App windows"
+msgstr "应用窗口"
+
+msgid "A program for each open app window"
+msgstr "每个打开的应用窗口有一个程序"
+
+msgid "DSA service"
+msgstr "DSA 服务"
+
+msgid "Starts and stops Android for every user of this computer and answers the settings app"
+msgstr "为这台计算机的所有用户启动和停止 Android，并响应设置应用"
 
 msgid "The memory could not be measured"
 msgstr "无法测量内存"
 
-msgid "{0}: used by Android {1}, free, not yet returned {2}"
-msgstr "{0}：Android 使用 {1}，空闲但尚未归还 {2}"
-
 msgid "Android is not running, so it takes no memory on this computer."
 msgstr "Android 未在运行，因此不占用此计算机的内存。"
-
-msgid "No report yet. Android reports how it uses its memory a few minutes after it starts."
-msgstr "尚无报告。Android 会在启动几分钟后报告其内存使用情况。"
-
-msgid "Reported {0} seconds ago"
-msgstr "{0} 秒前报告"
-
-msgid "{0} available of {1}"
-msgstr "{0} 可用，共 {1}"
 
 msgid "Render GPU"
 msgstr "渲染 GPU"
@@ -975,41 +1056,53 @@ msgstr "已恢复默认值。重启 Android 即可立即使用。"
 msgid "Android started again with this identity."
 msgstr "Android 已使用此标识重新启动。"
 
-msgid "Android's network"
-msgstr "Android 的网络"
-
 msgid "Connection"
 msgstr "连接"
-
-msgid "Address"
-msgstr "地址"
 
 msgid "DNS"
 msgstr "DNS"
 
-msgid "Answered by this computer's resolver, so its hosts file, VPN and DNS filters apply to Android apps."
-msgstr "由此计算机的解析器应答，因此其 hosts 文件、VPN 和 DNS 过滤器也适用于 Android 应用。"
+msgid "Ports apps are listening on"
+msgstr "应用正在监听的端口"
 
-msgid "This computer's resolver does not answer, so Android asks the network's DNS servers: {0}"
-msgstr "此计算机的解析器未应答，因此 Android 会询问网络的 DNS 服务器：{0}"
+msgid "Programs outside Android reach an open port at localhost. Each port is closed until you open it, and your choice is kept until the app is uninstalled. Closing a port refuses new connections; connections that are already open go on."
+msgstr "Android 之外的程序可以通过 localhost 访问已打开的端口。每个端口在您打开之前都是关闭的，您的选择会保留到卸载该应用为止。关闭端口后会拒绝新连接，已建立的连接会继续。"
 
-msgid "Gateway"
-msgstr "网关"
+msgid "No app listens on a port now."
+msgstr "目前没有应用在监听端口。"
 
-msgid "Advanced networking is not in use"
-msgstr "未使用高级网络"
+msgid "{0}, port {1}"
+msgstr "{0}，端口 {1}"
+
+msgid "Unknown Android program"
+msgstr "未知的 Android 程序"
+
+msgid "Open at {0}"
+msgstr "已在 {0} 打开"
+
+msgid "Closed"
+msgstr "已关闭"
+
+msgid "Not open: something else uses {0}. Choose another port."
+msgstr "未打开：{0} 已被占用。请选择其他端口。"
+
+msgid "Opens at {0} when the app listens again"
+msgstr "应用再次监听时将在 {0} 打开"
+
+msgid "The app does not listen at localhost, so this port cannot be opened."
+msgstr "该应用没有在 localhost 上监听，因此无法打开此端口。"
+
+msgid "It is not known which app this is, so its port cannot be opened."
+msgstr "无法确定这是哪个应用，因此无法打开其端口。"
+
+msgid "The switch is for all of these apps, as they share one Android user."
+msgstr "这些应用共用一个 Android 用户，因此开关对所有这些应用生效。"
+
+msgid "Port at localhost"
+msgstr "localhost 上的端口"
 
 msgid "Restart Android to apply"
 msgstr "重启 Android 以应用"
-
-msgid "The change applies the next time Android starts. Stop Android on the General page, then open an app."
-msgstr "更改将在下次 Android 启动时生效。请在“常规”页面停止 Android，然后打开一个应用。"
-
-msgid "Advanced networking"
-msgstr "高级网络"
-
-msgid "Off by default. When on, Android joins this computer's network as a device of its own. Other devices on the network and Android apps can then reach each other directly. Programs on this computer can always reach a server in Android at the address above."
-msgstr "默认关闭。开启后，Android 会作为独立设备加入此计算机的网络。网络中的其他设备与 Android 应用之后可以直接互相访问。此计算机上的程序始终可以通过上方的地址访问 Android 中的服务器。"
 
 msgid "Trusted certificates"
 msgstr "受信任的证书"
@@ -1901,24 +1994,6 @@ msgstr "正在下载并安装…"
 
 msgid "Not installed: {0}"
 msgstr "未安装：{0}"
-
-msgid "Memory that several processes use together, such as window images and graphics buffers. It is freed when the apps using it close."
-msgstr "多个进程共用的内存，例如窗口画面和图形缓冲区。使用它的应用关闭后即释放。"
-
-msgid "Memory nothing uses right now. Android hands it back to the PC, so it does not take up the PC's RAM."
-msgstr "当前没有任何东西在用的内存。Android 会把它还给电脑，因此不占用电脑的内存。"
-
-msgid "Working space the kernel keeps for every running thread. It shrinks as apps close."
-msgstr "内核为每个运行中的线程保留的工作空间。关闭应用后会减少。"
-
-msgid "The maps that tell the processor where each app's memory is in RAM. They shrink as apps close."
-msgstr "告诉处理器每个应用的内存位于内存条何处的映射表。关闭应用后会减少。"
-
-msgid "Large buffers the kernel and its drivers set aside, for graphics among others. They are freed when no longer needed."
-msgstr "内核及其驱动预留的大块缓冲区，用于图形等。不再需要时释放。"
-
-msgid "Data the kernel keeps once for each processor core. Its size is fixed when Android starts."
-msgstr "内核为每个处理器核心各保留一份的数据。大小在 Android 启动时确定。"
 
 msgid "Games"
 msgstr "游戏"

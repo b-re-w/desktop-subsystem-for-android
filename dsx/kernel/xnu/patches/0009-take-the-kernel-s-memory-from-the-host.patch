@@ -1,0 +1,257 @@
+Take the kernel's memory from the host
+
+diff --git a/osfmk/i386/i386_vm_init.c b/osfmk/i386/i386_vm_init.c
+index f84c6a0bf23f..963e61789ca8 100644
+--- a/osfmk/i386/i386_vm_init.c
++++ b/osfmk/i386/i386_vm_init.c
+@@ -86,7 +86,7 @@
+ #include <mach-o/loader.h>
+ #include <libkern/kernel_mach_header.h>
+ #if CONFIG_HOSTED
+-#include <hosted/hosted.h>
++#include <hosted/hosted_pmap.h>
+ #endif
+ 
+ #define P2ROUNDUP(x, align)             (-(-(x) & -(align)))
+@@ -112,8 +112,14 @@ vm_offset_t     vm_kernel_slide;
+ vm_offset_t     vm_kernel_slid_base;
+ vm_offset_t     vm_kernel_slid_top;
+ vm_offset_t vm_hib_base;
++#if CONFIG_HOSTED
++/* There is no place for kexts next to the kernel. i386_vm_init() gives them the image's start. */
++vm_offset_t     vm_kext_base;
++vm_offset_t     vm_kext_top;
++#else
+ vm_offset_t     vm_kext_base = VM_MIN_KERNEL_AND_KEXT_ADDRESS;
+ vm_offset_t     vm_kext_top = VM_MIN_KERNEL_ADDRESS;
++#endif
+ 
+ vm_offset_t vm_prelink_stext;
+ vm_offset_t vm_prelink_etext;
+@@ -273,11 +279,18 @@ i386_vm_init(uint64_t   maxmem,
+ 	boolean_t mbuf_override = FALSE;
+ 	boolean_t coalescing_permitted;
+ 	vm_kernel_base_page = i386_btop(args->kaddr);
++#if !CONFIG_HOSTED
+ 	vm_offset_t base_address;
+ 	vm_offset_t static_base_address;
++#endif
+ 
+ 	PE_parse_boot_argn("memmap", &memmap, sizeof(memmap));
+ 
++#if CONFIG_HOSTED
++	/* The kernel is linked at 0 and is where the host process put it. */
++	vm_kernel_slide = (vm_offset_t)&_mh_execute_header;
++	vm_kext_base = vm_kext_top = 0;
++#else /* CONFIG_HOSTED */
+ 	/*
+ 	 * Establish the KASLR parameters.
+ 	 */
+@@ -320,6 +333,7 @@ i386_vm_init(uint64_t   maxmem,
+ 			loadcmd = (struct load_command *)((uintptr_t)loadcmd + loadcmd->cmdsize);
+ 		}
+ 	}
++#endif /* CONFIG_HOSTED */
+ 
+ 	/*
+ 	 * Now retrieve addresses for end, edata, and etext
+@@ -392,7 +406,11 @@ i386_vm_init(uint64_t   maxmem,
+ 	DPRINTF("econst      = %p\n", (void *) econst);
+ 	DPRINTF("kernel_top  = %p\n", (void *) &last_kernel_symbol);
+ 
++#if CONFIG_HOSTED
++	vm_kernel_base  = stext;        /* __HIB is among the other segments of the image */
++#else
+ 	vm_kernel_base  = sHIB;
++#endif
+ 	vm_kernel_top   = (vm_offset_t) &last_kernel_symbol;
+ 	vm_kernel_stext = stext;
+ 	vm_kernel_etext = etext;
+@@ -432,6 +450,9 @@ i386_vm_init(uint64_t   maxmem,
+ 	vm_kernel_slid_base = vm_kext_base + vm_kernel_slide;
+ 	vm_kernel_slid_top = (kc_format == KCFormatFileset) ?
+ 	    vm_slinkedit : vm_prelink_einfo;
++#if CONFIG_HOSTED
++	vm_kernel_slid_top = vm_kernel_top;
++#endif
+ 
+ 	vm_page_kernelcache_count = (unsigned int) (atop_64(vm_kernel_top - vm_kernel_base));
+ 
+@@ -448,7 +469,11 @@ i386_vm_init(uint64_t   maxmem,
+ 	pmap_memory_region_count = pmap_memory_region_current = 0;
+ 	fap = (ppnum_t) i386_btop(first_avail);
+ 
++#if CONFIG_HOSTED
++	maddr = (vm_offset_t)&hosted_memory_map;
++#else
+ 	maddr = ml_static_ptovirt((vm_offset_t)args->MemoryMap);
++#endif
+ 	mptr = (EfiMemoryRange *)maddr;
+ 	if (args->MemoryMapDescriptorSize == 0) {
+ 		panic("Invalid memory map descriptor size");
+@@ -845,10 +870,6 @@ i386_vm_init(uint64_t   maxmem,
+ unsigned int
+ pmap_free_pages(void)
+ {
+-#if CONFIG_HOSTED
+-	/* The first question to the physical map, which nothing has made yet. */
+-	hosted_not_yet("the physical map (pmap)");
+-#endif
+ 	return (unsigned int)avail_remaining;
+ }
+ 
+diff --git a/osfmk/i386/machine_routines.c b/osfmk/i386/machine_routines.c
+index e7e72ecee0e7..2984334e6c79 100644
+--- a/osfmk/i386/machine_routines.c
++++ b/osfmk/i386/machine_routines.c
+@@ -134,7 +134,9 @@ vm_offset_t
+ ml_static_ptovirt(
+ 	vm_offset_t paddr)
+ {
+-#if defined(__x86_64__)
++#if CONFIG_HOSTED
++	return phystokv(paddr);
++#elif defined(__x86_64__)
+ 	return (vm_offset_t)(((unsigned long) paddr) | VM_MIN_KERNEL_ADDRESS);
+ #else
+ 	return (vm_offset_t)((paddr) | LINEAR_KERNEL_ADDRESS);
+@@ -205,6 +207,14 @@ ml_static_mfree(
+ 	uint32_t freed_pages = 0;
+ 	vm_size_t map_size;
+ 
++#if CONFIG_HOSTED
++	/*
++	 * What the kernel took at its start and the image are in the direct map, which the
++	 * tables describe in large pages and which is not taken apart. They stay the kernel's.
++	 */
++	return;
++#endif
++
+ 	assert(vaddr >= VM_MIN_KERNEL_ADDRESS);
+ 
+ 	assert((vaddr & (PAGE_SIZE - 1)) == 0); /* must be page aligned */
+diff --git a/osfmk/vm/vm_resident.c b/osfmk/vm/vm_resident.c
+index 2a1cd6417240..a197300503bf 100644
+--- a/osfmk/vm/vm_resident.c
++++ b/osfmk/vm/vm_resident.c
+@@ -113,6 +113,9 @@
+ 
+ #if defined (__x86_64__)
+ #include <i386/misc_protos.h>
++#if CONFIG_HOSTED
++#include <hosted/hosted_pmap.h>
++#endif
+ #endif
+ 
+ #if CONFIG_SPTM
+@@ -2440,6 +2443,46 @@ pmap_steal_memory_internal(
+ 	assert(alignment <= PAGE_SIZE);
+ 	assert((alignment & (alignment - 1)) == 0);
+ 
++#if CONFIG_HOSTED
++	/*
++	 * The direct map is where the memory is in the host process, so what is taken here needs no
++	 * mapping of its own: it is the next free pages, which follow each other.
++	 */
++	static vm_offset_t rest_start, rest_end;
++
++	if (virtual_space_start == virtual_space_end) {
++		pmap_virtual_space(&virtual_space_start, &virtual_space_end);
++	}
++	if (might_free) {
++		/* vm_pages[], whose addresses are packed: a page of its own to begin with. */
++		alignment = PAGE_SIZE;
++	}
++	addr = (rest_start + (alignment - 1)) & ~(alignment - 1);
++	if (addr + size > rest_end) {
++		addr = 0;
++		for (map_addr = 0; map_addr < size; map_addr += PAGE_SIZE) {
++			if (!pmap_next_page(&phys_page)) {
++				panic("pmap_steal_memory() size: 0x%llx", (uint64_t)size);
++			}
++			if (addr == 0) {
++				addr = phystokv(ptoa(phys_page));
++			} else if (phystokv(ptoa(phys_page)) != addr + map_addr) {
++				panic("pmap_steal_memory(): the memory has a hole at page 0x%x", phys_page);
++			}
++			vm_page_wire_count++;
++			vm_page_stolen_count++;
++		}
++		rest_end = addr + map_addr;
++		hosted_memory_ready(ptoa(phys_page) + PAGE_SIZE - map_addr, map_addr);
++	}
++	rest_start = addr + size;
++	(void)kr;
++	(void)end;
++	(void)pmap_flags;
++	(void)flags;
++	(void)mapping_type;
++	return (void *)addr;
++#else /* CONFIG_HOSTED */
+ 	/*
+ 	 * On the first call, get the initial values for virtual address space
+ 	 * and page align them.
+@@ -2553,6 +2596,7 @@ pmap_steal_memory_internal(
+ 	kasan_notify_address(round_page(addr), size);
+ #endif
+ 	return (void *) addr;
++#endif /* CONFIG_HOSTED */
+ }
+ 
+ __mockable void *
+diff --git a/osfmk/x86_64/loose_ends.c b/osfmk/x86_64/loose_ends.c
+index 456078c814f5..ecf05e5a533d 100644
+--- a/osfmk/x86_64/loose_ends.c
++++ b/osfmk/x86_64/loose_ends.c
+@@ -91,6 +91,9 @@
+ #include <libkern/OSDebug.h>
+ #if CONFIG_DTRACE
+ #include <mach/sdt.h>
++#if CONFIG_HOSTED
++#include <hosted/hosted_pmap.h>
++#endif
+ #endif
+ 
+ #if 0
+@@ -225,6 +228,9 @@ bzero_phys(
+ 	addr64_t src64,
+ 	uint32_t bytes)
+ {
++#if CONFIG_HOSTED
++	hosted_memory_ready(src64, bytes);
++#endif
+ 	bzero(PHYSMAP_PTOV(src64), bytes);
+ }
+ 
+@@ -244,6 +250,9 @@ bcopy_phys(
+ 	    ((((uint32_t)dst64 & (NBPG - 1)) + bytes) > NBPG)) {
+ 		panic("bcopy_phys alignment");
+ 	}
++#if CONFIG_HOSTED
++	hosted_memory_ready(dst64, bytes);
++#endif
+ 	bcopy(PHYSMAP_PTOV(src64), PHYSMAP_PTOV(dst64), bytes);
+ }
+ 
+diff --git a/pexpert/i386/pe_init.c b/pexpert/i386/pe_init.c
+index 1c864c26467f..63d90e09ee3d 100644
+--- a/pexpert/i386/pe_init.c
++++ b/pexpert/i386/pe_init.c
+@@ -52,7 +52,7 @@
+ extern void pe_identify_machine(void * args);
+ extern int kdb_printf(const char *format, ...) __printflike(1, 2);
+ #if CONFIG_HOSTED
+-extern const uint32_t hosted_device_tree[];
++extern uint32_t hosted_device_tree[];
+ extern const uint32_t hosted_device_tree_size;
+ #endif
+ /* private globals */
+@@ -218,7 +218,7 @@ PE_init_platform(boolean_t vm_initialized, void * _args)
+ 		PE_state.bootArgs           = _args;
+ #if CONFIG_HOSTED
+ 		/* boot_args says where the tree is in 32 bits of a physical address. */
+-		PE_state.deviceTreeHead     = (void *)(uintptr_t)hosted_device_tree;
++		PE_state.deviceTreeHead     = (void *)hosted_device_tree;
+ 		PE_state.deviceTreeSize     = hosted_device_tree_size;
+ #else
+ 		PE_state.deviceTreeHead     = (void *) ml_static_ptovirt(args->deviceTreeP);

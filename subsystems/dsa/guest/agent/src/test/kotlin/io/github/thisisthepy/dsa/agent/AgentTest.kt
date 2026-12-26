@@ -17,6 +17,7 @@ import io.github.thisisthepy.dsa.control.v1.KeyEvent
 import io.github.thisisthepy.dsa.control.v1.LaunchApp
 import io.github.thisisthepy.dsa.control.v1.ResizeTask
 import io.github.thisisthepy.dsa.control.v1.SetTaskDensity
+import io.github.thisisthepy.dsa.control.v1.TaskUpdated
 import io.github.thisisthepy.dsa.agent.requests.ResizeOutcome
 import io.github.thisisthepy.dsa.control.v1.PointerAction
 import io.github.thisisthepy.dsa.control.v1.PointerEvent
@@ -69,6 +70,60 @@ class AgentTest {
     }
 
     @Test
+    fun fr36_the_agent_asks_for_androids_lock_again_when_android_has_booted_or_an_app_does_not_start() {
+        var booted: () -> Unit = {}
+        val storage = object : io.github.thisisthepy.dsa.agent.lock.UserStorage {
+            override fun whenBooted(done: () -> Unit) {
+                booted = done
+            }
+
+            override fun whenOpen(ready: () -> Unit) = Unit
+        }
+        val unlocked = java.util.concurrent.CountDownLatch(1)
+        val locked = object : io.github.thisisthepy.dsa.agent.lock.LockCalls {
+            override fun hasLock() = true
+            override fun set(credential: ByteArray) = false
+            override fun clear(credential: ByteArray) = false
+            override fun unlock(credential: ByteArray): Boolean {
+                unlocked.countDown()
+                return true
+            }
+            override fun attest(credential: ByteArray, operationId: Long): ByteArray? = null
+            override fun enrollFinger(credential: ByteArray) = true
+        }
+        locator.up = daemon
+        Agent(
+            AGENT, tasks, actions, locator, windowing, injector, scheduler, log,
+            lockSettings = locked, userStorage = storage,
+        ).start()
+        scheduler.runDue()
+        fun questions() = daemon.sentMessages().filter { it.hasHostLockRequest() }.map { it.hostLockRequest.requestId }
+        assertEquals(1, questions().size)
+
+        // The first answer was lost on the way.
+        booted()
+        scheduler.runDue()
+        assertEquals(2, questions().size)
+        daemon.deliver(
+            Envelope.newBuilder().setLaunchApp(LaunchApp.newBuilder().setPackageName("org.example.mail")).build().toByteArray(),
+        )
+        scheduler.runDue()
+        assertEquals(3, questions().size)
+
+        // The answer comes on the agent's thread, and Android's lock opens off it.
+        daemon.deliver(
+            Envelope.newBuilder().setHostLock(
+                io.github.thisisthepy.dsa.control.v1.HostLock.newBuilder()
+                    .setRequestId(questions().last())
+                    .setSecured(true)
+                    .setCredential(com.google.protobuf.ByteString.copyFrom(ByteArray(32))),
+            ).build().toByteArray(),
+        )
+        scheduler.runDue()
+        assertTrue(unlocked.await(10, java.util.concurrent.TimeUnit.SECONDS))
+    }
+
+    @Test
     fun fr3_at_boot_the_display_is_freeform_and_running_app_tasks_are_reported() {
         tasks.running = listOf(appTask(1), appTask(2, packageName = AGENT))
 
@@ -76,6 +131,21 @@ class AgentTest {
 
         assertEquals(WINDOWING_MODE_FREEFORM, windowing.mode)
         assertEquals(listOf(1), taskUpdates().map { it.taskId })
+    }
+
+    @Test
+    fun fr3_an_agent_that_takes_over_ends_only_the_tasks_that_no_longer_run() {
+        // The daemon had not heard of the last agent's death, so it gives this one its tasks.
+        tasks.running = listOf(appTask(6))
+        started()
+        for (task in listOf(4, 6)) {
+            daemon.deliver(Envelope.newBuilder().setTaskUpdated(TaskUpdated.newBuilder().setTaskId(task)).build().toByteArray())
+        }
+        scheduler.runDue()
+
+        val ended = daemon.sentMessages().filter { it.hasTaskRemoved() }.map { it.taskRemoved.taskId }
+        assertEquals(listOf(4), ended)
+        assertEquals(listOf(6), taskUpdates().map { it.taskId })
     }
 
     @Test
@@ -144,6 +214,24 @@ class AgentTest {
         assertEquals(listOf(1), taskUpdates(restarted).map { it.taskId })
     }
 
+    @Test
+    fun nfr1_the_agent_lets_go_of_its_own_graphics_when_the_hosts_renderer_waits() {
+        val told = mutableListOf<Set<Int>>()
+        val memory = object : io.github.thisisthepy.dsa.agent.memory.AppMemoryPort {
+            override fun trim(packageName: String, level: io.github.thisisthepy.dsa.agent.memory.TrimLevel) = Unit
+            override fun releaseOwnGraphics(processIds: Set<Int>) {
+                told += processIds
+            }
+        }
+        locator.up = daemon
+        Agent(AGENT, tasks, actions, locator, windowing, injector, scheduler, log, appMemory = memory).start()
+        scheduler.runDue()
+        val waits = io.github.thisisthepy.dsa.control.v1.GraphicsWaits.newBuilder().addProcessIds(40).addProcessIds(41)
+        daemon.deliver(Envelope.newBuilder().setGraphicsWaits(waits).build().toByteArray())
+        scheduler.runDue()
+        assertEquals(listOf(setOf(40, 41)), told)
+    }
+
     private fun launcherApp(packageName: String) =
         io.github.thisisthepy.dsa.agent.tasks.LauncherApp(packageName, packageName.substringAfterLast('.'), byteArrayOf(1))
 
@@ -173,7 +261,10 @@ class AgentTest {
         // Drawing every app's icon and reading its sizes and shortcuts took most of a second
         // when the host connected, and a window's new size waited behind it. The apps are read
         // elsewhere; the agent's thread only sends what was read.
-        val apps = FakeLauncherApps().apply { installed = listOf(launcherApp("org.example.clock")) }
+        val apps = FakeLauncherApps().apply {
+            installed = listOf(launcherApp("org.example.clock"))
+            unlisted = listOf(io.github.thisisthepy.dsa.agent.tasks.UnlistedApp("org.example.keyboard", "Keyboard", 10_200))
+        }
         val newChat = io.github.thisisthepy.dsa.agent.tasks.LauncherShortcut("new-chat", "New chat", dynamic = true)
         val shortcuts = FakeShortcuts().apply { byPackage = mapOf("org.example.clock" to listOf(newChat)) }
         val reads = mutableListOf<() -> Unit>()
@@ -199,7 +290,10 @@ class AgentTest {
         scheduler.runDue()
         assertEquals(1, reads.size)
 
+        // The icons of the apps no launcher lists are drawn there too.
+        assertTrue(apps.drawn.isEmpty())
         reads.removeAt(0)()
+        assertEquals(listOf("org.example.keyboard"), apps.drawn)
         scheduler.runDue()
         assertEquals(listOf(listOf("org.example.clock")), listed(daemon))
         assertEquals("org.example.clock", daemon.sentMessages().single { it.hasAppShortcuts() }.appShortcuts.packageName)
@@ -208,6 +302,8 @@ class AgentTest {
         scheduler.runDue()
         assertEquals(listOf(listOf("org.example.clock"), listOf("org.example.clock")), listed(daemon))
         assertTrue(reads.isEmpty())
+        // The host has it already.
+        assertEquals(listOf("org.example.keyboard"), apps.drawn)
     }
 
     @Test

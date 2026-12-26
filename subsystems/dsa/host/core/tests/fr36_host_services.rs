@@ -24,7 +24,8 @@ use dsa_host_core::passkeys::encoding::{attested_credential, base64url, from_bas
 use dsa_host_core::passkeys::{
     https_origin_host, valid_rp_id, CeremonyResult, PasskeyEvent, PasskeyService,
 };
-use dsa_host_core::session::{GuestLauncher, Session, SessionConfig, SessionState};
+use dsa_host_core::session::{Session, SessionConfig, SessionState};
+use dsa_host_core::test_guest::TestGuest;
 use dsa_protocol::auth::BootSecret;
 use dsa_protocol::control::{
     self, envelope::Body, BackupDataKind, BackupStatus, Envelope, PasskeyOperation, PasskeyStatus,
@@ -55,7 +56,7 @@ impl FakeLauncher {
     }
 }
 
-impl GuestLauncher for FakeLauncher {
+impl TestGuest for FakeLauncher {
     fn start(&mut self, secret: &BootSecret) -> Result<(), String> {
         self.0.set(Some(secret.clone()));
         Ok(())
@@ -81,6 +82,14 @@ impl HostKeyStore for MemoryKeys {
     fn remove(&self, purpose: KeyPurpose) -> Result<(), KeyError> {
         self.0.lock().unwrap().remove(&purpose);
         Ok(())
+    }
+
+    fn protection(
+        &self,
+        _: dsa_host_core::host_keys::KeyPurpose,
+    ) -> Result<Option<dsa_host_core::host_keys::KeyProtection>, dsa_host_core::host_keys::KeyError>
+    {
+        Ok(None)
     }
 }
 
@@ -271,6 +280,22 @@ fn send_body(agent: &mut Box<dyn Connection>, body: Body) {
 }
 
 fn connect_agent(connector: &mut MemoryConnector, launcher: &FakeLauncher) -> Box<dyn Connection> {
+    let mut agent = connect_while_booting(connector, launcher);
+    send_body(
+        &mut agent,
+        Body::GuestBoot(control::GuestBoot {
+            boot_completed: true,
+            agent_connected: true,
+        }),
+    );
+    agent
+}
+
+/// The guest's connection before it has said anything of how far its boot is.
+fn connect_while_booting(
+    connector: &mut MemoryConnector,
+    launcher: &FakeLauncher,
+) -> Box<dyn Connection> {
     let secret = launcher.secret();
     let mut agent = connector.connect(WAIT).expect("the agent connects");
     guest_connect(
@@ -280,13 +305,6 @@ fn connect_agent(connector: &mut MemoryConnector, launcher: &FakeLauncher) -> Bo
         WAIT,
     )
     .expect("the host accepts the agent");
-    send_body(
-        &mut agent,
-        Body::GuestBoot(control::GuestBoot {
-            boot_completed: true,
-            agent_connected: true,
-        }),
-    );
     agent
 }
 
@@ -1906,6 +1924,73 @@ fn fr36_passkeys_only_for_verified_relying_parties() {
     let json: Value = serde_json::from_str(&response.response_json).unwrap();
     assert_eq!(json["response"]["signature"], base64url(&[4, 5, 6]));
     assert_eq!(json["response"]["userHandle"], base64url(b"user-1"));
+}
+
+/// An account with a sign-in lock.
+struct LockedAccount;
+
+impl dsa_host_core::host_lock::HostSignIn for LockedAccount {
+    fn secured(&self) -> Result<bool, String> {
+        Ok(true)
+    }
+}
+
+/// The agent connects seconds before Android has finished booting and asks at once: for
+/// Android's lock credential, which opens the user's storage, and whatever apps that run that
+/// early want of the host. Each question is answered then, not dropped until the boot ends.
+#[test]
+fn fr36_the_agent_is_answered_while_android_still_boots() {
+    let launcher = FakeLauncher::default();
+    let (session, mut connector) = session_with(launcher.clone());
+    session.serve_host_lock(Arc::new(dsa_host_core::host_lock::HostLock::new(
+        Arc::new(LockedAccount),
+        Arc::new(MemoryKeys::default()),
+    )));
+    session.serve_passkeys(Arc::new(PasskeyService::new(Arc::new(FakeWeb::default()))));
+    session.start();
+    let mut agent = connect_while_booting(&mut connector, &launcher);
+    send_body(
+        &mut agent,
+        Body::GuestBoot(control::GuestBoot {
+            boot_completed: false,
+            agent_connected: true,
+        }),
+    );
+
+    let ask = |agent: &mut Box<dyn Connection>, request_id| {
+        send_body(
+            agent,
+            Body::HostLockRequest(control::HostLockRequest { request_id }),
+        );
+        next_of(agent, |body| match body {
+            Body::HostLock(answer) if answer.request_id == request_id => Some(answer),
+            _ => None,
+        })
+    };
+    let early = ask(&mut agent, 1);
+    assert_eq!(session.state(), SessionState::Starting);
+    assert!(early.secured);
+    assert!(!early.credential.is_empty(), "{}", early.message);
+
+    // Backup and passkeys are answered on the same way.
+    assert_eq!(contents(&mut agent, 2).request_id, 2);
+    send_body(
+        &mut agent,
+        Body::PasskeyRequest(passkey_request(PasskeyOperation::Get, get_json(BANK))),
+    );
+    passkey_response(&mut agent, 1);
+    assert_eq!(session.state(), SessionState::Starting);
+
+    // Once Android is up the credential is the same one.
+    send_body(
+        &mut agent,
+        Body::GuestBoot(control::GuestBoot {
+            boot_completed: true,
+            agent_connected: true,
+        }),
+    );
+    assert!(session.wait_for(SessionState::Active, WAIT));
+    assert_eq!(ask(&mut agent, 3).credential, early.credential);
 }
 
 #[test]

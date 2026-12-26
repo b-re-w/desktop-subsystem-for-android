@@ -68,7 +68,6 @@ class BackupRunsTest {
     private val manager = FakeBackupManager()
     private val sent = mutableListOf<BackupRunResult>()
     private val posted = ArrayDeque<() -> Unit>()
-    private val later = mutableListOf<Pair<Long, () -> Unit>>()
     private val backup = HostBackup(HostCalls({ false }, log), log)
     private val runs = BackupRuns(
         manager,
@@ -76,7 +75,6 @@ class BackupRunsTest {
         { frame -> sent += Envelope.parseFrom(frame).backupRunResult; true },
         log,
         post = { posted.addLast(it) },
-        later = { delay, work -> later += delay to work },
     )
 
     private fun runPosted() {
@@ -96,7 +94,6 @@ class BackupRunsTest {
         assertFalse(manager.backingUp)
         assertFalse(runs.enabled)
         // Kept off, when something changes Android's backup settings meanwhile.
-        assertTrue("a check is set on the clock", later.isEmpty())
         manager.changed()
         runPosted()
         assertEquals(2, manager.turnedOff)
@@ -113,12 +110,10 @@ class BackupRunsTest {
     @Test
     fun fr36_backup_transport_is_selected_once_on_and_kept_selected() {
         runs.start()
-        later.clear()
         assertTrue(runs.handle(setting(true)))
         assertTrue(runs.enabled)
         assertEquals(1, manager.selections)
         // The transport is not registered yet: tried again when the backup manager registers it.
-        assertTrue(later.isEmpty())
         manager.transportReady = true
         manager.changed()
         runPosted()
@@ -128,7 +123,6 @@ class BackupRunsTest {
         manager.changed()
         runPosted()
         assertEquals(3, manager.selections)
-        assertTrue(later.isEmpty())
         assertTrue(log.lines.any { it.contains("backed up to the host") })
     }
 
@@ -138,9 +132,8 @@ class BackupRunsTest {
         runs.start()
         runs.handle(setting(true))
         val checks = manager.selections + manager.turnedOff
-        // Nothing changes: nothing is checked, and nothing waits on the clock.
+        // Nothing changes: nothing is checked.
         runPosted()
-        assertTrue(later.isEmpty())
         assertEquals(checks, manager.selections + manager.turnedOff)
         // Each change: one check.
         repeat(3) { n ->
@@ -151,14 +144,14 @@ class BackupRunsTest {
     }
 
     @Test
-    fun nfr3_without_androids_changes_the_settings_are_checked_on_the_clock() {
+    fun nfr3_settings_that_cannot_be_followed_are_said_and_the_users_choice_still_holds() {
         manager.followable = false
+        manager.transportReady = true
         runs.start()
-        assertEquals(BackupRuns.CHECK_MILLIS, later.single().first)
-        later.removeAt(0).second()
-        assertEquals(2, manager.turnedOff)
+        assertEquals(1, manager.turnedOff)
+        assertEquals(1, log.lines.count { it.startsWith("warn: could not follow Android's backup settings") })
         runs.handle(setting(true))
-        assertEquals(BackupRuns.RETRY_MILLIS, later.last().first)
+        assertTrue(manager.backingUp)
     }
 
     @Test
@@ -171,9 +164,8 @@ class BackupRunsTest {
         runs.handle(setting(false))
         assertFalse(manager.backingUp)
         assertEquals(turnedOffBefore + 1, manager.turnedOff)
-        // The checks of the earlier setting end: only the new chain goes on.
+        // A change later keeps it off.
         val selections = manager.selections
-        later.toList().forEach { it.second() }
         manager.changed()
         runPosted()
         assertEquals(selections, manager.selections)

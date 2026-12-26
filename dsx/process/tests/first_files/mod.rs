@@ -31,8 +31,15 @@ fn cpio_entry(archive: &mut Vec<u8>, name: &str, mode: u32, data: &[u8]) {
 
 /// The guest's first files: `program` as `/init`.
 pub fn with_init(program: &[u8]) -> Vec<u8> {
+    with_programs(&[("init", program)])
+}
+
+/// The guest's first files: each program under its name in the root folder.
+pub fn with_programs(programs: &[(&str, &[u8])]) -> Vec<u8> {
     let mut archive = Vec::new();
-    cpio_entry(&mut archive, "init", 0o100_755, program);
+    for (name, program) in programs {
+        cpio_entry(&mut archive, name, 0o100_755, program);
+    }
     cpio_entry(&mut archive, "TRAILER!!!", 0, &[]);
     archive
 }

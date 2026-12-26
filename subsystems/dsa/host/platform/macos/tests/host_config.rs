@@ -9,7 +9,7 @@ use dsa_host_macos::host_config::MacHostConfig;
 const STORE: &str = r#"{
   "images_dir": "/Library/Application Support/DSA",
   "first_image": { "version": "16.0.0-1", "android_major": 16, "build": 1 },
-  "update": { "list_url": "https://example.invalid/images.json", "trusted_keys": [],
+  "update": { "list_url": "https://example.invalid/hosted-images.json", "trusted_keys": [],
               "boot_timeout_secs": 90 }
 }"#;
 
@@ -93,6 +93,11 @@ fn fr1_the_packages_configuration_names_its_image_and_takes_updates() {
         config.images_dir.as_deref(),
         Some(Path::new("/Library/Application Support/DSA"))
     );
+    // Android runs with the programs and the kernel the same package installs.
+    let process = config.kernel_process().unwrap();
+    let app = Path::new("/Applications/DSA.app/Contents");
+    assert_eq!(process.program, app.join("MacOS/dsa-kernel"));
+    assert_eq!(process.kernel, app.join("Resources/kernel/vmlinux"));
     let update = config.update.as_ref().unwrap();
     assert!(update.list_url.ends_with("/images-arm64.json"));
     assert_eq!(update.keys().unwrap().len(), 1);
@@ -103,4 +108,29 @@ fn fr1_the_packages_configuration_names_its_image_and_takes_updates() {
         store.images_dir,
         Some(Path::new("/Users/alice/Library/Application Support/DSA"))
     );
+}
+
+#[test]
+fn fr48_android_runs_only_with_a_kernel_process() {
+    let without = MacHostConfig::parse(r#"{"image_dir": "/tmp/image"}"#).unwrap();
+    let why = without.kernel_process().unwrap_err();
+    assert!(why.contains("install DSA again"), "{why}");
+    let with = MacHostConfig::parse(
+        r#"{"image_dir": "/tmp/image", "kernel_process": {"program": "/a/dsa-kernel", "kernel": "/a/vmlinux"}}"#,
+    )
+    .unwrap();
+    let process = with.kernel_process().unwrap();
+    assert_eq!(process.program, Path::new("/a/dsa-kernel"));
+    // The image's own kernel is a VM's: the one this Mac runs comes with the program.
+    let rules = with.image_rules(process);
+    assert_eq!(rules.kernel, Path::new("/a/vmlinux"));
+}
+
+#[test]
+fn fr48_a_configuration_written_for_the_vm_still_opens() {
+    let config = MacHostConfig::parse(
+        r#"{"image_dir": "/tmp/image", "memory_mb": 2048, "processors": 4, "network": false,
+            "pstore": false, "print_shared_memory_mb": 0, "control_port": 5000}"#,
+    );
+    assert!(config.is_ok(), "{:?}", config.err());
 }

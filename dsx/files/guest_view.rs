@@ -17,7 +17,7 @@
 //! The owner, the group and the mode of every file are the guest's own, both ways: a file the
 //! host makes is made by the guest's user, with the guest's rules.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{self, Read, Write};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -650,8 +650,16 @@ pub type Linked = Mutex<Client<Box<dyn Stream>>>;
 /// takes to boot on a slow computer.
 pub const START_WAIT: Duration = Duration::from_secs(120);
 
+/// The number by which the host says, as for a device port it listens on, that it waits for the
+/// guest's server ([`Guests::until_rest`]). Nothing listens on it: the server reaches the host
+/// by its device.
+pub const SERVER_PORT: u32 = 5606;
+
 /// Whether a user's guest runs (or is starting).
 pub type Running = Box<dyn Fn(&str) -> bool + Send + Sync>;
+
+/// Has a user's guest start its server.
+pub type Ask = Box<dyn Fn(&str) + Send + Sync>;
 
 /// The guests' servers the host is connected to, one for each user.
 ///
@@ -666,6 +674,10 @@ pub struct Guests {
     came: Condvar,
     running: Running,
     wait: Duration,
+    /// A server is let go of once nothing of its guest's is open ([`Guests::on_demand`]).
+    on_demand: bool,
+    /// Has a user's guest start its server again ([`Guests::until_rest`]).
+    ask: Option<Ask>,
     /// What takes each user's guest's connections.
     taking: Mutex<HashMap<String, Taking>>,
 }
@@ -675,6 +687,8 @@ struct Connected {
     by_user: HashMap<String, Arc<Linked>>,
     /// The user whose guest connected last.
     latest: Option<String>,
+    /// The users whose server ended because nothing used it as their guest came to rest.
+    rested: HashSet<String>,
 }
 
 fn lock<T: ?Sized>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -683,11 +697,31 @@ fn lock<T: ?Sized>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 impl Guests {
     pub fn new(running: Running, wait: Duration) -> Arc<Guests> {
+        Guests::made(running, wait, false, None)
+    }
+
+    /// Guests that start their server with them, and whose server ends as the guest comes to
+    /// rest ([`Guests::at_rest`]) with nothing of it open. The next request has `ask` start it
+    /// again, and waits for it.
+    pub fn until_rest(running: Running, ask: Ask, wait: Duration) -> Arc<Guests> {
+        Guests::made(running, wait, false, Some(ask))
+    }
+
+    /// Guests whose servers run only while something of theirs is open: `ask` has the user's
+    /// guest start its server, and says whether that guest runs at all. When the last file is
+    /// closed the connection ends, and the guest's server with it.
+    pub fn on_demand(ask: Running, wait: Duration) -> Arc<Guests> {
+        Guests::made(ask, wait, true, None)
+    }
+
+    fn made(running: Running, wait: Duration, on_demand: bool, ask: Option<Ask>) -> Arc<Guests> {
         Arc::new(Guests {
             linked: Mutex::default(),
             came: Condvar::new(),
             running,
             wait,
+            on_demand,
+            ask,
             taking: Mutex::default(),
         })
     }
@@ -714,6 +748,7 @@ impl Guests {
             .by_user
             .insert(user.to_string(), Arc::new(Mutex::new(client)));
         linked.latest = Some(user.to_string());
+        linked.rested.remove(user);
         drop(linked);
         self.came.notify_all();
         Ok(())
@@ -729,6 +764,11 @@ impl Guests {
             return Err(errno::ENOTCONN);
         }
         let deadline = Instant::now() + self.wait;
+        // The first request after a rest has the server start, and the others wait with it.
+        let asked = lock(&self.linked).rested.remove(user);
+        if let (true, Some(ask)) = (asked, &self.ask) {
+            ask(user);
+        }
         let mut linked = lock(&self.linked);
         loop {
             if let Some(found) = linked.by_user.get(user) {
@@ -736,6 +776,10 @@ impl Guests {
             }
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
+                if asked {
+                    // The next request asks again.
+                    linked.rested.insert(user.to_string());
+                }
                 return Err(errno::ENOTCONN);
             }
             linked = self
@@ -757,6 +801,36 @@ impl Guests {
         {
             linked.by_user.remove(user);
         }
+    }
+
+    /// Something of `user`'s guest was closed, and its hold on the server dropped. Where servers
+    /// run on demand and nothing else holds this one, its connection ends.
+    pub fn unused(&self, user: &str) {
+        if self.on_demand {
+            self.end_unused(user);
+        }
+    }
+
+    /// `user`'s guest came to rest: its server ends, unless something of the guest's is open.
+    pub fn at_rest(&self, user: &str) {
+        if self.ask.is_some() {
+            self.end_unused(user);
+        }
+    }
+
+    /// Ends the connection to `user`'s guest's server if nothing holds it, and the server with it.
+    fn end_unused(&self, user: &str) {
+        let mut linked = lock(&self.linked);
+        let free = |server: &Arc<Linked>| Arc::strong_count(server) == 1;
+        let ended = if linked.by_user.get(user).is_some_and(free) {
+            linked.rested.insert(user.to_string());
+            linked.by_user.remove(user)
+        } else {
+            None
+        };
+        // The connection is closed without the lock: another user's file may be asked for.
+        drop(linked);
+        drop(ended);
     }
 
     /// The server of the guest that connected last, if it is still connected: a question that

@@ -268,6 +268,30 @@ fn fr51_pages_of_a_file_that_are_read_and_written_are_only_the_hosts_cache() {
     assert_eq!(held(&pool, LEN, 2 * VIEW), (0, 0));
 }
 
+/// What the kernel's process puts in a page that programs share is in the memory of those
+/// programs, and the kernel's process holds none of it once it is done with the page.
+#[test]
+#[cfg(target_os = "linux")]
+fn fr51_a_page_the_kernel_filled_for_programs_is_in_their_memory_alone() {
+    let pool = Pool::create(LEN).unwrap();
+    pool.write(0, &[5; 4 * PAGE as usize]).unwrap();
+    // SAFETY: a descriptor of this test's own, which the view owns.
+    let program = unsafe { Pool::open(libc::dup(pool.handle() as i32) as usize, LEN) }.unwrap();
+    for page in 0..4 {
+        assert_eq!(peek(&program, page * PAGE), 5);
+    }
+    assert_eq!(held(&pool, 0, LEN).0, 4 * PAGE);
+    // The pages in the middle, and not the ones beside them.
+    pool.rest(PAGE, 2 * PAGE).unwrap();
+    assert_eq!(held(&pool, 0, LEN).0, 2 * PAGE);
+    assert_eq!(held(&program, 0, LEN).0, 4 * PAGE);
+    program.write(PAGE, &[6]).unwrap();
+    // What is in them is the same for both, and the kernel has them again when it reads them.
+    assert_eq!((peek(&pool, PAGE), peek(&pool, 2 * PAGE)), (6, 5));
+    assert!(pool.rest(1, PAGE).is_err());
+    assert!(pool.rest(LEN, PAGE).is_err());
+}
+
 #[test]
 #[cfg(target_os = "linux")]
 fn fr51_a_page_of_a_file_that_the_host_cut_short_reads_as_zeros_to_the_kernel() {
@@ -298,4 +322,56 @@ fn fr51_a_page_of_a_file_that_the_host_cut_short_reads_as_zeros_to_the_kernel() 
     assert!(!pool.zero_cut_page(pool.address(LEN + VIEW) as u64));
     pool.hide_file(LEN).unwrap();
     assert!(!pool.zero_cut_page(pool.address(LEN + 6 * PAGE) as u64));
+}
+
+/// A page the kernel's process only read is the host's cache alone again, not memory in use, and
+/// is there when it is read once more.
+#[test]
+fn nfr1_a_files_page_that_was_read_is_let_go_of_and_stays_shown() {
+    let on_disk = Temporary::new("rest", 40, 0);
+    let pool = Pool::with_room(LEN, ROOM).unwrap();
+    let file = FileMemory::of(&on_disk.file, false).unwrap();
+    pool.show_file(LEN, &file, 0, false).unwrap();
+    pool.show_file(LEN + VIEW, &file, VIEW, false).unwrap();
+    for page in 0..32 {
+        assert_eq!(peek(&pool, LEN + page * PAGE), page as u8);
+    }
+    // Across the two pieces, and all but the first and the last page.
+    pool.rest_file(LEN + PAGE, 30 * PAGE).unwrap();
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::ProcessStatus::{
+            QueryWorkingSetEx, PSAPI_WORKING_SET_EX_INFORMATION,
+        };
+        use windows_sys::Win32::System::Threading::GetCurrentProcess;
+        let held = (0..32).filter(|page| {
+            // SAFETY: the structure is plain data, and zero is a valid value of it.
+            let mut one: PSAPI_WORKING_SET_EX_INFORMATION = unsafe { std::mem::zeroed() };
+            one.VirtualAddress = pool.address(LEN + page * PAGE).cast();
+            // SAFETY: the buffer is `one`, of the size given, and the process is this one.
+            let read = unsafe {
+                QueryWorkingSetEx(
+                    GetCurrentProcess(),
+                    (&raw mut one).cast(),
+                    std::mem::size_of_val(&one) as u32,
+                )
+            };
+            assert_ne!(read, 0);
+            // SAFETY: the call filled the attributes; bit 0 says the page is in the working set.
+            let flags = unsafe { one.VirtualAttributes.Flags };
+            flags & 1 != 0
+        });
+        assert_eq!(held.collect::<Vec<_>>(), [0, 31]);
+        let told: Vec<_> = (pool.held_files().iter())
+            .map(|one| (one.file == file.handle(), one.at, one.pages))
+            .collect();
+        assert_eq!(told, [(true, 0, 1), (true, VIEW, 0x8000)]);
+    }
+    for page in 0..32 {
+        assert_eq!(peek(&pool, LEN + page * PAGE), page as u8);
+    }
+    // A place that shows nothing is none to let go of, and the pool's own memory is no file.
+    pool.rest_file(LEN + 4 * VIEW, PAGE).unwrap();
+    assert!(pool.rest_file(0, PAGE).is_err());
+    assert!(pool.rest_file(LEN + ROOM, PAGE).is_err());
 }

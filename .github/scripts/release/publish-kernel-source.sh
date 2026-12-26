@@ -1,11 +1,16 @@
 #!/usr/bin/env bash
-# Usage: ./.github/scripts/release/publish-kernel-source.sh --version <v> --arch arm64 <file>
+# Usage: ./.github/scripts/release/publish-kernel-source.sh --hosted|--hosted-macos --version <v> --arch arm64 <file>
 #
-# Adds the source of the arm64 guest kernel to the release v<v> as kernel-source-arm64.tar.gz,
-# with its line in SHA256SUMS.txt and one line in the notes, because the release ships that
-# kernel (in the ARM64 Windows installers, the macOS packages and the ARM64 Linux packages) and
-# the kernel's source goes with it. The x86_64 kernel's source, kernel-source.tar.gz, is the
-# Windows installer job's.
+# Adds the source of an arm64 kernel the release v<v> ships to that release, with its line in
+# SHA256SUMS.txt and one line in the notes, because a release that ships a kernel ships its
+# source. The kernel is the one Android runs with, which dsa-kernel runs as a program.
+#
+# --hosted: the kernel of the ARM64 Windows installers and the ARM64 Linux packages, as
+# hosted-kernel-source-arm64.tar.gz. The x64 installer job publishes the x86_64 one's,
+# hosted-kernel-source.tar.gz, with the release itself.
+#
+# --hosted-macos: the kernel of the macOS packages, which has patches of its own, as
+# hosted-kernel-source-arm64-macos.tar.gz.
 #
 # Each job that ships the arm64 kernel calls it with the source of the kernel it ships, so the
 # release carries the source whichever of them succeeds. A release that already carries the
@@ -23,8 +28,11 @@ die() {
 version=""
 arch=""
 file=""
+hosted=""
 while [[ $# -gt 0 ]]; do
     case "$1" in
+        --hosted) hosted=1; shift ;;
+        --hosted-macos) hosted=macos; shift ;;
         --version) version="$2"; shift 2 ;;
         --arch) arch="$2"; shift 2 ;;
         -*) die "unknown argument $1" ;;
@@ -35,9 +43,24 @@ done
 [[ "$arch" == arm64 ]] || die "only the arm64 kernel's source is published here, not $arch's"
 [[ -s "$file" ]] || die "the kernel source $file is missing or empty"
 
-asset="kernel-source-$arch.tar.gz"
+case "$hosted" in
+    1)
+        asset="hosted-kernel-source-$arch.tar.gz"
+        marker="<!-- dsa-hosted-kernel-source-$arch -->"
+        line_for() {
+            echo "The kernel the ARM64 setup files and the ARM64 Linux packages install, which runs Android as a program of the computer, is built from **$asset** (SHA-256 \`$1\`)."
+        }
+        ;;
+    macos)
+        asset="hosted-kernel-source-$arch-macos.tar.gz"
+        marker="<!-- dsa-hosted-kernel-source-$arch-macos -->"
+        line_for() {
+            echo "The kernel the macOS packages install, which runs Android as a program of the Mac, is built from **$asset** (SHA-256 \`$1\`)."
+        }
+        ;;
+    *) die "say which kernel's source it is with --hosted or --hosted-macos" ;;
+esac
 tag="v$version"
-marker="<!-- dsa-kernel-source-$arch -->"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
@@ -49,7 +72,7 @@ hash="$(sha256 "$file")"
 if gh release view "$tag" --json assets --jq '.assets[].name' | grep -qxF "$asset"; then
     gh release download "$tag" --pattern "$asset" --dir "$work/published"
     if ! cmp -s "$work/published/$asset" "$file"; then
-        die "$tag already carries a $asset that is not this one: the jobs that ship the $arch kernel took different kernels, so one source file cannot cover them; rebuild the images"
+        die "$tag already carries a $asset that is not this one: the jobs that ship the $arch kernel took different kernels, so one source file cannot cover them; run the release again"
     fi
     echo "$tag already carries this $asset"
 else
@@ -68,7 +91,7 @@ fi
 
 gh release view "$tag" --json body --jq .body > "$work/body.md"
 if ! grep -qxF "$marker" "$work/body.md"; then
-    line="The $arch guest kernel the $arch files of this release carry is built from **$asset** (SHA-256 \`$hash\`), and the x86_64 kernel from **kernel-source.tar.gz**."
+    line="$(line_for "$hash")"
     awk -v marker="$marker" -v line="$line" '
         { sub(/\r$/, "") }
         !placed && $0 == "Android is a trademark of Google LLC." { print marker; print line; print ""; placed = 1 }

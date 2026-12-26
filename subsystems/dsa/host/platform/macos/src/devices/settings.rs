@@ -118,7 +118,19 @@ pub fn system_settings(mac: &MacSettings) -> SystemSettings {
 }
 
 #[cfg(target_os = "macos")]
-pub use source::MacSettingsSource;
+pub use source::{read, MacSettingsSource};
+
+/// The user's languages, which a start of their Android reads. The service runs as the user but
+/// hears no notice of a change, and macOS keeps the locale a process began with until it does, so
+/// a new process of the service's own program reads them ([`read`]).
+#[cfg(target_os = "macos")]
+pub fn languages_at_start() -> dsa_host_unix::user_languages::AskedLanguages {
+    dsa_host_unix::user_languages::AskedLanguages(Box::new(|| {
+        std::env::current_exe()
+            .map(std::process::Command::new)
+            .map_err(|why| format!("this program's file cannot be found: {why}"))
+    }))
+}
 
 #[cfg(target_os = "macos")]
 mod source {
@@ -423,6 +435,12 @@ mod source {
         mac
     }
 
+    /// The Mac's settings now, for a process that has just begun.
+    pub fn read() -> SystemSettings {
+        // SAFETY: Foundation and AppKit classes, inside a pool that frees what they make.
+        autoreleasepool(|_| system_settings(&unsafe { read_mac() }))
+    }
+
     /// Reads the Mac's settings for the platform-neutral settings bridge, and hears macOS
     /// announce their changes on the run loop of the thread that made it, which must also
     /// wait on it.
@@ -530,7 +548,7 @@ mod source {
 
     impl SystemSettingsSource for MacSettingsSource {
         fn read(&mut self) -> SystemSettings {
-            autoreleasepool(|_| system_settings(&unsafe { read_mac() }))
+            read()
         }
 
         /// Runs this thread's run loop, with no time limit, until macOS posts one of the

@@ -19,9 +19,9 @@
     <DebugType>embedded</DebugType>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>assets\logo.ico</ApplicationIcon>
-    <Product>Desktop Subsystem for Android</Product>
+    <Product>Desktop Subsystem for Android&#x2122;</Product>
     <Company>ThisIsThePy</Company>
-    <AssemblyTitle>Desktop Subsystem for Android Setup</AssemblyTitle>
+    <AssemblyTitle>Desktop Subsystem for Android&#x2122; Setup</AssemblyTitle>
     <Copyright>Copyright ThisIsThePy. Licensed under the Apache License 2.0.</Copyright>
     <Nullable>disable</Nullable>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
@@ -35,21 +35,15 @@
     <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
   </ItemGroup>
 
-  <!-- WMI, for reading before installing whether virtualization is off. -->
-  <ItemGroup>
-    <Reference Include="System.Management" />
-  </ItemGroup>
-
   <ItemGroup>
     <Resource Include="assets\logo.png" />
     <Resource Include="assets\logo.ico" />
   </ItemGroup>
 
-  <!-- The settings app's choice of interface language from the display language: setup shows
-       the same one of the fourteen languages as the settings app on the same machine. It is
-       plain C# that builds for .NET Framework as well, so setup compiles the one file in. -->
+  <!-- The window, shared by every subsystem's setup. -->
+  <Import Project="..\..\..\..\..\..\..\dsx\setup\window.mingw\Setup.props" />
+
   <ItemGroup>
-    <Compile Include="..\..\settings\DsaSettings.Core\UiLanguage.cs" Link="Shared\UiLanguage.cs" />
-    <Compile Include="..\..\settings\DsaSettings.Core\KoreanWords.cs" Link="Shared\KoreanWords.cs" />
+    <Compile Include="..\..\settings\DsaSettings.Core\UserFolders.cs" Link="Shared\UserFolders.cs" />
   </ItemGroup>
 </Project>

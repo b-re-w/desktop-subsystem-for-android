@@ -179,6 +179,9 @@ fn fr28_what_is_no_request_to_a_proxy_is_told_so() {
         "GET https://far.test/ HTTP/1.1\r\n\r\n",
         "GET http://far.test/ HTTP/1.1\r\nno field\r\n\r\n",
         "\u{16}\u{3}\u{1}\r\n\r\n",
+        "CONNECT far\0.test:443 HTTP/1.1\r\n\r\n",
+        "GET http://far.test/\n HTTP/1.1\r\n\r\n",
+        "GET http://far.test/ HTTP/1.1\r\nName: one\rtwo\r\n\r\n",
     ] {
         let reached = reach(head.as_bytes(), |_| panic!("{head:?} has no way"));
         assert!(reached.stream.is_none());

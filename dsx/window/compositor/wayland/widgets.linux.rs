@@ -215,11 +215,7 @@ impl Widgets {
 impl State {
     /// The scale of the main output, which a new widget window opens at.
     fn main_scale(&self) -> u32 {
-        self.outputs
-            .values()
-            .next()
-            .map(|(scale, _)| (*scale).max(1) as u32)
-            .unwrap_or(1)
+        self.first_output().map_or(1, |(scale, _)| scale)
     }
 
     /// Carries out what the widgets' watch asks, and what it leads to.
@@ -237,11 +233,8 @@ impl State {
                 let (width, height) = x11.screen_size();
                 vec![(0, 0, width, height)]
             }
-            _ => self
-                .outputs
-                .values()
-                .next()
-                .map(|(_, (width, height))| vec![(0, 0, *width, *height)])
+            _ => (self.first_output())
+                .map(|(_, (width, height))| vec![(0, 0, width, height)])
                 .unwrap_or_default(),
         };
         self.widgets.desk.set_areas(areas);
@@ -251,6 +244,7 @@ impl State {
 
     /// The desktop's dark theme and accent are `dark` and `accent` now.
     pub fn widget_look(&mut self, dark: bool, accent: u32) {
+        self.dark = dark;
         self.widgets.desk.look = crate::compositor::widget_windows::look(dark, accent);
         let ids = self.widgets.desk.ids();
         self.widgets.dirty.extend(ids);
@@ -429,7 +423,7 @@ impl State {
                 toplevel.set_title(title);
                 toplevel.set_app_id(desktop_names().widget_app_id.into());
                 if let Some(manager) = &self.decorations {
-                    let decoration = manager.get_toplevel_decoration(&toplevel, &self.qh, ());
+                    let decoration = manager.get_toplevel_decoration(&toplevel, &self.qh, -1);
                     decoration.set_mode(
                         wayland_protocols::xdg::decoration::zv1::client::zxdg_toplevel_decoration_v1::Mode::ClientSide,
                     );

@@ -63,3 +63,20 @@ pub struct GuestDevice {
     /// Grants of the graphics memory shared with the guest (its host-visible memory).
     pub grants: Allocations,
 }
+
+/// A guest process that has something in the renderer it goes on with, and would find gone in
+/// another one.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct GuestHolder {
+    /// The process's name as it said it: an app's package name, unless the app chose another.
+    pub name: String,
+    /// Its pid in the guest.
+    pub pid: u32,
+    /// The user it runs as in the guest, as it said; 0 when it did not.
+    pub uid: u32,
+    /// It has a Vulkan device.
+    pub device: bool,
+    /// It has a color buffer open: a window's frame, or a picture (a hardware bitmap, a video
+    /// frame) whose content may exist nowhere else.
+    pub color_buffers: bool,
+}

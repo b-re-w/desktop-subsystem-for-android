@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // The hwcomposer's connection to the host renderer: renderControl over the gfxstream
-// stream (vsock port 5566), with the process pipe (port 5567) that tells the host which
+// stream (the host's "graphics"), with the process pipe ("graphics-process") that tells the host which
 // guest process owns what, so the host frees it all if the hwcomposer dies.
 //
 // Not thread safe: TaskComposer serialises every call. Connecting is the exception: open()
@@ -110,6 +110,11 @@ class HostRenderer {
     // and mapped; null when the host or the guest has none, and the planes then go through
     // the stream.
     uint8_t* stagingFor(size_t bytes);
+    // A copy through that memory is over. A large grant goes back to the host
+    // (dsx::keepStagingGrant), as nothing its size may come again.
+    void stagingDone();
+    // Gives the staging memory back, whatever its size.
+    void releaseStaging();
     // A ColorBuffer of its own, opened for this process. 0 on failure.
     uint32_t createColorBuffer(uint32_t width, uint32_t height);
     void closeColorBuffer(uint32_t handle);

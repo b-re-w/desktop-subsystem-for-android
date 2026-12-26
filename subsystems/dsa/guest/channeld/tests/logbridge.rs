@@ -1,5 +1,5 @@
 //! The guest's side of the log stream, with logd and the log port faked: the in-memory
-//! transport stands in for vsock, and a fake hands out logd's packets.
+//! transport stands in for the host, and a fake hands out logd's packets.
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -8,7 +8,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use dsa_guest_channeld::logbridge::{
-    DiagnosticFiles, LogBridge, LogPackets, LogSource, PortConnector,
+    DiagnosticFiles, End, LogBridge, LogPackets, LogSource, PortConnector,
 };
 use dsa_guest_channeld::logd::{event_text, parse_entry, request, threadtime};
 use dsa_guest_channeld::router::{Peer, Router, SendError};
@@ -49,10 +49,11 @@ struct FakeLogd {
     requests: Arc<Mutex<Vec<String>>>,
     open: Arc<AtomicUsize>,
     consumed: Arc<AtomicUsize>,
+    asked: Arc<AtomicUsize>,
     feed: Arc<Mutex<Receiver<Vec<u8>>>>,
 }
 
-struct FakePackets(FakeLogd);
+struct FakePackets(FakeLogd, Arc<AtomicBool>);
 
 impl Drop for FakePackets {
     fn drop(&mut self) {
@@ -61,16 +62,31 @@ impl Drop for FakePackets {
 }
 
 impl LogPackets for FakePackets {
-    fn next(&mut self, timeout: Duration) -> Result<Option<Vec<u8>>, String> {
+    fn next(&mut self, timeout: Option<Duration>) -> Result<Option<Vec<u8>>, String> {
+        self.0.asked.fetch_add(1, Ordering::SeqCst);
         let feed = self.0.feed.lock().unwrap();
-        match feed.recv_timeout(timeout) {
-            Ok(packet) => {
-                self.0.consumed.fetch_add(1, Ordering::SeqCst);
-                Ok(Some(packet))
+        let since = Instant::now();
+        // The channel has no way to be hung up from here, so the fake looks for its end itself.
+        while !self.1.load(Ordering::SeqCst) {
+            match feed.recv_timeout(Duration::from_millis(5)) {
+                Ok(packet) => {
+                    self.0.consumed.fetch_add(1, Ordering::SeqCst);
+                    return Ok(Some(packet));
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    if timeout.is_some_and(|limit| since.elapsed() >= limit) {
+                        return Ok(None);
+                    }
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
             }
-            Err(mpsc::RecvTimeoutError::Timeout) => Ok(None),
-            Err(mpsc::RecvTimeoutError::Disconnected) => Ok(Some(Vec::new())),
         }
+        Ok(Some(Vec::new()))
+    }
+
+    fn end(&self) -> Result<End, String> {
+        let ended = Arc::clone(&self.1);
+        Ok(Box::new(move || ended.store(true, Ordering::SeqCst)))
     }
 }
 
@@ -78,7 +94,7 @@ impl LogSource for FakeLogd {
     fn open(&self, request: &str) -> Result<Box<dyn LogPackets>, String> {
         self.requests.lock().unwrap().push(request.to_string());
         self.open.fetch_add(1, Ordering::SeqCst);
-        Ok(Box::new(FakePackets(self.clone())))
+        Ok(Box::new(FakePackets(self.clone(), Arc::default())))
     }
 }
 
@@ -89,6 +105,7 @@ fn fake_logd() -> (FakeLogd, Sender<Vec<u8>>) {
             requests: Arc::new(Mutex::new(Vec::new())),
             open: Arc::new(AtomicUsize::new(0)),
             consumed: Arc::new(AtomicUsize::new(0)),
+            asked: Arc::new(AtomicUsize::new(0)),
             feed: Arc::new(Mutex::new(rx)),
         },
         tx,
@@ -216,6 +233,72 @@ fn fr21_the_guest_reads_no_log_and_sends_nothing_until_the_host_asks() {
     if let Ok(frame) = connection.recv(Some(Duration::from_millis(200))) {
         panic!("sent {:?} after the stream ended", decode(&frame));
     }
+}
+
+#[test]
+fn nfr3_an_open_log_stream_waits_for_logd_without_asking_again() {
+    let (logd, feed) = fake_logd();
+    let (mut listener, connect, _) = port();
+    let bridge = bridge(&logd, connect, true);
+    assert!(bridge.from_host(&host(Body::LogStream(LogStream {
+        on: true,
+        buffers: 1 << 1,
+        min_priority: 0,
+        tail: 0,
+    }))));
+    let mut connection = listener.accept(Some(WAIT)).expect("the log port is opened");
+    wait_until("the wait for logd", || {
+        logd.asked.load(Ordering::SeqCst) == 1
+    });
+    // Long enough for a reader that looks again by itself to do it several times.
+    thread::sleep(Duration::from_millis(1000));
+    assert_eq!(logd.asked.load(Ordering::SeqCst), 1, "logd was asked again");
+    // What comes after the silence arrives, and the stream still ends while it waits.
+    feed.send(packet(0, 6, "Tag", "after the silence", 3))
+        .unwrap();
+    assert_eq!(records(&mut connection, 1)[0].message, "after the silence");
+    assert!(bridge.from_host(&host(Body::LogStream(LogStream::default()))));
+    wait_until("logd's reader closing", || {
+        logd.open.load(Ordering::SeqCst) == 0
+    });
+}
+
+/// logd's own socket: a wait without a limit ends when its end is asked for.
+#[cfg(target_os = "linux")]
+#[test]
+fn nfr3_a_wait_for_logd_ends_when_the_stream_stops() {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    let path = std::env::temp_dir().join(format!("dsa-logdr-{}", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    // SAFETY: plain socket calls on a new descriptor, with an address that is set below.
+    let server = unsafe {
+        let server = OwnedFd::from_raw_fd(libc::socket(libc::AF_UNIX, libc::SOCK_SEQPACKET, 0));
+        let mut address: libc::sockaddr_un = std::mem::zeroed();
+        address.sun_family = libc::AF_UNIX as libc::sa_family_t;
+        for (slot, byte) in address
+            .sun_path
+            .iter_mut()
+            .zip(path.to_str().unwrap().bytes())
+        {
+            *slot = byte as libc::c_char;
+        }
+        let size = std::mem::size_of_val(&address) as libc::socklen_t;
+        assert_eq!(
+            libc::bind(server.as_raw_fd(), (&raw const address).cast(), size),
+            0
+        );
+        assert_eq!(libc::listen(server.as_raw_fd(), 1), 0);
+        server
+    };
+    let mut socket =
+        dsa_guest_channeld::logd::LogdSocket::open(path.to_str().unwrap(), "stream").unwrap();
+    let end = socket.end().unwrap();
+    let waiter = thread::spawn(move || socket.next(-1).unwrap());
+    thread::sleep(Duration::from_millis(100));
+    end();
+    assert_eq!(waiter.join().unwrap(), Some(Vec::new()));
+    drop(server);
+    let _ = std::fs::remove_file(&path);
 }
 
 #[test]
@@ -461,9 +544,13 @@ struct KernelLogd {
 struct Packets(std::vec::IntoIter<Vec<u8>>);
 
 impl LogPackets for Packets {
-    fn next(&mut self, _timeout: Duration) -> Result<Option<Vec<u8>>, String> {
+    fn next(&mut self, _timeout: Option<Duration>) -> Result<Option<Vec<u8>>, String> {
         // An empty packet: logd has closed the reader, the dump is over.
         Ok(Some(self.0.next().unwrap_or_default()))
+    }
+
+    fn end(&self) -> Result<End, String> {
+        Ok(Box::new(|| {}))
     }
 }
 

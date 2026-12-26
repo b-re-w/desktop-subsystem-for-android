@@ -312,11 +312,11 @@ def pick_layers(listing, package):
     return sorted(layers, key=lambda name: (0 if "SurfaceView" in name else 1, name))
 
 
-HOST_PROCESSES = ("vmmem", "vmmemdsa", "dsa-wm.exe", "dsa-app-window.exe")
+HOST_PROCESSES = ("dsa-kernel.exe", "dsa-process.exe", "dsa-wm.exe", "dsa-app-window.exe")
 
 
 def host_sample():
-    """CPU seconds and resident memory of the VM and the compositor's processes."""
+    """CPU seconds and resident memory of Android's processes and the compositor's."""
     import psutil
 
     sample = {}

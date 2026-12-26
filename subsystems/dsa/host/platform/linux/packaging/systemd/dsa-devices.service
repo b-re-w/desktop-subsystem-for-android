@@ -1,11 +1,10 @@
-# The user's devices for their Android (sound, cameras, location, sensors, printing, links,
-# settings). A user unit, so it runs in the desktop session, where the sound server, the
-# portals and the location agent are.
+# The user's devices for their Android (location, printing, links, settings, speech). A user
+# unit, so it runs in the desktop session, where the portals and the location agent are.
 [Unit]
-Description=Desktop Subsystem for Android devices
+Description=Desktop Subsystem for Android™ devices
 Documentation=https://github.com/thisisthepy/desktop-subsystem-for-android
 PartOf=graphical-session.target
-After=graphical-session.target pipewire-pulse.service xdg-desktop-portal.service
+After=graphical-session.target xdg-desktop-portal.service
 
 [Service]
 Type=simple

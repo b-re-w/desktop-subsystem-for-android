@@ -232,7 +232,7 @@ extern "C" DSX_GFX_EXPORT int dsx_gfx_init(uint32_t width, uint32_t height) {
     static uint64_t s_cookie = 0x534144; /* "DSA" */
     const uint64_t flags = STREAM_RENDERER_FLAGS_USE_VK_BIT | STREAM_RENDERER_FLAGS_USE_SURFACELESS_BIT;
 
-    // The guest reaches us over a Hyper-V socket, with no memory the two share, so the
+    // The guest reaches us over a stream. For memory the two do not share the
     // guest keeps a copy of host-visible memory and the stream carries its contents. The
     // decoder copies them only when neither GlDirectMem nor VirtioGpuNext is on, and the
     // guest decides from the same features.
@@ -526,14 +526,15 @@ extern "C" DSX_GFX_EXPORT int dsx_gfx_process_pipe(dsx_stream_read_fn read_cb,
             break;
         }
         if (op == dsx::kIdentifyRequest) {
-            /* Who the process is, for the memory report. The rest of the word follows. */
+            /* Who the process is, for the memory report and the list of who has something here.
+             * The rest of the word follows. */
             dsx::ProcessIdentity identity = {};
             char* rest = reinterpret_cast<char*>(&identity) + sizeof(op);
             if (!read_bytes(read_cb, user_data, rest, sizeof(identity) - sizeof(op))) {
                 break;
             }
             identity.name[sizeof(identity.name) - 1] = '\0';
-            dsx_gfx_memory_process_identified(puid, identity.pid, identity.name);
+            dsx_gfx_memory_process_identified(puid, identity.pid, identity.uid, identity.name);
             continue;
         }
         if (op != dsx::kStagingRequest) {

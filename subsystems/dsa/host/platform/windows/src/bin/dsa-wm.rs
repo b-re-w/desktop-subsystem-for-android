@@ -1,9 +1,10 @@
 //! The DSA Window Manager (`dsa-wm`), the user-session compositor of Desktop Subsystem for Android.
 //!
 //! Runs in the user session without a console window, starts the graphics renderer
-//! (`dsa-gfx.exe`, which takes the guest's graphics streams on the VM's Hyper-V sockets) while
+//! (`dsa-gfx.exe`, which draws the guest's graphics streams the window manager takes on the kernel's
+//! pipes) while
 //! Android runs and starts it again when it ends, shows one window per Android task with that task's frames,
-//! follows the VM across restarts, and exits cleanly on sign-out.
+//! follows Android's kernel across restarts, and exits cleanly on sign-out.
 #![windows_subsystem = "windows"]
 
 /// Counts what the window manager's own code allocates, so its memory breakdown can tell that
@@ -103,23 +104,6 @@ fn main() {
             "dsa-wm starting (version {})",
             dsa_host_windows::VERSION
         ));
-    }
-
-    // Every app's program made from an earlier window host is made again now, before any app
-    // opens: the installer starts this process right after it replaced the window host, and
-    // Android, which would describe the apps again, may not run for a while. It is done before
-    // the window manager answers, so no window host it starts can be one of them half made.
-    if let (Some(template), Some(apps_dir)) = (
-        dsa_host_windows::app_exe::default_template(),
-        dsa_host_windows::app_exe::default_apps_dir(),
-    ) {
-        let line = match dsa_host_windows::app_exe::refresh_all(&template, &apps_dir) {
-            Ok(report) => report.summary(),
-            Err(why) => format!("app window programs at start: none made again: {why}"),
-        };
-        if let Some(log) = &logger {
-            log.log(&line);
-        }
     }
 
     let stop = dsa_transport::Stop::new();
@@ -307,7 +291,7 @@ fn main() {
     if let Err(why) = &supervisor {
         log(&format!("the graphics renderer cannot be started: {why}"));
     }
-    client.follow_vm(compositor.vm_id_slot());
+    client.follow_kernel(compositor.vm_id_slot());
     client.take_streams(Arc::clone(&presence));
     // The windows' textures are made on the GPU the renderer runs on, which it names once it
     // has started. While Android is stopped no renderer starts, and nothing waits for one:

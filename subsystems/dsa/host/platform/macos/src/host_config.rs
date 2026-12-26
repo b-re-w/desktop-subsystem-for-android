@@ -1,4 +1,4 @@
-//! The macOS host's configuration file: where the image is and how the user's VM runs.
+//! The macOS host's configuration file: where the image is and how the user's Android runs.
 //!
 //! JSON, read by `dsa-hostd`, the per-user agent. Unknown keys are an error, so a misspelt
 //! setting is reported rather than ignored. The agent looks for it in the user's DSA folder
@@ -20,7 +20,7 @@
 //! (`state.json`, and the images it downloads in `images/<version>`) in the user's DSA folder,
 //! so an update needs no password. Each user of the Mac has a store of their own and boots the
 //! same installed image until their agent downloads a newer one. Everything else the user
-//! owns (their Android disk, the raw copies of the image's disks, the logs, the socket of the
+//! owns (their Android disk, the uncompressed copies of the image's system disk, the logs, the socket of the
 //! local API) is in their DSA folder too, `data_dir` when it is set.
 
 use std::path::{Path, PathBuf};
@@ -31,8 +31,9 @@ use dsa_host_core::host_config::{
     default_connect_timeout_secs, default_control_port, default_data_disk_size_gb,
     default_doze_delay_secs, default_log_port, default_processors, default_ready_timeout_secs,
     default_stop_timeout_secs, default_true, updates_config, HostConfigError, HostConfigFile,
-    UpdateSettings,
+    UpdateSettings, NO_KERNEL_PROCESS,
 };
+use dsa_host_core::image_files::{GuestArch, ImageRulesOwned};
 use dsa_host_core::update::policy::InstalledImage;
 use dsa_host_core::update::service::UpdatesConfig;
 
@@ -85,21 +86,20 @@ pub struct MacHostConfig {
     /// More kernel command line, after the image's.
     #[serde(default)]
     pub kernel_cmdline: String,
-    /// The VM's memory in MiB, fixed. Unset, it starts at the default size or the user's
-    /// limit and grows as Android needs.
+    /// The memory of the VM of earlier releases, in MiB. Read so a configuration written for one
+    /// still opens; nothing uses it, as `processors`, `print_shared_memory_mb`, `control_port`,
+    /// `log_port`, `network` and `pstore`.
     #[serde(default)]
     pub memory_mb: Option<u32>,
     #[serde(default = "default_processors")]
     pub processors: u32,
-    /// The size in MiB of the memory the VM shares for the PDFs apps print (64 when absent, 0 for
-    /// none), on macOS 27 and later. The agent writes each document there and the print panel
-    /// reads it where it lies, instead of the document crossing the control channel in pieces.
+    /// A VM's, as `memory_mb`.
     #[serde(default)]
     pub print_shared_memory_mb: Option<u64>,
     /// The user's DSA folder. Unset, `~/Library/Application Support/DSA`.
     #[serde(default)]
     pub data_dir: Option<PathBuf>,
-    /// How large the user's disk may grow when the image has no template for it.
+    /// The least size of the user's disk, which is as large as its volume when that is larger.
     #[serde(default = "default_data_disk_size_gb")]
     pub data_disk_size_gb: u32,
     /// The local API's socket. Unset, `host.sock` in the user's DSA folder, where `dsa`
@@ -109,10 +109,10 @@ pub struct MacHostConfig {
     /// Where the user's settings are kept. Unset, `settings` in the user's DSA folder.
     #[serde(default)]
     pub settings_dir: Option<PathBuf>,
-    /// The vsock port the guest's channel daemon connects to.
+    /// A VM's, as `memory_mb`.
     #[serde(default = "default_control_port")]
     pub control_port: u32,
-    /// The vsock port Android's log comes on.
+    /// A VM's, as `memory_mb`.
     #[serde(default = "default_log_port")]
     pub log_port: u32,
     #[serde(default = "default_connect_timeout_secs")]
@@ -131,14 +131,14 @@ pub struct MacHostConfig {
     /// agent; where there is none, nothing is started, for running without windows.
     #[serde(default)]
     pub window_manager: Option<PathBuf>,
-    /// Whether the VM has a network adapter.
+    /// A VM's, as `memory_mb`.
     #[serde(default = "default_true")]
     pub network: bool,
-    /// Whether the guest kernel keeps its last log on a pstore disk.
+    /// A VM's, as `memory_mb`.
     #[serde(default = "default_true")]
     pub pstore: bool,
-    /// Runs Android with its kernel as a program of this Mac instead of in a VM: the kernel's
-    /// program and the kernel it runs. Unset, Android runs in its VM.
+    /// The program Android's kernel runs as, and the kernel it runs. The installer writes it;
+    /// without it Android does not start ([`MacHostConfig::kernel_process`]).
     #[serde(default)]
     pub kernel_process: Option<KernelProcess>,
     /// The folder the configuration file was read from. Not a key of the file.
@@ -179,6 +179,25 @@ impl MacHostConfig {
         }
         config.installed_images = config.images_dir.as_ref().map(|dir| dir.join("images"));
         Ok(config)
+    }
+
+    /// The programs Android runs with, or why it cannot start.
+    pub fn kernel_process(&self) -> Result<&KernelProcess, String> {
+        self.kernel_process
+            .as_ref()
+            .ok_or_else(|| NO_KERNEL_PROCESS.to_owned())
+    }
+
+    /// The rules this host reads an image by for a start of `process`: the one disk format it
+    /// reads, the architecture it runs, and the kernel and command line its own configuration
+    /// supplies. An image's own kernel is a VM's.
+    pub fn image_rules(&self, process: &KernelProcess) -> ImageRulesOwned {
+        ImageRulesOwned {
+            kernel: process.kernel.clone(),
+            disk_extensions: vec!["vhdx".into()],
+            arch: Some(GuestArch::HOST),
+            extra_cmdline: self.kernel_cmdline.clone(),
+        }
     }
 
     /// What the agent of the user whose folders are `user` opens as its update store: the
@@ -266,14 +285,7 @@ impl HostConfigFile for MacHostConfig {
 }
 
 /// The programs of an Android whose kernel is a program of this Mac.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct KernelProcess {
-    /// `dsx-process-kernel`, with the program of the guest's processes beside it.
-    pub program: PathBuf,
-    /// The kernel it runs, which is this host's own build, never the image's.
-    pub kernel: PathBuf,
-}
+pub use dsa_host_core::host_config::InstalledKernel as KernelProcess;
 
 /// The ports of the guest the window manager (`dsa-wm`) serves: its graphics streams.
 pub const GRAPHICS_PORTS: [u32; 2] = [
@@ -281,26 +293,7 @@ pub const GRAPHICS_PORTS: [u32; 2] = [
     dsa_host_core::compositor::GRAPHICS_PROCESS_PIPE_PORT,
 ];
 
-/// The ports of the guest the user's device lender (`dsa-devices`) serves: sound, video,
-/// the sensors and the cameras.
-pub const DEVICE_PORTS: [u32; 4] = [
-    dsa_host_core::audio::AUDIO_PORT,
-    dsa_host_core::video::VIDEO_PORT,
-    dsa_host_core::sensors::SENSOR_PORT,
-    dsa_host_core::camera::CAMERA_PORT,
-];
-
-/// Every port the agent relays from the VM to a program of the user's.
-pub const RELAYED_PORTS: [u32; 6] = [
-    GRAPHICS_PORTS[0],
-    GRAPHICS_PORTS[1],
-    DEVICE_PORTS[0],
-    DEVICE_PORTS[1],
-    DEVICE_PORTS[2],
-    DEVICE_PORTS[3],
-];
-
-/// The Unix socket the agent hands the guest's connections to `port` to.
+/// The Unix socket the user's program that serves the guest's `port` listens on.
 pub fn relay_socket(user: &UserFolders, port: u32) -> PathBuf {
     user.relay_dir().join(format!("{port}.sock"))
 }
@@ -317,30 +310,32 @@ impl UserFolders {
     pub fn image_store(&self) -> &Path {
         &self.root
     }
-    /// The user's Android disk (raw).
-    pub fn disk(&self) -> PathBuf {
+    /// The user's disk of the VM of earlier releases, which nothing reads or removes.
+    pub fn vm_disk(&self) -> PathBuf {
         self.root.join("android.img")
     }
-    /// The disk the guest kernel keeps its last log on.
-    pub fn pstore_disk(&self) -> PathBuf {
-        self.root.join("pstore.img")
+    /// What only that VM used: its pstore and zram backing disks, and the folder of the raw
+    /// copies of the images' disks, one folder for each image version.
+    pub fn vm_leftovers(&self) -> [PathBuf; 3] {
+        [
+            self.root.join("pstore.img"),
+            self.root.join("zram-backing.img"),
+            self.root.join("cache").join("images"),
+        ]
     }
-    /// The disk of the add-ons the user installed (raw), which the VM attaches read only.
+    /// The disk of the add-ons the user installed (raw), which their Android reads only, in a
+    /// folder that holds nothing else, which the kernel's process is let into.
     pub fn addon_disk(&self) -> PathBuf {
-        self.root.join("addons.img")
+        self.root.join("addons").join("addons.img")
     }
-    /// The disk the guest's zram writes its coldest pages to (raw, sparse), made new at each
-    /// start.
-    pub fn zram_disk(&self) -> PathBuf {
-        self.root.join("zram-backing.img")
-    }
-    /// The folder that holds the raw copies of the image disks, one folder per image version.
-    pub fn image_cache(&self) -> PathBuf {
-        self.root.join("cache").join("images")
-    }
-    /// Each boot's initrd, with its secret, while the VM starts.
-    pub fn boot_dir(&self) -> PathBuf {
+    /// For the files a program of the user's cannot avoid making, such as the record of the
+    /// displays' refresh rate.
+    pub fn tmp(&self) -> PathBuf {
         self.root.join("tmp")
+    }
+    /// Each boot's initrd, with its secret, while the kernel starts.
+    pub fn boot_dir(&self) -> PathBuf {
+        self.tmp()
     }
     pub fn logs(&self) -> PathBuf {
         self.root.join("logs")
@@ -379,10 +374,16 @@ impl UserFolders {
         self.root.join("kernel-disk")
     }
 
-    /// The folder of the sockets the agent relays the guest's ports to.
+    /// The folder of the sockets the user's programs that serve the guest listen at.
     pub fn relay_dir(&self) -> PathBuf {
         self.root.join("vsock")
     }
+
+    /// The socket the window manager offers the user's shared folders to Android's kernel at.
+    pub fn shared_folders(&self) -> PathBuf {
+        self.relay_dir().join("shared-folders.sock")
+    }
+
     /// The device lender's own log.
     pub fn devices_log(&self) -> PathBuf {
         self.logs().join("dsa-devices.log")

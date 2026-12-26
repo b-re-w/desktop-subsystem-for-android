@@ -103,6 +103,12 @@ impl VideoDecoder for ReferenceDecoder {
         changed().ring();
         Some("its transform with its surfaces".into())
     }
+
+    fn take_report(&mut self) -> dsx_hal::video::DecoderReport {
+        dsx_hal::video::DecoderReport::default()
+    }
+
+    fn use_slots(&mut self, _: std::sync::Arc<dsx_hal::video_slots::StreamSlots>) {}
 }
 
 impl Drop for ReferenceDecoder {
@@ -151,6 +157,12 @@ impl VideoDecoders for ReferenceDecoders {
     fn decoder_closed(&self) {
         self.events.lock().unwrap().push("decoder closed".into());
         changed().ring();
+    }
+
+    fn all_closed(&self) {}
+
+    fn picture_slots(&self) -> Result<std::sync::Arc<dsx_hal::video_slots::PictureSlots>, String> {
+        Err("this test shares no memory with the guest".into())
     }
 }
 

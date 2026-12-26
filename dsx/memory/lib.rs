@@ -15,12 +15,15 @@
 //! - [`file`]: a host file as memory, for a process that maps the file.
 //! - [`gather`]: pieces of the pool side by side in one more view, for a device of the host.
 //! - [`host_facts`]: what the host computer says about its own memory, read by each host.
+//! - [`lent`]: memory of a guest's program that a program of the host uses where it is.
 //! - `own`: the pages of a guest process that live in its own host process.
 //! - [`peer`]: a process the kernel's process started, to hand it what both share and to reach
 //!   its own pages.
 //! - [`pool`]: the pool, and a process's view of it.
 //! - `attach`: what a compartment must be able to do to take an address space's changes, on
 //!   every host.
+//! - [`refusal`]: whether the host has more memory to give.
+//! - [`table`]: a table of the kernel's process that holds memory only where it is in use.
 //! - [`space`]: an address space, the changes the kernel sends for it, and what a compartment
 //!   must be able to do to take them.
 
@@ -35,11 +38,23 @@ pub mod changes;
 pub mod code;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod file;
+#[cfg(target_os = "linux")]
+#[path = "fixed.linux.rs"]
+mod fixed;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod gather;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod groups;
+#[cfg_attr(windows, path = "held.mingw.rs")]
+#[cfg_attr(unix, path = "held.posix.rs")]
+mod held;
 pub mod host_facts;
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+#[cfg_attr(target_os = "linux", allow(dead_code))]
+mod leaves;
+#[cfg(windows)]
+#[path = "lent.mingw.rs"]
+pub mod lent;
 #[cfg(target_os = "macos")]
 #[path = "mach.macos.rs"]
 mod mach;
@@ -49,22 +64,29 @@ mod own;
 pub mod peer;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod pool;
+pub mod refusal;
 pub mod slots;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod space;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+pub mod table;
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod window;
 
 pub use access::Access;
-pub use attach::{Attach, Memory};
+pub use attach::{Attach, Memory, Step};
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub use changes::{Changes, Taken};
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub use code::{CodeFile, CodePages};
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub use file::FileMemory;
+#[cfg(target_os = "linux")]
+pub use fixed::fixed_file;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub use gather::Gathered;
+#[cfg(windows)]
+pub use lent::{Borrowed, Lent};
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub use peer::Peer;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]

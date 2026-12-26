@@ -1,8 +1,8 @@
 //! Framing over a byte stream, shared by every socket transport.
 //!
 //! On the wire a frame is its length as a little-endian `u32`, then that many bytes. The
-//! socket transports (hvsocket on Windows, vsock in the guest, Unix sockets on Linux)
-//! differ only in how the socket is opened; once it is, they wrap it in
+//! socket transports (pipes on Windows, Unix sockets elsewhere, the links the guest's kernel
+//! gives) differ only in how the socket is opened; once it is, they wrap it in
 //! [`FramedConnection`] and behave the same.
 
 use std::io::{self, Read, Write};
@@ -10,7 +10,7 @@ use std::net::Shutdown;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use crate::{check_frame_len, Closer, Connection, FrameSender, TransportError};
+use crate::{check_frame_len, Closer, Connection, FrameSender, Passed, TransportError};
 
 const HEADER_LEN: usize = 4;
 
@@ -23,9 +23,7 @@ const HEADER_LEN: usize = 4;
 /// before it reaches the write direction, so the peer never sees this end. Shutting the write
 /// direction by itself first sends the end whatever the read direction's state; the read
 /// direction follows, which wakes a blocked read. A direction that is already shut stays
-/// shut, so the errors are ignored. The hosts' Unix sockets, macOS's vsock connections and TCP
-/// sockets shut down through this. Linux's vsock sockets keep one call: Linux shuts both
-/// directions whatever the peer has done.
+/// shut, so the errors are ignored. Every socket shuts down through this.
 pub fn shut_down_both_ways(mut shutdown: impl FnMut(Shutdown) -> io::Result<()>) {
     let _ = shutdown(Shutdown::Write);
     let _ = shutdown(Shutdown::Read);
@@ -53,7 +51,7 @@ pub trait StreamSocket: Read + Write + Send {
     /// every later one, reports end of stream. A blocked `write` ends too, on any handle to
     /// the socket, with an error.
     ///
-    /// The default shuts a second handle on the socket down. On Unix sockets and vsock the
+    /// The default shuts a second handle on the socket down. On Unix sockets the
     /// kernel then wakes every thread blocked on the socket: a read returns end of stream,
     /// and a write fails. Winsock does not wake a blocked thread on `shutdown`, so a Windows
     /// socket overrides this with an event its reads and writes wait on.
@@ -65,6 +63,24 @@ pub trait StreamSocket: Read + Write + Send {
         Ok(Closer::new(move || {
             second.lock().unwrap_or_else(|e| e.into_inner()).shutdown();
         }))
+    }
+
+    /// The process at the other end, as the operating system names it
+    /// ([`Connection::peer_process`]). `None` when the socket cannot say.
+    fn peer_process(&self) -> Option<u32> {
+        None
+    }
+
+    /// Writes all of `bytes`, `passed` going with the first of them
+    /// ([`Connection::send_passing`]). A socket that cannot pass anything says so.
+    fn write_passing(&mut self, bytes: &[u8], passed: Passed) -> io::Result<()> {
+        let _ = (bytes, passed);
+        Err(io::Error::from(io::ErrorKind::Unsupported))
+    }
+
+    /// The oldest of what came passed with the bytes read so far ([`Connection::take_passed`]).
+    fn take_passed(&mut self) -> Option<Passed> {
+        None
     }
 }
 
@@ -222,6 +238,31 @@ impl<S: StreamSocket + 'static> Connection for FramedConnection<S> {
 
     fn closer(&self) -> Result<Closer, TransportError> {
         Ok(self.socket.closer()?)
+    }
+
+    fn peer_process(&self) -> Option<u32> {
+        self.socket.peer_process()
+    }
+
+    fn send_passing(&mut self, frame: &[u8], passed: Passed) -> Result<(), TransportError> {
+        check_frame_len(frame.len())?;
+        if self.broken {
+            return Err(TransportError::Closed);
+        }
+        let mut wire = Vec::with_capacity(HEADER_LEN + frame.len());
+        wire.extend_from_slice(&(frame.len() as u32).to_le_bytes());
+        wire.extend_from_slice(frame);
+        self.socket.write_passing(&wire, passed).map_err(|error| {
+            let error = TransportError::from(error);
+            if error == TransportError::Closed {
+                self.broken = true;
+            }
+            error
+        })
+    }
+
+    fn take_passed(&mut self) -> Option<Passed> {
+        self.socket.take_passed()
     }
 }
 

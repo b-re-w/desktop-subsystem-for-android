@@ -18,12 +18,11 @@ Steps, each followed by one reading:
   4. YouTube closed   -AfterCloseMinutes after `dsa stop-app` of YouTube, FLO still open.
   5. all closed       -AfterCloseMinutes after `dsa stop-app` of FLO too.
 
-Each reading is `dsa memory --json` (the guest's memory as Android counts it, and the host
-processes DSA names: the VM, the window manager, the renderer, the app windows) and the working
-set and private bytes of every DSA process this user may read. Run it from PowerShell 7 as the
-user whose Android is measured; an elevated prompt also reads the service and the VM's own
-process. What cannot be read is printed as empty, never guessed. -Json writes every reading to
-a file as well.
+Each reading is `dsa memory --json` (the memory of Android and DSA with each page once, by part;
+the guest's memory as Android counts it; and what each host process has alone, by role) and the
+working set and private bytes of every DSA process this user may read. Run it from PowerShell 7
+as the user whose Android is measured; an elevated prompt also reads the service. What cannot be
+read is printed as empty, never guessed. -Json writes every reading to a file as well.
 
 .EXAMPLE
 pwsh -File scripts/memory-scenario.ps1
@@ -63,10 +62,12 @@ function Wait-Minutes([double]$Minutes, [string]$Why) {
 
 # The DSA processes on this PC this user may read: name, ID, working set and private bytes.
 function Get-DsaProcesses {
-    $apps = Join-Path $env:LOCALAPPDATA 'DSA\apps'
+    # An app's window and processes run from apps\<user>\<package> of DSA's program folder.
+    $user = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    $apps = "*\apps\$user\*"
     Get-Process | Where-Object {
-        $_.ProcessName -like 'dsa-*' -or $_.ProcessName -eq 'vmmem' -or
-            $(try { $_.Path -and $_.Path -like (Join-Path $apps '*') } catch { $false })
+        $_.ProcessName -like 'dsa-*' -or
+            $(try { $_.Path -like $apps } catch { $false })
     } | ForEach-Object {
         [pscustomobject][ordered]@{
             name = $_.ProcessName
@@ -85,7 +86,7 @@ function Measure-Step([string]$Step) {
     if ($memory) {
         foreach ($p in @($memory.host)) {
             if (-not $roles.Contains($p.role)) { $roles[$p.role] = 0.0 }
-            $roles[$p.role] += [double]$p.working_set_kb
+            $roles[$p.role] += [double]$p.private_working_set_kb
         }
     }
     $byRole = [ordered]@{}
@@ -101,8 +102,11 @@ function Measure-Step([string]$Step) {
         guest_pss_mib = $(if ($guest) { Mib $guest.total_pss_kb } else { $null })
         guest_cached_mib = $(if ($guest) { Mib $guest.cached_kb } else { $null })
         zram_used_mib = $(if ($guest) { Mib $guest.zram_used_kb } else { $null })
-        vm_beyond_guest_mib = $(if ($memory) { Mib $memory.vm_beyond_guest_kb } else { $null })
-        host_total_mib = $(if ($memory) { Mib $memory.host_total_kb } else { $null })
+        total_mib = $(if ($memory) { Mib $memory.breakdown.total_kb } else { $null })
+        private_mib = $(if ($memory) { Mib $memory.breakdown.private_kb } else { $null })
+        shared_mib = $(if ($memory) { Mib $memory.breakdown.shared_kb } else { $null })
+        files_mib = $(if ($memory) { Mib $memory.breakdown.files_kb } else { $null })
+        held_free_mib = $(if ($memory) { Mib $memory.breakdown.free_kb } else { $null })
         host_by_role_mib = $byRole
         processes = @(Get-DsaProcesses)
         memory = $memory
@@ -156,10 +160,13 @@ $rows = foreach ($r in $readings) {
     $row = [ordered]@{
         step = $r.step
         state = $r.state
-        'host total' = $r.host_total_mib
+        'total' = $r.total_mib
+        'private' = $r.private_mib
+        'shared' = $r.shared_mib
+        'held free' = $r.held_free_mib
+        'files' = $r.files_mib
     }
     foreach ($role in $roleNames) { $row[$role] = if ($r.host_by_role_mib.Contains($role)) { $r.host_by_role_mib[$role] } else { $null } }
-    $row['VM beyond guest'] = $r.vm_beyond_guest_mib
     $row['guest PSS'] = $r.guest_pss_mib
     $row['guest free'] = $r.guest_free_mib
     $row['guest avail'] = $r.guest_available_mib
@@ -168,7 +175,7 @@ $rows = foreach ($r in $readings) {
     [pscustomobject]$row
 }
 Write-Host ''
-Write-Host 'Memory by step (MiB; host columns are working sets by the role dsa memory gives):'
+Write-Host 'Memory by step (MiB; role columns are what the processes of a role have alone):'
 $rows | Format-Table -AutoSize | Out-String -Width 400 | Write-Host
 
 $names = @($readings | ForEach-Object { $_.processes | ForEach-Object { $_.name } } | Select-Object -Unique)

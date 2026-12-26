@@ -14,7 +14,7 @@ A package is a folder holding:
 | File | What it is |
 |---|---|
 | `arm-translation.json` | `name`, `version`, `library` (the bridge in `system/lib64`), `abis` (`["arm64-v8a"]`), `license` |
-| `system.img` | an erofs image of `system/lib64`, `system/bin` and `system/etc`, with `system/lib64/libdsa_native_bridge.so` naming the bridge, `system/lib64/arm64`, `system/bin/arm64` and `system/etc/ld.config.arm64.txt`, and binfmt_misc rules that start their runner from `/system/bin/dsa-arm-translation/` |
+| `system.img` | an uncompressed erofs image of `system/lib64`, `system/bin` and `system/etc`, with `system/lib64/libdsa_native_bridge.so` naming the bridge, `system/lib64/arm64`, `system/bin/arm64` and `system/etc/ld.config.arm64.txt`, and binfmt_misc rules that start their runner from `/system/bin/dsa-arm-translation/` |
 
 ```
 dsa arm-translation install <folder>   # sends it to Android, used from the next start
@@ -75,9 +75,9 @@ libraries) is built.
 
 DSA's own changes to the translator are patches in `patches/<project>/<android>/`, which the
 workflow applies right after the fetch (`apply-patches.py`), each exactly or the build stops.
-The package version then ends in `-dsa` and a hash of every patch (`17-abefbe2b1600-dsa1a2b3c4d`),
-so a build with other patches has another version, and a release never takes a package built
-before the patches changed. Each patch begins with what it changes and why.
+The package version ends in `-dsa` and a hash of how the image is laid out and every patch
+(`17-abefbe2b1600-dsa1a2b3c4d`), so a build with other patches has another version, and a release
+never takes a package built before the patches changed. Each patch begins with what it changes and why.
 
 | Patch | Why |
 |---|---|

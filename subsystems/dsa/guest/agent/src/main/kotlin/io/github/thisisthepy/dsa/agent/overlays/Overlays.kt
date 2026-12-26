@@ -76,6 +76,8 @@ data class OverlaySnapshot(
      * whose host window owns the dialog's. 0 for an app's overlay and a dialog about no task.
      */
     val ownerTaskId: Int = 0,
+    /** Whether it is a dialog of the system ([OverlayRules.isSystemDialog]), not an app's overlay. */
+    val systemDialog: Boolean = false,
 )
 
 /**
@@ -230,6 +232,7 @@ class OverlayReporter(
     private val ids = HashMap<Any, Int>()
     private var nextId = OverlayRules.FIRST_ID
     private val told = LinkedHashMap<Int, OverlaySnapshot>()
+    private val inherited = LinkedHashSet<Int>()
     private val toldApps = HashSet<String>()
     private val labels = HashMap<String, String>()
     private var stale = false
@@ -274,6 +277,14 @@ class OverlayReporter(
     val packages: Set<String> get() = told.values.map { it.packageName }.toSet()
 
     /**
+     * An agent before this one told the host of the overlay. It is reported again if a window
+     * has its ID once the windows are listed, and ended then if none has.
+     */
+    fun inherit(overlayId: Int) {
+        if (overlayId !in told) inherited += overlayId
+    }
+
+    /**
      * Takes the default display's [windows], [display] its size and [densityDpi] the density
      * its windows are drawn at, and tells the host what changed.
      */
@@ -306,6 +317,7 @@ class OverlayReporter(
         // given one a density the agent no longer knows of.
         val before = !listed && windows.isNotEmpty()
         if (windows.isNotEmpty()) listed = true
+        if (listed) inherited.removeAll { it in current || send(Messages.taskRemoved(it)) }
         for ((overlayId, window) in current) {
             names[overlayId] = window.windowName
             val density = densities.getOrPut(overlayId) {
@@ -339,6 +351,7 @@ class OverlayReporter(
                 densityDpi = maxOf(0, densityDpi),
                 windowDensityDpi = densities[overlayId]?.drawnAt ?: 0,
                 ownerTaskId = about?.let(taskOf) ?: 0,
+                systemDialog = dialog,
             )
             if (!stale && told[overlayId] == snapshot) continue
             if (send(overlayUpdated(snapshot, display))) told[overlayId] = snapshot else allSent = false
@@ -418,7 +431,8 @@ class OverlayReporter(
                         .setFocusable(overlay.focusable)
                         .setTouchable(overlay.touchable)
                         .setDensityDpi(overlay.windowDensityDpi)
-                        .setOwnerTaskId(overlay.ownerTaskId),
+                        .setOwnerTaskId(overlay.ownerTaskId)
+                        .setSystemDialog(overlay.systemDialog),
                 )
             if (display != null && display.width > 0 && display.height > 0) {
                 update.setMaxWidth(display.width).setMaxHeight(display.height)

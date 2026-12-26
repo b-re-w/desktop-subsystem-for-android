@@ -33,6 +33,7 @@ void hosted_fork_registers(struct thread_struct *thread, const struct kernel_clo
 	thread->fault_code = 0;
 	/* The maker's keys, which its code signed the stack with, on a host thread of its own. */
 	thread->keys_given = false;
+	thread->tagged_given = false;
 }
 
 /*
@@ -45,6 +46,8 @@ void hosted_thread_flush(struct task_struct *task)
 	task->thread.tp2_value = 0;
 	hosted_keys_new(task);
 	clear_tsk_thread_flag(task, TIF_TAGGED_ADDR);
+	/* The new program has a new host thread, which starts without them. */
+	task->thread.tagged_given = false;
 }
 
 /*
@@ -70,5 +73,6 @@ void show_regs(struct pt_regs *regs)
 	for (i = 0; i < 30; i += 3)
 		pr_info("x%-2d %016llx x%-2d %016llx x%-2d %016llx\n", i, regs->regs[i],
 			i + 1, regs->regs[i + 1], i + 2, regs->regs[i + 2]);
-	pr_info("x30 %016llx\n", regs->regs[30]);
+	pr_info("x30 %016llx tpidr %016lx\n", regs->regs[30],
+		user_mode(regs) ? current->thread.tp_value : 0);
 }

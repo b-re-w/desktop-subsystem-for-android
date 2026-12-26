@@ -38,8 +38,9 @@ use wayland_client::protocol::wl_region::WlRegion;
 use wayland_client::protocol::wl_shm::Format;
 use wayland_client::protocol::wl_subsurface::WlSubsurface;
 use wayland_client::protocol::wl_surface::WlSurface;
+use wayland_protocols::wp::viewporter::client::wp_viewport::WpViewport;
 
-use super::shm::ShmBuffer;
+use super::shm::{set_scale, ShmBuffer};
 use super::State;
 use crate::compositor::drawn_window_menu::MenuPlace;
 use crate::input::seat_pointer::{evdev_button, key_map_button};
@@ -50,6 +51,8 @@ struct Overlay {
     surface: WlSurface,
     subsurface: WlSubsurface,
     buffer: Option<ShmBuffer>,
+    /// Says the scale the buffer is drawn at, where that is not a whole one.
+    viewport: Option<WpViewport>,
     /// Whether it takes the pointer, for the editor.
     editing: bool,
     /// The window's size, scale and title bar height it was drawn for.
@@ -58,6 +61,9 @@ struct Overlay {
 
 impl Overlay {
     fn destroy(self) {
+        if let Some(viewport) = &self.viewport {
+            viewport.destroy();
+        }
         self.subsurface.destroy();
         self.surface.destroy();
     }
@@ -192,7 +198,7 @@ impl KeyMaps {
 delegate_noop!(State: ignore WlRegion);
 
 /// Where task `task_id`'s frame is in its window: the task's size, and the window's pixels it
-/// fills (the task is shown from the window's top left corner).
+/// fills (the whole window, unless it keeps a size the frame does not have).
 fn frame_of(
     windows: &std::collections::BTreeMap<i32, super::window::Window>,
     task_id: i32,
@@ -201,7 +207,15 @@ fn frame_of(
     let (width, height) = window.model.shown;
     Some(TaskFrame {
         task_size: window.model.task,
-        in_client: (0.0, 0.0, width as f32, height as f32),
+        in_client: match window.model.placed() {
+            Some(layout) => (
+                layout.placement.origin.0 as f32,
+                layout.placement.origin.1 as f32,
+                layout.placement.size.0 as f32,
+                layout.placement.size.1 as f32,
+            ),
+            None => (0.0, 0.0, width as f32, height as f32),
+        },
         title_bar: window.model.caption_height() as f32,
     })
 }
@@ -398,7 +412,7 @@ impl State {
             window.model.shown.0.max(1) as f32,
             window.model.shown.1.max(1) as f32,
         );
-        let scale = window.model.scale.max(1) as f32;
+        let scale = window.model.scale_factor() as f32;
         let windows = &self.windows;
         let frame = |task_id: i32| frame_of(windows, task_id);
         self.key_maps.host.editor_wheel(
@@ -665,7 +679,7 @@ impl State {
         // The HUD starts below the title bar, so it follows the bar coming and going too.
         let drawn_for = (
             window.model.shown,
-            window.model.scale,
+            window.model.scale_120(),
             window.model.caption_height(),
         );
         if overlay.drawn_for != drawn_for {
@@ -682,7 +696,7 @@ impl State {
             .get(&task_id)
             // A window in picture-in-picture shows only the app.
             .filter(|window| window.pip.is_none())
-            .map(|window| (window.model.shown, window.model.scale.max(1)));
+            .map(|window| (window.model.shown, window.model.scale_factor()));
         let hud = shown.and_then(|((width, height), scale)| {
             self.key_maps.host.hud(
                 task_id,
@@ -706,7 +720,7 @@ impl State {
             return;
         };
         let size = (window.model.shown.0.max(1), window.model.shown.1.max(1));
-        let scale = window.model.scale.max(1);
+        let scale = window.model.scale_120();
         let bar = window.model.caption_height();
         let parent = window.surface.clone();
         let text = self.text.as_ref();
@@ -733,6 +747,7 @@ impl State {
                     surface,
                     subsurface,
                     buffer: None,
+                    viewport: None,
                     editing: true,
                     drawn_for: ((0, 0), 0, 0),
                 },
@@ -771,7 +786,14 @@ impl State {
         };
         buffer.write(&pixels);
         buffer.set_busy();
-        overlay.surface.set_buffer_scale(scale as i32);
+        set_scale(
+            &overlay.surface,
+            &mut overlay.viewport,
+            self.viewporter.as_ref(),
+            &qh,
+            &window.model,
+            size,
+        );
         overlay.surface.attach(Some(&buffer.buffer), 0, 0);
         overlay
             .surface
@@ -850,7 +872,7 @@ impl State {
                     window.model.shown.0.max(1) as f32,
                     window.model.shown.1.max(1) as f32,
                 ),
-                window.model.scale.max(1) as f32,
+                window.model.scale_factor() as f32,
             )
         });
         match (code, down) {

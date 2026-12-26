@@ -1,8 +1,7 @@
 //! Resizing a real app's window on the real image, as a user's machine does it, with the host
 //! renderer on software Vulkan (Mesa Lavapipe).
 //!
-//! The service boots the image under crosvm, with the window manager and the devices
-//! service, and opens Settings, an app that lays itself out again at every size and is
+//! On the Android that runs ([`boot_check::host`]) it opens Settings, an app that lays itself out again at every size and is
 //! recreated when its window crosses one of Android's size classes. A host accessibility
 //! client watches the task the whole time, as one does on most desktops (a screen reader, a
 //! password manager, the text cursor indicator): reading the tree of an app that is busy
@@ -26,31 +25,28 @@
 //! time above [`FRAME_BUDGET`]. The numbers go to `resize.md` for the job's summary, with
 //! the agent's lines about work that held its thread.
 //!
-//! Runs when CI gives it what it needs: `DSA_CROSVM`, `DSA_WIDGET_TEST_IMAGE` and, when the
-//! image folder carries no kernel, `DSA_WIDGET_TEST_KERNEL`. It needs `/dev/kvm` and
-//! `/dev/vhost-vsock`. What it read stays in `/tmp/resize-test-<pid>` for the job to keep.
+//! What a slow resize most often waits for is a garbage collection, so how long those took is
+//! measured after the resizes, and once more at the end of Android's first start
+//! ([`boot_check::collections`]).
 #![cfg(target_os = "linux")]
 
 mod boot_check;
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use boot_check::{lock, Process as Service, Watchdog};
+use boot_check::collections::{self, median};
+use boot_check::host::Booted;
+use boot_check::lock;
 
 use dsa_host_core::compositor::window_sizing::guest_choice;
-use dsa_host_core::guest_log::LogFilter;
-use dsa_host_core::host_api::{HostApiClient, TaskStream};
+use dsa_host_core::host_api::TaskStream;
 use dsa_host_core::queue::Bell;
 use dsa_host_core::tasks::{Task, TaskEvent};
 
-/// The whole check, boot included.
-const BUDGET: Duration = Duration::from_secs(900);
-/// How long past its budget the check may run before it stops what it started and ends.
-const OVERRUN: Duration = Duration::from_secs(60);
+/// The whole check: the resizes, and then what is read of Android's collections.
+const BUDGET: Duration = Duration::from_secs(420 + collections::LIMIT.as_secs());
 /// The app: a real one, which relays out at every size and is recreated across size classes.
 const APP: &str = "com.android.settings";
 /// How long the app has to get a task and its frames a window.
@@ -70,6 +66,9 @@ const SIZES: [(f64, f64); 8] = [
 /// How long the accessibility client may wait for the app's first tree: long enough for the
 /// guest to bind its accessibility service right after boot, and to ask again once.
 const TREE_WAIT: Duration = Duration::from_secs(60);
+/// How long the app may take to settle after its first tree before the check fails: the end of
+/// the wait is the guest's word, and this only bounds a word that never comes.
+const SETTLE_WAIT: Duration = Duration::from_secs(120);
 /// The time between two resizes, as the owner's measurement on a PC used.
 const STEP: Duration = Duration::from_millis(1500);
 /// How long a resize's frame may take before the resize counts as never shown.
@@ -95,34 +94,6 @@ fn size_at(step: usize) -> usize {
     } else {
         (2 * count - 2 - (step - count)) % count
     }
-}
-
-fn scratch() -> PathBuf {
-    // Short: the service's socket goes inside, and a socket's path has at most 107 bytes.
-    let dir = std::env::temp_dir().join(format!("resize-test-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
-}
-
-fn client(socket: &Path, wait: Duration) -> HostApiClient {
-    boot_check::client(socket, "resize-test", wait)
-}
-
-/// Fails the check with what the service and the window manager printed and the guest log's
-/// last lines.
-fn fail(why: String, service: &Service, log: &Mutex<Vec<String>>) -> ! {
-    let tail = {
-        let log = lock(log);
-        let _ = std::fs::write(service.log.with_file_name("guest.log"), log.join("\n"));
-        log[log.len().saturating_sub(200)..].join("\n")
-    };
-    let compositor =
-        std::fs::read_to_string(service.log.with_file_name("compositor.log")).unwrap_or_default();
-    panic!(
-        "{why}\n--- the service's output ---\n{}\n--- the window manager's output ---\n{compositor}\n--- the guest log's last lines ---\n{tail}",
-        service.log(),
-    )
 }
 
 // ---------------------------------------------------------------- reading the resize trace
@@ -216,15 +187,6 @@ fn p95(values: &[f64]) -> f64 {
     sorted.sort_by(f64::total_cmp);
     let rank = ((sorted.len() as f64) * 0.95).ceil() as usize;
     sorted[rank.clamp(1, sorted.len()) - 1]
-}
-
-fn median(values: &[f64]) -> f64 {
-    if values.is_empty() {
-        return 0.0;
-    }
-    let mut sorted = values.to_vec();
-    sorted.sort_by(f64::total_cmp);
-    sorted[(sorted.len() - 1) / 2]
 }
 
 /// One resize as the check measured it.
@@ -520,114 +482,32 @@ impl Tasks {
 #[test]
 fn fr4_resizing_a_real_app_watched_by_an_accessibility_client_shows_each_size_in_time_on_the_real_image(
 ) {
-    let (Some(crosvm), Some(image)) = (
-        std::env::var_os("DSA_CROSVM").map(PathBuf::from),
-        std::env::var_os("DSA_WIDGET_TEST_IMAGE").map(PathBuf::from),
-    ) else {
-        eprintln!("skipped: DSA_CROSVM and DSA_WIDGET_TEST_IMAGE name no crosvm and image");
+    let Some(mut booted) = Booted::attach("resize", BUDGET) else {
         return;
     };
-    let kernel = std::env::var_os("DSA_WIDGET_TEST_KERNEL").map(PathBuf::from);
-    let started = Instant::now();
-    let _watchdog = Watchdog::start("the resize check", BUDGET + OVERRUN);
-    let dir = scratch();
-    let socket = dir.join("host.sock");
-    let config = dir.join("dsa-hostd.json");
-    let settings = serde_json::json!({
-        "image_dir": image,
-        "kernel": kernel,
-        "crosvm": crosvm,
-        "socket": socket,
-        "machine_dir": dir.join("machine"),
-        "network": false,
-        "memory_mb": 4096,
-        "processors": 2,
-        "data_disk_size_gb": 8,
-    });
-    std::fs::write(&config, settings.to_string()).unwrap();
-    let service = Service::spawn(
-        Command::new(env!("CARGO_BIN_EXE_dsa-linux-hostd"))
-            .arg("--config")
-            .arg(&config),
-        dir.join("hostd.log"),
-    );
-    // The window manager shows the task in a window of the job's headless desktop and starts
-    // the renderer, which renders on the software Vulkan driver the job installs.
-    let _compositor = Service::spawn(
-        Command::new(env!("CARGO_BIN_EXE_dsa-compositor")).env("DSA_SOCKET", &socket),
-        dir.join("compositor.log"),
-    );
-    let _devices = Service::spawn(
-        Command::new(env!("CARGO_BIN_EXE_dsa-devices"))
-            .arg("--socket")
-            .arg(&socket),
-        dir.join("devices.log"),
-    );
-    let mut api = client(&socket, Duration::from_secs(30));
-    let log: Arc<Mutex<Vec<String>>> = Arc::default();
-    // Rung after each batch of the guest log is kept.
-    let logged = Bell::new();
-    {
-        let reader = client(&socket, Duration::from_secs(10))
-            .watch_log(&LogFilter::default(), false)
-            .expect("reading the guest log");
-        let log = Arc::clone(&log);
-        let logged = logged.clone();
-        std::thread::spawn(move || {
-            let mut reader = reader;
-            loop {
-                match reader.next(Duration::from_secs(5)) {
-                    Ok(Some(batch)) => {
-                        let mut log = lock(&log);
-                        for entry in batch.entries {
-                            log.push(entry.threadtime());
-                        }
-                        drop(log);
-                        logged.ring();
-                    }
-                    Ok(None) => {}
-                    Err(_) => return,
-                }
-            }
-        });
-    }
-    if let Err(why) = api.ensure_running(
-        Duration::from_secs(600),
-        || client(&socket, Duration::from_secs(10)).watch_status(),
-        |state| {
-            eprintln!("{} s: Android is {state:?}", started.elapsed().as_secs());
-        },
-    ) {
-        fail(
-            format!("Android did not become ready: {why}"),
-            &service,
-            &log,
-        );
-    }
-    eprintln!(
-        "Android was ready {} s after the start",
-        started.elapsed().as_secs()
-    );
+    let started = booted.started;
+    let dir = booted.dir.clone();
+    let log = Arc::clone(&booted.log);
 
     // Watched before the launch, so the task and its frames are not missed; the guest's
     // reports of the task's size come on it too.
-    let mut tasks = match client(&socket, Duration::from_secs(10)).watch_tasks() {
+    let mut tasks = match booted.client().watch_tasks() {
         Ok(watch) => Tasks::new(watch),
-        Err(why) => fail(format!("listing tasks: {why}"), &service, &log),
+        Err(why) => booted.fail(format!("listing tasks: {why}")),
     };
-    if let Err(why) = api.launch_app(APP) {
-        fail(format!("opening {APP}: {why}"), &service, &log);
+    let launched = log.now();
+    if let Err(why) = booted.api.launch_app(APP) {
+        booted.fail(format!("opening {APP}: {why}"));
     }
     let task = match tasks.app_task(APP, Instant::now() + APP_WAIT) {
         Ok(task) => task,
-        Err(why) => fail(why, &service, &log),
+        Err(why) => booted.fail(why),
     };
     let Some(max) = task.max_size() else {
-        fail(
-            format!("the guest gave no largest size for task {}", task.task_id),
-            &service,
-            &log,
-        );
+        booted.fail(format!(
+            "the guest gave no largest size for task {}",
+            task.task_id
+        ));
     };
     // A host accessibility client watches the window from here on and takes every tree. Why
     // its stream ended, if it did, goes into the failure.
@@ -636,14 +516,13 @@ fn fr4_resizing_a_real_app_watched_by_an_accessibility_client_shows_each_size_in
     // Rung at each tree, and when the stream ends.
     let treed = Bell::new();
     {
-        let stream = client(&socket, Duration::from_secs(10)).watch_accessibility(task.task_id);
+        let stream = booted.client().watch_accessibility(task.task_id);
         let mut stream = match stream {
             Ok(stream) => stream,
-            Err(why) => fail(
-                format!("watching task {}'s accessibility tree: {why}", task.task_id),
-                &service,
-                &log,
-            ),
+            Err(why) => booted.fail(format!(
+                "watching task {}'s accessibility tree: {why}",
+                task.task_id
+            )),
         };
         let watched = Arc::clone(&watched);
         let ended = Arc::clone(&ended);
@@ -677,17 +556,14 @@ fn fr4_resizing_a_real_app_watched_by_an_accessibility_client_shows_each_size_in
                 .filter(|line| line.contains("DsaAgent") && line.contains("accessibility"))
                 .cloned()
                 .collect();
-            fail(
+            booted.fail(
                 format!(
                     "the accessibility client got no tree of task {} in {} s ({}), so the app could not be resized as a watched one; what the agent said about accessibility:\n{}",
                     task.task_id,
                     tree_wait.elapsed().as_secs(),
                     why.map_or_else(|| "its stream stayed open".to_string(), |why| format!("its stream ended: {why}")),
                     accessibility.join("\n"),
-                ),
-                &service,
-                &log,
-            );
+                ));
         }
         treed.wait_until(&mut trees_seen, Some(tree_wait + TREE_WAIT));
     }
@@ -696,9 +572,34 @@ fn fr4_resizing_a_real_app_watched_by_an_accessibility_client_shows_each_size_in
         task.task_id,
         tree_wait.elapsed().as_millis()
     );
-    // The app settles.
-    std::thread::sleep(Duration::from_secs(2));
+    // The app settles: Android says it drew the app in full (or, for an app that never says
+    // so, that it displayed it), and the boot's own work is over.
+    // Until the last receiver of the boot's broadcast has run, system_server and the apps that
+    // start for it take the processors the resize would measure.
+    let settling = Instant::now();
+    let drawn_lines = [format!("Fully drawn {APP}/"), format!("Displayed {APP}/")];
+    let drawn = log.wait_for(launched, SETTLE_WAIT, |line| {
+        drawn_lines
+            .iter()
+            .any(|said| line.contains(said))
+            .then_some(())
+    });
+    if drawn.is_none() {
+        booted.fail(format!(
+            "Android never said it displayed {APP} in {} s",
+            SETTLE_WAIT.as_secs()
+        ));
+    }
+    let left = SETTLE_WAIT.saturating_sub(settling.elapsed());
+    if let Err(why) = booted.boot_is_over(left) {
+        booted.fail(why);
+    }
+    eprintln!(
+        "{APP} settled {} ms after its first tree",
+        settling.elapsed().as_millis()
+    );
 
+    let resizing = log.now();
     let mut measured = Vec::new();
     for step in 0..2 * SIZES.len() {
         let (width, height) = SIZES[size_at(step)];
@@ -721,14 +622,10 @@ fn fr4_resizing_a_real_app_watched_by_an_accessibility_client_shows_each_size_in
         }
         // Only what the guest says from here on is about this resize: the same size was
         // asked for in the first round.
-        let from = lock(&log).len();
+        let from = log.now();
         let asked = Instant::now();
-        if let Err(why) = api.resize_task(task.task_id, size.0, size.1, true) {
-            fail(
-                format!("resizing task {}: {why}", task.task_id),
-                &service,
-                &log,
-            );
+        if let Err(why) = booted.api.resize_task(task.task_id, size.0, size.1, true) {
+            booted.fail(format!("resizing task {}: {why}", task.task_id));
         }
         // The window manager reconfigures the task once the guest reports it at the size.
         let mut reported = None;
@@ -742,37 +639,21 @@ fn fr4_resizing_a_real_app_watched_by_an_accessibility_client_shows_each_size_in
             }
         }
         let Some(reported) = reported else {
-            fail(
-                format!(
-                    "the guest never reported task {} at {}x{}",
-                    task.task_id, given.0, given.1
-                ),
-                &service,
-                &log,
-            );
+            booted.fail(format!(
+                "the guest never reported task {} at {}x{}",
+                task.task_id, given.0, given.1
+            ));
         };
-        if let Err(why) = api.resize_task(task.task_id, size.0, size.1, false) {
-            fail(
-                format!("reconfiguring task {}: {why}", task.task_id),
-                &service,
-                &log,
-            );
+        if let Err(why) = booted.api.resize_task(task.task_id, size.0, size.1, false) {
+            booted.fail(format!("reconfiguring task {}: {why}", task.task_id));
         }
         // The frame of the size, as the guest's trace tells it.
-        let mut guest = None;
-        let mut log_seen = 0;
-        while asked.elapsed() < FRAME_WAIT {
-            let lines: Vec<TraceLine> = lock(&log)[from..]
-                .iter()
-                .map(String::as_str)
-                .filter_map(trace_line)
-                .collect();
-            if let Some(found) = guest_resize(&lines, task.task_id, given) {
-                guest = Some(found);
-                break;
-            }
-            logged.wait_until(&mut log_seen, Some(asked + FRAME_WAIT));
-        }
+        let mut lines: Vec<TraceLine> = Vec::new();
+        let left = FRAME_WAIT.saturating_sub(asked.elapsed());
+        let guest = log.wait_for(from, left, |line| {
+            lines.push(trace_line(line)?);
+            guest_resize(&lines, task.task_id, given)
+        });
         let resize = Measured {
             size,
             reported: reported.as_secs_f64() * 1000.0,
@@ -790,24 +671,30 @@ fn fr4_resizing_a_real_app_watched_by_an_accessibility_client_shows_each_size_in
         .collect();
     let summary = report(&measured, &slow_work);
     let _ = std::fs::write(dir.join("resize.md"), &summary);
-    let _ = std::fs::write(dir.join("guest.log"), lock(&log).join("\n"));
     println!("{summary}");
+    let collections = collections::measure(&booted, Some((resizing, "during the resizes")));
     if *watched.lock().unwrap() == 0 {
-        fail(
-            "the accessibility client never got a tree, so the check did not resize the app as a watched one".into(),
-            &service,
-            &log,
-        );
+        booted.fail(
+            "the accessibility client never got a tree, so the check did not resize the app as a watched one".into());
     }
-    let problems = verdict(&measured);
+    let mut problems = verdict(&measured);
+    problems.extend(collections.err());
     if !problems.is_empty() {
-        fail(problems.join("\n"), &service, &log);
+        booted.fail(problems.join("\n"));
     }
-    let _ = api.stop();
-    drop(service);
     eprintln!(
         "the resize check took {} s; what it read is in {}",
         started.elapsed().as_secs(),
         dir.display()
     );
+}
+
+#[test]
+fn fr4_the_collections_of_the_whole_start_are_measured_at_its_end() {
+    let Some(booted) = Booted::attach("collections", collections::LIMIT) else {
+        return;
+    };
+    if let Err(why) = collections::measure(&booted, None) {
+        booted.fail(why);
+    }
 }

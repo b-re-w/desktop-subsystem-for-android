@@ -14,6 +14,7 @@
 //! [`idle_device`] says when the graphics device is let go of and made again,
 //! [`manager_looks`] when a window manager next looks at its windows' timers,
 //! [`overlay_windows`] where an app's overlay windows go on the desktop,
+//! [`memory_frames`] the frames whose pixels are in memory this process reads,
 //! [`read_back_frames`] turns a frame the renderer read back into the order a surface takes,
 //! [`resize_latency`] measures how long a resized window waits for a frame of its new size,
 //! [`resize_pacing`] sends a drag's sizes no faster than the app draws them, and
@@ -46,7 +47,7 @@
 //! `device_recovery` makes them again after a GPU reset, `frames` routes each display's frames
 //! from the renderer to its window; `log` is the window programs' log,
 //! `window_marks` the marks other processes read on a window, `occlusion` which windows are
-//! covered, `shutdown` ends the window manager at sign-out or when asked, `fluent`, `fluent_menu`
+//! covered, `layer_canvas` draws a window whose frame is several pictures in memory, `shutdown` ends the window manager at sign-out or when asked, `fluent`, `fluent_menu`
 //! and `fluent_dialog` are the Fluent menus and dialogs, and `widget_card` and `widget_menu` a
 //! widget window's card and menu in that look; `widget_automation` is a widget window's UI
 //! Automation tree.
@@ -61,6 +62,9 @@
 //! the picture-in-picture windows through XWayland where the desktop has no layer shell.
 //! [`clip_formats`] says which of a desktop's clipboard formats carry text and images.
 
+#[cfg(target_os = "macos")]
+#[path = "compositor/accessibility.macos.rs"]
+pub mod accessibility;
 pub mod aspect;
 #[cfg(windows)]
 #[path = "compositor/background.mingw.rs"]
@@ -100,6 +104,7 @@ pub mod fluent_dialog;
 pub mod fluent_menu;
 pub mod frame_buffers;
 pub mod frame_damage;
+pub mod frame_display;
 pub mod frame_follow;
 pub mod frame_gate;
 pub mod frame_requests;
@@ -125,6 +130,9 @@ pub mod idle_device;
 #[path = "compositor/key_map.macos.rs"]
 pub mod key_map;
 #[cfg(windows)]
+#[path = "compositor/layer_canvas.mingw.rs"]
+mod layer_canvas;
+#[cfg(windows)]
 #[path = "compositor/log.mingw.rs"]
 pub mod log;
 pub mod manager_looks;
@@ -132,12 +140,14 @@ pub mod manager_looks;
 #[path = "compositor/manager_start.mingw.rs"]
 pub mod manager_start;
 pub mod manager_wake;
+pub mod memory_frames;
 #[cfg(target_os = "macos")]
 #[path = "compositor/menu_bar.macos.rs"]
 pub mod menu_bar;
 #[cfg(target_os = "macos")]
 #[path = "compositor/metal.macos.rs"]
 pub mod metal;
+pub mod next_frame;
 #[cfg(windows)]
 #[path = "compositor/occlusion.mingw.rs"]
 pub mod occlusion;
@@ -145,6 +155,7 @@ pub mod overlay_windows;
 #[cfg(windows)]
 #[path = "compositor/png.mingw.rs"]
 pub mod png;
+pub mod popup_place;
 #[cfg(windows)]
 #[path = "compositor/present.mingw.rs"]
 pub mod present;
@@ -157,6 +168,7 @@ pub mod read_back_frames;
 pub mod resize_latency;
 pub mod resize_pacing;
 pub mod resize_queue;
+pub mod resize_split;
 pub mod screenshot;
 pub mod shown_windows;
 pub mod sizing;

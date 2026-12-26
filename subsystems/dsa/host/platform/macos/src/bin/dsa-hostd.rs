@@ -4,14 +4,13 @@
 //! dsa-hostd serve [config.json]          serve the local API until stopped (launchd runs this)
 //! dsa-hostd install-agent [config.json]  register and start this user's launchd agents
 //! dsa-hostd uninstall-agent              stop and remove them
-//! dsa-hostd check [config.json]          check the image and the VM with the framework,
-//!                                        without starting it
+//! dsa-hostd check [config.json]          check the image and the kernel's programs, without
+//!                                        starting Android
 //! dsa-hostd version
 //! ```
 //!
 //! Without a configuration file named, the agent reads the user's, then the machine's
-//! (`dsa-hostd.json` in the DSA folder of each). The binary must be signed with the
-//! `com.apple.security.virtualization` entitlement (`dsa-hostd.entitlements`).
+//! (`dsa-hostd.json` in the DSA folder of each).
 //!
 //! `install-agent` run from DSA.app registers the agents whose property lists DSA.app carries
 //! (`Contents/Library/LaunchAgents`) through `SMAppService`, so macOS names them DSA. Run from
@@ -19,7 +18,13 @@
 //! to `~/Library/LaunchAgents` instead. It says which it did.
 
 #[cfg(target_os = "macos")]
-fn main() {
+fn main() -> std::process::ExitCode {
+    // The service runs this program again to read the user's languages at each start.
+    if std::env::args().nth(1).as_deref() == Some(dsa_host_unix::user_languages::HELPER_ARG) {
+        return dsa_host_unix::user_languages::answer(
+            Ok(dsa_host_macos::devices::settings::read()),
+        );
+    }
     dsa_host_macos::app_service::log_to_agent_file();
     std::process::exit(match macos::run(std::env::args().skip(1).collect()) {
         Ok(()) => 0,
@@ -89,13 +94,16 @@ mod macos {
             Some("uninstall-agent") => {
                 let uid = dsa_host_unix::socket::current_uid();
                 dsa_host_macos::app_service::uninstall(&home, uid)?;
+                dsa_host_core::terminal::host::remove_in(
+                    &dsa_host_macos::service::terminal_profiles_folder(&home),
+                )?;
                 println!("removed the agents");
                 Ok(())
             }
             Some("check") => {
                 let path = config_path(args.get(1), &home)?;
                 let config = MacHostConfig::read(&path)?;
-                check(&config, &home)
+                check(&config)
             }
             Some("version") => {
                 println!("{build}");
@@ -109,9 +117,20 @@ mod macos {
         }
     }
 
-    /// Reads the image and has the framework validate a VM made from it.
-    fn check(config: &MacHostConfig, home: &Path) -> Result<(), String> {
-        use dsa_host_macos::vm_config::{image_files, Disk, GuestArch, MacVmConfig};
+    /// Reads the image as a start does, and looks for the programs it starts.
+    fn check(config: &MacHostConfig) -> Result<(), String> {
+        let process = config.kernel_process()?;
+        let guest = process
+            .program
+            .with_file_name(dsa_host_macos::host_memory::GUEST_PROGRAM);
+        for file in [&process.program, &guest, &process.kernel] {
+            if !file.is_file() {
+                return Err(format!(
+                    "{} is not there: install DSA again",
+                    file.display()
+                ));
+            }
+        }
         let dir = config
             .image_dir
             .clone()
@@ -120,61 +139,17 @@ mod macos {
                 Some(root.join("images").join(&first.version))
             })
             .ok_or("the configuration names no image")?;
-        let files = image_files(&dir, GuestArch::HOST)?;
+        let files = config.image_rules(process).read(&dir)?;
         println!("image: {}", dir.display());
         println!("kernel: {}", files.kernel.display());
-        println!(
-            "virtualization supported on this Mac: {}",
-            dsa_host_macos::vz::supported()
-        );
-        let user = config.user(home);
-        let mut disks: Vec<Disk> = files
-            .system_disk
-            .iter()
-            .map(|path| Disk {
-                path: path.clone(),
-                read_only: true,
-            })
-            .collect();
-        disks.push(Disk {
-            path: files
-                .disk_template
-                .clone()
-                .ok_or("the image has no disk to make the user's from")?,
-            read_only: true,
-        });
-        let vm = MacVmConfig {
-            kernel: files.kernel.clone(),
-            initrd: files.initrd.clone().ok_or("the image has no initrd.img")?,
-            cmdline: dsa_host_macos::cmdline::for_virtualization_framework(
-                &files.kernel_cmdline,
-                &config.kernel_cmdline,
-                false,
-            ),
-            memory_max_mb: 4096,
-            memory_start_mb: 2048,
-            processors: config.processors,
-            disks,
-            console_log: Some(user.logs().join("check-console.log")),
-            network: config.network,
-            mac_address: None,
-            listen_ports: vec![config.control_port],
-            // The check only validates the configuration; it starts no VM to print from.
-            print_memory: None,
-        };
-        println!("kernel command line: {}", vm.cmdline);
-        match dsa_host_macos::vz::validate(&vm) {
-            Ok(()) => {
-                println!("the Virtualization framework accepts the VM");
-                Ok(())
-            }
-            // A Mac that is itself a VM without nested virtualization refuses every VM; the
-            // image and the configuration were still read.
-            Err(why) if !dsa_host_macos::vz::supported() => {
-                println!("this Mac runs no VMs, so the framework only says: {why}");
-                Ok(())
-            }
-            Err(why) => Err(why),
+        println!("kernel command line: {}", files.kernel_cmdline);
+        if !files.initrd.as_ref().is_some_and(|initrd| initrd.is_file()) {
+            return Err(dsa_host_core::start_failure::no_initrd());
         }
+        match &files.system_disk {
+            disk if disk.is_file() => Ok(()),
+            disk => Err(format!("{} is not there", disk.display())),
+        }?;
+        Ok(())
     }
 }

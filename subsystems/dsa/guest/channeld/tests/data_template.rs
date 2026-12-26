@@ -1,5 +1,4 @@
-//! A new `/data` made small: the image's 8 GiB ext4 laid on a wiped partition, only when the
-//! host gave its numbers for `/data`, never on a partition with anything on it, with a UUID of
+//! A new `/data` made small: the image's 8 GiB ext4 laid on a wiped partition, never on a partition with anything on it, with a UUID of
 //! its own. On a file system laid out here in memory, and on Linux on one mke2fs makes, which
 //! e2fsck then checks.
 
@@ -14,9 +13,6 @@ const BLOCKS_PER_GROUP: u64 = 32768;
 const GROUPS: u64 = 4;
 const INODES_PER_GROUP: u32 = 8192;
 const TEMPLATE_UUID: &[u8; 16] = b"dsa-template-uid";
-/// The host's numbers, as the bootconfig carries them.
-const NUMBERS: &str = "1099511627776 322122547200 4294967296 8589934592";
-
 /// A block device held in memory: only the blocks written are kept.
 struct Memory {
     blocks: std::collections::BTreeMap<u64, Vec<u8>>,
@@ -249,7 +245,6 @@ fn nfr9_the_template_gets_a_new_uuid_and_checksums() {
     // Every install gets its own.
     let mut other = Memory::new(1 << 40);
     run(
-        NUMBERS,
         || Ok(io::Cursor::new(template())),
         || Ok(&mut other),
         &|_| {},
@@ -294,7 +289,6 @@ fn nfr9_a_formatted_data_is_never_written() {
     let lines = std::sync::Mutex::new(Vec::new());
     assert_eq!(
         run(
-            NUMBERS,
             || {
                 opened.set(true);
                 Ok(io::Cursor::new(template()))
@@ -315,37 +309,11 @@ fn nfr9_a_formatted_data_is_never_written() {
     device.write_at(4095, &[1]).unwrap();
     device.writes.clear();
     run(
-        NUMBERS,
         || Ok(io::Cursor::new(template())),
         || Ok(&mut device),
         &|_| {},
     );
     assert!(device.writes.is_empty());
-}
-
-#[test]
-fn nfr9_without_host_values_fs_mgr_formats_data() {
-    // A host that does not follow its volume (Linux, macOS) gives no numbers: the wiped
-    // partition is left to fs_mgr, which formats it whole, as before.
-    for numbers in ["", "1 2 3", "a b c d"] {
-        let opened = Cell::new(false);
-        assert_eq!(
-            run(
-                numbers,
-                || Ok(io::Cursor::new(template())),
-                || {
-                    opened.set(true);
-                    Ok(Memory::new(1 << 40))
-                },
-                &|_| {},
-            ),
-            0
-        );
-        assert!(
-            !opened.get(),
-            "{numbers:?}: the partition is not even opened"
-        );
-    }
 }
 
 #[test]
@@ -362,7 +330,6 @@ fn nfr9_a_template_that_does_not_fit_leaves_the_partition_wiped() {
     let mut device = Memory::new(GROUPS * BLOCKS_PER_GROUP * BLOCK - BLOCK);
     let lines = std::sync::Mutex::new(Vec::new());
     run(
-        NUMBERS,
         || Ok(io::Cursor::new(template())),
         || Ok(&mut device),
         &|line| lines.lock().unwrap().push(line.to_string()),
@@ -466,12 +433,9 @@ fn nfr9_a_template_mke2fs_made_is_laid_and_stays_clean() {
             .open(&partition)
             .unwrap(),
     );
-    let laid = run(
-        NUMBERS,
-        || Ok(io::Cursor::new(image)),
-        || Ok(&mut device),
-        &|line| eprintln!("{line}"),
-    );
+    let laid = run(|| Ok(io::Cursor::new(image)), || Ok(&mut device), &|line| {
+        eprintln!("{line}")
+    });
     assert_eq!(laid, 0);
     let (layout, table) = read_layout(&mut device).unwrap();
     layout.checksums_hold(&table).unwrap();
@@ -493,4 +457,34 @@ fn nfr9_a_template_mke2fs_made_is_laid_and_stays_clean() {
     );
     let _ = std::fs::remove_file(&raw);
     let _ = std::fs::remove_file(&partition);
+}
+
+#[test]
+fn nfr9_a_new_data_is_the_template_whatever_its_volume() {
+    // A wiped /data, as large as a 1 TiB
+    // volume, gets the template, with the template's journal and inode tables, and
+    // dsa-channeld --data-fill grows it to its partition once it is mounted.
+    let mut device = Memory::new(1 << 40);
+    let lines = std::sync::Mutex::new(Vec::new());
+    run(
+        || Ok(io::Cursor::new(template())),
+        || Ok(&mut device),
+        &|line| lines.lock().unwrap().push(line.to_string()),
+    );
+    let (layout, table) = read_layout(&mut device).unwrap();
+    assert_eq!(layout.blocks_count, GROUPS * BLOCKS_PER_GROUP);
+    layout.checksums_hold(&table).unwrap();
+    let lines = lines.into_inner().unwrap();
+    assert_eq!(lines.len(), 1);
+    assert!(lines[0].starts_with("disk: laid a "), "{}", lines[0]);
+    // A partition with anything on it is never written there either.
+    let mut device = Memory::new(1 << 40);
+    device.write_at(0, &[1]).unwrap();
+    device.writes.clear();
+    run(
+        || Ok(io::Cursor::new(template())),
+        || Ok(&mut device),
+        &|_| {},
+    );
+    assert!(device.writes.is_empty());
 }

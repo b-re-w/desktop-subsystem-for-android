@@ -120,6 +120,78 @@ fn fr48_a_page_stays_there_for_a_thread_that_uses_it_while_it_is_shown_again() {
     });
 }
 
+#[test]
+fn x_fr1_a_page_stays_there_for_a_thread_that_reads_it_while_its_access_changes() {
+    let pool = pool();
+    let window = Window::reserve(256 * PAGE).unwrap();
+    pool.write(8 * PAGE, &[42]).unwrap();
+    // First for reading alone, which is less than what follows.
+    for (first, then) in [
+        (Access::READ, Access::READ_WRITE),
+        (Access::READ_WRITE, Access::READ),
+    ] {
+        window
+            .show(100 * PAGE, &pool, 8 * PAGE, PAGE, first)
+            .unwrap();
+        let over = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            // A page that went for a moment ends the test's process here.
+            let reader = scope.spawn(|| {
+                let mut reads = 0u64;
+                while !over.load(Ordering::Relaxed) {
+                    assert_eq!(peek(&window, 100 * PAGE), 42);
+                    reads += 1;
+                }
+                reads
+            });
+            for _ in 0..20_000 {
+                for access in [then, first] {
+                    window
+                        .show(100 * PAGE, &pool, 8 * PAGE, PAGE, access)
+                        .unwrap();
+                }
+            }
+            over.store(true, Ordering::Relaxed);
+            assert!(reader.join().unwrap() > 0);
+        });
+        window.hide(100 * PAGE, PAGE).unwrap();
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn x_fr1_a_page_may_be_used_for_what_was_asked_last_and_for_no_more() {
+    use windows_sys::Win32::System::Memory::{
+        VirtualQuery, MEMORY_BASIC_INFORMATION, PAGE_EXECUTE_READ, PAGE_READONLY, PAGE_READWRITE,
+    };
+    let pool = pool();
+    let window = Window::reserve(256 * PAGE).unwrap();
+    // The last one is another page, which begins anew.
+    for (from, access, protection) in [
+        (8, Access::READ, PAGE_READONLY),
+        (8, Access::READ_WRITE, PAGE_READWRITE),
+        (8, Access::READ, PAGE_READONLY),
+        (8, Access::READ_EXECUTE, PAGE_EXECUTE_READ),
+        (8, Access::READ_WRITE, PAGE_READWRITE),
+        (9, Access::READ, PAGE_READONLY),
+    ] {
+        window
+            .show(100 * PAGE, &pool, from * PAGE, PAGE, access)
+            .unwrap();
+        // SAFETY: plain data, which the host fills in for an address of this process.
+        let about = unsafe {
+            let mut about: MEMORY_BASIC_INFORMATION = std::mem::zeroed();
+            VirtualQuery(
+                window.address().add((100 * PAGE) as usize).cast(),
+                &mut about,
+                size_of::<MEMORY_BASIC_INFORMATION>(),
+            );
+            about
+        };
+        assert_eq!(about.Protect, protection, "page {from}, {access:?}");
+    }
+}
+
 #[cfg(target_arch = "x86_64")]
 #[test]
 fn fr48_code_in_a_page_shown_to_be_run_runs_and_is_written_at_the_pools_own_address() {

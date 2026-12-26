@@ -15,13 +15,14 @@
 # - A licence from `policy.separate_program` (GPL) is allowed only for a program that runs
 #   on its own and is not linked with DSA code (`distribution = "separate-program"`), with
 #   its corresponding source shipped beside it in every release that ships it
-#   (`shipped_source`, the notice that says where). The guest kernel is one such component:
-#   it runs in its own virtual machine, and DSA talks to it only through system calls and
-#   devices, never by linking. passt, the Linux host's user-mode NAT, is the other: it runs as
-#   its own process and crosvm reaches it only through a vhost-user socket.
+#   (`shipped_source`, the notice that says where). The kernel Android runs with is one such
+#   component: dsa-kernel loads and runs it as a program of the computer, and no DSA program is
+#   linked with it.
+# - A licence from `policy.relinkable` (LGPL) is allowed inside a DSA program only for a library
+#   DSA ships unmodified (`modified = false`), with its source shipped beside it
+#   (`shipped_source`) and how to link the program with a changed one (`relink`). glibc in the
+#   Linux host's static dsa-process is the one such component.
 #
-# crosvm's own crates are not in Cargo.lock: subsystems/dsa/host/platform/linux/crosvm/check-licenses.py
-# lists them for the build DSA ships and fails on any GPL, LGPL or AGPL one.
 
 [policy]
 allow = [
@@ -41,10 +42,10 @@ allow = [
     "Zlib",
 ]
 weak_copyleft = ["MS-RL"]
+relinkable = ["LGPL-2.1-or-later"]
 separate_program = [
     "GPL-2.0-only",
     "GPL-2.0-only WITH Linux-syscall-note",
-    "GPL-2.0-or-later",
     "GPL-3.0-only WITH LicenseRef-WinFsp-FLOSS-exception",
 ]
 # Map data the host reads, and artwork the host draws, which no program links as code: allowed
@@ -234,32 +235,20 @@ part = "graphics"
 distribution = "linked"
 source = "https://android.googlesource.com/"
 
-# The Linux host's VM (/usr/lib/dsa/bin), from subsystems/dsa/host/platform/linux/crosvm/build.sh.
+# The program of each of Android's processes on Linux (/usr/lib/dsa/bin/dsa-process).
 
+# The library is the one of the Ubuntu the packages are built on. Its version and its own notices
+# are in glibc.txt, which .github/actions/linux-packages gives generate-licenses.py.
 [[component]]
-name = "crosvm"
-version = "b1aa4d87ea41273aad8be3ac8e37ba7d86b9b1c4"
-license = "BSD-3-Clause"
-part = "linux"
-distribution = "separate-program"
-notice = "Built with DSA's patches applied (a virtio-mem device), contributed under crosvm's BSD-3-Clause. Every crate and shared library crosvm links, with its licence, is listed in crosvm-crates.txt."
-source = "https://chromium.googlesource.com/crosvm/crosvm"
-
-[[component]]
-name = "minijail (linked into crosvm)"
-license = "BSD-3-Clause"
-part = "linux"
+name = "GNU C Library (glibc), inside dsa-process"
+license = "LGPL-2.1-or-later"
+part = "linux-process"
 distribution = "linked"
-source = "https://chromium.googlesource.com/chromiumos/platform/minijail"
-
-[[component]]
-name = "passt"
-version = "2026_09_25.df90211"
-license = "GPL-2.0-or-later AND BSD-3-Clause"
-part = "linux"
-distribution = "separate-program"
-source = "https://passt.top/passt"
-shipped_source = "passt-source.tar.gz, installed beside these notices"
+modified = false
+source = "https://launchpad.net/ubuntu/+source/glibc"
+shipped_source = "glibc-source.tar, installed beside these notices"
+relink = "In subsystems/dsa of DSA's source: cargo rustc --release -p dsa-host-kernel --bin dsa-process -- -C target-feature=+crt-static -L native=<the folder of your libc.a>"
+notice = "The licence is in lgpl-2.1.txt, and the library's version and own notices are in glibc.txt. You may change the library, link dsa-process with it again, and reverse engineer dsa-process to debug such changes."
 
 # The guest image: AOSP, DSA's own guest programs and what they are built from.
 
@@ -285,12 +274,12 @@ notice = "AOSP's external/roboto-fonts ships it under the Apache License 2.0 (it
 source = "https://android.googlesource.com/platform/external/roboto-fonts"
 
 [[component]]
-name = "Guest kernel (WSL2 Linux kernel with DSA's configuration)"
+name = "Android's common kernel, with the shared core's architecture and Android's options"
 license = "GPL-2.0-only WITH Linux-syscall-note"
 part = "guest"
 distribution = "separate-program"
-source = "https://github.com/microsoft/WSL2-Linux-Kernel"
-shipped_source = "kernel-source-offer.txt (release asset kernel-source.tar.gz)"
+source = "https://android.googlesource.com/kernel/common"
+shipped_source = "kernel-source-offer.txt, which names the release asset for the package's processor"
 
 [[component]]
 name = "Protocol Buffers C++ runtime (dsa-hwcomposer, dsa-codec2, dsa power HAL)"

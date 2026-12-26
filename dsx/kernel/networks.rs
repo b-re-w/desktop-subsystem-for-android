@@ -17,15 +17,15 @@ mod host;
 #[cfg(target_os = "linux")]
 #[path = "networks.linux.rs"]
 mod host;
+#[cfg(target_os = "linux")]
+pub use host::wireless;
 #[cfg(target_os = "macos")]
 #[path = "networks.macos.rs"]
 mod host;
-#[cfg(target_os = "macos")]
-pub use host::own_addresses;
 #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 mod host {
     //! No guest process runs on these hosts yet, so nobody asks.
-    use super::Network;
+    use super::{IpAddr, Network};
     use std::io;
 
     pub(super) struct Watch;
@@ -38,6 +38,10 @@ mod host {
 
     pub(super) fn now() -> io::Result<Vec<Network>> {
         Ok(Vec::new())
+    }
+
+    pub(super) fn own_addresses() -> io::Result<Vec<IpAddr>> {
+        Err(io::ErrorKind::Unsupported.into())
     }
 }
 
@@ -121,9 +125,14 @@ fn follow(known: &Mutex<Known>) -> bool {
 }
 
 /// The host's networks as it says them now, those it would rather reach the internet by first.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) fn host_now() -> std::io::Result<Vec<Network>> {
     host::now()
+}
+
+/// Every address the host has, on any network and whatever its state, its loopback's too: what
+/// goes to one of them goes to the host itself.
+pub fn own_addresses() -> std::io::Result<Vec<IpAddr>> {
+    host::own_addresses()
 }
 
 /// The host's networks, followed for one guest.
@@ -178,6 +187,20 @@ impl Networks {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn fr28_every_address_of_a_network_is_the_hosts_own() {
+        let own = own_addresses().unwrap();
+        for localhost in ["127.0.0.1", "::1"] {
+            // A host may be without IPv6.
+            let has = std::net::UdpSocket::bind((localhost, 0)).is_ok();
+            assert_eq!(own.contains(&localhost.parse().unwrap()), has, "{own:?}");
+        }
+        for network in host_now().unwrap() {
+            assert!(own.contains(&network.address), "{network:?}");
+        }
+    }
 
     #[test]
     fn fr28_a_network_keeps_its_name_while_others_come_and_go() {

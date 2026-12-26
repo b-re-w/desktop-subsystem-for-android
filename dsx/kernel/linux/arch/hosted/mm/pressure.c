@@ -5,12 +5,16 @@
  * Every guest process is a host process, and its memory is the host's: this kernel holds none of
  * it. So what /proc/meminfo and sysinfo() say there is, is free and is available comes from the
  * host, which counts the memory of the kernel's process and of every guest process together
- * (si_meminfo() and si_mem_available() are wrapped, in the Makefile, for those who call them),
- * and /proc/pressure/memory is the host's pressure of that memory.
+ * and of the host's other programs (si_meminfo() and si_mem_available() are wrapped, in the
+ * Makefile, for those who call them), and /proc/pressure/memory is the host's pressure of that
+ * memory. A kernel that was given less than the host has, because the host's user set a limit,
+ * says that there is so much, and of it what is left by its own count while the host has that too.
  *
  * A program that writes a trigger into /proc/pressure/memory ("some 150000 1000000", as the low
  * memory killer does) has the host watch for it, and is woken through poll() (EPOLLPRI) when the
- * host says the watch fired (HOSTED_IRQ_PRESSURE). Nothing here looks on a timer.
+ * host says the watch fired (HOSTED_IRQ_PRESSURE). Nothing here looks on a timer. One watch is no
+ * program's: with it the host says that its memory began to be short, and the kernel drops pages of
+ * files (shortage.c).
  */
 
 #include <linux/init.h>
@@ -18,6 +22,7 @@
 #include <linux/poll.h>
 #include <linux/proc_fs.h>
 #include <linux/seq_file.h>
+#include <linux/sizes.h>
 #include <linux/slab.h>
 #include <linux/spinlock.h>
 #include <linux/uaccess.h>
@@ -34,6 +39,15 @@ long __real_si_mem_available(void);
 void __wrap_si_meminfo(struct sysinfo *val);
 long __wrap_si_mem_available(void);
 
+/*
+ * Whether this kernel was given less memory than the host has. All of the host's comes in whole
+ * mebibytes, so it is up to one less.
+ */
+static bool limited(const unsigned long *figures)
+{
+	return hosted_host->memory_size + SZ_1M <= figures[FIGURE_TOTAL];
+}
+
 void __wrap_si_meminfo(struct sysinfo *val)
 {
 	unsigned long figures[FIGURES];
@@ -41,9 +55,14 @@ void __wrap_si_meminfo(struct sysinfo *val)
 	__real_si_meminfo(val);
 	if (!hosted_host->memory_figures(figures))
 		return;
+	val->mem_unit = PAGE_SIZE;
+	if (limited(figures)) {
+		val->totalram = hosted_host->memory_size >> PAGE_SHIFT;
+		val->freeram = min(val->freeram, figures[FIGURE_FREE] >> PAGE_SHIFT);
+		return;
+	}
 	val->totalram = figures[FIGURE_TOTAL] >> PAGE_SHIFT;
 	val->freeram = figures[FIGURE_FREE] >> PAGE_SHIFT;
-	val->mem_unit = PAGE_SIZE;
 }
 
 long __wrap_si_mem_available(void)
@@ -52,6 +71,9 @@ long __wrap_si_mem_available(void)
 
 	if (!hosted_host->memory_figures(figures))
 		return __real_si_mem_available();
+	if (limited(figures))
+		return min_t(long, __real_si_mem_available(),
+			     figures[FIGURE_AVAILABLE] >> PAGE_SHIFT);
 	return figures[FIGURE_AVAILABLE] >> PAGE_SHIFT;
 }
 
@@ -77,13 +99,14 @@ static DECLARE_WAIT_QUEUE_HEAD(pressure_wait);
 void hosted_pressure_interrupt(void)
 {
 	unsigned long watches[16], count, i;
+	bool woke = false, began = false;
 	struct trigger *each;
-	bool woke = false;
 
 	do {
 		count = hosted_host->pressure_news(watches, ARRAY_SIZE(watches));
 		spin_lock(&triggers_lock);
 		for (i = 0; i < count; i++) {
+			began |= watches[i] == HOSTED_PRESSURE_SHORT;
 			list_for_each_entry(each, &triggers, list) {
 				if (each->watch == watches[i]) {
 					each->fired = true;
@@ -93,6 +116,8 @@ void hosted_pressure_interrupt(void)
 		}
 		spin_unlock(&triggers_lock);
 	} while (count == ARRAY_SIZE(watches));
+	if (began)
+		hosted_shortage();
 	if (woke)
 		wake_up_interruptible(&pressure_wait);
 }

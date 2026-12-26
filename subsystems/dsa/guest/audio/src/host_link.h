@@ -1,7 +1,7 @@
 // Copyright 2026 The DSA Authors
 // SPDX-License-Identifier: Apache-2.0
 //
-// One output stream's connection to the host's audio port (vsock 5568). The stream's thread
+// One output stream's connection to the host's audio port. The stream's thread
 // only ever queues and sends without waiting; a thread of the link's own connects, does the
 // handshake and opens the stream, and connects again after the host goes away (the window
 // manager restarts, the user signs out and in). While there is no connection the sound is
@@ -24,9 +24,6 @@
 #include "unique_fd.h"
 
 namespace dsa::audio {
-
-// The vsock port of the host's audio streams.
-constexpr uint32_t kAudioPort = 5568;
 
 class HostLink final : public PcmSink {
    public:

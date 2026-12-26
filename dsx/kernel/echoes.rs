@@ -3,9 +3,10 @@
 //! The host gives a program without privileges no socket for ICMP, but it sends an echo request
 //! for any program and says what came back for it. So the guest's kernel says what a request
 //! carries, and the program's own host process sends it ([`serve`]): to the host it is that
-//! program that sends it. Windows' handle for echo requests is that process's alone, so the
-//! kernel's process hands it each request over a pipe, and hears back over the same pipe
-//! ([`asker`]). Linux and macOS give such a program a socket for ICMP, which can be handed over, so
+//! program that sends it. Windows lets no program in an app container send one, so there a process
+//! beside the container does (`Serving`). Windows' handle for echo requests is the process's alone
+//! that opened it, so the kernel's process hands that one each request over a pipe, and hears back
+//! over the same pipe ([`asker`]). Linux and macOS give such a program a socket for ICMP, which can be handed over, so
 //! there the kernel's process sends with the socket that the program's process made. What came back
 //! waits here until the kernel takes it, and the kernel is told when there is something, once it
 //! asked in vain.
@@ -37,6 +38,9 @@ mod host {
         Err(std::io::ErrorKind::Unsupported.into())
     }
 }
+
+#[cfg(windows)]
+pub use host::Serving;
 
 /// The kernel's error number for a network that cannot be reached (`ENETUNREACH`).
 #[cfg_attr(
@@ -544,8 +548,15 @@ impl Echoes {
 
     /// Sends requests with `asker` first.
     pub(crate) fn open(&self, links: &Arc<Shared>, asker: Box<dyn Asker>) -> u64 {
+        let number = links.number();
+        self.open_as(number, links, asker);
+        number
+    }
+
+    /// As [`Self::open`], for a number that the kernel has already.
+    pub(crate) fn open_as(&self, number: u64, links: &Arc<Shared>, asker: Box<dyn Asker>) {
         let place = Arc::new(Place {
-            number: links.number(),
+            number,
             links: Arc::downgrade(links),
             state: Mutex::new(State {
                 came: VecDeque::new(),
@@ -556,8 +567,7 @@ impl Echoes {
             }),
         });
         place.add(Arc::from(asker));
-        self.places().insert(place.number, place.clone());
-        place.number
+        self.places().insert(number, place);
     }
 
     pub(crate) fn has(&self, number: u64) -> bool {

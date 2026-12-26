@@ -86,6 +86,14 @@ class AndroidDevicePower(private val context: Context, private val log: Log) : D
         shell("activity", "kill-all")
     }
 
+    /**
+     * The storage monitor takes back a level that was set by hand (none is here) and looks at once,
+     * which also starts its next minute anew. DEVICE_POWER is what it asks for.
+     */
+    override fun checkStorage() {
+        shell("devicestoragemonitor", "reset", "-f")
+    }
+
     override fun isDeviceIdle(): Boolean = powerManager.isDeviceIdleMode
 
     override fun listenIdle(onChange: () -> Unit) {

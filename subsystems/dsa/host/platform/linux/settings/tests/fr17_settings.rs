@@ -61,7 +61,7 @@ fn settings_json() -> serde_json::Value {
         "image_updates_available": true, "version": "0.1.0",
         "log_dir": "/var/lib/dsa/logs", "android_version": "17.0.0-1",
         "developer_mode": false, "adb_port": 58526, "memory_limit_mb": 0,
-        "shared_folders": ["Documents", "Pictures"], "advanced_networking": false,
+        "shared_folders": ["Documents", "Pictures"],
         "network": { "mode": "nat", "addresses": ["10.0.2.15"], "dns_servers": ["10.0.2.3"],
                      "gateway": "10.0.2.2", "problem": null }
     })
@@ -313,8 +313,8 @@ fn fr17_settings_are_read_as_the_service_reports_them() {
     assert_eq!(settings.shared_folders, vec!["Documents", "Pictures"]);
     assert_eq!(settings.adb_connect(), "adb connect 127.0.0.1:58526");
     assert_eq!(
-        settings.network.as_ref().unwrap().addresses,
-        vec!["10.0.2.15"]
+        settings.network.as_ref().unwrap().dns_servers,
+        vec!["10.0.2.3"]
     );
 
     // A service from before a switch existed leaves it at its default.
@@ -389,232 +389,117 @@ fn fr17_the_general_page_offers_what_the_state_allows() {
     assert_eq!(view::controls(None), view::controls(Some(&status("?"))));
 }
 
-#[test]
-fn nfr2_the_memory_page_counts_zram_compressed_and_google_play_services_apart() {
-    let memory = Memory::read(&json!({
-        "host": [], "host_total_kb": 0,
-        "guest": {
-            "mem_total_kb": 4194304, "mem_free_kb": 1048576, "total_pss_kb": 512000,
-            "swap_pss_kb": 307200, "zram_original_kb": 307200, "zram_used_kb": 102400,
-            "apps": { "resident_kb": 204800, "compressed_kb": 102400, "swapped_out_kb": 307200,
-                      "total_kb": 307200 },
-            "google_play": { "processes": 2, "pss_kb": 138240, "swap_pss_kb": 125952,
-                             "resident_kb": 12288, "compressed_kb": 41984,
-                             "swapped_out_kb": 125952, "total_kb": 54272 },
-            "top_processes": [
-                { "pid": 700, "name": "com.google.android.gms", "pss_kb": 82944,
-                  "swap_pss_kb": 76800, "google_play": true, "resident_kb": 6144,
-                  "compressed_kb": 25600 },
-                { "pid": 42, "name": "system_server", "pss_kb": 153600, "swap_pss_kb": 0,
-                  "google_play": false, "resident_kb": 153600, "compressed_kb": 0 }
-            ],
-            "age_seconds": 12
-        }
-    }));
-    let guest = memory.guest.as_ref().unwrap();
-    let rows = view::guest_rows(guest);
-    assert_eq!(rows[0].size, "300 MB");
-    assert_eq!(rows[0].detail, "200 MB in memory, 100 MB compressed");
-    assert_eq!(rows[1].label, "Google Play services");
-    assert_eq!(rows[1].size, "53 MB");
-    assert_eq!(
-        rows[1].detail,
-        "The Google apps you installed, 2 processes: 12 MB in memory, 41 MB compressed"
-    );
-    let processes = view::process_rows(guest);
-    assert_eq!(processes[0].size, "31 MB");
-    assert_eq!(processes[0].detail, "Process 700, Google Play services");
-    assert_eq!(processes[1].detail, "Process 42");
-
-    let unmeasured = Memory::read(&json!({
-        "host": [], "host_total_kb": 0,
-        "guest": {
-            "mem_total_kb": 4194304, "total_pss_kb": 204800, "swap_pss_kb": 102400,
-            "apps": { "resident_kb": 102400, "compressed_kb": null, "swapped_out_kb": 102400,
-                      "total_kb": 102400 },
-            "google_play": null, "top_processes": [], "age_seconds": 1
-        }
-    }));
-    let rows = view::guest_rows(unmeasured.guest.as_ref().unwrap());
-    assert_eq!(rows[0].size, "100 MB");
-    assert_eq!(rows[0].detail, "100 MB in memory, unknown compressed");
-    assert!(rows.iter().all(|row| row.label != "Google Play services"));
-}
-
-#[test]
-fn nfr1_the_memory_page_leaves_out_the_disk_pages_the_vm_maps() {
-    let memory = Memory::read(&json!({
-        "host": [
-            { "role": "vm", "pid": 10, "working_set_kb": 1368064, "private_kb": 1000000, "on_memory_page": true,
-              "mapped_kb": 489472 },
-            { "role": "window manager", "pid": 11, "working_set_kb": 40960, "private_kb": 30000, "on_memory_page": true }
-        ],
-        "host_total_kb": 1409024,
-        "memory_page_total_kb": 1409024 - 489472
-    }));
-    assert_eq!(memory.host[0].mapped_kb, 489472);
-    assert_eq!(view::vm_size_kb(&memory), Some(1368064 - 489472));
-    assert_eq!(view::page_total_kb(&memory), 1409024 - 489472);
-    // A service that does not count them sends none.
-    assert_eq!(memory.host[1].mapped_kb, 0);
-}
-
-/// A report as `dsa memory --json` prints it with the settings app open: the VM, the window
-/// manager, the renderer, the settings app, the service and a role this app does not know.
-fn report_with_every_kind_of_process() -> Memory {
-    Memory::read(&json!({
-        "host": [
-            { "role": "vm", "pid": 10, "working_set_kb": 409600, "private_kb": 400000,
-              "mapped_kb": 102400, "on_memory_page": true },
-            { "role": "window manager", "pid": 11, "working_set_kb": 28979, "private_kb": 20000,
-              "on_memory_page": true },
-            { "role": "graphics renderer", "pid": 12, "working_set_kb": 28774, "private_kb": 20000,
-              "on_memory_page": true },
-            { "role": "settings app", "pid": 40, "working_set_kb": 214016, "private_kb": 200000,
-              "on_memory_page": false },
-            { "role": "service", "pid": 2, "working_set_kb": 31744, "private_kb": 30000,
-              "on_memory_page": true },
-            { "role": "a role added later", "pid": 50, "working_set_kb": 10240, "private_kb": 5000,
-              "on_memory_page": true }
-        ],
-        "host_total_kb": 409600 + 28979 + 28774 + 214016 + 31744 + 10240,
-        "memory_page_total_kb": 409600 - 102400 + 28979 + 28774 + 31744 + 10240
-    }))
-}
-
-#[test]
-fn fr17_the_memory_page_rows_add_up_to_its_total_without_the_settings_app() {
-    let memory = report_with_every_kind_of_process();
-    let rows = view::host_rows(&memory);
-    let labels: Vec<_> = rows.iter().map(|r| r.label.as_str()).collect();
-    assert_eq!(
-        labels,
-        [
-            "Virtual machine (crosvm)",
-            "Window manager",
-            "Graphics renderer",
-            "Service",
-            "Other process"
+/// A report as `dsa memory --json` prints it: 700 MiB, of which 300 private and 400 shared, with
+/// 50 of files beside it.
+fn memory_report() -> Memory {
+    let row = |about: &str, title: &str, text: &str, pids: &[u32], size_kb: u64| {
+        json!({ "about": about, "title": title, "text": text, "package_name": "", "presence": "",
+                "pids": pids, "size_kb": size_kb })
+    };
+    let app = |package: &str, title: &str, presence: &str, pids: &[u32], size_kb: u64| {
+        json!({ "about": "", "title": title, "text": "", "package_name": package,
+                "presence": presence, "pids": pids, "size_kb": size_kb })
+    };
+    Memory::read(&json!({ "breakdown": {
+        "total_kb": 716800, "private_kb": 307200, "shared_kb": 409600, "files_kb": 51200,
+        "free_kb": 10240,
+        "parts": [
+            { "part": "apps", "size_kb": 204800, "rows": [
+                app("org.maps", "Maps", "front", &[1, 2], 153600),
+                app("org.mail", "Mail", "cached", &[3], 51200) ] },
+            { "part": "system", "size_kb": 102400, "rows": [
+                row("system_server", "Android system",
+                    "Keeps apps, windows, notifications and permissions working", &[4], 81920),
+                row("", "vendor.example.thing", "", &[5], 20480) ] },
+            { "part": "kernel", "size_kb": 358400, "rows": [
+                row("held_free", "Held, not in use",
+                    "Free pieces that are too small to give back to this computer", &[], 358400) ] },
+            { "part": "programs", "size_kb": 51200, "rows": [
+                row("service", "DSA service",
+                    "Starts and stops Android for every user of this computer and answers the settings app",
+                    &[6], 51200) ] }
         ]
-    );
-    let shown: u64 = memory.host.iter().map(|p| p.own_kb()).sum();
-    assert_eq!(view::page_total_kb(&memory), shown);
-    assert_eq!(
-        rows[3].detail,
-        "Process 2, 29 MB private. Shared by every user of this computer."
-    );
-    // The service runs for the whole computer; without the VM's processes Android is not
-    // running, and the page says so beside the service's row.
-    assert!(view::android_running(&memory));
-    let service_only = Memory::read(&json!({
-        "host": [ { "role": "service", "pid": 2, "working_set_kb": 31744, "private_kb": 30000,
-                    "on_memory_page": true } ],
-        "host_total_kb": 31744, "memory_page_total_kb": 31744
-    }));
-    assert!(!view::android_running(&service_only));
-    assert_eq!(view::host_rows(&service_only).len(), 1);
+    } }))
 }
 
 #[test]
-fn fr17_the_memory_page_shows_the_vm_and_the_guest_breakdown() {
-    let memory = Memory::read(&json!({
-        "host": [
-            { "role": "vm", "pid": 10, "working_set_kb": 1048576, "private_kb": 1000, "on_memory_page": true },
-            { "role": "window manager", "pid": 11, "working_set_kb": 2048, "private_kb": 1024, "on_memory_page": true },
-            { "role": "graphics renderer", "pid": 12, "working_set_kb": 4096, "private_kb": 2048, "on_memory_page": true }
-        ],
-        "host_total_kb": 1050624,
-        "vm_beyond_guest_kb": 524288,
-        "guest": {
-            "mem_total_kb": 4194304, "mem_available_kb": 3145728, "mem_free_kb": 1048576,
-            "total_pss_kb": 819200, "cached_kb": 100, "buffers_kb": 24,
-            "kernel": { "slab_unreclaimable_kb": 10, "reserved_at_boot_kb": 2048,
-                        "mem_online_kb": 4194304, "cma_total_kb": 0 },
-            "top_processes": [ { "pid": 500, "name": "system_server", "pss_kb": 204800 } ],
-            "age_seconds": 30
-        }
-    }));
-    assert_eq!(view::vm_size_kb(&memory), Some(1048576));
-    let host = view::host_rows(&memory);
-    assert_eq!(host.len(), 3);
-    assert_eq!(host[0].size, "1.0 GB");
-    // The graphics renderer runs in a process of its own and shows as one.
-    assert_eq!(host[2].label, "Graphics renderer");
-    let guest = memory.guest.as_ref().unwrap();
-    let rows = view::guest_rows(guest);
-    assert_eq!(rows[0].size, "800 MB");
-    assert_eq!(rows[1].size, "124 KB");
-    assert_eq!(view::kernel_rows(guest).len(), 7);
-    assert_eq!(view::process_rows(guest)[0].label, "system_server");
-    assert!((view::guest_used_fraction(guest) - 0.25).abs() < 1e-9);
+fn nfr1_the_memory_page_shows_private_and_shared_memory_counted_once() {
+    let memory = memory_report();
+    assert_eq!(view::size_kb(memory.total_kb), "700 MB");
+    assert_eq!(
+        view::memory_split(&memory),
+        "300 MB private + 400 MB shared"
+    );
+    assert_eq!(memory.files_kb, 51200);
+    // The parts are the total once more, not a sum of its own.
+    let parts: u64 = memory.parts.iter().map(|part| part.size_kb).sum();
+    assert_eq!(parts, memory.total_kb);
+    let uncounted = Memory::read(&json!({ "breakdown": {
+        "total_kb": 1024, "private_kb": 1024, "shared_kb": null, "files_kb": 0, "parts": []
+    } }));
+    assert_eq!(
+        view::memory_split(&uncounted),
+        "1 MB private. What processes share could not be counted."
+    );
+}
 
+#[test]
+fn fr17_each_memory_row_says_what_it_is_and_what_it_is_for() {
+    let memory = memory_report();
+    let apps = view::memory_rows(&memory.parts[0]);
+    assert_eq!(apps[0].label, "Maps");
+    assert_eq!(apps[0].detail, "In front \u{b7} 2 processes");
+    assert_eq!(apps[0].package, "org.maps");
+    assert_eq!(apps[1].detail, "Cached");
+    let system = view::memory_rows(&memory.parts[1]);
+    assert_eq!(system[0].label, "Android system");
+    assert_eq!(
+        system[0].detail,
+        "Keeps apps, windows, notifications and permissions working"
+    );
+    // Nobody described it: its name in Android, never only a number.
+    assert_eq!(system[1].label, "vendor.example.thing");
+    assert!(view::android_running(&memory));
+}
+
+#[test]
+fn fr17_the_memory_page_says_when_android_is_not_running() {
+    let service_only = Memory::read(&json!({ "breakdown": {
+        "total_kb": 10240, "private_kb": 10240, "shared_kb": 0, "files_kb": 0,
+        "parts": [ { "part": "programs", "size_kb": 10240, "rows": [
+            { "about": "service", "title": "DSA service", "text": "", "package_name": "",
+              "presence": "", "pids": [2], "size_kb": 10240 } ] } ]
+    } }));
+    assert!(!view::android_running(&service_only));
+    assert_eq!(view::memory_rows(&service_only.parts[0]).len(), 1);
+}
+
+#[test]
+fn fr17_the_memory_limits_offered_are_none_the_sizes_and_one_set_elsewhere() {
     let limits = view::memory_limit_choices(5000);
-    assert_eq!(limits[0].1, 0);
+    assert_eq!(limits[0], ("No limit".to_string(), 0));
     assert!(limits.iter().any(|(_, mb)| *mb == 5000));
     assert!(limits.windows(2).skip(1).all(|w| w[0].1 < w[1].1));
 }
 
 #[test]
-fn fr17_every_memory_row_has_a_description_in_every_language() {
-    let memory = Memory::read(&json!({
-        "host": [
-            { "role": "vm", "pid": 10, "working_set_kb": 1048576, "private_kb": 1000, "on_memory_page": true },
-            { "role": "window manager", "pid": 11, "working_set_kb": 2048, "private_kb": 1024, "on_memory_page": true }
-        ],
-        "host_total_kb": 1050624,
-        "vm_beyond_guest_kb": 262144,
-        "guest": {
-            "mem_total_kb": 2097152, "mem_available_kb": 1310720, "mem_free_kb": 1000000,
-            "total_pss_kb": 409600, "cached_kb": 1024, "buffers_kb": 0, "shmem_kb": 2048,
-            "zram_original_kb": 4096, "zram_used_kb": 1024, "age_seconds": 3,
-            "google_play": { "processes": 2, "pss_kb": 1024, "swap_pss_kb": 0, "resident_kb": 1024,
-                             "compressed_kb": 0, "swapped_out_kb": 0, "total_kb": 1024 },
-            "top_processes": [ { "pid": 400, "name": "system_server", "pss_kb": 102400 } ],
-            "kernel": { "slab_unreclaimable_kb": 51200, "kernel_stack_kb": 10240,
-                        "page_tables_kb": 20480, "vmalloc_used_kb": 30720, "percpu_kb": 1024,
-                        "cma_total_kb": 0, "mem_online_kb": 2228224, "unaccounted_kb": 40960,
-                        "reserved_at_boot_kb": 131072 }
-        }
-    }));
-    let guest = memory.guest.as_ref().unwrap();
-    let kernel = view::kernel_rows(guest);
-    assert_eq!(kernel.len(), 7);
-    let rows: Vec<_> = view::host_rows(&memory)
-        .into_iter()
-        .chain(view::guest_rows(guest))
-        .chain(kernel)
-        .chain(view::process_rows(guest))
-        .collect();
-    // Rows whose description is filled in with sizes or numbers; the others are fixed texts.
-    let formatted = [
-        "Apps and system",
-        "Google Play services",
-        "Compressed memory",
-        "Reserved at boot",
-        "system_server",
-        "Virtual machine (crosvm)",
-        "Window manager",
-    ];
+fn fr17_every_memory_row_has_a_name_and_a_description_in_every_language() {
+    use dsa_host_core::memory::breakdown;
     let catalogues = catalogues();
-    for row in &rows {
-        assert!(
-            !row.detail.trim().is_empty(),
-            "\"{}\" has no description",
-            row.label
-        );
-        if formatted.contains(&row.label.as_str()) {
-            continue;
-        }
-        for (language, catalogue) in &catalogues {
-            assert!(
-                catalogue
-                    .get(&row.detail)
-                    .is_some_and(|t| !t.trim().is_empty()),
-                "po/{language}.po has no description for \"{}\"",
-                row.label
-            );
+    for described in breakdown::DESCRIPTIONS {
+        for english in [described.title, described.text] {
+            for (language, catalogue) in &catalogues {
+                assert!(
+                    catalogue.get(english).is_some_and(|t| !t.trim().is_empty()),
+                    "po/{language}.po has no text for {english:?}"
+                );
+            }
         }
     }
+    // The page says what the numbers mean as `dsa memory` does.
+    assert!(shown_strings()
+        .iter()
+        .any(|text| text == breakdown::MEANING));
 }
 
 #[test]
@@ -916,39 +801,21 @@ fn names_a_size(text: &str) -> bool {
 }
 
 #[test]
-fn fr17_automatic_memory_limit_names_no_fixed_size() {
+fn fr32_the_memory_limit_names_no_size_and_says_that_nothing_is_reserved() {
     let shown = shown_strings();
     let english = shown
         .iter()
-        .find(|text| text.starts_with("The most memory Android may grow to."))
+        .find(|text| text.starts_with("The most memory Android may use"))
         .expect("the memory limit's description is on a page");
-    let ko = catalogue(&crate_dir().join("po/ko.po"));
-    let korean = ko.get(english).expect("the description has a Korean text");
-    for text in [english, korean] {
-        assert!(
-            !names_a_size(text),
-            "this names a size, which reads as a limit on Automatic: {text}"
-        );
-        assert!(
-            text.contains("Linux"),
-            "this should say that Automatic stops at the computer's memory less what Linux keeps: {text}"
-        );
-    }
-    assert!(english.contains("no fixed limit"), "{english}");
-    assert!(korean.contains("고정된 한도가 없"), "{korean}");
-    // Every other translation says the same: no size, and what Linux keeps.
+    assert!(english.contains("Nothing is reserved"), "{english}");
+    assert!(!names_a_size(english), "{english}");
     for (language, catalogue) in catalogues() {
         let text = catalogue
             .get(english)
             .unwrap_or_else(|| panic!("po/{language}.po has no translation of {english:?}"));
         assert!(
             !names_a_size(text),
-            "{language}: this names a size, which reads as a limit on Automatic: {text}"
-        );
-        assert!(
-            text.contains("Linux"),
-            "{language}: this should say that Automatic stops at the computer's memory less \
-             what Linux keeps: {text}"
+            "{language}: this names a size, which reads as a limit: {text}"
         );
     }
 }

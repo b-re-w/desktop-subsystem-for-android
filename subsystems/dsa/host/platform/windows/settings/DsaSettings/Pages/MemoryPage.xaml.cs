@@ -15,8 +15,8 @@ public partial class MemoryPage : Page
         LimitSection.DataContext = App.Settings;
         // The numbers are live: one `dsa memory --watch` process runs while the page is seen,
         // reads the report once a second over one connection and says it when it changed, and
-        // ends the moment the page is left or the window is hidden or minimised. No process
-        // reports how much memory a VM uses as it changes.
+        // ends the moment the page is left or the window is hidden or minimised. Windows
+        // does not say when the memory a process has changes.
         LivePage.Attach(this, (shown, cancel) => ViewModel.FollowAsync(App.Cli, shown, cancel));
         Loaded += async (_, _) => await App.Settings.LoadAsync();
         // The report and its rows go when the page is left; a new one is asked for when shown.
@@ -24,6 +24,14 @@ public partial class MemoryPage : Page
     }
 
     private async void OnRefresh(object sender, RoutedEventArgs e) => await ViewModel.RefreshAsync();
+
+    private void OnMore(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { Tag: MemoryPartView part })
+        {
+            part.Toggle();
+        }
+    }
 
     private async void OnLimitChanged(object sender, SelectionChangedEventArgs e)
     {

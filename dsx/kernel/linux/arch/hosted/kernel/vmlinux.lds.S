@@ -54,6 +54,7 @@ PHDRS {
 	data PT_LOAD FLAGS(7);		/* read, write, and run what is freed after the start */
 #endif
 	dynamic PT_DYNAMIC FLAGS(6);
+	note PT_NOTE FLAGS(4);		/* what the host has to know before it places the image */
 }
 
 jiffies = jiffies_64;
@@ -82,6 +83,9 @@ SECTIONS
 	} :rodata
 	RO_DATA(PAGE_SIZE)
 	EXCEPTION_TABLE(16)
+	.hosted.note : {
+		KEEP(*(.hosted.note))
+	} :rodata :note
 
 	. = ALIGN(HOSTED_PIECE);
 #ifdef CONFIG_HOSTED_GRANULE_16K
@@ -101,19 +105,22 @@ SECTIONS
 #endif
 	INIT_DATA_SECTION(16)
 	PERCPU_SECTION(L1_CACHE_BYTES)
-	. = ALIGN(PAGE_SIZE);
-	__init_end = .;
-
-	_sdata = .;
-	RW_DATA(L1_CACHE_BYTES, PAGE_SIZE, THREAD_SIZE)
-
-	/* What the host process applies after it has chosen where the kernel goes. */
+	/*
+	 * What the host process applies after it has chosen where the kernel goes. Nobody reads it
+	 * once the kernel runs, so its megabyte is freed with what is used to start alone.
+	 */
 	.dynamic : { *(.dynamic) } :data :dynamic
 	.rela.dyn : {
 		__rela_begin = .;
 		*(.rela .rela.*)
 		__rela_end = .;
 	} :data
+	. = ALIGN(PAGE_SIZE);
+	__init_end = .;
+
+	_sdata = .;
+	RW_DATA(L1_CACHE_BYTES, PAGE_SIZE, THREAD_SIZE)
+
 	_edata = .;
 
 	BSS_SECTION(0, 0, 0)
@@ -131,6 +138,9 @@ SECTIONS
 	ASSERT(__init_begin % HOSTED_PIECE == 0, "the code freed after the start begins inside a piece")
 	ASSERT(__hosted_init_text_end % HOSTED_PIECE == 0, "the code freed after the start ends inside a piece")
 #endif
+
+	ASSERT(__rela_begin >= __init_begin && __rela_end <= __init_end,
+	       "the relocations are kept after the start")
 
 	DISCARDS
 	/DISCARD/ : {

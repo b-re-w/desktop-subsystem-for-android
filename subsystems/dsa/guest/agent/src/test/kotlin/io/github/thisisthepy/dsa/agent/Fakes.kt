@@ -109,7 +109,6 @@ class FakeEndpoint : ChannelEndpoint {
     /** The key map's touches given to the daemon's touchscreen: pointer, action, x and y. */
     val touches = mutableListOf<List<Number>>()
     var subscriber: ((ByteArray) -> Unit)? = null
-    var propertySubscriber: ((String, String) -> Unit)? = null
     private var gone: (() -> Unit)? = null
     var dead = false
 
@@ -120,15 +119,9 @@ class FakeEndpoint : ChannelEndpoint {
         sent += frame
     }
 
-    override fun subscribe(onFrame: (ByteArray) -> Unit, onProperty: (String, String) -> Unit) {
+    override fun subscribe(onFrame: (ByteArray) -> Unit) {
         if (dead) throw IllegalStateException("dead object")
         subscriber = onFrame
-        propertySubscriber = onProperty
-    }
-
-    /** The daemon telling the agent a property it watches for it holds [value] now. */
-    fun property(name: String, value: String) {
-        propertySubscriber!!.invoke(name, value)
     }
 
     override fun touch(pointerId: Int, action: Int, x: Float, y: Float) {
@@ -214,9 +207,17 @@ class FakeTasks : TaskSource {
 
 class FakeLauncherApps : io.github.thisisthepy.dsa.agent.tasks.LauncherApps {
     var installed = listOf<io.github.thisisthepy.dsa.agent.tasks.LauncherApp>()
+    var unlisted = listOf<io.github.thisisthepy.dsa.agent.tasks.UnlistedApp>()
+    var complete = true
     private var onChange: (() -> Unit)? = null
 
-    override fun list() = installed
+    /** The packages whose icons were drawn, in turn. */
+    val drawn = mutableListOf<String>()
+
+    override fun list() = io.github.thisisthepy.dsa.agent.tasks.AppList(installed, unlisted, complete) {
+        drawn += it
+        byteArrayOf(7)
+    }
 
     override fun listen(onChange: () -> Unit) {
         this.onChange = onChange
@@ -658,39 +659,28 @@ class FakeInjector : InputInjector {
 
 /**
  * The control daemon's mouse, as the guest's mouse device takes it: the pointer's place in whole
- * pixels once it is known, the buttons down, and every call it took. A move to a place before
- * the place is known is refused with IllegalStateException, as the daemon refuses it; captured
- * motion forgets the place.
+ * pixels, the buttons down, and every call it took.
  */
 class FakeMouseChannel : io.github.thisisthepy.dsa.agent.input.MouseChannel {
     data class Call(val kind: Int, val x: Float, val y: Float, val buttons: Int, val wheel: Int, val hwheel: Int)
 
     val calls = mutableListOf<Call>()
 
-    /** Where the device has moved the framework's pointer; null while the daemon does not know. */
+    /** Where the device last said the pointer is; null before it said any. */
     var place: Pair<Int, Int>? = null
     var buttons = 0
 
     /** False as when the daemon is not connected. */
     var connected = true
 
-    /** The relative motion reported on the device, in order. */
+    /** The relative motion under pointer capture, in order. */
     val motion = mutableListOf<Pair<Int, Int>>()
 
     override fun mouse(kind: Int, x: Float, y: Float, buttons: Int, wheel: Int, hwheel: Int): Boolean {
         if (!connected) return false
         when (kind) {
-            io.github.thisisthepy.dsa.agent.input.MouseChannel.MOVE_TO -> {
-                val (fromX, fromY) = place ?: throw IllegalStateException("the guest's pointer has no known place")
-                val target = Math.round(x) to Math.round(y)
-                if (target != Pair(fromX, fromY)) motion += (target.first - fromX) to (target.second - fromY)
-                place = target
-            }
-            io.github.thisisthepy.dsa.agent.input.MouseChannel.PLACE -> place = Math.round(x) to Math.round(y)
-            else -> {
-                place = null
-                if (x != 0f || y != 0f) motion += x.toInt() to y.toInt()
-            }
+            io.github.thisisthepy.dsa.agent.input.MouseChannel.MOVE_TO -> place = Math.round(x) to Math.round(y)
+            else -> if (x != 0f || y != 0f) motion += x.toInt() to y.toInt()
         }
         this.buttons = buttons
         calls += Call(kind, x, y, buttons, wheel, hwheel)

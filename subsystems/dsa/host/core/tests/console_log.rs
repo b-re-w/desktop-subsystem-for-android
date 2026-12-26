@@ -4,6 +4,7 @@ use std::time::{Duration, UNIX_EPOCH};
 use dsa_host_core::console_log::{
     boot_header, diagnostic_files, old_copy_path, rotate_if_large, utc_timestamp,
 };
+use dsa_host_core::console_record::{ConsoleFile, ConsoleLog, ROTATE_AT_BYTES};
 
 fn scratch(name: &str) -> PathBuf {
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
@@ -77,4 +78,43 @@ fn fr2_the_diagnostics_carry_the_console_log_and_its_older_copy() {
             PathBuf::from("android-1.log.1")
         )
     );
+}
+
+/// A host may write the log with more rights than the user who can change its folder: what a link
+/// there leads to stays as it is, whether the link is the log or its older copy.
+#[test]
+fn fr2_a_link_in_the_place_of_the_console_log_is_not_written_through() {
+    type Link = fn(&std::path::Path, &std::path::Path) -> std::io::Result<()>;
+    let links: &[(&str, Link)] = &[
+        ("hard", |to, at| std::fs::hard_link(to, at)),
+        #[cfg(unix)]
+        ("symbolic", |to, at| std::os::unix::fs::symlink(to, at)),
+    ];
+    for (kind, link) in links {
+        for older_copy in [false, true] {
+            let dir = scratch(&format!("link-{kind}-{older_copy}"));
+            let path = dir.join("logs").join("android.log");
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let other = dir.join("other");
+            std::fs::write(&other, "not the log").unwrap();
+            if older_copy {
+                std::fs::write(&path, vec![b'x'; ROTATE_AT_BYTES as usize + 1]).unwrap();
+                link(&other, &old_copy_path(&path)).unwrap();
+            } else {
+                link(&other, &path).unwrap();
+            }
+            for user_folder in [None, Some(dir.clone())] {
+                let kept = ConsoleFile {
+                    path: path.clone(),
+                    user_folder,
+                };
+                let mut log = ConsoleLog::begin_boot(&kept, "==== boot\n");
+                log.record(b"Kernel panic\n");
+                let why = log.write_error().expect("the log is not kept");
+                assert!(why.contains("link"), "{why}");
+                assert_eq!(log.tail(), ["Kernel panic"], "a start still says why");
+                assert_eq!(std::fs::read(&other).unwrap(), b"not the log");
+            }
+        }
+    }
 }

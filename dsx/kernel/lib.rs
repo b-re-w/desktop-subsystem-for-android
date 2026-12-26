@@ -6,12 +6,14 @@
 //! space has room, applies its relocations, and calls its entry point with a table of what the
 //! host gives it.
 //!
+//! - [`census`]: what the kernel says of the guest's processes and of its own memory.
 //! - [`image`]: reading the kernel's image and placing it in memory.
 //! - [`fault`]: a fault in the kernel's code, taken and reported instead of ending the process.
 //! - `interrupt`: interrupts that reach a processor while it runs the kernel's own code.
 //! - [`links`]: connections between programs of the guest and programs of the host, also those
 //!   in this process ([`links::served`]).
 //! - [`listens`]: where others connect to a program of the guest.
+//! - [`lock_wait`]: how the kernel's processors sleep for each other's locks.
 //! - [`networks`]: the host's addresses, for the guest's programs that ask.
 //! - [`guard`]: what of the host itself the guest's programs may reach over the network.
 //! - [`owners`]: which of the kernel's pages live in the memory of a guest process.
@@ -77,6 +79,8 @@ macro_rules! kernel_abi_with {
     };
 }
 
+pub mod apart;
+pub mod census;
 pub mod datagrams;
 pub mod echoes;
 pub mod gpu;
@@ -84,7 +88,9 @@ pub mod guard;
 pub mod image;
 pub mod links;
 pub mod listens;
+pub mod localhost;
 pub mod networks;
+pub mod nvidia;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod owners;
 #[cfg(unix)]
@@ -94,16 +100,29 @@ mod poll;
 pub mod pressure;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod processors;
+mod ruled;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod shown;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod spaces;
+pub mod tally;
+pub mod waits;
 
+#[cfg(all(
+    any(target_arch = "x86_64", target_arch = "aarch64"),
+    any(windows, target_os = "linux", target_os = "macos")
+))]
+mod asks;
 #[cfg(all(
     target_arch = "aarch64",
     any(windows, target_os = "linux", target_os = "macos")
 ))]
 mod code;
+#[cfg(all(
+    any(target_arch = "x86_64", target_arch = "aarch64"),
+    any(windows, target_os = "linux", target_os = "macos")
+))]
+mod counter;
 #[cfg(all(
     any(target_arch = "x86_64", target_arch = "aarch64"),
     any(windows, target_os = "linux", target_os = "macos")
@@ -119,6 +138,11 @@ mod ids;
     any(windows, target_os = "linux", target_os = "macos")
 ))]
 mod interrupt;
+#[cfg(all(
+    any(target_arch = "x86_64", target_arch = "aarch64"),
+    any(windows, target_os = "linux", target_os = "macos")
+))]
+pub mod lock_wait;
 #[cfg(all(
     any(target_arch = "x86_64", target_arch = "aarch64"),
     any(windows, target_os = "linux", target_os = "macos")

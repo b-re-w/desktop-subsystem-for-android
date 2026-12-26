@@ -18,6 +18,12 @@ const FIXED: usize = LEGACY + HEADER;
 const MXCSR: usize = 24;
 /// The x87 and XMM registers in the legacy part, up to the bytes no processor reads.
 const REGISTERS: core::ops::Range<usize> = 32..416;
+/// Where the XMM registers begin among them.
+const XMM: usize = 160;
+/// The x87 control word a processor starts with, which is the area's first two bytes.
+const X87_CONTROL: u16 = 0x37F;
+/// MXCSR as a processor starts with it.
+const SSE_CONTROL: u32 = 0x1F80;
 /// Bit 63 of the header's second word marks the compacted form.
 const COMPACTED: u64 = 1 << 63;
 
@@ -111,6 +117,9 @@ impl Layout {
     }
 
     /// The standard form of a compacted area, with the parts `features` names and no others.
+    /// A part that holds no values has those a processor starts with written out, as a processor
+    /// writes the standard form itself: a signal's handler reads its frame without the header. In
+    /// a compacted area those bytes are whatever was there.
     /// `None` when `compacted` is not a compacted area or is shorter than its header says.
     pub fn to_standard(&self, compacted: &[u8], features: u64) -> Option<Vec<u8>> {
         let (valued, held) = header(compacted)?;
@@ -120,6 +129,16 @@ impl Layout {
         let mut standard = vec![0; self.standard_len(features)];
         standard[..LEGACY].copy_from_slice(&compacted[..LEGACY]);
         let valued = valued & features;
+        // The parts after the first two start as zeros, which is what is there.
+        if valued & X87 == 0 {
+            standard[..MXCSR].fill(0);
+            standard[..2].copy_from_slice(&X87_CONTROL.to_le_bytes());
+            standard[REGISTERS.start..XMM].fill(0);
+        }
+        if valued & SSE == 0 {
+            standard[MXCSR..MXCSR + 4].copy_from_slice(&SSE_CONTROL.to_le_bytes());
+            standard[XMM..REGISTERS.end].fill(0);
+        }
         standard[LEGACY..LEGACY + 8].copy_from_slice(&valued.to_le_bytes());
         for (part, at) in self.compacted(held) {
             if valued & (1 << part.bit) != 0 {
@@ -179,7 +198,7 @@ impl Layout {
         compacted[REGISTERS].copy_from_slice(&standard[REGISTERS]);
         if vectors && valued & SSE == 0 {
             // The XMM registers are as a processor starts with them: zero.
-            compacted[160..416].fill(0);
+            compacted[XMM..REGISTERS.end].fill(0);
             valued |= SSE;
         }
         for (part, at) in places {
@@ -310,6 +329,42 @@ mod tests {
             layout().to_standard(&compacted_area(), 7).unwrap().len(),
             832
         );
+    }
+
+    /// The bytes of a part that holds no values say nothing: neither the zeros of a hypervisor nor
+    /// what another program left there is shown as the thread's.
+    #[test]
+    fn fr48_a_part_without_values_is_shown_as_a_processor_starts_with_it() {
+        for left in [0, 0xEE] {
+            for (valued, x87, sse) in [(0u64, false, false), (2, false, true), (5, true, false)] {
+                let mut area = compacted_area();
+                area[..28].fill(left);
+                area[32..416].fill(left);
+                area[576..832].fill(left);
+                area[LEGACY..LEGACY + 8].copy_from_slice(&valued.to_le_bytes());
+                let standard = layout().to_standard(&area, FEATURES).unwrap();
+                assert_eq!(header(&standard), Some((valued, 0)));
+                if x87 {
+                    assert_eq!(
+                        (&standard[..24], &standard[32..160]),
+                        (&area[..24], &area[32..160])
+                    );
+                } else {
+                    assert_eq!(standard[..2], 0x37Fu16.to_le_bytes());
+                    assert!(standard[2..24].iter().all(|&byte| byte == 0));
+                    assert!(standard[32..160].iter().all(|&byte| byte == 0));
+                }
+                if sse {
+                    assert_eq!(standard[24..28], area[24..28]);
+                    assert_eq!(standard[160..416], area[160..416]);
+                } else {
+                    assert_eq!(standard[24..28], 0x1F80u32.to_le_bytes());
+                    assert!(standard[160..416].iter().all(|&byte| byte == 0));
+                }
+                let avx = if valued & 4 != 0 { left } else { 0 };
+                assert!(standard[576..832].iter().all(|&byte| byte == avx));
+            }
+        }
     }
 
     #[test]

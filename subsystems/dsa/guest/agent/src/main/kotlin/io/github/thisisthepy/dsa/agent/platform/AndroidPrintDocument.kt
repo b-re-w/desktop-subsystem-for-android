@@ -22,6 +22,7 @@ import io.github.thisisthepy.dsa.agent.print.AppPrintDocument
 import io.github.thisisthepy.dsa.agent.print.DocumentBuffer
 import io.github.thisisthepy.dsa.agent.print.Duplex
 import io.github.thisisthepy.dsa.agent.print.HostPrinter
+import io.github.thisisthepy.dsa.agent.print.Pdf
 import io.github.thisisthepy.dsa.agent.print.PrintEnd
 import io.github.thisisthepy.dsa.agent.print.PrintLayoutRequest
 import io.github.thisisthepy.dsa.agent.print.WriteResult
@@ -32,8 +33,8 @@ import java.io.FileDescriptor
  * spooler drives it: start, a layout for each set of choices, a write after each layout, and
  * finish. The adapter writes into a pipe, as it does for the spooler, which the main thread
  * reads whenever the pipe has data (the looper's file descriptor events), so no thread waits on
- * it. When the layout names a slot of the memory the host shares, each read lands in the slot
- * itself ([AndroidPrintRegion], [DocumentBuffer]): the document is written once, into memory the
+ * it. When the layout names memory for the document, each read lands in that memory itself
+ * ([AndroidPrintLink], [DocumentBuffer]): the document is written once, into memory the
  * host reads. [closed] runs once printing is over, with how it ended, and closes the job's screen.
  *
  * A layout's slot is written no more once its answer is given: a newer layout, or the end of the
@@ -186,7 +187,10 @@ class AndroidPrintDocument(
             return
         }
         val (source, sink) = pipe[0] to pipe[1]
-        val document = DocumentBuffer(layout.slot?.let { AndroidPrintRegion.view(it) }, HostPrinter.MAX_DOCUMENT_BYTES)
+        // The layout's slot names the document's own memory, which the agent makes through the
+        // host's `print` link.
+        val link = layout.slot?.takeIf { AndroidPrintLink.available() }?.let { AndroidPrintLink(it.regionId) }
+        val document = DocumentBuffer(link, HostPrinter.MAX_DOCUMENT_BYTES)
         val newest = synchronized(lock) {
             val newest = number == sequence && !finished
             if (newest) this.reading = document
@@ -199,7 +203,7 @@ class AndroidPrintDocument(
             once.give(WriteResult.Canceled)
             return
         }
-        val reading = PipeReading(source, info, once, document)
+        val reading = PipeReading(source, info, once, document, link)
         val callback = object : IWriteResultCallback.Stub() {
             override fun onWriteStarted(cancellation: ICancellationSignal?, sequence: Int) =
                 started(cancellation, sequence)
@@ -237,6 +241,7 @@ class AndroidPrintDocument(
         private val info: PrintDocumentInfo,
         private val once: Once,
         private val document: DocumentBuffer,
+        private val link: AndroidPrintLink?,
     ) : MessageQueue.OnFileDescriptorEventListener {
         private var ended = false
         private var pages: Array<out PageRange>? = null
@@ -297,7 +302,23 @@ class AndroidPrintDocument(
             val count = info.pageCount.takeIf { it != PrintDocumentInfo.PAGE_COUNT_UNKNOWN } ?: 0
             val whole = pages.isEmpty() || pages.any { it == PageRange.ALL_PAGES }
             val written = if (whole) emptyList() else pages.map { it.start..it.end }
-            once.give(WriteResult.Written(document.result(), count, written))
+            val pdf = document.result()
+            if (link == null || pdf !is Pdf.InSlot) {
+                link?.close()
+                once.give(WriteResult.Written(pdf, count, written))
+                return
+            }
+            // The document lies in its own memory: the host is told so once the window manager
+            // filed it, or it goes in pieces after all.
+            link.whenFiled { filed ->
+                if (filed) {
+                    once.give(WriteResult.Written(pdf, count, written))
+                } else {
+                    val copied = document.copied()
+                    document.revoke()
+                    once.give(WriteResult.Written(copied, count, written))
+                }
+            }
         }
 
         /** Ends the reading without a document; the slot is written no more. */

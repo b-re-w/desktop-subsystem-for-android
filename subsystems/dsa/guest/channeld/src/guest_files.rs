@@ -2,13 +2,19 @@
 //! --guest-files`, which init starts once Android has booted.
 //!
 //! It reaches the host's program for the guest's files through the kernel's device for it,
-//! and answers it until the connection ends, which it does only with Android. It runs as
+//! and answers it until the connection ends. The host ends it when Android comes to rest with
+//! nothing of it open, and has init start it again ([`PROPERTY`]) when a program of the host asks
+//! for a file. It runs as
 //! Android's `media_rw` user, the owner of the shared storage, in a domain of its own
 //! (`files.cil`). So what the host may do is what that user may: the system is read and not
 //! changed, apps' data does not open, and the shared storage is read and written, and what the
 //! host saves there belongs where Android's own files do.
 
 use dsx_files::guest_view::Places;
+
+/// The property the daemon changes each time the host waits for the server, which has init start
+/// it (`dsa-channeld.rc`). `files.cil` gives it its type.
+pub const PROPERTY: &str = "vendor.dsa.file_server";
 
 /// The shared storage, as its owner reaches it. `/sdcard` is a link into the storage as the
 /// apps see it, which only they open, so its name stands for this folder.
@@ -31,7 +37,7 @@ pub fn run(say: &dyn Fn(&str)) -> i32 {
     // read and write), not init's stricter mask for services.
     // SAFETY: no pointers; it only sets this process's mask.
     unsafe { libc::umask(0o007) };
-    match dsa_guest_transport::host::link("files") {
+    match dsa_transport::host_link::link("files") {
         Ok(Some(link)) => match dsx_files::guest_view::serve(UnixStream::from(link), places()) {
             Ok(()) => 0,
             Err(why) => {

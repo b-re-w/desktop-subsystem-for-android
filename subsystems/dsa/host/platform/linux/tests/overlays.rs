@@ -2,15 +2,18 @@
 //! ARM translation package and a user's Google apps.
 //!
 //! Each is an erofs image that init mounts with `context=` (the translation labelled as system
-//! libraries, the Google apps as system files), before the zygote starts. erofs reads each
-//! image file itself, with `directio`: no loop device may back either mount, and the mount's
-//! source must be the image file, because a loop device kept every page read from the image
-//! twice, once in erofs's cache and once in the image file's. A user's add-on images (the
-//! Google apps, a translation package they installed) are files on their add-on disk, which
-//! the host attaches read only and init mounts at `/mnt/dsa-addons` from its partition: never
-//! from `/data`, which is encrypted and so gives the image file no direct I/O, and with nothing
-//! of them left there (the guest says whether an image an older DSA sent is still in `/data`). A `context=` mount is checked
-//! against the type it names as well as the filesystem's own, and when the policy allowed only
+//! libraries, the Google apps as system files), before the zygote starts. No page of an image may
+//! be kept twice, once in erofs's cache and once in the cache of what the image is in, as a loop
+//! device kept each. So the image's default translation package is mounted from its file itself,
+//! with `directio`, which reads past the file's own cache. A user's add-on images (the Google
+//! apps, a translation package they installed) are files on their add-on disk, which the host
+//! attaches read only and init mounts at `/mnt/dsa-addons`, and that disk is memory of the host's:
+//! each image has a partition of its own over its bytes there, and is mounted from it with
+//! `dax=always`, so a page of it is the host's one and the guest keeps none. Neither is ever
+//! mounted from `/data`, whose encryption gives an image no direct I/O, and nothing of them is
+//! left there (the guest says whether an image an older DSA sent is still in `/data`).
+//!
+//! A `context=` mount is checked against the type it names as well as the filesystem's own, and when the policy allowed only
 //! the latter every boot refused both mounts
 //! ("avc: denied { relabelfrom } ... tclass=filesystem"): Android started with no translator and
 //! no Google Play, and nothing but the log said so.
@@ -33,7 +36,8 @@
 //! whose `bin` holds services too. statfs on any of those is checked against the image's
 //! superblock, so every program may read it only while the superblock has a type of its own.
 //!
-//! The service boots the image, which carries its default translator: the package must be
+//! The checks look at an Android that runs ([`boot_check::host`]), over three starts of it. In the
+//! first, of an image with its default translator and nothing of the user's, the package must be
 //! mounted, each part of it bound where it belongs, nothing mounted on `/system/bin`,
 //! `/system/lib64` or `/system/etc`, binfmt_misc mounted, an ARM64 program of each kind the
 //! package's two rules take (a fixed-address executable and a position-independent one)
@@ -48,8 +52,9 @@
 //! ARM64 code must run and log its line, and its process must not crash or abort, which is what
 //! the translator did to every ARM app while its exec region library was missing. A program run
 //! through binfmt_misc never loads that library, so only an app shows it. Then a small Google apps build, laid
-//! out as LiteGapps publishes one, is installed through the local API from a mirror in the
-//! test's folder, and Android starts again: the image must be mounted and laid over each of
+//! out as LiteGapps publishes one, is installed through the local API from the mirror in the
+//! folder `DSA_GAPPS_MIRROR` names, which the service's configuration has in place of
+//! LiteGapps' own project. In the second start the image must be mounted and laid over each of
 //! its folders, with the translator still in place, the host's privileged permission allowlist
 //! granting the privileged permission the build's Google Play services asks for and the build's
 //! own list leaves out, and `ro.control_privapp_permissions` at `log`, so that a permission no
@@ -64,12 +69,15 @@
 //! failing, no denial of init's
 //! mounts, no denial that names the translator or one of its places, no overlayfs failure, no
 //! program of any domain refused filesystem getattr on an image's superblock, and no service
-//! refused its domain change from a nosuid mount. A boot that never gets far enough to be
-//! checked fails with those refusals in its message. Both boots must also keep at most 8 cached
+//! refused its domain change from a nosuid mount. Both boots must also keep at most 8 cached
 //! app processes, as `dumpsys activity settings` reports the limit the activity manager applies
 //! (`CUR_MAX_CACHED_PROCESSES`): Android 17 reads it from the device configuration and the
 //! framework's resource, not from the global setting it once read, and with the limit only in
 //! that setting it applied 1024. Google Play services must not change that.
+//!
+//! Neither boot may run one of the published build's example programs that the image leaves out,
+//! have a service wait for one, or lose what `suspend_blocker` did: init must have taken the wake
+//! lock that keeps the guest from suspending, and the kernel must not have begun to.
 //!
 //! With the Google apps in place, the agent must keep Play services' desktop-irrelevant
 //! services off. The small build's Play services is not installed (it is not signed), so an app
@@ -77,41 +85,32 @@
 //! probe): once it is installed they must be off and its push service on, and after they are
 //! turned back on and the probe is installed over itself, as an update is, off again.
 //!
-//! A second boot check measures the idle reclaim with Google apps installed and no app window
-//! open, for the decision on backing off its interval (`idle_reclaim`). It installs LiteGapps'
-//! own newest build for the guest, downloaded into the mirror (the small stand-in build holds
-//! no Play services that run, so it is used only when LiteGapps cannot be reached, and the
-//! report says so), starts Android again, and samples the guest once a second for five
-//! minutes: each run of the reclaim, the kernel time init spends in it, the guest's processor
-//! time, the refaults and reads around each run, and which processes faulted file pages in
-//! between. The report goes to `idle-reclaim.md` and `idle-reclaim.json` in the check's folder,
-//! with the raw samples and the guest log beside them. It fails when it cannot measure, and
-//! when an alarm fired as a storm in that boot, the one with a Play services that runs.
+//! The third start has LiteGapps' own newest build for the guest, downloaded into the mirror and
+//! installed at the end of the second (the small stand-in build holds no Play services that run,
+//! so it stays only when LiteGapps cannot be reached, and the reports say so). In it one check
+//! measures what Android does with no app window open (`idle_reclaim`): it samples the guest
+//! once a second for five minutes: each run of a memory reclaim, the kernel time init spends in
+//! it, the guest's processor time, the refaults and reads around each run, and which processes
+//! faulted file pages in between. The kernel as a program of the host has the host's memory, so
+//! no reclaim should run at all. The report goes to `idle-reclaim.md` and `idle-reclaim.json`
+//! in the check's folder, with the raw samples beside them. It fails when it cannot measure,
+//! and when an alarm fired as a storm in that start, the one with a Play services that runs.
 //!
-//! A third boot check measures the memory with Google Play installed the same way and one app
-//! window (Settings) open, so every release shows the number: it leaves the window untouched
-//! for a minute and reads the memory six times, ten seconds apart, as `dsa memory` reads it
-//! (the host's processes, the service's own, and the guest's report), plus the guest's PSS by
-//! process from `dumpsys meminfo`. The medians go to `memory.md` and `memory.json`
-//! (`memory_check`), with every reading beside them, and how much more the VM holds than the
-//! guest uses. Beside the numbers it says what they are made of: the guest kernel's largest
-//! slab caches, vmalloc users and threads, which the guest reads as root when the shell asks
-//! (`dsa-channeld --memory-report`), and system_server's App Summary, threads and services,
-//! its ART heap settings and, where the build allows one, its heap dump. Then it closes the
-//! window and waits for the zram writeback, which the boot's command line lets run 30 s after
-//! no app is in use, of pages unused for 60 s, and reads the memory again: the zram store
-//! before and after, what was written, and the VM's excess over the guest's use with the
-//! window open and closed. It fails on a large regression against the baseline recorded in
-//! `memory_check/baseline.json`, and when the guest's zram has no backing file.
+//! The last check measures the memory in that same start with one app window (Settings) open,
+//! so every release shows the number: it leaves the window untouched for a minute and reads
+//! the memory six times, ten seconds apart, as `dsa memory` reads it (what each host process
+//! has alone, what they share counted once, the service's own, and the guest's report), plus
+//! the guest's PSS by process from `dumpsys meminfo`. The medians go to `memory.md` and
+//! `memory.json` (`memory_check`), with every reading beside them. Beside the numbers it says
+//! what they are made of: the guest kernel's largest slab caches, vmalloc users and threads,
+//! which the guest reads as root when the shell asks (`dsa-channeld --memory-report`), and
+//! system_server's App Summary, threads and services, its ART heap settings and, where the
+//! build allows one, its heap dump. Then it closes the window, waits until the service says
+//! that Android dozes, and reads the memory again. It fails on a large regression against the
+//! baseline recorded in `memory_check/baseline.json`.
 //!
-//! Runs when CI gives it what it needs: `DSA_CROSVM` names the crosvm to run,
-//! `DSA_WIDGET_TEST_IMAGE` the image folder built from the commit under test (made with a
-//! default ARM translation package), `DSA_ARM_PROBE` the ARM probe APK
-//! (`subsystems/dsa/guest/arm-probe/build.sh`), `DSA_GMS_PROBE` the Play services probe APK
-//! (`subsystems/dsa/guest/gms-probe/build.sh`), `DSA_WIDGET_TEST_KERNEL` the kernel to boot it with when
-//! the folder carries none, and `DSA_ADB` the adb to reach the guest with (`adb` on the path
-//! when not set). It needs `/dev/kvm` and `/dev/vhost-vsock`. What it read stays in its folder
-//! (`/tmp/overlays-test-<pid>`) for the job to keep.
+//! `DSA_ARM_PROBE` names the ARM probe APK (`subsystems/dsa/guest/arm-probe/build.sh`) and
+//! `DSA_GMS_PROBE` the Play services probe APK (`subsystems/dsa/guest/gms-probe/build.sh`).
 #![cfg(target_os = "linux")]
 
 mod boot_check;
@@ -120,18 +119,17 @@ mod memory_check;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use boot_check::{lock, run_bounded, Process as Service, Watchdog};
+use boot_check::adb::Adb;
+use boot_check::host::{run_as_admin, Booted};
+use boot_check::run_bounded;
 
 use dsa_host_core::android_api::AndroidClient;
-use dsa_host_core::android_settings::{AndroidOptions, AndroidOptionsOf};
 use dsa_host_core::gapps::listing::fixture as feed;
 use dsa_host_core::gapps::md5::{hex, Md5};
 use dsa_host_core::gapps::package::fixture as build;
-use dsa_host_core::guest_log::LogFilter;
-use dsa_host_core::host_api::HostApiClient;
+use dsa_host_core::session::SessionState;
 
 /// The init scripts that put the images in the system, and the add-on disk they come from.
 const SCRIPTS: &[&str] = &["dsa-arm-translation.rc", "dsa-gapps.rc", "dsa-addons.rc"];
@@ -140,14 +138,12 @@ const ADDON_POINT: &str = "/mnt/dsa-addons";
 const ADDON_PARTITION: &str = "/dev/block/by-name/dsa_addons";
 /// Where the translation package is mounted.
 const TRANSLATION_POINT: &str = "/mnt/dsa-arm-translation";
-/// The files the translation package is mounted from: a package the user installed, on their
-/// add-on disk, or the image's default one.
-const TRANSLATION_IMAGES: &[&str] = &[
-    "/mnt/dsa-addons/arm-translation.img",
-    "/system/etc/dsa/arm-translation/default.img",
-];
-/// The file the Google apps image is mounted from, on the user's add-on disk.
-const GAPPS_IMAGE: &str = "/mnt/dsa-addons/gapps.img";
+/// The image's default translation package, which is mounted from this file.
+const TRANSLATION_IMAGE: &str = "/system/etc/dsa/arm-translation/default.img";
+/// The partition of the add-on disk that a translation package the user installed is mounted from.
+const TRANSLATION_PARTITION: &str = "/dev/block/by-name/dsa_arm_translation";
+/// The partition of the add-on disk that the Google apps image is mounted from.
+const GAPPS_PARTITION: &str = "/dev/block/by-name/dsa_gapps";
 /// The major number of loop devices.
 const LOOP_MAJOR: &str = "7";
 /// Where each part of the package is bound, and the part, as a path inside the image.
@@ -265,9 +261,6 @@ const PROBE_CRYPTO_OK: &str = "DSA ARM probe crypto ok";
 const PROBE_CRYPTO_WRONG: &str = "DSA ARM probe crypto wrong:";
 /// How long the probe may take from its start to its line: a first translation is slow.
 const PROBE_WAIT: Duration = Duration::from_secs(60);
-/// How long the probe keeps running after its line before the log is read, so a crash just
-/// after it is in the log too.
-const PROBE_SETTLE: Duration = Duration::from_secs(5);
 /// What the log holds when a process crashes or aborts: debuggerd's tombstone lines (the
 /// translator's CHECK failures end in an abort), the kernel's signal, and the runtime's
 /// uncaught exception.
@@ -305,185 +298,25 @@ const GMS_KEPT: &str = "com.google.android.gms.gcm.GcmService";
 const GMS_WAIT: Duration = Duration::from_secs(30);
 /// The API levels the mirror carries a build for, with the Android version LiteGapps names.
 const MIRROR_SDKS: &[(u32, &str)] = &[(36, "16.0"), (37, "17.0")];
-/// The whole test, both boots included, stays under fifteen minutes.
-const BUDGET: Duration = Duration::from_secs(900);
-/// How long past its budget the test may run before it stops everything it started and
-/// ends: inside the job step's 16 minutes, so the step never kills it with its VM running.
-const OVERRUN: Duration = Duration::from_secs(60);
-/// How long one adb command may take; a log dump of a whole boot takes seconds.
-const ADB_LIMIT: Duration = Duration::from_secs(120);
+/// What each check of the images laid over the system takes at most.
+const BUDGET: Duration = Duration::from_secs(480);
+/// How long init may take to have compiled the Google apps after a start.
+const COMPILE_WAIT: Duration = Duration::from_secs(120);
 
-fn scratch() -> PathBuf {
-    // Short: the service's socket goes inside, and a socket's path has at most 107 bytes.
-    let dir = std::env::temp_dir().join(format!("overlays-test-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
-}
-
-/// Fails the test with what the service printed, what SELinux refused through the overlays,
-/// and the guest log's last lines. A boot that the refusals end early (bpfloader's reboots
-/// Android before the guest log has a line) fails here, so its message names them.
-fn fail(why: String, service: &Service, log: &Mutex<Vec<String>>) -> ! {
-    // The lock is let go before the panic, so the thread that reads the guest log is not
-    // left with a poisoned lock and does not panic on top of this failure.
-    let (tail, whole) = {
-        let log = lock(log);
-        let whole = log.join("\n");
-        let _ = std::fs::write(service.log.with_file_name("guest.log"), &whole);
-        (log[log.len().saturating_sub(200)..].join("\n"), whole)
-    };
-    let mut refusals = Vec::new();
-    refusal_problems(&whole, "guest log", &mut refusals);
-    refusal_problems(&console_logs(), "console log", &mut refusals);
-    refusals.dedup();
-    panic!(
-        "{why}\n--- what SELinux refused through the overlays ---\n{}\n--- the service's output ---\n{}\n--- the guest log's last lines ---\n{tail}",
-        refusals.join("\n"),
-        service.log(),
-    )
-}
-
-/// The Android console logs of the user this test runs as, as the service keeps them for the
-/// user's diagnostics (the current one and the one before it): the kernel's and init's
-/// messages from the start of each boot, which the guest log has only once Android is far
-/// enough up to send it.
-fn console_logs() -> String {
-    // The service acts for the user whose socket connection reaches it: this test's.
-    // SAFETY: no preconditions.
-    let uid = unsafe { libc::getuid() };
-    let mut files = dsa_host_linux::service::host_logs_of(&format!("uid:{uid}"));
-    // The older log first.
-    files.reverse();
-    files
+/// Which of `paths` the guest's shell does not find.
+fn missing(adb: &Adb, paths: &[&str]) -> Result<Vec<String>, String> {
+    let script = paths
         .iter()
-        .filter_map(|file| std::fs::read_to_string(&file.path).ok())
+        .map(|path| format!("[ -e {path} ] || echo {path}"))
         .collect::<Vec<_>>()
-        .join("\n")
-}
-
-fn client(socket: &Path, wait: Duration) -> HostApiClient {
-    boot_check::client(socket, "overlays-test", wait)
-}
-
-fn wait_for_stop(socket: &Path, limit: Duration, or_up_again: bool) -> Result<(), String> {
-    boot_check::wait_for_stop(socket, "overlays-test", limit, or_up_again)
-}
-
-/// Keeps every line of the guest log in `log` while Android runs. A boot ends the watch, so
-/// each boot gets its own.
-fn read_log(socket: &Path, log: &Arc<Mutex<Vec<String>>>) {
-    let reader = client(socket, Duration::from_secs(10))
-        .watch_log(&LogFilter::default(), false)
-        .expect("reading the guest log");
-    let log = Arc::clone(log);
-    std::thread::spawn(move || {
-        let mut reader = reader;
-        loop {
-            match reader.next(Duration::from_secs(5)) {
-                Ok(Some(batch)) => {
-                    let mut log = lock(&log);
-                    for entry in batch.entries {
-                        log.push(entry.threadtime());
-                    }
-                }
-                Ok(None) => {}
-                Err(_) => return,
-            }
-        }
-    });
-}
-
-/// adb, talking to the guest through the service's developer mode port.
-struct Adb {
-    program: PathBuf,
-    serial: String,
-}
-
-impl Adb {
-    /// Runs adb with `args` against the guest, for [ADB_LIMIT] at most.
-    fn run(&self, args: &[&str]) -> Result<Vec<u8>, String> {
-        self.run_for(args, ADB_LIMIT)
-    }
-
-    /// Runs adb with `args` against the guest, for `limit` at most.
-    fn run_for(&self, args: &[&str], limit: Duration) -> Result<Vec<u8>, String> {
-        let out = run_bounded(
-            Command::new(&self.program)
-                .arg("-s")
-                .arg(&self.serial)
-                .args(args),
-            limit,
-            usize::MAX,
-        )?;
-        match out.status {
-            Some(status) if status.success() => Ok(out.stdout),
-            Some(_) => Err(format!(
-                "adb {} failed: {}{}",
-                args.join(" "),
-                String::from_utf8_lossy(&out.stdout),
-                String::from_utf8_lossy(&out.stderr)
-            )),
-            None => Err(format!(
-                "adb {} did not finish within {} s and was stopped",
-                args.join(" "),
-                limit.as_secs()
-            )),
-        }
-    }
-
-    fn shell(&self, command: &str) -> Result<String, String> {
-        self.run(&["shell", command])
-            .map(|out| String::from_utf8_lossy(&out).into_owned())
-    }
-
-    /// Connects, and waits until the guest's shell answers.
-    fn connect(&self, wait: Duration) -> Result<(), String> {
-        let deadline = Instant::now() + wait;
-        let _ = run_bounded(
-            Command::new(&self.program).arg("start-server"),
-            ADB_LIMIT,
-            usize::MAX,
-        );
-        loop {
-            let _ = run_bounded(
-                Command::new(&self.program)
-                    .arg("disconnect")
-                    .arg(&self.serial),
-                ADB_LIMIT,
-                usize::MAX,
-            );
-            let _ = run_bounded(
-                Command::new(&self.program).arg("connect").arg(&self.serial),
-                ADB_LIMIT,
-                usize::MAX,
-            );
-            match self.shell("echo ready") {
-                Ok(out) if out.trim() == "ready" => return Ok(()),
-                Ok(out) if Instant::now() >= deadline => {
-                    return Err(format!("the guest's shell answered {out:?}"))
-                }
-                Err(why) if Instant::now() >= deadline => return Err(why),
-                _ => std::thread::sleep(Duration::from_secs(2)),
-            }
-        }
-    }
-
-    /// Which of `paths` the guest's shell does not find.
-    fn missing(&self, paths: &[&str]) -> Result<Vec<String>, String> {
-        let script = paths
-            .iter()
-            .map(|path| format!("[ -e {path} ] || echo {path}"))
-            .collect::<Vec<_>>()
-            .join("; ");
-        let out = self.shell(&script)?;
-        Ok(out
-            .lines()
-            .map(str::trim)
-            .filter(|line| !line.is_empty())
-            .map(str::to_string)
-            .collect())
-    }
+        .join("; ");
+    let out = adb.shell(&script)?;
+    Ok(out
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(str::to_string)
+        .collect())
 }
 
 /// One line of `/proc/self/mountinfo`: the device, the folder of its filesystem that is
@@ -532,11 +365,18 @@ fn has_option(options: &str, wanted: &str) -> bool {
     options.split(',').any(|option| option == wanted)
 }
 
-/// What is wrong with how the erofs image mounted at `image.point` reads its file: no loop
-/// device may back it (its device is not a loop device, and it was not mounted from one), it
-/// must be mounted from one of `files`, and with `directio`. A loop device keeps every page
-/// read from the image a second time, in the image file's own page cache.
-fn file_backed_problems(image: &Mount<'_>, files: &[&str]) -> Vec<String> {
+/// What is wrong with how the erofs image mounted at `image.point` reads what it is in, which may
+/// not keep a page of it a second time:
+///
+///  - no loop device may back it, by its device's number or by what it was mounted from: a loop
+///    device keeps every page read from the image in the image file's own page cache too;
+///  - mounted from `partition`, the image's own on the add-on disk, it must have `dax=always`: its
+///    pages are the host's own, and the guest keeps none. erofs takes the option away by itself
+///    when the disk is not memory, so what the table shows is what is so;
+///  - mounted from `file`, the image's own in the system, it must have `directio`: only erofs keeps
+///    its pages;
+///  - it is mounted from nothing else.
+fn cached_twice_problems(image: &Mount<'_>, partition: &str, file: Option<&str>) -> Vec<String> {
     let mut problems = Vec::new();
     let loop_device = image.device.split(':').next() == Some(LOOP_MAJOR)
         || image.source.starts_with("/dev/block/loop")
@@ -546,15 +386,23 @@ fn file_backed_problems(image: &Mount<'_>, files: &[&str]) -> Vec<String> {
             "a loop device ({}, device {}) backs {}, so every page read from the image is cached twice",
             image.source, image.device, image.point
         ));
-    } else if !files.contains(&image.source) {
+    } else if image.source != partition && Some(image.source) != file {
         problems.push(format!(
-            "{} is mounted from {:?}, not from the image file ({})",
+            "{} is mounted from {:?}, not from the image's own partition ({partition}){}",
             image.point,
             image.source,
-            files.join(" or ")
+            file.map(|file| format!(" or file ({file})"))
+                .unwrap_or_default()
         ));
     }
-    if !has_option(image.super_options, "directio") {
+    if image.source == partition || file.is_none() {
+        if !has_option(image.super_options, "dax=always") {
+            problems.push(format!(
+                "{} is mounted without dax=always ({}), so the guest keeps pages of it that the host has",
+                image.point, image.super_options
+            ));
+        }
+    } else if !has_option(image.super_options, "directio") {
         problems.push(format!(
             "{} is mounted without directio ({}), so erofs reads its file through the file's page cache",
             image.point, image.super_options
@@ -564,8 +412,8 @@ fn file_backed_problems(image: &Mount<'_>, files: &[&str]) -> Vec<String> {
 }
 
 /// What is wrong with the mount table `table` for the translation package: it must be mounted
-/// at [`TRANSLATION_POINT`] from one of [`TRANSLATION_IMAGES`] itself (see
-/// [`file_backed_problems`]) and each part bound where [`TRANSLATION_BINDS`] says, from that
+/// at [`TRANSLATION_POINT`] from [`TRANSLATION_PARTITION`] or [`TRANSLATION_IMAGE`] itself (see
+/// [`cached_twice_problems`]) and each part bound where [`TRANSLATION_BINDS`] says, from that
 /// same image; nothing may be mounted on [`PROGRAM_FOLDERS`] or laid over a partition.
 fn translation_mount_problems(table: &str) -> Vec<String> {
     let table = mounts(table);
@@ -576,7 +424,11 @@ fn translation_mount_problems(table: &str) -> Vec<String> {
     match image {
         None => problems.push(format!("no erofs image is mounted at {TRANSLATION_POINT}")),
         Some(image) => {
-            problems.extend(file_backed_problems(image, TRANSLATION_IMAGES));
+            problems.extend(cached_twice_problems(
+                image,
+                TRANSLATION_PARTITION,
+                Some(TRANSLATION_IMAGE),
+            ));
             for (point, part) in TRANSLATION_BINDS {
                 let bound = table.iter().find(|m| m.point == *point);
                 match bound {
@@ -617,7 +469,7 @@ fn program_folder_problems(table: &[Mount<'_>]) -> Vec<String> {
 }
 
 /// What is wrong with the mount table `table` for the Google apps image: it must be mounted at
-/// [`GAPPS_POINT`] from [`GAPPS_IMAGE`] itself (see [`file_backed_problems`]) and laid over
+/// [`GAPPS_POINT`] from [`GAPPS_PARTITION`] itself (see [`cached_twice_problems`]) and laid over
 /// each of [`GAPPS_FOLDERS`] with overlayfs, the image's folder as the upper of the lower
 /// layers, and not nosuid, as the partitions are not.
 fn gapps_mount_problems(table: &str) -> Vec<String> {
@@ -628,7 +480,7 @@ fn gapps_mount_problems(table: &str) -> Vec<String> {
         .find(|m| m.point == GAPPS_POINT && m.kind == "erofs")
     {
         None => problems.push(format!("no erofs image is mounted at {GAPPS_POINT}")),
-        Some(image) => problems.extend(file_backed_problems(image, &[GAPPS_IMAGE])),
+        Some(image) => problems.extend(cached_twice_problems(image, GAPPS_PARTITION, None)),
     }
     for folder in GAPPS_FOLDERS {
         let layer = format!("{GAPPS_POINT}{folder}");
@@ -655,7 +507,7 @@ fn gapps_mount_problems(table: &str) -> Vec<String> {
 
 /// What is wrong with the mount table `table` for the user's add-on disk: its partition must be
 /// mounted at [`ADDON_POINT`] as erofs, read only, from the partition itself and no loop device,
-/// so the add-on images on it are files of an unencrypted file system that erofs reads directly.
+/// so the add-on images on it are files of an unencrypted file system.
 fn addon_disk_problems(table: &str) -> Vec<String> {
     let parsed = mounts(table);
     let Some(disk) = parsed.iter().find(|m| m.point == ADDON_POINT) else {
@@ -1082,12 +934,24 @@ fn nfr2_fr25_fr32_an_image_mounted_through_a_loop_device_is_found_in_the_mount_t
     assert!(translation_mount_problems(&numbered)
         .iter()
         .any(|p| p.contains("a loop device")));
-    // A package the user installed is mounted from its own file, on the add-on disk.
-    let installed = BOUND.replace(
+    // A package the user installed is mounted from its own partition of the add-on disk, whose
+    // bytes are the host's memory.
+    let installed = BOUND.replace("0:48 ", "259:3 ").replace(
+        "/system/etc/dsa/arm-translation/default.img ro,seclabel,directio",
+        "/dev/block/by-name/dsa_arm_translation ro,seclabel,dax=always",
+    );
+    assert_eq!(translation_mount_problems(&installed), Vec::<String>::new());
+    // Not as memory, the guest keeps its pages beside the host's; so it does with the file on the
+    // disk, which erofs reads past the file's cache alone.
+    let copied = installed.replace(",dax=always", "");
+    let problems = translation_mount_problems(&copied);
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(problems[0].contains("without dax=always"));
+    let on_disk = BOUND.replace(
         "/system/etc/dsa/arm-translation/default.img",
         "/mnt/dsa-addons/arm-translation.img",
     );
-    assert_eq!(translation_mount_problems(&installed), Vec::<String>::new());
+    assert_eq!(translation_mount_problems(&on_disk).len(), 1);
     // One left where an older DSA kept it, in the encrypted /data, is not.
     let on_data = BOUND.replace(
         "/system/etc/dsa/arm-translation/default.img",
@@ -1101,7 +965,7 @@ fn nfr2_fr25_fr32_an_image_mounted_through_a_loop_device_is_found_in_the_mount_t
     );
     let problems = translation_mount_problems(&elsewhere);
     assert_eq!(problems.len(), 1, "{problems:?}");
-    assert!(problems[0].contains("not from the image file"));
+    assert!(problems[0].contains("not from the image's own partition"));
 
     let gapps = "80 30 7:9 / /mnt/dsa-gapps ro,nosuid,nodev,relatime - erofs /dev/block/loop9 ro,seclabel\n";
     let problems = gapps_mount_problems(gapps);
@@ -1113,20 +977,36 @@ fn nfr2_fr25_fr32_an_image_mounted_through_a_loop_device_is_found_in_the_mount_t
     );
     assert!(problems
         .iter()
-        .any(|p| p.contains("/mnt/dsa-gapps is mounted without directio")));
-    let gapps = "80 30 0:49 / /mnt/dsa-gapps ro,nosuid,nodev,relatime - erofs /mnt/dsa-addons/gapps.img ro,seclabel,directio\n";
-    assert!(!gapps_mount_problems(gapps)
-        .iter()
-        .any(|p| p.contains("loop device") || p.contains("directio") || p.contains("image file")));
+        .any(|p| p.contains("/mnt/dsa-gapps is mounted without dax=always")));
+    // As a boot of Android 17 had it, but for what is laid over the folders.
+    let gapps = "203 21 259:2 / /mnt/dsa-gapps ro,nosuid,nodev,relatime shared:39 - erofs /dev/block/by-name/dsa_gapps ro,fscontext=u:object_r:dsa_gapps_fs:s0,context=u:object_r:system_file:s0,user_xattr,acl,cache_strategy=readaround,dax=always\n";
+    let of_the_image = |table: &str| {
+        gapps_mount_problems(table)
+            .into_iter()
+            .filter(|p| !p.contains("is not laid over"))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(of_the_image(gapps), Vec::<String>::new());
+    // Another way to use the disk's memory than for each file is not it, nor is another disk.
+    for (had, has, wrong) in [
+        (",dax=always", ",dax=never", "without dax=always"),
+        (",dax=always", ",directio", "without dax=always"),
+        ("by-name/dsa_gapps", "by-name/dsa_addons", "own partition"),
+        ("259:2 ", "7:2 ", "a loop device"),
+    ] {
+        let problems = of_the_image(&gapps.replace(had, has));
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(problems[0].contains(wrong), "{problems:?}");
+    }
 }
 
 #[test]
 fn fr32_addons_mount_from_the_read_only_addon_disk() {
-    // The add-on disk's partition, read only, and the Google apps image mounted from a file on
-    // it, with directio and no loop device: what the boot with the Google apps must show.
+    // The add-on disk's partition, read only, and the Google apps image mounted from its own
+    // partition of it, as the host's memory: what the boot with the Google apps must show.
     let disk = "70 30 254:48 / /mnt/dsa-addons ro,nosuid,nodev,noexec,relatime - erofs /dev/block/by-name/dsa_addons ro,seclabel\n";
     let mut table = String::from(disk);
-    table.push_str("80 30 0:49 / /mnt/dsa-gapps ro,nosuid,nodev,relatime - erofs /mnt/dsa-addons/gapps.img ro,seclabel,directio\n");
+    table.push_str("80 30 0:49 / /mnt/dsa-gapps ro,nosuid,nodev,relatime - erofs /dev/block/by-name/dsa_gapps ro,seclabel,dax=always\n");
     for (at, folder) in GAPPS_FOLDERS.iter().enumerate() {
         table.push_str(&format!(
             "{} 22 0:{} / {folder} ro,nodev,relatime - overlay overlay ro,seclabel,lowerdir=/mnt/dsa-gapps{folder}:{folder}\n",
@@ -1150,14 +1030,21 @@ fn fr32_addons_mount_from_the_read_only_addon_disk() {
         .any(|p| p.contains("writable")));
     let elsewhere = disk.replace("/dev/block/by-name/dsa_addons", "/dev/block/vdb");
     assert_eq!(addon_disk_problems(&elsewhere).len(), 1);
-    // The Google apps image mounted from /data, as before the add-on disk, is refused.
-    let from_data = table.replace(
-        "erofs /mnt/dsa-addons/gapps.img",
-        "erofs /data/vendor/dsa/gapps/system.img",
-    );
-    assert!(gapps_mount_problems(&from_data)
-        .iter()
-        .any(|p| p.contains("not from the image file")));
+    // The Google apps image mounted from /data, as before the add-on disk, is refused, and so is
+    // its file on the add-on disk, whose pages the guest would keep beside the host's.
+    for file in [
+        "/data/vendor/dsa/gapps/system.img",
+        "/mnt/dsa-addons/gapps.img",
+    ] {
+        let from_file = table.replace(
+            "erofs /dev/block/by-name/dsa_gapps ro,seclabel,dax=always",
+            &format!("erofs {file} ro,seclabel,directio"),
+        );
+        let problems = gapps_mount_problems(&from_file);
+        assert_eq!(problems.len(), 2, "{problems:?}");
+        assert!(problems[0].contains("not from the image's own partition"));
+        assert!(problems[1].contains("without dax=always"));
+    }
 }
 
 #[test]
@@ -1430,7 +1317,7 @@ fn fr32_a_refused_google_apps_mount_is_found_in_the_log_and_the_mount_table() {
     assert_eq!(mount_denials(log).len(), 1);
 
     let mut good =
-        String::from("80 30 0:49 / /mnt/dsa-gapps ro,nosuid,nodev,relatime - erofs /mnt/dsa-addons/gapps.img ro,seclabel,directio\n");
+        String::from("80 30 0:49 / /mnt/dsa-gapps ro,nosuid,nodev,relatime - erofs /dev/block/by-name/dsa_gapps ro,seclabel,dax=always\n");
     for (at, folder) in GAPPS_FOLDERS.iter().enumerate() {
         good.push_str(&format!(
             "{} 22 0:{} / {folder} ro,nodev,relatime - overlay overlay ro,seclabel,lowerdir=/mnt/dsa-gapps{folder}:{folder}\n",
@@ -1446,7 +1333,7 @@ fn fr32_a_refused_google_apps_mount_is_found_in_the_log_and_the_mount_table() {
     );
     assert_eq!(gapps_mount_problems(&nosuid).len(), GAPPS_FOLDERS.len());
     // What develop 3b9b304c laid over: the partitions' roots, whose services then fail.
-    let roots = "80 30 0:49 / /mnt/dsa-gapps ro,nosuid,nodev,relatime - erofs /mnt/dsa-addons/gapps.img ro,seclabel,directio\n\
+    let roots = "80 30 0:49 / /mnt/dsa-gapps ro,nosuid,nodev,relatime - erofs /dev/block/by-name/dsa_gapps ro,seclabel,dax=always\n\
                  81 1 0:50 / /product ro,nodev,relatime - overlay overlay ro,seclabel,lowerdir=/mnt/dsa-gapps/product:/product\n\
                  82 1 0:51 / /system_ext ro,nodev,relatime - overlay overlay ro,seclabel,lowerdir=/mnt/dsa-gapps/system_ext:/system_ext\n";
     let problems = gapps_mount_problems(roots);
@@ -1521,7 +1408,8 @@ fn fr32_the_mirror_holds_a_build_the_service_takes() {
 /// runtime and the translator look, an ARM64 program of each rule init registered running
 /// through the translator (written to `dir` first), the ABIs the package manager installs for,
 /// and whether the zygote loaded the bridge.
-fn translation_problems(adb: &Adb, dir: &Path, table: &str, problems: &mut Vec<String>) {
+fn translation_problems(booted: &Booted, table: &str, problems: &mut Vec<String>) {
+    let (adb, dir) = (&booted.adb, booted.dir.as_path());
     for problem in translation_mount_problems(table) {
         problems.push(format!("ARM translation: {problem}"));
     }
@@ -1531,7 +1419,7 @@ fn translation_problems(adb: &Adb, dir: &Path, table: &str, problems: &mut Vec<S
                 .into(),
         );
     }
-    match adb.missing(TRANSLATION_FILES) {
+    match missing(adb, TRANSLATION_FILES) {
         Ok(missing) => {
             for path in missing {
                 problems.push(format!("ARM translation: {path} is not in the system"));
@@ -1579,10 +1467,7 @@ fn translation_problems(adb: &Adb, dir: &Path, table: &str, problems: &mut Vec<S
         Err(why) => problems.push(why),
     }
     // libnativebridge logs only when the zygote fails to load the bridge.
-    let log = adb
-        .shell("logcat -d -b main -b system -s nativebridge")
-        .unwrap_or_default();
-    for line in bridge_failures(&log) {
+    for line in bridge_failures(&android_log(booted)) {
         problems.push(format!(
             "ARM translation: the zygote did not load the bridge: {}",
             line.trim()
@@ -1594,7 +1479,8 @@ fn translation_problems(adb: &Adb, dir: &Path, table: &str, problems: &mut Vec<S
 /// `problems`: an ARM app's process, started through the native bridge, which loads the
 /// translator's exec region library, as no program run through binfmt_misc does. What it read
 /// stays in `dir`.
-fn arm_app_run_problems(adb: &Adb, apk: &Path, dir: &Path, problems: &mut Vec<String>) {
+fn arm_app_run_problems(booted: &Booted, apk: &Path, problems: &mut Vec<String>) {
+    let (adb, dir) = (&booted.adb, booted.dir.as_path());
     if let Err(why) = adb.run(&["install", "-r", &apk.to_string_lossy()]) {
         problems.push(format!("ARM translation: installing the ARM probe: {why}"));
         return;
@@ -1604,25 +1490,32 @@ fn arm_app_run_problems(adb: &Adb, apk: &Path, dir: &Path, problems: &mut Vec<St
         .unwrap_or_default();
     let _ = std::fs::write(dir.join("arm-probe-package.txt"), &dump);
     // Only what the start logs.
-    let _ = adb.shell("logcat -c -b main -b system -b crash");
+    let from = android_log_from_now(booted);
     let started = adb
         .shell(&format!("am start -W -n {PROBE_ACTIVITY} 2>&1"))
         .unwrap_or_else(|why| why);
     let _ = std::fs::write(dir.join("arm-probe-start.txt"), &started);
-    // logcat prints what the log holds, then follows it, and ends at the first line that
-    // matches (-m 1 with -e): the probe's line, now or once it comes. Past the wait adb is
-    // stopped, and the log read below says what happened instead.
-    let _ = adb.run_for(
-        &[
-            "shell",
-            &format!("logcat -s {PROBE_TAG} -m 1 -e '{PROBE_LINE}'"),
-        ],
-        PROBE_WAIT,
-    );
-    std::thread::sleep(PROBE_SETTLE);
-    let log = adb
-        .shell("logcat -d -b main -b system -b crash")
-        .unwrap_or_default();
+    // The probe's own line, or a crash; and Android's word that the activity is resumed, which
+    // the app says after what the start had it do. Past the wait, the log says what happened
+    // instead.
+    let (mut ran, mut resumed) = (false, false);
+    booted.log.wait_for(from, PROBE_WAIT, |line| {
+        ran |= line.contains(PROBE_TAG) && line.contains(PROBE_LINE);
+        resumed |= line.contains("wm_on_resume_called") && line.contains("NativeActivity");
+        ((ran && resumed) || !crash_lines(line).is_empty()).then_some(())
+    });
+    if adb
+        .shell(&format!("pidof {PROBE_PACKAGE}"))
+        .unwrap_or_default()
+        .trim()
+        .is_empty()
+    {
+        problems.push("ARM translation: the ARM probe's process is gone after its start".into());
+    }
+    if let Err(why) = booted.log_is_complete() {
+        problems.push(why);
+    }
+    let log = booted.log.since(from).join("\n");
     let _ = std::fs::write(dir.join("arm-probe-log.txt"), &log);
     for problem in arm_app_problems(&dump, &log) {
         problems.push(format!("ARM translation: {problem}"));
@@ -1928,19 +1821,66 @@ fn fr32_the_play_services_components_turned_off_are_read_from_the_package_dump()
     );
 }
 
-/// Waits until every service the probe declares but [GMS_KEPT] is off, for [GMS_WAIT] at
-/// most, and returns the last package dump.
-fn wait_for_off(adb: &Adb) -> String {
-    let until = Instant::now() + GMS_WAIT;
+/// Whether `line` is the agent's word that it turned components of Play services off: the first
+/// time since it started, and each time after that, when it found some turned back on.
+fn components_turned_off(line: &str) -> bool {
+    line.contains("turned off Google Play services components a desktop does not use")
+        || line.contains("turned off again Google Play services components it had turned back on")
+}
+
+#[test]
+fn fr32_the_agents_word_on_the_components_it_turned_off_is_known() {
+    assert!(components_turned_off(
+        "12-24 21:19:13.645   980  1008 I DsaAgent: turned off Google Play services components a desktop does not use: crisis alerts (CrisisAlertsPersistentService)"
+    ));
+    assert!(components_turned_off(
+        "12-24 21:19:34.714   980  1008 I DsaAgent: turned off again Google Play services components it had turned back on: crisis alerts (CrisisAlertsPersistentService)"
+    ));
+    assert!(!components_turned_off(
+        "12-24 21:19:34.714   980  1008 W DsaAgent: could not turn off Google Play services components a desktop does not use"
+    ));
+}
+
+/// Waits until the agent has said, in the log from the line numbered `from` on, that it turned
+/// Play services' components off, and the package's dump shows them off, for [GMS_WAIT] at most,
+/// and returns the last dump. The agent may say so more than once: it waits for a burst of
+/// changes to end, and one that goes on for longer is more than one to it. So the dump is read
+/// after each time it says so, until nothing is wrong with it.
+fn dump_once_off(booted: &Booted, from: usize, problems: &mut Vec<String>) -> String {
+    let deadline = Instant::now() + GMS_WAIT;
+    let mut at = from;
+    let mut dump = None;
     loop {
-        let dump = adb
+        let left = deadline.saturating_duration_since(Instant::now());
+        let mut passed = 0;
+        let said = booted.log.wait_for(at, left, |line| {
+            passed += 1;
+            components_turned_off(line).then_some(())
+        });
+        if said.is_none() {
+            break;
+        }
+        at += passed;
+        let shown = booted
+            .adb
             .shell(&format!("dumpsys package {GMS_PACKAGE}"))
             .unwrap_or_default();
-        if play_services_component_problems(&dump, "").is_empty() || Instant::now() >= until {
-            return dump;
+        let done = play_services_component_problems(&shown, "").is_empty();
+        dump = Some(shown);
+        if done {
+            break;
         }
-        std::thread::sleep(Duration::from_secs(2));
     }
+    dump.unwrap_or_else(|| {
+        problems.push(format!(
+            "Google Play services: the agent did not log which components it turned off within {} s",
+            GMS_WAIT.as_secs()
+        ));
+        booted
+            .adb
+            .shell(&format!("dumpsys package {GMS_PACKAGE}"))
+            .unwrap_or_default()
+    })
 }
 
 /// The agent with Play services installed. The probe stands in for it, since the small Google
@@ -1949,19 +1889,24 @@ fn wait_for_off(adb: &Adb) -> String {
 /// again from the shell, as Play services' own setup does after an update, and the probe is
 /// installed over itself, which Android announces as an update: a moment later they must be
 /// off again. The probe is a test-only package, so it installs with `-t` and the shell may
-/// change its single components.
-fn play_services_problems(adb: &Adb, apk: &Path, dir: &Path, problems: &mut Vec<String>) {
-    let _ = adb.shell("logcat -c -b main");
+/// change its single components. It goes when the check is done: another signature than Google's
+/// would keep the Play services of the next start out.
+fn play_services_problems(booted: &Booted, apk: &Path, problems: &mut Vec<String>) {
+    let (adb, dir) = (&booted.adb, booted.dir.as_path());
+    let from = android_log_from_now(booted);
     if let Err(why) = adb.run(&["install", "-r", "-t", &apk.to_string_lossy()]) {
         problems.push(format!("Google Play services: installing the probe: {why}"));
         return;
     }
-    let dump = wait_for_off(adb);
+    let dump = dump_once_off(booted, from, problems);
     let _ = std::fs::write(dir.join("gms-probe-installed.txt"), &dump);
     for problem in play_services_component_problems(&dump, "after install") {
         problems.push(format!("Google Play services: {problem}"));
     }
 
+    // From before they are turned back on: the shell takes longer over it than the agent waits for
+    // more changes, so the agent may have turned the last one off before the update is done.
+    let from = android_log_from_now(booted);
     let enable = probe_services(GMS_PROBE_MANIFEST)
         .iter()
         .map(|service| format!("pm enable {GMS_PACKAGE}/{service} >/dev/null"))
@@ -1977,18 +1922,13 @@ fn play_services_problems(adb: &Adb, apk: &Path, dir: &Path, problems: &mut Vec<
         problems.push(format!("Google Play services: updating the probe: {why}"));
         return;
     }
-    let dump = wait_for_off(adb);
+    let dump = dump_once_off(booted, from, problems);
     let _ = std::fs::write(dir.join("gms-probe-updated.txt"), &dump);
     for problem in play_services_component_problems(&dump, "after an update") {
         problems.push(format!("Google Play services: {problem}"));
     }
-    let log = adb.shell("logcat -d -s DsaAgent").unwrap_or_default();
-    let _ = std::fs::write(dir.join("gms-probe-agent-log.txt"), &log);
-    if !log.contains("turned off Google Play services components a desktop does not use") {
-        problems.push(
-            "Google Play services: the agent did not log which components it turned off"
-                .to_string(),
-        );
+    if let Err(why) = adb.run(&["uninstall", GMS_PACKAGE]) {
+        problems.push(format!("Google Play services: removing the probe: {why}"));
     }
 }
 
@@ -2095,35 +2035,53 @@ const CONFIGURATOR: &str = "com.google.android.gms";
 /// once it has seen the compile end.
 const COMPILE_ENDED: &str = "init.svc.dsa_gapps_compile=stopped";
 
-/// ART's app image format, which init clears before each compile of the Google apps and puts
-/// back after it. The compile can be seen to have ended before that: `init.svc` says stopped as
-/// init reaps the script, and the action that puts the format back comes after the ones init
-/// has queued, of which the idle memory reclaim can take seconds. A new request clears it again
-/// too. So while it is empty this waits for init to log that action once more, until `until` at
+/// Whether `line` is init saying that the compile of the Google apps ended.
+fn compile_exited(line: &str) -> bool {
+    line.contains("Service 'dsa_gapps_compile' (pid ") && line.contains(") exited with status ")
+}
+
+/// ART's app image format once the compile of the Google apps is over, which init clears before
+/// each compile and puts back after it. It is put back by an action of init's that runs some
+/// time after the compile was seen to end, and a new request clears it again too. So while it
+/// is empty this waits for init to say once more that it runs that action, until `until` at
 /// most, and an empty format it returns is one that nothing put back.
-fn app_image_format(adb: &Adb, until: Instant) -> Result<String, String> {
+fn app_image_format(
+    booted: &Booted,
+    console: &boot_check::host::Followed,
+    ended: usize,
+    until: Instant,
+) -> Result<String, String> {
+    let mut from = ended;
     loop {
-        let ended = adb
-            .shell("logcat -d -b kernel")?
-            .matches(COMPILE_ENDED)
-            .count();
-        let format = adb.shell("getprop dalvik.vm.appimageformat")?;
-        let left = until.saturating_duration_since(Instant::now());
-        if !format.trim().is_empty() || left.is_zero() {
+        let put_back = console.wait_for(
+            from,
+            until.saturating_duration_since(Instant::now()),
+            |line| line.contains(COMPILE_ENDED).then_some(()),
+        );
+        from = console.now();
+        let format = booted.adb.shell("getprop dalvik.vm.appimageformat")?;
+        if !format.trim().is_empty() || put_back.is_none() {
             return Ok(format);
         }
-        let wait = format!("logcat -b kernel -m {} -e {COMPILE_ENDED}", ended + 1);
-        if adb.run_for(&["shell", &wait], left.min(ADB_LIMIT)).is_err() {
-            return adb.shell("getprop dalvik.vm.appimageformat");
-        }
     }
+}
+
+#[test]
+fn fr32_the_compiles_end_is_known_from_inits_lines() {
+    assert!(compile_exited(
+        "[   96.120011][    T1] init: Service 'dsa_gapps_compile' (pid 1377) exited with status 0 oneshot service took 41.210000 seconds in background"
+    ));
+    assert!(!compile_exited(
+        "[   54.900000][    T1] init: starting service 'dsa_gapps_compile'..."
+    ));
 }
 
 /// What is wrong with the device configurator, the compile of the Google apps without an app
 /// image, and the alarms of the boot with the Google apps. The compile runs at boot completion
 /// and clears the app image format while it runs; it must end, log that it looked, and leave
 /// the format as the build gave it.
-fn gapps_boot_problems(adb: &Adb, dir: &Path, problems: &mut Vec<String>) {
+fn gapps_boot_problems(booted: &Booted, problems: &mut Vec<String>) {
+    let (adb, dir) = (&booted.adb, booted.dir.as_path());
     match adb.shell(&format!(
         "cmd overlay lookup android {CONFIGURATOR_RESOURCE}"
     )) {
@@ -2135,30 +2093,32 @@ fn gapps_boot_problems(adb: &Adb, dir: &Path, problems: &mut Vec<String>) {
         )),
         Err(why) => problems.push(format!("reading the device configurator: {why}")),
     }
-    let until = Instant::now() + Duration::from_secs(120);
-    loop {
-        let state = adb
-            .shell("getprop init.svc.dsa_gapps_compile")
-            .unwrap_or_default();
-        let logged = adb
-            .shell("logcat -d -s DsaGappsCompile")
-            .unwrap_or_default();
-        if state.trim() == "stopped" && logged.contains("checked ") {
-            let _ = std::fs::write(dir.join("gapps-compile.txt"), &logged);
-            break;
-        }
-        if Instant::now() >= until {
-            problems.push(format!(
-                "Google Play: the compile without an app image did not run to its end after boot \
-                 (dsa_gapps_compile is {:?}; its log: {:?})",
-                state.trim(),
-                logged.trim()
-            ));
-            break;
-        }
-        std::thread::sleep(Duration::from_secs(2));
+    let until = Instant::now() + COMPILE_WAIT;
+    let console = booted.console();
+    let mut at = 0;
+    let ended = console.wait_for(0, COMPILE_WAIT, |line| {
+        at += 1;
+        compile_exited(line).then_some(at)
+    });
+    let log = android_log(booted);
+    let compile: Vec<&str> = log
+        .lines()
+        .filter(|line| line.contains("DsaGappsCompile"))
+        .collect();
+    let compile = compile.join("\n");
+    let _ = std::fs::write(dir.join("gapps-compile.txt"), &compile);
+    if ended.is_none() || !compile.contains("checked ") {
+        problems.push(format!(
+            "Google Play: the compile without an app image did not run to its end after boot \
+             (init {} that it ended; its log: {compile:?})",
+            if ended.is_some() {
+                "says"
+            } else {
+                "does not say"
+            },
+        ));
     }
-    match app_image_format(adb, until) {
+    match app_image_format(booted, &console, ended.unwrap_or(at), until) {
         Ok(format) if format.trim() == "lz4" => {}
         Ok(format) => problems.push(format!(
             "Google Play: dalvik.vm.appimageformat is {:?} after the compile, not lz4, so no app \
@@ -2189,11 +2149,161 @@ fn alarm_storm_problems(adb: &Adb, keep: &Path, problems: &mut Vec<String>) {
     }
 }
 
-/// What the guest's own log of the running boot says went wrong with the overlay scripts.
-fn log_problems(adb: &Adb, dir: &Path, boot: &str, problems: &mut Vec<String>) {
-    // Init's messages are in the kernel's buffer, which logd reads, with the audit messages.
-    let log = adb.shell("logcat -d -b all").unwrap_or_default();
-    let _ = std::fs::write(dir.join(format!("logcat-{boot}.txt")), &log);
+/// The published build's example programs that the image leaves out, by the name of the file.
+const EXAMPLE_PROGRAMS: &[&str] = &[
+    "pmgd",
+    "rpmb_dev.test.system",
+    "tombstone_transmit",
+    "android.hardware.motioncontext-service.default",
+    "android.hardware.security.authgraph",
+    "android.hardware.security.secretkeeper",
+    "socket_vsock_proxy",
+    "suspend_blocker",
+    "android.hardware.audio.parameter_parser.example_service",
+];
+/// The packages of the binder interfaces that went with them.
+const EXAMPLE_INTERFACES: &[&str] = &[
+    "android.hardware.motioncontext.",
+    "android.hardware.security.authgraph.",
+    "android.hardware.security.secretkeeper.",
+    "android.media.audio.IHalAdapterVendorExtension",
+];
+
+/// The command lines of `ps` (one process a line) that run one of the example programs. A HAL in
+/// an APEX is named after its interface, with what kind of service it is after it.
+fn example_processes(ps: &str) -> Vec<&str> {
+    ps.lines()
+        .map(str::trim)
+        .filter(|line| {
+            let command = line.split_whitespace().next().unwrap_or_default();
+            let file = command.rsplit('/').next().unwrap_or_default();
+            EXAMPLE_PROGRAMS.iter().any(|program| {
+                file == *program
+                    || file.starts_with(&format!("{program}-service"))
+                    || command.starts_with(&format!("/apex/com.{program}/"))
+            })
+        })
+        .collect()
+}
+
+/// The lines of `log` where a service waits for an interface that went with an example program.
+fn example_waits(log: &str) -> Vec<&str> {
+    log.lines()
+        .filter(|line| {
+            line.contains("Waited one second for") || line.contains("Waiting for service")
+        })
+        .filter(|line| EXAMPLE_INTERFACES.iter().any(|name| line.contains(name)))
+        .collect()
+}
+
+/// The lines of `log` that say nothing keeps the guest from suspending: init could not take the
+/// wake lock, or the kernel began to suspend.
+fn suspend_faults(log: &str) -> Vec<&str> {
+    log.lines()
+        .filter(|line| {
+            (line.contains("Command '")
+                && line.contains("failed")
+                && line.contains("dsa-stay-awake.rc:"))
+                || line.contains("PM: suspend entry")
+        })
+        .collect()
+}
+
+#[test]
+fn nfr1_an_example_program_that_runs_or_is_waited_for_is_found() {
+    let ps = "ARGS\n/system/bin/init second_stage\n[kthreadd]\n/system/bin/tombstoned\n\
+              /system_ext/bin/rpmb_dev.system --dev x\n/system_ext/bin/rpmb_dev.test.system --dev x\n\
+              /vendor/bin/suspend_blocker\n/system/bin/pmgd\n/system/bin/audioserver\n\
+              /system_ext/bin/hw/android.hardware.audio.parameter_parser.example_service\n\
+              /apex/com.android.hardware.security.secretkeeper/bin/hw/android.hardware.security.secretkeeper-service.nonsecure\n\
+              /apex/com.android.hardware.boot/bin/hw/android.hardware.boot-service.cuttlefish\n";
+    assert_eq!(
+        example_processes(ps),
+        vec![
+            "/system_ext/bin/rpmb_dev.test.system --dev x",
+            "/vendor/bin/suspend_blocker",
+            "/system/bin/pmgd",
+            "/system_ext/bin/hw/android.hardware.audio.parameter_parser.example_service",
+            "/apex/com.android.hardware.security.secretkeeper/bin/hw/android.hardware.security.secretkeeper-service.nonsecure",
+        ]
+    );
+    let log = "12-24 10:00:01.000   500   500 I ServiceManagerCppClient: Waited one second for android.hardware.security.secretkeeper.ISecretkeeper/default (is service started? Number of threads started in the threadpool: 1)\n\
+               12-24 10:00:01.000   500   500 I ServiceManagerCppClient: Waited one second for android.hardware.power.IPower/default (is service started?)\n\
+               12-24 10:00:01.500   410   410 I ServiceManagerCppClient: Waited one second for android.media.audio.IHalAdapterVendorExtension/default (is service started?)\n\
+               12-24 10:00:02.000   300   300 I servicemanager: Could not find android.hardware.security.secretkeeper.ISecretkeeper/default in the VINTF manifest.\n";
+    // One interface that only is not declared holds nobody up.
+    assert_eq!(example_waits(log).len(), 2);
+}
+
+#[test]
+fn fr10_a_guest_that_could_suspend_is_found_in_the_log() {
+    let log = "[    0.9] init: Command 'write /sys/power/wake_lock dsa_stay_awake' action=init (/system/etc/init/dsa-stay-awake.rc:14) took 0ms and failed: Unable to write to file '/sys/power/wake_lock': open() failed: Permission denied\n\
+               [    1.0] init: Command 'write /proc/x 1' action=init (/system/etc/init/hw/init.rc:14) took 0ms and failed: x\n\
+               [   90.0] PM: suspend entry (s2idle)\n";
+    assert_eq!(suspend_faults(log).len(), 2);
+}
+
+/// What the running boot still has of the example programs, or lost with them.
+fn example_program_problems(booted: &Booted, boot: &str, problems: &mut Vec<String>) {
+    match booted.adb.shell("ps -A -o ARGS") {
+        // The shell must see the system's processes, or it would see none of the programs either.
+        Ok(ps) if ps.contains("servicemanager") => {
+            let _ = std::fs::write(booted.dir.join(format!("processes-{boot}.txt")), &ps);
+            for process in example_processes(&ps) {
+                problems.push(format!(
+                    "{boot}: an example program the image leaves out runs: {process}"
+                ));
+            }
+        }
+        Ok(ps) => problems.push(format!(
+            "{boot}: ps does not list the system's processes: {}",
+            ps.trim()
+        )),
+        Err(why) => problems.push(format!("{boot}: reading the processes: {why}")),
+    }
+    let log = android_log(booted);
+    for line in example_waits(&log) {
+        problems.push(format!(
+            "{boot}: a service waits for a program the image leaves out: {}",
+            line.trim()
+        ));
+    }
+    // The console has what the kernel said before logd ran.
+    let console = booted.console().since(0).join("\n");
+    for line in suspend_faults(&log)
+        .into_iter()
+        .chain(suspend_faults(&console))
+    {
+        problems.push(format!(
+            "{boot}: nothing keeps the guest from suspending: {}",
+            line.trim()
+        ));
+    }
+}
+
+/// Everything Android logged since it started, init's and the audit messages of the kernel's
+/// buffer among it.
+fn android_log(booted: &Booted) -> String {
+    if let Err(why) = booted.log_is_complete() {
+        booted.fail(why);
+    }
+    booted.log.since(0).join("\n")
+}
+
+/// Where the log of what happens from now on begins.
+fn android_log_from_now(booted: &Booted) -> usize {
+    if let Err(why) = booted.log_is_complete() {
+        booted.fail(why);
+    }
+    booted.log.now()
+}
+
+/// What Android's log of the running boot, and the console's, which has what the kernel refused
+/// before logd ran, say went wrong with the overlay scripts.
+fn log_problems(booted: &Booted, boot: &str, problems: &mut Vec<String>) {
+    let console = booted.console().since(0).join("\n");
+    refusal_problems(&console, &format!("{boot}, console"), problems);
+    let log = android_log(booted);
     for line in failed_commands(&log) {
         problems.push(format!("{boot}: init failed an overlay command: {line}"));
     }
@@ -2212,147 +2322,100 @@ fn log_problems(adb: &Adb, dir: &Path, boot: &str, problems: &mut Vec<String>) {
     refusal_problems(&log, boot, problems);
 }
 
+/// A probe's APK, which the environment's `name` has.
+fn probe(name: &str) -> PathBuf {
+    std::env::var_os(name)
+        .map(PathBuf::from)
+        .filter(|apk| apk.is_file())
+        .unwrap_or_else(|| panic!("{name} names no APK"))
+}
+
+/// The policy is part of what is under test, so it must be in force.
+fn enforcing(booted: &Booted) {
+    match booted.adb.shell("getenforce") {
+        Ok(mode) if mode.trim() == "Enforcing" => {}
+        Ok(mode) => booted.fail(format!(
+            "SELinux is {:?} on the image, not enforcing",
+            mode.trim()
+        )),
+        Err(why) => booted.fail(why),
+    }
+}
+
+/// Ends the check: well when nothing is wrong.
+fn conclude(booted: &Booted, mut problems: Vec<String>) {
+    if !problems.is_empty() {
+        problems.dedup();
+        booted.fail(problems.join("\n"));
+    }
+}
+
+/// The mirror of LiteGapps' project that the service's configuration names, which it installs
+/// Google Play from. `None` when there is none to write.
+fn gapps_mirror() -> Option<PathBuf> {
+    let mirror = std::env::var_os("DSA_GAPPS_MIRROR").map(PathBuf::from);
+    if mirror.is_none() {
+        eprintln!("skipped: DSA_GAPPS_MIRROR names no folder for a mirror of LiteGapps' project");
+    }
+    mirror
+}
+
+/// The processor LiteGapps names a build for this computer's Android by.
+fn gapps_arch() -> &'static str {
+    match std::env::consts::ARCH {
+        "aarch64" => "arm64",
+        arch => arch,
+    }
+}
+
+/// Installs Google Play from the mirror, as `dsa gapps install` does, for the next start.
+fn install_google_play(booted: &Booted) {
+    let installed = booted.client().install_gapps(&mut |news| {
+        eprintln!("Google Play: {news:?}");
+    });
+    match installed {
+        Ok(status) if status.package.is_some() && status.restart_needed => {}
+        Ok(status) => booted.fail(format!(
+            "the service took the Google apps but does not say they apply from the next start: {:?}",
+            status.package
+        )),
+        Err(why) => booted.fail(format!(
+            "installing the Google apps from the mirror: {why}"
+        )),
+    }
+}
+
+/// Before the first start: what the service installs Google Play from.
 #[test]
-fn fr25_fr32_the_translation_and_google_apps_images_are_laid_over_the_booted_system() {
-    let (Some(crosvm), Some(image)) = (
-        std::env::var_os("DSA_CROSVM").map(PathBuf::from),
-        std::env::var_os("DSA_WIDGET_TEST_IMAGE").map(PathBuf::from),
-    ) else {
-        eprintln!("skipped: DSA_CROSVM and DSA_WIDGET_TEST_IMAGE name no crosvm and image");
+fn fr32_the_mirror_is_written_with_the_small_builds() {
+    let Some(mirror) = gapps_mirror() else {
         return;
     };
-    let kernel = std::env::var_os("DSA_WIDGET_TEST_KERNEL").map(PathBuf::from);
-    let probe = std::env::var_os("DSA_ARM_PROBE")
-        .map(PathBuf::from)
-        .filter(|apk| apk.is_file())
-        .expect(
-            "DSA_ARM_PROBE names no ARM probe APK (subsystems/dsa/guest/arm-probe/build.sh), so no ARM app can be started",
-        );
-    let gms_probe = std::env::var_os("DSA_GMS_PROBE")
-        .map(PathBuf::from)
-        .filter(|apk| apk.is_file())
-        .expect(
-            "DSA_GMS_PROBE names no Play services probe APK (subsystems/dsa/guest/gms-probe/build.sh), so the agent's handling of Play services cannot be checked",
-        );
-    let adb_program = std::env::var_os("DSA_ADB")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("adb"));
-    let manifest: serde_json::Value = serde_json::from_str(
-        &std::fs::read_to_string(image.join("image.json")).expect("reading the image's image.json"),
-    )
-    .expect("the image's image.json is JSON");
-    let arch = manifest["arch"].as_str().unwrap_or("x86_64").to_string();
-    assert_eq!(
-        arch, "x86_64",
-        "only an x86_64 image carries a translator; boot this check with one"
-    );
-    assert!(
-        manifest.get("arm_translation").is_some(),
-        "the image was made without a default ARM translation package (make-image.py --arm-translation), so there is nothing to lay over"
-    );
+    write_mirror(&mirror, gapps_arch()).unwrap();
+}
 
-    let started = Instant::now();
-    let deadline = started + BUDGET;
-    let _watchdog = Watchdog::start("the overlay check", BUDGET + OVERRUN);
-    let dir = scratch();
-    let mirror = dir.join("mirror");
-    write_mirror(&mirror, &arch).unwrap();
-    let socket = dir.join("host.sock");
-    let config = dir.join("dsa-hostd.json");
-    let settings = serde_json::json!({
-        "image_dir": image,
-        "kernel": kernel,
-        "crosvm": crosvm,
-        "socket": socket,
-        "machine_dir": dir.join("machine"),
-        "network": false,
-        "memory_mb": 4096,
-        "processors": 2,
-        "data_disk_size_gb": 8,
-        "gapps_project": format!("file://{}", mirror.display()),
-    });
-    std::fs::write(&config, settings.to_string()).unwrap();
-    let service = Service::spawn(
-        Command::new(env!("CARGO_BIN_EXE_dsa-linux-hostd"))
-            .arg("--config")
-            .arg(&config),
-        dir.join("hostd.log"),
-    );
-    let _compositor = Service::spawn(
-        Command::new(env!("CARGO_BIN_EXE_dsa-compositor")).env("DSA_SOCKET", &socket),
-        dir.join("compositor.log"),
-    );
-    let mut api = client(&socket, Duration::from_secs(30));
-    let log: Arc<Mutex<Vec<String>>> = Arc::default();
-    read_log(&socket, &log);
-    // Each boot may take a third of what is left, so the second one still has its turn.
-    let boot = (deadline.saturating_duration_since(Instant::now())) / 3;
-    if let Err(why) = api.ensure_running(
-        boot,
-        || client(&socket, Duration::from_secs(10)).watch_status(),
-        |state| {
-            eprintln!("{} s: Android is {state:?}", started.elapsed().as_secs());
-        },
-    ) {
-        fail(
-            format!("Android did not become ready: {why}"),
-            &service,
-            &log,
-        );
-    }
-    eprintln!(
-        "Android was ready {} s after the start",
-        started.elapsed().as_secs()
-    );
-
-    // Developer mode, so adb reaches the guest through the service's loopback port.
-    let mut wanted = match api.settings(&dsa_host_core::android_api::SETTINGS_WIRE) {
-        Ok(report) => report.settings,
-        Err(why) => fail(format!("reading the settings: {why}"), &service, &log),
+/// The first start: the image's default translator, and no Google apps.
+#[test]
+fn fr25_the_translation_package_is_laid_over_the_first_start() {
+    let Some(mut booted) = Booted::attach("overlays-first", BUDGET) else {
+        return;
     };
-    wanted.set_android(AndroidOptions {
-        developer_mode: true,
-        adb_auto_connect: false,
-        ..wanted.android()
-    });
-    let port = wanted.android().adb_port;
-    if let Err(why) = api.set_settings(&wanted, &dsa_host_core::android_api::SETTINGS_WIRE) {
-        fail(format!("turning developer mode on: {why}"), &service, &log);
-    }
-    let adb = Adb {
-        program: adb_program,
-        serial: format!("127.0.0.1:{port}"),
-    };
-    if let Err(why) = adb.connect(Duration::from_secs(120)) {
-        fail(
-            format!("adb did not reach the guest: {why}"),
-            &service,
-            &log,
-        );
-    }
-    // The policy is what is under test, so it must be in force.
-    match adb.shell("getenforce") {
-        Ok(mode) if mode.trim() == "Enforcing" => {}
-        Ok(mode) => fail(
-            format!("SELinux is {:?} on the image, not enforcing", mode.trim()),
-            &service,
-            &log,
-        ),
-        Err(why) => fail(why, &service, &log),
-    }
-
-    // The first boot: the image's default translator, and no Google apps.
+    let arm_probe = probe("DSA_ARM_PROBE");
+    enforcing(&booted);
     let mut problems = Vec::new();
-    let table = adb.shell("cat /proc/self/mountinfo").unwrap_or_default();
-    let _ = std::fs::write(dir.join("mounts-first.txt"), &table);
-    translation_problems(&adb, &dir, &table, &mut problems);
+    let table = booted
+        .adb
+        .shell("cat /proc/self/mountinfo")
+        .unwrap_or_default();
+    let _ = std::fs::write(booted.dir.join("mounts.txt"), &table);
+    translation_problems(&booted, &table, &mut problems);
     // Nothing is installed yet, so the host attaches no add-on disk.
     if mounts(&table).iter().any(|m| m.point == ADDON_POINT) {
         problems.push(format!(
             "first boot: {ADDON_POINT} is mounted though no add-on is installed"
         ));
     }
-    match api.arm_translation() {
+    match booted.api.arm_translation() {
         Ok(status) if status.guest.as_ref().is_some_and(|guest| guest.active) => {}
         Ok(status) => problems.push(format!(
             "ARM translation: the guest says no translator is in place ({:?})",
@@ -2360,18 +2423,18 @@ fn fr25_fr32_the_translation_and_google_apps_images_are_laid_over_the_booted_sys
         )),
         Err(why) => problems.push(format!("reading where ARM translation stands: {why}")),
     }
-    log_problems(&adb, &dir, "first boot", &mut problems);
-    cached_limit_problems(&adb, &dir, "first boot", &mut problems);
-    pinned_memory_problems(&adb, &dir, "first boot", &mut problems);
-    // An ARM app, after the boot's log is read: the probe clears the log to read its own start.
-    arm_app_run_problems(&adb, &probe, &dir, &mut problems);
+    log_problems(&booted, "first boot", &mut problems);
+    example_program_problems(&booted, "first boot", &mut problems);
+    cached_limit_problems(&booted.adb, &booted.dir, "first boot", &mut problems);
+    pinned_memory_problems(&booted.adb, &booted.dir, "first boot", &mut problems);
+    arm_app_run_problems(&booted, &arm_probe, &mut problems);
     // What Google Play compares each app's manifest with, which the Google apps do not change.
     match (
-        adb.shell("pm list features"),
-        adb.shell("getprop ro.opengles.version"),
+        booted.adb.shell("pm list features"),
+        booted.adb.shell("getprop ro.opengles.version"),
     ) {
         (Ok(features), Ok(gles)) => {
-            let _ = std::fs::write(dir.join("features.txt"), &features);
+            let _ = std::fs::write(booted.dir.join("features.txt"), &features);
             for problem in play_feature_problems(&features, &gles) {
                 problems.push(format!("Google Play: {problem}"));
             }
@@ -2380,86 +2443,44 @@ fn fr25_fr32_the_translation_and_google_apps_images_are_laid_over_the_booted_sys
             problems.push(format!("reading the device's features: {why}"))
         }
     }
+    conclude(&booted, problems);
+}
 
-    // Google apps from the mirror, through the local API as `dsa gapps install` does. The
-    // guest reports its API level a moment after it is ready, so the install is tried again
-    // until it does.
-    let install_until = Instant::now() + Duration::from_secs(90);
-    let installed = loop {
-        let result = client(&socket, Duration::from_secs(10)).install_gapps(&mut |news| {
-            eprintln!("Google Play: {news:?}");
-        });
-        match result {
-            Ok(status) => break status,
-            Err(why) if Instant::now() >= install_until => fail(
-                format!("installing the Google apps from the mirror: {why}"),
-                &service,
-                &log,
-            ),
-            Err(why) => {
-                eprintln!("installing the Google apps from the mirror: {why}; trying again");
-                std::thread::sleep(Duration::from_secs(3));
-            }
-        }
+/// The end of the first start: the small Google apps build, for the second.
+#[test]
+fn fr32_google_apps_are_installed_from_the_mirror() {
+    if let Some(booted) = Booted::attach("google-play-install", BUDGET) {
+        install_google_play(&booted);
+    }
+}
+
+/// The second start: the small Google apps build and the translator.
+#[test]
+fn fr25_fr32_the_google_apps_are_laid_over_the_next_start() {
+    let Some(mut booted) = Booted::attach("overlays-second", BUDGET) else {
+        return;
     };
-    if installed.package.is_none() || !installed.restart_needed {
-        fail(
-            format!(
-                "the service took the Google apps but does not say they apply from the next start: {:?}",
-                installed.package
-            ),
-            &service,
-            &log,
-        );
+    let gms_probe = probe("DSA_GMS_PROBE");
+    enforcing(&booted);
+    let mut problems = Vec::new();
+    // adb made its key in the first start, so this one has it from its start on.
+    match booted.adb.shell("getprop ro.boot.dsa.adb_key") {
+        Ok(key) if !key.trim().is_empty() => {}
+        Ok(_) => problems.push("the user's adb has a key, and the boot carries none".into()),
+        Err(why) => problems.push(format!("reading the key the boot carries: {why}")),
     }
-
-    // Android starts again, with the Google apps and the translator.
-    if let Err(why) = api.stop() {
-        fail(format!("stopping Android: {why}"), &service, &log);
-    }
-    // Stopped, or on its way up again when something asked for it to start before this looked.
-    if let Err(why) = wait_for_stop(&socket, Duration::from_secs(120), true) {
-        fail(why, &service, &log);
-    }
-    eprintln!("{} s: Android stopped", started.elapsed().as_secs());
-    let boot = deadline
-        .saturating_duration_since(Instant::now())
-        .saturating_sub(Duration::from_secs(180));
-    if let Err(why) = api.ensure_running(
-        boot,
-        || client(&socket, Duration::from_secs(10)).watch_status(),
-        |state| {
-            eprintln!("{} s: Android is {state:?}", started.elapsed().as_secs());
-        },
-    ) {
-        fail(
-            format!("Android did not become ready again with the Google apps: {why}"),
-            &service,
-            &log,
-        );
-    }
-    read_log(&socket, &log);
-    eprintln!(
-        "Android was ready again {} s after the start",
-        started.elapsed().as_secs()
-    );
-    if let Err(why) = adb.connect(Duration::from_secs(120)) {
-        fail(
-            format!("adb did not reach the guest after the restart: {why}"),
-            &service,
-            &log,
-        );
-    }
-
-    let table = adb.shell("cat /proc/self/mountinfo").unwrap_or_default();
-    let _ = std::fs::write(dir.join("mounts-second.txt"), &table);
+    let table = booted
+        .adb
+        .shell("cat /proc/self/mountinfo")
+        .unwrap_or_default();
+    let _ = std::fs::write(booted.dir.join("mounts.txt"), &table);
     for problem in addon_disk_problems(&table) {
         problems.push(format!("add-on disk: {problem}"));
     }
     for problem in gapps_mount_problems(&table) {
         problems.push(format!("Google Play: {problem}"));
     }
-    match adb.missing(GAPPS_FILES) {
+    match missing(&booted.adb, GAPPS_FILES) {
         Ok(missing) => {
             for path in missing {
                 problems.push(format!("Google Play: {path} is not in the system"));
@@ -2467,7 +2488,7 @@ fn fr25_fr32_the_translation_and_google_apps_images_are_laid_over_the_booted_sys
         }
         Err(why) => problems.push(why),
     }
-    match api.gapps() {
+    match booted.api.gapps() {
         Ok(status)
             if status
                 .guest
@@ -2480,7 +2501,7 @@ fn fr25_fr32_the_translation_and_google_apps_images_are_laid_over_the_booted_sys
         )),
         Err(why) => problems.push(format!("reading where Google Play stands: {why}")),
     }
-    match api.arm_translation() {
+    match booted.api.arm_translation() {
         Ok(status)
             if status
                 .guest
@@ -2495,7 +2516,7 @@ fn fr25_fr32_the_translation_and_google_apps_images_are_laid_over_the_booted_sys
     // The host's allowlist grants what the build's own list leaves out, and a boot with the
     // Google apps logs a miss instead of stopping at it.
     let (allowlist, permission) = GAPPS_ALLOWLIST;
-    match adb.shell(&format!("cat {allowlist}")) {
+    match booted.adb.shell(&format!("cat {allowlist}")) {
         Ok(text) if text.contains(&format!("<permission name=\"{permission}\"/>")) => {}
         Ok(text) => problems.push(format!(
             "Google Play: {allowlist} does not grant {permission}: {}",
@@ -2503,7 +2524,7 @@ fn fr25_fr32_the_translation_and_google_apps_images_are_laid_over_the_booted_sys
         )),
         Err(why) => problems.push(format!("reading {allowlist}: {why}")),
     }
-    match adb.shell("getprop ro.control_privapp_permissions") {
+    match booted.adb.shell("getprop ro.control_privapp_permissions") {
         Ok(mode) if mode.trim() == "log" => {}
         Ok(mode) => problems.push(format!(
             "Google Play: ro.control_privapp_permissions is {:?} with the Google apps, not \
@@ -2512,59 +2533,65 @@ fn fr25_fr32_the_translation_and_google_apps_images_are_laid_over_the_booted_sys
         )),
         Err(why) => problems.push(format!("reading ro.control_privapp_permissions: {why}")),
     }
-    translation_problems(&adb, &dir, &table, &mut problems);
-    gapps_boot_problems(&adb, &dir, &mut problems);
-    log_problems(&adb, &dir, "second boot", &mut problems);
-    cached_limit_problems(&adb, &dir, "second boot", &mut problems);
+    translation_problems(&booted, &table, &mut problems);
+    gapps_boot_problems(&booted, &mut problems);
+    log_problems(&booted, "second boot", &mut problems);
+    example_program_problems(&booted, "second boot", &mut problems);
+    cached_limit_problems(&booted.adb, &booted.dir, "second boot", &mut problems);
     // With Google Play, which may write the device configuration the pinner also reads.
-    pinned_memory_problems(&adb, &dir, "second boot", &mut problems);
-    play_services_problems(&adb, &gms_probe, &dir, &mut problems);
+    pinned_memory_problems(&booted.adb, &booted.dir, "second boot", &mut problems);
+    play_services_problems(&booted, &gms_probe, &mut problems);
+    conclude(&booted, problems);
+}
 
-    // The service's own copy of the guest log, across both boots.
-    let whole = lock(&log).join("\n");
-    let _ = std::fs::write(dir.join("guest.log"), &whole);
-    for line in failed_commands(&whole) {
-        problems.push(format!("init failed an overlay command: {line}"));
-    }
-    for line in mount_denials(&whole) {
-        problems.push(format!("SELinux refused init: {line}"));
-    }
-    for line in whole
-        .lines()
-        .filter(|line| line.contains(ALLOWLIST_VIOLATION))
-    {
-        problems.push(format!(
-            "Google Play: a privileged permission is in no allowlist: {}",
-            line.trim()
-        ));
-    }
-    refusal_problems(&whole, "guest log", &mut problems);
-    // The console logs of both boots, which hold what the kernel refused before logd ran.
-    let console = console_logs();
-    let _ = std::fs::write(dir.join("android-console.txt"), &console);
-    refusal_problems(&console, "console log", &mut problems);
+/// Where the mirror says which Google apps build the measurements ran with.
+const INSTALLED_BUILD: &str = "installed.txt";
 
-    if !problems.is_empty() {
-        problems.dedup();
-        fail(problems.join("\n"), &service, &log);
-    }
+/// The end of the second start: LiteGapps' own build, which a user's Android runs, wherever it
+/// can be had, for the third.
+#[test]
+fn nfr1_litegapps_own_build_is_installed_for_the_measurements() {
+    let Some(mirror) = gapps_mirror() else {
+        return;
+    };
+    let Some(booted) = Booted::attach("litegapps", LITEGAPPS_DOWNLOAD * 2) else {
+        return;
+    };
+    let sdk = booted
+        .adb
+        .shell("getprop ro.build.version.sdk")
+        .ok()
+        .and_then(|sdk| sdk.trim().parse::<u32>().ok())
+        .unwrap_or(0);
+    let gapps = match mirror_litegapps(&mirror, gapps_arch(), sdk) {
+        Ok(file) => {
+            install_google_play(&booted);
+            format!("LiteGapps' {file}")
+        }
+        Err(why) => {
+            println!(
+                "::warning::the measurements run with the check's small stand-in Google apps build, not LiteGapps' own: {why}"
+            );
+            format!(
+                "the check's small stand-in build, because LiteGapps' own could not be had ({why}); \
+                 it holds no Google Play services that run, so this measures only the system with \
+                 the image laid over"
+            )
+        }
+    };
+    std::fs::write(mirror.join(INSTALLED_BUILD), gapps).unwrap();
 }
 
 /// How long the idle reclaim is watched for, with Google apps installed and no app window.
 const IDLE_WINDOW: Duration = Duration::from_secs(300);
 /// Every how many of the sampler's looks (one a second) it also reads every process and cgroup.
 const IDLE_SNAPSHOT_EVERY: u32 = 10;
-/// The whole measurement, both boots, LiteGapps' download and the window included, stays under
-/// twenty-two minutes.
-const IDLE_BUDGET: Duration = Duration::from_secs(1320);
+/// The whole measurement stays under ten minutes.
+const IDLE_BUDGET: Duration = Duration::from_secs(600);
 /// How long LiteGapps' build (120 to 260 MiB) may take to download.
 const LITEGAPPS_DOWNLOAD: Duration = Duration::from_secs(420);
 /// Where the sampler is put in the guest: the one place the shell may run a file it wrote.
 const SAMPLER_GUEST: &str = "/data/local/tmp/dsa-idle-sampler.sh";
-/// The guest's memory and processors while the idle reclaim is measured.
-const IDLE_MEMORY_MB: u64 = 4096;
-const IDLE_PROCESSORS: u64 = 2;
-
 /// Puts LiteGapps' newest Core build for `arch` at API level `sdk` into the mirror at `mirror`,
 /// in place of the small stand-in build, so the service installs the build a user gets.
 /// Returns its file name.
@@ -2576,7 +2603,8 @@ fn mirror_litegapps(mirror: &Path, arch: &str, sdk: u32) -> Result<String, Strin
         "arm64-v8a"
     };
     let target = Target::for_guest(sdk, abi)?;
-    let build = listing::newest(&dsa_host_linux::fetch::CurlFetch, listing::PROJECT, &target)?;
+    let web = dsa_host_core::update::web(dsa_host_linux::VERSION);
+    let build = listing::newest(&web, listing::PROJECT, &target)?;
     let folder = format!("/litegapps/{}/{}/core", target.arch, target.sdk);
     let path = format!("{folder}/{}/{}", build.folder, build.file);
     let download = mirror.join(format!("files{path}/download"));
@@ -2644,356 +2672,142 @@ fn mirror_litegapps(mirror: &Path, arch: &str, sdk: u32) -> Result<String, Strin
     Ok(build.file)
 }
 
-/// Android booted twice by a measurement: first to install Google Play from the mirror, then
-/// with it in place, with developer mode on so adb reaches the guest.
+/// The Android a measurement looks at: Google Play is in place, and none of the checks' own apps.
 struct GooglePlayBoot {
-    service: Service,
-    _compositor: Service,
-    api: HostApiClient,
-    adb: Adb,
-    log: Arc<Mutex<Vec<String>>>,
-    dir: PathBuf,
-    started: Instant,
-    /// Which Google apps build was installed, and the image mounted from it, for the report.
+    booted: Booted,
+    /// Which Google apps build is installed, and the image mounted from it, for the report.
     gapps: String,
     mounted: String,
-    /// The service's configuration file and what it says, so a measurement can start the
-    /// service again with a setting changed.
-    config: PathBuf,
-    settings: serde_json::Value,
-    socket: PathBuf,
-}
-
-impl GooglePlayBoot {
-    /// Fails the measurement with what the service and the guest said.
-    fn fail(&self, why: String) -> ! {
-        fail(why, &self.service, &self.log)
-    }
-}
-
-/// Boots the image with Google Play for a measurement: installs LiteGapps' own newest build
-/// for the guest (the check's small stand-in build when LiteGapps cannot be reached, which the
-/// returned description says), starts Android again with it and checks that its image is
-/// mounted. The VM has `memory_mb` of memory and `processors` processors. The second boot
-/// leaves `after` of the time to `deadline` for the measurement itself. `kernel_cmdline` goes on
-/// the guest's kernel command line after the image's. `direct_mapped` attaches the read-only
-/// disks as persistent memory, mapped with DAX. `None` when CI named no crosvm and
-/// image, so there is nothing to boot.
-fn boot_with_google_play(
-    deadline: Instant,
-    after: Duration,
+    /// The memory the guest's kernel says it has, and its processors.
     memory_mb: u64,
     processors: u64,
-    kernel_cmdline: &str,
-    direct_mapped: bool,
-) -> Option<GooglePlayBoot> {
-    let (Some(crosvm), Some(image)) = (
-        std::env::var_os("DSA_CROSVM").map(PathBuf::from),
-        std::env::var_os("DSA_WIDGET_TEST_IMAGE").map(PathBuf::from),
-    ) else {
-        eprintln!("skipped: DSA_CROSVM and DSA_WIDGET_TEST_IMAGE name no crosvm and image");
-        return None;
-    };
-    let kernel = std::env::var_os("DSA_WIDGET_TEST_KERNEL").map(PathBuf::from);
-    let adb_program = std::env::var_os("DSA_ADB")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("adb"));
-    let manifest: serde_json::Value = serde_json::from_str(
-        &std::fs::read_to_string(image.join("image.json")).expect("reading the image's image.json"),
-    )
-    .expect("the image's image.json is JSON");
-    let arch = manifest["arch"].as_str().unwrap_or("x86_64").to_string();
+}
 
-    let started = Instant::now();
-    let dir = scratch();
-    let mirror = dir.join("mirror");
-    write_mirror(&mirror, &arch).unwrap();
-    let socket = dir.join("host.sock");
-    let config = dir.join("dsa-hostd.json");
-    let settings = serde_json::json!({
-        "image_dir": image,
-        "kernel": kernel,
-        "crosvm": crosvm,
-        "socket": socket,
-        "machine_dir": dir.join("machine"),
-        "network": false,
-        "memory_mb": memory_mb,
-        "processors": processors,
-        "data_disk_size_gb": 8,
-        "gapps_project": format!("file://{}", mirror.display()),
-        "kernel_cmdline": kernel_cmdline,
-        "direct_mapped_images": direct_mapped,
-    });
-    std::fs::write(&config, settings.to_string()).unwrap();
-    let service = Service::spawn(
-        Command::new(env!("CARGO_BIN_EXE_dsa-linux-hostd"))
-            .arg("--config")
-            .arg(&config),
-        dir.join("hostd.log"),
-    );
-    let compositor = Service::spawn(
-        Command::new(env!("CARGO_BIN_EXE_dsa-compositor")).env("DSA_SOCKET", &socket),
-        dir.join("compositor.log"),
-    );
-    let mut api = client(&socket, Duration::from_secs(30));
-    let log: Arc<Mutex<Vec<String>>> = Arc::default();
-    read_log(&socket, &log);
-    let boot = (deadline.saturating_duration_since(Instant::now())) / 4;
-    if let Err(why) = api.ensure_running(
-        boot,
-        || client(&socket, Duration::from_secs(10)).watch_status(),
-        |state| {
-            eprintln!("{} s: Android is {state:?}", started.elapsed().as_secs());
-        },
-    ) {
-        fail(
-            format!("Android did not become ready: {why}"),
-            &service,
-            &log,
-        );
-    }
-
-    // Developer mode, so adb reaches the guest through the service's loopback port.
-    let mut wanted = match api.settings(&dsa_host_core::android_api::SETTINGS_WIRE) {
-        Ok(report) => report.settings,
-        Err(why) => fail(format!("reading the settings: {why}"), &service, &log),
+/// The Android that runs, for the measurement `name`, once the apps that earlier checks installed
+/// are gone and the Google apps image is seen to be mounted. `None` when there is none to
+/// measure.
+fn with_google_play(name: &'static str, budget: Duration) -> Option<GooglePlayBoot> {
+    let mirror = gapps_mirror()?;
+    let booted = Booted::attach(name, budget)?;
+    let ask = |command: &str| {
+        booted
+            .adb
+            .shell(command)
+            .unwrap_or_else(|why| booted.fail(why))
     };
-    wanted.set_android(AndroidOptions {
-        developer_mode: true,
-        adb_auto_connect: false,
-        ..wanted.android()
-    });
-    let port = wanted.android().adb_port;
-    if let Err(why) = api.set_settings(&wanted, &dsa_host_core::android_api::SETTINGS_WIRE) {
-        fail(format!("turning developer mode on: {why}"), &service, &log);
-    }
-    let adb = Adb {
-        program: adb_program,
-        serial: format!("127.0.0.1:{port}"),
-    };
-    if let Err(why) = adb.connect(Duration::from_secs(120)) {
-        fail(
-            format!("adb did not reach the guest: {why}"),
-            &service,
-            &log,
-        );
-    }
-
-    // LiteGapps' own build, which a user's Android runs, wherever it can be had.
-    let sdk = adb
-        .shell("getprop ro.build.version.sdk")
-        .ok()
-        .and_then(|sdk| sdk.trim().parse::<u32>().ok())
-        .unwrap_or(0);
-    let gapps = match mirror_litegapps(&mirror, &arch, sdk) {
-        Ok(file) => format!("LiteGapps' {file}"),
-        Err(why) => {
-            println!(
-                "::warning::the measurement runs with the check's small stand-in Google apps build, not LiteGapps' own: {why}"
-            );
-            format!(
-                "the check's small stand-in build, because LiteGapps' own could not be had ({why}); \
-                 it holds no Google Play services that run, so this measures only the system with \
-                 the image laid over"
-            )
+    for line in ask("pm list packages -3").lines() {
+        let Some(package) = line.trim().strip_prefix("package:") else {
+            continue;
+        };
+        if let Err(why) = booted.adb.run(&["uninstall", package]) {
+            booted.fail(format!(
+                "removing {package}, which a check installed: {why}"
+            ));
         }
-    };
-    eprintln!("{} s: installing {gapps}", started.elapsed().as_secs());
-    let install_until = Instant::now() + Duration::from_secs(240);
-    let installed = loop {
-        let result = client(&socket, Duration::from_secs(10)).install_gapps(&mut |news| {
-            eprintln!("Google Play: {news:?}");
-        });
-        match result {
-            Ok(status) => break status,
-            Err(why) if Instant::now() >= install_until => fail(
-                format!("installing the Google apps from the mirror: {why}"),
-                &service,
-                &log,
-            ),
-            Err(why) => {
-                eprintln!("installing the Google apps from the mirror: {why}; trying again");
-                std::thread::sleep(Duration::from_secs(3));
-            }
-        }
-    };
-    if installed.package.is_none() || !installed.restart_needed {
-        fail(
-            format!(
-                "the service took the Google apps but does not say they apply from the next start: {:?}",
-                installed.package
-            ),
-            &service,
-            &log,
-        );
     }
-
-    // Android starts again, with the Google apps.
-    if let Err(why) = api.stop() {
-        fail(format!("stopping Android: {why}"), &service, &log);
-    }
-    if let Err(why) = wait_for_stop(&socket, Duration::from_secs(120), true) {
-        fail(why, &service, &log);
-    }
-    let boot = deadline
-        .saturating_duration_since(Instant::now())
-        .saturating_sub(after);
-    if let Err(why) = api.ensure_running(
-        boot,
-        || client(&socket, Duration::from_secs(10)).watch_status(),
-        |state| {
-            eprintln!("{} s: Android is {state:?}", started.elapsed().as_secs());
-        },
-    ) {
-        fail(
-            format!("Android did not become ready again with the Google apps: {why}"),
-            &service,
-            &log,
-        );
-    }
-    read_log(&socket, &log);
-    if let Err(why) = adb.connect(Duration::from_secs(120)) {
-        fail(
-            format!("adb did not reach the guest after the restart: {why}"),
-            &service,
-            &log,
-        );
-    }
-    let table = adb.shell("cat /proc/self/mountinfo").unwrap_or_default();
-    let _ = std::fs::write(dir.join("google-play-mounts.txt"), &table);
+    let table = ask("cat /proc/self/mountinfo");
+    let _ = std::fs::write(booted.dir.join("google-play-mounts.txt"), &table);
     let Some(mounted) = mounts(&table)
         .iter()
         .find(|m| m.point == GAPPS_POINT && m.kind == "erofs")
         .map(|m| format!("{} ({})", m.source, m.super_options))
     else {
-        fail(
-            format!(
-                "no Google apps image is mounted at {GAPPS_POINT}, so there is nothing to measure"
-            ),
-            &service,
-            &log,
-        );
+        booted.fail(format!(
+            "no Google apps image is mounted at {GAPPS_POINT}, so there is nothing to measure"
+        ));
     };
+    let memory_mb = ask("grep MemTotal: /proc/meminfo")
+        .split_whitespace()
+        .nth(1)
+        .and_then(|kb| kb.parse().ok())
+        .map_or(0, memory_check::mib);
+    let processors = ask("nproc").trim().parse().unwrap_or(0);
+    let gapps = std::fs::read_to_string(mirror.join(INSTALLED_BUILD))
+        .unwrap_or_else(|why| format!("an unknown build ({why})"));
     Some(GooglePlayBoot {
-        service,
-        _compositor: compositor,
-        api,
-        adb,
-        log,
-        dir,
-        started,
+        booted,
         gapps,
         mounted,
-        config,
-        settings,
-        socket,
+        memory_mb,
+        processors,
     })
 }
 
 #[test]
-fn nfr3_the_idle_reclaim_with_google_apps_is_measured_on_the_booted_image() {
-    let deadline = Instant::now() + IDLE_BUDGET;
-    let _watchdog = Watchdog::start("the idle reclaim measurement", IDLE_BUDGET + OVERRUN);
-    let Some(boot) = boot_with_google_play(
-        deadline,
-        IDLE_WINDOW + Duration::from_secs(180),
-        IDLE_MEMORY_MB,
-        IDLE_PROCESSORS,
-        "",
-        false,
-    ) else {
+fn nfr3_the_idle_time_with_google_apps_is_measured_on_the_booted_image() {
+    let Some(boot) = with_google_play("idle", IDLE_BUDGET) else {
         return;
     };
-    let GooglePlayBoot {
-        service,
-        adb,
-        log,
-        dir,
-        started,
-        gapps,
-        mounted,
-        ..
-    } = &boot;
+    let booted = &boot.booted;
 
     // Five minutes with no app window open, sampled from inside the guest.
-    let sampler = dir.join("idle-sampler.sh");
+    let sampler = booted.dir.join("idle-sampler.sh");
     std::fs::write(&sampler, idle_reclaim::SAMPLER).unwrap();
-    if let Err(why) = adb.run(&["push", &sampler.to_string_lossy(), SAMPLER_GUEST]) {
-        fail(
-            format!("putting the sampler in the guest: {why}"),
-            service,
-            log,
-        );
+    if let Err(why) = booted
+        .adb
+        .run(&["push", &sampler.to_string_lossy(), SAMPLER_GUEST])
+    {
+        booted.fail(format!("putting the sampler in the guest: {why}"));
     }
-    eprintln!(
-        "{} s: watching the idle reclaim for {} s",
-        started.elapsed().as_secs(),
-        IDLE_WINDOW.as_secs()
-    );
+    let from = booted.log.now();
     let command = format!(
         "sh {SAMPLER_GUEST} {} {IDLE_SNAPSHOT_EVERY}",
         IDLE_WINDOW.as_secs()
     );
-    let raw = match adb.run_for(&["shell", &command], IDLE_WINDOW + Duration::from_secs(120)) {
-        Ok(out) => String::from_utf8_lossy(&out).into_owned(),
-        Err(why) => fail(format!("the idle sampler: {why}"), service, log),
-    };
-    let _ = std::fs::write(dir.join("idle-reclaim-samples.txt"), &raw);
-    let guest_log = adb
+    let raw = booted
+        .adb
+        .shell_for(&command, IDLE_WINDOW + Duration::from_secs(120))
+        .unwrap_or_else(|why| booted.fail(format!("the idle sampler: {why}")));
+    let _ = std::fs::write(booted.dir.join("idle-reclaim-samples.txt"), &raw);
+    // The clock the sampler reads, which the log that is followed does not have.
+    let guest_log = booted
+        .adb
         .shell("logcat -d -b kernel -b main -b system -v monotonic")
         .unwrap_or_default();
-    let _ = std::fs::write(dir.join("idle-reclaim-log.txt"), &guest_log);
+    let _ = std::fs::write(booted.dir.join("idle-reclaim-log.txt"), &guest_log);
+    eprintln!("Android logged {} lines meanwhile", booted.log.now() - from);
 
     let record = idle_reclaim::parse(&raw);
     let events = idle_reclaim::log_events(&guest_log);
     let report = idle_reclaim::report(
         &record,
         &events,
-        &format!("{gapps}, its image mounted from {mounted}"),
-        IDLE_MEMORY_MB,
-        IDLE_PROCESSORS,
+        &format!("{}, its image mounted from {}", boot.gapps, boot.mounted),
+        boot.memory_mb,
+        boot.processors,
     );
-    let _ = std::fs::write(dir.join("idle-reclaim.md"), &report.markdown);
+    let _ = std::fs::write(booted.dir.join("idle-reclaim.md"), &report.markdown);
     let _ = std::fs::write(
-        dir.join("idle-reclaim.json"),
+        booted.dir.join("idle-reclaim.json"),
         serde_json::to_string_pretty(&report.json).unwrap_or_default(),
     );
     println!("{}", report.markdown);
     if record.looks.len() < 10 {
-        fail(
-            format!(
-                "the idle sampler gave {} looks in {} s, too few to measure; its output is in idle-reclaim-samples.txt",
-                record.looks.len(),
-                IDLE_WINDOW.as_secs()
-            ),
-            service,
-            log,
-        );
+        booted.fail(format!(
+            "the idle sampler gave {} looks in {} s, too few to measure; its output is in idle-reclaim-samples.txt",
+            record.looks.len(),
+            IDLE_WINDOW.as_secs()
+        ));
     }
     // The one boot with a Play services that runs: none of its alarms, nor any other, may
     // retry as Play services' flag sync did while it could not write DeviceConfig.
     let mut storms = Vec::new();
-    alarm_storm_problems(adb, &dir.join("idle-reclaim-alarms.txt"), &mut storms);
-    if !storms.is_empty() {
-        fail(storms.join("\n"), service, log);
-    }
+    alarm_storm_problems(
+        &booted.adb,
+        &booted.dir.join("idle-reclaim-alarms.txt"),
+        &mut storms,
+    );
+    conclude(booted, storms);
 }
 
-/// The memory measurement, both boots, LiteGapps' download, the kernel and system_server
-/// reports and the part after the window closes included, stays under twenty-nine minutes,
-/// inside the job's thirty-four.
-const MEMORY_BUDGET: Duration = Duration::from_secs(1740);
+/// The memory measurement, the kernel and system_server reports and the part after the window
+/// closes included, stays under fifteen minutes.
+const MEMORY_BUDGET: Duration = Duration::from_secs(900);
 /// How long the heap dump of system_server, and then copying it out, may each take.
 const HEAP_DUMP_WAIT: Duration = Duration::from_secs(60);
-/// The zram writeback's times for this check, on the guest's kernel command line: a writeback
-/// 30 s after no app is in use, of pages unused for 60 s. The defaults (four minutes each) are
-/// longer than the check can wait.
-const MEMORY_WRITEBACK_CMDLINE: &str =
-    "androidboot.dsa.zram_writeback_after=30 androidboot.dsa.zram_writeback_age=60";
-/// How long after the window closes the check waits for the first zram writeback: the daemon
-/// looks every 30 s and waits 30 s of no app in use.
-const MEMORY_WRITEBACK_WAIT: Duration = Duration::from_secs(150);
-/// The readings after the window closed and the writeback ran, and how far apart.
+/// How long the service may take to say that Android dozes after its last window closed.
+const MEMORY_DOZE_WAIT: Duration = Duration::from_secs(180);
+/// The readings once Android dozes, [`MEMORY_EVERY`] apart.
 const MEMORY_IDLE_READINGS: u32 = 3;
 /// The app whose window is open while the memory is read: the simple app the one-window target
 /// is set for.
@@ -3006,30 +2820,14 @@ const MEMORY_SETTLE: Duration = Duration::from_secs(60);
 const MEMORY_READINGS: u32 = 6;
 const MEMORY_EVERY: Duration = Duration::from_secs(10);
 
-/// The service's own process (`dsa-linux-hostd`), which the host's snapshot does not list.
-fn service_memory() -> memory_check::ServiceMemory {
-    let Ok(entries) = std::fs::read_dir("/proc") else {
-        return memory_check::ServiceMemory::default();
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let named = std::fs::read_to_string(path.join("comm"))
-            .is_ok_and(|name| name.trim() == "dsa-linux-hostd");
-        if !named {
-            continue;
-        }
-        let status = std::fs::read_to_string(path.join("status")).unwrap_or_default();
-        let resident_kb = dsa_host_linux::memory::resident_kb(&status).unwrap_or(0);
-        let private_kb = std::fs::read_to_string(path.join("smaps_rollup"))
-            .ok()
-            .and_then(|text| dsa_host_linux::memory::private_kb(&text))
-            .unwrap_or(resident_kb);
-        return memory_check::ServiceMemory {
-            resident_kb,
-            private_kb,
-        };
-    }
-    memory_check::ServiceMemory::default()
+/// What the service's own process has alone, in KiB: the host's snapshot does not list it, and
+/// only an administrator may look into it.
+fn service_memory() -> Result<u64, String> {
+    let rollup = run_as_admin(
+        "cat /proc/$(systemctl show --property MainPID --value dsa-hostd.service)/smaps_rollup",
+    )?;
+    dsa_host_linux::memory::private_kb(&rollup)
+        .ok_or_else(|| format!("the service's memory is not in {rollup:?}"))
 }
 
 /// How long the guest has to write its kernel memory report once asked.
@@ -3038,18 +2836,18 @@ const KERNEL_REPORT_WAIT: Duration = Duration::from_secs(60);
 /// Asks the guest for its kernel memory report (root reads the slab caches, vmalloc users and
 /// threads, which the shell cannot) and waits for it in the kernel log. The log goes to
 /// `memory-kernel-log.txt` and the report's lines to `memory-kernel.txt`.
-fn kernel_memory_report(adb: &Adb, dir: &Path) -> Result<Vec<String>, String> {
+fn kernel_memory_report(booted: &Booted) -> Result<Vec<String>, String> {
+    let dir = &booted.dir;
+    let from = booted.log.now();
     let property = memory_check::KERNEL_REPORT_PROPERTY;
-    adb.shell(&format!("setprop {property} 0; setprop {property} 1"))?;
-    // logcat prints what the kernel log holds, then follows it, and ends at the first line
-    // that closes a report (-m 1 with -e): now, or once the guest writes it. Past the wait adb
-    // is stopped, and the log read below says what happened instead.
+    booted
+        .adb
+        .shell(&format!("setprop {property} 0; setprop {property} 1"))?;
     let end = format!("{}end", memory_check::KERNEL_REPORT_MARK);
-    let _ = adb.run_for(
-        &["shell", &format!("logcat -b kernel -m 1 -e '{end}'")],
-        KERNEL_REPORT_WAIT,
-    );
-    let log = adb.shell("logcat -d -b kernel").unwrap_or_default();
+    booted.log.wait_for(from, KERNEL_REPORT_WAIT, |line| {
+        line.contains(&end).then_some(())
+    });
+    let log = booted.log.since(from).join("\n");
     let _ = std::fs::write(dir.join("memory-kernel-log.txt"), &log);
     match memory_check::kernel_report(&log) {
         Some(lines) => {
@@ -3163,21 +2961,29 @@ fn runner_environment() -> String {
         .and_then(|kb| kb.parse::<u64>().ok())
         .map_or(0, memory_check::mib);
     format!(
-        "Linux {}, {processor} ({threads} threads), {memory_mib} MiB, crosvm over KVM",
+        "Linux {}, {processor} ({threads} threads), {memory_mib} MiB, Android's kernel as a program of it",
         kernel.trim()
     )
 }
 
+/// The memory now, as `dsa memory` reads it: what that prints, and its numbers when everything
+/// was counted.
+fn read_memory(booted: &mut Booted) -> (String, Option<memory_check::Reading>) {
+    let snapshot = match booted.api.memory() {
+        Ok(snapshot) => snapshot,
+        Err(why) => booted.fail(format!("reading the memory: {why}")),
+    };
+    let service_kb = service_memory().unwrap_or_else(|why| booted.fail(why));
+    let reading = memory_check::reading(&snapshot, service_kb);
+    (snapshot.to_string(), reading)
+}
+
 /// Opens one window of [`MEMORY_APP`], as a user does, leaves it untouched for a minute and
 /// reads the memory [`MEMORY_READINGS`] times as `dsa memory` reads it. What each reading said
-/// goes to `<name>-readings.txt` in the boot's folder.
-fn one_window_readings(boot: &mut GooglePlayBoot, name: &str) -> Vec<memory_check::Reading> {
-    eprintln!(
-        "{} s: opening {MEMORY_APP}",
-        boot.started.elapsed().as_secs()
-    );
+/// goes to `memory-readings.txt` in the check's folder.
+fn one_window_readings(boot: &mut Booted) -> Vec<memory_check::Reading> {
     // Watched before the launch, so the task's appearance is not missed.
-    let mut watch = match client(&boot.socket, Duration::from_secs(10)).watch_tasks() {
+    let mut watch = match boot.client().watch_tasks() {
         Ok(watch) => watch,
         Err(why) => boot.fail(format!("listing the tasks: {why}")),
     };
@@ -3220,390 +3026,29 @@ fn one_window_readings(boot: &mut GooglePlayBoot, name: &str) -> Vec<memory_chec
         if index > 0 {
             std::thread::sleep(MEMORY_EVERY);
         }
-        let snapshot = match boot.api.memory() {
-            Ok(snapshot) => snapshot,
-            Err(why) => boot.fail(format!("reading the memory: {why}")),
-        };
-        raw.push(snapshot.to_string());
-        if let Some(reading) = memory_check::reading(&snapshot, service_memory()) {
-            readings.push(reading);
-        }
+        let (said, reading) = read_memory(boot);
+        raw.push(said);
+        readings.extend(reading);
     }
-    let _ = std::fs::write(
-        boot.dir.join(format!("{name}-readings.txt")),
-        raw.join("\n---\n"),
-    );
+    let _ = std::fs::write(boot.dir.join("memory-readings.txt"), raw.join("\n---\n"));
     readings
-}
-
-/// What the VM's crosvm process holds by kind, from `/proc/<pid>/status`: the largest crosvm
-/// the runner has, which is the VM's main process (its device processes hold little).
-fn crosvm_resident() -> memory_check::direct_mapped::Resident {
-    let Ok(entries) = std::fs::read_dir("/proc") else {
-        return Default::default();
-    };
-    entries
-        .flatten()
-        .filter(|entry| {
-            std::fs::read_to_string(entry.path().join("comm"))
-                .is_ok_and(|name| name.trim() == "crosvm")
-        })
-        .map(|entry| {
-            let status = std::fs::read_to_string(entry.path().join("status")).unwrap_or_default();
-            memory_check::direct_mapped::resident(&status)
-        })
-        .max_by_key(|resident| resident.anon_kb + resident.file_kb + resident.shmem_kb)
-        .unwrap_or_default()
-}
-
-/// The direct-mapped measurement, its four boots, LiteGapps' download and the making of the
-/// uncompressed system disk included, stays under fifty minutes.
-const DIRECT_MAPPED_BUDGET: Duration = Duration::from_secs(3000);
-
-/// How long the service may take to make and check the uncompressed system disk.
-const DIRECT_MAPPED_DISK_WAIT: Duration = Duration::from_secs(900);
-
-/// Stops Android and starts it again in the same service, and connects adb again.
-fn restart_android(boot: &mut GooglePlayBoot, within: Duration, why: &str) {
-    eprintln!(
-        "{} s: starting Android again {why}",
-        boot.started.elapsed().as_secs()
-    );
-    if let Err(error) = boot.api.stop() {
-        boot.fail(format!("stopping Android: {error}"));
-    }
-    if let Err(error) = wait_for_stop(&boot.socket, Duration::from_secs(120), false) {
-        boot.fail(error);
-    }
-    let started = boot.started;
-    if let Err(error) = boot.api.ensure_running(
-        within,
-        || client(&boot.socket, Duration::from_secs(10)).watch_status(),
-        |state| {
-            eprintln!("{} s: Android is {state:?}", started.elapsed().as_secs());
-        },
-    ) {
-        boot.fail(format!("Android did not become ready {why}: {error}"));
-    }
-    if let Err(error) = boot.adb.connect(Duration::from_secs(120)) {
-        boot.fail(format!("adb did not reach the guest {why}: {error}"));
-    }
-}
-
-/// What a boot says of its verified boot: `ro.boot.avb_version` and the kernel log's lines
-/// about AVB and dm-verity.
-fn verified_boot(adb: &Adb) -> (String, Vec<String>) {
-    let version = adb
-        .shell("getprop ro.boot.avb_version")
-        .unwrap_or_default()
-        .trim()
-        .to_string();
-    let log = adb.shell("logcat -d -b kernel").unwrap_or_default();
-    let lines = log
-        .lines()
-        .filter(|line| {
-            let line = line.to_ascii_lowercase();
-            line.contains("avb") || line.contains("verity")
-        })
-        .map(str::to_string)
-        .collect();
-    (version, lines)
-}
-
-#[test]
-fn nfr1_nfr2_the_direct_mapped_disks_are_measured_against_the_cached_ones_on_the_booted_image() {
-    // The same image twice: its system and add-on disks first on virtio-pmem, mapped with DAX
-    // (Google Play is installed in this mode), then on virtio-blk, cached by the guest, with
-    // Google Play and one app window both times. It fails only when the mapped boot did not map
-    // its read-only partitions; the numbers are reported, not judged.
-    let deadline = Instant::now() + DIRECT_MAPPED_BUDGET;
-    let _watchdog = Watchdog::start(
-        "the direct-mapped measurement",
-        DIRECT_MAPPED_BUDGET + OVERRUN,
-    );
-    let one_window =
-        MEMORY_APP_WAIT + MEMORY_SETTLE + MEMORY_EVERY * MEMORY_READINGS + Duration::from_secs(60);
-    // The making of the disk and a boot, the mapped measurement, then a boot and the cached
-    // measurement, and the guest's report of its disks' read-only flags.
-    let after =
-        DIRECT_MAPPED_DISK_WAIT + one_window * 2 + KERNEL_REPORT_WAIT + Duration::from_secs(720);
-    let Some(mut boot) =
-        boot_with_google_play(deadline, after, IDLE_MEMORY_MB, IDLE_PROCESSORS, "", true)
-    else {
-        return;
-    };
-    // The image is the published one, compressed: the service makes its uncompressed system
-    // disk in the background while Android runs from the image's own, and the next start of
-    // Android maps it.
-    let image = PathBuf::from(std::env::var_os("DSA_WIDGET_TEST_IMAGE").expect("named above"));
-    let manifest: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(image.join("image.json")).unwrap()).unwrap();
-    if manifest["direct_mapped"]["system_disk"].is_null() {
-        boot.fail(
-            "the image's image.json describes no direct-mapped system disk (dsa-release \
-             direct-mapped did not record one)"
-                .into(),
-        );
-    }
-    let version = manifest["version"].as_str().unwrap_or_default().to_string();
-    let copy = boot
-        .dir
-        .join("machine")
-        .join("direct-mapped")
-        .join(format!("{version}.img"));
-    let record = copy.with_extension("img.json");
-    let waited = Instant::now();
-    if !boot_check::wait_for_path(&record, waited + DIRECT_MAPPED_DISK_WAIT) {
-        boot.fail(format!(
-            "the service did not make and check the direct-mapped system disk {} within {} s",
-            copy.display(),
-            DIRECT_MAPPED_DISK_WAIT.as_secs()
-        ));
-    }
-    let made_in = waited.elapsed();
-    let (_, before) = dsa_host_vm::direct_mapped_disk::file_sha256(&copy).unwrap();
-    let made = format!(
-        "{} bytes, ready {} s after Android first booted with Google Play; SHA-256 {before}",
-        std::fs::metadata(&copy).map(|m| m.len()).unwrap_or(0),
-        made_in.as_secs()
-    );
-    eprintln!("the direct-mapped system disk: {made}");
-    let _ = std::fs::write(boot.dir.join("direct-mapped-disk.txt"), &made);
-    // The boot before it, from the image's own disk, checked its verified boot data.
-    let (cached_avb, cached_avb_lines) = verified_boot(&boot.adb);
-    let rest = deadline
-        .saturating_duration_since(Instant::now())
-        .saturating_sub(one_window * 2 + Duration::from_secs(420));
-    restart_android(&mut boot, rest, "with its disks mapped");
-    let mapped_table = boot
-        .adb
-        .shell("cat /proc/self/mountinfo")
-        .unwrap_or_default();
-    let _ = std::fs::write(boot.dir.join("direct-mapped-mounts.txt"), &mapped_table);
-    let devices = boot
-        .adb
-        .shell(
-            "ls -l /sys/block /dev/block/by-name; getprop ro.boot.boot_devices; \
-             getprop ro.boot.fstab_suffix; getprop ro.boot.dsa.direct_mapped; \
-             getprop ro.boot.dsa.gapps_image",
-        )
-        .unwrap_or_default();
-    let _ = std::fs::write(boot.dir.join("direct-mapped-devices.txt"), &devices);
-    let kernel = boot
-        .adb
-        .shell("logcat -d -b kernel -v monotonic")
-        .unwrap_or_default();
-    let dax_lines: Vec<&str> = kernel
-        .lines()
-        .filter(|line| {
-            let line = line.to_ascii_lowercase();
-            line.contains("dax") || line.contains("pmem") || line.contains("nvdimm")
-        })
-        .collect();
-    let _ = std::fs::write(
-        boot.dir.join("direct-mapped-kernel.txt"),
-        dax_lines.join("\n"),
-    );
-    let mapped_mounts = memory_check::direct_mapped::erofs_mounts(&mapped_table);
-    let problems = memory_check::direct_mapped::mapping_problems(&mapped_mounts, GAPPS_POINT);
-    if !problems.is_empty() {
-        boot.fail(format!(
-            "the direct-mapped boot did not map its read-only disks:\n{}\nthe kernel said:\n{}",
-            problems.join("\n"),
-            dax_lines.join("\n")
-        ));
-    }
-    // The mapped boot still checks the verified boot data as the boot from the image's own
-    // disk did: first stage init opens it for odm, which keeps dm-verity.
-    let (mapped_avb, mapped_avb_lines) = verified_boot(&boot.adb);
-    let _ = std::fs::write(
-        boot.dir.join("direct-mapped-avb.txt"),
-        format!(
-            "image's own disk: ro.boot.avb_version={cached_avb}\n{}\n\nmapped: \
-             ro.boot.avb_version={mapped_avb}\n{}\n",
-            cached_avb_lines.join("\n"),
-            mapped_avb_lines.join("\n")
-        ),
-    );
-    if mapped_avb.is_empty() || mapped_avb != cached_avb {
-        boot.fail(format!(
-            "the direct-mapped boot reports ro.boot.avb_version {mapped_avb:?}, the boot from the \
-             image's own disk {cached_avb:?}: its verified boot data was not checked the same \
-             way (direct-mapped-avb.txt)"
-        ));
-    }
-    if !cached_avb_lines.is_empty() && mapped_avb_lines.is_empty() {
-        boot.fail(
-            "the direct-mapped boot's kernel log has no AVB or dm-verity line, and the boot from \
-             the image's own disk had some (direct-mapped-avb.txt)"
-                .into(),
-        );
-    }
-    // The persistent memory disks are read only in the guest, and a write to one does not
-    // reach the host's file. SELinux does not let the shell read a disk's ro flag in sysfs, so
-    // the guest's kernel memory report, which runs as root, reads the flags.
-    let (read_only, problems) = match kernel_memory_report(&boot.adb, &boot.dir) {
-        Ok(lines) => (
-            lines
-                .iter()
-                .filter(|l| l.contains("block-read-only"))
-                .cloned()
-                .collect::<Vec<_>>()
-                .join("\n"),
-            memory_check::persistent_memory_problems(&lines),
-        ),
-        Err(why) => (
-            String::new(),
-            vec![format!(
-                "the guest's kernel memory report did not come: {why}"
-            )],
-        ),
-    };
-    let write = boot
-        .adb
-        .shell("dd if=/dev/zero of=/dev/block/pmem0 bs=4096 count=1 seek=1 2>&1; echo status $?")
-        .unwrap_or_default();
-    let _ = std::fs::write(
-        boot.dir.join("direct-mapped-read-only.txt"),
-        format!("{read_only}\n---\n{write}"),
-    );
-    if !problems.is_empty() {
-        boot.fail(format!(
-            "the guest's persistent memory disks are not all read only:\n{}\n\
-             the guest's report:\n{read_only}",
-            problems.join("\n")
-        ));
-    }
-    let mapped = one_window_readings(&mut boot, "direct-mapped");
-    let mapped_crosvm = crosvm_resident();
-    let (_, after_boot) = dsa_host_vm::direct_mapped_disk::file_sha256(&copy).unwrap();
-    if after_boot != before {
-        boot.fail(format!(
-            "the direct-mapped system disk changed while the guest mapped it: SHA-256 {before} \
-             before, {after_boot} after"
-        ));
-    }
-
-    // The service again with the disks on virtio-blk; Google Play stays installed.
-    eprintln!(
-        "{} s: starting Android again with its disks cached",
-        boot.started.elapsed().as_secs()
-    );
-    if let Err(why) = boot.api.stop() {
-        boot.fail(format!("stopping Android: {why}"));
-    }
-    if let Err(why) = wait_for_stop(&boot.socket, Duration::from_secs(120), false) {
-        boot.fail(why);
-    }
-    boot.settings["direct_mapped_images"] = serde_json::Value::Bool(false);
-    std::fs::write(&boot.config, boot.settings.to_string()).unwrap();
-    // The old service ends before the new one takes its socket: a stand-in that exits at once
-    // takes its place first, which stops it.
-    boot.service = Service::spawn(&mut Command::new("true"), boot.dir.join("between.log"));
-    let _ = std::fs::remove_file(&boot.socket);
-    boot.service = Service::spawn(
-        Command::new(env!("CARGO_BIN_EXE_dsa-linux-hostd"))
-            .arg("--config")
-            .arg(&boot.config),
-        boot.dir.join("hostd-cached.log"),
-    );
-    boot.api = client(&boot.socket, Duration::from_secs(30));
-    read_log(&boot.socket, &boot.log);
-    let rest = deadline
-        .saturating_duration_since(Instant::now())
-        .saturating_sub(one_window + Duration::from_secs(60));
-    let started = boot.started;
-    if let Err(why) = boot.api.ensure_running(
-        rest,
-        || client(&boot.socket, Duration::from_secs(10)).watch_status(),
-        |state| {
-            eprintln!("{} s: Android is {state:?}", started.elapsed().as_secs());
-        },
-    ) {
-        boot.fail(format!(
-            "Android did not become ready with its disks cached: {why}"
-        ));
-    }
-    if let Err(why) = boot.adb.connect(Duration::from_secs(120)) {
-        boot.fail(format!(
-            "adb did not reach the guest after the restart: {why}"
-        ));
-    }
-    let cached_table = boot
-        .adb
-        .shell("cat /proc/self/mountinfo")
-        .unwrap_or_default();
-    let _ = std::fs::write(boot.dir.join("cached-mounts.txt"), &cached_table);
-    let cached_mounts = memory_check::direct_mapped::erofs_mounts(&cached_table);
-    if cached_mounts.iter().any(|m| m.dax) {
-        boot.fail(
-            "the boot with the setting off still mapped a disk with DAX; see cached-mounts.txt"
-                .into(),
-        );
-    }
-    let cached = one_window_readings(&mut boot, "cached");
-    let cached_crosvm = crosvm_resident();
-
-    let google_play = format!("{}, its image mounted from {}", boot.gapps, boot.mounted);
-    let environment = runner_environment();
-    let setting = memory_check::Setting {
-        google_play: &google_play,
-        app: "Settings",
-        memory_mb: IDLE_MEMORY_MB,
-        processors: IDLE_PROCESSORS,
-        environment: &environment,
-    };
-    let Some(report) = memory_check::direct_mapped::report(
-        &memory_check::direct_mapped::Boot {
-            readings: &cached,
-            crosvm: cached_crosvm,
-            mounts: &cached_mounts,
-        },
-        &memory_check::direct_mapped::Boot {
-            readings: &mapped,
-            crosvm: mapped_crosvm,
-            mounts: &mapped_mounts,
-        },
-        &setting,
-    ) else {
-        boot.fail(
-            "a boot had no reading with both the guest's report and the VM's process, so \
-             nothing was measured; they are in direct-mapped-readings.txt and cached-readings.txt"
-                .into(),
-        );
-    };
-    let _ = std::fs::write(boot.dir.join("direct-mapped.md"), &report.markdown);
-    let _ = std::fs::write(
-        boot.dir.join("direct-mapped.json"),
-        serde_json::to_string_pretty(&report.json).unwrap_or_default(),
-    );
-    println!("{}", report.markdown);
 }
 
 #[test]
 fn nfr1_the_memory_with_google_play_and_one_app_window_is_measured_on_the_booted_image() {
-    let deadline = Instant::now() + MEMORY_BUDGET;
-    let _watchdog = Watchdog::start("the memory measurement", MEMORY_BUDGET + OVERRUN);
-    let after = MEMORY_APP_WAIT
-        + MEMORY_SETTLE
-        + MEMORY_EVERY * (MEMORY_READINGS + MEMORY_IDLE_READINGS)
-        + MEMORY_WRITEBACK_WAIT
-        + KERNEL_REPORT_WAIT
-        + HEAP_DUMP_WAIT * 2
-        + Duration::from_secs(180);
-    let Some(mut boot) = boot_with_google_play(
-        deadline,
-        after,
-        IDLE_MEMORY_MB,
-        IDLE_PROCESSORS,
-        MEMORY_WRITEBACK_CMDLINE,
-        false,
-    ) else {
+    let Some(google_play) = with_google_play("memory", MEMORY_BUDGET) else {
         return;
     };
-    let readings = one_window_readings(&mut boot, "memory");
+    let GooglePlayBoot {
+        booted: mut boot,
+        gapps,
+        mounted,
+        memory_mb,
+        processors,
+    } = google_play;
+    let readings = one_window_readings(&mut boot);
     // What the kernel's part is made of, read by root in the guest right after the readings.
-    let kernel = kernel_memory_report(&boot.adb, &boot.dir);
+    let kernel = kernel_memory_report(&boot);
     let dumpsys = boot.adb.shell("dumpsys meminfo").unwrap_or_default();
     let _ = std::fs::write(boot.dir.join("memory-dumpsys.txt"), &dumpsys);
     let pss = memory_check::pss_by_process(&dumpsys);
@@ -3611,19 +3056,19 @@ fn nfr1_the_memory_with_google_play_and_one_app_window_is_measured_on_the_booted
 
     let baseline: serde_json::Value =
         serde_json::from_str(memory_check::BASELINE).expect("the memory baseline is JSON");
-    let google_play = format!("{}, its image mounted from {}", boot.gapps, boot.mounted);
+    let google_play = format!("{gapps}, its image mounted from {mounted}");
     let environment = runner_environment();
     let setting = memory_check::Setting {
         google_play: &google_play,
         app: "Settings",
-        memory_mb: IDLE_MEMORY_MB,
-        processors: IDLE_PROCESSORS,
+        memory_mb,
+        processors,
         environment: &environment,
     };
     let Some(mut report) = memory_check::report(&readings, &pss, &baseline, &setting) else {
         boot.fail(format!(
-            "none of the {MEMORY_READINGS} readings had both the guest's report and the VM's \
-             process, so nothing was measured; they are in memory-readings.txt"
+            "none of the {MEMORY_READINGS} readings had both the guest's report and its \
+             kernel's, so nothing was measured; they are in memory-readings.txt"
         ));
     };
     report.markdown.push('\n');
@@ -3644,62 +3089,38 @@ fn nfr1_the_memory_with_google_play_and_one_app_window_is_measured_on_the_booted
     report.markdown.push_str(&system_server_md);
     report.json["system_server"] = system_server_json;
 
-    // The window closes: the idle reclaim, the free pages reported again, and the zram
-    // writeback, at the times the boot set. The numbers again, beside the ones above.
+    // The window closes, and Android dozes. The numbers again, beside the ones above.
     let closed = Instant::now();
-    match boot.api.tasks() {
-        Ok(list) => {
-            for task in list.tasks.iter().filter(|t| t.package_name == MEMORY_APP) {
-                if let Err(why) = boot.api.close_task(task.task_id) {
-                    boot.fail(format!("closing {MEMORY_APP}'s window: {why}"));
-                }
-            }
-        }
-        Err(why) => boot.fail(format!("listing the tasks: {why}")),
-    }
-    let guest_log = || {
-        boot.adb
-            .shell("logcat -d -b kernel -b main -v monotonic")
-            .unwrap_or_default()
+    let mut status = match boot.client().watch_status() {
+        Ok(status) => status,
+        Err(why) => boot.fail(format!("reading the status: {why}")),
     };
-    // logcat prints what the logs hold, then follows them, and ends at the first line of a
-    // writeback or of zram having no backing device (-m 1 with -e): now, or once it comes.
-    // Past the wait adb is stopped, and the log read after the readings says what happened.
-    let _ = boot.adb.run_for(
-        &[
-            "shell",
-            "logcat -b kernel -b main -v monotonic -m 1 -e \
-             'zram writeback: wrote |zram has no backing |cannot read zram.s backing device'",
-        ],
-        MEMORY_WRITEBACK_WAIT.saturating_sub(closed.elapsed()),
-    );
-    // The reclaim and the rereport after the writeback settle before the readings.
-    std::thread::sleep(MEMORY_EVERY);
+    if let Err(why) = boot.close_windows(MEMORY_APP_WAIT) {
+        boot.fail(why);
+    }
+    loop {
+        match status.next_status(closed + MEMORY_DOZE_WAIT) {
+            Ok(now) if now.state == SessionState::Dozing => break,
+            Ok(_) => {}
+            Err(why) => boot.fail(format!(
+                "Android does not doze after its last window closed: {why}"
+            )),
+        }
+    }
     let mut idle_readings = Vec::new();
     let mut idle_raw = Vec::new();
-    for index in 0..MEMORY_IDLE_READINGS {
-        if index > 0 {
-            std::thread::sleep(MEMORY_EVERY);
-        }
-        let snapshot = match boot.api.memory() {
-            Ok(snapshot) => snapshot,
-            Err(why) => boot.fail(format!("reading the memory after the window closed: {why}")),
-        };
-        idle_raw.push(snapshot.to_string());
-        if let Some(reading) = memory_check::reading(&snapshot, service_memory()) {
-            idle_readings.push(reading);
-        }
+    for _ in 0..MEMORY_IDLE_READINGS {
+        std::thread::sleep(MEMORY_EVERY);
+        let (said, reading) = read_memory(&mut boot);
+        idle_raw.push(said);
+        idle_readings.extend(reading);
     }
-    let waited = closed.elapsed().as_secs();
-    let log = guest_log();
     let _ = std::fs::write(
         boot.dir.join("memory-idle-readings.txt"),
         idle_raw.join("\n---\n"),
     );
-    let _ = std::fs::write(boot.dir.join("memory-guest-log.txt"), &log);
-    let runs = memory_check::writeback_runs(&log);
     let mut problems = Vec::new();
-    match memory_check::idle_report(&readings, &idle_readings, &runs, waited) {
+    match memory_check::idle_report(&readings, &idle_readings, closed.elapsed().as_secs()) {
         Some(idle) => {
             report.markdown.push('\n');
             report.markdown.push_str(&idle.markdown);
@@ -3707,22 +3128,8 @@ fn nfr1_the_memory_with_google_play_and_one_app_window_is_measured_on_the_booted
         }
         None => problems.push(format!(
             "none of the {MEMORY_IDLE_READINGS} readings after the window closed had both the \
-             guest's report and the VM's process; they are in memory-idle-readings.txt"
+             guest's report and its kernel's; they are in memory-idle-readings.txt"
         )),
-    }
-    // A guest whose zram has no backing file keeps all of zram in memory: the image or the
-    // kernel lost what the writeback needs.
-    if memory_check::no_backing_file(&log) {
-        problems.push(
-            "the guest's zram has no backing file, so no writeback can run; the guest's log is \
-             in memory-guest-log.txt"
-                .to_string(),
-        );
-    } else if runs.is_empty() {
-        println!(
-            "::warning::no zram writeback ran within {} s of the window closing; the guest's log is in memory-guest-log.txt",
-            MEMORY_WRITEBACK_WAIT.as_secs()
-        );
     }
 
     let _ = std::fs::write(boot.dir.join("memory.md"), &report.markdown);

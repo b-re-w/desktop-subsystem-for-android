@@ -26,7 +26,9 @@ guest are platform neutral so Linux and macOS hosts can follow.
 - `docs/INTENT.md`: why the project exists, decisions (D1 onward), rejected alternatives.
 - `docs/RESEARCH.md`: the investigations behind decisions: what was checked, how, and what
   was found.
-- `docs/SPEC.md`: requirements (`FR-*`, `NFR-*`, `PR-*`) with acceptance criteria.
+- `docs/SPEC.md`: requirements with acceptance criteria. `X-FR-*` and `X-NFR-*` are the
+  shared core's, with the same number and text in both repositories (a core change edits both).
+  DSA's own are `FR-*`, `NFR-*` and `PR-*`; DSX's are `L-*`, `W-*` and `G-*`.
 - `docs/INTENT_legacy.md`, `docs/SPEC_legacy.md`: the VM structure `preview` ships up to 1.2.x,
   with the old IDs that existing test names use.
 - `PROJECT.md`: the roadmap: what comes next, deferred work, and questions not decided yet.
@@ -82,6 +84,21 @@ This file is shared by both repositories and kept identical in them (rule 5).
    The protocol and other code every layer uses sit beside the layers in `dsx/`. What a
    subsystem must implement for itself depends on the core and stays in
    `subsystems/<name>/`. A subsystem never keeps its own copy of something the core has.
+
+   **What the core has is used, by every subsystem** (owner, 2026-12-26). DSL kept a whole
+   distribution in one sparse file of 1 TiB, although the core had the file system that the
+   owner had chosen for every guest's files, and DSL's kernel was even built with it. Nobody
+   had looked, and the review looked only at whether it started. So:
+   - **Before the first line** of a subsystem's feature, its agent lists what `dsx/` has for it
+     and which decisions in `docs/INTENT.md` (of both repositories) speak of it. A brief
+     names them, or says that there are none and where this was looked up.
+   - **The pull request has that list**: for each part of the core that touches the feature,
+     used and where, or not used and why.
+   - "Not used" has two good reasons: only another guest needs it, or it does not fit yet. In
+     the second case the core is changed so that it fits. A second way beside it is not
+     written, not even for the time being.
+   - **The dispatching session checks the list against `dsx/` itself before merging.** Without
+     the list, or with a second version of something the core has, the change goes back.
 4. **Operating system differences are files, named the Kotlin Multiplatform way.** Inside a
    layer, the code common to every host has the plain name, and the code for one host or
    one family of hosts has the source set's name as a suffix, as Kotlin's coding conventions
@@ -332,7 +349,8 @@ These bind the agent and whoever dispatches it equally.
    no host process starts is not delivered. The test is whether someone can use what you
    built without writing the missing piece themselves.
 3. **Whoever reads the report is bound by the same rule.** An "out of scope" in a report is
-   not an answer to be relayed onward; it is a thing to send back.
+   not an answer to be relayed onward; it is a thing to send back. A report of deleted code
+   comes with the list of "Removing or replacing code" 1, and is not accepted without it.
 4. **A background agent never waits on, watches, starts or re-runs CI, and never merges just
    to get a CI run.** It finishes when its change is merged and reports what was not verified.
    The dispatching session checks CI and screenshots on the newest `develop` commit, and sends
@@ -351,8 +369,8 @@ These bind the agent and whoever dispatches it equally.
    (approved on 2026-12-19) its `kernel-c` kind, which compiles the kernel C and assembly
    files you changed under `dsx/kernel/linux/` in the build environment that
    `scripts/kernel-toolchain.ps1` makes inside `.scratch/`. The script runs them on four
-   cores at the lowest priority and one at a time across all worktrees, so the owner's work
-   keeps the rest of the machine; never run those commands any other way. Running tests,
+   cores each at the lowest priority and at most two at a time across all worktrees (approved on
+   2026-12-25; of the kernel's kind one), so the owner's work keeps the rest of the machine; never run those commands any other way. Running tests,
    `cargo build` of binaries for use, Gradle, Swift, the Android image, a link of the guest
    kernel and gfxstream stay forbidden. A clean check is not a test result: CI still decides.
 8. **No avoidable cost, and none hidden.** Take the event the OS, the framework or the guest
@@ -389,6 +407,48 @@ agent with its own idea of the original behaviour, left the windows worse than 1
    compares the captures with 1.0.0. Until then the change is "merged, not verified".
 4. **A requirement does not move to fit the code.** If SPEC and the owner's description
    disagree, ask; do not edit FR-4 to match an implementation.
+
+## Removing or replacing code
+
+These come from 2026-12-23. Taking the VM out of the Windows host on 2026-12-20 also took out
+features that have nothing to do with a VM: the add-on disk (Google Play, ARM translation),
+the reasons a boot stalls or virtualization is off, freeze, the power hints. Hiding `su` was
+never carried to the new kernel. The work had been sorted by the file the code sat in ("the VM's
+modules"), not by what it did for the user. The traits' default methods did nothing, so a
+launcher without a feature still compiled. Its tests were deleted with it. The dispatching
+session looked at the build and the boot, and passed over a commit body that named the loss.
+Nobody noticed for three days, until the owner asked.
+
+1. **List behaviours, not files, before anything is deleted.** The list has a line for each
+   thing the code does that a user, an app or another part can notice: a feature, an event, a
+   message, a setting, a reason shown, a limit, memory given back. Each line gives its SPEC
+   item (or says that it has none), where it lives after the change, and the test that holds
+   it there. The list goes into the pull request. Code that sits in a part to be removed is
+   not removable for that reason.
+2. **"Only the old structure needs it" has to be shown.** Say what a user would lose without
+   it. If the answer is a behaviour the SPEC or 1.0.0 has, it is moved, not deleted. A brief
+   never calls something removable before its SPEC item was read, and an agent that finds such
+   an error in its brief stops there and says so.
+3. **The new home comes first.** Code goes only when its behaviour works in its new place, in
+   the same pull request or an earlier one that is merged. A gap that is meant to be filled
+   later is not deleted yet.
+4. **What is missing does not compile.** A trait that a host or a launcher implements has no
+   default method that quietly does nothing or answers "not supported". One that truly has
+   nothing to give says so in its own code, with the reason.
+5. **A test is deleted only with its successor named.** The list of (1) has every deleted or
+   renamed test, with the test that now covers the same behaviour, or why the behaviour is gone.
+   A test the SPEC names is never left without one: a rename changes the name in the SPEC in
+   the same pull request, and a requirement without a test goes to the owner.
+6. **The dispatching session checks the list itself before merging.** It compares the list with
+   the deleted lines, the deleted tests and the SPEC items they name, and reads every "removed"
+   in a commit body as a question. A build, a boot and a green CI do not answer it: they cannot
+   show a feature that is gone together with its test. Without the list, or with a line that has
+   no new home, the change goes back.
+7. **A replacement is finished when it does what the old one did.** Before a part of a new
+   structure is called done, it is compared with 1.0.0 and with each SPEC item it carries,
+   including what the structure promises (no second copy of a file, memory given back, events
+   and no timers). A promise that was not measured or tested stays open in `PROJECT.md`, by
+   name.
 
 ## Answering the owner
 

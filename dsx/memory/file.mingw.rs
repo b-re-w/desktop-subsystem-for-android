@@ -1,12 +1,12 @@
 //! A file as memory on Windows: a section of the file, and views of it.
 
-use crate::VIEW;
+use super::SHOWN;
 use std::fs::File;
 use std::io::{Error, ErrorKind, Result};
 use std::os::windows::io::AsRawHandle;
 use windows_sys::Win32::Foundation::{CloseHandle, ERROR_ACCESS_DENIED, HANDLE};
 use windows_sys::Win32::System::Memory::{
-    CreateFileMappingW, MapViewOfFile, UnmapViewOfFile, VirtualQuery, FILE_MAP_READ,
+    CreateFileMappingW, MapViewOfFile, UnmapViewOfFile, VirtualQuery, VirtualUnlock, FILE_MAP_READ,
     FILE_MAP_WRITE, MEMORY_BASIC_INFORMATION, MEMORY_MAPPED_VIEW_ADDRESS, PAGE_READONLY,
     PAGE_READWRITE,
 };
@@ -85,11 +85,16 @@ impl View {
                 .then_some(view)
                 .ok_or_else(Error::last_os_error)
         };
-        let view = match map(VIEW as usize) {
+        let view = match map(SHOWN as usize) {
             // The host gives this error when the file ends inside the view. 0 bytes asks for
             // what there is up to the end.
             Err(error) if error.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32) => map(0)?,
-            view => view?,
+            view => {
+                return Ok(Self {
+                    base: view?.Value.cast(),
+                    len: SHOWN,
+                })
+            }
         };
         let mut made = Self {
             base: view.Value.cast(),
@@ -109,7 +114,7 @@ impl View {
             return Err(Error::last_os_error());
         }
         made.len = about.RegionSize as u64;
-        if made.len > VIEW {
+        if made.len > SHOWN {
             // The whole rest of a file that has more than a view was refused for another
             // reason than its end.
             return Err(Error::new(
@@ -126,6 +131,14 @@ impl View {
 
     pub(crate) fn len(&self) -> u64 {
         self.len
+    }
+
+    /// Has this process hold none of the view's pages, which stay shown.
+    pub(crate) fn rest(&self) {
+        // Unlocking pages that are not locked takes them out of the process's working set. The
+        // call then says they were not locked, which is no failure here.
+        // SAFETY: the range is this value's view, whose pages keep their contents.
+        unsafe { VirtualUnlock(self.base.cast(), self.len as usize) };
     }
 }
 

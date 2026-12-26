@@ -22,4 +22,12 @@ impl Access {
         write: false,
         execute: true,
     };
+
+    /// The same, without writing.
+    pub fn unwritten(self) -> Access {
+        Access {
+            write: false,
+            ..self
+        }
+    }
 }

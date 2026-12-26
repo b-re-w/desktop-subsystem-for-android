@@ -201,55 +201,86 @@ pub struct ProgramUpdateAnswer {
     pub detail: String,
 }
 
-/// How Android reaches the network.
+/// What connects this computer to the network, which is the network Android's apps use.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum NetworkMode {
+pub enum NetworkConnection {
+    /// The service did not say.
     Unknown,
-    Nat,
-    Advanced,
+    /// Android is not running.
     Off,
+    /// Nothing connects this computer now.
+    None,
+    Wired,
+    Wifi,
+    Cellular,
 }
 
-/// Who answers Android's DNS queries.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DnsResolver {
-    /// The service did not say: Android is still starting, or the service is older.
-    Unknown,
-    /// This computer's resolver, so its hosts file, VPN and DNS filters apply.
-    Host,
-    /// This computer's resolver does not answer, so Android asks the network's DNS servers
-    /// itself.
-    Network,
+/// A port of an Android app, and whether programs of this computer reach it at localhost.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Port {
+    pub port: u64,
+    /// Whether it is of UDP, and not of TCP.
+    pub udp: bool,
+    /// The app's package; empty when it is not known whose port it is.
+    pub owner: String,
+    pub name: String,
+    /// Whether the app listens there now.
+    pub listening: bool,
+    /// Whether the user opened it.
+    pub open: bool,
+    /// The port of this computer it is reached at.
+    pub host_port: u64,
+    /// Whether something else has that one.
+    pub taken: bool,
+    /// Whether the user can open and close it.
+    pub changeable: bool,
+    /// Whether several apps, all named, have it together.
+    pub shared: bool,
 }
 
+impl Port {
+    fn read(json: &Value) -> Port {
+        let text = |name: &str| json[name].as_str().unwrap_or_default().to_string();
+        Port {
+            port: number(json, "port"),
+            udp: flag(json, "udp", false),
+            owner: text("owner"),
+            name: text("name"),
+            listening: flag(json, "listening", false),
+            open: flag(json, "open", false),
+            host_port: number(json, "host_port"),
+            taken: flag(json, "taken", false),
+            changeable: flag(json, "changeable", false),
+            shared: flag(json, "shared", false),
+        }
+    }
+}
+
+/// The network Android's apps are on, as the service reports it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Network {
-    pub mode: NetworkMode,
-    pub addresses: Vec<String>,
+    pub connection: NetworkConnection,
+    /// The DNS servers this computer asks, which answer Android's apps too.
     pub dns_servers: Vec<String>,
-    pub gateway: String,
-    pub problem: Option<String>,
-    pub dns_resolver: DnsResolver,
+    /// The ports of Android's apps.
+    pub ports: Vec<Port>,
 }
 
 impl Network {
     pub fn read(json: &Value) -> Network {
         Network {
-            mode: match json["mode"].as_str() {
-                Some("nat") => NetworkMode::Nat,
-                Some("advanced") => NetworkMode::Advanced,
-                Some("off") => NetworkMode::Off,
-                _ => NetworkMode::Unknown,
+            connection: match (json["mode"].as_str(), json["connection"].as_str()) {
+                (Some("off"), _) => NetworkConnection::Off,
+                (_, Some("none")) => NetworkConnection::None,
+                (_, Some("ethernet")) => NetworkConnection::Wired,
+                (_, Some("wifi")) => NetworkConnection::Wifi,
+                (_, Some("cellular")) => NetworkConnection::Cellular,
+                _ => NetworkConnection::Unknown,
             },
-            addresses: texts(json, "addresses"),
             dns_servers: texts(json, "dns_servers"),
-            gateway: text(json, "gateway"),
-            problem: optional_text(json, "problem"),
-            dns_resolver: match json["dns_resolver"].as_str() {
-                Some("host") => DnsResolver::Host,
-                Some("network") => DnsResolver::Network,
-                _ => DnsResolver::Unknown,
-            },
+            ports: (json["ports"].as_array().into_iter().flatten())
+                .map(Port::read)
+                .collect(),
         }
     }
 }
@@ -287,7 +318,6 @@ pub struct Settings {
     pub memory_limit_mb: u32,
     pub arm_translation: bool,
     pub stop_without_asking: bool,
-    pub advanced_networking: bool,
     /// Whether Android restarts by itself into an Android image the service downloaded. On
     /// by default; off, the image is used the next time the user starts Android.
     pub image_auto_restart: bool,
@@ -434,7 +464,6 @@ impl Settings {
             memory_limit_mb: number(json, "memory_limit_mb") as u32,
             arm_translation: flag(json, "arm_translation", true),
             stop_without_asking: flag(json, "stop_without_asking", false),
-            advanced_networking: flag(json, "advanced_networking", false),
             image_auto_restart: flag(json, "image_auto_restart", true),
             start_at_sign_in: flag(json, "start_at_sign_in", true),
             network: json
@@ -497,113 +526,43 @@ impl Settings {
     }
 }
 
-/// What a host process does for the user's Android, as the service names it.
-pub use dsa_host_core::memory::HostRole;
-
-/// One host process the Memory page shows.
+/// One thing that holds memory, as the service names it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HostProcess {
-    /// `None` for a role this app does not know: the page still shows the process, under a
-    /// general label, because the page's total counts it.
-    pub role: Option<HostRole>,
-    pub pid: u64,
-    pub working_set_kb: u64,
-    pub private_kb: u64,
-    /// Of `working_set_kb`, the pages of the disk files the VM maps directly: clean file pages
-    /// the host drops without writing anything. 0 from a service that does not count them.
-    pub mapped_kb: u64,
+pub struct MemoryUse {
+    /// The word its description goes by; empty when nobody described it.
+    pub about: String,
+    /// An app's own name, a process's name in Android, or the thing's name in English.
+    pub title: String,
+    /// What it is for, in English.
+    pub text: String,
+    pub package: String,
+    /// How an app is in use: `front`, `background`, `cached` or empty.
+    pub presence: String,
+    /// None for memory that processes share.
+    pub processes: usize,
+    pub size_kb: u64,
 }
 
-impl HostProcess {
-    /// What the process holds for itself: its working set without `mapped_kb`.
-    pub fn own_kb(&self) -> u64 {
-        self.working_set_kb.saturating_sub(self.mapped_kb)
-    }
-}
-
-/// What some of Android's processes cost, in KiB: their pages in memory, and their share of
-/// compressed memory (zram) at the compression zram measures. PSS counts what is swapped out
-/// at its size before compression, two or three times this. `compressed_kb` is `None` when the
-/// compression could not be measured.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct MemoryShare {
-    pub resident_kb: u64,
-    pub compressed_kb: Option<u64>,
-}
-
-impl MemoryShare {
-    pub fn total_kb(&self) -> u64 {
-        self.resident_kb + self.compressed_kb.unwrap_or(0)
-    }
-
-    fn read(share: &Value) -> MemoryShare {
-        MemoryShare {
-            resident_kb: number(share, "resident_kb"),
-            compressed_kb: share["compressed_kb"].as_u64(),
-        }
-    }
-}
-
+/// A part of the memory, its rows largest first.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct GuestProcess {
-    pub pid: i64,
-    pub name: String,
-    pub pss_kb: u64,
-    /// It belongs to Google Play services.
-    pub google_play: bool,
-    /// What it costs; `None` from a service that does not say.
-    pub cost: Option<MemoryShare>,
+pub struct MemoryPart {
+    /// `apps`, `system`, `kernel` or `programs`.
+    pub part: String,
+    pub size_kb: u64,
+    pub rows: Vec<MemoryUse>,
 }
 
-/// Every process of Google Play services together: how many, and what they cost.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct GooglePlayMemory {
-    pub processes: u64,
-    pub cost: MemoryShare,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct GuestKernel {
-    pub slab_unreclaimable_kb: u64,
-    pub kernel_stack_kb: u64,
-    pub page_tables_kb: u64,
-    pub vmalloc_used_kb: u64,
-    pub percpu_kb: u64,
-    pub cma_total_kb: u64,
-    pub mem_online_kb: u64,
-    pub unaccounted_kb: u64,
-    pub reserved_at_boot_kb: Option<u64>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct GuestMemory {
-    pub total_kb: u64,
-    pub free_kb: u64,
-    pub available_kb: u64,
-    pub buffers_kb: u64,
-    pub cached_kb: u64,
-    pub shmem_kb: u64,
-    pub slab_reclaimable_kb: u64,
-    pub zram_original_kb: u64,
-    pub zram_used_kb: u64,
-    pub total_pss_kb: u64,
-    pub top_processes: Vec<GuestProcess>,
-    pub age_seconds: u64,
-    pub kernel: Option<GuestKernel>,
-    /// What the processes cost together; `None` from a service that does not say.
-    pub apps: Option<MemoryShare>,
-    /// `None` while none of Google Play services' processes runs.
-    pub google_play: Option<GooglePlayMemory>,
-}
-
+/// The memory of the user's Android and of DSA on this computer, each page once.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Memory {
-    pub guest: Option<GuestMemory>,
-    /// The processes the Memory page shows, as the service decides them.
-    pub host: Vec<HostProcess>,
-    /// The page's total, which the service adds up from exactly those processes.
-    pub page_total_kb: u64,
-    pub vm_beyond_guest_kb: Option<u64>,
+    /// What each process has alone and what processes share together; the parts together, too.
+    pub total_kb: u64,
+    pub private_kb: u64,
+    /// `None` when it could not be counted.
+    pub shared_kb: Option<u64>,
+    /// Beside the total: pages of files that Linux drops when it needs the room.
+    pub files_kb: u64,
+    pub parts: Vec<MemoryPart>,
 }
 
 impl Memory {
@@ -621,74 +580,32 @@ impl Memory {
     }
 
     pub fn read(json: &Value) -> Memory {
-        let host = items(json, "host")
+        let memory = &json["breakdown"];
+        let parts = items(memory, "parts")
             .iter()
-            // The service says which processes the page shows and adds exactly those into
-            // memory_page_total_kb, so every one gets a row and no other does.
-            .filter(|p| p["on_memory_page"].as_bool() == Some(true))
-            .map(|p| HostProcess {
-                role: p["role"].as_str().and_then(HostRole::from_name),
-                pid: number(p, "pid"),
-                working_set_kb: number(p, "working_set_kb"),
-                private_kb: number(p, "private_kb"),
-                mapped_kb: number(p, "mapped_kb"),
-            })
-            .collect();
-        let guest = json.get("guest").filter(|g| g.is_object()).map(|g| {
-            let kernel = g
-                .get("kernel")
-                .filter(|k| k.is_object())
-                .map(|k| GuestKernel {
-                    slab_unreclaimable_kb: number(k, "slab_unreclaimable_kb"),
-                    kernel_stack_kb: number(k, "kernel_stack_kb"),
-                    page_tables_kb: number(k, "page_tables_kb"),
-                    vmalloc_used_kb: number(k, "vmalloc_used_kb"),
-                    percpu_kb: number(k, "percpu_kb"),
-                    cma_total_kb: number(k, "cma_total_kb"),
-                    mem_online_kb: number(k, "mem_online_kb"),
-                    unaccounted_kb: number(k, "unaccounted_kb"),
-                    reserved_at_boot_kb: k["reserved_at_boot_kb"].as_u64(),
-                });
-            GuestMemory {
-                total_kb: number(g, "mem_total_kb"),
-                free_kb: number(g, "mem_free_kb"),
-                available_kb: number(g, "mem_available_kb"),
-                buffers_kb: number(g, "buffers_kb"),
-                cached_kb: number(g, "cached_kb"),
-                shmem_kb: number(g, "shmem_kb"),
-                slab_reclaimable_kb: number(g, "slab_reclaimable_kb"),
-                zram_original_kb: number(g, "zram_original_kb"),
-                zram_used_kb: number(g, "zram_used_kb"),
-                total_pss_kb: number(g, "total_pss_kb"),
-                top_processes: items(g, "top_processes")
+            .map(|part| MemoryPart {
+                part: text(part, "part"),
+                size_kb: number(part, "size_kb"),
+                rows: items(part, "rows")
                     .iter()
-                    .map(|p| GuestProcess {
-                        pid: signed(p, "pid"),
-                        name: text(p, "name"),
-                        pss_kb: number(p, "pss_kb"),
-                        google_play: p["google_play"].as_bool().unwrap_or(false),
-                        cost: p.get("resident_kb").map(|_| MemoryShare::read(p)),
+                    .map(|row| MemoryUse {
+                        about: text(row, "about"),
+                        title: text(row, "title"),
+                        text: text(row, "text"),
+                        package: text(row, "package_name"),
+                        presence: text(row, "presence"),
+                        processes: items(row, "pids").len(),
+                        size_kb: number(row, "size_kb"),
                     })
                     .collect(),
-                age_seconds: number(g, "age_seconds"),
-                kernel,
-                apps: g
-                    .get("apps")
-                    .filter(|a| a.is_object())
-                    .map(MemoryShare::read),
-                google_play: g.get("google_play").filter(|p| p.is_object()).map(|p| {
-                    GooglePlayMemory {
-                        processes: number(p, "processes"),
-                        cost: MemoryShare::read(p),
-                    }
-                }),
-            }
-        });
+            })
+            .collect();
         Memory {
-            guest,
-            host,
-            page_total_kb: number(json, "memory_page_total_kb"),
-            vm_beyond_guest_kb: json["vm_beyond_guest_kb"].as_u64(),
+            total_kb: number(memory, "total_kb"),
+            private_kb: number(memory, "private_kb"),
+            shared_kb: memory["shared_kb"].as_u64(),
+            files_kb: number(memory, "files_kb"),
+            parts,
         }
     }
 }
@@ -2474,6 +2391,24 @@ impl Client {
         Ok(Settings::read(
             &self.json(&["settings", "set", name, value])?,
         ))
+    }
+
+    /// Opens or closes a port of an app at this computer's localhost, reached there at
+    /// `host_port`. It applies at once.
+    pub fn set_localhost_port(
+        &self,
+        port: &Port,
+        open: bool,
+        host_port: u64,
+    ) -> Result<Settings, Failure> {
+        let udp = if port.udp { "/udp" } else { "" };
+        let value = format!(
+            "{}:{}{udp}={}:{host_port}",
+            port.owner,
+            port.port,
+            on_off(open)
+        );
+        self.set("localhost-port", &value)
     }
 
     /// Turns one of the user's own switches on or off.

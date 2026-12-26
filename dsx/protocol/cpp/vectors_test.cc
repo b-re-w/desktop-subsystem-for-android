@@ -439,6 +439,11 @@ std::map<std::string, v1::Envelope> Cases() {
     address->set_gateway(std::string("\x0a\x00\x00\x01", 4));
     connection->set_mtu(1500);
     connection->set_proxied(true);
+    connection->set_bssid("02:1a:2b:3c:4d:5e");
+    connection->set_rssi_dbm(-57);
+    connection->set_frequency_mhz(5180);
+    connection->set_tx_mbps(866);
+    connection->set_rx_mbps(780);
   }
   cases["host_connection_none"].mutable_host_connection();
   {
@@ -695,6 +700,21 @@ std::map<std::string, v1::Envelope> Cases() {
     result->set_package_name("com.example.notes");
     result->set_status(v1::UNINSTALL_STATUS_SYSTEM_APP);
     result->set_message("system");
+  }
+  {
+    v1::InstalledApp* app = cases["installed_app"].mutable_installed_app();
+    app->set_package_name("com.example.notes");
+    app->set_label("Notes");
+    app->set_uid(10123);
+  }
+  {
+    v1::InstalledApps* apps = cases["installed_apps"].mutable_installed_apps();
+    apps->add_package_names("com.example.notes");
+    v1::UnlistedApp* app = apps->add_unlisted_apps();
+    app->set_package_name("com.example.server");
+    app->set_label("Server");
+    app->set_uid(10124);
+    apps->set_complete(true);
   }
   {
     v1::PackageState* state = cases["package_state_installed"].mutable_package_state();

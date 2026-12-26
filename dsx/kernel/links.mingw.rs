@@ -10,21 +10,39 @@
 //! program's keeper may open the pipe, which Windows sees to: the pipe lets in that user (or the
 //! host's service) alone, to read, and nobody to make another of it. A program inside this
 //! process's container is not let in, since the pipe names no container.
+//!
+//! A program of the host that connects to a socket of the guest ([`super::Reach`]) opens a pipe
+//! of this process's, `\\.\pipe\LOCAL\<place>`. One instance of it waits for a program at a
+//! time, which the pool of threads hears connect, and the next is made then. Windows checks who
+//! opens it: the pipe lets in this process's user and the host's service, to read and write, and
+//! nobody to make another instance of it.
 
-use super::{Carrier, Keeper, Link, Presence, Program};
+//!
+//! Memory that the guest's program lends a program of the host goes over a pipe of its own, one
+//! for each loan: the program listens for it at its own place with a dot and the key's two words
+//! after it, as 32 digits. This process opens that pipe, which must be the same keeper's, and
+//! writes which memory it is ([`dsx_memory::Lent`]). The program maps it and keeps the pipe open
+//! for as long as it uses the memory: the pipe's end is its word that it let go of it, and comes
+//! too when the program ends in any way.
+
+use super::{Carrier, Keeper, Link, Loan, PipeEnd, Presence, Program, Shared};
+use std::cell::UnsafeCell;
 use std::ffi::c_void;
 use std::io;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, Weak};
 use windows_sys::Win32::Foundation::{
-    CloseHandle, ERROR_IO_PENDING, ERROR_NO_DATA, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, HANDLE,
-    INVALID_HANDLE_VALUE,
+    CloseHandle, LocalFree, ERROR_IO_PENDING, ERROR_NO_DATA, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED,
+    HANDLE, INVALID_HANDLE_VALUE,
 };
+use windows_sys::Win32::Security::Authorization::ConvertStringSidToSidW;
 use windows_sys::Win32::Security::{
-    AddAccessAllowedAce, CreateWellKnownSid, EqualSid, GetKernelObjectSecurity,
-    GetSecurityDescriptorOwner, GetTokenInformation, InitializeAcl, InitializeSecurityDescriptor,
-    IsWellKnownSid, SetSecurityDescriptorDacl, TokenOwner, TokenUser, WinLocalSystemSid,
-    OWNER_SECURITY_INFORMATION, PSID, SECURITY_ATTRIBUTES, SECURITY_DESCRIPTOR, TOKEN_OWNER,
+    AddAccessAllowedAce, CreateWellKnownSid, EqualSid, GetAce, GetKernelObjectSecurity,
+    GetSecurityDescriptorOwner, GetSecurityDescriptorSacl, GetSidSubAuthority, GetTokenInformation,
+    InitializeAcl, InitializeSecurityDescriptor, IsWellKnownSid, RevertToSelf,
+    SetSecurityDescriptorDacl, TokenAppContainerSid, TokenOwner, TokenUser, WinLocalSystemSid,
+    ACE_HEADER, LABEL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION, PSID, SECURITY_ATTRIBUTES,
+    SECURITY_DESCRIPTOR, SYSTEM_MANDATORY_LABEL_ACE, TOKEN_APPCONTAINER_INFORMATION, TOKEN_OWNER,
     TOKEN_QUERY, TOKEN_USER,
 };
 use windows_sys::Win32::Storage::FileSystem::{
@@ -33,8 +51,9 @@ use windows_sys::Win32::Storage::FileSystem::{
     SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT,
 };
 use windows_sys::Win32::System::Pipes::{
-    ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, WaitNamedPipeW,
-    PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE,
+    ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, ImpersonateNamedPipeClient,
+    WaitNamedPipeW, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE,
+    PIPE_UNLIMITED_INSTANCES,
 };
 use windows_sys::Win32::System::Threading::{
     CancelThreadpoolIo, CloseThreadpoolIo, CreateThreadpoolIo, GetCurrentProcess, OpenProcessToken,
@@ -45,6 +64,10 @@ use windows_sys::Win32::System::IO::{CancelIoEx, OVERLAPPED};
 /// Reading and writing. All of writing to a file would ask, of a pipe, to serve it too
 /// (`FILE_CREATE_PIPE_INSTANCE`, which is the same bit), and a service gives that to nobody.
 const USE: u32 = (FILE_GENERIC_READ | FILE_GENERIC_WRITE) & !FILE_APPEND_DATA;
+
+/// Reading, writing and making another instance of a pipe (`FILE_CREATE_PIPE_INSTANCE`), which
+/// Windows asks all of when this process makes the next instance of its own pipe.
+const SERVE: u32 = FILE_GENERIC_READ | FILE_GENERIC_WRITE;
 
 /// How long a program that has all its pipes in use may take to have another.
 const BUSY_MS: u32 = 5000;
@@ -72,18 +95,23 @@ pub(super) fn carry(link: &Arc<Link>, program: &Program, _: Option<&Returns>) {
     }
 }
 
-/// What carries a connection over `pipe`, which it closes.
-pub(super) fn over(pipe: usize) -> io::Result<Box<dyn Carrier>> {
+/// What carries a connection over `pipe`, which it closes. A pipe of Windows goes both ways, so its
+/// end is one handle.
+pub(super) fn over(pipe: PipeEnd) -> io::Result<Box<dyn Carrier>> {
     // SAFETY: the caller gives the pipe away, which was opened to be used so.
-    let pipe = unsafe { Busy::new(pipe as HANDLE, close_pipe) }?;
-    Ok(Box::new(Pipe(pipe)))
+    let pipe = unsafe { Busy::new(pipe.reads as HANDLE, close_pipe) }?;
+    Ok(Box::new(Over(pipe)))
 }
 
 unsafe extern "system" fn open(_: PTP_CALLBACK_INSTANCE, asked: *mut c_void) {
     // SAFETY: what `carry` handed over, once.
     let asked = unsafe { Box::from_raw(asked.cast::<Asked>()) };
-    match Pipe::open(&asked.place, asked.keeper) {
-        Ok(pipe) => asked.link.answered(Box::new(pipe)),
+    match open_busy(&asked.place, asked.keeper) {
+        Ok(busy) => asked.link.answered(Box::new(Pipe {
+            busy,
+            place: asked.place,
+            keeper: asked.keeper,
+        })),
         Err(_) => asked.link.refused(),
     }
 }
@@ -91,9 +119,18 @@ unsafe extern "system" fn open(_: PTP_CALLBACK_INSTANCE, asked: *mut c_void) {
 /// Room for what the host says of a user, aligned for any of it.
 type Told = [u64; 64];
 
-/// Whether the pipe belongs to `keeper`, by the host's own word. A user's program cannot make
-/// another user its pipe's owner.
+/// Whether the pipe belongs to `keeper`, by the host's own word.
 fn kept_by(pipe: HANDLE, keeper: Keeper) -> bool {
+    owned(pipe, |owner| match keeper {
+        // SAFETY: the owner was just read.
+        Keeper::Service => unsafe { IsWellKnownSid(owner, WinLocalSystemSid) != 0 },
+        Keeper::User => is_this_user(owner),
+    })
+}
+
+/// Whether the pipe's owner is one `is` says yes to. A user's program cannot make another user its
+/// pipe's owner.
+fn owned(pipe: HANDLE, is: impl FnOnce(PSID) -> bool) -> bool {
     let mut told: Told = [0; 64];
     let mut owner: PSID = std::ptr::null_mut();
     let (mut needed, mut by_default) = (0, 0);
@@ -110,13 +147,79 @@ fn kept_by(pipe: HANDLE, keeper: Keeper) -> bool {
                 != 0
             && !owner.is_null()
     };
-    known
-        && match keeper {
-            // SAFETY: the owner was just read.
-            Keeper::Service => unsafe { IsWellKnownSid(owner, WinLocalSystemSid) != 0 },
-            Keeper::User => is_this_user(owner),
-        }
+    known && is(owner)
 }
+
+/// The integrity level of a program with the rights a user's programs have
+/// (`SECURITY_MANDATORY_MEDIUM_RID`).
+const MEDIUM: u32 = 0x2000;
+
+/// Whether the pipe is one that a program of the user `owner` (an `S-1-...` string) made with the
+/// rights the user's programs have. One of the user's that runs with lower rights, as a browser's
+/// page does, owns its pipes too: Windows labels those with its integrity level.
+fn made_by(pipe: HANDLE, owner: &str) -> bool {
+    let mut user: PSID = std::ptr::null_mut();
+    // SAFETY: a string that ends with a zero; what is made is freed below.
+    if unsafe { ConvertStringSidToSidW(wide(owner).as_ptr(), &mut user) } == 0 {
+        return false;
+    }
+    // SAFETY: two valid SIDs.
+    let own = owned(pipe, |owner| unsafe { EqualSid(owner, user) != 0 });
+    // SAFETY: made above, and not used after.
+    unsafe { LocalFree(user) };
+    own && integrity(pipe).is_some_and(|level| level >= MEDIUM)
+}
+
+/// The integrity level the pipe is labelled with; medium for one without a label, as Windows has
+/// it. `None` when Windows does not say.
+fn integrity(pipe: HANDLE) -> Option<u32> {
+    let mut told: Told = [0; 64];
+    let (mut needed, mut present, mut by_default) = (0, 0, 0);
+    let mut labels = std::ptr::null_mut();
+    // SAFETY: an open pipe, and room of the size given; the list lies in that room.
+    let known = unsafe {
+        GetKernelObjectSecurity(
+            pipe,
+            LABEL_SECURITY_INFORMATION,
+            told.as_mut_ptr().cast(),
+            size_of::<Told>() as u32,
+            &mut needed,
+        ) != 0
+            && GetSecurityDescriptorSacl(
+                told.as_mut_ptr().cast(),
+                &mut present,
+                &mut labels,
+                &mut by_default,
+            ) != 0
+    };
+    if !known {
+        return None;
+    }
+    if present == 0 || labels.is_null() {
+        return Some(MEDIUM);
+    }
+    // SAFETY: a list Windows made, whose count says how many entries it has.
+    let count = unsafe { (*labels).AceCount };
+    for index in 0..u32::from(count) {
+        let mut entry: *mut c_void = std::ptr::null_mut();
+        // SAFETY: an entry of the list, which starts with its header; a label's holds a SID, the
+        // last part of which is the level.
+        unsafe {
+            if GetAce(labels, index, &mut entry) == 0 {
+                return None;
+            }
+            if u32::from((*entry.cast::<ACE_HEADER>()).AceType) == LABEL {
+                let label = entry.cast::<SYSTEM_MANDATORY_LABEL_ACE>();
+                let sid = (&raw mut (*label).SidStart).cast::<c_void>();
+                return Some(*GetSidSubAuthority(sid, 0));
+            }
+        }
+    }
+    Some(MEDIUM)
+}
+
+/// The kind of a label's entry (`SYSTEM_MANDATORY_LABEL_ACE_TYPE`).
+const LABEL: u32 = 0x11;
 
 /// Whether `owner` is who runs this process, or whom the host makes the owner of what this
 /// process makes: for an administrator's process those are all administrators.
@@ -217,19 +320,52 @@ impl Busy {
         })
     }
 
-    pub(crate) fn handle(&self) -> Option<HANDLE> {
-        *self.handle.lock().unwrap_or_else(|held| held.into_inner())
+    /// Calls `what` with the handle, while it is open. Nobody closes it meanwhile: this
+    /// process's container has the host end it for the use of a handle that is closed, and
+    /// another thread may have been given the same number. So `what` never waits, nor asks this
+    /// for the handle again.
+    pub(crate) fn with<T>(&self, what: impl FnOnce(HANDLE) -> T) -> Option<T> {
+        let handle = self.handle.lock().unwrap_or_else(|held| held.into_inner());
+        handle.map(what)
+    }
+
+    /// Whether the handle is closed.
+    pub(crate) fn closed(&self) -> bool {
+        self.with(|_| ()).is_none()
     }
 
     /// Starts something with `begin`, which says as the host's calls do whether it did. `ended`
-    /// is called once then.
+    /// is called once then, on a thread of the pool.
     pub(crate) fn start<T: Send + Sync + 'static>(
         &self,
         whose: &Arc<T>,
         told: Ended<T>,
         begin: impl FnOnce(HANDLE, *mut OVERLAPPED) -> i32,
     ) -> io::Result<()> {
-        let handle = self.handle().ok_or(io::ErrorKind::NotConnected)?;
+        self.begun(whose, told, false, begin).map(drop)
+    }
+
+    /// As [`Self::start`], on a handle whose host tells the pool nothing of what ended at once
+    /// (`FILE_SKIP_COMPLETION_PORT_ON_SUCCESS`): how many bytes that was then, and `ended` is not called.
+    pub(crate) fn start_or_end<T: Send + Sync + 'static>(
+        &self,
+        whose: &Arc<T>,
+        told: Ended<T>,
+        begin: impl FnOnce(HANDLE, *mut OVERLAPPED) -> i32,
+    ) -> io::Result<Option<usize>> {
+        self.begun(whose, told, true, begin)
+    }
+
+    fn begun<T: Send + Sync + 'static>(
+        &self,
+        whose: &Arc<T>,
+        told: Ended<T>,
+        at_once: bool,
+        begin: impl FnOnce(HANDLE, *mut OVERLAPPED) -> i32,
+    ) -> io::Result<Option<usize>> {
+        // Held until the host has what is started: the handle stays open for that long.
+        let open = self.handle.lock().unwrap_or_else(|held| held.into_inner());
+        let handle = open.ok_or(io::ErrorKind::NotConnected)?;
         let under = Box::into_raw(Box::new(UnderFor {
             under: Under {
                 // SAFETY: zeros are a fresh one.
@@ -242,19 +378,21 @@ impl Busy {
         // SAFETY: the pool is told before each one that it is to hear of, and told otherwise
         // when there is none after all.
         unsafe { StartThreadpoolIo(self.io) };
-        if begin(handle, under.cast()) != 0 {
-            return Ok(());
+        let ended = match begin(handle, under.cast()) {
+            0 => Err(io::Error::last_os_error()),
+            _ if !at_once => return Ok(None),
+            // SAFETY: the host is done with it, and wrote there how many bytes it was.
+            _ => Ok(Some(unsafe { (*under).under.overlapped.InternalHigh })),
+        };
+        if (ended.as_ref()).is_err_and(|it| it.raw_os_error() == Some(ERROR_IO_PENDING as i32)) {
+            return Ok(None);
         }
-        let error = io::Error::last_os_error();
-        if error.raw_os_error() == Some(ERROR_IO_PENDING as i32) {
-            return Ok(());
-        }
-        // SAFETY: the host did not take it, so it is this function's again.
+        // SAFETY: the host has nothing of it any more and tells nobody, so it is this function's again.
         unsafe {
             CancelThreadpoolIo(self.io);
             drop(Box::from_raw(under));
         }
-        Err(error)
+        ended
     }
 
     pub(super) fn read(
@@ -284,10 +422,8 @@ impl Busy {
     }
 
     pub(crate) fn cancel(&self) {
-        if let Some(handle) = self.handle() {
-            // SAFETY: the handle is open.
-            unsafe { CancelIoEx(handle, std::ptr::null()) };
-        }
+        // SAFETY: the handle is open.
+        self.with(|handle| unsafe { CancelIoEx(handle, std::ptr::null()) });
     }
 
     /// Closes the handle at once, and what is under way on it ends as given up. [`Busy::close`]
@@ -330,12 +466,21 @@ unsafe extern "system" fn done(
     unsafe { ((*under).done)(under, result, count) };
 }
 
-unsafe fn close_pipe(pipe: HANDLE) {
+pub(crate) unsafe fn close_pipe(pipe: HANDLE) {
     // SAFETY: the caller's contract.
     unsafe { CloseHandle(pipe) };
 }
 
-struct Pipe(Busy);
+/// A pipe to a program of the host.
+struct Pipe {
+    busy: Busy,
+    /// Where the program listens, with a zero at the end, and whose it has to be.
+    place: Vec<u16>,
+    keeper: Keeper,
+}
+
+/// A pipe that somebody else gave this process, or opened to it.
+struct Over(Busy);
 
 /// Opens the pipe at `place` for this process's own use, as a connection of the guest's is
 /// opened: for overlapped reads and writes, and only when the pipe belongs to `keeper`.
@@ -347,8 +492,22 @@ pub fn open_own(place: &str, keeper: Keeper) -> io::Result<std::os::windows::io:
     Ok(unsafe { std::os::windows::io::OwnedHandle::from_raw_handle(handle) })
 }
 
+/// [`open_own`], for a service that is a program of the user `owner` (an `S-1-...` string): the
+/// pipe has to be made by that user's program, and by none that runs with lower rights.
+pub fn open_made_by(place: &str, owner: &str) -> io::Result<std::os::windows::io::OwnedHandle> {
+    use std::os::windows::io::FromRawHandle;
+    let handle = opened_when(&wide(place), |pipe| made_by(pipe, owner))?;
+    // SAFETY: opened above, and nobody else has it.
+    Ok(unsafe { std::os::windows::io::OwnedHandle::from_raw_handle(handle) })
+}
+
 /// The pipe at `place`, opened when it belongs to `keeper`.
 fn opened(place: &[u16], keeper: Keeper) -> io::Result<HANDLE> {
+    opened_when(place, |pipe| kept_by(pipe, keeper))
+}
+
+/// The pipe at `place`, opened when `is_right` says so of it.
+fn opened_when(place: &[u16], is_right: impl FnOnce(HANDLE) -> bool) -> io::Result<HANDLE> {
     let handle = loop {
         // SAFETY: the name ends with a zero. The other side may learn who this process
         // is, and may not act as it.
@@ -374,7 +533,7 @@ fn opened(place: &[u16], keeper: Keeper) -> io::Result<HANDLE> {
             return Err(error);
         }
     };
-    if !kept_by(handle, keeper) {
+    if !is_right(handle) {
         // SAFETY: opened above, and nobody else has it.
         unsafe { CloseHandle(handle) };
         return Err(io::ErrorKind::PermissionDenied.into());
@@ -382,11 +541,104 @@ fn opened(place: &[u16], keeper: Keeper) -> io::Result<HANDLE> {
     Ok(handle)
 }
 
-impl Pipe {
-    fn open(place: &[u16], keeper: Keeper) -> io::Result<Self> {
-        let handle = opened(place, keeper)?;
-        // SAFETY: the handle was just opened for such use, and nobody else has it.
-        unsafe { Busy::new(handle, close_pipe) }.map(Self)
+fn open_busy(place: &[u16], keeper: Keeper) -> io::Result<Busy> {
+    let handle = opened(place, keeper)?;
+    // SAFETY: the handle was just opened for such use, and nobody else has it.
+    unsafe { Busy::new(handle, close_pipe) }
+}
+
+/// A loan and the pipe it goes over.
+struct Lending {
+    pipe: Busy,
+    loan: Loan,
+    /// How much of the loan's bytes went.
+    went: AtomicUsize,
+    /// Room for the byte that never comes: a read of it ends when the program closes the pipe.
+    end: UnsafeCell<u8>,
+    /// The connection the memory was lent over, which ends when the program does not get it.
+    link: Mutex<Option<Arc<Link>>>,
+}
+
+// SAFETY: `end` is written by the host alone, for the one read there is, and never read.
+unsafe impl Sync for Lending {}
+
+/// What a thread of the pool opens the pipe of a loan with.
+struct Lends {
+    link: Arc<Link>,
+    loan: Loan,
+    place: Vec<u16>,
+    keeper: Keeper,
+}
+
+/// The connection ends: its program cannot be reached with what it waits for.
+fn unlent(link: &Link) {
+    if let Some(carrier) = link.carrier.get() {
+        carrier.cancel();
+    }
+}
+
+unsafe extern "system" fn lend(_: PTP_CALLBACK_INSTANCE, lends: *mut c_void) {
+    // SAFETY: what `Pipe::lend` handed over, once.
+    let lends = unsafe { Box::from_raw(lends.cast::<Lends>()) };
+    let Ok(pipe) = open_busy(&lends.place, lends.keeper) else {
+        return unlent(&lends.link);
+    };
+    let lending = Arc::new(Lending {
+        pipe,
+        loan: lends.loan,
+        went: AtomicUsize::new(0),
+        end: UnsafeCell::new(0),
+        link: Mutex::new(Some(lends.link)),
+    });
+    lending.go_on();
+}
+
+impl Lending {
+    /// Writes what is left, then waits for the program to close the pipe. Under way it keeps
+    /// itself: once nothing is, the loan is over.
+    fn go_on(self: &Arc<Self>) {
+        let went = self.went.load(Ordering::Acquire);
+        let left = &self.loan.bytes[went..];
+        let started = if left.is_empty() {
+            // The program has it, so the connection may outlive the loan or the other way round.
+            self.link().take();
+            // SAFETY: the byte lives as long as what is under way, which keeps this.
+            self.pipe.start(self, Self::ended, |handle, under| unsafe {
+                ReadFile(handle, self.end.get(), 1, std::ptr::null_mut(), under)
+            })
+        } else {
+            let length = u32::try_from(left.len()).unwrap_or(u32::MAX);
+            // SAFETY: the bytes live as long as what is under way, which keeps this.
+            self.pipe.start(self, Self::wrote, |handle, under| unsafe {
+                WriteFile(handle, left.as_ptr(), length, std::ptr::null_mut(), under)
+            })
+        };
+        if started.is_err() {
+            self.over();
+        }
+    }
+
+    fn link(&self) -> std::sync::MutexGuard<'_, Option<Arc<Link>>> {
+        self.link.lock().unwrap_or_else(|held| held.into_inner())
+    }
+
+    fn wrote(this: &Arc<Self>, result: u32, count: usize) {
+        if result != 0 || count == 0 {
+            return this.over();
+        }
+        this.went.fetch_add(count, Ordering::AcqRel);
+        this.go_on();
+    }
+
+    fn ended(this: &Arc<Self>, _: u32, _: usize) {
+        this.over();
+    }
+
+    fn over(&self) {
+        self.pipe.abandon();
+        if let Some(link) = self.link().take() {
+            unlent(&link);
+        }
     }
 }
 
@@ -399,7 +651,7 @@ fn went(link: &Arc<Link>, result: u32, count: usize) {
     link.went(if result == 0 { count } else { 0 });
 }
 
-impl Carrier for Pipe {
+impl Carrier for Over {
     fn read(&self, link: &Arc<Link>, to: *mut u8, room: usize) -> Result<(), i32> {
         self.0.read(link, came, to, room).map_err(|_| 0)
     }
@@ -417,12 +669,86 @@ impl Carrier for Pipe {
     }
 }
 
+impl Carrier for Pipe {
+    fn read(&self, link: &Arc<Link>, to: *mut u8, room: usize) -> Result<(), i32> {
+        self.busy.read(link, came, to, room).map_err(|_| 0)
+    }
+
+    fn write(&self, link: &Arc<Link>, from: *const u8, length: usize) -> Result<(), i32> {
+        self.busy.write(link, went, from, length).map_err(|_| 0)
+    }
+
+    fn cancel(&self) {
+        self.busy.cancel();
+    }
+
+    fn lends(&self) -> bool {
+        true
+    }
+
+    fn lend(&self, link: &Arc<Link>, loan: Loan) {
+        let key = format!(".{:016x}{:016x}", loan.key[0], loan.key[1]);
+        let place = (self.place.iter().copied())
+            .filter(|&unit| unit != 0)
+            .chain(key.encode_utf16())
+            .chain(std::iter::once(0))
+            .collect();
+        let lends = Box::into_raw(Box::new(Lends {
+            link: link.clone(),
+            loan,
+            place,
+            keeper: self.keeper,
+        }));
+        // SAFETY: the call back gets `lends` once, or never when this says so.
+        if unsafe { TrySubmitThreadpoolCallback(Some(lend), lends.cast(), std::ptr::null()) } == 0 {
+            // SAFETY: nobody else has it. Dropped, the loan is over.
+            drop(unsafe { Box::from_raw(lends) });
+            self.busy.cancel();
+        }
+    }
+
+    fn close(&self) {
+        self.busy.close();
+    }
+}
+
 /// `SECURITY_DESCRIPTOR_REVISION` and `ACL_REVISION`.
 const DESCRIPTOR_REVISION: u32 = 1;
 const LIST_REVISION: u32 = 2;
 
 fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+/// The container this process runs in (its AppContainer SID), written in `room`, where the
+/// result points. `None` when it runs in none.
+fn own_container_sid(room: &mut Told) -> io::Result<Option<PSID>> {
+    let mut token: HANDLE = std::ptr::null_mut();
+    // SAFETY: this process's own token, closed below.
+    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let mut length = 0;
+    // SAFETY: room of the size given, aligned for the answer, whose SID lies in the same room.
+    let told = unsafe {
+        GetTokenInformation(
+            token,
+            TokenAppContainerSid,
+            room.as_mut_ptr().cast(),
+            size_of::<Told>() as u32,
+            &mut length,
+        )
+    };
+    let error = io::Error::last_os_error();
+    // SAFETY: opened above.
+    unsafe { CloseHandle(token) };
+    if told == 0 {
+        return Err(error);
+    }
+    // SAFETY: what was just written.
+    let sid =
+        unsafe { (*room.as_ptr().cast::<TOKEN_APPCONTAINER_INFORMATION>()).TokenAppContainer };
+    Ok((!sid.is_null()).then_some(sid))
 }
 
 /// Who `keeper` is, written in `room`, where the result points.
@@ -539,10 +865,8 @@ impl Drop for Returns {
 impl Heard {
     /// Somebody opened the pipe: the program listens. The pipe is let go of, for the next time.
     fn came(&self) {
-        if let Some(pipe) = self.pipe.handle() {
-            // SAFETY: the open pipe, which nothing else uses now.
-            unsafe { DisconnectNamedPipe(pipe) };
-        }
+        // SAFETY: the open pipe, which nothing else uses now.
+        self.pipe.with(|pipe| unsafe { DisconnectNamedPipe(pipe) });
         self.presence.listens();
     }
 }
@@ -592,7 +916,7 @@ fn wait(heard: &Arc<Heard>) {
 
 fn someone_came(heard: &Arc<Heard>, result: u32, _: usize) {
     // Closed meanwhile: the program is not waited for any more.
-    if heard.pipe.handle().is_none() {
+    if heard.pipe.closed() {
         return;
     }
     match result {
@@ -656,5 +980,366 @@ pub fn listening_again(place: &str, inside: Option<Inside<'_>>) -> io::Result<()
         {
             return Err(error);
         }
+    }
+}
+
+/// Connects to the guest's socket that the kernel's process gives programs of the host at `place`
+/// ([`super::Reach`]). With `inside` the kernel runs in that container, whose pipes others reach
+/// by the session and the container's SID; without, it runs as this process does. The kernel's
+/// process says who may: this process's user and the host's service. An error when no kernel's
+/// process has such a place, which is so when none runs.
+pub fn reach(place: &str, inside: Option<Inside<'_>>) -> io::Result<std::fs::File> {
+    use std::os::windows::io::FromRawHandle;
+    let path = wide(&match inside {
+        Some(Inside { session, container }) => {
+            format!(r"\\.\pipe\Sessions\{session}\AppContainerNamedObjects\{container}\{place}")
+        }
+        None => format!(r"\\.\pipe\LOCAL\{place}"),
+    });
+    loop {
+        // SAFETY: the name ends with a zero. The kernel's process may learn who this is, and
+        // may not act as it.
+        let pipe = unsafe {
+            CreateFileW(
+                path.as_ptr(),
+                FILE_GENERIC_READ | FILE_GENERIC_WRITE,
+                0,
+                std::ptr::null(),
+                OPEN_EXISTING,
+                SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION,
+                std::ptr::null_mut(),
+            )
+        };
+        if pipe != INVALID_HANDLE_VALUE {
+            // SAFETY: opened above, and the file's alone.
+            return Ok(unsafe { std::fs::File::from_raw_handle(pipe) });
+        }
+        let error = io::Error::last_os_error();
+        // Another program came this very moment, and the kernel's process makes the next
+        // instance: the host says when there is one.
+        // SAFETY: as above.
+        if error.raw_os_error() != Some(ERROR_PIPE_BUSY as i32)
+            || unsafe { WaitNamedPipeW(path.as_ptr(), BUSY_MS) } == 0
+        {
+            return Err(error);
+        }
+    }
+}
+
+/// Makes an instance of this process's pipe at `place`, which the host's service may open to
+/// read and write. The `first` is the only pipe of that name: it fails when somebody has one
+/// already.
+///
+/// Windows makes each later instance only for whom the pipe's list allows to read, write and
+/// serve it (`FILE_CREATE_PIPE_INSTANCE`), so the list allows that to this process: its user, and
+/// its container where it runs in one, for Windows asks both of a program in a container. The
+/// user's other programs, which Windows cannot tell from this process by the list, may open the
+/// pipe too; for a door [`Keeper::Service`] keeps, this process ends their connections at once
+/// ([`Doorway::lets_in`]).
+fn door_pipe(place: &[u16], first: bool) -> io::Result<HANDLE> {
+    let (mut user, mut service, mut container): (Told, Told, Told) = ([0; 64], [0; 64], [0; 64]);
+    let user = keeper_sid(Keeper::User, &mut user).ok_or_else(io::Error::last_os_error)?;
+    let service = keeper_sid(Keeper::Service, &mut service).ok_or_else(io::Error::last_os_error)?;
+    let container = own_container_sid(&mut container)?;
+    let mut list = [0u64; 64];
+    // SAFETY: zeros are what is made below.
+    let mut descriptor: SECURITY_DESCRIPTOR = unsafe { std::mem::zeroed() };
+    let descriptor_at = std::ptr::from_mut(&mut descriptor).cast();
+    // SAFETY: the list's room is of the size given and aligned, and the SIDs were just read. The
+    // descriptor and the list outlive the pipe's making, which copies them.
+    let made = unsafe {
+        InitializeAcl(
+            list.as_mut_ptr().cast(),
+            size_of_val(&list) as u32,
+            LIST_REVISION,
+        ) != 0
+            && AddAccessAllowedAce(list.as_mut_ptr().cast(), LIST_REVISION, SERVE, user) != 0
+            && container.is_none_or(|container| {
+                AddAccessAllowedAce(list.as_mut_ptr().cast(), LIST_REVISION, SERVE, container) != 0
+            })
+            && AddAccessAllowedAce(list.as_mut_ptr().cast(), LIST_REVISION, USE, service) != 0
+            && InitializeSecurityDescriptor(descriptor_at, DESCRIPTOR_REVISION) != 0
+            && SetSecurityDescriptorDacl(descriptor_at, 1, list.as_ptr().cast(), 0) != 0
+    };
+    if !made {
+        return Err(io::Error::last_os_error());
+    }
+    let attributes = SECURITY_ATTRIBUTES {
+        nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: descriptor_at,
+        bInheritHandle: 0,
+    };
+    let only = if first {
+        FILE_FLAG_FIRST_PIPE_INSTANCE
+    } else {
+        0
+    };
+    // SAFETY: the name ends with a zero, and the attributes are whole.
+    let pipe = unsafe {
+        CreateNamedPipeW(
+            place.as_ptr(),
+            PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | only,
+            PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_REJECT_REMOTE_CLIENTS,
+            PIPE_UNLIMITED_INSTANCES,
+            super::ROOM as u32,
+            super::ROOM as u32,
+            0,
+            &attributes,
+        )
+    };
+    if pipe == INVALID_HANDLE_VALUE {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(pipe)
+}
+
+/// Takes the connections of programs of the host to one socket of the guest, as long as it
+/// lives.
+pub(super) struct Door(Arc<Doorway>);
+
+struct Doorway {
+    /// The socket's place among them.
+    index: usize,
+    place: Vec<u16>,
+    /// Who may open the pipe besides the host's service.
+    keeper: Keeper,
+    links: Weak<Shared>,
+    /// The instance that waits for the next program, until one comes.
+    waiting: Mutex<Option<Busy>>,
+    over: AtomicBool,
+}
+
+impl Drop for Door {
+    fn drop(&mut self) {
+        self.0.over.store(true, Ordering::Release);
+        // The connect under way ends as given up, and nothing waits again.
+        let waiting = self
+            .0
+            .waiting
+            .lock()
+            .unwrap_or_else(|held| held.into_inner());
+        if let Some(pipe) = waiting.as_ref() {
+            pipe.abandon();
+        }
+    }
+}
+
+/// Takes the connections to the guest's socket `index` at `\\.\pipe\LOCAL\<place>`, which this
+/// process makes and those `keeper` lets in may open. An error when it cannot, or when somebody
+/// has a pipe of that name.
+pub(super) fn door(
+    index: usize,
+    place: &str,
+    keeper: Keeper,
+    links: &Arc<Shared>,
+) -> io::Result<Door> {
+    let doorway = Arc::new(Doorway {
+        index,
+        keeper,
+        place: wide(&format!(r"\\.\pipe\LOCAL\{place}")),
+        links: Arc::downgrade(links),
+        waiting: Mutex::new(None),
+        over: AtomicBool::new(false),
+    });
+    doorway.wait(true)?;
+    Ok(Door(doorway))
+}
+
+impl Doorway {
+    /// Makes the next instance of the pipe, and has the pool of threads say when a program opens
+    /// it.
+    fn wait(self: &Arc<Self>, mut first: bool) -> io::Result<()> {
+        loop {
+            let pipe = door_pipe(&self.place, std::mem::take(&mut first))?;
+            // SAFETY: the pipe was just made for such use, and nobody else has it.
+            let pipe = unsafe { Busy::new(pipe, close_pipe) }?;
+            let mut waiting = self.waiting.lock().unwrap_or_else(|held| held.into_inner());
+            if self.over.load(Ordering::Acquire) {
+                return Ok(());
+            }
+            // Kept before it is waited on: the pool may say it ended before this goes on.
+            let pipe = waiting.insert(pipe);
+            // SAFETY: the open pipe, and what is under way, which stays until it has ended.
+            let started = pipe.start(self, came_in, |pipe, under| unsafe {
+                ConnectNamedPipe(pipe, under)
+            });
+            match started.map_err(|why| (why.raw_os_error().map(|code| code as u32), why)) {
+                Ok(()) => return Ok(()),
+                // A program opened it before it was waited for. The next instance waits before
+                // this one goes to the guest, so the next program finds one free.
+                Err((Some(ERROR_PIPE_CONNECTED), _)) => {
+                    let pipe = waiting.take();
+                    drop(waiting);
+                    let next = self.wait(false);
+                    if let Some(pipe) = pipe {
+                        self.enter(pipe);
+                    }
+                    return next;
+                }
+                // It came and went again.
+                Err((Some(ERROR_NO_DATA), _)) => {
+                    waiting.take();
+                }
+                Err((_, why)) => {
+                    waiting.take();
+                    return Err(why);
+                }
+            }
+        }
+    }
+
+    /// A program opened `pipe`: the guest's kernel connects it to its socket, when the door lets
+    /// that program in. One it does not is closed at once.
+    fn enter(&self, pipe: Busy) {
+        if !self.lets_in(&pipe) {
+            return;
+        }
+        if let Some(links) = self.links.upgrade() {
+            links.reached(self.index, Box::new(Over(pipe)));
+        }
+    }
+
+    /// Whether the program at the other end of `pipe` may reach the guest's socket: anyone the
+    /// pipe's list let open it, for a door [`Keeper::User`] keeps, and the host's service alone
+    /// for one [`Keeper::Service`] keeps. Windows names who opened the pipe while this thread
+    /// stands for it a moment; the host's programs open it so that Windows says so at once
+    /// ([`reach`]), and one Windows names nobody for is not let in.
+    fn lets_in(&self, pipe: &Busy) -> bool {
+        if self.keeper == Keeper::User {
+            return true;
+        }
+        let mut room: Told = [0; 64];
+        // SAFETY: what client_user wrote into the room, which lives on.
+        (pipe.with(|pipe| client_user(pipe, &mut room)).flatten())
+            .is_some_and(|user| unsafe { IsWellKnownSid(user, WinLocalSystemSid) } != 0)
+    }
+}
+
+/// The user of the program at the client end of the connected pipe `pipe`, read into `room`.
+///
+/// This process stands for the client only to learn who it is. The host's service opens the pipe
+/// with SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION, and Windows lets any process take on a
+/// client at that level, an AppContainer's too: it needs no SeImpersonatePrivilege. The token is
+/// then read through the thread's effective-token pseudo-handle, which has TOKEN_QUERY without
+/// opening the token: an identification token cannot be used to open an object, and the
+/// client's token does not let this process's user in.
+fn client_user(pipe: HANDLE, room: &mut Told) -> Option<PSID> {
+    // SAFETY: a connected pipe; standing for the client ends below on every path.
+    if unsafe { ImpersonateNamedPipeClient(pipe) } == 0 {
+        return None;
+    }
+    let mut length = 0;
+    // SAFETY: the thread's own token as it stands for the client, which a thread may always
+    // read through this handle; room of the size given, aligned for the answer.
+    let told = unsafe {
+        GetTokenInformation(
+            THREAD_EFFECTIVE_TOKEN,
+            TokenUser,
+            room.as_mut_ptr().cast(),
+            size_of::<Told>() as u32,
+            &mut length,
+        )
+    };
+    // SAFETY: ends what began above.
+    unsafe { RevertToSelf() };
+    // SAFETY: what was just written, when it was.
+    (told != 0).then(|| unsafe { (*room.as_ptr().cast::<TOKEN_USER>()).User.Sid })
+}
+
+/// The token the calling thread works with (`GetCurrentThreadEffectiveToken`): the one it stands
+/// for a client with, while it does.
+const THREAD_EFFECTIVE_TOKEN: HANDLE = -6isize as HANDLE;
+
+fn came_in(doorway: &Arc<Doorway>, result: u32, _: usize) {
+    let pipe = (doorway.waiting.lock())
+        .unwrap_or_else(|held| held.into_inner())
+        .take();
+    // Given up: nothing waits again.
+    if doorway.over.load(Ordering::Acquire) {
+        return;
+    }
+    // The next instance waits before this one goes to the guest, so the next program finds one
+    // free.
+    let next = doorway.wait(false);
+    match (result, pipe) {
+        (0 | ERROR_PIPE_CONNECTED, Some(pipe)) => doorway.enter(pipe),
+        // It came and went again, or nothing was waited on.
+        (ERROR_NO_DATA, _) | (_, None) => {}
+        (error, Some(_)) => eprintln!("a program of the host could not connect: error {error}"),
+    }
+    if let Err(why) = next {
+        eprintln!("programs of the host cannot reach the guest's socket any more: {why}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc::{channel, RecvTimeoutError};
+    use std::time::Duration;
+
+    static CLOSED: AtomicBool = AtomicBool::new(false);
+
+    unsafe fn noted(pipe: HANDLE) {
+        CLOSED.store(true, Ordering::Release);
+        // SAFETY: the caller's contract.
+        unsafe { close_pipe(pipe) };
+    }
+
+    /// The kernel sets something on a connection while the host says on another thread that the
+    /// connection failed, which closes it: the host ends the process for the use of a handle
+    /// that is closed.
+    #[test]
+    fn fr28_what_carries_a_connection_is_not_closed_while_it_is_used() {
+        let place = wide(&format!(
+            r"\\.\pipe\LOCAL\dsx-links-test-{}",
+            std::process::id()
+        ));
+        let pipe = listens_pipe(&place, Keeper::User).unwrap();
+        // SAFETY: just made for such use, and nobody else has it.
+        let busy = Arc::new(unsafe { Busy::new(pipe, noted) }.unwrap());
+        let (tell, told) = channel();
+        let closes = busy
+            .with(|_| {
+                let other = busy.clone();
+                let closes = std::thread::spawn(move || {
+                    other.abandon();
+                    tell.send(()).unwrap();
+                });
+                // It has nothing to wait for but this use of the handle.
+                let waited = told.recv_timeout(Duration::from_millis(200));
+                assert_eq!(waited, Err(RecvTimeoutError::Timeout));
+                assert!(!CLOSED.load(Ordering::Acquire));
+                closes
+            })
+            .unwrap();
+        closes.join().unwrap();
+        assert!(CLOSED.load(Ordering::Acquire));
+        assert!(busy.closed());
+        assert!(busy.with(|_| ()).is_none());
+    }
+
+    /// The host's service opens a guest socket's pipe at identification level, and the kernel's
+    /// process learns from that alone who opened it: the user here, as this test runs as one.
+    #[test]
+    fn pr1_the_kernel_learns_who_opened_its_pipe_at_identification_level() {
+        let place = format!("dsx-test-{}-who", std::process::id());
+        let pipe = door_pipe(&wide(&format!(r"\\.\pipe\LOCAL\{place}")), true).unwrap();
+        // Opened as the host's service opens it, and connected already.
+        let client = reach(&place, None).unwrap();
+        // SAFETY: the instance made above, which the client holds the other end of.
+        let connected = unsafe { ConnectNamedPipe(pipe, std::ptr::null_mut()) };
+        assert!(
+            connected != 0
+                || io::Error::last_os_error().raw_os_error() == Some(ERROR_PIPE_CONNECTED as i32)
+        );
+        let (mut room, mut own): (Told, Told) = ([0; 64], [0; 64]);
+        let user = client_user(pipe, &mut room).expect("the client's user could not be read");
+        let own = keeper_sid(Keeper::User, &mut own).unwrap();
+        // SAFETY: both SIDs lie in rooms that live on.
+        assert!(unsafe { EqualSid(user, own) } != 0);
+        drop(client);
+        // SAFETY: made above, and closed once.
+        unsafe { CloseHandle(pipe) };
     }
 }

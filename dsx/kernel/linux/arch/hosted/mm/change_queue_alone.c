@@ -1,0 +1,82 @@
+// SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
+/*
+ * asm/change_queue.h is for every kernel of the core, so it is compiled here with nothing of Linux's:
+ * what is named below is all it may ask for. The kernel's build makes this file and links it into
+ * nothing.
+ */
+
+#define bool	_Bool
+
+/* What the host's table points to and this has no use for. */
+struct hosted_about;
+struct hosted_address;
+struct hosted_door;
+struct hosted_echo;
+struct hosted_last_lines;
+struct hosted_left;
+struct hosted_name;
+struct hosted_network;
+#include "../include/asm/host_table.h"
+
+static const struct hosted_host *table;
+static unsigned long processor, interrupts;
+
+#define HOSTED_HOST	table
+#define HOSTED_THIS_CPU	processor
+#define HOSTED_IRQS_ON	interrupts
+#define HOSTED_PAUSE()	__asm__ volatile("" : : : "memory")
+#define PAGE_SHIFT	12
+
+#ifndef __x86_64__
+static unsigned int exchange(unsigned int *word, unsigned int old, unsigned int new)
+{
+	__atomic_compare_exchange_n(word, &old, new, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+	return old;
+}
+#define HOSTED_LOCK_EXCHANGE(word, old, new)	exchange(word, old, new)
+#define HOSTED_LOCK_SET_SLEEPS(word)	__atomic_fetch_or(word, HOSTED_LOCK_SLEEPS, __ATOMIC_SEQ_CST)
+#endif
+
+/* As a file has it that only wants the words, and then once more with all of the code. */
+#include "../include/asm/change_queue.h"
+#define HOSTED_LOCK_CODE
+#define HOSTED_QUEUE_CODE
+#define HOSTED_OWNERS_CODE
+#include "../include/asm/change_queue.h"
+
+/* The host has these very structures (dsx/memory/changes.rs, dsx/kernel/owners.rs). */
+_Static_assert(sizeof(struct hosted_change) == 32, "four words for each change");
+_Static_assert(__builtin_offsetof(struct hosted_queue, turn) == 16, "the lock is behind two counts");
+_Static_assert(__builtin_offsetof(struct hosted_queue, open) == 20, "and shares a word with this");
+_Static_assert(__builtin_offsetof(struct hosted_queue, changes) == 32, "four words before the changes");
+_Static_assert(sizeof(struct hosted_owner) == 16, "two words for each page");
+
+bool alone_lock(unsigned int *word);
+bool alone_lock(unsigned int *word)
+{
+	if (!hosted_lock_try(word, hosted_lock_me))
+		hosted_lock_take(word, hosted_lock_me);
+	hosted_lock_let_go(word, hosted_lock_me);
+	return hosted_lock_seen(word);
+}
+
+#ifdef __x86_64__
+bool hosted_page_goes(unsigned long at, unsigned long space, unsigned long guest)
+{
+	return hosted_owner_goes(at, space, guest);
+}
+
+unsigned long alone_queue(struct hosted_queue *queue);
+unsigned long alone_queue(struct hosted_queue *queue)
+{
+	unsigned long done = hosted_queue_new(queue, 1, 0x1000, 2, 0x2000, 3);
+
+	return done + hosted_queue_no_writes(queue, 0x1000, 1) + hosted_queue_behind(queue);
+}
+#else
+bool alone_owner(unsigned long at);
+bool alone_owner(unsigned long at)
+{
+	return hosted_owner_of(at) || hosted_part_ready(at);
+}
+#endif

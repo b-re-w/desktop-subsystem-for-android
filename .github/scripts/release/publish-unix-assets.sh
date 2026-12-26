@@ -7,8 +7,8 @@
 # notes' section about them (unix-release-notes.sh) before the trademark line. It runs after the
 # ARM64 installer job, which edits the same SHA256SUMS.txt and notes, so neither loses the
 # other's lines. Publishing again replaces this job's files, lines and section. With
-# kernel-source-arm64.tar.gz in <folder>, the source of the arm64 kernel those files carry, it
-# adds that too (publish-kernel-source.sh).
+# the sources of the kernels those files carry in <folder> (hosted-kernel-source-arm64.tar.gz and
+# hosted-kernel-source-arm64-macos.tar.gz) it adds them too (publish-kernel-source.sh).
 #
 # Every file must have a name unix-assets.sh gives for this version and these preset majors; a
 # folder holding any other is refused before anything is published. Which of them are present is
@@ -86,8 +86,14 @@ awk -v section="$work/section.md" '
 gh release edit "$tag" --notes-file "$work/notes.md"
 echo "added ${#files[@]} macOS and Linux files to $tag"
 
-# The source of the arm64 kernel the macOS and ARM64 Linux packages carry, which the ARM64
+# The source of the kernel the ARM64 Linux packages run Android with, which the ARM64
 # Windows installer job may have published already; that one must be the same.
-if [[ -f "$dir/kernel-source-arm64.tar.gz" ]]; then
-    bash "$here/publish-kernel-source.sh" --version "$version" --arch arm64 "$dir/kernel-source-arm64.tar.gz"
+if [[ -f "$dir/hosted-kernel-source-arm64.tar.gz" ]]; then
+    bash "$here/publish-kernel-source.sh" --hosted --version "$version" --arch arm64 \
+        "$dir/hosted-kernel-source-arm64.tar.gz"
+fi
+# And the source of the kernel the macOS packages run Android with.
+if [[ -f "$dir/hosted-kernel-source-arm64-macos.tar.gz" ]]; then
+    bash "$here/publish-kernel-source.sh" --hosted-macos --version "$version" --arch arm64 \
+        "$dir/hosted-kernel-source-arm64-macos.tar.gz"
 fi

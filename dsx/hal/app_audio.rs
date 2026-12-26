@@ -50,6 +50,10 @@ pub const MAX_STREAM_NAME_BYTES: usize = 64;
 /// The longest app name the host keeps, in characters. A volume mixer shows one line of it.
 pub const MAX_LABEL_CHARS: usize = 256;
 
+/// The longest icon the player takes, in bytes: a path and what follows it. A longer one is
+/// none.
+pub const MAX_ICON_BYTES: usize = 4096;
+
 /// How far apart two volumes must be to count as different: half a percent. A volume goes
 /// through the guest's steps (15 by default) and the host's mixer's own rounding on its way
 /// round, and a change smaller than this is that rounding, not the user.
@@ -67,6 +71,10 @@ pub struct AppStream {
     /// From 0 (silent) to 1 (full).
     pub volume: f32,
     pub muted: bool,
+    /// The icon of the app's line in the host's mixer, as the host names an icon. The guest
+    /// never says it: the service does, to the process that plays the sound ([`serve_player`]).
+    /// Empty for the shared output and for an app without one, which show the player's own.
+    pub icon: String,
 }
 
 impl AppStream {
@@ -79,6 +87,7 @@ impl AppStream {
             app_label: String::new(),
             volume: 1.0,
             muted: false,
+            icon: String::new(),
         }
     }
 
@@ -121,6 +130,7 @@ impl AppStream {
             app_label: self.app_label.clone(),
             volume: self.volume,
             muted: self.muted,
+            icon: self.icon.clone(),
         }
     }
 }
@@ -188,6 +198,7 @@ fn checked_one(
         app_label,
         volume: clamp_volume(volume),
         muted,
+        icon: String::new(),
     })
 }
 
@@ -225,20 +236,25 @@ pub fn checked_streams(message: control::AppAudio, valid_app: fn(&str) -> bool) 
     }))
 }
 
-/// The outputs the local API carried, checked as the agent's are.
+/// The outputs the local API carried, checked as the agent's are, with the icons the service
+/// gave the apps.
 pub fn streams_from_host_api(
     message: types::AppAudio,
     valid_app: fn(&str) -> bool,
 ) -> Vec<AppStream> {
     bounded(message.streams.into_iter().map(|s| {
-        checked_one(
+        let mut stream = checked_one(
             valid_app,
             s.stream,
             s.package_name,
             s.app_label,
             s.volume,
             s.muted,
-        )
+        )?;
+        if !stream.is_shared() && s.icon.len() <= MAX_ICON_BYTES {
+            stream.icon = s.icon;
+        }
+        Ok(stream)
     }))
 }
 
@@ -246,6 +262,26 @@ pub fn streams_from_host_api(
 pub fn streams_to_host_api(streams: &[AppStream]) -> types::AppAudio {
     types::AppAudio {
         streams: streams.iter().map(AppStream::to_host_api).collect(),
+    }
+}
+
+/// What names the icon of an app's line in the host's mixer, from the app's package and label;
+/// `None` when the app has none.
+pub type AppIcon = dyn Fn(&str, &str) -> Option<String> + Send + Sync;
+
+/// The outputs as the player of the guest's sound hears them: each app's with its icon.
+fn streams_to_player(streams: &[AppStream], icon: &AppIcon) -> types::AppAudio {
+    types::AppAudio {
+        streams: streams
+            .iter()
+            .map(|stream| {
+                let mut said = stream.to_host_api();
+                if !stream.is_shared() {
+                    said.icon = icon(&stream.package_name, &stream.app_label).unwrap_or_default();
+                }
+                said
+            })
+            .collect(),
     }
 }
 
@@ -302,12 +338,14 @@ const PLAYER_HANDSHAKE: std::time::Duration = std::time::Duration::from_secs(10)
 /// local API's handshake it sends the outputs now and every list after them as `AppAudio`, and
 /// takes each `SetAppVolume` request the player sends when the user changes an app's volume in
 /// the host's mixer, which it hands to `set`. Ends when either side closes, or when `watch`
-/// ends with the guest's session. `valid_app` says which names are app names.
+/// ends with the guest's session. `valid_app` says which names are app names. `icon` names each
+/// app's icon for the player, which may not read the programs the icons are in itself.
 pub fn serve_player(
     mut connection: Box<dyn Connection>,
     build: &str,
     watch: AppAudioWatch,
     valid_app: fn(&str) -> bool,
+    icon: &AppIcon,
     set: &(dyn Fn(&VolumeChange) + Sync),
     log: &(dyn Fn(&str) + Sync),
 ) {
@@ -329,7 +367,7 @@ pub fn serve_player(
     let bell = queue::Bell::new();
     watch.events.ring(&bell);
     let events = watch.events;
-    let first = Body::AppAudio(streams_to_host_api(&watch.streams));
+    let first = watch.streams;
     std::thread::scope(|scope| {
         let ringing = bell.clone();
         let spawned = std::thread::Builder::new()
@@ -342,7 +380,7 @@ pub fn serve_player(
                         .is_ok()
                 };
                 let mut seen = 0;
-                let mut going = out(first);
+                let mut going = out(Body::AppAudio(streams_to_player(&first, icon)));
                 while going && ringing.wait(&mut seen) {
                     // Only the newest list matters: every list is whole.
                     let mut newest = None;
@@ -358,7 +396,7 @@ pub fn serve_player(
                         }
                     }
                     if let Some(streams) = newest {
-                        going &= out(Body::AppAudio(streams_to_host_api(&streams)));
+                        going &= out(Body::AppAudio(streams_to_player(&streams, icon)));
                     }
                 }
                 closer.close();
@@ -834,6 +872,7 @@ mod tests {
             app_label: "Music".into(),
             volume,
             muted,
+            icon: String::new(),
         }
     }
 

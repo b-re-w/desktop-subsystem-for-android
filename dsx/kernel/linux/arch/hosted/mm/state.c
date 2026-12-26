@@ -1,0 +1,110 @@
+// SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
+/*
+ * What the guest thinks of a process, told to the host: whether the user uses it, whether it works
+ * out of sight, or whether it is only kept for the next time. The host gives the process's host
+ * process the priority that goes with it.
+ *
+ * The guest's own word is oom_score_adj. Android's activity manager writes it for each process
+ * whenever its state changes, so nothing is added to the guest, and it is told once for each change
+ * of what it means here.
+ *
+ * A process that one in front waits for is in front too, for as long (mm/calls.c).
+ */
+
+#include <linux/init.h>
+#include <linux/mm_types.h>
+#include <linux/oom.h>
+#include <linux/sched/signal.h>
+#include <linux/sched/task.h>
+
+#include <trace/events/oom.h>
+
+#include <asm/host.h>
+#include <asm/state.h>
+
+/* Android's values (ProcessList.java): what the user notices is at most PERCEPTIBLE_APP_ADJ. */
+#define NOTICED_MOST	200
+/* CACHED_APP_MIN_ADJ: processes that do nothing and are kept to start fast. */
+#define CACHED_LEAST	900
+
+static unsigned long state_of(const struct task_struct *task)
+{
+	short adj = READ_ONCE(task->signal->oom_score_adj);
+
+	if (adj <= NOTICED_MOST)
+		return HOSTED_STATE_FRONT;
+	return adj < CACHED_LEAST ? HOSTED_STATE_BACKGROUND : HOSTED_STATE_CACHED;
+}
+
+/*
+ * Tells the host of what the process of `mm` is now, if that changed. Whoever changes `own` or
+ * `callers` does so before it looks whether there is something to tell, and this looks at both
+ * again once `state` is written, so of two at once one sees what the other did.
+ */
+static void tell(struct mm_struct *mm)
+{
+	unsigned long state;
+
+	spin_lock(&mm->context.telling);
+	/* What was written before the call is seen by whoever writes the other. */
+	smp_mb();
+	/* A process whose space is over has nothing to tell of (mm/space.c). */
+	while (mm->context.space) {
+		state = atomic_read(&mm->context.callers) ? HOSTED_STATE_FRONT :
+							    READ_ONCE(mm->context.own);
+		if (mm->context.state == state)
+			break;
+		WRITE_ONCE(mm->context.state, state);
+		hosted_host->space_state(mm->context.space, state);
+		smp_mb();
+	}
+	spin_unlock(&mm->context.telling);
+}
+
+/*
+ * The process of `mm` is what the guest says of `task`. The caller holds the task's lock, or is
+ * the only one that knows the address space.
+ */
+void hosted_state_tell(struct task_struct *task, struct mm_struct *mm)
+{
+	WRITE_ONCE(mm->context.own, state_of(task));
+	tell(mm);
+}
+
+/* A process in front begins to wait for an answer of the process of `mm`. */
+void hosted_state_awaited(struct mm_struct *mm)
+{
+	atomic_inc(&mm->context.callers);
+	smp_mb__after_atomic();
+	if (READ_ONCE(mm->context.state) != HOSTED_STATE_FRONT)
+		tell(mm);
+}
+
+/* It has the answer, or will have none. */
+void hosted_state_answered(struct mm_struct *mm)
+{
+	if (atomic_dec_and_test(&mm->context.callers) &&
+	    READ_ONCE(mm->context.own) != HOSTED_STATE_FRONT)
+		tell(mm);
+}
+
+/* A process's oom_score_adj was written (fs/proc/base.c). */
+static void score_changed(void *data, struct task_struct *task)
+{
+	struct task_struct *thread;
+
+	/* Between vfork and its own program it is in its parent's address space. */
+	if (task->vfork_done)
+		return;
+	thread = find_lock_task_mm(task);
+	if (!thread)
+		return;
+	hosted_state_tell(thread, thread->mm);
+	task_unlock(thread);
+}
+
+static int __init hosted_states_start(void)
+{
+	return register_trace_oom_score_adj_update(score_changed, NULL);
+}
+early_initcall(hosted_states_start);

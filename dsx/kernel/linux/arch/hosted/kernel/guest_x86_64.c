@@ -50,12 +50,6 @@ void hosted_no_syscall(struct pt_regs *regs)
 	regs->orig_ax = -1;
 }
 
-/* The call's number is at orig_ax, where guest_syscall() reads it. */
-void hosted_syscall_here(struct pt_regs *regs)
-{
-	regs->orig_ax = __NR_restart_syscall;
-}
-
 void hosted_syscall_broken(struct pt_regs *regs, unsigned long number, unsigned long result)
 {
 	regs->orig_ax = number;
@@ -128,6 +122,7 @@ void hosted_guest_fault(struct pt_regs *regs, const struct hosted_left *left)
 		force_sig_fault(SIGILL, ILL_ILLOPN, at);
 		break;
 	case 12:
+		hosted_say_exception(regs, SIGBUS, vector, status);
 		force_sig_fault(SIGBUS, BUS_ADRERR, NULL);
 		break;
 	case 16:
@@ -138,6 +133,7 @@ void hosted_guest_fault(struct pt_regs *regs, const struct hosted_left *left)
 		force_sig_fault(SIGBUS, BUS_ADRALN, NULL);
 		break;
 	default:
+		hosted_say_exception(regs, SIGSEGV, vector, status);
 		force_sig(SIGSEGV);
 	}
 }

@@ -1,0 +1,125 @@
+Take cryptography that can be handed on
+Apple's corecrypto may not be. build.sh deletes its folders and puts headers of the project's own where the kernel looks for them, and what the kernel calls is linked beside its own objects.
+ipc_space.h had its lock types through a header of corecrypto, and includes them itself now.
+
+diff --git a/osfmk/conf/Makefile.template b/osfmk/conf/Makefile.template
+index e23dabed5098..0f667b0944ec 100644
+--- a/osfmk/conf/Makefile.template
++++ b/osfmk/conf/Makefile.template
+@@ -122,11 +122,6 @@ else
+ 	vm_sanitize_error_compat.o_VERIFIER = VERIFIER_NO_UBSAN_CHECKS
+ endif
+ 
+-cccbc.o_INCFLAGS += -I${SRCROOT}/EXTERNAL_HEADERS/corecrypto
+-ccdrbg.o_INCFLAGS += -I${SRCROOT}/EXTERNAL_HEADERS/corecrypto
+-ccgcm.o_INCFLAGS += -I${SRCROOT}/EXTERNAL_HEADERS/corecrypto
+-ccmode_gcm_gf_mult.o_INCFLAGS += -I${SRCROOT}/EXTERNAL_HEADERS/corecrypto
+-ccmode_gcm_mult_h.o_INCFLAGS += -I${SRCROOT}/EXTERNAL_HEADERS/corecrypto
+ 
+ #
+ # Enforce semantic types
+diff --git a/osfmk/conf/files b/osfmk/conf/files
+index 75bbfc1c1a4d..77a46d931872 100644
+--- a/osfmk/conf/files
++++ b/osfmk/conf/files
+@@ -372,38 +372,5 @@ osfmk/kern/telemetry.c			optional config_telemetry
+ osfmk/kern/trap_telemetry.c		optional config_telemetry
+ osfmk/kern/bootprofile.c		optional config_telemetry
+ 
+-# Built-in corecrypto for early_random():
+-osfmk/corecrypto/cc_clear.c	standard
+-osfmk/corecrypto/cc_cmp_safe.c	standard
+-osfmk/corecrypto/cc_abort.c	standard
+-osfmk/corecrypto/cc_try_abort.c	standard
+-osfmk/corecrypto/cc_dit.c	standard
+-osfmk/corecrypto/cccbc.c	standard
+-osfmk/corecrypto/ccdrbg.c	standard
+-osfmk/corecrypto/ccdrbg_nisthmac.c	standard
+-osfmk/corecrypto/ccdigest_init.c	standard
+-osfmk/corecrypto/ccdigest_update.c	standard
+-osfmk/corecrypto/ccgcm.c	standard
+-osfmk/corecrypto/ccmode_gcm_gf_mult.c	standard
+-osfmk/corecrypto/ccmode_gcm_mult_h.c	standard
+-osfmk/corecrypto/cchkdf.c	standard
+-osfmk/corecrypto/cchmac.c	standard
+-osfmk/corecrypto/cchmac_init.c	standard
+-osfmk/corecrypto/cchmac_update.c	standard
+-osfmk/corecrypto/cchmac_final.c	standard
+-osfmk/corecrypto/ccdigest_final_64be.c	standard
+-
+-osfmk/corecrypto/ccsha256_di.c	standard
+-osfmk/corecrypto/ccsha256_initial_state.c	standard
+-osfmk/corecrypto/ccsha256_K.c	standard
+-osfmk/corecrypto/ccsha256_ltc_compress.c	standard
+-osfmk/corecrypto/ccsha256_ltc_di.c	standard
+-
+-osfmk/corecrypto/ccsha512_di.c	standard
+-osfmk/corecrypto/ccsha512_initial_state.c	standard
+-osfmk/corecrypto/ccsha512_K.c	standard
+-osfmk/corecrypto/ccsha512_ltc_compress.c	standard
+-osfmk/corecrypto/ccsha512_ltc_di.c	standard
+-
+ osfmk/prng/prng_random.c	standard
+ osfmk/prng/entropy.c   standard
+diff --git a/osfmk/conf/files.arm64 b/osfmk/conf/files.arm64
+index 878b5154e704..b462ed5ccbbd 100644
+--- a/osfmk/conf/files.arm64
++++ b/osfmk/conf/files.arm64
+@@ -119,7 +119,6 @@ osfmk/arm64/mte.c	standard
+ osfmk/arm64/vm_mte_compress.c   standard
+ osfmk/arm64/sme.c		standard
+ osfmk/arm64/static_if.c	standard
+-osfmk/arm64/corecrypto/sha256_compress_arm64.s	standard
+ osfmk/arm64/x86_64_compat.c	standard
+ 
+ osfmk/arm/counter.c	standard
+diff --git a/osfmk/conf/files.x86_64 b/osfmk/conf/files.x86_64
+index 61475bcb7ff6..9253b32bba92 100644
+--- a/osfmk/conf/files.x86_64
++++ b/osfmk/conf/files.x86_64
+@@ -24,6 +24,7 @@ osfmk/i386/mp_desc.c		standard
+ osfmk/i386/gdt.c		standard
+ osfmk/hosted/hosted_entry.s	optional config_hosted
+ osfmk/hosted/hosted_start.c	optional config_hosted
++osfmk/hosted/hosted_crypto.c	optional config_hosted
+ osfmk/hosted/hosted_console.c	optional config_hosted
+ osfmk/hosted/hosted_interrupts.c	optional config_hosted
+ osfmk/hosted/hosted_trustcache.c	optional config_hosted
+diff --git a/osfmk/ipc/ipc_space.h b/osfmk/ipc/ipc_space.h
+index daaf3ceeeaf5..9c5e8731c57f 100644
+--- a/osfmk/ipc/ipc_space.h
++++ b/osfmk/ipc/ipc_space.h
+@@ -81,6 +81,7 @@
+ 
+ #ifdef MACH_KERNEL_PRIVATE
+ #include <ptrauth.h>
++#include <kern/locks.h>
+ #include <kern/smr.h>
+ #include <ipc/ipc_entry.h>
+ #include <ipc/ipc_types.h>
+diff --git a/san/coverage/kcov-denylist-x86_64 b/san/coverage/kcov-denylist-x86_64
+index 9fb8ffd94063..7782102c28ef 100644
+--- a/san/coverage/kcov-denylist-x86_64
++++ b/san/coverage/kcov-denylist-x86_64
+@@ -3,8 +3,6 @@
+ # Early boot AUTOGEN
+ src:./bsd/kern/kdebug.c
+ src:./bsd/kern/kern_csr.c
+-src:./osfmk/corecrypto/cc_clear.c
+-src:./osfmk/corecrypto/ccdrbg_nisthmac.c
+ src:./osfmk/device/subrs.c
+ src:./osfmk/i386/Diagnostics.c
+ src:./osfmk/i386/acpi.c
+diff --git a/san/memory/kasan-denylist-x86_64 b/san/memory/kasan-denylist-x86_64
+index 40c9ca93f438..c3da720b1ac4 100644
+--- a/san/memory/kasan-denylist-x86_64
++++ b/san/memory/kasan-denylist-x86_64
+@@ -5,8 +5,6 @@
+ # Early boot AUTOGEN
+ src:./bsd/kern/kdebug.c
+ src:./bsd/kern/kern_csr.c
+-src:./osfmk/corecrypto/cc_clear.c
+-src:./osfmk/corecrypto/ccdrbg_nisthmac.c
+ src:./osfmk/device/subrs.c
+ src:./osfmk/i386/Diagnostics.c
+ src:./osfmk/i386/acpi.c

@@ -35,61 +35,28 @@ class DocumentBufferTest {
     private fun pieces(bytes: ByteArray, size: Int): List<ByteArray> = bytes.toList().chunked(size).map { it.toByteArray() }
 
     @Test
-    fun nfr3_a_document_is_written_once_straight_into_its_slot() {
-        // The slot stands for the agent's mapping of the memory the host reads.
-        val region = ByteBuffer.allocate(64 * 1024)
-        val slot = region.duplicate().apply { position(4096); limit(4096 + 16 * 1024) }.slice()
-        val buffer = DocumentBuffer(slot, HostPrinter.MAX_DOCUMENT_BYTES)
-        val pipe = FakePipe(pieces(pdf, 1000))
-        while (buffer.fill(pipe::read) == DocumentBuffer.Step.MORE) Unit
-        // Every read went into the slot itself: no buffer of the agent's own held the document.
-        assertTrue(pipe.targets.all { it === slot })
-        assertTrue(buffer.inSlot)
-        val result = buffer.result()
-        assertTrue(result is Pdf.InSlot)
-        assertEquals(pdf.size.toLong(), (result as Pdf.InSlot).size)
-        // The host reads the PDF at the slot's place in the region.
-        val seen = ByteArray(pdf.size)
-        region.duplicate().apply { position(4096) }.get(seen)
-        assertArrayEquals(pdf, seen)
-    }
-
-    @Test
-    fun fr26_a_document_larger_than_its_slot_is_copied_out_once_and_goes_in_pieces() {
-        val slot = ByteBuffer.allocate(2048)
-        val buffer = DocumentBuffer(slot, HostPrinter.MAX_DOCUMENT_BYTES)
-        val pipe = FakePipe(pieces(pdf, 1000))
-        while (buffer.fill(pipe::read) == DocumentBuffer.Step.MORE) Unit
-        assertFalse(buffer.inSlot)
-        val result = buffer.result()
-        assertTrue(result is Pdf.Bytes)
-        assertArrayEquals(pdf, (result as Pdf.Bytes).bytes)
-    }
-
-    @Test
-    fun fr26_a_document_that_fills_its_slot_exactly_stays_in_it() {
-        val slot = ByteBuffer.allocate(pdf.size)
-        val buffer = DocumentBuffer(slot, HostPrinter.MAX_DOCUMENT_BYTES)
+    fun fr26_a_document_that_fills_its_memory_exactly_stays_in_it() {
+        val buffer = DocumentBuffer(FakeLinkMemory(pdf.size), HostPrinter.MAX_DOCUMENT_BYTES)
         val pipe = FakePipe(pieces(pdf, 1000))
         while (buffer.fill(pipe::read) == DocumentBuffer.Step.MORE) Unit
         assertTrue(buffer.result() is Pdf.InSlot)
     }
 
     @Test
-    fun fr26_nothing_is_written_to_the_slot_once_it_is_revoked() {
-        val slot = ByteBuffer.allocate(16 * 1024)
-        val buffer = DocumentBuffer(slot, HostPrinter.MAX_DOCUMENT_BYTES)
+    fun fr26_nothing_is_written_to_the_memory_once_it_is_revoked() {
+        val memory = FakeLinkMemory(16 * 1024)
+        val buffer = DocumentBuffer(memory, HostPrinter.MAX_DOCUMENT_BYTES)
         val pipe = FakePipe(pieces(pdf, 1000))
         assertEquals(DocumentBuffer.Step.MORE, buffer.fill(pipe::read))
         buffer.revoke()
-        val before = slot.position()
+        val before = memory.room.position()
         assertEquals(DocumentBuffer.Step.REVOKED, buffer.fill(pipe::read))
-        assertEquals(before, slot.position())
+        assertEquals(before, memory.room.position())
         assertEquals(1, pipe.targets.size)
     }
 
     @Test
-    fun fr26_without_a_slot_the_document_is_gathered_in_memory() {
+    fun fr26_without_memory_of_its_own_the_document_is_gathered_in_memory() {
         val buffer = DocumentBuffer(null, HostPrinter.MAX_DOCUMENT_BYTES)
         val pipe = FakePipe(pieces(pdf, 1000))
         while (buffer.fill(pipe::read) == DocumentBuffer.Step.MORE) Unit
@@ -98,9 +65,53 @@ class DocumentBufferTest {
 
     @Test
     fun fr26_a_document_past_the_limit_is_refused() {
-        val buffer = DocumentBuffer(ByteBuffer.allocate(16 * 1024), max = 1500)
+        val buffer = DocumentBuffer(FakeLinkMemory(16 * 1024), max = 1500)
         val pipe = FakePipe(pieces(pdf, 1000))
         assertEquals(DocumentBuffer.Step.MORE, buffer.fill(pipe::read))
         assertEquals(DocumentBuffer.Step.TOO_LARGE, buffer.fill(pipe::read))
+    }
+
+    /** A link's memory of [size] bytes: one piece of room, given back once. */
+    private class FakeLinkMemory(size: Int) : DocumentMemory {
+        val room: ByteBuffer = ByteBuffer.allocate(size)
+        var released = 0
+
+        override fun room(): ByteBuffer? = room.takeIf { it.hasRemaining() }
+
+        override fun copy(size: Long): ByteArray {
+            val written = room.duplicate()
+            written.flip()
+            return ByteArray(minOf(size, written.remaining().toLong()).toInt()).also { written.get(it) }
+        }
+
+        override fun release() {
+            released += 1
+        }
+    }
+
+    @Test
+    fun fr26_pr7_a_document_is_read_straight_into_its_link_memory() {
+        val memory = FakeLinkMemory(size = 64 * 1024)
+        val buffer = DocumentBuffer(memory, HostPrinter.MAX_DOCUMENT_BYTES)
+        val pipe = FakePipe(pieces(pdf, 1000))
+        while (buffer.fill(pipe::read) == DocumentBuffer.Step.MORE) Unit
+        // Every read went into the one memory: no buffer of the agent's own held the document.
+        assertTrue(pipe.targets.all { it === memory.room })
+        assertTrue(buffer.inSlot)
+        assertEquals(pdf.size.toLong(), (buffer.result() as Pdf.InSlot).size)
+        assertArrayEquals(pdf, buffer.copied().bytes)
+        buffer.revoke()
+        buffer.revoke()
+        assertEquals("the memory goes back once", 1, memory.released)
+    }
+
+    @Test
+    fun fr26_a_document_its_link_memory_cannot_hold_is_copied_out_once_and_goes_in_pieces() {
+        val memory = FakeLinkMemory(size = 2048)
+        val buffer = DocumentBuffer(memory, HostPrinter.MAX_DOCUMENT_BYTES)
+        val pipe = FakePipe(pieces(pdf, 1000))
+        while (buffer.fill(pipe::read) == DocumentBuffer.Step.MORE) Unit
+        assertFalse(buffer.inSlot)
+        assertArrayEquals(pdf, (buffer.result() as Pdf.Bytes).bytes)
     }
 }

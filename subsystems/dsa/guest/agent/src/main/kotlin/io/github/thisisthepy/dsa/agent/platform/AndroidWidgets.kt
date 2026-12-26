@@ -341,64 +341,8 @@ class AndroidWidgets(private val context: Context, private val log: Log) : Widge
     /**
      * The framework refuses every widget call ("User 0 must be unlocked for widgets to be
      * available") until the user's storage is unlocked, which comes after the agent starts.
-     * The broadcast that says it has is the signal to start; the check after registering
-     * covers an unlock that came in between, and a look every few seconds covers a broadcast
-     * the agent did not get, so a widget the host asks for is never held for good.
      */
-    override fun whenReady(ready: () -> Unit) {
-        val users = context.getSystemService(UserManager::class.java)
-        if (users == null || users.isUserUnlocked) {
-            ready()
-            return
-        }
-        val once = java.util.concurrent.atomic.AtomicBoolean(false)
-        val receiver = object : BroadcastReceiver() {
-            override fun onReceive(context: Context, intent: Intent) {
-                if (!once.compareAndSet(false, true)) return
-                try {
-                    context.unregisterReceiver(this)
-                } catch (ignored: IllegalArgumentException) {
-                    // Unregistered already.
-                }
-                ready()
-            }
-        }
-        context.registerReceiver(
-            receiver,
-            IntentFilter().apply {
-                addAction(Intent.ACTION_USER_UNLOCKED)
-                addAction(Intent.ACTION_BOOT_COMPLETED)
-            },
-            Context.RECEIVER_EXPORTED,
-        )
-        if (users.isUserUnlocked && once.compareAndSet(false, true)) {
-            try {
-                context.unregisterReceiver(receiver)
-            } catch (ignored: IllegalArgumentException) {
-                // Unregistered already.
-            }
-            ready()
-            return
-        }
-        val look = object : Runnable {
-            override fun run() {
-                if (once.get()) return
-                if (!users.isUserUnlocked) {
-                    main.postDelayed(this, UNLOCK_LOOK_MILLIS)
-                    return
-                }
-                if (!once.compareAndSet(false, true)) return
-                try {
-                    context.unregisterReceiver(receiver)
-                } catch (ignored: IllegalArgumentException) {
-                    // Unregistered already.
-                }
-                log.info("the user is unlocked, which no broadcast said; starting the widget host")
-                ready()
-            }
-        }
-        main.postDelayed(look, UNLOCK_LOOK_MILLIS)
-    }
+    override fun whenReady(ready: () -> Unit) = AndroidUserStorage(context).whenOpen(ready)
 
     override fun providers(): List<WidgetInfo> =
         manager.installedProviders.map { describe(it) }.sortedBy { it.label.lowercase() }
@@ -1722,9 +1666,6 @@ class AndroidWidgets(private val context: Context, private val log: Log) : Widge
 
     private companion object {
         const val HOST_ID = WIDGET_HOST_ID
-
-        /** How often the widget host looks whether the user is unlocked, until it is. */
-        const val UNLOCK_LOOK_MILLIS = 5_000L
 
         /** The longest a read of a widget's views, or an action on one, waits for the main thread. */
         const val MAIN_WAIT_MILLIS = 500L

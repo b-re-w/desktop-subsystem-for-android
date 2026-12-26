@@ -5,13 +5,12 @@
 // staging memory a gralloc buffer's CPU upload or read back goes through, without a copy
 // through the stream.
 //
-// Without it, a Hyper-V VM has no memory the guest and the host renderer share. The guest
+// Without it, the guest and the host renderer share no memory. The guest
 // driver keeps a copy of every host-visible allocation, finds what changed in it before each
 // submit, sends that through the stream and reads back what the device wrote, and an app that
 // uploads a lot spends a CPU on it.
 //
-// Three parts, which the host gives the guest (on Windows as the bars of a PCI device the
-// service emulates; a host that names fixed regions puts the slots at the start of the data):
+// Three parts, which are the guest kernel's own memory, lent to the renderer:
 //
 // - the grants table, which the guest may only read: a header, then entries of
 //   kGrantEntryBytes, one for each grant out: its key, where it lies in the data window, its
@@ -21,14 +20,14 @@
 //
 // The table and the slots grow and shrink by units of kUnitSlots entries, as the window does
 // by pieces: a unit is one piece of memory, its part of the table then its part of the slots.
-// The first unit holds the header and is there for as long as the VM runs. When every entry is
+// The first unit holds the header and is there for as long as the guest runs. When every entry is
 // in use, the renderer asks the platform to back the next unit (`growUnit`) and writes the new
 // count of entries in the header, which is how far the guest kernel reads; when none of the
 // last unit's entries is in use any more, it lowers the count and drops the unit
 // (`shrinkUnit`), whose pages and commit go back to the host. The table may grow to hold as
 // many grants as the window holds grants of one granule, so it is never what refuses a grant
 // while the window has room.
-// - the data window, a range of guest addresses as large as the host's memory. Nothing backs it
+// - the data window, a range of addresses as large as the host's memory. Nothing backs it
 //   at first. When the user set a cap, the window holds the cap's layout (capLayoutBytes):
 //   a region for each class of grant sizes, in which a grant that fits under the cap always
 //   finds a free slot, so the cap, never a lack of free range, is what refuses a grant.
@@ -36,8 +35,8 @@
 // When a guest process allocates host-visible memory, the renderer takes a free range of the
 // window (the first free slot of the grant's class with a cap, first fit without) and a free
 // entry, asks the platform to back that range with new memory
-// (`grow`: on Windows the service makes a section committed whole and maps it into the VM, and
-// the renderer maps the same section at the same offset of its reservation of the window),
+// (`grow`: the guest's kernel makes it and lends it on a link, and the renderer maps it at the
+// same offset of its reservation of the window),
 // imports it into Vulkan (VK_EXT_external_memory_host) and writes the entry: a random 64-bit
 // key last. The key goes only to the process that allocated, on its own stream. The guest
 // kernel's driver lets a file map the range only once the file has shown the key, and lets one
@@ -50,7 +49,7 @@
 // lets go of it when the file holding it releases it or closes: it takes away every mapping of
 // the range, then writes "released" in the entry's release slot. Only once it has seen that
 // does the renderer drop the range's memory (`shrink`), which gives its pages and its commit
-// back to the host while the VM runs, and only then may the range and the entry be granted
+// back to the host while the guest runs, and only then may the range and the entry be granted
 // again: a new grant gets new memory, which reads as zeros, so no app ever sees another's.
 //
 // Each half wakes the renderer's trim, which takes the grants back, and nothing else does: it
@@ -70,7 +69,7 @@
 // either the renderer sees "bound" and waits for "released", or the guest sees the key gone.
 //
 // The layout is the guest kernel's too (its graphics memory driver) and the
-// service's (dsx_hal::graphics_memory), which tests keep in step with these constants.
+// host's (dsx_hal::graphics_memory), which tests keep in step with these constants.
 
 #pragma once
 
@@ -98,8 +97,7 @@ inline constexpr uint64_t kGrantsHeaderBytes = 64;
 inline constexpr uint64_t kGrantsRegionIdAt = 8;
 inline constexpr uint64_t kGrantsDataLengthAt = 16;
 inline constexpr uint64_t kGrantsGranuleAt = 24;
-// Where the window starts after the release slots, when they share its region; 0 otherwise.
-inline constexpr uint64_t kGrantsAckBytesAt = 32;
+// The u64 at 32 is 0 and nobody reads it.
 // How many times a renderer has taken the table over (it counts up at each start).
 inline constexpr uint64_t kGrantsGenerationAt = 40;
 // The next sequence number, kept in the table so a renderer that starts again never reuses one.
@@ -140,7 +138,7 @@ inline constexpr uint64_t tableUnitsMax(uint64_t windowLength) {
     return windowLength / kGraphicsGranule / kUnitSlots + 1;
 }
 
-// A capped window's layout, as the service sizes the window for it
+// A capped window's layout, as the host sizes the window for it
 // (dsx_hal::graphics_memory::cap_layout_bytes). Class k holds the grants of more than
 // 2^(k-1) and at most 2^k granules, each at the start of a slot of 2^k granules of the class's
 // region, which has room for twice the cap. A grant is more than half its slot (one granule
@@ -194,15 +192,14 @@ inline void sharedStore(uint8_t* at, uint64_t value) {
     *reinterpret_cast<volatile uint64_t*>(at) = value;
 }
 
-// Writes the grants table's header for a new window (the service does, when it makes the
+// Writes the grants table's header for a new window (the host does, when the kernel lends the
 // table). The entries must be zero.
-inline void writeGrantsHeader(uint8_t* grants, uint64_t regionId, uint64_t windowLength,
-                              uint64_t ackBytes = 0) {
+inline void writeGrantsHeader(uint8_t* grants, uint64_t regionId, uint64_t windowLength) {
     std::memcpy(grants, kGrantsMagic, sizeof(kGrantsMagic));
     sharedStore(grants + kGrantsRegionIdAt, regionId);
     sharedStore(grants + kGrantsDataLengthAt, windowLength);
     sharedStore(grants + kGrantsGranuleAt, kGraphicsGranule);
-    sharedStore(grants + kGrantsAckBytesAt, ackBytes);
+    sharedStore(grants + 32, 0);
     sharedStore(grants + kGrantsGenerationAt, 0);
     sharedStore(grants + kGrantsNextSeqAt, 1);
     sharedStore(grants + kGrantsSlotsAt, tableSlots(1));
@@ -221,7 +218,7 @@ struct GraphicsGrant {
 // Why an allocation did not get a grant, for the renderer's one log line each.
 enum class GrantRefusal {
     NotRefused,
-    NoRegion,      // the renderer has no window (the service made none, or it is off)
+    NoRegion,      // the renderer has no window (the kernel lent none, or it is off)
     TooLarge,      // larger than the window
     Full,          // under any cap, no free range of the window is long enough, or every entry
                    // is in use
@@ -265,7 +262,7 @@ inline constexpr int kGrowFailed = 3;
 // length)` backs `length` bytes at `offset` of the window with new memory that reads as zeros,
 // mapped at `window + offset` here, and answers kGrowDone or why not; `shrink(context, offset,
 // tell)` drops the piece at `offset` (its pages and commit go back), and with `tell` 0 only
-// unmaps it here (the VM it was backed for has gone). `growUnit(context, unit)` and
+// unmaps it here (the guest it was backed for has gone). `growUnit(context, unit)` and
 // `shrinkUnit(context, unit, tell)` do the same for a unit of the table, mapped at
 // `grants + unit * kUnitTableBytes` and `slots + unit * kUnitSlotBytes`.
 class GraphicsMemory {
@@ -291,8 +288,8 @@ class GraphicsMemory {
     // `grantsLength` bytes) and the release slots (`slots`, `slotsLength`), of which the first
     // `tableUnits` units are backed and mapped, and of the window (`window`, `windowLength`
     // bytes). `cap` is the cap the user's settings set on what the window holds, in bytes, or
-    // 0 for none: a grant that would take what is held past it is refused for the cap, in a
-    // window and in a fixed region alike, and a window that holds the cap's layout
+    // 0 for none: a grant that would take what is held past it is refused for the cap,
+    // and a window that holds the cap's layout
     // (capLayoutBytes) is handed out by it.
     // `pieces` offsets and lengths are the pieces the platform backs now, from a
     // renderer before this one. Every grant that renderer wrote is revoked; the pieces the
@@ -317,19 +314,11 @@ class GraphicsMemory {
             sharedLoad(grants + kGrantsGranuleAt) != kGraphicsGranule) {
             return false;
         }
-        // A host that names fixed regions puts the release slots at the start of the data
-        // region: whole granules there, which are never granted. Its table has every unit those
-        // slots cover from the start, which is more than a region under 512 MiB needs (one), so
-        // there the table is as many units as it is handed; a window's table may grow only to
-        // what the window needs.
-        const uint64_t ackBytes = sharedLoad(grants + kGrantsAckBytesAt);
-        const uint64_t windowUnits = tableUnitsMax(windowLength);
-        const uint64_t maxUnits = ackBytes && tableUnits > windowUnits ? tableUnits : windowUnits;
+        const uint64_t maxUnits = tableUnitsMax(windowLength);
         if (tableUnits > maxUnits || grantsLength < maxUnits * kUnitTableBytes ||
             slotsLength < maxUnits * kUnitSlotBytes) {
             return false;
         }
-        if (ackBytes % kGraphicsGranule != 0 || ackBytes >= windowLength) return false;
         detach();
         std::vector<std::pair<uint64_t, uint64_t>> drops;
         {
@@ -339,7 +328,7 @@ class GraphicsMemory {
             mWindow = window;
             mWindowLength = windowLength;
             mCap = cap;
-            layOutLocked(ackBytes);
+            layOutLocked();
             mMaxUnits = maxUnits;
             mGrow = grow;
             mShrink = shrink;
@@ -357,7 +346,7 @@ class GraphicsMemory {
     }
 
     // Lets go of the window: nothing is handed out any more, and every piece still mapped here
-    // is unmapped here only (the VM it was backed for has gone, or another renderer takes
+    // is unmapped here only (the guest it was backed for has gone, or another renderer takes
     // over). What the guest maps stays its own until it lets go of it.
     void detach() {
         std::lock_guard<std::mutex> table(mTableMutex);
@@ -420,8 +409,8 @@ class GraphicsMemory {
     }
 
     // The renderer's pointer to the grants table, or null before the table is attached. The
-    // service shares it as it shares the window's pieces, and it is backed for as long as the
-    // VM runs, so a driver can be asked which memory types it imports that memory into before
+    // kernel lends it as it lends the window's pieces, and it is backed for as long as the
+    // guest runs, so a driver can be asked which memory types it imports that memory into before
     // any grant exists.
     uint8_t* table() const {
         std::lock_guard<std::mutex> lock(mMutex);
@@ -451,9 +440,8 @@ class GraphicsMemory {
                     refusal = GrantRefusal::NoRegion;
                 } else if (mCap && (length > mCap || mTaken > mCap - length)) {
                     // It would take what the window holds past the cap: refused for the cap,
-                    // wherever a free range lies. A fixed region has no service that checks the
-                    // cap, and may be larger than it (it is made in whole shared region units),
-                    // so this is what keeps it there.
+                    // wherever a free range lies. The guest's kernel lends what it is asked for,
+                    // so this is what keeps to the cap.
                     refusal = GrantRefusal::CapReached;
                 } else if (size > mWindowLength || length > mWindowLength) {
                     refusal = GrantRefusal::TooLarge;
@@ -462,7 +450,7 @@ class GraphicsMemory {
                     unit = mUnits;
                 } else if (!takeRangeLocked(length, &offset)) {
                     // Under the cap. With the cap's layout a grant under the cap always finds a
-                    // range, so this is a window or a fixed region too small for the layout,
+                    // range, so this is a window too small for the layout,
                     // whose free ranges are all shorter than the grant: said as it is.
                     refusal = GrantRefusal::Full;
                 } else {
@@ -477,8 +465,8 @@ class GraphicsMemory {
             if (refusal != GrantRefusal::NotRefused) break;
         }
         if (refusal == GrantRefusal::NotRefused) {
-            // No lock is held while the platform backs the memory: on Windows that is a call to
-            // the service.
+            // No lock is held while the platform backs the memory: that waits for
+            // the guest's kernel.
             const int grown = grow ? grow(context, offset, length) : kGrowDone;
             if (grown != kGrowDone) {
                 refusal = grown == kGrowCapReached       ? GrantRefusal::CapReached
@@ -625,7 +613,7 @@ class GraphicsMemory {
         // False once revoked: the memory waits for the guest to let go of it.
         bool live = true;
         // Mapped in this process (granted by this renderer); a grant taken over from a renderer
-        // before is backed in the VM but not mapped here.
+        // before is backed in the guest but not mapped here.
         bool mapped = true;
     };
 
@@ -688,8 +676,8 @@ class GraphicsMemory {
             context = mContext;
             generation = mGeneration;
         }
-        // No lock of the allocator is held while the platform backs it: on Windows that is a
-        // call to the service.
+        // No lock of the allocator is held while the platform backs it: that waits for the
+        // guest's kernel.
         const int grown = grow ? grow(context, unit) : kGrowDone;
         std::lock_guard<std::mutex> lock(mMutex);
         if (generation != mGeneration) return GrantRefusal::NoRegion;
@@ -771,19 +759,18 @@ class GraphicsMemory {
         sharedStore(at + kGrantOwnerAt, 0);
     }
 
-    // Lays the window out for the cap (capLayoutBytes) from `start`, where the granted part of
-    // the window begins, when the window holds the layout: mClassStart then has each class's
-    // start and, last, the layout's end. Without a cap, or in a window too small for the layout
-    // (one the service made before it laid capped windows out), it stays empty and the window
-    // is handed out first fit.
-    void layOutLocked(uint64_t start) {
+    // Lays the window out for the cap (capLayoutBytes) when the window holds the layout:
+    // mClassStart then has each class's start and, last, the layout's end. Without a cap, or in a
+    // window too small for the layout (a cap of more than 2 GiB on a host of 64 GiB or less), it
+    // stays empty and the window is handed out first fit.
+    void layOutLocked() {
         mClassStart.clear();
         const uint64_t capGranules = mCap / kGraphicsGranule;
         // In granules, so no sum overflows: the cap is less than the window, so each class is
         // less than four times the window and there are fewer than 64 classes.
         const uint64_t windowGranules = mWindowLength / kGraphicsGranule;
         if (capGranules == 0 || capGranules >= windowGranules) return;
-        uint64_t at = start / kGraphicsGranule;
+        uint64_t at = 0;
         std::vector<uint64_t> starts;
         for (uint64_t cls = 0; cls < capClassCount(capGranules); ++cls) {
             starts.push_back(at * kGraphicsGranule);
@@ -897,9 +884,7 @@ class GraphicsMemory {
         mFreeCount = 0;
         mUnits = 0;
         for (uint64_t unit = 0; unit < units; ++unit) addUnitLocked(unit);
-        // The release slots a fixed data region starts with are never granted.
-        const uint64_t ackBytes = sharedLoad(mGrants + kGrantsAckBytesAt);
-        mFree.emplace(ackBytes, mWindowLength - ackBytes);
+        mFree.emplace(0, mWindowLength);
         std::map<uint64_t, uint64_t> backed;
         for (uint32_t i = 0; pieceOffsets && pieceLengths && i < pieces; ++i) {
             backed.emplace(pieceOffsets[i], pieceLengths[i]);
@@ -914,8 +899,7 @@ class GraphicsMemory {
             const uint64_t seq = sharedLoad(at + kGrantSeqAt);
             auto piece = backed.find(offset);
             const bool fits = offset % kGraphicsGranule == 0 && length % kGraphicsGranule == 0 &&
-                              offset >= ackBytes && offset < mWindowLength &&
-                              length <= mWindowLength - offset;
+                              offset < mWindowLength && length <= mWindowLength - offset;
             if (fits && piece != backed.end() && piece->second == length &&
                 guestHoldsLocked(slot, seq)) {
                 // Held by the guest: backed until it lets go, and not mapped here.
@@ -940,8 +924,7 @@ class GraphicsMemory {
         // once it has (runDrops).
         for (const auto& piece : backed) {
             if (piece.first % kGraphicsGranule != 0 || piece.second % kGraphicsGranule != 0 ||
-                piece.first < ackBytes || piece.first >= mWindowLength ||
-                piece.second > mWindowLength - piece.first) {
+                piece.first >= mWindowLength || piece.second > mWindowLength - piece.first) {
                 continue;
             }
             carveLocked(piece.first, piece.second);
@@ -1244,15 +1227,19 @@ struct StagingReply {
 };
 
 // The process pipe's word that says who the guest process is, so the renderer's memory report
-// names its device and its ColorBuffers: after the handshake the guest writes
-// {kIdentifyRequest, pid, name} once, and the renderer answers nothing. The name is the
-// process's, as /proc/self/cmdline starts (an app's package name), cut to fit and ended with
-// a 0. A renderer that does not know the word reads it as words it drops.
+// names its device and its ColorBuffers, and the window manager knows whose they are before it
+// ends an idle renderer: after the handshake the guest writes {kIdentifyRequest, pid, name, uid}
+// once, and the renderer answers nothing. The name is the process's, as /proc/self/cmdline
+// starts (an app's package name, unless the app chose another), cut to fit and ended with a 0.
+// The uid is the user it runs as, 0 from a guest that does not say it: the process says it
+// itself and nobody vouches for it, so it may keep a renderer up and nothing more. A renderer
+// that does not know the word reads it as words it drops.
 inline constexpr uint32_t kIdentifyRequest = 0x31495344;  // "DSI1"
 struct ProcessIdentity {
     uint32_t op;
     uint32_t pid;
-    char name[56];
+    char name[52];
+    uint32_t uid;
 };
 static_assert(sizeof(ProcessIdentity) == 64, "the process pipe's identity is 64 bytes");
 

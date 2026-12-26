@@ -1,6 +1,6 @@
 //! The user's Mac folders shared into the guest's shared storage, under `Host`.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use crate::file_share::ShareHost;
 
@@ -21,7 +21,7 @@ pub fn mac_folder(name: &str) -> Option<&'static str> {
     })
 }
 
-/// The user's folders, for the file server. The service runs as the user (a launch agent),
+/// The user's folders. The service runs as the user (a launch agent),
 /// so the file system's own rights already apply and nothing is impersonated.
 #[derive(Debug, Clone)]
 pub struct MacFolders {
@@ -38,29 +38,6 @@ impl ShareHost for MacFolders {
         serve();
         Ok(())
     }
-
-    fn space(&self, path: &Path) -> Option<(u64, u64)> {
-        volume_space(path)
-    }
-
-    fn location(&self) -> String {
-        LOCATION.into()
-    }
-}
-
-fn volume_space(path: &Path) -> Option<(u64, u64)> {
-    use std::ffi::CString;
-    use std::os::unix::ffi::OsStrExt;
-    let path = CString::new(path.as_os_str().as_bytes()).ok()?;
-    let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
-    if unsafe { libc::statvfs(path.as_ptr(), &mut stat) } != 0 {
-        return None;
-    }
-    let block = stat.f_frsize as u64;
-    Some((
-        (stat.f_blocks as u64).saturating_mul(block),
-        (stat.f_bavail as u64).saturating_mul(block),
-    ))
 }
 
 #[cfg(test)]
@@ -84,6 +61,5 @@ mod tests {
         };
         assert_eq!(folders.folder("Documents"), None);
         assert_eq!(folders.folder("Secrets"), None);
-        assert_eq!(folders.location(), "Host");
     }
 }

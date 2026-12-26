@@ -33,7 +33,9 @@
  *
  * Then it checks what locks are made of: 10. a thread sleeps on a word until another wakes
  * it, threads on every processor change one word at once, half of the changes made by the
- * kernel, and the end of each thread is waited for, as a threads library joins one.
+ * kernel, and the end of each thread is waited for, as a threads library joins one. A call on a
+ * word at no address of a program's is refused, and a wait that a signal breaks off goes on as the
+ * program asked for it.
  *
  * Then it checks that a process can make another: 11. it forks, the child finds its maker's
  * registers and memory as they were, each changes the memory without the other seeing it, and
@@ -53,7 +55,8 @@
  *
  * Then it says what four things cost: 16. a system call that does next to nothing, a page of
  * memory that is mapped, written once and taken away again, a process that is made, ends and
- * is waited for, and one that runs this program from its file before it ends.
+ * is waited for, and one that runs this program from its file before it ends. A program that is
+ * run with an argument longer than the pages the kernel attaches together finds the one behind it.
  *
  * Then it checks that a process finds its maker's memory without asking for each page: 17. a
  * child reads many pages the program wrote, finds what was written in each, takes far fewer
@@ -99,9 +102,13 @@
  *
  * Then it checks a disk that is a file of the host: 26. it mounts the file system on it, whose
  * files are to be the host's own pages, finds the right number at the start of each page of a
- * long file there, reads the file, writes to its own mapping of it without changing it, runs a
- * program from it, and says what a page and such a program cost. tests/disk.sh makes the disk.
- * A kernel that was given none passes over the check.
+ * long file there, reads the file, writes to its own mapping of it without changing it, has the
+ * copies that makes in its own memory and none in the kernel's, runs a program from it, and says
+ * what a page and such a program cost. A second program there (tests/cost.c) times the kernel's
+ * answers one by one and ends well when none takes far too long, a third (tests/places.c) says
+ * whether its memory is where it asked for it, and a fourth (tests/traced.c) has its threads stopped,
+ * read and let go of by another process, and keeps their registers and memory. tests/disk.sh makes the
+ * disk. A kernel that was given none passes over the check.
  *
  * Then it checks the Internet's protocols: 27. it turns the guest's own network device on, and
  * reads from a connection what it wrote to the other end, once at 127.0.0.1 and once at ::1.
@@ -114,7 +121,9 @@
  *
  * Then it checks a disk it may write: 30. it writes a word to one in two places, has them go to
  * the disk, says it has no use for the second one any more, and finds only the first in the host's
- * file. Without such a disk it passes over the check.
+ * file. Then it writes 128 KiB to 2 MiB in one call each, every word its own place on the disk,
+ * and finds each where it belongs in the host's file: the kernel holds such a write in one large
+ * block of pages. Without such a disk it passes over the check.
  *
  * Then it checks what BPF's programs may do: 31. the kernel takes one that reads four bytes of a
  * packet at an address that is no multiple of four, as x86-64 and arm64 kernels do, and has made
@@ -173,15 +182,42 @@
  *
  * Then it checks the guest's data: 39. it mounts an ext4 from a third disk, and over it a file
  * system whose files hold their bytes in files of the host's folder. It adds a key and has a
- * folder encrypted with it. A file it wrote and synced the last time the kernel ran is there
- * with what it holds; the first time, it writes and syncs one, and the kernel ends without
- * unmounting anything. It writes 8 MiB to a file and reads them again, and the kernel has no
- * less free memory than before. A page it maps holds the file, and what it writes there is in
- * the file after it unmaps it. Mapped whole and read in order, the file is read from the host
- * many pages at a time: an eighth as many reads as pages at most, as /proc/self/mountstats
- * counts them. The host's file of that file holds none of what it wrote, only
- * cipher text. A file it removes leaves its host's file, empty, for the next file of the
- * number. tests/disk.sh makes the disk; a kernel that was given none passes over the check.
+ * folder encrypted with it. A file it wrote and synced the last time the kernel ran is there with
+ * what it holds; the first time, it writes and syncs one, and the kernel ends without unmounting
+ * anything. It writes 8 MiB to a file and reads them again, and the kernel has no page of it, not
+ * of the file, not of the ext4's file below it, not where the ext4 would have put it on the disk,
+ * and not in memory that is no file's. The ext4 may grow meanwhile, which reads what it adds to the
+ * disk's end. A page it maps holds the file, and what it writes there
+ * is in the file after it unmaps it. Mapped whole and read in order, the file is read from the
+ * host many pages at a time: an eighth as many reads as pages at most, as /proc/self/mountstats
+ * counts them. The host's file of that file holds none of what it wrote, only cipher text. A file
+ * it removes leaves its host's file, empty, for the next file of the number. It writes a page far
+ * past the end of a new file, and what is before it takes no room of the host's disk, as whoever
+ * started the kernel sees in the host's folder. The ext4 is mounted
+ * as Android's is, so that the mount starts no thread that reads the bitmaps of all its groups, which
+ * would stay in memory. With `discard`: a block of the disk that held a file reads as zeros once the
+ * file is removed, as the host has its room again. tests/disk.sh makes the disk; a kernel that was
+ * given none passes over the check. That disk is as a crash leaves it while its ext4 grew: the ext4
+ * has the room of all of its groups, also of those that only its journal had.
+ * Last, a program of the disk (tests/checkpoint.c) lays dm-bow under that ext4, as Android does for the
+ * first starts after an update, and changes what files hold in each way there is. Once the ext4 went
+ * back, each file holds what it did before, also when the kernel ended in the middle; and once the
+ * checkpoint is committed each holds what was written.
+ *
+ * Given the word "full" by the kernel's command line, it is on a host's volume that is full, and
+ * ends with the thirty-ninth check, with status 8: it makes folders until it is told that there is
+ * no room, takes each away again, has all of it written to the disk, and unmounts it.
+ * With the word "near" the volume has little more left than the kernel keeps for the host: it ends
+ * there too, with status 9. What files let go of in parts smaller than 64 KiB is the host's again
+ * before that, once nothing of the 64 KiB is left. It writes a file until it is told that there is no
+ * room, and is told so at once of room it asks for beyond that, while what the file has already is
+ * written again. Before that, a checkpoint takes all the room there is: a change that has to keep what
+ * was there is refused, nothing waits, and /data goes back to what it was.
+ * With the word "ended" or "left" the host ends the kernel once it said that a file was synced. It does
+ * nothing more then, however late that is: what it had done by then would be on the disk of the next
+ * kernel, such as a file with fs-verity, which cannot be emptied. With "left" it removes files first, and
+ * tests/checkpoint.c leaves others with pages that the host was not given yet, which it looks for as it runs
+ * in the next kernel.
  *
  * Then it checks that the kernel's own code takes interrupts: 40. two threads on two processors
  * each have the kernel make the other pass a barrier, again and again, at the same time, so that
@@ -237,6 +273,68 @@
  * included: 52. AT_PAGESZ says 4096, and code put at a 4 KiB boundary that is no 16 KiB boundary
  * runs while the page beside it is still written, as an app's native code aligned to 4 KiB does.
  *
+ * Then it checks the time that is read without a call: 54. the kernel put its vDSO into the
+ * program, with the names this processor's Linux has there, and /proc/self/maps shows it. The
+ * program may not write the kernel's page of the time, nor have the kernel write there. What the
+ * vDSO says lies between what a system call says before and after, and never goes back from one
+ * process to another, four of which look in turn, some by a call. The vDSO may be moved, where the
+ * kernel lets it, and works from there, also for the handler of a signal that names no way back.
+ * In a time namespace that began a thousand seconds later, the vDSO and the system call both say
+ * so. The program says what each way to read the time took.
+ *
+ * Then it checks memory a driver gives: 55. the kernel puts all pages of a packet socket's ring in
+ * the program's tables when it is mapped. The program reads and writes each, and they come to it
+ * many at a time: an eighth as many faults as pages at most.
+ *
+ * Then it checks a file system in a file of the disk: 56. an ext4 there, a page into its file, is
+ * mounted through a loop device and uses the host's own pages, as /proc/mounts says. Two of its
+ * files hold the numbers of the disk's long file, so the disk keeps the pages of all three once,
+ * and each is found right while both are mapped. Touching a page of a file that is only read
+ * brings the pages around it, so a file takes a quarter as many faults as pages at most.
+ * A third file has a page of zeros, which the disk leaves out: it reads as zeros, mapped and by a
+ * read, a program that writes to its own copy of it changes nobody else's, and the file cannot be
+ * opened to be written. The numbers read whole are, byte for byte, what a mapping of them shows,
+ * in this program and in another process that opens and maps the file itself. The same ext4 in a
+ * file with holes from the start does all of it too, and so does an EROFS there. That EROFS is also
+ * mounted from its file itself, without a loop device,
+ * told where in it it begins, as Android mounts one in an APEX: it has the host's pages too.
+ * Copies of the ext4 and the EROFS in files of /data are mounted with the host's pages too, and a
+ * copy in a folder of /data that is encrypted without them. One behind dm-verity, as an updated
+ * APEX is, has them as well, in a file of /data and in one of the disk that has holes, and is read
+ * right. When a page of it was changed, or is a hole and was none, that page alone is an error to
+ * a read and SIGBUS to a program that maps it. Without the disk it passes over the check, and
+ * without /data over its part.
+ *
+ * Then it checks what the kernel's memory manager starts with: 57. the lists of free pages that
+ * each processor keeps have their least size, and no thread looks for memory to compact by itself.
+ *
+ * Then it checks the fences a program signals itself, as the driver of a GPU of the host's does:
+ * 58. a fence is not signalled when it is made. Another process signals the second of three, and
+ * the first is signalled before it, and the third is not. A number that was not given is refused.
+ * When the last process that has the timeline is killed, who waits for the third wakes up and is
+ * told an error, and so it is for a timeline that is closed. A kernel without them has no such
+ * device, and the check passes over it.
+ *
+ * Then it checks pages of the program that the kernel holds for a while: 59. pages sent over a
+ * connection without a copy (MSG_ZEROCOPY) to an end that reads nothing stay held after the call,
+ * and the call returns to the program all the same. So does the read of a request of a FUSE file
+ * system into two parts of one page, which holds the page twice. The bytes are right after both.
+ *
+ * Then it checks what a C library asks of each thread as it starts: 60. rseq, with which a thread
+ * gives the kernel an area to keep its processor's number in, is a call this kernel does not have,
+ * on any host, and nothing is written to the area. The number is what getcpu says instead. A host's
+ * kernel that took the area would write there whenever the thread runs again, and end the process
+ * once a fork had made the page read-only.
+ *
+ * Then it checks what the host keeps no place for: 61. the host's folder is mounted again with a
+ * folder of the guest's for records. A file there is given to root with a mode of its own, and
+ * both are there; a setuid bit is not kept. Once another file has its name, which the host put
+ * there, that one has the mode and is the mount's owner's.
+ *
+ * Then it checks that the host can take a folder back: 62. that mount is shut down while a file
+ * of it is open and in the program's memory. Reading the file and opening it again give EIO,
+ * the memory is not there any more, and the host's other mount goes on.
+ *
  * Then it writes one line and ends with status 7. A kernel that runs it has started a guest
  * process, given it memory, taken its system calls, entered handlers and returned from them,
  * and ended the process, and says so when it reports that its first program ended with that
@@ -244,6 +342,32 @@
  * reuse the first checks' statuses, a line says the check's number first. The line goes to the
  * console the kernel opened for the program, which the host process shows.
  */
+/* The fifty-ninth check: what it sends at once, and what linux/socket.h and FUSE have. */
+#define HELD_SIZE	(16 * PAGE)
+#define SO_RCVBUF	8
+#define SO_ZEROCOPY	60
+#define SEND_HELD	0x4000040	/* MSG_ZEROCOPY, MSG_DONTWAIT */
+#define FUSE_DEVICE	0x0ae5		/* 10:229 */
+#define FUSE_FD		99
+#define FUSE_HEADER	40		/* struct fuse_in_header */
+#define FUSE_LEAST	8192		/* FUSE_MIN_READ_BUFFER */
+#define UMOUNT_NOW	3		/* MNT_FORCE, MNT_DETACH */
+
+/* The sixtieth check: a thread's area for rseq, as glibc registers it, and where its fields are. */
+#define RSEQ_SIZE	32
+#define RSEQ_CPU	4
+#define RSEQ_SIGNATURE	0xd428bc00
+
+/* The requests of asm/hosted_fence.h, and SYNC_IOC_FILE_INFO with where two of its fields are. */
+#define FENCE_CREATE	0xc0104460
+#define FENCE_SIGNAL	0x40104461
+#define FENCE_INFO	0xc0383e04
+#define FENCE_INFO_SIZE	56
+#define FENCE_STATUS	32
+#define FENCE_COUNT	40
+/* Shuts a file system down: _IOR('X', 125, __u32). */
+#define FS_IOC_SHUTDOWN	0x8004587d
+#define SIGKILL		9
 #define SIGUSR1		10
 #define SIGSEGV		11
 #define SIGALRM		14
@@ -281,10 +405,14 @@
 .equ	SYS_symlinkat, 36
 .equ	SYS_umount2, 39
 .equ	SYS_mount, 40
+.equ	SYS_fstatfs, 44
+.equ	SYS_truncate, 45
 .equ	SYS_ftruncate, 46
 .equ	SYS_fallocate, 47
 .equ	SYS_faccessat, 48
 .equ	SYS_chdir, 49
+.equ	SYS_fchmodat, 53
+.equ	SYS_fchownat, 54
 .equ	SYS_openat, 56
 .equ	SYS_close, 57
 .equ	SYS_pipe2, 59
@@ -294,8 +422,10 @@
 .equ	SYS_write, 64
 .equ	SYS_readv, 65
 .equ	SYS_writev, 66
+.equ	SYS_statfs, 43
 .equ	SYS_pread64, 67
 .equ	SYS_pwrite64, 68
+.equ	SYS_sendfile, 71
 .equ	SYS_ppoll, 73
 .equ	SYS_newfstatat, 79
 .equ	SYS_fstat, 80
@@ -306,6 +436,7 @@
 .equ	SYS_timerfd_settime, 86
 .equ	SYS_exit, 93
 .equ	SYS_exit_group, 94
+.equ	SYS_unshare, 97
 .equ	SYS_futex, 98
 .equ	SYS_nanosleep, 101
 .equ	SYS_setitimer, 103
@@ -324,6 +455,7 @@
 .equ	SYS_uname, 160
 .equ	SYS_getrusage, 165
 .equ	SYS_prctl, 167
+.equ	SYS_getcpu, 168
 .equ	SYS_getpid, 172
 .equ	SYS_getppid, 173
 .equ	SYS_getuid, 174
@@ -349,10 +481,12 @@
 .equ	SYS_add_key, 217
 .equ	SYS_keyctl, 219
 .equ	SYS_clone, 220
+.equ	SYS_cachestat, 451
 .equ	SYS_execve, 221
 .equ	SYS_mmap, 222
 .equ	SYS_mprotect, 226
 .equ	SYS_msync, 227
+.equ	SYS_mincore, 232
 .equ	SYS_madvise, 233
 .equ	SYS_perf_event_open, 241
 .equ	SYS_accept4, 242
@@ -365,6 +499,7 @@
 .equ	SYS_bpf, 280
 .equ	SYS_userfaultfd, 282
 .equ	SYS_membarrier, 283
+.equ	SYS_rseq, 293
 
 /*
  * In a handler's context (struct ucontext): the saved registers of struct sigcontext, which
@@ -419,6 +554,8 @@
 #define JUST_NOW	120
 /* Room for all of /proc/cpuinfo. */
 #define TEXT_SIZE	65536
+/* The blocks of a group of the data's ext4. */
+#define META_GROUP	32768
 #define HOSTED_LINK_CONNECT	0x48d0	/* asm/hosted_link.h */
 /* The memory a connection shares with a program of the host, and a word to write there. */
 #define SHARED_SIZE	(128 << 10)
@@ -441,10 +578,14 @@
 #define TIOCGPTN	0x80045430
 #define FUTEX_WAIT	0
 #define FUTEX_WAKE	1
+#define FUTEX_WAIT_BITSET 9
+#define FUTEX_REQUEUE	3
 #define FUTEX_WAKE_OP	5
 #define FUTEX_PRIVATE	128
 /* For FUTEX_WAKE_OP: add 1 to the word. */
 #define FUTEX_ADD_ONE	0x10001000
+/* An address no program can have. */
+#define NO_ADDRESS	-4096
 #define EAGAIN		11
 /* As CLONE_THREADS, and the kernel keeps the thread's id in a word until the thread ends. */
 #define CLONE_JOINABLE	(CLONE_THREADS | 0x300000)	/* PARENT_SETTID, CHILD_CLEARTID */
@@ -536,6 +677,13 @@
 #define PROCESSES	50
 /* The one letter that tells this program it was run again. */
 #define AGAIN		'='
+/*
+ * The sixteenth check's long argument, of one sign, with which no word that the kernel hands on
+ * begins (given_word). It is longer than the 64 KiB of pages that
+ * the kernel attaches together, and shorter than the longest a program may be given (128 KiB).
+ */
+#define LONG_ARGUMENT	(72 << 10)
+#define LONG_LETTER	'+'
 /* And for saying where its memory is, to an open file of this number. */
 #define PLACES		'?'
 #define PLACES_FILE	100
@@ -549,8 +697,42 @@
 /* The seventeenth check: the pages a child inherits, and the most faults it may take. */
 #define INHERITED	1024
 #define MOST_FAULTS	(INHERITED / 4)
+/* How long the thirty-fourth check runs code of its own: how often, and the turns of each. */
+#define OWN_TIMES	1024
+#define OWN_TURNS	0x100000
+/* The microseconds of it that are counted as its own then. */
+#define OWN_LEAST	50000
+
 /* Where a process's own count of faults is in what getrusage writes. */
 #define USAGE_FAULTS	64
+/* The fifty-sixth check: the device that makes loop devices, the first of them, their calls. */
+#define A_CONTROL	0020600
+#define LOOP_CONTROL	0xaed		/* 10:237 */
+#define FIRST_LOOP	0x700		/* 7:0 */
+#define LOOP_CTL_ADD	0x4c80
+#define LOOP_CONFIGURE	0x4c0a
+#define LOOP_ONCE	5		/* to read only, and gone with its last user */
+/* And the device mapper's: its device, its calls (struct dm_ioctl) and the target it is told. */
+#define MAPPER_CONTROL	0xaec		/* 10:236 */
+#define DM_DEV_CREATE	0xc138fd03
+#define DM_DEV_REMOVE	0xc138fd04
+#define DM_DEV_RESUME	0xc138fd06	/* DM_DEV_SUSPEND, without the flag to suspend */
+#define DM_TABLE_LOAD	0xc138fd09
+#define DM_READONLY	1
+#define DM_IOCTL_SIZE	312
+#define DM_TARGET_SIZE	40		/* struct dm_target_spec */
+#define VERITY_TABLE	256		/* the most bytes of a table, with the zero that ends it */
+/* The page that is not as it was, in the second file of the file system. */
+#define CHANGED		(40 * PAGE)
+#define VERITY_SECTORS	(4 << 11)	/* the 4 MiB of the file system */
+/* The fifty-fifth check: a packet socket, how it is asked for a ring, and the ring's pages. */
+#define AF_PACKET	17
+#define SOL_PACKET	263
+#define PACKET_RX_RING	5
+#define RING_FRAME	2048
+#define RING_PAGES	64
+#define RING_SIZE	(RING_PAGES * PAGE)
+#define MOST_RING_FAULTS	(RING_PAGES / 8)
 #define USAGE_SIZE	144
 #define READ_WRITE	3
 /* The thirty-eighth check: how often memory comes and goes, and how much each time. */
@@ -578,6 +760,7 @@
 #define ENOENT		2
 #define EPIPE		32
 #define EROFS		30
+#define EACCES		13
 #define O_CREAT		0x40
 #define O_TRUNC		0x200
 #define O_APPEND	0x400
@@ -593,6 +776,24 @@
 #define OWNER		1000
 /* A word and a half: what is left of the file that is made. */
 #define CUT		21
+/* The fifty-fourth check. */
+#define AT_SYSINFO_EHDR	33
+#define PT_DYNAMIC	2
+#define DT_HASH		4
+#define DT_STRTAB	5
+#define DT_SYMTAB	6
+#define VVAR_PAGES	4		/* [vvar], right before the vDSO */
+#define LOOKERS		4
+#define TIME_LOOKS	2000
+#define CLONE_NEWTIME	0x80
+/* How much later the time namespace's clock is: a thousand seconds, in nanoseconds. */
+#define NAMESPACE_LATER	1000000000000
+/* In the memory the processes share: the lock, the last time any saw, and the namespace's. */
+#define TIME_LOCK	0
+#define TIME_LAST	8
+#define TIME_BEFORE	16
+#define TIME_WORD	24		/* a futex, which stays 0 */
+#define TIME_ALONE	32		/* another, which nobody wakes */
 #define MAP_SHARED	0x1
 #define MAP_PRIVATE	0x2
 /* The nineteenth check's long file, how much of it the host shows at once, and its rounds. */
@@ -618,19 +819,66 @@
 #define A_DISK		0060600
 #define FIRST_DISK	0x10300		/* 259:0 */
 #define SECOND_DISK	0x10301
+/* The large writes of the thirtieth check: from the first length to the last, each twice the one
+ * before, and each to the place that is as far into the disk as it is long. */
+#define LARGE_FIRST	0x20000
+#define LARGE_LAST	0x200000
 #define ENXIO		6
 /* The thirty-ninth check: the disk of the guest's data, its ioctls, and what it writes. */
 #define META_DISK	0x10302		/* 259:2 */
 #define DATA_EEXIST	17
+#define DATA_ENOSPC	28
+#define DATA_EUCLEAN	117
+/* More folders than the ext4 makes where its disk has room already. */
+#define FULL_MOST	8192
+/* More than the host's volume has left for the guest, and a place no file has got to. */
+#define NEAR_MOST	(256 << 20)
+/* The bytes of a file whose blocks are given back one at a time, and the pages that have to be free on
+   the host's volume after: a piece at either end of it is shared, and it may be in two parts. */
+#define PIECES_SIZE	(1 << 20)
+#define PIECES_BACK	160
+/* How often a page is written while the rest of its 64 KiB is looked at. */
+#define HOLES_WRITTEN	500
+/*
+ * Files of TEXT_SIZE whose first half is a hole and whose second is cut off then, and the pages the
+ * host's volume has more after both: half of them all is not enough.
+ */
+#define CUT_FILES	64
+#define CUT_BACK	768
+/* How many files are left removed, and what each holds, which the host's list tells them by. */
+#define LEFT_FILES	64
+#define LEFT_SIZE	28672
+/* The length of the file that tests/disk.sh makes, whose host file is longer. */
+#define LONGER_SIZE	100
+/* How often a file is cut and gets a tree, what it is written in chunks of TEXT_SIZE before. */
+#define VERITY_ROUNDS	16
+#define VERITY_CHUNKS	64
+#define ENABLE_VERITY	0x40806685	/* FS_IOC_ENABLE_VERITY */
+#define NEAR_BEYOND	(1 << 30)
 #define ADD_KEY		0xc0506617	/* FS_IOC_ADD_ENCRYPTION_KEY */
 #define SET_POLICY	0x800c6613	/* FS_IOC_SET_ENCRYPTION_POLICY */
 #define DATA_PLAIN	0x4e49414c50585344	/* "DSXPLAIN" */
 #define DATA_MARK	0x4b52414d4b52414d	/* "MARKMARK" */
 #define DATA_CHUNKS	128
-/* Where in this file the thirty-ninth check is, for what it says when it fails there. */
+/*
+ * The most pages the kernel may have more of after the data's file is written and read, a quarter of
+ * the file, of the disk's first groups and of what is no file's: the ext4's own blocks about
+ * files, and what the kernel keeps to work with files and disks, are far less.
+ */
+#define DATA_KEPT	((2 << 20) / PAGE)
+/*
+ * How much of the disk an ext4 uses first, 16 groups of 128 MiB: what it writes for a file of a new
+ * disk is there, and of what it reads to grow only the little about those groups is.
+ */
+#define DISK_FIRST	(2 << 30)
+/* Where the page is that is written far past the end of a file. */
+#define DATA_APART_AT	0x800000
+/* Where in this file a check is, for what it says when it fails there. */
 #define DATA_STEP	mov w16, #__LINE__; adrp x17, data_step; add x17, x17, :lo12:data_step; str w16, [x17]
 #define DATA_KEPT_AT	5000
 #define NUMBERS		(80 * PAGE)
+/* The faults that touching each page of them may take: the pages around one come with it. */
+#define MOST_NUMBERS_FAULTS	(NUMBERS / PAGE / 4)
 #define IN_NUMBERS	217096
 /*
  * The thirty-sixth check: what is asked of a userfaultfd, what it is asked for, and what
@@ -735,9 +983,22 @@ _start:
 	b.ne	1f
 	ldr	x9, [sp, #16]
 	ldrb	w9, [x9]
+	strb_at	w9, given_word
 	cmp	w9, #AGAIN
 	b.ne	1f
 	mov	x0, #7
+	call_kernel exit_group
+	udf	#0
+1:
+	/* The same, but its argument is a part of the long one before it. */
+	ldr	x9, [sp]
+	cmp	x9, #2
+	b.ne	1f
+	ldr	x9, [sp, #16]
+	ldrb	w9, [x9]
+	cmp	w9, #LONG_LETTER
+	b.ne	1f
+	mov	x0, #8
 	call_kernel exit_group
 	udf	#0
 1:
@@ -801,9 +1062,14 @@ _start:
 	mov	w19, #24
 	cbnz	x9, failed
 
-	/* 2. The timer fires while the program sleeps: the sleep ends early, with EINTR. */
+	/*
+	 * 2. The timer fires while the program sleeps: the sleep ends early, with EINTR. The timer
+	 * goes on until then: the host may keep the program from its sleep for longer than any one
+	 * wait of the timer, and a signal that came before the sleep would not end it.
+	 */
 	str_at	wzr, seen
-	bl	timer
+	addr	x1, often
+	bl	timer_as
 	mov	w19, #32
 	cbnz	x0, failed
 	addr	x0, long_sleep
@@ -820,6 +1086,10 @@ _start:
 	b.ne	failed
 	mov	w19, #35
 	cbnz	x9, failed
+	addr	x1, not_any_more
+	bl	timer_as
+	mov	w19, #32
+	cbnz	x0, failed
 
 	/*
 	 * 3. The timer fires while the code runs: only the handler ends this loop. The handler names
@@ -1175,7 +1445,8 @@ checks_6:
 	 * processor, two at least, this one included. The first one started sleeps on the gate,
 	 * which holds 0 throughout, so only a wake that finds it asleep lets it on. All of them
 	 * add to the sum at once. The kernel clears a thread's id and wakes whoever waits for
-	 * that when the thread ends.
+	 * that when the thread ends. The first one started ends only once this one sleeps on its
+	 * id, so nothing but that wake lets this one on.
 	 */
 	addr	x0, gate
 	mov	x1, #(FUTEX_WAIT | FUTEX_PRIVATE)
@@ -1185,6 +1456,62 @@ checks_6:
 	mov	w19, #111
 	cmn	x0, #EAGAIN
 	b.ne	failed
+	/*
+	 * An address that is no program's ends the call, whatever else it names is there: the first
+	 * word of a wake that changes another, and where mincore writes nothing. So does one with a
+	 * tag, as this program did not say that it passes those (PR_TAGGED_ADDR_ENABLE).
+	 */
+	mov	x0, #NO_ADDRESS
+	mov	x1, #(FUTEX_WAKE_OP | FUTEX_PRIVATE)
+	mov	x2, #0
+	mov	x3, #0
+	addr	x4, sum
+	ldr	x5, =FUTEX_ADD_ONE
+	call_kernel futex
+	mov	w19, #74
+	cmn	x0, #EFAULT
+	b.ne	failed
+	mov	x0, #0
+	mov	x1, #0
+	mov	x2, #NO_ADDRESS
+	call_kernel mincore
+	cmn	x0, #EFAULT
+	b.ne	failed
+	addr	x0, gate
+	orr	x0, x0, #(1 << 56)
+	mov	x1, #(FUTEX_WAIT | FUTEX_PRIVATE)
+	mov	x2, #1
+	mov	x3, #0
+	call_kernel futex
+	cmn	x0, #EFAULT
+	b.ne	failed
+	/*
+	 * The timer breaks off a wait that nothing else ends, and the handler changes the word: the
+	 * wait, made again, finds that. It has to be made with all it was given: of another word it
+	 * would fail with EFAULT. The handler changes nothing until the signal finds the program at
+	 * the wait, so one that comes early is not the last. It is installed as the fifth check's.
+	 */
+	addr	x9, wait_handler
+	str_at	x9, action
+	mov	x0, #SIGALRM
+	bl	act
+	mov	w19, #172
+	cbnz	x0, failed
+	addr	x1, often
+	bl	timer_as
+	cbnz	x0, failed
+	addr	x0, broken_word
+	mov	x1, #(FUTEX_WAIT | FUTEX_PRIVATE)
+	mov	x2, #0
+	mov	x3, #0
+	mov	x8, #SYS_futex
+broken_wait:
+	svc	#0
+	cmn	x0, #EAGAIN
+	b.ne	failed
+	addr	x1, not_any_more
+	bl	timer_as
+	cbnz	x0, failed
 	ldr_at	x22, threads
 	cmp	x22, #2
 	b.hs	1f
@@ -1366,7 +1693,10 @@ child:
 	mov	w19, #CHILD_STATUS
 	b	failed
 
-/* A thread the tenth check started. The first one sleeps until it is woken. */
+/*
+ * A thread the tenth check started. The first one sleeps until it is woken, and ends once the
+ * program sleeps on its id.
+ */
 adder:
 	cmp	x23, #1
 	b.ne	1f
@@ -1378,7 +1708,25 @@ adder:
 	mov	w19, #114
 	cbnz	x0, failed
 1:	bl	adds
-	mov	x0, #0
+	cmp	x23, #1
+	b.ne	3f
+	/*
+	 * Moving who waits on the id to the same word moves nobody, and says how many they are.
+	 * It is not private, as the wait is, and wakes nobody.
+	 */
+2:	addr	x0, ids+4
+	mov	x1, #FUTEX_REQUEUE
+	mov	x2, #0
+	mov	x3, #1
+	mov	x4, x0
+	call_kernel futex
+	mov	w19, #118
+	cmp	x0, #0
+	b.lt	failed
+	b.ne	3f
+	call_kernel sched_yield		/* it does not sleep yet */
+	b	2b
+3:	mov	x0, #0
 	call_kernel exit
 	udf	#0
 
@@ -1857,6 +2205,40 @@ checks_12:
 	mov	x2, #(exec_cost_end - exec_cost)
 	addr	x7, exec_digits_end
 	bl	say_cost
+	/*
+	 * The kernel moves the arguments to their place on the new program's stack, and reads each
+	 * there to find where the next begins. One that it reads as zeros ends early, and the next
+	 * begins among the long one's letters.
+	 */
+	mov	x0, #SIGCHLD		/* fork */
+	mov	x1, #0
+	mov	x2, #0
+	mov	x3, #0
+	mov	x4, #0
+	call_kernel clone
+	mov	w19, #216
+	cmp	x0, #0
+	b.mi	failed
+	b.ne	8f
+	addr	x9, long_argument
+	str_at	x9, own_arguments
+	mov	w10, #LONG_LETTER
+	ldr	x11, =LONG_ARGUMENT
+7:	strb	w10, [x9], #1
+	subs	x11, x11, #1
+	b.ne	7b
+	addr	x0, own_path
+	addr	x1, own_arguments
+	mov	x2, #0
+	call_kernel execve
+	mov	w19, #217
+	b	failed
+8:	mov	x24, x0
+	str_at	wzr, child_status
+	bl	await
+	mov	w19, #218
+	cmp	w0, #0x700
+	b.ne	failed
 
 	/* 17. Each page holds its number, counted down to 1. */
 	mov	x0, #0
@@ -2585,7 +2967,7 @@ checks_18:
 	mov	w19, #219
 	ldr	x9, [x22]
 	cmp	x0, x9
-	b.ne	failed
+	b.ne	far_place_failed
 	ldr	w9, =C1_RETURN_42
 	str	w9, [x0]
 	ldr	w9, =C1_RET
@@ -2763,11 +3145,15 @@ look_at_word:
 	.section .rodata
 /*
  * Where the twenty-second check maps a page: the lowest a program may have, the first beyond
- * 39 bits, one in the middle, and one 4 GiB below the top of ARM64's 48 bits.
+ * 39 bits, one in the middle, and one near the top of ARM64's 48 bits. Nothing else is at the
+ * last: a stack begins in the last 1 GiB, and the kernel's own choice of a place for a mapping
+ * is at least 9 MiB below that, the most this stack may grow and its guard. What is further
+ * down may be taken. The host's pages of a process on Linux go there, and are longer than the
+ * memory the kernel has.
  */
 	.balign	8
 c1_far_places:
-	.quad	0x10000, 0x8000000000, 0x555555555000, 0xffff00000000, 0
+	.quad	0x10000, 0x8000000000, 0x555555555000, 0xffffbfc00000, 0
 /* The most bits of a mapping's place that ARM64 chooses at random, with 48 bits and 4 KiB pages. */
 c1_most_random:
 	.ascii	"33"
@@ -2787,7 +3173,8 @@ checks_24:
 	mov	x1, #0
 	call_kernel timerfd_create
 	mov	w19, #30
-	tbnz	x0, #63, failed
+	cmp	x0, #0
+	b.mi	failed
 	mov	x22, x0
 	mov	x1, #0
 	addr	x2, once_soon
@@ -2797,7 +3184,8 @@ checks_24:
 	mov	x0, #0
 	call_kernel epoll_create1
 	mov	w19, #36
-	tbnz	x0, #63, failed
+	cmp	x0, #0
+	b.mi	failed
 	mov	x23, x0
 	mov	x1, #1			/* EPOLL_CTL_ADD: to be read */
 	mov	x2, x22
@@ -2827,7 +3215,8 @@ checks_24:
 	mov	x1, #0
 	call_kernel memfd_create
 	mov	w19, #38
-	tbnz	x0, #63, failed
+	cmp	x0, #0
+	b.mi	failed
 	mov	x22, x0
 	mov	x1, #PAGE
 	call_kernel ftruncate
@@ -2866,7 +3255,8 @@ checks_24:
 	mov	x5, #0
 	call_kernel mmap
 	mov	w19, #43
-	tbnz	x0, #63, failed
+	cmp	x0, #0
+	b.mi	failed
 	mov	x23, x0
 	mov	w0, #'c'
 	strb	w0, [x23]
@@ -2917,7 +3307,8 @@ checks_24:
 	mov	x3, #0
 	call_kernel openat
 	mov	w19, #48
-	tbnz	x0, #63, failed
+	cmp	x0, #0
+	b.mi	failed
 	mov	x22, x0
 	mov	x1, #NUMBERS
 	mov	x3, #MAP_PRIVATE
@@ -2973,6 +3364,57 @@ checks_24:
 	ldr	x1, [x23, x9]
 	cmp	x0, x1
 	b.ne	failed
+	/*
+	 * Its copies of a page it writes at once, and of one it read before, are in its memory and not
+	 * in the kernel's. They hold what the file has and what was written, in a child as well, and
+	 * neither process sees the other's writes. The file's own pages, mapped at x23, stay.
+	 */
+	mov	w9, #26
+	str_at	w9, check_now
+	mov	x1, #NUMBERS
+	mov	x3, #MAP_PRIVATE
+	bl	map_file
+	mov	w19, #1
+	b.mi	check_failed
+	mov	x25, x0
+	bl	count_anon
+	mov	w19, #2
+	add	x10, x25, #PAGE
+	ldrb	w9, [x10]
+	cmp	w9, #'0'
+	b.ne	check_failed
+	mov	w9, #'x'
+	strb	w9, [x10]
+	strb	w9, [x25]
+	mov	x12, #2
+	bl	came_to_it
+	mov	w19, #3
+	b.ne	check_failed
+	mov	w2, #'x'
+	bl	copies_hold
+	mov	w19, #4
+	b.ne	check_failed
+	addr	x19, copies_child
+	bl	forked
+	mov	w19, #5
+	cmp	w0, #0x700
+	b.ne	check_failed
+	mov	w2, #'x'
+	bl	copies_hold
+	mov	w19, #6
+	b.ne	check_failed
+	mov	w2, #'z'
+	strb	w2, [x25]
+	add	x10, x25, #PAGE
+	strb	w2, [x10]
+	bl	copies_hold
+	mov	w19, #7
+	b.ne	check_failed
+	mov	x0, x25
+	mov	x1, #NUMBERS
+	call_kernel munmap
+	mov	w19, #8
+	cbnz	x0, check_failed
 	addr	x0, again
 	str_at	x0, own_arguments+8
 	addr	x1, began
@@ -2990,6 +3432,24 @@ checks_24:
 	ldr	x2, =(ran_cost_end - ran_cost)
 	addr	x7, ran_digits_end
 	bl	say_cost
+	/* It says itself what is not in its place. */
+	addr	x19, places_from_disk
+	bl	forked
+	mov	w19, #55
+	cmp	w0, #0x700
+	b.ne	failed
+	/* It says itself what took too long. */
+	addr	x19, cost_from_disk
+	bl	forked
+	mov	w19, #55
+	cmp	w0, #0x700
+	b.ne	failed
+	/* So does this one say what a thread that was stopped did not keep. */
+	addr	x19, traced_from_disk
+	bl	forked
+	mov	w19, #119
+	cmp	w0, #0x700
+	b.ne	failed
 5:
 	/* 27. */
 	mov	x0, #AF_INET
@@ -2997,7 +3457,8 @@ checks_24:
 	mov	x2, #0
 	call_kernel socket
 	mov	w19, #57
-	tbnz	x0, #63, failed
+	cmp	x0, #0
+	b.mi	failed
 	mov	x9, x0
 	mov	x1, #SIOCSIFFLAGS
 	addr	x2, loopback
@@ -3041,7 +3502,8 @@ checks_24:
 	mov	x5, #0
 	call_kernel mmap
 	mov	w19, #75
-	tbnz	x0, #63, failed
+	cmp	x0, #0
+	b.mi	failed
 	mov	x23, x0
 	mov	w0, #1
 	str	w0, [x23]
@@ -3057,7 +3519,8 @@ checks_24:
 	call_kernel clone
 	cbz	x0, not_yet
 	mov	w19, #75
-	tbnz	x0, #63, failed
+	cmp	x0, #0
+	b.mi	failed
 	mov	x24, x0
 	mov	w0, #2
 	str	w0, [x23]
@@ -3088,7 +3551,8 @@ checks_24:
 	call_kernel openat
 	cmn	x0, #ENXIO
 	b.eq	1f
-	tbnz	x0, #63, failed
+	cmp	x0, #0
+	b.mi	failed
 	mov	x22, x0
 	addr	x1, spare_word
 	ldr	x2, =(spare_word_end - spare_word)
@@ -3122,6 +3586,74 @@ checks_24:
 	bl	count
 	cmp	x0, #1
 	b.ne	failed
+	mov	x0, #0
+	mov	x1, #LARGE_LAST
+	mov	x2, #READ_WRITE
+	mov	x3, #MAP_OWN
+	mov	x4, #-1
+	mov	x5, #0
+	call_kernel mmap
+	mov	w19, #79
+	cmp	x0, #0
+	b.mi	failed
+	mov	x24, x0
+	mov	x25, #LARGE_FIRST
+5:	mov	x9, #0
+6:	add	x10, x25, x9
+	str	x10, [x24, x9]
+	add	x9, x9, #8
+	cmp	x9, x25
+	b.lo	6b
+	mov	x0, x22
+	mov	x1, x24
+	mov	x2, x25
+	mov	x3, x25
+	call_kernel pwrite64
+	cmp	x0, x25
+	b.ne	failed
+	add	x25, x25, x25
+	cmp	x25, #LARGE_LAST
+	b.ls	5b
+	mov	x0, x22
+	call_kernel fsync
+	cbnz	x0, failed
+	mov	x0, #AT_FDCWD
+	addr	x1, spare_file
+	mov	x2, #0			/* to read */
+	mov	x3, #0
+	call_kernel openat
+	mov	w19, #80
+	cmp	x0, #0
+	b.mi	failed
+	mov	x26, x0
+	mov	x25, #LARGE_FIRST
+7:	mov	x0, x26
+	mov	x1, x24
+	mov	x2, x25
+	mov	x3, x25
+	call_kernel pread64
+	cmp	x0, x25
+	b.ne	failed
+	mov	x9, #0
+8:	add	x10, x25, x9
+	ldr	x11, [x24, x9]
+	cmp	x10, x11
+	b.ne	failed
+	add	x9, x9, #8
+	cmp	x9, x25
+	b.lo	8b
+	add	x25, x25, x25
+	cmp	x25, #LARGE_LAST
+	b.ls	7b
+	mov	x0, x26
+	call_kernel close
+	mov	x0, x24
+	mov	x1, #LARGE_LAST
+	call_kernel munmap
+	mov	x0, #1
+	addr	x1, large_line
+	ldr	x2, =(large_line_end - large_line)
+	call_kernel write
 1:
 	b	checks_31
 
@@ -3405,6 +3937,7 @@ checks_31:
 	addr	x9, probed_fault_after
 	str_at	x9, fault_goes_on
 	str_at	wzr, seen
+	str_at	xzr, fault_told
 	ldr	x22, =VALUE
 	fmov	d0, x22
 	fmov	d8, x22
@@ -3412,16 +3945,21 @@ checks_31:
 probed_fault:
 	str	x22, [x9]
 probed_fault_after:
+	addr	x9, fault_told
+	fmov	x10, d0
+	fmov	x11, d8
+	stp	x10, x11, [x9, #40]
+	str	x22, [x9, #56]
 	mov	w19, #167
 	ldr_at	w9, seen
 	cmp	w9, #SIGSEGV
-	b.ne	failed
+	b.ne	probed_fault_failed
 	bl	whole
-	b.ne	failed
+	b.ne	probed_fault_failed
 	addr	x9, probed_fault
 	ldr_at	x10, fault_was_at
 	cmp	x9, x10
-	b.ne	failed
+	b.ne	probed_fault_failed
 
 	mov	w19, #168
 	mov	x22, #0
@@ -3488,14 +4026,40 @@ probed_fault_after:
 	mov	w19, #175
 	cmp	x0, #2
 	b.ne	failed
+	/*
+	 * The probe goes with its file. A process that inherits one has the kernel read the name of the
+	 * probed file again as it forks, at the address where this program has it: a later program of
+	 * another file has something else there, and its fork fails with what that leads to.
+	 */
+	ldr_at	w0, return_file
+	mov	x8, #57			/* close */
+	svc	#0
+	cbnz	x0, failed
 2:
-	/* 34. */
-	bl	faults
-	ldr_at	x0, usage
-	ldr_at	x1, usage+8
-	orr	x0, x0, x1
+	/*
+	 * 34. The kernel's clock may see which code ran only when it ticks, so the program's own code
+	 * runs until OWN_LEAST of it was counted. In all its turns, about a third of a second, many
+	 * ticks come, and all it asks meanwhile takes far less.
+	 */
 	mov	w19, #176
-	cbz	x0, failed
+	mov	w23, #OWN_TIMES
+	bl	own_time
+	mov	x24, x0
+1:	mov	w9, #OWN_TURNS
+3:	subs	w9, w9, #1
+	b.ne	3b
+	bl	own_time
+	sub	x0, x0, x24
+	mov	w1, #OWN_LEAST
+	cmp	x0, x1
+	b.ge	4f
+	subs	w23, w23, #1
+	b.ne	1b
+	mov	x20, x24
+	add	x21, x24, x0
+	DATA_STEP
+	b	counts_failed
+4:
 
 	/*
 	 * 35. The number of the device for the host's program is in /proc/misc, one to a line
@@ -3773,7 +4337,7 @@ bringer:
 	mov	w19, #97
 	b.ne	failed
 	mov	x0, #0
-	mov	x1, #(4 * PAGE)
+	mov	x1, #(6 * PAGE)
 	mov	x2, #READ_WRITE
 	mov	x3, #MAP_OWN
 	mov	x4, #-1
@@ -3784,7 +4348,7 @@ bringer:
 	b.lt	failed
 	mov	x23, x0
 	ldr	w1, =UFFDIO_REGISTER
-	mov	x2, #(4 * PAGE)
+	mov	x2, #(6 * PAGE)
 	mov	x3, #(MODE_MISSING | MODE_WP)
 	bl	ask_uffd
 	mov	w19, #99
@@ -3821,8 +4385,54 @@ bringer:
 	ldr_at	w9, seen
 	cmp	w9, #SIGALRM
 	b.ne	failed
+	/* A page that is brought is in the program's memory: the last one, which nobody waits for. */
+	mov	w9, #36
+	str_at	w9, check_now
+	bl	count_anon
+	add	x0, x23, #(4 * PAGE)
+	ldr	w1, =UFFDIO_COPY
+	addr	x2, text
+	mov	x3, #PAGE
+	bl	ask_uffd
+	mov	w19, #1
+	b.ne	check_failed
+	mov	x12, #1
+	bl	came_to_it
+	mov	w19, #2
+	b.ne	check_failed
+	mov	w19, #3
+	add	x10, x23, #(4 * PAGE)
+	ldr	w9, [x10]
+	ldr	w10, =BROUGHT
+	cmp	w9, w10
+	b.ne	check_failed
+	/* So is a copy of a whole page of the program's own, which the kernel never has. */
+	add	x10, x23, #(5 * PAGE)
+	str	w9, [x10, #-4]
+	bl	count_anon
+	add	x0, x23, #(5 * PAGE)
+	ldr	w1, =UFFDIO_COPY
+	add	x2, x23, #(4 * PAGE)
+	mov	x3, #PAGE
+	bl	ask_uffd
+	mov	w19, #4
+	b.ne	check_failed
+	mov	x12, #1
+	bl	came_to_it
+	mov	w19, #5
+	b.ne	check_failed
+	mov	w19, #6
+	add	x10, x23, #(5 * PAGE)
+	ldr	w9, [x10]
+	ldr	w11, =BROUGHT
+	cmp	w9, w11
+	b.ne	check_failed
+	add	x10, x23, #(6 * PAGE)
+	ldr	w9, [x10, #-4]
+	cmp	w9, w11
+	b.ne	check_failed
 
-	/* The other three are brought as zeros. Two are written before anybody asks. */
+	/* The three between are brought as zeros. Two are written before anybody asks. */
 	add	x0, x23, #PAGE
 	ldr	w1, =UFFDIO_ZEROPAGE
 	mov	x2, #(3 * PAGE)
@@ -3892,7 +4502,11 @@ bringer:
 	cmp	x11, x10
 	b.ne	failed
 
-	/* Shared memory: the file is x25. Its first page is not there, and its second is. */
+	/*
+	 * Shared memory: the file is x25. Its first and its third page are not there, and its second
+	 * is. Where the pages were stays on the stack.
+	 */
+	str	x23, [sp, #-16]!
 	addr	x0, pagemap_name	/* any name */
 	mov	x1, #0
 	call_kernel memfd_create
@@ -3900,7 +4514,7 @@ bringer:
 	cmp	x0, #0
 	b.lt	failed
 	mov	x25, x0
-	mov	x1, #(2 * PAGE)
+	mov	x1, #(3 * PAGE)
 	call_kernel ftruncate
 	cbnz	x0, failed
 	mov	x0, x25
@@ -3911,7 +4525,7 @@ bringer:
 	cmp	x0, #4
 	b.ne	failed
 	mov	x0, #0
-	mov	x1, #(2 * PAGE)
+	mov	x1, #(3 * PAGE)
 	mov	x2, #READ_WRITE
 	mov	x3, #MAP_SHARED
 	mov	x4, x25
@@ -3921,7 +4535,7 @@ bringer:
 	b.lt	failed
 	mov	x23, x0
 	ldr	w1, =UFFDIO_REGISTER
-	mov	x2, #(2 * PAGE)
+	mov	x2, #(3 * PAGE)
 	mov	x3, #(MODE_MISSING | MODE_MINOR)
 	bl	ask_uffd
 	b.ne	failed
@@ -3957,6 +4571,26 @@ bringer:
 	b.ne	failed
 	add	x9, x23, #PAGE
 	ldr	w9, [x9]
+	ldr	w10, =BROUGHT
+	cmp	w9, w10
+	b.ne	failed
+	/* A page of the program's own that is copied to shared memory is read from the file. */
+	add	x0, x23, #(2 * PAGE)
+	ldr	w1, =UFFDIO_COPY
+	ldr	x2, [sp]
+	add	x2, x2, #(4 * PAGE)
+	mov	x3, #PAGE
+	bl	ask_uffd
+	b.ne	failed
+	str_at	wzr, text+64
+	mov	x0, x25
+	addr	x1, text+64
+	mov	x2, #4
+	ldr	x3, =(3 * PAGE - 4)
+	call_kernel pread64
+	cmp	x0, #4
+	b.ne	failed
+	ldr_at	w9, text+64
 	ldr	w10, =BROUGHT
 	cmp	w9, w10
 	b.ne	failed
@@ -4073,7 +4707,7 @@ checks_37:
 outsider:
 	addr	x0, peer_path
 	bl	read_whole
-	b.mi	far_away			/* the host gave no such address */
+	b.mi	echo_elsewhere			/* the host gave no such address */
 	cmp	x25, #48
 	mov	w21, #'a'
 	b.ne	not_outside
@@ -4717,79 +5351,51 @@ outsider:
 	e_close	x22
 	e_say	datagrams_ended_line
 
-	/*
-	 * An echo request of ICMP to the host's program, as ping sends one without privileges, and
-	 * its answer. The guest lets everybody send them, as Android does.
-	 */
-	mov	w21, #0x28			/* '(' */
-	mov	x0, #AT_FDCWD
-	addr	x1, ping_groups_path
-	mov	x2, #1				/* O_WRONLY */
-	mov	x3, #0
-	call_kernel openat
-	cmp	x0, #0
-	b.mi	not_outside
-	mov	x22, x0
-	addr	x1, ping_groups
-	ldr	x2, =(ping_groups_end - ping_groups)
-	call_kernel write
-	ldr	x9, =(ping_groups_end - ping_groups)
-	cmp	x0, x9
-	b.ne	not_outside
-	e_close	x22
-	mov	w21, #0x29			/* ')' */
-	e_socket AF_INET, SOCK_DGRAM, 1		/* IPPROTO_ICMP */
-	cmp	x0, #0
-	b.mi	not_outside
-	mov	x22, x0
+	/* An echo request of ICMP to the host's program, as ping sends one, and its answer. */
+	bl	let_all_ping
 	ldr_at	w0, peer+4
 	str_at	w0, ping_to+4
-	mov	w21, #0x3d			/* '=' */
-	mov	x0, x22
-	addr	x1, echo_request
-	mov	x2, #16
-	mov	x3, #0
-	addr	x4, ping_to
-	mov	x5, #16
-	call_kernel sendto
-	cmp	x0, #16
-	b.ne	not_outside
-	mov	w21, #0x7c			/* '|' */
-	mov	w0, #1				/* POLLIN */
-	addr	x2, e_ten_seconds
-	bl	e_poll
-	cmp	x0, #1
-	b.ne	not_outside
-	mov	w21, #0x2f			/* '/' */
-	e_length 32
-	mov	x0, x22
-	addr	x1, text
-	mov	x2, #64
-	mov	x3, #0
-	addr	x4, address
-	addr	x5, address_length
-	call_kernel recvfrom
-	cmp	x0, #16
-	b.ne	not_outside
-	/* An echo reply with the request's number and bytes, from where the request went. */
-	mov	w21, #0x2c			/* ',' */
-	addr	x9, text
-	ldrh	w10, [x9]
-	cbnz	w10, not_outside
-	ldrh	w10, [x9, #6]
-	cmp	w10, #0x100
-	b.ne	not_outside
-	ldr	x10, [x9, #8]
-	addr	x11, echo_request
-	ldr	x11, [x11, #8]
-	cmp	x10, x11
-	b.ne	not_outside
-	ldr_at	w10, peer+4
-	ldr_at	w11, address+4
-	cmp	w10, w11
-	b.ne	not_outside
-	e_close	x22
+	addr	x23, ping_to
+	bl	ping
 	e_say	echoed_line
+	b	far_away
+
+	/*
+	 * Without that program, to the two addresses that the host says answer: IPv4, then IPv6. One
+	 * more byte behind them says that they are the host's own, which it keeps from the guest.
+	 */
+echo_elsewhere:
+	addr	x0, echo_path
+	bl	read_whole
+	b.mi	far_away
+	cmp	x25, #45
+	cset	w0, eq
+	addr	x1, ping_kept
+	strb	w0, [x1]
+	mov	x9, #44
+	ccmp	x25, x9, #4, ne
+	mov	w21, #0x7b			/* '{' */
+	b.ne	not_outside
+	ldr_at	w0, text+4
+	str_at	w0, ping_to+4
+	ldr_at	x0, text+24
+	str_at	x0, ping_to6+8
+	ldr_at	x0, text+32
+	str_at	x0, ping_to6+16
+	bl	let_all_ping
+	addr	x23, ping_to
+	bl	ping
+	addr	x0, ping_kept
+	ldrb	w0, [x0]
+	cbnz	w0, 2f
+	e_say	echoed_line
+	addr	x23, ping_to6
+	bl	ping
+	e_say	echoed6_line
+	b	far_away
+2:	addr	x23, ping_to6
+	bl	ping
+	e_say	echo_kept_line
 
 	/* Another computer, for a host whose container keeps its programs from each other. */
 far_away:
@@ -4853,6 +5459,111 @@ e_poll:
 	mov	x4, #8
 	call_kernel ppoll
 	ret
+
+/* The guest lets everybody send echo requests without privileges, as Android does. */
+let_all_ping:
+	mov	w21, #0x28			/* '(' */
+	mov	x0, #AT_FDCWD
+	addr	x1, ping_groups_path
+	mov	x2, #1				/* O_WRONLY */
+	mov	x3, #0
+	call_kernel openat
+	cmp	x0, #0
+	b.mi	not_outside
+	mov	x22, x0
+	addr	x1, ping_groups
+	ldr	x2, =(ping_groups_end - ping_groups)
+	call_kernel write
+	ldr	x9, =(ping_groups_end - ping_groups)
+	cmp	x0, x9
+	b.ne	not_outside
+	e_close	x22
+	ret
+
+/*
+ * Sends an echo request of ICMP to the address at x23, of IPv4 or of IPv6, as ping does without
+ * privileges, and has its answer.
+ */
+ping:
+	stp	x29, x30, [sp, #-16]!
+	mov	w21, #0x29			/* ')' */
+	ldrh	w0, [x23]
+	addr	x24, echo_request
+	mov	x26, #16
+	mov	x2, #1				/* IPPROTO_ICMP */
+	cmp	w0, #AF_INET
+	b.eq	1f
+	addr	x24, echo6_request
+	mov	x26, #28
+	mov	x2, #58				/* IPPROTO_ICMPV6 */
+1:	mov	x1, #SOCK_DGRAM
+	call_kernel socket
+	cmp	x0, #0
+	b.mi	not_outside
+	mov	x22, x0
+	mov	w21, #0x3d			/* '=' */
+	mov	x1, x24
+	mov	x2, #16
+	mov	x3, #0
+	mov	x4, x23
+	mov	x5, x26
+	call_kernel sendto
+	addr	x1, ping_kept
+	ldrb	w1, [x1]
+	cbnz	w1, 4f
+	cmp	x0, #16
+	b.ne	not_outside
+	mov	w21, #0x7c			/* '|' */
+	mov	w0, #1				/* POLLIN */
+	addr	x2, e_ten_seconds
+	bl	e_poll
+	cmp	x0, #1
+	b.ne	not_outside
+	mov	w21, #0x2f			/* '/' */
+	e_length 32
+	mov	x0, x22
+	addr	x1, text
+	mov	x2, #64
+	mov	x3, #0
+	addr	x4, address
+	addr	x5, address_length
+	call_kernel recvfrom
+	cmp	x0, #16
+	b.ne	not_outside
+	/* An echo reply with the request's number and bytes, from where the request went. */
+	mov	w21, #0x2c			/* ',' */
+	addr	x9, text
+	addr	x11, address
+	ldrh	w10, [x9, #6]
+	cmp	w10, #0x100
+	b.ne	not_outside
+	ldr	x10, [x9, #8]
+	ldr	x12, [x24, #8]
+	cmp	x10, x12
+	b.ne	not_outside
+	ldrh	w10, [x9]
+	ldrh	w12, [x23]
+	cmp	w12, #AF_INET
+	b.ne	2f
+	cbnz	w10, not_outside
+	ldr	w10, [x23, #4]
+	ldr	w12, [x11, #4]
+	cmp	w10, w12
+	b.ne	not_outside
+	b	3f
+2:	cmp	w10, #129
+	b.ne	not_outside
+	ldp	x10, x12, [x23, #8]
+	ldp	x13, x14, [x11, #8]
+	cmp	x10, x13
+	ccmp	x12, x14, #0, eq
+	b.ne	not_outside
+3:	e_close	x22
+	ldp	x29, x30, [sp], #16
+	ret
+4:	cmn	x0, #EPERM
+	b.ne	not_outside
+	b	3b
 
 /*
  * Asks for this computer's addresses as a C library does: all there are, and then what the network
@@ -5292,10 +6003,7 @@ see_vpn:
 	mov	x4, #0
 	bl	send_word
 	b.ne	not_outside
-	ldr_at	x0, tun_file
-	addr	x1, tun_packet
-	mov	x2, #64
-	call_kernel read
+	bl	take_packet
 	cmp	x0, #36				/* IPv4 20, UDP 8, the word 8 */
 	b.ne	not_outside
 	addr	x9, tun_packet
@@ -5371,10 +6079,7 @@ see_vpn:
 	mov	x4, #0
 	bl	send_word
 	b.ne	not_outside
-	ldr_at	x0, tun_file
-	addr	x1, tun_packet
-	mov	x2, #64
-	call_kernel read
+	bl	take_packet
 	cmn	x0, #EAGAIN
 	b.ne	not_outside
 	e_close	x22
@@ -5703,8 +6408,8 @@ count_packets:
 	b.ne	not_outside
 	mov	w21, #'L'
 	ldr_at	x0, counted_packets+8
-	cmp	x0, #HOSTS_NETWORKS
-	b.lo	not_outside
+	cmp	x0, #1				/* lo: who answers is on this computer */
+	b.ne	not_outside
 
 	/* And nothing does when it says no. */
 	mov	w21, #'M'
@@ -5753,6 +6458,17 @@ count_packets:
 	bl	read_some
 	cmp	x0, #2
 	b.lt	not_outside
+	e_close	x22
+	/* What goes to another computer is on one of the host's networks. Whether it goes is not asked. */
+	mov	w21, #'L'
+	bl	for_datagrams
+	addr	x4, elsewhere
+	bl	send_word
+	mov	w0, #1				/* BPF_MAP_LOOKUP_ELEM */
+	bl	ask_counter
+	ldr_at	x0, counted_packets+8
+	cmp	x0, #HOSTS_NETWORKS
+	b.lo	not_outside
 	e_close	x22
 	mov	w21, #'R'
 	mov	w0, #9				/* BPF_PROG_DETACH */
@@ -6116,6 +6832,25 @@ send_word:
 	cmp	x0, #8
 	ret
 
+/*
+ * Takes the next IPv4 packet from the VPN app's file into `tun_packet`. The device is up for IPv6
+ * too, so the kernel may send packets of its own there at any time, such as those that say which
+ * groups it listens to. A VPN app gets those as well, and here they are passed over.
+ */
+take_packet:
+	ldr_at	x0, tun_file
+	addr	x1, tun_packet
+	mov	x2, #64
+	call_kernel read
+	cmp	x0, #0
+	b.le	1f
+	addr	x9, tun_packet
+	ldrb	w10, [x9]
+	lsr	w10, w10, #4
+	cmp	w10, #6
+	b.eq	take_packet
+1:	ret
+
 /* Takes a datagram, whose goes to `address`. Equal: it has eight bytes. */
 take_word:
 	e_length 32
@@ -6264,10 +6999,25 @@ checks_38:
 	addr	x1, meta_root
 	addr	x2, ext4_name
 	mov	x3, #0
-	mov	x4, #0
+	addr	x4, meta_options
 	DATA_STEP
 	call_kernel mount
 	cbnz	x0, data_failed
+	DATA_STEP
+	bl	lazy_threads
+	cbnz	x0, data_failed
+	/* It has more free than the one group had that it began with. */
+	addr	x0, meta_root
+	addr	x1, text
+	DATA_STEP
+	call_kernel statfs
+	cbnz	x0, data_failed
+	DATA_STEP
+	addr	x9, text
+	ldr	x9, [x9, #24]		/* f_bfree */
+	mov	x10, #META_GROUP
+	cmp	x9, x10
+	b.ls	data_failed
 	mov	x0, #AT_FDCWD
 	addr	x1, data_root
 	mov	x2, #0755
@@ -6290,6 +7040,12 @@ checks_38:
 	call_kernel openat
 	tbnz	x0, #63, data_failed
 	str_at	x0, data_fd
+	/* The kernel looks at the host's disk here, and has the ext4 grow to it when it is to. */
+	addr	x1, text
+	DATA_STEP
+	call_kernel fstatfs
+	cbnz	x0, data_failed
+	ldr_at	x0, data_fd
 	/* The key, which the folder is encrypted with: the same each time the kernel runs. */
 	ldr	x1, =ADD_KEY
 	addr	x2, add_key
@@ -6354,8 +7110,57 @@ checks_38:
 	b.ne	data_failed
 	addr	x1, survived_line
 	ldr	x2, =(survived_line_end - survived_line)
+	/* On a host's volume that is full, or nearly, there is another check to do. */
+	ldrb_at	w9, given_word
+	cmp	w9, #'f'
+	b.eq	data_full
+	cmp	w9, #'n'
+	b.eq	data_near
 	b	3f
-2:	addr	x0, kept_path
+	/*
+	 * Files that are removed when the host ends the kernel, half of them still open. Their host
+	 * files are as long as they were then, and empty once the kernel ran again.
+	 */
+2:	ldrb_at	w9, given_word
+	cmp	w9, #'l'
+	b.ne	5f
+	/* And files with pages that the host was not given yet, by a program that leaves a process with them. */
+	addr	x19, unwritten_from_disk
+	DATA_STEP
+	bl	forked
+	mov	w19, #173
+	DATA_STEP
+	cmp	w0, #0x700
+	b.ne	data_failed
+	mov	w23, #LEFT_FILES
+4:	addr	x0, left_path
+	DATA_STEP
+	bl	open_new
+	b.mi	data_failed
+	mov	x0, x22
+	addr	x1, text
+	mov	x2, #LEFT_SIZE
+	DATA_STEP
+	call_kernel write
+	mov	x9, #LEFT_SIZE
+	cmp	x0, x9
+	b.ne	data_failed
+	mov	x0, x22
+	DATA_STEP
+	call_kernel fsync
+	cbnz	x0, data_failed
+	mov	x0, #AT_FDCWD
+	addr	x1, left_path
+	mov	x2, #0
+	DATA_STEP
+	call_kernel unlinkat
+	cbnz	x0, data_failed
+	tbz	w23, #0, 6f
+	mov	x0, x22
+	call_kernel close
+6:	subs	w23, w23, #1
+	b.ne	4b
+5:	addr	x0, kept_path
 	DATA_STEP
 	bl	open_new
 	b.mi	data_failed
@@ -6377,11 +7182,35 @@ checks_38:
 3:	mov	x0, #1
 	DATA_STEP
 	call_kernel write
-	mov	x0, x22
+	/* The host ends the kernel here: nothing is done that the next one would find half done. */
+	ldrb_at	w9, given_word
+	cmp	w9, #'e'
+	b.eq	7f
+	cmp	w9, #'l'
+	b.ne	8f
+7:	mov	x0, #0
+	mov	x1, #0
+	mov	x2, #0
+	mov	x3, #0
+	mov	x4, #0
+	call_kernel ppoll
+	b	7b
+8:	mov	x0, x22
 	DATA_STEP
 	call_kernel close
 
 	/* 8 MiB written and read again, which the kernel keeps none of. */
+	mov	w19, #172
+	DATA_STEP
+	bl	disk_pages
+	cmp	x0, #0
+	b.lt	data_failed
+	str_at	x0, disk_before
+	DATA_STEP
+	bl	free_or_files
+	cmp	x0, #0
+	b.lt	data_failed
+	str_at	x0, free_before
 	addr	x9, text
 	ldr	x10, =DATA_PLAIN
 	mov	x11, #(TEXT_SIZE / 8)
@@ -6409,9 +7238,6 @@ checks_38:
 	DATA_STEP
 	call_kernel fsync
 	cbnz	x0, data_failed
-	DATA_STEP
-	bl	free_memory
-	mov	x24, x0
 	mov	x23, #0
 5:	mov	x0, x22
 	addr	x1, text
@@ -6426,12 +7252,17 @@ checks_38:
 	add	x23, x23, #1
 	cmp	x23, #DATA_CHUNKS
 	b.lo	5b
+	/* All the memory there is, is what the kernel was given, not what the host has. */
+	addr	x0, usage
 	DATA_STEP
-	bl	free_memory
-	sub	x24, x24, x0
-	mov	x9, #(2 << 20)
-	cmp	x24, x9
-	b.gt	data_failed
+	call_kernel sysinfo
+	addr	x9, usage
+	ldr	x0, [x9, #32]		/* totalram */
+	ldr	w10, [x9, #104]		/* mem_unit */
+	mul	x0, x0, x10
+	mov	x9, #(8 << 30)		/* the most a kernel is given that runs this program */
+	cmp	x0, x9
+	b.hi	data_failed
 	mov	x25, #TEXT_SIZE
 	addr	x1, plain
 	mov	x2, #8
@@ -6439,11 +7270,74 @@ checks_38:
 	mov	x9, #(TEXT_SIZE / 8)
 	cmp	x0, x9
 	b.ne	data_failed
+	/* Neither the file nor the ext4's file below it has a page in the cache. */
+	mov	x0, x22
+	DATA_STEP
+	bl	cached_pages
+	cmp	x0, #0
+	b.lt	data_failed
+	mov	x20, #0
+	mov	x21, x0
+	b.ne	counts_failed
+	mov	x0, #AT_FDCWD
+	addr	x1, big_below_path
+	mov	x2, #0
+	mov	x3, #0
+	DATA_STEP
+	call_kernel openat
+	tbnz	x0, #63, data_failed
+	mov	x24, x0
+	DATA_STEP
+	bl	cached_pages
+	cmp	x0, #0
+	b.lt	data_failed
+	mov	x20, #0
+	mov	x21, x0
+	b.ne	counts_failed
+	mov	x0, x24
+	DATA_STEP
+	call_kernel close
+	/* Nor has the disk's cache it, where the ext4 has room for it. */
+	DATA_STEP
+	bl	disk_pages
+	cmp	x0, #0
+	b.lt	data_failed
+	ldr_at	x20, disk_before
+	mov	x21, x0
+	sub	x0, x21, x20
+	cmp	x0, #DATA_KEPT
+	b.gt	counts_failed
+	/* Nor is it in memory that is no file's. */
+	DATA_STEP
+	bl	free_or_files
+	cmp	x0, #0
+	b.lt	data_failed
+	ldr_at	x20, free_before
+	mov	x21, x0
+	sub	x0, x20, x21
+	cmp	x0, #DATA_KEPT
+	b.gt	counts_failed
 	mov	x0, #1
 	addr	x1, kept_none_line
 	ldr	x2, =(kept_none_line_end - kept_none_line)
 	DATA_STEP
 	call_kernel write
+	/* /data is as large as the host's disk, not as the ext4 of 128 MiB, and has its room. */
+	addr	x0, data_root
+	addr	x1, text
+	DATA_STEP
+	call_kernel statfs
+	cbnz	x0, data_failed
+	addr	x9, text
+	ldp	x10, x0, [x9, #8]	/* f_bsize, f_blocks */
+	mul	x10, x10, x0
+	mov	x11, #(1 << 30)
+	cmp	x10, x11
+	b.lo	data_failed
+	ldr	x10, [x9, #24]		/* f_bfree */
+	cbz	x10, data_failed
+	cmp	x10, x0
+	b.hi	data_failed
 	/* A page of it mapped: what is written there is in the file. */
 	mov	x1, #PAGE
 	mov	x3, #MAP_SHARED
@@ -6607,8 +7501,773 @@ checks_38:
 	ldr	x2, =(reused_line_end - reused_line)
 	DATA_STEP
 	call_kernel write
+	/* A page written far past the end of a file: the host's disk has none of what is between. */
+	addr	x0, apart_path
+	DATA_STEP
+	bl	open_new
+	b.mi	data_failed
+	mov	x0, x22
+	addr	x1, text
+	mov	x2, #PAGE
+	mov	x3, #DATA_APART_AT
+	DATA_STEP
+	call_kernel pwrite64
+	cmp	x0, #PAGE
+	b.ne	data_failed
+	mov	x0, x22
+	DATA_STEP
+	call_kernel fsync
+	cbnz	x0, data_failed
+	mov	x0, x22
+	addr	x1, text
+	mov	x2, #PAGE
+	mov	x3, #(DATA_APART_AT / 2)
+	DATA_STEP
+	call_kernel pread64
+	cmp	x0, #PAGE
+	b.ne	data_failed
+	addr	x1, text
+	ldr	x9, [x1]
+	ldr	x10, [x1, #(PAGE - 8)]
+	orr	x9, x9, x10
+	cbnz	x9, data_failed
+	mov	x0, x22
+	DATA_STEP
+	call_kernel close
+	mov	x0, #1
+	addr	x1, apart_line
+	ldr	x2, =(apart_line_end - apart_line)
+	DATA_STEP
+	call_kernel write
+	/* A file on the ext4's own disk, whose first block is looked at on that disk. */
+	addr	x0, text
+	ldr	x1, =DATA_PLAIN
+	mov	x2, #(TEXT_SIZE / 8)
+1:	str	x1, [x0], #8
+	subs	x2, x2, #1
+	b.ne	1b
+	addr	x0, freed_path
+	DATA_STEP
+	bl	open_new
+	b.mi	data_failed
+	mov	x0, x22
+	addr	x1, text
+	mov	x2, #TEXT_SIZE
+	DATA_STEP
+	call_kernel write
+	cmp	x0, #TEXT_SIZE
+	b.ne	data_failed
+	mov	x0, x22
+	DATA_STEP
+	call_kernel fsync
+	cbnz	x0, data_failed
+	str_at	xzr, about_file
+	mov	x0, x22
+	mov	x1, #1			/* FIBMAP */
+	addr	x2, about_file
+	DATA_STEP
+	call_kernel ioctl
+	cbnz	x0, data_failed
+	ldr_at	x25, about_file
+	cbz	x25, data_failed
+	mov	x9, #PAGE
+	mul	x25, x25, x9
+	mov	x0, x22
+	DATA_STEP
+	call_kernel close
+	mov	x0, #0
+	mov	x1, #PAGE
+	mov	x2, #READ_WRITE
+	mov	x3, #MAP_OWN
+	mov	x4, #-1
+	mov	x5, #0
+	DATA_STEP
+	call_kernel mmap
+	cmp	x0, #0
+	b.mi	data_failed
+	mov	x23, x0
+	mov	x0, #AT_FDCWD		/* past the kernel's own pages of it */
+	addr	x1, meta_path
+	mov	x2, #0x10000		/* O_DIRECT */
+	mov	x3, #0
+	DATA_STEP
+	call_kernel openat
+	cmp	x0, #0
+	b.mi	data_failed
+	mov	x22, x0
+	mov	x1, x23
+	mov	x2, #PAGE
+	mov	x3, x25
+	DATA_STEP
+	call_kernel pread64
+	cmp	x0, #PAGE
+	b.ne	data_failed
+	ldr	x0, [x23]
+	ldr	x9, =DATA_PLAIN
+	cmp	x0, x9
+	b.ne	data_failed
+	mov	x0, #AT_FDCWD
+	addr	x1, freed_path
+	mov	x2, #0
+	DATA_STEP
+	call_kernel unlinkat
+	cbnz	x0, data_failed
+	call_kernel sync
+	/* ext4 tells the disk of it in a thread of its own, soon after the removal is on the disk. */
+	mov	w24, #500
+7:	mov	x0, x22
+	mov	x1, x23
+	mov	x2, #PAGE
+	mov	x3, x25
+	DATA_STEP
+	call_kernel pread64
+	cmp	x0, #PAGE
+	b.ne	data_failed
+	ldr	x0, [x23]
+	cbz	x0, 8f
+	subs	w24, w24, #1
+	b.eq	data_failed
+	addr	x0, short_sleep
+	mov	x1, #0
+	call_kernel nanosleep
+	b	7b
+8:	mov	x0, x22
+	call_kernel close
+	mov	x0, x23
+	mov	x1, #PAGE
+	call_kernel munmap
+	mov	x0, #1
+	addr	x1, freed_line
+	ldr	x2, =(freed_line_end - freed_line)
+	DATA_STEP
+	call_kernel write
+	/* How much the kernel has of groups of the disk that nobody used. */
+	DATA_STEP
+	bl	disk_rest_pages
+	cmp	x0, #0
+	b.lt	data_failed
+	mov	x23, x0
+	addr	x7, failure_room
+	addr	x1, rest_line
+	ldr	x2, =(rest_line_end - rest_line)
+	bl	copy
+	mov	x0, x23
+	bl	hex
+	mov	w9, #'\n'
+	strb	w9, [x7], #1
+	addr	x1, failure_room
+	sub	x2, x7, x1
+	mov	x0, #1
+	call_kernel write
+	/*
+	 * A file is cut, and has fs-verity keep a tree of it at once: the tree goes where the part was
+	 * that was cut off, and the host's file is cut there some time after the file. The file reads
+	 * whole then.
+	 */
+	mov	w24, #VERITY_ROUNDS
+1:	addr	x0, tree_path
+	DATA_STEP
+	bl	open_new
+	b.mi	data_failed
+	mov	w23, #VERITY_CHUNKS
+2:	mov	x0, x22
+	addr	x1, text
+	mov	x2, #TEXT_SIZE
+	DATA_STEP
+	call_kernel write
+	cmp	x0, #TEXT_SIZE
+	b.ne	data_failed
+	subs	w23, w23, #1
+	b.ne	2b
+	mov	x0, x22
+	DATA_STEP
+	call_kernel close
+	addr	x0, tree_path
+	mov	x1, #(VERITY_CHUNKS / 2 * TEXT_SIZE)
+	DATA_STEP
+	call_kernel truncate
+	cbnz	x0, data_failed
+	mov	x0, #AT_FDCWD
+	addr	x1, tree_path
+	mov	x2, #0
+	mov	x3, #0
+	DATA_STEP
+	call_kernel openat
+	tbnz	x0, #63, data_failed
+	mov	x22, x0
+	ldr	x1, =ENABLE_VERITY
+	addr	x2, tree_wanted
+	DATA_STEP
+	call_kernel ioctl
+	cbnz	x0, data_failed
+	/* It is not cut from now on. */
+	addr	x0, tree_path
+	mov	x1, #PAGE
+	DATA_STEP
+	call_kernel truncate
+	cmn	x0, #EPERM
+	b.ne	data_failed
+3:	mov	x0, x22
+	addr	x1, text
+	mov	x2, #TEXT_SIZE
+	DATA_STEP
+	call_kernel read
+	tbnz	x0, #63, data_failed
+	cbnz	x0, 3b
+	mov	x0, x22
+	DATA_STEP
+	call_kernel close
+	mov	x0, #AT_FDCWD
+	addr	x1, tree_path
+	mov	x2, #0
+	DATA_STEP
+	call_kernel unlinkat
+	cbnz	x0, data_failed
+	subs	w24, w24, #1
+	b.ne	1b
+	/* A hole up to the end of a file takes what the last page has before the end too. */
+	addr	x0, tree_path
+	DATA_STEP
+	bl	open_new
+	b.mi	data_failed
+	mov	x0, x22
+	addr	x1, spare_word
+	ldr	x2, =(spare_word_end - spare_word)
+	mov	x3, #PAGE
+	DATA_STEP
+	call_kernel pwrite64
+	ldr	x9, =(spare_word_end - spare_word)
+	cmp	x0, x9
+	b.ne	data_failed
+	mov	x0, x22
+	mov	x1, #3			/* PUNCH_HOLE | KEEP_SIZE */
+	mov	x2, #PAGE
+	mov	x3, #PAGE
+	DATA_STEP
+	call_kernel fallocate
+	cbnz	x0, data_failed
+	mov	x0, x22
+	addr	x1, text
+	mov	x2, #8
+	mov	x3, #PAGE
+	DATA_STEP
+	call_kernel pread64
+	cmp	x0, #8
+	b.ne	data_failed
+	addr	x9, text
+	ldr	x0, [x9]
+	DATA_STEP
+	cbnz	x0, data_failed
+	mov	x0, x22
+	DATA_STEP
+	call_kernel close
+	mov	x0, #AT_FDCWD
+	addr	x1, tree_path
+	mov	x2, #0
+	DATA_STEP
+	call_kernel unlinkat
+	cbnz	x0, data_failed
+	/* The host's file of this one is longer, as a crash leaves it: whoever started the kernel looks. */
+	mov	x0, #AT_FDCWD
+	addr	x1, longer_path
+	mov	x2, #0
+	mov	x3, #0
+	DATA_STEP
+	call_kernel openat
+	tbnz	x0, #63, data_failed
+	mov	x22, x0
+	addr	x1, text
+	mov	x2, #TEXT_SIZE
+	DATA_STEP
+	call_kernel read
+	cmp	x0, #LONGER_SIZE
+	b.ne	data_failed
+	mov	x0, x22
+	DATA_STEP
+	call_kernel close
+	/* Where the tree of this one is cannot be read: it is no file without a tree. */
+	mov	x0, #AT_FDCWD
+	addr	x1, broken_path
+	mov	x2, #0
+	mov	x3, #0
+	DATA_STEP
+	call_kernel openat
+	cmn	x0, #DATA_EUCLEAN
+	b.ne	data_failed
+	/* A checkpoint, by a program that mounts /data anew: nothing of it is open here. */
+	ldr_at	x0, data_fd
+	DATA_STEP
+	call_kernel close
+	addr	x19, checkpoint_from_disk
+	bl	forked
+	mov	w19, #9
+	DATA_STEP
+	cmp	w0, #0x700
+	b.ne	data_failed
+	mov	x0, #AT_FDCWD
+	addr	x1, data_root
+	mov	x2, #O_DIRECTORY
+	mov	x3, #0
+	DATA_STEP
+	call_kernel openat
+	tbnz	x0, #63, data_failed
+	str_at	x0, data_fd
+	/* The ext4 forgot the key as it was unmounted. */
+	ldr	x1, =ADD_KEY
+	addr	x2, add_key
+	DATA_STEP
+	call_kernel ioctl
+	cbnz	x0, data_failed
 data_done:
 	b	checks_40
+
+	/* The number in w22 of a folder, as four letters in its path, which x1 then is. */
+full_name:
+	addr	x9, full_number
+	mov	w10, w22
+	mov	x11, #3
+1:	and	w12, w10, #15
+	add	w12, w12, #'a'
+	strb	w12, [x9, x11]
+	lsr	w10, w10, #4
+	subs	x11, x11, #1
+	b.pl	1b
+	addr	x1, full_path
+	ret
+
+	/* What it synced earlier is there. Folders are made until there is no room for one. */
+data_full:
+	mov	x0, #1
+	DATA_STEP
+	call_kernel write
+	mov	x0, x22			/* close */
+	DATA_STEP
+	call_kernel close
+	mov	w22, #0
+1:	bl	full_name
+	mov	x0, #AT_FDCWD
+	mov	x2, #0700
+	DATA_STEP
+	call_kernel mkdirat
+	cmn	x0, #DATA_ENOSPC
+	b.eq	2f
+	cbnz	x0, data_failed
+	add	w22, w22, #1
+	cmp	w22, #FULL_MOST
+	b.lo	1b
+	DATA_STEP
+	b	data_failed
+	/* The first one that found no room went beside the disk. */
+2:	DATA_STEP
+	cbz	w22, data_failed
+	/* Each can be taken away on the full volume. */
+3:	sub	w22, w22, #1
+	bl	full_name
+	mov	x0, #AT_FDCWD		/* rmdir */
+	mov	x2, #0x200		/* AT_REMOVEDIR */
+	DATA_STEP
+	call_kernel unlinkat
+	cbnz	x0, data_failed
+	cbnz	w22, 3b
+	/* And the ext4 can write all it changed to its place. */
+	ldr_at	x0, data_fd
+	DATA_STEP
+	call_kernel syncfs
+	cbnz	x0, data_failed
+	mov	x0, #1
+	addr	x1, full_line
+	ldr	x2, =(full_line_end - full_line)
+	call_kernel write
+	/* It ends as a system that powers off does, which waits for nothing on the full volume. */
+	ldr_at	x0, data_fd		/* close */
+	DATA_STEP
+	call_kernel close
+	addr	x0, data_root		/* umount2 */
+	mov	x1, #0
+	DATA_STEP
+	call_kernel umount2
+	cbnz	x0, data_failed
+	addr	x0, meta_root		/* umount2 */
+	mov	x1, #0
+	DATA_STEP
+	call_kernel umount2
+	cbnz	x0, data_failed
+	mov	x0, #1
+	addr	x1, full_end_line
+	ldr	x2, =(full_end_line_end - full_end_line)
+	call_kernel write
+	mov	w19, #8
+	b	failed
+
+	/* What it synced earlier is there. A file is written until there is no room for more. */
+data_near:
+	mov	x0, #1
+	DATA_STEP
+	call_kernel write
+	mov	x0, x22			/* close */
+	DATA_STEP
+	call_kernel close
+	/* Each page of what the files get holds something. */
+	addr	x9, text
+	mov	w10, #(TEXT_SIZE / PAGE)
+	mov	x11, #-1
+1:	str	x11, [x9, #(PAGE / 2)]
+	add	x9, x9, #PAGE
+	subs	w10, w10, #1
+	b.ne	1b
+	/*
+	 * A file on the ext4's own disk lets go of its blocks one at a time, every other one first. The
+	 * host's volume has the room of them all then, also where it keeps that of 64 KiB together. The
+	 * same of a file of /data, whose holes the host's file of it has.
+	 */
+pieces_again:
+	addr	x0, freed_path
+	ldr_at	w9, pieces_round
+	cbz	w9, 1f
+	addr	x0, parts_path
+1:	DATA_STEP
+	bl	open_new
+	b.mi	data_failed
+	mov	x23, #0
+1:	mov	x0, x22
+	addr	x1, text
+	mov	x2, #TEXT_SIZE
+	DATA_STEP
+	call_kernel write
+	cmp	x0, #TEXT_SIZE
+	b.ne	data_failed
+	add	x23, x23, x0
+	cmp	x23, #PIECES_SIZE
+	b.lo	1b
+	mov	x0, x22
+	DATA_STEP
+	call_kernel fsync
+	cbnz	x0, data_failed
+	ldr_at	x0, data_fd		/* fstatfs, which asks the host */
+	addr	x1, text
+	DATA_STEP
+	call_kernel fstatfs
+	cbnz	x0, data_failed
+	addr	x9, text
+	ldr	x25, [x9, #24]		/* f_bfree */
+	add	x25, x25, #PIECES_BACK
+	mov	x24, #0
+2:	mov	x23, x24
+3:	mov	x0, x22
+	mov	x1, #3			/* PUNCH_HOLE | KEEP_SIZE */
+	mov	x2, x23
+	mov	x3, #PAGE
+	DATA_STEP
+	call_kernel fallocate
+	cbnz	x0, data_failed
+	add	x23, x23, #(2 * PAGE)
+	cmp	x23, #PIECES_SIZE
+	b.lo	3b
+	call_kernel sync
+	add	x24, x24, #PAGE
+	cmp	x24, #(2 * PAGE)
+	b.lo	2b
+	/* ext4 tells the disk of it in a thread of its own, soon after it is on the disk. */
+	mov	w24, #500
+4:	ldr_at	x0, data_fd
+	addr	x1, text
+	DATA_STEP
+	call_kernel fstatfs
+	cbnz	x0, data_failed
+	addr	x9, text
+	ldr	x0, [x9, #24]
+	cmp	x0, x25
+	b.hs	5f
+	subs	w24, w24, #1
+	b.eq	data_failed
+	addr	x0, short_sleep
+	mov	x1, #0
+	call_kernel nanosleep
+	b	4b
+5:	mov	x0, x22
+	DATA_STEP
+	call_kernel close
+	mov	x0, #1
+	addr	x1, pieces_line
+	ldr	x2, =(pieces_line_end - pieces_line)
+	ldr_at	w9, pieces_round
+	cbz	w9, 1f
+	addr	x1, holes_line
+	ldr	x2, =(holes_line_end - holes_line)
+1:	call_kernel write
+	ldr_at	w9, pieces_round
+	add	w9, w9, #1
+	str_at	w9, pieces_round
+	cmp	w9, #1
+	b.eq	pieces_again
+	/*
+	 * A child has the kernel look again and again whether such a part of a file is empty, while a
+	 * page of it is written through a mapping: what is written there stays.
+	 */
+	addr	x0, parts_path
+	DATA_STEP
+	bl	open_new
+	b.mi	data_failed
+	mov	x0, x22
+	addr	x1, text
+	mov	x2, #TEXT_SIZE
+	DATA_STEP
+	call_kernel write
+	cmp	x0, #TEXT_SIZE
+	b.ne	data_failed
+	mov	x0, x22
+	mov	x1, #3			/* PUNCH_HOLE | KEEP_SIZE */
+	mov	x2, #0
+	mov	x3, #TEXT_SIZE
+	DATA_STEP
+	call_kernel fallocate
+	cbnz	x0, data_failed
+	mov	x0, #SIGCHLD		/* fork */
+	mov	x1, #0
+	mov	x2, #0
+	mov	x3, #0
+	mov	x4, #0
+	DATA_STEP
+	call_kernel clone
+	tbnz	x0, #63, data_failed
+	cbnz	x0, 2f
+1:	mov	x0, x22
+	mov	x1, #3
+	mov	x2, #PAGE
+	mov	x3, #PAGE
+	call_kernel fallocate
+	cbz	x0, 1b
+	mov	x0, #1
+	call_kernel exit
+2:	mov	x24, x0
+	mov	x23, #HOLES_WRITTEN
+3:	mov	x0, x22
+	mov	x1, #3
+	mov	x2, #0
+	mov	x3, #PAGE
+	DATA_STEP
+	call_kernel fallocate
+	cbnz	x0, data_failed
+	mov	x1, #PAGE
+	mov	x3, #MAP_SHARED
+	DATA_STEP
+	bl	map_file
+	b.mi	data_failed
+	str	x23, [x0]
+	mov	x1, #PAGE
+	DATA_STEP
+	call_kernel munmap
+	cbnz	x0, data_failed
+	mov	x0, x22
+	addr	x1, text
+	mov	x2, #8
+	mov	x3, #0
+	DATA_STEP
+	call_kernel pread64
+	cmp	x0, #8
+	b.ne	data_failed
+	addr	x9, text
+	ldr	x0, [x9]
+	DATA_STEP
+	cmp	x0, x23
+	b.ne	data_failed
+	subs	x23, x23, #1
+	b.ne	3b
+	mov	x0, x24
+	mov	x1, #SIGKILL
+	DATA_STEP
+	call_kernel kill
+	cbnz	x0, data_failed
+	mov	x0, x24
+	addr	x1, child_status
+	mov	x2, #0
+	mov	x3, #0
+	DATA_STEP
+	call_kernel wait4
+	cmp	x0, x24
+	b.ne	data_failed
+	ldr_at	w0, child_status
+	DATA_STEP
+	cmp	w0, #SIGKILL		/* no call of its failed before */
+	b.ne	data_failed
+	mov	x0, x22
+	DATA_STEP
+	call_kernel close
+	/*
+	 * The first half of each of these files is a hole, and then the second is cut off. The host's volume
+	 * has the room of them all then. It is asked before the holes: a host has their room back at once
+	 * or, where it keeps 64 KiB together, with the cuts.
+	 */
+	mov	w23, #0
+1:	add	w9, w23, #'0'
+	strb_at	w9, parts_number
+	addr	x0, parts_path
+	DATA_STEP
+	bl	open_new
+	b.mi	data_failed
+	mov	x0, x22
+	addr	x1, text
+	mov	x2, #TEXT_SIZE
+	DATA_STEP
+	call_kernel write
+	cmp	x0, #TEXT_SIZE
+	b.ne	data_failed
+	mov	x0, x22
+	DATA_STEP
+	call_kernel fsync
+	cbnz	x0, data_failed
+	mov	x0, x22
+	DATA_STEP
+	call_kernel close
+	add	w23, w23, #1
+	cmp	w23, #CUT_FILES
+	b.lo	1b
+	call_kernel sync
+	ldr_at	x0, data_fd		/* fstatfs, which asks the host */
+	addr	x1, text
+	DATA_STEP
+	call_kernel fstatfs
+	cbnz	x0, data_failed
+	addr	x9, text
+	ldr	x25, [x9, #24]		/* f_bfree */
+	add	x25, x25, #CUT_BACK
+	mov	w23, #0
+1:	add	w9, w23, #'0'
+	strb_at	w9, parts_number
+	mov	x0, #AT_FDCWD
+	addr	x1, parts_path
+	mov	x2, #O_RDWR
+	mov	x3, #0
+	DATA_STEP
+	call_kernel openat
+	tbnz	x0, #63, data_failed
+	mov	x22, x0
+	mov	x0, x22
+	mov	x1, #3			/* PUNCH_HOLE | KEEP_SIZE */
+	mov	x2, #0
+	mov	x3, #(TEXT_SIZE / 2)
+	DATA_STEP
+	call_kernel fallocate
+	cbnz	x0, data_failed
+	mov	x0, x22
+	DATA_STEP
+	call_kernel close
+	add	w23, w23, #1
+	cmp	w23, #CUT_FILES
+	b.lo	1b
+	call_kernel sync
+2:	sub	w23, w23, #1
+	add	w9, w23, #'0'
+	strb_at	w9, parts_number
+	addr	x0, parts_path
+	mov	x1, #(TEXT_SIZE / 2)
+	DATA_STEP
+	call_kernel truncate
+	cbnz	x0, data_failed
+	cbnz	w23, 2b
+	/* The host's files are cut in a thread of the kernel's, once ext4's disk has the lengths. */
+	mov	w24, #500
+4:	ldr_at	x0, data_fd
+	addr	x1, text
+	DATA_STEP
+	call_kernel fstatfs
+	cbnz	x0, data_failed
+	addr	x9, text
+	ldr	x0, [x9, #24]
+	cmp	x0, x25
+	b.hs	5f
+	subs	w24, w24, #1
+	b.eq	data_failed
+	addr	x0, short_sleep
+	mov	x1, #0
+	call_kernel nanosleep
+	b	4b
+5:	mov	x0, #1
+	addr	x1, halves_line
+	ldr	x2, =(halves_line_end - halves_line)
+	call_kernel write
+	/* A checkpoint that finds no room, by a program that mounts /data anew. */
+	ldr_at	x0, data_fd
+	DATA_STEP
+	call_kernel close
+	addr	x19, full_checkpoint_from_disk
+	bl	forked
+	mov	w19, #9
+	DATA_STEP
+	cmp	w0, #0x700
+	b.ne	data_failed
+	mov	x0, #AT_FDCWD
+	addr	x1, data_root
+	mov	x2, #O_DIRECTORY
+	mov	x3, #0
+	DATA_STEP
+	call_kernel openat
+	tbnz	x0, #63, data_failed
+	str_at	x0, data_fd
+	addr	x0, near_path
+	DATA_STEP
+	bl	open_new
+	b.mi	data_failed
+	mov	x23, #0
+1:	mov	x0, x22
+	addr	x1, text
+	mov	x2, #TEXT_SIZE
+	DATA_STEP
+	call_kernel write
+	cmn	x0, #DATA_ENOSPC
+	b.eq	2f
+	cmp	x0, #0
+	b.le	data_failed
+	add	x23, x23, x0
+	ldr	x9, =NEAR_MOST
+	cmp	x23, x9
+	b.lo	1b
+	DATA_STEP
+	b	data_failed
+2:	mov	x0, x23
+	DATA_STEP
+	cmp	x23, #TEXT_SIZE
+	b.lo	data_failed
+	/* What the file has room for takes none, however little is left. */
+	mov	x0, x22
+	mov	x1, #0
+	mov	x2, #0
+	mov	x3, #TEXT_SIZE
+	DATA_STEP
+	call_kernel fallocate
+	cbnz	x0, data_failed
+	mov	x0, x22
+	addr	x1, text
+	mov	x2, #TEXT_SIZE
+	mov	x3, #0
+	DATA_STEP
+	call_kernel pwrite64
+	cmp	x0, #TEXT_SIZE
+	b.ne	data_failed
+	/* Room beyond that is refused when it is asked for, not when it is written. */
+	mov	x0, x22
+	mov	x1, #1			/* KEEP_SIZE */
+	mov	x2, #NEAR_BEYOND
+	mov	x3, #(1 << 20)
+	DATA_STEP
+	call_kernel fallocate
+	cmn	x0, #DATA_ENOSPC
+	b.ne	data_failed
+	/* The file stays, so the host's volume shows what the guest left of it. */
+	mov	x0, x22
+	DATA_STEP
+	call_kernel fsync
+	cbnz	x0, data_failed
+	ldr_at	x0, data_fd
+	DATA_STEP
+	call_kernel syncfs
+	cbnz	x0, data_failed
+	mov	x0, #1
+	addr	x1, near_line
+	ldr	x2, =(near_line_end - near_line)
+	call_kernel write
+	mov	w19, #9
+	b	failed
 
 /*
  * The thirty-ninth check failed: it says at which line of this file, and what the call there
@@ -6636,19 +8295,53 @@ data_failed:
 	b	failed
 
 /*
+ * What was counted moved too far or not far enough from x20 to x21: it says the line of this file
+ * and both numbers, then fails with the code in w19.
+ */
+counts_failed:
+	addr	x7, failure_room
+	addr	x1, counts_failure
+	ldr	x2, =(counts_failure_end - counts_failure)
+	bl	copy
+	ldr_at	w0, data_step
+	bl	hex
+	addr	x1, counts_first
+	ldr	x2, =(counts_first_end - counts_first)
+	bl	copy
+	mov	x0, x20
+	bl	hex
+	addr	x1, counts_then
+	ldr	x2, =(counts_then_end - counts_then)
+	bl	copy
+	mov	x0, x21
+	bl	hex
+	mov	w9, #'\n'
+	strb	w9, [x7], #1
+	addr	x1, failure_room
+	sub	x2, x7, x1
+	mov	x0, #1
+	call_kernel write
+	b	failed
+
+/*
  * How many times hosted_data has read from the host's files, as /proc/self/mountstats says, in
  * x0; negative when it does not say. Leaves what it read in text, and its length in x25.
  */
 data_reads:
-	stp	x29, x30, [sp, #-16]!
 	addr	x0, mountstats_path
+	addr	x14, reads_word
+	ldr	x11, =(reads_word_end - reads_word)
+/* The number after the x11 bytes at x14 in the file named at x0. */
+number_after:
+	stp	x29, x30, [sp, #-16]!
 	bl	read_whole
+	ldp	x29, x30, [sp], #16
 	b.mi	3f
+/* The same in the x25 bytes read into text already. */
+number_in_text:
 	addr	x9, text
 	add	x10, x9, x25		/* the end of what was read */
-	ldr	x11, =(reads_word_end - reads_word)
 	sub	x12, x10, x11		/* the last place the word can start */
-	addr	x14, reads_word
 1:	cmp	x9, x12
 	b.hi	3f
 	mov	x13, #0
@@ -6676,17 +8369,161 @@ data_reads:
 	add	x9, x9, #1
 	b	5b
 3:	mov	x0, #-1
-7:	ldp	x29, x30, [sp], #16
+7:	ret
+
+/*
+ * How many pages of the file open at x0 are in the kernel's cache, in x0, or the error. The file's
+ * own count, whatever the kernel does with other files and with disks meanwhile.
+ */
+cached_pages:
+	addr	x1, whole_file
+	addr	x2, in_cache
+	mov	x3, #0
+	call_kernel cachestat
+	cbnz	x0, 1f
+	ldr_at	x0, in_cache
+1:	ret
+
+/* How many pages of the data's disk after its first DISK_FIRST bytes are there, the same way. */
+disk_rest_pages:
+	mov	x4, #DISK_FIRST
+	mov	x5, #0
+	b	1f
+/* And of those first bytes. */
+disk_pages:
+	mov	x4, #0
+	mov	x5, #DISK_FIRST
+1:	stp	x29, x30, [sp, #-16]!
+	mov	x0, #AT_FDCWD
+	addr	x1, meta_path
+	mov	x2, #0
+	mov	x3, #0
+	call_kernel openat
+	tbnz	x0, #63, 1f
+	str	x0, [sp, #-16]!
+	addr	x10, whole_file
+	stp	x4, x5, [x10]
+	bl	cached_pages
+	addr	x10, whole_file
+	stp	xzr, xzr, [x10]
+	ldr	x9, [sp]
+	str	x0, [sp]
+	mov	x0, x9
+	call_kernel close
+	ldr	x0, [sp], #16
+1:	ldp	x29, x30, [sp], #16
 	ret
 
-/* The kernel's free memory in bytes, in x0. */
-free_memory:
-	addr	x0, usage
-	call_kernel sysinfo
-	addr	x9, usage
-	ldr	x0, [x9, #40]		/* freeram */
-	ldr	w10, [x9, #104]		/* mem_unit */
-	mul	x0, x0, x10
+/* Whether a thread of the kernel's has the name in lazy_name: 1 or 0 in x0, or an error. */
+lazy_threads:
+	stp	x29, x30, [sp, #-48]!
+	stp	x20, x21, [sp, #16]
+	stp	x22, x23, [sp, #32]
+	mov	x0, #AT_FDCWD
+	addr	x1, proc_folder
+	mov	x2, #O_DIRECTORY
+	mov	x3, #0
+	call_kernel openat
+	tbnz	x0, #63, 7f
+	mov	x20, x0
+1:	mov	x0, x20
+	addr	x1, text
+	mov	x2, #TEXT_SIZE
+	call_kernel getdents64
+	cmp	x0, #0
+	b.le	6f
+	addr	x21, text
+	add	x22, x21, x0
+2:	cmp	x21, x22
+	b.hs	1b
+	mov	x23, x21
+	ldrh	w9, [x21, #16]		/* d_reclen */
+	add	x21, x21, x9
+	ldrb	w9, [x23, #19]		/* d_name */
+	sub	w9, w9, #'0'
+	cmp	w9, #9
+	b.hi	2b
+	addr	x7, host_path
+	addr	x1, proc_folder
+	mov	x2, #6
+	bl	copy
+	add	x1, x23, #19
+3:	ldrb	w9, [x1], #1
+	cbz	w9, 4f
+	strb	w9, [x7], #1
+	b	3b
+4:	addr	x1, comm_file
+	mov	x2, #6
+	bl	copy
+	mov	x0, #AT_FDCWD
+	addr	x1, host_path
+	mov	x2, #0
+	mov	x3, #0
+	call_kernel openat
+	tbnz	x0, #63, 2b		/* it ended meanwhile */
+	mov	x23, x0
+	addr	x1, hex_room
+	mov	x2, #12
+	call_kernel read
+	mov	x5, x0
+	mov	x0, x23
+	call_kernel close
+	cmp	x5, #12
+	b.ne	2b
+	addr	x1, hex_room
+	addr	x2, lazy_name
+	ldr	x9, [x1]
+	ldr	x10, [x2]
+	cmp	x9, x10
+	b.ne	2b
+	ldr	w9, [x1, #8]
+	ldr	w10, [x2, #8]
+	cmp	w9, w10
+	b.ne	2b
+	mov	x0, #1
+6:	mov	x21, x0
+	mov	x0, x20
+	call_kernel close
+	mov	x0, x21
+7:	ldp	x20, x21, [sp, #16]
+	ldp	x22, x23, [sp, #32]
+	ldp	x29, x30, [sp], #48
+	ret
+
+/*
+ * How many pages the kernel has free or in the cache of files and disks, in x0; negative when it
+ * does not say. It falls by what the kernel has in memory for anything else, and not when a file or
+ * a disk is read. What is free is every page its allocator was given less every page it handed
+ * out: nr_free_pages leaves out the free pages on the processors' own lists, and those that are
+ * off the lists while the host is told of them, so it falls for a moment by as much as all of
+ * them. All of it is of one reading of the kernel's own counts: the free memory that sysinfo() and
+ * /proc/meminfo say is the host's. Leaves what it read in text, and its length in x25.
+ */
+free_or_files:
+	stp	x29, x30, [sp, #-16]!
+	addr	x0, vmstat_path
+	addr	x14, taken_word
+	ldr	x11, =(taken_word_end - taken_word)
+	bl	number_after
+	cmp	x0, #0
+	b.lt	1f
+	str	x0, [sp, #-16]!
+	addr	x14, freed_word
+	ldr	x11, =(freed_word_end - freed_word)
+	bl	number_in_text
+	ldr	x9, [sp], #16
+	cmp	x0, #0
+	b.lt	1f
+	sub	x0, x0, x9
+	str	x0, [sp, #-16]!
+	addr	x14, file_pages_word
+	ldr	x11, =(file_pages_word_end - file_pages_word)
+	bl	number_in_text
+	ldr	x9, [sp], #16
+	cmp	x0, #0
+	b.lt	1f
+	add	x0, x0, x9
+1:	ldp	x29, x30, [sp], #16
 	ret
 
 /* The path in host_path of the host's file that holds what the file of inode x0 holds. */
@@ -6713,6 +8550,15 @@ contents_path:
 f_data_returned:
 	.ascii	" of init_arm64.S, the call there returning minus 0x"
 f_data_returned_end:
+counts_failure:
+	.ascii	"init: failed at line 0x"
+counts_failure_end:
+counts_first:
+	.ascii	" of init_arm64.S, which counted 0x"
+counts_first_end:
+counts_then:
+	.ascii	" and then 0x"
+counts_then_end:
 	.text
 /*
  * The forty-third check's event (sample_event in the data) is used as it is, with these
@@ -7741,6 +9587,47 @@ app_work:
 	ret
 
 /*
+ * Counts to anon_before where the program's private pages are. The kernel writes to the pages of
+ * both counts first, so that they do not come to the program's memory between the two.
+ */
+count_anon:
+	stp	x29, x30, [sp, #-16]!
+	addr	x0, anon_before
+	bl	read_anon
+	addr	x0, anon_mthp
+	bl	read_anon
+	addr	x0, anon_before
+	bl	read_anon
+	ldp	x29, x30, [sp], #16
+	ret
+
+/*
+ * Whether x12 private pages came to the program's own memory since count_anon, and none to the
+ * kernel's: the flags are those of equal then, and on a host where all are in the kernel's.
+ */
+came_to_it:
+	stp	x29, x30, [sp, #-16]!
+	addr	x0, anon_mthp
+	bl	read_anon
+	ldp	x29, x30, [sp], #16
+	cmp	x0, #ANON_SIZE
+	b.ne	1f
+	addr	x9, anon_mthp
+	ldr	x10, [x9, #32]
+	cmp	x10, #0
+	b.eq	1f
+	addr	x11, anon_before
+	ldr	x10, [x9, #16]
+	ldr	x13, [x11, #16]
+	cmp	x10, x13
+	b.ne	1f
+	ldr	x10, [x9]
+	ldr	x13, [x11]
+	sub	x10, x10, x13
+	cmp	x10, x12
+1:	ret
+
+/*
  * Reads the five words of /proc/hosted_anon to x0, and leaves how many bytes it read in x0.
  * Spends x0-x5, x8-x11.
  */
@@ -7973,6 +9860,846 @@ render_done:
 	mov	x1, #0x8000
 	call_kernel munmap
 
+	mov	w9, #54
+	str_at	w9, check_now
+	/* 54. The vDSO's header is where the auxiliary vector says. */
+	addr	x0, auxv_path
+	bl	read_whole
+	mov	w19, #100
+	b.lt	check_failed
+	addr	x9, text
+	add	x10, x9, x25
+	mov	w19, #101
+1:	cmp	x9, x10
+	b.hs	check_failed
+	ldp	x11, x12, [x9], #16
+	cmp	x11, #AT_SYSINFO_EHDR
+	b.ne	1b
+	str_at	x12, vdso_at
+	mov	w19, #102
+	ldr	w9, [x12]
+	ldr	w10, =0x464c457f	/* "\177ELF" */
+	cmp	w9, w10
+	b.ne	check_failed
+	/* Its tables, as a program's loader finds them. */
+	mov	w19, #103
+	ldrh	w10, [x12, #56]
+	ldr	x9, [x12, #32]
+	add	x9, x9, x12
+2:	cbz	w10, check_failed
+	ldr	w11, [x9]
+	cmp	w11, #PT_DYNAMIC
+	b.eq	3f
+	add	x9, x9, #56
+	sub	w10, w10, #1
+	b	2b
+3:	ldr	x9, [x9, #16]
+	add	x9, x9, x12
+4:	ldp	x10, x11, [x9], #16
+	add	x11, x11, x12
+	cmp	x10, #DT_HASH
+	csel	x13, x11, x13, eq
+	cmp	x10, #DT_STRTAB
+	csel	x14, x11, x14, eq
+	cmp	x10, #DT_SYMTAB
+	csel	x15, x11, x15, eq
+	cbnz	x10, 4b
+	str_at	x13, vdso_hash
+	str_at	x14, vdso_strings
+	str_at	x15, vdso_symbols
+	/* Every name is there. */
+	addr	x22, vdso_names
+5:	mov	x0, x22
+	bl	vdso_symbol
+	mov	w19, #104
+	cbz	x0, check_failed
+	ldr_at	x9, vdso_clock
+	cbnz	x9, 6f
+	str_at	x0, vdso_clock
+6:	ldrb	w9, [x22], #1
+	cbnz	w9, 6b
+	ldrb	w9, [x22]
+	cbnz	w9, 5b
+	addr	x0, maps_path
+	bl	read_whole
+	mov	w19, #105
+	b.lt	check_failed
+	addr	x1, vdso_name
+	mov	x2, #(vdso_name_end - vdso_name)
+	bl	count
+	mov	w19, #106
+	cmp	x0, #1
+	b.ne	check_failed
+	addr	x1, vvar_name
+	mov	x2, #(vvar_name_end - vvar_name)
+	bl	count
+	cmp	x0, #1
+	b.ne	check_failed
+	/* The kernel's page is not to be written: not by the program, nor by a call of it. */
+	ldr_at	x23, vdso_at
+	sub	x23, x23, #(VVAR_PAGES * PAGE)
+	mov	x0, x23
+	mov	x1, #PAGE
+	mov	x2, #READ_WRITE
+	call_kernel mprotect
+	mov	w19, #107
+	tbz	x0, #63, check_failed
+	mov	x1, x23
+	bl	now
+	mov	w19, #108
+	cmn	x0, #EFAULT
+	b.ne	check_failed
+	/* What the vDSO says lies between what two calls say. */
+	mov	w22, #TIME_LOOKS
+1:	bl	time_between
+	mov	w19, #109
+	cbnz	x0, check_failed
+	subs	w22, w22, #1
+	b.ne	1b
+	/* What each way takes. */
+	addr	x1, began
+	bl	now
+	mov	w22, #CALLS
+1:	bl	time_asked
+	subs	w22, w22, #1
+	b.ne	1b
+	mov	x3, #CALLS
+	addr	x1, asked_cost
+	mov	x2, #(asked_cost_end - asked_cost)
+	addr	x7, asked_digits_end
+	bl	say_cost
+	addr	x1, began
+	bl	now
+	mov	w22, #CALLS
+1:	bl	time_inside
+	subs	w22, w22, #1
+	b.ne	1b
+	mov	x3, #CALLS
+	addr	x1, inside_cost
+	mov	x2, #(inside_cost_end - inside_cost)
+	addr	x7, inside_digits_end
+	bl	say_cost
+	/* Four processes look at the time in turn, whichever comes: it never goes back. */
+	mov	x0, #0
+	mov	x1, #PAGE
+	mov	x2, #READ_WRITE
+	mov	x3, #0x21		/* SHARED, ANONYMOUS */
+	mov	x4, #-1
+	mov	x5, #0
+	call_kernel mmap
+	mov	w19, #110
+	tbnz	x0, #63, check_failed
+	str_at	x0, time_shared
+	mov	w22, #LOOKERS
+1:	bl	time_fork
+	mov	w19, #111
+	tbnz	x0, #63, check_failed
+	cbz	x0, time_looker
+	str	x0, [sp, #-16]!
+	subs	w22, w22, #1
+	b.ne	1b
+	mov	w22, #LOOKERS
+	mov	w23, #0
+2:	ldr	x24, [sp], #16
+	str_at	wzr, child_status
+	bl	await
+	eor	w0, w0, #0x700
+	orr	w23, w23, w0
+	subs	w22, w22, #1
+	b.ne	2b
+	mov	w19, #112
+	cbnz	w23, check_failed
+	/* A process moves it, and one makes a time namespace. */
+	bl	time_fork
+	mov	w19, #113
+	tbnz	x0, #63, check_failed
+	cbz	x0, time_mover
+	mov	x24, x0
+	str_at	wzr, child_status
+	bl	await
+	mov	w19, #114
+	cmp	w0, #0x700
+	b.ne	check_failed
+	bl	time_fork
+	mov	w19, #115
+	tbnz	x0, #63, check_failed
+	cbz	x0, time_namespace
+	mov	x24, x0
+	str_at	wzr, child_status
+	bl	await
+	mov	w19, #116
+	cmp	w0, #0x700
+	b.eq	1f
+	/* Which step it was: 116 and what the process ended with, or 116 when a signal ended it. */
+	add	w19, w19, w0, lsr #8
+	b	check_failed
+1:	mov	x0, #1
+	addr	x1, time_agrees
+	mov	x2, #(time_agrees_end - time_agrees)
+	call_kernel write
+
+	mov	w9, #60
+	str_at	w9, check_now
+	/* 60. The area as glibc fills it before it asks: a processor's number that is none. */
+	addr	x0, rseq_area
+	mov	x1, #RSEQ_SIZE
+	mov	x2, #0
+	ldr	w3, =RSEQ_SIGNATURE
+	call_kernel rseq
+	mov	w19, #120
+	cmn	x0, #38			/* ENOSYS */
+	b.ne	check_failed
+	mov	w19, #121
+	addr	x9, rseq_area
+	ldr	x10, [x9, #8]
+	cbnz	x10, check_failed
+	ldr	w10, [x9]
+	cbnz	w10, check_failed
+	ldr	w10, [x9, #RSEQ_CPU]
+	cmn	w10, #1
+	b.ne	check_failed
+	/* What sched_getcpu asks when the area has no number. */
+	addr	x0, rseq_cpu
+	mov	x1, #0
+	mov	x2, #0
+	call_kernel getcpu
+	mov	w19, #122
+	cbnz	x0, check_failed
+	ldr_at	w10, rseq_cpu
+	tbnz	w10, #31, check_failed
+
+	mov	w9, #55
+	str_at	w9, check_now
+	/* 55. The ring of a socket no packet comes to, each page read and then written. */
+	mov	x0, #AF_PACKET
+	mov	x1, #SOCK_RAW
+	mov	x2, #0
+	call_kernel socket
+	mov	w19, #120
+	tbnz	x0, #63, check_failed
+	mov	x23, x0
+	mov	x1, #SOL_PACKET
+	mov	x2, #PACKET_RX_RING
+	addr	x3, ring_about
+	mov	x4, #(ring_about_end - ring_about)
+	call_kernel setsockopt
+	mov	w19, #124
+	cbnz	w0, check_failed
+	mov	x0, #0
+	mov	x1, #RING_SIZE
+	mov	x2, #READ_WRITE
+	mov	x3, #1			/* MAP_SHARED */
+	mov	x4, x23
+	mov	x5, #0
+	call_kernel mmap
+	mov	w19, #121
+	cmn	x0, #4095
+	b.hs	check_failed
+	mov	x24, x0
+	bl	faults
+	mov	x25, x22
+	mov	x9, #0
+	mov	w10, #1
+	mov	w19, #122
+1:	ldrb	w11, [x24, x9]
+	cbnz	w11, check_failed
+	strb	w10, [x24, x9]
+	add	x9, x9, #PAGE
+	cmp	x9, #RING_SIZE
+	b.lo	1b
+	bl	faults
+	sub	x22, x22, x25
+	mov	w19, #123
+	cmp	x22, #MOST_RING_FAULTS
+	b.hi	check_failed
+	mov	x0, x24
+	mov	x1, #RING_SIZE
+	call_kernel munmap
+	mov	x0, x23
+	call_kernel close
+
+	/* 56. */
+	mov	w9, #56
+	str_at	w9, check_now
+	mov	x0, #AT_FDCWD
+	addr	x1, numbers_path
+	mov	x2, #0
+	mov	x3, #0
+	call_kernel openat
+	tbnz	x0, #63, 5f
+	call_kernel close
+	addr	x1, payload_path
+	mov	x24, #0
+	mov	x26, #2			/* mounts that use the host's pages: the disk's, and it */
+	bl	inner_right
+	addr	x1, holes_path
+	mov	x24, #1
+	bl	inner_right
+	addr	x9, image_type
+	str_at	x9, inner_type_at
+	addr	x1, erofs_path
+	mov	x24, #2
+	mov	x26, #2
+	bl	inner_right
+	/* And without a loop device: the mount's options say where in the file it begins. */
+	bl	inner_file_right
+	/* The same two in files of /data, which are the host's own as they are. */
+	mov	x0, #AT_FDCWD
+	addr	x1, data_root
+	mov	x2, #O_DIRECTORY
+	mov	x3, #0
+	call_kernel openat
+	tbnz	x0, #63, 5f
+	call_kernel close
+	addr	x1, erofs_path
+	addr	x0, data_erofs_path
+	mov	x24, #3
+	mov	x26, #2
+	bl	copy_right
+	addr	x9, inner_type
+	str_at	x9, inner_type_at
+	addr	x1, payload_path
+	addr	x0, data_payload_path
+	mov	x24, #4
+	mov	x26, #2
+	bl	copy_right
+	/* And in the folder that is encrypted: what is in there is no page of the host's. */
+	addr	x1, payload_path
+	addr	x0, secret_payload_path
+	mov	x24, #5
+	mov	x26, #1
+	bl	copy_right
+	bl	verity_right
+	mov	x0, #1
+	addr	x1, data_shown_line
+	ldr	x2, =(data_shown_line_end - data_shown_line)
+	call_kernel write
+5:
+
+	/* 57. */
+	mov	w9, #57
+	str_at	w9, check_now
+	addr	x1, lists_path
+	addr	x25, lists_are
+	mov	x24, #(lists_are_end - lists_are)
+	mov	w19, #125
+	bl	setting_is
+	addr	x1, compacting_path
+	addr	x25, compacting_is
+	mov	x24, #(compacting_is_end - compacting_is)
+	mov	w19, #126
+	bl	setting_is
+
+	mov	w9, #58
+	str_at	w9, check_now
+	/* 58. The device's number is in /proc/misc, as in the thirty-fifth check. */
+	addr	x0, misc_path
+	bl	read_whole
+	mov	w19, #120
+	b.lt	check_failed
+	addr	x9, text
+	add	x25, x25, x9		/* where what was read ends */
+	mov	w13, #10
+1:	mov	w10, #0
+2:	cmp	x9, x25
+	b.hs	fences_done		/* this kernel has none */
+	ldrb	w11, [x9], #1
+	cmp	w11, #'\n'
+	b.eq	1b
+	sub	w11, w11, #'0'
+	cmp	w11, #9
+	b.hi	3f
+	madd	w10, w10, w13, w11
+	b	2b
+3:	ldr	w11, [x9]
+	ldr	w12, =0x5f617364	/* "dsa_" */
+	cmp	w11, w12
+	b.ne	2b
+	ldr	w11, [x9, #4]
+	ldr	w12, =0x636e7973	/* "sync" */
+	cmp	w11, w12
+	b.ne	2b
+	and	w11, w10, #0xff		/* the minor number, in two parts */
+	and	w10, w10, #~0xff
+	lsl	w10, w10, #12
+	add	w10, w10, w11
+	add	w3, w10, #(10 << 8)
+	mov	x0, #AT_FDCWD
+	addr	x1, fence_path
+	mov	x2, #(0020000 | 0600)
+	call_kernel mknodat
+	cbnz	x0, check_failed
+	bl	fence_timeline
+	b.lt	check_failed
+	/* Three fences, the first of which nothing has signalled. */
+	mov	w19, #121
+	bl	fence_made
+	cbnz	x0, check_failed
+	addr	x9, fence_asked
+	ldr	x10, [x9]
+	cmp	x10, #1
+	b.ne	check_failed
+	ldr	w23, [x9, #8]
+	bl	fence_made
+	cbnz	x0, check_failed
+	addr	x9, fence_asked
+	ldr	x10, [x9]
+	cmp	x10, #2
+	b.ne	check_failed
+	ldr	w21, [x9, #8]
+	bl	fence_made
+	cbnz	x0, check_failed
+	addr	x9, fence_asked
+	ldr	x10, [x9]
+	cmp	x10, #3
+	b.ne	check_failed
+	ldr	w26, [x9, #8]
+	mov	w19, #122
+	mov	w0, w23
+	addr	x2, e_no_time
+	bl	fence_waited
+	cmp	x0, #0
+	b.ne	check_failed
+	/* Another process signals up to the second while this one waits: the first comes before it. */
+	bl	time_fork
+	mov	w19, #123
+	tbnz	x0, #63, check_failed
+	cbnz	x0, 1f
+	mov	x1, #2
+	bl	fence_signalled
+	cbnz	x0, failed
+	mov	w19, #7
+	b	failed
+1:	mov	x24, x0
+	mov	w19, #124
+	mov	w0, w21
+	addr	x2, e_ten_seconds
+	bl	fence_waited
+	cmp	x0, #1
+	b.ne	check_failed
+	mov	w19, #125
+	mov	w0, w23
+	addr	x2, e_no_time
+	bl	fence_waited
+	cmp	x0, #1
+	b.ne	check_failed
+	mov	w19, #126
+	mov	w0, w23
+	bl	fence_status
+	cmp	w0, #1
+	b.ne	check_failed
+	mov	w19, #127
+	str_at	wzr, child_status
+	bl	await
+	cmp	w0, #0x700
+	b.ne	check_failed
+	mov	w19, #128
+	mov	w0, w26
+	addr	x2, e_no_time
+	bl	fence_waited
+	cmp	x0, #0
+	b.ne	check_failed
+	mov	w19, #129
+	mov	x1, #4			/* no fence has this number */
+	bl	fence_signalled
+	cmn	x0, #22			/* EINVAL */
+	b.ne	check_failed
+	/* A process that sleeps is the last to have the timeline, and is killed. */
+	bl	time_fork
+	mov	w19, #130
+	tbnz	x0, #63, check_failed
+	cbnz	x0, 2f
+1:	mov	x0, #0
+	mov	x1, #0
+	mov	x2, #0
+	mov	x3, #0
+	mov	x4, #8
+	call_kernel ppoll
+	b	1b
+2:	mov	x24, x0
+	mov	w0, w22
+	call_kernel close
+	mov	w19, #131
+	mov	w0, w26
+	addr	x2, e_no_time
+	bl	fence_waited
+	cmp	x0, #0
+	b.ne	check_failed
+	mov	w19, #132
+	mov	x0, x24
+	mov	x1, #9
+	call_kernel kill
+	cbnz	x0, check_failed
+	mov	w19, #133
+	mov	w0, w26
+	addr	x2, e_ten_seconds
+	bl	fence_waited
+	cmp	x0, #1
+	b.ne	check_failed
+	mov	w19, #134
+	mov	w0, w26
+	bl	fence_status
+	cmn	w0, #ENOENT
+	b.ne	check_failed
+	mov	w19, #135
+	str_at	wzr, child_status
+	bl	await
+	cmp	w0, #9
+	b.ne	check_failed
+	mov	w0, w23
+	call_kernel close
+	mov	w0, w21
+	call_kernel close
+	mov	w0, w26
+	call_kernel close
+	/* A timeline that is closed. */
+	mov	w19, #136
+	bl	fence_timeline
+	b.lt	check_failed
+	bl	fence_made
+	cbnz	x0, check_failed
+	addr	x9, fence_asked
+	ldr	x10, [x9]
+	cmp	x10, #1
+	b.ne	check_failed
+	ldr	w23, [x9, #8]
+	mov	w0, w22
+	call_kernel close
+	mov	w19, #137
+	mov	w0, w23
+	addr	x2, e_no_time
+	bl	fence_waited
+	cmp	x0, #1
+	b.ne	check_failed
+	mov	w19, #138
+	mov	w0, w23
+	bl	fence_status
+	cmn	w0, #ENOENT
+	b.ne	check_failed
+	mov	w0, w23
+	call_kernel close
+	mov	x0, #1
+	addr	x1, fences_line
+	mov	x2, #(fences_line_end - fences_line)
+	call_kernel write
+fences_done:
+
+	/* 59. A page's number is in it, to tell afterwards that it is the page it was. */
+	mov	w9, #59
+	str_at	w9, check_now
+	mov	x0, #0
+	mov	x1, #HELD_SIZE
+	mov	x2, #READ_WRITE
+	mov	x3, #MAP_OWN
+	mov	x4, #-1
+	mov	x5, #0
+	call_kernel mmap
+	mov	w19, #120
+	cmn	x0, #4095
+	b.hs	check_failed
+	mov	x23, x0
+	mov	x9, #0
+1:	str	x9, [x23, x9]
+	add	x9, x9, #PAGE
+	cmp	x9, #HELD_SIZE
+	b.lo	1b
+	/* x22 listens and never takes who comes, with room for less than a page or two. */
+	mov	x0, #AF_INET
+	mov	x1, #SOCK_STREAM
+	mov	x2, #0
+	call_kernel socket
+	mov	w19, #121
+	tbnz	x0, #63, check_failed
+	mov	x22, x0
+	mov	x1, #SOL_SOCKET
+	mov	x2, #SO_RCVBUF
+	addr	x3, held_small
+	mov	x4, #4
+	call_kernel setsockopt
+	cbnz	x0, check_failed
+	mov	x0, x22
+	addr	x1, held_address
+	mov	x2, #16
+	call_kernel bind
+	cbnz	x0, check_failed
+	mov	x0, x22
+	mov	x1, #1
+	call_kernel listen
+	cbnz	x0, check_failed
+	mov	x0, x22
+	addr	x1, held_address
+	addr	x2, held_length
+	call_kernel getsockname
+	cbnz	x0, check_failed
+	/* x24 sends. */
+	mov	x0, #AF_INET
+	mov	x1, #SOCK_STREAM
+	mov	x2, #0
+	call_kernel socket
+	mov	w19, #122
+	tbnz	x0, #63, check_failed
+	mov	x24, x0
+	mov	x1, #SOL_SOCKET
+	mov	x2, #SO_ZEROCOPY
+	addr	x3, held_one
+	mov	x4, #4
+	call_kernel setsockopt
+	cbnz	x0, check_failed
+	mov	x0, x24
+	addr	x1, held_address
+	mov	x2, #16
+	call_kernel connect
+	cbnz	x0, check_failed
+	/* More than the other end has room for: the rest waits in the program's own pages. */
+	mov	x0, x24
+	mov	x1, x23
+	mov	x2, #HELD_SIZE
+	ldr	x3, =SEND_HELD
+	mov	x4, #0
+	mov	x5, #0
+	call_kernel sendto
+	mov	w19, #123
+	cmp	x0, #(4 * PAGE)
+	b.lt	check_failed
+	mov	x0, x24
+	call_kernel close
+	mov	x0, x22
+	call_kernel close
+	mov	w19, #124
+	mov	x9, #0
+1:	ldr	x10, [x23, x9]
+	cmp	x10, x9
+	b.ne	check_failed
+	add	x9, x9, #PAGE
+	cmp	x9, #HELD_SIZE
+	b.lo	1b
+
+	/* The kernel asks a new FUSE file system what it can do: the request is read in two parts. */
+	mov	x0, #AT_FDCWD
+	addr	x1, fuse_node
+	mov	x2, #0020600			/* a character device */
+	mov	x3, #FUSE_DEVICE
+	call_kernel mknodat
+	mov	w19, #125
+	cbnz	x0, check_failed
+	mov	x0, #AT_FDCWD
+	addr	x1, fuse_dir
+	mov	x2, #0700
+	call_kernel mkdirat
+	cbnz	x0, check_failed
+	mov	x0, #AT_FDCWD
+	addr	x1, fuse_node
+	mov	x2, #O_RDWR
+	mov	x3, #0
+	call_kernel openat
+	mov	w19, #126
+	tbnz	x0, #63, check_failed
+	mov	x22, x0
+	mov	x1, #FUSE_FD
+	mov	x2, #0
+	call_kernel dup3
+	cmp	x0, #FUSE_FD
+	b.ne	check_failed
+	mov	x0, x22
+	call_kernel close
+	addr	x0, fuse_type
+	addr	x1, fuse_dir
+	addr	x2, fuse_type
+	mov	x3, #0
+	addr	x4, fuse_options
+	call_kernel mount
+	mov	w19, #127
+	cbnz	x0, check_failed
+	addr	x1, held_parts
+	mov	x9, #FUSE_HEADER
+	stp	x23, x9, [x1]
+	add	x9, x23, #FUSE_HEADER
+	mov	x10, #FUSE_LEAST
+	stp	x9, x10, [x1, #16]
+	mov	x0, #FUSE_FD
+	mov	x2, #2
+	call_kernel readv
+	mov	w19, #128
+	cmp	x0, #FUSE_HEADER
+	b.le	check_failed
+	/* The request begins with its length. */
+	ldr	w9, [x23]
+	cmp	x0, x9
+	b.ne	check_failed
+	addr	x0, fuse_dir
+	mov	x1, #UMOUNT_NOW
+	call_kernel umount2
+	mov	w19, #129
+	cbnz	x0, check_failed
+	mov	x0, #FUSE_FD
+	call_kernel close
+	mov	x0, x23
+	mov	x1, #HELD_SIZE
+	call_kernel munmap
+
+	mov	w9, #61
+	str_at	w9, check_now
+	/* 61. What the guest says of a host's file is kept, and is not another file's. */
+	mov	w19, #80
+	mov	x0, #AT_FDCWD
+	addr	x1, records_dir
+	mov	x2, #0700
+	call_kernel mkdirat
+	cbnz	x0, check_failed
+	mov	x0, #AT_FDCWD
+	addr	x1, recorded_dir
+	mov	x2, #0755
+	call_kernel mkdirat
+	cbnz	x0, check_failed
+	addr	x0, records_type
+	addr	x1, records_dir
+	addr	x2, records_type
+	mov	x3, #0
+	addr	x4, nothing_more
+	call_kernel mount
+	cbnz	x0, check_failed
+	mov	w19, #81
+	addr	x0, shared_name
+	addr	x1, recorded_dir
+	addr	x2, shared_type
+	mov	x3, #0
+	addr	x4, recorded_options
+	call_kernel mount
+	cbnz	x0, check_failed
+	mov	w19, #82
+	mov	x0, #AT_FDCWD
+	addr	x1, recorded_path
+	mov	x2, #0101
+	mov	x3, #0644
+	call_kernel openat
+	tbnz	x0, #63, check_failed
+	call_kernel close
+	mov	x0, #AT_FDCWD
+	addr	x1, recorded_path
+	mov	x2, #0
+	mov	x3, #0
+	mov	x4, #0
+	call_kernel fchownat
+	cbnz	x0, check_failed
+	mov	x0, #AT_FDCWD
+	addr	x1, recorded_path
+	mov	x2, #04711
+	call_kernel fchmodat
+	cbnz	x0, check_failed
+	mov	x0, #AT_FDCWD
+	addr	x1, recorded_path
+	addr	x2, about_file
+	mov	x3, #0
+	call_kernel newfstatat
+	mov	w19, #83
+	cbnz	x0, check_failed
+	addr	x9, about_file
+	ldr	w0, [x9, #STAT_MODE]
+	ldr	w1, =0100711
+	cmp	w0, w1
+	b.ne	check_failed
+	ldr	w0, [x9, #STAT_UID]
+	cmp	w0, #0
+	b.ne	check_failed
+	mov	w19, #84
+	mov	x0, #AT_FDCWD
+	addr	x1, replaced_path
+	mov	x2, #0
+	call_kernel unlinkat
+	cbnz	x0, check_failed
+	mov	x0, #AT_FDCWD
+	addr	x1, replaced_path
+	mov	x2, #0101
+	mov	x3, #0666
+	call_kernel openat
+	tbnz	x0, #63, check_failed
+	call_kernel close
+	mov	x0, #AT_FDCWD
+	addr	x1, recorded_path
+	addr	x2, about_file
+	mov	x3, #0
+	call_kernel newfstatat
+	mov	w19, #85
+	cbnz	x0, check_failed
+	addr	x9, about_file
+	ldr	w0, [x9, #STAT_MODE]
+	ldr	w1, =0100711
+	cmp	w0, w1
+	b.ne	check_failed
+	ldr	w0, [x9, #STAT_UID]
+	cmp	w0, #OWNER
+	b.ne	check_failed
+	mov	w19, #86
+	mov	x0, #AT_FDCWD
+	addr	x1, recorded_path
+	mov	x2, #0
+	call_kernel unlinkat
+	cbnz	x0, check_failed
+
+	mov	w0, #62
+	addr	x1, check_now
+	str	w0, [x1]
+	/* 62. A folder that is taken away while a file of it is in use is not reached any more. */
+	mov	w19, #87
+	mov	x0, #AT_FDCWD
+	addr	x1, taken_path
+	mov	x2, #0
+	mov	x3, #0
+	call_kernel openat
+	tbnz	x0, #63, check_failed
+	mov	x20, x0
+	mov	w19, #88
+	mov	x0, #0
+	ldr	x1, =PAGE
+	mov	x2, #1			/* PROT_READ */
+	mov	x3, #1			/* MAP_SHARED */
+	mov	x4, x20
+	mov	x5, #0
+	call_kernel mmap
+	tbnz	x0, #63, check_failed
+	mov	x21, x0
+	ldrb	w0, [x21]
+	mov	w19, #89
+	mov	x0, #AT_FDCWD
+	addr	x1, recorded_dir
+	mov	x2, #0
+	mov	x3, #0
+	call_kernel openat
+	tbnz	x0, #63, check_failed
+	ldr	x1, =FS_IOC_SHUTDOWN
+	addr	x2, shutdown_how
+	call_kernel ioctl
+	cbnz	x0, check_failed
+	mov	w19, #90
+	mov	x0, x20
+	addr	x1, about_file
+	mov	x2, #1
+	call_kernel read
+	cmn	x0, #EIO
+	b.ne	check_failed
+	mov	w19, #91
+	mov	x0, #AT_FDCWD
+	addr	x1, taken_path
+	mov	x2, #0
+	mov	x3, #0
+	call_kernel openat
+	cmn	x0, #EIO
+	b.ne	check_failed
+	mov	w19, #92
+	mov	x0, #1
+	mov	x1, x21			/* the page that was the file's */
+	mov	x2, #1
+	call_kernel write
+	cmn	x0, #EFAULT
+	b.ne	check_failed
+	mov	w19, #93
+	mov	x0, #AT_FDCWD
+	addr	x1, word_path
+	mov	x2, #0
+	mov	x3, #0
+	call_kernel openat
+	tbnz	x0, #63, check_failed
+
 	mov	x0, #1
 	addr	x1, line
 	ldr	x2, =(line_end - line)
@@ -7982,6 +10709,41 @@ failed:
 	mov	w0, w19
 	call_kernel exit_group
 	udf	#0
+
+/*
+ * The twenty-second check asked for a page at x9 and has x0 instead: it says both, then fails
+ * with the status in w19.
+ */
+far_place_failed:
+	mov	x20, x0
+	mov	x21, x9
+	addr	x7, failure_room
+	addr	x1, far_refused
+	ldr	x2, =(far_refused_end - far_refused)
+	bl	copy
+	mov	x0, x21
+	bl	put_hex
+	cmn	x20, #4095		/* an error number negated? */
+	b.hs	1f
+	addr	x1, far_elsewhere
+	ldr	x2, =(far_elsewhere_end - far_elsewhere)
+	bl	copy
+	mov	x0, x20
+	bl	put_hex
+	b	2f
+1:	addr	x1, far_errno
+	ldr	x2, =(far_errno_end - far_errno)
+	bl	copy
+	neg	x0, x20
+	mov	x1, #10
+	bl	put_number
+2:	mov	w9, #'\n'
+	strb	w9, [x7], #1
+	mov	x0, #1
+	addr	x1, failure_room
+	sub	x2, x7, x1
+	call_kernel write
+	b	failed
 
 /*
  * A check from the fortieth on failed, with the status in w19. Every status but 7 is an earlier
@@ -8008,6 +10770,686 @@ check_failed:
 	sub	x2, x7, x1
 	call_kernel write
 	b	failed
+
+/* Ends the program with w19 when the file named at x1 does not hold the x24 bytes at x25. */
+setting_is:
+	mov	x0, #AT_FDCWD
+	mov	x2, #0
+	mov	x3, #0
+	call_kernel openat
+	tbnz	x0, #63, check_failed
+	mov	x22, x0
+	sub	sp, sp, #32
+	mov	x1, sp
+	mov	x2, #32
+	call_kernel read
+	cmp	x0, x24
+	b.ne	check_failed
+	mov	x9, #0
+1:	ldrb	w10, [sp, x9]
+	ldrb	w11, [x25, x9]
+	cmp	w10, w11
+	b.ne	check_failed
+	add	x9, x9, #1
+	cmp	x9, x24
+	b.lo	1b
+	add	sp, sp, #32
+	mov	x0, x22
+	call_kernel close
+	ret
+
+/*
+ * Copies the file named at x1 to a new one named at x0, has inner_right check the copy, and takes
+ * it away.
+ */
+copy_right:
+	stp	x29, x30, [sp, #-32]!
+	str	x0, [sp, #16]
+	bl	copy_file
+	ldr	x1, [sp, #16]
+	bl	inner_right
+	ldr	x1, [sp, #16]
+	ldp	x29, x30, [sp], #32
+remove_copy:
+	mov	x0, #AT_FDCWD
+	mov	x2, #0
+	call_kernel unlinkat
+	mov	w19, #161
+	cbnz	x0, check_failed
+	ret
+
+/* Copies the file named at x1 to a new one named at x0. */
+copy_file:
+	stp	x29, x30, [sp, #-32]!
+	stp	x0, x1, [sp, #16]
+	bl	open_new
+	mov	w19, #160
+	b.mi	check_failed
+	mov	x0, #AT_FDCWD
+	ldr	x1, [sp, #24]
+	mov	x2, #0
+	mov	x3, #0
+	call_kernel openat
+	tbnz	x0, #63, check_failed
+	mov	x23, x0
+1:	mov	x0, x22			/* until nothing is left */
+	mov	x1, x23
+	mov	x2, #0
+	mov	x3, #0x100000
+	call_kernel sendfile
+	tbnz	x0, #63, check_failed
+	cbnz	x0, 1b
+	mov	x0, x23
+	call_kernel close
+	mov	x0, x22
+	call_kernel close
+	ldp	x29, x30, [sp], #32
+	ret
+
+/*
+ * Mounts what is in the file named at x1, of the type inner_type_at says, through loop device
+ * x24, and checks its two files. x26
+ * mounts are to use the host's pages by then. Ends the program when something is not right.
+ */
+inner_right:
+	stp	x29, x30, [sp, #-16]!
+	bl	loop_on
+	addr	x0, inner_disk
+	bl	inner_mount
+	ldp	x29, x30, [sp], #16
+	b	inner_checked
+
+/* Makes loop device x24 of the file named at x1: the file is x22 then, and the device x23. */
+loop_on:
+	mov	x0, #AT_FDCWD
+	mov	x2, #0
+	mov	x3, #0
+	call_kernel openat
+	mov	w19, #125
+	tbnz	x0, #63, check_failed
+	mov	x22, x0
+	str_at	w0, inner_config
+	mov	x0, #AT_FDCWD		/* there already the second time */
+	addr	x1, loop_control_path
+	mov	x2, #A_CONTROL
+	mov	x3, #LOOP_CONTROL
+	call_kernel mknodat
+	mov	x0, #AT_FDCWD
+	addr	x1, loop_control_path
+	mov	x2, #0
+	mov	x3, #0
+	call_kernel openat
+	mov	w19, #126
+	tbnz	x0, #63, check_failed
+	mov	x23, x0
+	mov	x1, #LOOP_CTL_ADD
+	mov	x2, x24
+	call_kernel ioctl
+	mov	w19, #127
+	cmp	x0, x24
+	b.ne	check_failed
+	mov	x0, x23
+	call_kernel close
+	mov	x0, #AT_FDCWD		/* the one of the time before */
+	addr	x1, inner_disk
+	mov	x2, #0
+	call_kernel unlinkat
+	mov	x0, #AT_FDCWD
+	addr	x1, inner_disk
+	mov	x2, #A_DISK
+	add	x3, x24, #FIRST_LOOP
+	call_kernel mknodat
+	mov	x0, #AT_FDCWD
+	addr	x1, inner_disk
+	mov	x2, #0
+	mov	x3, #0
+	call_kernel openat
+	mov	w19, #128
+	tbnz	x0, #63, check_failed
+	mov	x23, x0
+	mov	x1, #LOOP_CONFIGURE
+	addr	x2, inner_config
+	call_kernel ioctl
+	mov	w19, #129
+	cbnz	x0, check_failed
+	ret
+
+/* Mounts the disk named at x0, and closes the loop device x23 and its file x22. */
+inner_mount:
+	mov	x9, x0
+	mov	x0, #AT_FDCWD		/* there already the second time */
+	addr	x1, inner_dir
+	mov	x2, #0755
+	call_kernel mkdirat
+	mov	x0, x9
+	addr	x1, inner_dir
+	ldr_at	x2, inner_type_at
+	mov	x3, #MS_RDONLY
+	mov	x4, #0
+	call_kernel mount
+	mov	w19, #130
+	cbnz	x0, check_failed
+	mov	x0, x23
+	call_kernel close
+	mov	x0, x22
+	call_kernel close
+	ret
+
+/* Mounts the EROFS in payload.erofs from the file itself, and checks its files' numbers. */
+inner_file_right:
+	stp	x29, x30, [sp, #-16]!
+	addr	x0, erofs_path
+	addr	x1, inner_dir
+	addr	x2, image_type
+	mov	x3, #MS_RDONLY
+	addr	x4, inner_begins
+	call_kernel mount
+	mov	w19, #162
+	cbnz	x0, check_failed
+	bl	hosts_pages
+	addr	x1, inner_numbers
+	bl	map_numbers
+	mov	x23, x0
+	bl	numbers_right
+	addr	x1, inner_again
+	bl	map_numbers
+	mov	x25, x0
+	bl	numbers_right
+	mov	x0, x23
+	mov	x1, #NUMBERS
+	call_kernel munmap
+	mov	x0, x25
+	mov	x1, #NUMBERS
+	call_kernel munmap
+	ldp	x29, x30, [sp], #16
+	b	inner_unmount
+
+/* Ends the program when not x26 mounts use the host's pages. */
+hosts_pages:
+	stp	x29, x30, [sp, #-16]!
+	addr	x0, mounts_path
+	bl	read_whole
+	mov	w19, #131
+	b.mi	check_failed
+	addr	x1, image_options
+	ldr	x2, =(image_options_end - image_options)
+	bl	count
+	mov	w19, #132
+	cmp	x0, x26
+	b.ne	check_failed
+	ldp	x29, x30, [sp], #16
+	ret
+
+/* Checks what inner_mount mounted, as inner_right says, and unmounts it. */
+inner_checked:
+	stp	x29, x30, [sp, #-16]!
+	bl	hosts_pages
+	addr	x1, inner_numbers
+	bl	map_numbers
+	mov	x23, x0
+	bl	faults
+	mov	x9, x22
+	mov	x0, x23
+	bl	numbers_right
+	bl	faults
+	sub	x22, x22, x9
+	mov	w19, #138
+	cmp	x22, #MOST_NUMBERS_FAULTS
+	b.hi	check_failed
+	addr	x1, inner_again
+	bl	map_numbers
+	mov	x25, x0
+	bl	numbers_right
+	mov	x0, x23
+	bl	numbers_right
+	mov	x0, x23
+	mov	x1, #NUMBERS
+	call_kernel munmap
+	/* The other file has them still. */
+	mov	x0, x25
+	bl	numbers_right
+	mov	x0, x25
+	mov	x1, #NUMBERS
+	call_kernel munmap
+	bl	read_right
+	bl	time_fork
+	mov	w19, #147
+	tbnz	x0, #63, check_failed
+	cbnz	x0, 1f
+	bl	read_right
+	mov	w19, #7
+	b	failed
+1:	mov	x23, x24
+	mov	x24, x0
+	str_at	wzr, child_status
+	bl	await
+	mov	x24, x23
+	mov	w19, #148
+	cmp	w0, #0x700
+	b.ne	check_failed
+	bl	gap_right
+	ldp	x29, x30, [sp], #16
+inner_unmount:
+	addr	x0, inner_dir
+	mov	x1, #0
+	call_kernel umount2
+	mov	w19, #133
+	cbnz	x0, check_failed
+	ret
+
+/* Checks a file system behind dm-verity in a file of /data, and one with a page changed. */
+verity_right:
+	stp	x29, x30, [sp, #-16]!
+	addr	x1, checked_path
+	addr	x0, data_checked_path
+	bl	copy_file
+	addr	x1, data_checked_path
+	addr	x0, checked_table
+	mov	x24, #6
+	bl	verity_whole
+	addr	x1, data_checked_path
+	bl	remove_copy
+	addr	x1, checked_path
+	addr	x0, image_table
+	mov	x24, #8
+	bl	verity_whole
+	addr	x1, changed_path
+	addr	x0, data_changed_path
+	bl	copy_file
+	addr	x1, data_changed_path
+	addr	x0, changed_table
+	mov	x24, #7
+	bl	verity_broken
+	addr	x1, data_changed_path
+	bl	remove_copy
+	addr	x1, emptied_path
+	addr	x0, emptied_table
+	mov	x24, #9
+	bl	verity_broken
+	mov	x0, #1
+	addr	x1, checked_line
+	ldr	x2, =(checked_line_end - checked_line)
+	call_kernel write
+	ldp	x29, x30, [sp], #16
+	ret
+
+/* Ends the program when a read of the inner numbers and a mapping made here differ in a byte. */
+read_right:
+	stp	x29, x30, [sp, #-16]!
+	addr	x1, inner_numbers
+	bl	map_numbers
+	mov	x23, x0
+	mov	x0, #0			/* for what is read */
+	mov	x1, #NUMBERS
+	mov	x2, #READ_WRITE
+	mov	x3, #MAP_OWN
+	mov	x4, #-1
+	mov	x5, #0
+	call_kernel mmap
+	mov	w19, #149
+	tbnz	x0, #63, check_failed
+	mov	x25, x0
+	mov	x0, #AT_FDCWD
+	addr	x1, inner_numbers
+	mov	x2, #0
+	mov	x3, #0
+	call_kernel openat
+	tbnz	x0, #63, check_failed
+	mov	x22, x0
+	mov	x1, x25
+	mov	x2, #NUMBERS
+	call_kernel read
+	mov	x9, #NUMBERS
+	cmp	x0, x9
+	b.ne	check_failed
+	mov	x0, x22
+	call_kernel close
+	mov	w19, #163
+	mov	x1, x25
+	mov	x2, x23
+	mov	x9, #NUMBERS
+1:	ldr	x3, [x1], #8
+	ldr	x4, [x2], #8
+	cmp	x3, x4
+	b.ne	check_failed
+	subs	x9, x9, #8
+	b.ne	1b
+	mov	x0, x25
+	mov	x1, #NUMBERS
+	call_kernel munmap
+	mov	x0, x23
+	mov	x1, #NUMBERS
+	call_kernel munmap
+	ldp	x29, x30, [sp], #16
+	ret
+
+/*
+ * Mounts the ext4 in the file named at x1 through dm-verity, on loop device x24 and with the
+ * table named at x0.
+ */
+verity_mount:
+	stp	x29, x30, [sp, #-32]!
+	str	x0, [sp, #16]
+	bl	loop_on
+	ldr	x0, [sp, #16]
+	bl	verity_on
+	addr	x0, verity_disk
+	bl	inner_mount
+	ldp	x29, x30, [sp], #32
+	ret
+
+/* Has verity_mount mount one whose pages are all as they were, and checks its files. */
+verity_whole:
+	stp	x29, x30, [sp, #-16]!
+	bl	verity_mount
+	mov	x26, #2
+	bl	inner_checked
+	ldp	x29, x30, [sp], #16
+	b	verity_off
+
+/* The same for one with a page that is not as it was: that page alone is refused. */
+verity_broken:
+	stp	x29, x30, [sp, #-16]!
+	bl	verity_mount
+	mov	x26, #2
+	bl	hosts_pages
+	/* The file whose pages are as they were is there. */
+	addr	x1, inner_numbers
+	bl	map_numbers
+	mov	x23, x0
+	bl	numbers_right
+	mov	x0, x23
+	mov	x1, #NUMBERS
+	call_kernel munmap
+	/* A read of the page that was changed fails, and one of the page before it does not. */
+	mov	x0, #AT_FDCWD
+	addr	x1, inner_again
+	mov	x2, #0
+	mov	x3, #0
+	call_kernel openat
+	mov	w19, #156
+	tbnz	x0, #63, check_failed
+	mov	x22, x0
+	addr	x1, text
+	mov	x2, #PAGE
+	ldr	x3, =CHANGED
+	call_kernel pread64
+	mov	w19, #157
+	cmn	x0, #EIO
+	b.ne	check_failed
+	mov	x0, x22
+	addr	x1, text
+	mov	x2, #PAGE
+	ldr	x3, =(CHANGED - PAGE)
+	call_kernel pread64
+	mov	w19, #158
+	cmp	x0, #PAGE
+	b.ne	check_failed
+	mov	x0, x22
+	call_kernel close
+	/* And a program that reads it where it is mapped ends with SIGBUS. */
+	addr	x1, inner_again
+	bl	map_numbers
+	mov	x23, x0
+	addr	x19, changed_reader
+	bl	forked
+	mov	w19, #159
+	cmp	w0, #SIGBUS
+	b.ne	check_failed
+	mov	x0, x23
+	mov	x1, #NUMBERS
+	call_kernel munmap
+	bl	inner_unmount
+	ldp	x29, x30, [sp], #16
+	b	verity_off
+changed_reader:
+	mov	w19, #20
+	ldr	x9, =CHANGED
+	ldrb	w0, [x23, x9]
+	b	failed
+
+/*
+ * Has dm-verity check a disk with the table in the file named at x0, which names the disk: what
+ * it checks is the disk verity_disk then.
+ */
+verity_on:
+	stp	x29, x30, [sp, #-16]!
+	bl	read_whole
+	mov	w19, #150
+	b.mi	check_failed
+	cmp	x25, #VERITY_TABLE
+	b.hs	check_failed
+	addr	x1, text
+	addr	x2, verity_table
+	strb	wzr, [x2, x25]
+	mov	x9, #0
+1:	cmp	x9, x25
+	b.hs	2f
+	ldrb	w10, [x1, x9]
+	strb	w10, [x2, x9]
+	add	x9, x9, #1
+	b	1b
+2:	mov	x0, #AT_FDCWD		/* there already the second time */
+	addr	x1, mapper_path
+	mov	x2, #A_CONTROL
+	mov	x3, #MAPPER_CONTROL
+	call_kernel mknodat
+	ldr	x1, =DM_DEV_CREATE
+	mov	w2, #0
+	bl	ask_mapper
+	mov	w19, #152
+	cbnz	x0, check_failed
+	addr	x9, verity_about
+	ldr	w25, [x9, #40]		/* the disk's number */
+	ldr	x1, =DM_TABLE_LOAD
+	mov	w2, #DM_READONLY
+	bl	ask_mapper
+	mov	w19, #153
+	cbnz	x0, check_failed
+	ldr	x1, =DM_DEV_RESUME
+	mov	w2, #0
+	bl	ask_mapper
+	mov	w19, #154
+	cbnz	x0, check_failed
+	mov	x0, #AT_FDCWD		/* the one of the time before */
+	addr	x1, verity_disk
+	mov	x2, #0
+	call_kernel unlinkat
+	mov	x0, #AT_FDCWD
+	addr	x1, verity_disk
+	mov	x2, #A_DISK
+	mov	w3, w25
+	call_kernel mknodat
+	ldp	x29, x30, [sp], #16
+	ret
+
+/* Takes the disk away that verity_on made. */
+verity_off:
+	stp	x29, x30, [sp, #-16]!
+	ldr	x1, =DM_DEV_REMOVE
+	mov	w2, #0
+	bl	ask_mapper
+	mov	w19, #155
+	cbnz	x0, check_failed
+	ldp	x29, x30, [sp], #16
+	ret
+
+/* Asks the device mapper x1 of the disk of verity_on, with the flags w2: x0 is its answer. */
+ask_mapper:
+	mov	x11, x1
+	addr	x9, verity_about
+	mov	x10, #0
+1:	str	xzr, [x9, x10]
+	add	x10, x10, #8
+	cmp	x10, #DM_IOCTL_SIZE
+	b.lo	1b
+	mov	w10, #4			/* the calls' version */
+	str	w10, [x9]
+	mov	w10, #(DM_IOCTL_SIZE + DM_TARGET_SIZE + VERITY_TABLE)
+	str	w10, [x9, #12]
+	mov	w10, #DM_IOCTL_SIZE
+	str	w10, [x9, #16]
+	mov	w10, #1			/* targets */
+	str	w10, [x9, #20]
+	str	w2, [x9, #28]
+	ldr_at	x10, verity_name
+	str	x10, [x9, #48]
+	mov	x0, #AT_FDCWD
+	addr	x1, mapper_path
+	mov	x2, #O_RDWR
+	mov	x3, #0
+	call_kernel openat
+	mov	w19, #151
+	tbnz	x0, #63, check_failed
+	mov	x10, x0
+	mov	x1, x11
+	mov	x2, x9
+	call_kernel ioctl
+	mov	x11, x0
+	mov	x0, x10
+	call_kernel close
+	mov	x0, x11
+	ret
+
+/* Ends the program when the file whose second page is zeros is not as it was made. */
+gap_right:
+	stp	x29, x30, [sp, #-16]!
+	addr	x0, inner_disk		/* to be written from now on: nobody can */
+	addr	x1, inner_dir
+	addr	x2, inner_type
+	mov	x3, #MS_REMOUNT
+	mov	x4, #0
+	call_kernel mount
+	mov	w19, #146
+	cmn	x0, #EACCES
+	b.ne	check_failed
+	mov	x0, #AT_FDCWD		/* to write: nobody can */
+	addr	x1, inner_gap
+	mov	x2, #O_RDWR
+	mov	x3, #0
+	call_kernel openat
+	mov	w19, #139
+	cmn	x0, #EROFS
+	b.ne	check_failed
+	mov	x0, #AT_FDCWD
+	addr	x1, inner_gap
+	mov	x2, #0
+	mov	x3, #0
+	call_kernel openat
+	mov	w19, #140
+	tbnz	x0, #63, check_failed
+	mov	x22, x0
+	/* What was there before the read is no zeros. */
+	addr	x1, text
+	mov	x2, #(3 * PAGE)
+	mov	x3, #-1
+1:	str	x3, [x1], #8
+	subs	x2, x2, #8
+	b.ne	1b
+	mov	x0, x22
+	addr	x1, text
+	mov	x2, #(3 * PAGE)
+	mov	x3, #0
+	call_kernel pread64
+	mov	w19, #141
+	cmp	x0, #(3 * PAGE)
+	b.ne	check_failed
+	addr	x0, text
+	bl	gap_pages
+	mov	x1, #(3 * PAGE)
+	mov	x3, #MAP_PRIVATE
+	bl	map_file
+	mov	w19, #142
+	b.mi	check_failed
+	mov	x23, x0
+	mov	w19, #143
+	bl	gap_pages
+	mov	x1, #1
+	str	x1, [x23, #PAGE]
+	/* Who maps it after that has the file's zeros. */
+	mov	x1, #(3 * PAGE)
+	mov	x3, #MAP_PRIVATE
+	bl	map_file
+	mov	w19, #144
+	b.mi	check_failed
+	mov	x25, x0
+	mov	w19, #145
+	bl	gap_pages
+	ldr	x1, [x23, #PAGE]
+	cmp	x1, #1
+	b.ne	check_failed
+	mov	x0, x23
+	mov	x1, #(3 * PAGE)
+	call_kernel munmap
+	mov	x0, x25
+	mov	x1, #(3 * PAGE)
+	call_kernel munmap
+	mov	x0, x22
+	call_kernel close
+	ldp	x29, x30, [sp], #16
+	ret
+
+/* Ends the program with w19 when the three pages at x0 are not lines, zeros and lines. */
+gap_pages:
+	addr	x1, gap_lines
+	ldp	x2, x3, [x1]
+	ldr	x4, [x0]
+	cmp	x4, x2
+	b.ne	check_failed
+	ldr	x4, [x0, #(2 * PAGE)]
+	cmp	x4, x3
+	b.ne	check_failed
+	add	x0, x0, #PAGE
+	mov	x2, #(PAGE / 8)
+1:	ldr	x4, [x0], #8
+	cbnz	x4, check_failed
+	subs	x2, x2, #1
+	b.ne	1b
+	ret
+
+/* Maps the numbers in the file named at x1, to x0. */
+map_numbers:
+	stp	x29, x30, [sp, #-16]!
+	mov	x0, #AT_FDCWD
+	mov	x2, #0
+	mov	x3, #0
+	call_kernel openat
+	mov	w19, #134
+	tbnz	x0, #63, check_failed
+	mov	x22, x0
+	mov	x1, #NUMBERS
+	mov	x3, #MAP_PRIVATE
+	bl	map_file
+	mov	w19, #135
+	b.mi	check_failed
+	mov	x27, x0
+	mov	x0, x22
+	call_kernel close
+	mov	x0, x27
+	ldp	x29, x30, [sp], #16
+	ret
+
+/* Ends the program when a page at x0 does not begin with its line's number, 512 lines a page. */
+numbers_right:
+	mov	w19, #136
+	mov	w4, #0
+	mov	w5, #10
+	mov	w6, #(NUMBERS / 8)
+1:	mov	x1, x0
+	mov	w3, #0
+	mov	w2, #7
+2:	ldrb	w7, [x1], #1
+	sub	w7, w7, #'0'
+	madd	w3, w3, w5, w7
+	subs	w2, w2, #1
+	b.ne	2b
+	cmp	w3, w4
+	b.ne	check_failed
+	add	x0, x0, #PAGE
+	add	w4, w4, #(PAGE / 8)
+	cmp	w4, w6
+	b.ne	1b
+	ret
 
 /*
  * Leaves x9 zero when x19 to x29, the stack pointer, v0 and v8 to v15 hold what fill_registers
@@ -8150,8 +11592,11 @@ act:
 
 /* Has SIGALRM sent once, a fiftieth of a second from now. */
 timer:
-	mov	x0, #0			/* ITIMER_REAL */
 	addr	x1, soon
+	/* Falls through. */
+/* The same when the times at x1 say. */
+timer_as:
+	mov	x0, #0			/* ITIMER_REAL */
 	mov	x2, #0
 	call_kernel setitimer
 	ret
@@ -8217,11 +11662,26 @@ handler:
  * and the frame says what happened: si_addr and the frame's fault_address are NOWHERE, and its
  * record of the syndrome says a data abort of user code, a write, to a page that is not there.
  * Whatever it finds, it sends the code on past the write, so that a wrong frame is a failed
- * check and not a loop.
+ * check and not a loop. A fault anywhere else is nobody's check: it says where that was, and what
+ * was touched, and ends the program.
  */
 fault_handler:
 	ldr	x9, [x2, #UC_PC]
 	str_at	x9, fault_was_at
+	addr	x10, fault_at
+	cmp	x9, x10
+	b.eq	1f
+	addr	x10, probed_fault
+	cmp	x9, x10
+	b.ne	fault_elsewhere
+1:	addr	x11, fault_told
+	mov	w9, w0
+	mov	x10, sp
+	stp	x9, x10, [x11]
+	ldr	x9, [x1, #16]		/* si_addr */
+	ldr	x10, [x2, #UC_FAULT_ADDRESS]
+	stp	x9, x10, [x11, #16]
+	str	xzr, [x11, #32]
 	ldr_at	x9, fault_goes_on
 	str	x9, [x2, #UC_PC]
 	mov	x9, sp
@@ -8252,6 +11712,7 @@ fault_handler:
 	add	x9, x9, w13, uxtw
 	b	2b
 3:	ldr	x10, [x9, #8]		/* esr */
+	str_at	x10, fault_told+32
 	ubfx	x13, x10, #26, #6	/* the exception class */
 	cmp	x13, #ESR_DATA_ABORT
 	b.ne	1f
@@ -8263,6 +11724,67 @@ fault_handler:
 	str_at	w0, seen
 1:	spoil
 	ret
+
+fault_elsewhere:
+	ldr	x19, [x1, #16]		/* si_addr */
+	ldr	x20, [x2, #(UC_PC - 16)]	/* x30, before the stack pointer and the place */
+	addr	x7, failure_room
+	addr	x1, fault_line
+	ldr	x2, =(fault_line_end - fault_line)
+	bl	copy
+	ldr_at	x0, fault_was_at
+	bl	put_hex
+	addr	x1, fault_touched
+	ldr	x2, =(fault_touched_end - fault_touched)
+	bl	copy
+	mov	x0, x19
+	bl	put_hex
+	addr	x1, fault_called
+	ldr	x2, =(fault_called_end - fault_called)
+	bl	copy
+	mov	x0, x20
+	bl	put_hex
+	mov	w9, #'\n'
+	strb	w9, [x7], #1
+	mov	x0, #1
+	addr	x1, failure_room
+	sub	x2, x7, x1
+	call_kernel write
+	mov	w19, #53
+	b	failed
+
+/* The fault of the probed write was not told right: says all that was, and fails with w19. */
+probed_fault_failed:
+	addr	x7, failure_room
+	addr	x1, probed_told
+	ldr	x2, =(probed_told_end - probed_told)
+	bl	copy
+	addr	x20, fault_told
+	mov	x21, #0
+1:	mov	w9, #' '
+	strb	w9, [x7], #1
+	ldr	x0, [x20, x21, lsl #3]
+	bl	put_hex
+	add	x21, x21, #1
+	cmp	x21, #8
+	b.lo	1b
+	mov	w9, #'\n'
+	strb	w9, [x7], #1
+	mov	x0, #1
+	addr	x1, failure_room
+	sub	x2, x7, x1
+	call_kernel write
+	b	failed
+
+/* The tenth check's handler: the word changes once the signal finds the program at the wait. */
+wait_handler:
+	ldr	x9, [x2, #UC_PC]
+	addr	x10, broken_wait
+	cmp	x9, x10
+	b.ne	1f
+	mov	w9, #1
+	str_at	w9, broken_word
+1:	ret
 
 /*
  * The handler of the timer in the fifth case: it notes the signal as the first handler does,
@@ -8299,6 +11821,347 @@ forked:
 	b	await
 1:	ret
 2:	br	x19
+
+/* Opens a timeline of fences as x22. Negative, with the flags of that, when it could not. */
+fence_timeline:
+	mov	x0, #AT_FDCWD
+	addr	x1, fence_path
+	mov	x2, #O_RDWR
+	mov	x3, #0
+	call_kernel openat
+	mov	x22, x0
+	cmp	x0, #0
+	ret
+
+/* Makes the next fence of the timeline x22: what the kernel says of it is at fence_asked. */
+fence_made:
+	addr	x2, fence_asked
+	stp	xzr, xzr, [x2]
+	mov	x0, x22
+	ldr	w1, =FENCE_CREATE
+	call_kernel ioctl
+	ret
+
+/* Signals the fences of the timeline x22 up to number x1, without an error. */
+fence_signalled:
+	addr	x2, fence_asked
+	stp	x1, xzr, [x2]
+	mov	x0, x22
+	ldr	w1, =FENCE_SIGNAL
+	call_kernel ioctl
+	ret
+
+/* Waits for the sync file w0, for the time at x2: 1 when it was signalled, 0 when not. */
+fence_waited:
+	addr	x9, link_wait
+	mov	w10, #1			/* POLLIN, and nothing came yet */
+	stp	w0, w10, [x9]
+	mov	x0, x9
+	mov	x1, #1
+	mov	x3, #0
+	mov	x4, #8
+	call_kernel ppoll
+	tbnz	x0, #63, 1f
+	addr	x9, link_wait
+	ldrh	w0, [x9, #6]		/* what came: POLLIN alone is 1 */
+1:	ret
+
+/* What the sync file w0 tells, to w0: 1 when it was signalled, or its error. */
+fence_status:
+	addr	x2, fence_info
+	str	wzr, [x2, #FENCE_STATUS]
+	str	wzr, [x2, #FENCE_COUNT]
+	ldr	w1, =FENCE_INFO
+	call_kernel ioctl
+	addr	x2, fence_info
+	ldr	w0, [x2, #FENCE_STATUS]
+	ret
+
+/* Makes a process; what clone returns is in x0. */
+time_fork:
+	mov	x0, #SIGCHLD
+	mov	x1, #0
+	mov	x2, #0
+	mov	x3, #0
+	mov	x4, #0
+	call_kernel clone
+	ret
+
+/* Where the vDSO has the function whose name is at x0, to x0, or 0. */
+vdso_symbol:
+	ldr_at	x9, vdso_hash
+	ldr	w9, [x9, #4]		/* how many symbols */
+	ldr_at	x10, vdso_symbols
+	ldr_at	x11, vdso_strings
+1:	cbz	w9, 4f
+	ldr	w12, [x10]
+	add	x12, x12, x11
+	mov	x13, x0
+2:	ldrb	w14, [x12], #1
+	ldrb	w15, [x13], #1
+	cmp	w14, w15
+	b.ne	3f
+	cbnz	w14, 2b
+	ldr	x14, [x10, #8]
+	cbz	x14, 3f
+	ldr_at	x0, vdso_at
+	add	x0, x0, x14
+	ret
+3:	add	x10, x10, #24
+	sub	w9, w9, #1
+	b	1b
+4:	mov	x0, #0
+	ret
+
+/* The time through the vDSO, in nanoseconds, to x0. It keeps what a function keeps. */
+time_inside:
+	stp	x29, x30, [sp, #-32]!
+	mov	x29, sp
+	mov	x0, #CLOCK_MONOTONIC
+	add	x1, sp, #16
+	ldr_at	x9, vdso_clock
+	blr	x9
+	sxtw	x0, w0
+	cbnz	x0, 1f
+	ldp	x9, x10, [sp, #16]
+	ldr	x11, =1000000000
+	madd	x0, x9, x11, x10
+1:	ldp	x29, x30, [sp], #32
+	ret
+
+/* The same by a system call. */
+time_asked:
+	sub	sp, sp, #16
+	mov	x0, #CLOCK_MONOTONIC
+	mov	x1, sp
+	call_kernel clock_gettime
+	ldp	x9, x10, [sp], #16
+	ldr	x11, =1000000000
+	madd	x0, x9, x11, x10
+	ret
+
+/* x0 is not 0 when the vDSO's time is not between those of a call before and one after. */
+time_between:
+	stp	x29, x30, [sp, #-32]!
+	stp	x20, x21, [sp, #16]
+	bl	time_asked
+	mov	x20, x0
+	bl	time_inside
+	mov	x21, x0
+	bl	time_asked
+	cmp	x21, x20
+	ccmp	x0, x21, #0, hs		/* no carry when the vDSO's is earlier */
+	cset	x0, lo
+	ldp	x20, x21, [sp, #16]
+	ldp	x29, x30, [sp], #32
+	ret
+
+/*
+ * One of the processes that look at the time in turn: under the lock, what it sees is no earlier
+ * than what the last one saw. Every fourth look is a call.
+ */
+time_looker:
+	ldr_at	x23, time_shared
+	mov	w22, #TIME_LOOKS
+	mov	w24, #7
+1:	ldaxr	w9, [x23]		/* TIME_LOCK */
+	cbnz	w9, 2f
+	mov	w9, #1
+	stxr	w10, w9, [x23]
+	cbz	w10, 3f
+	b	1b
+2:	clrex
+	call_kernel sched_yield
+	b	1b
+3:	tst	w22, #3
+	b.eq	4f
+	bl	time_inside
+	b	5f
+4:	bl	time_asked
+5:	ldr	x9, [x23, #TIME_LAST]
+	cmp	x0, x9
+	b.hs	6f
+	mov	w24, #1
+6:	str	x0, [x23, #TIME_LAST]
+	stlr	wzr, [x23]
+	subs	w22, w22, #1
+	b.ne	1b
+time_child_ends:
+	mov	w0, w24
+	call_kernel exit_group
+	udf	#0
+
+/*
+ * Moves [vvar] and [vdso] elsewhere, side by side, reads the time there, and takes a signal whose
+ * handler returns through the vDSO. Where the kernel has them stay, moving them fails, and
+ * nothing is moved.
+ */
+time_mover:
+	mov	w24, #1
+	mov	x0, #0
+	mov	x1, #(64 * PAGE)
+	mov	x2, #0
+	mov	x3, #MAP_OWN
+	mov	x4, #-1
+	mov	x5, #0
+	call_kernel mmap
+	tbnz	x0, #63, time_child_ends
+	mov	x22, x0
+	ldr_at	x0, vdso_at
+	sub	x0, x0, #(VVAR_PAGES * PAGE)
+	mov	x1, #(VVAR_PAGES * PAGE)
+	mov	x2, #(VVAR_PAGES * PAGE)
+	mov	x3, #3			/* MAYMOVE, FIXED */
+	mov	x4, x22
+	call_kernel mremap
+	cmn	x0, #1			/* EPERM */
+	b.eq	1f
+	cmp	x0, x22
+	b.ne	time_child_ends
+	/* The vDSO's length: its first segment's, in whole pages. */
+	ldr_at	x0, vdso_at
+	ldr	x9, [x0, #32]
+	add	x9, x9, x0
+	ldr	x1, [x9, #40]
+	add	x1, x1, #(PAGE - 1)
+	and	x1, x1, #~(PAGE - 1)
+	mov	x2, x1
+	mov	x3, #3
+	add	x4, x22, #(VVAR_PAGES * PAGE)
+	call_kernel mremap
+	add	x4, x22, #(VVAR_PAGES * PAGE)
+	cmp	x0, x4
+	b.ne	time_child_ends
+	ldr_at	x9, vdso_at
+	sub	x9, x0, x9
+	ldr_at	x10, vdso_clock
+	add	x10, x10, x9
+	str_at	x10, vdso_clock
+1:	bl	time_between
+	cbnz	x0, time_child_ends
+	/* The action names no way back. */
+	addr	x9, handler
+	str_at	x9, action
+	mov	x9, #SA_SIGINFO
+	str_at	x9, action+8
+	mov	x0, #SIGUSR1
+	bl	act
+	cbnz	x0, time_child_ends
+	str_at	wzr, seen
+	call_kernel getpid
+	mov	x1, #SIGUSR1
+	call_kernel kill
+	ldr_at	w9, seen
+	cmp	w9, #SIGUSR1
+	b.ne	time_child_ends
+	mov	w24, #7
+	b	time_child_ends
+
+/*
+ * Makes a time namespace whose clock is ahead, and a process in it, which looks. The one in it
+ * then waits on a futex until a time of its clock, which comes when that clock says so, and until
+ * one far off, from which this process wakes it: one outside the namespace.
+ */
+time_namespace:
+	mov	w24, #1
+	mov	x0, #CLONE_NEWTIME
+	call_kernel unshare
+	cbnz	x0, time_child_ends
+	mov	w24, #2
+	mov	x0, #AT_FDCWD
+	addr	x1, offsets_path
+	mov	x2, #1			/* O_WRONLY */
+	mov	x3, #0
+	call_kernel openat
+	tbnz	x0, #63, time_child_ends
+	addr	x1, offsets_said
+	mov	x2, #(offsets_said_end - offsets_said)
+	call_kernel write
+	ldr	x9, =(offsets_said_end - offsets_said)
+	cmp	x0, x9
+	b.ne	time_child_ends
+	ldr_at	x23, time_shared
+	bl	time_inside
+	str	x0, [x23, #TIME_BEFORE]
+	mov	w24, #3
+	bl	time_fork
+	tbnz	x0, #63, time_child_ends
+	cbnz	x0, 1f
+	mov	w24, #4
+	bl	time_inside
+	ldr	x9, [x23, #TIME_BEFORE]
+	sub	x0, x0, x9
+	ldr	x10, =NAMESPACE_LATER
+	cmp	x0, x10
+	b.lt	time_child_ends
+	/* Not added twice either. */
+	lsl	x10, x10, #1
+	cmp	x0, x10
+	b.ge	time_child_ends
+	mov	w24, #5
+	bl	time_between
+	cbnz	x0, time_child_ends
+	mov	w24, #6
+	bl	time_inside
+	ldr	x9, =10000000
+	add	x25, x0, x9
+	mov	x0, x25
+	add	x1, x23, #TIME_ALONE
+	bl	time_waits
+	cmn	x0, #110		/* ETIMEDOUT */
+	b.ne	time_child_ends
+	bl	time_inside
+	cmp	x0, x25
+	b.lt	time_child_ends
+	mov	w24, #8
+	bl	time_inside
+	ldr	x9, =60000000000
+	add	x0, x0, x9
+	add	x1, x23, #TIME_WORD
+	bl	time_waits
+	cbnz	x0, time_child_ends
+	mov	w24, #7
+	b	time_child_ends
+1:	mov	x24, x0
+	/* Until a wake finds it, or twenty seconds went by: it then says itself that none did. */
+	mov	w25, #20000
+2:	add	x0, x23, #TIME_WORD
+	mov	x1, #FUTEX_WAKE
+	mov	x2, #1
+	call_kernel futex
+	cmp	x0, #1
+	b.eq	3f
+	ldr	x9, =1000000
+	stp	xzr, x9, [sp, #-16]!
+	mov	x0, sp
+	mov	x1, #0
+	call_kernel nanosleep
+	add	sp, sp, #16
+	subs	w25, w25, #1
+	b.ne	2b
+3:	str_at	wzr, child_status
+	bl	await
+	lsr	w24, w0, #8
+	b	time_child_ends
+
+/*
+ * Waits on the futex at x1 until x0 nanoseconds of the process's own monotonic clock, and leaves
+ * what the call returned in x0.
+ */
+time_waits:
+	ldr	x10, =1000000000
+	udiv	x9, x0, x10
+	msub	x10, x9, x10, x0
+	stp	x9, x10, [sp, #-16]!
+	mov	x0, x1
+	mov	x1, #FUTEX_WAIT_BITSET
+	mov	x2, #0
+	mov	x3, sp
+	mov	x4, #0
+	mov	x5, #0xffffffff
+	call_kernel futex
+	add	sp, sp, #16
+	ret
 
 /* Waits for process x24 to stop or end; its status goes to w0. */
 await:
@@ -8519,6 +12382,47 @@ with_address:
 1:	svc	#0
 	ret
 
+/*
+ * Whether the first two pages at x25 are the file's at x23, which begin with '0', but for the
+ * letter w2 at the start of each: the flags are those of equal then. Spends x3-x7.
+ */
+copies_hold:
+	mov	x3, #0
+1:	add	x4, x23, x3
+	add	x5, x25, x3
+	ldr	x6, [x4]
+	and	w7, w6, #0xff
+	cmp	w7, #'0'
+	b.ne	2f
+	bfi	x6, x2, #0, #8
+	ldr	x7, [x5]
+	cmp	x6, x7
+	b.ne	2f
+	ldr	x6, [x4, #(PAGE - 8)]
+	ldr	x7, [x5, #(PAGE - 8)]
+	cmp	x6, x7
+	b.ne	2f
+	add	x3, x3, #PAGE
+	cmp	x3, #(2 * PAGE)
+	b.ne	1b
+2:	ret
+
+/* The twenty-sixth check's child has its maker's copies, and writes to its own. */
+copies_child:
+	mov	w2, #'x'
+	bl	copies_hold
+	mov	w19, #9
+	b.ne	check_failed
+	mov	w2, #'y'
+	strb	w2, [x25]
+	add	x10, x25, #PAGE
+	strb	w2, [x10]
+	bl	copies_hold
+	mov	w19, #10
+	b.ne	check_failed
+	mov	w19, #7
+	b	failed
+
 /* The twenty-sixth check's child runs this program again, from the disk. */
 from_disk:
 	addr	x0, image_program
@@ -8528,12 +12432,66 @@ from_disk:
 	mov	w19, #56
 	b	failed
 
+/* Another runs the program that asks for memory in certain places. */
+places_from_disk:
+	addr	x0, places_path
+	addr	x1, places_arguments
+	mov	x2, #0
+	call_kernel execve
+	mov	w19, #56
+	b	failed
+
+/* Its last child runs the program that times the kernel's answers, for a tenth of the rounds. */
+cost_from_disk:
+	addr	x0, cost_path
+	addr	x1, cost_arguments
+	mov	x2, #0
+	call_kernel execve
+	mov	w19, #56
+	b	failed
+
+/* And one the program whose threads another process stops. */
+traced_from_disk:
+	addr	x0, traced_path
+	addr	x1, traced_arguments
+	mov	x2, #0
+	call_kernel execve
+	mov	w19, #56
+	b	failed
+
+/* The thirty-ninth check's child has /data go back to what it was before a checkpoint. */
+checkpoint_from_disk:
+	addr	x1, checkpoint_arguments
+	b	1f
+full_checkpoint_from_disk:
+	addr	x1, full_checkpoint_arguments
+	b	1f
+unwritten_from_disk:
+	addr	x1, unwritten_arguments
+1:	addr	x0, checkpoint_path
+	mov	x2, #0
+	call_kernel execve
+	mov	w19, #9
+	b	failed
+
 /* The faults this process took so far, to x22. */
 faults:
 	mov	x0, #0			/* RUSAGE_SELF */
 	addr	x1, usage
 	call_kernel getrusage
 	ldr_at	x22, usage+USAGE_FAULTS
+	ret
+
+/* The microseconds this process ran in its own code so far, to x0. */
+own_time:
+	stp	x29, x30, [sp, #-16]!
+	bl	faults
+	ldp	x29, x30, [sp], #16
+	ldr_at	x0, usage
+	ldr_at	x1, usage+8
+	mov	x2, #0x4240			/* 1000000 */
+	movk	x2, #0xf, lsl #16
+	madd	x0, x0, x2, x1
 	ret
 
 /* Where the instruction at x0 is in this program's file, or -1 when it is in none of it. */
@@ -8576,6 +12534,7 @@ counted:
  * The thirty-first check's program, in BPF's instructions: what to do, the registers (the source
  * in the high half), an offset and a number. Then what the kernel is asked to load, and to tell.
  */
+	.data
 	.balign	8
 packet_program:
 	.byte	0x61, 0x12; .short 76; .long 0		/* r2 = where the packet begins */
@@ -8749,6 +12708,127 @@ at_six:
 	.skip	15
 	.byte	1
 	.long	0
+/* The fifty-seventh check: two settings, and what they are. */
+lists_path:
+	.asciz	"/proc/sys/vm/percpu_pagelist_high_fraction"
+lists_are:
+	.ascii	"1048576\n"
+lists_are_end:
+compacting_path:
+	.asciz	"/proc/sys/vm/compaction_proactiveness"
+compacting_is:
+	.ascii	"0\n"
+compacting_is_end:
+/* The fifty-sixth check's names, and what the loop device is told (struct loop_config). */
+loop_control_path:
+	.asciz	"/loop-control"
+inner_disk:
+	.asciz	"/inner-disk"
+inner_dir:
+	.asciz	"/inner"
+inner_type:
+	.asciz	"ext4"
+payload_path:
+	.asciz	"/image/payload.img"
+holes_path:
+	.asciz	"/image/holes.img"
+erofs_path:
+	.asciz	"/image/payload.erofs"
+inner_begins:
+	.asciz	"fsoffset=4096"
+data_payload_path:
+	.asciz	"/data/payload.img"
+data_erofs_path:
+	.asciz	"/data/payload.erofs"
+secret_payload_path:
+	.asciz	"/data/the-thirty-ninth-checks-folder/payload.img"
+data_shown_line:
+	.ascii	"init: file systems in files of /data have the host's pages\n"
+data_shown_line_end:
+checked_path:
+	.asciz	"/image/checked.img"
+checked_table:
+	.asciz	"/image/checked.table"
+data_checked_path:
+	.asciz	"/data/checked.img"
+changed_path:
+	.asciz	"/image/changed.img"
+changed_table:
+	.asciz	"/image/changed.table"
+image_table:
+	.asciz	"/image/image.table"
+emptied_path:
+	.asciz	"/image/lost.img"
+emptied_table:
+	.asciz	"/image/lost.table"
+data_changed_path:
+	.asciz	"/data/changed.img"
+mapper_path:
+	.asciz	"/mapper-control"
+verity_disk:
+	.asciz	"/verity-disk"
+/* Eight bytes, with the zero. */
+verity_name:
+	.asciz	"checked"
+checked_line:
+	.ascii	"init: a file system behind dm-verity in a file of /data has the host's pages, and a changed page is an error\n"
+checked_line_end:
+inner_numbers:
+	.asciz	"/inner/numbers.txt"
+inner_again:
+	.asciz	"/inner/again.txt"
+inner_gap:
+	.asciz	"/inner/gap.txt"
+	.balign	8
+gap_lines:
+	.ascii	"0000000\n0001024\n"
+	.data
+/* The fifty-ninth check: where it listens, the options of its sockets, and its file system. */
+	.balign	8
+held_address:
+	.short	AF_INET, 0
+	.byte	127, 0, 0, 1
+	.skip	8
+held_length:
+	.long	16
+held_small:
+	.long	4096
+held_one:
+	.long	1
+fuse_node:
+	.asciz	"/fuse-device"
+fuse_dir:
+	.asciz	"/fuse"
+fuse_type:
+	.asciz	"fuse"
+fuse_options:
+	.asciz	"fd=99,rootmode=40000,user_id=0,group_id=0"
+
+	.balign	8
+inner_type_at:
+	.quad	inner_type
+/* The program writes the file's number into it. */
+inner_config:
+	.long	0, PAGE				/* the file, and the device's block */
+	.quad	0, 0, 0, PAGE, 0		/* where in the file it begins */
+	.long	0, 0, 0, LOOP_ONCE
+	.skip	240
+/* What the device mapper is told: its header, the one target of the disk, and that one's table. */
+	.balign	8
+verity_about:
+	.skip	DM_IOCTL_SIZE
+	.quad	0, VERITY_SECTORS
+	.long	0, 0
+	.ascii	"verity"
+	.skip	10
+verity_table:
+	.skip	VERITY_TABLE
+	.section .rodata
+	.balign	8
+/* The fifty-fifth check's ring: a page to a block, and how many frames (struct tpacket_req). */
+ring_about:
+	.long	PAGE, RING_PAGES, RING_FRAME, RING_SIZE / RING_FRAME
+ring_about_end:
 /* The twenty-sixth check's disk, and the line of its long file that it reads. */
 number_there:
 	.ascii	"0027137\n"
@@ -8768,6 +12848,20 @@ numbers_path:
 	.asciz	"/image/numbers.txt"
 image_program:
 	.asciz	"/image/init"
+places_path:
+	.asciz	"/image/places"
+cost_path:
+	.asciz	"/image/cost"
+traced_path:
+	.asciz	"/image/traced"
+checkpoint_path:
+	.asciz	"/image/checkpoint"
+full_word:
+	.asciz	"full"
+kept_word:
+	.asciz	"kept"
+cost_check:
+	.asciz	"check"
 /* What the host process is given for the eighteenth check. */
 shared_name:
 	.asciz	"shared"
@@ -8781,6 +12875,27 @@ shared_type:
 	.asciz	"hosted"
 shared_options:
 	.asciz	"uid=1000,gid=1000"
+/* The records of the host's files: where they are kept, and the folder mounted with them. */
+records_dir:
+	.asciz	"/records"
+records_type:
+	.asciz	"tmpfs"
+nothing_more:
+	.byte	0
+recorded_dir:
+	.asciz	"/recorded"
+recorded_options:
+	.asciz	"uid=1000,gid=1000,records=/records"
+recorded_path:
+	.asciz	"/recorded/kept.txt"
+replaced_path:
+	.asciz	"/host/kept.txt"
+taken_path:
+	.asciz	"/recorded/word.txt"
+/* How a file system is shut down: with nothing of it written first. */
+	.balign	4
+shutdown_how:
+	.long	2
 word_path:
 	.asciz	"/host/word.txt"
 absent_path:
@@ -8792,6 +12907,11 @@ moved_path:
 	.balign	8
 spare_range:
 	.quad	2 * PAGE, PAGE
+fence_path:
+	.asciz	"/fences"
+fences_line:
+	.ascii	"init: a fence waited for another process, and a killed program's ended with an error\n"
+fences_line_end:
 misc_path:
 	.asciz	"/proc/misc"
 link_path:
@@ -8804,6 +12924,30 @@ pressure_trigger:
 pressure_trigger_end:
 render_path:
 	.asciz	"/dev/dri/renderD128"
+/* The fifty-fourth check's other words. */
+time_agrees:
+	.ascii	"init: the time is one in every process, and a time namespace's own there\n"
+time_agrees_end:
+maps_path:
+	.asciz	"/proc/self/maps"
+offsets_path:
+	.asciz	"/proc/self/timens_offsets"
+offsets_said:
+	.ascii	"1 1000 0\n"
+offsets_said_end:
+vdso_name:
+	.ascii	"[vdso]"
+vdso_name_end:
+vvar_name:
+	.ascii	"[vvar]"
+vvar_name_end:
+/* The names the vDSO has; the first is the one this program calls. */
+vdso_names:
+	.asciz	"__kernel_clock_gettime"
+	.asciz	"__kernel_gettimeofday"
+	.asciz	"__kernel_clock_getres"
+	.asciz	"__kernel_rt_sigreturn"
+	.byte	0
 /* The fifty-second check's file of what the kernel told the program when it started. */
 auxv_path:
 	.asciz	"/proc/self/auxv"
@@ -8813,6 +12957,8 @@ peer_path:
 	.asciz	"/host/peer.addr"
 far_path:
 	.asciz	"/host/far.addr"
+echo_path:
+	.asciz	"/host/echo.addr"
 ping_groups_path:
 	.asciz	"/proc/sys/net/ipv4/ping_group_range"
 ping_groups:
@@ -8822,6 +12968,11 @@ echo_request:
 	.byte	8, 0			/* an echo request */
 	.short	0, 0			/* its sum and its identifier, which the kernel makes */
 	.byte	0, 1			/* its number */
+	.ascii	"dsx ping"
+echo6_request:
+	.byte	128, 0			/* the same of ICMPv6 */
+	.short	0, 0
+	.byte	0, 1
 	.ascii	"dsx ping"
 called:
 	.ascii	"calling\n"
@@ -8840,6 +12991,10 @@ meta_path:
 	.asciz	"/meta"
 meta_root:
 	.asciz	"/meta_root"
+meta_options:
+	.asciz	"discard,noinit_itable,no_prefetch_block_bitmaps"
+freed_path:
+	.asciz	"/meta_root/freed"
 ext4_name:
 	.asciz	"ext4"
 data_root:
@@ -8854,6 +13009,10 @@ kept_path:
 	.asciz	"/data/the-thirty-ninth-checks-folder/kept"
 big_path:
 	.asciz	"/data/the-thirty-ninth-checks-folder/big"
+big_below_path:
+	.asciz	"/meta_root/the-thirty-ninth-checks-folder/big"
+apart_path:
+	.asciz	"/data/the-thirty-ninth-checks-folder/apart"
 gone_data_path:
 	.asciz	"/data/the-thirty-ninth-checks-folder/gone"
 contents_dir:
@@ -8868,6 +13027,54 @@ synced_line_end:
 survived_line:
 	.ascii	"init: what /data synced was there after the kernel ended\n"
 survived_line_end:
+full_line:
+	.ascii	"init: folders made on a full volume were removed and written\n"
+full_line_end:
+full_end_line:
+	.ascii	"init: /data was unmounted on a full volume\n"
+full_end_line_end:
+near_line:
+	.ascii	"init: a file took what the host's volume had for the guest, and was refused the rest\n"
+near_line_end:
+pieces_line:
+	.ascii	"init: what a file on the disk of /data let go of in small parts is the host's again\n"
+pieces_line_end:
+holes_line:
+	.ascii	"init: what a file of /data let go of in small parts is the host's again\n"
+holes_line_end:
+halves_line:
+	.ascii	"init: what files of /data let go of before and after a cut is the host's again\n"
+halves_line_end:
+broken_path:
+	.asciz	"/data/broken"
+longer_path:
+	.asciz	"/data/longer"
+tree_path:
+	.asciz	"/data/tree"
+	.balign	8
+/* A struct fsverity_enable_arg: version 1, SHA-256, blocks of 4 KiB, no salt and no signature. */
+tree_wanted:
+	.long	1, 1, 4096, 0
+	.skip	112
+left_path:
+	.asciz	"/data/left"
+near_path:
+	.asciz	"/data/near"
+	.data
+/* A file of /data with holes, by the digit at its end. */
+parts_path:
+	.ascii	"/data/parts"
+parts_number:
+	.asciz	"0"
+	.balign	4
+pieces_round:
+	.long	0
+/* A folder the full volume has room for, by its number in letters. */
+full_path:
+	.ascii	"/data/full-"
+full_number:
+	.asciz	"aaaa"
+	.section .rodata
 kept_none_line:
 	.ascii	"init: /data read 8 MiB and the kernel kept none of it\n"
 kept_none_line_end:
@@ -8877,20 +13084,68 @@ cipher_line_end:
 reused_line:
 	.ascii	"init: a file of /data that was removed left its host file for the next\n"
 reused_line_end:
+apart_line:
+	.ascii	"init: a page far past the end of a file of /data was written, with nothing before it\n"
+apart_line_end:
+freed_line:
+	.ascii	"init: what a removed file had on the disk of /data is the host's again\n"
+freed_line_end:
 ahead_line:
 	.ascii	"init: a mapped file of /data was read from the host many pages at a time\n"
 ahead_line_end:
 mountstats_path:
 	.asciz	"/proc/self/mountstats"
+far_refused:
+	.ascii	"init: a page asked for at "
+far_refused_end:
+far_errno:
+	.ascii	" was refused with errno "
+far_errno_end:
+far_elsewhere:
+	.ascii	" was given at "
+far_elsewhere_end:
 check_failure:
 	.ascii	"init: check "
 check_failure_end:
 check_status:
 	.ascii	" failed with status "
 check_status_end:
+probed_told:
+	.ascii	"init: check 33: signal, stack, si_addr, fault_address, syndrome, d0, d8 and x22 are"
+probed_told_end:
+fault_line:
+	.ascii	"init: a fault at "
+fault_line_end:
+fault_touched:
+	.ascii	", which touched "
+fault_touched_end:
+fault_called:
+	.ascii	", called from "
+fault_called_end:
 data_failure:
 	.ascii	"init: /data failed at line 0x"
 data_failure_end:
+/* The thread by which ext4 reads the bitmaps of all groups after a mount, and clears their inodes. */
+lazy_name:
+	.ascii	"ext4lazyinit"
+proc_folder:
+	.asciz	"/proc/"
+comm_file:
+	.asciz	"/comm"
+rest_line:
+	.ascii	"init: the cache has of the disk past its first groups pages: 0x"
+rest_line_end:
+vmstat_path:
+	.asciz	"/proc/vmstat"
+file_pages_word:
+	.ascii	"nr_file_pages "
+file_pages_word_end:
+taken_word:
+	.ascii	"pgalloc_normal "
+taken_word_end:
+freed_word:
+	.ascii	"pgfree "
+freed_word_end:
 reads_word:
 	.ascii	"fstype hosted_data reads "
 reads_word_end:
@@ -8899,6 +13154,9 @@ spare_file:
 spare_word:
 	.ascii	"init: a word for the disk"
 spare_word_end:
+large_line:
+	.ascii	"init: large writes to a disk are where they belong in the host's file\n"
+large_line_end:
 mapped_path:
 	.asciz	"/host/mapped.txt"
 long_path:
@@ -8960,6 +13218,11 @@ letter:
 /* An itimerval: no interval, and 20 ms until it fires. */
 soon:
 	.quad	0, 0, 0, 20000
+/* As often, until it is stopped. */
+often:
+	.quad	0, 20000, 0, 20000
+not_any_more:
+	.quad	0, 0, 0, 0
 /* A timespec far longer than the test may take. */
 long_sleep:
 	.quad	60, 0
@@ -9160,6 +13423,17 @@ datagram_cost:
 datagram_digits_end:
 	.ascii	" ns\n"
 datagram_cost_end:
+/* The fifty-fourth check: how each way to read the time names itself with what it took. */
+asked_cost:
+	.ascii	"init: the time by a system call took            "
+asked_digits_end:
+	.ascii	" ns\n"
+asked_cost_end:
+inside_cost:
+	.ascii	"init: the time through the vDSO took            "
+inside_digits_end:
+	.ascii	" ns\n"
+inside_cost_end:
 names_line:
 	.ascii	"init: another computer answered a datagram\n"
 names_line_end:
@@ -9187,6 +13461,12 @@ datagrams_ended_line_end:
 echoed_line:
 	.ascii	"init: the host answered an echo request of ICMP\n"
 echoed_line_end:
+echoed6_line:
+	.ascii	"init: the host answered an echo request of ICMPv6\n"
+echoed6_line_end:
+echo_kept_line:
+	.ascii	"init: an echo request to the host itself was refused\n"
+echo_kept_line_end:
 rules_line:
 	.ascii	"init: a rule of the guest's own forbids a way, and its last rule leaves the host's\n"
 rules_line_end:
@@ -9359,6 +13639,12 @@ ping_to:
 	.short	AF_INET, 0
 	.long	0
 	.quad	0
+ping_to6:
+	.short	AF_INET6, 0
+	.long	0
+	.quad	0, 0
+	.long	0
+	.balign	8
 /* Addresses kept for documents, which no route of the guest's own leads to: port 9 of each. */
 elsewhere:
 	.short	AF_INET, 0x0900
@@ -9454,6 +13740,9 @@ names_here:
 	.short	AF_INET, 0x3500
 	.byte	127, 0, 0, 1
 	.quad	0
+/* Whether the host is to refuse the echo requests. */
+ping_kept:
+	.byte	0
 step_line:
 	.ascii	"init: outside, this step failed: "
 step_failed:
@@ -9469,6 +13758,18 @@ link_wait:
 	.balign	8
 own_arguments:
 	.quad	0, 0, 0
+places_arguments:
+	.quad	places_path, 0
+cost_arguments:
+	.quad	cost_path, cost_check, 0
+traced_arguments:
+	.quad	traced_path, 0
+checkpoint_arguments:
+	.quad	checkpoint_path, 0
+full_checkpoint_arguments:
+	.quad	checkpoint_path, full_word, 0
+unwritten_arguments:
+	.quad	checkpoint_path, kept_word, 0
 
 	.balign	8
 /*
@@ -9477,11 +13778,30 @@ own_arguments:
  */
 scan:
 	.quad	96, SCAN_AND_PROTECT, 0, 0, 0, 0, 4, 0, 0, IS_WRITTEN, 0, IS_WRITTEN
+/* The sixtieth check: the area as a C library hands it over (no processor yet), and getcpu's. */
+	.balign	32
+rseq_area:
+	.long	0, -1, 0, 0, 0, 0, 0, 0
+rseq_cpu:
+	.long	-1
 	.bss
 	.balign	8
+/* The fifty-ninth check: the two parts of a page it reads to. */
+	.balign	8
+held_parts:
+	.skip	32
+/* The fifty-eighth check: what it asks of its device, and what a sync file tells. */
+fence_asked:
+	.skip	16
+fence_info:
+	.skip	FENCE_INFO_SIZE
 /* The check that runs now, from the fortieth on, for what check_failed says. */
 check_now:
 	.skip	4
+	.balign	8
+/* What the one word the program was started with begins with, or 0. */
+given_word:
+	.skip	1
 	.balign	8
 /* The fiftieth check: what /proc/pressure/memory says. */
 pressure_room:
@@ -9539,10 +13859,22 @@ hex_room:
 	.skip	16
 data_step:
 	.skip	8
+/* Of the last fault: the signal, the stack, si_addr, fault_address and the syndrome; then d0, d8 and x22 after it. */
+fault_told:
+	.skip	64
 failure_room:
-	.skip	128
+	.skip	320
+free_before:
+	.skip	8
 usage:
 	.skip	USAGE_SIZE
+/* What cachestat() is asked of, the whole file, and its answer: the pages in the cache first. */
+whole_file:
+	.skip	16
+in_cache:
+	.skip	40
+disk_before:
+	.skip	8
 seen:
 	.long	0
 	.balign	8
@@ -9564,6 +13896,21 @@ cpus:
 threads:
 	.skip	8
 /* Two timespecs: when the token set out, and when it came back for the last time. */
+	.balign	8
+/* The vDSO: where it is, its tables, and its function for the time. */
+vdso_at:
+	.skip	8
+vdso_hash:
+	.skip	8
+vdso_strings:
+	.skip	8
+vdso_symbols:
+	.skip	8
+vdso_clock:
+	.skip	8
+/* The memory the processes that look at the time share. */
+time_shared:
+	.skip	8
 began:
 	.skip	16
 ended:
@@ -9574,6 +13921,10 @@ token:
 	.balign	16
 stacks:
 	.skip	MOST_THREADS * THREAD_STACK
+/* The sixteenth check's long argument. The byte behind its letters stays zero. */
+long_argument:
+	.skip	LONG_ARGUMENT + 1
+	.balign	16		/* its end is odd, and code is put at text */
 /* What the seventh check read, and other files read whole. */
 text:
 	.skip	TEXT_SIZE
@@ -9620,7 +13971,12 @@ seen_regs:
 	.balign	16
 seen_fp:
 	.skip	FP_SIZE
-/* The tenth check: the word its first thread sleeps on, the sum, and the threads' ids. */
+/*
+ * The tenth check: the word of the wait that a signal breaks off, the word its first thread sleeps
+ * on, the sum, and the threads' ids.
+ */
+broken_word:
+	.skip	4
 gate:
 	.skip	4
 sum:

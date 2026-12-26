@@ -33,7 +33,7 @@ constexpr size_t kSharedSound = 64 * 1024 - 64;
 }  // namespace
 
 int connectToHost() {
-    return device_ports::connectToHost("audio", kAudioPort);
+    return device_ports::connectToHost("audio");
 }
 
 HostLink::HostLink(std::string name, uint32_t framesPerBurst, uint32_t channelMask,

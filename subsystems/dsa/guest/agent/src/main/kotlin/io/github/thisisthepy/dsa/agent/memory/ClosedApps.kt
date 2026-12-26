@@ -5,7 +5,7 @@ import io.github.thisisthepy.dsa.agent.Scheduler
 
 /**
  * The guest's memory as the kernel counts it (/proc/meminfo), in KiB: all it has (MemTotal,
- * which falls when the host takes memory back from the VM), what is free (MemFree, which free
+ * which falls when the host takes memory back from the guest), what is free (MemFree, which free
  * page reporting hands to the host) and what could be had without swapping (MemAvailable).
  */
 data class GuestMemInfo(val totalKb: Long, val freeKb: Long, val availableKb: Long)
@@ -24,9 +24,9 @@ interface AppProcesses {
 
     /**
      * Calls [changed], on any thread, whenever an app's foreground services may have changed
-     * (one started or stopped, or the process that ran it ended). True when it will.
+     * (one started or stopped, or the process that ran it ended).
      */
-    fun followForegroundServices(changed: () -> Unit): Boolean = false
+    fun followForegroundServices(changed: () -> Unit) = Unit
 
     /**
      * Whether a process of the app is visible to the user or in front: one of its activities
@@ -82,7 +82,7 @@ interface AppProcesses {
  * processes), or else just before the processes are ended. [settleMillis] later one line says
  * what went: `closed <package>: its N processes held P MiB (PSS, Z MiB of it in zram) and
  * ended; the guest's free memory rose F MiB (available memory A MiB) in T ms, counted from the
- * window's close`. When the VM itself shrank meanwhile (the host took memory back), that part
+ * window's close`. When the guest itself shrank meanwhile (the host took memory back), that part
  * is named too, since memory the host took is not free in the guest any more. A process of the
  * app still running then is named with its ID. The app's memory in the host's graphics renderer
  * is not in these figures: the renderer frees it as the app's connections close and logs that.
@@ -285,7 +285,7 @@ class ClosedApps(
             val free = (guest.freeKb - then.freeKb) / 1024
             val available = (guest.availableKb - then.availableKb) / 1024
             val shrunk = (then.totalKb - guest.totalKb) / 1024
-            val vm = if (shrunk > 0) ", and the host took $shrunk MiB back from the VM" else ""
+            val vm = if (shrunk > 0) ", and the host took $shrunk MiB back" else ""
             "the guest's free memory ${if (free >= 0) "rose" else "fell"} ${kotlin.math.abs(free)} MiB " +
                 "(available memory ${if (available >= 0) "+" else ""}$available MiB)$vm"
         }

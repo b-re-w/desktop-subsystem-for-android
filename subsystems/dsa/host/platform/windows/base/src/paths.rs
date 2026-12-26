@@ -14,9 +14,10 @@
 //!                                    per image (only SYSTEM writes there)
 //!   users\<SID>\                     the disks the service makes for each user, which only
 //!                                    SYSTEM and Administrators write and the user may read:
-//!     addons.vhd                     the user's add-ons (Google Play, an ARM translator), a
-//!                                    fixed disk the VM attaches read only; addons.vhd.next is
-//!                                    the one the next start puts in its place, and
+//!     addons\addons.vhd              the user's add-ons (Google Play, an ARM translator), a
+//!                                    fixed disk Android reads only, in a folder of its own,
+//!                                    which the kernel's process is let into; addons.vhd.next
+//!                                    is the one the next start puts in its place, and
 //!                                    addons.vhd.sha256 holds its images' digests
 //!     pstore.vhd                     the guest kernel's last log, a fixed 4 MiB disk
 //!     zram-backing.vhd               what the guest's zram writes back, a dynamic disk made
@@ -60,6 +61,10 @@ use dsa_host_core::host_paths::HostPaths;
 
 /// The folder below each root that is DSA's.
 pub const DSA: &str = "DSA";
+
+/// The machine's `tmp` folder ([`MachineRoot::tmp`]): SYSTEM and Administrators alone, inherited
+/// by what it holds. Each start of a kernel is let into its own folder there, and nothing else.
+pub const MACHINE_TMP_SDDL: &str = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)";
 
 /// `base` with `parts` added, written as text with the separator `base` uses, so a Windows path
 /// stays one on every platform the tests run on and a test's own folder stays usable.
@@ -169,13 +174,13 @@ impl MachineRoot {
     pub fn tmp(&self) -> PathBuf {
         join(&self.0, &["tmp"])
     }
-    /// The record of the graphics memory device having ended Hyper-V's VM worker, which leaves
-    /// the device out of every start until a new build is installed
-    /// (`dsa_host_core::device_crash`). One for the machine, since the worker is the machine's.
+    /// The record of the graphics memory device having ended Hyper-V's VM worker, which releases
+    /// that ran Android in a VM kept. The service removes it as it starts.
     pub fn graphics_device_crash(&self) -> PathBuf {
         join(&self.0, &["graphics-device-crash.json"])
     }
-    /// Where the direct-mapped mode's uncompressed copies of the system disk are kept.
+    /// Where the direct-mapped mode of releases that ran Android in a VM kept its uncompressed
+    /// copies of the system disk. The service removes it as it starts, and uninstalling too.
     pub fn direct_mapped(&self) -> PathBuf {
         join(&self.0, &["direct-mapped"])
     }
@@ -194,20 +199,32 @@ impl MachineRoot {
     pub fn old_user_disk(&self, sid: &str) -> PathBuf {
         join(&self.0, &["users", sid, "data.vhdx"])
     }
+    /// The folder of every user's folder below ([`user_dir`](Self::user_dir)).
+    pub fn users(&self) -> PathBuf {
+        join(&self.0, &["users"])
+    }
     /// The folder of the disks the service makes for the user with SID `sid`:
     /// `users\<SID>`, which only SYSTEM and Administrators write.
     pub fn user_dir(&self, sid: &str) -> PathBuf {
         join(&self.0, &["users", sid])
     }
-    /// The user's add-on disk, which the VM attaches read only.
-    pub fn user_addon_disk(&self, sid: &str) -> PathBuf {
-        join(&self.0, &["users", sid, "addons.vhd"])
+    /// Where what stays of each boot of the user's Android is kept: how it ended, the last lines of
+    /// its log and the dumps of programs that ended wrongly.
+    pub fn user_crash_dir(&self, sid: &str) -> PathBuf {
+        join(&self.0, &["users", sid, "crash"])
     }
-    /// The disk the guest kernel of the user's Android keeps its last log on.
+    /// The user's add-on disk, in a folder that holds nothing else, which the kernel's process
+    /// is let into.
+    pub fn user_addon_disk(&self, sid: &str) -> PathBuf {
+        join(&self.0, &["users", sid, "addons", "addons.vhd"])
+    }
+    /// The disk the guest kernel of the user's Android kept its last log on in releases that ran
+    /// it in a VM. The service removes it as it starts.
     pub fn user_pstore_disk(&self, sid: &str) -> PathBuf {
         join(&self.0, &["users", sid, "pstore.vhd"])
     }
-    /// The disk the guest's zram of the user's Android writes its coldest pages to.
+    /// The disk the guest's zram of the user's Android wrote its coldest pages to in releases
+    /// that ran it in a VM. The service removes it as it starts.
     pub fn user_zram_disk(&self, sid: &str) -> PathBuf {
         join(&self.0, &["users", sid, "zram-backing.vhd"])
     }
@@ -242,8 +259,7 @@ impl UserRoot {
     }
 
     /// The user root of the user this process runs as, at the location the installer recorded
-    /// ([`UserDataLocation`]): by default `%LOCALAPPDATA%\DSA`, or
-    /// `%USERPROFILE%\AppData\Local\DSA` when that is not set. `None` when it cannot be found.
+    /// ([`UserDataLocation`]): by default `%LOCALAPPDATA%\DSA`. `None` when it cannot be found.
     pub fn current() -> Option<UserRoot> {
         match UserDataLocation::recorded() {
             Ok(location) if location != UserDataLocation::default() => {
@@ -251,24 +267,17 @@ impl UserRoot {
             }
             _ => {}
         }
-        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
-            return Some(UserRoot::in_local_app_data(Path::new(&local)));
-        }
-        std::env::var_os("USERPROFILE").map(|profile| UserRoot::in_profile(Path::new(&profile)))
+        let local = own_folder_of("LOCALAPPDATA").ok()?;
+        Some(UserRoot::in_local_app_data(&local))
     }
 
-    /// The user root of the user this process runs as at `location`, from this process's own
-    /// environment and SID.
+    /// The user root of the user this process runs as at `location`.
     pub fn current_at(location: &UserDataLocation) -> Result<UserRoot, String> {
         let sid = match location {
             UserDataLocation::Shared(_) | UserDataLocation::PerSid(_) => current_sid()?,
             UserDataLocation::PerUser { .. } => String::new(),
         };
-        location.root_with(&sid, &|variable| {
-            std::env::var_os(variable)
-                .map(PathBuf::from)
-                .ok_or_else(|| format!("%{variable}% is not set"))
-        })
+        location.root_with(&sid, &own_folder_of)
     }
 
     pub fn dir(&self) -> &Path {
@@ -358,12 +367,15 @@ impl UserRoot {
         join(&self.0, &["keys"])
     }
 
-    /// Whether uninstalling keeps the entry named `name` in this root: the Android disk and the
-    /// image version and sizes recorded with it, which is the user's data, and the sealed keys, without
-    /// which Android's keys on that disk and the backup folder could not be read again.
+    /// Whether uninstalling keeps the entry named `name` in this root: the user's data, which is
+    /// the folder of the kernel's disk (`kernel-disk`, its `data.img` and the image version
+    /// recorded with it) and the disk of a version that ran Android in a VM with what is recorded
+    /// beside it, and the sealed keys, without which Android's keys on those disks and the backup
+    /// folder could not be read again.
     pub fn kept_on_uninstall(name: &str) -> bool {
         let name = name.to_ascii_lowercase();
-        name == "android.vhdx"
+        name == "kernel-disk"
+            || name == "android.vhdx"
             || name == "android.image-version"
             || name == "android.fitted-size"
             || name == "android.returned-size"
@@ -520,13 +532,13 @@ impl UserDataLocation {
                 }
             }
             UserDataLocation::Shared(dir) => {
-                if !is_sid_text(sid) {
+                if !is_sid(sid) {
                     return Err(format!("{sid:?} is not a Windows SID, so it has no folder"));
                 }
                 Ok(UserRoot(join(dir, &["users", sid])))
             }
             UserDataLocation::PerSid(dir) => {
-                if !is_sid_text(sid) {
+                if !is_sid(sid) {
                     return Err(format!("{sid:?} is not a Windows SID, so it has no folder"));
                 }
                 Ok(UserRoot(join(dir, &[sid])))
@@ -628,7 +640,7 @@ fn check_full_path(text: &str) -> Result<(), String> {
 
 /// Whether `text` reads as a SID (`S-1-` and then numbers separated by `-`), so it can be a
 /// folder name without leaving the folder it is in.
-fn is_sid_text(text: &str) -> bool {
+pub fn is_sid(text: &str) -> bool {
     text.strip_prefix("S-1-").is_some_and(|rest| {
         !rest.is_empty()
             && rest
@@ -668,6 +680,62 @@ pub fn read_dsa_value(name: &str) -> Option<String> {
     (!text.trim().is_empty()).then_some(text)
 }
 
+/// Records `value` as `name` under the key the installer writes.
+#[cfg(windows)]
+pub fn write_dsa_value(name: &str, value: &str) -> Result<(), String> {
+    use windows_sys::Win32::System::Registry::{RegSetKeyValueW, HKEY_LOCAL_MACHINE, REG_SZ};
+    let wide = |text: &str| text.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
+    let key = wide(r"SOFTWARE\thisisthepy\DSA");
+    let value_name = wide(name);
+    let data = wide(value);
+    // SAFETY: NUL-terminated names, and string data of the byte length given.
+    let status = unsafe {
+        RegSetKeyValueW(
+            HKEY_LOCAL_MACHINE,
+            key.as_ptr(),
+            value_name.as_ptr(),
+            REG_SZ,
+            data.as_ptr().cast(),
+            (data.len() * 2) as u32,
+        )
+    };
+    if status != 0 {
+        return Err(format!(
+            "the installation's {name} cannot be recorded: {}",
+            std::io::Error::from_raw_os_error(status as i32)
+        ));
+    }
+    Ok(())
+}
+
+/// Removes the value `name` from the key the installer writes, and the key with it when nothing
+/// is left there: an uninstall removes its own values first, and Windows Installer keeps a key
+/// that still holds one. A value that is not there is no error.
+#[cfg(windows)]
+pub fn remove_dsa_value(name: &str) -> Result<(), String> {
+    use windows_sys::Win32::Foundation::ERROR_FILE_NOT_FOUND;
+    use windows_sys::Win32::System::Registry::{RegDeleteKeyValueW, HKEY_LOCAL_MACHINE};
+    use windows_sys::Win32::UI::Shell::SHDeleteEmptyKeyW;
+    let wide = |text: &str| text.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
+    let key = wide(r"SOFTWARE\thisisthepy\DSA");
+    let value = wide(name);
+    // SAFETY: NUL-terminated names.
+    match unsafe { RegDeleteKeyValueW(HKEY_LOCAL_MACHINE, key.as_ptr(), value.as_ptr()) } {
+        0 | ERROR_FILE_NOT_FOUND => {}
+        status => {
+            return Err(format!(
+                "the installation's {name} cannot be removed: {}",
+                std::io::Error::from_raw_os_error(status as i32)
+            ))
+        }
+    }
+    for key in [key, wide(r"SOFTWARE\thisisthepy")] {
+        // SAFETY: a NUL-terminated name. The call leaves a key that holds a value or another key.
+        unsafe { SHDeleteEmptyKeyW(HKEY_LOCAL_MACHINE, key.as_ptr()) };
+    }
+    Ok(())
+}
+
 /// The root of the user with SID `sid`, as the service finds it: the recorded location, with
 /// the user's own folders read from their profile.
 #[cfg(windows)]
@@ -678,12 +746,31 @@ pub fn user_root_of(sid: &str) -> Result<UserRoot, String> {
 /// The value of one of [`USER_FOLDER_VARIABLES`] for the user with SID `sid`.
 #[cfg(windows)]
 pub fn user_folder_of(sid: &str, variable: &str) -> Result<PathBuf, String> {
+    dsx_base::user_folders::folder_of(sid, user_folder_named(variable)?)
+}
+
+/// The value of one of [`USER_FOLDER_VARIABLES`] for the user this process runs as, whatever its
+/// environment says: that is of whoever started it.
+#[cfg(windows)]
+pub fn own_folder_of(variable: &str) -> Result<PathBuf, String> {
+    dsx_base::user_folders::own_folder(user_folder_named(variable)?)
+}
+
+/// This process's user's folder: on other platforms only the environment has one.
+#[cfg(not(windows))]
+pub fn own_folder_of(variable: &str) -> Result<PathBuf, String> {
+    std::env::var_os(variable)
+        .map(PathBuf::from)
+        .ok_or_else(|| format!("%{variable}% is not set"))
+}
+
+#[cfg(windows)]
+fn user_folder_named(variable: &str) -> Result<dsx_base::user_folders::UserFolder, String> {
+    use dsx_base::user_folders::UserFolder;
     match variable {
-        "LOCALAPPDATA" => crate::profile::local_app_data(sid),
-        // The roaming application data folder: the user's "AppData" setting, or
-        // `AppData\Roaming` in their profile.
-        "APPDATA" => crate::profile::moved_folder(sid, "AppData", r"AppData\Roaming"),
-        "USERPROFILE" => crate::profile::profile_folder(sid),
+        "LOCALAPPDATA" => Ok(UserFolder::LocalAppData),
+        "APPDATA" => Ok(UserFolder::RoamingAppData),
+        "USERPROFILE" => Ok(UserFolder::Profile),
         other => Err(format!("%{other}% is not one of the user's own folders")),
     }
 }
@@ -720,6 +807,17 @@ pub fn zram_disk_beside(android_disk: &Path) -> PathBuf {
     }
 }
 
+/// The add-on disk of the user whose Android disk is `android_disk`, which the service keeps:
+/// `addons\addons.vhd` in the same folder, in a folder that holds nothing else, as
+/// [`MachineRoot::user_addon_disk`] has it.
+pub fn addon_disk_near(android_disk: &Path) -> PathBuf {
+    let text = android_disk.to_string_lossy();
+    match text.rfind(['\\', '/']) {
+        Some(end) => join(Path::new(&text[..end]), &["addons", "addons.vhd"]),
+        None => join(Path::new("addons"), &["addons.vhd"]),
+    }
+}
+
 /// The add-on disk of the VM whose Android disk is `android_disk`: `addons.vhd` in the same
 /// folder, as [`pstore_disk_beside`] places the pstore disk.
 pub fn addon_disk_beside(android_disk: &Path) -> PathBuf {
@@ -734,12 +832,9 @@ pub fn addon_disk_beside(android_disk: &Path) -> PathBuf {
 /// menu `Programs` folder, for each app's shortcut. `%APPDATA%\Microsoft\Windows\Start
 /// Menu\Programs` for this process's user.
 pub fn start_menu_programs() -> Option<PathBuf> {
-    std::env::var_os("APPDATA").map(|dir| {
-        join(
-            Path::new(&dir),
-            &["Microsoft", "Windows", "Start Menu", "Programs"],
-        )
-    })
+    own_folder_of("APPDATA")
+        .ok()
+        .map(|dir| join(&dir, &["Microsoft", "Windows", "Start Menu", "Programs"]))
 }
 
 /// The folders where Windows keeps the copies of shortcuts it makes when the user pins an app
@@ -750,11 +845,11 @@ pub fn taskbar_pins() -> Vec<PathBuf> {
     if app_shortcuts_folder().is_some() {
         return Vec::new();
     }
-    let Some(dir) = std::env::var_os("APPDATA") else {
+    let Ok(dir) = own_folder_of("APPDATA") else {
         return Vec::new();
     };
     let pinned = join(
-        Path::new(&dir),
+        &dir,
         &[
             "Microsoft",
             "Internet Explorer",

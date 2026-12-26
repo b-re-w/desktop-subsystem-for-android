@@ -39,3 +39,7 @@ windows-sys = { version = "0.61", features = [
 # macOS: the space left on a shared folder's volume.
 # Linux and Android: the space of the guest's file system that holds a file it serves.
 libc = "0.2"
+
+[target.'cfg(windows)'.dev-dependencies]
+# A program of the guest that has a file as its memory.
+windows-sys = { version = "0.61", features = ["Win32_System_Memory"] }

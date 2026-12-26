@@ -28,7 +28,7 @@ fn pr5_the_users_files_and_socket_are_in_their_own_folder() {
     assert_eq!(user.root, root);
     // Where dsa looks for the local API.
     assert_eq!(config.socket(&user), root.join("host.sock"));
-    assert_eq!(user.disk(), root.join("android.img"));
+    assert_eq!(user.kernel_disk(), root.join("kernel-disk"));
     assert!(user.console_log().starts_with(root.join("logs")));
     assert_eq!(config.settings_dir(&user), root.join("settings"));
 }
@@ -122,21 +122,8 @@ fn fr26_the_device_lender_runs_from_its_own_agent_at_login() {
 }
 
 #[test]
-fn fr26_every_device_port_of_the_guest_is_relayed_to_the_users_own_folder() {
-    use dsa_host_macos::host_config::{relay_socket, DEVICE_PORTS, GRAPHICS_PORTS, RELAYED_PORTS};
-    for port in [
-        dsa_host_core::audio::AUDIO_PORT,
-        dsa_host_core::video::VIDEO_PORT,
-        dsa_host_core::sensors::SENSOR_PORT,
-        dsa_host_core::camera::CAMERA_PORT,
-    ] {
-        assert!(DEVICE_PORTS.contains(&port));
-        assert!(RELAYED_PORTS.contains(&port));
-    }
-    for port in GRAPHICS_PORTS {
-        assert!(RELAYED_PORTS.contains(&port));
-        assert!(!DEVICE_PORTS.contains(&port));
-    }
+fn fr26_each_device_of_the_guest_has_a_socket_in_the_users_own_folder() {
+    use dsa_host_macos::host_config::relay_socket;
     let config = MacHostConfig::parse(r#"{"image_dir": "/images/16"}"#).unwrap();
     let ann = config.user(Path::new("/Users/ann"));
     let bob = config.user(Path::new("/Users/bob"));
@@ -254,6 +241,15 @@ fn fr2_the_window_manager_and_device_lender_have_helper_bundles_of_their_own() {
         "NSLocationWhenInUseUsageDescription",
     ] {
         assert!(devices.contains(key), "{key}");
+    }
+    // macOS asks the user about their folders in the name of the program that opens them.
+    let folders = include_str!("../packaging/dsa-wm-Info.plist");
+    for key in [
+        "NSDocumentsFolderUsageDescription",
+        "NSDownloadsFolderUsageDescription",
+        "NSDesktopFolderUsageDescription",
+    ] {
+        assert!(folders.contains(key), "{key}");
     }
     let build = include_str!("../packaging/build-app.sh");
     assert!(build.contains(r#"make_helper "DSA Window Manager.app" dsa-wm dsa-wm-Info.plist"#));

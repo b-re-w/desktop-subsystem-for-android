@@ -39,6 +39,7 @@ fn is_paths_module(path: &Path) -> bool {
     let text = path.to_string_lossy().replace('\\', "/");
     text.ends_with("platform/windows/base/src/paths.rs")
         || text.ends_with("settings/DsaSettings.Core/StoragePaths.cs")
+        || text.ends_with("settings/DsaSettings.Core/UserFolders.cs")
 }
 
 fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -53,12 +54,9 @@ fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
             // `src\bin` holds programs, so only a .NET project's `bin` is skipped.
             let rust_programs = name == "bin" && dir.file_name().is_some_and(|d| d == "src");
             // The Linux and macOS hosts keep their files where those systems put them (XDG
-            // folders, ~/Library); this rule is about the Windows host's two folders. Their
-            // VM crates sit beside the Windows one in `dsa/host/vm`.
+            // folders, ~/Library); this rule is about the Windows host's two folders.
             let other_host = matches!(name.as_str(), "linux" | "macos")
-                && dir
-                    .file_name()
-                    .is_some_and(|d| d == "platform" || d == "vm");
+                && dir.file_name().is_some_and(|d| d == "platform");
             let skipped = matches!(name.as_str(), "tests" | "target" | "obj")
                 || other_host
                 || (name == "bin" && !rust_programs)
@@ -91,8 +89,6 @@ fn fr19_production_code_builds_runtime_paths_only_in_the_paths_module() {
     let host = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut files = Vec::new();
     sources(&host, &mut files);
-    // The VM structure's crates are kept apart in `dsa/host/vm`, and follow the same rule.
-    sources(&host.join("../../../dsa/host/vm"), &mut files);
     assert!(
         files.iter().any(|f| is_paths_module(f)),
         "the paths module was not found under {}",
@@ -251,6 +247,11 @@ fn fr19_uninstalling_leaves_only_the_users_android_disk() {
     std::fs::create_dir_all(&programs).unwrap();
     std::fs::write(user.android_disk(), b"disk").unwrap();
     std::fs::write(user.android_disk_version(), b"16").unwrap();
+    // The kernel's disk of the user's data.
+    let kernel_disk = user.dir().join("kernel-disk");
+    std::fs::create_dir_all(&kernel_disk).unwrap();
+    std::fs::write(kernel_disk.join("data.img"), b"data").unwrap();
+    std::fs::write(kernel_disk.join("data.image-version"), b"17").unwrap();
     std::fs::write(user.old_pstore_disk(), b"pstore").unwrap();
     std::fs::write(user.window_manager_log(), b"log").unwrap();
     std::fs::write(user.compositor_settings(), b"{}").unwrap();
@@ -272,7 +273,15 @@ fn fr19_uninstalling_leaves_only_the_users_android_disk() {
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
         .collect();
     left.sort();
-    assert_eq!(left, vec!["android.image-version", "android.vhdx"]);
+    assert_eq!(
+        left,
+        vec!["android.image-version", "android.vhdx", "kernel-disk"]
+    );
+    assert_eq!(
+        std::fs::read(kernel_disk.join("data.img")).unwrap(),
+        b"data"
+    );
+    assert!(kernel_disk.join("data.image-version").exists());
     assert!(!programs.join("Notes.lnk").exists());
     assert!(
         programs.join("Other.lnk").exists(),
@@ -330,7 +339,12 @@ fn fr19_old_trace_switch_files_become_settings() {
 fn fr19_uninstalling_removes_what_the_service_made_but_an_unmoved_disk() {
     let dir = scratch("uninstall-machine");
     let machine = MachineRoot::at(dir.clone());
-    for folder in [machine.settings(), machine.logs(), machine.tmp()] {
+    for folder in [
+        machine.settings(),
+        machine.logs(),
+        machine.tmp(),
+        machine.kernel_disks(),
+    ] {
         std::fs::create_dir_all(&folder).unwrap();
         std::fs::write(folder.join("file"), b"x").unwrap();
     }
@@ -340,6 +354,10 @@ fn fr19_uninstalling_removes_what_the_service_made_but_an_unmoved_disk() {
     let disk = machine.old_user_disk("S-1-5-21-1");
     std::fs::create_dir_all(disk.parent().unwrap()).unwrap();
     std::fs::write(&disk, b"disk").unwrap();
+    // Dumps and the last lines of Android's log are the user's data, and nothing needs them.
+    let crashes = machine.user_crash_dir("S-1-5-21-1");
+    std::fs::create_dir_all(&crashes).unwrap();
+    std::fs::write(crashes.join("last-end.txt"), b"running").unwrap();
 
     assert_eq!(remove_machine_files(&machine), Vec::<String>::new());
     let left: Vec<_> = std::fs::read_dir(&dir)
@@ -348,4 +366,5 @@ fn fr19_uninstalling_removes_what_the_service_made_but_an_unmoved_disk() {
         .collect();
     assert_eq!(left, vec!["users"]);
     assert!(disk.exists());
+    assert!(!crashes.exists());
 }

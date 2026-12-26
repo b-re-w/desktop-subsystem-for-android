@@ -7,29 +7,39 @@
 //! ([`Section::give`]), and lets go of each when it is taken back. So nothing maps all of a
 //! guest's memory at once, and what nobody uses is no part of anything.
 //!
+//! A piece lent to a program of the host is made before anything is written there, so its
+//! section has its pages reserved and committed as they are first touched ([`Section::reserve`]):
+//! lending it sets nothing aside either.
+//!
 //! A pool with room for files has its room behind the pieces: the pages of files are cut into
 //! pieces as files are shown there.
 //!
+//! A pool whose window lies right behind it ([`Section::create_with_behind`]) has pieces there too:
+//! the window's own memory, made and given back in the same way. Behind the window again may be
+//! room for a table of the kernel's process ([`Tables`]), in pieces whose pages come one by one.
+//!
 //! Only the maker's views allow code: a process that opens the pool maps its pieces for
-//! reading and writing alone.
+//! reading and writing alone, and so are those of a window's own memory.
 
 use crate::{PAGE, VIEW};
 use std::collections::BTreeMap;
 use std::io::{Error, ErrorKind, Result};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_INVALID_ADDRESS, HANDLE, INVALID_HANDLE_VALUE,
 };
 use windows_sys::Win32::System::Memory::{
-    CreateFileMappingW, DiscardVirtualMemory, MapViewOfFile3, UnmapViewOfFile2, VirtualAlloc2,
+    CreateFileMappingW, DiscardVirtualMemory, MapViewOfFile3,
+    MemExtendedParameterAddressRequirements, UnmapViewOfFile2, VirtualAlloc, VirtualAlloc2,
     VirtualFree, VirtualProtect, VirtualQuery, VirtualUnlock, MEMORY_BASIC_INFORMATION,
-    MEMORY_MAPPED_VIEW_ADDRESS, MEM_COMMIT, MEM_PRESERVE_PLACEHOLDER, MEM_RELEASE,
-    MEM_REPLACE_PLACEHOLDER, MEM_RESERVE, MEM_RESERVE_PLACEHOLDER, PAGE_EXECUTE_READWRITE,
-    PAGE_EXECUTE_WRITECOPY, PAGE_NOACCESS, PAGE_READONLY, PAGE_READWRITE,
+    MEMORY_MAPPED_VIEW_ADDRESS, MEM_ADDRESS_REQUIREMENTS, MEM_COMMIT, MEM_EXTENDED_PARAMETER,
+    MEM_PRESERVE_PLACEHOLDER, MEM_RELEASE, MEM_REPLACE_PLACEHOLDER, MEM_RESERVE,
+    MEM_RESERVE_PLACEHOLDER, PAGE_EXECUTE_READWRITE, PAGE_EXECUTE_WRITECOPY, PAGE_NOACCESS,
+    PAGE_READONLY, PAGE_READWRITE, SEC_RESERVE,
 };
 use windows_sys::Win32::System::ProcessStatus::{
-    QueryWorkingSetEx, PSAPI_WORKING_SET_EX_INFORMATION,
+    K32QueryWorkingSetEx, PSAPI_WORKING_SET_EX_INFORMATION,
 };
 use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
@@ -43,15 +53,28 @@ const PART: u64 = VIEW;
 /// never taken for a view of the one made in its place.
 static MADE: AtomicU64 = AtomicU64::new(0);
 
-/// A piece in this process: its section, its number, and whether its view is there.
+/// A piece in this process, whose view is there: its section and its number.
 #[derive(Clone, Copy)]
 struct Piece {
+    // Null where the piece was given to this process ([`Section::give`]): its view keeps the
+    // section, and nothing maps the piece a second time.
     section: HANDLE,
     made: u64,
-    shown: bool,
     // A view of the kernel's image file ([`Section::show_code`]) and no piece of the pool: its
     // section is the file's, which the pool neither gives nor closes.
     file: bool,
+    // Its section's pages are only reserved, to be lent ([`Section::reserve`]).
+    lent: bool,
+}
+
+impl Piece {
+    /// Closes the piece's handle, if this process has one. A view of the piece keeps its memory.
+    fn close(self) {
+        if !self.file && !self.section.is_null() {
+            // SAFETY: the handle is the pool's own, which has taken the piece out of its list.
+            unsafe { CloseHandle(self.section) };
+        }
+    }
 }
 
 pub(crate) struct Section {
@@ -60,13 +83,258 @@ pub(crate) struct Section {
     code: bool,
     len: u64,
     // Which parts are committed, a bit each: those that have a piece. Only the maker knows.
-    ready: Option<Vec<AtomicU64>>,
+    ready: Option<Ready>,
     // The pieces this process has, by part. Held while one is made, mapped or taken away, and
     // while pages have another access for a moment.
     pieces: Mutex<BTreeMap<u64, Piece>>,
     // How many times each part is held mapped whatever is attached from it ([`Section::pin`]).
     pinned: Mutex<BTreeMap<u64, u64>>,
     room: Option<Room>,
+}
+
+/// The bits that say which parts are committed: this process's alone, or behind the window with the
+/// tables ([`Section::ready_behind`]), where whoever is given the pool's pieces can be given them too.
+enum Ready {
+    Alone(Vec<AtomicU64>),
+    Behind(Arc<Behind>, u64),
+}
+
+impl std::ops::Deref for Ready {
+    type Target = [AtomicU64];
+
+    fn deref(&self) -> &[AtomicU64] {
+        match self {
+            Ready::Alone(words) => words,
+            Ready::Behind(behind, len) => {
+                let tables = behind.tables().expect("the words are behind them");
+                // SAFETY: the words' pages are there as long as `behind` is, and everybody reads and
+                // writes them as atomic words.
+                unsafe {
+                    let at = tables.base().add(tables.room() as usize);
+                    std::slice::from_raw_parts(at.cast(), words_for(*len))
+                }
+            }
+        }
+    }
+}
+
+/// The addresses of the window that lies right behind a pool's own ([`crate::Window`]), which both of
+/// them have, and of the table behind the window.
+pub(crate) struct Behind {
+    len: u64,
+    // The window's own memory, once there is any: where it begins in the window, and its pieces.
+    own: OnceLock<(u64, Section)>,
+    tables: Option<Tables>,
+}
+
+/// Which pages of a piece of a table are there, and which the host set memory aside for, the first in
+/// the lowest bit.
+#[derive(Clone, Copy, Default)]
+struct Pages {
+    there: u16,
+    promised: u16,
+    /// The number the piece had when the last of its pages went, while none is there.
+    left: Option<u64>,
+}
+
+/// The pieces of a table of the kernel's process ([`crate::table::Table`]) that lies behind the
+/// window. A piece's section has its pages reserved, and one is committed as it is first there. The
+/// host takes no page's promise back from a section, so a page keeps that until the last one of its
+/// piece goes, and the piece with it.
+pub(crate) struct Tables {
+    pieces: Section,
+    // How much of it is the table's. What follows are the bits of the pool ([`Ready`]).
+    room: u64,
+    pages: Mutex<BTreeMap<u64, Pages>>,
+}
+
+impl Tables {
+    /// How many bytes, whole pieces, follow a table for the bits of a pool of `len` bytes.
+    pub(crate) fn ready_len(len: u64) -> u64 {
+        (words_for(len) as u64 * 8).next_multiple_of(PART)
+    }
+
+    /// The table of `room` bytes and what follows it up to `tables` bytes, at the end of the
+    /// placeholder at `base`, behind a window of `window` bytes, which keeps a placeholder of its own.
+    /// All lengths are whole pieces. When this fails, the placeholder at `base` is released.
+    ///
+    /// # Safety
+    ///
+    /// `base` is a placeholder of `window` and `tables` bytes that nothing else uses.
+    pub(crate) unsafe fn behind(
+        base: *mut u8,
+        window: u64,
+        room: u64,
+        tables: u64,
+    ) -> Result<Self> {
+        if let Err(error) = split(base, window as usize) {
+            // SAFETY: the caller's contract, and it is still one placeholder.
+            unsafe { VirtualFree(base.cast(), 0, MEM_RELEASE) };
+            return Err(error);
+        }
+        // SAFETY: inside the placeholder.
+        let base = unsafe { base.add(window as usize) };
+        Ok(Self {
+            pieces: Section::without_code(base, tables),
+            room,
+            pages: Mutex::default(),
+        })
+    }
+
+    pub(crate) fn base(&self) -> *mut u8 {
+        self.pieces.base
+    }
+
+    pub(crate) fn len(&self) -> u64 {
+        self.pieces.len
+    }
+
+    /// How long the table can be.
+    pub(crate) fn room(&self) -> u64 {
+        self.room
+    }
+
+    /// Where each piece is that is there.
+    pub(crate) fn shown(&self) -> Vec<u64> {
+        self.pieces().keys().map(|part| part * PART).collect()
+    }
+
+    /// How many bytes the host set aside for the table.
+    pub(crate) fn promised(&self) -> u64 {
+        let pages = (self.pieces().range(..self.room / PART))
+            .map(|(_, it)| it.promised.count_ones())
+            .sum::<u32>();
+        u64::from(pages) * PAGE
+    }
+
+    fn pieces(&self) -> MutexGuard<'_, BTreeMap<u64, Pages>> {
+        self.pages.lock().unwrap_or_else(|held| held.into_inner())
+    }
+
+    /// The bits of the `len` bytes from `at`, which are in one piece.
+    fn bits(at: u64, len: u64) -> u16 {
+        (((1u32 << (len / PAGE)) - 1) << (at % PART / PAGE)) as u16
+    }
+
+    /// Has the `len` bytes from `at`, whole pages, be there. A page that was not reads as zeros.
+    pub(crate) fn have(&self, at: u64, len: u64) -> Result<()> {
+        let mut pages = self.pieces();
+        self.pieces.each_part(at, len, |part, at, len| {
+            self.pieces.reserve(at)?;
+            // Before the page is committed, so that a piece without any goes with the next that does.
+            let piece = pages.entry(part).or_default();
+            // SAFETY: the range is in the piece's view, whose pages are reserved or committed. Pages
+            // that are committed already keep their contents.
+            let done = unsafe {
+                VirtualAlloc(
+                    self.pieces.base.add(at as usize).cast(),
+                    len as usize,
+                    MEM_COMMIT,
+                    PAGE_READWRITE,
+                )
+            };
+            if done.is_null() {
+                return Err(Error::last_os_error());
+            }
+            let bits = Self::bits(at, len);
+            piece.there |= bits;
+            piece.promised |= bits;
+            piece.left = None;
+            Ok(())
+        })
+    }
+
+    /// Gives the host back the memory of the `len` bytes from `at`, whole pages, which nobody
+    /// touches. Names the pieces that other processes are to let go of, by their places in the table
+    /// and with the numbers they had: they have others from now on, as
+    /// [`Section::discard_for_all`] says. Also a piece with no page left stays until
+    /// [`Tables::release`]. If it went now and another came in its place, a process that has yet to
+    /// let go of it would read there what the table said before.
+    pub(crate) fn let_go(&self, at: u64, len: u64) -> Result<Vec<(u64, u64)>> {
+        let mut pages = self.pieces();
+        let mut gone = Vec::new();
+        self.pieces.each_part(at, len, |part, at, len| {
+            let Some(piece) = pages.get_mut(&part) else {
+                return Ok(());
+            };
+            // The host may leave the bytes as they were after it took their memory, and the pages
+            // are to read as zeros when they are there again.
+            for page in (at..at + len).step_by(PAGE as usize) {
+                if piece.there & Self::bits(page, PAGE) != 0 {
+                    // SAFETY: the page is there, and nobody else touches it.
+                    unsafe {
+                        (self.pieces.base.add(page as usize)).write_bytes(0, PAGE as usize);
+                    }
+                    self.pieces.empty_part(page, PAGE)?;
+                }
+            }
+            piece.there &= !Self::bits(at, len);
+            let had = self.pieces.renumber(part);
+            piece.left = had.map(|(_, made)| made).filter(|_| piece.there == 0);
+            gone.extend(had);
+            Ok(())
+        })?;
+        Ok(gone)
+    }
+
+    /// Every other process let go of `gone`, which [`Tables::let_go`] named. Those that have had no
+    /// page since go, with all that the host set aside for them.
+    pub(crate) fn release(&self, gone: impl Iterator<Item = (u64, u64)>) -> Result<()> {
+        let mut pages = self.pieces();
+        for (at, made) in gone {
+            let part = at / PART;
+            if pages.get(&part).is_some_and(|it| it.left == Some(made)) {
+                pages.remove(&part);
+                self.pieces.take(at)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Behind {
+    pub(crate) fn new(len: u64, tables: Option<Tables>) -> Self {
+        Self {
+            len,
+            own: OnceLock::new(),
+            tables,
+        }
+    }
+
+    /// How long the window is.
+    pub(crate) fn len(&self) -> u64 {
+        self.len
+    }
+
+    /// How long the window is with the table behind it.
+    pub(crate) fn whole(&self) -> u64 {
+        self.len + self.tables.as_ref().map_or(0, Tables::len)
+    }
+
+    pub(crate) fn tables(&self) -> Option<&Tables> {
+        self.tables.as_ref()
+    }
+
+    /// The window's own memory begins at `at` in the window, and is `pieces`. Once.
+    pub(crate) fn begins(&self, at: u64, pieces: Section) {
+        let _ = self.own.set((at, pieces));
+    }
+
+    pub(crate) fn own(&self) -> Option<&(u64, Section)> {
+        self.own.get()
+    }
+
+    /// The piece that holds the byte at `at` in the window or in the table behind it, as
+    /// [`Section::piece`] says it.
+    pub(crate) fn piece(&self, at: u64) -> Option<(usize, u64)> {
+        if let Some(at) = at.checked_sub(self.len) {
+            let tables = self.tables.as_ref().filter(|it| at < it.len())?;
+            return tables.pieces.piece(at);
+        }
+        let (start, own) = self.own()?;
+        let at = at.checked_sub(*start).filter(|&at| at < own.len())?;
+        own.piece(at)
+    }
 }
 
 /// The addresses after a pool's pieces, for pages of files.
@@ -85,9 +353,30 @@ unsafe impl Send for Section {}
 // SAFETY: as above.
 unsafe impl Sync for Section {}
 
-/// A placeholder of `len` bytes anywhere the system chooses.
-fn reserve(len: usize) -> Result<*mut u8> {
-    // SAFETY: a new range anywhere the system chooses; nothing of this process is touched.
+/// Whether the addresses at `at` are taken with nothing mapped there.
+fn is_reserved(at: *const u8) -> bool {
+    // SAFETY: the structure is plain data, and zero is a valid value of it.
+    let mut there: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
+    let size = std::mem::size_of_val(&there);
+    // SAFETY: the call only looks, and writes `there`, whose size it is told.
+    let done = unsafe { VirtualQuery(at.cast(), &mut there, size) };
+    done != 0 && there.State == MEM_RESERVE
+}
+
+/// A placeholder of `len` bytes at a multiple of `block` that the system chooses. `block` is a
+/// power of two and at least [`VIEW`], which is what the system aligns to by itself.
+fn reserve(len: usize, block: u64) -> Result<*mut u8> {
+    let mut place = MEM_ADDRESS_REQUIREMENTS {
+        LowestStartingAddress: std::ptr::null_mut(),
+        HighestEndingAddress: std::ptr::null_mut(),
+        Alignment: block as usize,
+    };
+    // SAFETY: the structure is plain data, and zero is a valid value of it.
+    let mut asked: MEM_EXTENDED_PARAMETER = unsafe { std::mem::zeroed() };
+    asked.Anonymous1._bitfield = MemExtendedParameterAddressRequirements as u64;
+    asked.Anonymous2.Pointer = (&raw mut place).cast();
+    // SAFETY: a new range that the system chooses; nothing of this process is touched. The
+    // parameter and what it points to are there until the call is back.
     let base: *mut u8 = unsafe {
         VirtualAlloc2(
             GetCurrentProcess(),
@@ -95,8 +384,8 @@ fn reserve(len: usize) -> Result<*mut u8> {
             len,
             MEM_RESERVE | MEM_RESERVE_PLACEHOLDER,
             PAGE_NOACCESS,
-            std::ptr::null_mut(),
-            0,
+            &raw mut asked,
+            1,
         )
     }
     .cast();
@@ -107,8 +396,54 @@ fn reserve(len: usize) -> Result<*mut u8> {
 }
 
 impl Section {
-    pub(crate) fn create(len: u64, room: u64) -> Result<Self> {
-        let base = reserve((len + room) as usize)?;
+    pub(crate) fn create(len: u64, room: u64, block: u64) -> Result<Self> {
+        Self::over(reserve((len + room) as usize, block)?, len, room)
+    }
+
+    /// As [`Section::create`], and where a placeholder of `behind` more bytes is that follows its
+    /// addresses, which is the caller's.
+    pub(crate) fn create_with_behind(
+        len: u64,
+        room: u64,
+        behind: u64,
+        block: u64,
+    ) -> Result<(Self, *mut u8)> {
+        let whole = (len + room) as usize;
+        let base = reserve(whole + behind as usize, block)?;
+        if let Err(error) = split(base, whole) {
+            // SAFETY: the range was made above, and is still one placeholder.
+            unsafe { VirtualFree(base.cast(), 0, MEM_RELEASE) };
+            return Err(error);
+        }
+        // SAFETY: inside the range made above.
+        let rest = unsafe { base.add(whole) };
+        match Self::over(base, len, room) {
+            Ok(section) => Ok((section, rest)),
+            Err(error) => {
+                // SAFETY: the second placeholder, which nothing uses yet.
+                unsafe { VirtualFree(rest.cast(), 0, MEM_RELEASE) };
+                Err(error)
+            }
+        }
+    }
+
+    /// Pieces for the `len` bytes at `base`, a placeholder of exactly that long which is the
+    /// value's from now on. They hold no code, and none is there yet.
+    pub(crate) fn without_code(base: *mut u8, len: u64) -> Self {
+        Self {
+            base,
+            code: false,
+            len,
+            ready: Some(Ready::Alone(no_parts(len))),
+            pieces: Mutex::default(),
+            pinned: Mutex::default(),
+            room: None,
+        }
+    }
+
+    /// A pool of `len` bytes with `room` more in the placeholder at `base`, which is exactly that
+    /// long and the value's from now on, whatever comes of it.
+    fn over(base: *mut u8, len: u64, room: u64) -> Result<Self> {
         let room = match room {
             0 => None,
             room => {
@@ -129,24 +464,43 @@ impl Section {
             base,
             code: true,
             len,
-            ready: Some(no_parts(len)),
+            ready: Some(Ready::Alone(no_parts(len))),
             pieces: Mutex::default(),
             pinned: Mutex::default(),
             room,
         })
     }
 
+    /// The bits of which parts are committed are behind the window from here on, with the tables that
+    /// are there. None is committed yet.
+    pub(crate) fn ready_behind(&mut self, behind: &Arc<Behind>) -> Result<()> {
+        let tables = behind.tables().expect("the maker has some");
+        let bytes = (words_for(self.len) as u64 * 8).next_multiple_of(PAGE);
+        tables.have(tables.room(), bytes)?;
+        self.ready = Some(Ready::Behind(behind.clone(), self.len));
+        Ok(())
+    }
+
+    pub(crate) fn len(&self) -> u64 {
+        self.len
+    }
+
     /// Addresses for a pool of `len` bytes that another process made, with no piece yet.
     pub(crate) fn open(len: u64) -> Result<Self> {
-        Ok(Self {
-            base: reserve(len as usize)?,
+        Ok(Self::open_at(reserve(len as usize, VIEW)?, len))
+    }
+
+    /// As [`Section::open`], in the placeholder of `len` bytes at `base`.
+    pub(crate) fn open_at(base: *mut u8, len: u64) -> Self {
+        Self {
+            base,
             code: false,
             len,
             ready: None,
             pieces: Mutex::default(),
             pinned: Mutex::default(),
             room: None,
-        })
+        }
     }
 
     pub(crate) fn show_file(
@@ -200,11 +554,6 @@ impl Section {
 
     /// Takes the view of part `part` away, and makes its addresses one placeholder with the
     /// free ones around them. The caller has taken the part out of `pieces`.
-    ///
-    /// Only a view bounds a placeholder: a piece that is kept without one ([`Section::hide`])
-    /// was joined to the placeholders around it, so the free range runs from the view before
-    /// to the view after. Bounded at such a piece, the range would begin or end inside a
-    /// placeholder, which the host refuses (ERROR_INVALID_ADDRESS).
     fn unmap(&self, pieces: &BTreeMap<u64, Piece>, part: u64) -> Result<()> {
         let view = MEMORY_MAPPED_VIEW_ADDRESS {
             Value: self.at(part).cast(),
@@ -212,14 +561,16 @@ impl Section {
         // SAFETY: a view of this section begins there, and nobody reaches it by the callers'
         // contracts.
         if unsafe { UnmapViewOfFile2(GetCurrentProcess(), view, MEM_PRESERVE_PLACEHOLDER) } == 0 {
-            return Err(Error::last_os_error());
+            let why = Error::last_os_error();
+            // The maker may have taken the view away already ([`crate::Peer::take_piece`]).
+            if self.ready.is_some() || !is_reserved(self.at(part)) {
+                return Err(why);
+            }
         }
-        let from = (pieces.range(..part).rev())
-            .find(|(_, piece)| piece.shown)
-            .map_or(0, |(&other, _)| other + 1);
-        let to = (pieces.range(part..))
-            .find(|(_, piece)| piece.shown)
-            .map_or(self.len.div_ceil(PART), |(&other, _)| other);
+        let before = pieces.range(..part).next_back();
+        let from = before.map_or(0, |(&other, _)| other + 1);
+        let after = pieces.range(part..).next();
+        let to = after.map_or(self.len.div_ceil(PART), |(&other, _)| other);
         if to - from == 1 {
             return Ok(());
         }
@@ -242,12 +593,12 @@ impl Section {
     /// number. `None` when the part has none.
     pub(crate) fn piece(&self, at: u64) -> Option<(usize, u64)> {
         (self.pieces().get(&(at / PART)))
-            .filter(|piece| !piece.file)
+            .filter(|piece| !piece.file && !piece.section.is_null())
             .map(|piece| (piece.section as usize, piece.made))
     }
 
-    /// Maps the piece whose handle in this process is `handle` at the part that holds `at`. It
-    /// takes the place of what this process had there.
+    /// Maps the piece whose handle in this process is `handle` at the part that holds `at`, and
+    /// closes the handle, whatever came of it. It takes the place of what this process had there.
     ///
     /// # Safety
     ///
@@ -256,25 +607,31 @@ impl Section {
     pub(crate) unsafe fn give(&self, at: u64, handle: usize) -> Result<()> {
         let part = at / PART;
         let mut pieces = self.pieces();
-        if let Some(old) = pieces.remove(&part) {
-            if old.shown {
-                self.unmap(&pieces, part)?;
-            }
-            // SAFETY: the handle is this pool's own.
-            unsafe { CloseHandle(old.section) };
-        }
-        let piece = Piece {
+        let given = Piece {
             section: handle as HANDLE,
             made: 0,
-            shown: true,
             file: false,
+            lent: false,
         };
-        if let Err(error) = self.map(part, piece, PAGE_READWRITE) {
-            // SAFETY: the caller gave the handle to this pool.
-            unsafe { CloseHandle(piece.section) };
-            return Err(error);
-        }
-        pieces.insert(part, piece);
+        let old = match pieces.remove(&part) {
+            Some(old) => {
+                old.close();
+                self.unmap(&pieces, part)
+            }
+            None => Ok(()),
+        };
+        let mapped = old.and_then(|()| self.map(part, given, PAGE_READWRITE));
+        // The view keeps the section: a handle beside it is one more thing the host holds for
+        // each piece of each process.
+        given.close();
+        mapped?;
+        pieces.insert(
+            part,
+            Piece {
+                section: std::ptr::null_mut(),
+                ..given
+            },
+        );
         Ok(())
     }
 
@@ -293,67 +650,36 @@ impl Section {
         if let Some(ready) = &self.ready {
             ready[(part / 64) as usize].fetch_and(!(1 << (part % 64)), Ordering::Release);
         }
-        if piece.shown {
-            self.unmap(&pieces, part)?;
-        }
-        // SAFETY: the handle is this pool's own, and its view is gone.
-        unsafe { CloseHandle(piece.section) };
+        // First, so that a view that cannot be taken away leaves no handle behind.
+        piece.close();
+        self.unmap(&pieces, part)?;
         Ok(Some(piece.made))
     }
 
-    /// Has the views of the pieces this process has in the `len` bytes from `at` be there. A
-    /// part it has no piece of stays as it is.
-    pub(crate) fn show(&self, at: u64, len: u64) -> Result<()> {
-        let mut pieces = self.pieces();
-        for part in at / PART..(at + len.max(1)).div_ceil(PART) {
-            let Some(piece) = pieces.get(&part).copied().filter(|piece| !piece.shown) else {
-                continue;
-            };
-            self.map(part, piece, PAGE_READWRITE)?;
-            pieces.insert(
-                part,
-                Piece {
-                    shown: true,
-                    ..piece
-                },
-            );
-        }
-        Ok(())
+    /// Whether this process was given the piece at the part that holds `at`, and has it.
+    pub(crate) fn has_given(&self, at: u64) -> bool {
+        self.ready.is_none() && self.pieces().contains_key(&(at / PART))
     }
 
-    /// Takes away this process's view of the piece at part of `at`, and keeps the piece: nothing
-    /// is attached from it, and its view costs the host page tables for nothing until a page of
-    /// it is attached again ([`Section::show`]). Not for the maker, nor for a pinned part.
-    pub(crate) fn hide(&self, at: u64) -> Result<()> {
-        let part = at / PART;
-        if self.ready.is_some() || self.pinned().contains_key(&part) {
-            return Ok(());
+    /// Where each piece is that this process was given and has. None in the maker.
+    pub(crate) fn given(&self) -> Vec<u64> {
+        if self.ready.is_some() {
+            return Vec::new();
         }
-        let mut pieces = self.pieces();
-        let Some(piece) = pieces.get(&part).copied().filter(|piece| piece.shown) else {
-            return Ok(());
-        };
-        pieces.remove(&part);
-        let unmapped = self.unmap(&pieces, part);
-        pieces.insert(
-            part,
-            Piece {
-                shown: unmapped.is_err(),
-                ..piece
-            },
-        );
-        unmapped
+        self.pieces().keys().map(|part| part * PART).collect()
     }
 
-    /// Keeps the views of the pieces in the `len` bytes from `at` there until as many
+    /// Says that the pieces in the `len` bytes from `at` are used until as many
     /// [`Section::unpin`], whatever is attached: a queue of changes is read there.
-    pub(crate) fn pin(&self, at: u64, len: u64) -> Result<()> {
-        self.show(at, len)?;
+    pub(crate) fn pin(&self, at: u64, len: u64) {
         let mut pinned = self.pinned();
         for part in at / PART..(at + len.max(1)).div_ceil(PART) {
             *pinned.entry(part).or_default() += 1;
         }
-        Ok(())
+    }
+
+    pub(crate) fn is_pinned(&self, at: u64) -> bool {
+        self.pinned().contains_key(&(at / PART))
     }
 
     pub(crate) fn unpin(&self, at: u64, len: u64) {
@@ -389,19 +715,41 @@ impl Section {
         }
         let mut pieces = self.pieces();
         for part in parts.filter(|&part| !is_ready(ready, part)) {
-            // The pages of the image file's views are there already.
-            if pieces.get(&part).is_some_and(|piece| piece.file) {
-                continue;
+            match pieces.get(&part) {
+                // The pages of the image file's views are there already.
+                Some(piece) if piece.file => continue,
+                // A piece made for lending ([`Section::reserve`]): its pages are committed in
+                // its own section, so every process that has a view of it has them too.
+                Some(_) => {
+                    // SAFETY: the part's view of a section made with its pages reserved.
+                    let done = unsafe {
+                        VirtualAlloc(
+                            self.at(part).cast(),
+                            self.part_len(part) as usize,
+                            MEM_COMMIT,
+                            PAGE_READWRITE,
+                        )
+                    };
+                    if done.is_null() {
+                        return Err(Error::last_os_error());
+                    }
+                    ready[(part / 64) as usize].fetch_or(1 << (part % 64), Ordering::Release);
+                    continue;
+                }
+                None => {}
             }
             let piece = make(self.part_len(part))?;
-            // The kernel's code is in its memory: the maker's views may be given code later
-            // ([`Section::allow_code`]), and hold none before.
-            let mapped = self
-                .map(part, piece, PAGE_EXECUTE_READWRITE)
-                .and_then(|()| {
-                    let at = self.at(part);
-                    protect(at, self.part_len(part), PAGE_READWRITE).map(drop)
-                });
+            let mapped = if self.code {
+                // The kernel's code is in its memory: the maker's views may be given code later
+                // ([`Section::allow_code`]), and hold none before.
+                self.map(part, piece, PAGE_EXECUTE_READWRITE)
+                    .and_then(|()| {
+                        let at = self.at(part);
+                        protect(at, self.part_len(part), PAGE_READWRITE).map(drop)
+                    })
+            } else {
+                self.map(part, piece, PAGE_READWRITE)
+            };
             if let Err(error) = mapped {
                 // SAFETY: the handle was made above, and nothing else has it.
                 unsafe { CloseHandle(piece.section) };
@@ -410,6 +758,37 @@ impl Section {
             pieces.insert(part, piece);
             ready[(part / 64) as usize].fetch_or(1 << (part % 64), Ordering::Release);
         }
+        Ok(())
+    }
+
+    /// Makes a piece for the part that holds `at`, if it has none, and commits none of it: a
+    /// section whose pages are only reserved, to be lent before anything is written there. Its
+    /// pages are committed a whole part at a time when they are first touched, here
+    /// ([`Section::commit`]) or in another view of it ([`crate::gather::CommittedOnTouch`]), and
+    /// every view has them then. For the maker.
+    pub(crate) fn reserve(&self, at: u64) -> Result<()> {
+        if self.ready.is_none() {
+            return Err(Error::new(
+                ErrorKind::PermissionDenied,
+                "only the process that made the pool makes its pieces",
+            ));
+        }
+        let part = at / PART;
+        let mut pieces = self.pieces();
+        if pieces.contains_key(&part) {
+            return Ok(());
+        }
+        let piece = make_reserved(self.part_len(part))?;
+        let access = match self.code {
+            true => PAGE_EXECUTE_READWRITE,
+            false => PAGE_READWRITE,
+        };
+        if let Err(error) = self.map(part, piece, access) {
+            // SAFETY: the handle was made above, and nothing else has it.
+            unsafe { CloseHandle(piece.section) };
+            return Err(error);
+        }
+        pieces.insert(part, piece);
         Ok(())
     }
 
@@ -456,8 +835,8 @@ impl Section {
             Piece {
                 section: std::ptr::null_mut(),
                 made: 0,
-                shown: true,
                 file: true,
+                lent: false,
             },
         );
         Ok(())
@@ -467,14 +846,42 @@ impl Section {
     /// process's working set: shared ones are the host's cache of the file, private ones were
     /// written and are this process's own.
     pub(crate) fn code_pages(&self, at: u64, len: u64) -> Result<crate::CodePages> {
+        let mut pages = crate::CodePages::default();
+        self.each_code_page(at, len, |_, cached| match cached {
+            true => pages.cached += PAGE,
+            false => pages.own += PAGE,
+        })?;
+        Ok(pages)
+    }
+
+    /// Has this process hold none of the image file's pages, until it touches one again. Those it
+    /// wrote stay: the host would have to write them to its disk to have their memory.
+    pub(crate) fn rest_code(&self) -> Result<()> {
+        let mut runs: Vec<(u64, u64)> = Vec::new();
+        self.each_code_page(0, u64::MAX, |page, cached| match runs.last_mut() {
+            _ if !cached => {}
+            Some((_, end)) if *end == page => *end += PAGE,
+            _ => runs.push((page, page + PAGE)),
+        })?;
+        for (from, end) in runs {
+            // As for a view of a file at rest, the call says that they were not locked.
+            // SAFETY: pages of the file's views inside the pool, whose contents stay.
+            unsafe { VirtualUnlock(self.base.add(from as usize).cast(), (end - from) as usize) };
+        }
+        Ok(())
+    }
+
+    /// Calls `each` with the place of each page that [`Section::code_pages`] tells of, in order,
+    /// and whether it is the host's cache of the file.
+    fn each_code_page(&self, at: u64, len: u64, mut each: impl FnMut(u64, bool)) -> Result<()> {
+        let end = at.saturating_add(len);
         let shown: Vec<u64> = (self.pieces().iter())
-            .filter(|(&part, piece)| piece.file && part * PART < at + len && at < (part + 1) * PART)
+            .filter(|(&part, piece)| piece.file && part * PART < end && at < (part + 1) * PART)
             .map(|(&part, _)| part)
             .collect();
-        let mut pages = crate::CodePages::default();
         for part in shown {
             let from = (part * PART).max(at);
-            let to = ((part + 1) * PART).min(at + len);
+            let to = ((part + 1) * PART).min(end);
             let mut asked: Vec<PSAPI_WORKING_SET_EX_INFORMATION> = (from..to)
                 .step_by(PAGE as usize)
                 .map(|page| PSAPI_WORKING_SET_EX_INFORMATION {
@@ -486,7 +893,7 @@ impl Section {
                 .collect();
             // SAFETY: the records are this function's, of the size given.
             let told = unsafe {
-                QueryWorkingSetEx(
+                K32QueryWorkingSetEx(
                     GetCurrentProcess(),
                     asked.as_mut_ptr().cast(),
                     (asked.len() * size_of::<PSAPI_WORKING_SET_EX_INFORMATION>()) as u32,
@@ -495,18 +902,16 @@ impl Section {
             if told == 0 {
                 return Err(Error::last_os_error());
             }
-            for page in &asked {
+            for (page, at) in asked.iter().zip((from..to).step_by(PAGE as usize)) {
                 // SAFETY: the call wrote the record; every bit pattern is a value of it.
                 let flags = unsafe { page.VirtualAttributes.Flags };
                 // Bit 0: the page is in the working set. Bit 15: it can be shared.
-                match (flags & 1 != 0, flags & 1 << 15 != 0) {
-                    (true, true) => pages.cached += PAGE,
-                    (true, false) => pages.own += PAGE,
-                    _ => {}
+                if flags & 1 != 0 {
+                    each(at, flags & 1 << 15 != 0);
                 }
             }
         }
-        Ok(pages)
+        Ok(())
     }
 
     pub(crate) fn parts(&self) -> *const u64 {
@@ -526,20 +931,67 @@ impl Section {
             .collect()
     }
 
+    pub(crate) fn shown_pieces(&self) -> usize {
+        (self.pieces().values()).filter(|piece| !piece.file).count()
+    }
+
+    /// Each piece of the pool this process shows, by where it begins, and whether it was made to be
+    /// lent. The kernel's image file is not among them: its pages are the host's cache of the file,
+    /// or this process's private copies.
+    pub(crate) fn shown(&self) -> Vec<(u64, bool)> {
+        (self.pieces().iter())
+            .filter(|(_, piece)| !piece.file)
+            .map(|(part, piece)| (part * PART, piece.lent))
+            .collect()
+    }
+
+    /// Which pages of the piece at `at` are committed, the first in the lowest bit. One that is lent
+    /// has those that a program touched, whichever.
+    pub(crate) fn committed_pages(&self, at: u64) -> u16 {
+        let mut pages = 0;
+        let mut page = 0;
+        while page < PART / PAGE {
+            // SAFETY: zeros are a value of the type, and the call fills it.
+            let mut about: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
+            // SAFETY: the call only asks about an address, whatever is there.
+            let told = unsafe {
+                VirtualQuery(
+                    self.base.wrapping_add((at + page * PAGE) as usize).cast(),
+                    &mut about,
+                    size_of::<MEMORY_BASIC_INFORMATION>(),
+                )
+            };
+            let many = about.RegionSize as u64 / PAGE;
+            if told == 0 || many == 0 {
+                break;
+            }
+            let end = (page + many).min(PART / PAGE);
+            if about.State == MEM_COMMIT {
+                (page..end).for_each(|page| pages |= 1 << page);
+            }
+            page = end;
+        }
+        pages
+    }
+
+    /// The host counts nothing for a section by itself.
+    pub(crate) fn taken(&self) -> Option<u64> {
+        None
+    }
+
     /// How many bytes are committed, for the maker.
     pub(crate) fn committed(&self) -> u64 {
-        let parts = self.ready.iter().flatten();
-        let parts: u32 = parts
+        let parts = self.ready.as_deref().unwrap_or_default();
+        let parts: u32 = (parts.iter())
             .map(|it| it.load(Ordering::Acquire).count_ones())
             .sum();
         (u64::from(parts) * PART).min(self.len)
     }
 
-    /// Whether a read or a write of the byte at `at`, which the host refused, can be done now.
-    pub(crate) fn touched(&self, at: u64) -> bool {
-        if self.commit(at - at % PAGE, PAGE).is_err() {
-            return false;
-        }
+    /// Whether a read or a write of the byte at `at`, which the host refused, can be done now. An
+    /// error when the host has no memory to give for it.
+    pub(crate) fn touched(&self, at: u64) -> Result<bool> {
+        self.commit(at - at % PAGE, PAGE)?;
         // Another thread may have committed it since, or the page is shut.
         let _pieces = self.pieces();
         // SAFETY: zeros are a value of the type, and the call fills it.
@@ -552,7 +1004,7 @@ impl Section {
                 size_of::<MEMORY_BASIC_INFORMATION>(),
             )
         };
-        told != 0 && about.State == MEM_COMMIT && about.Protect != PAGE_NOACCESS
+        Ok(told != 0 && about.State == MEM_COMMIT && about.Protect != PAGE_NOACCESS)
     }
 
     /// Calls `each` for every part of the `len` bytes from `at`, with the bytes in it.
@@ -618,17 +1070,10 @@ impl Section {
                 // What was never committed has no memory to give back.
                 return Ok(());
             }
-            // A view of a piece is a range of its own, so this costs the same wherever it is.
-            // The pages go first, also from the piece itself: a page of the kernel's that is
-            // shown a second time ([`crate::Window`]) or attached to a compartment holds the
-            // piece, but not its memory.
-            // SAFETY: the range is inside one committed view; the call drops the pages'
-            // contents and nothing else.
-            let error =
-                unsafe { DiscardVirtualMemory(self.base.add(at as usize).cast(), len as usize) };
-            if error != 0 {
-                return Err(Error::from_raw_os_error(error as i32));
-            }
+            // The pages go first: they are nobody's, also where another view still holds the
+            // piece. A view that touched a page keeps its memory for as long as it has the page,
+            // so the kernel hides what it shows a second time ([`crate::Window`]) before it frees it.
+            self.empty_part(at, len)?;
             // A piece that is free as a whole goes, and the host has back what it set aside.
             if len == self.part_len(part) {
                 if let Some(made) = self.take(at)? {
@@ -638,6 +1083,61 @@ impl Section {
             Ok(())
         })?;
         Ok(gone)
+    }
+
+    /// As [`Section::discard`], and names each piece that lost some of its pages and stays, too, by
+    /// the number it had: it has another from now on. Who has the piece under the old number lets go
+    /// of it as if it went, and with it of the pages that this process gave back, which the host
+    /// keeps for as long as anyone has them. Who needs the rest of it is given the piece again.
+    pub(crate) fn discard_for_all(&self, at: u64, len: u64) -> Result<Vec<(u64, u64)>> {
+        let mut gone = self.discard(at, len)?;
+        gone.extend((at / PART..(at + len).div_ceil(PART)).filter_map(|part| self.renumber(part)));
+        Ok(gone)
+    }
+
+    /// Gives the piece of part `part`, if it has one, another number, and names it by the one it had.
+    fn renumber(&self, part: u64) -> Option<(u64, u64)> {
+        let mut pieces = self.pieces();
+        let piece = pieces.get_mut(&part)?;
+        let made = std::mem::replace(&mut piece.made, MADE.fetch_add(1, Ordering::Relaxed) + 1);
+        Some((part * PART, made))
+    }
+
+    /// Drops what is in the `len` bytes from `at`, and keeps every piece.
+    pub(crate) fn empty(&self, at: u64, len: u64) -> Result<()> {
+        let Some(ready) = &self.ready else {
+            return Ok(());
+        };
+        self.each_part(at, len, |part, at, len| match is_ready(ready, part) {
+            true => self.empty_part(at, len),
+            // What was never committed holds nothing.
+            false => Ok(()),
+        })
+    }
+
+    /// Drops what is in `len` bytes from `at`, inside one committed piece.
+    fn empty_part(&self, at: u64, len: u64) -> Result<()> {
+        // A view of a piece is a range of its own, so this costs the same wherever it is.
+        // SAFETY: the range is inside one committed view, as the callers checked; the call drops
+        // the pages' contents and nothing else.
+        let error =
+            unsafe { DiscardVirtualMemory(self.base.add(at as usize).cast(), len as usize) };
+        if error != 0 {
+            return Err(Error::from_raw_os_error(error as i32));
+        }
+        Ok(())
+    }
+
+    /// Has this process hold no pages of what is shown in the `len` bytes from `at` in the room:
+    /// they are the host's cache of the file, which has them without this process.
+    pub(crate) fn rest_file(&self, at: u64, len: u64) {
+        let _ = self.each_part(at, len, |_, at, len| {
+            // As in `let_go`. The room follows the pool's own addresses.
+            // SAFETY: the range is inside the room, as `Pool` checked; the call changes only
+            // which pages are in the process's working set, and fails where nothing is shown.
+            unsafe { VirtualUnlock(self.base.add(at as usize).cast(), len as usize) };
+            Ok(())
+        });
     }
 
     pub(crate) fn let_go(&self, at: u64, len: u64) {
@@ -664,6 +1164,20 @@ impl Section {
 /// process alone, so the host counts it as that process's and trims it with that process's
 /// working set. The guests report it as the kernel's own, apart from the pieces they share.
 fn make(len: u64) -> Result<Piece> {
+    make_section(len, PAGE_EXECUTE_READWRITE)
+}
+
+/// A piece whose pages are only reserved: the host sets nothing aside for one of them before it
+/// is committed in the section.
+fn make_reserved(len: u64) -> Result<Piece> {
+    let piece = make_section(len, PAGE_EXECUTE_READWRITE | SEC_RESERVE)?;
+    Ok(Piece {
+        lent: true,
+        ..piece
+    })
+}
+
+fn make_section(len: u64, protect: u32) -> Result<Piece> {
     // No name that another program could open, and not inherited: a guest process is given a
     // handle of its own.
     // SAFETY: the call takes plain values; no attributes and no name are passed.
@@ -671,7 +1185,7 @@ fn make(len: u64) -> Result<Piece> {
         CreateFileMappingW(
             INVALID_HANDLE_VALUE,
             std::ptr::null(),
-            PAGE_EXECUTE_READWRITE,
+            protect,
             0,
             len as u32,
             std::ptr::null(),
@@ -683,14 +1197,14 @@ fn make(len: u64) -> Result<Piece> {
     Ok(Piece {
         section,
         made: MADE.fetch_add(1, Ordering::Relaxed) + 1,
-        shown: true,
         file: false,
+        lent: false,
     })
 }
 
 /// Gives the `len` bytes of committed pages at `at`, inside one view, another access, and returns
 /// the first one's access before. They keep their contents.
-fn protect(at: *mut u8, len: u64, access: u32) -> Result<u32> {
+pub(crate) fn protect(at: *mut u8, len: u64, access: u32) -> Result<u32> {
     let mut before = 0;
     // SAFETY: the callers answer for the range being theirs.
     let done = unsafe { VirtualProtect(at.cast(), len as usize, access, &mut before) };
@@ -700,9 +1214,13 @@ fn protect(at: *mut u8, len: u64, access: u32) -> Result<u32> {
     Ok(before)
 }
 
+/// How many words the bits for the parts of `len` bytes are.
+fn words_for(len: u64) -> usize {
+    len.div_ceil(PART).div_ceil(64) as usize
+}
+
 fn no_parts(len: u64) -> Vec<AtomicU64> {
-    let words = len.div_ceil(PART).div_ceil(64);
-    (0..words).map(|_| AtomicU64::new(0)).collect()
+    (0..words_for(len)).map(|_| AtomicU64::new(0)).collect()
 }
 
 fn is_ready(ready: &[AtomicU64], part: u64) -> bool {
@@ -857,13 +1375,8 @@ impl Drop for Section {
         let parts: Vec<u64> = left.keys().copied().collect();
         for part in parts {
             if let Some(piece) = left.remove(&part) {
-                if piece.shown {
-                    let _ = self.unmap(&left, part);
-                }
-                if !piece.file {
-                    // SAFETY: the handle is this value's own, and its view is gone.
-                    unsafe { CloseHandle(piece.section) };
-                }
+                piece.close();
+                let _ = self.unmap(&left, part);
             }
         }
         // SAFETY: the pool's addresses are one placeholder again, this value's own.

@@ -9,11 +9,14 @@
 //! whose result is "trust root" or "trust as root") and none denies it; one that is also in the
 //! system domain is left out, since that only changes how a shipped root is trusted.
 //!
-//! Security.framework posts a Darwin notification when trust settings change, which wakes the
-//! watcher; the stores are also read again at the core's rescan pace, whatever is posted.
+//! Whoever changes trust settings has securityd tell every program that asked to hear of it
+//! (`kSecTrustSettingsChangedEvent`), which wakes the watcher. Security.framework gives that
+//! event through its keychain callback alone, on the run loop of the thread that asked.
 
-use std::ffi::{c_char, c_void};
-use std::time::{Duration, Instant};
+use std::ffi::c_void;
+use std::sync::Arc;
+
+use dsx_transport::{Closer, Stop};
 
 use crate::host_certificates::{self, source, FoundCertificate, HostRootStore};
 
@@ -40,15 +43,8 @@ const RESULT_DENY: i32 = 3;
 /// `kCFNumberSInt32Type`.
 const SINT32: isize = 3;
 
-/// The Darwin notifications trust settings changes are posted under.
-const CHANGE_NOTIFICATIONS: &[&str] = &[
-    "com.apple.security.trustsettingschanged",
-    "com.apple.trust-settings.admin",
-    "com.apple.trust-settings.user",
-];
-
-/// How often a wait looks whether a change was posted.
-const NOTIFY_POLL: Duration = Duration::from_secs(2);
+/// `kSecTrustSettingsChangedEventMask`.
+const TRUST_SETTINGS_CHANGED: u32 = 1 << 12;
 
 #[link(name = "CoreFoundation", kind = "framework")]
 extern "C" {
@@ -69,11 +65,79 @@ extern "C" {
     fn SecCertificateCopyData(certificate: CFTypeRef) -> CFTypeRef;
 }
 
-// libSystem's notify(3).
+#[link(name = "Security", kind = "framework")]
 extern "C" {
-    fn notify_register_check(name: *const c_char, token: *mut i32) -> u32;
-    fn notify_check(token: i32, check: *mut i32) -> u32;
-    fn notify_cancel(token: i32) -> u32;
+    fn SecKeychainAddCallback(
+        callback: extern "C" fn(u32, *mut c_void, *mut c_void) -> i32,
+        events: u32,
+        context: *mut c_void,
+    ) -> i32;
+    fn SecKeychainRemoveCallback(
+        callback: extern "C" fn(u32, *mut c_void, *mut c_void) -> i32,
+    ) -> i32;
+}
+
+/// `CFRunLoopSourceContext`, with only what a source signalled by hand needs.
+#[repr(C)]
+struct SourceContext {
+    version: isize,
+    info: *mut c_void,
+    unused: [*const c_void; 7],
+    perform: extern "C" fn(*mut c_void),
+}
+
+#[link(name = "CoreFoundation", kind = "framework")]
+extern "C" {
+    static kCFRunLoopDefaultMode: CFTypeRef;
+    fn CFRetain(object: CFTypeRef) -> CFTypeRef;
+    fn CFRunLoopGetCurrent() -> CFTypeRef;
+    fn CFRunLoopRun();
+    fn CFRunLoopRunInMode(mode: CFTypeRef, seconds: f64, return_after_source: u8) -> i32;
+    fn CFRunLoopStop(run_loop: CFTypeRef);
+    fn CFRunLoopWakeUp(run_loop: CFTypeRef);
+    fn CFRunLoopAddSource(run_loop: CFTypeRef, source: CFTypeRef, mode: CFTypeRef);
+    fn CFRunLoopRemoveSource(run_loop: CFTypeRef, source: CFTypeRef, mode: CFTypeRef);
+    fn CFRunLoopSourceCreate(
+        allocator: CFTypeRef,
+        order: isize,
+        context: *mut SourceContext,
+    ) -> CFTypeRef;
+    fn CFRunLoopSourceSignal(source: CFTypeRef);
+}
+
+/// Ends the run loop's wait on the thread it is called on.
+extern "C" fn end_wait(_info: *mut c_void) {
+    // SAFETY: this thread's run loop, which runs this.
+    unsafe { CFRunLoopStop(CFRunLoopGetCurrent()) };
+}
+
+/// Called on the run loop of the thread that asked, when trust settings changed.
+extern "C" fn trust_settings_changed(_: u32, _: *mut c_void, _: *mut c_void) -> i32 {
+    end_wait(std::ptr::null_mut());
+    0
+}
+
+/// What ends the wait of the following thread's run loop, from any thread.
+struct Wake {
+    run_loop: Cf,
+    source: Cf,
+}
+
+// SAFETY: a run loop and its source are signalled from any thread, and are reference counted
+// safely across threads.
+unsafe impl Send for Wake {}
+// SAFETY: as above.
+unsafe impl Sync for Wake {}
+
+impl Wake {
+    /// A signal before the run loop waits stays pending, so none is missed.
+    fn wake(&self) {
+        // SAFETY: objects this value keeps.
+        unsafe {
+            CFRunLoopSourceSignal(self.source.get());
+            CFRunLoopWakeUp(self.run_loop.get());
+        }
+    }
 }
 
 /// The administrator's and the user's trust settings.
@@ -103,37 +167,66 @@ impl HostRootStore for MacRootStore {
         }))
     }
 
-    fn wait_for_change(&self, timeout: Duration) {
-        let tokens: Vec<i32> = CHANGE_NOTIFICATIONS
-            .iter()
-            .filter_map(|name| {
-                let name = std::ffi::CString::new(*name).ok()?;
-                let mut token = 0;
-                // SAFETY: a NUL-terminated name; the token is cancelled below.
-                (unsafe { notify_register_check(name.as_ptr(), &mut token) } == 0).then_some(token)
-            })
-            .collect();
-        // The first check of a new token says nothing has changed yet.
-        for &token in &tokens {
-            let mut check = 0;
-            // SAFETY: a token registered above.
-            unsafe { notify_check(token, &mut check) };
-        }
-        let deadline = Instant::now() + timeout;
-        'wait: while Instant::now() < deadline {
-            std::thread::sleep(NOTIFY_POLL.min(deadline.saturating_duration_since(Instant::now())));
-            for &token in &tokens {
-                let mut check = 0;
-                // SAFETY: a token registered above.
-                if unsafe { notify_check(token, &mut check) } == 0 && check != 0 {
-                    break 'wait;
-                }
+    fn follow(&self, stop: &Stop, changed: &mut dyn FnMut()) -> Result<(), String> {
+        let mut context = SourceContext {
+            version: 0,
+            info: std::ptr::null_mut(),
+            unused: [std::ptr::null(); 7],
+            perform: end_wait,
+        };
+        // SAFETY: this thread's run loop, retained for this value; the context is copied.
+        let wake = Arc::new(unsafe {
+            Wake {
+                run_loop: Cf::owned(CFRetain(CFRunLoopGetCurrent())),
+                source: Cf::owned(CFRunLoopSourceCreate(std::ptr::null(), 0, &mut context)),
             }
+        });
+        if wake.source.is_null() {
+            return Err("no source to stop the wait".into());
         }
-        for token in tokens {
-            // SAFETY: a token registered above.
-            unsafe { notify_cancel(token) };
-        }
+        // SAFETY: this thread's run loop and a live source; the callback is this program's own.
+        let status = unsafe {
+            CFRunLoopAddSource(
+                wake.run_loop.get(),
+                wake.source.get(),
+                kCFRunLoopDefaultMode,
+            );
+            SecKeychainAddCallback(
+                trust_settings_changed,
+                TRUST_SETTINGS_CHANGED,
+                std::ptr::null_mut(),
+            )
+        };
+        let followed = if status == 0 {
+            // Security.framework gives a thread its events only once its run loop has run.
+            // SAFETY: this thread's run loop, which returns once what is due is done.
+            unsafe { CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.0, 0) };
+            let stopper = Arc::clone(&wake);
+            let _stopping = stop.close_on_stop(Closer::new(move || stopper.wake()));
+            while !stop.is_stopped() {
+                changed();
+                // An event that came meanwhile waits in the run loop, and ends this at once.
+                // SAFETY: this thread's run loop, which holds the source added above.
+                unsafe { CFRunLoopRun() };
+            }
+            // SAFETY: the callback added above.
+            unsafe { SecKeychainRemoveCallback(trust_settings_changed) };
+            Ok(())
+        } else {
+            Err(format!(
+                "macOS does not tell of its trust settings: {}",
+                dsx_base::security::status_message(status)
+            ))
+        };
+        // SAFETY: the source added above.
+        unsafe {
+            CFRunLoopRemoveSource(
+                wake.run_loop.get(),
+                wake.source.get(),
+                kCFRunLoopDefaultMode,
+            )
+        };
+        followed
     }
 }
 

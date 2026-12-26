@@ -12,6 +12,7 @@ import io.github.thisisthepy.dsa.agent.FakeWindowing
 import io.github.thisisthepy.dsa.agent.RecordingLog
 import io.github.thisisthepy.dsa.control.v1.DisplayRefresh
 import io.github.thisisthepy.dsa.control.v1.Envelope
+import io.github.thisisthepy.dsa.control.v1.GuestDiskSpaceQuery
 import io.github.thisisthepy.dsa.control.v1.HostMemory
 import io.github.thisisthepy.dsa.control.v1.HostSleep
 import io.github.thisisthepy.dsa.control.v1.PowerOff
@@ -64,6 +65,10 @@ class FakePower : DevicePower {
     }
 
     var killedCached = 0
+
+    override fun checkStorage() {
+        calls += "checkStorage"
+    }
 
     override fun killCachedApps() {
         killedCached++
@@ -199,6 +204,16 @@ class LifecycleTest {
         assertTrue(lifecycle.handle(Envelope.newBuilder().setHostMemory(HostMemory.newBuilder().setLow(false)).build()))
         assertEquals(1, power.killedCached)
         assertEquals(emptyList<String>(), power.calls)
+    }
+
+    @Test
+    fun nfr9_android_looks_at_its_storage_when_the_host_volume_changed() {
+        val lifecycle = Lifecycle(power, { true }, log, hasOpenTasks = { true })
+        val changed = Envelope.newBuilder().setGuestDiskSpaceQuery(GuestDiskSpaceQuery.getDefaultInstance())
+
+        assertTrue(lifecycle.handle(changed.build()))
+
+        assertEquals(listOf("checkStorage"), power.calls)
     }
 
     @Test

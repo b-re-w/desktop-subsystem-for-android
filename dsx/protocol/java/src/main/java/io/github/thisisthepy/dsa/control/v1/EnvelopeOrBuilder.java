@@ -327,6 +327,17 @@ public interface EnvelopeOrBuilder extends
   io.github.thisisthepy.dsa.control.v1.InstalledApps getInstalledApps();
 
   /**
+   * <code>.dsa.control.v1.UnlistedAppIcon unlisted_app_icon = 930;</code>
+   * @return Whether the unlistedAppIcon field is set.
+   */
+  boolean hasUnlistedAppIcon();
+  /**
+   * <code>.dsa.control.v1.UnlistedAppIcon unlisted_app_icon = 930;</code>
+   * @return The unlistedAppIcon.
+   */
+  io.github.thisisthepy.dsa.control.v1.UnlistedAppIcon getUnlistedAppIcon();
+
+  /**
    * <code>.dsa.control.v1.AgentConnected agent_connected = 24;</code>
    * @return Whether the agentConnected field is set.
    */
@@ -501,6 +512,28 @@ public interface EnvelopeOrBuilder extends
    * @return The developerMode.
    */
   io.github.thisisthepy.dsa.control.v1.DeveloperMode getDeveloperMode();
+
+  /**
+   * <code>.dsa.control.v1.AdbKey adb_key = 142;</code>
+   * @return Whether the adbKey field is set.
+   */
+  boolean hasAdbKey();
+  /**
+   * <code>.dsa.control.v1.AdbKey adb_key = 142;</code>
+   * @return The adbKey.
+   */
+  io.github.thisisthepy.dsa.control.v1.AdbKey getAdbKey();
+
+  /**
+   * <code>.dsa.control.v1.AdbKeyInPlace adb_key_in_place = 143;</code>
+   * @return Whether the adbKeyInPlace field is set.
+   */
+  boolean hasAdbKeyInPlace();
+  /**
+   * <code>.dsa.control.v1.AdbKeyInPlace adb_key_in_place = 143;</code>
+   * @return The adbKeyInPlace.
+   */
+  io.github.thisisthepy.dsa.control.v1.AdbKeyInPlace getAdbKeyInPlace();
 
   /**
    * <code>.dsa.control.v1.ArmTranslationRemove arm_translation_remove = 152;</code>
@@ -2461,6 +2494,17 @@ public interface EnvelopeOrBuilder extends
   io.github.thisisthepy.dsa.control.v1.CaptionGeometry getCaptionGeometry();
 
   /**
+   * <code>.dsa.control.v1.GraphicsWaits graphics_waits = 717;</code>
+   * @return Whether the graphicsWaits field is set.
+   */
+  boolean hasGraphicsWaits();
+  /**
+   * <code>.dsa.control.v1.GraphicsWaits graphics_waits = 717;</code>
+   * @return The graphicsWaits.
+   */
+  io.github.thisisthepy.dsa.control.v1.GraphicsWaits getGraphicsWaits();
+
+  /**
    * <code>.dsa.control.v1.GetWidgetPreviews get_widget_previews = 740;</code>
    * @return Whether the getWidgetPreviews field is set.
    */
@@ -2921,6 +2965,105 @@ public interface EnvelopeOrBuilder extends
    * @return The fingerprintTouch.
    */
   io.github.thisisthepy.dsa.control.v1.FingerprintTouch getFingerprintTouch();
+
+  /**
+   * <code>.dsa.control.v1.CheckData check_data = 905;</code>
+   * @return Whether the checkData field is set.
+   */
+  boolean hasCheckData();
+  /**
+   * <code>.dsa.control.v1.CheckData check_data = 905;</code>
+   * @return The checkData.
+   */
+  io.github.thisisthepy.dsa.control.v1.CheckData getCheckData();
+
+  /**
+   * <code>.dsa.control.v1.DataChecked data_checked = 906;</code>
+   * @return Whether the dataChecked field is set.
+   */
+  boolean hasDataChecked();
+  /**
+   * <code>.dsa.control.v1.DataChecked data_checked = 906;</code>
+   * @return The dataChecked.
+   */
+  io.github.thisisthepy.dsa.control.v1.DataChecked getDataChecked();
+
+  /**
+   * <code>.dsa.control.v1.ShellOpen shell_open = 920;</code>
+   * @return Whether the shellOpen field is set.
+   */
+  boolean hasShellOpen();
+  /**
+   * <code>.dsa.control.v1.ShellOpen shell_open = 920;</code>
+   * @return The shellOpen.
+   */
+  io.github.thisisthepy.dsa.control.v1.ShellOpen getShellOpen();
+
+  /**
+   * <code>.dsa.control.v1.ShellInput shell_input = 921;</code>
+   * @return Whether the shellInput field is set.
+   */
+  boolean hasShellInput();
+  /**
+   * <code>.dsa.control.v1.ShellInput shell_input = 921;</code>
+   * @return The shellInput.
+   */
+  io.github.thisisthepy.dsa.control.v1.ShellInput getShellInput();
+
+  /**
+   * <code>.dsa.control.v1.ShellResize shell_resize = 922;</code>
+   * @return Whether the shellResize field is set.
+   */
+  boolean hasShellResize();
+  /**
+   * <code>.dsa.control.v1.ShellResize shell_resize = 922;</code>
+   * @return The shellResize.
+   */
+  io.github.thisisthepy.dsa.control.v1.ShellResize getShellResize();
+
+  /**
+   * <code>.dsa.control.v1.ShellClose shell_close = 923;</code>
+   * @return Whether the shellClose field is set.
+   */
+  boolean hasShellClose();
+  /**
+   * <code>.dsa.control.v1.ShellClose shell_close = 923;</code>
+   * @return The shellClose.
+   */
+  io.github.thisisthepy.dsa.control.v1.ShellClose getShellClose();
+
+  /**
+   * <code>.dsa.control.v1.ShellOutput shell_output = 924;</code>
+   * @return Whether the shellOutput field is set.
+   */
+  boolean hasShellOutput();
+  /**
+   * <code>.dsa.control.v1.ShellOutput shell_output = 924;</code>
+   * @return The shellOutput.
+   */
+  io.github.thisisthepy.dsa.control.v1.ShellOutput getShellOutput();
+
+  /**
+   * <code>.dsa.control.v1.ShellExited shell_exited = 925;</code>
+   * @return Whether the shellExited field is set.
+   */
+  boolean hasShellExited();
+  /**
+   * <code>.dsa.control.v1.ShellExited shell_exited = 925;</code>
+   * @return The shellExited.
+   */
+  io.github.thisisthepy.dsa.control.v1.ShellExited getShellExited();
+
+  /**
+   * <code>.dsa.control.v1.ShellInputTaken shell_input_taken = 926;</code>
+   * @return Whether the shellInputTaken field is set.
+   */
+  boolean hasShellInputTaken();
+  /**
+   * <code>.dsa.control.v1.ShellInputTaken shell_input_taken = 926;</code>
+   * @return The shellInputTaken.
+   */
+  io.github.thisisthepy.dsa.control.v1.ShellInputTaken getShellInputTaken();
 
   public io.github.thisisthepy.dsa.control.v1.Envelope.BodyCase getBodyCase();
 }

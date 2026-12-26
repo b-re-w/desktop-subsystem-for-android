@@ -1,0 +1,15 @@
+# The guest's system languages for a host's settings. The host makes them for the boot
+# (SystemSettings::guest_languages in the host core) and the agent makes them when it connects
+# (SystemSettingsSync.localeTags): both read this file, so they stay the same.
+# Each case is a line of parts between bars: the display languages, the regional format, the clock
+# (12 or 24), the first day of the week (1 is Monday, 0 unknown), and the guest's languages.
+ko-KR,en-US|ko-KR|12|7|ko-KR-u-fw-sun-hc-h12,en-US-u-fw-sun-hc-h12-rg-krzzzz
+ko,en|ko-KR|12|7|ko-u-fw-sun-hc-h12-rg-krzzzz,en-u-fw-sun-hc-h12-rg-krzzzz
+zh-Hant-TW|zh-Hant-TW|12|7|zh-Hant-TW-u-fw-sun-hc-h12
+zh-Hant-TW,en-US|zh-TW|24|1|zh-Hant-TW-u-fw-mon-hc-h23,en-US-u-fw-mon-hc-h23-rg-twzzzz
+en-US|en-GB|24|1|en-US-u-fw-mon-hc-h23-rg-gbzzzz
+es-419|es-MX|12|0|es-419-u-hc-h12-rg-mxzzzz
+en-US|en-150|24|1|en-US-u-fw-mon-hc-h23-rg-150zzzz
+de-DE||24|1|de-DE-u-fw-mon-hc-h23
+de-DE-u-co-phonebk,en-US|de-DE|24|1|de-DE-u-co-phonebk,en-US-u-fw-mon-hc-h23-rg-dezzzz
+|ko-KR|12|7|

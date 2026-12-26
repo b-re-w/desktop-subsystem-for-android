@@ -71,7 +71,8 @@ use crate::video_restore::Restore;
 use crate::video_slots::{PictureSlots, Slot, StreamSlots, SLOTS_PER_STREAM};
 use dsx_transport::accept_wait;
 
-/// The vsock port the guest's codec HAL connects to.
+/// The number the guest's codec HAL is known by,
+/// where one is told that the host serves it.
 pub const VIDEO_PORT: u32 = 5569;
 
 /// How long the host waits for the guest's Hello and its VideoDecoderOpen.
@@ -229,6 +230,35 @@ impl Picture {
     }
 }
 
+/// Picture `id`, whose bytes `fill` writes: into one of the stream's `slots`, where the guest
+/// reads them, or into memory of its own when the stream has none or none is free. `fill` says
+/// whether it wrote the picture whole.
+pub fn place_picture(
+    slots: Option<&StreamSlots>,
+    id: u64,
+    (width, height): (u32, u32),
+    stride: u32,
+    fill: impl Fn(&mut [u8]) -> bool,
+) -> Option<Picture> {
+    let len = Picture::nv12_len(width, height, stride)?;
+    let picture = |nv12, slot| Picture {
+        id,
+        width,
+        height,
+        stride,
+        nv12,
+        slot,
+    };
+    if let Some((slots, slot)) = slots.and_then(|slots| Some((slots, slots.take(len)?))) {
+        if slots.write(&slot, &fill) {
+            return Some(picture(Vec::new(), Some(slot)));
+        }
+        slots.give_back(slot.number);
+    }
+    let mut nv12 = vec![0u8; len];
+    fill(&mut nv12).then(|| picture(nv12, None))
+}
+
 /// What a decoder did on its own since it was last asked, for the stream's log line.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct DecoderReport {
@@ -249,25 +279,18 @@ pub trait VideoDecoder: Send {
     fn drain(&mut self) -> Result<Vec<Picture>, String>;
     /// Drops every packet and picture held, as for a seek.
     fn flush(&mut self);
-    /// What the decoder did since the last call, and resets it. A decoder with nothing of its
-    /// own to say reports nothing.
-    fn take_report(&mut self) -> DecoderReport {
-        DecoderReport::default()
-    }
+    /// What the decoder did since the last call, and resets it.
+    fn take_report(&mut self) -> DecoderReport;
     /// The stream's pictures may go into slots of the shared picture region: a decoder that
     /// can write a picture straight into a slot ([`StreamSlots::take`], [`StreamSlots::write`])
     /// returns it with [`Picture::slot`] set and no bytes, which saves a copy. A decoder that
     /// cannot ignores this, and its pictures are copied into slots for it.
-    fn use_slots(&mut self, slots: Arc<StreamSlots>) {
-        let _ = slots;
-    }
+    fn use_slots(&mut self, slots: Arc<StreamSlots>);
     /// The decoder is about to be dropped: the stream has ended, or it has had no packet for
     /// [`IDLE_AFTER`] and a new decoder is opened when the next one comes. It lets go of
     /// everything it holds now, in the order its platform needs, and says what that was, for
     /// the log.
-    fn release(&mut self) -> Option<String> {
-        None
-    }
+    fn release(&mut self) -> Option<String>;
 }
 
 /// The host's video decoders.
@@ -282,19 +305,17 @@ pub trait VideoDecoders: Send + Sync {
     /// guest opens a decoder again: a host that kept them would hold the memory a video
     /// played with for as long as it runs. Called by [`serve`] each time the last running
     /// connection ends; a decoder may open again at any moment after.
-    fn all_closed(&self) {}
+    fn all_closed(&self);
     /// The slots of the memory this host shares with the guest for decoded pictures, mapped
     /// now; asked when a guest that maps such a region opens a decoder. An error says why
     /// there are none (the host shares no memory with this guest, or cannot map it), and the
     /// stream's pictures then go in their messages.
-    fn picture_slots(&self) -> Result<Arc<PictureSlots>, String> {
-        Err("this host shares no memory with the guest".into())
-    }
+    fn picture_slots(&self) -> Result<Arc<PictureSlots>, String>;
     /// One stream's decoder has been released and dropped, whether or not others still run.
     /// A platform whose decoders share a device gives back what that one decoder left there
     /// (the driver's spare memory, the heap's free blocks): waiting for the last decoder kept a
     /// 4K stream's memory for as long as any other video, however small, was open.
-    fn decoder_closed(&self) {}
+    fn decoder_closed(&self);
 }
 
 /// How long a stream goes without a packet before its decoder is released and dropped, to be
@@ -1639,7 +1660,7 @@ fn run_stream(
 /// Accepts connections on `listener` until `stop` is set, and runs each on a thread of its
 /// own, at most [`MAX_DECODERS`] at once. `log` takes a line for each connection that ends on
 /// an error. A listener that fails sleeps until it can accept again
-/// ([`accept_wait::accept_until_stopped`]): for the guest's VM, until the VM changes; otherwise
+/// ([`accept_wait::accept_until_stopped`]): for the guest, until the guest changes; otherwise
 /// until one of its decoders ends. Each time the last running connection ends, its decoder
 /// already closed, `decoders` hears it ([`VideoDecoders::all_closed`]).
 pub fn serve(

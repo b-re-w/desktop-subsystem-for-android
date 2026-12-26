@@ -39,11 +39,13 @@
 //!
 //! With no reading to turn, the screen's orientation changes nothing, and a Mac's built-in
 //! screen does not turn with the device anyway: nothing is followed, and the screen stays not
-//! turned (the default [`HostSensors::follow_screen`]).
+//! turned.
 
 use std::time::Duration;
 
-use crate::sensors::{HostSensorInfo, HostSensors, ReadingSink, RunningSensor, SensorKind};
+use crate::sensors::{
+    HostSensorInfo, HostSensors, ReadingSink, RunningSensor, ScreenOrientationCell, SensorKind,
+};
 
 /// The Mac's sensors: none that macOS lets a program read.
 #[derive(Debug, Default)]
@@ -64,12 +66,15 @@ impl HostSensors for MacSensors {
             "this Mac has no {kind:?} sensor that macOS lets a program read"
         ))
     }
+
+    /// Nothing is followed: the cell turns the readings of sensors, and a Mac lends none.
+    fn follow_screen(&self, _screen: ScreenOrientationCell) {}
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sensors::{ScreenOrientation, ScreenOrientationCell};
+    use crate::sensors::ScreenOrientation;
     use std::sync::Arc;
 
     #[test]

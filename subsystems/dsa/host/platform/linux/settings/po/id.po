@@ -51,107 +51,8 @@ msgstr "Menghentikan"
 msgid "Not ready"
 msgstr "Belum siap"
 
-msgid "Virtual machine (crosvm)"
-msgstr "Mesin virtual (crosvm)"
-
-msgid "Window manager"
-msgstr "Pengelola jendela"
-
-msgid "Graphics renderer"
-msgstr "Perender grafis"
-
-msgid "App window"
-msgstr "Jendela aplikasi"
-
-msgid "Service"
-msgstr "Layanan"
-
-msgid "Other process"
-msgstr "Proses lain"
-
-msgid "Process {0}, {1} private"
-msgstr "Proses {0}, {1} privat"
-
-msgid "Process {0}, {1} private. Shared by every user of this computer."
-msgstr "Proses {0}, {1} privat. Dipakai bersama oleh semua pengguna komputer ini."
-
-msgid "Apps and system"
-msgstr "Aplikasi dan sistem"
-
-msgid "{0} in memory, {1} compressed"
-msgstr "{0} di memori, {1} terkompresi"
-
-msgid "Google Play services"
-msgstr "Layanan Google Play"
-
-msgid "The Google apps you installed, {0} processes: {1}"
-msgstr "Aplikasi Google yang Anda instal, {0} proses: {1}"
-
 msgid "unknown"
 msgstr "tidak diketahui"
-
-msgid "Cache"
-msgstr "Cache"
-
-msgid "File contents kept in memory. Android drops them when it needs the memory."
-msgstr "Isi berkas yang disimpan di memori. Android membuangnya saat memerlukan memori."
-
-msgid "Kernel caches"
-msgstr "Cache kernel"
-
-msgid "Kernel caches the kernel can free on demand."
-msgstr "Cache kernel yang dapat dibebaskan kernel saat diperlukan."
-
-msgid "Shared memory"
-msgstr "Memori bersama"
-
-msgid "Compressed memory"
-msgstr "Memori terkompresi"
-
-msgid "Holds {0} of pages, compressed"
-msgstr "Menyimpan {0} halaman dalam bentuk terkompresi"
-
-msgid "Free"
-msgstr "Bebas"
-
-msgid "Kernel objects"
-msgstr "Objek kernel"
-
-msgid "Memory the kernel keeps for its own data and cannot reclaim"
-msgstr "Memori yang disimpan kernel untuk datanya sendiri dan tidak dapat diambil kembali"
-
-msgid "Thread stacks"
-msgstr "Stack thread"
-
-msgid "Page tables"
-msgstr "Tabel halaman"
-
-msgid "Kernel mappings (vmalloc)"
-msgstr "Pemetaan kernel (vmalloc)"
-
-msgid "Per-CPU data"
-msgstr "Data per CPU"
-
-msgid "Drivers"
-msgstr "Driver"
-
-msgid "What no counter names, such as GPU and DMA buffers"
-msgstr "Yang tidak tercatat oleh penghitung mana pun, seperti buffer GPU dan DMA"
-
-msgid "Reserved at boot"
-msgstr "Dicadangkan saat boot"
-
-msgid "Kernel code, page structures and buffers, of {0} given; contiguous area {1}"
-msgstr "Kode kernel, struktur halaman, dan buffer, dari {0} yang diberikan; area berurutan {1}"
-
-msgid "Process {0}"
-msgstr "Proses {0}"
-
-msgid "Process {0}, Google Play services"
-msgstr "Proses {0}, layanan Google Play"
-
-msgid "Automatic"
-msgstr "Otomatis"
 
 msgid "The GPU of the primary monitor (recommended)"
 msgstr "GPU monitor utama (disarankan)"
@@ -279,14 +180,20 @@ msgstr "Android menginstal aplikasi untuk: {0}"
 msgid "Android is not running, so what it supports now is not known."
 msgstr "Android tidak berjalan, sehingga dukungannya saat ini tidak diketahui."
 
-msgid "Connected through this computer (NAT). Android apps see it as Wi-Fi, with no data charges."
-msgstr "Terhubung melalui komputer ini (NAT). Aplikasi Android melihatnya sebagai Wi-Fi, tanpa biaya data."
-
-msgid "Connected to this computer's network as a device of its own (advanced networking)."
-msgstr "Terhubung ke jaringan komputer ini sebagai perangkat tersendiri (jaringan lanjutan)."
-
 msgid "Android is not running, so it has no network yet."
 msgstr "Android tidak berjalan, sehingga belum memiliki jaringan."
+
+msgid "Ethernet"
+msgstr "Ethernet"
+
+msgid "Wi-Fi"
+msgstr "Wi-Fi"
+
+msgid "Mobile data"
+msgstr "Data seluler"
+
+msgid "Not connected"
+msgstr "Tidak terhubung"
 
 msgid "The DSA service does not report the network. Update DSA to see it."
 msgstr "Layanan DSA tidak melaporkan jaringan. Perbarui DSA untuk melihatnya."
@@ -627,8 +534,8 @@ msgstr "{0} tidak sampai ke Android. {1}"
 msgid "State"
 msgstr "Keadaan"
 
-msgid "Desktop Subsystem for Android™ runs Android in its own lightweight virtual machine and shows each app in its own window."
-msgstr "Desktop Subsystem for Android™ menjalankan Android di mesin virtual ringan tersendiri dan menampilkan tiap aplikasi di jendelanya sendiri."
+msgid "Desktop Subsystem for Android™ runs Android's kernel as a program of this computer and shows each app in its own window."
+msgstr "Desktop Subsystem for Android™ menjalankan kernel Android sebagai program di komputer ini dan menampilkan setiap aplikasi di jendelanya sendiri."
 
 msgid "Android"
 msgstr "Android"
@@ -675,56 +582,230 @@ msgstr "Tanyakan lagi keadaannya ke layanan DSA."
 msgid "Something went wrong"
 msgstr "Terjadi kesalahan"
 
-msgid "On this computer"
-msgstr "Di komputer ini"
-
-msgid "In use on this computer"
-msgstr "Digunakan di komputer ini"
-
-msgid "The RAM the virtual machine, the window manager, the graphics renderer, the app windows and the service hold now."
-msgstr "RAM yang saat ini dipakai mesin virtual, pengelola jendela, perender grafis, jendela aplikasi, dan layanan."
-
-msgid "Android's VM now"
-msgstr "VM Android saat ini"
-
-msgid "The memory the VM holds on this computer, and how much of it Android uses"
-msgstr "Memori yang dipakai VM di komputer ini, dan berapa banyak yang digunakan Android"
-
-msgid "Inside Android"
-msgstr "Di dalam Android"
-
-msgid "Available to Android"
-msgstr "Tersedia untuk Android"
-
 msgid "Android's kernel"
 msgstr "Kernel Android"
-
-msgid "Largest processes"
-msgstr "Proses terbesar"
 
 msgid "Memory limit"
 msgstr "Batas memori"
 
-msgid "The most memory Android may grow to. Android takes only what it needs and returns the rest at once. Automatic sets no fixed limit: up to this computer's memory less what Linux keeps. Takes effect the next time Android starts."
-msgstr "Memori terbanyak yang dapat dipakai Android. Android hanya mengambil yang diperlukan dan langsung mengembalikan sisanya. Otomatis tidak menetapkan batas tetap: hingga memori komputer ini dikurangi bagian yang disimpan Linux. Berlaku saat Android dimulai berikutnya."
+msgid "In use by Android and DSA"
+msgstr "Dipakai Android dan DSA"
+
+msgid "{0} private + {1} shared"
+msgstr "{0} pribadi + {1} bersama"
+
+msgid "{0} private. What processes share could not be counted."
+msgstr "{0} pribadi. Yang dipakai bersama proses tidak dapat dihitung."
+
+msgid "Private is what each process has alone. Shared is what several processes use together; a list of processes leaves it out or counts it for each."
+msgstr "Pribadi adalah milik satu proses saja. Bersama adalah yang dipakai beberapa proses; daftar proses melewatkannya atau menghitungnya di setiap proses."
+
+msgid "Android's system"
+msgstr "Sistem Android"
+
+msgid "DSA's programs on this computer"
+msgstr "Program DSA di komputer ini"
+
+msgid "In front"
+msgstr "Di depan"
+
+msgid "In the background"
+msgstr "Di latar belakang"
+
+msgid "Cached"
+msgstr "Di cache"
+
+msgid "{0} processes"
+msgstr "{0} proses"
+
+msgid "Show {0} more"
+msgstr "Tampilkan {0} lagi"
+
+msgid "Show fewer"
+msgstr "Tampilkan lebih sedikit"
+
+msgid "The most memory Android may use, if you want to set one. Nothing is reserved: Android takes only what it needs and gives the rest back. Applies from the next start of Android."
+msgstr "Memori paling banyak yang boleh dipakai Android, jika Anda ingin menetapkannya. Tidak ada yang dicadangkan: Android hanya mengambil yang diperlukan dan mengembalikan sisanya. Berlaku mulai Android dinyalakan berikutnya."
+
+msgid "No limit"
+msgstr "Tanpa batas"
+
+msgid "Runs Android's programs and decides what each may reach"
+msgstr "Menjalankan program Android dan menentukan apa yang boleh dijangkau masing-masing"
+
+msgid "Memory programs share"
+msgstr "Memori yang dipakai bersama program"
+
+msgid "Pictures and data that Android's programs hand to each other without copying"
+msgstr "Gambar dan data yang saling diberikan program Android tanpa menyalin"
+
+msgid "Contents of files"
+msgstr "Isi file"
+
+msgid "Parts of Android's files kept so they open at once"
+msgstr "Bagian file Android yang disimpan agar langsung terbuka"
+
+msgid "File names"
+msgstr "Nama file"
+
+msgid "Names of files and folders the kernel remembers, given back when room is needed"
+msgstr "Nama file dan folder yang diingat kernel, dilepas saat ruang diperlukan"
+
+msgid "The kernel's records"
+msgstr "Catatan kernel"
+
+msgid "What it notes about programs, connections and open files"
+msgstr "Yang dicatatnya tentang program, koneksi, dan file yang terbuka"
+
+msgid "Memory maps"
+msgstr "Peta memori"
+
+msgid "Where the memory of each program is"
+msgstr "Letak memori setiap program"
+
+msgid "Kernel stacks"
+msgstr "Tumpukan kernel"
+
+msgid "What the kernel needs for each thread while it works for it"
+msgstr "Yang diperlukan kernel untuk setiap thread selama bekerja untuknya"
+
+msgid "Lent to the graphics renderer"
+msgstr "Dipinjamkan ke perender grafis"
+
+msgid "Pictures and commands that Android and DSA's own programs both use"
+msgstr "Gambar dan perintah yang dipakai Android dan program DSA"
+
+msgid "Held, not in use"
+msgstr "Ditahan, tidak dipakai"
+
+msgid "Free pieces that are too small to give back to this computer"
+msgstr "Potongan kosong yang terlalu kecil untuk dikembalikan ke komputer ini"
+
+msgid "Everything else in the kernel"
+msgstr "Selebihnya di kernel"
+
+msgid "Its code and what no counter names"
+msgstr "Kodenya dan yang tidak disebut penghitung mana pun"
+
+msgid "Memory Android's programs and its kernel share"
+msgstr "Memori bersama program dan kernel"
+
+msgid "The kernel has not said yet what it is used for"
+msgstr "Kernel belum mengatakan dipakai untuk apa"
+
+msgid "Android system"
+msgstr "Sistem Android"
+
+msgid "Keeps apps, windows, notifications and permissions working"
+msgstr "Menjaga aplikasi, jendela, notifikasi, dan izin tetap berjalan"
+
+msgid "Screen composer"
+msgstr "Penyusun layar"
+
+msgid "Puts together what each window shows"
+msgstr "Menyatukan yang ditampilkan setiap jendela"
+
+msgid "App starter"
+msgstr "Pemulai aplikasi"
+
+msgid "Starts every app from a prepared copy, so it opens fast"
+msgstr "Memulai setiap aplikasi dari salinan siap pakai agar cepat terbuka"
+
+msgid "Sound, video and camera"
+msgstr "Suara, video, dan kamera"
+
+msgid "Plays and records for the apps"
+msgstr "Memutar dan merekam untuk aplikasi"
+
+msgid "Connects the apps to the network, Wi-Fi and Bluetooth"
+msgstr "Menghubungkan aplikasi ke jaringan, Wi-Fi, dan Bluetooth"
+
+msgid "Hardware services"
+msgstr "Layanan perangkat keras"
+
+msgid "Lets Android use this computer's screen, sensors, sound and other devices"
+msgstr "Membuat Android dapat memakai layar, sensor, suara, dan perangkat lain komputer ini"
+
+msgid "Storage"
+msgstr "Penyimpanan"
+
+msgid "Looks after files, app installs and shared folders"
+msgstr "Mengurus file, pemasangan aplikasi, dan folder bersama"
+
+msgid "Keys and locks"
+msgstr "Kunci dan penguncian"
+
+msgid "Keeps the apps' keys and checks the screen lock"
+msgstr "Menyimpan kunci aplikasi dan memeriksa kunci layar"
+
+msgid "Notes what happens, to find faults"
+msgstr "Mencatat yang terjadi untuk menemukan kesalahan"
+
+msgid "Basic services"
+msgstr "Layanan dasar"
+
+msgid "Starts Android's services and lets them find each other"
+msgstr "Memulai layanan Android dan membuatnya saling menemukan"
+
+msgid "Contacts, calendar and downloads"
+msgstr "Kontak, kalender, dan unduhan"
+
+msgid "Data that several apps use"
+msgstr "Data yang dipakai beberapa aplikasi"
+
+msgid "Web content"
+msgstr "Konten web"
+
+msgid "Shows web pages inside apps"
+msgstr "Menampilkan halaman web di dalam aplikasi"
+
+msgid "DSA in Android"
+msgstr "DSA di Android"
+
+msgid "Connects Android with this computer: windows, clipboard and files"
+msgstr "Menghubungkan Android dengan komputer ini: jendela, papan klip, dan file"
+
+msgid "Google Play services"
+msgstr "Layanan Google Play"
+
+msgid "What Google apps need: accounts, messages and updates"
+msgstr "Yang diperlukan aplikasi Google: akun, pesan, dan pembaruan"
+
+msgid "Processes without a name yet"
+msgstr "Proses yang belum bernama"
+
+msgid "They have just started, or Android's kernel has not said what they are"
+msgstr "Baru saja dimulai, atau kernel Android belum mengatakan apa itu"
+
+msgid "Window manager"
+msgstr "Pengelola jendela"
+
+msgid "Shows each Android app as a window of this computer"
+msgstr "Menampilkan setiap aplikasi Android sebagai jendela komputer ini"
+
+msgid "Graphics renderer"
+msgstr "Perender grafis"
+
+msgid "Draws the apps' pictures on the graphics card"
+msgstr "Menggambar tampilan aplikasi di kartu grafis"
+
+msgid "App windows"
+msgstr "Jendela aplikasi"
+
+msgid "A program for each open app window"
+msgstr "Satu program untuk setiap jendela aplikasi yang terbuka"
+
+msgid "DSA service"
+msgstr "Layanan DSA"
+
+msgid "Starts and stops Android for every user of this computer and answers the settings app"
+msgstr "Memulai dan menghentikan Android untuk semua pengguna komputer ini dan menjawab aplikasi pengaturan"
 
 msgid "The memory could not be measured"
 msgstr "Memori tidak dapat diukur"
 
-msgid "{0}: used by Android {1}, free, not yet returned {2}"
-msgstr "{0}: dipakai Android {1}, bebas tetapi belum dikembalikan {2}"
-
 msgid "Android is not running, so it takes no memory on this computer."
 msgstr "Android tidak berjalan, sehingga tidak memakai memori di komputer ini."
-
-msgid "No report yet. Android reports how it uses its memory a few minutes after it starts."
-msgstr "Belum ada laporan. Android melaporkan penggunaan memorinya beberapa menit setelah dimulai."
-
-msgid "Reported {0} seconds ago"
-msgstr "Dilaporkan {0} detik yang lalu"
-
-msgid "{0} available of {1}"
-msgstr "{0} tersedia dari {1}"
 
 msgid "Render GPU"
 msgstr "GPU render"
@@ -975,41 +1056,53 @@ msgstr "Kembali ke bawaan. Mulai ulang Android untuk menggunakannya sekarang."
 msgid "Android started again with this identity."
 msgstr "Android dimulai lagi dengan identitas ini."
 
-msgid "Android's network"
-msgstr "Jaringan Android"
-
 msgid "Connection"
 msgstr "Koneksi"
-
-msgid "Address"
-msgstr "Alamat"
 
 msgid "DNS"
 msgstr "DNS"
 
-msgid "Answered by this computer's resolver, so its hosts file, VPN and DNS filters apply to Android apps."
-msgstr "Dijawab oleh resolver komputer ini, sehingga berkas hosts, VPN, dan filter DNS-nya berlaku untuk aplikasi Android."
+msgid "Ports apps are listening on"
+msgstr "Port yang didengarkan aplikasi"
 
-msgid "This computer's resolver does not answer, so Android asks the network's DNS servers: {0}"
-msgstr "Resolver komputer ini tidak menjawab, sehingga Android bertanya ke server DNS jaringan: {0}"
+msgid "Programs outside Android reach an open port at localhost. Each port is closed until you open it, and your choice is kept until the app is uninstalled. Closing a port refuses new connections; connections that are already open go on."
+msgstr "Program di luar Android menjangkau port yang terbuka di localhost. Setiap port tertutup sampai Anda membukanya, dan pilihan Anda disimpan sampai aplikasi dihapus instalannya. Menutup port akan menolak koneksi baru; koneksi yang sudah terbuka tetap berjalan."
 
-msgid "Gateway"
-msgstr "Gateway"
+msgid "No app listens on a port now."
+msgstr "Tidak ada aplikasi yang mendengarkan di port saat ini."
 
-msgid "Advanced networking is not in use"
-msgstr "Jaringan lanjutan tidak digunakan"
+msgid "{0}, port {1}"
+msgstr "{0}, port {1}"
+
+msgid "Unknown Android program"
+msgstr "Program Android tidak dikenal"
+
+msgid "Open at {0}"
+msgstr "Terbuka di {0}"
+
+msgid "Closed"
+msgstr "Tertutup"
+
+msgid "Not open: something else uses {0}. Choose another port."
+msgstr "Tidak terbuka: {0} sudah digunakan. Pilih port lain."
+
+msgid "Opens at {0} when the app listens again"
+msgstr "Terbuka di {0} saat aplikasi mendengarkan lagi"
+
+msgid "The app does not listen at localhost, so this port cannot be opened."
+msgstr "Aplikasi tidak mendengarkan di localhost, jadi port ini tidak dapat dibuka."
+
+msgid "It is not known which app this is, so its port cannot be opened."
+msgstr "Tidak diketahui aplikasi apa ini, jadi portnya tidak dapat dibuka."
+
+msgid "The switch is for all of these apps, as they share one Android user."
+msgstr "Sakelar ini berlaku untuk semua aplikasi ini karena berbagi satu pengguna Android."
+
+msgid "Port at localhost"
+msgstr "Port di localhost"
 
 msgid "Restart Android to apply"
 msgstr "Mulai ulang Android untuk menerapkan"
-
-msgid "The change applies the next time Android starts. Stop Android on the General page, then open an app."
-msgstr "Perubahan berlaku saat Android dimulai berikutnya. Hentikan Android di halaman Umum, lalu buka aplikasi."
-
-msgid "Advanced networking"
-msgstr "Jaringan lanjutan"
-
-msgid "Off by default. When on, Android joins this computer's network as a device of its own. Other devices on the network and Android apps can then reach each other directly. Programs on this computer can always reach a server in Android at the address above."
-msgstr "Nonaktif secara bawaan. Jika aktif, Android bergabung ke jaringan komputer ini sebagai perangkat tersendiri. Perangkat lain di jaringan dan aplikasi Android lalu dapat saling terhubung secara langsung. Program di komputer ini selalu dapat menjangkau server di Android melalui alamat di atas."
 
 msgid "Trusted certificates"
 msgstr "Sertifikat tepercaya"
@@ -1901,24 +1994,6 @@ msgstr "Mengunduh dan memasang…"
 
 msgid "Not installed: {0}"
 msgstr "Tidak terpasang: {0}"
-
-msgid "Memory that several processes use together, such as window images and graphics buffers. It is freed when the apps using it close."
-msgstr "Memori yang dipakai bersama oleh beberapa proses, seperti gambar jendela dan buffer grafis. Dilepas saat aplikasi yang memakainya ditutup."
-
-msgid "Memory nothing uses right now. Android hands it back to the PC, so it does not take up the PC's RAM."
-msgstr "Memori yang saat ini tidak dipakai apa pun. Android mengembalikannya ke PC, jadi tidak memakan RAM PC."
-
-msgid "Working space the kernel keeps for every running thread. It shrinks as apps close."
-msgstr "Ruang kerja yang disimpan kernel untuk setiap thread yang berjalan. Mengecil saat aplikasi ditutup."
-
-msgid "The maps that tell the processor where each app's memory is in RAM. They shrink as apps close."
-msgstr "Peta yang memberi tahu prosesor letak memori setiap aplikasi di RAM. Mengecil saat aplikasi ditutup."
-
-msgid "Large buffers the kernel and its drivers set aside, for graphics among others. They are freed when no longer needed."
-msgstr "Buffer besar yang disisihkan kernel dan drivernya, antara lain untuk grafis. Dilepas saat tidak diperlukan lagi."
-
-msgid "Data the kernel keeps once for each processor core. Its size is fixed when Android starts."
-msgstr "Data yang disimpan kernel satu untuk setiap inti prosesor. Ukurannya ditetapkan saat Android mulai."
 
 msgid "Games"
 msgstr "Game"

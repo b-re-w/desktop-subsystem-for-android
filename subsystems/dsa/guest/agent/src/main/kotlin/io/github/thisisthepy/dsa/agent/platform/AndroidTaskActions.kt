@@ -20,6 +20,7 @@ import io.github.thisisthepy.dsa.agent.requests.SettingsPage
 import io.github.thisisthepy.dsa.agent.requests.TaskActions
 import io.github.thisisthepy.dsa.agent.tasks.ScreenDp
 import io.github.thisisthepy.dsa.agent.tasks.TaskBounds
+import io.github.thisisthepy.dsa.agent.tasks.TaskTokens
 import io.github.thisisthepy.dsa.agent.windowing.InsetsSourceForm
 import io.github.thisisthepy.dsa.agent.windowing.WINDOWING_MODE_FREEFORM
 import java.lang.reflect.InvocationTargetException
@@ -28,6 +29,7 @@ import java.lang.reflect.InvocationTargetException
 class AndroidTaskActions(
     private val context: Context,
     private val log: Log,
+    private val tokens: TaskTokens,
 ) : TaskActions {
     private val themes = FullScreenThemes(context, log)
     private var warnedNoDensity = false
@@ -678,26 +680,23 @@ class AndroidTaskActions(
     /**
      * The task's window container token (TaskInfo.token, not in the SDK). A task keeps its
      * token for as long as it lives, and a task ID is not given to another task while the
-     * guest runs, so the tokens are kept: a resize then asks the framework for nothing before
-     * its transaction. Reading the running tasks is a binder call that waits for the window
-     * manager's lock and builds every task's description; on a busy guest it is one more wait
-     * between a new size and the window manager, on the thread the size waits on. The tasks are
-     * read again only for a task not seen yet, and the tokens of tasks that ended go then.
+     * guest runs, so each read of the tasks leaves them in [tokens]: a resize, the first one of
+     * a new task included, then asks the framework for nothing before its transaction. Reading
+     * the running tasks is a binder call that waits for the window manager's lock and builds
+     * every task's description; on a busy guest it is one more wait between a new size and the
+     * window manager, on the thread the size waits on. The tasks are read here only for a task
+     * the last read did not have.
      */
     private fun taskToken(taskId: Int): Any? {
-        tokens[taskId]?.let { return it }
+        tokens.of(taskId)?.let { return it }
         @Suppress("DEPRECATION")
         val running = context.getSystemService(ActivityManager::class.java).getRunningTasks(MAX_TASKS)
         val field = Class.forName("android.app.TaskInfo").getField("token")
         val read = HashMap<Int, Any>()
         for (info in running) field.get(info)?.let { read[info.taskId] = it }
-        tokens = read
+        tokens.read(read)
         return read[taskId]
     }
-
-    /** Each running task's window container token, as [taskToken] last read them. */
-    @Volatile
-    private var tokens: Map<Int, Any> = emptyMap()
 
     /**
      * The window organizer controller, read once: it is the window manager's, which lives as

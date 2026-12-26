@@ -53,6 +53,10 @@ pub const CAPTION_STAGE: &str = "app.caption";
 /// commit that placed the buttons there.
 pub const CAPTION_DRAWN_STAGE: &str = "app.caption_drawn";
 
+/// The resize trace stage of a title bar that the thread that shows the frames sent for a
+/// window whose edge is dragged: how long that took, with the window's thread not waiting.
+pub const CAPTION_SENT_STAGE: &str = "app.caption_sent";
+
 /// The image's column that holds only the band's fill (transparent when the band has none).
 /// It is at the same place in every image, so a placement committed for one image shows the
 /// fill of any image drawn after it.
@@ -120,6 +124,114 @@ pub struct CaptionImage {
     /// Rows of premultiplied BGRA pixels, [`CaptionPieces::size`].
     pub pixels: Vec<u8>,
     pub pieces: CaptionPieces,
+}
+
+impl CaptionImage {
+    /// Whether `shown`, placed for the width this image was drawn for, shows the same title bar
+    /// as this image does: the fill column and the buttons' slots are the same pixels, and so is
+    /// the band up to where the buttons begin. Where the band of `shown` ends short of them, the
+    /// stretched fill column shows, so this image must hold just the fill there.
+    pub fn shown_by(&self, shown: &CaptionImage) -> bool {
+        let band = self.pieces.band;
+        if (CaptionPieces {
+            band,
+            ..shown.pieces
+        }) != self.pieces
+        {
+            return false;
+        }
+        let row_bytes = |image: &CaptionImage| image.pieces.size().0 as usize * 4;
+        let (row, shown_row) = (row_bytes(self), row_bytes(shown));
+        let rows = self.pieces.height as usize;
+        if row == 0 || self.pixels.len() < row * rows || shown.pixels.len() < shown_row * rows {
+            return false;
+        }
+        let start = self.pieces.band_start() as usize * 4;
+        let seen = band.saturating_sub(self.pieces.buttons) as usize * 4;
+        let both = start + seen.min(shown.pieces.band as usize * 4);
+        self.pixels
+            .chunks_exact(row)
+            .zip(shown.pixels.chunks_exact(shown_row))
+            .take(rows)
+            .all(|(new, old)| {
+                let at = FILL_COLUMN as usize * 4;
+                let fill = &new[at..at + 4];
+                // The fill over itself is the fill only when it is opaque or not there.
+                let fill_alone = fill[3] == 0xFF || fill == [0; 4];
+                new[..both] == old[..both]
+                    && (both == start + seen
+                        || (fill_alone
+                            && new[both..start + seen]
+                                .chunks_exact(4)
+                                .all(|pixel| pixel == fill)))
+            })
+    }
+}
+
+/// What a window does with a title bar drawn again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CaptionStep {
+    /// The image handed over last shows the same title bar at the new width: its visuals only
+    /// move, which the commit of the window's content did.
+    Move,
+    /// The image goes to the compositor from the thread that shows the frames, and the window's
+    /// thread goes on.
+    SendLater,
+    /// The image goes to the compositor now, and the window's thread waits for it.
+    SendNow,
+}
+
+/// What the window does with `image`, `handed` being the image it handed over last, if that one
+/// is on its way or shown. Only a drag of the window's edge (`edge_drag`) moves the title bar
+/// alone or sends it later: every other change of the window shows its title bar before it goes
+/// on.
+pub fn caption_step(
+    edge_drag: bool,
+    handed: Option<&CaptionImage>,
+    image: &CaptionImage,
+) -> CaptionStep {
+    if !edge_drag {
+        CaptionStep::SendNow
+    } else if handed.is_some_and(|handed| image.shown_by(handed)) {
+        CaptionStep::Move
+    } else {
+        CaptionStep::SendLater
+    }
+}
+
+/// The order in which one window's title bars go to the compositor from its two threads. The
+/// compositor shows them in the order they were sent; the answers may be taken in out of order,
+/// and only the newest one's says how the image shown is laid out.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct CaptionTurns {
+    newest: u64,
+    owed: bool,
+}
+
+impl CaptionTurns {
+    /// The newest title bar is to be sent by the thread that shows the frames. Returns whether
+    /// that thread has to be told: not when it has yet to send an older one, in whose place it
+    /// sends the newest.
+    pub fn owe(&mut self) -> bool {
+        !std::mem::replace(&mut self.owed, true)
+    }
+
+    /// A title bar is sent now. One owed until then is older and is not sent any more.
+    pub fn send(&mut self) -> u64 {
+        self.owed = false;
+        self.newest += 1;
+        self.newest
+    }
+
+    /// The turn of the title bar that is owed, now that it is sent; `None` when none is.
+    pub fn take_owed(&mut self) -> Option<u64> {
+        self.owed.then(|| self.send())
+    }
+
+    /// Whether no title bar was sent after the one of `turn`.
+    pub fn is_newest(&self, turn: u64) -> bool {
+        self.newest == turn
+    }
 }
 
 /// The width of the slot that holds the buttons of a title bar laid out as `layout`: as wide as
@@ -255,6 +367,8 @@ pub struct CaptionFollow {
     /// A width the buttons moved to with the content, and when that was committed, until the
     /// band is drawn at that width.
     owed: Option<(Instant, u32)>,
+    /// Whether the placement last set still waits for a commit.
+    uncommitted: bool,
 }
 
 impl CaptionFollow {
@@ -291,6 +405,7 @@ impl CaptionFollow {
         self.pieces = Some(pieces);
         let placement = place_caption(pieces, width, restores);
         self.placed = Some(placement);
+        self.uncommitted = false;
         let behind = match self.owed {
             Some((at, owed)) if owed == pieces.band => {
                 self.owed = None;
@@ -314,10 +429,21 @@ impl CaptionFollow {
         Some(placement)
     }
 
+    /// The image shown stays for a window `width` pixels wide, since one drawn for that width
+    /// looks the same ([`CaptionStep::Move`]). Returns the placement the caller commits now, or
+    /// `None` when the content's commit carried it.
+    pub fn kept(&mut self, width: u32, restores: bool) -> Option<CaptionPlacement> {
+        self.owed = None;
+        let left = std::mem::take(&mut self.uncommitted);
+        self.resized(width, restores)
+            .or_else(|| self.placed.filter(|_| left))
+    }
+
     /// The content's commit that carried `placement` went out at `now` (`committed`), or did
     /// not and the next commit carries it. Returns the resize trace line's detail.
     pub fn moved(&mut self, placement: CaptionPlacement, committed: bool, now: Instant) -> String {
         let band = self.pieces.map_or(0, |pieces| pieces.band);
+        self.uncommitted = !committed;
         if committed && band != placement.width {
             self.owed = Some((now, placement.width));
         }
@@ -513,6 +639,129 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The title bar of a window `width` pixels wide whose name is `name` pixels wide, cut to
+    /// the room there is.
+    fn named(width: u32, name: u32, fill: Option<u32>, state: &CaptionState) -> CaptionImage {
+        let layout = layout(width, 96);
+        let icon = icon(&layout);
+        let title = layout.title_rect().map(|(_, _, room, height)| {
+            (0..room * height)
+                .map(|i| if i % room < name { 200 } else { 0 })
+                .collect::<Vec<u8>>()
+        });
+        let content = TitleBarContent {
+            fill,
+            icon: Some(&icon),
+            title: title.as_deref(),
+            app_drawn: false,
+            back: None,
+        };
+        let palette = CaptionPalette::of(CaptionTone::DarkGlyphs);
+        let slot = buttons_slot(&layout, 192, 0);
+        paint_caption_image(&layout, 96, &palette, state, &content, slot)
+    }
+
+    #[test]
+    fn fr4_a_title_bar_only_moves_in_an_edge_drag_when_it_looks_the_same_at_the_new_width() {
+        let state = &STATES[0];
+        for fill in [Some(FILL), None] {
+            for old in [260, 300, 800, 812, 1600] {
+                for new in [240, 260, 300, 780, 800, 1601, 2880] {
+                    let (before, after) =
+                        (named(old, 90, fill, state), named(new, 90, fill, state));
+                    let placement = place_caption(before.pieces, new, state.maximized);
+                    let same = composed(&before, placement, new)
+                        == composed(&after, place_caption(after.pieces, new, false), new);
+                    assert_eq!(
+                        caption_step(true, Some(&before), &after) == CaptionStep::Move,
+                        same,
+                        "{old} to {new} px, fill {fill:?}"
+                    );
+                }
+            }
+            // The whole name fits at both widths.
+            assert_eq!(
+                caption_step(
+                    true,
+                    Some(&named(800, 90, fill, state)),
+                    &named(1601, 90, fill, state)
+                ),
+                CaptionStep::Move
+            );
+            // The name is cut at the new width, and is whole again at the next.
+            for (old, new) in [(800, 240), (240, 800)] {
+                assert_eq!(
+                    caption_step(
+                        true,
+                        Some(&named(old, 90, fill, state)),
+                        &named(new, 90, fill, state)
+                    ),
+                    CaptionStep::SendLater
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn fr4_a_title_bar_that_changed_or_was_never_handed_over_is_sent() {
+        let first = named(800, 90, Some(FILL), &STATES[0]);
+        assert_eq!(caption_step(true, None, &first), CaptionStep::SendLater);
+        // A button under the pointer, another colour, another name.
+        for other in [
+            named(812, 90, Some(FILL), &STATES[2]),
+            named(812, 90, Some(0xFF20_6040), &STATES[0]),
+            named(812, 70, Some(FILL), &STATES[0]),
+        ] {
+            assert_eq!(
+                caption_step(true, Some(&first), &other),
+                CaptionStep::SendLater
+            );
+        }
+    }
+
+    #[test]
+    fn fr4_outside_an_edge_drag_the_title_bar_is_sent_at_once_as_before() {
+        let first = named(800, 90, Some(FILL), &STATES[0]);
+        let wider = named(1600, 90, Some(FILL), &STATES[0]);
+        for handed in [None, Some(&first)] {
+            assert_eq!(caption_step(false, handed, &wider), CaptionStep::SendNow);
+        }
+    }
+
+    #[test]
+    fn fr4_the_title_bar_sent_last_is_the_one_whose_layout_counts() {
+        let mut turns = CaptionTurns::default();
+        assert_eq!(turns.take_owed(), None);
+        assert!(turns.owe());
+        assert!(!turns.owe(), "told already: the newest goes in its place");
+        let later = turns.take_owed().expect("one is owed");
+        assert_eq!(turns.take_owed(), None);
+        assert!(turns.is_newest(later));
+        // The window's own thread sends one while the answer to that one is on its way.
+        let now = turns.send();
+        assert!(!turns.is_newest(later));
+        assert!(turns.is_newest(now));
+        // One owed when a newer one is sent at once is not sent after it.
+        assert!(turns.owe());
+        turns.send();
+        assert_eq!(turns.take_owed(), None);
+    }
+
+    #[test]
+    fn fr4_a_title_bar_that_stays_is_placed_by_the_contents_commit_or_by_its_own() {
+        let image = named(800, 90, Some(FILL), &STATES[0]);
+        let mut follow = CaptionFollow::new();
+        follow.drawn(image.pieces, 800, false, Instant::now());
+        let moved = follow.resized(812, false).expect("a new width");
+        follow.moved(moved, true, Instant::now());
+        assert_eq!(follow.kept(812, false), None);
+        // The content's commit did not go out: this one carries it, once.
+        let moved = follow.resized(820, false).expect("a new width");
+        follow.moved(moved, false, Instant::now());
+        assert_eq!(follow.kept(820, false), Some(moved));
+        assert_eq!(follow.kept(820, false), None);
     }
 
     #[test]

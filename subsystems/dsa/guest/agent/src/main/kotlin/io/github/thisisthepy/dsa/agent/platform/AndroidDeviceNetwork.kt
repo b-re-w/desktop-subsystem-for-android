@@ -12,6 +12,7 @@ import android.net.NetworkScore
 import android.net.ProxyInfo
 import android.net.RouteInfo
 import android.net.TransportInfo
+import android.net.wifi.SupplicantState
 import android.net.wifi.WifiInfo
 import android.os.Looper
 import io.github.thisisthepy.dsa.agent.network.Carrier
@@ -72,19 +73,37 @@ class AndroidDeviceNetwork(private val context: Context, private val looper: Loo
             Carrier.CELLULAR -> NetworkCapabilities.TRANSPORT_CELLULAR
         }
         type.getMethod("addTransportType", Int::class.java).invoke(builder, transport)
-        // What the host calls a bar is a fifth of the way from -100 to -50 dBm.
-        val signal = network.bars?.let { it * 10 - 100 }
-        signal?.let { type.getMethod("setSignalStrength", Int::class.java).invoke(builder, it) }
+        network.dbm?.let { type.getMethod("setSignalStrength", Int::class.java).invoke(builder, it) }
         if (network.carrier == Carrier.WIFI) {
-            val wifi = WifiInfo.Builder()
-            network.ssid?.let {
-                wifi.setSsid(it.toByteArray())
-                type.getMethod("setSsid", String::class.java).invoke(builder, "\"$it\"")
-            }
-            signal?.let { wifi.setRssi(it) }
-            type.getMethod("setTransportInfo", TransportInfo::class.java).invoke(builder, wifi.build())
+            network.ssid?.let { type.getMethod("setSsid", String::class.java).invoke(builder, "\"$it\"") }
+            type.getMethod("setTransportInfo", TransportInfo::class.java).invoke(builder, wifi(network))
         }
         return type.getMethod("build").invoke(builder) as NetworkCapabilities
+    }
+
+    /**
+     * The Wi-Fi as the Wi-Fi service describes one it joined. Its name, access point and number are
+     * taken out by the framework for an app that may not know the location.
+     */
+    private fun wifi(network: DeviceNetwork): WifiInfo {
+        val builder = WifiInfo.Builder().setNetworkId(NETWORK_ID)
+        network.ssid?.let { builder.setSsid(it.toByteArray()) }
+        network.link.bssid?.let { builder.setBssid(it) }
+        network.dbm?.let { builder.setRssi(it) }
+        val wifi = builder.build()
+        fun set(name: String, value: Int) {
+            if (value > 0) WifiInfo::class.java.getMethod(name, Int::class.java).invoke(wifi, value)
+        }
+        set("setFrequency", network.link.mhz)
+        set("setLinkSpeed", network.link.txMbps)
+        set("setTxLinkSpeedMbps", network.link.txMbps)
+        set("setRxLinkSpeedMbps", network.link.rxMbps)
+        WifiInfo::class.java.getMethod("setSupplicantState", SupplicantState::class.java)
+            .invoke(wifi, SupplicantState.COMPLETED)
+        network.addresses.firstOrNull { it.address is Inet4Address }?.let {
+            WifiInfo::class.java.getMethod("setInetAddress", InetAddress::class.java).invoke(wifi, it.address)
+        }
+        return wifi
     }
 
     private fun link(network: DeviceNetwork) = LinkProperties().apply {
@@ -118,6 +137,9 @@ class AndroidDeviceNetwork(private val context: Context, private val looper: Loo
 
         /** The guest's own names and addresses, which no proxy is asked for. */
         val HERE = listOf("localhost", "127.0.0.1", "::1")
+
+        /** The number of the one network the Wi-Fi service knows. */
+        const val NETWORK_ID = 0
 
         /** What the framework gives a Wi-Fi that works. */
         const val SCORE = 60

@@ -1,12 +1,32 @@
 # SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
 always-$(KBUILD_BUILTIN) := vmlinux.lds
 
-obj-y := setup.o process.o time.o irq.o ptrace.o guest.o syscall.o syscall_table.o \
-	 pass.o device.o
+obj-y := setup.o process.o time.o irq.o end.o ptrace.o guest.o ran.o syscall.o syscall_table.o \
+	 pass.o pass_here.o device.o nvidia.o limits.o look.o
+obj-$(CONFIG_CFS_BANDWIDTH) += quota.o
+obj-$(CONFIG_PSI) += pressure.o
+obj-$(CONFIG_HOSTED_TEST_PRESSURE) += pressure_test.o
+obj-$(CONFIG_HOSTED_TEST_SPENT) += spent.o
 obj-$(CONFIG_TTY) += console.o
 obj-$(CONFIG_SMP) += smp.o
+obj-$(CONFIG_HOSTED_LOCK_WAIT) += lock_wait.o
+obj-$(CONFIG_HOSTED_TEST_LOCK_WAIT) += lock_wait_test.o
+# The compile check builds these files in a kernel without their options too.
+CFLAGS_quota.o := -DCONFIG_CFS_BANDWIDTH=1
+CFLAGS_lock_wait.o := -DCONFIG_HOSTED_LOCK_WAIT=1
+CFLAGS_lock_wait_test.o := -DCONFIG_HOSTED_LOCK_WAIT=1
+obj-$(CONFIG_CGROUPS) += freeze.o
 obj-$(CONFIG_HW_RANDOM) += hwrng.o
+obj-$(CONFIG_HOSTED_MEMFD_ASHMEM) += memfd_ashmem.o
+obj-$(CONFIG_HOSTED_LAST_LINES) += last_lines.o
+obj-$(CONFIG_HOSTED_PROGRAM_NAMES) += program.o
+obj-$(CONFIG_HOSTED_TEST_PROGRAM_NAMES) += program_test.o
 obj-$(CONFIG_PERF_EVENTS) += callchain.o
+obj-$(CONFIG_HOSTED_FENCE) += fence.o
+ifeq ($(CONFIG_DRM)$(CONFIG_TRACING),yy)
+obj-y += drm_trace.o
+obj-$(CONFIG_HOSTED_TEST_MEMORY) += drm_trace_test.o
+endif
 
 # What the host's processor is: its registers, how a task's stack is switched and an interrupt
 # taken, its signal frames, its breakpoints, and what /proc/cpuinfo says of it.
@@ -44,7 +64,7 @@ obj-$(CONFIG_PROC_FS) += cpuinfo_$(cpu).o
 obj-$(CONFIG_PERF_EVENTS) += perf_regs_$(cpu).o
 obj-$(CONFIG_HAVE_HW_BREAKPOINT) += hw_breakpoint_$(cpu).o
 obj-$(CONFIG_UPROBES) += uprobes.o uprobes_$(cpu).o
-obj-$(CONFIG_HOSTED_X86_64) += syscall_x86_64.o
+obj-$(CONFIG_HOSTED_X86_64) += syscall_x86_64.o door_x86_64.o inside_x86_64.o
 obj-$(CONFIG_HOSTED_ARM64) += cpu_arm64.o abi_arm64.o
 
 ifdef CONFIG_HOSTED_X86_64

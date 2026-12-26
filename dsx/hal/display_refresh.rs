@@ -3,27 +3,17 @@
 //!
 //! The session turns that rate into the one the guest's display runs at, by the guest's own
 //! rule (the rates its display offers, the host's battery saver). What is shared is the
-//! reading: which monitor counts ([`fastest`]), how a display mode's rate and scale become
-//! whole numbers ([`hz_from_mode_rate`], [`dpi_from_mode`]), and the follow that hands each
-//! reading to the session ([`follow_monitors`]).
+//! reading: which monitor counts ([`fastest`]) and how a display mode's rate and scale become
+//! whole numbers ([`hz_from_mode_rate`], [`dpi_from_mode`]). The host says when its displays
+//! changed; nothing reads them on a timer.
 //!
-//! Nothing here names a host operating system API. A host that reads its displays in the
-//! subsystem's service has its reading in its own adapter (`host`).
+//! Nothing here names a host operating system API. A host that reads its displays in one of the
+//! subsystem's programs has its reading in its own adapter (`host`).
 
-// The host's displays, read where the service runs in the user's login session.
+// The host's displays, read where a program runs in the user's login session.
 #[cfg(target_os = "macos")]
 #[path = "display_refresh.macos.rs"]
 pub mod host;
-
-use std::sync::Weak;
-use std::time::Duration;
-
-/// A guest's session as the follow sees it: what it hands the session.
-pub trait MonitorRefresh: Send + Sync {
-    /// The refresh rate of the user's fastest monitor, in hertz. The session tells the guest
-    /// only what changed.
-    fn set_monitor_refresh(&self, hz: u32);
-}
 
 /// The fastest of `rates`, in hertz, ignoring the zeros a platform gives for a rate it does
 /// not know. `None` when none is known.
@@ -48,32 +38,6 @@ pub fn dpi_from_mode(pixel_width: usize, width: usize) -> Option<u32> {
     }
     let scale = pixel_width as f64 / width as f64;
     Some((scale * 96.0).round().clamp(1.0, f64::from(u32::MAX)) as u32)
-}
-
-/// How often [`follow_monitors`] reads the monitors. A monitor's rate changes only when the
-/// user changes it or plugs in another, so a few seconds late is soon enough; the battery
-/// saver, which needs to be quick, comes with the host's power instead.
-pub const MONITOR_POLL: Duration = Duration::from_secs(2);
-
-/// Reads the user's fastest monitor with `read` every `every`, and hands each rate to the
-/// session, which tells the guest only what changed. A read that knows no monitor leaves the
-/// last rate. Returns once the session is gone; run it on a thread of its own.
-pub fn follow_monitors<S: MonitorRefresh + ?Sized>(
-    session: Weak<S>,
-    mut read: impl FnMut() -> Option<u32>,
-    every: Duration,
-) {
-    loop {
-        let rate = read();
-        let Some(session) = session.upgrade() else {
-            return;
-        };
-        if let Some(hz) = rate {
-            session.set_monitor_refresh(hz);
-        }
-        drop(session);
-        std::thread::sleep(every);
-    }
 }
 
 #[cfg(test)]

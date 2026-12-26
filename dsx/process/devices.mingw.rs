@@ -5,13 +5,13 @@
 //! Windows' privacy settings decide what the guest may use, and Windows shows that this program
 //! uses it.
 //!
-//! Each app's sound plays as that app in Windows' volume mixer, under its name and the icon of
-//! its own window program, at the volume the guest gives it, and a volume the user sets there
-//! goes back to the guest. Which app each output plays comes from the host's service over a
-//! channel of its own ([`Names::app_audio`]), which this program opens when the guest first
+//! Each app's sound plays as that app in Windows' volume mixer, under its name and its icon, at
+//! the volume the guest gives it, and a volume the user sets there goes back to the guest. Which
+//! app each output plays, and where its icon is, comes from the host's service over a channel of
+//! its own ([`Names::app_audio`]), which this program opens when the guest first
 //! opens its sound, the service being there by then.
 
-use super::{app_name, FollowingApps, Log, AUDIO, CAMERA, VIDEO};
+use super::{FollowingApps, Log, AUDIO, CAMERA, VIDEO};
 use dsx_hal::app_audio::AppVolumes;
 use dsx_hal::audio::host::{DefaultOutput, MixerNames};
 use dsx_hal::audio::AudioDevice;
@@ -21,8 +21,7 @@ use dsx_hal::sensors::host::WindowsSensors;
 use dsx_hal::video::host::MediaFoundationDecoders;
 use dsx_kernel::links::served::ServedListener;
 use dsx_transport::{Listener, Stop};
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 /// What the subsystem calls things the user sees.
 #[derive(Clone)]
@@ -36,11 +35,29 @@ pub struct Names {
     /// The pipe of the host's service that says which app each output of the guest's sound
     /// plays, and takes the volumes the user sets; without it every app plays as one line.
     pub app_audio: Option<String>,
-    /// The folder of the apps' own window programs (`<folder>/<package>/<name>.exe`), whose
-    /// icons the apps' lines show.
-    pub app_programs: Option<PathBuf>,
-    /// The resource ID of the icon group in those programs.
-    pub icon_group: u16,
+    /// The pipe of the host's service that is told where the guest's programs listen for
+    /// connections.
+    pub listening_ports: Option<String>,
+    /// The pipe of the host's service that asks what the guest's memory is, when the user's
+    /// memory is counted.
+    pub kernel_memory: Option<String>,
+    /// The pipe of the host's service that says which program the guest's processes of a name run
+    /// from. Without it they all run from the one program.
+    pub guest_programs: Option<String>,
+    /// The user whose program the service at those pipes is; `None` for the host's own service.
+    pub service_user: Option<String>,
+}
+
+impl Names {
+    /// What connects to the service at one of those pipes.
+    pub fn service_connector(&self) -> super::ConnectService {
+        match self.service_user.clone() {
+            None => Arc::new(crate::service_pipe::connect),
+            Some(user) => {
+                Arc::new(move |place| crate::service_pipe::connect_to_users(place, &user))
+            }
+        }
+    }
 }
 
 /// Serves the device the guest calls `name` on this thread, as long as the process lasts.
@@ -55,12 +72,9 @@ pub(super) fn serve(
     match name {
         AUDIO => {
             let volumes = AppVolumes::new();
-            let _ = APP_PROGRAMS.set(names.app_programs.clone());
             let mixer = MixerNames {
                 shared_label: Box::leak(names.sound.clone().into_boxed_str()),
                 session_prefix: Box::leak(names.sound_identity.clone().into_boxed_str()),
-                program: app_program,
-                icon_group: names.icon_group,
             };
             let device: Arc<dyn AudioDevice> = Arc::new(DefaultOutput::new(
                 Arc::clone(&log),
@@ -73,7 +87,7 @@ pub(super) fn serve(
                 volumes,
                 build.clone(),
                 Arc::clone(&log),
-                crate::service_pipe::connect,
+                names.service_connector(),
             );
             let listener: &mut dyn Listener = &mut listener;
             dsx_hal::audio::serve_port(listener, device, &build, &stop, log);
@@ -83,7 +97,7 @@ pub(super) fn serve(
             let decoders = MediaFoundationDecoders::lazy(
                 Box::new(move |line: &str| probe_log(line)),
                 // What the decoders let go of goes back to Windows at once.
-                Box::new(compact_heaps),
+                Box::new(dsx_base::heap::compact),
                 // Each stream's pictures go in the memory its own connection maps.
                 Box::new(|| Err("the guest's pictures go in each connection's memory".into())),
             );
@@ -99,42 +113,6 @@ pub(super) fn serve(
             let sensors = WindowsSensors::hearing_display_changes("Host");
             dsx_hal::sensors::serve(Box::new(listener), Arc::new(sensors), build, stop, log);
         }
-    }
-}
-
-/// The folder of the apps' window programs, once the sound is served.
-static APP_PROGRAMS: OnceLock<Option<PathBuf>> = OnceLock::new();
-
-/// The window program of the app `package`: the program in its folder, the newest when it has
-/// more than one. `None` when it has none, and its line shows this program's icon.
-fn app_program(package: &str, _label: &str) -> Option<PathBuf> {
-    let folder = APP_PROGRAMS.get()?.as_deref()?.join(package);
-    if !app_name(package) {
-        return None;
-    }
-    newest_program(&folder)
-}
-
-fn newest_program(folder: &Path) -> Option<PathBuf> {
-    std::fs::read_dir(folder)
-        .ok()?
-        .filter_map(Result::ok)
-        .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "exe"))
-        .filter_map(|entry| Some((entry.metadata().ok()?.modified().ok()?, entry.path())))
-        .max_by_key(|(modified, _)| *modified)
-        .map(|(_, path)| path)
-}
-
-/// Has the process's heaps give Windows back the free memory they hold: what a video's decoder
-/// and Media Foundation took is freed into them, and a heap keeps it until it is asked.
-fn compact_heaps() {
-    use windows_sys::Win32::System::Memory::{GetProcessHeaps, HeapCompact};
-    let mut heaps = [std::ptr::null_mut(); 64];
-    // SAFETY: room for so many handles.
-    let count = unsafe { GetProcessHeaps(heaps.len() as u32, heaps.as_mut_ptr()) } as usize;
-    for &heap in &heaps[..count.min(heaps.len())] {
-        // SAFETY: a heap of this process; compacting it changes no block in use.
-        unsafe { HeapCompact(heap, 0) };
     }
 }
 

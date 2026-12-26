@@ -1,7 +1,7 @@
 //! The per-user launchd agent that runs `dsa-hostd`.
 //!
-//! On macOS each user's Android runs in a process of that user: the Virtualization framework
-//! needs no privilege, and a VM belongs to the process that made it. launchd starts the
+//! On macOS each user's Android runs in a process of that user: its kernel is
+//! a program that needs no privilege, a child of the agent. launchd starts the
 //! agent when the user logs in and again if it ends with an error, as the Windows service
 //! manager does for the Windows host. Android itself starts only when something asks for it
 //! through the local API.

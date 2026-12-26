@@ -18,13 +18,16 @@ use dsa_host_core::renderer::{
     RendererLink, ServedVm, TextureBook, WindowManagerLeft, WindowManagerLink, ADOPTION_WAIT,
 };
 use dsa_host_core::session::SessionState;
+use dsa_host_core::tasks::{Task, TaskEvent};
 use dsa_protocol::renderer::types::{
-    envelope::Body, FrameDone, Start, Started, Target, TargetRequest,
+    envelope::Body, FrameDone, GraphicsHolder, GraphicsHolders, Start, Started, Target,
+    TargetRequest,
 };
 use dsa_protocol::renderer::{decode_body, send};
 use dsa_transport::{
     memory, Closer, Connection, Connector, FrameSender, Listener, Stop, TransportError,
 };
+use dsx_window::compositor::frame_ring::RING_MAX;
 
 const WAIT: Duration = Duration::from_secs(10);
 
@@ -104,9 +107,16 @@ struct FakeLauncher {
     next_pid: Arc<AtomicU32>,
     /// Each renderer is one that kept running after the window manager before ended.
     adopting: bool,
+    /// What the guest's processes have in each renderer, as it says once it has started.
+    holders: Vec<GraphicsHolder>,
 }
 
-fn fake_renderer(connector: &mut dyn Connector, life: Arc<Life>, pid: u32) {
+fn fake_renderer(
+    connector: &mut dyn Connector,
+    life: Arc<Life>,
+    pid: u32,
+    holders: Vec<GraphicsHolder>,
+) {
     let Ok(mut connection) = connector.connect(WAIT) else {
         life.exit();
         return;
@@ -123,6 +133,9 @@ fn fake_renderer(connector: &mut dyn Connector, life: Arc<Life>, pid: u32) {
         }),
     )
     .unwrap();
+    if !holders.is_empty() {
+        link.send(Body::GraphicsHolders(GraphicsHolders { holders }));
+    }
     // The presentation thread: one frame for display 3.
     let asking = Arc::clone(&link);
     let asked_life = Arc::clone(&life);
@@ -175,7 +188,8 @@ impl RendererLauncher for FakeLauncher {
         changed().ring();
         let pid = 100 + self.next_pid.fetch_add(1, Ordering::SeqCst);
         let running = Arc::clone(&life);
-        thread::spawn(move || fake_renderer(&mut connector, running, pid));
+        let holders = self.holders.clone();
+        thread::spawn(move || fake_renderer(&mut connector, running, pid, holders));
         let connection = listener.accept(Some(WAIT)).map_err(|e| e.to_string())?;
         Ok(Launched {
             process: Box::new(FakeChild {
@@ -357,6 +371,76 @@ fn nfr1_the_renderer_runs_only_while_android_runs() {
         window.connected.load(Ordering::SeqCst) == 3
     });
 
+    stop.stop();
+    supervisor.join().unwrap();
+}
+
+#[test]
+fn nfr5_a_rest_does_not_end_the_renderer_under_a_minimized_app() {
+    let launcher = FakeLauncher {
+        holders: vec![GraphicsHolder {
+            process_id: 40,
+            process_name: "com.example.app".into(),
+            uid: 10_101,
+            device: true,
+            color_buffers: true,
+        }],
+        ..FakeLauncher::default()
+    };
+    let lives = Arc::clone(&launcher.lives);
+    let window = Arc::new(Window::default());
+    let stop = Stop::new();
+    let presence = SharedPresence::with_rest_linger(Duration::from_millis(300));
+    presence.connections_wait(true);
+    presence.observe(Some(SessionState::Active));
+    presence.task_event(&TaskEvent::Updated(Task {
+        task_id: 7,
+        package_name: "com.example.app".into(),
+        uid: 10_101,
+        ..Task::default()
+    }));
+    let waited_for = Arc::new(Mutex::new(Vec::new()));
+    let told = Arc::clone(&waited_for);
+    presence.tell_kept(move |kept| {
+        told.lock().unwrap().push(kept.waits.clone());
+        changed().ring();
+    });
+    let supervisor = spawn_supervisor_for(
+        Box::new(launcher),
+        Arc::clone(&window) as Arc<dyn RendererHandler>,
+        "dsa-wm test".into(),
+        stop.clone(),
+        Arc::clone(&presence),
+    )
+    .unwrap();
+    wait_until("the renderer's frame, sent after its holders", || {
+        window.frames.lock().unwrap().len() == 1
+    });
+    let first = Arc::clone(&lives.lock().unwrap()[0]);
+
+    // The window is minimized and Android rests past the linger: the app goes on with what it
+    // has, so the same renderer runs.
+    presence.observe(Some(SessionState::Dozing));
+    thread::sleep(Duration::from_millis(900));
+    assert!(
+        !first.exited.load(Ordering::SeqCst),
+        "it ended under the app"
+    );
+    assert_eq!(*waited_for.lock().unwrap().last().unwrap(), [0u32; 0]);
+
+    // The task is closed: its process is waited for, and the renderer still runs with its
+    // pictures.
+    presence.task_event(&TaskEvent::Removed { task_id: 7 });
+    assert_eq!(*waited_for.lock().unwrap().last().unwrap(), [40]);
+    assert!(!first.exited.load(Ordering::SeqCst));
+
+    // The process ended: so does the renderer, at once.
+    presence.hold(Vec::new());
+    wait_until("the renderer to end", || {
+        first.exited.load(Ordering::SeqCst)
+    });
+    assert!(first.stopped_by_window_manager.load(Ordering::SeqCst));
+    assert_eq!(lives.lock().unwrap().len(), 1);
     stop.stop();
     supervisor.join().unwrap();
 }
@@ -644,11 +728,77 @@ fn nfr5_the_renderer_lets_go_of_a_texture_only_after_it_has_the_next() {
     assert!(held.forget(3).is_empty());
 }
 
-#[test]
-fn nfr1_a_renderer_keeping_one_texture_closes_the_last_size_once_the_next_is_open() {
-    let mut held: HeldTargets<isize> = HeldTargets::keeping(1);
-    let target = |texture_id, handle| Target {
+/// Hands `handle` of the window's set `set` over from one side to the other, as the two
+/// processes do for one frame, and says whether it crossed (and was imported) and which
+/// handles the renderer let go of. The renderer's own handle has the same value here.
+fn frame_into(
+    book: &mut TextureBook<isize>,
+    held: &mut HeldTargets<isize>,
+    set: u32,
+    handle: isize,
+) -> (bool, Vec<isize>) {
+    let given = book.give_of_set(3, set, Some(handle), &held.held(3));
+    let (texture_id, crosses) = match given {
+        Given::New(id) => (id, true),
+        Given::Same(id) => (id, false),
+        Given::Drop => panic!("the display has a window"),
+    };
+    let target = Target {
         texture_id,
+        handle: if crosses { handle as u64 } else { 0 },
+        ..Target::default()
+    };
+    let (write, released) = held.take(3, &target, |t| (t.handle != 0).then_some(t.handle as isize));
+    assert_eq!(write, Some(handle), "the frame goes where the window said");
+    (crosses, released)
+}
+
+#[test]
+fn fr58_the_textures_a_window_takes_turns_between_cross_once_each() {
+    let mut book = TextureBook::new();
+    let mut held = HeldTargets::new();
+    let ring: Vec<isize> = (0..RING_MAX as isize).map(|at| 0x40 + at).collect();
+    let mut crossed = 0;
+    for _ in 0..100 {
+        for handle in &ring {
+            let (crosses, released) = frame_into(&mut book, &mut held, 7, *handle);
+            crossed += usize::from(crosses);
+            assert!(released.is_empty(), "the window still has every one");
+        }
+    }
+    assert_eq!(crossed, RING_MAX);
+    assert_eq!(held.held(3).len(), RING_MAX);
+}
+
+#[test]
+fn fr58_a_resize_lets_go_of_every_texture_of_the_old_size_with_its_first_frame() {
+    let mut book = TextureBook::new();
+    let mut held = HeldTargets::new();
+    for handle in [0x40, 0x41, 0x42] {
+        frame_into(&mut book, &mut held, 7, handle);
+    }
+    // The window closed its old textures before it made the new one, and the system gave the
+    // new one a closed one's value: it is another texture all the same.
+    assert_eq!(
+        frame_into(&mut book, &mut held, 8, 0x41),
+        (true, vec![0x40, 0x41, 0x42])
+    );
+    assert_eq!(held.held(3).len(), 1);
+    assert_eq!(held.set(3), 8);
+    assert_eq!(frame_into(&mut book, &mut held, 8, 0x41), (false, vec![]));
+    // The window closed: what it had goes, and a window that comes back starts over.
+    book.withdraw(3);
+    assert_eq!(held.forget(3), vec![0x41]);
+    assert_eq!(held.set(3), 0);
+    assert_eq!(frame_into(&mut book, &mut held, 9, 0x41), (true, vec![]));
+}
+
+#[test]
+fn nfr1_a_renderer_closes_the_last_size_once_the_next_is_open() {
+    let mut held: HeldTargets<isize> = HeldTargets::new();
+    let target = |texture_id: u64, handle| Target {
+        // Each size is a set of its own.
+        texture_id: texture_id << 32,
         handle,
         ..Target::default()
     };
@@ -659,17 +809,13 @@ fn nfr1_a_renderer_keeping_one_texture_closes_the_last_size_once_the_next_is_ope
         held.take(3, &target(2, 0x41), open),
         (Some(0x41), vec![0x40])
     );
-    assert_eq!(held.held(3), vec![2]);
+    assert_eq!(held.held(3), vec![2 << 32]);
     // A texture that could not be opened takes nothing away.
     assert_eq!(held.take(3, &target(3, 0), open), (None, vec![]));
-    assert_eq!(held.held(3), vec![2]);
+    assert_eq!(held.held(3), vec![2 << 32]);
     // Another display keeps its own.
     assert_eq!(held.take(4, &target(4, 0x50), open), (Some(0x50), vec![]));
-    assert_eq!(held.held(3), vec![2]);
-    // Asking for none still keeps the one being written.
-    let mut least: HeldTargets<isize> = HeldTargets::keeping(0);
-    least.take(3, &target(1, 0x40), open);
-    assert_eq!(least.held(3), vec![1]);
+    assert_eq!(held.held(3), vec![2 << 32]);
 }
 
 #[test]
@@ -696,19 +842,19 @@ fn nfr5_the_log_says_why_the_renderer_ended_and_when_it_starts_again() {
 #[test]
 fn nfr2_a_renderer_ends_once_the_vm_it_served_is_gone() {
     let mut served = ServedVm::new();
-    // Before any VM, and while the first one runs, it keeps serving.
-    assert!(!served.told(None), "no VM yet");
-    assert!(!served.told(Some("vm-a")), "the first VM is taken");
-    assert!(!served.told(Some("vm-a")), "the same VM again");
-    // The VM stops: the renderer ends, so the next VM gets a fresh one.
-    assert!(served.told(None), "the VM it served stopped");
+    // Before any guest, and while the first one runs, it keeps serving.
+    assert!(!served.told(None), "no guest yet");
+    assert!(!served.told(Some("vm-a")), "the first guest is taken");
+    assert!(!served.told(Some("vm-a")), "the same guest again");
+    // The guest stops: the renderer ends, so the next guest gets a fresh one.
+    assert!(served.told(None), "the guest it served stopped");
 
-    // A VM that is replaced at once by another ends it too.
+    // A guest that is replaced at once by another ends it too.
     let mut served = ServedVm::new();
     assert!(!served.told(Some("vm-a")));
     assert!(
         served.told(Some("vm-b")),
-        "another VM took the place of the one it served"
+        "another guest took the place of the one it served"
     );
 }
 
@@ -883,16 +1029,19 @@ fn nfr5_a_taken_over_renderer_keeps_its_vm_until_the_new_window_manager_names_on
     let mut served = ServedVm::new();
     assert!(!served.told(Some("vm-a")));
     served.adopted();
-    // The new window manager has not learned the VM yet: the renderer keeps serving it.
+    // The new window manager has not learned the guest yet: the renderer keeps serving it.
     assert!(served.awaits_vm());
-    assert!(!served.told(None), "no VM known yet is not the VM gone");
+    assert!(
+        !served.told(None),
+        "no guest known yet is not the guest gone"
+    );
     assert!(!served.told(None));
-    assert!(!served.told(Some("vm-a")), "the same VM: it serves on");
+    assert!(!served.told(Some("vm-a")), "the same guest: it serves on");
     assert!(!served.awaits_vm());
-    // From then on, as before: the VM stops, and the renderer ends.
-    assert!(served.told(None), "the VM it served stopped");
+    // From then on, as before: the guest stops, and the renderer ends.
+    assert!(served.told(None), "the guest it served stopped");
 
-    // A taken-over renderer whose VM was replaced meanwhile ends at the first word of it.
+    // A taken-over renderer whose guest was replaced meanwhile ends at the first word of it.
     let mut served = ServedVm::new();
     assert!(!served.told(Some("vm-a")));
     served.adopted();
@@ -901,16 +1050,16 @@ fn nfr5_a_taken_over_renderer_keeps_its_vm_until_the_new_window_manager_names_on
 
 #[test]
 fn nfr5_a_service_that_does_not_answer_does_not_end_the_renderer_of_a_running_vm() {
-    // The service says the VM runs, then times out once, then answers again.
+    // The service says the guest runs, then times out once, then answers again.
     let mut told = vm_after_asking(None, Some(Some("vm-a")));
     assert_eq!(told, Some("vm-a"));
     told = vm_after_asking(told, None);
-    assert_eq!(told, Some("vm-a"), "no answer keeps the VM");
+    assert_eq!(told, Some("vm-a"), "no answer keeps the guest");
     let mut served = ServedVm::new();
     assert!(!served.told(told));
     told = vm_after_asking(told, Some(Some("vm-a")));
     assert!(!served.told(told), "the renderer serves on");
-    // The service says Android stopped: now the VM is gone, and the renderer ends.
+    // The service says Android stopped: now the guest is gone, and the renderer ends.
     told = vm_after_asking(told, Some(None));
     assert_eq!(told, None);
     assert!(served.told(told));
@@ -918,7 +1067,7 @@ fn nfr5_a_service_that_does_not_answer_does_not_end_the_renderer_of_a_running_vm
 
 #[test]
 fn nfr5_a_taken_over_renderer_lets_go_of_every_texture_the_lost_window_manager_gave() {
-    let mut held: HeldTargets<isize> = HeldTargets::keeping(1);
+    let mut held: HeldTargets<isize> = HeldTargets::new();
     let target = |texture_id, handle| Target {
         texture_id,
         handle,

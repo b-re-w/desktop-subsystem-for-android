@@ -6,8 +6,7 @@ Only the kernel's own mappings change: each is made of whole 16 KiB blocks, phys
 and aligned, so the host can show it.
 
 - `arch/hosted` does its part under `CONFIG_HOSTED_GRANULE_16K` (`macos.config`): vmalloc's
-  smallest unit, the records of the pages (vmemmap) in blocks, BPF's code in whole host pages, and
-  the code freed after the start in a part of the image of its own.
+  smallest unit, BPF's code in whole host pages, and the code freed after the start in a part of the image of its own.
 - The patches here make the rest of the kernel map memory in such blocks. `build.sh` applies them
   to a checkout of its own (`src-macos`) when `DSX_KERNEL_HOST=macos`, so the kernels of the other
   hosts are built from the unchanged source, byte for byte as before.

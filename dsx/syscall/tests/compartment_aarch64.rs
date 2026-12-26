@@ -523,6 +523,21 @@ fn nfr1_a_compartment_that_rests_goes_on_where_it_was() {
     assert!(compartment.rest(Duration::ZERO).unwrap());
     assert!(compartment.rests());
     assert_eq!(compartment.processors(), 0);
+    let takes = compartment.takes();
+    assert_eq!((takes.waiting, takes.tables), (1, 0));
+    assert!((1..1536).contains(&takes.registers), "{takes:?}");
+    assert!((1..256).contains(&takes.folded), "{takes:?}");
+    // What is attached meanwhile does not wake it, and it rests as before.
+    let mut more = Pages::new(1);
+    let (bytes, len) = (more.bytes_mut().as_mut_ptr(), more.len());
+    // SAFETY: the pages live as long as the test, and are detached before.
+    unsafe { compartment.attach(NOTHING_AT, bytes, len, Access::READ_WRITE) }.unwrap();
+    compartment.detach(NOTHING_AT, len).unwrap();
+    assert!(
+        !compartment.rest(Duration::ZERO).unwrap(),
+        "it rests already"
+    );
+    assert!(compartment.rests());
 
     // The thread runs on behind its call, with what the host gave it.
     assert_eq!(thread.run().unwrap(), Exit::Syscall);

@@ -43,6 +43,11 @@ struct task_struct;
 static inline void hosted_keys_prepare(struct task_struct *task)
 {
 }
+
+/* Nor does its Linux let a program ask for tagged addresses here. */
+static inline void hosted_tagged_prepare(struct task_struct *task)
+{
+}
 #endif
 
 #endif

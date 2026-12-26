@@ -1,0 +1,33 @@
+Match a platform for the machine a host program is
+Without an extension for the machine the kernel's own table has one platform, whose start is a panic.
+
+diff --git a/iokit/KernelConfigTables.cpp b/iokit/KernelConfigTables.cpp
+index 559a9db93d25..1ae2a21d4869 100644
+--- a/iokit/KernelConfigTables.cpp
++++ b/iokit/KernelConfigTables.cpp
+@@ -35,7 +35,11 @@
+ const char * gIOKernelConfigTables =
+     "("
+     "   {"
++#if CONFIG_HOSTED
++    "     'IOClass'         = HostedPlatform;"
++#else
+     "     'IOClass'         = IOPanicPlatform;"
++#endif
+     "     'IOProviderClass' = IOPlatformExpertDevice;"
+     "     'IOProbeScore'    = 0:32;"
+     "   },"
+diff --git a/iokit/conf/files.x86_64 b/iokit/conf/files.x86_64
+index 33e7bcb76bdb..fd6c4a1f1d8b 100644
+--- a/iokit/conf/files.x86_64
++++ b/iokit/conf/files.x86_64
+@@ -5,6 +5,9 @@ iokit/Kernel/IOSyncer.cpp				optional iokitcpp
+ 
+ iokit/Kernel/x86_64/IOAsmSupport.s                            standard
+ 
++# The platform of a kernel that is a host program
++osfmk/hosted/hosted_platform.cpp			    optional config_hosted
++
+ # Power Domains
+ iokit/Kernel/IOPMrootDomain.cpp    			    optional iokitcpp
+ 

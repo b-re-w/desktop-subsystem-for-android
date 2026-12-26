@@ -16,6 +16,8 @@ ndk::ScopedAStatus Composer::createClient(std::shared_ptr<composer3::IComposerCl
         // One SurfaceFlinger, one client; a second would fight it for the display.
         return ndk::ScopedAStatus::fromServiceSpecificError(composer3::IComposer::EX_NO_RESOURCES);
     }
+    // A SurfaceFlinger that started again numbers its layers from the start again.
+    mTasks->clientConnected();
     auto client = ndk::SharedRefBase::make<ComposerClient>(mTasks, mConfig);
     std::weak_ptr<ComposerClient> weak = client;
     mTasks->setRefreshRequest([weak] {

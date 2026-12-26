@@ -1,7 +1,7 @@
 //! The guest's log as the host reads it: a stream that flows only while someone reads it.
 //!
 //! Android keeps its log in logd's buffers in memory. The guest's channel daemon reads them
-//! only while the host asks it to ([`control::LogStream`]) and sends the records on a vsock
+//! only while the host asks it to ([`control::LogStream`]) and sends the records on a
 //! port of their own, so a busy log never delays input or window messages on the control
 //! channel. Nothing here writes a log file.
 //!
@@ -12,11 +12,13 @@
 //! - [`LogHub`]: the readers, what the guest must send to serve all of them, and the
 //!   one-off dumps and diagnostics under way.
 //! - [`serve_log_connection`]: one authenticated connection on the log port.
+//! - [`read_logd`]: a guest whose kernel is a program of the host has no such stream. A reader
+//!   connects to logd's reader socket itself, through the kernel's process, and reads logd's
+//!   records as logd sends them: nothing between the two keeps or queues them.
 
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::sync::mpsc::{self, Receiver, Sender, TrySendError};
-use std::time::Duration;
 
 use dsa_protocol::control::{self, envelope::Body};
 use dsa_protocol::host_api::types as wire;
@@ -598,10 +600,17 @@ pub enum DiagnosticsEvent {
     Done(Option<String>),
 }
 
+/// What takes a reader's records.
+enum Sink {
+    Queue(crate::queue::SyncSender<LogEntry>),
+    /// Called for each as it is published, so nothing is kept for it and none is lost.
+    Call(Box<dyn FnMut(&LogEntry) + Send>),
+}
+
 struct Reader {
     id: u64,
     filter: LogFilter,
-    queue: crate::queue::SyncSender<LogEntry>,
+    sink: Sink,
     /// Records this reader lost since the last one it was given.
     dropped: u64,
 }
@@ -651,15 +660,25 @@ impl LogHub {
             .cloned()
             .collect();
         let (queue, entries) = crate::queue::sync_channel(self.queue);
+        let id = self.add(filter, Sink::Queue(queue));
+        (id, history, entries)
+    }
+
+    /// Adds a reader that is given each new record as it comes, on the thread it came on: `each`
+    /// must not wait for anything. Returns its ID.
+    pub fn tap(&mut self, filter: LogFilter, each: impl FnMut(&LogEntry) + Send + 'static) -> u64 {
+        self.add(filter, Sink::Call(Box::new(each)))
+    }
+
+    fn add(&mut self, filter: LogFilter, sink: Sink) -> u64 {
         self.next_reader += 1;
-        let id = self.next_reader;
         self.readers.push(Reader {
-            id,
+            id: self.next_reader,
             filter,
-            queue,
+            sink,
             dropped: 0,
         });
-        (id, history, entries)
+        self.next_reader
     }
 
     /// Removes a reader. Returns whether it was there.
@@ -710,8 +729,15 @@ impl LogHub {
                 if !reader.filter.passes(&entry) || gone.contains(&reader.id) {
                     continue;
                 }
+                let queue = match &mut reader.sink {
+                    Sink::Queue(queue) => queue,
+                    Sink::Call(each) => {
+                        each(&entry);
+                        continue;
+                    }
+                };
                 if reader.dropped > 0 {
-                    match reader.queue.try_send(LogEntry::dropped(reader.dropped)) {
+                    match queue.try_send(LogEntry::dropped(reader.dropped)) {
                         Ok(()) => reader.dropped = 0,
                         Err(TrySendError::Full(_)) => {
                             reader.dropped += 1;
@@ -723,7 +749,7 @@ impl LogHub {
                         }
                     }
                 }
-                match reader.queue.try_send(entry.clone()) {
+                match queue.try_send(entry.clone()) {
                     Ok(()) => {}
                     Err(TrySendError::Full(_)) => reader.dropped += 1,
                     Err(TrySendError::Disconnected(_)) => gone.push(reader.id),
@@ -846,6 +872,24 @@ impl Drop for LogWatch {
     }
 }
 
+/// A reader that is given each new record as it comes, until this is dropped
+/// ([`crate::session::Session::tap_log`]).
+pub struct LogTap(Option<Box<dyn FnOnce() + Send>>);
+
+impl LogTap {
+    pub fn new(on_end: impl FnOnce() + Send + 'static) -> LogTap {
+        LogTap(Some(Box::new(on_end)))
+    }
+}
+
+impl Drop for LogTap {
+    fn drop(&mut self) {
+        if let Some(on_end) = self.0.take() {
+            on_end();
+        }
+    }
+}
+
 impl fmt::Debug for LogWatch {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("LogWatch")
@@ -934,23 +978,16 @@ pub fn check_archive_name(name: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// How long one wait on the log port lasts before it looks whether it should stop.
-const PORT_POLL: Duration = Duration::from_millis(200);
-
-/// Serves one authenticated connection on the log port until it ends, `stop` says so, or the
-/// guest breaks the rules: then only this connection is closed, and the error says why. Every
-/// message that checks out goes to `deliver`.
+/// Serves one authenticated connection on the log port until it ends or the guest breaks the
+/// rules: then only this connection is closed, and the error says why. Every message that
+/// checks out goes to `deliver`. It sleeps while the guest sends nothing; whoever wants it to
+/// stop closes the connection ([`Connection::closer`]).
 pub fn serve_log_connection(
     connection: &mut dyn Connection,
-    stop: &dyn Fn() -> bool,
     deliver: &mut dyn FnMut(LogPortMessage),
 ) -> Result<(), String> {
     loop {
-        if stop() {
-            connection.close();
-            return Ok(());
-        }
-        match connection.recv(Some(PORT_POLL)) {
+        match connection.recv(None) {
             Ok(frame) => match read_log_frame(&frame) {
                 Ok(message) => deliver(message),
                 Err(why) => {
@@ -961,6 +998,51 @@ pub fn serve_log_connection(
             Err(TransportError::Timeout) => {}
             Err(TransportError::Closed) => return Ok(()),
             Err(error) => return Err(error.to_string()),
+        }
+    }
+}
+
+/// Reads Android's log straight from logd over `connection`: one that the guest's kernel carries
+/// to logd's reader socket, which keeps its messages apart. Asks for what `filter` picks: with
+/// `dump`, what logd holds now, and the connection ends after it; without, the newest
+/// [`STREAM_TAIL`] records, then each new one as logd sends it. Gives `each` every record that
+/// passes, until it returns false, logd ends the connection, or the connection fails. A record
+/// that logd's format does not hold ends the stream with an error: it says the connection no
+/// longer carries logd's records, and it ends this reader's stream alone.
+///
+/// Nothing here queues records: each is read when the reader is ready for it. What waits for the
+/// reader has a fixed size, in the guest's kernel, and a reader that falls behind loses the
+/// oldest records rather than hold logd back: it gets a record that says how many in their
+/// place ([`LogEntry::dropped`]), as logcat shows it.
+pub fn read_logd(
+    connection: &mut (impl std::io::Read + std::io::Write),
+    filter: &LogFilter,
+    dump: bool,
+    each: &mut dyn FnMut(LogEntry) -> bool,
+) -> Result<(), String> {
+    use dsx_kernel::links::Taken;
+    let tail = if dump { 0 } else { STREAM_TAIL };
+    let request = dsa_logd::request(filter.buffers, dump, tail, None);
+    dsx_kernel::links::send_message(connection, request.as_bytes())
+        .map_err(|e| format!("logd could not be asked for the log: {e}"))?;
+    let mut packet = Vec::with_capacity(dsa_logd::MAX_ENTRY);
+    loop {
+        match dsx_kernel::links::take_message(connection, &mut packet, dsa_logd::MAX_ENTRY) {
+            Ok(Taken::Message) => {}
+            Ok(Taken::Dropped(count)) => {
+                if !each(LogEntry::dropped(u64::from(count))) {
+                    return Ok(());
+                }
+                continue;
+            }
+            Ok(Taken::Ended) => return Ok(()),
+            Err(e) => return Err(format!("the connection to logd broke: {e}")),
+        }
+        let entry = dsa_logd::parse_entry(&packet)
+            .and_then(LogEntry::from_control)
+            .map_err(|e| format!("logd sent a record that is not one: {e}"))?;
+        if filter.passes(&entry) && !each(entry) {
+            return Ok(());
         }
     }
 }

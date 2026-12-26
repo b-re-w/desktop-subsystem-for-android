@@ -37,7 +37,9 @@ use dsa_transport::Connector;
 
 use super::frames::LatestFrames;
 use super::gfxstream::{self, FrameSink};
-use super::wayland::{Desktop, DesktopNames, DesktopSetup, Event, Events, OutputRecords, Wake};
+use super::wayland::{
+    Desktop, DesktopNames, DesktopSetup, Event, Events, Output, OutputRecords, Wake,
+};
 use crate::accessibility::objects::{widget_facts, window_facts, TitleCommand, WindowFacts};
 use crate::accessibility::watch::{ApiConnect, Shared as Accessibility};
 use crate::input::evdev::{Gamepads, Motors};
@@ -327,13 +329,17 @@ fn send_input(events: Receiver<InputEvent>) {
     });
 }
 
-fn serve_requests(requests: Receiver<Request>, drawn: DrawnFrames, to_main: ToMain) {
+fn serve_requests(
+    requests: dsa_host_core::queue::Receiver<Request>,
+    drawn: DrawnFrames,
+    to_main: ToMain,
+) {
     std::thread::spawn(move || {
         let mut client: Option<HostApiClient> = None;
         // The sizes of a drag go once a frame of the size before has been drawn, and only the
         // latest of the sizes in between.
-        let mut queue = ResizeQueue::new(drawn);
-        while let Some(incoming) = next_batch(&requests, queue.waiting()) {
+        let mut queue = ResizeQueue::new(drawn).woken_through(&requests);
+        while let Some(incoming) = next_batch(&requests, queue.patience_left(Instant::now())) {
             let mut tasks = Vec::new();
             for request in incoming {
                 match request {
@@ -687,7 +693,7 @@ fn ask_pins(folders: Folders) -> Sender<PinShortcutRequest> {
     sender
 }
 
-fn show_notifications(requests: Sender<Request>, icons: PathBuf) {
+fn show_notifications(requests: dsa_host_core::queue::Sender<Request>, icons: PathBuf) {
     let shown = Arc::new(Mutex::new(ShownNotifications::new()));
     {
         let shown = shown.clone();
@@ -1027,7 +1033,7 @@ type Wm = WaylandManager<AppInfo, PinShortcutRequest>;
 /// apps, the questions about shortcuts to pin, DSA Settings, the renderer and the notice of a
 /// stall, and the game controllers, which reach Android while one of its windows has the focus.
 struct DsaSide {
-    requests: Sender<Request>,
+    requests: dsa_host_core::queue::Sender<Request>,
     /// The apps the guest told of, for the launcher entries.
     apps: BTreeMap<String, AppInfo>,
     folders: Option<Folders>,
@@ -1122,7 +1128,7 @@ struct Main {
     /// The window manager, whose platform holds the desktop and its windows.
     wm: Wm,
     input: Sender<InputEvent>,
-    requests: Sender<Request>,
+    requests: dsa_host_core::queue::Sender<Request>,
     clipboard: DesktopCopies,
     frames: Arc<Mutex<LatestFrames>>,
     images: Option<gfxstream::GpuImages>,
@@ -1227,7 +1233,9 @@ impl Main {
                     }
                 }
             }
-            None => {}
+            // Android has one display of its own, and is told nothing of the monitors. Its frames
+            // are in the renderer's images.
+            Some(ForSide::Screens(_) | ForSide::BufferReleased { .. }) | None => {}
         }
     }
 
@@ -1311,11 +1319,12 @@ const NAMES: ProgramNames = ProgramNames {
 };
 
 /// What the outputs say, recorded for the service: the fastest output's refresh rate, which
-/// sets the guest display's, and the main output's DPI, which Android starts at the density
-/// of.
+/// sets the guest display's, the main output's DPI, which Android starts at the density of, and
+/// every output's size, which Android's display is large enough for.
 struct ServiceOutputs {
     refresh: crate::monitor_refresh::RefreshRecorder,
     density: crate::monitor_density::DensityRecorder,
+    monitors: crate::monitors::MonitorsRecorder,
 }
 
 impl OutputRecords for ServiceOutputs {
@@ -1323,10 +1332,16 @@ impl OutputRecords for ServiceOutputs {
         self.refresh.record(rates_mhz)
     }
 
-    fn density(&mut self, outputs: Vec<(u32, i32)>) -> Result<(), String> {
-        self.density.record(outputs)
+    fn outputs(&mut self, outputs: Vec<Output>) -> Result<(), String> {
+        let sizes = self.monitors.record(&outputs);
+        let scales = outputs.iter().map(|output| (output.name, output.scale));
+        self.density.record(scales).and(sizes)
     }
 }
+
+/// The `app_id` of a dialog of the system about no app. The package has an entry of this name
+/// (`packaging/desktop`), which gives it DSA's name and icon and stays out of the app menu.
+pub const SYSTEM_DIALOG_APP_ID: &str = "io.github.thisisthepy.DSA.SystemDialog";
 
 /// What DSA's desktop is named by and opens, in the session's interface language, with the
 /// outputs recorded in the user's temporary folder.
@@ -1337,9 +1352,11 @@ fn desktop_setup() -> DesktopSetup {
             namespace: "dsa",
             app_id: crate::shell::desktop_entry::app_id,
             widget_app_id: "io.github.thisisthepy.DSA.Widget",
+            dialog_app_id: SYSTEM_DIALOG_APP_ID,
             settings: "DSA Settings",
             model: &dsa_host_core::DISPLAY_MODEL,
             guest: dsa_host_core::IDENTITY.guest,
+            guest_model: &dsa_host_core::GUEST_MODEL,
             key_maps: &dsa_host_core::key_map::KEY_MAPS,
             open_widget_picker,
         },
@@ -1347,6 +1364,7 @@ fn desktop_setup() -> DesktopSetup {
         outputs: Box::new(ServiceOutputs {
             refresh: crate::monitor_refresh::RefreshRecorder::new(tmp()),
             density: crate::monitor_density::DensityRecorder::new(tmp()),
+            monitors: crate::monitors::MonitorsRecorder::new(tmp()),
         }),
     }
 }
@@ -1364,7 +1382,7 @@ pub fn run() -> Result<(), String> {
         sender: message_sender,
         waker: waker.clone(),
     };
-    let (requests, request_receiver) = mpsc::channel();
+    let (requests, request_receiver) = dsa_host_core::queue::channel();
     let (input, input_receiver) = mpsc::channel();
     let frames = Arc::new(Mutex::new(LatestFrames::new()));
     // The controllers are heard as they come, go and change; none reaches Android until a
@@ -1437,7 +1455,15 @@ pub fn run() -> Result<(), String> {
     };
     let mut wm = Wm::new(OwnWindowsPlatform::new(desktop, Box::new(side)));
     // A window that opens with no frame asks the guest for its task's frame until one arrives.
-    wm.watch_frames(drawn.clone());
+    // The frame a task given a size outside a drag waits for wakes the loop.
+    {
+        let to_main = Mutex::new(to_main.clone());
+        wm.watch_frames(drawn.clone(), move || {
+            if let Ok(to_main) = to_main.lock() {
+                to_main.send(Message::Look);
+            }
+        });
+    }
     let mut main = Main {
         wm,
         input,
@@ -1597,6 +1623,25 @@ pub fn one_shot(action: &str, package: &str) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn fr41_a_system_dialog_without_an_owner_is_in_the_taskbar() {
+        // One about no app is listed under DSA's name and icon, by the entry of its app ID that
+        // the package installs, which no app's window has and no app menu shows.
+        let id = super::SYSTEM_DIALOG_APP_ID;
+        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("packaging/desktop");
+        let entry = std::fs::read_to_string(folder.join(format!("{id}.desktop")))
+            .expect("the package has the entry of the dialog's app ID");
+        let has = |line: String| entry.lines().any(|had| had == line);
+        assert!(has(format!("Name={}", dsa_host_core::GUEST_MODEL.product)));
+        assert!(has("Icon=io.github.thisisthepy.DSA".into()));
+        assert!(has("NoDisplay=true".into()));
+        assert!(has(format!("StartupWMClass={id}")));
+        let package = dsa_host_core::compositor::window_hosts::SYSTEM_PACKAGE;
+        assert_ne!(id, crate::shell::desktop_entry::app_id(package));
+        assert!(dsa_host_core::GUEST_MODEL.dialog_shows_product(package));
+        assert!(!dsa_host_core::GUEST_MODEL.dialog_shows_product("com.example.notes"));
+    }
+
     #[test]
     fn fr25_the_run_as_arm_notices_follow_the_sessions_language() {
         use crate::interface_language::ui_language_in;

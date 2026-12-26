@@ -1,11 +1,11 @@
-//! The DSA service: the local API on a named pipe, and one Android VM per user behind it.
+//! The DSA service: the local API on a named pipe, and one Android per user behind it, each
+//! with its kernel as a program of this host (`crate::kernel_process`).
 //!
 //! `dsa-hostd` runs this in the foreground (`serve`) or as a Windows service (`service`).
-//! Each caller's SID, as Windows reports it for the pipe connection, picks the VM: the
-//! first request of a user creates their data disk and their session, and every later one
-//! reaches the same session.
+//! Each caller's SID, as Windows reports it for the pipe connection, picks the Android: the
+//! first request of a user creates their session, and every later one reaches the same session.
 //!
-//! With `images_dir`, every VM boots the image the update store calls current, and with
+//! With `images_dir`, every Android boots the image the update store calls current, and with
 //! `update` a background thread checks the signed release list and downloads new images.
 //! The next start of a user's Android boots a new image on trial and goes back to the
 //! previous one when it does not finish booting; users are told through the local API.
@@ -25,17 +25,20 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use dsa_host_core::android_api::AndroidService;
 use dsa_host_core::android_settings::AndroidOptionsOf;
+use dsa_host_core::backup::FileAccess;
 use dsa_host_core::device_identity::{BootIdentity, FileDeviceIdentities, ImageBuild};
+use dsa_host_core::device_names as device;
 use dsa_host_core::diagnostics::HostFile;
+use dsa_host_core::direct_mapped_disk::DirectMappedImages;
 use dsa_host_core::guest_display::{display_or_smallest, with_display_density, with_display_size};
 use dsa_host_core::handshake::ControlHandshake;
-use dsa_host_core::host_api::{PerUser, ServiceFacts, UserAndroid, UserAndroids, UserGuests};
+use dsa_host_core::host_api::{PerUser, ServiceFacts, UserAndroid, UserGuests};
 use dsa_host_core::host_config::{updates_config, HostConfigFile};
 use dsa_host_core::input_trace::guest_traces_input;
 use dsa_host_core::memory::{log_memory, HostMemory};
@@ -46,37 +49,33 @@ use dsa_host_core::update::current::current_image;
 use dsa_host_core::update::program_service::{
     ProgramStatus, ProgramUpdates, Timing, WithProgramStatus,
 };
+use dsa_host_core::update::restart::ImageRestart;
 pub use dsa_host_core::update::service::Updates;
 use dsa_host_core::update::service::{
     follow_waiting_image, open_updates_or_disable, run_update_checks, StoreVersions, UpdateCheck,
-    UpdatingAndroid, WAITING_IMAGE_CHECK,
+    UpdatingAndroid,
 };
 use dsa_host_core::update::store::ImageStore;
-use dsa_host_core::vsock_ports::device;
+use dsa_host_core::update::web;
 use dsa_host_core::window_manager::WindowManagerKeeper;
-use dsa_host_vm::direct_mapped_disk::DirectMappedImages;
-use dsa_host_vm::vm_memory::GrowthCeiling;
 use dsa_transport::Stop;
 use dsx_files::guest_view::Guests as GuestFiles;
+use dsx_files::user_rights::Rights;
 
-use crate::android_vm::AndroidVmLauncher;
 use crate::compositor::log::PerformanceCounterClock;
 use crate::guest_address;
-use crate::guid::Guid;
-use crate::host_config::{local_app_data, HostConfig};
+use crate::guest_listener::GuestBoundListener;
+use crate::host_config::{local_app_data, HostConfig, UserGuest};
 use crate::host_memory::WindowsHostMemory;
-use crate::https::{UrlFetch, WinHttpFetch};
+use crate::kernel_process::KernelGuest;
 use crate::monitors::{recorded_density, recorded_display};
 use crate::pipe::{NamedPipeListener, DEFAULT_PIPE_SDDL};
 use crate::render_gpu::previous_render_gpu;
 use crate::setup::SetupInstaller;
-use crate::user_disk::{prepare_user_data_disk, prepare_user_disk_folder};
-use crate::vm::AndroidVmConfig;
-use crate::vm_listener::VmBoundListener;
 use crate::window_manager::UserWindowManager;
-use dsa_host_core::boot_signs::{watch_boot_signs, BootSigns};
+use dsa_host_core::addon_disk::{AddonDisk, Format};
 use dsa_host_core::clock_trace::ClockTrace;
-use dsa_host_vm::boot::{BootPlanner, MemoryInputs};
+use dsa_host_core::crash_record::Records;
 
 /// Gives back the service's free heap memory and empties its working set once each time the
 /// user's Android settles stopped (as [`Presence`] says), until the session is gone. What the
@@ -112,18 +111,31 @@ fn trim_while_stopped(session: std::sync::Weak<Session>) {
 /// main monitor's density, which every app starts at. This process runs in session 0 and
 /// cannot see them itself. Without a record the display is the smallest square, so a window
 /// can still be taller than the image's default display, at the density of a 100% monitor.
-fn follow_monitors(vm: &mut AndroidVmConfig, sid: &str) {
+fn follow_monitors(guest: &mut KernelGuest, sid: &str) {
     let dir = crate::paths::user_root_of(sid)
         .ok()
         .map(|root| root.dir().to_path_buf());
     let display = dir.as_deref().and_then(recorded_display);
     let size = display.unwrap_or_else(|| display_or_smallest(None));
-    vm.kernel_cmdline = with_display_size(&vm.kernel_cmdline, size);
+    guest.kernel_cmdline = with_display_size(&guest.kernel_cmdline, size);
     let density = match dir.as_deref() {
         Some(dir) => recorded_density(dir),
         None => dsa_host_core::guest_display::boot_density(None),
     };
-    vm.kernel_cmdline = with_display_density(&vm.kernel_cmdline, density);
+    guest.kernel_cmdline = with_display_density(&guest.kernel_cmdline, density);
+}
+
+/// Where what stays of each boot of `sid`'s Android is kept. A dump holds what the user's apps
+/// held, so it is with their data: in the machine's folder for them, which they read and no
+/// other user, when their Android disk is in their profile, else near it.
+fn crash_folder(config: &HostConfig, sid: &str) -> Result<PathBuf, String> {
+    let user = config.user_guest(sid).map_err(|why| why.to_string())?;
+    match user.disk_in_profile {
+        true => Ok(config.machine_root().user_crash_dir(sid)),
+        false => (user.android_disk.parent())
+            .map(|folder| folder.join("crash"))
+            .ok_or_else(|| "the user's disk is in no folder".to_owned()),
+    }
 }
 
 /// The host's logs that go in `sid`'s diagnostics: the service's own (without the lines about
@@ -144,49 +156,28 @@ pub fn host_logs_of(config: &HostConfig, sid: &str) -> Vec<HostFile> {
     };
     if let Some(log) = &config.log_file {
         for (name, path) in with_old_copy("host/dsa-hostd.log", log.clone()) {
-            files.push(HostFile {
-                name,
-                path,
-                only_user: Some(sid.to_string()),
-            });
+            files.push(HostFile::open(name, &path, Some(sid.to_string())));
         }
     }
     let user_root = crate::paths::user_root_of(sid).ok();
-    // A log in the user's own folder is checked as the user (and never through a link or a
-    // hard link), so the service does not open what the user pointed a link at.
-    let plain_in_user_root = |path: &Path| -> bool {
-        let Some(root) = user_root
-            .as_ref()
-            .filter(|root| crate::safe_fs::is_below(path, root.dir()))
-        else {
-            return true;
-        };
-        if std::fs::symlink_metadata(root.dir()).is_err() {
-            return true;
-        }
-        let check = || -> bool {
-            if crate::safe_fs::guard_below(root.dir(), root.dir()).is_err() {
-                return false;
-            }
-            if let Some(folder) = path.parent() {
-                if std::fs::symlink_metadata(folder).is_err() {
-                    return true;
-                }
-            }
-            crate::safe_fs::guard_files(root.dir(), &[path]).is_ok()
-        };
-        crate::safe_fs::as_user(sid, check).unwrap_or_else(|_| check())
+    let theirs = |path: &Path| {
+        (user_root.as_ref()).is_some_and(|root| crate::safe_fs::is_below(path, root.dir()))
     };
-    if let Ok(user) = config.user_vm(sid) {
-        for (name, path) in dsa_host_core::console_log::diagnostic_files(&user.console_log) {
-            if plain_in_user_root(&path) {
-                files.push(HostFile {
-                    name: name.into(),
-                    path,
-                    only_user: None,
-                });
-            }
+    let open = |name: String, path: &Path| match theirs(path) {
+        true => HostFile {
+            name,
+            file: open_as(sid, path),
+            only_user: None,
+        },
+        false => HostFile::open(name, path, None),
+    };
+    if let Ok(user) = config.user_guest(sid) {
+        for (name, path) in dsa_host_core::console_log::diagnostic_files(&user.console.path) {
+            files.push(open(name.into(), &path));
         }
+    }
+    if let Ok(folder) = crash_folder(config, sid) {
+        files.extend(Records::new(folder, None).files_opened_by(open));
     }
     if let Some(root) = &user_root {
         let logs = with_old_copy("host/dsa-wm.log", root.window_manager_log())
@@ -200,28 +191,32 @@ pub fn host_logs_of(config: &HostConfig, sid: &str) -> Vec<HostFile> {
                 root.renderer_color_buffers(),
             )]);
         for (name, path) in logs {
-            if plain_in_user_root(&path) {
-                files.push(HostFile {
-                    name,
-                    path,
-                    only_user: None,
-                });
-            }
+            files.push(open(name, &path));
         }
     }
     files
 }
 
-/// The network of each user's VM, by SID, which the settings report.
-fn user_network(sid: &str) -> crate::hcn::SharedNetwork {
-    static NETWORKS: std::sync::OnceLock<
-        Mutex<std::collections::HashMap<String, crate::hcn::SharedNetwork>>,
-    > = std::sync::OnceLock::new();
-    let mut networks = NETWORKS
-        .get_or_init(Default::default)
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    Arc::clone(networks.entry(sid.to_string()).or_default())
+/// Opens the file at `path`, in the folder of the user `sid`, to read it for them: with their own
+/// rights, or one they may read when they are not signed in. A link or a file with another name is
+/// refused.
+fn open_as(sid: &str, path: &Path) -> std::io::Result<std::fs::File> {
+    use windows_sys::Win32::Storage::FileSystem::FILE_READ_DATA;
+    let open = || crate::safe_fs::open_to_read(path);
+    let opened = crate::safe_fs::as_user(sid, open).unwrap_or_else(|_| {
+        let Some(file) = open()? else {
+            return Ok(None);
+        };
+        match Rights::of(sid)?.allow(&file, FILE_READ_DATA)? {
+            true => Ok(Some(file)),
+            false => Err(format!("{sid} may not read {}", path.display())),
+        }
+    });
+    match opened {
+        Ok(Some(file)) => Ok(file),
+        Ok(None) => Err(std::io::ErrorKind::NotFound.into()),
+        Err(why) => Err(std::io::Error::other(why)),
+    }
 }
 
 /// The system services the host gives the user's Android: the backup of its apps' data in
@@ -237,7 +232,7 @@ fn serve_host_services(
     session: &Session,
     sid: &str,
     build: &str,
-    keymint: VmBoundListener,
+    keymint: GuestBoundListener,
     settings_dir: &Path,
 ) {
     use dsa_host_core::backup::{BackupService, BackupSwitch, FileSwitch, MemorySwitch};
@@ -281,17 +276,12 @@ fn serve_host_services(
             let prepare = Arc::new(move |folder: &Path| {
                 crate::folder_access::prepare_backup_folder(folder, &owner)
             });
-            let access_owner = sid.to_string();
-            let access: dsa_host_core::backup::FileAccess =
-                Arc::new(move |work: &mut dyn FnMut()| {
-                    crate::safe_fs::as_user(&access_owner, work)
-                });
             let made_on = crate::computer_identity::computer_name();
             session.serve_backup(Arc::new(
                 BackupService::new(folder, keys, &made_on)
                     .with_switch(switch)
                     .with_prepare(prepare)
-                    .with_file_access(access),
+                    .with_file_access(rights_of(sid)),
             ));
         }
         Err(why) => eprintln!("{sid}: backup: the user's backups cannot be kept: {why}"),
@@ -300,246 +290,148 @@ fn serve_host_services(
     session.serve_host_certificates(Arc::new(
         crate::host_certificates::WindowsRootStore::for_user(sid),
     ));
-    session.serve_passkeys(Arc::new(PasskeyService::new(Arc::new(
-        crate::https::WinHttpsGet::default(),
-    ))));
+    session.serve_passkeys(Arc::new(PasskeyService::new(Arc::new(web(crate::VERSION)))));
 }
 
-/// The user's Android: their data disk, VM and session, created on their first request.
-/// With `power`, the session hears the computer's power from it.
-/// With `direct_mapped` (the host's direct-mapped mode is on), each boot maps the read-only
-/// disks where it can.
-/// With `guest_files`, a guest whose kernel is a program of this host serves its whole file tree
-/// to the file view at `\\dsx\Android`.
+/// Work on files with the rights of the user `sid`, who must be signed in.
+fn rights_of(sid: &str) -> FileAccess {
+    let sid = sid.to_owned();
+    Arc::new(move |work: &mut dyn FnMut()| crate::safe_fs::as_user(&sid, work))
+}
+
+/// The rights a start readies the disk of `user`, the Android of `sid`, with: the user's own
+/// where the disk is in their folder. A folder the configuration names is the service's.
+fn disk_rights(user: &UserGuest, sid: &str) -> Option<FileAccess> {
+    user.disk_in_profile.then(|| rights_of(sid))
+}
+
+/// The user's Android and its session, created on their first request. With `power`, the
+/// session hears the computer's power from it. `images` makes the copies of the image's system
+/// disk the kernel boots from. With `guest_files`, Android serves its whole file tree to the
+/// file view at `\\dsx\Android`.
+///
+/// A configuration without a kernel process makes no Android: the reason says to install DSA
+/// again ([`HostConfig::kernel_process`]).
 pub fn create_user_android(
     config: &HostConfig,
     build: &str,
     sid: &str,
     updates: Option<&Updates>,
     power: Option<&PowerHub>,
-    direct_mapped: Option<&Arc<DirectMappedImages>>,
+    images: Option<&Arc<DirectMappedImages>>,
     guest_files: Option<&Arc<GuestFiles>>,
 ) -> Result<Arc<dyn UserAndroid>, String> {
-    if let Some(process) = &config.kernel_process {
-        let images = direct_mapped
-            .cloned()
-            .ok_or("the service makes no copies of the system disk to boot from")?;
-        let host = Host {
-            config,
-            build,
-            sid,
-            updates,
-            power,
-            guest_files,
-        };
-        return create_kernel_android(host, process, images);
-    }
-    let user = config.user_vm(sid).map_err(|e| e.to_string())?;
-    // The folder the user's Android disk is in, when it is the user's own: every file the
-    // service touches there is checked and its folders held (see `crate::safe_fs`).
-    let user_root = user
-        .disk_in_profile
-        .then(|| {
-            user.config
-                .data_disk
-                .parent()
-                .map(std::path::Path::to_path_buf)
-        })
-        .flatten();
-    if user.disk_in_profile {
-        let location = crate::paths::UserDataLocation::recorded()?;
-        crate::user_data_folder::prepare(&location, sid)?;
-    }
-    prepare_user_disk_folder(&user.config.data_disk, !user.disk_in_profile)?;
-    if let Some(root) = &user_root {
-        {
-            let _guard = crate::safe_fs::guard_below(root, root)?;
-            for note in crate::paths::migrate_user_disk(
-                &config.machine_root(),
-                &crate::paths::UserRoot::from_dir(root),
-                sid,
-            ) {
-                eprintln!("{build}: {note}");
-            }
-        }
-        crate::machine_user_folder::prepare(&config.machine_root(), sid)?;
-        move_disks_of(&config.machine_root(), sid, build);
-    }
-    // Earlier releases wrote each boot's initrd to the service's temporary folder; one a
-    // stopped start left there goes.
-    let _ = std::fs::remove_file(crate::paths::old_boot_initrd(&user.vm_name));
-    // With updates the disk is made when the VM first starts, from the image current then:
-    // before the first image is downloaded there is nothing to copy it from yet.
-    if updates.is_none() {
-        let _guard =
-            crate::android_disk::guard_android_disk(user_root.as_deref(), &user.config.data_disk)?;
-        prepare_user_data_disk(&user.config.data_disk, user.data_disk_size_gb)?;
-    }
-    let disk_size_gb = user.data_disk_size_gb;
-    let console_log = user.console_log.clone();
-    let owner = sid.to_string();
-    // What this PC says it is, with what the user chose, read at each start.
-    let boot_identity = BootIdentity::new(
-        Arc::new(FileDeviceIdentities::new(config.settings_dir())),
+    let process = config.kernel_process()?;
+    let images = images
+        .cloned()
+        .ok_or("the service makes no copies of the system disk to boot from")?;
+    let user = config.user_guest(sid).map_err(|e| e.to_string())?;
+    let host = Host {
+        config,
+        build,
         sid,
-        Arc::new(crate::computer_identity::read),
-    );
-    // Set each time the guest's configuration is built, from the command line it boots with.
+        updates,
+        power,
+        guest_files,
+        user_disks: crate::hosted_disks::user_disk_folder(&user.android_disk),
+    };
+    let rights = disk_rights(&user, sid);
+    let owner = sid.to_string();
+    // Set each time a start's command line is made, which says whether the guest traces input.
     let trace_on = Arc::new(AtomicBool::new(false));
     let traced = Arc::clone(&trace_on);
-    // The VM's memory is sized at each start, so a changed limit, or memory added to the
-    // computer, takes effect the next time Android starts.
-    let memory_max = crate::android_vm::MemoryMax::default();
-    let memory_inputs = || MemoryInputs {
-        fixed_mb: config.memory_mb,
-        settings: settings_store(config),
-        user: sid.to_string(),
-        // Memory not in use goes back to Windows, so a VM with no limit may grow to the PC's
-        // memory less what Windows keeps.
-        ceiling: GrowthCeiling::HostLessReserve,
-        facts: Arc::new(crate::power::ComputerFacts),
-        hypervisor_max_mb: None,
-    };
-    let users_disk = user.config.data_disk.clone();
-    let launcher = match updates {
-        None => {
-            let base = user.config;
-            let (memory, max) = (memory_inputs(), memory_max.clone());
-            AndroidVmLauncher::with_source(
-                &user.vm_name,
-                users_disk,
-                Box::new(move || {
-                    let mut vm = base.clone();
-                    follow_monitors(&mut vm, &owner);
-                    let plan = memory.plan();
-                    *max.lock().unwrap_or_else(|e| e.into_inner()) = plan.max_mb;
-                    vm.memory_mb = plan.start_mb;
-                    traced.store(
-                        guest_traces_input(&vm.full_kernel_cmdline()),
-                        Ordering::Relaxed,
-                    );
-                    Ok(vm)
-                }),
-            )
-        }
-        Some(updates) => {
-            let base = user.config;
-            let config = config.clone();
-            let root = user_root.clone();
-            let max = memory_max.clone();
-            let planner = BootPlanner {
-                store: Some(Arc::clone(&updates.store)),
-                configured_dir: None,
-                rules: config.image_rules(),
-                check: None,
-                data_disk: base.data_disk.clone(),
-                data_disk_size_gb: disk_size_gb,
-                image_cache: None,
-                backend: crate::user_disk::VhdxBackend,
-                memory: memory_inputs(),
-            };
-            AndroidVmLauncher::with_source(
-                &user.vm_name,
-                users_disk,
-                Box::new(move || {
-                    let mut vm = base.clone();
-                    let _guard =
-                        crate::android_disk::guard_android_disk(root.as_deref(), &vm.data_disk)?;
-                    let plan = planner.plan()?;
-                    let mut files = plan.files.clone();
-                    config.fill_initrd(&mut files);
-                    *max.lock().unwrap_or_else(|e| e.into_inner()) = plan.memory.max_mb;
-                    vm.kernel = files.kernel;
-                    vm.initrd = files.initrd;
-                    vm.kernel_cmdline = files.kernel_cmdline;
-                    vm.system_image = files.system_disk;
-                    vm.image_version = Some(plan.cache_key().to_string());
-                    follow_monitors(&mut vm, &owner);
-                    vm.memory_mb = plan.memory.start_mb;
-                    traced.store(
-                        guest_traces_input(&vm.full_kernel_cmdline()),
-                        Ordering::Relaxed,
-                    );
-                    Ok(vm)
-                }),
-            )
-        }
-    }
-    .with_console_log(console_log)
-    .with_user_root(user_root.clone())
-    .with_host_virtualization(crate::host_virtualization::read)
-    .with_networking({
-        // NAT unless the user turned advanced networking on; read at each start.
-        let store = settings_store(config);
-        let user = sid.to_string();
-        crate::hcn::VmNetworking::new(
-            Box::new(move || {
-                store
-                    .get(&user)
-                    .map(|settings| settings.advanced_networking)
-                    .unwrap_or(false)
-            }),
-            user_network(sid),
-        )
-    })
-    .with_memory_max(memory_max.clone())
-    .with_direct_mapped(direct_mapped.cloned())
-    .with_boot_dir(config.machine_root().tmp())
-    .with_device_crash_record(config.machine_root().graphics_device_crash())
-    .with_bootconfig({
-        // An ARM translator (the package the user installed, else the image's default one) is
-        // used only while the user's setting is on, and only from a boot that is told so; so
-        // are the Google apps the user installed. Their images are on the add-on disk this
-        // boot attaches.
-        let store = settings_store(config);
-        let user = sid.to_string();
-        let grows_to = memory_max.clone();
-        Box::new(move |vm: &AndroidVmConfig| {
-            use dsa_host_core::addon_disk::{AddonDisk, Format};
-            let image = vm.initrd.as_deref().and_then(std::path::Path::parent);
-            let attached = vm
-                .addon_disk
-                .as_ref()
-                .map(|path| AddonDisk::new(path, Format::Vhd).attached())
-                .unwrap_or_default();
-            // The memory the VM may grow to (its start size when it does not grow), which apps
-            // see as the device's memory; set by this start's plan.
-            let grows_to = grows_to
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .unwrap_or(u64::from(vm.memory_mb));
-            // The user's adb public key, so developer mode's adb connects without a prompt
-            // the guest cannot show.
-            dsa_host_vm::bootconfig::for_boot(
-                &*store,
-                &user,
-                image,
-                &attached,
-                &crate::power::ComputerFacts,
-                Some(grows_to),
-            ) + &dsa_host_core::adb_keys::bootconfig(&crate::profile::adb_key_files(&user))
-        })
-    })
-    .with_verified_boot({
+    let image_restart = Arc::<ImageRestart>::default();
+    let boot = dsa_host_core::kernel_boot::HostedBoot {
+        id: user.name.clone(),
+        store: host.updates.map(|updates| Arc::clone(&updates.store)),
+        image_restart: Arc::clone(&image_restart),
+        configured: config.configured_image_dir(),
+        rules: config.image_rules(),
+        images,
         // The hashes of the image's files are kept in the user's folder of the machine root,
         // which only SYSTEM and Administrators write, so each is made once per file.
-        let verifier = dsa_host_vm::verified_boot::Verifier::built_in(Some(
+        verifier: dsa_host_core::verified_boot::Verifier::built_in(Some(
             config
                 .machine_root()
                 .user_dir(sid)
                 .join("verified-boot.json"),
-        ));
-        eprintln!("{}", verifier.describe_key());
-        Arc::new(verifier)
-    })
-    .with_boot_properties({
-        // The user's device identity on this PC, which Android reads once while it boots. The
-        // PC is read again at each start, so a renamed PC is followed.
-        let identity = Arc::clone(&boot_identity);
-        Box::new(move |vm: &AndroidVmConfig| {
-            Some(identity.boot_properties_of_initrd(vm.initrd.as_deref()))
-        })
-    });
+        )),
+        user_disks: host.user_disks.clone(),
+        addon_disk: AddonDisk::of_user(user.addon_disk, Format::Vhd),
+        data_disk_size_gb: user.data_disk_size_gb,
+        make_sparse: crate::sparse_file::make_sparse,
+        volume_bytes: crate::sparse_file::volume_bytes,
+    };
+    eprintln!("{}", boot.verifier.describe_key());
+    let (store, key_owner) = (settings_store(config), sid.to_string());
+    let next_boot = HostedBoot {
+        boot,
+        settings: Arc::clone(&store),
+        user: key_owner.clone(),
+        rights,
+    };
+    let keys_owner = sid.to_string();
+    let data_disk_key = Box::new(move || user_data_disk_key(&keys_owner));
+    // What this PC says it is, with what the user chose, read at each start: Android reads it
+    // once while it boots.
+    let identity = BootIdentity::new(
+        Arc::new(FileDeviceIdentities::new(config.settings_dir())),
+        sid,
+        Arc::new(crate::computer_identity::read),
+    );
+    let boot_identity = Arc::clone(&identity);
+    let shares = dsa_host_core::kernel_shares::KernelShares::new();
+    let crashes = crash_folder(config, sid)?;
+    if user.disk_in_profile {
+        // Without it nothing is kept of a boot, which stops none.
+        if let Err(why) = crate::machine_user_folder::prepare(&config.machine_root(), sid) {
+            eprintln!("{sid}: what stays of Android's boots may not be kept: {why}");
+        }
+    }
+    let programs = app_programs(config, sid)?;
+    let own_programs = Arc::clone(&programs);
+    let launcher = crate::kernel_process::KernelLauncher::new(
+        &user.name,
+        sid,
+        process,
+        user.console,
+        config.machine_root().tmp(),
+        Box::new(move || {
+            let mut boot = next_boot.boot()?;
+            follow_monitors(&mut boot.guest, &owner);
+            // The first apps start before Android can say what they are.
+            tell_apps_of_image(&own_programs, &boot.guest, &owner);
+            traced.store(
+                guest_traces_input(&boot.guest.kernel_cmdline),
+                Ordering::Relaxed,
+            );
+            boot.properties =
+                Some(boot_identity.boot_properties_of_initrd(boot.guest.initrd.as_deref()));
+            Ok(boot)
+        }),
+        Box::new(move |guest: &KernelGuest| {
+            dsa_host_core::bootconfig::for_boot(
+                &*store,
+                &key_owner,
+                guest.initrd.as_deref().and_then(std::path::Path::parent),
+                &guest.addons,
+                &crate::power::ComputerFacts,
+                &crate::compositor::system_settings::SignedInUser(key_owner.clone()),
+            ) + &dsa_host_core::adb_keys::bootconfig(&crate::profile::adb_key_files(&key_owner))
+        }),
+    )
+    .with_records(Records::new(crashes, None))
+    .with_data_disk_key(data_disk_key)
+    .with_graphics_cap(config.graphics_shared_memory_mb)
+    .with_shares(Arc::clone(&shares));
+    let launcher = match guest_files {
+        // The server of its files ends then, unless a program has one open.
+        Some(files) => {
+            let (files, owner) = (Arc::clone(files), sid.to_string());
+            launcher.with_rest(Box::new(move || files.at_rest(&owner)))
+        }
+        None => launcher,
+    };
     let launcher = if config.keep_window_manager {
         let mut keeper =
             WindowManagerKeeper::new(UserWindowManager::new(sid), dsa_host_core::IDENTITY);
@@ -547,25 +439,14 @@ pub fn create_user_android(
     } else {
         launcher
     };
-    // What Android logs while it boots explains a boot that stalls; the console no longer
-    // carries it.
-    let boot_signs = Arc::new(Mutex::new(BootSigns::default()));
-    let launcher = launcher.with_log_signs(Arc::clone(&boot_signs));
-    let guest = launcher.vm_id_slot();
+    let running = Running {
+        guest: launcher.vm_id_slot(),
+        orders: launcher.orders(),
+        log_signs: launcher.log_signs(),
+        image_restart,
+    };
     serve_android(
-        Host {
-            config,
-            build,
-            sid,
-            updates,
-            power,
-            guest_files: None,
-        },
-        launcher,
-        guest,
-        boot_signs,
-        boot_identity,
-        trace_on,
+        host, launcher, running, shares, identity, trace_on, programs,
     )
 }
 
@@ -577,133 +458,57 @@ struct Host<'a> {
     updates: Option<&'a Updates>,
     power: Option<&'a PowerHub>,
     guest_files: Option<&'a Arc<GuestFiles>>,
+    /// The folder of the user's disk, which the kernel reads.
+    user_disks: PathBuf,
 }
 
-/// One user's Android whose kernel is a program of this host ([`HostConfig::kernel_process`]).
-fn create_kernel_android(
-    host: Host<'_>,
-    process: &crate::host_config::KernelProcess,
-    images: Arc<DirectMappedImages>,
-) -> Result<Arc<dyn UserAndroid>, String> {
-    let (config, sid) = (host.config, host.sid);
-    let user = config.user_vm(sid).map_err(|e| e.to_string())?;
-    let (base, owner) = (user.config, sid.to_string());
-    let next_boot = HostedBoot(dsa_host_vm::kernel_boot::HostedBoot {
-        id: user.vm_name.clone(),
-        store: host.updates.map(|updates| Arc::clone(&updates.store)),
-        configured: config
-            .system_image
-            .as_deref()
-            .and_then(std::path::Path::parent)
-            .map(std::path::Path::to_path_buf),
-        rules: {
-            // The kernel is the configuration's, never the image's own, which is a VM's.
-            let mut rules = config.image_rules();
-            rules.kernel_names.clear();
-            rules
-        },
-        images,
-        // The hashes of the image's files are kept in the user's folder of the machine root,
-        // which only SYSTEM and Administrators write, so each is made once per file.
-        verifier: dsa_host_vm::verified_boot::Verifier::built_in(Some(
-            config
-                .machine_root()
-                .user_dir(sid)
-                .join("verified-boot.json"),
-        )),
-        user_disks: crate::hosted_disks::user_disk_folder(&base.data_disk),
-        data_disk_size_gb: user.data_disk_size_gb,
-        make_sparse: crate::disk_return::make_sparse,
-    });
-    eprintln!("{}", next_boot.0.verifier.describe_key());
-    let (store, key_owner) = (settings_store(config), sid.to_string());
-    // The data disk's key comes from the KeyMint root key the user's credential store keeps,
-    // which the computer's hardware seals.
-    let keys_owner = sid.to_string();
-    let data_disk_key = Box::new(move || {
-        let root = crate::paths::user_root_of(&keys_owner)
-            .map_err(|why| format!("the user's DSA folder cannot be found ({why})"))?;
-        let keys: Arc<dyn dsa_host_core::host_keys::HostKeyStore> =
-            Arc::new(crate::credential_store::for_user(&keys_owner, &root.keys()));
-        let root = dsa_host_core::keymint_root::root_key(&keys)?;
-        Ok(dsa_host_core::data_disk::data_disk_key(&root))
-    });
-    // What this PC says it is, with what the user chose, read at each start: Android reads it
-    // once while it boots.
-    let identity = BootIdentity::new(
-        Arc::new(FileDeviceIdentities::new(config.settings_dir())),
-        sid,
-        Arc::new(crate::computer_identity::read),
-    );
-    let boot_identity = Arc::clone(&identity);
-    let launcher = crate::kernel_process::KernelLauncher::new(
-        &user.vm_name,
-        sid,
-        process,
-        user.console_log,
-        config.machine_root().tmp(),
-        Box::new(move || {
-            let mut boot = next_boot.boot(base.clone())?;
-            follow_monitors(&mut boot.guest, &owner);
-            boot.properties =
-                Some(boot_identity.boot_properties_of_initrd(boot.guest.initrd.as_deref()));
-            Ok(boot)
-        }),
-        Box::new(move |guest: &AndroidVmConfig| {
-            dsa_host_vm::bootconfig::for_boot(
-                &*store,
-                &key_owner,
-                guest.initrd.as_deref().and_then(std::path::Path::parent),
-                &[],
-                &crate::power::ComputerFacts,
-                Some(u64::from(guest.memory_mb)),
-            ) + &dsa_host_core::adb_keys::bootconfig(&crate::profile::adb_key_files(&key_owner))
-                + dsa_host_core::adb_links::BOOTCONFIG
-        }),
-    )
-    .with_data_disk_key(data_disk_key);
-    let launcher = if config.keep_window_manager {
-        let mut keeper =
-            WindowManagerKeeper::new(UserWindowManager::new(sid), dsa_host_core::IDENTITY);
-        launcher.with_prerequisite(Box::new(move || keeper.check(Instant::now())))
-    } else {
-        launcher
-    };
-    let guest = launcher.vm_id_slot();
-    serve_android(
-        host,
-        launcher,
-        guest,
-        Arc::default(),
-        identity,
-        Arc::default(),
-    )
+/// The key of the disk the Android data of the user `sid` is on, when the kernel is a program
+/// of this host. It comes from the KeyMint root key the user's credential store keeps, which the
+/// computer's hardware seals, and is made for each use: nothing keeps it between uses.
+fn user_data_disk_key(sid: &str) -> Result<dsa_host_core::host_keys::Secret, String> {
+    let root = crate::paths::user_root_of(sid)
+        .map_err(|why| format!("the user's DSA folder cannot be found ({why})"))?;
+    let keys: Arc<dyn dsa_host_core::host_keys::HostKeyStore> =
+        Arc::new(crate::credential_store::for_user(sid, &root.keys()));
+    let root = dsa_host_core::keymint_root::root_key(&keys)?;
+    Ok(dsa_host_core::data_disk::data_disk_key(&root))
 }
 
-/// What each start of a user's Android whose kernel is a program of this host boots
-/// ([`dsa_host_vm::kernel_boot`]), in the configuration's terms: the image current now, and the
-/// whole of this computer's memory and processors, which the kernel takes from Windows only as
-/// Android uses them.
-struct HostedBoot(dsa_host_vm::kernel_boot::HostedBoot);
+/// What each start of a user's Android boots ([`dsa_host_core::kernel_boot`]), with this
+/// computer's processors and its memory, which the kernel takes from Windows only as Android
+/// uses them.
+struct HostedBoot {
+    boot: dsa_host_core::kernel_boot::HostedBoot,
+    /// Where the user's limit of the memory is, and who the user is there.
+    settings: Arc<dyn SettingsStore>,
+    user: String,
+    /// What the user's disk is made ready with, where it is not the service's own rights.
+    rights: Option<FileAccess>,
+}
 
 impl HostedBoot {
-    fn boot(
-        &self,
-        mut guest: AndroidVmConfig,
-    ) -> Result<crate::kernel_process::KernelBoot, String> {
-        let image = self.0.boot()?;
-        guest.kernel_cmdline = image.cmdline;
-        guest.kernel = image.kernel;
-        guest.initrd = image.initrd;
-        guest.image_version = Some(image.version);
+    fn boot(&self) -> Result<crate::kernel_process::KernelBoot, String> {
+        let image = self.boot.boot_as(self.rights.as_ref())?;
         // The guest sees this computer's memory and processors as its own. The kernel's memory
-        // is an address range it gives pages to only as they are used, so all of it is offered.
-        let facts = crate::power::ComputerFacts;
-        if let Some(kb) = dsx_memory::host_facts::HostFacts::physical_memory_kb(&facts) {
-            guest.memory_mb = u32::try_from(kb / 1024).unwrap_or(u32::MAX);
-        }
-        // Every processor of every group, as the kernel's process starts them.
-        guest.processors = u32::try_from(dsx_kernel::processors::count()).unwrap_or(u32::MAX);
+        // is an address range it gives pages to only as they are used, so all of it is offered
+        // unless the user set a limit.
+        let memory_kb =
+            dsx_memory::host_facts::HostFacts::physical_memory_kb(&crate::power::ComputerFacts)
+                .ok_or("Windows does not say how much memory this computer has")?;
+        let guest = KernelGuest {
+            kernel: image.kernel,
+            initrd: image.initrd,
+            kernel_cmdline: image.cmdline,
+            memory_mb: dsa_host_core::kernel_launch::user_memory_mb(
+                &*self.settings,
+                &self.user,
+                memory_kb,
+            ),
+            // Every processor of every group, as the kernel's process starts them.
+            processors: u32::try_from(dsx_kernel::processors::count()).unwrap_or(u32::MAX),
+            image_version: Some(image.version),
+            addons: image.addons,
+        };
         Ok(crate::kernel_process::KernelBoot {
             guest,
             folders: image.folders,
@@ -713,47 +518,75 @@ impl HostedBoot {
         })
     }
 }
-/// Has `session` use what only a guest in a VM has: ports of its own that the host connects to,
-/// and the file server of the user's shared folders.
-fn reach_into_vm(session: &Session, guest: &crate::vm_listener::VmIdSlot, sid: &str) {
-    let connect = |port: u32| -> dsa_host_core::session::AdbConnect {
-        Arc::new(move |vm_id: &str| {
-            let vm: Guid = vm_id.parse().map_err(|_| {
-                std::io::Error::new(
-                    std::io::ErrorKind::InvalidData,
-                    format!("{vm_id} is not a VM's runtime ID"),
-                )
-            })?;
-            let service = Guid::vsock_service(port);
-            crate::hvsocket::connect_stream(vm, service, Duration::from_secs(5))
-        })
-    };
-    // Developer mode's bridge reaches the guest's adbd.
-    session.set_adb_connect(connect(dsa_host_core::adb_bridge::GUEST_ADB_PORT));
-    // The user's folders, served with the user's own rights as a plain byte stream, which the
-    // guest's kernel speaks 9P on.
-    let (port, device) = (dsa_host_core::file_share::SHARE_PORT, "shares");
-    let shares = VmBoundListener::new(
-        guest.clone(),
-        Box::new(move |guest| {
-            guest_address::listen(guest, port, device, guest_address::Form::Bytes)
-        }),
-    );
-    session.serve_file_shares(
-        Box::new(shares),
-        Arc::new(crate::file_share::UserFolders::new(sid)),
-    );
+
+/// What the service reaches a user's running Android by.
+struct Running {
+    /// Where it is while it runs.
+    guest: crate::guest_listener::GuestSlot,
+    /// What tells its kernel how fast it works.
+    orders: dsa_host_core::kernel_launch::KernelOrders,
+    /// Where what its log shows of a late boot is counted.
+    log_signs: Arc<std::sync::Mutex<dsa_host_core::boot_signs::BootSigns>>,
+    /// Which image each boot ran, and its restarts into new ones.
+    image_restart: Arc<ImageRestart>,
 }
 
-/// Runs a user's Android, which `launcher` starts and which is at `guest` while it runs, with
-/// everything the service does for it.
+/// Tells `programs` which apps come with the image that `guest`, the Android of `sid`, is about to
+/// start from. An image from before the list leaves them to what Android says.
+fn tell_apps_of_image(programs: &crate::app_programs::Keeper, guest: &KernelGuest, sid: &str) {
+    use dsa_host_core::system_settings::UserLanguages;
+    let folder = guest.initrd.as_deref().and_then(Path::parent);
+    let apps = folder.map_or(Ok(None), dsa_host_core::image_apps::ImageApps::of);
+    let apps = apps.unwrap_or_else(|why| {
+        eprintln!("{sid}: programs of apps: {why}");
+        None
+    });
+    let user = crate::compositor::system_settings::SignedInUser(sid.to_owned());
+    let languages = user.read().unwrap_or_else(|why| {
+        eprintln!("{sid}: programs of apps: in what language they are is not known: {why}");
+        Vec::new()
+    });
+    programs.starts_from(apps, languages);
+}
+
+/// The programs of the apps of the user `sid`, in DSA's folder: they follow what Android says of
+/// each app, and what its image says until Android runs.
+fn app_programs(
+    config: &HostConfig,
+    sid: &str,
+) -> Result<Arc<crate::app_programs::Keeper>, String> {
+    let program_folder = std::env::current_exe().map_err(|why| why.to_string())?;
+    let program_folder = program_folder
+        .parent()
+        .unwrap_or(Path::new(""))
+        .to_path_buf();
+    Ok(Arc::new(crate::app_programs::Keeper::new(
+        &program_folder,
+        &config.kernel_process()?.guest_program(),
+        sid,
+        Arc::new(crate::firewall_rules::OfApps {
+            program_folder: program_folder.clone(),
+        }),
+        crate::paths::user_root_of(sid).ok().map(|root| root.apps()),
+        {
+            let sid = sid.to_owned();
+            Box::new(move || {
+                let container = crate::guest_address::kernel_container(&sid);
+                dsx_process::contain::Container::open_for(&container, &sid)
+            })
+        },
+    )))
+}
+
+/// Runs a user's Android, which `launcher` starts, with everything the service does for it.
 fn serve_android(
     host: Host<'_>,
     launcher: impl dsa_host_core::session::GuestLauncher,
-    guest: crate::vm_listener::VmIdSlot,
-    boot_signs: Arc<Mutex<BootSigns>>,
+    running: Running,
+    shares: Arc<dsa_host_core::kernel_shares::KernelShares>,
     boot_identity: Arc<BootIdentity>,
     trace_on: Arc<AtomicBool>,
+    programs: Arc<crate::app_programs::Keeper>,
 ) -> Result<Arc<dyn UserAndroid>, String> {
     let Host {
         config,
@@ -762,77 +595,110 @@ fn serve_android(
         updates,
         power,
         guest_files,
+        user_disks,
     } = host;
-    // What the guest asks the service itself for, in the protocol's messages.
-    let served_as = |port: u32, device: &'static str, form: guest_address::Form| {
+    let Running {
+        guest,
+        orders,
+        log_signs,
+        image_restart,
+    } = running;
+    // What the guest asks the service itself for, each as a device of its kernel: in the
+    // protocol's messages, or as plain bytes.
+    let served_as = |device: &'static str, form: guest_address::Form| {
         let (slot, user) = (guest.clone(), sid.to_owned());
-        VmBoundListener::new(
+        GuestBoundListener::new(
             guest.clone(),
             Box::new(move |guest| {
-                guest_address::listen_as_service(&slot, &user, guest, port, device, form)
+                guest_address::listen_as_service(&slot, &user, guest, device, form)
             }),
         )
     };
-    let served = |port, device| served_as(port, device, guest_address::Form::Messages);
-    let listener = served(config.control_port, device::CONTROL);
-    let log_listener = served(config.log_port, device::LOG);
-    // The port the guest's control daemon asks for KeyMint's root key on, each boot.
-    let keymint_listener = served(dsa_host_core::keymint_root::KEYMINT_PORT, device::KEYMINT);
+    let served = |device| served_as(device, guest_address::Form::Messages);
+    let listener = served(device::CONTROL);
+    let log_listener = served(device::LOG);
+    // Where the guest's control daemon asks for KeyMint's root key, each boot.
+    let keymint_listener = served(device::KEYMINT);
     let session_config = config.session_config();
     let handshake = ControlHandshake::new(build, session_config.connect_timeout);
     let session = Session::new(launcher, Box::new(listener), handshake, session_config);
     // The PC's name becomes the guest's device name.
     session.set_device_name_source(Arc::new(move || boot_identity.device_name()));
-    match config.kernel_process {
-        // The host cannot open a socket of such a guest, and its kernel mounts the shared
-        // folders itself.
-        Some(_) => {
-            let port = dsa_host_core::adb_bridge::GUEST_ADB_PORT;
-            let listener = served_as(port, device::ADB, guest_address::Form::Bytes);
-            let links = dsa_host_core::adb_links::AdbLinks::start(Box::new(listener))
-                .map_err(|why| format!("adb's connections cannot be taken: {why}"))?;
-            session.set_adb_connect(Arc::new(move |_| links.take(Duration::from_secs(5))));
-            // Its whole file tree, which the file view at \\dsx\Android shows.
-            if let Some(files) = guest_files {
-                session.set_android_files_location(dsx_files::guest_view::host::LOCATION);
-                let listener = served_as(0, device::FILES, guest_address::Form::Bytes);
-                if let Err(why) = files.take_from(sid, Box::new(listener)) {
-                    eprintln!("{sid}: Android's files cannot be shown at \\\\dsx\\Android: {why}");
-                }
-            }
-            // Its apps' connections are this computer's own, so Android shows them the same one.
-            if let Err(why) = session.follow_host_connection(sid) {
-                eprintln!("{sid}: Android cannot show this computer's connection: {why}");
-            }
-            session.names_are_the_processes();
-            // The kernel's process plays each app's sound as that app in the volume mixer, and
-            // hears from here which app each output plays.
-            let player = served_as(
-                0,
-                crate::kernel_process::APP_AUDIO,
-                guest_address::Form::Messages,
-            );
-            session.serve_app_audio_player(Box::new(player), build);
-        }
-        None => {
-            reach_into_vm(&session, &guest, sid);
-            // The port the guest's control daemon hands its DNS queries to, which Windows' DNS
-            // client answers, so the hosts file, the NRPT, a VPN's split DNS and DNS filters
-            // apply to Android's apps. It serves the NAT network and advanced networking alike.
-            let (port, name) = (dsa_host_core::dns::DNS_PORT, "dns");
-            session.serve_dns_port(
-                Box::new(served(port, name)),
-                Arc::new(crate::dns_resolver::WindowsResolver),
-                build,
-            );
+    session.follow_first_boot(dsa_host_core::first_boot::FirstBoot::new(&user_disks));
+    // The host cannot open a socket of the guest: what the host reaches in it, the guest
+    // connects to through its kernel.
+    let links = dsa_host_core::adb_links::AdbLinks::start(Box::new(served_as(
+        device::ADB,
+        guest_address::Form::Bytes,
+    )))
+    .map_err(|why| format!("adb's connections cannot be taken: {why}"))?;
+    session.set_adb_connect(Arc::new(move |_| links.take(Duration::from_secs(5))));
+    // The user's adb key as it is when adb connects: adb may have made it since Android started.
+    session.set_adb_key({
+        let owner = sid.to_owned();
+        Arc::new(move || dsa_host_core::adb_keys::current(&crate::profile::adb_key_files(&owner)))
+    });
+    // Its whole file tree, which the file view at \\dsx\Android shows.
+    if let Some(files) = guest_files {
+        session.set_android_files_location(dsx_files::guest_view::host::LOCATION);
+        let listener = served_as(device::FILES, guest_address::Form::Bytes);
+        if let Err(why) = files.take_from(sid, Box::new(listener)) {
+            eprintln!("{sid}: Android's files cannot be shown at \\\\dsx\\Android: {why}");
         }
     }
+    // The kernel's process is given the files it opens in the user's folders while they share
+    // them: no file server is in between. Nothing looks at the folders here.
+    session.share_through_the_kernel(
+        dsa_host_core::file_share::LOCATION.to_owned(),
+        Arc::new(move |sharing| shares.follow(sharing)),
+    );
+    // Its apps' connections are this computer's own, so Android shows them the same one.
+    if let Err(why) = session.follow_host_connection(sid) {
+        eprintln!("{sid}: Android cannot show this computer's connection: {why}");
+    }
+    // Each app has its own programs, which follow what Android says of the app.
+    session.set_app_programs(programs.clone());
+    // The kernel's process plays each app's sound as that app in the volume mixer, and hears
+    // from here which app each output plays and where its icon is. It may not read the apps'
+    // programs itself: the mixer does, as the user.
+    let player = served_as(
+        crate::kernel_process::APP_AUDIO,
+        guest_address::Form::Messages,
+    );
+    let own = programs.clone();
+    session.serve_app_audio_player_with_icons(
+        Box::new(player),
+        build,
+        Arc::new(move |package, _label| own.icon_of(package)),
+    );
+    // Each app's processes run from the app's own program, which the kernel's process asks for as
+    // the first of them starts.
+    let asked = served_as(
+        crate::kernel_process::GUEST_PROGRAMS,
+        guest_address::Form::Messages,
+    );
+    let own = programs.clone();
+    session.serve_guest_programs(Box::new(asked), build, move |said| own.answer(said));
+    // The network page shows where Android's apps listen, which the kernel's process says.
+    let ports = served_as(
+        crate::kernel_process::LISTENING_PORTS,
+        guest_address::Form::Messages,
+    );
+    session.serve_listening_ports(Box::new(ports), build);
+    // The kernel's process says, when the user's memory is counted, what Android's memory is.
+    let memory = served_as(
+        crate::kernel_process::KERNEL_MEMORY,
+        guest_address::Form::Messages,
+    );
+    session.serve_kernel_memory(Box::new(memory), build, sid);
     // Developer mode's port is attached to the user's own adb server, and advertised over
     // mDNS on the loopback address, so adb finds it without `adb connect`.
     session.set_adb_server(crate::adb_discovery::adb_server_of(sid));
     session.set_adb_server_starts(crate::adb_discovery::adb_server_starts_of(sid));
     session.set_adb_advertise(crate::adb_discovery::advertiser());
     session.serve_log_port(Box::new(log_listener), build);
+    // The shells of the user's terminal, each on a connection of its own.
+    session.serve_shells(Box::new(served(device::SHELL)), build);
     // The clock lines go to the service's log, beside the guest's console log.
     let user_name = sid.to_string();
     session.set_clock_trace(Some(ClockTrace::new(
@@ -854,7 +720,7 @@ fn serve_android(
         dsa_host_core::root_approval::RootApproval::new(
             sid,
             Arc::clone(&root_store),
-            Arc::new(crate::root_approval::UacPrompt::new(sid)),
+            Arc::new(crate::root_approval::UacPrompt::new(sid, programs)),
             dsa_host_core::root_approval::service_log(),
         )
         .with_owner_keys(Arc::new(crate::root_approval::WindowsOwnerKeys), root_store)
@@ -869,27 +735,32 @@ fn serve_android(
         keymint_listener,
         &config.settings_dir(),
     );
-    // A computer that runs no hypervisor cannot start Android at all: the status says so, and
-    // how to turn virtualization on, before the user's first start is refused for it. Once the
-    // service has read what keeps the hypervisor off, it names only that.
-    if hypervisor_present() == Some(false) {
-        let why = dsa_host_core::start_failure::HYPERVISOR_NOT_RUNNING;
-        session.report_host_unready(&match crate::host_virtualization::reading_at_start() {
-            Some(reading) => dsa_host_core::host_virtualization::with_reading(why, &reading),
-            None => why.to_string(),
-        });
-    }
+    // A computer that does not let programs use a hypervisor cannot start Android at all: the
+    // status says so, and the one thing to turn on once the service has read it, before the
+    // user's first start is refused for it.
     let session = Arc::new(session);
-    {
-        let (watched, user_name) = (Arc::downgrade(&session), sid.to_string());
-        if let Err(error) = std::thread::Builder::new()
-            .name("dsa-boot-signs".into())
-            .spawn(move || watch_boot_signs(watched, boot_signs))
-        {
-            eprintln!(
-                "{user_name}: guest log: cannot read Android's boot for its problems: {error}"
-            );
+    if let Err(why) = dsx_process::hypervisor::usable() {
+        let why = dsa_host_core::start_failure::cannot_run_programs(why, true);
+        if dsa_host_core::start_failure::virtualization_off(&why) {
+            let refused = Arc::downgrade(&session);
+            crate::host_virtualization::when_read(move |reading| {
+                if let Some(session) = refused.upgrade() {
+                    session.report_host_unready(&dsa_host_core::host_virtualization::with_reading(
+                        &why, &reading,
+                    ));
+                }
+            });
+        } else {
+            session.report_host_unready(&why);
         }
+    }
+    // What Android's log shows while it boots, for the reason of a boot that is late.
+    let (watched, user_name) = (Arc::downgrade(&session), sid.to_string());
+    if let Err(error) = std::thread::Builder::new()
+        .name("dsa-boot-signs".into())
+        .spawn(move || dsa_host_core::boot_signs::watch_boot_signs(watched, log_signs))
+    {
+        eprintln!("{user_name}: guest log: cannot read Android's boot for its problems: {error}");
     }
     if let Some(power) = power {
         power.attach(&session);
@@ -910,23 +781,32 @@ fn serve_android(
     }
     // The guest's display refreshes as fast as the user's fastest monitor, which their session
     // records; energy saver, which comes with the power, caps it at 60 Hz.
-    let (watched, owner) = (Arc::downgrade(&session), sid.to_string());
+    let followed = crate::paths::user_root_of(sid)
+        .map_err(|why| why.to_string())
+        .and_then(|root| {
+            let dir = root.dir().to_path_buf();
+            session
+                .follow_monitor_refresh(dir.clone(), move || {
+                    crate::monitors::recorded_refresh(&dir)
+                })
+                .map_err(|error| error.to_string())
+        });
+    if let Err(why) = followed {
+        eprintln!("{sid}: display: cannot follow the monitors' refresh rate: {why}");
+    }
+    // How fast Android works follows its power HAL's hints and the user's input: the kernel's
+    // process hears each change, and has the host treat Android's processes so.
+    let hints = session.watch_power_hints();
+    let user_name = sid.to_string();
     if let Err(error) = std::thread::Builder::new()
-        .name("dsa-monitor-refresh".into())
+        .name("dsa-guest-power".into())
         .spawn(move || {
-            dsa_host_core::guest_refresh::follow_monitors(
-                watched,
-                || {
-                    crate::paths::user_root_of(&owner)
-                        .map(|root| root.dir().to_path_buf())
-                        .ok()
-                        .and_then(|dir| crate::monitors::recorded_refresh(&dir))
-                },
-                dsa_host_core::guest_refresh::MONITOR_POLL,
-            )
+            dsa_host_core::power_hints::follow(hints, &user_name, |wanted| {
+                orders.work(wanted.into())
+            })
         })
     {
-        eprintln!("{sid}: display: cannot follow the monitors' refresh rate: {error}");
+        eprintln!("{sid}: power: cannot follow Android's power hints: {error}");
     }
     // Each time a task's window opens, the session reads the monitors the user's session
     // recorded, and the guest's display grows when they need more of it.
@@ -937,25 +817,6 @@ fn serve_android(
             .ok()
             .and_then(|dir| crate::monitors::recorded_monitors(&dir))
     }));
-    // The guest's power HAL: its hints set how hard Windows runs the VM's processors. A guest
-    // whose kernel is a program of this host has no processors of its own.
-    if config.kernel_process.is_none() {
-        let hints = session.watch_power_hints();
-        let (watched, user_name) = (Arc::downgrade(&session), sid.to_string());
-        if let Err(error) = std::thread::Builder::new()
-            .name("dsa-guest-power".into())
-            .spawn(move || {
-                crate::guest_performance::follow(
-                    hints,
-                    watched,
-                    user_name,
-                    crate::host_memory::vm_processes,
-                )
-            })
-        {
-            eprintln!("{sid}: power: cannot follow Android's power hints: {error}");
-        }
-    }
     Ok(match updates {
         None => session as Arc<dyn UserAndroid>,
         Some(updates) => {
@@ -966,49 +827,37 @@ fn serve_android(
                 boot_timeout: updates.boot_timeout,
                 trial_running: Arc::clone(&updates.trial_running),
                 rollback: Default::default(),
-                image_restart: Default::default(),
+                image_restart,
                 check_now: Arc::clone(&updates.check_now),
             });
             // An image downloaded while the user's Android runs is applied by restarting it.
-            follow_waiting_image(&android, WAITING_IMAGE_CHECK);
+            follow_waiting_image(&android);
             android as Arc<dyn UserAndroid>
         }
     })
 }
 
-/// Starts the maker of direct-mapped system disks when the host's direct-mapped mode is on:
-/// it keeps the uncompressed copy of the current image's system disk in the machine's
-/// `direct-mapped` folder, made in the background after the image was installed or downloaded
-/// and checked.
-///
-/// With the kernel as a program of this host it always runs, over the machine's `kernel-disks`
-/// folder: that kernel boots from the copy alone.
-fn start_direct_mapped(
+/// Starts the maker of the system disks the kernel boots from: it keeps the uncompressed system
+/// disk of each image in the machine's `kernel-disks` folder, made in the background after the image
+/// was installed or downloaded, and checked.
+fn start_kernel_disks(
     config: &HostConfig,
     updates: Option<&Updates>,
     build: &str,
-) -> Option<Arc<DirectMappedImages>> {
-    let configured = config.system_image.clone();
+) -> Arc<DirectMappedImages> {
     let log_build = build.to_string();
-    if config.kernel_process.is_some() {
-        return Some(crate::hosted_disks::start(
-            &config.machine_root().kernel_disks(),
-            crate::pmem_disk::current_image(updates.map(|u| Arc::clone(&u.store)), configured),
-            Arc::new(move |line: &str| eprintln!("{log_build}: {line}")),
-        ));
-    }
-    if !config.direct_mapped_images {
-        return None;
-    }
-    Some(crate::pmem_disk::start(
-        &config.machine_root().direct_mapped(),
-        crate::pmem_disk::current_image(updates.map(|u| Arc::clone(&u.store)), configured),
+    crate::hosted_disks::start(
+        &config.machine_root().kernel_disks(),
+        dsa_host_core::direct_mapped_disk::worker::current_image(
+            updates.map(|u| Arc::clone(&u.store)),
+            config.configured_image_dir(),
+        ),
         Arc::new(move |line: &str| eprintln!("{log_build}: {line}")),
-    ))
+    )
 }
 
 /// Clears what earlier runs left in the machine's `tmp` folder and makes sure only SYSTEM and
-/// Administrators can write there. Problems are logged; the VMs then fail to start with the
+/// Administrators can write there. Problems are logged; Android then fails to start with the
 /// reason, rather than the service.
 fn prepare_machine_tmp(config: &HostConfig, build: &str) {
     let tmp = config.machine_root().tmp();
@@ -1019,10 +868,30 @@ fn prepare_machine_tmp(config: &HostConfig, build: &str) {
         eprintln!("{build}: creating {}: {why}", tmp.display());
         return;
     }
-    if let Err(why) =
-        crate::folder_access::protect_folder_as(&tmp, crate::user_disk::MACHINE_TMP_SDDL)
+    if let Err(why) = crate::folder_access::protect_folder_as(&tmp, crate::paths::MACHINE_TMP_SDDL)
     {
         eprintln!("{build}: {why}");
+    }
+}
+
+/// Removes what releases that ran Android in a VM left and nothing uses now: in the machine's
+/// folder, and beside each disk kept in a folder only the service writes (a configured
+/// `data_dir`). See [`crate::vm_leftovers`].
+fn remove_vm_leftovers(config: &HostConfig, build: &str) {
+    for note in crate::vm_leftovers::remove_machine_leftovers(&config.machine_root()) {
+        eprintln!("{build}: {note}");
+    }
+    for (sid, _) in crate::profile::profiles() {
+        let Ok(user) = config.user_guest(&sid) else {
+            continue;
+        };
+        if user.disk_in_profile {
+            continue;
+        }
+        let beside = crate::vm_leftovers::leftovers_beside(&user.android_disk);
+        for note in dsa_host_core::vm_leftovers::remove(beside) {
+            eprintln!("{build}: {note}");
+        }
     }
 }
 
@@ -1060,15 +929,19 @@ fn take_old_trace_markers(config: &HostConfig, store: &dyn SettingsStore, build:
     }
 }
 
-/// Moves the add-on and pstore disks of every user whose Android disk is in their profile out
-/// of their folder into the machine's (see [`crate::machine_user_folder`]), then checks the
+/// Moves the add-on disk of every user whose Android disk is in their profile out of their folder
+/// into the machine's, and removes the pstore disk of their VM (see [`crate::machine_user_folder`]), then checks the
 /// images on each add-on disk at low priority, so their first start need not.
 fn move_user_disks(config: &HostConfig, build: &str) {
     let users: Vec<String> = crate::profile::profiles()
         .into_iter()
         .map(|(sid, _)| sid)
-        .filter(|sid| crate::vm::is_sid(sid))
-        .filter(|sid| config.user_vm(sid).is_ok_and(|user| user.disk_in_profile))
+        .filter(|sid| crate::paths::is_sid(sid))
+        .filter(|sid| {
+            config
+                .user_guest(sid)
+                .is_ok_and(|user| user.disk_in_profile)
+        })
         .collect();
     let machine = config.machine_root();
     for sid in &users {
@@ -1079,17 +952,10 @@ fn move_user_disks(config: &HostConfig, build: &str) {
     let spawned = thread::Builder::new()
         .name("dsa-addon-check".into())
         .spawn(move || {
-            use windows_sys::Win32::System::Threading::{
-                GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN,
-            };
-            // SAFETY: lowers this thread's own priority, for CPU and for disk reads.
-            unsafe { SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN) };
+            let _ = crate::background_thread::lower_this_thread();
             for sid in users {
-                if let Some(path) = config.user_vm(&sid).ok().and_then(|u| u.config.addon_disk) {
-                    let disk = dsa_host_core::addon_disk::AddonDisk::new(
-                        path,
-                        dsa_host_core::addon_disk::Format::Vhd,
-                    );
+                if let Ok(user) = config.user_guest(&sid) {
+                    let disk = AddonDisk::of_user(user.addon_disk, Format::Vhd);
                     if disk.path().exists() {
                         let intact = disk.verify();
                         eprintln!(
@@ -1121,7 +987,7 @@ fn move_user_data_folders(config: &HostConfig, build: &str) {
     let users: Vec<String> = crate::profile::profiles()
         .into_iter()
         .map(|(sid, _)| sid)
-        .filter(|sid| crate::vm::is_sid(sid))
+        .filter(|sid| crate::paths::is_sid(sid))
         .collect();
     for note in crate::user_data_folder::apply_change(
         &config.machine_root(),
@@ -1133,7 +999,7 @@ fn move_user_data_folders(config: &HostConfig, build: &str) {
     }
 }
 
-/// Moves one user's add-on and pstore disks out of their folder, as [`move_user_disks`] does.
+/// Moves one user's add-on disk out of their folder, as [`move_user_disks`] does.
 fn move_disks_of(machine: &crate::paths::MachineRoot, sid: &str, build: &str) {
     let Ok(root) = crate::paths::user_root_of(sid) else {
         return;
@@ -1149,11 +1015,7 @@ fn current_image_dir(
     images: Option<&ImageStore>,
 ) -> Option<std::path::PathBuf> {
     // Without an update store the image is the one the configuration names.
-    let configured = config
-        .image_files(None)
-        .ok()
-        .and_then(|files| files.initrd)
-        .and_then(|initrd| initrd.parent().map(Path::to_path_buf));
+    let configured = config.configured_image_dir();
     Some(current_image(images, configured.as_deref()).ok()?.dir)
 }
 
@@ -1195,139 +1057,17 @@ fn service_settings_store(config: &HostConfig, build: &str) -> Arc<dyn SettingsS
     )
 }
 
-/// Takes the pages of the disks each running VM maps directly (the host's direct-mapped mode)
-/// out of the VM's working set until `stop` is set, as [`MappedPagesTrim`] decides: the pages
-/// Android read once, at boot or when an app started, would otherwise stay in `vmmem` until
-/// Windows ran short of memory (see [`crate::mapped_pages`]). Only the views of the
-/// machine's direct-mapped disks and of the user's add-on disk are touched.
-///
-/// [`MappedPagesTrim`]: dsa_host_vm::direct_mapped::MappedPagesTrim
-fn give_back_mapped_pages(
-    androids: &dyn UserGuests<dyn UserAndroid>,
-    root: &crate::paths::MachineRoot,
-    build: &str,
-    stop: &dsa_transport::Stop,
-) {
-    use dsa_host_core::tasks::TaskWatch;
-    use dsa_host_vm::direct_mapped::MappedPagesTrim;
-    let mut trims: std::collections::HashMap<(String, String), MappedPagesTrim> =
-        std::collections::HashMap::new();
-    let mut failed: std::collections::HashSet<(String, String)> = std::collections::HashSet::new();
-    // What can change how many pages a VM holds rings this: an Android made, starting,
-    // stopping, dozing or waking (its state), an app's window opening or closing (its tasks).
-    // Nothing announces the reads themselves, so the counter is read then, and at the end of
-    // the gap after a give-back while the VM still holds enough to give back.
-    let changed = dsa_host_core::queue::Bell::new();
-    androids.ring_on_change(&changed);
-    let _closing = stop.close_on_stop(changed.closer());
-    let mut tasks: std::collections::HashMap<(String, String), TaskWatch> =
-        std::collections::HashMap::new();
-    let mut seen = 0;
-    loop {
-        let mut running = std::collections::HashSet::new();
-        let mut next: Option<Instant> = None;
-        for (user, state) in androids.running() {
-            if state == dsa_host_core::session::SessionState::Stopped {
-                continue;
-            }
-            let Ok(android) = androids.android(&user) else {
-                continue;
-            };
-            let Some(vm_id) = android.vm_id() else {
-                continue;
-            };
-            let key = (user.clone(), vm_id.clone());
-            running.insert(key.clone());
-            if let Some(watch) = tasks.get(&key) {
-                // Read only to empty the queue: that the tasks changed is all that matters.
-                let _ = watch.events.try_iter().count();
-            } else if let Some(watch) = android.watch_tasks() {
-                watch.events.ring(&changed);
-                tasks.insert(key.clone(), watch);
-            }
-            let pids = crate::host_memory::vm_processes(&vm_id).unwrap_or_default();
-            for pid in pids {
-                let Some((_, before)) = crate::host_memory::shared_working_set(pid) else {
-                    continue;
-                };
-                let now = Instant::now();
-                let trim = trims.entry(key.clone()).or_default();
-                let mut held = before;
-                if trim.due(now, before) {
-                    let disks = root.direct_mapped();
-                    let addons = root.user_addon_disk(&user);
-                    match crate::mapped_pages::give_back(pid, &[&disks, &addons]) {
-                        Ok(_) => {
-                            let after = crate::host_memory::shared_working_set(pid)
-                                .map_or(before, |(_, shared)| shared);
-                            held = after;
-                            if let Some(line) = trim.gave_back(now, before, after) {
-                                eprintln!("{build}: {user}: {line}");
-                            }
-                        }
-                        Err(why) => {
-                            // Said once a boot; tried again after the gap.
-                            trim.failed(now);
-                            if failed.insert(key.clone()) {
-                                eprintln!(
-                                    "{build}: {user}: direct-mapped: the mapped disks' pages \
-                                     cannot be taken out of the VM's working set ({why}); they \
-                                     stay until Windows is short of memory"
-                                );
-                            }
-                        }
-                    }
-                }
-                if let Some(at) = trim.next_due(now, held) {
-                    next = Some(next.map_or(at, |next| next.min(at)));
-                }
-            }
-        }
-        trims.retain(|key, _| running.contains(key));
-        failed.retain(|key| running.contains(key));
-        tasks.retain(|key, _| running.contains(key));
-        if !changed.wait_until(&mut seen, next) {
-            return;
-        }
-    }
+/// Whether this host runs by hand beside an installation rather than as the installed service.
+/// The installed service runs as SYSTEM (`S-1-5-18`), whatever its configuration says: an
+/// installation on the kernel process names a kernel process just as a host run by hand does.
+/// An account that cannot be read counts as beside, so the users' folders and disks are left
+/// to the installed service.
+pub fn runs_beside_installation(account_sid: Option<&str>) -> bool {
+    account_sid != Some("S-1-5-18")
 }
 
-/// Whether a hypervisor runs on this computer, as the processor tells Windows: once Hyper-V is
-/// up, Windows itself runs on it, and CPUID leaf 1 sets bit 31 of ECX (what
-/// `Win32_ComputerSystem.HypervisorPresent` reports too). It reads no service and takes no
-/// time, so the service asks it at its start and for each user's Android. `None` where the
-/// processor has no such bit to read (ARM64); HCS's own answer at the first start says it there.
-///
-/// A computer inside another hypervisor sees that one and reads as having one; HCS then refuses
-/// the VM at the start, and that refusal is read the same way.
-pub fn hypervisor_present() -> Option<bool> {
-    #[cfg(target_arch = "x86_64")]
-    {
-        // SAFETY: every x86_64 processor has CPUID leaf 1. Newer toolchains take the call as
-        // safe, hence the allowance.
-        #[allow(unused_unsafe)]
-        let leaf = unsafe { std::arch::x86_64::__cpuid(1) };
-        Some(leaf.ecx & (1 << 31) != 0)
-    }
-    #[cfg(not(target_arch = "x86_64"))]
-    {
-        None
-    }
-}
-
-/// Serves the local API until `stop` is set, then stops every user's VM.
+/// Serves the local API until `stop` is set, then stops every user's Android.
 pub fn serve(config: HostConfig, build: &str, stop: Stop) -> Result<(), String> {
-    // First, before any thread uses COM: the VM worker process calls the graphics memory
-    // device's host in this process over COM, and COM fixes who may call in the first time it
-    // is used. Said either way, once: the line shows the process's security was set before
-    // anything else used COM, or why not.
-    match crate::com_security::admit_vm_workers() {
-        Ok(set) => eprintln!("{build}: device host access: {set}"),
-        Err(why) => eprintln!(
-            "{build}: device host access: the VM worker processes may not reach this service \
-             ({why}); Android's graphics memory device may be refused"
-        ),
-    }
     // A service, yet every pointer event passes through this process.
     if let Err(why) = crate::scheduling::raise_this_process() {
         eprintln!("{why}");
@@ -1335,12 +1075,8 @@ pub fn serve(config: HostConfig, build: &str, stop: Stop) -> Result<(), String> 
     serve_local_api(config, build, stop)
 }
 
-/// [`serve`] once the process is set up. Nothing is registered in the machine's registry for
-/// the VMs' Hyper-V sockets: each VM's own HCS document says who may use each port.
+/// [`serve`] once the process is set up.
 fn serve_local_api(config: HostConfig, build: &str, stop_signal: Stop) -> Result<(), String> {
-    // The workers below read the flag between pieces of work; the local API's accept is
-    // ended by `stop_signal` itself, at once.
-    let stop = stop_signal.shared_flag();
     let sddl = config.pipe_sddl.as_deref().unwrap_or(DEFAULT_PIPE_SDDL);
     let listener = NamedPipeListener::bind(&config.pipe_name, sddl)
         .map_err(|e| format!("opening the pipe {:?}: {e}", config.pipe_name))?;
@@ -1364,9 +1100,13 @@ fn serve_local_api(config: HostConfig, build: &str, stop_signal: Stop) -> Result
     for note in &config.package_notes {
         eprintln!("{build}: {note}");
     }
-    // Run by hand beside an installation, as the user: the users' folders and disks are the
-    // installation's, and the folder for a start's files is this user's to write.
-    let beside_installation = config.kernel_process.is_some();
+    if config.kernel_process.is_none() {
+        eprintln!("{build}: {}", crate::host_config::NO_KERNEL_PROCESS);
+    }
+    // Run by hand beside an installation, as a user and not as SYSTEM: the users' folders and
+    // disks are the installation's, and the folder for a start's files is this user's to write.
+    let beside_installation =
+        runs_beside_installation(crate::account::current_user_sid().ok().as_deref());
     if beside_installation {
         for why in crate::paths::clear_tmp(&config.machine_root().tmp()) {
             eprintln!("{build}: {why}");
@@ -1374,6 +1114,7 @@ fn serve_local_api(config: HostConfig, build: &str, stop_signal: Stop) -> Result
     } else {
         move_user_data_folders(&config, build);
         prepare_machine_tmp(&config, build);
+        remove_vm_leftovers(&config, build);
     }
     let store = service_settings_store(&config, build);
     // Group Policy wins over what users choose, and is followed without a restart.
@@ -1398,48 +1139,45 @@ fn serve_local_api(config: HostConfig, build: &str, stop_signal: Stop) -> Result
         Ok(updates) => (updates, None),
         Err(disabled) => (None, Some(disabled)),
     };
-    // Whether this computer can run a VM at all, read once: a hypervisor does not come or go
-    // without a restart of the computer.
-    let hypervisor = hypervisor_present();
-    if hypervisor == Some(false) {
-        eprintln!(
-            "{build}: {}; Android cannot start until virtualization is turned on in the \
-             computer's firmware, the Windows feature Virtual Machine Platform is on, and the \
-             boot configuration does not turn the hypervisor off (hypervisorlaunchtype); \
-             reading which of them it is",
-            dsa_host_core::start_failure::HYPERVISOR_NOT_RUNNING
-        );
+    // The terminal's profiles, one for each Android version this computer offers: written now,
+    // so the installation (which starts the service) adds them, and again when the image store
+    // records other versions. Without a store, one profile opens the Android there is.
+    match &updates {
+        Some(updates) => crate::terminal_profiles::follow(&updates.store),
+        None => crate::terminal_profiles::write_or_log(&[]),
+    }
+    // Whether this computer can run Android's processes at all, asked here and before each start.
+    let hypervisor = dsx_process::hypervisor::usable();
+    if let Err(why) = hypervisor {
+        eprintln!("{build}: Android cannot start: {why}; reading what is turned off");
         // Without waiting: WMI can take seconds, and the service answers meanwhile.
         crate::host_virtualization::read_in_background();
     }
-    // Images an older build blamed for this computer's fault are tried again once it can run
-    // VMs.
+    // Images an older build blamed for this computer's fault are tried again once it runs a
+    // hypervisor.
     if let Some(line) = updates.as_ref().and_then(|updates| {
-        dsa_host_core::update::service::retry_host_failures(
-            &updates.store,
-            hypervisor != Some(false),
-        )
+        dsa_host_core::update::service::retry_host_failures(&updates.store, hypervisor.is_ok())
     }) {
         eprintln!("{build}: {line}");
     }
     let image_updates_available = updates.is_some() && config.image_updates_available();
-    let direct_mapped = start_direct_mapped(&config, updates.as_ref(), build);
+    let kernel_disks = start_kernel_disks(&config, updates.as_ref(), build);
+    // The system disk of a new image is made as soon as the image is there, in the background,
+    // before the next start of Android needs it.
+    if let Some(updates) = &updates {
+        kernel_disks.keep_only_copies(&updates.store);
+    }
     if let (Some(updates), Some(settings)) = (&updates, config.update.clone()) {
         let check = UpdateCheck {
             settings,
             updates: updates.clone(),
             store: Arc::clone(&store),
             build: build.to_string(),
-            // A new image was downloaded and checked: its direct-mapped system disk is made
-            // now, in the background, before the next start of Android needs it.
-            on_new_image: direct_mapped
-                .clone()
-                .map(|images| Box::new(move || images.kick()) as Box<dyn Fn() + Send>),
         };
-        let stop = Arc::clone(&stop);
+        let stop = stop_signal.clone();
         if let Err(error) = thread::Builder::new()
             .name("dsa-updates".into())
-            .spawn(move || run_update_checks(check, &WinHttpFetch::default(), stop))
+            .spawn(move || run_update_checks(check, &web(crate::VERSION), &stop))
         {
             eprintln!("{build}: starting the update check failed: {error}");
         }
@@ -1506,8 +1244,6 @@ fn serve_local_api(config: HostConfig, build: &str, stop_signal: Stop) -> Result
     }
     let identity_images = updates.as_ref().map(|updates| Arc::clone(&updates.store));
     let translator_images = updates.as_ref().map(|updates| Arc::clone(&updates.store));
-    // A data reset makes the fresh disk from the image the next start boots.
-    let reset_images = updates.as_ref().map(|updates| Arc::clone(&updates.store));
     let factory_config = config.clone();
     let factory_build = build.to_string();
     let factory_status = program.as_ref().map(|_| Arc::clone(&program_status));
@@ -1519,25 +1255,33 @@ fn serve_local_api(config: HostConfig, build: &str, stop_signal: Stop) -> Result
         shared_by_users: true,
     });
     // Every user's Android's whole file tree, at \\dsx\Android for every program of theirs.
-    // Only a guest whose kernel is a program of this host serves it. Whether a user's Android
-    // runs is asked of the users' Androids, which are made next and see these files.
+    // Whether a user's Android runs is asked of the users' Androids, which are made next and see
+    // these files.
     let running_androids = Arc::new(std::sync::OnceLock::<
         std::sync::Weak<dyn UserGuests<dyn UserAndroid>>,
     >::new());
-    let guest_files = beside_installation.then(|| {
+    let guest_files = {
         let androids = Arc::clone(&running_androids);
-        GuestFiles::new(
+        let android_of = move |sid: &str| {
+            androids
+                .get()
+                .and_then(std::sync::Weak::upgrade)
+                .and_then(|androids| androids.guest(sid).ok())
+        };
+        let asked = android_of.clone();
+        GuestFiles::until_rest(
             Box::new(move |sid: &str| {
-                androids
-                    .get()
-                    .and_then(std::sync::Weak::upgrade)
-                    .and_then(|androids| androids.guest(sid).ok())
-                    .is_some_and(|android| android.state().running())
+                android_of(sid).is_some_and(|android| android.state().running())
+            }),
+            Box::new(move |sid: &str| {
+                if let Some(android) = asked(sid) {
+                    android.device_port_listening(dsx_files::guest_view::SERVER_PORT);
+                }
             }),
             dsx_files::guest_view::START_WAIT,
         )
-    });
-    let factory_guest_files = guest_files.clone();
+    };
+    let factory_guest_files = Arc::clone(&guest_files);
     let androids = Arc::new(PerUser::new(move |sid: &str| {
         let android = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             create_user_android(
@@ -1546,8 +1290,8 @@ fn serve_local_api(config: HostConfig, build: &str, stop_signal: Stop) -> Result
                 sid,
                 updates.as_ref(),
                 Some(power.as_ref()),
-                direct_mapped.as_ref(),
-                factory_guest_files.as_ref(),
+                Some(&kernel_disks),
+                Some(&factory_guest_files),
             )
         })) {
             Ok(res) => res,
@@ -1613,6 +1357,12 @@ fn serve_local_api(config: HostConfig, build: &str, stop_signal: Stop) -> Result
                     factory_store.as_ref(),
                     sid,
                 );
+                // The ports of their apps they opened at this computer's localhost.
+                dsa_host_core::localhost_ports::follow(
+                    dsa_host_core::android_api::session_part(android.as_ref()),
+                    &factory_store,
+                    sid,
+                );
                 // The install policy the guest's verifier is answered by.
                 dsa_host_core::install_policy::apply(
                     dsa_host_core::android_api::session_part(android.as_ref()),
@@ -1636,13 +1386,13 @@ fn serve_local_api(config: HostConfig, build: &str, stop_signal: Stop) -> Result
     let _ = running_androids.set(Arc::downgrade(&users_androids));
     // The file view stays for as long as the service runs, whether or not anyone's Android does.
     // Without WinFsp it is shown once WinFsp is installed, which the settings app offers.
-    let _guest_drive = guest_files.map(|files| {
+    let _guest_drive = {
         let build = build.to_owned();
         dsx_files::guest_view::host::ShownDrive::start(
-            files,
+            guest_files,
             Arc::new(move |line: &str| eprintln!("{build}: {line}")),
         )
-    });
+    };
     if !beside_installation {
         take_old_trace_markers(&config, &*store, build);
         move_user_disks(&config, build);
@@ -1651,17 +1401,10 @@ fn serve_local_api(config: HostConfig, build: &str, stop_signal: Stop) -> Result
     let mut service = dsa_host_core::android_api::service(androids.clone(), build)
         .with_data_reset(Arc::new(crate::data_reset::windows_data_reset(
             config.clone(),
-            reset_images,
         )))
         .with_settings(Arc::clone(&store), facts)
         .with_organization_policy(Arc::clone(&org_policy))
         .with_host_memory(Arc::clone(&host_memory))
-        // The network of each user's running Android: its mode, addresses and DNS servers.
-        .with_network(Arc::new(
-            |sid: &str, _: &dsa_host_core::settings::Settings| {
-                crate::hcn::shared_status(&user_network(sid))
-            },
-        ))
         .with_widget_placements(Arc::new(dsa_host_core::widgets::FileWidgetPlacements::new(
             config.settings_dir(),
         )))
@@ -1669,6 +1412,12 @@ fn serve_local_api(config: HostConfig, build: &str, stop_signal: Stop) -> Result
             let config = config.clone();
             Arc::new(move |sid: &str| host_logs_of(&config, sid))
         })
+        // `dsa logcat` reads logd through Android's kernel: the service opens that connection,
+        // which no user's program may, and gives it to the caller.
+        .with_log_readers(Arc::new(|address, user, process| {
+            guest_address::give_log_reader(address, user, process)
+                .map(|handle| handle.map(dsa_host_core::host_api::LogReader::Put))
+        }))
         .with_device_identities(
             Arc::new(FileDeviceIdentities::new(config.settings_dir())),
             {
@@ -1698,40 +1447,6 @@ fn serve_local_api(config: HostConfig, build: &str, stop_signal: Stop) -> Result
             eprintln!("{build}: starting the memory log failed: {error}");
         }
     }
-    // While a user's Android has no app window open, its VM's working set is emptied every
-    // minute.
-    {
-        let androids = androids.clone();
-        let (worker_build, stop) = (build.to_string(), stop_signal.clone());
-        if let Err(error) = thread::Builder::new()
-            .name("dsa-idle-vm-trim".into())
-            .spawn(move || {
-                let vm = crate::vm_working_set::WindowsVmWorkingSet::new(
-                    crate::vm_working_set::VmProcesses {
-                        find: crate::host_memory::vm_processes,
-                        private_working_set_kb: crate::host_memory::private_working_set_kb,
-                    },
-                );
-                dsa_host_vm::idle_vm_trim::run(&*androids, &vm, &worker_build, &stop)
-            })
-        {
-            eprintln!("{build}: starting the idle VM trim failed: {error}");
-        }
-    }
-    if config.direct_mapped_images {
-        let androids = androids.clone();
-        let (worker_build, stop, root) = (
-            build.to_string(),
-            stop_signal.clone(),
-            config.machine_root(),
-        );
-        if let Err(error) = thread::Builder::new()
-            .name("dsa-mapped-pages".into())
-            .spawn(move || give_back_mapped_pages(&*androids, &root, &worker_build, &stop))
-        {
-            eprintln!("{build}: starting the give-back of the mapped disks' pages failed: {error}");
-        }
-    }
     if let Some(source) = android_version {
         service = service.with_guest_version(source);
     }
@@ -1741,28 +1456,21 @@ fn serve_local_api(config: HostConfig, build: &str, stop_signal: Stop) -> Result
     // as the service starts.
     service = service.with_gapps(
         dsa_host_core::gapps::Source::new(
-            Arc::new(UrlFetch::default()),
+            Arc::new(web(crate::VERSION)),
             config.machine_root().tmp().join("gapps"),
         )
         .with_old_package_dir(config.machine_root().gapps()),
     );
-    // Each user's add-ons, on their add-on disk, which their VM attaches read only: in the
-    // machine's folder for them when their Android disk is in their profile, else beside it.
+    // Each user's add-ons, on their add-on disk: in the machine's folder for them when their
+    // Android disk is in their profile, else near it.
     service = service.with_addon_disks({
         let config = config.clone();
         Arc::new(move |sid: &str| {
-            let vm = config.user_vm(sid).map_err(|e| e.to_string())?;
-            if vm.disk_in_profile {
+            let user = config.user_guest(sid).map_err(|e| e.to_string())?;
+            if user.disk_in_profile {
                 crate::machine_user_folder::prepare(&config.machine_root(), sid)?;
             }
-            let path = vm
-                .config
-                .addon_disk
-                .ok_or_else(|| format!("{sid}'s VM has no add-on disk"))?;
-            Ok(dsa_host_core::addon_disk::AddonDisk::new(
-                path,
-                dsa_host_core::addon_disk::Format::Vhd,
-            ))
+            Ok(AddonDisk::of_user(user.addon_disk, Format::Vhd))
         })
     });
     if let Some(versions) = version_store {
@@ -1787,7 +1495,7 @@ fn serve_local_api(config: HostConfig, build: &str, stop_signal: Stop) -> Result
         };
         let updates = ProgramUpdates::new(
             settings,
-            Box::new(UrlFetch::default()),
+            Box::new(web(crate::VERSION)),
             Box::new(installer),
             androids.clone(),
             program_status,
@@ -1797,8 +1505,9 @@ fn serve_local_api(config: HostConfig, build: &str, stop_signal: Stop) -> Result
         updates.follow_switch(Box::new(move || switch.machine().program_updates));
         let channel = Arc::clone(&store);
         updates.follow_channel(Box::new(move || channel.machine().release_channel()));
+        store.ring_on_machine_change(updates.bell());
         service = service.with_program_updates(updates.clone());
-        let stop = Arc::clone(&stop);
+        let stop = stop_signal.clone();
         if let Err(error) = thread::Builder::new()
             .name("dsa-program-updates".into())
             .spawn(move || {
@@ -1818,17 +1527,20 @@ fn serve_local_api(config: HostConfig, build: &str, stop_signal: Stop) -> Result
     let service = Arc::new(service);
     let served = service.serve(Box::new(listener), stop_signal);
     eprintln!("{build}: stopping every user's Android");
-    // Nothing more is begun with the disks: it would be cut off when this process ends.
-    crate::disk_return::Compactions::global().close();
     let not_stopped = androids.stop_all(grace);
-    dsa_host_vm::disk::left_clean::wait_until_logged(dsa_host_vm::disk::left_clean::END_WAIT);
+    // Each step of the stop has its line, so that a stop that hangs says after which one.
+    if not_stopped.is_empty() {
+        eprintln!("{build}: every user's Android has stopped");
+    } else {
+        eprintln!("{build}: not every user's Android stopped in the time it has");
+    }
     served
         .map_err(|error| format!("the local API could not take connections any more: {error}"))?;
     if not_stopped.is_empty() {
         Ok(())
     } else {
         Err(format!(
-            "these users' Android VMs did not stop: {}",
+            "these users' Android did not stop: {}",
             not_stopped
                 .iter()
                 .map(|(user, state)| format!("{user} ({state})"))
@@ -1843,4 +1555,53 @@ fn installer_preset_dir() -> Option<std::path::PathBuf> {
     std::env::current_exe()
         .ok()
         .and_then(|exe| exe.parent().map(std::path::Path::to_path_buf))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nfr5_a_start_readies_a_disk_in_the_users_folder_with_the_users_rights() {
+        let me = crate::pipe::current_user_sid().unwrap();
+        let folder = std::env::temp_dir().join("dsa-service-disk-rights");
+        let json = serde_json::json!({
+            "kernel": "C:\\Program Files\\DSA\\kernel\\vmlinux",
+            "system_image": "C:\\Program Files\\DSA\\images\\16.0.2\\system.vhdx",
+            "data_dir": folder,
+        });
+        let config = HostConfig::parse(&json.to_string()).unwrap();
+        let mut guest = config.user_guest(&me).unwrap();
+        assert!(
+            disk_rights(&guest, &me).is_none(),
+            "the configuration's folder is the service's own"
+        );
+        guest.disk_in_profile = true;
+        let run = |sid: &str| {
+            let mut ran = false;
+            let done = disk_rights(&guest, sid).unwrap()(&mut || ran = true);
+            (done, ran)
+        };
+        assert_eq!(run(&me), (Ok(()), true));
+        let (why, ran) = run("S-1-5-21-1-2-3-999999");
+        assert!(why.unwrap_err().contains("is not signed in"));
+        assert!(!ran, "the work waits for the user's rights");
+    }
+
+    #[test]
+    fn nfr5_a_log_of_a_user_is_only_opened_when_it_is_a_plain_file_they_may_read() {
+        let me = crate::pipe::current_user_sid().unwrap();
+        let dir = std::env::temp_dir().join(format!("dsa-service-logs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (log, linked) = (dir.join("dsa-wm.log"), dir.join("linked.log"));
+        std::fs::write(&log, "wm: started").unwrap();
+        let text = std::io::read_to_string(open_as(&me, &log).unwrap()).unwrap();
+        assert_eq!(text, "wm: started");
+        let missing = open_as(&me, &dir.join("missing.log")).unwrap_err();
+        assert_eq!(missing.kind(), std::io::ErrorKind::NotFound);
+        std::fs::hard_link(&log, &linked).unwrap();
+        assert!(open_as(&me, &linked).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

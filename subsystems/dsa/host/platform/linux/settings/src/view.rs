@@ -7,10 +7,10 @@ use crate::api::{Failure, Problem};
 use crate::i18n::{tr, trf};
 use crate::model::{
     AdbAutoConnectState, AltStore, AndroidVersion, App, AppWindow, ArmTranslation, Backup,
-    BackupJob, DnsResolver, DpiScaling, FullScreenPlace, GameApp, Gamepad, GamepadList, Gapps,
-    GappsState, GuestMemory, HostRole, ImportedCertificate, KeyMapEntry, KeyProtection,
-    KeyProtectionShown, Memory, MemoryShare, Network, NetworkMode, Outcome, ProgramUpdateAnswer,
-    ProgramUpdatePhase, State, Status, ALL_FOLDERS,
+    BackupJob, DpiScaling, FullScreenPlace, GameApp, Gamepad, GamepadList, Gapps, GappsState,
+    ImportedCertificate, KeyMapEntry, KeyProtection, KeyProtectionShown, Memory, MemoryPart,
+    MemoryUse, Network, NetworkConnection, Outcome, Port, ProgramUpdateAnswer, ProgramUpdatePhase,
+    State, Status, ALL_FOLDERS,
 };
 
 /// The dsa commands the Advanced page's command line group shows, each on its own row with a
@@ -147,207 +147,89 @@ pub fn size_bytes(bytes: u64) -> String {
     size_kb(bytes.div_ceil(1024))
 }
 
-/// One line of the memory page: what it is, a detail, and its size.
+/// One line of the memory page: what it is, what it is for, its size, and an app's package.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MemoryRow {
     pub label: String,
     pub detail: String,
     pub size: String,
+    pub package: String,
 }
 
-fn row(label: String, detail: String, kb: u64) -> MemoryRow {
-    MemoryRow {
-        label,
-        detail,
-        size: size_kb(kb),
+/// How many rows of a part show until the user asks for the others.
+pub const LARGEST_ROWS: usize = 3;
+
+/// What the total is made of.
+pub fn memory_split(memory: &Memory) -> String {
+    let private = size_kb(memory.private_kb);
+    match memory.shared_kb {
+        Some(shared) => trf("{0} private + {1} shared", &[&private, &size_kb(shared)]),
+        None => trf(
+            "{0} private. What processes share could not be counted.",
+            &[&private],
+        ),
     }
 }
 
-/// A row for every process the report puts on the page, so the rows add up to
-/// [`page_total_kb`].
-pub fn host_rows(memory: &Memory) -> Vec<MemoryRow> {
-    memory
-        .host
-        .iter()
-        .map(|p| {
-            let label = tr(match p.role {
-                Some(HostRole::Vm) => "Virtual machine (crosvm)",
-                Some(HostRole::WindowManager) => "Window manager",
-                Some(HostRole::Renderer) => "Graphics renderer",
-                Some(HostRole::AppWindow) => "App window",
-                Some(HostRole::Service) => "Service",
-                // The service never puts the settings app on the page; a role this app does
-                // not know still gets its row.
-                Some(HostRole::Settings) | None => "Other process",
-            });
-            let detail = trf(
-                if p.role == Some(HostRole::Service) {
-                    "Process {0}, {1} private. Shared by every user of this computer."
-                } else {
-                    "Process {0}, {1} private"
-                },
-                &[&p.pid.to_string(), &size_kb(p.private_kb)],
-            );
-            row(label, detail, p.own_kb())
-        })
-        .collect()
+/// What a part of the memory is called.
+pub fn memory_part_title(part: &str) -> String {
+    match part {
+        "apps" => tr("Apps"),
+        "system" => tr("Android's system"),
+        "kernel" => tr("Android's kernel"),
+        "programs" => tr("DSA's programs on this computer"),
+        other => other.to_string(),
+    }
 }
 
-/// The page's total: the processes it shows as rows, each as its row shows it (its working set
-/// without the pages of the disk files the VM maps directly, which the host drops without
-/// writing). The service adds it up from the same processes.
-pub fn page_total_kb(memory: &Memory) -> u64 {
-    memory.page_total_kb
+/// Every row of a part, largest first, as the service sorts them.
+pub fn memory_rows(part: &MemoryPart) -> Vec<MemoryRow> {
+    part.rows.iter().map(memory_row).collect()
+}
+
+fn memory_row(used: &MemoryUse) -> MemoryRow {
+    // An app and a process nobody described have a name of their own.
+    let described = !used.about.is_empty();
+    let mut details = Vec::new();
+    match used.presence.as_str() {
+        "front" => details.push(tr("In front")),
+        "background" => details.push(tr("In the background")),
+        "cached" => details.push(tr("Cached")),
+        _ => {}
+    }
+    if described {
+        details.push(tr(&used.text));
+    }
+    if used.processes > 1 {
+        details.push(trf("{0} processes", &[&used.processes.to_string()]));
+    }
+    MemoryRow {
+        label: if described {
+            tr(&used.title)
+        } else {
+            used.title.clone()
+        },
+        detail: details.join(" \u{b7} "),
+        size: size_kb(used.size_kb),
+        package: used.package.clone(),
+    }
 }
 
 /// Whether a process of the user's Android runs: the service, which runs for the whole
 /// computer, does not count.
 pub fn android_running(memory: &Memory) -> bool {
     memory
-        .host
+        .parts
         .iter()
-        .any(|p| p.role != Some(HostRole::Service))
-}
-
-/// Android's breakdown: the apps and the system, the caches, the kernel's reclaimable caches,
-/// shared memory, compressed memory and what is free.
-pub fn guest_rows(guest: &GuestMemory) -> Vec<MemoryRow> {
-    // What the processes cost: in memory, plus their compressed share of zram. A service that
-    // does not say counts their PSS as in memory.
-    let apps = guest.apps.unwrap_or(MemoryShare {
-        resident_kb: guest.total_pss_kb,
-        compressed_kb: Some(0),
-    });
-    let mut rows = vec![
-        row(tr("Apps and system"), share_detail(&apps), apps.total_kb()),
-        row(
-            tr("Cache"),
-            tr("File contents kept in memory. Android drops them when it needs the memory."),
-            guest.cached_kb + guest.buffers_kb,
-        ),
-        row(
-            tr("Kernel caches"),
-            tr("Kernel caches the kernel can free on demand."),
-            guest.slab_reclaimable_kb,
-        ),
-        row(tr("Shared memory"), tr("Memory that several processes use together, such as window images and graphics buffers. It is freed when the apps using it close."), guest.shmem_kb),
-        row(
-            tr("Compressed memory"),
-            trf(
-                "Holds {0} of pages, compressed",
-                &[&size_kb(guest.zram_original_kb)],
-            ),
-            guest.zram_used_kb,
-        ),
-        row(tr("Free"), tr("Memory nothing uses right now. Android hands it back to the PC, so it does not take up the PC's RAM."), guest.free_kb),
-    ];
-    // Google Play services, which the user chose to install, on a row of its own, so what it
-    // costs is not taken for what Android and DSA cost.
-    if let Some(play) = &guest.google_play {
-        rows.insert(
-            1,
-            row(
-                tr("Google Play services"),
-                trf(
-                    "The Google apps you installed, {0} processes: {1}",
-                    &[&play.processes.to_string(), &share_detail(&play.cost)],
-                ),
-                play.cost.total_kb(),
-            ),
-        );
-    }
-    rows
-}
-
-/// "N in memory, M compressed", the compressed part unknown when zram could not measure it.
-fn share_detail(share: &MemoryShare) -> String {
-    let compressed = share.compressed_kb.map_or_else(|| tr("unknown"), size_kb);
-    trf(
-        "{0} in memory, {1} compressed",
-        &[&size_kb(share.resident_kb), &compressed],
-    )
-}
-
-pub fn kernel_rows(guest: &GuestMemory) -> Vec<MemoryRow> {
-    let Some(k) = &guest.kernel else {
-        return Vec::new();
-    };
-    let mut rows = vec![
-        row(
-            tr("Kernel objects"),
-            tr("Memory the kernel keeps for its own data and cannot reclaim"),
-            k.slab_unreclaimable_kb,
-        ),
-        row(tr("Thread stacks"), tr("Working space the kernel keeps for every running thread. It shrinks as apps close."), k.kernel_stack_kb),
-        row(tr("Page tables"), tr("The maps that tell the processor where each app's memory is in RAM. They shrink as apps close."), k.page_tables_kb),
-        row(
-            tr("Kernel mappings (vmalloc)"),
-            tr("Large buffers the kernel and its drivers set aside, for graphics among others. They are freed when no longer needed."),
-            k.vmalloc_used_kb,
-        ),
-        row(tr("Per-CPU data"), tr("Data the kernel keeps once for each processor core. Its size is fixed when Android starts."), k.percpu_kb),
-        row(
-            tr("Drivers"),
-            tr("What no counter names, such as GPU and DMA buffers"),
-            k.unaccounted_kb,
-        ),
-    ];
-    if let Some(reserved) = k.reserved_at_boot_kb {
-        rows.push(row(
-            tr("Reserved at boot"),
-            trf(
-                "Kernel code, page structures and buffers, of {0} given; contiguous area {1}",
-                &[&size_kb(k.mem_online_kb), &size_kb(k.cma_total_kb)],
-            ),
-            reserved,
-        ));
-    }
-    rows
-}
-
-pub fn process_rows(guest: &GuestMemory) -> Vec<MemoryRow> {
-    guest
-        .top_processes
-        .iter()
-        .map(|p| {
-            let detail = if p.google_play {
-                trf("Process {0}, Google Play services", &[&p.pid.to_string()])
-            } else {
-                trf("Process {0}", &[&p.pid.to_string()])
-            };
-            row(
-                p.name.clone(),
-                detail,
-                p.cost.map_or(p.pss_kb, |cost| cost.total_kb()),
-            )
-        })
-        .collect()
-}
-
-/// What the VM holds on the host now for itself (without the pages of the disk files it maps
-/// directly), or `None` without a VM.
-pub fn vm_size_kb(memory: &Memory) -> Option<u64> {
-    let vm: Vec<_> = memory
-        .host
-        .iter()
-        .filter(|p| p.role == Some(HostRole::Vm))
-        .collect();
-    (!vm.is_empty()).then(|| vm.iter().map(|p| p.own_kb()).sum())
-}
-
-/// How full the guest's memory is, from 0 to 1.
-pub fn guest_used_fraction(guest: &GuestMemory) -> f64 {
-    if guest.total_kb == 0 {
-        return 0.0;
-    }
-    (guest.total_kb - guest.available_kb.min(guest.total_kb)) as f64 / guest.total_kb as f64
+        .flat_map(|part| &part.rows)
+        .any(|row| row.about != "service")
 }
 
 /// The smallest memory limit the service takes, in MiB.
 pub const SMALLEST_MEMORY_LIMIT_MB: u32 = 2048;
 const OFFERED_LIMITS_MB: [u32; 7] = [2048, 3072, 4096, 6144, 8192, 12288, 16384];
 
-/// The memory limits to choose from, automatic (0) first, with the current one among them
+/// The memory limits to choose from, none (0) first, with the current one among them
 /// even when it was set another way.
 pub fn memory_limit_choices(current_mb: u32) -> Vec<(String, u32)> {
     let mut limits: Vec<u32> = OFFERED_LIMITS_MB.to_vec();
@@ -355,7 +237,7 @@ pub fn memory_limit_choices(current_mb: u32) -> Vec<(String, u32)> {
         limits.push(current_mb);
         limits.sort_unstable();
     }
-    let mut choices = vec![(tr("Automatic"), 0)];
+    let mut choices = vec![(tr("No limit"), 0)];
     choices.extend(
         limits
             .into_iter()
@@ -1621,37 +1503,82 @@ pub fn toggle_folder(current: &[String], folder: &str, on: bool) -> Vec<String> 
         .collect()
 }
 
-pub fn network_mode_text(network: Option<&Network>) -> String {
-    tr(match network.map(|n| n.mode) {
-        Some(NetworkMode::Nat) => {
-            "Connected through this computer (NAT). Android apps see it as Wi-Fi, with no data charges."
+/// What connects this computer, or why there is nothing to say.
+pub fn network_connection_text(network: Option<&Network>) -> String {
+    tr(match network.map(|n| n.connection) {
+        Some(NetworkConnection::Wired) => "Ethernet",
+        Some(NetworkConnection::Wifi) => "Wi-Fi",
+        Some(NetworkConnection::Cellular) => "Mobile data",
+        Some(NetworkConnection::None) => "Not connected",
+        Some(NetworkConnection::Off) => "Android is not running, so it has no network yet.",
+        Some(NetworkConnection::Unknown) | None => {
+            "The DSA service does not report the network. Update DSA to see it."
         }
-        Some(NetworkMode::Advanced) => {
-            "Connected to this computer's network as a device of its own (advanced networking)."
-        }
-        Some(NetworkMode::Off) => "Android is not running, so it has no network yet.",
-        _ => "The DSA service does not report the network. Update DSA to see it.",
     })
 }
 
-/// Who answers Android's DNS queries: this computer's resolver, or, when that does not answer,
-/// the network's DNS servers. A service that does not say shows the servers.
-pub fn network_dns_text(network: Option<&Network>) -> String {
-    let servers = list_or_none(
-        network
-            .map(|n| n.dns_servers.as_slice())
-            .unwrap_or_default(),
-    );
-    match network.map(|n| n.dns_resolver) {
-        Some(DnsResolver::Host) => tr(
-            "Answered by this computer's resolver, so its hosts file, VPN and DNS filters apply to Android apps.",
-        ),
-        Some(DnsResolver::Network) => trf(
-            "This computer's resolver does not answer, so Android asks the network's DNS servers: {0}",
-            &[servers.as_str()],
-        ),
-        _ => servers,
+/// Whether the service told a network, so its DNS servers are shown.
+pub fn has_network_details(network: Option<&Network>) -> bool {
+    !matches!(
+        network.map(|n| n.connection),
+        None | Some(NetworkConnection::Unknown | NetworkConnection::Off)
+    )
+}
+
+/// Whether the ports are shown: with the network, and while one the user changed is still listed
+/// though Android does not run.
+pub fn shows_ports(network: Option<&Network>) -> bool {
+    has_network_details(network) || network.is_some_and(|n| !n.ports.is_empty())
+}
+
+/// The app and the port, such as "Notes, port 8080 (TCP)". Apps that share an Android user are all
+/// named, as the port is open for all of them.
+pub fn port_title(port: &Port) -> String {
+    let unknown = tr("Unknown Android program");
+    let name = match port.name.as_str() {
+        "" => &unknown,
+        name => name,
+    };
+    let protocol = if port.udp { "UDP" } else { "TCP" };
+    let number = format!("{} ({protocol})", port.port);
+    trf("{0}, port {1}", &[name, &number])
+}
+
+/// Where the port is reached, or why it is not, and whether the switch is for several apps.
+pub fn port_state(port: &Port) -> String {
+    let state = port_reached(port);
+    if port.changeable && port.shared {
+        let all = tr("The switch is for all of these apps, as they share one Android user.");
+        return format!("{state}\n{all}");
     }
+    state
+}
+
+fn port_reached(port: &Port) -> String {
+    let at = format!("localhost:{}", port.host_port);
+    if !port.changeable && port.owner.is_empty() {
+        tr("It is not known which app this is, so its port cannot be opened.")
+    } else if !port.changeable {
+        tr("The app does not listen at localhost, so this port cannot be opened.")
+    } else if !port.open {
+        tr("Closed")
+    } else if port.taken {
+        trf(
+            "Not open: something else uses {0}. Choose another port.",
+            &[&at],
+        )
+    } else if !port.listening {
+        trf("Opens at {0} when the app listens again", &[&at])
+    } else {
+        trf("Open at {0}", &[&at])
+    }
+}
+
+/// The port `typed` in a field, if it is one.
+pub fn typed_port(typed: &str) -> Option<u64> {
+    let typed = typed.trim();
+    let digits = !typed.is_empty() && typed.bytes().all(|it| it.is_ascii_digit());
+    (digits.then(|| typed.parse().ok()).flatten()).filter(|port| (1..=65535).contains(port))
 }
 
 /// A list of addresses, or "None".
@@ -1660,16 +1587,6 @@ pub fn list_or_none(items: &[String]) -> String {
         tr("None")
     } else {
         items.join(", ")
-    }
-}
-
-/// Whether the advanced networking setting differs from the network Android has now, so it
-/// applies only at the next start.
-pub fn network_restart_needed(advanced_setting: bool, network: Option<&Network>) -> bool {
-    match network.map(|n| n.mode) {
-        Some(NetworkMode::Nat) => advanced_setting,
-        Some(NetworkMode::Advanced) => !advanced_setting,
-        _ => false,
     }
 }
 
