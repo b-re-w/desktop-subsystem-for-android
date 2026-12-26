@@ -10,7 +10,7 @@ mod spins;
 
 use dsx_kernel::spaces::{Left, Spaces};
 use dsx_process::contain::Container;
-use dsx_process::told_ends::{follow, is_waited_for, Ends};
+use dsx_process::told_ends::{follow, keep, Ends, Kept, Told};
 use dsx_setup::endings;
 use dsx_syscall::Compartment;
 use spins::Spins;
@@ -53,10 +53,16 @@ fn x_fr35_an_end_from_outside_is_heard_of_before_it_comes() {
     // The test's program, and the host process's.
     let folders = [program.parent().unwrap(), Path::new(HOST).parent().unwrap()];
     let container = Container::open(&name).unwrap();
-    endings::set(&[file], notice).unwrap();
+    // With another name, as a subsystem has more than one.
+    let told = Told {
+        inside: true,
+        trusted: true,
+    };
+    let kept = keep(Path::new(HOST), &["another (DSX).exe"], notice, told);
+    let other = endings::unheard("another (DSX).exe", notice);
+    let again = keep(Path::new(HOST), &[], notice, told);
+    let gone = endings::unheard("another (DSX).exe", notice);
     let unheard = endings::unheard(file, notice);
-    // Nobody hears of this one: the kernel's place is not there yet.
-    let waits = is_waited_for(Path::new(HOST));
     std::env::set_var(INSIDE, Ends::for_kernel());
     let run = || {
         for folder in folders {
@@ -79,17 +85,23 @@ fn x_fr35_an_end_from_outside_is_heard_of_before_it_comes() {
     };
     let ran: std::io::Result<_> = run();
     // Taken back however it went.
-    let cleared = endings::clear(notice);
+    let without = Told {
+        inside: false,
+        ..told
+    };
+    let cleared = keep(Path::new(HOST), &[], notice, without);
     let after = endings::unheard(file, notice);
     for folder in folders {
         let _ = container.dismiss(folder);
     }
     let _ = Container::remove(&name);
     assert_eq!(unheard, None);
-    assert!(waits.unwrap(), "Windows did not wait");
+    assert_eq!((kept, other), (Ok(Kept::Told), None));
+    assert_eq!(again, Ok(Kept::Told));
+    assert!(gone.is_some(), "a name that is no more is still there");
     // The code says which end was not heard of first (`dsx_process::exit_code::CUT`).
     assert_eq!(ran.unwrap(), (0, ROUNDS));
-    cleared.unwrap();
+    assert_eq!(cleared, Ok(Kept::NotInside));
     assert!(after.is_some(), "what was set is still there");
 }
 
