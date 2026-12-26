@@ -58,8 +58,10 @@ use dsx_process::contain::{Contained, Container, Reachable};
 use dsx_process::hypervisor::Unusable;
 use dsx_process::last_lines;
 use dsx_process::sign::Signing;
+use dsx_process::told_ends::{Ends, Kept, OPTION};
 use windows_sys::Win32::System::Pipes::CreatePipe;
 
+use crate::app_programs::ends::AppEnds;
 use crate::console_log::{boot_header, ConsoleFile, ConsoleLog, BOOT_WORDS};
 use crate::guest_address::{
     kernel_container, passing_listener, pipe_name, GuestAddress, LOG_READER, LOG_READER_PATH,
@@ -186,6 +188,8 @@ pub struct KernelLauncher {
     guest_program: PathBuf,
     /// As [`KernelProcess::inside`].
     inside: bool,
+    /// Has Windows tell of the ends of Android's processes: none, and nobody hears of them.
+    ends: Option<Arc<AppEnds>>,
     console: ConsoleFile,
     boot_dir: PathBuf,
     slot: GuestSlot,
@@ -209,6 +213,8 @@ struct Running {
     _sharing: Option<KernelSharing>,
     /// What makes the user's sign-in for a proxy that asks for it, as long as the kernel runs.
     _signing: Signing,
+    /// What hears of the ends of Android's processes before they come, for the kernel.
+    _ends: Option<Ends>,
     /// What lets programs of this computer connect to what Android's apps listen on over its own
     /// addresses, as other computers do, taken back when this goes.
     _reachable: Reachable,
@@ -459,6 +465,7 @@ impl KernelLauncher {
             program: process.program.clone(),
             guest_program: process.guest_program(),
             inside: process.inside,
+            ends: None,
             console,
             boot_dir,
             slot: GuestSlot::default(),
@@ -497,6 +504,12 @@ impl KernelLauncher {
     /// Has what stays of each boot kept in `records`.
     pub fn with_records(mut self, records: dsa_host_core::crash_record::Records) -> KernelLauncher {
         self.record.keep_in(records);
+        self
+    }
+
+    /// Has Windows tell of the ends of Android's processes as `ends` says.
+    pub fn with_ends(mut self, ends: Arc<AppEnds>) -> KernelLauncher {
+        self.ends = Some(ends);
         self
     }
 
@@ -646,6 +659,22 @@ impl KernelLauncher {
             format!("programs of this computer could not be let reach Android's apps: {why}")
         })?;
 
+        // Another program that ends one of Android's processes waits until that did what it does for the
+        // kernel. The kernel hears of it from here.
+        let told = match self.ends.as_ref().map(|ends| ends.all()) {
+            Some(Ok(Kept::Told)) => true,
+            Some(Err(why)) => {
+                eprintln!("nobody hears of one of Android's processes before it is ended: {why}");
+                false
+            }
+            _ => false,
+        };
+        let ends = (told.then(|| Ends::start(&admitted.container)).transpose())
+            .map_err(|why| format!("the ends of Android's processes are not heard of: {why}"))?;
+        if ends.is_some() {
+            arguments.splice(0..0, [OPTION.to_owned(), Ends::for_kernel()]);
+        }
+
         let header = boot_header(
             SystemTime::now(),
             vm.image_version.as_deref(),
@@ -724,6 +753,7 @@ impl KernelLauncher {
             volume_watch: None,
             _sharing: sharing,
             _signing: signing,
+            _ends: ends,
             _reachable: reachable,
             _admitted: admitted,
         })

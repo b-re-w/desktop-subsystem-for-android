@@ -12,7 +12,7 @@ use dsa_host_core::app_programs::AppPrograms;
 use dsa_host_core::image_apps::ImageApps;
 use dsa_host_core::tasks::AppInfo;
 use dsa_host_windows::app_programs::groups::Groups;
-use dsa_host_windows::app_programs::maker::Maker;
+use dsa_host_windows::app_programs::maker::{Maker, Untold};
 use dsa_host_windows::app_programs::{user_folder, window_program, Keeper, Rules};
 use dsa_host_windows::paths::current_sid;
 use dsa_protocol::guest_programs::Said;
@@ -383,7 +383,7 @@ fn fr37_the_service_answers_at_once_which_program_an_app_runs_from() {
         &dsa,
         &dsa.join("dsa-process.exe"),
         &current_sid().unwrap(),
-        Arc::new(NoRules),
+        (Arc::new(NoRules), Arc::new(Untold)),
         None,
         Box::new(move || Container::open(&own)),
     );
@@ -400,7 +400,10 @@ fn fr37_the_service_answers_at_once_which_program_an_app_runs_from() {
     let (making, first) = ask();
     println!("the first answer, whose files are made meanwhile: {making:?}");
     assert_eq!((&*first.name, first.number), (CLOCK, 1));
-    assert!(first.program.ends_with(r"process\Clock.exe"), "{first:?}");
+    assert!(
+        first.program.ends_with(r"process\Clock (DSA).exe"),
+        "{first:?}"
+    );
     assert!(first.parent != 0 && first.why.is_empty(), "{first:?}");
     for number in 2..5 {
         let (later, answer) = ask();
@@ -448,7 +451,7 @@ fn fr37_an_app_of_the_image_has_its_program_before_android_has_said_anything() {
             &dsa,
             &dsa.join("dsa-process.exe"),
             &current_sid().unwrap(),
-            Arc::new(NoRules),
+            (Arc::new(NoRules), Arc::new(Untold)),
             None,
             Box::new(move || Container::open(&own)),
         )
@@ -460,7 +463,10 @@ fn fr37_an_app_of_the_image_has_its_program_before_android_has_said_anything() {
     let korean = vec!["ko-KR-u-fw-sun-hc-h12".to_owned()];
     first.starts_from(Some(apps.clone()), korean.clone());
     let answer = first.answer(Some(Said::Wants(CLOCK.into())));
-    assert!(answer.program.ends_with(r"process\시계.exe"), "{answer:?}");
+    assert!(
+        answer.program.ends_with(r"process\시계 (DSA).exe"),
+        "{answer:?}"
+    );
     assert!(Path::new(&answer.program).is_file());
     // The one nobody asks for is made as well.
     let user = user_folder(&dsa, &current_sid().unwrap());
@@ -476,7 +482,7 @@ fn fr37_an_app_of_the_image_has_its_program_before_android_has_said_anything() {
         ..AppInfo::default()
     });
     let renamed = programs(&first, CLOCK).unwrap().process;
-    assert!(renamed.ends_with(r"process\알람.exe"), "{renamed:?}");
+    assert!(renamed.ends_with(r"process\알람 (DSA).exe"), "{renamed:?}");
     drop(first);
     // An app that an update of the image added is made as it is asked for.
     std::fs::remove_dir_all(user.join("com.example.files")).unwrap();
@@ -484,7 +490,7 @@ fn fr37_an_app_of_the_image_has_its_program_before_android_has_said_anything() {
     later.starts_from(Some(apps), korean);
     assert_eq!(programs(&later, CLOCK).unwrap().process, renamed);
     let added = programs(&later, "com.example.files").unwrap().process;
-    assert!(added.is_file() && added.ends_with(r"process\Files.exe"));
+    assert!(added.is_file() && added.ends_with(r"process\Files (DSA).exe"));
     drop(later);
     let _ = std::fs::remove_dir_all(&root);
 }

@@ -266,6 +266,10 @@ mod windows_host {
                 for left in app_programs::clear(&program_folder, &of_apps) {
                     eprintln!("{left}");
                 }
+                let notice = program_folder.join(app_programs::ends::NOTICE);
+                if let Err(why) = dsx_setup::endings::clear(&notice) {
+                    eprintln!("{why}");
+                }
                 firewall_rules::remove(&program_folder)
             }
             [mode, folder] if mode == "check-setup" => check_setup(folder, None),

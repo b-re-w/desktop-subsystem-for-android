@@ -174,7 +174,7 @@ Push-Location $dsa
 try {
     # The renderer's folder is in the environment for this one cargo command only.
     if ($gfxstreamDir) { $env:DSX_GFX_BACKEND_DIR = $gfxstreamDir }
-    cargo build --release --target $rustTarget -p dsa-host-windows --bin dsa-hostd --bin dsa-wm --bin dsa-tray --bin dsa-gfx --bin dsa-app-window --bin dsa-portable -p dsa-cli --bin dsa -p dsa-host-kernel --bin dsa-kernel @rendererFeature
+    cargo build --release --target $rustTarget -p dsa-host-windows --bin dsa-hostd --bin dsa-wm --bin dsa-tray --bin dsa-gfx --bin dsa-app-window --bin dsa-portable -p dsa-cli --bin dsa -p dsa-host-kernel --bin dsa-kernel --bin dsa-notice @rendererFeature
     if ($LASTEXITCODE -ne 0) { throw "cargo build for $rustTarget failed (rustup target add $rustTarget adds the target)" }
     # The host process of each of Android's processes carries its own C runtime, so it loads none
     # of the host's: there is one such process for every process of Android's.
@@ -189,7 +189,7 @@ try {
     Pop-Location
 }
 $built = Join-Path $dsa "target\$rustTarget\release"
-foreach ($program in @("dsa-hostd.exe", "dsa-wm.exe", "dsa-tray.exe", "dsa-gfx.exe", "dsa-app-window.exe", "dsa.exe", "dsa-kernel.exe", "dsa-process.exe", "dsa-app.exe")) {
+foreach ($program in @("dsa-hostd.exe", "dsa-wm.exe", "dsa-tray.exe", "dsa-gfx.exe", "dsa-app-window.exe", "dsa.exe", "dsa-kernel.exe", "dsa-process.exe", "dsa-notice.exe", "dsa-app.exe")) {
     Copy-Item (Join-Path $built $program) $stage
 }
 # The picture of the profiles in Windows Terminal.

@@ -124,6 +124,25 @@ pub mod names {
         "Ikon DSA di area pemberitahuan",
         "DSA bildirim alanı simgesi",
     ];
+    /// What Windows starts before one of Android's processes is ended from outside (`dsa-notice.exe`).
+    pub const NOTICE: &str = "App closing notice for Android\u{2122}";
+    /// Its name in every language, in [`super::languages::TAGS`]' order.
+    pub const NOTICE_NAMES: [&str; COUNT] = [
+        NOTICE,
+        "Android용 앱 종료 알림",
+        "アプリ終了通知 (Android 用)",
+        "适用于 Android 的应用关闭通知",
+        "適用於 Android 的應用程式關閉通知",
+        "Aviso de cierre de aplicaciones para Android",
+        "Avis de fermeture d'applications pour Android",
+        "App-Schließmeldung für Android",
+        "Aviso de encerramento de apps para Android",
+        "Уведомление о закрытии приложений для Android",
+        "Avviso di chiusura app per Android",
+        "Thông báo đóng ứng dụng cho Android",
+        "Pemberitahuan penutupan aplikasi untuk Android",
+        "Uygulama kapanış bildirimi (Android için)",
+    ];
     /// The command line tool (`dsa.exe`).
     pub const CLI: &str = "Desktop Subsystem for Android\u{2122} command line";
     /// The app window host as installed (`dsa-app-window.exe`). Each app's copy carries the
@@ -608,6 +627,7 @@ mod tests {
             names::RENDERER_NAMES,
             names::KERNEL_NAMES,
             names::PROCESS_NAMES,
+            names::NOTICE_NAMES,
         ] {
             for (language, name) in names.iter().enumerate() {
                 let tag = languages::TAGS[language];
@@ -731,6 +751,7 @@ mod tests {
             names::RENDERER_NAMES,
             names::KERNEL_NAMES,
             names::PROCESS_NAMES,
+            names::NOTICE_NAMES,
         ] {
             let strings = VersionStrings {
                 description: names[0].into(),
