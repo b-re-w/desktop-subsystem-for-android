@@ -117,6 +117,10 @@ impl Rig {
             WAIT,
         )
         .expect("the host accepts the daemon");
+        // The session rings after it told the agent what a new one is told. Heard here, that is not
+        // taken for the agent's going later.
+        let heard = Bell::new();
+        self.session.ring_when_agent_changed(&heard);
         send(
             &mut guest,
             Body::GuestBoot(control::GuestBoot {
@@ -124,6 +128,9 @@ impl Rig {
                 agent_connected: true,
             }),
         );
+        let mut rung = 0;
+        heard.wait_until(&mut rung, Some(Instant::now() + WAIT));
+        assert_ne!(rung, 0, "the session never heard that the agent came");
         guest
     }
 }
