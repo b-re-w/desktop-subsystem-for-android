@@ -14,6 +14,9 @@ path = "lib.rs"
 # For a kernel's program made to be tested where the computer has no hardware video decoder: a
 # decoder whose every picture is colour bars (video_pattern.rs). Never in a build that ships.
 pattern-video = []
+# For programs made to be tested where the computer has no modem: one that a test plays
+# (cellular/fake.rs). Never in a build that ships.
+fake-modem = []
 
 [dependencies]
 dsx-base.workspace = true
