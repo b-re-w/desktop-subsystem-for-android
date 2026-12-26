@@ -19,6 +19,7 @@
 #include <linux/init.h>
 #include <linux/io.h>
 #include <linux/mm.h>
+#include <linux/module.h>
 #include <linux/notifier.h>
 #include <linux/overflow.h>
 #include <linux/proc_fs.h>
@@ -31,6 +32,8 @@
 #include <linux/vmalloc.h>
 
 #include <asm/tlbflush.h>
+
+#include "../../../mm/internal.h"
 
 /* What was given out, by address. Two areas may show the same pages, and then have one address. */
 struct area {

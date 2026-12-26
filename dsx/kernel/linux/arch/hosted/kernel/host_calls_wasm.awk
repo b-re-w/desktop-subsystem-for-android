@@ -7,6 +7,9 @@
 # The header is generated with each call on a line of its own. It fails on a line that looks like
 # a call and is not read, so that none is left out without a word.
 
+# What a comment says is no call.
+/^\t \*/ { next }
+
 /\(\*/ {
 	line = $0
 	sub(/^\t/, "", line)

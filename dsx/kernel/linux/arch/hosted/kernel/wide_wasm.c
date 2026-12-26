@@ -5,6 +5,7 @@
  * needs it, and the kernel is linked with no library of the compiler's.
  */
 
+#include <linux/limits.h>
 #include <linux/linkage.h>
 #include <linux/types.h>
 

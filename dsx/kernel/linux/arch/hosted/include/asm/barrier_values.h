@@ -4,10 +4,10 @@
 
 /*
  * Taking a value (acquire) and handing one over (release) are the processor's own loads and
- * stores for them, on ARM64 and in WebAssembly. The compiler's atomic loads and stores take only an integer or a pointer,
- * but the kernel takes and hands over a value of any type of one, two, four or eight bytes (a
- * union of flags, for one). So the value goes through an integer of its size, which is all the
- * processor's load or store sees of it anyway.
+ * stores for them, on ARM64 and in WebAssembly. The compiler's atomic loads and stores take only
+ * an integer or a pointer, but the kernel takes and hands over a value of any type of one, two,
+ * four or eight bytes (a union of flags, for one). So the value goes through an integer of its
+ * size, which is all the processor's load or store sees of it anyway.
  */
 #define __hosted_store_release_case(type, p, c)				\
 	__atomic_store_n((type *)(p), *(type *)(c), __ATOMIC_RELEASE)

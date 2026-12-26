@@ -1,5 +1,9 @@
 # SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
-obj-y := folder.o pages.o places.o records.o
+obj-y := folder.o pages.o records.o
+# Behind the memory of a kernel of WebAssembly there is nothing that a file could be shown in.
+ifndef CONFIG_HOSTED_WASM
+obj-y += places.o
+endif
 obj-$(CONFIG_HOSTED_DISK) += disk.o pieces.o room.o
 obj-$(CONFIG_HOSTED_DATA) += checkpoint.o data.o given.o handles.o left.o locked.o order.o plain.o limit.o taken.o
 obj-$(CONFIG_HOSTED_TEST_DATA_CALLS) += calls_test.o

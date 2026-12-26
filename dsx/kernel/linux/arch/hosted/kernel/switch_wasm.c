@@ -20,6 +20,7 @@
 #include <linux/linkage.h>
 #include <linux/preempt.h>
 #include <linux/sched.h>
+#include <linux/sched/debug.h>
 #include <linux/sched/task.h>
 #include <linux/sched/task_stack.h>
 
