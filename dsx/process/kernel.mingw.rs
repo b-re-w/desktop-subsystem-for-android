@@ -919,6 +919,15 @@ impl crate::guests::Process for Guest {
         Guest::give_piece(self, piece, handle, made)
     }
 
+    fn give_beside(&self, pool: &Pool, piece: u64) -> Option<u64> {
+        if pool.block().is_some_and(|block| block.contains(&piece)) {
+            return None;
+        }
+        pool.with_piece(piece, |handle, made| {
+            Guest::give_piece(self, piece, handle, made).ok()
+        })?
+    }
+
     fn has_any_piece(&self, piece: u64) -> bool {
         self.pieces().made(piece).is_some()
     }

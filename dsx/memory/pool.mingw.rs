@@ -720,6 +720,13 @@ impl Section {
             .map(|piece| (piece.section as usize, piece.made))
     }
 
+    /// What `act` makes of what [`Section::piece`] says, while the piece stays as it is.
+    pub(crate) fn with_piece<T>(&self, at: u64, act: impl FnOnce(usize, u64) -> T) -> Option<T> {
+        let pieces = self.pieces();
+        let piece = pieces.get(&(at / PART))?;
+        (!piece.file && !piece.section.is_null()).then(|| act(piece.section as usize, piece.made))
+    }
+
     /// Maps the piece whose handle in this process is `handle` at the part that holds `at`, and
     /// closes the handle, whatever came of it. It takes the place of what this process had there.
     ///
