@@ -322,9 +322,8 @@ again)
   fi
   ;;
 inside)
-  for line in "Attempted to kill init! exitcode=0x00000700" "init: a guest program runs" "init: a word to a program of the host and back took" "init: a program of the host that started again was waited for and reached" "init: another computer answered" "init: another computer answered a datagram" "init: the host's resolver answered a name" "init: what goes through the host is counted, and kept back" "init: the host's proxy answered for the way" "init: the host answered an echo request of ICMP" "init: the host answered an echo request of ICMPv6" "init: a rule of the guest's own forbids a way, and its last rule leaves the host's" "init: a fence waited for another process, and a killed program's ended with an error" "init: what /data synced was there after the kernel ended"; do
-    # A whole line of the program's: that of ICMP is also how the one of ICMPv6 begins.
-    if ! grep -qE "$line([^v]|$)" "$said"; then
+  for line in "Attempted to kill init! exitcode=0x00000700" "init: a guest program runs" "init: a word to a program of the host and back took" "init: a program of the host that started again was waited for and reached" "init: another computer answered" "init: another computer answered a datagram" "init: the host's resolver answered a name" "init: what goes through the host is counted, and kept back" "init: the host's proxy answered for the way" "init: an echo request to the host itself was refused" "init: a rule of the guest's own forbids a way, and its last rule leaves the host's" "init: a fence waited for another process, and a killed program's ended with an error" "init: what /data synced was there after the kernel ended"; do
+    if ! grep -q "$line" "$said"; then
       echo "the kernel's first program did not do all it should in the container: $line" >&2
       exit 1
     fi
