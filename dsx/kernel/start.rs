@@ -29,7 +29,7 @@ use crate::fault::{Fault, Watch};
 use crate::gpu::Gpu;
 use crate::image::{Image, ImageError};
 use crate::links::served::Served;
-use crate::links::{Group, KeepAlive, Links, Program, Setting, BYTES};
+use crate::links::{Group, KeepAlive, Links, Program, Reach, Setting, BYTES};
 use crate::localhost::Localhost;
 use crate::lock_wait::Seats;
 use crate::networks::{Network, Networks};
@@ -121,6 +121,8 @@ pub struct Options {
     /// Says which of the guest's servers the host's programs reach at localhost. `None` leaves them as
     /// the host has them by itself: one that listens for the guest alone is the guest's.
     pub localhost: Option<Localhost>,
+    /// The guest's sockets that programs of the host connect to through this process, by name.
+    pub reaches: Vec<Reach>,
     /// The guest's first files, as the archive the kernel unpacks (cpio, or several one after
     /// another, each compressed or not). They are put at the end of its memory, which it has
     /// back once they are unpacked. Empty when the kernel carries what it needs inside itself.
@@ -707,6 +709,38 @@ fn link_presence(index: u64) -> u64 {
 kernel_abi! {
 fn link_presence_news() -> u64 {
     links().map_or(0, Links::presence_news)
+}
+}
+
+kernel_abi! {
+fn reach_path(index: u64, path: *mut u8, capacity: u64) -> u64 {
+    let Some(known) = links().and_then(|links| links.reach_path(index as usize)) else {
+        return 0;
+    };
+    let length = known.len().min(capacity as usize);
+    // SAFETY: the kernel has room for so many bytes there, which are nobody else's.
+    unsafe { path.copy_from_nonoverlapping(known.as_ptr(), length) };
+    length as u64
+}
+}
+
+kernel_abi! {
+fn reach_drops(index: u64) -> u64 {
+    links().is_some_and(|links| links.reach_drops(index as usize)) as u64
+}
+}
+
+kernel_abi! {
+fn reach_came(numbers: *mut u64, places: *mut u64, capacity: u64) -> u64 {
+    // SAFETY: the kernel passes room of its own for so many words in each, which nothing else
+    // uses meanwhile.
+    let (numbers, places) = unsafe {
+        (
+            std::slice::from_raw_parts_mut(numbers, capacity as usize),
+            std::slice::from_raw_parts_mut(places, capacity as usize),
+        )
+    };
+    links().map_or(0, |links| links.reached(numbers, places) as u64)
 }
 }
 
@@ -4535,7 +4569,8 @@ fn run_from(
     })
     .with_served(&options.served, gather(&memory))
     .with_lending(lend(&memory))
-    .with_loans(locate(&memory));
+    .with_loans(locate(&memory))
+    .with_reaches(&options.reaches);
     let own = (options.keeps).map(|it| Arc::new(crate::guard::Own::new(it.ask())));
     let guard = own.clone().map(crate::guard::Guard::new);
     let links = match (options.keeps, guard) {
