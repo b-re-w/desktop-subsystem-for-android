@@ -222,8 +222,8 @@ class CachedProcesses(
 
     private var unreadable = false
 
-    /** Whether boot has settled, after which changes are looked at. */
-    private var settled = false
+    /** Whether the processes are followed, after which changes are looked at. */
+    private var started = false
 
     /** Whether a look is posted for changes and has not run yet. */
     private var lookPosted = false
@@ -235,11 +235,11 @@ class CachedProcesses(
     private var lastRunning: List<AppProcess> = emptyList()
 
     /**
-     * Follows the processes' changes from now on, and looks at them for the first time after
-     * [firstDelayMillis], when boot has settled; after that, at each change and when a process
-     * falls due.
+     * Follows the processes' changes from now on, and looks at them now, at each change and when a
+     * process falls due. The end of a boot starts some twenty apps for one broadcast each. Each is
+     * cached a moment later and has its time from then, so none of them waits for the others.
      */
-    fun start(firstDelayMillis: Long = FIRST_DELAY_MILLIS) {
+    fun start() {
         val following = try {
             processes.follow { uid -> scheduler.post { changed(uid) } }
         } catch (e: Exception) {
@@ -255,13 +255,10 @@ class CachedProcesses(
         }
         log.info(
             "ending app processes left cached (after ${idleMillis / 1000} s) or running only services " +
-                "(after ${serviceIdleMillis / 1000} s) with no task window: $looks, " +
-                "the first in ${firstDelayMillis / 1000} s",
+                "(after ${serviceIdleMillis / 1000} s) with no task window: $looks",
         )
-        scheduler.postDelayed(firstDelayMillis) {
-            settled = true
-            look()
-        }
+        started = true
+        lookSoon()
     }
 
     /** The agent connected: which processes have a window is known again. */
@@ -280,7 +277,7 @@ class CachedProcesses(
 
     /** Looks once, right after whatever else is waiting; changes in a burst share one look. */
     private fun lookSoon() {
-        if (!settled || lookPosted) return
+        if (!started || lookPosted) return
         lookPosted = true
         scheduler.post {
             lookPosted = false
@@ -635,9 +632,6 @@ class CachedProcesses(
 
         /** How long a process kept because ending it would reach others waits to be looked at again. */
         const val BLOCKED_RETRY_MILLIS = 5 * 60_000L
-
-        /** Boot starts and caches many processes at once; the first look waits until it settles. */
-        const val FIRST_DELAY_MILLIS = 2 * 60_000L
 
         /**
          * How long an app process runs only services, with no window and nothing the user
