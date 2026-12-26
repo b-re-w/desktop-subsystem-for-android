@@ -36,6 +36,8 @@
 //!   administrative boundaries it keeps ([`boundaries`]).
 //! - [`share`]: what the guest's apps share with the host's share UI ("Share on PC").
 //! - [`links`]: web links apps in the guest open, which the host opens in its browser.
+//! - [`image_apps`]: the apps an Android image comes with, as a list beside its disks says them
+//!   before Android runs.
 //! - [`apk_info`]: what an APK on the host says about itself (its name, icon, version,
 //!   permissions and signer), read from the file before Android sees it, and
 //!   [`apk_bundle`]: split-APK bundles (`.xapk`, `.apks`, `.apkm`) and the splits a device
@@ -303,6 +305,7 @@ pub mod host_lock;
 pub mod host_memory;
 pub mod host_virtualization;
 pub mod hosted_boot;
+pub mod image_apps;
 pub mod image_files;
 pub mod input_relay;
 pub mod install_policy;
