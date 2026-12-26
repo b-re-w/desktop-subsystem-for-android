@@ -1702,25 +1702,34 @@ fn x_fr23_the_next_child_faults_where_the_last_one_had_memory_and_new_memory_is_
     assert_eq!((counts.kept, counts.used), (5, 5), "{counts:?}");
 }
 
-/// The whole memory that the process may write is looked through, its stacks and its heap too.
+/// The whole memory that the process may write is looked through, its stacks and its heap too, and so is
+/// every piece of the kernel's memory that it shows.
 #[test]
 fn x_fr23_nothing_of_the_last_child_is_anywhere_in_its_process() {
-    let Some(children) = Children::new() else {
-        return;
-    };
-    let first = children.begins(MAKER);
-    children.ends(first, true);
-    let second = children.begins(MAKER);
-    let process = Looked::at(second.pid);
-    children.writes(&second);
-    assert!(process.has(children.mark) >= CHILD_PAGES as usize);
-    let pid = second.pid;
-    assert!(children.ends(second, true));
-    // Nobody is told when it is empty but the next child, which has it from then on.
-    let third = children.begins(MAKER);
-    assert_eq!(third.pid, pid, "it has another process");
-    assert_eq!(process.has(children.mark), 0);
-    children.ends(third, false);
+    for own in [true, false] {
+        let Some(children) = Children::new() else {
+            return;
+        };
+        let first = children.begins(MAKER);
+        children.ends(first, true);
+        let second = children.begins(MAKER);
+        let process = Looked::at(second.pid);
+        children.gives(&second, own);
+        let wrote = children.runs(&second, Children::WRITES);
+        assert_eq!(wrote, (Left::Syscall, children.mark));
+        assert!(process.has(children.mark) >= CHILD_PAGES as usize);
+        let pid = second.pid;
+        assert!(children.ends(second, true));
+        // The first piece has the code too, so the next child is given it. Those behind it still have the
+        // mark in the kernel's memory.
+        let first_piece = vec![0; (VIEW - Children::DATA) as usize];
+        children.pool.write(Children::DATA, &first_piece).unwrap();
+        // Nobody is told when it is empty but the next child, which has it from then on.
+        let third = children.begins(MAKER);
+        assert_eq!(third.pid, pid, "it has another process");
+        assert_eq!(process.has(children.mark), 0, "own memory: {own}");
+        children.ends(third, false);
+    }
 }
 
 /// After 200 children the process has as many handles as after one, and its memory is a new one's.
@@ -1807,6 +1816,16 @@ fn x_fr23_a_process_is_kept_for_the_next_child_of_the_same_program_alone() {
     children.guests.thread_close(second);
     assert!(!children.ends(next, true), "it had two threads");
     assert!(comes_to_be(|| last.ended()), "its process stays");
+
+    // The process was asked for a socket, which another may have too.
+    let next = children.begins(MAKER);
+    let kind = SocketKind {
+        ipv6: false,
+        datagrams: false,
+        echoes: false,
+    };
+    let _ = children.guests.make_socket(next.thread, kind);
+    assert!(!children.ends(next, true), "a socket of its may be there");
     let next = children.begins(MAKER);
     assert!(children.ends(next, true));
 }
