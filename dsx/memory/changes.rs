@@ -527,7 +527,8 @@ impl Changes {
     /// that a piece could not be named ([`Changes::tell_idle`]): the kernel alone can change that, and has
     /// to hear from a thread first.
     pub fn behind(&self) -> bool {
-        !self.hold() && self.applied() != self.written()
+        // Not [`Changes::written`], which the side that applies does not count.
+        !self.hold() && self.applied() != self.word(0).load(Ordering::Acquire)
     }
 
     /// Takes every queued change, oldest first.
