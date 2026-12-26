@@ -1036,3 +1036,6 @@ call reach_came(links: words_out, places: words_out, capacity: u64) -> u64
 /// bits count the messages that went. 0 for one that drops nothing, and for one that is not
 /// there.
 call reach_drops(index: u64) -> u64
+/// What file_clear returns for a file that it clears, which the host says before it cleared any: how much of
+/// a file keeps its room until one call clears the whole of it, or 0.
+value cleared_as_one u64
