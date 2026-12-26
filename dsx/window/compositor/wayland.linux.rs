@@ -42,6 +42,8 @@ mod pointer_lock;
 mod popup;
 #[path = "wayland/presented.linux.rs"]
 mod presented;
+#[path = "wayland/scheme.linux.rs"]
+mod scheme;
 #[path = "wayland/screenshot_folder.linux.rs"]
 pub mod screenshot_folder;
 #[path = "wayland/seat.linux.rs"]
@@ -152,6 +154,8 @@ pub enum Event {
     BufferReleased { display_id: u32, slot: u32 },
     /// The files of what another program offers are known.
     FilesListed(offers::Listed),
+    /// The user has a dark desktop, or a light one ([`State::follow_scheme`]).
+    Dark(bool),
 }
 
 /// Wakes the session's loop when another thread has something for it.

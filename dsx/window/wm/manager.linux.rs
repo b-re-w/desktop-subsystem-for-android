@@ -144,6 +144,10 @@ pub fn desktop_event<A: HostedApp, P>(
             desktop(manager).state.files_listed(listed);
             None
         }
+        Event::Dark(dark) => {
+            desktop(manager).state.set_dark(dark);
+            None
+        }
         Event::HostClipboard(clip) => Some(ForSide::HostClipboard(clip)),
         Event::Dropped {
             task_id,
