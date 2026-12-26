@@ -16,12 +16,23 @@
  * the kernel has the host make writable before it frees it (free_initmem).
  */
 
+#ifdef CONFIG_HOSTED_WASM
+/*
+ * WebAssembly has no linker that reads this: dsx/kernel/linux/wasm/link.py lays the kernel's data
+ * out by it, and its code is no part of memory. Its compiler gives every variable a section of its
+ * own name, and the generic header has the patterns that take those in for this option alone.
+ */
+#define CONFIG_LD_DEAD_CODE_DATA_ELIMINATION 1
+#endif
+
 #include <asm-generic/vmlinux.lds.h>
 #include <asm/cache.h>
 #include <asm/page.h>
 #include <asm/thread_info.h>
 
-#ifdef CONFIG_HOSTED_ARM64
+#if defined(CONFIG_HOSTED_WASM)
+OUTPUT_FORMAT("wasm")
+#elif defined(CONFIG_HOSTED_ARM64)
 OUTPUT_FORMAT("elf64-littleaarch64")
 OUTPUT_ARCH(aarch64)
 #else

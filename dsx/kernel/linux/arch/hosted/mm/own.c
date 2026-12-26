@@ -66,6 +66,7 @@
 #include <asm/refused.h>
 #include <asm/spent.h>
 #include <asm/tlbflush.h>
+#include <asm/wraps_call.h>
 
 /* The entries of who has a page, and what makes a new one a process's. */
 #define HOSTED_OWNERS_CODE
@@ -1903,10 +1904,6 @@ ssize_t __wrap_iov_iter_get_pages_alloc2(struct iov_iter *i, struct page ***page
  * waiting, EAGAIN, EPIPE and SIGPIPE. Reading from a pipe into a program is the kernel's own
  * call.
  */
-long __real_sys_vmsplice(int fd, const struct iovec __user *uiov, unsigned long nr_segs,
-			 unsigned int flags);
-long __wrap_sys_vmsplice(int fd, const struct iovec __user *uiov, unsigned long nr_segs,
-			 unsigned int flags);
 
 static void copied_page_release(struct pipe_inode_info *pipe, struct pipe_buffer *buf)
 {
@@ -2004,8 +2001,8 @@ static ssize_t copy_to_pipe(struct iov_iter *from, struct pipe_inode_info *pipe,
 	return total ? total : ret;
 }
 
-long __wrap_sys_vmsplice(int fd, const struct iovec __user *uiov, unsigned long nr_segs,
-			 unsigned int flags)
+HOSTED_WRAPS_CALL4(vmsplice, int, fd, const struct iovec __user *, uiov, unsigned long, nr_segs,
+		   unsigned int, flags)
 {
 	struct iovec iovstack[UIO_FASTIOV];
 	struct iovec *iov = iovstack;
@@ -2015,14 +2012,14 @@ long __wrap_sys_vmsplice(int fd, const struct iovec __user *uiov, unsigned long 
 	ssize_t done;
 
 	if (!hosted_host->page_owners || (flags & ~SPLICE_F_ALL))
-		return __real_sys_vmsplice(fd, uiov, nr_segs, flags);
+		return hosted_real_vmsplice(fd, uiov, nr_segs, flags);
 	file = fget(fd);
 	if (!file)
 		return -EBADF;
 	pipe = file->f_mode & FMODE_WRITE ? get_pipe_info(file, true) : NULL;
 	if (!pipe) {
 		fput(file);
-		return __real_sys_vmsplice(fd, uiov, nr_segs, flags);
+		return hosted_real_vmsplice(fd, uiov, nr_segs, flags);
 	}
 	done = import_iovec(ITER_SOURCE, uiov, nr_segs, ARRAY_SIZE(iovstack), &iov, &iter);
 	if (done < 0)

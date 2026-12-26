@@ -5,9 +5,9 @@
 # x86-64's own list, or the common one that ARM64 uses.
 #
 # The kernel's configuration is not read where this file is, so the processor is the one the
-# compiler targets, as in Kconfig (HOSTED_ARM64).
+# compiler targets, as in Kconfig (HOSTED_ARM64). A kernel of WebAssembly runs ARM64's programs.
 
-ifneq ($(filter aarch64%,$(CLANG_TARGET_FLAGS_hosted)),)
+ifneq ($(filter aarch64% wasm64%,$(CLANG_TARGET_FLAGS_hosted)),)
 syscalltbl := $(srctree)/scripts/syscall.tbl
 syscall_abis_64 := common 64 renameat rlimit memfd_secret
 else

@@ -1,0 +1,36 @@
+Subject: usr: embed the first files in a kernel of WebAssembly
+
+The assembler of WebAssembly writes a section and a symbol in its own way.
+
+---
+diff --git a/usr/initramfs_data.S b/usr/initramfs_data.S
+index cd67edc..7670a3c 100644
+--- a/usr/initramfs_data.S
++++ b/usr/initramfs_data.S
+@@ -22,11 +22,26 @@
+   in the ELF header, as required by certain architectures.
+ */
+ 
++#ifdef CONFIG_HOSTED_WASM
++/* WebAssembly's assembler takes no flags of a section, and is told what each symbol is. */
++.section .init.ramfs,"",@
++.type __irf_start,@object
++.type __irf_end,@object
++.size __irf_end, 0
++#else
+ .section .init.ramfs,"a"
++#endif
+ __irf_start:
+ .incbin "usr/initramfs_inc_data"
+ __irf_end:
++#ifdef CONFIG_HOSTED_WASM
++.size __irf_start, __irf_end - __irf_start
++.section .init.ramfs.info,"",@
++.type __initramfs_size,@object
++.size __initramfs_size, 8
++#else
+ .section .init.ramfs.info,"a"
++#endif
+ .globl __initramfs_size
+ __initramfs_size:
+ #ifdef CONFIG_64BIT

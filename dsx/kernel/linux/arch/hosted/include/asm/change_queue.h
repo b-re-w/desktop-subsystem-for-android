@@ -208,7 +208,12 @@ HOSTED_INLINE void hosted_lock_sleeps(unsigned int *word)
 	HOSTED_LOCK_SET_SLEEPS(word);
 }
 
+#ifdef __wasm__
+/* A browser's kernel runs on WebAssembly's own fence. */
+#define hosted_lock_barrier()	__atomic_thread_fence(__ATOMIC_SEQ_CST)
+#else
 #define hosted_lock_barrier()	__asm__ volatile("dmb ish" : : : "memory")
+#endif
 #endif
 
 HOSTED_INLINE unsigned int hosted_lock_seen(const unsigned int *word)

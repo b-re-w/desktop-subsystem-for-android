@@ -224,6 +224,12 @@ void hosted_interrupt_return(void);
  */
 void __init init_IRQ(void)
 {
+	/*
+	 * WebAssembly's code cannot be stopped between two instructions. It takes an interrupt
+	 * where it turns them on, where it waits (kernel/switch_wasm.c), and when it is idle.
+	 */
+	if (IS_ENABLED(CONFIG_HOSTED_WASM))
+		return;
 	hosted_host->interrupt_entry((unsigned long)hosted_interrupt_entry,
 				     (unsigned long)hosted_interrupt_on,
 				     (unsigned long)hosted_interrupt_out,

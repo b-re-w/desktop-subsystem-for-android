@@ -38,6 +38,7 @@
 #include <asm/host.h>
 #include <asm/pass.h>
 #include <asm/processor.h>
+#include <asm/wraps_call.h>
 
 #define NONE	U64_MAX
 
@@ -478,19 +479,15 @@ int __wrap_update_rlimit_cpu(struct task_struct *task, unsigned long limit)
 	return ret;
 }
 
-long __real_sys_setitimer(int which, struct __kernel_old_itimerval __user *value,
-			  struct __kernel_old_itimerval __user *before);
-long __wrap_sys_setitimer(int which, struct __kernel_old_itimerval __user *value,
-			  struct __kernel_old_itimerval __user *before);
-long __wrap_sys_setitimer(int which, struct __kernel_old_itimerval __user *value,
-			  struct __kernel_old_itimerval __user *before)
+HOSTED_WRAPS_CALL3(setitimer, int, which, struct __kernel_old_itimerval __user *, value,
+		   struct __kernel_old_itimerval __user *, before)
 {
 	bool limits = which == ITIMER_PROF || which == ITIMER_VIRTUAL;
 	long ret;
 
 	if (limits)
 		count_first(current);
-	ret = __real_sys_setitimer(which, value, before);
+	ret = hosted_real_setitimer(which, value, before);
 	if (limits)
 		limit_set(current);
 	return ret;
@@ -558,15 +555,9 @@ static struct task_struct *timed_by_number(timer_t id)
 	return task;
 }
 
-long __real_sys_timer_settime(timer_t id, int flags,
-			      const struct __kernel_itimerspec __user *setting,
-			      struct __kernel_itimerspec __user *before);
-long __wrap_sys_timer_settime(timer_t id, int flags,
-			      const struct __kernel_itimerspec __user *setting,
-			      struct __kernel_itimerspec __user *before);
-long __wrap_sys_timer_settime(timer_t id, int flags,
-			      const struct __kernel_itimerspec __user *setting,
-			      struct __kernel_itimerspec __user *before)
+HOSTED_WRAPS_CALL4(timer_settime, timer_t, id, int, flags,
+		   const struct __kernel_itimerspec __user *, setting,
+		   struct __kernel_itimerspec __user *, before)
 {
 	struct task_struct *task = NULL;
 
@@ -580,12 +571,10 @@ long __wrap_sys_timer_settime(timer_t id, int flags,
 			count_first(task);
 		put_task_struct(task);
 	}
-	return __real_sys_timer_settime(id, flags, setting, before);
+	return hosted_real_timer_settime(id, flags, setting, before);
 }
 
-long __real_sys_timer_gettime(timer_t id, struct __kernel_itimerspec __user *setting);
-long __wrap_sys_timer_gettime(timer_t id, struct __kernel_itimerspec __user *setting);
-long __wrap_sys_timer_gettime(timer_t id, struct __kernel_itimerspec __user *setting)
+HOSTED_WRAPS_CALL2(timer_gettime, timer_t, id, struct __kernel_itimerspec __user *, setting)
 {
 	struct task_struct *task = hosted_host->passes ? timed_by_number(id) : NULL;
 
@@ -593,18 +582,12 @@ long __wrap_sys_timer_gettime(timer_t id, struct __kernel_itimerspec __user *set
 		hosted_look_process(task);
 		put_task_struct(task);
 	}
-	return __real_sys_timer_gettime(id, setting);
+	return hosted_real_timer_gettime(id, setting);
 }
 
-long __real_sys_clock_nanosleep(clockid_t clock, int flags,
-				const struct __kernel_timespec __user *time,
-				struct __kernel_timespec __user *left);
-long __wrap_sys_clock_nanosleep(clockid_t clock, int flags,
-				const struct __kernel_timespec __user *time,
-				struct __kernel_timespec __user *left);
-long __wrap_sys_clock_nanosleep(clockid_t clock, int flags,
-				const struct __kernel_timespec __user *time,
-				struct __kernel_timespec __user *left)
+HOSTED_WRAPS_CALL4(clock_nanosleep, clockid_t, clock, int, flags,
+		   const struct __kernel_timespec __user *, time,
+		   struct __kernel_timespec __user *, left)
 {
 	struct task_struct *task;
 
@@ -622,5 +605,5 @@ long __wrap_sys_clock_nanosleep(clockid_t clock, int flags,
 			put_task_struct(task);
 		}
 	}
-	return __real_sys_clock_nanosleep(clock, flags, time, left);
+	return hosted_real_clock_nanosleep(clock, flags, time, left);
 }

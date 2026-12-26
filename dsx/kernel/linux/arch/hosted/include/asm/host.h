@@ -454,7 +454,14 @@ static inline unsigned long hosted_link_lent(void)
 #endif
 
 /* How many pages of files of the host programs have in their memory now (fs/places.c). */
+#ifdef CONFIG_HOSTED_WASM
+static inline unsigned long hosted_places_mapped(void)
+{
+	return 0;
+}
+#else
 unsigned long hosted_places_mapped(void);
+#endif
 
 /* Wakes those who wait on objects of the host's GPU (HOSTED_IRQ_DEVICE). */
 void hosted_device_interrupt(void);

@@ -126,6 +126,14 @@ static long memfd_ashmem(struct file *file, unsigned int cmd, unsigned long arg)
 long hosted_sys_ioctl(unsigned long fd, unsigned long cmd, unsigned long arg, unsigned long unused3,
 		      unsigned long unused4, unsigned long unused5);
 
+#ifdef CONFIG_HOSTED_WASM
+/* Every system call takes all six argument registers there (asm/syscall_wrapper.h). */
+long sys_ioctl(HOSTED_SYSCALL_ARGUMENTS);
+#define KERNELS_IOCTL(fd, cmd, arg)	sys_ioctl(fd, cmd, arg, 0, 0, 0)
+#else
+#define KERNELS_IOCTL(fd, cmd, arg)	sys_ioctl(fd, cmd, arg)
+#endif
+
 /*
  * ioctl, the table's entry in place of sys_ioctl. The security module judges the call first, as
  * it judges any ioctl.
@@ -147,5 +155,5 @@ long hosted_sys_ioctl(unsigned long fd, unsigned long cmd, unsigned long arg, un
 			return memfd_ashmem(fd_file(f), (unsigned int)cmd, arg);
 		}
 	}
-	return sys_ioctl((unsigned int)fd, (unsigned int)cmd, arg);
+	return KERNELS_IOCTL((unsigned int)fd, (unsigned int)cmd, arg);
 }

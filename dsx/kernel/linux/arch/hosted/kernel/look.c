@@ -36,6 +36,7 @@
 
 #include <asm/host.h>
 #include <asm/pass.h>
+#include <asm/wraps_call.h>
 
 #include "../../../fs/proc/internal.h"
 
@@ -48,9 +49,7 @@ static void look_here(void)
 
 /* The system calls that read a time. */
 
-long __real_sys_clock_gettime(clockid_t clock, struct __kernel_timespec __user *time);
-long __wrap_sys_clock_gettime(clockid_t clock, struct __kernel_timespec __user *time);
-long __wrap_sys_clock_gettime(clockid_t clock, struct __kernel_timespec __user *time)
+HOSTED_WRAPS_CALL2(clock_gettime, clockid_t, clock, struct __kernel_timespec __user *, time)
 {
 	if (clock == CLOCK_PROCESS_CPUTIME_ID) {
 		look_here();
@@ -66,33 +65,27 @@ long __wrap_sys_clock_gettime(clockid_t clock, struct __kernel_timespec __user *
 			hosted_look_process(task);
 		rcu_read_unlock();
 	}
-	return __real_sys_clock_gettime(clock, time);
+	return hosted_real_clock_gettime(clock, time);
 }
 
-long __real_sys_getrusage(int who, struct rusage __user *usage);
-long __wrap_sys_getrusage(int who, struct rusage __user *usage);
-long __wrap_sys_getrusage(int who, struct rusage __user *usage)
+HOSTED_WRAPS_CALL2(getrusage, int, who, struct rusage __user *, usage)
 {
 	if (who == RUSAGE_SELF)
 		look_here();
-	return __real_sys_getrusage(who, usage);
+	return hosted_real_getrusage(who, usage);
 }
 
-long __real_sys_times(struct tms __user *times);
-long __wrap_sys_times(struct tms __user *times);
-long __wrap_sys_times(struct tms __user *times)
+HOSTED_WRAPS_CALL1(times, struct tms __user *, times)
 {
 	look_here();
-	return __real_sys_times(times);
+	return hosted_real_times(times);
 }
 
-long __real_sys_getitimer(int which, struct __kernel_old_itimerval __user *value);
-long __wrap_sys_getitimer(int which, struct __kernel_old_itimerval __user *value);
-long __wrap_sys_getitimer(int which, struct __kernel_old_itimerval __user *value)
+HOSTED_WRAPS_CALL2(getitimer, int, which, struct __kernel_old_itimerval __user *, value)
 {
 	if (which == ITIMER_PROF || which == ITIMER_VIRTUAL)
 		look_here();
-	return __real_sys_getitimer(which, value);
+	return hosted_real_getitimer(which, value);
 }
 
 #ifdef CONFIG_PROC_FS

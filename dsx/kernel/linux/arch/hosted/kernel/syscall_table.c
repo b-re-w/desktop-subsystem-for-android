@@ -5,8 +5,23 @@
  * it takes of them.
  */
 
+#include <linux/errno.h>
+
 typedef long (*hosted_syscall_t)(unsigned long, unsigned long, unsigned long,
 				 unsigned long, unsigned long, unsigned long);
+
+#ifdef CONFIG_HOSTED_WASM
+/*
+ * WebAssembly calls only a function of the type the pointer names (asm/syscall_wrapper.h), and the
+ * kernel's own answer for a call there is none of takes nothing.
+ */
+static long no_syscall(unsigned long a0, unsigned long a1, unsigned long a2, unsigned long a3,
+		       unsigned long a4, unsigned long a5)
+{
+	return -ENOSYS;
+}
+#define sys_ni_syscall no_syscall
+#endif
 
 #define __SYSCALL_NORETURN __SYSCALL
 /* A memfd answers the ashmem driver's ioctls too (memfd_ashmem.c). */

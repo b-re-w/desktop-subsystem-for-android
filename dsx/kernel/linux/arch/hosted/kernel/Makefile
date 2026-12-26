@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
 always-$(KBUILD_BUILTIN) := vmlinux.lds
 
-obj-y := setup.o process.o time.o irq.o end.o ptrace.o stacktrace.o guest.o ran.o syscall.o syscall_table.o \
+obj-y := setup.o process.o time.o irq.o end.o ptrace.o guest.o ran.o syscall.o syscall_table.o \
 	 pass.o pass_here.o device.o nvidia.o limits.o look.o
 obj-$(CONFIG_CFS_BANDWIDTH) += quota.o
 obj-$(CONFIG_PSI) += pressure.o
@@ -34,8 +34,32 @@ cpu-$(CONFIG_HOSTED_X86_64) := x86_64
 cpu-$(CONFIG_HOSTED_ARM64) := arm64
 cpu := $(cpu-y)
 
-obj-y += switch_$(cpu).o interrupt_$(cpu).o process_$(cpu).o guest_$(cpu).o signal_$(cpu).o \
-	 ptrace_$(cpu).o
+# What the kernel's own code is made of: the same processor's, or WebAssembly, whose guest is
+# ARM64's (HOSTED_WASM in Kconfig).
+ifdef CONFIG_HOSTED_WASM
+code := wasm
+obj-y += host_wasm.o wide_wasm.o
+$(obj)/host_wasm.o: $(obj)/host-calls.h
+
+# A function of WebAssembly that the host has is one the kernel names: one for each call of the
+# host's table.
+quiet_cmd_host_calls = GEN     $@
+      cmd_host_calls = $(AWK) -f $(src)/host_calls_wasm.awk $< > $@
+
+$(obj)/host-calls.h: $(src)/../include/asm/host_table.h $(src)/host_calls_wasm.awk FORCE
+	$(call if_changed,host_calls)
+targets += host-calls.h
+else
+code := $(cpu)
+obj-y += interrupt_$(code).o
+endif
+
+obj-y += switch_$(code).o process_$(cpu).o guest_$(cpu).o signal_$(cpu).o ptrace_$(cpu).o
+ifdef CONFIG_HOSTED_WASM
+obj-y += stacktrace_wasm.o
+else
+obj-y += stacktrace.o
+endif
 obj-$(CONFIG_PROC_FS) += cpuinfo_$(cpu).o
 obj-$(CONFIG_PERF_EVENTS) += perf_regs_$(cpu).o
 obj-$(CONFIG_HAVE_HW_BREAKPOINT) += hw_breakpoint_$(cpu).o
