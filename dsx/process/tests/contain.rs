@@ -13,6 +13,7 @@ use dsx_syscall::x86_64::{FRAME_RFLAGS, FRAME_RIP};
 use dsx_syscall::{Compartment, Frame, Reply, Request};
 use std::fs::File;
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
+use std::net::ToSocketAddrs;
 use std::os::windows::io::OwnedHandle;
 use std::path::Path;
 use std::sync::Arc;
@@ -27,6 +28,9 @@ const TEST: &str = "fr52_a_guest_process_in_the_container_runs_code_and_is_refus
 const INSIDE: &str = "DSX_TEST_INSIDE_THE_CONTAINER";
 /// The folder that the run inside may write in.
 const SHARED: &str = "DSX_TEST_SHARED_FOLDER";
+/// Set where this computer finds the name [`SERVERS`], which a server knows and Windows does not.
+const NAMED: &str = "DSX_TEST_FINDS_NAMES";
+const SERVERS: &str = "example.com";
 const CODE_AT: u64 = 0x40_0000;
 const GETPID: u64 = 39;
 
@@ -64,6 +68,10 @@ fn fr52_a_guest_process_in_the_container_runs_code_and_is_refused_the_users_file
     // The only test of this program, so nothing else reads the environment meanwhile.
     std::env::set_var(INSIDE, "1");
     std::env::set_var(SHARED, &shared);
+    match (SERVERS, 443).to_socket_addrs() {
+        Ok(_) => std::env::set_var(NAMED, "1"),
+        Err(why) => eprintln!("{SERVERS} is not asked for inside: {why}"),
+    }
     let (input, answers) = std::io::pipe().unwrap();
     let (says, output) = std::io::pipe().unwrap();
     let [input, output] = [OwnedHandle::from(input), output.into()].map(File::from);
@@ -204,6 +212,33 @@ fn inside() {
         Some(Request::Syscall(call)) => assert_eq!(call.number, GETPID),
         other => panic!("the code's system call was expected, not {other:?}"),
     }
+    finds_names(&guest);
+}
+
+/// The process asks the host's resolver, with what little its token has: Windows itself answers for
+/// `localhost`, and asks a server for the other name, if this computer finds it now.
+fn finds_names(guest: &Guest) {
+    finds(guest, "localhost");
+    if std::env::var_os(NAMED).is_some() {
+        finds(guest, SERVERS);
+    }
+}
+
+fn finds(guest: &Guest, name: &str) {
+    use dsx_names::wire::{self, Name, Rcode, Rdata, TYPE_A};
+    let mut pipe = File::from(guest.names(true).unwrap());
+    let name = Name::from_dotted(name).unwrap();
+    let query = wire::encode(&wire::query(7, &name, TYPE_A));
+    let length = u16::try_from(query.len()).unwrap().to_be_bytes();
+    pipe.write_all(&[&length, &query[..]].concat()).unwrap();
+    let mut length = [0; 2];
+    pipe.read_exact(&mut length).unwrap();
+    let mut answer = vec![0; u16::from_be_bytes(length).into()];
+    pipe.read_exact(&mut answer).unwrap();
+    let answer = wire::parse(&answer).unwrap();
+    assert_eq!(answer.rcode, Rcode::NoError, "{answer:?}");
+    let address = |one: &Rdata| matches!(one, Rdata::Raw(it) if it.len() == 4);
+    assert!(answer.answers.iter().any(|one| address(&one.data)));
 }
 
 /// Kernels that start and end at the same time change who may use the folder of their programs

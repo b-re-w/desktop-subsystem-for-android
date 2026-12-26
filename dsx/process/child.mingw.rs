@@ -22,7 +22,7 @@ use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::above::host::{Above, Handed};
-use crate::contain::host::guests::token;
+use crate::contain::host::guests::{let_ask, token};
 use crate::limits;
 use crate::tie::host::Tie;
 use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT};
@@ -269,7 +269,18 @@ pub(crate) fn start(
     let made = match token().filter(|_| !REFUSED.load(Ordering::Relaxed)) {
         None => run(None)?,
         Some(token) => match run(Some(token)) {
-            Ok(made) => made,
+            Ok(made) => {
+                static SAID: AtomicBool = AtomicBool::new(false);
+                if let Err(why) = let_ask(made.hProcess) {
+                    if !SAID.swap(true, Ordering::Relaxed) {
+                        eprintln!(
+                            "a guest process may not ask what its own token has ({why}): it \
+                             finds no names"
+                        );
+                    }
+                }
+                made
+            }
             Err(why) => {
                 // What is wrong with the program is wrong with either token, and is said.
                 let made = run(None)?;

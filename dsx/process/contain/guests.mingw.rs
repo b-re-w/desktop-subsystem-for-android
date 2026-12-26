@@ -25,10 +25,12 @@ use windows_sys::Win32::Security::Authorization::{
     TRUSTEE_IS_WELL_KNOWN_GROUP, TRUSTEE_W,
 };
 use windows_sys::Win32::Security::{
-    GetTokenInformation, SetTokenInformation, TokenDefaultDacl, ACL, DACL_SECURITY_INFORMATION,
-    NO_INHERITANCE, PSID, TOKEN_ADJUST_DEFAULT, TOKEN_ASSIGN_PRIMARY, TOKEN_DEFAULT_DACL,
-    TOKEN_DUPLICATE, TOKEN_QUERY,
+    GetLengthSid, GetTokenInformation, SetTokenInformation, TokenAppContainerSid, TokenDefaultDacl,
+    ACL, DACL_SECURITY_INFORMATION, NO_INHERITANCE, PSID, TOKEN_ADJUST_DEFAULT,
+    TOKEN_APPCONTAINER_INFORMATION, TOKEN_ASSIGN_PRIMARY, TOKEN_DEFAULT_DACL, TOKEN_DUPLICATE,
+    TOKEN_QUERY,
 };
+use windows_sys::Win32::Storage::FileSystem::{READ_CONTROL, WRITE_DAC};
 use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, OpenProcessToken, PROCESS_ALL_ACCESS, THREAD_ALL_ACCESS,
 };
@@ -201,6 +203,47 @@ fn token_of(process: HANDLE, access: u32) -> Result<OwnedHandle> {
     }
 }
 
+/// Lets the programs of this process's container ask what the token of `process`, a guest process
+/// that this one just started, has in it. The process itself is one of them: Windows' DNS client
+/// asks it of the token of the process it runs in, and finds no name where it may not.
+///
+/// This is said of the token alone. On a process or a thread the same right is one to change its
+/// memory or to read its registers, so it is not among what is open by default ([`by_default`]).
+pub(crate) fn let_ask(process: HANDLE) -> Result<()> {
+    let_container_ask(process, own_container()?.as_ptr().cast_mut().cast())
+}
+
+fn let_container_ask(process: HANDLE, container: PSID) -> Result<()> {
+    let token = token_of(process, READ_CONTROL | WRITE_DAC)?;
+    let asks = entry(container, TOKEN_QUERY, GRANT_ACCESS, NO_INHERITANCE);
+    of_object(token.0, &[asks])
+}
+
+/// The identifier of the container this process is in, which it is in for good.
+fn own_container() -> Result<&'static [u8]> {
+    static OWN: OnceLock<Vec<u8>> = OnceLock::new();
+    if let Some(own) = OWN.get() {
+        return Ok(own);
+    }
+    // SAFETY: the calls are given room of the size said, aligned for what is asked. The identifier
+    // lies in that room, which is read before it goes.
+    let own = unsafe {
+        let token = token_of(GetCurrentProcess(), TOKEN_QUERY)?;
+        let mut told = [0usize; 32];
+        let (room, mut length) = (size_of_val(&told) as u32, 0);
+        let into = told.as_mut_ptr().cast();
+        if GetTokenInformation(token.0, TokenAppContainerSid, into, room, &mut length) == 0 {
+            return Err(Error::last_os_error());
+        }
+        let own = (*told.as_ptr().cast::<TOKEN_APPCONTAINER_INFORMATION>()).TokenAppContainer;
+        if own.is_null() {
+            return Err(Error::other("this process is in no container"));
+        }
+        std::slice::from_raw_parts(own.cast::<u8>(), GetLengthSid(own) as usize).to_vec()
+    };
+    Ok(OWN.get_or_init(|| own))
+}
+
 impl Container {
     /// The token that the kernel's process starts guest processes with, which a new process may
     /// inherit.
@@ -307,8 +350,8 @@ mod tests {
     use std::os::windows::io::{AsRawHandle, FromRawHandle};
     use std::path::{Path, PathBuf};
     use windows_sys::Win32::Security::{
-        EqualSid, TokenAppContainerSid, TokenCapabilities, GENERIC_MAPPING, PSECURITY_DESCRIPTOR,
-        SID_AND_ATTRIBUTES, TOKEN_APPCONTAINER_INFORMATION, TOKEN_GROUPS,
+        EqualSid, TokenCapabilities, GENERIC_MAPPING, PSECURITY_DESCRIPTOR, SID_AND_ATTRIBUTES,
+        TOKEN_GROUPS,
     };
     use windows_sys::Win32::Storage::FileSystem::{
         FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_READ_DATA, FILE_WRITE_DATA,
@@ -565,9 +608,19 @@ mod tests {
         };
         let rights = THREAD_SUSPEND_RESUME | THREAD_SET_INFORMATION | THREAD_QUERY_INFORMATION;
         let may = made.may(thread.0, [rights]);
+        // The process may ask what its own token has, as Windows' DNS client in it does, once it is
+        // let. That opens nothing of the process or its thread, where the same right is another.
+        let its = token_of(process.0, TOKEN_QUERY | READ_CONTROL).unwrap();
+        let asks = || made.may(its.0, [TOKEN_QUERY]);
+        let before = asks();
+        let_container_ask(process.0, made.1.this).unwrap();
+        let after = asks();
+        let still = [process.0, thread.0].map(|it| made.may(it, [TOKEN_QUERY]));
         // SAFETY: the process is this test's own, and has run nothing.
         unsafe { TerminateProcess(process.0, 1) };
         assert_eq!(may, [[true, false]]);
+        assert_eq!((before, after), ([[true, false]], [[true, true]]));
+        assert_eq!(still, [[[true, false]]; 2]);
     }
 
     #[test]
