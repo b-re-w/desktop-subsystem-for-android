@@ -6,7 +6,7 @@
 //! a descriptor of all of it, which no guest thread may ever name. The mapper has a descriptor table of
 //! its own for that. The guest's threads share the leader's, where a call that passes finds the
 //! descriptor its guest was passed ([`dsx_syscall::pass`]). Of the process's own there are only the few
-//! below every number that a guest thread's filter lets it name ([`KEPT_END`]).
+//! below every number that a guest thread's filter lets it name, and the bell ([`BELL`]).
 //!
 //! The host's kernel gives each new descriptor the lowest number that is free, whoever makes it: a file
 //! that comes to a thread, or the fence that a device's driver makes in a guest thread's call. That is

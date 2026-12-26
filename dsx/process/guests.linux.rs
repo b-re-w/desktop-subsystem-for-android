@@ -6,7 +6,7 @@
 use super::{Begins, Guests, Host};
 use crate::clock::HostClock;
 use crate::debug;
-use crate::kernel::{start_line, Asked, Begin, Guest, KEPT_END};
+use crate::kernel::{start_line, Asked, Begin, Guest, BELL};
 use crate::layout::{self, Layout};
 use crate::named::Program;
 use dsx_kernel::spaces::NARROWED_WORDS;
@@ -167,7 +167,7 @@ impl Guests<ThisHost> {
             )
         });
         let list = List::first();
-        let filters = pass::filters(&list, THIS, KEPT_END as u32)
+        let filters = pass::filters(&list, THIS, BELL as u32)
             .map_err(|why| format!("a guest thread's filters cannot be made: {why}"));
         Self::with_host(ThisHost {
             program,

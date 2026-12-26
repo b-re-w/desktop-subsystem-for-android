@@ -50,6 +50,26 @@ pub fn unmap() {
     );
 }
 
+/// Where a bell is that a guest thread rings: right before the guest's descriptors, and the first that the
+/// thread's filter lets a call name.
+fn bell_at() -> libc::c_int {
+    trap::guests_from().unwrap() as libc::c_int - 1
+}
+
+/// A new bell there, in place of one that was.
+#[allow(dead_code)] // Not every test rings one.
+pub fn new_bell() -> libc::c_int {
+    trap::allow_descriptors().unwrap();
+    // SAFETY: plain values; the descriptors are this process's, and the first of the two goes again.
+    unsafe {
+        let made = libc::eventfd(0, libc::EFD_CLOEXEC);
+        assert!(made >= 0);
+        assert_eq!(libc::dup3(made, bell_at(), libc::O_CLOEXEC), bell_at());
+        libc::close(made);
+    }
+    bell_at()
+}
+
 impl GuestThread {
     /// Has a new host thread take the first filter and run as the guest thread of `channel`, whose
     /// other end stays the caller's. The process's trap is made.
@@ -69,7 +89,7 @@ impl GuestThread {
             let run = libc::PROT_READ | libc::PROT_EXEC;
             map(SIGNAL_STACK_AT + code, 4096, run, file, LEN as u64);
         }
-        let named_from = trap::guests_from().unwrap() as u32;
+        let named_from = bell_at() as u32;
         let program = pass::filter(&List::first(), Processor::this().unwrap(), named_from).unwrap();
         let (say, told) = std::sync::mpsc::channel();
         let thread = std::thread::spawn(move || {

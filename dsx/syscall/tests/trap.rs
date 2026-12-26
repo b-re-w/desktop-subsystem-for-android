@@ -527,9 +527,7 @@ fn nfr5_a_thread_told_to_end_rings_once_it_uses_its_pages_no_more() {
         })
         .unwrap();
         for _ in 0..200 {
-            // SAFETY: plain values; the descriptor is this child's.
-            let bell = unsafe { libc::eventfd(0, libc::EFD_CLOEXEC) };
-            assert!(bell >= 0);
+            let bell = guest_thread::new_bell();
             let kernel = Channel::create(Channel::SPIN).unwrap();
             let guest = GuestThread::ringing(&kernel, Some(bell));
             assert!(matches!(kernel.next(), Some(Request::Start { .. })));
@@ -870,9 +868,7 @@ fn fr21_nfr5_a_guest_process_that_cannot_go_on_rings_with_its_thread_and_waits()
     let shared = Shared::new();
     let status = in_child(|| {
         let table = map_at(0x3000_0000, DESCRIPTORS_LEN.next_multiple_of(4096));
-        // SAFETY: plain values; the descriptor is this child's.
-        let bell = unsafe { libc::eventfd(0, libc::EFD_CLOEXEC) };
-        assert!(bell >= 0);
+        let bell = guest_thread::new_bell();
         trap::prepare(Setup {
             list: List::first(),
             host: HOST,

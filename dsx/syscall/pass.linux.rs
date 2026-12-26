@@ -555,7 +555,8 @@ pub fn filters(list: &List, processor: Processor, named_from: u32) -> Result<Fil
 }
 
 /// The first filter of every thread of a guest process on `processor`. No call that it lets run names
-/// a descriptor below `named_from`, where those are that the process has for itself. See the module.
+/// a descriptor below `named_from`, where those are that the process has for itself. The bell that the
+/// thread rings ([`crate::Channel::rings`]) is at that number or behind it. See the module.
 pub fn filter(list: &List, processor: Processor, named_from: u32) -> Result<Vec<Instruction>> {
     part(list, processor, named_from, Part::Whole)
 }

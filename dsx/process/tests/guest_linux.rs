@@ -2745,7 +2745,7 @@ fn nfr1_what_calls_faults_processes_and_threads_take_is_measured() {
 #[ignore = "it only measures"]
 fn nfr1_what_a_guest_threads_filter_takes_is_measured() {
     use dsx_syscall::pass::{bpf, filters, Instruction, List, Processor, VERDICT_ALLOW};
-    let named_from = dsx_process::kernel::KEPT_END as u32;
+    let named_from = dsx_process::kernel::BELL as u32;
     let parts = filters(&List::first(), Processor::this().unwrap(), named_from).unwrap();
     let lets_all_run = |mut program: Vec<Instruction>| {
         for it in &mut program {

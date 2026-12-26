@@ -52,15 +52,18 @@ use std::sync::{Arc, Mutex, MutexGuard, TryLockError, Weak};
 /// The pages of the thread that is to be the leader, its end of its pipe, and its socket. The two ends,
 /// the bell and the channels' file stay in the table that the guest's threads have, and nothing else.
 pub const LEADER: [RawFd; 3] = [8, 3, 4];
-/// The process's bell: an eventfd its threads ring.
-pub const BELL: RawFd = 5;
 /// The file with the channels of its threads.
-pub const CHANNELS: RawFd = 6;
+pub const CHANNELS: RawFd = 5;
+/// The process's bell: an eventfd its threads ring. It is the last of the process's own numbers, and the
+/// first that a call of a guest thread may name under its filter ([`dsx_syscall::pass::filter`]): the
+/// thread could not say that it asks otherwise.
+pub const BELL: RawFd = 6;
 /// The first number that is none of the process's own that a guest thread's table keeps. Whatever is
 /// made there takes the lowest free number, this one or one behind it.
 pub const KEPT_END: RawFd = 7;
 /// The process's own program, which it maps again into the host's pages of the process.
 pub const PROGRAM: RawFd = 7;
+const _: () = assert!(LEADER[1] < BELL && LEADER[2] < BELL && CHANNELS < BELL && BELL + 1 == KEPT_END);
 /// What [`LEADER`] is, of the thread that maps.
 pub const MAPPER: [RawFd; 3] = [9, 11, 12];
 /// The file of the table of passed descriptors, which the kernel's process writes.
@@ -552,7 +555,7 @@ pub struct Begin<'a> {
     /// The host's pages of the process.
     pub layout: Layout,
     /// What its guest threads and the one that makes them run under ([`dsx_syscall::pass::filters`]),
-    /// where a call names no descriptor below [`KEPT_END`].
+    /// where a call names no descriptor below [`BELL`].
     pub filters: &'a Filters,
 }
 
@@ -1524,7 +1527,7 @@ mod tests {
             queue: (0, 1),
             start: start_line(pool.len(), 0x7000_0000_0000, 0),
             layout: Layout::new(PAGE, Room::len_for(pool.len())),
-            filters: &filters(&List::first(), Processor::this().unwrap(), KEPT_END as u32).unwrap(),
+            filters: &filters(&List::first(), Processor::this().unwrap(), BELL as u32).unwrap(),
         };
         Guest::start(Path::new("/bin/cat"), begin, Asked::default()).unwrap()
     }
