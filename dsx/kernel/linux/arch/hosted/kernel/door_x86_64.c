@@ -40,6 +40,7 @@
 #include <asm/irqflags.h>
 #include <asm/processor.h>
 #include <asm/queue.h>
+#include <asm/spent.h>
 #include <asm/sections.h>
 #include <asm/stack.h>
 #include <asm/syscall.h>
@@ -374,6 +375,12 @@ asmlinkage __visible struct hosted_door *hosted_inside_touch(struct pt_regs *at,
 	return ends(at);
 }
 
+/* Whether the thread came for a touch or an interrupt, and for no call. */
+static bool at_touch(const struct thread_struct *thread)
+{
+	return (long)thread->regs.orig_ax == -1;
+}
+
 /* Whether `ip` is one of the host's calls: a call into the host is left at its first instruction. */
 static bool host_call(unsigned long ip)
 {
@@ -426,6 +433,10 @@ bool hosted_went_outside(unsigned long irqs_on)
 		       current->comm, task_pid_nr(current), ip, sp);
 		return false;
 	}
+	/* Of a call of the host's and of hosted_go_outside(), whoever called that. */
+	hosted_spent_left(at_touch(thread) ? HOSTED_SPENT_MEMORY : thread->regs.orig_ax,
+			  host_call(ip) || ip - (unsigned long)hosted_go_outside < 64 ?
+				  READ_ONCE(*(unsigned long *)sp) : ip);
 	/* The rest of the program's registers were in thread->regs as the call began. */
 	thread->fsbase = words[HOSTED_DOOR_FSBASE];
 	thread->gsbase = words[HOSTED_DOOR_GSBASE];
