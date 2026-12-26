@@ -497,6 +497,8 @@ static int __init entered_test(void)
 		heard.space_map = hear_map;
 		heard.space_unmap = hear_unmap;
 		space = mm->context.space;
+		/* A program's start sets it, and a userfaultfd goes by it. */
+		mm->task_size = TASK_SIZE;
 		smp_store_release(&hosted_host, &heard);
 		kthread_use_mm(mm);
 		wrong = space ? tells(mm) : "the address space has none on the host";
