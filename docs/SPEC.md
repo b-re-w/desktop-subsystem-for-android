@@ -1655,6 +1655,7 @@ DSA 이미지는 시계, 갤러리, 카메라, 음악, 계산기, 녹음기를 �
 - 패키지명: AOSP 기본 앱의 이름을 쓴다. 시계 `com.android.deskclock`, 갤러리 `com.android.gallery3d`, 카메라 `com.android.camera2`, 음악 `com.android.music`, 계산기 `com.android.calculator2`, 녹음기 `com.android.soundrecorder`, 파일 탐색기 `com.android.documentsui`. 앱 이름은 원본의 브랜드 이름이 아니라 "시계", "갤러리" 같은 일반 이름이다.
 - 소스: 원본 코드는 저장소에 넣지 않는다. 스크립트가 고정한 리비전을 `.scratch/`에 받고, `apps/<앱>/`에 둔 패치를 적용해 빌드한다.
 - 라이선스: 원본의 라이선스(Apache-2.0)를 따르고, 각 앱과 함께 들어가는 라이브러리가 NFR-7의 구성 목록에 오른다.
+- 문자 앱(LineageOS Messaging)은 SIM이 있는 PC에서만 쓸 수 있다(FR-62, 2026-12-26 소유자 결정).
 - 넣지 않는 것: 캘린더는 넣지 않는다. AOSP Calendar, Gallery2, Music은 계속 뺀다(같은 패키지명은 이 기본 앱이 쓴다).
 - 카메라는 호스트 카메라 HAL(FR-26)이 카메라를 알릴 때 쓸 수 있고, 호스트에 카메라가 없거나 막혀 있어도 앱이 죽지 않는다.
 - 수용 기준: 이미지 검사가 일곱 앱이 위의 패키지명으로 이미지에 있고, `apps/`의 패치를 적용한 빌드인지 확인한다. (`fr42_the_default_apps_are_in_the_image_with_aosp_package_names`)
@@ -1978,6 +1979,27 @@ hwcomposer는 SurfaceFlinger가 레이어마다 주는 바뀐 영역(`surfaceDam
 - 수용 기준: PC에서 입력 추적의 `app.shown`으로 바꾸기 전후의 프레임 간격 분포와 입력에서 화면까지의 지연을 재어 기록한다. (수동 확인)
 
 **FR-61**: X-FR-23으로 옮김 (`Draft`, 2026-12-25 소유자 결정)
+
+### FR-62 PC의 셀룰러 모뎀: SIM, SMS, MMS (`Draft`)
+SIM이 있는 PC에서 안드로이드 앱이 그 SIM으로 문자를 주고받는다. ARM64 노트북처럼 모뎀이 있는 PC의 사용자를 위한 것이다. 모뎀이나 SIM이 없는 PC에서는 이 기능의 프로세스와 메모리가 없다.
+- 방식: 게스트에 라디오 HAL(`android.hardware.radio.*`) 서비스 `dsa-radio`를 두고, 호스트가 운영체제의 모뎀 API로 일을 한다. Windows는 모바일 광대역 API, Linux는 ModemManager다. macOS에는 모뎀이 없는 것으로 보인다. 모뎀을 독점하지 않으므로 호스트의 셀룰러 인터넷과 다른 프로그램은 그대로 쓴다.
+- 켜지는 때: 안드로이드를 시작할 때 SIM이 있고 사용자 설정 `cellular`(기본 켬)가 켜져 있으면 전화 기능이 있는 안드로이드가 뜬다. 그 밖에는 전화 프로세스, `dsa-radio`, 문자 앱, MMS 서비스가 없고 `android.hardware.telephony` 기능도 없다.
+- 나중에 꽂은 SIM: 호스트가 운영체제의 이벤트로 알고 다시 시작하면 쓸 수 있다고 한 번 알린다. 안드로이드를 스스로 다시 시작하지 않는다. 폴링하지 않는다.
+- 문자 앱: LineageOS의 문자 앱을 SIM이 있을 때만 쓸 수 있게 넣는다(FR-40).
+- SMS: 받기, 보내기, 긴 문자, 배달 보고를 지원한다. 안드로이드가 꺼져 있을 때 온 문자는 시작한 뒤 전달한다. 한 문자는 한 번만 전달하고, 호스트는 전송을 스스로 되풀이하지 않는다.
+- MMS: 통신사의 MMS 접속점을 주고받는 동안에만 열고, 그 통신은 호스트 소켓으로 나간다. 호스트의 인터넷 연결은 바뀌지 않는다.
+- 하지 않는 것: 음성 통화와 긴급 통화, eSIM 프로필 관리, RCS, 재난 문자. 해당하는 안드로이드 기능을 알리지 않고, 설정 화면이 긴급 통화를 할 수 없다고 적는다.
+- 권한: 안드로이드의 문자 권한과 기본 문자 앱 역할, 호스트의 메시지 개인 정보 설정이 모두 적용된다. 문자는 안드로이드 앱이 보낼 때만 나간다. 번호, 본문, SIM 식별자를 로그에 남기지 않는다.
+- 수용 기준: 가짜 호스트에 모뎀이나 SIM이 없으면 시작 값에 셀룰러 값이 없고, 부팅한 안드로이드에 `com.android.phone` 프로세스, `dsa-radio`, 문자 앱 패키지, `android.hardware.telephony` 기능이 없다. Android 16과 17, x86_64와 arm64에서 확인한다. (`fr62_without_a_sim_nothing_of_telephony_is_there`)
+- 수용 기준: 셀룰러 어댑터가 없는 가짜 호스트에서 모뎀 API를 한 번도 부르지 않고, 있는 호스트에서도 바뀐 것이 없으면 다시 묻지 않는다. (`fr62_the_modem_is_never_polled`)
+- 수용 기준: 같은 이미지에서 이 기능을 넣기 전후의 SIM 없는 유휴 메모리(PSS, 익명과 파일)를 재어 늘지 않는다. (측정)
+- 수용 기준: 가짜 모뎀에 넣은 SMS(한 통, 여러 조각, UCS-2)가 기본 문자 앱에 같은 본문으로 한 번 오고, 안드로이드가 받았다고 답하기 전에 연결이 끊기면 다음 연결 때 다시 온다. (`fr62_a_received_sms_arrives_once`)
+- 수용 기준: 앱이 `SmsManager`로 보낸 문자가 가짜 모뎀에 같은 PDU로 한 번 가고, 모뎀의 성공과 실패가 앱의 결과로 돌아온다. `SEND_SMS`가 없는 앱의 요청은 호스트에 오지 않는다. (`fr62_only_an_app_that_may_sends_an_sms`)
+- 수용 기준: 호스트의 메시지 설정이나 정책이 꺼져 있으면 문자가 어느 쪽으로도 가지 않고, 켜면 다시 시작하지 않고 이어진다. (`fr62_the_hosts_messaging_switch_applies`)
+- 수용 기준: MMS를 주고받는 동안에만 가짜 접속점이 열리고, MMS의 연결은 그 인터페이스로, 다른 앱의 연결은 원래 인터페이스로 나간다. (`fr62_mms_goes_through_the_operators_access_point`)
+- 수용 기준: SIM 없이 시작한 뒤 가짜 SIM을 꽂으면 알림이 한 번 뜨고 안드로이드는 계속 돈다. 다시 시작하면 문자를 쓸 수 있다. (`fr62_a_sim_inserted_later_is_offered`)
+- 수용 기준: 문자와 SIM 값이 든 시험의 로그와 진단 묶음에 번호, 본문, IMSI, ICCID가 없다. (`fr62_messages_are_never_logged`)
+- 수용 기준: SIM이 있는 실제 ARM64 Windows PC에서 관리자 권한 없이 문자와 MMS를 주고받고, 안드로이드가 꺼져 있을 때 온 문자가 시작한 뒤 오며, SIM이 있을 때 늘어난 메모리를 기록한다. (수동 확인. 프로젝트에 모뎀이 있는 기기가 없으므로, 그런 PC를 가진 사용자가 확인할 때까지 이 기능은 "시험 중"으로 표시한다)
 
 ## 4. 비기능 요구사항
 
@@ -2354,3 +2376,4 @@ hwcomposer는 SurfaceFlinger가 레이어마다 주는 바뀐 영역(`surfaceDam
 | D43 | FR-37, NFR-11 |
 | D44 | X-FR-23 |
 | D45 | X-FR-33 |
+| D48 | FR-62, FR-40 |
