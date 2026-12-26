@@ -254,7 +254,7 @@ $imageManifest = $ImageDir -and (Test-Path (Join-Path $ImageDir "image.json"))
 if ($imageManifest) {
     $image = Get-Content -Raw (Join-Path $ImageDir "image.json") | ConvertFrom-Json
     foreach ($name in @($image.files.PSObject.Properties.Name)) {
-        if ($name -notin @("disk.vhdx", "system.vhdx", "data.vhdx", "initrd.img", $imageKernelName, "NOTICE.html.gz", "NOTICE.xml.gz", "NOTICE.txt")) {
+        if ($name -notin @("disk.vhdx", "system.vhdx", "data.vhdx", "initrd.img", "apps.zip", $imageKernelName, "NOTICE.html.gz", "NOTICE.xml.gz", "NOTICE.txt")) {
             throw "image.json names $name, which this package does not know how to install"
         }
         if (-not (Test-Path (Join-Path $ImageDir $name))) { throw "$ImageDir has no $name" }
@@ -406,6 +406,8 @@ if ($imageManifest) {
     # An image of one disk (disk.vhdx), or of a system image and a data disk template.
     if ($image.files.PSObject.Properties.Name -contains "system.vhdx") { $defines += @("-d", "ImageSplitDisks=1") }
     if ($image.files.PSObject.Properties.Name -contains $imageKernelName) { $defines += @("-d", "ImageKernel=$imageKernelName") }
+    # The list of the image's apps, which an image from before the list has not.
+    if ($image.files.PSObject.Properties.Name -contains "apps.zip") { $defines += @("-d", "ImageApps=1") }
     foreach ($noticeCandidate in @("NOTICE.html.gz", "NOTICE.xml.gz", "NOTICE.txt")) {
         if (Test-Path (Join-Path $ImageDir $noticeCandidate)) {
             $defines += @("-d", "ImageNotice=$noticeCandidate")
