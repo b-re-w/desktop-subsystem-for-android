@@ -1298,7 +1298,7 @@ fn make_reserved(len: u64) -> Result<Piece> {
 }
 
 /// Another handle of this process to `section`.
-fn again(section: HANDLE) -> Result<HANDLE> {
+pub(crate) fn again(section: HANDLE) -> Result<HANDLE> {
     let mut made: HANDLE = std::ptr::null_mut();
     // SAFETY: the call takes this process's own handle and writes the one it makes to `made`.
     let done = unsafe {

@@ -36,6 +36,12 @@ pub struct ThisHost {
 impl ThisHost {
     /// What a process is told as it starts of where the kernel's memory is.
     fn place(&self) -> [u64; KERNEL] {
+        // Its code stays in the kernel's process on a computer where a compartment does not follow what
+        // comes and goes in its process.
+        #[cfg(target_arch = "x86_64")]
+        if self.kernel.get().is_some() && !crate::follows::compartments_follow() {
+            return [0; KERNEL];
+        }
         let [base, len, a, b, c, d] = self.kernel.get().copied().unwrap_or_default();
         let maps = self.maps.get().copied().unwrap_or_default();
         [base, len, a, b, c, d, maps.start, maps.count, maps.tables]
@@ -102,8 +108,16 @@ impl Host for ThisHost {
         let (code, constants) = (&place.code, &place.constants);
         let ends = [code.start, code.end, constants.start, constants.end];
         let [a, b, c, d] = ends;
-        cfg!(target_arch = "x86_64")
-            && (self.kernel.set([place.base, place.len, a, b, c, d])).is_ok()
+        let inside = cfg!(target_arch = "x86_64")
+            && (self.kernel.set([place.base, place.len, a, b, c, d])).is_ok();
+        #[cfg(target_arch = "x86_64")]
+        if inside {
+            // The first process waits for the answer. Without this thread it would ask by itself.
+            let _ = std::thread::Builder::new()
+                .name("follows".into())
+                .spawn(crate::follows::compartments_follow);
+        }
+        inside
     }
 
     fn kernel_rings(&self, rings: &[usize]) -> bool {
