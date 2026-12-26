@@ -566,6 +566,54 @@ impl std::fmt::Display for Told<'_> {
                 count(Work::CopierLeft) >> 10
             )?;
         }
+        let cycles = [
+            Work::CyclesFirst,
+            Work::CyclesWaiting,
+            Work::CyclesApplying,
+            Work::CyclesAttaching,
+            Work::CyclesRunning,
+        ]
+        .map(|which| count(which) / 1_000_000);
+        if cycles.iter().any(|&one| one != 0) {
+            let [first, waiting, applying, attaching, running] = cycles;
+            write!(
+                to,
+                ", million cycles on a processor {first} until its first answer, {waiting} waiting, \
+                 {applying} applying changes, {attaching} attaching pieces, {running} in its code"
+            )?;
+        }
+        if count(Work::LongRuns) != 0 {
+            write!(
+                to,
+                ", runs of 100 ms and more {} in {} us with {} million cycles on a processor",
+                count(Work::LongRuns),
+                us(Work::LongRan),
+                count(Work::LongRanCycles) / 1_000_000
+            )?;
+        }
+        if count(Work::PieceFound) + count(Work::PieceAsked) != 0 {
+            write!(
+                to,
+                ", pieces of the kernel's reached for: {} there, {} asked for ({} of its code and \
+                 constants, {} of the rest asked for before), {} attached in {} us",
+                count(Work::PieceFound),
+                count(Work::PieceAsked),
+                count(Work::PieceConstant),
+                count(Work::PieceAgain),
+                count(Work::PieceAttached),
+                us(Work::PieceAttaching)
+            )?;
+        }
+        let left = [Work::LeftAtFault, Work::LeftStopped, Work::LeftWithoutPiece].map(count);
+        if left.iter().any(|&one| one != 0) {
+            let [fault, stopped, without] = left;
+            write!(
+                to,
+                ", left the kernel's code {fault} times by itself, {stopped} stopped and {without} \
+                 without a piece, {} of them in no call",
+                count(Work::LeftNoCall)
+            )?;
+        }
         if count(Work::NamedIdle) + count(Work::LetGo) != 0 {
             let (named, let_go) = (count(Work::NamedIdle), count(Work::LetGo));
             write!(to, ", named {named} pieces idle and let go of {let_go}")?;
@@ -699,16 +747,30 @@ mod tests {
         channel.did(Work::SlowViewingLow, 3_000);
         channel.did(Work::Owned, 5);
         channel.did(Work::OwnedNext, 3);
+        channel.did(Work::CyclesRunning, 3_000_000);
+        channel.did(Work::PieceAsked, 4);
+        channel.did(Work::PieceAgain, 2);
+        channel.did(Work::LeftStopped, 1);
         let second = since.say(vec![(5, 1234, channel.counts())], names);
         assert!(second.contains("calls 4 "), "{second}");
         assert!(second.contains("its code 0 runs 3000 us"), "{second}");
         assert!(second.contains(" 39x3="), "{second}");
         assert!(second.contains(", dropped 2 in 7 us,"), "{second}");
-        assert!(second.contains(" and 3 us in a low process;"), "{second}");
+        assert!(second.contains(" and 3 us in a low process,"), "{second}");
         assert!(
             second.contains(", own pages given 5 times, 3 beside ones given lately and 0 near"),
             "{second}"
         );
+        assert!(second.contains(", 3 in its code,"), "{second}");
+        assert!(
+            second.contains(": 0 there, 4 asked for (0 of its code and constants, 2 of the rest"),
+            "{second}"
+        );
+        assert!(
+            second.contains(" 0 times by itself, 1 stopped and 0 without a piece,"),
+            "{second}"
+        );
+        assert!(!second.contains("runs of 100 ms"), "{second}");
         assert!(!second.contains("views made"), "{second}");
         assert!(second.contains(", 1 waited "), "{second}");
         // The one that took 20 ms, by the length of the kernel's work.

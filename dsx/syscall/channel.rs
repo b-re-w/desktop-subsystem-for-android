@@ -1676,6 +1676,13 @@ impl Channel {
         self.shared.rings(bell);
     }
 
+    /// The calling thread leaves the kernel's code in its compartment in the middle of call `call`: its
+    /// next request is counted with that call's number.
+    #[cfg(feature = "counts")]
+    pub fn leaves_in(&self, call: u64) {
+        self.slot().counts.leaves_in(call);
+    }
+
     /// Adds `more` to what the thread did beside its requests.
     #[cfg(feature = "counts")]
     pub fn did(&self, work: counts::Work, more: u64) {
