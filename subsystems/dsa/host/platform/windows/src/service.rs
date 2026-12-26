@@ -384,6 +384,8 @@ pub fn create_user_android(
             eprintln!("{sid}: what stays of Android's boots may not be kept: {why}");
         }
     }
+    let programs = app_programs(config, sid)?;
+    let own_programs = Arc::clone(&programs);
     let launcher = crate::kernel_process::KernelLauncher::new(
         &user.name,
         sid,
@@ -393,6 +395,8 @@ pub fn create_user_android(
         Box::new(move || {
             let mut boot = next_boot.boot()?;
             follow_monitors(&mut boot.guest, &owner);
+            // The first apps start before Android can say what they are.
+            tell_apps_of_image(&own_programs, &boot.guest, &owner);
             traced.store(
                 guest_traces_input(&boot.guest.kernel_cmdline),
                 Ordering::Relaxed,
@@ -438,7 +442,9 @@ pub fn create_user_android(
         orders: launcher.orders(),
         log_signs: launcher.log_signs(),
     };
-    serve_android(host, launcher, running, shares, identity, trace_on)
+    serve_android(
+        host, launcher, running, shares, identity, trace_on, programs,
+    )
 }
 
 /// What [`serve_android`] serves a user's Android with.
@@ -518,6 +524,53 @@ struct Running {
     log_signs: Arc<std::sync::Mutex<dsa_host_core::boot_signs::BootSigns>>,
 }
 
+/// Tells `programs` which apps come with the image that `guest`, the Android of `sid`, is about to
+/// start from. An image from before the list leaves them to what Android says.
+fn tell_apps_of_image(programs: &crate::app_programs::Keeper, guest: &KernelGuest, sid: &str) {
+    use dsa_host_core::system_settings::UserLanguages;
+    let folder = guest.initrd.as_deref().and_then(Path::parent);
+    let apps = folder.map_or(Ok(None), dsa_host_core::image_apps::ImageApps::of);
+    let apps = apps.unwrap_or_else(|why| {
+        eprintln!("{sid}: programs of apps: {why}");
+        None
+    });
+    let user = crate::compositor::system_settings::SignedInUser(sid.to_owned());
+    let languages = user.read().unwrap_or_else(|why| {
+        eprintln!("{sid}: programs of apps: in what language they are is not known: {why}");
+        Vec::new()
+    });
+    programs.starts_from(apps, languages);
+}
+
+/// The programs of the apps of the user `sid`, in DSA's folder: they follow what Android says of
+/// each app, and what its image says until Android runs.
+fn app_programs(
+    config: &HostConfig,
+    sid: &str,
+) -> Result<Arc<crate::app_programs::Keeper>, String> {
+    let program_folder = std::env::current_exe().map_err(|why| why.to_string())?;
+    let program_folder = program_folder
+        .parent()
+        .unwrap_or(Path::new(""))
+        .to_path_buf();
+    Ok(Arc::new(crate::app_programs::Keeper::new(
+        &program_folder,
+        &config.kernel_process()?.guest_program(),
+        sid,
+        Arc::new(crate::firewall_rules::OfApps {
+            program_folder: program_folder.clone(),
+        }),
+        crate::paths::user_root_of(sid).ok().map(|root| root.apps()),
+        {
+            let sid = sid.to_owned();
+            Box::new(move || {
+                let container = crate::guest_address::kernel_container(&sid);
+                dsx_process::contain::Container::open_for(&container, &sid)
+            })
+        },
+    )))
+}
+
 /// Runs a user's Android, which `launcher` starts, with everything the service does for it.
 fn serve_android(
     host: Host<'_>,
@@ -526,6 +579,7 @@ fn serve_android(
     shares: Arc<dsa_host_core::kernel_shares::KernelShares>,
     boot_identity: Arc<BootIdentity>,
     trace_on: Arc<AtomicBool>,
+    programs: Arc<crate::app_programs::Keeper>,
 ) -> Result<Arc<dyn UserAndroid>, String> {
     let Host {
         config,
@@ -593,28 +647,7 @@ fn serve_android(
         eprintln!("{sid}: Android cannot show this computer's connection: {why}");
     }
     session.names_are_the_processes();
-    // Each app has its own programs in DSA's folder, which follow what Android says of the app.
-    let program_folder = std::env::current_exe().map_err(|why| why.to_string())?;
-    let program_folder = program_folder
-        .parent()
-        .unwrap_or(Path::new(""))
-        .to_path_buf();
-    let programs = Arc::new(crate::app_programs::Keeper::new(
-        &program_folder,
-        &config.kernel_process()?.guest_program(),
-        sid,
-        Arc::new(crate::firewall_rules::OfApps {
-            program_folder: program_folder.clone(),
-        }),
-        crate::paths::user_root_of(sid).ok().map(|root| root.apps()),
-        {
-            let sid = sid.to_owned();
-            Box::new(move || {
-                let container = crate::guest_address::kernel_container(&sid);
-                dsx_process::contain::Container::open_for(&container, &sid)
-            })
-        },
-    ));
+    // Each app has its own programs, which follow what Android says of the app.
     session.set_app_programs(programs.clone());
     // The kernel's process plays each app's sound as that app in the volume mixer, and hears
     // from here which app each output plays and where its icon is. It may not read the apps'
