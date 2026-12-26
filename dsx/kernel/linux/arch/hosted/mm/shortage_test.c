@@ -219,9 +219,10 @@ static bool __init has_inode(struct vfsmount *mount, unsigned long number)
 static void __init names_test(struct address_space *mapping)
 {
 	bool files = hosted_let_go_test_files(false), names = hosted_let_go_test_names(false);
-	bool kept, went, inode_went, used_stayed, used_went, waits, last_went;
+	bool kept, went, inode_went, used_stayed, used_went, waits = true, last_went = true;
 	struct file_system_type *type = get_fs_type("sysfs");
 	unsigned long once, twice, had, left;
+	unsigned int more;
 	struct vfsmount *mount;
 
 	mount = type ? kern_mount(type) : ERR_PTR(-ENODEV);
@@ -255,12 +256,19 @@ static void __init names_test(struct address_space *mapping)
 	hosted_let_go_test_names(false);
 	invalidate_mapping_pages(mapping, 0, -1);
 	hosted_let_go_test_files(true);
-	look(mount, "devices");
-	look(mount, "devices");
-	nobody_looks(mapping);
-	waits = hosted_let_go_test_waits();
-	hosted_let_go_test_last(false);
-	last_went = !has_name(mount, "devices");
+	/* All of them are looked at, whether their number is odd or even. */
+	for (more = 0; more < 2; more++) {
+		look(mount, "devices");
+		look(mount, "devices");
+		if (more) {
+			look(mount, "kernel");
+			look(mount, "kernel");
+		}
+		nobody_looks(mapping);
+		waits &= hosted_let_go_test_waits();
+		hosted_let_go_test_last(false);
+		last_went &= !has_name(mount, "devices") && !has_name(mount, "kernel");
+	}
 	hosted_let_go_test_files(false);
 
 	pr_info("hosted_let_go_names: %s: as the host said that nobody looks, a name %s; where names go, one that was looked at once %s and its inode %s, one that was looked at again %s and %s when nothing used it since, and %lu of %lu pages of a file stayed; where files go too, a last pass %s for a name and it %s\n",
