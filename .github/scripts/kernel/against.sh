@@ -32,7 +32,7 @@ one() {
   # The kernel takes one archive behind another.
   cat "$ours/first.cpio" "$said/cost.cpio" > "$said/first.cpio"
   # The program is the kernel's first one, so its end is the kernel's panic.
-  timeout 180 "$program" --memory 96 --first-files "$said/first.cpio" "$out/vmlinux" "rdinit=/cost" \
+  timeout 180 "$program" --memory 1024 --first-files "$said/first.cpio" "$out/vmlinux" "rdinit=/cost" \
     < /dev/null > "$said/$1-$2.txt" 2>&1 || true
   if ! grep -qa "cost: as large as an app: with a program run" "$said/$1-$2.txt"; then
     tail -n 40 "$said/$1-$2.txt"
