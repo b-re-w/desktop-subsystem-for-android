@@ -190,6 +190,40 @@ arch_of_file() {
     esac
 }
 
+# The names that what was compiled for a browser asks for, and that only a file it leaves out defines:
+# one of arch/hosted, or mm/vmalloc.c. Its link would stop at each. Whether the rest of the kernel has
+# a name is seen only in a link: it takes every file of the kernel.
+left_out_names() {
+    local out wanted
+    out="$(out_of wasm)"
+    [[ -e "$out/arch/hosted/built-in.a" ]] || return 0
+    wanted="$(mktemp)"
+    # The archive names the objects of now. A folder may still hold one of a file that is left out.
+    {
+        llvm-nm --quiet -g -j "$out/arch/hosted/built-in.a" --defined-only | sed 's/^/has /'
+        llvm-nm --quiet -g -j "$out/arch/hosted/built-in.a" --undefined-only | sed 's/^/asks /'
+        find "$out" -name '*.o' ! -path "$out/arch/*" ! -path "$out/scripts/*" ! -name built-in.o -print0 |
+            xargs -0 -r llvm-nm --quiet -g -j --defined-only | sed 's/^/has /'
+        find "$out" -name '*.o' ! -path "$out/arch/*" ! -path "$out/scripts/*" ! -name built-in.o -print0 |
+            xargs -0 -r llvm-nm --quiet -g -j --undefined-only | sed 's/^/asks /'
+    } | awk '$1 == "has" { has[$2] = 1 } $1 == "asks" { asks[$2] = 1 }
+        END { for (name in asks) if (!(name in has) && name !~ /^__real_/) print name }' >"$wanted"
+    # A definition begins its line. One that ends there with a semicolon and has a bracket only declares.
+    (cd "$src" && find arch/hosted -name '*.[cS]' ! -name '*.lds.S' ! -path '*/vdso/*' -print0 |
+        xargs -0 awk '
+            FILENAME == ARGV[1] { asked[$1] = 1; next }
+            !/^[A-Za-z_]/ || /^(extern|EXPORT|DEFINE_)/ { next }
+            /^SYM_[A-Z_]+\(/ { sub(/^SYM_[A-Z_]+\(/, "") }
+            /\(.*;$/ && !/=/ { next }
+            match($0, /[A-Za-z_][A-Za-z0-9_]*(\(|\)|\[| =|;)/) {
+                name = substr($0, RSTART, RLENGTH)
+                sub(/[^A-Za-z0-9_].*/, "", name)
+                if (name in asked)
+                    print FILENAME ": error: undefined symbol: " name ", which the kernel for a browser has only in this file, and it is left out there"
+            }' "$wanted" mm/vmalloc.c) | sort -u
+    rm -f "$wanted"
+}
+
 check() {
     local worktree="$1" all=0 wanted=all file targets own headers others status=0 log arch owner made linked
     local checked=()
@@ -267,13 +301,17 @@ check() {
             # called through pointers, what is written in assembler, and vmalloc's callers.
             [[ "$arch" == wasm ]] && ((headers)) && targets+=(kernel/bpf/core.o kernel/sys_ni.o \
                 kernel/fork.o mm/util.o mm/slub.o mm/percpu.o fs/exec.o \
-                net/socket.o lib/atomic64_test.o usr/initramfs_data.o)
+                net/socket.o lib/atomic64_test.o \
+                lib/crypto/sha256.o kernel/trace/trace.o usr/initramfs_data.o)
         fi
 
         if ((${#targets[@]})); then
             say "compiling for $arch: ${targets[*]}"
             nice -n 19 make -k -s "${flags[@]}" "${targets[@]}" 2>&1 | sed "s#^#[$arch] #" | tee -a "$log" ||
                 status=${PIPESTATUS[0]}
+        fi
+        if [[ "$arch" == wasm ]] && ((${#targets[@]})) && [[ -n "$(left_out_names | sed "s#^#[$arch] #" | tee -a "$log" /dev/stderr)" ]]; then
+            status=1
         fi
         if ((${#own[@]})); then
             say "compiling for $arch: ${own[*]}"
