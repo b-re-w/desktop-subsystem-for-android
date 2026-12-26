@@ -983,6 +983,15 @@ jobs:
           echo "the host process ended with $status (124: it was still running after two minutes)"
           bash ../.github/scripts/kernel/first-program.sh inside "$RUNNER_TEMP/inside.txt"
 
+      # Last, as these are other builds of the kernel's program and its guest processes' than the ones
+      # above. With the kernel in a process of its own, and with its code in the programs' compartments.
+      - name: Run many children of one program after another
+        working-directory: dsx
+        run: |
+          cargo build -q -p dsx-process --bins --features settle-dump
+          bash ../.github/scripts/kernel/children.sh ../.scratch/kernel-core/out-arm64 "$RUNNER_TEMP/children.txt" ../.github/scripts/kernel/timed.sh 120 target/debug/dsx-process-kernel.exe
+          bash ../.github/scripts/kernel/children.sh ../.scratch/kernel-core/out-arm64 "$RUNNER_TEMP/children-inside.txt" ../.github/scripts/kernel/timed.sh 120 target/debug/dsx-process-kernel.exe --kernel-inside
+
       - name: Drop what the cache does not need
         if: ${{ !cancelled() && steps.cargo.outputs.cache-hit != 'true' }}
         run: |
@@ -1773,6 +1782,15 @@ jobs:
           cat "$RUNNER_TEMP/inside.txt"
           echo "the host process ended with $status (124: it was still running after two minutes)"
           bash ../.github/scripts/kernel/first-program.sh inside "$RUNNER_TEMP/inside.txt"
+
+      # Last, as these are other builds of the kernel's program and its guest processes' than the ones
+      # above. With the kernel in a process of its own, and with its code in the programs' compartments.
+      - name: Run many children of one program after another
+        working-directory: dsx
+        run: |
+          cargo build -q -p dsx-process --bins --features settle-dump
+          bash ../.github/scripts/kernel/children.sh ../.scratch/kernel-core/out "$RUNNER_TEMP/children.txt" ../.github/scripts/kernel/timed.sh 120 target/debug/dsx-process-kernel.exe
+          bash ../.github/scripts/kernel/children.sh ../.scratch/kernel-core/out "$RUNNER_TEMP/children-inside.txt" ../.github/scripts/kernel/timed.sh 120 target/debug/dsx-process-kernel.exe --kernel-inside
 
       # The programs and test executables that the build linked are made again by the next run
       # in seconds and are the large part of the folder; the compiled dependencies stay.
