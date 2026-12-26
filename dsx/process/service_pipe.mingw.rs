@@ -4,21 +4,22 @@
 //! ends both at once. Nothing here waits on a timer; a read sleeps until bytes come, the pipe
 //! closes or the closer is used.
 
+use crate::pipe::{self, event, length, raw, set};
 use dsx_kernel::links::{open_made_by, open_own, Keeper};
 use dsx_transport::stream::{FramedConnection, StreamSocket};
 use dsx_transport::{Closer, Connection};
 use std::io::{self, Read, Write};
-use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::os::windows::io::OwnedHandle;
 use std::sync::Arc;
 use std::time::Duration;
 use windows_sys::Win32::Foundation::{
-    ERROR_BROKEN_PIPE, ERROR_IO_PENDING, ERROR_PIPE_NOT_CONNECTED, HANDLE, WAIT_OBJECT_0,
+    ERROR_BROKEN_PIPE, ERROR_PIPE_NOT_CONNECTED, HANDLE, WAIT_OBJECT_0,
 };
 use windows_sys::Win32::Storage::FileSystem::{ReadFile, WriteFile};
 use windows_sys::Win32::System::Threading::{
-    CreateEventW, SetEvent, WaitForMultipleObjects, WaitForSingleObject, INFINITE,
+    WaitForMultipleObjects, WaitForSingleObject, INFINITE,
 };
-use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
+use windows_sys::Win32::System::IO::OVERLAPPED;
 
 /// A connection over the pipe at `place`, which must be the service's.
 pub fn connect(place: &str) -> io::Result<Box<dyn Connection>> {
@@ -35,17 +36,6 @@ fn over(pipe: OwnedHandle) -> io::Result<Box<dyn Connection>> {
     let stop = Arc::new(event()?);
     let stream = ServicePipe::new(pipe, stop)?;
     Ok(Box::new(FramedConnection::new(stream)))
-}
-
-/// A manual-reset event, not set.
-fn event() -> io::Result<OwnedHandle> {
-    // SAFETY: no name and no security of its own; the handle is this call's.
-    let event = unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) };
-    if event.is_null() {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: just made, and nobody else has it.
-    Ok(unsafe { OwnedHandle::from_raw_handle(event) })
 }
 
 /// One handle on the pipe, with an event of its own for its reads and writes, and the stop
@@ -74,7 +64,7 @@ impl ServicePipe {
 
     fn stopped(&self) -> bool {
         // SAFETY: an event of this stream.
-        unsafe { WaitForSingleObject(self.stop.as_raw_handle(), 0) == WAIT_OBJECT_0 }
+        unsafe { WaitForSingleObject(raw(&self.stop), 0) == WAIT_OBJECT_0 }
     }
 
     /// Starts one read or write with `start`, and sleeps until it is done, `timeout` passes or
@@ -87,45 +77,25 @@ impl ServicePipe {
         if self.stopped() {
             return Err(io::ErrorKind::ConnectionAborted.into());
         }
-        let pipe = self.pipe.as_raw_handle();
-        // SAFETY: plain data, for which zero is the start.
-        let mut overlapped: OVERLAPPED = unsafe { std::mem::zeroed() };
-        overlapped.hEvent = self.done.as_raw_handle();
-        let mut moved = 0u32;
-        if start(pipe, &mut overlapped) == 0 {
-            let error = io::Error::last_os_error();
-            if error.raw_os_error() != Some(ERROR_IO_PENDING as i32) {
-                return Err(error);
-            }
-            let waits = [self.done.as_raw_handle(), self.stop.as_raw_handle()];
+        // What ended the wait, when there was one.
+        let mut woken = None;
+        let moved = pipe::run(&self.pipe, &self.done, start, || {
+            let waits = [raw(&self.done), raw(&self.stop)];
             let limit = timeout.map_or(INFINITE, |left| {
                 left.as_millis().min(u128::from(INFINITE - 1)) as u32
             });
             // SAFETY: two events of this stream.
-            let woken = unsafe { WaitForMultipleObjects(2, waits.as_ptr(), 0, limit) };
-            if woken != WAIT_OBJECT_0 {
-                // SAFETY: cancels this operation and waits for it to end, so neither the
-                // OVERLAPPED nor the buffer is used after this returns.
-                let finished = unsafe {
-                    CancelIoEx(pipe, &overlapped);
-                    GetOverlappedResult(pipe, &overlapped, &mut moved, 1)
-                };
-                // Done just before it was cancelled: its bytes count.
-                if finished != 0 && moved > 0 {
-                    return Ok(moved as usize);
-                }
-                return Err(if woken == WAIT_OBJECT_0 + 1 {
-                    io::ErrorKind::ConnectionAborted.into()
-                } else {
-                    io::ErrorKind::TimedOut.into()
-                });
-            }
+            let first = unsafe { WaitForMultipleObjects(2, waits.as_ptr(), 0, limit) };
+            woken = Some(first);
+            first == WAIT_OBJECT_0
+        })?;
+        match moved {
+            Some(moved) if matches!(woken, None | Some(WAIT_OBJECT_0)) => Ok(moved),
+            // Done just before it was cancelled: its bytes count.
+            Some(moved) if moved > 0 => Ok(moved),
+            _ if woken == Some(WAIT_OBJECT_0 + 1) => Err(io::ErrorKind::ConnectionAborted.into()),
+            _ => Err(io::ErrorKind::TimedOut.into()),
         }
-        // SAFETY: the operation is done.
-        if unsafe { GetOverlappedResult(pipe, &overlapped, &mut moved, 0) } == 0 {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(moved as usize)
     }
 }
 
@@ -138,10 +108,7 @@ fn closed(error: &io::Error) -> bool {
 
 impl Read for ServicePipe {
     fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
-        let (to, room) = (
-            bytes.as_mut_ptr(),
-            bytes.len().min(u32::MAX as usize) as u32,
-        );
+        let (to, room) = (bytes.as_mut_ptr(), length(bytes.len()));
         // SAFETY: the room outlives the read, which `run` waits for.
         match self.run(self.read_timeout, |pipe, overlapped| unsafe {
             ReadFile(pipe, to, room, std::ptr::null_mut(), overlapped)
@@ -155,7 +122,7 @@ impl Read for ServicePipe {
 
 impl Write for ServicePipe {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        let (from, length) = (bytes.as_ptr(), bytes.len().min(u32::MAX as usize) as u32);
+        let (from, length) = (bytes.as_ptr(), length(bytes.len()));
         // SAFETY: the bytes outlive the write, which `run` waits for.
         self.run(None, |pipe, overlapped| unsafe {
             WriteFile(pipe, from, length, std::ptr::null_mut(), overlapped)
@@ -183,8 +150,7 @@ impl StreamSocket for ServicePipe {
     /// Ends every wait on the pipe. The service reads the end of the stream once the last
     /// handle on it is dropped.
     fn shutdown(&mut self) {
-        // SAFETY: an event of this stream.
-        unsafe { SetEvent(self.stop.as_raw_handle()) };
+        set(&self.stop);
     }
 
     fn try_clone(&self) -> io::Result<ServicePipe> {
@@ -193,9 +159,6 @@ impl StreamSocket for ServicePipe {
 
     fn closer(&self) -> io::Result<Closer> {
         let stop = Arc::clone(&self.stop);
-        Ok(Closer::new(move || {
-            // SAFETY: an event of the stream, which this keeps.
-            unsafe { SetEvent(stop.as_raw_handle()) };
-        }))
+        Ok(Closer::new(move || set(&stop)))
     }
 }

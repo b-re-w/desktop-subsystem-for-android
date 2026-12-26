@@ -5,34 +5,20 @@
 
 use super::Carries;
 use crate::contain::host::guests::kernel_of;
+use crate::pipe::{client, connected, event, instance, raw, set, Allowed};
 use crate::service_pipe::ServicePipe;
 use dsx_base::user::current_user_sid;
-use dsx_base::wait::{deadline_after, new_event, wait_until_deadline};
+use dsx_base::wait::{deadline_after, wait_until_deadline};
 use dsx_files::folder::Passing;
 use dsx_kernel::links::{open_own, Keeper};
 use dsx_transport::stream::{FramedConnection, RawStreamConnection};
 use dsx_transport::{Closer, Connection, Listener, TransportError};
 use std::io;
-use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::os::windows::io::OwnedHandle;
 use std::sync::Arc;
 use std::time::Duration;
-use windows_sys::Win32::Foundation::{
-    LocalFree, ERROR_IO_PENDING, ERROR_NO_DATA, ERROR_PIPE_CONNECTED, INVALID_HANDLE_VALUE,
-    WAIT_OBJECT_0, WAIT_TIMEOUT,
-};
-use windows_sys::Win32::Security::Authorization::{
-    ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
-};
-use windows_sys::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
-use windows_sys::Win32::Storage::FileSystem::{
-    FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, PIPE_ACCESS_DUPLEX,
-};
-use windows_sys::Win32::System::Pipes::{
-    ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeClientProcessId, PIPE_REJECT_REMOTE_CLIENTS,
-    PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES,
-};
-use windows_sys::Win32::System::Threading::{SetEvent, WaitForMultipleObjects};
-use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
+use windows_sys::Win32::Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT};
+use windows_sys::Win32::System::Threading::WaitForMultipleObjects;
 
 /// The room the pipe keeps for bytes on their way.
 const ROOM: u32 = 64 * 1024;
@@ -43,9 +29,9 @@ const USE_PIPE: u32 = 0x12_019b;
 
 /// Listens at a pipe.
 pub struct LinkListener {
-    place: Vec<u16>,
-    /// Who may open it, as the host writes it.
-    who: Vec<u16>,
+    place: String,
+    /// Who may open it.
+    who: Allowed,
     carries: Carries,
     /// The instance the next program connects to. There is always one, so the name stays.
     next: Option<OwnedHandle>,
@@ -53,72 +39,11 @@ pub struct LinkListener {
     stop: Arc<OwnedHandle>,
 }
 
-fn wide(text: &str) -> Vec<u16> {
-    text.encode_utf16().chain(std::iter::once(0)).collect()
-}
-
-fn event() -> io::Result<OwnedHandle> {
-    let event = new_event()?;
-    let raw = event.0;
-    std::mem::forget(event);
-    // SAFETY: the event was just made, and the forgotten owner does not close it.
-    Ok(unsafe { OwnedHandle::from_raw_handle(raw) })
-}
-
-/// One more instance of the pipe, or the first.
-fn instance(place: &[u16], who: &[u16], first: bool) -> io::Result<OwnedHandle> {
-    let mut descriptor: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
-    // SAFETY: a string that ends with a zero; what is made is freed below.
-    let made = unsafe {
-        ConvertStringSecurityDescriptorToSecurityDescriptorW(
-            who.as_ptr(),
-            SDDL_REVISION_1,
-            &mut descriptor,
-            std::ptr::null_mut(),
-        )
-    };
-    if made == 0 {
-        return Err(io::Error::last_os_error());
-    }
-    let attributes = SECURITY_ATTRIBUTES {
-        nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
-        lpSecurityDescriptor: descriptor,
-        bInheritHandle: 0,
-    };
-    let only = if first {
-        FILE_FLAG_FIRST_PIPE_INSTANCE
-    } else {
-        0
-    };
-    // SAFETY: the name ends with a zero, and the attributes outlive the call.
-    let pipe = unsafe {
-        CreateNamedPipeW(
-            place.as_ptr(),
-            PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | only,
-            PIPE_TYPE_BYTE | PIPE_REJECT_REMOTE_CLIENTS,
-            PIPE_UNLIMITED_INSTANCES,
-            ROOM,
-            ROOM,
-            0,
-            &attributes,
-        )
-    };
-    let error = io::Error::last_os_error();
-    // SAFETY: made above, and nothing uses it any more.
-    unsafe { LocalFree(descriptor) };
-    if pipe == INVALID_HANDLE_VALUE {
-        return Err(error);
-    }
-    // SAFETY: just made, and nobody else has it.
-    Ok(unsafe { OwnedHandle::from_raw_handle(pipe) })
-}
-
 impl LinkListener {
     /// Listens at `place` (`\\.\pipe\<name>`), which no other program may have. `inside` is the
     /// container whose kernel's process may connect too, as [`crate::contain::Container::identity`]
     /// says it. Its guest processes may not.
     pub fn bind(place: &str, carries: Carries, inside: Option<&str>) -> io::Result<LinkListener> {
-        let place = wide(place);
         let user = current_user_sid()?;
         let mut who = format!("O:{user}D:P(A;;GA;;;{user})");
         // Of a program in a container Windows asks both: that its user may, and that its
@@ -127,10 +52,10 @@ impl LinkListener {
             let kernel = kernel_of(container)?;
             who.push_str(&format!("(A;;{USE_PIPE:#x};;;{kernel})"));
         }
-        let who = wide(&who);
+        let who = Allowed::new(&who)?;
         Ok(LinkListener {
-            next: Some(instance(&place, &who, true)?),
-            place,
+            next: Some(instance(place, Some(&who), true, ROOM)?),
+            place: place.to_owned(),
             who,
             carries,
             connected: event()?,
@@ -140,38 +65,20 @@ impl LinkListener {
 
     /// Waits until a program is connected to `pipe`. `false` when it left already.
     fn wait(&self, pipe: &OwnedHandle, timeout: Option<Duration>) -> Result<bool, TransportError> {
-        // SAFETY: plain data, for which zero is the start.
-        let mut overlapped: OVERLAPPED = unsafe { std::mem::zeroed() };
-        overlapped.hEvent = self.connected.as_raw_handle();
-        // SAFETY: a pipe of this listener's; `overlapped` outlives the wait below, which ends
-        // the operation on every way out.
-        if unsafe { ConnectNamedPipe(pipe.as_raw_handle(), &mut overlapped) } != 0 {
-            return Ok(true);
-        }
-        let error = io::Error::last_os_error();
-        match error.raw_os_error().map(|code| code as u32) {
-            Some(ERROR_PIPE_CONNECTED) => return Ok(true),
-            Some(ERROR_NO_DATA) => return Ok(false),
-            Some(ERROR_IO_PENDING) => {}
-            _ => return Err(error.into()),
-        }
-        let waits = [self.stop.as_raw_handle(), self.connected.as_raw_handle()];
-        let woken = wait_until_deadline(deadline_after(timeout), |millis| {
-            // SAFETY: two events of this listener.
-            unsafe { WaitForMultipleObjects(2, waits.as_ptr(), 0, millis) }
-        });
-        let mut none = 0;
-        // SAFETY: ends this operation and waits until it is, so `overlapped` is free after.
-        let done = unsafe {
-            if woken != WAIT_OBJECT_0 + 1 {
-                CancelIoEx(pipe.as_raw_handle(), &overlapped);
-            }
-            GetOverlappedResult(pipe.as_raw_handle(), &overlapped, &mut none, 1) != 0
-        };
-        match woken {
-            WAIT_OBJECT_0 => Err(TransportError::Closed),
-            WAIT_TIMEOUT if !done => Err(TransportError::Timeout),
-            _ => Ok(done),
+        let mut woken = None;
+        let came = connected(pipe, &self.connected, || {
+            let waits = [raw(&self.stop), raw(&self.connected)];
+            let first = wait_until_deadline(deadline_after(timeout), |millis| {
+                // SAFETY: two events of this listener.
+                unsafe { WaitForMultipleObjects(2, waits.as_ptr(), 0, millis) }
+            });
+            woken = Some(first);
+            first == WAIT_OBJECT_0 + 1
+        })?;
+        match (woken, came) {
+            (Some(WAIT_OBJECT_0), _) => Err(TransportError::Closed),
+            (Some(WAIT_TIMEOUT), None | Some(false)) => Err(TransportError::Timeout),
+            (_, came) => Ok(came == Some(true)),
         }
     }
 }
@@ -182,7 +89,7 @@ impl LinkListener {
         loop {
             let pipe = match self.next.take() {
                 Some(pipe) => pipe,
-                None => instance(&self.place, &self.who, false)?,
+                None => instance(&self.place, Some(&self.who), false, ROOM)?,
             };
             let came = self.wait(&pipe, timeout);
             if came.is_err() {
@@ -191,7 +98,7 @@ impl LinkListener {
                 continue;
             }
             // The next program finds an instance before this one is served.
-            self.next = instance(&self.place, &self.who, false).ok();
+            self.next = instance(&self.place, Some(&self.who), false, ROOM).ok();
             if came == Ok(true) {
                 return Ok(pipe);
             }
@@ -204,11 +111,7 @@ impl LinkListener {
     /// know the program compares it with a process it holds open.
     pub fn accept_pipe(&mut self) -> Result<(OwnedHandle, u32), TransportError> {
         let pipe = self.pipe(None)?;
-        let mut client = 0;
-        // SAFETY: a connected pipe, and a number the call fills.
-        if unsafe { GetNamedPipeClientProcessId(pipe.as_raw_handle(), &mut client) } == 0 {
-            return Err(io::Error::last_os_error().into());
-        }
+        let client = client(&pipe)?;
         Ok((pipe, client))
     }
 
@@ -226,10 +129,7 @@ impl Listener for LinkListener {
 
     fn closer(&self) -> Closer {
         let stop = Arc::clone(&self.stop);
-        Closer::new(move || {
-            // SAFETY: an event of the listener, which this keeps.
-            unsafe { SetEvent(stop.as_raw_handle()) };
-        })
+        Closer::new(move || set(&stop))
     }
 }
 
@@ -301,8 +201,8 @@ mod tests {
         let user = current_user_sid().unwrap();
         // The administrators' pipe, which lets this user in. Windows lets a program with the
         // administrator's rights alone make them an owner.
-        let who = wide(&format!("O:BAD:P(A;;GA;;;{user})"));
-        let _pipe = match instance(&wide(&place), &who, true) {
+        let who = Allowed::new(&format!("O:BAD:P(A;;GA;;;{user})")).unwrap();
+        let _pipe = match instance(&place, Some(&who), true, ROOM) {
             Err(why) if why.raw_os_error() == Some(ERROR_INVALID_OWNER as i32) => {
                 eprintln!("skipped: this user can make no pipe that another owns");
                 return;
@@ -327,8 +227,8 @@ mod tests {
         let place = place("low");
         let user = current_user_sid().unwrap();
         // As Windows labels what a program of low integrity makes.
-        let who = wide(&format!("O:{user}D:P(A;;GA;;;{user})S:(ML;;NW;;;LW)"));
-        let _pipe = instance(&wide(&place), &who, true).unwrap();
+        let who = Allowed::new(&format!("O:{user}D:P(A;;GA;;;{user})S:(ML;;NW;;;LW)")).unwrap();
+        let _pipe = instance(&place, Some(&who), true, ROOM).unwrap();
         refused(connect_to_users(&place, &user));
     }
 
