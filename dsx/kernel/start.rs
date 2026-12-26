@@ -2624,6 +2624,15 @@ fn fault_continue(from: u64, to: u64, at: u64) {
 }
 
 kernel_abi! {
+fn memory_try(to: u64, from: u64, length: u64) -> u64 {
+    // The host refuses the copy of what is not there yet.
+    ready(from as *const u8, length);
+    ready(to as *const u8, length);
+    crate::fault::try_copy(to, from, length).into()
+}
+}
+
+kernel_abi! {
 fn fault_entry(at: u64) {
     crate::interrupt::take_touches();
     crate::fault::ask_at(at);
@@ -4602,6 +4611,7 @@ fn run_from(
         inside: inside.into(),
         timer_asks: time.shared().asks(),
         cleared_as_one: dsx_files::folder::CLEARED_AS_ONE,
+        memory_tries: crate::fault::reports_are_long().into(),
     };
     let pages_of_files = Shown::new(memory.clone());
     SHOWN.store(

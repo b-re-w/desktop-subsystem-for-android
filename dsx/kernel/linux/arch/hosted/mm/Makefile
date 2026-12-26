@@ -5,7 +5,7 @@ ifdef CONFIG_HOSTED_WASM
 # records of all its pages are there from the start (asm/records.h).
 obj-y += maccess_wasm.o vmalloc_wasm.o
 else
-obj-y += records.o vmap.o
+obj-y += maccess.o records.o vmap.o
 obj-$(CONFIG_HOSTED_ARM64) += maccess_arm64.o
 endif
 obj-$(CONFIG_HOSTED_X86_64) += maccess_x86_64.o places_x86_64.o direct_x86_64.o shown_x86_64.o

@@ -9,7 +9,7 @@
 	.text
 
 /*
- * int hosted_try_copy(void *to, const void *from, unsigned long count)
+ * int hosted_touch_copy(void *to, const void *from, unsigned long count)
  *
  * Copies `count` bytes of the kernel's address space and returns 0, or -EFAULT when some of
  * them cannot be read or written; those before may have been copied then. A touch of memory
@@ -19,7 +19,7 @@
  * neither changes the link register, so both return from there as they would have from where
  * they were.
  */
-SYM_FUNC_START(hosted_try_copy)
+SYM_FUNC_START(hosted_touch_copy)
 SYM_INNER_LABEL(hosted_try_begin, SYM_L_GLOBAL)
 	cbz	x2, 2f
 	/* Eight bytes at a time while eight are left, then the rest one at a time. */
@@ -36,16 +36,16 @@ SYM_INNER_LABEL(hosted_try_begin, SYM_L_GLOBAL)
 	b	3b
 2:	mov	w0, #0
 	ret
-SYM_FUNC_END(hosted_try_copy)
+SYM_FUNC_END(hosted_touch_copy)
 
 /*
- * int hosted_try_cmpxchg(u32 *word, u32 *old, u32 new)
+ * int hosted_touch_cmpxchg(u32 *word, u32 *old, u32 new)
  *
  * Puts `new` in the word if it holds `*old`, in one step that orders every access before it
  * and after it, and what it held in `*old`. Returns 0, or -EFAULT when the word cannot be read
  * or written.
  */
-SYM_FUNC_START(hosted_try_cmpxchg)
+SYM_FUNC_START(hosted_touch_cmpxchg)
 	ldr	w4, [x1]
 1:	ldaxr	w3, [x0]
 	cmp	w3, w4
@@ -60,4 +60,4 @@ SYM_INNER_LABEL(hosted_try_end, SYM_L_GLOBAL)
 SYM_INNER_LABEL(hosted_try_failed, SYM_L_GLOBAL)
 	mov	w0, #-EFAULT
 	ret
-SYM_FUNC_END(hosted_try_cmpxchg)
+SYM_FUNC_END(hosted_touch_cmpxchg)
