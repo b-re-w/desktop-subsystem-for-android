@@ -51,6 +51,7 @@ static inline bool hosted_space_not_written(struct mm_struct *mm, unsigned long 
 /* An entry was taken out of its table, whose lock is held. */
 #define __tlb_remove_tlb_entry(tlb, ptep, address)					\
 	do {										\
+		(void)(ptep);								\
 		hosted_entry_gone();							\
 		hosted_gather_add((tlb)->mm, address, (address) + PAGE_SIZE);		\
 	} while (0)
