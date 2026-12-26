@@ -34,6 +34,7 @@
 
 #include <hosted/host_table.h>
 #include <hosted/hosted.h>
+#include <hosted/hosted_door.h>
 #include <hosted/hosted_copy.h>
 #include <hosted/hosted_owners.h>
 #include <hosted/hosted_pages.h>
@@ -181,6 +182,7 @@ hosted_power(int code)
 	/* This processor is the one that stops the others, so the thread stays on it. */
 	(void)ml_set_interrupts_enabled(FALSE);
 	hosted_ending();
+	hosted_programs_report();
 	hosted_end(code);
 }
 
@@ -317,6 +319,7 @@ hosted_report(void)
 
 	(void)vm_page_give_back();
 	hosted_report_memory();
+	hosted_report_inside();
 
 	/* Each processor in turn, and the first one last. */
 	for (uint32_t i = 1; i <= count; i++) {
@@ -362,7 +365,7 @@ lapic_send_ipi(int cpu, int vector)
 	} else {
 		panic("interrupt %#x for processor %d is none that one sends another", vector, cpu);
 	}
-	hosted_table->interrupt_send((unsigned long)cpu, bit);
+	hosted_send(cpu, bit);
 }
 
 void
@@ -519,7 +522,7 @@ lapic_get_cmci_vector(void)
 void
 lapic_disable_timer(void)
 {
-	hosted_table->timer(0);
+	hosted_timer_off();
 }
 
 /* None is between the host and the kernel: the kernel takes the bit and the interrupt at once. */

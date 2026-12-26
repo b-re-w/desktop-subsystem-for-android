@@ -1,0 +1,191 @@
+Have the vector registers of a program with the host's thread
+A processor of the host's process never has them, so nothing is stored or loaded at a switch. The save area
+is filled when the kernel asks for them, and given back before the program goes on.
+
+diff --git a/osfmk/i386/fpu.c b/osfmk/i386/fpu.c
+index 0dd89041564f..283ce7c5aff2 100644
+--- a/osfmk/i386/fpu.c
++++ b/osfmk/i386/fpu.c
+@@ -75,6 +75,9 @@
+ #include <i386/misc_protos.h>
+ #include <i386/thread.h>
+ #include <i386/trap_internal.h>
++#if CONFIG_HOSTED
++#include <hosted/hosted_door.h>
++#endif
+ 
+ xstate_t        fpu_capability = UNDEFINED;     /* extended state capability */
+ xstate_t        fpu_default = UNDEFINED;        /* default extended state */
+@@ -283,6 +286,76 @@ vzeroupper(void)
+ 
+ static boolean_t fpu_thread_promote_avx512(thread_t);   /* Forward */
+ 
++#if CONFIG_HOSTED
++/*
++ * The registers of a program's thread are with the host's thread that runs it (hosted/hosted_door.h). The
++ * save area holds them only while somebody of the kernel's needs them, and fp_valid says that it does:
++ * then the thread gets them from there before it runs again.
++ */
++static void
++fpu_begin(thread_t thread, struct x86_fx_thread_state *ifps)
++{
++	__nochk_bcopy((char *)&initial_fp_state, (char *)ifps, fp_state_size(thread_xstate(thread)));
++	ifps->fp_save_layout = fpu_YMM_capable ? XSAVE64 : FXSAVE64;
++	ifps->fp_valid = TRUE;
++}
++
++/* Has the save area hold the thread's registers. One that has none yet has none after this. */
++static void
++fpu_fetch(thread_t thread)
++{
++	pcb_t pcb = THREAD_TO_PCB(thread);
++	xstate_t xstate = thread_xstate(thread);
++	struct x86_fx_thread_state *new_ifps = NULL, *ifps = pcb->ifps;
++
++	if ((ifps != NULL && ifps->fp_valid == TRUE) || pcb->hosted == NULL || pcb->hosted->number == 0) {
++		return;
++	}
++	if (ifps == NULL) {
++		ifps = new_ifps = zalloc_flags(ifps_zone[xstate], Z_WAITOK | Z_ZERO);
++	}
++	/* One whose thread is gone does not run again, and whoever asks sees the registers of a new one. */
++	if (!hosted_thread_vectors(thread, ifps, fp_state_size(xstate), xstate_xmask[xstate], false)) {
++		fpu_begin(thread, ifps);
++	}
++	ifps->fp_save_layout = fpu_YMM_capable ? XSAVE64 : FXSAVE64;
++	ifps->fp_valid = TRUE;
++	if (new_ifps != NULL) {
++		simple_lock(&pcb->lock, LCK_GRP_NULL);
++		if (pcb->ifps == NULL) {
++			pcb->ifps = new_ifps;
++			pcb->xstate = xstate;
++			new_ifps = NULL;
++		}
++		simple_unlock(&pcb->lock);
++		if (new_ifps != NULL) {
++			zfree(ifps_zone[xstate], new_ifps);
++		}
++	}
++}
++
++bool
++hosted_vectors_owed(thread_t thread)
++{
++	const struct x86_fx_thread_state *ifps = thread->machine.ifps;
++
++	return ifps != NULL && ifps->fp_valid == TRUE;
++}
++
++bool
++hosted_vectors_give(thread_t thread)
++{
++	struct x86_fx_thread_state *ifps = thread->machine.ifps;
++	xstate_t xstate = thread_xstate(thread);
++
++	if (!hosted_thread_vectors(thread, ifps, fp_state_size(xstate), xstate_xmask[xstate], true)) {
++		return false;
++	}
++	ifps->fp_valid = FALSE;
++	return true;
++}
++#endif
++
+ 
+ /*
+  * Furthermore, make compile-time asserts that no padding creeps into structures
+@@ -769,6 +842,10 @@ fpu_switch_context(thread_t old, thread_t new)
+ 		panic("ifps->fp_valid: %u", ifps->fp_valid);
+ 	}
+ #endif
++#if CONFIG_HOSTED
++	/* A program's registers are with the host's thread for it, and never in this processor. */
++	(void)cdp;
++#else
+ 	if (ifps != 0 && (ifps->fp_valid == FALSE)) {
+ 		/* Clear CR0.TS in preparation for the FP context save. In
+ 		 * theory, this shouldn't be necessary since a live FPU should
+@@ -791,6 +868,7 @@ fpu_switch_context(thread_t old, thread_t new)
+ 			fxrstor64((struct x86_fx_thread_state *)&default_fx_state);
+ 		}
+ 	}
++#endif
+ 
+ #if !CONFIG_HOSTED
+ 	assertf(fpu_YMM_capable ? (xgetbv(XCR0) == xstate_xmask[cdp->cpu_xstate]) : TRUE, "XCR0 mismatch: 0x%llx 0x%x 0x%x", xgetbv(XCR0), cdp->cpu_xstate, xstate_xmask[cdp->cpu_xstate]);
+@@ -891,6 +969,10 @@ fpu_set_fxstate(
+ 			fp_state_free(ifps, thr_xstate);
+ 		}
+ 	} else {
++#if CONFIG_HOSTED
++		/* What the new state does not speak of stays. */
++		fpu_fetch(thr_act);
++#endif
+ 		/*
+ 		 * Valid incoming state. Allocate the fp state if there is none.
+ 		 */
+@@ -1115,6 +1197,9 @@ fpu_get_fxstate(
+ 
+ 	assert(thr_act != THREAD_NULL);
+ 	pcb = THREAD_TO_PCB(thr_act);
++#if CONFIG_HOSTED
++	fpu_fetch(thr_act);
++#endif
+ 
+ 	simple_lock(&pcb->lock, LCK_GRP_NULL);
+ 
+@@ -1233,6 +1318,9 @@ fpu_dup_fxstate(
+ 	xstate_t        xstate = thread_xstate(parent);
+ 
+ 	ppcb = THREAD_TO_PCB(parent);
++#if CONFIG_HOSTED
++	fpu_fetch(parent);
++#endif
+ 
+ 	if (ppcb->ifps == NULL) {
+ 		return;
+@@ -1455,6 +1543,9 @@ fpexterrflt(void)
+ 	thread_t        thr_act = current_thread();
+ 	boolean_t       intr;
+ 
++#if CONFIG_HOSTED
++	fpu_fetch(thr_act);
++#endif
+ 	intr = ml_set_interrupts_enabled(FALSE);
+ 
+ 	if (get_interrupt_level()) {
+@@ -1491,6 +1582,11 @@ fp_save(
+ 	pcb_t pcb = THREAD_TO_PCB(thr_act);
+ 	struct x86_fx_thread_state *ifps = pcb->ifps;
+ 
++#if CONFIG_HOSTED
++	/* fpu_fetch() did, unless the host's thread is gone. */
++	(void)ifps;
++	return;
++#endif
+ 	assert(ifps != 0);
+ 	if (ifps != 0 && !ifps->fp_valid) {
+ 		assert((get_cr0() & CR0_TS) == 0);
+@@ -1540,6 +1636,9 @@ fpSSEexterrflt(void)
+ 	thread_t        thr_act = current_thread();
+ 	boolean_t       intr;
+ 
++#if CONFIG_HOSTED
++	fpu_fetch(thr_act);
++#endif
+ 	intr = ml_set_interrupts_enabled(FALSE);
+ 
+ 	if (get_interrupt_level()) {
+@@ -1761,6 +1860,13 @@ fp_setvalid(boolean_t value)
+ 	thread_t        thr_act = current_thread();
+ 	struct x86_fx_thread_state *ifps = thr_act->machine.ifps;
+ 
++#if CONFIG_HOSTED
++	/* Registers that are not valid are those of a new thread, for a signal's handler. */
++	if (ifps && value == FALSE) {
++		fpu_begin(thr_act, ifps);
++		return;
++	}
++#endif
+ 	if (ifps) {
+ 		ifps->fp_valid = value;
+ 

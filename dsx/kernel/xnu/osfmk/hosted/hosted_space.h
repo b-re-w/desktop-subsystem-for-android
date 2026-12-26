@@ -6,6 +6,7 @@
 #define _HOSTED_HOSTED_SPACE_H_
 
 #include <stdbool.h>
+#include <mach/mach_types.h>
 #include <mach/vm_prot.h>
 #include <mach/vm_types.h>
 #include <i386/pmap.h>
@@ -17,6 +18,17 @@ extern bool hosted_space_open(pmap_t pmap);
 
 /* Ends it. Nobody uses the pmap any more. Does nothing for one that was never opened. */
 extern void hosted_space_close(pmap_t pmap);
+
+/*
+ * On a host that has no compartments the host's own code is in the program's process, at addresses of the
+ * program's that this kernel sets aside there. The first does that once for each program, before the host
+ * makes its process, and the second for each of its threads: *at is where, or 0 where the host needs none.
+ * Both wait for memory, and return false when the program has no room. The third gives a thread's back, once
+ * the host said that its thread does not use them any more.
+ */
+extern bool hosted_space_host_pages(vm_map_t map);
+extern bool hosted_space_thread_pages(vm_map_t map, vm_map_offset_t *at);
+extern void hosted_space_thread_pages_gone(vm_map_t map, vm_map_offset_t at);
 
 /* Has the host show the program from `start` to `end` what the tables say. */
 extern void hosted_space_follow(pmap_t pmap, vm_map_offset_t start, vm_map_offset_t end);

@@ -62,6 +62,12 @@ static vm_size_t memory_size;
 static vm_size_t memory_own;
 /* How much of it the image has, in whole pieces. */
 static vm_size_t image_size;
+/*
+ * Where in the memory the tables of the window are that the compartments of programs lead to, one
+ * page for each GiB, and how many there are: 0 where no compartment has the kernel.
+ */
+static vm_offset_t shared_at;
+static vm_size_t shared_count;
 
 /* One view is made or taken away at a time, between reading the tables and doing as they say. */
 SIMPLE_LOCK_DECLARE(hosted_views_lock, 0);
@@ -72,6 +78,49 @@ static struct {
 	uint64_t unmap_calls;
 	unsigned int tables;
 } counts;
+
+/*
+ * Tells the host where the tables of the window are to be, `at` bytes from the beginning of the
+ * memory. True when compartments have the kernel's memory, which then begins at the same physical
+ * address for the kernel as in each of them: so they walk the very tables the kernel writes.
+ */
+static bool
+share_tables(vm_offset_t at)
+{
+	const struct hosted_host *host = hosted_table;
+	unsigned long count = (host->vmalloc_end - host->vmalloc_start) / NBPDPT;
+	unsigned long begins;
+
+	if (!host->inside) {
+		return false;
+	}
+	if (at + ptoa(count) >= memory_own) {
+		panic("the tables of %lu GiB of addresses do not fit %#lx bytes", count, memory_own);
+	}
+	begins = host->inside_maps(host->vmalloc_start, count, at);
+	if (begins == 0) {
+		return false;
+	}
+	if ((begins ^ host->memory_base) & I386_LPGMASK) {
+		panic("the memory at %#lx begins at %#lx in a compartment, elsewhere in a large page",
+		    host->memory_base, begins);
+	}
+	memory_first = begins;
+	shared_at = at;
+	shared_count = count;
+	return true;
+}
+
+pmap_paddr_t
+hosted_shared_table(vm_map_offset_t va)
+{
+	unsigned long index = (va - hosted_table->vmalloc_start) / NBPDPT;
+
+	if (va < hosted_table->vmalloc_start || index >= shared_count) {
+		return 0;
+	}
+	return memory_first + shared_at + ptoa(index);
+}
 
 /*
  * Where everything is. Physical addresses do not begin at 0, whose page means "none", and an
@@ -112,6 +161,11 @@ hosted_vm_init(boot_args *args)
 			panic("the words of waiting interrupts are at %#lx, far behind the image", pending);
 		}
 		image = MAX(image, pending - base + host->processors * sizeof(host->pending[0]));
+		if (host->timer_asks != NULL) {
+			/* Eight words, and three for each processor, on the pages after those. */
+			image = MAX(image, (vm_offset_t)host->timer_asks - base +
+			    (HOSTED_ASKS_FIRST + 3 * host->processors) * sizeof(host->timer_asks[0]));
+		}
 		image = (image + PIECE - 1) & ~(PIECE - 1);
 	}
 	if (image >= memory_own) {
@@ -138,6 +192,10 @@ hosted_vm_init(boot_args *args)
 	}
 
 	memory_first = I386_LPGBYTES + (base & I386_LPGMASK);
+	if (share_tables(image)) {
+		image += (ptoa(shared_count) + PIECE - 1) & ~(PIECE - 1);
+	}
+	/* The physical address may be the larger of the two. The sums come out right all the same. */
 	physmap_base = base - memory_first;
 	physmap_max = physmap_base + ((memory_first + memory_size + GB - 1) & ~(GB - 1));
 
@@ -147,10 +205,16 @@ hosted_vm_init(boot_args *args)
 	args->MemoryMapSize = sizeof(hosted_memory_map);
 	args->MemoryMapDescriptorSize = sizeof(hosted_memory_map);
 	args->MemoryMapDescriptorVersion = 1;
+	/* Too short for the address, which hosted_memory_map has. Nothing of this kernel reads it. */
 	args->kaddr = (uint32_t)memory_first;
 	args->ksize = (uint32_t)image;
 	args->PhysicalMemorySize = memory_own;
 	first_avail = memory_first + image;
+	/*
+	 * A processor in a compartment may walk any of them. None is written before it leads somewhere,
+	 * and until then the host has nothing in it but a promise.
+	 */
+	hosted_memory_ready(memory_first + shared_at, ptoa(shared_count));
 
 	i386_vm_init(0, TRUE, args);
 }
@@ -497,4 +561,62 @@ hosted_report_memory(void)
 	printf("dsx: %u pieces are for programs' pages alone, with %u of them free, %llu were closed when "
 	    "nothing was in them, %llu are for anybody again\n", pieces_now.closed, vm_page_kept_count,
 	    pieces_now.emptied, pieces_now.opened);
+}
+
+/* The table an entry leads to, as the host process has it, or NULL when it leads out of the memory. */
+static const pt_entry_t *
+table_in(pt_entry_t entry)
+{
+	pmap_paddr_t at = pte_to_pa(entry) - memory_first;
+
+	return at < memory_size ? (const pt_entry_t *)(hosted_table->memory_base + at) : NULL;
+}
+
+/*
+ * From the page that the host was told, for each GiB of the window, and not from the top of the
+ * kernel's own tables: the host leads a compartment there. A mapping counts when the way ends at
+ * the very entry the kernel uses, and the entry lets the kernel alone at memory that is there.
+ */
+void
+hosted_report_inside(void)
+{
+	const struct hosted_host *host = hosted_table;
+	unsigned long mappings = 0, found = 0;
+	vm_map_offset_t va = host->vmalloc_start;
+
+	if (shared_count == 0) {
+		printf("dsx: where a compartment finds the kernel's mappings was not checked: %s\n",
+		    host->inside ? "no compartment of this host has addresses enough for the kernel" :
+		    "the kernel is not to run in compartments here");
+		return;
+	}
+	while (va < host->vmalloc_end) {
+		pt_entry_t *own = window_entry(va);
+		const pt_entry_t *table;
+		pt_entry_t entry;
+
+		if (own == NULL) {
+			va = next_table(va);
+			continue;
+		}
+		entry = os_atomic_load(own, relaxed);
+		if (entry & INTEL_PTE_VALID) {
+			mappings++;
+			table = (const pt_entry_t *)(host->memory_base + shared_at +
+			    ptoa((va - host->vmalloc_start) / NBPDPT));
+			entry = table[(va >> PDSHIFT) & (NPDPG - 1)];
+			table = (entry & INTEL_PTE_VALID) && !(entry & INTEL_PTE_PS) ? table_in(entry) : NULL;
+			if (table != NULL && &table[(va >> PTESHIFT) & (NPTEPG - 1)] == own) {
+				entry = os_atomic_load(own, relaxed);
+				/* It may have gone since it was counted. */
+				if (!(entry & INTEL_PTE_VALID) ||
+				    (!(entry & INTEL_PTE_USER) && table_in(entry) != NULL)) {
+					found++;
+				}
+			}
+		}
+		va += PAGE_SIZE;
+	}
+	printf("dsx: %lu of %lu mappings are where a compartment finds them, with the memory at %#llx\n",
+	    found, mappings, memory_first);
 }

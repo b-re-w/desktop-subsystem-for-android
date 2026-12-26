@@ -1,0 +1,108 @@
+Wait for a ticket lock by its word
+The host compares the word before the processor sleeps, and hears who is to wake. It also hears of one
+that spins, as it may keep the processor that has the lock from running.
+
+diff --git a/osfmk/i386/lock_ticket_pv.c b/osfmk/i386/lock_ticket_pv.c
+index bbd6ade182a1..4fde6a5f4716 100644
+--- a/osfmk/i386/lock_ticket_pv.c
++++ b/osfmk/i386/lock_ticket_pv.c
+@@ -45,31 +45,25 @@
+ #include <hosted/hosted.h>
+ #endif
+ 
++#if !CONFIG_HOSTED      /* the host has the lock's word looked at, and knows who sleeps for it */
+ static inline void
+ kvm_hc_kick_cpu(int cpu_number)
+ {
+-#if CONFIG_HOSTED
+-	hosted_table->interrupt_send((unsigned long)cpu_number, HOSTED_IRQ_RESCHEDULE);
+-#else
+ 	const unsigned long KVM_HC_KICK_CPU = 5;
+ 	const unsigned long apicid = ml_get_apicid(cpu_number);
+ 	kvmcompat_hypercall2(KVM_HC_KICK_CPU, 0, apicid);
+-#endif
+ }
+ 
+ static inline void
+ kvm_hc_wait(boolean_t ien)
+ {
+-#if CONFIG_HOSTED
+-	hosted_wait_for_lock(ien);
+-#else
+ 	if (ien) {
+ 		__asm__ volatile ("sti; hlt");
+ 	} else {
+ 		__asm__ volatile ("hlt");
+ 	}
+-#endif
+ }
++#endif
+ 
+ static cpumask_t ticket_waitmask_pv;
+ 
+@@ -105,7 +99,11 @@ hw_lck_ticket_unlock_kick_pv(hw_lck_ticket_t *lck, uint8_t ticket)
+ 			continue; // vcpu doesn't have the right ticket
+ 		}
+ 
++#if CONFIG_HOSTED
++		hosted_table->lock_kick(&lck->lck_value, tcpunum + 1);
++#else
+ 		kvm_hc_kick_cpu(tcpunum);
++#endif
+ 		PVTICKET_STATS_INC(kick_count);
+ 		break;
+ 	}
+@@ -154,7 +152,13 @@ hw_lck_ticket_lock_wait_pv(hw_lck_ticket_t *lck, uint8_t mt)
+ 
+ 	/* Check the "now serving" field one last time */
+ 
++#if CONFIG_HOSTED
++	/* The whole word, which the host compares before this processor sleeps. */
++	const hw_lck_ticket_t seen = { .lck_value = os_atomic_load(&lck->lck_value, acquire) };
++	const uint8_t cticket = seen.cticket;
++#else
+ 	const uint8_t cticket = os_atomic_load(&lck->cticket, acquire);
++#endif
+ 	const uint8_t ccount = cticket & ~HW_LCK_TICKET_LOCK_PVWAITFLAG;
+ 
+ 	if (__probable(ccount != mt)) {
+@@ -162,7 +166,13 @@ hw_lck_ticket_lock_wait_pv(hw_lck_ticket_t *lck, uint8_t mt)
+ 		assert(cticket & HW_LCK_TICKET_LOCK_PVWAITFLAG);
+ 
+ 		/* wait for a kick (or other interrupt) */
++#if CONFIG_HOSTED
++		/* The word does not say who has the lock. An interrupt that ends this is taken below. */
++		hosted_table->lock_wait(&lck->lck_value, seen.lck_value, 0,
++		    istate ? HOSTED_WAIT_INTERRUPTS : 0);
++#else
+ 		kvm_hc_wait(istate);
++#endif
+ 		/*
+ 		 * Note: if interrupts were enabled at entry to the routine,
+ 		 * even though we disabled them above, they'll be enabled here.
+diff --git a/osfmk/kern/locks.c b/osfmk/kern/locks.c
+index 94a34dc85963..6ed12204295b 100644
+--- a/osfmk/kern/locks.c
++++ b/osfmk/kern/locks.c
+@@ -78,6 +78,10 @@
+ 
+ #include <sys/kdebug.h>
+ #include <os/hash.h>
++#if CONFIG_HOSTED
++#include <hosted/host_table.h>
++#include <hosted/hosted.h>
++#endif
+ 
+ #define LCK_MTX_SLEEP_CODE              0
+ #define LCK_MTX_SLEEP_DEADLINE_CODE     1
+@@ -235,6 +239,10 @@ hw_spin_should_keep_spinning(
+ 		return true;
+ 	}
+ 
++#if CONFIG_HOSTED
++	/* The host may keep the one that is waited for from running, and is told that it is waited for. */
++	hosted_table->lock_spun();
++#endif
+ 	now = lock_get_timebase();
+ 	if (__probable(now < state->hwss_deadline)) {
+ 		/* keep spinning */
