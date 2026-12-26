@@ -11,6 +11,11 @@ or later, Binaryen and python3, and makes `vmlinux.wasm`.
 - `arch/hosted` has its part in the files named `*_wasm`: how a task is switched, what stands in for
   a stack trace, vmalloc without mappings, and the host's table made of the module's imports.
 - `wasm.config` turns off what WebAssembly has no way to do, each with its reason.
+- Every system call is a function of six arguments here (`asm/syscall_wrapper.h`), because
+  WebAssembly calls only a function of exactly the type a call names. One of ours that stands before
+  the kernel's own begins with `HOSTED_WRAPS_CALL` (`asm/wraps_call.h`), which is the same for every
+  host.
+- The vDSO is the guest's code, so `arch/hosted/vdso` builds it with ARM64's compiler and linker.
 - `link.py` does what a linker script does for other hosts. LLVM's linker for WebAssembly reads none.
 - The patches change three files of the kernel where the architecture cannot reach. They change
   nothing for other hosts.
