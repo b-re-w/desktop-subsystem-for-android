@@ -992,6 +992,10 @@ jobs:
       - name: Run many children of one program after another
         working-directory: dsx
         run: |
+          if ! target/debug/examples/hypervisor.exe; then
+            echo "::notice::the children did not run: this runner's hypervisor makes no compartments"
+            exit 0
+          fi
           cargo build -q -p dsx-process --bins --features settle-dump
           bash ../.github/scripts/kernel/children.sh ../.scratch/kernel-core/out-arm64 "$RUNNER_TEMP/children.txt" ../.github/scripts/kernel/timed.sh 120 target/debug/dsx-process-kernel.exe
           bash ../.github/scripts/kernel/children.sh ../.scratch/kernel-core/out-arm64 "$RUNNER_TEMP/children-inside.txt" ../.github/scripts/kernel/timed.sh 120 target/debug/dsx-process-kernel.exe --kernel-inside
