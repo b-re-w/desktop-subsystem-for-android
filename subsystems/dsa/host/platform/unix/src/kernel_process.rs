@@ -806,6 +806,10 @@ impl GuestLauncher for KernelLauncher {
         self.record.exited()
     }
 
+    fn starts_again(&mut self, was_up: bool) -> bool {
+        self.record.starts_again(was_up)
+    }
+
     fn notify_exit(&mut self, exit: GuestExit) -> bool {
         self.record.notify_exit(&self.setup.id, exit)
     }

@@ -420,6 +420,15 @@ impl Pool {
         self.host.piece(at)
     }
 
+    /// What `act` makes of the piece that holds the page of the pool's at `at`, as [`Pool::piece`] says it,
+    /// or `None` where there is none. Nobody lets go of the piece meanwhile, so that also who does not
+    /// know that somebody uses it can give it to another process. `act` calls nothing of the pool's.
+    #[cfg(windows)]
+    pub fn with_piece<T>(&self, at: u64, act: impl FnOnce(usize, u64) -> T) -> Option<T> {
+        self.check(at, 1).ok()?;
+        self.host.with_piece(at, act)
+    }
+
     /// Maps the piece whose handle is `handle` where the piece that holds `at` goes, in place of
     /// what this process had there, and closes the handle: the view alone keeps the piece.
     ///

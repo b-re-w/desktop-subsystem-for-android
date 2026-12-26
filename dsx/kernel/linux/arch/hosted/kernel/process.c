@@ -137,6 +137,10 @@ __sched struct task_struct *__switch_to(struct task_struct *from, struct task_st
 		hosted_space_waits(from);
 	/* A program's compartment runs its own thread alone. */
 	hosted_go_outside();
+#ifdef CONFIG_HOSTED_LOCK_WAIT
+	if (unlikely(from->thread.sleeps_for) && READ_ONCE(from->__state))
+		hosted_sleeps_for(from);
+#endif
 	/* The scheduler put the task on this processor, which says so on the task's stack. */
 	end[-HOSTED_STACK_CPU] = task_thread_info(to)->cpu;
 	return hosted_switch_stack(&from->thread.sp, to->thread.sp, from);

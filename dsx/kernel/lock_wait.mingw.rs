@@ -8,8 +8,9 @@
 
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
 use windows_sys::Win32::System::Threading::{
-    GetProcessIdOfThread, GetThreadPriority, OpenThread, ResumeThread, SetThreadInformation,
-    SetThreadPriority, SuspendThread, ThreadPowerThrottling,
+    GetPriorityClass, GetProcessIdOfThread, GetThreadPriority, OpenProcess, OpenThread,
+    ResumeThread, SetThreadInformation, SetThreadPriority, SuspendThread, ThreadPowerThrottling,
+    BELOW_NORMAL_PRIORITY_CLASS, IDLE_PRIORITY_CLASS, PROCESS_QUERY_LIMITED_INFORMATION,
     THREAD_POWER_THROTTLING_CURRENT_VERSION, THREAD_POWER_THROTTLING_EXECUTION_SPEED,
     THREAD_POWER_THROTTLING_STATE, THREAD_PRIORITY_TIME_CRITICAL, THREAD_QUERY_INFORMATION,
     THREAD_SET_INFORMATION, THREAD_SUSPEND_RESUME,
@@ -48,6 +49,39 @@ impl Driven {
         };
         // SAFETY: the handle is open.
         (unsafe { GetProcessIdOfThread(thread) } == process).then_some(driven)
+    }
+
+    /// Whether the thread is suspended, or of a process whose class is below what programs usually have:
+    /// one that a processor may never come to on a busy computer.
+    pub(super) fn is_held_back(&self) -> bool {
+        // SAFETY: the handle is open. A thread that is not suspended stays as it is for this, and one that
+        // is stays so: what is taken back here is given again at once.
+        let suspended = unsafe {
+            match ResumeThread(self.thread) {
+                0 | FAILED => false,
+                _ => SuspendThread(self.thread) != FAILED,
+            }
+        };
+        suspended || self.is_behind()
+    }
+
+    fn is_behind(&self) -> bool {
+        // SAFETY: plain calls. The process of a thread whose handle is open keeps its number, and the
+        // handle that is opened is closed once.
+        let class = unsafe {
+            let process = OpenProcess(
+                PROCESS_QUERY_LIMITED_INFORMATION,
+                0,
+                GetProcessIdOfThread(self.thread),
+            );
+            if process.is_null() {
+                return false;
+            }
+            let class = GetPriorityClass(process);
+            CloseHandle(process);
+            class
+        };
+        matches!(class, IDLE_PRIORITY_CLASS | BELOW_NORMAL_PRIORITY_CLASS)
     }
 
     /// The thread runs, whatever was done to it since the last time.
@@ -114,13 +148,15 @@ impl Drop for Driven {
 }
 
 #[cfg(test)]
-pub(super) use testing::{ahead, put_all_behind, suspend, suspended, this_thread};
+pub(super) use testing::{
+    ahead, put_all_behind, put_beside_others, suspend, suspended, this_thread,
+};
 
 #[cfg(test)]
 mod testing {
     use super::*;
     use windows_sys::Win32::System::Threading::{
-        GetCurrentThreadId, OpenProcess, SetPriorityClass, IDLE_PRIORITY_CLASS,
+        GetCurrentThreadId, SetPriorityClass, NORMAL_PRIORITY_CLASS, PROCESS_CREATION_FLAGS,
         PROCESS_SET_INFORMATION,
     };
 
@@ -155,10 +191,19 @@ mod testing {
     }
 
     pub(in super::super) fn put_all_behind(process: u32) {
+        put(process, IDLE_PRIORITY_CLASS);
+    }
+
+    /// The process has the class that programs usually have, and not that of the one that made it.
+    pub(in super::super) fn put_beside_others(process: u32) {
+        put(process, NORMAL_PRIORITY_CLASS);
+    }
+
+    fn put(process: u32, class: PROCESS_CREATION_FLAGS) {
         // SAFETY: plain calls, and the handle is closed once.
         unsafe {
             let process = OpenProcess(PROCESS_SET_INFORMATION, 0, process);
-            assert_ne!(SetPriorityClass(process, IDLE_PRIORITY_CLASS), 0);
+            assert_ne!(SetPriorityClass(process, class), 0);
             CloseHandle(process);
         }
     }

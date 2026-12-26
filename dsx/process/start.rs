@@ -40,6 +40,9 @@ pub struct Start {
     pub pool_at: u64,
     /// What the process has of the pool as one piece ([`dsx_memory::Pool::with_block`]), or nothing.
     pub block: std::ops::Range<u64>,
+    /// Up to which byte, from the end of the pool on, the kernel's process has pages of the host's files
+    /// ([`dsx_memory::Pool::room`]), which no other process is given. 0 when it does not say.
+    pub files_end: u64,
     /// Whether the process may be another child's once its program ended ([`dsx_syscall::Reply::Empty`]):
     /// what it lets go of in its own memory is overwritten from its start on.
     pub empties: bool,
@@ -110,6 +113,7 @@ impl Start {
             self.pool_at,
             self.block.start,
             self.block.end,
+            self.files_end,
             self.empties as u64,
         ];
         let rings: Vec<u64> = std::iter::once(self.rings.len())
@@ -132,11 +136,11 @@ impl Start {
             .split_ascii_whitespace()
             .map(|value| value.parse().ok())
             .collect::<Option<_>>()?;
-        let (fixed, rest) = values.split_at_checked(19 + KERNEL)?;
+        let (fixed, rest) = values.split_at_checked(20 + KERNEL)?;
         let (&rings, rest) = rest.split_first()?;
         let (rings, platform) = rest.split_at_checked(rings.try_into().ok()?)?;
-        let (fixed, kernel_is) = fixed.split_at(19);
-        let [pool, pool_len, call, kernel, caller, control_call, control_kernel, control_caller, marks, asked, bell, changes_at, changes_pages, own_at, barriers, pool_at, block_at, block_end, empties] =
+        let (fixed, kernel_is) = fixed.split_at(20);
+        let [pool, pool_len, call, kernel, caller, control_call, control_kernel, control_caller, marks, asked, bell, changes_at, changes_pages, own_at, barriers, pool_at, block_at, block_end, files_end, empties] =
             *fixed
         else {
             return None;
@@ -158,6 +162,7 @@ impl Start {
             barriers,
             pool_at,
             block: block_at..block_end,
+            files_end,
             empties: empties != 0,
             kernel: kernel_is.try_into().ok()?,
             rings: rings.iter().map(|&ring| ring as usize).collect(),
@@ -215,6 +220,7 @@ mod tests {
             barriers: 1 << 4,
             pool_at: 0x7FE0_0000_0000,
             block: 0..0xC0_0000,
+            files_end: (1 << 40) + (1 << 30),
             empties: false,
             kernel: [
                 0x7F00_0000_0000,

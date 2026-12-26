@@ -49,13 +49,14 @@ pub fn creates_desktop_shortcut(args: &[String]) -> bool {
 /// Puts a shortcut to the app whose window program is `program` (this one, named after the
 /// app) on the user's desktop, as the app's jump list asks; returns its path.
 pub fn place_program_on_desktop(package: &str, program: &Path) -> Result<PathBuf, String> {
+    use crate::app_programs::names;
     // The note has the app's name as it is; the file's name drops what Windows refuses.
     let label = crate::app_programs::app_of(program)
         .map(|(_, label)| label)
         .or_else(|| {
             program
                 .file_stem()
-                .map(|stem| stem.to_string_lossy().into_owned())
+                .map(|stem| names::without_mark(&stem.to_string_lossy()).to_owned())
         })
         .unwrap_or_else(|| package.to_string());
     let entry = MenuEntry {

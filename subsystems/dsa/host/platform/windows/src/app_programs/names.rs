@@ -5,7 +5,11 @@
 
 use dsa_host_core::hex::encode as hex;
 use dsx_files::safe_paths::is_device_name;
+use dsx_setup::endings::mark;
 use sha2::{Digest, Sha256};
+
+/// Whose the programs are, in their file names.
+const SUBSYSTEM: &str = "DSA";
 
 /// The longest name of a program, in the units Windows counts, before `.exe`.
 const LONGEST_NAME: usize = 64;
@@ -41,6 +45,21 @@ pub fn shown_name(package: &str, label: &str) -> String {
 pub fn program_name(package: &str, label: &str) -> String {
     // With the room for what is put after a device's name.
     program_name_within(package, label, LONGEST_NAME + 1)
+}
+
+/// The file name, without `.exe`, of an app's programs: [`program_name`] and what says that it is DSA's.
+/// Windows does what it is told to do before a program ends for every program of a file name, so no other
+/// program's may be the same. The name the desktop shows is in the file beside the program, without that.
+pub fn file_name_within(package: &str, label: &str, room: usize) -> String {
+    let mark = mark(SUBSYSTEM);
+    let room = room.saturating_sub(mark.len());
+    program_name_within(package, label, room) + &mark
+}
+
+/// What the desktop calls the program of the file name `name` ([`file_name_within`]), also one of an
+/// earlier release's.
+pub fn without_mark(name: &str) -> &str {
+    name.strip_suffix(&mark(SUBSYSTEM)).unwrap_or(name)
 }
 
 /// [`program_name`] for a folder whose path leaves room for `room` characters of it.
@@ -164,6 +183,22 @@ mod tests {
         ] {
             assert_eq!(program_name_within(PACKAGE, label, room), name, "{label:?}");
         }
+    }
+
+    #[test]
+    fn x_fr35_a_file_name_says_that_the_program_is_dsas() {
+        for (label, room, name) in [
+            ("Clock", 60, "Clock (DSA)"),
+            ("시계", 60, "시계 (DSA)"),
+            ("Personalization Services", 23, "Personalization (DSA)"),
+            ("NUL", 60, "NUL_ (DSA)"),
+        ] {
+            let named = file_name_within(PACKAGE, label, room);
+            assert_eq!(named, name);
+            assert!(named.len() < room || room == 60);
+            assert_eq!(format!("{} (DSA)", without_mark(&named)), named);
+        }
+        assert_eq!(without_mark("Clock"), "Clock");
     }
 
     #[test]

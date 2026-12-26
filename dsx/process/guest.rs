@@ -204,6 +204,7 @@ mod tests {
             barriers: 0,
             pool_at: 0,
             block: 0..0,
+            files_end: 0,
             empties: false,
             kernel: [0; crate::start::KERNEL],
             rings: vec![10, 11],

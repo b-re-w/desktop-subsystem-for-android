@@ -333,7 +333,7 @@ static struct hosted_door *ends(struct pt_regs *at)
 		local_irq_disable();
 	}
 	if ((read_thread_flags() & WORK) || thread->changed || READ_ONCE(thread->home_left) ||
-	    hosted_debug_owed(current))
+	    READ_ONCE(thread->wanted) || hosted_debug_owed(current))
 		hosted_go_outside();
 	else
 		thread->in_syscall = false;
@@ -482,6 +482,7 @@ bool hosted_went_outside(unsigned long irqs_on)
 	thread->gsbase = words[HOSTED_DOOR_GSBASE];
 	thread->whole = true;
 	thread->changed = true;
+	WRITE_ONCE(thread->wanted, false);
 	/* The call was at its end, and only its way back is left. */
 	if (ip >= (unsigned long)hosted_inside_tail && ip < (unsigned long)hosted_inside_tail_end)
 		goto done;

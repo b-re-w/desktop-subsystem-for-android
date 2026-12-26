@@ -1321,6 +1321,14 @@ struct hosted_host {
 	 * word when there are any.
 	 */
 	unsigned long (*spaces_gone)(unsigned long *gone, unsigned long capacity);
+	/*
+	 * Somebody waits for what the thread has that runs the kernel's code for `processor` in a guest process,
+	 * and sleeps without a word on the host: a lock of tasks. 1 when the host kept that thread from running, as
+	 * the user suspended its process or it is behind all others: it runs before others then, until it leaves
+	 * its compartment, which the kernel has it do as soon as it is through with its call. 0 when no thread of a
+	 * guest process runs for the processor, or when nothing is in its way.
+	 */
+	unsigned long (*processor_run)(unsigned long processor);
 };
 
 #endif

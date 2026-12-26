@@ -341,9 +341,10 @@ fn main() -> std::process::ExitCode {
                     logger.as_deref(),
                     &format!("{package}: no desktop shortcut: {why}"),
                 );
+                use dsa_host_windows::app_programs::names;
                 let name = program
                     .file_stem()
-                    .map(|stem| stem.to_string_lossy().into_owned())
+                    .map(|stem| names::without_mark(&stem.to_string_lossy()).to_owned())
                     .unwrap_or_else(|| package.clone());
                 tell_user(
                     &name,
@@ -478,7 +479,8 @@ fn main() -> std::process::ExitCode {
         dsa_host_windows::foreground::pass_to_window_manager();
     }
     match run(setup) {
-        Ok(()) => std::process::ExitCode::SUCCESS,
+        // Its file has the name of the app's processes, whose ends Windows may be asked about.
+        Ok(()) => dsx_process::ended::now(0),
         Err(why) => {
             note(logger.as_deref(), &format!("{package}: {why}"));
             std::process::ExitCode::FAILURE

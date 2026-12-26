@@ -7,10 +7,16 @@
 #include <linux/atomic.h>
 #include <linux/cpumask.h>
 #include <linux/export.h>
+#include <linux/init.h>
+#include <linux/mutex.h>
 #include <linux/percpu.h>
 #include <linux/preempt.h>
+#include <linux/rwsem.h>
+#include <linux/sched.h>
 #include <linux/spinlock.h>
+#include <trace/events/lock.h>
 
+#include <asm/door.h>
 #include <asm/host.h>
 #include <asm/lock_wait.h>
 
@@ -204,3 +210,108 @@ void notrace hosted_relaxed(void)
 	hosted_host->lock_spun();
 }
 EXPORT_SYMBOL(hosted_relaxed);
+
+/*
+ * Locks of tasks: a mutex, a semaphore. Who waits for one is switched away from, and its processor runs
+ * something else, so nobody sleeps on the host for the holder. But the holder may have it in the kernel's
+ * code in its compartment, where it runs as the host has its process run.
+ *
+ * Such a holder took the lock in the call it is in: a task that sleeps leaves its compartment, and does the
+ * rest of its call in the kernel's process. So whoever has a lock is in its compartment as the waiter goes
+ * to sleep, or is not there at all until it let go of the lock. A lock that somebody else was faster to
+ * take wakes the waiter first, which looks here again as it goes back to sleep.
+ */
+
+/* What kind of lock it is. All of them are at multiples of 8. */
+#define SLEEPS_FOR_MUTEX	0UL
+#define SLEEPS_FOR_RWSEM	1UL
+#define SLEEPS_FOR_ANY		2UL	/* it does not say who has it */
+#define SLEEPS_FOR_KIND		3UL
+
+/* What the kernel has below the holder in a mutex (kernel/locking/mutex.h) and in a semaphore (rwsem.c). */
+#define MUTEX_MARKS		7UL
+#define RWSEM_MARKS		3UL
+#define RWSEM_READS		1UL
+
+static void sleep_begins(void *data, void *lock, unsigned int flags)
+{
+	unsigned long kind;
+
+	/* Who spins looks by itself, and a lock of PI's is held by a program's own code. */
+	if (flags & (LCB_F_SPIN | LCB_F_RT))
+		return;
+	if (flags & LCB_F_MUTEX)
+		kind = SLEEPS_FOR_MUTEX;
+	else if (flags && !(flags & LCB_F_PERCPU))
+		kind = SLEEPS_FOR_RWSEM;
+	else
+		kind = SLEEPS_FOR_ANY;
+	current->thread.sleeps_for = (unsigned long)lock | kind;
+}
+
+static void sleep_ends(void *data, void *lock, int error)
+{
+	/* A lock that spins may end its wait meanwhile, in an interrupt. */
+	if ((current->thread.sleeps_for & ~SLEEPS_FOR_KIND) == (unsigned long)lock)
+		current->thread.sleeps_for = 0;
+}
+
+#ifdef CONFIG_HOSTED_TEST_LOCK_WAIT
+/* Whom somebody went to sleep for last (kernel/lock_wait_test.c). */
+struct task_struct *hosted_slept_for;
+#endif
+
+/* Has the host run `task`, which is `cpu`'s, if it is in the kernel's code in its compartment. */
+static void have_run(struct task_struct *task, unsigned int cpu)
+{
+#ifdef CONFIG_HOSTED_TEST_LOCK_WAIT
+	WRITE_ONCE(hosted_slept_for, task);
+#endif
+#ifdef CONFIG_HOSTED_X86_64
+	if (READ_ONCE(task->thread.door.state) != HOSTED_DOOR_INSIDE)
+		return;
+	/* Said first, for a thread that is just about to be through with its call. */
+	WRITE_ONCE(task->thread.wanted, true);
+	if (!hosted_host->processor_run(cpu))
+		WRITE_ONCE(task->thread.wanted, false);
+#endif
+}
+
+/* Called with interrupts off, which keeps every task there that has a lock now. */
+void hosted_sleeps_for(struct task_struct *task)
+{
+	unsigned long said = task->thread.sleeps_for, owner = 0;
+	unsigned long kind = said & SLEEPS_FOR_KIND;
+	void *lock = (void *)(said & ~SLEEPS_FOR_KIND);
+	struct task_struct *holder;
+	unsigned int cpu;
+
+	if (!hosted_host->inside && !IS_ENABLED(CONFIG_HOSTED_TEST_LOCK_WAIT))
+		return;
+	if (kind == SLEEPS_FOR_MUTEX) {
+		owner = atomic_long_read(&((struct mutex *)lock)->owner) & ~MUTEX_MARKS;
+	} else if (kind == SLEEPS_FOR_RWSEM) {
+		owner = atomic_long_read(&((struct rw_semaphore *)lock)->owner);
+		/* Of those that read, it names one. */
+		owner = owner & RWSEM_READS ? 0 : owner & ~RWSEM_MARKS;
+	}
+	if (owner) {
+		holder = (struct task_struct *)owner;
+		if (READ_ONCE(holder->on_cpu))
+			have_run(holder, task_cpu(holder));
+		return;
+	}
+	if (kind == SLEEPS_FOR_MUTEX)
+		return;
+	for_each_online_cpu(cpu)
+		if (cpu != smp_processor_id())
+			have_run(cpu_curr_snapshot(cpu), cpu);
+}
+
+static int __init look_at_sleepers(void)
+{
+	int error = register_trace_contention_begin(sleep_begins, NULL);
+
+	return error ?: register_trace_contention_end(sleep_ends, NULL);
+}
+early_initcall(look_at_sleepers);

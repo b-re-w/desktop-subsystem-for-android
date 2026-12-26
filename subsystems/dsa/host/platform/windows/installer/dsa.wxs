@@ -349,6 +349,12 @@
             <Component Id="ProcessExe" Guid="*">
                 <File Id="ProcessExe" Source="$(SourceDir)\dsa-process.exe" KeyPath="yes" />
             </Component>
+            <!-- What Windows starts before one of those processes is ended by another program. The
+                 service has it do so, in the computer's own settings, and RemoveFirewallRules takes
+                 that back. -->
+            <Component Id="NoticeExe" Guid="*">
+                <File Id="NoticeExe" Source="$(SourceDir)\dsa-notice.exe" KeyPath="yes" />
+            </Component>
             <!-- What an Android app's window and processes are children of while it runs, so that
                  Task Manager shows them in one row. -->
             <Component Id="AppGroupExe" Guid="*">
@@ -786,7 +792,8 @@
              installation goes on: nothing is recorded, and the next update tries again. If an
              installation that made the rules rolls back, UndoFirewallRules takes them back.
              A real uninstall removes every rule of the program, and the apps' own programs, which
-             the service made in the apps folder, with theirs, as a commit action: only once it can
+             the service made in the apps folder, with theirs and what it had Windows start before they
+             are ended (dsa-notice.exe), as a commit action: only once it can
              no longer be cancelled or fail, so one that is leaves the rules as the user has them.
              With rollback disabled no commit action runs, and RemoveFirewallRulesNow does it as a
              deferred action instead. -->
