@@ -98,6 +98,7 @@ void *__init __wrap_alloc_large_system_hash(const char *name, unsigned long buck
 	return table;
 }
 
+#ifdef CONFIG_MEMORY_HOTPLUG
 /*
  * Memory that comes later is in the addresses that follow the kernel's own, where the host
  * shows a part of a file when it is asked to. So there is nothing to map here: the kernel only
@@ -112,6 +113,7 @@ void __ref arch_remove_memory(u64 start, u64 size, struct vmem_altmap *altmap)
 {
 	__remove_pages(PHYS_PFN(start), PHYS_PFN(size), altmap);
 }
+#endif
 
 #ifdef CONFIG_HOSTED_GRANULE_16K
 extern char __hosted_init_text_end[];

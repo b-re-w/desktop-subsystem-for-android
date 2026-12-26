@@ -1,0 +1,22 @@
+Subject: mm: leave vmalloc to an architecture that cannot map its own memory
+
+A kernel of WebAssembly has one run of bytes for memory. mm/vmalloc.c works by mapping, so
+arch/hosted has vmalloc's calls in a file of its own there.
+
+---
+diff --git a/mm/Makefile b/mm/Makefile
+index 176c85e..8293ac2 100644
+--- a/mm/Makefile
++++ b/mm/Makefile
+@@ -39,6 +39,11 @@ mmu-$(CONFIG_MMU)	:= highmem.o memory.o mincore.o \
+ 			   msync.o page_vma_mapped.o pagewalk.o \
+ 			   pgtable-generic.o rmap.o vmalloc.o vma.o vma_exec.o
+ 
++# The kernel's own memory cannot be mapped there: the architecture gives vmalloc's calls.
++ifdef CONFIG_HOSTED_WASM
++mmu-$(CONFIG_MMU)	:= $(filter-out vmalloc.o,$(mmu-$(CONFIG_MMU)))
++endif
++
+ 
+ ifdef CONFIG_CROSS_MEMORY_ATTACH
+ mmu-$(CONFIG_MMU)	+= process_vm_access.o

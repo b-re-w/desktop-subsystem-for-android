@@ -9,14 +9,18 @@
 # built for that processor too, so what they see of the kernel (the system calls, the signal
 # frames, ptrace's registers) is that processor's Linux.
 #
+# In a browser the kernel is WebAssembly (HOSTED_WASM), and the guest's programs are ARM64's: what
+# they see of the kernel is ARM64's Linux, so HOSTED_ARM64 is on as well, and only what is about
+# the code the kernel itself is made of looks at HOSTED_WASM.
+#
 # When the machine sleeps is the host's to say, so the kernel has no way to put it to sleep.
 # HIBERNATE_CALLBACKS turns on what belongs to sleep without one: counting what asks the
 # machine to stay awake, and the events the tracer's power file takes for granted.
 
 config HOSTED
 	def_bool y
-	select ARCH_ENABLE_MEMORY_HOTPLUG
-	select ARCH_ENABLE_MEMORY_HOTREMOVE
+	select ARCH_ENABLE_MEMORY_HOTPLUG if !HOSTED_WASM
+	select ARCH_ENABLE_MEMORY_HOTREMOVE if !HOSTED_WASM
 	# A page table that MADV_DONTNEED left empty goes while the process runs. Whoever walks one
 	# here does it under RCU, or with interrupts off, and has none that is NULL.
 	select ARCH_SUPPORTS_PT_RECLAIM
@@ -27,12 +31,13 @@ config HOSTED
 	# A string is asked of the host once a page, not once a word (mm/uaccess.c).
 	select ARCH_HAS_STRNCPY_FROM_USER
 	select ARCH_HAS_STRNLEN_USER
+	select ARCH_HAS_SYSCALL_WRAPPER if HOSTED_WASM
 	select ARCH_HAS_VDSO_TIME_DATA
 	select ARCH_STACKWALK
 	select ARCH_USES_PG_ARCH_2 if HOSTED_ARM64
-	select ARCH_WANT_DEFAULT_BPF_JIT
+	select ARCH_WANT_DEFAULT_BPF_JIT if !HOSTED_WASM
 	select ARCH_WANT_DEFAULT_TOPDOWN_MMAP_LAYOUT if HOSTED_ARM64
-	select ARCH_WANT_FRAME_POINTERS
+	select ARCH_WANT_FRAME_POINTERS if !HOSTED_WASM
 	select GENERIC_CPU_DEVICES
 	select GENERIC_GETTIMEOFDAY
 	select GENERIC_IRQ_SHOW
@@ -44,7 +49,7 @@ config HOSTED
 	select HAVE_ARCH_TRANSPARENT_HUGEPAGE
 	select HAVE_ARCH_USERFAULTFD_MINOR if USERFAULTFD
 	select HAVE_ARCH_USERFAULTFD_WP if USERFAULTFD
-	select HAVE_EBPF_JIT
+	select HAVE_EBPF_JIT if !HOSTED_WASM
 	select HAVE_EFFICIENT_UNALIGNED_ACCESS
 	select HAVE_EXIT_THREAD
 	select HAVE_GENERIC_VDSO
@@ -64,9 +69,14 @@ config HOSTED
 	select TRACEPOINTS
 	select TRACE_IRQFLAGS_SUPPORT
 
-# Whether the compiler makes ARM64 code: then the kernel is ARM64's, and otherwise x86-64's.
+# Whether the compiler makes WebAssembly: the kernel is a module a browser runs.
+config HOSTED_WASM
+	def_bool $(success,$(CC) $(CLANG_FLAGS) -dM -E -x c /dev/null | grep -q __wasm64__)
+
+# Whether the guest's programs are ARM64's: the compiler makes ARM64 code, or WebAssembly.
+# Otherwise they and the kernel are x86-64's.
 config HOSTED_ARM64
-	def_bool $(success,$(CC) $(CLANG_FLAGS) -dM -E -x c /dev/null | grep -q __aarch64__)
+	def_bool HOSTED_WASM || $(success,$(CC) $(CLANG_FLAGS) -dM -E -x c /dev/null | grep -q __aarch64__)
 
 config HOSTED_X86_64
 	def_bool !HOSTED_ARM64
@@ -96,9 +106,10 @@ config ARCH_MMAP_RND_BITS_MAX
 
 # The kernel's records of its pages are at addresses of their own, and memory is put behind
 # them a part at a time. So memory that comes later, as the pages of a host file do, brings its
-# records with it and costs nothing before.
+# records with it and costs nothing before. WebAssembly's memory is one run of bytes in which
+# nothing can be mapped, so there the records are one array in it (FLATMEM).
 config ARCH_SPARSEMEM_ENABLE
-	def_bool y
+	def_bool !HOSTED_WASM
 	select SPARSEMEM_VMEMMAP_ENABLE
 
 # The largest free block is 32 MiB, so the records of a free block are 512 KiB, all of which
@@ -112,6 +123,12 @@ config ARCH_FORCE_MAX_ORDER
 # A program's instruction can be a probe: what it does is told to who asked, and it is done.
 config ARCH_SUPPORTS_UPROBES
 	def_bool y
+
+# A chunk of the processors' own variables is memory that lies side by side where nothing can be
+# mapped. mm/Kconfig has it so for a kernel of one processor.
+config NEED_PER_CPU_KM
+	def_bool y
+	depends on HOSTED_WASM
 
 config GENERIC_CALIBRATE_DELAY
 	def_bool y

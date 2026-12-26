@@ -21,7 +21,9 @@ void hosted_fork_start(void);
  * struct hosted_switch_frame, and how a new task's frame leads to where it begins
  * (hosted_frame_kernel(), hosted_frame_fork()).
  */
-#ifdef CONFIG_HOSTED_ARM64
+#if defined(CONFIG_HOSTED_WASM)
+#include <asm/switch_to_wasm.h>
+#elif defined(CONFIG_HOSTED_ARM64)
 #include <asm/switch_to_arm64.h>
 #else
 #include <asm/switch_to_x86_64.h>

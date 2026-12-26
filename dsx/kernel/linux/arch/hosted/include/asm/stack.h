@@ -33,7 +33,10 @@ struct task_struct;
 /* Where the kernel's physical memory begins in the host process (asm/page.h). */
 extern unsigned long hosted_memory_base;
 
-#ifdef CONFIG_HOSTED_ARM64
+#if defined(CONFIG_HOSTED_WASM) && !defined(BUILD_VDSO)
+/* The compiler's own stack in memory: WebAssembly has none it can name (switch_wasm.c). */
+#define hosted_stack_pointer ((unsigned long)__builtin_frame_address(0))
+#elif defined(CONFIG_HOSTED_ARM64)
 register unsigned long hosted_stack_pointer asm("sp");
 #else
 register unsigned long hosted_stack_pointer asm("rsp");

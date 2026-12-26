@@ -39,9 +39,19 @@ do {										\
  * needs nothing else, so the headers that spin include it without the rest of
  * asm/processor.h.
  */
+#if defined(CONFIG_HOSTED_WASM) && !defined(BUILD_VDSO)
+/*
+ * WebAssembly has no hint for it, and no interrupt can break a loop off: a processor that waits
+ * takes the interrupts that wait for it here (kernel/switch_wasm.c).
+ */
+void hosted_relax(void);
+#endif
+
 static inline void cpu_relax(void)
 {
-#ifdef CONFIG_HOSTED_ARM64
+#if defined(CONFIG_HOSTED_WASM) && !defined(BUILD_VDSO)
+	hosted_relax();
+#elif defined(CONFIG_HOSTED_ARM64)
 	asm volatile("yield" : : : "memory");
 #else
 	__builtin_ia32_pause();

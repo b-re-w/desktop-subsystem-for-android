@@ -14,8 +14,8 @@
 # environment scripts/kernel-toolchain.ps1 makes (a WSL distribution of its own). A changed header
 # compiles every file of the architecture and the kernel's files that use its headers most. The
 # path is the worktree, the current one when it is left out. The kernel is built for the host's
-# own processor, so each file is compiled for x86_64 and for arm64, those of one processor alone
-# (named *_x86_64 or *_arm64) for that one; -Arch picks one of the two.
+# own processor or for a browser, so each file is compiled for x86_64, for arm64 and for wasm, those
+# of one alone (named *_x86_64, *_arm64 or *_wasm) for that one; -Arch picks one of the three.
 #
 #   pwsh scripts/compile-check.ps1 kernel-c
 #   pwsh scripts/compile-check.ps1 kernel-c .claude/worktrees/k1 -All
@@ -28,7 +28,7 @@ param(
     [string]$Path,
     [string[]]$Extra = @(),
     [switch]$All,
-    [ValidateSet('all', 'x86_64', 'arm64')]
+    [ValidateSet('all', 'x86_64', 'arm64', 'wasm')]
     [string]$Arch = 'all'
 )
 $ErrorActionPreference = 'Stop'

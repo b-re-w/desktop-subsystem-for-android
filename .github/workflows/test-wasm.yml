@@ -1,0 +1,193 @@
+# The WebAssembly host: its kernel, what a browser gives it and what it costs.
+#
+# Builds the kernel for a browser and boots it in headless Chrome and Firefox
+# (dsx/kernel/*.wasmJs.js). It also measures there the ways of running an arm64 program, and the
+# browser's own steps the host is built on, with the programs in dsx/process/tests/wasm/.
+#
+#   arm64 (builds the arm64 programs and translates them) -> measure (runs everything)
+#   kernel (builds the core's kernel as WebAssembly) -> boot (runs it in a browser)
+#
+# elfconv, unkernel, CoreMark and the compilers are fetched inside the jobs at fixed versions
+# and used as they are, only to measure. unkernel's kernel is GPL-2.0: it runs as a separate
+# program and nothing of it is kept.
+
+name: WebAssembly test
+
+on:
+  workflow_dispatch:
+    inputs:
+      kernel:
+        description: "Build the kernel and boot it"
+        type: boolean
+        required: false
+        default: true
+      measure:
+        description: "Measure the ways of running a program"
+        type: boolean
+        required: false
+        default: true
+  # Checks (checks.yml) runs it as one of its jobs when asked to.
+  workflow_call:
+    inputs:
+      kernel:
+        description: "Build the kernel and boot it"
+        type: boolean
+        required: false
+        default: true
+      measure:
+        description: "Measure the ways of running a program"
+        type: boolean
+        required: false
+        default: true
+
+concurrency:
+  # A run in progress always finishes, and only the newest waiting run stays.
+  group: wasm-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  # The compiler of the kernel. WebAssembly with 64-bit addresses needs a recent one.
+  KERNEL_LLVM: 22
+  BINARYEN_VERSION: version_133
+  UNKERNEL_VERSION: 0.3.0-261211-8c60aa6
+  UNKERNEL_INTEGRITY: sha512-jT9F0JIsmmdXmi2217tgIWDaE5HtquEUkrlj8mhFLBdKhTqlXebkZUqVgoavG6YUThvKMOQB9dnZreEOrpn+8g==
+
+jobs:
+  arm64:
+    name: Translate the arm64 programs
+    if: inputs.measure
+    # elfconv's release is built for this system: its libraries have these versions.
+    runs-on: ubuntu-22.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install the tools
+        run: |
+          wget -qO- https://apt.llvm.org/llvm-snapshot.gpg.key | sudo tee /etc/apt/trusted.gpg.d/llvm.asc > /dev/null
+          echo "deb http://apt.llvm.org/jammy/ llvm-toolchain-jammy-16 main" | sudo tee /etc/apt/sources.list.d/llvm-16.list
+          bash .github/scripts/ci/apt-update.sh -q
+          sudo apt-get install -y -q llvm-16 libdwarf1 libelf1 binutils gcc
+
+      - name: Build and translate the programs
+        run: bash .github/scripts/wasm/build-measure.sh arm64 out
+
+      # What was built goes on even when a program could not be: missing.arm64.txt says which.
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: wasm-arm64-programs
+          path: out
+          retention-days: 5
+
+  measure:
+    name: Measure in the browsers
+    needs: arm64
+    # A way that is missing does not keep the others from being measured. It still fails the run,
+    # by the job or the step it is missing from.
+    if: ${{ !cancelled() && inputs.measure }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: wasm-arm64-programs
+          path: out
+
+      - name: Install the tools
+        if: ${{ !cancelled() }}
+        run: |
+          bash .github/scripts/ci/apt-update.sh -q
+          sudo apt-get install -y -q clang libc6-dev
+
+      - name: Build the programs
+        if: ${{ !cancelled() }}
+        run: bash .github/scripts/wasm/build-measure.sh x64 out
+
+      - name: Fetch unkernel
+        if: ${{ !cancelled() }}
+        run: |
+          mkdir -p .scratch/wasm-measure/unkernel
+          cd .scratch/wasm-measure
+          curl -fsSL --retry 5 -o unkernel.tgz "https://registry.npmjs.org/unkernel/-/unkernel-$UNKERNEL_VERSION.tgz"
+          sum="sha512-$(openssl dgst -sha512 -binary unkernel.tgz | base64 -w0)"
+          [ "$sum" = "$UNKERNEL_INTEGRITY" ] || { echo "unkernel is not the expected package: $sum" >&2; exit 1; }
+          tar -xzf unkernel.tgz -C unkernel --strip-components=1
+
+      - name: Measure
+        if: ${{ !cancelled() }}
+        run: |
+          node dsx/process/tests/wasm/measure.mjs --out out \
+            --unkernel .scratch/wasm-measure/unkernel --results wasm-measurements.json
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: wasm-measurements
+          path: |
+            wasm-measurements.json
+            out/*.checked.txt
+            out/native.arm64.txt
+            out/missing.*.txt
+          if-no-files-found: warn
+          retention-days: 30
+
+  kernel:
+    name: Build the kernel for a browser
+    if: inputs.kernel
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      DSX_KERNEL_ARCH: wasm
+      DSX_KERNEL_TEST_INIT: 1
+      # Every error of a run, not the first one.
+      DSX_KERNEL_KEEP_GOING: 1
+      DSX_KERNEL_OUT: ${{ github.workspace }}/.scratch/kernel-core/out-wasm
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install the tools
+        run: |
+          wget -qO- https://apt.llvm.org/llvm-snapshot.gpg.key | sudo tee /etc/apt/trusted.gpg.d/llvm.asc > /dev/null
+          echo "deb http://apt.llvm.org/noble/ llvm-toolchain-noble-$KERNEL_LLVM main" | sudo tee /etc/apt/sources.list.d/llvm.list
+          bash .github/scripts/ci/apt-update.sh -q
+          sudo apt-get install -y -q "clang-$KERNEL_LLVM" "lld-$KERNEL_LLVM" "llvm-$KERNEL_LLVM" \
+            flex bison bc libelf-dev cpio
+          mkdir -p .scratch/binaryen
+          curl -fsSL --retry 5 "https://github.com/WebAssembly/binaryen/releases/download/$BINARYEN_VERSION/binaryen-$BINARYEN_VERSION-x86_64-linux.tar.gz" |
+            tar -xz -C .scratch/binaryen --strip-components=1
+          echo "$PWD/.scratch/binaryen/bin" >> "$GITHUB_PATH"
+
+      - name: Build the kernel
+        run: LLVM="-$KERNEL_LLVM" bash dsx/kernel/linux/build.sh vmlinux
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wasm-kernel
+          path: |
+            .scratch/kernel-core/out-wasm/vmlinux.wasm
+            .scratch/kernel-core/out-wasm/System.map
+            .scratch/kernel-core/out-wasm/.config
+          include-hidden-files: true
+          retention-days: 5
+
+  boot:
+    name: Boot the kernel in the browsers
+    needs: kernel
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: wasm-kernel
+          path: out
+
+      - name: Boot it
+        run: node dsx/kernel/tests/wasm/boot.mjs --kernel out/vmlinux.wasm --browsers chrome,firefox

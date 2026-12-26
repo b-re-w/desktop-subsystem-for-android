@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
 #
 # The kernel is built as code of the host's own processor, x86-64 or ARM64, that the host process
-# loads and calls (HOSTED_ARM64 in Kconfig says which).
+# loads and calls (HOSTED_ARM64 in Kconfig says which), or as WebAssembly that a browser does
+# (HOSTED_WASM).
 #
 # It never runs in an interrupt handler of the processor itself, so nothing below a stack
 # pointer is safe from an interrupt the host process delivers: no red zone.
@@ -16,13 +17,39 @@
 
 KBUILD_DEFCONFIG := hosted_defconfig
 
+ifdef CONFIG_HOSTED_WASM
+# WebAssembly keeps the addresses of its calls and its local values out of memory, so nothing
+# above applies. Memory is shared with the Workers of other processors and of the host, which
+# needs its atomic operations, and copies are its own instruction for them. What the compiler has
+# no WebAssembly for, asm/compiler_wasm.h gives before any header asks. That it is the WebAssembly of
+# 64 bits is in the compiler's target, and the linker is told.
+#
+# The module is linked by dsx/kernel/linux/wasm/link.py, which passes on LDFLAGS_vmlinux's --wrap
+# options below and nothing else of them.
+KBUILD_CFLAGS += -matomics -mbulk-memory -mmutable-globals -msign-ext
+KBUILD_CFLAGS += -include $(srctree)/arch/hosted/include/asm/compiler_wasm.h
+KBUILD_LDFLAGS += -mwasm64
+LDFLAGS_vmlinux :=
+
+# What link.py links: the kernel's objects, the linker script, and the version, which the kernel's
+# own link compiles at its end in the same way. They are asked for by one name, because a name that
+# ends in .a, .o or .lds makes the kernel's build look for a single file in the folders below, and
+# vmlinux.a is in none.
+PHONY += link_wasm_parts
+link_wasm_parts: vmlinux.a arch/$(SRCARCH)/kernel/vmlinux.lds
+	$(Q)$(MAKE) $(build)=init init/version-timestamp.o
+else
 KBUILD_CFLAGS += -mgeneral-regs-only
 KBUILD_CFLAGS += -fPIE -include $(srctree)/include/linux/hidden.h
 LDFLAGS_vmlinux := -pie --no-dynamic-linker -z norelro
+endif
 
 # UTS_MACHINE is the processor's name that uname tells programs, as Linux has it for that
-# processor. Without it they would be told the name of this folder.
-ifdef CONFIG_HOSTED_ARM64
+# processor. Without it they would be told the name of this folder. What runs on the kernel of
+# WebAssembly is ARM64's programs.
+ifdef CONFIG_HOSTED_WASM
+UTS_MACHINE := aarch64
+else ifdef CONFIG_HOSTED_ARM64
 UTS_MACHINE := aarch64
 # Code every ARM64 processor runs, the first of them included: atomic operations are the
 # exclusive loads and stores, inline and not calls into a library.

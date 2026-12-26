@@ -31,6 +31,7 @@
 /* What a counter that cannot be used now reads as. No counter gets there. */
 #define HOSTED_NO_CYCLES	(~0ULL)
 
+#if !defined(CONFIG_HOSTED_WASM) || defined(BUILD_VDSO)
 static __always_inline long hosted_vdso_call(long number, unsigned long first,
 					     unsigned long second)
 {
@@ -67,6 +68,7 @@ static __always_inline long clock_getres_fallback(clockid_t clock,
 {
 	return hosted_vdso_call(__NR_clock_getres, clock, (unsigned long)time);
 }
+#endif
 
 /*
  * The processor's counter, read after everything before it and before every load after it: the
@@ -85,7 +87,10 @@ static __always_inline long clock_getres_fallback(clockid_t clock,
  */
 static __always_inline u64 hosted_vdso_counter(const struct vdso_time_data *vd)
 {
-#ifdef CONFIG_HOSTED_ARM64
+#if defined(CONFIG_HOSTED_WASM) && !defined(BUILD_VDSO)
+	/* The kernel is no code of the processor whose counter this is. */
+	return HOSTED_NO_CYCLES;
+#elif defined(CONFIG_HOSTED_ARM64)
 	u64 cycles;
 
 	asm volatile("isb\n\tmrs %0, cntvct_el0\n\tisb" : "=r" (cycles) : : "memory");
