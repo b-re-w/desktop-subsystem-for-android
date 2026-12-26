@@ -240,7 +240,7 @@ impl Compartment {
     /// Where the memory of `kernel` begins in every compartment of this computer that has a place for
     /// it ([`Compartment::resting_with`]).
     pub fn place_for(kernel: Kernel) -> Option<u64> {
-        Inside::new(kernel, end()).map(|inside| inside.at())
+        <Inside>::new(kernel, end()).map(|inside| inside.at())
     }
 
     fn around(
@@ -267,7 +267,7 @@ impl Compartment {
             let (at, code) = door::instructions();
             let (segments_at, segments) = door::segments();
             let (gate_at, gate) = door::gate();
-            let entry = Inside::slots_entry(bytes.len()).to_le_bytes();
+            let entry = inside::x86_64::slots_entry(bytes.len()).to_le_bytes();
             for (to, what) in [
                 (x86_64::ENTRY_PAGE + at as u64, code),
                 (x86_64::ENTRY_PAGE + segments_at as u64, &segments),
@@ -278,7 +278,7 @@ impl Compartment {
                 unsafe { tables.fixed(to).copy_from(what.as_ptr(), what.len()) };
             }
             // Kept with the fixed pages.
-            tables.show_in(pages, Inside::own_table(bytes.len()));
+            tables.show_in(pages, inside::x86_64::shown(bytes.len()));
         }
         Ok(Compartment {
             host,

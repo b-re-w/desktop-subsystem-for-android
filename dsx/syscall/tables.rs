@@ -16,6 +16,7 @@
 
 use crate::compartment::Pages;
 use crate::folded::Folded;
+use crate::inside::Shown;
 use dsx_memory::Access;
 use std::marker::PhantomData;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -82,21 +83,19 @@ pub struct Tables<F> {
 /// what a page's entry says holds for both.
 struct Window {
     tables: Pages,
-    /// Where the table is, in those bytes, that has the entries of the process's last part. Its first
-    /// [`Window::GAP`] are the kernel's.
-    last: usize,
+    shown: Shown,
 }
 
 impl Window {
-    const GAP: u64 = 2;
-
     /// The entry that is to say what the process's own says for `guest` at `level`, if there is one.
     fn entry(&self, guest: u64, level: usize) -> Option<&AtomicU64> {
         let part = guest >> COVERS[0];
         let index = (guest >> COVERS[level.min(3)]) % ENTRIES;
         let at = match level {
-            0 if part < ENTRIES / 2 - 1 => (ENTRIES / 2 + part) as usize * 8,
-            1 if part == ENTRIES / 2 - 1 && index >= Self::GAP => self.last + index as usize * 8,
+            0 if part < self.shown.parts => self.shown.first + part as usize * 8,
+            1 if part == self.shown.parts && !self.shown.left_out.contains(&index) => {
+                self.shown.last + index as usize * 8
+            }
             _ => return None,
         };
         let bytes = &self.tables.bytes()[at..at + 8];
@@ -122,12 +121,11 @@ impl<F: Format> Tables<F> {
         }
     }
 
-    /// Has the kernel's page tables in `tables`, the top one first, lead to the process's memory as well,
-    /// from the middle of their addresses on. `last` is where their table for the last entry of the top
-    /// one is. The process has no memory yet. They are kept for as long as these are.
+    /// Has the kernel's page tables in `tables` lead to the process's memory as well, where `shown` says.
+    /// The process has no memory yet. They are kept for as long as these are.
     #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
-    pub fn show_in(&mut self, tables: Pages, last: usize) {
-        self.window = Some(Window { tables, last });
+    pub fn show_in(&mut self, tables: Pages, shown: Shown) {
+        self.window = Some(Window { tables, shown });
     }
 
     /// Writes `entry` for `guest` in `table`, which is of `level` and above the last ones.
@@ -542,7 +540,9 @@ mod tests {
     #[test]
     fn x_fr33_the_kernels_tables_lead_to_the_process_as_its_own_do() {
         let mut tables = Tables::new();
-        tables.show_in(Pages::new(2 * PAGE as usize), PAGE as usize);
+        // As many bytes as x86-64's take at the least: the top table and three behind it.
+        let len = 4 * PAGE as usize;
+        tables.show_in(Pages::new(len), crate::inside::x86_64::shown(len));
         // The last page of the addresses, one of the first 2 GiB of the last part, and one far below.
         let (high, gap) = (USER_END - PAGE, 0x7F80_0000_0000);
         for guest in [GUEST, high, gap] {
@@ -567,6 +567,47 @@ mod tests {
         assert_eq!(there(&tables), expected);
         tables.take(0, USER_END, |_| {});
         assert_eq!(there(&tables), []);
+    }
+
+    /// The same where the kernel has a whole half of the addresses for it, as on ARM64. The entries for the
+    /// last 2 GiB are for something else, and what is there stays.
+    #[test]
+    fn x_fr33_the_kernels_upper_half_leads_to_the_process_as_its_own_tables_do() {
+        use crate::aarch64::{self, Arm64};
+
+        let mut tables = super::Tables::<Arm64>::new();
+        let len = 5 * PAGE as usize;
+        let mut pages = Pages::new(len);
+        let kept = [len - 2 * PAGE as usize - 16, len - 2 * PAGE as usize - 8];
+        for at in kept {
+            pages.bytes_mut()[at..at + 8].copy_from_slice(&7u64.to_ne_bytes());
+        }
+        tables.show_in(pages, crate::inside::aarch64::shown(len));
+        // The first page, one of the second half, one of the last part, and the last ones of all.
+        let end = aarch64::USER_END;
+        let (first, second, last) = (0, end / 2 + PAGE, end - (2 << 30) - PAGE);
+        for guest in [first, second, last, end - PAGE] {
+            let entry = |_| aarch64::page_entry(0x1000, Access::READ);
+            let attach = |_, _: *mut u8, _| Ok::<_, ()>(());
+            tables.put(guest, 1, entry, attach, |_, _| {}).unwrap();
+        }
+        let word = |tables: &super::Tables<Arm64>, at: usize| {
+            let bytes = tables.window.as_ref().unwrap().tables.bytes();
+            u64::from_ne_bytes(bytes[at..at + 8].try_into().unwrap())
+        };
+        let own = |table, guest, covers| tables.entry(table, guest, covers).load(Ordering::SeqCst);
+        let top = PAGE as usize;
+        for guest in [first, second] {
+            let entry = own(None, guest, 39);
+            assert_ne!(entry, 0);
+            assert_eq!(word(&tables, top + (guest >> 39) as usize * 8), entry);
+        }
+        assert_eq!(word(&tables, top + 511 * 8), 0, "it has a table of its own");
+        let below = super::Tables::<Arm64>::below(own(None, last, 39));
+        let entry = own(below, last, 30);
+        assert_ne!(entry, 0);
+        assert_eq!(word(&tables, 2 * top + 509 * 8), entry);
+        assert_eq!(kept.map(|at| word(&tables, at)), [7, 7]);
     }
 
     #[cfg(feature = "counts")]
