@@ -58,7 +58,8 @@ struct held {
  * right to write it, has that lock. The tables on the way there are freed only after every
  * processor has had its interrupts on, so they are off here.
  *
- * A caller that may not wait for a fault may have the lock already, so it only tries for it.
+ * A caller that may not wait for a fault may have the lock already, so it only tries for it. One that
+ * reads does without the lock then (read_unlocked()).
  * A special page (the zero page, or memory that is not the kernel's to count) is left to its
  * owner and needs no lock: the kernel copies such a page for a process with the lock held.
  */
@@ -326,6 +327,75 @@ static bool reached(struct held *page, unsigned long offset, void *kernel, unsig
 	return copied(page->at + offset, bytes, count);
 }
 
+/*
+ * Reads `count` bytes of one page at `address` for a caller that may not wait, while somebody else has the
+ * lock that hold_page() wants: the page is held by its count instead, as get_user_pages_fast() holds one.
+ * That lock is kept while the host reads for others, so many who read one page would each find it taken:
+ * a futex is read again and again then, by each of its waiters in turn, and nobody comes to sleep. False
+ * when the page is not there, and for a caller with interrupts off, which may have a lock that giving the
+ * page back takes.
+ */
+static bool read_unlocked(unsigned long address, void *kernel, unsigned long count)
+{
+	struct mm_struct *mm = current->mm;
+	bool done = false, rest = false;
+	struct folio *folio;
+	void *page;
+	pmd_t *pmd, table;
+	pte_t *entry, pte;
+	p4d_t *p4d;
+	pud_t *pud;
+
+	if (!mm || irqs_disabled())
+		return false;
+	/* The tables on the way there stay as long as the interrupts are off. */
+	local_irq_disable();
+	p4d = p4d_offset(pgd_offset(mm, address), address);
+	if (p4d_none(*p4d))
+		goto out;
+	pud = pud_offset(p4d, address);
+	if (pud_none(*pud))
+		goto out;
+	pmd = pmd_offset(pud, address);
+	table = pmdp_get_lockless(pmd);
+	if (pmd_none(table))
+		goto out;
+	entry = pmd_leaf(table) ? NULL : pte_offset_kernel(&table, address);
+	pte = entry ? ptep_get(entry) : hosted_huge_pte(table, address);
+	if (!(pte_val(pte) & _PAGE_PRESENT) || pte_special(pte) || !pte_young(pte) ||
+	    !pfn_valid(pte_pfn(pte)))
+		goto out;
+	page = pfn_to_virt(pte_pfn(pte));
+	folio = virt_to_folio(page);
+	if (!folio_try_get(folio))
+		goto out;
+	/* It is the page that the table names still, and nobody else gets it from here on. */
+	if (virt_to_folio(page) == folio && pmd_same(pmdp_get_lockless(pmd), table) &&
+	    (!entry || pte_same(ptep_get(entry), pte))) {
+		if (hosted_page_elsewhere(page)) {
+			u64 since = hosted_spent_now();
+
+			done = hosted_host->page_reach(__pa(page) + offset_in_page(address), kernel,
+						       count, false);
+			hosted_spent_reached(count, false, since);
+		} else {
+			/* Its bytes may go to the process meanwhile, and be written there. */
+			done = copied(kernel, page + offset_in_page(address), count) &&
+			       !hosted_page_elsewhere(page);
+			rest = hosted_data_page(page);
+		}
+	}
+	local_irq_enable();
+	/* As user_bytes() does for a page of a file that programs share. */
+	if (rest)
+		hosted_page_rest(page);
+	folio_put(folio);
+	return done;
+out:
+	local_irq_enable();
+	return false;
+}
+
 /* What the host says of a read of what a thread left (guest_input). */
 #define INPUT_READ	1UL
 #define INPUT_NOTHING	2UL
@@ -565,6 +635,12 @@ static unsigned long user_bytes(unsigned long address, void *kernel, unsigned lo
 		bool done, rest;
 
 		if (!hold_page(&page, address, write, false)) {
+			if (!waits && !write && read_unlocked(address, kernel, now)) {
+				address += now;
+				kernel += now;
+				count -= now;
+				continue;
+			}
 			if (!(runs && waits && write && now < count ?
 				      fault_run(address, count) :
 				      hosted_user_fault(address, write ? HOSTED_ACCESS_WRITE :
