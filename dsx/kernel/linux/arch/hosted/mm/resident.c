@@ -13,7 +13,8 @@
  * are in the memory of the process that uses it. After that come the caches of the slab allocator by
  * name, with what their objects need and how many there are; the areas of vmalloc by who made them;
  * the lowest page tables of all processes by what is in them, as one that has only pages of files could
- * be made again from the files; and the pieces by how many of their pages keep them. A piece goes back to the host as a whole, so the
+ * be made again from the files, and by what their mappings are, with how many mappings there are; and the
+ * pieces by how many of their pages keep them. A piece goes back to the host as a whole, so the
  * last table says how much one page that stays costs.
  *
  * It keeps nothing between two times. While it looks it takes a bit for each page of the kernel's memory.
@@ -25,8 +26,10 @@
 #include <linux/bitmap.h>
 #include <linux/cpumask.h>
 #include <linux/fs.h>
+#include <linux/log2.h>
 #include <linux/memory_hotplug.h>
 #include <linux/mm.h>
+#include <linux/mm_inline.h>
 #include <linux/pageblock-flags.h>
 #include <linux/pagemap.h>
 #include <linux/pagewalk.h>
@@ -39,6 +42,7 @@
 #include <linux/sched/task.h>
 #include <linux/sizes.h>
 #include <linux/slab.h>
+#include <linux/string.h>
 #include <linux/vmalloc.h>
 #include <linux/vmstat.h>
 #include <linux/workqueue.h>
@@ -350,9 +354,58 @@ static void say_pieces(const struct resident *it)
 				FEW, it->few[use], it->few_pieces[use], names[use]);
 }
 
+/* What a mapping of a process is, as far as its file or its name says. */
+enum kind {
+	KIND_FILE,
+	KIND_BSS,
+	KIND_HEAP,
+	KIND_JAVA,
+	KIND_STACK,
+	KIND_OTHER,
+	KINDS,
+};
+
+static const char *const kinds[KINDS] = {
+	[KIND_FILE]	= "files, as libraries",
+	[KIND_BSS]	= "what follows a library's file",
+	[KIND_HEAP]	= "the allocator's (scudo, malloc)",
+	[KIND_JAVA]	= "ART's",
+	[KIND_STACK]	= "threads' stacks and records",
+	[KIND_OTHER]	= "others",
+};
+
+static enum kind kind_of(struct vm_area_struct *vma)
+{
+	struct anon_vma_name *name;
+
+	if (!vma)
+		return KIND_OTHER;
+	if (vma->vm_file)
+		return KIND_FILE;
+	if (vma_is_initial_stack(vma))
+		return KIND_STACK;
+	/* Held for reading, so the name stays as long as this looks at it. */
+	name = anon_vma_name(vma);
+	if (!name)
+		return KIND_OTHER;
+	if (strstarts(name->name, ".bss"))
+		return KIND_BSS;
+	if (strstarts(name->name, "scudo") || strstarts(name->name, "libc_malloc"))
+		return KIND_HEAP;
+	if (strstarts(name->name, "dalvik"))
+		return KIND_JAVA;
+	if (strstarts(name->name, "stack") || strstarts(name->name, "thread") ||
+	    strstarts(name->name, "bionic_tls") || strstarts(name->name, "shadow"))
+		return KIND_STACK;
+	return KIND_OTHER;
+}
+
 /* The lowest page tables of processes, by what their entries are. */
 struct tables {
 	pmd_t *last;
+	/* Those with entries of one kind alone, those with that kind among others, and all mappings. */
+	unsigned long alone[KINDS], among[KINDS], mappings[KINDS];
+	unsigned long mixed, spaces, bytes;
 	unsigned long empty, files, own;
 	/* Entries that are there, in the tables of files alone and in the others. */
 	unsigned long files_in, own_in;
@@ -362,7 +415,11 @@ static int look_at_table(pmd_t *pmd, unsigned long address, unsigned long end, s
 {
 	unsigned int at, there = 0, own = 0;
 	struct tables *tables = walk->private;
+	struct vm_area_struct *vma = NULL;
+	unsigned long base = address & PMD_MASK;
+	unsigned int seen = 0;
 	pte_t *start, *pte;
+	enum kind kind;
 	spinlock_t *lock;
 
 	/* Several mappings can be in one table: it is looked at whole, the first time. */
@@ -378,6 +435,10 @@ static int look_at_table(pmd_t *pmd, unsigned long address, unsigned long end, s
 		if (pte_none(entry))
 			continue;
 		there++;
+		if (!vma || base + at * PAGE_SIZE >= vma->vm_end) {
+			vma = vma_lookup(walk->mm, base + at * PAGE_SIZE);
+			seen |= BIT(kind_of(vma));
+		}
 		/* What is not there now but known, as a page on its way, is in no file. */
 		if (!pte_present(entry))
 			own++;
@@ -385,6 +446,11 @@ static int look_at_table(pmd_t *pmd, unsigned long address, unsigned long end, s
 			own += folio_test_anon(page_folio(pfn_to_page(pte_pfn(entry))));
 	}
 	pte_unmap_unlock(start, lock);
+	for (kind = 0; kind < KINDS; kind++) {
+		tables->alone[kind] += seen == BIT(kind);
+		tables->among[kind] += (seen & BIT(kind)) && !is_power_of_2(seen);
+	}
+	tables->mixed += seen && !is_power_of_2(seen);
 	if (!there) {
 		tables->empty++;
 	} else if (!own) {
@@ -404,6 +470,8 @@ static void say_tables(void)
 		.walk_lock = PGWALK_RDLOCK,
 	};
 	struct tables tables = {};
+	struct vm_area_struct *vma;
+	enum kind kind;
 	int number = 1;
 
 	for (;; number++) {
@@ -431,12 +499,26 @@ static void say_tables(void)
 		tables.last = NULL;
 		mmap_read_lock(mm);
 		walk_page_range(mm, 0, TASK_SIZE, &ops, &tables);
+		{
+			VMA_ITERATOR(each, mm, 0);
+
+			for_each_vma(each, vma)
+				tables.mappings[kind_of(vma)]++;
+		}
+		tables.spaces++;
+		tables.bytes += mm_pgtables_bytes(mm);
 		mmap_read_unlock(mm);
 		mmput_async(mm);
 		cond_resched();
 	}
 	pr_info("resident: lowest page tables: %lu KiB have only pages of files (%lu entries), %lu KiB have pages of the process (%lu entries), %lu KiB have nothing\n",
 		KIB(tables.files), tables.files_in, KIB(tables.own), tables.own_in, KIB(tables.empty));
+	pr_info("resident: page tables of %lu processes: %lu KiB in all levels, %lu KiB of the lowest have more than one kind\n",
+		tables.spaces, tables.bytes >> 10, KIB(tables.mixed));
+	for (kind = 0; kind < KINDS; kind++)
+		pr_info("resident: lowest page tables for %-32s %8lu KiB alone, %8lu KiB among others; %8lu mappings\n",
+			kinds[kind], KIB(tables.alone[kind]), KIB(tables.among[kind]),
+			tables.mappings[kind]);
 }
 
 /* The places in the source that hold the most, in a kernel that knows them (tests/sites.config). */
