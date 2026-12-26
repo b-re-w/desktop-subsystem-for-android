@@ -42,6 +42,10 @@ typedef unsigned int half;
 #define SHARED 1
 #define PRIVATE 2
 #define FILES 20000
+/* MS_RDONLY, MS_REMOUNT and MNT_DETACH */
+#define READ_ONLY 1
+#define REMOUNTED 32
+#define DETACHED 2
 /* FS_IOC_ENABLE_VERITY and what goes with it. */
 #define ENABLE_VERITY 0x40806685L
 #define MEASURE_VERITY 0xc0046686L
@@ -52,7 +56,7 @@ typedef unsigned int half;
 enum { WRITE = 1, CLOSE = 3, FSTAT = 5, LSEEK = 8, MMAP = 9, MUNMAP = 11, IOCTL = 16, PREAD = 17, PWRITE = 18,
        FSYNC = 74, FTRUNCATE = 77, STATFS = 137, GETDENTS = 217, MOUNT = 165, UMOUNT = 166, REBOOT = 169,
        SETXATTR = 188, GETXATTR = 191, EXIT_ALL = 231, OPENAT = 257, MKDIRAT = 258, MKNODAT = 259,
-       UNLINKAT = 263, SPLICE = 275, TEE = 276, PIPE2 = 293, UTIMENSAT = 280, FALLOCATE = 285, NAME_TO_HANDLE = 303, OPEN_BY_HANDLE = 304, RENAMEAT = 316 };
+       UNLINKAT = 263, SPLICE = 275, TEE = 276, PIPE2 = 293, UTIMENSAT = 280, FALLOCATE = 285, NAME_TO_HANDLE = 303, OPEN_BY_HANDLE = 304, RENAMEAT = 316, SYNCFS = 306 };
 
 /* struct stat */
 struct about {
@@ -88,7 +92,7 @@ __asm__(
 enum { IOCTL = 29, SETXATTR = 5, GETXATTR = 8, MKNODAT = 33, MKDIRAT = 34, UNLINKAT = 35, UMOUNT = 39, MOUNT = 40, STATFS = 43,
        FTRUNCATE = 46, FALLOCATE = 47, OPENAT = 56, CLOSE = 57, PIPE2 = 59, SPLICE = 76, TEE = 77, GETDENTS = 61, LSEEK = 62, WRITE = 64, PREAD = 67,
        PWRITE = 68, FSTAT = 80, FSYNC = 82, UTIMENSAT = 88, EXIT_ALL = 94, REBOOT = 142, MUNMAP = 215,
-       MMAP = 222, NAME_TO_HANDLE = 264, OPEN_BY_HANDLE = 265, RENAMEAT = 276 };
+       MMAP = 222, NAME_TO_HANDLE = 264, OPEN_BY_HANDLE = 265, RENAMEAT = 276, SYNCFS = 267 };
 
 struct about {
 	word device, number;
@@ -596,6 +600,84 @@ static void check_overlay(void)
 	GIVES(call(GETXATTR, (long)"/data/holes", (long)"trusted.dsx.room", (long)value, 8, 0, 0), -ENODATA);
 }
 
+/*
+ * What the ext4 itself says of files that were written and closed, and that nobody synced: it is all that the
+ * next mount has. The ext4 is looked at through its own mount.
+ */
+static long kept(const char *path)
+{
+	long file = MUST(open_file(path, 0)), size = about(file).size;
+
+	close_file(file);
+	return size;
+}
+
+static void write_word(const char *path, long flags, long length)
+{
+	long file = MUST(open_file(path, READ_WRITE | MADE | flags));
+
+	memset(bytes, 'w', (word)length);
+	GIVES(call(WRITE, file, (long)bytes, length, 0, 0, 0), length);
+	close_file(file);
+}
+
+/*
+ * The files of a distribution as it ends: an overlayfs over what is below and over plain files, whose ext4
+ * nobody has mounted by itself any more. Somebody still has a folder there when it is all taken away.
+ */
+static void check_end(void)
+{
+	long folder, below;
+
+	make_folder("/data/end");
+	make_folder("/data/end-work");
+	make_folder("/data/end-below");
+	make_folder("/data/end-below/etc");
+	write_word("/data/end-below/etc/there", 0, 1000);
+	MUST(call(UMOUNT, (long)"/lower", DETACHED, 0, 0, 0, 0));
+	MUST(call(MOUNT, (long)"overlay", (long)"/over", (long)"overlay", 0,
+		  (long)"lowerdir=/data/end-below,upperdir=/data/end,workdir=/data/end-work", 0));
+	/* A new file in a folder from below, one that is there below, and both through pipes. */
+	write_word("/over/etc/new", EMPTIED, 150);
+	write_word("/over/etc/there", EMPTIED, 160);
+	put_through_pipes("/over/etc/piped", 170);
+	write_word("/over/etc/again", EMPTIED, 5000);
+	write_word("/over/etc/again", EMPTIED, 180);
+	GIVES(kept("/over/etc/new"), 150);
+	folder = MUST(open_file("/data", 0));
+	below = MUST(open_file("/over/etc", 0));
+	MUST(call(SYNCFS, folder, 0, 0, 0, 0, 0));
+	MUST(call(UMOUNT, (long)"/over", DETACHED, 0, 0, 0, 0));
+	MUST(call(UMOUNT, (long)"/data", DETACHED, 0, 0, 0, 0));
+	/* The same ext4 is there still, for those who have the folders. */
+	MUST(call(MOUNT, (long)"/dev/plain-data", (long)"/lower", (long)"ext4", 0, 0, 0));
+	GIVES(kept("/lower/files/end/etc/new"), 150);
+	GIVES(kept("/lower/files/end/etc/there"), 160);
+	GIVES(kept("/lower/files/end/etc/piped"), 170);
+	GIVES(kept("/lower/files/end/etc/again"), 180);
+	close_file(below);
+	close_file(folder);
+	MUST(call(UMOUNT, (long)"/lower", 0, 0, 0, 0, 0));
+	mount_it();
+	GIVES(kept("/data/end/etc/new"), 150);
+	GIVES(kept("/data/end/etc/piped"), 170);
+}
+
+/* A file system that is made one to read alone has all that was written before on its disk. */
+static void check_read_only(void)
+{
+	long file;
+
+	write_word("/data/read-only", EMPTIED, 190);
+	MUST(call(MOUNT, 0, (long)"/data", 0, REMOUNTED | READ_ONLY, 0, 0));
+	GIVES(kept("/lower/files/read-only"), 190);
+	unmount_it();
+	mount_it();
+	file = MUST(open_file("/data/read-only", 0));
+	CHECK(about(file).size == 190 && holds(file, 0, 'w', 190));
+	close_file(file);
+}
+
 static void name_number(char *path, long number)
 {
 	word at;
@@ -715,6 +797,8 @@ void begin(void)
 	MUST(call(MKNODAT, AT_CWD, (long)"/null", 0020666, 0x103, 0, 0));
 	check_pipes("/data/through");
 	check_overlay();
+	check_end();
+	check_read_only();
 	check_growth();
 	/* For plain.sh, which looks for it among the host's files. */
 	file = MUST(open_file("/data/word", READ_WRITE | MADE));
