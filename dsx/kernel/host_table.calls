@@ -928,12 +928,6 @@ call space_program(space: u64, name: text, length: u64) -> u64
 /// rest. 1 when it also has one for the next that `maker` makes: the kernel calls space_waits then.
 /// `maker` is 0 for a new program of a process that is there already and cannot go on in the host's.
 call space_begins(space: u64, maker: u64, name: text, length: u64) -> u64
-/// The program of `space` ended by itself, its maker's space is `maker`, and what it could do and saw is
-/// what the maker can and does. The kernel is done with it but for guest_close of its only thread and then
-/// space_close, which follow in this order. 1 when the host keeps the process for the maker's next child,
-/// with nothing of this one left in it. Before a next child that is not like this one the kernel calls
-/// space_waits, and then space_begins.
-call space_leaves(space: u64, maker: u64) -> u64
 /// The program of the space `maker` waits for something and has no child: the host lets go of what it
 /// has for the next one, if it still has it. Called with interrupts off, from the scheduler. It waits
 /// for nothing.
@@ -1018,3 +1012,9 @@ call fault_entry(at: u64)
 /// that takes one. The socket is the kernel's process's from then on, whatever becomes of the process
 /// that made it, until link_close. A negative error number at once where `to` is the host's own.
 call forward_open(thread: u64, to: address, what: u64) -> i64
+/// The program of `space` ended by itself, its maker's space is `maker`, and what it could do and saw is
+/// what the maker can and does. The kernel is done with it but for guest_close of its only thread and then
+/// space_close, which follow in this order. 1 when the host keeps the process for the maker's next child,
+/// with nothing of this one left in it. Before a next child that is not like this one the kernel calls
+/// space_waits, and then space_begins.
+call space_leaves(space: u64, maker: u64) -> u64
