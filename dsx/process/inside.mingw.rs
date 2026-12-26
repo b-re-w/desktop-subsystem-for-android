@@ -63,6 +63,7 @@ impl Inside {
     pub(super) fn answered(
         &mut self,
         _process: &Process,
+        _channel: &Channel,
         _thread: &Thread,
         _go_on: bool,
     ) -> Result<Next, Failure> {
