@@ -36,9 +36,3 @@ on property:vendor.dsa.adb_key=*
     chown system shell /data/misc/adb/dsa_adb_keys
     chmod 0640 /data/misc/adb/dsa_adb_keys
     setprop vendor.dsa.adb_key_in_place ${vendor.dsa.adb_key}
-
-# A guest whose kernel is a program of the host has no vsock, and no program of the host can open a
-# socket of the guest. The host says so (androidboot.dsa.adb), and adbd then listens on a socket of
-# the guest, which dsa-channeld ties to the host's adb.
-on early-init && property:ro.boot.dsa.adb=device
-    setprop service.adb.listen_addrs localabstract:dsa-adb

@@ -71,7 +71,8 @@ use crate::video_restore::Restore;
 use crate::video_slots::{PictureSlots, Slot, StreamSlots, SLOTS_PER_STREAM};
 use dsx_transport::accept_wait;
 
-/// The vsock port the guest's codec HAL connects to.
+/// The number the guest's codec HAL is known by,
+/// where one is told that the host serves it.
 pub const VIDEO_PORT: u32 = 5569;
 
 /// How long the host waits for the guest's Hello and its VideoDecoderOpen.
@@ -1659,7 +1660,7 @@ fn run_stream(
 /// Accepts connections on `listener` until `stop` is set, and runs each on a thread of its
 /// own, at most [`MAX_DECODERS`] at once. `log` takes a line for each connection that ends on
 /// an error. A listener that fails sleeps until it can accept again
-/// ([`accept_wait::accept_until_stopped`]): for the guest's VM, until the VM changes; otherwise
+/// ([`accept_wait::accept_until_stopped`]): for the guest, until the guest changes; otherwise
 /// until one of its decoders ends. Each time the last running connection ends, its decoder
 /// already closed, `decoders` hears it ([`VideoDecoders::all_closed`]).
 pub fn serve(

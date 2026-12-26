@@ -32,9 +32,6 @@ use dsa_protocol::control::{self, envelope::Body, Envelope, Hello};
 use dsa_protocol::handshake::{guest_connect, HandshakeError};
 use dsa_transport::{Connection, Connector, TransportError};
 
-/// The host's vsock port for KeyMint's root key; the host serves it on the same number.
-pub const PORT: u32 = 5604;
-
 /// The tmpfs folder init makes for the key, readable only by KeyMint.
 pub const DIR: &str = "/dev/dsa_keymint";
 

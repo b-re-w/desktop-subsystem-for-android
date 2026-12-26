@@ -10,11 +10,8 @@ Requires:       systemd
 Requires:       systemd-udev
 # Android's images, updates and add-ons are downloaded with it.
 Requires:       /usr/bin/curl
-# What crosvm, which runs the Android VM, links from the system.
+# What the graphics renderer links and loads from the system.
 Requires:       libstdc++
-Requires:       libcap
-Requires:       libwayland-client
-Requires:       libdrm
 Requires:       vulkan-loader
 # What DSA Settings, the settings app, links from the system.
 Requires:       gtk4

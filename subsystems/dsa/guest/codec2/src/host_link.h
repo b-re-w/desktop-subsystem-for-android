@@ -1,7 +1,7 @@
 // Copyright 2026 The DSA Authors
 // SPDX-License-Identifier: Apache-2.0
 //
-// One decoder's connection to the host's video port (vsock 5569). The host decodes the
+// One decoder's connection to the host's video port. The host decodes the
 // stream on its own GPU. Packets are queued by the component's thread and written by a
 // thread of the link's own (send_queue.h says why), and another reads the pictures back and
 // hands each to the component (message_reader.h).
@@ -24,9 +24,6 @@
 #include "video_messages.h"
 
 namespace dsa::codec2 {
-
-// The vsock port of the host's video decoders.
-constexpr uint32_t kVideoPort = 5569;
 
 // The formats the host decodes on its GPU, asked on a connection of its own. Nothing when
 // the host is not there (its window manager is not running) or refuses.
@@ -99,8 +96,7 @@ class HostDecoder {
 
 // `onMessage`, given each frame whose picture is in a slot of the shared memory with the
 // picture's bytes (Frame::shared) and with the slot's way back to the host through `returns`.
-// The slots are in the device's own part of `shared` where it has one, and otherwise in the
-// memory the whole process shares with the host (PictureRegion).
+// The slots are in the device's own part of `shared`; without one a frame in a slot has no bytes.
 MessageReader::Handler withSharedPictures(MessageReader::Handler onMessage,
                                           std::shared_ptr<HostDecoder::SlotReturns> returns,
                                           std::shared_ptr<device_ports::SharedFrames> shared = nullptr);

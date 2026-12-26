@@ -4,7 +4,7 @@ The word that the host has started listening on one of the guest's device ports 
 cameras, sensors, video decoding), shared by the HALs that reach those ports: `dsa-audio`,
 `dsa-camera`, `dsa-sensors` and `dsa-codec2`.
 
-A vsock port that starts listening tells nobody. So the host's window manager (Windows) or
+A HAL sleeps while the host's program is away. So the host's window manager (Windows) or
 device lender (Linux, macOS) tells the service each time it starts listening on a device port,
 the service tells `dsa-channeld` with the control protocol's `DevicePortListening`, and the
 daemon counts it in the property `vendor.dsa.device_ports`. A HAL reads the count before it
@@ -13,7 +13,7 @@ HAL tries its port on a timer, so a HAL whose host is away sleeps until the host
 
 | File | What it is |
 |---|---|
-| `host_socket.h` | The connected socket to one of the host's programs: from the kernel's device `/dev/host-<name>` where the kernel is a program of the host, and from the vsock port in a VM |
+| `host_socket.h` | The connected socket to one of the host's programs: from the kernel's device `/dev/host-<name>` |
 | `port_news.h` | `PortNews`, the count a HAL reads and waits on |
 | `system_port_news.cpp` | The count read from the property, with bionic's `__system_property_wait` |
 | `fake_port_news.h` | A count a test moves by hand, for the HALs' tests off Android |

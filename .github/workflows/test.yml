@@ -138,10 +138,10 @@ jobs:
               echo "$2=false" >> "$GITHUB_OUTPUT"
             fi
           }
-          part 'dsx/|dsa/host/|subsystems/dsa/(Cargo\.(toml|lock)|deny\.toml|host/|guest/(transport|channeld|ext4)/)' rust
-          part 'dsx/|dsa/host/|subsystems/dsa/(Cargo\.(toml|lock)|host/(core|platform/unix|platform/linux|cli)/|guest/ext4/)' unix
-          part 'dsx/|dsa/(kernel|host)/|subsystems/dsa/(Cargo\.(toml|lock)|host/(core|platform/(unix|macos)|cli)/|guest/ext4/)' macos
-          part 'dsx/|dsa/host/|subsystems/dsa/(Cargo\.(toml|lock)|host/(core|platform/unix|platform/linux)/|guest/ext4/)' linux
+          part 'dsx/|subsystems/dsa/(Cargo\.(toml|lock)|deny\.toml|host/|guest/(transport|channeld|ext4)/)' rust
+          part 'dsx/|subsystems/dsa/(Cargo\.(toml|lock)|host/(core|platform/unix|platform/linux|cli)/|guest/ext4/)' unix
+          part 'dsx/|dsa/kernel/|subsystems/dsa/(Cargo\.(toml|lock)|host/(core|platform/(unix|macos)|cli)/|guest/ext4/)' macos
+          part 'dsx/|subsystems/dsa/(Cargo\.(toml|lock)|host/(core|platform/unix|platform/linux)/|guest/ext4/)' linux
           part 'dsx/protocol/|subsystems/dsa/guest/agent/|\.github/scripts/gradle/' agent
           part 'dsx/|subsystems/dsa/(Cargo\.(toml|lock)|host/(core|cli)/|guest/ext4/)|\.github/scripts/apk/' apk
           part 'dsx/protocol/' protocol
@@ -399,15 +399,6 @@ jobs:
         run: |
           cargo test -p dsa-host-windows --test service -- --nocapture
 
-      # The guest transport's suite over real vsock needs the loopback transport, which
-      # the runner's kernel ships as a module.
-      - name: Run the vsock tests over vsock loopback
-        if: ${{ !cancelled() && runner.os == 'Linux' }}
-        working-directory: subsystems/dsa
-        run: |
-          sudo modprobe vsock_loopback
-          cargo test -p dsa-guest-transport -p dsa-guest-channeld --features vsock-loopback-tests
-
   # The Linux host's compositor in a real Wayland session: a headless compositor stands in
   # for the desktop. With no DSA service to reach, the compositor connects to the display,
   # takes the seat, says it is waiting for the service and keeps running, as it must on a
@@ -447,7 +438,7 @@ jobs:
           done
 
       - name: Run the Linux host's tests
-        run: cargo test --no-fail-fast -p dsa-host-linux -p dsa-host-vm-linux
+        run: cargo test --no-fail-fast -p dsa-host-linux
 
       # A screen reader's view of a task window: a client on a private session bus reads the
       # window's AT-SPI tree and activates its nodes and title bar buttons.
@@ -619,7 +610,7 @@ jobs:
 
       - name: Run the local API and dsa tests over Unix sockets
         if: needs.changes.outputs.unix == 'true'
-        run: cargo test --no-fail-fast -p dsa-host-unix -p dsa-cli -p dsa-host-linux -p dsa-host-vm-linux -p dsa-host-vm
+        run: cargo test --no-fail-fast -p dsa-host-unix -p dsa-cli -p dsa-host-linux
 
       # The transport is in the shared core, whose workspace is not this one.
       - name: Run the transport tests
@@ -662,11 +653,11 @@ jobs:
 
       - name: Lint
         if: ${{ !cancelled() && needs.changes.outputs.macos == 'true' }}
-        run: cargo clippy -p dsa-host-macos -p dsa-host-vm-macos -p dsa-host-kernel -p dsa-cli --all-targets -- -D warnings
+        run: cargo clippy -p dsa-host-macos -p dsa-host-kernel -p dsa-cli --all-targets -- -D warnings
 
       - name: Run the tests
         if: ${{ !cancelled() && needs.changes.outputs.macos == 'true' }}
-        run: cargo test --no-fail-fast -p dsa-host-macos -p dsa-host-vm-macos -p dsa-cli
+        run: cargo test --no-fail-fast -p dsa-host-macos -p dsa-cli
 
       # The lock file as cargo resolved it here, for a change that adds dependencies on
       # a machine that cannot build the macOS host.
@@ -706,11 +697,11 @@ jobs:
         run: |
           image="$RUNNER_TEMP/image"
           mkdir -p "$image"
-          for file in initrd.img system.vhdx data.vhdx; do
+          for file in initrd.img system.vhdx; do
             head -c 4096 /dev/zero > "$image/$file"
           done
           head -c 4096 /dev/zero > "$RUNNER_TEMP/vmlinux"
-          echo '{"version": "0-ci", "arch": "arm64", "kernel_cmdline": "init=/init", "files": {"system.vhdx": {}, "data.vhdx": {}}}' > "$image/image.json"
+          echo '{"version": "0-ci", "arch": "arm64", "kernel_cmdline": "init=/init", "files": {"system.vhdx": {}}}' > "$image/image.json"
           config="$RUNNER_TEMP/dsa-hostd.json"
           echo "{\"image_dir\": \"$image\", \"kernel_process\": {\"program\": \"$PWD/target/release/dsa-kernel\", \"kernel\": \"$RUNNER_TEMP/vmlinux\"}}" > "$config"
           target/release/dsa-hostd check "$config" | tee "$RUNNER_TEMP/check"
@@ -742,106 +733,6 @@ jobs:
           xcrun xcstringstool compile host/platform/macos/settings/Resources/Localizable.xcstrings \
             --output-directory "$RUNNER_TEMP/strings"
           plutil -lint "$RUNNER_TEMP/strings/en.lproj/Localizable.strings" "$RUNNER_TEMP/strings/ko.lproj/Localizable.strings"
-
-  # The Linux host's VM and its ports: the vsock suite over vsock loopback standing in for a
-  # guest, and the launcher against the crosvm DSA ships, under KVM: the runner's own kernel
-  # for the control socket's commands, and the published Android image until its control
-  # daemon connects.
-  linux-vm:
-    name: Test the Linux host's VM under KVM (ubuntu-latest)
-    needs: changes
-    if: needs.changes.outputs.linux == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 120
-    defaults:
-      run:
-        working-directory: subsystems/dsa
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Set up uv
-        uses: astral-sh/setup-uv@v5
-
-      # The dependencies come from this job's target folder of the last develop run.
-      - name: Keep the Rust build between runs
-        uses: Swatinem/rust-cache@v2.9.3
-        with:
-          workspaces: subsystems/dsa -> target
-          key: linux-vm
-          save-if: ${{ github.ref == 'refs/heads/develop' }}
-
-      - name: Keep the VM programs between runs
-        uses: actions/cache@v4
-        with:
-          path: .scratch/vm-programs
-          key: linux-vm-programs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('subsystems/dsa/host/platform/linux/crosvm/**', '.github/scripts/linux-vm/**') }}
-
-      - name: Build crosvm and passt
-        working-directory: .
-        run: bash .github/scripts/linux-vm/build-vm-programs.sh .scratch/vm-programs
-
-      # Where the package puts them, so the package's AppArmor profile lets crosvm and passt
-      # make their sandboxes' user namespaces, as on an installed system.
-      - name: Install the VM programs as the package does
-        working-directory: .
-        run: |
-          sudo install -d /usr/lib/dsa/bin
-          sudo install -m 0755 .scratch/vm-programs/crosvm .scratch/vm-programs/passt /usr/lib/dsa/bin/
-          sudo install -m 0644 subsystems/dsa/host/platform/linux/packaging/apparmor/dsa-vm /etc/apparmor.d/dsa-vm
-          sudo apparmor_parser -r -W /etc/apparmor.d/dsa-vm
-          /usr/lib/dsa/bin/crosvm version
-          echo "DSA_CROSVM=/usr/lib/dsa/bin/crosvm" >> "$GITHUB_ENV"
-
-      # The runner's user gets KVM and vhost-vsock, as a desktop user has them.
-      - name: Load KVM, vhost-vsock and vsock loopback
-        run: |
-          sudo modprobe vhost_vsock
-          sudo modprobe vsock_loopback
-          sudo chmod 666 /dev/kvm /dev/vhost-vsock
-          ls -l /dev/kvm /dev/vhost-vsock
-
-      # With an init that loads the virtio balloon driver and idles, so the VM can be
-      # resized through its balloon.
-      - name: Give crosvm a kernel to boot
-        working-directory: .
-        run: |
-          kernel="$RUNNER_TEMP/vmlinuz"
-          sudo cp "/boot/vmlinuz-$(uname -r)" "$kernel"
-          sudo chmod 644 "$kernel"
-          bash .github/scripts/linux-vm-test/make-test-initrd.sh "$(uname -r)" "$RUNNER_TEMP/test-initrd.img"
-          echo "DSA_CROSVM_TEST_KERNEL=$kernel" >> "$GITHUB_ENV"
-          echo "DSA_CROSVM_TEST_INITRD=$RUNNER_TEMP/test-initrd.img" >> "$GITHUB_ENV"
-
-      # Images are published by the official repository only, so a fork tests with them too.
-      - name: Download the newest published Android image
-        env:
-          GH_TOKEN: ${{ github.token }}
-          OFFICIAL_REPOSITORY: thisisthepy/desktop-subsystem-for-android
-        run: |
-          tag="$(gh release list -R "$OFFICIAL_REPOSITORY" -L 50 --json tagName -q '[.[] | select(.tagName | startswith("android-17") and (endswith("-arm64") | not))][0].tagName')"
-          test -n "$tag" || { echo "no published x86_64 Android 17 image release"; exit 1; }
-          echo "image release: $tag"
-          image="$RUNNER_TEMP/image"
-          mkdir -p "$image"
-          for file in image.json bzImage initrd.img system.vhdx data.vhdx; do
-            gh release download "$tag" -R "$OFFICIAL_REPOSITORY" -p "$file" -D "$image"
-          done
-          ls -l "$image"
-          echo "DSA_CROSVM_TEST_IMAGE=$image" >> "$GITHUB_ENV"
-
-      - name: Build the service and dsa
-        run: cargo build -p dsa-host-linux -p dsa-cli
-
-      - name: Run the tests
-        run: cargo test -p dsa-host-linux -p dsa-host-vm-linux --features dsa-host-vm-linux/vsock-loopback-tests -- --nocapture
-
-      - name: Keep the Android VM's console
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: linux-vm-console
-          path: /tmp/crosvm-test-*/console.log
-          if-no-files-found: ignore
 
   agent:
     name: Test the guest agent (ubuntu-latest)
@@ -1090,7 +981,7 @@ jobs:
     name: Report the test result
     if: always() && needs.approval.result == 'success'
     needs:
-      [approval, changes, repository, rust, macos-host, linux-host, linux-settings, linux-vm, agent, protocol, settings-app, guest-rules]
+      [approval, changes, repository, rust, macos-host, linux-host, linux-settings, agent, protocol, settings-app, guest-rules]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

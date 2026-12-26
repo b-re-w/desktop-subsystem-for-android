@@ -10,7 +10,7 @@
 //! holds it, and neither does any file the host writes in the clear.
 //!
 //! Each boot, before Android unlocks its storage, the guest's control daemon connects to
-//! [`KEYMINT_PORT`], passes the same handshake as the control channel (the boot's secret,
+//! the host by the name [`crate::device_names::KEYMINT`], passes the same handshake as the control channel (the boot's secret,
 //! which only the daemon can read), asks with [`control::KeyMintRootKeyRequest`] and gets
 //! [`control::KeyMintRootKey`]. It hands the key to KeyMint in memory only. The host gives it
 //! once per boot: a second request in the same boot is refused, since the guest's KeyMint asks
@@ -35,10 +35,7 @@ use dsa_transport::Connection;
 
 use crate::host_keys::{load_or_create, HostKeyStore, KeyError, KeyPurpose, Secret};
 
-/// The vsock port the guest's control daemon asks for KeyMint's root key on.
-pub const KEYMINT_PORT: u32 = 5604;
-
-/// How long a connection on the port may take for the handshake and the request.
+/// How long a connection may take for the handshake and the request.
 pub const KEYMINT_WAIT: Duration = Duration::from_secs(10);
 
 /// The root key for this boot, or why there is none.

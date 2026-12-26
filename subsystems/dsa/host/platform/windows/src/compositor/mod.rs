@@ -107,8 +107,8 @@ use crate::guest_address::{self, GuestAddress};
 use crate::guest_listener::{BindFn, GuestBoundListener, GuestSlot};
 use crate::pipe::{current_user_only_sddl, NamedPipeConnector, NamedPipeListener};
 use crate::start_menu::StartMenuSetup;
+use dsa_host_core::device_names as device;
 use dsa_host_core::tasks::{AppInfo, TaskEvent, TaskRequest};
-use dsa_host_core::vsock_ports::device;
 
 /// How long the window manager waits for the service's answer when it reads the settings it
 /// follows.

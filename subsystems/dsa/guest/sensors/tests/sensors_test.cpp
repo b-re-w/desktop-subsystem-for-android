@@ -560,10 +560,10 @@ TEST(fr26_the_wake_lock_goes_a_second_after_the_last_wake_up_event_the_framework
 }
 
 TEST(pr1_a_device_that_is_not_there_is_told_from_one_that_gives_no_connection) {
-    // Not there: the guest is a VM, and the host's program has a vsock port.
+    // Not there: this kernel is no program of a host.
     EXPECT_EQ(dsa::device_ports::connectToDevice("/dev/host-of-nobody"), -1);
     EXPECT_EQ(errno, ENOENT);
-    // There, and no socket from it: an error, not a VM.
+    // There, and no socket from it: another error than a device that is missing.
     EXPECT_EQ(dsa::device_ports::connectToDevice("/dev/null"), -1);
     EXPECT_EQ(errno, ENOTTY);
 }

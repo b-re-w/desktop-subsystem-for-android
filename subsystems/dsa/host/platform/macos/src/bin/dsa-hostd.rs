@@ -147,9 +147,8 @@ mod macos {
             return Err(dsa_host_core::start_failure::no_initrd());
         }
         match &files.system_disk {
-            Some(disk) if disk.is_file() => Ok(()),
-            Some(disk) => Err(format!("{} is not there", disk.display())),
-            None => Err(format!("the image in {} has no system disk", dir.display())),
+            disk if disk.is_file() => Ok(()),
+            disk => Err(format!("{} is not there", disk.display())),
         }?;
         Ok(())
     }

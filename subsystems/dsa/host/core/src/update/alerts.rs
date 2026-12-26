@@ -71,6 +71,9 @@ pub enum AlertKind {
     Applied,
     /// It was not applied; the previous version is still in use.
     Failed,
+    /// It is downloaded and cannot be applied until the computer's disk has more room; the
+    /// previous version is still in use.
+    Waiting,
 }
 
 impl AlertKind {
@@ -80,6 +83,7 @@ impl AlertKind {
             AlertKind::Restart => "restart",
             AlertKind::Applied => "applied",
             AlertKind::Failed => "failed",
+            AlertKind::Waiting => "waiting",
         }
     }
 
@@ -89,6 +93,7 @@ impl AlertKind {
             AlertKind::Restart,
             AlertKind::Applied,
             AlertKind::Failed,
+            AlertKind::Waiting,
         ]
         .into_iter()
         .find(|kind| kind.word() == word)
@@ -140,7 +145,8 @@ pub struct UpdateAlert {
     pub kind: AlertKind,
     /// The version the news is about: the one downloaded, applied, or that failed.
     pub version: String,
-    /// Why it failed, in words a person can act on. Empty for the other kinds.
+    /// Why it failed, or what it waits for, in words a person can act on. Empty for the other
+    /// kinds.
     pub detail: String,
 }
 
@@ -226,13 +232,15 @@ impl UpdateAlert {
             (Subject::Android, AlertKind::Restart) => words.android_restart,
             (Subject::Android, AlertKind::Applied) => words.android_applied,
             (Subject::Android, AlertKind::Failed) => words.android_failed,
-            (Subject::Program, AlertKind::Ready) => words.program_ready,
+            (Subject::Android, AlertKind::Waiting) => words.android_waiting,
+            // DSA's own update is never kept waiting for room; it is downloaded, as this says.
+            (Subject::Program, AlertKind::Ready | AlertKind::Waiting) => words.program_ready,
             (Subject::Program, AlertKind::Restart) => words.program_restart,
             (Subject::Program, AlertKind::Applied) => words.program_applied,
             (Subject::Program, AlertKind::Failed) => words.program_failed,
         };
         let sentence = text.replace("{v}", &self.version);
-        let text = if self.kind == AlertKind::Failed {
+        let text = if matches!(self.kind, AlertKind::Failed | AlertKind::Waiting) {
             with_detail(sentence, self.detail.trim(), lang)
         } else {
             sentence
@@ -257,6 +265,7 @@ struct AlertWords {
     android_restart: (&'static str, &'static str),
     android_applied: (&'static str, &'static str),
     android_failed: (&'static str, &'static str),
+    android_waiting: (&'static str, &'static str),
     program_ready: (&'static str, &'static str),
     program_restart: (&'static str, &'static str),
     program_applied: (&'static str, &'static str),
@@ -281,6 +290,10 @@ fn alert_words(lang: UiLanguage) -> AlertWords {
             ),
             android_applied: ("Android updated", "Android {v} started and is now in use."),
             android_failed: ("Android update failed", "Android {v} was not applied."),
+            android_waiting: (
+                "Android update waits for room",
+                "Android {v} is downloaded, but the disk has too little room to use it. The Android version you have stays in use until there is room.",
+            ),
             program_ready: (
                 "DSA update ready",
                 "DSA {v} is downloaded. It installs when Android is not running; DSA Settings \
@@ -313,6 +326,10 @@ fn alert_words(lang: UiLanguage) -> AlertWords {
             android_failed: (
                 "Android 업데이트에 실패했습니다",
                 "Android {v}을(를) 적용하지 못했습니다.",
+            ),
+            android_waiting: (
+                "Android 업데이트에 디스크 공간이 필요합니다",
+                "Android {v}을(를) 다운로드했지만 디스크 공간이 부족해 아직 사용할 수 없습니다. 공간이 생길 때까지 지금 쓰는 Android 버전을 계속 사용합니다.",
             ),
             program_ready: (
                 "DSA 업데이트가 준비되었습니다",
@@ -350,6 +367,10 @@ fn alert_words(lang: UiLanguage) -> AlertWords {
                 "Android の更新に失敗しました",
                 "Android {v} を適用できませんでした。",
             ),
+            android_waiting: (
+                "Android の更新には空き容量が必要です",
+                "Android {v} をダウンロードしましたが、ディスクの空き容量が足りないため、まだ使用できません。空き容量ができるまで、今の Android のバージョンを使用します。",
+            ),
             program_ready: (
                 "DSA の更新の準備ができました",
                 "DSA {v} をダウンロードしました。Android が実行されていないときにインストール\
@@ -380,6 +401,10 @@ fn alert_words(lang: UiLanguage) -> AlertWords {
             ),
             android_applied: ("Android 已更新", "Android {v} 已启动，现正在使用。"),
             android_failed: ("Android 更新失败", "未能应用 Android {v}。"),
+            android_waiting: (
+                "Android 更新需要更多磁盘空间",
+                "已下载 Android {v}，但磁盘空间不足，暂时无法使用。在有足够空间之前，会继续使用当前的 Android 版本。",
+            ),
             program_ready: (
                 "DSA 更新已就绪",
                 "已下载 DSA {v}。它会在 Android 未运行时安装；也可以在 DSA 设置中立即安装。",
@@ -403,6 +428,10 @@ fn alert_words(lang: UiLanguage) -> AlertWords {
             ),
             android_applied: ("Android 已更新", "Android {v} 已啟動，現正使用中。"),
             android_failed: ("Android 更新失敗", "無法套用 Android {v}。"),
+            android_waiting: (
+                "Android 更新需要更多磁碟空間",
+                "已下載 Android {v}，但磁碟空間不足，暫時無法使用。在有足夠空間之前，會繼續使用目前的 Android 版本。",
+            ),
             program_ready: (
                 "DSA 更新已就緒",
                 "已下載 DSA {v}。它會在 Android 未執行時安裝；您也可以在 DSA 設定中立即安裝。",
@@ -429,6 +458,10 @@ fn alert_words(lang: UiLanguage) -> AlertWords {
                 "Android {v} se inició y ya está en uso.",
             ),
             android_failed: ("Error al actualizar Android", "No se aplicó Android {v}."),
+            android_waiting: (
+                "La actualización de Android necesita espacio",
+                "Se descargó Android {v}, pero no hay espacio suficiente en el disco para usarlo. Se seguirá usando la versión actual de Android hasta que haya espacio.",
+            ),
             program_ready: (
                 "Actualización de DSA lista",
                 "Se descargó DSA {v}. Se instalará cuando Android no esté en ejecución; puede \
@@ -462,6 +495,10 @@ fn alert_words(lang: UiLanguage) -> AlertWords {
             android_failed: (
                 "Échec de la mise à jour d'Android",
                 "Android {v} n'a pas été appliqué.",
+            ),
+            android_waiting: (
+                "La mise à jour d'Android manque d'espace",
+                "Android {v} est téléchargé, mais le disque n'a pas assez d'espace pour l'utiliser. La version actuelle d'Android reste utilisée jusqu'à ce qu'il y ait assez d'espace.",
             ),
             program_ready: (
                 "Mise à jour de DSA prête",
@@ -499,6 +536,10 @@ fn alert_words(lang: UiLanguage) -> AlertWords {
                 "Android-Update fehlgeschlagen",
                 "Android {v} wurde nicht angewendet.",
             ),
+            android_waiting: (
+                "Android-Update benötigt Speicherplatz",
+                "Android {v} wurde heruntergeladen, aber auf dem Datenträger ist zu wenig Platz, um es zu verwenden. Die bisherige Android-Version bleibt in Verwendung, bis genug Platz vorhanden ist.",
+            ),
             program_ready: (
                 "DSA-Update bereit",
                 "DSA {v} wurde heruntergeladen. Es wird installiert, wenn Android nicht \
@@ -534,6 +575,10 @@ fn alert_words(lang: UiLanguage) -> AlertWords {
                 "Falha na atualização do Android",
                 "O Android {v} não foi aplicado.",
             ),
+            android_waiting: (
+                "A atualização do Android precisa de espaço",
+                "O Android {v} foi baixado, mas não há espaço suficiente no disco para usá-lo. A versão atual do Android continua em uso até haver espaço.",
+            ),
             program_ready: (
                 "Atualização do DSA pronta",
                 "O DSA {v} foi baixado. Ele será instalado quando o Android não estiver em \
@@ -564,6 +609,10 @@ fn alert_words(lang: UiLanguage) -> AlertWords {
                 "Android {v} запущен и уже используется.",
             ),
             android_failed: ("Не удалось обновить Android", "Android {v} не применён."),
+            android_waiting: (
+                "Для обновления Android не хватает места",
+                "Android {v} загружен, но на диске недостаточно места, чтобы его использовать. Пока место не появится, будет использоваться текущая версия Android.",
+            ),
             program_ready: (
                 "Обновление DSA готово",
                 "DSA {v} загружен. Он будет установлен, когда Android не запущен; установить \
@@ -596,6 +645,10 @@ fn alert_words(lang: UiLanguage) -> AlertWords {
             android_failed: (
                 "Aggiornamento di Android non riuscito",
                 "Android {v} non è stato applicato.",
+            ),
+            android_waiting: (
+                "L'aggiornamento di Android richiede spazio",
+                "Android {v} è stato scaricato, ma sul disco non c'è abbastanza spazio per usarlo. La versione attuale di Android resta in uso finché non ci sarà spazio.",
             ),
             program_ready: (
                 "Aggiornamento di DSA pronto",
@@ -631,6 +684,10 @@ fn alert_words(lang: UiLanguage) -> AlertWords {
                 "Cập nhật Android không thành công",
                 "Không áp dụng được Android {v}.",
             ),
+            android_waiting: (
+                "Bản cập nhật Android cần thêm dung lượng",
+                "Đã tải xuống Android {v}, nhưng ổ đĩa không đủ dung lượng để dùng phiên bản này. Phiên bản Android hiện tại vẫn được dùng cho đến khi có đủ dung lượng.",
+            ),
             program_ready: (
                 "Bản cập nhật DSA đã sẵn sàng",
                 "Đã tải xuống DSA {v}. Bản cập nhật sẽ được cài đặt khi Android không chạy; \
@@ -661,6 +718,10 @@ fn alert_words(lang: UiLanguage) -> AlertWords {
                 "Android {v} sudah dimulai dan kini digunakan.",
             ),
             android_failed: ("Pembaruan Android gagal", "Android {v} tidak diterapkan."),
+            android_waiting: (
+                "Pembaruan Android memerlukan ruang",
+                "Android {v} sudah diunduh, tetapi ruang disk tidak cukup untuk menggunakannya. Versi Android saat ini tetap digunakan sampai ada cukup ruang.",
+            ),
             program_ready: (
                 "Pembaruan DSA siap",
                 "DSA {v} sudah diunduh. Pembaruan ini diinstal saat Android tidak berjalan; \
@@ -693,6 +754,10 @@ fn alert_words(lang: UiLanguage) -> AlertWords {
             android_failed: (
                 "Android güncellemesi başarısız oldu",
                 "Android {v} uygulanamadı.",
+            ),
+            android_waiting: (
+                "Android güncellemesi için yer gerekiyor",
+                "Android {v} indirildi ancak diskte onu kullanmak için yeterli yer yok. Yeterli yer açılana kadar mevcut Android sürümü kullanılmaya devam edecek.",
             ),
             program_ready: (
                 "DSA güncellemesi hazır",
@@ -888,6 +953,7 @@ mod tests {
                 AlertKind::Restart,
                 AlertKind::Applied,
                 AlertKind::Failed,
+                AlertKind::Waiting,
             ] {
                 out.push(UpdateAlert {
                     detail: "setup ended with 1603".into(),
@@ -922,7 +988,7 @@ mod tests {
                 assert!(text.contains(named), "{lang:?}: {text}");
                 assert_eq!(
                     text.ends_with("setup ended with 1603"),
-                    alert.kind == AlertKind::Failed,
+                    matches!(alert.kind, AlertKind::Failed | AlertKind::Waiting),
                     "{lang:?}: {text}"
                 );
             }

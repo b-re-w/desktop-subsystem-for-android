@@ -39,7 +39,7 @@
 //!                                  programs with theirs (the uninstaller runs it)
 //! dsa-hostd install-image <folder> [<config.json>]
 //!                                  installs the Android image in <folder> (a signed
-//!                                  images.json and its files) through the update checks, for
+//!                                  hosted-images.json and its files) through the update checks, for
 //!                                  `dsa android install-image`; the configuration is the
 //!                                  installed one unless named
 //! dsa-hostd check-setup <folder> [<config.json>]
@@ -585,7 +585,7 @@ mod windows_host {
             &config.machine_root().kernel_disks(),
             dsa_host_core::direct_mapped_disk::worker::current_image(
                 None,
-                config.system_image.clone(),
+                config.configured_image_dir(),
             ),
             Arc::new(|line: &str| eprintln!("{line}")),
         );

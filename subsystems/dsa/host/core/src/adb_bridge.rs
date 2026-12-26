@@ -1,10 +1,10 @@
 //! Developer mode's adb bridge: a TCP port on the host's loopback address whose connections
 //! go to the guest's adbd.
 //!
-//! The guest's adbd listens on vsock port [`GUEST_ADB_PORT`] and nowhere else. The bridge
-//! listens on `127.0.0.1:<port>` only, never on another address, so only programs on this
-//! computer reach it, and copies each connection's bytes both ways to a stream the platform
-//! opens to that vsock port (on Windows a Hyper-V socket). adb then connects with
+//! The guest's adbd listens inside the guest and nowhere else. The bridge listens on
+//! `127.0.0.1:<port>` only, never on another address, so only programs on this computer reach
+//! it, and copies each connection's bytes both ways to a stream of the guest's daemon to adbd
+//! ([`crate::adb_links`]). adb then connects with
 //! `adb connect 127.0.0.1:<port>` and sees an ordinary TCP device.
 //!
 //! The bridge runs while developer mode is on. Dropping it closes the port and every
@@ -19,9 +19,6 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 
 use dsa_transport::stream::shut_down_both_ways;
-
-/// The vsock port the guest's adbd listens on.
-pub const GUEST_ADB_PORT: u32 = 5555;
 
 /// One end of a connection the bridge copies: readable, writable, and able to be cloned and
 /// shut down, so one thread reads it while another writes it and either can end both.

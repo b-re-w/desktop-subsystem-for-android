@@ -2,11 +2,9 @@
 ; The guest's sensors HAL (/vendor/bin/hw/dsa-sensors) runs in the platform's sensors HAL
 ; domain, labelled by vendor_file_contexts, which already lets it serve
 ; android.hardware.sensors.ISensors/default and write the framework's event queue. It reads the
-; host's sensors over vsock, from the host's sensor port; this rule lets it open that
-; connection.
+; host's sensors from the host's sensor port; this rule lets it open that port's device
+; (memory.cil).
 
-(allow hal_sensors_server self (vsock_socket (create connect read write getattr setopt getopt shutdown)))
-; The same where the kernel has a device for it (memory.cil).
 (allow hal_sensors_server dsa_host_sensors_device (chr_file (open read write ioctl getattr)))
 
 ; The framework's sensor service, in system_server, makes the HAL's event queue and its wake

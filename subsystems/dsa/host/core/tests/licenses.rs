@@ -107,6 +107,12 @@ fn nfr7_licence_bundle_lists_every_rust_crate_in_cargo_lock() {
             out_dir.to_str().unwrap(),
             "--master-notice",
             master_notice.to_str().unwrap(),
+            "--hosted-kernel",
+            if cfg!(target_arch = "aarch64") {
+                "arm64"
+            } else {
+                "x86_64"
+            },
         ])
         .status()
         .expect("running generate-licenses.py");

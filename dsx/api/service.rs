@@ -288,7 +288,7 @@ pub use types::HostConnectionKind;
 /// How a user's guest reaches the network.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct NetworkStatus {
-    /// `host`, `nat`, `advanced` or `off`.
+    /// `host` or `off`.
     pub mode: String,
     /// The guest's addresses, IPv4 and IPv6.
     pub addresses: Vec<String>,
@@ -296,8 +296,8 @@ pub struct NetworkStatus {
     pub gateway: String,
     /// Why the network is not what the settings ask for, if it is not.
     pub problem: Option<String>,
-    /// Who answers the guest's DNS queries: [`NetworkStatus::DNS_HOST`],
-    /// [`NetworkStatus::DNS_NETWORK`], or empty when nobody can say yet.
+    /// Who answers the guest's DNS queries: [`NetworkStatus::DNS_HOST`], or empty while the
+    /// guest does not run yet.
     pub dns_resolver: String,
     /// What connects the host, with [`NetworkStatus::HOST`].
     pub connection: types::HostConnectionKind,
@@ -310,18 +310,11 @@ pub struct NetworkStatus {
 impl NetworkStatus {
     /// The host's own network, which the guest's programs use as any program of the host does.
     pub const HOST: &'static str = "host";
-    /// Behind the NAT network the service makes for the VM.
-    pub const NAT: &'static str = "nat";
-    /// On the host's LAN as a device of its own, which only the Linux host's VM can be. Nobody
-    /// can choose it any more.
-    pub const ADVANCED: &'static str = "advanced";
     /// No network, because the guest is not running.
     pub const OFF: &'static str = "off";
     /// The host's resolver answers the guest's names, so the host's hosts file, VPN and DNS
     /// filters apply to the guest's apps.
     pub const DNS_HOST: &'static str = "host";
-    /// The host's resolver does not answer, so the guest asks `dns_servers` itself.
-    pub const DNS_NETWORK: &'static str = "network";
 
     pub fn off() -> NetworkStatus {
         NetworkStatus {
@@ -360,10 +353,6 @@ impl NetworkStatus {
         }
     }
 }
-
-/// Says how a user's guest reaches the network now, given the user's settings: `None` while
-/// it has no network (it is not running). The platform asks its network service.
-pub type NetworkSource = Arc<dyn Fn(&str, &Settings) -> Option<NetworkStatus> + Send + Sync>;
 
 /// How one kind of guest's own settings travel in the local API's settings message: the
 /// fields of it only that guest has. The guest's side supplies it to its part of the service

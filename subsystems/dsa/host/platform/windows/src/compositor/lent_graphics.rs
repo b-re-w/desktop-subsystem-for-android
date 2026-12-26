@@ -299,7 +299,7 @@ impl RendererGraphicsMemory {
         // kernel waits for the renderer to say the header is there.
         let header =
             unsafe { std::slice::from_raw_parts_mut(table.base, UNIT_TABLE_BYTES as usize) };
-        if !write_grants_header(header, new_region_id(), window.window_bytes, 0) {
+        if !write_grants_header(header, new_region_id(), window.window_bytes) {
             return Err(io::Error::other(
                 "the grants table has no room for its header",
             ));

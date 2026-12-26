@@ -3,7 +3,7 @@
 //!
 //! The renderer runs in a process of its own, `dsa-gfx` (see `crate::renderer`), which has it
 //! linked in as a static library; its entry points reach [`Renderer::start`] as the
-//! [`EntryPoints`] table `dsa-gfx` hands over. The guest opens two kinds of stream over vsock,
+//! [`EntryPoints`] table `dsa-gfx` hands over. The guest's kernel opens two kinds of stream,
 //! as on Windows: the command stream (port 5566), and a process pipe (port 5567) for each guest
 //! process that draws. The renderer serves each on a thread of its own. Each task's finished frame is copied on the GPU
 //! into one of the display's dmabufs, or read back where the driver or the desktop cannot take
@@ -13,7 +13,6 @@
 use std::ffi::{c_int, c_void, CString};
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -557,138 +556,4 @@ unsafe extern "C" fn write_stream(user: *mut c_void, buf: *const c_void, count: 
         written += n as usize;
     }
     count.min(c_int::MAX as usize) as c_int
-}
-
-/// How the guest's graphics streams reach this host.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Listen {
-    /// vsock, from the guest's virtio socket device.
-    Vsock,
-    /// Unix sockets named `gfx-<port>.sock` in this folder: a virtual machine monitor that
-    /// proxies the guest's vsock to Unix sockets (cloud-hypervisor, Firecracker) puts them
-    /// there.
-    UnixDir(PathBuf),
-}
-
-impl Listen {
-    /// `DSA_GRAPHICS_SOCKET_DIR` when set, else vsock.
-    pub fn from_env() -> Listen {
-        match std::env::var_os("DSA_GRAPHICS_SOCKET_DIR") {
-            Some(dir) if !dir.is_empty() => Listen::UnixDir(PathBuf::from(dir)),
-            _ => Listen::Vsock,
-        }
-    }
-}
-
-/// A listening socket.
-pub struct Listener {
-    fd: OwnedFd,
-}
-
-impl Listener {
-    pub fn bind(listen: &Listen, port: u32) -> io::Result<Listener> {
-        match listen {
-            Listen::Vsock => {
-                // SAFETY: a new socket, owned from here on.
-                let fd = unsafe {
-                    let raw =
-                        libc::socket(libc::AF_VSOCK, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0);
-                    if raw < 0 {
-                        return Err(io::Error::last_os_error());
-                    }
-                    OwnedFd::from_raw_fd(raw)
-                };
-                // SAFETY: a zeroed sockaddr_vm is valid; the fields are set below.
-                let mut address: libc::sockaddr_vm = unsafe { std::mem::zeroed() };
-                address.svm_family = libc::AF_VSOCK as libc::sa_family_t;
-                address.svm_port = port;
-                address.svm_cid = libc::VMADDR_CID_ANY;
-                // SAFETY: binds the socket to a whole sockaddr_vm.
-                let bound = unsafe {
-                    libc::bind(
-                        fd.as_raw_fd(),
-                        (&address as *const libc::sockaddr_vm).cast(),
-                        std::mem::size_of::<libc::sockaddr_vm>() as libc::socklen_t,
-                    )
-                };
-                if bound != 0 {
-                    return Err(io::Error::last_os_error());
-                }
-                // SAFETY: a bound socket.
-                if unsafe { libc::listen(fd.as_raw_fd(), 16) } != 0 {
-                    return Err(io::Error::last_os_error());
-                }
-                Ok(Listener { fd })
-            }
-            Listen::UnixDir(dir) => {
-                let path = dir.join(format!("gfx-{port}.sock"));
-                let _ = std::fs::remove_file(&path);
-                let listener = std::os::unix::net::UnixListener::bind(&path)?;
-                Ok(Listener {
-                    fd: OwnedFd::from(listener),
-                })
-            }
-        }
-    }
-
-    /// Waits for the next stream.
-    pub fn accept(&self) -> io::Result<OwnedFd> {
-        loop {
-            // SAFETY: accepts on a listening socket; the new descriptor is owned from here.
-            let raw = unsafe {
-                libc::accept4(
-                    self.fd.as_raw_fd(),
-                    std::ptr::null_mut(),
-                    std::ptr::null_mut(),
-                    libc::SOCK_CLOEXEC,
-                )
-            };
-            if raw >= 0 {
-                // SAFETY: a new descriptor no one else owns.
-                return Ok(unsafe { OwnedFd::from_raw_fd(raw) });
-            }
-            let error = io::Error::last_os_error();
-            if error.kind() != io::ErrorKind::Interrupted {
-                return Err(error);
-            }
-        }
-    }
-}
-
-/// Accepts the guest's streams on `port` until the renderer shuts down, serving each on a
-/// thread of its own. `log` hears what went wrong.
-pub fn serve_port(
-    renderer: Arc<Renderer>,
-    listen: Listen,
-    port: u32,
-    log: Arc<dyn Fn(&str) + Send + Sync>,
-) {
-    std::thread::spawn(move || {
-        let listener = match Listener::bind(&listen, port) {
-            Ok(listener) => listener,
-            Err(error) => {
-                log(&format!(
-                    "graphics: cannot listen for the guest on port {port}: {error}"
-                ));
-                return;
-            }
-        };
-        loop {
-            let accepted = listener.accept();
-            if renderer.stopping.load(Ordering::SeqCst) {
-                // The renderer serves no more: the stream closes, and the listener with it.
-                return;
-            }
-            match accepted {
-                Ok(stream) => {
-                    let renderer = renderer.clone();
-                    std::thread::spawn(move || renderer.serve(port, stream));
-                }
-                Err(error) => {
-                    log(&format!("graphics: port {port} stopped: {error}"));
-                    std::thread::sleep(std::time::Duration::from_secs(1));
-                }
-            }
-        }
-    });
 }

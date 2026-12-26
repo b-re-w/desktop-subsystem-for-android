@@ -229,12 +229,9 @@ fn fr10_with_every_window_hidden_the_screen_goes_off_and_deep_idle_dozes() {
     lifecycle.tick(t0 + secs(31), &TIMING);
     assert_eq!(lifecycle.take_acts(), []);
     assert_eq!(lifecycle.state(), SessionState::Active);
-    // The state first, then the word on deep idle.
     lifecycle.guest_idle(true, t0 + secs(40));
-    assert_eq!(
-        lifecycle.take_acts(),
-        [Act::State(SessionState::Dozing), Act::DeepIdle(true)]
-    );
+    assert_eq!(lifecycle.take_acts(), [Act::State(SessionState::Dozing)]);
+    assert!(lifecycle.deep_idle());
 }
 
 #[test]
@@ -247,7 +244,8 @@ fn fr10_a_shown_window_keeps_the_screen_on_and_deep_idle_with_the_screen_on_is_n
     assert!(!lifecycle.tick(t0 + secs(3600), &TIMING));
     assert_eq!(lifecycle.take_acts(), []);
     lifecycle.guest_idle(true, t0 + secs(3600));
-    assert_eq!(lifecycle.take_acts(), [Act::DeepIdle(true)]);
+    assert_eq!(lifecycle.take_acts(), []);
+    assert!(lifecycle.deep_idle());
     assert_eq!(lifecycle.state(), SessionState::Active);
     // Hidden again, the doze delay counts from then.
     assert!(!lifecycle.windows_shown(false, t0 + secs(3600)));
@@ -265,11 +263,7 @@ fn fr10_showing_a_window_while_dozing_makes_the_session_active_at_once() {
     lifecycle.wake();
     assert_eq!(
         lifecycle.take_acts(),
-        [
-            Act::DeepIdle(false),
-            Act::Screen(true),
-            Act::State(SessionState::Active),
-        ]
+        [Act::Screen(true), Act::State(SessionState::Active),]
     );
     // The word on windows is kept while no guest runs, and wakes nothing.
     let mut stopped = Lifecycle::new(t0);
@@ -282,10 +276,12 @@ fn fr10_the_guest_leaving_deep_idle_for_maintenance_keeps_the_session_dozing() {
     let t0 = Instant::now();
     let mut lifecycle = dozing(t0, &TIMING);
     lifecycle.guest_idle(false, t0 + secs(100));
-    assert_eq!(lifecycle.take_acts(), [Act::DeepIdle(false)]);
+    assert_eq!(lifecycle.take_acts(), []);
+    assert!(!lifecycle.deep_idle());
     assert_eq!(lifecycle.state(), SessionState::Dozing);
     lifecycle.guest_idle(true, t0 + secs(110));
-    assert_eq!(lifecycle.take_acts(), [Act::DeepIdle(true)]);
+    assert_eq!(lifecycle.take_acts(), []);
+    assert!(lifecycle.deep_idle());
     assert_eq!(lifecycle.state(), SessionState::Dozing);
 }
 
@@ -326,11 +322,7 @@ fn fr10_with_freezing_chosen_a_dozing_guest_is_frozen_and_a_shown_window_thaws_i
     lifecycle.wake();
     assert_eq!(
         lifecycle.take_acts(),
-        [
-            Act::DeepIdle(false),
-            Act::Screen(true),
-            Act::State(SessionState::Active),
-        ]
+        [Act::Screen(true), Act::State(SessionState::Active),]
     );
 }
 
@@ -448,10 +440,8 @@ fn fr10_a_window_shown_during_a_stall_ends_the_doze_it_interrupted() {
     lifecycle.take_acts();
     assert!(lifecycle.windows_shown(true, t0 + secs(170)));
     lifecycle.wake();
-    assert_eq!(
-        lifecycle.take_acts(),
-        [Act::DeepIdle(false), Act::Screen(true)]
-    );
+    assert_eq!(lifecycle.take_acts(), [Act::Screen(true)]);
+    assert!(!lifecycle.deep_idle());
     assert_eq!(lifecycle.state(), SessionState::Stalled);
     lifecycle.prerequisite(None, t0 + secs(180));
     assert_eq!(
@@ -583,10 +573,8 @@ fn fr2_a_new_start_forgets_the_last_boot_and_its_agent() {
     lifecycle.stopped();
     lifecycle.take_acts();
     lifecycle.starting();
-    assert_eq!(
-        lifecycle.take_acts(),
-        [Act::State(SessionState::Starting), Act::DeepIdle(false)]
-    );
+    assert_eq!(lifecycle.take_acts(), [Act::State(SessionState::Starting)]);
+    assert!(!lifecycle.deep_idle());
     assert!(!lifecycle.booted());
     assert!(!lifecycle.agent_connected());
     lifecycle.launched(t0 + secs(1000));

@@ -1697,7 +1697,7 @@ pub const ADOPTION_WAIT: Duration = Duration::from_secs(60);
 pub enum WindowManagerLeft {
     /// It said Stop: it is stopping, or Android stopped.
     Stopped,
-    /// It said the VM the renderer served is gone.
+    /// It said the guest the renderer served is gone.
     VmGone,
     /// Its connection broke without a word: it crashed, or was ended from outside.
     Lost,
@@ -1705,7 +1705,7 @@ pub enum WindowManagerLeft {
 
 /// How long a renderer whose window manager left as `left` waits for the next one to take it
 /// over; `None` when it ends at once. Only a window manager that was lost leaves work for the
-/// next one: one that stopped the renderer, or whose VM is gone, wants no renderer kept.
+/// next one: one that stopped the renderer, or whose guest is gone, wants no renderer kept.
 pub fn adoption_wait(left: WindowManagerLeft) -> Option<Duration> {
     match left {
         WindowManagerLeft::Lost => Some(ADOPTION_WAIT),
@@ -1761,18 +1761,18 @@ pub fn adopted_line(process_id: u32) -> String {
     )
 }
 
-/// Which guest VM a renderer serves, and whether it should end because that VM is gone.
+/// Which guest a renderer serves, and whether it should end because that guest is gone.
 ///
-/// A renderer that served a VM keeps what that VM's guests left behind after they are gone:
+/// A renderer that served a guest keeps what that guest's programs left behind after they are gone:
 /// on the owner's PC (Intel Arc) its private memory read 336 and then 456 MiB with no guest
 /// connected, where a fresh renderer starts at 199 MiB, and one renderer served two Android
-/// boots in a row. When the window manager says the VM is gone (no VM, or another one), the
-/// renderer ends and the window manager starts a fresh one, which the next VM's guests
-/// connect to as they do after a renderer crash.
+/// boots in a row. When the window manager says the guest is gone (none, or another one), the
+/// renderer ends and the window manager starts a fresh one, which the next guest's
+/// programs connect to as they do after a renderer crash.
 #[derive(Debug, Default)]
 pub struct ServedVm {
     served: Option<String>,
-    /// A new window manager took the renderer over and has not said which VM it sees yet.
+    /// A new window manager took the renderer over and has not said which guest it sees yet.
     adopted: bool,
 }
 
@@ -1781,23 +1781,23 @@ impl ServedVm {
         ServedVm::default()
     }
 
-    /// A new window manager took the renderer over. It does not know the VM for its first
-    /// moments, so until it names one, "no VM" is not taken as the VM being gone: the renderer
+    /// A new window manager took the renderer over. It does not know the guest for its first
+    /// moments, so until it names one, "no guest" is not taken as the guest being gone: the renderer
     /// would end, and the guest lose everything it made in it, for a window manager that only
-    /// had not looked yet. A VM it names is taken as from the first one.
+    /// had not looked yet. A guest it names is taken as from the first one.
     pub fn adopted(&mut self) {
         self.adopted = true;
     }
 
-    /// Whether a window manager took the renderer over and has not named a VM yet: until it
-    /// does, the renderer keeps serving the VM it served.
+    /// Whether a window manager took the renderer over and has not named a guest yet: until it
+    /// does, the renderer keeps serving the guest it served.
     pub fn awaits_vm(&self) -> bool {
         self.adopted
     }
 
-    /// The window manager says the guest VM is now `vm` (`None`: there is none). True when
-    /// the VM this renderer served is gone, so it should end. A renderer that has not served
-    /// a VM yet takes this one.
+    /// The window manager says the guest is now `vm` (`None`: there is none). True when
+    /// the guest this renderer served is gone, so it should end. A renderer that has not served
+    /// a guest yet takes this one.
     pub fn told(&mut self, vm: Option<&str>) -> bool {
         if self.adopted {
             if vm.is_none() {
@@ -1817,11 +1817,11 @@ impl ServedVm {
     }
 }
 
-/// The guest VM a window manager tells its renderer of after it asked the service: `known` is
+/// The guest a window manager tells its renderer of after it asked the service: `known` is
 /// the one it told last, and `read` what the service said (`None`: the service could not be
 /// asked, or did not answer in time). A service that does not answer says nothing about the
-/// VM, so the VM stays: on the owner's PC the service timed out once, the window manager took
-/// that as no VM, and the renderer, told its VM was gone, ended under a VM that still ran, and
+/// guest, so it stays: on the owner's PC the service timed out once, the window manager took
+/// that as no guest, and the renderer, told its guest was gone, ended under one that still ran, and
 /// with it everything Android's apps had drawn.
 pub fn vm_after_asking<T>(known: Option<T>, read: Option<Option<T>>) -> Option<T> {
     match read {

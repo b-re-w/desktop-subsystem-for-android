@@ -117,9 +117,6 @@ if ($Version -match '^(\d+)\.(\d+)\.(\d+)-dev\.(\d+)$') {
 $rustTarget = if ($Arch -eq "arm64") { "aarch64-pc-windows-msvc" } else { "x86_64-pc-windows-msvc" }
 # The kernel's file in the package: the ELF image the kernel's build links, for either processor.
 $kernelName = "vmlinux"
-# The kernel an image of the package's processor carries for a VM, which a bundled image keeps
-# among its files (the service checks that every file image.json names is there).
-$imageKernelName = if ($Arch -eq "arm64") { "Image" } else { "bzImage" }
 
 $localGraphics = if ($Arch -eq "arm64") { "build-host-arm64" } else { "build-host" }
 
@@ -254,7 +251,10 @@ $imageManifest = $ImageDir -and (Test-Path (Join-Path $ImageDir "image.json"))
 if ($imageManifest) {
     $image = Get-Content -Raw (Join-Path $ImageDir "image.json") | ConvertFrom-Json
     foreach ($name in @($image.files.PSObject.Properties.Name)) {
-        if ($name -notin @("disk.vhdx", "system.vhdx", "data.vhdx", "initrd.img", "apps.zip", $imageKernelName, "NOTICE.html.gz", "NOTICE.xml.gz", "NOTICE.txt")) {
+        if ($name -in @("bzImage", "Image")) {
+            throw "the image in $ImageDir holds a kernel ($name) for a VM, so it is one for DSA 1.0 to 1.2, which this DSA cannot start"
+        }
+        if ($name -notin @("system.vhdx", "initrd.img", "apps.zip", "NOTICE.html.gz", "NOTICE.xml.gz", "NOTICE.txt")) {
             throw "image.json names $name, which this package does not know how to install"
         }
         if (-not (Test-Path (Join-Path $ImageDir $name))) { throw "$ImageDir has no $name" }
@@ -403,9 +403,6 @@ $defines += @("-d", "WinFspMsi=$winfspMsi")
 if ($ImageDir) { $defines += @("-d", "ImageDir=$ImageDir", "-d", "ImageVersion=$ImageVersion") }
 if ($imageManifest) {
     $defines += @("-d", "ImageManifest=1")
-    # An image of one disk (disk.vhdx), or of a system image and a data disk template.
-    if ($image.files.PSObject.Properties.Name -contains "system.vhdx") { $defines += @("-d", "ImageSplitDisks=1") }
-    if ($image.files.PSObject.Properties.Name -contains $imageKernelName) { $defines += @("-d", "ImageKernel=$imageKernelName") }
     # The list of the image's apps, which an image from before the list has not.
     if ($image.files.PSObject.Properties.Name -contains "apps.zip") { $defines += @("-d", "ImageApps=1") }
     foreach ($noticeCandidate in @("NOTICE.html.gz", "NOTICE.xml.gz", "NOTICE.txt")) {

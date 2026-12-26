@@ -16,7 +16,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use dsx_api::update::download::{download_checked, DownloadFailure, Expected};
 use serde::{Deserialize, Serialize};
@@ -25,6 +25,7 @@ use super::manifest::{is_plain_name, ImageEntry, Manifest};
 use super::policy::{check_for, InstalledImage};
 use super::versions::{self, Channel, ChooseError, VersionReport};
 use super::UpdateError;
+use crate::direct_mapped_disk::MissingRoom;
 
 pub use dsx_api::update::download::{Fetch, FileFetch};
 
@@ -202,6 +203,8 @@ pub enum Recovery {
         broken: InstalledImage,
         current: InstalledImage,
     },
+    /// The current image is one DSA 1.0 to 1.2 ran in a VM, and there is no other here yet.
+    ForAVm { image: InstalledImage },
     /// The current image is broken and no other image is usable or named.
     NothingBetter { broken: InstalledImage },
 }
@@ -217,13 +220,34 @@ fn is_vhdx(path: &Path) -> bool {
 }
 
 /// The guest architecture this host runs, as an image's `image.json` names it in `arch`:
-/// `x86_64` on an x86_64 host, `arm64` on an ARM64 host. A VM runs only a guest of the
-/// host's own architecture.
+/// `x86_64` on an x86_64 host, `arm64` on an ARM64 host. Android's code runs on
+/// the host's processor, so the two are the same.
 pub fn guest_arch() -> &'static str {
     match std::env::consts::ARCH {
         "aarch64" => "arm64",
         other => other,
     }
+}
+
+/// Whether an image's `image.json`, `manifest`, says the image was made for a VM, as those of DSA
+/// 1.0 to 1.2 were: it holds the VM's own kernel, and names no mount table for a start on the
+/// kernel process.
+fn made_for_a_vm(manifest: &serde_json::Value) -> bool {
+    manifest["files"]
+        .as_object()
+        .is_some_and(|files| files.contains_key("bzImage") || files.contains_key("Image"))
+        && manifest["direct_mapped"]
+            .get("hosted_fstab_suffix")
+            .is_none()
+}
+
+/// Whether the image folder `dir` holds an image of DSA 1.0 to 1.2, which ran Android in a VM.
+/// This DSA cannot start one.
+pub fn image_is_for_a_vm(dir: &Path) -> bool {
+    fs::read(dir.join("image.json"))
+        .ok()
+        .and_then(|text| serde_json::from_slice(&text).ok())
+        .is_some_and(|manifest| made_for_a_vm(&manifest))
 }
 
 /// Whether the image folder `dir` holds files Android can boot from. An image with an
@@ -234,7 +258,7 @@ pub fn guest_arch() -> &'static str {
 /// images named their architecture is taken as it is: each architecture reads its own
 /// image list, so it only ever downloaded images of its own architecture.
 /// An older image without an `image.json` has at least one disk, and every disk in it is a
-/// VHDX file.
+/// VHDX file. An image made for a VM ([`image_is_for_a_vm`]) is not one this DSA boots.
 pub fn image_is_usable(dir: &Path) -> bool {
     let is_disk = |name: &str| name.to_ascii_lowercase().ends_with(".vhdx");
     match fs::read(dir.join("image.json")) {
@@ -245,6 +269,9 @@ pub fn image_is_usable(dir: &Path) -> bool {
             let Some(files) = manifest["files"].as_object() else {
                 return false;
             };
+            if made_for_a_vm(&manifest) {
+                return false;
+            }
             if manifest
                 .get("arch")
                 .is_some_and(|arch| arch.as_str() != Some(guest_arch()))
@@ -300,6 +327,28 @@ pub struct ImageStore {
     /// The current image that was given up because its files were damaged, and why
     /// ([`ImageStore::lose`]).
     lost: Mutex<Option<(String, String)>>,
+    /// What knows which images have the copy a start needs ([`ImageStore::start_with`]).
+    copies: Mutex<Option<Weak<dyn StartCopies>>>,
+}
+
+/// Knows which images have the copy of their system disk that a start boots, and makes them.
+pub trait StartCopies: Send + Sync {
+    /// Whether the copy of the image `version` in `dir` is made.
+    fn is_there(&self, version: &str, dir: &Path) -> bool;
+    /// The room the copy of `version` lacked when it was last to be made, if that is why it is
+    /// not there.
+    fn missing_room(&self, version: &str) -> Option<MissingRoom>;
+    /// Makes the current image's copy, `version`'s, in the background when it could not be made
+    /// before.
+    fn try_again(&self, version: &str);
+}
+
+/// The image a start of Android boots ([`ImageStore::start_image`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StartImage {
+    pub image: InstalledImage,
+    /// The current image, when that is not the one booted: a new one that waits for its copy.
+    pub waiting: Option<InstalledImage>,
 }
 
 /// Told the Android versions a store offers.
@@ -373,6 +422,7 @@ impl ImageStore {
             others: None,
             before_current: OnceLock::new(),
             lost: Mutex::default(),
+            copies: Mutex::new(None),
         };
         if !store.state_path().exists() {
             if !is_plain_name(&installed.version) {
@@ -482,7 +532,7 @@ impl ImageStore {
     pub fn is_current_without_files(&self, state: &State, image: &ImageEntry) -> bool {
         image.version == state.current.version
             && image.android_major == state.current.android_major
-            && !self.has_image(&image.version)
+            && !self.image_dir(&image.version).is_dir()
     }
 
     /// Removes the store's own folder of the image named `version`, and rings the bells of
@@ -494,10 +544,42 @@ impl ImageStore {
         self.changed.ring();
     }
 
-    /// Whether the image named `version` has its files here. An installer that bundles no
-    /// image records a first image by name only, and nothing can boot from that.
+    /// Whether the image named `version` is here for a start to boot. An installer that bundles no
+    /// image records a first image by name only, and nothing can boot from that; nor does this DSA
+    /// boot an image an earlier one ran in a VM ([`image_is_for_a_vm`]).
     pub fn has_image(&self, version: &str) -> bool {
-        self.image_dir(version).is_dir()
+        let dir = self.image_dir(version);
+        dir.is_dir() && !image_is_for_a_vm(&dir)
+    }
+
+    /// The current image, when it is one DSA 1.0 to 1.2 ran in a VM: this DSA was installed over
+    /// that one, and has no image of its own yet. It stays current, with its files, until an image
+    /// this DSA can start takes its place, so going back to the DSA before still finds it.
+    pub fn image_for_a_vm(&self) -> Option<InstalledImage> {
+        let current = self.state().ok()?.current;
+        image_is_for_a_vm(&self.image_dir(&current.version)).then_some(current)
+    }
+
+    /// What a new image has to be newer than: the current image, or, while that one is not here for
+    /// a start to boot ([`has_image`](Self::has_image)), only its Android major. Its revision then
+    /// says nothing: an image of DSA 1.2 can carry a higher one than the newest image for this DSA.
+    /// The major still counts, since the user's data was written by it and Android cannot read data
+    /// of a newer major.
+    pub(super) fn to_be_newer_than(&self, state: &State) -> InstalledImage {
+        if self.has_image(&state.current.version) {
+            return state.current.clone();
+        }
+        InstalledImage {
+            build: 0,
+            ..state.current.clone()
+        }
+    }
+
+    /// Whether a new image has to wait for the current one's trial
+    /// ([`State::trial_holds_updates`]). The trial of an image that no start boots here never ends,
+    /// so it holds nothing.
+    pub(super) fn trial_holds_updates(&self, state: &State) -> bool {
+        state.trial_holds_updates() && self.has_image(&state.current.version)
     }
 
     fn schemas_path(&self) -> PathBuf {
@@ -583,10 +665,99 @@ impl ImageStore {
     /// the current image is only a name (`none`, from an installer without an image), whose
     /// files are not here.
     pub fn installed_version(&self) -> Option<String> {
-        self.state()
+        self.start_image()
             .ok()
-            .map(|state| state.current.version)
+            .map(|start| start.image.version)
             .filter(|version| self.has_image(version))
+    }
+
+    /// Asks `copies` from now on which images have the copy a start needs. Returns the bells that
+    /// it rings when that changed. Without this every image counts as having it.
+    pub fn start_with(&self, copies: Weak<dyn StartCopies>) -> Arc<crate::queue::Bells> {
+        *self.copies.lock().unwrap_or_else(|e| e.into_inner()) = Some(copies);
+        Arc::clone(&self.changed)
+    }
+
+    fn copies(&self) -> Option<Arc<dyn StartCopies>> {
+        let copies = self.copies.lock().unwrap_or_else(|e| e.into_inner());
+        copies.as_ref()?.upgrade()
+    }
+
+    /// Whether the image `version` has the copy a start needs.
+    pub fn has_copy(&self, version: &str) -> bool {
+        self.copies()
+            .is_none_or(|copies| copies.is_there(version, &self.image_dir(version)))
+    }
+
+    /// The image before the current one, while the current one is on trial and this DSA can start
+    /// Android from the one before: it is here, and talks to this DSA.
+    pub fn image_before(&self, state: &State) -> Result<Option<InstalledImage>, UpdateError> {
+        let before = state.previous.as_ref().filter(|before| {
+            state.on_trial
+                && before.version != state.current.version
+                && self.has_image(&before.version)
+        });
+        let Some(before) = before else {
+            return Ok(None);
+        };
+        let problem = self.way_back_problem(dsa_protocol::SCHEMA_HASH_HEX)?;
+        Ok(problem.is_none().then(|| before.clone()))
+    }
+
+    /// The image a start boots now: the current one, or, while a new one on trial has no copy to
+    /// start from yet, the one before it, whose copy is there. With no such image it is the
+    /// current one, whose copy the start then makes, or says why it cannot.
+    pub fn start_image(&self) -> Result<StartImage, UpdateError> {
+        let state = self.state()?;
+        let before = if self.has_copy(&state.current.version) {
+            None
+        } else {
+            (self.image_before(&state)?).filter(|before| self.has_copy(&before.version))
+        };
+        Ok(match before {
+            Some(image) => StartImage {
+                image,
+                waiting: Some(state.current),
+            },
+            None => StartImage {
+                image: state.current,
+                waiting: None,
+            },
+        })
+    }
+
+    /// [`start_image`](Self::start_image) for a start that was already decided to boot `version`:
+    /// that image, while it is one of the two a start may boot. A copy made in between does not
+    /// change what a start boots.
+    pub fn start_image_as(&self, version: &str) -> Result<StartImage, UpdateError> {
+        let state = self.state()?;
+        if state.current.version == version {
+            return Ok(StartImage {
+                image: state.current,
+                waiting: None,
+            });
+        }
+        match self.image_before(&state)? {
+            Some(image) if image.version == version => Ok(StartImage {
+                image,
+                waiting: Some(state.current),
+            }),
+            _ => self.start_image(),
+        }
+    }
+
+    /// The room the copy of `version` lacks, when that is what keeps Android from starting from
+    /// it.
+    pub fn missing_room(&self, version: &str) -> Option<MissingRoom> {
+        self.copies()?.missing_room(version)
+    }
+
+    /// Has the copy of `version`, the current image, made in the background if it is not there,
+    /// also when it could not be made before.
+    pub fn make_copy_again(&self, version: &str) {
+        if let Some(copies) = self.copies() {
+            copies.try_again(version);
+        }
     }
 
     pub fn state(&self) -> Result<State, UpdateError> {
@@ -674,7 +845,7 @@ impl ImageStore {
     /// with no image to go back to ([`State::failed_trial`]), which a newer image replaces.
     pub fn trial_in_the_way(&self) -> Result<Option<String>, UpdateError> {
         let state = self.state()?;
-        Ok(state.trial_holds_updates().then(|| {
+        Ok(self.trial_holds_updates(&state).then(|| {
             format!(
                 "{} is still on trial: it is kept once Android has finished starting from it",
                 state.current.version
@@ -705,7 +876,7 @@ impl ImageStore {
         let again = self.is_current_without_files(&state, image);
         if !again {
             check_for(
-                &state.current,
+                &self.to_be_newer_than(&state),
                 image,
                 manifest,
                 &state.failed,
@@ -990,7 +1161,7 @@ impl ImageStore {
 
     /// Forgets the failures whose recorded reason says the host, not the image, kept the image
     /// from starting ([`crate::start_failure::host_side_reason`]), so they are downloaded and
-    /// tried again. A host's service calls this when it starts on a computer that can run VMs
+    /// tried again. A host's service calls this when it starts on a computer that can run Android
     /// again: an older build, or one that could not tell the sides apart, blamed those images
     /// for the computer's fault, and the user would otherwise be left with no image to start.
     /// One of them still on this computer is put back on trial at once
@@ -1064,7 +1235,7 @@ impl ImageStore {
     /// the store ([`open_as`](Self::open_as)) and its service started, the user chose its
     /// version again
     /// ([`choose_retrying`](Self::choose_retrying)), or the host that kept it from starting can
-    /// run VMs again ([`forget_host_failures`](Self::forget_host_failures)). It boots on trial
+    /// run Android again ([`forget_host_failures`](Self::forget_host_failures)). It boots on trial
     /// as a new image does, at the next start of Android, or at once where the service
     /// restarts an Android that shows no app window, and goes back again if it fails again.
     ///
@@ -1100,13 +1271,15 @@ impl ImageStore {
     /// ([`State::failed_trial`]) is replaced by the installer's image even when that one is
     /// older, as long as it is not of a lower major: it comes with this DSA, so this DSA can
     /// talk to it, and installing DSA again is then a way out. The failed image is recorded as
-    /// failed, and the previous image stays, as the last one that started here. The failed
-    /// image's files are removed unless it is newer than the installer's image, which keeps it
+    /// failed, and the previous image stays, as the last one that started here. An image of DSA 1.0
+    /// to 1.2 ([`image_for_a_vm`](Self::image_for_a_vm)) is replaced the same way, whatever its
+    /// revision, since this DSA cannot start it; its files stay until the new image has booted. The
+    /// failed image's files are removed unless it is newer than the installer's image, which keeps it
     /// to be tried again by the next build ([`retry_kept_image`](Self::retry_kept_image)).
     pub fn adopt_bundled(&self, bundled: &InstalledImage) -> Result<bool, UpdateError> {
         let mut state = self.state()?;
         let failed_trial = state.failed_trial().map(str::to_string);
-        let newer = bundled.order() > state.current.order();
+        let newer = bundled.order() > self.to_be_newer_than(&state).order();
         let instead_of_failed =
             failed_trial.is_some() && bundled.android_major >= state.current.android_major;
         if !(newer || instead_of_failed)
@@ -1152,12 +1325,23 @@ impl ImageStore {
     /// (the newest), or the image the installer put there. With none of those usable, it goes
     /// back to the installer's image by name, so that an installation without an image
     /// downloads its first one rather than waiting on files that will never boot.
+    ///
+    /// An image of DSA 1.0 to 1.2 ([`image_for_a_vm`](Self::image_for_a_vm)) is whole, but no start
+    /// here boots it. Another image takes its place only when it is not of an older major, which
+    /// could not read the user's data; with none, it stays current until the service has downloaded
+    /// one.
     pub fn recover(&self, installed: &InstalledImage) -> Result<Recovery, UpdateError> {
         let mut state = self.state()?;
         if image_is_usable(&self.image_dir(&state.current.version)) {
             return Ok(Recovery::Usable);
         }
         let broken = state.current.clone();
+        let for_a_vm = image_is_for_a_vm(&self.image_dir(&broken.version));
+        let oldest_major = if for_a_vm && !state.older_allowed {
+            broken.android_major
+        } else {
+            0
+        };
         let mut candidates: Vec<InstalledImage> = state.previous.iter().cloned().collect();
         let mut others = self.complete_images();
         others.sort_by_key(|image| std::cmp::Reverse(image.order()));
@@ -1167,12 +1351,14 @@ impl ImageStore {
         // tried again ([`retry_kept_image`](Self::retry_kept_image)).
         let usable = candidates.into_iter().find(|image| {
             image.version != broken.version
+                && image.android_major >= oldest_major
                 && !state.failed.contains(&image.version)
                 && is_plain_name(&image.version)
                 && image_is_usable(&self.image_dir(&image.version))
         });
         let next = match usable {
             Some(image) => image,
+            None if for_a_vm => return Ok(Recovery::ForAVm { image: broken }),
             None if broken.version != installed.version && is_plain_name(&installed.version) => {
                 installed.clone()
             }
@@ -1224,7 +1410,7 @@ impl ImageStore {
     /// not newer, would never be moved to, so none is kept for that.
     fn retry_candidate(&self, state: &State) -> Option<InstalledImage> {
         let target = target_of(state, &supported_of(state))?;
-        let current = state.current.order();
+        let current = self.to_be_newer_than(state).order();
         self.complete_images()
             .into_iter()
             .filter(|image| {
@@ -1265,7 +1451,7 @@ impl ImageStore {
         let Some(kept) = self.retry_candidate(state) else {
             return;
         };
-        let current = state.current.order();
+        let current = self.to_be_newer_than(state).order();
         for image in Self::complete_images_in(&self.root.join("images")) {
             if image.version != kept.version
                 && image.android_major == kept.android_major
@@ -1281,14 +1467,21 @@ impl ImageStore {
     }
 
     /// Removes the images other than the current one, the previous one and the one kept to be
-    /// tried again ([`retry_candidate`](Self::retry_candidate)).
+    /// tried again ([`retry_candidate`](Self::retry_candidate)). A previous image that DSA 1.0 to
+    /// 1.2 ran in a VM goes too: nothing here goes back to it.
     fn remove_others(&self, state: &State) {
         let Ok(entries) = fs::read_dir(self.root.join("images")) else {
             return;
         };
         let kept = self.retry_candidate(state);
         let keep: Vec<&str> = std::iter::once(state.current.version.as_str())
-            .chain(state.previous.as_ref().map(|p| p.version.as_str()))
+            .chain(
+                state
+                    .previous
+                    .as_ref()
+                    .map(|p| p.version.as_str())
+                    .filter(|version| !image_is_for_a_vm(&self.image_dir(version))),
+            )
             .chain(kept.as_ref().map(|image| image.version.as_str()))
             .collect();
         for entry in entries.flatten() {

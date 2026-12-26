@@ -68,7 +68,7 @@ fn nfr5_an_images_own_disk_goes_only_once_the_note_of_the_other_is_on_the_disk()
     fs::create_dir_all(&image).unwrap();
     let own = image.join("system.img");
     fs::write(&own, b"compressed").unwrap();
-    let store = Store::raw(&copies);
+    let store = Store::new(&copies);
     let ready = Ready {
         path: store.path("16.0.1"),
         disk_bytes: 4,

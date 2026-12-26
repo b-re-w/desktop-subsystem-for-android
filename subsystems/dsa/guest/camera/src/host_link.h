@@ -1,7 +1,7 @@
 // Copyright 2026 The DSA Authors
 // SPDX-License-Identifier: Apache-2.0
 //
-// The camera HAL's connections to the host's camera port (vsock 5572). The provider keeps one
+// The camera HAL's connections to the host's camera port. The provider keeps one
 // open that hears the host's camera list each time it changes (CameraListFollower); a session
 // holds one for its camera while it streams, with a thread of the link's own that reads the
 // host's pictures and answers.
@@ -23,9 +23,6 @@
 #include "shared_frames.h"
 
 namespace dsa::camera {
-
-// The vsock port of the host's cameras.
-constexpr uint32_t kCameraPort = 5572;
 
 // Connects to the camera port and passes the handshake. Returns the socket, with the host's
 // camera list next on it, or -1 when the host is not there (its window manager is not

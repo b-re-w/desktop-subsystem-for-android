@@ -14,9 +14,9 @@
 //! timer. When it holds none, nothing it can hear of will give anything back, and it ends and
 //! reports the failure instead of waiting for nothing.
 //!
-//! A listener can know more than that: one that follows the guest's VM fails the same way for
-//! as long as the VM stays (a bind the system refuses for that VM), and knows that another VM
-//! ends it. Running out of handles or memory fails the same way too, but another VM does not
+//! A listener can know more than that: one that follows the guest fails the same way for
+//! as long as the guest stays (a bind the system refuses for that guest), and knows that another guest
+//! ends it. Running out of handles or memory fails the same way too, but another guest does not
 //! end that; one of the loop's own connections ending does. So [`after_failure`] has the
 //! listener ring the loop when what it knows of changes ([`Listener::watch_accept_again`]) and
 //! sleeps until the first of the three: that ring, one of its connections ending, or the stop.
@@ -614,8 +614,8 @@ mod tests {
         );
     }
 
-    /// A listener that follows the VM also fails when the process runs out of handles or
-    /// memory, which another VM does not end and one of the port's own connections ending does.
+    /// A listener that follows the guest also fails when the process runs out of handles or
+    /// memory, which another guest does not end and one of the port's own connections ending does.
     #[test]
     fn nfr3_a_port_whose_listener_watches_its_failure_also_tries_again_when_one_of_its_connections_ends(
     ) {
@@ -634,7 +634,7 @@ mod tests {
             "the port tried again while nothing it can hear of had changed"
         );
 
-        // The connection ends and gives back what it held, while the VM stays: the port tries
+        // The connection ends and gives back what it held, while the guest stays: the port tries
         // once more, and takes its ring back from the listener.
         run.taken.lock().unwrap().clear();
         accepted(&script, 3);

@@ -4,8 +4,8 @@ import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 
 /**
- * Where the host said to write a layout's document: [length] bytes from [offset] of the memory
- * the host shares for print documents, whose header carries [regionId].
+ * Where the host said to write a layout's document: the memory of the document [regionId], which
+ * the agent makes, with [length] bytes from [offset] for it.
  */
 data class DocumentSlot(val regionId: Long, val offset: Long, val length: Long)
 
@@ -19,9 +19,7 @@ sealed interface Pdf {
 }
 
 /**
- * Memory a layout's document is read into where the host reads it.
- *
- * The slot of the memory the host shares is one piece of room. So is the memory of a document's
+ * Memory a layout's document is read into where the host reads it: the memory of the document's
  * own link ([io.github.thisisthepy.dsa.agent.platform.AndroidPrintLink]), with room for the
  * largest document, of which the kernel commits only what is written.
  */
@@ -39,35 +37,19 @@ interface DocumentMemory {
     fun release() {}
 }
 
-/** A slot of the memory the host shares, as one piece of room. */
-private class OneSlot(private val slot: ByteBuffer) : DocumentMemory {
-    override fun room(): ByteBuffer? = slot.takeIf { it.hasRemaining() }
-
-    override fun copy(size: Long): ByteArray {
-        val written = slot.duplicate()
-        written.flip()
-        return ByteArray(written.remaining()).also { written.get(it) }
-    }
-}
-
 /**
  * The bytes of one layout's document as the app writes them into its pipe.
  *
- * With [memory] (the agent's mapping of the slot the host named, or the memory of a link of
- * the document's own), each read from the pipe lands in that memory itself: the kernel copies the
+ * With [memory] (the memory of a link of the document's own), each read from the pipe lands in that memory itself: the kernel copies the
  * app's bytes out of the pipe straight into the memory the host reads, so the document is written
  * once and no copy of it is kept or sent. Only a document larger than the memory can hold is
- * copied out of it, once, to go to the host in pieces instead. Without memory (an image without
- * the driver, a host that shares no memory for print documents) the document is gathered in
- * memory, as before.
+ * copied out of it, once, to go to the host in pieces instead. Without memory (a layout that
+ * names none, or no way to make it) the document is gathered here and goes in pieces.
  *
  * Reads and [revoke] take turns: once [revoke] returns, nothing more is written to the memory,
  * so the agent may give it back to the host.
  */
-class DocumentBuffer private constructor(private val memory: DocumentMemory?, private val max: Long) {
-    /** A document read into the slot [slot] of the memory the host shares, or gathered in memory without one. */
-    constructor(slot: ByteBuffer?, max: Long) : this(slot?.let { OneSlot(it) }, max)
-
+class DocumentBuffer(private val memory: DocumentMemory?, private val max: Long) {
     /** What one read came to. */
     enum class Step { MORE, END, TOO_LARGE, REVOKED }
 
@@ -139,8 +121,5 @@ class DocumentBuffer private constructor(private val memory: DocumentMemory?, pr
     companion object {
         /** How much one read takes when the document is gathered in memory. */
         const val READ_BYTES = 64 * 1024
-
-        /** A document read into [memory]. */
-        fun into(memory: DocumentMemory, max: Long) = DocumentBuffer(memory, max)
     }
 }

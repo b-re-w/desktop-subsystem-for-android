@@ -191,7 +191,7 @@ The guest Vulkan driver does the same in the other processes that sample such a 
 
 The display's size and density come from the kernel command line. `make-image.py` writes
 these defaults into `image.json`, and the host replaces the width and height with a square as
-long as the user's longest monitor, in guest pixels, when it starts the VM, and the density with the density of
+long as the user's longest monitor, in guest pixels, when it starts Android, and the density with the density of
 a window on the user's main monitor (196 at a scale of 150%). SurfaceFlinger, and so every
 app, starts at that same density (`androidboot.lcd_density`, which the host sets beside it):
 
@@ -252,7 +252,7 @@ needs a C++17 compiler and protobuf-lite 3.21 (Debian: `libprotobuf-dev`).
 The composer is DSA's own code, written after ranchu's hwc3
 (`device/generic/goldfish-opengl`, `system/hwc3`). Ranchu's builds only inside AOSP: it
 needs libui, the HIDL composer resources and libdrm, none of which the NDK has, and its
-composition paths (DRM, guest composition) do not apply to a VM without a display device.
+composition paths (DRM, guest composition) do not apply to a guest without a display device.
 
 ## Files
 
@@ -264,7 +264,7 @@ composition paths (DRM, guest composition) do not apply to a VM without a displa
 | `src/task_composer.*` | Per-task composition and posting, display lifetimes, shared ColorBuffers |
 | `src/cpu_upload.*`, `src/cpu_upload_policy.*` | Copying what a CPU wrote into a layer's buffer up to the host, and which layers the host composes |
 | `src/frame_pipeline.*` | The thread a frame goes to the host on, one frame in flight |
-| `src/host_renderer.*`, `src/host_stream.*` | renderControl over vsock to the host renderer |
+| `src/host_renderer.*`, `src/host_stream.*` | renderControl to the host renderer |
 | `src/composer*.*`, `src/display.*`, `src/vsync_thread.*`, `src/main.cpp` | The composer HAL SurfaceFlinger talks to |
 | `src/refresh_rates.*` | The display's refresh rates, one configuration each |
 | `dsa-hwcomposer.rc`, `dsa-hwcomposer.xml` | Its init service and VINTF declaration, installed by `make-image.py` |

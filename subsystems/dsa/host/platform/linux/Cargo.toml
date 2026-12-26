@@ -1,16 +1,13 @@
 [package]
 name = "dsa-host-linux"
 version = "0.1.0"
-description = "The Linux host: the Android VM in crosvm over KVM, vsock, the host's devices, and one Wayland window per Android task"
+description = "The Linux host: each user's Android on its kernel's process, the host's devices, and one Wayland window per Android task"
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
 [features]
-# Runs the VM's vsock suite over vsock loopback (CID 1), standing in for a guest. Needs the
-# vsock_loopback kernel module, so it is opt-in; CI loads the module and turns this on.
-vsock-loopback-tests = ["dsa-host-vm-linux/vsock-loopback-tests"]
 # Runs the AT-SPI provider's suite over a real D-Bus. Needs a session bus, so it is opt-in;
 # CI turns it on under dbus-run-session.
 atspi-bus-tests = []
@@ -46,21 +43,18 @@ path = "src/bin/dsa-linux-hostd.rs"
 [dependencies]
 dsa-transport.workspace = true
 dsa-host-core.workspace = true
-# What only the VM structure needs: the boot plan, the boot files, the idle VM trim.
-dsa-host-vm.workspace = true
-dsa-host-vm-linux.workspace = true
 dsx-files.workspace = true
 dsx-base.workspace = true
 # The window layer the compositor's window parts come from.
 dsx-window.workspace = true
 dsx-hal.workspace = true
-# How many processors a guest whose kernel is a program of this host is given.
+# How many processors the guest is given.
 dsx-kernel.workspace = true
-# What the user's session shares with the container that guest runs in.
+# What the user's session shares with the container the guest runs in.
 dsx-process.workspace = true
 dsx-memory.workspace = true
 dsa-protocol.workspace = true
-# The local API's socket and paths, and the VHDX reader for the image's disks.
+# The local API's socket and paths, the users, and the kernel's process.
 dsa-host-unix = { path = "../unix" }
 # The renderer's entry points; only dsa-gfx and the renderer's tests link the renderer.
 dsx-gfx-sys.workspace = true

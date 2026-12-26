@@ -1,12 +1,11 @@
-//! The system disk of the host's direct-mapped mode, made on the host from the image's.
+//! The system disk a start mounts from, made on the host from the image's.
 //!
 //! The published image compresses its read-only partitions (erofs with LZ4), which keeps its
 //! download under GitHub's 2 GiB limit for one file, and a compressed file cannot be mapped
-//! with DAX. So the host makes the disk the mode maps itself, from the image's verified
+//! with DAX. So the host makes the disk the kernel maps itself, from the image's verified
 //! `system.vhdx`: the same disk with every erofs partition copied uncompressed
-//! ([`erofs_write`]) and the super partition laid out again around them ([`disk`]), as a
-//! fixed VHD (the disk's bytes and a 512-byte footer), which Hyper-V's virtual persistent
-//! memory maps as it is.
+//! ([`erofs_write`]) and the super partition laid out again around them ([`disk`]), as a file
+//! of the disk's bytes alone.
 //!
 //! The copy is made the same way everywhere, so the image build makes it once too and
 //! records its SHA-256 in `image.json` (`direct_mapped.system_disk`), which the signed release
@@ -34,7 +33,7 @@ pub use worker::DirectMappedImages;
 use std::fs;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -45,17 +44,14 @@ pub use crate::vhdx::ReadAt;
 /// host makes only copies of its own format.
 pub const FORMAT: u32 = 1;
 
-/// The VHD footer after the disk's bytes.
-pub const FOOTER_BYTES: u64 = 512;
-
 /// What `image.json` says of the copy (`direct_mapped.system_disk`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SystemDisk {
     /// The [`FORMAT`] the build made it in.
     pub format: u32,
-    /// The disk's size, without the VHD footer: a whole number of 2 MiB.
+    /// The disk's size: a whole number of 2 MiB.
     pub bytes: u64,
-    /// The SHA-256 of the disk's bytes, without the footer, in hexadecimal.
+    /// The SHA-256 of the disk's bytes, in hexadecimal.
     pub sha256: String,
     /// The size of its super partition, which the kernel command line's partition list
     /// gives for it.
@@ -154,37 +150,11 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// The fixed VHD footer of a copy of `disk_bytes`, whose identifier comes from its hash so
-/// the same copy always has the same footer.
-pub fn footer(disk_bytes: u64, sha256: &str) -> [u8; FOOTER_BYTES as usize] {
-    let mut f = [0u8; FOOTER_BYTES as usize];
-    f[0..8].copy_from_slice(b"conectix");
-    f[8..12].copy_from_slice(&2u32.to_be_bytes());
-    f[12..16].copy_from_slice(&0x0001_0000u32.to_be_bytes());
-    f[16..24].copy_from_slice(&u64::MAX.to_be_bytes());
-    f[28..32].copy_from_slice(b"dsa ");
-    f[32..36].copy_from_slice(&0x0001_0000u32.to_be_bytes());
-    f[36..40].copy_from_slice(b"Wi2k");
-    f[40..48].copy_from_slice(&disk_bytes.to_be_bytes());
-    f[48..56].copy_from_slice(&disk_bytes.to_be_bytes());
-    let (cylinders, heads, spt) = crate::addon_disk::geometry(disk_bytes / 512);
-    f[56..58].copy_from_slice(&cylinders.to_be_bytes());
-    f[58] = heads;
-    f[59] = spt;
-    f[60..64].copy_from_slice(&2u32.to_be_bytes());
-    let id = Sha256::digest(format!("dsa direct-mapped system disk {sha256}"));
-    f[68..84].copy_from_slice(&id[..16]);
-    let sum: u32 = f.iter().map(|&b| u32::from(b)).sum();
-    f[64..68].copy_from_slice(&(!sum).to_be_bytes());
-    f
-}
-
 /// A copy that is ready to boot from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ready {
-    /// The fixed VHD.
+    /// The file of the disk's bytes.
     pub path: PathBuf,
-    /// The disk's size without the footer.
     pub disk_bytes: u64,
     pub super_bytes: u64,
 }
@@ -233,15 +203,18 @@ enum Pace<'a> {
 /// Only one run at a time touches a store's folder in this process, whoever starts it.
 static RUNS: Mutex<()> = Mutex::new(());
 
-/// The folder that keeps the copies, one per image version: `<version>.vhd` and its record
-/// `<version>.vhd.json` once checked, `<version>.part.vhd` and `<version>.part.json` while
-/// it is being made. A store for a host that attaches raw disks keeps `.img` files, the disk's
-/// bytes without the VHD footer.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// The folder that keeps the copies, one per image version: `<version>.img` and its record
+/// `<version>.img.json` once checked, `<version>.part.img` and `<version>.part.json` while
+/// it is being made.
+#[derive(Clone)]
 pub struct Store {
     folder: PathBuf,
-    footer: bool,
+    /// The bytes free for this program on the disk that holds a folder.
+    free: FreeBytes,
 }
+
+/// Says how many bytes are free for this program on the disk that holds the folder it is given.
+type FreeBytes = Arc<dyn Fn(&Path) -> io::Result<u64> + Send + Sync>;
 
 fn modified_ns(meta: &fs::Metadata) -> u128 {
     meta.modified()
@@ -275,51 +248,55 @@ pub enum Failure {
     Stopped,
     /// What it made does not have the hash the image names; it was removed.
     Mismatch(String),
+    /// The disk has too little room for it. What was written of it was removed, so that it keeps
+    /// no room either.
+    NoRoom(MissingRoom),
     /// The copy cannot be made: the image, the disk, or this host's format.
     Failed(String),
+}
+
+/// How much more room a copy needs, and where.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MissingRoom {
+    pub bytes: u64,
+    pub folder: PathBuf,
+}
+
+/// "812 MiB more room in <folder>".
+impl std::fmt::Display for MissingRoom {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mebibytes = self.bytes.div_ceil(1 << 20).max(1);
+        write!(f, "{mebibytes} MiB more room in {}", self.folder.display())
+    }
 }
 
 impl std::fmt::Display for Failure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Failure::Stopped => write!(f, "stopped before it was done"),
+            Failure::NoRoom(room) => write!(f, "it needs {room}"),
             Failure::Mismatch(why) | Failure::Failed(why) => write!(f, "{why}"),
         }
     }
 }
 
 impl Store {
-    /// A store of fixed VHDs, which Hyper-V's virtual persistent memory maps.
+    /// The store in `folder`.
     pub fn new(folder: impl Into<PathBuf>) -> Store {
         Store {
             folder: folder.into(),
-            footer: true,
+            free: Arc::new(|folder| Ok(dsx_files::folder::disk_space(folder)?.1)),
         }
     }
 
-    /// A store of raw disks, which virtio-pmem maps.
-    pub fn raw(folder: impl Into<PathBuf>) -> Store {
-        Store {
-            folder: folder.into(),
-            footer: false,
-        }
-    }
-
-    fn extension(&self) -> &'static str {
-        if self.footer {
-            "vhd"
-        } else {
-            "img"
-        }
-    }
-
-    /// The size of the copy's file for a disk of `bytes`.
-    fn file_bytes(&self, bytes: u64) -> u64 {
-        if self.footer {
-            bytes + FOOTER_BYTES
-        } else {
-            bytes
-        }
+    /// The store on a disk whose free room `free` says, for tests.
+    #[cfg(test)]
+    fn with_free_room(
+        mut self,
+        free: impl Fn(&Path) -> io::Result<u64> + Send + Sync + 'static,
+    ) -> Store {
+        self.free = Arc::new(free);
+        self
     }
 
     pub fn folder(&self) -> &Path {
@@ -328,17 +305,15 @@ impl Store {
 
     /// The copy of the image `version`.
     pub fn path(&self, version: &str) -> PathBuf {
-        self.folder.join(format!("{version}.{}", self.extension()))
+        self.folder.join(format!("{version}.img"))
     }
 
     fn record_path(&self, version: &str) -> PathBuf {
-        self.folder
-            .join(format!("{version}.{}.json", self.extension()))
+        self.folder.join(format!("{version}.img.json"))
     }
 
     fn part_path(&self, version: &str) -> PathBuf {
-        self.folder
-            .join(format!("{version}.part.{}", self.extension()))
+        self.folder.join(format!("{version}.part.img"))
     }
 
     fn resume_path(&self, version: &str) -> PathBuf {
@@ -346,12 +321,12 @@ impl Store {
     }
 
     /// The copy of `version` when it was checked against `expected` and has not changed
-    /// since: what a boot uses. Anything else boots the image's own disk.
+    /// since: what a boot uses, and nothing else.
     pub fn ready(&self, version: &str, expected: &SystemDisk) -> Option<Ready> {
         let record: Record = read_json(&self.record_path(version))?;
         let meta = fs::metadata(self.path(version)).ok()?;
         (record.disk == *expected
-            && meta.len() == self.file_bytes(expected.bytes)
+            && meta.len() == expected.bytes
             && record.file_bytes == meta.len()
             && record.modified_ns == modified_ns(&meta))
         .then(|| Ready {
@@ -361,25 +336,26 @@ impl Store {
         })
     }
 
-    /// Removes every copy, finished or not, of an image other than `version`: an image that
+    /// Removes every copy, finished or not, of an image other than those `kept`: an image that
     /// was replaced takes its copy with it. One that is the only system disk of an image still on
     /// this computer stays ([`Store::keep_only`]).
-    pub fn remove_others(&self, version: &str) -> Vec<PathBuf> {
+    pub fn remove_others(&self, kept: &[&str]) -> Vec<PathBuf> {
         let _run = RUNS.lock().unwrap_or_else(|e| e.into_inner());
-        self.remove_others_locked(version)
-    }
-
-    fn remove_others_locked(&self, version: &str) -> Vec<PathBuf> {
         let Ok(entries) = fs::read_dir(&self.folder) else {
             return Vec::new();
         };
-        let mine = [
-            self.path(version),
-            self.record_path(version),
-            self.part_path(version),
-            self.resume_path(version),
-        ]
-        .map(|path| path.file_name().map(|n| n.to_string_lossy().into_owned()));
+        let mine: Vec<_> = kept
+            .iter()
+            .flat_map(|version| {
+                [
+                    self.path(version),
+                    self.record_path(version),
+                    self.part_path(version),
+                    self.resume_path(version),
+                ]
+            })
+            .map(|path| path.file_name().map(|n| n.to_string_lossy().into_owned()))
+            .collect();
         let mut removed = Vec::new();
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
@@ -455,11 +431,7 @@ impl Store {
             let _ = fs::remove_file(self.record_path(version));
             return Ok(false);
         };
-        let footer_ok = meta.len() == self.file_bytes(expected.bytes)
-            && (!self.footer
-                || read_footer(&path, expected.bytes)
-                    .is_some_and(|f| f == footer(expected.bytes, &expected.sha256)));
-        let matches = footer_ok
+        let matches = meta.len() == expected.bytes
             && match expected.hash_of(&path, progress, stop) {
                 Ok(actual) => actual.eq_ignore_ascii_case(expected.hash()),
                 Err(Failure::Stopped) => return Err(Failure::Stopped),
@@ -491,7 +463,7 @@ impl Store {
     /// already checked against the signed list), leaving the partitions in `keep` as they
     /// are, unless a checked one is there; resumes a run that stopped. The copy is synced and
     /// then checked against `expected` before it takes its name; one that does not match is
-    /// removed and made once more from the start. Copies of other images are removed first.
+    /// removed and made once more from the start. Copies of other images are left as they are.
     pub fn produce(
         &self,
         version: &str,
@@ -532,7 +504,6 @@ impl Store {
     ) -> Result<Ready, Failure> {
         let _run = RUNS.lock().unwrap_or_else(|e| e.into_inner());
         self.prepare(expected)?;
-        self.remove_others_locked(version);
         if let Some(ready) = self.ready(version, expected) {
             mark();
             return Ok(ready);
@@ -680,6 +651,36 @@ impl Store {
             .map_err(|e| Failure::Failed(format!("creating {}: {e}", self.folder.display())))
     }
 
+    /// Whether the disk has room for what is left of the copy of `version`, which is written to
+    /// `file` and whose `units` are written up to `done`. When it has not, what is written goes: a
+    /// copy that cannot be finished would only keep that room from everything else.
+    fn need_room(
+        &self,
+        file: &fs::File,
+        units: &[disk::Unit],
+        done: usize,
+        version: &str,
+    ) -> Result<(), Failure> {
+        let bytes = |units: &[disk::Unit]| units.iter().map(|unit| unit.len).sum::<u64>();
+        // A disk that does not say what it has free says so when it is written to.
+        let Ok(free) = (self.free)(&self.folder) else {
+            return Ok(());
+        };
+        if free >= bytes(&units[done..]) {
+            return Ok(());
+        }
+        // The room is free as soon as the file is empty, on a host that keeps an open file too.
+        let _ = file.set_len(0);
+        for path in [self.part_path(version), self.resume_path(version)] {
+            let _ = fs::remove_file(path);
+        }
+        let free = (self.free)(&self.folder).unwrap_or(free);
+        Err(Failure::NoRoom(MissingRoom {
+            bytes: bytes(units).saturating_sub(free),
+            folder: self.folder.clone(),
+        }))
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn attempt(
         &self,
@@ -722,6 +723,17 @@ impl Store {
             .open(&part)
             .map_err(|e| Failure::Failed(format!("opening {}: {e}", part.display())))?;
         let total = plan.disk_bytes;
+        // A boot's run that ended may have written stretches past the ones it recorded: they are
+        // written again, so they hold no room that the copy still needs.
+        let let_go_past = |file: &fs::File, done: usize| {
+            if let Some(next) = units.get(done) {
+                if file.metadata().is_ok_and(|meta| meta.len() > next.offset) {
+                    let _ = file.set_len(next.offset);
+                }
+            }
+        };
+        let_go_past(&file, done);
+        self.need_room(&file, &units, done, version)?;
         let record = |stretches_done: usize| {
             let disk = expected.clone();
             write_json(
@@ -736,6 +748,11 @@ impl Store {
         if let Pace::Awaited = pace {
             let written = pieces::write_beside(&plan, source, &part, done, progress, stop);
             if let Err((from_start, why)) = written {
+                // Something else may have filled the disk meanwhile.
+                if let Failure::Failed(_) = &why {
+                    let_go_past(&file, from_start);
+                    self.need_room(&file, &units, from_start, version)?;
+                }
                 // What is written up to there is on the disk before the record says so.
                 if from_start > done && file.sync_data().is_ok() {
                     let _ = record(from_start);
@@ -753,32 +770,36 @@ impl Store {
                 return Err(Failure::Stopped);
             }
             let unit = &units[done];
-            file.seek(SeekFrom::Start(unit.offset))
-                .map_err(|e| Failure::Failed(format!("writing {}: {e}", part.display())))?;
-            {
-                let mut out = io::BufWriter::with_capacity(4 << 20, &mut file);
-                let mut reporting = Reporting {
-                    inner: &mut out,
-                    at: unit.offset,
-                    total,
-                    progress: &mut *progress,
-                    last: 0,
-                };
-                plan.write_unit(dev.as_mut(), done, &mut reporting, &give_way)
-                    .map_err(why_not_written)?;
-                out.flush()
+            let written = (|| {
+                file.seek(SeekFrom::Start(unit.offset))
                     .map_err(|e| Failure::Failed(format!("writing {}: {e}", part.display())))?;
+                {
+                    let mut out = io::BufWriter::with_capacity(4 << 20, &mut file);
+                    let mut reporting = Reporting {
+                        inner: &mut out,
+                        at: unit.offset,
+                        total,
+                        progress: &mut *progress,
+                        last: 0,
+                    };
+                    plan.write_unit(dev.as_mut(), done, &mut reporting, &give_way)
+                        .map_err(why_not_written)?;
+                    out.flush()
+                        .map_err(|e| Failure::Failed(format!("writing {}: {e}", part.display())))?;
+                }
+                file.sync_data()
+                    .map_err(|e| Failure::Failed(format!("writing {}: {e}", part.display())))?;
+                record(done + 1)
+            })();
+            if let Err(why @ Failure::Failed(_)) = written {
+                // Something else may have filled the disk meanwhile.
+                self.need_room(&file, &units, done, version)?;
+                return Err(why);
             }
-            file.sync_data()
-                .map_err(|e| Failure::Failed(format!("writing {}: {e}", part.display())))?;
+            written?;
             done += 1;
-            record(done)?;
         }
-        let footer_bytes = footer(plan.disk_bytes, &expected.sha256);
-        let tail: &[u8] = if self.footer { &footer_bytes } else { &[] };
-        file.seek(SeekFrom::Start(plan.disk_bytes))
-            .and_then(|_| file.write_all(tail))
-            .and_then(|()| file.set_len(self.file_bytes(plan.disk_bytes)))
+        file.set_len(plan.disk_bytes)
             .and_then(|()| file.sync_all())
             .map_err(|e| Failure::Failed(format!("writing {}: {e}", part.display())))?;
         drop(file);
@@ -852,14 +873,6 @@ fn hash_file(
         });
     }
     Ok(hex(&hash.finalize()))
-}
-
-fn read_footer(path: &Path, at: u64) -> Option<[u8; FOOTER_BYTES as usize]> {
-    let mut file = fs::File::open(path).ok()?;
-    file.seek(SeekFrom::Start(at)).ok()?;
-    let mut f = [0u8; FOOTER_BYTES as usize];
-    file.read_exact(&mut f).ok()?;
-    Some(f)
 }
 
 /// Passes writes on and tells `progress` where the copy is, every 64 MiB.
