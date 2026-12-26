@@ -240,8 +240,12 @@ fn nfr1_changes_hold_for_who_begins_to_run_before_the_kernel_counts_them_as_appl
     // A piece there is no room to name is named by the next thread that comes by.
     while process.tell_idle(0) {}
     assert!(!process.hold());
+    // There is nothing to apply for it, so a thread that did would go on as it was.
+    assert!(!process.behind());
+    assert!(kernel.push(change(3)));
+    assert!(process.behind());
     while kernel.idle().is_some() {}
-    process.apply(|taken| assert_eq!(taken.count(), 0));
+    process.apply(|taken| assert_eq!(taken.count(), 1));
     assert!(process.tell_idle(0));
     assert!(process.hold());
 }
