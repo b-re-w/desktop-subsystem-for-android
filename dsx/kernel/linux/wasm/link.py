@@ -722,6 +722,18 @@ def run(*command):
         fail(f"{command[0]} failed")
 
 
+def wrap_data(kernel, name):
+    """Has whoever names the data `name` find `__wrap_<name>`, and `__real_<name>` be what the kernel's own is."""
+    by_name = {symbol.name: symbol for symbol in kernel.symbols if symbol.kind == KIND_DATA}
+    own, ours, real = by_name[name], by_name[f"__wrap_{name}"], by_name.get(f"__real_{name}")
+    if (own.flags | ours.flags) & UNDEFINED:
+        fail(f"{name} or what stands before it is not defined")
+    if real is not None:
+        real.index, real.offset, real.size = own.index, own.offset, own.size
+        real.flags &= ~UNDEFINED
+    own.index, own.offset, own.size = ours.index, ours.offset, ours.size
+
+
 def main():
     options = argparse.ArgumentParser()
     options.add_argument("--out", type=pathlib.Path, required=True)
@@ -733,14 +745,21 @@ def main():
     run(linker, "-mwasm64", "-r", "--fatal-warnings", "--error-limit=0", "--whole-archive", out / "vmlinux.a",
         out / "init/version-timestamp.o", "-o", merged)
     kernel, addresses, split = lay_out(merged.read_bytes(), (out / "arch/hosted/kernel/vmlinux.lds").read_text())
-    laid.write_bytes(kernel.write())
     (out / "System.map").write_text("".join(f"{address:016x} D {name}\n" for address, name in addresses))
 
     # The functions of the kernel's own that ours stand before are named once, in the architecture's
     # Makefile. One whose option is off has no function of ours.
     makefile = pathlib.Path(__file__).resolve().parent.parent / "arch/hosted/Makefile"
     defined = {symbol.name for symbol in kernel.symbols if not symbol.flags & UNDEFINED}
-    wraps = [f"--wrap={name}" for name in re.findall(r"--wrap=(\w+)", makefile.read_text()) if f"__wrap_{name}" in defined]
+    names = [name for name in re.findall(r"--wrap=(\w+)", makefile.read_text()) if f"__wrap_{name}" in defined]
+    # The linker wraps functions alone. What is data is wrapped here.
+    data = {symbol.name for symbol in kernel.symbols if symbol.kind == KIND_DATA}
+    for name in names:
+        if name in data:
+            wrap_data(kernel, name)
+    wraps = [f"--wrap={name}" for name in names if name not in data]
+
+    laid.write_bytes(kernel.write())
 
     checked = ["_text", "_sdata", "__bss_start", "_end"]
     # The kernel asks for debug information of RCU's files whatever its configuration says.
