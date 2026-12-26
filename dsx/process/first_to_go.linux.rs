@@ -13,15 +13,18 @@
 //! Saying 1000 is not enough by itself. What a program was started with is said of its children too, and
 //! a program without rights of its own takes back only as much as was not given to it with rights: the
 //! programs of a desktop's session have 100 or more. Such an app goes before a small process that says
-//! 1000 once it has 900 thousandths of the host's memory, which is when the memory runs out. So two
+//! 1000 once it has 900 thousandths of the host's memory, which is when the memory runs out. And 1000 is
+//! a little less than all of it: the host leaves out what is over a thousandth in whole pages, and adds an
+//! app's page tables and the files it maps, which may be counted against another control group than the
+//! one that has no memory left. In a small group that is enough for an app of which 0 is said. So two
 //! things are done besides:
 //!
 //! - The kernel's process has the least said of itself that the host allows, before it starts an app
 //!   ([`go_late`]).
 //! - The process to go first makes up for what is left by its size ([`go_before_others`]). It maps one
 //!   small piece of memory again and again, which the host counts each time. It costs that piece and the
-//!   page tables, a 512th of what is counted: 3 MiB for 100 on a host of 16 GiB. Nothing is mapped where
-//!   nothing is left to make up for.
+//!   page tables, a 512th of what is counted: 1 MiB on a host of 16 GiB, and 3 MiB more for each 100
+//!   that is said of the apps.
 //!
 //! While it is held, the host ends nothing else: it waits for the memory of the one it chose, and gives
 //! that one up after two seconds (Linux 5.18 and later; an older one gives it up at once). In that time
@@ -57,8 +60,14 @@ pub fn go_late() -> Result<i32> {
     Ok(high)
 }
 
-/// The piece that is mapped again and again. A program may keep 8 MiB in memory by default.
-const PIECE: usize = 2 << 20;
+/// How many thousandths of the host's memory the process to go first is ahead of an app that has all of
+/// it. An app's page tables are two of them.
+const AHEAD: i32 = 10;
+
+/// The smallest piece that is mapped again and again, and how often it may be: the host lets a program
+/// have 65,530 mappings.
+const PIECE: usize = 512 << 10;
+const MOST_TIMES: usize = 8192;
 
 /// Has the host end this process before any that has the same said of it as this one had until now, no
 /// matter how much memory that one has. The process is one that only waits, and it calls this itself,
@@ -66,25 +75,39 @@ const PIECE: usize = 2 << 20;
 pub fn go_before_others() -> Result<()> {
     let others = said_of("self")?;
     if let Some(more) = more_than(others, memory()?, page()) {
-        map(more.div_ceil(PIECE))?;
+        map(piece_of(more), more)?;
     }
     say("self", 1000)
 }
 
 /// How much a process that says 1000 has to have to go before one of all the memory there is, of which
-/// `others` is said. The host counts in thousandths of whole pages and leaves out what is over.
+/// `others` is said, and [`AHEAD`] more. The host counts in thousandths of whole pages and leaves out
+/// what is over. Nothing for apps that go so late that they never come near.
 fn more_than(others: i32, memory: usize, page: usize) -> Option<usize> {
-    let others = usize::try_from(others).ok().filter(|&others| others > 0)?;
-    Some(memory / 1000 * others + 1000 * page)
+    let more = usize::try_from(others + AHEAD)
+        .ok()
+        .filter(|&more| more > 0)?;
+    Some(memory / 1000 * more + 1000 * page)
 }
 
-/// Maps one piece of memory `times` times, one behind the other. It stays for as long as this process,
-/// and the host does not take it out of memory, or it would not count it when none is left.
-fn map(times: usize) -> Result<()> {
+/// How long the piece is that makes up `more` when it is mapped again and again.
+fn piece_of(more: usize) -> usize {
+    let mut piece = PIECE;
+    while more.div_ceil(piece) > MOST_TIMES {
+        piece *= 2;
+    }
+    piece
+}
+
+/// Maps a piece of memory of `len` as often as makes `more`, one behind the other. It stays for as long
+/// as this process, and the host does not take it out of memory, or it would not count it when none is
+/// left.
+fn map(len: usize, more: usize) -> Result<()> {
+    let times = more.div_ceil(len);
     // SAFETY: a new piece of memory, which only this process knows of, and calls with its number. It is
     // attached in place of a range that was reserved for it above, and it goes with this process.
     unsafe {
-        let piece = libc::shmget(libc::IPC_PRIVATE, PIECE, libc::IPC_CREAT | 0o600);
+        let piece = libc::shmget(libc::IPC_PRIVATE, len, libc::IPC_CREAT | 0o600);
         if piece < 0 {
             return Err(Error::last_os_error());
         }
@@ -92,7 +115,7 @@ fn map(times: usize) -> Result<()> {
             ask(libc::shmctl(piece, libc::SHM_LOCK, std::ptr::null_mut()).into())?;
             let at = libc::mmap(
                 std::ptr::null_mut(),
-                times * PIECE,
+                times * len,
                 libc::PROT_NONE,
                 libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE,
                 -1,
@@ -102,12 +125,12 @@ fn map(times: usize) -> Result<()> {
                 return Err(Error::last_os_error());
             }
             for index in 0..times {
-                let to = at.cast::<u8>().add(index * PIECE).cast();
+                let to = at.cast::<u8>().add(index * len).cast();
                 if libc::shmat(piece, to, libc::SHM_RDONLY | libc::SHM_REMAP) != to {
                     return Err(Error::last_os_error());
                 }
             }
-            ask(libc::madvise(at, times * PIECE, libc::MADV_POPULATE_READ).into())
+            ask(libc::madvise(at, times * len, libc::MADV_POPULATE_READ).into())
         })();
         // It goes once nobody has it attached.
         let left = ask(libc::shmctl(piece, libc::IPC_RMID, std::ptr::null_mut()).into());
@@ -144,10 +167,10 @@ fn number(file: &str) -> Result<i32> {
 }
 
 /// Whether a process of this score (`/proc/<pid>/oom_score`) goes before one of all the memory there is,
-/// of which `others` is said. The host gives two thirds of the thousandths, a thousand of them for a
+/// of which `others` is said, with [`AHEAD`] between them. The host gives two thirds of the thousandths, a thousand of them for a
 /// process that has nothing, and rounds down twice.
 fn goes_first(score: i32, others: i32) -> bool {
-    score + 1 >= (2000 + others.max(0)) * 2 / 3
+    score + 1 >= (2000 + (others + AHEAD).max(0)) * 2 / 3
 }
 
 /// A child of this process that the host ends first. It is the calling thread's to wait for: the host
@@ -277,15 +300,38 @@ mod tests {
     fn xfr33_an_app_with_all_of_the_memory_does_not_go_before_the_first_to_go() {
         const PAGE: usize = 4096;
         for memory in [76_800, 4_194_304, 16_777_999] {
-            for others in [1, 100, 200, 500, 999] {
+            for others in [0, 1, 100, 200, 500, 990] {
                 let more = more_than(others, memory * PAGE, PAGE).unwrap() / PAGE;
-                let app = points(memory, others as usize, memory);
+                // Its page tables are counted with it.
+                let app = points(memory + memory / 512, others as usize, memory);
                 assert!(points(more, 1000, memory) >= app, "{others} of {memory}");
                 assert!(points(0, 1000, memory) < app, "{others} of {memory}");
             }
         }
-        assert_eq!(more_than(0, 1 << 34, PAGE), None);
         assert_eq!(more_than(-500, 1 << 34, PAGE), None);
+    }
+
+    #[test]
+    fn xfr33_an_app_with_all_of_a_small_group_does_not_go_before_the_first_to_go() {
+        const PAGE: usize = 4096;
+        // What a host of 16 GiB counted in a group of 300 MiB, in pages: the app with its tables and
+        // files, and the process that was to go first and had nothing mapped.
+        const GROUP: usize = 76_800;
+        let app = points((304_812 + 2_308 + 80 + 676) / 4, 0, GROUP);
+        let first = (136 + 2_440 + 44) / 4;
+        assert!(points(first, 1000, GROUP) < app);
+        let more = more_than(0, 16 << 30, PAGE).unwrap() / PAGE;
+        assert!(points(first + more, 1000, GROUP) > app + GROUP / 100);
+    }
+
+    #[test]
+    fn xfr33_the_piece_is_mapped_no_more_often_than_the_host_allows() {
+        for more in [1, PIECE, 200 << 20, 7 << 30, 64 << 30] {
+            let piece = piece_of(more);
+            assert!(more.div_ceil(piece) <= MOST_TIMES);
+            assert!(piece == PIECE || more.div_ceil(piece / 2) > MOST_TIMES);
+        }
+        assert_eq!(piece_of(200 << 20), PIECE);
     }
 
     #[test]
@@ -294,10 +340,13 @@ mod tests {
             ((1000 + points(has, said, memory) * 1000 / memory) * 2 / 3) as i32
         };
         const MEMORY: usize = 4_194_999;
-        assert!(goes_first(score(200, 1000, MEMORY), 0));
-        assert!(!goes_first(score(200, 1000, MEMORY), 100));
-        assert!(goes_first(score(MEMORY / 10 + 1000, 1000, MEMORY), 100));
-        assert!(!goes_first(score(MEMORY / 10, 1000, MEMORY), 500));
+        let more = |others| more_than(others, MEMORY * 4096, 4096).unwrap() / 4096;
+        assert!(!goes_first(score(200, 1000, MEMORY), 0));
+        assert!(goes_first(score(more(0), 1000, MEMORY), 0));
+        assert!(!goes_first(score(more(0), 1000, MEMORY), 100));
+        assert!(goes_first(score(more(100), 1000, MEMORY), 100));
+        assert!(!goes_first(score(more(100), 1000, MEMORY), 500));
+        assert!(goes_first(score(200, 1000, MEMORY), -500));
     }
 
     #[test]
