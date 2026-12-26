@@ -109,7 +109,7 @@ class ClosedAppsTest {
         apps.tasks(emptySet())
         scheduler.advance(ClosedApps.SETTLE_MILLIS)
         val line = log.lines.single { it.startsWith("info: closed org.example.video:") }
-        assertTrue(line, line.contains("and the host took 200 MiB back from the VM"))
+        assertTrue(line, line.contains("and the host took 200 MiB back"))
         assertTrue(line, line.endsWith("; still running: pid 90"))
         assertEquals(listOf("org.example.video", "org.example.video"), processes.stopped)
         assertTrue(processes.running.isEmpty())

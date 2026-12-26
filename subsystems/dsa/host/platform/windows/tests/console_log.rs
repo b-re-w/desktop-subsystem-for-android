@@ -105,7 +105,7 @@ fn fr2_a_refused_agent_is_counted_with_its_domain_and_gets_a_way_out_that_keeps_
 #[test]
 fn fr2_an_unreachable_renderer_is_named_as_the_cause_of_an_unfinished_boot() {
     let mut tail = ConsoleTail::new(2);
-    tail.push(b"HWC W cannot reach the host renderer on vsock port 5567: No such device\n");
+    tail.push(b"HWC W cannot reach the host renderer (graphics-process): No such device\n");
     let said = explain_unfinished_boot(tail.signs(), Path::new("android.log"), &BOOT_WORDS);
     assert!(said.contains("1 times"), "{said}");
     assert!(said.contains("dsa-wm"), "{said}");

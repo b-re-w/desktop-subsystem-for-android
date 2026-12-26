@@ -89,8 +89,6 @@ pub use dsx_files::file_share::host as file_share;
 #[cfg(windows)]
 pub mod firewall_rules;
 #[cfg(windows)]
-pub use dsx_hal::dns::host as dns_resolver;
-#[cfg(windows)]
 pub mod foreground;
 pub mod guest_address;
 pub use dsa_host_windows_base::guid;

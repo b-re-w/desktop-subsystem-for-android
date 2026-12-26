@@ -8,6 +8,7 @@
 #include <unistd.h>
 
 #include <cerrno>
+#include <cstring>
 #include <random>
 #include <utility>
 
@@ -57,7 +58,7 @@ uint64_t newPictureId() {
 // Connects to the video port and does the handshake; the host's capabilities come next.
 // Returns the socket, or -1 with the reason in `error`.
 int connectAndGreet(std::string* error, Capabilities* caps) {
-    const int fd = device_ports::connectToHost("video", kVideoPort);
+    const int fd = device_ports::connectToHost("video");
     if (fd < 0) {
         *error = "the host's video port is not open (is the DSA window manager running?)";
         return -1;
@@ -113,18 +114,18 @@ std::unique_ptr<HostDecoder> HostDecoder::open(Codec codec, uint32_t width, uint
         return nullptr;
     }
     std::vector<uint8_t> frame;
-    // The memory this connection maps with the host, where the kernel's process decodes: the
-    // stream's pictures and its large packets go there. Elsewhere (a VM), the memory the whole
-    // process maps with the host, when it has some. Its id says to the host which one this is:
-    // the host sends the stream's pictures there when it writes to the same memory.
+    // The memory this connection maps with the host: the stream's pictures and its large packets
+    // go there. Its id says to the host which memory this is: the host sends the stream's pictures
+    // there when it writes to the same memory. Without it they come on the stream.
     auto shared = std::make_shared<device_ports::SharedFrames>();
     uint64_t region = 0;
     if (shared->map(fd, kSharedPackets, 0, connectionPictureBytes(width, height))) {
         region = newPictureId();
         writePictureRegionHeader(shared->own(), shared->ownLength(), region);
     } else {
+        CODEC_LOGW("pictures come on the stream: the connection's memory cannot be mapped (%s)",
+                   std::strerror(errno));
         shared.reset();
-        region = PictureRegion::instance().id();
     }
     if (!writeAll(fd, withLength(encodeOpen(codec, width, height, region))) || !readHostFrame(fd, &frame)) {
         *error = "the host did not answer the request for a decoder";
@@ -187,7 +188,7 @@ MessageReader::Handler withSharedPictures(MessageReader::Handler onMessage,
             picture->data =
                 shared != nullptr
                     ? pictureRegionSlice(shared->own(), shared->ownLength(), frame->slotOffset, length)
-                    : PictureRegion::instance().slice(frame->slotOffset, length);
+                    : nullptr;
             picture->size = picture->data != nullptr ? length : 0;
             const uint32_t slot = frame->slot;
             // The picture keeps the memory it is in mapped for as long as it is held.

@@ -1,10 +1,12 @@
 """Reads and checks framework-lock.json, the pins the patched framework build is made from.
 
 The build makes SurfaceFlinger, libhwui and libEGL with DSA's GPU device loss recovery,
-libandroid_runtime, whose Process.getTotalMemory gives Google Play the computer's memory,
+libandroid_runtime, which tells the host which app each process is of and has system_server wait
+for the network's programs,
 libinputflinger, which puts the guest's mouse pointer where the host says it is,
 servicemanager, which sleeps while no service waits for its last client to go,
-libcamera2ndk, which waits for cameraserver, and DSA's KeyMint, whose root key of key blobs comes from the DSA host (the patches in
+libcamera2ndk, which waits for cameraserver, and DSA's KeyMint, whose root key of key blobs comes
+from the DSA host (the patches in
 patches/<project>/<android>/). The image takes the first seven in place of the published build's
 own, and installs the KeyMint in place of the build's KeyMint APEX (make-image.py --framework).
 Their neighbours in the image stay the published ones, so each must be built from the exact
@@ -50,8 +52,7 @@ a project fetched in part) and fetched by .github/scripts/translator/fetch-sourc
 
 services.jar, with DSA's window manager, package manager, WebView service, display manager
 (which shows Google Play a phone's density, so that Play delivers xxhdpi splits) and activity
-manager (which gives Google Play the computer's installed memory as advertisedMem), is built in a
-tree of its own (SERVICES_JAR): the Java framework needs most of the platform. framework.jar, whose
+manager, is built in a tree of its own (SERVICES_JAR): the Java framework needs most of the platform. framework.jar, whose
 views a task set to forced system scaling rebuilds at a new density, is built beside it
 (FRAMEWORK_JAR), and so is service-wifi.jar, which tells apps of the host's Wi-Fi (WIFI_JAR). The
 projects only that tree needs, and the patches change, are pinned as a version's
@@ -82,8 +83,8 @@ OUTPUTS = {
     "SYSTEM/bin/surfaceflinger": "system/bin/surfaceflinger",
     "SYSTEM/lib64/libhwui.so": "system/lib64/libhwui.so",
     "SYSTEM/lib64/libEGL.so": "system/lib64/libEGL.so",
-    # The framework's JNI library, whose Process.getTotalMemory gives the apps the guest names
-    # (Google Play) the computer's memory as ActivityManager's totalMem.
+    # The framework's JNI library, whose zygote tells the host which app each process it forks is
+    # of, and has system_server wait for the network's programs.
     "SYSTEM/lib64/libandroid_runtime.so": "system/lib64/libandroid_runtime.so",
     # The input reader and dispatcher, whose cursor mapper takes the place the guest's mouse
     # says, and its wheel's turn as it is.

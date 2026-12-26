@@ -19,7 +19,6 @@
 //!   own connection.
 //! - [`display_refresh`]: how fast the user's monitors refresh, which the guest's display
 //!   follows.
-//! - [`dns`]: the guest's DNS, answered by the host's resolver.
 //! - [`dns_servers`]: the DNS servers that resolver asks.
 //! - [`dns_servers`]: the DNS servers that resolver asks.
 //! - [`gamepads`]: the host's game controllers, which the guest shows its apps as gamepads.
@@ -37,7 +36,7 @@
 //! - [`power`]: the host's power, sleep and memory pressure, which every guest follows, and
 //!   the hub that hands them to every guest's session.
 //! - [`print`]: the documents apps in the guest print, which the host prints, and
-//!   [`print_region`], the memory the host shares with the guest for them.
+//!   [`print_region`], what the memory of one looks like.
 //!   [`print_job`] is one job's line between the host's print dialog and the guest, and
 //!   [`print_link`] the memory of each document where the guest's kernel is a program of the host.
 //! - [`render_gpu`]: which GPU the user wants the host renderer on, and the request for it.
@@ -63,7 +62,6 @@ pub mod clipboard_window;
 pub mod capability_access;
 pub mod connection;
 pub mod display_refresh;
-pub mod dns;
 pub mod dns_servers;
 pub mod gamepads;
 pub mod geocode;

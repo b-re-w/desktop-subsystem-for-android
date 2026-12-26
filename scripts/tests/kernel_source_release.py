@@ -3,18 +3,15 @@
 # ///
 """Checks that the release workflow ships the kernel's source wherever it ships the kernel.
 
-The GPL-2.0 kernel goes out with its corresponding source beside it, so in the workflow:
-- every upload of a kernel artifact (`guest-kernel`, `kernel-arm64`) also carries
-  kernel-source.tar.gz, and
-- every job that takes a kernel artifact and publishes a release names
-  kernel-source.tar.gz among what it publishes, and
-- every job that takes the arm64 kernel (the `kernel-arm64` artifact, through the action or
-  `gh run download`) and publishes to the release v<version> names
-  kernel-source-arm64.tar.gz in that step: the release carries both kernels' sources, and the
-  arm64 one under a name that says its architecture.
-- every job that takes the kernel the Windows installers carry (the `hosted-kernel-<arch>`
-  artifact, the kernel dsa-kernel.exe runs) and publishes to the release v<version> names that
-  kernel's source, hosted-kernel-source.tar.gz or hosted-kernel-source-arm64.tar.gz, in that step.
+The GPL-2.0 kernel goes out with its corresponding source beside it. The kernel is the one
+dsa-kernel runs, which the installers and the packages carry (the `hosted-kernel-<name>`
+artifacts), so in the workflow:
+- every upload of a kernel artifact also carries its source, and
+- every job that takes a kernel artifact and publishes to the release v<version> names that
+  kernel's source, hosted-kernel-source.tar.gz or hosted-kernel-source-arm64.tar.gz, in that
+  step, and
+- no job names an artifact of the kernel the images held before (`guest-kernel`,
+  `kernel-arm64`), so none goes out without its source unseen.
 
 Usage: kernel_source_release.py [workflow]. Prints each problem and exits 1 if there is one.
 """
@@ -23,12 +20,9 @@ import re
 import sys
 from pathlib import Path
 
-ASSET = "kernel-source.tar.gz"
-# The arm64 kernel's source as the release v<version> names it beside the x86_64 one's.
-ARM64_ASSET = "kernel-source-arm64.tar.gz"
-# The artifacts that carry a kernel: the x86_64 bzImage and the arm64 Image.
-KERNELS = ("guest-kernel", "kernel-arm64")
-# The artifacts of the kernel dsa-kernel.exe runs, and the release asset of each one's source.
+# The artifacts of the kernel the images held before the program carried it.
+GONE = ("guest-kernel", "kernel-arm64")
+# The artifacts of the kernel dsa-kernel runs, and the release asset of each one's source.
 HOSTED = {
     "hosted-kernel-x86_64": "hosted-kernel-source.tar.gz",
     "hosted-kernel-arm64": "hosted-kernel-source-arm64.tar.gz",
@@ -68,44 +62,18 @@ def names(step: str, artifact: str) -> bool:
 def problems(text: str) -> list:
     out = []
     for name, job in jobs(text).items():
-        out.extend(arm64_problems(name, job))
         out.extend(hosted_problems(name, job))
-        takes_kernel = False
         for step in steps(job):
-            kernel = next((k for k in KERNELS if names(step, k) and "name:" in step), None)
-            if not kernel:
-                continue
-            if "upload-artifact" in step and ASSET not in step:
-                out.append(f"job {name}: uploads {kernel} without {ASSET}")
-            if "download-artifact" in step:
-                takes_kernel = True
-        if not takes_kernel:
-            continue
-        for step in steps(job):
-            # The "images" release holds only the signed lists, never a kernel.
-            targets = re.findall(r"gh release (?:create|upload) (\S+)", step)
-            if any(t != "images" for t in targets) and ASSET not in step:
-                out.append(f"job {name}: publishes a release with the kernel but not {ASSET}")
-    return out
-
-
-def arm64_problems(name: str, job: str) -> list:
-    """A job that takes the arm64 kernel and publishes to v<version> without its source."""
-    takes = any(names(step, "kernel-arm64") and ("download-artifact" in step or "gh run download" in step)
-                for step in steps(job))
-    if not takes:
-        return []
-    out = []
-    for step in steps(job):
-        targets = re.findall(r"gh release (?:create|upload) (\S+)", step)
-        # An image release (android-<version>) carries the plain kernel-source.tar.gz.
-        if any(re.match(r'"?v\$', t) for t in targets) and ARM64_ASSET not in step:
-            out.append(f"job {name}: publishes v<version> with the arm64 kernel but not {ARM64_ASSET}")
+            out.extend(f"job {name}: names {kernel}, the kernel no image holds any more"
+                       for kernel in GONE if names(step, kernel) and "name:" in step)
+            if "upload-artifact" in step and re.search(r"(?<![\w-])name: hosted-kernel-", step) \
+                    and "vmlinux" in step and not re.search(r"hosted-kernel-source|matrix\.source", step):
+                out.append(f"job {name}: uploads the kernel without its source")
     return out
 
 
 def hosted_problems(name: str, job: str) -> list:
-    """A job that takes the kernel dsa-kernel.exe runs and publishes to v<version> without its source."""
+    """A job that takes the kernel dsa-kernel runs and publishes to v<version> without its source."""
     out = []
     for artifact, asset in HOSTED.items():
         # The Windows x64 installer action takes hosted-kernel-x86_64 itself.
@@ -129,8 +97,7 @@ def main() -> int:
         print(f"error: {p}", file=sys.stderr)
     if found:
         return 1
-    print(f"ok    every release that ships the kernel ships {ASSET}, {ARM64_ASSET} with the arm64 kernel, "
-          "and the source of the kernel each Windows installer carries")
+    print("ok    every release that ships the kernel ships its source")
     return 0
 
 

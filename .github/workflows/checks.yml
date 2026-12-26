@@ -50,15 +50,6 @@ on:
         type: boolean
         required: false
         default: false
-      kernel:
-        description: "Kernel test: build the guest kernel for x86_64 and arm64"
-        type: boolean
-        required: false
-        default: true
-      kernel_tag:
-        description: "Kernel test: a WSL kernel tag to build instead of the pinned one; empty for the pinned one"
-        required: false
-        default: ""
       core_kernel:
         description: "Core kernel test: build the Linux kernel with the core's architecture"
         type: boolean
@@ -90,7 +81,7 @@ on:
 # written against that test's output, one run after another, and each of those runs would
 # otherwise wait behind a run of everything, or replace one that waits.
 concurrency:
-  group: checks-${{ github.ref }}${{ (inputs.core_kernel && !inputs.test && !inputs.graphics && !inputs.image && !inputs.kernel && !inputs.installer && !inputs.linux_package && !inputs.macos_package) && '-core-kernel' || '' }}
+  group: checks-${{ github.ref }}${{ (inputs.core_kernel && !inputs.test && !inputs.graphics && !inputs.image && !inputs.installer && !inputs.linux_package && !inputs.macos_package) && '-core-kernel' || '' }}
   cancel-in-progress: false
 
 permissions:
@@ -131,17 +122,6 @@ jobs:
     with:
       android: ${{ inputs.android }}
       keep_disk: ${{ inputs.keep_disk }}
-
-  kernel:
-    name: Run the kernel test
-    if: inputs.kernel
-    permissions:
-      contents: read
-      actions: write
-    uses: ./.github/workflows/test-kernel.yml
-    secrets: inherit
-    with:
-      tag: ${{ inputs.kernel_tag }}
 
   core-kernel:
     name: Run the core kernel test
@@ -197,7 +177,7 @@ jobs:
   result:
     name: Report the checks result
     if: always()
-    needs: [test, graphics, image, kernel, core-kernel, installer, real-installer, linux-package, macos-package]
+    needs: [test, graphics, image, core-kernel, installer, real-installer, linux-package, macos-package]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

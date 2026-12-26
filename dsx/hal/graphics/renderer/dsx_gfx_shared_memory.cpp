@@ -7,8 +7,8 @@
  * way of backing and dropping pieces of the window and units of the table, to the renderer's
  * allocator.
  *
- * The embedder backs each piece and each unit with memory of its own (on Windows a section the
- * service makes and maps into the VM), so a piece the guest lets go of, or a unit of the table
+ * The embedder backs each piece and each unit with memory of its own (what the guest's
+ * kernel lends), so a piece the guest lets go of, or a unit of the table
  * none of whose entries is in use, gives its pages and its commit back to the host at once;
  * nothing here keeps a high-water mark or scrubs memory for reuse, since a new grant always
  * gets new memory.

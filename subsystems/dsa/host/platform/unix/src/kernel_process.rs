@@ -33,6 +33,7 @@ use dsa_host_core::boot_initrd::{write_boot_initrd, TransientFile};
 use dsa_host_core::boot_signs::{BootSigns, BootWords};
 use dsa_host_core::console_record::{ConsoleFile, ConsoleLog};
 use dsa_host_core::crash_record::Records;
+use dsa_host_core::device_names as device;
 use dsa_host_core::file_share::{ShareHost, Sharing, FOLDERS};
 use dsa_host_core::host_keys::Secret;
 use dsa_host_core::host_virtualization::HostVirtualization;
@@ -41,9 +42,8 @@ use dsa_host_core::kernel_launch::{
     KernelFolder, KernelLink, KernelOffers, KernelOrders, KernelStart,
 };
 use dsa_host_core::kernel_record::KernelRecord;
-use dsa_host_core::session::{GuestExit, GuestLauncher, GuestStall, MemoryResizer};
+use dsa_host_core::session::{GuestExit, GuestLauncher, GuestStall};
 use dsa_host_core::start_failure::{cannot_run_programs, FailureSide};
-use dsa_host_core::vsock_ports::device;
 use dsa_protocol::auth::BootSecret;
 use dsx_process::contain::{Contained, Container};
 use dsx_process::hypervisor::Unusable;
@@ -81,7 +81,7 @@ pub const KERNEL_MEMORY: &str = "kernel-memory";
 /// not a device of the guest.
 const CHANNELS: [&str; 3] = [APP_AUDIO, LISTENING_PORTS, KERNEL_MEMORY];
 
-/// The renderer's devices of the guest, with the port a VM's guest reaches each on.
+/// The renderer's devices of the guest, with the port number the renderer knows each by.
 pub const GRAPHICS_DEVICES: [(&str, u32); 2] = [
     (
         device::GRAPHICS,
@@ -771,7 +771,7 @@ impl GuestLauncher for KernelLauncher {
         self.running.is_some()
     }
 
-    /// The kernel has the image shut Android down, as a VM's shutdown driver does.
+    /// The kernel has the image shut Android down.
     fn ask_power_off(&mut self, _within: Duration) -> Result<(), String> {
         self.orders.power_off()
     }
@@ -869,56 +869,10 @@ impl GuestLauncher for KernelLauncher {
         None
     }
 
-    /// Its programs' memory is that of this computer's processes, so nothing of it is a region of
-    /// a computer of its own: decoded video stays with the kernel's process, which shows it.
-    fn shared_memory(&self) -> Vec<dsa_protocol::control::GuestSharedMemory> {
-        Vec::new()
-    }
-
-    /// Each document has memory of its own on its link ([`Self::prints_through_links`]).
-    fn print_region(&self) -> Option<Arc<dyn dsa_host_core::video_slots::SharedRegion>> {
+    /// The renderer is told no cap here: it takes what the guest lends it.
+    fn graphics_window(&self) -> Option<dsa_host_core::graphics_memory::DataWindow> {
         None
     }
-
-    /// The renderer lends each piece of graphics memory on a link, and no window is set aside for
-    /// them, of whatever size: so none is unavailable either.
-    fn graphics_memory(
-        &self,
-    ) -> Option<Arc<dyn dsa_host_core::graphics_memory::GraphicsMemoryHost>> {
-        None
-    }
-
-    fn graphics_memory_unavailable(&self) -> Option<String> {
-        None
-    }
-
-    fn fixed_graphics_memory(&self) -> Option<dsa_host_core::graphics_memory::DataWindow> {
-        None
-    }
-
-    /// A start gives the kernel everything it was to have, or fails: no device of a virtual
-    /// machine can end a process that all the others would need, and the disks are the image's own
-    /// files.
-    fn left_out(&self) -> Option<String> {
-        None
-    }
-
-    /// Android's memory is the ordinary memory of its processes: it has no size to set, grows as
-    /// they ask for it and goes back as they let go of it.
-    fn memory_growth(&self) -> Option<Box<dyn dsa_host_core::memory::GuestMemoryGrowth>> {
-        None
-    }
-
-    /// Never asked, as no growth is given ([`Self::memory_growth`]).
-    fn set_memory_mb(&mut self, _mb: u64) -> Result<(), String> {
-        Err("Android's memory is that of its processes and has no size to set".into())
-    }
-
-    fn memory_resizer(&mut self) -> Option<Box<dyn MemoryResizer>> {
-        None
-    }
-
-    fn memory_growth_failed(&mut self, _why: &str) {}
 }
 
 #[cfg(test)]
@@ -933,7 +887,6 @@ mod tests {
                 ("Pictures".into(), "/home/ann/Pictures".into()),
                 ("Videos".into(), "/home/ann/Movies".into()),
             ],
-            location: String::new(),
         }));
         // All the user has, shared or not: which of them the container is let into is the
         // setting's.

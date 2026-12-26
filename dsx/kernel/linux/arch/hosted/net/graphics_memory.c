@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
 /*
- * The guest's graphics memory, where the kernel is a program of the host: /dev/dsa_graphics_memory
- * as a VM's kernel has it (the same commands, the same grants table, the same release slots), with
- * the kernel's own memory lent to the renderer where a VM has memory of the host's.
+ * The guest's graphics memory, where the kernel is a program of the host: /dev/dsa_graphics_memory,
+ * its commands, its grants table and its release slots, in the kernel's own memory, which it lends
+ * to the renderer.
  *
  * The renderer is the host's program "graphics-memory" (HOSTED_GRAPHICS_MEMORY_LINK). The first
  * time a process opens the device, the kernel connects to it and lends it the memory of the
@@ -18,9 +18,9 @@
  * numbers (DSA_LINK_*). The renderer numbers each request, and the kernel's answers carry the
  * number, so memory that comes late for a request the kernel refused is never taken for another.
  *
- * A process binds a grant by its key as with a VM's kernel; its mapping is the piece's pages
+ * A process binds a grant by its key; its mapping is the piece's pages
  * themselves, inserted when it maps them and taken away when it lets the grant go. Letting go of a
- * grant the renderer revoked tells it on its process pipe, as a VM's kernel does, so it takes the
+ * grant the renderer revoked tells it on its process pipe, so it takes the
  * grant back at once: the kernel connects to "graphics-process", says DSA_GFX_NOTE_HELLO where a
  * process says its confirm word, then DSA_GFX_NOTE_RELEASED.
  *
@@ -429,7 +429,8 @@ static void gfx_table_gone(struct gfx_table *table)
 		if (part->at == part->piece && !part->bound)
 			gfx_free_piece(table, part->piece);
 	}
-	sock_release(table->sock);
+	if (table->sock)
+		sock_release(table->sock);
 	table->sock = NULL;
 }
 
@@ -700,7 +701,7 @@ static void gfx_let_go(struct gfx_file *file, struct gfx_binding *binding)
  * The entry whose key is `key`, among as many as the header counts now, or U64_MAX. Under gfx_lock.
  *
  * The renderer writes an entry wherever it has a free one and tells the kernel nothing, so the
- * entries are looked at one after the other, as the VM's driver does: a run of entries in each
+ * entries are looked at one after the other: a run of entries in each
  * piece, with the unit and the piece found once for the run rather than for each entry.
  */
 static u64 gfx_find(struct gfx_table *table, u64 key)
@@ -733,9 +734,10 @@ static u64 gfx_find(struct gfx_table *table, u64 key)
 	return U64_MAX;
 }
 
-static long gfx_bind(struct gfx_file *file, void __user *arg)
+/* The file holds the grant `asked` names once it shows its key, if no other file holds it. */
+static long gfx_bind(struct gfx_file *file, const struct dsa_graphics_memory_grant *asked)
 {
-	struct dsa_graphics_memory_grant grant;
+	const struct dsa_graphics_memory_grant grant = *asked;
 	struct gfx_table *table = file->table;
 	struct gfx_binding *binding;
 	struct gfx_part *part, *last;
@@ -744,8 +746,6 @@ static long gfx_bind(struct gfx_file *file, void __user *arg)
 	u64 *release;
 	long err = 0;
 
-	if (copy_from_user(&grant, arg, sizeof(grant)))
-		return -EFAULT;
 	if (!grant.key || !grant.length || grant.offset % DSA_GRAPHICS_GRANULE ||
 	    grant.length % DSA_GRAPHICS_GRANULE)
 		return -EINVAL;
@@ -835,14 +835,11 @@ out:
 	return err;
 }
 
-static long gfx_release_grant(struct gfx_file *file, u64 __user *arg)
+static long gfx_release_grant(struct gfx_file *file, u64 offset)
 {
 	struct gfx_binding *binding;
-	u64 offset;
 	long err = -EINVAL;
 
-	if (get_user(offset, arg))
-		return -EFAULT;
 	if (offset % DSA_GRAPHICS_GRANULE)
 		return -EINVAL;
 	mutex_lock(&gfx_lock);
@@ -859,6 +856,8 @@ static long gfx_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 {
 	struct gfx_file *file = filp->private_data;
 	struct dsa_graphics_memory_info info = { .granule = DSA_GRAPHICS_GRANULE };
+	struct dsa_graphics_memory_grant grant;
+	u64 offset;
 
 	switch (cmd) {
 	case DSA_GRAPHICS_MEMORY_INFO:
@@ -874,9 +873,13 @@ static long gfx_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 		mutex_unlock(&gfx_lock);
 		return copy_to_user((void __user *)arg, &info, sizeof(info)) ? -EFAULT : 0;
 	case DSA_GRAPHICS_MEMORY_BIND:
-		return gfx_bind(file, (void __user *)arg);
+		if (copy_from_user(&grant, (void __user *)arg, sizeof(grant)))
+			return -EFAULT;
+		return gfx_bind(file, &grant);
 	case DSA_GRAPHICS_MEMORY_RELEASE:
-		return gfx_release_grant(file, (u64 __user *)arg);
+		if (get_user(offset, (u64 __user *)arg))
+			return -EFAULT;
+		return gfx_release_grant(file, offset);
 	default:
 		return -ENOTTY;
 	}

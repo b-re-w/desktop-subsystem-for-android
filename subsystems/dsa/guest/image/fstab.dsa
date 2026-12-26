@@ -1,5 +1,5 @@
-# The guest's mount table on Hyper-V. Android and its verified boot data are on the shared
-# read-only system disk; misc, metadata and userdata are on the user's data disk.
+# What the guest's mount table (fstab.dsa_hosted) is made from; the image does not carry this file.
+# Android and its verified boot data are on the shared read-only system disk; misc, metadata and userdata are on the user's data disk.
 # First stage init creates /dev/block/by-name links only for the partitions listed here
 # with first_stage_mount.
 # Not mounted in a normal boot (recoveryonly), but listed so that first stage init creates

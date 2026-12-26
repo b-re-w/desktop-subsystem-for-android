@@ -60,6 +60,7 @@ pub use dsa_host_core::host_config::{
 };
 use dsa_host_core::update::policy::InstalledImage;
 use dsa_host_core::update::program_service::ProgramSettings;
+use dsa_host_core::update::versions::hosted_image_list_url;
 
 use crate::paths::is_sid;
 
@@ -349,6 +350,18 @@ impl HostConfig {
                 // The channel of the installer used last, for a computer whose settings
                 // record none yet.
                 ours.channel = theirs.channel.or(ours.channel);
+                // A configuration from DSA 1.0 to 1.2 names the list of the images that run in a
+                // VM; this package's list, for its kernel process, is beside it.
+                if ours.list_url != theirs.list_url
+                    && hosted_image_list_url(&ours.list_url) == theirs.list_url
+                {
+                    notes.push(format!(
+                        "the configuration names the image list of DSA 1.0 to 1.2, {:?}; using \
+                         the installed package's {:?}",
+                        ours.list_url, theirs.list_url
+                    ));
+                    ours.list_url = theirs.list_url.clone();
+                }
                 let differs = ours.list_url != theirs.list_url
                     || ours.program_list_url != theirs.program_list_url
                     || ours.trusted_keys != theirs.trusted_keys;
@@ -543,10 +556,9 @@ impl HostConfig {
     /// always the configuration's: an image's own kernel is a VM's.
     pub fn image_rules(&self) -> ImageRulesOwned {
         ImageRulesOwned {
-            kernel_names: Vec::new(),
+            kernel: self.kernel.clone(),
             disk_extensions: vec!["vhdx".into()],
             arch: Some(GuestArch::HOST),
-            fallback_kernel: Some(self.kernel.clone()),
             extra_cmdline: self.kernel_cmdline.clone(),
         }
     }

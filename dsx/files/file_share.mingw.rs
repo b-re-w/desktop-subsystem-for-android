@@ -3,19 +3,18 @@
 //! Each shared folder is one of the user's known folders (Documents, Downloads, Pictures,
 //! Music, Videos, Desktop), found with the user's own token, so a folder the user moved (to
 //! OneDrive, say) is shared where it is now. The service runs as SYSTEM, which could read
-//! anything; the file server therefore runs each connection impersonating the signed-in user,
+//! anything; each folder is therefore used impersonating the signed-in user,
 //! so Windows checks every open against that user's rights, exactly as for a program the user
 //! runs. When the user is not signed in to any session there is no token, and nothing is
 //! served, unless one was kept from before ([`UserFolders::signed_in`]).
 
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use crate::file_share::ShareHost;
 use windows_sys::core::GUID;
 use windows_sys::Win32::Foundation::HANDLE;
 use windows_sys::Win32::Security::{ImpersonateLoggedOnUser, RevertToSelf};
-use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
 use windows_sys::Win32::System::Com::CoTaskMemFree;
 use windows_sys::Win32::UI::Shell::{
     FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Music, FOLDERID_Pictures,
@@ -164,23 +163,5 @@ impl ShareHost for UserFolders {
             Ok(())
         })
         .map_err(|e| format!("the user is not signed in, so their folders are not served ({e})"))?
-    }
-
-    fn space(&self, path: &Path) -> Option<(u64, u64)> {
-        let wide: Vec<u16> = path
-            .as_os_str()
-            .to_string_lossy()
-            .encode_utf16()
-            .chain(std::iter::once(0))
-            .collect();
-        let (mut available, mut total, mut free) = (0u64, 0u64, 0u64);
-        // SAFETY: a NUL-terminated path and three out values.
-        let ok =
-            unsafe { GetDiskFreeSpaceExW(wide.as_ptr(), &mut available, &mut total, &mut free) };
-        (ok != 0).then_some((total, available))
-    }
-
-    fn location(&self) -> String {
-        LOCATION.into()
     }
 }

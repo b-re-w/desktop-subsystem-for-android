@@ -107,7 +107,7 @@ bool HostLink::send(const std::vector<uint8_t>& frame) {
 }
 
 int connectSensorPort() {
-    return device_ports::connectToHost("sensors", kSensorPort);
+    return device_ports::connectToHost("sensors");
 }
 
 // Connects to the sensor port, does the handshake and reads the sensor list. Returns the

@@ -73,7 +73,7 @@ fn answer_one(pipe: &mut (impl Read + Write), datagrams: bool) -> Result<()> {
     // The program asks no more, and no length is no question.
     let mut query = vec![0; u16::from_be_bytes(length).into()];
     pipe.read_exact(&mut query)?;
-    let answer = dsx_names::answer(&query, !datagrams, |_, question| {
+    let answer = dsx_names::answer(&query, !datagrams, |question| {
         response_of(question, Resolver.resolve(question, &query))
     });
     // What is no question has no answer.

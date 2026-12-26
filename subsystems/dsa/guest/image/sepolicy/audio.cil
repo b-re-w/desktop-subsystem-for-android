@@ -1,9 +1,7 @@
 ; Desktop Subsystem for Android (DSA)
 ; The primary audio module (dsa-audio) runs in the audio HAL's domain and sends each output
-; stream's sound to the host's audio port over AF_VSOCK. Its stream threads raise their own
+; stream's sound to the host's audio port, whose device is in memory.cil. Its stream threads raise their own
 ; priority, as the platform's audio HAL does.
-(allow hal_audio_server self (vsock_socket (create connect read write getattr setopt getopt shutdown)))
-; The same where the kernel has a device for it (memory.cil).
 (allow hal_audio_server dsa_host_audio_device (chr_file (open read write ioctl getattr)))
 ; The connection the device gives also has memory the HAL maps with the host, where sound
 ; and pictures go instead of through the connection.

@@ -13,11 +13,11 @@ use std::time::Duration;
 
 use dsa_guest_channeld::shell_host::Terminals;
 use dsa_guest_channeld::to_host::{self, FromGuest};
-use dsa_guest_transport::host::framed;
 use dsa_host_core::terminal::{pass, ShellLink};
 use dsa_protocol::control::envelope::Body;
 use dsa_protocol::control::{Envelope, ShellClose, ShellInput, ShellOpen, ShellResize};
 use dsa_protocol::SHELL_INPUT_WINDOW;
+use dsa_transport::host_link::framed;
 use dsa_transport::{Connection, TransportError};
 use dsx_process::console::TerminalInput;
 use dsx_process::shell_client::{ShellReply, ShellStream};

@@ -20,15 +20,14 @@ needs() { printf '%s\n' "${@:2}" | bash "$plan" needs "$1"; }
 # What each part is made from.
 [[ "$(needs image subsystems/dsa/guest/hwcomposer/src/hwc.cpp)" == true ]] || fail "a guest change does not make the image"
 [[ "$(needs installer subsystems/dsa/guest/hwcomposer/src/hwc.cpp)" == false ]] || fail "a guest change makes the installer"
-[[ "$(needs image dsa/kernel/android.config)" == true ]] || fail "a kernel change does not make the image"
+# The image holds no kernel: the program carries it.
+[[ "$(needs image dsa/kernel/hosted.config)" == false ]] || fail "a kernel change makes the image"
 [[ "$(needs installer subsystems/dsa/host/core/src/session.rs)" == true ]] || fail "a host change does not make the installer"
 [[ "$(needs image subsystems/dsa/host/core/src/session.rs)" == false ]] || fail "a host change makes the image"
-# The Windows host has no VM: what only the Linux and macOS VMs are made from does not make it.
-[[ "$(needs installer dsa/host/vm/src/boot.rs)" == false ]] || fail "a change to the VM structure's host crate makes the installer"
 [[ "$(needs installer dsx/files/paths.rs)" == true ]] || fail "a change to the core's files layer does not make the installer"
 [[ "$(needs installer dsx/memory/host_facts.rs)" == true ]] || fail "a change to the core's memory layer does not make the installer"
 [[ "$(needs installer dsx/process/follower.rs)" == true ]] || fail "a change to the core's process layer does not make the installer"
-[[ "$(needs installer dsx/hal/dns.rs)" == true ]] || fail "a change to the core's device layer does not make the installer"
+[[ "$(needs installer dsx/hal/names/lib.rs)" == true ]] || fail "a change to the core's device layer does not make the installer"
 [[ "$(needs installer dsx/api/update.rs)" == true ]] || fail "a change to the core's local API layer does not make the installer"
 [[ "$(needs installer dsx/window/ime.rs)" == true ]] || fail "a change to the core's window layer does not make the installer"
 [[ "$(needs installer dsx/setup/firewall.mingw.rs)" == true ]] || fail "a change to the core's setup does not make the installer"

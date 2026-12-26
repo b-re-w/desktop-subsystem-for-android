@@ -11,11 +11,10 @@ use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-/// The abstract socket adbd listens on, which `dsa-adb.rc` names to it.
+/// The abstract socket adbd listens on, which the image names to it (`make-image.py`).
 pub const ADBD_SOCKET: &[u8] = b"dsa-adb";
 
-/// Opens a connection to the host, or says that this guest has no such way there (a VM, whose
-/// adbd the host reaches itself).
+/// Opens a connection to the host, or says that this kernel has no device for it.
 pub type ToHost = Box<dyn Fn() -> io::Result<Option<UnixStream>> + Send + Sync>;
 /// Opens a connection to adbd.
 pub type ToAdbd = Box<dyn Fn() -> io::Result<UnixStream> + Send + Sync>;

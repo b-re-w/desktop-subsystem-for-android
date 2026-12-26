@@ -8,7 +8,7 @@
 # by itself when dm-bow begins. That the update stays is told here, once vold told dm-bow: what
 # was kept goes back to the host then, and not only at the next start. A start without a checkpoint
 # has no dm-bow, and vold sets no vold.checkpoint_committed. A remount sets the mount's flags anew, so
-# it names fstab.dsa's again.
+# it names the table's again.
 #
 # A system script: init lets no vendor script act on vold's property.
 

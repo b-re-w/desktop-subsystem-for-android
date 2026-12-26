@@ -1,7 +1,7 @@
 //! A host folder as the guest's kernel reads it.
 #![cfg(any(windows, target_os = "linux", target_os = "macos"))]
 
-use dsx_files::file_share::ninep::errno;
+use dsx_files::errno;
 use dsx_files::folder::{Folders, DIRECT, END, FILE, FOLDER, OWN, READ, WRITE};
 use std::path::{Path, PathBuf};
 use std::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
@@ -185,6 +185,61 @@ fn fr29_a_path_does_not_leave_the_folder() {
         .map(|(name, ..)| name)
         .collect();
     assert_eq!(listed, ["in", "inner", "word.txt"]);
+}
+
+#[test]
+fn fr29_only_a_name_every_host_takes_is_made_or_found() {
+    let scratch = Scratch::new("plain-names");
+    let folders = scratch.folders();
+    let shared = scratch.0.join("shared");
+    let long = "a".repeat(256);
+    // Such a name leads out of the folder, or to another file, on one host or another: two names
+    // would be one, or the name would be a device's or a second stream of a file's.
+    for name in [
+        "",
+        ".",
+        "..",
+        "..\\x",
+        "C:",
+        "file:stream",
+        "con",
+        "NUL.txt",
+        "com1",
+        "a.",
+        "a ",
+        "a\nb",
+        "a*b",
+        &long,
+    ] {
+        let path = format!("/inner/{name}");
+        for kind in [FILE, FOLDER] {
+            assert!(folders.make(0, path.as_bytes(), kind).is_err(), "{name:?}");
+        }
+        assert!(
+            folders
+                .rename(0, b"/word.txt", path.as_bytes(), true)
+                .is_err(),
+            "{name:?}"
+        );
+        let file = format!("{path}/more");
+        assert!(folders.look(0, file.as_bytes()).is_err(), "{name:?}");
+    }
+    let there = |folder: &str| std::fs::read_dir(shared.join(folder)).unwrap().count();
+    assert_eq!((there("inner"), there("")), (1, 2));
+    assert_eq!(std::fs::read_dir(&scratch.0).unwrap().count(), 2);
+
+    for name in [
+        "photo.jpg",
+        "..hidden",
+        "\u{d55c}\u{ae00}.txt",
+        "console.log",
+        "com10",
+    ] {
+        let path = format!("/inner/{name}");
+        folders.make(0, path.as_bytes(), FILE).unwrap();
+        assert!(shared.join("inner").join(name).is_file(), "{name:?}");
+        assert_eq!(folders.look(0, path.as_bytes()).unwrap().kind, FILE);
+    }
 }
 
 /// What the host says of a path that goes through a file.
@@ -459,6 +514,15 @@ fn nfr9_the_free_space_told_is_what_the_hosts_disk_has_at_each_question() {
         moved && (before.min(after)..=before.max(after)).contains(&told)
     });
     assert!(followed, "{first} bytes were free, then {seen:?}");
+}
+
+#[test]
+fn nfr9_a_folders_disk_says_its_size_and_what_is_free() {
+    let scratch = Scratch::new("disk");
+    let (total, free) = dsx_files::folder::disk_space(&scratch.0).unwrap();
+    assert_eq!(total, host_space(&scratch.0).0);
+    assert!(free > 0 && free <= total, "{free} of {total}");
+    assert!(dsx_files::folder::disk_space(&scratch.0.join("no such folder")).is_err());
 }
 
 #[test]

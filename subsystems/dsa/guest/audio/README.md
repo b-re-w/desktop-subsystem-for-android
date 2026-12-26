@@ -21,7 +21,7 @@ records reaches apps that record, through the same port.
    sound goes to the host at once, and the burst returns once the sound may be handed on
    without the host's queue growing. The pace comes from the guest's own clock, never from
    the host, so a slow or absent host never holds up the mixer.
-4. Each stream has its own connection to the host's audio port, vsock port 5568
+4. Each stream has its own connection to the host's audio port, `/dev/host-audio`
    (`src/host_link.cpp`). It says `Hello` as the guest's audio HAL, opens the stream with
    `AudioOutputOpen`, named `primary` or `app 0` to `app 7`, and then sends `AudioPcm` and
    `AudioOutputControl`. The messages are
@@ -96,7 +96,7 @@ configuration and the effects. It makes a module for each one its policy file
 primary module from that file, and `dsa-audio` alone registers `IModule/default`, which the
 APEX's manifest already declares. It runs in the audio HAL's domain
 (`hal_audio_default`), and `subsystems/dsa/guest/image/sepolicy/audio.cil` lets that domain reach the
-host over vsock.
+host's audio port.
 
 ## Building
 

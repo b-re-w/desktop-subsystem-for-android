@@ -12,16 +12,15 @@
 //! folder booted as it is, or `images_dir` and `first_image`, the update store the package
 //! fills and image updates replace. The package writes the second kind
 //! (`packaging/dsa-hostd.json.in`): its image in `/var/lib/dsa/images/<version>`, the store the
-//! service writes, and the signed image list of its architecture in `update`. The defaults, the
-//! ports and the timeouts are the same as on every host.
+//! service writes, and the signed image list of its architecture in `update`. The defaults and the
+//! timeouts are the same as on every host.
 
 use std::path::{Path, PathBuf};
 
 use dsa_host_core::host_config::{
-    default_connect_timeout_secs, default_control_port, default_data_disk_size_gb,
-    default_doze_delay_secs, default_log_port, default_processors, default_ready_timeout_secs,
-    default_stop_timeout_secs, default_true, leave_out_vm_keys, HostConfigFile, InstalledPackage,
-    UpdateSettings,
+    default_connect_timeout_secs, default_data_disk_size_gb, default_doze_delay_secs,
+    default_ready_timeout_secs, default_stop_timeout_secs, leave_out_vm_keys, HostConfigFile,
+    InstalledPackage, UpdateSettings, NO_KERNEL_PROCESS,
 };
 use dsa_host_core::root_approval::FolderApprover;
 use dsa_host_core::update::policy::InstalledImage;
@@ -59,13 +58,6 @@ fn default_socket() -> PathBuf {
 fn default_machine_dir() -> PathBuf {
     DEFAULT_MACHINE_DIR.into()
 }
-/// Free page reporting of every free 4 KiB page: memory the guest frees goes back to the host
-/// at once, without waiting for compaction to gather it into 2 MiB blocks. crosvm returns each
-/// reported range to the host as it comes.
-fn default_page_reporting_order() -> u8 {
-    0
-}
-
 /// A path that may be written as an empty string, which means none, so a package can fill in
 /// only what it has.
 fn optional_path<'de, D>(deserializer: D) -> Result<Option<PathBuf>, D::Error>
@@ -80,9 +72,6 @@ where
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HostConfig {
-    /// The name each user's VM starts with, followed by their user ID.
-    #[serde(default = "dsa_host_core::host_config::default_vm_name")]
-    pub vm_name: String,
     /// One image folder, booted as it is, without updates.
     #[serde(default, deserialize_with = "optional_path")]
     pub image_dir: Option<PathBuf>,
@@ -97,50 +86,17 @@ pub struct HostConfig {
     pub first_image: Option<InstalledImage>,
     #[serde(default)]
     pub update: Option<UpdateSettings>,
-    /// The kernel for an image that carries none of its own.
-    #[serde(default, deserialize_with = "optional_path")]
-    pub kernel: Option<PathBuf>,
     /// More kernel command line, after the image's.
     #[serde(default)]
     pub kernel_cmdline: String,
-    /// Android's kernel as a program of this host, in place of a VM: `dsa-kernel`, with the
-    /// program of the guest's processes, `dsa-process`, beside it, and the kernel it runs. The
-    /// package installs all three and names them here, and in [`INSTALLED_PACKAGE`] for a
-    /// configuration from before it did. Without it, each user's Android runs in a VM.
+    /// Android's kernel as a program of this host: `dsa-kernel`, with the program of the guest's
+    /// processes, `dsa-process`, beside it, and the kernel it runs. The package installs all
+    /// three and names them here, and in [`INSTALLED_PACKAGE`] for a configuration from before it
+    /// did. Without it Android does not start ([`HostConfig::kernel_process`]).
     #[serde(default)]
     pub kernel_process: Option<KernelProcess>,
-    /// The crosvm program; by default the one DSA's package installs beside the service.
-    #[serde(default, deserialize_with = "optional_path")]
-    pub crosvm: Option<PathBuf>,
-    /// Whether crosvm runs each of the VM's devices in its sandbox (minijail).
-    #[serde(default = "default_true")]
-    pub sandbox: bool,
-    /// The VM's starting memory in MiB, whatever the user's limit, for tests and development.
-    #[serde(default)]
-    pub memory_mb: Option<u32>,
-    /// Whether the VM may grow while it runs (virtio-mem plugs memory in). Off, it keeps its
-    /// starting size.
-    #[serde(default = "default_true")]
-    pub grow_memory: bool,
-    /// The size in MiB of the memory the VM shares for the PDFs apps print (64 when absent, 0 for
-    /// none): a file in `/dev/shm` the agent writes each document into and the print dialog
-    /// reads it from, instead of the document crossing the control channel in pieces. Its pages
-    /// take memory only while a document is printed.
-    #[serde(default)]
-    pub print_shared_memory_mb: Option<u64>,
-    #[serde(default = "default_processors")]
-    pub processors: u32,
-    #[serde(default = "default_page_reporting_order")]
-    pub page_reporting_order: u8,
-    /// Whether the VM has a network adapter.
-    #[serde(default = "default_true")]
-    pub network: bool,
     #[serde(default = "default_data_disk_size_gb")]
     pub data_disk_size_gb: u32,
-    #[serde(default = "default_control_port")]
-    pub control_port: u32,
-    #[serde(default = "default_log_port")]
-    pub log_port: u32,
     #[serde(default = "default_connect_timeout_secs")]
     pub connect_timeout_secs: u64,
     #[serde(default = "default_stop_timeout_secs")]
@@ -152,13 +108,6 @@ pub struct HostConfig {
     /// How long Android stays in Doze before it is frozen, for a user who turned freezing on.
     #[serde(default)]
     pub freeze_after_minutes: Option<u64>,
-    /// The direct-mapped mode: each boot attaches the image's system disk and the user's
-    /// add-on disk as virtio-pmem instead of virtio-blk, so the guest maps the read-only
-    /// partitions' files from the host's page cache rather than keeping a cache of its own
-    /// (`dsa_host_core::direct_mapped`). Off until its saving is measured; only for images
-    /// that carry the mode's mount table.
-    #[serde(default)]
-    pub direct_mapped_images: bool,
     /// Where the local API is served.
     #[serde(default = "default_socket")]
     pub socket: PathBuf,
@@ -177,13 +126,6 @@ pub struct HostConfig {
     /// service's own user that no one else may write. A package never sets it.
     #[serde(default, deserialize_with = "optional_path")]
     pub test_root_approver: Option<PathBuf>,
-    /// For the image's boot checks only: the host volume's size and room this service hands
-    /// each boot's `/data` ([`TestDataSpace`]), so the checks can see the guest's kernel show
-    /// them, hold `/data` to the room and grow it. The Linux host does not follow its volume
-    /// yet, so without it Android formats `/data` at its partition's size and shows its own
-    /// size and free space. A package never sets it.
-    #[serde(default)]
-    pub test_data_space: Option<TestDataSpace>,
     /// For the image's boot checks only: the file that is the user's Android disk in place of
     /// the one in their data folder, so a check starts on a new one and leaves theirs alone.
     /// A package never sets it.
@@ -198,28 +140,6 @@ pub struct HostConfig {
     /// the file.
     #[serde(skip)]
     pub notes: Vec<String>,
-}
-
-/// What a boot check hands the guest for `/data` (`test_data_space`), as the Windows host hands
-/// it from its volume: bytes, each as [`dsa_host_core::bootconfig::data_space`] has it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-pub struct TestDataSpace {
-    pub volume_bytes: u64,
-    pub room_bytes: u64,
-    pub grow_below_bytes: u64,
-    pub grow_step_bytes: u64,
-}
-
-impl TestDataSpace {
-    /// The bootconfig line that carries it.
-    pub fn bootconfig(&self) -> String {
-        dsa_host_core::bootconfig::data_space(
-            self.volume_bytes,
-            self.room_bytes,
-            self.grow_below_bytes,
-            self.grow_step_bytes,
-        )
-    }
 }
 
 /// Whether `dir` is a folder of the service's own user that no one else may write, as a
@@ -279,8 +199,8 @@ impl std::fmt::Display for ConfigError {
 }
 
 impl HostConfig {
-    /// Parses the file's contents. One that names the kernel process may have the keys of Android
-    /// in a VM ([`leave_out_vm_keys`]): each is left out, with a line in `notes`.
+    /// Parses the file's contents. It may have the keys of Android in a VM
+    /// ([`leave_out_vm_keys`]): each is left out, with a line in `notes`.
     pub fn parse(json: &str) -> Result<HostConfig, ConfigError> {
         HostConfig::parse_with(json, None)
     }
@@ -307,9 +227,7 @@ impl HostConfig {
                 .filter(|kernel| !kernel.as_os_str().is_empty());
             notes.extend(installed.replace_vm(&mut kernel_process, vm_kernel.as_deref()));
         }
-        if kernel_process.is_some() {
-            notes.extend(leave_out_vm_keys(&mut contents, &OWN_VM_KEYS));
-        }
+        notes.extend(leave_out_vm_keys(&mut contents, &OWN_VM_KEYS));
         let mut config: HostConfig =
             serde_json::from_value(contents).map_err(|e| ConfigError(e.to_string()))?;
         config.kernel_process = kernel_process;
@@ -388,6 +306,13 @@ impl HostConfig {
         Ok(config)
     }
 
+    /// The programs Android runs with, or why it cannot start.
+    pub fn kernel_process(&self) -> Result<&KernelProcess, String> {
+        self.kernel_process
+            .as_ref()
+            .ok_or_else(|| NO_KERNEL_PROCESS.to_owned())
+    }
+
     pub fn settings_dir(&self) -> PathBuf {
         self.machine_dir.join("settings")
     }
@@ -458,11 +383,6 @@ mod tests {
         )
         .unwrap();
         assert_eq!(config.socket, PathBuf::from("/run/dsa/host.sock"));
-        assert_eq!(config.control_port, 5000);
-        assert_eq!(config.log_port, 5001);
-        assert!(config.grow_memory && config.network && config.sandbox);
-        // Freed memory goes back in pieces as small as a page, so none waits in the guest.
-        assert_eq!(config.page_reporting_order, 0);
         assert_eq!(
             config.settings_dir(),
             PathBuf::from("/var/lib/dsa/settings")
@@ -479,7 +399,7 @@ mod tests {
             r#"{
                 "images_dir": "/var/lib/dsa",
                 "first_image": { "version": "16.0.0-1", "android_major": 16, "build": 1 },
-                "update": { "list_url": "https://example.invalid/images.json",
+                "update": { "list_url": "https://example.invalid/hosted-images.json",
                             "trusted_keys": [], "boot_timeout_secs": 90 }
             }"#,
         )
@@ -493,23 +413,11 @@ mod tests {
     }
 
     #[test]
-    fn nfr1_the_direct_mapped_mode_is_a_host_setting_that_is_off_by_default() {
-        assert!(
-            !HostConfig::parse(r#"{ "image_dir": "/a" }"#)
-                .unwrap()
-                .direct_mapped_images
-        );
-        assert!(
-            HostConfig::parse(r#"{ "image_dir": "/a", "direct_mapped_images": true }"#)
-                .unwrap()
-                .direct_mapped_images
-        );
-    }
-
-    #[test]
     fn fr48_the_configuration_names_the_kernel_program_and_its_kernel() {
         let none = HostConfig::parse(r#"{ "image_dir": "/a" }"#).unwrap();
         assert_eq!(none.kernel_process, None);
+        // The service runs, and says why Android does not.
+        assert_eq!(none.kernel_process(), Err(NO_KERNEL_PROCESS.to_owned()));
         let config = HostConfig::parse(
             r#"{ "image_dir": "/a", "kernel_process": {
                  "program": "/usr/lib/dsa/bin/dsa-kernel", "kernel": "/usr/lib/dsa/kernel/Image" } }"#,
@@ -561,7 +469,7 @@ mod tests {
             .replace("@BUILD@", build)
             .replace(
                 "@IMAGE_LIST_URL@",
-                "https://github.com/thisisthepy/desktop-subsystem-for-android/releases/download/images/images.json",
+                "https://github.com/thisisthepy/desktop-subsystem-for-android/releases/download/images/hosted-images.json",
             )
             // The public key of RFC 8032's first test vector.
             .replace(
@@ -588,7 +496,7 @@ mod tests {
         assert_eq!(first.version, "17.0.0-16373615-15");
         assert_eq!(first.android_major, 17);
         let update = config.update.as_ref().unwrap();
-        assert!(update.list_url.ends_with("/images.json"));
+        assert!(update.list_url.ends_with("/hosted-images.json"));
         assert_eq!(update.keys().unwrap().len(), 1);
         assert!(config.image_updates_available());
         let store = dsa_host_core::host_config::updates_config(&config);
@@ -667,6 +575,10 @@ mod tests {
         for key in keys.clone() {
             assert!(says(&config, key), "{key}: {:?}", config.notes);
         }
+        // So are they where no installed package says what Android runs on.
+        let alone = HostConfig::parse(old).unwrap();
+        assert!(keys.clone().all(|key| says(&alone, key)));
+        assert!(alone.kernel_process().is_err());
         // None of them is read: the rest is what the file says without them.
         let plain = r#"{ "image_dir": "/a", "doze_delay_secs": 90 }"#;
         let mut without = HostConfig::parse_with(plain, Some(&record)).unwrap();
@@ -732,23 +644,6 @@ mod tests {
         assert_eq!(
             config.gapps_project.as_deref(),
             Some("file:///srv/litegapps")
-        );
-    }
-
-    #[test]
-    fn nfr9_a_boot_check_can_hand_data_its_host_space() {
-        // Without it the Linux host hands /data nothing, as a package has it.
-        let none = HostConfig::parse(r#"{ "image_dir": "/a" }"#).unwrap();
-        assert!(none.test_data_space.is_none());
-        let config = HostConfig::parse(
-            r#"{ "image_dir": "/a", "test_data_space": { "volume_bytes": 1099511627776,
-                 "room_bytes": 21474836480, "grow_below_bytes": 4294967296,
-                 "grow_step_bytes": 8589934592 } }"#,
-        )
-        .unwrap();
-        assert_eq!(
-            config.test_data_space.unwrap().bootconfig(),
-            "androidboot.dsa.data_space = \"1099511627776 21474836480 4294967296 8589934592\"\n"
         );
     }
 

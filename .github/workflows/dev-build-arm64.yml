@@ -11,9 +11,9 @@
 # It publishes nothing: no release, tag, image list, program list or channel. What it made
 # stays as workflow artifacts for three days, under names that never mix with the x86_64
 # build's:
-#   development-image-arm64        the image's files, image.json and the kernel's source
-#   development-image-list-arm64   images-arm64.json and images-arm64.json.sig, the signed
-#                                  list naming them
+#   development-image-arm64        the image's files and image.json
+#   development-image-list-arm64   hosted-images-arm64.json and hosted-images-arm64.json.sig,
+#                                  the signed list naming them
 # The image's version is the next pre-release revision with -dev.<run number> after it, as in
 # the Development build.
 #

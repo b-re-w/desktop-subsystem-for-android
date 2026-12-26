@@ -39,7 +39,7 @@ pub fn open(folder: &Path, log: &dyn Fn(&str)) -> Store {
     if let Err(why) = crate::folder_access::protect_folder_as(folder, KERNEL_DISKS_SDDL) {
         log(&format!("kernel disks: {why}"));
     }
-    Store::raw(folder)
+    Store::new(folder)
 }
 
 /// Starts the service's maker of the system disk copies over `folder`, made and closed to all

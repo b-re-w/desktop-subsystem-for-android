@@ -11,7 +11,7 @@ fn ask(name: &str, qtype: u16) -> wire::Message {
         &Name::from_dotted(name).unwrap(),
         qtype,
     ));
-    let answer = answer(&query, false, |_, question| {
+    let answer = answer(&query, false, |question| {
         response_of(question, SystemResolver.resolve(question, &query))
     });
     wire::parse(&answer.expect("an answer")).unwrap()

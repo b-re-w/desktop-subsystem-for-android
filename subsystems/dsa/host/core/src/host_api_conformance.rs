@@ -128,8 +128,6 @@ pub struct FakeGuest<P> {
     pub freeze_when_idle: Mutex<Vec<bool>>,
     /// Each word that a window manager began (`true`) or stopped watching the tasks, in order.
     pub window_manager_watching: Waited<Vec<bool>>,
-    /// Whether it says the host's resolver answers its DNS queries.
-    pub dns_answered_by_host: Mutex<Option<bool>>,
     /// Each word on file sharing (on, and the folders), in order.
     pub shared_folders: Mutex<Vec<(bool, Vec<String>)>>,
     /// The folders a program of the user's holds for it, once a test says that one does, and how
@@ -159,7 +157,6 @@ pub struct FakeGuest<P> {
     pub print_layouts: Mutex<Vec<(u32, u32, PrintLayout)>>,
     /// The documents in its shared memory that a client said it reads no more: the job and the
     /// layout's number, in order.
-    pub print_releases: Mutex<Vec<(u32, u32)>>,
     /// The apps that run in the background in it, and who watches them.
     background: Mutex<BackgroundHub>,
     /// What the user did with its apps that run in the background, in order.
@@ -516,7 +513,6 @@ impl<P: Default> FakeGuest<P> {
             graphics_waits: Mutex::new(Vec::new()),
             freeze_when_idle: Mutex::new(Vec::new()),
             window_manager_watching: Waited::default(),
-            dns_answered_by_host: Mutex::new(None),
             shared_folders: Mutex::new(Vec::new()),
             held_folders: Mutex::new(None),
             held_folders_changes: Waited::default(),
@@ -533,7 +529,6 @@ impl<P: Default> FakeGuest<P> {
             print_results: Mutex::new(Vec::new()),
             print_watchers: Mutex::new(Vec::new()),
             print_layouts: Mutex::new(Vec::new()),
-            print_releases: Mutex::new(Vec::new()),
             background: Mutex::new(BackgroundHub::default()),
             background_requests: Mutex::new(Vec::new()),
             app_audio: Mutex::new(AppAudioHub::default()),
@@ -736,10 +731,6 @@ impl<P: Send + Sync + 'static> UserGuest for FakeGuest<P> {
         self.network.lock().unwrap().clone()
     }
 
-    fn dns_answered_by_host(&self) -> Option<bool> {
-        *self.dns_answered_by_host.lock().unwrap()
-    }
-
     fn watch_links(&self) -> Option<crate::queue::Receiver<String>> {
         let (tx, rx) = crate::queue::channel();
         self.link_watchers.lock().unwrap().push(tx);
@@ -880,14 +871,6 @@ impl<P: Send + Sync + 'static> UserGuest for FakeGuest<P> {
             .push((job_id, layout_id, layout.clone()));
         self.told();
         Ok(())
-    }
-
-    fn release_print_document(&self, job_id: u32, layout_id: u32) {
-        self.print_releases
-            .lock()
-            .unwrap()
-            .push((job_id, layout_id));
-        self.told();
     }
 
     fn print_result(&self, job_id: u32, outcome: &PrintOutcome) -> Result<(), TaskRequestError> {
@@ -4845,9 +4828,8 @@ pub fn print_job_reaches_one_watcher(make: MakeLocal<'_>) {
     );
 }
 
-/// A document that lies in the memory Android shares for print documents reaches the watcher as
-/// its place there, with no piece: nothing of it crosses the local API. The client's release
-/// reaches the caller's Android, and a watch that ends releases every such document it gave.
+/// A document that lies in the memory of its own link reaches the watcher as its place there,
+/// with no piece: nothing of it crosses the local API.
 pub fn print_document_in_shared_memory_crosses_without_pieces(make: MakeLocal<'_>) {
     use crate::print::PrintPdf;
     let (listener, mut connector, user) = make();
@@ -4878,19 +4860,6 @@ pub fn print_document_in_shared_memory_crosses_without_pieces(make: MakeLocal<'_
     assert_eq!(
         watch.next(WAIT).unwrap(),
         Some(PrintEvent::Withdrawn { job_id: 5 })
-    );
-    connect(&mut *connector)
-        .release_print_job_document(5, 2)
-        .expect("released");
-    assert_eq!(*android.print_releases.lock().unwrap(), vec![(5, 2)]);
-    // The watch ends: the service releases what it gave, a second time changing nothing.
-    drop(watch);
-    android.wait_until(WAIT, |android| {
-        (android.print_releases.lock().unwrap().len() >= 2).then_some(())
-    });
-    assert_eq!(
-        *android.print_releases.lock().unwrap(),
-        vec![(5, 2), (5, 2)]
     );
 }
 

@@ -333,6 +333,15 @@ config HOSTED_TEST_PROGRAM_NAMES
 	  Checks, once as the kernel starts, to whom a name goes on, and that nobody gives one but
 	  root and whom root let. For a kernel that is made to be tested.
 
+config HOSTED_TEST_GRAPHICS_MEMORY
+	bool "Test who gets the guest's graphics memory"
+	depends on NET
+	help
+	  Checks, once as the kernel starts, that a program has only the graphics memory it knows
+	  the key of, that no two have the same, and that the renderer is told when memory it took
+	  back is let go. The kernel writes the renderer's table itself, so this one has no real
+	  graphics memory. For a kernel that is made to be tested.
+
 source "kernel/Kconfig.hz"
 
 # Where PM_SLEEP is, which HIBERNATE_CALLBACKS turns on.

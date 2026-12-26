@@ -937,8 +937,8 @@ void TaskComposer::reconnectLoop() {
         }
         wait.lock();
         if (!reconnected && !mStopping) {
-            // A guest in a VM: nothing says when the host's renderer listens again.
-            mReconnectWake.wait_for(wait, std::chrono::seconds(1));
+            // Its devices cannot be waited for: the next dropped frame tries again.
+            mReconnectWake.wait(wait);
         }
     }
 }

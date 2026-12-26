@@ -29,11 +29,6 @@ use crate::host_api::{UserAndroid, UserAndroids, UserGuests};
 use crate::session::SessionState;
 use crate::tasks::TaskEvent;
 
-/// The least time between two lines that sum up a stretch of the guest's memory (the
-/// direct-mapped disk's pages, the idle VM's trims), as the guest's reports used to come. The
-/// service's line for each Android's memory comes with each report instead ([`log_memory`]).
-pub const LOG_INTERVAL: Duration = Duration::from_secs(5 * 60);
-
 /// The moments the service logs each running Android's memory at ([`log_memory`]): each report
 /// of the guest's memory, which the guest sends when its memory has changed (an app closed and
 /// was reclaimed, Doze began) and when asked.
@@ -51,7 +46,7 @@ pub struct ProcessMemory {
     /// It belongs to Google Play services (the Google apps the user installed).
     pub google_play: bool,
     /// The part of `pss_kb` that is files on a disk the guest maps in place (the system disk):
-    /// the host's file cache, not memory the VM holds. 0 when the guest could not say.
+    /// the host's file cache, not memory of Android's own. 0 when the guest could not say.
     pub dax_pss_kb: u64,
 }
 
@@ -121,8 +116,8 @@ pub struct GuestMemory {
     /// How free page reporting is doing; `None` when the guest could not read it.
     pub page_reporting: Option<PageReporting>,
     /// Memory hot-added while the guest ran that the host has taken back since (the balloon):
-    /// the guest's online memory blocks beyond the VM's size, set by [`GuestMemory::given`].
-    /// The guest still counts those blocks as its own, but the VM holds none of it.
+    /// the guest's online memory blocks beyond the guest's size, set by [`GuestMemory::given`].
+    /// The guest still counts those blocks as its own, but nothing of the host's is behind them.
     pub ballooned_kb: u64,
 }
 
@@ -172,7 +167,7 @@ pub struct KernelMemory {
     pub percpu_kb: u64,
     pub cma_total_kb: u64,
     pub hugetlb_kb: u64,
-    /// The memory the kernel was given: its online memory blocks, or the VM's size when the
+    /// The memory the kernel was given: its online memory blocks, or the guest's size when the
     /// host set it smaller ([`GuestMemory::given`]).
     pub mem_online_kb: u64,
     /// The page structures the kernel made after boot (`nr_memmap_pages`): those of the
@@ -195,7 +190,7 @@ pub struct GuestMemoryReport {
 /// What a host process does for the user's Android.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum HostRole {
-    /// Android's kernel (`dsa-kernel`), or the VM where Android still runs in one.
+    /// Android's kernel (`dsa-kernel`).
     Kernel,
     /// A process of Android's (`dsa-process`): which one, its kernel says
     /// ([`breakdown`]).
@@ -347,8 +342,8 @@ impl MemorySnapshot {
 /// Measures the host processes that run a user's Android. The platform supplies it.
 pub trait HostMemory: Send + Sync {
     /// The processes of `user`'s Android now, in the order of [`HostRole::rank`], and what they
-    /// share where the host itself counts it. `vm_id` is the runtime ID of its VM where it runs
-    /// in one.
+    /// share where the host itself counts it. `vm_id` is the guest's runtime ID
+    /// where it has one.
     fn measure(&self, user: &str, vm_id: Option<&str>) -> (Vec<HostProcessMemory>, Option<Shared>);
 
     /// Gives each of `guests`, which the kernel's process named, the number its process has in
@@ -588,22 +583,6 @@ impl GuestMemory {
         )
     }
 
-    /// This report with the memory the guest was given taken as the VM's size, `vm_mb` MiB,
-    /// when the host knows it and it is less than the guest's online memory blocks. Memory
-    /// hot-added while the guest ran stays online after the host has ballooned it back, so
-    /// the blocks alone count it as given, and [`GuestMemory::reserved_at_boot_kb`] would take
-    /// all of it for the kernel's own.
-    pub fn given(&self, vm_mb: Option<u64>) -> GuestMemory {
-        let mut memory = self.clone();
-        if let Some(vm_kb) = vm_mb.map(|mb| mb * 1024) {
-            if memory.kernel.mem_online_kb > vm_kb {
-                memory.ballooned_kb = memory.kernel.mem_online_kb - vm_kb;
-                memory.kernel.mem_online_kb = vm_kb;
-            }
-        }
-        memory
-    }
-
     /// This report with how fast memory went back to the host since `before`, a report the
     /// guest sent `elapsed` earlier ([`PageReporting::reported_kb_per_minute`]). A count lower
     /// than before's means the guest restarted in between, and gives no rate. A report less
@@ -621,7 +600,7 @@ impl GuestMemory {
         self
     }
 
-    /// Free memory the VM still holds as the guest sees it, in KiB: what is free less what the
+    /// Free memory Android still holds as it sees it, in KiB: what is free less what the
     /// host has taken back: free blocks below the reporting order and pages freed since the
     /// last reporting pass (the per-CPU lists' free pages are outside MemFree, so not here).
     /// Reported pages the host took back in without the guest knowing do not show here. `None`
@@ -824,7 +803,7 @@ impl fmt::Display for MemorySnapshot {
             writeln!(
                 f,
                 "    (\"system disk\": files of the disk Android maps in place, which are the host's \
-                 file cache, not memory the VM holds)"
+                 file cache, not memory of Android's own)"
             )?;
         }
         for p in &g.top_processes {
@@ -1152,116 +1131,6 @@ pub fn log_memory(
             eprintln!("{build}: {line}");
         }
     }
-}
-
-/// How much the guest has and how hard it works to find memory, as its control daemon reports
-/// it.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct GuestPressure {
-    pub mem_total_kb: u64,
-    pub mem_available_kb: u64,
-    /// The share of the last 10 seconds some task waited for memory, in percent (PSI `some
-    /// avg10`).
-    pub stall_percent: f64,
-}
-
-impl GuestPressure {
-    pub fn from_control(p: &control::GuestMemoryPressure) -> GuestPressure {
-        GuestPressure {
-            mem_total_kb: p.mem_total_kb,
-            mem_available_kb: p.mem_available_kb,
-            stall_percent: f64::from(p.stall_centipercent) / 100.0,
-        }
-    }
-
-    /// What the guest uses, in MiB: its memory less what is available.
-    pub fn used_mb(&self) -> u64 {
-        self.mem_total_kb.saturating_sub(self.mem_available_kb) / 1024
-    }
-}
-
-/// What the guest says it gave back, in KiB, by what gave it: the things its control daemon
-/// sees that free its memory. The guest keeps no reclaim, pageout or zram of its own, so an
-/// app's processes ending is the one such thing.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct GivenBack {
-    /// An app's processes that ended.
-    pub app_exit_kb: u64,
-}
-
-impl GivenBack {
-    /// What one memory report says was given back: nothing for a report sent for another reason
-    /// (a stall, its end, the daemon starting), whatever its numbers, and for one this host does not know.
-    pub fn from_control(p: &control::GuestMemoryPressure) -> GivenBack {
-        use control::MemoryReportReason as Reason;
-        let mut given = GivenBack::default();
-        if let Ok(Reason::AppExit) = Reason::try_from(p.reason) {
-            given.app_exit_kb = p.given_back_kb;
-        }
-        given
-    }
-
-    /// Whether nothing was given back.
-    pub fn is_empty(&self) -> bool {
-        *self == GivenBack::default()
-    }
-
-    /// Adds what another report says was given back.
-    pub fn add(&mut self, other: GivenBack) {
-        self.app_exit_kb = self.app_exit_kb.saturating_add(other.app_exit_kb);
-    }
-}
-
-/// By what, and how much: `ended apps 634 MiB`.
-impl std::fmt::Display for GivenBack {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let mut separator = "";
-        for (what, kb) in [("ended apps", self.app_exit_kb)] {
-            if kb == 0 {
-                continue;
-            }
-            if kb < 1024 {
-                write!(f, "{separator}{what} {kb} KiB")?;
-            } else {
-                write!(f, "{separator}{what} {} MiB", mib(kb))?;
-            }
-            separator = ", ";
-        }
-        Ok(())
-    }
-}
-
-/// The rules a launcher whose guest's memory changes while it runs hands the session: the
-/// session gives them each report of the guest's pressure and resizes the guest as they say.
-/// A guest whose memory is fixed has none.
-pub trait GuestMemoryGrowth: Send {
-    /// The size the guest was last set to, in MiB.
-    fn current_mb(&self) -> u64;
-    /// The most it may grow to, in MiB.
-    fn max_mb(&self) -> u64;
-    /// Takes in a pressure report at `now` and says what to do, if anything.
-    fn on_pressure(&mut self, pressure: &GuestPressure, now: Instant) -> Option<GrowthAction>;
-    /// Why the last growth was asked for, for the log; `None` before any.
-    fn last_reason(&self) -> Option<String>;
-    /// The launcher set the size the last [`GrowthAction::Resize`] asked for.
-    fn applied(&mut self);
-    /// The launcher refused the last resize, or it did not finish in time, at `now`.
-    fn refused(&mut self, now: Instant);
-    /// How long until a resize may be tried again after a failure, if one is being waited out.
-    fn retry_in(&self, now: Instant) -> Option<Duration>;
-}
-
-/// What a [`GuestMemoryGrowth`] asks the launcher to do.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum GrowthAction {
-    /// Set the VM's memory to this many MiB: more is hot-added, less is ballooned out.
-    Resize(u64),
-    /// The memory added last did not reach the guest: stop growing, for the reason given.
-    GiveUp(String),
-    /// The guest is short but its tasks do not wait on memory, so the VM keeps its size. Only
-    /// to be logged: the line says why, with the guest's numbers. Given at the start of a short
-    /// stretch (not twice within a minute) and every five minutes while it lasts.
-    Wait(String),
 }
 
 /// What a host process holds, in KiB, as far as the platform can tell; `None` where it
@@ -1928,8 +1797,6 @@ mod tests {
         for moment in [
             MemoryMoment::WindowOpened,
             MemoryMoment::WindowClosed,
-            MemoryMoment::GuestGrew,
-            MemoryMoment::GuestShrank,
             MemoryMoment::DozeEntered,
             MemoryMoment::DozeLeft,
             MemoryMoment::VmStarted,

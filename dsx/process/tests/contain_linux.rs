@@ -954,7 +954,7 @@ const HANGS: &str = "dsx-test-hangs";
 /// What DSA's service may do on a Linux host: the capabilities its unit leaves it, by the host's
 /// numbers. Neither another user's programs (`CAP_KILL`, 5) nor their memory (`CAP_SYS_PTRACE`,
 /// 19) is among them.
-const SERVICES_CAPABILITIES: [u32; 10] = [
+const SERVICES_CAPABILITIES: [u32; 9] = [
     0,  // CAP_CHOWN
     1,  // CAP_DAC_OVERRIDE
     2,  // CAP_DAC_READ_SEARCH
@@ -962,7 +962,6 @@ const SERVICES_CAPABILITIES: [u32; 10] = [
     6,  // CAP_SETGID
     7,  // CAP_SETUID
     12, // CAP_NET_ADMIN
-    23, // CAP_SYS_NICE
     24, // CAP_SYS_RESOURCE
     39, // CAP_BPF
 ];
