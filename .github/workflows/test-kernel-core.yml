@@ -1000,6 +1000,17 @@ jobs:
           bash ../.github/scripts/kernel/children.sh ../.scratch/kernel-core/out-arm64 "$RUNNER_TEMP/children.txt" ../.github/scripts/kernel/timed.sh 120 target/debug/dsx-process-kernel.exe
           bash ../.github/scripts/kernel/children.sh ../.scratch/kernel-core/out-arm64 "$RUNNER_TEMP/children-inside.txt" ../.github/scripts/kernel/timed.sh 120 target/debug/dsx-process-kernel.exe --kernel-inside
 
+      # A program's code gets to none of the kernel's memory, wherever the kernel's code runs.
+      - name: Have programs try to reach the kernel's memory
+        working-directory: dsx
+        run: |
+          if ! target/debug/examples/hypervisor.exe; then
+            echo "::notice::no program tried: this runner's hypervisor makes no compartments"
+            exit 0
+          fi
+          bash ../.github/scripts/kernel/apart.sh ../.scratch/kernel-core/out-arm64 "$RUNNER_TEMP/apart.txt" ../.github/scripts/kernel/timed.sh 120 target/debug/dsx-process-kernel.exe
+          bash ../.github/scripts/kernel/apart.sh ../.scratch/kernel-core/out-arm64 "$RUNNER_TEMP/apart-inside.txt" ../.github/scripts/kernel/timed.sh 120 target/debug/dsx-process-kernel.exe --kernel-inside
+
       # What a VM user's data is after it moved: the last version of DSA with a VM makes it, and
       # checks against the same example files that it does. The kernel here mounts it as
       # Android's boot does, and every name, attribute and byte is as it was in the VM.
@@ -1816,6 +1827,13 @@ jobs:
           cargo build -q -p dsx-process --bins --features settle-dump
           bash ../.github/scripts/kernel/children.sh ../.scratch/kernel-core/out "$RUNNER_TEMP/children.txt" ../.github/scripts/kernel/timed.sh 120 target/debug/dsx-process-kernel.exe
           bash ../.github/scripts/kernel/children.sh ../.scratch/kernel-core/out "$RUNNER_TEMP/children-inside.txt" ../.github/scripts/kernel/timed.sh 120 target/debug/dsx-process-kernel.exe --kernel-inside
+
+      # A program's code gets to none of the kernel's memory, wherever the kernel's code runs.
+      - name: Have programs try to reach the kernel's memory
+        working-directory: dsx
+        run: |
+          bash ../.github/scripts/kernel/apart.sh ../.scratch/kernel-core/out "$RUNNER_TEMP/apart.txt" ../.github/scripts/kernel/timed.sh 120 target/debug/dsx-process-kernel.exe
+          bash ../.github/scripts/kernel/apart.sh ../.scratch/kernel-core/out "$RUNNER_TEMP/apart-inside.txt" ../.github/scripts/kernel/timed.sh 120 target/debug/dsx-process-kernel.exe --kernel-inside
 
       # The programs and test executables that the build linked are made again by the next run
       # in seconds and are the large part of the folder; the compiled dependencies stay.
