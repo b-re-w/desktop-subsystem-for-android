@@ -37,6 +37,8 @@ obj-$(CONFIG_HOSTED_TOUCHED) += touched.o
 # in a kernel without the option too.
 CFLAGS_REMOVE_touched.o := -fsanitize=thread
 CFLAGS_touched.o := -DCONFIG_HOSTED_TOUCHED=1
+# As that.
+CFLAGS_resident.o := -DCONFIG_HOSTED_TEST_RESIDENT=1
 
 # What the core's kernels share is compiled once with nothing of this kernel's around it, whenever the
 # kernel is built. It is linked into nothing.

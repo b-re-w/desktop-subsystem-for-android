@@ -206,7 +206,8 @@ static enum use use_of(struct resident *it, unsigned long pfn, struct page *page
 
 static void note_slab(struct resident *it, struct page *page, bool in)
 {
-	struct slab *slab = folio_slab(page_folio(page));
+	struct folio *folio = page_folio(page);
+	struct slab *slab = folio_slab(folio);
 	const struct kmem_cache *cache = slab ? READ_ONCE(slab->slab_cache) : NULL;
 	unsigned int i;
 
