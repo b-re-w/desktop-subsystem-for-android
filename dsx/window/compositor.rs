@@ -150,6 +150,7 @@ pub mod overlay_windows;
 #[cfg(windows)]
 #[path = "compositor/png.mingw.rs"]
 pub mod png;
+pub mod popup_place;
 #[cfg(windows)]
 #[path = "compositor/present.mingw.rs"]
 pub mod present;

@@ -570,6 +570,14 @@ struct Plan {
 /// namespace, which the host's own `/tmp` never sees.
 const ROOT: &str = "/tmp";
 
+/// The environment's word to a program started in a container that it is.
+const INSIDE: &str = "DSX_CONTAINED";
+
+/// Whether this process was started in a container, or by a program that was.
+pub(crate) fn contained() -> bool {
+    std::env::var_os(INSIDE).is_some()
+}
+
 /// The folder of a container for the kernel's physical memory, where the container was let into a
 /// device ([`Container::admit_writing`]): a file system in memory of its own, as large as is asked
 /// of it, which has every page by itself. The host may have memory outside it in large pages, and
@@ -909,7 +917,9 @@ impl Plan {
         let mut environment = environment
             .into_iter()
             .filter(|(name, _)| {
-                name != dsx_kernel::pressure::OPENER && name != dsx_proxy::host::PUBLISHED
+                name != dsx_kernel::pressure::OPENER
+                    && name != dsx_proxy::host::PUBLISHED
+                    && name != INSIDE
             })
             .map(|(name, value)| {
                 let mut pair = name;
@@ -918,6 +928,7 @@ impl Plan {
                 c_text(&pair)
             })
             .collect::<Result<Vec<_>>>()?;
+        environment.push(c_text(OsStr::new(&format!("{INSIDE}=1")))?);
         if let Some(opener) = opener {
             environment.push(c_text(OsStr::new(&format!(
                 "{}={opener}",

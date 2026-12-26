@@ -109,8 +109,19 @@ pub fn materialize(
     Ok(paths)
 }
 
+/// The name a guest gave a file, as one inside a folder of the host's.
+pub fn file_name(name: &str) -> String {
+    let name: String = (name.chars())
+        .filter(|c| *c != '/' && !c.is_control())
+        .collect();
+    match name.as_str() {
+        "" | "." | ".." => "file".to_owned(),
+        _ => name,
+    }
+}
+
 /// `folder/name`, or `folder/stem (n).ext` for the first `n` not taken yet.
-fn unique_path(folder: &Path, name: &str) -> PathBuf {
+pub fn unique_path(folder: &Path, name: &str) -> PathBuf {
     let first = folder.join(name);
     if !first.exists() {
         return first;
@@ -224,6 +235,22 @@ mod tests {
         assert!(list.contains("holiday%20photo.jpg"));
         assert_eq!(super::super::dropped_files::paths(&list), paths);
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn lfr5_a_guests_file_never_leaves_its_folder() {
+        // Without its slashes it is one name, whatever else is in it.
+        assert_eq!(file_name("../../.bashrc"), ".....bashrc");
+        assert_eq!(file_name(".."), "file");
+        assert_eq!(file_name("../"), "file");
+        assert_eq!(file_name("/./"), "file");
+        assert_eq!(file_name("a\nb.txt"), "ab.txt");
+        let folder = Path::new("/drag");
+        for name in ["../../.bashrc", "/etc/passwd", "..", "../", "", "a/../../b"] {
+            let place = unique_path(folder, &file_name(name));
+            assert_eq!(place.parent(), Some(folder), "{name:?}: {place:?}");
+            assert!(place.file_name().is_some(), "{name:?}: {place:?}");
+        }
     }
 
     #[test]

@@ -190,6 +190,11 @@ pub struct Toplevel {
     /// band's height, and whether it has the title bar contract forced, which leaves out the
     /// icon's cell ([`CaptionLayout::for_app`]).
     pub app: AppTitleBar,
+    /// Whether it is the window of a desktop app, whose pixels are all the app's: the title bar
+    /// stands above them, and a full screen window shows none.
+    pub desktop_app: bool,
+    /// Whether this process draws the title bar, and neither the app nor the desktop.
+    pub own_bar: bool,
 }
 
 impl Toplevel {
@@ -228,6 +233,8 @@ impl Toplevel {
             held: false,
             edge_swipe: EdgeSwipe::new(),
             app: AppTitleBar::default(),
+            desktop_app: false,
+            own_bar: true,
         }
     }
 
@@ -333,7 +340,7 @@ impl Toplevel {
     /// ([`Self::pointer_at`]), so its minimize and close stay in reach.
     pub fn has_caption(&self) -> bool {
         match self.mode.effective() {
-            WindowMode::Normal => true,
+            WindowMode::Normal => self.own_bar,
             WindowMode::Fullscreen => self.revealed,
             // An app overlay window shows only what its app drew.
             WindowMode::PictureInPicture | WindowMode::Overlay => false,
@@ -356,7 +363,7 @@ impl Toplevel {
     /// again.
     pub fn pointer_at(&mut self, y: Option<f64>) -> bool {
         // A title bar a touch brought out stays until a press in the app.
-        if self.held {
+        if self.held || self.desktop_app {
             return false;
         }
         let now = self.is_full_screen()
@@ -376,7 +383,7 @@ impl Toplevel {
     /// window draws again: in a full screen window with the bar hidden, a contact dragged
     /// down from the top edge brings it out and is cancelled in the app.
     pub fn touch(&mut self, input: WindowInput, time: u32) -> (SwipeStep, bool) {
-        let armed = self.is_full_screen() && !self.revealed;
+        let armed = self.is_full_screen() && !self.revealed && !self.desktop_app;
         let step = self.edge_swipe.input(input, self.dpi(), time, armed);
         let revealed = matches!(step, SwipeStep::Reveal(_));
         if revealed {
@@ -444,10 +451,25 @@ impl Toplevel {
         to_task_length(self.band_height(), self.frame_scale)
     }
 
+    /// The rows the title bar stands above a desktop app's frame, in the frame's pixels: the
+    /// window is as much higher than what its app draws. The title bar of any other app is over
+    /// the frame.
+    pub fn rows_above_frame(&self) -> u32 {
+        if self.desktop_app {
+            self.caption_rows_in_frame()
+        } else {
+            0
+        }
+    }
+
     /// The title bar's layout over the frame shown now. A maximized or full screen window,
     /// or one the user may not resize, has no edges to drag.
     pub fn caption_layout(&self) -> CaptionLayout {
-        let border = if self.states.maximized || self.states.fullscreen || !self.resizable {
+        let fixed = self.states.maximized || self.states.fullscreen || !self.resizable;
+        // The edges of a desktop app's window are not its title bar's ([`window_edge`]).
+        //
+        // [`window_edge`]: crate::input::seat_pointer::window_edge
+        let border = if fixed || self.desktop_app {
             0
         } else {
             scaled(RESIZE_BORDER_AT_100, self.dpi()).min(self.caption_height())
@@ -457,11 +479,17 @@ impl Toplevel {
         } else {
             0
         };
-        CaptionLayout::new(self.shown.0, height, self.dpi(), border).for_app(
+        let layout = CaptionLayout::new(self.shown.0, height, self.dpi(), border).for_app(
             self.app,
             self.dpi(),
             self.model,
-        )
+        );
+        if self.desktop_app && !self.resizable {
+            // A window of one size has nothing to maximize.
+            layout.without_maximize()
+        } else {
+            layout
+        }
     }
 
     /// The title bar's band when the guest has not been told it yet: its height, which is the
@@ -793,6 +821,52 @@ mod tests {
         window.acknowledged();
         assert_eq!(window.shown, (1921, 1079));
         assert_eq!(window.to_logical(window.shown), (1537, 863));
+    }
+
+    #[test]
+    fn lfr4_a_drawn_title_bar_has_the_hosts_buttons() {
+        use crate::compositor::caption::{CaptionButton, CaptionHit, TitleBarHit};
+        use crate::compositor::drawn_title_bar::TitleBar;
+        let part = |window: &Toplevel, x: f64| {
+            let (x, y) = window.point_to_pixels((x, 10.0));
+            TitleBar::default().hit(&window.caption_layout(), x as i32, y as i32)
+        };
+        let button = |button| TitleBarHit::Window(CaptionHit::Button(button));
+        for scale in [120, 180, 240] {
+            let mut window = window();
+            window.desktop_app = true;
+            window.rescale_120(scale);
+            window.shown = window.to_pixels((800, 600));
+            assert_eq!(part(&window, 790.0), button(CaptionButton::Close));
+            assert_eq!(part(&window, 740.0), button(CaptionButton::Maximize));
+            assert_eq!(part(&window, 690.0), button(CaptionButton::Minimize));
+            assert_eq!(
+                part(&window, 400.0),
+                TitleBarHit::Window(CaptionHit::Caption)
+            );
+            // A window of one size has nothing to maximize.
+            window.resizable = false;
+            assert_eq!(part(&window, 740.0), button(CaptionButton::Minimize));
+        }
+    }
+
+    #[test]
+    fn lfr4_the_title_bar_is_above_a_desktop_apps_frame_and_never_over_it() {
+        let mut window = window();
+        assert_eq!(window.rows_above_frame(), 0);
+        window.desktop_app = true;
+        window.rescale(2);
+        assert_eq!(window.rows_above_frame(), 64);
+        // The app draws it, or the desktop does.
+        window.own_bar = false;
+        assert_eq!((window.rows_above_frame(), window.caption_height()), (0, 0));
+        window.own_bar = true;
+        window.mode.app_asks(WindowMode::Fullscreen);
+        window.mode_changed();
+        assert_eq!(window.rows_above_frame(), 0);
+        // Not even while the pointer is at the top edge: it would move the app's pixels.
+        assert!(!window.pointer_at(Some(0.0)));
+        assert_eq!(window.rows_above_frame(), 0);
     }
 
     #[test]

@@ -133,6 +133,11 @@ impl Passing {
                 File::from(OwnedFd::from_raw_fd(number))
             })
         };
+        if message.msg_flags & libc::MSG_CTRUNC != 0 {
+            // A second file, or one this process has no room for: it is lost, and with it what the
+            // bytes are about.
+            return Err(Error::other("a file was lost on the way"));
+        }
         self.stream.read_exact(&mut length[read..])?;
         let length = u32::from_le_bytes(length) as usize;
         if length > LONGEST {
@@ -167,5 +172,34 @@ mod tests {
         assert_eq!((bytes.as_slice(), came.is_none()), (&b"second"[..], true));
         assert!(other.receive().unwrap().is_none());
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn x_fr21_a_message_with_more_files_than_one_is_refused() {
+        let (one, other) = UnixStream::pair().unwrap();
+        let frame = [1u8, 0, 0, 0, 7];
+        let files = [one.as_raw_fd(); 2];
+        let mut part = libc::iovec {
+            iov_base: frame.as_ptr().cast_mut().cast(),
+            iov_len: frame.len(),
+        };
+        let mut beside: Beside = [0; 4];
+        // SAFETY: plain data, for which zero is the start; the room holds a header and two
+        // descriptors, which are written in it, and the call only reads them.
+        let sent = unsafe {
+            let mut message: libc::msghdr = std::mem::zeroed();
+            message.msg_iov = &mut part;
+            message.msg_iovlen = 1;
+            message.msg_control = beside.as_mut_ptr().cast();
+            message.msg_controllen = libc::CMSG_SPACE(size_of_val(&files) as u32) as _;
+            let header = libc::CMSG_FIRSTHDR(&message);
+            (*header).cmsg_level = libc::SOL_SOCKET;
+            (*header).cmsg_type = libc::SCM_RIGHTS;
+            (*header).cmsg_len = libc::CMSG_LEN(size_of_val(&files) as u32) as _;
+            (libc::CMSG_DATA(header).cast::<[libc::c_int; 2]>()).write_unaligned(files);
+            libc::sendmsg(one.as_raw_fd(), &message, 0)
+        };
+        assert_eq!(sent, frame.len() as isize);
+        assert!(Passing::new(other).receive().is_err());
     }
 }

@@ -219,7 +219,7 @@ static bool __init has_inode(struct vfsmount *mount, unsigned long number)
 static void __init names_test(struct address_space *mapping)
 {
 	bool files = hosted_let_go_test_files(false), names = hosted_let_go_test_names(false);
-	bool kept, went, inode_went, used_stayed, used_went;
+	bool kept, went, inode_went, used_stayed, used_went, waits, last_went;
 	struct file_system_type *type = get_fs_type("sysfs");
 	unsigned long once, twice, had, left;
 	struct vfsmount *mount;
@@ -251,12 +251,26 @@ static void __init names_test(struct address_space *mapping)
 	left = nobody_looks(mapping);
 	used_went = !has_name(mount, "kernel");
 
-	pr_info("hosted_let_go_names: %s: as the host said that nobody looks, a name %s; where names go, one that was looked at once %s and its inode %s, one that was looked at again %s and %s when nothing used it since, and %lu of %lu pages of a file stayed\n",
-		kept && once && twice && went && inode_went && used_stayed && used_went &&
+	/* Where files go too, a name that was used has one more pass come, with no page of a file left. */
+	hosted_let_go_test_names(false);
+	invalidate_mapping_pages(mapping, 0, -1);
+	hosted_let_go_test_files(true);
+	look(mount, "devices");
+	look(mount, "devices");
+	nobody_looks(mapping);
+	waits = hosted_let_go_test_waits();
+	hosted_let_go_test_last(false);
+	last_went = !has_name(mount, "devices");
+	hosted_let_go_test_files(false);
+
+	pr_info("hosted_let_go_names: %s: as the host said that nobody looks, a name %s; where names go, one that was looked at once %s and its inode %s, one that was looked at again %s and %s when nothing used it since, and %lu of %lu pages of a file stayed; where files go too, a last pass %s for a name and it %s\n",
+		kept && once && twice && went && inode_went && used_stayed && used_went && waits &&
+				last_went &&
 				had && left == had ?
 			"PASSED" : "FAILED",
 		kept ? "stayed" : "went", went ? "went" : "stayed", inode_went ? "went" : "stayed",
-		used_stayed ? "stayed" : "went", used_went ? "went" : "stayed", left, had);
+		used_stayed ? "stayed" : "went", used_went ? "went" : "stayed", left, had,
+		waits ? "came" : "did not come", last_went ? "went" : "stayed");
 	kern_unmount(mount);
 out:
 	if (type)

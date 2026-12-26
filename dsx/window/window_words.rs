@@ -115,7 +115,7 @@ pub struct PointerImage {
 
 impl PointerImage {
     /// The most pixels a side has: a pointer larger than this is a mistake or worse.
-    pub const MAX_SIDE: u32 = 512;
+    pub const MAX_SIDE: u32 = 1024;
 
     /// The picture, or `None` for one whose size makes no sense or is not that of its pixels.
     /// A point outside it is taken to its nearest pixel.
@@ -131,6 +131,15 @@ impl PointerImage {
             ),
             rgba,
         })
+    }
+
+    /// Its pixels as blue, green, red and alpha, the colours multiplied by the alpha.
+    pub fn premultiplied_bgra(&self) -> Vec<u8> {
+        let mut pixels = self.rgba.clone();
+        pixels
+            .chunks_exact_mut(4)
+            .for_each(|pixel| pixel.swap(0, 2));
+        pixels
     }
 
     /// Its pixels as blue, green, red and alpha, the colours not multiplied by the alpha.

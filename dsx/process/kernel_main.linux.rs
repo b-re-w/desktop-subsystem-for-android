@@ -232,9 +232,10 @@ pub fn let_connect(container: &Container, places: &[&str]) -> std::io::Result<()
 }
 
 /// The container has the host itself keep the guest's connections and datagrams from the host's own
-/// services. The programs of the host's kernel that do it do not see an echo request.
+/// services. The programs of the host's kernel that do it do not see an echo request, which this
+/// process keeps there.
 pub fn keeps() -> Option<dsx_kernel::guard::Keeps> {
-    Some(dsx_kernel::guard::Keeps::Echoes(
+    crate::contain::contained().then_some(dsx_kernel::guard::Keeps::Echoes(
         dsx_kernel::networks::own_addresses,
     ))
 }

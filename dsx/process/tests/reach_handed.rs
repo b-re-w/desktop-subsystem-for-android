@@ -773,7 +773,6 @@ fn datagram_servers_inside(host_port: u16) {
     let (one, other) = all.split_at(all.len() / 2 + 5);
     pipe.write_all(one).unwrap();
     pipe.write_all(other).unwrap();
-    say(&[]);
     drop(pipe);
 
     // A port that a program of the host has, at localhost or at every address, is that program's.
@@ -794,7 +793,9 @@ fn datagram_servers_inside(host_port: u16) {
         assert_eq!(localhost, AtLocalhost::At(to.port()), "{to}");
         link
     });
-    // That they are there is what the test outside asks by, so it waits for an answer.
+    // The answer to what the test outside had asked before is there too. It asks these from now on: what
+    // is sent to a port before anybody has it is lost.
+    say(&[]);
     let [v4, both, v4_alone, v6_alone] = places;
     for link in [v4, both, both, v4_alone, v6_alone] {
         let mut room = vec![0; 65536];

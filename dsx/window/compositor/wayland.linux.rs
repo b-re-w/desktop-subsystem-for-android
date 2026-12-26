@@ -20,20 +20,30 @@ mod data;
 pub mod drag_files;
 #[path = "wayland/dropped_files.linux.rs"]
 pub mod dropped_files;
+#[path = "wayland/framed.linux.rs"]
+mod framed;
 #[path = "wayland/gpu.linux.rs"]
 mod gpu;
 #[path = "wayland/key_map.linux.rs"]
 mod key_map;
+#[path = "wayland/looks.linux.rs"]
+mod looks;
 #[path = "wayland/menu.linux.rs"]
 mod menu;
+#[path = "wayland/offers.linux.rs"]
+pub mod offers;
 #[path = "wayland/outputs.linux.rs"]
 mod outputs;
 #[path = "wayland/pip.linux.rs"]
 pub mod pip;
 #[path = "wayland/pointer_lock.linux.rs"]
 mod pointer_lock;
+#[path = "wayland/popup.linux.rs"]
+mod popup;
 #[path = "wayland/presented.linux.rs"]
 mod presented;
+#[path = "wayland/scheme.linux.rs"]
+mod scheme;
 #[path = "wayland/screenshot_folder.linux.rs"]
 pub mod screenshot_folder;
 #[path = "wayland/seat.linux.rs"]
@@ -88,10 +98,7 @@ use wayland_protocols::wp::text_input::zv3::client::{
 };
 use wayland_protocols::wp::viewporter::client::wp_viewporter::WpViewporter;
 use wayland_protocols::xdg::activation::v1::client::xdg_activation_v1::XdgActivationV1;
-use wayland_protocols::xdg::decoration::zv1::client::{
-    zxdg_decoration_manager_v1::ZxdgDecorationManagerV1,
-    zxdg_toplevel_decoration_v1::ZxdgToplevelDecorationV1,
-};
+use wayland_protocols::xdg::decoration::zv1::client::zxdg_decoration_manager_v1::ZxdgDecorationManagerV1;
 use wayland_protocols::xdg::shell::client::xdg_wm_base::{self, XdgWmBase};
 use wayland_protocols::xdg::toplevel_icon::v1::client::xdg_toplevel_icon_manager_v1::XdgToplevelIconManagerV1;
 use wayland_protocols::xdg::xdg_output::zv1::client::zxdg_output_manager_v1::ZxdgOutputManagerV1;
@@ -145,6 +152,10 @@ pub enum Event {
     /// The desktop is done with this image of an app's ([`State::add_app_image`]), which the app
     /// may draw in again.
     BufferReleased { display_id: u32, slot: u32 },
+    /// The files of what another program offers are known.
+    FilesListed(offers::Listed),
+    /// The user has a dark desktop, or a light one (`scheme.linux.rs`).
+    Dark(bool),
 }
 
 /// Wakes the session's loop when another thread has something for it.
@@ -302,9 +313,14 @@ pub struct State {
     pub(crate) output_records: Box<dyn OutputRecords>,
     /// Whether the desktop's theme is dark, as last said.
     pub(crate) dark: bool,
+    /// The desktop's portal is asked whether it is.
+    pub(crate) follows_scheme: bool,
     pub(crate) windows: BTreeMap<i32, Window>,
     pub(crate) seat_state: seat::SeatState,
+    pub(crate) looks: looks::Looks,
     pub(crate) data_state: data::DataState,
+    /// The offers in every format, for a guest whose apps are desktop apps.
+    pub(crate) offers: Option<offers::Offers>,
     pub(crate) xkb: Option<Keyboard>,
     pub(crate) events: Events,
     /// The serial of the user's last input, which moving a window or setting the clipboard
@@ -320,6 +336,8 @@ pub struct State {
     pub(crate) widgets: widgets::Widgets,
     /// The session's interface language, for the window menu's words.
     pub(crate) language: UiLanguage,
+    /// How the apps want their popups placed, by the popup's task.
+    pub(crate) popup_places: BTreeMap<i32, crate::compositor::popup_place::PopupPlace>,
     /// Where each app's overlay windows lie on the desktop, by package.
     pub(crate) overlay_planes:
         HashMap<String, crate::compositor::overlay_windows::OverlayPlane>,
@@ -379,7 +397,10 @@ impl Desktop {
         let subcompositor = globals.bind(&qh, 1..=1, ()).ok();
         let presentation = globals.bind(&qh, 1..=1, ()).ok();
         let layer_shell: Option<ZwlrLayerShellV1> = globals.bind(&qh, 1..=4, ()).ok();
-        let x11 = if layer_shell.is_none() {
+        // For windows that float over the others, which no desktop app has: it takes them from the
+        // desktop as any other. An X server that nothing uses is not started.
+        let floats = !setup.names.guest_model.follows_windows;
+        let x11 = if floats && layer_shell.is_none() {
             crate::compositor::x11_pip::X11Pip::connect(events.clone())
         } else {
             None
@@ -438,9 +459,13 @@ impl Desktop {
             output_places,
             output_records: setup.outputs,
             dark: false,
+            follows_scheme: false,
             windows: BTreeMap::new(),
             seat_state: seat::SeatState::default(),
+            looks: looks::Looks::default(),
             data_state: data::DataState::default(),
+            offers: (setup.names.guest_model.follows_windows)
+                .then(|| offers::Offers::new(globals.bind(&qh, 1..=1, ()).ok())),
             xkb,
             events,
             serial: 0,
@@ -449,6 +474,7 @@ impl Desktop {
             menu: None,
             widgets,
             language,
+            popup_places: BTreeMap::new(),
             overlay_planes: HashMap::new(),
             key_maps: key_map::KeyMaps::new(language),
             blocked: HashSet::new(),
@@ -590,7 +616,6 @@ delegate_noop!(State: ignore WlShm);
 delegate_noop!(State: ignore wayland_client::protocol::wl_shm_pool::WlShmPool);
 delegate_noop!(State: ignore WpFractionalScaleManagerV1);
 delegate_noop!(State: ignore ZxdgDecorationManagerV1);
-delegate_noop!(State: ignore ZxdgToplevelDecorationV1);
 delegate_noop!(State: ignore WlDataDeviceManager);
 delegate_noop!(State: ignore ZwpTextInputManagerV3);
 delegate_noop!(State: ignore WpCursorShapeManagerV1);

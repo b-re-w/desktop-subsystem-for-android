@@ -28,6 +28,7 @@ use wayland_protocols::xdg::decoration::zv1::client::zxdg_toplevel_decoration_v1
 use wayland_protocols::xdg::shell::client::xdg_surface::{self, XdgSurface};
 use wayland_protocols::xdg::shell::client::xdg_toplevel::{self, XdgToplevel};
 
+use super::framed::DesktopFrame;
 use super::shm::{set_scale, ShmBuffer};
 use super::State;
 use crate::compositor::drawn_title_bar::{
@@ -53,7 +54,7 @@ pub struct Window {
     pub surface: WlSurface,
     xdg_surface: XdgSurface,
     pub toplevel: XdgToplevel,
-    decoration: Option<ZxdgToplevelDecorationV1>,
+    pub(crate) decoration: Option<ZxdgToplevelDecorationV1>,
     buffers: Vec<ShmBuffer>,
     /// Whether the first configure has been acknowledged; nothing is drawn before.
     pub(crate) configured: bool,
@@ -73,8 +74,8 @@ pub struct Window {
     pub keys: KeyMapper,
     pub ime: TextInputV3,
     pub ime_cursor: Option<ImeCursor>,
-    /// When the title bar was last clicked, for a double click.
-    pub last_caption_click: Option<Instant>,
+    /// When the title bar was last clicked, and where on the window, for a double click.
+    pub last_caption_click: Option<(Instant, (f64, f64))>,
     /// Whether the window was reported to the window rules as opened (with its DPI).
     pub dpi_told: bool,
     /// Crops a GPU image to the frame in it, when frames come as dmabufs.
@@ -115,6 +116,16 @@ pub struct Window {
     /// The task whose window this one is a dialog of, as its app said, open or not, and the one
     /// whose toplevel is this one's parent for it ([`State::follow_owners`]).
     pub(crate) owned_by: Option<i32>,
+    /// For a popup of an app's window: the window it is one of.
+    pub(crate) popup_of: Option<i32>,
+    /// What the app draws of its window's frame, and what the desktop does.
+    pub(crate) own_frame: Option<crate::window_words::OwnFrame>,
+    pub(crate) desktop_frame: DesktopFrame,
+    /// How far below the window's top its own surface begins, in logical units: a desktop app's
+    /// buffer is on that surface, and the title bar above it.
+    pub(crate) content_top: i32,
+    /// How the app has the pointer look over what it draws.
+    pub(crate) look: crate::window_words::PointerLook,
     pub(crate) parent: Option<i32>,
     /// How a guest that follows its windows was last told the window is shown.
     pub(crate) place_told: Option<crate::window_words::WindowPlace>,
@@ -215,13 +226,25 @@ impl State {
         toplevel.set_app_id((super::desktop_names().app_id)(package));
         toplevel.set_title(title.to_string());
         let decoration = self.decorations.as_ref().map(|manager| {
-            let decoration = manager.get_toplevel_decoration(&toplevel, &self.qh, ());
-            decoration.set_mode(zxdg_toplevel_decoration_v1::Mode::ClientSide);
+            let decoration = manager.get_toplevel_decoration(&toplevel, &self.qh, task_id);
+            decoration.set_mode(if self.desktop_draws_bars() {
+                zxdg_toplevel_decoration_v1::Mode::ServerSide
+            } else {
+                zxdg_toplevel_decoration_v1::Mode::ClientSide
+            });
             decoration
         });
+        let desktop_frame = if self.desktop_draws_bars() {
+            DesktopFrame::Asked
+        } else {
+            DesktopFrame::None
+        };
         let fractional = self.watch_scale(&surface, task_id);
         let look = self.app_looks.get(package).cloned().unwrap_or_default();
-        let model = Toplevel::new(super::desktop_names().model, task_id, package, title, size);
+        let names = super::desktop_names();
+        let mut model = Toplevel::new(names.model, task_id, package, title, size);
+        model.desktop_app = names.guest_model.follows_windows;
+        model.own_bar = desktop_frame == DesktopFrame::None;
         let (width, height) = model.to_logical(size);
         xdg_surface.set_window_geometry(0, 0, width, height);
         // The first commit, with no buffer, asks the desktop for the first configure.
@@ -264,6 +287,11 @@ impl State {
                 pip: None,
                 dialog_owner: None,
                 owned_by: None,
+                own_frame: None,
+                popup_of: None,
+                desktop_frame,
+                content_top: 0,
+                look: crate::window_words::PointerLook::default(),
                 parent: None,
                 place_told: None,
                 overlay: None,
@@ -395,6 +423,7 @@ impl State {
                 if rescaled {
                     self.redraw(*task_id);
                 }
+                self.follow_popup(*task_id);
             }
             WindowChange::ImeEditor { task_id, editor } => {
                 if let Some(window) = self.windows.get_mut(task_id) {
@@ -455,6 +484,7 @@ impl State {
                 display,
                 owner_task_id,
                 system_dialog,
+                touchable,
                 ..
             } => {
                 if let Some(window) = self.windows.get_mut(task_id) {
@@ -463,6 +493,7 @@ impl State {
                         display: *display,
                         about: *owner_task_id,
                         system_dialog: *system_dialog,
+                        touchable: *touchable,
                     };
                     let first = window.overlay.replace(overlay).is_none();
                     let names = super::desktop_names();
@@ -530,10 +561,18 @@ impl State {
                 task_id,
                 word: WindowWord::Call(call),
             } => self.window_call(*task_id, *call),
-            // The guests that say these show their windows by a desktop of their own here.
-            WindowChange::Word { task_id, word } => crate::program_names::names().log(&format!(
-                "task {task_id}'s window does not carry out {word:?} on this host"
-            )),
+            WindowChange::Word {
+                task_id,
+                word: WindowWord::Pointer(look),
+            } => self.window_look(*task_id, look.clone()),
+            WindowChange::Word {
+                task_id,
+                word: WindowWord::OwnFrame(own),
+            } => self.own_frame(*task_id, *own),
+            WindowChange::Word {
+                task_id,
+                word: WindowWord::PopupOf(parent),
+            } => self.popup_of(*task_id, *parent),
             // The subsystem's key command: the window's key map takes the keys as the keyboard's;
             // the window is not activated for them.
             WindowChange::Keys {
@@ -578,7 +617,7 @@ impl State {
 
     /// Tells the window rules the title bar's band after the mode or the scale changed, and
     /// draws.
-    fn after_mode(&mut self, task_id: i32) {
+    pub(crate) fn after_mode(&mut self, task_id: i32) {
         let caption = self
             .windows
             .get_mut(&task_id)
@@ -597,6 +636,8 @@ impl State {
         {
             self.close_menu();
         }
+        self.drop_popups(task_id);
+        self.popup_places.remove(&task_id);
         self.leave_pip(task_id);
         self.key_map_closed(task_id);
         // A pointer held for a pointer capture is let go with the window.
@@ -627,12 +668,7 @@ impl State {
         }
         // A dialog of the system that went gives its owner's input back.
         self.block_owners();
-        if self.seat_state.keyboard_focus == Some(task_id) {
-            self.seat_state.keyboard_focus = None;
-        }
-        if self.seat_state.pointer_focus == Some(task_id) {
-            self.seat_state.pointer_focus = None;
-        }
+        self.seat_state.window_gone(task_id);
     }
 
     /// Shows a frame of the task in its window.
@@ -783,7 +819,8 @@ impl Window {
     pub(crate) fn is_configured(&self) -> bool {
         match &self.pip {
             Some(pip) => pip.is_configured(),
-            None => self.configured,
+            // A popup shows nothing without the popup.
+            None => self.configured && self.popup_of.is_none(),
         }
     }
 
@@ -955,6 +992,8 @@ impl Window {
         }
         let (frame, blank) = match self.waiting.take() {
             Some(frame) => (frame, false),
+            // A desktop app's window comes with its first frame.
+            None if self.model.desktop_app => return,
             None if self.last.is_none() => {
                 let (width, height) = self.model.shown;
                 (Frame::solid(width, height, BLANK), true)
@@ -1117,7 +1156,11 @@ impl State {
     }
 
     /// The desktop gave the window of `task_id` a scale, which `take` has its model take.
-    fn rescaled(&mut self, task_id: i32, take: impl FnOnce(&mut Toplevel) -> Option<u32>) {
+    pub(crate) fn rescaled(
+        &mut self,
+        task_id: i32,
+        take: impl FnOnce(&mut Toplevel) -> Option<u32>,
+    ) {
         let Some(window) = self.windows.get_mut(&task_id) else {
             return;
         };
@@ -1125,6 +1168,9 @@ impl State {
             if window.dpi_told {
                 self.report(FromHost::Dpi { task_id, dpi });
             }
+            // An app's picture of the pointer has another size at another scale.
+            self.seat_state.reset_shape();
+            self.show_pen_look();
             self.after_mode(task_id);
         }
     }
@@ -1171,6 +1217,7 @@ impl Dispatch<XdgSurface, i32> for State {
             // The window is on the screen, so it can be the parent of a dialog that was first.
             state.follow_dialogs(task_id);
             state.follow_owners();
+            state.follow_popups(task_id);
         }
     }
 }
@@ -1214,7 +1261,11 @@ impl Dispatch<XdgToplevel, i32> for State {
                 height,
                 states: raw,
             } => {
-                let Some(window) = state.windows.get_mut(&task_id) else {
+                // What the desktop says of the toplevel is not about a popup, which has another
+                // surface.
+                let Some(window) =
+                    (state.windows.get_mut(&task_id)).filter(|w| w.popup_of.is_none())
+                else {
                     return;
                 };
                 let maximized = window.model.states.maximized;

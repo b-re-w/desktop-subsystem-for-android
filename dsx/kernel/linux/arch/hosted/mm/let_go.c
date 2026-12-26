@@ -232,6 +232,13 @@ static void drop_names_of(struct super_block *sb, void *gone)
 	}
 }
 
+/* Whether a file system has names or inodes that nobody holds. */
+static void has_unheld(struct super_block *sb, void *has)
+{
+	if (list_lru_count(&sb->s_dentry_lru) || list_lru_count(&sb->s_inode_lru))
+		*(bool *)has = true;
+}
+
 /* What a file system read of its disk to find files. A block that it holds or changed stays. */
 static void drop_blocks(struct super_block *sb, void *pass)
 {
@@ -270,6 +277,8 @@ static bool drop(bool is_last)
 	iterate_supers(drop_files, &pass);
 	drop_names();
 	iterate_supers(drop_inodes, &inodes);
+	/* They lost their marks. The files whose pages are the host's have nothing else here. */
+	iterate_supers(has_unheld, &pass.kept);
 	/* /proc/vmstat says how often. */
 	count_vm_event(DROP_PAGECACHE);
 	count_vm_event(DROP_SLAB);

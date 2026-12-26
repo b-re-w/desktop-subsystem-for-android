@@ -50,6 +50,7 @@
 #include <linux/xarray.h>
 #include <net/addrconf.h>
 #include <net/checksum.h>
+#include <net/dsfield.h>
 #include <net/dst.h>
 #include <net/icmp.h>
 #include <net/ip.h>

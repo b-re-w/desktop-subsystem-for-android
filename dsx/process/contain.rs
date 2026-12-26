@@ -270,8 +270,9 @@ pub fn follow_starter() -> Result<()> {
 }
 
 /// Whether this process runs in a container, on a host where its programs themselves keep the
-/// guest from the host's own services (macOS, whose sandbox cannot name the host's addresses).
-#[cfg(target_os = "macos")]
+/// guest from some of the host's own services: macOS, whose sandbox cannot name the host's
+/// addresses, and Linux, whose container does not see an echo request.
+#[cfg(unix)]
 pub fn contained() -> bool {
     host::contained()
 }

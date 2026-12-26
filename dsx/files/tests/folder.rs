@@ -559,6 +559,25 @@ fn nfr9_the_holes_of_a_file_are_told() {
     assert_eq!(folders.hole(open, 5 * MIB, MIB), Ok(5 * MIB..6 * MIB));
 }
 
+/// A program that has room kept is told that its file takes it.
+#[test]
+fn nfr9_room_that_is_kept_and_not_written_is_no_hole() {
+    const MIB: u64 = 1 << 20;
+    let scratch = Scratch::new("kept");
+    let folders = scratch.folders();
+    let (open, _) = folders.open(0, b"/word.txt", READ | WRITE).unwrap();
+    let size = folders.look(0, b"/word.txt").unwrap().size;
+    folders.reserve(open, size, 4 * MIB - size).unwrap();
+    folders.sync(open).unwrap();
+    assert_eq!(folders.hole(open, 0, 4 * MIB), Ok(4 * MIB..4 * MIB));
+    // A hole in the middle is one still, with what is kept on both sides. NTFS lets go of what is kept
+    // before it too, as nothing was written there.
+    folders.clear(open, MIB, MIB).unwrap();
+    let hole = folders.hole(open, 0, 4 * MIB).unwrap();
+    assert_eq!(hole.end, 2 * MIB);
+    assert!(hole.start == MIB || cfg!(windows), "{hole:?}");
+}
+
 /// A file of the guest that is the host's as it is goes through the host's cache. What is there alone so far
 /// is no hole to be filled with zeros, and a cut gives its room back while the file is open.
 #[test]

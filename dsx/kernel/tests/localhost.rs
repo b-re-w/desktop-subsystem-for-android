@@ -438,9 +438,16 @@ fn x_fr7_a_server_for_datagrams_that_the_rule_does_not_open_leaves_localhost_to_
         };
         assert_eq!(all, [expected], "{ip}");
         for at in [IPV4, IPV6] {
-            assert!(is_free(at, port), "{ip} is at {at}");
+            // To macOS a socket that hears what is sent to every computer has the port at every address
+            // of IPv4. What comes to it at localhost is still nobody's, as below.
+            let hears_all = cfg!(target_os = "macos") && ip.is_unspecified() && at == IPV4;
+            assert!(hears_all || is_free(at, port), "{ip} is at {at}");
         }
         if ip.is_unspecified() {
+            let of_host = UdpSocket::bind((IPV4, 0)).unwrap();
+            // On some hosts that nobody is there is told at once.
+            let _ = of_host.send_to(b"is localhost open?", (IPV4, port));
+            // The first that the guest hears is this one.
             guest.takes(link, (own_address(), port));
         }
         guest.links.close(link);
