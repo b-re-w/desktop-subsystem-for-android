@@ -53,6 +53,19 @@ pub trait LocalListener: Send {
     fn closer(&self) -> Closer;
 }
 
+impl<L: LocalListener + ?Sized> LocalListener for Box<L> {
+    fn accept(
+        &mut self,
+        timeout: Option<Duration>,
+    ) -> Result<(Box<dyn Connection>, Peer), TransportError> {
+        (**self).accept(timeout)
+    }
+
+    fn closer(&self) -> Closer {
+        (**self).closer()
+    }
+}
+
 /// Uses a [`LocalListener`] where a plain [`Listener`] is expected, dropping the peer. For
 /// running the transport conformance suite over local transports.
 pub struct PeerIgnoringListener<L: LocalListener>(pub L);
