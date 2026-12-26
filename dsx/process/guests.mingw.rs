@@ -102,7 +102,6 @@ impl Host for ThisHost {
         Ok(guest.counted(&self.ends))
     }
 
-    /// On x86-64 and on ARM64 (`HOSTED_INSIDE` in the kernel's Kconfig).
     const RUNS_KERNEL: bool = true;
 
     fn kernel_inside(&self, place: &KernelPlace) -> bool {

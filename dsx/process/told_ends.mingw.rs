@@ -25,7 +25,6 @@
 
 use crate::beside::{self, Beside, Kind, Place, Whose};
 use crate::contain::Container;
-use crate::guests::Guests;
 use dsx_setup::endings;
 use std::fs::File;
 use std::io::{Error, Read, Result, Write};
@@ -189,24 +188,12 @@ pub fn is_waited_for(program: &Path) -> Result<bool> {
 pub enum Kept {
     /// Windows starts the notice program before a guest process is ended.
     Told,
-    /// Nothing of the kernel's work is in a guest process, so an end is not held up for it.
-    NotInside,
     NotTrusted,
 }
 
-/// Whether ends are to be told of: the one rule for every subsystem.
-fn is_to_be(runs_kernel: bool, trusted: bool) -> Kept {
-    match (runs_kernel, trusted) {
-        (false, _) => Kept::NotInside,
-        (_, false) => Kept::NotTrusted,
-        _ => Kept::Told,
-    }
-}
-
 /// Has Windows start `notice` before a guest process is ended whose program has the file name of `program` or
-/// one of `others`, and no other of this subsystem's; or takes all of that back, where the kernel's code
-/// does not run in the guest's processes ([`Guests::RUNS_KERNEL`]) or the subsystem is not `trusted`: its
-/// programs are neither signed nor a development build's, and a security program may look twice at a
+/// one of `others`, and no other of this subsystem's; or takes all of that back, where the
+/// subsystem is not `trusted`: its programs are neither signed nor a development build's, and a security program may look twice at a
 /// program that nobody signed and that is started as others end. A Windows that does not wait for the
 /// notice program has nothing set: each end would only take longer. An administrator's rights are needed.
 pub fn keep(
@@ -215,10 +202,9 @@ pub fn keep(
     notice: &Path,
     trusted: bool,
 ) -> std::result::Result<Kept, String> {
-    let kept = is_to_be(<Guests>::RUNS_KERNEL, trusted);
-    if kept != Kept::Told {
+    if !trusted {
         endings::clear(notice)?;
-        return Ok(kept);
+        return Ok(Kept::NotTrusted);
     }
     let file = (program.file_name().and_then(|it| it.to_str()))
         .ok_or_else(|| format!("{} has no file name", program.display()))?;
@@ -287,17 +273,4 @@ fn asks(pipe: &mut File, process: u32) -> Result<bool> {
     let mut said = [NOT_MINE];
     pipe.read_exact(&mut said)?;
     Ok(said[0] == LEAVES)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn x_fr35_only_a_guest_with_the_kernels_code_in_its_processes_is_told_of_ends() {
-        assert_eq!(is_to_be(true, true), Kept::Told);
-        assert_eq!(is_to_be(true, false), Kept::NotTrusted);
-        assert_eq!(is_to_be(false, true), Kept::NotInside);
-        assert_eq!(is_to_be(false, false), Kept::NotInside);
-    }
 }

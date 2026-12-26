@@ -59,7 +59,11 @@ extern const char hosted_inside_tail[], hosted_inside_tail_end[];
 asmlinkage void hosted_take_over(struct pt_regs *record, struct hosted_door *door,
 				 unsigned long irqs_on);
 
-#if defined(CONFIG_HOSTED_INSIDE) && defined(CONFIG_SMP) && !defined(CONFIG_HOSTED_LOCK_WAIT)
+/*
+ * The host may keep the holder of a lock from running once that is a program's thread, and whoever waits
+ * for the lock would spin until it runs again.
+ */
+#if defined(CONFIG_SMP) && !defined(CONFIG_HOSTED_LOCK_WAIT)
 #error "the kernel's code runs in its programs' processes, so who waits for a lock has to sleep (CONFIG_HOSTED_LOCK_WAIT)"
 #endif
 
@@ -68,20 +72,6 @@ void __init hosted_inside_begins(const struct hosted_host *host)
 	if (!host->inside)
 		return;
 	table = *host;
-	/*
-	 * The host may keep the holder of a lock from running once that is a program's thread, and whoever
-	 * waits for the lock would spin until it runs again. No thread enters then, and each call leaves its
-	 * compartment. No kernel that is to run inside is without it (CONFIG_HOSTED_INSIDE).
-	 */
-	if (IS_ENABLED(CONFIG_SMP) && !IS_ENABLED(CONFIG_HOSTED_LOCK_WAIT)) {
-		static const char spins[] =
-			"hosted: this kernel's locks spin, so its code stays out of the compartments (CONFIG_HOSTED_LOCK_WAIT)\n";
-
-		host->print(spins, sizeof(spins) - 1);
-		table.inside = 0;
-		hosted_host = &table;
-		return;
-	}
 	outside = (const unsigned long *)host;
 	hosted_host = &table;
 	hosted_door_finds();
