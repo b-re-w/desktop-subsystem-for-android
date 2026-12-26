@@ -468,6 +468,7 @@ impl Waiting {
                 len => peer.reserve_pool(len.max(pool.len()))?,
             },
             block: pool.block().unwrap_or(0..0),
+            files_end: pool.len() + pool.room(),
             empties: false,
             barriers: 0,
             kernel,

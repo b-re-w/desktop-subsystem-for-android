@@ -634,18 +634,16 @@ fn x_fr33_a_piece_that_the_process_has_is_found_without_the_kernels_process() {
 /// them at once: the process does not ask for it first.
 #[test]
 fn x_fr33_the_kernels_code_leaves_for_a_page_of_a_file_without_asking_for_it() {
-    const GIB: u64 = 1 << 30;
     if !Compartment::available() {
         eprintln!("skipped: this computer's hypervisor is off");
         return;
     }
     let (text, code, data) = (2 * PAGE, VIEW, 3 * VIEW);
-    let pool = Arc::new(Pool::create(4 * VIEW).unwrap());
+    let pool = Arc::new(Pool::with_room(4 * VIEW, VIEW).unwrap());
     for at in [0, code, data] {
         pool.commit(at, VIEW).unwrap();
     }
     let base = pool.address(0) as u64;
-    let maps = (base + pool.len() + VIEW).next_multiple_of(GIB);
     let there = base + pool.len() + 8;
     // mov rax, there; syscall
     let mut program = vec![0x48, 0xB8];
@@ -656,8 +654,17 @@ fn x_fr33_the_kernels_code_leaves_for_a_page_of_a_file_without_asking_for_it() {
     // mov rax, [rdi + 120]; mov rax, [rax]; ret
     pool.write(code, &[0x48, 0x8B, 0x47, 0x78, 0x48, 0x8B, 0x00, 0xC3])
         .unwrap();
-    let len = maps + GIB - base;
-    let kernel = [base, len, code, code + PAGE, 0, 0, maps, 1, data + 0x8000];
+    let kernel = [
+        base,
+        pool.len() + pool.room(),
+        code,
+        code + PAGE,
+        0,
+        0,
+        0,
+        0,
+        0,
+    ];
     let guest = Guest::start(Path::new(HOST), &pool, 0, 2, kernel, &Asked::default()).unwrap();
     let channel = guest.channel.clone();
     assert!(matches!(channel.next(), Some(Request::Start { .. })));

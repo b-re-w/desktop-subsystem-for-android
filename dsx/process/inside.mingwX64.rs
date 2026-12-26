@@ -181,11 +181,10 @@ unsafe fn attach(process: &Process, channel: &Channel, from: u64) -> Result<(), 
     Ok(())
 }
 
-/// Whether byte `from` of the kernel's addresses is in the room between its memory and what it maps, where
-/// its own process alone has pages of the host's files. No other process is given any of them.
+/// Whether byte `from` of the kernel's addresses is in the room behind its memory where its own process
+/// alone has pages of the host's files. Behind that room is what it maps, which others are given.
 fn of_files(process: &Process, from: u64) -> bool {
-    let [base, _, _, _, _, _, maps, count, _] = process.kernel;
-    count != 0 && (process.pool.len()..maps - base).contains(&from)
+    (process.pool.len()..process.files_end).contains(&from)
 }
 
 impl Inside {
