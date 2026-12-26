@@ -74,6 +74,9 @@ pub struct KernelStart<'a> {
     /// ([`crate::kernel_shares`]).
     pub offered: Option<KernelOffers>,
     pub links: &'a [KernelLink],
+    /// The guest's sockets that programs of the host connect to through the kernel, each as
+    /// `--reach` takes it: `<place>=<path in the guest>`.
+    pub reaches: &'a [String],
     /// The options that name the host's own devices as the user knows them, each with its value.
     pub names: &'a [(&'static str, String)],
     /// Whether the key of the disk Android's data is on comes first on the kernel's input.
@@ -159,6 +162,9 @@ pub fn arguments(start: &KernelStart<'_>) -> Vec<String> {
         if let Some(access) = link.memory {
             option("--link-memory", format!("{}={access}", link.device));
         }
+    }
+    for reach in start.reaches {
+        option("--reach", reach.clone());
     }
     arguments.push(start.kernel.display().to_string());
     // The boot's secret is in the bootconfig at the end of the first files.
@@ -327,6 +333,7 @@ mod tests {
                 by_service: true,
             }),
             links: &links,
+            reaches: &["/s/logdr=/dev/socket/logdr".to_owned()],
             names: &names,
             data_disk: true,
             last_lines: Some("lines"),
@@ -359,6 +366,8 @@ mod tests {
             "graphics=/u/graphics",
             "--link-memory",
             "graphics=write",
+            "--reach",
+            "/s/logdr=/dev/socket/logdr",
             "/k/Image",
         ];
         assert_eq!(arguments[..expected.len()], expected);
@@ -423,6 +432,7 @@ mod tests {
             shared: &shared,
             offered: None,
             links: &[],
+            reaches: &[],
             names: &[],
             data_disk: false,
             last_lines: None,

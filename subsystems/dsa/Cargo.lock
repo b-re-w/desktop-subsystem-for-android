@@ -535,10 +535,12 @@ version = "0.1.0"
 dependencies = [
  "chacha20poly1305",
  "dsa-host-core",
+ "dsa-logd",
  "dsx-api",
  "dsx-base",
  "dsx-files",
  "dsx-hal",
+ "dsx-kernel",
  "dsx-memory",
  "dsx-process",
  "dsx-protocol",
