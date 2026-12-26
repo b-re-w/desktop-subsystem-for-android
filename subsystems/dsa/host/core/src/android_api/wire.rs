@@ -441,6 +441,7 @@ impl GuestSettingsWire for AndroidSettingsWire {
             adb_auto_connect: wire.adb_auto_connect,
             arm_translation: wire.arm_translation,
             root_elevation: wire.root_elevation,
+            ..AndroidOptions::default()
         }
         .put_guest(&mut guest);
         guest
