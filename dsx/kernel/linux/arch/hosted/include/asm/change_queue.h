@@ -419,7 +419,7 @@ bool hosted_page_goes(unsigned long at, unsigned long space, unsigned long guest
  */
 HOSTED_INLINE unsigned long hosted_queue_new(struct hosted_queue *queue, unsigned long space,
 					     unsigned long guest, unsigned long pages,
-					     unsigned long at, unsigned long access)
+					     unsigned long at, unsigned int access)
 {
 	unsigned long written, done = 0;
 
