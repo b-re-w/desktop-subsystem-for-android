@@ -62,6 +62,7 @@ use dsa_transport::Stop;
 use dsx_files::guest_view::Guests as GuestFiles;
 use dsx_files::user_rights::Rights;
 
+use crate::app_programs::ends::AppEnds;
 use crate::compositor::log::PerformanceCounterClock;
 use crate::guest_address;
 use crate::guest_listener::GuestBoundListener;
@@ -388,7 +389,7 @@ pub fn create_user_android(
             eprintln!("{sid}: what stays of Android's boots may not be kept: {why}");
         }
     }
-    let programs = app_programs(config, sid)?;
+    let (programs, ends) = app_programs(config, sid)?;
     let own_programs = Arc::clone(&programs);
     let launcher = crate::kernel_process::KernelLauncher::new(
         &user.name,
@@ -421,6 +422,7 @@ pub fn create_user_android(
         }),
     )
     .with_records(Records::new(crashes, None))
+    .with_ends(ends)
     .with_data_disk_key(data_disk_key)
     .with_graphics_cap(config.graphics_shared_memory_mb)
     .with_shares(Arc::clone(&shares));
@@ -554,19 +556,29 @@ fn tell_apps_of_image(programs: &crate::app_programs::Keeper, guest: &KernelGues
 fn app_programs(
     config: &HostConfig,
     sid: &str,
-) -> Result<Arc<crate::app_programs::Keeper>, String> {
+) -> Result<(Arc<crate::app_programs::Keeper>, Arc<AppEnds>), String> {
     let program_folder = std::env::current_exe().map_err(|why| why.to_string())?;
     let program_folder = program_folder
         .parent()
         .unwrap_or(Path::new(""))
         .to_path_buf();
-    Ok(Arc::new(crate::app_programs::Keeper::new(
+    let process = config.kernel_process()?;
+    let guest_program = process.guest_program();
+    let own = crate::pipe::current_user_sid().map_err(|why| why.to_string())?;
+    let ends = Arc::new(AppEnds::new(
         &program_folder,
-        &config.kernel_process()?.guest_program(),
+        &guest_program,
+        process.inside,
+        own != sid,
+    ));
+    let rules = Arc::new(crate::firewall_rules::OfApps {
+        program_folder: program_folder.clone(),
+    });
+    let keeper = Arc::new(crate::app_programs::Keeper::new(
+        &program_folder,
+        &guest_program,
         sid,
-        Arc::new(crate::firewall_rules::OfApps {
-            program_folder: program_folder.clone(),
-        }),
+        (rules, ends.clone()),
         crate::paths::user_root_of(sid).ok().map(|root| root.apps()),
         {
             let sid = sid.to_owned();
@@ -575,7 +587,8 @@ fn app_programs(
                 dsx_process::contain::Container::open_for(&container, &sid)
             })
         },
-    )))
+    ));
+    Ok((keeper, ends))
 }
 
 /// Runs a user's Android, which `launcher` starts, with everything the service does for it.

@@ -189,10 +189,22 @@ static const struct file_operations data_file_fops;
 static const struct address_space_operations data_aops;
 static const struct xattr_handler * const data_xattr_handlers[];
 
-/* ext4's dentry of `inode`, held: dput() lets go. */
+/*
+ * ext4's dentry of `inode`, held: dput() lets go. The kernel lets go of names that nobody uses, whether or not
+ * something of the file is still to go to ext4, so there may be none. The inode gets one without a name then,
+ * as a file has that is opened by its handle. NULL only when there is no memory for it, and no file system is
+ * asked for some: this is on the way of what they write.
+ */
 struct dentry *data_lower_alias(struct inode *inode)
 {
-	return d_find_any_alias(DI(inode)->lower);
+	struct inode *lower = DI(inode)->lower;
+	unsigned int flags = memalloc_nofs_save();
+	struct dentry *alias;
+
+	ihold(lower);
+	alias = d_obtain_alias(lower);
+	memalloc_nofs_restore(flags);
+	return IS_ERR(alias) ? NULL : alias;
 }
 
 /* -------- what ext4 says of a file, here too -------- */
@@ -4608,9 +4620,14 @@ static int data_write_inode(struct inode *inode, struct writeback_control *wbc)
 	if (!S_ISREG(inode->i_mode))
 		return 0;
 	err = data_commit(inode);
-	if (!err)
-		data_host_idle(inode);
-	return err;
+	if (err) {
+		/* The kernel takes the inode for written, and tells nobody: it stays to be, and a sync says why. */
+		mapping_set_error(inode->i_mapping, err);
+		mark_inode_dirty(inode);
+		return err;
+	}
+	data_host_idle(inode);
+	return 0;
 }
 
 /*
@@ -5305,8 +5322,18 @@ put:
 static int data_reconfigure(struct fs_context *fc)
 {
 	struct data_fs *asked = fc->s_fs_info, *fs = FS(fc->root->d_sb);
+	struct super_block *sb = fc->root->d_sb;
 	int err;
 
+	/*
+	 * What was written is on the disks before nothing may be written any more: from then on the kernel syncs
+	 * no such file system, also as it goes, and the files would end where they did at their last sync.
+	 */
+	if (fc->sb_flags_mask & SB_RDONLY && fc->sb_flags & SB_RDONLY && !sb_rdonly(sb)) {
+		err = sync_filesystem(sb);
+		if (err)
+			return err;
+	}
 	if (!asked->commits)
 		return 0;
 	err = checkpoint_commit(fs->checkpoint);

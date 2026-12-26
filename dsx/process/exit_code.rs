@@ -17,6 +17,10 @@ pub const HOST_REFUSED: u8 = 6;
 /// [`HALTED`].
 pub const RESTARTED: u8 = 7;
 
+/// A guest process was ended without notice in the middle of the kernel's work, which nobody could finish
+/// ([`crate::ending`]): the guest is to be started again.
+pub const CUT: u8 = 8;
+
 /// The codes that mean the kernel ran and ended by itself. Every other end is the host's
 /// doing: a program the host ends has 1, a signal's or an exception's code. The kernel halts
 /// with 1 only where the program and the kernel do not belong together.

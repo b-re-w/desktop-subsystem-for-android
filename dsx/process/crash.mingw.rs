@@ -25,7 +25,7 @@ use windows_sys::Win32::System::Memory::{
     VirtualQueryEx, MEMORY_BASIC_INFORMATION, MEM_COMMIT, PAGE_GUARD, PAGE_NOACCESS,
 };
 use windows_sys::Win32::System::Threading::{
-    GetCurrentThreadId, OpenProcess, Sleep, TerminateProcess, INFINITE, PROCESS_DUP_HANDLE,
+    GetCurrentThreadId, OpenProcess, Sleep, INFINITE, PROCESS_DUP_HANDLE,
     PROCESS_QUERY_INFORMATION, PROCESS_TERMINATE, PROCESS_VM_READ,
 };
 
@@ -140,11 +140,9 @@ impl Drop for Opened {
 
 pub(super) fn end(fallen: &Fallen, kernel: &Contained) -> Result<()> {
     let process = Opened::of(fallen, kernel)?;
+    // It said that it cannot go on.
     // SAFETY: the handle is open.
-    match unsafe { TerminateProcess(process.0, fallen.code) } {
-        0 => Err(Error::last_os_error()),
-        _ => Ok(()),
-    }
+    unsafe { crate::ended::host::end_other(process.0, fallen.code) }
 }
 
 /// `MiniDumpWriteDump` of the system's `dbghelp.dll`.

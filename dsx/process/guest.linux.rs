@@ -207,7 +207,10 @@ fn bytes_of<T: Copy>(values: &[T]) -> &[u8] {
 const REPORT: RawFd = 2;
 
 fn report(what: &str) {
-    let line = format!("the guest process cannot run: {what}\n");
+    let line = format!(
+        "the guest process {} cannot run: {what}\n",
+        std::process::id()
+    );
     // SAFETY: the bytes live for the call.
     unsafe { libc::write(REPORT, line.as_ptr().cast(), line.len()) };
 }

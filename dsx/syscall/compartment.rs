@@ -35,6 +35,40 @@ pub(crate) use host::Partition;
 type HostCompartment = crate::partition::Compartment<host::Partition>;
 type HostThread<'a> = crate::partition::Thread<'a, host::Partition>;
 
+/// How many of a thread's registers are the first words of [`Thread::left_words`].
+const LEFT_OWN: usize = x86_64::FRAME_RFLAGS + 1;
+
+/// The registers [`words_of`] is made from.
+fn left_registers() -> Vec<Reg> {
+    let mut wanted = x86_64::FRAME[..LEFT_OWN].to_vec();
+    wanted.extend([Reg::FsBase, Reg::KernelGsBase]);
+    wanted
+}
+
+/// What [`Thread::left_words`] says of a thread with these registers.
+fn words_of(registers: &[u64], address: u64, code: u32) -> Option<[u64; LEFT_WORDS]> {
+    if registers[x86_64::FRAME_RIP] >= x86_64::RING0_BASE {
+        return None;
+    }
+    let mut words = [0; LEFT_WORDS];
+    words[..LEFT_OWN].copy_from_slice(&registers[..LEFT_OWN]);
+    (words[LEFT_OWN], words[LEFT_OWN + 1]) = (address, code.into());
+    // The bases that the thread's own code has, while it is in the kernel's.
+    words[LEFT_OWN + 2..].copy_from_slice(&registers[LEFT_OWN..]);
+    Some(words)
+}
+
+/// What a thread was at that the host ended ([`Compartment::left_by`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LeftBy {
+    /// It ran no code of the compartment's as it ended, and nobody knows what of this process it had.
+    Elsewhere,
+    /// It stood on the way into the kernel's code or out of it, with nothing of that begun or left.
+    OnTheWay,
+    /// It ran code, in the kernel's or in its own: [`Thread::left_words`] of it.
+    Code([u64; LEFT_WORDS]),
+}
+
 /// Keeps a compartment from resting ([`Compartment::awake`]).
 pub struct Awake<'a>(#[allow(dead_code)] crate::partition::Awake<'a, host::Partition>);
 
@@ -485,6 +519,16 @@ impl Compartment {
         self.host.stop(place)
     }
 
+    /// What the thread in `place` was at, once its host thread was ended by somebody. Its registers stay
+    /// in the compartment when that is gone.
+    pub fn left_by(&self, place: usize) -> Result<LeftBy, Error> {
+        let registers = self.host.left_running(place, &left_registers())?;
+        Ok(match registers {
+            None => LeftBy::Elsewhere,
+            Some(registers) => words_of(&registers, 0, 0).map_or(LeftBy::OnTheWay, LeftBy::Code),
+        })
+    }
+
     /// The most threads a compartment has at a time. A guest process with more threads than
     /// this cannot give each of them a place of its own.
     pub const MAX_THREADS: usize = MAX_THREADS;
@@ -882,15 +926,10 @@ impl Thread<'_> {
     /// registers, the `address` and the error `code` of a fault, and the bases of FS and GS of the
     /// thread's own code. `None` when the thread stands on the way in or out, which only it can go.
     pub fn left_words(&self, address: u64, code: u32) -> Result<Option<[u64; LEFT_WORDS]>, Error> {
-        const OWN: usize = x86_64::FRAME_RFLAGS + 1;
-        let mut words = [0; LEFT_WORDS];
         // One call of the hypervisor's for them all: every call that leaves in the middle comes here.
-        let mut wanted = x86_64::FRAME[..OWN].to_vec();
-        wanted.extend([Reg::FsBase, Reg::KernelGsBase]);
-        let registers = self.get(&wanted)?;
-        if registers[x86_64::FRAME_RIP] >= x86_64::RING0_BASE {
+        let Some(words) = words_of(&self.get(&left_registers())?, address, code) else {
             return Ok(None);
-        }
+        };
         if let Some(slot) = self.slot {
             // What it was at is the kernel's process's from here on, a touch too, and so is what a call
             // changed.
@@ -901,10 +940,6 @@ impl Thread<'_> {
                 asked.write_volatile(asked.read_volatile() & !over);
             }
         }
-        words[..OWN].copy_from_slice(&registers[..OWN]);
-        (words[OWN], words[OWN + 1]) = (address, code.into());
-        // The bases that the thread's own code has, while it is in the kernel's.
-        words[OWN + 2..].copy_from_slice(&registers[OWN..]);
         Ok(Some(words))
     }
 

@@ -32,6 +32,7 @@ pub const NAME_OPTIONS: &[&str] = &[
     "--listening-ports",
     "--kernel-memory",
     "--guest-programs",
+    crate::told_ends::OPTION,
     "--service-user",
 ];
 
@@ -40,6 +41,7 @@ pub const NAME_USAGE: &str = "[--guest-name <name>] [--sound-name <name>] \
                               [--sound-identity <text>] [--app-audio <place>] \
                               [--listening-ports <place>] \
                               [--kernel-memory <place>] [--guest-programs <place>] \
+                              [--told-of-ends <process>] \
                               [--service-user <SID>]";
 
 /// The video decoders and the cameras ask a child of this program what this computer has.
@@ -65,6 +67,8 @@ pub fn names() -> Names {
         listening_ports: None,
         kernel_memory: None,
         guest_programs: None,
+        told_of_ends: None,
+        hears_ends: false,
         service_user: None,
     }
 }
@@ -79,10 +83,45 @@ pub fn name_option(names: &mut Names, option: &str, value: OsString) -> Option<(
         "--listening-ports" => names.listening_ports = Some(value),
         "--kernel-memory" => names.kernel_memory = Some(value),
         "--guest-programs" => names.guest_programs = Some(value),
+        crate::told_ends::OPTION => names.told_of_ends = Some(value),
         "--service-user" => names.service_user = Some(value),
         _ => names.app_audio = Some(value),
     }
     Some(())
+}
+
+/// Has the guest processes leave as their ends are heard of from outside the container. The answer is why
+/// nobody hears of them.
+pub fn hear_of_ends(
+    by: Option<&str>,
+    guests: &'static crate::guests::Guests,
+) -> Result<(), String> {
+    let by = by.ok_or("whoever started this program does not listen for them")?;
+    crate::told_ends::follow(by, |process| guests.leave_process(process))
+        .map_err(|why| why.to_string())
+}
+
+/// Finds out whether this process can hear of the ends of the guest processes that run from `program`, for
+/// [`name_arguments`] and [`while_inside`]: where setup had Windows tell of them. Nothing is there for it
+/// otherwise.
+pub fn find_whether_ends_are_told(names: &mut Names, program: &Path) {
+    names.hears_ends = match dsx_setup::endings::notice_of(program) {
+        Ok(_) => true,
+        Err(why) => {
+            eprintln!("a guest process that is ended from outside is not heard of before: {why}");
+            false
+        }
+    };
+}
+
+/// Whether it can.
+pub fn hears_ends(names: &Names) -> bool {
+    names.hears_ends
+}
+
+/// The process that says of them.
+pub fn told_of_ends(names: &Names) -> Option<String> {
+    names.told_of_ends.clone()
 }
 
 /// Where the service says which programs the guest's processes run from.
@@ -112,6 +151,12 @@ pub fn name_arguments(names: &Names) -> Vec<String> {
     if let Some(place) = &names.guest_programs {
         given.extend(["--guest-programs".to_owned(), place.clone()]);
     }
+    if names.hears_ends {
+        given.extend([
+            crate::told_ends::OPTION.to_owned(),
+            crate::told_ends::Ends::for_kernel(),
+        ]);
+    }
     if let Some(user) = &names.service_user {
         given.extend(["--service-user".to_owned(), user.clone()]);
     }
@@ -130,12 +175,32 @@ pub fn read_by_devices(_names: &Names) -> Option<&Path> {
     None
 }
 
+/// Windows was updated since setup saw that it waits before it lets a program be ended. So it is seen again,
+/// once for each start until setup runs, beside the start.
+fn try_an_end(program: std::path::PathBuf) {
+    let tries = move || {
+        match crate::told_ends::is_waited_for(&program) {
+        Ok(true) => {}
+        Ok(false) => eprintln!(
+            "this Windows does not wait before it lets a program be ended: one that is ended while the \
+             kernel works for it has the guest start again"
+        ),
+        Err(why) => eprintln!("whether Windows tells of ends could not be seen: {why}"),
+    }
+    };
+    let _ = std::thread::Builder::new()
+        .name("ends tried".into())
+        .spawn(tries);
+}
+
 /// Runs `run` while a proxy that asks who the user is hears it from here, with the user's
 /// rights, with the echo requests of the guest's programs sent from here, and with `localhost` while
-/// listeners for the guest's servers are made here.
+/// listeners for the guest's servers are made here. With `ends`, the program that guest processes run from,
+/// their ends are heard of here.
 pub fn while_inside(
     container: &Container,
     localhost: bool,
+    ends: Option<&Path>,
     run: impl FnOnce() -> std::io::Result<u32>,
 ) -> std::io::Result<u32> {
     let _signing = crate::sign::Signing::start(container)?;
@@ -143,6 +208,12 @@ pub fn while_inside(
         .then(|| crate::localhost::Listeners::start(container))
         .transpose()?;
     let _echoes = crate::echoes::Echoes::start(container)?;
+    let _ends = ends
+        .map(|_| crate::told_ends::Ends::start(container))
+        .transpose()?;
+    if let Some(program) = ends.filter(|it| !dsx_setup::endings::is_tried(it)) {
+        try_an_end(program.to_owned());
+    }
     run()
 }
 

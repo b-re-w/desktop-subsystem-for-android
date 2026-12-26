@@ -196,6 +196,8 @@ extern void hosted_tables_forget(void);
 
 /* In hosted_program.c: threads that the host let go of have asked for something. In an interrupt. */
 extern void hosted_programs_came(void);
+/* In hosted_program.c: something of the host's ended the processes of programs. In an interrupt. */
+extern void hosted_programs_gone(void);
 
 /* What programs' threads did, for whoever reads the host process's output. */
 extern void hosted_programs_report(void);

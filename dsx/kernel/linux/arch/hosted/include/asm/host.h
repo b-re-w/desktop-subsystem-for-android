@@ -339,6 +339,8 @@ struct hosted_network {
 #define HOSTED_IRQ_QUEUE	131072UL
 /* The host knows more of its programs (space_program). Only the first processor gets it. */
 #define HOSTED_IRQ_PROGRAM	524288UL
+/* Processes are gone whose programs are not over (spaces_gone). Only the first processor gets it. */
+#define HOSTED_IRQ_GONE		1048576UL
 
 /*
  * What a process is to the user (space_state): one they notice, one that works out of sight, and
@@ -490,6 +492,11 @@ void hosted_guest_interrupt(void);
 
 /* Takes back the queues whose processes ended (HOSTED_IRQ_QUEUE, mm/space.c). */
 void hosted_queue_interrupt(void);
+
+/* Ends the programs whose processes something of the host's ended (HOSTED_IRQ_GONE, mm/space.c). */
+void hosted_gone_interrupt(void);
+/* The host's process of `task`'s program, whose space is `space`, is gone. */
+void hosted_say_gone(struct task_struct *task, unsigned long space);
 
 /* Takes the bytes the host has for the console into its terminal (HOSTED_IRQ_INPUT). */
 #ifdef CONFIG_TTY

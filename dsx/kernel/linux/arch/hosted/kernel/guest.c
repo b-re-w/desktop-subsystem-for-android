@@ -869,6 +869,7 @@ run:
 			}
 			break;
 		default:
+			hosted_say_gone(current, current->mm->context.space);
 			do_group_exit(SIGKILL);
 		}
 	}

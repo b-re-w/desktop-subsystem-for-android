@@ -10,6 +10,8 @@
 //!   with the last of them.
 //! - The user may end it alone. Those below it go on, still in one row, and the next one to start
 //!   has a new parent: the app has two rows until those of the earlier one ended.
+//! - The parent is nobody's child. Task Manager has everything that comes from a service in the
+//!   service's row, so below the service every app would be in one row with it and the kernel.
 //! - A window the user opened while nothing of the app ran began before there was a parent. The
 //!   parent then becomes a child of that window, which Windows shows in one row just the same.
 
@@ -284,10 +286,12 @@ impl Groups {
             let window = Above::open(window.id).ok()?;
             window.runs().then_some(window)
         });
-        let started = match container.start_above(program, window.as_ref()) {
+        // Below this service it would be in the service's row, with every other app.
+        let started = match &window {
             // The window may end just now, which is no reason to have no parent.
-            Err(_) if window.is_some() => container.start_above(program, None),
-            started => started,
+            Some(window) => (container.start_above(program, Some(window)))
+                .or_else(|_| container.start_below_nobody(program)),
+            None => container.start_below_nobody(program),
         };
         let (process, input) =
             started.map_err(|why| format!("{} does not start: {why}", program.display()))?;

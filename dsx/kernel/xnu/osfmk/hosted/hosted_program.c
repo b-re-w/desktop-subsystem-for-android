@@ -8,10 +8,13 @@
 #include <kern/debug.h>
 #include <kern/misc_protos.h>
 #include <kern/policy_internal.h>
+#include <kern/processor.h>
 #include <kern/recount.h>
 #include <kern/sched_prim.h>
+#include <kern/startup.h>
 #include <kern/task.h>
 #include <kern/thread.h>
+#include <kern/thread_call.h>
 #include <i386/cpu_data.h>
 #include <i386/machine_routines.h>
 #include <i386/seg.h>
@@ -19,6 +22,8 @@
 #include <i386/trap.h>
 #include <i386/trap_internal.h>
 #include <mach/i386/thread_status.h>
+#include <vm/pmap.h>
+#include <vm/vm_map_internal.h>
 #include <sys/signal.h>
 
 #include <hosted/host_table.h>
@@ -27,6 +32,8 @@
 
 extern void hosted_to_program(void) __attribute__((noreturn));
 extern void psignal(void *proc, int signal);
+extern void *proc_find(int process);
+extern int proc_rele(void *proc);
 
 /* What the thread's next run begins with. */
 enum begins {
@@ -89,6 +96,69 @@ is_prepared(thread_t thread)
 {
 	return hosted_thread_is_open(thread) && !thread->machine.hosted->debug_changed &&
 	       !hosted_vectors_owed(thread);
+}
+
+/*
+ * Ends the program whose memory is `space`, as its process on the host is gone. One of its threads finds
+ * that out as it is to run, and those that sleep would sleep on.
+ */
+static void
+end_gone(unsigned long space)
+{
+	int process = 0;
+	task_t task;
+	void *proc;
+
+	lck_mtx_lock(&tasks_threads_lock);
+	queue_iterate(&tasks, task, task_t, tasks) {
+		task_lock(task);
+		if (task != kernel_task && task->map != VM_MAP_NULL && vm_map_pmap(task->map)->pm_space == space) {
+			process = task_pid(task);
+		}
+		task_unlock(task);
+		if (process != 0) {
+			break;
+		}
+	}
+	lck_mtx_unlock(&tasks_threads_lock);
+	/* It may have ended meanwhile. */
+	proc = process != 0 ? proc_find(process) : NULL;
+	if (proc != NULL) {
+		printf("dsx: a program ends (process %d): its process on the host is gone\n", process);
+		psignal(proc, SIGKILL);
+		proc_rele(proc);
+	}
+}
+
+static thread_call_t gone_call;
+
+static void
+gone(__unused thread_call_param_t one, __unused thread_call_param_t two)
+{
+	unsigned long spaces[16];
+	const unsigned long most = sizeof(spaces) / sizeof(spaces[0]);
+	unsigned long count;
+
+	do {
+		count = hosted_table->spaces_gone(spaces, most);
+		for (unsigned long i = 0; i < MIN(count, most); i++) {
+			end_gone(spaces[i]);
+		}
+	} while (count == most);
+}
+
+static void
+gone_call_make(void)
+{
+	gone_call = thread_call_allocate_with_options(gone, NULL, THREAD_CALL_PRIORITY_KERNEL,
+	    THREAD_CALL_OPTIONS_ONCE);
+}
+STARTUP(THREAD_CALL, STARTUP_RANK_MIDDLE, gone_call_make);
+
+void
+hosted_programs_gone(void)
+{
+	(void)thread_call_enter(gone_call);
 }
 
 /*

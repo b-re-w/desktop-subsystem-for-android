@@ -21,9 +21,11 @@ test -f "$script" || { echo "there is no boot script"; exit 1; }
 
 # The kernel is the hosted one with Android's options, and its configuration is checked against
 # what the image needs: dm-verity, dm-bow, the old cpuset controller, and no swap or zram.
-# It has no option that is only for a test: the boot is timed on it.
+# It has no option that is only for a test: the boot is timed on it. The one step that adds one is for a
+# run that asks for the kernel's code in the processes of Android, which is off unless it is chosen.
 grep -Fq 'DSX_KERNEL_CONFIG: ${{ github.workspace }}/dsa/kernel/hosted.config' <<<"$kernel"
-if grep -Eq 'CONFIG_[A-Z_]*TEST' <<<"$kernel"; then echo "the kernel that boots Android does a test's work"; exit 1; fi
+asked="$(sed -n '/^ *if: inputs\.kernel_inside$/,/^ *$/p' <<<"$kernel")"
+if [ "$(grep -Ec 'CONFIG_[A-Z_]*TEST' <<<"$kernel")" != "$(grep -Ec 'CONFIG_[A-Z_]*TEST' <<<"$asked")" ]; then echo "the kernel that boots Android does a test's work"; exit 1; fi
 for option in CONFIG_DM_VERITY CONFIG_DM_BOW CONFIG_CPUSETS_V1 CONFIG_EFI_PARTITION CONFIG_HOSTED_SU_GUARD CONFIG_LSM CONFIG_SWAP CONFIG_ZRAM; do
   grep -Fq "$option" <<<"$kernel" || { echo "the kernel job does not check $option"; exit 1; }
 done
@@ -52,7 +54,7 @@ grep -Fq "'is in memory twice'" "$script"
 grep -Fq "the kernel keeps a copy of what is read of .* of /\S+/apex/\S+:" "$script"
 
 # Through the service, with the kernel process set, and the window manager on software Vulkan.
-grep -Fq 'kernel_process      = @{ program = $KernelProgram }' "$script"
+grep -Fq 'kernel_process      = @{ program = $KernelProgram; inside = [bool]$KernelInside }' "$script"
 grep -Fq 'New-Service -Name DsaHost' "$script"
 grep -Fq 'register-vulkan-driver.ps1' <<<"$boot"
 # Waits on events: Active, then an app's first frame; never a sleep.
@@ -96,7 +98,7 @@ for name in netstats netpolicy pac_proxy connectivity connectivity_native ipsec 
 done
 # The logs are kept when the boot fails.
 grep -Fq 'name: kernel-boot-logs-android-${{ matrix.android }}' <<<"$boot"
-grep -Fq 'if: failure()' <<<"$boot"
+grep -Eq 'if: (failure\(\)|\$\{\{ failure\(\) \|\|)' <<<"$boot"
 
 # The same on Linux: the service with the unit and the profile the package installs, so that it has
 # the capabilities of an installed one, and the kernel process, not a VM.

@@ -23,7 +23,7 @@ use dsa_host_windows_base::folder_access::make_folder_as;
 use dsx_files::safe_fs::{guard_below, make_below, read_plain_file, write_plain_file, GuardedDir};
 use sha2::{Digest, Sha256};
 
-use super::names::{folder_name, program_name_within, shown_name};
+use super::names::{file_name_within, folder_name, shown_name, without_mark};
 use super::window::TEMPLATE_NAME;
 use super::{Note, NOTE_NAME};
 use crate::host_config::{GROUP_PROGRAM, GUEST_PROGRAM};
@@ -51,6 +51,28 @@ pub trait Rules: Send + Sync {
     fn follow(&self, from: &Path, to: &Path, app: &str) -> Result<(), String>;
     /// Removes every rule of `programs`.
     fn remove(&self, programs: &[PathBuf]) -> Result<(), String>;
+}
+
+/// Has Windows tell of the ends of the processes that run from apps' programs, by their file names
+/// ([`super::ends`]).
+pub trait Ends: Send + Sync {
+    /// Android's processes may run from `program` from now on.
+    fn comes(&self, program: &Path) -> Result<(), String>;
+    /// None runs any more from some programs that were there.
+    fn some_went(&self) -> Result<(), String>;
+}
+
+/// As DSA is removed, and in a test: what is set for all programs goes by itself.
+pub struct Untold;
+
+impl Ends for Untold {
+    fn comes(&self, _program: &Path) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn some_went(&self) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 /// What Android says of an app. What is `None` it did not say.
@@ -167,6 +189,7 @@ pub struct Maker<'a> {
     root: PathBuf,
     access: String,
     rules: &'a dyn Rules,
+    ends: &'a dyn Ends,
     /// What each installed program says of its language files, once it was read.
     configs: [OnceCell<Vec<u8>>; Part::ALL.len()],
 }
@@ -185,6 +208,7 @@ impl<'a> Maker<'a> {
             root: super::user_folder(programs, sid),
             access,
             rules,
+            ends: &Untold,
             configs: Default::default(),
         }
     }
@@ -195,6 +219,12 @@ impl<'a> Maker<'a> {
     /// these as well, and they are always of the kernel's own release.
     pub fn with_guest_program(mut self, guest_program: &Path) -> Self {
         self.guest_program = guest_program.to_path_buf();
+        self
+    }
+
+    /// Has `ends` hear of the programs that Android's processes run from.
+    pub fn with_ends(mut self, ends: &'a dyn Ends) -> Self {
+        self.ends = ends;
         self
     }
 
@@ -291,7 +321,7 @@ impl<'a> Maker<'a> {
         note.window_only = said.window_only && before.as_ref().is_none_or(|it| it.window_only);
         if said.listed || !note.listed {
             note.label = shown_name(package, &said.label);
-            note.name = program_name_within(package, &said.label, self.room(package));
+            note.name = file_name_within(package, &said.label, self.room(package));
             note.listed |= said.listed;
         }
         // One that Android could not draw this time takes no other's place.
@@ -348,6 +378,7 @@ impl<'a> Maker<'a> {
     ) -> Result<Vec<String>, String> {
         let folder = self.folder(&note.package);
         let programs = self.made(&note);
+        let mut problems = Vec::new();
         let same_name = before.is_some_and(|before| before.name == note.name);
         for part in Part::ALL.into_iter().filter(|part| part.is_of(&note)) {
             let program = programs.of(part);
@@ -359,17 +390,25 @@ impl<'a> Maker<'a> {
             if !(same_name && then == Some(&*now) && fs::symlink_metadata(program).is_ok()) {
                 link(&self.template(part), program)?;
             }
+            if part == Part::Process {
+                // Before anything runs from it.
+                if let Err(why) = self.ends.comes(program) {
+                    problems.push(why);
+                }
+            }
         }
         note.window = self.stamp_of(Part::Window)?;
         note.process = self.stamp_of(Part::Process)?;
         note.group = self.stamp_of(Part::Group)?;
+        let mut gone_name = false;
         let same = |a: &str, b: &str| a.to_lowercase() == b.to_lowercase();
-        let mut problems = Vec::new();
         if let Some(before) = before.filter(|before| !same(&before.name, &note.name)) {
             let earlier = self.made(before);
             if note.rules {
                 let to = &programs.process;
-                if let Err(why) = (self.rules).follow(&earlier.process, to, &note.name) {
+                if let Err(why) =
+                    (self.rules).follow(&earlier.process, to, without_mark(&note.name))
+                {
                     problems.push(why);
                 }
             }
@@ -379,10 +418,11 @@ impl<'a> Maker<'a> {
                 problems.extend(put_aside(&file).err());
             }
             note.older.push(before.name.clone());
+            gone_name = true;
         }
         note.older.retain(|older| !same(older, &note.name));
         if !note.rules && !note.window_only {
-            match self.rules.make(&programs.process, &note.name) {
+            match self.rules.make(&programs.process, without_mark(&note.name)) {
                 Ok(()) => note.rules = true,
                 Err(why) => problems.push(why),
             }
@@ -390,6 +430,9 @@ impl<'a> Maker<'a> {
         let text = serde_json::to_vec(&note).map_err(|why| why.to_string())?;
         write_plain_file(&folder.join(NOTE_NAME), &text)?;
         clear_aside(&folder);
+        if gone_name {
+            problems.extend(self.ends.some_went().err());
+        }
         Ok(problems)
     }
 
@@ -418,7 +461,9 @@ impl<'a> Maker<'a> {
         let Some(note) = self.note(package) else {
             return Ok(None);
         };
-        if !self.is_whole(&note)? {
+        let name = file_name_within(package, &note.label, self.room(package));
+        // Also one whose name does not say yet that it is DSA's.
+        if name != note.name || !self.is_whole(&note)? {
             let _held = self.hold(package)?;
             let pictures = self.pictures(&note);
             let mut again = note.clone();
@@ -426,7 +471,9 @@ impl<'a> Maker<'a> {
             again.icon = digest(&pictures.icon);
             again.splash = digest(&pictures.splash);
             again.caption = digest(&pictures.caption);
-            self.make(Some(&note), again, &pictures)?;
+            again.name = name;
+            self.make(Some(&note), again.clone(), &pictures)?;
+            return Ok(Some(self.made(&again)));
         }
         Ok(Some(self.made(&note)))
     }
@@ -505,9 +552,11 @@ impl<'a> Maker<'a> {
             Ok(held) => held,
             Err(why) => return vec![why],
         };
-        (gone.iter())
+        let mut left: Vec<String> = (gone.iter())
             .filter_map(|folder| remove_folder(folder).err())
-            .collect()
+            .collect();
+        left.extend(self.ends.some_went().err());
+        left
     }
 
     /// Removes everything of the user's.

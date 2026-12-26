@@ -94,10 +94,19 @@ fn live_ahead<T>(
     match run(start, made) {
         Ok(status) => status,
         Err(error) => {
-            eprintln!("the guest process cannot run: {error}");
+            cannot_run(&error);
             crate::crash::leave(FAILED)
         }
     }
+}
+
+/// Says why the process ends, and which one it is to the host. Whose program was in it says the kernel,
+/// as it hears that the process is gone.
+fn cannot_run(error: &dyn std::fmt::Display) {
+    eprintln!(
+        "the guest process {} cannot run: {error}",
+        std::process::id()
+    );
 }
 
 /// Ends the process if that is how a thread's loop ended; returns when only the thread ended.
@@ -111,9 +120,9 @@ pub fn end_with(ended: Result<Option<i32>, Failure>) {
         Ok(None) => {}
         // The other threads stop here with the process, wherever they are: that is what the
         // kernel decided, or there is nothing they could go on with.
-        Ok(Some(status)) => std::process::exit(status),
+        Ok(Some(status)) => crate::ended::now(status),
         Err(error) => {
-            eprintln!("the guest process cannot run: {error}");
+            cannot_run(&error);
             crate::crash::leave(FAILED)
         }
     }
@@ -195,6 +204,7 @@ mod tests {
             barriers: 0,
             pool_at: 0,
             block: 0..0,
+            files_end: 0,
             empties: false,
             kernel: [0; crate::start::KERNEL],
             rings: vec![10, 11],

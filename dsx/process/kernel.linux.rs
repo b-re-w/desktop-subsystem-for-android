@@ -94,6 +94,7 @@ pub fn start_line(pool_len: u64, host_at: u64, barriers: u64) -> Start {
         barriers,
         pool_at: 0,
         block: 0..0,
+        files_end: 0,
         empties: false,
         kernel: [0; crate::start::KERNEL],
         rings: Vec::new(),
@@ -1210,6 +1211,20 @@ impl crate::guests::Process for Guest {
 
     fn end(&self, why: &str) {
         super::end(&self.child, why)
+    }
+
+    fn leave(&self) {
+        // The kernel's code runs in its own process alone: nothing of its work is in this one.
+        super::over(&self.child)
+    }
+
+    fn end_now(&self) {
+        // Nobody goes on with what a thread of it was at: that is none of the kernel's work here.
+        super::over(&self.child)
+    }
+
+    fn on_thread_end(&self, _thread: u32) -> Option<Box<dyn Send + Sync>> {
+        None
     }
 
     fn doing(&self) -> String {

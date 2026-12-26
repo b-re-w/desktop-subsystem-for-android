@@ -239,6 +239,18 @@ impl Container {
         (self.0).start_loose(program, above.map(|above| &above.0))
     }
 
+    /// [`Container::start_above`] for a process that is nobody's child. Windows' task manager has whatever a
+    /// service started, and whatever those started, in the service's row. The process that starts this
+    /// one is a run of the same program, which ends with its input and is gone before anybody looks.
+    #[cfg(windows)]
+    pub fn start_below_nobody(&self, program: &Path) -> Result<(crate::child::Child, File)> {
+        let (starter, its_input) = self.start_above(program, None)?;
+        let above = crate::above::Above::open(starter.id())?;
+        let started = self.start_above(program, Some(&above));
+        drop(its_input);
+        started
+    }
+
     /// [`Container::start`] for a program that reads `input` and whose two outputs go to
     /// `output`.
     pub fn start_into(

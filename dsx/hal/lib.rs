@@ -13,6 +13,8 @@
 //! - [`bluetooth`]: the host's Bluetooth, lent to the apps in the guest through the guest's
 //!   Bluetooth HAL while they use it.
 //! - [`camera`]: the host's cameras, used by the apps in the guest.
+//! - [`cellular`]: the host's cellular modem, lent to the guest for text messages: which messages
+//!   cross, once each, and when a guest has telephony at all.
 //! - `capability_access` (Windows): the user's privacy switches for the camera, the location
 //!   and the microphone, followed as Windows changes them.
 //! - [`connection`]: what the host is on the internet by, which the guest shows its apps as its
@@ -52,6 +54,7 @@ pub mod audio;
 pub mod bluetooth;
 pub mod boundaries;
 pub mod camera;
+pub mod cellular;
 pub mod clipboard;
 #[cfg(windows)]
 #[path = "clipboard_window.mingw.rs"]

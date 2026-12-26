@@ -427,6 +427,15 @@ impl Processors {
         self.made.get(at as usize)?.get().map(|one| &**one)
     }
 
+    /// The processor whose code the thread was running as the host ended it. `None` for one that ended
+    /// anywhere else.
+    #[cfg_attr(target_arch = "aarch64", allow(dead_code))]
+    pub fn left_running<S>(&self, seat: &Seat<S>) -> Option<u32> {
+        let processor = self.used_by(seat)?;
+        let its = processor.holder.load(Ordering::SeqCst) == seat.place | USED;
+        (its && processor.inside.load(Ordering::SeqCst)).then(|| seat.at.load(Ordering::SeqCst))
+    }
+
     /// Tells those who wait for a processor that one came to rest.
     fn rests(&self) {
         if self.waiting.load(Ordering::SeqCst) != 0 {

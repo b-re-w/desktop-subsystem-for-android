@@ -92,4 +92,12 @@ void arch_write_unlock(arch_rwlock_t *lock);
 
 #define arch_rwlock_is_contended(lock)	arch_spin_is_locked(&(lock)->wait_lock)
 
+/*
+ * `task` is switched away from, asleep for a lock of tasks (thread_struct's `sleeps_for`). Whoever has it
+ * may be in the kernel's code in its compartment, and the host may keep it from running.
+ */
+struct task_struct;
+void hosted_sleeps_for(struct task_struct *task);
+extern struct task_struct *hosted_slept_for;
+
 #endif

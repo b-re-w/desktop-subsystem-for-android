@@ -1,4 +1,4 @@
-//! Gives `dsa-kernel` and `dsa-process` their names, versions and icons, and links
+//! Gives `dsa-kernel`, `dsa-process` and `dsa-notice` their names, versions and icons, and links
 //! `dsa-process` as the shared core links the program of a guest process
 //! (link_guest_program.rs).
 
@@ -17,6 +17,12 @@ fn main() {
         "dsa-kernel",
         names::KERNEL,
         Some(&names::KERNEL_NAMES),
+        ICON,
+    );
+    embed(
+        "dsa-notice",
+        names::NOTICE,
+        Some(&names::NOTICE_NAMES),
         ICON,
     );
     // The processes of an app run from a name of their own for this file, and show the name and the

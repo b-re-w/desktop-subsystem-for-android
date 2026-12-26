@@ -481,6 +481,10 @@ class CachedProcessesTest {
         assertTrue(processes.ended.isEmpty())
         scheduler.advance(1)
         assertEquals(setOf("com.android.contacts", "com.android.printspooler"), processes.ended.toSet())
+        // The look that was set while the receiver still ran does nothing when its time comes.
+        val looks = processes.lists
+        scheduler.advance(day)
+        assertEquals("the policy looked with nothing changed", looks, processes.lists)
         assertEquals("work is left on the agent's thread", 0, scheduler.waiting)
     }
 

@@ -317,7 +317,7 @@ pub fn attached(_channel: &Channel, _from: Option<Instant>) {
 
 /// Why a thread left the kernel's code in the middle.
 #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 pub enum Leaves {
     Fault,
     Stopped,
