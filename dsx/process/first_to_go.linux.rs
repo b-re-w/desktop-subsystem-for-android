@@ -4,10 +4,24 @@
 //! For an app whose process runs the guest's kernel too that is the one end that nobody can finish the
 //! kernel's work after: the process beside it (`stand_in.linuxX64.rs`) is ended as well.
 //!
-//! Which process the host ends goes by its size and by what the process itself says (`oom_score_adj`).
-//! Any program may say that it is the one to go first. So one process of the guest's that can be spared
-//! says so: one that only waits, such as one that was made ahead for the next app. The kernel's process
-//! asks the host to hold it as it ends (`PTRACE_O_TRACEEXIT`), and hears of it by the wait for its child.
+//! Which process the host ends goes by its size and by what is said of the process (`oom_score_adj`):
+//! the two are added, and 1000 there is as much as all of the host's memory. Any program may say that it
+//! is the one to go first. So one process of the guest's that can be spared says so: one that only
+//! waits, such as one that was made ahead for the next app. The kernel's process asks the host to hold
+//! it as it ends (`PTRACE_O_TRACEEXIT`), and hears of it by the wait for its child.
+//!
+//! Saying 1000 is not enough by itself. What a program was started with is said of its children too, and
+//! a program without rights of its own takes back only as much as was not given to it with rights: the
+//! programs of a desktop's session have 100 or more. Such an app goes before a small process that says
+//! 1000 once it has 900 thousandths of the host's memory, which is when the memory runs out. So two
+//! things are done besides:
+//!
+//! - The kernel's process has the least said of itself that the host allows, before it starts an app
+//!   ([`go_late`]).
+//! - The process to go first makes up for what is left by its size ([`go_before_others`]). It maps one
+//!   small piece of memory again and again, which the host counts each time. It costs that piece and the
+//!   page tables, a 512th of what is counted: 3 MiB for 100 on a host of 16 GiB. Nothing is mapped where
+//!   nothing is left to make up for.
 //!
 //! While it is held, the host ends nothing else: it waits for the memory of the one it chose, and gives
 //! that one up after two seconds (Linux 5.18 and later; an older one gives it up at once). In that time
@@ -22,6 +36,119 @@ use std::marker::PhantomData;
 use std::os::unix::fs::FileExt;
 use std::path::Path;
 use std::process::Child;
+
+/// Has the host end this process, and those it starts from now on, as late as this program may ask for.
+/// Gives what is still said of it, in thousandths of the host's memory.
+pub fn go_late() -> Result<i32> {
+    let said = said_of("self")?;
+    if said <= 0 {
+        return Ok(said);
+    }
+    // The host does not say how low this program may go. The last one that it takes is the lowest.
+    let (mut low, mut high) = (0, said);
+    while low < high {
+        let middle = (low + high) / 2;
+        match say("self", middle) {
+            Ok(()) => high = middle,
+            Err(error) if error.kind() == ErrorKind::PermissionDenied => low = middle + 1,
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(high)
+}
+
+/// The piece that is mapped again and again. A program may keep 8 MiB in memory by default.
+const PIECE: usize = 2 << 20;
+
+/// Has the host end this process before any that has the same said of it as this one had until now, no
+/// matter how much memory that one has. The process is one that only waits, and it calls this itself,
+/// since what it maps is its own.
+pub fn go_before_others() -> Result<()> {
+    let others = said_of("self")?;
+    if let Some(more) = more_than(others, memory()?, page()) {
+        map(more.div_ceil(PIECE))?;
+    }
+    say("self", 1000)
+}
+
+/// How much a process that says 1000 has to have to go before one of all the memory there is, of which
+/// `others` is said. The host counts in thousandths of whole pages and leaves out what is over.
+fn more_than(others: i32, memory: usize, page: usize) -> Option<usize> {
+    let others = usize::try_from(others).ok().filter(|&others| others > 0)?;
+    Some(memory / 1000 * others + 1000 * page)
+}
+
+/// Maps one piece of memory `times` times, one behind the other. It stays for as long as this process,
+/// and the host does not take it out of memory, or it would not count it when none is left.
+fn map(times: usize) -> Result<()> {
+    // SAFETY: a new piece of memory, which only this process knows of, and calls with its number. It is
+    // attached in place of a range that was reserved for it above, and it goes with this process.
+    unsafe {
+        let piece = libc::shmget(libc::IPC_PRIVATE, PIECE, libc::IPC_CREAT | 0o600);
+        if piece < 0 {
+            return Err(Error::last_os_error());
+        }
+        let mapped = (|| {
+            ask(libc::shmctl(piece, libc::SHM_LOCK, std::ptr::null_mut()).into())?;
+            let at = libc::mmap(
+                std::ptr::null_mut(),
+                times * PIECE,
+                libc::PROT_NONE,
+                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE,
+                -1,
+                0,
+            );
+            if at == libc::MAP_FAILED {
+                return Err(Error::last_os_error());
+            }
+            for index in 0..times {
+                let to = at.cast::<u8>().add(index * PIECE).cast();
+                if libc::shmat(piece, to, libc::SHM_RDONLY | libc::SHM_REMAP) != to {
+                    return Err(Error::last_os_error());
+                }
+            }
+            ask(libc::madvise(at, times * PIECE, libc::MADV_POPULATE_READ).into())
+        })();
+        // It goes once nobody has it attached.
+        let left = ask(libc::shmctl(piece, libc::IPC_RMID, std::ptr::null_mut()).into());
+        mapped.and(left)
+    }
+}
+
+fn page() -> usize {
+    // SAFETY: a plain call.
+    unsafe { libc::sysconf(libc::_SC_PAGESIZE) as usize }
+}
+
+/// All of the host's memory, with what it may put on a disk.
+fn memory() -> Result<usize> {
+    // SAFETY: zero is a valid value of every field, and the call fills them in.
+    unsafe {
+        let mut says: libc::sysinfo = std::mem::zeroed();
+        ask(libc::sysinfo(&mut says).into())?;
+        Ok((says.totalram + says.totalswap) as usize * says.mem_unit as usize)
+    }
+}
+
+fn say(of: &str, what: i32) -> Result<()> {
+    std::fs::write(format!("/proc/{of}/oom_score_adj"), what.to_string())
+}
+
+fn said_of(process: &str) -> Result<i32> {
+    number(&format!("/proc/{process}/oom_score_adj"))
+}
+
+fn number(file: &str) -> Result<i32> {
+    let says = std::fs::read_to_string(file)?;
+    says.trim().parse().map_err(Error::other)
+}
+
+/// Whether a process of this score (`/proc/<pid>/oom_score`) goes before one of all the memory there is,
+/// of which `others` is said. The host gives two thirds of the thousandths, a thousand of them for a
+/// process that has nothing, and rounds down twice.
+fn goes_first(score: i32, others: i32) -> bool {
+    score + 1 >= (2000 + others.max(0)) * 2 / 3
+}
 
 /// A child of this process that the host ends first. It is the calling thread's to wait for: the host
 /// answers the calls on a held process for no other one, and lets it go when that thread ends.
@@ -43,13 +170,21 @@ pub enum Going {
 }
 
 impl FirstToGo {
-    /// Has `child` be the first to go from now on. `group` is the control group it is in, where the
-    /// host counts the processes that it ended for their memory.
+    /// Has `child` be the first to go from now on, which has come back from [`go_before_others`]. An
+    /// error when an app that this process starts could go before it. `group` is the control group it is
+    /// in, where the host counts the processes that it ended for their memory.
     pub fn new(child: &Child, group: &Path) -> Result<Self> {
         let pid = child.id() as libc::pid_t;
         let events = File::open(group.join("memory.events"))?;
         let before = ended_for_memory(&events)?;
-        std::fs::write(format!("/proc/{pid}/oom_score_adj"), "1000")?;
+        let score = number(&format!("/proc/{pid}/oom_score"))?;
+        let others = said_of("self")?;
+        if !goes_first(score, others) {
+            return Err(Error::other(format!(
+                "the host may end an app before the process that is to go first: its score is {score}, \
+                 and {others} is said of the apps"
+            )));
+        }
         // SAFETY: a child of this process; the call reads and writes nothing here.
         ask(unsafe {
             libc::ptrace(
@@ -132,6 +267,38 @@ fn count(says: &[u8]) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The host's own sum (`oom_badness`), in pages.
+    fn points(has: usize, said: usize, memory: usize) -> usize {
+        has + memory / 1000 * said
+    }
+
+    #[test]
+    fn xfr33_an_app_with_all_of_the_memory_does_not_go_before_the_first_to_go() {
+        const PAGE: usize = 4096;
+        for memory in [76_800, 4_194_304, 16_777_999] {
+            for others in [1, 100, 200, 500, 999] {
+                let more = more_than(others, memory * PAGE, PAGE).unwrap() / PAGE;
+                let app = points(memory, others as usize, memory);
+                assert!(points(more, 1000, memory) >= app, "{others} of {memory}");
+                assert!(points(0, 1000, memory) < app, "{others} of {memory}");
+            }
+        }
+        assert_eq!(more_than(0, 1 << 34, PAGE), None);
+        assert_eq!(more_than(-500, 1 << 34, PAGE), None);
+    }
+
+    #[test]
+    fn xfr33_the_hosts_score_says_who_goes_first() {
+        let score = |has: usize, said: usize, memory: usize| {
+            ((1000 + points(has, said, memory) * 1000 / memory) * 2 / 3) as i32
+        };
+        const MEMORY: usize = 4_194_999;
+        assert!(goes_first(score(200, 1000, MEMORY), 0));
+        assert!(!goes_first(score(200, 1000, MEMORY), 100));
+        assert!(goes_first(score(MEMORY / 10 + 1000, 1000, MEMORY), 100));
+        assert!(!goes_first(score(MEMORY / 10, 1000, MEMORY), 500));
+    }
 
     #[test]
     fn xfr33_the_hosts_count_is_that_of_processes_and_not_of_groups() {
