@@ -856,8 +856,7 @@ def write_java_outputs(folder):
 class ServicesTests(unittest.TestCase):
     """services.jar, built from the published build's source with DSA's patches to the window
     manager (a dialog gets no caption bar inset), the package manager, the WebView service, the
-    display manager (Google Play is shown a phone's density) and the activity manager (Google
-    Play is given the computer's installed memory as advertisedMem)."""
+    display manager (Google Play is shown a phone's density) and the activity manager."""
 
     def test_fr32_google_play_is_shown_a_phones_density_by_the_display_manager(self):
         for android in ("android16", "android17"):
@@ -913,7 +912,7 @@ class ServicesTests(unittest.TestCase):
         java_names = {}
         for android in ("android16", "android17"):
             java = [p for _, p in framework_lock.patch_files(android) if framework_lock.java_only(p)]
-            self.assertEqual(len(java), 40, android)
+            self.assertEqual(len(java), 39, android)
             java_names[android] = [p.name for p in java]
             native = [p for _, p in framework_lock.patch_files(android) if not framework_lock.java_only(p)]
             self.assertTrue(native, android)

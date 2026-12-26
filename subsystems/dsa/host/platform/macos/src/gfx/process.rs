@@ -17,11 +17,11 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use dsa_host_core::compositor::GraphicsStreamKind;
+use dsa_host_core::device_names as device;
 use dsa_host_core::renderer::{
     address_from, follow_device_state, open_renderer, RendererProcessMemory, WindowManagerLink,
     TEXTURES_PER_DISPLAY,
 };
-use dsa_host_core::vsock_ports::device;
 use dsa_host_unix::fd_frames::{stream_at, FdConnection};
 use dsa_protocol::renderer::types::{
     envelope::Body, FrameDone, FramePath as Wire, Started, Target,

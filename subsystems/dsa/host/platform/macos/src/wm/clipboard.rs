@@ -19,66 +19,15 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 use std::thread;
 
-use block2::RcBlock;
 use dsa_host_unix::socket::UnixLocalConnector;
 use dsa_host_unix::socket_starts::SocketStarts;
-use objc2::msg_send;
-use objc2::rc::Retained;
-use objc2::runtime::AnyObject;
 
 use super::log;
-use crate::objc::class;
+use super::workspace::{observe, News};
 use crate::shell::clipboard::Pasteboard;
 
 /// The build the window manager names itself by on the local API for the clipboard.
 const BUILD: &str = concat!("dsa-wm clipboard ", env!("CARGO_PKG_VERSION"));
-
-#[link(name = "AppKit", kind = "framework")]
-extern "C" {
-    static NSWorkspaceDidActivateApplicationNotification: *const AnyObject;
-}
-
-/// The observer of app activations, removed when the clipboard stops.
-struct Activations {
-    center: Retained<AnyObject>,
-    token: Retained<AnyObject>,
-}
-
-// SAFETY: a notification center may be used, and an observer removed, from any thread.
-unsafe impl Send for Activations {}
-
-impl Drop for Activations {
-    fn drop(&mut self) {
-        // SAFETY: the token this center gave.
-        unsafe {
-            let _: () = msg_send![&*self.center, removeObserver: &*self.token];
-        }
-    }
-}
-
-/// Calls `activated` on the posting thread (the main thread) each time an app becomes active.
-fn on_activation(activated: impl Fn() + 'static) -> Result<Activations, String> {
-    // SAFETY: AppKit's shared workspace and its center; the block is copied by the center and
-    // kept until the observer is removed.
-    unsafe {
-        let workspace: *mut AnyObject = msg_send![class(c"NSWorkspace")?, sharedWorkspace];
-        if workspace.is_null() {
-            return Err("there is no shared workspace".into());
-        }
-        let center: Option<Retained<AnyObject>> = msg_send![workspace, notificationCenter];
-        let center = center.ok_or("the workspace has no notification center")?;
-        let block = RcBlock::new(move |_note: *mut AnyObject| activated());
-        let token: Option<Retained<AnyObject>> = msg_send![
-            &*center,
-            addObserverForName: NSWorkspaceDidActivateApplicationNotification,
-            object: std::ptr::null::<AnyObject>(),
-            queue: std::ptr::null::<AnyObject>(),
-            usingBlock: &*block
-        ];
-        let token = token.ok_or("the workspace did not take the observer")?;
-        Ok(Activations { center, token })
-    }
-}
 
 /// Carries the clipboard between the user's pasteboard and their Android until `stop`, from
 /// threads of its own. A pasteboard that cannot be reached is logged; the rest of the window
@@ -93,7 +42,7 @@ pub fn share(host_api: PathBuf, stop_signal: dsa_transport::Stop) {
     };
     let (changes, receiver) = dsa_host_core::queue::channel();
     let watched = Mutex::new(watched);
-    let activations = on_activation(move || {
+    let activations = observe(News::Activated, move |_| {
         let clip = watched
             .lock()
             .ok()

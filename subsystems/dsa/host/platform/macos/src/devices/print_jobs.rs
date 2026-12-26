@@ -11,12 +11,12 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use dsa_host_core::device_names as device;
 use dsa_host_core::print::PrintOutcome;
 use dsa_host_core::print_follower::{
-    follow_print_jobs, PrintConnect, PrintFollowing, PrintJobLink, PrintRegions, PrintRun,
+    follow_print_jobs, PrintConnect, PrintFollowing, PrintJobLink, PrintRun,
 };
 use dsa_host_core::print_link::PrintLinks;
-use dsa_host_core::vsock_ports::device;
 use dsa_transport::Connector;
 
 use super::Log;
@@ -60,6 +60,6 @@ pub fn serve(
         &run,
         &stop,
         &log,
-        PrintRegions::none().with_links(documents),
+        &documents,
     );
 }

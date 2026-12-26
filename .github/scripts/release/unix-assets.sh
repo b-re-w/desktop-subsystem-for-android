@@ -12,13 +12,10 @@
 #   DSA-v<v>-linux-<arch>.deb and .rpm            with --linux: the packages of each architecture
 #                                                 it names (x64, arm64), as the Windows files
 #                                                 name them
-#   kernel-source-arm64.tar.gz                    the source of the arm64 guest kernel, whenever the
-#                                                 files carry it: with --macos, or --linux naming
-#                                                 arm64. A release without it ships a GPL-2.0
-#                                                 kernel without its source, so it fails.
 #   hosted-kernel-source-arm64.tar.gz             with --linux naming arm64: the source of the
-#                                                 kernel those packages run Android with. The
-#                                                 x64 ones' is hosted-kernel-source.tar.gz, which
+#                                                 kernel those packages run Android with. A
+#                                                 release without it ships a GPL-2.0 kernel
+#                                                 without its source, so it fails. The x64 ones' is hosted-kernel-source.tar.gz, which
 #                                                 the Windows installer job publishes.
 #   hosted-kernel-source-arm64-macos.tar.gz       with --macos: the source of the kernel the macOS
 #                                                 packages run Android with
@@ -84,9 +81,6 @@ names() {
         if [[ " $archs " == *" arm64 "* ]]; then
             echo "hosted-kernel-source-arm64.tar.gz"
         fi
-    fi
-    if [[ "$macos" -eq 1 || " $archs " == *" arm64 "* ]]; then
-        echo "kernel-source-arm64.tar.gz"
     fi
 }
 

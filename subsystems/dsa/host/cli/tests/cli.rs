@@ -7,7 +7,7 @@ use dsa_host_core::input::PointerEvent;
 use dsa_host_core::keys::KeyEvent;
 use dsa_host_core::tasks::TaskRequestError;
 use std::process::{Command, Output};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use dsa_cli::{parse, Command as Cmd};
@@ -1694,6 +1694,7 @@ fn pr3_the_settings_show_the_vulkan_driver_and_what_the_renderer_runs_on() {
         adb_shell_root: String::new(),
         root_approval: String::new(),
         root_approver_unrecorded: false,
+        folder_states: Vec::new(),
         imported_certificates: Vec::new(),
     };
     let json = dsa_cli::settings_json(&report);
@@ -1886,6 +1887,7 @@ fn fr28_the_settings_list_the_root_certificates_found_and_where() {
         adb_shell_root: String::new(),
         root_approval: String::new(),
         root_approver_unrecorded: false,
+        folder_states: Vec::new(),
         imported_certificates: vec![ImportedCertificate {
             subject: "CN=Filter Root, O=Example Filter".into(),
             issuer: "CN=Filter Root, O=Example Filter".into(),
@@ -1912,6 +1914,55 @@ fn fr28_the_settings_list_the_root_certificates_found_and_where() {
     );
 }
 
+/// On a host that asks the user before a program opens a folder of theirs, the settings say what
+/// became of each shared one, so that no refusal goes unseen.
+#[test]
+fn fr29_the_settings_say_what_became_of_each_shared_folder() {
+    use dsa_host_core::android_api::SettingsReport;
+    use dsa_host_core::held_folders::FolderState;
+    use dsa_host_core::settings::Settings;
+    let states = [
+        ("Documents", FolderState::Refused),
+        ("Downloads", FolderState::Waiting),
+        ("Music", FolderState::Shared),
+    ];
+    let mut report = SettingsReport {
+        settings: Settings::default(),
+        facts: Default::default(),
+        network: None,
+        adb_auto_connect_state: Default::default(),
+        touch_gestures: Default::default(),
+        graphics: Default::default(),
+        adb_shell_root: String::new(),
+        root_approval: String::new(),
+        root_approver_unrecorded: false,
+        imported_certificates: Vec::new(),
+        folder_states: states.map(|(name, state)| (name.to_owned(), state)).into(),
+        install: Default::default(),
+    };
+    assert_eq!(
+        dsa_cli::settings_json(&report)["shared_folder_states"],
+        serde_json::json!([
+            {"folder": "Documents", "state": "refused"},
+            {"folder": "Downloads", "state": "waiting"},
+            {"folder": "Music", "state": "shared"},
+        ])
+    );
+    let text = dsa_cli::describe_settings(&report);
+    assert!(
+        text.contains("Documents: this computer's privacy settings keep DSA out"),
+        "{text}"
+    );
+    assert!(text.contains("Downloads: waiting"), "{text}");
+    assert!(!text.contains("Music: "), "{text}");
+    // Where the host needs no consent, nothing is said of it.
+    report.folder_states.clear();
+    assert_eq!(
+        dsa_cli::settings_json(&report)["shared_folder_states"],
+        serde_json::json!([])
+    );
+}
+
 #[test]
 fn fr5_the_touch_gestures_line_says_why_it_cannot_be_used_and_is_hidden_without_gestures() {
     use dsa_host_core::android_api::SettingsReport;
@@ -1927,6 +1978,7 @@ fn fr5_the_touch_gestures_line_says_why_it_cannot_be_used_and_is_hidden_without_
         adb_shell_root: String::new(),
         root_approval: String::new(),
         root_approver_unrecorded: false,
+        folder_states: Vec::new(),
         imported_certificates: Vec::new(),
     };
     let line = |report: &SettingsReport| {
@@ -3454,65 +3506,55 @@ fn fr28_dsa_network_shows_the_connection_the_dns_servers_and_the_listening_ports
 
 #[test]
 fn fr28_dsa_network_shows_the_address_and_who_answers_names() {
-    use dsa_host_core::host_api::{HostApiService, NetworkSource, NetworkStatus, ServiceFacts};
-    use dsa_host_core::settings::{MemorySettings, Settings};
+    use dsa_host_core::host_api::{HostApiService, NetworkStatus, ServiceFacts, UserGuests};
+    use dsa_host_core::settings::MemorySettings;
     assert_eq!(
         parse(&args("network --json")).unwrap().command,
         Cmd::Network
     );
-    let ((listener, _, _), endpoint) = local_pair();
-    let resolver = Arc::new(Mutex::new(String::new()));
-    let network: NetworkSource = Arc::new({
-        let resolver = Arc::clone(&resolver);
-        move |_: &str, _: &Settings| {
-            Some(NetworkStatus {
-                mode: NetworkStatus::NAT.into(),
-                addresses: vec!["172.28.16.2".into(), "fd5a:d5a:0:1::2".into()],
-                dns_servers: vec!["172.28.16.1".into()],
-                gateway: "172.28.16.1".into(),
-                problem: None,
-                dns_resolver: resolver.lock().unwrap().clone(),
-                ..NetworkStatus::default()
-            })
-        }
-    });
-    let service = HostApiService::new(Arc::new(FakeAndroids::default()), "test service")
+    let ((listener, _, user), endpoint) = local_pair();
+    let androids = Arc::new(FakeAndroids::default());
+    androids.guest(&user).unwrap();
+    let android = androids.of(&user).unwrap();
+    let network = NetworkStatus {
+        mode: NetworkStatus::HOST.into(),
+        addresses: vec!["192.168.0.7".into(), "2001:db8::7".into()],
+        dns_servers: vec!["192.168.0.1".into()],
+        gateway: "192.168.0.1".into(),
+        ..NetworkStatus::default()
+    };
+    android.set_network(network.clone());
+    let service = HostApiService::new(androids, "test service")
         .with_android_part::<dsa_host_core::android_api::conformance::FakeAndroid>()
-        .with_settings(Arc::new(MemorySettings::default()), ServiceFacts::default())
-        .with_network(network);
+        .with_settings(Arc::new(MemorySettings::default()), ServiceFacts::default());
     let _service = RunningService::start_service(listener, service);
 
     let settings = json_of(&dsa(&endpoint, "settings --json"));
-    assert_eq!(settings["network"]["mode"], "nat");
+    assert_eq!(settings["network"]["mode"], "host");
     let status = json_of(&dsa(&endpoint, "network --json"));
-    assert_eq!(status["addresses"][0], "172.28.16.2");
-    assert_eq!(status["addresses"][1], "fd5a:d5a:0:1::2");
-    assert_eq!(status["dns_servers"][0], "172.28.16.1");
-    assert_eq!(status["gateway"], "172.28.16.1");
+    assert_eq!(status["addresses"][0], "192.168.0.7");
+    assert_eq!(status["addresses"][1], "2001:db8::7");
+    assert_eq!(status["dns_servers"][0], "192.168.0.1");
+    assert_eq!(status["gateway"], "192.168.0.1");
     let text = stdout(&dsa(&endpoint, "network"));
-    assert!(text.contains("Network: NAT"), "{text}");
-    assert!(
-        text.contains("Addresses: 172.28.16.2, fd5a:d5a:0:1::2"),
-        "{text}"
-    );
-    assert!(text.contains("DNS servers: 172.28.16.1"), "{text}");
+    for line in [
+        "Network: this computer's own",
+        "Addresses: 192.168.0.7, 2001:db8::7",
+        "DNS servers: 192.168.0.1",
+    ] {
+        assert!(text.contains(line), "{text}");
+    }
 
-    // Who answers Android's names: this computer's resolver, or the network's DNS servers
-    // when that does not answer.
-    *resolver.lock().unwrap() = NetworkStatus::DNS_HOST.into();
+    // Who answers Android's names, once it runs: this computer's resolver.
+    android.set_network(NetworkStatus {
+        dns_resolver: NetworkStatus::DNS_HOST.into(),
+        ..network
+    });
     let status = json_of(&dsa(&endpoint, "network --json"));
     assert_eq!(status["dns_resolver"], "host");
     let text = stdout(&dsa(&endpoint, "network"));
     assert!(
         text.contains("DNS: answered by this computer's resolver"),
-        "{text}"
-    );
-    *resolver.lock().unwrap() = NetworkStatus::DNS_NETWORK.into();
-    let status = json_of(&dsa(&endpoint, "network --json"));
-    assert_eq!(status["dns_resolver"], "network");
-    let text = stdout(&dsa(&endpoint, "network"));
-    assert!(
-        text.contains("DNS: this computer's resolver does not answer, so Android asks 172.28.16.1"),
         "{text}"
     );
 }
@@ -5446,6 +5488,7 @@ fn fr15_settings_say_where_program_updates_come_from() {
         adb_shell_root: String::new(),
         root_approval: String::new(),
         root_approver_unrecorded: false,
+        folder_states: Vec::new(),
         imported_certificates: Vec::new(),
     };
     let text = dsa_cli::describe_settings(&report);
@@ -5617,7 +5660,18 @@ fn fr14_dsa_android_install_image_takes_the_folder_and_refuses_one_without_a_lis
         .unwrap();
     assert!(!output.status.success());
     let said = String::from_utf8_lossy(&output.stderr);
-    assert!(said.contains("images.json"), "{said}");
+    assert!(said.contains("hosted-images.json"), "{said}");
+    // An image of DSA 1.0 to 1.2 is not one this DSA starts, and the reason says so.
+    std::fs::write(empty.join("images.json"), "{}").unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_dsa"))
+        .arg("android")
+        .arg("install-image")
+        .arg(&empty)
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(said.contains("DSA 1.0 to 1.2"), "{said}");
 }
 
 #[test]
@@ -6174,6 +6228,7 @@ fn fr15_dsa_settings_chooses_whether_to_take_prereleases() {
         adb_shell_root: String::new(),
         root_approval: String::new(),
         root_approver_unrecorded: false,
+        folder_states: Vec::new(),
         imported_certificates: Vec::new(),
     };
     let channel_line = |report: &SettingsReport| {
@@ -6210,6 +6265,7 @@ fn fr35_the_settings_apps_read_root_elevation_and_each_apps_level() {
         adb_shell_root: String::new(),
         root_approval: String::new(),
         root_approver_unrecorded: false,
+        folder_states: Vec::new(),
         imported_certificates: Vec::new(),
     };
     assert_eq!(dsa_cli::settings_json(&report)["root_elevation"], true);
@@ -6252,6 +6308,7 @@ fn fr35_dsa_settings_says_when_polkit_does_not_record_the_approver() {
         adb_shell_root: String::new(),
         root_approval: "admin".into(),
         root_approver_unrecorded: unrecorded,
+        folder_states: Vec::new(),
         imported_certificates: Vec::new(),
     };
     // The notice comes right under the root approval line, with the command that turns the
@@ -6292,6 +6349,7 @@ fn fr35_dsa_settings_names_the_approval_mode_in_one_plain_sentence() {
             adb_shell_root: String::new(),
             root_approval: mode.into(),
             root_approver_unrecorded: false,
+            folder_states: Vec::new(),
             imported_certificates: Vec::new(),
         };
         let text = dsa_cli::describe_settings(&report);

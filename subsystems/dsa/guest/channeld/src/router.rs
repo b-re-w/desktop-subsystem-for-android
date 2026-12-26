@@ -53,7 +53,7 @@
 //!   Android's files again ([`Router::on_file_view`]) instead.
 //! - The host's `PowerOff` goes to the agent alone, which has Android shut down. With
 //!   `at_once`, while no agent is connected, and when the agent that was told goes away, the
-//!   platform's switch ([`Router::on_power_off`]) has init power the VM off instead.
+//!   platform's switch ([`Router::on_power_off`]) has init power the guest off instead.
 //! - The host's `FileSharing` goes to the platform's file sharing switch
 //!   ([`Router::on_file_sharing`]), which has init mount or take away the host's folders, and
 //!   on to the listeners too: the agent has the media scanner look at the folders.
@@ -62,9 +62,6 @@
 //!   system certificates and takes away those it no longer names, and then on to the
 //!   listeners: the agent has the running apps forget the trust anchors they looked up, once
 //!   the folders already say what the host said.
-//! - The host's `GuestSharedMemory` stops here: it goes to the platform's switch
-//!   ([`Router::on_shared_memory`]), which has init hand the region to the kernel
-//!   ([`crate::shared_memory`]).
 //! - The host's ARM translation and Google apps messages stop here as well, and so do its
 //!   reads of an add-on image an older host left on the user's disk: the daemon looks after
 //!   those images ([`Router::on_arm_translation`], [`Router::on_gapps`]) and answers each one.
@@ -94,8 +91,7 @@ use dsa_protocol::control::envelope::Body;
 use dsa_protocol::control::{
     AdbKeyInPlace, AddonImage, AddonImagePart, AddonImageRead, ArmTranslationState, BluetoothUse,
     Envelope, FileSharing, GappsState, GoogleDeviceId, GraphicsWaits, GuestBoot, GuestMemory,
-    GuestSharedMemory, HostCertificates, LocationRequest, PowerHintKind, RootElevationConfig,
-    TaskRemoved,
+    HostCertificates, LocationRequest, PowerHintKind, RootElevationConfig, TaskRemoved,
 };
 
 use crate::arm_translation::ArmTranslation;
@@ -284,8 +280,6 @@ struct State {
     /// The host's last `DisplaySize`, for a hwcomposer that restarts: it starts at the size
     /// Android booted with, and grows to this one again.
     display_size_frame: Option<Vec<u8>>,
-    /// The host said it is short of memory.
-    host_memory_low: bool,
     next_id: u64,
     /// Android has finished booting.
     boot_completed: bool,
@@ -453,14 +447,13 @@ pub struct Router {
     device_port: Option<DevicePortSwitch>,
     /// Has the server of Android's files start, which the host's file view waits for.
     file_view: Option<FileViewSwitch>,
-    /// Powers the VM off through init, as the host asks.
+    /// Powers the guest off through init, as the host asks.
     power_off: Option<PowerOffSwitch>,
     /// Mounts or takes away the host's folders, as the host says.
     file_sharing: Option<FileSharingSwitch>,
     /// Adds the host's root certificates to Android's system certificates.
     host_certificates: Option<HostCertificatesSwitch>,
     /// Hands the memory the host shares with the guest to the kernel.
-    shared_memory: Option<SharedMemorySwitch>,
     /// The ARM translation package on the user's disk, which the host installs and removes.
     arm_translation: Option<Arc<ArmTranslation>>,
     /// The Google apps' image on the user's disk, which the host installs and removes.
@@ -499,7 +492,7 @@ type ShellRequests = Box<dyn Fn(&Body) -> bool + Send + Sync>;
 /// Has init start the server of Android's files.
 type FileViewSwitch = Box<dyn Fn() + Send + Sync>;
 
-/// Has init end every process, unmount /data and power the VM off.
+/// Has init end every process, unmount /data and power the guest off.
 type PowerOffSwitch = Box<dyn Fn() + Send + Sync>;
 
 /// Mounts the host's folders the host shares, and takes the others away.
@@ -507,9 +500,6 @@ type FileSharingSwitch = Box<dyn Fn(&FileSharing) + Send + Sync>;
 
 /// Makes Android's system certificates hold the host's root certificates it names.
 type HostCertificatesSwitch = Box<dyn Fn(&HostCertificates) + Send + Sync>;
-
-/// Has the kernel map a region of memory the host shares with the guest.
-type SharedMemorySwitch = Box<dyn Fn(&GuestSharedMemory) + Send + Sync>;
 
 /// Drives the kernel's su guard for a root elevation config: which uids may see su, on or off.
 type RootElevationSwitch = Box<dyn Fn(&RootElevationConfig) + Send + Sync>;
@@ -547,7 +537,6 @@ impl Router {
             power_off: None,
             file_sharing: None,
             host_certificates: None,
-            shared_memory: None,
             arm_translation: None,
             gapps: None,
             google_device_id: None,
@@ -594,7 +583,7 @@ impl Router {
         self
     }
 
-    /// Has `switch` power the VM off through init when the host stops Android and the agent
+    /// Has `switch` power the guest off through init when the host stops Android and the agent
     /// cannot have Android shut down.
     pub fn on_power_off(mut self, switch: impl Fn() + Send + Sync + 'static) -> Router {
         self.power_off = Some(Box::new(switch));
@@ -620,16 +609,6 @@ impl Router {
         self
     }
 
-    /// Hands where the memory the host shares with the guest is to `switch`, which has init
-    /// tell the kernel. The message goes no further.
-    pub fn on_shared_memory(
-        mut self,
-        switch: impl Fn(&GuestSharedMemory) + Send + Sync + 'static,
-    ) -> Router {
-        self.shared_memory = Some(Box::new(switch));
-        self
-    }
-
     /// Hands the host's ARM translation messages to `package`, and its answers to the host.
     pub fn on_arm_translation(mut self, package: Arc<ArmTranslation>) -> Router {
         self.arm_translation = Some(package);
@@ -650,7 +629,7 @@ impl Router {
     /// Fills in, from `read`, how much of each process the agent's memory report lists is the
     /// system disk mapped in place (DAX): the agent may not read another process's mappings,
     /// the daemon may. Those pages are the host's file cache, so without this the host showed
-    /// them as the VM's memory (system_server's 145 MiB held about 80 of them).
+    /// them as the guest's memory (system_server's 145 MiB held about 80 of them).
     pub fn on_dax_share(
         mut self,
         read: impl Fn(i32) -> Option<u64> + Send + Sync + 'static,
@@ -1090,11 +1069,6 @@ impl Router {
             .count()
     }
 
-    /// Whether the host last said it is short of memory.
-    pub fn host_memory_low(&self) -> bool {
-        self.lock().host_memory_low
-    }
-
     /// Passes a frame from the host to every listener.
     pub fn from_host(&self, frame: &[u8]) {
         let body = dsa_protocol::decode(frame).ok().and_then(|e| e.body);
@@ -1136,14 +1110,6 @@ impl Router {
             if let Some(switch) = &self.host_certificates {
                 switch(certificates);
             }
-        }
-        if let Some(Body::GuestSharedMemory(region)) = &body {
-            // For the daemon alone: it has init hand the region to the kernel, which maps it
-            // for the region's users. No client of the channel maps physical memory.
-            if let Some(switch) = &self.shared_memory {
-                switch(region);
-            }
-            return;
         }
         if let Some(Body::RootElevationConfig(config)) = &body {
             // For the daemon alone: it drives the kernel's su guard.
@@ -1204,9 +1170,6 @@ impl Router {
             Some(Body::ScreenState(screen)) => {
                 state.screen_off = !screen.on;
             }
-            Some(Body::HostMemory(memory)) => {
-                state.host_memory_low = memory.low;
-            }
             Some(Body::PowerState(_)) => state.power_state = Some(frame.to_vec()),
             Some(
                 Body::HostBluetoothAdapter(_)
@@ -1264,7 +1227,7 @@ impl Router {
 
     /// The host stops Android: the agent has it shut down, which lets apps and the system's
     /// services save what they hold. `at_once`, or while no agent is connected, init powers
-    /// the VM off with no word to them. `frame` is the host's message.
+    /// the guest off with no word to them. `frame` is the host's message.
     fn host_stops_android(&self, at_once: bool, frame: &[u8]) {
         let mut state = self.lock();
         if !at_once {
@@ -1309,7 +1272,6 @@ impl Router {
         // The host takes the screen to be on when it connects, and says so if not; it says
         // again if it is short of memory.
         state.screen_off = false;
-        state.host_memory_low = false;
         // It says again which task windows it shows.
         state.shown_tasks = None;
         // It says again what its renderer waits for, if anything: what the last one waited for
@@ -1450,8 +1412,7 @@ impl Router {
             }
             Some(Body::DnsQuery(_) | Body::DnsAnswer(_)) => {
                 return Err(SendError::NotAllowed(
-                    "DNS queries go to the host on a port of their own, by the daemon alone"
-                        .to_string(),
+                    "DNS queries go to the host by the kernel, never over this channel".to_string(),
                 ))
             }
             Some(Body::AgentConnected(_)) => {

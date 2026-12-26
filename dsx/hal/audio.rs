@@ -52,7 +52,8 @@ use dsx_protocol::handshake::{host_accept_open, local_hello};
 use dsx_protocol::{decode, decode_bytes, encode, encode_parts, with_borrowed};
 use dsx_transport::{Bytes, Connection, FrameSender, Listener, Stop, TransportError};
 
-/// The vsock port the guest's audio HAL connects to.
+/// The number the guest's audio HAL is known by,
+/// where one is told that the host serves it.
 pub const AUDIO_PORT: u32 = 5568;
 
 /// The one rate the guest sends, in frames per second.
@@ -1397,7 +1398,7 @@ pub const MAX_STREAMS: usize = 16;
 /// thread of its own by [`serve_stream`], so the platform's mixer sums them. A connection
 /// past [`MAX_STREAMS`] is closed at once, and the streams already playing go on. A listener
 /// that fails sleeps until it can accept again ([`dsx_transport::accept_wait::accept_until_stopped`]): for the
-/// guest's VM, until the VM changes; otherwise until one of its streams ends.
+/// guest, until the guest changes; otherwise until one of its streams ends.
 pub fn serve_port(
     listener: &mut dyn Listener,
     device: Arc<dyn AudioDevice>,

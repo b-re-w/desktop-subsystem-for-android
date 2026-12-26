@@ -14,6 +14,7 @@
 #     the program ends with SIGSEGV; since 2.36 it takes it with mmap
 #   - the kernel, for the processor
 #   - the service's configuration and the package's own record, which name exactly those files
+#   - no program links a library that is not in what the package asks for
 #
 # A package that lacks one of them installs, and then starts no Android or not all of DSA.
 set -euo pipefail
@@ -91,6 +92,14 @@ for package in "$@"; do
         jq -e --arg program "$program" --arg kernel "$kernel" \
             '.kernel_process == { program: $program, kernel: $kernel }' "$files$path" >/dev/null \
             || die "$path of $name does not name $program and $kernel"
+    done
+    # The settings app's libraries come with GTK's own packages.
+    for linked in "$files"/usr/lib/dsa/bin/*; do
+        [[ "$(basename "$linked")" != dsa-settings ]] || continue
+        while read -r library; do
+            [[ "$library" =~ ^(lib(c|m|dl|rt|pthread|resolv|gcc_s|stdc\+\+)|ld-linux[-a-z0-9_]*)\.so\.[0-9]+$ ]] \
+                || die "$(basename "$linked") of $name links $library, which the package does not ask for"
+        done < <(LC_ALL=C readelf -dW "$linked" | sed -n 's/.*(NEEDED).*\[\(.*\)\]$/\1/p')
     done
     echo "$name carries what Android runs with"
 done

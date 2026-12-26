@@ -1,6 +1,6 @@
 //! The shared framing, over a real loopback socket.
 //!
-//! The production transports (hvsocket, vsock) open their sockets differently but frame
+//! The production transports open their sockets differently but frame
 //! through the same `FramedConnection`, so the conformance suite runs here against a TCP
 //! loopback socket, which every CI machine has. TCP is a test vehicle only; nothing in
 //! the product listens on TCP.

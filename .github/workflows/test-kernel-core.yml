@@ -2122,9 +2122,9 @@ jobs:
             exit 1
           fi
           # An app that is not allowed finds no su, and one that had found it has it no more once
-          # root is turned off.
-          if [ "$(grep -ac "hosted_su_guard: PASSED" "$RUNNER_TEMP/tests.txt" || true)" != 2 ]; then
-            echo "su was there for an app that may not see it" >&2
+          # root is turned off. A path that is not there does not stop the rest of a write.
+          if [ "$(grep -ac "hosted_su_guard: PASSED" "$RUNNER_TEMP/tests.txt" || true)" != 3 ]; then
+            echo "su was there for an app that may not see it, or a write to its guard was left half done" >&2
             grep -a "hosted_su_guard\|dsa_su" "$RUNNER_TEMP/tests.txt" || true
             tail -n 24 "$RUNNER_TEMP/tests.txt"
             exit 1
@@ -2133,6 +2133,14 @@ jobs:
           if ! grep -a "hosted_program: PASSED" "$RUNNER_TEMP/tests.txt"; then
             echo "the name of a process did not hold, or somebody gave one who may not" >&2
             grep -a "hosted_program" "$RUNNER_TEMP/tests.txt" || true
+            tail -n 24 "$RUNNER_TEMP/tests.txt"
+            exit 1
+          fi
+          # A program has only the graphics memory it knows the key of, and the renderer hears when
+          # memory it took back is let go.
+          if [ "$(grep -ac "hosted_graphics_memory: PASSED" "$RUNNER_TEMP/tests.txt" || true)" != 4 ]; then
+            echo "graphics memory was not its program's alone, or was let go without a word" >&2
+            grep -a "hosted_graphics_memory" "$RUNNER_TEMP/tests.txt" || true
             tail -n 24 "$RUNNER_TEMP/tests.txt"
             exit 1
           fi

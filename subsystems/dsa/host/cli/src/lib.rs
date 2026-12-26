@@ -409,7 +409,7 @@
 //! prints `start_button`, the status card's first button for the state: `start`, `restart`,
 //! `starting`, `restarting` or `stopping`.
 //! `dsa android install-image <folder>` installs the Android image in a folder on this
-//! computer, such as a development build's: its signed `images.json` and the files it names.
+//! computer, such as a development build's: its signed `hosted-images.json` and the files it names.
 //! It runs as administrator, and the image passes the same signature, rule and hash checks as
 //! a downloaded one, then boots on trial the same way.
 //! `host-certificates` (on by default) lets the user's Android trust, as system certificates,
@@ -453,7 +453,7 @@
 //! translation package, which is used in place of the default one: a folder holding
 //! `arm-translation.json` and `system.img`, as `subsystems/dsa/guest/arm-translation/make-package.py`
 //! makes one. Its image goes on the user's add-on disk, a disk the service builds and attaches
-//! to the VM read only, so Android reads it once rather than through its encrypted data disk.
+//! to the guest read only, so Android reads it once rather than through its encrypted data disk.
 //! Android is started first when it is not running. `dsa arm-translation remove`
 //! removes it, and the default translator, if the image has one, is used again;
 //! `dsa arm-translation use-default` does the same, and refuses where there is no default
@@ -589,6 +589,7 @@ use dsa_host_core::background::{BackgroundApp, BackgroundCommand, MediaSession, 
 use dsa_host_core::files::{FileAction, FileTransfer};
 use dsa_host_core::gapps;
 use dsa_host_core::graphics_state::GraphicsState;
+use dsa_host_core::held_folders::FolderState;
 use dsa_host_core::host_api::{
     ClientError, HostApiClient, HostConnectionKind, NetworkStatus, ProgramPhase, Status,
     StatusNews, StatusStream, TaskList,
@@ -2155,7 +2156,7 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
                     Some("install-image") => {
                         let folder = args.next().filter(|f| !f.starts_with("--")).ok_or(
                             "dsa android install-image needs the folder that holds the image: \
-                             its signed images.json and the files it names",
+                             its signed hosted-images.json and the files it names",
                         )?;
                         file = Some(std::path::PathBuf::from(folder));
                         Command::AndroidInstallImage
@@ -3877,6 +3878,8 @@ pub fn settings_json(report: &SettingsReport) -> Value {
     settings["alternative_stores_allowed"] = Value::from(report.install.alternative_stores_allowed);
     settings["google_play_allowed"] = Value::from(report.install.google_play_allowed);
     settings["start_at_sign_in"] = Value::from(report.settings.start_at_sign_in);
+    let state = |(folder, state): &(String, FolderState)| json!({"folder": folder, "state": state.as_str()});
+    settings["shared_folder_states"] = report.folder_states.iter().map(state).collect();
     settings
 }
 
@@ -4001,7 +4004,6 @@ pub fn describe_network(report: &SettingsReport) -> String {
     };
     let mode = match network.mode.as_str() {
         NetworkStatus::HOST => "this computer's own",
-        NetworkStatus::NAT => "NAT (behind this computer)",
         NetworkStatus::OFF => "none (Android is not running)",
         other => other,
     };
@@ -4021,10 +4023,6 @@ pub fn describe_network(report: &SettingsReport) -> String {
         lines.push(format!("Addresses: {}", list(&network.addresses)));
         lines.push(match network.dns_resolver.as_str() {
             NetworkStatus::DNS_HOST => "DNS: answered by this computer's resolver".to_string(),
-            NetworkStatus::DNS_NETWORK => format!(
-                "DNS: this computer's resolver does not answer, so Android asks {}",
-                list(&network.dns_servers)
-            ),
             _ => format!("DNS servers: {}", list(&network.dns_servers)),
         });
         if !network.gateway.is_empty() {
@@ -4062,6 +4060,21 @@ pub fn describe_auto_connect(
             "you ran adb disconnect; DSA is attached again when the adb server restarts"
         }
     }
+}
+
+/// A line for each shared folder that Android does not show yet, or nothing.
+fn describe_folder_states(states: &[(String, FolderState)]) -> String {
+    let line = |(folder, state): &(String, FolderState)| {
+        let why = match state {
+            FolderState::Shared => return None,
+            FolderState::Waiting => "waiting for access to it",
+            FolderState::Refused => {
+                "this computer's privacy settings keep DSA out of it, so Android does not show it"
+            }
+        };
+        Some(format!("\n  {folder}: {why}"))
+    };
+    states.iter().filter_map(line).collect()
 }
 
 /// Whether the window manager can turn the host's touch gestures off, in words.
@@ -4513,7 +4526,7 @@ fn android_restart(
 }
 
 /// `dsa android install-image <folder>`: installs the Android image in the folder (a signed
-/// `images.json` and the files it names, as a development build leaves them) into the image
+/// `hosted-images.json` and the files it names, as a development build leaves them) into the image
 /// store the service boots from. The service program beside this one does it, reading the
 /// installed configuration: the list's signature is checked against the keys the service
 /// trusts, and the image goes through the update rules and hash checks. The image store is
@@ -4524,12 +4537,8 @@ fn android_install_image(invocation: &Invocation) -> Result<String, String> {
         .as_deref()
         .ok_or("dsa android install-image needs the folder that holds the image")?;
     let folder = std::path::absolute(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
-    if !folder.join("images.json").is_file() {
-        return Err(format!(
-            "{} has no images.json; name the folder that holds the image's signed list and \
-             its files",
-            folder.display()
-        ));
+    if let Some(why) = dsa_host_core::update::local::folder_problem(&folder) {
+        return Err(why);
     }
     #[cfg(windows)]
     {
@@ -4857,7 +4866,7 @@ pub fn describe_settings(report: &SettingsReport) -> String {
                 " (no folder chosen)".to_string()
             } else {
                 format!(" ({})", settings.shared_folders.join(", "))
-            }
+            } + &describe_folder_states(&report.folder_states)
         ),
         format!(
             "Trust the root certificates added to this computer: {} ({} found)",
@@ -5440,7 +5449,7 @@ pub fn describe_tasks(list: &TaskList) -> String {
 }
 
 /// What a start failure's first line means for the user, when it holds an error code or says
-/// that the host cannot run VMs. Other reasons are already plain and stay as they are. The codes
+/// that the computer cannot run Android. Other reasons are already plain and stay as they are. The codes
 /// arrive as text, so this names no host API. Virtualization being off is read by core
 /// ([`dsa_host_core::start_failure::virtualization_off`]), as every other surface reads it, and
 /// names only the causes the host found when the line carries its reading.

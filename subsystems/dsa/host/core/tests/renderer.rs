@@ -842,19 +842,19 @@ fn nfr5_the_log_says_why_the_renderer_ended_and_when_it_starts_again() {
 #[test]
 fn nfr2_a_renderer_ends_once_the_vm_it_served_is_gone() {
     let mut served = ServedVm::new();
-    // Before any VM, and while the first one runs, it keeps serving.
-    assert!(!served.told(None), "no VM yet");
-    assert!(!served.told(Some("vm-a")), "the first VM is taken");
-    assert!(!served.told(Some("vm-a")), "the same VM again");
-    // The VM stops: the renderer ends, so the next VM gets a fresh one.
-    assert!(served.told(None), "the VM it served stopped");
+    // Before any guest, and while the first one runs, it keeps serving.
+    assert!(!served.told(None), "no guest yet");
+    assert!(!served.told(Some("vm-a")), "the first guest is taken");
+    assert!(!served.told(Some("vm-a")), "the same guest again");
+    // The guest stops: the renderer ends, so the next guest gets a fresh one.
+    assert!(served.told(None), "the guest it served stopped");
 
-    // A VM that is replaced at once by another ends it too.
+    // A guest that is replaced at once by another ends it too.
     let mut served = ServedVm::new();
     assert!(!served.told(Some("vm-a")));
     assert!(
         served.told(Some("vm-b")),
-        "another VM took the place of the one it served"
+        "another guest took the place of the one it served"
     );
 }
 
@@ -1029,16 +1029,19 @@ fn nfr5_a_taken_over_renderer_keeps_its_vm_until_the_new_window_manager_names_on
     let mut served = ServedVm::new();
     assert!(!served.told(Some("vm-a")));
     served.adopted();
-    // The new window manager has not learned the VM yet: the renderer keeps serving it.
+    // The new window manager has not learned the guest yet: the renderer keeps serving it.
     assert!(served.awaits_vm());
-    assert!(!served.told(None), "no VM known yet is not the VM gone");
+    assert!(
+        !served.told(None),
+        "no guest known yet is not the guest gone"
+    );
     assert!(!served.told(None));
-    assert!(!served.told(Some("vm-a")), "the same VM: it serves on");
+    assert!(!served.told(Some("vm-a")), "the same guest: it serves on");
     assert!(!served.awaits_vm());
-    // From then on, as before: the VM stops, and the renderer ends.
-    assert!(served.told(None), "the VM it served stopped");
+    // From then on, as before: the guest stops, and the renderer ends.
+    assert!(served.told(None), "the guest it served stopped");
 
-    // A taken-over renderer whose VM was replaced meanwhile ends at the first word of it.
+    // A taken-over renderer whose guest was replaced meanwhile ends at the first word of it.
     let mut served = ServedVm::new();
     assert!(!served.told(Some("vm-a")));
     served.adopted();
@@ -1047,16 +1050,16 @@ fn nfr5_a_taken_over_renderer_keeps_its_vm_until_the_new_window_manager_names_on
 
 #[test]
 fn nfr5_a_service_that_does_not_answer_does_not_end_the_renderer_of_a_running_vm() {
-    // The service says the VM runs, then times out once, then answers again.
+    // The service says the guest runs, then times out once, then answers again.
     let mut told = vm_after_asking(None, Some(Some("vm-a")));
     assert_eq!(told, Some("vm-a"));
     told = vm_after_asking(told, None);
-    assert_eq!(told, Some("vm-a"), "no answer keeps the VM");
+    assert_eq!(told, Some("vm-a"), "no answer keeps the guest");
     let mut served = ServedVm::new();
     assert!(!served.told(told));
     told = vm_after_asking(told, Some(Some("vm-a")));
     assert!(!served.told(told), "the renderer serves on");
-    // The service says Android stopped: now the VM is gone, and the renderer ends.
+    // The service says Android stopped: now the guest is gone, and the renderer ends.
     told = vm_after_asking(told, Some(None));
     assert_eq!(told, None);
     assert!(served.told(told));

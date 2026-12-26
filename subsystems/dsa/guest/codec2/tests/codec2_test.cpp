@@ -5,6 +5,7 @@
 // they stay in step with the host's, and the copy of a decoded picture into a guest buffer's
 // planes. The protocol folder is the only argument.
 
+#include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <unistd.h>
@@ -1164,7 +1165,8 @@ TEST(fr26_a_call_to_an_app_whose_process_is_gone_says_so) {
 
 namespace {
 
-// A region of shared picture memory in the test's own memory: its header, then room for slots.
+// The pictures' part of a connection's memory, in the test's own memory: its header, then room
+// for slots.
 std::vector<uint8_t> pictureRegion(uint64_t id, size_t size) {
     std::vector<uint8_t> region(size, 0);
     std::memcpy(region.data(), "DSAVPIC1", 8);
@@ -1173,6 +1175,19 @@ std::vector<uint8_t> pictureRegion(uint64_t id, size_t size) {
         region[16 + i] = static_cast<uint8_t>(static_cast<uint64_t>(size) >> (8 * i));
     }
     return region;
+}
+
+// A connection's memory with `own` bytes for pictures, over a memfd in the place of the socket.
+std::shared_ptr<dsa::device_ports::SharedFrames> connectionMemory(size_t own) {
+    auto shared = std::make_shared<dsa::device_ports::SharedFrames>();
+    const int fd = memfd_create("codec2 test", MFD_CLOEXEC);
+    EXPECT_TRUE(fd >= 0);
+    // The frames' part takes the first kSharedPiece.
+    EXPECT_EQ(ftruncate(fd, static_cast<off_t>(dsa::device_ports::kSharedPiece + own)), 0);
+    EXPECT_TRUE(shared->map(fd, 4096, 0, own));
+    close(fd);
+    writePictureRegionHeader(shared->own(), shared->ownLength(), 7);
+    return shared;
 }
 
 }  // namespace
@@ -1218,24 +1233,24 @@ TEST(pr7_the_region_header_and_its_slots_are_read_only_inside_it) {
 }
 
 TEST(pr7_a_picture_in_a_slot_is_read_from_the_shared_memory_and_its_slot_goes_back) {
-    std::vector<uint8_t> region = pictureRegion(7, 128 * 1024);
+    auto shared = connectionMemory(128 * 1024);
     const uint8_t picture[6] = {0x10, 0x20, 0x30, 0x40, 0x80, 0x90};
-    std::memcpy(region.data() + 65536, picture, sizeof(picture));
-    PictureRegion::instance().useForTest(region.data(), region.size());
-    EXPECT_EQ(PictureRegion::instance().id(), 7u);
+    std::memcpy(shared->own() + 65536, picture, sizeof(picture));
+    EXPECT_EQ(pictureRegionId(shared->own(), shared->ownLength()), 7u);
 
     int fds[2];
     EXPECT_EQ(socketpair(AF_UNIX, SOCK_STREAM, 0, fds), 0);
     std::mutex lock;
     std::condition_variable arrived;
     std::vector<Frame> frames;
-    std::unique_ptr<HostDecoder> link = HostDecoder::adopt(fds[0], [&](HostMessage message) {
+    const auto keep = [&](HostMessage message) {
         if (auto* frame = std::get_if<Frame>(&message)) {
             std::lock_guard<std::mutex> guard(lock);
             frames.push_back(std::move(*frame));
             arrived.notify_all();
         }
-    });
+    };
+    std::unique_ptr<HostDecoder> link = HostDecoder::adopt(fds[0], keep, shared);
     EXPECT_TRUE(writeHostFrame(fds[1], vector("video_frame_in_slot")));
     {
         std::unique_lock<std::mutex> guard(lock);
@@ -1246,7 +1261,7 @@ TEST(pr7_a_picture_in_a_slot_is_read_from_the_shared_memory_and_its_slot_goes_ba
         EXPECT_EQ(frames.size(), 1u);
         if (!frames.empty()) {
             // The bytes are the shared memory's own, not a copy.
-            EXPECT_TRUE(pictureBytes(frames[0]) == region.data() + 65536);
+            EXPECT_TRUE(pictureBytes(frames[0]) == shared->own() + 65536);
             EXPECT_EQ(pictureSize(frames[0]), sizeof(picture));
         }
     }
@@ -1265,25 +1280,33 @@ TEST(pr7_a_picture_in_a_slot_is_read_from_the_shared_memory_and_its_slot_goes_ba
     EXPECT_TRUE(readHostFrame(fds[1], &returned));
     EXPECT_EQ(returned, encodeSlotReturned(1));
 
-    // A slot outside the memory has no bytes, and still goes back.
-    PictureRegion::instance().useForTest(region.data(), 64 * 1024);
-    EXPECT_TRUE(writeHostFrame(fds[1], vector("video_frame_in_slot")));
-    {
-        std::unique_lock<std::mutex> guard(lock);
-        EXPECT_TRUE(arrived.wait_for(guard, milliseconds(2000), [&] { return !frames.empty(); }));
-        if (!frames.empty()) {
-            EXPECT_TRUE(pictureBytes(frames[0]) == nullptr);
-            EXPECT_EQ(pictureSize(frames[0]), 0u);
-        }
-        frames.clear();
-    }
-    EXPECT_TRUE(readHostFrame(fds[1], &returned));
-    EXPECT_EQ(returned, encodeSlotReturned(1));
-
     link->close();
     link.reset();
     close(fds[1]);
-    PictureRegion::instance().useForTest(nullptr, 0);
+
+    // A slot outside the memory has no bytes, and still goes back; so does one on a connection
+    // without memory.
+    const std::shared_ptr<dsa::device_ports::SharedFrames> without;
+    for (const auto& memory : {connectionMemory(64 * 1024), without}) {
+        EXPECT_EQ(socketpair(AF_UNIX, SOCK_STREAM, 0, fds), 0);
+        setsockopt(fds[1], SOL_SOCKET, SO_RCVTIMEO, &patient, sizeof(patient));
+        link = HostDecoder::adopt(fds[0], keep, memory);
+        EXPECT_TRUE(writeHostFrame(fds[1], vector("video_frame_in_slot")));
+        {
+            std::unique_lock<std::mutex> guard(lock);
+            EXPECT_TRUE(arrived.wait_for(guard, milliseconds(2000), [&] { return !frames.empty(); }));
+            if (!frames.empty()) {
+                EXPECT_TRUE(pictureBytes(frames[0]) == nullptr);
+                EXPECT_EQ(pictureSize(frames[0]), 0u);
+            }
+            frames.clear();
+        }
+        EXPECT_TRUE(readHostFrame(fds[1], &returned));
+        EXPECT_EQ(returned, encodeSlotReturned(1));
+        link->close();
+        link.reset();
+        close(fds[1]);
+    }
 }
 
 TEST(fr26_the_store_asks_a_missing_host_again_only_when_it_listens_and_never_on_a_timer) {

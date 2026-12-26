@@ -13,7 +13,7 @@ use dsx_window::touch_gestures::TouchGesturesState;
 use dsx_window::widget_stacks;
 use dsx_window::widgets::{Placement, Widget, WidgetGallery, WidgetPreview, WidgetProvider};
 
-use crate::client::{Client, ClientError, Subsystem};
+use crate::client::{Client, ClientError, Subsystem, UNTIL_CLOSED};
 use crate::dispatch::{
     app_icon_from_wire, placement_to_wire, preview_from_wire, provider_from_wire, widget_from_wire,
 };
@@ -114,6 +114,18 @@ impl<S: Subsystem> Client<S> {
                 problem: state.problem().to_string(),
             },
         ))
+    }
+
+    /// Whether the process `process_id` is the one the caller's guest's kernel runs in. While a
+    /// start is under way the answer waits for it.
+    pub fn is_kernel_process(&mut self, process_id: u32) -> Result<bool, ClientError<S>> {
+        let asked = types::IsKernelProcess { process_id };
+        match self.exchange(request::Body::IsKernelProcess(asked), UNTIL_CLOSED)? {
+            response::Body::KernelProcess(answer) => Ok(answer.is_kernel),
+            _ => Err(ClientError::Malformed(
+                "expected whether a process is the kernel's".into(),
+            )),
+        }
     }
 
     /// The app tasks of the caller's guest.

@@ -17,7 +17,6 @@ pattern-video = []
 
 [dependencies]
 dsx-base.workspace = true
-dsx-names.workspace = true
 # The addresses of the networks the host is on.
 dsx-kernel.workspace = true
 dsx-proxy.workspace = true

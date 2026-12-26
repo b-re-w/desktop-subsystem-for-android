@@ -6,10 +6,10 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 
-use dsa_host_core::file_share::ninep::errno;
 use dsa_host_core::file_share::{PlainShareHost, Sharing};
 use dsa_host_core::hosted_boot::shared_folder;
 use dsa_host_core::kernel_shares::{KernelShares, KernelSharing};
+use dsx_files::errno;
 use dsx_files::folder::{Connect, Folders, READ, WRITE};
 use dsx_process::link_listener::{connect_passing, Carries, Keeper, LinkListener};
 
@@ -38,7 +38,6 @@ impl User {
             folders: ["Documents", "Pictures"]
                 .map(|name| (name.to_owned(), self.root.join(name)))
                 .into(),
-            location: "Host".into(),
         }
     }
 
@@ -148,4 +147,52 @@ fn fr29_a_shared_folder_is_looked_at_first_when_android_opens_a_file_there() {
     assert_eq!(folders.look(documents, b"/a.txt"), Err(errno::ENOENT));
     std::fs::rename(user.root.join("away"), user.root.join("Documents")).unwrap();
     assert_eq!(folders.look(documents, b"/a.txt").unwrap().size, 9);
+}
+
+/// A program that begins to hold the folders while Android runs says that one is shared only once
+/// the kernel has it: the guest mounts it when it hears so.
+#[test]
+fn fr29_a_folder_is_shared_only_once_the_kernel_that_runs_has_it() {
+    use dsa_host_core::folder_keeper::FolderKeeper;
+    use dsa_host_core::held_folders::FolderState::{Refused, Shared, Waiting};
+    use std::sync::mpsc::channel;
+
+    let user = User::new("keeper");
+    let (looks, looked) = channel();
+    let look = Arc::new(move |path: &std::path::Path| {
+        let _ = looks.send(());
+        path.ends_with("Documents")
+    });
+    let keeper = FolderKeeper::new(Arc::new(user.host()), look);
+    keeper.want(vec!["Documents".into(), "Pictures".into()]);
+    for _ in 0..2 {
+        looked.recv().unwrap();
+    }
+    let of = |documents, pictures| {
+        vec![
+            ("Documents".to_string(), documents),
+            ("Pictures".to_string(), pictures),
+        ]
+    };
+    let until = |wanted| {
+        while keeper.states() != wanted {
+            std::thread::yield_now();
+        }
+    };
+    until(of(Waiting, Refused));
+
+    let (sharing, folders) = user.start(keeper.shares());
+    let (told, followed) = channel();
+    let ready = keeper.clone();
+    sharing.when_followed(move || {
+        ready.ready();
+        let _ = told.send(());
+    });
+    followed.recv().unwrap();
+    assert_eq!(keeper.states(), of(Shared, Refused));
+    assert_eq!(mountable(&folders), ["Documents"]);
+
+    // No longer shared, the kernel has it no more.
+    keeper.want(vec!["Pictures".into()]);
+    assert!(mountable(&folders).is_empty());
 }

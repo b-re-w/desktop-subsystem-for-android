@@ -1,5 +1,5 @@
 //! The guest's side of the log stream, with logd and the log port faked: the in-memory
-//! transport stands in for vsock, and a fake hands out logd's packets.
+//! transport stands in for the host, and a fake hands out logd's packets.
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};

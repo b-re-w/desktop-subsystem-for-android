@@ -4,8 +4,9 @@
 //! - [`paths`]: where the host keeps its files, a port each host fills in.
 //! - [`file_write`]: writing a file so that a reader never sees half of it.
 //! - [`file_names`]: a name a user reads, made into a file's name every host takes.
-//! - [`file_share`]: the user's host folders in the guest's shared storage, served over 9P,
-//!   and each host's way of finding those folders and acting as their user.
+//! - [`errno`]: Linux's error numbers, which the guest is told.
+//! - [`file_share`]: which of the user's host folders are in the guest's shared storage, and
+//!   each host's way of finding those folders and acting as their user.
 //! - [`guest_view`]: the guest's whole file tree, shown to the host's programs by path, served
 //!   by a program of the guest with its user's rights.
 //! - [`folder`] (Windows, Linux and macOS): the same folders as a file system of the guest's kernel,
@@ -22,6 +23,7 @@
 //!   file can take on some hosts.
 //! - `user_rights` (Windows): what a user may do to a file, who need not be signed in.
 
+pub mod errno;
 pub mod file_names;
 pub mod file_share;
 pub mod file_write;
@@ -33,6 +35,7 @@ pub mod guest_view;
 #[cfg(windows)]
 #[path = "held_folder.mingw.rs"]
 pub mod held_folder;
+pub mod held_folders;
 pub mod image;
 #[cfg(any(
     windows,

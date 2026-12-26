@@ -6,7 +6,7 @@
 //! The shell itself runs in the guest as the shell user; the guest makes its terminal and turns
 //! the window size into `TIOCSWINSZ`. The session asks the guest's control daemon for it over
 //! the control channel, and the guest opens a connection for that shell alone, past the same
-//! handshake ([`SHELL_PORT`]). [`pass`] then carries what the terminal and the shell say to each
+//! handshake ([`SHELL`](crate::device_names::SHELL)). [`pass`] then carries what the terminal and the shell say to each
 //! other. Nothing gathers in between: a terminal that takes no more holds up its own shell, and
 //! a shell that reads nothing its own terminal, and neither the control channel, on which
 //! Android's windows and input depend. The terminal's program sends only as much input as the
@@ -37,10 +37,6 @@ pub const SHARED_ROOTS: [&str; 3] = [
     "/storage/emulated/0/Host",
     "/data/media/0/Host",
 ];
-
-/// The host's port for the shells' connections, where the guest's kernel is not a program of the
-/// host and has no device for it. The guest's daemon has the same.
-pub const SHELL_PORT: u32 = 5002;
 
 fn encode(body: Body) -> Vec<u8> {
     dsa_protocol::encode(&control::Envelope { body: Some(body) })

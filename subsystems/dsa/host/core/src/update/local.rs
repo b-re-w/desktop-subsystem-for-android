@@ -2,7 +2,7 @@
 //! does with `dsa android install-image <folder>`.
 //!
 //! The folder holds what the service would otherwise download: a signed release list
-//! (`images.json` and `images.json.sig`) and the files of the image it names, under the names
+//! (`hosted-images.json` and `hosted-images.json.sig`) and the files of the image it names, under the names
 //! the list gives them. The image goes through exactly the service's own update path: the
 //! list's signature is checked against the keys the service trusts, the rules choose the image
 //! (a supported version, never a lower major, never one that failed here), every file is
@@ -32,7 +32,30 @@ use super::store::{Fetch, FileFetch, ImageStore};
 use super::{to_hex, UpdateError};
 
 /// The release list's name in the folder; its signature is beside it with `.sig` added.
-pub const LIST: &str = "images.json";
+pub const LIST: &str = "hosted-images.json";
+
+/// The name DSA 1.0 to 1.2 gave that list. Its images run in a VM, which this DSA has none of.
+const LIST_FOR_A_VM: &str = "images.json";
+
+/// Why no image can be installed from `folder` by the look of it: it holds no signed list, or only
+/// one of images for DSA 1.0 to 1.2. `None` when it has the list this DSA reads.
+pub fn folder_problem(folder: &Path) -> Option<String> {
+    if folder.join(LIST).is_file() {
+        return None;
+    }
+    let folder_name = folder.display();
+    Some(if folder.join(LIST_FOR_A_VM).is_file() {
+        format!(
+            "{folder_name} has {LIST_FOR_A_VM} but no {LIST}: its image is for DSA 1.0 to 1.2, \
+             which ran Android in a virtual machine, and this DSA cannot start it"
+        )
+    } else {
+        format!(
+            "{folder_name} has no {LIST}; name the folder that holds the image's signed list and \
+             its files"
+        )
+    })
+}
 
 /// Reads a release list and the files it names from one folder: each URL stands for the
 /// file of its last path component there. A name that is not a plain file name is refused,
@@ -76,7 +99,7 @@ pub fn install_from_folder(
     let before = store.state()?;
     // An image on trial that failed to start with no image to go back to does not hold this
     // one: the new image replaces it ([`ImageStore::stage_reporting`]).
-    if before.trial_holds_updates() {
+    if store.trial_holds_updates(&before) {
         return Err(UpdateError::Refused(format!(
             "{} is still on trial: it is kept once Android has finished starting from it, and \
              undone if it cannot start. Start Android (dsa start) and wait until it has \
@@ -102,7 +125,7 @@ pub fn install_from_folder(
         .iter()
         .map(|image| {
             check_for(
-                &after.current,
+                &store.to_be_newer_than(&after),
                 image,
                 &manifest,
                 &after.failed,

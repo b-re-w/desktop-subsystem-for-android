@@ -58,14 +58,12 @@ use dsa_transport::local::Peer;
 use dsa_transport::{Closer, Connection, Connector, Stop, TransportError};
 pub(crate) use dsx_api::client::wait_limit;
 use dsx_api::client::{Client, IntoClient, Subsystem};
-pub use dsx_api::client::{
-    GraphicsMemoryList, GraphicsPiece, GraphicsRefusal, ProgramUpdate, UNTIL_CLOSED,
-};
+pub use dsx_api::client::{ProgramUpdate, UNTIL_CLOSED};
 pub(crate) use dsx_api::service::error;
 use dsx_api::service::Outbox;
 pub use dsx_api::service::{
-    unknown_request, GuestSettingsWire, HostConnectionKind, NetworkSource, NetworkStatus,
-    NoGuestSettings, ServiceFacts, ServiceSettings, UpdateProgram,
+    unknown_request, GuestSettingsWire, HostConnectionKind, NetworkStatus, NoGuestSettings,
+    ServiceFacts, ServiceSettings, UpdateProgram,
 };
 use dsx_api::tasks::{shortcut_from_wire, shortcut_to_wire, GuestApp};
 // The service end of the local API is the shared core's, whatever the guest; DSA's guest is
@@ -109,7 +107,7 @@ use crate::notifications::{
 use crate::print::{PrintEvent, PrintLayout, PrintOutcome};
 use crate::resize_trace;
 use crate::screenshot::CaptureAsk;
-use crate::session::{BackgroundRequest, GuestIdleWatch, Session, SessionError, SessionState};
+use crate::session::{BackgroundRequest, Session, SessionError, SessionState};
 use crate::share::{ShareOutcome, ShareRequest};
 use crate::system_settings::SystemSettings;
 use crate::tasks::{AppInfo, AppSettingsPage, TaskEvent, TaskRequest, TaskRequestError, TaskWatch};
@@ -164,12 +162,6 @@ pub trait UserAndroid: UserGuest<Subsystem = Dsa> {
     fn restart_for_update(&self) -> Result<Option<String>, String> {
         Ok(None)
     }
-    /// Whether this Android's device is in deep idle (Doze) now, and from now on each change of
-    /// that and each report of its memory: what the idle VM trim waits on. `None` when this
-    /// Android does not tell.
-    fn watch_guest_idle(&self) -> Option<GuestIdleWatch> {
-        None
-    }
     /// Hands keys `dsa key` presses (or releases) to the window of their task, which runs them
     /// through its app's key map as the keyboard's keys: through the watches of the tasks, as
     /// the window manager watches them. False when this Android has no such task, so the keys
@@ -196,8 +188,8 @@ pub trait UserAndroid: UserGuest<Subsystem = Dsa> {
         ))
     }
     /// Rings `bell` whenever what the memory report says of this Android may have changed:
-    /// a new report of the guest's memory, the VM's memory growing or given back, a change of
-    /// state (Doze among them), an app window opening or closing. The watch of the memory, and
+    /// a new report of the guest's memory, a change of state (Doze
+    /// among them), an app window opening or closing. The watch of the memory, and
     /// a request that waits for a new report, wait on it instead of asking every so often. An
     /// Android that tells nothing more rings it where its state changes.
     fn ring_on_memory_change(&self, bell: &Bell) {
@@ -417,12 +409,9 @@ impl UserGuest for Session {
         Session::last_reason(self).map(|reason| reason.to_string())
     }
 
-    /// What keeps the guest from being ready; while nothing does, what the last start left out
-    /// (a device that ended the VM's host process), so the status says Android runs without it.
+    /// What keeps the guest from being ready.
     fn problem(&self) -> Option<String> {
-        Session::problem(self)
-            .map(|problem| problem.to_string())
-            .or_else(|| Session::left_out(self))
+        Session::problem(self).map(|problem| problem.to_string())
     }
 
     /// On a stopped session, returns once it has moved on, so that what the caller reads
@@ -555,28 +544,24 @@ impl UserGuest for Session {
         Session::device_port_listening(self, port)
     }
 
-    fn graphics_memory(&self) -> Option<Arc<dyn crate::graphics_memory::GraphicsMemoryHost>> {
-        Session::graphics_memory(self)
-    }
-
-    fn graphics_memory_unavailable(&self) -> Option<String> {
-        Session::graphics_memory_unavailable(self)
-    }
-
-    fn fixed_graphics_memory(&self) -> Option<crate::graphics_memory::DataWindow> {
-        Session::fixed_graphics_memory(self)
+    fn graphics_window(&self) -> Option<crate::graphics_memory::DataWindow> {
+        Session::graphics_window(self)
     }
 
     fn network(&self) -> Option<NetworkStatus> {
         Session::network(self)
     }
 
-    fn dns_answered_by_host(&self) -> Option<bool> {
-        Session::dns_answered_by_host(self)
-    }
-
     fn watch_links(&self) -> Option<Receiver<String>> {
         Some(Session::watch_links(self))
+    }
+
+    fn held_folders(&self) -> Option<Arc<crate::held_folders::HeldFolders>> {
+        Session::held_folders(self)
+    }
+
+    fn held_folders_changed(&self) {
+        Session::held_folders_changed(self)
     }
 
     fn share_folders(&self, on: bool, folders: Vec<String>) {
@@ -606,10 +591,6 @@ impl UserGuest for Session {
 
     fn print_result(&self, job_id: u32, outcome: &PrintOutcome) -> Result<(), TaskRequestError> {
         Session::print_result(self, job_id, outcome).map_err(request_error)
-    }
-
-    fn release_print_document(&self, job_id: u32, layout_id: u32) {
-        Session::release_print_document(self, job_id, layout_id)
     }
 
     fn watch_widgets(&self) -> Option<crate::session::WidgetWatch> {
@@ -714,10 +695,6 @@ impl UserGuest for Session {
 }
 
 impl UserAndroid for Session {
-    fn watch_guest_idle(&self) -> Option<GuestIdleWatch> {
-        Some(Session::watch_guest_idle(self))
-    }
-
     fn watch_log(&self, filter: LogFilter) -> Option<LogWatch> {
         Some(Session::watch_log(self, filter))
     }
@@ -1151,7 +1128,7 @@ fn versions_from_wire(wire: types::AndroidVersions) -> crate::update::versions::
 pub type Status = dsx_api::status::Status<Dsa>;
 
 /// The caller's Android as a watch of the status reports it ([`HostApiClient::watch_status`]):
-/// what [`Status`] says, and the runtime ID of its VM while one runs.
+/// what [`Status`] says, and its guest's runtime ID while one runs.
 pub type StatusNow = dsx_api::status::StatusNow<Dsa>;
 
 /// What a watch of the status says ([`StatusStream::next`]).
@@ -1195,6 +1172,9 @@ pub type ClientError = dsx_api::client::ClientError<Dsa>;
 pub type LanguageServiceStream = dsx_api::client::LanguageServiceStream<Dsa>;
 /// The Bluetooth messages of the caller's Android, from [`HostApiClient::serve_bluetooth`].
 pub type BluetoothServiceStream = dsx_api::client::BluetoothServiceStream<Dsa>;
+/// The caller's shared folders, held for their Android, from
+/// [`HostApiClient::serve_shared_folders`].
+pub type SharedFoldersStream = dsx_api::client::SharedFoldersStream<Dsa>;
 /// The location between the host and the caller's Android, from
 /// [`HostApiClient::watch_location`].
 pub type LocationStream = dsx_api::client::LocationStream<Dsa>;
@@ -1289,6 +1269,11 @@ impl HostApiClient {
         self.0.serve_bluetooth()
     }
 
+    /// As [`Client::serve_shared_folders`]: the client is used up.
+    pub fn serve_shared_folders(self) -> Result<SharedFoldersStream, ClientError> {
+        self.0.serve_shared_folders()
+    }
+
     /// As [`Client::watch_links`]: the client is used up.
     pub fn watch_links(self) -> Result<LinkStream, ClientError> {
         self.0.watch_links()
@@ -1350,7 +1335,7 @@ impl HostApiClient {
     }
 
     /// Watches for changes to what [`HostApiClient::last_memory`] answers: the guest's reports,
-    /// the VM's memory growing or given back, the state, the app windows. Each
+    /// the state, the app windows. Each
     /// [`MemoryStream::next`] waits for the next one. The connection carries nothing else from
     /// here on, so the client is used up.
     pub fn watch_memory(mut self) -> Result<MemoryStream, ClientError> {

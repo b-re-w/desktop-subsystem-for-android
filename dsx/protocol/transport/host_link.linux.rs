@@ -141,6 +141,40 @@ pub fn framed(link: OwnedFd) -> Box<dyn Connection> {
     Box::new(FramedConnection::new(LinkSocket::from(link)))
 }
 
+/// Frames over `link`, which stays connected when the connection returned is dropped: for the
+/// first words on a link that another process carries on with.
+pub fn borrowed(link: &OwnedFd) -> io::Result<Box<dyn Connection>> {
+    let socket = LinkSocket::from(link.try_clone()?);
+    Ok(Box::new(FramedConnection::new(Borrowed(socket))))
+}
+
+/// A socket that its user does not shut down.
+struct Borrowed(LinkSocket);
+
+impl Read for Borrowed {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        self.0.read(buffer)
+    }
+}
+
+impl Write for Borrowed {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.write(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush()
+    }
+}
+
+impl StreamSocket for Borrowed {
+    fn set_read_timeout(&mut self, timeout: Option<Duration>) -> io::Result<()> {
+        self.0.set_read_timeout(timeout)
+    }
+
+    fn shutdown(&mut self) {}
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -164,5 +198,18 @@ mod tests {
         assert_eq!(host.recv(None).unwrap(), b"hello");
         host.close();
         assert_eq!(guest.recv(None), Err(crate::TransportError::Closed));
+    }
+
+    #[test]
+    fn fr46_a_borrowed_socket_stays_connected_for_who_carries_on() {
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        let (ours, mut theirs) = (OwnedFd::from(ours), framed(theirs.into()));
+        let mut first = borrowed(&ours).unwrap();
+        first.send(b"first").unwrap();
+        drop(first);
+        framed(ours).send(b"second").unwrap();
+        assert_eq!(theirs.recv(None).unwrap(), b"first");
+        assert_eq!(theirs.recv(None).unwrap(), b"second");
+        assert_eq!(theirs.recv(None), Err(crate::TransportError::Closed));
     }
 }

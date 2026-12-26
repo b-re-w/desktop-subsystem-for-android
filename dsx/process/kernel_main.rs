@@ -128,7 +128,7 @@ use crate::orders::{code, Order};
 use crate::programs::Kernel;
 use dsx_kernel::fault::{Fault, FaultKind};
 use dsx_kernel::links::{Keeper, Program};
-use dsx_kernel::start::EVERY_DRIVE;
+use dsx_kernel::start::{Connect, EVERY_DRIVE};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -826,6 +826,29 @@ fn rules_at_first(every: bool, names: &Names) -> Option<dsx_kernel::localhost::R
     crate::localhost_ports::at_first(every, names.kernel_memory.is_some())
 }
 
+/// How this process reaches the program at `place`, which is `keeper`'s and offers it folders.
+#[cfg(unix)]
+fn offers(place: String, keeper: Keeper) -> Connect {
+    // The user's program may start after this process, and start again while it runs. What it says
+    // is heard from before the first connect, so none of its starts is missed.
+    let again = dsx_kernel::links::hear_again(&place, keeper);
+    let connect = Connect::new(move || crate::link_listener::connect_passing(&place, keeper));
+    match again {
+        Ok(again) => connect.with_returns(move || again.wait()),
+        Err(why) => {
+            eprintln!("the shared folders are had only from a program that listens now: {why}");
+            connect
+        }
+    }
+}
+
+/// How this process reaches the program at `place`, which is `keeper`'s and offers it folders. That
+/// is the host's service, which started this process and is there as long as it.
+#[cfg(not(unix))]
+fn offers(place: String, keeper: Keeper) -> Connect {
+    Connect::new(move || crate::link_listener::connect_passing(&place, keeper))
+}
+
 /// Gives the kernel's console what comes on the input, until the input ends.
 fn type_input() {
     use std::io::Read;
@@ -863,7 +886,7 @@ fn take_orders(guests: &'static crate::guests::Guests) {
 /// The whole life of the kernel's process that `program` names: the code it is to end with.
 pub fn run(program: &Kernel<'_>, test_words: &str) -> u32 {
     use crate::guests::Guests;
-    use dsx_kernel::start::{host_refused, run_image, Connect, Ended, Options, StartError};
+    use dsx_kernel::start::{host_refused, run_image, Ended, Options, StartError};
     use std::io::Write;
 
     let given: Vec<OsString> = std::env::args_os().skip(1).collect();
@@ -1037,9 +1060,7 @@ pub fn run(program: &Kernel<'_>, test_words: &str) -> u32 {
         // As many processors as the host has, in all its groups, each a thread of this process.
         processors: dsx_kernel::processors::count(),
         folders,
-        offered: offered.map(|(place, keeper)| {
-            Connect::new(move || crate::link_listener::connect_passing(&place, keeper))
-        }),
+        offered: offered.map(|(place, keeper)| offers(place, keeper)),
         links,
         served: devices.served(),
         listening,

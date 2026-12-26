@@ -5,9 +5,11 @@
 //! ([`DirectMappedImages::follow`]) or a boot found no copy, the thread looks at the current image.
 //! It sleeps until then. A copy made by an earlier run is checked byte by byte against the image's
 //! hash first, since the file could have changed while the service was not running; one that is
-//! missing, unfinished or wrong is made (resuming an unfinished one) and checked. Copies of other
-//! images are removed. It runs at the lowest priority the host offers, so the user's Android and
-//! the desktop go first.
+//! missing, unfinished or wrong is made (resuming an unfinished one) and checked. While a new image
+//! is on trial, the copy of the image before it stays too, and is checked first: Android starts
+//! from that image until the new one's copy is there, and goes back to it if the new one fails.
+//! Copies of other images are removed. The thread runs at the lowest priority the host offers, so
+//! the user's Android and the desktop go first.
 //!
 //! A downloaded image has its copy before it becomes the current one
 //! ([`DirectMappedImages::follow`]), so the start that applies it does not wait for the copy. A
@@ -22,27 +24,37 @@
 //! and is downloaded again.
 //!
 //! A boot uses a copy only once this run of the service has checked it
-//! ([`DirectMappedImages::boot_disk`]). Until then it starts with the image's own disk, as a
-//! boot outside the mode does, and Android is never kept waiting for the copy: at most for the
-//! end of a check already under way.
+//! ([`DirectMappedImages::boot_disk`]). With no image before the current one to start from, a copy
+//! that is not made yet is made as part of that start ([`DirectMappedImages::boot_disk_made`]). A
+//! copy that could not be made is tried again by the next start alone: what kept it from being made
+//! (a full disk) may be gone by then. The image store asks here which images have their copy
+//! ([`StartCopies`]).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
-use super::{Failure, Progress, Ready, Store};
+use super::{Failure, MissingRoom, Progress, Ready, Store, SystemDisk};
 use crate::direct_mapped::ImageSupport;
-use crate::queue::Bell;
-use crate::update::store::ImageStore;
+use crate::queue::{Bell, Bells};
+use crate::update::store::{ImageStore, StartCopies};
 
-/// What the thread asks for the image the next boot starts from: its version and folder.
-pub type CurrentImage = Box<dyn Fn() -> Option<(String, PathBuf)> + Send + Sync>;
+/// The images the thread keeps the copies of, each by its version and folder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Wanted {
+    /// The current image, whose copy is made.
+    pub current: (String, PathBuf),
+    /// The image before it, while Android starts from that one or may go back to it: its copy
+    /// stays as long as it is good.
+    pub before: Option<(String, PathBuf)>,
+}
+
+/// What the thread asks for the images to keep the copies of.
+pub type CurrentImage = Box<dyn Fn() -> Option<Wanted> + Send + Sync>;
 /// Where the thread writes what it did.
 pub type Log = Arc<dyn Fn(&str) + Send + Sync>;
 
-/// How long a boot waits for a check already under way.
-const WAIT_FOR_CHECK: Duration = Duration::from_secs(20);
 /// How often progress is written to the log.
 const LOG_EVERY: Duration = Duration::from_secs(15);
 
@@ -53,15 +65,36 @@ struct State {
     checked: HashSet<String>,
     /// The version whose copy is being checked now.
     checking: Option<String>,
-    /// Versions whose copy cannot be made here (another format, a disk this host cannot copy),
-    /// with the reason, so they are not tried again until the service restarts.
-    failed: HashSet<String>,
+    /// Versions whose copy could not be made, and why. The thread leaves them alone until the
+    /// service restarts, or until a start or the user asks for one again.
+    failed: HashMap<String, Failed>,
     /// An image that is not the current one yet, and its folder, whose copy is asked for.
     ahead: Option<(String, PathBuf)>,
     /// The version whose copy was made ahead; the copies of others go once it is the current one.
     made_ahead: Option<String>,
     /// How many boots make a copy, or wait to: the thread leaves the store to them.
     boots: usize,
+}
+
+/// Why the copy of an image could not be made.
+struct Failed {
+    why: String,
+    /// What the image's disk makes does not have the hash the image names: no start makes
+    /// another of it.
+    for_good: bool,
+    /// The room the disk lacks for it, when that is why.
+    room: Option<MissingRoom>,
+}
+
+/// How checking a copy an earlier run made went.
+enum Check {
+    /// It is good, or a boot made and checked it meanwhile.
+    Good,
+    /// It was not, and is gone, or there is none.
+    Gone,
+    /// It could not be read.
+    Unread,
+    Stopped,
 }
 
 /// The maker of direct-mapped system disks; see the module.
@@ -71,6 +104,8 @@ pub struct DirectMappedImages {
     changed: Condvar,
     /// Wakes the thread to look at the current image.
     wake: Bell,
+    /// The bells of the image store followed, rung when a copy was made or could not be.
+    told: Mutex<Option<Arc<Bells>>>,
     log: Log,
     /// The images whose copy is their one system disk.
     only: OnceLock<Weak<ImageStore>>,
@@ -111,6 +146,7 @@ impl DirectMappedImages {
             state: Mutex::default(),
             changed: Condvar::new(),
             wake: Bell::new(),
+            told: Mutex::default(),
             log,
             only: OnceLock::new(),
         });
@@ -127,8 +163,8 @@ impl DirectMappedImages {
             });
         if let Err(why) = spawned {
             (images.log)(&format!(
-                "direct-mapped: the disk maker could not start ({why}); Android boots with \
-                 the image's own disks"
+                "direct-mapped: the disk maker could not start ({why}); each start of \
+                 Android makes the copy it needs"
             ));
         }
         images
@@ -141,8 +177,13 @@ impl DirectMappedImages {
 
     /// Has the thread look at the current image each time `store` changes, whoever changed it:
     /// a downloaded image, one installed by hand, or the way back to the image before. An image
-    /// that `store` downloaded becomes current once its copy is made, or cannot be made.
+    /// that `store` downloaded becomes current once its copy is made, or cannot be made. `store`
+    /// learns here which images have the copy a start needs, and tells who follows it when that
+    /// changes.
     pub fn follow(self: &Arc<Self>, store: &ImageStore) {
+        let copies: Weak<dyn StartCopies> = Arc::downgrade(self) as Weak<dyn StartCopies>;
+        let bells = store.start_with(copies);
+        *self.told.lock().unwrap_or_else(|e| e.into_inner()) = Some(bells);
         store.ring_on_change(&self.wake);
         let images = Arc::downgrade(self);
         store.before_current(Box::new(move |version, dir| {
@@ -167,6 +208,11 @@ impl DirectMappedImages {
             .get()?
             .upgrade()
             .filter(|store| store.is_own_folder(dir))
+    }
+
+    /// Whether the image in `dir` has no system disk any more but its copy.
+    fn has_only_disk(&self, dir: &Path) -> bool {
+        image_system_disk(dir).is_none() && self.only_disk_of(dir).is_some()
     }
 
     /// Removes the compressed system disk of the image `version` in `dir`, whose copy is made and
@@ -216,7 +262,7 @@ impl DirectMappedImages {
     /// Checks the one system disk of the image `version` in `dir` again, after a boot was refused:
     /// when that disk is what is wrong, the image is given up, and the answer says so.
     pub fn check_refused(&self, version: &str, dir: &Path) -> Option<String> {
-        if image_system_disk(dir).is_some() || self.only_disk_of(dir).is_none() {
+        if !self.has_only_disk(dir) {
             return None;
         }
         let expected = ImageSupport::from_image_dir(dir)?.system_disk;
@@ -303,6 +349,7 @@ impl DirectMappedImages {
         }
         if made {
             state.checked.insert(version.to_string());
+            state.failed.remove(version);
             state.made_ahead = Some(version.to_string());
         }
         self.changed.notify_all();
@@ -342,28 +389,22 @@ impl DirectMappedImages {
     }
 
     /// The checked copy of the image `version` in `dir` and the image's support for the mode,
-    /// for a boot; or why this boot starts with the image's own disk, in which case the
-    /// thread is told to make the copy.
+    /// for a boot; or why there is none, in which case the thread is told to make the copy.
     pub fn boot_disk(&self, version: &str, dir: &Path) -> Result<(Ready, ImageSupport), String> {
         let support = ImageSupport::from_image_dir(dir).ok_or_else(|| {
             "the image has no direct-mapped system disk this host makes (an image from before \
              the mode, or one made for another format)"
                 .to_string()
         })?;
-        let deadline = Instant::now() + WAIT_FOR_CHECK;
+        // A check under way ends by itself, and is what this start needs.
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        while state.checking.as_deref() == Some(version) && Instant::now() < deadline {
-            let left = deadline.saturating_duration_since(Instant::now());
-            state = self
-                .changed
-                .wait_timeout(state, left)
-                .unwrap_or_else(|e| e.into_inner())
-                .0;
+        while state.checking.as_deref() == Some(version) {
+            state = (self.changed.wait(state)).unwrap_or_else(|e| e.into_inner());
         }
-        if state.failed.contains(version) {
+        if let Some(failed) = state.failed.get(version) {
             return Err(format!(
-                "the uncompressed copy of {version}'s system disk cannot be made here (the \
-                 service log says why)"
+                "the system disk copy of {version} could not be made: {}",
+                failed.why
             ));
         }
         let checked = state.checked.contains(version);
@@ -385,8 +426,8 @@ impl DirectMappedImages {
     /// the copy does not pass while the image's own disk does
     /// (`dsa_host_core::verified_boot::Verifier::verify_remaking`). It runs on the caller's thread,
     /// as part of that start, after whatever the background thread is doing with the store.
-    /// A copy that cannot be made is not tried again until the service restarts, so that start
-    /// and later ones boot the image's own disk.
+    /// A copy that cannot be made stops that start; the next one tries again
+    /// ([`DirectMappedImages::boot_disk_made`]).
     pub fn remake(&self, version: &str, dir: &Path) -> Result<(), String> {
         self.make_now(
             version,
@@ -397,8 +438,8 @@ impl DirectMappedImages {
 
     /// The checked copy of the image `version` in `dir` and the image's support for it, for a
     /// boot that has no other disk to start from: a kernel that is a program of the host reads
-    /// only the copy. A copy that is not made yet is made now, on the caller's thread, as part
-    /// of that start.
+    /// only the copy. A copy that is not made yet, or could not be made earlier, is made now, on
+    /// the caller's thread, as part of that start.
     pub fn boot_disk_made(
         &self,
         version: &str,
@@ -406,10 +447,10 @@ impl DirectMappedImages {
     ) -> Result<(Ready, ImageSupport), String> {
         match self.boot_disk(version, dir) {
             Ok(found) => return Ok(found),
-            Err(why) if self.has_failed(version) => return Err(why),
+            Err(why) if self.has_failed_for_good(version) => return Err(why),
             Err(_) => {}
         }
-        if image_system_disk(dir).is_none() && self.only_disk_of(dir).is_some() {
+        if self.has_only_disk(dir) {
             self.check_only_disk(version, dir)?;
         } else {
             self.make_missing(version, dir)?;
@@ -498,7 +539,7 @@ impl DirectMappedImages {
                 "the service stopped while the system disk copy of {version} was made"
             )),
             Err(why) => {
-                self.mark_failed(version);
+                self.mark_failed(version, &why);
                 Err(format!(
                     "the system disk copy of {version} cannot be made: {why}"
                 ))
@@ -511,9 +552,12 @@ impl DirectMappedImages {
         state.checked.contains(version)
     }
 
-    fn has_failed(&self, version: &str) -> bool {
+    fn has_failed_for_good(&self, version: &str) -> bool {
         let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        state.failed.contains(version)
+        state
+            .failed
+            .get(version)
+            .is_some_and(|failed| failed.for_good)
     }
 
     /// Makes the copy of the image `version` in `dir` now; `because` says why, for the log.
@@ -564,35 +608,23 @@ impl DirectMappedImages {
                 "the service stopped while the system disk copy of {version} was made again"
             )),
             Err(why) => {
-                self.mark_failed(version);
+                self.mark_failed(version, &why);
                 Err(format!(
-                    "the system disk copy of {version} cannot be made again: {why}; this start \
-                     and later ones use the image's own disk"
+                    "the system disk copy of {version} cannot be made again: {why}"
                 ))
             }
         }
     }
 
-    /// Gives up the copy of the image `version` for this run of the service: a start found it
-    /// does not pass and could not make it sound again
-    /// (`dsa_host_core::verified_boot::CheckedBoot::OwnDisk`), and boots the image's own disk. Later
-    /// starts do the same at once, without making the copy again, until the service restarts.
-    /// `why` goes to the log.
-    pub fn give_up(&self, version: &str, why: &str) {
-        (self.log)(&format!(
-            "direct-mapped: {why}; the copy of {version} is not used again until the service \
-             restarts"
-        ));
-        self.mark_failed(version);
-    }
-
     fn run(&self, current: &CurrentImage) {
         let mut seen = 0;
         while !self.stopping() {
-            if let Some((version, dir)) = current() {
-                self.keep(&version, &dir);
-                if self.is_checked(&version) {
-                    self.let_go_of_compressed(&version, &dir);
+            if let Some(wanted) = current() {
+                self.keep(&wanted);
+                for (version, dir) in std::iter::once(&wanted.current).chain(&wanted.before) {
+                    if self.is_checked(version) {
+                        self.let_go_of_compressed(version, dir);
+                    }
                 }
             }
             for removed in self.store.remove_gone() {
@@ -608,81 +640,64 @@ impl DirectMappedImages {
         }
     }
 
-    /// Makes sure a checked copy of the image `version` in `dir` is there.
-    fn keep(&self, version: &str, dir: &Path) {
+    /// Makes sure a checked copy of the current image is there, and that a good one of the image
+    /// before it stays.
+    fn keep(&self, wanted: &Wanted) {
         let log = &self.log;
-        let Some(support) = ImageSupport::from_image_dir(dir) else {
-            // Nothing to make; copies of earlier images go.
-            for removed in self.store.remove_others(version) {
-                log(&format!("direct-mapped: removed {}", removed.display()));
-            }
-            return;
-        };
-        {
+        let (version, dir) = &wanted.current;
+        // One made ahead stays until it is the current image's.
+        let ahead = {
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            if state.failed.contains(version) {
-                return;
-            }
-            if state.checked.contains(version) {
-                // Its copy was made while another image was the current one: that one's goes now.
-                if state.made_ahead.as_deref() != Some(version) {
-                    return;
-                }
+            if state.made_ahead.as_ref() == Some(version) {
                 state.made_ahead = None;
             }
-        }
-        for removed in self.store.remove_others(version) {
+            let asked = state.ahead.as_ref().map(|(ahead, _)| ahead.clone());
+            [asked, state.made_ahead.clone()]
+        };
+        let mut kept = vec![version.as_str()];
+        kept.extend(wanted.before.as_ref().map(|(before, _)| before.as_str()));
+        kept.extend(ahead.iter().flatten().map(String::as_str));
+        for removed in self.store.remove_others(&kept) {
             log(&format!(
                 "direct-mapped: removed {}, the copy of an image that was replaced",
                 removed.display()
             ));
         }
-        if self.is_checked(version) {
+        let Some(support) = ImageSupport::from_image_dir(dir) else {
+            // Nothing to make.
             return;
+        };
+        {
+            let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if state.checked.contains(version) || state.failed.contains_key(version) {
+                return;
+            }
         }
         let expected = &support.system_disk;
-        let stop = || self.stopping();
-        // A copy an earlier run made is checked again before any boot uses it.
-        if self.store.path(version).exists() {
-            self.set_checking(Some(version));
-            let started = Instant::now();
-            let result = self.store.verify_unless(
-                version,
-                expected,
-                &mut self.progress_log(version),
-                &stop,
-                &|| self.is_checked(version),
-                &|| self.mark_checked(version),
-            );
-            self.set_checking(None);
-            match result {
-                // A boot made and checked it while this thread waited for the store.
-                Ok(None) => return,
-                Ok(Some(true)) => {
-                    log(&format!(
-                        "direct-mapped: the system disk copy of {version} matches the image's \
-                         hash (checked in {:.1} s)",
-                        started.elapsed().as_secs_f64()
-                    ));
-                    return;
-                }
-                Ok(Some(false)) => log(&format!(
-                    "direct-mapped: the system disk copy of {version} does not match the image's \
-                     hash; it was removed and is made again"
-                )),
-                Err(Failure::Stopped) => return,
-                Err(why) => {
-                    log(&format!(
-                        "direct-mapped: checking the system disk copy of {version}: {why}"
-                    ));
-                    // It could not be read, which says nothing against the image's one disk: the
-                    // next start of Android checks it.
-                    if image_system_disk(dir).is_none() && self.only_disk_of(dir).is_some() {
-                        return;
+        let there = self.store.ready(version, expected).is_some();
+        // Starts use the image before this one until this one's copy is there, which takes
+        // minutes, so that one is checked first.
+        if let Some((before, dir)) = wanted.before.as_ref().filter(|_| !there) {
+            if let Some(support) = ImageSupport::from_image_dir(dir) {
+                if !self.is_checked(before) {
+                    match self.check(before, &support.system_disk) {
+                        Check::Stopped => return,
+                        Check::Gone if self.has_only_disk(dir) => {
+                            self.lose(before, dir);
+                        }
+                        _ => {}
                     }
                 }
             }
         }
+        // A copy an earlier run made is checked again before any boot uses it.
+        match self.check(version, expected) {
+            Check::Good | Check::Stopped => return,
+            // That says nothing against the image's one disk: the next start of Android checks it.
+            Check::Unread if self.has_only_disk(dir) => return,
+            Check::Unread | Check::Gone => {}
+        }
+        let stop = || self.stopping();
         let Some(source) = image_system_disk(dir) else {
             if self.only_disk_of(dir).is_some() {
                 self.lose(version, dir);
@@ -699,12 +714,15 @@ impl DirectMappedImages {
         log(&format!(
             "direct-mapped: making the uncompressed system disk of {version} from {}: {} to \
              write into {} (about {} more on this disk than the image), then checked against \
-             the image's hash; it runs in the background at low priority, and Android boots \
-             with the image's own disk until it is done",
+             the image's hash; it runs in the background at low priority, and {}",
             source.display(),
             gigabytes(total),
             self.store.folder().display(),
             gigabytes(total.saturating_sub(std::fs::metadata(&source).map_or(0, |m| m.len()))),
+            match &wanted.before {
+                Some((before, _)) => format!("Android starts from {before} until it is there"),
+                None => "a start of Android waits for it".into(),
+            },
         ));
         let started = Instant::now();
         let result = self.store.produce_then(
@@ -733,19 +751,63 @@ impl DirectMappedImages {
                  with it",
                 started.elapsed().as_secs_f64()
             )),
-            Err(Failure::Mismatch(why)) => {
-                log(&format!(
-                    "direct-mapped: the system disk made for {version} does not match the image's \
-                     hash, twice ({why}); Android boots with the image's own disk"
-                ));
-                self.mark_failed(version);
+            Err(failure) => {
+                log(&match &failure {
+                    Failure::Mismatch(why) => format!(
+                        "direct-mapped: the system disk made for {version} does not match the \
+                         image's hash, twice ({why}); Android cannot start from this image"
+                    ),
+                    why => format!(
+                        "direct-mapped: the system disk of {version} cannot be made: {why}; the \
+                         next start of Android tries again"
+                    ),
+                });
+                self.mark_failed(version, &failure);
             }
-            Err(Failure::Failed(why)) => {
+        }
+    }
+
+    /// Checks the copy of `version` an earlier run made, if there is one, before any boot uses it.
+    fn check(&self, version: &str, expected: &SystemDisk) -> Check {
+        if !self.store.path(version).exists() {
+            return Check::Gone;
+        }
+        let log = &self.log;
+        self.set_checking(Some(version));
+        let started = Instant::now();
+        let result = self.store.verify_unless(
+            version,
+            expected,
+            &mut self.progress_log(version),
+            &|| self.stopping(),
+            &|| self.is_checked(version),
+            &|| self.mark_checked(version),
+        );
+        self.set_checking(None);
+        match result {
+            // A boot made and checked it while this thread waited for the store.
+            Ok(None) => Check::Good,
+            Ok(Some(true)) => {
                 log(&format!(
-                    "direct-mapped: the system disk of {version} cannot be made: {why}; Android \
-                     boots with the image's own disk"
+                    "direct-mapped: the system disk copy of {version} matches the image's hash \
+                     (checked in {:.1} s)",
+                    started.elapsed().as_secs_f64()
                 ));
-                self.mark_failed(version);
+                Check::Good
+            }
+            Ok(Some(false)) => {
+                log(&format!(
+                    "direct-mapped: the system disk copy of {version} does not match the image's \
+                     hash; it was removed"
+                ));
+                Check::Gone
+            }
+            Err(Failure::Stopped) => Check::Stopped,
+            Err(why) => {
+                log(&format!(
+                    "direct-mapped: checking the system disk copy of {version}: {why}"
+                ));
+                Check::Unread
             }
         }
     }
@@ -785,13 +847,36 @@ impl DirectMappedImages {
     fn mark_checked(&self, version: &str) {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         state.checked.insert(version.to_string());
+        state.failed.remove(version);
         self.changed.notify_all();
+        drop(state);
+        self.tell();
     }
 
-    fn mark_failed(&self, version: &str) {
+    /// Tells who follows the image store that a copy was made, or could not be.
+    fn tell(&self) {
+        let told = self.told.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if let Some(bells) = told {
+            bells.ring();
+        }
+    }
+
+    fn mark_failed(&self, version: &str, failure: &Failure) {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        state.failed.insert(version.to_string());
+        state.failed.insert(
+            version.to_string(),
+            Failed {
+                why: failure.to_string(),
+                for_good: matches!(failure, Failure::Mismatch(_)),
+                room: match failure {
+                    Failure::NoRoom(room) => Some(room.clone()),
+                    _ => None,
+                },
+            },
+        );
         self.changed.notify_all();
+        drop(state);
+        self.tell();
     }
 
     /// Waits until the copy of `version` is checked, the thread gave up on it, or `timeout`
@@ -803,7 +888,7 @@ impl DirectMappedImages {
             if state.checked.contains(version) {
                 return true;
             }
-            if state.failed.contains(version) || Instant::now() >= deadline {
+            if state.failed.contains_key(version) || Instant::now() >= deadline {
                 return false;
             }
             let left = deadline.saturating_duration_since(Instant::now());
@@ -813,6 +898,27 @@ impl DirectMappedImages {
                 .unwrap_or_else(|e| e.into_inner())
                 .0;
         }
+    }
+}
+
+impl StartCopies for DirectMappedImages {
+    fn is_there(&self, version: &str, dir: &Path) -> bool {
+        ImageSupport::from_image_dir(dir)
+            .is_some_and(|support| self.store.ready(version, &support.system_disk).is_some())
+    }
+
+    fn missing_room(&self, version: &str) -> Option<MissingRoom> {
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.failed.get(version)?.room.clone()
+    }
+
+    fn try_again(&self, version: &str) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if state.failed.get(version).is_some_and(|f| !f.for_good) {
+            state.failed.remove(version);
+        }
+        drop(state);
+        self.kick();
     }
 }
 
@@ -863,18 +969,29 @@ pub fn ready_installed_image(
     Ok(())
 }
 
-/// The image the next boot starts from, for the disk maker: the update store's current one,
-/// else the one the configuration names.
+/// The images to keep the copies of: the update store's current one, with the one before it
+/// ([`ImageStore::image_before`]), else the one in the folder the configuration names.
 pub fn current_image(
     store: Option<Arc<ImageStore>>,
-    configured: Option<std::path::PathBuf>,
+    configured_dir: Option<PathBuf>,
 ) -> CurrentImage {
     Box::new(move || {
-        let current = crate::update::current::current_image(
-            store.as_deref(),
-            configured.as_deref().and_then(std::path::Path::parent),
-        )
-        .ok()?;
-        Some((image_version(&current.dir)?, current.dir))
+        let Some(store) = &store else {
+            let dir = configured_dir.clone()?;
+            return Some(Wanted {
+                current: (image_version(&dir)?, dir),
+                before: None,
+            });
+        };
+        let folder_of = |version: String| {
+            let dir = store.image_dir(&version);
+            (version, dir)
+        };
+        let state = store.state().ok()?;
+        let before = store.image_before(&state).ok()?;
+        Some(Wanted {
+            current: folder_of(state.current.version),
+            before: before.map(|image| folder_of(image.version)),
+        })
     })
 }

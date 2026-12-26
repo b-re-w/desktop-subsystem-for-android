@@ -37,7 +37,7 @@ pub fn run(say: &dyn Fn(&str)) -> i32 {
     // read and write), not init's stricter mask for services.
     // SAFETY: no pointers; it only sets this process's mask.
     unsafe { libc::umask(0o007) };
-    match dsa_guest_transport::host::link("files") {
+    match dsa_transport::host_link::link("files") {
         Ok(Some(link)) => match dsx_files::guest_view::serve(UnixStream::from(link), places()) {
             Ok(()) => 0,
             Err(why) => {

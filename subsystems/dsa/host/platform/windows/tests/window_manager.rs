@@ -431,12 +431,8 @@ fn pr1_compositor_accepts_stream_over_the_kernels_pipe() {
     use std::io::Write;
     let kernel = Guid::new(std::process::id(), unique_id() as u16, 0x5566, *b"dsa-comp");
     let guest = GuestAddress::Kernel(kernel, current_session());
-    let mut listener = listen(
-        guest,
-        dsa_host_core::vsock_ports::device::GRAPHICS,
-        Form::Bytes,
-    )
-    .expect("listen on the kernel's graphics pipe");
+    let mut listener = listen(guest, dsa_host_core::device_names::GRAPHICS, Form::Bytes)
+        .expect("listen on the kernel's graphics pipe");
 
     let renderer = Arc::new(FakeRenderer::new());
     let r_clone = Arc::clone(&renderer);
@@ -458,7 +454,7 @@ fn pr1_compositor_accepts_stream_over_the_kernels_pipe() {
         .write(true)
         .open(format!(
             r"\\.\pipe\{}",
-            pipe_name(kernel, dsa_host_core::vsock_ports::device::GRAPHICS)
+            pipe_name(kernel, dsa_host_core::device_names::GRAPHICS)
         ))
         .expect("open the kernel's end of the graphics pipe");
     kernel_end

@@ -193,10 +193,9 @@ impl MacHostConfig {
     /// supplies. An image's own kernel is a VM's.
     pub fn image_rules(&self, process: &KernelProcess) -> ImageRulesOwned {
         ImageRulesOwned {
-            kernel_names: Vec::new(),
+            kernel: process.kernel.clone(),
             disk_extensions: vec!["vhdx".into()],
             arch: Some(GuestArch::HOST),
-            fallback_kernel: Some(process.kernel.clone()),
             extra_cmdline: self.kernel_cmdline.clone(),
         }
     }
@@ -379,6 +378,12 @@ impl UserFolders {
     pub fn relay_dir(&self) -> PathBuf {
         self.root.join("vsock")
     }
+
+    /// The socket the window manager offers the user's shared folders to Android's kernel at.
+    pub fn shared_folders(&self) -> PathBuf {
+        self.relay_dir().join("shared-folders.sock")
+    }
+
     /// The device lender's own log.
     pub fn devices_log(&self) -> PathBuf {
         self.logs().join("dsa-devices.log")
