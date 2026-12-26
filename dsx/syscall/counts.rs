@@ -17,7 +17,7 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 pub const KINDS: usize = 3;
 /// How many calls, by their numbers, a thread counts one by one. Those of any other number are
 /// among its calls only.
-pub const NUMBERS: usize = 112;
+pub const NUMBERS: usize = 104;
 /// The answers of a kind are also counted by how long the kernel worked for each: under one
 /// microsecond, under two, under four and so on, and in the last all that took longer.
 pub const LENGTHS: usize = 16;
@@ -153,8 +153,38 @@ pub enum Work {
     FillerLeft,
     Copier,
     CopierLeft,
+    /// The cycles the thread was on a processor for: until its first request was answered, waiting for
+    /// each answer after that, applying changes, attaching pieces of the kernel's memory, and in all
+    /// else, which is its own code and the kernel's in the compartment, with the ways in and out. The
+    /// times above are the clock's: a thread that waits for a processor spends those and not these.
+    CyclesFirst,
+    CyclesWaiting,
+    CyclesApplying,
+    CyclesAttaching,
+    CyclesRunning,
+    /// The runs of its code of 100 ms and more, their time, and the cycles in them.
+    LongRuns,
+    LongRan,
+    LongRanCycles,
+    /// The pieces of the kernel's memory the kernel's code in the compartment reached for: those the
+    /// process had, and those the kernel was asked for. Of the latter, the kernel's code and constants,
+    /// and of the rest those the process was asked for before, whatever program it ran.
+    PieceFound,
+    PieceAsked,
+    PieceConstant,
+    PieceAgain,
+    /// Those that were attached for that code, and the time.
+    PieceAttached,
+    PieceAttaching,
+    /// The ways out of the middle of the kernel's code, for the kernel's process to go on: at a fault,
+    /// which is how that code leaves by itself and calls the host, when the host stopped it, and where
+    /// it was not to have a piece. Then those of them that were in no call: a touch or an interrupt.
+    LeftAtFault,
+    LeftStopped,
+    LeftWithoutPiece,
+    LeftNoCall,
 }
-const WORKS: usize = 57;
+const WORKS: usize = 75;
 
 #[repr(C)]
 struct Number {
@@ -180,6 +210,8 @@ pub(super) struct Kept {
     began: AtomicU64,
     host_thread: AtomicU64,
     guest_thread: AtomicU64,
+    /// The call the thread was in, and one, as it left the kernel's code in its compartment.
+    left_in: AtomicU64,
     sums: [[AtomicU64; SUMS]; KINDS],
     lengths: [[AtomicU64; LENGTHS]; KINDS],
     works: [AtomicU64; WORKS],
@@ -291,10 +323,13 @@ impl Kept {
         } else {
             sum(Sum::Back, back);
         }
-        let Some(call) = asking.call else {
+        // A call that began in the compartment is told by the request it left there for.
+        let left_in = self.left_in.swap(0, Ordering::Relaxed);
+        let Some(call) = asking.call.or(left_in.checked_sub(1)) else {
             return;
         };
-        if let Some(number) = result.filter(|_| OWN_NUMBER.contains(&call)) {
+        let own = asking.call.is_some() && OWN_NUMBER.contains(&call);
+        if let Some(number) = result.filter(|_| own) {
             self.guest_thread.store(number, Ordering::Relaxed);
         }
         // Only this thread takes places, so one that is free is still free when it is taken.
@@ -305,6 +340,10 @@ impl Kept {
             add(&place.times, 1);
             add(&place.took, there + back + if long { 0 } else { worked });
         }
+    }
+
+    pub(super) fn leaves_in(&self, call: u64) {
+        self.left_in.store(call + 1, Ordering::Relaxed);
     }
 
     pub(super) fn did(&self, work: Work, more: u64) {

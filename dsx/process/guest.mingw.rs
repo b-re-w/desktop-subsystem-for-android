@@ -976,6 +976,7 @@ fn program(life: &mut Life<'_>, mut request: Request) -> Result<Over, Failure> {
         let asked = clock();
         let reply = channel.request_or_after(request, LONG, &rest);
         spent.waited(kind, asked);
+        spent::cycled(channel, spent::On::Waiting);
         let Some(reply) = reply else {
             return Ok(Over::Thread(Some(FAILED)));
         };
@@ -1014,13 +1015,14 @@ fn program(life: &mut Life<'_>, mut request: Request) -> Result<Over, Failure> {
             let applying = clock();
             process.apply()?.tell(channel);
             spent.applied(applying);
+            spent::cycled(channel, spent::On::Applying);
         }
         place.over();
         let mut next = Next::RunsOn;
         match reply {
             Reply::Return(result) => registers::set_result(thread, result)?,
-            Reply::Resume => next = inside.answered(process, thread, true)?,
-            Reply::GoOutside => next = inside.answered(process, thread, false)?,
+            Reply::Resume => next = inside.answered(process, channel, thread, true)?,
+            Reply::GoOutside => next = inside.answered(process, channel, thread, false)?,
             #[cfg(target_arch = "x86_64")]
             Reply::Enter { stack, door, enter } => {
                 let door = dsx_syscall::door::Door {

@@ -15,7 +15,7 @@
 //! A thread that is stopped in its own code, for an interrupt of the kernel's processor that runs it,
 //! goes to the kernel's code there as well, which takes the interrupt.
 
-use super::spent::{self, Touch};
+use super::spent::{self, Leaves, On, Touch};
 use super::{Failure, Process};
 use dsx_memory::{Pool, VIEW};
 use dsx_syscall::channel::LEFT_WORDS;
@@ -97,6 +97,33 @@ pub(super) struct Inside {
     wanted: Option<(u64, Option<(u64, u32)>)>,
     /// The piece it reached for last and was to find there. When it does not, it asks for it.
     found: Option<u64>,
+    /// The end of the thread's registers on its kernel stack, for what call it left in.
+    #[cfg(feature = "settle-dump")]
+    stack: u64,
+}
+
+/// Applies what is queued for the process, and counts it for the thread of `channel`.
+fn applies(process: &Process, channel: &Channel) -> Result<(), Failure> {
+    spent::cycled(channel, On::Running);
+    process.apply()?.tell(channel);
+    spent::cycled(channel, On::Applying);
+    Ok(())
+}
+
+/// Attaches the piece of the kernel's memory from byte `from`, which the process has.
+///
+/// # Safety
+///
+/// The lock of the process's memory is held: no change takes the piece away meanwhile. The one that
+/// does detaches it first (`Compartment::release`).
+unsafe fn attach(process: &Process, channel: &Channel, from: u64) -> Result<(), Failure> {
+    spent::cycled(channel, On::Running);
+    let began = spent::clock();
+    let at = process.pool.address(from);
+    // SAFETY: the caller's contract.
+    unsafe { (process.compartment).attach_kernel(from, at, VIEW as usize) }?;
+    spent::attached(channel, began);
+    Ok(())
 }
 
 impl Inside {
@@ -115,6 +142,8 @@ impl Inside {
         thread.open(door)?;
         *self = Self {
             door: Some((kernel[0], door.state)),
+            #[cfg(feature = "settle-dump")]
+            stack: door.stack,
             ..Self::default()
         };
         // SAFETY: the function only reads what this thread's number is.
@@ -143,13 +172,13 @@ impl Inside {
             // waiting until the process has it.
             Exit::Memory { .. } if self.door.is_some() && !process.caught_up() => {
                 spent::touched(channel, Touch::Given);
-                process.apply()?.tell(channel);
+                applies(process, channel)?;
                 Ok(Next::RunsOn)
             }
             Exit::Touched => {
                 spent::touched(channel, Touch::Heard);
                 spent::touched(channel, Touch::There);
-                process.apply()?.tell(channel);
+                applies(process, channel)?;
                 Ok(Next::RunsOn)
             }
             // The kernel's code has an interrupt for a processor of the kernel's that sleeps. The interrupt
@@ -169,7 +198,7 @@ impl Inside {
             // What a call took away, with no other thread of the process running: nobody is waited for,
             // and the kernel's process hears nothing of it.
             Exit::Changed => {
-                process.apply()?.tell(channel);
+                applies(process, channel)?;
                 Ok(Next::RunsOn)
             }
             // An interrupt waits for the kernel's processor that runs the thread. The kernel's code takes
@@ -177,7 +206,7 @@ impl Inside {
             // another task, a signal.
             Exit::Stopped if self.door.is_some() => {
                 if !process.caught_up() {
-                    process.apply()?.tell(channel);
+                    applies(process, channel)?;
                 }
                 if !thread.takes_interrupts()? {
                     return Ok(Next::Left(Exit::Stopped));
@@ -186,7 +215,12 @@ impl Inside {
                 Ok(Next::RunsOn)
             }
             Exit::KernelMemory { from } => {
-                if self.finds(process, channel, from)? {
+                let finds = self.finds(process, channel, from)?;
+                let [_, _, code, code_end, constants, constants_end, ..] = process.kernel;
+                let constant =
+                    |at| (code..code_end).contains(&at) || (constants..constants_end).contains(&at);
+                spent::reached(channel, from, finds, constant(from));
+                if finds {
                     return Ok(Next::RunsOn);
                 }
                 // Also when it is attached, and the thread does not find it all the same. The kernel says
@@ -194,8 +228,10 @@ impl Inside {
                 self.wanted = Some((from, None));
                 Ok(Next::Piece(from))
             }
-            Exit::KernelFault { code, address, .. } => self.leave(process, thread, address, code),
-            Exit::KernelStopped => self.leave(process, thread, 0, 0),
+            Exit::KernelFault { code, address, .. } => {
+                self.leave(process, channel, thread, Leaves::Fault, (address, code))
+            }
+            Exit::KernelStopped => self.leave(process, channel, thread, Leaves::Stopped, (0, 0)),
             exit => Ok(Next::Left(exit)),
         }
     }
@@ -210,7 +246,7 @@ impl Inside {
         // A piece that the kernel freed goes out of the process after the change that says so was queued,
         // and before the memory is anything else. So this one is the kernel's as it is now.
         if !process.caught_up() {
-            process.apply()?.tell(channel);
+            applies(process, channel)?;
         }
         // No change takes the piece away meanwhile.
         let _memory = process.memory.first();
@@ -219,10 +255,8 @@ impl Inside {
             return Ok(false);
         }
         if !compartment.has_kernel(from) {
-            // SAFETY: as in `answered`.
-            let attached = unsafe {
-                compartment.attach_kernel(from, process.pool.address(from), VIEW as usize)
-            };
+            // SAFETY: the lock is held.
+            let attached = unsafe { attach(process, channel, from) };
             // The kernel freed it just now, or the change that says so waits for room in the queue. The
             // kernel's process tells which piece is there.
             if attached.is_err() {
@@ -238,40 +272,42 @@ impl Inside {
     pub(super) fn answered(
         &mut self,
         process: &Process,
+        channel: &Channel,
         thread: &Thread,
         go_on: bool,
     ) -> Result<Next, Failure> {
         let Some((from, left)) = self.wanted.take() else {
             return Ok(Next::RunsOn);
         };
-        if let Some((address, code)) = left {
+        if let Some(fault) = left {
             if !go_on {
                 return Err("the kernel has no place for its own registers".into());
             }
-            return self.leave(process, thread, address, code);
+            return self.leave(process, channel, thread, Leaves::Fault, fault);
         }
         if !go_on {
-            return self.leave(process, thread, 0, 0);
+            return self.leave(process, channel, thread, Leaves::WithoutPiece, (0, 0));
         }
         self.found = Some(from);
         // No change takes the piece away meanwhile. One that did before this has the thread ask again.
         let _memory = process.memory.first();
         let compartment = &process.compartment;
         if process.pool.has_given(from) && !compartment.has_kernel(from) {
-            // SAFETY: the piece is there until a change takes it away, which detaches it first
-            // (`Compartment::release`).
-            unsafe { compartment.attach_kernel(from, process.pool.address(from), VIEW as usize) }?;
+            // SAFETY: the lock is held.
+            unsafe { attach(process, channel, from) }?;
         }
         Ok(Next::RunsOn)
     }
 
-    /// Leaves the kernel's code where it is: all of its registers go into the kernel's memory.
+    /// Leaves the kernel's code where it is: all of its registers go into the kernel's memory, and with
+    /// them the address and the error code of the fault, where one is why.
     fn leave(
         &mut self,
         process: &Process,
+        channel: &Channel,
         thread: &Thread,
-        address: u64,
-        code: u32,
+        why: Leaves,
+        (address, code): (u64, u32),
     ) -> Result<Next, Failure> {
         let (base, state) = self
             .door
@@ -287,6 +323,7 @@ impl Inside {
             self.wanted = Some((from, Some((address, code))));
             return Ok(Next::Piece(from));
         }
+        spent::leaves(channel, why, self.call(process, base));
         // SAFETY: the kernel keeps the words and those around them for this thread, side by side in
         // one piece of its memory, which this process has while the lock is held.
         unsafe {
@@ -302,6 +339,25 @@ impl Inside {
             (*process.pool.address(at).cast::<AtomicU32>()).store(OUTSIDE, Ordering::Release);
         }
         Ok(Next::Outside)
+    }
+
+    /// What the thread's registers in the kernel's memory, which begins at `base` in the kernel's process,
+    /// have for the number of the call it is in, in a build that counts. The lock of the process's memory
+    /// is held.
+    fn call(&self, _process: &Process, _base: u64) -> Option<u64> {
+        #[cfg(feature = "settle-dump")]
+        {
+            /// Where that is in the kernel's `struct pt_regs`.
+            const NUMBER_AT: u64 = 15 * 8;
+            let at = self.stack - dsx_syscall::door::REGISTERS_LEN + NUMBER_AT - _base;
+            // SAFETY: the kernel keeps the thread's registers there, and the process has the piece while
+            // the lock is held.
+            (_process.pool.has_given(at)).then(|| unsafe {
+                (*_process.pool.address(at).cast::<AtomicU64>()).load(Ordering::Relaxed)
+            })
+        }
+        #[cfg(not(feature = "settle-dump"))]
+        None
     }
 }
 
