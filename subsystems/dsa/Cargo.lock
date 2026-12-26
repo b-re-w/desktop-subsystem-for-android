@@ -519,6 +519,7 @@ version = "0.1.0"
 dependencies = [
  "dsa-ext4",
  "dsa-host-core",
+ "dsa-logd",
  "dsx-files",
  "dsx-process",
  "dsx-protocol",
@@ -678,6 +679,13 @@ dependencies = [
  "dsx-process",
  "dsx-transport",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "dsa-logd"
+version = "0.1.0"
+dependencies = [
+ "dsx-protocol",
 ]
 
 [[package]]
