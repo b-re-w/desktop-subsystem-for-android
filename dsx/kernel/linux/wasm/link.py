@@ -724,7 +724,7 @@ def run(*command):
 
 def wrap_data(kernel, name):
     """Has whoever names the data `name` find `__wrap_<name>`, and `__real_<name>` be what the kernel's own is."""
-    by_name = {symbol.name: symbol for symbol in kernel.symbols if symbol.kind == KIND_DATA}
+    by_name = {symbol.name: symbol for symbol in kernel.symbols if symbol.kind == KIND_DATA and not symbol.flags & LOCAL}
     own, ours, real = by_name[name], by_name[f"__wrap_{name}"], by_name.get(f"__real_{name}")
     if (own.flags | ours.flags) & UNDEFINED:
         fail(f"{name} or what stands before it is not defined")
@@ -751,9 +751,10 @@ def main():
     # Makefile. One whose option is off has no function of ours.
     makefile = pathlib.Path(__file__).resolve().parent.parent / "arch/hosted/Makefile"
     defined = {symbol.name for symbol in kernel.symbols if not symbol.flags & UNDEFINED}
-    names = [name for name in re.findall(r"--wrap=(\w+)", makefile.read_text()) if f"__wrap_{name}" in defined]
+    named = dict.fromkeys(re.findall(r"--wrap=(\w+)", makefile.read_text()))
+    names = [name for name in named if f"__wrap_{name}" in defined]
     # The linker wraps functions alone. What is data is wrapped here.
-    data = {symbol.name for symbol in kernel.symbols if symbol.kind == KIND_DATA}
+    data = {symbol.name for symbol in kernel.symbols if symbol.kind == KIND_DATA and not symbol.flags & LOCAL}
     for name in names:
         if name in data:
             wrap_data(kernel, name)

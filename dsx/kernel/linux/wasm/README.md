@@ -17,7 +17,7 @@ or later, Binaryen and python3, and makes `vmlinux.wasm`.
   host.
 - The vDSO is the guest's code, so `arch/hosted/vdso` builds it with ARM64's compiler and linker.
 - `link.py` does what a linker script does for other hosts. LLVM's linker for WebAssembly reads none.
-- The patches change three files of the kernel where the architecture cannot reach. They change
+- The patches change four files of the kernel where the architecture cannot reach. They change
   nothing for other hosts.
 
 | Patch | What it changes |
@@ -25,6 +25,7 @@ or later, Binaryen and python3, and makes `vmlinux.wasm`.
 | `0001` | `mm/Makefile`: `mm/vmalloc.c` is left out, and `arch/hosted/mm/vmalloc_wasm.c` has its calls. |
 | `0002` | `usr/initramfs_data.S`: the first files are put into the kernel in the words of WebAssembly's assembler. |
 | `0003` | `scripts/mod/Makefile`: the kernel's programs for modules are built although the compiler's objects are not ELF. |
+| `0004` | `lib/crypto/sha256.c`: all of it is built although no symbol is exported, which it takes for a program that runs before the kernel. |
 
 They apply to the revision in `../revision`.
 
