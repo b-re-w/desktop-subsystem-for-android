@@ -5174,7 +5174,6 @@ fn fr29_macos_folder_denied_by_privacy_consent_is_reported() {
     let folder = |name: &str| (name.to_string(), std::path::PathBuf::from(name));
     let host = PlainShareHost {
         folders: ["Documents", "Pictures", "Music"].map(folder).into(),
-        location: "Host".into(),
     };
     // What the user allows, and the question for Pictures they have not answered yet.
     let allows = Arc::new(Mutex::new(vec!["Music"]));

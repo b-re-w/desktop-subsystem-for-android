@@ -892,6 +892,54 @@ pub struct LanguageServiceFrame {
 /// connection lasts across restarts of the Android.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct ServeBluetooth {}
+/// Opens the caller's shared folders for their guest, on a host whose service may not open them
+/// itself (macOS: the user's privacy consent is a program's of their own session). The connection
+/// stays for that: after the answer (Done) the service sends SharedFoldersWanted at once, and
+/// again each time the user's settings are saved, and the client answers each with
+/// SharedFolderStates and sends that again whenever a state changes. The guest is shown the
+/// folders the client says are shared, and none once its connection ends. Of two clients the
+/// later one serves, and the connection of the other is closed.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ServeSharedFolders {}
+/// The folders the caller's settings share, by name, on a connection that serves them
+/// (ServeSharedFolders). None while file sharing is off.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct SharedFoldersWanted {
+    #[prost(string, repeated, tag = "1")]
+    pub folders: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
+}
+/// What became of each folder last wanted, on a connection that serves them
+/// (ServeSharedFolders). A folder the user does not have is left out.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct SharedFolderStates {
+    #[prost(message, repeated, tag = "1")]
+    pub folders: ::prost::alloc::vec::Vec<SharedFolderState>,
+}
+/// One of the user's shared folders.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct SharedFolderState {
+    /// Its name, as Settings.shared_folders has it.
+    #[prost(string, tag = "1")]
+    pub folder: ::prost::alloc::string::String,
+    /// "shared" (the guest shows it), "waiting" (the host asks the user, or the program that opens
+    /// the folders does not run) or "refused" (the user or their organization does not let the
+    /// subsystem into the folder).
+    #[prost(string, tag = "2")]
+    pub state: ::prost::alloc::string::String,
+}
+/// Asks whether the process with this number is the one the caller's guest's kernel runs in, so
+/// a program of the user's answers no other. While a start is under way the answer waits for it.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct IsKernelProcess {
+    #[prost(uint32, tag = "1")]
+    pub process_id: u32,
+}
+/// The answer to IsKernelProcess.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct KernelProcess {
+    #[prost(bool, tag = "1")]
+    pub is_kernel: bool,
+}
 /// The sensor buffer lender (Linux): a socket of its own beside the local API's
 /// (/run/dsa/sensors.sock), whose frames can carry file descriptors (SCM_RIGHTS). The kernel's
 /// IIO sensors tell a program of a new reading only through their buffer (/dev/iio:deviceN),
@@ -3202,6 +3250,11 @@ pub struct Settings {
     /// not allow it. A client cannot change it.
     #[prost(bool, tag = "94")]
     pub google_play_allowed: bool,
+    /// What became of each folder in shared_folders, on a host where the user is asked for each
+    /// (macOS). Empty while file sharing is off, and on every other host, where the folders need
+    /// no consent. A client cannot change it.
+    #[prost(message, repeated, tag = "100")]
+    pub shared_folder_states: ::prost::alloc::vec::Vec<SharedFolderState>,
 }
 /// One root certificate the service found added to the computer's trust stores.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
@@ -4894,7 +4947,7 @@ pub struct Request {
     pub id: u64,
     #[prost(
         oneof = "request::Body",
-        tags = "2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 49, 14, 15, 16, 17, 20, 47, 845, 846, 21, 25, 26, 22, 23, 24, 27, 29, 30, 31, 46, 32, 33, 34, 28, 35, 36, 39, 38, 45, 48, 822, 824, 716, 70, 71, 37, 120, 121, 122, 123, 200, 72, 73, 74, 80, 81, 41, 42, 43, 44, 300, 301, 302, 303, 90, 310, 320, 321, 322, 330, 331, 332, 400, 401, 402, 340, 341, 342, 343, 350, 351, 620, 470, 471, 472, 473, 640, 641, 642, 643, 644, 645, 646, 647, 649, 650, 648, 660, 661, 680, 681, 700, 701, 702, 710, 715, 717, 740, 741, 760, 761, 762, 763, 764, 765, 766, 767, 768, 769, 800, 810, 820, 821, 840, 841, 842, 843, 844, 870, 880, 881, 890, 891, 892"
+        tags = "2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 49, 14, 15, 16, 17, 20, 47, 845, 846, 21, 25, 26, 22, 23, 24, 27, 29, 30, 31, 46, 32, 33, 34, 28, 35, 36, 39, 38, 45, 48, 822, 824, 716, 70, 71, 37, 120, 121, 122, 123, 200, 72, 73, 74, 80, 81, 41, 42, 43, 44, 300, 301, 302, 303, 90, 310, 320, 321, 322, 330, 331, 332, 400, 401, 402, 340, 341, 342, 343, 350, 351, 620, 470, 471, 472, 473, 640, 641, 642, 643, 644, 645, 646, 647, 649, 650, 648, 660, 661, 680, 681, 700, 701, 702, 710, 715, 717, 740, 741, 760, 761, 762, 763, 764, 765, 766, 767, 768, 769, 800, 810, 820, 821, 840, 841, 842, 843, 844, 870, 880, 881, 890, 891, 892, 893, 894"
     )]
     pub body: ::core::option::Option<request::Body>,
 }
@@ -5174,6 +5227,10 @@ pub mod request {
         JoinApp(super::JoinApp),
         #[prost(message, tag = "892")]
         AppShortcutsFollowed(super::AppShortcutsFollowed),
+        #[prost(message, tag = "893")]
+        ServeSharedFolders(super::ServeSharedFolders),
+        #[prost(message, tag = "894")]
+        IsKernelProcess(super::IsKernelProcess),
     }
 }
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -5182,7 +5239,7 @@ pub struct Response {
     pub id: u64,
     #[prost(
         oneof = "response::Body",
-        tags = "2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 80, 17, 18, 300, 90, 320, 321, 330, 332, 400, 401, 340, 341, 620, 621, 622, 623, 660, 700, 740, 760, 763, 767, 840, 841, 890, 891"
+        tags = "2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 80, 17, 18, 300, 90, 320, 321, 330, 332, 400, 401, 340, 341, 620, 621, 622, 623, 660, 700, 740, 760, 763, 767, 840, 841, 890, 891, 894"
     )]
     pub body: ::core::option::Option<response::Body>,
 }
@@ -5274,6 +5331,8 @@ pub mod response {
         OpenedAppProgram(super::OpenedAppProgram),
         #[prost(message, tag = "891")]
         JoinedApp(super::JoinedApp),
+        #[prost(message, tag = "894")]
+        KernelProcess(super::KernelProcess),
     }
 }
 /// The one message type on the wire. Each frame carries exactly one.
@@ -5281,7 +5340,7 @@ pub mod response {
 pub struct Envelope {
     #[prost(
         oneof = "envelope::Body",
-        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 333, 334, 335, 336, 337, 12, 13, 11, 24, 15, 16, 14, 17, 18, 19, 22, 23, 20, 50, 51, 120, 121, 122, 123, 124, 200, 201, 202, 21, 300, 301, 302, 620, 470, 471, 640, 641, 660, 800, 820, 821, 822, 823, 830, 831, 832, 833, 850, 851, 852, 853, 854, 855, 856, 857, 870, 871, 872, 873, 874, 875"
+        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 333, 334, 335, 336, 337, 12, 13, 11, 24, 15, 16, 14, 17, 18, 19, 22, 23, 20, 50, 51, 120, 121, 122, 123, 124, 200, 201, 202, 21, 300, 301, 302, 620, 470, 471, 640, 641, 660, 800, 820, 821, 822, 823, 830, 831, 832, 833, 850, 851, 852, 853, 854, 855, 856, 857, 870, 871, 872, 873, 874, 875, 893, 894"
     )]
     pub body: ::core::option::Option<envelope::Body>,
 }
@@ -5431,6 +5490,10 @@ pub mod envelope {
         ShellExited(super::ShellExited),
         #[prost(message, tag = "875")]
         ShellInputTaken(super::ShellInputTaken),
+        #[prost(message, tag = "893")]
+        SharedFoldersWanted(super::SharedFoldersWanted),
+        #[prost(message, tag = "894")]
+        SharedFolderStates(super::SharedFolderStates),
     }
 }
 /// The protocol version. CURRENT goes up when the meaning of existing messages changes.
