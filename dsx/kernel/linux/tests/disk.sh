@@ -88,8 +88,9 @@ cp "$(dirname "$1")/end" "$(dirname "$1")/mounts" "$(dirname "$1")/plain" "$file
 if [ $# -ge 4 ]; then
   rm -f "$4"
   truncate -s 128M "$4"
-  # Android's have no file for that list (mke2fs.conf): it begins in the superblock.
-  mkfs.ext4 -q -F -b 4096 -O encrypt,verity,casefold,project,quota,^orphan_file -E encoding=utf8 "$4"
+  # Android's have no file for that list (mke2fs.conf): it begins in the superblock. A place for a file per
+  # 16 KiB is as Android's too, where mkfs.ext4 gives a disk as small as this four times as many.
+  mkfs.ext4 -q -F -b 4096 -i 16384 -O encrypt,verity,casefold,project,quota,^orphan_file -E encoding=utf8 "$4"
   head -c 100 /dev/zero > "$files/cut"
   printf 'write %s cut\nwrite %s longer\nwrite %s broken\nea_set /broken trusted.dsx.verity x\nea_set / trusted.dsx.contents shared/contents\n' "$files/cut" "$files/cut" "$files/cut" | debugfs -w -f /dev/stdin "$4" > /dev/null
   # The quotas count the file. e2fsck ends with 1 when it corrected something.

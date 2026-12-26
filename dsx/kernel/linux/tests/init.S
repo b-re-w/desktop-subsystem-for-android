@@ -10158,8 +10158,8 @@ count_packets:
 	jne	not_outside
 	movb	$'L', %r15b
 	movq	counted_packets + 8(%rip), %rax
-	cmpq	$HOSTS_NETWORKS, %rax
-	jb	not_outside
+	cmpq	$1, %rax			/* lo: who answers is on this computer */
+	jne	not_outside
 
 	/* And nothing does when it says no. */
 	movb	$'M', %r15b
@@ -10212,6 +10212,19 @@ count_packets:
 	call	read_some
 	cmpq	$2, %rax
 	jl	not_outside
+	movl	$3, %eax		/* close */
+	movq	%r12, %rdi
+	syscall
+	/* What goes to another computer is on one of the host's networks. Whether it goes is not asked. */
+	movb	$'L', %r15b
+	call	for_datagrams
+	leaq	elsewhere(%rip), %r8
+	call	send_word
+	movl	$1, %edi		/* BPF_MAP_LOOKUP_ELEM */
+	call	ask_counter
+	movq	counted_packets + 8(%rip), %rax
+	cmpq	$HOSTS_NETWORKS, %rax
+	jb	not_outside
 	movl	$3, %eax		/* close */
 	movq	%r12, %rdi
 	syscall
