@@ -66,7 +66,8 @@ jobs:
       DSX_KERNEL_KEEP_GOING: ${{ inputs.keep_going && '1' || '' }}
       # The kernel under test carries one program, tests/init.S, as its /init, and the device
       # that an app's VPN needs, which the program makes.
-      DSX_KERNEL_CONFIG: ${{ github.workspace }}/dsx/kernel/linux/tests/init.config
+      # Every stage of the build configures the kernel by this file, which the step below makes.
+      DSX_KERNEL_CONFIG: ${{ github.workspace }}/.scratch/kernel-core/first.config
       DSX_KERNEL_TEST_INIT: "1"
       CCACHE_DIR: ${{ github.workspace }}/.scratch/kernel-core/ccache
       CCACHE_BASEDIR: ${{ github.workspace }}
@@ -113,9 +114,9 @@ jobs:
 
       - name: Configure the kernel
         run: |
+          cp dsx/kernel/linux/tests/init.config "$DSX_KERNEL_CONFIG"
           if [ "${{ matrix.where }}" = inside ]; then
-            { cat "$DSX_KERNEL_CONFIG"; printf '\nCONFIG_HOSTED_LOCK_WAIT=y\n'; } > "$RUNNER_TEMP/inside.config"
-            export DSX_KERNEL_CONFIG="$RUNNER_TEMP/inside.config"
+            printf '\nCONFIG_HOSTED_LOCK_WAIT=y\n' >> "$DSX_KERNEL_CONFIG"
           fi
           dsx/kernel/linux/build.sh config
           grep -c '=y' "$DSX_KERNEL_OUT/.config"
@@ -130,6 +131,12 @@ jobs:
       # with its entry point, and with nothing left for a dynamic linker to find.
       - name: Check what was linked
         run: |
+          # The kernel that was linked is the one that runs below: outside, or inside.
+          waits=$(grep -c '^CONFIG_HOSTED_LOCK_WAIT=y' "$DSX_KERNEL_OUT/.config" || true)
+          if [ "$waits" != "${{ matrix.where == 'inside' && '1' || '0' }}" ]; then
+            echo "the kernel was linked without the options of ${{ matrix.where }}" >&2
+            exit 1
+          fi
           kernel="$DSX_KERNEL_OUT/vmlinux"
           llvm-readelf -h "$kernel" | grep -E "Type:|Machine:|Entry point"
           need() { grep -qE "$1" "$2" || { echo "the kernel has no $3"; exit 1; }; }
