@@ -3856,6 +3856,27 @@ impl<H: Host> Space<H> {
         !self.late.is_empty() || self.queue.as_ref().is_some_and(queued)
     }
 
+    /// As [`Space::behind`], of the changes that name a guest address from `from` up to `to`.
+    fn behind_at(&self, from: u64, to: u64) -> bool {
+        let there = |change: Change| match change {
+            Change::Map { guest, pages, .. }
+            | Change::MapFile { guest, pages, .. }
+            | Change::MapOwn { guest, pages, .. }
+            | Change::Unmap { guest, pages }
+            | Change::ReadOnly { guest, pages }
+            | Change::Bring { guest, pages, .. }
+            | Change::Home { guest, pages, .. } => {
+                // The process may write the records on some hosts: any number may be there.
+                guest < to && from < guest.saturating_add(pages.saturating_mul(PAGE))
+            }
+            // Where the page is that goes is not said.
+            Change::Drop { .. } | Change::Copy { .. } => true,
+            Change::Give { .. } | Change::Take { .. } => false,
+        };
+        (self.late.iter()).any(|&change| there(change))
+            || (self.queue.iter()).any(|queue| queue.waiting(None).any(there))
+    }
+
     /// Whether a change that the process may not have applied yet moves or copies its own page at
     /// `at` of the pool, or something to or from `placed`, where the kernel last mapped that page (0 for
     /// nowhere). It has applied the first `known` changes of the queue, whatever it says itself.
@@ -6360,9 +6381,10 @@ impl<H: Host> Spaces for Guests<H> {
         let behind = self.space(number).is_some_and(|space| {
             let mut space = locked(&space);
             space.kept.insert(address, end);
-            space.behind()
+            space.behind_at(address, end)
         });
-        // What the kernel took away there before goes before the thread's pages come.
+        // What the kernel took away there before goes before the thread's pages come. Any other change
+        // waits for nobody here: a process that was just started takes longest to do its first.
         if behind {
             self.applied(number);
         }
@@ -8369,6 +8391,35 @@ mod tests {
             })
             .collect();
         assert_eq!(slots, [2100, 2202]);
+    }
+
+    /// A thread's own pages come once the process did what it was told of their place. A process that was
+    /// just started is not waited for because of any other.
+    #[test]
+    fn nfr1_only_a_change_of_its_place_keeps_a_threads_pages_waiting() {
+        const AT: u64 = 0x40_0000;
+        let end = AT + 4 * PAGE;
+        let unmap = |guest, pages| Change::Unmap { guest, pages };
+        for (change, waits) in [
+            (unmap(AT - 2 * PAGE, 2), false),
+            (unmap(end, 1), false),
+            (unmap(AT - 2 * PAGE, 3), true),
+            (unmap(end - PAGE, 9), true),
+            (
+                Change::Drop {
+                    pages: 1,
+                    at: 0,
+                    own: 0,
+                },
+                true,
+            ),
+        ] {
+            let mut space = space(true);
+            assert!(!space.behind_at(AT, end));
+            space.change(change);
+            assert!(space.behind());
+            assert_eq!(space.behind_at(AT, end), waits, "{change:?}");
+        }
     }
 
     #[test]

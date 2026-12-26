@@ -383,6 +383,57 @@ fn nfr4_a_copy_of_a_page_asks_nothing_of_the_process() {
     }
 }
 
+/// A process that was just started may not run yet, and its first thread's pages wait for none of it.
+#[test]
+fn nfr1_way_is_made_with_nothing_asked_of_a_process_that_has_nothing_there() {
+    /// Fails when it is waited for.
+    struct Starts;
+    impl Calls for Starts {
+        fn map(&mut self, _: u64, _: u64, _: Access, _: Shows) -> Result<()> {
+            Ok(())
+        }
+        fn protect(&mut self, _: u64, _: u64, _: Access) -> Result<()> {
+            Ok(())
+        }
+        fn move_pages(&mut self, _: u64, _: u64, _: u64) -> Result<()> {
+            Ok(())
+        }
+        fn empty(&mut self, _: u64, _: u64) -> Result<()> {
+            Ok(())
+        }
+        fn save(&mut self, _: u64, _: u64, _: u64) -> Result<()> {
+            Ok(())
+        }
+        fn load(&mut self, _: u64, _: u64, _: u64) -> Result<()> {
+            Ok(())
+        }
+        fn read(&mut self, _: u64, _: &mut [u8]) -> Result<()> {
+            Err(Error::other("waited for"))
+        }
+        fn copy(&mut self, _: u64, _: u64) -> Result<()> {
+            Err(Error::other("waited for"))
+        }
+        fn zero(&mut self, _: u64, _: u64) -> Result<()> {
+            Ok(())
+        }
+        fn give_file(&mut self, _: u32, _: RawFd) -> Result<()> {
+            Ok(())
+        }
+        fn take_file(&mut self, _: u32) -> Result<()> {
+            Ok(())
+        }
+        fn finish(&mut self) -> Result<()> {
+            Err(Error::other("waited for"))
+        }
+    }
+    let mut space = AddressSpace::new(Box::new(Starts), Room::new(GUEST * 4, POOL)).unwrap();
+    space.make_way(8 * PAGE, 4).unwrap();
+    space.keep(8 * PAGE, 4 * PAGE);
+    let there = own(9 * PAGE, 1, 0, BOTH);
+    let error = space.apply([there]).unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
+}
+
 /// A page that something else takes the place of, and one that goes for good, take one call to the host.
 #[test]
 fn nfr1_what_is_mapped_over_or_dropped_is_not_unmapped_first() {

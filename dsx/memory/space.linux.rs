@@ -574,13 +574,21 @@ impl AddressSpace {
     /// page goes onto its place on the shelf: what is mapped over it would take its bytes, and
     /// dropping it would take what is mapped there.
     ///
+    /// The process has done its part once this returns. Where nothing is it has none, and nobody waits
+    /// for it: one that was just started may not even run yet.
+    ///
     /// The host's own pages ([`AddressSpace::keep`]) are refused.
     pub fn make_way(&mut self, guest: u64, pages: u64) -> Result<()> {
         self.check_kept(&Change::Unmap { guest, pages })?;
+        let parked = self.parked.within_from(guest, pages, guest).is_some();
         self.shelve_parked(guest, pages, |_, _| false)?;
         self.calls.leave_alone(guest, pages * PAGE)?;
         self.apart.put(guest, pages, ());
-        self.calls.finish()
+        // Every change was made as it was applied, and of these pages only what is kept there moves now.
+        if parked {
+            self.calls.finish()?;
+        }
+        Ok(())
     }
 
     /// Maps what of `wanted` is not at `guest` yet.
