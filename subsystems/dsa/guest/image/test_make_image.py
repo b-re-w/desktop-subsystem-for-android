@@ -10756,6 +10756,14 @@ class ServicesJarImageTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "does not contain .*service-wifi.jar"):
                 make_image.modify(source, root / "modified.zip", framework=payloads)
 
+    def test_nfr1_wificond_goes_with_the_radio_and_stays_with_the_published_wifi(self):
+        for name in ("SYSTEM/bin/wificond", "SYSTEM/etc/init/wificond.rc"):
+            self.assertTrue(make_image.removed(name, host_wifi=True), name)
+            # The published Wi-Fi service sets a radio's interfaces up with it.
+            self.assertFalse(make_image.removed(name), name)
+        # Only those two: the image has another script with a like name.
+        self.assertFalse(make_image.removed("SYSTEM/etc/init/wifi.rc", host_wifi=True))
+
     def test_nfr1_the_wifi_hal_goes_when_wifi_follows_the_hosts_and_its_declaration_stays(self):
         hal = "VENDOR/apex/com.android.hardware.wifi.apex"
         config = "META/vendor_filesystem_config.txt"
