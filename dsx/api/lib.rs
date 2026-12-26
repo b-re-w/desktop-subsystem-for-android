@@ -19,6 +19,8 @@
 //! - [`service`]: what the service end shares whatever its guest: the streams it carries with
 //!   a client, the answers every guest's clients get alike, and the settings and facts it
 //!   reports.
+//! - [`serving`]: taking the service's clients, and the conversation with each up to its request
+//!   and after the answer, whatever the service answers.
 //! - [`settings`]: the settings store: the settings every guest has, the keys and sections a
 //!   guest adds of its own, kept as the store finds them without knowing what they hold.
 //! - [`tasks`]: a guest's tasks and apps as the local API carries them, whatever the guest
@@ -38,6 +40,7 @@ pub mod follow_status;
 pub mod guest_ports;
 pub mod org_policy;
 pub mod service;
+pub mod serving;
 pub mod settings;
 pub mod status;
 pub mod tasks;

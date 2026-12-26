@@ -130,8 +130,9 @@ mod tests {
         }
         assert_eq!(held(&contents).unwrap(), 6 * 3 * PAGE);
         let file = File::create(contents.join("0/holes")).unwrap();
-        host::skip(&file, &Default::default(), 0, 64 << 20, 1).unwrap();
-        host::write_at(&file, 64 << 20, b"x").unwrap();
+        let known = Default::default();
+        host::skip(&file, &known, 0, 64 << 20, 1).unwrap();
+        host::write_at(&file, &known, 64 << 20, b"x").unwrap();
         file.sync_all().unwrap();
         assert_eq!(held(&contents).unwrap(), 6 * 3 * PAGE + PIECE);
         std::fs::remove_dir_all(&contents).unwrap();

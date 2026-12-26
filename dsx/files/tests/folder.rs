@@ -563,19 +563,151 @@ fn nfr9_the_holes_of_a_file_are_told() {
 #[test]
 fn nfr9_room_that_is_kept_and_not_written_is_no_hole() {
     const MIB: u64 = 1 << 20;
-    let scratch = Scratch::new("kept");
+    for how in [READ | WRITE, READ | WRITE | OWN] {
+        let scratch = Scratch::new("kept");
+        let folders = scratch.folders();
+        let (open, _) = folders.open(0, b"/word.txt", how).unwrap();
+        let size = folders.look(0, b"/word.txt").unwrap().size;
+        folders.reserve(open, size, 4 * MIB - size).unwrap();
+        folders.sync(open).unwrap();
+        assert_eq!(folders.hole(open, 0, 4 * MIB), Ok(4 * MIB..4 * MIB));
+        // A hole in the middle is one still, with what is kept on both sides.
+        folders.clear(open, MIB, MIB).unwrap();
+        assert_eq!(folders.hole(open, 0, 4 * MIB), Ok(MIB..2 * MIB));
+        assert_eq!(folders.hole(open, 2 * MIB, 2 * MIB), Ok(4 * MIB..4 * MIB));
+        let mut bytes = [0; 14];
+        assert_eq!(folders.read(open, 0, &mut bytes), Ok(14));
+        assert_eq!(&bytes, b"from the host\n");
+    }
+}
+
+/// The room a program had kept is there until the program gives it back itself, whatever is written and
+/// cleared behind it.
+#[test]
+fn nfr9_kept_room_stays_before_every_write_and_every_hole() {
+    const MIB: u64 = 1 << 20;
+    let scratch = Scratch::new("stays");
     let folders = scratch.folders();
-    let (open, _) = folders.open(0, b"/word.txt", READ | WRITE).unwrap();
-    let size = folders.look(0, b"/word.txt").unwrap().size;
-    folders.reserve(open, size, 4 * MIB - size).unwrap();
-    folders.sync(open).unwrap();
-    assert_eq!(folders.hole(open, 0, 4 * MIB), Ok(4 * MIB..4 * MIB));
-    // A hole in the middle is one still, with what is kept on both sides. NTFS lets go of what is kept
-    // before it too, as nothing was written there.
+    let how = READ | WRITE | OWN;
+    let (open, _) = folders.open(0, b"/word.txt", how).unwrap();
+    folders.reserve(open, 14, 12 * MIB - 14).unwrap();
     folders.clear(open, MIB, MIB).unwrap();
-    let hole = folders.hole(open, 0, 4 * MIB).unwrap();
-    assert_eq!(hole.end, 2 * MIB);
-    assert!(hole.start == MIB || cfg!(windows), "{hole:?}");
+    // It is known of a file that was closed meanwhile too.
+    folders.close(open);
+    let (open, _) = folders.open(0, b"/word.txt", how).unwrap();
+    assert_eq!(folders.write(open, 3 * MIB + 5, b"three"), Ok(5));
+    folders.clear(open, 5 * MIB, MIB).unwrap();
+    assert_eq!(folders.write(open, 7 * MIB + 7, b"seven"), Ok(5));
+    // Past the end a program may leave something out, and what is kept before it stays.
+    folders.skip(open, 12 * MIB, 40 * MIB, 4096).unwrap();
+    assert_eq!(folders.write(open, 40 * MIB, &Page([4; 4096]).0), Ok(4096));
+    folders.sync(open).unwrap();
+    let holes = [MIB..2 * MIB, 5 * MIB..6 * MIB, 12 * MIB..40 * MIB];
+    let mut from = 0;
+    for hole in holes {
+        assert_eq!(folders.hole(open, from, 40 * MIB - from), Ok(hole.clone()));
+        from = hole.end;
+    }
+    let whole = std::fs::read(scratch.0.join("shared/word.txt")).unwrap();
+    let mut wanted = vec![0; 40 * MIB as usize];
+    wanted[..14].copy_from_slice(b"from the host\n");
+    wanted[3 * MIB as usize + 5..][..5].copy_from_slice(b"three");
+    wanted[7 * MIB as usize + 7..][..5].copy_from_slice(b"seven");
+    wanted.extend([4; 4096]);
+    assert!(whole == wanted, "other bytes than were written");
+}
+
+/// The first thing left out of a file is after the room a program had kept in it.
+#[test]
+fn nfr9_kept_room_stays_as_a_file_gets_its_first_hole_past_its_end() {
+    const MIB: u64 = 1 << 20;
+    let scratch = Scratch::new("first");
+    let folders = scratch.folders();
+    let (open, _) = folders.open(0, b"/word.txt", READ | WRITE | OWN).unwrap();
+    folders.reserve(open, 14, 4 * MIB - 14).unwrap();
+    folders.skip(open, 4 * MIB, 40 * MIB, 4096).unwrap();
+    assert_eq!(folders.write(open, 40 * MIB, &Page([4; 4096]).0), Ok(4096));
+    folders.sync(open).unwrap();
+    assert_eq!(folders.hole(open, 0, 40 * MIB), Ok(4 * MIB..40 * MIB));
+    assert_eq!(folders.about(open).unwrap().size, 40 * MIB + 4096);
+}
+
+/// Another program writes its part of the file while one gives room back in another.
+#[test]
+fn nfr9_what_is_written_beside_a_clear_stays() {
+    const MIB: u64 = 1 << 20;
+    const PAGE: u64 = 4096;
+    let scratch = Scratch::new("beside");
+    let folders = scratch.folders();
+    let (open, _) = folders.open(0, b"/word.txt", READ | WRITE | OWN).unwrap();
+    folders.reserve(open, 14, 16 * MIB - 14).unwrap();
+    let value = |at: u64| (at / PAGE) as u8 | 1;
+    std::thread::scope(|scope| {
+        for writer in 0..4 {
+            let folders = &folders;
+            scope.spawn(move || {
+                // From the end on, so that each is before what was written.
+                for page in (0..512).rev() {
+                    let at = (8 + writer * 2) * MIB + page * PAGE;
+                    let bytes = [value(at); PAGE as usize];
+                    assert_eq!(folders.write(open, at, &bytes), Ok(bytes.len()));
+                }
+            });
+        }
+        for at in 1..7 {
+            folders.clear(open, at * MIB, MIB / 2).unwrap();
+        }
+    });
+    let mut from = 0;
+    for at in 1..7 {
+        let hole = at * MIB..at * MIB + MIB / 2;
+        assert_eq!(folders.hole(open, from, 16 * MIB - from), Ok(hole.clone()));
+        from = hole.end;
+    }
+    let whole = std::fs::read(scratch.0.join("shared/word.txt")).unwrap();
+    for at in (8 * MIB..16 * MIB).step_by(PAGE as usize) {
+        let page = &whole[at as usize..][..PAGE as usize];
+        assert!(page.iter().all(|byte| *byte == value(at)), "at {at}");
+    }
+}
+
+/// What a program wrote into its file as memory, far past what was written otherwise, is no room that is
+/// only kept: no zeros go there.
+#[cfg(windows)]
+#[test]
+fn nfr9_what_was_written_through_memory_stays_as_room_before_it_is_kept() {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Memory::{
+        CreateFileMappingW, MapViewOfFile, UnmapViewOfFile, FILE_MAP_WRITE, PAGE_READWRITE,
+    };
+    const MIB: u64 = 1 << 20;
+    let scratch = Scratch::new("memory");
+    let folders = scratch.folders();
+    let (open, _) = folders.open(0, b"/word.txt", READ | WRITE | OWN).unwrap();
+    folders.reserve(open, 14, 4 * MIB - 14).unwrap();
+    let wrote = folders.with_file(open, |file| {
+        // SAFETY: an open file of 4 MiB, a view of all of it that ends here, and a byte within it.
+        unsafe {
+            let file = file.as_raw_handle();
+            let (whole, name) = (std::ptr::null(), std::ptr::null());
+            let section = CreateFileMappingW(file, whole, PAGE_READWRITE, 0, 0, name);
+            let view = MapViewOfFile(section, FILE_MAP_WRITE, 0, 0, 0);
+            assert!(!view.Value.is_null());
+            view.Value.cast::<u8>().add(3 * MIB as usize).write(77);
+            UnmapViewOfFile(view);
+            CloseHandle(section);
+        }
+        Ok(())
+    });
+    wrote.unwrap();
+    folders.clear(open, MIB, MIB).unwrap();
+    assert_eq!(folders.write(open, 4 * MIB - 1, b"x"), Ok(1));
+    let mut byte = [0];
+    assert_eq!(folders.read(open, 3 * MIB, &mut byte), Ok(1));
+    assert_eq!(byte, [77]);
+    assert_eq!(folders.hole(open, 0, 4 * MIB), Ok(MIB..2 * MIB));
+    assert_eq!(folders.hole(open, 2 * MIB, 2 * MIB), Ok(4 * MIB..4 * MIB));
 }
 
 /// A file of the guest that is the host's as it is goes through the host's cache. What is there alone so far
