@@ -14,7 +14,7 @@
 //! kernel is done with while every guest thread waits: the host has a piece of the pool back
 //! only when no process maps it any more.
 
-use super::{end_with, live, word_op, Failure, FAILED};
+use super::{cannot_run, end_with, live, word_op, Failure, FAILED};
 use crate::kernel::{receive, send_all, BELL, CONTROL_PLACE, FILES_SOCKET, HAND_SOCKET};
 use crate::registers;
 use crate::socket::HostSocket;
@@ -168,7 +168,7 @@ fn run(start: Start) -> Result<i32, Failure> {
             for place in places {
                 if let Err(error) = asked.compartment.stop(place) {
                     // The kernel waits to hear from a thread that this process cannot stop.
-                    eprintln!("the guest process cannot run: {error}");
+                    cannot_run(&error);
                     crate::crash::leave(FAILED)
                 }
             }
@@ -176,7 +176,7 @@ fn run(start: Start) -> Result<i32, Failure> {
                 let applied = asked.apply_as_it_is();
                 asked.compartment.fold();
                 if let Err(error) = applied {
-                    eprintln!("the guest process cannot run: {error}");
+                    cannot_run(&error);
                     std::process::exit(FAILED)
                 }
             }
@@ -213,7 +213,7 @@ fn run(start: Start) -> Result<i32, Failure> {
                 None => std::process::exit(FAILED),
             };
             if let Err(error) = started {
-                eprintln!("the guest process cannot run: {error}");
+                cannot_run(&error);
                 crate::crash::leave(FAILED)
             }
         })?;

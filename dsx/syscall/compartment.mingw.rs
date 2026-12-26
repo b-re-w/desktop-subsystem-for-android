@@ -31,6 +31,9 @@ fn check(call: &'static str, code: i32) -> Result<(), Error> {
 const MOST: u32 = 240;
 
 const INVALID_OPCODE: u64 = 6;
+/// The bit of an exit's execution state that says that the processor has an exception yet to go to the
+/// handler of.
+const INTERRUPTION_PENDING: u16 = 1 << 6;
 /// The processor's exceptions, vectors 0 to 31, without the non-maskable interrupt (2).
 const EXCEPTIONS: u64 = 0xFFFF_FFFB;
 const E_NOTIMPL: i32 = 0x8000_4001u32 as i32;
@@ -599,6 +602,13 @@ unsafe impl partition::Hypervisor for Partition {
             })
         })?;
         self.steps.say();
+        // A cancel may come while the platform brings what the processor needs to go to its handler. The
+        // page fault waits in the processor then, for the next run, which may be of other code: the
+        // kernel's, for an interrupt, or another thread's. The instruction that made it makes it again.
+        // SAFETY: any bits are a value of it.
+        if unsafe { context.VpContext.ExecutionState.AsUINT16 } & INTERRUPTION_PENDING != 0 {
+            self.set_word(index, WHvRegisterPendingInterruption, 0)?;
+        }
         let (at, flags) = (context.VpContext.Rip, context.VpContext.Rflags);
         // SAFETY: each arm reads the member of the union its exit reason fills.
         Ok(unsafe {
@@ -1945,6 +1955,77 @@ mod tests {
             assert_eq!(word(data, STATE as usize) as u32, crate::door::USER);
             compartment.detach(TOUCHED_AT, PAGE as usize).unwrap();
         });
+    }
+
+    /// The processor was on its way to the handler of a page fault as the thread was stopped. The fault
+    /// is not made in the kernel's code, which the thread goes on in for the interrupt: it would be one on
+    /// the way in, where nobody can take the work over.
+    #[test]
+    fn x_fr33_a_page_fault_on_its_way_as_the_thread_stops_is_not_the_kernels_codes() {
+        with_door(
+            &notes_the_touch(),
+            TOUCHES,
+            |compartment, thread, _, data| {
+                let frame = touching(thread);
+                {
+                    let held = thread.host().sit().unwrap();
+                    let hypervisor = &held.partition().hypervisor;
+                    // There, a processor's exception with an error code, 14: a write to a page that is not there.
+                    const WAITS: u64 = 1 | 3 << 1 | 1 << 4 | 14 << 16 | 0b110 << 32;
+                    hypervisor
+                        .set_word(held.index, WHvRegisterPendingInterruption, WAITS)
+                        .unwrap();
+                    partition::Hypervisor::cancel(hypervisor, held.index).unwrap();
+                    let ran = partition::Hypervisor::run(hypervisor, held.index).unwrap();
+                    assert!(matches!(ran, Ran::Canceled { .. }));
+                }
+                thread.set_frame(&frame).unwrap();
+                compartment.stop(thread.place()).unwrap();
+                assert_eq!(thread.run().unwrap(), Exit::Stopped);
+                assert!(thread.takes_interrupts().unwrap());
+                // The kernel's code is through with the interrupt, and the program touches again.
+                assert_eq!(thread.run().unwrap(), TOUCH);
+                assert_eq!(word(data, LEFT as usize), 1 << 63);
+                assert_eq!(word(data, STATE as usize) as u32, crate::door::USER);
+            },
+        );
+    }
+
+    /// As above, with a new thread whose first touch is the first that its processor goes to the handler
+    /// for, and a stop at any time of that: the platform has none of the handler's pages yet.
+    #[test]
+    fn x_fr33_a_new_thread_is_stopped_at_any_time_of_its_first_touch() {
+        for round in 0..100u32 {
+            with_door(&notes_the_touch(), TOUCHES, |compartment, thread, _, _| {
+                let mut frame = thread.frame().unwrap();
+                frame[0] = TOUCHED_AT + 8;
+                thread.set_frame(&frame).unwrap();
+                thread.hears_touches(false);
+                let place = thread.place();
+                let begins = std::sync::Barrier::new(2);
+                std::thread::scope(|threads| {
+                    threads.spawn(|| {
+                        begins.wait();
+                        let began = std::time::Instant::now();
+                        while began.elapsed() < std::time::Duration::from_micros(2) * round {
+                            std::hint::spin_loop();
+                        }
+                        compartment.stop(place).unwrap();
+                    });
+                    begins.wait();
+                    loop {
+                        match thread.run().unwrap() {
+                            Exit::Stopped => assert!(thread.takes_interrupts().unwrap()),
+                            Exit::KernelStopped => {}
+                            exit => {
+                                assert_eq!(exit, TOUCH, "round {round}");
+                                break;
+                            }
+                        }
+                    }
+                });
+            });
+        }
     }
 
     /// The kernel's code is stopped and then needs the kernel's process, which goes on with it. The

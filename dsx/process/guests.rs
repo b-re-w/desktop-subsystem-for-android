@@ -4339,10 +4339,13 @@ impl<H: Host> Spaces for Guests<H> {
                 // The process lets go of it once it has detached what it had of it: the host
                 // has the memory back then.
                 if guest.piece_gone(at, made) {
-                    space.change(Change::Take { at });
                     // The kernel's code may run in the process now, and is not to find there what the
-                    // memory was before. A process that sleeps goes on sleeping.
-                    match guest.piece_shut(at) {
+                    // memory was before. A process that sleeps goes on sleeping. It hears of it only
+                    // after: a thread of it that applies what is queued, which it does whenever it leaves
+                    // the kernel's code, would take the same view away at the same time.
+                    let shut = guest.piece_shut(at);
+                    space.change(Change::Take { at });
+                    match shut {
                         Some(true) => {}
                         // It was not there: the process has yet to take it up, or lets go of it now.
                         Some(false) => waits = true,
@@ -5354,6 +5357,8 @@ impl<H: Host> Spaces for Guests<H> {
             };
             // The kernel may have closed it meanwhile.
             if let Some((number, _)) = all.into_iter().find(|(_, space)| its(space)) {
+                // The kernel says whose the space is.
+                eprintln!("guest process {process} of space {number} is gone");
                 *place = number;
                 count += 1;
             }
@@ -7047,6 +7052,27 @@ mod tests {
         *locked(&has.shut) = Some(false);
         guests.pieces_gone(&[(2 * VIEW, 7)]);
         assert_eq!((*locked(&has.told), *locked(&has.asked)), (0, 1));
+    }
+
+    /// A process applies what is queued at any time. Told before the piece is out of it, it would take the
+    /// view away while the kernel's process does, and one of the two would find half of that done.
+    #[test]
+    fn x_fr33_a_process_hears_of_a_piece_that_went_only_once_it_is_out_of_it() {
+        let guests = Guests::with_host(PieceHost);
+        let (mut one, has) = space_with_pieces();
+        one.change(pools(VIEW));
+        let pool = one.memory.clone();
+        let reads = Changes::new(pool.clone(), 0, 1);
+        reads.take();
+        (guests.held().spaces).insert(1, Arc::new(Mutex::new(one)));
+        *locked(&has.shut) = Some(true);
+        let heard = Arc::new(Mutex::new(Vec::new()));
+        let hears = heard.clone();
+        let applies = Changes::new(pool, 0, 1);
+        *locked(&has.shuts) = Some(Box::new(move || locked(&hears).push(applies.take())));
+        guests.pieces_gone(&[(VIEW, 7)]);
+        assert_eq!(*locked(&heard), [vec![]], "it was told before");
+        assert_eq!(reads.take(), [Change::Take { at: VIEW }]);
     }
 
     /// The kernel uses the queue's pages for something else once a space is closed. Somebody may

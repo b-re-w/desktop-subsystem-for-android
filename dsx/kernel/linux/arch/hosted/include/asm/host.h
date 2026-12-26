@@ -488,6 +488,8 @@ void hosted_queue_interrupt(void);
 
 /* Ends the programs whose processes something of the host's ended (HOSTED_IRQ_GONE, mm/space.c). */
 void hosted_gone_interrupt(void);
+/* The host's process of `task`'s program, whose space is `space`, is gone. */
+void hosted_say_gone(struct task_struct *task, unsigned long space);
 
 /* Takes the bytes the host has for the console into its terminal (HOSTED_IRQ_INPUT). */
 #ifdef CONFIG_TTY
