@@ -41,10 +41,14 @@ typedef unsigned int half;
 #define SHARED 1
 #define PRIVATE 2
 #define FILES 20000
+/* FS_IOC_ENABLE_VERITY and what goes with it. */
+#define ENABLE_VERITY 0x40806685L
+#define MEASURE_VERITY 0xc0046686L
+#define READ_VERITY_METADATA 0xc0286687L
 
 #if defined(__x86_64__)
 
-enum { WRITE = 1, CLOSE = 3, FSTAT = 5, LSEEK = 8, MMAP = 9, MUNMAP = 11, PREAD = 17, PWRITE = 18,
+enum { WRITE = 1, CLOSE = 3, FSTAT = 5, LSEEK = 8, MMAP = 9, MUNMAP = 11, IOCTL = 16, PREAD = 17, PWRITE = 18,
        FSYNC = 74, FTRUNCATE = 77, STATFS = 137, GETDENTS = 217, MOUNT = 165, UMOUNT = 166, REBOOT = 169,
        SETXATTR = 188, GETXATTR = 191, EXIT_ALL = 231, OPENAT = 257, MKDIRAT = 258, MKNODAT = 259,
        UNLINKAT = 263, UTIMENSAT = 280, FALLOCATE = 285, NAME_TO_HANDLE = 303, OPEN_BY_HANDLE = 304, RENAMEAT = 316 };
@@ -80,7 +84,7 @@ __asm__(
 
 #elif defined(__aarch64__)
 
-enum { SETXATTR = 5, GETXATTR = 8, MKNODAT = 33, MKDIRAT = 34, UNLINKAT = 35, UMOUNT = 39, MOUNT = 40, STATFS = 43,
+enum { IOCTL = 29, SETXATTR = 5, GETXATTR = 8, MKNODAT = 33, MKDIRAT = 34, UNLINKAT = 35, UMOUNT = 39, MOUNT = 40, STATFS = 43,
        FTRUNCATE = 46, FALLOCATE = 47, OPENAT = 56, CLOSE = 57, GETDENTS = 61, LSEEK = 62, WRITE = 64, PREAD = 67,
        PWRITE = 68, FSTAT = 80, FSYNC = 82, UTIMENSAT = 88, EXIT_ALL = 94, REBOOT = 142, MUNMAP = 215,
        MMAP = 222, NAME_TO_HANDLE = 264, OPEN_BY_HANDLE = 265, RENAMEAT = 276 };
@@ -480,6 +484,26 @@ static void is_covered(const char *name, const char *over, const char *upper)
 }
 
 /* As a container has its files: made, copied up from below, renamed and deleted. */
+/*
+ * There is no fs-verity: its tree would be in the host's file, which holds just what the guest's does. Who
+ * asks for it, as containerd does each time it starts, hears that from an ext4 without it as well.
+ */
+static void check_verity(void)
+{
+	static half how[32] = { 1, 1, PAGE };	/* its version, SHA-256 and the size of a block */
+	long file = MUST(open_file("/data/verity", READ_WRITE | MADE));
+
+	put(file, 0, 'v', PAGE);
+	close_file(file);
+	file = MUST(open_file("/data/verity", 0));
+	GIVES(call(IOCTL, file, ENABLE_VERITY, (long)how, 0, 0, 0), -EOPNOTSUPP);
+	GIVES(call(IOCTL, file, MEASURE_VERITY, (long)how, 0, 0, 0), -EOPNOTSUPP);
+	GIVES(call(IOCTL, file, READ_VERITY_METADATA, (long)how, 0, 0, 0), -EOPNOTSUPP);
+	CHECK(holds(file, 0, 'v', PAGE));
+	close_file(file);
+	MUST(call(UNLINKAT, AT_CWD, (long)"/data/verity", 0, 0, 0, 0));
+}
+
 static void check_overlay(void)
 {
 	long file;
@@ -643,6 +667,7 @@ void begin(void)
 	check_room();
 	check_space();
 	check_handles();
+	check_verity();
 	check_overlay();
 	check_growth();
 	/* For plain.sh, which looks for it among the host's files. */
