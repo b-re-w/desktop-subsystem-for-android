@@ -136,6 +136,14 @@ hosted_main(const struct hosted_host *table)
 	thread_t thread;
 
 	hosted_table_copy = *table;
+	if (hosted_table_copy.inside) {
+		/*
+		 * The compartments of programs share the tables of whole GiB, so the window is those
+		 * that are whole. The host made it as much longer as this takes away, of addresses alone.
+		 */
+		hosted_table_copy.vmalloc_start = (hosted_table_copy.vmalloc_start + PDPTMASK) & ~PDPTMASK;
+		hosted_table_copy.vmalloc_end &= ~PDPTMASK;
+	}
 	hosted_table = &hosted_table_copy;
 	outside = (const volatile unsigned long *)table;
 	current_cpu_datap()->cpu_hosted_pending = &hosted_table_copy.pending[0];

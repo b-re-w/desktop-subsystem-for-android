@@ -23,8 +23,8 @@ use std::time::Duration;
 use dsx_base::background_process::{command_line, pipe, start, BackgroundChild, Console, Start};
 use windows_sys::Win32::Foundation::{DuplicateHandle, DUPLICATE_SAME_ACCESS, HANDLE};
 use windows_sys::Win32::System::Console::{
-    ClosePseudoConsole, CreatePseudoConsole, ResizePseudoConsole, COORD, HPCON,
-    PSEUDOCONSOLE_INHERIT_CURSOR,
+    ClosePseudoConsole, CreatePseudoConsole, ResizePseudoConsole, SetConsoleCtrlHandler, COORD,
+    HPCON, PSEUDOCONSOLE_INHERIT_CURSOR,
 };
 use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
@@ -156,6 +156,10 @@ impl PseudoConsole {
     /// Starts a program in it, whose console `asked` leaves open. A stream that `asked` has none
     /// for is the console's.
     pub fn start(&self, asked: &Start<'_>) -> Result<BackgroundChild> {
+        // A program has it from its parent whether Ctrl+C is for it, and this process may have been
+        // started by one that passes it over. In a console of its own it is, as in any new window.
+        // SAFETY: changes only this process's own answer, which has no console to hear it from.
+        unsafe { SetConsoleCtrlHandler(None, 0) };
         // The console stays open while a program starts in it.
         let console = lock(&self.console);
         let console = Console::Pseudo(console.ok_or_else(|| Error::other("it is closed"))?);
@@ -447,6 +451,56 @@ impl Answers {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
+    use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
+    use windows_sys::Win32::System::Threading::WaitForSingleObject;
+
+    /// Windows hands a program down that Ctrl+C is not for it, from whoever started it.
+    #[test]
+    fn l_fr18_ctrl_c_ends_a_program_although_it_did_nothing_to_who_started_dsl() {
+        // SAFETY: tells this process to pass Ctrl+C over, which it has no use for.
+        assert_ne!(unsafe { SetConsoleCtrlHandler(None, 1) }, 0);
+        let (console, mut screen) = PseudoConsole::open(30, 100, false).unwrap();
+        let ping = Path::new(r"C:\Windows\System32\PING.EXE");
+        let child = console
+            .start(&Start {
+                program: ping,
+                line: "ping.exe -t 127.0.0.1",
+                folder: None,
+                env: &[],
+                streams: [None; 3],
+                console: Console::None,
+                token: None,
+            })
+            .unwrap();
+        let (says, said) = std::sync::mpsc::channel();
+        let (answered, ended) = std::thread::scope(|threads| {
+            let console = &console;
+            threads.spawn(move || {
+                let (mut all, mut some) = (Vec::new(), [0; 4096]);
+                let mut answers = Answers::default();
+                while let Ok(length @ 1..) = screen.read(&mut some) {
+                    let (shown, typed) = answers.pass(&some[..length]);
+                    if !typed.is_empty() {
+                        console.type_in(&typed);
+                    }
+                    all.extend(shown);
+                    if all.windows(4).any(|bytes| bytes == b"TTL=") {
+                        let _ = says.send(());
+                    }
+                }
+            });
+            let answered = said.recv_timeout(Duration::from_secs(20));
+            console.interrupt();
+            // SAFETY: the open handle of the program just started.
+            let ended = unsafe { WaitForSingleObject(child.raw_handle(), 10_000) } == WAIT_OBJECT_0;
+            // The console takes with it what still runs in it.
+            console.close();
+            (answered, ended)
+        });
+        answered.unwrap();
+        assert!(ended, "it went on after Ctrl+C");
+    }
 
     #[test]
     fn l_fr18_the_consoles_questions_do_not_reach_a_terminal_that_others_use() {

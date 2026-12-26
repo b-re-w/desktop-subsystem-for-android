@@ -15,6 +15,9 @@ path = "lib.rs"
 # went, beside the request, for the kernel's process to read (counts.rs). Both processes of a
 # channel are built with it, or neither. Never in a build that ships.
 counts = []
+# On a Linux host, a compartment of KVM's for a guest whose kernel is not Linux. The programs of the
+# guests whose kernel is Linux are built without it: they open none.
+compartment-on-linux = []
 
 [dependencies]
 dsx-memory.workspace = true

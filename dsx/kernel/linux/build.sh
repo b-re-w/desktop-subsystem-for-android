@@ -124,30 +124,25 @@ if [[ -n "${DSX_KERNEL_TEST_INIT:-}" ]]; then
     mkdir -p "$out/test-init"
     clang --target=$target -nostdlib -static -fuse-ld=lld \
         -o "$out/test-init/init" "$program"
+    # The programs in C have no library. For arm64 the compiler would call one for what is atomic.
+    alone=(--target=$target -O2 -ffreestanding -fno-stack-protector -nostdlib -static -fuse-ld=lld)
+    [[ "$target" != aarch64-* ]] || alone+=(-mno-outline-atomics)
     # The program on the test program's disk (tests/disk.sh) that times the kernel's answers.
-    clang --target=$target -O2 -ffreestanding -fno-stack-protector -nostdlib -static \
-        -fuse-ld=lld -o "$out/test-init/cost" "$here/tests/cost.c"
+    clang "${alone[@]}" -o "$out/test-init/cost" "$here/tests/cost.c"
     # And the one that says whether its memory is where it asked for it.
-    clang --target=$target -O2 -ffreestanding -fno-stack-protector -nostdlib -static \
-        -fuse-ld=lld -o "$out/test-init/places" "$here/tests/places.c"
+    clang "${alone[@]}" -o "$out/test-init/places" "$here/tests/places.c"
     # And the one that has /data go back to what it was before Android's checkpoint.
-    clang --target=$target -O2 -ffreestanding -fno-stack-protector -nostdlib -static \
-        -fuse-ld=lld -o "$out/test-init/checkpoint" "$here/tests/checkpoint.c"
+    clang "${alone[@]}" -o "$out/test-init/checkpoint" "$here/tests/checkpoint.c"
     # And the one whose threads another process stops, reads and lets go of.
-    clang --target=$target -O2 -ffreestanding -fno-stack-protector -nostdlib -static \
-        -fuse-ld=lld -o "$out/test-init/traced" "$here/tests/traced.c"
+    clang "${alone[@]}" -o "$out/test-init/traced" "$here/tests/traced.c"
     # And the first program of a kernel that the host has write what it holds and end.
-    clang --target=$target -O2 -ffreestanding -fno-stack-protector -nostdlib -static \
-        -fuse-ld=lld -o "$out/test-init/end" "$here/tests/end.c"
+    clang "${alone[@]}" -o "$out/test-init/end" "$here/tests/end.c"
     # And of one that counts what mounts of an ext4 take.
-    clang --target=$target -O2 -ffreestanding -fno-stack-protector -nostdlib -static \
-        -fuse-ld=lld -o "$out/test-init/mounts" "$here/tests/mounts.c"
+    clang "${alone[@]}" -o "$out/test-init/mounts" "$here/tests/mounts.c"
     # And of one whose files are files of the host as they are.
-    clang --target=$target -O2 -ffreestanding -fno-stack-protector -nostdlib -static \
-        -fuse-ld=lld -o "$out/test-init/plain" "$here/tests/plain.c"
+    clang "${alone[@]}" -o "$out/test-init/plain" "$here/tests/plain.c"
     # And of one that starts many children, one after another.
-    clang --target=$target -O2 -ffreestanding -fno-stack-protector -nostdlib -static \
-        -fuse-ld=lld -o "$out/test-init/children" "$here/tests/children.c"
+    clang "${alone[@]}" -o "$out/test-init/children" "$here/tests/children.c"
     # With the console's node, as a guest's own first files have it: the kernel opens it for
     # the program before running it.
     printf 'dir /dev 0755 0 0\ndir /proc 0755 0 0\ndir /dev/pts 0755 0 0\ndir /host 0755 0 0\nnod /dev/console 0600 0 0 c 5 1\nfile /init %s 0755 0 0\n' \

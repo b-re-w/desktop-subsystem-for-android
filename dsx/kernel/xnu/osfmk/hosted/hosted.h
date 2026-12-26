@@ -56,17 +56,14 @@ extern void hosted_interrupts_start(void);
 /* A processor waits for an interrupt with nothing to run, and takes it. */
 extern void hosted_wait(void);
 
-/*
- * A processor waits for the one that holds a lock to say that it is free. Interrupts are off. They
- * are on when it returns if `enable` is set.
- */
-extern void hosted_wait_for_lock(boolean_t enable);
-
 /* One turn of a loop that waits for another processor. */
 extern void hosted_pause(void);
 
 /* Has the processor do what its timer's interrupt does. Interrupts are on. */
 extern void hosted_timer_now(void);
+
+/* The processor's timer does not go off. */
+extern void hosted_timer_off(void);
 
 /* A processor stops for good. */
 extern void hosted_stop(void) __attribute__((noreturn));

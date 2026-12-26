@@ -31,6 +31,7 @@
 
 #include <hosted/host_table.h>
 #include <hosted/hosted.h>
+#include <hosted/hosted_door.h>
 #include <hosted/hosted_space.h>
 #include <hosted/hosted_pages.h>
 
@@ -45,24 +46,18 @@ struct taking {
 extern void hosted_on_interrupt_stack(void (*function)(struct taking *), struct taking *taking,
     vm_offset_t top);
 
-/* The registers as the host writes them down, in the order every guest's kernel has them. */
-struct hosted_interrupted {
-	uint64_t r15, r14, r13, r12, rbp, rbx, r11, r10, r9, r8, rax, rcx, rdx, rsi, rdi;
-	uint64_t none;                  /* what a system call would have here */
-	uint64_t rip, cs, rflags, rsp, ss;
-};
-_Static_assert(offsetof(struct hosted_interrupted, r11) == 48 &&
-    offsetof(struct hosted_interrupted, rdi) == 112 &&
-    offsetof(struct hosted_interrupted, rsp) == 152, "hosted_entry.s reads these");
+_Static_assert(offsetof(struct hosted_registers, r11) == 48 &&
+    offsetof(struct hosted_registers, rdi) == 112 &&
+    offsetof(struct hosted_registers, rsp) == 152, "hosted_entry.s and hosted_way_in.s read these");
 
 extern void hosted_interrupt_entry(void);
 extern void hosted_interrupt_on(void);
 extern void hosted_interrupt_out(void);
 extern void hosted_interrupt_flags(void);
 extern void hosted_interrupt_return(void);
-extern void hosted_interrupt(const struct hosted_interrupted *was);
+extern void hosted_interrupt(const struct hosted_registers *was);
 extern void hosted_fault_entry(void);
-extern void hosted_fault(const struct hosted_interrupted *was, uint64_t address, uint64_t written);
+extern void hosted_fault(const struct hosted_registers *was, uint64_t address, uint64_t written);
 
 static inline bool
 waits(void)
@@ -136,6 +131,9 @@ take_on_interrupt_stack(struct taking *taking)
 		if (bits & HOSTED_IRQ_QUEUE) {
 			hosted_queues_came();
 		}
+		if (bits & HOSTED_IRQ_GUEST) {
+			hosted_programs_came();
+		}
 		/* The others tell of what this kernel does not ask the host for. */
 		bits = 0;
 	}
@@ -145,9 +143,12 @@ take_on_interrupt_stack(struct taking *taking)
 	cdp->cpu_int_state = before;
 }
 
-/* Takes what waits, and `bits`. Interrupts are off, and stay off. The processor stays the same. */
+/*
+ * Takes what waits, and `bits`, as an interrupt of the kernel's code or of a program's. Interrupts are
+ * off, and stay off. The processor stays the same.
+ */
 static void
-take(unsigned long bits, uint64_t rip, uint64_t rsp, uint64_t rbp)
+take(unsigned long bits, uint64_t rip, uint64_t rsp, uint64_t rbp, bool program)
 {
 	cpu_data_t *cdp = current_cpu_datap();
 	struct hosted_stack_end *end = HOSTED_STACK_END(cdp->cpu_int_stack_top);
@@ -155,9 +156,9 @@ take(unsigned long bits, uint64_t rip, uint64_t rsp, uint64_t rbp)
 		.state.flavor = x86_SAVED_STATE64,
 		.state.ss_64.rbp = rbp,
 		.state.ss_64.isf.rip = rip,
-		.state.ss_64.isf.cs = KERNEL64_CS,
+		.state.ss_64.isf.cs = program ? USER64_CS : KERNEL64_CS,
 		.state.ss_64.isf.rsp = rsp,
-		.state.ss_64.isf.ss = KERNEL64_SS,
+		.state.ss_64.isf.ss = program ? USER_DS : KERNEL64_SS,
 		.bits = bits,
 	};
 
@@ -168,6 +169,17 @@ take(unsigned long bits, uint64_t rip, uint64_t rsp, uint64_t rbp)
 	end->interrupt_level = 1;
 	hosted_on_interrupt_stack(take_on_interrupt_stack, &taking, cdp->cpu_int_stack_top);
 	end->interrupt_level = 0;
+}
+
+void
+hosted_take_from_program(const x86_saved_state64_t *registers)
+{
+	if (waits()) {
+		take(0, registers->isf.rip, registers->isf.rsp, registers->rbp, true);
+	} else {
+		/* It was taken already. The time until now was the program's all the same. */
+		recount_leave_user();
+	}
 }
 
 /*
@@ -182,7 +194,7 @@ take_and_preempt(unsigned long bits)
 		set_interrupts_on(false);
 		if (bits != 0 || waits()) {
 			take(bits, (uint64_t)__builtin_return_address(0), (uint64_t)__builtin_frame_address(0),
-			    (uint64_t)__builtin_frame_address(0));
+			    (uint64_t)__builtin_frame_address(0), false);
 			bits = 0;
 		}
 		if (preemption_is_due()) {
@@ -195,11 +207,11 @@ take_and_preempt(unsigned long bits)
 
 /* From hosted_interrupt_entry. Interrupts are off, and are turned on there. */
 void
-hosted_interrupt(const struct hosted_interrupted *was)
+hosted_interrupt(const struct hosted_registers *was)
 {
 	do {
 		if (waits()) {
-			take(0, was->rip, was->rsp, was->rbp);
+			take(0, was->rip, was->rsp, was->rbp, false);
 		}
 		if (preemption_is_due()) {
 			ast_taken_kernel();
@@ -214,7 +226,7 @@ hosted_interrupt(const struct hosted_interrupted *was)
  * it, or panics.
  */
 void
-hosted_fault(const struct hosted_interrupted *was, uint64_t address, uint64_t written)
+hosted_fault(const struct hosted_registers *was, uint64_t address, uint64_t written)
 {
 	x86_saved_state_t state = {
 		.flavor = x86_SAVED_STATE64,
@@ -304,14 +316,4 @@ hosted_wait(void)
 	assert(!ml_get_interrupts_enabled());
 	hosted_table->idle();
 	(void)ml_set_interrupts_enabled(TRUE);
-}
-
-void
-hosted_wait_for_lock(boolean_t enable)
-{
-	/* It returns when an interrupt waits, so none is lost between the look at the lock and this. */
-	hosted_table->idle();
-	if (enable) {
-		(void)ml_set_interrupts_enabled(TRUE);
-	}
 }

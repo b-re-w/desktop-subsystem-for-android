@@ -27,8 +27,10 @@
 // Hypervisor Platform on x86-64 and ARM64 processors, and Hypervisor.framework on Apple silicon. Each
 // processor has a compartment of its own (`compartment` is the one of the processor this is
 // built for), since an ARM64 processor starts, traps and describes itself otherwise. A Linux
-// host needs none: there the guest's kernel checks each call, and the host's kernel carries out
-// those it allows (`pass`, `trap`). What a compartment is and how its threads take turns is the
+// host needs none for a guest whose kernel is Linux: there the guest's kernel checks each call, and
+// the host's kernel carries out those it allows (`pass`, `trap`). For a guest with another kernel it
+// has one of KVM's, which only the programs of such a guest are built with (`compartment-on-linux`).
+// What a compartment is and how its threads take turns is the
 // same under every hypervisor and on every processor (`partition`, `processors`, `tables`,
 // `blocks`); each host's file holds only its hypervisor's calls.
 // The channel and the line of stops are memory two processes share, the same on every processor,
@@ -45,6 +47,13 @@ pub mod channel;
 pub mod compartment;
 #[cfg(all(target_arch = "aarch64", any(windows, target_os = "macos")))]
 #[path = "compartment_aarch64.rs"]
+pub mod compartment;
+#[cfg(all(
+    target_os = "linux",
+    target_arch = "x86_64",
+    feature = "compartment-on-linux"
+))]
+#[path = "compartment.linuxX64.rs"]
 pub mod compartment;
 pub mod counter;
 #[cfg(all(windows, target_arch = "x86_64"))]

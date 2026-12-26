@@ -1,0 +1,18 @@
+Leave the compartment before a thread's stack begins again
+Its end is where the thread waits in the host's process while its code runs in the compartment.
+
+diff --git a/osfmk/x86_64/machine_routines_asm.s b/osfmk/x86_64/machine_routines_asm.s
+index 67259158d44d..fe7a4a537ef5 100644
+--- a/osfmk/x86_64/machine_routines_asm.s
++++ b/osfmk/x86_64/machine_routines_asm.s
+@@ -197,6 +197,10 @@ Entry(call_continuation)
+     movq    %rdx, %r14  /* wait result */
+ 
+ #if CONFIG_HOSTED
++	/* In a program's compartment the end of the stack is hosted_to_program()'s, which waits. */
++	movl	%ecx, %ebx
++	call	EXT(hosted_go_outside)
++	movl	%ebx, %ecx
+ 	/* The top of this very stack. The processor's data may be another one's by the time it is read. */
+ 	LOAD_STACK(%r11)
+ 	leaq	STACK_FIELD(0, %r11),%rsp

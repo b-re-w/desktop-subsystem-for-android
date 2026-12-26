@@ -1,0 +1,98 @@
+Let the kernel's physical memory begin far up
+Where the host shows the kernel's memory to programs' compartments, it
+begins at the address that it has in them, which is above what 32 bits
+hold. The boot arguments have 32 bits for it, so the memory's own
+description is asked, and the locks of the pages are counted from the
+memory's first page.
+
+diff --git a/osfmk/i386/i386_vm_init.c b/osfmk/i386/i386_vm_init.c
+index 5648d5f3f849..a274f8ce37a7 100644
+--- a/osfmk/i386/i386_vm_init.c
++++ b/osfmk/i386/i386_vm_init.c
+@@ -278,7 +278,12 @@ i386_vm_init(uint64_t   maxmem,
+ 	uint32_t  mbuf_reserve = 0;
+ 	boolean_t mbuf_override = FALSE;
+ 	boolean_t coalescing_permitted;
++#if CONFIG_HOSTED
++	/* The boot arguments have 32 bits for it, and the host may have the memory begin above them. */
++	vm_kernel_base_page = i386_btop(hosted_memory_map.PhysicalStart);
++#else
+ 	vm_kernel_base_page = i386_btop(args->kaddr);
++#endif
+ #if !CONFIG_HOSTED
+ 	vm_offset_t base_address;
+ 	vm_offset_t static_base_address;
+diff --git a/osfmk/i386/pmap_common.c b/osfmk/i386/pmap_common.c
+index bc9b2691a44c..f47a94974047 100644
+--- a/osfmk/i386/pmap_common.c
++++ b/osfmk/i386/pmap_common.c
+@@ -191,8 +191,14 @@ pmap_has_managed_page(ppnum_t first, ppnum_t last)
+ 	// Allow pages that the booter added to the end of the kernel.
+ 	// We may miss reporting some pages in this range that were freed
+ 	// with ml_static_free()
++#if CONFIG_HOSTED
++	/* The image begins the memory, whose address may not fit the boot arguments' 32 bits. */
++	kdata_start = hosted_first_page;
++	kdata_end   = kdata_start + atop_32(args->ksize);
++#else
+ 	kdata_start = atop_32(args->kaddr);
+ 	kdata_end   = atop_32(args->kaddr + args->ksize);
++#endif
+ 
+ 	assert(last_managed_page);
+ 	assert(first <= last);
+diff --git a/osfmk/x86_64/pmap.c b/osfmk/x86_64/pmap.c
+index 38fd37231da1..e1d83b3b2d0f 100644
+--- a/osfmk/x86_64/pmap.c
++++ b/osfmk/x86_64/pmap.c
+@@ -815,6 +815,19 @@ static SECURITY_READ_ONLY_LATE(struct mach_vm_range) pmap_struct_range = {};
+ static __startup_data vm_map_t pmap_struct_map;
+ static __startup_data long pmap_npages_early;
+ static __startup_data vm_map_size_t pmap_struct_size;
++#if CONFIG_HOSTED
++/*
++ * The locks of the pages are counted from the memory's first page, or from one of the 31 before it,
++ * as they are taken in words of 32: the memory may begin far up.
++ */
++#define HOSTED_LOCKS_FIRST      (hosted_first_page & ~31u)
++
++static vm_size_t
++hosted_lock_table_size(void)
++{
++	return pv_lock_table_size((vm_size_t)(hosted_last_page - HOSTED_LOCKS_FIRST) / 32 * 32 + 32);
++}
++#endif /* CONFIG_HOSTED */
+ KMEM_RANGE_REGISTER_DYNAMIC(pmap_struct, &pmap_struct_range, ^() {
+ 	vm_map_size_t s;
+ 
+@@ -823,7 +836,7 @@ KMEM_RANGE_REGISTER_DYNAMIC(pmap_struct, &pmap_struct_range, ^() {
+ 	/* What is kept of each page is taken with the memory of the page: hosted/hosted_pages.c. */
+ 	s = (vm_map_size_t) (
+ 	(sizeof(struct pv_hashed_entry_t *) * (npvhashbuckets)) +
+-	pv_lock_table_size(pmap_npages_early) +
++	hosted_lock_table_size() +
+ 	pv_hash_lock_table_size((npvhashbuckets)));
+ #else /* CONFIG_HOSTED */
+ 	s = (vm_map_size_t) (sizeof(struct pv_rooted_entry) * pmap_npages_early +
+@@ -905,8 +918,13 @@ pmap_init(void)
+ 	pv_hash_table = (pv_hashed_entry_t *)addr;
+ 	addr = (vm_offset_t) (pv_hash_table + (npvhashbuckets));
+ 
++#if CONFIG_HOSTED
++	pv_lock_table = (char *)(addr - HOSTED_LOCKS_FIRST / BYTE_SIZE);
++	addr += hosted_lock_table_size();
++#else
+ 	pv_lock_table = (char *) addr;
+ 	addr = (vm_offset_t) (pv_lock_table + pv_lock_table_size(npages));
++#endif
+ 
+ 	pv_hash_lock_table = (char *) addr;
+ 	addr = (vm_offset_t) (pv_hash_lock_table + pv_hash_lock_table_size((npvhashbuckets)));
+@@ -914,6 +932,7 @@ pmap_init(void)
+ #if CONFIG_HOSTED
+ 	pmap_phys_attributes = hosted_page_attributes;
+ 	last_managed_page = hosted_last_page;
++	(void)npages;
+ 	(void)vaddr;
+ 	(void)vsize;
+ 	(void)ppn;

@@ -11,6 +11,9 @@
  * The kernel's own side of a copy may be memory it pages out. The copy holds that lock, so a page
  * fault cannot be answered while it runs: such a page is brought before it is touched, and
  * hosted_try_copy() stops where one went away again.
+ *
+ * In the program's own compartment the program's memory is there, as the host shows it to the program, and
+ * the kernel's code copies as on a processor. What is not there ends that, and the rest goes the way above.
  */
 #include <mach/mach_types.h>
 #include <mach/mach_vm.h>
@@ -33,6 +36,7 @@
 #include <hosted/host_table.h>
 #include <hosted/hosted.h>
 #include <hosted/hosted_copy.h>
+#include <hosted/hosted_door.h>
 #include <hosted/hosted_owners.h>
 #include <hosted/hosted_pages.h>
 #include <hosted/hosted_pmap.h>
@@ -204,8 +208,20 @@ static int
 copy(vm_map_t map, vm_map_offset_t other, char *kernel, vm_size_t length, bool write,
     stretch_t stretch)
 {
+	const bool word = stretch == word_in || stretch == word_out;
 	bool again = false;
 
+	if (word) {
+		if (hosted_window_one(map, other, kernel, length, write)) {
+			return 0;
+		}
+	} else {
+		const vm_size_t done = hosted_window_bytes(map, other, kernel, length, write);
+
+		other += done;
+		kernel += done;
+		length -= done;
+	}
 	while (length != 0) {
 		vm_size_t now = MIN(length, PAGE_SIZE - (other & PAGE_MASK));
 		vm_size_t done = 0;
@@ -234,7 +250,7 @@ copy(vm_map_t map, vm_map_offset_t other, char *kernel, vm_size_t length, bool w
 			    write ? HOSTED_ACCESS_WRITE : HOSTED_ACCESS_READ);
 			there = pa != 0;
 			/* The host does not promise that others see a word whole, so its page comes. */
-			if (there && hosted_page_elsewhere(pa) && stretch != word_in && stretch != word_out) {
+			if (there && hosted_page_elsewhere(pa) && !word) {
 				done = stretch_there(pa, kernel, now, write);
 			}
 			/* Nor does it come when it is the kernel's side that went away meanwhile. */
