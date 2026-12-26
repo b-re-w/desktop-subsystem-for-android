@@ -4493,6 +4493,10 @@ impl<H: Host> Spaces for Guests<H> {
                     let starting = std::time::Instant::now();
                     let program = self.named.of(space);
                     let own = program.as_ref().map(|running| &running.program);
+                    let not_started = |why: &std::io::Error| {
+                        eprintln!("a guest process was not started: {why}");
+                        None
+                    };
                     let start = |own: Option<&Program>| {
                         (self.host).start(&memory, queue_at, queue_pages, begins, own)
                     };
@@ -4511,9 +4515,12 @@ impl<H: Host> Spaces for Guests<H> {
                                 "a guest process of {} is shown apart from its others: {why}",
                                 own.file.display()
                             );
-                            start(Some(&own.alone())).ok()?
+                            match start(Some(&own.alone())) {
+                                Ok(guest) => guest,
+                                Err(why) => return not_started(&why),
+                            }
                         }
-                        (Err(_), _) => return None,
+                        (Err(why), _) => return not_started(&why),
                     };
                     starts = Some(starting);
                     // Also one that is let go of below has the queue until it ended.
