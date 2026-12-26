@@ -3821,6 +3821,12 @@ pub struct AccessibilityNode {
     /// Set for a top-level node: the window it is the root of.
     #[prost(message, optional, tag = "35")]
     pub window: ::core::option::Option<NodeWindow>,
+    /// What names the node for as long as its window and it live, in every tree of the task and
+    /// whoever reads it: Android's own ID of the window and of the node in it. Another epoch or
+    /// watch gives the node the same one, and no other node ever gets it. Empty when the guest
+    /// cannot say.
+    #[prost(string, tag = "36")]
+    pub stable_id: ::prost::alloc::string::String,
 }
 /// Guest to host, from the agent: something a screen reader should say for a watched task: an
 /// app's announcement or a toast it showed. Sent only while a screen reader listens.

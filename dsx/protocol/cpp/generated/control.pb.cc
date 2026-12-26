@@ -3543,6 +3543,7 @@ PROTOBUF_CONSTEXPR AccessibilityNode::AccessibilityNode(
   , /*decltype(_impl_.state_description_)*/{&::_pbi::fixed_address_empty_string, ::_pbi::ConstantInitialized{}}
   , /*decltype(_impl_.url_)*/{&::_pbi::fixed_address_empty_string, ::_pbi::ConstantInitialized{}}
   , /*decltype(_impl_.pane_title_)*/{&::_pbi::fixed_address_empty_string, ::_pbi::ConstantInitialized{}}
+  , /*decltype(_impl_.stable_id_)*/{&::_pbi::fixed_address_empty_string, ::_pbi::ConstantInitialized{}}
   , /*decltype(_impl_.bounds_)*/nullptr
   , /*decltype(_impl_.range_)*/nullptr
   , /*decltype(_impl_.collection_)*/nullptr
@@ -70292,6 +70293,7 @@ AccessibilityNode::AccessibilityNode(const AccessibilityNode& from)
     , decltype(_impl_.state_description_){}
     , decltype(_impl_.url_){}
     , decltype(_impl_.pane_title_){}
+    , decltype(_impl_.stable_id_){}
     , decltype(_impl_.bounds_){nullptr}
     , decltype(_impl_.range_){nullptr}
     , decltype(_impl_.collection_){nullptr}
@@ -70384,6 +70386,14 @@ AccessibilityNode::AccessibilityNode(const AccessibilityNode& from)
     _this->_impl_.pane_title_.Set(from._internal_pane_title(), 
       _this->GetArenaForAllocation());
   }
+  _impl_.stable_id_.InitDefault();
+  #ifdef PROTOBUF_FORCE_COPY_DEFAULT_STRING
+    _impl_.stable_id_.Set("", GetArenaForAllocation());
+  #endif // PROTOBUF_FORCE_COPY_DEFAULT_STRING
+  if (!from._internal_stable_id().empty()) {
+    _this->_impl_.stable_id_.Set(from._internal_stable_id(), 
+      _this->GetArenaForAllocation());
+  }
   if (from._internal_has_bounds()) {
     _this->_impl_.bounds_ = new ::dsa::control::v1::Rect(*from._impl_.bounds_);
   }
@@ -70422,6 +70432,7 @@ inline void AccessibilityNode::SharedCtor(
     , decltype(_impl_.state_description_){}
     , decltype(_impl_.url_){}
     , decltype(_impl_.pane_title_){}
+    , decltype(_impl_.stable_id_){}
     , decltype(_impl_.bounds_){nullptr}
     , decltype(_impl_.range_){nullptr}
     , decltype(_impl_.collection_){nullptr}
@@ -70481,6 +70492,10 @@ inline void AccessibilityNode::SharedCtor(
   #ifdef PROTOBUF_FORCE_COPY_DEFAULT_STRING
     _impl_.pane_title_.Set("", GetArenaForAllocation());
   #endif // PROTOBUF_FORCE_COPY_DEFAULT_STRING
+  _impl_.stable_id_.InitDefault();
+  #ifdef PROTOBUF_FORCE_COPY_DEFAULT_STRING
+    _impl_.stable_id_.Set("", GetArenaForAllocation());
+  #endif // PROTOBUF_FORCE_COPY_DEFAULT_STRING
 }
 
 AccessibilityNode::~AccessibilityNode() {
@@ -70504,6 +70519,7 @@ inline void AccessibilityNode::SharedDtor() {
   _impl_.state_description_.Destroy();
   _impl_.url_.Destroy();
   _impl_.pane_title_.Destroy();
+  _impl_.stable_id_.Destroy();
   if (this != internal_default_instance()) delete _impl_.bounds_;
   if (this != internal_default_instance()) delete _impl_.range_;
   if (this != internal_default_instance()) delete _impl_.collection_;
@@ -70531,6 +70547,7 @@ void AccessibilityNode::Clear() {
   _impl_.state_description_.ClearToEmpty();
   _impl_.url_.ClearToEmpty();
   _impl_.pane_title_.ClearToEmpty();
+  _impl_.stable_id_.ClearToEmpty();
   if (GetArenaForAllocation() == nullptr && _impl_.bounds_ != nullptr) {
     delete _impl_.bounds_;
   }
@@ -70866,6 +70883,16 @@ const char* AccessibilityNode::_InternalParse(const char* ptr, ::_pbi::ParseCont
         } else
           goto handle_unusual;
         continue;
+      // string stable_id = 36;
+      case 36:
+        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 34)) {
+          auto str = _internal_mutable_stable_id();
+          ptr = ::_pbi::InlineGreedyStringParser(str, ptr, ctx);
+          CHK_(ptr);
+          CHK_(::_pbi::VerifyUTF8(str, nullptr));
+        } else
+          goto handle_unusual;
+        continue;
       default:
         goto handle_unusual;
     }  // switch
@@ -71148,6 +71175,16 @@ uint8_t* AccessibilityNode::_InternalSerialize(
         _Internal::window(this).GetCachedSize(), target, stream);
   }
 
+  // string stable_id = 36;
+  if (!this->_internal_stable_id().empty()) {
+    ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::VerifyUtf8String(
+      this->_internal_stable_id().data(), static_cast<int>(this->_internal_stable_id().length()),
+      ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::SERIALIZE,
+      "dsa.control.v1.AccessibilityNode.stable_id");
+    target = stream->WriteStringMaybeAliased(
+        36, this->_internal_stable_id(), target);
+  }
+
   if (PROTOBUF_PREDICT_FALSE(_internal_metadata_.have_unknown_fields())) {
     target = stream->WriteRaw(_internal_metadata_.unknown_fields<std::string>(::PROTOBUF_NAMESPACE_ID::internal::GetEmptyString).data(),
         static_cast<int>(_internal_metadata_.unknown_fields<std::string>(::PROTOBUF_NAMESPACE_ID::internal::GetEmptyString).size()), target);
@@ -71249,6 +71286,13 @@ size_t AccessibilityNode::ByteSizeLong() const {
     total_size += 2 +
       ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::StringSize(
         this->_internal_pane_title());
+  }
+
+  // string stable_id = 36;
+  if (!this->_internal_stable_id().empty()) {
+    total_size += 2 +
+      ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::StringSize(
+        this->_internal_stable_id());
   }
 
   // .dsa.control.v1.Rect bounds = 8;
@@ -71441,6 +71485,9 @@ void AccessibilityNode::MergeFrom(const AccessibilityNode& from) {
   if (!from._internal_pane_title().empty()) {
     _this->_internal_set_pane_title(from._internal_pane_title());
   }
+  if (!from._internal_stable_id().empty()) {
+    _this->_internal_set_stable_id(from._internal_stable_id());
+  }
   if (from._internal_has_bounds()) {
     _this->_internal_mutable_bounds()->::dsa::control::v1::Rect::MergeFrom(
         from._internal_bounds());
@@ -71573,6 +71620,10 @@ void AccessibilityNode::InternalSwap(AccessibilityNode* other) {
   ::PROTOBUF_NAMESPACE_ID::internal::ArenaStringPtr::InternalSwap(
       &_impl_.pane_title_, lhs_arena,
       &other->_impl_.pane_title_, rhs_arena
+  );
+  ::PROTOBUF_NAMESPACE_ID::internal::ArenaStringPtr::InternalSwap(
+      &_impl_.stable_id_, lhs_arena,
+      &other->_impl_.stable_id_, rhs_arena
   );
   ::PROTOBUF_NAMESPACE_ID::internal::memswap<
       PROTOBUF_FIELD_OFFSET(AccessibilityNode, _impl_.live_region_)

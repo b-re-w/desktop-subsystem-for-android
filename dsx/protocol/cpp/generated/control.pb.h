@@ -39856,6 +39856,7 @@ class AccessibilityNode final :
     kStateDescriptionFieldNumber = 23,
     kUrlFieldNumber = 30,
     kPaneTitleFieldNumber = 34,
+    kStableIdFieldNumber = 36,
     kBoundsFieldNumber = 8,
     kRangeFieldNumber = 21,
     kCollectionFieldNumber = 31,
@@ -40031,6 +40032,20 @@ class AccessibilityNode final :
   const std::string& _internal_pane_title() const;
   inline PROTOBUF_ALWAYS_INLINE void _internal_set_pane_title(const std::string& value);
   std::string* _internal_mutable_pane_title();
+  public:
+
+  // string stable_id = 36;
+  void clear_stable_id();
+  const std::string& stable_id() const;
+  template <typename ArgT0 = const std::string&, typename... ArgT>
+  void set_stable_id(ArgT0&& arg0, ArgT... args);
+  std::string* mutable_stable_id();
+  PROTOBUF_NODISCARD std::string* release_stable_id();
+  void set_allocated_stable_id(std::string* stable_id);
+  private:
+  const std::string& _internal_stable_id() const;
+  inline PROTOBUF_ALWAYS_INLINE void _internal_set_stable_id(const std::string& value);
+  std::string* _internal_mutable_stable_id();
   public:
 
   // .dsa.control.v1.Rect bounds = 8;
@@ -40323,6 +40338,7 @@ class AccessibilityNode final :
     ::PROTOBUF_NAMESPACE_ID::internal::ArenaStringPtr state_description_;
     ::PROTOBUF_NAMESPACE_ID::internal::ArenaStringPtr url_;
     ::PROTOBUF_NAMESPACE_ID::internal::ArenaStringPtr pane_title_;
+    ::PROTOBUF_NAMESPACE_ID::internal::ArenaStringPtr stable_id_;
     ::dsa::control::v1::Rect* bounds_;
     ::dsa::control::v1::NodeRange* range_;
     ::dsa::control::v1::NodeCollection* collection_;
@@ -87476,6 +87492,56 @@ inline void AccessibilityNode::set_allocated_window(::dsa::control::v1::NodeWind
   }
   _impl_.window_ = window;
   // @@protoc_insertion_point(field_set_allocated:dsa.control.v1.AccessibilityNode.window)
+}
+
+// string stable_id = 36;
+inline void AccessibilityNode::clear_stable_id() {
+  _impl_.stable_id_.ClearToEmpty();
+}
+inline const std::string& AccessibilityNode::stable_id() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.AccessibilityNode.stable_id)
+  return _internal_stable_id();
+}
+template <typename ArgT0, typename... ArgT>
+inline PROTOBUF_ALWAYS_INLINE
+void AccessibilityNode::set_stable_id(ArgT0&& arg0, ArgT... args) {
+ 
+ _impl_.stable_id_.Set(static_cast<ArgT0 &&>(arg0), args..., GetArenaForAllocation());
+  // @@protoc_insertion_point(field_set:dsa.control.v1.AccessibilityNode.stable_id)
+}
+inline std::string* AccessibilityNode::mutable_stable_id() {
+  std::string* _s = _internal_mutable_stable_id();
+  // @@protoc_insertion_point(field_mutable:dsa.control.v1.AccessibilityNode.stable_id)
+  return _s;
+}
+inline const std::string& AccessibilityNode::_internal_stable_id() const {
+  return _impl_.stable_id_.Get();
+}
+inline void AccessibilityNode::_internal_set_stable_id(const std::string& value) {
+  
+  _impl_.stable_id_.Set(value, GetArenaForAllocation());
+}
+inline std::string* AccessibilityNode::_internal_mutable_stable_id() {
+  
+  return _impl_.stable_id_.Mutable(GetArenaForAllocation());
+}
+inline std::string* AccessibilityNode::release_stable_id() {
+  // @@protoc_insertion_point(field_release:dsa.control.v1.AccessibilityNode.stable_id)
+  return _impl_.stable_id_.Release();
+}
+inline void AccessibilityNode::set_allocated_stable_id(std::string* stable_id) {
+  if (stable_id != nullptr) {
+    
+  } else {
+    
+  }
+  _impl_.stable_id_.SetAllocated(stable_id, GetArenaForAllocation());
+#ifdef PROTOBUF_FORCE_COPY_DEFAULT_STRING
+  if (_impl_.stable_id_.IsDefault()) {
+    _impl_.stable_id_.Set("", GetArenaForAllocation());
+  }
+#endif // PROTOBUF_FORCE_COPY_DEFAULT_STRING
+  // @@protoc_insertion_point(field_set_allocated:dsa.control.v1.AccessibilityNode.stable_id)
 }
 
 // -------------------------------------------------------------------
