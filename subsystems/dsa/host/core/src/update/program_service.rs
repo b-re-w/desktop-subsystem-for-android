@@ -59,6 +59,7 @@ use crate::input::PointerEvent;
 use crate::keys::KeyEvent;
 use crate::memory::GuestMemoryReport;
 use crate::print::{PrintEvent, PrintOutcome};
+use crate::screenshot::CaptureAsk;
 use crate::session::BackgroundRequest;
 use crate::session::SessionState;
 use crate::tasks::{AppSettingsPage, TaskRequest, TaskRequestError, TaskWatch};
@@ -1306,6 +1307,19 @@ impl UserGuest for WithProgramStatus {
 
     fn key(&self, event: &KeyEvent) -> Result<(), TaskRequestError> {
         self.android.key(event)
+    }
+
+    fn capture_frame(
+        &self,
+        task_id: i32,
+        capture_id: u64,
+        ask: CaptureAsk,
+    ) -> Result<bool, TaskRequestError> {
+        self.android.capture_frame(task_id, capture_id, ask)
+    }
+
+    fn ready_task(&self, task_id: i32) {
+        self.android.ready_task(task_id)
     }
 
     fn ime(&self, event: &ImeEvent) -> Result<(), TaskRequestError> {

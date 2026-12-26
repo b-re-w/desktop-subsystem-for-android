@@ -3519,6 +3519,11 @@ message AccessibilityNode {
   string pane_title = 34;
   // Set for a top-level node: the window it is the root of.
   NodeWindow window = 35;
+  // What names the node for as long as its window and it live, in every tree of the task and
+  // whoever reads it: Android's own ID of the window and of the node in it. Another epoch or
+  // watch gives the node the same one, and no other node ever gets it. Empty when the guest
+  // cannot say.
+  string stable_id = 36;
 }
 
 // Guest to host, from the agent: something a screen reader should say for a watched task: an

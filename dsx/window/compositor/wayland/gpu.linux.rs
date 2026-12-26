@@ -38,6 +38,7 @@ use super::shm::{set_scale, ShmBuffer};
 use super::{Event, State};
 use crate::compositor::dmabuf_read::{read_linear, DmabufReader, Imported, Rows};
 use crate::compositor::drawn_title_bar::rows_band_sample;
+use crate::compositor::frame_display::{holds_no_secure_layer, task_display};
 use crate::compositor::task_frames::{
     app_rows, band_probe_rows, check_app_image, Frame, GpuFrame, GpuImage, GpuPlane,
     DRM_FORMAT_MOD_LINEAR,
@@ -178,6 +179,14 @@ impl State {
             width: read.width,
             height: read.count,
             pixels: read.pixels,
+            no_secure_layer: self
+                .gpu_buffers
+                .get(&(display_id, frame.slot))
+                .is_some_and(|gpu| match gpu.held {
+                    Held::Renderer => holds_no_secure_layer(gpu.image.display_id),
+                    // A guest whose apps give their own images has no secure layers.
+                    Held::App { .. } => true,
+                }),
         })
     }
 
@@ -439,7 +448,12 @@ impl State {
     }
 
     fn keep_image(&mut self, image: GpuImage, fd: OwnedFd, buffer: WlBuffer, held: Held) {
-        let key = (image.display_id, image.slot);
+        // The renderer's names tell its frames apart by their secure layers; an app's are whole.
+        let display = match held {
+            Held::Renderer => task_display(image.display_id),
+            Held::App { .. } => image.display_id,
+        };
+        let key = (display, image.slot);
         self.forget_image(key);
         self.gpu_buffers.insert(
             key,

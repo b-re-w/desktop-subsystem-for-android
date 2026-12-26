@@ -123,6 +123,12 @@ pub struct FrameTexture {
     pub width: u32,
     #[prost(uint32, tag = "5")]
     pub height: u32,
+    /// Every frame in this texture is known to hold no secure layer (a FLAG_SECURE window or a
+    /// secure surface). A window whose frames change in that gets another texture, so a texture
+    /// never holds frames of both kinds. Unset: they may hold one, and a picture TakeScreenshot
+    /// takes of the window is black.
+    #[prost(bool, tag = "6")]
+    pub no_secure_layer: bool,
 }
 /// Window manager to window host: a new frame of the task is in the texture. The window
 /// manager does not write the texture again until the window host answers FramePresented.
@@ -334,6 +340,57 @@ pub struct PadInput {
     pub right_x: i32,
     #[prost(int32, tag = "8")]
     pub right_y: i32,
+}
+/// Window manager to window host: read the frame the task's window shows, for a picture of the
+/// app (TakeScreenshot), and answer with WindowFrameCaptured naming `capture_id`. The window is
+/// not activated, shown or moved; a covered or minimized window is read all the same. With
+/// `next_frame` (the window is minimized), the picture is the next frame that comes for the window
+/// after this message, which the window manager has the guest draw. With `ended`, the picture is no
+/// longer waited for: nothing is answered.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct CaptureWindowFrame {
+    #[prost(int32, tag = "1")]
+    pub task_id: i32,
+    #[prost(uint64, tag = "2")]
+    pub capture_id: u64,
+    #[prost(bool, tag = "3")]
+    pub next_frame: bool,
+    #[prost(bool, tag = "4")]
+    pub ended: bool,
+}
+/// Window manager to window host: the task's window takes no frames for now (it is minimized and
+/// no picture of it is asked for), and the window manager let go of every texture announced for it
+/// before this message. The window host lets go of them too; the next frame comes in new ones.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct FramesReleased {
+    #[prost(int32, tag = "1")]
+    pub task_id: i32,
+}
+/// Window host to window manager: the whole frame the task's window shows, as a PNG in the task's
+/// pixels, and the scale the window shows it at (`scale_num` window pixels per `scale_den` task
+/// pixels); or why there is none (`error`), or that the window shows no frame yet (no size and no
+/// `error`). A frame that is not known to hold no secure layer comes as its size and scale alone,
+/// without `png`.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct WindowFrameCaptured {
+    #[prost(int32, tag = "1")]
+    pub task_id: i32,
+    #[prost(uint64, tag = "2")]
+    pub capture_id: u64,
+    #[prost(bytes = "vec", tag = "3")]
+    pub png: ::prost::alloc::vec::Vec<u8>,
+    #[prost(uint32, tag = "4")]
+    pub width: u32,
+    #[prost(uint32, tag = "5")]
+    pub height: u32,
+    #[prost(uint32, tag = "6")]
+    pub scale_num: u32,
+    #[prost(uint32, tag = "7")]
+    pub scale_den: u32,
+    #[prost(string, tag = "8")]
+    pub error: ::prost::alloc::string::String,
+    #[prost(bool, tag = "9")]
+    pub no_secure_layer: bool,
 }
 /// Window host to window manager: how the task's window took the keys of PressWindowKeys
 /// `press_id`.
@@ -688,7 +745,8 @@ pub struct SetShownTask {
 ///    5 fill: fill the one-pixel fill swapchain with `colour` (0xAARRGGBB, opaque).
 ///    6 release frame: let the frame swapchain go (the window was minimized).
 ///    7 release all: let every swapchain of the window go (the window closed).
-///    8 read frame: read the newest frame back.
+///    8 read frame: read the newest frame back, or, with `texture_id`, the `width` x `height`
+///      frame in that texture, which need not have been presented.
 ///    9 tick: read what waits to be read (the band's copy, the frame statistics) and recover
 ///      from a GPU reset.
 ///    10 release splash: let the splash swapchain go (the first frame is shown).
@@ -853,6 +911,9 @@ pub struct SurfaceAnswer {
     pub has_sync_refresh: bool,
     #[prost(uint32, tag = "37")]
     pub statistics_sync_refresh: u32,
+    /// The frame read back is known to hold no secure layer (FrameTexture's `no_secure_layer`).
+    #[prost(bool, tag = "38")]
+    pub no_secure_layer: bool,
 }
 /// Window host to window manager, for a guest that follows its windows: where the task's window
 /// is on the host's desktop and how it is shown. Sent when the window opens and whenever that
@@ -978,7 +1039,7 @@ pub struct SetOwner {
 pub struct Envelope {
     #[prost(
         oneof = "envelope::Body",
-        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 30, 31, 32, 33, 34, 35, 36, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84"
+        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 30, 31, 32, 33, 34, 35, 36, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87"
     )]
     pub body: ::core::option::Option<envelope::Body>,
 }
@@ -1088,6 +1149,12 @@ pub mod envelope {
         SetPopup(super::SetPopup),
         #[prost(message, tag = "84")]
         SetOwner(super::SetOwner),
+        #[prost(message, tag = "85")]
+        CaptureWindowFrame(super::CaptureWindowFrame),
+        #[prost(message, tag = "86")]
+        WindowFrameCaptured(super::WindowFrameCaptured),
+        #[prost(message, tag = "87")]
+        FramesReleased(super::FramesReleased),
     }
 }
 /// The protocol version. CURRENT goes up when the meaning of existing messages changes.

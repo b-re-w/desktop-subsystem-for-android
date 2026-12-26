@@ -625,14 +625,30 @@ impl WindowSurfaces {
                 Ok(())
             }
             SURFACE_OP_READ_FRAME => {
-                let Some((texture, region)) = self.newest.clone() else {
-                    return Ok(());
+                let (texture, region) = if call.texture_id != 0 {
+                    // A frame that need not have been presented: a minimized window's.
+                    match texture {
+                        Some((texture, id))
+                            if id == call.texture_id && texture.generation() == self.generation =>
+                        {
+                            let size = texture.size();
+                            let region = copy_extent((call.width, call.height), size, size)
+                                .ok_or("the frame has no pixels")?;
+                            (texture, region)
+                        }
+                        _ => return Err(STALE_FRAME.into()),
+                    }
+                } else {
+                    match self.newest.clone() {
+                        Some((texture, region)) if texture.generation() == self.generation => {
+                            (texture, region)
+                        }
+                        _ => return Ok(()),
+                    }
                 };
-                if texture.generation() != self.generation {
-                    return Ok(());
-                }
                 let rgba = self.read_frame(texture.texture(), region)?;
                 answer.has_frame = true;
+                answer.no_secure_layer = texture.no_secure_layer();
                 answer.frame_width = region.0;
                 answer.frame_height = region.1;
                 for range in read_parts(region.0, region.1, READ_PART_BYTES) {
@@ -984,6 +1000,7 @@ impl WindowSurfaces {
         if call.capture {
             let rgba = self.read_frame(texture.texture(), region)?;
             answer.has_frame = true;
+            answer.no_secure_layer = texture.no_secure_layer();
             answer.frame_width = region.0;
             answer.frame_height = region.1;
             for range in read_parts(region.0, region.1, READ_PART_BYTES) {

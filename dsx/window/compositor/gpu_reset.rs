@@ -240,7 +240,9 @@ impl GpuResetWindows {
             Some(task_id) => Report::Task(with_task_id(report, task_id)),
             None => match report {
                 // The answer to a key press names the press, not the task: it is never lost.
-                FromHost::KeysAnswered { .. } => Report::Task(report),
+                FromHost::KeysAnswered { .. } | FromHost::FrameCaptured { .. } => {
+                    Report::Task(report)
+                }
                 FromHost::Closed { .. } => {
                     self.forget_window(window);
                     Report::CloseKept(WindowChange::Close { task_id: window })
@@ -393,6 +395,15 @@ impl GpuResetWindows {
                 down,
                 press_id,
             },
+            WindowChange::Capture {
+                task_id,
+                capture_id,
+                picture,
+            } => WindowChange::Capture {
+                task_id: window(task_id),
+                capture_id,
+                picture,
+            },
             WindowChange::CaptionTone { task_id, tone } => WindowChange::CaptionTone {
                 task_id: window(task_id),
                 tone,
@@ -503,5 +514,6 @@ fn with_task_id(report: FromHost, task_id: i32) -> FromHost {
             press_id,
             outcome,
         },
+        FromHost::FrameCaptured { capture, .. } => FromHost::FrameCaptured { task_id, capture },
     }
 }

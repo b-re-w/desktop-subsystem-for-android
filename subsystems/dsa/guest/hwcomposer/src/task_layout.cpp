@@ -8,6 +8,8 @@
 #include <cstdlib>
 #include <set>
 
+#include "dsx_display_id.h"
+
 namespace dsa::hwc {
 
 bool Rect::contains(const Rect& inner) const {
@@ -431,6 +433,25 @@ std::vector<Task> TaskRegistry::tasks() const {
         out.push_back(task);
     }
     return out;
+}
+
+bool holdsNoSecureLayer(const Rect& bounds, const std::vector<LayerSecrecy>& layers) {
+    bool client = false;
+    for (const LayerSecrecy& layer : layers) {
+        client = client || (layer.inTask && layer.client);
+    }
+    for (const LayerSecrecy& layer : layers) {
+        const bool drawn = layer.inTask || (client && layer.client &&
+                                            !layer.frame.intersect(bounds).empty());
+        if (drawn && !layer.notSecure) {
+            return false;
+        }
+    }
+    return true;
+}
+
+uint32_t displayOfFrame(uint32_t display, bool noSecureLayer) {
+    return noSecureLayer ? display | DSX_DISPLAY_NO_SECURE_LAYER : display;
 }
 
 TaskDisplays::TaskDisplays(uint32_t firstId, uint32_t count) : mFirstId(firstId), mCount(count) {}

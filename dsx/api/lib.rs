@@ -39,6 +39,7 @@ pub mod dispatch;
 pub mod follow_status;
 pub mod guest_ports;
 pub mod org_policy;
+pub mod screenshots;
 pub mod service;
 pub mod serving;
 pub mod settings;

@@ -139,6 +139,11 @@ message FrameTexture {
   uint64 handle = 3;
   uint32 width = 4;
   uint32 height = 5;
+  // Every frame in this texture is known to hold no secure layer (a FLAG_SECURE window or a
+  // secure surface). A window whose frames change in that gets another texture, so a texture
+  // never holds frames of both kinds. Unset: they may hold one, and a picture TakeScreenshot
+  // takes of the window is black.
+  bool no_secure_layer = 6;
 }
 
 // Window manager to window host: a new frame of the task is in the texture. The window
@@ -323,6 +328,43 @@ message PadInput {
   int32 left_y = 6;
   int32 right_x = 7;
   int32 right_y = 8;
+}
+
+// Window manager to window host: read the frame the task's window shows, for a picture of the
+// app (TakeScreenshot), and answer with WindowFrameCaptured naming `capture_id`. The window is
+// not activated, shown or moved; a covered or minimized window is read all the same. With
+// `next_frame` (the window is minimized), the picture is the next frame that comes for the window
+// after this message, which the window manager has the guest draw. With `ended`, the picture is no
+// longer waited for: nothing is answered.
+message CaptureWindowFrame {
+  int32 task_id = 1;
+  uint64 capture_id = 2;
+  bool next_frame = 3;
+  bool ended = 4;
+}
+
+// Window manager to window host: the task's window takes no frames for now (it is minimized and
+// no picture of it is asked for), and the window manager let go of every texture announced for it
+// before this message. The window host lets go of them too; the next frame comes in new ones.
+message FramesReleased {
+  int32 task_id = 1;
+}
+
+// Window host to window manager: the whole frame the task's window shows, as a PNG in the task's
+// pixels, and the scale the window shows it at (`scale_num` window pixels per `scale_den` task
+// pixels); or why there is none (`error`), or that the window shows no frame yet (no size and no
+// `error`). A frame that is not known to hold no secure layer comes as its size and scale alone,
+// without `png`.
+message WindowFrameCaptured {
+  int32 task_id = 1;
+  uint64 capture_id = 2;
+  bytes png = 3;
+  uint32 width = 4;
+  uint32 height = 5;
+  uint32 scale_num = 6;
+  uint32 scale_den = 7;
+  string error = 8;
+  bool no_secure_layer = 9;
 }
 
 // Window host to window manager: how the task's window took the keys of PressWindowKeys
@@ -660,7 +702,8 @@ message SetShownTask {
 //   5 fill: fill the one-pixel fill swapchain with `colour` (0xAARRGGBB, opaque).
 //   6 release frame: let the frame swapchain go (the window was minimized).
 //   7 release all: let every swapchain of the window go (the window closed).
-//   8 read frame: read the newest frame back.
+//   8 read frame: read the newest frame back, or, with `texture_id`, the `width` x `height`
+//     frame in that texture, which need not have been presented.
 //   9 tick: read what waits to be read (the band's copy, the frame statistics) and recover
 //     from a GPU reset.
 //   10 release splash: let the splash swapchain go (the first frame is shown).
@@ -760,6 +803,8 @@ message SurfaceAnswer {
   // gives one: with two readings it gives the display's refresh period.
   bool has_sync_refresh = 36;
   uint32 statistics_sync_refresh = 37;
+  // The frame read back is known to hold no secure layer (FrameTexture's `no_secure_layer`).
+  bool no_secure_layer = 38;
 }
 
 // Window host to window manager, for a guest that follows its windows: where the task's window
@@ -915,5 +960,8 @@ message Envelope {
     SetPointerLook set_pointer_look = 82;
     SetPopup set_popup = 83;
     SetOwner set_owner = 84;
+    CaptureWindowFrame capture_window_frame = 85;
+    WindowFrameCaptured window_frame_captured = 86;
+    FramesReleased frames_released = 87;
   }
 }

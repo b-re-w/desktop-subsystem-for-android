@@ -257,6 +257,17 @@ mod tests {
             Ok(())
         }
 
+        fn capture_frame(
+            &self,
+            _: i32,
+            _: u64,
+            _: crate::screenshot::CaptureAsk,
+        ) -> Result<bool, TaskRequestError> {
+            Ok(false)
+        }
+
+        fn ready_task(&self, _: i32) {}
+
         fn captured(&self, _: &CaptureInput) -> Result<(), TaskRequestError> {
             Ok(())
         }

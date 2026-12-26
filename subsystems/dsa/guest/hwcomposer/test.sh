@@ -23,7 +23,7 @@ fi
 rm -rf "$out"
 mkdir -p "$out"
 
-"$cxx" "${flags[@]}" -I"$here/tests" \
+"$cxx" "${flags[@]}" -I"$here/tests" -I"$here/../../../../dsx/hal/graphics/include" \
     "$here/src/task_layout.cpp" "$here/src/compose_request.cpp" "$here/tests/task_layout_test.cpp" \
     -o "$out/task_layout_test"
 "$out/task_layout_test"
@@ -73,7 +73,7 @@ mkdir -p "$out"
 "$cxx" -std=c++17 -I"$protocol/cpp/generated" "${protobuf[@]}" -c \
     "$protocol/cpp/generated/control.pb.cc" -o "$out/control.pb.o"
 "$cxx" "${flags[@]}" -I"$here/tests" -I"$protocol/cpp/generated" "${protobuf[@]}" \
-    "$here/src/task_layout.cpp" "$here/src/channel_messages.cpp" \
+    -I"$here/../../../../dsx/hal/graphics/include" "$here/src/task_layout.cpp" "$here/src/channel_messages.cpp" \
     "$here/tests/channel_messages_test.cpp" "$out/control.pb.o" \
     -lprotobuf-lite -pthread -o "$out/channel_messages_test"
 "$out/channel_messages_test" "$protocol"

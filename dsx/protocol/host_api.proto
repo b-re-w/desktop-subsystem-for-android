@@ -2308,6 +2308,9 @@ message TaskEvent {
     // An app was asked to open (LaunchApp, LaunchShortcut). It is passed on as it comes and is
     // not part of the tasks a late watcher starts from.
     AppLaunched app_launched = 11;
+    // Read the frame a task's window shows, for TakeScreenshot. It is passed on as it
+    // comes and is not part of the tasks a late watcher starts from.
+    CaptureFrame capture_frame = 12;
   }
 }
 
@@ -3811,6 +3814,11 @@ message AccessibilityNode {
   int32 live_region = 33;
   string pane_title = 34;
   NodeWindow window = 35;
+  // What names the node for as long as its window and it live, in every tree of the task and
+  // whoever reads it: Android's own ID of the window and of the node in it. Another epoch or
+  // watch gives the node the same one, and no other node ever gets it. Empty when the guest
+  // cannot say.
+  string stable_id = 36;
 }
 
 // A task's accessibility tree, or what changed in it, on a connection that watches it
@@ -3860,6 +3868,74 @@ message AccessibilityActionResult {
   uint32 request_id = 1;
   bool done = 2;
   string error = 3;
+}
+
+// The size a picture of an app's window comes in.
+enum ScreenshotSize {
+  // The guest's pixels as they are.
+  SCREENSHOT_SIZE_ANDROID = 0;
+  // Fitted to the size the window shows the app at.
+  SCREENSHOT_SIZE_WINDOW = 1;
+}
+
+// Takes a picture of the window of `task_id`: the frame of its task alone, whole and read from
+// the task's own buffer, so a window that is covered, minimized or on another monitor gives the
+// app and nothing else, and a point of the picture is the same point of the task. The window is
+// not activated, shown or moved. A task that shows a secure screen (a window with FLAG_SECURE,
+// such as a payment or a password) gives a black picture, as the guest's own screenshots do.
+// With `scale_only` no picture is taken: the answer gives only `scale`, for a caller that maps
+// the window's pixels to the task's. Android rests while no window is shown, as when every one is
+// minimized: this request wakes it, and is answered once the task can be read and takes input
+// again, so a program that reads a task's tree or sends it input asks this first. Answered with
+// Screenshot; ERROR_CODE_NO_WINDOW when no window shows the task.
+message TakeScreenshot {
+  int32 task_id = 1;
+  ScreenshotSize size = 2;
+  bool scale_only = 3;
+}
+
+// A picture of an app's window, as a PNG.
+message Screenshot {
+  bytes png = 1;
+  uint32 width = 2;
+  uint32 height = 3;
+  // The task's size in the guest's pixels.
+  uint32 android_width = 4;
+  uint32 android_height = 5;
+  // Window pixels per guest pixel: how the window's pixels and the task's map.
+  float scale = 6;
+  // Whether the task showed a secure screen, so the picture is black.
+  bool secure = 7;
+}
+
+// Service to the window manager, in a TaskEvent: read the frame the window of `task_id` shows
+// from the task's buffer, and answer with AnswerCaptureFrame naming `capture_id`.
+// With `scale_only`, no frame is read: the answer gives only the scale the window shows the
+// task at. With `ended`, the picture `capture_id` is no longer waited for: nothing is answered,
+// and what the window manager holds for it goes.
+message CaptureFrame {
+  int32 task_id = 1;
+  uint64 capture_id = 2;
+  bool scale_only = 3;
+  bool ended = 4;
+}
+
+// The window manager's answer to CaptureFrame: the task's whole frame as a PNG in the task's
+// pixels, and the scale its window shows it at; or why there is none. The service answers Done.
+message AnswerCaptureFrame {
+  uint64 capture_id = 1;
+  bytes png = 2;
+  uint32 width = 3;
+  uint32 height = 4;
+  // Window pixels per guest pixel.
+  float scale = 5;
+  // No window shows the task.
+  bool no_window = 6;
+  // Why the frame could not be read, when it could not.
+  string error = 7;
+  // The frame is known to hold no secure layer (a FLAG_SECURE window or a secure surface). When
+  // unset the answer has the frame's size and no `png`, and the picture is black.
+  bool no_secure_layer = 8;
 }
 
 // What went wrong with a request.
@@ -4580,6 +4656,8 @@ message Request {
     AppShortcutsFollowed app_shortcuts_followed = 892;
     ServeSharedFolders serve_shared_folders = 893;
     IsKernelProcess is_kernel_process = 894;
+    TakeScreenshot take_screenshot = 895;
+    AnswerCaptureFrame answer_capture_frame = 896;
   }
 }
 
@@ -4629,6 +4707,7 @@ message Response {
     OpenedAppProgram opened_app_program = 890;
     JoinedApp joined_app = 891;
     KernelProcess kernel_process = 894;
+    Screenshot screenshot = 895;
   }
 }
 

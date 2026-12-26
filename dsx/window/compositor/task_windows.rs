@@ -28,11 +28,13 @@ use super::window_sizing::{
     density_for_dpi, rescale, scale_between, to_task_length, to_window_rect, to_window_size, Scale,
     ScalingMode, WindowSizing, SETTLE,
 };
+
 use crate::app_windows::{
     below_title_bar_packages, desktop_caption_packages, full_screen_place, keep_focus_packages,
     title_bar_contract_packages, top_edge_reveals, AppWindowSettings, DpiScaling,
     FullScreenDefaults, FullScreenPlace,
 };
+use crate::screenshot::{CaptureAsk, WindowPicture};
 use crate::tasks::{
     Bounds, DensityCaption, FullScreenRequest, Task, TaskEvent, TaskOrientation, TaskRequest,
 };
@@ -114,6 +116,14 @@ pub enum WindowChange {
         key_codes: Vec<u32>,
         down: bool,
         press_id: u64,
+    },
+    /// Read the frame the window shows, for a picture of the app, and answer
+    /// naming `capture_id` ([`crate::screenshot::FrameCapture`]). The window is not activated,
+    /// shown or moved.
+    Capture {
+        task_id: i32,
+        capture_id: u64,
+        picture: WindowPicture,
     },
     /// The tone the app asked its status bar's icons to take, which the window's caption
     /// buttons take, or `None` when the app expressed nothing and the window reads the tone
@@ -1847,6 +1857,49 @@ impl<A: HostedApp, P> TaskWindows<A, P> {
                     down: keys.down,
                     press_id: keys.press_id,
                 }]
+            }
+            // Only a window that is open shows a frame to read; nothing of it is kept.
+            // Only the scale: this knows it, so no window host reads a frame for it.
+            TaskEvent::CaptureFrame {
+                task_id,
+                capture_id,
+                ask: CaptureAsk::Scale,
+            } if self.has_window(*task_id) => {
+                self.key_answers.push(TaskRequest::AnswerCapture(
+                    crate::screenshot::FrameCapture {
+                        capture_id: *capture_id,
+                        scale: self.scale(*task_id),
+                        ..crate::screenshot::FrameCapture::default()
+                    },
+                ));
+                Vec::new()
+            }
+            // The window manager asks a minimized window for its next frame instead.
+            TaskEvent::CaptureFrame {
+                task_id,
+                capture_id,
+                ask: CaptureAsk::Frame,
+            } if self.has_window(*task_id) => vec![WindowChange::Capture {
+                task_id: *task_id,
+                capture_id: *capture_id,
+                picture: WindowPicture::Shown,
+            }],
+            // Nobody waits for it: no window that is gone has to say so.
+            TaskEvent::CaptureFrame {
+                task_id,
+                capture_id,
+                ask: CaptureAsk::Ended,
+            } => vec![WindowChange::Capture {
+                task_id: *task_id,
+                capture_id: *capture_id,
+                picture: WindowPicture::Ended,
+            }],
+            // No window shows the task: the picture is answered so at once.
+            TaskEvent::CaptureFrame { capture_id, .. } => {
+                self.key_answers.push(TaskRequest::AnswerCapture(
+                    crate::screenshot::FrameCapture::no_window(*capture_id),
+                ));
+                Vec::new()
             }
             // No window takes them: a press is answered so at once.
             TaskEvent::WindowKeys(keys) => {

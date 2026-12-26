@@ -497,6 +497,7 @@ dependencies = [
  "dsx-files",
  "dsx-process",
  "dsx-transport",
+ "dsx-window",
  "libc",
  "serde_json",
 ]

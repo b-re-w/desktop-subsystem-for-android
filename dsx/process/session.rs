@@ -397,10 +397,11 @@ impl Lifecycle {
         self.running()
     }
 
-    /// The user did something at `now` that opens on a screen that is on (a click on a
-    /// notification, a press in a widget): the doze delay counts from here.
-    pub fn touched(&mut self, now: Instant) {
-        self.hidden_since = now;
+    /// The user did something at `at` that opens on a screen that is on (a click on a
+    /// notification, a press in a widget), or a program used an app then: the doze delay counts
+    /// from there, unless it already counts from something later.
+    pub fn touched(&mut self, at: Instant) {
+        self.hidden_since = self.hidden_since.max(at);
     }
 
     /// Turns the guest's screen on and makes a dozing or frozen session `Active`. The session

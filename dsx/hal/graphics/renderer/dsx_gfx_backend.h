@@ -167,6 +167,12 @@ DSX_GFX_EXPORT int dsx_gfx_set_color_buffer_post_callback(dsx_color_buffer_post_
  * not remake them. It sets the display's size (rcSetDisplayPose) to the frame's size before
  * it sets the frame, and only that region is copied and shown.
  *
+ * The display a frame comes on also says whether the frame holds a secure layer
+ * (dsx_display_id.h): `display_id` is the task's display, with DSX_DISPLAY_NO_SECURE_LAYER
+ * added for a frame known to hold none. The callbacks below are given the ID as it came, for
+ * the target as for the frame, so the embedder can keep the two kinds in different memory.
+ * Both are one display to the backend: only the newest frame of either waits.
+ *
  * The frame must be complete when it is set: the backend copies it on the renderer's queue
  * right away. A composition the host runs for the guest (rcCompose with a display ID) sets
  * the display's color buffer before it composes, so its result shows one frame late.

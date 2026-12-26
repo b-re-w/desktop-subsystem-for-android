@@ -7,7 +7,15 @@
 //! dsa freeze
 //! dsa update [--wait]
 //! dsa launch <package> [--wait-first-frame]
-//! dsa tap <package> <x> <y>
+//! dsa tap <package> <x> <y> [--touch | --button primary|secondary|middle] [--hold <ms>]
+//!     [--window]
+//! dsa drag <package> <path>... [--ms <ms>] [--window]
+//! dsa move <package> <x> <y> [--window]
+//! dsa scroll <package> <x> <y> <dx> <dy> [--window]
+//! dsa text <package> <text>
+//! dsa tree <package> [<action> <node> [<value>]]
+//! dsa screenshot <package> -o <file.png> [--window-size]
+//! dsa mcp --app <package>...
 //! dsa stop-app <package>
 //! dsa install <file.apk> [--progress]
 //! dsa apk-info <file.apk>
@@ -157,7 +165,8 @@
 //! operating system, so there is no option to name another one.
 //!
 //! `dsa launch` starts an app in a window of its own, named by its package (such as
-//! `com.android.settings`). `dsa tasks` lists the app tasks Android shows as windows.
+//! `com.android.settings`). `dsa tasks` lists the app tasks Android shows as windows; with
+//! `--json` it prints `tasks`, each with `task_id`, `package`, `label`, `width`, `height`, `display` and `focused`.
 //!
 //! `dsa launch --wait-first-frame` (Windows) waits until the app's new window has presented
 //! its first frame and that frame has reached the screen, and prints how long each took from
@@ -559,7 +568,6 @@
 //! environment variables.
 
 use std::fmt::Write as _;
-use std::thread;
 use std::time::{Duration, Instant};
 
 use dsa_host_core::alt_stores;
@@ -602,7 +610,13 @@ use serde_json::{json, Value};
 
 pub const USAGE: &str =
     "usage: dsa <status [--no-start | --watch] | start | stop | freeze | update | \
-     launch <package> [--wait-first-frame] | tap <package> <x> <y> | stop-app <package> | \
+     launch <package> [--wait-first-frame] | \
+     tap <package> <x> <y> [--touch | --button primary|secondary|middle] [--hold <ms>] \
+     [--window] | drag <package> <x,y;x,y;...>... [--ms <ms>] [--window] | \
+     move <package> <x> <y> [--window] | scroll <package> <x> <y> <dx> <dy> [--window] | \
+     text <package> <text> | tree <package> [<action> <node> [<value>]] | \
+     screenshot <package> -o <file.png> [--window-size] | mcp --app <package>... | \
+     stop-app <package> | \
      install <file.apk> [--progress] | apk-info <file.apk> | open <file> | share <file> | \
      tasks | settings [set <name> <value> | device | reset device[.<field>]] | \
      memory [--watch | snapshot -o <file.zip>] | \
@@ -636,10 +650,12 @@ pub const USAGE: &str =
      shell [--android <major>] [-- <command>...] | path [-u|-w] <path>> \
      [--wait] [--timeout <seconds>] [--json] [--pipe <name> | --socket <path>]";
 
+pub mod app_screen;
 pub mod desktop;
 pub mod device;
 pub mod game_controls;
 pub mod logs;
+pub mod mcp;
 pub mod shell;
 
 /// What to ask the service.
@@ -655,6 +671,21 @@ pub enum Command {
     Launch,
     /// Press and release at [`Invocation::point`] in a task of [`Invocation::package`].
     Tap,
+    /// Print an app's accessibility tree, or do an action on one of its nodes. What this and
+    /// the next six are asked is in [`Invocation::app_screen`].
+    Tree,
+    /// Save a picture of an app's window.
+    Screenshot,
+    /// Move fingers along paths in an app.
+    Drag,
+    /// Move the mouse over an app.
+    Move,
+    /// Turn the wheel over an app.
+    Scroll,
+    /// Type text into an app.
+    Text,
+    /// Serve the commands of an app's window to a program that speaks MCP.
+    Mcp,
     StopApp,
     /// Install an APK; the file is in [`Invocation::file`].
     Install,
@@ -1280,7 +1311,7 @@ const START_TIMEOUT: Duration = Duration::from_secs(360);
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// A parsed command line.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Invocation {
     pub command: Command,
     /// Wait until the Android has started or stopped, instead of returning at once.
@@ -1365,6 +1396,27 @@ pub struct Invocation {
     /// `dsa settings set root-elevation on --root-approval <mode>`: the root approval mode to
     /// set with turning the feature on.
     pub root_approval: Option<String>,
+    /// How `dsa tap` presses.
+    pub tap: app_screen::TapOptions,
+    /// What to do in an app's window, for `dsa tree`, `screenshot`, `drag`, `move`, `scroll`,
+    /// `text` and `mcp`.
+    pub app_screen: Option<app_screen::AppScreen>,
+}
+
+impl Command {
+    /// Whether [`app_screen::parse`] reads the command's words.
+    fn is_app_screen(self) -> bool {
+        matches!(
+            self,
+            Command::Tree
+                | Command::Screenshot
+                | Command::Drag
+                | Command::Move
+                | Command::Scroll
+                | Command::Text
+                | Command::Mcp
+        )
+    }
 }
 
 /// Whether `name` can be an Android package name: dot-separated parts of letters, digits
@@ -1386,7 +1438,7 @@ fn takes_yes(command: Option<Command>) -> bool {
 
 /// Parses the arguments after the program name.
 pub fn parse(args: &[String]) -> Result<Invocation, String> {
-    let mut command = None;
+    let mut command: Option<Command> = None;
     let mut wait = false;
     let mut timeout = None;
     let mut endpoint = None;
@@ -1422,9 +1474,28 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
     let mut from_setup = false;
     let mut account = None;
     let mut root_approval = None;
+    let mut tap = app_screen::TapOptions::default();
+    let mut screen_words: Vec<String> = Vec::new();
     let mut args = args.iter().peekable();
     while let Some(arg) = args.next() {
         match arg.as_str() {
+            "tree" if command.is_none() => command = Some(Command::Tree),
+            "screenshot" if command.is_none() => command = Some(Command::Screenshot),
+            "drag" if command.is_none() => command = Some(Command::Drag),
+            "move" if command.is_none() => command = Some(Command::Move),
+            "scroll" if command.is_none() => command = Some(Command::Scroll),
+            "text" if command.is_none() => command = Some(Command::Text),
+            "mcp" if command.is_none() => command = Some(Command::Mcp),
+            // The commands of an app's window read their own words, all but the options every
+            // command takes. After `--` even those are words.
+            word if command.is_some_and(Command::is_app_screen)
+                && !matches!(word, "--json" | "--timeout" | "--pipe" | "--socket") =>
+            {
+                screen_words.push(word.to_string());
+                if word == "--" {
+                    screen_words.extend(args.by_ref().cloned());
+                }
+            }
             "logcat" if command.is_none() => command = Some(Command::Logcat),
             "app-window" if command.is_none() => command = Some(Command::AppWindow),
             "games" if command.is_none() => command = Some(Command::Games),
@@ -2120,6 +2191,18 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
                 progress = true
             }
             "--wait-first-frame" if command == Some(Command::Launch) => wait_first_frame = true,
+            "--touch" if command == Some(Command::Tap) => tap.touch = true,
+            "--window" if command == Some(Command::Tap) => {
+                tap.space = dsx_window::gestures::Space::Window;
+            }
+            "--button" if command == Some(Command::Tap) => {
+                let name = args.next().map(String::as_str).unwrap_or_default();
+                tap.button = Some(app_screen::mouse_button(name)?);
+            }
+            "--hold" if command == Some(Command::Tap) => {
+                let value = args.next().map(String::as_str);
+                tap.hold_ms = Some(app_screen::milliseconds("--hold", value)?);
+            }
             number
                 if command == Some(Command::Tap)
                     && package.is_some()
@@ -2211,6 +2294,10 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
         }
     }
     let command = command.ok_or(USAGE)?;
+    let app_screen = command
+        .is_app_screen()
+        .then(|| app_screen::parse(command, &screen_words))
+        .transpose()?;
     let widgets = (command == Command::Widgets).then(|| widgets.unwrap_or(WidgetAction::List));
     let apps = (command == Command::Apps).then(|| apps.unwrap_or(AppsAction::List));
     if if_running {
@@ -2379,6 +2466,8 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
         from_setup,
         account,
         root_approval,
+        tap,
+        app_screen,
     })
 }
 
@@ -5306,6 +5395,26 @@ fn settings(invocation: &Invocation, client: &mut HostApiClient) -> Result<Strin
     })
 }
 
+/// One task of `list`, as [`tasks_json`] has it.
+fn task_json(list: &TaskList, task: &dsa_host_core::tasks::Task) -> Value {
+    json!({
+        "task_id": task.task_id,
+        "package": task.package_name,
+        "label": task.label,
+        "width": task.bounds.width(),
+        "height": task.bounds.height(),
+        "display": list.frames.iter().find(|(id, _)| *id == task.task_id).map(|(_, display)| display),
+        "focused": task.focused,
+    })
+}
+
+/// The tasks of `list`, as `dsa tasks --json` prints them.
+pub fn tasks_json(list: &TaskList) -> Value {
+    json!({
+        "tasks": list.tasks.iter().map(|task| task_json(list, task)).collect::<Vec<_>>(),
+    })
+}
+
 /// One line for each task of `list`, or a line saying there are none.
 pub fn describe_tasks(list: &TaskList) -> String {
     if list.tasks.is_empty() {
@@ -5459,6 +5568,9 @@ fn status_watch(connector: &mut dyn Connector) -> Result<StatusStream, ClientErr
 
 /// How long a service that was just started may take to listen on its local API.
 const SERVICE_READY: Duration = Duration::from_secs(10);
+
+/// Opens a connection to the service, for a command that needs more than one.
+type Connect<'a> = dyn FnMut() -> Result<HostApiClient, String> + 'a;
 
 fn connect(
     connector: &mut dyn Connector,
@@ -7107,39 +7219,21 @@ pub fn tap_task<'a>(list: &'a TaskList, package: &str) -> Option<&'a Task> {
     dsa_host_core::tasks::app_task(&list.tasks, package)
 }
 
-/// How long `dsa tap` holds the button down: about as long as a quick click.
-const TAP_HOLD: Duration = Duration::from_millis(60);
-
 /// Presses and releases at the invocation's point in a task of its package, through the local
 /// API. The window is told first, so the input trace has the press.
 fn tap(invocation: &Invocation, mut client: HostApiClient) -> Result<String, String> {
-    use dsa_host_core::input::{buttons, PointerAction, PointerEvent, PointerTool};
     let package = invocation.package.as_deref().unwrap_or_default();
     let (x, y) = invocation.point.unwrap_or_default();
-    let list = client.tasks().map_err(|e| e.to_string())?;
-    let Some(task) = tap_task(&list, package) else {
-        return Err(format!(
-            "{package} has no task in Android; dsa launch {package} opens one"
-        ));
-    };
-    let (width, height) = (task.bounds.width(), task.bounds.height());
-    if width > 0 && height > 0 && (x >= width || y >= height) {
-        return Err(format!(
-            "({x}, {y}) is outside task {} of {package}, which is {width}x{height} pixels",
-            task.task_id
-        ));
-    }
+    let gesture = invocation.tap.gesture((x as f32, y as f32))?;
+    let task = app_screen::app_task(&mut client, package)?;
+    let steps = app_screen::steps(&mut client, &task, invocation.tap.space, &gesture)?;
     let task_id = task.task_id;
-    let traced = trace_press(task_id, (x, y));
+    let traced = steps.first().is_some_and(|step| {
+        let at = (step.event.x.round() as u32, step.event.y.round() as u32);
+        trace_press(task_id, at)
+    });
     let mut stream = client.stream_input().map_err(|e| e.to_string())?;
-    let at = (x as f32, y as f32);
-    let mut down = PointerEvent::new(task_id, PointerAction::Down, PointerTool::Mouse, at);
-    down.buttons = buttons::PRIMARY;
-    down.pressure = 1.0;
-    stream.send(&down).map_err(|e| e.to_string())?;
-    thread::sleep(TAP_HOLD);
-    let up = PointerEvent::new(task_id, PointerAction::Up, PointerTool::Mouse, at);
-    stream.send(&up).map_err(|e| e.to_string())?;
+    app_screen::send_steps(&mut stream, &steps).map_err(|e| e.to_string())?;
     Ok(if invocation.json {
         json!({ "task_id": task_id, "x": x, "y": y, "traced": traced }).to_string()
     } else {
@@ -7358,6 +7452,11 @@ pub fn run_with_starter(
     connector: &mut dyn Connector,
     starter: Option<&dyn ServiceStarter>,
 ) -> Result<String, String> {
+    if invocation.app_screen.is_some() {
+        return app_screen::run(invocation, &mut || {
+            connect(connector, starter, true, Duration::from_secs(10))
+        });
+    }
     if invocation.command == Command::ApkInfo {
         return apk_info(invocation, connector);
     }
@@ -7426,7 +7525,11 @@ pub fn run_with_starter(
             }
             allow_foreground();
             client.launch_app(package).map_err(|e| e.to_string())?;
-            return Ok(format!("Launching {package}"));
+            return Ok(if invocation.json {
+                json!({ "package": package }).to_string()
+            } else {
+                format!("Launching {package}")
+            });
         }
         Command::Tap => return tap(invocation, client),
         Command::StopApp => {
@@ -7514,7 +7617,11 @@ pub fn run_with_starter(
         }
         Command::Tasks => {
             let list = client.tasks().map_err(|e| e.to_string())?;
-            return Ok(describe_tasks(&list));
+            return Ok(if invocation.json {
+                tasks_json(&list).to_string()
+            } else {
+                describe_tasks(&list)
+            });
         }
         Command::Settings => return settings(invocation, &mut client),
         Command::Files | Command::FilesOpen => return android_files(invocation, &mut client),
@@ -7558,7 +7665,14 @@ pub fn run_with_starter(
             let path = invocation.output.clone().unwrap_or_default();
             return logs::collect(client, &path);
         }
-        Command::Gpus
+        Command::Tree
+        | Command::Screenshot
+        | Command::Drag
+        | Command::Move
+        | Command::Scroll
+        | Command::Text
+        | Command::Mcp
+        | Command::Gpus
         | Command::FilesWinFsp
         | Command::FilesInstallWinFsp
         | Command::ApkInfo

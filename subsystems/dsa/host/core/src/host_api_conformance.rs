@@ -49,6 +49,7 @@ use crate::notifications::{
 use crate::print::{
     Duplex, PageRange, PrintDocument, PrintEvent, PrintLayout, PrintOutcome, PrintRequest,
 };
+use crate::screenshot::CaptureAsk;
 use crate::session::{BackgroundRequest, SessionState};
 use crate::settings::{
     GuestKey, GuestSettings, GuestValue, MemorySettings, Settings, SettingsStore,
@@ -117,6 +118,8 @@ pub struct FakeGuest<P> {
     pub captured: Mutex<Vec<CaptureInput>>,
     /// The keys `dsa key` handed to its windows, pressed or released, with when, in order.
     pub window_keys: Mutex<Vec<(WindowKeys, Instant)>>,
+    /// The tasks programs were about to use, in order.
+    pub readied: Mutex<Vec<i32>>,
     /// Each word on whether any task window is shown, in order. Taken in every state, as a
     /// session takes it.
     pub shown: Mutex<Vec<bool>>,
@@ -508,6 +511,7 @@ impl<P: Default> FakeGuest<P> {
             text: Mutex::new(Vec::new()),
             captured: Mutex::new(Vec::new()),
             window_keys: Mutex::new(Vec::new()),
+            readied: Mutex::new(Vec::new()),
             shown: Mutex::new(Vec::new()),
             tasks_shown: Mutex::new(Vec::new()),
             graphics_waits: Mutex::new(Vec::new()),
@@ -1124,6 +1128,32 @@ impl<P: Send + Sync + 'static> UserGuest for FakeGuest<P> {
         Ok(())
     }
 
+    fn ready_task(&self, task_id: i32) {
+        self.readied.lock().unwrap().push(task_id);
+    }
+
+    fn capture_frame(
+        &self,
+        task_id: i32,
+        capture_id: u64,
+        ask: CaptureAsk,
+    ) -> Result<bool, TaskRequestError> {
+        // As a session does: through the watches of the tasks.
+        let event = TaskEvent::CaptureFrame {
+            task_id,
+            capture_id,
+            ask,
+        };
+        let mut tasks = self.tasks.lock().unwrap();
+        if !tasks.0.apply(&event) {
+            return Ok(false);
+        }
+        tasks
+            .1
+            .retain(|watcher| watcher.send(event.clone()).is_ok());
+        Ok(true)
+    }
+
     fn ime(&self, event: &ImeEvent) -> Result<(), TaskRequestError> {
         if self.state() != SessionState::Active {
             return Err(TaskRequestError::NotRunning(format!(
@@ -1621,6 +1651,16 @@ macro_rules! host_api_conformance {
         #[test]
         fn fr44_dsa_key_needs_an_open_window() {
             $crate::host_api_conformance::press_keys_needs_an_open_window(&mut || $make);
+        }
+        #[test]
+        fn fr45_a_picture_is_refused_at_once_without_a_window_manager() {
+            $crate::host_api_conformance::a_picture_needs_a_window_manager_that_stays(
+                &mut || $make,
+            );
+        }
+        #[test]
+        fn fr45_a_picture_nobody_gives_is_taken_back_from_the_window_manager() {
+            $crate::host_api_conformance::a_picture_nobody_gives_is_taken_back(&mut || $make);
         }
         #[test]
         fn fr44_dsa_key_reaches_the_window_of_the_apps_focused_task_and_releases_after_the_hold() {
@@ -2954,6 +2994,84 @@ pub fn press_keys_refused_when_the_window_manager_goes(make: MakeLocal<'_>) {
     assert!(detail.contains("went away"), "{detail}");
 }
 
+pub fn a_picture_needs_a_window_manager_that_stays(make: MakeLocal<'_>) {
+    use dsx_window::screenshot::ScreenshotSize;
+    let (listener, mut connector, user) = make();
+    let androids = Arc::new(PlainGuests::default());
+    let _service = RunningService::start(listener, androids.clone());
+    connect(&mut *connector).start().unwrap();
+    let android = androids.of(&user).unwrap();
+    android.publish(TaskEvent::Updated(sample_task(4, "Game")));
+    let refused = |connector: &mut dyn Connector| {
+        let started = Instant::now();
+        let error = connect(connector)
+            .take_screenshot(4, ScreenshotSize::Android, false)
+            .expect_err("no window gives a picture");
+        // Said at once, not once the wait for a window manager that hangs is over.
+        assert!(started.elapsed() < dsx_api::screenshots::CAPTURE_WAIT);
+        match error {
+            ClientError::Service { code, detail } => {
+                assert_eq!(code, ErrorCode::NoWindow, "{detail}");
+                detail
+            }
+            other => panic!("expected a refusal, got {other:?}"),
+        }
+    };
+    let detail = refused(&mut *connector);
+    assert!(detail.contains("no window manager"), "{detail}");
+    // A guest that rested is woken for the task first.
+    assert_eq!(*android.readied.lock().unwrap(), [4]);
+
+    // A window manager that goes when it is asked.
+    let mut manager = connect(&mut *connector)
+        .watch_tasks_as_window_manager()
+        .expect("watching as the window manager");
+    let gone = thread::spawn(move || {
+        while !matches!(
+            manager.next(WAIT),
+            Ok(Some(TaskEvent::CaptureFrame { .. })) | Err(_)
+        ) {}
+    });
+    let detail = refused(&mut *connector);
+    assert!(detail.contains("went away"), "{detail}");
+    gone.join().unwrap();
+}
+
+pub fn a_picture_nobody_gives_is_taken_back(make: MakeLocal<'_>) {
+    use dsx_window::screenshot::ScreenshotSize;
+    let (listener, mut connector, user) = make();
+    let androids = Arc::new(PlainGuests::default());
+    let _service = RunningService::start(listener, androids.clone());
+    connect(&mut *connector).start().unwrap();
+    let android = androids.of(&user).unwrap();
+    android.publish(TaskEvent::Updated(sample_task(4, "Game")));
+    // A window manager that never answers: it would hold a minimized window's frames for the
+    // picture, so it hears when nobody waits for it any more.
+    let mut manager = silent_window_manager(&mut *connector);
+    let refused = connect(&mut *connector).take_screenshot(4, ScreenshotSize::Android, false);
+    assert!(refused.is_err());
+    let mut asked = Vec::new();
+    while asked.len() < 2 {
+        match manager.next(WAIT).expect("watching") {
+            Some(TaskEvent::CaptureFrame {
+                task_id,
+                capture_id,
+                ask,
+            }) => asked.push((task_id, capture_id, ask)),
+            Some(_) => {}
+            None => panic!("only {asked:?} came"),
+        }
+    }
+    let capture_id = asked[0].1;
+    assert_eq!(
+        asked,
+        [
+            (4, capture_id, CaptureAsk::Frame),
+            (4, capture_id, CaptureAsk::Ended)
+        ]
+    );
+}
+
 pub fn press_keys_reach_the_apps_window(make: MakeLocal<'_>) {
     let (listener, mut connector, user) = make();
     let androids = Arc::new(PlainGuests::default());
@@ -2980,6 +3098,8 @@ pub fn press_keys_reach_the_apps_window(make: MakeLocal<'_>) {
         .expect("pressed");
     // The window's answer comes back, once the keys are released after the hold.
     assert_eq!(pressed, taken);
+    // A guest that rested is woken for the task first.
+    assert_eq!(*android.readied.lock().unwrap(), [6]);
     assert!(started.elapsed() >= Duration::from_millis(300));
     let given = android.window_keys.lock().unwrap().clone();
     assert_eq!(given.len(), 2);

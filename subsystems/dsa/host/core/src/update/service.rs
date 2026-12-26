@@ -33,6 +33,7 @@ use crate::input::PointerEvent;
 use crate::keys::KeyEvent;
 use crate::memory::GuestMemoryReport;
 use crate::print::{PrintEvent, PrintOutcome};
+use crate::screenshot::CaptureAsk;
 use crate::session::BackgroundRequest;
 use crate::session::{BootProblem, Session, SessionState, StopReason};
 use crate::settings::SettingsStore;
@@ -1411,6 +1412,19 @@ impl UserGuest for UpdatingAndroid {
 
     fn key(&self, event: &KeyEvent) -> Result<(), TaskRequestError> {
         UserGuest::key(&*self.session, event)
+    }
+
+    fn capture_frame(
+        &self,
+        task_id: i32,
+        capture_id: u64,
+        ask: CaptureAsk,
+    ) -> Result<bool, TaskRequestError> {
+        UserGuest::capture_frame(&*self.session, task_id, capture_id, ask)
+    }
+
+    fn ready_task(&self, task_id: i32) {
+        UserGuest::ready_task(&*self.session, task_id)
     }
 
     fn ime(&self, event: &ImeEvent) -> Result<(), TaskRequestError> {

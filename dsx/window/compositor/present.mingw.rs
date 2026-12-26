@@ -446,6 +446,8 @@ pub struct CapturedFrame {
     pub height: u32,
     pub rgba: Vec<u8>,
     pub band: u32,
+    /// Whether it is known to hold no secure layer: only then may it go to anyone but the user.
+    pub no_secure_layer: bool,
 }
 
 /// How long a screenshot of a window whose app is drawing waits for the app's next frame.
@@ -1188,6 +1190,11 @@ impl WindowPresenter {
         }
         drop(state);
         self.claim_released.notify_all();
+    }
+
+    /// How large the window shows each of the task's pixels (window pixels per task pixels).
+    pub fn scale(&self) -> Scale {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).scale
     }
 
     pub fn set_scale(&self, scale: Scale) {
@@ -1947,7 +1954,8 @@ impl WindowPresenter {
 
     /// The frame the window shows, read back for a screenshot, or `None` before the app's
     /// first frame. While the app draws, the screenshot takes the next frame as it is shown,
-    /// waiting [`CAPTURE_WAIT`] at most; a still app's newest frame is read at once.
+    /// waiting [`CAPTURE_WAIT`] at most; a still app's newest frame is read at once, and so is
+    /// that of a minimized window, which shows none.
     pub fn capture(&self) -> Result<Option<CapturedFrame>, String> {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if state.closed {
@@ -1956,7 +1964,7 @@ impl WindowPresenter {
         let drawing = state
             .last_frame_at
             .is_some_and(|at| at.elapsed() < CAPTURE_STILL_FOR);
-        if drawing {
+        if drawing && !state.hidden.hidden() {
             state.capture_wanted = true;
             state.captured = None;
             let deadline = Instant::now() + CAPTURE_WAIT;
@@ -1979,20 +1987,54 @@ impl WindowPresenter {
                 return Ok(None);
             }
         }
-        if state.newest.is_none() {
+        let Some((texture_id, region)) = state.newest else {
+            return Ok(None);
+        };
+        if state.hidden.hidden() {
+            // The window manager presented none of the frames since the window was minimized.
+            return self.read_frame(&mut state, texture_id, region);
+        }
+        self.read_frame(&mut state, 0, (0, 0))
+    }
+
+    /// The frame that fills `content` of texture `texture_id`, read back for a picture of the
+    /// app, whether or not the window shows it: a minimized window's next frame. The window
+    /// manager keeps it there until it is told that the frame was shown.
+    pub fn capture_frame(
+        &self,
+        texture_id: u64,
+        content: (u32, u32),
+    ) -> Result<Option<CapturedFrame>, String> {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if state.closed {
             return Ok(None);
         }
+        self.read_frame(&mut state, texture_id, content)
+    }
+
+    /// Reads back the frame that fills `region` of texture `texture_id`, or, for texture 0, the
+    /// one the window manager presented last.
+    fn read_frame(
+        &self,
+        state: &mut State,
+        texture_id: u64,
+        region: (u32, u32),
+    ) -> Result<Option<CapturedFrame>, String> {
         let band = to_task_length(state.band, state.scale);
         let call = SurfaceCall {
             op: SURFACE_OP_READ_FRAME,
+            texture_id,
+            width: region.0,
+            height: region.1,
             ..Default::default()
         };
-        let answers = self.ask(&mut state, call, READ_WAIT)?;
+        let answers = self.ask(state, call, READ_WAIT)?;
         Ok(assemble_read(&answers)?.map(|frame| CapturedFrame {
             width: frame.width,
             height: frame.height,
             rgba: frame.rgba,
             band,
+            no_secure_layer: frame.no_secure_layer,
         }))
     }
 
@@ -2675,6 +2717,7 @@ impl WindowPresenter {
                         height: frame.height,
                         rgba: frame.rgba,
                         band,
+                        no_secure_layer: frame.no_secure_layer,
                     })
                     .ok_or_else(|| "the window manager had no frame to read".to_string())
             }));

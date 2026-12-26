@@ -239,7 +239,7 @@ pub fn run(setup: HostSetup) -> Result<(), String> {
                 listed,
                 first_window,
                 trees: accessibility.clone().map(|connect| {
-                    Arc::new(accessibility::ServiceTaskTrees::new(connect))
+                    Arc::new(accessibility::service_task_trees(connect))
                         as crate::ui_automation::AppTrees
                 }),
                 key_maps: accessibility.clone().map(|connect| {

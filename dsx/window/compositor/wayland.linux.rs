@@ -332,6 +332,9 @@ pub struct State {
     pub(crate) text: Option<crate::compositor::text::Text>,
     /// The window menu while it is open.
     pub(crate) menu: Option<menu::Menu>,
+    /// The pictures of the windows the desktop does not show, each answered from its window's
+    /// next frame.
+    pub(crate) next: crate::compositor::next_frame::NextFrames,
     /// The widget windows on the desktop.
     pub(crate) widgets: widgets::Widgets,
     /// The session's interface language, for the window menu's words.
@@ -472,6 +475,7 @@ impl Desktop {
             app_looks: HashMap::new(),
             text,
             menu: None,
+            next: Default::default(),
             widgets,
             language,
             popup_places: BTreeMap::new(),

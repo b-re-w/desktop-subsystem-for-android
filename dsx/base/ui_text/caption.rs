@@ -159,6 +159,26 @@ pub fn loading_name(language: UiLanguage) -> &'static str {
     }
 }
 
+/// The name of the accessibility action that scrolls an item onto the screen, in `language`.
+pub fn show_on_screen(language: UiLanguage) -> &'static str {
+    match language {
+        UiLanguage::English => "Show on screen",
+        UiLanguage::Korean => "화면에 표시",
+        UiLanguage::Japanese => "画面に表示",
+        UiLanguage::ChineseSimplified => "显示在屏幕上",
+        UiLanguage::ChineseTraditional => "顯示在螢幕上",
+        UiLanguage::Spanish => "Mostrar en pantalla",
+        UiLanguage::French => "Afficher à l'écran",
+        UiLanguage::German => "Auf dem Bildschirm anzeigen",
+        UiLanguage::PortugueseBrazil => "Mostrar na tela",
+        UiLanguage::Russian => "Показать на экране",
+        UiLanguage::Italian => "Mostra sullo schermo",
+        UiLanguage::Vietnamese => "Hiện trên màn hình",
+        UiLanguage::Indonesian => "Tampilkan di layar",
+        UiLanguage::Turkish => "Ekranda göster",
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

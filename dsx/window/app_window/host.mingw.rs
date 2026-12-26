@@ -16,6 +16,7 @@ use dsx_transport::{Connector, FrameSender, TransportError};
 
 use super::window::{self, Presenters, UiSetup};
 use crate::compositor::log::{input_trace, input_trace_on, note, trace_forget, CompositorLogger};
+use crate::compositor::next_frame::NextFrames;
 use crate::compositor::present::SurfaceLink;
 use crate::compositor::window_hosts::{
     connect_window_host, report_to_wire, to_host_from_wire, FromHost, ToHost,
@@ -25,6 +26,7 @@ use crate::compositor::window_reconnect::{
 };
 use crate::compositor::window_tasks::WindowTasks;
 use crate::input::InputEvent;
+use crate::screenshot::WindowPicture;
 use crate::window_names::WindowNames;
 use dsx_base::resize_trace::millis;
 
@@ -120,6 +122,7 @@ pub fn run_host(host: HostRun) -> Result<(), String> {
         .spawn(move || serve_input(input_rx, input_tasks))
         .map_err(|e| format!("could not start the window input: {e}"))?;
     let presenters: Presenters = Arc::default();
+    let present_report = Arc::clone(&report);
     let ui = window::start(make_ui(UiLinks {
         report,
         input: input_tx,
@@ -152,12 +155,16 @@ pub fn run_host(host: HostRun) -> Result<(), String> {
                 present_presenters,
                 present_sender,
                 present_epoch,
+                present_report,
                 present_log,
             )
         })
         .map_err(|e| format!("could not start the frames' thread: {e}"))?;
     // The windows asked for whose presenter may not be there yet.
     let mut opening: HashSet<i32> = HashSet::new();
+    // The pictures of minimized windows, each answered from its window's next frame. They are
+    // kept here, where the frames come, so which frame is the next one is never in doubt.
+    let mut next_frames = NextFrames::default();
     // The windows that are open, and which of them a new window manager still wants.
     let mut kept = KeptWindows::new();
     // What the window host says to a new window manager: the same app, never started by the
@@ -245,6 +252,24 @@ pub fn run_host(host: HostRun) -> Result<(), String> {
                         opening.remove(task_id);
                         kept.closed(*task_id);
                         trace_forget(*task_id);
+                        // The window manager answers the pictures the window owed.
+                        next_frames.take(*task_id);
+                    }
+                    ToHost::Capture {
+                        task_id,
+                        capture_id,
+                        picture: WindowPicture::Next,
+                    } => {
+                        next_frames.wait(*task_id, *capture_id, ());
+                        continue;
+                    }
+                    ToHost::Capture {
+                        capture_id,
+                        picture: WindowPicture::Ended,
+                        ..
+                    } => {
+                        next_frames.ended(*capture_id);
+                        continue;
                     }
                     ToHost::Show { task_id, .. } => {
                         opening.insert(*task_id);
@@ -267,8 +292,13 @@ pub fn run_host(host: HostRun) -> Result<(), String> {
                 Body::SurfaceAnswer(answer) => surfaces.answered(answer),
                 Body::Frame(frame) => {
                     let opening = opening.remove(&frame.task_id);
-                    let from = epoch.load(Ordering::SeqCst);
-                    if frames_tx.send(Work::Frame(frame, opening, from)).is_err() {
+                    let show = FrameToShow {
+                        pictures: next_frames.take_ids(frame.task_id),
+                        frame,
+                        opening,
+                        from: epoch.load(Ordering::SeqCst),
+                    };
+                    if frames_tx.send(Work::Frame(show)).is_err() {
                         break 'connected;
                     }
                 }
@@ -329,6 +359,8 @@ pub fn run_host(host: HostRun) -> Result<(), String> {
         outage = Some(lost);
         reattached = true;
         opening.clear();
+        // Whoever asked for them asked the window manager that is gone.
+        next_frames = NextFrames::default();
         kept.reattached(Instant::now());
         for presenter in presenters
             .lock()
@@ -364,11 +396,22 @@ pub fn run_host(host: HostRun) -> Result<(), String> {
 
 /// What the thread that shows the frames does next.
 enum Work {
-    /// Show this frame, whose window may still be opening, of this window manager.
-    Frame(Frame, bool, u64),
+    /// Show this frame.
+    Frame(FrameToShow),
     /// Do what the window of this task left to it: wait until its size is composed, and send
     /// its title bar.
     Left(i32),
+}
+
+/// A frame on its way to its window.
+struct FrameToShow {
+    frame: Frame,
+    /// Whether the window was asked for, and its presenter may not be there yet.
+    opening: bool,
+    /// The window manager it came from.
+    from: u64,
+    /// The pictures of the window, which is minimized, that this frame answers.
+    pictures: Vec<u64>,
 }
 
 /// Shows each frame `frames` brings in its window, and tells the window manager once it has
@@ -378,11 +421,17 @@ fn show_frames(
     presenters: Presenters,
     sender: Arc<Mutex<Box<dyn FrameSender>>>,
     epoch: Arc<AtomicU64>,
+    report: window::Report,
     log: Option<Arc<CompositorLogger>>,
 ) {
     for work in frames {
-        let (frame, opening, from) = match work {
-            Work::Frame(frame, opening, from) => (frame, opening, from),
+        let FrameToShow {
+            frame,
+            opening,
+            from,
+            pictures,
+        } = match work {
+            Work::Frame(show) => show,
             Work::Left(task_id) => {
                 let presenter = presenters
                     .lock()
@@ -410,6 +459,15 @@ fn show_frames(
                 .cloned()
         };
         if let Some(presenter) = presenter {
+            if !pictures.is_empty() {
+                super::screenshot::capture_next(
+                    &presenter,
+                    frame.task_id,
+                    pictures,
+                    (frame.texture_id, (frame.width, frame.height)),
+                    Arc::clone(&report),
+                );
+            }
             let started = std::time::Instant::now();
             // A failure (a GPU reset among them) is logged and the window stays.
             let damage = frame.has_damage.then_some([

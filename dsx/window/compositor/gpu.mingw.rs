@@ -669,6 +669,7 @@ impl Devices {
                 size: (width, height),
                 order,
                 generation: 0,
+                no_secure_layer: false,
                 _devices: None,
                 let_go: None,
                 shown: Mutex::new(None),
@@ -690,6 +691,8 @@ pub struct SharedTexture {
     order: PixelOrder,
     /// The generation of the devices it was made on: after a GPU reset it is made again.
     generation: u64,
+    /// Whether every frame it holds is known to have no secure layer (`frame_display`).
+    no_secure_layer: bool,
     /// The devices it was made on, held so they are not let go of while no window exists
     /// but this texture does; dropped after the texture.
     _devices: Option<Arc<Held<Devices>>>,
@@ -726,6 +729,17 @@ impl SharedTexture {
     /// The generation of the devices it was made on ([`Gpu::generation`]).
     pub fn generation(&self) -> u64 {
         self.generation
+    }
+
+    /// This texture, for frames that all are `no_secure_layer` or none of which is known to be.
+    pub(super) fn for_frames(mut self, no_secure_layer: bool) -> SharedTexture {
+        self.no_secure_layer = no_secure_layer;
+        self
+    }
+
+    /// Whether every frame it holds is known to have no secure layer.
+    pub fn no_secure_layer(&self) -> bool {
+        self.no_secure_layer
     }
 
     /// The texture itself, on the window manager's devices.

@@ -816,6 +816,17 @@ impl UserGuest for Updated {
         Err(TaskRequestError::Failed("no input here".into()))
     }
 
+    fn capture_frame(
+        &self,
+        _: i32,
+        _: u64,
+        _: dsa_host_core::screenshot::CaptureAsk,
+    ) -> Result<bool, dsa_host_core::tasks::TaskRequestError> {
+        Ok(false)
+    }
+
+    fn ready_task(&self, _: i32) {}
+
     fn captured(
         &self,
         _: &dsa_host_core::input::CaptureInput,
@@ -1166,6 +1177,256 @@ fn fr5_dsa_tap_presses_and_releases_in_the_apps_task_through_the_local_api() {
     let missing = dsa(&endpoint, "tap com.example.none 1 1");
     assert_eq!(missing.status.code(), Some(1));
     assert!(stderr(&missing).contains("no task"), "{}", stderr(&missing));
+}
+
+#[test]
+fn fr45_dsa_tap_reads_how_it_presses() {
+    use dsx_window::gestures::{MouseButton, Space};
+    let plain = parse(&args("tap com.example 1 2")).unwrap();
+    assert_eq!(plain.tap, Default::default());
+    let tap = parse(&args(
+        "tap com.example 1 2 --button right --hold 800 --window",
+    ))
+    .unwrap()
+    .tap;
+    assert_eq!(tap.button, Some(MouseButton::Secondary));
+    assert_eq!((tap.hold_ms, tap.space), (Some(800), Space::Window));
+    assert!(
+        parse(&args("tap com.example 1 2 --touch"))
+            .unwrap()
+            .tap
+            .touch
+    );
+    for wrong in [
+        "tap com.example 1 2 --button up",
+        "tap com.example 1 2 --hold long",
+        "launch com.example --touch",
+        "agent tree com.example",
+    ] {
+        assert!(parse(&args(wrong)).is_err(), "{wrong}");
+    }
+}
+
+#[test]
+fn fr45_a_point_of_dsa_screenshot_is_the_point_the_app_gets() {
+    use dsa_host_core::android_api::conformance::sample_task;
+    use dsa_host_core::ime::ImeEvent;
+    use dsa_host_core::input::{buttons, PointerAction, PointerTool};
+    use dsa_host_core::tasks::TaskEvent;
+    use dsx_window::screenshot::FrameCapture;
+    let ((listener, mut connector, user), endpoint) = local_pair();
+    let androids = Arc::new(FakeAndroids::default());
+    let _service = RunningService::start(listener, androids.clone());
+    assert!(dsa(&endpoint, "start").status.success());
+    let android = androids.of(&user).unwrap();
+    let task = sample_task(5, "App");
+    let size = (task.bounds.width(), task.bounds.height());
+    android.publish(TaskEvent::Updated(task));
+
+    // The window manager shows the task at half its size, with one mark on black at (200, 300).
+    let connect = |connector: &mut dyn dsa_transport::Connector| {
+        dsa_host_core::host_api::HostApiClient::connect(connector, "test", Duration::from_secs(10))
+            .unwrap()
+    };
+    let mut watch = connect(&mut *connector)
+        .watch_tasks_as_window_manager()
+        .unwrap();
+    let mut answers = connect(&mut *connector);
+    std::thread::spawn(move || {
+        while let Ok(event) = watch.next(Duration::from_secs(10)) {
+            let Some(TaskEvent::CaptureFrame { capture_id, .. }) = event else {
+                continue;
+            };
+            let frame = FrameCapture::of(capture_id, size, (1, 2), true, || {
+                let mut pixels = [0, 0, 0, 0xff].repeat((size.0 * size.1) as usize);
+                pixels[((300 * size.0 + 200) * 4) as usize] = 0xff;
+                Ok(dsa_host_core::png::encode(
+                    &dsa_host_core::png::Rgba {
+                        width: size.0,
+                        height: size.1,
+                        pixels,
+                    },
+                    false,
+                ))
+            });
+            if answers.answer_capture_frame(&frame).is_err() {
+                return;
+            }
+        }
+    });
+
+    let folder = std::env::temp_dir().join(format!("dsa-cli-shot-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let file = folder.join("app.png");
+    let shot = Command::new(env!("CARGO_BIN_EXE_dsa"))
+        .args(["screenshot", "com.example.app", "-o"])
+        .arg(&file)
+        .args([endpoint_flag(), &endpoint])
+        .output()
+        .expect("running dsa");
+    assert!(shot.status.success(), "{}", stderr(&shot));
+    let image = dsa_host_core::png::decode(&std::fs::read(&file).unwrap()).unwrap();
+    let _ = std::fs::remove_dir_all(&folder);
+    assert_eq!((image.width, image.height), size);
+    let mark = image
+        .pixels
+        .chunks_exact(4)
+        .position(|pixel| pixel[0] == 0xff)
+        .unwrap() as u32;
+    let (x, y) = (mark % size.0, mark / size.0);
+
+    // The mark's place in the picture, and in the window at half the size, is one point.
+    for line in [
+        format!("tap com.example.app {x} {y} --touch"),
+        format!(
+            "tap com.example.app {} {} --window --button right",
+            x / 2,
+            y / 2
+        ),
+    ] {
+        let tap = dsa(&endpoint, &line);
+        assert!(tap.status.success(), "{}", stderr(&tap));
+    }
+    let drag = dsa(&endpoint, "drag com.example.app 1,1;5,1 9,9;5,9 --ms 20");
+    assert!(drag.status.success(), "{}", stderr(&drag));
+    let text = dsa(&endpoint, "text com.example.app hello there");
+    assert!(text.status.success(), "{}", stderr(&text));
+
+    let typed = android.wait_until(Duration::from_secs(10), |android| {
+        android.text.lock().unwrap().first().cloned()
+    });
+    assert_eq!(
+        typed,
+        Some(ImeEvent::Commit {
+            task_id: 5,
+            text: "hello there".into(),
+        })
+    );
+    let pointers = android.pointers.lock().unwrap().clone();
+    let downs: Vec<_> = pointers
+        .iter()
+        .filter(|event| event.action == PointerAction::Down)
+        .collect();
+    assert_eq!(downs.len(), 4, "{pointers:?}");
+    assert_eq!(downs[0].tool, PointerTool::Touch);
+    assert_eq!((downs[0].x, downs[0].y), (200.0, 300.0));
+    assert_eq!(downs[1].buttons, buttons::SECONDARY);
+    assert_eq!((downs[1].x, downs[1].y), (200.0, 300.0));
+    assert_ne!(downs[2].pointer_id, downs[3].pointer_id);
+}
+
+/// `dsa mcp` for the apps of `apps`, as a program runs it.
+fn mcp(endpoint: &str, apps: &[&str]) -> std::process::Child {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_dsa"));
+    command.arg("mcp");
+    for app in apps {
+        command.args(["--app", app]);
+    }
+    command
+        .args([endpoint_flag(), endpoint])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .expect("running dsa mcp")
+}
+
+/// Has `server` call the tool `name`, without waiting for its answer.
+fn mcp_call(server: &mut std::process::Child, name: &str, arguments: serde_json::Value) {
+    use std::io::Write;
+    let call = serde_json::json!({
+        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": { "name": name, "arguments": arguments },
+    });
+    writeln!(server.stdin.as_mut().unwrap(), "{call}").unwrap();
+}
+
+#[test]
+fn fr45_an_mcp_connection_that_ends_lets_go_of_a_finger_it_holds() {
+    use dsa_host_core::android_api::conformance::sample_task;
+    use dsa_host_core::input::PointerAction;
+    use dsa_host_core::tasks::TaskEvent;
+    let ((listener, _, user), endpoint) = local_pair();
+    let androids = Arc::new(FakeAndroids::default());
+    let _service = RunningService::start(listener, androids.clone());
+    assert!(dsa(&endpoint, "start").status.success());
+    let android = androids.of(&user).unwrap();
+    android.publish(TaskEvent::Updated(sample_task(5, "App")));
+    let mut server = mcp(&endpoint, &["com.example.app"]);
+    mcp_call(
+        &mut server,
+        "tap",
+        serde_json::json!({
+            "package": "com.example.app", "x": 1, "y": 1, "touch": true, "hold_ms": 60_000,
+        }),
+    );
+    let action = |place: usize| {
+        android.wait_until(Duration::from_secs(10), |android| {
+            let pointers = android.pointers.lock().unwrap();
+            pointers.get(place).map(|event| event.action)
+        })
+    };
+    assert_eq!(action(0), Some(PointerAction::Down));
+    drop(server.stdin.take());
+    // Long before the hold is over.
+    assert_eq!(action(1), Some(PointerAction::Cancel));
+    assert!(server.wait().unwrap().success());
+}
+
+#[test]
+fn fr45_an_mcp_connection_reads_no_tree_between_its_calls() {
+    use dsa_host_core::accessibility::{GuestAccessibility, Node, TreeUpdate};
+    use dsa_host_core::android_api::conformance::sample_task;
+    use dsa_host_core::tasks::TaskEvent;
+    use std::io::BufRead;
+    let ((listener, _, user), endpoint) = local_pair();
+    let androids = Arc::new(FakeAndroids::default());
+    let _service = RunningService::start(listener, androids.clone());
+    assert!(dsa(&endpoint, "start").status.success());
+    let android = androids.of(&user).unwrap();
+    android.publish(TaskEvent::Updated(sample_task(5, "App")));
+    let mut server = mcp(&endpoint, &["com.example.app"]);
+    let mut answers = std::io::BufReader::new(server.stdout.take().unwrap()).lines();
+    for call in 1..=2 {
+        mcp_call(
+            &mut server,
+            "tree",
+            serde_json::json!({ "package": "com.example.app" }),
+        );
+        let watches = |count: usize| {
+            let seen = android.wait_until(Duration::from_secs(10), |android| {
+                let watches = android.accessibility_watches.lock().unwrap();
+                (watches.len() >= count).then(|| watches.clone())
+            });
+            seen.expect("a word on the watch of the tree")
+        };
+        let begun = call as usize * 2 - 1;
+        assert_eq!(watches(begun).last(), Some(&(5, true)));
+        // An app still opening has no window to read: that is not its tree yet.
+        let opening = TreeUpdate {
+            task_id: 5,
+            epoch: call,
+            full: true,
+            ..Default::default()
+        };
+        let shown = TreeUpdate {
+            roots: vec![1],
+            nodes: vec![Node {
+                id: 1,
+                stable_id: "1f-a".into(),
+                ..Default::default()
+            }],
+            ..opening.clone()
+        };
+        for tree in [opening, shown] {
+            android.publish_accessibility(5, GuestAccessibility::Tree(tree));
+        }
+        let answer = answers.next().unwrap().unwrap();
+        assert!(answer.contains("1f-a"), "{answer}");
+        // The call is answered, and the watch ends with it while the connection stays.
+        assert_eq!(watches(begun + 1).last(), Some(&(5, false)));
+    }
+    drop(server.stdin.take());
+    assert!(server.wait().unwrap().success());
 }
 
 #[test]

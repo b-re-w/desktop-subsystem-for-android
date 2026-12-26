@@ -315,8 +315,10 @@ class HostGraphicsBuildTests(unittest.TestCase):
         self.assertIn("dsx::copy_bands(content_width, content_height);", source)
         self.assertIn("region.srcOffsets[1] = {copy_width, bottom, 1};", source)
         self.assertIn("region.dstOffsets[1] = {copy_width, bottom, 1};", source)
+        # The frame goes to the window as the guest named its display, which also says whether it
+        # holds a secure layer.
         self.assertIn(
-            "presenter.frame_cb(presenter.context, display_id, content_width, content_height);",
+            "presenter.frame_cb(presenter.context, frame.shown_as, content_width, content_height);",
             source,
         )
 

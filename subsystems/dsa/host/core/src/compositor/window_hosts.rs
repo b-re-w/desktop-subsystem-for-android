@@ -832,6 +832,21 @@ mod tests {
                 down: true,
                 press_id: 9,
             },
+            ToHost::Capture {
+                task_id: 11,
+                capture_id: 40,
+                picture: crate::screenshot::WindowPicture::Shown,
+            },
+            ToHost::Capture {
+                task_id: 11,
+                capture_id: 41,
+                picture: crate::screenshot::WindowPicture::Next,
+            },
+            ToHost::Capture {
+                task_id: 11,
+                capture_id: 41,
+                picture: crate::screenshot::WindowPicture::Ended,
+            },
             ToHost::ShownTask {
                 task_id: 12,
                 shown_task_id: 31,

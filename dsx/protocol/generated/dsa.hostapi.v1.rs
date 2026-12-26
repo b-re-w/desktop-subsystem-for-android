@@ -2462,7 +2462,7 @@ pub struct InstalledApps {
 /// A change to the tasks of the caller's Android, sent after the answer to WatchTasks.
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct TaskEvent {
-    #[prost(oneof = "task_event::Body", tags = "1, 2, 3, 4, 5, 7, 6, 8, 9, 10, 11")]
+    #[prost(oneof = "task_event::Body", tags = "1, 2, 3, 4, 5, 7, 6, 8, 9, 10, 11, 12")]
     pub body: ::core::option::Option<task_event::Body>,
 }
 /// Nested message and enum types in `TaskEvent`.
@@ -2500,6 +2500,10 @@ pub mod task_event {
         /// not part of the tasks a late watcher starts from.
         #[prost(message, tag = "11")]
         AppLaunched(super::AppLaunched),
+        /// Read the frame a task's window shows, for TakeScreenshot. It is passed on as it
+        /// comes and is not part of the tasks a late watcher starts from.
+        #[prost(message, tag = "12")]
+        CaptureFrame(super::CaptureFrame),
     }
 }
 /// The answer to ListTasks and WatchTasks: the tasks there are now.
@@ -4305,6 +4309,12 @@ pub struct AccessibilityNode {
     pub pane_title: ::prost::alloc::string::String,
     #[prost(message, optional, tag = "35")]
     pub window: ::core::option::Option<NodeWindow>,
+    /// What names the node for as long as its window and it live, in every tree of the task and
+    /// whoever reads it: Android's own ID of the window and of the node in it. Another epoch or
+    /// watch gives the node the same one, and no other node ever gets it. Empty when the guest
+    /// cannot say.
+    #[prost(string, tag = "36")]
+    pub stable_id: ::prost::alloc::string::String,
 }
 /// A task's accessibility tree, or what changed in it, on a connection that watches it
 /// (WatchAccessibility). A full tree replaces what came before and starts a new epoch; a change
@@ -4376,6 +4386,88 @@ pub struct AccessibilityActionResult {
     pub done: bool,
     #[prost(string, tag = "3")]
     pub error: ::prost::alloc::string::String,
+}
+/// Takes a picture of the window of `task_id`: the frame of its task alone, whole and read from
+/// the task's own buffer, so a window that is covered, minimized or on another monitor gives the
+/// app and nothing else, and a point of the picture is the same point of the task. The window is
+/// not activated, shown or moved. A task that shows a secure screen (a window with FLAG_SECURE,
+/// such as a payment or a password) gives a black picture, as the guest's own screenshots do.
+/// With `scale_only` no picture is taken: the answer gives only `scale`, for a caller that maps
+/// the window's pixels to the task's. Android rests while no window is shown, as when every one is
+/// minimized: this request wakes it, and is answered once the task can be read and takes input
+/// again, so a program that reads a task's tree or sends it input asks this first. Answered with
+/// Screenshot; ERROR_CODE_NO_WINDOW when no window shows the task.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct TakeScreenshot {
+    #[prost(int32, tag = "1")]
+    pub task_id: i32,
+    #[prost(enumeration = "ScreenshotSize", tag = "2")]
+    pub size: i32,
+    #[prost(bool, tag = "3")]
+    pub scale_only: bool,
+}
+/// A picture of an app's window, as a PNG.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct Screenshot {
+    #[prost(bytes = "vec", tag = "1")]
+    pub png: ::prost::alloc::vec::Vec<u8>,
+    #[prost(uint32, tag = "2")]
+    pub width: u32,
+    #[prost(uint32, tag = "3")]
+    pub height: u32,
+    /// The task's size in the guest's pixels.
+    #[prost(uint32, tag = "4")]
+    pub android_width: u32,
+    #[prost(uint32, tag = "5")]
+    pub android_height: u32,
+    /// Window pixels per guest pixel: how the window's pixels and the task's map.
+    #[prost(float, tag = "6")]
+    pub scale: f32,
+    /// Whether the task showed a secure screen, so the picture is black.
+    #[prost(bool, tag = "7")]
+    pub secure: bool,
+}
+/// Service to the window manager, in a TaskEvent: read the frame the window of `task_id` shows
+/// from the task's buffer, and answer with AnswerCaptureFrame naming `capture_id`.
+/// With `scale_only`, no frame is read: the answer gives only the scale the window shows the
+/// task at. With `ended`, the picture `capture_id` is no longer waited for: nothing is answered,
+/// and what the window manager holds for it goes.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct CaptureFrame {
+    #[prost(int32, tag = "1")]
+    pub task_id: i32,
+    #[prost(uint64, tag = "2")]
+    pub capture_id: u64,
+    #[prost(bool, tag = "3")]
+    pub scale_only: bool,
+    #[prost(bool, tag = "4")]
+    pub ended: bool,
+}
+/// The window manager's answer to CaptureFrame: the task's whole frame as a PNG in the task's
+/// pixels, and the scale its window shows it at; or why there is none. The service answers Done.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct AnswerCaptureFrame {
+    #[prost(uint64, tag = "1")]
+    pub capture_id: u64,
+    #[prost(bytes = "vec", tag = "2")]
+    pub png: ::prost::alloc::vec::Vec<u8>,
+    #[prost(uint32, tag = "3")]
+    pub width: u32,
+    #[prost(uint32, tag = "4")]
+    pub height: u32,
+    /// Window pixels per guest pixel.
+    #[prost(float, tag = "5")]
+    pub scale: f32,
+    /// No window shows the task.
+    #[prost(bool, tag = "6")]
+    pub no_window: bool,
+    /// Why the frame could not be read, when it could not.
+    #[prost(string, tag = "7")]
+    pub error: ::prost::alloc::string::String,
+    /// The frame is known to hold no secure layer (a FLAG_SECURE window or a secure surface). When
+    /// unset the answer has the frame's size and no `png`, and the picture is black.
+    #[prost(bool, tag = "8")]
+    pub no_secure_layer: bool,
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct Error {
@@ -4947,7 +5039,7 @@ pub struct Request {
     pub id: u64,
     #[prost(
         oneof = "request::Body",
-        tags = "2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 49, 14, 15, 16, 17, 20, 47, 845, 846, 21, 25, 26, 22, 23, 24, 27, 29, 30, 31, 46, 32, 33, 34, 28, 35, 36, 39, 38, 45, 48, 822, 824, 716, 70, 71, 37, 120, 121, 122, 123, 200, 72, 73, 74, 80, 81, 41, 42, 43, 44, 300, 301, 302, 303, 90, 310, 320, 321, 322, 330, 331, 332, 400, 401, 402, 340, 341, 342, 343, 350, 351, 620, 470, 471, 472, 473, 640, 641, 642, 643, 644, 645, 646, 647, 649, 650, 648, 660, 661, 680, 681, 700, 701, 702, 710, 715, 717, 740, 741, 760, 761, 762, 763, 764, 765, 766, 767, 768, 769, 800, 810, 820, 821, 840, 841, 842, 843, 844, 870, 880, 881, 890, 891, 892, 893, 894"
+        tags = "2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 49, 14, 15, 16, 17, 20, 47, 845, 846, 21, 25, 26, 22, 23, 24, 27, 29, 30, 31, 46, 32, 33, 34, 28, 35, 36, 39, 38, 45, 48, 822, 824, 716, 70, 71, 37, 120, 121, 122, 123, 200, 72, 73, 74, 80, 81, 41, 42, 43, 44, 300, 301, 302, 303, 90, 310, 320, 321, 322, 330, 331, 332, 400, 401, 402, 340, 341, 342, 343, 350, 351, 620, 470, 471, 472, 473, 640, 641, 642, 643, 644, 645, 646, 647, 649, 650, 648, 660, 661, 680, 681, 700, 701, 702, 710, 715, 717, 740, 741, 760, 761, 762, 763, 764, 765, 766, 767, 768, 769, 800, 810, 820, 821, 840, 841, 842, 843, 844, 870, 880, 881, 890, 891, 892, 893, 894, 895, 896"
     )]
     pub body: ::core::option::Option<request::Body>,
 }
@@ -5231,6 +5323,10 @@ pub mod request {
         ServeSharedFolders(super::ServeSharedFolders),
         #[prost(message, tag = "894")]
         IsKernelProcess(super::IsKernelProcess),
+        #[prost(message, tag = "895")]
+        TakeScreenshot(super::TakeScreenshot),
+        #[prost(message, tag = "896")]
+        AnswerCaptureFrame(super::AnswerCaptureFrame),
     }
 }
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -5239,7 +5335,7 @@ pub struct Response {
     pub id: u64,
     #[prost(
         oneof = "response::Body",
-        tags = "2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 80, 17, 18, 300, 90, 320, 321, 330, 332, 400, 401, 340, 341, 620, 621, 622, 623, 660, 700, 740, 760, 763, 767, 840, 841, 890, 891, 894"
+        tags = "2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 80, 17, 18, 300, 90, 320, 321, 330, 332, 400, 401, 340, 341, 620, 621, 622, 623, 660, 700, 740, 760, 763, 767, 840, 841, 890, 891, 894, 895"
     )]
     pub body: ::core::option::Option<response::Body>,
 }
@@ -5333,6 +5429,8 @@ pub mod response {
         JoinedApp(super::JoinedApp),
         #[prost(message, tag = "894")]
         KernelProcess(super::KernelProcess),
+        #[prost(message, tag = "895")]
+        Screenshot(super::Screenshot),
     }
 }
 /// The one message type on the wire. Each frame carries exactly one.
@@ -6978,6 +7076,35 @@ impl NodeAction {
             "NODE_ACTION_SET_PROGRESS" => Some(Self::SetProgress),
             "NODE_ACTION_SHOW_ON_SCREEN" => Some(Self::ShowOnScreen),
             "NODE_ACTION_SCROLL_TO_POSITION" => Some(Self::ScrollToPosition),
+            _ => None,
+        }
+    }
+}
+/// The size a picture of an app's window comes in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum ScreenshotSize {
+    /// The guest's pixels as they are.
+    Android = 0,
+    /// Fitted to the size the window shows the app at.
+    Window = 1,
+}
+impl ScreenshotSize {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Android => "SCREENSHOT_SIZE_ANDROID",
+            Self::Window => "SCREENSHOT_SIZE_WINDOW",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "SCREENSHOT_SIZE_ANDROID" => Some(Self::Android),
+            "SCREENSHOT_SIZE_WINDOW" => Some(Self::Window),
             _ => None,
         }
     }
