@@ -5,10 +5,13 @@
 #include <linux/types.h>
 #include <asm/setup.h>
 
-/* A function of the host's, by the name the module imports it with, and one of the kernel's. */
+/*
+ * A function of the host's, by the name the module imports it with, and one of the kernel's, which the
+ * host calls by the name it has here: wasm-ld keeps no other name of it from one link to the next.
+ */
 #define HOSTED_IMPORT(name)	\
 	__attribute__((import_module("host"), import_name(name)))
-#define HOSTED_EXPORT(name)	__attribute__((export_name(name), used))
+#define HOSTED_EXPORT(name)	__attribute__((export_name(#name), used))
 
 /*
  * What the host writes before it enters the kernel, at the address hosted_boot() gives. The host

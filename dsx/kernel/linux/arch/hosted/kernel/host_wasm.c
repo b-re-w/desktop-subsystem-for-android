@@ -24,12 +24,12 @@ static struct hosted_boot boot;
 /* The waiting interrupts of each processor. The host's Workers set them and wake the processor. */
 static unsigned long pending[NR_CPUS];
 
-HOSTED_EXPORT("boot") struct hosted_boot *hosted_boot(void)
+HOSTED_EXPORT(hosted_boot) struct hosted_boot *hosted_boot(void)
 {
 	return &boot;
 }
 
-HOSTED_EXPORT("pending") unsigned long *hosted_pending(void)
+HOSTED_EXPORT(hosted_pending) unsigned long *hosted_pending(void)
 {
 	return pending;
 }
