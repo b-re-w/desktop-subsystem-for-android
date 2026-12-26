@@ -38,6 +38,10 @@ enum hosted_spent_why {
 	HOSTED_SPENT_FAULT,
 	/* A flush: of the whole address space, of a range of it, of one page. */
 	HOSTED_SPENT_FLUSH_ALL,
+	/* One of an address space that others change at the same time. */
+	HOSTED_SPENT_FLUSH_BESIDE,
+	/* One of an address space that nobody uses any more. */
+	HOSTED_SPENT_FLUSH_ENDED,
 	HOSTED_SPENT_FLUSH_RANGE,
 	HOSTED_SPENT_FLUSH_PAGE,
 	/* Anything else, as memory a driver gives or the end of a run. */
@@ -85,8 +89,8 @@ u64 hosted_spent_now(void);
 void hosted_spent_did(enum hosted_spent_what what, u64 since);
 void hosted_spent_reached(unsigned long count, bool write, u64 since);
 /*
- * The host was told of `pages` pages that are there, in `runs` calls that also tell of those that
- * are not, and `known` pages were passed over as it knew them.
+ * The tables were gone through once: the host was told of `pages` pages that are there, in `runs` calls
+ * that also tell of those that are not, and `known` pages were passed over as it knew them.
  */
 void hosted_spent_told(enum hosted_spent_why why, unsigned long runs, unsigned long pages,
 		       unsigned long known);
@@ -100,6 +104,8 @@ void hosted_spent_touched(pte_t before, pte_t after, bool anonymous, bool write,
 pte_t hosted_page_entry(struct mm_struct *mm, unsigned long address);
 /* How many pages the host was told of for `why` since the start, and how many it was known to know. */
 void hosted_spent_told_of(enum hosted_spent_why why, u64 *pages, u64 *known);
+/* How often the tables were gone through for `why` since the start. */
+u64 hosted_spent_told_times(enum hosted_spent_why why);
 
 /* Says all of it in the kernel's log, since the start. */
 void hosted_spent_say(void);
@@ -151,6 +157,11 @@ static inline void hosted_spent_told_of(enum hosted_spent_why why, u64 *pages, u
 {
 	*pages = 0;
 	*known = 0;
+}
+
+static inline u64 hosted_spent_told_times(enum hosted_spent_why why)
+{
+	return 0;
 }
 
 #endif

@@ -9,7 +9,7 @@
  *
  *   hosted_spent: call 257: 68925 times, ran 1500000 us, waited 90000 us for a processor, slept 700000 us in 9000 of them
  *   hosted_spent: call 257 had the host: read up to 8 bytes 400000 in 900000 us, copied a page ...
- *   hosted_spent: told of a fault: 300000 calls, 900000 pages, 0 known
+ *   hosted_spent: told of a fault: 250000 times, 300000 calls, 900000 pages, 0 known
  *   hosted_spent: touched: new pages 50000, copied 9000, there but not used before 400 ...
  *   hosted_spent: memcpy: 5000000 times up to 64 bytes, 200000 less than a page, 90000 pages, 600 MiB
  */
@@ -56,6 +56,7 @@ struct row {
 };
 
 struct told {
+	u64 times;
 	u64 runs;
 	u64 pages;
 	u64 known;
@@ -97,6 +98,8 @@ static const char *const what_names[HOSTED_SPENT_WHATS] = {
 static const char *const why_names[HOSTED_SPENT_WHYS] = {
 	[HOSTED_SPENT_FAULT]		= "a fault",
 	[HOSTED_SPENT_FLUSH_ALL]	= "a flush of all",
+	[HOSTED_SPENT_FLUSH_BESIDE]	= "a flush beside another",
+	[HOSTED_SPENT_FLUSH_ENDED]	= "a flush at the end",
 	[HOSTED_SPENT_FLUSH_RANGE]	= "a flush of a range",
 	[HOSTED_SPENT_FLUSH_PAGE]	= "a flush of a page",
 	[HOSTED_SPENT_OTHER]		= "something else",
@@ -243,6 +246,7 @@ void hosted_spent_told(enum hosted_spent_why why, unsigned long runs, unsigned l
 
 	local_irq_save(flags);
 	one = this_cpu_ptr(&told[why]);
+	one->times++;
 	one->runs += runs;
 	one->pages += pages;
 	one->known += known;
@@ -257,6 +261,7 @@ static struct told told_of(enum hosted_spent_why why)
 	for_each_possible_cpu(cpu) {
 		const struct told *theirs = &per_cpu(told[why], cpu);
 
+		all.times += READ_ONCE(theirs->times);
 		all.runs += READ_ONCE(theirs->runs);
 		all.pages += READ_ONCE(theirs->pages);
 		all.known += READ_ONCE(theirs->known);
@@ -270,6 +275,11 @@ void hosted_spent_told_of(enum hosted_spent_why why, u64 *pages, u64 *known)
 
 	*pages = all.pages;
 	*known = all.known;
+}
+
+u64 hosted_spent_told_times(enum hosted_spent_why why)
+{
+	return told_of(why).times;
 }
 
 /*
@@ -404,8 +414,8 @@ void hosted_spent_say(void)
 	for (why = 0; why < HOSTED_SPENT_WHYS; why++) {
 		struct told all = told_of(why);
 
-		pr_info("hosted_spent: told of %s: %llu calls, %llu pages, %llu known\n",
-			why_names[why], all.runs, all.pages, all.known);
+		pr_info("hosted_spent: told of %s: %llu times, %llu calls, %llu pages, %llu known\n",
+			why_names[why], all.times, all.runs, all.pages, all.known);
 	}
 	say_bytes();
 }
