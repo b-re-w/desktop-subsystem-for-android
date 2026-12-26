@@ -236,6 +236,48 @@ pub(super) fn is_there(page: u64) -> bool {
     done != 0 && read == 1
 }
 
+/// How many bytes the processor's registers take that its system saves with `xsave`, all of which Windows
+/// writes on the stack of a thread as it reports an exception to it. AMX alone has 8 KiB.
+#[cfg(target_arch = "x86_64")]
+pub(super) fn registers_len() -> u64 {
+    use std::arch::x86_64::{__cpuid, __cpuid_count};
+    const STATES: u32 = 0xd;
+    match __cpuid(0).eax {
+        most if most >= STATES => __cpuid_count(STATES, 0).ebx.into(),
+        _ => 0,
+    }
+}
+
+/// An ARM64 processor's vector registers are the 128-bit ones here, which are in the context itself.
+#[cfg(target_arch = "aarch64")]
+pub(super) fn registers_len() -> u64 {
+    0
+}
+
+/// A kernel's stack is 16 KiB. The report is the registers, the context of 1.2 KiB and a few hundred bytes,
+/// and what takes it needs 2 KiB or more, so half of a stack is what is left for the registers beside the
+/// calls of the kernel's that led to the touch.
+pub(super) fn reports_are_long() -> bool {
+    registers_len() > 8 << 10
+}
+
+/// The host's kernel copies, for which memory that is not there is an error and no exception.
+pub(super) fn try_copy(to: u64, from: u64, length: u64) -> bool {
+    let mut read = 0usize;
+    // SAFETY: the host looks at both ranges itself, and the kernel says that the bytes at `to` are its to
+    // write.
+    let done = unsafe {
+        ReadProcessMemory(
+            GetCurrentProcess(),
+            from as *const c_void,
+            to as *mut c_void,
+            length as usize,
+            &mut read,
+        )
+    };
+    done != 0 && read as u64 == length
+}
+
 /// Writes what the exception was to the standard error, and what is on the thread's stack.
 fn tell(record: &EXCEPTION_RECORD, context: &CONTEXT) {
     let Some(mut last) = Last::words() else {

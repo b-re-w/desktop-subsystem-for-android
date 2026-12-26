@@ -1340,6 +1340,17 @@ struct hosted_host {
 	 * a file keeps its room until one call clears the whole of it, or 0.
 	 */
 	unsigned long cleared_as_one;
+	/*
+	 * 1 where the host writes so much of a touch that found nothing on the stack it was made on that a kernel's
+	 * stack may not hold it: Windows, on a processor whose registers take many KiB. The kernel has the host
+	 * copy with memory_try then what it is not sure of, and touches nothing of that itself.
+	 */
+	unsigned long memory_tries;
+	/*
+	 * Copies `length` bytes in this process from address `from` to address `to`. 1 when all are there, and 0
+	 * when some could not be read or written; those before may have been copied then.
+	 */
+	unsigned long (*memory_try)(unsigned long to, unsigned long from, unsigned long length);
 };
 
 #endif

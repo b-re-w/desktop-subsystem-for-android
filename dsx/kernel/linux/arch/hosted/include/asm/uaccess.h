@@ -39,7 +39,7 @@ bool hosted_page_readable(unsigned long address);
  */
 int hosted_user_page_again(unsigned long address);
 
-/* Copies memory of the kernel that may not be there: 0, or -EFAULT (mm/maccess_<cpu>.S). */
+/* Copies memory of the kernel that may not be there: 0, or -EFAULT (mm/maccess.c). */
 int hosted_try_copy(void *to, const void *from, unsigned long count);
 /* Puts `new` in the word if it holds `*old`; what it held goes to `*old`. 0, or -EFAULT. */
 int hosted_try_cmpxchg(u32 *word, u32 *old, u32 new);

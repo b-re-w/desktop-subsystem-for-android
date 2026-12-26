@@ -1066,3 +1066,10 @@ call reach_drops(index: u64) -> u64
 /// What file_clear returns for a file that it clears, which the host says before it cleared any: how much of
 /// a file keeps its room until one call clears the whole of it, or 0.
 value cleared_as_one u64
+/// 1 where the host writes so much of a touch that found nothing on the stack it was made on that a kernel's
+/// stack may not hold it: Windows, on a processor whose registers take many KiB. The kernel has the host
+/// copy with memory_try then what it is not sure of, and touches nothing of that itself.
+value memory_tries u64
+/// Copies `length` bytes in this process from address `from` to address `to`. 1 when all are there, and 0
+/// when some could not be read or written; those before may have been copied then.
+call memory_try(to: u64, from: u64, length: u64) -> u64

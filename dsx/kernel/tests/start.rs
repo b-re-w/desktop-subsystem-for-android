@@ -1066,8 +1066,50 @@ fn nfr5_a_kernel_brings_what_its_touch_found_missing_and_the_touch_is_done_again
     let deepest = deepest.expect("one goes on");
     println!("a touch goes on with {deepest} bytes of its stack free");
     // The handler of a signal has a stack of its own, and the record is all the kernel's one has to hold.
-    let wanted = if cfg!(windows) { 12 << 10 } else { 1 << 10 };
+    #[cfg(not(windows))]
+    let wanted = 1 << 10;
+    // Windows writes the context of 1232 bytes, a few words, and the registers as `xsave` lays them out,
+    // which is all that differs from one processor to the next: 832 bytes with AVX, 2.6 KiB with AVX-512,
+    // and 11 KiB with AMX. What takes the report has 4 KiB, with the step of 1 KiB above.
+    #[cfg(windows)]
+    let wanted = {
+        let registers = std::arch::x86_64::__cpuid_count(0xd, 0).ebx as u16;
+        println!("the processor's registers take {registers} bytes");
+        1232 + 32 + registers + (4 << 10)
+    };
     assert!(deepest <= wanted, "{deepest} bytes are too many");
+}
+
+/// The host copies for a kernel whose stack may be too short for a report. What is not there is no fault
+/// then: there is nothing to write on the stack at all.
+#[cfg(windows)]
+#[test]
+fn nfr5_the_host_copies_what_may_not_be_there_without_a_fault() {
+    let _alone = alone();
+    #[rustfmt::skip]
+    let code = [
+        0x48, 0x83, 0xec, 0x08, // sub rsp, 8
+        0x48, 0x89, 0xfb, // mov rbx, rdi
+        0x48, 0x8b, 0x3b, // mov rdi, [rbx]: where its memory is
+        0x48, 0x8d, 0xbf, 0x00, 0xc0, 0, 0, // lea rdi, [rdi + 0xc000]
+        0xbe, 0x00, 0x10, 0, 0, // mov esi, 0x1000
+        0xba, 0x08, 0, 0, 0, // mov edx, 8
+        0xff, 0x93, low("memory_try"), high("memory_try"), 0, 0, // call [rbx + memory_try]
+        0x41, 0x89, 0xc4, // mov r12d, eax
+        0x48, 0x8b, 0x3b, // mov rdi, [rbx]
+        0x48, 0x8d, 0xbf, 0x00, 0xc0, 0, 0, // lea rdi, [rdi + 0xc000]
+        0x48, 0x89, 0xde, // mov rsi, rbx: the table's first word
+        0xba, 0x08, 0, 0, 0, // mov edx, 8
+        0xff, 0x93, low("memory_try"), high("memory_try"), 0, 0, // call [rbx + memory_try]
+        0x41, 0x8d, 0x3c, 0x44, // lea edi, [r12 + rax * 2]
+        0x48, 0x8b, 0x0b, // mov rcx, [rbx]
+        0x48, 0x2b, 0x89, 0x00, 0xc0, 0, 0, // sub rcx, [rcx + 0xc000]: 0 when it was copied
+        0x01, 0xcf, // add edi, ecx
+        0xff, 0x93, low("halt"), high("halt"), 0, 0, // call [rbx + halt]
+        0x0f, 0x0b, // ud2
+    ];
+    let ended = run(&image_of(&code), &options(), &mut |_| {}).unwrap();
+    assert_eq!(ended, Ended::Halted(2));
 }
 
 #[test]
