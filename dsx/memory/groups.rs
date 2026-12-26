@@ -67,6 +67,7 @@ impl Groups {
 
     /// Whether the host page at byte `group` of the range waits for its other guest pages, or
     /// went back: something is to be done before all of it may be written.
+    #[cfg(test)]
     pub(crate) fn pending(&self, group: u64) -> bool {
         self.marks[(group / self.host_page()) as usize] != 0
     }

@@ -5,6 +5,7 @@
 resolver = "2"
 members = [
     "guest/ext4",
+    "guest/logd",
     "guest/channeld",
     "host/core",
     "host/kernel",
@@ -45,6 +46,7 @@ dsa-transport = { path = "../../dsx/protocol/transport", package = "dsx-transpor
 dsa-protocol-schema = { path = "../../dsx/protocol/schema", package = "dsx-protocol-schema" }
 dsa-protocol = { path = "../../dsx/protocol", package = "dsx-protocol" }
 dsa-ext4 = { path = "guest/ext4" }
+dsa-logd = { path = "guest/logd" }
 dsa-host-core = { path = "host/core" }
 dsa-host-windows-base = { path = "host/platform/windows/base" }
 prost = "0.14"

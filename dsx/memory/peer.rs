@@ -9,14 +9,14 @@
 #[cfg_attr(target_os = "macos", path = "peer.macos.rs")]
 mod host;
 
-#[cfg(target_os = "macos")]
-pub use host::meet;
 #[cfg(windows)]
 pub use host::Right;
+#[cfg(target_os = "macos")]
+pub use host::{meet, Pieces};
 use std::io::Result;
 #[cfg(windows)]
 use std::os::windows::io::AsHandle;
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 use std::process::Child;
 
 /// A process this one started.
@@ -46,12 +46,22 @@ impl Peer {
         self.0.give(handle, right)
     }
 
-    /// The process `child` is, which meets this one over Mach once and is answered then with
-    /// `entries`, those of a pool of `len` bytes: no port reaches a process another way. The
-    /// peer's own pages are reached from then on.
+    /// The process `id`, a child of this one, which meets it over Mach once and is answered then
+    /// with the piece of `pool` at `at`: no port reaches a process another way. The peer's own
+    /// pages are reached from then on. Returns the piece's number too ([`crate::Pool::piece`]).
     #[cfg(target_os = "macos")]
-    pub fn meet(child: &Child, entries: &[u32], len: u64) -> Result<Self> {
-        host::Peer::meet(child, entries, len).map(Self)
+    pub fn meet(id: u32, pool: &crate::Pool, at: u64) -> Result<(Self, u64)> {
+        host::Peer::meet(id, pool, at).map(|(peer, made)| (Self(peer), made))
+    }
+
+    /// Sends the peer the piece of `pool` at `at`, which the change queued after this tells of
+    /// ([`crate::Change::Give`]). Returns the number it is sent as, for that change, and the
+    /// piece's own number. It never waits: it fails with [`std::io::ErrorKind::WouldBlock`] while
+    /// the peer has not met this process, or has as many pieces to take as the host keeps for
+    /// it, which it takes when it applies its changes.
+    #[cfg(target_os = "macos")]
+    pub fn send_piece(&self, pool: &crate::Pool, at: u64) -> Result<(u64, u64)> {
+        self.0.send_piece(pool, at)
     }
 
     /// Makes a handle of this process's own to what the peer's `handle` names, with the same

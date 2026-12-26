@@ -24,6 +24,7 @@
 //! - [`host_paths`]: where the host keeps its files, a port each platform fills in.
 //! - [`host_virtualization`]: what keeps the computer's hypervisor from running, as the host
 //!   read it, and the words that name only those causes.
+//! - [`first_boot`]: whether Android has ever opened the data in a user's disk.
 //! - [`tasks`]: the guest's app tasks, which the session keeps and hands on.
 //! - [`localhost_ports`]: the ports of Android's apps the user opened at the host's localhost.
 //! - [`input`]: pointer input in a task's window, as the guest task receives it.
@@ -284,6 +285,7 @@ pub mod direct_mapped_disk;
 pub mod erofs;
 pub mod erofs_read;
 pub mod files;
+pub mod first_boot;
 pub mod folder_keeper;
 pub mod host_volume;
 pub use dsx_window::flyout;

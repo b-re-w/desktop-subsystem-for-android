@@ -49,6 +49,7 @@ use dsx_process::contain::{Contained, Container};
 use dsx_process::hypervisor::Unusable;
 
 use crate::kernel_link::{place, Form, KernelProcess};
+use crate::log_reader::LogReaderPlace;
 
 /// The name of the container the kernel runs in.
 pub const KERNEL_CONTAINER: &str = "dsa-kernel";
@@ -227,6 +228,8 @@ pub struct KernelSetup {
     pub link_folders: Vec<PathBuf>,
     /// The options that name the host's own devices as the user knows them, each with its value.
     pub names: Vec<(&'static str, String)>,
+    /// Where the service reaches logd's reader socket through the kernel's process.
+    pub log_reader: LogReaderPlace,
     /// What else of the host the kernel reads for its devices, where the host has it.
     pub reads: Vec<PathBuf>,
     /// The sockets of the host's other programs that the kernel's devices connect to, where the
@@ -260,6 +263,8 @@ pub struct KernelLauncher {
 }
 
 struct Running {
+    /// The address of this start's Android.
+    address: String,
     kernel: Arc<Contained>,
     /// The folder of the user's disk, whose volume `volume_watch` watches once Android has booted.
     #[cfg(target_os = "macos")]
@@ -495,9 +500,10 @@ impl KernelLauncher {
         };
         let setup = &self.setup;
         let as_user = setup.as_user.as_ref();
+        let start = new_id()?;
         let mut first = BootFolder {
             files: None,
-            folder: setup.boot_dir.join(new_id()?),
+            folder: setup.boot_dir.join(&start),
             as_user: setup.as_user.clone(),
         };
         let first_files = first.folder.join("first-files");
@@ -540,6 +546,8 @@ impl KernelLauncher {
                 by_service: false,
             }),
             links: &setup.links,
+            // Who reads Android's log reads it from logd through the kernel, with nothing between.
+            reaches: &[setup.log_reader.reach()],
             names: &setup.names,
             data_disk: data_disk_key.is_some(),
             last_lines: last_lines.as_deref().and_then(Path::to_str),
@@ -639,6 +647,7 @@ impl KernelLauncher {
         // The thread waits for this alone, so it is there to take it.
         let _ = follow.send((Arc::clone(&kernel), first));
         Ok(Running {
+            address: setup.log_reader.address(&start),
             kernel,
             #[cfg(target_os = "macos")]
             user_folder: user_folder(&boot.folders),
@@ -864,9 +873,10 @@ impl GuestLauncher for KernelLauncher {
         self.record.agent_refused_for_keys()
     }
 
-    /// The programs beside the service find the kernel by the sockets in the user's folder.
+    /// Which start of Android runs, and where the service reaches logd's reader socket of it. The
+    /// programs beside the service find the kernel by the sockets in the user's folder.
     fn vm_id(&self) -> Option<String> {
-        None
+        Some(self.running.as_ref()?.address.clone())
     }
 
     /// The renderer is told no cap here: it takes what the guest lends it.
@@ -935,6 +945,10 @@ mod tests {
             links: Vec::new(),
             link_folders: Vec::new(),
             names: Vec::new(),
+            log_reader: LogReaderPlace {
+                folder: folder.join("boots"),
+                keeper: dsx_kernel::links::Keeper::User,
+            },
             reads: Vec::new(),
             sockets: Vec::new(),
             as_user: None,

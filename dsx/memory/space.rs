@@ -106,8 +106,9 @@ pub enum Change {
     /// waits for that. The page is mapped by a change after this one, if at all.
     Copy { at: u64, from: u64 },
     /// The process is given the piece of the pool that holds `at` ([`crate::Pool::piece`]):
-    /// `handle` is its own handle of it, which it is to close. It comes before any change that has
-    /// the process reach a page of that piece.
+    /// `handle` is its own handle of it, which it is to close, or on macOS the number it was sent
+    /// as ([`crate::Peer::send_piece`]). It comes before any change that has the process reach a
+    /// page of that piece.
     Give { at: u64, handle: u64 },
     /// The process lets go of the piece of the pool that holds `at`. Nothing of it is attached
     /// any more.

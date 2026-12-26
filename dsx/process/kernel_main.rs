@@ -4,7 +4,8 @@
 //! [--folder <name>=<path>]... [--own-folder <name>=<path>]... [--own-folders-in <folder>]
 //! [--admissions <place>]
 //! [--offered <place> | --service-offered <place>] [--link <name>=<place>]...
-//! [--service-link <name>=<place>]... [--link-memory <name>=<read|write>]... [--memory <MiB>]
+//! [--service-link <name>=<place>]... [--link-memory <name>=<read|write>]...
+//! [--reach <place>=<path>[,drops][,service]]... [--memory <MiB>]
 //! [--power-button] [--orders] [--localhost] [--kernel-inside] [--crash-watch] [--first-files <archive>] [<the devices' names>]...
 //! [--disk-key <disk>]... [--last-lines <file>] <kernel image> [command line]`. The process ends with the code the kernel
 //! halted with, or with another of [`code`]'s after saying why. Each subsystem ships this program under its
@@ -49,6 +50,14 @@
 //! `--link-memory` says that the program given by that name (with `--link` or `--service-link`)
 //! takes the memory a program of the guest makes for its connection, for reading alone or for
 //! writing too: it is given those pieces of memory and nothing else (`dsx_kernel::links::lent`).
+//! `--reach` lets this program's user and the host's service connect to the guest's Unix socket at
+//! `path` through this process: the kernel connects each connection that comes to `place` (a
+//! named pipe of this process's on Windows, by its name under `\\.\pipe\LOCAL\`; a Unix socket at
+//! that path on Linux) to that socket itself, and nothing stands between the two
+//! (`dsx_kernel::links::Reach`). With `,drops`, a connection to a socket that keeps its messages
+//! apart drops the oldest messages rather than hold the guest's program back, once what waits for
+//! the host is full, and tells the host how many. With `,service`, only the host's service may
+//! connect, which hands the connection on to whom it may; this program's user cannot.
 //!
 //! `--memory` says how much memory the kernel has, 64 MiB when it is not given. The host computer
 //! gives a page when it is first used. `--map-range` says how many addresses the kernel may map
@@ -127,7 +136,7 @@ use crate::devices::{self, Names};
 use crate::orders::{code, Order};
 use crate::programs::Kernel;
 use dsx_kernel::fault::{Fault, FaultKind};
-use dsx_kernel::links::{Keeper, Program};
+use dsx_kernel::links::{Keeper, Program, Reach};
 use dsx_kernel::start::{Connect, EVERY_DRIVE};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -158,6 +167,8 @@ pub struct Command {
     pub offered: Option<(String, Keeper)>,
     /// The host's programs the guest connects to.
     pub links: Vec<Program>,
+    /// The guest's sockets that programs of the host connect to.
+    pub reaches: Vec<Reach>,
     /// The kernel's memory, in MiB.
     pub memory: usize,
     /// The addresses the kernel may map other memory in, in MiB.
@@ -206,6 +217,7 @@ impl Command {
             nodes: Vec::new(),
             offered: None,
             links: Vec::new(),
+            reaches: Vec::new(),
             memory: 64,
             map_range: 1024,
             memory_in: None,
@@ -317,6 +329,11 @@ impl Command {
                         lent.push((name.to_owned(), access));
                         Some(())
                     }),
+                Some("--reach") => arguments
+                    .next()
+                    .as_deref()
+                    .and_then(|reach| Reach::from_argument(reach.to_str()?))
+                    .map(|reach| command.reaches.push(reach)),
                 Some("--device") => arguments
                     .next()
                     .and_then(|node| std::path::absolute(node).ok())
@@ -399,7 +416,7 @@ pub fn usage(name: &str) -> String {
          [--offered <place> | --service-offered <place>] \
          [--link <name>=<place>]... \
          [--service-link <name>=<place>]... [--link-memory <name>=<read|write>]... \
-         [--memory <MiB>] [--map-range <MiB>] [--memory-in <folder>] [--power-button] [--orders] [--localhost] \
+         [--reach <place>=<path>[,drops][,service]]... [--memory <MiB>] [--map-range <MiB>] [--memory-in <folder>] [--power-button] [--orders] [--localhost] \
          [--kernel-inside] [--crash-watch] \
          [--first-files <archive>] {} [--disk-key <disk>]... [--last-lines <file>] <kernel image> [command line]",
         host::NAME_USAGE
@@ -414,6 +431,8 @@ struct Reaches<'a> {
     first_files: Option<&'a Path>,
     /// What the devices read of the host's ([`host::read_by_devices`]).
     devices: Option<&'a Path>,
+    /// The guest's sockets that programs of the host connect to.
+    sockets: &'a [Reach],
     /// Folders of the host's system for the guest to mount.
     system: &'a [(String, PathBuf)],
     /// Nodes of the host's drivers.
@@ -449,6 +468,7 @@ fn inside(
         first_files,
         devices,
         system,
+        sockets,
         nodes,
         services,
         offered,
@@ -559,6 +579,10 @@ fn inside(
             Keeper::Service => "--service-offered",
         };
         arguments.extend([option.to_owned(), place.to_owned()]);
+    }
+    for reach in sockets {
+        arguments.push("--reach".to_owned());
+        arguments.push(reach.argument());
     }
     if localhost {
         arguments.push("--localhost".to_owned());
@@ -919,6 +943,7 @@ pub fn run(program: &Kernel<'_>, test_words: &str) -> u32 {
         nodes,
         offered,
         links,
+        reaches,
         memory,
         map_range,
         memory_in,
@@ -969,6 +994,7 @@ pub fn run(program: &Kernel<'_>, test_words: &str) -> u32 {
                 guest_program: &guest_program,
                 first_files: first_files.as_deref().map(Path::new),
                 devices: host::read_by_devices(&names),
+                sockets: &reaches,
                 system: &system,
                 nodes: &nodes,
                 services: [
@@ -1067,6 +1093,7 @@ pub fn run(program: &Kernel<'_>, test_words: &str) -> u32 {
         localhost: (rules.clone())
             .map(|rules| dsx_kernel::localhost::Localhost::new(rules, host::opens())),
         keeps: host::keeps(),
+        reaches,
         first_files,
         // Its other processors may wait for ever for the one that is gone.
         on_fault: Some(|fault| {

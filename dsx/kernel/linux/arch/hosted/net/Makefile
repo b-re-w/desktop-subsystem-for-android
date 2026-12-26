@@ -6,6 +6,10 @@ obj-y += graphics_memory_test.o
 else
 obj-$(CONFIG_NET) += graphics_memory.o
 endif
+# Only with af_unix built in: the interrupt calls it.
+ifeq ($(CONFIG_UNIX),y)
+obj-y += reach.o
+endif
 obj-$(CONFIG_INET) += socket.o datagram.o echo.o groups.o names.o network.o packet.o \
 			forward.o forward_tcp.o
 obj-$(CONFIG_INET_DIAG) += diag.o

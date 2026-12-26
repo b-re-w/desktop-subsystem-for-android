@@ -5,16 +5,42 @@
 //! right to the port maps the same pages, so the kernel's process and a guest process share
 //! memory through it, and the right is all that is handed over. The process that makes an entry
 //! "ledger tagged" owns its pages, until another takes them over ([`own`]): the host counts them in
-//! that process's footprint, once, however many processes map them. Pages nobody touched take no memory.
+//! that process's footprint, once, however many processes map them. Pages nobody touched take no
+//! memory, and the memory of the others is the host's again as soon as the last mapping of the entry
+//! and the last right to it are gone.
+//!
+//! What is mapped already is named by another kind of port ([`share`]), which another process maps
+//! the same memory by, and is mapped a second time in this process without one ([`remap_at`]).
 
 use std::io::{Error, ErrorKind, Result};
 
 /// A Mach port's name in this process.
 pub(crate) type Port = u32;
 
-/// The most one entry holds. The host keeps an object of shared memory at 4 GiB at most, so a
-/// larger range is several entries, each a whole number of the pool's pieces.
-pub(crate) const ENTRY: u64 = (4 << 30) - crate::VIEW;
+/// One send right of this process's, let go of when this goes.
+pub(crate) struct Right(Port);
+
+impl Right {
+    /// The right to `port`, which is the result's from now on.
+    pub(crate) fn of(port: Port) -> Self {
+        Self(port)
+    }
+
+    pub(crate) fn port(&self) -> Port {
+        self.0
+    }
+
+    /// The port, whose right is the caller's from now on.
+    pub(crate) fn into_port(self) -> Port {
+        std::mem::ManuallyDrop::new(self).0
+    }
+}
+
+impl Drop for Right {
+    fn drop(&mut self) {
+        release(self.0);
+    }
+}
 
 const KERN_SUCCESS: i32 = 0;
 const KERN_NO_SPACE: i32 = 3;
@@ -28,6 +54,11 @@ pub(crate) const VM_PROT_EXECUTE: i32 = 0x4;
 const NAMED_CREATE: i32 = 0x02_0000;
 /// `MAP_MEM_LEDGER_TAGGED`: the task that makes the entry owns its pages.
 const LEDGER_TAGGED: i32 = 0x00_2000;
+/// `MAP_MEM_VM_SHARE`: the entry is what is mapped in a range of a map, to be mapped again.
+const VM_SHARE: i32 = 0x40_0000;
+/// What [`access_at`] asks of a mapping (`VM_REGION_BASIC_INFO_64`), and the words of its answer.
+const BASIC_INFO: i32 = 9;
+const BASIC_INFO_WORDS: usize = 9;
 
 const VM_FLAGS_FIXED: i32 = 0x0000;
 const VM_FLAGS_ANYWHERE: i32 = 0x0001;
@@ -57,6 +88,28 @@ extern "C" {
         current: i32,
         most: i32,
         inheritance: u32,
+    ) -> i32;
+    fn mach_vm_remap(
+        target: Port,
+        address: *mut u64,
+        size: u64,
+        mask: u64,
+        flags: i32,
+        source: Port,
+        from: u64,
+        copy: i32,
+        current: *mut i32,
+        most: *mut i32,
+        inheritance: u32,
+    ) -> i32;
+    fn mach_vm_region(
+        target: Port,
+        address: *mut u64,
+        size: *mut u64,
+        flavor: i32,
+        info: *mut i32,
+        count: *mut u32,
+        object: *mut Port,
     ) -> i32;
     fn mach_port_deallocate(task: Port, name: Port) -> i32;
     fn mach_memory_entry_ownership(entry: Port, owner: Port, tag: i32, flags: i32) -> i32;
@@ -128,26 +181,99 @@ pub(crate) fn own(entry: Port) -> Result<()> {
     }
 }
 
-/// Makes entries for `len` bytes, each [`ENTRY`] bytes but the last, which has the rest.
-pub(crate) fn make_entries(len: u64, run: bool) -> Result<Vec<Port>> {
-    let mut entries = Vec::new();
-    let mut at = 0;
-    while at < len {
-        match make_entry(ENTRY.min(len - at), run) {
-            Ok(entry) => entries.push(entry),
-            Err(error) => {
-                entries.into_iter().for_each(release);
-                return Err(error);
-            }
-        }
-        at += ENTRY;
+/// A port that names the `len` bytes mapped at `at` in this process, by which another maps the
+/// same memory to be read and written. They stay for whoever holds it, also once nothing is mapped
+/// at `at` any more.
+pub(crate) fn share(at: *mut u8, len: u64) -> Result<Right> {
+    let mut size = len;
+    let mut entry: Port = 0;
+    // SAFETY: plain values and pointers to locals; the call makes a port of this task's own.
+    let code = unsafe {
+        mach_make_memory_entry_64(
+            task(),
+            &mut size,
+            at as u64,
+            VM_PROT_READ | VM_PROT_WRITE | VM_SHARE,
+            &mut entry,
+            0,
+        )
+    };
+    if code != KERN_SUCCESS {
+        return Err(failed("mach_make_memory_entry_64", code));
     }
-    Ok(entries)
+    let entry = Right::of(entry);
+    if size < len {
+        return Err(Error::other(
+            "the host named less memory than is mapped there",
+        ));
+    }
+    Ok(entry)
 }
 
-/// Maps the `len` bytes of `entry` from byte `offset` at `at`, in place of what this process had
-/// there, shared with every other mapping of the entry. They may be used as `access` says, and
-/// given at most `most` later.
+/// Maps what is mapped in the `len` bytes at `from` in this process a second time at `at`, in
+/// place of what was there, to be used as `access` says. The range at `from` may be of any number
+/// of mappings. What is written through one of the two is there through the other.
+///
+/// # Safety
+///
+/// The `len` bytes at `at` are the caller's to replace.
+pub(crate) unsafe fn remap_at(at: *mut u8, from: *const u8, len: u64, access: i32) -> Result<()> {
+    let mut address = at as u64;
+    let (mut current, mut most) = (0, 0);
+    // SAFETY: the caller's contract; what is at `from` stays as it is.
+    let code = unsafe {
+        mach_vm_remap(
+            task(),
+            &mut address,
+            len,
+            0,
+            VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE,
+            task(),
+            from as u64,
+            0,
+            &mut current,
+            &mut most,
+            VM_INHERIT_NONE,
+        )
+    };
+    if code != KERN_SUCCESS {
+        return Err(failed("mach_vm_remap", code));
+    }
+    // The host gives the new mapping the access the old one has.
+    if current != access {
+        // SAFETY: the mapping made above.
+        if unsafe { libc::mprotect(at.cast(), len as usize, access) } != 0 {
+            return Err(Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+
+/// How the byte at `at` may be used in this process now. `None` where nothing is mapped. It takes
+/// no lock and no memory of this process's: a fault's handler calls it.
+pub(crate) fn access_at(at: *const u8) -> Option<i32> {
+    let (mut address, mut size, mut object) = (at as u64, 0, 0);
+    let mut info = [0i32; BASIC_INFO_WORDS];
+    let mut count = BASIC_INFO_WORDS as u32;
+    // SAFETY: pointers to locals with room for what the call writes.
+    let code = unsafe {
+        mach_vm_region(
+            task(),
+            &mut address,
+            &mut size,
+            BASIC_INFO,
+            info.as_mut_ptr(),
+            &mut count,
+            &mut object,
+        )
+    };
+    // The host answers with the next mapping where there is none at the address.
+    (code == KERN_SUCCESS && address <= at as u64).then_some(info[0])
+}
+
+/// Maps the first `len` bytes of `entry` at `at`, in place of what this process had there, shared
+/// with every other mapping of the entry. They may be used as `access` says, and given at most
+/// `most` later.
 ///
 /// # Safety
 ///
@@ -155,7 +281,6 @@ pub(crate) fn make_entries(len: u64, run: bool) -> Result<Vec<Port>> {
 pub(crate) unsafe fn map_at(
     at: *mut u8,
     entry: Port,
-    offset: u64,
     len: u64,
     access: i32,
     most: i32,
@@ -170,7 +295,7 @@ pub(crate) unsafe fn map_at(
             0,
             VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE,
             entry,
-            offset,
+            0,
             0,
             access,
             most,
@@ -239,28 +364,6 @@ pub(crate) fn map_anywhere(entry: Port, offset: u64, len: u64, access: i32) -> R
         return Err(failed("mach_vm_map", code));
     }
     Ok(address as *mut u8)
-}
-
-/// Maps the entries `entries`, which hold `len` bytes one after the other, at `at`, in place of
-/// what this process had there.
-///
-/// # Safety
-///
-/// As [`map_at`], for the `len` bytes at `at`.
-pub(crate) unsafe fn map_entries(
-    at: *mut u8,
-    entries: &[Port],
-    len: u64,
-    access: i32,
-    most: i32,
-) -> Result<()> {
-    for (index, &entry) in entries.iter().enumerate() {
-        let from = index as u64 * ENTRY;
-        let here = ENTRY.min(len - from);
-        // SAFETY: the caller's contract; each entry goes after the one before.
-        unsafe { map_at(at.add(from as usize), entry, 0, here, access, most)? };
-    }
-    Ok(())
 }
 
 /// Lets go of this process's send right to `port`.
@@ -343,8 +446,8 @@ pub(crate) unsafe fn nothing_at(at: *mut u8, len: u64) -> Result<()> {
 ///
 /// `MADV_FREE_REUSABLE`, which would take them out of the footprint at once, does nothing and
 /// reports success for memory whose pages are counted for the task that owns them
-/// ([`LEDGER_TAGGED`]). Memory that is one mapping of its own goes back at once when the mapping
-/// does ([`own_page`]).
+/// ([`LEDGER_TAGGED`]). Memory that is an entry or a mapping of its own goes back at once when its
+/// last mapping does ([`nothing_at`], [`own_page`]).
 ///
 /// # Safety
 ///

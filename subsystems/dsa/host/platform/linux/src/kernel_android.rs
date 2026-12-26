@@ -40,9 +40,11 @@ use dsa_host_unix::kernel_process::{
     links, names, with_rights, KernelBoot, KernelLauncher, KernelSetup, KernelShares, APP_AUDIO,
     KERNEL_MEMORY, LISTENING_PORTS, SERVICE_DEVICES,
 };
+use dsa_host_unix::log_reader::LogReaderPlace;
 use dsa_host_unix::paths::volume_bytes;
 use dsa_host_unix::users::is_root;
 use dsa_transport::Listener;
+use dsx_kernel::links::Keeper;
 use dsx_memory::host_facts::HostFacts;
 
 use crate::config::{HostConfig, KernelProcess};
@@ -264,6 +266,14 @@ pub(crate) fn create(
             ),
             link_folders: vec![served.clone(), user_links.clone()],
             names: device_names,
+            log_reader: LogReaderPlace {
+                folder: served.clone(),
+                // As for the service's own sockets above.
+                keeper: match by_service {
+                    true => Keeper::Service,
+                    false => Keeper::User,
+                },
+            },
             reads: vec![programs],
             sockets: vec![sensor_buffers],
             as_user: Some(Arc::clone(&access)),

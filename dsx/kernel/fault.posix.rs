@@ -113,6 +113,14 @@ extern "C" fn taken(signal: c_int, info: *mut libc::siginfo_t, context: *mut c_v
     if signal == libc::SIGBUS && cut && touched().is_some_and(crate::start::zero_cut_page) {
         return;
     }
+    // The host makes no piece of the kernel's memory by itself where none is.
+    #[cfg(target_os = "macos")]
+    if matches!(signal, libc::SIGSEGV | libc::SIGBUS)
+        && nothing_there(context)
+        && touched().is_some_and(crate::start::touched)
+    {
+        return;
+    }
     let (kind, address) = match signal {
         // The kernel's memory is a file of the host's memory, as long as all of it from the start:
         // a page the host has none for is refused as one past a file's end is.
@@ -532,6 +540,17 @@ pub(super) fn name(last: &mut Last, at: u64) -> bool {
     let file = std::str::from_utf8(file).unwrap_or("the program");
     let _ = write!(last, "{file}+{:#x}", at - about.dli_fbase as u64);
     true
+}
+
+/// Whether the fault was a read or a write where the processor found no page at all. Another
+/// kind of fault (a page that may not be touched so, an address that is not aligned) would come
+/// again however often the touch is done.
+#[cfg(target_os = "macos")]
+fn nothing_there(context: &libc::ucontext_t) -> bool {
+    // SAFETY: the system's context of a signal points at its registers.
+    let syndrome = u64::from(unsafe { (*context.uc_mcontext).__es.__esr });
+    // A data abort taken from code at the same level or below, a translation fault at any level.
+    matches!(syndrome >> 26, 0x24 | 0x25) && syndrome & 0x3c == 0x04
 }
 
 /// The address a fault touched.

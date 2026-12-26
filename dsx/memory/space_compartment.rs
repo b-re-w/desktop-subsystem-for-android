@@ -14,12 +14,12 @@
 //! pool is at byte `at` of them, on macOS the pages lie side by side from the first. They stay
 //! while they are not attached.
 //!
-//! On Windows, the pages of the pool that the process does reach are in pieces of the pool it
-//! was given ([`Change::Give`]), each memory of its own to the compartment, until it lets go of
-//! them ([`Change::Take`]). It names those it has no page of any more
+//! The pages of the pool that the process does reach are in pieces of the pool it was given
+//! ([`Change::Give`]), each memory of its own to the compartment, until it lets go of them
+//! ([`Change::Take`]). On Windows it names those it has no page of any more
 //! ([`AddressSpace::tell_idle`]), and the kernel takes them back unless a change on its way
-//! reaches them. On macOS the process maps the whole pool, and attaches it a piece at a time all
-//! the same.
+//! reaches them. On macOS it keeps each until the kernel is done with it: the host counts a piece's
+//! pages once, whoever maps them.
 
 use super::{Attach, Change, Memory, Run, Runs, Source, Step};
 #[cfg(windows)]
@@ -544,8 +544,6 @@ impl AddressSpace {
                     own,
                 } => self.home(to, guest, pages, at, own)?,
                 Change::Drop { pages, own: at, .. } => gone.push((at, at + pages * PAGE)),
-                // A process that maps the whole pool is given no piece of it (macOS).
-                #[cfg_attr(not(windows), allow(unused_variables))]
                 Change::Give { at, handle } => {
                     // SAFETY: the kernel's process made the handle for this process alone.
                     #[cfg(windows)]
@@ -554,6 +552,9 @@ impl AddressSpace {
                     })?;
                     #[cfg(windows)]
                     self.look_at(at, 1);
+                    // The number the piece came as.
+                    #[cfg(target_os = "macos")]
+                    self.pool.give(at, handle)?;
                 }
                 Change::Take { at } => {
                     let memory = Memory {
@@ -565,6 +566,8 @@ impl AddressSpace {
                     self.in_pieces.remove(&at);
                     #[cfg(windows)]
                     to.host(Step::Take, || self.pool.take(at))?;
+                    #[cfg(target_os = "macos")]
+                    self.pool.take(at)?;
                 }
                 Change::Copy { at, from } => {
                     #[cfg(windows)]

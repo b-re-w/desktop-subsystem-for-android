@@ -55,7 +55,7 @@ use std::time::{Duration, Instant};
 use dsa_protocol::host_api::types::{self, envelope::Body, request, response, Envelope};
 use dsa_protocol::host_api::{decode, send};
 use dsa_transport::local::Peer;
-use dsa_transport::{Closer, Connection, Connector, Stop, TransportError};
+use dsa_transport::{Closer, Connection, Connector, Passed, Stop, TransportError};
 pub(crate) use dsx_api::client::wait_limit;
 use dsx_api::client::{Client, IntoClient, Subsystem};
 pub use dsx_api::client::{ProgramUpdate, UNTIL_CLOSED};
@@ -1087,6 +1087,34 @@ pub type ImageBuildSource = Arc<dyn Fn(&str) -> Option<ImageBuild> + Send + Sync
 /// those of the processes in that user's session, never another user's.
 pub type HostLogs = Arc<dyn Fn(&str) -> Vec<HostFile> + Send + Sync>;
 
+/// Gives a caller of the local API logd's reader connection of its Android: called with the
+/// Android's runtime ID ([`UserGuest::vm_id`]), the caller's user, and the process the operating
+/// system named for the caller's connection, where it names one. It opens the connection where
+/// only the service and the kernel's process may, and either puts it into that process, after it
+/// checked that the process runs as that user ([`LogReader::Put`]), or has it go with the answer
+/// over the caller's own connection ([`LogReader::Passed`]). The service neither reads nor keeps
+/// what goes over it. `None` for an Android whose log comes through the service instead.
+pub type LogReaders =
+    Arc<dyn Fn(&str, &str, Option<u32>) -> Result<Option<LogReader>, String> + Send + Sync>;
+
+/// How logd's reader connection reaches the caller of the local API ([`LogReaders`]).
+#[derive(Debug)]
+pub enum LogReader {
+    /// Already in the caller's process, by this value there (a handle on Windows).
+    Put(u64),
+    /// To go with the answer over the caller's connection (a descriptor over a Unix socket).
+    Passed(Passed),
+}
+
+/// logd's reader connection, as the service gave it ([`HostApiClient::open_log_reader`]).
+#[derive(Debug)]
+pub enum GivenLogReader {
+    /// In this process by this value (a handle on Windows), which this process owns now.
+    Handle(u64),
+    /// What came with the answer (a descriptor on Unix), which this process owns now.
+    Passed(Passed),
+}
+
 /// Now as an ISO 8601 UTC stamp, as the root approval log writes times.
 pub(crate) fn now_stamp() -> String {
     resize_trace::utc_stamp(
@@ -1434,6 +1462,30 @@ impl HostApiClient {
             identity: Some(crate::device_identity::to_wire(identity)),
         });
         identity_report(self.exchange(body, self.timeout())?)
+    }
+
+    /// Asks for logd's reader connection of the caller's Android, to read its log from logd
+    /// itself ([`crate::guest_log::read_logd`]), which this process owns from then on. `None`
+    /// when the caller's Android sends its log through the service, to be read with
+    /// [`HostApiClient::watch_log`]. The service ends this connection after it passed one.
+    pub fn open_log_reader(&mut self) -> Result<Option<GivenLogReader>, ClientError> {
+        let body = request::Body::OpenLogReader(types::OpenLogReader {});
+        match self.exchange(body, self.timeout())? {
+            response::Body::LogReaderGiven(given) if given.passed => {
+                match self.0.connection().take_passed() {
+                    Some(passed) => Ok(Some(GivenLogReader::Passed(passed))),
+                    None => Err(ClientError::Malformed(
+                        "the service said it passed logd's reader, and nothing came with it".into(),
+                    )),
+                }
+            }
+            response::Body::LogReaderGiven(given) => Ok(Some(given.handle)
+                .filter(|&h| h != 0)
+                .map(GivenLogReader::Handle)),
+            _ => Err(ClientError::Malformed(
+                "expected logd's reader connection".into(),
+            )),
+        }
     }
 
     /// The path every program of the caller opens their Android's whole file tree at

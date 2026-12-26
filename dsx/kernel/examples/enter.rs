@@ -49,6 +49,7 @@ fn main() -> ExitCode {
         localhost: None,
         keeps: None,
         listening: None,
+        reaches: Vec::new(),
         on_fault: Some(|fault| {
             eprintln!("{fault}");
             std::process::exit(3)

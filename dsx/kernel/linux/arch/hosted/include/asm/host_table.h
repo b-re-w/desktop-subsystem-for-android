@@ -1276,6 +1276,28 @@ struct hosted_host {
 	 * space_waits, and then space_begins.
 	 */
 	unsigned long (*space_leaves)(unsigned long space, unsigned long maker);
+	/*
+	 * The guest's sockets that programs of the host connect to through this process. reach_path
+	 * puts the path in the guest of socket `index`, counted from 0, at `path`, as much as
+	 * `capacity` holds, and returns how many bytes it put; 0 when there is no such socket. reach_came
+	 * takes the connections that came to them, up to `capacity`: each one's number in `links`, as
+	 * link_open returns one, and its socket's index in `places`. Returns how many. Such a
+	 * connection is HOSTED_LINK_MADE already, and what its program sent waits; the kernel connects
+	 * it to the guest's socket and closes it with link_close. The host sets HOSTED_IRQ_LINK when
+	 * there are any. Over one to a socket that keeps its messages apart, each message goes behind
+	 * its length in four bytes, lowest byte first, both ways.
+	 */
+	unsigned long (*reach_path)(unsigned long index, char *path, unsigned long capacity);
+	unsigned long (*reach_came)(unsigned long *links, unsigned long *places, unsigned long capacity);
+	/*
+	 * Whether a connection to the guest's socket `index`, counted as reach_path counts, drops
+	 * messages for the host rather than hold the guest's program back: 1 when it does. Once the
+	 * host has no room and the guest's socket has none either, the oldest message that waits goes,
+	 * and before the next one the host is given a length whose top bit is set and whose other
+	 * bits count the messages that went. 0 for one that drops nothing, and for one that is not
+	 * there.
+	 */
+	unsigned long (*reach_drops)(unsigned long index);
 };
 
 #endif

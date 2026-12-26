@@ -71,7 +71,7 @@ fn would_retry(error: &io::Error) -> bool {
 }
 
 /// Writes all of `data` to `fd`, the first write carrying `fds`.
-fn send_all(fd: RawFd, data: &[u8], fds: &[BorrowedFd<'_>]) -> io::Result<()> {
+pub fn send_all(fd: RawFd, data: &[u8], fds: &[BorrowedFd<'_>]) -> io::Result<()> {
     if fds.len() > MAX_FDS {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -276,64 +276,82 @@ impl FdConnection {
             return Err(error.into());
         }
         let mut buffer = vec![0u8; 64 * 1024];
-        let mut iov = libc::iovec {
-            iov_base: buffer.as_mut_ptr().cast(),
-            iov_len: buffer.len(),
+        let got = match receive(fd, &mut buffer) {
+            Ok(got) => got,
+            Err(error) if would_retry(&error) => return Ok(true),
+            Err(error) => return Err(error.into()),
         };
-        let mut control = [0u64; 64];
-        // SAFETY: a zeroed msghdr is valid; its fields are set below.
-        let mut message: libc::msghdr = unsafe { std::mem::zeroed() };
-        message.msg_iov = &mut iov;
-        message.msg_iovlen = 1 as _;
-        message.msg_control = control.as_mut_ptr().cast();
-        message.msg_controllen = std::mem::size_of_val(&control) as _;
-        // SAFETY: a message whose buffers outlive the call.
-        let read = unsafe { libc::recvmsg(fd, &mut message, RECV_FLAGS) };
-        if read < 0 {
-            let error = io::Error::last_os_error();
-            if would_retry(&error) {
-                return Ok(true);
-            }
-            return Err(error.into());
-        }
-        // The descriptors first: they belong to the bytes that came with them. All are taken in
-        // before any is refused, so each has an owner that closes it.
-        let mut came = Vec::new();
-        // SAFETY: walks the control messages the kernel wrote into `control`.
-        unsafe {
-            let mut header = libc::CMSG_FIRSTHDR(&message);
-            while !header.is_null() {
-                if (*header).cmsg_level == libc::SOL_SOCKET
-                    && (*header).cmsg_type == libc::SCM_RIGHTS
-                {
-                    let data = libc::CMSG_DATA(header).cast::<RawFd>();
-                    let bytes = (*header).cmsg_len as usize - (data as usize - header as usize);
-                    let count = bytes / std::mem::size_of::<RawFd>();
-                    for index in 0..count {
-                        let raw = std::ptr::read_unaligned(data.add(index));
-                        close_on_exec(raw);
-                        came.push(OwnedFd::from_raw_fd(raw));
-                    }
-                }
-                header = libc::CMSG_NXTHDR(&message, header);
-            }
-        }
-        if read == 0 {
+        if got.read == 0 {
             return Err(TransportError::Closed);
         }
-        let begun = self.arrived(&buffer[..read as usize])?;
+        let begun = self.arrived(&buffer[..got.read])?;
         // A frame's descriptors come with its first bytes. The kernel says when there were more
         // than it had room to give.
-        if came.len() > self.per_frame * begun || message.msg_flags & libc::MSG_CTRUNC != 0 {
-            drop(came);
+        if got.fds.len() > self.per_frame * begun || got.cut {
+            drop(got.fds);
             return Err(self.refuse_fds());
         }
         self.fds
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .extend(came);
+            .extend(got.fds);
         Ok(true)
     }
+}
+
+/// What one read of a socket gave ([`receive`]).
+pub struct Received {
+    /// How many bytes came: 0 at the end of the stream.
+    pub read: usize,
+    /// The descriptors that came with them, in order.
+    pub fds: Vec<OwnedFd>,
+    /// Whether more descriptors came than there was room for.
+    pub cut: bool,
+}
+
+/// Reads what has arrived on `fd` into `buffer`, with the descriptors that came with it.
+pub fn receive(fd: RawFd, buffer: &mut [u8]) -> io::Result<Received> {
+    let mut iov = libc::iovec {
+        iov_base: buffer.as_mut_ptr().cast(),
+        iov_len: buffer.len(),
+    };
+    let mut control = [0u64; 64];
+    // SAFETY: a zeroed msghdr is valid; its fields are set below.
+    let mut message: libc::msghdr = unsafe { std::mem::zeroed() };
+    message.msg_iov = &mut iov;
+    message.msg_iovlen = 1 as _;
+    message.msg_control = control.as_mut_ptr().cast();
+    message.msg_controllen = std::mem::size_of_val(&control) as _;
+    // SAFETY: a message whose buffers outlive the call.
+    let read = unsafe { libc::recvmsg(fd, &mut message, RECV_FLAGS) };
+    if read < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // The descriptors first: they belong to the bytes that came with them. All are taken in
+    // before any is refused, so each has an owner that closes it.
+    let mut fds = Vec::new();
+    // SAFETY: walks the control messages the kernel wrote into `control`.
+    unsafe {
+        let mut header = libc::CMSG_FIRSTHDR(&message);
+        while !header.is_null() {
+            if (*header).cmsg_level == libc::SOL_SOCKET && (*header).cmsg_type == libc::SCM_RIGHTS {
+                let data = libc::CMSG_DATA(header).cast::<RawFd>();
+                let bytes = (*header).cmsg_len as usize - (data as usize - header as usize);
+                let count = bytes / std::mem::size_of::<RawFd>();
+                for index in 0..count {
+                    let raw = std::ptr::read_unaligned(data.add(index));
+                    close_on_exec(raw);
+                    fds.push(OwnedFd::from_raw_fd(raw));
+                }
+            }
+            header = libc::CMSG_NXTHDR(&message, header);
+        }
+    }
+    Ok(Received {
+        read: read as usize,
+        fds,
+        cut: message.msg_flags & libc::MSG_CTRUNC != 0,
+    })
 }
 
 impl Connection for FdConnection {

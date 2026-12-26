@@ -61,7 +61,9 @@ use dsx_process::sign::Signing;
 use windows_sys::Win32::System::Pipes::CreatePipe;
 
 use crate::console_log::{boot_header, ConsoleFile, ConsoleLog, BOOT_WORDS};
-use crate::guest_address::{kernel_container, passing_listener, pipe_name, GuestAddress};
+use crate::guest_address::{
+    kernel_container, passing_listener, pipe_name, GuestAddress, LOG_READER, LOG_READER_PATH,
+};
 use crate::guest_listener::GuestSlot;
 use crate::guid::Guid;
 use crate::host_config::KernelProcess;
@@ -352,6 +354,20 @@ fn graphics_window(mb: Option<u64>) -> Option<DataWindow> {
     data_window(mb, host_bytes)
 }
 
+/// The guest's socket that the host's log readers reach through the kernel's process: logd's
+/// reader socket, as `--reach` gives it. A reader that falls behind loses the oldest records and
+/// is told how many, rather than hold logd back. Only the service connects, and hands the
+/// connection to the user's own `dsa logcat`, so no other program of the user reads the log.
+fn log_reader(id: Guid) -> String {
+    dsx_kernel::links::Reach {
+        place: pipe_name(id, LOG_READER),
+        path: LOG_READER_PATH.to_owned(),
+        drops: true,
+        keeper: dsx_kernel::links::Keeper::Service,
+    }
+    .argument()
+}
+
 /// The kernel program's arguments for one start.
 #[allow(clippy::too_many_arguments)]
 fn arguments(
@@ -410,6 +426,8 @@ fn arguments(
             by_service,
         }),
         links: &links(id, by_service, graphics_memory),
+        // Who reads Android's log reads it from logd through the kernel, with nothing between.
+        reaches: &[log_reader(id)],
         names: &names,
         data_disk,
         // Only the service writes in its folder: it gives the kernel's process the open file.
@@ -943,5 +961,14 @@ mod tests {
     #[test]
     fn pr1_every_start_has_an_id_of_its_own() {
         assert_ne!(new_id().unwrap(), new_id().unwrap());
+    }
+
+    #[test]
+    fn fr21_log_readers_reach_logd_through_the_kernel_of_this_start() {
+        let id = new_id().unwrap();
+        assert_eq!(
+            log_reader(id),
+            format!("dsa.{id}.logdr=/dev/socket/logdr,drops,service")
+        );
     }
 }

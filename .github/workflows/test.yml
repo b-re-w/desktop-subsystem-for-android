@@ -286,6 +286,13 @@ jobs:
         working-directory: dsx
         run: cargo test --no-fail-fast --workspace
 
+      # The builds that measure count more than the product does, and only their feature brings
+      # those tests.
+      - name: Run the tests of a build that counts
+        if: ${{ !cancelled() }}
+        working-directory: dsx
+        run: cargo test --no-fail-fast -p dsx-process --lib --test inside --features settle-dump
+
       # The container's guard against the host's own services is attached by the program that
       # starts it with the host's administrator's rights, as DSA's service is on users'
       # computers, so the test of the container's network runs under sudo, for the runner's

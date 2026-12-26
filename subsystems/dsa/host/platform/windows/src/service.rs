@@ -325,6 +325,7 @@ pub fn create_user_android(
     let images = images
         .cloned()
         .ok_or("the service makes no copies of the system disk to boot from")?;
+    let user = config.user_guest(sid).map_err(|e| e.to_string())?;
     let host = Host {
         config,
         build,
@@ -332,8 +333,8 @@ pub fn create_user_android(
         updates,
         power,
         guest_files,
+        user_disks: crate::hosted_disks::user_disk_folder(&user.android_disk),
     };
-    let user = config.user_guest(sid).map_err(|e| e.to_string())?;
     let rights = disk_rights(&user, sid);
     let owner = sid.to_string();
     // Set each time a start's command line is made, which says whether the guest traces input.
@@ -355,7 +356,7 @@ pub fn create_user_android(
                 .user_dir(sid)
                 .join("verified-boot.json"),
         )),
-        user_disks: crate::hosted_disks::user_disk_folder(&user.android_disk),
+        user_disks: host.user_disks.clone(),
         addon_disk: AddonDisk::of_user(user.addon_disk, Format::Vhd),
         data_disk_size_gb: user.data_disk_size_gb,
         make_sparse: crate::sparse_file::make_sparse,
@@ -457,6 +458,8 @@ struct Host<'a> {
     updates: Option<&'a Updates>,
     power: Option<&'a PowerHub>,
     guest_files: Option<&'a Arc<GuestFiles>>,
+    /// The folder of the user's disk, which the kernel reads.
+    user_disks: PathBuf,
 }
 
 /// The key of the disk the Android data of the user `sid` is on, when the kernel is a program
@@ -592,6 +595,7 @@ fn serve_android(
         updates,
         power,
         guest_files,
+        user_disks,
     } = host;
     let Running {
         guest,
@@ -620,6 +624,7 @@ fn serve_android(
     let session = Session::new(launcher, Box::new(listener), handshake, session_config);
     // The PC's name becomes the guest's device name.
     session.set_device_name_source(Arc::new(move || boot_identity.device_name()));
+    session.follow_first_boot(dsa_host_core::first_boot::FirstBoot::new(&user_disks));
     // The host cannot open a socket of the guest: what the host reaches in it, the guest
     // connects to through its kernel.
     let links = dsa_host_core::adb_links::AdbLinks::start(Box::new(served_as(
@@ -1407,6 +1412,12 @@ fn serve_local_api(config: HostConfig, build: &str, stop_signal: Stop) -> Result
             let config = config.clone();
             Arc::new(move |sid: &str| host_logs_of(&config, sid))
         })
+        // `dsa logcat` reads logd through Android's kernel: the service opens that connection,
+        // which no user's program may, and gives it to the caller.
+        .with_log_readers(Arc::new(|address, user, process| {
+            guest_address::give_log_reader(address, user, process)
+                .map(|handle| handle.map(dsa_host_core::host_api::LogReader::Put))
+        }))
         .with_device_identities(
             Arc::new(FileDeviceIdentities::new(config.settings_dir())),
             {
