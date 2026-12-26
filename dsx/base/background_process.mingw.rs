@@ -2,25 +2,36 @@
 //! the busy pointer away, and pipes for the output a caller reads.
 
 use std::fs::File;
+use std::hash::{BuildHasher, RandomState};
 use std::io;
 use std::os::windows::io::{
     AsHandle, AsRawHandle, BorrowedHandle, FromRawHandle, OwnedHandle, RawHandle,
 };
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use windows_sys::Win32::Foundation::{
-    DuplicateHandle, DUPLICATE_SAME_ACCESS, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT,
+    DuplicateHandle, DUPLICATE_SAME_ACCESS, ERROR_IO_PENDING, ERROR_OPERATION_ABORTED,
+    GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
-use windows_sys::Win32::System::Pipes::CreatePipe;
+use windows_sys::Win32::Storage::FileSystem::{
+    CreateFileW, ReadFile, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, OPEN_EXISTING,
+    PIPE_ACCESS_INBOUND, SECURITY_ANONYMOUS, SECURITY_SQOS_PRESENT,
+};
+use windows_sys::Win32::System::Pipes::{
+    CreateNamedPipeW, CreatePipe, PeekNamedPipe, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE,
+};
 use windows_sys::Win32::System::Threading::{
-    CreateProcessAsUserW, CreateProcessW, DeleteProcThreadAttributeList, GetCurrentProcess,
-    GetExitCodeProcess, GetProcessId, InitializeProcThreadAttributeList, TerminateProcess,
-    UpdateProcThreadAttribute, WaitForSingleObject, CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT,
-    DETACHED_PROCESS, EXTENDED_STARTUPINFO_PRESENT, INFINITE, PROCESS_INFORMATION,
-    PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE,
-    STARTF_FORCEOFFFEEDBACK, STARTF_USESTDHANDLES, STARTUPINFOEXW, STARTUPINFOW,
+    CreateEventW, CreateProcessAsUserW, CreateProcessW, DeleteProcThreadAttributeList,
+    GetCurrentProcess, GetExitCodeProcess, GetProcessId, InitializeProcThreadAttributeList,
+    TerminateProcess, UpdateProcThreadAttribute, WaitForMultipleObjects, WaitForSingleObject,
+    CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, DETACHED_PROCESS, EXTENDED_STARTUPINFO_PRESENT,
+    INFINITE, PROCESS_INFORMATION, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+    PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, STARTF_FORCEOFFFEEDBACK, STARTF_USESTDHANDLES,
+    STARTUPINFOEXW, STARTUPINFOW,
 };
+use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 
 use crate::user;
 
@@ -198,6 +209,136 @@ pub fn pipe() -> io::Result<(File, File)> {
         return Err(io::Error::last_os_error());
     }
     Ok((File::from(owned(read)), File::from(owned(write))))
+}
+
+/// The reading end of a pipe, for one thread that waits for what is written and for something else
+/// at once.
+pub struct PipeOutput {
+    pipe: OwnedHandle,
+    /// Set when a read is done.
+    done: OwnedHandle,
+}
+
+impl PipeOutput {
+    /// Such an end, and the writing end for a program, which writes as to any pipe. No program
+    /// inherits either unless its start names it.
+    pub fn pipe() -> io::Result<(PipeOutput, File)> {
+        static MADE: AtomicU64 = AtomicU64::new(0);
+        // A pipe without a name has no end that a thread can wait for beside others. This one takes
+        // no program that finds its name: both of its ends are opened here.
+        let name = format!(
+            r"\\.\pipe\LOCAL\dsx-output-{}-{:016x}",
+            std::process::id(),
+            RandomState::new().hash_one(MADE.fetch_add(1, Ordering::Relaxed))
+        );
+        let name: Vec<u16> = name.encode_utf16().chain([0]).collect();
+        let mode = PIPE_ACCESS_INBOUND | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE;
+        let kind = PIPE_TYPE_BYTE | PIPE_REJECT_REMOTE_CLIENTS;
+        let made = |handle: HANDLE| match handle {
+            INVALID_HANDLE_VALUE => Err(io::Error::last_os_error()),
+            handle => Ok(owned(handle)),
+        };
+        // SAFETY: the name ends with a zero, and there are no attributes. The call fails when there
+        // is a pipe of that name, and the pipe takes one other end.
+        let pipe = made(unsafe {
+            CreateNamedPipeW(name.as_ptr(), mode, kind, 1, 0, 4096, 0, std::ptr::null())
+        })?;
+        // SAFETY: as above.
+        let writes = made(unsafe {
+            CreateFileW(
+                name.as_ptr(),
+                GENERIC_WRITE,
+                0,
+                std::ptr::null(),
+                OPEN_EXISTING,
+                SECURITY_SQOS_PRESENT | SECURITY_ANONYMOUS,
+                std::ptr::null_mut(),
+            )
+        })?;
+        // SAFETY: an event without a name, that stays set until the next read.
+        let done = unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) };
+        if done.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        let done = owned(done);
+        Ok((PipeOutput { pipe, done }, File::from(writes)))
+    }
+
+    /// Reads what is written, waiting for it no longer than until `end` is set. Says how much it
+    /// read, and whether that was because of `end`: then it may be nothing.
+    pub fn read_until(
+        &mut self,
+        into: &mut [u8],
+        end: Option<BorrowedHandle<'_>>,
+    ) -> io::Result<(usize, bool)> {
+        let pipe = self.pipe.as_raw_handle() as HANDLE;
+        let done = self.done.as_raw_handle() as HANDLE;
+        let mut under = OVERLAPPED {
+            hEvent: done,
+            ..Default::default()
+        };
+        let room = u32::try_from(into.len()).unwrap_or(u32::MAX);
+        // SAFETY: room of the size given. It and `under` stay until the read is done or was taken
+        // back, which is waited for below on every way out.
+        let begun = unsafe {
+            ReadFile(
+                pipe,
+                into.as_mut_ptr(),
+                room,
+                std::ptr::null_mut(),
+                &mut under,
+            )
+        };
+        if begun == 0 {
+            let why = io::Error::last_os_error();
+            if why.raw_os_error() != Some(ERROR_IO_PENDING as i32) {
+                return Err(why);
+            }
+        }
+        let mut ended = false;
+        if let Some(end) = end {
+            let both = [end.as_raw_handle() as HANDLE, done];
+            // SAFETY: two open handles, which live through the call.
+            let first = unsafe { WaitForMultipleObjects(2, both.as_ptr(), 0, INFINITE) };
+            // The end is the first when both are set. A read that is done is not taken back.
+            if first != WAIT_OBJECT_0 + 1 {
+                ended = true;
+                // SAFETY: the read begun above.
+                unsafe { CancelIoEx(pipe, &under) };
+            }
+        }
+        let mut length = 0;
+        // SAFETY: the read begun above, which is waited for.
+        match unsafe { GetOverlappedResult(pipe, &under, &mut length, 1) } {
+            0 => match io::Error::last_os_error() {
+                why if ended && why.raw_os_error() == Some(ERROR_OPERATION_ABORTED as i32) => {
+                    Ok((0, true))
+                }
+                why => Err(why),
+            },
+            _ => Ok((length as usize, ended)),
+        }
+    }
+
+    /// How many bytes wait to be read.
+    pub fn waiting(&self) -> usize {
+        let mut bytes = 0;
+        // SAFETY: an open pipe, and a value to fill. Nothing is read.
+        let known = unsafe {
+            PeekNamedPipe(
+                self.pipe.as_raw_handle() as HANDLE,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                &mut bytes,
+                std::ptr::null_mut(),
+            )
+        };
+        match known {
+            0 => 0,
+            _ => bytes as usize,
+        }
+    }
 }
 
 /// A copy of `handle` that a program can inherit.
@@ -440,4 +581,49 @@ pub fn start(start: &Start<'_>) -> io::Result<BackgroundChild> {
 
 fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain([0]).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use std::os::windows::io::AsHandle;
+    use std::sync::mpsc::channel;
+
+    /// A program that runs on may keep the writing end of what another one's output went to.
+    #[test]
+    fn l_fr18_an_output_is_read_until_something_else_happens_while_the_pipe_stays_open() {
+        let (mut reads, mut writes) = PipeOutput::pipe().unwrap();
+        // SAFETY: an event without a name, that stays set once it is.
+        let end = owned(unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) });
+        let (say, said) = channel();
+        std::thread::scope(|threads| {
+            let end = &end;
+            threads.spawn(move || {
+                let mut room = [0; 8];
+                loop {
+                    let (length, is_end) =
+                        (reads.read_until(&mut room, Some(end.as_handle()))).unwrap();
+                    let left = reads.waiting();
+                    say.send((room[..length].to_vec(), is_end, left)).unwrap();
+                    if is_end {
+                        break;
+                    }
+                }
+                // What is there is read without waiting for more, and the pipe's end is told.
+                let length = reads.read_until(&mut room, None).unwrap().0;
+                say.send((room[..length].to_vec(), false, 0)).unwrap();
+                assert!(reads.read_until(&mut room, None).is_err());
+            });
+            let next = || said.recv_timeout(Duration::from_secs(10)).unwrap();
+            writes.write_all(b"first").unwrap();
+            assert_eq!(next(), (b"first".to_vec(), false, 0));
+            // SAFETY: an open event.
+            unsafe { windows_sys::Win32::System::Threading::SetEvent(end.as_raw_handle()) };
+            assert_eq!(next(), (Vec::new(), true, 0));
+            writes.write_all(b"rest").unwrap();
+            drop(writes);
+            assert_eq!(next().0, b"rest");
+        });
+    }
 }
