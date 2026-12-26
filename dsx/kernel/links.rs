@@ -28,6 +28,7 @@ use std::mem::MaybeUninit;
 use std::net::{IpAddr, SocketAddr};
 use std::ptr;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
+use std::time::{Duration, Instant};
 
 #[cfg(windows)]
 #[path = "links.mingw.rs"]
@@ -652,6 +653,8 @@ impl Ring {
 struct State {
     out: Ring,
     back: Ring,
+    /// Of one that a process is asked for the socket of ([`Links::connect_later`]), until it is there.
+    forwarded: Option<Forwarded>,
     reading: bool,
     writing: bool,
     /// The kernel has a place in `out` that it is putting bytes to.
@@ -687,6 +690,25 @@ struct State {
     lets_go: Option<Arc<Link>>,
 }
 
+/// When a process was asked for a socket, and how long it took to give it.
+struct Forwarded {
+    asked: Instant,
+    came: Option<Duration>,
+}
+
+impl Forwarded {
+    /// Says how far a connection came that is not there, for `error`: the guest's side hears nothing
+    /// of such a reason.
+    fn tell(&self, error: i32) {
+        let came = match self.came {
+            Some(came) => format!("the socket came after {came:?}"),
+            None => "no process gave a socket".to_owned(),
+        };
+        let after = self.asked.elapsed();
+        eprintln!("a forwarded connection is not there after {after:?}: error {error}, {came}");
+    }
+}
+
 /// What the kernel has said first on a connection to a program that takes memory ([`lent`]).
 enum Head {
     /// Nothing yet: the head comes before anything the guest sends.
@@ -703,6 +725,7 @@ impl State {
         State {
             out: Ring::default(),
             back: Ring::default(),
+            forwarded: None,
             reading: false,
             writing: false,
             putting: false,
@@ -862,6 +885,10 @@ const NOT_HERE: i32 = 95;
 const NOT_NOW: i32 = 11;
 const NOBODY: i32 = 32;
 
+/// Why a connection to another computer is not there, as the guest's side is told itself: nobody listens
+/// (`ECONNREFUSED`), or no way leads there (`ENETUNREACH`, `EHOSTUNREACH`).
+const TOLD: [i32; 3] = [111, 101, 113];
+
 /// How long the beginning of what is sent to a proxy may be.
 const LONGEST_HEAD: usize = 32 * 1024;
 
@@ -912,6 +939,7 @@ impl Link {
     fn reached(self: &Arc<Self>, here: Option<SocketAddr>) {
         let mut state = self.state();
         state.made = true;
+        state.forwarded = None;
         state.writing = false;
         state.here = here;
         self.go_on(&mut state);
@@ -939,8 +967,12 @@ impl Link {
         state.ended = true;
         state.broken = true;
         state.error = error;
+        let forwarded = state.forwarded.take();
         self.go_on(&mut state);
         drop(state);
+        if let Some(forwarded) = forwarded.filter(|_| !TOLD.contains(&error)) {
+            forwarded.tell(error);
+        }
         self.tell();
     }
 
@@ -1860,13 +1892,23 @@ impl Links {
         self.may_connect(to)?;
         let link = self.begin();
         let number = link.number;
+        link.state().forwarded = Some(Forwarded {
+            asked: Instant::now(),
+            came: None,
+        });
         later(
             to.is_ipv6(),
             Box::new(move |made| {
                 let made = made.map(Owned::of);
-                // Closed meanwhile, it wants none.
-                if link.state().over {
-                    return;
+                {
+                    let mut state = link.state();
+                    // Closed meanwhile, it wants none.
+                    if state.over {
+                        return;
+                    }
+                    if let Some(forwarded) = state.forwarded.as_mut().filter(|_| made.is_ok()) {
+                        forwarded.came = Some(forwarded.asked.elapsed());
+                    }
                 }
                 let begun = (made.map_err(|_| 0))
                     .and_then(|socket| sockets::connect(&link, socket.give(), None, to));
@@ -2415,7 +2457,13 @@ impl Links {
         if let Some(link) = self.link(link) {
             let mut state = link.state();
             state.over = true;
+            let forwarded = state.forwarded.take();
             link.go_on(&mut state);
+            drop(state);
+            // The guest waited no longer.
+            if let Some(forwarded) = forwarded {
+                forwarded.tell(0);
+            }
         }
     }
 
