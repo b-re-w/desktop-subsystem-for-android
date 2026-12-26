@@ -31,19 +31,7 @@
 
 #include <asm/host.h>
 #include <asm/own.h>
-
-long __real_sys_process_vm_readv(pid_t pid, const struct iovec __user *lvec, unsigned long liovcnt,
-				 const struct iovec __user *rvec, unsigned long riovcnt,
-				 unsigned long flags);
-long __real_sys_process_vm_writev(pid_t pid, const struct iovec __user *lvec, unsigned long liovcnt,
-				  const struct iovec __user *rvec, unsigned long riovcnt,
-				  unsigned long flags);
-long __wrap_sys_process_vm_readv(pid_t pid, const struct iovec __user *lvec, unsigned long liovcnt,
-				 const struct iovec __user *rvec, unsigned long riovcnt,
-				 unsigned long flags);
-long __wrap_sys_process_vm_writev(pid_t pid, const struct iovec __user *lvec, unsigned long liovcnt,
-				  const struct iovec __user *rvec, unsigned long riovcnt,
-				  unsigned long flags);
+#include <asm/wraps_call.h>
 
 /*
  * Does `length` bytes in one page by the kernel's own way. Nothing is taken from `iter` when the
@@ -187,20 +175,20 @@ free:
 	return done;
 }
 
-long __wrap_sys_process_vm_readv(pid_t pid, const struct iovec __user *lvec, unsigned long liovcnt,
-				 const struct iovec __user *rvec, unsigned long riovcnt,
-				 unsigned long flags)
+HOSTED_WRAPS_CALL6(process_vm_readv, pid_t, pid, const struct iovec __user *, lvec,
+		   unsigned long, liovcnt, const struct iovec __user *, rvec,
+		   unsigned long, riovcnt, unsigned long, flags)
 {
 	if (!hosted_host->page_owners || flags)
-		return __real_sys_process_vm_readv(pid, lvec, liovcnt, rvec, riovcnt, flags);
+		return hosted_real_process_vm_readv(pid, lvec, liovcnt, rvec, riovcnt, flags);
 	return other_memory(pid, lvec, liovcnt, rvec, riovcnt, false);
 }
 
-long __wrap_sys_process_vm_writev(pid_t pid, const struct iovec __user *lvec, unsigned long liovcnt,
-				  const struct iovec __user *rvec, unsigned long riovcnt,
-				  unsigned long flags)
+HOSTED_WRAPS_CALL6(process_vm_writev, pid_t, pid, const struct iovec __user *, lvec,
+		   unsigned long, liovcnt, const struct iovec __user *, rvec,
+		   unsigned long, riovcnt, unsigned long, flags)
 {
 	if (!hosted_host->page_owners || flags)
-		return __real_sys_process_vm_writev(pid, lvec, liovcnt, rvec, riovcnt, flags);
+		return hosted_real_process_vm_writev(pid, lvec, liovcnt, rvec, riovcnt, flags);
 	return other_memory(pid, lvec, liovcnt, rvec, riovcnt, true);
 }

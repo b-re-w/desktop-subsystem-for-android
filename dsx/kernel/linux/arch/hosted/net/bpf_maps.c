@@ -35,6 +35,8 @@
 #include <linux/syscalls.h>
 #include <linux/uaccess.h>
 
+#include <asm/wraps_call.h>
+
 #include "bpf_maps.h"
 
 /* In a map's flags: BPF_F_NO_PREALLOC is this file's. No flag of BPF's is as high. */
@@ -143,9 +145,6 @@ bool hosted_bpf_map_room(const struct bpf_map *map)
 	return value;
 }
 
-long __real_sys_bpf(int cmd, union bpf_attr __user *uattr, unsigned int size);
-long __wrap_sys_bpf(int cmd, union bpf_attr __user *uattr, unsigned int size);
-
 /* The kernel told a program of what `uattr` names. A map's flags are those it was asked for with. */
 static long tell_flags(union bpf_attr __user *uattr)
 {
@@ -168,6 +167,19 @@ static long tell_flags(union bpf_attr __user *uattr)
 	return error;
 }
 
+static long update_again(union bpf_attr __user *uattr, unsigned int size);
+
+HOSTED_WRAPS_CALL3(bpf, int, cmd, union bpf_attr __user *, uattr, unsigned int, size)
+{
+	long done = hosted_real_bpf(cmd, uattr, size);
+
+	if (cmd == BPF_OBJ_GET_INFO_BY_FD && !done)
+		return tell_flags(uattr);
+	if (cmd == BPF_MAP_UPDATE_ELEM && done == -ENOMEM)
+		return update_again(uattr, size);
+	return done;
+}
+
 /* An update that found no memory for a new element tries again once there is some. */
 static long update_again(union bpf_attr __user *uattr, unsigned int size)
 {
@@ -183,18 +195,7 @@ static long update_again(union bpf_attr __user *uattr, unsigned int size)
 		return done;
 	/* The first makes up for what the processor had at hand, and the next one finds it. */
 	for (left = 3; done == -ENOMEM && left && hosted_bpf_map_room(map); left--)
-		done = __real_sys_bpf(BPF_MAP_UPDATE_ELEM, uattr, size);
+		done = hosted_real_bpf(BPF_MAP_UPDATE_ELEM, uattr, size);
 	bpf_map_put(map);
-	return done;
-}
-
-long __wrap_sys_bpf(int cmd, union bpf_attr __user *uattr, unsigned int size)
-{
-	long done = __real_sys_bpf(cmd, uattr, size);
-
-	if (cmd == BPF_OBJ_GET_INFO_BY_FD && !done)
-		return tell_flags(uattr);
-	if (cmd == BPF_MAP_UPDATE_ELEM && done == -ENOMEM)
-		return update_again(uattr, size);
 	return done;
 }
