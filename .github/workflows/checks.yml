@@ -65,6 +65,11 @@ on:
         type: boolean
         required: false
         default: true
+      core_kernel_against:
+        description: "Core kernel test: also time it on Linux against this branch or commit (empty: none)"
+        type: string
+        required: false
+        default: ""
       wasm:
         description: "WebAssembly test: build the core's kernel for a browser and boot it there"
         type: boolean
@@ -157,6 +162,8 @@ jobs:
     permissions:
       contents: read
     uses: ./.github/workflows/test-kernel-core.yml
+    with:
+      against: ${{ inputs.core_kernel_against }}
 
   wasm:
     name: Run the WebAssembly test

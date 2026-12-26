@@ -12,6 +12,7 @@
 #   build-locks (the kernel whose waiters for a lock sleep, for both processors) -> windows-locks
 #   build-android (the kernel with Android's options) -> windows-binder
 #   build-arm64 (the kernel for ARM64 hosts) -> linux-arm64, windows-arm64-kernel
+#   build, build-arm64 -> against, only when a commit to time this one against is given
 #   build-macos (the ARM64 kernel for macOS, 16 KiB blocks for its own mappings): its image is
 #   for the Mac's package and for the test on a Mac with the hypervisor, which no runner has.
 #   windows-arm64 needs no kernel and starts at once.
@@ -26,6 +27,11 @@ on:
         type: boolean
         required: false
         default: false
+      against:
+        description: "A branch or commit to time this one against, by turns on the same Linux runners (empty: none)"
+        type: string
+        required: false
+        default: ""
   # Checks (checks.yml) runs it as one of its jobs when asked to.
   workflow_call:
     inputs:
@@ -34,6 +40,11 @@ on:
         type: boolean
         required: false
         default: false
+      against:
+        description: "A branch or commit to time this one against, by turns on the same Linux runners (empty: none)"
+        type: string
+        required: false
+        default: ""
 
 concurrency:
   # A run in progress always finishes, and only the newest waiting run stays.
@@ -488,6 +499,117 @@ jobs:
             ~/.cargo/git
             dsx/target
           key: ${{ steps.cargo.outputs.cache-primary-key }}
+
+  # What the kernel's answers cost with this commit and with another one, by turns on one computer. Two
+  # runners of the same name may have other processors, and a time of one says nothing of the other's.
+  against:
+    name: Time the kernel against another commit (linux, ${{ matrix.name }})
+    if: inputs.against != ''
+    needs: [build, build-arm64]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: x86_64
+            runner: ubuntu-latest
+            image: core-kernel-image
+            arch: ""
+            config: dsx/kernel/linux/tests/init.config
+            ccache: build
+          - name: arm64
+            runner: ubuntu-24.04-arm
+            image: core-kernel-arm64-image
+            arch: arm64
+            config: dsa/kernel/hosted.config
+            ccache: build-arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    env:
+      DSX_KERNEL_ARCH: ${{ matrix.arch }}
+      DSX_KERNEL_OUT: ${{ github.workspace }}/.scratch/kernel-core/out-other
+      DSX_KERNEL_CONFIG: ${{ github.workspace }}/other/${{ matrix.config }}
+      DSX_KERNEL_TEST_INIT: "1"
+      CCACHE_DIR: ${{ github.workspace }}/.scratch/kernel-core/ccache
+      CCACHE_BASEDIR: ${{ github.workspace }}
+      CCACHE_NOHASHDIR: "1"
+      CCACHE_COMPILERCHECK: content
+      CCACHE_SLOPPINESS: time_macros,include_file_mtime,include_file_ctime
+      CCACHE_COMPRESS: "1"
+      CCACHE_MAXSIZE: 400M
+      KBUILD_BUILD_TIMESTAMP: "2000-01-01 00:00:00 UTC"
+      KBUILD_BUILD_USER: dsx
+      KBUILD_BUILD_HOST: ci
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Take the other commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.against }}
+          path: other
+
+      - name: Install the build tools
+        run: |
+          bash "$GITHUB_WORKSPACE/.github/scripts/ci/apt-update.sh" -q
+          sudo apt-get install -y -q clang lld llvm flex bison bc libelf-dev pahole ccache cpio
+
+      - name: Take the kernel's source from the cache
+        uses: actions/cache/restore@v4
+        with:
+          path: .scratch/kernel-core/src
+          key: core-kernel-source-${{ hashFiles('other/dsx/kernel/linux/revision') }}
+
+      - name: Take the compiler's cache
+        uses: actions/cache/restore@v4
+        with:
+          path: .scratch/kernel-core/ccache
+          key: core-kernel-ccache-${{ matrix.ccache }}-${{ hashFiles('other/dsx/kernel/linux/revision') }}-other
+          restore-keys: |
+            core-kernel-ccache-${{ matrix.ccache }}-${{ hashFiles('other/dsx/kernel/linux/revision') }}-
+
+      - name: Build the other commit's kernel
+        working-directory: other
+        run: |
+          git log -1 --format='against %h %s'
+          bash .github/scripts/kernel/core-build.sh setup
+          export PATH="$RUNNER_TEMP/ccache-bin:$PATH" DSX_KERNEL_SRC="$GITHUB_WORKSPACE/.scratch/kernel-core/src"
+          dsx/kernel/linux/build.sh config
+          bash .github/scripts/kernel/core-build.sh build
+
+      - name: Download this commit's kernel
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ matrix.image }}
+          path: .scratch/kernel-core/out-this
+
+      - name: Build the programs of both
+        run: |
+          for folder in dsx other/dsx; do
+            (
+              cd "$folder"
+              cargo build -q --release -p dsx-process --bin dsx-process-kernel
+              cargo rustc -q --release -p dsx-process --bin dsx-process-host -- -C target-feature=+crt-static
+            )
+          done
+          cd dsx
+          cargo test -q -p dsx-process --test guest_linux --no-run
+
+      - name: Time both by turns
+        working-directory: dsx
+        run: |
+          lscpu | grep -E "Model name|^CPU\(s\)" || true
+          bash ../.github/scripts/kernel/against.sh "$GITHUB_WORKSPACE/.scratch/kernel-core/out-this" \
+            "$DSX_KERNEL_OUT" "$GITHUB_WORKSPACE/other/dsx" "$RUNNER_TEMP/against"
+          { echo "### ${{ matrix.name }}"; cat "$RUNNER_TEMP/against/compared.txt"; } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload what was timed
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: core-kernel-against-${{ matrix.name }}
+          path: ${{ runner.temp }}/against/*.txt
+          if-no-files-found: ignore
+          retention-days: 7
 
   # The kernel for ARM64 hosts, built on an ARM64 runner: the kernel is the host processor's own
   # code, so it is compiled natively there, as the x86-64 one is on x86-64.
