@@ -305,8 +305,17 @@ config HOSTED_TEST_BYTES
 	  processor do what a loop does, whatever the length and wherever the bytes are. For a
 	  kernel that is made to be tested.
 
+config HOSTED_TEST_ANSWERS
+	bool "Say which calls fail that should not"
+	help
+	  Says in the kernel's log each copy of a program's memory that failed for a call although the
+	  program has the memory, and how far it came in which way. Also the errors that Android's
+	  programs log, so that what a program ended for is known when its own log is gone. For a
+	  kernel that is made to be measured: the log then holds what programs said.
+
 config HOSTED_TEST_SPENT
 	bool "Count where the time of system calls goes"
+	select HOSTED_TEST_ANSWERS
 	select SCHED_INFO
 	select TRACEPOINTS
 	help
