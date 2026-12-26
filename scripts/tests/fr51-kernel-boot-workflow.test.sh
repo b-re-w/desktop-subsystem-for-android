@@ -21,9 +21,12 @@ test -f "$script" || { echo "there is no boot script"; exit 1; }
 
 # The kernel is the hosted one with Android's options, and its configuration is checked against
 # what the image needs: dm-verity, dm-bow, the old cpuset controller, and no swap or zram.
-# It has no option that is only for a test: the boot is timed on it.
+# It has no option that is only for a test: the boot is timed on it. The one step that adds one is for a
+# run that asks for the kernel's code in the processes of Android, which is off unless it is chosen.
 grep -Fq 'DSX_KERNEL_CONFIG: ${{ github.workspace }}/dsa/kernel/hosted.config' <<<"$kernel"
-if grep -Eq 'CONFIG_[A-Z_]*TEST' <<<"$kernel"; then echo "the kernel that boots Android does a test's work"; exit 1; fi
+asked="$(sed -n '/- name: Have the kernel say which calls fail/,/^ *$/p' <<<"$kernel")"
+grep -Eq '^ +if: inputs\.kernel_inside$' <<<"$asked" || { echo "a test's option is in the kernel of every boot"; exit 1; }
+if [ "$(grep -Ec 'CONFIG_[A-Z_]*TEST' <<<"$kernel")" != "$(grep -Ec 'CONFIG_[A-Z_]*TEST' <<<"$asked")" ]; then echo "the kernel that boots Android does a test's work"; exit 1; fi
 for option in CONFIG_DM_VERITY CONFIG_DM_BOW CONFIG_CPUSETS_V1 CONFIG_EFI_PARTITION CONFIG_HOSTED_SU_GUARD CONFIG_LSM CONFIG_SWAP CONFIG_ZRAM; do
   grep -Fq "$option" <<<"$kernel" || { echo "the kernel job does not check $option"; exit 1; }
 done
