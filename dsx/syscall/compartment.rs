@@ -521,6 +521,13 @@ impl Compartment {
         self.host.rests()
     }
 
+    /// Has the next settle take up no page that was attached until now, but leave each for the code's
+    /// touch, to measure what taking them up saves.
+    #[cfg(all(feature = "counts", target_arch = "x86_64"))]
+    pub fn leave_to_touch(&self) {
+        self.host.leave_to_touch();
+    }
+
     /// What settling was made of since this was asked before.
     #[cfg(feature = "counts")]
     pub fn settling(&self) -> Settling {
