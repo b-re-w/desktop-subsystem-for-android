@@ -134,6 +134,9 @@ take_on_interrupt_stack(struct taking *taking)
 		if (bits & HOSTED_IRQ_GUEST) {
 			hosted_programs_came();
 		}
+		if (bits & HOSTED_IRQ_GONE) {
+			hosted_programs_gone();
+		}
 		/* The others tell of what this kernel does not ask the host for. */
 		bits = 0;
 	}
