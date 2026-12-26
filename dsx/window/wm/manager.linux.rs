@@ -140,6 +140,10 @@ pub fn desktop_event<A: HostedApp, P>(
         Event::BufferReleased { display_id, slot } => {
             Some(ForSide::BufferReleased { display_id, slot })
         }
+        Event::FilesListed(listed) => {
+            desktop(manager).state.files_listed(listed);
+            None
+        }
         Event::HostClipboard(clip) => Some(ForSide::HostClipboard(clip)),
         Event::Dropped {
             task_id,

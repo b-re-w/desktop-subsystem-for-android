@@ -7,8 +7,8 @@
 //! it is the arrow.
 
 use wayland_client::protocol::wl_shm::Format;
-use wayland_client::protocol::wl_surface::WlSurface;
-use wayland_client::QueueHandle;
+use wayland_client::protocol::wl_surface::{self, WlSurface};
+use wayland_client::{Proxy, QueueHandle};
 use wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_device_v1::{
     Shape, WpCursorShapeDeviceV1,
 };
@@ -21,8 +21,8 @@ use crate::compositor::toplevel::Toplevel;
 use crate::window_words::{PointerImage, PointerLook, PointerShape};
 
 /// An app's picture of the pointer, on a surface of its own.
-struct Picture {
-    surface: WlSurface,
+pub(super) struct Picture {
+    pub(super) surface: WlSurface,
     /// Its size on the desktop, where that is not a whole part of its pixels.
     viewport: Option<WpViewport>,
     /// What the surface shows now.
@@ -30,7 +30,17 @@ struct Picture {
 }
 
 impl Picture {
-    fn destroy(self) {
+    /// Moves the picture by `by` of the desktop's units from the pointer.
+    pub(super) fn shift(&self, by: (i32, i32)) {
+        if self.surface.version() >= wl_surface::REQ_OFFSET_SINCE {
+            self.surface.offset(by.0, by.1);
+        } else {
+            self.surface.attach(Some(&self._buffer.buffer), by.0, by.1);
+        }
+        self.surface.commit();
+    }
+
+    pub(super) fn destroy(self) {
         if let Some(viewport) = &self.viewport {
             viewport.destroy();
         }
@@ -194,7 +204,7 @@ impl State {
 
     /// `image` on a surface, the one of `old` when there is one, and where it points, in the
     /// desktop's units. The app drew it for the scale of its window.
-    fn picture(
+    pub(super) fn picture(
         &self,
         old: Option<Picture>,
         image: &PointerImage,

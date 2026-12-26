@@ -30,6 +30,8 @@ mod key_map;
 mod looks;
 #[path = "wayland/menu.linux.rs"]
 mod menu;
+#[path = "wayland/offers.linux.rs"]
+pub mod offers;
 #[path = "wayland/outputs.linux.rs"]
 mod outputs;
 #[path = "wayland/pip.linux.rs"]
@@ -148,6 +150,8 @@ pub enum Event {
     /// The desktop is done with this image of an app's ([`State::add_app_image`]), which the app
     /// may draw in again.
     BufferReleased { display_id: u32, slot: u32 },
+    /// The files of what another program offers are known.
+    FilesListed(offers::Listed),
 }
 
 /// Wakes the session's loop when another thread has something for it.
@@ -309,6 +313,8 @@ pub struct State {
     pub(crate) seat_state: seat::SeatState,
     pub(crate) looks: looks::Looks,
     pub(crate) data_state: data::DataState,
+    /// The offers in every format, for a guest whose apps are desktop apps.
+    pub(crate) offers: Option<offers::Offers>,
     pub(crate) xkb: Option<Keyboard>,
     pub(crate) events: Events,
     /// The serial of the user's last input, which moving a window or setting the clipboard
@@ -448,6 +454,8 @@ impl Desktop {
             seat_state: seat::SeatState::default(),
             looks: looks::Looks::default(),
             data_state: data::DataState::default(),
+            offers: (setup.names.guest_model.follows_windows)
+                .then(|| offers::Offers::new(globals.bind(&qh, 1..=1, ()).ok())),
             xkb,
             events,
             serial: 0,

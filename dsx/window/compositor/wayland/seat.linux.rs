@@ -114,6 +114,8 @@ pub struct SeatState {
     menu_position: (f64, f64),
     /// Whether the window's app has the pointer's buttons, so the title bar keeps out.
     pub(crate) pointer_in_app: bool,
+    /// The window the user pressed in last, with a button, a finger or a pen, and the press.
+    pub(crate) pressed: Option<(i32, u32)>,
     /// Whether the pointer is over what the window's app drew, and not its frame.
     on_content: bool,
     /// How the pointer looks now, as the desktop was last told.
@@ -167,6 +169,7 @@ impl SeatState {
         }
         self.touches.retain(|_, (task, ..)| *task != task_id);
         self.bar_press.take_if(|press| press.task_id == task_id);
+        self.pressed.take_if(|(pressed, _)| *pressed == task_id);
     }
 
     pub(crate) fn look(&self) -> Option<&PointerLook> {
@@ -201,6 +204,7 @@ impl Default for SeatState {
             on_menu: false,
             menu_position: (0.0, 0.0),
             pointer_in_app: false,
+            pressed: None,
             on_content: false,
             look: None,
             enter_serial: 0,
@@ -234,6 +238,7 @@ impl State {
             manager.get_tablet_seat(&seat, &self.qh, ());
         }
         self.seat = Some(seat);
+        self.offers_seat();
     }
 
     /// The time of the desktop's clock (in milliseconds, as key events carry it) now.
@@ -441,6 +446,9 @@ impl State {
                     if down {
                         self.data_state.press_serial = serial;
                     }
+                }
+                if down {
+                    self.seat_state.pressed = Some((task_id, serial));
                 }
                 if let Some(button) = mouse_button(code) {
                     let input = WindowInput::MouseButton {
@@ -1012,8 +1020,21 @@ impl State {
                     self.redraw(task_id);
                 }
             }
-            self.pointer_input(task_id, WindowInput::MouseLeave);
+            // An app that drags keeps its press until the drag is over.
+            if !self.app_drags() {
+                self.press_taken(task_id);
+            }
         }
+    }
+
+    /// The pointer is not in the window any more. A button that is down there is not heard coming
+    /// up: the desktop took the pointer, as for a move of the window.
+    pub(crate) fn press_taken(&mut self, task_id: i32) {
+        if super::desktop_names().guest_model.follows_windows {
+            self.pointer_input(task_id, WindowInput::CaptureLost);
+            self.seat_state.pointer_in_app = false;
+        }
+        self.pointer_input(task_id, WindowInput::MouseLeave);
     }
 
     /// The desktop took the user's fingers for itself, or the touch screen is gone.
@@ -1218,6 +1239,9 @@ impl State {
             return;
         };
         let position = window.model.point_to_pixels(at);
+        if pen.phase == ContactPhase::Down {
+            self.seat_state.pressed = Some((task_id, self.serial));
+        }
         self.contact(
             task_id,
             WindowInput::Contact {
@@ -1703,6 +1727,7 @@ impl Dispatch<WlTouch, ()> for State {
                     }
                 }
                 (state.seat_state.touches).insert(id, (task_id, position, surface));
+                state.seat_state.pressed = Some((task_id, serial));
                 state.task_touch(task_id, touch(id, ContactPhase::Down, position), time);
             }
             wl_touch::Event::Motion { id, x, y, time, .. } => {
