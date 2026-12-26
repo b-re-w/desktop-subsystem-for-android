@@ -197,14 +197,23 @@ HOSTED_INLINE void hosted_lock_sleeps(unsigned int *word)
 
 #define hosted_lock_barrier()	__asm__ volatile("mfence" : : : "memory")
 #else
-#define hosted_lock_exchange(word, old, new)	HOSTED_LOCK_EXCHANGE(word, old, new)
-#define hosted_lock_sleeps(word)		HOSTED_LOCK_SET_SLEEPS(word)
-#define hosted_lock_barrier()			__asm__ volatile("dmb ish" : : : "memory")
+/* Functions, so that `new` is there before the barrier that the exchange begins with. */
+HOSTED_INLINE unsigned int hosted_lock_exchange(unsigned int *word, unsigned int old, unsigned int new)
+{
+	return HOSTED_LOCK_EXCHANGE(word, old, new);
+}
+
+HOSTED_INLINE void hosted_lock_sleeps(unsigned int *word)
+{
+	HOSTED_LOCK_SET_SLEEPS(word);
+}
+
+#define hosted_lock_barrier()	__asm__ volatile("dmb ish" : : : "memory")
 #endif
 
 HOSTED_INLINE unsigned int hosted_lock_seen(const unsigned int *word)
 {
-	return HOSTED_LOAD(*word);
+	return __atomic_load_n(word, __ATOMIC_RELAXED);
 }
 
 /*
