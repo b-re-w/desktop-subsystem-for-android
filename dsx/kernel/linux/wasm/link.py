@@ -223,7 +223,10 @@ class Object:
             places.append(len(body))
             body += segment.data
         self.sections[self.find(TYPE_DATA)][2] = bytes(body)
-        self.sections[self.find(TYPE_DATA_COUNT)][2] = unsigned(len(self.segments))
+        # An object has it only when its code names a segment by its number.
+        for section in self.sections:
+            if section[0] == TYPE_DATA_COUNT:
+                section[2] = unsigned(len(self.segments))
 
         info = unsigned(len(self.segments))
         for segment in self.segments:
