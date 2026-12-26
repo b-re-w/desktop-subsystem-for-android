@@ -1751,6 +1751,33 @@ mod tests {
         });
     }
 
+    /// A call that comes back by `sysretq` leaves the thread the stack's selector it had, which a page
+    /// fault of its own saves and `iretq` takes again.
+    #[test]
+    fn x_fr33_a_thread_keeps_its_selectors_over_a_call_and_a_page_fault_after_it() {
+        // syscall; mov ecx, ss; mov rax, [rbx]; ud2, and a kernel that has nothing to do: ret
+        const PROGRAM: &[u8] = &[0x0F, 0x05, 0x8C, 0xD1, 0x48, 0x8B, 0x03, 0x0F, 0x0B];
+        with_door(&[0xC3], PROGRAM, |compartment, thread, _, _| {
+            thread.set(&[(Reg::Rbx, Value::Word(TOUCHED_AT))]).unwrap();
+            let touch = Exit::Memory {
+                address: TOUCHED_AT,
+                write: false,
+                execute: false,
+            };
+            assert_eq!(thread.run().unwrap(), touch);
+            let mut page = Pages::new(PAGE as usize);
+            page.bytes_mut()[..8].copy_from_slice(&77u64.to_le_bytes());
+            let memory = page.bytes_mut().as_mut_ptr();
+            // SAFETY: the page is taken away again before it goes.
+            unsafe { compartment.attach(TOUCHED_AT, memory, PAGE as usize, Access::READ) }.unwrap();
+            // It goes on behind the page fault as it stands: nobody looks at its registers before.
+            assert_eq!(thread.run().unwrap(), RETURNED);
+            let after = thread.frame().unwrap();
+            assert_eq!((after[0], after[1]), (77, crate::door::USER_SS));
+            compartment.detach(TOUCHED_AT, PAGE as usize).unwrap();
+        });
+    }
+
     #[test]
     fn x_fr33_a_touch_is_heard_by_the_kernels_code_and_the_thread_goes_on_with_the_page() {
         with_door(
