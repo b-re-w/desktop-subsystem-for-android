@@ -153,7 +153,18 @@ fn run(start: Start) -> Result<i32, Failure> {
         .name("stops".into())
         .stack_size(HOST_STACK)
         .spawn(move || loop {
-            let (places, apply) = stops.next();
+            let dsx_syscall::stop::Asked {
+                places,
+                apply,
+                leave,
+                // Of threads that enter the kernel's code, which none does here.
+                lost: _,
+            } = stops.next();
+            if leave {
+                // The kernel's code runs in no compartment on this processor: nothing of its work is
+                // here.
+                crate::ended::now(FAILED)
+            }
             for place in places {
                 if let Err(error) = asked.compartment.stop(place) {
                     // The kernel waits to hear from a thread that this process cannot stop.

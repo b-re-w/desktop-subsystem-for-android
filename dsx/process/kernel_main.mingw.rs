@@ -32,6 +32,7 @@ pub const NAME_OPTIONS: &[&str] = &[
     "--listening-ports",
     "--kernel-memory",
     "--guest-programs",
+    crate::told_ends::OPTION,
     "--service-user",
 ];
 
@@ -40,6 +41,7 @@ pub const NAME_USAGE: &str = "[--guest-name <name>] [--sound-name <name>] \
                               [--sound-identity <text>] [--app-audio <place>] \
                               [--listening-ports <place>] \
                               [--kernel-memory <place>] [--guest-programs <place>] \
+                              [--told-of-ends <process>] \
                               [--service-user <SID>]";
 
 /// The video decoders and the cameras ask a child of this program what this computer has.
@@ -65,6 +67,7 @@ pub fn names() -> Names {
         listening_ports: None,
         kernel_memory: None,
         guest_programs: None,
+        told_of_ends: None,
         service_user: None,
     }
 }
@@ -79,10 +82,27 @@ pub fn name_option(names: &mut Names, option: &str, value: OsString) -> Option<(
         "--listening-ports" => names.listening_ports = Some(value),
         "--kernel-memory" => names.kernel_memory = Some(value),
         "--guest-programs" => names.guest_programs = Some(value),
+        crate::told_ends::OPTION => names.told_of_ends = Some(value),
         "--service-user" => names.service_user = Some(value),
         _ => names.app_audio = Some(value),
     }
     Some(())
+}
+
+/// Has the guest processes leave as their ends are heard of from outside the container. The answer is why
+/// nobody hears of them.
+pub fn hear_of_ends(
+    by: Option<&str>,
+    guests: &'static crate::guests::Guests,
+) -> Result<(), String> {
+    let by = by.ok_or("whoever started this program does not listen for them")?;
+    crate::told_ends::follow(by, |process| guests.leave_process(process))
+        .map_err(|why| why.to_string())
+}
+
+/// The process that says of them.
+pub fn told_of_ends(names: &Names) -> Option<String> {
+    names.told_of_ends.clone()
 }
 
 /// Where the service says which programs the guest's processes run from.
@@ -112,6 +132,11 @@ pub fn name_arguments(names: &Names) -> Vec<String> {
     if let Some(place) = &names.guest_programs {
         given.extend(["--guest-programs".to_owned(), place.clone()]);
     }
+    // By the process that starts the one in the container.
+    given.extend([
+        crate::told_ends::OPTION.to_owned(),
+        crate::told_ends::Ends::for_kernel(),
+    ]);
     if let Some(user) = &names.service_user {
         given.extend(["--service-user".to_owned(), user.clone()]);
     }
@@ -143,6 +168,7 @@ pub fn while_inside(
         .then(|| crate::localhost::Listeners::start(container))
         .transpose()?;
     let _echoes = crate::echoes::Echoes::start(container)?;
+    let _ends = crate::told_ends::Ends::start(container)?;
     run()
 }
 

@@ -1314,6 +1314,13 @@ struct hosted_host {
 	 * when some could not be read or written; those before may have been copied then.
 	 */
 	unsigned long (*memory_try)(unsigned long to, unsigned long from, unsigned long length);
+	/*
+	 * The spaces that the kernel has not closed and whose processes are gone since it last called, as
+	 * something of the host's ended them, as many as `capacity` at `gone`. The kernel ends their programs. How
+	 * many; those left over come with the next call. The host sets HOSTED_IRQ_GONE in the first processor's
+	 * word when there are any.
+	 */
+	unsigned long (*spaces_gone)(unsigned long *gone, unsigned long capacity);
 };
 
 #endif

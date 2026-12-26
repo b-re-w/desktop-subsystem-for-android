@@ -26,6 +26,7 @@ endif
 obj-$(CONFIG_CROSS_MEMORY_ATTACH) += process_vm.o
 obj-$(CONFIG_PAGE_REPORTING) += away.o let_go.o lists.o report.o shortage.o small.o stacks.o
 obj-$(CONFIG_HOSTED_PROCESS_STATES) += state.o
+obj-$(CONFIG_HOSTED_TEST_RESIDENT) += resident.o
 ifeq ($(CONFIG_ANDROID_BINDER_IPC),y)
 obj-$(CONFIG_HOSTED_PROCESS_STATES) += calls.o
 # binder's own headers: its calls and their trace points.
@@ -36,6 +37,8 @@ obj-$(CONFIG_HOSTED_TOUCHED) += touched.o
 # in a kernel without the option too.
 CFLAGS_REMOVE_touched.o := -fsanitize=thread
 CFLAGS_touched.o := -DCONFIG_HOSTED_TOUCHED=1
+# As that.
+CFLAGS_resident.o := -DCONFIG_HOSTED_TEST_RESIDENT=1
 
 # What the core's kernels share is compiled once with nothing of this kernel's around it, whenever the
 # kernel is built. It is linked into nothing.

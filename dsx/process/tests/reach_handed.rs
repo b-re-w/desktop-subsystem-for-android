@@ -304,6 +304,8 @@ fn x_fr7_the_guests_servers_are_reached_at_the_hosts_localhost() {
     // The run inside waits for this one, to look at what it has then.
     drop(TcpStream::connect_timeout(&raw, COMES).unwrap());
     inside.next();
+    // The guest's servers listen from here on.
+    inside.next();
     let places = [
         at(Ipv4Addr::LOCALHOST, v4),
         at(Ipv4Addr::LOCALHOST, both),
@@ -312,9 +314,12 @@ fn x_fr7_the_guests_servers_are_reached_at_the_hosts_localhost() {
         at(Ipv6Addr::LOCALHOST, v6_alone),
     ];
     // Twice each: whoever comes next has a listener too.
-    for to in places.into_iter().chain(places) {
-        let mut reached = TcpStream::connect_timeout(&to, COMES)
-            .unwrap_or_else(|why| panic!("{to} in the container was not reached: {why}"));
+    let twice =
+        (1..=2).flat_map(|turn| (1..).zip(places).map(move |(which, to)| (turn, which, to)));
+    for (turn, which, to) in twice {
+        let mut reached = TcpStream::connect_timeout(&to, COMES).unwrap_or_else(|why| {
+            panic!("{to}, place {which} of 5, was not reached in turn {turn} of 2: {why}")
+        });
         reached.set_read_timeout(Some(COMES)).unwrap();
         let mut answer = [0; ANSWERED.len()];
         reached.read_exact(&mut answer).unwrap();
@@ -488,6 +493,7 @@ fn servers_inside(host_port: u16) {
         assert_eq!(localhost, AtLocalhost::At(to.port()), "{to}");
         (to, place)
     });
+    say(&[]);
     let [v4, both, v4_alone, v6_alone] = places;
     let answered = [v4, both, both, v4_alone, v6_alone];
     for (_, place) in answered.into_iter().chain(answered) {

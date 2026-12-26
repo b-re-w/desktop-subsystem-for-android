@@ -6,20 +6,23 @@
 //! each test says so and passes.
 #![cfg(all(windows, target_arch = "x86_64"))]
 
+mod spins;
+
 use dsx_kernel::spaces::{
     Entrance, KernelMaps, KernelPlace, Left, Registers, Spaces, FLAGS, IP, REGISTERS,
 };
-use dsx_memory::{Access, Change, Pool, PAGE, VIEW};
+use dsx_memory::{Access, Change, Changes, Pool, PAGE, VIEW};
 use dsx_process::ahead::Mode;
 use dsx_process::guests::Guests;
 use dsx_process::kernel::{Asked, Guest, Waiting};
 use dsx_syscall::channel::LEFT_WORDS;
 use dsx_syscall::door::{OUTSIDE, REGISTERS_LEN};
-use dsx_syscall::x86_64::{FRAME_RFLAGS, FRAME_RIP};
+use dsx_syscall::x86_64::{ENTRY_PAGE, FRAME_RFLAGS, FRAME_RIP, RING0_BASE, TOP_TABLE};
 use dsx_syscall::{Compartment, Frame, Reply, Request};
+use spins::Spins;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::Path;
-use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc};
 use std::time::Duration;
 use windows_sys::Win32::Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT};
@@ -331,6 +334,181 @@ fn finds_all_that_the_kernel_has(block: bool) {
     assert_eq!(word(door + 8), base + window_at + shown);
     assert_eq!(guests.pieces_not_found(), 0);
     guests.close(space, false);
+}
+
+/// The kernel's code ran in the compartment and its memory is there, and the program's own code gets to
+/// none of it, whatever it does with an address of the kernel's: it is told of as any touch of memory
+/// that a program does not have, and nothing is read, written or run. Neither is a page of another
+/// process, nor what the host has in the compartment beside the two.
+#[test]
+fn x_fr33_a_programs_code_neither_reads_nor_writes_the_kernels_memory() {
+    if !Compartment::available() {
+        eprintln!("skipped: this computer's hypervisor is off");
+        return;
+    }
+    const RESULTS_AT: u64 = 0x60_0000;
+    const OTHERS_AT: u64 = 0x70_0000;
+    const KEPT: u64 = 0x6B65_7074;
+    /// Where the registers of `struct pt_regs` are that the program is given.
+    const RAX: usize = 10;
+    const RDI: usize = 14;
+    // Where in its page the program calls, reads, writes and jumps.
+    const CALLS: u64 = 0;
+    const READS: u64 = 0x40;
+    const WRITES: u64 = 0x60;
+    const JUMPS: u64 = 0x70;
+
+    let (text, results) = (2 * PAGE, 3 * PAGE);
+    let (code, constants, data, page) = (VIEW, 2 * VIEW, 3 * VIEW, 5 * VIEW);
+    let pool = Arc::new(Pool::create(6 * VIEW).unwrap());
+    pool.commit(0, 6 * VIEW).unwrap();
+    let base = pool.address(0) as u64;
+    let word = |at: u64| {
+        let mut bytes = [0; 8];
+        pool.read(at, &mut bytes).unwrap();
+        u64::from_le_bytes(bytes)
+    };
+
+    // A call has 1234 as its result. A touch that the kernel's code hears of is handed over.
+    // test rsi, rsi; jnz touch; mov qword [rdi + 80], 1234; ret; touch: mov rcx, imm64; mov rax, [rcx]; ret
+    let mut kernel_code = vec![
+        0x48, 0x85, 0xF6, 0x75, 0x09, 0x48, 0xC7, 0x47, 0x50, 0xD2, 0x04, 0, 0, 0xC3, 0x48, 0xB9,
+    ];
+    kernel_code.extend((&raw const OUTSIDE_ONLY as u64).to_le_bytes());
+    kernel_code.extend([0x48, 0x8B, 0x01, 0xC3]);
+    pool.write(code, &kernel_code).unwrap();
+    let result = (RESULTS_AT as u32).to_le_bytes();
+    let read = (RESULTS_AT as u32 + 8).to_le_bytes();
+    // syscall; mov [RESULTS_AT], rax; ud2
+    let calls = [
+        &[0x0F, 0x05, 0x48, 0x89, 0x04, 0x25],
+        &result[..],
+        &[0x0F, 0x0B],
+    ]
+    .concat();
+    // mov rbx, [rdi]; mov [RESULTS_AT + 8], rbx; ud2
+    let reads = [
+        &[0x48, 0x8B, 0x1F, 0x48, 0x89, 0x1C, 0x25],
+        &read[..],
+        &[0x0F, 0x0B],
+    ]
+    .concat();
+    // mov [rdi], rax; ud2, and jmp rdi
+    let writes = [0x48, 0x89, 0x07, 0x0F, 0x0B];
+    let jumps = [0xFF, 0xE7];
+    for (at, part) in [
+        (CALLS, &calls[..]),
+        (READS, &reads),
+        (WRITES, &writes),
+        (JUMPS, &jumps),
+    ] {
+        pool.write(text + at, part).unwrap();
+    }
+
+    let (stack, door) = (data + 0x2008, data + 0x3000);
+    // The kernel's own, with a word at each place that is to stay.
+    let kept = [code + 0x800, constants, data + 0x40, page].map(|at| (at, base + at));
+    for (at, _) in kept {
+        pool.write(at, &KEPT.to_le_bytes()).unwrap();
+    }
+    let places = (kept.iter().map(|&(_, address)| address)).chain([
+        base + stack - REGISTERS_LEN,
+        base + door,
+        // Where another process has the page.
+        OTHERS_AT,
+        // What the host has there for ring 0: the way in, the page tables, the first thread's own
+        // part, and the program's memory as the kernel's code sees it.
+        RING0_BASE + ENTRY_PAGE,
+        RING0_BASE + TOP_TABLE,
+        RING0_BASE + (1 << 30),
+        0xFFFF_8000_0000_0000 + CODE_AT,
+    ]);
+
+    let guests = Guests::new(HOST.into());
+    guests.begin(&pool);
+    assert!(guests.kernel_inside(&KernelPlace {
+        base,
+        len: pool.inside_len(),
+        code: code..code + PAGE,
+        constants: constants..constants + VIEW,
+    }));
+    let other = guests.open(4 * PAGE, 2).unwrap();
+    guests.map(other, OTHERS_AT, 1, page, Access::READ_WRITE);
+    let space = guests.open(0, 2).unwrap();
+    guests.map(space, CODE_AT, 1, text, Access::READ_EXECUTE);
+    guests.map(space, RESULTS_AT, 1, results, Access::READ_WRITE);
+    let thread = guests.thread_open(space).unwrap();
+    let entrance = Entrance {
+        stack: base + stack,
+        door: base + door,
+        enter: base + code,
+    };
+    if !guests.enters(thread, entrance) {
+        eprintln!("skipped: this processor has too few addresses");
+        guests.close(space, false);
+        guests.close(other, false);
+        return;
+    }
+
+    std::thread::scope(|scope| {
+        let (done, over) = mpsc::channel::<()>();
+        let guests = &guests;
+        // A thread that still runs is taken out, for the test to end.
+        scope.spawn(move || {
+            if over.recv_timeout(Duration::from_secs(20)) == Err(mpsc::RecvTimeoutError::Timeout) {
+                guests.interrupt(1);
+            }
+        });
+        // Runs the part of the program at `part`, for `address`, until the program leaves it.
+        let run = |part: u64, address: u64| {
+            let mut registers: Registers = [0; REGISTERS];
+            (registers[IP], registers[FLAGS]) = (CODE_AT + part, 0x202);
+            (registers[RAX], registers[RDI]) = (0x6F74_6865, address);
+            guests.run(1, thread, &mut registers, true, &AtomicU64::new(0))
+        };
+        let called = || {
+            pool.write(results, &[0; 16]).unwrap();
+            assert_eq!(run(CALLS, 0), Left::Fault { vector: 6 });
+            assert_eq!(word(results), 1234, "the kernel's code answers a call");
+        };
+        called();
+        for address in places {
+            for (part, wanted) in [
+                (READS, Access::READ),
+                (WRITES, Access::READ_WRITE),
+                (JUMPS, Access::READ_EXECUTE),
+            ] {
+                let touched = match run(part, address) {
+                    Left::Memory { address, access } => {
+                        assert_eq!(
+                            (access.write, access.execute),
+                            (wanted.write, wanted.execute),
+                            "{address:#x}"
+                        );
+                        address
+                    }
+                    // The kernel's code heard of it, and the address is its third argument.
+                    Left::Inside => {
+                        assert_eq!(word(door) as u32, OUTSIDE);
+                        let touched = word(door + 8 + 2 * 8);
+                        pool.write(door, &[0; 4]).unwrap();
+                        touched
+                    }
+                    left => panic!("{address:#x}, {part:#x}: {left:?}"),
+                };
+                assert_eq!(touched, address, "{part:#x}");
+                assert_eq!(word(results + 8), 0, "something was read at {address:#x}");
+                for (at, _) in kept {
+                    assert_eq!(word(at), KEPT, "{address:#x} was written to");
+                }
+            }
+        }
+        // The thread goes on as before.
+        called();
+        done.send(()).unwrap();
+    });
+    guests.close(space, false);
+    guests.close(other, false);
 }
 
 /// A piece that the kernel says is given and is not there is asked for again, and not waited for.
@@ -881,4 +1059,316 @@ fn x_fr23_the_next_child_has_the_kernels_code_in_the_process_of_the_last_one() {
     }
     let counts = guests.made_ahead();
     assert_eq!((counts.kept, counts.used), (5, 4), "{counts:?}");
+}
+
+/// Whoever is about to end the process has it asked to leave. Its thread is in the kernel's code, which
+/// goes on in the kernel's process with what the thread had.
+#[test]
+fn x_fr35_a_process_that_leaves_hands_over_what_it_did_of_the_kernels_work() {
+    for _ in 0..20 {
+        let Some(spins) = Spins::start(false) else {
+            return;
+        };
+        let (tell, told) = mpsc::channel();
+        spins
+            .guests
+            .on_gone(Box::new(move || tell.send(()).unwrap()));
+        let left = spins.runs(|process| {
+            assert!(spins.guests.leave_process(process));
+        });
+        assert_eq!(left, Left::Inside);
+        assert_eq!(spins.word(spins.door) as u32, OUTSIDE);
+        let base = spins.pool.address(0) as u64;
+        // rdx, and where it goes on: in the round.
+        assert_eq!(spins.word(spins.door + 8 + 2 * 8), base + spins.rounds);
+        let at = spins.word(spins.door + 8 + 16 * 8) - base - VIEW;
+        assert!((10..15).contains(&at), "{at:#x}");
+        spins.hears_gone(&told);
+        // Nothing of it runs any more.
+        let rounds = spins.word(spins.rounds);
+        std::thread::sleep(Duration::from_millis(2));
+        assert_eq!(spins.word(spins.rounds), rounds);
+        spins.guests.close(spins.space, false);
+    }
+}
+
+/// Something of the host's ends the one thread that is in the kernel's code, and the process stays. What
+/// the thread was at goes on in the kernel's process, at once.
+#[test]
+fn x_fr35_the_work_of_a_thread_that_was_ended_goes_on() {
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Thread32First, Thread32Next, TH32CS_SNAPTHREAD, THREADENTRY32,
+    };
+    use windows_sys::Win32::System::Threading::{
+        OpenThread, TerminateThread, THREAD_QUERY_INFORMATION, THREAD_TERMINATE,
+    };
+    use windows_sys::Win32::System::WindowsProgramming::QueryThreadCycleTime;
+    /// The thread of `process` that ran for longest: the one whose code goes round.
+    fn busiest(process: u32) -> OwnedHandle {
+        let mut most: Option<(u64, OwnedHandle)> = None;
+        // SAFETY: the snapshot and each thread's handle are owned, and the entry is as long as it says.
+        unsafe {
+            let all = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+            let all = OwnedHandle::from_raw_handle(all as _);
+            let mut one: THREADENTRY32 = std::mem::zeroed();
+            one.dwSize = size_of::<THREADENTRY32>() as u32;
+            let mut more = Thread32First(all.as_raw_handle() as _, &mut one);
+            while more != 0 {
+                if one.th32OwnerProcessID == process {
+                    let rights = THREAD_QUERY_INFORMATION | THREAD_TERMINATE;
+                    let thread = OpenThread(rights, 0, one.th32ThreadID);
+                    assert!(!thread.is_null());
+                    let mut ran = 0;
+                    assert_ne!(QueryThreadCycleTime(thread, &mut ran), 0);
+                    let thread = OwnedHandle::from_raw_handle(thread as _);
+                    if most.as_ref().is_none_or(|(so_far, _)| ran > *so_far) {
+                        most = Some((ran, thread));
+                    }
+                }
+                more = Thread32Next(all.as_raw_handle() as _, &mut one);
+            }
+        }
+        most.expect("the process has threads").1
+    }
+    for _ in 0..20 {
+        let Some(spins) = Spins::start(false) else {
+            return;
+        };
+        let mut ended = None;
+        let left = spins.runs(|process| {
+            // It runs for longer than all that the start took.
+            std::thread::sleep(Duration::from_millis(100));
+            let thread = busiest(process);
+            ended = Some(std::time::Instant::now());
+            // SAFETY: a thread of a process that this test started.
+            assert_ne!(
+                unsafe { TerminateThread(thread.as_raw_handle() as _, 1) },
+                0
+            );
+        });
+        let took = ended.unwrap().elapsed();
+        eprintln!("the kernel's process went on after {took:?}");
+        assert_eq!(left, Left::Inside);
+        assert!(took < Duration::from_secs(5), "{took:?}");
+        let base = spins.pool.address(0) as u64;
+        assert_eq!(spins.word(spins.door + 8 + 2 * 8), base + spins.rounds);
+        let at = spins.word(spins.door + 8 + 16 * 8) - base - VIEW;
+        assert!((10..15).contains(&at), "{at:#x}");
+        spins.guests.close(spins.space, false);
+    }
+}
+
+/// One that somebody suspended runs on for it, however often that was.
+#[test]
+fn x_fr35_a_process_that_was_suspended_leaves() {
+    #[link(name = "ntdll")]
+    extern "system" {
+        fn NtSuspendProcess(process: windows_sys::Win32::Foundation::HANDLE) -> i32;
+    }
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_SUSPEND_RESUME};
+    let Some(spins) = Spins::start(false) else {
+        return;
+    };
+    let left = spins.runs(|process| {
+        // SAFETY: a process of this test's own, whose handle is owned.
+        unsafe {
+            let handle = OpenProcess(PROCESS_SUSPEND_RESUME, 0, process);
+            assert!(!handle.is_null());
+            let handle = OwnedHandle::from_raw_handle(handle as _);
+            for _ in 0..3 {
+                assert!(NtSuspendProcess(handle.as_raw_handle() as _) >= 0);
+            }
+        }
+        assert!(spins.guests.leave_process(process));
+    });
+    assert_eq!(left, Left::Inside);
+    spins.guests.close(spins.space, false);
+}
+
+/// One in its program's code has nothing to finish.
+#[test]
+fn x_fr35_a_process_that_leaves_from_its_programs_code_leaves_nothing() {
+    let Some(spins) = Spins::start(true) else {
+        return;
+    };
+    let (tell, told) = mpsc::channel();
+    spins
+        .guests
+        .on_gone(Box::new(move || tell.send(()).unwrap()));
+    let left = spins.runs(|process| {
+        assert!(spins.guests.leave_process(process));
+        assert!(!spins.guests.leave_process(u32::MAX));
+    });
+    assert_eq!(left, Left::Gone);
+    assert_eq!(spins.word(spins.door) as u32, 0);
+    spins.hears_gone(&told);
+    spins.guests.close(spins.space, false);
+}
+
+/// A process whose program is over ends with nothing told.
+#[test]
+fn x_fr35_the_end_of_a_program_that_is_over_is_nothing_to_tell() {
+    let Some(spins) = Spins::start(true) else {
+        return;
+    };
+    let (tell, told) = mpsc::channel();
+    spins
+        .guests
+        .on_gone(Box::new(move || tell.send(()).unwrap()));
+    spins.guests.close(spins.space, false);
+    drop(spins);
+    // The last hold on what tells goes with the process.
+    assert_eq!(
+        told.recv_timeout(Duration::from_secs(10)),
+        Err(mpsc::RecvTimeoutError::Disconnected)
+    );
+}
+
+fn ends_by_force(process: u32) {
+    use windows_sys::Win32::System::Threading::{OpenProcess, TerminateProcess, PROCESS_TERMINATE};
+    // SAFETY: the process is one that this program's kernel side started, and the handle is owned.
+    unsafe {
+        let process = OpenProcess(PROCESS_TERMINATE, 0, process);
+        assert!(!process.is_null());
+        let process = OwnedHandle::from_raw_handle(process as _);
+        assert_ne!(TerminateProcess(process.as_raw_handle() as _, 1), 0);
+    }
+}
+
+/// What the test below starts this program again for.
+#[test]
+#[ignore = "x_fr35_a_guest_whose_kernel_was_cut_ends_to_start_again starts it"]
+fn is_cut() {
+    let Some(spins) = Spins::start(false) else {
+        std::process::exit(0);
+    };
+    spins.runs(ends_by_force);
+    std::process::exit(1);
+}
+
+/// A process that is ended without notice: the guest has to start again only where that was in the
+/// middle of the kernel's work.
+#[test]
+fn x_fr35_a_guest_whose_kernel_was_cut_ends_to_start_again() {
+    let Some(spins) = Spins::start(true) else {
+        return;
+    };
+    assert_eq!(spins.runs(ends_by_force), Left::Gone);
+    spins.guests.close(spins.space, false);
+
+    let ended = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "is_cut", "--ignored", "--nocapture"])
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&ended.stderr);
+    assert_eq!(
+        ended.status.code(),
+        Some(dsx_process::exit_code::CUT.into()),
+        "{said}"
+    );
+    assert!(said.contains("the guest has to start again"), "{said}");
+}
+
+/// The process leaves while its thread has the lock of its queue of changes, in the kernel's code, and
+/// somebody waits for that lock with the space held. The processor that runs the thread hears where the
+/// work goes on without the space: only then can the kernel let go of the lock, and the rest go on.
+#[test]
+fn x_fr35_the_rest_goes_on_when_a_process_leaves_with_a_lock() {
+    /// A number of the kernel's own that no thread of this process has, and what says that somebody
+    /// sleeps for the lock (`asm/change_queue.h`).
+    const HOLDER: u32 = 100;
+    const SLEEPS: u32 = 0x8000;
+    if !Compartment::available() {
+        eprintln!("skipped: this computer's hypervisor is off");
+        return;
+    }
+    let (code, data) = (VIEW, 2 * VIEW);
+    let door = data + 0x3000;
+    let pool = Arc::new(Pool::create(3 * VIEW).unwrap());
+    pool.commit(0, 3 * VIEW).unwrap();
+    pool.write(2 * PAGE, &[0x0F, 0x05]).unwrap();
+    let base = pool.address(0) as u64;
+    let lock = Changes::turn(pool.address(0));
+    // As the kernel's code does it: whatever brings memory comes first, then the thread says that it is
+    // about to have the lock, and takes it. It never gets further.
+    // mov rax, turn; mov rcx, lock; mov edx, [rcx]; mov dword [rax], 1; mov dword [rcx], HOLDER; jmp $
+    let mut kernel_code = vec![0x48, 0xB8];
+    kernel_code.extend((base + door + Entrance::TURN).to_le_bytes());
+    kernel_code.extend([0x48, 0xB9]);
+    kernel_code.extend((lock as u64).to_le_bytes());
+    kernel_code.extend([0x8B, 0x11, 0xC7, 0x00, 1, 0, 0, 0, 0xC7, 0x01]);
+    kernel_code.extend(HOLDER.to_le_bytes());
+    kernel_code.extend([0xEB, 0xFE]);
+    pool.write(code, &kernel_code).unwrap();
+    // SAFETY: the word is in the first piece of the pool, which stays committed, and both sides reach it
+    // as an atomic.
+    let lock = unsafe { &*lock.cast::<AtomicU32>() };
+
+    let guests = Guests::new(HOST.into());
+    guests.begin(&pool);
+    assert!(guests.kernel_inside(&KernelPlace {
+        base,
+        len: pool.inside_len(),
+        code: code..code + PAGE,
+        constants: 0..0,
+    }));
+    let space = guests.open(0, 2).unwrap();
+    guests.map(space, CODE_AT, 1, 2 * PAGE, Access::READ_EXECUTE);
+    let thread = guests.thread_open(space).unwrap();
+    let entrance = Entrance {
+        stack: base + data + 0x2008,
+        door: base + door,
+        enter: base + code,
+    };
+    if !guests.enters(thread, entrance) {
+        eprintln!("skipped: this processor has too few addresses");
+        guests.close(space, false);
+        return;
+    }
+    let process = guests.host_ids()[&space];
+    let soon = |so: &dyn Fn() -> bool| {
+        let began = std::time::Instant::now();
+        while !so() && began.elapsed() < Duration::from_secs(20) {
+            std::thread::yield_now();
+        }
+        so()
+    };
+    std::thread::scope(|scope| {
+        let guests = &guests;
+        let (left, why) = mpsc::channel();
+        scope.spawn(move || {
+            let mut registers: Registers = [0; REGISTERS];
+            (registers[IP], registers[FLAGS]) = (CODE_AT, 0x202);
+            let nothing = AtomicU64::new(0);
+            left.send(guests.run(1, thread, &mut registers, true, &nothing))
+        });
+        let has = soon(&|| lock.load(Ordering::SeqCst) == HOLDER);
+        // Another processor changes something in the space, and waits for the lock with the space held.
+        let waits =
+            scope.spawn(move || guests.map(space, 0x70_0000, 1, 3 * PAGE, Access::READ_WRITE));
+        let waited = has && soon(&|| lock.load(Ordering::SeqCst) == HOLDER | SLEEPS);
+        let asked = guests.leave_process(process);
+        let why = why.recv_timeout(Duration::from_secs(20));
+        let still = !waits.is_finished();
+        let mut word = [0; 4];
+        pool.read(door, &mut word).unwrap();
+        // What the kernel does then: it goes on with the thread's work, and lets go of the lock.
+        lock.store(0, Ordering::SeqCst);
+        while !waits.is_finished() {
+            waits.thread().unpark();
+            std::thread::yield_now();
+        }
+        assert!(
+            has && waited,
+            "nobody waited for the lock that the thread had"
+        );
+        assert!(
+            asked,
+            "the process is not known while its lock is waited for"
+        );
+        assert_eq!(why, Ok(Left::Inside), "nobody has what the thread was at");
+        assert!(still, "nobody waited for the lock any more");
+        assert_eq!(u32::from_le_bytes(word), OUTSIDE);
+    });
+    guests.close(space, false);
 }

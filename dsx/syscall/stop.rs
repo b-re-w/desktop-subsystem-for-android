@@ -12,6 +12,9 @@
 //! for it ([`Stops::apply`]). A process whose threads all wait has it so at once, and the
 //! kernel's side does not wait for it.
 //!
+//! Another mark has the process finish what its threads do of the kernel's work and end
+//! ([`Stops::leave`]).
+//!
 //! Until something is asked, nothing runs on either side: the process's thread sleeps, and the
 //! kernel's side holds no thread for the line at all.
 
@@ -39,6 +42,21 @@ pub(crate) struct Marks {
     asked: [AtomicU64; WORDS],
     asleep: AtomicU32,
     apply: AtomicU32,
+    leave: AtomicU32,
+    lost: AtomicU32,
+}
+
+/// What the kernel's side asked for since the last time ([`Stops::next`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Asked {
+    /// The places that a stop was asked for, each once.
+    pub places: Places,
+    /// The process is to apply what is queued for it.
+    pub apply: bool,
+    /// The process is to end, with none of the kernel's work left in it.
+    pub leave: bool,
+    /// A thread of the process may have been ended by something of the host's.
+    pub lost: bool,
 }
 
 /// One end of a guest process's line of stops. The same type serves both ends: the kernel's
@@ -92,6 +110,18 @@ impl Stops {
         self.asked();
     }
 
+    /// Asks that the process finish the kernel's work in it and end.
+    pub fn leave(&self) {
+        self.shared.marks().leave.store(1, Ordering::SeqCst);
+        self.asked();
+    }
+
+    /// Says that a thread of the process ended, which it may not know of.
+    pub fn lost(&self) {
+        self.shared.marks().lost.store(1, Ordering::SeqCst);
+        self.asked();
+    }
+
     /// Wakes the process's side if it sleeps, after a mark was set.
     fn asked(&self) {
         if self.shared.marks().asleep.swap(0, Ordering::SeqCst) == 1 {
@@ -99,12 +129,11 @@ impl Stops {
         }
     }
 
-    /// Waits until something is asked and returns the places that a stop was asked for since the
-    /// last time, each once, and whether the process is to apply what is queued for it.
-    pub fn next(&self) -> (Places, bool) {
+    /// Waits until something is asked and returns what was asked since the last time.
+    pub fn next(&self) -> Asked {
         let marks = self.shared.marks();
         loop {
-            let asked = Places(std::array::from_fn(|word| {
+            let places = Places(std::array::from_fn(|word| {
                 // Most words have no mark, and to look costs less than to take.
                 match marks.asked[word].load(Ordering::SeqCst) {
                     0 => 0,
@@ -112,13 +141,22 @@ impl Stops {
                 }
             }));
             let apply = marks.apply.swap(0, Ordering::SeqCst) != 0;
-            if apply || asked.0.iter().any(|&word| word != 0) {
-                return (asked, apply);
+            let leave = marks.leave.swap(0, Ordering::SeqCst) != 0;
+            let lost = marks.lost.swap(0, Ordering::SeqCst) != 0;
+            if apply || leave || lost || places.0.iter().any(|&word| word != 0) {
+                return Asked {
+                    places,
+                    apply,
+                    leave,
+                    lost,
+                };
             }
             // The kernel's side sets a mark and then reads this flag; this side sets the flag
             // and then reads the marks. One of the two always sees the other.
             marks.asleep.store(1, Ordering::SeqCst);
             if marks.apply.load(Ordering::SeqCst) != 0
+                || marks.leave.load(Ordering::SeqCst) != 0
+                || marks.lost.load(Ordering::SeqCst) != 0
                 || (marks.asked.iter()).any(|word| word.load(Ordering::SeqCst) != 0)
             {
                 marks.asleep.store(0, Ordering::SeqCst);

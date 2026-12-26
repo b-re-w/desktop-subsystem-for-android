@@ -50,6 +50,9 @@ def fetch(top, project, clang, rust):
             if (path / ".git").exists():
                 shutil.rmtree(path / ".git")
             git("init", "-q", cwd=path)
+            # A fetch may leave git at work in the background, which .git is taken away from below.
+            git("config", "maintenance.auto", "false", cwd=path)
+            git("config", "gc.auto", "0", cwd=path)
             git("remote", "add", "origin", project["url"], cwd=path)
             fetch_args = ["fetch", "-q", "--depth=1", "--no-tags"]
             if mode:

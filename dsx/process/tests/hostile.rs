@@ -555,6 +555,18 @@ impl Process for FakeProcess {
         self.channel.close();
     }
 
+    fn leave(&self) {
+        self.channel.close();
+    }
+
+    fn end_now(&self) {
+        self.channel.close();
+    }
+
+    fn on_thread_end(&self, _thread: u32) -> Option<Box<dyn Send + Sync>> {
+        None
+    }
+
     fn over(&self) {
         if !self.manner.lingers.load(Ordering::SeqCst) {
             self.channel.close();

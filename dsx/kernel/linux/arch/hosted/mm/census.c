@@ -265,6 +265,7 @@ static void census(struct work_struct *work)
 	figures[FIGURE_FREE] = KIB(free.in_memory);
 	figures[FIGURE_IN_PLACE] = KIB(hosted_places_mapped());
 	hosted_host->census_done(figures, FIGURES);
+	hosted_resident_say();
 }
 static DECLARE_WORK(census_work, census);
 

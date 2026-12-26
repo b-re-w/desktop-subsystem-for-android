@@ -290,12 +290,13 @@ pub fn user_start(
         (Reg::Xcr0, Value::Word(features)),
         (Reg::Efer, Value::Word(efer)),
         // `syscall` loads ring 0's code selector from bits 32 to 47; `sysretq` loads user
-        // selectors from bits 48 to 63 (data at +8, code at +16, both with ring 3 requested).
+        // selectors from bits 48 to 63 (data at +8, code at +16). Ring 3 is requested here: Intel's
+        // processors ask for it whatever these bits say, and AMD's do so for the code alone. The
+        // data's would be ring 0's then, and `iretq` refuses what a page fault saves of it.
         (
             Reg::Star,
             Value::Word(
-                ((SELECTOR_RING0_CODE as u64) << 32)
-                    | (((SELECTOR_USER_DATA - 8 - 3) as u64) << 48),
+                ((SELECTOR_RING0_CODE as u64) << 32) | (((SELECTOR_USER_DATA - 8) as u64) << 48),
             ),
         ),
         (Reg::Lstar, Value::Word(SYSCALL_ENTRY)),
@@ -427,8 +428,9 @@ mod tests {
         let star = start.iter().find(|(r, _)| *r == Reg::Star).unwrap().1;
         let Value::Word(star) = star else { panic!() };
         let base = (star >> 48) as u16;
-        assert_eq!((base + 16) | 3, SELECTOR_USER_CODE);
-        assert_eq!((base + 8) | 3, SELECTOR_USER_DATA);
+        // As they are: not every processor adds the bits of ring 3 to both.
+        assert_eq!(base + 16, SELECTOR_USER_CODE);
+        assert_eq!(base + 8, SELECTOR_USER_DATA);
         assert_eq!((star >> 32) as u16, SELECTOR_RING0_CODE);
     }
 }

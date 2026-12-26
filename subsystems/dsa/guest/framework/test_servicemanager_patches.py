@@ -203,6 +203,17 @@ class GatekeeperTests(unittest.TestCase):
         self.assertRegex(files[LOCK], r"(?m)^ +mGateKeeperService,$")
 
 
+class ClearKeyTests(unittest.TestCase):
+    def test_nfr1_the_clearkey_hal_runs_only_while_it_is_used(self):
+        self.assertEqual(changed(patch("android16", "0043"), "+"), changed(patch("android17", "0043"), "+"))
+        for android in VERSIONS:
+            text = patch(android, "0043")
+            self.assertEqual(set(changed(text, "+")), {SOURCE}, android)
+            self.assertIn('{"android.hardware.drm.IDrmFactory/clearkey", "vendor.drm-clearkey-service", nullptr, '
+                          'false},', changed(text, "+")[SOURCE], android)
+            self.assertNotIn(SOURCE, changed(text, "-"), android)
+
+
 class CameraTests(unittest.TestCase):
     def test_nfr1_cameraserver_starts_with_the_screen_and_its_hal_before_it(self):
         for android in VERSIONS:

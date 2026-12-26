@@ -243,6 +243,11 @@ REMOVED_APEXES = [
 # wificond, and logs an error at each question.
 WIFI_HAL_APEXES = ["com.android.hardware.wifi"]
 WIFI_HAL_INSTANCE = ("aidl", "android.hardware.wifi", "IWifi", "default")
+# wificond, the daemon in front of a radio's kernel driver. It goes with the HAL, for the same reason:
+# only a mode of Wi-Fi that this one never starts sets up an interface with it. Android 16 runs it
+# from boot to shutdown; Android 17's system partition has none. Wi-Fi looks for it and goes on
+# without (WifiNl80211Manager).
+WIFICOND_FILES = ["SYSTEM/bin/wificond", "SYSTEM/etc/init/wificond.rc"]
 WIFI_HAL_MANIFEST = "VENDOR/etc/vintf/manifest/dsa-wifi.xml"
 WIFI_HAL_MANIFEST_FS_CONFIG = "vendor/etc/vintf/manifest/dsa-wifi.xml 0 0 644 capabilities=0x0"
 
@@ -1285,6 +1290,7 @@ def removed(name, hwcomposer=False, power=False, gnss=False, sensors=False, came
         or name in REMOVED_SYSTEM_FILES
         or name in REMOVED_VENDOR_FILES
         or name in REMOVED_EXAMPLE_FILES
+        or (host_wifi and name in WIFICOND_FILES)
         or any(f"/{app}/" in name for app in REMOVED_APPS)
         or any(
             name in (f"VENDOR/apex/{apex}.apex", f"VENDOR/apex/{apex}.capex")

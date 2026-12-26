@@ -44,6 +44,8 @@ pub struct Names {
     /// The pipe of the host's service that says which program the guest's processes of a name run
     /// from. Without it they all run from the one program.
     pub guest_programs: Option<String>,
+    /// The process that hears of the ends of guest processes ([`crate::told_ends`]).
+    pub told_of_ends: Option<String>,
     /// The user whose program the service at those pipes is; `None` for the host's own service.
     pub service_user: Option<String>,
 }

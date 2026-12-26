@@ -124,6 +124,8 @@ pub mod devices;
 pub mod echoes;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod ended;
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+pub mod ending;
 pub mod exit_code;
 #[cfg(all(target_os = "linux", feature = "compartment-on-linux"))]
 #[path = "first_to_go.linux.rs"]
@@ -313,5 +315,8 @@ mod start;
 pub mod terminal;
 #[cfg(any(windows, target_os = "macos"))]
 pub mod tie;
+#[cfg(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")))]
+#[path = "told_ends.mingw.rs"]
+pub mod told_ends;
 
 pub use start::Start;

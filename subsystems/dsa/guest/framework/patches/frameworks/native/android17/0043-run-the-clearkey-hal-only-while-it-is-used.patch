@@ -1,0 +1,19 @@
+Subject: servicemanager: run the ClearKey HAL only while it is used
+
+The HAL makes the keys of ClearKey for an app that plays protected media with it, and keeps nothing
+between two players. It joins the services that run only while they are used. libmediadrm waits for
+it (AServiceManager_waitForService), so an app that asks after it ended has it started. A player
+that is open holds it, and so it stays, whatever the screen does.
+
+Applies to frameworks/native at ae266dcb706d083868578cfedce381ef44488a07 (Android 17), after 0041.
+---
+--- a/cmds/servicemanager/ServiceManager.cpp
++++ b/cmds/servicemanager/ServiceManager.cpp
+@@ -377,6 +377,7 @@ static constexpr OnCallService kOnCallServices[] = {
+         {"media.camera", "cameraserver", nullptr, true},
+         {"android.hardware.camera.provider.ICameraProvider/internal/0", "vendor.dsa-camera",
+          "media.camera", false},
++        {"android.hardware.drm.IDrmFactory/clearkey", "vendor.drm-clearkey-service", nullptr, false},
+ };
+ 
+ static const OnCallService* findOnCallService(const std::string& name) {

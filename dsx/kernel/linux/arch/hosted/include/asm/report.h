@@ -35,6 +35,15 @@ struct hosted_free {
 };
 void hosted_free_count(struct hosted_free *free);
 
+/* Says in the log what the kernel's memory is used for, by name (mm/resident.c). */
+#ifdef CONFIG_HOSTED_TEST_RESIDENT
+void hosted_resident_say(void);
+#else
+static inline void hosted_resident_say(void)
+{
+}
+#endif
+
 /*
  * Gives the host the pages of sleeping threads' kernel stacks that hold nothing (mm/stacks.c), and says
  * how many it was given in all.
