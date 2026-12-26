@@ -368,6 +368,12 @@ fn create_android(shared: &Shared, name: &str) -> Result<Arc<dyn UserAndroid>, S
             ),
             link_folders: vec![served.clone(), user.relay_dir()],
             names: names(&served),
+            // To the kernel the service is the agent, which started it: no other program of the
+            // user's opens this one.
+            log_reader: dsa_host_unix::log_reader::LogReaderPlace {
+                folder: served.clone(),
+                keeper: dsx_kernel::links::Keeper::Service,
+            },
             reads: Vec::new(),
             sockets: Vec::new(),
             as_user: None,
@@ -766,6 +772,9 @@ pub fn serve(
     let identity_shared = Arc::clone(&shared);
     let mut service = dsa_host_core::android_api::service(androids.clone(), build)
         .with_data_reset(Arc::new(reset))
+        // `dsa logcat` reads logd through Android's kernel where it is a program of this host:
+        // the service connects, and passes the connection on.
+        .with_log_readers(Arc::new(dsa_host_unix::log_reader::pass_log_reader))
         .with_settings(Arc::clone(&settings), facts)
         .with_organization_policy(Arc::clone(&org_policy))
         .with_host_memory(Arc::clone(&host_memory))

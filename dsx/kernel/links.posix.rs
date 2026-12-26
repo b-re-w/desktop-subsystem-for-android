@@ -31,8 +31,14 @@
 //! then, and the guest's waits meanwhile, as Windows waits for a pipe. The program's end of it
 //! ends when the program does, which is heard too. A program that keeps no such connection is
 //! not waited for: it would never say it.
+//!
+//! A program of the host that connects to a socket of the guest ([`super::Reach`]) connects to a
+//! Unix socket of this process's at the path the place names. Its file lets this process's user
+//! alone in, and the host says who connected, as above: this process's user or the host's
+//! service, as for a program's keeper, or the connection is closed again. The loop hears who
+//! comes, as it hears the guest's connections.
 
-use super::{Carrier, Keeper, Link, PipeEnd, Presence, Program};
+use super::{Carrier, Keeper, Link, PipeEnd, Presence, Program, Shared};
 use crate::poll::{self, Set};
 use dsx_transport::socket_path::named;
 use std::collections::HashMap;
@@ -1261,6 +1267,101 @@ impl Listening {
             Ok(_) | Err(poll::errno::EAGAIN) => Ok(true),
             Err(error) => Err(io::Error::from_raw_os_error(error)),
         }
+    }
+}
+
+/// Takes the connections of programs of the host to one socket of the guest, as long as it
+/// lives. Dropped, its socket's file goes too.
+pub(super) struct Door {
+    doorway: Arc<Doorway>,
+    path: PathBuf,
+}
+
+struct Doorway {
+    /// The socket's place among them.
+    index: usize,
+    /// Who may connect besides the host's service.
+    keeper: Keeper,
+    socket: Busy,
+    links: Weak<Shared>,
+}
+
+impl Drop for Door {
+    fn drop(&mut self) {
+        // What waits ends as given up, and nothing waits again.
+        self.doorway.socket.close();
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+/// Connects to the guest's socket that the kernel's process gives programs of the host at the
+/// path `place` ([`super::Reach`]). The kernel's process says who may: the host's service, and
+/// for a reach kept by [`Keeper::User`] its own user too; it ends at once the connection of
+/// anyone else. An error when no kernel's process has such a place, which is so when none runs.
+pub fn reach(place: &str) -> io::Result<std::os::unix::net::UnixStream> {
+    std::os::unix::net::UnixStream::connect(place)
+}
+
+/// Takes the connections to the guest's socket `index` at the path `place`, where this process
+/// makes a socket, of those `keeper` lets in. An error when it cannot, or when somebody listens
+/// there.
+pub(super) fn door(
+    index: usize,
+    place: &str,
+    keeper: Keeper,
+    links: &Arc<Shared>,
+) -> io::Result<Door> {
+    let path = PathBuf::from(place);
+    let socket = listens_socket(&path).and_then(Busy::new)?;
+    let doorway = Arc::new(Doorway {
+        index,
+        keeper,
+        socket,
+        links: Arc::downgrade(links),
+    });
+    enter_when(&doorway);
+    Ok(Door { doorway, path })
+}
+
+impl Doorway {
+    /// Takes everyone who connected: the host's service, and this process's user where the
+    /// door lets the user in, each have a connection to the guest's socket.
+    fn came(&self) {
+        loop {
+            let taken = self.socket.with(|fd| poll::accept(fd, false));
+            let Some(Ok(taken)) = taken.map(checked) else {
+                return;
+            };
+            // SAFETY: made just now, and this function's own.
+            let taken = unsafe { OwnedFd::from_raw_fd(taken as RawFd) };
+            let fd = taken.as_raw_fd();
+            let user_may = self.keeper == Keeper::User && kept_by(fd, Keeper::User);
+            if !user_may && !kept_by(fd, Keeper::Service) {
+                continue;
+            }
+            let (Ok(pipe), Some(links)) = (Busy::new(taken), self.links.upgrade()) else {
+                continue;
+            };
+            links.reached(self.index, Box::new(Pipe(pipe, Arc::default())));
+        }
+    }
+}
+
+/// Has the loop say when somebody connects next.
+fn enter_when(doorway: &Arc<Doorway>) {
+    let again = doorway.clone();
+    let waits = doorway.socket.when(
+        false,
+        Box::new(move |ready| {
+            // Closed meanwhile: nobody is taken any more.
+            if ready {
+                again.came();
+                enter_when(&again);
+            }
+        }),
+    );
+    if let Err(why) = waits {
+        eprintln!("programs of the host cannot reach the guest's socket any more: {why}");
     }
 }
 

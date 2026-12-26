@@ -163,6 +163,7 @@ fn options() -> Options {
         localhost: None,
         keeps: None,
         listening: None,
+        reaches: Vec::new(),
         on_fault: None,
         on_halt: None,
         last_lines: 0,

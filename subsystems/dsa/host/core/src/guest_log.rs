@@ -12,6 +12,9 @@
 //! - [`LogHub`]: the readers, what the guest must send to serve all of them, and the
 //!   one-off dumps and diagnostics under way.
 //! - [`serve_log_connection`]: one authenticated connection on the log port.
+//! - [`read_logd`]: a guest whose kernel is a program of the host has no such stream. A reader
+//!   connects to logd's reader socket itself, through the kernel's process, and reads logd's
+//!   records as logd sends them: nothing between the two keeps or queues them.
 
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
@@ -995,6 +998,51 @@ pub fn serve_log_connection(
             Err(TransportError::Timeout) => {}
             Err(TransportError::Closed) => return Ok(()),
             Err(error) => return Err(error.to_string()),
+        }
+    }
+}
+
+/// Reads Android's log straight from logd over `connection`: one that the guest's kernel carries
+/// to logd's reader socket, which keeps its messages apart. Asks for what `filter` picks: with
+/// `dump`, what logd holds now, and the connection ends after it; without, the newest
+/// [`STREAM_TAIL`] records, then each new one as logd sends it. Gives `each` every record that
+/// passes, until it returns false, logd ends the connection, or the connection fails. A record
+/// that logd's format does not hold ends the stream with an error: it says the connection no
+/// longer carries logd's records, and it ends this reader's stream alone.
+///
+/// Nothing here queues records: each is read when the reader is ready for it. What waits for the
+/// reader has a fixed size, in the guest's kernel, and a reader that falls behind loses the
+/// oldest records rather than hold logd back: it gets a record that says how many in their
+/// place ([`LogEntry::dropped`]), as logcat shows it.
+pub fn read_logd(
+    connection: &mut (impl std::io::Read + std::io::Write),
+    filter: &LogFilter,
+    dump: bool,
+    each: &mut dyn FnMut(LogEntry) -> bool,
+) -> Result<(), String> {
+    use dsx_kernel::links::Taken;
+    let tail = if dump { 0 } else { STREAM_TAIL };
+    let request = dsa_logd::request(filter.buffers, dump, tail, None);
+    dsx_kernel::links::send_message(connection, request.as_bytes())
+        .map_err(|e| format!("logd could not be asked for the log: {e}"))?;
+    let mut packet = Vec::with_capacity(dsa_logd::MAX_ENTRY);
+    loop {
+        match dsx_kernel::links::take_message(connection, &mut packet, dsa_logd::MAX_ENTRY) {
+            Ok(Taken::Message) => {}
+            Ok(Taken::Dropped(count)) => {
+                if !each(LogEntry::dropped(u64::from(count))) {
+                    return Ok(());
+                }
+                continue;
+            }
+            Ok(Taken::Ended) => return Ok(()),
+            Err(e) => return Err(format!("the connection to logd broke: {e}")),
+        }
+        let entry = dsa_logd::parse_entry(&packet)
+            .and_then(LogEntry::from_control)
+            .map_err(|e| format!("logd sent a record that is not one: {e}"))?;
+        if filter.passes(&entry) && !each(entry) {
+            return Ok(());
         }
     }
 }
