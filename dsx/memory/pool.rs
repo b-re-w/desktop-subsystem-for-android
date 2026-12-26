@@ -22,6 +22,17 @@ pub use host::PoolFile;
 #[cfg(windows)]
 pub(crate) use host::{protect, Behind, Section, Tables};
 
+/// The whole pieces of a kernel's memory that hold its `code` and its `constants`, which are one block
+/// ([`Pool::commit_block`]). `None` where they do not lie side by side, each from a piece's first byte.
+pub fn constant_block(
+    code: &std::ops::Range<u64>,
+    constants: &std::ops::Range<u64>,
+) -> Option<std::ops::Range<u64>> {
+    let follows = code.end.next_multiple_of(crate::VIEW) == constants.start;
+    (code.start % crate::VIEW == 0 && !code.is_empty() && !constants.is_empty() && follows)
+        .then(|| code.start..constants.end.next_multiple_of(crate::VIEW))
+}
+
 /// One process's view of a pool.
 pub struct Pool {
     host: host::Section,
@@ -327,10 +338,48 @@ impl Pool {
         self.behind.as_ref()
     }
 
+    /// Has the `len` bytes from `at`, whole pieces of which there is none yet, be there as one block:
+    /// another process is given all of them at once ([`Pool::piece`] says the same of each), and only to
+    /// read. For what the kernel never frees and no page of a process is in. The pool has one at the most,
+    /// and whoever opens the pool is to know of it ([`Pool::with_block`]).
+    #[cfg(windows)]
+    pub fn commit_block(&self, at: u64, len: u64) -> Result<()> {
+        self.check(at, len)?;
+        self.host.commit_block(at, len)
+    }
+
+    /// This pool, which another process made, whose maker has `block` in one ([`Pool::commit_block`]).
+    #[cfg(windows)]
+    pub fn with_block(self, block: std::ops::Range<u64>) -> Result<Self> {
+        self.check(block.start, block.end.saturating_sub(block.start))?;
+        self.host.has_block(block.start, block.end - block.start)?;
+        Ok(self)
+    }
+
+    /// What is one block of the pool, if anything is.
+    #[cfg(windows)]
+    pub fn block(&self) -> Option<std::ops::Range<u64>> {
+        self.host.block()
+    }
+
+    /// Where what a process is given for the byte at `at` begins: its piece, or the block it is in.
+    pub fn start_of(&self, at: u64) -> u64 {
+        #[cfg(windows)]
+        if let Some(block) = self.host.block().filter(|block| block.contains(&at)) {
+            return block.start;
+        }
+        at - at % crate::VIEW
+    }
+
     /// How many bytes the piece that begins at `at` has: fewer than others only at the end of a
     /// pool that is no whole number of pieces.
     #[cfg(any(windows, target_os = "macos"))]
-    pub(crate) fn piece_len(&self, at: u64) -> u64 {
+    pub fn piece_len(&self, at: u64) -> u64 {
+        // A process that opened the pool has a block as one piece.
+        #[cfg(windows)]
+        if let Some(len) = self.host.given_block_at(at) {
+            return len;
+        }
         match self.len.checked_sub(at) {
             Some(left) if left > 0 => left.min(crate::VIEW),
             _ => crate::VIEW,

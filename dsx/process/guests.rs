@@ -1934,7 +1934,7 @@ impl<H: Host> Guests<H> {
         let mut held = KernelMemory::default();
         for at in H::pieces(memory) {
             let len = VIEW.min(memory.len() - at);
-            match given.get(&at) {
+            match given.get(&memory.start_of(at)) {
                 None => held.alone += len,
                 Some(spaces) if own.get(&at).is_some_and(|whose| spaces[..] == [*whose]) => {
                     held.own += len
@@ -2276,8 +2276,10 @@ impl<H: Host> Guests<H> {
         let Some(memory) = self.memory.get() else {
             return false;
         };
+        let whole = from % VIEW == 0;
+        let from = memory.start_of(from);
         let made = || {
-            (from % VIEW == 0 && from < memory.inside_len())
+            (whole && from < memory.inside_len())
                 .then(|| memory.piece(from))
                 .flatten()
                 .map(|(_, made)| made)
