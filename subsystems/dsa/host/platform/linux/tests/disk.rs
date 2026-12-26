@@ -47,6 +47,10 @@ const FAULTS: [&str; 4] = [
     "This should not happen",
 ];
 
+/// How a line begins with which a kernel made to be tested repeats what a program wrote to its own log
+/// (`CONFIG_HOSTED_TEST_ANSWERS`): a program says "Remote I/O error" of a device it does not have.
+const ANSWERS: &str = "hosted_answers: ";
+
 /// Where the check writes: the shell's own folder on `/data`.
 const SCRATCH: &str = "/data/local/tmp/disk-check";
 
@@ -144,11 +148,16 @@ fn kernel_log(adb: &Adb) -> String {
     adb.shell("logcat -d -b kernel").unwrap_or_default()
 }
 
-/// The kernel log's lines that say a file system or I/O error.
+/// The kernel log's lines that say a file system or I/O error. Those that begin with [`ANSWERS`] are
+/// no word of the kernel's.
 fn faults(kernel_log: &str) -> Vec<String> {
+    let says = |line: &str, fault: &str| {
+        line.find(fault)
+            .is_some_and(|at| !line[..at].contains(ANSWERS))
+    };
     kernel_log
         .lines()
-        .filter(|line| FAULTS.iter().any(|fault| line.contains(fault)))
+        .filter(|line| FAULTS.iter().any(|fault| says(line, fault)))
         .map(|line| line.trim().to_string())
         .collect()
 }
@@ -318,5 +327,11 @@ fn nfr9_the_check_reads_statfs_and_the_kernels_faults() {
 ";
     assert_eq!(faults(log).len(), 2);
     assert!(faults("[  10.1] EXT4-fs (dm-5): mounted filesystem").is_empty());
+    // What a program wrote, as the kernel's log and as logcat show it.
+    let program = "logs vold: ioctl failed: Remote I/O error";
+    for begins in ["[  13.4] ", "12-26 10:31:34.000     0     0 I "] {
+        let line = format!("{begins}hosted_answers: vold[350] of 350 {program}");
+        assert!(faults(&line).is_empty(), "{line}");
+    }
     assert!(no_space("fallocate: big: No space left on device"));
 }
