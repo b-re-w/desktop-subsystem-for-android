@@ -83,11 +83,22 @@ fi
 
 if [[ -n "${DSX_KERNEL_HOST:-}" ]]; then
     # Each patch once: one the checkout already has is left as it is.
-    for patch in "$here/$DSX_KERNEL_HOST"/*.patch; do
-        if ! git -C "$src" apply --reverse --check "$patch" 2>/dev/null; then
-            git -C "$src" apply "$patch"
-        fi
-    done
+    patch_checkout() {
+        local patch
+        for patch in "$here/$DSX_KERNEL_HOST"/*.patch; do
+            if git -C "$src" apply --reverse --check "$patch" 2>/dev/null; then continue; fi
+            git -C "$src" apply "$patch" || return 1
+        done
+    }
+    if ! patch_checkout; then
+        # The checkout has an older form of a patch: the files the patches name are taken from the
+        # revision again, and every patch is applied to those.
+        echo "the patches changed; applying them to the revision's own files" >&2
+        while IFS=$'\t' read -r _ _ file; do
+            git -C "$src" checkout -q HEAD -- "$file" 2>/dev/null || rm -f "$src/$file"
+        done < <(git -C "$src" apply --numstat "$here/$DSX_KERNEL_HOST"/*.patch)
+        patch_checkout
+    fi
 fi
 
 rm -rf "$src/arch/hosted"
