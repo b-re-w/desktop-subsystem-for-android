@@ -3287,9 +3287,17 @@ long data_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 		err = locked_remove(&FS(sb)->locked, sb, lower, cmd, arg);
 		return err ?: synced;
 	}
-	/* What is plain stays so. */
-	if (cmd == FS_IOC_SET_ENCRYPTION_POLICY && FS(sb)->plain)
-		return -EOPNOTSUPP;
+	if (FS(sb)->plain) {
+		switch (cmd) {
+		/* What is plain stays so. */
+		case FS_IOC_SET_ENCRYPTION_POLICY:
+		/* The super block has no functions for these, as an ext4 without fs-verity. */
+		case FS_IOC_ENABLE_VERITY:
+		case FS_IOC_MEASURE_VERITY:
+		case FS_IOC_READ_VERITY_METADATA:
+			return -EOPNOTSUPP;
+		}
+	}
 	switch (cmd) {
 	case FS_IOC_ENABLE_VERITY:
 		return fsverity_ioctl_enable(file, (const void __user *)arg);
