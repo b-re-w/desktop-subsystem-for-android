@@ -232,6 +232,7 @@ static void census(struct work_struct *work)
 	char *name = kmalloc(NAME_ROOM, GFP_KERNEL);
 
 	hosted_spent_say();
+	hosted_waits_say();
 	hosted_host->census_begin();
 	if (name)
 		tell_processes(name);

@@ -52,3 +52,8 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_SystemInformation",
     "Win32_System_WindowsProgramming",
 ] }
+
+# It leaves pages out of what is taken up, which only a build that counts can.
+[[example]]
+name = "take_up"
+required-features = ["counts"]

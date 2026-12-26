@@ -2102,6 +2102,13 @@ jobs:
             tail -n 24 "$RUNNER_TEMP/tests.txt"
             exit 1
           fi
+          # And whom a thread waited for, and what that one had waited for.
+          if ! grep -a "hosted_waits: PASSED" "$RUNNER_TEMP/tests.txt"; then
+            echo "the kernel did not say whom a thread waited for" >&2
+            grep -a "hosted_waits" "$RUNNER_TEMP/tests.txt" | tail -n 40 || true
+            tail -n 24 "$RUNNER_TEMP/tests.txt"
+            exit 1
+          fi
           # The host is told of a new page once the lock of its table is free.
           if ! grep -a "hosted_entered: PASSED" "$RUNNER_TEMP/tests.txt"; then
             echo "the host is told of a page under the lock of its table, or of one that went" >&2
