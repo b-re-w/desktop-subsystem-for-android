@@ -16,6 +16,8 @@ pub use dsx_kernel::spaces::State;
 #[cfg_attr(target_os = "macos", path = "priority.macos.rs")]
 mod host;
 
+#[cfg(all(target_os = "linux", feature = "compartment-on-linux"))]
+pub(crate) use host::values;
 pub(crate) use host::{give, own};
 #[cfg(windows)]
 pub(crate) use host::{low, Ahead};

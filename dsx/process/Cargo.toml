@@ -34,6 +34,10 @@ path = "bin/kernel.rs"
 # its code hold its heap (Windows, heap_sites.mingw.rs), and says at the kernel's halt what the host
 # holds for it. Never in a build that ships: the lines of one boot fill its console's log.
 settle-dump = ["dsx-kernel/counts", "dsx-syscall/counts"]
+# Linux only, for a guest whose kernel is not Linux: each of its processes has a compartment, in which
+# that kernel runs too, and the kernel's process sees to it that an app that ends or stands still
+# leaves none of the kernel's work half done.
+compartment-on-linux = ["dsx-syscall/compartment-on-linux"]
 # Linux only, for a kernel made to be tested on a computer without a hardware video decoder: the
 # guest is offered one whose every picture is colour bars, so the way of a decoded picture
 # from the host to the screen can be looked at. Never in a build that ships.
