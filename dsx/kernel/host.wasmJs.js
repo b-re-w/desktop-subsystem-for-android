@@ -87,14 +87,19 @@ export async function runKernel({ module: url, memory, deadline, commandLine, fi
     },
 
     // All of the kernel's memory is ready from the start, and none can go back to the browser.
-    memory_commit() {},
+    memory_commit: () => 1n,
     memory_free: () => 0n,
+    memory_empty: () => 0n,
     /** The guest's programs are not this processor's: nothing is known of the ARM64 they run on. */
     processor_ids(at) {
       bytes.fill(0, Number(at), Number(at) + 64 * 8);
       return 64n;
     },
     guest_vector_length: () => 0n,
+    /** One processor is one group. */
+    processor_group: () => 0,
+    /** The browser does not say what a Worker is at. */
+    processor_doing: () => 0n,
 
     interrupt_send(processor, interrupts) {
       const word = Number(exports.pending()) / 8 + Number(processor);
@@ -114,6 +119,7 @@ export async function runKernel({ module: url, memory, deadline, commandLine, fi
     networks: () => 0n,
     memory_figures: () => 0n,
     device_find: () => 0n,
+    device_others: () => 0n,
     guests_woken: () => 0n,
   };
   // A call of the table that has no answer here says so when the kernel makes it.
