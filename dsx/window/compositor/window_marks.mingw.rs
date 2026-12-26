@@ -10,7 +10,11 @@
 use std::ffi::c_void;
 use std::time::{Duration, Instant};
 
-use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
+use windows_sys::Win32::Foundation::{CloseHandle, LocalFree, HANDLE, WAIT_OBJECT_0};
+use windows_sys::Win32::Security::Authorization::{
+    ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+};
+use windows_sys::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
 use windows_sys::Win32::System::Threading::{
     CreateEventW, ResetEvent, SetEvent, WaitForSingleObject,
 };
@@ -74,11 +78,46 @@ pub fn mark_time_of(names: &WindowNames, hwnd: isize, name: &str, at: Duration) 
 }
 
 /// Opens or makes the event `name` (manual reset, so every waiter wakes).
+///
+/// It is the user's, whichever of their programs made it. By default Windows would keep what a program
+/// makes that runs as an administrator from the user's others: the windows, which never do, could then
+/// not say a mark to one that waits for it.
 fn marks_event(name: &str) -> Option<HANDLE> {
     let name = wide(name);
-    // SAFETY: a NUL-terminated name; default security, as the windows of one user share it.
-    let event = unsafe { CreateEventW(std::ptr::null(), 1, 0, name.as_ptr()) };
-    (!event.is_null()).then_some(event)
+    let open = |attributes: *const SECURITY_ATTRIBUTES| {
+        // SAFETY: a NUL-terminated name, and attributes that live through the call, or none.
+        let event = unsafe { CreateEventW(attributes, 1, 0, name.as_ptr()) };
+        (!event.is_null()).then_some(event)
+    };
+    let users = the_users().and_then(|descriptor| {
+        let event = open(&SECURITY_ATTRIBUTES {
+            nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: descriptor,
+            bInheritHandle: 0,
+        });
+        // SAFETY: made by `the_users`, and nothing uses it any more.
+        unsafe { LocalFree(descriptor) };
+        event
+    });
+    // A program with fewer rights than the user's ordinary ones may not label what it makes with those.
+    users.or_else(|| open(std::ptr::null()))
+}
+
+/// What lets the user's programs have a thing, those with ordinary rights too. The caller frees it.
+fn the_users() -> Option<PSECURITY_DESCRIPTOR> {
+    let user = dsx_base::user::current_user_sid().ok()?;
+    let rules = wide(&format!("D:(A;;GA;;;{user})(A;;GA;;;SY)S:(ML;;NW;;;ME)"));
+    let mut descriptor: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+    // SAFETY: a NUL-terminated string, and a pointer to fill.
+    let made = unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            rules.as_ptr(),
+            SDDL_REVISION_1,
+            &mut descriptor,
+            std::ptr::null_mut(),
+        )
+    };
+    (made != 0).then_some(descriptor)
 }
 
 /// Sets the event `name`: a mark changed. Three times in a window's life (its task, its first
@@ -219,6 +258,33 @@ mod tests {
         assert_eq!(unpack_point(pack_point((640, 400))), (640, 400));
         assert_eq!(unpack_point(pack_point((0, 0))), (0, 0));
         assert_eq!(unpack_point(pack_point((70000, 3))), (0xffff, 3));
+    }
+
+    const SETS: &str = "DSX_TEST_SETS_MARK";
+
+    #[test]
+    #[ignore = "run by the test below, with the user's ordinary rights"]
+    fn sets_a_mark() {
+        announce(&std::env::var(SETS).unwrap());
+    }
+
+    /// Where this runs as an administrator, a program of the user's that does not still wakes it.
+    #[test]
+    fn nfr3_a_mark_of_a_program_with_ordinary_rights_wakes_an_administrators_wait() {
+        use dsx_base::background_process::{spawn, Background};
+        let Some(token) = dsx_base::user::ordinary_token().unwrap() else {
+            // This one has the ordinary rights itself.
+            return;
+        };
+        let name = format!(r"Local\window-marks-rights-{}", std::process::id());
+        let marks = MarksChanged::named(&name).unwrap();
+        marks.arm();
+        let mut start = Background::new(std::env::current_exe().unwrap());
+        start.args = ["--ignored", "sets_a_mark"].map(str::to_owned).to_vec();
+        start.env = vec![(SETS.to_owned(), name)];
+        start.token = Some(token);
+        let _setter = spawn(&start).unwrap();
+        assert!(marks.wait_until(Instant::now() + Duration::from_secs(60)));
     }
 
     #[test]
