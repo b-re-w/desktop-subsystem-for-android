@@ -370,6 +370,75 @@ fn x_nfr7_the_kernels_code_asks_again_for_a_piece_that_did_not_come() {
     assert_eq!(guest.wait().unwrap().code(), Some(3));
 }
 
+/// The process was given a piece of the kernel's memory for a page of the program's. The kernel's code
+/// reaches for what else is there, and the kernel's process is not asked for what the process has.
+#[test]
+fn x_fr33_a_piece_that_the_process_has_is_found_without_the_kernels_process() {
+    if !Compartment::available() {
+        eprintln!("skipped: this computer's hypervisor is off");
+        return;
+    }
+    // The program's page and the word are in one piece.
+    let (text, there) = (2 * PAGE, 3 * PAGE);
+    let (code, data) = (VIEW, 3 * VIEW);
+    let pool = Arc::new(Pool::create(4 * VIEW).unwrap());
+    for at in [0, code, data] {
+        pool.commit(at, VIEW).unwrap();
+    }
+    let base = pool.address(0) as u64;
+    // mov rax, there; syscall; mov rdi, rax; mov rax, a word of this process alone; syscall
+    let mut program = vec![0x48, 0xB8];
+    program.extend((base + there).to_le_bytes());
+    program.extend([0x0F, 0x05, 0x48, 0x89, 0xC7, 0x48, 0xB8]);
+    program.extend((&raw const OUTSIDE_ONLY as u64).to_le_bytes());
+    program.extend([0x0F, 0x05]);
+    pool.write(text, &program).unwrap();
+    pool.write(there, &0xC0DE_u64.to_le_bytes()).unwrap();
+    // The call's number is the address to read, and its result what is there.
+    // mov rax, [rdi + 120]; mov rax, [rax]; mov [rdi + 80], rax; ret
+    let kernel_code = [
+        0x48, 0x8B, 0x47, 0x78, 0x48, 0x8B, 0x00, 0x48, 0x89, 0x47, 0x50, 0xC3,
+    ];
+    pool.write(code, &kernel_code).unwrap();
+    let kernel = [base, pool.len(), code, code + PAGE, 0, 0, 0, 0, 0];
+    let guest = Guest::start(Path::new(HOST), &pool, 0, 2, kernel, &Asked::default()).unwrap();
+    let channel = guest.channel.clone();
+    assert!(matches!(channel.next(), Some(Request::Start { .. })));
+    assert!(guest.changes.push(Change::Map {
+        guest: CODE_AT,
+        pages: 1,
+        at: text,
+        access: Access::READ_EXECUTE,
+    }));
+    let stack = data + 0x2008;
+    channel.reply(Reply::Enter {
+        stack: base + stack,
+        door: base + data + 0x3000,
+        enter: base + code,
+    });
+    if !matches!(channel.next(), Some(Request::Done(1..))) {
+        eprintln!("skipped: this processor has too few addresses");
+        channel.reply(Reply::Exit(0));
+        return;
+    }
+    let mut frame: Frame = [0; dsx_syscall::channel::FRAME];
+    (frame[FRAME_RIP], frame[FRAME_RFLAGS]) = (CODE_AT, 2);
+    channel.reply(Reply::SetFrame(frame));
+    for from in [data, code] {
+        assert_eq!(channel.next(), Some(Request::Piece { from }));
+        give(&guest, &pool, from);
+        channel.reply(Reply::Resume);
+    }
+    // Not a word about the first piece: the next is the host's word, which only this process has.
+    assert_eq!(channel.next(), Some(Request::Outside));
+    let mut read = [0; 8];
+    pool.read(stack - REGISTERS_LEN + 14 * 8, &mut read)
+        .unwrap();
+    assert_eq!(u64::from_le_bytes(read), 0xC0DE);
+    channel.reply(Reply::Exit(3));
+    assert_eq!(guest.wait().unwrap().code(), Some(3));
+}
+
 /// The program writes to a page it does not have. The kernel's code hears of it in the compartment, the
 /// change is queued, and the thread takes the page: the kernel's process is asked for nothing.
 #[test]

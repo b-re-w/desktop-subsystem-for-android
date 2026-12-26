@@ -3,7 +3,7 @@
 //! leaves in the middle of its work.
 //!
 //! The kernel's memory is the pool, of which this process has the pieces it was given. A thread that
-//! reaches for another asks for it ([`Next::Piece`]). For everything else its registers go into
+//! reaches for one of those has it attached and goes on, and asks for another ([`Next::Piece`]). For everything else its registers go into
 //! the kernel's memory, and the kernel's process goes on with them ([`Next::Outside`]).
 //!
 //! A write to a page that the process does not have goes to the kernel's code in the compartment too,
@@ -95,6 +95,8 @@ pub(super) struct Inside {
     /// The piece it asked for, and with it the fault that it leaves for once it has it, where that
     /// piece is the one its registers go to.
     wanted: Option<(u64, Option<(u64, u32)>)>,
+    /// The piece it reached for last and was to find there. When it does not, it asks for it.
+    found: Option<u64>,
 }
 
 impl Inside {
@@ -184,7 +186,10 @@ impl Inside {
                 Ok(Next::RunsOn)
             }
             Exit::KernelMemory { from } => {
-                // Also when it is attached: another thread may have got it meanwhile. The kernel says
+                if self.finds(process, channel, from)? {
+                    return Ok(Next::RunsOn);
+                }
+                // Also when it is attached, and the thread does not find it all the same. The kernel says
                 // no to a thread that asks for the same again, which goes nowhere with it.
                 self.wanted = Some((from, None));
                 Ok(Next::Piece(from))
@@ -193,6 +198,39 @@ impl Inside {
             Exit::KernelStopped => self.leave(process, thread, 0, 0),
             exit => Ok(Next::Left(exit)),
         }
+    }
+
+    /// Whether the process has the piece from byte `from`, which is attached then: it came for a page of
+    /// the program's, or another thread got it meanwhile. Never twice in a row for the same piece, so
+    /// that a thread that goes nowhere with it asks the kernel.
+    fn finds(&mut self, process: &Process, channel: &Channel, from: u64) -> Result<bool, Failure> {
+        if self.found.take() == Some(from) {
+            return Ok(false);
+        }
+        // A piece that the kernel freed goes out of the process after the change that says so was queued,
+        // and before the memory is anything else. So this one is the kernel's as it is now.
+        if !process.caught_up() {
+            process.apply()?.tell(channel);
+        }
+        // No change takes the piece away meanwhile.
+        let _memory = process.memory.first();
+        let compartment = &process.compartment;
+        if !process.pool.has_given(from) {
+            return Ok(false);
+        }
+        if !compartment.has_kernel(from) {
+            // SAFETY: as in `answered`.
+            let attached = unsafe {
+                compartment.attach_kernel(from, process.pool.address(from), VIEW as usize)
+            };
+            // The kernel freed it just now, or the change that says so waits for room in the queue. The
+            // kernel's process tells which piece is there.
+            if attached.is_err() {
+                return Ok(false);
+            }
+        }
+        self.found = Some(from);
+        Ok(true)
     }
 
     /// The kernel answered [`Next::Piece`], and the process has the piece if it could be given.
@@ -215,6 +253,7 @@ impl Inside {
         if !go_on {
             return self.leave(process, thread, 0, 0);
         }
+        self.found = Some(from);
         // No change takes the piece away meanwhile. One that did before this has the thread ask again.
         let _memory = process.memory.first();
         let compartment = &process.compartment;
