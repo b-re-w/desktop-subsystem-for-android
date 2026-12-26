@@ -42,6 +42,7 @@
 //!   programs, by what the process is to the user.
 //! - [`programs`]: the kernel's program and the program of a guest process, as a subsystem
 //!   ships them under its own names.
+//! - `pipe` (Windows): named pipes, which `link_listener` and every link of the host are made of.
 //! - [`link_listener`]: the place where a program of the host answers the guest.
 //! - `pseudo_console` (Windows): the console of a host program that a guest's program runs, whose
 //!   terminal is the guest's.
@@ -248,6 +249,9 @@ mod standing;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 #[doc(hidden)]
 pub use proxy::answer_handed;
+#[cfg(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")))]
+#[path = "pipe.mingw.rs"]
+pub mod pipe;
 #[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
 #[path = "registers_x86_64.rs"]
 mod registers;
