@@ -2,6 +2,9 @@
 #ifndef _ASM_HOSTED_COMPILER_WASM_H
 #define _ASM_HOSTED_COMPILER_WASM_H
 
+/* The vDSO is a program's, and so ARM64's code (vdso/Makefile). */
+#ifdef __wasm__
+
 /*
  * What C code asks of a processor and WebAssembly does not have. This is included before every
  * file of the kernel (the Makefile).
@@ -19,5 +22,7 @@
  * assembler's words that WebAssembly's does not know.
  */
 #define __DISABLE_EXPORTS
+
+#endif /* __wasm__ */
 
 #endif

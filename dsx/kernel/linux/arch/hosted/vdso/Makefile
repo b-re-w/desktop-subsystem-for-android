@@ -30,6 +30,19 @@ CFLAGS_vgettimeofday.o := -O2 -fPIC -fasynchronous-unwind-tables -fno-stack-prot
 AFLAGS_note.o := -DBUILD_VDSO
 AFLAGS_sigreturn_arm64.o := -DBUILD_VDSO
 
+# A browser's kernel is WebAssembly, and its programs are ARM64's. So the vDSO is built like the one of
+# an ARM64 host's kernel (the Makefile of this architecture has these options).
+ifdef CONFIG_HOSTED_WASM
+vdso-target := --target=aarch64-linux-gnu -march=armv8-a
+CFLAGS_REMOVE_vgettimeofday.o += -matomics -mbulk-memory -mmutable-globals -msign-ext
+CFLAGS_vgettimeofday.o += $(vdso-target) -mgeneral-regs-only -mno-outline-atomics \
+			  -ffixed-x18 -ffixed-x15 -include $(srctree)/include/linux/hidden.h
+AFLAGS_note.o += $(vdso-target)
+AFLAGS_sigreturn_arm64.o += $(vdso-target)
+$(obj)/vdso.so.dbg: private override LD := $(subst wasm-ld,ld.lld,$(LD))
+$(obj)/vdso.so.dbg: private KBUILD_LDFLAGS := $(filter-out -mwasm64,$(KBUILD_LDFLAGS)) -m aarch64elf
+endif
+
 LDFLAGS_vdso.so.dbg := -shared -soname=linux-vdso.so.1 -Bsymbolic --no-undefined \
 		       --hash-style=both --build-id=sha1 --eh-frame-hdr \
 		       -z max-page-size=4096 -z noexecstack -T

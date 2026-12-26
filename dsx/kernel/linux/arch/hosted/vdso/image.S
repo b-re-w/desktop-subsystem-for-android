@@ -7,7 +7,16 @@
 
 #include <asm/page.h>
 
+#ifdef CONFIG_HOSTED_WASM
+	/* WebAssembly's assembler takes no flags of a section, and is told what each symbol is. */
+	.section .data..page_aligned, "", @
+	.type	hosted_vdso_start, @object
+	.type	hosted_vdso_end, @object
+	.size	hosted_vdso_start, hosted_vdso_end - hosted_vdso_start
+	.size	hosted_vdso_end, 0
+#else
 	.section .data..page_aligned, "aw"
+#endif
 	.balign	PAGE_SIZE
 	.globl	hosted_vdso_start
 hosted_vdso_start:
@@ -16,4 +25,6 @@ hosted_vdso_start:
 	.globl	hosted_vdso_end
 hosted_vdso_end:
 
+#ifndef CONFIG_HOSTED_WASM
 	.section .note.GNU-stack, "", %progbits
+#endif
