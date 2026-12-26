@@ -6387,8 +6387,8 @@ count_packets:
 	b.ne	not_outside
 	mov	w21, #'L'
 	ldr_at	x0, counted_packets+8
-	cmp	x0, #HOSTS_NETWORKS
-	b.lo	not_outside
+	cmp	x0, #1				/* lo: who answers is on this computer */
+	b.ne	not_outside
 
 	/* And nothing does when it says no. */
 	mov	w21, #'M'
@@ -6437,6 +6437,17 @@ count_packets:
 	bl	read_some
 	cmp	x0, #2
 	b.lt	not_outside
+	e_close	x22
+	/* What goes to another computer is on one of the host's networks. Whether it goes is not asked. */
+	mov	w21, #'L'
+	bl	for_datagrams
+	addr	x4, elsewhere
+	bl	send_word
+	mov	w0, #1				/* BPF_MAP_LOOKUP_ELEM */
+	bl	ask_counter
+	ldr_at	x0, counted_packets+8
+	cmp	x0, #HOSTS_NETWORKS
+	b.lo	not_outside
 	e_close	x22
 	mov	w21, #'R'
 	mov	w0, #9				/* BPF_PROG_DETACH */
