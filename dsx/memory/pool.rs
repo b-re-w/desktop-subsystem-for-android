@@ -332,6 +332,16 @@ impl Pool {
         self.behind.as_ref()
     }
 
+    /// Gives `there`, another view of this pool in this process, the piece at `at`, as another process is
+    /// given it.
+    #[cfg(windows)]
+    pub fn give_beside(&self, there: &Pool, at: u64) -> Result<()> {
+        let (handle, _) = self.piece(at).ok_or(ErrorKind::NotFound)?;
+        let handle = host::again(handle as _)? as usize;
+        // SAFETY: the handle was made for this alone.
+        unsafe { there.give(at, handle) }
+    }
+
     /// Has the `len` bytes from `at`, whole pieces of which there is none yet, be there as one block:
     /// another process is given all of them at once ([`Pool::piece`] says the same of each), and only to
     /// read. For what the kernel never frees and no page of a process is in. The pool has one at the most,

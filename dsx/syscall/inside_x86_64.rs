@@ -40,6 +40,9 @@ const NO_EXECUTE: u64 = 1 << 63;
 /// What one entry covers, from the top table down to the last one.
 const COVERS: [u64; 4] = [1 << 39, 1 << 30, 1 << 21, 1 << 12];
 const GIB: u64 = 1 << 30;
+/// How many bytes of the kernel's memory have their addresses attached at once ([`Inside::around`]):
+/// what one entry of the last table but one leads to.
+const NEAR: u64 = COVERS[2];
 
 /// The guest kernel's memory, as its process has it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -82,7 +85,8 @@ impl Maps {
 /// What the kernel's memory costs one compartment.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Cost {
-    /// The bytes of the kernel's memory that are attached. They are not the compartment's own.
+    /// The bytes of the kernel's memory whose addresses are attached. They are not the compartment's
+    /// own, and there need not be memory at all of them.
     pub attached: u64,
     /// The memory of the kernel's page tables, which each compartment has for itself.
     pub tables: u64,
@@ -189,6 +193,31 @@ impl Inside {
         let there =
             end <= self.left_out.start || (from >= self.left_out.end && end <= self.kernel.len);
         (whole && there).then(|| self.place_of(from))
+    }
+
+    /// The bytes that are attached at once with the piece from byte `from`: those of the same
+    /// [`NEAR`] that are data as it is and have a place too. Code and constants are a piece by
+    /// themselves here, since they are attached to read alone.
+    pub(crate) fn around(&self, from: u64) -> Option<Range<u64>> {
+        self.place(from, PIECE)?;
+        let near = from - from % NEAR;
+        let mut all = near..(near + NEAR).min(self.kernel.len);
+        for part in [&self.kernel.code, &self.kernel.constants, &self.left_out] {
+            let (start, end) = (
+                part.start - part.start % PIECE,
+                part.end.next_multiple_of(PIECE),
+            );
+            if part.is_empty() {
+                continue;
+            } else if end <= from {
+                all.start = all.start.max(end);
+            } else if start > from {
+                all.end = all.end.min(start);
+            } else {
+                return Some(from..from + PIECE);
+            }
+        }
+        Some(all)
     }
 
     /// Whether any of the `len` bytes from byte `from` is code or read-only data.
@@ -349,6 +378,36 @@ mod tests {
             constants: 20 * MIB..27 * MIB + PIECE,
             maps: None,
         }
+    }
+
+    #[test]
+    fn x_fr33_what_is_attached_with_a_piece_is_data_near_it_that_has_a_place() {
+        let mut kernel = kernel();
+        kernel.maps = Some(Maps {
+            start: (kernel.base + 4 * GIB).next_multiple_of(GIB),
+            count: 2,
+            tables: 30 * MIB,
+        });
+        let inside = Inside::new(kernel, END).unwrap();
+        let gap = inside.left_out.clone();
+        assert_eq!(gap.end - gap.start, 2 * GIB);
+        // The constants end one piece into this range.
+        let data = 27 * MIB + PIECE;
+        for from in [data, 28 * MIB - PIECE] {
+            assert_eq!(inside.around(from), Some(data..28 * MIB));
+        }
+        assert_eq!(inside.around(29 * MIB), Some(28 * MIB..30 * MIB));
+        // Where the constants are not attached at once, each piece of them is by itself.
+        assert_eq!(inside.around(27 * MIB), Some(27 * MIB..data));
+        assert_eq!(inside.around(PIECE), Some(PIECE..2 * PIECE));
+        let before = inside.around(gap.start - PIECE).unwrap();
+        assert_eq!(before.end, gap.start);
+        assert_eq!(inside.around(gap.end).unwrap().start, gap.end);
+        let last = inside.around(8 * GIB - PIECE).unwrap();
+        assert_eq!(last, 8 * GIB - 2 * MIB..8 * GIB);
+        assert_eq!(inside.around(gap.start), None);
+        assert_eq!(inside.around(8 * GIB), None);
+        assert_eq!(inside.around(28 * MIB + 1), None);
     }
 
     /// Where the processor gets to from `address` by `tables`, and what the entry allows.
