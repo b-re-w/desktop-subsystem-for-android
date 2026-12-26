@@ -102,7 +102,9 @@
 //!
 //! Host processes are made before the guest asks for them where that saves it a wait
 //! ([`crate::ahead`]). The variable `DSX_PROCESS_AHEAD` in this program's environment turns that off,
-//! to measure what it brings: `off` for all of it, `begun` for those that are guesses.
+//! to measure what it brings: `off` for all of it, `begun` for those that are guesses. With
+//! `take-over` the process of a program's child that ended is its next child's, once nothing of the
+//! first is left in it, instead of one that is made for that.
 //!
 //! With `--inside` it starts itself again in the host's container of that name, which lets
 //! the kernel and its guest processes read the folders of this program, of the guest program

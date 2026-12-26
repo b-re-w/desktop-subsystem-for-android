@@ -6,8 +6,10 @@
 #include <linux/spinlock_types.h>
 #include <linux/types.h>
 
+struct hosted_leave;
 struct hosted_touched;
 struct hosted_program_name;
+struct mm_struct;
 struct task_struct;
 struct xarray;
 
@@ -92,6 +94,17 @@ typedef struct {
 	 * when the program waits without one (mm/space.c).
 	 */
 	bool ahead;
+	/*
+	 * Whose host process may be the next child's of its maker (mm/leave.c). How many filters of system
+	 * calls the process began with. As it ends by itself and is like its maker, what it is and that
+	 * maker's address space, held; then whether the host keeps its process. And in a maker, under the
+	 * lock, what the child was whose process the host kept last. NULL otherwise.
+	 */
+	int filters;
+	struct hosted_leave *leaves;
+	struct mm_struct *maker;
+	bool goes_on;
+	struct hosted_leave *kept;
 #ifdef CONFIG_HOSTED_PROGRAM_NAMES
 	/* The name the process goes by for the host (kernel/program.c), or NULL. */
 	struct hosted_program_name *name;

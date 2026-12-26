@@ -518,6 +518,17 @@ pub trait Spaces: Sync {
         false
     }
 
+    /// The program of the space `space` ended by itself, without a signal, and its maker, whose space is
+    /// `maker`, has the same users, groups, capabilities, security label, system call filters and
+    /// namespaces. All that the space had to do with others is done, and its only thread's
+    /// [`Spaces::thread_close`] and then [`Spaces::close`] follow, in this order. `true` when the host
+    /// keeps the process for the next child of the maker, once both are done and nothing of this one is
+    /// left in it. The kernel says of the next child whether it is like the maker still: if it is not, it
+    /// calls [`Spaces::waits`] before [`Spaces::begins`].
+    fn leaves(&self, _space: u64, _maker: u64) -> bool {
+        false
+    }
+
     /// The program of the space `maker` waits for something, and has no child that could end. Called
     /// from inside the kernel's scheduler.
     fn waits(&self, _maker: u64) {}

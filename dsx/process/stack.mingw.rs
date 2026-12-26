@@ -43,6 +43,45 @@ pub fn give_back() {
     let _ = try_give_back();
 }
 
+/// A thread's stack, for as long as somebody may want it wiped ([`wipe`]).
+pub struct Whose {
+    thread: OwnedHandle,
+    low: usize,
+}
+
+impl Whose {
+    /// The calling thread's.
+    pub fn mine() -> std::io::Result<Self> {
+        let mut low = 0;
+        let mut high = 0;
+        // SAFETY: the call writes the two numbers.
+        unsafe { GetCurrentThreadStackLimits(&mut low, &mut high) };
+        // SAFETY: the handle stands for the calling thread, for as long as this runs.
+        let me = unsafe { BorrowedHandle::borrow_raw(GetCurrentThread() as _) };
+        let thread = me.try_clone_to_owned()?;
+        Ok(Self { thread, low })
+    }
+}
+
+/// Overwrites what no function has now of this thread's stack and of `others`', each of a thread that is
+/// there, with zeros, and gives the host back those pages. What a call that is over left there is
+/// nowhere then. Another thread is made for it, as for [`give_back`].
+pub fn wipe(others: &[Whose]) -> std::io::Result<()> {
+    let mine = Whose::mine()?;
+    std::thread::scope(|scope| {
+        let other = std::thread::Builder::new().stack_size(OTHERS_STACK);
+        let other = other.spawn_scoped(scope, || {
+            for whose in others.iter().chain([&mine]) {
+                take_back(&whose.thread, whose.low, true)?;
+            }
+            Ok(())
+        })?;
+        // Nothing in it panics.
+        let done: Result<(), u32> = other.join().unwrap_or(Err(0));
+        done.map_err(|number| std::io::Error::from_raw_os_error(number as i32))
+    })
+}
+
 /// [`give_back`], which says how many bytes the host took, or the number of its error.
 pub(super) fn try_give_back() -> Result<usize, u32> {
     let mut low = 0;
@@ -55,16 +94,17 @@ pub(super) fn try_give_back() -> Result<usize, u32> {
     let me = me.try_clone_to_owned().map_err(number)?;
     std::thread::scope(|scope| {
         let other = std::thread::Builder::new().stack_size(OTHERS_STACK);
-        let other = other.spawn_scoped(scope, || take_back(&me, low));
+        let other = other.spawn_scoped(scope, || take_back(&me, low, false));
         // Nothing in it panics.
         other.map_err(number)?.join().unwrap_or(Err(0))
     })
 }
 
-/// Takes back the pages that `thread`, whose stack begins at `low`, has no use for. It is another
+/// Takes back the pages that `thread`, whose stack begins at `low`, has no use for, and with `wipe`
+/// overwrites all that it has no use for before that. It is another
 /// thread than this one, and is stopped meanwhile. It may have been stopped while it held a lock or
 /// the heap, so nothing here takes one or allocates.
-fn take_back(thread: &OwnedHandle, low: usize) -> Result<usize, u32> {
+fn take_back(thread: &OwnedHandle, low: usize, wipe: bool) -> Result<usize, u32> {
     let thread: HANDLE = thread.as_raw_handle().cast();
     // SAFETY: zeros are a value of the registers.
     let mut context: Context = Context(unsafe { std::mem::zeroed() });
@@ -78,7 +118,14 @@ fn take_back(thread: &OwnedHandle, low: usize) -> Result<usize, u32> {
     let took = if unsafe { GetThreadContext(thread, &mut context.0) } != 0 {
         // SAFETY: the thread stands at that stack pointer until it is resumed below, and so
         // nothing uses what is under it.
-        unsafe { discard(low, (pointer(&context.0) - BELOW) & !(PAGE - 1)) }
+        unsafe {
+            let used = pointer(&context.0) - BELOW;
+            let end = used & !(PAGE - 1);
+            if wipe {
+                (end as *mut u8).write_bytes(0, used - end);
+            }
+            discard(low, end, wipe)
+        }
     } else {
         // SAFETY: as above.
         Err(unsafe { GetLastError() })
@@ -89,11 +136,12 @@ fn take_back(thread: &OwnedHandle, low: usize) -> Result<usize, u32> {
 }
 
 /// Discards the pages from `low` to `end` that a stack had touched, and says how many bytes those are.
+/// The host may leave a discarded page as it was: with `wipe` they are zeros before.
 ///
 /// # Safety
 ///
 /// They are pages of a stack, and nothing uses them until this returns.
-unsafe fn discard(low: usize, end: usize) -> Result<usize, u32> {
+unsafe fn discard(low: usize, end: usize, wipe: bool) -> Result<usize, u32> {
     let mut there = MEMORY_BASIC_INFORMATION::default();
     let (mut at, mut took) = (low, 0);
     while at < end {
@@ -108,6 +156,10 @@ unsafe fn discard(low: usize, end: usize) -> Result<usize, u32> {
         // host that the stack grows.
         if there.State == MEM_COMMIT && there.Protect == PAGE_READWRITE {
             let length = next.min(end) - at;
+            if wipe {
+                // SAFETY: the pages are committed and can be written, and the caller's contract.
+                unsafe { (at as *mut u8).write_bytes(0, length) };
+            }
             // SAFETY: the caller's contract.
             match unsafe { DiscardVirtualMemory(at as _, length) } {
                 0 => took += length,

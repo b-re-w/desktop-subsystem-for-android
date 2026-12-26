@@ -948,6 +948,26 @@ impl AddressSpace {
         Ok(())
     }
 
+    /// As [`AddressSpace::clear`], and lets go of every piece of the pool that this process was given:
+    /// nothing of the kernel's memory is left here either, and the address space is as a new one. No
+    /// queue is read in a piece any more. Until a piece is given again ([`Pool::give`]) nothing can be
+    /// attached from the pool.
+    #[cfg(windows)]
+    pub fn empty<T: Attach>(&mut self, to: &T) -> Result<(), T::Error> {
+        self.clear(to)?;
+        for piece in self.pool.given() {
+            to.release(Memory {
+                base: self.pool.address(piece),
+                len: self.pool.piece_len(piece),
+                write: true,
+            })?;
+            to.host(Step::Take, || self.pool.take(piece))?;
+        }
+        self.changed.clear();
+        self.refused = false;
+        self.settle(to)
+    }
+
     /// What is attached in `pages` pages from `guest`, cut at the ends.
     fn attached(&self, guest: u64, pages: u64) -> Vec<(u64, Run)> {
         self.runs.attached(guest, pages).collect()

@@ -983,6 +983,15 @@ jobs:
           echo "the host process ended with $status (124: it was still running after two minutes)"
           bash ../.github/scripts/kernel/first-program.sh inside "$RUNNER_TEMP/inside.txt"
 
+      # Last, as these are other builds of the kernel's program and its guest processes' than the ones
+      # above. With the kernel in a process of its own, and with its code in the programs' compartments.
+      - name: Run many children of one program after another
+        working-directory: dsx
+        run: |
+          cargo build -q -p dsx-process --bins --features settle-dump
+          bash ../.github/scripts/kernel/children.sh ../.scratch/kernel-core/out-arm64 "$RUNNER_TEMP/children.txt" ../.github/scripts/kernel/timed.sh 120 target/debug/dsx-process-kernel.exe
+          bash ../.github/scripts/kernel/children.sh ../.scratch/kernel-core/out-arm64 "$RUNNER_TEMP/children-inside.txt" ../.github/scripts/kernel/timed.sh 120 target/debug/dsx-process-kernel.exe --kernel-inside
+
       - name: Drop what the cache does not need
         if: ${{ !cancelled() && steps.cargo.outputs.cache-hit != 'true' }}
         run: |
@@ -1774,6 +1783,15 @@ jobs:
           echo "the host process ended with $status (124: it was still running after two minutes)"
           bash ../.github/scripts/kernel/first-program.sh inside "$RUNNER_TEMP/inside.txt"
 
+      # Last, as these are other builds of the kernel's program and its guest processes' than the ones
+      # above. With the kernel in a process of its own, and with its code in the programs' compartments.
+      - name: Run many children of one program after another
+        working-directory: dsx
+        run: |
+          cargo build -q -p dsx-process --bins --features settle-dump
+          bash ../.github/scripts/kernel/children.sh ../.scratch/kernel-core/out "$RUNNER_TEMP/children.txt" ../.github/scripts/kernel/timed.sh 120 target/debug/dsx-process-kernel.exe
+          bash ../.github/scripts/kernel/children.sh ../.scratch/kernel-core/out "$RUNNER_TEMP/children-inside.txt" ../.github/scripts/kernel/timed.sh 120 target/debug/dsx-process-kernel.exe --kernel-inside
+
       # The programs and test executables that the build linked are made again by the next run
       # in seconds and are the large part of the folder; the compiled dependencies stay.
       - name: Drop what the cache does not need
@@ -2077,6 +2095,13 @@ jobs:
           if ! grep -a "hosted_end: PASSED" "$RUNNER_TEMP/tests.txt"; then
             echo "a process's end on the host held somebody up, or never came" >&2
             grep -a "hosted_end" "$RUNNER_TEMP/tests.txt" || true
+            tail -n 24 "$RUNNER_TEMP/tests.txt"
+            exit 1
+          fi
+          # The process of a child that ended goes to no next one of another user, or with other rights.
+          if ! grep -a "hosted_leave: PASSED" "$RUNNER_TEMP/tests.txt"; then
+            echo "a process that is kept would be a child's that may do something else" >&2
+            grep -a "hosted_leave" "$RUNNER_TEMP/tests.txt" || true
             tail -n 24 "$RUNNER_TEMP/tests.txt"
             exit 1
           fi

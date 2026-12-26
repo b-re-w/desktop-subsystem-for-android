@@ -9,7 +9,7 @@
 use dsx_memory::file::POOL;
 use dsx_memory::{Access, Change, FileMemory, Pool, PAGE};
 use dsx_process::guests::{Handing, Process};
-use dsx_process::kernel::{Asked, Ends, Guest};
+use dsx_process::kernel::{Asked, Ends, Guest, Waiting};
 use dsx_syscall::channel::STATE;
 use dsx_syscall::x86_64::{FRAME_FS_BASE, FRAME_RFLAGS, FRAME_RIP};
 use dsx_syscall::{Call, Compartment, Frame, Reply, Request};
@@ -840,6 +840,7 @@ fn fr48_a_guest_process_runs_another_program_with_nothing_of_the_first_left() {
     channel.reply(Reply::Renew {
         changes_at: 6 * PAGE,
         changes_pages: 2,
+        piece: 0,
     });
     assert_eq!(channel.next(), Some(Request::Renewed));
     pool.write(0, &[0xFF; 64]).unwrap();
@@ -911,6 +912,7 @@ fn fr48_the_thread_that_brings_another_program_has_nothing_of_the_first_left() {
     channel.reply(Reply::Renew {
         changes_at: 6 * PAGE,
         changes_pages: 2,
+        piece: 0,
     });
     assert_eq!(channel.next(), Some(Request::Renewed));
     assert!(has() == new, "something of the first program is left");
@@ -1291,4 +1293,115 @@ fn nfr4_an_interrupt_reaches_a_thread_that_was_handed_its_answer() {
     }
     channel.reply(Reply::Exit(0));
     assert_eq!(guest.wait().unwrap().code(), Some(0));
+}
+
+/// A process that can empty itself, or without `empties` one that cannot.
+fn for_children(pool: &Arc<Pool>, empties: bool) -> Guest {
+    Waiting::start(
+        None,
+        Path::new(HOST),
+        pool,
+        &Asked::default(),
+        [0; 9],
+        &[],
+        false,
+    )
+    .and_then(|waiting| waiting.empties(empties).begin(0, 2))
+    .unwrap()
+}
+
+/// The program of a child ended, and the process empties itself for the next one: that one has the
+/// registers of a new thread, no breakpoint of the old program, nothing at its addresses, and a channel
+/// that says nothing of it.
+#[test]
+fn x_fr23_a_process_that_emptied_itself_runs_the_next_child_as_a_new_one() {
+    if !hypervisor() {
+        return;
+    }
+    // mov rax, MARK; movq xmm0, rax; mov rbx, rax; mov rdi, rax; mov eax, 39; syscall;
+    // mov al, [DATA_AT]
+    let mut code = vec![0x48, 0xB8];
+    code.extend(MARK.to_le_bytes());
+    code.extend([
+        0x66, 0x48, 0x0F, 0x6E, 0xC0, 0x48, 0x89, 0xC3, 0x48, 0x89, 0xC7, 0xB8, 0x27, 0, 0, 0,
+        0x0F, 0x05, 0x8A, 0x04, 0x25, 0, 0, 0x60, 0,
+    ]);
+    let pool = Arc::new(Pool::create(16 * PAGE).unwrap());
+    pool.commit(0, 8 * PAGE).unwrap();
+    pool.write(4 * PAGE, &code).unwrap();
+    let guest = for_children(&pool, true);
+    let channel = guest.channel.clone();
+    let has = || {
+        channel.reply(Reply::WantFrame);
+        let Some(Request::Frame(frame)) = channel.next() else {
+            panic!("the thread's registers were expected");
+        };
+        channel.reply(Reply::WantState);
+        let Some(Request::Extended { len, .. }) = channel.next() else {
+            panic!("the thread's extended state was expected");
+        };
+        let mut state = channel.state_left(len).unwrap();
+        // As in the test above: which parts hold values is not compared.
+        state[512..520].fill(0);
+        (frame, state)
+    };
+    started(channel.next());
+    let new = has();
+    let text = map(CODE_AT, 4 * PAGE, Access::READ_EXECUTE);
+    let data = map(DATA_AT, 3 * PAGE, Access::READ_WRITE);
+    assert!(guest.changes.push(text) && guest.changes.push(data));
+    channel.reply(Reply::SetFrame(entry()));
+    assert_eq!(number_and_first(channel.next()), (GETPID, MARK));
+    channel.reply(Reply::SetDebug([CODE_AT, 0, 0, 0, 1]));
+    assert_eq!(channel.next(), Some(Request::DebugSet { taken: true }));
+
+    channel.reply(Reply::Empty);
+    assert_eq!(channel.next(), Some(Request::Emptied));
+    guest.emptied();
+    // The old queue is something else by now, and the process reads it no more.
+    pool.write(0, &[0xFF; 64]).unwrap();
+    let (handle, made) = pool.piece(0).unwrap();
+    let piece = guest.give_piece(0, handle, made).unwrap();
+    channel.reply(Reply::Renew {
+        changes_at: 6 * PAGE,
+        changes_pages: 2,
+        piece,
+    });
+    assert_eq!(channel.next(), Some(Request::Renewed));
+    assert!(has() == new, "something of the last program is left");
+    let changes = dsx_memory::Changes::new(pool.clone(), 6 * PAGE, 2);
+    // The page is not there before it is the new program's, and no breakpoint stops it there.
+    channel.reply(Reply::SetFrame(entry()));
+    let Some(Request::Memory { address, .. }) = channel.next() else {
+        panic!("the last program's code is still there");
+    };
+    assert_eq!(address, CODE_AT);
+    assert!(changes.push(text));
+    channel.reply(Reply::Resume);
+    assert_eq!(number_and_first(channel.next()), (GETPID, MARK));
+    channel.reply(Reply::Return(0));
+    assert!(matches!(
+        channel.next(),
+        Some(Request::Memory {
+            address: DATA_AT,
+            ..
+        })
+    ));
+    channel.reply(Reply::Exit(6));
+    assert_eq!(guest.wait().unwrap().code(), Some(6));
+}
+
+/// One that kept what it let go of as it was may not have a next program: it ends itself.
+#[test]
+fn x_fr23_a_process_that_was_not_to_empty_itself_ends_when_it_is_asked_to() {
+    if !hypervisor() {
+        return;
+    }
+    let pool = Arc::new(Pool::create(16 * PAGE).unwrap());
+    pool.commit(0, 8 * PAGE).unwrap();
+    let guest = for_children(&pool, false);
+    started(guest.channel.next());
+    guest.channel.reply(Reply::Empty);
+    assert_eq!(guest.channel.next(), None);
+    assert_ne!(guest.wait().unwrap().code(), Some(0));
 }

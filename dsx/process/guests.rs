@@ -263,6 +263,10 @@ pub trait Host: Send + Sync + 'static {
         false
     }
 
+    /// The processes started from here on are to be ready to empty themselves for the next child
+    /// ([`Reply::Empty`]): what they let go of in their own memory is overwritten.
+    fn processes_empty(&self) {}
+
     /// What the host calls whenever a process rings its bell: a thread that was let go asked
     /// for something or said what it was asked for, or a process ended. Called once, before any
     /// process starts.
@@ -280,6 +284,78 @@ pub trait Host: Send + Sync + 'static {
 /// A host process that waits ([`Host::ahead`]): given what [`Host::start`] is besides the pool and the
 /// program, it is what that gives. An error when it is not there any more.
 pub type Ready<P> = Box<dyn FnOnce(u64, u64, Begins) -> std::io::Result<P> + Send>;
+
+/// A host process that is there before what it is for ([`crate::ahead`]).
+enum There<P: Process> {
+    /// It was made for that, and nothing of the guest was in it.
+    Made(Ready<P>),
+    /// It was the process of a child that ended, of which nothing is left in it.
+    Emptied(Emptied<P>),
+}
+
+/// The process of a child that ended by itself, for the next one. It ends when this goes.
+struct Emptied<P: Process> {
+    /// Its only thread, which waits for the program of the next child, once it is empty.
+    known: Arc<Mutex<Thread<P>>>,
+    guest: Arc<P>,
+    /// The queues that it may read ([`Space::reads`]).
+    reads: Arc<Reads>,
+    /// The next child has it.
+    taken: bool,
+    #[cfg(feature = "settle-dump")]
+    spent: Arc<Mutex<crate::spent_since::SpentSince>>,
+}
+
+/// A process that goes on, with the queues that it may read and its only thread.
+type Goes<P> = (Arc<P>, Arc<Reads>, Arc<Mutex<Thread<P>>>);
+
+impl<P: Process> Emptied<P> {
+    /// Has the process take its changes from the queue in `queue_pages` pages of `memory` from
+    /// `queue_at`, which `queue` holds: it is the next child's from then on. `None` when it is not there
+    /// any more or did something else, and it ends then.
+    fn goes_on(
+        mut self,
+        memory: &Pool,
+        (queue_at, queue_pages): (u64, u64),
+        queue: &Arc<QueueHeld>,
+    ) -> Option<Goes<P>> {
+        let at = queue_at - queue_at % VIEW;
+        // It has no piece of the kernel's memory, and reads of this one in its queue.
+        let piece = match self.guest.piece_to_give(memory, at) {
+            Some((handle, made)) => self.guest.give_piece(at, handle, made).ok()?,
+            None => 0,
+        };
+        self.reads.add(queue);
+        let renew = Reply::Renew {
+            changes_at: queue_at,
+            changes_pages: queue_pages,
+            piece,
+        };
+        let renewed = |it: &Request| (*it == Request::Renewed).then_some(());
+        locked(&self.known).ask(renew, renewed)?;
+        self.taken = true;
+        Some((self.guest.clone(), self.reads.clone(), self.known.clone()))
+    }
+}
+
+impl<P: Process> Drop for Emptied<P> {
+    fn drop(&mut self) {
+        if self.taken {
+            return;
+        }
+        #[cfg(feature = "settle-dump")]
+        locked(&self.spent).ended(self.guest.host_id(), &locked(&self.known).channel.counts());
+        self.guest.over();
+    }
+}
+
+/// The first thread of a space's process.
+enum First<P> {
+    /// Of a new process: what it says first is where it runs.
+    New(Arc<Channel>),
+    /// Of one that was the last child's ([`Emptied`]).
+    Emptied(Arc<Mutex<Thread<P>>>),
+}
 
 /// How far a thread is that was asked for a socket of its process's ([`Process::socket_said`]).
 pub enum Handing {
@@ -650,6 +726,10 @@ pub trait Process: Send + Sync + 'static {
     /// The process went on with another program ([`Reply::Renew`]): what it was given for the
     /// old one goes. Called before its thread runs on.
     fn renewed(&self) {}
+
+    /// The process let go of all it was given ([`Reply::Empty`]), every piece of the kernel's memory
+    /// too.
+    fn emptied(&self) {}
 }
 
 /// How a thread touched an address: it wrote, it ran code there, or it read.
@@ -804,6 +884,15 @@ struct Space<H: Host> {
     /// The thread that brought the process this program ([`Spaces::pass`]), once the kernel closed
     /// it as the old program's: the new one's first thread ([`Spaces::thread_open`]).
     renewed: Option<Arc<Mutex<Thread<H::Process>>>>,
+    /// The program of the host's that the process is a run of, when it has one of its own.
+    runs_from: Option<Arc<crate::named::Running>>,
+    /// Something is in the process, or asks it for something, that may outlive the program in it: a
+    /// second thread was in it, or it answers names, the way of a proxy or whoever wants sockets of its.
+    /// It is no other child's then ([`Spaces::leaves`]).
+    outlived: bool,
+    /// The kernel said that its program ended by itself, and the process is to be the next child's: by
+    /// this number ([`Ahead::keeps`]).
+    leaves: Option<u64>,
     /// What the process is to the user of the guest ([`Spaces::state`]).
     state: State,
     /// What the host was last asked to give the process, if that is known.
@@ -1061,6 +1150,13 @@ struct Aways<P> {
     wake: OnceLock<Box<dyn Fn() + Send + Sync>>,
 }
 
+/// A process that was told to empty itself for the next child ([`Reply::Empty`]), by its only thread.
+struct Emptying {
+    channel: Arc<Channel>,
+    /// What to do once it said that it is empty, or, without that, once it is gone.
+    then: Box<dyn FnOnce(bool) + Send>,
+}
+
 struct AwaysHeld<P> {
     threads: BTreeMap<u64, Away<P>>,
     /// Tasks whose threads asked, for [`Spaces::woken`].
@@ -1068,6 +1164,7 @@ struct AwaysHeld<P> {
     /// Owners whose time came, for [`Spaces::rung`].
     rung: VecDeque<u64>,
     leaving: Vec<Leaving>,
+    emptying: Vec<Emptying>,
 }
 
 impl<P: Process> Aways<P> {
@@ -1078,6 +1175,7 @@ impl<P: Process> Aways<P> {
                 woken: VecDeque::new(),
                 rung: VecDeque::new(),
                 leaving: Vec::new(),
+                emptying: Vec::new(),
             }),
             wake: OnceLock::new(),
         }
@@ -1139,6 +1237,21 @@ impl<P: Process> Aways<P> {
         true
     }
 
+    /// Has the process whose only thread is on `channel`, and waits there, empty itself. `then` is called
+    /// once it did, or with `false` once it is gone. Nobody waits for either.
+    fn empties(&self, channel: Arc<Channel>, then: Box<dyn FnOnce(bool) + Send>) {
+        let emptying = Emptying {
+            channel: channel.clone(),
+            then,
+        };
+        locked(&self.held).emptying.push(emptying);
+        channel.let_go(Reply::Empty);
+        // One that is gone already rang before it could be found here.
+        if channel.asked() {
+            self.rung();
+        }
+    }
+
     /// A process rang its bell: each thread of it that was let go and has asked since has its
     /// task woken. A process that ended has its channels closed, which counts as asking.
     fn rung(&self) {
@@ -1152,6 +1265,19 @@ impl<P: Process> Aways<P> {
         for leaving in gone {
             (leaving.first)();
             end_told(&leaving.channel);
+        }
+        let emptied = {
+            let mut held = locked(&self.held);
+            let (emptied, left) = (std::mem::take(&mut held.emptying).into_iter())
+                .partition::<Vec<_>, _>(|it| it.channel.asked());
+            held.emptying = left;
+            emptied
+        };
+        for Emptying { channel, then } in emptied {
+            let said = channel.next_asked();
+            // How long the program before ran is not the next one's.
+            channel.ran();
+            then(said == Some(Request::Emptied));
         }
         let woke = {
             let mut held = locked(&self.held);
@@ -1303,15 +1429,28 @@ struct Held<H: Host> {
     /// The processes that somebody has, also those whose space is closed.
     processes: Vec<Weak<H::Process>>,
     /// The processes whose space is closed and that may not have ended, with the files they were
-    /// given, by the handles here ([`Host::HOLDS_FILES_TO_ITS_END`]).
-    ending: Vec<(Arc<End>, BTreeSet<u32>)>,
+    /// given, by the handles here ([`Host::HOLDS_FILES_TO_ITS_END`]). Also those that do not end but let
+    /// go of all for the next child.
+    ending: Vec<Ending>,
+}
+
+/// A process that lets go of files, as it ends or without ending.
+struct Ending {
+    end: Arc<End>,
+    files: BTreeSet<u32>,
+    /// The host's number of one that lets go of them itself, and was not told to end.
+    process: Option<u32>,
 }
 
 impl<H: Host> Held<H> {
     /// Keeps the process for whoever is to end it ([`Spaces::end_silent`]).
     fn knows(&mut self, guest: &Arc<H::Process>) {
         self.processes.retain(|it| it.strong_count() != 0);
-        self.processes.push(Arc::downgrade(guest));
+        let guest = Arc::downgrade(guest);
+        // One that was the last child's is known.
+        if !self.processes.iter().any(|it| it.ptr_eq(&guest)) {
+            self.processes.push(guest);
+        }
     }
 
     /// Takes up a thread of `space`, and says its number.
@@ -1488,7 +1627,7 @@ pub struct Guests<H: Host = ThisHost> {
     /// Which program each process that goes by a name runs from.
     named: Arc<Named>,
     /// The processes that are made before the kernel asks for them.
-    ahead: Arc<Ahead<Ready<H::Process>>>,
+    ahead: Arc<Ahead<There<H::Process>>>,
     /// Where every process keeps its own pages, on a host whose processes keep them side by side
     /// ([`Host::OWN_SLOTS`]).
     places: OnceLock<Arc<Mutex<Places>>>,
@@ -1507,7 +1646,7 @@ pub struct Guests<H: Host = ThisHost> {
     /// Where the time of the guest's threads went since it was said before. Nothing else is
     /// locked under it.
     #[cfg(feature = "settle-dump")]
-    spent: Mutex<crate::spent_since::SpentSince>,
+    spent: Arc<Mutex<crate::spent_since::SpentSince>>,
     /// How often, and for how long, the kernel read, wrote and copied what is in a process's own
     /// memory since that was said before.
     #[cfg(feature = "settle-dump")]
@@ -1524,12 +1663,15 @@ fn makes_ahead<H: Host>(
     host: &Arc<H>,
     memory: &Arc<OnceLock<Arc<Pool>>>,
     named: &Arc<Named>,
-) -> Arc<Ahead<Ready<H::Process>>> {
+) -> Arc<Ahead<There<H::Process>>> {
     let mode = if H::MAKES_AHEAD { mode } else { Mode::Off };
+    if mode == Mode::TakenOver {
+        host.processes_empty();
+    }
     let (host, memory) = (host.clone(), memory.clone());
     Ahead::new(mode, named.clone(), move |program| {
         // One that cannot be made is made when it is asked for, which says why it cannot.
-        host.ahead(memory.get()?, program).ok()
+        host.ahead(memory.get()?, program).ok().map(There::Made)
     })
 }
 
@@ -1557,7 +1699,7 @@ impl<H: Host> Guests<H> {
             not_found: AtomicU64::new(0),
             inside: AtomicBool::new(false),
             #[cfg(feature = "settle-dump")]
-            spent: Mutex::default(),
+            spent: Arc::default(),
             #[cfg(feature = "settle-dump")]
             reached: Default::default(),
             #[cfg(feature = "settle-dump")]
@@ -1638,6 +1780,69 @@ impl<H: Host> Guests<H> {
     fn spent_by(&self, known: &Thread<H::Process>) {
         let (host, counts) = (known.guest.host_id(), known.channel.counts());
         locked(&self.spent).ended(host, &counts);
+    }
+
+    /// The kernel is done with the space of `guest`, whose only thread is `known`, and the process is to
+    /// be the next child's by `number` ([`Ahead::keeps`]): it is told to let go of all that was this
+    /// one's. Nobody waits for that. `queue` is this one's, `files` what the process calls the files that
+    /// it was given, and `until` hears when it has none of them.
+    fn empties(
+        &self,
+        number: u64,
+        known: Arc<Mutex<Thread<H::Process>>>,
+        (guest, reads): (Arc<H::Process>, Arc<Reads>),
+        queue: &Arc<QueueHeld>,
+        files: Vec<u32>,
+        until: Option<UntilTheEnd>,
+    ) {
+        let channel = {
+            let mut known = locked(&known);
+            known.begins = false;
+            known.owed = Owed::Nothing;
+            known.debug = None;
+            known.made.clear();
+            known.inside = None;
+            known.door = 0;
+            known.renewed = true;
+            known.channel.clone()
+        };
+        let waiting = There::Emptied(Emptied {
+            known,
+            guest: guest.clone(),
+            reads: reads.clone(),
+            taken: false,
+            #[cfg(feature = "settle-dump")]
+            spent: self.spent.clone(),
+        });
+        if !self.ahead.empties(number, guest.host_id(), waiting) {
+            // It ends as any other.
+            if let Some(until) = until {
+                guest.keep(Box::new(until));
+            }
+            return;
+        }
+        let (ahead, queue) = (self.ahead.clone(), queue.clone());
+        self.aways.empties(
+            channel,
+            Box::new(move |done| {
+                if done {
+                    files.into_iter().for_each(|file| guest.take_file(file));
+                    guest.emptied();
+                    // From here on the kernel may use the queue's pages for something else.
+                    reads.done_with(&queue);
+                } else {
+                    if let Some(until) = until {
+                        guest.keep(Box::new(until));
+                    }
+                    if guest.is_there() {
+                        guest.end("it did not let go of what was its last program's");
+                    }
+                }
+                // Its own hold on the queue goes first: the next child may have the same one.
+                drop(queue);
+                ahead.emptied(number, done);
+            }),
+        );
     }
 
     /// Has every process of the guest work at `speed` from now on, and this process, which works
@@ -3000,6 +3205,9 @@ impl<H: Host> Space<H> {
             host_at: None,
             keeps_thread: false,
             renewed: None,
+            runs_from: None,
+            outlived: false,
+            leaves: None,
             state: State::Front,
             level: None,
             barriers: 0,
@@ -3294,6 +3502,12 @@ impl<H: Host> Space<H> {
         }))
     }
 
+    /// The process, for something that may still ask it when its program ended ([`Space::outlived`]).
+    fn asked_aside(&mut self) -> Option<Arc<H::Process>> {
+        self.outlived = true;
+        self.guest.clone()
+    }
+
     /// Has the process be given the piece at `piece` of the kernel's memory, behind every change
     /// before, and keep it until [`Space::done_with`].
     fn wants(&mut self, piece: u64) {
@@ -3420,6 +3634,8 @@ impl<H: Host> Space<H> {
         next.queue = Some(next.new_queue());
         next.guest = self.guest.take();
         next.reads = self.reads.take();
+        next.runs_from = self.runs_from.take();
+        next.outlived |= self.outlived;
         if let Some(reads) = &next.reads {
             reads.done_with(&self.queue_held);
         }
@@ -3594,6 +3810,49 @@ impl<H: Host> Spaces for Guests<H> {
         self.owners.get()
     }
 
+    fn leaves(&self, space: u64, maker: u64) -> bool {
+        let Some(its) = self.space(space) else {
+            return false;
+        };
+        let only = {
+            let held = self.held();
+            let mut theirs = held
+                .threads
+                .iter()
+                .filter(|(_, (whose, _))| *whose == space);
+            match (theirs.next(), theirs.next()) {
+                (Some((&number, (_, known))), None) => Some((number, known.clone())),
+                _ => None,
+            }
+        };
+        let Some((thread, known)) = only else {
+            return false;
+        };
+        // One whose pages of the host's are said anew for each program has them where the next one's are
+        // not, as in [`Spaces::pass`].
+        if self.host.host_thread_pages() != 0 || self.host.runs_free() || self.aways.let_go(thread)
+        {
+            return false;
+        }
+        let known = locked(&known);
+        let mut its = locked(&its);
+        let there = its.guest.as_ref().is_some_and(|guest| guest.is_there());
+        if !there
+            || known.making.is_some()
+            || known.channel.closed()
+            || its.reads.is_none()
+            || its.renewed.is_some()
+            || its.keeps_thread
+            || its.held
+            || its.outlived
+            || its.barriers != 0
+        {
+            return false;
+        }
+        its.leaves = self.ahead.keeps(space, maker, || its.runs_from.clone());
+        its.leaves.is_some()
+    }
+
     fn free_owners(&self, at: u64, len: u64) {
         if let Some(owners) = self.owners.get() {
             // Whoever else of this process looks at an entry has claimed its page.
@@ -3672,7 +3931,7 @@ impl<H: Host> Spaces for Guests<H> {
         let gone = std::io::ErrorKind::NotFound;
         let space = self.held().threads.get(&thread).map(|(space, _)| *space);
         let space = space.and_then(|space| self.space(space)).ok_or(gone)?;
-        let guest = locked(&space).guest.clone();
+        let guest = locked(&space).asked_aside();
         let guest = guest.filter(|it| it.is_there()).ok_or(gone)?;
         // What makes them outlives the process where another has the socket too.
         let guest = Arc::downgrade(&guest);
@@ -3702,7 +3961,7 @@ impl<H: Host> Spaces for Guests<H> {
         let space = self.held().threads.get(&thread).map(|(space, _)| *space);
         let space = space.and_then(|space| self.space(space)).ok_or(gone)?;
         // The thread may be one that runs now, so it is not asked.
-        let guest = locked(&space).guest.clone().ok_or(gone)?;
+        let guest = locked(&space).asked_aside().ok_or(gone)?;
         guest.names(datagrams)
     }
 
@@ -3711,7 +3970,7 @@ impl<H: Host> Spaces for Guests<H> {
         let space = self.held().threads.get(&thread).map(|(space, _)| *space);
         let space = space.and_then(|space| self.space(space)).ok_or(gone)?;
         // The thread may be one that runs now, so it is not asked.
-        let guest = locked(&space).guest.clone().ok_or(gone)?;
+        let guest = locked(&space).asked_aside().ok_or(gone)?;
         guest.proxy()
     }
 
@@ -4090,21 +4349,29 @@ impl<H: Host> Spaces for Guests<H> {
         }
         #[cfg(feature = "settle-dump")]
         eprint!("{}", self.bursts.over(space));
+        // What a process that goes on without its files lets go of once it did.
+        let mut until = None;
         let ending = (self.space(space)).and_then(|its| {
             let its = locked(&its);
             let guest = (its.guest.as_ref())
                 .filter(|_| H::HOLDS_FILES_TO_ITS_END && !its.files.is_empty())?;
-            Some((
-                End::of(&**guest),
-                its.files.keys().map(|&(file, _)| file).collect(),
-            ))
+            let goes_on = its.leaves.is_some() && its.renewed.is_some();
+            let end = match goes_on {
+                true => until.insert(UntilTheEnd(Arc::default())).0.clone(),
+                false => End::of(&**guest),
+            };
+            Some(Ending {
+                end,
+                files: its.files.keys().map(|&(file, _)| file).collect(),
+                process: goes_on.then(|| guest.host_id()),
+            })
         });
         // The process ends when the last hold on it goes: its threads' and this one. That is
         // after the others can go on.
         let gone = {
             let mut held = self.held();
             // Together with the space's going: whoever lets go of a file finds one or the other.
-            held.ending.retain(|(end, _)| !end.is_over());
+            held.ending.retain(|it| !it.end.is_over());
             held.ending.extend(ending);
             let (gone, left) = (std::mem::take(&mut held.threads).into_iter())
                 .partition::<BTreeMap<_, _>, _>(|(_, (whose, _))| *whose == space);
@@ -4120,19 +4387,39 @@ impl<H: Host> Spaces for Guests<H> {
         let (threads, Some(its)) = gone else {
             return true;
         };
-        let renewed = locked(&its).renewed.take();
+        let (renewed, leaves) = {
+            let mut its = locked(&its);
+            (its.renewed.take(), its.leaves.take())
+        };
+        // Somebody may have found the space in the list before and come to it only now, or wait for
+        // its process at this moment. They find neither here any more: nothing is queued where the
+        // pages may be another's by then.
+        let (guest, reads, queue, files) = {
+            let mut its = locked(&its);
+            its.queue = None;
+            let files = std::mem::take(&mut its.files);
+            let (guest, reads) = (its.guest.take(), its.reads.take());
+            (guest, reads, its.queue_held.clone(), files)
+        };
+        let (renewed, guest, reads) = match (leaves, renewed, guest, reads) {
+            (Some(number), Some(known), Some(guest), Some(reads)) => {
+                let files = files.into_values().collect();
+                self.empties(number, known, (guest, reads), &queue, files, until);
+                drop(threads);
+                drop(its);
+                return queue.close();
+            }
+            (leaves, renewed, guest, reads) => {
+                if let Some(number) = leaves {
+                    self.ahead.emptied(number, false);
+                }
+                (renewed, guest, reads)
+            }
+        };
         #[cfg(feature = "settle-dump")]
         if let Some(known) = &renewed {
             self.spent_by(&locked(known));
         }
-        // Somebody may have found the space in the list before and come to it only now, or wait for
-        // its process at this moment. They find neither here any more: nothing is queued where the
-        // pages may be another's by then.
-        let (guest, reads, queue) = {
-            let mut its = locked(&its);
-            its.queue = None;
-            (its.guest.take(), its.reads.take(), its.queue_held.clone())
-        };
         // The process ends here also when somebody still holds it, such as whoever waits for it: that
         // one hears of the end. Until the host has ended it, it may go through its queue.
         if let Some(guest) = &guest {
@@ -4316,8 +4603,8 @@ impl<H: Host> Spaces for Guests<H> {
     fn forget_file(&self, file: u32) {
         let (spaces, ending) = {
             let mut held = self.held();
-            let ending: Vec<Arc<End>> = (held.ending.iter_mut())
-                .filter_map(|(end, files)| files.remove(&file).then(|| end.clone()))
+            let ending: Vec<(Arc<End>, Option<u32>)> = (held.ending.iter_mut())
+                .filter_map(|it| (it.files.remove(&file)).then(|| (it.end.clone(), it.process)))
                 .collect();
             let spaces: Vec<(u64, Arc<Mutex<Space<H>>>)> = (held.spaces.iter())
                 .map(|(&number, space)| (number, space.clone()))
@@ -4342,8 +4629,12 @@ impl<H: Host> Spaces for Guests<H> {
                 theirs.for_each(|theirs| self.let_go_or_end(&guest, theirs));
             }
         }
-        // They were told to end before, and have the file mapped until the host is through with that.
-        ending.iter().for_each(|end| end.wait());
+        // They were told to end before, and have the file mapped until the host is through with that. One
+        // that lets go of it itself is ended when it does not come to that.
+        for (end, process) in &ending {
+            let _waits = process.map(|process| noted(process, Wait::Empty));
+            end.wait();
+        }
     }
 
     fn pass(&self, from: u64, to: u64, thread: u64) {
@@ -4412,6 +4703,7 @@ impl<H: Host> Spaces for Guests<H> {
         let renew = Reply::Renew {
             changes_at,
             changes_pages,
+            piece: 0,
         };
         // One that ends before it says that it has the new queue may have read it all the same.
         let queue = locked(&next).queue_held.clone();
@@ -4500,35 +4792,47 @@ impl<H: Host> Spaces for Guests<H> {
                     let start = |own: Option<&Program>| {
                         (self.host).start(&memory, queue_at, queue_pages, begins, own)
                     };
+                    let its_queue = (queue_at, queue_pages);
                     // One that is gone meanwhile leaves this as if there had been none.
-                    let ready = (self.ahead.take(space, program.as_ref()))
-                        .and_then(|ready| ready(queue_at, queue_pages, begins).ok());
-                    let guest = match (ready.map_or_else(|| start(own), Ok), own) {
-                        (Ok(guest), _) => guest,
-                        (Err(why), Some(own)) if own.above.is_some() => {
-                            // What it was to be a child of may have ended just now. The kernel has
-                            // the name asked for again, and then this thread opened again.
-                            if self.named.again(space) {
-                                return None;
-                            }
-                            eprintln!(
-                                "a guest process of {} is shown apart from its others: {why}",
-                                own.file.display()
-                            );
-                            match start(Some(&own.alone())) {
-                                Ok(guest) => guest,
-                                Err(why) => return not_started(&why),
-                            }
+                    let (ready, emptied) = match self.ahead.take(space, program.as_ref()) {
+                        Some(There::Made(ready)) => {
+                            (ready(queue_at, queue_pages, begins).ok(), None)
                         }
-                        (Err(why), _) => return not_started(&why),
+                        Some(There::Emptied(one)) => {
+                            (None, one.goes_on(&memory, its_queue, &queue))
+                        }
+                        None => (None, None),
                     };
                     starts = Some(starting);
-                    // Also one that is let go of below has the queue until it ended.
-                    let reads = Arc::new(Reads::default());
-                    reads.add(&queue);
-                    guest.keep(Box::new(reads.clone()));
-                    guest.keep(Box::new(program));
-                    Some((Arc::new(guest), reads, begins))
+                    if let Some((guest, reads, known)) = emptied {
+                        Some((guest, reads, begins, program, Some(known)))
+                    } else {
+                        let guest = match (ready.map_or_else(|| start(own), Ok), own) {
+                            (Ok(guest), _) => guest,
+                            (Err(why), Some(own)) if own.above.is_some() => {
+                                // What it was to be a child of may have ended just now. The kernel has
+                                // the name asked for again, and then this thread opened again.
+                                if self.named.again(space) {
+                                    return None;
+                                }
+                                eprintln!(
+                                    "a guest process of {} is shown apart from its others: {why}",
+                                    own.file.display()
+                                );
+                                match start(Some(&own.alone())) {
+                                    Ok(guest) => guest,
+                                    Err(why) => return not_started(&why),
+                                }
+                            }
+                            (Err(why), _) => return not_started(&why),
+                        };
+                        // Also one that is let go of below has the queue until it ended.
+                        let reads = Arc::new(Reads::default());
+                        reads.add(&queue);
+                        guest.keep(Box::new(reads.clone()));
+                        guest.keep(Box::new(program.clone()));
+                        Some((Arc::new(guest), reads, begins, program, None))
+                    }
                 }
                 None => None,
             };
@@ -4540,13 +4844,14 @@ impl<H: Host> Spaces for Guests<H> {
             // stays, and the one started here ends when it is let go of.
             match (known.guest.clone(), fresh.take()) {
                 // It registered barriers meanwhile, which a process is only started with.
-                (None, Some((_, _, begins))) if known.barriers != begins.barriers => continue,
-                (None, Some((guest, reads, begins))) => {
+                (None, Some((_, _, begins, ..))) if known.barriers != begins.barriers => continue,
+                (None, Some((guest, reads, begins, program, emptied))) => {
                     // Its queue does not move while it has no process; where the host's pages
                     // are may have.
                     known.queue = Some(known.new_queue());
                     known.guest = Some(guest.clone());
                     known.reads = Some(reads);
+                    known.runs_from = program;
                     // What it begins with is whatever this process has, or was started with.
                     known.level = None;
                     self.level(&mut known);
@@ -4556,8 +4861,11 @@ impl<H: Host> Spaces for Guests<H> {
                         guest.place_host(address);
                     }
                     let homed = self.adopt(space, &mut known, claim.as_ref());
-                    let first = Some(guest.channel());
-                    break (guest, first, homed, claim);
+                    let first = match emptied {
+                        Some(emptied) => First::Emptied(emptied),
+                        None => First::New(guest.channel()),
+                    };
+                    break (guest, Some(first), homed, claim);
                 }
                 // Its process went on with another program meanwhile: it has none again.
                 (None, None) => continue,
@@ -4570,10 +4878,20 @@ impl<H: Host> Spaces for Guests<H> {
             self.held().knows(&guest);
         }
         let channel = match first {
-            Some(channel) => channel,
+            Some(First::New(channel)) => channel,
+            // It said where it runs when the last child began.
+            Some(First::Emptied(known)) => {
+                if let Some(starting) = starts {
+                    lives::started(space, starting.elapsed());
+                }
+                return Some(self.held().add(space, known));
+            }
             // Also when every thread of it has ended: the kernel starts a thread here when
             // it first runs it, and those before it may have ended by then.
-            None => guest.thread().ok()?,
+            None => {
+                locked(&its_space).outlived = true;
+                guest.thread().ok()?
+            }
         };
         // A thread whose code needs pages of the host's starts once it has them
         // ([`Spaces::place_thread_host`]), and says where it runs then.
@@ -4615,9 +4933,13 @@ impl<H: Host> Spaces for Guests<H> {
         let gone = self.held().threads.remove(&thread);
         if let Some((space, whose)) = gone {
             let known = locked(&whose);
-            if let Some(space) = self.space(space).filter(|_| known.renewed) {
-                locked(&space).renewed = Some(whose.clone());
-                return true;
+            if let Some(space) = self.space(space) {
+                let mut space = locked(&space);
+                // The next child's process has it, once the space is closed.
+                if known.renewed || space.leaves.is_some() {
+                    space.renewed = Some(whose.clone());
+                    return true;
+                }
             }
             #[cfg(feature = "settle-dump")]
             self.spent_by(&known);

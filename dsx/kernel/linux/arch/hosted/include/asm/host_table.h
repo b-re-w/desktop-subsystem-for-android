@@ -1268,6 +1268,14 @@ struct hosted_host {
 	 * that made it, until link_close. A negative error number at once where `to` is the host's own.
 	 */
 	long (*forward_open)(unsigned long thread, const struct hosted_address *to, unsigned long what);
+	/*
+	 * The program of `space` ended by itself, its maker's space is `maker`, and what it could do and saw is
+	 * what the maker can and does. The kernel is done with it but for guest_close of its only thread and then
+	 * space_close, which follow in this order. 1 when the host keeps the process for the maker's next child,
+	 * with nothing of this one left in it. Before a next child that is not like this one the kernel calls
+	 * space_waits, and then space_begins.
+	 */
+	unsigned long (*space_leaves)(unsigned long space, unsigned long maker);
 };
 
 #endif

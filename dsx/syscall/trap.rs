@@ -119,12 +119,15 @@ pub fn carry_out(channel: &Channel, thread: &mut dyn Thread, mut request: Reques
             Reply::Renew {
                 changes_at,
                 changes_pages,
+                ..
             } => {
                 if !thread.renew(changes_at, changes_pages) {
                     return After::Lost("the process could not let go of its old program");
                 }
                 Request::Renewed
             }
+            // Its process has no compartment to empty, and is made anew for each program.
+            Reply::Empty => return After::Lost("the kernel asked for an empty process"),
             Reply::Word {
                 address,
                 op,

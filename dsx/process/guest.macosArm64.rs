@@ -327,6 +327,7 @@ fn thread(process: &Process, channel: Channel) -> Result<Option<i32>, Failure> {
             Reply::Renew {
                 changes_at,
                 changes_pages,
+                ..
             } => {
                 let _awake = compartment.awake()?;
                 // The new program's thread is this one.
@@ -374,6 +375,8 @@ fn thread(process: &Process, channel: Channel) -> Result<Option<i32>, Failure> {
                 });
                 continue;
             }
+            // A process of this host is made anew for each program.
+            Reply::Empty => return Err("the kernel asked for an empty process".into()),
             // Threads start through the control channel, never through a thread's own.
             Reply::Spawn(_) => return Err("the kernel asked a thread to start another".into()),
             Reply::Names(_) => return Err("the kernel asked a thread for names".into()),

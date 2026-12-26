@@ -2979,6 +2979,17 @@ fn space_begins(space: u64, maker: u64, name: *const u8, length: u64) -> u64 {
 }
 
 kernel_abi! {
+fn space_leaves(space: u64, maker: u64) -> u64 {
+    let (Some(spaces), Some(space), Some(maker)) =
+        (spaces(), space.checked_sub(1), maker.checked_sub(1))
+    else {
+        return 0;
+    };
+    u64::from(spaces.leaves(space, maker))
+}
+}
+
+kernel_abi! {
 fn space_waits(maker: u64) {
     if let (Some(spaces), Some(maker)) = (spaces(), maker.checked_sub(1)) {
         spaces.waits(maker);

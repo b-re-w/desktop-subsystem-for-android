@@ -23,6 +23,7 @@
 #include <asm/current.h>
 #include <asm/door.h>
 #include <asm/exec.h>
+#include <asm/leave.h>
 #include <asm/mmu_context.h>
 #include <asm/own.h>
 #include <asm/pass.h>
@@ -157,6 +158,9 @@ void exit_thread(struct task_struct *task)
 	/* With a new program, or with the last thread. */
 	if (task == current && (!(task->flags & PF_EXITING) || !atomic_read(&task->signal->live)))
 		hosted_limits_end();
+	/* Last: from here on the host does nothing for the program. */
+	if (task == current && (task->flags & PF_EXITING) && task->thread.guest_mm)
+		hosted_leave_over(task->thread.guest_mm);
 	/* Its pages go once the host thread is gone from them. */
 	if (task->thread.guest)
 		gone = hosted_host->guest_close(task->thread.guest);

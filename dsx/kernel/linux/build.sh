@@ -141,6 +141,8 @@ if [[ -n "${DSX_KERNEL_TEST_INIT:-}" ]]; then
     clang "${alone[@]}" -o "$out/test-init/mounts" "$here/tests/mounts.c"
     # And of one whose files are files of the host as they are.
     clang "${alone[@]}" -o "$out/test-init/plain" "$here/tests/plain.c"
+    # And of one that starts many children, one after another.
+    clang "${alone[@]}" -o "$out/test-init/children" "$here/tests/children.c"
     # With the console's node, as a guest's own first files have it: the kernel opens it for
     # the program before running it.
     printf 'dir /dev 0755 0 0\ndir /proc 0755 0 0\ndir /dev/pts 0755 0 0\ndir /host 0755 0 0\nnod /dev/console 0600 0 0 c 5 1\nfile /init %s 0755 0 0\n' \

@@ -409,6 +409,20 @@ impl<F: Format> Tables<F> {
         self.entry(last, guest, 12).store(entry, Ordering::SeqCst);
     }
 
+    /// Every table below the top one, each piece of them with where it was attached, once none of them
+    /// has an entry and no processor remembers one: they take memory for as long as they are there. The
+    /// next entry has new ones made. Nothing comes back while one has an entry.
+    pub fn shed(&mut self) -> Vec<(u64, Pages)> {
+        if !self.left.is_empty() || self.live.iter().any(|&live| live != 0) {
+            return Vec::new();
+        }
+        self.folded = None;
+        self.live = Vec::new();
+        self.free = Vec::new();
+        let places = (F::TABLES_AT..).step_by(CHUNK * PAGE as usize);
+        places.zip(std::mem::take(&mut self.chunks)).collect()
+    }
+
     /// No processor remembers the way to a table that has no entry any more.
     pub fn forgotten(&mut self) {
         self.free.append(&mut self.left);
@@ -549,6 +563,25 @@ mod tests {
         assert_eq!(there(&tables), expected);
         tables.take(0, USER_END, |_| {});
         assert_eq!(there(&tables), []);
+    }
+
+    #[test]
+    fn x_fr23_tables_with_no_entry_are_let_go_of_and_made_again() {
+        let mut tables = Tables::new();
+        put(&mut tables, GUEST, 3, 0x4000_0000);
+        assert!(tables.shed().is_empty(), "it has entries");
+        tables.take(GUEST, GUEST + 3 * PAGE, |_| ());
+        assert!(tables.shed().is_empty(), "a processor may remember them");
+        tables.forgotten();
+        let gone = tables.shed();
+        assert_eq!(gone.len(), 1);
+        assert_eq!(gone[0].0, TABLES_AT);
+        assert_eq!(tables.bytes(), (0, 0));
+        assert_eq!(at(&tables, GUEST), 0, "a way is left");
+
+        put(&mut tables, GUEST, 1, 0x5000_0000);
+        assert_eq!(at(&tables, GUEST), 0x5000_0001);
+        assert_eq!(at(&tables, GUEST + PAGE), 0);
     }
 
     #[test]
