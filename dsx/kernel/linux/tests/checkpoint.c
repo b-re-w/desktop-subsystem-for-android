@@ -1975,6 +1975,101 @@ static word commits(long calls)
 }
 
 /*
+ * Whether ext4's disk was asked for `kind`, a word between two spaces, since the seventh part began. What the
+ * files of /data were asked for comes after it in the same line.
+ */
+static int asked_of_disk(long calls, const char *kind)
+{
+	long length = MUST(call(PREAD, calls, (long)bytes, sizeof(bytes) - 1, 0, 0, 0));
+	const char *at = bytes;
+	word i;
+
+	bytes[length] = 0;
+	while (*at && !(at[0] == '7' && at[1] == ':' && (at == bytes || at[-1] == '\n')))
+		at++;
+	while (*at && !(at[0] == 'd' && at[1] == 'i' && at[2] == 's' && at[3] == 'k' && at[4] == ':'))
+		at++;
+	for (; *at && *at != ','; at++) {
+		for (i = 0; kind[i] && at[i] == kind[i]; i++)
+			;
+		if (!kind[i])
+			return 1;
+	}
+	return 0;
+}
+
+/*
+ * nfr4_what_ext4s_disk_never_had_is_not_cleared_there: the bytes of a file of /data are in a file of the host's.
+ * ext4 lets go of the blocks it kept for them on its own disk, where nothing was ever written, so the host is
+ * asked whether there is anything and clears nothing.
+ */
+#define NEVER_THERE "/data/cp-never"
+#define NEVER_SIZE (8 * PAGE)
+#define DISCARDS_TIME 15000000UL
+static void run_never_there(void)
+{
+	static const word short_time[2] = { 0, 50000000 };
+	long calls = open_calls(), file = MUST(open_file(NEVER_THERE, READ_WRITE | MADE | EMPTIED));
+	word began;
+
+	write_all(file, 0, NEVER_SIZE);
+	done_with(file);
+	call(SYNC, 0, 0, 0, 0, 0, 0);
+	tell_calls(calls, "7");
+	MUST(remove(NEVER_THERE));
+	call(SYNC, 0, 0, 0, 0, 0, 0);
+	/* ext4 lets go of them some time after its journal has the removal, and tells nobody. */
+	began = microseconds();
+	while (!asked_of_disk(calls, " hole ") && microseconds() - began < DISCARDS_TIME)
+		call(NANOSLEEP, (long)short_time, 0, 0, 0, 0, 0);
+	tell_calls(calls, "-");
+	CHECK(asked_of_disk(calls, " hole "));
+	CHECK(!asked_of_disk(calls, " clear "));
+	close_file(calls);
+	say("init: what ext4's disk never had of a file of /data was not cleared there\n");
+}
+
+/*
+ * nfr4_a_transaction_is_not_written_block_by_block: each write to ext4's disk waits for the host's. The blocks of
+ * a transaction of the journal follow each other there, and the host has them in far fewer writes.
+ */
+#define TOGETHER "/data/cp-together"
+#define TOGETHER_MADE 64UL
+static void run_together(void)
+{
+	static const char *const of_blocks[] = { "7: ", " of ", 0 };
+	static const char *const of_writes[] = { "7: ", "disk:", " write ", 0 };
+	static char name[] = "/data/cp-together-00";
+	word i, blocks, writes;
+	long calls = open_calls(), file;
+
+	call(SYNC, 0, 0, 0, 0, 0, 0);
+	tell_calls(calls, "7");
+	/* Each folder has a block of its own. */
+	for (i = 0; i < TOGETHER_MADE; i++) {
+		name[sizeof(name) - 3] = (char)('0' + i / 10);
+		name[sizeof(name) - 2] = (char)('0' + i % 10);
+		MUST(call(MKDIRAT, AT_CWD, (long)name, 0755, 0, 0, 0));
+	}
+	file = MUST(open_file(TOGETHER, READ_WRITE | MADE | EMPTIED));
+	done_with(file);
+	tell_calls(calls, "-");
+	blocks = counted(calls, of_blocks);
+	writes = counted(calls, of_writes);
+	say_number("init: blocks the journal of /data wrote: ", blocks);
+	say_number(", with writes: ", writes);
+	say("\n");
+	CHECK(blocks >= TOGETHER_MADE && writes && writes < blocks / 2);
+	for (i = 0; i < TOGETHER_MADE; i++) {
+		name[sizeof(name) - 3] = (char)('0' + i / 10);
+		name[sizeof(name) - 2] = (char)('0' + i % 10);
+		MUST(call(UNLINKAT, AT_CWD, (long)name, 0x200 /* AT_REMOVEDIR */, 0, 0, 0));
+	}
+	MUST(remove(TOGETHER));
+	close_file(calls);
+}
+
+/*
  * nfr9_what_waits_for_the_journal_is_let_go_of_by_a_sync_and_as_the_file_system_goes: a host's file is as long
  * as it was until the ext4's disk has that its file was removed or cut, and holds nothing after. When nobody
  * asks for anything, the journal's own time comes: that is 5 seconds after the first change.
@@ -3794,6 +3889,8 @@ void begin(word *start)
 	if (has)
 		MUST(map(DM_DEV_REMOVE, 0));
 	mount_both("/cp-disk");
+	run_never_there();
+	run_together();
 	run_waiting();
 	if (!has)
 		leave(ANSWER);

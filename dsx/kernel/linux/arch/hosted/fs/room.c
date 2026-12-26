@@ -432,6 +432,12 @@ static void room_piece(struct room *room, struct block_device *bdev, u64 at)
 	__free_pages(pages, order);
 }
 
+bool room_has_piece(struct room *room, u64 at, u64 length)
+{
+	return READ_ONCE(room->clears) <= PAGE_SIZE ||
+	       round_up(at, (u64)PIECE) + PIECE <= at + length;
+}
+
 void room_rest(struct room *room, struct block_device *bdev, u64 at, u64 length)
 {
 	u64 end = at + length, first = round_down(at, (u64)PIECE);

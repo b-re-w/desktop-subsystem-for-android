@@ -26,7 +26,8 @@
  * What the guest says it has no use for any more (a discard) is zeros then, and takes no room on
  * the host's disk, also when it says so of a few blocks at a time (room_rest()). Its file is read and
  * written past the host's cache, in whole pages, so what the kernel's cache has of it is in memory
- * once.
+ * once. The host then has each write wait for its disk, however small, so small writes that a file
+ * system submits together and that are beside each other go to the host as one (disk_gather()).
  *
  * When the host has a key for such a disk (disk_key), every page of it is encrypted on the
  * host's disk (AES-256-XTS, the page's number the tweak, with a key made for the disk from the
@@ -67,8 +68,10 @@
 #include <linux/platform_device.h>
 #include <linux/sizes.h>
 #include <linux/slab.h>
+#include <linux/sort.h>
 #include <linux/string.h>
 #include <linux/unaligned.h>
+#include <linux/workqueue.h>
 
 #include <asm/host.h>
 
@@ -401,21 +404,77 @@ static struct crypto_aes_ctx *disk_cipher(const char *name)
 	return cipher;
 }
 
-/* Does what `bio` asks of the disk's file. Returns an error or 0. */
-static int disk_change(struct disk *disk, struct bio *bio)
+/* Whether the host's file has only holes in the `length` bytes from byte `at`: they are zeros without room. */
+static bool disk_holes(struct disk *disk, u64 at, u64 length)
 {
-	u64 at = bio->bi_iter.bi_sector << SECTOR_SHIFT;
+	unsigned long past = 0;
+	long hole = hosted_host->file_hole(disk->open, at, length, &past);
+
+	return hole >= 0 && hole == at && past >= at + length;
+}
+
+/*
+ * Writes zeros over the `length` bytes from byte `at`, whole pages in one piece of the host's or in two.
+ * What is a hole stays one.
+ */
+static int disk_zeros(struct disk *disk, u64 at, u64 length)
+{
+	unsigned int order = get_order(min_t(u64, length, PAGE_SIZE << BOUNCE_ORDER));
+	u64 end = at + length;
+	struct page *pages;
+	int error = 0;
+
+	pages = alloc_pages(GFP_NOIO | __GFP_NORETRY | __GFP_NOWARN | __GFP_ZERO, order);
+	if (!pages) {
+		order = 0;
+		pages = ZERO_PAGE(0);
+	}
+	while (!error && at < end) {
+		u64 next = min(end, round_down(at, (u64)SZ_64K) + SZ_64K);
+
+		if (disk_holes(disk, at, next - at)) {
+			at = next;
+			continue;
+		}
+		for (; !error && at < next; at += min_t(u64, next - at, PAGE_SIZE << order)) {
+			unsigned long some = min_t(u64, next - at, PAGE_SIZE << order);
+			long put = hosted_host->file_write(disk->open, at, page_address(pages), some);
+
+			if (put != some)
+				error = put < 0 ? put : -EIO;
+		}
+	}
+	if (pages != ZERO_PAGE(0))
+		__free_pages(pages, order);
+	return error;
+}
+
+/*
+ * Has the `length` bytes from byte `at` be zeros, and the host have back what room it gives back for that.
+ * With `rests` it is told whether the ends of them are left for room_rest().
+ *
+ * Most of what ext4 lets go of on /data's disk is where a file had its bytes, and those were never here but
+ * in a file of the host's own (data.c). There is nothing to clear there, and the host says so at once. A
+ * part of a piece that the host gives back only as a whole gets zeros as any write does: clearing it
+ * gives nothing back, and takes the host several times as long.
+ */
+static int disk_let_go(struct disk *disk, u64 at, u64 length, bool *rests)
+{
+	bool zeros;
 	long as_one;
 
-	if (bio_op(bio) == REQ_OP_WRITE)
-		return disk_transfer(disk, bio, true);
-	if (!bio->bi_iter.bi_size)
-		return 0;
-	as_one = hosted_host->file_clear(disk->open, at, bio->bi_iter.bi_size);
-	if (as_one < 0 || !disk->room)
-		return min(as_one, 0L);
-	room_cleared(disk->room, as_one);
-	return room_clear(disk->room, at, bio->bi_iter.bi_size);
+	*rests = !disk_holes(disk, at, length);
+	/* When they cannot be written, as on a full volume, clearing them is still right. */
+	zeros = !*rests || (disk->room && !room_has_piece(disk->room, at, length) &&
+			    !disk_zeros(disk, at, length));
+	if (!zeros) {
+		as_one = hosted_host->file_clear(disk->open, at, length);
+		if (as_one < 0)
+			return as_one;
+		if (disk->room)
+			room_cleared(disk->room, as_one);
+	}
+	return disk->room ? room_clear(disk->room, at, length) : 0;
 }
 
 /*
@@ -425,17 +484,23 @@ static int disk_change(struct disk *disk, struct bio *bio)
 static int disk_change_kept(struct disk *disk, struct bio *bio)
 {
 	u64 at = bio->bi_iter.bi_sector << SECTOR_SHIFT, length = bio->bi_iter.bi_size;
+	bool rests = false;
 	int error;
 
-	room_use_begin(disk->room);
-	error = disk_change(disk, bio);
-	room_use_end(disk->room);
 	if (bio_op(bio) != REQ_OP_WRITE) {
+		if (!length)
+			return 0;
+		room_use_begin(disk->room);
+		error = disk_let_go(disk, at, length, &rests);
+		room_use_end(disk->room);
 		room_gone(disk->room, at, length);
-		if (!error && length)
+		if (!error && rests)
 			room_rest(disk->room, bio->bi_bdev, at, length);
 		return error;
 	}
+	room_use_begin(disk->room);
+	error = disk_transfer(disk, bio, true);
+	room_use_end(disk->room);
 	if (error != -ENOSPC)
 		return error;
 	error = room_have(disk->room, at, length, get_capacity(bio->bi_bdev->bd_disk) << SECTOR_SHIFT,
@@ -443,9 +508,23 @@ static int disk_change_kept(struct disk *disk, struct bio *bio)
 	if (error)
 		return error;
 	room_use_begin(disk->room);
-	error = disk_change(disk, bio);
+	error = disk_transfer(disk, bio, true);
 	room_use_end(disk->room);
 	return error;
+}
+
+/* Does what `bio` asks of the disk's file. Returns an error or 0. */
+static int disk_change(struct disk *disk, struct bio *bio)
+{
+	bool rests;
+
+	if (disk->room)
+		return disk_change_kept(disk, bio);
+	if (bio_op(bio) == REQ_OP_WRITE)
+		return disk_transfer(disk, bio, true);
+	if (!bio->bi_iter.bi_size)
+		return 0;
+	return disk_let_go(disk, bio->bi_iter.bi_sector << SECTOR_SHIFT, bio->bi_iter.bi_size, &rests);
 }
 
 /* Reads what `bio` asks for. */
@@ -469,10 +548,146 @@ static int disk_sync(struct disk *disk)
 	return error || !disk->room ? error : room_sync(disk->room);
 }
 
+/* Small writes that whoever submitted them has more of, or will wait for (struct blk_plug). */
+#define GATHERED 128
+struct gathered {
+	struct blk_plug_cb plug;
+	struct work_struct work;
+	unsigned int count;
+	struct bio *bios[GATHERED];
+};
+
+/*
+ * Writes `count` bios, each of which begins where the one before it ends, with as few calls as there are
+ * bounces in them. Returns an error, with some of them written, or 0.
+ */
+static int disk_write_together(struct disk *disk, struct bio **bios, unsigned int count)
+{
+	unsigned long at = bios[0]->bi_iter.bi_sector << SECTOR_SHIFT;
+	unsigned long filled = 0;
+	struct page *pages;
+	unsigned int i;
+	char *bounce;
+	int error = 0;
+
+	pages = alloc_pages(GFP_NOIO | __GFP_NORETRY | __GFP_NOWARN, BOUNCE_ORDER);
+	if (!pages)
+		return -ENOMEM;
+	bounce = page_address(pages);
+	if (disk->room)
+		room_use_begin(disk->room);
+	for (i = 0; !error && i < count; i++) {
+		struct bvec_iter iter = bios[i]->bi_iter;
+
+		while (!error && iter.bi_size) {
+			struct bio_vec part = bio_iter_iovec(bios[i], iter);
+			unsigned int some = min_t(unsigned long, part.bv_len, BOUNCE_SIZE - filled);
+
+			memcpy(bounce + filled, bvec_virt(&part), some);
+			bio_advance_iter_single(bios[i], &iter, some);
+			filled += some;
+			if (filled < BOUNCE_SIZE && (iter.bi_size || i + 1 < count))
+				continue;
+			if (disk->cipher)
+				error = disk_crypt(disk, bounce, at, filled, true);
+			if (!error)
+				error = disk_move(disk, bounce, at, filled, true);
+			at += filled;
+			filled = 0;
+		}
+	}
+	if (disk->room)
+		room_use_end(disk->room);
+	__free_pages(pages, BOUNCE_ORDER);
+	return error;
+}
+
+static int disk_is_before(const void *one, const void *other)
+{
+	sector_t first = (*(struct bio *const *)one)->bi_iter.bi_sector;
+	sector_t second = (*(struct bio *const *)other)->bi_iter.bi_sector;
+
+	return first < second ? -1 : first > second;
+}
+
+/* Writes what was gathered, and says so of each. */
+static void disk_write_gathered(struct gathered *all)
+{
+	struct disk *disk = all->plug.data;
+	unsigned int from, to, i;
+
+	sort(all->bios, all->count, sizeof(all->bios[0]), disk_is_before, NULL);
+	for (from = 0; from < all->count; from = to) {
+		bool together;
+
+		for (to = from + 1; to < all->count; to++)
+			if (bio_end_sector(all->bios[to - 1]) != all->bios[to]->bi_iter.bi_sector)
+				break;
+		together = to - from > 1 && !disk_write_together(disk, all->bios + from, to - from);
+		/*
+		 * When that failed each has its own answer, and its own way to room on a full volume.
+		 * The disk may be gone as soon as the last of all is done.
+		 */
+		for (i = from; i < to; i++) {
+			int error = together ? 0 : disk_change(disk, all->bios[i]);
+
+			all->bios[i]->bi_status = errno_to_blk_status(error);
+			bio_endio(all->bios[i]);
+		}
+	}
+	kfree(all);
+}
+
+static void disk_write_later(struct work_struct *work)
+{
+	disk_write_gathered(container_of(work, struct gathered, work));
+}
+
+/* Whoever submitted them has no more, or is about to sleep and may not do so here. */
+static void disk_unplug(struct blk_plug_cb *plug, bool from_schedule)
+{
+	struct gathered *all = container_of(plug, struct gathered, plug);
+
+	if (!from_schedule) {
+		disk_write_gathered(all);
+		return;
+	}
+	INIT_WORK(&all->work, disk_write_later);
+	kblockd_schedule_work(&all->work);
+}
+
+/*
+ * Keeps `bio` until its submitter has submitted all it has, when it says that there is more (blk_start_plug())
+ * and the write is small. A journal's transaction is many blocks, one after the other, each submitted
+ * alone. A flush is of what was done before it, and none of these are.
+ */
+static bool disk_gather(struct disk *disk, struct bio *bio)
+{
+	struct blk_plug_cb *plug;
+	struct gathered *all;
+
+	if ((bio->bi_opf & (REQ_PREFLUSH | REQ_FUA)) || !bio->bi_iter.bi_size ||
+	    bio->bi_iter.bi_size >= BOUNCE_SIZE)
+		return false;
+	plug = blk_check_plugged(disk_unplug, disk, sizeof(*all));
+	if (!plug)
+		return false;
+	all = container_of(plug, struct gathered, plug);
+	all->bios[all->count++] = bio;
+	if (all->count == GATHERED) {
+		list_del(&plug->list);
+		disk_write_gathered(all);
+	}
+	return true;
+}
+
 static void disk_submit(struct bio *bio)
 {
 	struct disk *disk = bio->bi_bdev->bd_disk->private_data;
 	int error = 0;
+
+	if (bio_op(bio) == REQ_OP_WRITE && disk_gather(disk, bio))
+		return;
 
 	switch (bio_op(bio)) {
 	case REQ_OP_READ:
@@ -485,7 +700,7 @@ static void disk_submit(struct bio *bio)
 		if (bio->bi_opf & REQ_PREFLUSH)
 			error = disk_sync(disk);
 		if (!error)
-			error = disk->room ? disk_change_kept(disk, bio) : disk_change(disk, bio);
+			error = disk_change(disk, bio);
 		if (!error && (bio->bi_opf & REQ_FUA))
 			error = disk_sync(disk);
 		break;
