@@ -5,7 +5,7 @@ set -euo pipefail
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 workflow="$root/.github/workflows/test-image.yml"
 keep="$(sed -n '/name: Keep the guest disk/,/if-no-files-found/p' "$workflow")"
-for file in system.vhdx data.vhdx image.json initrd.img; do
+for file in system.vhdx data.vhdx image.json initrd.img apps.zip; do
   grep -Fq "subsystems/dsa/target/image/*/$file" <<<"$keep" || { echo "the kept disk lacks $file"; exit 1; }
   grep -Fq "$file" "$root/subsystems/dsa/guest/image/make-image.py" || { echo "make-image.py writes no $file"; exit 1; }
 done

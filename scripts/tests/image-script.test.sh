@@ -6,4 +6,5 @@ set -euo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$repo_root"
 
+uv run subsystems/dsa/guest/image/test_app_list.py
 uv run subsystems/dsa/guest/image/test_make_image.py

@@ -1,3 +1,7 @@
+# /// script
+# requires-python = ">=3.10"
+# dependencies = ["resvg-py==0.5.0"]
+# ///
 """Makes a DSA guest image from the published AOSP build inputs of one Android version.
 
     uv run subsystems/dsa/guest/image/make-image.py --major 17 --keys .scratch/image-keys
@@ -37,6 +41,8 @@ The results go to subsystems/dsa/target/image/<version>/:
 - data.vhdx: the template of a user's data disk: empty misc, metadata and userdata
   partitions, which Android writes and formats on first boot;
 - initrd.img: the vendor and generic ramdisks, which the VM boots with DSA's kernel;
+- apps.zip: the image's apps, each with its name in every language and its icon (app_list.py),
+  from which the host makes their programs before Android first runs;
 - image.json: the version, the kernel command line the VM needs, and the files' SHA-256;
 - image.json.sig: image.json's signature by the verified boot key, which the host checks with
   DSA's AVB public key before every boot (sign-image.sh);
@@ -92,6 +98,7 @@ from android_resources import (  # noqa: E402
     XML_RESOURCE_MAP, XML_START_ELEMENT, XML_STRING_POOL, XML_TYPE_STRING, XML_UTF8,
     arsc_entry_offsets, complex_dimension, xml_strings,
 )
+import app_list  # noqa: E402
 
 # The host is the shell: no launcher, no SystemUI, no keyboard app in the guest.
 SHELL_APPS = ["Launcher3QuickStep", "SystemUI", "LatinIME"]
@@ -9796,6 +9803,30 @@ def unpacked_apex_files(root):
     return found
 
 
+def keep_apex_apks(root, folder):
+    """Copies the APKs of the APEXes unpacked under `root`/apex to `folder`, which the list of the
+    image's apps is made from."""
+    for kind in ("app", "priv-app"):
+        for path in sorted((root / "apex").glob(f"*/{kind}/**/*.apk")):
+            copy = folder / path.relative_to(root / "apex")
+            copy.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(path, copy)
+
+
+def write_app_list(signed, apex_apks, out):
+    """Writes the list of the apps in the signed target_files and in the folder `apex_apks` to
+    `out`, and says which have no icon in it that Android will draw one for."""
+    with zipfile.ZipFile(signed) as z:
+        apks = [(name, lambda name=name: z.read(name)) for name in sorted(z.namelist())
+                if PARTITION_APK.fullmatch(name)]
+        apks += [(path.relative_to(apex_apks).as_posix(), path.read_bytes)
+                 for path in sorted(apex_apks.rglob("*.apk"))]
+        undrawn = app_list.write_list(apks, z.read(FRAMEWORK_RES), out)
+    for package, why in sorted(undrawn.items()):
+        print(f"{package} has no icon until Android has drawn it: its own has {why}", flush=True)
+    print(f"the list of apps takes {out.stat().st_size >> 10} KiB", flush=True)
+
+
 def apex_app_oat_files(location):
     """The odex and vdex target_files members ART looks for for an APK in an APEX, by the APK's
     path on the device. An APEX is signed as a whole, so ART looks in the system partition, where
@@ -11349,13 +11380,14 @@ def built_image_problems(signed, otatools, work, env):
     return problems
 
 
-def compile_apps(signed, tools_zip, otatools, work, env, profiles=None, published=None):
+def compile_apps(signed, tools_zip, otatools, work, env, profiles=None, published=None, apex_apks=None):
     """Compiles COMPILED_APPS in the signed target_files, and again each app or edited jar
     whose dex no longer matches the odex the published build shipped (compile_jobs), and adds
     their odex and vdex files and filesystem rules to it. `profiles` maps a jar to the text
     profiles (frameworks/base's art-profile format) the published build compiled it with.
     `published` is the published target_files, whose boot class path jars the boot image
-    profile was made for. Returns the bytes each app's compiled files take."""
+    profile was made for. The apps of the APEXes, which are unpacked here, are kept in the folder
+    `apex_apks` when it names one. Returns the bytes each app's compiled files take."""
     tools = work / "dexpreopt-tools"
     with zipfile.ZipFile(tools_zip) as z:
         z.extractall(tools)
@@ -11396,6 +11428,8 @@ def compile_apps(signed, tools_zip, otatools, work, env, profiles=None, publishe
             for path in folder.iterdir():
                 if path.name not in APEX_KEPT_FOLDERS:
                     shutil.rmtree(path) if path.is_dir() and not path.is_symlink() else path.unlink()
+        if apex_apks is not None:
+            keep_apex_apks(root, apex_apks)
         apex_files = unpacked_apex_files(root)
         device = Device(names, z.read, apex_files)
         for image in boot_images:
@@ -11979,7 +12013,8 @@ def main():
     if problems:
         raise ValueError("; ".join(problems))
     compile_apps(signed, inputs / spec["files"]["dexpreopt_tools"]["name"], otatools, work, env,
-                 profiles=services_profiles(spec, inputs), published=target_files)
+                 profiles=services_profiles(spec, inputs), published=target_files,
+                 apex_apks=work / "apex-apks")
     if framework_description is not None:
         problems = framework_apex_jar_problems(
             signed, framework_entry(framework_description, framework_payloads), otatools, work, env)
@@ -12015,7 +12050,8 @@ def main():
     ramdisk(signed, otatools, work, out / "initrd.img")
     partition_cmdline = system_disk(images, otatools, work, out / "system.vhdx")
     data_disk(otatools, work, out / "data.vhdx")
-    files = ["system.vhdx", "data.vhdx", "initrd.img"]
+    write_app_list(signed, work / "apex-apks", out / app_list.LIST_NAME)
+    files = ["system.vhdx", "data.vhdx", "initrd.img", app_list.LIST_NAME]
     if notice_name:
         files.append(notice_name)
     kernel = kernel_name(args.arch)

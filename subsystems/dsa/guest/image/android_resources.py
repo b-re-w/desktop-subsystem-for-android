@@ -61,6 +61,16 @@ XML_TYPE_STRING = 0x03
 XML_UTF8 = 0x100
 
 
+def _utf8(data):
+    """The text of a string pool's UTF-8. One of a 16-bit pool that was made UTF-8 later can have a
+    character beyond the first 65536 as two halves, which Python takes for no UTF-8."""
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        halves = data.decode("utf-8", "surrogatepass")
+        return halves.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "replace")
+
+
 def xml_strings(axml, offset):
     """The strings of the compiled XML string pool at `offset`."""
     _, header_size, _, count, _, flags, strings_start, _ = struct.unpack_from("<HHIIIIII", axml, offset)
@@ -77,7 +87,7 @@ def xml_strings(axml, offset):
                 if length & 0x80:
                     length = ((length & 0x7F) << 8) | axml[at]
                     at += 1
-            strings.append(axml[at:at + length].decode("utf-8"))
+            strings.append(_utf8(axml[at:at + length]))
         else:
             (length,) = struct.unpack_from("<H", axml, at)
             at += 2

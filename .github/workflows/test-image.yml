@@ -1131,6 +1131,7 @@ jobs:
           path: |
             subsystems/dsa/target/image/*/system.vhdx
             subsystems/dsa/target/image/*/data.vhdx
+            subsystems/dsa/target/image/*/apps.zip
             subsystems/dsa/target/image/*/image.json
             subsystems/dsa/target/image/*/initrd.img
           if-no-files-found: error
