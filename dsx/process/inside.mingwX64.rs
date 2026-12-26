@@ -22,6 +22,7 @@ use dsx_syscall::channel::LEFT_WORDS;
 use dsx_syscall::compartment::LeftBy;
 use dsx_syscall::door::{Door, INSIDE, OUTSIDE, USER};
 use dsx_syscall::inside::{Kernel, Maps};
+use dsx_syscall::x86_64::Reg;
 use dsx_syscall::{Channel, Compartment, Exit, SyscallTrap, Thread};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use windows_sys::Win32::Foundation::HANDLE;
@@ -374,7 +375,12 @@ impl Inside {
             .door
             .ok_or("a thread is in the kernel's code with no way in")?;
         let Some(words) = thread.left_words(address, code)? else {
-            return Err("a thread cannot leave on its way into the kernel's code or back".into());
+            let at = thread.get(&[Reg::Rip])?[0];
+            return Err(format!(
+                "a thread cannot leave on its way into the kernel's code or back: at {at:#x}, for \
+                 {why:?} at {address:#x}, error code {code:#x}"
+            )
+            .into());
         };
         let at = state - base;
         // It is attached, unless a change took it away since the thread entered.
