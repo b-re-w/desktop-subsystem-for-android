@@ -35,6 +35,7 @@
 #include <asm/door.h>
 #include <asm/host.h>
 #include <asm/inside.h>
+#include <asm/leave.h>
 #include <asm/mmu_context.h>
 #include <asm/own.h>
 #include <asm/pass.h>
@@ -55,7 +56,7 @@
  * new one, or when the old program registered the process for barriers, which the host's kernel never
  * takes back from a process: the new program has none.
  */
-static bool space_stays(const struct mm_struct *mm)
+bool hosted_space_stays(const struct mm_struct *mm)
 {
 	return mm->context.forked || mm->context.barriers;
 }
@@ -76,10 +77,11 @@ static void space_begins(struct task_struct *task, struct mm_struct *mm)
 		return;
 	name = hosted_program_name(mm, &length);
 	if (task == current && (!current->vfork_done || atomic_read(&maker->mm_users) == 1)) {
-		if (space_stays(maker))
+		if (hosted_space_stays(maker))
 			hosted_host->space_begins(mm->context.space, 0, name, length);
 		return;
 	}
+	hosted_leave_next(task, maker);
 	WRITE_ONCE(maker->context.ahead,
 		   hosted_host->space_begins(mm->context.space, maker->context.space, name, length));
 }
@@ -124,6 +126,7 @@ int init_new_context(struct task_struct *task, struct mm_struct *mm)
 	mm->context.touched = NULL;
 #endif
 	mm->context.ahead = false;
+	hosted_leave_begin(task, mm);
 	hosted_program_begin(task, mm);
 	mm->context.queue = __get_free_pages(GFP_KERNEL | __GFP_ZERO, HOSTED_QUEUE_ORDER);
 	if (!mm->context.queue) {
@@ -253,7 +256,12 @@ static void space_over(struct mm_struct *mm)
 	hosted_held_end(mm);
 	hosted_own_pieces_end(mm);
 	hosted_pass_end(mm);
-	ending = kmalloc(sizeof(*ending), GFP_NOWAIT | __GFP_NOWARN);
+	/*
+	 * A process that goes on for the next child does not end, and its maker may make that one as soon
+	 * as it hears of this one's end.
+	 */
+	ending = mm->context.goes_on ? NULL :
+				       kmalloc(sizeof(*ending), GFP_NOWAIT | __GFP_NOWARN);
 	if (ending) {
 		INIT_WORK(&ending->work, space_ends);
 		ending->space = mm->context.space;
@@ -266,7 +274,7 @@ static void space_over(struct mm_struct *mm)
 		queue_work(system_unbound_wq, &ending->work);
 		spin_unlock_irqrestore(&endings_lock, flags);
 	} else {
-		/* Short of memory, what the process has is wanted back now. */
+		/* Also short of memory: what the process has is wanted back now. */
 		space_end(mm->context.space, mm->context.queue, mm->context.forked);
 	}
 	mm->context.space = 0;
@@ -325,6 +333,7 @@ void __wrap_exit_mmap(struct mm_struct *mm);
 
 void __wrap_exit_mmap(struct mm_struct *mm)
 {
+	hosted_leave_look(mm);
 	free_first(mm);
 	__real_exit_mmap(mm);
 	if (atomic_dec_and_test(&mm->context.needed))
@@ -335,6 +344,7 @@ void __wrap_exit_mmap(struct mm_struct *mm)
 void destroy_context(struct mm_struct *mm)
 {
 	space_over(mm);
+	hosted_leave_end(mm);
 	hosted_touched_end(mm);
 	hosted_program_end(mm);
 }
@@ -347,7 +357,7 @@ void destroy_context(struct mm_struct *mm)
  */
 void hosted_activate_mm(struct mm_struct *prev, struct mm_struct *next)
 {
-	if (current->thread.guest && prev->context.space && !space_stays(prev) &&
+	if (current->thread.guest && prev->context.space && !hosted_space_stays(prev) &&
 	    atomic_read(&prev->mm_users) == 1) {
 		hosted_host->space_pass(prev->context.space, next->context.space,
 					current->thread.guest);
