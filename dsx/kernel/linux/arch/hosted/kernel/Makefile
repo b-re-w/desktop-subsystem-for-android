@@ -6,6 +6,7 @@ obj-y := setup.o process.o time.o irq.o end.o ptrace.o guest.o ran.o syscall.o s
 obj-$(CONFIG_CFS_BANDWIDTH) += quota.o
 obj-$(CONFIG_PSI) += pressure.o
 obj-$(CONFIG_HOSTED_TEST_PRESSURE) += pressure_test.o
+obj-$(CONFIG_HOSTED_TEST_APART) += apart_test.o
 obj-$(CONFIG_HOSTED_TEST_SPENT) += spent.o waits.o
 obj-$(CONFIG_HOSTED_TEST_ANSWERS) += answers.o
 obj-$(CONFIG_TTY) += console.o

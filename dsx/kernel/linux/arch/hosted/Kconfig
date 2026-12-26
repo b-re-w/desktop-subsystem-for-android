@@ -298,6 +298,14 @@ config HOSTED_TEST_PRESSURE
 	  test program can check what the kernel says of its pressure. For a kernel that is made to
 	  be tested.
 
+config HOSTED_TEST_APART
+	bool "Say where some of the kernel's memory is"
+	depends on PROC_FS
+	help
+	  /proc/hosted_apart has the addresses of the kernel's code and of data of each kind, and whether
+	  what the kernel wrote there is unchanged, for a program that checks that its own code reaches
+	  none of them. For a kernel that is made to be tested.
+
 config HOSTED_TEST_BYTES
 	bool "Test how the kernel copies and clears bytes"
 	help

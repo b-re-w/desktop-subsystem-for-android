@@ -15,7 +15,7 @@ use dsx_process::guests::Guests;
 use dsx_process::kernel::{Asked, Guest, Waiting};
 use dsx_syscall::channel::LEFT_WORDS;
 use dsx_syscall::door::{OUTSIDE, REGISTERS_LEN};
-use dsx_syscall::x86_64::{FRAME_RFLAGS, FRAME_RIP};
+use dsx_syscall::x86_64::{ENTRY_PAGE, FRAME_RFLAGS, FRAME_RIP, RING0_BASE, TOP_TABLE};
 use dsx_syscall::{Compartment, Frame, Reply, Request};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::Path;
@@ -331,6 +331,181 @@ fn finds_all_that_the_kernel_has(block: bool) {
     assert_eq!(word(door + 8), base + window_at + shown);
     assert_eq!(guests.pieces_not_found(), 0);
     guests.close(space, false);
+}
+
+/// The kernel's code ran in the compartment and its memory is there, and the program's own code gets to
+/// none of it, whatever it does with an address of the kernel's: it is told of as any touch of memory
+/// that a program does not have, and nothing is read, written or run. Neither is a page of another
+/// process, nor what the host has in the compartment beside the two.
+#[test]
+fn x_fr33_a_programs_code_neither_reads_nor_writes_the_kernels_memory() {
+    if !Compartment::available() {
+        eprintln!("skipped: this computer's hypervisor is off");
+        return;
+    }
+    const RESULTS_AT: u64 = 0x60_0000;
+    const OTHERS_AT: u64 = 0x70_0000;
+    const KEPT: u64 = 0x6B65_7074;
+    /// Where the registers of `struct pt_regs` are that the program is given.
+    const RAX: usize = 10;
+    const RDI: usize = 14;
+    // Where in its page the program calls, reads, writes and jumps.
+    const CALLS: u64 = 0;
+    const READS: u64 = 0x40;
+    const WRITES: u64 = 0x60;
+    const JUMPS: u64 = 0x70;
+
+    let (text, results) = (2 * PAGE, 3 * PAGE);
+    let (code, constants, data, page) = (VIEW, 2 * VIEW, 3 * VIEW, 5 * VIEW);
+    let pool = Arc::new(Pool::create(6 * VIEW).unwrap());
+    pool.commit(0, 6 * VIEW).unwrap();
+    let base = pool.address(0) as u64;
+    let word = |at: u64| {
+        let mut bytes = [0; 8];
+        pool.read(at, &mut bytes).unwrap();
+        u64::from_le_bytes(bytes)
+    };
+
+    // A call has 1234 as its result. A touch that the kernel's code hears of is handed over.
+    // test rsi, rsi; jnz touch; mov qword [rdi + 80], 1234; ret; touch: mov rcx, imm64; mov rax, [rcx]; ret
+    let mut kernel_code = vec![
+        0x48, 0x85, 0xF6, 0x75, 0x09, 0x48, 0xC7, 0x47, 0x50, 0xD2, 0x04, 0, 0, 0xC3, 0x48, 0xB9,
+    ];
+    kernel_code.extend((&raw const OUTSIDE_ONLY as u64).to_le_bytes());
+    kernel_code.extend([0x48, 0x8B, 0x01, 0xC3]);
+    pool.write(code, &kernel_code).unwrap();
+    let result = (RESULTS_AT as u32).to_le_bytes();
+    let read = (RESULTS_AT as u32 + 8).to_le_bytes();
+    // syscall; mov [RESULTS_AT], rax; ud2
+    let calls = [
+        &[0x0F, 0x05, 0x48, 0x89, 0x04, 0x25],
+        &result[..],
+        &[0x0F, 0x0B],
+    ]
+    .concat();
+    // mov rbx, [rdi]; mov [RESULTS_AT + 8], rbx; ud2
+    let reads = [
+        &[0x48, 0x8B, 0x1F, 0x48, 0x89, 0x1C, 0x25],
+        &read[..],
+        &[0x0F, 0x0B],
+    ]
+    .concat();
+    // mov [rdi], rax; ud2, and jmp rdi
+    let writes = [0x48, 0x89, 0x07, 0x0F, 0x0B];
+    let jumps = [0xFF, 0xE7];
+    for (at, part) in [
+        (CALLS, &calls[..]),
+        (READS, &reads),
+        (WRITES, &writes),
+        (JUMPS, &jumps),
+    ] {
+        pool.write(text + at, part).unwrap();
+    }
+
+    let (stack, door) = (data + 0x2008, data + 0x3000);
+    // The kernel's own, with a word at each place that is to stay.
+    let kept = [code + 0x800, constants, data + 0x40, page].map(|at| (at, base + at));
+    for (at, _) in kept {
+        pool.write(at, &KEPT.to_le_bytes()).unwrap();
+    }
+    let places = (kept.iter().map(|&(_, address)| address)).chain([
+        base + stack - REGISTERS_LEN,
+        base + door,
+        // Where another process has the page.
+        OTHERS_AT,
+        // What the host has there for ring 0: the way in, the page tables, the first thread's own
+        // part, and the program's memory as the kernel's code sees it.
+        RING0_BASE + ENTRY_PAGE,
+        RING0_BASE + TOP_TABLE,
+        RING0_BASE + (1 << 30),
+        0xFFFF_8000_0000_0000 + CODE_AT,
+    ]);
+
+    let guests = Guests::new(HOST.into());
+    guests.begin(&pool);
+    assert!(guests.kernel_inside(&KernelPlace {
+        base,
+        len: pool.inside_len(),
+        code: code..code + PAGE,
+        constants: constants..constants + VIEW,
+    }));
+    let other = guests.open(4 * PAGE, 2).unwrap();
+    guests.map(other, OTHERS_AT, 1, page, Access::READ_WRITE);
+    let space = guests.open(0, 2).unwrap();
+    guests.map(space, CODE_AT, 1, text, Access::READ_EXECUTE);
+    guests.map(space, RESULTS_AT, 1, results, Access::READ_WRITE);
+    let thread = guests.thread_open(space).unwrap();
+    let entrance = Entrance {
+        stack: base + stack,
+        door: base + door,
+        enter: base + code,
+    };
+    if !guests.enters(thread, entrance) {
+        eprintln!("skipped: this processor has too few addresses");
+        guests.close(space, false);
+        guests.close(other, false);
+        return;
+    }
+
+    std::thread::scope(|scope| {
+        let (done, over) = mpsc::channel::<()>();
+        let guests = &guests;
+        // A thread that still runs is taken out, for the test to end.
+        scope.spawn(move || {
+            if over.recv_timeout(Duration::from_secs(20)) == Err(mpsc::RecvTimeoutError::Timeout) {
+                guests.interrupt(1);
+            }
+        });
+        // Runs the part of the program at `part`, for `address`, until the program leaves it.
+        let run = |part: u64, address: u64| {
+            let mut registers: Registers = [0; REGISTERS];
+            (registers[IP], registers[FLAGS]) = (CODE_AT + part, 0x202);
+            (registers[RAX], registers[RDI]) = (0x6F74_6865, address);
+            guests.run(1, thread, &mut registers, true, &AtomicU64::new(0))
+        };
+        let called = || {
+            pool.write(results, &[0; 16]).unwrap();
+            assert_eq!(run(CALLS, 0), Left::Fault { vector: 6 });
+            assert_eq!(word(results), 1234, "the kernel's code answers a call");
+        };
+        called();
+        for address in places {
+            for (part, wanted) in [
+                (READS, Access::READ),
+                (WRITES, Access::READ_WRITE),
+                (JUMPS, Access::READ_EXECUTE),
+            ] {
+                let touched = match run(part, address) {
+                    Left::Memory { address, access } => {
+                        assert_eq!(
+                            (access.write, access.execute),
+                            (wanted.write, wanted.execute),
+                            "{address:#x}"
+                        );
+                        address
+                    }
+                    // The kernel's code heard of it, and the address is its third argument.
+                    Left::Inside => {
+                        assert_eq!(word(door) as u32, OUTSIDE);
+                        let touched = word(door + 8 + 2 * 8);
+                        pool.write(door, &[0; 4]).unwrap();
+                        touched
+                    }
+                    left => panic!("{address:#x}, {part:#x}: {left:?}"),
+                };
+                assert_eq!(touched, address, "{part:#x}");
+                assert_eq!(word(results + 8), 0, "something was read at {address:#x}");
+                for (at, _) in kept {
+                    assert_eq!(word(at), KEPT, "{address:#x} was written to");
+                }
+            }
+        }
+        // The thread goes on as before.
+        called();
+        done.send(()).unwrap();
+    });
+    guests.close(space, false);
+    guests.close(other, false);
 }
 
 /// A piece that the kernel says is given and is not there is asked for again, and not waited for.
