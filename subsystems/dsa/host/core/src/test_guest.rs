@@ -106,6 +106,10 @@ pub trait TestGuest: Send + 'static {
 
     fn let_go_of_unused(&mut self) {}
 
+    fn starts_again(&mut self, _was_up: bool) -> bool {
+        false
+    }
+
     fn app_opens(&mut self, _package: &str) {}
 }
 
@@ -140,6 +144,10 @@ impl<T: TestGuest> GuestLauncher for T {
 
     fn notify_exit(&mut self, exit: GuestExit) -> bool {
         TestGuest::notify_exit(self, exit)
+    }
+
+    fn starts_again(&mut self, was_up: bool) -> bool {
+        TestGuest::starts_again(self, was_up)
     }
 
     fn diagnostics(&mut self) -> Option<String> {

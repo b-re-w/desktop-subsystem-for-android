@@ -534,6 +534,12 @@ pub trait GuestLauncher: Send + 'static {
     /// [`GuestLauncher::exited`] every so often instead.
     fn notify_exit(&mut self, exit: GuestExit) -> bool;
 
+    /// Whether the guest that ended is to be started again at once by itself: something of the host's
+    /// ended one of its programs in the middle of the kernel's work, so nothing could go on. `was_up` says
+    /// whether it had come up; one that had not is not started over and over. The session asks when
+    /// [`GuestLauncher::exited`] said that the guest ended, before it stops it.
+    fn starts_again(&mut self, was_up: bool) -> bool;
+
     /// What the launcher can tell about the last boot, for a start that failed: for example
     /// the last lines the guest printed and where the rest is kept. The session asks after
     /// the guest has been stopped and puts the answer in the reason it reports.
@@ -2204,6 +2210,7 @@ impl Session {
             next_exit_check: Instant::now(),
             next_diagnosis: Instant::now(),
             retry_boot: false,
+            start_again: false,
             silent_retried: false,
             links_in_android: false,
             link_gate: LinkGate::default(),
@@ -6324,6 +6331,9 @@ struct Worker {
     /// Set while a failed start is being stopped to boot the same image once more, without
     /// publishing the stop.
     retry_boot: bool,
+    /// Set while a guest that is to start again at once is being stopped
+    /// ([`GuestLauncher::starts_again`]).
+    start_again: bool,
     /// Whether the start the user asked for has already had its one retry of a boot whose guest
     /// never ran.
     silent_retried: bool,
@@ -10037,6 +10047,8 @@ impl Worker {
     /// before its agent connected. The process that runs the guest can die under a guest at any
     /// point of its boot, and that says nothing about the image it was booting.
     fn stop_guest_gone(&mut self, exited: Option<String>, lost: Option<String>) {
+        let was_up = matches!(self.state(), SessionState::Active | SessionState::Frozen);
+        self.start_again = exited.is_some() && self.launcher.starts_again(was_up);
         if exited.is_some()
             && matches!(self.state(), SessionState::Starting | SessionState::Stalled)
             && self.launcher.failure_side() == crate::start_failure::FailureSide::Host
@@ -10154,8 +10166,13 @@ impl Worker {
         match self.launcher.stop(self.config.stop_timeout) {
             Ok(()) => {
                 let reason = reason(self.launcher.as_mut());
+                let again = std::mem::take(&mut self.start_again);
                 if std::mem::take(&mut self.retry_boot) {
                     self.start("a boot whose guest never ran, tried once more");
+                } else if again {
+                    self.start(
+                        "a program of Android's that was ended in the middle of the kernel's work",
+                    );
                 } else {
                     self.lifecycle.stopped();
                     self.apply_acts_with(Some(reason));
@@ -10163,6 +10180,7 @@ impl Worker {
             }
             Err(why) => {
                 self.retry_boot = false;
+                self.start_again = false;
                 self.lifecycle.stopping();
                 self.apply_acts_with(Some(StopReason::StopFailed(why)));
             }

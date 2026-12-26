@@ -5,14 +5,17 @@
 //! each is a further name (a hard link) of the program DSA installed:
 //!
 //! ```text
-//! <DSA>\apps\<user>\<package>\<App>.exe                 dsa-app-window.exe
-//! <DSA>\apps\<user>\<package>\en-US\<App>.exe.mui       its name and icon
-//! <DSA>\apps\<user>\<package>\process\<App>.exe         dsa-process.exe
-//! <DSA>\apps\<user>\<package>\process\en-US\<App>.exe.mui
-//! <DSA>\apps\<user>\<package>\group\<App>.exe           dsa-app.exe, what the others are below
-//! <DSA>\apps\<user>\<package>\group\en-US\<App>.exe.mui
+//! <DSA>\apps\<user>\<package>\<App> (DSA).exe                 dsa-app-window.exe
+//! <DSA>\apps\<user>\<package>\en-US\<App> (DSA).exe.mui       its name and icon
+//! <DSA>\apps\<user>\<package>\process\<App> (DSA).exe         dsa-process.exe
+//! <DSA>\apps\<user>\<package>\process\en-US\<App> (DSA).exe.mui
+//! <DSA>\apps\<user>\<package>\group\<App> (DSA).exe           dsa-app.exe, what the others are below
+//! <DSA>\apps\<user>\<package>\group\en-US\<App> (DSA).exe.mui
 //! <DSA>\apps\<user>\<package>\made.json                 what they were made from
 //! ```
+//!
+//! The name says that the program is DSA's, as Windows has settings that go by a file name alone
+//! ([`ends`]). The desktop shows the app's own name, from the file beside the program.
 //!
 //! Not a byte of the program differs, so its signature holds, and processes of all apps share its
 //! pages in memory. What Windows shows comes from the file of resources beside it
@@ -52,12 +55,13 @@ use serde::{Deserialize, Serialize};
 use groups::Groups;
 
 pub mod earlier;
+pub mod ends;
 pub mod groups;
 pub mod maker;
 pub mod names;
 pub mod window;
 
-pub use maker::{Programs, Rules, Said};
+pub use maker::{Ends, Programs, Rules, Said};
 
 /// The note in an app's folder of what its files were made from.
 const NOTE_NAME: &str = "made.json";
@@ -175,6 +179,7 @@ struct Kept {
     guest_program: PathBuf,
     sid: String,
     rules: Arc<dyn Rules>,
+    ends: Arc<dyn Ends>,
     waiting: Mutex<Waiting>,
     image: Mutex<Option<Arc<OfImage>>>,
     making: Turns,
@@ -242,7 +247,7 @@ impl Keeper {
         programs: &Path,
         guest_program: &Path,
         sid: &str,
-        rules: Arc<dyn Rules>,
+        (rules, ends): (Arc<dyn Rules>, Arc<dyn Ends>),
         copies: Option<PathBuf>,
         container: Box<groups::OpenContainer>,
     ) -> Self {
@@ -251,6 +256,7 @@ impl Keeper {
             guest_program: guest_program.to_path_buf(),
             sid: sid.to_owned(),
             rules,
+            ends,
             waiting: Mutex::default(),
             image: Mutex::default(),
             making: Turns::default(),
@@ -485,6 +491,7 @@ impl Kept {
     fn maker(&self) -> maker::Maker<'_> {
         maker::Maker::of(&self.programs, &self.sid, &*self.rules)
             .with_guest_program(&self.guest_program)
+            .with_ends(&*self.ends)
     }
 
     fn say(&self, done: Result<Vec<String>, String>) {

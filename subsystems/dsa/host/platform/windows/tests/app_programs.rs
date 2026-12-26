@@ -9,10 +9,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use dsa_exe_resources::{mui, CAPTION_ICON_ID, RT_ICON, RT_RCDATA, SPLASH_ICON_ID};
+use dsa_host_windows::app_programs::ends::file_names;
 use dsa_host_windows::app_programs::maker::{stamp, Maker};
 use dsa_host_windows::app_programs::{
-    app_of, clear, draws, earlier, has_older, is_current, user_folder, window_program, Programs,
-    Rules, Said,
+    app_of, clear, draws, earlier, has_older, is_current, user_folder, window_program, Ends,
+    Programs, Rules, Said,
 };
 
 const WINDOW_HOST: &str = env!("CARGO_BIN_EXE_dsa-app-window");
@@ -161,9 +162,12 @@ fn fr37_each_app_runs_from_a_signed_program_of_its_own_name() {
     assert_eq!(maker.programs(CLOCK), Ok(None), "nothing says it is there");
     let programs = follow(&maker, &listed("Clock", 1));
     let folder = user_folder(&dsa, SID).join(CLOCK);
-    assert_eq!(programs.window, folder.join("Clock.exe"));
-    assert_eq!(programs.process, folder.join("process").join("Clock.exe"));
-    assert_eq!(programs.group, folder.join("group").join("Clock.exe"));
+    assert_eq!(programs.window, folder.join("Clock (DSA).exe"));
+    assert_eq!(
+        programs.process,
+        folder.join("process").join("Clock (DSA).exe")
+    );
+    assert_eq!(programs.group, folder.join("group").join("Clock (DSA).exe"));
     // Not a byte differs, so the signature of the program holds: it is the same file.
     for (own, of) in [
         (&programs.window, "dsa-app-window.exe"),
@@ -287,7 +291,7 @@ fn fr7_a_renamed_app_has_a_program_of_its_new_name_at_once() {
     let before = follow(&maker, &listed("Clock", 1));
     let runs = hold(&before.window);
     let after = follow(&maker, &listed("World Clock", 1));
-    assert!(after.window.ends_with("World Clock.exe"));
+    assert!(after.window.ends_with("World Clock (DSA).exe"));
     assert_eq!(icon(&after.window), Some(png(256, 1)));
     // Shortcuts run the earlier window program until they are pointed at the new one.
     assert!(before.window.exists() && has_older(&after.window));
@@ -298,7 +302,13 @@ fn fr7_a_renamed_app_has_a_program_of_its_new_name_at_once() {
     assert!(!before.window.exists() && !has_older(&after.window));
     assert_eq!(
         files(after.window.parent().unwrap()),
-        ["World Clock.exe", "en-US", "group", "made.json", "process"]
+        [
+            "World Clock (DSA).exe",
+            "en-US",
+            "group",
+            "made.json",
+            "process"
+        ]
     );
     // The name a window comes with never renames what a list named.
     let still = follow(&maker, &opened("com.example.clock.Main", 2, 3));
@@ -526,11 +536,84 @@ fn fr7_an_app_of_an_earlier_release_has_its_program_before_android_runs() {
     let rules = FakeRules::default();
     let maker = Maker::with_access(&dsa, SID, &rules, OPEN.into());
     let programs = follow(&maker, &said);
-    assert!(programs.window.ends_with("Clock.exe"));
+    assert!(programs.window.ends_with("Clock (DSA).exe"));
     assert_eq!(icon(&programs.window), Some(png(256, 1)));
     assert_eq!(picture(&programs.window, SPLASH_ICON_ID), Some(png(768, 2)));
     assert_eq!(picture(&programs.window, CAPTION_ICON_ID), Some(png(48, 3)));
     // The copy goes, and what is the user's in the folder stays.
     earlier::remove_copies(&apps, CLOCK);
     assert_eq!(files(&apps.join(CLOCK)), ["icons"]);
+}
+
+/// What Windows would be told of the ends of programs.
+#[derive(Default)]
+struct FakeEnds {
+    came: Mutex<Vec<PathBuf>>,
+    went: Mutex<usize>,
+}
+
+impl Ends for FakeEnds {
+    fn comes(&self, program: &Path) -> Result<(), String> {
+        self.came.lock().unwrap().push(program.to_path_buf());
+        Ok(())
+    }
+
+    fn some_went(&self) -> Result<(), String> {
+        *self.went.lock().unwrap() += 1;
+        Ok(())
+    }
+}
+
+/// The release before put no mark in the names. Its files are replaced as the service starts, with the rules
+/// of the firewall as the user left them, and the shortcuts are led to the new ones as for a renamed app.
+#[test]
+fn x_fr35_an_app_of_an_earlier_release_has_programs_that_say_they_are_dsas() {
+    let dsa = installed("marked");
+    let rules = FakeRules::default();
+    let ends = FakeEnds::default();
+    let maker = Maker::with_access(&dsa, SID, &rules, OPEN.into()).with_ends(&ends);
+    let made = follow(&maker, &listed("Clock", 1));
+    // As it was: every file and the note without the mark.
+    let plain = |path: &Path| path.with_file_name("Clock.exe");
+    for program in [&made.window, &made.process, &made.group] {
+        std::fs::rename(beside(program), beside(&plain(program))).unwrap();
+        std::fs::rename(program, plain(program)).unwrap();
+    }
+    let note = made.window.with_file_name("made.json");
+    let text = std::fs::read_to_string(&note).unwrap();
+    std::fs::write(&note, text.replace("Clock (DSA)", "Clock")).unwrap();
+    for rule in rules.made.lock().unwrap().iter_mut() {
+        rule.0 = plain(&rule.0);
+    }
+    ends.came.lock().unwrap().clear();
+
+    assert_eq!(maker.renew(), [""; 0]);
+    let programs = maker.programs(CLOCK).unwrap().unwrap();
+    assert_eq!(programs, made);
+    assert_eq!(icon(&programs.process), Some(png(256, 1)));
+    // The desktop still calls it by the app's name alone.
+    assert_eq!(
+        app_of(&programs.window),
+        Some((CLOCK.into(), "Clock".into()))
+    );
+    assert_eq!(rules.all(), [(programs.process.clone(), "Clock".into())]);
+    assert!(!plain(&made.process).exists() && !plain(&made.group).exists());
+    assert_eq!(
+        *ends.came.lock().unwrap(),
+        std::slice::from_ref(&programs.process)
+    );
+    assert_eq!(*ends.went.lock().unwrap(), 1);
+    // A shortcut runs the earlier window program until it is led to the new one.
+    assert!(plain(&made.window).exists() && has_older(&programs.window));
+    maker.shortcuts_followed(CLOCK).unwrap();
+    assert!(!plain(&made.window).exists());
+    // Nothing is done again.
+    assert_eq!(maker.renew(), [""; 0]);
+    assert_eq!(ends.came.lock().unwrap().len(), 1);
+    assert_eq!(file_names(&dsa), BTreeSet::from(["Clock (DSA).exe".into()]));
+
+    // The app goes, and with it what Windows was told.
+    assert_eq!(maker.keep(&BTreeSet::from(["com.example.maps"])), [""; 0]);
+    assert_eq!(*ends.went.lock().unwrap(), 2);
+    assert!(file_names(&dsa).is_empty());
 }

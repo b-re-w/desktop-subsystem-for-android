@@ -26,6 +26,16 @@ mod small {
         fn ExitProcess(status: u32) -> !;
     }
 
+    // Its file has the name of the app's processes, whose ends Windows may be asked about: it asks nobody
+    // about one by this call.
+    #[link(name = "ntdll", kind = "raw-dylib")]
+    extern "system" {
+        fn NtTerminateProcess(process: *mut c_void, status: i32) -> i32;
+    }
+
+    /// What stands for the calling process.
+    const THIS_PROCESS: *mut c_void = -1isize as *mut c_void;
+
     /// # Safety
     ///
     /// Windows calls it once, as the program begins.
@@ -41,6 +51,8 @@ mod small {
                 &mut read,
                 null_mut(),
             );
+            NtTerminateProcess(THIS_PROCESS, 0);
+            // It does not come back from that.
             ExitProcess(0)
         }
     }

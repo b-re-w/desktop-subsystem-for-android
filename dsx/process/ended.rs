@@ -11,10 +11,10 @@ pub fn end(code: u32) -> ! {
     host::end(code)
 }
 
-/// Ends this process, that of a guest process, at once with `code`: nothing of the kernel's work is left
-/// in it, and nothing that would run at its end is there. A host that asks somebody else about each
-/// end of a process that is watched does not ask about this one.
-pub(crate) fn now(code: i32) -> ! {
+/// Ends this process at once with `code`: that of a guest process, with nothing of the kernel's work left in
+/// it, or another whose file has the same name. Nothing that would run at its end is there. A host that asks
+/// somebody else about each end of a program that is watched does not ask about this one.
+pub fn now(code: i32) -> ! {
     host::now(code)
 }
 

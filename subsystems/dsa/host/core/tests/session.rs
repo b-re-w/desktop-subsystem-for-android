@@ -106,6 +106,8 @@ struct Guest {
     asked_the_kernel: usize,
     /// What the session asked to be told of the guest's end.
     exit: Option<GuestExit>,
+    /// The guest ends in the middle of its kernel's work, once.
+    cut: bool,
     /// The launcher's [`TestGuest::exited`] when the session had it end the guest, per
     /// stop: `None` is a guest it ended by force.
     ended: Vec<Option<String>>,
@@ -231,6 +233,10 @@ impl TestGuest for FakeLauncher {
         guest.can_power_off
     }
 
+    fn starts_again(&mut self, was_up: bool) -> bool {
+        self.0.lock().unwrap().cut && was_up
+    }
+
     fn prints_through_links(&self) -> bool {
         self.0.lock().unwrap().prints_through_links
     }
@@ -257,6 +263,9 @@ impl TestGuest for FakeLauncher {
             let mut guest = self.0.lock().unwrap();
             let exited = guest.exited.clone();
             guest.ended.push(exited);
+            if std::mem::take(&mut guest.cut) {
+                guest.exited = None;
+            }
         }
         // Processes end one at a time, so a premature Stopped would see some still running.
         loop {
@@ -1634,6 +1643,27 @@ fn nfr5_a_guest_that_ends_while_its_channel_stays_open_is_reported_stopped() {
     session.start();
     let _second_agent = connect_agent(&mut connector, &launcher);
     assert!(session.wait_for(SessionState::Active, WAIT));
+}
+
+/// Something of the host's ended a program of Android's in the middle of the kernel's work: Android starts
+/// again at once, without anybody asking. One that was cut before it came up does not.
+#[test]
+fn x_fr35_an_android_whose_kernel_was_cut_starts_again_at_once() {
+    let launcher = FakeLauncher::default();
+    let (session, mut connector) = session_with(launcher.clone(), WAIT);
+    session.start();
+    let agent = connect_agent(&mut connector, &launcher);
+    assert!(session.wait_for(SessionState::Active, WAIT));
+    {
+        let mut guest = launcher.0.lock().unwrap();
+        guest.cut = true;
+        guest.exited = Some("Android's kernel ended with exit code 8".into());
+    }
+    assert!(session.wait_for(SessionState::Starting, WAIT));
+    drop(agent);
+    let _second_agent = connect_agent(&mut connector, &launcher);
+    assert!(session.wait_for(SessionState::Active, WAIT));
+    assert_eq!(launcher.0.lock().unwrap().starts, 2);
 }
 
 /// Starts a guest whose channel daemon connects and says Android has not finished booting, then

@@ -202,13 +202,22 @@ function Invoke-FailingUninstall {
     if (-not (Test-Path $program)) { throw 'the uninstall that failed did not put the program back' }
 }
 
+# What the service has Windows do before a process of the app is ended: start dsa-notice.exe.
+$exits = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\SilentProcessExit\Chat (DSA).exe'
+$options = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\Chat (DSA).exe'
+
 if ($Point -eq 'cancelled') {
+    New-Item -Force $exits, $options | Out-Null
+    Set-ItemProperty $exits -Name MonitorProcess -Value "`"$(Join-Path $ProgramFolder 'dsa-notice.exe')`" %e"
+    Set-ItemProperty $exits -Name ReportingMode -Value 1 -Type DWord
+    Set-ItemProperty $options -Name GlobalFlag -Value 0x200 -Type DWord
     New-Item -ItemType Directory -Force "$app\process\en-US" | Out-Null
     New-Item -ItemType HardLink -Path $appProgram -Target $program | Out-Null
     Set-Content "$app\process\en-US\Chat.exe.mui" 'its name and icon'
     Set-Content "$app\made.json" '{"package":"org.example.chat","label":"Chat","name":"Chat","rules":true}'
     New-NetFirewallRule -DisplayName $appRule -Program $appProgram -Direction Inbound -Action Allow -Profile Private | Out-Null
     Invoke-FailingUninstall
+    if (-not (Test-Path $exits) -or -not (Test-Path $options)) { throw 'the uninstall that failed took back what Windows does as an app is ended' }
     if (-not (Test-Path $appProgram)) { throw "the uninstall that failed removed the app's program $appProgram" }
     if (@(Get-Rules $appProgram).Count -ne 1) { throw "the uninstall that failed left $(@(Get-Rules $appProgram).Count) rules of the app's program, not 1" }
 }
@@ -249,6 +258,7 @@ switch ($Point) {
         if (-not (Get-ItemProperty $record).FirewallRules) { throw "the record of the rules is gone from $record" }
     }
     'removed' {
+        if ((Test-Path $exits) -or (Test-Path $options)) { throw 'Windows still has what it does before an app of DSA is ended' }
         if ($rules) { throw "uninstalling left $($rules.Count) rules" }
         $ofApps = @(Get-Rules $appProgram)
         if ($ofApps) { Show-Rules $ofApps; throw "uninstalling left the rule of an app's program" }

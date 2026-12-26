@@ -19,6 +19,11 @@ path = "src/bin/dsa-kernel.rs"
 name = "dsa-process"
 path = "src/bin/dsa-process.rs"
 
+# What Windows starts before one of Android's processes is ended from outside.
+[[bin]]
+name = "dsa-notice"
+path = "src/bin/dsa-notice.rs"
+
 [dependencies]
 dsx-process.workspace = true
 
