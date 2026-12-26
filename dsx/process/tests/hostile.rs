@@ -624,6 +624,10 @@ impl Process for FakeProcess {
     }
 
     fn thread(&self) -> std::io::Result<Arc<Channel>> {
+        // Where the kernel's side waits for a new thread's first word, there is none.
+        if !self.outside {
+            return Err(std::io::ErrorKind::Unsupported.into());
+        }
         // One that never says anything.
         Ok(Arc::new(Channel::create(Channel::SPIN)?))
     }
