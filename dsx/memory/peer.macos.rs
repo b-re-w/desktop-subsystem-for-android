@@ -20,7 +20,6 @@
 use crate::mach::{self, Port};
 use std::collections::HashMap;
 use std::io::{Error, ErrorKind, Result};
-use std::process::Child;
 use std::sync::{Mutex, OnceLock, PoisonError};
 
 const KERN_SUCCESS: i32 = 0;
@@ -322,11 +321,11 @@ pub(crate) struct Peer {
 }
 
 impl Peer {
-    /// Makes the memory for the own pages of `child`, a process of a pool of `len` bytes, expects
-    /// it to meet this process, and answers it then with `entries`, the pool's, and that memory's.
-    pub(crate) fn meet(child: &Child, entries: &[Port], len: u64) -> Result<Self> {
+    /// Makes the memory for the own pages of the process `pid`, a child of this one over a pool
+    /// of `len` bytes, expects it to meet this process, and answers it then with `entries`, the
+    /// pool's, and that memory's.
+    pub(crate) fn meet(pid: u32, entries: &[Port], len: u64) -> Result<Self> {
         let meeting = Meeting::here()?;
-        let pid = child.id();
         let len = len.next_multiple_of(mach::host_page());
         let entry = mach::make_entry(len, false)?;
         let expected = Expected {

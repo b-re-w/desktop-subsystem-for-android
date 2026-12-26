@@ -16,6 +16,7 @@ mod theirs;
 
 use self::theirs::{Line, Theirs};
 use super::{socket_in, wait_of, Asked, Control, Controls};
+use crate::child::Child;
 use crate::guests::Handing;
 pub use crate::names::Ends;
 use crate::priority::Level;
@@ -31,9 +32,8 @@ use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{Error, Result, Write};
 use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd, RawFd};
-use std::os::unix::process::CommandExt;
 use std::path::Path;
-use std::process::{Child, Command, ExitStatus, Stdio};
+use std::process::ExitStatus;
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
@@ -101,7 +101,11 @@ type Kept = Arc<Mutex<Option<Vec<Box<dyn Send + Sync>>>>>;
 impl Watch {
     /// Watches `child`, whose channels so far are `channels`, from a thread of its own. Once they
     /// are closed, `asked` is called: whoever waits for a word of its threads hears that none comes.
-    pub fn start(child: Child, channels: &[&Arc<Channel>], asked: &Asked) -> Result<Self> {
+    pub fn start(
+        child: impl Into<Child>,
+        channels: &[&Arc<Channel>],
+        asked: &Asked,
+    ) -> Result<Self> {
         let channels = Arc::new(Mutex::new(
             (channels.iter())
                 .map(|channel| Arc::downgrade(channel))
@@ -109,6 +113,7 @@ impl Watch {
         ));
         let (send, ended) = mpsc::channel();
         let watched = channels.clone();
+        let child = child.into();
         let pid = child.id() as libc::pid_t;
         let there = Arc::new(Mutex::new(Some(pid)));
         let number = pid;
@@ -698,41 +703,16 @@ impl Guest {
             stops.handles()[0] as RawFd,
             bell_theirs.as_raw_fd(),
         ];
-        let mut command = Command::new(program);
-        command.stdin(Stdio::piped());
-        command.envs(crate::crash::for_guests());
-        // SAFETY: only calls a child may make between fork and exec: each descriptor goes to its
-        // fixed number, there open to the program, and nothing else is.
-        unsafe {
-            command.pre_exec(move || {
-                // Moved above every fixed number first, so that none is put over another's
-                // place before it moved.
-                let mut high = [0; 6];
-                for (place, &fd) in high.iter_mut().zip(&handed) {
-                    *place = libc::fcntl(fd, libc::F_DUPFD, 64);
-                    if *place < 0 {
-                        return Err(Error::last_os_error());
-                    }
-                }
-                for (number, fd) in (CHANNEL..).zip(high) {
-                    if libc::dup2(fd, number) < 0 {
-                        return Err(Error::last_os_error());
-                    }
-                }
-                Ok(())
-            })
-        };
+        let (input, input_theirs) = pair()?;
         let mut child = {
             let _starting = theirs::starting();
-            command.spawn()?
+            Child::start(program, input_theirs.as_raw_fd(), handed)?
         };
-        drop((files_theirs, hand_theirs, bell_theirs));
+        drop((files_theirs, hand_theirs, bell_theirs, input_theirs));
         let started = Tie::of(&child).and_then(|tie| {
-            let peer = Peer::meet(&child, pool.entries(), pool.len())?;
+            let peer = Peer::meet(child.id(), pool.entries(), pool.len())?;
             let line = start_line(pool.len(), changes_at, changes_pages);
-            let mut input =
-                (child.stdin.take()).ok_or_else(|| Error::other("the new process has no input"))?;
-            input.write_all(line.to_line().as_bytes())?;
+            std::fs::File::from(input).write_all(line.to_line().as_bytes())?;
             Ok((peer, tie))
         });
         let (peer, tie) = match started {

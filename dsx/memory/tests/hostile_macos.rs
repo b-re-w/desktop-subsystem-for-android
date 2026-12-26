@@ -61,7 +61,7 @@ fn nfr5_a_guest_process_cannot_take_its_own_pages_from_the_kernels_mapping() {
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
-    let peer = Peer::meet(&child, pool.entries(), pool.len()).unwrap();
+    let peer = Peer::meet(child.id(), pool.entries(), pool.len()).unwrap();
     let mut asks = child.stdin.take().unwrap();
     let mut says = BufReader::new(child.stdout.take().unwrap());
     let mut hear = || loop {

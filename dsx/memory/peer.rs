@@ -16,7 +16,7 @@ pub use host::Right;
 use std::io::Result;
 #[cfg(windows)]
 use std::os::windows::io::AsHandle;
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 use std::process::Child;
 
 /// A process this one started.
@@ -46,12 +46,12 @@ impl Peer {
         self.0.give(handle, right)
     }
 
-    /// The process `child` is, which meets this one over Mach once and is answered then with
+    /// The process `id`, a child of this one, which meets it over Mach once and is answered then with
     /// `entries`, those of a pool of `len` bytes: no port reaches a process another way. The
     /// peer's own pages are reached from then on.
     #[cfg(target_os = "macos")]
-    pub fn meet(child: &Child, entries: &[u32], len: u64) -> Result<Self> {
-        host::Peer::meet(child, entries, len).map(Self)
+    pub fn meet(id: u32, entries: &[u32], len: u64) -> Result<Self> {
+        host::Peer::meet(id, entries, len).map(Self)
     }
 
     /// Makes a handle of this process's own to what the peer's `handle` names, with the same

@@ -31,14 +31,14 @@ mod host;
 ))]
 pub use host::*;
 
-#[cfg(windows)]
+#[cfg(any(windows, all(target_os = "macos", target_arch = "aarch64")))]
 use crate::child::Child;
 use dsx_kernel::waits::{noted, Wait};
 use dsx_syscall::channel::Socket;
 use dsx_syscall::{Channel, Reply, Request};
 use std::collections::VecDeque;
 use std::io::{Error, ErrorKind, Result};
-#[cfg(not(windows))]
+#[cfg(not(any(windows, all(target_os = "macos", target_arch = "aarch64"))))]
 use std::process::Child;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, TryLockError};
 
