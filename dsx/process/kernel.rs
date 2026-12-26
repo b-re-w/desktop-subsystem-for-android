@@ -282,7 +282,7 @@ impl Control {
     }
 
     /// Has the control's thread make a socket, and returns what `take` makes of the process's own
-    /// handle of it, which the process closes after that. No thread of the guest has to wait for it.
+    /// handle of it, which the process closes after that where `take` does not. No thread of the guest has to wait for it.
     ///
     /// When the process is gone, or did something else, that is [`ErrorKind::BrokenPipe`], and it is
     /// asked for nothing more.
@@ -347,7 +347,7 @@ impl Control {
 
 /// The socket of the process's that `said` names, which is what a thread said that was asked for one
 /// ([`Reply::Socket`]), or `None` when it is gone: the process's own handle of it, which it closes
-/// when it has its next reply. `child`, the process, is ended when it said anything else.
+/// when it has its next reply, and on Windows leaves to whoever hears of it. `child`, the process, is ended when it said anything else.
 pub fn socket_in(said: Option<Request>, child: &Mutex<Child>) -> Result<usize> {
     made_socket(said, child).unwrap_or_else(|| Err(ErrorKind::BrokenPipe.into()))
 }

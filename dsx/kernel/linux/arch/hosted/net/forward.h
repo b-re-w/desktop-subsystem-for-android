@@ -65,7 +65,12 @@ struct hosted_flow {
 	struct work_struct end;		/* lets everything go */
 	struct timer_list idle;
 	unsigned long used;		/* when something last went through, in jiffies */
-	bool answered;
+	bool answered;			/* something came back */
+
+	/* For the log of a TCP connection that came to nothing, in ktime_get_ns(). 0: it did not happen. */
+	u64 began, asked, made, handed, accepts, taken, out;
+	unsigned int first_packets;	/* how many the guest's end was given */
+	int error;			/* what the host said */
 };
 
 /* How many bytes of a flow wait for the host at most, as for a socket (net.core.wmem_default). */

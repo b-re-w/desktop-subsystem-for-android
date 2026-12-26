@@ -111,6 +111,15 @@ impl Peer {
     }
 
     pub(crate) fn fetch(&self, handle: usize) -> Result<usize> {
+        self.fetched(handle, DUPLICATE_SAME_ACCESS)
+    }
+
+    pub(crate) fn take_over(&self, handle: usize) -> Result<usize> {
+        // The host closes the peer's also when it makes none.
+        self.fetched(handle, DUPLICATE_SAME_ACCESS | DUPLICATE_CLOSE_SOURCE)
+    }
+
+    fn fetched(&self, handle: usize, how: u32) -> Result<usize> {
         let mut made: HANDLE = std::ptr::null_mut();
         // SAFETY: as in `duplicate`, the other way round.
         let done = unsafe {
@@ -121,7 +130,7 @@ impl Peer {
                 &mut made,
                 0,
                 0,
-                DUPLICATE_SAME_ACCESS,
+                how,
             )
         };
         if done == 0 {

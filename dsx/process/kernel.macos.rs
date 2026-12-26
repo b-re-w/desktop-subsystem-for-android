@@ -1046,9 +1046,9 @@ impl crate::guests::Process for Guest {
         self.control.is_there()
     }
 
-    fn forgets_socket(&self, place: u32) -> Box<dyn FnOnce() + Send> {
+    fn forgets_socket(&self, place: u32) -> Box<dyn FnOnce(Option<Request>) + Send> {
         let hands = self.hands.clone();
-        Box::new(move || hands.forget(place))
+        Box::new(move |_| hands.forget(place))
     }
 
     fn names(&self, datagrams: bool) -> Result<PipeEnd> {
