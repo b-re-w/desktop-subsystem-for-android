@@ -43,6 +43,7 @@
 //! - `user` (Windows): the host's users, their tokens and the sessions they are signed in to.
 //! - `user_folders` (Windows): where a user's own folders are, whoever started the program.
 //! - `wait` (Windows): timed waits on kernel objects that never end before their deadline.
+//! - [`wiped_heap`]: a program's heap whose blocks are overwritten as they are let go of.
 
 pub mod app_bundle;
 pub mod background_process;
@@ -102,3 +103,4 @@ pub mod wait;
 #[cfg(windows)]
 #[path = "windows_build.mingw.rs"]
 pub mod windows_build;
+pub mod wiped_heap;
