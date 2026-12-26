@@ -59,6 +59,11 @@ void room_gone(struct room *room, u64 at, u64 length);
  */
 void room_cleared(struct room *room, unsigned long as_one);
 /*
+ * Whether the host gives some room back when the `length` bytes from byte `at` are cleared, as far as its
+ * word on that is known: a whole piece of it is among them, or it does not count in such pieces.
+ */
+bool room_has_piece(struct room *room, u64 at, u64 length);
+/*
  * The `length` bytes from byte `at` of the disk were cleared, within `bdev`. Gives back the room of the
  * pieces at the two ends of them, 64 KiB each, when the rest of a piece is zeros as well and nothing is
  * about to be written there. It reads such a piece once, and once more when it gives it back. Not
