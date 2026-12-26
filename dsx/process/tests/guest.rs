@@ -768,6 +768,85 @@ fn l_fr21_a_connection_over_a_socket_of_a_guest_process_reaches_another_computer
     assert!(became.iter().all(|it| it == "made"), "{became:?}");
 }
 
+/// The process finds the way of a proxy's request, and closes its own handle of the connection once the
+/// kernel's side has let go of the pipe, which it does when it reads the connection already. Nothing
+/// goes over the connection for a while then.
+#[test]
+fn fr28_a_connection_through_the_proxy_goes_on_when_the_process_lets_go_of_it() {
+    use dsx_kernel::links::{Links, BYTES, ENDED, SPACE};
+    use std::io::{Read, Write};
+    use std::time::Duration;
+    const SOON: Duration = Duration::from_secs(10);
+    /// Far longer than the process takes to close a handle.
+    const QUIET: Duration = Duration::from_millis(200);
+    const MADE: &[u8] = b"HTTP/1.1 200 Connection established\r\n\r\n";
+    if !hypervisor() {
+        return;
+    }
+    let (guest, _second, _pool) = two_threads();
+    let guest = Arc::new(guest);
+    let (raise, raised) = std::sync::mpsc::channel();
+    let raise = std::sync::Mutex::new(raise);
+    let links = Links::new(&[], move || {
+        let _ = raise.lock().unwrap().send(());
+    });
+    let wait = |link: u64, states: u64| loop {
+        let state = links.state(link);
+        if state & states != 0 {
+            break state;
+        }
+        raised.recv_timeout(SOON).expect("nobody was told");
+        while links.news(&mut [0; 4]) > 0 {}
+    };
+    let send = |link: u64, bytes: &[u8]| {
+        wait(link, SPACE | ENDED);
+        let (to, room) = links.space(link);
+        let count = room.min(bytes.len());
+        // SAFETY: the room is this side's until it says `sent`.
+        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), to, count) };
+        links.sent(link, count);
+    };
+    let receive = |link: u64, length: usize| {
+        let mut bytes = Vec::new();
+        while bytes.len() < length && wait(link, BYTES | ENDED) & BYTES != 0 {
+            let (from, count) = links.waiting(link);
+            // SAFETY: the bytes stay until this side says `taken`.
+            bytes.extend_from_slice(unsafe { std::slice::from_raw_parts(from, count) });
+            links.taken(link, count);
+        }
+        bytes
+    };
+    let other = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let to = other.local_addr().unwrap();
+    let became: Vec<String> = (0..20)
+        .map(|_| {
+            let (pipe, fetch) = Process::proxy(guest.clone()).unwrap();
+            let link = links.through(pipe, fetch).unwrap();
+            let head = format!("CONNECT {to} HTTP/1.1\r\nHost: {to}\r\n\r\n");
+            send(link, head.as_bytes());
+            assert_eq!(receive(link, MADE.len()), MADE);
+            let (mut there, _) = other.accept().unwrap();
+            there.set_read_timeout(Some(SOON)).unwrap();
+            std::thread::sleep(QUIET);
+            let ended = links.state(link) & ENDED != 0;
+            let went = there.write_all(b"there").map(|()| receive(link, 5));
+            send(link, b"back");
+            let mut back = [0; 4];
+            let came = there.read_exact(&mut back).map(|()| back);
+            let error = links.error(link);
+            links.close(link);
+            let well = matches!((&went, &came), (Ok(went), Ok(came)) if went == b"there" && came == b"back");
+            let became = match (ended, well) {
+                (false, true) => "goes on".to_owned(),
+                _ => format!("ended {ended}, error {error}, {went:?}, {came:?}"),
+            };
+            println!("through the proxy: {became}");
+            became
+        })
+        .collect();
+    assert!(became.iter().all(|it| it == "goes on"), "{became:?}");
+}
+
 #[test]
 fn fr28_a_guest_process_answers_names_with_the_resolver_of_the_host() {
     use dsx_names::wire::{self, Name, Rcode, Rdata, TYPE_A};

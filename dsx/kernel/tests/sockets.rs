@@ -897,6 +897,154 @@ mod through {
         guest.links.close(link);
     }
 
+    /// Set for the run that has the connection, to where it goes.
+    const HOLDS: &str = "DSX_TEST_HOLDS_CONNECTION";
+    const HOLDER: &str = "through::the_program_of_another_process_that_has_the_connection";
+    const SAYS: &str = "dsx-test-handle ";
+    const LET_GO: &str = "dsx-test-let-go";
+
+    /// The program that finds the way when it is another process: it says its handle, and closes that
+    /// once it is told to.
+    #[test]
+    fn the_program_of_another_process_that_has_the_connection() {
+        let Ok(to) = std::env::var(HOLDS) else {
+            return;
+        };
+        let stream = TcpStream::connect(to).unwrap();
+        println!(
+            "\n{SAYS}{}",
+            std::os::windows::io::AsRawSocket::as_raw_socket(&stream)
+        );
+        std::io::stdin().read_exact(&mut [0]).unwrap();
+        drop(stream);
+        println!("\n{LET_GO}");
+        // The process goes on, as a guest's does.
+        let _ = std::io::stdin().read(&mut [0]);
+    }
+
+    /// A process that has a connection to a server of this one's.
+    struct Holder {
+        process: std::process::Child,
+        said: std::io::BufReader<std::process::ChildStdout>,
+    }
+
+    impl Holder {
+        fn new(to: SocketAddr) -> Self {
+            use std::process::{Command, Stdio};
+            let mut process = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "--nocapture", HOLDER])
+                .env(HOLDS, to.to_string())
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let said = std::io::BufReader::new(process.stdout.take().unwrap());
+            Self { process, said }
+        }
+
+        /// What follows `what` on the line that begins with it.
+        fn says(&mut self, what: &str) -> String {
+            use std::io::BufRead;
+            let mut line = String::new();
+            loop {
+                line.clear();
+                assert_ne!(self.said.read_line(&mut line).unwrap(), 0, "it ended");
+                if let Some(rest) = line.strip_prefix(what) {
+                    return rest.trim().to_owned();
+                }
+            }
+        }
+
+        /// It closes its handle, and has when this returns.
+        fn lets_go(&mut self) {
+            self.process
+                .stdin
+                .as_mut()
+                .unwrap()
+                .write_all(&[0])
+                .unwrap();
+            self.says(LET_GO);
+        }
+    }
+
+    impl Drop for Holder {
+        fn drop(&mut self) {
+            let _ = self.process.kill();
+            let _ = self.process.wait();
+        }
+    }
+
+    /// A connection that another process found the way of. What goes over it once that process closed its
+    /// last handle, `before` this side reads the connection or while it does and nothing comes.
+    fn goes_on_when_the_other_lets_go(before: bool) {
+        use std::os::windows::io::AsRawHandle;
+        use std::sync::{Arc, Mutex};
+        use windows_sys::Win32::Foundation::{DuplicateHandle, DUPLICATE_SAME_ACCESS};
+        use windows_sys::Win32::System::Threading::GetCurrentProcess;
+        let guest = Guest::new();
+        let other = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut holder = Holder::new(other.local_addr().unwrap());
+        let (mut there, _) = other.accept().unwrap();
+        there.set_read_timeout(Some(SOON)).unwrap();
+        let theirs: u64 = holder.says(SAYS).parse().unwrap();
+        let holder = Arc::new(Mutex::new(holder));
+        let (pipe, mut program) = pipe(if before { "before" } else { "after" });
+        let fetch: Fetch = Box::new({
+            let holder = holder.clone();
+            move |socket| {
+                let mut holder = holder.lock().unwrap();
+                let mut made = std::ptr::null_mut();
+                // SAFETY: a process that is kept, a number of its own, and room for a handle.
+                let done = unsafe {
+                    DuplicateHandle(
+                        holder.process.as_raw_handle(),
+                        socket as _,
+                        GetCurrentProcess(),
+                        &mut made,
+                        0,
+                        0,
+                        DUPLICATE_SAME_ACCESS,
+                    )
+                };
+                assert_ne!(done, 0, "{}", std::io::Error::last_os_error());
+                if before {
+                    holder.lets_go();
+                }
+                Ok(Fetched::Own(made as usize))
+            }
+        });
+        let link = guest.links.through(pipe, fetch).unwrap();
+        let told = b"HTTP/1.1 200 Connection established\r\n\r\n";
+        let host = std::thread::spawn(move || answer(&mut program, theirs, told));
+        guest.send(link, HEAD);
+        // This side lets go of the pipe once it reads the connection.
+        host.join().unwrap();
+        assert_eq!(guest.receive(link, told.len()), told);
+        if !before {
+            holder.lock().unwrap().lets_go();
+        }
+        std::thread::sleep(Duration::from_millis(200));
+        let state = guest.links.state(link);
+        assert_eq!(state & ENDED, 0, "error {}", guest.links.error(link));
+        there.write_all(b"world").unwrap();
+        assert_eq!(guest.receive(link, 5), b"world");
+        guest.send(link, b"hello");
+        let mut came = [0; 5];
+        there.read_exact(&mut came).unwrap();
+        assert_eq!(&came, b"hello");
+        guest.links.close(link);
+    }
+
+    #[test]
+    fn fr28_a_connection_goes_on_whose_other_process_let_go_of_it_before_it_was_read() {
+        goes_on_when_the_other_lets_go(true);
+    }
+
+    #[test]
+    fn fr28_a_connection_goes_on_whose_other_process_lets_go_of_it_while_it_is_read() {
+        goes_on_when_the_other_lets_go(false);
+    }
+
     /// A socket that the program has too: it hears that it is to let go, and the kernel does nothing
     /// with the socket before it did.
     #[test]
