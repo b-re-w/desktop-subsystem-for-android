@@ -201,7 +201,7 @@ pub(crate) const ASKED_CHANGES: u64 = said(KERNELS_DOOR, "HOSTED_ASKED_CHANGES")
 
 /// The length of a slot, and where the slots are: in the compartment, and for ring 0.
 pub(crate) const SLOT: u64 = size_of::<Slot>() as u64;
-pub(crate) const SLOTS: u64 = 512 << 10;
+pub(crate) use crate::inside::SLOTS;
 pub(crate) const SLOTS_BASE: u64 = RING0_BASE + (1 << 30);
 /// How many slots there is room for before the kernel's page tables.
 pub(crate) const SLOT_COUNT: usize = ((crate::inside::TOP - SLOTS) / SLOT) as usize;
