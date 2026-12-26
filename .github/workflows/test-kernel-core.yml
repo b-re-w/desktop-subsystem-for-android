@@ -2109,6 +2109,13 @@ jobs:
             tail -n 24 "$RUNNER_TEMP/tests.txt"
             exit 1
           fi
+          # And tells of a request that lasts while it does.
+          if ! grep -a "hosted_waits_long: PASSED" "$RUNNER_TEMP/tests.txt"; then
+            echo "the kernel did not tell of a request that lasts, or told of one that only waits" >&2
+            grep -a "hosted_waits" "$RUNNER_TEMP/tests.txt" || true
+            tail -n 24 "$RUNNER_TEMP/tests.txt"
+            exit 1
+          fi
           # The host is told of a new page once the lock of its table is free.
           if ! grep -a "hosted_entered: PASSED" "$RUNNER_TEMP/tests.txt"; then
             echo "the host is told of a page under the lock of its table, or of one that went" >&2

@@ -19,6 +19,12 @@
  *
  * where a thread is <pid>|<pid of its process>|<name>|<name of its process>, the step is 0 for the
  * threads above, and a line without a call says "-". The end is on the clock of the log's own times.
+ *
+ * A record is there once its wait is over. So a request that is not over after LONG is told of while it
+ * lasts, once: of any thread that has a processor or sleeps where no signal reaches it, and of every
+ * thread when nobody in the guest began a request for as long.
+ *
+ *   hosted_waits: long: <thread>|<call>|<for, ms>|<state>|<functions it is in, or what its processor is at>
  */
 
 #include <linux/atomic.h>
@@ -35,13 +41,18 @@
 #include <linux/printk.h>
 #include <linux/sched.h>
 #include <linux/sched/clock.h>
+#include <linux/sched/debug.h>
 #include <linux/sched/signal.h>
+#include <linux/sched/task_stack.h>
+#include <linux/stacktrace.h>
 #include <linux/string.h>
+#include <linux/timer.h>
 #include <linux/vmalloc.h>
 
 #include <trace/events/sched.h>
 #include <trace/events/timer.h>
 
+#include <asm/host.h>
 #include <asm/spent.h>
 #include <asm/syscall.h>
 
@@ -55,6 +66,10 @@
 /* How many records before its own are looked through for what somebody waited for meanwhile. */
 #define BEHIND		(1U << 14)
 #define NAMES		8
+/* How long a request lasts that is told of while it does, in ms, and how many lines there are of them. */
+#define LONG		5000
+#define LONG_LINES	1024
+#define LONG_AT_ONCE	64
 
 struct record {
 	/* 0 until all the rest is there. */
@@ -347,6 +362,118 @@ void hosted_waits_say(void)
 	mutex_unlock(&saying);
 }
 
+static DEFINE_PER_CPU(unsigned long, begun);
+static bool watches;
+/* LONG, but for the test. */
+static unsigned int long_ms = LONG;
+static void look_at_long(struct timer_list *timer);
+static DEFINE_TIMER(long_timer, look_at_long);
+
+/* The timer runs from a request on until none came for LONG: a guest that does nothing is not woken. */
+void hosted_waits_begins(u64 now)
+{
+	WRITE_ONCE(current->thread.asks_since, now);
+	this_cpu_inc(begun);
+	/* Pairs with the one in look_at_long(): it sees this request, or this sees that it stopped. */
+	smp_mb();
+	if (unlikely(!READ_ONCE(watches)) && !xchg(&watches, true))
+		mod_timer(&long_timer, jiffies + msecs_to_jiffies(long_ms));
+}
+
+static unsigned long begun_so_far(void)
+{
+	unsigned long all = 0;
+	unsigned int cpu;
+
+	for_each_possible_cpu(cpu)
+		all += READ_ONCE(per_cpu(begun, cpu));
+	return all;
+}
+
+struct functions {
+	unsigned int count;
+	unsigned long at[12];
+};
+
+static bool keep_function(void *to, unsigned long address)
+{
+	struct functions *it = to;
+
+	if (!in_sched_functions(address))
+		it->at[it->count++] = address;
+	return it->count < ARRAY_SIZE(it->at);
+}
+
+static void say_long(struct task_struct *task, unsigned int asks, u64 took, unsigned int state)
+{
+	struct functions in = {};
+	char name[2][TASK_COMM_LEN], call[12], where[384];
+	size_t length = 0;
+	unsigned int at;
+
+	if (state) {
+		/* It may wake meanwhile, which gives a wrong list at worst. */
+		if (try_get_task_stack(task)) {
+			arch_stack_walk(keep_function, &in, task, NULL);
+			put_task_stack(task);
+		}
+		where[0] = 0;
+		for (at = 0; at < in.count; at++)
+			length += scnprintf(where + length, sizeof(where) - length, "%s%ps",
+					    at ? " < " : "", (void *)in.at[at]);
+	} else {
+		unsigned int cpu = task_cpu(task);
+
+		length = cpu == raw_smp_processor_id() ? 0 :
+			hosted_host->processor_doing(cpu, where, sizeof(where) - 1);
+		where[min(length, sizeof(where) - 1)] = 0;
+	}
+	pr_info("hosted_waits: long: %d|%d|%s|%s|%s|%llu|%c|%s\n", task->pid, task->tgid,
+		plain(name[0], task->comm), plain(name[1], READ_ONCE(task->group_leader)->comm),
+		call_name(call, sizeof(call), asks), div_u64(took, NSEC_PER_MSEC),
+		task_state_to_char(task), where);
+}
+
+static void look_at_long(struct timer_list *timer)
+{
+	static unsigned long before;
+	static unsigned int lines;
+	unsigned long now_begun = begun_so_far();
+	bool quiet = now_begun == before;
+	unsigned int here = 0;
+	struct task_struct *process, *task;
+	u64 now = hosted_spent_now();
+
+	before = now_begun;
+	rcu_read_lock();
+	for_each_process_thread(process, task) {
+		u64 since = READ_ONCE(task->thread.asks_since);
+		unsigned int asks = READ_ONCE(task->thread.asks);
+		unsigned int state = READ_ONCE(task->__state);
+
+		if (lines >= LONG_LINES || here >= LONG_AT_ONCE)
+			goto said;
+		if (!asks || since == task->thread.asks_told || now < since + long_ms * NSEC_PER_MSEC)
+			continue;
+		/* A program may sleep until something comes as long as it likes, while others go on. */
+		if (!quiet && state && (!(state & TASK_UNINTERRUPTIBLE) || (state & TASK_NOLOAD)))
+			continue;
+		task->thread.asks_told = since;
+		say_long(task, asks, now - since, state);
+		lines++;
+		here++;
+	}
+said:
+	rcu_read_unlock();
+	if (quiet && here < LONG_AT_ONCE) {
+		WRITE_ONCE(watches, false);
+		smp_mb();
+		if (begun_so_far() == before || xchg(&watches, true))
+			return;
+	}
+	mod_timer(&long_timer, jiffies + msecs_to_jiffies(long_ms));
+}
+
 static int __init waits_start(void)
 {
 	int error;
@@ -366,6 +493,73 @@ static int __init waits_start(void)
 	return error;
 }
 core_initcall(waits_start);
+
+/*
+ * nfr4_a_request_that_lasts_is_told_of_while_it_does
+ *
+ * One that sleeps where no signal reaches it is told of once, and one that waits for something to come is
+ * not while others go on.
+ */
+struct lasting {
+	unsigned int state;
+	struct completion begun, over;
+};
+
+static int __init lasts(void *with)
+{
+	struct hosted_spent_began began;
+	struct lasting *it = with;
+
+	hosted_spent_begins(&began, HOSTED_SPENT_REST);
+	complete(&it->begun);
+	if (it->state & TASK_UNINTERRUPTIBLE)
+		wait_for_completion(&it->over);
+	else
+		wait_for_completion_interruptible(&it->over);
+	hosted_spent_ends(&began);
+	return 0;
+}
+
+static int __init long_test(void)
+{
+	static struct lasting them[] = { { TASK_UNINTERRUPTIBLE }, { TASK_INTERRUPTIBLE } };
+	struct task_struct *tasks[ARRAY_SIZE(them)];
+	struct hosted_spent_began began;
+	bool told[ARRAY_SIZE(them)];
+	unsigned int at;
+
+	for (at = 0; at < ARRAY_SIZE(them); at++) {
+		init_completion(&them[at].begun);
+		init_completion(&them[at].over);
+		tasks[at] = kthread_create(lasts, &them[at], "hosted_lasts");
+		if (IS_ERR(tasks[at]))
+			panic("hosted_waits: no thread for the test");
+		get_task_struct(tasks[at]);
+		wake_up_process(tasks[at]);
+		wait_for_completion(&them[at].begun);
+	}
+	long_ms = 10;
+	msleep(50);
+	/* Others go on. */
+	hosted_spent_begins(&began, HOSTED_SPENT_REST);
+	hosted_spent_ends(&began);
+	local_bh_disable();
+	look_at_long(NULL);
+	local_bh_enable();
+	long_ms = LONG;
+	for (at = 0; at < ARRAY_SIZE(them); at++) {
+		told[at] = READ_ONCE(tasks[at]->thread.asks_told) != 0;
+		complete(&them[at].over);
+		kthread_stop(tasks[at]);
+		put_task_struct(tasks[at]);
+	}
+	pr_info("hosted_waits_long: %s: %s\n", told[0] && !told[1] ? "PASSED" : "FAILED",
+		!told[0] ? "a request that lasts is not told of" :
+		told[1] ? "one that waits for something to come is told of as others go on" :
+			  "a request that lasts is told of while it does");
+	return 0;
+}
+late_initcall_sync(long_test);
 
 /*
  * nfr4_the_kernel_says_whom_a_named_thread_waited_for

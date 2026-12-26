@@ -182,6 +182,7 @@ void hosted_spent_begins(struct hosted_spent_began *began, long number)
 	began->ran = task_sched_runtime(current);
 	began->queued = current->sched_info.run_delay;
 	began->at = hosted_spent_now();
+	hosted_waits_begins(began->at);
 }
 
 void hosted_spent_ends(const struct hosted_spent_began *began)
