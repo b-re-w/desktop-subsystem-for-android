@@ -145,8 +145,8 @@ enum Work {
     Renew,
     /// The apps with a program of an earlier release's in this folder of the user's.
     Carry(PathBuf),
-    /// The apps of the image that Android starts from, where no app has files yet.
-    Image,
+    /// The apps of the image that Android starts from, and whether no app had files as it started.
+    Image(bool),
     /// Those of them that are left, and the image's list.
     Ahead(Box<AppList>, Vec<String>),
 }
@@ -265,10 +265,11 @@ impl Keeper {
     /// Android is about to start in `languages` from an image that comes with `apps`. What Android
     /// itself says of an app counts more.
     pub fn starts_from(&self, apps: Option<ImageApps>, languages: Vec<String>) {
-        let has_list = apps.is_some();
+        // From here on an app may be asked for, which has files then, and the others still have none.
+        let none_made = apps.is_some().then(|| self.0.maker().is_empty());
         *held(&self.0.image) = apps.map(|apps| Arc::new(OfImage { apps, languages }));
-        if has_list {
-            self.0.wants(Work::Image);
+        if let Some(none_made) = none_made {
+            self.0.wants(Work::Image(none_made));
         }
     }
 
@@ -528,9 +529,9 @@ impl Kept {
                 }
                 Work::Renew => Ok(maker.renew()),
                 Work::Carry(copies) => Ok(self.carry(&maker, &copies)),
-                Work::Image => {
+                Work::Image(none_made) => {
                     let list = (self.image())
-                        .map_or(Ok(None), |image| image.apps.to_make_ahead(maker.is_empty()));
+                        .map_or(Ok(None), |image| image.apps.to_make_ahead(none_made));
                     list.and_then(|list| match list {
                         Some(list) => {
                             let left = list.packages();
