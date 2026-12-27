@@ -215,7 +215,7 @@ struct Running {
     _ends: Option<Ends>,
     /// What lets programs of this computer connect to what Android's apps listen on over its own
     /// addresses, as other computers do, taken back when this goes.
-    _reachable: Reachable,
+    _reachable: Option<Reachable>,
     /// What lets the container into the folders it needs, taken back when this goes.
     _admitted: Admitted,
 }
